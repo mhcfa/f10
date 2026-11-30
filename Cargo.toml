@@ -1,0 +1,27 @@
+[workspace]
+resolver = "3"
+members = ["crates/f10-core", "crates/f10-fonts"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+f10-fonts = { path = "crates/f10-fonts" }
+indexmap = "2"
+krilla = { version = "0.8", default-features = false }
+parley = { version = "0.13", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+wildcard_imports = "deny"

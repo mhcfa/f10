@@ -1,0 +1,9 @@
+[package]
+name = "f10-fonts"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

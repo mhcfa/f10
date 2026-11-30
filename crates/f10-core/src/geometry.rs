@@ -1,0 +1,485 @@
+//! Finite, `-0.0`-normalized PostScript point geometry (`1pt = 1/72in`).
+
+use std::cmp::Ordering;
+use std::fmt;
+use std::hash::{Hash, Hasher};
+
+use serde::{Deserialize, Serialize};
+
+/// Validation failure reason for geometry values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum GeometryErrorKind {
+    NonFinite,
+    Negative,
+    NonPositive,
+}
+
+impl fmt::Display for GeometryErrorKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NonFinite => f.write_str("must be finite"),
+            Self::Negative => f.write_str("must be non-negative"),
+            Self::NonPositive => f.write_str("must be positive"),
+        }
+    }
+}
+
+/// Structured error returned when constructing invalid geometry values.
+#[derive(Debug, Clone, Copy, PartialEq, thiserror::Error)]
+#[error("invalid geometry for `{field}` ({value}): {kind}")]
+pub struct GeometryError {
+    pub field: &'static str,
+    pub value: f32,
+    pub kind: GeometryErrorKind,
+}
+
+/// Finite, `-0.0`-normalized PostScript points (`1pt = 1/72in`).
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(transparent)]
+pub struct Pt(f32);
+
+impl Pt {
+    pub const ZERO: Self = Self(0.0);
+
+    /// Constructs a finite `Pt` value, normalizing `-0.0` to `+0.0`.
+    pub fn new(field: &'static str, value: f32) -> Result<Self, GeometryError> {
+        if !value.is_finite() {
+            return Err(GeometryError {
+                field,
+                value,
+                kind: GeometryErrorKind::NonFinite,
+            });
+        }
+        Ok(Self(normalize_zero(value)))
+    }
+
+    /// Constructs a finite non-negative (`>= 0.0`) `Pt` value, normalizing `-0.0` to `+0.0`.
+    pub fn non_negative(field: &'static str, value: f32) -> Result<Self, GeometryError> {
+        let pt = Self::new(field, value)?;
+        if pt.0 < 0.0 {
+            return Err(GeometryError {
+                field,
+                value,
+                kind: GeometryErrorKind::Negative,
+            });
+        }
+        Ok(pt)
+    }
+
+    /// Constructs a finite strictly positive (`> 0.0`) `Pt` value.
+    pub fn positive(field: &'static str, value: f32) -> Result<Self, GeometryError> {
+        let pt = Self::new(field, value)?;
+        if pt.0 <= 0.0 {
+            return Err(GeometryError {
+                field,
+                value,
+                kind: GeometryErrorKind::NonPositive,
+            });
+        }
+        Ok(pt)
+    }
+
+    pub const fn get(self) -> f32 {
+        self.0
+    }
+
+    pub fn is_non_negative(self) -> bool {
+        self.0 >= 0.0
+    }
+
+    pub fn is_positive(self) -> bool {
+        self.0 > 0.0
+    }
+
+    pub fn min(self, other: Self) -> Self {
+        if self <= other { self } else { other }
+    }
+
+    pub fn max(self, other: Self) -> Self {
+        if self >= other { self } else { other }
+    }
+
+    /// Adds two point values, returning `None` if the result overflows to non-finite.
+    pub fn checked_add(self, rhs: Self) -> Option<Self> {
+        let sum = self.0 + rhs.0;
+        sum.is_finite().then(|| Self(normalize_zero(sum)))
+    }
+
+    /// Subtracts `rhs` from `self`, returning `None` if the result overflows to non-finite.
+    pub fn checked_sub(self, rhs: Self) -> Option<Self> {
+        let diff = self.0 - rhs.0;
+        diff.is_finite().then(|| Self(normalize_zero(diff)))
+    }
+
+    /// Multiplies `self` by a finite scalar, returning `None` on non-finite input or overflow.
+    pub fn checked_mul(self, factor: f32) -> Option<Self> {
+        if !factor.is_finite() {
+            return None;
+        }
+        let product = self.0 * factor;
+        product.is_finite().then(|| Self(normalize_zero(product)))
+    }
+}
+
+fn normalize_zero(value: f32) -> f32 {
+    if value == 0.0 { 0.0 } else { value }
+}
+
+impl PartialEq for Pt {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.to_bits() == other.0.to_bits()
+    }
+}
+
+impl Eq for Pt {}
+
+impl PartialOrd for Pt {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Pt {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.0.total_cmp(&other.0)
+    }
+}
+
+impl Hash for Pt {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.to_bits().hash(state);
+    }
+}
+
+impl fmt::Display for Pt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}pt", self.0)
+    }
+}
+
+/// Top-left 2D point in PostScript points.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+pub struct Point {
+    pub x: Pt,
+    pub y: Pt,
+}
+
+/// Non-negative 2D dimensions in PostScript points.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+pub struct Size {
+    width: Pt,
+    height: Pt,
+}
+
+impl Size {
+    pub const ZERO: Self = Self {
+        width: Pt::ZERO,
+        height: Pt::ZERO,
+    };
+
+    /// Constructs a `Size`, rejecting negative `width` or `height`.
+    pub fn new(width: Pt, height: Pt) -> Result<Self, GeometryError> {
+        if !width.is_non_negative() {
+            return Err(GeometryError {
+                field: "width",
+                value: width.get(),
+                kind: GeometryErrorKind::Negative,
+            });
+        }
+        if !height.is_non_negative() {
+            return Err(GeometryError {
+                field: "height",
+                value: height.get(),
+                kind: GeometryErrorKind::Negative,
+            });
+        }
+        Ok(Self { width, height })
+    }
+
+    pub const fn width(self) -> Pt {
+        self.width
+    }
+
+    pub const fn height(self) -> Pt {
+        self.height
+    }
+}
+
+/// Axis-aligned top-left rectangle with non-negative dimensions in PostScript points.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+pub struct Rect {
+    x: Pt,
+    y: Pt,
+    width: Pt,
+    height: Pt,
+}
+
+impl Rect {
+    /// Constructs a `Rect`, rejecting negative `width` or `height`.
+    pub fn new(x: Pt, y: Pt, width: Pt, height: Pt) -> Result<Self, GeometryError> {
+        let size = Size::new(width, height)?;
+        Ok(Self::from_origin_size(Point { x, y }, size))
+    }
+
+    pub const fn from_origin_size(origin: Point, size: Size) -> Self {
+        Self {
+            x: origin.x,
+            y: origin.y,
+            width: size.width,
+            height: size.height,
+        }
+    }
+
+    pub const fn x(self) -> Pt {
+        self.x
+    }
+
+    pub const fn y(self) -> Pt {
+        self.y
+    }
+
+    pub const fn width(self) -> Pt {
+        self.width
+    }
+
+    pub const fn height(self) -> Pt {
+        self.height
+    }
+
+    pub const fn origin(self) -> Point {
+        Point {
+            x: self.x,
+            y: self.y,
+        }
+    }
+
+    pub const fn size(self) -> Size {
+        Size {
+            width: self.width,
+            height: self.height,
+        }
+    }
+
+    /// Returns `x + width`, or `None` if the sum overflows `f32`.
+    pub fn right(self) -> Option<Pt> {
+        self.x.checked_add(self.width)
+    }
+
+    /// Returns `y + height`, or `None` if the sum overflows `f32`.
+    pub fn bottom(self) -> Option<Pt> {
+        self.y.checked_add(self.height)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cmp::Ordering;
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    use crate::geometry::{GeometryError, GeometryErrorKind, Point, Pt, Rect, Size};
+
+    fn hash_of<T: Hash>(value: &T) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        value.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    #[test]
+    fn pt_rejects_non_finite_values() {
+        for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let err_new = Pt::new("x", invalid).unwrap_err();
+            assert_eq!(err_new.field, "x");
+            assert_eq!(err_new.kind, GeometryErrorKind::NonFinite);
+
+            let err_non_neg = Pt::non_negative("w", invalid).unwrap_err();
+            assert_eq!(err_non_neg.field, "w");
+            assert_eq!(err_non_neg.kind, GeometryErrorKind::NonFinite);
+
+            let err_pos = Pt::positive("weight", invalid).unwrap_err();
+            assert_eq!(err_pos.field, "weight");
+            assert_eq!(err_pos.kind, GeometryErrorKind::NonFinite);
+        }
+    }
+
+    #[test]
+    fn pt_enforces_non_negative_and_positive_bounds() {
+        assert_eq!(Pt::non_negative("w", 0.0).unwrap(), Pt::ZERO);
+        assert_eq!(Pt::non_negative("w", -0.0).unwrap(), Pt::ZERO);
+        assert_eq!(
+            Pt::non_negative("w", -0.5).unwrap_err(),
+            GeometryError {
+                field: "w",
+                value: -0.5,
+                kind: GeometryErrorKind::Negative,
+            }
+        );
+
+        assert_eq!(
+            Pt::positive("weight", 0.0).unwrap_err(),
+            GeometryError {
+                field: "weight",
+                value: 0.0,
+                kind: GeometryErrorKind::NonPositive,
+            }
+        );
+        assert_eq!(
+            Pt::positive("weight", -0.0).unwrap_err(),
+            GeometryError {
+                field: "weight",
+                value: -0.0,
+                kind: GeometryErrorKind::NonPositive,
+            }
+        );
+        assert_eq!(
+            Pt::positive("weight", -2.0).unwrap_err(),
+            GeometryError {
+                field: "weight",
+                value: -2.0,
+                kind: GeometryErrorKind::NonPositive,
+            }
+        );
+
+        let positive = Pt::positive("weight", 1.25).unwrap();
+        assert!(positive.is_positive());
+        assert!(positive.is_non_negative());
+        assert!(!Pt::ZERO.is_positive());
+        assert!(Pt::ZERO.is_non_negative());
+        assert!(!Pt::new("x", -1.0).unwrap().is_non_negative());
+    }
+
+    #[test]
+    fn pt_normalizes_negative_zero_across_constructors_and_arithmetic() {
+        let neg_zero = Pt::new("x", -0.0).unwrap();
+        let non_neg_zero = Pt::non_negative("x", -0.0).unwrap();
+        let mul_neg_zero = Pt::new("x", -1.0).unwrap().checked_mul(0.0).unwrap();
+        let mul_zero_neg = Pt::ZERO.checked_mul(-1.0).unwrap();
+        let sub_neg_zero = Pt::new("x", -1.0)
+            .unwrap()
+            .checked_sub(Pt::new("x", -1.0).unwrap())
+            .unwrap();
+
+        for candidate in [
+            neg_zero,
+            non_neg_zero,
+            mul_neg_zero,
+            mul_zero_neg,
+            sub_neg_zero,
+        ] {
+            assert_eq!(candidate.get().to_bits(), 0.0_f32.to_bits());
+            assert_eq!(candidate, Pt::ZERO);
+            assert_eq!(candidate.cmp(&Pt::ZERO), Ordering::Equal);
+            assert_eq!(hash_of(&candidate), hash_of(&Pt::ZERO));
+        }
+    }
+
+    #[test]
+    fn pt_ordering_min_max_display_and_serde() {
+        let neg = Pt::new("a", -5.5).unwrap();
+        let zero = Pt::ZERO;
+        let pos = Pt::new("b", 12.25).unwrap();
+
+        assert!(neg < zero);
+        assert!(zero < pos);
+        assert_eq!(neg.min(pos), neg);
+        assert_eq!(neg.max(pos), pos);
+        assert_eq!(pos.to_string(), "12.25pt");
+        assert_eq!(serde_json::to_string(&pos).unwrap(), "12.25");
+        assert_eq!(
+            serde_json::to_string(&GeometryErrorKind::NonPositive).unwrap(),
+            "\"NON_POSITIVE\""
+        );
+    }
+
+    #[test]
+    fn pt_checked_arithmetic_detects_overflow_and_non_finite_factor() {
+        let max = Pt::new("max", f32::MAX).unwrap();
+        let neg_max = Pt::new("min", -f32::MAX).unwrap();
+        let two = Pt::new("two", 2.0).unwrap();
+
+        assert_eq!(max.checked_add(max), None);
+        assert_eq!(neg_max.checked_sub(max), None);
+        assert_eq!(max.checked_mul(2.0), None);
+        assert_eq!(two.checked_mul(f32::NAN), None);
+        assert_eq!(two.checked_mul(f32::INFINITY), None);
+        assert_eq!(Pt::ZERO.checked_mul(f32::INFINITY), None);
+
+        assert_eq!(
+            Pt::new("a", 3.5)
+                .unwrap()
+                .checked_add(Pt::new("b", 1.5).unwrap()),
+            Some(Pt::new("sum", 5.0).unwrap())
+        );
+        assert_eq!(
+            Pt::new("a", 3.5)
+                .unwrap()
+                .checked_sub(Pt::new("b", 5.0).unwrap()),
+            Some(Pt::new("diff", -1.5).unwrap())
+        );
+        assert_eq!(
+            Pt::new("a", 2.5).unwrap().checked_mul(-4.0),
+            Some(Pt::new("prod", -10.0).unwrap())
+        );
+    }
+
+    #[test]
+    fn size_and_rect_reject_negative_dimensions_and_check_edges() {
+        let neg = Pt::new("neg", -1.0).unwrap();
+        let pos = Pt::new("pos", 10.0).unwrap();
+
+        assert_eq!(
+            Size::new(neg, pos).unwrap_err(),
+            GeometryError {
+                field: "width",
+                value: -1.0,
+                kind: GeometryErrorKind::Negative,
+            }
+        );
+        assert_eq!(
+            Size::new(pos, neg).unwrap_err(),
+            GeometryError {
+                field: "height",
+                value: -1.0,
+                kind: GeometryErrorKind::Negative,
+            }
+        );
+        assert_eq!(
+            Rect::new(neg, neg, neg, pos).unwrap_err(),
+            GeometryError {
+                field: "width",
+                value: -1.0,
+                kind: GeometryErrorKind::Negative,
+            }
+        );
+        assert_eq!(
+            Rect::new(neg, neg, pos, neg).unwrap_err(),
+            GeometryError {
+                field: "height",
+                value: -1.0,
+                kind: GeometryErrorKind::Negative,
+            }
+        );
+
+        let rect = Rect::new(neg, Pt::new("y", 4.0).unwrap(), pos, Pt::ZERO).unwrap();
+        assert_eq!(
+            rect.origin(),
+            Point {
+                x: neg,
+                y: Pt::new("y", 4.0).unwrap(),
+            }
+        );
+        assert_eq!(rect.size(), Size::new(pos, Pt::ZERO).unwrap());
+        assert_eq!(rect.x(), neg);
+        assert_eq!(rect.y(), Pt::new("y", 4.0).unwrap());
+        assert_eq!(rect.width(), pos);
+        assert_eq!(rect.height(), Pt::ZERO);
+        assert_eq!(rect.right(), Some(Pt::new("right", 9.0).unwrap()));
+        assert_eq!(rect.bottom(), Some(Pt::new("bottom", 4.0).unwrap()));
+
+        let huge = Pt::new("huge", f32::MAX).unwrap();
+        let overflow_rect = Rect::new(huge, huge, huge, huge).unwrap();
+        assert_eq!(overflow_rect.right(), None);
+        assert_eq!(overflow_rect.bottom(), None);
+    }
+}
