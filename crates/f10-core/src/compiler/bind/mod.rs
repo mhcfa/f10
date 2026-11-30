@@ -1,0 +1,256 @@
+//! Pass 2 bind & hydrate output: theme-free, token-free, font-validated IR.
+
+mod hydrate;
+
+#[cfg(test)]
+mod tests;
+
+use indexmap::IndexMap;
+
+use crate::compiler::ingest::{
+    ValidatedDocument, ValidatedEdges, ValidatedGradientPoint, ValidatedMetadata, ValidatedRow,
+    ValidatedStack,
+};
+use crate::error::F10Error;
+use crate::fonts::FontSet;
+use crate::geometry::{Pt, Size};
+use crate::id::{FontFaceId, NodeId};
+use crate::spec::{
+    Align, ColorId, Direction, FontRoleId, PageId, Rgba, StrokeStyle, TextAlign, TextStyleId,
+    ThemeId,
+};
+
+/// Binds static page tokens, scoped theme surfaces, hermetic font stacks, and flat inline runs.
+pub(crate) fn bind_document(
+    doc: &ValidatedDocument,
+    fonts: &FontSet,
+) -> Result<BoundDocument, F10Error> {
+    hydrate::bind_document(doc, fonts)
+}
+
+/// Dense 0-based interned font stack identifier assigned in first-seen deterministic order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct FontStackId(usize);
+
+impl FontStackId {
+    pub(crate) const fn new(raw: usize) -> Self {
+        Self(raw)
+    }
+
+    pub(crate) const fn as_usize(self) -> usize {
+        self.0
+    }
+}
+
+/// Single hermetic font family resolved against `FontSet`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BoundFontFamily {
+    pub canonical_name: String,
+    pub face_ids: Vec<FontFaceId>,
+}
+
+/// Ordered fallback sequence of resolved hermetic font families.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BoundFontStack {
+    pub families: Vec<BoundFontFamily>,
+}
+
+/// Bound Pass 2 document with resolved colors, static page tokens, interned font stacks, and 1:1 `NodeId` arena.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct BoundDocument {
+    pub metadata: ValidatedMetadata,
+    pub default_page_size: Size,
+    pub themes: IndexMap<ThemeId, BoundTheme>,
+    pub default_theme: ThemeId,
+    pub pages: Vec<BoundPage>,
+    pub page_index_by_id: IndexMap<PageId, usize>,
+    font_stacks: Vec<BoundFontStack>,
+    nodes: Vec<BoundIndexedNode>,
+}
+
+impl BoundDocument {
+    pub(crate) fn font_stacks(&self) -> &[BoundFontStack] {
+        &self.font_stacks
+    }
+
+    pub(crate) fn font_stack(&self, id: FontStackId) -> Option<&BoundFontStack> {
+        self.font_stacks.get(id.as_usize())
+    }
+
+    pub(crate) fn nodes(&self) -> &[BoundIndexedNode] {
+        &self.nodes
+    }
+
+    pub(crate) fn node(&self, id: NodeId) -> Option<&BoundIndexedNode> {
+        self.nodes.get(id.as_usize())
+    }
+
+    pub(crate) fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
+}
+
+/// Bound theme entry with concrete colors, interned font stacks, and bound text styles.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BoundTheme {
+    pub colors: IndexMap<ColorId, Rgba>,
+    pub fonts: IndexMap<FontRoleId, FontStackId>,
+    pub text_styles: IndexMap<TextStyleId, BoundTextStyle>,
+}
+
+/// Bound named text style with resolved `FontStackId` and concrete `Rgba` colors.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BoundTextStyle {
+    pub font_stack: FontStackId,
+    pub size: Pt,
+    pub weight: u16,
+    pub italic: bool,
+    pub leading: Pt,
+    pub letter_spacing: Pt,
+    pub color: Rgba,
+    pub strong_weight: Option<u16>,
+    pub strong_color: Option<Rgba>,
+    pub link_color: Option<Rgba>,
+    pub link_underline: bool,
+    pub tnum: bool,
+}
+
+/// Bound single-spread page with resolved printed `page_number` and concrete fill.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct BoundPage {
+    pub id: Option<PageId>,
+    pub size: Size,
+    pub fill: Option<BoundFill>,
+    pub page_number: String,
+    pub active_theme: ThemeId,
+    pub root: Option<NodeId>,
+}
+
+/// Bound linear gradient color stop with concrete `Rgba`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct BoundGradientStop {
+    pub offset: f32,
+    pub color: Rgba,
+}
+
+/// Bound fill surface (`Solid` or normalized `LinearGradient`) with concrete `Rgba` colors.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum BoundFill {
+    Solid(Rgba),
+    LinearGradient {
+        start: ValidatedGradientPoint,
+        end: ValidatedGradientPoint,
+        stops: Vec<BoundGradientStop>,
+    },
+}
+
+/// Bound single-side stroke definition with concrete `Rgba`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct BoundStrokeSide {
+    pub weight: Pt,
+    pub color: Rgba,
+    pub style: StrokeStyle,
+}
+
+/// Bound 4-side stroke table preserving Pass 1 `PerSide` classification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct BoundBoxStrokeSides {
+    pub top: Option<BoundStrokeSide>,
+    pub right: Option<BoundStrokeSide>,
+    pub bottom: Option<BoundStrokeSide>,
+    pub left: Option<BoundStrokeSide>,
+}
+
+/// Bound `box` stroke preserving `Uniform` vs `PerSide` classification from Pass 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum BoundBoxStroke {
+    Uniform(BoundStrokeSide),
+    PerSide(BoundBoxStrokeSides),
+}
+
+/// Dense arena entry preserving Pass 1 pre-order `NodeId`, page index, source metadata, and active theme.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct BoundIndexedNode {
+    pub id: NodeId,
+    pub page_index: usize,
+    pub ast_path: String,
+    pub label: Option<String>,
+    pub active_theme: ThemeId,
+    pub kind: BoundNode,
+}
+
+/// Bound v0 layout AST node payload.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum BoundNode {
+    Box(BoundBox),
+    Stack(ValidatedStack),
+    Row(ValidatedRow),
+    Text(BoundText),
+    Rule(BoundRule),
+}
+
+/// Bound `box` container with concrete fill and stroke surfaces.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct BoundBox {
+    pub width: Option<Pt>,
+    pub height: Option<Pt>,
+    pub max_width: Option<Pt>,
+    pub aspect: Option<f32>,
+    pub padding: ValidatedEdges,
+    pub fill: Option<BoundFill>,
+    pub stroke: Option<BoundBoxStroke>,
+    pub radius: Pt,
+    pub clip: bool,
+    pub opacity: f32,
+    pub align: Align,
+    pub valign: Align,
+    pub child: Option<NodeId>,
+}
+
+/// Bound `rule` divider leaf with concrete `Rgba` color.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BoundRule {
+    pub direction: Direction,
+    pub weight: Pt,
+    pub color: Rgba,
+    pub style: StrokeStyle,
+}
+
+/// Fully cascaded concrete inline run style consumed directly by Pass 3 text shaping.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BoundRunStyle {
+    pub font_stack: FontStackId,
+    pub size: Pt,
+    pub weight: u16,
+    pub italic: bool,
+    pub letter_spacing: Pt,
+    pub color: Rgba,
+    pub tnum: bool,
+    pub underline: bool,
+    pub superscript: bool,
+}
+
+/// Link destination entry stored in `BoundText.links`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum BoundLinkTarget {
+    External(String),
+}
+
+/// Coalesced flat text run carrying concrete style and optional index into `BoundText.links`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BoundTextRun {
+    pub text: String,
+    pub style: BoundRunStyle,
+    pub link_index: Option<usize>,
+}
+
+/// Bound `text` leaf with preserved `base_style`, `leading`, coalesced flat runs, and lazily allocated per-link targets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BoundText {
+    pub text_style: TextStyleId,
+    pub base_style: BoundRunStyle,
+    pub leading: Pt,
+    pub align: TextAlign,
+    pub runs: Vec<BoundTextRun>,
+    pub links: Vec<BoundLinkTarget>,
+}

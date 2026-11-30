@@ -298,6 +298,13 @@ impl FontSet {
             .map(|entry| entry.face_ids.as_slice())
     }
 
+    /// Resolves `name` case-insensitively to its canonical family name and registered face IDs.
+    pub(crate) fn resolve_family(&self, name: &str) -> Option<(&str, &[FontFaceId])> {
+        self.families
+            .get(&normalize_family_key(name))
+            .map(|entry| (entry.canonical_name.as_str(), entry.face_ids.as_slice()))
+    }
+
     #[cfg_attr(
         not(test),
         expect(dead_code, reason = "Consumed by S10 SVG fontdb bridge")
@@ -742,6 +749,38 @@ mod tests {
         let families: Vec<&str> = font_set.family_names().collect();
         assert_eq!(families, vec![greek_upper, greek_final]);
         assert_eq!(font_cx.collection.family_names().count(), 2);
+    }
+
+    #[test]
+    fn resolve_family_returns_canonical_name_and_faces_or_none() {
+        let empty = FontSet::new();
+        assert_eq!(empty.resolve_family("Instrument Sans"), None);
+        assert_eq!(empty.resolve_family("Arial"), None);
+
+        let mut font_set = FontSet::new();
+        for bundled in DEFAULT_LATIN_FONTS {
+            font_set.register(bundled.bytes).unwrap();
+        }
+
+        let expected_sans = font_set.family_faces("Instrument Sans").unwrap();
+        assert_eq!(expected_sans.len(), 6);
+        for query in ["Instrument Sans", "instrument sans", "INSTRUMENT SANS"] {
+            assert_eq!(
+                font_set.resolve_family(query),
+                Some(("Instrument Sans", expected_sans)),
+                "expected canonical casing for {query:?}"
+            );
+        }
+
+        let expected_mono = font_set.family_faces("IBM Plex Mono").unwrap();
+        assert_eq!(expected_mono.len(), 2);
+        assert_eq!(
+            font_set.resolve_family("ibm plex mono"),
+            Some(("IBM Plex Mono", expected_mono))
+        );
+
+        assert_eq!(font_set.resolve_family("Missing Family"), None);
+        assert_eq!(font_set.resolve_family("Arial"), None);
     }
 
     #[test]
