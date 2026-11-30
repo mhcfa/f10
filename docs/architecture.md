@@ -211,6 +211,36 @@ Verified via scratch probe (`parley 0.13` + `krilla 0.8` + `krilla-svg 0.8`: 100
     └── architecture.md
 ```
 
+### `f10-core` module layout & visibility boundaries
+
+Modules are created on first use by their owning spec (no empty placeholder stubs):
+
+```text
+crates/f10-core/src/
+├── lib.rs                      # Public facade re-exports
+├── geometry.rs                 # S01: Pt, Point, Size, Rect
+├── id.rs                       # S01: NodeId, FontBlobId, FontFaceId
+├── error.rs                    # S01: Unified fail-fast F10Error + ErrorCode (Pass 1-2)
+├── diagnostic.rs               # S01: Unified Pass 3 Diagnostic + DiagnosticCode + Severity
+├── format.rs                   # S19: ValueFormatSpec (shared by charts & tables)
+├── fonts.rs                    # S01: Hermetic FontSet + FontBytes
+├── images.rs                   # S10: ImageAssets (raster/EXIF/SVG decoding)
+├── spec/                       # S02+: Canonical DocumentSpec AST, Theme, ColorSpec, table specs
+├── text/                       # S04: Hermetic parley shaper, FontMeasurer, cap_height_pt
+├── charts/                     # S19-S21: Grid-decoupled ChartScene engine
+└── compiler/                   # Linear 4-pass pipeline (pub(crate) internals)
+    ├── mod.rs                  # compile() orchestrator
+    ├── ingest/                 # S02+: Pass 1 JSON ingest, validation & NodeId indexing
+    ├── bind/                   # S03+: Pass 2 static pageRef, theme scoping, font/image binding
+    ├── layout/                 # S05, S07-S12: Pass 3 BoxConstraints solver, grid, layer, list, table
+    ├── emit/                   # S06, S14: Pass 4 krilla PDF emitter + debug X-ray overlay
+    └── compiled/               # S06, S13: CompiledDocument facade, to_markdown, summary
+```
+
+- **Unidirectional dependencies:** `text/` and `charts/` consume only foundational top-level modules (`geometry`, `diagnostic`, `format`, `fonts` / `FontMeasurer`) and never import `crate::compiler::*`. Inside `compiler/`, passes consume strictly upstream outputs (`ingest` -> `bind` -> `layout` -> `emit` -> `compiled`).
+- **Narrow public facade:** `compiler/` internals stay `pub(crate)` so `parley`, `krilla`, and internal `LaidOutDocument` trees never leak across the crate boundary; `lib.rs` re-exports only stable public contracts (`compile`, `CompiledDocument`, `spec`, `fonts`, `images`, `charts`, core types/errors/diagnostics).
+- **Flat error contracts:** Keep fail-fast `error.rs` and Pass 3 `diagnostic.rs` unified at root rather than per-pass error enums, maintaining a 1:1 `ErrorCode`/`DiagnosticCode` contract with WASM and TypeScript.
+
 ---
 
 ## 8. Agent-First Closed-Loop Verification (`CompiledDocument`)
