@@ -1,0 +1,540 @@
+//! Canonical v0 `DocumentSpec` AST DTOs and validated domain value types.
+
+pub mod color;
+pub mod id;
+pub mod node;
+pub mod theme;
+
+use indexmap::IndexMap;
+use serde::{Deserialize, Serialize};
+
+pub use color::{ColorSpec, FillSpec, GradientPointSpec, GradientStopSpec, Rgba};
+pub use id::{ColorId, FontRoleId, PageId, TextStyleId, ThemeId};
+pub use node::{
+    Align, BoxSpec, BoxStrokeSpec, Direction, EdgesSpec, FlexItemSpec, InlineSpec, Justify,
+    NodeSpec, RowSpec, RuleSpec, SlotSizeSpec, SpanStyleSpec, StackSpec, StrokeSideSpec,
+    StrokeStyle, TextAlign, TextSpec,
+};
+pub use theme::{TextStyleSpec, ThemeSpec};
+
+/// Canonical top-level `DocumentSpec` JSON contract.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DocumentSpec {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<DocumentMetadata>,
+    pub default_page_size: PageSizeSpec,
+    pub themes: IndexMap<String, ThemeSpec>,
+    pub default_theme: String,
+    pub pages: Vec<PageEntrySpec>,
+}
+
+/// Optional deterministic PDF metadata fields.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DocumentMetadata {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    #[serde(default)]
+    pub keywords: Vec<String>,
+}
+
+/// Explicit page dimensions in PostScript points (`pt`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PageSizeSpec {
+    pub width: f32,
+    pub height: f32,
+}
+
+/// Tagged top-level entry in `DocumentSpec.pages`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum PageEntrySpec {
+    Page(PageSpec),
+}
+
+/// Full-bleed single-spread page canvas (`0pt` default margin).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PageSpec {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<PageSizeSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fill: Option<FillSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_number: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub theme: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub root: Option<NodeSpec>,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::borrow::Borrow;
+
+    use serde_json::{Value, json};
+
+    use crate::spec::{
+        Align, BoxSpec, BoxStrokeSpec, ColorId, Direction, DocumentMetadata, DocumentSpec,
+        EdgesSpec, FillSpec, FlexItemSpec, FontRoleId, GradientPointSpec, GradientStopSpec,
+        InlineSpec, Justify, NodeSpec, PageEntrySpec, PageId, PageSizeSpec, PageSpec, RowSpec,
+        RuleSpec, SlotSizeSpec, SpanStyleSpec, StackSpec, StrokeSideSpec, StrokeStyle, TextAlign,
+        TextSpec, TextStyleId, TextStyleSpec, ThemeId, ThemeSpec,
+    };
+
+    fn minimal_document_json() -> Value {
+        json!({
+            "defaultPageSize": { "width": 792.0, "height": 612.0 },
+            "themes": {
+                "light": {
+                    "colors": { "ink": "#111827" },
+                    "fonts": { "sans": ["Instrument Sans"] },
+                    "textStyles": {
+                        "body": {
+                            "fontRole": "sans",
+                            "size": 10.0,
+                            "weight": 400,
+                            "leading": 14.0,
+                            "color": "ink"
+                        }
+                    }
+                }
+            },
+            "defaultTheme": "light",
+            "pages": [
+                { "type": "page" }
+            ]
+        })
+    }
+
+    #[test]
+    fn canonical_document_round_trips_all_nodes_inlines_and_defaults() {
+        let input = json!({
+            "metadata": {
+                "title": "Q4 Review",
+                "author": "Analyst"
+            },
+            "defaultPageSize": { "width": 792.0, "height": 612.0 },
+            "themes": {
+                "light": {
+                    "colors": {
+                        "bg": "#ffffff",
+                        "ink": "#111827",
+                        "accent": "#2563ebff"
+                    },
+                    "fonts": {
+                        "sans": ["Instrument Sans"],
+                        "mono": ["IBM Plex Mono"]
+                    },
+                    "textStyles": {
+                        "body": {
+                            "fontRole": "sans",
+                            "size": 10.0,
+                            "weight": 400,
+                            "leading": 14.0,
+                            "color": "ink"
+                        }
+                    }
+                }
+            },
+            "defaultTheme": "light",
+            "pages": [
+                {
+                    "type": "page",
+                    "id": "p1",
+                    "fill": {
+                        "type": "linearGradient",
+                        "start": { "x": 0.0, "y": 0.0 },
+                        "end": { "x": 1.0, "y": 1.0 },
+                        "stops": [
+                            { "offset": 0.0, "color": "bg" },
+                            { "offset": 1.0, "color": "#f3f4f6" }
+                        ]
+                    },
+                    "root": {
+                        "type": "stack",
+                        "children": [
+                            {
+                                "node": {
+                                    "type": "box",
+                                    "padding": { "top": 4.0, "right": 8.0, "bottom": 4.0, "left": 8.0 },
+                                    "stroke": {
+                                        "top": { "weight": 1.0, "color": "ink" }
+                                    },
+                                    "child": {
+                                        "type": "text",
+                                        "textStyle": "body",
+                                        "runs": [
+                                            { "type": "text", "text": "Hello" },
+                                            { "type": "strong", "runs": [{ "type": "text", "text": "bold" }] },
+                                            { "type": "emph", "runs": [{ "type": "text", "text": "italic" }] },
+                                            { "type": "sup", "runs": [{ "type": "text", "text": "1" }] },
+                                            {
+                                                "type": "link",
+                                                "href": "https://example.com",
+                                                "runs": [{ "type": "text", "text": "site" }]
+                                            },
+                                            {
+                                                "type": "span",
+                                                "style": {
+                                                    "fontRole": "mono",
+                                                    "size": 9.0,
+                                                    "weight": 500,
+                                                    "italic": true,
+                                                    "letterSpacing": -0.25,
+                                                    "color": "accent",
+                                                    "tnum": true
+                                                },
+                                                "runs": [{ "type": "text", "text": "123" }]
+                                            },
+                                            { "type": "pageNumber" },
+                                            { "type": "totalPages" },
+                                            { "type": "pageRef", "targetId": "p1" }
+                                        ]
+                                    }
+                                }
+                            },
+                            {
+                                "size": { "type": "flex", "weight": 2.0 },
+                                "node": {
+                                    "type": "row",
+                                    "justify": "space-between",
+                                    "children": [
+                                        {
+                                            "size": { "type": "auto" },
+                                            "node": {
+                                                "type": "rule",
+                                                "direction": "vertical",
+                                                "weight": 0.5,
+                                                "color": "ink"
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        ]
+                    }
+                }
+            ]
+        });
+
+        let parsed: DocumentSpec = serde_json::from_value(input).unwrap();
+
+        let metadata = parsed.metadata.as_ref().unwrap();
+        assert_eq!(metadata.keywords, Vec::<String>::new());
+
+        let style = &parsed.themes["light"].text_styles["body"];
+        assert!(!style.italic);
+        assert_eq!(style.letter_spacing, 0.0);
+        assert!(!style.link_underline);
+        assert!(!style.tnum);
+
+        let PageEntrySpec::Page(page) = &parsed.pages[0];
+        let Some(NodeSpec::Stack(stack)) = &page.root else {
+            panic!("expected stack root");
+        };
+        assert_eq!(stack.gap, 0.0);
+        assert_eq!(stack.align, Align::Start);
+        assert_eq!(stack.justify, Justify::Start);
+        assert_eq!(stack.children[0].size, SlotSizeSpec::Auto {});
+        assert_eq!(stack.children[1].size, SlotSizeSpec::Flex { weight: 2.0 });
+
+        let NodeSpec::Box(box_node) = &stack.children[0].node else {
+            panic!("expected box child");
+        };
+        assert_eq!(box_node.radius, 0.0);
+        assert!(!box_node.clip);
+        assert_eq!(box_node.opacity, 1.0);
+        assert_eq!(box_node.align, Align::Start);
+        assert_eq!(box_node.valign, Align::Start);
+        assert_eq!(
+            box_node
+                .stroke
+                .as_ref()
+                .unwrap()
+                .top
+                .as_ref()
+                .unwrap()
+                .style,
+            StrokeStyle::Solid
+        );
+
+        let Some(NodeSpec::Text(text_node)) = box_node.child.as_deref() else {
+            panic!("expected text child");
+        };
+        assert_eq!(text_node.align, TextAlign::Start);
+
+        let NodeSpec::Row(row_node) = &stack.children[1].node else {
+            panic!("expected row child");
+        };
+        assert_eq!(row_node.gap, 0.0);
+        assert_eq!(row_node.valign, Align::Start);
+        assert_eq!(row_node.justify, Justify::SpaceBetween);
+        let NodeSpec::Rule(rule_node) = &row_node.children[0].node else {
+            panic!("expected rule child");
+        };
+        assert_eq!(rule_node.direction, Direction::Vertical);
+        assert_eq!(rule_node.style, StrokeStyle::Solid);
+
+        // Canonical round-trip preserves exact equality.
+        let serialized = serde_json::to_string(&parsed).unwrap();
+        let reparsed: DocumentSpec = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(reparsed, parsed);
+    }
+
+    #[test]
+    fn deny_unknown_fields_rejects_extra_keys_on_all_structs_and_tagged_variants() {
+        let mut doc = minimal_document_json();
+        doc["extra"] = json!(true);
+        assert!(serde_json::from_value::<DocumentSpec>(doc).is_err());
+
+        assert!(
+            serde_json::from_value::<DocumentMetadata>(json!({ "title": "A", "extra": 1 }))
+                .is_err()
+        );
+        assert!(
+            serde_json::from_value::<PageSizeSpec>(
+                json!({ "width": 100.0, "height": 100.0, "extra": 1 })
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<PageEntrySpec>(json!({ "type": "page", "extra": 1 })).is_err()
+        );
+        assert!(serde_json::from_value::<PageSpec>(json!({ "extra": 1 })).is_err());
+        assert!(
+            serde_json::from_value::<ThemeSpec>(
+                json!({ "colors": {}, "fonts": {}, "textStyles": {}, "extra": 1 })
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<TextStyleSpec>(json!({
+                "fontRole": "sans",
+                "size": 10.0,
+                "weight": 400,
+                "leading": 12.0,
+                "color": "ink",
+                "uppercase": true
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<FillSpec>(
+                json!({ "type": "solid", "color": "ink", "extra": 1 })
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<FillSpec>(json!({
+                "type": "linearGradient",
+                "start": { "x": 0.0, "y": 0.0 },
+                "end": { "x": 1.0, "y": 0.0 },
+                "stops": [],
+                "extra": 1
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<GradientPointSpec>(json!({ "x": 0.0, "y": 0.0, "z": 0.0 }))
+                .is_err()
+        );
+        assert!(
+            serde_json::from_value::<GradientStopSpec>(
+                json!({ "offset": 0.0, "color": "ink", "extra": 1 })
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<EdgesSpec>(
+                json!({ "top": 0.0, "right": 0.0, "bottom": 0.0, "left": 0.0, "extra": 1 })
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<StrokeSideSpec>(
+                json!({ "weight": 1.0, "color": "ink", "extra": 1 })
+            )
+            .is_err()
+        );
+        assert!(serde_json::from_value::<BoxStrokeSpec>(json!({ "extra": 1 })).is_err());
+        assert!(
+            serde_json::from_value::<SlotSizeSpec>(json!({ "type": "auto", "extra": 1 })).is_err()
+        );
+        assert!(
+            serde_json::from_value::<SlotSizeSpec>(
+                json!({ "type": "flex", "weight": 1.0, "extra": 1 })
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<FlexItemSpec>(
+                json!({ "node": { "type": "box" }, "extra": 1 })
+            )
+            .is_err()
+        );
+        assert!(serde_json::from_value::<NodeSpec>(json!({ "type": "box", "extra": 1 })).is_err());
+        assert!(
+            serde_json::from_value::<NodeSpec>(
+                json!({ "type": "stack", "children": [], "extra": 1 })
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<NodeSpec>(
+                json!({ "type": "row", "children": [], "extra": 1 })
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<NodeSpec>(
+                json!({ "type": "text", "textStyle": "body", "runs": [], "extra": 1 })
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<NodeSpec>(json!({
+                "type": "rule",
+                "direction": "horizontal",
+                "weight": 1.0,
+                "color": "ink",
+                "extra": 1
+            }))
+            .is_err()
+        );
+        assert!(serde_json::from_value::<BoxSpec>(json!({ "margin": 8.0 })).is_err());
+        assert!(
+            serde_json::from_value::<StackSpec>(json!({ "children": [], "valign": "start" }))
+                .is_err()
+        );
+        assert!(
+            serde_json::from_value::<RowSpec>(json!({ "children": [], "align": "start" })).is_err()
+        );
+        assert!(
+            serde_json::from_value::<TextSpec>(
+                json!({ "textStyle": "body", "runs": [], "leading": 12.0 })
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<RuleSpec>(json!({
+                "direction": "horizontal",
+                "weight": 1.0,
+                "color": "ink",
+                "extra": 1
+            }))
+            .is_err()
+        );
+
+        // All 9 InlineSpec variants reject unknown fields, including zero-field variants.
+        for bad_inline in [
+            json!({ "type": "text", "text": "hi", "extra": 1 }),
+            json!({ "type": "strong", "runs": [], "extra": 1 }),
+            json!({ "type": "emph", "runs": [], "extra": 1 }),
+            json!({ "type": "sup", "runs": [], "extra": 1 }),
+            json!({ "type": "link", "href": "https://a.com", "runs": [], "extra": 1 }),
+            json!({ "type": "span", "style": {}, "runs": [], "extra": 1 }),
+            json!({ "type": "pageNumber", "extra": 1 }),
+            json!({ "type": "totalPages", "extra": 1 }),
+            json!({ "type": "pageRef", "targetId": "p1", "extra": 1 }),
+        ] {
+            assert!(
+                serde_json::from_value::<InlineSpec>(bad_inline.clone()).is_err(),
+                "expected unknown field rejection for {bad_inline}"
+            );
+        }
+
+        // Inline::Span.style rejects block/non-inline style axes.
+        for forbidden_span_field in [
+            json!({ "leading": 14.0 }),
+            json!({ "align": "center" }),
+            json!({ "strongWeight": 700 }),
+            json!({ "strongColor": "ink" }),
+            json!({ "linkColor": "ink" }),
+            json!({ "linkUnderline": true }),
+        ] {
+            assert!(
+                serde_json::from_value::<SpanStyleSpec>(forbidden_span_field.clone()).is_err(),
+                "expected SpanStyleSpec rejection for {forbidden_span_field}"
+            );
+        }
+    }
+
+    #[test]
+    fn shorthand_sugar_and_missing_required_fields_are_rejected() {
+        // Shorthand IR sugar and partial canonical structs rejected.
+        assert!(
+            serde_json::from_value::<NodeSpec>(json!({ "type": "box", "padding": 12 })).is_err()
+        );
+        assert!(
+            serde_json::from_value::<NodeSpec>(json!({ "type": "box", "padding": { "top": 4.0 } }))
+                .is_err()
+        );
+        assert!(serde_json::from_value::<PageSizeSpec>(json!("A4")).is_err());
+        assert!(serde_json::from_value::<FillSpec>(json!("#ffffff")).is_err());
+        assert!(serde_json::from_value::<SlotSizeSpec>(json!("auto")).is_err());
+
+        // Missing required fields rejected.
+        assert!(
+            serde_json::from_value::<TextStyleSpec>(json!({
+                "fontRole": "sans",
+                "size": 10.0,
+                "weight": 400,
+                "color": "ink"
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<RuleSpec>(json!({ "weight": 1.0, "color": "ink" })).is_err()
+        );
+        assert!(serde_json::from_value::<StackSpec>(json!({})).is_err());
+        assert!(serde_json::from_value::<PageEntrySpec>(json!({})).is_err());
+    }
+
+    #[test]
+    fn validated_id_newtypes_expose_display_borrow_as_ref_and_transparent_serde() {
+        let theme = ThemeId::new_unchecked("dark".to_owned());
+        let color = ColorId::new_unchecked("ink".to_owned());
+        let role = FontRoleId::new_unchecked("sans".to_owned());
+        let style = TextStyleId::new_unchecked("body".to_owned());
+        let page = PageId::new_unchecked("exec-summary".to_owned());
+
+        assert_eq!(theme.as_str(), "dark");
+        assert_eq!(theme.to_string(), "dark");
+        assert_eq!(<ThemeId as AsRef<str>>::as_ref(&theme), "dark");
+        assert_eq!(<ThemeId as Borrow<str>>::borrow(&theme), "dark");
+        assert_eq!(serde_json::to_string(&theme).unwrap(), "\"dark\"");
+
+        assert_eq!(color.as_str(), "ink");
+        assert_eq!(color.to_string(), "ink");
+        assert_eq!(<ColorId as AsRef<str>>::as_ref(&color), "ink");
+        assert_eq!(<ColorId as Borrow<str>>::borrow(&color), "ink");
+        assert_eq!(serde_json::to_string(&color).unwrap(), "\"ink\"");
+
+        assert_eq!(role.as_str(), "sans");
+        assert_eq!(role.to_string(), "sans");
+        assert_eq!(<FontRoleId as AsRef<str>>::as_ref(&role), "sans");
+        assert_eq!(<FontRoleId as Borrow<str>>::borrow(&role), "sans");
+        assert_eq!(serde_json::to_string(&role).unwrap(), "\"sans\"");
+
+        assert_eq!(style.as_str(), "body");
+        assert_eq!(style.to_string(), "body");
+        assert_eq!(<TextStyleId as AsRef<str>>::as_ref(&style), "body");
+        assert_eq!(<TextStyleId as Borrow<str>>::borrow(&style), "body");
+        assert_eq!(serde_json::to_string(&style).unwrap(), "\"body\"");
+
+        assert_eq!(page.as_str(), "exec-summary");
+        assert_eq!(page.to_string(), "exec-summary");
+        assert_eq!(<PageId as AsRef<str>>::as_ref(&page), "exec-summary");
+        assert_eq!(<PageId as Borrow<str>>::borrow(&page), "exec-summary");
+        assert_eq!(serde_json::to_string(&page).unwrap(), "\"exec-summary\"");
+    }
+}

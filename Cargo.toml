@@ -8,7 +8,7 @@ edition = "2024"
 
 [workspace.dependencies]
 f10-fonts = { path = "crates/f10-fonts" }
-indexmap = "2"
+indexmap = { version = "2", features = ["serde"] }
 krilla = { version = "0.8", default-features = false }
 parley = { version = "0.13", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }

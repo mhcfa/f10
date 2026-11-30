@@ -1,13 +1,15 @@
 //! Pure in-memory document compiler core for `f10`.
 
+pub(crate) mod compiler;
 pub mod diagnostic;
 pub mod error;
 pub mod fonts;
 pub mod geometry;
 pub mod id;
+pub mod spec;
 
 pub use diagnostic::{Diagnostic, DiagnosticCode, Severity, sort_diagnostics};
-pub use error::{ErrorCode, F10Error, FontRegistryResource};
+pub use error::{ErrorCode, F10Error, FontRegistryResource, NestedInlineKind};
 pub use fonts::{FontBytes, FontFaceInfo, FontSet, FontSlant};
 pub use geometry::{GeometryError, GeometryErrorKind, Point, Pt, Rect, Size};
 pub use id::{FontBlobId, FontFaceId, NodeId};
