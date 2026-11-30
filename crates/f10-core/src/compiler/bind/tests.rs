@@ -1,0 +1,1585 @@
+//! Exhaustive Pass 2 bind & hydrate test suite covering Scenarios 1–6.
+
+use f10_fonts::DEFAULT_LATIN_FONTS;
+use serde_json::{Value, json};
+
+use crate::compiler::bind::{
+    BoundBoxStroke, BoundBoxStrokeSides, BoundDocument, BoundFill, BoundFontFamily, BoundFontStack,
+    BoundGradientStop, BoundLinkTarget, BoundNode, BoundRunStyle, BoundStrokeSide, BoundTextRun,
+    FontStackId, bind_document,
+};
+use crate::compiler::ingest::{
+    ValidatedEdges, ValidatedGradientPoint, ValidatedSlotSize, ingest_json,
+};
+use crate::error::{ErrorCode, F10Error};
+use crate::fonts::FontSet;
+use crate::geometry::{Pt, Size};
+use crate::id::NodeId;
+use crate::spec::{Align, Direction, Justify, Rgba, StrokeStyle, TextAlign};
+
+fn default_latin_fonts() -> FontSet {
+    let mut font_set = FontSet::new();
+    for bundled in DEFAULT_LATIN_FONTS {
+        font_set.register(bundled.bytes).unwrap();
+    }
+    font_set
+}
+
+fn pt(value: f32) -> Pt {
+    Pt::new("test", value).unwrap()
+}
+
+fn rgba(r: u8, g: u8, b: u8, a: u8) -> Rgba {
+    Rgba { r, g, b, a }
+}
+
+fn bind_value(value: &Value, fonts: &FontSet) -> Result<BoundDocument, F10Error> {
+    let raw = serde_json::to_string(value).unwrap();
+    let validated = ingest_json(&raw).unwrap();
+    bind_document(&validated, fonts)
+}
+
+fn two_theme_base_doc(pages: Value) -> Value {
+    json!({
+        "metadata": {
+            "title": "FY26 Report",
+            "author": "Research",
+            "subject": "Bind Test",
+            "keywords": ["f10", "bind"]
+        },
+        "defaultPageSize": { "width": 792.0, "height": 612.0 },
+        "themes": {
+            "light": {
+                "colors": {
+                    "bg": "#ffffff",
+                    "ink": "#111827",
+                    "muted": "#6b7280",
+                    "accent": "#2563eb",
+                    "border": "#d1d5db",
+                    "strong": "#000000",
+                    "lightOnly": "#e5e7eb"
+                },
+                "fonts": {
+                    "sans": ["Instrument Sans"],
+                    "mono": ["IBM Plex Mono"]
+                },
+                "textStyles": {
+                    "body": {
+                        "fontRole": "sans",
+                        "size": 10.0,
+                        "weight": 400,
+                        "italic": false,
+                        "leading": 14.0,
+                        "letterSpacing": 0.0,
+                        "color": "ink",
+                        "strongWeight": 600,
+                        "strongColor": "strong",
+                        "linkColor": "accent",
+                        "linkUnderline": true,
+                        "tnum": false
+                    },
+                    "bodyDefaultStrong": {
+                        "fontRole": "sans",
+                        "size": 10.0,
+                        "weight": 400,
+                        "italic": false,
+                        "leading": 14.0,
+                        "letterSpacing": 0.25,
+                        "color": "ink",
+                        "linkUnderline": false,
+                        "tnum": true
+                    },
+                    "heavy": {
+                        "fontRole": "sans",
+                        "size": 16.0,
+                        "weight": 800,
+                        "italic": true,
+                        "leading": 20.0,
+                        "letterSpacing": -0.5,
+                        "color": "ink",
+                        "linkColor": "accent",
+                        "linkUnderline": false,
+                        "tnum": false
+                    }
+                }
+            },
+            "dark": {
+                "colors": {
+                    "bg": "#0f172a",
+                    "ink": "#f8fafc",
+                    "accent": "#38bdf8",
+                    "border": "#334155",
+                    "darkOnly": "#22c55e"
+                },
+                "fonts": {
+                    "sans": ["IBM Plex Mono", "Instrument Sans"],
+                    "mono": ["IBM Plex Mono"]
+                },
+                "textStyles": {
+                    "body": {
+                        "fontRole": "sans",
+                        "size": 11.0,
+                        "weight": 500,
+                        "italic": false,
+                        "leading": 15.0,
+                        "letterSpacing": 0.5,
+                        "color": "ink",
+                        "linkColor": "accent",
+                        "linkUnderline": true,
+                        "tnum": true
+                    }
+                }
+            }
+        },
+        "defaultTheme": "light",
+        "pages": pages
+    })
+}
+
+// -----------------------------------------------------------------------------
+// Scenario 1: Static page tokens (pageNumber, totalPages, pageRef) & coalescing
+// -----------------------------------------------------------------------------
+
+#[test]
+fn scenario_1_static_page_tokens_and_run_coalescing() {
+    let fonts = default_latin_fonts();
+    let doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "id": "cover",
+            "pageNumber": "i",
+            "root": {
+                "type": "text",
+                "textStyle": "body",
+                "runs": [
+                    { "type": "text", "text": "Cover p." },
+                    { "type": "pageNumber" },
+                    { "type": "text", "text": " of " },
+                    { "type": "totalPages" },
+                    { "type": "text", "text": " (self:" },
+                    { "type": "pageRef", "targetId": "cover" },
+                    { "type": "text", "text": ", exec:" },
+                    { "type": "pageRef", "targetId": "exec" },
+                    { "type": "text", "text": ", app:" },
+                    { "type": "pageRef", "targetId": "appendix" },
+                    { "type": "text", "text": ")" }
+                ]
+            }
+        },
+        {
+            "type": "page",
+            "id": "exec",
+            "root": {
+                "type": "text",
+                "textStyle": "body",
+                "runs": [
+                    { "type": "strong", "runs": [
+                        { "type": "text", "text": "P" },
+                        { "type": "pageNumber" },
+                        { "type": "text", "text": "/" },
+                        { "type": "totalPages" }
+                    ]},
+                    { "type": "emph", "runs": [
+                        { "type": "text", "text": " ref " },
+                        { "type": "pageRef", "targetId": "cover" }
+                    ]},
+                    { "type": "sup", "runs": [
+                        { "type": "pageRef", "targetId": "appendix" }
+                    ]},
+                    { "type": "link", "href": "https://example.com/exec", "runs": [
+                        { "type": "text", "text": "jump " },
+                        { "type": "pageRef", "targetId": "exec" },
+                        { "type": "text", "text": " of " },
+                        { "type": "totalPages" }
+                    ]},
+                    { "type": "span", "style": { "fontRole": "mono", "tnum": true }, "runs": [
+                        { "type": "text", "text": " [" },
+                        { "type": "pageNumber" },
+                        { "type": "text", "text": "\u{00A0}\u{2060}" },
+                        { "type": "pageRef", "targetId": "appendix" },
+                        { "type": "text", "text": "]\n" }
+                    ]}
+                ]
+            }
+        },
+        {
+            "type": "page",
+            "id": "appendix",
+            "pageNumber": "A-1",
+            "root": {
+                "type": "text",
+                "textStyle": "body",
+                "runs": [
+                    { "type": "text", "text": "Back " },
+                    { "type": "pageRef", "targetId": "cover" },
+                    { "type": "text", "text": "," },
+                    { "type": "pageRef", "targetId": "exec" },
+                    { "type": "text", "text": "," },
+                    { "type": "pageRef", "targetId": "appendix" },
+                    { "type": "text", "text": " (" },
+                    { "type": "pageNumber" },
+                    { "type": "text", "text": "/" },
+                    { "type": "totalPages" },
+                    { "type": "text", "text": ")" }
+                ]
+            }
+        }
+    ]));
+
+    let bound = bind_value(&doc, &fonts).unwrap();
+
+    assert_eq!(bound.pages.len(), 3);
+    assert_eq!(bound.pages[0].page_number, "i");
+    assert_eq!(bound.pages[1].page_number, "2");
+    assert_eq!(bound.pages[2].page_number, "A-1");
+    assert_eq!(bound.page_index_by_id.get("cover"), Some(&0));
+    assert_eq!(bound.page_index_by_id.get("exec"), Some(&1));
+    assert_eq!(bound.page_index_by_id.get("appendix"), Some(&2));
+
+    let light_theme = &bound.themes["light"];
+    let sans_stack = light_theme.fonts["sans"];
+    let mono_stack = light_theme.fonts["mono"];
+    let base_body = BoundRunStyle {
+        font_stack: sans_stack,
+        size: pt(10.0),
+        weight: 400,
+        italic: false,
+        letter_spacing: Pt::ZERO,
+        color: rgba(0x11, 0x18, 0x27, 0xff),
+        tnum: false,
+        underline: false,
+        superscript: false,
+    };
+
+    // Page 0: all top-level literal + token runs share base_style and coalesce into 1 run.
+    let BoundNode::Text(cover_text) = &bound.node(NodeId::new(0)).unwrap().kind else {
+        panic!("expected text on page 0");
+    };
+    assert_eq!(cover_text.base_style, base_body);
+    assert_eq!(cover_text.leading, pt(14.0));
+    assert!(cover_text.links.is_empty());
+    assert_eq!(
+        cover_text.runs,
+        vec![BoundTextRun {
+            text: "Cover p.i of 3 (self:i, exec:2, app:A-1)".to_owned(),
+            style: base_body,
+            link_index: None,
+        }]
+    );
+
+    // Page 1: tokens inside strong, emph, sup, link, and span coalesce within each wrapper.
+    let BoundNode::Text(exec_text) = &bound.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected text on page 1");
+    };
+    assert_eq!(
+        exec_text.links,
+        vec![BoundLinkTarget::External(
+            "https://example.com/exec".to_owned()
+        )]
+    );
+    assert_eq!(
+        exec_text.runs,
+        vec![
+            BoundTextRun {
+                text: "P2/3".to_owned(),
+                style: BoundRunStyle {
+                    weight: 600,
+                    color: rgba(0x00, 0x00, 0x00, 0xff),
+                    ..base_body
+                },
+                link_index: None,
+            },
+            BoundTextRun {
+                text: " ref i".to_owned(),
+                style: BoundRunStyle {
+                    italic: true,
+                    ..base_body
+                },
+                link_index: None,
+            },
+            BoundTextRun {
+                text: "A-1".to_owned(),
+                style: BoundRunStyle {
+                    superscript: true,
+                    ..base_body
+                },
+                link_index: None,
+            },
+            BoundTextRun {
+                text: "jump 2 of 3".to_owned(),
+                style: BoundRunStyle {
+                    color: rgba(0x25, 0x63, 0xeb, 0xff),
+                    underline: true,
+                    ..base_body
+                },
+                link_index: Some(0),
+            },
+            BoundTextRun {
+                text: " [2\u{00A0}\u{2060}A-1]\n".to_owned(),
+                style: BoundRunStyle {
+                    font_stack: mono_stack,
+                    tnum: true,
+                    ..base_body
+                },
+                link_index: None,
+            },
+        ]
+    );
+
+    // Page 2: backward/self refs + pageNumber + totalPages coalesce into 1 run.
+    let BoundNode::Text(app_text) = &bound.node(NodeId::new(2)).unwrap().kind else {
+        panic!("expected text on page 2");
+    };
+    assert_eq!(
+        app_text.runs,
+        vec![BoundTextRun {
+            text: "Back i,2,A-1 (A-1/3)".to_owned(),
+            style: base_body,
+            link_index: None,
+        }]
+    );
+}
+
+// -----------------------------------------------------------------------------
+// Scenario 2: Bidirectional lexical theme scoping and concrete surface resolution
+// -----------------------------------------------------------------------------
+
+#[test]
+fn scenario_2_bidirectional_lexical_theme_scoping_and_concrete_surfaces() {
+    let fonts = default_latin_fonts();
+    let reverted_light_box = json!({
+        "type": "box",
+        "theme": "light",
+        "label": "reverted-light-box",
+        "fill": {
+            "type": "linearGradient",
+            "start": { "x": 0.0, "y": 0.0 },
+            "end": { "x": 1.0, "y": 1.0 },
+            "stops": [
+                { "offset": 0.0, "color": "lightOnly" },
+                { "offset": 1.0, "color": "#12345680" }
+            ]
+        },
+        "stroke": {
+            "top": { "weight": 1.0, "color": "ink", "style": "solid" },
+            "right": { "weight": 1.0, "color": "#111827", "style": "solid" },
+            "bottom": { "weight": 1.0, "color": "ink", "style": "solid" },
+            "left": { "weight": 1.0, "color": "ink", "style": "solid" }
+        },
+        "child": {
+            "type": "row",
+            "gap": 4.0,
+            "children": [
+                {
+                    "size": { "type": "flex", "weight": 1.0 },
+                    "node": {
+                        "type": "text",
+                        "textStyle": "body",
+                        "color": "#abcdef",
+                        "label": "light-literal-text",
+                        "runs": [{ "type": "text", "text": "literal" }]
+                    }
+                },
+                {
+                    "node": {
+                        "type": "rule",
+                        "direction": "vertical",
+                        "weight": 0.5,
+                        "color": "accent",
+                        "style": "dotted",
+                        "label": "light-rule"
+                    }
+                }
+            ]
+        }
+    });
+    let dark_box = json!({
+        "type": "box",
+        "theme": "dark",
+        "label": "dark-box",
+        "width": 400.0,
+        "padding": { "top": 4.0, "right": 6.0, "bottom": 4.0, "left": 6.0 },
+        "fill": { "type": "solid", "color": "bg" },
+        "stroke": {
+            "top": { "weight": 1.0, "color": "border", "style": "solid" },
+            "right": { "weight": 1.0, "color": "border", "style": "solid" },
+            "bottom": { "weight": 1.0, "color": "border", "style": "solid" },
+            "left": { "weight": 1.0, "color": "border", "style": "solid" }
+        },
+        "radius": 4.0,
+        "clip": true,
+        "opacity": 0.9,
+        "align": "center",
+        "valign": "end",
+        "child": {
+            "type": "stack",
+            "children": [
+                {
+                    "node": {
+                        "type": "text",
+                        "textStyle": "body",
+                        "label": "dark-text",
+                        "runs": [{ "type": "text", "text": "dark" }]
+                    }
+                },
+                {
+                    "node": {
+                        "type": "rule",
+                        "direction": "horizontal",
+                        "weight": 1.5,
+                        "color": "darkOnly",
+                        "style": "dashed",
+                        "label": "dark-rule"
+                    }
+                },
+                { "node": reverted_light_box }
+            ]
+        }
+    });
+    let doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "id": "spread",
+            "fill": { "type": "solid", "color": "bg" },
+            "root": {
+                "type": "stack",
+                "gap": 8.0,
+                "align": "stretch",
+                "justify": "start",
+                "label": "root-stack",
+                "children": [
+                    { "node": dark_box },
+                    {
+                        "node": {
+                            "type": "box",
+                            "theme": "dark",
+                            "label": "dark-gradient-box",
+                            "fill": {
+                                "type": "linearGradient",
+                                "start": { "x": 0.0, "y": 0.5 },
+                                "end": { "x": 1.0, "y": 0.5 },
+                                "stops": [
+                                    { "offset": 0.0, "color": "bg" },
+                                    { "offset": 1.0, "color": "darkOnly" }
+                                ]
+                            },
+                            "stroke": {
+                                "left": { "weight": 2.0, "color": "accent", "style": "dashed" }
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "text",
+                            "textStyle": "body",
+                            "label": "trailing-light-sibling",
+                            "runs": [{ "type": "text", "text": "still light" }]
+                        }
+                    }
+                ]
+            }
+        },
+        {
+            "type": "page",
+            "id": "dark-page",
+            "theme": "dark",
+            "fill": { "type": "solid", "color": "bg" },
+            "root": {
+                "type": "rule",
+                "direction": "horizontal",
+                "weight": 2.0,
+                "color": "#ff00aa",
+                "label": "dark-page-literal-rule"
+            }
+        }
+    ]));
+
+    let bound = bind_value(&doc, &fonts).unwrap();
+
+    // Document shell metadata preserved.
+    assert_eq!(bound.metadata.title.as_deref(), Some("FY26 Report"));
+    assert_eq!(bound.metadata.author.as_deref(), Some("Research"));
+    assert_eq!(bound.metadata.subject.as_deref(), Some("Bind Test"));
+    assert_eq!(bound.metadata.keywords, vec!["f10", "bind"]);
+    assert_eq!(
+        bound.default_page_size,
+        Size::new(pt(792.0), pt(612.0)).unwrap()
+    );
+    assert_eq!(bound.default_theme.as_str(), "light");
+
+    // Pages resolve fill under their active theme.
+    assert_eq!(bound.pages[0].active_theme.as_str(), "light");
+    assert_eq!(
+        bound.pages[0].fill,
+        Some(BoundFill::Solid(rgba(0xff, 0xff, 0xff, 0xff)))
+    );
+    assert_eq!(bound.pages[1].active_theme.as_str(), "dark");
+    assert_eq!(
+        bound.pages[1].fill,
+        Some(BoundFill::Solid(rgba(0x0f, 0x17, 0x2a, 0xff)))
+    );
+
+    // 1:1 pre-order NodeId arena preservation across all 12 nodes.
+    // 0: root-stack (page 0, light)
+    // 1: dark-box (page 0, dark)
+    // 2: inner stack (page 0, dark)
+    // 3: dark-text (page 0, dark)
+    // 4: dark-rule (page 0, dark)
+    // 5: reverted-light-box (page 0, light)
+    // 6: inner row (page 0, light)
+    // 7: light-literal-text (page 0, light)
+    // 8: light-rule (page 0, light)
+    // 9: dark-gradient-box (page 0, dark)
+    // 10: trailing-light-sibling (page 0, light)
+    // 11: dark-page-literal-rule (page 1, dark)
+    assert_eq!(bound.node_count(), 12);
+    assert!(bound.node(NodeId::new(12)).is_none());
+    for (idx, node) in bound.nodes().iter().enumerate() {
+        assert_eq!(node.id.as_usize(), idx);
+        assert_eq!(bound.node(node.id), Some(node));
+    }
+
+    let expected_meta: Vec<(usize, &str, Option<&str>, &str)> = vec![
+        (0, "pages[0].root", Some("root-stack"), "light"),
+        (
+            0,
+            "pages[0].root.children[0].node",
+            Some("dark-box"),
+            "dark",
+        ),
+        (0, "pages[0].root.children[0].node.child", None, "dark"),
+        (
+            0,
+            "pages[0].root.children[0].node.child.children[0].node",
+            Some("dark-text"),
+            "dark",
+        ),
+        (
+            0,
+            "pages[0].root.children[0].node.child.children[1].node",
+            Some("dark-rule"),
+            "dark",
+        ),
+        (
+            0,
+            "pages[0].root.children[0].node.child.children[2].node",
+            Some("reverted-light-box"),
+            "light",
+        ),
+        (
+            0,
+            "pages[0].root.children[0].node.child.children[2].node.child",
+            None,
+            "light",
+        ),
+        (
+            0,
+            "pages[0].root.children[0].node.child.children[2].node.child.children[0].node",
+            Some("light-literal-text"),
+            "light",
+        ),
+        (
+            0,
+            "pages[0].root.children[0].node.child.children[2].node.child.children[1].node",
+            Some("light-rule"),
+            "light",
+        ),
+        (
+            0,
+            "pages[0].root.children[1].node",
+            Some("dark-gradient-box"),
+            "dark",
+        ),
+        (
+            0,
+            "pages[0].root.children[2].node",
+            Some("trailing-light-sibling"),
+            "light",
+        ),
+        (1, "pages[1].root", Some("dark-page-literal-rule"), "dark"),
+    ];
+    for (idx, (page_idx, path, label, theme)) in expected_meta.into_iter().enumerate() {
+        let node = &bound.nodes()[idx];
+        assert_eq!(node.page_index, page_idx, "node {idx} page_index");
+        assert_eq!(node.ast_path, path, "node {idx} ast_path");
+        assert_eq!(node.label.as_deref(), label, "node {idx} label");
+        assert_eq!(node.active_theme.as_str(), theme, "node {idx} active_theme");
+    }
+
+    // Node 0: root-stack preserved.
+    let BoundNode::Stack(root_stack) = &bound.nodes()[0].kind else {
+        panic!("expected stack at node 0");
+    };
+    assert_eq!(root_stack.gap, pt(8.0));
+    assert_eq!(root_stack.align, Align::Stretch);
+    assert_eq!(root_stack.justify, Justify::Start);
+    assert_eq!(root_stack.children.len(), 3);
+    assert_eq!(root_stack.children[0].node, NodeId::new(1));
+    assert_eq!(root_stack.children[1].node, NodeId::new(9));
+    assert_eq!(root_stack.children[2].node, NodeId::new(10));
+
+    // Node 1: dark-box activated "dark" before fill & Uniform stroke.
+    let BoundNode::Box(dark_box) = &bound.nodes()[1].kind else {
+        panic!("expected box at node 1");
+    };
+    assert_eq!(dark_box.width, Some(pt(400.0)));
+    assert_eq!(
+        dark_box.padding,
+        ValidatedEdges {
+            top: pt(4.0),
+            right: pt(6.0),
+            bottom: pt(4.0),
+            left: pt(6.0),
+        }
+    );
+    assert_eq!(
+        dark_box.fill,
+        Some(BoundFill::Solid(rgba(0x0f, 0x17, 0x2a, 0xff)))
+    );
+    assert_eq!(
+        dark_box.stroke,
+        Some(BoundBoxStroke::Uniform(BoundStrokeSide {
+            weight: pt(1.0),
+            color: rgba(0x33, 0x41, 0x55, 0xff),
+            style: StrokeStyle::Solid,
+        }))
+    );
+    assert_eq!(dark_box.radius, pt(4.0));
+    assert!(dark_box.clip);
+    assert_eq!(dark_box.opacity, 0.9);
+    assert_eq!(dark_box.align, Align::Center);
+    assert_eq!(dark_box.valign, Align::End);
+    assert_eq!(dark_box.child, Some(NodeId::new(2)));
+
+    // Node 3: dark-text resolves under "dark" theme (font_stack, size, color).
+    let dark_theme = &bound.themes["dark"];
+    let light_theme = &bound.themes["light"];
+    assert_ne!(dark_theme.fonts["sans"], light_theme.fonts["sans"]);
+    let BoundNode::Text(dark_text) = &bound.nodes()[3].kind else {
+        panic!("expected text at node 3");
+    };
+    assert_eq!(dark_text.base_style.font_stack, dark_theme.fonts["sans"]);
+    assert_eq!(dark_text.base_style.size, pt(11.0));
+    assert_eq!(dark_text.base_style.weight, 500);
+    assert_eq!(dark_text.base_style.color, rgba(0xf8, 0xfa, 0xfc, 0xff));
+    assert_eq!(dark_text.leading, pt(15.0));
+
+    // Node 4: dark-rule resolves "darkOnly".
+    let BoundNode::Rule(dark_rule) = &bound.nodes()[4].kind else {
+        panic!("expected rule at node 4");
+    };
+    assert_eq!(dark_rule.direction, Direction::Horizontal);
+    assert_eq!(dark_rule.weight, pt(1.5));
+    assert_eq!(dark_rule.color, rgba(0x22, 0xc5, 0x5e, 0xff));
+    assert_eq!(dark_rule.style, StrokeStyle::Dashed);
+
+    // Node 5: reverted-light-box resolves LinearGradient (token + literal) and preserves PerSide
+    // even though `ink` and `#111827` resolve to the same concrete Rgba.
+    let BoundNode::Box(light_box) = &bound.nodes()[5].kind else {
+        panic!("expected box at node 5");
+    };
+    assert_eq!(
+        light_box.fill,
+        Some(BoundFill::LinearGradient {
+            start: ValidatedGradientPoint { x: 0.0, y: 0.0 },
+            end: ValidatedGradientPoint { x: 1.0, y: 1.0 },
+            stops: vec![
+                BoundGradientStop {
+                    offset: 0.0,
+                    color: rgba(0xe5, 0xe7, 0xeb, 0xff),
+                },
+                BoundGradientStop {
+                    offset: 1.0,
+                    color: rgba(0x12, 0x34, 0x56, 0x80),
+                },
+            ],
+        })
+    );
+    let ink_side = BoundStrokeSide {
+        weight: pt(1.0),
+        color: rgba(0x11, 0x18, 0x27, 0xff),
+        style: StrokeStyle::Solid,
+    };
+    assert_eq!(
+        light_box.stroke,
+        Some(BoundBoxStroke::PerSide(BoundBoxStrokeSides {
+            top: Some(ink_side),
+            right: Some(ink_side),
+            bottom: Some(ink_side),
+            left: Some(ink_side),
+        }))
+    );
+
+    // Node 6: row preserves flex slot.
+    let BoundNode::Row(inner_row) = &bound.nodes()[6].kind else {
+        panic!("expected row at node 6");
+    };
+    assert_eq!(inner_row.children[0].size, ValidatedSlotSize::Flex(1.0));
+    assert_eq!(inner_row.children[1].size, ValidatedSlotSize::Auto);
+
+    // Node 7: light-literal-text inherits light font_stack while keeping literal #abcdef color.
+    let BoundNode::Text(light_literal_text) = &bound.nodes()[7].kind else {
+        panic!("expected text at node 7");
+    };
+    assert_eq!(
+        light_literal_text.base_style.font_stack,
+        light_theme.fonts["sans"]
+    );
+    assert_eq!(
+        light_literal_text.base_style.color,
+        rgba(0xab, 0xcd, 0xef, 0xff)
+    );
+
+    // Node 8: light-rule resolves light "accent".
+    let BoundNode::Rule(light_rule) = &bound.nodes()[8].kind else {
+        panic!("expected rule at node 8");
+    };
+    assert_eq!(light_rule.direction, Direction::Vertical);
+    assert_eq!(light_rule.color, rgba(0x25, 0x63, 0xeb, 0xff));
+    assert_eq!(light_rule.style, StrokeStyle::Dotted);
+
+    // Node 9: dark-gradient-box resolves dark LinearGradient tokens and partial PerSide stroke.
+    let BoundNode::Box(dark_grad_box) = &bound.nodes()[9].kind else {
+        panic!("expected box at node 9");
+    };
+    assert_eq!(
+        dark_grad_box.fill,
+        Some(BoundFill::LinearGradient {
+            start: ValidatedGradientPoint { x: 0.0, y: 0.5 },
+            end: ValidatedGradientPoint { x: 1.0, y: 0.5 },
+            stops: vec![
+                BoundGradientStop {
+                    offset: 0.0,
+                    color: rgba(0x0f, 0x17, 0x2a, 0xff),
+                },
+                BoundGradientStop {
+                    offset: 1.0,
+                    color: rgba(0x22, 0xc5, 0x5e, 0xff),
+                },
+            ],
+        })
+    );
+    assert_eq!(
+        dark_grad_box.stroke,
+        Some(BoundBoxStroke::PerSide(BoundBoxStrokeSides {
+            top: None,
+            right: None,
+            bottom: None,
+            left: Some(BoundStrokeSide {
+                weight: pt(2.0),
+                color: rgba(0x38, 0xbd, 0xf8, 0xff),
+                style: StrokeStyle::Dashed,
+            }),
+        }))
+    );
+
+    // Node 10: trailing-light-sibling stays in "light" theme.
+    let BoundNode::Text(trailing_text) = &bound.nodes()[10].kind else {
+        panic!("expected text at node 10");
+    };
+    assert_eq!(
+        trailing_text.base_style.font_stack,
+        light_theme.fonts["sans"]
+    );
+    assert_eq!(trailing_text.base_style.color, rgba(0x11, 0x18, 0x27, 0xff));
+    assert_eq!(trailing_text.base_style.size, pt(10.0));
+
+    // Node 11: dark page literal rule preserves literal #ff00aa.
+    let BoundNode::Rule(dark_page_rule) = &bound.nodes()[11].kind else {
+        panic!("expected rule at node 11");
+    };
+    assert_eq!(dark_page_rule.color, rgba(0xff, 0x00, 0xaa, 0xff));
+}
+
+// -----------------------------------------------------------------------------
+// Scenario 3: Inline style cascading, link identity, and empty-run hygiene
+// -----------------------------------------------------------------------------
+
+#[test]
+fn scenario_3_inline_cascading_link_identity_and_empty_run_hygiene() {
+    let fonts = default_latin_fonts();
+    let doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "id": "p1",
+            "root": {
+                "type": "stack",
+                "children": [
+                    // Node 1: explicit strongWeight/strongColor, text.color override, link + strong,
+                    // strong + link, adjacent links with identical href, empty link, full span axes.
+                    {
+                        "node": {
+                            "type": "text",
+                            "textStyle": "body",
+                            "color": "muted",
+                            "align": "center",
+                            "runs": [
+                                { "type": "text", "text": "" },
+                                { "type": "text", "text": "base " },
+                                { "type": "strong", "runs": [
+                                    { "type": "text", "text": "strong" },
+                                    { "type": "link", "href": "https://a.example", "runs": [
+                                        { "type": "text", "text": "link-in-strong" }
+                                    ]}
+                                ]},
+                                { "type": "link", "href": "https://empty.example", "runs": [
+                                    { "type": "text", "text": "" },
+                                    { "type": "strong", "runs": [{ "type": "text", "text": "" }] }
+                                ]},
+                                { "type": "link", "href": "https://same.example", "runs": [
+                                    { "type": "text", "text": "first " },
+                                    { "type": "strong", "runs": [{ "type": "text", "text": "bold" }] }
+                                ]},
+                                { "type": "link", "href": "https://same.example", "runs": [
+                                    { "type": "text", "text": "" },
+                                    { "type": "text", "text": "second" }
+                                ]},
+                                { "type": "emph", "runs": [
+                                    { "type": "text", "text": "em " },
+                                    { "type": "span", "style": {
+                                        "fontRole": "mono",
+                                        "size": 8.5,
+                                        "weight": 500,
+                                        "italic": false,
+                                        "letterSpacing": -0.25,
+                                        "color": "#ef4444",
+                                        "tnum": true
+                                    }, "runs": [
+                                        { "type": "text", "text": "unitalic" }
+                                    ]},
+                                    { "type": "span", "style": { "color": "accent" }, "runs": [
+                                        { "type": "text", "text": "token-color" }
+                                    ]}
+                                ]},
+                                { "type": "sup", "runs": [{ "type": "text", "text": "1" }] }
+                            ]
+                        }
+                    },
+                    // Node 2: omitted strongWeight over base weight 400 (becomes 700),
+                    // omitted strongWeight inside span(weight: 850) (stays 850),
+                    // linkUnderline: false + omitted linkColor (inherits current color).
+                    {
+                        "node": {
+                            "type": "text",
+                            "textStyle": "bodyDefaultStrong",
+                            "color": "accent",
+                            "runs": [
+                                { "type": "strong", "runs": [{ "type": "text", "text": "700" }] },
+                                { "type": "span", "style": { "weight": 850, "tnum": false }, "runs": [
+                                    { "type": "strong", "runs": [{ "type": "text", "text": "850" }] }
+                                ]},
+                                { "type": "link", "href": "https://no-underline.example", "runs": [
+                                    { "type": "text", "text": "plain-link" }
+                                ]}
+                            ]
+                        }
+                    },
+                    // Node 3: omitted strongWeight over base weight 800 (stays 800, does not drop to 700),
+                    // italic base cleared by span(italic: false), empty span coalesces with adjacent text.
+                    {
+                        "node": {
+                            "type": "text",
+                            "textStyle": "heavy",
+                            "runs": [
+                                { "type": "strong", "runs": [{ "type": "text", "text": "still-800" }] },
+                                { "type": "span", "style": {}, "runs": [{ "type": "text", "text": "-coalesced" }] },
+                                { "type": "span", "style": { "italic": false }, "runs": [{ "type": "text", "text": "upright" }] }
+                            ]
+                        }
+                    },
+                    // Node 4: empty runs: [].
+                    {
+                        "node": {
+                            "type": "text",
+                            "textStyle": "body",
+                            "runs": []
+                        }
+                    },
+                    // Node 5: only empty text & empty wrappers.
+                    {
+                        "node": {
+                            "type": "text",
+                            "textStyle": "heavy",
+                            "color": "#010203",
+                            "runs": [
+                                { "type": "text", "text": "" },
+                                { "type": "link", "href": "https://unused.example", "runs": [] },
+                                { "type": "strong", "runs": [{ "type": "text", "text": "" }] }
+                            ]
+                        }
+                    }
+                ]
+            }
+        }
+    ]));
+
+    let bound = bind_value(&doc, &fonts).unwrap();
+    let light = &bound.themes["light"];
+    let sans = light.fonts["sans"];
+    let mono = light.fonts["mono"];
+
+    // Node 1 assertions.
+    let BoundNode::Text(t1) = &bound.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected text at node 1");
+    };
+    let t1_base = BoundRunStyle {
+        font_stack: sans,
+        size: pt(10.0),
+        weight: 400,
+        italic: false,
+        letter_spacing: Pt::ZERO,
+        color: rgba(0x6b, 0x72, 0x80, 0xff), // muted override
+        tnum: false,
+        underline: false,
+        superscript: false,
+    };
+    assert_eq!(t1.align, TextAlign::Center);
+    assert_eq!(t1.base_style, t1_base);
+    assert_eq!(t1.leading, pt(14.0));
+    // Empty link omitted; 3 non-empty links allocated densely in order.
+    assert_eq!(
+        t1.links,
+        vec![
+            BoundLinkTarget::External("https://a.example".to_owned()),
+            BoundLinkTarget::External("https://same.example".to_owned()),
+            BoundLinkTarget::External("https://same.example".to_owned()),
+        ]
+    );
+    assert_eq!(
+        t1.runs,
+        vec![
+            BoundTextRun {
+                text: "base ".to_owned(),
+                style: t1_base,
+                link_index: None,
+            },
+            BoundTextRun {
+                text: "strong".to_owned(),
+                style: BoundRunStyle {
+                    weight: 600,
+                    color: rgba(0x00, 0x00, 0x00, 0xff),
+                    ..t1_base
+                },
+                link_index: None,
+            },
+            // Link inside strong: keeps weight 600, inner linkColor & linkUnderline win.
+            BoundTextRun {
+                text: "link-in-strong".to_owned(),
+                style: BoundRunStyle {
+                    weight: 600,
+                    color: rgba(0x25, 0x63, 0xeb, 0xff),
+                    underline: true,
+                    ..t1_base
+                },
+                link_index: Some(0),
+            },
+            // First of two adjacent links with identical href.
+            BoundTextRun {
+                text: "first ".to_owned(),
+                style: BoundRunStyle {
+                    color: rgba(0x25, 0x63, 0xeb, 0xff),
+                    underline: true,
+                    ..t1_base
+                },
+                link_index: Some(1),
+            },
+            // Strong inside first link: shares link_index Some(1), inner strongWeight & strongColor win, keeps underline.
+            BoundTextRun {
+                text: "bold".to_owned(),
+                style: BoundRunStyle {
+                    weight: 600,
+                    color: rgba(0x00, 0x00, 0x00, 0xff),
+                    underline: true,
+                    ..t1_base
+                },
+                link_index: Some(1),
+            },
+            // Second adjacent link with identical href: distinct link_index Some(2).
+            BoundTextRun {
+                text: "second".to_owned(),
+                style: BoundRunStyle {
+                    color: rgba(0x25, 0x63, 0xeb, 0xff),
+                    underline: true,
+                    ..t1_base
+                },
+                link_index: Some(2),
+            },
+            BoundTextRun {
+                text: "em ".to_owned(),
+                style: BoundRunStyle {
+                    italic: true,
+                    ..t1_base
+                },
+                link_index: None,
+            },
+            // Span inside emph overrides all 7 axes including italic: false.
+            BoundTextRun {
+                text: "unitalic".to_owned(),
+                style: BoundRunStyle {
+                    font_stack: mono,
+                    size: pt(8.5),
+                    weight: 500,
+                    italic: false,
+                    letter_spacing: pt(-0.25),
+                    color: rgba(0xef, 0x44, 0x44, 0xff),
+                    tnum: true,
+                    underline: false,
+                    superscript: false,
+                },
+                link_index: None,
+            },
+            // Span with token color inside emph inherits italic: true and resolves color token.
+            BoundTextRun {
+                text: "token-color".to_owned(),
+                style: BoundRunStyle {
+                    italic: true,
+                    color: rgba(0x25, 0x63, 0xeb, 0xff),
+                    ..t1_base
+                },
+                link_index: None,
+            },
+            // Sup preserves size and leading.
+            BoundTextRun {
+                text: "1".to_owned(),
+                style: BoundRunStyle {
+                    superscript: true,
+                    ..t1_base
+                },
+                link_index: None,
+            },
+        ]
+    );
+
+    // Node 2 assertions: omitted strongWeight (400 -> 700, 850 -> 850), linkUnderline: false.
+    let BoundNode::Text(t2) = &bound.node(NodeId::new(2)).unwrap().kind else {
+        panic!("expected text at node 2");
+    };
+    let t2_base = BoundRunStyle {
+        font_stack: sans,
+        size: pt(10.0),
+        weight: 400,
+        italic: false,
+        letter_spacing: pt(0.25),
+        color: rgba(0x25, 0x63, 0xeb, 0xff),
+        tnum: true,
+        underline: false,
+        superscript: false,
+    };
+    assert_eq!(t2.base_style, t2_base);
+    assert_eq!(
+        t2.links,
+        vec![BoundLinkTarget::External(
+            "https://no-underline.example".to_owned()
+        )]
+    );
+    assert_eq!(
+        t2.runs,
+        vec![
+            BoundTextRun {
+                text: "700".to_owned(),
+                style: BoundRunStyle {
+                    weight: 700,
+                    ..t2_base
+                },
+                link_index: None,
+            },
+            BoundTextRun {
+                text: "850".to_owned(),
+                style: BoundRunStyle {
+                    weight: 850,
+                    tnum: false,
+                    ..t2_base
+                },
+                link_index: None,
+            },
+            BoundTextRun {
+                text: "plain-link".to_owned(),
+                style: BoundRunStyle {
+                    underline: false,
+                    ..t2_base
+                },
+                link_index: Some(0),
+            },
+        ]
+    );
+
+    // Node 3 assertions: base weight 800 stays 800 under strong, coalesces with empty span.
+    let BoundNode::Text(t3) = &bound.node(NodeId::new(3)).unwrap().kind else {
+        panic!("expected text at node 3");
+    };
+    let t3_base = BoundRunStyle {
+        font_stack: sans,
+        size: pt(16.0),
+        weight: 800,
+        italic: true,
+        letter_spacing: pt(-0.5),
+        color: rgba(0x11, 0x18, 0x27, 0xff),
+        tnum: false,
+        underline: false,
+        superscript: false,
+    };
+    assert_eq!(t3.base_style, t3_base);
+    assert_eq!(
+        t3.runs,
+        vec![
+            BoundTextRun {
+                text: "still-800-coalesced".to_owned(),
+                style: t3_base,
+                link_index: None,
+            },
+            BoundTextRun {
+                text: "upright".to_owned(),
+                style: BoundRunStyle {
+                    italic: false,
+                    ..t3_base
+                },
+                link_index: None,
+            },
+        ]
+    );
+
+    // Node 4 & Node 5: empty runs omitted while base_style and leading are preserved.
+    let BoundNode::Text(t4) = &bound.node(NodeId::new(4)).unwrap().kind else {
+        panic!("expected text at node 4");
+    };
+    assert!(t4.runs.is_empty());
+    assert!(t4.links.is_empty());
+    assert_eq!(t4.leading, pt(14.0));
+    assert_eq!(t4.base_style.color, rgba(0x11, 0x18, 0x27, 0xff));
+
+    let BoundNode::Text(t5) = &bound.node(NodeId::new(5)).unwrap().kind else {
+        panic!("expected text at node 5");
+    };
+    assert!(t5.runs.is_empty());
+    assert!(t5.links.is_empty());
+    assert_eq!(t5.leading, pt(20.0));
+    assert_eq!(t5.base_style.color, rgba(0x01, 0x02, 0x03, 0xff));
+    assert_eq!(t5.base_style.weight, 800);
+    assert!(t5.base_style.italic);
+}
+
+#[test]
+fn scenario_3_adjacent_links_with_identical_style_and_href_do_not_coalesce() {
+    let fonts = default_latin_fonts();
+    let doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "root": {
+                "type": "text",
+                "textStyle": "body",
+                "runs": [
+                    { "type": "link", "href": "https://example.com", "runs": [{ "type": "text", "text": "one" }] },
+                    { "type": "link", "href": "https://example.com", "runs": [{ "type": "text", "text": "two" }] }
+                ]
+            }
+        }
+    ]));
+
+    let bound = bind_value(&doc, &fonts).unwrap();
+    let BoundNode::Text(text) = &bound.node(NodeId::new(0)).unwrap().kind else {
+        panic!("expected text node");
+    };
+    assert_eq!(text.runs.len(), 2);
+    assert_eq!(text.runs[0].text, "one");
+    assert_eq!(text.runs[0].link_index, Some(0));
+    assert_eq!(text.runs[1].text, "two");
+    assert_eq!(text.runs[1].link_index, Some(1));
+    assert_eq!(text.runs[0].style, text.runs[1].style);
+    assert_eq!(
+        text.links,
+        vec![
+            BoundLinkTarget::External("https://example.com".to_owned()),
+            BoundLinkTarget::External("https://example.com".to_owned()),
+        ]
+    );
+}
+
+// -----------------------------------------------------------------------------
+// Scenario 4: Hermetic font stack binding, case-folding, deterministic interning
+// -----------------------------------------------------------------------------
+
+#[test]
+fn scenario_4_hermetic_font_stack_case_folding_and_deterministic_interning() {
+    let fonts = default_latin_fonts();
+    // Raw JSON preserves exact `IndexMap` key insertion order (`light` -> `dark`, `sans` -> `mixed`).
+    let raw = r##"{
+        "defaultPageSize": { "width": 792.0, "height": 612.0 },
+        "themes": {
+            "light": {
+                "colors": { "ink": "#111827" },
+                "fonts": {
+                    "sans": ["instrument sans"],
+                    "mixed": ["Instrument Sans", "ibm plex mono"]
+                },
+                "textStyles": {
+                    "body": {
+                        "fontRole": "sans",
+                        "size": 10.0,
+                        "weight": 400,
+                        "leading": 14.0,
+                        "color": "ink"
+                    }
+                }
+            },
+            "dark": {
+                "colors": { "ink": "#f8fafc" },
+                "fonts": {
+                    "sans": ["INSTRUMENT SANS"],
+                    "mixed": ["instrument sans", "IBM PLEX MONO"],
+                    "reversed": ["IBM Plex Mono", "Instrument Sans"]
+                },
+                "textStyles": {
+                    "body": {
+                        "fontRole": "mixed",
+                        "size": 10.0,
+                        "weight": 400,
+                        "leading": 14.0,
+                        "color": "ink"
+                    }
+                }
+            }
+        },
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "root": {
+                    "type": "text",
+                    "textStyle": "body",
+                    "runs": [{ "type": "text", "text": "hello" }]
+                }
+            }
+        ]
+    }"##;
+
+    let validated = ingest_json(raw).unwrap();
+
+    let bound_a = bind_document(&validated, &fonts).unwrap();
+    let bound_b = bind_document(&validated, &fonts).unwrap();
+    assert_eq!(bound_a, bound_b);
+
+    let expected_sans_faces = fonts.family_faces("Instrument Sans").unwrap().to_vec();
+    let expected_mono_faces = fonts.family_faces("IBM Plex Mono").unwrap().to_vec();
+    assert_eq!(expected_sans_faces.len(), 6);
+    assert_eq!(expected_mono_faces.len(), 2);
+
+    // First-seen deterministic interning:
+    // 0: ["Instrument Sans"] (shared by light.sans and dark.sans)
+    // 1: ["Instrument Sans", "IBM Plex Mono"] (shared by light.mixed and dark.mixed)
+    // 2: ["IBM Plex Mono", "Instrument Sans"] (dark.reversed)
+    assert_eq!(bound_a.font_stacks().len(), 3);
+    assert_eq!(bound_a.themes["light"].fonts["sans"], FontStackId::new(0));
+    assert_eq!(bound_a.themes["dark"].fonts["sans"], FontStackId::new(0));
+    assert_eq!(bound_a.themes["light"].fonts["mixed"], FontStackId::new(1));
+    assert_eq!(bound_a.themes["dark"].fonts["mixed"], FontStackId::new(1));
+    assert_eq!(
+        bound_a.themes["dark"].fonts["reversed"],
+        FontStackId::new(2)
+    );
+    assert_eq!(FontStackId::new(2).as_usize(), 2);
+    assert_eq!(bound_a.font_stack(FontStackId::new(3)), None);
+
+    assert_eq!(
+        bound_a.font_stack(FontStackId::new(0)),
+        Some(&BoundFontStack {
+            families: vec![BoundFontFamily {
+                canonical_name: "Instrument Sans".to_owned(),
+                face_ids: expected_sans_faces.clone(),
+            }],
+        })
+    );
+    assert_eq!(
+        bound_a.font_stack(FontStackId::new(1)),
+        Some(&BoundFontStack {
+            families: vec![
+                BoundFontFamily {
+                    canonical_name: "Instrument Sans".to_owned(),
+                    face_ids: expected_sans_faces.clone(),
+                },
+                BoundFontFamily {
+                    canonical_name: "IBM Plex Mono".to_owned(),
+                    face_ids: expected_mono_faces.clone(),
+                },
+            ],
+        })
+    );
+    assert_eq!(
+        bound_a.font_stack(FontStackId::new(2)),
+        Some(&BoundFontStack {
+            families: vec![
+                BoundFontFamily {
+                    canonical_name: "IBM Plex Mono".to_owned(),
+                    face_ids: expected_mono_faces,
+                },
+                BoundFontFamily {
+                    canonical_name: "Instrument Sans".to_owned(),
+                    face_ids: expected_sans_faces,
+                },
+            ],
+        })
+    );
+}
+
+// -----------------------------------------------------------------------------
+// Scenario 5: Fail-fast UNKNOWN_FONT_FAMILY across referenced and unused themes
+// -----------------------------------------------------------------------------
+
+#[test]
+fn scenario_5_fail_fast_unknown_font_family_and_deterministic_ordering() {
+    let fonts = default_latin_fonts();
+    let empty_fonts = FontSet::new();
+
+    // (a) Unregistered family in primary slot [0] (including common OS font names: zero host fallback).
+    let primary_missing = json!({
+        "defaultPageSize": { "width": 792.0, "height": 612.0 },
+        "themes": {
+            "light": {
+                "colors": { "ink": "#111827" },
+                "fonts": { "sans": ["Arial", "Instrument Sans"] },
+                "textStyles": {}
+            }
+        },
+        "defaultTheme": "light",
+        "pages": [{ "type": "page" }]
+    });
+    let err = bind_value(&primary_missing, &fonts).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::UnknownFontFamily);
+    assert_eq!(
+        serde_json::to_string(&err.code()).unwrap(),
+        "\"UNKNOWN_FONT_FAMILY\""
+    );
+    assert_eq!(err.ast_path(), Some("themes[\"light\"].fonts[\"sans\"][0]"));
+    let F10Error::UnknownFontFamily {
+        ast_path,
+        theme,
+        role,
+        family,
+    } = err
+    else {
+        panic!("expected UnknownFontFamily, got {err:?}");
+    };
+    assert_eq!(ast_path, "themes[\"light\"].fonts[\"sans\"][0]");
+    assert_eq!(theme, "light");
+    assert_eq!(role, "sans");
+    assert_eq!(family, "Arial");
+
+    // (b) Unregistered family in fallback slot [1].
+    let fallback_missing = json!({
+        "defaultPageSize": { "width": 792.0, "height": 612.0 },
+        "themes": {
+            "light": {
+                "colors": { "ink": "#111827" },
+                "fonts": { "sans": ["Instrument Sans", "Missing Fallback"] },
+                "textStyles": {}
+            }
+        },
+        "defaultTheme": "light",
+        "pages": [{ "type": "page" }]
+    });
+    let err = bind_value(&fallback_missing, &fonts).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::UnknownFontFamily);
+    assert_eq!(err.ast_path(), Some("themes[\"light\"].fonts[\"sans\"][1]"));
+    let F10Error::UnknownFontFamily {
+        theme,
+        role,
+        family,
+        ..
+    } = err
+    else {
+        panic!("expected UnknownFontFamily, got {err:?}");
+    };
+    assert_eq!(theme, "light");
+    assert_eq!(role, "sans");
+    assert_eq!(family, "Missing Fallback");
+
+    // (c) Unused theme with escapable characters (quotes and backslashes) in theme & role keys.
+    let raw_theme_key = "brand\"quote\\slash";
+    let raw_role_key = "mono\"role\\1";
+    let unused_escaped = json!({
+        "defaultPageSize": { "width": 792.0, "height": 612.0 },
+        "themes": {
+            "light": {
+                "colors": { "ink": "#111827" },
+                "fonts": { "sans": ["Instrument Sans"] },
+                "textStyles": {}
+            },
+            "brand\"quote\\slash": {
+                "colors": { "ink": "#ffffff" },
+                "fonts": {
+                    "mono\"role\\1": ["Instrument Sans", "NoSuchFont"]
+                },
+                "textStyles": {}
+            }
+        },
+        "defaultTheme": "light",
+        "pages": [{ "type": "page" }]
+    });
+    let err = bind_value(&unused_escaped, &fonts).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::UnknownFontFamily);
+    let expected_escaped = "themes[\"brand\\\"quote\\\\slash\"].fonts[\"mono\\\"role\\\\1\"][1]";
+    assert_eq!(err.ast_path(), Some(expected_escaped));
+    let F10Error::UnknownFontFamily {
+        ast_path,
+        theme,
+        role,
+        family,
+    } = err
+    else {
+        panic!("expected UnknownFontFamily, got {err:?}");
+    };
+    assert_eq!(ast_path, expected_escaped);
+    assert_eq!(theme, raw_theme_key);
+    assert_eq!(role, raw_role_key);
+    assert_eq!(family, "NoSuchFont");
+
+    // (d) Empty FontSet::new() rejects even bundled Latin families and OS fonts.
+    for candidate in ["Instrument Sans", "DejaVu Sans", "Helvetica"] {
+        let doc = json!({
+            "defaultPageSize": { "width": 792.0, "height": 612.0 },
+            "themes": {
+                "light": {
+                    "colors": {},
+                    "fonts": { "sans": [candidate] },
+                    "textStyles": {}
+                }
+            },
+            "defaultTheme": "light",
+            "pages": [{ "type": "page" }]
+        });
+        let err = bind_value(&doc, &empty_fonts).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::UnknownFontFamily);
+        assert_eq!(err.ast_path(), Some("themes[\"light\"].fonts[\"sans\"][0]"));
+        let F10Error::UnknownFontFamily { family, .. } = err else {
+            panic!("expected UnknownFontFamily");
+        };
+        assert_eq!(family, candidate);
+    }
+
+    // (e) Deterministic first-failure ordering: IndexMap theme -> fontRole -> stack index.
+    let multi_fail_json = r#"{
+        "defaultPageSize": { "width": 792.0, "height": 612.0 },
+        "themes": {
+            "zeta": {
+                "colors": {},
+                "fonts": {
+                    "roleB": ["Instrument Sans", "FirstMissing", "SecondMissing"],
+                    "roleA": ["LaterRoleMissing"]
+                },
+                "textStyles": {}
+            },
+            "alpha": {
+                "colors": {},
+                "fonts": {
+                    "sans": ["LaterThemeMissing"]
+                },
+                "textStyles": {}
+            }
+        },
+        "defaultTheme": "alpha",
+        "pages": [{ "type": "page" }]
+    }"#;
+    let validated = ingest_json(multi_fail_json).unwrap();
+    let err1 = bind_document(&validated, &fonts).unwrap_err();
+    let err2 = bind_document(&validated, &fonts).unwrap_err();
+    assert_eq!(err1.to_string(), err2.to_string());
+    assert_eq!(
+        err1.ast_path(),
+        Some("themes[\"zeta\"].fonts[\"roleB\"][1]")
+    );
+    let F10Error::UnknownFontFamily {
+        theme,
+        role,
+        family,
+        ..
+    } = err1
+    else {
+        panic!("expected UnknownFontFamily");
+    };
+    assert_eq!(theme, "zeta");
+    assert_eq!(role, "roleB");
+    assert_eq!(family, "FirstMissing");
+}
+
+// -----------------------------------------------------------------------------
+// Scenario 6: Minimal theme with empty fonts map against empty FontSet
+// -----------------------------------------------------------------------------
+
+#[test]
+fn scenario_6_minimal_theme_with_empty_fonts_map_succeeds_on_empty_font_set() {
+    let empty_fonts = FontSet::new();
+    let doc = json!({
+        "defaultPageSize": { "width": 612.0, "height": 792.0 },
+        "themes": {
+            "minimal": {
+                "colors": {
+                    "surface": "#f8fafc",
+                    "border": "#cbd5e1",
+                    "line": "#0f172a"
+                },
+                "fonts": {},
+                "textStyles": {}
+            }
+        },
+        "defaultTheme": "minimal",
+        "pages": [
+            {
+                "type": "page",
+                "fill": { "type": "solid", "color": "surface" },
+                "root": {
+                    "type": "box",
+                    "fill": { "type": "solid", "color": "surface" },
+                    "stroke": {
+                        "bottom": { "weight": 1.0, "color": "border", "style": "solid" }
+                    },
+                    "child": {
+                        "type": "rule",
+                        "direction": "horizontal",
+                        "weight": 0.75,
+                        "color": "line",
+                        "style": "dotted"
+                    }
+                }
+            }
+        ]
+    });
+
+    let bound = bind_value(&doc, &empty_fonts).unwrap();
+
+    assert!(bound.font_stacks().is_empty());
+    assert_eq!(bound.font_stack(FontStackId::new(0)), None);
+    assert_eq!(bound.pages.len(), 1);
+    assert_eq!(bound.pages[0].page_number, "1");
+    assert_eq!(
+        bound.pages[0].fill,
+        Some(BoundFill::Solid(rgba(0xf8, 0xfa, 0xfc, 0xff)))
+    );
+
+    let BoundNode::Box(box_node) = &bound.node(NodeId::new(0)).unwrap().kind else {
+        panic!("expected box at node 0");
+    };
+    assert_eq!(
+        box_node.fill,
+        Some(BoundFill::Solid(rgba(0xf8, 0xfa, 0xfc, 0xff)))
+    );
+    assert_eq!(
+        box_node.stroke,
+        Some(BoundBoxStroke::PerSide(BoundBoxStrokeSides {
+            top: None,
+            right: None,
+            bottom: Some(BoundStrokeSide {
+                weight: pt(1.0),
+                color: rgba(0xcb, 0xd5, 0xe1, 0xff),
+                style: StrokeStyle::Solid,
+            }),
+            left: None,
+        }))
+    );
+
+    let BoundNode::Rule(rule_node) = &bound.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected rule at node 1");
+    };
+    assert_eq!(rule_node.direction, Direction::Horizontal);
+    assert_eq!(rule_node.weight, pt(0.75));
+    assert_eq!(rule_node.color, rgba(0x0f, 0x17, 0x2a, 0xff));
+    assert_eq!(rule_node.style, StrokeStyle::Dotted);
+}

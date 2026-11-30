@@ -1,9 +1,8 @@
 //! Pass 1 validation and lowering from canonical `DocumentSpec` into `ValidatedDocument`.
 
-use std::fmt::Write as _;
-
 use indexmap::IndexMap;
 
+use crate::compiler::format_map_key;
 use crate::compiler::ingest::url::validate_external_url;
 use crate::compiler::ingest::{
     IndexedNode, ValidatedBox, ValidatedBoxStroke, ValidatedBoxStrokeSides, ValidatedDocument,
@@ -1262,25 +1261,4 @@ fn validate_font_weight(weight: u16, ast_path: &str) -> Result<u16, F10Error> {
 
 fn normalize_zero(value: f32) -> f32 {
     if value == 0.0 { 0.0 } else { value }
-}
-
-fn format_map_key(parent: &str, key: &str) -> String {
-    let mut out = String::with_capacity(parent.len() + key.len() + 4);
-    out.push_str(parent);
-    out.push_str("[\"");
-    for ch in key.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if c.is_control() => {
-                let _ = write!(out, "\\u{:04x}", u32::from(c));
-            }
-            c => out.push(c),
-        }
-    }
-    out.push_str("\"]");
-    out
 }

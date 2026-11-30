@@ -59,6 +59,7 @@ pub enum ErrorCode {
     UnknownTheme,
     UnknownColorToken,
     UnknownFontRole,
+    UnknownFontFamily,
     UnknownTextStyle,
     UnknownPageRef,
     InvalidBoxSizing,
@@ -116,6 +117,13 @@ pub enum F10Error {
         theme: String,
         role: String,
     },
+    #[error("unknown font family `{family}` for role `{role}` in theme `{theme}` at `{ast_path}`")]
+    UnknownFontFamily {
+        ast_path: String,
+        theme: String,
+        role: String,
+        family: String,
+    },
     #[error("unknown text style `{style}` in theme `{theme}` at `{ast_path}`")]
     UnknownTextStyle {
         ast_path: String,
@@ -162,6 +170,7 @@ impl F10Error {
             Self::UnknownTheme { .. } => ErrorCode::UnknownTheme,
             Self::UnknownColorToken { .. } => ErrorCode::UnknownColorToken,
             Self::UnknownFontRole { .. } => ErrorCode::UnknownFontRole,
+            Self::UnknownFontFamily { .. } => ErrorCode::UnknownFontFamily,
             Self::UnknownTextStyle { .. } => ErrorCode::UnknownTextStyle,
             Self::UnknownPageRef { .. } => ErrorCode::UnknownPageRef,
             Self::InvalidBoxSizing { .. } => ErrorCode::InvalidBoxSizing,
@@ -191,6 +200,7 @@ impl F10Error {
             | Self::UnknownTheme { ast_path, .. }
             | Self::UnknownColorToken { ast_path, .. }
             | Self::UnknownFontRole { ast_path, .. }
+            | Self::UnknownFontFamily { ast_path, .. }
             | Self::UnknownTextStyle { ast_path, .. }
             | Self::UnknownPageRef { ast_path, .. }
             | Self::InvalidBoxSizing { ast_path, .. }
@@ -355,6 +365,18 @@ mod tests {
                 "\"UNKNOWN_FONT_ROLE\"",
                 Some("themes[\"light\"].textStyles[\"body\"].fontRole"),
                 "serif",
+            ),
+            (
+                F10Error::UnknownFontFamily {
+                    ast_path: "themes[\"light\"].fonts[\"sans\"][0]".to_owned(),
+                    theme: "light".to_owned(),
+                    role: "sans".to_owned(),
+                    family: "Arial".to_owned(),
+                },
+                ErrorCode::UnknownFontFamily,
+                "\"UNKNOWN_FONT_FAMILY\"",
+                Some("themes[\"light\"].fonts[\"sans\"][0]"),
+                "unknown font family `Arial` for role `sans` in theme `light` at `themes[\"light\"].fonts[\"sans\"][0]`",
             ),
             (
                 F10Error::UnknownTextStyle {
