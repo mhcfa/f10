@@ -1,0 +1,313 @@
+//! Pass 1 ingest output: validated, `NodeId`-indexed internal AST.
+
+mod url;
+mod validate;
+
+#[cfg(test)]
+mod tests;
+
+use indexmap::IndexMap;
+
+use crate::error::F10Error;
+use crate::geometry::{Pt, Size};
+use crate::id::NodeId;
+use crate::spec::{
+    Align, ColorId, ColorSpec, Direction, DocumentSpec, FontRoleId, Justify, PageId, Rgba,
+    StrokeStyle, TextAlign, TextStyleId, ThemeId,
+};
+
+/// Parses canonical `DocumentSpec` JSON and validates all Pass 1 invariants.
+pub(crate) fn ingest_json(json: &str) -> Result<ValidatedDocument, F10Error> {
+    let spec: DocumentSpec = serde_json::from_str(json).map_err(|err| F10Error::InvalidJson {
+        message: err.to_string(),
+    })?;
+    validate_document(&spec)
+}
+
+/// Validates a canonical `DocumentSpec` and lowers it into a `NodeId`-indexed arena.
+pub(crate) fn validate_document(spec: &DocumentSpec) -> Result<ValidatedDocument, F10Error> {
+    validate::validate_document(spec)
+}
+
+/// Validated Pass 1 document with dense pre-order `NodeId` arena.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedDocument {
+    pub metadata: ValidatedMetadata,
+    pub default_page_size: Size,
+    pub themes: IndexMap<ThemeId, ValidatedTheme>,
+    pub default_theme: ThemeId,
+    pub pages: Vec<ValidatedPage>,
+    pub page_index_by_id: IndexMap<PageId, usize>,
+    nodes: Vec<IndexedNode>,
+}
+
+impl ValidatedDocument {
+    pub(super) fn new(
+        metadata: ValidatedMetadata,
+        default_page_size: Size,
+        themes: IndexMap<ThemeId, ValidatedTheme>,
+        default_theme: ThemeId,
+        pages: Vec<ValidatedPage>,
+        page_index_by_id: IndexMap<PageId, usize>,
+        nodes: Vec<IndexedNode>,
+    ) -> Self {
+        Self {
+            metadata,
+            default_page_size,
+            themes,
+            default_theme,
+            pages,
+            page_index_by_id,
+            nodes,
+        }
+    }
+
+    pub(crate) fn nodes(&self) -> &[IndexedNode] {
+        &self.nodes
+    }
+
+    pub(crate) fn node(&self, id: NodeId) -> Option<&IndexedNode> {
+        self.nodes.get(id.as_usize())
+    }
+
+    pub(crate) fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
+}
+
+/// Validated deterministic document metadata.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ValidatedMetadata {
+    pub title: Option<String>,
+    pub author: Option<String>,
+    pub subject: Option<String>,
+    pub keywords: Vec<String>,
+}
+
+/// Validated theme entry with parsed RGBA colors, non-empty font stacks, and text styles.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ValidatedTheme {
+    pub colors: IndexMap<ColorId, Rgba>,
+    pub fonts: IndexMap<FontRoleId, Vec<String>>,
+    pub text_styles: IndexMap<TextStyleId, ValidatedTextStyle>,
+}
+
+/// Validated named text style.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ValidatedTextStyle {
+    pub font_role: FontRoleId,
+    pub size: Pt,
+    pub weight: u16,
+    pub italic: bool,
+    pub leading: Pt,
+    pub letter_spacing: Pt,
+    pub color: ColorSpec,
+    pub strong_weight: Option<u16>,
+    pub strong_color: Option<ColorSpec>,
+    pub link_color: Option<ColorSpec>,
+    pub link_underline: bool,
+    pub tnum: bool,
+}
+
+/// Validated single-spread page with resolved dimensions and active theme.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedPage {
+    pub id: Option<PageId>,
+    pub size: Size,
+    pub fill: Option<ValidatedFill>,
+    pub page_number: Option<String>,
+    pub active_theme: ThemeId,
+    pub root: Option<NodeId>,
+}
+
+/// Validated fill surface (`Solid` or normalized `LinearGradient`).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ValidatedFill {
+    Solid(ColorSpec),
+    LinearGradient {
+        start: ValidatedGradientPoint,
+        end: ValidatedGradientPoint,
+        stops: Vec<ValidatedGradientStop>,
+    },
+}
+
+/// Validated normalized gradient point (`x`, `y` in `0.0..=1.0`, `-0.0` normalized).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ValidatedGradientPoint {
+    pub x: f32,
+    pub y: f32,
+}
+
+/// Validated gradient color stop (`offset` in `0.0..=1.0`, monotonic non-decreasing).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedGradientStop {
+    pub offset: f32,
+    pub color: ColorSpec,
+}
+
+/// Dense arena entry carrying pre-order `NodeId`, source location, active theme, and payload.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct IndexedNode {
+    pub id: NodeId,
+    pub page_index: usize,
+    pub ast_path: String,
+    pub label: Option<String>,
+    pub active_theme: ThemeId,
+    pub kind: ValidatedNode,
+}
+
+/// Validated v0 layout AST node payload.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ValidatedNode {
+    Box(ValidatedBox),
+    Stack(ValidatedStack),
+    Row(ValidatedRow),
+    Text(ValidatedText),
+    Rule(ValidatedRule),
+}
+
+/// Validated 4-side edge insets in non-negative `Pt`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct ValidatedEdges {
+    pub top: Pt,
+    pub right: Pt,
+    pub bottom: Pt,
+    pub left: Pt,
+}
+
+impl ValidatedEdges {
+    pub const ZERO: Self = Self {
+        top: Pt::ZERO,
+        right: Pt::ZERO,
+        bottom: Pt::ZERO,
+        left: Pt::ZERO,
+    };
+}
+
+/// Validated single-side stroke definition.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct ValidatedStrokeSide {
+    pub weight: Pt,
+    pub color: ColorSpec,
+    pub style: StrokeStyle,
+}
+
+/// Validated 4-side stroke table when at least one side differs or is omitted.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct ValidatedBoxStrokeSides {
+    pub top: Option<ValidatedStrokeSide>,
+    pub right: Option<ValidatedStrokeSide>,
+    pub bottom: Option<ValidatedStrokeSide>,
+    pub left: Option<ValidatedStrokeSide>,
+}
+
+/// Normalized `box` stroke classification (`Uniform` permits `radius > 0`; `PerSide` requires `radius == 0`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum ValidatedBoxStroke {
+    Uniform(ValidatedStrokeSide),
+    PerSide(ValidatedBoxStrokeSides),
+}
+
+/// Validated `box` container.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedBox {
+    pub width: Option<Pt>,
+    pub height: Option<Pt>,
+    pub max_width: Option<Pt>,
+    pub aspect: Option<f32>,
+    pub padding: ValidatedEdges,
+    pub fill: Option<ValidatedFill>,
+    pub stroke: Option<ValidatedBoxStroke>,
+    pub radius: Pt,
+    pub clip: bool,
+    pub opacity: f32,
+    pub align: Align,
+    pub valign: Align,
+    pub theme: Option<ThemeId>,
+    pub child: Option<NodeId>,
+}
+
+/// Validated parent-slot sizing inside `stack` / `row`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum ValidatedSlotSize {
+    Auto,
+    Flex(f32),
+}
+
+/// Validated flex slot referencing a child `NodeId`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ValidatedFlexItem {
+    pub size: ValidatedSlotSize,
+    pub node: NodeId,
+}
+
+/// Validated vertical `stack` container.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedStack {
+    pub gap: Pt,
+    pub align: Align,
+    pub justify: Justify,
+    pub children: Vec<ValidatedFlexItem>,
+}
+
+/// Validated horizontal `row` container.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedRow {
+    pub gap: Pt,
+    pub valign: Align,
+    pub justify: Justify,
+    pub children: Vec<ValidatedFlexItem>,
+}
+
+/// Validated `text` leaf.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ValidatedText {
+    pub text_style: TextStyleId,
+    pub color: Option<ColorSpec>,
+    pub align: TextAlign,
+    pub runs: Vec<ValidatedInline>,
+}
+
+/// Validated inline-only style overrides for `ValidatedInline::Span`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ValidatedSpanStyle {
+    pub font_role: Option<FontRoleId>,
+    pub size: Option<Pt>,
+    pub weight: Option<u16>,
+    pub italic: Option<bool>,
+    pub letter_spacing: Option<Pt>,
+    pub color: Option<ColorSpec>,
+    pub tnum: Option<bool>,
+}
+
+/// Validated inline run with pre-resolved `PageRef.target_page_index`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ValidatedInline {
+    Text(String),
+    Strong(Vec<ValidatedInline>),
+    Emph(Vec<ValidatedInline>),
+    Sup(Vec<ValidatedInline>),
+    Link {
+        href: String,
+        runs: Vec<ValidatedInline>,
+    },
+    Span {
+        style: ValidatedSpanStyle,
+        runs: Vec<ValidatedInline>,
+    },
+    PageNumber,
+    TotalPages,
+    PageRef {
+        target_id: PageId,
+        target_page_index: usize,
+    },
+}
+
+/// Validated `rule` divider leaf.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ValidatedRule {
+    pub direction: Direction,
+    pub weight: Pt,
+    pub color: ColorSpec,
+    pub style: StrokeStyle,
+}
