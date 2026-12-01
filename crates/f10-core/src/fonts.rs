@@ -313,10 +313,6 @@ impl FontSet {
         self.blobs.get(id.as_usize()).map(Arc::clone)
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Consumed by S04 text shaper and S06 PDF emitter")
-    )]
     pub(crate) fn blob_id_for_parley_blob(&self, parley_blob_id: u64) -> Option<FontBlobId> {
         self.parley_blob_ids.get(&parley_blob_id).copied()
     }
@@ -330,7 +326,6 @@ impl FontSet {
         self.krilla_fonts.get(&(blob_id, face_index))
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "Consumed by S04 text shaper"))]
     pub(crate) fn to_parley_font_context(&self) -> parley::FontContext {
         parley::FontContext {
             collection: self.collection.clone(),
