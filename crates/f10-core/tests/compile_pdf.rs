@@ -11,7 +11,8 @@ use serde_json::{Value, json};
 
 use common::font_fixtures::{build_renamed_font, build_synthetic_cjk_font, pack_ttc};
 use common::pdf_inspector::{
-    ParsedLinkAnnot, ParsedPdf, StreamToken, extract_f32_array, extract_text_value, extract_usize,
+    ParsedLinkAnnot, ParsedLinkTarget, ParsedNamedDest, ParsedOutlineItem, ParsedPdf,
+    ParsedXyzDest, StreamToken, extract_f32_array, extract_text_value, extract_usize,
     tokenize_content_stream,
 };
 
@@ -411,7 +412,7 @@ fn wrapped_external_links_emit_per_line_uri_annotations() {
     let annots = pdf.page_link_annotations(pdf.page_ids()[0]);
     let guide_annots: Vec<&ParsedLinkAnnot> = annots
         .iter()
-        .filter(|a| a.uri == "https://example.com/guide")
+        .filter(|a| a.target == ParsedLinkTarget::Uri("https://example.com/guide".to_owned()))
         .collect();
     assert!(
         guide_annots.len() >= 2,
@@ -428,7 +429,9 @@ fn wrapped_external_links_emit_per_line_uri_annotations() {
         );
     }
     assert!(
-        annots.iter().any(|a| a.uri == "mailto:desk@example.com"),
+        annots
+            .iter()
+            .any(|a| a.target == ParsedLinkTarget::Uri("mailto:desk@example.com".to_owned())),
         "expected mailto link annotation"
     );
 }
@@ -825,5 +828,402 @@ fn consulting_12x6_hairline_grid_emits_deterministically_and_grid_errors_block_e
     assert!(matches!(
         blocked,
         F10Error::EmitBlocked { error_count } if error_count.get() == 2
+    ));
+}
+
+#[test]
+fn layer_cover_outlines_named_dests_and_internal_links_end_to_end() {
+    let page_cover = json!({
+        "type": "page",
+        "id": "z-cover",
+        "size": { "width": 960.0, "height": 540.0 },
+        "bookmark": "Cover — 概览",
+        "root": {
+            "type": "layer",
+            "children": [
+                {
+                    "align": "stretch",
+                    "valign": "stretch",
+                    "node": {
+                        "type": "box",
+                        "fill": { "type": "solid", "color": "#00ff00" }
+                    }
+                },
+                {
+                    "align": "stretch",
+                    "valign": "stretch",
+                    "node": {
+                        "type": "box",
+                        "fill": {
+                            "type": "linearGradient",
+                            "start": { "x": 0.0, "y": 0.0 },
+                            "end": { "x": 0.0, "y": 1.0 },
+                            "stops": [
+                                { "offset": 0.0, "color": "clear" },
+                                { "offset": 1.0, "color": "translucent" }
+                            ]
+                        }
+                    }
+                },
+                {
+                    "align": "stretch",
+                    "valign": "end",
+                    "inset": { "top": 0.0, "right": 40.0, "bottom": 36.0, "left": 40.0 },
+                    "node": {
+                        "type": "stack",
+                        "gap": 8.0,
+                        "children": [
+                            {
+                                "node": {
+                                    "type": "text",
+                                    "textStyle": "heading",
+                                    "runs": [{ "type": "text", "text": "Quarterly Research Deck" }]
+                                }
+                            },
+                            {
+                                "node": {
+                                    "type": "text",
+                                    "textStyle": "body",
+                                    "runs": [
+                                        {
+                                            "type": "link",
+                                            "href": "#a-summary",
+                                            "runs": [
+                                                { "type": "text", "text": "Summary p." },
+                                                { "type": "pageRef", "targetId": "a-summary" }
+                                            ]
+                                        },
+                                        { "type": "text", "text": " | " },
+                                        {
+                                            "type": "link",
+                                            "href": "#z-cover",
+                                            "runs": [{ "type": "text", "text": "Top" }]
+                                        },
+                                        { "type": "text", "text": " | " },
+                                        {
+                                            "type": "link",
+                                            "href": "https://example.com/research",
+                                            "runs": [{ "type": "text", "text": "Portal" }]
+                                        }
+                                    ]
+                                }
+                            }
+                        ]
+                    }
+                },
+                {
+                    "align": "end",
+                    "valign": "start",
+                    "inset": { "top": 24.0, "right": 24.0, "bottom": 0.0, "left": 0.0 },
+                    "node": {
+                        "type": "box",
+                        "padding": { "top": 4.0, "right": 8.0, "bottom": 4.0, "left": 8.0 },
+                        "fill": { "type": "solid", "color": "#ff0000" },
+                        "child": {
+                            "type": "text",
+                            "textStyle": "body",
+                            "runs": [{ "type": "text", "text": "CONFIDENTIAL" }]
+                        }
+                    }
+                }
+            ]
+        }
+    });
+
+    let page_summary = json!({
+        "type": "page",
+        "id": "a-summary",
+        "bookmark": "Executive Summary",
+        "root": {
+            "type": "box",
+            "width": 95.0,
+            "height": 90.0,
+            "clip": true,
+            "child": {
+                "type": "layer",
+                "children": [
+                    {
+                        "align": "stretch",
+                        "valign": "start",
+                        "node": {
+                            "type": "text",
+                            "textStyle": "body",
+                            "runs": [
+                                {
+                                    "type": "link",
+                                    "href": "#z-cover",
+                                    "runs": [{ "type": "text", "text": "Back to full cover spread" }]
+                                },
+                                { "type": "text", "text": " " },
+                                {
+                                    "type": "link",
+                                    "href": "https://example.com/notes",
+                                    "runs": [{ "type": "text", "text": "Notes" }]
+                                }
+                            ]
+                        }
+                    }
+                ]
+            }
+        }
+    });
+
+    let spec = json!({
+        "defaultPageSize": { "width": 595.0, "height": 842.0 },
+        "themes": standard_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            page_cover,
+            page_summary,
+            {
+                "type": "page",
+                "id": "m-unlinked",
+                "size": { "width": 400.0, "height": 300.0 }
+            }
+        ]
+    });
+    let spec_json = to_json(&spec);
+
+    let fonts_1 = default_latin_fonts();
+    let fonts_2 = default_latin_fonts();
+    let compiled_1 = compile(&spec_json, &fonts_1).unwrap();
+    let compiled_2 = compile(&spec_json, &fonts_2).unwrap();
+    assert!(compiled_1.diagnostics().is_empty());
+    assert!(compiled_2.diagnostics().is_empty());
+
+    let pdf_1 = compiled_1.emit_pdf().unwrap();
+    let pdf_2 = compiled_2.emit_pdf().unwrap();
+    assert_eq!(pdf_1, pdf_2);
+
+    let pdf = ParsedPdf::parse(&pdf_1);
+    let pages = pdf.page_ids();
+    assert_eq!(pages.len(), 3);
+
+    // Z-order on Page 0: green background -> gradient scrim -> headline text -> red badge fill -> badge text.
+    let p0_tokens = tokenize_content_stream(pdf.page_content_stream(pages[0]).as_bytes());
+    let green_pos = p0_tokens
+        .windows(4)
+        .position(|w| {
+            matches!(
+                w,
+                [
+                    StreamToken::Number(r),
+                    StreamToken::Number(g),
+                    StreamToken::Number(b),
+                    StreamToken::Op(op)
+                ] if *r == 0.0 && (*g - 1.0).abs() < 0.001 && *b == 0.0 && op == "rg"
+            )
+        })
+        .expect("expected green bg fill");
+    let red_pos = p0_tokens
+        .windows(4)
+        .position(|w| {
+            matches!(
+                w,
+                [
+                    StreamToken::Number(r),
+                    StreamToken::Number(g),
+                    StreamToken::Number(b),
+                    StreamToken::Op(op)
+                ] if (*r - 1.0).abs() < 0.001 && *g == 0.0 && *b == 0.0 && op == "rg"
+            )
+        })
+        .expect("expected red badge fill");
+    let first_bt = p0_tokens
+        .iter()
+        .position(|t| matches!(t, StreamToken::Op(op) if op == "BT"))
+        .expect("expected headline text");
+    let last_bt = p0_tokens
+        .iter()
+        .rposition(|t| matches!(t, StreamToken::Op(op) if op == "BT"))
+        .expect("expected badge text");
+    let scrim_pos = p0_tokens
+        .iter()
+        .enumerate()
+        .skip(green_pos + 4)
+        .find_map(|(idx, tok)| match tok {
+            StreamToken::Op(op) if op == "scn" || op == "sh" => Some(idx),
+            _ => None,
+        })
+        .expect("expected gradient scrim pattern `scn` after green background");
+    assert!(pdf.count_objects_with_int("ShadingType", 2) >= 1);
+    assert!(pdf.count_objects_with_key("SMask") >= 1);
+    assert!(
+        green_pos < scrim_pos && scrim_pos < first_bt && first_bt < red_pos && red_pos < last_bt
+    );
+
+    // /Outlines contains strictly bookmarked pages in physical order with exact Unicode titles & XYZ dests.
+    // Note: pdf-writer encodes `zoom = None` as `0` (equivalent to `null` per ISO 32000-1 Table 151).
+    assert_eq!(
+        pdf.outlines(),
+        Some(vec![
+            ParsedOutlineItem {
+                title: "Cover — 概览".to_owned(),
+                dest: ParsedXyzDest {
+                    page_obj_id: pages[0],
+                    x: 0.0,
+                    y: 540.0,
+                    zoom: Some(0.0),
+                },
+            },
+            ParsedOutlineItem {
+                title: "Executive Summary".to_owned(),
+                dest: ParsedXyzDest {
+                    page_obj_id: pages[1],
+                    x: 0.0,
+                    y: 842.0,
+                    zoom: Some(0.0),
+                },
+            },
+        ])
+    );
+
+    // /Names /Dests registers all Page.id pages (including unlinked `m-unlinked`) in byte-sorted order.
+    assert!(pdf.has_names_dict());
+    assert_eq!(
+        pdf.named_destinations(),
+        Some(vec![
+            ParsedNamedDest {
+                name: "a-summary".to_owned(),
+                dest: ParsedXyzDest {
+                    page_obj_id: pages[1],
+                    x: 0.0,
+                    y: 842.0,
+                    zoom: Some(0.0),
+                },
+            },
+            ParsedNamedDest {
+                name: "m-unlinked".to_owned(),
+                dest: ParsedXyzDest {
+                    page_obj_id: pages[2],
+                    x: 0.0,
+                    y: 300.0,
+                    zoom: Some(0.0),
+                },
+            },
+            ParsedNamedDest {
+                name: "z-cover".to_owned(),
+                dest: ParsedXyzDest {
+                    page_obj_id: pages[0],
+                    x: 0.0,
+                    y: 540.0,
+                    zoom: Some(0.0),
+                },
+            },
+        ])
+    );
+
+    // Page 0 text and forward/self internal + external links.
+    let p0_text = pdf.extract_page_text(pages[0]);
+    assert!(p0_text.contains("Quarterly Research Deck"));
+    assert!(p0_text.contains("Summary p.2"));
+    assert!(p0_text.contains("CONFIDENTIAL"));
+
+    let p0_annots = pdf.page_link_annotations(pages[0]);
+    assert_eq!(p0_annots.len(), 3);
+    assert_eq!(
+        p0_annots[0].target,
+        ParsedLinkTarget::NamedDest("a-summary".to_owned())
+    );
+    assert_eq!(
+        p0_annots[1].target,
+        ParsedLinkTarget::NamedDest("z-cover".to_owned())
+    );
+    assert_eq!(
+        p0_annots[2].target,
+        ParsedLinkTarget::Uri("https://example.com/research".to_owned())
+    );
+
+    // Page 1 wrapped internal `#z-cover` link inside box(clip: true) -> layer emits >= 2 per-line rects.
+    let p1_annots = pdf.page_link_annotations(pages[1]);
+    let wrapped_back: Vec<&ParsedLinkAnnot> = p1_annots
+        .iter()
+        .filter(|a| a.target == ParsedLinkTarget::NamedDest("z-cover".to_owned()))
+        .collect();
+    assert!(wrapped_back.len() >= 2);
+    assert!(wrapped_back[0].rect[1] > wrapped_back[1].rect[1]);
+    assert!(
+        p1_annots
+            .iter()
+            .any(|a| a.target == ParsedLinkTarget::Uri("https://example.com/notes".to_owned()))
+    );
+
+    // Document with no bookmarks and no Page.id omits both /Outlines and /Names.
+    let bare_spec = json!({
+        "defaultPageSize": { "width": 300.0, "height": 200.0 },
+        "themes": standard_themes(),
+        "defaultTheme": "light",
+        "pages": [{ "type": "page" }]
+    });
+    let bare_pdf = compile(&to_json(&bare_spec), &fonts_1)
+        .unwrap()
+        .emit_pdf()
+        .unwrap();
+    let bare_parsed = ParsedPdf::parse(&bare_pdf);
+    assert_eq!(bare_parsed.outlines(), None);
+    assert!(!bare_parsed.has_names_dict());
+    assert_eq!(bare_parsed.named_destinations(), None);
+
+    // Pass 1 fail-fast on blank bookmark & unknown internal page anchor.
+    let bad_bookmark = json!({
+        "defaultPageSize": { "width": 200.0, "height": 200.0 },
+        "themes": standard_themes(),
+        "defaultTheme": "light",
+        "pages": [{ "type": "page", "bookmark": "   " }]
+    });
+    let bm_err = compile(&to_json(&bad_bookmark), &fonts_1).unwrap_err();
+    assert_eq!(bm_err.code(), ErrorCode::InvalidValue);
+    assert_eq!(bm_err.ast_path(), Some("pages[0].bookmark"));
+
+    let missing_anchor = json!({
+        "defaultPageSize": { "width": 200.0, "height": 200.0 },
+        "themes": standard_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "text",
+                "textStyle": "body",
+                "runs": [{
+                    "type": "link",
+                    "href": "#nonexistent",
+                    "runs": [{ "type": "text", "text": "Bad" }]
+                }]
+            }
+        }]
+    });
+    let anchor_err = compile(&to_json(&missing_anchor), &fonts_1).unwrap_err();
+    assert_eq!(anchor_err.code(), ErrorCode::UnknownPageRef);
+    assert_eq!(anchor_err.ast_path(), Some("pages[0].root.runs[0].href"));
+
+    // Pass 3 unbounded `layer` emits UNBOUNDED_SIZE and blocks emit_pdf() with EmitBlocked.
+    let unbounded_layer = json!({
+        "defaultPageSize": { "width": 200.0, "height": 200.0 },
+        "themes": standard_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "stack",
+                "children": [{
+                    "node": {
+                        "type": "layer",
+                        "children": [{ "node": { "type": "box", "width": 50.0, "height": 20.0 } }]
+                    }
+                }]
+            }
+        }]
+    });
+    let compiled_unbounded = compile(&to_json(&unbounded_layer), &fonts_1).unwrap();
+    assert!(compiled_unbounded.has_errors());
+    assert_eq!(compiled_unbounded.diagnostics().len(), 1);
+    assert_eq!(
+        compiled_unbounded.diagnostics()[0].code,
+        DiagnosticCode::UnboundedSize
+    );
+    let blocked = compiled_unbounded.emit_pdf().unwrap_err();
+    assert!(matches!(
+        blocked,
+        F10Error::EmitBlocked { error_count } if error_count.get() == 1
     ));
 }

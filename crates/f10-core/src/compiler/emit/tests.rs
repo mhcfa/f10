@@ -6,24 +6,25 @@ use f10_fonts::DEFAULT_LATIN_FONTS;
 use serde_json::{Value, json};
 
 use crate::compile;
-use crate::compiler::bind::bind_document;
+use crate::compiler::bind::{BoundNode, bind_document};
 use crate::compiler::compiled::CompiledDocument;
 use crate::compiler::emit::emit_pdf;
-use crate::compiler::ingest::ingest_json;
+use crate::compiler::ingest::{ValidatedLinkTarget, ingest_json};
 use crate::compiler::layout::{LaidOutNodeKind, layout_document};
 use crate::diagnostic::{Diagnostic, DiagnosticCode, Severity};
 use crate::error::{ErrorCode, F10Error};
 use crate::fonts::FontSet;
 use crate::geometry::{Pt, Rect, Size};
 use crate::id::{FontBlobId, NodeId};
+use crate::spec::PageId;
 use crate::test_support::font_fixtures::{
     build_format4_cmap, build_renamed_font, build_sfnt, build_synthetic_cjk_font,
     build_utf16_name_table, pack_ttc, read_sfnt_tables,
 };
 use crate::test_support::pdf_inspector::{
-    ParsedLinkAnnot, ParsedPdf, StreamToken, extract_f32_array, extract_name_value,
-    extract_text_value, extract_usize, find_top_level_key_value_start, is_pdf_delimiter_or_ws,
-    tokenize_content_stream,
+    ParsedLinkAnnot, ParsedLinkTarget, ParsedNamedDest, ParsedOutlineItem, ParsedPdf,
+    ParsedXyzDest, StreamToken, extract_f32_array, extract_name_value, extract_text_value,
+    extract_usize, find_top_level_key_value_start, is_pdf_delimiter_or_ws, tokenize_content_stream,
 };
 use crate::text::{ShapedGlyph, ShapedGlyphRun, ShapedLine};
 
@@ -862,7 +863,7 @@ fn scenario_3_wrapped_links_clipped_links_and_hanging_trimmed_underlines() {
 
     let docs_annots: Vec<&ParsedLinkAnnot> = annots
         .iter()
-        .filter(|a| a.uri == "https://example.com/docs")
+        .filter(|a| a.target == ParsedLinkTarget::Uri("https://example.com/docs".to_owned()))
         .collect();
     assert_eq!(docs_annots.len(), expected_docs_spans.len());
     for (annot, span_rect) in docs_annots.iter().zip(&expected_docs_spans) {
@@ -878,7 +879,7 @@ fn scenario_3_wrapped_links_clipped_links_and_hanging_trimmed_underlines() {
 
     let mailto_annots: Vec<&ParsedLinkAnnot> = annots
         .iter()
-        .filter(|a| a.uri == "mailto:team@example.com")
+        .filter(|a| a.target == ParsedLinkTarget::Uri("mailto:team@example.com".to_owned()))
         .collect();
     assert!(!mailto_annots.is_empty());
 
@@ -886,7 +887,7 @@ fn scenario_3_wrapped_links_clipped_links_and_hanging_trimmed_underlines() {
     let clip_box_rect = out.layout.node(NodeId::new(3)).unwrap().rect;
     let partial_annots: Vec<&ParsedLinkAnnot> = annots
         .iter()
-        .filter(|a| a.uri == "https://example.com/partial")
+        .filter(|a| a.target == ParsedLinkTarget::Uri("https://example.com/partial".to_owned()))
         .collect();
     assert_eq!(
         partial_annots.len(),
@@ -909,13 +910,15 @@ fn scenario_3_wrapped_links_clipped_links_and_hanging_trimmed_underlines() {
 
     // Completely clipped link and zero-area clipped link must NOT appear in /Annots.
     assert!(
-        !annots.iter().any(|a| a.uri == "https://example.com/hidden"),
+        !annots
+            .iter()
+            .any(|a| a.target == ParsedLinkTarget::Uri("https://example.com/hidden".to_owned())),
         "fully clipped link must be omitted"
     );
     assert!(
         !annots
             .iter()
-            .any(|a| a.uri == "https://example.com/zero-clip"),
+            .any(|a| a.target == ParsedLinkTarget::Uri("https://example.com/zero-clip".to_owned())),
         "zero-area clipped link must be omitted"
     );
     // Zero-area clipped text must not even be drawn!
@@ -2237,4 +2240,590 @@ fn s07_scenario_6_grid_spread_emits_deterministically_with_exact_strokes_rules_a
     assert_approx(auto_segs[0].x1, 100.5, 0.01, "auto stretched vrule x1");
     assert_approx(auto_segs[0].y1, 0.0, 0.01, "auto stretched vrule y1");
     assert_approx(auto_segs[0].y2, 40.0, 0.01, "auto stretched vrule y2");
+}
+
+// ---------------------------------------------------------------------------
+// S08 Scenario 5: Layer Z-order, clip+wrapped internal links, /Outlines, /Names /Dests, guards
+// ---------------------------------------------------------------------------
+
+#[test]
+fn s08_scenario_5_layer_zorder_outlines_named_dests_and_internal_links() {
+    let fonts_a = default_latin_fonts();
+    let fonts_b = default_latin_fonts();
+
+    let page_cover = json!({
+        "type": "page",
+        "id": "z-cover",
+        "size": { "width": 960.0, "height": 540.0 },
+        "bookmark": "01 — 封面 Cover",
+        "root": {
+            "type": "layer",
+            "children": [
+                {
+                    "align": "stretch",
+                    "valign": "stretch",
+                    "node": {
+                        "type": "box",
+                        "fill": { "type": "solid", "color": "#00ff00" }
+                    }
+                },
+                {
+                    "align": "stretch",
+                    "valign": "stretch",
+                    "node": {
+                        "type": "box",
+                        "fill": {
+                            "type": "linearGradient",
+                            "start": { "x": 0.0, "y": 0.0 },
+                            "end": { "x": 0.0, "y": 1.0 },
+                            "stops": [
+                                { "offset": 0.0, "color": "clear" },
+                                { "offset": 1.0, "color": "translucent" }
+                            ]
+                        }
+                    }
+                },
+                {
+                    "align": "stretch",
+                    "valign": "end",
+                    "inset": { "top": 0.0, "right": 36.0, "bottom": 36.0, "left": 36.0 },
+                    "node": {
+                        "type": "stack",
+                        "gap": 6.0,
+                        "children": [
+                            {
+                                "node": {
+                                    "type": "text",
+                                    "textStyle": "heading",
+                                    "runs": [{ "type": "text", "text": "Cover Headline" }]
+                                }
+                            },
+                            {
+                                "node": {
+                                    "type": "text",
+                                    "textStyle": "body",
+                                    "runs": [
+                                        {
+                                            "type": "link",
+                                            "href": "#a-summary",
+                                            "runs": [{ "type": "text", "text": "Go Summary" }]
+                                        },
+                                        { "type": "text", "text": " | " },
+                                        {
+                                            "type": "link",
+                                            "href": "#z-cover",
+                                            "runs": [{ "type": "text", "text": "Stay Top" }]
+                                        },
+                                        { "type": "text", "text": " | " },
+                                        {
+                                            "type": "link",
+                                            "href": "https://example.com/cover",
+                                            "runs": [{ "type": "text", "text": "External" }]
+                                        }
+                                    ]
+                                }
+                            }
+                        ]
+                    }
+                },
+                {
+                    "align": "end",
+                    "valign": "start",
+                    "inset": { "top": 24.0, "right": 24.0, "bottom": 0.0, "left": 0.0 },
+                    "node": {
+                        "type": "box",
+                        "padding": { "top": 4.0, "right": 8.0, "bottom": 4.0, "left": 8.0 },
+                        "fill": { "type": "solid", "color": "#ff0000" },
+                        "child": {
+                            "type": "text",
+                            "textStyle": "body",
+                            "runs": [{ "type": "text", "text": "BADGE" }]
+                        }
+                    }
+                }
+            ]
+        }
+    });
+
+    let page_summary = json!({
+        "type": "page",
+        "id": "a-summary",
+        "bookmark": "02 — Résumé §2",
+        "root": {
+            "type": "box",
+            "width": 100.0,
+            "height": 100.0,
+            "clip": true,
+            "child": {
+                "type": "layer",
+                "children": [
+                    {
+                        "align": "stretch",
+                        "valign": "start",
+                        "node": {
+                            "type": "text",
+                            "textStyle": "body",
+                            "runs": [
+                                {
+                                    "type": "link",
+                                    "href": "#z-cover",
+                                    "runs": [{ "type": "text", "text": "Return to full cover spread now" }]
+                                },
+                                { "type": "text", "text": " " },
+                                {
+                                    "type": "link",
+                                    "href": "https://example.com/summary",
+                                    "runs": [{ "type": "text", "text": "Docs" }]
+                                }
+                            ]
+                        }
+                    }
+                ]
+            }
+        }
+    });
+
+    let spec = json!({
+        "defaultPageSize": { "width": 595.0, "height": 842.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            page_cover,
+            page_summary,
+            {
+                "type": "page",
+                "id": "m-unlinked",
+                "size": { "width": 400.0, "height": 300.0 }
+            },
+            {
+                "type": "page",
+                "size": { "width": 500.0, "height": 600.0 },
+                "bookmark": "03 — Appendix Notes"
+            }
+        ]
+    });
+
+    let pdf_a = compile_and_emit(&spec, &fonts_a);
+    let pdf_b = compile_and_emit(&spec, &fonts_b);
+    assert_eq!(
+        pdf_a, pdf_b,
+        "S08 PDF output must be bit-for-bit deterministic"
+    );
+
+    let parsed = ParsedPdf::parse(&pdf_a);
+    let pages = parsed.page_ids();
+    assert_eq!(pages.len(), 4);
+
+    // 1. Z-order on Page 0: green bg fill (`0 1 0 rg`) < gradient scrim (`sh`/`Do`) < headline `BT` < red badge (`1 0 0 rg`).
+    let page0_tokens = tokenize_content_stream(parsed.page_content_stream(pages[0]).as_bytes());
+    let green_pos = page0_tokens
+        .windows(4)
+        .position(|w| {
+            matches!(
+                w,
+                [
+                    StreamToken::Number(r),
+                    StreamToken::Number(g),
+                    StreamToken::Number(b),
+                    StreamToken::Op(op),
+                ] if *r == 0.0 && (*g - 1.0).abs() < 0.001 && *b == 0.0 && op == "rg"
+            )
+        })
+        .expect("expected green background fill `0 1 0 rg`");
+    let red_pos = page0_tokens
+        .windows(4)
+        .position(|w| {
+            matches!(
+                w,
+                [
+                    StreamToken::Number(r),
+                    StreamToken::Number(g),
+                    StreamToken::Number(b),
+                    StreamToken::Op(op),
+                ] if (*r - 1.0).abs() < 0.001 && *g == 0.0 && *b == 0.0 && op == "rg"
+            )
+        })
+        .expect("expected red badge fill `1 0 0 rg`");
+    let first_bt = page0_tokens
+        .iter()
+        .position(|t| matches!(t, StreamToken::Op(op) if op == "BT"))
+        .expect("expected headline BT");
+    let last_bt = page0_tokens
+        .iter()
+        .rposition(|t| matches!(t, StreamToken::Op(op) if op == "BT"))
+        .expect("expected badge BT");
+    let scrim_pos = page0_tokens
+        .iter()
+        .enumerate()
+        .skip(green_pos + 4)
+        .find_map(|(idx, tok)| match tok {
+            StreamToken::Op(op) if op == "scn" || op == "sh" => Some(idx),
+            _ => None,
+        })
+        .expect("expected gradient scrim pattern `scn` after green background");
+    assert!(
+        parsed.count_objects_with_int("ShadingType", 2) >= 1,
+        "expected axial shading for gradient scrim"
+    );
+    assert!(
+        parsed.count_objects_with_key("SMask") >= 1,
+        "expected alpha SMask for semi-transparent gradient scrim"
+    );
+    assert!(
+        green_pos < scrim_pos && scrim_pos < first_bt && first_bt < red_pos && red_pos < last_bt,
+        "expected back-to-front Z-order green({green_pos}) < scrim({scrim_pos}) < headline_bt({first_bt}) < red_badge({red_pos}) < badge_bt({last_bt})"
+    );
+
+    // 2. Catalog /Outlines: only bookmarked pages (0, 1, 3) in physical page order with exact Unicode titles & XYZ dests.
+    // Note: pdf-writer encodes `zoom = None` as `0` (equivalent to `null` per ISO 32000-1 Table 151).
+    let outlines = parsed.outlines().expect("expected /Outlines in catalog");
+    assert_eq!(
+        outlines,
+        vec![
+            ParsedOutlineItem {
+                title: "01 — 封面 Cover".to_owned(),
+                dest: ParsedXyzDest {
+                    page_obj_id: pages[0],
+                    x: 0.0,
+                    y: 540.0,
+                    zoom: Some(0.0),
+                },
+            },
+            ParsedOutlineItem {
+                title: "02 — Résumé §2".to_owned(),
+                dest: ParsedXyzDest {
+                    page_obj_id: pages[1],
+                    x: 0.0,
+                    y: 842.0,
+                    zoom: Some(0.0),
+                },
+            },
+            ParsedOutlineItem {
+                title: "03 — Appendix Notes".to_owned(),
+                dest: ParsedXyzDest {
+                    page_obj_id: pages[3],
+                    x: 0.0,
+                    y: 600.0,
+                    zoom: Some(0.0),
+                },
+            },
+        ]
+    );
+
+    // 3. Catalog /Names /Dests: all Page.id pages (including unlinked `m-unlinked`, excluding page 3)
+    // registered in byte-sorted order with `/XYZ 0 <page_h> 0` (retain-zoom top-left).
+    assert!(parsed.has_names_dict());
+    let dests = parsed
+        .named_destinations()
+        .expect("expected /Names /Dests in catalog");
+    assert_eq!(
+        dests,
+        vec![
+            ParsedNamedDest {
+                name: "a-summary".to_owned(),
+                dest: ParsedXyzDest {
+                    page_obj_id: pages[1],
+                    x: 0.0,
+                    y: 842.0,
+                    zoom: Some(0.0),
+                },
+            },
+            ParsedNamedDest {
+                name: "m-unlinked".to_owned(),
+                dest: ParsedXyzDest {
+                    page_obj_id: pages[2],
+                    x: 0.0,
+                    y: 300.0,
+                    zoom: Some(0.0),
+                },
+            },
+            ParsedNamedDest {
+                name: "z-cover".to_owned(),
+                dest: ParsedXyzDest {
+                    page_obj_id: pages[0],
+                    x: 0.0,
+                    y: 540.0,
+                    zoom: Some(0.0),
+                },
+            },
+        ]
+    );
+
+    // 4. Page 0 links: forward internal (`a-summary`), self internal (`z-cover`), and external URI.
+    let p0_annots = parsed.page_link_annotations(pages[0]);
+    assert_eq!(p0_annots.len(), 3);
+    assert_eq!(
+        p0_annots[0].target,
+        ParsedLinkTarget::NamedDest("a-summary".to_owned())
+    );
+    assert_eq!(
+        p0_annots[1].target,
+        ParsedLinkTarget::NamedDest("z-cover".to_owned())
+    );
+    assert_eq!(
+        p0_annots[2].target,
+        ParsedLinkTarget::Uri("https://example.com/cover".to_owned())
+    );
+
+    // 5. Page 1 wrapped internal `#z-cover` link inside box(clip: true) -> layer emits >= 2 per-line rects + external URI.
+    let p1_annots = parsed.page_link_annotations(pages[1]);
+    let cover_annots: Vec<&ParsedLinkAnnot> = p1_annots
+        .iter()
+        .filter(|a| a.target == ParsedLinkTarget::NamedDest("z-cover".to_owned()))
+        .collect();
+    assert!(
+        cover_annots.len() >= 2,
+        "wrapped internal link must emit >= 2 per-line annotations, got {cover_annots:?}"
+    );
+    for pair in cover_annots.windows(2) {
+        assert!(pair[0].rect[1] > pair[1].rect[1]);
+    }
+    assert!(
+        p1_annots
+            .iter()
+            .any(|a| a.target == ParsedLinkTarget::Uri("https://example.com/summary".to_owned()))
+    );
+
+    // 6. Clipped layer propagating ClipBounds to wrapped internal link (partial clip + full clip + hanging-trimmed underline).
+    let clip_page_h = 200.0_f32;
+    let clip_spec = json!({
+        "defaultPageSize": { "width": 200.0, "height": clip_page_h },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "target",
+                "root": {
+                    "type": "box",
+                    "width": 85.0,
+                    "height": 20.0,
+                    "clip": true,
+                    "child": {
+                        "type": "layer",
+                        "children": [
+                            {
+                                "align": "stretch",
+                                "valign": "start",
+                                "node": {
+                                    "type": "text",
+                                    "textStyle": "body",
+                                    "runs": [{
+                                        "type": "link",
+                                        "href": "#target",
+                                        "runs": [{ "type": "text", "text": "Clipped wrapped anchor link text" }]
+                                    }]
+                                }
+                            },
+                            {
+                                "align": "stretch",
+                                "valign": "start",
+                                "inset": { "top": 24.0, "right": 0.0, "bottom": 0.0, "left": 0.0 },
+                                "node": {
+                                    "type": "text",
+                                    "textStyle": "body",
+                                    "runs": [{
+                                        "type": "link",
+                                        "href": "#other",
+                                        "runs": [{ "type": "text", "text": "Completely outside clip" }]
+                                    }]
+                                }
+                            }
+                        ]
+                    }
+                }
+            },
+            { "type": "page", "id": "other" }
+        ]
+    });
+    let validated_clip = ingest_json(&serde_json::to_string(&clip_spec).unwrap()).unwrap();
+    let bound_clip = bind_document(&validated_clip, &fonts_a).unwrap();
+    let laid_out_clip = layout_document(&bound_clip, &fonts_a);
+    let clip_pdf = emit_pdf(&bound_clip, &laid_out_clip.layout, &fonts_a).unwrap();
+    let clip_parsed = ParsedPdf::parse(&clip_pdf);
+    let clip_page0 = clip_parsed.page_ids()[0];
+    let clip_annots = clip_parsed.page_link_annotations(clip_page0);
+
+    // Line 1 (0..14) full, line 2 (14..28) clipped to 14..20 (height 6pt); line 3+ and `#other` completely clipped out.
+    let target_annots: Vec<&ParsedLinkAnnot> = clip_annots
+        .iter()
+        .filter(|a| a.target == ParsedLinkTarget::NamedDest("target".to_owned()))
+        .collect();
+    assert_eq!(
+        target_annots.len(),
+        2,
+        "expected exactly 2 visible line fragments inside 20pt clipped layer, got {target_annots:?}"
+    );
+    assert_approx(
+        target_annots[1].rect[1],
+        clip_page_h - 20.0,
+        0.01,
+        "clipped layer internal link line 2 PDF bottom",
+    );
+    assert_approx(
+        target_annots[1].rect[3] - target_annots[1].rect[1],
+        6.0,
+        0.01,
+        "clipped layer internal link line 2 height",
+    );
+    assert!(
+        !clip_annots
+            .iter()
+            .any(|a| a.target == ParsedLinkTarget::NamedDest("other".to_owned())),
+        "fully clipped internal link inside layer must be omitted"
+    );
+
+    // Verify hanging-trimmed underline on wrapped line 0 does not extend into trailing space.
+    let clip_text_node = laid_out_clip.layout.node(NodeId::new(2)).unwrap();
+    let LaidOutNodeKind::Text(ref clip_para) = clip_text_node.kind else {
+        panic!("expected text at node 2");
+    };
+    let line0_span = &clip_para.lines[0].link_spans[0];
+    assert!(
+        clip_para.lines[0].advance > clip_para.lines[0].visible_advance,
+        "expected hanging wrap whitespace on line 0"
+    );
+    let clip_segments = extract_page_stroked_segments(&clip_parsed, clip_page0);
+    assert!(!clip_segments.is_empty());
+    let line0_underline_end = clip_segments[0].x2;
+    assert_approx(
+        line0_underline_end,
+        line0_span.rect.x().get() + line0_span.rect.width().get(),
+        0.05,
+        "internal link underline must stop at trimmed link span width",
+    );
+
+    // 7. Document with no bookmarks and no Page.id omits both /Outlines and /Names.
+    let plain_spec = json!({
+        "defaultPageSize": { "width": 300.0, "height": 200.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [{ "type": "page" }, { "type": "page" }]
+    });
+    let plain_pdf = compile_and_emit(&plain_spec, &fonts_a);
+    let plain_parsed = ParsedPdf::parse(&plain_pdf);
+    assert_eq!(plain_parsed.outlines(), None);
+    assert!(!plain_parsed.has_names_dict());
+    assert_eq!(plain_parsed.named_destinations(), None);
+
+    // 8. Non-ASCII UTF-8 Page.id round-trips through /Names /Dests and internal /Dest annotations.
+    let utf8_id_spec = json!({
+        "defaultPageSize": { "width": 300.0, "height": 200.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "sec-章节",
+            "root": {
+                "type": "text",
+                "textStyle": "body",
+                "runs": [{
+                    "type": "link",
+                    "href": "#sec-章节",
+                    "runs": [{ "type": "text", "text": "Self UTF-8" }]
+                }]
+            }
+        }]
+    });
+    let utf8_pdf = compile_and_emit(&utf8_id_spec, &fonts_a);
+    let utf8_parsed = ParsedPdf::parse(&utf8_pdf);
+    let utf8_page = utf8_parsed.page_ids()[0];
+    assert_eq!(
+        utf8_parsed.named_destinations(),
+        Some(vec![ParsedNamedDest {
+            name: "sec-章节".to_owned(),
+            dest: ParsedXyzDest {
+                page_obj_id: utf8_page,
+                x: 0.0,
+                y: 200.0,
+                zoom: Some(0.0),
+            },
+        }])
+    );
+    let utf8_annots = utf8_parsed.page_link_annotations(utf8_page);
+    assert_eq!(utf8_annots.len(), 1);
+    assert_eq!(
+        utf8_annots[0].target,
+        ParsedLinkTarget::NamedDest("sec-章节".to_owned())
+    );
+}
+
+#[test]
+fn s08_scenario_5_synthetic_internal_link_and_named_dest_emit_guards() {
+    let fonts = default_latin_fonts();
+    let spec = json!({
+        "defaultPageSize": { "width": 200.0, "height": 200.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "p1",
+                "root": {
+                    "type": "text",
+                    "textStyle": "body",
+                    "runs": [{
+                        "type": "link",
+                        "href": "#p2",
+                        "runs": [{ "type": "text", "text": "Jump" }]
+                    }]
+                }
+            },
+            {
+                "type": "page",
+                "id": "p2"
+            }
+        ]
+    });
+
+    let validated = ingest_json(&serde_json::to_string(&spec).unwrap()).unwrap();
+    let bound_base = bind_document(&validated, &fonts).unwrap();
+    let out = layout_document(&bound_base, &fonts);
+
+    // 1. Out-of-range target_page_index returns PdfEmitFailed without panicking.
+    let mut bad_index = bound_base.clone();
+    let BoundNode::Text(ref mut text_node) = bad_index.nodes_mut()[0].kind else {
+        panic!("expected text node");
+    };
+    text_node.links[0] = ValidatedLinkTarget::InternalPage {
+        target_id: PageId::new_unchecked("p2".to_owned()),
+        target_page_index: 99,
+    };
+    let err = emit_pdf(&bad_index, &out.layout, &fonts).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::PdfEmitFailed);
+    assert!(err.to_string().contains("out-of-range"));
+
+    // 2. Mismatched target_id (points at page with different id) returns PdfEmitFailed without panicking.
+    let mut mismatch_id = bound_base.clone();
+    let BoundNode::Text(ref mut text_node) = mismatch_id.nodes_mut()[0].kind else {
+        panic!("expected text node");
+    };
+    text_node.links[0] = ValidatedLinkTarget::InternalPage {
+        target_id: PageId::new_unchecked("p2".to_owned()),
+        target_page_index: 0, // page 0 has id "p1", not "p2"
+    };
+    let err = emit_pdf(&mismatch_id, &out.layout, &fonts).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::PdfEmitFailed);
+    assert!(err.to_string().contains("does not match"));
+
+    // 3. Mismatched target_id when target page has id: None returns PdfEmitFailed without panicking.
+    let mut cleared_target = bound_base.clone();
+    cleared_target.pages[1].id = None;
+    let err = emit_pdf(&cleared_target, &out.layout, &fonts).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::PdfEmitFailed);
+    assert!(err.to_string().contains("does not match"));
+
+    // 4. Duplicate Page.id across two pages converts register_named_destination == None into PdfEmitFailed.
+    let mut dup_page_id = bound_base.clone();
+    dup_page_id.pages[1].id = Some(PageId::new_unchecked("p1".to_owned()));
+    let err = emit_pdf(&dup_page_id, &out.layout, &fonts).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::PdfEmitFailed);
+    assert!(err.to_string().contains("duplicate named destination"));
+
+    // 5. LaidOutNodeKind::Layer mismatch on BoundNode::Text returns PdfEmitFailed.
+    let mut mismatched_layout = out.layout.clone();
+    mismatched_layout.nodes_mut()[0].kind = LaidOutNodeKind::Layer;
+    let err = emit_pdf(&bound_base, &mismatched_layout, &fonts).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::PdfEmitFailed);
+    assert!(err.to_string().contains("layout kind mismatch"));
 }

@@ -12,8 +12,9 @@ pub use color::{ColorSpec, FillSpec, GradientPointSpec, GradientStopSpec, Rgba};
 pub use id::{ColorId, FontRoleId, PageId, TextStyleId, ThemeId};
 pub use node::{
     Align, BoxSpec, BoxStrokeSpec, Direction, EdgesSpec, FlexItemSpec, GridColumnTrackSpec,
-    GridItemSpec, GridRowTrackSpec, GridSpec, InlineSpec, Justify, NodeSpec, RowSpec, RuleSpec,
-    SlotSizeSpec, SpanStyleSpec, StackSpec, StrokeSideSpec, StrokeStyle, TextAlign, TextSpec,
+    GridItemSpec, GridRowTrackSpec, GridSpec, InlineSpec, Justify, LayerItemSpec, LayerSpec,
+    NodeSpec, RowSpec, RuleSpec, SlotSizeSpec, SpanStyleSpec, StackSpec, StrokeSideSpec,
+    StrokeStyle, TextAlign, TextSpec,
 };
 pub use theme::{TextStyleSpec, ThemeSpec};
 
@@ -71,6 +72,8 @@ pub struct PageSpec {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page_number: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub bookmark: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub theme: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub root: Option<NodeSpec>,
@@ -86,9 +89,9 @@ mod tests {
         Align, BoxSpec, BoxStrokeSpec, ColorId, Direction, DocumentMetadata, DocumentSpec,
         EdgesSpec, FillSpec, FlexItemSpec, FontRoleId, GradientPointSpec, GradientStopSpec,
         GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec, GridSpec, InlineSpec, Justify,
-        NodeSpec, PageEntrySpec, PageId, PageSizeSpec, PageSpec, RowSpec, RuleSpec, SlotSizeSpec,
-        SpanStyleSpec, StackSpec, StrokeSideSpec, StrokeStyle, TextAlign, TextSpec, TextStyleId,
-        TextStyleSpec, ThemeId, ThemeSpec,
+        LayerItemSpec, LayerSpec, NodeSpec, PageEntrySpec, PageId, PageSizeSpec, PageSpec, RowSpec,
+        RuleSpec, SlotSizeSpec, SpanStyleSpec, StackSpec, StrokeSideSpec, StrokeStyle, TextAlign,
+        TextSpec, TextStyleId, TextStyleSpec, ThemeId, ThemeSpec,
     };
 
     fn minimal_document_json() -> Value {
@@ -699,5 +702,148 @@ mod tests {
             }))
             .is_err()
         );
+    }
+
+    #[test]
+    fn layer_bookmark_and_internal_link_round_trip_and_reject_unknown_or_sugar() {
+        let doc_json = json!({
+            "defaultPageSize": { "width": 960.0, "height": 540.0 },
+            "themes": {
+                "light": {
+                    "colors": { "ink": "#111827", "bg": "#ffffff" },
+                    "fonts": { "sans": ["Instrument Sans"] },
+                    "textStyles": {
+                        "body": {
+                            "fontRole": "sans",
+                            "size": 10.0,
+                            "weight": 400,
+                            "leading": 14.0,
+                            "color": "ink"
+                        }
+                    }
+                }
+            },
+            "defaultTheme": "light",
+            "pages": [
+                {
+                    "type": "page",
+                    "id": "cover",
+                    "bookmark": "Executive Summary — 概览",
+                    "root": {
+                        "type": "layer",
+                        "label": "hero-layer",
+                        "children": [
+                            {
+                                "node": { "type": "box" }
+                            },
+                            {
+                                "align": "end",
+                                "valign": "center",
+                                "inset": { "top": 12.0, "right": 16.0, "bottom": 12.0, "left": 16.0 },
+                                "node": {
+                                    "type": "text",
+                                    "textStyle": "body",
+                                    "runs": [
+                                        {
+                                            "type": "link",
+                                            "href": "#summary",
+                                            "runs": [{ "type": "text", "text": "Jump" }]
+                                        }
+                                    ]
+                                }
+                            }
+                        ]
+                    }
+                },
+                {
+                    "type": "page",
+                    "id": "summary",
+                    "root": {
+                        "type": "layer",
+                        "children": []
+                    }
+                }
+            ]
+        });
+
+        let parsed: DocumentSpec = serde_json::from_value(doc_json).unwrap();
+        let PageEntrySpec::Page(cover) = &parsed.pages[0];
+        assert_eq!(cover.bookmark.as_deref(), Some("Executive Summary — 概览"));
+        let Some(NodeSpec::Layer(layer)) = &cover.root else {
+            panic!("expected layer root on page 0");
+        };
+        assert_eq!(layer.label.as_deref(), Some("hero-layer"));
+        assert_eq!(layer.children.len(), 2);
+        assert_eq!(layer.children[0].align, Align::Start);
+        assert_eq!(layer.children[0].valign, Align::Start);
+        assert_eq!(layer.children[0].inset, None);
+        assert_eq!(layer.children[1].align, Align::End);
+        assert_eq!(layer.children[1].valign, Align::Center);
+        assert_eq!(
+            layer.children[1].inset,
+            Some(EdgesSpec {
+                top: 12.0,
+                right: 16.0,
+                bottom: 12.0,
+                left: 16.0,
+            })
+        );
+
+        let PageEntrySpec::Page(summary) = &parsed.pages[1];
+        assert_eq!(summary.bookmark, None);
+        let Some(NodeSpec::Layer(empty_layer)) = &summary.root else {
+            panic!("expected empty layer root on page 1");
+        };
+        assert_eq!(empty_layer.label, None);
+        assert!(empty_layer.children.is_empty());
+
+        let serialized = serde_json::to_string(&parsed).unwrap();
+        let reparsed: DocumentSpec = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(reparsed, parsed);
+
+        // Omitted optional fields are skipped during serialization.
+        let summary_json = serde_json::to_string(summary).unwrap();
+        assert!(!summary_json.contains("\"bookmark\""));
+        let default_item_json = serde_json::to_string(&layer.children[0]).unwrap();
+        assert!(!default_item_json.contains("\"inset\""));
+
+        // `deny_unknown_fields` and zero IR sugar on PageSpec, LayerSpec, LayerItemSpec, and NodeSpec::Layer.
+        assert!(
+            serde_json::from_value::<PageSpec>(json!({ "bookmark": "Intro", "extra": 1 })).is_err()
+        );
+        assert!(
+            serde_json::from_value::<PageEntrySpec>(
+                json!({ "type": "page", "bookmark": "Intro", "extra": 1 })
+            )
+            .is_err()
+        );
+        for bad_layer in [
+            json!({ "children": [], "extra": 1 }),
+            json!({ "children": [], "align": "center" }),
+            json!({ "children": [], "valign": "end" }),
+            json!({}),
+        ] {
+            assert!(
+                serde_json::from_value::<LayerSpec>(bad_layer.clone()).is_err(),
+                "expected LayerSpec rejection for {bad_layer}"
+            );
+        }
+        assert!(
+            serde_json::from_value::<NodeSpec>(
+                json!({ "type": "layer", "children": [], "extra": 1 })
+            )
+            .is_err()
+        );
+        for bad_item in [
+            json!({ "node": { "type": "box" }, "extra": 1 }),
+            json!({ "node": { "type": "box" }, "inset": 12 }),
+            json!({ "node": { "type": "box" }, "inset": { "top": 4.0 } }),
+            json!({ "align": "center" }),
+        ] {
+            assert!(
+                serde_json::from_value::<LayerItemSpec>(bad_item.clone()).is_err(),
+                "expected LayerItemSpec rejection for {bad_item}"
+            );
+        }
     }
 }

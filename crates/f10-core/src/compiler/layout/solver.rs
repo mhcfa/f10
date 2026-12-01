@@ -33,7 +33,7 @@ pub(super) enum Axis {
 }
 
 impl Axis {
-    const fn as_str(self) -> &'static str {
+    pub(super) const fn as_str(self) -> &'static str {
         match self {
             Self::Horizontal => "horizontal",
             Self::Vertical => "vertical",
@@ -119,6 +119,7 @@ pub(super) enum UnboundedNodeKind {
     Stack,
     Row,
     Grid,
+    Layer,
     Rule,
 }
 
@@ -129,6 +130,7 @@ impl UnboundedNodeKind {
             Self::Stack => "stack",
             Self::Row => "row",
             Self::Grid => "grid",
+            Self::Layer => "layer",
             Self::Rule => "rule",
         }
     }
@@ -159,6 +161,9 @@ pub(super) enum MeasuredNodeKind {
         children: Vec<PositionedChild>,
     },
     Grid {
+        children: Vec<PositionedChild>,
+    },
+    Layer {
         children: Vec<PositionedChild>,
     },
     Text(ShapedParagraph),
@@ -463,6 +468,7 @@ impl<'a> PageSolver<'a> {
                 constraints,
             ),
             BoundNode::Grid(grid) => self.measure_grid(node, grid, constraints),
+            BoundNode::Layer(layer) => self.measure_layer(node, layer, constraints),
             BoundNode::Text(bound_text) => self.measure_text(node, bound_text, constraints),
             BoundNode::Rule(bound_rule) => self.measure_rule(node, bound_rule, constraints),
         }
@@ -1254,6 +1260,16 @@ fn place_node(measured: MeasuredNode, origin: Point, placed: &mut [Option<LaidOu
             }
             LaidOutNodeKind::Grid
         }
+        MeasuredNodeKind::Layer { children } => {
+            for child_pos in children {
+                let child_origin = Point {
+                    x: pt_add_coord(origin.x, child_pos.dx),
+                    y: pt_add_coord(origin.y, child_pos.dy),
+                };
+                place_node(child_pos.node, child_origin, placed);
+            }
+            LaidOutNodeKind::Layer
+        }
         MeasuredNodeKind::Text(shaped) => LaidOutNodeKind::Text(shaped),
         MeasuredNodeKind::Rule => LaidOutNodeKind::Rule,
     };
@@ -1357,7 +1373,11 @@ fn is_explicitly_sized(node: &BoundNode, axis: Axis) -> bool {
             Axis::Vertical => b.height.is_some() || b.aspect.is_some(),
         },
         BoundNode::Rule(r) => rule_main_axis(r.direction) != axis,
-        BoundNode::Stack(_) | BoundNode::Row(_) | BoundNode::Grid(_) | BoundNode::Text(_) => false,
+        BoundNode::Stack(_)
+        | BoundNode::Row(_)
+        | BoundNode::Grid(_)
+        | BoundNode::Layer(_)
+        | BoundNode::Text(_) => false,
     }
 }
 

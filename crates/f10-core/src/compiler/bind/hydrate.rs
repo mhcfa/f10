@@ -7,15 +7,15 @@ use indexmap::{Equivalent, IndexMap};
 
 use crate::compiler::bind::{
     BoundBox, BoundBoxStroke, BoundBoxStrokeSides, BoundDocument, BoundFill, BoundFontFamily,
-    BoundFontStack, BoundGradientStop, BoundIndexedNode, BoundLinkTarget, BoundNode, BoundPage,
-    BoundRule, BoundRunStyle, BoundStrokeSide, BoundText, BoundTextRun, BoundTextStyle, BoundTheme,
+    BoundFontStack, BoundGradientStop, BoundIndexedNode, BoundNode, BoundPage, BoundRule,
+    BoundRunStyle, BoundStrokeSide, BoundText, BoundTextRun, BoundTextStyle, BoundTheme,
     FontStackId,
 };
 use crate::compiler::format_map_key;
 use crate::compiler::ingest::{
     ValidatedBox, ValidatedBoxStroke, ValidatedDocument, ValidatedFill, ValidatedInline,
-    ValidatedNode, ValidatedRule, ValidatedSpanStyle, ValidatedStrokeSide, ValidatedText,
-    ValidatedTextStyle, ValidatedTheme,
+    ValidatedLinkTarget, ValidatedNode, ValidatedRule, ValidatedSpanStyle, ValidatedStrokeSide,
+    ValidatedText, ValidatedTextStyle, ValidatedTheme,
 };
 use crate::error::{F10Error, NestedInlineKind};
 use crate::fonts::FontSet;
@@ -129,7 +129,7 @@ impl FontStackInterner {
 
 enum ActiveLink<'a> {
     None,
-    Pending(&'a str),
+    Pending(&'a ValidatedLinkTarget),
     Allocated(usize),
 }
 
@@ -149,7 +149,7 @@ struct InlineBindContext<'a> {
 #[derive(Default)]
 struct InlineRunSink {
     runs: Vec<BoundTextRun>,
-    links: Vec<BoundLinkTarget>,
+    links: Vec<ValidatedLinkTarget>,
 }
 
 impl InlineRunSink {
@@ -159,9 +159,9 @@ impl InlineRunSink {
         }
         let link_index = match *active_link {
             ActiveLink::None => None,
-            ActiveLink::Pending(href) => {
+            ActiveLink::Pending(target) => {
                 let index = self.links.len();
-                self.links.push(BoundLinkTarget::External(href.to_owned()));
+                self.links.push(target.clone());
                 *active_link = ActiveLink::Allocated(index);
                 Some(index)
             }
@@ -224,6 +224,7 @@ pub(super) fn bind_document(
             size: page.size,
             fill,
             page_number,
+            bookmark: page.bookmark.clone(),
             active_theme: page.active_theme.clone(),
             root: page.root,
         });
@@ -258,6 +259,7 @@ pub(super) fn bind_document(
             ValidatedNode::Stack(validated_stack) => BoundNode::Stack(validated_stack.clone()),
             ValidatedNode::Row(validated_row) => BoundNode::Row(validated_row.clone()),
             ValidatedNode::Grid(validated_grid) => BoundNode::Grid(validated_grid.clone()),
+            ValidatedNode::Layer(validated_layer) => BoundNode::Layer(validated_layer.clone()),
             ValidatedNode::Text(validated_text) => {
                 let page_ctx = PageNumberContext {
                     page_number: &page.page_number,
@@ -717,7 +719,7 @@ fn bind_inlines(
                 )?;
             }
             ValidatedInline::Link {
-                href,
+                target,
                 runs: child_runs,
             } => {
                 let run_path = runs_path.index(idx);
@@ -730,12 +732,32 @@ fn bind_inlines(
                         });
                     }
                 }
+                match target {
+                    ValidatedLinkTarget::External(_) => {}
+                    ValidatedLinkTarget::InternalPage {
+                        target_id,
+                        target_page_index,
+                    } => {
+                        if ctx
+                            .page_ctx
+                            .pages
+                            .get(*target_page_index)
+                            .and_then(|page| page.id.as_ref())
+                            != Some(target_id)
+                        {
+                            return Err(F10Error::UnknownPageRef {
+                                ast_path: run_path.field("href").to_path_string(),
+                                target_id: target_id.as_str().to_owned(),
+                            });
+                        }
+                    }
+                }
                 let mut next_style = current_style;
                 if let Some(link_color) = ctx.text_style.link_color {
                     next_style.color = link_color;
                 }
                 next_style.underline |= ctx.text_style.link_underline;
-                let mut link_state = ActiveLink::Pending(href.as_str());
+                let mut link_state = ActiveLink::Pending(target);
                 bind_inlines(
                     child_runs,
                     run_path.field("runs"),

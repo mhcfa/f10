@@ -10,9 +10,10 @@ use crate::compiler::ingest::{
     IndexedNode, ValidatedAutoGridItem, ValidatedBox, ValidatedBoxStroke, ValidatedBoxStrokeSides,
     ValidatedColumnTrack, ValidatedDocument, ValidatedEdges, ValidatedFill, ValidatedFlexItem,
     ValidatedGradientPoint, ValidatedGradientStop, ValidatedGrid, ValidatedGridItems,
-    ValidatedInline, ValidatedMetadata, ValidatedNode, ValidatedPage, ValidatedPinnedGridItem,
-    ValidatedRow, ValidatedRowTrack, ValidatedRule, ValidatedSlotSize, ValidatedSpanStyle,
-    ValidatedStack, ValidatedStrokeSide, ValidatedText, ValidatedTextStyle, ValidatedTheme,
+    ValidatedInline, ValidatedLayer, ValidatedLayerItem, ValidatedLinkTarget, ValidatedMetadata,
+    ValidatedNode, ValidatedPage, ValidatedPinnedGridItem, ValidatedRow, ValidatedRowTrack,
+    ValidatedRule, ValidatedSlotSize, ValidatedSpanStyle, ValidatedStack, ValidatedStrokeSide,
+    ValidatedText, ValidatedTextStyle, ValidatedTheme,
 };
 use crate::error::{F10Error, NestedInlineKind};
 use crate::geometry::{Pt, Size};
@@ -20,9 +21,9 @@ use crate::id::NodeId;
 use crate::spec::{
     BoxSpec, BoxStrokeSpec, ColorId, ColorSpec, DocumentMetadata, DocumentSpec, EdgesSpec,
     FillSpec, FlexItemSpec, FontRoleId, GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec,
-    GridSpec, InlineSpec, NodeSpec, PageEntrySpec, PageId, PageSizeSpec, PageSpec, Rgba, RowSpec,
-    RuleSpec, SlotSizeSpec, SpanStyleSpec, StackSpec, StrokeSideSpec, TextSpec, TextStyleId,
-    TextStyleSpec, ThemeId, ThemeSpec,
+    GridSpec, InlineSpec, LayerSpec, NodeSpec, PageEntrySpec, PageId, PageSizeSpec, PageSpec, Rgba,
+    RowSpec, RuleSpec, SlotSizeSpec, SpanStyleSpec, StackSpec, StrokeSideSpec, TextSpec,
+    TextStyleId, TextStyleSpec, ThemeId, ThemeSpec,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -175,6 +176,21 @@ impl<'a> IngestBuilder<'a> {
             None => None,
         };
 
+        let bookmark = match &page.bookmark {
+            Some(raw_bookmark) => {
+                let bookmark_path = format!("{page_path}.bookmark");
+                check_control_chars(raw_bookmark, NewlinePolicy::Forbid, &bookmark_path)?;
+                if raw_bookmark.trim().is_empty() {
+                    return Err(F10Error::InvalidValue {
+                        ast_path: bookmark_path,
+                        reason: "page bookmark must not be empty or whitespace-only".to_owned(),
+                    });
+                }
+                Some(raw_bookmark.clone())
+            }
+            None => None,
+        };
+
         let root = match &page.root {
             Some(root_spec) => Some(self.validate_node(
                 root_spec,
@@ -190,6 +206,7 @@ impl<'a> IngestBuilder<'a> {
             size,
             fill,
             page_number,
+            bookmark,
             active_theme: active_theme.id.clone(),
             root,
         })
@@ -239,6 +256,15 @@ impl<'a> IngestBuilder<'a> {
                     label,
                     parent_theme.id.clone(),
                     ValidatedNode::Grid(validated_grid),
+                )
+            }
+            NodeSpec::Layer(layer_spec) => {
+                let (label, validated_layer) =
+                    self.validate_layer(layer_spec, page_index, &ast_path, parent_theme)?;
+                (
+                    label,
+                    parent_theme.id.clone(),
+                    ValidatedNode::Layer(validated_layer),
                 )
             }
             NodeSpec::Text(text_spec) => {
@@ -653,6 +679,37 @@ impl<'a> IngestBuilder<'a> {
         Ok(mode.unwrap_or_else(|| ValidatedGridItems::Auto(Vec::new())))
     }
 
+    fn validate_layer(
+        &mut self,
+        spec: &LayerSpec,
+        page_index: usize,
+        ast_path: &str,
+        active_theme: ActiveTheme<'a>,
+    ) -> Result<(Option<String>, ValidatedLayer), F10Error> {
+        let label = validate_optional_label(spec.label.as_deref(), ast_path)?;
+        let mut children = Vec::with_capacity(spec.children.len());
+        for (idx, item) in spec.children.iter().enumerate() {
+            let item_path = format!("{ast_path}.children[{idx}]");
+            let inset = match &item.inset {
+                Some(edges) => validate_edges(edges, &format!("{item_path}.inset"))?,
+                None => ValidatedEdges::ZERO,
+            };
+            let node_id = self.validate_node(
+                &item.node,
+                page_index,
+                format!("{item_path}.node"),
+                active_theme,
+            )?;
+            children.push(ValidatedLayerItem {
+                align: item.align,
+                valign: item.valign,
+                inset,
+                node: node_id,
+            });
+        }
+        Ok((label, ValidatedLayer { children }))
+    }
+
     fn validate_text(
         &self,
         spec: &TextSpec,
@@ -769,7 +826,28 @@ impl<'a> IngestBuilder<'a> {
                     }
                     let href_path = format!("{run_path}.href");
                     check_control_chars(href, NewlinePolicy::Forbid, &href_path)?;
-                    validate_external_url(href, &href_path)?;
+                    let target = if let Some(raw_target) = href.strip_prefix('#') {
+                        check_page_id_syntax(raw_target).map_err(|reason| {
+                            F10Error::InvalidLinkUrl {
+                                ast_path: href_path.clone(),
+                                href: href.clone(),
+                                reason: reason.to_owned(),
+                            }
+                        })?;
+                        let Some(&target_page_index) = self.page_index_by_id.get(raw_target) else {
+                            return Err(F10Error::UnknownPageRef {
+                                ast_path: href_path,
+                                target_id: raw_target.to_owned(),
+                            });
+                        };
+                        ValidatedLinkTarget::InternalPage {
+                            target_id: PageId::new_unchecked(raw_target.to_owned()),
+                            target_page_index,
+                        }
+                    } else {
+                        validate_external_url(href, &href_path)?;
+                        ValidatedLinkTarget::External(href.clone())
+                    };
                     let next_ancestors = InlineAncestors {
                         in_link: true,
                         ..ancestors
@@ -781,7 +859,7 @@ impl<'a> IngestBuilder<'a> {
                         next_ancestors,
                     )?;
                     ValidatedInline::Link {
-                        href: href.clone(),
+                        target,
                         runs: validated_children,
                     }
                 }
@@ -1283,26 +1361,25 @@ fn validate_color_id(raw: &str, ast_path: &str) -> Result<ColorId, F10Error> {
     Ok(ColorId::new_unchecked(raw.to_owned()))
 }
 
-fn validate_page_id(raw: &str, ast_path: &str) -> Result<PageId, F10Error> {
-    check_control_chars(raw, NewlinePolicy::Forbid, ast_path)?;
+fn check_page_id_syntax(raw: &str) -> Result<(), &'static str> {
     if raw.is_empty() {
-        return Err(F10Error::InvalidIdentifier {
-            ast_path: ast_path.to_owned(),
-            reason: "page id must not be empty".to_owned(),
-        });
+        return Err("page id must not be empty");
     }
     if raw.contains('#') {
-        return Err(F10Error::InvalidIdentifier {
-            ast_path: ast_path.to_owned(),
-            reason: "page id must not contain '#'".to_owned(),
-        });
+        return Err("page id must not contain '#'");
     }
     if raw.chars().any(char::is_whitespace) {
-        return Err(F10Error::InvalidIdentifier {
-            ast_path: ast_path.to_owned(),
-            reason: "page id must not contain whitespace".to_owned(),
-        });
+        return Err("page id must not contain whitespace");
     }
+    Ok(())
+}
+
+fn validate_page_id(raw: &str, ast_path: &str) -> Result<PageId, F10Error> {
+    check_control_chars(raw, NewlinePolicy::Forbid, ast_path)?;
+    check_page_id_syntax(raw).map_err(|reason| F10Error::InvalidIdentifier {
+        ast_path: ast_path.to_owned(),
+        reason: reason.to_owned(),
+    })?;
     Ok(PageId::new_unchecked(raw.to_owned()))
 }
 

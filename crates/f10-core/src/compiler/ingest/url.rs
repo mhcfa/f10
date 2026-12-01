@@ -32,7 +32,7 @@ pub(super) fn validate_external_url(href: &str, ast_path: &str) -> Result<(), F1
     Err(invalid_url(
         ast_path,
         href,
-        "unsupported URL scheme; expected http://, https://, or mailto:",
+        "unsupported link target; expected http://, https://, mailto:, or #pageId",
     ))
 }
 

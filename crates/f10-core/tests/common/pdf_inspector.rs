@@ -3,7 +3,7 @@
 use std::io::Read as _;
 
 use flate2::read::ZlibDecoder;
-use indexmap::IndexMap;
+use indexmap::{IndexMap, IndexSet};
 
 #[derive(Debug)]
 pub struct PdfObject {
@@ -18,10 +18,36 @@ pub struct ParsedPdf {
     info_id: Option<u32>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParsedLinkTarget {
+    Uri(String),
+    NamedDest(String),
+}
+
 #[derive(Debug, Clone)]
 pub struct ParsedLinkAnnot {
     pub rect: [f32; 4],
-    pub uri: String,
+    pub target: ParsedLinkTarget,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParsedXyzDest {
+    pub page_obj_id: u32,
+    pub x: f32,
+    pub y: f32,
+    pub zoom: Option<f32>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParsedOutlineItem {
+    pub title: String,
+    pub dest: ParsedXyzDest,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParsedNamedDest {
+    pub name: String,
+    pub dest: ParsedXyzDest,
 }
 
 #[derive(Debug, Clone)]
@@ -382,23 +408,196 @@ impl ParsedPdf {
             );
             let rect_vec = extract_f32_array(dict, "Rect");
             assert_eq!(rect_vec.len(), 4);
-            let Some(action) = extract_subdict(dict, "A") else {
-                panic!("link annotation missing /A dict: {dict}");
-            };
-            assert_eq!(
-                extract_name_value(&action, "S"),
-                Some("URI"),
-                "expected /S /URI in {action}"
+
+            let has_action = find_top_level_key_value_start(dict, "A").is_some();
+            let has_dest = find_top_level_key_value_start(dict, "Dest").is_some();
+            assert!(
+                has_action ^ has_dest,
+                "link annotation must contain exactly one of /A or /Dest: {dict}"
             );
-            let Some(uri) = extract_text_value(&action, "URI") else {
-                panic!("missing /URI in {action}");
+
+            let target = if has_action {
+                let Some(action) = extract_subdict(dict, "A") else {
+                    panic!("link annotation /A is not a dictionary: {dict}");
+                };
+                assert_eq!(
+                    extract_name_value(&action, "S"),
+                    Some("URI"),
+                    "expected /S /URI in {action}"
+                );
+                let Some(uri) = extract_text_value(&action, "URI") else {
+                    panic!("missing /URI in {action}");
+                };
+                ParsedLinkTarget::Uri(uri)
+            } else {
+                let Some(raw_bytes) = extract_string_bytes(dict, "Dest") else {
+                    panic!("link annotation /Dest must be a string: {dict}");
+                };
+                let Ok(name) = String::from_utf8(raw_bytes) else {
+                    panic!("named destination /Dest must be valid UTF-8: {dict}");
+                };
+                ParsedLinkTarget::NamedDest(name)
             };
+
             out.push(ParsedLinkAnnot {
                 rect: [rect_vec[0], rect_vec[1], rect_vec[2], rect_vec[3]],
-                uri,
+                target,
             });
         }
         out
+    }
+
+    pub fn outlines(&self) -> Option<Vec<ParsedOutlineItem>> {
+        let catalog_dict = &self.catalog().dict;
+        let outlines_id = match extract_ref(catalog_dict, "Outlines") {
+            Some(id) => id,
+            None => {
+                assert!(
+                    find_top_level_key_value_start(catalog_dict, "Outlines").is_none(),
+                    "unexpected non-reference /Outlines in catalog: {catalog_dict}"
+                );
+                return None;
+            }
+        };
+
+        let root_dict = &self.obj(outlines_id).dict;
+        let expected_count = extract_usize(root_dict, "Count");
+        let Some(first_id) = extract_ref(root_dict, "First") else {
+            return Some(Vec::new());
+        };
+        let last_id = extract_ref(root_dict, "Last");
+
+        let mut items = Vec::new();
+        let mut visited = IndexSet::new();
+        let mut prev_id: Option<u32> = None;
+        let mut current = Some(first_id);
+
+        while let Some(item_id) = current {
+            assert!(
+                visited.insert(item_id),
+                "cycle detected in /Outlines at object {item_id}"
+            );
+            let item_dict = &self.obj(item_id).dict;
+            assert_eq!(
+                extract_ref(item_dict, "Parent"),
+                Some(outlines_id),
+                "outline item {item_id} /Parent mismatch: {item_dict}"
+            );
+            assert_eq!(
+                extract_ref(item_dict, "Prev"),
+                prev_id,
+                "outline item {item_id} /Prev mismatch: {item_dict}"
+            );
+            let Some(title) = extract_text_value(item_dict, "Title") else {
+                panic!("outline item {item_id} missing /Title: {item_dict}");
+            };
+            let dest = self.resolve_xyz_dest_entry(item_dict, "Dest");
+            items.push(ParsedOutlineItem { title, dest });
+
+            let next = extract_ref(item_dict, "Next");
+            if next.is_none()
+                && let Some(expected_last) = last_id
+            {
+                assert_eq!(
+                    item_id, expected_last,
+                    "outline traversal ended at {item_id}, expected /Last {expected_last}"
+                );
+            }
+            prev_id = Some(item_id);
+            current = next;
+        }
+
+        if let Some(count) = expected_count {
+            assert_eq!(
+                items.len(),
+                count,
+                "outline /Count ({count}) does not match item count ({})",
+                items.len()
+            );
+        }
+
+        Some(items)
+    }
+
+    pub fn has_names_dict(&self) -> bool {
+        find_top_level_key_value_start(&self.catalog().dict, "Names").is_some()
+    }
+
+    pub fn named_destinations(&self) -> Option<Vec<ParsedNamedDest>> {
+        let catalog_dict = &self.catalog().dict;
+        let names_dict = if let Some(sub) = extract_subdict(catalog_dict, "Names") {
+            sub
+        } else {
+            let names_id = extract_ref(catalog_dict, "Names")?;
+            self.obj(names_id).dict.clone()
+        };
+
+        let dests_dict = if let Some(sub) = extract_subdict(&names_dict, "Dests") {
+            sub
+        } else {
+            let dests_id = extract_ref(&names_dict, "Dests")?;
+            self.obj(dests_id).dict.clone()
+        };
+
+        let Some(names_array) = extract_bracketed_value(&dests_dict, "Names") else {
+            panic!("missing /Names array inside /Names /Dests: {dests_dict}");
+        };
+
+        let bytes = names_array.as_bytes();
+        let mut i = 0;
+        let mut out = Vec::new();
+        while i < bytes.len() {
+            i = skip_ws(bytes, i);
+            if i >= bytes.len() {
+                break;
+            }
+            let (raw_key, after_key) = match bytes[i] {
+                b'(' => parse_literal_string(bytes, i),
+                b'<' if !bytes[i..].starts_with(b"<<") => parse_hex_string(bytes, i),
+                other => {
+                    panic!(
+                        "expected string key in /Names /Dests array, found `{}` in `{names_array}`",
+                        other as char
+                    );
+                }
+            };
+            let Ok(name) = String::from_utf8(raw_key) else {
+                panic!("named destination key must be valid UTF-8 in `{names_array}`");
+            };
+
+            let val_start = skip_ws(bytes, after_key);
+            let val_end = skip_pdf_value(bytes, val_start);
+            let val_str = names_array[val_start..val_end].trim();
+            let dest = self.resolve_xyz_dest_value(val_str);
+            out.push(ParsedNamedDest { name, dest });
+            i = val_end;
+        }
+        Some(out)
+    }
+
+    fn resolve_xyz_dest_entry(&self, dict: &str, key: &str) -> ParsedXyzDest {
+        if let Some(dest_id) = extract_ref(dict, key) {
+            return parse_xyz_dest_array(&self.obj(dest_id).dict);
+        }
+        if let Some(inline) = extract_bracketed_value(dict, key) {
+            return parse_xyz_dest_array(&format!("[{inline}]"));
+        }
+        panic!("missing /{key} destination in {dict}");
+    }
+
+    fn resolve_xyz_dest_value(&self, val_str: &str) -> ParsedXyzDest {
+        if val_str.starts_with('[') {
+            return parse_xyz_dest_array(val_str);
+        }
+        let parts: Vec<&str> = val_str.split_whitespace().collect();
+        if parts.len() == 3
+            && parts[1] == "0"
+            && parts[2] == "R"
+            && let Ok(dest_id) = parts[0].parse::<u32>()
+        {
+            return parse_xyz_dest_array(&self.obj(dest_id).dict);
+        }
+        panic!("unexpected destination value `{val_str}`");
     }
 
     pub fn count_objects_with_name(&self, key: &str, expected: &str) -> usize {
@@ -754,6 +953,11 @@ fn extract_bracketed_value<'a>(dict: &'a str, key: &str) -> Option<&'a str> {
     let mut depth = 0_usize;
     let mut i = start;
     while i < bytes.len() {
+        if bytes[i] == b'(' {
+            let (_, next) = parse_literal_string(bytes, i);
+            i = next;
+            continue;
+        }
         if bytes[i] == b'[' {
             depth += 1;
         } else if bytes[i] == b']' {
@@ -795,19 +999,78 @@ pub fn extract_f32_array(dict: &str, key: &str) -> Vec<f32> {
         .collect()
 }
 
-pub fn extract_text_value(dict: &str, key: &str) -> Option<String> {
+fn extract_string_bytes(dict: &str, key: &str) -> Option<Vec<u8>> {
     let start = find_top_level_key_value_start(dict, key)?;
     let bytes = dict.as_bytes();
     match bytes.get(start)? {
-        b'(' => {
-            let (raw, _) = parse_literal_string(bytes, start);
-            Some(decode_pdf_text_bytes(&raw))
-        }
-        b'<' if !bytes[start..].starts_with(b"<<") => {
-            let (raw, _) = parse_hex_string(bytes, start);
-            Some(decode_pdf_text_bytes(&raw))
-        }
+        b'(' => Some(parse_literal_string(bytes, start).0),
+        b'<' if !bytes[start..].starts_with(b"<<") => Some(parse_hex_string(bytes, start).0),
         _ => None,
+    }
+}
+
+pub fn extract_text_value(dict: &str, key: &str) -> Option<String> {
+    extract_string_bytes(dict, key).map(|raw| decode_pdf_text_bytes(&raw))
+}
+
+fn parse_xyz_dest_array(raw: &str) -> ParsedXyzDest {
+    let trimmed = raw.trim();
+    let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else {
+        panic!("expected bracketed XYZ destination array, got `{raw}`");
+    };
+    let bytes = inner.as_bytes();
+    let mut tokens: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        i = skip_ws(bytes, i);
+        if i >= bytes.len() {
+            break;
+        }
+        let start = i;
+        if bytes[i] == b'/' {
+            i += 1;
+        }
+        while i < bytes.len() && !is_pdf_delimiter_or_ws(bytes[i]) {
+            i += 1;
+        }
+        if i == start {
+            panic!(
+                "unexpected delimiter `{}` in XYZ destination `{raw}`",
+                bytes[i] as char
+            );
+        }
+        tokens.push(&inner[start..i]);
+    }
+    assert_eq!(
+        tokens.len(),
+        7,
+        "expected `[<page> 0 R /XYZ <x> <y> <zoom>]`, got `{raw}`"
+    );
+    let Ok(page_obj_id) = tokens[0].parse::<u32>() else {
+        panic!("bad destination page object id in `{raw}`");
+    };
+    assert_eq!(tokens[1], "0", "bad destination generation in `{raw}`");
+    assert_eq!(tokens[2], "R", "bad destination ref marker in `{raw}`");
+    assert_eq!(tokens[3], "/XYZ", "expected /XYZ destination in `{raw}`");
+    let Ok(x) = tokens[4].parse::<f32>() else {
+        panic!("bad XYZ x coordinate in `{raw}`");
+    };
+    let Ok(y) = tokens[5].parse::<f32>() else {
+        panic!("bad XYZ y coordinate in `{raw}`");
+    };
+    let zoom = if tokens[6] == "null" {
+        None
+    } else {
+        let Ok(z) = tokens[6].parse::<f32>() else {
+            panic!("bad XYZ zoom in `{raw}`");
+        };
+        Some(z)
+    };
+    ParsedXyzDest {
+        page_obj_id,
+        x,
+        y,
+        zoom,
     }
 }
 

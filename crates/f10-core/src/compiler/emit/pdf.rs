@@ -5,9 +5,11 @@ use std::f32::consts::SQRT_2;
 use krilla::action::LinkAction;
 use krilla::annotation::{LinkAnnotation, Target};
 use krilla::color::rgb;
+use krilla::destination::{NamedDestination, XyzDestination};
 use krilla::geom::{Path, PathBuilder, Point, Rect as KrillaRect, Transform};
 use krilla::metadata::Metadata;
 use krilla::num::NormalizedF32;
+use krilla::outline::{Outline, OutlineNode};
 use krilla::page::{PageLabel, PageSettings};
 use krilla::paint::{
     Fill, FillRule, LineCap, LineJoin, LinearGradient, SpreadMethod, Stop, Stroke, StrokeDash,
@@ -17,16 +19,16 @@ use krilla::text::{GlyphId, KrillaGlyph};
 use krilla::{Document, SerializeSettings};
 
 use crate::compiler::bind::{
-    BoundBox, BoundBoxStroke, BoundDocument, BoundFill, BoundLinkTarget, BoundNode, BoundRule,
-    BoundStrokeSide, BoundText,
+    BoundBox, BoundBoxStroke, BoundDocument, BoundFill, BoundNode, BoundRule, BoundStrokeSide,
+    BoundText,
 };
-use crate::compiler::ingest::{ValidatedGridItems, ValidatedMetadata};
+use crate::compiler::ingest::{ValidatedGridItems, ValidatedLinkTarget, ValidatedMetadata};
 use crate::compiler::layout::{LaidOutDocument, LaidOutNodeKind};
 use crate::error::F10Error;
 use crate::fonts::FontSet;
 use crate::geometry::Rect;
 use crate::id::NodeId;
-use crate::spec::{Direction, Rgba, StrokeStyle};
+use crate::spec::{Direction, PageId, Rgba, StrokeStyle};
 use crate::text::ShapedParagraph;
 
 /// Quarter-circle cubic Bézier control-point ratio: `4 * (sqrt(2) - 1) / 3`.
@@ -140,6 +142,39 @@ pub(super) fn emit_pdf(
     };
     let mut pdf_doc = Document::new_with(settings);
     pdf_doc.set_metadata(build_metadata(&doc.metadata));
+
+    for (page_idx, bound_page) in doc.pages.iter().enumerate() {
+        if let Some(page_id) = &bound_page.id {
+            let dest = NamedDestination::new(
+                page_id.as_str().to_owned(),
+                XyzDestination::new(page_idx, Point::from_xy(0.0, 0.0)),
+            );
+            if pdf_doc.register_named_destination(dest).is_none() {
+                return Err(F10Error::PdfEmitFailed {
+                    reason: format!(
+                        "duplicate named destination `{}` while registering page {}",
+                        page_id.as_str(),
+                        page_idx + 1
+                    ),
+                });
+            }
+        }
+    }
+
+    let mut outline = Outline::new();
+    let mut has_bookmarks = false;
+    for (page_idx, bound_page) in doc.pages.iter().enumerate() {
+        if let Some(title) = &bound_page.bookmark {
+            outline.push_child(OutlineNode::new(
+                title.clone(),
+                XyzDestination::new(page_idx, Point::from_xy(0.0, 0.0)),
+            ));
+            has_bookmarks = true;
+        }
+    }
+    if has_bookmarks {
+        pdf_doc.set_outline(outline);
+    }
 
     let has_custom_page_labels = doc
         .pages
@@ -272,6 +307,12 @@ impl EmitContext<'_, '_> {
                 }
                 Ok(())
             }
+            BoundNode::Layer(layer) => {
+                for item in &layer.children {
+                    self.paint_node(item.node, clip_bounds)?;
+                }
+                Ok(())
+            }
             BoundNode::Text(bound_text) => match &laid_out_node.kind {
                 LaidOutNodeKind::Text(paragraph) => {
                     self.paint_text(bound_text, paragraph, laid_out_node.rect, clip_bounds)
@@ -280,6 +321,7 @@ impl EmitContext<'_, '_> {
                 | LaidOutNodeKind::Stack
                 | LaidOutNodeKind::Row
                 | LaidOutNodeKind::Grid
+                | LaidOutNodeKind::Layer
                 | LaidOutNodeKind::Rule => Err(F10Error::PdfEmitFailed {
                     reason: format!("layout kind mismatch for text node {node_id}"),
                 }),
@@ -548,6 +590,8 @@ impl EmitContext<'_, '_> {
                     });
                 };
 
+                let krilla_target = resolve_link_target(self.doc, target)?;
+
                 let Some(clipped_rect) = clip_bounds.clip_rect(
                     node_x + span.rect.x().get(),
                     node_y + span.rect.y().get(),
@@ -557,17 +601,55 @@ impl EmitContext<'_, '_> {
                     continue;
                 };
 
-                let krilla_target = match target {
-                    BoundLinkTarget::External(href) => {
-                        Target::Action(LinkAction::new(href.clone()).into())
-                    }
-                };
                 self.links
                     .push(LinkAnnotation::new(clipped_rect, krilla_target));
             }
         }
 
         Ok(())
+    }
+}
+
+fn resolve_link_target(
+    doc: &BoundDocument,
+    target: &ValidatedLinkTarget,
+) -> Result<Target, F10Error> {
+    match target {
+        ValidatedLinkTarget::External(href) => {
+            Ok(Target::Action(LinkAction::new(href.clone()).into()))
+        }
+        ValidatedLinkTarget::InternalPage {
+            target_id,
+            target_page_index,
+        } => {
+            let Some(target_page) = doc.pages.get(*target_page_index) else {
+                return Err(F10Error::PdfEmitFailed {
+                    reason: format!(
+                        "internal link target `#{}` references out-of-range page index {} for {} pages",
+                        target_id.as_str(),
+                        target_page_index,
+                        doc.pages.len()
+                    ),
+                });
+            };
+            if target_page.id.as_ref() != Some(target_id) {
+                return Err(F10Error::PdfEmitFailed {
+                    reason: format!(
+                        "internal link target `#{}` does not match page {} id {:?}",
+                        target_id.as_str(),
+                        target_page_index + 1,
+                        target_page.id.as_ref().map(PageId::as_str)
+                    ),
+                });
+            }
+            Ok(Target::Destination(
+                NamedDestination::new(
+                    target_id.as_str().to_owned(),
+                    XyzDestination::new(*target_page_index, Point::from_xy(0.0, 0.0)),
+                )
+                .into(),
+            ))
+        }
     }
 }
 

@@ -1,6 +1,7 @@
 //! Pass 3 single-pass constraint layout solver (`BoundDocument` + `FontSet` -> `LaidOutDocument`).
 
 mod grid;
+mod layer;
 mod solver;
 
 #[cfg(test)]
@@ -115,6 +116,7 @@ pub(crate) enum LaidOutNodeKind {
     Stack,
     Row,
     Grid,
+    Layer,
     Text(ShapedParagraph),
     Rule,
 }
