@@ -170,6 +170,7 @@ pub(crate) enum ValidatedNode {
     Grid(ValidatedGrid),
     Layer(ValidatedLayer),
     Text(ValidatedText),
+    List(ValidatedList),
     Rule(ValidatedRule),
 }
 
@@ -384,6 +385,36 @@ pub(crate) enum ValidatedInline {
         target_id: PageId,
         target_page_index: usize,
     },
+}
+
+/// Validated marker configuration for `list` leaves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ValidatedListMarker {
+    Disc { size: Pt },
+    Square { size: Pt },
+    Dash { width: Pt, thickness: Pt },
+    Number { start: NonZeroU32, suffix: String },
+}
+
+/// Validated recursive item entry inside a `list` leaf.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ValidatedListItem {
+    pub runs: Vec<ValidatedInline>,
+    pub children: Vec<ValidatedListItem>,
+}
+
+/// Validated `list` leaf.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ValidatedList {
+    pub text_style: TextStyleId,
+    pub color: Option<ColorSpec>,
+    pub marker: ValidatedListMarker,
+    pub marker_color: Option<ColorSpec>,
+    pub marker_text_style: Option<TextStyleId>,
+    pub indent: Pt,
+    pub sub_indent: Pt,
+    pub item_gap: Pt,
+    pub items: Vec<ValidatedListItem>,
 }
 
 /// Validated `rule` divider leaf.

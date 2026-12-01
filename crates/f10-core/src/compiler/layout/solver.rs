@@ -7,12 +7,12 @@ use indexmap::IndexSet;
 
 use crate::compiler::bind::{
     BoundBox, BoundBoxStroke, BoundDocument, BoundIndexedNode, BoundNode, BoundPage, BoundRule,
-    BoundRunStyle, BoundText, FontStackId,
+    BoundRunStyle, BoundText, BoundTextRun, FontStackId,
 };
 use crate::compiler::ingest::{ValidatedFlexItem, ValidatedSlotSize};
 use crate::compiler::layout::{
-    AxisConstraint, BoxConstraints, LaidOutDocument, LaidOutNode, LaidOutNodeKind, LaidOutPage,
-    LayoutOutput,
+    AxisConstraint, BoxConstraints, LaidOutDocument, LaidOutList, LaidOutNode, LaidOutNodeKind,
+    LaidOutPage, LayoutOutput,
 };
 use crate::diagnostic::{Diagnostic, DiagnosticCode, Severity, sort_diagnostics};
 use crate::fonts::FontSet;
@@ -167,6 +167,7 @@ pub(super) enum MeasuredNodeKind {
         children: Vec<PositionedChild>,
     },
     Text(ShapedParagraph),
+    List(LaidOutList),
     Rule,
 }
 
@@ -219,8 +220,8 @@ struct MeasuredFlexChild {
 
 pub(super) struct PageSolver<'a> {
     pub(super) doc: &'a BoundDocument,
-    shaper: &'a TextShaper<'a>,
-    font_stacks: &'a [Vec<&'a str>],
+    pub(super) shaper: &'a TextShaper<'a>,
+    pub(super) font_stacks: &'a [Vec<&'a str>],
     page_number: Option<NonZeroU32>,
     page_id: Option<&'a str>,
     diagnostics: Vec<Diagnostic>,
@@ -404,7 +405,11 @@ impl<'a> PageSolver<'a> {
         self.emit_diagnostic(node, DiagnosticCode::UnboundedSize, message);
     }
 
-    fn emit_missing_glyphs(&mut self, node: &BoundIndexedNode, missing: &[MissingGlyph]) {
+    pub(super) fn emit_missing_glyphs(
+        &mut self,
+        node: &BoundIndexedNode,
+        missing: &[MissingGlyph],
+    ) {
         if missing.is_empty() {
             return;
         }
@@ -470,6 +475,7 @@ impl<'a> PageSolver<'a> {
             BoundNode::Grid(grid) => self.measure_grid(node, grid, constraints),
             BoundNode::Layer(layer) => self.measure_layer(node, layer, constraints),
             BoundNode::Text(bound_text) => self.measure_text(node, bound_text, constraints),
+            BoundNode::List(bound_list) => self.measure_list(node, bound_list, constraints),
             BoundNode::Rule(bound_rule) => self.measure_rule(node, bound_rule, constraints),
         }
     }
@@ -1099,19 +1105,7 @@ impl<'a> PageSolver<'a> {
         bound_text: &BoundText,
         constraints: BoxConstraints,
     ) -> MeasuredNode {
-        let shaping_runs: Vec<ShapingRun<'_>> = bound_text
-            .runs
-            .iter()
-            .enumerate()
-            .map(|(idx, run)| ShapingRun {
-                text: run.text.as_str(),
-                style: to_shaping_style(&run.style, self.font_stacks),
-                run_index: u32::try_from(idx).unwrap_or(u32::MAX),
-                link_index: run
-                    .link_index
-                    .map(|link_idx| u32::try_from(link_idx).unwrap_or(u32::MAX)),
-            })
-            .collect();
+        let shaping_runs = to_shaping_runs(&bound_text.runs, self.font_stacks);
 
         let spec = ParagraphSpec {
             base_style: to_shaping_style(&bound_text.base_style, self.font_stacks),
@@ -1271,6 +1265,7 @@ fn place_node(measured: MeasuredNode, origin: Point, placed: &mut [Option<LaidOu
             LaidOutNodeKind::Layer
         }
         MeasuredNodeKind::Text(shaped) => LaidOutNodeKind::Text(shaped),
+        MeasuredNodeKind::List(laid_out_list) => LaidOutNodeKind::List(laid_out_list),
         MeasuredNodeKind::Rule => LaidOutNodeKind::Rule,
     };
 
@@ -1377,7 +1372,8 @@ fn is_explicitly_sized(node: &BoundNode, axis: Axis) -> bool {
         | BoundNode::Row(_)
         | BoundNode::Grid(_)
         | BoundNode::Layer(_)
-        | BoundNode::Text(_) => false,
+        | BoundNode::Text(_)
+        | BoundNode::List(_) => false,
     }
 }
 
@@ -1433,11 +1429,14 @@ pub(super) fn align_offset(align: Align, slot: Pt, child: Pt) -> Pt {
     }
 }
 
-fn stack_families<'a>(font_stacks: &'a [Vec<&'a str>], id: FontStackId) -> &'a [&'a str] {
+pub(super) fn stack_families<'a>(
+    font_stacks: &'a [Vec<&'a str>],
+    id: FontStackId,
+) -> &'a [&'a str] {
     font_stacks.get(id.as_usize()).map_or(&[], Vec::as_slice)
 }
 
-fn to_shaping_style<'a>(
+pub(super) fn to_shaping_style<'a>(
     style: &BoundRunStyle,
     font_stacks: &'a [Vec<&'a str>],
 ) -> ShapingRunStyle<'a> {
@@ -1450,6 +1449,23 @@ fn to_shaping_style<'a>(
         tnum: style.tnum,
         superscript: style.superscript,
     }
+}
+
+pub(super) fn to_shaping_runs<'a>(
+    runs: &'a [BoundTextRun],
+    font_stacks: &'a [Vec<&'a str>],
+) -> Vec<ShapingRun<'a>> {
+    runs.iter()
+        .enumerate()
+        .map(|(idx, run)| ShapingRun {
+            text: run.text.as_str(),
+            style: to_shaping_style(&run.style, font_stacks),
+            run_index: u32::try_from(idx).unwrap_or(u32::MAX),
+            link_index: run
+                .link_index
+                .map(|link_idx| u32::try_from(link_idx).unwrap_or(u32::MAX)),
+        })
+        .collect()
 }
 
 fn write_codepoint_list(out: &mut String, iter: impl Iterator<Item = char>) {
@@ -1472,6 +1488,18 @@ pub(super) fn pt_non_neg_f64(value: f64) -> Pt {
         pt_max()
     } else {
         Pt::non_negative("layout", value as f32).unwrap_or(Pt::ZERO)
+    }
+}
+
+pub(super) fn pt_coord_f64(value: f64) -> Pt {
+    if value.is_nan() {
+        Pt::ZERO
+    } else if value >= f64::from(f32::MAX) {
+        pt_max()
+    } else if value <= f64::from(-f32::MAX) {
+        Pt::new("layout", -f32::MAX).unwrap_or(Pt::ZERO)
+    } else {
+        Pt::new("layout", value as f32).unwrap_or(Pt::ZERO)
     }
 }
 

@@ -8,9 +8,9 @@ use crate::compiler::ingest::validate::{next_node_id, test_allocate_at_u32_max};
 use crate::compiler::ingest::{
     ValidatedAutoGridItem, ValidatedBoxStroke, ValidatedBoxStrokeSides, ValidatedColumnTrack,
     ValidatedEdges, ValidatedFill, ValidatedGradientPoint, ValidatedGradientStop,
-    ValidatedGridItems, ValidatedInline, ValidatedLayerItem, ValidatedLinkTarget, ValidatedNode,
-    ValidatedPinnedGridItem, ValidatedRowTrack, ValidatedSlotSize, ValidatedStrokeSide,
-    ingest_json, validate_document,
+    ValidatedGridItems, ValidatedInline, ValidatedLayerItem, ValidatedLinkTarget,
+    ValidatedListItem, ValidatedListMarker, ValidatedNode, ValidatedPinnedGridItem,
+    ValidatedRowTrack, ValidatedSlotSize, ValidatedStrokeSide, ingest_json, validate_document,
 };
 use crate::error::{ErrorCode, F10Error, NestedInlineKind};
 use crate::geometry::{Pt, Size};
@@ -18,8 +18,8 @@ use crate::id::NodeId;
 use crate::spec::{
     Align, BoxSpec, ColorId, ColorSpec, Direction, DocumentSpec, EdgesSpec, FillSpec, FontRoleId,
     GradientPointSpec, GradientStopSpec, GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec,
-    GridSpec, Justify, LayerItemSpec, LayerSpec, NodeSpec, PageEntrySpec, PageId, Rgba,
-    StrokeStyle, TextAlign, TextStyleId, ThemeId,
+    GridSpec, Justify, LayerItemSpec, LayerSpec, ListItemSpec, ListMarkerSpec, ListSpec, NodeSpec,
+    PageEntrySpec, PageId, Rgba, StrokeStyle, TextAlign, TextStyleId, ThemeId,
 };
 
 fn base_doc() -> Value {
@@ -3218,4 +3218,635 @@ fn s08_bookmark_and_internal_page_anchor_link_pass1_validation() {
             }
         ));
     }
+}
+
+#[test]
+fn s09_list_pass1_validation_single_node_id_and_nested_inlines() {
+    // Valid lists covering all 4 markers, empty items, nested children, -0.0 normalization,
+    // custom number start/suffix (including empty suffix ""), scoped box.theme, and rich inlines.
+    let mut doc = base_doc();
+    doc["pages"] = json!([
+        {
+            "type": "page",
+            "id": "p1",
+            "root": {
+                "type": "stack",
+                "children": [
+                    {
+                        "node": {
+                            "type": "list",
+                            "textStyle": "body",
+                            "color": "ink",
+                            "marker": { "type": "disc", "size": 4.0 },
+                            "markerColor": "#2563eb",
+                            "markerTextStyle": "lightTitle",
+                            "indent": -0.0,
+                            "subIndent": -0.0,
+                            "itemGap": -0.0,
+                            "label": "bullet-list",
+                            "items": [
+                                {
+                                    "runs": [
+                                        { "type": "text", "text": "Top " },
+                                        {
+                                            "type": "link",
+                                            "href": "#p2",
+                                            "runs": [{ "type": "text", "text": "jump" }]
+                                        }
+                                    ],
+                                    "children": [
+                                        {
+                                            "runs": [
+                                                { "type": "strong", "runs": [{ "type": "text", "text": "Sub " }] },
+                                                { "type": "pageRef", "targetId": "p2" }
+                                            ],
+                                            "children": [
+                                                { "runs": [{ "type": "text", "text": "Leaf" }] }
+                                            ]
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "list",
+                            "textStyle": "body",
+                            "marker": { "type": "square", "size": 3.0 },
+                            "indent": 10.0,
+                            "subIndent": 12.0,
+                            "items": []
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "list",
+                            "textStyle": "body",
+                            "marker": { "type": "dash", "width": 6.0, "thickness": 1.25 },
+                            "indent": 12.0,
+                            "subIndent": 14.0,
+                            "items": [{ "runs": [] }]
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "theme": "dark",
+                            "child": {
+                                "type": "list",
+                                "textStyle": "darkTitle",
+                                "marker": { "type": "number", "start": 5, "suffix": "" },
+                                "markerColor": "darkOnly",
+                                "indent": 16.0,
+                                "subIndent": 18.0,
+                                "itemGap": 3.0,
+                                "items": [
+                                    { "runs": [{ "type": "text", "text": "Dark numbered" }] }
+                                ]
+                            }
+                        }
+                    }
+                ]
+            }
+        },
+        {
+            "type": "page",
+            "id": "p2"
+        }
+    ]);
+
+    let validated = ingest_value(&doc).unwrap();
+    // NodeIds: 0=stack, 1=disc list (single NodeId despite 3 nested items!),
+    //          2=square list, 3=dash list, 4=dark box, 5=number list.
+    assert_eq!(validated.node_count(), 6);
+
+    let disc_node = validated.node(NodeId::new(1)).unwrap();
+    assert_eq!(disc_node.ast_path, "pages[0].root.children[0].node");
+    assert_eq!(disc_node.label.as_deref(), Some("bullet-list"));
+    assert_eq!(disc_node.active_theme.as_str(), "light");
+    let ValidatedNode::List(disc_list) = &disc_node.kind else {
+        panic!("expected ValidatedNode::List at node 1");
+    };
+    assert_eq!(disc_list.text_style.as_str(), "body");
+    assert_eq!(
+        disc_list.color,
+        Some(ColorSpec::Token(ColorId::new_unchecked("ink".to_owned())))
+    );
+    assert_eq!(
+        disc_list.marker,
+        ValidatedListMarker::Disc {
+            size: Pt::positive("size", 4.0).unwrap()
+        }
+    );
+    assert_eq!(
+        disc_list.marker_color,
+        Some(ColorSpec::Literal(Rgba {
+            r: 0x25,
+            g: 0x63,
+            b: 0xeb,
+            a: 0xff,
+        }))
+    );
+    assert_eq!(
+        disc_list.marker_text_style,
+        Some(TextStyleId::new_unchecked("lightTitle".to_owned()))
+    );
+    // -0.0 normalized to +0.0.
+    assert_eq!(disc_list.indent.get().to_bits(), 0.0_f32.to_bits());
+    assert_eq!(disc_list.sub_indent.get().to_bits(), 0.0_f32.to_bits());
+    assert_eq!(disc_list.item_gap.get().to_bits(), 0.0_f32.to_bits());
+    assert_eq!(
+        disc_list.items,
+        vec![ValidatedListItem {
+            runs: vec![
+                ValidatedInline::Text("Top ".to_owned()),
+                ValidatedInline::Link {
+                    target: ValidatedLinkTarget::InternalPage {
+                        target_id: PageId::new_unchecked("p2".to_owned()),
+                        target_page_index: 1,
+                    },
+                    runs: vec![ValidatedInline::Text("jump".to_owned())],
+                },
+            ],
+            children: vec![ValidatedListItem {
+                runs: vec![
+                    ValidatedInline::Strong(vec![ValidatedInline::Text("Sub ".to_owned())]),
+                    ValidatedInline::PageRef {
+                        target_id: PageId::new_unchecked("p2".to_owned()),
+                        target_page_index: 1,
+                    },
+                ],
+                children: vec![ValidatedListItem {
+                    runs: vec![ValidatedInline::Text("Leaf".to_owned())],
+                    children: Vec::new(),
+                }],
+            }],
+        }]
+    );
+
+    let ValidatedNode::List(square_list) = &validated.node(NodeId::new(2)).unwrap().kind else {
+        panic!("expected square list at node 2");
+    };
+    assert_eq!(
+        square_list.marker,
+        ValidatedListMarker::Square {
+            size: Pt::positive("size", 3.0).unwrap()
+        }
+    );
+    assert!(square_list.items.is_empty());
+
+    let ValidatedNode::List(dash_list) = &validated.node(NodeId::new(3)).unwrap().kind else {
+        panic!("expected dash list at node 3");
+    };
+    assert_eq!(
+        dash_list.marker,
+        ValidatedListMarker::Dash {
+            width: Pt::positive("width", 6.0).unwrap(),
+            thickness: Pt::positive("thickness", 1.25).unwrap(),
+        }
+    );
+
+    let num_node = validated.node(NodeId::new(5)).unwrap();
+    assert_eq!(num_node.active_theme.as_str(), "dark");
+    let ValidatedNode::List(num_list) = &num_node.kind else {
+        panic!("expected number list at node 5");
+    };
+    assert_eq!(
+        num_list.marker,
+        ValidatedListMarker::Number {
+            start: NonZeroU32::new(5).unwrap(),
+            suffix: String::new(),
+        }
+    );
+    assert_eq!(
+        num_list.item_gap,
+        Pt::non_negative("item_gap", 3.0).unwrap()
+    );
+
+    // Invalid numeric bounds via JSON -> InvalidValue at exact AST paths.
+    let invalid_json_cases: Vec<(Value, &str)> = vec![
+        (
+            json!({
+                "type": "list",
+                "textStyle": "body",
+                "marker": { "type": "disc", "size": 0.0 },
+                "indent": 12.0,
+                "subIndent": 16.0,
+                "items": []
+            }),
+            "pages[0].root.marker.size",
+        ),
+        (
+            json!({
+                "type": "list",
+                "textStyle": "body",
+                "marker": { "type": "disc", "size": -1.0 },
+                "indent": 12.0,
+                "subIndent": 16.0,
+                "items": []
+            }),
+            "pages[0].root.marker.size",
+        ),
+        (
+            json!({
+                "type": "list",
+                "textStyle": "body",
+                "marker": { "type": "square", "size": 0.0 },
+                "indent": 12.0,
+                "subIndent": 16.0,
+                "items": []
+            }),
+            "pages[0].root.marker.size",
+        ),
+        (
+            json!({
+                "type": "list",
+                "textStyle": "body",
+                "marker": { "type": "dash", "width": 0.0, "thickness": 1.0 },
+                "indent": 12.0,
+                "subIndent": 16.0,
+                "items": []
+            }),
+            "pages[0].root.marker.width",
+        ),
+        (
+            json!({
+                "type": "list",
+                "textStyle": "body",
+                "marker": { "type": "dash", "width": 6.0, "thickness": -0.5 },
+                "indent": 12.0,
+                "subIndent": 16.0,
+                "items": []
+            }),
+            "pages[0].root.marker.thickness",
+        ),
+        (
+            json!({
+                "type": "list",
+                "textStyle": "body",
+                "marker": { "type": "number", "start": 0 },
+                "indent": 12.0,
+                "subIndent": 16.0,
+                "items": []
+            }),
+            "pages[0].root.marker.start",
+        ),
+        (
+            json!({
+                "type": "list",
+                "textStyle": "body",
+                "marker": { "type": "disc", "size": 4.0 },
+                "indent": -1.0,
+                "subIndent": 16.0,
+                "items": []
+            }),
+            "pages[0].root.indent",
+        ),
+        (
+            json!({
+                "type": "list",
+                "textStyle": "body",
+                "marker": { "type": "disc", "size": 4.0 },
+                "indent": 12.0,
+                "subIndent": -0.5,
+                "items": []
+            }),
+            "pages[0].root.subIndent",
+        ),
+        (
+            json!({
+                "type": "list",
+                "textStyle": "body",
+                "marker": { "type": "disc", "size": 4.0 },
+                "indent": 12.0,
+                "subIndent": 16.0,
+                "itemGap": -2.0,
+                "items": []
+            }),
+            "pages[0].root.itemGap",
+        ),
+    ];
+    for (root_node, expected_path) in invalid_json_cases {
+        let mut d = base_doc();
+        d["pages"][0]["root"] = root_node;
+        let err = ingest_value(&d).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidValue);
+        assert_eq!(err.ast_path(), Some(expected_path));
+    }
+
+    // Non-finite f32 (NaN / Infinity) on marker and list geometry via validate_document.
+    let make_base_list = || ListSpec {
+        text_style: "body".to_owned(),
+        color: None,
+        marker: ListMarkerSpec::Disc { size: 4.0 },
+        marker_color: None,
+        marker_text_style: None,
+        indent: 12.0,
+        sub_indent: 16.0,
+        item_gap: 0.0,
+        label: None,
+        items: vec![ListItemSpec {
+            runs: Vec::new(),
+            children: Vec::new(),
+        }],
+    };
+    let non_finite_cases: Vec<(ListSpec, &str)> = vec![
+        (
+            {
+                let mut l = make_base_list();
+                l.marker = ListMarkerSpec::Disc { size: f32::NAN };
+                l
+            },
+            "pages[0].root.marker.size",
+        ),
+        (
+            {
+                let mut l = make_base_list();
+                l.marker = ListMarkerSpec::Dash {
+                    width: f32::INFINITY,
+                    thickness: 1.0,
+                };
+                l
+            },
+            "pages[0].root.marker.width",
+        ),
+        (
+            {
+                let mut l = make_base_list();
+                l.indent = f32::INFINITY;
+                l
+            },
+            "pages[0].root.indent",
+        ),
+        (
+            {
+                let mut l = make_base_list();
+                l.sub_indent = f32::NAN;
+                l
+            },
+            "pages[0].root.subIndent",
+        ),
+        (
+            {
+                let mut l = make_base_list();
+                l.item_gap = f32::NEG_INFINITY;
+                l
+            },
+            "pages[0].root.itemGap",
+        ),
+    ];
+    for (bad_list, expected_path) in non_finite_cases {
+        let mut parsed_spec: DocumentSpec = serde_json::from_value(base_doc()).unwrap();
+        let PageEntrySpec::Page(page0) = &mut parsed_spec.pages[0];
+        page0.root = Some(NodeSpec::List(bad_list));
+        let err = validate_document(&parsed_spec).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidValue);
+        assert_eq!(err.ast_path(), Some(expected_path));
+    }
+
+    // Control characters in label and marker.suffix (including \n, \t, \0).
+    for ctrl in ["\n", "\t", "bad\0val", "a\nb"] {
+        let mut d_label = base_doc();
+        d_label["pages"][0]["root"] = json!({
+            "type": "list",
+            "textStyle": "body",
+            "marker": { "type": "disc", "size": 4.0 },
+            "indent": 12.0,
+            "subIndent": 16.0,
+            "label": ctrl,
+            "items": []
+        });
+        let err = ingest_value(&d_label).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::ControlCharacter);
+        assert_eq!(err.ast_path(), Some("pages[0].root.label"));
+
+        let mut d_suffix = base_doc();
+        d_suffix["pages"][0]["root"] = json!({
+            "type": "list",
+            "textStyle": "body",
+            "marker": { "type": "number", "suffix": ctrl },
+            "indent": 12.0,
+            "subIndent": 16.0,
+            "items": []
+        });
+        let err = ingest_value(&d_suffix).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::ControlCharacter);
+        assert_eq!(err.ast_path(), Some("pages[0].root.marker.suffix"));
+    }
+
+    // Blank label -> InvalidIdentifier.
+    let mut blank_label = base_doc();
+    blank_label["pages"][0]["root"] = json!({
+        "type": "list",
+        "textStyle": "body",
+        "marker": { "type": "disc", "size": 4.0 },
+        "indent": 12.0,
+        "subIndent": 16.0,
+        "label": "   ",
+        "items": []
+    });
+    let err = ingest_value(&blank_label).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidIdentifier);
+    assert_eq!(err.ast_path(), Some("pages[0].root.label"));
+
+    // Unknown textStyle, unknown markerTextStyle (eagerly validated even for disc!),
+    // unknown color, unknown markerColor, and invalid hex color.
+    let theme_error_cases: Vec<(Value, ErrorCode, &str)> = vec![
+        (
+            json!({
+                "type": "list",
+                "textStyle": "missingStyle",
+                "marker": { "type": "disc", "size": 4.0 },
+                "indent": 12.0,
+                "subIndent": 16.0,
+                "items": []
+            }),
+            ErrorCode::UnknownTextStyle,
+            "pages[0].root.textStyle",
+        ),
+        (
+            json!({
+                "type": "list",
+                "textStyle": "body",
+                "marker": { "type": "disc", "size": 4.0 },
+                "markerTextStyle": "darkTitle",
+                "indent": 12.0,
+                "subIndent": 16.0,
+                "items": []
+            }),
+            ErrorCode::UnknownTextStyle,
+            "pages[0].root.markerTextStyle",
+        ),
+        (
+            json!({
+                "type": "list",
+                "textStyle": "body",
+                "marker": { "type": "number" },
+                "markerTextStyle": "missingMarkerStyle",
+                "indent": 12.0,
+                "subIndent": 16.0,
+                "items": []
+            }),
+            ErrorCode::UnknownTextStyle,
+            "pages[0].root.markerTextStyle",
+        ),
+        (
+            json!({
+                "type": "list",
+                "textStyle": "body",
+                "color": "darkOnly",
+                "marker": { "type": "disc", "size": 4.0 },
+                "indent": 12.0,
+                "subIndent": 16.0,
+                "items": []
+            }),
+            ErrorCode::UnknownColorToken,
+            "pages[0].root.color",
+        ),
+        (
+            json!({
+                "type": "list",
+                "textStyle": "body",
+                "marker": { "type": "disc", "size": 4.0 },
+                "markerColor": "missingColor",
+                "indent": 12.0,
+                "subIndent": 16.0,
+                "items": []
+            }),
+            ErrorCode::UnknownColorToken,
+            "pages[0].root.markerColor",
+        ),
+        (
+            json!({
+                "type": "list",
+                "textStyle": "body",
+                "marker": { "type": "disc", "size": 4.0 },
+                "markerColor": "#fff",
+                "indent": 12.0,
+                "subIndent": 16.0,
+                "items": []
+            }),
+            ErrorCode::InvalidColor,
+            "pages[0].root.markerColor",
+        ),
+    ];
+    for (root_node, expected_code, expected_path) in theme_error_cases {
+        let mut d = base_doc();
+        d["pages"][0]["root"] = root_node;
+        let err = ingest_value(&d).unwrap_err();
+        assert_eq!(err.code(), expected_code);
+        assert_eq!(err.ast_path(), Some(expected_path));
+    }
+
+    // Nested items[i].children[j].runs[k] enforce NestedInline, InvalidLinkUrl, UnknownPageRef, ControlCharacter.
+    let nested_inline_cases: Vec<(Value, ErrorCode, &str)> = vec![
+        (
+            json!([{
+                "type": "link",
+                "href": "https://example.com",
+                "runs": [{
+                    "type": "link",
+                    "href": "https://nested.example.com",
+                    "runs": [{ "type": "text", "text": "bad" }]
+                }]
+            }]),
+            ErrorCode::NestedInline,
+            "pages[0].root.items[0].children[1].runs[0].runs[0]",
+        ),
+        (
+            json!([{
+                "type": "sup",
+                "runs": [{
+                    "type": "sup",
+                    "runs": [{ "type": "text", "text": "2" }]
+                }]
+            }]),
+            ErrorCode::NestedInline,
+            "pages[0].root.items[0].children[1].runs[0].runs[0]",
+        ),
+        (
+            json!([{
+                "type": "link",
+                "href": "javascript:alert(1)",
+                "runs": [{ "type": "text", "text": "xss" }]
+            }]),
+            ErrorCode::InvalidLinkUrl,
+            "pages[0].root.items[0].children[1].runs[0].href",
+        ),
+        (
+            json!([{
+                "type": "link",
+                "href": "#nonexistent",
+                "runs": [{ "type": "text", "text": "broken anchor" }]
+            }]),
+            ErrorCode::UnknownPageRef,
+            "pages[0].root.items[0].children[1].runs[0].href",
+        ),
+        (
+            json!([{
+                "type": "pageRef",
+                "targetId": "nonexistent"
+            }]),
+            ErrorCode::UnknownPageRef,
+            "pages[0].root.items[0].children[1].runs[0].targetId",
+        ),
+        (
+            json!([{
+                "type": "text",
+                "text": "tab\tforbidden"
+            }]),
+            ErrorCode::ControlCharacter,
+            "pages[0].root.items[0].children[1].runs[0].text",
+        ),
+    ];
+    for (bad_runs, expected_code, expected_path) in nested_inline_cases {
+        let mut d = base_doc();
+        d["pages"][0]["root"] = json!({
+            "type": "list",
+            "textStyle": "body",
+            "marker": { "type": "disc", "size": 4.0 },
+            "indent": 12.0,
+            "subIndent": 16.0,
+            "items": [{
+                "runs": [{ "type": "text", "text": "Parent" }],
+                "children": [
+                    { "runs": [{ "type": "text", "text": "Child 0 ok" }] },
+                    { "runs": bad_runs }
+                ]
+            }]
+        });
+        let err = ingest_value(&d).unwrap_err();
+        assert_eq!(err.code(), expected_code);
+        assert_eq!(err.ast_path(), Some(expected_path));
+    }
+
+    // Unknown field through ingest_json fails with InvalidJson.
+    let bad_json = r##"{
+        "defaultPageSize": { "width": 500, "height": 500 },
+        "themes": {
+            "light": {
+                "colors": { "ink": "#111827" },
+                "fonts": { "sans": ["Instrument Sans"] },
+                "textStyles": {
+                    "body": { "fontRole": "sans", "size": 10, "weight": 400, "leading": 14, "color": "ink" }
+                }
+            }
+        },
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "list",
+                "textStyle": "body",
+                "marker": { "type": "disc", "size": 4 },
+                "indent": 12,
+                "subIndent": 16,
+                "items": [],
+                "unknownField": true
+            }
+        }]
+    }"##;
+    let err = ingest_json(bad_json).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidJson);
 }

@@ -7,15 +7,16 @@ use indexmap::{Equivalent, IndexMap};
 
 use crate::compiler::bind::{
     BoundBox, BoundBoxStroke, BoundBoxStrokeSides, BoundDocument, BoundFill, BoundFontFamily,
-    BoundFontStack, BoundGradientStop, BoundIndexedNode, BoundNode, BoundPage, BoundRule,
-    BoundRunStyle, BoundStrokeSide, BoundText, BoundTextRun, BoundTextStyle, BoundTheme,
-    FontStackId,
+    BoundFontStack, BoundGradientStop, BoundIndexedNode, BoundList, BoundListItem, BoundListMarker,
+    BoundNode, BoundPage, BoundRule, BoundRunStyle, BoundStrokeSide, BoundText, BoundTextRun,
+    BoundTextStyle, BoundTheme, FontStackId,
 };
 use crate::compiler::format_map_key;
 use crate::compiler::ingest::{
     ValidatedBox, ValidatedBoxStroke, ValidatedDocument, ValidatedFill, ValidatedInline,
-    ValidatedLinkTarget, ValidatedNode, ValidatedRule, ValidatedSpanStyle, ValidatedStrokeSide,
-    ValidatedText, ValidatedTextStyle, ValidatedTheme,
+    ValidatedLinkTarget, ValidatedList, ValidatedListItem, ValidatedListMarker, ValidatedNode,
+    ValidatedRule, ValidatedSpanStyle, ValidatedStrokeSide, ValidatedText, ValidatedTextStyle,
+    ValidatedTheme,
 };
 use crate::error::{F10Error, NestedInlineKind};
 use crate::fonts::FontSet;
@@ -268,6 +269,20 @@ pub(super) fn bind_document(
                 };
                 BoundNode::Text(bind_text(
                     validated_text,
+                    active_theme_id,
+                    active_theme,
+                    node_path,
+                    &page_ctx,
+                )?)
+            }
+            ValidatedNode::List(validated_list) => {
+                let page_ctx = PageNumberContext {
+                    page_number: &page.page_number,
+                    total_pages: &total_pages,
+                    pages: &pages,
+                };
+                BoundNode::List(bind_list(
+                    validated_list,
                     active_theme_id,
                     active_theme,
                     node_path,
@@ -600,32 +615,19 @@ fn bind_text(
     ast_path: PathNode<'_>,
     page_ctx: &PageNumberContext<'_>,
 ) -> Result<BoundText, F10Error> {
-    let text_style =
-        theme
-            .text_styles
-            .get(&text.text_style)
-            .ok_or_else(|| F10Error::UnknownTextStyle {
-                ast_path: ast_path.field("textStyle").to_path_string(),
-                theme: theme_id.as_str().to_owned(),
-                style: text.text_style.as_str().to_owned(),
-            })?;
+    let text_style = lookup_text_style(
+        theme,
+        theme_id,
+        &text.text_style,
+        ast_path.field("textStyle"),
+    )?;
 
     let base_color = match &text.color {
         Some(spec) => resolve_color(spec, theme_id, &theme.colors, ast_path.field("color"))?,
         None => text_style.color,
     };
 
-    let base_style = BoundRunStyle {
-        font_stack: text_style.font_stack,
-        size: text_style.size,
-        weight: text_style.weight,
-        italic: text_style.italic,
-        letter_spacing: text_style.letter_spacing,
-        color: base_color,
-        tnum: text_style.tnum,
-        underline: false,
-        superscript: false,
-    };
+    let base_style = run_style_from_text_style(text_style, base_color);
 
     let ctx = InlineBindContext {
         theme_id,
@@ -652,6 +654,152 @@ fn bind_text(
         runs: sink.runs,
         links: sink.links,
     })
+}
+
+fn bind_list(
+    list: &ValidatedList,
+    theme_id: &ThemeId,
+    theme: &BoundTheme,
+    ast_path: PathNode<'_>,
+    page_ctx: &PageNumberContext<'_>,
+) -> Result<BoundList, F10Error> {
+    let text_style = lookup_text_style(
+        theme,
+        theme_id,
+        &list.text_style,
+        ast_path.field("textStyle"),
+    )?;
+
+    let base_color = match &list.color {
+        Some(spec) => resolve_color(spec, theme_id, &theme.colors, ast_path.field("color"))?,
+        None => text_style.color,
+    };
+
+    let base_style = run_style_from_text_style(text_style, base_color);
+
+    let marker_text_style = match &list.marker_text_style {
+        Some(style_id) => Some(lookup_text_style(
+            theme,
+            theme_id,
+            style_id,
+            ast_path.field("markerTextStyle"),
+        )?),
+        None => None,
+    };
+
+    // Marker color precedence lattice:
+    // `markerColor` > `markerTextStyle.color` (when set) > `color` > `textStyle.color`.
+    let marker_color = match &list.marker_color {
+        Some(spec) => resolve_color(spec, theme_id, &theme.colors, ast_path.field("markerColor"))?,
+        None => match marker_text_style {
+            Some(style) => style.color,
+            None => base_color,
+        },
+    };
+
+    let marker = match &list.marker {
+        ValidatedListMarker::Disc { size } => BoundListMarker::Disc {
+            size: *size,
+            color: marker_color,
+        },
+        ValidatedListMarker::Square { size } => BoundListMarker::Square {
+            size: *size,
+            color: marker_color,
+        },
+        ValidatedListMarker::Dash { width, thickness } => BoundListMarker::Dash {
+            width: *width,
+            thickness: *thickness,
+            color: marker_color,
+        },
+        ValidatedListMarker::Number { start, suffix } => {
+            let effective_ts = marker_text_style.unwrap_or(text_style);
+            BoundListMarker::Number {
+                start: *start,
+                suffix: suffix.clone(),
+                style: run_style_from_text_style(effective_ts, marker_color),
+                leading: effective_ts.leading,
+            }
+        }
+    };
+
+    let ctx = InlineBindContext {
+        theme_id,
+        theme,
+        text_style,
+        page_ctx,
+    };
+    let items = bind_list_items(&list.items, ast_path.field("items"), &ctx, base_style)?;
+
+    Ok(BoundList {
+        text_style: list.text_style.clone(),
+        base_style,
+        leading: text_style.leading,
+        marker,
+        indent: list.indent,
+        sub_indent: list.sub_indent,
+        item_gap: list.item_gap,
+        items,
+    })
+}
+
+fn bind_list_items(
+    items: &[ValidatedListItem],
+    items_path: PathNode<'_>,
+    ctx: &InlineBindContext<'_>,
+    base_style: BoundRunStyle,
+) -> Result<Vec<BoundListItem>, F10Error> {
+    let mut bound = Vec::with_capacity(items.len());
+    for (idx, item) in items.iter().enumerate() {
+        let item_path = items_path.index(idx);
+        let mut active_link = ActiveLink::None;
+        let mut sink = InlineRunSink::default();
+        bind_inlines(
+            &item.runs,
+            item_path.field("runs"),
+            ctx,
+            base_style,
+            &mut active_link,
+            &mut sink,
+        )?;
+        let children =
+            bind_list_items(&item.children, item_path.field("children"), ctx, base_style)?;
+        bound.push(BoundListItem {
+            runs: sink.runs,
+            links: sink.links,
+            children,
+        });
+    }
+    Ok(bound)
+}
+
+fn lookup_text_style<'a>(
+    theme: &'a BoundTheme,
+    theme_id: &ThemeId,
+    style_id: &TextStyleId,
+    ast_path: PathNode<'_>,
+) -> Result<&'a BoundTextStyle, F10Error> {
+    theme
+        .text_styles
+        .get(style_id)
+        .ok_or_else(|| F10Error::UnknownTextStyle {
+            ast_path: ast_path.to_path_string(),
+            theme: theme_id.as_str().to_owned(),
+            style: style_id.as_str().to_owned(),
+        })
+}
+
+fn run_style_from_text_style(text_style: &BoundTextStyle, color: Rgba) -> BoundRunStyle {
+    BoundRunStyle {
+        font_stack: text_style.font_stack,
+        size: text_style.size,
+        weight: text_style.weight,
+        italic: text_style.italic,
+        letter_spacing: text_style.letter_spacing,
+        color,
+        tnum: text_style.tnum,
+        underline: false,
+        superscript: false,
+    }
 }
 
 fn bind_inlines(

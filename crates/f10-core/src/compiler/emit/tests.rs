@@ -10,11 +10,11 @@ use crate::compiler::bind::{BoundNode, bind_document};
 use crate::compiler::compiled::CompiledDocument;
 use crate::compiler::emit::emit_pdf;
 use crate::compiler::ingest::{ValidatedLinkTarget, ingest_json};
-use crate::compiler::layout::{LaidOutNodeKind, layout_document};
+use crate::compiler::layout::{LaidOutList, LaidOutListMarker, LaidOutNodeKind, layout_document};
 use crate::diagnostic::{Diagnostic, DiagnosticCode, Severity};
 use crate::error::{ErrorCode, F10Error};
 use crate::fonts::FontSet;
-use crate::geometry::{Pt, Rect, Size};
+use crate::geometry::{Point, Pt, Rect, Size};
 use crate::id::{FontBlobId, NodeId};
 use crate::spec::PageId;
 use crate::test_support::font_fixtures::{
@@ -2826,4 +2826,628 @@ fn s08_scenario_5_synthetic_internal_link_and_named_dest_emit_guards() {
     let err = emit_pdf(&bound_base, &mismatched_layout, &fonts).unwrap_err();
     assert_eq!(err.code(), ErrorCode::PdfEmitFailed);
     assert!(err.to_string().contains("layout kind mismatch"));
+}
+
+// ---------------------------------------------------------------------------
+// S09 Scenario 5: `list` PDF emission, vector markers, reading order, links & clip
+// ---------------------------------------------------------------------------
+
+#[test]
+fn s09_scenario_5_list_pdf_emission_markers_reading_order_links_clip_and_determinism() {
+    let fonts = default_latin_fonts();
+    let page_h = 500.0_f32;
+    let mut themes = base_themes();
+    themes["light"]["textStyles"]["numMarker"] = json!({
+        "fontRole": "mono",
+        "size": 12.0,
+        "weight": 700,
+        "leading": 16.0,
+        "color": "accent",
+        "tnum": true
+    });
+
+    let disc_list = json!({
+        "type": "list",
+        "label": "disc-list",
+        "textStyle": "body",
+        "marker": { "type": "disc", "size": 4.0 },
+        "markerColor": "accent",
+        "indent": 12.0,
+        "subIndent": 16.0,
+        "itemGap": 2.0,
+        "items": [
+            {
+                "runs": [{ "type": "text", "text": "Disc Top" }],
+                "children": [
+                    { "runs": [{ "type": "text", "text": "Disc Child" }] }
+                ]
+            },
+            { "runs": [] }
+        ]
+    });
+    let square_list = json!({
+        "type": "list",
+        "label": "square-list",
+        "textStyle": "body",
+        "marker": { "type": "square", "size": 3.0 },
+        "markerColor": "#ef4444",
+        "indent": 10.0,
+        "subIndent": 12.0,
+        "items": [{ "runs": [{ "type": "text", "text": "Square One" }] }]
+    });
+    let dash_list = json!({
+        "type": "list",
+        "label": "dash-list",
+        "textStyle": "body",
+        "marker": { "type": "dash", "width": 6.0, "thickness": 1.5 },
+        "indent": 12.0,
+        "subIndent": 12.0,
+        "items": [{ "runs": [{ "type": "text", "text": "Dash One" }] }]
+    });
+    let number_list = json!({
+        "type": "box",
+        "width": 130.0,
+        "child": {
+            "type": "list",
+            "label": "number-list",
+            "textStyle": "body",
+            "marker": { "type": "number", "start": 1, "suffix": "." },
+            "markerTextStyle": "numMarker",
+            "indent": 24.0,
+            "subIndent": 14.0,
+            "itemGap": 2.0,
+            "items": [
+                {
+                    "runs": [
+                        { "type": "strong", "runs": [{ "type": "text", "text": "Alpha " }] },
+                        {
+                            "type": "link",
+                            "href": "https://example.com/list-ext",
+                            "runs": [{ "type": "text", "text": "wrapped external research link" }]
+                        }
+                    ],
+                    "children": [
+                        {
+                            "runs": [
+                                { "type": "emph", "runs": [{ "type": "text", "text": "SubOne" }] },
+                                { "type": "sup", "runs": [{ "type": "text", "text": "1" }] }
+                            ]
+                        },
+                        {
+                            "runs": [
+                                { "type": "text", "text": "See " },
+                                { "type": "pageRef", "targetId": "target-page" }
+                            ]
+                        }
+                    ]
+                },
+                {
+                    "runs": [
+                        {
+                            "type": "link",
+                            "href": "#target-page",
+                            "runs": [{ "type": "text", "text": "Wrapped internal page anchor jump" }]
+                        }
+                    ]
+                }
+            ]
+        }
+    });
+
+    let spec = json!({
+        "defaultPageSize": { "width": 360.0, "height": page_h },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "lists-main",
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 20.0, "right": 20.0, "bottom": 20.0, "left": 20.0 },
+                    "child": {
+                        "type": "stack",
+                        "gap": 8.0,
+                        "children": [
+                            { "node": disc_list },
+                            { "node": square_list },
+                            { "node": dash_list },
+                            { "node": number_list }
+                        ]
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "target-page",
+                "pageNumber": "B-2"
+            }
+        ]
+    });
+
+    let raw = serde_json::to_string(&spec).unwrap();
+    let validated = ingest_json(&raw).unwrap();
+    let bound = bind_document(&validated, &fonts).unwrap();
+    let layout_out = layout_document(&bound, &fonts);
+    assert!(
+        layout_out.diagnostics.is_empty(),
+        "expected zero diagnostics, got {:?}",
+        layout_out.diagnostics
+    );
+
+    // Determinism across two independent emit_pdf calls.
+    let pdf1 = emit_pdf(&bound, &layout_out.layout, &fonts).unwrap();
+    let pdf2 = emit_pdf(&bound, &layout_out.layout, &fonts).unwrap();
+    assert_eq!(pdf1, pdf2);
+
+    let parsed = ParsedPdf::parse(&pdf1);
+    let pages = parsed.page_ids();
+    assert_eq!(pages.len(), 2);
+
+    // 1. /ToUnicode text extraction recovers markers and nested items in reading order.
+    let extracted = parsed.extract_page_text(pages[0]);
+    let ordered_fragments = [
+        "Disc Top",
+        "Disc Child",
+        "Square One",
+        "Dash One",
+        "1.",
+        "Alpha",
+        "wrapped",
+        "1.",
+        "SubOne",
+        "1",
+        "2.",
+        "See B-2",
+        "2.",
+        "Wrapped",
+    ];
+    let mut cursor = 0_usize;
+    for frag in ordered_fragments {
+        let Some(rel) = extracted[cursor..].find(frag) else {
+            panic!("expected `{frag}` after offset {cursor} in `{extracted}`");
+        };
+        cursor += rel + frag.len();
+    }
+
+    // 2. Verify exact vector marker coordinates in PDF content stream (top-left CTM coordinates).
+    let content = parsed.page_content_stream(pages[0]);
+    let tokens = tokenize_content_stream(content.as_bytes());
+
+    let node_by_lbl = |lbl: &str| {
+        let id = bound
+            .nodes()
+            .iter()
+            .find(|n| n.label.as_deref() == Some(lbl))
+            .unwrap()
+            .id;
+        layout_out.layout.node(id).unwrap()
+    };
+
+    // Disc list items (including child at depth 1 and empty-run item 2):
+    // circle_path begins with `cx (cy - r) m` followed by 4 `c` curves, `h`, `f`, with accent fill color `#2563eb`.
+    let has_accent_rg = tokens.windows(4).any(|w| {
+        matches!(
+            w,
+            [
+                StreamToken::Number(r),
+                StreamToken::Number(g),
+                StreamToken::Number(b),
+                StreamToken::Op(op),
+            ] if (*r - (f32::from(0x25_u8) / 255.0)).abs() < 0.005
+                && (*g - (f32::from(0x63_u8) / 255.0)).abs() < 0.005
+                && (*b - (f32::from(0xeb_u8) / 255.0)).abs() < 0.005
+                && op == "rg"
+        )
+    });
+    assert!(
+        has_accent_rg,
+        "expected accent #2563eb marker fill color `rg` in stream"
+    );
+
+    let has_red_rg = tokens.windows(4).any(|w| {
+        matches!(
+            w,
+            [
+                StreamToken::Number(r),
+                StreamToken::Number(g),
+                StreamToken::Number(b),
+                StreamToken::Op(op),
+            ] if (*r - (f32::from(0xef_u8) / 255.0)).abs() < 0.005
+                && (*g - (f32::from(0x44_u8) / 255.0)).abs() < 0.005
+                && (*b - (f32::from(0x44_u8) / 255.0)).abs() < 0.005
+                && op == "rg"
+        )
+    });
+    assert!(
+        has_red_rg,
+        "expected #ef4444 square marker fill color `rg` in stream"
+    );
+
+    // Verify `number` list marker (12pt mono bold) and body text (10pt sans) share the exact same PDF `Tm` baseline Y!
+    let page0_tms = extract_page_text_matrices(&parsed, pages[0]);
+    let num_marker_tms: Vec<&(f32, f32, f32)> = page0_tms
+        .iter()
+        .filter(|(size, _, _)| (*size - 12.0).abs() < 0.05)
+        .collect();
+    assert_eq!(
+        num_marker_tms.len(),
+        4,
+        "expected 4 12pt numbered markers, got {num_marker_tms:?}"
+    );
+    for &&(_, _, marker_tm_y) in &num_marker_tms {
+        assert!(
+            page0_tms
+                .iter()
+                .any(|&(size, _, body_tm_y)| (size - 10.0).abs() < 0.05
+                    && (body_tm_y - marker_tm_y).abs() < 0.05),
+            "expected 12pt number marker Tm y={marker_tm_y} to match a 10pt body line Tm y; tms={page0_tms:?}"
+        );
+    }
+
+    let disc_node = node_by_lbl("disc-list");
+    let LaidOutNodeKind::List(ref disc_lo) = disc_node.kind else {
+        panic!("expected disc-list");
+    };
+    assert_eq!(disc_lo.items.len(), 3);
+    for (idx, item) in disc_lo.items.iter().enumerate() {
+        let LaidOutListMarker::Disc { center, diameter } = item.marker else {
+            panic!("expected Disc marker");
+        };
+        let cx = disc_node.rect.x().get() + center.x.get();
+        let top_y = disc_node.rect.y().get() + center.y.get() - diameter.get() * 0.5;
+        let has_disc_move = tokens.windows(3).any(|w| {
+            matches!(
+                w,
+                [StreamToken::Number(x), StreamToken::Number(y), StreamToken::Op(op)]
+                    if (*x - cx).abs() < 0.02 && (*y - top_y).abs() < 0.02 && op == "m"
+            )
+        });
+        assert!(
+            has_disc_move,
+            "expected disc item {idx} top move_to ({cx}, {top_y}) in content stream"
+        );
+    }
+
+    // Square and dash filled rect paths at exact (node_x + rect.x, node_y + rect.y, w, h):
+    // krilla emits `x y m (x+w) y l (x+w) (y+h) l x (y+h) l h f`.
+    for (lbl, expected_w, expected_h) in [
+        ("square-list", 3.0_f32, 3.0_f32),
+        ("dash-list", 6.0_f32, 1.5_f32),
+    ] {
+        let marker_node = node_by_lbl(lbl);
+        let LaidOutNodeKind::List(ref list_lo) = marker_node.kind else {
+            panic!("expected {lbl}");
+        };
+        let marker_rect = match list_lo.items[0].marker {
+            LaidOutListMarker::Square { rect } | LaidOutListMarker::Dash { rect } => rect,
+            ref other => panic!("expected rect marker for {lbl}, got {other:?}"),
+        };
+        let rx = marker_node.rect.x().get() + marker_rect.x().get();
+        let ry = marker_node.rect.y().get() + marker_rect.y().get();
+        let rx2 = rx + expected_w;
+        let ry2 = ry + expected_h;
+        assert_approx(marker_rect.width().get(), expected_w, 1e-4, lbl);
+        assert_approx(marker_rect.height().get(), expected_h, 1e-4, lbl);
+        let has_filled_rect = tokens.windows(14).any(|w| {
+            matches!(
+                w,
+                [
+                    StreamToken::Number(x0),
+                    StreamToken::Number(y0),
+                    StreamToken::Op(m_op),
+                    StreamToken::Number(x1),
+                    StreamToken::Number(y1),
+                    StreamToken::Op(l1_op),
+                    StreamToken::Number(x2),
+                    StreamToken::Number(y2),
+                    StreamToken::Op(l2_op),
+                    StreamToken::Number(x3),
+                    StreamToken::Number(y3),
+                    StreamToken::Op(l3_op),
+                    StreamToken::Op(h_op),
+                    StreamToken::Op(f_op),
+                ] if (*x0 - rx).abs() < 0.02
+                    && (*y0 - ry).abs() < 0.02
+                    && m_op == "m"
+                    && (*x1 - rx2).abs() < 0.02
+                    && (*y1 - ry).abs() < 0.02
+                    && l1_op == "l"
+                    && (*x2 - rx2).abs() < 0.02
+                    && (*y2 - ry2).abs() < 0.02
+                    && l2_op == "l"
+                    && (*x3 - rx).abs() < 0.02
+                    && (*y3 - ry2).abs() < 0.02
+                    && l3_op == "l"
+                    && h_op == "h"
+                    && f_op == "f"
+            )
+        });
+        assert!(
+            has_filled_rect,
+            "expected filled rect path ({rx}, {ry}, {expected_w}, {expected_h}) for {lbl} in stream"
+        );
+    }
+
+    // 3. Wrapped external and internal `#target-page` link annotations emit >= 2 per-line rects.
+    let annots = parsed.page_link_annotations(pages[0]);
+    let ext_annots: Vec<&ParsedLinkAnnot> = annots
+        .iter()
+        .filter(|a| a.target == ParsedLinkTarget::Uri("https://example.com/list-ext".to_owned()))
+        .collect();
+    assert!(
+        ext_annots.len() >= 2,
+        "expected >= 2 per-line rects for wrapped external link in list, got {ext_annots:?}"
+    );
+    for pair in ext_annots.windows(2) {
+        assert!(pair[0].rect[1] > pair[1].rect[1]);
+    }
+    let int_annots: Vec<&ParsedLinkAnnot> = annots
+        .iter()
+        .filter(|a| a.target == ParsedLinkTarget::NamedDest("target-page".to_owned()))
+        .collect();
+    assert!(
+        int_annots.len() >= 2,
+        "expected >= 2 per-line rects for wrapped #target-page link in list, got {int_annots:?}"
+    );
+    for pair in int_annots.windows(2) {
+        assert!(pair[0].rect[1] > pair[1].rect[1]);
+    }
+
+    // 4. List inside box(clip: true, radius: 6.0, height: 22.0) clips wrapped link line 2 and drops item 1's link.
+    let clip_page_h = 200.0_f32;
+    let clip_spec = json!({
+        "defaultPageSize": { "width": 200.0, "height": clip_page_h },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "clip-p1",
+                "root": {
+                    "type": "box",
+                    "width": 96.0,
+                    "height": 22.0,
+                    "radius": 6.0,
+                    "clip": true,
+                    "child": {
+                        "type": "list",
+                        "textStyle": "body",
+                        "marker": { "type": "disc", "size": 4.0 },
+                        "indent": 10.0,
+                        "subIndent": 12.0,
+                        "items": [
+                            {
+                                "runs": [{
+                                    "type": "link",
+                                    "href": "https://example.com/clipped",
+                                    "runs": [{ "type": "text", "text": "Clipped wrapped link inside list" }]
+                                }]
+                            },
+                            {
+                                "runs": [{
+                                    "type": "link",
+                                    "href": "#clip-p2",
+                                    "runs": [{ "type": "text", "text": "Fully outside clip" }]
+                                }]
+                            }
+                        ]
+                    }
+                }
+            },
+            { "type": "page", "id": "clip-p2" }
+        ]
+    });
+    let clip_validated = ingest_json(&serde_json::to_string(&clip_spec).unwrap()).unwrap();
+    let clip_bound = bind_document(&clip_validated, &fonts).unwrap();
+    let clip_layout = layout_document(&clip_bound, &fonts);
+    let clip_pdf = emit_pdf(&clip_bound, &clip_layout.layout, &fonts).unwrap();
+    let clip_parsed = ParsedPdf::parse(&clip_pdf);
+    let clip_annots = clip_parsed.page_link_annotations(clip_parsed.page_ids()[0]);
+    let clipped_ext: Vec<&ParsedLinkAnnot> = clip_annots
+        .iter()
+        .filter(|a| a.target == ParsedLinkTarget::Uri("https://example.com/clipped".to_owned()))
+        .collect();
+    // Line 0: 0..14 (full), line 1: 14..28 clipped to 14..22 (height 8pt); line 2+ and item 1 clipped out!
+    assert_eq!(
+        clipped_ext.len(),
+        2,
+        "expected exactly 2 clipped line fragments inside 22pt rounded clip box, got {clipped_ext:?}"
+    );
+    assert_approx(
+        clipped_ext[1].rect[1],
+        clip_page_h - 22.0,
+        0.01,
+        "clipped list link line 2 PDF bottom",
+    );
+    assert_approx(
+        clipped_ext[1].rect[3] - clipped_ext[1].rect[1],
+        8.0,
+        0.01,
+        "clipped list link line 2 height",
+    );
+    assert!(
+        !clip_annots
+            .iter()
+            .any(|a| a.target == ParsedLinkTarget::NamedDest("clip-p2".to_owned())),
+        "fully clipped second list item link must be omitted"
+    );
+    // Rounded clip path emits cubic curves + W n before painting list content.
+    let clip_stream = clip_parsed.page_content_stream(clip_parsed.page_ids()[0]);
+    assert!(clip_stream.contains("W\nn") || clip_stream.contains("W n"));
+}
+
+#[test]
+fn s09_scenario_5_synthetic_list_emit_guards() {
+    let fonts = default_latin_fonts();
+    let make_doc = |marker: Value| {
+        json!({
+            "defaultPageSize": { "width": 200.0, "height": 200.0 },
+            "themes": base_themes(),
+            "defaultTheme": "light",
+            "pages": [{
+                "type": "page",
+                "root": {
+                    "type": "list",
+                    "textStyle": "body",
+                    "marker": marker,
+                    "indent": 20.0,
+                    "subIndent": 12.0,
+                    "items": [{
+                        "runs": [{
+                            "type": "link",
+                            "href": "https://example.com",
+                            "runs": [{ "type": "text", "text": "Item" }]
+                        }]
+                    }]
+                }
+            }]
+        })
+    };
+
+    let disc_spec = make_doc(json!({ "type": "disc", "size": 4.0 }));
+    let disc_val = ingest_json(&serde_json::to_string(&disc_spec).unwrap()).unwrap();
+    let disc_bound = bind_document(&disc_val, &fonts).unwrap();
+    let disc_out = layout_document(&disc_bound, &fonts);
+
+    // 1. BoundNode::List with mismatched LaidOutNodeKind::Rule -> PdfEmitFailed.
+    let mut bad_kind = disc_out.layout.clone();
+    bad_kind.nodes_mut()[0].kind = LaidOutNodeKind::Rule;
+    let err = emit_pdf(&disc_bound, &bad_kind, &fonts).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::PdfEmitFailed);
+    assert!(
+        err.to_string()
+            .contains("layout kind mismatch for list node")
+    );
+
+    // 2. BoundNode::Text with mismatched LaidOutNodeKind::List -> PdfEmitFailed.
+    let text_spec = json!({
+        "defaultPageSize": { "width": 200.0, "height": 200.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "text",
+                "textStyle": "body",
+                "runs": [{ "type": "text", "text": "Hi" }]
+            }
+        }]
+    });
+    let text_val = ingest_json(&serde_json::to_string(&text_spec).unwrap()).unwrap();
+    let text_bound = bind_document(&text_val, &fonts).unwrap();
+    let mut text_bad_kind = layout_document(&text_bound, &fonts).layout;
+    text_bad_kind.nodes_mut()[0].kind = LaidOutNodeKind::List(LaidOutList { items: Vec::new() });
+    let err = emit_pdf(&text_bound, &text_bad_kind, &fonts).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::PdfEmitFailed);
+    assert!(
+        err.to_string()
+            .contains("layout kind mismatch for text node")
+    );
+
+    // 3. List item count mismatch -> PdfEmitFailed.
+    let mut bad_count = disc_out.layout.clone();
+    let LaidOutNodeKind::List(ref mut lo_list) = bad_count.nodes_mut()[0].kind else {
+        panic!("expected list");
+    };
+    lo_list.items.clear();
+    let err = emit_pdf(&disc_bound, &bad_count, &fonts).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::PdfEmitFailed);
+    assert!(err.to_string().contains("list item count mismatch"));
+
+    // 4. List marker kind mismatch (Bound Disc vs LaidOut Square) -> PdfEmitFailed.
+    let mut bad_marker = disc_out.layout.clone();
+    let LaidOutNodeKind::List(ref mut lo_list) = bad_marker.nodes_mut()[0].kind else {
+        panic!("expected list");
+    };
+    lo_list.items[0].marker = LaidOutListMarker::Square {
+        rect: Rect::new(
+            Pt::ZERO,
+            Pt::ZERO,
+            Pt::new("w", 4.0).unwrap(),
+            Pt::new("h", 4.0).unwrap(),
+        )
+        .unwrap(),
+    };
+    let err = emit_pdf(&disc_bound, &bad_marker, &fonts).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::PdfEmitFailed);
+    assert!(err.to_string().contains("list marker kind mismatch"));
+
+    // 5. Out-of-bounds body run_index -> PdfEmitFailed.
+    let mut bad_body_run = disc_out.layout.clone();
+    let LaidOutNodeKind::List(ref mut lo_list) = bad_body_run.nodes_mut()[0].kind else {
+        panic!("expected list");
+    };
+    lo_list.items[0].paragraph.lines[0].glyph_runs[0].run_index = 99;
+    let err = emit_pdf(&disc_bound, &bad_body_run, &fonts).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::PdfEmitFailed);
+    assert!(err.to_string().contains("out of bounds"));
+
+    // 6. Out-of-bounds body link_index -> PdfEmitFailed.
+    let mut bad_link_idx = disc_out.layout.clone();
+    let LaidOutNodeKind::List(ref mut lo_list) = bad_link_idx.nodes_mut()[0].kind else {
+        panic!("expected list");
+    };
+    lo_list.items[0].paragraph.lines[0].link_spans[0].link_index = 99;
+    let err = emit_pdf(&disc_bound, &bad_link_idx, &fonts).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::PdfEmitFailed);
+    assert!(err.to_string().contains("link index"));
+
+    // 7. Disc coordinate overflow (`f32::MAX` + `f32::MAX`) -> PdfEmitFailed without panicking.
+    let mut bad_disc_coord = disc_out.layout.clone();
+    let LaidOutNodeKind::List(ref mut lo_list) = bad_disc_coord.nodes_mut()[0].kind else {
+        panic!("expected list");
+    };
+    lo_list.items[0].marker = LaidOutListMarker::Disc {
+        center: Point {
+            x: Pt::new("x", f32::MAX).unwrap(),
+            y: Pt::ZERO,
+        },
+        diameter: Pt::new("d", f32::MAX).unwrap(),
+    };
+    let err = emit_pdf(&disc_bound, &bad_disc_coord, &fonts).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::PdfEmitFailed);
+    assert!(err.to_string().contains("overflows PDF coordinate space"));
+
+    // 7b. Square rect coordinate overflow (`f32::MAX` + `f32::MAX`) -> PdfEmitFailed without panicking.
+    let sq_spec = make_doc(json!({ "type": "square", "size": 4.0 }));
+    let sq_val = ingest_json(&serde_json::to_string(&sq_spec).unwrap()).unwrap();
+    let sq_bound = bind_document(&sq_val, &fonts).unwrap();
+    let mut bad_sq_coord = layout_document(&sq_bound, &fonts).layout;
+    let LaidOutNodeKind::List(ref mut sq_list) = bad_sq_coord.nodes_mut()[0].kind else {
+        panic!("expected square list");
+    };
+    sq_list.items[0].marker = LaidOutListMarker::Square {
+        rect: Rect::new(
+            Pt::new("x", f32::MAX).unwrap(),
+            Pt::ZERO,
+            Pt::new("w", f32::MAX).unwrap(),
+            Pt::new("h", 4.0).unwrap(),
+        )
+        .unwrap(),
+    };
+    let err = emit_pdf(&sq_bound, &bad_sq_coord, &fonts).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::PdfEmitFailed);
+    assert!(err.to_string().contains("overflows PDF coordinate space"));
+
+    // 8. Number marker out-of-bounds run_index & marker kind mismatch -> PdfEmitFailed.
+    let num_spec = make_doc(json!({ "type": "number" }));
+    let num_val = ingest_json(&serde_json::to_string(&num_spec).unwrap()).unwrap();
+    let num_bound = bind_document(&num_val, &fonts).unwrap();
+    let num_out = layout_document(&num_bound, &fonts);
+
+    let mut bad_num_run = num_out.layout.clone();
+    let LaidOutNodeKind::List(ref mut lo_list) = bad_num_run.nodes_mut()[0].kind else {
+        panic!("expected list");
+    };
+    let LaidOutListMarker::Number {
+        ref mut paragraph, ..
+    } = lo_list.items[0].marker
+    else {
+        panic!("expected number marker");
+    };
+    paragraph.lines[0].glyph_runs[0].run_index = 1;
+    let err = emit_pdf(&num_bound, &bad_num_run, &fonts).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::PdfEmitFailed);
+    assert!(err.to_string().contains("number marker glyph run index"));
 }

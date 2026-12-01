@@ -1227,3 +1227,291 @@ fn layer_cover_outlines_named_dests_and_internal_links_end_to_end() {
         F10Error::EmitBlocked { error_count } if error_count.get() == 1
     ));
 }
+
+#[test]
+fn list_markers_nesting_wrapped_clipped_links_determinism_and_emit_blocked() {
+    let fonts_1 = default_latin_fonts();
+    let fonts_2 = default_latin_fonts();
+
+    let mut themes = standard_themes();
+    themes["light"]["textStyles"]["numMarker"] = json!({
+        "fontRole": "mono",
+        "size": 11.0,
+        "weight": 700,
+        "leading": 15.0,
+        "color": "accent",
+        "tnum": true
+    });
+
+    let disc_list = json!({
+        "type": "list",
+        "textStyle": "body",
+        "marker": { "type": "disc", "size": 4.0 },
+        "markerColor": "accent",
+        "indent": 12.0,
+        "subIndent": 16.0,
+        "itemGap": 2.0,
+        "items": [
+            {
+                "runs": [{ "type": "text", "text": "Key Drivers" }],
+                "children": [
+                    { "runs": [{ "type": "text", "text": "Volume growth" }] }
+                ]
+            }
+        ]
+    });
+    let square_list = json!({
+        "type": "list",
+        "textStyle": "body",
+        "marker": { "type": "square", "size": 3.0 },
+        "indent": 10.0,
+        "subIndent": 12.0,
+        "items": [{ "runs": [{ "type": "text", "text": "Margin expansion" }] }]
+    });
+    let dash_list = json!({
+        "type": "list",
+        "textStyle": "body",
+        "marker": { "type": "dash", "width": 6.0, "thickness": 1.25 },
+        "indent": 12.0,
+        "subIndent": 12.0,
+        "items": [{ "runs": [{ "type": "text", "text": "Capital efficiency" }] }]
+    });
+    let number_list = json!({
+        "type": "box",
+        "width": 135.0,
+        "child": {
+            "type": "list",
+            "textStyle": "body",
+            "marker": { "type": "number", "start": 1, "suffix": "." },
+            "markerTextStyle": "numMarker",
+            "indent": 22.0,
+            "subIndent": 14.0,
+            "itemGap": 2.0,
+            "items": [
+                {
+                    "runs": [
+                        { "type": "strong", "runs": [{ "type": "text", "text": "Step " }] },
+                        {
+                            "type": "link",
+                            "href": "https://example.com/model",
+                            "runs": [{ "type": "text", "text": "review detailed quarterly model" }]
+                        }
+                    ],
+                    "children": [
+                        {
+                            "runs": [
+                                { "type": "emph", "runs": [{ "type": "text", "text": "Verify" }] },
+                                { "type": "sup", "runs": [{ "type": "text", "text": "1" }] },
+                                { "type": "text", "text": " p." },
+                                { "type": "pageRef", "targetId": "notes" }
+                            ]
+                        }
+                    ]
+                },
+                {
+                    "runs": [
+                        {
+                            "type": "link",
+                            "href": "#notes",
+                            "runs": [{ "type": "text", "text": "Jump directly to appendix notes" }]
+                        }
+                    ]
+                }
+            ]
+        }
+    });
+    let clipped_box = json!({
+        "type": "box",
+        "width": 100.0,
+        "height": 40.0,
+        "radius": 6.0,
+        "clip": true,
+        "child": {
+            "type": "list",
+            "textStyle": "body",
+            "marker": { "type": "disc", "size": 3.5 },
+            "indent": 10.0,
+            "subIndent": 12.0,
+            "items": [
+                {
+                    "runs": [{
+                        "type": "link",
+                        "href": "https://example.com/clipped-item",
+                        "runs": [{ "type": "text", "text": "Clipped link wraps nicely" }]
+                    }]
+                }
+            ]
+        }
+    });
+
+    let spec = json!({
+        "defaultPageSize": { "width": 400.0, "height": 500.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "summary",
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 24.0, "right": 24.0, "bottom": 24.0, "left": 24.0 },
+                    "child": {
+                        "type": "stack",
+                        "gap": 8.0,
+                        "children": [
+                            { "node": disc_list },
+                            { "node": square_list },
+                            { "node": dash_list },
+                            { "node": number_list },
+                            { "node": clipped_box }
+                        ]
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "notes",
+                "pageNumber": "N-1"
+            }
+        ]
+    });
+
+    let raw = to_json(&spec);
+    let compiled_1 = compile(&raw, &fonts_1).unwrap();
+    let compiled_2 = compile(&raw, &fonts_2).unwrap();
+    assert!(
+        compiled_1.diagnostics().is_empty(),
+        "unexpected diagnostics: {:?}",
+        compiled_1.diagnostics()
+    );
+    assert!(compiled_2.diagnostics().is_empty());
+
+    let pdf_1 = compiled_1.emit_pdf().unwrap();
+    let pdf_2 = compiled_2.emit_pdf().unwrap();
+    assert_eq!(pdf_1, pdf_2);
+
+    let parsed = ParsedPdf::parse(&pdf_1);
+    let pages = parsed.page_ids();
+    assert_eq!(pages.len(), 2);
+
+    // Text extraction preserves markers and nested items in reading order.
+    let extracted = parsed.extract_page_text(pages[0]);
+    let expected_order = [
+        "Key Drivers",
+        "Volume growth",
+        "Margin expansion",
+        "Capital efficiency",
+        "1.",
+        "Step",
+        "1.",
+        "Verify",
+        "1",
+        "p.N-1",
+        "2.",
+        "Jump",
+    ];
+    let mut pos = 0_usize;
+    for frag in expected_order {
+        let Some(found) = extracted[pos..].find(frag) else {
+            panic!("expected `{frag}` after offset {pos} in `{extracted}`");
+        };
+        pos += found + frag.len();
+    }
+
+    // Content stream emits rounded clip path (`W n`), filled cubic paths for disc, and filled polygon paths (`m l l l h f`) for square/dash.
+    let stream = parsed.page_content_stream(pages[0]);
+    assert!(
+        stream.contains("W\nn") || stream.contains("W n"),
+        "expected rounded clip path `W n` for clipped box around list"
+    );
+    let tokens = tokenize_content_stream(stream.as_bytes());
+    let has_cubic = tokens
+        .iter()
+        .any(|t| matches!(t, StreamToken::Op(op) if op == "c"));
+    let filled_rect_count = tokens
+        .windows(14)
+        .filter(|w| {
+            matches!(
+                w,
+                [
+                    StreamToken::Number(_),
+                    StreamToken::Number(_),
+                    StreamToken::Op(m_op),
+                    StreamToken::Number(_),
+                    StreamToken::Number(_),
+                    StreamToken::Op(l1_op),
+                    StreamToken::Number(_),
+                    StreamToken::Number(_),
+                    StreamToken::Op(l2_op),
+                    StreamToken::Number(_),
+                    StreamToken::Number(_),
+                    StreamToken::Op(l3_op),
+                    StreamToken::Op(h_op),
+                    StreamToken::Op(f_op),
+                ] if m_op == "m"
+                    && l1_op == "l"
+                    && l2_op == "l"
+                    && l3_op == "l"
+                    && h_op == "h"
+                    && f_op == "f"
+            )
+        })
+        .count();
+    assert!(has_cubic, "expected disc cubic path operators in stream");
+    assert!(
+        filled_rect_count >= 2,
+        "expected filled rect paths for square and dash markers in stream, got {filled_rect_count}"
+    );
+
+    // Wrapped external, internal `#notes`, and clipped links present.
+    let annots = parsed.page_link_annotations(pages[0]);
+    assert!(
+        annots
+            .iter()
+            .filter(|a| a.target == ParsedLinkTarget::Uri("https://example.com/model".to_owned()))
+            .count()
+            >= 2
+    );
+    assert!(
+        annots
+            .iter()
+            .filter(|a| a.target == ParsedLinkTarget::NamedDest("notes".to_owned()))
+            .count()
+            >= 2
+    );
+    assert_eq!(
+        annots
+            .iter()
+            .filter(|a| {
+                a.target == ParsedLinkTarget::Uri("https://example.com/clipped-item".to_owned())
+            })
+            .count(),
+        2
+    );
+
+    // Failing list (marker exceeds indent + missing glyph) blocks emit_pdf() with EmitBlocked.
+    let failing_list = json!({
+        "defaultPageSize": { "width": 200.0, "height": 200.0 },
+        "themes": standard_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "list",
+                "textStyle": "body",
+                "marker": { "type": "dash", "width": 16.0, "thickness": 1.0 },
+                "indent": 8.0,
+                "subIndent": 12.0,
+                "items": [{ "runs": [{ "type": "text", "text": "Bad 中文" }] }]
+            }
+        }]
+    });
+    let compiled_err = compile(&to_json(&failing_list), &fonts_1).unwrap();
+    assert!(compiled_err.has_errors());
+    assert_eq!(compiled_err.diagnostics().len(), 2);
+    let err = compiled_err.emit_pdf().unwrap_err();
+    assert!(matches!(
+        err,
+        F10Error::EmitBlocked { error_count } if error_count.get() == 2
+    ));
+}

@@ -8,12 +8,13 @@ use serde_json::{Value, json};
 use crate::compiler::bind::{BoundDocument, BoundNode, bind_document};
 use crate::compiler::ingest::ingest_json;
 use crate::compiler::layout::{
-    AxisConstraint, LaidOutNode, LaidOutNodeKind, LayoutOutput, layout_document,
+    AxisConstraint, LaidOutListMarker, LaidOutNode, LaidOutNodeKind, LayoutOutput, layout_document,
 };
 use crate::diagnostic::{Diagnostic, DiagnosticCode, Severity, sort_diagnostics};
 use crate::fonts::FontSet;
 use crate::geometry::{Pt, Rect, Size};
 use crate::id::NodeId;
+use crate::text::{FontMeasurer, TextMeasureStyle, TextShaper};
 
 fn default_latin_fonts() -> FontSet {
     let mut font_set = FontSet::new();
@@ -174,6 +175,12 @@ fn assert_arena_invariants(bound: &BoundDocument, output: &LayoutOutput) {
             BoundNode::Text(_) => assert!(
                 matches!(laid_out.kind, LaidOutNodeKind::Text(_)),
                 "node {} kind mismatch: expected Text, got {:?}",
+                bound_node.id,
+                laid_out.kind
+            ),
+            BoundNode::List(_) => assert!(
+                matches!(laid_out.kind, LaidOutNodeKind::List(_)),
+                "node {} kind mismatch: expected List, got {:?}",
                 bound_node.id,
                 laid_out.kind
             ),
@@ -3727,4 +3734,777 @@ fn s08_scenario_4_layer_unbounded_rejection_recovery_and_emit_blocked() {
         err,
         crate::error::F10Error::EmitBlocked { error_count } if error_count.get() == 6
     ));
+}
+
+// -----------------------------------------------------------------------------
+// S09 Scenario 3: `list` optical alignment, hanging/sub-indent, empty & unbounded
+// -----------------------------------------------------------------------------
+
+#[test]
+fn s09_scenario_3_list_optical_alignment_nesting_empty_and_unbounded() {
+    let fonts = default_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let body_families = ["Instrument Sans"];
+    let base_cap_height = shaper.cap_height_pt(&TextMeasureStyle {
+        families: &body_families,
+        size: pt(10.0),
+        weight: 400,
+        italic: false,
+        letter_spacing: Pt::ZERO,
+        tnum: false,
+    });
+    assert!(base_cap_height.is_positive());
+
+    // Page 0: disc (with strong/sup/empty-run siblings + 3-level nesting + multi-line wrapping),
+    //         square, dash, and number (default + larger markerTextStyle + smaller markerTextStyle + u32::MAX start).
+    let disc_nested = json!({
+        "type": "box",
+        "width": 160.0,
+        "child": {
+            "type": "list",
+            "label": "disc-nested",
+            "textStyle": "body",
+            "marker": { "type": "disc", "size": 4.0 },
+            "indent": 12.0,
+            "subIndent": 16.0,
+            "itemGap": 4.0,
+            "items": [
+                {
+                    "runs": [{ "type": "text", "text": "Plain wrapped body item that clearly spans two lines" }],
+                    "children": [
+                        {
+                            "runs": [
+                                { "type": "strong", "runs": [{ "type": "text", "text": "Bold start" }] }
+                            ],
+                            "children": [
+                                {
+                                    "runs": [
+                                        { "type": "sup", "runs": [{ "type": "text", "text": "1" }] },
+                                        { "type": "text", "text": " Deep leaf" }
+                                    ]
+                                }
+                            ]
+                        }
+                    ]
+                },
+                { "runs": [] },
+                { "runs": [{ "type": "text", "text": "" }] }
+            ]
+        }
+    });
+    let square_list = json!({
+        "type": "list",
+        "label": "square-list",
+        "textStyle": "body",
+        "marker": { "type": "square", "size": 3.0 },
+        "indent": 10.0,
+        "subIndent": 14.0,
+        "items": [{ "runs": [{ "type": "text", "text": "Square item" }] }]
+    });
+    let dash_list = json!({
+        "type": "list",
+        "label": "dash-list",
+        "textStyle": "body",
+        "marker": { "type": "dash", "width": 6.0, "thickness": 1.5 },
+        "indent": 12.0,
+        "subIndent": 14.0,
+        "items": [{ "runs": [{ "type": "text", "text": "Dash item" }] }]
+    });
+    let num_large_marker = json!({
+        "type": "list",
+        "label": "num-large-marker",
+        "textStyle": "body",
+        "marker": { "type": "number", "start": 2, "suffix": ")" },
+        "markerTextStyle": "largeMarker",
+        "indent": 32.0,
+        "subIndent": 16.0,
+        "itemGap": 2.0,
+        "items": [
+            {
+                "runs": [{ "type": "text", "text": "Parent A" }],
+                "children": [
+                    { "runs": [{ "type": "text", "text": "Child A1" }] },
+                    { "runs": [{ "type": "text", "text": "Child A2" }] }
+                ]
+            },
+            { "runs": [{ "type": "text", "text": "Parent B" }] }
+        ]
+    });
+    let num_small_marker = json!({
+        "type": "list",
+        "label": "num-small-marker",
+        "textStyle": "body",
+        "marker": { "type": "number", "start": 4294967295_u64, "suffix": "." },
+        "markerTextStyle": "smallMarker",
+        "indent": 80.0,
+        "subIndent": 16.0,
+        "items": [
+            { "runs": [{ "type": "text", "text": "At u32::MAX" }] },
+            { "runs": [{ "type": "text", "text": "Past u32::MAX" }] }
+        ]
+    });
+    let empty_loose = json!({
+        "type": "list",
+        "label": "empty-loose",
+        "textStyle": "body",
+        "marker": { "type": "disc", "size": 10.0 },
+        "indent": 2.0,
+        "subIndent": 8.0,
+        "items": []
+    });
+    let empty_tight = json!({
+        "type": "box",
+        "width": 120.0,
+        "height": 30.0,
+        "align": "stretch",
+        "valign": "stretch",
+        "child": {
+            "type": "list",
+            "label": "empty-tight",
+            "textStyle": "body",
+            "marker": { "type": "disc", "size": 4.0 },
+            "indent": 10.0,
+            "subIndent": 10.0,
+            "items": []
+        }
+    });
+    let unbounded_row = json!({
+        "type": "row",
+        "children": [
+            {
+                "node": {
+                    "type": "list",
+                    "label": "unbounded-list",
+                    "textStyle": "body",
+                    "marker": { "type": "disc", "size": 4.0 },
+                    "indent": 12.0,
+                    "subIndent": 14.0,
+                    "items": [
+                        { "runs": [{ "type": "text", "text": "Unwrapped line inside auto row" }] }
+                    ]
+                }
+            }
+        ]
+    });
+
+    let mut doc = base_doc(
+        500.0,
+        900.0,
+        json!([
+            {
+                "type": "page",
+                "id": "lists-p1",
+                "root": {
+                    "type": "stack",
+                    "gap": 10.0,
+                    "children": [
+                        { "node": disc_nested },
+                        { "node": square_list },
+                        { "node": dash_list },
+                        { "node": num_large_marker },
+                        { "node": num_small_marker },
+                        { "node": empty_loose },
+                        { "node": empty_tight },
+                        { "node": unbounded_row }
+                    ]
+                }
+            }
+        ]),
+    );
+
+    doc["themes"]["light"]["textStyles"]["largeMarker"] = json!({
+        "fontRole": "sans",
+        "size": 16.0,
+        "weight": 700,
+        "leading": 22.0,
+        "color": "accent",
+        "tnum": true
+    });
+    doc["themes"]["light"]["textStyles"]["smallMarker"] = json!({
+        "fontRole": "mono",
+        "size": 7.0,
+        "weight": 400,
+        "leading": 9.0,
+        "color": "ink",
+        "tnum": true
+    });
+
+    let (bound, out) = layout_value(&doc, &fonts);
+    assert!(
+        out.diagnostics.is_empty(),
+        "expected zero diagnostics in Scenario 3, got {:?}",
+        out.diagnostics
+    );
+
+    // 1. Disc nested list: DFS pre-order (5 flattened items), hanging indent, subIndent, itemGap,
+    //    multi-line wrap, strong/sup optical center invariance, and empty-run root-strut baseline.
+    let disc_node = node_by_label(&bound, &out, "disc-nested");
+    let LaidOutNodeKind::List(disc_list) = &disc_node.kind else {
+        panic!("expected LaidOutNodeKind::List for disc-nested");
+    };
+    assert_eq!(disc_list.items.len(), 5);
+    assert_eq!(disc_list.items[0].depth, 0);
+    assert_eq!(disc_list.items[1].depth, 1);
+    assert_eq!(disc_list.items[2].depth, 2);
+    assert_eq!(disc_list.items[3].depth, 0);
+    assert_eq!(disc_list.items[4].depth, 0);
+
+    // Item 0 wraps inside 160 - 12 = 148pt -> >= 2 lines, height = lines * 14pt.
+    assert!(
+        disc_list.items[0].paragraph.lines.len() >= 2,
+        "expected item 0 to wrap inside 148pt, got {} lines",
+        disc_list.items[0].paragraph.lines.len()
+    );
+    let item0_h = disc_list.items[0].paragraph.height.get();
+    let item0_bl = disc_list.items[0].paragraph.first_baseline().unwrap().get();
+    let expected_center_offset = item0_bl - base_cap_height.get() * 0.5;
+
+    // Verify exact x, y, and optical disc center for all 5 items (including strong, sup, empty runs).
+    let expected_depths = [0_u32, 1, 2, 0, 0];
+    let mut expected_y = 0.0_f32;
+    for (idx, item) in disc_list.items.iter().enumerate() {
+        let depth = expected_depths[idx];
+        let expected_marker_x = (depth as f32) * 16.0;
+        let expected_text_x = expected_marker_x + 12.0;
+        assert_eq!(item.text_origin.x, pt(expected_text_x));
+        assert!((item.text_origin.y.get() - expected_y).abs() < 1e-4);
+
+        let LaidOutListMarker::Disc { center, diameter } = item.marker else {
+            panic!("expected Disc marker on item {idx}");
+        };
+        assert_eq!(diameter, pt(4.0));
+        assert!((center.x.get() - (expected_marker_x + 2.0)).abs() < 1e-4);
+        assert!(
+            (center.y.get() - (expected_y + expected_center_offset)).abs() < 1e-4,
+            "item {idx} disc center.y={} must equal row_y + first_baseline - base_cap_height/2 ({})",
+            center.y.get(),
+            expected_y + expected_center_offset
+        );
+
+        let row_h = if item.paragraph.lines.is_empty() {
+            14.0
+        } else {
+            item.paragraph.height.get()
+        };
+        expected_y += row_h;
+        if idx + 1 < disc_list.items.len() {
+            expected_y += 4.0; // itemGap
+        }
+    }
+    // Empty-run items 3 and 4 have 0 lines and occupy exactly 14pt leading each.
+    assert!(disc_list.items[3].paragraph.lines.is_empty());
+    assert!(disc_list.items[4].paragraph.lines.is_empty());
+    let expected_total_h = item0_h + 4.0 + 14.0 + 4.0 + 14.0 + 4.0 + 14.0 + 4.0 + 14.0;
+    assert!((disc_node.content_size.height().get() - expected_total_h).abs() < 1e-4);
+
+    // 2. Square marker: flush-left at x = 0, vertically centered at first_baseline - cap_height / 2.
+    let sq_node = node_by_label(&bound, &out, "square-list");
+    let LaidOutNodeKind::List(sq_list) = &sq_node.kind else {
+        panic!("expected square-list");
+    };
+    let sq_bl = sq_list.items[0].paragraph.first_baseline().unwrap().get();
+    let LaidOutListMarker::Square { rect: sq_rect } = sq_list.items[0].marker else {
+        panic!("expected Square marker");
+    };
+    assert_eq!(sq_rect.x(), Pt::ZERO);
+    assert_eq!(sq_rect.width(), pt(3.0));
+    assert_eq!(sq_rect.height(), pt(3.0));
+    assert!(
+        ((sq_rect.y().get() + 1.5) - (sq_bl - base_cap_height.get() * 0.5)).abs() < 1e-4,
+        "square marker must center on cap midpoint"
+    );
+
+    // 3. Dash marker: flush-left at x = 0, vertically centered at first_baseline - cap_height / 2.
+    let dash_node = node_by_label(&bound, &out, "dash-list");
+    let LaidOutNodeKind::List(dash_list) = &dash_node.kind else {
+        panic!("expected dash-list");
+    };
+    let dash_bl = dash_list.items[0].paragraph.first_baseline().unwrap().get();
+    let LaidOutListMarker::Dash { rect: dash_rect } = dash_list.items[0].marker else {
+        panic!("expected Dash marker");
+    };
+    assert_eq!(dash_rect.x(), Pt::ZERO);
+    assert_eq!(dash_rect.width(), pt(6.0));
+    assert_eq!(dash_rect.height(), pt(1.5));
+    assert!(
+        ((dash_rect.y().get() + 0.75) - (dash_bl - base_cap_height.get() * 0.5)).abs() < 1e-4,
+        "dash marker must center on cap midpoint"
+    );
+
+    // 4. Number list with larger markerTextStyle (16pt / leading 22pt vs body 10pt / leading 14pt):
+    //    restarts at start=2 per sibling group ("2)", "2)", "3)", "3)"), baseline matches body first_baseline.
+    let num_large = node_by_label(&bound, &out, "num-large-marker");
+    let LaidOutNodeKind::List(large_list) = &num_large.kind else {
+        panic!("expected num-large-marker");
+    };
+    let expected_large_markers = [("2)", 0_u32), ("2)", 1), ("3)", 1), ("3)", 0)];
+    assert_eq!(large_list.items.len(), expected_large_markers.len());
+    for (idx, (item, (expected_text, expected_depth))) in large_list
+        .items
+        .iter()
+        .zip(expected_large_markers)
+        .enumerate()
+    {
+        assert_eq!(item.depth, expected_depth);
+        let LaidOutListMarker::Number { origin, paragraph } = &item.marker else {
+            panic!("expected Number marker on item {idx}");
+        };
+        assert_eq!(paragraph.text, expected_text);
+        assert_eq!(origin.x, pt((expected_depth as f32) * 16.0));
+        let marker_bl = origin.y.get() + paragraph.first_baseline().unwrap().get();
+        let body_bl = item.text_origin.y.get() + item.paragraph.first_baseline().unwrap().get();
+        assert!(
+            (marker_bl - body_bl).abs() < 1e-4,
+            "large number marker baseline ({marker_bl}) must equal body first_baseline ({body_bl})"
+        );
+        // Item 0 has markerTextStyle leading 22 > body leading 14, so origin.y < 0 on row 0!
+        if idx == 0 {
+            assert!(
+                origin.y.get() < 0.0,
+                "expected negative list-local marker origin.y for taller markerTextStyle on row 0, got {}",
+                origin.y.get()
+            );
+        }
+    }
+    // `largeMarker` enables `tnum: true` on proportional `Instrument Sans`, so "2)" and "3)" have equal widths.
+    let (
+        LaidOutListMarker::Number { paragraph: m2, .. },
+        LaidOutListMarker::Number { paragraph: m3, .. },
+    ) = (&large_list.items[0].marker, &large_list.items[2].marker)
+    else {
+        panic!("expected Number markers");
+    };
+    assert_eq!(m2.width, m3.width);
+
+    // 5. Number list with smaller markerTextStyle and start = u32::MAX (u64 arithmetic, no overflow).
+    let num_small = node_by_label(&bound, &out, "num-small-marker");
+    let LaidOutNodeKind::List(small_list) = &num_small.kind else {
+        panic!("expected num-small-marker");
+    };
+    assert_eq!(small_list.items.len(), 2);
+    let expected_u64_markers = ["4294967295.", "4294967296."];
+    for (item, expected_text) in small_list.items.iter().zip(expected_u64_markers) {
+        let LaidOutListMarker::Number { origin, paragraph } = &item.marker else {
+            panic!("expected Number marker");
+        };
+        assert_eq!(paragraph.text, expected_text);
+        let marker_bl = origin.y.get() + paragraph.first_baseline().unwrap().get();
+        let body_bl = item.text_origin.y.get() + item.paragraph.first_baseline().unwrap().get();
+        assert!(
+            (marker_bl - body_bl).abs() < 1e-4,
+            "small number marker baseline ({marker_bl}) must equal body first_baseline ({body_bl})"
+        );
+    }
+
+    // 6. Empty lists: loose -> 0x0, tight -> 120x30 with content_size 0x0.
+    let empty_loose = node_by_label(&bound, &out, "empty-loose");
+    assert_eq!(empty_loose.rect.size(), size(0.0, 0.0));
+    assert_eq!(empty_loose.content_size, size(0.0, 0.0));
+
+    let empty_tight = node_by_label(&bound, &out, "empty-tight");
+    assert_eq!(empty_tight.rect.size(), size(120.0, 30.0));
+    assert_eq!(empty_tight.content_size, size(0.0, 0.0));
+
+    // 7. Unbounded list inside auto row slot measures unwrapped natural width & height cleanly.
+    let unbounded = node_by_label(&bound, &out, "unbounded-list");
+    let LaidOutNodeKind::List(unbounded_list) = &unbounded.kind else {
+        panic!("expected unbounded-list");
+    };
+    assert_eq!(unbounded_list.items[0].paragraph.lines.len(), 1);
+    assert_eq!(
+        unbounded.rect.width(),
+        pt(12.0 + unbounded_list.items[0].paragraph.width.get())
+    );
+    assert_eq!(unbounded.rect.height(), pt(14.0));
+}
+
+// -----------------------------------------------------------------------------
+// S09 Scenario 4: `list` overflow & deduplicated `MISSING_GLYPH` diagnostics
+// -----------------------------------------------------------------------------
+
+#[test]
+fn s09_scenario_4_list_overflow_and_deduplicated_missing_glyphs() {
+    let fonts = default_latin_fonts();
+
+    // Page 0:
+    //  - Unbounded row auto slot holding a `number` list whose 10th item marker exceeds indent (marker gutter overflow even unbounded!).
+    //  - Vector `dash` marker wider than indent (width 14 > indent 8 -> +6.0pt).
+    // Page 1:
+    //  - Bounded box (80 x 35) with deep nesting + unbreakable long word -> outer horizontal overflow + outer vertical overflow (no `(~N lines)` suffix!).
+    // Page 2:
+    //  - `number` list with missing glyph in suffix AND > 8 unique missing glyphs across nested items + duplicates -> ONE deduplicated MISSING_GLYPH in DFS marker-then-body order truncated after 8.
+    let doc = base_doc(
+        400.0,
+        300.0,
+        json!([
+            {
+                "type": "page",
+                "id": "p-gutter",
+                "root": {
+                    "type": "stack",
+                    "children": [
+                        {
+                            "node": {
+                                "type": "row",
+                                "children": [
+                                    {
+                                        "node": {
+                                            "type": "list",
+                                            "label": "unbounded-gutter",
+                                            "textStyle": "body",
+                                            "marker": { "type": "number", "start": 9, "suffix": "." },
+                                            "indent": 8.0,
+                                            "subIndent": 12.0,
+                                            "items": [
+                                                { "runs": [{ "type": "text", "text": "Nine" }] },
+                                                { "runs": [{ "type": "text", "text": "Ten" }] },
+                                                { "runs": [{ "type": "text", "text": "Eleven" }] }
+                                            ]
+                                        }
+                                    }
+                                ]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "list",
+                                "label": "dash-gutter",
+                                "textStyle": "body",
+                                "marker": { "type": "dash", "width": 14.0, "thickness": 1.0 },
+                                "indent": 8.0,
+                                "subIndent": 12.0,
+                                "items": [
+                                    { "runs": [{ "type": "text", "text": "Item A" }] },
+                                    { "runs": [{ "type": "text", "text": "Item B" }] }
+                                ]
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "p-outer-overflow",
+                "root": {
+                    "type": "box",
+                    "width": 80.0,
+                    "height": 35.0,
+                    "child": {
+                        "type": "list",
+                        "label": "bounded-overflow",
+                        "textStyle": "body",
+                        "marker": { "type": "disc", "size": 4.0 },
+                        "indent": 12.0,
+                        "subIndent": 30.0,
+                        "itemGap": 4.0,
+                        "items": [
+                            {
+                                "runs": [{ "type": "text", "text": "Top" }],
+                                "children": [
+                                    {
+                                        "runs": [{ "type": "text", "text": "Supercalifragilistic" }],
+                                        "children": [
+                                            { "runs": [{ "type": "text", "text": "Deep" }] }
+                                        ]
+                                    }
+                                ]
+                            }
+                        ]
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "p-missing-glyph",
+                "root": {
+                    "type": "list",
+                    "label": "missing-glyph-list",
+                    "textStyle": "body",
+                    "marker": { "type": "number", "start": 1, "suffix": "中" },
+                    "indent": 40.0,
+                    "subIndent": 16.0,
+                    "items": [
+                        {
+                            "runs": [{ "type": "text", "text": "A文中字" }],
+                            "children": [
+                                { "runs": [{ "type": "text", "text": "B测中试一二" }] },
+                                { "runs": [{ "type": "text", "text": "C三四五六" }] }
+                            ]
+                        }
+                    ]
+                }
+            }
+        ]),
+    );
+
+    let (bound, out) = layout_value(&doc, &fonts);
+
+    // Every diagnostic must be Severity::Error and zero UNBOUNDED_SIZE.
+    assert!(
+        out.diagnostics
+            .iter()
+            .all(|d| d.severity == Severity::Error)
+    );
+    assert!(
+        !out.diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::UnboundedSize),
+        "list must never emit UNBOUNDED_SIZE: {:?}",
+        out.diagnostics
+    );
+
+    // Page 1 (index 0): two gutter overflows (one per list, even for the unbounded-width number list!).
+    let p1_diags: Vec<&Diagnostic> = out
+        .diagnostics
+        .iter()
+        .filter(|d| d.page == NonZeroU32::new(1))
+        .collect();
+    assert_eq!(
+        p1_diags.len(),
+        2,
+        "expected 2 gutter overflows: {p1_diags:?}"
+    );
+
+    assert_eq!(p1_diags[0].code, DiagnosticCode::Overflow);
+    assert_eq!(p1_diags[0].label.as_deref(), Some("unbounded-gutter"));
+    assert_eq!(
+        p1_diags[0].node_id,
+        Some(node_id_by_label(&bound, "unbounded-gutter"))
+    );
+    assert_eq!(
+        p1_diags[0].ast_path.as_deref(),
+        Some("pages[0].root.children[0].node.children[0].node")
+    );
+    let unbounded_gutter_node = node_by_label(&bound, &out, "unbounded-gutter");
+    let LaidOutNodeKind::List(unbounded_gutter_list) = &unbounded_gutter_node.kind else {
+        panic!("expected LaidOutNodeKind::List for unbounded-gutter");
+    };
+    let marker_width_of = |idx: usize, expected_text: &str| -> f32 {
+        let LaidOutListMarker::Number { paragraph, .. } = &unbounded_gutter_list.items[idx].marker
+        else {
+            panic!("expected Number marker on item {idx}");
+        };
+        assert_eq!(paragraph.text, expected_text);
+        paragraph.width.get()
+    };
+    let w_9 = marker_width_of(0, "9.");
+    let w_10 = marker_width_of(1, "10.");
+    let w_11 = marker_width_of(2, "11.");
+    // Proportional Instrument Sans renders "10." strictly wider than the trailing "11.",
+    // falsifying any implementation that overwrites max gutter excess with the last item.
+    assert!(
+        w_10 > w_11 && w_11 > 8.0 && w_10 > w_9,
+        "expected width(\"10.\")={w_10} > width(\"11.\")={w_11} > 8.0 and > width(\"9.\")={w_9}"
+    );
+    let expected_gutter_excess = (f64::from(w_10) - 8.0) as f32;
+    let last_item_excess = (f64::from(w_11) - 8.0) as f32;
+    assert_ne!(
+        format!("{expected_gutter_excess:.1}"),
+        format!("{last_item_excess:.1}"),
+        "formatted 10. excess must differ from 11. excess to falsify last-item overwrite"
+    );
+    assert_eq!(
+        p1_diags[0].message,
+        format!("horizontal overflow by +{expected_gutter_excess:.1}pt (marker exceeds indent)")
+    );
+
+    assert_eq!(p1_diags[1].code, DiagnosticCode::Overflow);
+    assert_eq!(p1_diags[1].label.as_deref(), Some("dash-gutter"));
+    assert_eq!(
+        p1_diags[1].message,
+        "horizontal overflow by +6.0pt (marker exceeds indent)"
+    );
+
+    // Page 2 (index 1): outer horizontal overflow AND outer vertical overflow (NO `(~N lines)` suffix!).
+    let p2_diags: Vec<&Diagnostic> = out
+        .diagnostics
+        .iter()
+        .filter(|d| d.page == NonZeroU32::new(2))
+        .collect();
+    assert_eq!(p2_diags.len(), 2, "expected H + V overflow: {p2_diags:?}");
+    assert_eq!(p2_diags[0].code, DiagnosticCode::Overflow);
+    assert_eq!(p2_diags[0].label.as_deref(), Some("bounded-overflow"));
+    assert_eq!(
+        p2_diags[0].node_id,
+        Some(node_id_by_label(&bound, "bounded-overflow"))
+    );
+    assert_eq!(p2_diags[0].ast_path.as_deref(), Some("pages[1].root.child"));
+    let bounded_node = node_by_label(&bound, &out, "bounded-overflow");
+    let expected_outer_h_excess =
+        (f64::from(bounded_node.content_size.width().get()) - 80.0) as f32;
+    assert!(
+        expected_outer_h_excess > 0.0,
+        "expected positive outer horizontal excess, got {expected_outer_h_excess}"
+    );
+    assert_eq!(
+        p2_diags[0].message,
+        format!("horizontal overflow by +{expected_outer_h_excess:.1}pt")
+    );
+
+    assert_eq!(p2_diags[1].code, DiagnosticCode::Overflow);
+    assert_eq!(p2_diags[1].label.as_deref(), Some("bounded-overflow"));
+    // Height = 14 + 4 + 14 + 4 + 14 = 50pt > 35pt -> +15.0pt, NO `(~N lines)` suffix!
+    assert_eq!(p2_diags[1].message, "vertical overflow by +15.0pt");
+
+    // Page 3 (index 2): ONE deduplicated MISSING_GLYPH in DFS marker-then-body order truncated after 8.
+    // Unique CJK codepoints in DFS marker-then-body order:
+    //   1. '中' (U+4E2D) from item 0 marker suffix (duplicated in item 0 body, child 0 marker/body, child 1 marker)
+    //   2. '文' (U+6587) from item 0 body
+    //   3. '字' (U+5B57) from item 0 body
+    //   4. '测' (U+6D4B) from child 0 body
+    //   5. '试' (U+8BD5) from child 0 body
+    //   6. '一' (U+4E00) from child 0 body
+    //   7. '二' (U+4E8C) from child 0 body
+    //   8. '三' (U+4E09) from child 1 body
+    //   9. '四' (U+56DB) from child 1 body
+    //  10. '五' (U+4E94) from child 1 body
+    //  11. '六' (U+516D) from child 1 body
+    // Total 11 unique -> first 8 + `(+3 more)`.
+    let p3_diags: Vec<&Diagnostic> = out
+        .diagnostics
+        .iter()
+        .filter(|d| d.page == NonZeroU32::new(3))
+        .collect();
+    assert_eq!(p3_diags.len(), 1, "expected 1 MISSING_GLYPH: {p3_diags:?}");
+    assert_eq!(p3_diags[0].code, DiagnosticCode::MissingGlyph);
+    assert_eq!(p3_diags[0].label.as_deref(), Some("missing-glyph-list"));
+    assert_eq!(
+        p3_diags[0].node_id,
+        Some(node_id_by_label(&bound, "missing-glyph-list"))
+    );
+    assert_eq!(p3_diags[0].ast_path.as_deref(), Some("pages[2].root"));
+    assert_eq!(
+        p3_diags[0].message,
+        "missing 11 unique glyphs: U+4E2D, U+6587, U+5B57, U+6D4B, U+8BD5, U+4E00, U+4E8C, U+4E09 (+3 more)"
+    );
+
+    // CompiledDocument::emit_pdf() fails with EmitBlocked reporting all 5 errors.
+    let compiled = crate::compile(&serde_json::to_string(&doc).unwrap(), &fonts).unwrap();
+    assert!(compiled.has_errors());
+    let err = compiled.emit_pdf().unwrap_err();
+    assert!(matches!(
+        err,
+        crate::error::F10Error::EmitBlocked { error_count } if error_count.get() == 5
+    ));
+}
+
+#[test]
+fn s09_extreme_f32_list_overflow_preserves_f64_excess_and_diagnostics() {
+    let fonts = default_latin_fonts();
+    let max_f32 = f32::MAX;
+    let bound_3e38 = 3.0e38_f32;
+    let step_2e38 = 2.0e38_f32;
+    let expected_1e38 = Pt::non_negative(
+        "expected_excess",
+        (f64::from(step_2e38) * 2.0 - f64::from(bound_3e38)) as f32,
+    )
+    .unwrap();
+
+    let doc = base_doc(
+        max_f32,
+        max_f32,
+        json!([
+            {
+                "type": "page",
+                "id": "p-f32-max-list",
+                "size": { "width": max_f32, "height": max_f32 },
+                "root": {
+                    "type": "list",
+                    "label": "max-bound-list",
+                    "textStyle": "body",
+                    "marker": { "type": "disc", "size": 4.0 },
+                    "indent": max_f32,
+                    "subIndent": max_f32,
+                    "itemGap": max_f32,
+                    "items": [
+                        {
+                            "runs": [{ "type": "text", "text": "Parent" }],
+                            "children": [
+                                { "runs": [{ "type": "text", "text": "Child 1" }] },
+                                { "runs": [{ "type": "text", "text": "Child 2" }] }
+                            ]
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "p-non-truncated-excess",
+                "size": { "width": bound_3e38, "height": bound_3e38 },
+                "root": {
+                    "type": "list",
+                    "label": "non-truncated-excess-list",
+                    "textStyle": "body",
+                    "marker": { "type": "disc", "size": 4.0 },
+                    "indent": step_2e38,
+                    "subIndent": step_2e38,
+                    "itemGap": step_2e38,
+                    "items": [
+                        {
+                            "runs": [{ "type": "text", "text": "Parent" }],
+                            "children": [
+                                { "runs": [{ "type": "text", "text": "Child 1" }] },
+                                { "runs": [{ "type": "text", "text": "Child 2" }] }
+                            ]
+                        }
+                    ]
+                }
+            }
+        ]),
+    );
+
+    let (bound, out) = layout_value(&doc, &fonts);
+
+    // Page 1: f32::MAX bounds with 2 * f32::MAX list extents MUST still emit both H and V OVERFLOW.
+    let p1_diags: Vec<&Diagnostic> = out
+        .diagnostics
+        .iter()
+        .filter(|d| d.page == NonZeroU32::new(1))
+        .collect();
+    assert_eq!(
+        p1_diags.len(),
+        2,
+        "expected both H and V overflow at f32::MAX bounds, got {p1_diags:?}"
+    );
+    assert_eq!(p1_diags[0].code, DiagnosticCode::Overflow);
+    assert_eq!(p1_diags[0].label.as_deref(), Some("max-bound-list"));
+    assert_eq!(
+        p1_diags[0].node_id,
+        Some(node_id_by_label(&bound, "max-bound-list"))
+    );
+    assert_eq!(
+        p1_diags[0].message,
+        format!("horizontal overflow by +{:.1}pt", max_f32)
+    );
+    assert_eq!(p1_diags[1].code, DiagnosticCode::Overflow);
+    assert_eq!(
+        p1_diags[1].message,
+        format!("vertical overflow by +{:.1}pt", max_f32)
+    );
+
+    // Page 2: 3.0e38 bounds with 4.0e38 list extents MUST report exact 1.0e38 excess (not f32::MAX - 3.0e38).
+    let p2_diags: Vec<&Diagnostic> = out
+        .diagnostics
+        .iter()
+        .filter(|d| d.page == NonZeroU32::new(2))
+        .collect();
+    assert_eq!(
+        p2_diags.len(),
+        2,
+        "expected both H and V overflow at 3.0e38 bounds, got {p2_diags:?}"
+    );
+    assert_eq!(p2_diags[0].code, DiagnosticCode::Overflow);
+    assert_eq!(
+        p2_diags[0].label.as_deref(),
+        Some("non-truncated-excess-list")
+    );
+    assert_eq!(
+        p2_diags[0].message,
+        format!("horizontal overflow by +{:.1}pt", expected_1e38.get())
+    );
+    assert_eq!(p2_diags[1].code, DiagnosticCode::Overflow);
+    assert_eq!(
+        p2_diags[1].message,
+        format!("vertical overflow by +{:.1}pt", expected_1e38.get())
+    );
 }

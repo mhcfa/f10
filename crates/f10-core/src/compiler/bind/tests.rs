@@ -7,8 +7,8 @@ use serde_json::{Value, json};
 
 use crate::compiler::bind::{
     BoundBoxStroke, BoundBoxStrokeSides, BoundDocument, BoundFill, BoundFontFamily, BoundFontStack,
-    BoundGradientStop, BoundNode, BoundRunStyle, BoundStrokeSide, BoundTextRun, FontStackId,
-    bind_document,
+    BoundGradientStop, BoundListMarker, BoundNode, BoundRunStyle, BoundStrokeSide, BoundTextRun,
+    FontStackId, bind_document,
 };
 use crate::compiler::ingest::{
     ValidatedColumnTrack, ValidatedEdges, ValidatedGradientPoint, ValidatedGridItems,
@@ -1942,4 +1942,336 @@ fn s08_pass2_forwards_bookmarks_layer_themes_and_hydrates_internal_page_links() 
             },
         ]
     );
+}
+
+#[test]
+fn s09_list_theme_scoping_marker_color_lattice_and_recursive_inline_binding() {
+    let fonts = default_latin_fonts();
+    // Lattice 1: markerColor wins over markerTextStyle.color, color, textStyle.color.
+    let disc_list_node = json!({
+        "type": "list",
+        "textStyle": "body",
+        "color": "muted",
+        "marker": { "type": "disc", "size": 4.0 },
+        "markerColor": "accent",
+        "markerTextStyle": "markerBold",
+        "indent": 12.0,
+        "subIndent": 16.0,
+        "itemGap": 3.0,
+        "items": [
+            {
+                "runs": [
+                    { "type": "text", "text": "Page " },
+                    { "type": "pageNumber" },
+                    { "type": "text", "text": "/" },
+                    { "type": "totalPages" },
+                    { "type": "text", "text": " -> " },
+                    { "type": "pageRef", "targetId": "appendix" }
+                ],
+                "children": [
+                    {
+                        "runs": [
+                            { "type": "strong", "runs": [{ "type": "text", "text": "B" }] },
+                            { "type": "emph", "runs": [{ "type": "text", "text": "I" }] },
+                            { "type": "sup", "runs": [{ "type": "text", "text": "1" }] },
+                            {
+                                "type": "span",
+                                "style": { "fontRole": "mono", "color": "#ff0000", "tnum": true },
+                                "runs": [{ "type": "text", "text": "42" }]
+                            },
+                            {
+                                "type": "link",
+                                "href": "https://example.com/empty",
+                                "runs": []
+                            },
+                            {
+                                "type": "link",
+                                "href": "https://example.com/a",
+                                "runs": [{ "type": "text", "text": "Ext" }]
+                            },
+                            {
+                                "type": "link",
+                                "href": "#appendix",
+                                "runs": [{ "type": "text", "text": "Int" }]
+                            }
+                        ]
+                    }
+                ]
+            }
+        ]
+    });
+    // Lattice 2: markerColor omitted, markerTextStyle set -> markerTextStyle.color wins over list.color.
+    // Also verifies Number inherits markerTextStyle font_stack, size, weight, tnum, leading.
+    let number_list_node = json!({
+        "type": "list",
+        "textStyle": "body",
+        "color": "muted",
+        "marker": { "type": "number", "start": 2, "suffix": ")" },
+        "markerTextStyle": "markerBold",
+        "indent": 18.0,
+        "subIndent": 16.0,
+        "items": [
+            {
+                "runs": [
+                    {
+                        "type": "link",
+                        "href": "https://example.com/item0",
+                        "runs": [{ "type": "text", "text": "First" }]
+                    }
+                ],
+                "children": [
+                    {
+                        "runs": [
+                            {
+                                "type": "link",
+                                "href": "#cover",
+                                "runs": [{ "type": "text", "text": "Back" }]
+                            }
+                        ]
+                    }
+                ]
+            }
+        ]
+    });
+    // Lattice 3: markerColor & markerTextStyle omitted -> list.color wins over textStyle.color.
+    let square_list_node = json!({
+        "type": "list",
+        "textStyle": "body",
+        "color": "muted",
+        "marker": { "type": "square", "size": 3.5 },
+        "indent": 10.0,
+        "subIndent": 12.0,
+        "items": [{ "runs": [{ "type": "text", "text": "Muted" }] }]
+    });
+    // Lattice 4: all optional overrides omitted -> textStyle.color.
+    let dash_list_node = json!({
+        "type": "list",
+        "textStyle": "body",
+        "marker": { "type": "dash", "width": 6.0, "thickness": 1.0 },
+        "indent": 10.0,
+        "subIndent": 12.0,
+        "items": [{ "runs": [{ "type": "text", "text": "Default ink" }] }]
+    });
+    // Scoped box.theme switching to `dark` resolves dark textStyle, dark colors, and dark font_stack.
+    let dark_box_node = json!({
+        "type": "box",
+        "theme": "dark",
+        "child": {
+            "type": "list",
+            "textStyle": "body",
+            "marker": { "type": "number" },
+            "markerColor": "darkOnly",
+            "indent": 16.0,
+            "subIndent": 16.0,
+            "items": [
+                {
+                    "runs": [
+                        { "type": "text", "text": "Dark item " },
+                        { "type": "pageRef", "targetId": "appendix" }
+                    ]
+                }
+            ]
+        }
+    });
+
+    let mut doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "id": "cover",
+            "pageNumber": "I",
+            "root": {
+                "type": "stack",
+                "children": [
+                    { "node": disc_list_node },
+                    { "node": number_list_node },
+                    { "node": square_list_node },
+                    { "node": dash_list_node },
+                    { "node": dark_box_node }
+                ]
+            }
+        },
+        {
+            "type": "page",
+            "id": "appendix",
+            "pageNumber": "A-1"
+        }
+    ]));
+
+    // Add a distinct `markerBold` text style to `light` theme to distinguish every lattice tier.
+    doc["themes"]["light"]["textStyles"]["markerBold"] = json!({
+        "fontRole": "mono",
+        "size": 12.0,
+        "weight": 700,
+        "italic": true,
+        "leading": 16.0,
+        "letterSpacing": 0.5,
+        "color": "strong",
+        "tnum": true
+    });
+
+    let raw = serde_json::to_string(&doc).unwrap();
+    let validated = ingest_json(&raw).unwrap();
+    let bound = bind_document(&validated, &fonts).unwrap();
+
+    // Exact 1:1 NodeId preservation:
+    // 0=stack, 1=disc list, 2=number list, 3=square list, 4=dash list, 5=dark box, 6=dark number list.
+    assert_eq!(bound.node_count(), validated.node_count());
+    assert_eq!(bound.node_count(), 7);
+    for (v_node, b_node) in validated.nodes().iter().zip(bound.nodes().iter()) {
+        assert_eq!(v_node.id, b_node.id);
+        assert_eq!(v_node.ast_path, b_node.ast_path);
+        assert_eq!(v_node.active_theme, b_node.active_theme);
+    }
+
+    let light_theme = &bound.themes["light"];
+    let dark_theme = &bound.themes["dark"];
+    let light_sans = light_theme.fonts["sans"];
+    let light_mono = light_theme.fonts["mono"];
+    let dark_sans = dark_theme.fonts["sans"];
+    assert_ne!(light_sans, light_mono);
+    assert_ne!(light_sans, dark_sans);
+
+    // Node 1: Lattice 1 (markerColor = accent #2563eb beats markerTextStyle.color #000000).
+    let BoundNode::List(list1) = &bound.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected BoundNode::List at node 1");
+    };
+    assert_eq!(list1.text_style.as_str(), "body");
+    assert_eq!(list1.leading, pt(14.0));
+    assert_eq!(list1.base_style.font_stack, light_sans);
+    assert_eq!(list1.base_style.color, rgba(0x6b, 0x72, 0x80, 0xff)); // muted
+    assert_eq!(
+        list1.marker,
+        BoundListMarker::Disc {
+            size: pt(4.0),
+            color: rgba(0x25, 0x63, 0xeb, 0xff), // accent
+        }
+    );
+    assert_eq!(list1.indent, pt(12.0));
+    assert_eq!(list1.sub_indent, pt(16.0));
+    assert_eq!(list1.item_gap, pt(3.0));
+    // Item 0 coalesced static tokens: "Page I/2 -> A-1".
+    assert_eq!(list1.items.len(), 1);
+    assert!(list1.items[0].links.is_empty());
+    assert_eq!(list1.items[0].runs.len(), 1);
+    assert_eq!(list1.items[0].runs[0].text, "Page I/2 -> A-1");
+    assert_eq!(list1.items[0].runs[0].style, list1.base_style);
+
+    // Item 0 child 0: strong, emph, sup, span(mono, #ff0000, tnum), omitted empty link, external + internal links.
+    let child0 = &list1.items[0].children[0];
+    assert_eq!(
+        child0.links,
+        vec![
+            ValidatedLinkTarget::External("https://example.com/a".to_owned()),
+            ValidatedLinkTarget::InternalPage {
+                target_id: crate::spec::PageId::new_unchecked("appendix".to_owned()),
+                target_page_index: 1,
+            },
+        ]
+    );
+    assert_eq!(child0.runs.len(), 6);
+    assert_eq!(child0.runs[0].text, "B");
+    assert_eq!(child0.runs[0].style.weight, 600);
+    assert_eq!(child0.runs[0].style.color, rgba(0x00, 0x00, 0x00, 0xff));
+    assert_eq!(child0.runs[1].text, "I");
+    assert!(child0.runs[1].style.italic);
+    assert_eq!(child0.runs[2].text, "1");
+    assert!(child0.runs[2].style.superscript);
+    assert_eq!(child0.runs[3].text, "42");
+    assert_eq!(child0.runs[3].style.font_stack, light_mono);
+    assert_eq!(child0.runs[3].style.color, rgba(0xff, 0x00, 0x00, 0xff));
+    assert!(child0.runs[3].style.tnum);
+    assert_eq!(child0.runs[4].text, "Ext");
+    assert_eq!(child0.runs[4].link_index, Some(0));
+    assert!(child0.runs[4].style.underline);
+    assert_eq!(child0.runs[4].style.color, rgba(0x25, 0x63, 0xeb, 0xff));
+    assert_eq!(child0.runs[5].text, "Int");
+    assert_eq!(child0.runs[5].link_index, Some(1));
+
+    // Node 2: Lattice 2 (markerTextStyle = markerBold wins over list.color = muted) + independent per-item link tables.
+    let BoundNode::List(list2) = &bound.node(NodeId::new(2)).unwrap().kind else {
+        panic!("expected BoundNode::List at node 2");
+    };
+    assert_eq!(
+        list2.marker,
+        BoundListMarker::Number {
+            start: NonZeroU32::new(2).unwrap(),
+            suffix: ")".to_owned(),
+            style: BoundRunStyle {
+                font_stack: light_mono,
+                size: pt(12.0),
+                weight: 700,
+                italic: true,
+                letter_spacing: pt(0.5),
+                color: rgba(0x00, 0x00, 0x00, 0xff), // markerBold.color = strong
+                tnum: true,
+                underline: false,
+                superscript: false,
+            },
+            leading: pt(16.0),
+        }
+    );
+    // Parent item and child item each start their own link_index at 0.
+    assert_eq!(
+        list2.items[0].links,
+        vec![ValidatedLinkTarget::External(
+            "https://example.com/item0".to_owned()
+        )]
+    );
+    assert_eq!(list2.items[0].runs[0].link_index, Some(0));
+    assert_eq!(
+        list2.items[0].children[0].links,
+        vec![ValidatedLinkTarget::InternalPage {
+            target_id: crate::spec::PageId::new_unchecked("cover".to_owned()),
+            target_page_index: 0,
+        }]
+    );
+    assert_eq!(list2.items[0].children[0].runs[0].link_index, Some(0));
+
+    // Node 3: Lattice 3 (list.color = muted wins over textStyle.color = ink).
+    let BoundNode::List(list3) = &bound.node(NodeId::new(3)).unwrap().kind else {
+        panic!("expected BoundNode::List at node 3");
+    };
+    assert_eq!(
+        list3.marker,
+        BoundListMarker::Square {
+            size: pt(3.5),
+            color: rgba(0x6b, 0x72, 0x80, 0xff),
+        }
+    );
+
+    // Node 4: Lattice 4 (textStyle.color = ink).
+    let BoundNode::List(list4) = &bound.node(NodeId::new(4)).unwrap().kind else {
+        panic!("expected BoundNode::List at node 4");
+    };
+    assert_eq!(
+        list4.marker,
+        BoundListMarker::Dash {
+            width: pt(6.0),
+            thickness: pt(1.0),
+            color: rgba(0x11, 0x18, 0x27, 0xff),
+        }
+    );
+
+    // Node 6: Dark theme scoped list resolves dark `body` style, dark font_stack, and `darkOnly` marker color.
+    let BoundNode::List(list6) = &bound.node(NodeId::new(6)).unwrap().kind else {
+        panic!("expected BoundNode::List at node 6");
+    };
+    assert_eq!(list6.base_style.font_stack, dark_sans);
+    assert_eq!(list6.base_style.size, pt(11.0));
+    assert_eq!(list6.base_style.weight, 500);
+    assert_eq!(list6.base_style.color, rgba(0xf8, 0xfa, 0xfc, 0xff));
+    assert_eq!(list6.leading, pt(15.0));
+    assert_eq!(
+        list6.marker,
+        BoundListMarker::Number {
+            start: NonZeroU32::new(1).unwrap(),
+            suffix: ".".to_owned(),
+            style: BoundRunStyle {
+                color: rgba(0x22, 0xc5, 0x5e, 0xff), // darkOnly
+                ..list6.base_style
+            },
+            leading: pt(15.0),
+        }
+    );
+    assert_eq!(list6.items[0].runs[0].text, "Dark item A-1");
 }
