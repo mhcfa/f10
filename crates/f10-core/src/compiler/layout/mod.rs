@@ -70,14 +70,21 @@ impl LaidOutDocument {
         Self { pages, nodes }
     }
 
+    #[cfg(test)]
     pub(crate) fn nodes(&self) -> &[LaidOutNode] {
         &self.nodes
+    }
+
+    #[cfg(test)]
+    pub(crate) fn nodes_mut(&mut self) -> &mut [LaidOutNode] {
+        &mut self.nodes
     }
 
     pub(crate) fn node(&self, id: NodeId) -> Option<&LaidOutNode> {
         self.nodes.get(id.as_usize())
     }
 
+    #[cfg(test)]
     pub(crate) fn node_count(&self) -> usize {
         self.nodes.len()
     }

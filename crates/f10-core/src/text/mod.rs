@@ -125,10 +125,7 @@ pub(crate) struct ShapedParagraph {
 }
 
 impl ShapedParagraph {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Consumed by S06 PDF emitter and S09 list layout")
-    )]
+    #[cfg_attr(not(test), expect(dead_code, reason = "Consumed by S09 list layout"))]
     pub(crate) fn first_baseline(&self) -> Option<Pt> {
         self.lines.first().map(|line| line.baseline)
     }

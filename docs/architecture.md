@@ -81,8 +81,8 @@ Linear 4-pass pipeline with **zero fixpoint loops** and independent per-page sol
    - Compute table column widths in one closed-form `Pt -> Auto -> Fr` pass (reserving proportional `fr_min_pool`) and row heights (including border-collapsed horizontal rule thicknesses) at exact resolved widths.
    - Generate vector `ChartScene` primitives via `f10_core::charts` at each chart's exact solved `(widthPt, heightPt)`, surfacing `CHART_TOO_SMALL`, `CHART_LABEL_COLLISION`, and chart `MISSING_GLYPH` diagnostics via `FontMeasurer` during Pass 3 (before Pass 4 PDF emission).
 4. **Pass 4 — Audit & Emit (`CompiledDocument`):**
-   - Hold `(ast, layout, diagnostics)` in memory and expose `diagnostics()`, `to_markdown("layout", { pages? })`, and `summary()`.
-   - Render directly to in-memory `.pdf` bytes via `krilla` using 1pt-normalized `KrillaGlyph` advances/offsets (`advance / font_size`, `-y / font_size`) with exact per-cluster UTF-8 ranges for copy-paste/search fidelity, per-line link annotation rects for wrapped inline links, deduplicated embedded images, subsetted fonts, PDF bookmarks/outline, and internal `#targetId` anchors. `emit_pdf()` enforces zero hard layout errors; `emit_debug_pdf()` renders visual X-ray overlays even on failing layouts.
+   - Hold `(doc, layout, diagnostics, fonts)` in memory (`Send + Sync`, capturing an `Arc`-backed `FontSet` snapshot at compile time so `emit_pdf(&self)` is zero-arg, repeatable, and isolated from post-compile `FontSet` mutations) and expose `diagnostics()`, `has_errors()`, `to_markdown("layout", { pages? })`, and `summary()` (WASM keeps the 5-method facade).
+   - Render directly to in-memory PDF 1.7 bytes via `krilla` (`SerializeSettings { enable_tagging: false, .. }`, pinned `producer`/`creator = "f10"`, `subject -> description`, no wall-clock `creation_date`, conditional `/PageLabels` only when any page overrides default 1-based physical numbering): paint `box` in canonical order (`opacity -> fill -> optional rounded clip [skipping zero-area subtrees] -> child -> pop clip -> stroke -> pop opacity`) with shared `StrokeStyle` dash arrays (`Dashed = [4w, 2w]`, `Dotted = [w, 2w]`, `LineCap::Butt`) and thick `Uniform` stroke outer-fill fallback (`weight >= min(w, h)`); emit 1pt-normalized `KrillaGlyph` advances/offsets (`advance / font_size`, `x_offset / font_size`, `-y_offset / font_size`) using cached `(blob_id, face_index)` fonts and exact per-cluster UTF-8 ranges for copy-paste/search fidelity, hanging-trimmed link underlines clamped to `ShapedLinkSpan`, clip-intersected per-line link annotation rects for wrapped inline links, deduplicated embedded images, subsetted fonts, PDF bookmarks/outline, and internal `#targetId` anchors. `emit_pdf()` strictly refuses hard (`Severity::Error`) diagnostics with `EmitBlocked { error_count: NonZeroUsize }` (permitting advisory `Severity::Warning`) and surfaces emission failures as `PdfEmitFailed`; `emit_debug_pdf()` renders visual X-ray overlays even on failing layouts.
 
 ---
 
@@ -220,7 +220,7 @@ crates/f10-core/src/
 ├── lib.rs                      # Public facade re-exports
 ├── geometry.rs                 # S01: Pt, Point, Size, Rect
 ├── id.rs                       # S01: NodeId, FontBlobId, FontFaceId
-├── error.rs                    # S01: Unified fail-fast F10Error + ErrorCode (Pass 1-2)
+├── error.rs                    # S01+: Unified fail-fast F10Error + ErrorCode (Pass 1-2 & Pass 4 emit)
 ├── diagnostic.rs               # S01: Unified Pass 3 Diagnostic + DiagnosticCode + Severity
 ├── format.rs                   # S19: ValueFormatSpec (shared by charts & tables)
 ├── fonts.rs                    # S01: Hermetic FontSet + FontBytes
@@ -239,7 +239,7 @@ crates/f10-core/src/
 
 - **Unidirectional dependencies:** `text/` and `charts/` consume only foundational top-level modules (`geometry`, `id`, `diagnostic`, `format`, `fonts` / `FontMeasurer`, and pure value enums from `spec` such as `TextAlign`) and never import `crate::compiler::*`. Keep `text/` decoupled from `Bound*` IR by accepting borrowed shaping-only runs (`families: &[&str]`, shaping axes, and opaque `run_index` / `link_index` caller tags), with `compiler::layout` adapting `BoundText` and pre-resolving `FontStackId` across the boundary. Inside `compiler/`, passes consume strictly upstream outputs (`ingest` -> `bind` -> `layout` -> `emit` -> `compiled`).
 - **Narrow public facade:** `compiler/` internals and `text/` paragraph-shaping IR stay `pub(crate)` so `parley`, `krilla`, and internal `LaidOutDocument` trees never leak across the crate boundary; `lib.rs` re-exports only stable public contracts (`compile`, `CompiledDocument`, `spec`, `fonts`, `images`, `text` [`FontMeasurer`, `TextShaper`, `cap_height_pt`, `TextMeasureStyle`, `MeasuredText`, `MissingGlyph`], `charts`, core types/errors/diagnostics).
-- **Flat error contracts:** Keep fail-fast `error.rs` (with 0-based `F10Error::ast_path()` attribution on Pass 1–2 errors) and Pass 3 `diagnostic.rs` unified at root rather than per-pass error enums, maintaining a 1:1 `ErrorCode`/`DiagnosticCode` contract with WASM and TypeScript.
+- **Flat error contracts:** Keep fail-fast `error.rs` (Pass 1–2 validation/asset errors with 0-based `F10Error::ast_path()` attribution plus Pass 4 emission errors `EmitBlocked` / `PdfEmitFailed` with `ast_path() == None`) and Pass 3 `diagnostic.rs` unified at root rather than per-pass error enums, maintaining a 1:1 `ErrorCode`/`DiagnosticCode` contract with WASM and TypeScript.
 
 ---
 

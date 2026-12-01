@@ -1,0 +1,873 @@
+//! Pure in-memory `krilla 0.8` PDF renderer for v0 primitives.
+
+use std::f32::consts::SQRT_2;
+
+use krilla::action::LinkAction;
+use krilla::annotation::{LinkAnnotation, Target};
+use krilla::color::rgb;
+use krilla::geom::{Path, PathBuilder, Point, Rect as KrillaRect, Transform};
+use krilla::metadata::Metadata;
+use krilla::num::NormalizedF32;
+use krilla::page::{PageLabel, PageSettings};
+use krilla::paint::{
+    Fill, FillRule, LineCap, LineJoin, LinearGradient, SpreadMethod, Stop, Stroke, StrokeDash,
+};
+use krilla::surface::Surface;
+use krilla::text::{GlyphId, KrillaGlyph};
+use krilla::{Document, SerializeSettings};
+
+use crate::compiler::bind::{
+    BoundBox, BoundBoxStroke, BoundDocument, BoundFill, BoundLinkTarget, BoundNode, BoundRule,
+    BoundStrokeSide, BoundText,
+};
+use crate::compiler::ingest::ValidatedMetadata;
+use crate::compiler::layout::{LaidOutDocument, LaidOutNodeKind};
+use crate::error::F10Error;
+use crate::fonts::FontSet;
+use crate::geometry::Rect;
+use crate::id::NodeId;
+use crate::spec::{Direction, Rgba, StrokeStyle};
+use crate::text::ShapedParagraph;
+
+/// Quarter-circle cubic Bézier control-point ratio: `4 * (sqrt(2) - 1) / 3`.
+const KAPPA: f32 = 4.0 * (SQRT_2 - 1.0) / 3.0;
+
+#[derive(Debug, Clone, Copy)]
+enum ClipBounds {
+    Unclipped,
+    Rect {
+        left: f32,
+        top: f32,
+        right: f32,
+        bottom: f32,
+    },
+    Empty,
+}
+
+impl ClipBounds {
+    fn intersect_rect(self, x: f32, y: f32, w: f32, h: f32) -> Self {
+        if !x.is_finite()
+            || !y.is_finite()
+            || !w.is_finite()
+            || !h.is_finite()
+            || w <= 0.0
+            || h <= 0.0
+        {
+            return Self::Empty;
+        }
+        let r = x + w;
+        let b = y + h;
+        if !r.is_finite() || !b.is_finite() {
+            return Self::Empty;
+        }
+        match self {
+            Self::Unclipped => Self::Rect {
+                left: x,
+                top: y,
+                right: r,
+                bottom: b,
+            },
+            Self::Empty => Self::Empty,
+            Self::Rect {
+                left,
+                top,
+                right,
+                bottom,
+            } => {
+                let nl = left.max(x);
+                let nt = top.max(y);
+                let nr = right.min(r);
+                let nb = bottom.min(b);
+                if nr > nl && nb > nt {
+                    Self::Rect {
+                        left: nl,
+                        top: nt,
+                        right: nr,
+                        bottom: nb,
+                    }
+                } else {
+                    Self::Empty
+                }
+            }
+        }
+    }
+
+    fn clip_rect(self, x: f32, y: f32, w: f32, h: f32) -> Option<KrillaRect> {
+        match self.intersect_rect(x, y, w, h) {
+            Self::Rect {
+                left,
+                top,
+                right,
+                bottom,
+            } => KrillaRect::from_ltrb(left, top, right, bottom),
+            Self::Empty | Self::Unclipped => None,
+        }
+    }
+}
+
+struct EmitContext<'a, 's> {
+    doc: &'a BoundDocument,
+    layout: &'a LaidOutDocument,
+    fonts: &'a FontSet,
+    surface: &'a mut Surface<'s>,
+    links: &'a mut Vec<LinkAnnotation>,
+    page_height: f32,
+}
+
+pub(super) fn emit_pdf(
+    doc: &BoundDocument,
+    layout: &LaidOutDocument,
+    fonts: &FontSet,
+) -> Result<Vec<u8>, F10Error> {
+    if doc.pages.is_empty() {
+        return Err(F10Error::PdfEmitFailed {
+            reason: "cannot emit PDF with zero pages".to_owned(),
+        });
+    }
+    if doc.pages.len() != layout.pages.len() {
+        return Err(F10Error::PdfEmitFailed {
+            reason: format!(
+                "bound page count ({}) does not match laid-out page count ({})",
+                doc.pages.len(),
+                layout.pages.len()
+            ),
+        });
+    }
+
+    let settings = SerializeSettings {
+        enable_tagging: false,
+        ..SerializeSettings::default()
+    };
+    let mut pdf_doc = Document::new_with(settings);
+    pdf_doc.set_metadata(build_metadata(&doc.metadata));
+
+    let has_custom_page_labels = doc
+        .pages
+        .iter()
+        .enumerate()
+        .any(|(idx, page)| page.page_number != (idx + 1).to_string());
+
+    for (page_idx, (bound_page, laid_out_page)) in doc.pages.iter().zip(&layout.pages).enumerate() {
+        let page_w = laid_out_page.size.width().get();
+        let page_h = laid_out_page.size.height().get();
+        let Some(mut page_settings) = KrillaRect::from_xywh(0.0, 0.0, page_w, page_h)
+            .and_then(|rect| rect.transform(Transform::from_row(1.0, 0.0, 0.0, -1.0, 0.0, page_h)))
+            .and_then(|_| PageSettings::from_wh(page_w, page_h))
+        else {
+            return Err(F10Error::PdfEmitFailed {
+                reason: format!(
+                    "invalid page dimensions ({page_w}pt x {page_h}pt) on page {}",
+                    page_idx + 1
+                ),
+            });
+        };
+
+        if has_custom_page_labels {
+            page_settings = page_settings.with_page_label(PageLabel::new(
+                None,
+                Some(bound_page.page_number.clone()),
+                None,
+            ));
+        }
+
+        let mut page = pdf_doc.start_page_with(page_settings);
+        let mut page_links = Vec::new();
+
+        {
+            let mut surface = page.surface();
+            if let Some(fill) = &bound_page.fill {
+                paint_rect_fill(&mut surface, 0.0, 0.0, page_w, page_h, 0.0, fill);
+            }
+            if let Some(root_id) = laid_out_page.root {
+                let mut ctx = EmitContext {
+                    doc,
+                    layout,
+                    fonts,
+                    surface: &mut surface,
+                    links: &mut page_links,
+                    page_height: page_h,
+                };
+                ctx.paint_node(root_id, ClipBounds::Unclipped)?;
+            }
+            surface.finish();
+        }
+
+        for link in page_links {
+            page.add_annotation(link.into());
+        }
+        page.finish();
+    }
+
+    pdf_doc.finish().map_err(|err| F10Error::PdfEmitFailed {
+        reason: err.to_string(),
+    })
+}
+
+fn build_metadata(meta: &ValidatedMetadata) -> Metadata {
+    let mut out = Metadata::new()
+        .producer("f10".to_owned())
+        .creator("f10".to_owned());
+    if let Some(title) = &meta.title {
+        out = out.title(title.clone());
+    }
+    if let Some(author) = &meta.author
+        && !author.is_empty()
+    {
+        out = out.authors(vec![author.clone()]);
+    }
+    if let Some(subject) = &meta.subject {
+        out = out.description(subject.clone());
+    }
+    let keywords: Vec<String> = meta
+        .keywords
+        .iter()
+        .filter(|kw| !kw.is_empty())
+        .cloned()
+        .collect();
+    if !keywords.is_empty() {
+        out = out.keywords(keywords);
+    }
+    out
+}
+
+impl EmitContext<'_, '_> {
+    fn paint_node(&mut self, node_id: NodeId, clip_bounds: ClipBounds) -> Result<(), F10Error> {
+        let Some(bound_node) = self.doc.node(node_id) else {
+            return Err(F10Error::PdfEmitFailed {
+                reason: format!("missing bound node {node_id} during PDF emission"),
+            });
+        };
+        let Some(laid_out_node) = self.layout.node(node_id) else {
+            return Err(F10Error::PdfEmitFailed {
+                reason: format!("missing laid-out node {node_id} during PDF emission"),
+            });
+        };
+
+        match &bound_node.kind {
+            BoundNode::Box(bound_box) => self.paint_box(bound_box, laid_out_node.rect, clip_bounds),
+            BoundNode::Stack(stack) => {
+                for item in &stack.children {
+                    self.paint_node(item.node, clip_bounds)?;
+                }
+                Ok(())
+            }
+            BoundNode::Row(row) => {
+                for item in &row.children {
+                    self.paint_node(item.node, clip_bounds)?;
+                }
+                Ok(())
+            }
+            BoundNode::Text(bound_text) => match &laid_out_node.kind {
+                LaidOutNodeKind::Text(paragraph) => {
+                    self.paint_text(bound_text, paragraph, laid_out_node.rect, clip_bounds)
+                }
+                LaidOutNodeKind::Box { .. }
+                | LaidOutNodeKind::Stack
+                | LaidOutNodeKind::Row
+                | LaidOutNodeKind::Rule => Err(F10Error::PdfEmitFailed {
+                    reason: format!("layout kind mismatch for text node {node_id}"),
+                }),
+            },
+            BoundNode::Rule(bound_rule) => paint_rule(self.surface, bound_rule, laid_out_node.rect),
+        }
+    }
+
+    fn paint_box(
+        &mut self,
+        box_node: &BoundBox,
+        rect: Rect,
+        clip_bounds: ClipBounds,
+    ) -> Result<(), F10Error> {
+        let opacity = normalized_f32(box_node.opacity);
+        let pushed_opacity = opacity != NormalizedF32::ONE;
+        if pushed_opacity {
+            self.surface.push_opacity(opacity);
+        }
+
+        let result = self.paint_box_contents(box_node, rect, clip_bounds);
+
+        if pushed_opacity {
+            self.surface.pop();
+        }
+        result
+    }
+
+    fn paint_box_contents(
+        &mut self,
+        box_node: &BoundBox,
+        rect: Rect,
+        clip_bounds: ClipBounds,
+    ) -> Result<(), F10Error> {
+        let x = rect.x().get();
+        let y = rect.y().get();
+        let w = rect.width().get();
+        let h = rect.height().get();
+        let clamped_radius = clamp_radius(box_node.radius.get(), w, h);
+
+        // Paint order: opacity -> fill -> optional rounded clip -> child -> pop clip -> stroke -> pop opacity.
+        if let Some(fill) = &box_node.fill {
+            paint_rect_fill(self.surface, x, y, w, h, clamped_radius, fill);
+        }
+
+        if let Some(child_id) = box_node.child {
+            if box_node.clip {
+                if w > 0.0
+                    && h > 0.0
+                    && let Some(clip_path) = rounded_rect_path(x, y, w, h, clamped_radius)
+                {
+                    let page_flip = Transform::from_row(1.0, 0.0, 0.0, -1.0, 0.0, self.page_height);
+                    if KrillaRect::from_xywh(x, y, w, h)
+                        .and_then(|r| r.transform(page_flip))
+                        .is_none()
+                    {
+                        return Err(F10Error::PdfEmitFailed {
+                            reason: format!(
+                                "clip rect ({x}, {y}, {w} x {h}) overflows PDF coordinate space"
+                            ),
+                        });
+                    }
+                    self.surface.push_clip_path(&clip_path, &FillRule::NonZero);
+                    let child_clip = clip_bounds.intersect_rect(x, y, w, h);
+                    let child_result = self.paint_node(child_id, child_clip);
+                    self.surface.pop();
+                    child_result?;
+                }
+            } else {
+                self.paint_node(child_id, clip_bounds)?;
+            }
+        }
+
+        if let Some(stroke) = &box_node.stroke {
+            paint_box_stroke(self.surface, x, y, w, h, clamped_radius, stroke)?;
+        }
+
+        Ok(())
+    }
+
+    fn paint_text(
+        &mut self,
+        text_node: &BoundText,
+        paragraph: &ShapedParagraph,
+        rect: Rect,
+        clip_bounds: ClipBounds,
+    ) -> Result<(), F10Error> {
+        let node_x = rect.x().get();
+        let node_y = rect.y().get();
+        let mut glyph_buf = Vec::new();
+
+        for line in &paragraph.lines {
+            for glyph_run in &line.glyph_runs {
+                if glyph_run.glyphs.is_empty() || !glyph_run.font_size.is_positive() {
+                    continue;
+                }
+
+                let run_idx =
+                    usize::try_from(glyph_run.run_index).map_err(|_| F10Error::PdfEmitFailed {
+                        reason: format!("glyph run index {} exceeds usize", glyph_run.run_index),
+                    })?;
+                let Some(bound_run) = text_node.runs.get(run_idx) else {
+                    return Err(F10Error::PdfEmitFailed {
+                        reason: format!(
+                            "glyph run index {run_idx} out of bounds for {} bound runs",
+                            text_node.runs.len()
+                        ),
+                    });
+                };
+
+                let Some(font) = self
+                    .fonts
+                    .krilla_font(glyph_run.blob_id, glyph_run.face_index)
+                else {
+                    return Err(F10Error::PdfEmitFailed {
+                        reason: format!(
+                            "missing cached PDF font for blob {} face {}",
+                            glyph_run.blob_id, glyph_run.face_index
+                        ),
+                    });
+                };
+
+                let origin_x = node_x + glyph_run.x.get();
+                let origin_y = node_y + glyph_run.baseline_y.get();
+                if !origin_x.is_finite()
+                    || !origin_y.is_finite()
+                    || KrillaRect::from_xywh(origin_x, origin_y, 1.0, 1.0).is_none()
+                {
+                    return Err(F10Error::PdfEmitFailed {
+                        reason: format!(
+                            "text origin ({origin_x}, {origin_y}) overflows PDF coordinate space"
+                        ),
+                    });
+                }
+
+                let font_size = glyph_run.font_size.get();
+                let em_scale = font.units_per_em().max(1000.0);
+                let mut cur_x = origin_x;
+                let (mut bl, mut bt, mut br, mut bb) =
+                    (origin_x, origin_y, origin_x + 1.0, origin_y + 1.0);
+                glyph_buf.clear();
+                glyph_buf.reserve(glyph_run.glyphs.len());
+                for g in &glyph_run.glyphs {
+                    if paragraph.text.get(g.text_range.clone()).is_none() {
+                        return Err(F10Error::PdfEmitFailed {
+                            reason: format!(
+                                "invalid glyph cluster range {:?} for paragraph byte length {}",
+                                g.text_range,
+                                paragraph.text.len()
+                            ),
+                        });
+                    }
+                    let x_advance_norm = g.x_advance.get() / font_size;
+                    let x_offset_norm = g.x_offset.get() / font_size;
+                    let y_offset_norm = if g.y_offset.get() == 0.0 {
+                        0.0
+                    } else {
+                        -g.y_offset.get() / font_size
+                    };
+                    if !x_advance_norm.is_finite()
+                        || !x_offset_norm.is_finite()
+                        || !y_offset_norm.is_finite()
+                        || !((x_advance_norm.abs() + x_offset_norm.abs()) * em_scale * 2.0)
+                            .is_finite()
+                    {
+                        return Err(F10Error::PdfEmitFailed {
+                            reason: format!(
+                                "normalized glyph metrics overflow f32 at font size {font_size}pt"
+                            ),
+                        });
+                    }
+                    let xa = x_advance_norm * font_size;
+                    let xo = x_offset_norm * font_size;
+                    let yo = y_offset_norm * font_size;
+                    cur_x += xa;
+                    let gx = cur_x + xo;
+                    let gy = origin_y - yo;
+                    if !cur_x.is_finite() || !gx.is_finite() || !gy.is_finite() {
+                        return Err(F10Error::PdfEmitFailed {
+                            reason: format!(
+                                "glyph position overflows f32 at font size {font_size}pt"
+                            ),
+                        });
+                    }
+                    bl = bl.min(gx);
+                    br = br.max(gx);
+                    bt = bt.min(gy);
+                    bb = bb.max(gy);
+                    glyph_buf.push(KrillaGlyph::new(
+                        GlyphId::new(g.id),
+                        x_advance_norm,
+                        x_offset_norm,
+                        y_offset_norm,
+                        0.0,
+                        g.text_range.clone(),
+                        None,
+                    ));
+                }
+                if KrillaRect::from_ltrb(bl, bt, br, bb).is_none() {
+                    return Err(F10Error::PdfEmitFailed {
+                        reason: format!("glyph run bounds overflow f32 at font size {font_size}pt"),
+                    });
+                }
+
+                self.surface.set_stroke(None);
+                self.surface
+                    .set_fill(Some(solid_fill(bound_run.style.color)));
+                self.surface.draw_glyphs(
+                    Point::from_xy(origin_x, origin_y),
+                    &glyph_buf,
+                    font.clone(),
+                    &paragraph.text,
+                    font_size,
+                    false,
+                );
+
+                if bound_run.style.underline && glyph_run.underline_thickness.is_positive() {
+                    let underline_y = origin_y + glyph_run.underline_offset.get();
+                    let underline_stroke = BoundStrokeSide {
+                        weight: glyph_run.underline_thickness,
+                        color: bound_run.style.color,
+                        style: StrokeStyle::Solid,
+                    };
+                    let run_start = glyph_run.x.get();
+                    let run_end = run_start + glyph_run.advance.get();
+                    if let Some(link_idx) = bound_run.link_index {
+                        for span in &line.link_spans {
+                            if usize::try_from(span.link_index).ok() != Some(link_idx) {
+                                continue;
+                            }
+                            let span_start = span.rect.x().get();
+                            let span_end = span_start + span.rect.width().get();
+                            let seg_start = run_start.max(span_start);
+                            let seg_end = run_end.min(span_end);
+                            if seg_end > seg_start {
+                                draw_line_segment(
+                                    self.surface,
+                                    (node_x + seg_start, underline_y),
+                                    (node_x + seg_end, underline_y),
+                                    underline_stroke,
+                                )?;
+                            }
+                        }
+                    } else if run_end > run_start {
+                        draw_line_segment(
+                            self.surface,
+                            (node_x + run_start, underline_y),
+                            (node_x + run_end, underline_y),
+                            underline_stroke,
+                        )?;
+                    }
+                }
+            }
+
+            for span in &line.link_spans {
+                let link_idx =
+                    usize::try_from(span.link_index).map_err(|_| F10Error::PdfEmitFailed {
+                        reason: format!("link index {} exceeds usize", span.link_index),
+                    })?;
+                let Some(target) = text_node.links.get(link_idx) else {
+                    return Err(F10Error::PdfEmitFailed {
+                        reason: format!(
+                            "link index {link_idx} out of bounds for {} bound links",
+                            text_node.links.len()
+                        ),
+                    });
+                };
+
+                let Some(clipped_rect) = clip_bounds.clip_rect(
+                    node_x + span.rect.x().get(),
+                    node_y + span.rect.y().get(),
+                    span.rect.width().get(),
+                    span.rect.height().get(),
+                ) else {
+                    continue;
+                };
+
+                let krilla_target = match target {
+                    BoundLinkTarget::External(href) => {
+                        Target::Action(LinkAction::new(href.clone()).into())
+                    }
+                };
+                self.links
+                    .push(LinkAnnotation::new(clipped_rect, krilla_target));
+            }
+        }
+
+        Ok(())
+    }
+}
+
+fn paint_rule(surface: &mut Surface<'_>, rule: &BoundRule, rect: Rect) -> Result<(), F10Error> {
+    let x = rect.x().get();
+    let y = rect.y().get();
+    let w = rect.width().get();
+    let h = rect.height().get();
+    if !rule.weight.is_positive() {
+        return Ok(());
+    }
+
+    let side = BoundStrokeSide {
+        weight: rule.weight,
+        color: rule.color,
+        style: rule.style,
+    };
+    match rule.direction {
+        Direction::Horizontal => {
+            if w > 0.0 {
+                let y_mid = y + h * 0.5;
+                draw_line_segment(surface, (x, y_mid), (x + w, y_mid), side)?;
+            }
+        }
+        Direction::Vertical => {
+            if h > 0.0 {
+                let x_mid = x + w * 0.5;
+                draw_line_segment(surface, (x_mid, y), (x_mid, y + h), side)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn paint_rect_fill(
+    surface: &mut Surface<'_>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    clamped_radius: f32,
+    fill: &BoundFill,
+) {
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    let Some(path) = rounded_rect_path(x, y, w, h, clamped_radius) else {
+        return;
+    };
+    let Some(krilla_fill) = make_fill(fill, x, y, w, h) else {
+        return;
+    };
+    surface.set_stroke(None);
+    surface.set_fill(Some(krilla_fill));
+    surface.draw_path(&path);
+}
+
+fn paint_box_stroke(
+    surface: &mut Surface<'_>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    clamped_radius: f32,
+    stroke: &BoundBoxStroke,
+) -> Result<(), F10Error> {
+    match stroke {
+        BoundBoxStroke::Uniform(side) => {
+            let weight = side.weight.get();
+            if !weight.is_finite() || weight <= 0.0 || w <= 0.0 || h <= 0.0 {
+                return Ok(());
+            }
+            let half = weight * 0.5;
+            let iw = w - weight;
+            let ih = h - weight;
+            if weight >= w || weight >= h || iw <= 0.0 || ih <= 0.0 {
+                if let Some(outer_path) = rounded_rect_path(x, y, w, h, clamped_radius) {
+                    surface.set_stroke(None);
+                    surface.set_fill(Some(solid_fill(side.color)));
+                    surface.draw_path(&outer_path);
+                }
+                return Ok(());
+            }
+            let inner_radius = (clamped_radius - half).max(0.0);
+            if let Some(inner_path) = rounded_rect_path(x + half, y + half, iw, ih, inner_radius) {
+                let krilla_stroke = make_stroke(*side)?;
+                surface.set_fill(None);
+                surface.set_stroke(Some(krilla_stroke));
+                surface.draw_path(&inner_path);
+            }
+            Ok(())
+        }
+        BoundBoxStroke::PerSide(sides) => {
+            if let Some(top) = sides.top
+                && w > 0.0
+                && top.weight.is_positive()
+            {
+                let y_line = y + top.weight.get() * 0.5;
+                draw_line_segment(surface, (x, y_line), (x + w, y_line), top)?;
+            }
+            if let Some(right) = sides.right
+                && h > 0.0
+                && right.weight.is_positive()
+            {
+                let x_line = x + w - right.weight.get() * 0.5;
+                draw_line_segment(surface, (x_line, y), (x_line, y + h), right)?;
+            }
+            if let Some(bottom) = sides.bottom
+                && w > 0.0
+                && bottom.weight.is_positive()
+            {
+                let y_line = y + h - bottom.weight.get() * 0.5;
+                draw_line_segment(surface, (x, y_line), (x + w, y_line), bottom)?;
+            }
+            if let Some(left) = sides.left
+                && h > 0.0
+                && left.weight.is_positive()
+            {
+                let x_line = x + left.weight.get() * 0.5;
+                draw_line_segment(surface, (x_line, y), (x_line, y + h), left)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+fn draw_line_segment(
+    surface: &mut Surface<'_>,
+    start: (f32, f32),
+    end: (f32, f32),
+    side: BoundStrokeSide,
+) -> Result<(), F10Error> {
+    let (x1, y1) = start;
+    let (x2, y2) = end;
+    if !side.weight.is_positive()
+        || !x1.is_finite()
+        || !y1.is_finite()
+        || !x2.is_finite()
+        || !y2.is_finite()
+    {
+        return Ok(());
+    }
+    if x1 == x2 && y1 == y2 {
+        return Ok(());
+    }
+    let krilla_stroke = make_stroke(side)?;
+    let mut pb = PathBuilder::new();
+    pb.move_to(x1, y1);
+    pb.line_to(x2, y2);
+    let Some(path) = pb.finish() else {
+        return Ok(());
+    };
+    surface.set_fill(None);
+    surface.set_stroke(Some(krilla_stroke));
+    surface.draw_path(&path);
+    Ok(())
+}
+
+fn make_fill(fill: &BoundFill, x: f32, y: f32, w: f32, h: f32) -> Option<Fill> {
+    match fill {
+        BoundFill::Solid(rgba) => Some(solid_fill(*rgba)),
+        BoundFill::LinearGradient { start, end, stops } => match stops.as_slice() {
+            [] => None,
+            [single] => Some(solid_fill(single.color)),
+            _ => {
+                let x1 = x + start.x * w;
+                let y1 = y + start.y * h;
+                let x2 = x + end.x * w;
+                let y2 = y + end.y * h;
+                if !x1.is_finite() || !y1.is_finite() || !x2.is_finite() || !y2.is_finite() {
+                    return None;
+                }
+                if x1 == x2 && y1 == y2 {
+                    return stops.last().map(|stop| solid_fill(stop.color));
+                }
+                let krilla_stops: Vec<Stop> = stops
+                    .iter()
+                    .map(|stop| Stop {
+                        offset: normalized_f32(stop.offset),
+                        color: rgb::Color::new(stop.color.r, stop.color.g, stop.color.b).into(),
+                        opacity: alpha_to_normalized(stop.color.a),
+                    })
+                    .collect();
+                let gradient = LinearGradient {
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    transform: Transform::identity(),
+                    spread_method: SpreadMethod::Pad,
+                    stops: krilla_stops,
+                    anti_alias: false,
+                };
+                Some(Fill {
+                    paint: gradient.into(),
+                    opacity: NormalizedF32::ONE,
+                    rule: FillRule::NonZero,
+                })
+            }
+        },
+    }
+}
+
+fn solid_fill(color: Rgba) -> Fill {
+    Fill {
+        paint: rgb::Color::new(color.r, color.g, color.b).into(),
+        opacity: alpha_to_normalized(color.a),
+        rule: FillRule::NonZero,
+    }
+}
+
+fn make_stroke(side: BoundStrokeSide) -> Result<Stroke, F10Error> {
+    let w = side.weight.get();
+    if !w.is_finite() || w <= 0.0 {
+        return Err(F10Error::PdfEmitFailed {
+            reason: format!("invalid non-finite or non-positive stroke weight ({w})"),
+        });
+    }
+    let dash = match side.style {
+        StrokeStyle::Solid => None,
+        StrokeStyle::Dashed => {
+            let on = 4.0 * w;
+            let off = 2.0 * w;
+            if !on.is_finite() || !off.is_finite() {
+                return Err(F10Error::PdfEmitFailed {
+                    reason: format!("dashed stroke pattern overflows f32 for weight {w}pt"),
+                });
+            }
+            Some(StrokeDash {
+                array: vec![on, off],
+                offset: 0.0,
+            })
+        }
+        StrokeStyle::Dotted => {
+            let off = 2.0 * w;
+            if !off.is_finite() {
+                return Err(F10Error::PdfEmitFailed {
+                    reason: format!("dotted stroke pattern overflows f32 for weight {w}pt"),
+                });
+            }
+            Some(StrokeDash {
+                array: vec![w, off],
+                offset: 0.0,
+            })
+        }
+    };
+    Ok(Stroke {
+        paint: rgb::Color::new(side.color.r, side.color.g, side.color.b).into(),
+        width: w,
+        miter_limit: 10.0,
+        line_cap: LineCap::Butt,
+        line_join: LineJoin::Miter,
+        opacity: alpha_to_normalized(side.color.a),
+        dash,
+    })
+}
+
+fn clamp_radius(radius: f32, width: f32, height: f32) -> f32 {
+    if !radius.is_finite() || radius <= 0.0 || width <= 0.0 || height <= 0.0 {
+        return 0.0;
+    }
+    radius.min(width.min(height) * 0.5)
+}
+
+fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, radius: f32) -> Option<Path> {
+    if !x.is_finite() || !y.is_finite() || !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0
+    {
+        return None;
+    }
+    let r = clamp_radius(radius, w, h);
+    let mut pb = PathBuilder::new();
+    if r == 0.0 {
+        let rect = KrillaRect::from_xywh(x, y, w, h)?;
+        pb.push_rect(rect);
+        return pb.finish();
+    }
+
+    let x0 = x;
+    let y0 = y;
+    let x1 = x + w;
+    let y1 = y + h;
+    if !x1.is_finite() || !y1.is_finite() {
+        return None;
+    }
+    let k = r * KAPPA;
+
+    pb.move_to(x0 + r, y0);
+    if x1 - r > x0 + r {
+        pb.line_to(x1 - r, y0);
+    }
+    pb.cubic_to(x1 - r + k, y0, x1, y0 + r - k, x1, y0 + r);
+    if y1 - r > y0 + r {
+        pb.line_to(x1, y1 - r);
+    }
+    pb.cubic_to(x1, y1 - r + k, x1 - r + k, y1, x1 - r, y1);
+    if x1 - r > x0 + r {
+        pb.line_to(x0 + r, y1);
+    }
+    pb.cubic_to(x0 + r - k, y1, x0, y1 - r + k, x0, y1 - r);
+    if y1 - r > y0 + r {
+        pb.line_to(x0, y0 + r);
+    }
+    pb.cubic_to(x0, y0 + r - k, x0 + r - k, y0, x0 + r, y0);
+    pb.close();
+    pb.finish()
+}
+
+fn normalized_f32(value: f32) -> NormalizedF32 {
+    let clamped = if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    NormalizedF32::new(clamped).unwrap_or(NormalizedF32::ONE)
+}
+
+fn alpha_to_normalized(alpha: u8) -> NormalizedF32 {
+    normalized_f32(f32::from(alpha) / 255.0)
+}

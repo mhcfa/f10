@@ -1,0 +1,2017 @@
+//! Hermetic unit tests for Pass 4 `krilla` PDF emission and `CompiledDocument` gating (Scenarios 1–6).
+
+use std::num::{NonZeroU32, NonZeroUsize};
+
+use f10_fonts::DEFAULT_LATIN_FONTS;
+use serde_json::{Value, json};
+
+use crate::compile;
+use crate::compiler::bind::bind_document;
+use crate::compiler::compiled::CompiledDocument;
+use crate::compiler::emit::emit_pdf;
+use crate::compiler::ingest::ingest_json;
+use crate::compiler::layout::{LaidOutNodeKind, layout_document};
+use crate::diagnostic::{Diagnostic, DiagnosticCode, Severity};
+use crate::error::{ErrorCode, F10Error};
+use crate::fonts::FontSet;
+use crate::geometry::{Pt, Rect, Size};
+use crate::id::{FontBlobId, NodeId};
+use crate::test_support::font_fixtures::{
+    build_format4_cmap, build_renamed_font, build_sfnt, build_synthetic_cjk_font,
+    build_utf16_name_table, pack_ttc, read_sfnt_tables,
+};
+use crate::test_support::pdf_inspector::{
+    ParsedLinkAnnot, ParsedPdf, StreamToken, extract_f32_array, extract_name_value,
+    extract_text_value, extract_usize, find_top_level_key_value_start, is_pdf_delimiter_or_ws,
+    tokenize_content_stream,
+};
+use crate::text::{ShapedGlyph, ShapedGlyphRun, ShapedLine};
+
+// ---------------------------------------------------------------------------
+// Unit-test-only helpers (shared SFNT & PDF inspector live in tests/common/)
+// ---------------------------------------------------------------------------
+
+fn default_latin_fonts() -> FontSet {
+    let mut fonts = FontSet::new();
+    for bundled in DEFAULT_LATIN_FONTS {
+        fonts.register(bundled.bytes).unwrap();
+    }
+    fonts
+}
+
+fn build_synthetic_arabic_font() -> Vec<u8> {
+    let (version, mut tables) = read_sfnt_tables(DEFAULT_LATIN_FONTS[6].bytes);
+    tables.retain(|(tag, _)| tag != b"name" && tag != b"cmap");
+    tables.push((
+        *b"name",
+        build_utf16_name_table("Test Arabic", "Regular", "TestArabic-Regular"),
+    ));
+    tables.push((
+        *b"cmap",
+        build_format4_cmap(&[
+            (0x0020, 3), // space
+            (0x0627, 4), // ا
+            (0x0628, 5), // ب
+            (0x062A, 6), // ت
+        ]),
+    ));
+    build_sfnt(version, tables)
+}
+
+type DashPattern = (Vec<f32>, f32);
+
+#[derive(Debug, Clone)]
+struct StrokedSegment {
+    x1: f32,
+    y1: f32,
+    x2: f32,
+    y2: f32,
+    line_width: f32,
+    dash: Option<DashPattern>,
+}
+
+fn extract_f32_value(dict: &str, key: &str) -> Option<f32> {
+    let start = find_top_level_key_value_start(dict, key)?;
+    let bytes = dict.as_bytes();
+    let mut end = start;
+    while end < bytes.len() && !is_pdf_delimiter_or_ws(bytes[end]) {
+        end += 1;
+    }
+    dict[start..end].parse().ok()
+}
+
+fn extract_page_text_matrices(parsed: &ParsedPdf, page_id: u32) -> Vec<(f32, f32, f32)> {
+    // Returns `(font_size, tm_x, tm_y)` for each `Tm` in the page stream (in current CTM space).
+    let content = parsed.page_content_stream(page_id);
+    let tokens = tokenize_content_stream(content.as_bytes());
+    let mut operands: Vec<StreamToken> = Vec::new();
+    let mut font_size = 0.0_f32;
+    let mut out = Vec::new();
+
+    for tok in tokens {
+        match tok {
+            StreamToken::Op(op) => {
+                if op == "Tf"
+                    && let Some(StreamToken::Number(size)) = operands.last()
+                {
+                    font_size = *size;
+                } else if op == "Tm" && operands.len() >= 6 {
+                    let base = operands.len() - 6;
+                    if let (StreamToken::Number(tx), StreamToken::Number(ty)) =
+                        (&operands[base + 4], &operands[base + 5])
+                    {
+                        out.push((font_size, *tx, *ty));
+                    }
+                }
+                operands.clear();
+            }
+            other => operands.push(other),
+        }
+    }
+    out
+}
+
+fn collect_all_streams_text(parsed: &ParsedPdf, page_id: u32) -> String {
+    let mut combined = String::new();
+    let page_dict = &parsed.obj(page_id).dict;
+    let content = parsed.page_content_stream(page_id);
+    combined.push_str(&content);
+    let resources = parsed.resolve_resources_dict(page_dict);
+    append_xobject_streams(parsed, &resources, &mut combined);
+    combined
+}
+
+fn append_xobject_streams(parsed: &ParsedPdf, resources: &str, out: &mut String) {
+    for (_, xobj_id) in parsed.xobjects_from_resources(resources) {
+        let xobj = parsed.obj(xobj_id);
+        if let Some(bytes) = &xobj.stream {
+            out.push('\n');
+            out.push_str(&String::from_utf8_lossy(bytes));
+            let nested_res = parsed.resolve_resources_dict(&xobj.dict);
+            append_xobject_streams(parsed, &nested_res, out);
+        }
+    }
+}
+
+fn extract_page_stroked_segments(parsed: &ParsedPdf, page_id: u32) -> Vec<StrokedSegment> {
+    let content = parsed.page_content_stream(page_id);
+    let tokens = tokenize_content_stream(content.as_bytes());
+    let mut operands: Vec<StreamToken> = Vec::new();
+    let mut state_stack: Vec<(f32, Option<DashPattern>)> = Vec::new();
+    let mut line_width = 1.0_f32;
+    let mut dash: Option<DashPattern> = None;
+    let mut path_ops: Vec<(char, f32, f32)> = Vec::new();
+    let mut segments = Vec::new();
+
+    for tok in tokens {
+        match tok {
+            StreamToken::Op(op) => {
+                match op.as_str() {
+                    "q" => state_stack.push((line_width, dash.clone())),
+                    "Q" => {
+                        if let Some((w, d)) = state_stack.pop() {
+                            line_width = w;
+                            dash = d;
+                        }
+                        path_ops.clear();
+                    }
+                    "w" => {
+                        if let Some(StreamToken::Number(w)) = operands.last() {
+                            line_width = *w;
+                        }
+                    }
+                    "d" => {
+                        if operands.len() >= 3
+                            && let Some(StreamToken::Number(phase)) = operands.last()
+                        {
+                            let mut arr = Vec::new();
+                            for tok in &operands[..operands.len() - 1] {
+                                if let StreamToken::Number(n) = tok {
+                                    arr.push(*n);
+                                }
+                            }
+                            dash = Some((arr, *phase));
+                        }
+                    }
+                    "m" => {
+                        if operands.len() >= 2
+                            && let (StreamToken::Number(x), StreamToken::Number(y)) =
+                                (&operands[operands.len() - 2], &operands[operands.len() - 1])
+                        {
+                            path_ops.push(('m', *x, *y));
+                        }
+                    }
+                    "l" => {
+                        if operands.len() >= 2
+                            && let (StreamToken::Number(x), StreamToken::Number(y)) =
+                                (&operands[operands.len() - 2], &operands[operands.len() - 1])
+                        {
+                            path_ops.push(('l', *x, *y));
+                        }
+                    }
+                    "S" => {
+                        if path_ops.len() == 2 && path_ops[0].0 == 'm' && path_ops[1].0 == 'l' {
+                            segments.push(StrokedSegment {
+                                x1: path_ops[0].1,
+                                y1: path_ops[0].2,
+                                x2: path_ops[1].1,
+                                y2: path_ops[1].2,
+                                line_width,
+                                dash: dash.clone(),
+                            });
+                        }
+                        path_ops.clear();
+                    }
+                    "f" | "f*" | "B" | "B*" | "n" => {
+                        path_ops.clear();
+                    }
+                    _ => {}
+                }
+                operands.clear();
+            }
+            other => operands.push(other),
+        }
+    }
+    segments
+}
+
+fn assert_approx(actual: f32, expected: f32, tol: f32, label: &str) {
+    assert!(
+        (actual - expected).abs() <= tol,
+        "{label}: expected {expected} +/- {tol}, got {actual}"
+    );
+}
+
+fn base_themes() -> Value {
+    json!({
+        "light": {
+            "colors": {
+                "bg": "#ffffff",
+                "surface": "#f3f4f6",
+                "ink": "#111827",
+                "accent": "#2563eb",
+                "muted": "#6b7280",
+                "border": "#d1d5db",
+                "translucent": "#11223380",
+                "clear": "#00000000"
+            },
+            "fonts": {
+                "sans": ["Instrument Sans"],
+                "mono": ["IBM Plex Mono"]
+            },
+            "textStyles": {
+                "body": {
+                    "fontRole": "sans",
+                    "size": 10.0,
+                    "weight": 400,
+                    "leading": 14.0,
+                    "color": "ink",
+                    "linkColor": "accent",
+                    "linkUnderline": true
+                },
+                "heading": {
+                    "fontRole": "sans",
+                    "size": 18.0,
+                    "weight": 700,
+                    "leading": 22.0,
+                    "color": "ink"
+                }
+            }
+        }
+    })
+}
+
+fn compile_and_emit(spec: &Value, fonts: &FontSet) -> Vec<u8> {
+    let json_str = serde_json::to_string(spec).unwrap();
+    let compiled = compile(&json_str, fonts).expect("compile must succeed");
+    assert!(
+        compiled.diagnostics().is_empty(),
+        "expected zero diagnostics, got {:?}",
+        compiled.diagnostics()
+    );
+    assert!(!compiled.has_errors());
+    compiled.emit_pdf().expect("emit_pdf must succeed")
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 1: Multi-page mixed-orientation, metadata, /PageLabels, determinism
+// ---------------------------------------------------------------------------
+
+#[test]
+fn scenario_1_multipage_mixed_orientation_metadata_page_labels_and_determinism() {
+    let spec = json!({
+        "metadata": {
+            "title": "Q4 Portfolio Review",
+            "author": "Research Desk",
+            "subject": "Quarterly Performance Summary",
+            "keywords": ["equity", "q4", "summary"]
+        },
+        "defaultPageSize": { "width": 595.0, "height": 842.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "cover",
+                "size": { "width": 960.0, "height": 540.0 },
+                "pageNumber": "A-1",
+                "fill": {
+                    "type": "linearGradient",
+                    "start": { "x": 0.0, "y": 0.0 },
+                    "end": { "x": 1.0, "y": 1.0 },
+                    "stops": [
+                        { "offset": 0.0, "color": "bg" },
+                        { "offset": 1.0, "color": "surface" }
+                    ]
+                },
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 40.0, "right": 40.0, "bottom": 40.0, "left": 40.0 },
+                    "child": {
+                        "type": "text",
+                        "textStyle": "heading",
+                        "runs": [{ "type": "text", "text": "Cover Slide" }]
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "body",
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 24.0, "right": 24.0, "bottom": 24.0, "left": 24.0 },
+                    "child": {
+                        "type": "text",
+                        "textStyle": "body",
+                        "runs": [{ "type": "text", "text": "Portrait A4 Body" }]
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "blank",
+                "size": { "width": 400.0, "height": 300.0 },
+                "fill": { "type": "solid", "color": "#00ff00" }
+            }
+        ]
+    });
+
+    let json_str = serde_json::to_string(&spec).unwrap();
+    let mut fonts_a = default_latin_fonts();
+    let compiled_a = compile(&json_str, &fonts_a).unwrap();
+    assert!(compiled_a.diagnostics().is_empty());
+    assert!(!compiled_a.has_errors());
+
+    let pdf_a1 = compiled_a.emit_pdf().unwrap();
+    let pdf_a2 = compiled_a.emit_pdf().unwrap();
+
+    // Mutate caller's FontSet after compile: CompiledDocument snapshot must remain isolated.
+    let extra_font = build_renamed_font("Extra PostCompile", "ExtraPost-Regular");
+    fonts_a.register(extra_font).unwrap();
+    let pdf_a3 = compiled_a.emit_pdf().unwrap();
+
+    // Independent compile with a fresh FontSet produces identical bytes.
+    let fonts_b = default_latin_fonts();
+    let compiled_b = compile(&json_str, &fonts_b).unwrap();
+    let pdf_b = compiled_b.emit_pdf().unwrap();
+
+    assert_eq!(pdf_a1, pdf_a2);
+    assert_eq!(pdf_a1, pdf_a3);
+    assert_eq!(pdf_a1, pdf_b);
+
+    assert!(pdf_a1.starts_with(b"%PDF-1.7"));
+    assert!(
+        pdf_a1.trim_ascii_end().ends_with(b"%%EOF"),
+        "PDF must end with %%EOF"
+    );
+
+    let parsed = ParsedPdf::parse(&pdf_a1);
+    let pages = parsed.page_ids();
+    assert_eq!(pages.len(), 3);
+    assert_eq!(parsed.page_media_box(pages[0]), [0.0, 0.0, 960.0, 540.0]);
+    assert_eq!(parsed.page_media_box(pages[1]), [0.0, 0.0, 595.0, 842.0]);
+    assert_eq!(parsed.page_media_box(pages[2]), [0.0, 0.0, 400.0, 300.0]);
+
+    // Verify cover page 0 gradient canvas fill: axial shading /ShadingType 2 with /Coords [0, 0, 960, 540]
+    // and fill operator `f` emitted strictly before cover text `BT`.
+    let has_cover_gradient = parsed.objects.values().any(|obj| {
+        if extract_usize(&obj.dict, "ShadingType") != Some(2) {
+            return false;
+        }
+        let coords = extract_f32_array(&obj.dict, "Coords");
+        coords.len() == 4
+            && (coords[0] - 0.0).abs() < 0.01
+            && (coords[1] - 0.0).abs() < 0.01
+            && (coords[2] - 960.0).abs() < 0.01
+            && (coords[3] - 540.0).abs() < 0.01
+    });
+    assert!(
+        has_cover_gradient,
+        "expected /ShadingType 2 axial shading with /Coords [0, 0, 960, 540] for cover page 0 fill"
+    );
+    let page0_tokens = tokenize_content_stream(parsed.page_content_stream(pages[0]).as_bytes());
+    let page0_fill_pos = page0_tokens
+        .iter()
+        .position(|t| matches!(t, StreamToken::Op(op) if op == "f"))
+        .expect("expected cover page 0 canvas fill `f` operator");
+    let page0_bt_pos = page0_tokens
+        .iter()
+        .position(|t| matches!(t, StreamToken::Op(op) if op == "BT"))
+        .expect("expected cover page 0 text `BT` operator");
+    assert!(
+        page0_fill_pos < page0_bt_pos,
+        "cover page 0 canvas fill `f` must paint before cover text `BT`"
+    );
+
+    // Verify page 2 (`root: None`) solid canvas fill `#00ff00`: `0 1 0 rg` followed by `f` and zero `BT`.
+    let page2_tokens = tokenize_content_stream(parsed.page_content_stream(pages[2]).as_bytes());
+    let page2_rg_pos = page2_tokens
+        .windows(4)
+        .position(|w| {
+            matches!(
+                w,
+                [
+                    StreamToken::Number(r),
+                    StreamToken::Number(g),
+                    StreamToken::Number(b),
+                    StreamToken::Op(op)
+                ] if *r == 0.0 && (*g - 1.0).abs() < 0.001 && *b == 0.0 && op == "rg"
+            )
+        })
+        .expect("expected solid green page fill `0 1 0 rg` on page 2");
+    let page2_fill_pos = page2_tokens
+        .iter()
+        .position(|t| matches!(t, StreamToken::Op(op) if op == "f"))
+        .expect("expected solid page fill `f` operator on page 2");
+    assert!(
+        page2_rg_pos < page2_fill_pos,
+        "solid page fill color must precede `f` operator on page 2"
+    );
+    assert!(
+        !page2_tokens
+            .iter()
+            .any(|t| matches!(t, StreamToken::Op(op) if op == "BT")),
+        "root: None page must emit zero text blocks"
+    );
+
+    let info = parsed.info_dict().expect("PDF must have /Info dict");
+    assert_eq!(
+        extract_text_value(info, "Title").as_deref(),
+        Some("Q4 Portfolio Review")
+    );
+    assert_eq!(
+        extract_text_value(info, "Author").as_deref(),
+        Some("Research Desk")
+    );
+    assert_eq!(
+        extract_text_value(info, "Subject").as_deref(),
+        Some("Quarterly Performance Summary")
+    );
+    assert_eq!(
+        extract_text_value(info, "Keywords").as_deref(),
+        Some("equity, q4, summary")
+    );
+    assert_eq!(extract_text_value(info, "Producer").as_deref(), Some("f10"));
+    assert_eq!(extract_text_value(info, "Creator").as_deref(), Some("f10"));
+    assert!(!info.contains("/CreationDate"));
+    assert!(!info.contains("/ModDate"));
+
+    let xmp = parsed.xmp_xml().expect("PDF must have XMP metadata");
+    assert!(xmp.contains("Q4 Portfolio Review"));
+    assert!(xmp.contains("Research Desk"));
+    assert!(xmp.contains("Quarterly Performance Summary"));
+    assert!(xmp.contains("equity, q4, summary"));
+    assert!(xmp.contains("<pdf:Producer>f10</pdf:Producer>"));
+    assert!(xmp.contains("<xmp:CreatorTool>f10</xmp:CreatorTool>"));
+    assert!(!xmp.contains("CreateDate"));
+    assert!(!xmp.contains("ModifyDate"));
+
+    let page_labels = parsed.page_labels().expect("custom page labels expected");
+    assert_eq!(
+        page_labels,
+        vec![
+            (0, "A-1".to_owned()),
+            (1, "2".to_owned()),
+            (2, "3".to_owned()),
+        ]
+    );
+
+    // Without custom pageNumber overrides, /PageLabels must be omitted.
+    // Empty metadata fields (including empty keywords) must also be omitted uniformly.
+    let default_spec = json!({
+        "metadata": {
+            "title": "",
+            "author": "",
+            "subject": "",
+            "keywords": ["", ""]
+        },
+        "defaultPageSize": { "width": 500.0, "height": 500.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [{ "type": "page" }, { "type": "page" }]
+    });
+    let default_pdf = compile_and_emit(&default_spec, &fonts_b);
+    let default_parsed = ParsedPdf::parse(&default_pdf);
+    assert_eq!(default_parsed.page_labels(), None);
+    let default_info = default_parsed
+        .info_dict()
+        .expect("PDF must have /Info dict");
+    assert_eq!(extract_text_value(default_info, "Title"), None);
+    assert_eq!(extract_text_value(default_info, "Author"), None);
+    assert_eq!(extract_text_value(default_info, "Subject"), None);
+    assert_eq!(extract_text_value(default_info, "Keywords"), None);
+    let default_xmp = default_parsed
+        .xmp_xml()
+        .expect("PDF must have XMP metadata");
+    assert!(!default_xmp.contains("<pdf:Keywords>"));
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 2: Rich text, ligatures, superscripts, TTC fallback, y_offset sign
+// ---------------------------------------------------------------------------
+
+#[test]
+fn scenario_2_rich_text_ligatures_superscripts_tokens_ttc_and_y_offset_normalization() {
+    let synthetic_cjk = build_synthetic_cjk_font();
+    let ttc_bytes = pack_ttc(&[DEFAULT_LATIN_FONTS[0].bytes, &synthetic_cjk]);
+
+    let mut fonts = FontSet::new();
+    // Register multi-face TTC first (face 0 = Instrument Sans Regular, face 1 = Test CJK),
+    // then remaining Latin weights/styles + IBM Plex Mono.
+    fonts.register(ttc_bytes).unwrap();
+    for bundled in &DEFAULT_LATIN_FONTS[1..] {
+        fonts.register(bundled.bytes).unwrap();
+    }
+
+    let spec = json!({
+        "defaultPageSize": { "width": 400.0, "height": 400.0 },
+        "themes": {
+            "light": {
+                "colors": {
+                    "ink": "#111827",
+                    "accent": "#2563eb"
+                },
+                "fonts": {
+                    "sans": ["Instrument Sans", "Test CJK"],
+                    "mono": ["IBM Plex Mono"]
+                },
+                "textStyles": {
+                    "body": {
+                        "fontRole": "sans",
+                        "size": 11.0,
+                        "weight": 400,
+                        "leading": 15.0,
+                        "color": "ink"
+                    }
+                }
+            }
+        },
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "main",
+                "pageNumber": "I",
+                "root": {
+                    "type": "box",
+                    "width": 220.0,
+                    "child": {
+                        "type": "text",
+                        "textStyle": "body",
+                        "runs": [
+                            { "type": "text", "text": "Efficient financial office " },
+                            { "type": "strong", "runs": [{ "type": "text", "text": "Bold " }] },
+                            { "type": "emph", "runs": [{ "type": "text", "text": "Italic" }] },
+                            { "type": "sup", "runs": [{ "type": "text", "text": "2" }] },
+                            { "type": "text", "text": " " },
+                            {
+                                "type": "span",
+                                "style": { "fontRole": "mono", "tnum": true, "color": "accent" },
+                                "runs": [{ "type": "text", "text": "1234.56" }]
+                            },
+                            { "type": "text", "text": " 中文测试 p." },
+                            { "type": "pageNumber" },
+                            { "type": "text", "text": "/" },
+                            { "type": "totalPages" },
+                            { "type": "text", "text": " see " },
+                            { "type": "pageRef", "targetId": "appendix" }
+                        ]
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "appendix",
+                "pageNumber": "A-9"
+            }
+        ]
+    });
+
+    let pdf = compile_and_emit(&spec, &fonts);
+    let parsed = ParsedPdf::parse(&pdf);
+    let pages = parsed.page_ids();
+    assert_eq!(pages.len(), 2);
+
+    let extracted = parsed.extract_page_text(pages[0]);
+    let expected_fragments = [
+        "Efficient",
+        "financial",
+        "office",
+        "Bold",
+        "Italic",
+        "2",
+        "1234.56",
+        "中文测试",
+        "p.I/2",
+        "see",
+        "A-9",
+    ];
+    for frag in expected_fragments {
+        assert!(
+            extracted.contains(frag),
+            "expected extracted PDF text `{extracted}` to contain `{frag}`"
+        );
+    }
+
+    // Verify multiple distinct subsetted Type0 fonts embedded (Regular, Bold, Italic, Mono, Test CJK face 1).
+    let font_count = parsed.count_objects_with_name("Subtype", "Type0");
+    assert!(
+        font_count >= 5,
+        "expected >= 5 embedded Type0 fonts (Regular, Bold, Italic, Mono, TTC face 1), got {font_count}"
+    );
+
+    // Verify real ligature clusters ("fi" / "ffi") exist as multi-character ToUnicode CMap entries.
+    let page0_res = parsed.resolve_resources_dict(&parsed.obj(pages[0]).dict);
+    let page0_cmaps = parsed.font_cmaps_from_resources(&page0_res);
+    let has_ligature_mapping = page0_cmaps.values().any(|cmap| {
+        cmap.values()
+            .any(|mapped| mapped == "fi" || mapped == "ffi")
+    });
+    assert!(
+        has_ligature_mapping,
+        "expected ToUnicode CMap entry for 'fi' or 'ffi' ligature cluster"
+    );
+
+    // Verify superscript renders at 0.65x font size (7.15pt) shifted upward by 0.35 * 11pt = 3.85pt.
+    let page0_tms = extract_page_text_matrices(&parsed, pages[0]);
+    let sup_tm = page0_tms
+        .iter()
+        .find(|(size, _, _)| (*size - 11.0 * 0.65).abs() < 0.05)
+        .expect("expected superscript Tm run at 0.65x font size");
+    let matching_base_tm = page0_tms.iter().find(|(size, _, y)| {
+        (*size - 11.0).abs() < 0.05 && (*y - (sup_tm.2 + 11.0 * 0.35)).abs() < 0.05
+    });
+    assert!(
+        matching_base_tm.is_some(),
+        "expected superscript baseline shifted upward by 3.85pt relative to line baseline; tms={page0_tms:?}"
+    );
+
+    // Direct x_offset, x_advance, and y_offset normalization check at font_size = 10.0pt:
+    // - `x_offset = +2.0pt` on glyph 0 ('A') normalizes to `0.2`, emitting a `-200` PDF text-space
+    //   TJ adjustment (failing if unnormalized `-2000` or omitted `0`).
+    // - `x_advance / font_size` places glyph 1 ('B') at `base_x + glyph0.x_advance`.
+    // - Y-down `y_offset = +3.0pt` on glyph 1 ('B') negates to `-0.3`, shifting PDF `Tm` Y by `+3.0`
+    //   in krilla's Y-down user space (`cur_y - (-3.0 / 10.0) * 10.0 = cur_y + 3.0`).
+    let simple_spec = json!({
+        "defaultPageSize": { "width": 200.0, "height": 200.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "text",
+                "textStyle": "body",
+                "runs": [{ "type": "text", "text": "AB" }]
+            }
+        }]
+    });
+    let validated = ingest_json(&serde_json::to_string(&simple_spec).unwrap()).unwrap();
+    let bound = bind_document(&validated, &fonts).unwrap();
+    let baseline_out = layout_document(&bound, &fonts);
+
+    let baseline_pdf = emit_pdf(&bound, &baseline_out.layout, &fonts).unwrap();
+    let baseline_parsed = ParsedPdf::parse(&baseline_pdf);
+    let baseline_tms = extract_page_text_matrices(&baseline_parsed, baseline_parsed.page_ids()[0]);
+    assert_eq!(baseline_tms.len(), 1);
+    let base_x = baseline_tms[0].1;
+    let base_y = baseline_tms[0].2;
+
+    let mut shifted_layout = baseline_out.layout.clone();
+    let LaidOutNodeKind::Text(ref mut para) = shifted_layout.nodes_mut()[0].kind else {
+        panic!("expected text node");
+    };
+    let glyph0_advance = para.lines[0].glyph_runs[0].glyphs[0].x_advance.get();
+    // Shift first glyph right by +2.0pt (x_offset at 10pt -> -200 TJ units) and second glyph down by +3.0pt.
+    para.lines[0].glyph_runs[0].glyphs[0].x_offset = Pt::new("x_offset", 2.0).unwrap();
+    para.lines[0].glyph_runs[0].glyphs[1].y_offset = Pt::new("y_offset", 3.0).unwrap();
+    let shifted_pdf = emit_pdf(&bound, &shifted_layout, &fonts).unwrap();
+    let shifted_parsed = ParsedPdf::parse(&shifted_pdf);
+    let shifted_page_id = shifted_parsed.page_ids()[0];
+    let shifted_tms = extract_page_text_matrices(&shifted_parsed, shifted_page_id);
+    assert_eq!(
+        shifted_tms.len(),
+        2,
+        "non-zero y_offset must split into 2 Tm runs, got {shifted_tms:?}"
+    );
+    assert_approx(shifted_tms[0].1, base_x, 0.01, "first glyph Tm x");
+    assert_approx(shifted_tms[0].2, base_y, 0.01, "first glyph Tm y");
+    assert_approx(
+        shifted_tms[1].1,
+        base_x + glyph0_advance,
+        0.01,
+        "second glyph Tm x (normalized x_advance)",
+    );
+    assert_approx(
+        shifted_tms[1].2,
+        base_y + 3.0,
+        0.01,
+        "second glyph Tm y (+3pt Y-down shift)",
+    );
+
+    let shifted_tokens = tokenize_content_stream(
+        shifted_parsed
+            .page_content_stream(shifted_page_id)
+            .as_bytes(),
+    );
+    let has_expected_tj_x_offset = shifted_tokens.windows(5).any(|w| {
+        matches!(
+            w,
+            [
+                StreamToken::ArrayStart,
+                StreamToken::Number(adj),
+                StreamToken::Str(_),
+                StreamToken::ArrayEnd,
+                StreamToken::Op(op)
+            ] if (*adj - (-200.0)).abs() < 0.5 && op == "TJ"
+        )
+    });
+    assert!(
+        has_expected_tj_x_offset,
+        "expected TJ positioning adjustment `-200` for +2.0pt x_offset at 10pt; stream={}",
+        shifted_parsed.page_content_stream(shifted_page_id)
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 3: Multi-line wrapped links, clipped links, hanging-trimmed underlines
+// ---------------------------------------------------------------------------
+
+#[test]
+fn scenario_3_wrapped_links_clipped_links_and_hanging_trimmed_underlines() {
+    let fonts = default_latin_fonts();
+    let page_h = 400.0_f32;
+    let spec = json!({
+        "defaultPageSize": { "width": 300.0, "height": page_h },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "stack",
+                "gap": 10.0,
+                "children": [
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": 95.0,
+                            "child": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [
+                                    {
+                                        "type": "link",
+                                        "href": "https://example.com/docs",
+                                        "runs": [{ "type": "text", "text": "Read detailed annual report" }]
+                                    },
+                                    { "type": "text", "text": " or " },
+                                    {
+                                        "type": "link",
+                                        "href": "mailto:team@example.com",
+                                        "runs": [{ "type": "text", "text": "email support desk" }]
+                                    }
+                                ]
+                            }
+                        }
+                    },
+                    {
+                        // Clipped box (`height: 20`, `clip: true`) containing a 2-line link (height 28pt)
+                        // followed by a second link shifted completely outside the clip rect.
+                        "node": {
+                            "type": "box",
+                            "width": 90.0,
+                            "height": 20.0,
+                            "clip": true,
+                            "child": {
+                                "type": "stack",
+                                "children": [
+                                    {
+                                        "node": {
+                                            "type": "text",
+                                            "textStyle": "body",
+                                            "runs": [{
+                                                "type": "link",
+                                                "href": "https://example.com/partial",
+                                                "runs": [{ "type": "text", "text": "Partial clip link wraps here" }]
+                                            }]
+                                        }
+                                    },
+                                    {
+                                        "node": {
+                                            "type": "text",
+                                            "textStyle": "body",
+                                            "runs": [{
+                                                "type": "link",
+                                                "href": "https://example.com/hidden",
+                                                "runs": [{ "type": "text", "text": "Completely clipped" }]
+                                            }]
+                                        }
+                                    }
+                                ]
+                            }
+                        }
+                    },
+                    {
+                        // Zero-area clipped box (`height: 0`, `clip: true`): skips entire subtree & link.
+                        "node": {
+                            "type": "box",
+                            "width": 100.0,
+                            "height": 0.0,
+                            "clip": true,
+                            "child": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [{
+                                    "type": "link",
+                                    "href": "https://example.com/zero-clip",
+                                    "runs": [{ "type": "text", "text": "Invisible link" }]
+                                }]
+                            }
+                        }
+                    }
+                ]
+            }
+        }]
+    });
+
+    // Note: clipped children intentionally exceed bounded clip box height, emitting Pass 3 OVERFLOW,
+    // so call `emit_pdf` directly after Passes 1–3 to inspect exact clip intersection behavior.
+    let validated = ingest_json(&serde_json::to_string(&spec).unwrap()).unwrap();
+    let bound = bind_document(&validated, &fonts).unwrap();
+    let out = layout_document(&bound, &fonts);
+    let pdf = emit_pdf(&bound, &out.layout, &fonts).unwrap();
+    let parsed = ParsedPdf::parse(&pdf);
+    let page_id = parsed.page_ids()[0];
+    let annots = parsed.page_link_annotations(page_id);
+
+    // Collect expected unclipped first-text link spans directly from Pass 3 layout.
+    let first_text_node = out.layout.node(NodeId::new(2)).unwrap();
+    let LaidOutNodeKind::Text(ref first_para) = first_text_node.kind else {
+        panic!("expected node 2 to be text");
+    };
+    let expected_docs_spans: Vec<Rect> = first_para
+        .lines
+        .iter()
+        .flat_map(|line| line.link_spans.iter())
+        .filter(|span| span.link_index == 0)
+        .map(|span| span.rect)
+        .collect();
+    assert!(
+        expected_docs_spans.len() >= 2,
+        "https link must wrap across >= 2 lines"
+    );
+
+    let docs_annots: Vec<&ParsedLinkAnnot> = annots
+        .iter()
+        .filter(|a| a.uri == "https://example.com/docs")
+        .collect();
+    assert_eq!(docs_annots.len(), expected_docs_spans.len());
+    for (annot, span_rect) in docs_annots.iter().zip(&expected_docs_spans) {
+        let x0 = first_text_node.rect.x().get() + span_rect.x().get();
+        let y0 = first_text_node.rect.y().get() + span_rect.y().get();
+        let x1 = x0 + span_rect.width().get();
+        let y1 = y0 + span_rect.height().get();
+        assert_approx(annot.rect[0], x0, 0.01, "annot left");
+        assert_approx(annot.rect[1], page_h - y1, 0.01, "annot PDF bottom");
+        assert_approx(annot.rect[2], x1, 0.01, "annot right");
+        assert_approx(annot.rect[3], page_h - y0, 0.01, "annot PDF top");
+    }
+
+    let mailto_annots: Vec<&ParsedLinkAnnot> = annots
+        .iter()
+        .filter(|a| a.uri == "mailto:team@example.com")
+        .collect();
+    assert!(!mailto_annots.is_empty());
+
+    // Partial-clip box (height 20pt): line 1 (0..14) is full, line 2 (14..28) is clipped to 14..20 (height 6pt).
+    let clip_box_rect = out.layout.node(NodeId::new(3)).unwrap().rect;
+    let partial_annots: Vec<&ParsedLinkAnnot> = annots
+        .iter()
+        .filter(|a| a.uri == "https://example.com/partial")
+        .collect();
+    assert_eq!(
+        partial_annots.len(),
+        2,
+        "expected 2 visible line fragments inside 20pt clip box, got {partial_annots:?}"
+    );
+    let clip_bottom_pdf = page_h - (clip_box_rect.y().get() + clip_box_rect.height().get());
+    assert_approx(
+        partial_annots[1].rect[1],
+        clip_bottom_pdf,
+        0.01,
+        "second line link rect must clamp to clip box bottom",
+    );
+    assert_approx(
+        partial_annots[1].rect[3] - partial_annots[1].rect[1],
+        6.0,
+        0.01,
+        "clipped second line link height must equal 6pt",
+    );
+
+    // Completely clipped link and zero-area clipped link must NOT appear in /Annots.
+    assert!(
+        !annots.iter().any(|a| a.uri == "https://example.com/hidden"),
+        "fully clipped link must be omitted"
+    );
+    assert!(
+        !annots
+            .iter()
+            .any(|a| a.uri == "https://example.com/zero-clip"),
+        "zero-area clipped link must be omitted"
+    );
+    // Zero-area clipped text must not even be drawn!
+    let extracted_text = parsed.extract_page_text(page_id);
+    assert!(!extracted_text.contains("Invisible link"));
+
+    // Verify drawn underline segments on wrapped line 1 never extend past trimmed link span width
+    // into hanging wrap whitespace!
+    let segments = extract_page_stroked_segments(&parsed, page_id);
+    let line0 = &first_para.lines[0];
+    assert!(
+        line0.advance > line0.visible_advance,
+        "wrapped line 0 must have hanging trailing wrap whitespace to falsify clamping"
+    );
+    let expected_u_y = first_text_node.rect.y().get()
+        + line0.glyph_runs[0].baseline_y.get()
+        + line0.glyph_runs[0].underline_offset.get();
+    let expected_u_end = first_text_node.rect.x().get()
+        + line0.link_spans[0].rect.x().get()
+        + line0.link_spans[0].rect.width().get();
+    let raw_unclamped_end = first_text_node.rect.x().get()
+        + line0.glyph_runs[0].x.get()
+        + line0.glyph_runs[0].advance.get();
+    assert!(raw_unclamped_end > expected_u_end + 0.5);
+
+    let matching_underline = segments
+        .iter()
+        .find(|seg| (seg.y1 - expected_u_y).abs() < 0.05 && (seg.y2 - expected_u_y).abs() < 0.05)
+        .expect("expected underline stroke for line 0");
+    assert_approx(
+        matching_underline.x2,
+        expected_u_end,
+        0.05,
+        "LTR underline must clamp to trimmed ShapedLinkSpan right edge",
+    );
+
+    // Verify RTL hanging wrap whitespace on the LEFT edge also clamps cleanly!
+    let arabic_font = build_synthetic_arabic_font();
+    let mut rtl_fonts = FontSet::new();
+    rtl_fonts.register(arabic_font).unwrap();
+    let rtl_spec = json!({
+        "defaultPageSize": { "width": 200.0, "height": 200.0 },
+        "themes": {
+            "light": {
+                "colors": { "ink": "#111827", "accent": "#2563eb" },
+                "fonts": { "ar": ["Test Arabic"] },
+                "textStyles": {
+                    "body": {
+                        "fontRole": "ar",
+                        "size": 12.0,
+                        "weight": 400,
+                        "leading": 16.0,
+                        "color": "ink",
+                        "linkColor": "accent",
+                        "linkUnderline": true
+                    }
+                }
+            }
+        },
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "box",
+                "width": 52.0,
+                "child": {
+                    "type": "text",
+                    "textStyle": "body",
+                    "runs": [{
+                        "type": "link",
+                        "href": "https://example.com/rtl",
+                        "runs": [{ "type": "text", "text": "اب اب اب" }]
+                    }]
+                }
+            }
+        }]
+    });
+    let rtl_validated = ingest_json(&serde_json::to_string(&rtl_spec).unwrap()).unwrap();
+    let rtl_bound = bind_document(&rtl_validated, &rtl_fonts).unwrap();
+    let rtl_out = layout_document(&rtl_bound, &rtl_fonts);
+    let rtl_pdf = emit_pdf(&rtl_bound, &rtl_out.layout, &rtl_fonts).unwrap();
+    let rtl_parsed = ParsedPdf::parse(&rtl_pdf);
+    let rtl_page = rtl_parsed.page_ids()[0];
+    let rtl_text_node = rtl_out.layout.node(NodeId::new(1)).unwrap();
+    let LaidOutNodeKind::Text(ref rtl_para) = rtl_text_node.kind else {
+        panic!("expected RTL text node");
+    };
+    let rtl_line0 = &rtl_para.lines[0];
+    assert!(
+        rtl_para.lines.len() >= 2 && rtl_line0.advance > rtl_line0.visible_advance,
+        "RTL link must wrap with hanging whitespace"
+    );
+    let rtl_span0 = &rtl_line0.link_spans[0];
+    assert!(
+        rtl_span0.rect.x() > rtl_line0.glyph_runs[0].x,
+        "RTL hanging space must sit left of visible ShapedLinkSpan start"
+    );
+    let rtl_segments = extract_page_stroked_segments(&rtl_parsed, rtl_page);
+    let rtl_u_y = rtl_text_node.rect.y().get()
+        + rtl_line0.glyph_runs[0].baseline_y.get()
+        + rtl_line0.glyph_runs[0].underline_offset.get();
+    let rtl_u = rtl_segments
+        .iter()
+        .find(|seg| (seg.y1 - rtl_u_y).abs() < 0.05)
+        .expect("expected RTL underline segment");
+    assert_approx(
+        rtl_u.x1,
+        rtl_text_node.rect.x().get() + rtl_span0.rect.x().get(),
+        0.05,
+        "RTL underline must clamp left edge to trimmed ShapedLinkSpan",
+    );
+    assert_approx(
+        rtl_u.x2,
+        rtl_text_node.rect.x().get() + rtl_span0.rect.x().get() + rtl_span0.rect.width().get(),
+        0.05,
+        "RTL underline must clamp right edge to trimmed ShapedLinkSpan",
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 4: Surfaces, strokes, gradients, rounded clip, opacity, rules
+// ---------------------------------------------------------------------------
+
+#[test]
+fn scenario_4_box_surfaces_strokes_gradients_rounded_clip_opacity_and_rules() {
+    let fonts = default_latin_fonts();
+    let spec = json!({
+        "defaultPageSize": { "width": 600.0, "height": 500.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "stack",
+                "gap": 12.0,
+                "children": [
+                    {
+                        // 1. Rounded clipped box with solid semi-transparent fill, child block, and Uniform dashed stroke.
+                        // Verifies paint order: fill -> W n rounded clip (cubic Bézier c) -> child -> Q -> stroke.
+                        "node": {
+                            "type": "box",
+                            "width": 120.0,
+                            "height": 60.0,
+                            "radius": 10.0,
+                            "clip": true,
+                            "fill": { "type": "solid", "color": "translucent" },
+                            "stroke": {
+                                "top": { "weight": 2.0, "color": "accent", "style": "dashed" },
+                                "right": { "weight": 2.0, "color": "accent", "style": "dashed" },
+                                "bottom": { "weight": 2.0, "color": "accent", "style": "dashed" },
+                                "left": { "weight": 2.0, "color": "accent", "style": "dashed" }
+                            },
+                            "child": {
+                                "type": "box",
+                                "width": 40.0,
+                                "height": 20.0,
+                                "fill": { "type": "solid", "color": "#ff0000" }
+                            }
+                        }
+                    },
+                    {
+                        // 2. Multi-stop LinearGradient with transparent alpha stop + PerSide hairline strokes.
+                        "node": {
+                            "type": "box",
+                            "width": 100.0,
+                            "height": 50.0,
+                            "fill": {
+                                "type": "linearGradient",
+                                "start": { "x": 0.0, "y": 0.0 },
+                                "end": { "x": 1.0, "y": 0.0 },
+                                "stops": [
+                                    { "offset": 0.0, "color": "clear" },
+                                    { "offset": 0.5, "color": "translucent" },
+                                    { "offset": 1.0, "color": "accent" }
+                                ]
+                            },
+                            "stroke": {
+                                "top": { "weight": 1.0, "color": "ink", "style": "solid" },
+                                "right": { "weight": 2.0, "color": "ink", "style": "dashed" },
+                                "bottom": { "weight": 3.0, "color": "ink", "style": "dotted" },
+                                "left": { "weight": 4.0, "color": "ink", "style": "solid" }
+                            }
+                        }
+                    },
+                    {
+                        // 3. Nested opacity < 1.0 boxes (including 0.0).
+                        "node": {
+                            "type": "box",
+                            "width": 80.0,
+                            "height": 40.0,
+                            "opacity": 0.5,
+                            "fill": { "type": "solid", "color": "accent" },
+                            "child": {
+                                "type": "box",
+                                "width": 30.0,
+                                "height": 20.0,
+                                "opacity": 0.0,
+                                "fill": { "type": "solid", "color": "ink" }
+                            }
+                        }
+                    },
+                    {
+                        // 4. Horizontal dashed rule and vertical dotted rule inside bounded row.
+                        "node": {
+                            "type": "box",
+                            "width": 200.0,
+                            "height": 30.0,
+                            "child": {
+                                "type": "row",
+                                "gap": 10.0,
+                                "children": [
+                                    {
+                                        "size": { "type": "flex", "weight": 1.0 },
+                                        "node": {
+                                            "type": "rule",
+                                            "direction": "horizontal",
+                                            "weight": 1.5,
+                                            "color": "ink",
+                                            "style": "dashed"
+                                        }
+                                    },
+                                    {
+                                        "node": {
+                                            "type": "rule",
+                                            "direction": "vertical",
+                                            "weight": 2.0,
+                                            "color": "accent",
+                                            "style": "dotted"
+                                        }
+                                    }
+                                ]
+                            }
+                        }
+                    }
+                ]
+            }
+        }]
+    });
+
+    let pdf = compile_and_emit(&spec, &fonts);
+    let parsed = ParsedPdf::parse(&pdf);
+    let page_id = parsed.page_ids()[0];
+    let page_stream = parsed.page_content_stream(page_id);
+    let all_streams = collect_all_streams_text(&parsed, page_id);
+
+    // Verify paint order on box 1 via content-stream tokens (whitespace-independent):
+    // Fill (`f`) -> Rounded clip (`c` + `W` + `n`) -> Child fill (`1 0 0 rg` + `f`) -> Pop clip (`Q`) -> Uniform dashed stroke (`[8 4] 0 d` + `S`).
+    let page_tokens = tokenize_content_stream(page_stream.as_bytes());
+    let first_fill_tok = page_tokens
+        .iter()
+        .position(|t| matches!(t, StreamToken::Op(op) if op == "f"))
+        .expect("expected box fill `f` operator");
+    let clip_tok = page_tokens
+        .windows(2)
+        .position(|w| {
+            matches!(&w[0], StreamToken::Op(a) if a == "W")
+                && matches!(&w[1], StreamToken::Op(b) if b == "n")
+        })
+        .expect("expected `W n` clip operator");
+    assert!(
+        page_tokens[first_fill_tok..clip_tok]
+            .iter()
+            .any(|t| matches!(t, StreamToken::Op(op) if op == "c")),
+        "rounded clip path must use cubic Bézier `c` corners"
+    );
+    let child_red_tok = page_tokens
+        .windows(4)
+        .position(|w| {
+            matches!(
+                w,
+                [
+                    StreamToken::Number(r),
+                    StreamToken::Number(g),
+                    StreamToken::Number(b),
+                    StreamToken::Op(op)
+                ] if (*r - 1.0).abs() < 0.001 && *g == 0.0 && *b == 0.0 && op == "rg"
+            )
+        })
+        .expect("expected red child fill `1 0 0 rg`");
+    let uniform_dash_tok = page_tokens
+        .windows(6)
+        .position(|w| {
+            matches!(
+                w,
+                [
+                    StreamToken::ArrayStart,
+                    StreamToken::Number(on),
+                    StreamToken::Number(off),
+                    StreamToken::ArrayEnd,
+                    StreamToken::Number(phase),
+                    StreamToken::Op(op)
+                ] if (*on - 8.0).abs() < 0.001
+                    && (*off - 4.0).abs() < 0.001
+                    && *phase == 0.0
+                    && op == "d"
+            )
+        })
+        .expect("expected canonical dashed array `[8 4] 0 d` for uniform 2pt stroke");
+    let stroke_after_dash = page_tokens[uniform_dash_tok..]
+        .iter()
+        .position(|t| matches!(t, StreamToken::Op(op) if op == "S"))
+        .expect("expected `S` stroke after dash pattern");
+    assert!(
+        first_fill_tok < clip_tok,
+        "box fill must occur before rounded clip"
+    );
+    assert!(
+        clip_tok < child_red_tok,
+        "rounded clip must wrap child painting"
+    );
+    assert!(
+        child_red_tok < uniform_dash_tok && stroke_after_dash > 0,
+        "box stroke must paint after child"
+    );
+
+    // Track `q`/`Q` nesting depth from the `q` that opens the `W n` clip through `uniform_dash_tok`
+    // to prove the clip's own graphics state pops back to depth 0 strictly between child and stroke.
+    let clip_q_tok = page_tokens[..clip_tok]
+        .iter()
+        .rposition(|t| matches!(t, StreamToken::Op(op) if op == "q"))
+        .expect("expected `q` opening clip graphics state before `W n`");
+    let mut clip_depth = 0_i32;
+    let mut depth_at_clip = None;
+    let mut depth_at_child = None;
+    let mut clip_popped_before_child = false;
+    let mut clip_popped_between_child_and_stroke = false;
+    for (idx, tok) in page_tokens
+        .iter()
+        .enumerate()
+        .take(uniform_dash_tok)
+        .skip(clip_q_tok)
+    {
+        match tok {
+            StreamToken::Op(op) if op == "q" => clip_depth += 1,
+            StreamToken::Op(op) if op == "Q" => {
+                clip_depth -= 1;
+                if clip_depth == 0 {
+                    if idx < child_red_tok {
+                        clip_popped_before_child = true;
+                    } else if idx > child_red_tok {
+                        clip_popped_between_child_and_stroke = true;
+                    }
+                }
+            }
+            _ => {}
+        }
+        if idx == clip_tok {
+            depth_at_clip = Some(clip_depth);
+        }
+        if idx == child_red_tok {
+            depth_at_child = Some(clip_depth);
+        }
+    }
+    assert_eq!(
+        depth_at_clip,
+        Some(1),
+        "clip `W n` must run at clip depth 1"
+    );
+    assert!(
+        depth_at_child.is_some_and(|d| d >= 2),
+        "child fill must run nested inside clip state, got depth {depth_at_child:?}"
+    );
+    assert!(
+        !clip_popped_before_child,
+        "clip state must not pop before child paints"
+    );
+    assert!(
+        clip_popped_between_child_and_stroke,
+        "clip state itself must drop to depth 0 strictly between child fill and uniform stroke"
+    );
+
+    // Verify Uniform rounded stroke on box 1 (0, 0, 120, 60, r=10, w=2) is inset by w/2 = 1pt
+    // with inner radius 9pt: top edge starts at (10, 1) and ends at (110, 1), right edge at x=119.
+    let uniform_stroke_tokens =
+        &page_tokens[uniform_dash_tok..=uniform_dash_tok + stroke_after_dash];
+    let has_inset_move = uniform_stroke_tokens.windows(3).any(|w| {
+        matches!(
+            w,
+            [StreamToken::Number(x), StreamToken::Number(y), StreamToken::Op(op)]
+                if (*x - 10.0).abs() < 0.01 && (*y - 1.0).abs() < 0.01 && op == "m"
+        )
+    });
+    let has_inset_top_line = uniform_stroke_tokens.windows(3).any(|w| {
+        matches!(
+            w,
+            [StreamToken::Number(x), StreamToken::Number(y), StreamToken::Op(op)]
+                if (*x - 110.0).abs() < 0.01 && (*y - 1.0).abs() < 0.01 && op == "l"
+        )
+    });
+    assert!(
+        has_inset_move && has_inset_top_line,
+        "uniform rounded stroke must inset by weight/2 with inner radius (10, 1) -> (110, 1)"
+    );
+
+    // Axial shading (/ShadingType 2) with exact box-mapped /Coords [0, 72, 100, 72]
+    // + transparency soft mask (/SMask) for gradient with transparent stop.
+    assert!(
+        parsed.count_objects_with_int("ShadingType", 2) >= 1,
+        "expected /ShadingType 2 axial shading"
+    );
+    let has_expected_gradient_coords = parsed.objects.values().any(|obj| {
+        if extract_usize(&obj.dict, "ShadingType") != Some(2) {
+            return false;
+        }
+        let coords = extract_f32_array(&obj.dict, "Coords");
+        coords.len() == 4
+            && (coords[0] - 0.0).abs() < 0.01
+            && (coords[1] - 72.0).abs() < 0.01
+            && (coords[2] - 100.0).abs() < 0.01
+            && (coords[3] - 72.0).abs() < 0.01
+    });
+    assert!(
+        has_expected_gradient_coords,
+        "expected axial shading /Coords mapped to box rect (0, 72) -> (100, 72)"
+    );
+    assert!(
+        parsed.count_objects_with_key("SMask") >= 1,
+        "expected /SMask for linearGradient transparent alpha stop"
+    );
+
+    // Opacity ExtGStates: `/CA` and `/ca` present for translucent fills and nested 0.5 / 0.0 opacity groups.
+    let has_ca_half = parsed.objects.values().any(|obj| {
+        extract_f32_value(&obj.dict, "CA") == Some(0.5)
+            && extract_f32_value(&obj.dict, "ca") == Some(0.5)
+    });
+    let has_ca_zero = parsed.objects.values().any(|obj| {
+        extract_f32_value(&obj.dict, "CA") == Some(0.0)
+            && extract_f32_value(&obj.dict, "ca") == Some(0.0)
+    });
+    assert!(has_ca_half, "expected ExtGState with /CA 0.5 /ca 0.5");
+    assert!(has_ca_zero, "expected ExtGState with /CA 0 /ca 0");
+    assert!(
+        parsed.count_objects_with_name("Subtype", "Form") >= 2,
+        "expected Form XObjects for nested opacity groups"
+    );
+    assert!(all_streams.contains(" Do"));
+
+    // Verify butt line caps everywhere (no round `1 J` or square `2 J`).
+    assert!(!all_streams.contains("1 J"));
+    assert!(!all_streams.contains("2 J"));
+
+    // Verify PerSide inward coordinates in deterministic `top -> right -> bottom -> left` order
+    // AND canonical dash arrays for box strokes and horizontal/vertical rules.
+    let segments = extract_page_stroked_segments(&parsed, page_id);
+    // Box 2 starts at x = 0, y = 60 + 12 = 72, w = 100, h = 50:
+    // top (w=1): (0, 72.5) -> (100, 72.5) solid
+    // right (w=2): (99, 72) -> (99, 122) dashed [8, 4]
+    // bottom (w=3): (0, 120.5) -> (100, 120.5) dotted [3, 6]
+    // left (w=4): (2, 72) -> (2, 122) solid
+    assert!(
+        segments.len() >= 6,
+        "expected 4 PerSide edges + 2 rule segments, got {segments:?}"
+    );
+    let top = &segments[0];
+    assert_approx(top.x1, 0.0, 0.01, "per-side top x1");
+    assert_approx(top.y1, 72.5, 0.01, "per-side top y1");
+    assert_approx(top.x2, 100.0, 0.01, "per-side top x2");
+    assert_approx(top.y2, 72.5, 0.01, "per-side top y2");
+    assert_approx(top.line_width, 1.0, 0.01, "per-side top width");
+    assert_eq!(top.dash, None);
+
+    let right = &segments[1];
+    assert_approx(right.x1, 99.0, 0.01, "per-side right x1");
+    assert_approx(right.y1, 72.0, 0.01, "per-side right y1");
+    assert_approx(right.x2, 99.0, 0.01, "per-side right x2");
+    assert_approx(right.y2, 122.0, 0.01, "per-side right y2");
+    assert_approx(right.line_width, 2.0, 0.01, "per-side right width");
+    assert_eq!(right.dash, Some((vec![8.0, 4.0], 0.0)));
+
+    let bottom = &segments[2];
+    assert_approx(bottom.x1, 0.0, 0.01, "per-side bottom x1");
+    assert_approx(bottom.y1, 120.5, 0.01, "per-side bottom y1");
+    assert_approx(bottom.x2, 100.0, 0.01, "per-side bottom x2");
+    assert_approx(bottom.y2, 120.5, 0.01, "per-side bottom y2");
+    assert_approx(bottom.line_width, 3.0, 0.01, "per-side bottom width");
+    assert_eq!(bottom.dash, Some((vec![3.0, 6.0], 0.0)));
+
+    let left = &segments[3];
+    assert_approx(left.x1, 2.0, 0.01, "per-side left x1");
+    assert_approx(left.y1, 72.0, 0.01, "per-side left y1");
+    assert_approx(left.x2, 2.0, 0.01, "per-side left x2");
+    assert_approx(left.y2, 122.0, 0.01, "per-side left y2");
+    assert_approx(left.line_width, 4.0, 0.01, "per-side left width");
+    assert_eq!(left.dash, None);
+
+    // Rules (segments[4] horizontal dashed w=1.5 -> [6, 3], segments[5] vertical dotted w=2 -> [2, 4]).
+    let h_rule = &segments[4];
+    assert_approx(h_rule.y1, h_rule.y2, 0.01, "horizontal rule y");
+    assert_approx(h_rule.line_width, 1.5, 0.01, "horizontal rule width");
+    assert_eq!(h_rule.dash, Some((vec![6.0, 3.0], 0.0)));
+    let v_rule = &segments[5];
+    assert_approx(v_rule.x1, v_rule.x2, 0.01, "vertical rule x");
+    assert_approx(v_rule.line_width, 2.0, 0.01, "vertical rule width");
+    assert_eq!(v_rule.dash, Some((vec![2.0, 4.0], 0.0)));
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 5: Strict emit_pdf() refusal vs Pass 1–2 fail-fast & Warnings
+// ---------------------------------------------------------------------------
+
+#[test]
+fn scenario_5_emit_gating_hard_errors_vs_warnings_and_fail_fast_passes() {
+    let fonts = default_latin_fonts();
+
+    // Pass 1 invalid JSON fails fast in compile().
+    let bad_json_err = compile("{not-json", &fonts).unwrap_err();
+    assert_eq!(bad_json_err.code(), ErrorCode::InvalidJson);
+    assert_eq!(bad_json_err.ast_path(), None);
+
+    // Pass 1 INVALID_BOX_SIZING fails fast with 0-based ast_path.
+    let bad_box_spec = json!({
+        "defaultPageSize": { "width": 200.0, "height": 200.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": { "type": "box", "width": 100.0, "maxWidth": 80.0 }
+        }]
+    });
+    let box_err = compile(&serde_json::to_string(&bad_box_spec).unwrap(), &fonts).unwrap_err();
+    assert_eq!(box_err.code(), ErrorCode::InvalidBoxSizing);
+    assert_eq!(box_err.ast_path(), Some("pages[0].root"));
+
+    // Pass 2 UNKNOWN_FONT_FAMILY fails fast with exact theme font stack path.
+    let bad_font_spec = json!({
+        "defaultPageSize": { "width": 200.0, "height": 200.0 },
+        "themes": {
+            "light": {
+                "colors": { "ink": "#111827" },
+                "fonts": { "sans": ["NoSuchFontFamily"] },
+                "textStyles": {
+                    "body": {
+                        "fontRole": "sans",
+                        "size": 10.0,
+                        "weight": 400,
+                        "leading": 14.0,
+                        "color": "ink"
+                    }
+                }
+            }
+        },
+        "defaultTheme": "light",
+        "pages": [{ "type": "page" }]
+    });
+    let font_err = compile(&serde_json::to_string(&bad_font_spec).unwrap(), &fonts).unwrap_err();
+    assert_eq!(font_err.code(), ErrorCode::UnknownFontFamily);
+    assert_eq!(
+        font_err.ast_path(),
+        Some("themes[\"light\"].fonts[\"sans\"][0]")
+    );
+
+    // Pass 3 multi-page hard diagnostics (OVERFLOW, UNBOUNDED_SIZE, MISSING_GLYPH):
+    // compile() returns Ok(CompiledDocument), emit_pdf() returns EmitBlocked with exact count.
+    let failing_layout_spec = json!({
+        "defaultPageSize": { "width": 200.0, "height": 200.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "p1",
+                "root": {
+                    "type": "box",
+                    "width": 50.0,
+                    "height": 20.0,
+                    "child": {
+                        "type": "box",
+                        "width": 80.0,
+                        "height": 10.0
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "p2",
+                "root": {
+                    "type": "stack",
+                    "children": [
+                        {
+                            "node": {
+                                "type": "stack",
+                                "children": [
+                                    {
+                                        "size": { "type": "flex", "weight": 1.0 },
+                                        "node": { "type": "box" }
+                                    }
+                                ]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "Unmapped: 中文" }]
+                            }
+                        }
+                    ]
+                }
+            }
+        ]
+    });
+    let compiled_fail = compile(
+        &serde_json::to_string(&failing_layout_spec).unwrap(),
+        &fonts,
+    )
+    .unwrap();
+    assert!(compiled_fail.has_errors());
+    let codes: Vec<DiagnosticCode> = compiled_fail.diagnostics().iter().map(|d| d.code).collect();
+    assert!(codes.contains(&DiagnosticCode::Overflow));
+    assert!(codes.contains(&DiagnosticCode::UnboundedSize));
+    assert!(codes.contains(&DiagnosticCode::MissingGlyph));
+    let expected_err_count = compiled_fail
+        .diagnostics()
+        .iter()
+        .filter(|d| d.is_error())
+        .count();
+    assert_eq!(expected_err_count, 3);
+
+    let blocked = compiled_fail.emit_pdf().unwrap_err();
+    assert_eq!(blocked.code(), ErrorCode::EmitBlocked);
+    assert_eq!(blocked.ast_path(), None);
+    assert!(matches!(
+        blocked,
+        F10Error::EmitBlocked { error_count } if error_count.get() == expected_err_count
+    ));
+
+    // Advisory Severity::Warning diagnostics MUST NOT block emit_pdf().
+    let clean_spec = json!({
+        "defaultPageSize": { "width": 200.0, "height": 200.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "text",
+                "textStyle": "body",
+                "runs": [{ "type": "text", "text": "Advisory only" }]
+            }
+        }]
+    });
+    let validated = ingest_json(&serde_json::to_string(&clean_spec).unwrap()).unwrap();
+    let bound = bind_document(&validated, &fonts).unwrap();
+    let layout_out = layout_document(&bound, &fonts);
+    let warning = Diagnostic {
+        code: DiagnosticCode::ChartLabelCollision,
+        severity: Severity::Warning,
+        page: NonZeroU32::new(1),
+        page_id: None,
+        node_id: Some(NodeId::new(0)),
+        ast_path: Some("pages[0].root".to_owned()),
+        label: None,
+        message: "advisory warning".to_owned(),
+    };
+    let with_warning = CompiledDocument::new(
+        bound.clone(),
+        layout_out.layout.clone(),
+        vec![warning.clone()],
+        fonts.clone(),
+    );
+    assert!(!with_warning.has_errors());
+    assert_eq!(with_warning.diagnostics().len(), 1);
+    let pdf_ok = with_warning
+        .emit_pdf()
+        .expect("warning must not block emit_pdf");
+    assert!(pdf_ok.starts_with(b"%PDF-1.7"));
+
+    // Mixed Warning + Error: error_count counts ONLY Severity::Error.
+    let hard_err = Diagnostic {
+        code: DiagnosticCode::Overflow,
+        severity: Severity::Error,
+        page: NonZeroU32::new(1),
+        page_id: None,
+        node_id: Some(NodeId::new(0)),
+        ast_path: Some("pages[0].root".to_owned()),
+        label: None,
+        message: "hard overflow".to_owned(),
+    };
+    let mixed = CompiledDocument::new(bound, layout_out.layout, vec![hard_err, warning], fonts);
+    assert!(mixed.has_errors());
+    let mixed_err = mixed.emit_pdf().unwrap_err();
+    assert!(matches!(
+        mixed_err,
+        F10Error::EmitBlocked { error_count } if error_count == NonZeroUsize::new(1).unwrap()
+    ));
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 6: Degenerate geometry resilience & PdfEmitFailed defensive paths
+// ---------------------------------------------------------------------------
+
+#[test]
+fn scenario_6_degenerate_geometry_and_pdf_emit_failed_paths() {
+    let fonts = default_latin_fonts();
+
+    // 1. Valid degenerate geometries via full compile() + emit_pdf():
+    //    empty text runs, zero-width / zero-height boxes (fill, stroke, clip, opacity < 1),
+    //    and radius larger than min(w, h) / 2.
+    let degenerate_spec = json!({
+        "defaultPageSize": { "width": 300.0, "height": 300.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "stack",
+                "gap": 4.0,
+                "children": [
+                    {
+                        "node": {
+                            "type": "text",
+                            "textStyle": "body",
+                            "runs": []
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "text",
+                            "textStyle": "body",
+                            "runs": [{ "type": "text", "text": "" }]
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": 0.0,
+                            "height": 20.0,
+                            "clip": true,
+                            "opacity": 0.5,
+                            "fill": { "type": "solid", "color": "accent" },
+                            "stroke": {
+                                "top": { "weight": 2.0, "color": "ink" },
+                                "bottom": { "weight": 2.0, "color": "ink" }
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": 40.0,
+                            "height": 0.0,
+                            "clip": true,
+                            "opacity": 0.25,
+                            "fill": { "type": "solid", "color": "ink" },
+                            "stroke": {
+                                "left": { "weight": 2.0, "color": "ink" },
+                                "right": { "weight": 2.0, "color": "ink" }
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": 40.0,
+                            "height": 20.0,
+                            "radius": 50.0,
+                            "fill": { "type": "solid", "color": "surface" },
+                            "stroke": {
+                                "top": { "weight": 2.0, "color": "accent" },
+                                "right": { "weight": 2.0, "color": "accent" },
+                                "bottom": { "weight": 2.0, "color": "accent" },
+                                "left": { "weight": 2.0, "color": "accent" }
+                            }
+                        }
+                    }
+                ]
+            }
+        }]
+    });
+    let degen_pdf = compile_and_emit(&degenerate_spec, &fonts);
+    let degen_parsed = ParsedPdf::parse(&degen_pdf);
+    let degen_page = degen_parsed.page_ids()[0];
+    assert_eq!(degen_parsed.page_ids().len(), 1);
+    // Zero-length PerSide strokes on zero-width/zero-height boxes must emit zero line segments,
+    // and their Form XObjects (opacity < 1.0) must contain zero `S` stroke operators.
+    assert!(
+        extract_page_stroked_segments(&degen_parsed, degen_page).is_empty(),
+        "zero-length PerSide strokes on zero-area boxes must emit zero stroke segments"
+    );
+    for obj in degen_parsed.objects.values() {
+        if extract_name_value(&obj.dict, "Subtype") == Some("Form")
+            && let Some(xstream) = &obj.stream
+        {
+            let xtokens = tokenize_content_stream(xstream);
+            assert!(
+                !xtokens
+                    .iter()
+                    .any(|t| matches!(t, StreamToken::Op(op) if op == "S")),
+                "zero-area box Form XObject must emit zero `S` stroke operators"
+            );
+        }
+    }
+
+    // 2a. Zero-width (`0 x 20`) and zero-height (`40 x 0`) boxes with Uniform strokes tested
+    //     directly at emit_pdf(): must skip cleanly with zero stroke or fill operators.
+    let zero_uniform_spec = json!({
+        "defaultPageSize": { "width": 100.0, "height": 100.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "stack",
+                "children": [
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": 0.0,
+                            "height": 20.0,
+                            "stroke": {
+                                "top": { "weight": 2.0, "color": "ink" },
+                                "right": { "weight": 2.0, "color": "ink" },
+                                "bottom": { "weight": 2.0, "color": "ink" },
+                                "left": { "weight": 2.0, "color": "ink" }
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": 40.0,
+                            "height": 0.0,
+                            "stroke": {
+                                "top": { "weight": 2.0, "color": "ink" },
+                                "right": { "weight": 2.0, "color": "ink" },
+                                "bottom": { "weight": 2.0, "color": "ink" },
+                                "left": { "weight": 2.0, "color": "ink" }
+                            }
+                        }
+                    }
+                ]
+            }
+        }]
+    });
+    let validated_zu = ingest_json(&serde_json::to_string(&zero_uniform_spec).unwrap()).unwrap();
+    let bound_zu = bind_document(&validated_zu, &fonts).unwrap();
+    let out_zu = layout_document(&bound_zu, &fonts);
+    let zu_pdf = emit_pdf(&bound_zu, &out_zu.layout, &fonts).unwrap();
+    let zu_parsed = ParsedPdf::parse(&zu_pdf);
+    let zu_tokens = tokenize_content_stream(
+        zu_parsed
+            .page_content_stream(zu_parsed.page_ids()[0])
+            .as_bytes(),
+    );
+    assert!(
+        !zu_tokens
+            .iter()
+            .any(|t| matches!(t, StreamToken::Op(op) if op == "S" || op == "f")),
+        "zero-width/zero-height boxes with Uniform strokes must emit zero `S` or `f` operators"
+    );
+
+    // 2b. Degenerate Uniform stroke where weight >= min(w, h) tested directly at emit_pdf():
+    //    must fill outer rounded rect with side.color without constructing invalid negative inner rect.
+    let tiny_box_spec = json!({
+        "defaultPageSize": { "width": 100.0, "height": 100.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "box",
+                "width": 10.0,
+                "height": 10.0,
+                "radius": 4.0,
+                "stroke": {
+                    "top": { "weight": 12.0, "color": "#ff0000" },
+                    "right": { "weight": 12.0, "color": "#ff0000" },
+                    "bottom": { "weight": 12.0, "color": "#ff0000" },
+                    "left": { "weight": 12.0, "color": "#ff0000" }
+                }
+            }
+        }]
+    });
+    let validated_tiny = ingest_json(&serde_json::to_string(&tiny_box_spec).unwrap()).unwrap();
+    let bound_tiny = bind_document(&validated_tiny, &fonts).unwrap();
+    let out_tiny = layout_document(&bound_tiny, &fonts);
+    let thick_stroke_pdf = emit_pdf(&bound_tiny, &out_tiny.layout, &fonts).unwrap();
+    let thick_parsed = ParsedPdf::parse(&thick_stroke_pdf);
+    let thick_stream = thick_parsed.page_content_stream(thick_parsed.page_ids()[0]);
+    assert!(
+        thick_stream.contains("1 0 0 rg"),
+        "degenerate thick uniform stroke must fall back to filling outer rounded rect with stroke color"
+    );
+    assert!(
+        thick_stream.contains("\nf\n") || thick_stream.contains(" f\n"),
+        "degenerate thick uniform stroke must emit fill operator"
+    );
+
+    // 3. Unresolvable `(blob_id, face_index)` in an empty FontSet passed directly to emit_pdf(),
+    //    nested inside an opacity + clip box to verify balanced pop() with zero Surface::drop panic!
+    let text_in_group_spec = json!({
+        "defaultPageSize": { "width": 200.0, "height": 200.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "box",
+                "width": 150.0,
+                "height": 100.0,
+                "opacity": 0.5,
+                "clip": true,
+                "child": {
+                    "type": "text",
+                    "textStyle": "body",
+                    "runs": [{ "type": "text", "text": "Needs font" }]
+                }
+            }
+        }]
+    });
+    let validated_text = ingest_json(&serde_json::to_string(&text_in_group_spec).unwrap()).unwrap();
+    let bound_text = bind_document(&validated_text, &fonts).unwrap();
+    let out_text = layout_document(&bound_text, &fonts);
+    let empty_fonts = FontSet::new();
+    let missing_font_err = emit_pdf(&bound_text, &out_text.layout, &empty_fonts).unwrap_err();
+    assert_eq!(missing_font_err.code(), ErrorCode::PdfEmitFailed);
+    assert_eq!(missing_font_err.ast_path(), None);
+    assert!(
+        missing_font_err
+            .to_string()
+            .contains("missing cached PDF font")
+    );
+
+    // 4. Invalid zero page size passed directly to emit_pdf() returns PdfEmitFailed.
+    let mut bad_page_layout = out_text.layout.clone();
+    bad_page_layout.pages[0].size = Size::ZERO;
+    let bad_page_err = emit_pdf(&bound_text, &bad_page_layout, &fonts).unwrap_err();
+    assert_eq!(bad_page_err.code(), ErrorCode::PdfEmitFailed);
+    assert_eq!(bad_page_err.ast_path(), None);
+    assert!(bad_page_err.to_string().contains("invalid page dimensions"));
+
+    // 5. Synthetic non-positive font_size & empty glyph run skip cleanly without panic.
+    let mut synthetic_layout = out_text.layout.clone();
+    if let LaidOutNodeKind::Text(ref mut para) = synthetic_layout.nodes_mut()[1].kind {
+        para.lines = vec![ShapedLine {
+            top: Pt::ZERO,
+            height: Pt::new("h", 14.0).unwrap(),
+            baseline: Pt::new("b", 10.0).unwrap(),
+            offset_x: Pt::ZERO,
+            advance: Pt::ZERO,
+            visible_advance: Pt::ZERO,
+            text_range: 0..0,
+            glyph_runs: vec![
+                ShapedGlyphRun {
+                    run_index: 0,
+                    blob_id: FontBlobId::new(999),
+                    face_index: 0,
+                    font_size: Pt::ZERO,
+                    x: Pt::ZERO,
+                    baseline_y: Pt::new("b", 10.0).unwrap(),
+                    advance: Pt::ZERO,
+                    underline_offset: Pt::ZERO,
+                    underline_thickness: Pt::ZERO,
+                    glyphs: vec![ShapedGlyph {
+                        id: 1,
+                        x_offset: Pt::ZERO,
+                        y_offset: Pt::ZERO,
+                        x_advance: Pt::ZERO,
+                        text_range: 0..0,
+                    }],
+                },
+                ShapedGlyphRun {
+                    run_index: 0,
+                    blob_id: FontBlobId::new(999),
+                    face_index: 0,
+                    font_size: Pt::new("fs", 10.0).unwrap(),
+                    x: Pt::ZERO,
+                    baseline_y: Pt::new("b", 10.0).unwrap(),
+                    advance: Pt::ZERO,
+                    underline_offset: Pt::ZERO,
+                    underline_thickness: Pt::ZERO,
+                    glyphs: Vec::new(),
+                },
+            ],
+            link_spans: Vec::new(),
+        }];
+    }
+    let skipped_pdf = emit_pdf(&bound_text, &synthetic_layout, &empty_fonts).unwrap();
+    assert!(skipped_pdf.starts_with(b"%PDF-1.7"));
+
+    // 6. Extreme finite `f32::MAX` page dimensions must return PdfEmitFailed instead of panicking in krilla.
+    let max_page_spec = json!({
+        "defaultPageSize": { "width": f32::MAX, "height": f32::MAX },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [{ "type": "page" }]
+    });
+    let max_page_compiled =
+        compile(&serde_json::to_string(&max_page_spec).unwrap(), &fonts).unwrap();
+    assert!(max_page_compiled.diagnostics().is_empty());
+    let max_page_err = max_page_compiled.emit_pdf().unwrap_err();
+    assert_eq!(max_page_err.code(), ErrorCode::PdfEmitFailed);
+    assert_eq!(max_page_err.ast_path(), None);
+
+    // 7. Non-finite normalized glyph metrics (both raw `x_advance / font_size` overflow at `1e-38`
+    //    and `units_per_em` scaling overflow at `1e-35`) must return PdfEmitFailed cleanly
+    //    (both direct and inside `opacity < 1.0`, zero panic / zero `-inf` stream).
+    for (font_size, use_opacity) in [
+        (1e-38_f32, false),
+        (1e-38_f32, true),
+        (1e-35_f32, false),
+        (1e-35_f32, true),
+    ] {
+        let root = if use_opacity {
+            json!({
+                "type": "box",
+                "opacity": 0.5,
+                "child": {
+                    "type": "text",
+                    "textStyle": "extreme",
+                    "runs": [{ "type": "text", "text": "AB" }]
+                }
+            })
+        } else {
+            json!({
+                "type": "text",
+                "textStyle": "extreme",
+                "runs": [{ "type": "text", "text": "AB" }]
+            })
+        };
+        let extreme_glyph_spec = json!({
+            "defaultPageSize": { "width": 500.0, "height": 500.0 },
+            "themes": {
+                "light": {
+                    "colors": { "ink": "#111827" },
+                    "fonts": { "sans": ["Instrument Sans"] },
+                    "textStyles": {
+                        "extreme": {
+                            "fontRole": "sans",
+                            "size": font_size,
+                            "weight": 400,
+                            "leading": 14.0,
+                            "letterSpacing": 10.0,
+                            "color": "ink"
+                        }
+                    }
+                }
+            },
+            "defaultTheme": "light",
+            "pages": [{ "type": "page", "root": root }]
+        });
+        let extreme_compiled =
+            compile(&serde_json::to_string(&extreme_glyph_spec).unwrap(), &fonts).unwrap();
+        assert!(extreme_compiled.diagnostics().is_empty());
+        let extreme_err = extreme_compiled.emit_pdf().unwrap_err();
+        assert_eq!(extreme_err.code(), ErrorCode::PdfEmitFailed);
+        assert_eq!(extreme_err.ast_path(), None);
+    }
+
+    // 8. Dashed / dotted stroke weights whose canonical dash lengths overflow `f32` (`4 * w` / `2 * w`)
+    //    must return PdfEmitFailed on both `rule` leaves and `box` strokes instead of emitting `[inf ...] 0 d`.
+    for (style, weight) in [("dashed", 1e38_f32), ("dotted", 2e38_f32)] {
+        let huge_dash_spec = json!({
+            "defaultPageSize": { "width": 3e38_f32, "height": 3e38_f32 },
+            "themes": base_themes(),
+            "defaultTheme": "light",
+            "pages": [{
+                "type": "page",
+                "root": {
+                    "type": "rule",
+                    "direction": "horizontal",
+                    "weight": weight,
+                    "color": "ink",
+                    "style": style
+                }
+            }]
+        });
+        let dash_compiled =
+            compile(&serde_json::to_string(&huge_dash_spec).unwrap(), &fonts).unwrap();
+        assert!(dash_compiled.diagnostics().is_empty());
+        let dash_err = dash_compiled.emit_pdf().unwrap_err();
+        assert_eq!(dash_err.code(), ErrorCode::PdfEmitFailed);
+        assert_eq!(dash_err.ast_path(), None);
+    }
+    let huge_box_dash_spec = json!({
+        "defaultPageSize": { "width": 3e38_f32, "height": 3e38_f32 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "box",
+                "width": 2.5e38_f32,
+                "height": 2.5e38_f32,
+                "stroke": {
+                    "top": { "weight": 1e38_f32, "color": "ink", "style": "dashed" },
+                    "right": { "weight": 1e38_f32, "color": "ink", "style": "dashed" },
+                    "bottom": { "weight": 1e38_f32, "color": "ink", "style": "dashed" },
+                    "left": { "weight": 1e38_f32, "color": "ink", "style": "dashed" }
+                }
+            }
+        }]
+    });
+    let box_dash_compiled =
+        compile(&serde_json::to_string(&huge_box_dash_spec).unwrap(), &fonts).unwrap();
+    assert!(box_dash_compiled.diagnostics().is_empty());
+    let box_dash_err = box_dash_compiled.emit_pdf().unwrap_err();
+    assert_eq!(box_dash_err.code(), ErrorCode::PdfEmitFailed);
+    assert_eq!(box_dash_err.ast_path(), None);
+}
