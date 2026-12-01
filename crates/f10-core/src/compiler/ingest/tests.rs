@@ -1,11 +1,14 @@
 //! Exhaustive Pass 1 ingest & validator test suite covering Scenarios 1–9.
 
+use std::num::NonZeroU32;
+
 use serde_json::{Value, json};
 
 use crate::compiler::ingest::validate::{next_node_id, test_allocate_at_u32_max};
 use crate::compiler::ingest::{
-    ValidatedBoxStroke, ValidatedBoxStrokeSides, ValidatedEdges, ValidatedFill,
-    ValidatedGradientPoint, ValidatedGradientStop, ValidatedInline, ValidatedNode,
+    ValidatedAutoGridItem, ValidatedBoxStroke, ValidatedBoxStrokeSides, ValidatedColumnTrack,
+    ValidatedEdges, ValidatedFill, ValidatedGradientPoint, ValidatedGradientStop,
+    ValidatedGridItems, ValidatedInline, ValidatedNode, ValidatedPinnedGridItem, ValidatedRowTrack,
     ValidatedSlotSize, ValidatedStrokeSide, ingest_json, validate_document,
 };
 use crate::error::{ErrorCode, F10Error, NestedInlineKind};
@@ -13,8 +16,9 @@ use crate::geometry::{Pt, Size};
 use crate::id::NodeId;
 use crate::spec::{
     Align, BoxSpec, ColorId, ColorSpec, Direction, DocumentSpec, EdgesSpec, FillSpec, FontRoleId,
-    GradientPointSpec, GradientStopSpec, Justify, NodeSpec, PageEntrySpec, PageId, Rgba,
-    StrokeStyle, TextAlign, TextStyleId, ThemeId,
+    GradientPointSpec, GradientStopSpec, GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec,
+    GridSpec, Justify, NodeSpec, PageEntrySpec, PageId, Rgba, StrokeStyle, TextAlign, TextStyleId,
+    ThemeId,
 };
 
 fn base_doc() -> Value {
@@ -2211,4 +2215,563 @@ fn scenario_9_node_id_capacity_guard_enforces_u32_limit() {
         assert_eq!(err.ast_path(), None);
         assert!(matches!(err, F10Error::NodeCapacityExceeded));
     }
+}
+
+// -----------------------------------------------------------------------------
+// S07 Scenario 2: Grid Pass 1 validation, pre-order NodeIds & theme scoping
+// -----------------------------------------------------------------------------
+
+#[test]
+fn s07_grid_pass1_rejects_structural_and_numeric_violations_with_exact_paths() {
+    let cases: Vec<(Value, ErrorCode, &str)> = vec![
+        // Empty columns -> InvalidGrid
+        (
+            json!({
+                "type": "grid",
+                "columns": [],
+                "children": []
+            }),
+            ErrorCode::InvalidGrid,
+            "pages[0].root.columns",
+        ),
+        // Explicit empty rows -> InvalidGrid
+        (
+            json!({
+                "type": "grid",
+                "columns": [{ "type": "fr", "weight": 1.0 }],
+                "rows": [],
+                "children": []
+            }),
+            ErrorCode::InvalidGrid,
+            "pages[0].root.rows",
+        ),
+        // Negative column pt -> InvalidValue
+        (
+            json!({
+                "type": "grid",
+                "columns": [{ "type": "pt", "value": -1.0 }],
+                "children": []
+            }),
+            ErrorCode::InvalidValue,
+            "pages[0].root.columns[0].value",
+        ),
+        // Zero / negative column fr -> InvalidValue
+        (
+            json!({
+                "type": "grid",
+                "columns": [{ "type": "pt", "value": 10.0 }, { "type": "fr", "weight": 0.0 }],
+                "children": []
+            }),
+            ErrorCode::InvalidValue,
+            "pages[0].root.columns[1].weight",
+        ),
+        (
+            json!({
+                "type": "grid",
+                "columns": [{ "type": "fr", "weight": -2.0 }],
+                "children": []
+            }),
+            ErrorCode::InvalidValue,
+            "pages[0].root.columns[0].weight",
+        ),
+        // Negative row pt / non-positive row fr -> InvalidValue
+        (
+            json!({
+                "type": "grid",
+                "columns": [{ "type": "fr", "weight": 1.0 }],
+                "rows": [{ "type": "auto" }, { "type": "pt", "value": -0.5 }],
+                "children": []
+            }),
+            ErrorCode::InvalidValue,
+            "pages[0].root.rows[1].value",
+        ),
+        (
+            json!({
+                "type": "grid",
+                "columns": [{ "type": "fr", "weight": 1.0 }],
+                "rows": [{ "type": "fr", "weight": 0.0 }],
+                "children": []
+            }),
+            ErrorCode::InvalidValue,
+            "pages[0].root.rows[0].weight",
+        ),
+        // Negative colGap / rowGap -> InvalidValue
+        (
+            json!({
+                "type": "grid",
+                "columns": [{ "type": "fr", "weight": 1.0 }],
+                "colGap": -4.0,
+                "children": []
+            }),
+            ErrorCode::InvalidValue,
+            "pages[0].root.colGap",
+        ),
+        (
+            json!({
+                "type": "grid",
+                "columns": [{ "type": "fr", "weight": 1.0 }],
+                "rowGap": -1.0,
+                "children": []
+            }),
+            ErrorCode::InvalidValue,
+            "pages[0].root.rowGap",
+        ),
+        // Control char / blank label -> ControlCharacter / InvalidIdentifier
+        (
+            json!({
+                "type": "grid",
+                "columns": [{ "type": "fr", "weight": 1.0 }],
+                "label": "bad\nlabel",
+                "children": []
+            }),
+            ErrorCode::ControlCharacter,
+            "pages[0].root.label",
+        ),
+        (
+            json!({
+                "type": "grid",
+                "columns": [{ "type": "fr", "weight": 1.0 }],
+                "label": "   ",
+                "children": []
+            }),
+            ErrorCode::InvalidIdentifier,
+            "pages[0].root.label",
+        ),
+        // Partial pin: col without row and row without col -> InvalidGrid
+        (
+            json!({
+                "type": "grid",
+                "columns": [{ "type": "fr", "weight": 1.0 }],
+                "children": [
+                    { "col": 0, "node": { "type": "box" } }
+                ]
+            }),
+            ErrorCode::InvalidGrid,
+            "pages[0].root.children[0]",
+        ),
+        (
+            json!({
+                "type": "grid",
+                "columns": [{ "type": "fr", "weight": 1.0 }],
+                "children": [
+                    { "row": 0, "node": { "type": "box" } }
+                ]
+            }),
+            ErrorCode::InvalidGrid,
+            "pages[0].root.children[0]",
+        ),
+        // Mixed pinned then auto -> InvalidGrid at first mismatch
+        (
+            json!({
+                "type": "grid",
+                "columns": [{ "type": "fr", "weight": 1.0 }],
+                "children": [
+                    { "col": 0, "row": 0, "node": { "type": "box" } },
+                    { "node": { "type": "box" } }
+                ]
+            }),
+            ErrorCode::InvalidGrid,
+            "pages[0].root.children[1]",
+        ),
+        // Mixed auto then pinned -> InvalidGrid at first mismatch
+        (
+            json!({
+                "type": "grid",
+                "columns": [{ "type": "fr", "weight": 1.0 }],
+                "children": [
+                    { "node": { "type": "box" } },
+                    { "col": 0, "row": 1, "node": { "type": "box" } }
+                ]
+            }),
+            ErrorCode::InvalidGrid,
+            "pages[0].root.children[1]",
+        ),
+        // Zero colSpan / rowSpan -> InvalidValue
+        (
+            json!({
+                "type": "grid",
+                "columns": [{ "type": "fr", "weight": 1.0 }],
+                "children": [
+                    { "colSpan": 0, "node": { "type": "box" } }
+                ]
+            }),
+            ErrorCode::InvalidValue,
+            "pages[0].root.children[0].colSpan",
+        ),
+        (
+            json!({
+                "type": "grid",
+                "columns": [{ "type": "fr", "weight": 1.0 }],
+                "children": [
+                    { "rowSpan": 0, "node": { "type": "box" } }
+                ]
+            }),
+            ErrorCode::InvalidValue,
+            "pages[0].root.children[0].rowSpan",
+        ),
+        // rowSpan > 1 in all-auto mode -> InvalidGrid
+        (
+            json!({
+                "type": "grid",
+                "columns": [{ "type": "fr", "weight": 1.0 }],
+                "rows": [{ "type": "pt", "value": 20.0 }, { "type": "pt", "value": 20.0 }],
+                "children": [
+                    { "rowSpan": 2, "node": { "type": "box" } }
+                ]
+            }),
+            ErrorCode::InvalidGrid,
+            "pages[0].root.children[0].rowSpan",
+        ),
+        // Pinned rowSpan > 1 with omitted rows (implicit auto) -> InvalidGrid
+        (
+            json!({
+                "type": "grid",
+                "columns": [{ "type": "fr", "weight": 1.0 }],
+                "children": [
+                    { "col": 0, "row": 0, "rowSpan": 2, "node": { "type": "box" } }
+                ]
+            }),
+            ErrorCode::InvalidGrid,
+            "pages[0].root.children[0].rowSpan",
+        ),
+        // Pinned rowSpan > 1 crossing an explicit auto row -> InvalidGrid
+        (
+            json!({
+                "type": "grid",
+                "columns": [{ "type": "fr", "weight": 1.0 }],
+                "rows": [
+                    { "type": "pt", "value": 20.0 },
+                    { "type": "auto" },
+                    { "type": "fr", "weight": 1.0 }
+                ],
+                "children": [
+                    { "col": 0, "row": 0, "rowSpan": 2, "node": { "type": "box" } }
+                ]
+            }),
+            ErrorCode::InvalidGrid,
+            "pages[0].root.children[0].rowSpan",
+        ),
+        // Pinned rowSpan > 1 partially OOB but touching an in-bounds auto row -> InvalidGrid
+        (
+            json!({
+                "type": "grid",
+                "columns": [{ "type": "fr", "weight": 1.0 }],
+                "rows": [
+                    { "type": "pt", "value": 20.0 },
+                    { "type": "auto" }
+                ],
+                "children": [
+                    { "col": 0, "row": 1, "rowSpan": 3, "node": { "type": "box" } }
+                ]
+            }),
+            ErrorCode::InvalidGrid,
+            "pages[0].root.children[0].rowSpan",
+        ),
+    ];
+
+    for (grid_json, expected_code, expected_path) in cases {
+        let mut doc = base_doc();
+        doc["pages"][0]["root"] = grid_json.clone();
+        let err = ingest_value(&doc).unwrap_err();
+        assert_eq!(err.code(), expected_code, "grid: {grid_json}");
+        assert_eq!(err.ast_path(), Some(expected_path), "grid: {grid_json}");
+    }
+
+    // Non-finite values tested via direct DocumentSpec construction (JSON cannot represent NaN/Inf).
+    let base_spec: DocumentSpec = serde_json::from_value(base_doc()).unwrap();
+    let non_finite_cases: Vec<(GridSpec, &str)> = vec![
+        (
+            GridSpec {
+                columns: vec![GridColumnTrackSpec::Pt { value: f32::NAN }],
+                rows: None,
+                col_gap: 0.0,
+                row_gap: 0.0,
+                align: Align::Start,
+                valign: Align::Start,
+                label: None,
+                children: vec![],
+            },
+            "pages[0].root.columns[0].value",
+        ),
+        (
+            GridSpec {
+                columns: vec![GridColumnTrackSpec::Fr {
+                    weight: f32::INFINITY,
+                }],
+                rows: None,
+                col_gap: 0.0,
+                row_gap: 0.0,
+                align: Align::Start,
+                valign: Align::Start,
+                label: None,
+                children: vec![],
+            },
+            "pages[0].root.columns[0].weight",
+        ),
+        (
+            GridSpec {
+                columns: vec![GridColumnTrackSpec::Pt { value: 10.0 }],
+                rows: Some(vec![GridRowTrackSpec::Pt {
+                    value: f32::NEG_INFINITY,
+                }]),
+                col_gap: 0.0,
+                row_gap: 0.0,
+                align: Align::Start,
+                valign: Align::Start,
+                label: None,
+                children: vec![],
+            },
+            "pages[0].root.rows[0].value",
+        ),
+        (
+            GridSpec {
+                columns: vec![GridColumnTrackSpec::Pt { value: 10.0 }],
+                rows: Some(vec![GridRowTrackSpec::Fr { weight: f32::NAN }]),
+                col_gap: 0.0,
+                row_gap: 0.0,
+                align: Align::Start,
+                valign: Align::Start,
+                label: None,
+                children: vec![],
+            },
+            "pages[0].root.rows[0].weight",
+        ),
+        (
+            GridSpec {
+                columns: vec![GridColumnTrackSpec::Pt { value: 10.0 }],
+                rows: None,
+                col_gap: f32::INFINITY,
+                row_gap: 0.0,
+                align: Align::Start,
+                valign: Align::Start,
+                label: None,
+                children: vec![],
+            },
+            "pages[0].root.colGap",
+        ),
+        (
+            GridSpec {
+                columns: vec![GridColumnTrackSpec::Pt { value: 10.0 }],
+                rows: None,
+                col_gap: 0.0,
+                row_gap: f32::NAN,
+                align: Align::Start,
+                valign: Align::Start,
+                label: None,
+                children: vec![],
+            },
+            "pages[0].root.rowGap",
+        ),
+    ];
+    for (grid_spec, expected_path) in non_finite_cases {
+        let mut spec = base_spec.clone();
+        let PageEntrySpec::Page(page) = &mut spec.pages[0];
+        page.root = Some(NodeSpec::Grid(grid_spec));
+        let err = validate_document(&spec).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidValue);
+        assert_eq!(err.ast_path(), Some(expected_path));
+    }
+
+    // Pinned rowSpan > 1 starting at or past rows.len() does NOT cross an in-bounds auto row;
+    // Pass 1 accepts (Pass 3 will emit GRID_OUT_OF_BOUNDS), and u32::MAX + span does not overflow.
+    let mut oob_past_auto = base_spec;
+    {
+        let PageEntrySpec::Page(page) = &mut oob_past_auto.pages[0];
+        page.root = Some(NodeSpec::Grid(GridSpec {
+            columns: vec![GridColumnTrackSpec::Fr { weight: 1.0 }],
+            rows: Some(vec![GridRowTrackSpec::Auto {}]),
+            col_gap: 0.0,
+            row_gap: 0.0,
+            align: Align::Start,
+            valign: Align::Start,
+            label: None,
+            children: vec![GridItemSpec {
+                col: Some(0),
+                row: Some(u32::MAX),
+                col_span: 1,
+                row_span: 2,
+                node: NodeSpec::Box(BoxSpec {
+                    width: None,
+                    height: None,
+                    max_width: None,
+                    aspect: None,
+                    padding: None,
+                    fill: None,
+                    stroke: None,
+                    radius: 0.0,
+                    clip: false,
+                    opacity: 1.0,
+                    align: Align::Start,
+                    valign: Align::Start,
+                    theme: None,
+                    label: None,
+                    child: None,
+                }),
+            }],
+        }));
+    }
+    assert!(validate_document(&oob_past_auto).is_ok());
+}
+
+#[test]
+fn s07_grid_pass1_lowers_pinned_auto_empty_preserves_preorder_and_theme_inheritance() {
+    let mut doc = base_doc();
+    doc["pages"][0]["root"] = json!({
+        "type": "box",
+        "theme": "dark",
+        "label": "dark-wrapper",
+        "child": {
+            "type": "grid",
+            "label": "main-grid",
+            "columns": [
+                { "type": "pt", "value": -0.0 },
+                { "type": "fr", "weight": 2.0 }
+            ],
+            "rows": [
+                { "type": "pt", "value": 24.0 },
+                { "type": "fr", "weight": 1.0 },
+                { "type": "auto" }
+            ],
+            "colGap": -0.0,
+            "rowGap": 8.0,
+            "align": "stretch",
+            "valign": "center",
+            "children": [
+                {
+                    "col": 0,
+                    "row": 0,
+                    "colSpan": 1,
+                    "rowSpan": 2,
+                    "node": {
+                        "type": "box",
+                        "fill": { "type": "solid", "color": "darkOnly" },
+                        "child": {
+                            "type": "text",
+                            "textStyle": "darkTitle",
+                            "runs": [{ "type": "text", "text": "A" }]
+                        }
+                    }
+                },
+                {
+                    "col": 1,
+                    "row": 2,
+                    "node": {
+                        "type": "grid",
+                        "label": "empty-nested-grid",
+                        "columns": [{ "type": "pt", "value": 40.0 }],
+                        "children": []
+                    }
+                }
+            ]
+        }
+    });
+
+    let validated = ingest_value(&doc).unwrap();
+    // Pre-order NodeIds: 0=dark-wrapper, 1=main-grid, 2=child0 box, 3=child0 text, 4=empty-nested-grid
+    assert_eq!(validated.node_count(), 5);
+    assert_eq!(
+        validated.node(NodeId::new(0)).unwrap().ast_path,
+        "pages[0].root"
+    );
+    assert_eq!(
+        validated.node(NodeId::new(1)).unwrap().ast_path,
+        "pages[0].root.child"
+    );
+    assert_eq!(
+        validated.node(NodeId::new(2)).unwrap().ast_path,
+        "pages[0].root.child.children[0].node"
+    );
+    assert_eq!(
+        validated.node(NodeId::new(3)).unwrap().ast_path,
+        "pages[0].root.child.children[0].node.child"
+    );
+    assert_eq!(
+        validated.node(NodeId::new(4)).unwrap().ast_path,
+        "pages[0].root.child.children[1].node"
+    );
+    for id in 0..5 {
+        assert_eq!(
+            validated.node(NodeId::new(id)).unwrap().active_theme,
+            ThemeId::new_unchecked("dark".to_owned())
+        );
+    }
+
+    let ValidatedNode::Grid(main_grid) = &validated.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected main grid at node 1");
+    };
+    assert_eq!(
+        main_grid.columns,
+        vec![
+            ValidatedColumnTrack::Pt(Pt::ZERO),
+            ValidatedColumnTrack::Fr(2.0),
+        ]
+    );
+    assert_eq!(
+        main_grid.rows,
+        Some(vec![
+            ValidatedRowTrack::Pt(pt(24.0)),
+            ValidatedRowTrack::Fr(1.0),
+            ValidatedRowTrack::Auto,
+        ])
+    );
+    assert_eq!(main_grid.col_gap.get().to_bits(), 0.0_f32.to_bits());
+    assert_eq!(main_grid.row_gap, pt(8.0));
+    assert_eq!(main_grid.align, Align::Stretch);
+    assert_eq!(main_grid.valign, Align::Center);
+    assert_eq!(
+        main_grid.items,
+        ValidatedGridItems::Pinned(vec![
+            ValidatedPinnedGridItem {
+                col: 0,
+                row: 0,
+                col_span: NonZeroU32::new(1).unwrap(),
+                row_span: NonZeroU32::new(2).unwrap(),
+                node: NodeId::new(2),
+            },
+            ValidatedPinnedGridItem {
+                col: 1,
+                row: 2,
+                col_span: NonZeroU32::new(1).unwrap(),
+                row_span: NonZeroU32::new(1).unwrap(),
+                node: NodeId::new(4),
+            },
+        ])
+    );
+
+    let ValidatedNode::Grid(nested_grid) = &validated.node(NodeId::new(4)).unwrap().kind else {
+        panic!("expected nested grid at node 4");
+    };
+    assert_eq!(nested_grid.rows, None);
+    assert_eq!(nested_grid.items, ValidatedGridItems::Auto(vec![]));
+
+    // Auto-placed grid with colSpan > 1 lowers cleanly to ValidatedGridItems::Auto.
+    let mut auto_doc = base_doc();
+    auto_doc["pages"][0]["root"] = json!({
+        "type": "grid",
+        "columns": [
+            { "type": "fr", "weight": 1.0 },
+            { "type": "fr", "weight": 1.0 }
+        ],
+        "children": [
+            { "colSpan": 2, "node": { "type": "box" } },
+            { "node": { "type": "box" } }
+        ]
+    });
+    let validated_auto = ingest_value(&auto_doc).unwrap();
+    let ValidatedNode::Grid(auto_grid) = &validated_auto.node(NodeId::new(0)).unwrap().kind else {
+        panic!("expected auto grid at node 0");
+    };
+    assert_eq!(
+        auto_grid.items,
+        ValidatedGridItems::Auto(vec![
+            ValidatedAutoGridItem {
+                col_span: NonZeroU32::new(2).unwrap(),
+                node: NodeId::new(1),
+            },
+            ValidatedAutoGridItem {
+                col_span: NonZeroU32::new(1).unwrap(),
+                node: NodeId::new(2),
+            },
+        ])
+    );
 }

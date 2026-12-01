@@ -111,13 +111,50 @@ pub struct FlexItemSpec {
     pub node: NodeSpec,
 }
 
-/// Canonical v0 layout AST node.
+/// Column track sizing specification inside `grid` (`auto` columns are omitted in v1).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+pub enum GridColumnTrackSpec {
+    Pt { value: f32 },
+    Fr { weight: f32 },
+}
+
+/// Row track sizing specification inside `grid`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+pub enum GridRowTrackSpec {
+    Pt { value: f32 },
+    Fr { weight: f32 },
+    Auto {},
+}
+
+const fn default_grid_span() -> u32 {
+    1
+}
+
+/// Slot wrapper combining parent-owned 2D grid placement with a child layout node.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GridItemSpec {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub col: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub row: Option<u32>,
+    #[serde(default = "default_grid_span")]
+    pub col_span: u32,
+    #[serde(default = "default_grid_span")]
+    pub row_span: u32,
+    pub node: NodeSpec,
+}
+
+/// Canonical layout AST node.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum NodeSpec {
     Box(BoxSpec),
     Stack(StackSpec),
     Row(RowSpec),
+    Grid(GridSpec),
     Text(TextSpec),
     Rule(RuleSpec),
 }
@@ -190,6 +227,26 @@ pub struct RowSpec {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     pub children: Vec<FlexItemSpec>,
+}
+
+/// 2D track grid container.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GridSpec {
+    pub columns: Vec<GridColumnTrackSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rows: Option<Vec<GridRowTrackSpec>>,
+    #[serde(default)]
+    pub col_gap: f32,
+    #[serde(default)]
+    pub row_gap: f32,
+    #[serde(default)]
+    pub align: Align,
+    #[serde(default)]
+    pub valign: Align,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub children: Vec<GridItemSpec>,
 }
 
 /// Styled rich-text leaf.

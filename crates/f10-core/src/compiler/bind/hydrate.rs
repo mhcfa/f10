@@ -257,6 +257,7 @@ pub(super) fn bind_document(
             )?),
             ValidatedNode::Stack(validated_stack) => BoundNode::Stack(validated_stack.clone()),
             ValidatedNode::Row(validated_row) => BoundNode::Row(validated_row.clone()),
+            ValidatedNode::Grid(validated_grid) => BoundNode::Grid(validated_grid.clone()),
             ValidatedNode::Text(validated_text) => {
                 let page_ctx = PageNumberContext {
                     page_number: &page.page_number,

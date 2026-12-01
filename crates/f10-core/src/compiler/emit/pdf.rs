@@ -1,4 +1,4 @@
-//! Pure in-memory `krilla 0.8` PDF renderer for v0 primitives.
+//! Pure in-memory `krilla 0.8` PDF renderer.
 
 use std::f32::consts::SQRT_2;
 
@@ -20,7 +20,7 @@ use crate::compiler::bind::{
     BoundBox, BoundBoxStroke, BoundDocument, BoundFill, BoundLinkTarget, BoundNode, BoundRule,
     BoundStrokeSide, BoundText,
 };
-use crate::compiler::ingest::ValidatedMetadata;
+use crate::compiler::ingest::{ValidatedGridItems, ValidatedMetadata};
 use crate::compiler::layout::{LaidOutDocument, LaidOutNodeKind};
 use crate::error::F10Error;
 use crate::fonts::FontSet;
@@ -257,6 +257,21 @@ impl EmitContext<'_, '_> {
                 }
                 Ok(())
             }
+            BoundNode::Grid(grid) => {
+                match &grid.items {
+                    ValidatedGridItems::Pinned(items) => {
+                        for item in items {
+                            self.paint_node(item.node, clip_bounds)?;
+                        }
+                    }
+                    ValidatedGridItems::Auto(items) => {
+                        for item in items {
+                            self.paint_node(item.node, clip_bounds)?;
+                        }
+                    }
+                }
+                Ok(())
+            }
             BoundNode::Text(bound_text) => match &laid_out_node.kind {
                 LaidOutNodeKind::Text(paragraph) => {
                     self.paint_text(bound_text, paragraph, laid_out_node.rect, clip_bounds)
@@ -264,6 +279,7 @@ impl EmitContext<'_, '_> {
                 LaidOutNodeKind::Box { .. }
                 | LaidOutNodeKind::Stack
                 | LaidOutNodeKind::Row
+                | LaidOutNodeKind::Grid
                 | LaidOutNodeKind::Rule => Err(F10Error::PdfEmitFailed {
                     reason: format!("layout kind mismatch for text node {node_id}"),
                 }),

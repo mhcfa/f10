@@ -8,8 +8,8 @@ mod tests;
 use indexmap::IndexMap;
 
 use crate::compiler::ingest::{
-    ValidatedDocument, ValidatedEdges, ValidatedGradientPoint, ValidatedMetadata, ValidatedRow,
-    ValidatedStack,
+    ValidatedDocument, ValidatedEdges, ValidatedGradientPoint, ValidatedGrid, ValidatedMetadata,
+    ValidatedRow, ValidatedStack,
 };
 use crate::error::F10Error;
 use crate::fonts::FontSet;
@@ -180,12 +180,13 @@ pub(crate) struct BoundIndexedNode {
     pub kind: BoundNode,
 }
 
-/// Bound v0 layout AST node payload.
+/// Bound layout AST node payload.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum BoundNode {
     Box(BoundBox),
     Stack(ValidatedStack),
     Row(ValidatedRow),
+    Grid(ValidatedGrid),
     Text(BoundText),
     Rule(BoundRule),
 }

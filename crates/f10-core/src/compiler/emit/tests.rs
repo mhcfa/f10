@@ -2015,3 +2015,226 @@ fn scenario_6_degenerate_geometry_and_pdf_emit_failed_paths() {
     assert_eq!(box_dash_err.code(), ErrorCode::PdfEmitFailed);
     assert_eq!(box_dash_err.ast_path(), None);
 }
+
+// ---------------------------------------------------------------------------
+// S07 Scenario 6: Deterministic Pass 4 PDF emission for grid spreads
+// ---------------------------------------------------------------------------
+
+#[test]
+fn s07_scenario_6_grid_spread_emits_deterministically_with_exact_strokes_rules_and_text() {
+    // 3x3 pinned grid (360 x 180, gap: 0) combining:
+    // - row 0 (`pt 40`): spanned header (col 0..3) with bottom 1pt hairline + wrapped text
+    // - row 1 (`fr 1` = 70pt) & row 2 (`fr 1` = 70pt):
+    //   - col 0 (`pt 120`), row 1..3 (`rowSpan: 2` = 140pt): left rail box with right 1pt hairline + text
+    //   - col 1..3 (`fr 1` = 120pt, `fr 1` = 120pt -> 240pt), row 1: right top box with bottom 1pt hairline + wrapped text
+    //   - col 1, row 2: vertical rule (weight 1pt) spanning 70pt
+    //   - col 2, row 2: bottom-right box with text
+    let spec = json!({
+        "defaultPageSize": { "width": 360.0, "height": 180.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "grid-spread",
+            "root": {
+                "type": "grid",
+                "columns": [
+                    { "type": "pt", "value": 120.0 },
+                    { "type": "fr", "weight": 1.0 },
+                    { "type": "fr", "weight": 1.0 }
+                ],
+                "rows": [
+                    { "type": "pt", "value": 40.0 },
+                    { "type": "fr", "weight": 1.0 },
+                    { "type": "fr", "weight": 1.0 }
+                ],
+                "align": "stretch",
+                "valign": "stretch",
+                "children": [
+                    {
+                        "col": 0,
+                        "row": 0,
+                        "colSpan": 3,
+                        "node": {
+                            "type": "box",
+                            "padding": { "top": 6.0, "right": 8.0, "bottom": 6.0, "left": 8.0 },
+                            "stroke": {
+                                "bottom": { "weight": 1.0, "color": "border", "style": "solid" }
+                            },
+                            "child": {
+                                "type": "text",
+                                "textStyle": "heading",
+                                "runs": [{ "type": "text", "text": "Grid Spread Header" }]
+                            }
+                        }
+                    },
+                    {
+                        "col": 0,
+                        "row": 1,
+                        "rowSpan": 2,
+                        "node": {
+                            "type": "box",
+                            "padding": { "top": 6.0, "right": 8.0, "bottom": 6.0, "left": 8.0 },
+                            "stroke": {
+                                "right": { "weight": 1.0, "color": "border", "style": "solid" }
+                            },
+                            "child": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "Spanned left rail commentary wrapping cleanly across two rows." }]
+                            }
+                        }
+                    },
+                    {
+                        "col": 1,
+                        "row": 1,
+                        "colSpan": 2,
+                        "node": {
+                            "type": "box",
+                            "padding": { "top": 6.0, "right": 8.0, "bottom": 6.0, "left": 8.0 },
+                            "stroke": {
+                                "bottom": { "weight": 1.0, "color": "border", "style": "solid" }
+                            },
+                            "child": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "Top right spanned exhibit panel with wrapped copy." }]
+                            }
+                        }
+                    },
+                    {
+                        "col": 1,
+                        "row": 2,
+                        "node": {
+                            "type": "rule",
+                            "direction": "vertical",
+                            "weight": 1.0,
+                            "color": "ink",
+                            "style": "dashed"
+                        }
+                    },
+                    {
+                        "col": 2,
+                        "row": 2,
+                        "node": {
+                            "type": "box",
+                            "padding": { "top": 6.0, "right": 8.0, "bottom": 6.0, "left": 8.0 },
+                            "child": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "Bottom right metric" }]
+                            }
+                        }
+                    }
+                ]
+            }
+        }]
+    });
+
+    let fonts_a = default_latin_fonts();
+    let fonts_b = default_latin_fonts();
+    let pdf_a = compile_and_emit(&spec, &fonts_a);
+    let pdf_b = compile_and_emit(&spec, &fonts_b);
+    assert_eq!(
+        pdf_a, pdf_b,
+        "grid PDF emission must be bit-for-bit deterministic"
+    );
+
+    let parsed = ParsedPdf::parse(&pdf_a);
+    let page_id = parsed.page_ids()[0];
+
+    let extracted = parsed.extract_page_text(page_id);
+    for expected in [
+        "Grid Spread Header",
+        "Spanned left rail commentary",
+        "Top right spanned exhibit panel",
+        "Bottom right metric",
+    ] {
+        assert!(
+            extracted.contains(expected),
+            "expected extracted text `{extracted}` to contain `{expected}`"
+        );
+    }
+
+    // Verify painted stroke & rule coordinates in exact child-array order:
+    // 0: header bottom stroke (w=1, box 0..360 x 0..40) -> (0, 39.5) .. (360, 39.5)
+    // 1: left rail right stroke (w=1, box 0..120 x 40..180) -> (119.5, 40) .. (119.5, 180)
+    // 2: top-right bottom stroke (w=1, box 120..360 x 40..110) -> (120, 109.5) .. (360, 109.5)
+    // 3: vertical rule (w=1, rect x=120, y=110, w=1, h=70) -> (120.5, 110) .. (120.5, 180), dashed [4, 2]
+    let segments = extract_page_stroked_segments(&parsed, page_id);
+    assert_eq!(
+        segments.len(),
+        4,
+        "expected 3 cell strokes + 1 rule, got {segments:?}"
+    );
+
+    assert_approx(segments[0].x1, 0.0, 0.01, "header bottom x1");
+    assert_approx(segments[0].y1, 39.5, 0.01, "header bottom y1");
+    assert_approx(segments[0].x2, 360.0, 0.01, "header bottom x2");
+    assert_approx(segments[0].y2, 39.5, 0.01, "header bottom y2");
+
+    assert_approx(segments[1].x1, 119.5, 0.01, "left rail right x1");
+    assert_approx(segments[1].y1, 40.0, 0.01, "left rail right y1");
+    assert_approx(segments[1].x2, 119.5, 0.01, "left rail right x2");
+    assert_approx(segments[1].y2, 180.0, 0.01, "left rail right y2");
+
+    assert_approx(segments[2].x1, 120.0, 0.01, "top-right bottom x1");
+    assert_approx(segments[2].y1, 109.5, 0.01, "top-right bottom y1");
+    assert_approx(segments[2].x2, 360.0, 0.01, "top-right bottom x2");
+    assert_approx(segments[2].y2, 109.5, 0.01, "top-right bottom y2");
+
+    assert_approx(segments[3].x1, 120.5, 0.01, "vrule x1");
+    assert_approx(segments[3].y1, 110.0, 0.01, "vrule y1");
+    assert_approx(segments[3].x2, 120.5, 0.01, "vrule x2");
+    assert_approx(segments[3].y2, 180.0, 0.01, "vrule y2");
+    assert_eq!(segments[3].dash, Some((vec![4.0, 2.0], 0.0)));
+
+    // Auto-placed grid also paints children in ascending child-array order.
+    let auto_spec = json!({
+        "defaultPageSize": { "width": 200.0, "height": 100.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "grid",
+                "columns": [
+                    { "type": "fr", "weight": 1.0 },
+                    { "type": "fr", "weight": 1.0 }
+                ],
+                "align": "stretch",
+                "valign": "stretch",
+                "children": [
+                    {
+                        "node": {
+                            "type": "box",
+                            "height": 40.0,
+                            "child": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "Alpha" }]
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "rule",
+                            "direction": "vertical",
+                            "weight": 1.0,
+                            "color": "ink"
+                        }
+                    }
+                ]
+            }
+        }]
+    });
+    let auto_pdf = compile_and_emit(&auto_spec, &fonts_a);
+    let auto_parsed = ParsedPdf::parse(&auto_pdf);
+    let auto_page = auto_parsed.page_ids()[0];
+    assert_eq!(auto_parsed.extract_page_text(auto_page), "Alpha");
+    let auto_segs = extract_page_stroked_segments(&auto_parsed, auto_page);
+    assert_eq!(auto_segs.len(), 1);
+    assert_approx(auto_segs[0].x1, 100.5, 0.01, "auto stretched vrule x1");
+    assert_approx(auto_segs[0].y1, 0.0, 0.01, "auto stretched vrule y1");
+    assert_approx(auto_segs[0].y2, 40.0, 0.01, "auto stretched vrule y2");
+}
