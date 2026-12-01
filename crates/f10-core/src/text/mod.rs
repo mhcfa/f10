@@ -68,15 +68,20 @@ pub trait FontMeasurer {
 /// Intrinsic unwrapped/min-wrapped width bounds for a paragraph.
 #[cfg_attr(
     not(test),
-    expect(
-        dead_code,
-        reason = "Consumed by S05 layout solver and S06 PDF emitter"
-    )
+    expect(dead_code, reason = "Consumed by future table layout solver (S11)")
 )]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ContentWidths {
     pub min: Pt,
     pub max: Pt,
+}
+
+/// Horizontal width constraint passed to `TextShaper::shape_paragraph`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TextWidthConstraint {
+    Unbounded,
+    Loose(Pt),
+    Tight(Pt),
 }
 
 /// Shaping-only run style decoupled from Pass 2 `BoundRunStyle` / `FontStackId`.
@@ -122,10 +127,7 @@ pub(crate) struct ShapedParagraph {
 impl ShapedParagraph {
     #[cfg_attr(
         not(test),
-        expect(
-            dead_code,
-            reason = "Consumed by S05 layout solver and S06 PDF emitter"
-        )
+        expect(dead_code, reason = "Consumed by S06 PDF emitter and S09 list layout")
     )]
     pub(crate) fn first_baseline(&self) -> Option<Pt> {
         self.lines.first().map(|line| line.baseline)

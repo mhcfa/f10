@@ -9,7 +9,7 @@ use crate::spec::TextAlign;
 use crate::text::{
     CAP_HEIGHT_FALLBACK_RATIO, ContentWidths, FontMeasurer, MissingGlyph, ParagraphSpec,
     SUPERSCRIPT_BASELINE_SHIFT_RATIO, SUPERSCRIPT_SIZE_SCALE, ShapedParagraph, ShapingRun,
-    ShapingRunStyle, TextMeasureStyle, TextShaper, cap_height_pt,
+    ShapingRunStyle, TextMeasureStyle, TextShaper, TextWidthConstraint, cap_height_pt,
 };
 
 fn pt(value: f32) -> Pt {
@@ -376,7 +376,7 @@ fn scenario_1_hermetic_shaping_and_bit_for_bit_determinism() {
         runs: &runs,
     };
 
-    let first = reused.shape_paragraph(&spec, Some(pt(120.0)));
+    let first = reused.shape_paragraph(&spec, TextWidthConstraint::Tight(pt(120.0)));
     assert!(!first.lines.is_empty());
     assert!(first.width.is_positive());
     assert!(first.missing_glyphs.is_empty());
@@ -393,11 +393,11 @@ fn scenario_1_hermetic_shaping_and_bit_for_bit_determinism() {
             align: mono_align,
             runs: &mono_runs,
         },
-        Some(pt(40.0)),
+        TextWidthConstraint::Tight(pt(40.0)),
     );
 
-    let second = reused.shape_paragraph(&spec, Some(pt(120.0)));
-    let from_fresh = fresh.shape_paragraph(&spec, Some(pt(120.0)));
+    let second = reused.shape_paragraph(&spec, TextWidthConstraint::Tight(pt(120.0)));
+    let from_fresh = fresh.shape_paragraph(&spec, TextWidthConstraint::Tight(pt(120.0)));
     assert_eq!(first, second);
     assert_eq!(first, from_fresh);
 
@@ -427,7 +427,7 @@ fn scenario_1_hermetic_shaping_and_bit_for_bit_determinism() {
             }
         );
 
-        let shaped = empty_shaper.shape_paragraph(&os_spec, None);
+        let shaped = empty_shaper.shape_paragraph(&os_spec, TextWidthConstraint::Unbounded);
         assert_eq!(shaped.width, Pt::ZERO);
         let total_glyph_runs: usize = shaped.lines.iter().map(|line| line.glyph_runs.len()).sum();
         assert_eq!(total_glyph_runs, 0, "expected zero faces for {os_family}");
@@ -468,7 +468,7 @@ fn scenario_2_tabular_numeral_exact_digit_parity() {
                 align: prop_align,
                 runs: &prop_runs,
             },
-            None,
+            TextWidthConstraint::Unbounded,
         );
         let mut prop_ms = measure_style(&families, 10.0);
         prop_ms.tnum = false;
@@ -488,7 +488,7 @@ fn scenario_2_tabular_numeral_exact_digit_parity() {
                 align: tnum_align,
                 runs: &tnum_runs,
             },
-            None,
+            TextWidthConstraint::Unbounded,
         );
         let mut tnum_ms = measure_style(&families, 10.0);
         tnum_ms.tnum = true;
@@ -542,7 +542,7 @@ fn scenario_3_intrinsic_widths_wrapping_alignment_spacing_newlines_and_empty() {
     assert!(break_widths.min.is_positive());
     assert!(break_widths.min < break_widths.max);
     let mid_width = pt((break_widths.min.get() + break_widths.max.get()) * 0.5);
-    let wrapped = shaper.shape_paragraph(&break_spec, Some(mid_width));
+    let wrapped = shaper.shape_paragraph(&break_spec, TextWidthConstraint::Tight(mid_width));
     assert_eq!(wrapped.lines.len(), 2);
     assert_eq!(wrapped.height, pt(28.0));
 
@@ -560,7 +560,8 @@ fn scenario_3_intrinsic_widths_wrapping_alignment_spacing_newlines_and_empty() {
         assert_eq!(cw.min, cw.max, "expected min == max for {indivisible:?}");
         assert!(cw.max.is_positive());
 
-        let narrow = shaper.shape_paragraph(&spec, Some(pt(cw.max.get() * 0.5)));
+        let narrow =
+            shaper.shape_paragraph(&spec, TextWidthConstraint::Tight(pt(cw.max.get() * 0.5)));
         assert_eq!(
             narrow.lines.len(),
             1,
@@ -592,8 +593,8 @@ fn scenario_3_intrinsic_widths_wrapping_alignment_spacing_newlines_and_empty() {
     let spaced_cw = shaper.measure_content_widths(&spaced_spec);
     assert!(spaced_cw.max > tight_cw.max);
 
-    let tight_shaped = shaper.shape_paragraph(&tight_spec, None);
-    let spaced_shaped = shaper.shape_paragraph(&spaced_spec, None);
+    let tight_shaped = shaper.shape_paragraph(&tight_spec, TextWidthConstraint::Unbounded);
+    let spaced_shaped = shaper.shape_paragraph(&spaced_spec, TextWidthConstraint::Unbounded);
     assert!(spaced_shaped.width > tight_shaped.width);
     let tight_glyphs = &tight_shaped.lines[0].glyph_runs[0].glyphs;
     let spaced_glyphs = &spaced_shaped.lines[0].glyph_runs[0].glyphs;
@@ -623,7 +624,7 @@ fn scenario_3_intrinsic_widths_wrapping_alignment_spacing_newlines_and_empty() {
             align: TextAlign::Start,
             runs: &align_runs,
         },
-        Some(fit_width),
+        TextWidthConstraint::Tight(fit_width),
     );
     let center_fit = shaper.shape_paragraph(
         &ParagraphSpec {
@@ -632,7 +633,7 @@ fn scenario_3_intrinsic_widths_wrapping_alignment_spacing_newlines_and_empty() {
             align: TextAlign::Center,
             runs: &align_runs,
         },
-        Some(fit_width),
+        TextWidthConstraint::Tight(fit_width),
     );
     let end_fit = shaper.shape_paragraph(
         &ParagraphSpec {
@@ -641,7 +642,7 @@ fn scenario_3_intrinsic_widths_wrapping_alignment_spacing_newlines_and_empty() {
             align: TextAlign::End,
             runs: &align_runs,
         },
-        Some(fit_width),
+        TextWidthConstraint::Tight(fit_width),
     );
     let line_w = start_fit.lines[0].visible_advance.get();
     assert_eq!(start_fit.lines[0].offset_x, Pt::ZERO);
@@ -663,7 +664,7 @@ fn scenario_3_intrinsic_widths_wrapping_alignment_spacing_newlines_and_empty() {
                 align,
                 runs: &align_runs,
             },
-            Some(overflow_max),
+            TextWidthConstraint::Tight(overflow_max),
         );
         assert_eq!(overflowed.lines.len(), 1);
         assert_eq!(overflowed.lines[0].offset_x, Pt::ZERO);
@@ -684,7 +685,7 @@ fn scenario_3_intrinsic_widths_wrapping_alignment_spacing_newlines_and_empty() {
             align: TextAlign::Center,
             runs: &multi_runs,
         },
-        None,
+        TextWidthConstraint::Unbounded,
     );
     assert_eq!(unbounded_center.lines.len(), 2);
     assert!(unbounded_center.lines[0].offset_x.is_positive());
@@ -701,7 +702,7 @@ fn scenario_3_intrinsic_widths_wrapping_alignment_spacing_newlines_and_empty() {
                 align,
                 runs: &runs,
             },
-            None,
+            TextWidthConstraint::Unbounded,
         );
         assert_eq!(shaped.lines.len(), 2, "expected 2 lines for {text:?}");
         assert_eq!(shaped.height, pt(30.0));
@@ -736,7 +737,8 @@ fn scenario_3_intrinsic_widths_wrapping_alignment_spacing_newlines_and_empty() {
                 max: Pt::ZERO
             }
         );
-        let empty_shaped = shaper.shape_paragraph(&empty_spec, Some(pt(100.0)));
+        let empty_shaped =
+            shaper.shape_paragraph(&empty_spec, TextWidthConstraint::Tight(pt(100.0)));
         assert_eq!(empty_shaped.text, "");
         assert_eq!(empty_shaped.width, Pt::ZERO);
         assert_eq!(empty_shaped.height, Pt::ZERO);
@@ -807,7 +809,7 @@ fn scenario_4_rich_runs_ligatures_kerning_and_superscript_leading_invariance() {
             align: TextAlign::Start,
             runs: &rich_runs,
         },
-        None,
+        TextWidthConstraint::Unbounded,
     );
     assert_eq!(rich.lines.len(), 1);
     let gr = &rich.lines[0].glyph_runs;
@@ -865,7 +867,7 @@ fn scenario_4_rich_runs_ligatures_kerning_and_superscript_leading_invariance() {
             align: plain_align,
             runs: &plain_runs,
         },
-        None,
+        TextWidthConstraint::Unbounded,
     );
     assert_eq!(rich.lines[0].top, plain.lines[0].top);
     assert_eq!(rich.lines[0].height, plain.lines[0].height);
@@ -881,7 +883,7 @@ fn scenario_4_rich_runs_ligatures_kerning_and_superscript_leading_invariance() {
             align: office_align,
             runs: &office_runs,
         },
-        None,
+        TextWidthConstraint::Unbounded,
     );
     let office_glyphs = &office.lines[0].glyph_runs[0].glyphs;
     assert_eq!(
@@ -905,7 +907,7 @@ fn scenario_4_rich_runs_ligatures_kerning_and_superscript_leading_invariance() {
             align: fi_align,
             runs: &fi_unsplit_runs,
         },
-        None,
+        TextWidthConstraint::Unbounded,
     );
     let fi_split_runs = [
         ShapingRun {
@@ -928,7 +930,7 @@ fn scenario_4_rich_runs_ligatures_kerning_and_superscript_leading_invariance() {
             align: TextAlign::Start,
             runs: &fi_split_runs,
         },
-        None,
+        TextWidthConstraint::Unbounded,
     );
     assert_eq!(fi_unsplit.lines[0].glyph_runs[0].glyphs.len(), 1);
     assert_eq!(fi_split.lines[0].glyph_runs.len(), 1);
@@ -968,7 +970,7 @@ fn scenario_4_rich_runs_ligatures_kerning_and_superscript_leading_invariance() {
             align: TextAlign::Start,
             runs: &office_split_runs,
         },
-        None,
+        TextWidthConstraint::Unbounded,
     );
     assert_eq!(office_split.lines[0].glyph_runs.len(), 2);
     let run_a = &office_split.lines[0].glyph_runs[0];
@@ -1016,7 +1018,7 @@ fn scenario_4_rich_runs_ligatures_kerning_and_superscript_leading_invariance() {
             align: TextAlign::Start,
             runs: &av_split_runs,
         },
-        None,
+        TextWidthConstraint::Unbounded,
     );
     assert_eq!(av_split.lines[0].glyph_runs.len(), 2);
     assert_eq!(av_split.lines[0].glyph_runs[0].run_index, 1);
@@ -1037,7 +1039,7 @@ fn scenario_4_rich_runs_ligatures_kerning_and_superscript_leading_invariance() {
             align: TextAlign::Start,
             runs: &base_runs,
         },
-        None,
+        TextWidthConstraint::Unbounded,
     );
     assert_eq!(baseline_para.lines.len(), 3);
 
@@ -1089,7 +1091,7 @@ fn scenario_4_rich_runs_ligatures_kerning_and_superscript_leading_invariance() {
             align: TextAlign::Start,
             runs: &sup_runs,
         },
-        None,
+        TextWidthConstraint::Unbounded,
     );
 
     assert_eq!(sup_para.lines.len(), 3);
@@ -1164,7 +1166,7 @@ fn scenario_5_per_line_inline_link_span_tracking() {
         runs: &link_runs,
     };
 
-    let single_line = shaper.shape_paragraph(&link_spec, None);
+    let single_line = shaper.shape_paragraph(&link_spec, TextWidthConstraint::Unbounded);
     assert_eq!(single_line.lines.len(), 1);
     assert_eq!(single_line.lines[0].link_spans.len(), 1);
     let merged = single_line.lines[0].link_spans[0];
@@ -1176,7 +1178,7 @@ fn scenario_5_per_line_inline_link_span_tracking() {
 
     // Narrow width forcing a wrap after "Visit our " so line 0 has hanging wrap-trailing space.
     let wrap_width = pt(single_line.width.get() * 0.55);
-    let wrapped = shaper.shape_paragraph(&link_spec, Some(wrap_width));
+    let wrapped = shaper.shape_paragraph(&link_spec, TextWidthConstraint::Tight(wrap_width));
     assert_eq!(wrapped.lines.len(), 2);
 
     let line0 = &wrapped.lines[0];
@@ -1222,7 +1224,7 @@ fn scenario_5_per_line_inline_link_span_tracking() {
             align: TextAlign::Start,
             runs: &adjacent_runs,
         },
-        None,
+        TextWidthConstraint::Unbounded,
     );
     assert_eq!(adjacent.lines.len(), 1);
     let spans = &adjacent.lines[0].link_spans;
@@ -1242,7 +1244,7 @@ fn scenario_5_per_line_inline_link_span_tracking() {
             align: TextAlign::Center,
             runs: &adjacent_runs,
         },
-        Some(pt(200.0)),
+        TextWidthConstraint::Tight(pt(200.0)),
     );
     let c_spans = &centered_adjacent.lines[0].link_spans;
     assert_eq!(c_spans.len(), 2);
@@ -1278,7 +1280,7 @@ fn scenario_5_per_line_inline_link_span_tracking() {
             align: TextAlign::Start,
             runs: &separated_runs,
         },
-        None,
+        TextWidthConstraint::Unbounded,
     );
     assert_eq!(separated.lines[0].link_spans.len(), 2);
     assert!(
@@ -1312,7 +1314,7 @@ fn scenario_5_per_line_inline_link_span_tracking() {
             align: TextAlign::Start,
             runs: &rtl_runs,
         },
-        Some(pt(30.0)),
+        TextWidthConstraint::Tight(pt(30.0)),
     );
     assert!(rtl_start.missing_glyphs.is_empty());
     assert_eq!(rtl_start.lines.len(), 2);
@@ -1361,7 +1363,7 @@ fn scenario_5_per_line_inline_link_span_tracking() {
             align: TextAlign::End,
             runs: &rtl_runs,
         },
-        Some(pt(30.0)),
+        TextWidthConstraint::Tight(pt(30.0)),
     );
     assert_eq!(rtl_end.lines.len(), 2);
     assert_eq!(rtl_end.lines[0].offset_x, pt(-6.0));
@@ -1403,7 +1405,7 @@ fn scenario_6_multi_face_cjk_ttc_shaping_and_fallback() {
         runs: &runs,
     };
 
-    let unbounded = shaper.shape_paragraph(&spec, None);
+    let unbounded = shaper.shape_paragraph(&spec, TextWidthConstraint::Unbounded);
     assert!(unbounded.missing_glyphs.is_empty());
     assert_eq!(unbounded.lines.len(), 1);
     assert_eq!(unbounded.lines[0].glyph_runs.len(), 2);
@@ -1432,7 +1434,8 @@ fn scenario_6_multi_face_cjk_ttc_shaping_and_fallback() {
 
     // Narrow max_width wraps CJK characters across multiple lines.
     let single_cjk_adv = cjk_run.glyphs[0].x_advance.get();
-    let wrapped = shaper.shape_paragraph(&spec, Some(pt(single_cjk_adv * 2.1)));
+    let wrapped =
+        shaper.shape_paragraph(&spec, TextWidthConstraint::Tight(pt(single_cjk_adv * 2.1)));
     assert!(wrapped.missing_glyphs.is_empty());
     assert!(
         wrapped.lines.len() >= 2,
@@ -1474,7 +1477,7 @@ fn scenario_7_missing_glyph_detection_and_zero_false_positives() {
             align: cjk_align,
             runs: &cjk_runs,
         },
-        None,
+        TextWidthConstraint::Unbounded,
     );
     let measured_cjk = shaper.measure_text("Hi 世界!", &ms);
     let expected_cjk_missing = vec![
@@ -1524,7 +1527,7 @@ fn scenario_7_missing_glyph_detection_and_zero_false_positives() {
             align: hi_align,
             runs: &hi_runs,
         },
-        None,
+        TextWidthConstraint::Unbounded,
     );
     let measured_empty = empty_shaper.measure_text("Hi", &ms);
     let expected_hi_missing = vec![
@@ -1571,7 +1574,7 @@ fn scenario_7_missing_glyph_detection_and_zero_false_positives() {
             align: sp_align,
             runs: &sp_runs,
         },
-        None,
+        TextWidthConstraint::Unbounded,
     );
     let measured_special = shaper.measure_text(special, &ms);
     assert!(
@@ -1901,7 +1904,7 @@ fn shaped_paragraph_struct_fields_and_first_baseline_round_trip() {
             align: TextAlign::Start,
             runs: &runs,
         },
-        None,
+        TextWidthConstraint::Unbounded,
     );
     assert_eq!(shaped.text, "Hello");
     assert_eq!(shaped.lines.len(), 1);
@@ -1947,7 +1950,7 @@ fn non_positive_leading_and_superscript_size_clamp_consistently() {
             align: TextAlign::Start,
             runs: &runs,
         },
-        None,
+        TextWidthConstraint::Unbounded,
     );
 
     assert_eq!(shaped.lines.len(), 1);
@@ -1967,4 +1970,302 @@ fn non_positive_leading_and_superscript_size_clamp_consistently() {
     // Clamping negative leading to 0pt preserves valid non-negative link rect construction.
     assert_eq!(line.link_spans.len(), 1);
     assert_eq!(line.link_spans[0].rect.height(), Pt::ZERO);
+}
+
+// ---------------------------------------------------------------------------
+// S05 Scenario 1: TextWidthConstraint alignment fidelity (Unbounded, Loose, Tight)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn scenario_9_text_width_constraint_alignment_fidelity_ltr_and_rtl() {
+    let fonts = default_latin_font_set();
+    let shaper = TextShaper::new(&fonts);
+    let sans = ["Instrument Sans"];
+    let style = sans_run_style(&sans, 10.0);
+
+    // (a) LTR multi-line `"Hi\nLonger line"` (linked) under Tight(200), Loose(200), and Unbounded.
+    let ltr_runs = [ShapingRun {
+        text: "Hi\nLonger line",
+        style,
+        run_index: 0,
+        link_index: Some(0),
+    }];
+    let ref_ltr = shaper.shape_paragraph(
+        &ParagraphSpec {
+            base_style: style,
+            leading: pt(14.0),
+            align: TextAlign::Start,
+            runs: &ltr_runs,
+        },
+        TextWidthConstraint::Unbounded,
+    );
+    assert_eq!(ref_ltr.lines.len(), 2);
+    let w0 = ref_ltr.lines[0].visible_advance.get();
+    let w1 = ref_ltr.lines[1].visible_advance.get();
+    assert!(w0 < w1);
+    assert!(w1 < 200.0);
+    assert_eq!(ref_ltr.width, ref_ltr.lines[1].visible_advance);
+
+    for align in [TextAlign::Start, TextAlign::Center, TextAlign::End] {
+        let spec = ParagraphSpec {
+            base_style: style,
+            leading: pt(14.0),
+            align,
+            runs: &ltr_runs,
+        };
+        let tight = shaper.shape_paragraph(&spec, TextWidthConstraint::Tight(pt(200.0)));
+        let loose = shaper.shape_paragraph(&spec, TextWidthConstraint::Loose(pt(200.0)));
+        let unbounded = shaper.shape_paragraph(&spec, TextWidthConstraint::Unbounded);
+
+        // Fitting Loose(200) matches Unbounded bit-for-bit and stays strictly inside [0, shaped.width].
+        assert_eq!(loose, unbounded);
+        assert_eq!(tight.width, ref_ltr.width);
+        assert_eq!(loose.width, ref_ltr.width);
+
+        let factor = match align {
+            TextAlign::Start => 0.0_f32,
+            TextAlign::Center => 0.5_f32,
+            TextAlign::End => 1.0_f32,
+        };
+        for (line_idx, line_w) in [w0, w1].into_iter().enumerate() {
+            let expected_tight_x = (200.0 - line_w) * factor;
+            let expected_loose_x = (w1 - line_w) * factor;
+
+            let tl = &tight.lines[line_idx];
+            assert!((tl.offset_x.get() - expected_tight_x).abs() < 1e-4);
+            assert_eq!(tl.glyph_runs[0].x, tl.offset_x);
+            assert_eq!(tl.link_spans[0].rect.x(), tl.offset_x);
+            assert!((tl.link_spans[0].rect.width().get() - tl.visible_advance.get()).abs() < 1e-4);
+            assert!(
+                (tl.link_spans[0].rect.right().unwrap().get() - (expected_tight_x + line_w)).abs()
+                    < 1e-4
+            );
+
+            let ll = &loose.lines[line_idx];
+            assert!((ll.offset_x.get() - expected_loose_x).abs() < 1e-4);
+            assert_eq!(ll.glyph_runs[0].x, ll.offset_x);
+            assert_eq!(ll.link_spans[0].rect.x(), ll.offset_x);
+            assert!(ll.link_spans[0].rect.x() >= Pt::ZERO);
+            assert!(ll.link_spans[0].rect.right().unwrap().get() <= loose.width.get() + 1e-4);
+        }
+    }
+
+    // (b) LTR wrapping under Loose(max) wraps at `max` while aligning against `layout.width()`.
+    let wrap_runs = [ShapingRun {
+        text: "Alpha Beta Gamma",
+        style,
+        run_index: 0,
+        link_index: Some(0),
+    }];
+    let full_w = shaper
+        .shape_paragraph(
+            &ParagraphSpec {
+                base_style: style,
+                leading: pt(14.0),
+                align: TextAlign::Start,
+                runs: &wrap_runs,
+            },
+            TextWidthConstraint::Unbounded,
+        )
+        .width
+        .get();
+    let loose_wrap_bound = pt(full_w * 0.65);
+    let loose_wrapped_end = shaper.shape_paragraph(
+        &ParagraphSpec {
+            base_style: style,
+            leading: pt(14.0),
+            align: TextAlign::End,
+            runs: &wrap_runs,
+        },
+        TextWidthConstraint::Loose(loose_wrap_bound),
+    );
+    assert_eq!(loose_wrapped_end.lines.len(), 2);
+    assert!(loose_wrapped_end.width < loose_wrap_bound);
+    // Widest wrapped line anchors at 0pt; shorter line aligns against `loose_wrapped_end.width`.
+    for line in &loose_wrapped_end.lines {
+        let expected_x = (loose_wrapped_end.width.get() - line.visible_advance.get()).max(0.0);
+        assert!((line.offset_x.get() - expected_x).abs() < 1e-4);
+        assert_eq!(line.glyph_runs[0].x, line.offset_x);
+        assert_eq!(line.link_spans[0].rect.x(), line.offset_x);
+        assert!(
+            line.link_spans[0].rect.right().unwrap().get() <= loose_wrapped_end.width.get() + 1e-4
+        );
+    }
+
+    // (c) Overflowing line under Loose(max): line 0 fits and aligns inside `max`;
+    // overflowing line 1 anchors at 0pt for Start, Center, and End.
+    let overflow_runs = [ShapingRun {
+        text: "Hi\nUnbreakableLongTokenXYZ",
+        style,
+        run_index: 0,
+        link_index: Some(0),
+    }];
+    let token_w = shaper
+        .measure_text("UnbreakableLongTokenXYZ", &measure_style(&sans, 10.0))
+        .width
+        .get();
+    let cap_w = pt(token_w * 0.5);
+    assert!(w0 < cap_w.get());
+    for align in [TextAlign::Start, TextAlign::Center, TextAlign::End] {
+        let shaped = shaper.shape_paragraph(
+            &ParagraphSpec {
+                base_style: style,
+                leading: pt(14.0),
+                align,
+                runs: &overflow_runs,
+            },
+            TextWidthConstraint::Loose(cap_w),
+        );
+        assert_eq!(shaped.lines.len(), 2);
+        assert!(shaped.width > cap_w);
+        let factor = match align {
+            TextAlign::Start => 0.0_f32,
+            TextAlign::Center => 0.5_f32,
+            TextAlign::End => 1.0_f32,
+        };
+        let expected_l0_x = (cap_w.get() - shaped.lines[0].visible_advance.get()) * factor;
+        assert!((shaped.lines[0].offset_x.get() - expected_l0_x).abs() < 1e-4);
+        assert_eq!(shaped.lines[1].offset_x, Pt::ZERO);
+        assert_eq!(shaped.lines[1].glyph_runs[0].x, Pt::ZERO);
+        assert_eq!(shaped.lines[1].link_spans[0].rect.x(), Pt::ZERO);
+    }
+
+    // (d) RTL multi-line and wrapped hanging-space alignment under Tight(200), Loose(200),
+    // Loose(30), and Unbounded across Start / Center / End.
+    let mut rtl_fonts = FontSet::new();
+    rtl_fonts.register(build_synthetic_arabic_font()).unwrap();
+    let rtl_shaper = TextShaper::new(&rtl_fonts);
+    let arabic_families = ["Test Arabic"];
+    let arabic_style = sans_run_style(&arabic_families, 10.0);
+
+    // Line 0: "ا" (6pt), Line 1: "ابت" (18pt).
+    let rtl_multi_runs = [ShapingRun {
+        text: "\u{0627}\n\u{0627}\u{0628}\u{062A}",
+        style: arabic_style,
+        run_index: 0,
+        link_index: Some(0),
+    }];
+    for align in [TextAlign::Start, TextAlign::Center, TextAlign::End] {
+        let spec = ParagraphSpec {
+            base_style: arabic_style,
+            leading: pt(14.0),
+            align,
+            runs: &rtl_multi_runs,
+        };
+        let tight = rtl_shaper.shape_paragraph(&spec, TextWidthConstraint::Tight(pt(200.0)));
+        let loose = rtl_shaper.shape_paragraph(&spec, TextWidthConstraint::Loose(pt(200.0)));
+        let unbounded = rtl_shaper.shape_paragraph(&spec, TextWidthConstraint::Unbounded);
+
+        assert_eq!(loose, unbounded);
+        assert_eq!(loose.width, pt(18.0));
+        assert_eq!(tight.width, pt(18.0));
+
+        // RTL: Start -> right (factor 1.0), Center -> 0.5, End -> left (factor 0.0).
+        let factor = match align {
+            TextAlign::Start => 1.0_f32,
+            TextAlign::Center => 0.5_f32,
+            TextAlign::End => 0.0_f32,
+        };
+        for (line_idx, vis_w) in [6.0_f32, 18.0_f32].into_iter().enumerate() {
+            let expected_tight_x = pt((200.0 - vis_w) * factor);
+            let expected_loose_x = pt((18.0 - vis_w) * factor);
+
+            assert_eq!(tight.lines[line_idx].offset_x, expected_tight_x);
+            assert_eq!(tight.lines[line_idx].glyph_runs[0].x, expected_tight_x);
+            assert_eq!(
+                tight.lines[line_idx].link_spans[0].rect.x(),
+                expected_tight_x
+            );
+
+            assert_eq!(loose.lines[line_idx].offset_x, expected_loose_x);
+            assert_eq!(loose.lines[line_idx].glyph_runs[0].x, expected_loose_x);
+            assert_eq!(
+                loose.lines[line_idx].link_spans[0].rect.x(),
+                expected_loose_x
+            );
+            assert!(loose.lines[line_idx].link_spans[0].rect.right().unwrap() <= pt(18.0));
+        }
+    }
+
+    // RTL wrapped link under Loose(30pt): hanging space trimmed cleanly inside [0, 18pt],
+    // while Tight(30pt) aligns against 30pt (Start: [12, 30], Center: [6, 24], End: [0, 18]).
+    let rtl_wrap_runs = [ShapingRun {
+        text: "\u{0627}\u{0628}\u{062A} \u{0627}\u{0628}\u{062A}",
+        style: arabic_style,
+        run_index: 0,
+        link_index: Some(0),
+    }];
+    let rtl_loose_start = rtl_shaper.shape_paragraph(
+        &ParagraphSpec {
+            base_style: arabic_style,
+            leading: pt(14.0),
+            align: TextAlign::Start,
+            runs: &rtl_wrap_runs,
+        },
+        TextWidthConstraint::Loose(pt(30.0)),
+    );
+    assert_eq!(rtl_loose_start.width, pt(18.0));
+    assert_eq!(rtl_loose_start.lines.len(), 2);
+    assert_eq!(rtl_loose_start.lines[0].offset_x, pt(-6.0));
+    assert_eq!(rtl_loose_start.lines[0].link_spans[0].rect.x(), Pt::ZERO);
+    assert_eq!(
+        rtl_loose_start.lines[0].link_spans[0].rect.right(),
+        Some(pt(18.0))
+    );
+    assert_eq!(rtl_loose_start.lines[1].offset_x, Pt::ZERO);
+    assert_eq!(rtl_loose_start.lines[1].link_spans[0].rect.x(), Pt::ZERO);
+    assert_eq!(
+        rtl_loose_start.lines[1].link_spans[0].rect.right(),
+        Some(pt(18.0))
+    );
+
+    let rtl_tight_center = rtl_shaper.shape_paragraph(
+        &ParagraphSpec {
+            base_style: arabic_style,
+            leading: pt(14.0),
+            align: TextAlign::Center,
+            runs: &rtl_wrap_runs,
+        },
+        TextWidthConstraint::Tight(pt(30.0)),
+    );
+    assert_eq!(rtl_tight_center.lines[0].offset_x, Pt::ZERO);
+    assert_eq!(rtl_tight_center.lines[0].link_spans[0].rect.x(), pt(6.0));
+    assert_eq!(
+        rtl_tight_center.lines[0].link_spans[0].rect.right(),
+        Some(pt(24.0))
+    );
+    assert_eq!(rtl_tight_center.lines[1].offset_x, pt(6.0));
+    assert_eq!(rtl_tight_center.lines[1].link_spans[0].rect.x(), pt(6.0));
+    assert_eq!(
+        rtl_tight_center.lines[1].link_spans[0].rect.right(),
+        Some(pt(24.0))
+    );
+
+    // Overflowing RTL single word ("ابت" = 18pt under Tight(10pt) and Loose(10pt)) anchors at 0pt.
+    let rtl_overflow_runs = [ShapingRun {
+        text: "\u{0627}\u{0628}\u{062A}",
+        style: arabic_style,
+        run_index: 0,
+        link_index: Some(0),
+    }];
+    for constraint in [
+        TextWidthConstraint::Tight(pt(10.0)),
+        TextWidthConstraint::Loose(pt(10.0)),
+    ] {
+        for align in [TextAlign::Start, TextAlign::Center, TextAlign::End] {
+            let shaped = rtl_shaper.shape_paragraph(
+                &ParagraphSpec {
+                    base_style: arabic_style,
+                    leading: pt(14.0),
+                    align,
+                    runs: &rtl_overflow_runs,
+                },
+                constraint,
+            );
+            assert_eq!(shaped.lines.len(), 1);
+            assert_eq!(shaped.lines[0].offset_x, Pt::ZERO);
+            assert_eq!(shaped.lines[0].glyph_runs[0].x, Pt::ZERO);
+            assert_eq!(shaped.lines[0].link_spans[0].rect.x(), Pt::ZERO);
+        }
+    }
 }

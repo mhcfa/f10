@@ -1,0 +1,111 @@
+//! Pass 3 single-pass constraint layout solver (`BoundDocument` + `FontSet` -> `LaidOutDocument`).
+
+mod solver;
+
+#[cfg(test)]
+mod tests;
+
+use crate::compiler::bind::BoundDocument;
+use crate::diagnostic::Diagnostic;
+use crate::fonts::FontSet;
+use crate::geometry::{Pt, Rect, Size};
+use crate::id::NodeId;
+use crate::text::ShapedParagraph;
+
+/// Solves per-page top-left `pt` geometry and collects sorted Pass 3 diagnostics.
+pub(crate) fn layout_document(doc: &BoundDocument, fonts: &FontSet) -> LayoutOutput {
+    solver::layout_document(doc, fonts)
+}
+
+/// Typed single-axis constraint encoding Core Law 3 (`Tight`, `Loose`, `Unbounded`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AxisConstraint {
+    Tight(Pt),
+    Loose(Pt),
+    Unbounded,
+}
+
+impl AxisConstraint {
+    /// Returns the finite upper bound if this axis is `Tight` or `Loose`.
+    pub(crate) const fn max_bound(self) -> Option<Pt> {
+        match self {
+            Self::Tight(limit) | Self::Loose(limit) => Some(limit),
+            Self::Unbounded => None,
+        }
+    }
+
+    /// Caps this axis with an upper bound (`Tight` stays `Tight`, `Loose`/`Unbounded` become `Loose`).
+    pub(crate) fn cap_max(self, limit: Pt) -> Self {
+        match self {
+            Self::Tight(bound) => Self::Tight(bound.min(limit)),
+            Self::Loose(bound) => Self::Loose(bound.min(limit)),
+            Self::Unbounded => Self::Loose(limit),
+        }
+    }
+}
+
+/// Orthogonal 2D layout constraints passed top-down during `measure`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BoxConstraints {
+    pub width: AxisConstraint,
+    pub height: AxisConstraint,
+}
+
+/// Result of Pass 3 layout: concrete page/node geometry plus deterministically sorted diagnostics.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LayoutOutput {
+    pub layout: LaidOutDocument,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+/// Dense `NodeId`-indexed layout geometry tree paired 1:1 with `BoundDocument`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LaidOutDocument {
+    pub pages: Vec<LaidOutPage>,
+    nodes: Vec<LaidOutNode>,
+}
+
+impl LaidOutDocument {
+    pub(super) fn new(pages: Vec<LaidOutPage>, nodes: Vec<LaidOutNode>) -> Self {
+        Self { pages, nodes }
+    }
+
+    pub(crate) fn nodes(&self) -> &[LaidOutNode] {
+        &self.nodes
+    }
+
+    pub(crate) fn node(&self, id: NodeId) -> Option<&LaidOutNode> {
+        self.nodes.get(id.as_usize())
+    }
+
+    pub(crate) fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
+}
+
+/// Laid-out page entry matching its corresponding `BoundPage` 1:1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LaidOutPage {
+    pub page_index: usize,
+    pub size: Size,
+    pub root: Option<NodeId>,
+}
+
+/// Concrete top-left `pt` geometry for a single `NodeId`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LaidOutNode {
+    pub id: NodeId,
+    pub rect: Rect,
+    pub content_size: Size,
+    pub kind: LaidOutNodeKind,
+}
+
+/// Node-kind-specific layout payload (semantic AST properties remain in `BoundDocument`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LaidOutNodeKind {
+    Box { inner_rect: Rect },
+    Stack,
+    Row,
+    Text(ShapedParagraph),
+    Rule,
+}
