@@ -170,6 +170,7 @@ pub enum NodeSpec {
     Grid(GridSpec),
     Layer(LayerSpec),
     Text(TextSpec),
+    List(ListSpec),
     Rule(RuleSpec),
 }
 
@@ -284,6 +285,66 @@ pub struct TextSpec {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     pub runs: Vec<InlineSpec>,
+}
+
+const fn default_number_start() -> u32 {
+    1
+}
+
+fn default_number_suffix() -> String {
+    ".".to_owned()
+}
+
+/// Marker configuration for `list` leaves.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+pub enum ListMarkerSpec {
+    Disc {
+        size: f32,
+    },
+    Square {
+        size: f32,
+    },
+    Dash {
+        width: f32,
+        thickness: f32,
+    },
+    Number {
+        #[serde(default = "default_number_start")]
+        start: u32,
+        #[serde(default = "default_number_suffix")]
+        suffix: String,
+    },
+}
+
+/// Recursive item entry inside a `list` leaf.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ListItemSpec {
+    pub runs: Vec<InlineSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<ListItemSpec>,
+}
+
+/// Structured bulleted or numbered list leaf.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ListSpec {
+    pub text_style: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    pub marker: ListMarkerSpec,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub marker_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub marker_text_style: Option<String>,
+    pub indent: f32,
+    pub sub_indent: f32,
+    #[serde(default)]
+    pub item_gap: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub items: Vec<ListItemSpec>,
 }
 
 /// Explicit horizontal or vertical divider leaf.

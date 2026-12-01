@@ -10,10 +10,11 @@ use crate::compiler::ingest::{
     IndexedNode, ValidatedAutoGridItem, ValidatedBox, ValidatedBoxStroke, ValidatedBoxStrokeSides,
     ValidatedColumnTrack, ValidatedDocument, ValidatedEdges, ValidatedFill, ValidatedFlexItem,
     ValidatedGradientPoint, ValidatedGradientStop, ValidatedGrid, ValidatedGridItems,
-    ValidatedInline, ValidatedLayer, ValidatedLayerItem, ValidatedLinkTarget, ValidatedMetadata,
-    ValidatedNode, ValidatedPage, ValidatedPinnedGridItem, ValidatedRow, ValidatedRowTrack,
-    ValidatedRule, ValidatedSlotSize, ValidatedSpanStyle, ValidatedStack, ValidatedStrokeSide,
-    ValidatedText, ValidatedTextStyle, ValidatedTheme,
+    ValidatedInline, ValidatedLayer, ValidatedLayerItem, ValidatedLinkTarget, ValidatedList,
+    ValidatedListItem, ValidatedListMarker, ValidatedMetadata, ValidatedNode, ValidatedPage,
+    ValidatedPinnedGridItem, ValidatedRow, ValidatedRowTrack, ValidatedRule, ValidatedSlotSize,
+    ValidatedSpanStyle, ValidatedStack, ValidatedStrokeSide, ValidatedText, ValidatedTextStyle,
+    ValidatedTheme,
 };
 use crate::error::{F10Error, NestedInlineKind};
 use crate::geometry::{Pt, Size};
@@ -21,9 +22,10 @@ use crate::id::NodeId;
 use crate::spec::{
     BoxSpec, BoxStrokeSpec, ColorId, ColorSpec, DocumentMetadata, DocumentSpec, EdgesSpec,
     FillSpec, FlexItemSpec, FontRoleId, GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec,
-    GridSpec, InlineSpec, LayerSpec, NodeSpec, PageEntrySpec, PageId, PageSizeSpec, PageSpec, Rgba,
-    RowSpec, RuleSpec, SlotSizeSpec, SpanStyleSpec, StackSpec, StrokeSideSpec, TextSpec,
-    TextStyleId, TextStyleSpec, ThemeId, ThemeSpec,
+    GridSpec, InlineSpec, LayerSpec, ListItemSpec, ListMarkerSpec, ListSpec, NodeSpec,
+    PageEntrySpec, PageId, PageSizeSpec, PageSpec, Rgba, RowSpec, RuleSpec, SlotSizeSpec,
+    SpanStyleSpec, StackSpec, StrokeSideSpec, TextSpec, TextStyleId, TextStyleSpec, ThemeId,
+    ThemeSpec,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -274,6 +276,15 @@ impl<'a> IngestBuilder<'a> {
                     label,
                     parent_theme.id.clone(),
                     ValidatedNode::Text(validated_text),
+                )
+            }
+            NodeSpec::List(list_spec) => {
+                let (label, validated_list) =
+                    self.validate_list(list_spec, &ast_path, parent_theme)?;
+                (
+                    label,
+                    parent_theme.id.clone(),
+                    ValidatedNode::List(validated_list),
                 )
             }
             NodeSpec::Rule(rule_spec) => {
@@ -717,21 +728,11 @@ impl<'a> IngestBuilder<'a> {
         active_theme: ActiveTheme<'a>,
     ) -> Result<(Option<String>, ValidatedText), F10Error> {
         let label = validate_optional_label(spec.label.as_deref(), ast_path)?;
-
-        let style_path = format!("{ast_path}.textStyle");
-        validate_non_empty_identifier(&spec.text_style, &style_path)?;
-        if !active_theme
-            .theme
-            .text_styles
-            .contains_key(spec.text_style.as_str())
-        {
-            return Err(F10Error::UnknownTextStyle {
-                ast_path: style_path,
-                theme: active_theme.id.as_str().to_owned(),
-                style: spec.text_style.clone(),
-            });
-        }
-        let text_style = TextStyleId::new_unchecked(spec.text_style.clone());
+        let text_style = validate_text_style_ref(
+            &spec.text_style,
+            active_theme,
+            &format!("{ast_path}.textStyle"),
+        )?;
 
         let color = match &spec.color {
             Some(raw_color) => Some(validate_color_spec(
@@ -759,6 +760,99 @@ impl<'a> IngestBuilder<'a> {
                 runs,
             },
         ))
+    }
+
+    fn validate_list(
+        &self,
+        spec: &ListSpec,
+        ast_path: &str,
+        active_theme: ActiveTheme<'a>,
+    ) -> Result<(Option<String>, ValidatedList), F10Error> {
+        let label = validate_optional_label(spec.label.as_deref(), ast_path)?;
+        let text_style = validate_text_style_ref(
+            &spec.text_style,
+            active_theme,
+            &format!("{ast_path}.textStyle"),
+        )?;
+
+        let color = match &spec.color {
+            Some(raw_color) => Some(validate_color_spec(
+                raw_color,
+                active_theme.id,
+                &active_theme.theme.colors,
+                &format!("{ast_path}.color"),
+            )?),
+            None => None,
+        };
+
+        let marker = validate_list_marker(&spec.marker, &format!("{ast_path}.marker"))?;
+
+        let marker_color = match &spec.marker_color {
+            Some(raw_color) => Some(validate_color_spec(
+                raw_color,
+                active_theme.id,
+                &active_theme.theme.colors,
+                &format!("{ast_path}.markerColor"),
+            )?),
+            None => None,
+        };
+
+        let marker_text_style = match &spec.marker_text_style {
+            Some(raw_style) => Some(validate_text_style_ref(
+                raw_style,
+                active_theme,
+                &format!("{ast_path}.markerTextStyle"),
+            )?),
+            None => None,
+        };
+
+        let indent = validate_non_negative_pt(spec.indent, &format!("{ast_path}.indent"))?;
+        let sub_indent =
+            validate_non_negative_pt(spec.sub_indent, &format!("{ast_path}.subIndent"))?;
+        let item_gap = validate_non_negative_pt(spec.item_gap, &format!("{ast_path}.itemGap"))?;
+
+        let items =
+            self.validate_list_items(&spec.items, &format!("{ast_path}.items"), active_theme)?;
+
+        Ok((
+            label,
+            ValidatedList {
+                text_style,
+                color,
+                marker,
+                marker_color,
+                marker_text_style,
+                indent,
+                sub_indent,
+                item_gap,
+                items,
+            },
+        ))
+    }
+
+    fn validate_list_items(
+        &self,
+        items: &[ListItemSpec],
+        items_path: &str,
+        active_theme: ActiveTheme<'a>,
+    ) -> Result<Vec<ValidatedListItem>, F10Error> {
+        let mut validated = Vec::with_capacity(items.len());
+        for (idx, item) in items.iter().enumerate() {
+            let item_path = format!("{items_path}[{idx}]");
+            let runs = self.validate_inlines(
+                &item.runs,
+                &format!("{item_path}.runs"),
+                active_theme,
+                InlineAncestors::default(),
+            )?;
+            let children = self.validate_list_items(
+                &item.children,
+                &format!("{item_path}.children"),
+                active_theme,
+            )?;
+            validated.push(ValidatedListItem { runs, children });
+        }
+        Ok(validated)
     }
 
     fn validate_inlines(
@@ -902,6 +996,55 @@ impl<'a> IngestBuilder<'a> {
             validated.push(item);
         }
         Ok(validated)
+    }
+}
+
+fn validate_text_style_ref(
+    raw_style: &str,
+    active_theme: ActiveTheme<'_>,
+    ast_path: &str,
+) -> Result<TextStyleId, F10Error> {
+    validate_non_empty_identifier(raw_style, ast_path)?;
+    if !active_theme.theme.text_styles.contains_key(raw_style) {
+        return Err(F10Error::UnknownTextStyle {
+            ast_path: ast_path.to_owned(),
+            theme: active_theme.id.as_str().to_owned(),
+            style: raw_style.to_owned(),
+        });
+    }
+    Ok(TextStyleId::new_unchecked(raw_style.to_owned()))
+}
+
+fn validate_list_marker(
+    spec: &ListMarkerSpec,
+    marker_path: &str,
+) -> Result<ValidatedListMarker, F10Error> {
+    match spec {
+        ListMarkerSpec::Disc { size } => Ok(ValidatedListMarker::Disc {
+            size: validate_positive_pt(*size, &format!("{marker_path}.size"))?,
+        }),
+        ListMarkerSpec::Square { size } => Ok(ValidatedListMarker::Square {
+            size: validate_positive_pt(*size, &format!("{marker_path}.size"))?,
+        }),
+        ListMarkerSpec::Dash { width, thickness } => Ok(ValidatedListMarker::Dash {
+            width: validate_positive_pt(*width, &format!("{marker_path}.width"))?,
+            thickness: validate_positive_pt(*thickness, &format!("{marker_path}.thickness"))?,
+        }),
+        ListMarkerSpec::Number { start, suffix } => {
+            let start = NonZeroU32::new(*start).ok_or_else(|| F10Error::InvalidValue {
+                ast_path: format!("{marker_path}.start"),
+                reason: "list marker `start` must be >= 1".to_owned(),
+            })?;
+            check_control_chars(
+                suffix,
+                NewlinePolicy::Forbid,
+                &format!("{marker_path}.suffix"),
+            )?;
+            Ok(ValidatedListMarker::Number {
+                start,
+                suffix: suffix.clone(),
+            })
+        }
     }
 }
 

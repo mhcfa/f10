@@ -13,8 +13,8 @@ pub use id::{ColorId, FontRoleId, PageId, TextStyleId, ThemeId};
 pub use node::{
     Align, BoxSpec, BoxStrokeSpec, Direction, EdgesSpec, FlexItemSpec, GridColumnTrackSpec,
     GridItemSpec, GridRowTrackSpec, GridSpec, InlineSpec, Justify, LayerItemSpec, LayerSpec,
-    NodeSpec, RowSpec, RuleSpec, SlotSizeSpec, SpanStyleSpec, StackSpec, StrokeSideSpec,
-    StrokeStyle, TextAlign, TextSpec,
+    ListItemSpec, ListMarkerSpec, ListSpec, NodeSpec, RowSpec, RuleSpec, SlotSizeSpec,
+    SpanStyleSpec, StackSpec, StrokeSideSpec, StrokeStyle, TextAlign, TextSpec,
 };
 pub use theme::{TextStyleSpec, ThemeSpec};
 
@@ -89,9 +89,10 @@ mod tests {
         Align, BoxSpec, BoxStrokeSpec, ColorId, Direction, DocumentMetadata, DocumentSpec,
         EdgesSpec, FillSpec, FlexItemSpec, FontRoleId, GradientPointSpec, GradientStopSpec,
         GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec, GridSpec, InlineSpec, Justify,
-        LayerItemSpec, LayerSpec, NodeSpec, PageEntrySpec, PageId, PageSizeSpec, PageSpec, RowSpec,
-        RuleSpec, SlotSizeSpec, SpanStyleSpec, StackSpec, StrokeSideSpec, StrokeStyle, TextAlign,
-        TextSpec, TextStyleId, TextStyleSpec, ThemeId, ThemeSpec,
+        LayerItemSpec, LayerSpec, ListItemSpec, ListMarkerSpec, ListSpec, NodeSpec, PageEntrySpec,
+        PageId, PageSizeSpec, PageSpec, RowSpec, RuleSpec, SlotSizeSpec, SpanStyleSpec, StackSpec,
+        StrokeSideSpec, StrokeStyle, TextAlign, TextSpec, TextStyleId, TextStyleSpec, ThemeId,
+        ThemeSpec,
     };
 
     fn minimal_document_json() -> Value {
@@ -845,5 +846,242 @@ mod tests {
                 "expected LayerItemSpec rejection for {bad_item}"
             );
         }
+    }
+
+    #[test]
+    fn list_spec_round_trips_all_markers_defaults_and_rejects_unknown_or_sugar() {
+        let list_nodes = json!({
+            "type": "stack",
+            "children": [
+                {
+                    "node": {
+                        "type": "list",
+                        "textStyle": "body",
+                        "color": "ink",
+                        "marker": { "type": "disc", "size": 4.0 },
+                        "markerColor": "accent",
+                        "markerTextStyle": "body",
+                        "indent": 12.0,
+                        "subIndent": 16.0,
+                        "itemGap": 4.0,
+                        "label": "key-points",
+                        "items": [
+                            {
+                                "runs": [{ "type": "text", "text": "Parent" }],
+                                "children": [
+                                    { "runs": [{ "type": "text", "text": "Nested" }] }
+                                ]
+                            }
+                        ]
+                    }
+                },
+                {
+                    "node": {
+                        "type": "list",
+                        "textStyle": "body",
+                        "marker": { "type": "square", "size": 3.5 },
+                        "indent": 10.0,
+                        "subIndent": 12.0,
+                        "items": []
+                    }
+                },
+                {
+                    "node": {
+                        "type": "list",
+                        "textStyle": "body",
+                        "marker": { "type": "dash", "width": 6.0, "thickness": 1.0 },
+                        "indent": 12.0,
+                        "subIndent": 14.0,
+                        "items": [{ "runs": [{ "type": "text", "text": "Dash item" }] }]
+                    }
+                },
+                {
+                    "node": {
+                        "type": "list",
+                        "textStyle": "body",
+                        "marker": { "type": "number" },
+                        "indent": 14.0,
+                        "subIndent": 14.0,
+                        "items": [{ "runs": [{ "type": "text", "text": "Default number" }] }]
+                    }
+                },
+                {
+                    "node": {
+                        "type": "list",
+                        "textStyle": "body",
+                        "marker": { "type": "number", "start": 3, "suffix": "" },
+                        "indent": 14.0,
+                        "subIndent": 14.0,
+                        "items": [{ "runs": [{ "type": "text", "text": "Custom number" }] }]
+                    }
+                }
+            ]
+        });
+
+        let parsed: NodeSpec = serde_json::from_value(list_nodes).unwrap();
+        let NodeSpec::Stack(stack) = &parsed else {
+            panic!("expected stack");
+        };
+        assert_eq!(stack.children.len(), 5);
+
+        let NodeSpec::List(disc_list) = &stack.children[0].node else {
+            panic!("expected disc list");
+        };
+        assert_eq!(disc_list.marker, ListMarkerSpec::Disc { size: 4.0 });
+        assert_eq!(disc_list.color.as_deref(), Some("ink"));
+        assert_eq!(disc_list.marker_color.as_deref(), Some("accent"));
+        assert_eq!(disc_list.marker_text_style.as_deref(), Some("body"));
+        assert_eq!(disc_list.indent, 12.0);
+        assert_eq!(disc_list.sub_indent, 16.0);
+        assert_eq!(disc_list.item_gap, 4.0);
+        assert_eq!(disc_list.label.as_deref(), Some("key-points"));
+        assert_eq!(disc_list.items.len(), 1);
+        assert_eq!(disc_list.items[0].children.len(), 1);
+        assert!(disc_list.items[0].children[0].children.is_empty());
+
+        let NodeSpec::List(square_list) = &stack.children[1].node else {
+            panic!("expected square list");
+        };
+        assert_eq!(square_list.marker, ListMarkerSpec::Square { size: 3.5 });
+        assert_eq!(square_list.item_gap, 0.0);
+        assert_eq!(square_list.color, None);
+        assert_eq!(square_list.marker_color, None);
+        assert_eq!(square_list.marker_text_style, None);
+        assert_eq!(square_list.label, None);
+        assert!(square_list.items.is_empty());
+
+        let NodeSpec::List(dash_list) = &stack.children[2].node else {
+            panic!("expected dash list");
+        };
+        assert_eq!(
+            dash_list.marker,
+            ListMarkerSpec::Dash {
+                width: 6.0,
+                thickness: 1.0,
+            }
+        );
+
+        let NodeSpec::List(default_num) = &stack.children[3].node else {
+            panic!("expected default number list");
+        };
+        assert_eq!(
+            default_num.marker,
+            ListMarkerSpec::Number {
+                start: 1,
+                suffix: ".".to_owned(),
+            }
+        );
+
+        let NodeSpec::List(custom_num) = &stack.children[4].node else {
+            panic!("expected custom number list");
+        };
+        assert_eq!(
+            custom_num.marker,
+            ListMarkerSpec::Number {
+                start: 3,
+                suffix: String::new(),
+            }
+        );
+
+        // Round-trip preserves exact equality and skips omitted optional fields / empty children.
+        let serialized = serde_json::to_string(&parsed).unwrap();
+        let reparsed: NodeSpec = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(reparsed, parsed);
+
+        let square_json = serde_json::to_string(square_list).unwrap();
+        assert!(!square_json.contains("\"color\""));
+        assert!(!square_json.contains("\"markerColor\""));
+        assert!(!square_json.contains("\"markerTextStyle\""));
+        assert!(!square_json.contains("\"label\""));
+        let leaf_item_json = serde_json::to_string(&disc_list.items[0].children[0]).unwrap();
+        assert!(!leaf_item_json.contains("\"children\""));
+
+        // Reject unknown fields and shorthand sugar on ListMarkerSpec, ListItemSpec, ListSpec, NodeSpec::List.
+        for bad_marker in [
+            json!("disc"),
+            json!("number"),
+            json!({ "type": "disc" }),
+            json!({ "type": "disc", "size": 4.0, "extra": 1 }),
+            json!({ "type": "square" }),
+            json!({ "type": "square", "size": 4.0, "extra": 1 }),
+            json!({ "type": "dash", "width": 6.0 }),
+            json!({ "type": "dash", "width": 6.0, "thickness": 1.0, "extra": 1 }),
+            json!({ "type": "number", "start": 1, "suffix": ".", "extra": 1 }),
+            json!({ "type": "number", "start": -1 }),
+            json!({ "type": "bullet", "size": 4.0 }),
+        ] {
+            assert!(
+                serde_json::from_value::<ListMarkerSpec>(bad_marker.clone()).is_err(),
+                "expected ListMarkerSpec rejection for {bad_marker}"
+            );
+        }
+
+        for bad_item in [
+            json!("plain text item"),
+            json!({}),
+            json!({ "runs": [], "extra": 1 }),
+            json!({ "runs": [], "items": [] }),
+        ] {
+            assert!(
+                serde_json::from_value::<ListItemSpec>(bad_item.clone()).is_err(),
+                "expected ListItemSpec rejection for {bad_item}"
+            );
+        }
+
+        for bad_list in [
+            json!({
+                "textStyle": "body",
+                "marker": { "type": "disc", "size": 4.0 },
+                "indent": 12.0,
+                "subIndent": 16.0,
+                "items": [],
+                "extra": 1
+            }),
+            json!({
+                "textStyle": "body",
+                "marker": { "type": "disc", "size": 4.0 },
+                "subIndent": 16.0,
+                "items": []
+            }),
+            json!({
+                "textStyle": "body",
+                "marker": { "type": "disc", "size": 4.0 },
+                "indent": 12.0,
+                "items": []
+            }),
+            json!({
+                "textStyle": "body",
+                "marker": { "type": "disc", "size": 4.0 },
+                "indent": 12.0,
+                "subIndent": 16.0,
+                "align": "center",
+                "items": []
+            }),
+            json!({
+                "textStyle": "body",
+                "marker": "disc",
+                "indent": 12.0,
+                "subIndent": 16.0,
+                "items": []
+            }),
+        ] {
+            assert!(
+                serde_json::from_value::<ListSpec>(bad_list.clone()).is_err(),
+                "expected ListSpec rejection for {bad_list}"
+            );
+        }
+
+        assert!(
+            serde_json::from_value::<NodeSpec>(json!({
+                "type": "list",
+                "textStyle": "body",
+                "marker": { "type": "disc", "size": 4.0 },
+                "indent": 12.0,
+                "subIndent": 16.0,
+                "items": [],
+                "extra": 1
+            }))
+            .is_err()
+        );
     }
 }

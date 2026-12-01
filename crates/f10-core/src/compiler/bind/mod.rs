@@ -5,6 +5,8 @@ mod hydrate;
 #[cfg(test)]
 mod tests;
 
+use std::num::NonZeroU32;
+
 use indexmap::IndexMap;
 
 use crate::compiler::ingest::{
@@ -195,6 +197,7 @@ pub(crate) enum BoundNode {
     Grid(ValidatedGrid),
     Layer(ValidatedLayer),
     Text(BoundText),
+    List(BoundList),
     Rule(BoundRule),
 }
 
@@ -256,4 +259,49 @@ pub(crate) struct BoundText {
     pub align: TextAlign,
     pub runs: Vec<BoundTextRun>,
     pub links: Vec<ValidatedLinkTarget>,
+}
+
+/// Bound marker configuration for `list` leaves with resolved `Rgba` / `BoundRunStyle`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BoundListMarker {
+    Disc {
+        size: Pt,
+        color: Rgba,
+    },
+    Square {
+        size: Pt,
+        color: Rgba,
+    },
+    Dash {
+        width: Pt,
+        thickness: Pt,
+        color: Rgba,
+    },
+    Number {
+        start: NonZeroU32,
+        suffix: String,
+        style: BoundRunStyle,
+        leading: Pt,
+    },
+}
+
+/// Bound recursive item entry inside a `list` leaf with coalesced runs and per-item lazy link table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BoundListItem {
+    pub runs: Vec<BoundTextRun>,
+    pub links: Vec<ValidatedLinkTarget>,
+    pub children: Vec<BoundListItem>,
+}
+
+/// Bound `list` leaf with concrete base style, resolved marker, and recursively bound items.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BoundList {
+    pub text_style: TextStyleId,
+    pub base_style: BoundRunStyle,
+    pub leading: Pt,
+    pub marker: BoundListMarker,
+    pub indent: Pt,
+    pub sub_indent: Pt,
+    pub item_gap: Pt,
+    pub items: Vec<BoundListItem>,
 }
