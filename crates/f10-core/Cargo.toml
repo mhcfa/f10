@@ -13,6 +13,7 @@ thiserror.workspace = true
 
 [dev-dependencies]
 f10-fonts.workspace = true
+flate2 = "1"
 
 [lints]
 workspace = true

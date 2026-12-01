@@ -73,6 +73,7 @@ impl BoundDocument {
         &self.font_stacks
     }
 
+    #[cfg(test)]
     pub(crate) fn font_stack(&self, id: FontStackId) -> Option<&BoundFontStack> {
         self.font_stacks.get(id.as_usize())
     }

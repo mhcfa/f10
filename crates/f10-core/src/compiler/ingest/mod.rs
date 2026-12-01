@@ -66,10 +66,12 @@ impl ValidatedDocument {
         &self.nodes
     }
 
+    #[cfg(test)]
     pub(crate) fn node(&self, id: NodeId) -> Option<&IndexedNode> {
         self.nodes.get(id.as_usize())
     }
 
+    #[cfg(test)]
     pub(crate) fn node_count(&self) -> usize {
         self.nodes.len()
     }

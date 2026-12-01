@@ -110,6 +110,7 @@ name = "f10-core"
 version = "0.1.0"
 dependencies = [
  "f10-fonts",
+ "flate2",
  "indexmap",
  "krilla",
  "parley",

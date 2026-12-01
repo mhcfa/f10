@@ -317,7 +317,6 @@ impl FontSet {
         self.parley_blob_ids.get(&parley_blob_id).copied()
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "Consumed by S06 PDF emitter"))]
     pub(crate) fn krilla_font(
         &self,
         blob_id: FontBlobId,

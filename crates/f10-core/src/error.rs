@@ -1,6 +1,7 @@
-//! Fail-fast error contract for boundary validation and asset registration.
+//! Fail-fast error contract for boundary validation, asset registration, and PDF emission.
 
 use std::fmt;
+use std::num::NonZeroUsize;
 
 use serde::{Deserialize, Serialize};
 
@@ -67,9 +68,11 @@ pub enum ErrorCode {
     NestedInline,
     InvalidLinkUrl,
     NodeCapacityExceeded,
+    EmitBlocked,
+    PdfEmitFailed,
 }
 
-/// Fail-fast error returned by geometry constructors, font registration, and Pass 1–2 validation.
+/// Fail-fast error returned by geometry constructors, font registration, Pass 1–2 validation, and Pass 4 emission.
 #[derive(Debug, thiserror::Error)]
 pub enum F10Error {
     #[error("{0}")]
@@ -149,6 +152,13 @@ pub enum F10Error {
     },
     #[error("node arena capacity exceeded")]
     NodeCapacityExceeded,
+    #[error(
+        "cannot emit PDF: document has {error_count} hard layout {}",
+        if error_count.get() == 1 { "error" } else { "errors" }
+    )]
+    EmitBlocked { error_count: NonZeroUsize },
+    #[error("PDF emission failed: {reason}")]
+    PdfEmitFailed { reason: String },
 }
 
 impl F10Error {
@@ -178,6 +188,8 @@ impl F10Error {
             Self::NestedInline { .. } => ErrorCode::NestedInline,
             Self::InvalidLinkUrl { .. } => ErrorCode::InvalidLinkUrl,
             Self::NodeCapacityExceeded => ErrorCode::NodeCapacityExceeded,
+            Self::EmitBlocked { .. } => ErrorCode::EmitBlocked,
+            Self::PdfEmitFailed { .. } => ErrorCode::PdfEmitFailed,
         }
     }
 
@@ -190,7 +202,9 @@ impl F10Error {
             | Self::UnsupportedVariableFont { .. }
             | Self::FontRegistryCapacityExceeded { .. }
             | Self::InvalidJson { .. }
-            | Self::NodeCapacityExceeded => None,
+            | Self::NodeCapacityExceeded
+            | Self::EmitBlocked { .. }
+            | Self::PdfEmitFailed { .. } => None,
             Self::EmptyDocument => Some("pages"),
             Self::DuplicatePageId { ast_path, .. }
             | Self::ControlCharacter { ast_path, .. }
@@ -214,6 +228,7 @@ impl F10Error {
 #[cfg(test)]
 mod tests {
     use std::error::Error;
+    use std::num::NonZeroUsize;
 
     use crate::error::{ErrorCode, F10Error, FontRegistryResource, NestedInlineKind};
     use crate::geometry::{GeometryError, GeometryErrorKind};
@@ -446,6 +461,33 @@ mod tests {
                 "\"NODE_CAPACITY_EXCEEDED\"",
                 None,
                 "capacity exceeded",
+            ),
+            (
+                F10Error::EmitBlocked {
+                    error_count: NonZeroUsize::new(1).unwrap(),
+                },
+                ErrorCode::EmitBlocked,
+                "\"EMIT_BLOCKED\"",
+                None,
+                "cannot emit PDF: document has 1 hard layout error",
+            ),
+            (
+                F10Error::EmitBlocked {
+                    error_count: NonZeroUsize::new(3).unwrap(),
+                },
+                ErrorCode::EmitBlocked,
+                "\"EMIT_BLOCKED\"",
+                None,
+                "cannot emit PDF: document has 3 hard layout errors",
+            ),
+            (
+                F10Error::PdfEmitFailed {
+                    reason: "missing cached font".to_owned(),
+                },
+                ErrorCode::PdfEmitFailed,
+                "\"PDF_EMIT_FAILED\"",
+                None,
+                "PDF emission failed: missing cached font",
             ),
         ];
 
