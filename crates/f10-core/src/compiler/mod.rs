@@ -4,14 +4,19 @@ use std::fmt::Write as _;
 
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "Consumed by S05/S06 compile pipeline")
+    expect(dead_code, reason = "Consumed by S06 compile pipeline")
 )]
 pub(crate) mod bind;
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "Consumed by S05/S06 compile pipeline")
+    expect(dead_code, reason = "Consumed by S06 compile pipeline")
 )]
 pub(crate) mod ingest;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "Consumed by S06 compile pipeline and PDF emitter")
+)]
+pub(crate) mod layout;
 
 /// Formats a map-indexed JSON AST path segment with deterministic escaping (e.g., `themes["light"]`).
 pub(crate) fn format_map_key(parent: &str, key: &str) -> String {

@@ -24,6 +24,7 @@ use crate::text::{
     ContentWidths, FontMeasurer, MeasuredText, MissingGlyph, ParagraphSpec,
     SUPERSCRIPT_BASELINE_SHIFT_RATIO, SUPERSCRIPT_SIZE_SCALE, ShapedGlyph, ShapedGlyphRun,
     ShapedLine, ShapedLinkSpan, ShapedParagraph, ShapingRun, ShapingRunStyle, TextMeasureStyle,
+    TextWidthConstraint,
 };
 
 const TNUM_ON: [FontFeature; 1] = [FontFeature::new(Tag::new(b"tnum"), 1)];
@@ -82,10 +83,7 @@ impl<'a> TextShaper<'a> {
 
     #[cfg_attr(
         not(test),
-        expect(
-            dead_code,
-            reason = "Consumed by S05 layout solver and S06 PDF emitter"
-        )
+        expect(dead_code, reason = "Consumed by future table layout solver (S11)")
     )]
     pub(crate) fn measure_content_widths(&self, spec: &ParagraphSpec<'_>) -> ContentWidths {
         let (text, run_spans) = concat_runs(spec.runs);
@@ -104,17 +102,10 @@ impl<'a> TextShaper<'a> {
         ContentWidths { min, max }
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Consumed by S05 layout solver and S06 PDF emitter"
-        )
-    )]
     pub(crate) fn shape_paragraph(
         &self,
         spec: &ParagraphSpec<'_>,
-        max_width: Option<Pt>,
+        width: TextWidthConstraint,
     ) -> ShapedParagraph {
         let (text, run_spans) = concat_runs(spec.runs);
         if text.is_empty() {
@@ -129,14 +120,8 @@ impl<'a> TextShaper<'a> {
 
         let mut state = self.state.borrow_mut();
         build_parley_layout(&mut state, spec, &text, &run_spans);
-        let (paragraph, _) = extract_shaped_paragraph(
-            self.fonts,
-            &mut state.layout,
-            spec,
-            text,
-            &run_spans,
-            max_width,
-        );
+        let (paragraph, _) =
+            extract_shaped_paragraph(self.fonts, &mut state.layout, spec, text, &run_spans, width);
         paragraph
     }
 }
@@ -227,7 +212,7 @@ impl FontMeasurer for TextShaper<'_> {
             &spec,
             text.to_owned(),
             &run_spans,
-            None,
+            TextWidthConstraint::Unbounded,
         );
 
         if !positive_size {
@@ -415,14 +400,6 @@ fn root_ascent_descent(layout: &Layout<RunBrush>, base_size: Pt) -> (f32, f32) {
     }
 }
 
-fn map_alignment(align: TextAlign) -> Alignment {
-    match align {
-        TextAlign::Start => Alignment::Start,
-        TextAlign::Center => Alignment::Center,
-        TextAlign::End => Alignment::End,
-    }
-}
-
 struct ActiveGlyphRun {
     brush: RunBrush,
     x_f32: f32,
@@ -547,16 +524,33 @@ fn extract_shaped_paragraph(
     spec: &ParagraphSpec<'_>,
     text: String,
     run_spans: &[RunByteSpan],
-    max_width: Option<Pt>,
+    width_constraint: TextWidthConstraint,
 ) -> (ShapedParagraph, (f32, f32)) {
+    let break_max = match width_constraint {
+        TextWidthConstraint::Unbounded => None,
+        TextWidthConstraint::Loose(max_w) | TextWidthConstraint::Tight(max_w) => {
+            Some(pt_non_negative_or_zero("max_width", max_w.get()).get())
+        }
+    };
     layout.set_alignment(
-        map_alignment(spec.align),
+        Alignment::Left,
         AlignmentOptions {
             align_when_overflowing: false,
             last_line_alignment: None,
         },
     );
-    layout.break_all_lines(max_width.map(Pt::get));
+    layout.break_all_lines(break_max);
+
+    let width = pt_non_negative_or_zero("paragraph_width", layout.width());
+    let target_width_f32 = match width_constraint {
+        TextWidthConstraint::Unbounded => width.get(),
+        TextWidthConstraint::Loose(max_w) => width
+            .min(pt_non_negative_or_zero("max_width", max_w.get()))
+            .get(),
+        TextWidthConstraint::Tight(tight_w) => {
+            pt_non_negative_or_zero("tight_width", tight_w.get()).get()
+        }
+    };
 
     let leading = pt_non_negative_or_zero("leading", spec.leading.get());
     let leading_f32 = leading.get();
@@ -575,11 +569,22 @@ fn extract_shaped_paragraph(
         let height = leading;
         let baseline = pt_from_f32_or_zero("line_baseline", top.get() + root_over);
 
-        let line_origin_x = metrics.inline_min_coord + metrics.offset;
-        let offset_x = pt_from_f32_or_zero("line_offset_x", line_origin_x);
         let advance = pt_non_negative_or_zero("line_advance", metrics.advance);
         let visible_advance_f32 = (metrics.advance - metrics.hanging_advance).max(0.0);
         let visible_advance = pt_non_negative_or_zero("line_visible_advance", visible_advance_f32);
+
+        let free_f32 = (target_width_f32 - visible_advance_f32).max(0.0);
+        let visible_start_x = match (spec.align, layout_is_rtl) {
+            (TextAlign::Start, false) | (TextAlign::End, true) => 0.0,
+            (TextAlign::Center, _) => free_f32 * 0.5,
+            (TextAlign::End, false) | (TextAlign::Start, true) => free_f32,
+        };
+        let line_origin_x = if layout_is_rtl {
+            visible_start_x - metrics.hanging_advance
+        } else {
+            visible_start_x
+        };
+        let offset_x = pt_from_f32_or_zero("line_offset_x", line_origin_x);
         let (line_visible_start_x, line_visible_end_x) = if layout_is_rtl {
             (
                 line_origin_x + metrics.hanging_advance,
@@ -747,7 +752,6 @@ fn extract_shaped_paragraph(
     missing_glyphs.sort_by_key(|mg| (mg.byte_offset, mg.codepoint, mg.run_index));
     missing_glyphs.dedup();
 
-    let width = pt_non_negative_or_zero("paragraph_width", layout.width());
     let height = pt_non_negative_or_zero("paragraph_height", (lines.len() as f32) * leading_f32);
 
     (
