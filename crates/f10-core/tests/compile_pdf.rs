@@ -619,3 +619,211 @@ fn emit_pdf_blocks_hard_pass3_errors_while_pass1_and_pass2_fail_fast() {
         F10Error::EmitBlocked { error_count } if error_count.get() == err_count
     ));
 }
+
+#[test]
+fn consulting_12x6_hairline_grid_emits_deterministically_and_grid_errors_block_emit() {
+    // 16:9 960x540 spread with 36pt outer frame -> 888x468 inner 12x6 1fr gap: 0 hairline grid
+    // (exact 74pt x 78pt cells) with spanned header, 2-panel body, and single-side-owned 0.5pt hairlines.
+    let spec = json!({
+        "defaultPageSize": { "width": 960.0, "height": 540.0 },
+        "themes": standard_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "consulting-slide",
+            "root": {
+                "type": "box",
+                "padding": { "top": 36.0, "right": 36.0, "bottom": 36.0, "left": 36.0 },
+                "align": "stretch",
+                "valign": "stretch",
+                "child": {
+                    "type": "grid",
+                    "columns": vec![json!({ "type": "fr", "weight": 1.0 }); 12],
+                    "rows": vec![json!({ "type": "fr", "weight": 1.0 }); 6],
+                    "align": "stretch",
+                    "valign": "stretch",
+                    "children": [
+                        {
+                            "col": 0,
+                            "row": 0,
+                            "colSpan": 12,
+                            "rowSpan": 1,
+                            "node": {
+                                "type": "box",
+                                "padding": { "top": 8.0, "right": 8.0, "bottom": 8.0, "left": 8.0 },
+                                "stroke": {
+                                    "bottom": { "weight": 0.5, "color": "ink" }
+                                },
+                                "child": {
+                                    "type": "text",
+                                    "textStyle": "heading",
+                                    "runs": [{ "type": "text", "text": "Q4 Operating Performance Across Regions" }]
+                                }
+                            }
+                        },
+                        {
+                            "col": 0,
+                            "row": 1,
+                            "colSpan": 6,
+                            "rowSpan": 5,
+                            "node": {
+                                "type": "box",
+                                "padding": { "top": 10.0, "right": 12.0, "bottom": 10.0, "left": 8.0 },
+                                "stroke": {
+                                    "right": { "weight": 0.5, "color": "ink" }
+                                },
+                                "child": {
+                                    "type": "text",
+                                    "textStyle": "body",
+                                    "runs": [{ "type": "text", "text": "Left exhibit panel: North America revenue grew steadily." }]
+                                }
+                            }
+                        },
+                        {
+                            "col": 6,
+                            "row": 1,
+                            "colSpan": 6,
+                            "rowSpan": 5,
+                            "node": {
+                                "type": "box",
+                                "padding": { "top": 10.0, "right": 8.0, "bottom": 10.0, "left": 12.0 },
+                                "child": {
+                                    "type": "text",
+                                    "textStyle": "body",
+                                    "runs": [{ "type": "text", "text": "Right exhibit panel: EMEA margin expanded by 140 bps." }]
+                                }
+                            }
+                        }
+                    ]
+                }
+            }
+        }]
+    });
+    let spec_json = to_json(&spec);
+
+    let fonts_1 = default_latin_fonts();
+    let fonts_2 = default_latin_fonts();
+    let compiled_1 = compile(&spec_json, &fonts_1).unwrap();
+    let compiled_2 = compile(&spec_json, &fonts_2).unwrap();
+    assert!(compiled_1.diagnostics().is_empty());
+    assert!(compiled_2.diagnostics().is_empty());
+
+    let pdf_1 = compiled_1.emit_pdf().unwrap();
+    let pdf_2 = compiled_2.emit_pdf().unwrap();
+    assert_eq!(pdf_1, pdf_2);
+
+    let parsed = ParsedPdf::parse(&pdf_1);
+    let page_id = parsed.page_ids()[0];
+    let extracted = parsed.extract_page_text(page_id);
+    assert!(extracted.contains("Q4 Operating Performance Across Regions"));
+    assert!(extracted.contains("Left exhibit panel: North America revenue grew steadily."));
+    assert!(extracted.contains("Right exhibit panel: EMEA margin expanded by 140 bps."));
+
+    // Verify 0.5pt T-junction hairlines in content stream:
+    // Header bottom: x = 36..924, y = 36 + 78 - 0.25 = 113.75
+    // Left panel right: x = 36 + 444 - 0.25 = 479.75, y = 114..504
+    let stream = parsed.page_content_stream(page_id);
+    let tokens = tokenize_content_stream(stream.as_bytes());
+    let has_header_bottom = tokens.windows(6).any(|w| {
+        matches!(
+            w,
+            [
+                StreamToken::Number(x1),
+                StreamToken::Number(y1),
+                StreamToken::Op(op1),
+                StreamToken::Number(x2),
+                StreamToken::Number(y2),
+                StreamToken::Op(op2),
+            ] if (*x1 - 36.0).abs() < 0.01
+                && (*y1 - 113.75).abs() < 0.01
+                && op1 == "m"
+                && (*x2 - 924.0).abs() < 0.01
+                && (*y2 - 113.75).abs() < 0.01
+                && op2 == "l"
+        )
+    });
+    let has_panel_divider = tokens.windows(6).any(|w| {
+        matches!(
+            w,
+            [
+                StreamToken::Number(x1),
+                StreamToken::Number(y1),
+                StreamToken::Op(op1),
+                StreamToken::Number(x2),
+                StreamToken::Number(y2),
+                StreamToken::Op(op2),
+            ] if (*x1 - 479.75).abs() < 0.01
+                && (*y1 - 114.0).abs() < 0.01
+                && op1 == "m"
+                && (*x2 - 479.75).abs() < 0.01
+                && (*y2 - 504.0).abs() < 0.01
+                && op2 == "l"
+        )
+    });
+    assert!(has_header_bottom, "expected 0.5pt header bottom hairline");
+    assert!(
+        has_panel_divider,
+        "expected 0.5pt vertical center divider hairline"
+    );
+
+    // Pass 1 fail-fast on InvalidGrid.
+    let invalid_grid = json!({
+        "defaultPageSize": { "width": 200.0, "height": 200.0 },
+        "themes": standard_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "grid",
+                "columns": [],
+                "children": []
+            }
+        }]
+    });
+    let invalid_err = compile(&to_json(&invalid_grid), &fonts_1).unwrap_err();
+    assert_eq!(invalid_err.code(), ErrorCode::InvalidGrid);
+    assert_eq!(invalid_err.ast_path(), Some("pages[0].root.columns"));
+
+    // Pass 3 grid collision & OOB diagnostics block emit_pdf() with EmitBlocked.
+    let broken_grid = json!({
+        "defaultPageSize": { "width": 200.0, "height": 100.0 },
+        "themes": standard_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "grid",
+                "columns": [
+                    { "type": "fr", "weight": 1.0 },
+                    { "type": "fr", "weight": 1.0 }
+                ],
+                "rows": [{ "type": "fr", "weight": 1.0 }],
+                "children": [
+                    { "col": 0, "row": 0, "node": { "type": "box" } },
+                    { "col": 0, "row": 0, "node": { "type": "box" } },
+                    { "col": 2, "row": 0, "node": { "type": "box" } }
+                ]
+            }
+        }]
+    });
+    let compiled_broken = compile(&to_json(&broken_grid), &fonts_1).unwrap();
+    assert!(compiled_broken.has_errors());
+    let codes: Vec<DiagnosticCode> = compiled_broken
+        .diagnostics()
+        .iter()
+        .map(|d| d.code)
+        .collect();
+    assert_eq!(
+        codes,
+        vec![
+            DiagnosticCode::GridCollision,
+            DiagnosticCode::GridOutOfBounds
+        ]
+    );
+    let blocked = compiled_broken.emit_pdf().unwrap_err();
+    assert_eq!(blocked.code(), ErrorCode::EmitBlocked);
+    assert!(matches!(
+        blocked,
+        F10Error::EmitBlocked { error_count } if error_count.get() == 2
+    ));
+}

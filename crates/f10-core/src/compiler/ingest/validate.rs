@@ -1,24 +1,28 @@
 //! Pass 1 validation and lowering from canonical `DocumentSpec` into `ValidatedDocument`.
 
+use std::num::NonZeroU32;
+
 use indexmap::IndexMap;
 
 use crate::compiler::format_map_key;
 use crate::compiler::ingest::url::validate_external_url;
 use crate::compiler::ingest::{
-    IndexedNode, ValidatedBox, ValidatedBoxStroke, ValidatedBoxStrokeSides, ValidatedDocument,
-    ValidatedEdges, ValidatedFill, ValidatedFlexItem, ValidatedGradientPoint,
-    ValidatedGradientStop, ValidatedInline, ValidatedMetadata, ValidatedNode, ValidatedPage,
-    ValidatedRow, ValidatedRule, ValidatedSlotSize, ValidatedSpanStyle, ValidatedStack,
-    ValidatedStrokeSide, ValidatedText, ValidatedTextStyle, ValidatedTheme,
+    IndexedNode, ValidatedAutoGridItem, ValidatedBox, ValidatedBoxStroke, ValidatedBoxStrokeSides,
+    ValidatedColumnTrack, ValidatedDocument, ValidatedEdges, ValidatedFill, ValidatedFlexItem,
+    ValidatedGradientPoint, ValidatedGradientStop, ValidatedGrid, ValidatedGridItems,
+    ValidatedInline, ValidatedMetadata, ValidatedNode, ValidatedPage, ValidatedPinnedGridItem,
+    ValidatedRow, ValidatedRowTrack, ValidatedRule, ValidatedSlotSize, ValidatedSpanStyle,
+    ValidatedStack, ValidatedStrokeSide, ValidatedText, ValidatedTextStyle, ValidatedTheme,
 };
 use crate::error::{F10Error, NestedInlineKind};
 use crate::geometry::{Pt, Size};
 use crate::id::NodeId;
 use crate::spec::{
     BoxSpec, BoxStrokeSpec, ColorId, ColorSpec, DocumentMetadata, DocumentSpec, EdgesSpec,
-    FillSpec, FlexItemSpec, FontRoleId, InlineSpec, NodeSpec, PageEntrySpec, PageId, PageSizeSpec,
-    PageSpec, Rgba, RowSpec, RuleSpec, SlotSizeSpec, SpanStyleSpec, StackSpec, StrokeSideSpec,
-    TextSpec, TextStyleId, TextStyleSpec, ThemeId, ThemeSpec,
+    FillSpec, FlexItemSpec, FontRoleId, GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec,
+    GridSpec, InlineSpec, NodeSpec, PageEntrySpec, PageId, PageSizeSpec, PageSpec, Rgba, RowSpec,
+    RuleSpec, SlotSizeSpec, SpanStyleSpec, StackSpec, StrokeSideSpec, TextSpec, TextStyleId,
+    TextStyleSpec, ThemeId, ThemeSpec,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -226,6 +230,15 @@ impl<'a> IngestBuilder<'a> {
                     label,
                     parent_theme.id.clone(),
                     ValidatedNode::Row(validated_row),
+                )
+            }
+            NodeSpec::Grid(grid_spec) => {
+                let (label, validated_grid) =
+                    self.validate_grid(grid_spec, page_index, &ast_path, parent_theme)?;
+                (
+                    label,
+                    parent_theme.id.clone(),
+                    ValidatedNode::Grid(validated_grid),
                 )
             }
             NodeSpec::Text(text_spec) => {
@@ -449,6 +462,195 @@ impl<'a> IngestBuilder<'a> {
             });
         }
         Ok(validated)
+    }
+
+    fn validate_grid(
+        &mut self,
+        spec: &GridSpec,
+        page_index: usize,
+        ast_path: &str,
+        active_theme: ActiveTheme<'a>,
+    ) -> Result<(Option<String>, ValidatedGrid), F10Error> {
+        let label = validate_optional_label(spec.label.as_deref(), ast_path)?;
+
+        let columns_path = format!("{ast_path}.columns");
+        if spec.columns.is_empty() {
+            return Err(F10Error::InvalidGrid {
+                ast_path: columns_path,
+                reason: "grid `columns` must contain at least one track".to_owned(),
+            });
+        }
+        let mut columns = Vec::with_capacity(spec.columns.len());
+        for (idx, track) in spec.columns.iter().enumerate() {
+            let track_path = format!("{columns_path}[{idx}]");
+            let validated = match track {
+                GridColumnTrackSpec::Pt { value } => ValidatedColumnTrack::Pt(
+                    validate_non_negative_pt(*value, &format!("{track_path}.value"))?,
+                ),
+                GridColumnTrackSpec::Fr { weight } => ValidatedColumnTrack::Fr(
+                    validate_positive_f32(*weight, &format!("{track_path}.weight"))?,
+                ),
+            };
+            columns.push(validated);
+        }
+
+        let rows = match &spec.rows {
+            Some(raw_rows) => {
+                let rows_path = format!("{ast_path}.rows");
+                if raw_rows.is_empty() {
+                    return Err(F10Error::InvalidGrid {
+                        ast_path: rows_path,
+                        reason: "explicit grid `rows` must contain at least one track".to_owned(),
+                    });
+                }
+                let mut validated_rows = Vec::with_capacity(raw_rows.len());
+                for (idx, track) in raw_rows.iter().enumerate() {
+                    let track_path = format!("{rows_path}[{idx}]");
+                    let validated = match track {
+                        GridRowTrackSpec::Pt { value } => ValidatedRowTrack::Pt(
+                            validate_non_negative_pt(*value, &format!("{track_path}.value"))?,
+                        ),
+                        GridRowTrackSpec::Fr { weight } => ValidatedRowTrack::Fr(
+                            validate_positive_f32(*weight, &format!("{track_path}.weight"))?,
+                        ),
+                        GridRowTrackSpec::Auto {} => ValidatedRowTrack::Auto,
+                    };
+                    validated_rows.push(validated);
+                }
+                Some(validated_rows)
+            }
+            None => None,
+        };
+
+        let col_gap = validate_non_negative_pt(spec.col_gap, &format!("{ast_path}.colGap"))?;
+        let row_gap = validate_non_negative_pt(spec.row_gap, &format!("{ast_path}.rowGap"))?;
+
+        let items = self.validate_grid_items(
+            &spec.children,
+            rows.as_deref(),
+            page_index,
+            ast_path,
+            active_theme,
+        )?;
+
+        Ok((
+            label,
+            ValidatedGrid {
+                columns,
+                rows,
+                col_gap,
+                row_gap,
+                align: spec.align,
+                valign: spec.valign,
+                items,
+            },
+        ))
+    }
+
+    fn validate_grid_items(
+        &mut self,
+        items: &[GridItemSpec],
+        rows: Option<&[ValidatedRowTrack]>,
+        page_index: usize,
+        parent_path: &str,
+        active_theme: ActiveTheme<'a>,
+    ) -> Result<ValidatedGridItems, F10Error> {
+        let mut mode: Option<ValidatedGridItems> = None;
+
+        for (idx, item) in items.iter().enumerate() {
+            let item_path = format!("{parent_path}.children[{idx}]");
+            let item_coords = match (item.col, item.row) {
+                (Some(col), Some(row)) => Some((col, row)),
+                (None, None) => None,
+                (Some(_), None) | (None, Some(_)) => {
+                    return Err(F10Error::InvalidGrid {
+                        ast_path: item_path,
+                        reason: "grid item must specify both `col` and `row` or omit both"
+                            .to_owned(),
+                    });
+                }
+            };
+
+            let mode_ref = mode.get_or_insert_with(|| match item_coords {
+                Some(_) => ValidatedGridItems::Pinned(Vec::with_capacity(items.len())),
+                None => ValidatedGridItems::Auto(Vec::with_capacity(items.len())),
+            });
+
+            match (item_coords, mode_ref) {
+                (Some((col, row)), ValidatedGridItems::Pinned(pinned)) => {
+                    let (col_span, row_span) = validate_grid_spans(item, &item_path)?;
+                    if row_span.get() > 1 {
+                        let crosses_auto = match rows {
+                            None => true,
+                            Some(row_tracks) => {
+                                let start = u64::from(row);
+                                let end = start + u64::from(row_span.get());
+                                let len = row_tracks.len() as u64;
+                                if start < len
+                                    && let (Ok(start_idx), Ok(end_idx)) =
+                                        (usize::try_from(start), usize::try_from(end.min(len)))
+                                    && let Some(slice) = row_tracks.get(start_idx..end_idx)
+                                {
+                                    slice
+                                        .iter()
+                                        .any(|track| matches!(track, ValidatedRowTrack::Auto))
+                                } else {
+                                    false
+                                }
+                            }
+                        };
+                        if crosses_auto {
+                            return Err(F10Error::InvalidGrid {
+                                ast_path: format!("{item_path}.rowSpan"),
+                                reason: "pinned grid `rowSpan > 1` cannot cross an `auto` row"
+                                    .to_owned(),
+                            });
+                        }
+                    }
+                    let node_id = self.validate_node(
+                        &item.node,
+                        page_index,
+                        format!("{item_path}.node"),
+                        active_theme,
+                    )?;
+                    pinned.push(ValidatedPinnedGridItem {
+                        col,
+                        row,
+                        col_span,
+                        row_span,
+                        node: node_id,
+                    });
+                }
+                (None, ValidatedGridItems::Auto(auto_items)) => {
+                    let (col_span, row_span) = validate_grid_spans(item, &item_path)?;
+                    if row_span.get() > 1 {
+                        return Err(F10Error::InvalidGrid {
+                            ast_path: format!("{item_path}.rowSpan"),
+                            reason: "grid `rowSpan > 1` is forbidden in all-auto placement mode"
+                                .to_owned(),
+                        });
+                    }
+                    let node_id = self.validate_node(
+                        &item.node,
+                        page_index,
+                        format!("{item_path}.node"),
+                        active_theme,
+                    )?;
+                    auto_items.push(ValidatedAutoGridItem {
+                        col_span,
+                        node: node_id,
+                    });
+                }
+                (Some(_), ValidatedGridItems::Auto(_)) | (None, ValidatedGridItems::Pinned(_)) => {
+                    return Err(F10Error::InvalidGrid {
+                        ast_path: item_path,
+                        reason: "grid cannot mix pinned and auto-placed children".to_owned(),
+                    });
+                }
+            }
+        }
+
+        Ok(mode.unwrap_or_else(|| ValidatedGridItems::Auto(Vec::new())))
     }
 
     fn validate_text(
@@ -1257,6 +1459,21 @@ fn validate_font_weight(weight: u16, ast_path: &str) -> Result<u16, F10Error> {
         });
     }
     Ok(weight)
+}
+
+fn validate_grid_spans(
+    item: &GridItemSpec,
+    item_path: &str,
+) -> Result<(NonZeroU32, NonZeroU32), F10Error> {
+    let col_span = NonZeroU32::new(item.col_span).ok_or_else(|| F10Error::InvalidValue {
+        ast_path: format!("{item_path}.colSpan"),
+        reason: "grid `colSpan` must be >= 1".to_owned(),
+    })?;
+    let row_span = NonZeroU32::new(item.row_span).ok_or_else(|| F10Error::InvalidValue {
+        ast_path: format!("{item_path}.rowSpan"),
+        reason: "grid `rowSpan` must be >= 1".to_owned(),
+    })?;
+    Ok((col_span, row_span))
 }
 
 fn normalize_zero(value: f32) -> f32 {

@@ -65,6 +65,7 @@ pub enum ErrorCode {
     UnknownPageRef,
     InvalidBoxSizing,
     InvalidBoxStroke,
+    InvalidGrid,
     NestedInline,
     InvalidLinkUrl,
     NodeCapacityExceeded,
@@ -139,6 +140,8 @@ pub enum F10Error {
     InvalidBoxSizing { ast_path: String, reason: String },
     #[error("invalid box stroke at `{ast_path}`: {reason}")]
     InvalidBoxStroke { ast_path: String, reason: String },
+    #[error("invalid grid at `{ast_path}`: {reason}")]
+    InvalidGrid { ast_path: String, reason: String },
     #[error("nested `{kind}` inline run is forbidden at `{ast_path}`")]
     NestedInline {
         ast_path: String,
@@ -185,6 +188,7 @@ impl F10Error {
             Self::UnknownPageRef { .. } => ErrorCode::UnknownPageRef,
             Self::InvalidBoxSizing { .. } => ErrorCode::InvalidBoxSizing,
             Self::InvalidBoxStroke { .. } => ErrorCode::InvalidBoxStroke,
+            Self::InvalidGrid { .. } => ErrorCode::InvalidGrid,
             Self::NestedInline { .. } => ErrorCode::NestedInline,
             Self::InvalidLinkUrl { .. } => ErrorCode::InvalidLinkUrl,
             Self::NodeCapacityExceeded => ErrorCode::NodeCapacityExceeded,
@@ -219,6 +223,7 @@ impl F10Error {
             | Self::UnknownPageRef { ast_path, .. }
             | Self::InvalidBoxSizing { ast_path, .. }
             | Self::InvalidBoxStroke { ast_path, .. }
+            | Self::InvalidGrid { ast_path, .. }
             | Self::NestedInline { ast_path, .. }
             | Self::InvalidLinkUrl { ast_path, .. } => Some(ast_path.as_str()),
         }
@@ -433,6 +438,16 @@ mod tests {
                 "\"INVALID_BOX_STROKE\"",
                 Some("pages[0].root"),
                 "radius 0",
+            ),
+            (
+                F10Error::InvalidGrid {
+                    ast_path: "pages[0].root.columns".to_owned(),
+                    reason: "grid `columns` must contain at least one track".to_owned(),
+                },
+                ErrorCode::InvalidGrid,
+                "\"INVALID_GRID\"",
+                Some("pages[0].root.columns"),
+                "at least one track",
             ),
             (
                 F10Error::NestedInline {

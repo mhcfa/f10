@@ -6,6 +6,8 @@ mod validate;
 #[cfg(test)]
 mod tests;
 
+use std::num::NonZeroU32;
+
 use indexmap::IndexMap;
 
 use crate::error::F10Error;
@@ -158,12 +160,13 @@ pub(crate) struct IndexedNode {
     pub kind: ValidatedNode,
 }
 
-/// Validated v0 layout AST node payload.
+/// Validated layout AST node payload.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ValidatedNode {
     Box(ValidatedBox),
     Stack(ValidatedStack),
     Row(ValidatedRow),
+    Grid(ValidatedGrid),
     Text(ValidatedText),
     Rule(ValidatedRule),
 }
@@ -259,6 +262,57 @@ pub(crate) struct ValidatedRow {
     pub valign: Align,
     pub justify: Justify,
     pub children: Vec<ValidatedFlexItem>,
+}
+
+/// Validated column track inside `grid`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum ValidatedColumnTrack {
+    Pt(Pt),
+    Fr(f32),
+}
+
+/// Validated row track inside `grid`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum ValidatedRowTrack {
+    Pt(Pt),
+    Fr(f32),
+    Auto,
+}
+
+/// Validated pinned item inside `grid`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ValidatedPinnedGridItem {
+    pub col: u32,
+    pub row: u32,
+    pub col_span: NonZeroU32,
+    pub row_span: NonZeroU32,
+    pub node: NodeId,
+}
+
+/// Validated auto-placed item inside `grid` (`row_span == 1` statically enforced).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ValidatedAutoGridItem {
+    pub col_span: NonZeroU32,
+    pub node: NodeId,
+}
+
+/// Statically typed `grid` placement mode (all-pinned XOR all-auto).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ValidatedGridItems {
+    Pinned(Vec<ValidatedPinnedGridItem>),
+    Auto(Vec<ValidatedAutoGridItem>),
+}
+
+/// Validated 2D `grid` container.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedGrid {
+    pub columns: Vec<ValidatedColumnTrack>,
+    pub rows: Option<Vec<ValidatedRowTrack>>,
+    pub col_gap: Pt,
+    pub row_gap: Pt,
+    pub align: Align,
+    pub valign: Align,
+    pub items: ValidatedGridItems,
 }
 
 /// Validated `text` leaf.

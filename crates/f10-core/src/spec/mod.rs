@@ -1,4 +1,4 @@
-//! Canonical v0 `DocumentSpec` AST DTOs and validated domain value types.
+//! Canonical `DocumentSpec` AST DTOs and validated domain value types.
 
 pub mod color;
 pub mod id;
@@ -11,9 +11,9 @@ use serde::{Deserialize, Serialize};
 pub use color::{ColorSpec, FillSpec, GradientPointSpec, GradientStopSpec, Rgba};
 pub use id::{ColorId, FontRoleId, PageId, TextStyleId, ThemeId};
 pub use node::{
-    Align, BoxSpec, BoxStrokeSpec, Direction, EdgesSpec, FlexItemSpec, InlineSpec, Justify,
-    NodeSpec, RowSpec, RuleSpec, SlotSizeSpec, SpanStyleSpec, StackSpec, StrokeSideSpec,
-    StrokeStyle, TextAlign, TextSpec,
+    Align, BoxSpec, BoxStrokeSpec, Direction, EdgesSpec, FlexItemSpec, GridColumnTrackSpec,
+    GridItemSpec, GridRowTrackSpec, GridSpec, InlineSpec, Justify, NodeSpec, RowSpec, RuleSpec,
+    SlotSizeSpec, SpanStyleSpec, StackSpec, StrokeSideSpec, StrokeStyle, TextAlign, TextSpec,
 };
 pub use theme::{TextStyleSpec, ThemeSpec};
 
@@ -85,9 +85,10 @@ mod tests {
     use crate::spec::{
         Align, BoxSpec, BoxStrokeSpec, ColorId, Direction, DocumentMetadata, DocumentSpec,
         EdgesSpec, FillSpec, FlexItemSpec, FontRoleId, GradientPointSpec, GradientStopSpec,
-        InlineSpec, Justify, NodeSpec, PageEntrySpec, PageId, PageSizeSpec, PageSpec, RowSpec,
-        RuleSpec, SlotSizeSpec, SpanStyleSpec, StackSpec, StrokeSideSpec, StrokeStyle, TextAlign,
-        TextSpec, TextStyleId, TextStyleSpec, ThemeId, ThemeSpec,
+        GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec, GridSpec, InlineSpec, Justify,
+        NodeSpec, PageEntrySpec, PageId, PageSizeSpec, PageSpec, RowSpec, RuleSpec, SlotSizeSpec,
+        SpanStyleSpec, StackSpec, StrokeSideSpec, StrokeStyle, TextAlign, TextSpec, TextStyleId,
+        TextStyleSpec, ThemeId, ThemeSpec,
     };
 
     fn minimal_document_json() -> Value {
@@ -536,5 +537,167 @@ mod tests {
         assert_eq!(<PageId as AsRef<str>>::as_ref(&page), "exec-summary");
         assert_eq!(<PageId as Borrow<str>>::borrow(&page), "exec-summary");
         assert_eq!(serde_json::to_string(&page).unwrap(), "\"exec-summary\"");
+    }
+
+    #[test]
+    fn grid_spec_round_trips_defaults_tracks_and_rejects_invalid_schema() {
+        let pinned_grid_json = json!({
+            "type": "grid",
+            "columns": [
+                { "type": "pt", "value": 80.0 },
+                { "type": "fr", "weight": 1.0 },
+                { "type": "fr", "weight": 2.0 }
+            ],
+            "rows": [
+                { "type": "pt", "value": 24.0 },
+                { "type": "auto" },
+                { "type": "fr", "weight": 1.5 }
+            ],
+            "children": [
+                {
+                    "col": 0,
+                    "row": 0,
+                    "colSpan": 2,
+                    "node": { "type": "box" }
+                },
+                {
+                    "col": 2,
+                    "row": 0,
+                    "rowSpan": 1,
+                    "node": { "type": "box" }
+                }
+            ]
+        });
+        let parsed_pinned: NodeSpec = serde_json::from_value(pinned_grid_json).unwrap();
+        let NodeSpec::Grid(pinned_grid) = &parsed_pinned else {
+            panic!("expected grid node");
+        };
+        assert_eq!(
+            pinned_grid.columns,
+            vec![
+                GridColumnTrackSpec::Pt { value: 80.0 },
+                GridColumnTrackSpec::Fr { weight: 1.0 },
+                GridColumnTrackSpec::Fr { weight: 2.0 },
+            ]
+        );
+        assert_eq!(
+            pinned_grid.rows,
+            Some(vec![
+                GridRowTrackSpec::Pt { value: 24.0 },
+                GridRowTrackSpec::Auto {},
+                GridRowTrackSpec::Fr { weight: 1.5 },
+            ])
+        );
+        assert_eq!(pinned_grid.col_gap, 0.0);
+        assert_eq!(pinned_grid.row_gap, 0.0);
+        assert_eq!(pinned_grid.align, Align::Start);
+        assert_eq!(pinned_grid.valign, Align::Start);
+        assert_eq!(pinned_grid.label, None);
+        assert_eq!(pinned_grid.children[0].col, Some(0));
+        assert_eq!(pinned_grid.children[0].row, Some(0));
+        assert_eq!(pinned_grid.children[0].col_span, 2);
+        assert_eq!(pinned_grid.children[0].row_span, 1);
+        assert_eq!(pinned_grid.children[1].col_span, 1);
+        assert_eq!(pinned_grid.children[1].row_span, 1);
+
+        let serialized_pinned = serde_json::to_string(&parsed_pinned).unwrap();
+        let reparsed_pinned: NodeSpec = serde_json::from_str(&serialized_pinned).unwrap();
+        assert_eq!(reparsed_pinned, parsed_pinned);
+
+        let auto_grid_json = json!({
+            "type": "grid",
+            "columns": [{ "type": "fr", "weight": 1.0 }],
+            "colGap": 8.0,
+            "rowGap": 12.0,
+            "align": "center",
+            "valign": "stretch",
+            "label": "cards",
+            "children": [
+                { "node": { "type": "box" } }
+            ]
+        });
+        let parsed_auto: NodeSpec = serde_json::from_value(auto_grid_json).unwrap();
+        let NodeSpec::Grid(auto_grid) = &parsed_auto else {
+            panic!("expected auto grid node");
+        };
+        assert_eq!(auto_grid.rows, None);
+        assert_eq!(auto_grid.col_gap, 8.0);
+        assert_eq!(auto_grid.row_gap, 12.0);
+        assert_eq!(auto_grid.align, Align::Center);
+        assert_eq!(auto_grid.valign, Align::Stretch);
+        assert_eq!(auto_grid.label.as_deref(), Some("cards"));
+        assert_eq!(auto_grid.children[0].col, None);
+        assert_eq!(auto_grid.children[0].row, None);
+        assert_eq!(auto_grid.children[0].col_span, 1);
+        assert_eq!(auto_grid.children[0].row_span, 1);
+
+        let serialized_auto = serde_json::to_string(&parsed_auto).unwrap();
+        assert!(!serialized_auto.contains("\"rows\""));
+        let reparsed_auto: NodeSpec = serde_json::from_str(&serialized_auto).unwrap();
+        assert_eq!(reparsed_auto, parsed_auto);
+
+        // `auto` columns are unrepresentable at the serde boundary.
+        assert!(serde_json::from_value::<GridColumnTrackSpec>(json!({ "type": "auto" })).is_err());
+        assert!(
+            serde_json::from_value::<NodeSpec>(json!({
+                "type": "grid",
+                "columns": [{ "type": "auto" }],
+                "children": []
+            }))
+            .is_err()
+        );
+
+        // Unknown fields rejected on all grid structs and tagged track variants.
+        for bad_col in [
+            json!({ "type": "pt", "value": 10.0, "extra": 1 }),
+            json!({ "type": "fr", "weight": 1.0, "extra": 1 }),
+            json!("1fr"),
+        ] {
+            assert!(
+                serde_json::from_value::<GridColumnTrackSpec>(bad_col.clone()).is_err(),
+                "expected GridColumnTrackSpec rejection for {bad_col}"
+            );
+        }
+        for bad_row in [
+            json!({ "type": "pt", "value": 10.0, "extra": 1 }),
+            json!({ "type": "fr", "weight": 1.0, "extra": 1 }),
+            json!({ "type": "auto", "extra": 1 }),
+            json!("auto"),
+        ] {
+            assert!(
+                serde_json::from_value::<GridRowTrackSpec>(bad_row.clone()).is_err(),
+                "expected GridRowTrackSpec rejection for {bad_row}"
+            );
+        }
+        for bad_item in [
+            json!({ "node": { "type": "box" }, "extra": 1 }),
+            json!({ "node": { "type": "box" }, "align": "center" }),
+            json!({ "node": { "type": "box" }, "valign": "end" }),
+            json!({ "col": -1, "row": 0, "node": { "type": "box" } }),
+        ] {
+            assert!(
+                serde_json::from_value::<GridItemSpec>(bad_item.clone()).is_err(),
+                "expected GridItemSpec rejection for {bad_item}"
+            );
+        }
+        for bad_grid in [
+            json!({ "columns": [], "children": [], "extra": 1 }),
+            json!({ "columns": [], "children": [], "gap": 12.0 }),
+            json!({ "cols": 3, "children": [] }),
+        ] {
+            assert!(
+                serde_json::from_value::<GridSpec>(bad_grid.clone()).is_err(),
+                "expected GridSpec rejection for {bad_grid}"
+            );
+        }
+        assert!(
+            serde_json::from_value::<NodeSpec>(json!({
+                "type": "grid",
+                "columns": [{ "type": "fr", "weight": 1.0 }],
+                "children": [],
+                "extra": 1
+            }))
+            .is_err()
+        );
     }
 }

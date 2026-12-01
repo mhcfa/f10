@@ -1,5 +1,7 @@
 //! Exhaustive Pass 2 bind & hydrate test suite covering Scenarios 1–6.
 
+use std::num::NonZeroU32;
+
 use f10_fonts::DEFAULT_LATIN_FONTS;
 use serde_json::{Value, json};
 
@@ -9,7 +11,8 @@ use crate::compiler::bind::{
     FontStackId, bind_document,
 };
 use crate::compiler::ingest::{
-    ValidatedEdges, ValidatedGradientPoint, ValidatedSlotSize, ingest_json,
+    ValidatedColumnTrack, ValidatedEdges, ValidatedGradientPoint, ValidatedGridItems,
+    ValidatedPinnedGridItem, ValidatedRowTrack, ValidatedSlotSize, ingest_json,
 };
 use crate::error::{ErrorCode, F10Error};
 use crate::fonts::FontSet;
@@ -1582,4 +1585,127 @@ fn scenario_6_minimal_theme_with_empty_fonts_map_succeeds_on_empty_font_set() {
     assert_eq!(rule_node.weight, pt(0.75));
     assert_eq!(rule_node.color, rgba(0x0f, 0x17, 0x2a, 0xff));
     assert_eq!(rule_node.style, StrokeStyle::Dotted);
+}
+
+// -----------------------------------------------------------------------------
+// S07 Scenario 2 (Pass 2): Grid zero-duplication forwarding & lexical themes
+// -----------------------------------------------------------------------------
+
+#[test]
+fn s07_grid_pass2_forwards_validated_grid_and_resolves_lexical_child_themes() {
+    let fonts = default_latin_fonts();
+    let doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "id": "grid-page",
+            "theme": "dark",
+            "root": {
+                "type": "grid",
+                "label": "exhibit-grid",
+                "columns": [
+                    { "type": "pt", "value": 120.0 },
+                    { "type": "fr", "weight": 1.0 }
+                ],
+                "rows": [
+                    { "type": "auto" },
+                    { "type": "fr", "weight": 1.0 }
+                ],
+                "colGap": 12.0,
+                "rowGap": 8.0,
+                "align": "stretch",
+                "valign": "end",
+                "children": [
+                    {
+                        "col": 0,
+                        "row": 0,
+                        "node": {
+                            "type": "text",
+                            "textStyle": "body",
+                            "runs": [{ "type": "text", "text": "Dark cell" }]
+                        }
+                    },
+                    {
+                        "col": 1,
+                        "row": 1,
+                        "node": {
+                            "type": "box",
+                            "theme": "light",
+                            "fill": { "type": "solid", "color": "lightOnly" },
+                            "child": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "Light override" }]
+                            }
+                        }
+                    }
+                ]
+            }
+        }
+    ]));
+
+    let bound = bind_value(&doc, &fonts).unwrap();
+    assert_eq!(bound.node_count(), 4);
+
+    let grid_indexed = bound.node(NodeId::new(0)).unwrap();
+    assert_eq!(grid_indexed.ast_path, "pages[0].root");
+    assert_eq!(grid_indexed.label.as_deref(), Some("exhibit-grid"));
+    assert_eq!(grid_indexed.active_theme.as_str(), "dark");
+    let BoundNode::Grid(bound_grid) = &grid_indexed.kind else {
+        panic!("expected BoundNode::Grid at node 0");
+    };
+    assert_eq!(
+        bound_grid.columns,
+        vec![
+            ValidatedColumnTrack::Pt(pt(120.0)),
+            ValidatedColumnTrack::Fr(1.0),
+        ]
+    );
+    assert_eq!(
+        bound_grid.rows,
+        Some(vec![ValidatedRowTrack::Auto, ValidatedRowTrack::Fr(1.0)])
+    );
+    assert_eq!(bound_grid.col_gap, pt(12.0));
+    assert_eq!(bound_grid.row_gap, pt(8.0));
+    assert_eq!(bound_grid.align, Align::Stretch);
+    assert_eq!(bound_grid.valign, Align::End);
+    assert_eq!(
+        bound_grid.items,
+        ValidatedGridItems::Pinned(vec![
+            ValidatedPinnedGridItem {
+                col: 0,
+                row: 0,
+                col_span: NonZeroU32::new(1).unwrap(),
+                row_span: NonZeroU32::new(1).unwrap(),
+                node: NodeId::new(1),
+            },
+            ValidatedPinnedGridItem {
+                col: 1,
+                row: 1,
+                col_span: NonZeroU32::new(1).unwrap(),
+                row_span: NonZeroU32::new(1).unwrap(),
+                node: NodeId::new(2),
+            },
+        ])
+    );
+
+    // Child 0 inherited dark theme (`ink` = #f8fafc, size = 11pt).
+    let BoundNode::Text(dark_text) = &bound.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected dark text at node 1");
+    };
+    assert_eq!(dark_text.base_style.color, rgba(0xf8, 0xfa, 0xfc, 0xff));
+    assert_eq!(dark_text.base_style.size, pt(11.0));
+
+    // Child 1 switched back to light theme (`lightOnly` = #e5e7eb, `ink` = #111827, size = 10pt).
+    let BoundNode::Box(light_box) = &bound.node(NodeId::new(2)).unwrap().kind else {
+        panic!("expected light box at node 2");
+    };
+    assert_eq!(
+        light_box.fill,
+        Some(BoundFill::Solid(rgba(0xe5, 0xe7, 0xeb, 0xff)))
+    );
+    let BoundNode::Text(light_text) = &bound.node(NodeId::new(3)).unwrap().kind else {
+        panic!("expected light text at node 3");
+    };
+    assert_eq!(light_text.base_style.color, rgba(0x11, 0x18, 0x27, 0xff));
+    assert_eq!(light_text.base_style.size, pt(10.0));
 }

@@ -91,15 +91,20 @@ fn node_by_label<'a>(
     output: &'a LayoutOutput,
     label: &str,
 ) -> &'a LaidOutNode {
-    let found = bound
+    let id = node_id_by_label(bound, label);
+    output
+        .layout
+        .node(id)
+        .unwrap_or_else(|| panic!("missing laid out node for label {label:?}"))
+}
+
+fn node_id_by_label(bound: &BoundDocument, label: &str) -> NodeId {
+    bound
         .nodes()
         .iter()
         .find(|n| n.label.as_deref() == Some(label))
-        .unwrap_or_else(|| panic!("missing node with label {label:?}"));
-    output
-        .layout
-        .node(found.id)
-        .unwrap_or_else(|| panic!("missing laid out node for label {label:?}"))
+        .unwrap_or_else(|| panic!("missing node with label {label:?}"))
+        .id
 }
 
 fn inner_rect_of(node: &LaidOutNode) -> Rect {
@@ -151,6 +156,12 @@ fn assert_arena_invariants(bound: &BoundDocument, output: &LayoutOutput) {
             BoundNode::Row(_) => assert!(
                 matches!(laid_out.kind, LaidOutNodeKind::Row),
                 "node {} kind mismatch: expected Row, got {:?}",
+                bound_node.id,
+                laid_out.kind
+            ),
+            BoundNode::Grid(_) => assert!(
+                matches!(laid_out.kind, LaidOutNodeKind::Grid),
+                "node {} kind mismatch: expected Grid, got {:?}",
                 bound_node.id,
                 laid_out.kind
             ),
@@ -2168,4 +2179,1052 @@ fn extreme_f32_overflow_saturates_without_dropping_diagnostics() {
     for d in &out.diagnostics {
         assert_eq!(d.severity, Severity::Error);
     }
+}
+
+// -----------------------------------------------------------------------------
+// S07 Scenario 3: Closed-form tracks, spans, Core Law 4 alignment & 12x6 seams
+// -----------------------------------------------------------------------------
+
+#[test]
+fn s07_scenario_3_closed_form_tracks_spans_alignment_and_exact_12x6_seams() {
+    let fonts = default_latin_fonts();
+
+    // Page 0: Mixed pt(0) + pt + unequal fr columns, mixed pt + auto + unequal fr rows,
+    // pinned single-cell & multi-cell spans, and Core Law 4 stretch vs explicit box sizing.
+    // Width = 510pt, colGap = 10pt (3 gaps = 30pt), pt = 0 + 80 = 80pt -> fr budget = 400pt -> 100pt, 300pt.
+    // Col edges: [0..0], [10..90], [100..200], [210..510].
+    // Height = 240pt, rowGap = 10pt (3 gaps = 30pt), pt = 30pt, auto row 1 = 30pt -> fr budget = 150pt -> 50pt, 100pt.
+    // Row edges: [0..30], [40..70], [80..130], [140..240].
+    let page_mixed = json!({
+        "type": "page",
+        "id": "mixed",
+        "size": { "width": 510.0, "height": 240.0 },
+        "root": {
+            "type": "grid",
+            "label": "mixed-grid",
+            "columns": [
+                { "type": "pt", "value": 0.0 },
+                { "type": "pt", "value": 80.0 },
+                { "type": "fr", "weight": 1.0 },
+                { "type": "fr", "weight": 3.0 }
+            ],
+            "rows": [
+                { "type": "pt", "value": 30.0 },
+                { "type": "auto" },
+                { "type": "fr", "weight": 1.0 },
+                { "type": "fr", "weight": 2.0 }
+            ],
+            "colGap": 10.0,
+            "rowGap": 10.0,
+            "align": "stretch",
+            "valign": "stretch",
+            "children": [
+                {
+                    "col": 0,
+                    "row": 0,
+                    "node": { "type": "box", "label": "zero-col-box" }
+                },
+                {
+                    "col": 1,
+                    "row": 0,
+                    "colSpan": 2,
+                    "node": { "type": "box", "label": "col-span-stretched" }
+                },
+                {
+                    "col": 1,
+                    "row": 1,
+                    "node": { "type": "box", "label": "auto-row-driver", "height": 30.0 }
+                },
+                {
+                    "col": 2,
+                    "row": 2,
+                    "node": { "type": "box", "label": "explicit-in-stretch", "width": 40.0, "height": 20.0 }
+                },
+                {
+                    "col": 3,
+                    "row": 2,
+                    "rowSpan": 2,
+                    "node": { "type": "box", "label": "row-span-stretched" }
+                }
+            ]
+        }
+    });
+
+    // Page 1: Alignments (start, center, end) + Loose constraint shrink-to-fit on pt-only vs fr expansion.
+    let page_align = json!({
+        "type": "page",
+        "id": "align-and-loose",
+        "size": { "width": 400.0, "height": 300.0 },
+        "root": {
+            "type": "box",
+            "align": "start",
+            "valign": "start",
+            "child": {
+                "type": "stack",
+                "gap": 10.0,
+                "children": [
+                    {
+                        "node": {
+                            "type": "grid",
+                            "label": "center-grid",
+                            "columns": [
+                                { "type": "pt", "value": 100.0 },
+                                { "type": "pt", "value": 100.0 }
+                            ],
+                            "rows": [{ "type": "pt", "value": 60.0 }],
+                            "colGap": 20.0,
+                            "align": "center",
+                            "valign": "end",
+                            "children": [
+                                {
+                                    "col": 0,
+                                    "row": 0,
+                                    "node": { "type": "box", "label": "c0", "width": 40.0, "height": 20.0 }
+                                },
+                                {
+                                    "col": 1,
+                                    "row": 0,
+                                    "node": { "type": "box", "label": "c1", "width": 60.0, "height": 10.0 }
+                                }
+                            ]
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "grid",
+                            "label": "end-grid",
+                            "columns": [
+                                { "type": "fr", "weight": 1.0 },
+                                { "type": "fr", "weight": 1.0 }
+                            ],
+                            "rows": [{ "type": "pt", "value": 40.0 }],
+                            "align": "end",
+                            "valign": "center",
+                            "children": [
+                                {
+                                    "col": 0,
+                                    "row": 0,
+                                    "node": { "type": "box", "label": "e0", "width": 50.0, "height": 10.0 }
+                                }
+                            ]
+                        }
+                    }
+                ]
+            }
+        }
+    });
+
+    // Page 2: 12x6 1fr gap: 0 consulting hairline grid on non-divisible A4 dimensions (595 x 842).
+    let mut cells_12x6 = Vec::with_capacity(72);
+    for r in 0..6_u32 {
+        for c in 0..12_u32 {
+            cells_12x6.push(json!({
+                "col": c,
+                "row": r,
+                "node": {
+                    "type": "box",
+                    "label": format!("cell-{r}-{c}")
+                }
+            }));
+        }
+    }
+    let page_12x6 = json!({
+        "type": "page",
+        "id": "hairline-12x6",
+        "size": { "width": 595.0, "height": 842.0 },
+        "root": {
+            "type": "grid",
+            "label": "grid-12x6",
+            "columns": vec![json!({ "type": "fr", "weight": 1.0 }); 12],
+            "rows": vec![json!({ "type": "fr", "weight": 1.0 }); 6],
+            "align": "stretch",
+            "valign": "stretch",
+            "children": cells_12x6
+        }
+    });
+
+    let doc = base_doc(510.0, 240.0, json!([page_mixed, page_align, page_12x6]));
+    let (bound, out) = layout_value(&doc, &fonts);
+    assert!(out.diagnostics.is_empty(), "diags: {:?}", out.diagnostics);
+
+    // Page 0 checks.
+    assert_eq!(
+        node_by_label(&bound, &out, "mixed-grid").rect,
+        rect(0.0, 0.0, 510.0, 240.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "zero-col-box").rect,
+        rect(0.0, 0.0, 0.0, 30.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "col-span-stretched").rect,
+        rect(10.0, 0.0, 190.0, 30.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "auto-row-driver").rect,
+        rect(10.0, 40.0, 80.0, 30.0)
+    );
+    // Core Law 4: explicit box inside stretch cell keeps 40x20 and aligns at slot start (100, 80).
+    assert_eq!(
+        node_by_label(&bound, &out, "explicit-in-stretch").rect,
+        rect(100.0, 80.0, 40.0, 20.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "row-span-stretched").rect,
+        rect(210.0, 80.0, 300.0, 160.0)
+    );
+
+    // Page 1 checks: pt-only grid shrinks to 220pt under Loose(400); fr grid expands to 400pt under Loose(400).
+    assert_eq!(
+        node_by_label(&bound, &out, "center-grid").rect,
+        rect(0.0, 0.0, 220.0, 60.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "c0").rect,
+        rect(30.0, 40.0, 40.0, 20.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "c1").rect,
+        rect(140.0, 50.0, 60.0, 10.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "end-grid").rect,
+        rect(0.0, 70.0, 400.0, 40.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "e0").rect,
+        rect(150.0, 85.0, 50.0, 10.0)
+    );
+
+    // Page 2 checks: exact bit-for-bit edge-to-edge seams on 12x6 1fr gap: 0 hairline grid.
+    let grid_12x6 = node_by_label(&bound, &out, "grid-12x6");
+    assert_eq!(grid_12x6.rect, rect(0.0, 0.0, 595.0, 842.0));
+    for r in 0..6_u32 {
+        let first_col = node_by_label(&bound, &out, &format!("cell-{r}-0")).rect;
+        assert_eq!(first_col.x(), Pt::ZERO);
+        for c in 0..11_u32 {
+            let left = node_by_label(&bound, &out, &format!("cell-{r}-{c}")).rect;
+            let right = node_by_label(&bound, &out, &format!("cell-{r}-{}", c + 1)).rect;
+            assert_eq!(
+                left.right(),
+                Some(right.x()),
+                "horizontal seam mismatch between ({r},{c}) and ({r},{})",
+                c + 1
+            );
+        }
+        let last_col = node_by_label(&bound, &out, &format!("cell-{r}-11")).rect;
+        assert_eq!(last_col.right(), Some(pt(595.0)));
+    }
+    for c in 0..12_u32 {
+        let first_row = node_by_label(&bound, &out, &format!("cell-0-{c}")).rect;
+        assert_eq!(first_row.y(), Pt::ZERO);
+        for r in 0..5_u32 {
+            let top = node_by_label(&bound, &out, &format!("cell-{r}-{c}")).rect;
+            let bottom = node_by_label(&bound, &out, &format!("cell-{}-{c}", r + 1)).rect;
+            assert_eq!(
+                top.bottom(),
+                Some(bottom.y()),
+                "vertical seam mismatch between ({r},{c}) and ({},{c})",
+                r + 1
+            );
+        }
+        let last_row = node_by_label(&bound, &out, &format!("cell-5-{c}")).rect;
+        assert_eq!(last_row.bottom(), Some(pt(842.0)));
+    }
+}
+
+// -----------------------------------------------------------------------------
+// S07 Scenario 4: All-auto wrapping & single-pass auto-row valign: stretch
+// -----------------------------------------------------------------------------
+
+#[test]
+fn s07_scenario_4_auto_wrapping_no_phantom_row_and_auto_row_valign_stretch() {
+    let fonts = default_latin_fonts();
+
+    // Page 0: All-auto row-major wrapping with exact last-column fill (no phantom trailing row)
+    // and colSpan wrapping onto a second row.
+    let page_wrap = json!({
+        "type": "page",
+        "id": "auto-wrap",
+        "size": { "width": 320.0, "height": 300.0 },
+        "root": {
+            "type": "stack",
+            "gap": 10.0,
+            "children": [
+                {
+                    "node": {
+                        "type": "grid",
+                        "label": "exact-fill-grid",
+                        "columns": [
+                            { "type": "fr", "weight": 1.0 },
+                            { "type": "fr", "weight": 1.0 },
+                            { "type": "fr", "weight": 1.0 }
+                        ],
+                        "colGap": 10.0,
+                        "rowGap": 20.0,
+                        "align": "stretch",
+                        "children": [
+                            { "colSpan": 2, "node": { "type": "box", "label": "ef-0", "height": 25.0 } },
+                            { "colSpan": 1, "node": { "type": "box", "label": "ef-1", "height": 15.0 } }
+                        ]
+                    }
+                },
+                {
+                    "node": {
+                        "type": "grid",
+                        "label": "wrap-grid",
+                        "columns": [
+                            { "type": "pt", "value": 100.0 },
+                            { "type": "pt", "value": 100.0 },
+                            { "type": "pt", "value": 100.0 }
+                        ],
+                        "rows": [
+                            { "type": "auto" },
+                            { "type": "auto" }
+                        ],
+                        "colGap": 10.0,
+                        "rowGap": 12.0,
+                        "align": "stretch",
+                        "children": [
+                            { "colSpan": 2, "node": { "type": "box", "label": "w-0", "height": 20.0 } },
+                            { "colSpan": 2, "node": { "type": "box", "label": "w-1", "height": 30.0 } },
+                            { "colSpan": 1, "node": { "type": "box", "label": "w-2", "height": 18.0 } }
+                        ]
+                    }
+                }
+            ]
+        }
+    });
+
+    // Page 1: Auto-row `valign: stretch` on implicit (`rows: None`) and explicit (`rows: [auto]`) rows:
+    // - unsized box with `box.valign: end` stretches to tallest sibling (80pt) and aligns its child at bottom;
+    // - explicit-height box stays unstretched (24pt);
+    // - direct vertical rule stretches to 80pt without emitting UNBOUNDED_SIZE.
+    let page_stretch = json!({
+        "type": "page",
+        "id": "auto-stretch",
+        "size": { "width": 400.0, "height": 300.0 },
+        "root": {
+            "type": "stack",
+            "gap": 10.0,
+            "children": [
+                {
+                    "node": {
+                        "type": "grid",
+                        "label": "stretch-grid",
+                        "columns": [
+                            { "type": "pt", "value": 100.0 },
+                            { "type": "pt", "value": 100.0 },
+                            { "type": "pt", "value": 100.0 },
+                            { "type": "pt", "value": 100.0 }
+                        ],
+                        "align": "stretch",
+                        "valign": "stretch",
+                        "children": [
+                            {
+                                "node": {
+                                    "type": "box",
+                                    "label": "stretched-card",
+                                    "padding": { "top": 4.0, "right": 4.0, "bottom": 6.0, "left": 4.0 },
+                                    "align": "stretch",
+                                    "valign": "end",
+                                    "child": {
+                                        "type": "box",
+                                        "label": "card-inner",
+                                        "height": 16.0
+                                    }
+                                }
+                            },
+                            {
+                                "node": {
+                                    "type": "box",
+                                    "label": "explicit-short-box",
+                                    "height": 24.0
+                                }
+                            },
+                            {
+                                "node": {
+                                    "type": "box",
+                                    "label": "tall-sibling",
+                                    "height": 80.0
+                                }
+                            },
+                            {
+                                "node": {
+                                    "type": "rule",
+                                    "label": "stretched-vrule",
+                                    "direction": "vertical",
+                                    "weight": 2.0,
+                                    "color": "ink"
+                                }
+                            }
+                        ]
+                    }
+                },
+                {
+                    "node": {
+                        "type": "grid",
+                        "label": "explicit-auto-stretch-grid",
+                        "columns": [
+                            { "type": "pt", "value": 100.0 },
+                            { "type": "pt", "value": 100.0 },
+                            { "type": "pt", "value": 100.0 }
+                        ],
+                        "rows": [
+                            { "type": "auto" },
+                            { "type": "pt", "value": 30.0 }
+                        ],
+                        "align": "stretch",
+                        "valign": "stretch",
+                        "children": [
+                            {
+                                "node": {
+                                    "type": "box",
+                                    "label": "exp-stretched-card",
+                                    "align": "stretch",
+                                    "valign": "center",
+                                    "child": {
+                                        "type": "box",
+                                        "label": "exp-card-inner",
+                                        "height": 20.0
+                                    }
+                                }
+                            },
+                            {
+                                "node": {
+                                    "type": "box",
+                                    "label": "exp-tall-sibling",
+                                    "height": 60.0
+                                }
+                            },
+                            {
+                                "node": {
+                                    "type": "rule",
+                                    "label": "exp-stretched-vrule",
+                                    "direction": "vertical",
+                                    "weight": 1.5,
+                                    "color": "ink"
+                                }
+                            }
+                        ]
+                    }
+                }
+            ]
+        }
+    });
+
+    // Page 2: Internal vertical flex stack inside an auto row emits UNBOUNDED_SIZE (zero 2-pass re-layout).
+    let page_unbounded_inner = json!({
+        "type": "page",
+        "id": "auto-row-inner-flex",
+        "size": { "width": 300.0, "height": 200.0 },
+        "root": {
+            "type": "grid",
+            "columns": [
+                { "type": "fr", "weight": 1.0 },
+                { "type": "fr", "weight": 1.0 }
+            ],
+            "rows": [{ "type": "auto" }],
+            "align": "stretch",
+            "valign": "stretch",
+            "children": [
+                {
+                    "node": {
+                        "type": "box",
+                        "height": 60.0
+                    }
+                },
+                {
+                    "node": {
+                        "type": "box",
+                        "child": {
+                            "type": "stack",
+                            "label": "inner-flex-stack",
+                            "children": [
+                                {
+                                    "size": { "type": "flex", "weight": 1.0 },
+                                    "node": { "type": "box", "height": 10.0 }
+                                }
+                            ]
+                        }
+                    }
+                }
+            ]
+        }
+    });
+
+    let doc = base_doc(
+        400.0,
+        300.0,
+        json!([page_wrap, page_stretch, page_unbounded_inner]),
+    );
+    let (bound, out) = layout_value(&doc, &fonts);
+
+    // Page 0: No phantom trailing row when final item fills last column.
+    let ef_grid = node_by_label(&bound, &out, "exact-fill-grid");
+    assert_eq!(ef_grid.rect, rect(0.0, 0.0, 320.0, 25.0));
+    assert_eq!(ef_grid.content_size, size(320.0, 25.0));
+    assert_eq!(
+        node_by_label(&bound, &out, "ef-0").rect,
+        rect(0.0, 0.0, 210.0, 25.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "ef-1").rect,
+        rect(220.0, 0.0, 100.0, 15.0)
+    );
+
+    // Wrap grid: w-0 at (0,0) span 2, w-1 wraps to (1,0) span 2, w-2 at (1,2) span 1.
+    let w_grid = node_by_label(&bound, &out, "wrap-grid");
+    assert_eq!(w_grid.rect, rect(0.0, 35.0, 320.0, 62.0));
+    assert_eq!(
+        node_by_label(&bound, &out, "w-0").rect,
+        rect(0.0, 35.0, 210.0, 20.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "w-1").rect,
+        rect(0.0, 67.0, 210.0, 30.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "w-2").rect,
+        rect(220.0, 67.0, 100.0, 18.0)
+    );
+
+    // Page 1: O(1) post-measure stretch on auto row.
+    let stretched_card = node_by_label(&bound, &out, "stretched-card");
+    assert_eq!(stretched_card.rect, rect(0.0, 0.0, 100.0, 80.0));
+    assert_eq!(inner_rect_of(stretched_card), rect(4.0, 4.0, 92.0, 70.0));
+    // box.valign: end -> inner_y (4) + (70 - 16) = 58pt.
+    assert_eq!(
+        node_by_label(&bound, &out, "card-inner").rect,
+        rect(4.0, 58.0, 92.0, 16.0)
+    );
+    // Explicit-height box stays unstretched.
+    assert_eq!(
+        node_by_label(&bound, &out, "explicit-short-box").rect,
+        rect(100.0, 0.0, 100.0, 24.0)
+    );
+    // Direct vertical rule stretches to 80pt height.
+    assert_eq!(
+        node_by_label(&bound, &out, "stretched-vrule").rect,
+        rect(300.0, 0.0, 2.0, 80.0)
+    );
+
+    // Explicit `rows: [auto, pt(30)]` auto-row stretch (starts at y = 80 + 10 = 90pt).
+    assert_eq!(
+        node_by_label(&bound, &out, "explicit-auto-stretch-grid").rect,
+        rect(0.0, 90.0, 300.0, 90.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "exp-stretched-card").rect,
+        rect(0.0, 90.0, 100.0, 60.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "exp-card-inner").rect,
+        rect(0.0, 110.0, 100.0, 20.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "exp-stretched-vrule").rect,
+        rect(200.0, 90.0, 1.5, 60.0)
+    );
+
+    // Page 2: Only one diagnostic across all 3 pages — UNBOUNDED_SIZE on inner-flex-stack.
+    assert_eq!(out.diagnostics.len(), 1, "diags: {:?}", out.diagnostics);
+    let diag = &out.diagnostics[0];
+    assert_eq!(diag.code, DiagnosticCode::UnboundedSize);
+    assert_eq!(diag.severity, Severity::Error);
+    assert_eq!(diag.page, Some(NonZeroU32::new(3).unwrap()));
+    assert_eq!(diag.label.as_deref(), Some("inner-flex-stack"));
+}
+
+// -----------------------------------------------------------------------------
+// S07 Scenario 5: Grid diagnostics (OOB, collision, unbounded, overflow) & recovery
+// -----------------------------------------------------------------------------
+
+#[test]
+fn s07_scenario_5_grid_diagnostics_recovery_and_sparse_rows() {
+    let fonts = default_latin_fonts();
+
+    // Page 0: Pinned OOB (col OOB, row OOB, u32::MAX overflow-safe OOB, OOB does not claim cells)
+    // and multi-cell + transitive GRID_COLLISION.
+    let page_pinned_errors = json!({
+        "type": "page",
+        "id": "pinned-errs",
+        "size": { "width": 300.0, "height": 200.0 },
+        "root": {
+            "type": "grid",
+            "label": "pinned-err-grid",
+            "columns": [
+                { "type": "pt", "value": 100.0 },
+                { "type": "pt", "value": 100.0 },
+                { "type": "pt", "value": 100.0 }
+            ],
+            "rows": [
+                { "type": "pt", "value": 50.0 },
+                { "type": "pt", "value": 50.0 }
+            ],
+            "align": "stretch",
+            "valign": "stretch",
+            "children": [
+                // 0: col-only OOB spanning col 0..5 -> must NOT claim (0, 0).
+                {
+                    "col": 0,
+                    "row": 0,
+                    "colSpan": 5,
+                    "node": { "type": "box", "label": "oob-wide", "width": 12.0, "height": 12.0 }
+                },
+                // 1: row-only OOB (in-bounds col 0, row 1 + rowSpan 2 = 3 > 2) -> must NOT claim (1, 0).
+                {
+                    "col": 0,
+                    "row": 1,
+                    "rowSpan": 2,
+                    "node": { "type": "box", "label": "oob-row-only", "width": 18.0, "height": 14.0 }
+                },
+                // 2: u32::MAX overflow-safe col & row OOB.
+                {
+                    "col": u32::MAX,
+                    "row": u32::MAX,
+                    "colSpan": 2,
+                    "rowSpan": 2,
+                    "node": { "type": "box", "label": "oob-u32max", "width": 15.0, "height": 15.0 }
+                },
+                // 3: valid owner occupying (0,0), (0,1), (1,0), (1,1).
+                {
+                    "col": 0,
+                    "row": 0,
+                    "colSpan": 2,
+                    "rowSpan": 2,
+                    "node": { "type": "box", "label": "owner-0" }
+                },
+                // 4: collides at (0,1) AND (1,1) with children[3], and claims (0,2), (1,2).
+                // Must emit ONLY ONE GRID_COLLISION citing (0, 1) and children[3].
+                {
+                    "col": 1,
+                    "row": 0,
+                    "colSpan": 2,
+                    "rowSpan": 2,
+                    "node": { "type": "box", "label": "collider-1" }
+                },
+                // 5: transitive collision at (1,2) with children[4].
+                {
+                    "col": 2,
+                    "row": 1,
+                    "node": { "type": "box", "label": "collider-2" }
+                }
+            ]
+        }
+    });
+
+    // Page 1: Auto mode OOB (`colSpan > cols` without advancing cursor, and explicit row overflow).
+    let page_auto_oob = json!({
+        "type": "page",
+        "id": "auto-oob",
+        "size": { "width": 200.0, "height": 100.0 },
+        "root": {
+            "type": "grid",
+            "label": "auto-oob-grid",
+            "columns": [
+                { "type": "pt", "value": 100.0 },
+                { "type": "pt", "value": 100.0 }
+            ],
+            "rows": [{ "type": "pt", "value": 40.0 }],
+            "align": "stretch",
+            "valign": "stretch",
+            "children": [
+                { "colSpan": 1, "node": { "type": "box", "label": "auto-ok-0" } },
+                // colSpan > 2 -> OOB, cursor stays at (0, 1).
+                { "colSpan": 3, "node": { "type": "box", "label": "auto-too-wide", "width": 25.0, "height": 10.0 } },
+                // Places at (0, 1), proving cursor did NOT advance on auto-too-wide.
+                { "colSpan": 1, "node": { "type": "box", "label": "auto-ok-1" } },
+                // Wraps to row 1 >= 1 -> OOB.
+                { "colSpan": 1, "node": { "type": "box", "label": "auto-row-overflow", "width": 30.0, "height": 10.0 } }
+            ]
+        }
+    });
+
+    // Page 2: Unbounded `fr` columns and `fr` rows (both inside an auto-sized row inside a stack).
+    let page_unbounded = json!({
+        "type": "page",
+        "id": "unbounded-fr",
+        "size": { "width": 400.0, "height": 300.0 },
+        "root": {
+            "type": "stack",
+            "children": [
+                {
+                    "node": {
+                        "type": "row",
+                        "children": [
+                            {
+                                "node": {
+                                    "type": "grid",
+                                    "label": "both-fr-unbounded",
+                                    "columns": [
+                                        { "type": "pt", "value": 40.0 },
+                                        { "type": "fr", "weight": 1.0 }
+                                    ],
+                                    "rows": [
+                                        { "type": "pt", "value": 20.0 },
+                                        { "type": "fr", "weight": 2.0 }
+                                    ],
+                                    "align": "stretch",
+                                    "valign": "stretch",
+                                    "children": [
+                                        { "col": 1, "row": 1, "node": { "type": "box", "label": "zeroed-fr-cell" } }
+                                    ]
+                                }
+                            }
+                        ]
+                    }
+                }
+            ]
+        }
+    });
+
+    // Page 3: Fixed tracks + gaps overflow (clamping fr to 0pt) & auto rows overflow under rows: None.
+    let page_overflow = json!({
+        "type": "page",
+        "id": "track-overflow",
+        "size": { "width": 120.0, "height": 100.0 },
+        "root": {
+            "type": "grid",
+            "label": "overflow-grid",
+            "columns": [
+                { "type": "pt", "value": 100.0 },
+                { "type": "pt", "value": 30.0 },
+                { "type": "fr", "weight": 1.0 }
+            ],
+            "rows": [
+                { "type": "pt", "value": 60.0 },
+                { "type": "auto" },
+                { "type": "fr", "weight": 1.0 }
+            ],
+            "colGap": 10.0,
+            "rowGap": 10.0,
+            "align": "stretch",
+            "valign": "stretch",
+            "children": [
+                { "col": 2, "row": 0, "node": { "type": "box", "label": "clamped-col-fr" } },
+                { "col": 0, "row": 1, "node": { "type": "box", "label": "auto-tall", "height": 50.0 } },
+                { "col": 0, "row": 2, "node": { "type": "box", "label": "clamped-row-fr" } }
+            ]
+        }
+    });
+
+    // Page 4: Sparse pinned row under rows: None (`row = 1_000_000` with rowGap: 10.0 -> no OOM, exact OVERFLOW).
+    let page_sparse = json!({
+        "type": "page",
+        "id": "sparse-pinned",
+        "size": { "width": 200.0, "height": 500.0 },
+        "root": {
+            "type": "grid",
+            "label": "sparse-grid",
+            "columns": [{ "type": "pt", "value": 100.0 }],
+            "rowGap": 10.0,
+            "children": [
+                { "col": 0, "row": 0, "node": { "type": "box", "label": "sparse-top", "height": 20.0 } },
+                { "col": 0, "row": 1_000_000, "node": { "type": "box", "label": "sparse-far", "height": 30.0 } }
+            ]
+        }
+    });
+
+    // Page 5: Sparse pinned row under rows: None with rowGap: 0.0 -> zero vertical overflow.
+    let page_sparse_zero_gap = json!({
+        "type": "page",
+        "id": "sparse-zero-gap",
+        "size": { "width": 200.0, "height": 500.0 },
+        "root": {
+            "type": "grid",
+            "label": "sparse-zero-gap-grid",
+            "columns": [{ "type": "pt", "value": 100.0 }],
+            "rowGap": 0.0,
+            "children": [
+                { "col": 0, "row": 0, "node": { "type": "box", "label": "sz-top", "height": 20.0 } },
+                { "col": 0, "row": 1_000_000, "node": { "type": "box", "label": "sz-far", "height": 30.0 } }
+            ]
+        }
+    });
+
+    // Page 6: Loose parent with `rows: None` and all children OOB (`outer_h == 0pt`).
+    // OOB fallback uses parent `Loose(max_bound)` (200x100), emitting ONLY GRID_OUT_OF_BOUNDS
+    // with zero spurious secondary OVERFLOW on the 40x30 OOB child.
+    let page_loose_all_oob = json!({
+        "type": "page",
+        "id": "loose-all-oob",
+        "size": { "width": 200.0, "height": 100.0 },
+        "root": {
+            "type": "box",
+            "align": "start",
+            "valign": "start",
+            "child": {
+                "type": "grid",
+                "label": "loose-all-oob-grid",
+                "columns": [{ "type": "pt", "value": 100.0 }],
+                "children": [
+                    {
+                        "col": 2,
+                        "row": 0,
+                        "node": { "type": "box", "label": "loose-oob-child", "width": 40.0, "height": 30.0 }
+                    }
+                ]
+            }
+        }
+    });
+
+    let doc = base_doc(
+        300.0,
+        200.0,
+        json!([
+            page_pinned_errors,
+            page_auto_oob,
+            page_unbounded,
+            page_overflow,
+            page_sparse,
+            page_sparse_zero_gap,
+            page_loose_all_oob
+        ]),
+    );
+    let (bound, out) = layout_value(&doc, &fonts);
+
+    // Page 0 geometry & recovery checks.
+    assert_eq!(
+        node_by_label(&bound, &out, "oob-wide").rect,
+        rect(0.0, 0.0, 12.0, 12.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "oob-row-only").rect,
+        rect(0.0, 0.0, 18.0, 14.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "oob-u32max").rect,
+        rect(0.0, 0.0, 15.0, 15.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "owner-0").rect,
+        rect(0.0, 0.0, 200.0, 100.0)
+    );
+    // Colliding items still place at their declared in-bounds cell rects.
+    assert_eq!(
+        node_by_label(&bound, &out, "collider-1").rect,
+        rect(100.0, 0.0, 200.0, 100.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "collider-2").rect,
+        rect(200.0, 50.0, 100.0, 50.0)
+    );
+
+    // Page 1 geometry & recovery checks.
+    assert_eq!(
+        node_by_label(&bound, &out, "auto-ok-0").rect,
+        rect(0.0, 0.0, 100.0, 40.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "auto-too-wide").rect,
+        rect(0.0, 0.0, 25.0, 10.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "auto-ok-1").rect,
+        rect(100.0, 0.0, 100.0, 40.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "auto-row-overflow").rect,
+        rect(0.0, 0.0, 30.0, 10.0)
+    );
+
+    // Page 2: unbounded fr tracks resolve to 0pt while pt tracks remain intact.
+    assert_eq!(
+        node_by_label(&bound, &out, "both-fr-unbounded").rect,
+        rect(0.0, 0.0, 40.0, 20.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "zeroed-fr-cell").rect,
+        rect(40.0, 20.0, 0.0, 0.0)
+    );
+
+    // Page 3: overflow clamps fr tracks to 0pt; content_size reflects full tracks_total.
+    let ov_grid = node_by_label(&bound, &out, "overflow-grid");
+    assert_eq!(ov_grid.rect, rect(0.0, 0.0, 120.0, 100.0));
+    assert_eq!(ov_grid.content_size, size(150.0, 130.0));
+    assert_eq!(
+        node_by_label(&bound, &out, "clamped-col-fr").rect,
+        rect(150.0, 0.0, 0.0, 60.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "clamped-row-fr").rect,
+        rect(0.0, 130.0, 100.0, 0.0)
+    );
+
+    // Page 4 & 5: sparse pinned rows preserve exact `row_gap * row` spacing without OOM.
+    assert_eq!(
+        node_by_label(&bound, &out, "sparse-top").rect,
+        rect(0.0, 0.0, 0.0, 20.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "sparse-far").rect,
+        rect(0.0, 10_000_020.0, 0.0, 30.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "sz-top").rect,
+        rect(0.0, 0.0, 0.0, 20.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "sz-far").rect,
+        rect(0.0, 20.0, 0.0, 30.0)
+    );
+
+    // Page 6: Loose parent with outer_h == 0pt recovers OOB child without spurious OVERFLOW.
+    assert_eq!(
+        node_by_label(&bound, &out, "loose-all-oob-grid").rect,
+        rect(0.0, 0.0, 100.0, 0.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "loose-oob-child").rect,
+        rect(0.0, 0.0, 40.0, 30.0)
+    );
+
+    // Verify exact collected diagnostics across pages 1–7 (zero on page 6; only GRID_OUT_OF_BOUNDS on page 7).
+    let summary: Vec<_> = out
+        .diagnostics
+        .iter()
+        .map(|d| {
+            assert_eq!(d.severity, Severity::Error);
+            (
+                d.page.unwrap().get(),
+                d.code,
+                d.node_id,
+                d.ast_path.as_deref(),
+                d.label.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            (
+                1,
+                DiagnosticCode::GridOutOfBounds,
+                Some(node_id_by_label(&bound, "oob-wide")),
+                Some("pages[0].root.children[0].node"),
+                Some("oob-wide"),
+            ),
+            (
+                1,
+                DiagnosticCode::GridOutOfBounds,
+                Some(node_id_by_label(&bound, "oob-row-only")),
+                Some("pages[0].root.children[1].node"),
+                Some("oob-row-only"),
+            ),
+            (
+                1,
+                DiagnosticCode::GridOutOfBounds,
+                Some(node_id_by_label(&bound, "oob-u32max")),
+                Some("pages[0].root.children[2].node"),
+                Some("oob-u32max"),
+            ),
+            (
+                1,
+                DiagnosticCode::GridCollision,
+                Some(node_id_by_label(&bound, "collider-1")),
+                Some("pages[0].root.children[4].node"),
+                Some("collider-1"),
+            ),
+            (
+                1,
+                DiagnosticCode::GridCollision,
+                Some(node_id_by_label(&bound, "collider-2")),
+                Some("pages[0].root.children[5].node"),
+                Some("collider-2"),
+            ),
+            (
+                2,
+                DiagnosticCode::GridOutOfBounds,
+                Some(node_id_by_label(&bound, "auto-too-wide")),
+                Some("pages[1].root.children[1].node"),
+                Some("auto-too-wide"),
+            ),
+            (
+                2,
+                DiagnosticCode::GridOutOfBounds,
+                Some(node_id_by_label(&bound, "auto-row-overflow")),
+                Some("pages[1].root.children[3].node"),
+                Some("auto-row-overflow"),
+            ),
+            (
+                3,
+                DiagnosticCode::UnboundedSize,
+                Some(node_id_by_label(&bound, "both-fr-unbounded")),
+                Some("pages[2].root.children[0].node.children[0].node"),
+                Some("both-fr-unbounded"),
+            ),
+            (
+                3,
+                DiagnosticCode::UnboundedSize,
+                Some(node_id_by_label(&bound, "both-fr-unbounded")),
+                Some("pages[2].root.children[0].node.children[0].node"),
+                Some("both-fr-unbounded"),
+            ),
+            (
+                4,
+                DiagnosticCode::Overflow,
+                Some(node_id_by_label(&bound, "overflow-grid")),
+                Some("pages[3].root"),
+                Some("overflow-grid"),
+            ),
+            (
+                4,
+                DiagnosticCode::Overflow,
+                Some(node_id_by_label(&bound, "overflow-grid")),
+                Some("pages[3].root"),
+                Some("overflow-grid"),
+            ),
+            (
+                5,
+                DiagnosticCode::Overflow,
+                Some(node_id_by_label(&bound, "sparse-grid")),
+                Some("pages[4].root"),
+                Some("sparse-grid"),
+            ),
+            (
+                7,
+                DiagnosticCode::GridOutOfBounds,
+                Some(node_id_by_label(&bound, "loose-oob-child")),
+                Some("pages[6].root.child.children[0].node"),
+                Some("loose-oob-child"),
+            ),
+        ]
+    );
+
+    // Check specific diagnostic messages for OOB variants, collisions, unbounded axes, and overflow excess.
+    assert!(out.diagnostics[0].message.contains("col 0"));
+    assert!(out.diagnostics[0].message.contains("colSpan 5"));
+    assert!(out.diagnostics[0].message.contains("3 columns"));
+    assert!(!out.diagnostics[0].message.contains("rows"));
+
+    assert!(out.diagnostics[1].message.contains("row 1"));
+    assert!(out.diagnostics[1].message.contains("rowSpan 2"));
+    assert!(out.diagnostics[1].message.contains("2 rows"));
+    assert!(!out.diagnostics[1].message.contains("columns"));
+
+    let u32_max_str = u32::MAX.to_string();
+    assert!(out.diagnostics[2].message.contains(&u32_max_str));
+    assert!(out.diagnostics[2].message.contains("2 rows"));
+    assert!(out.diagnostics[2].message.contains("3 columns"));
+
+    assert!(out.diagnostics[3].message.contains("(0, 1)"));
+    assert!(out.diagnostics[3].message.contains("children[3]"));
+    assert!(out.diagnostics[4].message.contains("(1, 2)"));
+    assert!(out.diagnostics[4].message.contains("children[4]"));
+
+    assert!(out.diagnostics[7].message.contains("horizontal"));
+    assert!(out.diagnostics[7].message.contains("grid"));
+    assert!(out.diagnostics[8].message.contains("vertical"));
+    assert!(out.diagnostics[8].message.contains("grid"));
+
+    assert_eq!(out.diagnostics[9].message, "horizontal overflow by +30.0pt");
+    assert_eq!(out.diagnostics[10].message, "vertical overflow by +30.0pt");
+    assert!(
+        out.diagnostics[11]
+            .message
+            .contains("vertical overflow by +9999550.0pt"),
+        "actual message: {}",
+        out.diagnostics[11].message
+    );
 }
