@@ -8,8 +8,9 @@ use crate::compiler::ingest::validate::{next_node_id, test_allocate_at_u32_max};
 use crate::compiler::ingest::{
     ValidatedAutoGridItem, ValidatedBoxStroke, ValidatedBoxStrokeSides, ValidatedColumnTrack,
     ValidatedEdges, ValidatedFill, ValidatedGradientPoint, ValidatedGradientStop,
-    ValidatedGridItems, ValidatedInline, ValidatedNode, ValidatedPinnedGridItem, ValidatedRowTrack,
-    ValidatedSlotSize, ValidatedStrokeSide, ingest_json, validate_document,
+    ValidatedGridItems, ValidatedInline, ValidatedLayerItem, ValidatedLinkTarget, ValidatedNode,
+    ValidatedPinnedGridItem, ValidatedRowTrack, ValidatedSlotSize, ValidatedStrokeSide,
+    ingest_json, validate_document,
 };
 use crate::error::{ErrorCode, F10Error, NestedInlineKind};
 use crate::geometry::{Pt, Size};
@@ -17,8 +18,8 @@ use crate::id::NodeId;
 use crate::spec::{
     Align, BoxSpec, ColorId, ColorSpec, Direction, DocumentSpec, EdgesSpec, FillSpec, FontRoleId,
     GradientPointSpec, GradientStopSpec, GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec,
-    GridSpec, Justify, NodeSpec, PageEntrySpec, PageId, Rgba, StrokeStyle, TextAlign, TextStyleId,
-    ThemeId,
+    GridSpec, Justify, LayerItemSpec, LayerSpec, NodeSpec, PageEntrySpec, PageId, Rgba,
+    StrokeStyle, TextAlign, TextStyleId, ThemeId,
 };
 
 fn base_doc() -> Value {
@@ -2078,7 +2079,10 @@ fn scenario_8_inline_nesting_external_urls_and_page_refs() {
         "file:///etc/passwd",
         "ftp://example.com/file.pdf",
         "/relative/path",
-        "#anchor",
+        "#",
+        "#a#b",
+        "#a b",
+        "#a\u{00A0}b",
         "https://",
         "https:///path",
         "https://?query=1",
@@ -2774,4 +2778,444 @@ fn s07_grid_pass1_lowers_pinned_auto_empty_preserves_preorder_and_theme_inherita
             },
         ])
     );
+}
+
+#[test]
+fn s08_layer_pass1_lowers_preorder_paths_theme_inheritance_and_rejects_bad_insets_or_label() {
+    let mut doc = base_doc();
+    doc["pages"][0]["root"] = json!({
+        "type": "box",
+        "theme": "dark",
+        "child": {
+            "type": "layer",
+            "label": "cover-layer",
+            "children": [
+                {
+                    "node": {
+                        "type": "box",
+                        "fill": { "type": "solid", "color": "darkOnly" }
+                    }
+                },
+                {
+                    "align": "end",
+                    "valign": "center",
+                    "inset": { "top": -0.0, "right": 12.0, "bottom": 4.0, "left": 8.0 },
+                    "node": {
+                        "type": "box",
+                        "theme": "light",
+                        "fill": { "type": "solid", "color": "lightOnly" },
+                        "child": {
+                            "type": "layer",
+                            "children": []
+                        }
+                    }
+                }
+            ]
+        }
+    });
+
+    let validated = ingest_value(&doc).unwrap();
+    // Pre-order NodeIds: 0=outer box(dark), 1=layer(dark), 2=child0 box(dark), 3=child1 box(light), 4=nested empty layer(light).
+    assert_eq!(validated.node_count(), 5);
+    assert_eq!(
+        validated.node(NodeId::new(0)).unwrap().ast_path,
+        "pages[0].root"
+    );
+    assert_eq!(
+        validated.node(NodeId::new(1)).unwrap().ast_path,
+        "pages[0].root.child"
+    );
+    assert_eq!(
+        validated.node(NodeId::new(1)).unwrap().label.as_deref(),
+        Some("cover-layer")
+    );
+    assert_eq!(
+        validated.node(NodeId::new(2)).unwrap().ast_path,
+        "pages[0].root.child.children[0].node"
+    );
+    assert_eq!(
+        validated.node(NodeId::new(3)).unwrap().ast_path,
+        "pages[0].root.child.children[1].node"
+    );
+    assert_eq!(
+        validated.node(NodeId::new(4)).unwrap().ast_path,
+        "pages[0].root.child.children[1].node.child"
+    );
+
+    assert_eq!(
+        validated
+            .node(NodeId::new(0))
+            .unwrap()
+            .active_theme
+            .as_str(),
+        "dark"
+    );
+    assert_eq!(
+        validated
+            .node(NodeId::new(1))
+            .unwrap()
+            .active_theme
+            .as_str(),
+        "dark"
+    );
+    assert_eq!(
+        validated
+            .node(NodeId::new(2))
+            .unwrap()
+            .active_theme
+            .as_str(),
+        "dark"
+    );
+    assert_eq!(
+        validated
+            .node(NodeId::new(3))
+            .unwrap()
+            .active_theme
+            .as_str(),
+        "light"
+    );
+    assert_eq!(
+        validated
+            .node(NodeId::new(4))
+            .unwrap()
+            .active_theme
+            .as_str(),
+        "light"
+    );
+
+    let ValidatedNode::Layer(main_layer) = &validated.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected layer at node 1");
+    };
+    assert_eq!(
+        main_layer.children,
+        vec![
+            ValidatedLayerItem {
+                align: Align::Start,
+                valign: Align::Start,
+                inset: ValidatedEdges::ZERO,
+                node: NodeId::new(2),
+            },
+            ValidatedLayerItem {
+                align: Align::End,
+                valign: Align::Center,
+                inset: ValidatedEdges {
+                    top: Pt::ZERO,
+                    right: pt(12.0),
+                    bottom: pt(4.0),
+                    left: pt(8.0),
+                },
+                node: NodeId::new(3),
+            },
+        ]
+    );
+    // `-0.0` normalizes to positive `0.0`.
+    assert_eq!(
+        main_layer.children[1].inset.top.get().to_bits(),
+        0.0_f32.to_bits()
+    );
+
+    let ValidatedNode::Layer(empty_layer) = &validated.node(NodeId::new(4)).unwrap().kind else {
+        panic!("expected empty layer at node 4");
+    };
+    assert!(empty_layer.children.is_empty());
+
+    // Negative inset rejected with exact AST path.
+    let mut neg_inset = base_doc();
+    neg_inset["pages"][0]["root"] = json!({
+        "type": "layer",
+        "children": [{
+            "inset": { "top": 0.0, "right": -1.0, "bottom": 0.0, "left": 0.0 },
+            "node": { "type": "box" }
+        }]
+    });
+    let err = ingest_value(&neg_inset).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidValue);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.children[0].inset.right")
+    );
+
+    // Non-finite inset rejected at validate_document boundary.
+    let mut parsed_spec: DocumentSpec = serde_json::from_value(base_doc()).unwrap();
+    let PageEntrySpec::Page(page0) = &mut parsed_spec.pages[0];
+    page0.root = Some(NodeSpec::Layer(LayerSpec {
+        label: None,
+        children: vec![LayerItemSpec {
+            align: Align::Start,
+            valign: Align::Start,
+            inset: Some(EdgesSpec {
+                top: 0.0,
+                right: 0.0,
+                bottom: f32::NAN,
+                left: 0.0,
+            }),
+            node: NodeSpec::Box(BoxSpec {
+                width: None,
+                height: None,
+                max_width: None,
+                aspect: None,
+                padding: None,
+                fill: None,
+                stroke: None,
+                radius: 0.0,
+                clip: false,
+                opacity: 1.0,
+                align: Align::Start,
+                valign: Align::Start,
+                theme: None,
+                label: None,
+                child: None,
+            }),
+        }],
+    }));
+    let err = validate_document(&parsed_spec).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidValue);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.children[0].inset.bottom")
+    );
+
+    // Invalid layer label (blank and control char).
+    let mut bad_label = base_doc();
+    bad_label["pages"][0]["root"] = json!({
+        "type": "layer",
+        "label": "   ",
+        "children": []
+    });
+    let err = ingest_value(&bad_label).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidIdentifier);
+    assert_eq!(err.ast_path(), Some("pages[0].root.label"));
+
+    let mut ctrl_label = base_doc();
+    ctrl_label["pages"][0]["root"] = json!({
+        "type": "layer",
+        "label": "hero\nlayer",
+        "children": []
+    });
+    let err = ingest_value(&ctrl_label).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::ControlCharacter);
+    assert_eq!(err.ast_path(), Some("pages[0].root.label"));
+}
+
+#[test]
+fn s08_bookmark_and_internal_page_anchor_link_pass1_validation() {
+    // Valid bookmarks (including Unicode and verbatim whitespace) + forward/backward/self #targetId links.
+    let mut doc = base_doc();
+    doc["pages"] = json!([
+        {
+            "type": "page",
+            "id": "cover",
+            "bookmark": "  Cover — 封面  ",
+            "root": {
+                "type": "text",
+                "textStyle": "body",
+                "runs": [
+                    {
+                        "type": "link",
+                        "href": "#summary",
+                        "runs": [
+                            { "type": "text", "text": "Forward p." },
+                            { "type": "pageRef", "targetId": "summary" }
+                        ]
+                    },
+                    {
+                        "type": "link",
+                        "href": "#cover",
+                        "runs": [{ "type": "text", "text": "Self" }]
+                    }
+                ]
+            }
+        },
+        {
+            "type": "page",
+            "id": "summary",
+            "bookmark": "Executive Summary",
+            "root": {
+                "type": "text",
+                "textStyle": "body",
+                "runs": [
+                    {
+                        "type": "link",
+                        "href": "#cover",
+                        "runs": [{ "type": "text", "text": "Back" }]
+                    },
+                    {
+                        "type": "link",
+                        "href": "https://example.com",
+                        "runs": [{ "type": "text", "text": "Ext" }]
+                    }
+                ]
+            }
+        },
+        {
+            "type": "page",
+            "id": "appendix"
+        }
+    ]);
+
+    let validated = ingest_value(&doc).unwrap();
+    assert_eq!(
+        validated.pages[0].bookmark.as_deref(),
+        Some("  Cover — 封面  ")
+    );
+    assert_eq!(
+        validated.pages[1].bookmark.as_deref(),
+        Some("Executive Summary")
+    );
+    assert_eq!(validated.pages[2].bookmark, None);
+
+    let ValidatedNode::Text(cover_text) = &validated.node(NodeId::new(0)).unwrap().kind else {
+        panic!("expected text on page 0");
+    };
+    assert_eq!(
+        cover_text.runs,
+        vec![
+            ValidatedInline::Link {
+                target: ValidatedLinkTarget::InternalPage {
+                    target_id: PageId::new_unchecked("summary".to_owned()),
+                    target_page_index: 1,
+                },
+                runs: vec![
+                    ValidatedInline::Text("Forward p.".to_owned()),
+                    ValidatedInline::PageRef {
+                        target_id: PageId::new_unchecked("summary".to_owned()),
+                        target_page_index: 1,
+                    },
+                ],
+            },
+            ValidatedInline::Link {
+                target: ValidatedLinkTarget::InternalPage {
+                    target_id: PageId::new_unchecked("cover".to_owned()),
+                    target_page_index: 0,
+                },
+                runs: vec![ValidatedInline::Text("Self".to_owned())],
+            },
+        ]
+    );
+
+    let ValidatedNode::Text(summary_text) = &validated.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected text on page 1");
+    };
+    assert_eq!(
+        summary_text.runs,
+        vec![
+            ValidatedInline::Link {
+                target: ValidatedLinkTarget::InternalPage {
+                    target_id: PageId::new_unchecked("cover".to_owned()),
+                    target_page_index: 0,
+                },
+                runs: vec![ValidatedInline::Text("Back".to_owned())],
+            },
+            ValidatedInline::Link {
+                target: ValidatedLinkTarget::External("https://example.com".to_owned()),
+                runs: vec![ValidatedInline::Text("Ext".to_owned())],
+            },
+        ]
+    );
+
+    // Control chars in Page.bookmark fail with ControlCharacter BEFORE blank-string check.
+    for ctrl_bookmark in ["\n", "\t", "Section\n1", "Sec\r1", "Sec\0"] {
+        let mut d = base_doc();
+        d["pages"][0]["bookmark"] = json!(ctrl_bookmark);
+        let err = ingest_value(&d).unwrap_err();
+        assert_eq!(
+            err.code(),
+            ErrorCode::ControlCharacter,
+            "expected ControlCharacter for bookmark {ctrl_bookmark:?}, got {err:?}"
+        );
+        assert_eq!(err.ast_path(), Some("pages[0].bookmark"));
+    }
+
+    // Empty / whitespace-only Page.bookmark fails with InvalidValue at pages[i].bookmark.
+    for blank_bookmark in ["", "   ", "\u{00A0}"] {
+        let mut d = base_doc();
+        d["pages"][0]["bookmark"] = json!(blank_bookmark);
+        let err = ingest_value(&d).unwrap_err();
+        assert_eq!(
+            err.code(),
+            ErrorCode::InvalidValue,
+            "expected InvalidValue for bookmark {blank_bookmark:?}, got {err:?}"
+        );
+        assert_eq!(err.ast_path(), Some("pages[0].bookmark"));
+    }
+
+    // Control chars in `#...` href fail with ControlCharacter before format checks.
+    for ctrl_href in ["#\n", "#\t", "#sec\n1", "#sec\0"] {
+        let mut d = base_doc();
+        d["pages"][0]["root"]["runs"] = json!([{
+            "type": "link",
+            "href": ctrl_href,
+            "runs": [{ "type": "text", "text": "bad" }]
+        }]);
+        let err = ingest_value(&d).unwrap_err();
+        assert_eq!(
+            err.code(),
+            ErrorCode::ControlCharacter,
+            "expected ControlCharacter for href {ctrl_href:?}, got {err:?}"
+        );
+        assert_eq!(err.ast_path(), Some("pages[0].root.runs[0].href"));
+    }
+
+    // Malformed `#...` hrefs fail with InvalidLinkUrl at ...href.
+    for bad_anchor in ["#", "#a#b", "#a b", "#a\u{00A0}b"] {
+        let mut d = base_doc();
+        d["pages"][0]["root"]["runs"] = json!([{
+            "type": "link",
+            "href": bad_anchor,
+            "runs": [{ "type": "text", "text": "bad" }]
+        }]);
+        let err = ingest_value(&d).unwrap_err();
+        assert_eq!(
+            err.code(),
+            ErrorCode::InvalidLinkUrl,
+            "expected InvalidLinkUrl for href {bad_anchor:?}, got {err:?}"
+        );
+        assert_eq!(err.ast_path(), Some("pages[0].root.runs[0].href"));
+    }
+
+    // Syntactically valid `#targetId` missing from document fails with UnknownPageRef (target_id without '#').
+    for missing_target in ["does-not-exist", "anchor"] {
+        let mut d = base_doc();
+        d["pages"][0]["root"]["runs"] = json!([{
+            "type": "link",
+            "href": format!("#{missing_target}"),
+            "runs": [{ "type": "text", "text": "missing" }]
+        }]);
+        let err = ingest_value(&d).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::UnknownPageRef);
+        assert_eq!(err.ast_path(), Some("pages[0].root.runs[0].href"));
+        assert!(matches!(
+            err,
+            F10Error::UnknownPageRef { ref target_id, .. } if target_id == missing_target
+        ));
+    }
+
+    // Nested `#targetId` link inside external or internal link fails with NestedInline(Link).
+    for (outer, inner) in [
+        ("https://example.com", "#p1"),
+        ("#p1", "#p1"),
+        ("#p1", "https://example.com"),
+    ] {
+        let mut d = base_doc();
+        d["pages"][0]["id"] = json!("p1");
+        d["pages"][0]["root"]["runs"] = json!([{
+            "type": "link",
+            "href": outer,
+            "runs": [{
+                "type": "link",
+                "href": inner,
+                "runs": [{ "type": "text", "text": "nested" }]
+            }]
+        }]);
+        let err = ingest_value(&d).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::NestedInline);
+        assert_eq!(err.ast_path(), Some("pages[0].root.runs[0].runs[0]"));
+        assert!(matches!(
+            err,
+            F10Error::NestedInline {
+                kind: NestedInlineKind::Link,
+                ..
+            }
+        ));
+    }
 }

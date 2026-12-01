@@ -7,12 +7,13 @@ use serde_json::{Value, json};
 
 use crate::compiler::bind::{
     BoundBoxStroke, BoundBoxStrokeSides, BoundDocument, BoundFill, BoundFontFamily, BoundFontStack,
-    BoundGradientStop, BoundLinkTarget, BoundNode, BoundRunStyle, BoundStrokeSide, BoundTextRun,
-    FontStackId, bind_document,
+    BoundGradientStop, BoundNode, BoundRunStyle, BoundStrokeSide, BoundTextRun, FontStackId,
+    bind_document,
 };
 use crate::compiler::ingest::{
     ValidatedColumnTrack, ValidatedEdges, ValidatedGradientPoint, ValidatedGridItems,
-    ValidatedPinnedGridItem, ValidatedRowTrack, ValidatedSlotSize, ingest_json,
+    ValidatedLayerItem, ValidatedLinkTarget, ValidatedPinnedGridItem, ValidatedRowTrack,
+    ValidatedSlotSize, ingest_json,
 };
 use crate::error::{ErrorCode, F10Error};
 use crate::fonts::FontSet;
@@ -276,7 +277,7 @@ fn scenario_1_static_page_tokens_and_run_coalescing() {
     };
     assert_eq!(
         exec_text.links,
-        vec![BoundLinkTarget::External(
+        vec![ValidatedLinkTarget::External(
             "https://example.com/exec".to_owned()
         )]
     );
@@ -943,9 +944,9 @@ fn scenario_3_inline_cascading_link_identity_and_empty_run_hygiene() {
     assert_eq!(
         t1.links,
         vec![
-            BoundLinkTarget::External("https://a.example".to_owned()),
-            BoundLinkTarget::External("https://same.example".to_owned()),
-            BoundLinkTarget::External("https://same.example".to_owned()),
+            ValidatedLinkTarget::External("https://a.example".to_owned()),
+            ValidatedLinkTarget::External("https://same.example".to_owned()),
+            ValidatedLinkTarget::External("https://same.example".to_owned()),
         ]
     );
     assert_eq!(
@@ -1071,7 +1072,7 @@ fn scenario_3_inline_cascading_link_identity_and_empty_run_hygiene() {
     assert_eq!(t2.base_style, t2_base);
     assert_eq!(
         t2.links,
-        vec![BoundLinkTarget::External(
+        vec![ValidatedLinkTarget::External(
             "https://no-underline.example".to_owned()
         )]
     );
@@ -1191,8 +1192,8 @@ fn scenario_3_adjacent_links_with_identical_style_and_href_do_not_coalesce() {
     assert_eq!(
         text.links,
         vec![
-            BoundLinkTarget::External("https://example.com".to_owned()),
-            BoundLinkTarget::External("https://example.com".to_owned()),
+            ValidatedLinkTarget::External("https://example.com".to_owned()),
+            ValidatedLinkTarget::External("https://example.com".to_owned()),
         ]
     );
 }
@@ -1708,4 +1709,237 @@ fn s07_grid_pass2_forwards_validated_grid_and_resolves_lexical_child_themes() {
     };
     assert_eq!(light_text.base_style.color, rgba(0x11, 0x18, 0x27, 0xff));
     assert_eq!(light_text.base_style.size, pt(10.0));
+}
+
+#[test]
+fn s08_pass2_forwards_bookmarks_layer_themes_and_hydrates_internal_page_links() {
+    let fonts = default_latin_fonts();
+    let doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "id": "cover",
+            "pageNumber": "i",
+            "bookmark": "  Cover — 概览  ",
+            "theme": "dark",
+            "root": {
+                "type": "layer",
+                "label": "cover-layer",
+                "children": [
+                    {
+                        "align": "stretch",
+                        "valign": "end",
+                        "inset": { "top": 0.0, "right": 24.0, "bottom": 32.0, "left": 24.0 },
+                        "node": {
+                            "type": "text",
+                            "textStyle": "body",
+                            "runs": [
+                                {
+                                    "type": "link",
+                                    "href": "#summary",
+                                    "runs": [
+                                        { "type": "text", "text": "Jump to p." },
+                                        { "type": "pageRef", "targetId": "summary" }
+                                    ]
+                                },
+                                {
+                                    "type": "link",
+                                    "href": "#summary",
+                                    "runs": []
+                                },
+                                {
+                                    "type": "link",
+                                    "href": "#summary",
+                                    "runs": [{ "type": "text", "text": "" }]
+                                },
+                                {
+                                    "type": "link",
+                                    "href": "#summary",
+                                    "runs": [{ "type": "text", "text": "Again" }]
+                                },
+                                {
+                                    "type": "link",
+                                    "href": "#cover",
+                                    "runs": [{ "type": "text", "text": "Self" }]
+                                }
+                            ]
+                        }
+                    },
+                    {
+                        "align": "end",
+                        "valign": "start",
+                        "node": {
+                            "type": "box",
+                            "theme": "light",
+                            "fill": { "type": "solid", "color": "lightOnly" },
+                            "child": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "Badge" }]
+                            }
+                        }
+                    }
+                ]
+            }
+        },
+        {
+            "type": "page",
+            "id": "summary",
+            "pageNumber": "A-2",
+            "bookmark": "Summary",
+            "root": {
+                "type": "text",
+                "textStyle": "body",
+                "runs": [
+                    {
+                        "type": "link",
+                        "href": "#cover",
+                        "runs": [{ "type": "text", "text": "Back to Cover" }]
+                    },
+                    {
+                        "type": "link",
+                        "href": "https://example.com/report",
+                        "runs": [{ "type": "text", "text": "External" }]
+                    }
+                ]
+            }
+        },
+        {
+            "type": "page",
+            "id": "unbookmarked"
+        }
+    ]));
+
+    let bound = bind_value(&doc, &fonts).unwrap();
+
+    // Bookmarks forward verbatim (WYSIWYG).
+    assert_eq!(bound.pages[0].bookmark.as_deref(), Some("  Cover — 概览  "));
+    assert_eq!(bound.pages[1].bookmark.as_deref(), Some("Summary"));
+    assert_eq!(bound.pages[2].bookmark, None);
+
+    // Layer node preserves items, insets, and scoped child theme overrides.
+    let layer_indexed = bound.node(NodeId::new(0)).unwrap();
+    assert_eq!(layer_indexed.ast_path, "pages[0].root");
+    assert_eq!(layer_indexed.label.as_deref(), Some("cover-layer"));
+    assert_eq!(layer_indexed.active_theme.as_str(), "dark");
+    let BoundNode::Layer(bound_layer) = &layer_indexed.kind else {
+        panic!("expected BoundNode::Layer at node 0");
+    };
+    assert_eq!(
+        bound_layer.children,
+        vec![
+            ValidatedLayerItem {
+                align: Align::Stretch,
+                valign: Align::End,
+                inset: ValidatedEdges {
+                    top: Pt::ZERO,
+                    right: pt(24.0),
+                    bottom: pt(32.0),
+                    left: pt(24.0),
+                },
+                node: NodeId::new(1),
+            },
+            ValidatedLayerItem {
+                align: Align::End,
+                valign: Align::Start,
+                inset: ValidatedEdges::ZERO,
+                node: NodeId::new(2),
+            },
+        ]
+    );
+
+    // Page 0 internal links: pageRef hydrated inside link, empty links omitted,
+    // adjacent identical `#summary` links kept distinct, linkColor/linkUnderline applied.
+    let BoundNode::Text(cover_text) = &bound.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected text at node 1");
+    };
+    let dark_link_style = BoundRunStyle {
+        color: rgba(0x38, 0xbd, 0xf8, 0xff), // dark theme accent (linkColor)
+        underline: true,                     // dark theme body has linkUnderline: true
+        ..cover_text.base_style
+    };
+    assert_eq!(
+        cover_text.links,
+        vec![
+            ValidatedLinkTarget::InternalPage {
+                target_id: crate::spec::PageId::new_unchecked("summary".to_owned()),
+                target_page_index: 1,
+            },
+            ValidatedLinkTarget::InternalPage {
+                target_id: crate::spec::PageId::new_unchecked("summary".to_owned()),
+                target_page_index: 1,
+            },
+            ValidatedLinkTarget::InternalPage {
+                target_id: crate::spec::PageId::new_unchecked("cover".to_owned()),
+                target_page_index: 0,
+            },
+        ]
+    );
+    assert_eq!(
+        cover_text.runs,
+        vec![
+            BoundTextRun {
+                text: "Jump to p.A-2".to_owned(),
+                style: dark_link_style,
+                link_index: Some(0),
+            },
+            BoundTextRun {
+                text: "Again".to_owned(),
+                style: dark_link_style,
+                link_index: Some(1),
+            },
+            BoundTextRun {
+                text: "Self".to_owned(),
+                style: dark_link_style,
+                link_index: Some(2),
+            },
+        ]
+    );
+
+    // Child 1 inside dark layer overrode back to light theme.
+    let BoundNode::Box(badge_box) = &bound.node(NodeId::new(2)).unwrap().kind else {
+        panic!("expected box at node 2");
+    };
+    assert_eq!(
+        badge_box.fill,
+        Some(BoundFill::Solid(rgba(0xe5, 0xe7, 0xeb, 0xff)))
+    );
+    let BoundNode::Text(badge_text) = &bound.node(NodeId::new(3)).unwrap().kind else {
+        panic!("expected text at node 3");
+    };
+    assert_eq!(badge_text.base_style.color, rgba(0x11, 0x18, 0x27, 0xff));
+
+    // Page 1 (light theme): backward `#cover` link gets linkColor + linkUnderline: true alongside external link.
+    let BoundNode::Text(summary_text) = &bound.node(NodeId::new(4)).unwrap().kind else {
+        panic!("expected text at node 4");
+    };
+    let light_link_style = BoundRunStyle {
+        color: rgba(0x25, 0x63, 0xeb, 0xff),
+        underline: true,
+        ..summary_text.base_style
+    };
+    assert_eq!(
+        summary_text.links,
+        vec![
+            ValidatedLinkTarget::InternalPage {
+                target_id: crate::spec::PageId::new_unchecked("cover".to_owned()),
+                target_page_index: 0,
+            },
+            ValidatedLinkTarget::External("https://example.com/report".to_owned()),
+        ]
+    );
+    assert_eq!(
+        summary_text.runs,
+        vec![
+            BoundTextRun {
+                text: "Back to Cover".to_owned(),
+                style: light_link_style,
+                link_index: Some(0),
+            },
+            BoundTextRun {
+                text: "External".to_owned(),
+                style: light_link_style,
+                link_index: Some(1),
+            },
+        ]
+    );
 }

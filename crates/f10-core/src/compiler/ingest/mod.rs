@@ -120,6 +120,7 @@ pub(crate) struct ValidatedPage {
     pub size: Size,
     pub fill: Option<ValidatedFill>,
     pub page_number: Option<String>,
+    pub bookmark: Option<String>,
     pub active_theme: ThemeId,
     pub root: Option<NodeId>,
 }
@@ -167,6 +168,7 @@ pub(crate) enum ValidatedNode {
     Stack(ValidatedStack),
     Row(ValidatedRow),
     Grid(ValidatedGrid),
+    Layer(ValidatedLayer),
     Text(ValidatedText),
     Rule(ValidatedRule),
 }
@@ -315,6 +317,31 @@ pub(crate) struct ValidatedGrid {
     pub items: ValidatedGridItems,
 }
 
+/// Validated bounded-only `layer` container.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ValidatedLayer {
+    pub children: Vec<ValidatedLayerItem>,
+}
+
+/// Validated slot entry inside `layer`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ValidatedLayerItem {
+    pub align: Align,
+    pub valign: Align,
+    pub inset: ValidatedEdges,
+    pub node: NodeId,
+}
+
+/// Validated link destination shared across Pass 1, Pass 2, and Pass 4.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum ValidatedLinkTarget {
+    External(String),
+    InternalPage {
+        target_id: PageId,
+        target_page_index: usize,
+    },
+}
+
 /// Validated `text` leaf.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ValidatedText {
@@ -336,7 +363,7 @@ pub(crate) struct ValidatedSpanStyle {
     pub tnum: Option<bool>,
 }
 
-/// Validated inline run with pre-resolved `PageRef.target_page_index`.
+/// Validated inline run with pre-resolved `PageRef.target_page_index` and internal page link targets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ValidatedInline {
     Text(String),
@@ -344,7 +371,7 @@ pub(crate) enum ValidatedInline {
     Emph(Vec<ValidatedInline>),
     Sup(Vec<ValidatedInline>),
     Link {
-        href: String,
+        target: ValidatedLinkTarget,
         runs: Vec<ValidatedInline>,
     },
     Span {

@@ -165,6 +165,12 @@ fn assert_arena_invariants(bound: &BoundDocument, output: &LayoutOutput) {
                 bound_node.id,
                 laid_out.kind
             ),
+            BoundNode::Layer(_) => assert!(
+                matches!(laid_out.kind, LaidOutNodeKind::Layer),
+                "node {} kind mismatch: expected Layer, got {:?}",
+                bound_node.id,
+                laid_out.kind
+            ),
             BoundNode::Text(_) => assert!(
                 matches!(laid_out.kind, LaidOutNodeKind::Text(_)),
                 "node {} kind mismatch: expected Text, got {:?}",
@@ -3227,4 +3233,498 @@ fn s07_scenario_5_grid_diagnostics_recovery_and_sparse_rows() {
         "actual message: {}",
         out.diagnostics[11].message
     );
+}
+
+// -----------------------------------------------------------------------------
+// S08 Scenario 3: `layer` bounded positioning, alignment, inset, Core Law 4 & overflow
+// -----------------------------------------------------------------------------
+
+#[test]
+fn s08_scenario_3_layer_bounded_positioning_alignment_insets_core_law_4_and_overflow() {
+    let fonts = default_latin_fonts();
+
+    // Page 0: Tight page root (400 x 300) exercising full-bleed scrim, width-stretched bottom stack,
+    // corner badge, centered item, Core Law 4 explicit width/height & aspect boxes, and horizontal/vertical rules.
+    let page_tight = json!({
+        "type": "page",
+        "id": "layer-tight",
+        "size": { "width": 400.0, "height": 300.0 },
+        "root": {
+            "type": "layer",
+            "label": "tight-layer",
+            "children": [
+                {
+                    "align": "stretch",
+                    "valign": "stretch",
+                    "node": { "type": "box", "label": "scrim" }
+                },
+                {
+                    "align": "stretch",
+                    "valign": "end",
+                    "inset": { "top": 20.0, "right": 30.0, "bottom": 25.0, "left": 15.0 },
+                    "node": {
+                        "type": "stack",
+                        "label": "bottom-stack",
+                        "gap": 6.0,
+                        "align": "stretch",
+                        "children": [
+                            {
+                                "node": {
+                                    "type": "text",
+                                    "label": "bottom-copy",
+                                    "textStyle": "body",
+                                    "runs": [{ "type": "text", "text": "Cover Headline" }]
+                                }
+                            },
+                            {
+                                "node": { "type": "box", "label": "bottom-bar", "height": 10.0 }
+                            }
+                        ]
+                    }
+                },
+                {
+                    "align": "end",
+                    "valign": "start",
+                    "inset": { "top": 10.0, "right": 12.0, "bottom": 0.0, "left": 0.0 },
+                    "node": { "type": "box", "label": "corner-badge", "width": 60.0, "height": 24.0 }
+                },
+                {
+                    "align": "center",
+                    "valign": "center",
+                    "inset": { "top": 10.0, "right": 20.0, "bottom": 30.0, "left": 40.0 },
+                    "node": { "type": "box", "label": "centered-mark", "width": 100.0, "height": 40.0 }
+                },
+                {
+                    "align": "stretch",
+                    "valign": "stretch",
+                    "inset": { "top": 15.0, "right": 10.0, "bottom": 10.0, "left": 20.0 },
+                    "node": { "type": "box", "label": "explicit-in-stretch", "width": 80.0, "height": 30.0 }
+                },
+                {
+                    "align": "stretch",
+                    "valign": "stretch",
+                    "inset": { "top": 50.0, "right": 50.0, "bottom": 50.0, "left": 50.0 },
+                    "node": { "type": "box", "label": "aspect-in-stretch", "aspect": 2.0 }
+                },
+                {
+                    "align": "stretch",
+                    "valign": "end",
+                    "inset": { "top": 0.0, "right": 20.0, "bottom": 8.0, "left": 20.0 },
+                    "node": {
+                        "type": "rule",
+                        "label": "bottom-hrule",
+                        "direction": "horizontal",
+                        "weight": 2.0,
+                        "color": "ink"
+                    }
+                },
+                {
+                    "align": "center",
+                    "valign": "stretch",
+                    "inset": { "top": 10.0, "right": 0.0, "bottom": 10.0, "left": 0.0 },
+                    "node": {
+                        "type": "rule",
+                        "label": "center-vrule",
+                        "direction": "vertical",
+                        "weight": 1.5,
+                        "color": "ink"
+                    }
+                }
+            ]
+        }
+    });
+
+    // Page 1: Loose bounded parent box (`align: start, valign: start`, padding 20) + empty layer.
+    let page_loose = json!({
+        "type": "page",
+        "id": "layer-loose",
+        "size": { "width": 300.0, "height": 200.0 },
+        "root": {
+            "type": "box",
+            "width": 240.0,
+            "height": 160.0,
+            "padding": { "top": 20.0, "right": 20.0, "bottom": 20.0, "left": 20.0 },
+            "align": "start",
+            "valign": "start",
+            "child": {
+                "type": "layer",
+                "label": "loose-layer",
+                "children": [
+                    {
+                        "align": "end",
+                        "valign": "end",
+                        "inset": { "top": 5.0, "right": 10.0, "bottom": 15.0, "left": 5.0 },
+                        "node": {
+                            "type": "box",
+                            "label": "empty-holder",
+                            "width": 80.0,
+                            "height": 50.0,
+                            "align": "start",
+                            "valign": "start",
+                            "child": {
+                                "type": "layer",
+                                "label": "empty-layer",
+                                "children": []
+                            }
+                        }
+                    }
+                ]
+            }
+        }
+    });
+
+    // Page 2: Child overflow inside inset slot vs. oversized inset sum on layer.
+    let page_overflow = json!({
+        "type": "page",
+        "id": "layer-overflow",
+        "size": { "width": 200.0, "height": 100.0 },
+        "root": {
+            "type": "layer",
+            "label": "overflow-layer",
+            "children": [
+                {
+                    "align": "start",
+                    "valign": "start",
+                    "inset": { "top": 10.0, "right": 20.0, "bottom": 10.0, "left": 20.0 },
+                    "node": {
+                        "type": "box",
+                        "label": "oversized-child",
+                        "width": 190.0,
+                        "height": 95.0
+                    }
+                },
+                {
+                    "align": "stretch",
+                    "valign": "stretch",
+                    "inset": { "top": 60.0, "right": 150.0, "bottom": 65.0, "left": 90.0 },
+                    "node": {
+                        "type": "box",
+                        "label": "clamped-inset-child"
+                    }
+                }
+            ]
+        }
+    });
+
+    let doc = base_doc(400.0, 300.0, json!([page_tight, page_loose, page_overflow]));
+    let (bound, out) = layout_value(&doc, &fonts);
+
+    // Page 0 geometry assertions.
+    let tight_layer = node_by_label(&bound, &out, "tight-layer");
+    assert_eq!(tight_layer.rect, rect(0.0, 0.0, 400.0, 300.0));
+    assert_eq!(
+        node_by_label(&bound, &out, "scrim").rect,
+        rect(0.0, 0.0, 400.0, 300.0)
+    );
+
+    let bottom_copy = node_by_label(&bound, &out, "bottom-copy");
+    let expected_stack_h = bottom_copy.rect.height().get() + 6.0 + 10.0;
+    let bottom_stack = node_by_label(&bound, &out, "bottom-stack");
+    assert_eq!(
+        bottom_stack.rect,
+        rect(
+            15.0,
+            300.0 - 25.0 - expected_stack_h,
+            355.0,
+            expected_stack_h
+        )
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "bottom-bar").rect.width(),
+        pt(355.0)
+    );
+
+    assert_eq!(
+        node_by_label(&bound, &out, "corner-badge").rect,
+        rect(328.0, 10.0, 60.0, 24.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "centered-mark").rect,
+        rect(160.0, 120.0, 100.0, 40.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "explicit-in-stretch").rect,
+        rect(20.0, 15.0, 80.0, 30.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "aspect-in-stretch").rect,
+        rect(50.0, 50.0, 300.0, 150.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "bottom-hrule").rect,
+        rect(20.0, 290.0, 360.0, 2.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "center-vrule").rect,
+        rect(199.25, 10.0, 1.5, 280.0)
+    );
+
+    // Page 1 geometry assertions: Loose parent box -> layer fills inner (200x120); empty layer fills (80x50) with 0 content.
+    let loose_layer = node_by_label(&bound, &out, "loose-layer");
+    assert_eq!(loose_layer.rect, rect(20.0, 20.0, 200.0, 120.0));
+    // Child at align: end, valign: end inside inset {5, 10, 15, 5} -> slot (185x100) at (25, 25):
+    // dx = 25 + (185 - 80) = 130, dy = 25 + (100 - 50) = 75.
+    assert_eq!(
+        node_by_label(&bound, &out, "empty-holder").rect,
+        rect(130.0, 75.0, 80.0, 50.0)
+    );
+    let empty_layer = node_by_label(&bound, &out, "empty-layer");
+    assert_eq!(empty_layer.rect, rect(130.0, 75.0, 80.0, 50.0));
+    assert_eq!(empty_layer.content_size, size(0.0, 0.0));
+
+    // Page 2 geometry & diagnostic assertions.
+    let ov_layer = node_by_label(&bound, &out, "overflow-layer");
+    assert_eq!(ov_layer.rect, rect(0.0, 0.0, 200.0, 100.0));
+    // Child 0: inset_w (40) + content_w (190) = 230, inset_h (20) + content_h (95) = 115.
+    // Child 1: inset_w (240) + content_w (0) = 240, inset_h (125) + content_h (0) = 125 (strictly dominates Child 0).
+    assert_eq!(ov_layer.content_size, size(240.0, 125.0));
+    assert_eq!(
+        node_by_label(&bound, &out, "oversized-child").rect,
+        rect(20.0, 10.0, 190.0, 95.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "clamped-inset-child").rect,
+        rect(90.0, 60.0, 0.0, 0.0)
+    );
+
+    // Zero diagnostics on Pages 0 and 1; exactly 4 diagnostics on Page 2 (2 on layer for children[1].inset, 2 on oversized-child).
+    let actual: Vec<(u32, DiagnosticCode, Option<&str>, &str)> = out
+        .diagnostics
+        .iter()
+        .map(|d| {
+            (
+                d.page.map_or(0, NonZeroU32::get),
+                d.code,
+                d.label.as_deref(),
+                d.message.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        actual,
+        vec![
+            (
+                3,
+                DiagnosticCode::Overflow,
+                Some("overflow-layer"),
+                "horizontal overflow by +40.0pt (children[1].inset)",
+            ),
+            (
+                3,
+                DiagnosticCode::Overflow,
+                Some("overflow-layer"),
+                "vertical overflow by +25.0pt (children[1].inset)",
+            ),
+            (
+                3,
+                DiagnosticCode::Overflow,
+                Some("oversized-child"),
+                "horizontal overflow by +30.0pt",
+            ),
+            (
+                3,
+                DiagnosticCode::Overflow,
+                Some("oversized-child"),
+                "vertical overflow by +15.0pt",
+            ),
+        ]
+    );
+}
+
+// -----------------------------------------------------------------------------
+// S08 Scenario 4: `layer` unbounded axis rejection, child recovery & EmitBlocked
+// -----------------------------------------------------------------------------
+
+#[test]
+fn s08_scenario_4_layer_unbounded_rejection_recovery_and_emit_blocked() {
+    let fonts = default_latin_fonts();
+
+    // Page 0: Horizontal unbounded (`auto` child of `row` on bounded page -> W=Unbounded, H=Tight(200)).
+    let page_unbounded_h = json!({
+        "type": "page",
+        "id": "unbounded-h",
+        "size": { "width": 300.0, "height": 200.0 },
+        "root": {
+            "type": "row",
+            "valign": "stretch",
+            "children": [{
+                "node": {
+                    "type": "layer",
+                    "label": "layer-unbounded-h",
+                    "children": [
+                        {
+                            "inset": { "top": 10.0, "right": 15.0, "bottom": 10.0, "left": 12.0 },
+                            "node": { "type": "box", "label": "h-desc-box", "width": 80.0, "height": 40.0 }
+                        },
+                        {
+                            "node": {
+                                "type": "text",
+                                "label": "h-desc-text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "Miss:中" }]
+                            }
+                        }
+                    ]
+                }
+            }]
+        }
+    });
+
+    // Page 1: Vertical unbounded (`auto` child of `stack` on bounded page -> W=Tight(300), H=Unbounded).
+    let page_unbounded_v = json!({
+        "type": "page",
+        "id": "unbounded-v",
+        "size": { "width": 300.0, "height": 200.0 },
+        "root": {
+            "type": "stack",
+            "align": "stretch",
+            "children": [{
+                "node": {
+                    "type": "layer",
+                    "label": "layer-unbounded-v",
+                    "children": [
+                        {
+                            "inset": { "top": 8.0, "right": 10.0, "bottom": 8.0, "left": 10.0 },
+                            "node": { "type": "box", "label": "v-desc-box", "width": 50.0, "height": 60.0 }
+                        },
+                        {
+                            "node": {
+                                "type": "text",
+                                "label": "v-desc-text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "Miss:日" }]
+                            }
+                        }
+                    ]
+                }
+            }]
+        }
+    });
+
+    // Page 2: Both axes unbounded (`auto` child of `row` inside `auto` child of `stack`).
+    let page_unbounded_both = json!({
+        "type": "page",
+        "id": "unbounded-both",
+        "size": { "width": 300.0, "height": 200.0 },
+        "root": {
+            "type": "stack",
+            "children": [{
+                "node": {
+                    "type": "row",
+                    "children": [{
+                        "node": {
+                            "type": "layer",
+                            "label": "layer-unbounded-both",
+                            "children": [
+                                {
+                                    "inset": { "top": 6.0, "right": 5.0, "bottom": 6.0, "left": 4.0 },
+                                    "node": { "type": "box", "label": "both-desc-box", "width": 45.0, "height": 35.0 }
+                                },
+                                {
+                                    "node": {
+                                        "type": "text",
+                                        "label": "both-desc-text",
+                                        "textStyle": "body",
+                                        "runs": [{ "type": "text", "text": "Miss:文" }]
+                                    }
+                                }
+                            ]
+                        }
+                    }]
+                }
+            }]
+        }
+    });
+
+    let doc = base_doc(
+        300.0,
+        200.0,
+        json!([page_unbounded_h, page_unbounded_v, page_unbounded_both]),
+    );
+    let (bound, out) = layout_value(&doc, &fonts);
+
+    // Unbounded outer axes recover to 0pt while bounded axes keep their bound.
+    assert_eq!(
+        node_by_label(&bound, &out, "layer-unbounded-h").rect,
+        rect(0.0, 0.0, 0.0, 200.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "h-desc-box").rect,
+        rect(12.0, 10.0, 80.0, 40.0)
+    );
+
+    assert_eq!(
+        node_by_label(&bound, &out, "layer-unbounded-v").rect,
+        rect(0.0, 0.0, 300.0, 0.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "v-desc-box").rect,
+        rect(10.0, 8.0, 50.0, 60.0)
+    );
+
+    assert_eq!(
+        node_by_label(&bound, &out, "layer-unbounded-both").rect,
+        rect(0.0, 0.0, 0.0, 0.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "both-desc-box").rect,
+        rect(4.0, 6.0, 45.0, 35.0)
+    );
+
+    // Every descendant NodeId resolved, zero spurious 0pt OVERFLOW, and all 3 UNBOUNDED_SIZE + 3 MISSING_GLYPH collected.
+    assert_eq!(out.diagnostics.len(), 6, "diags: {:?}", out.diagnostics);
+    assert!(
+        out.diagnostics
+            .iter()
+            .all(|d| d.severity == Severity::Error)
+    );
+    assert!(
+        !out.diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::Overflow),
+        "unbounded layer recovery must not trigger spurious 0pt child OVERFLOW: {:?}",
+        out.diagnostics
+    );
+
+    let summary: Vec<(u32, DiagnosticCode, Option<&str>)> = out
+        .diagnostics
+        .iter()
+        .map(|d| {
+            (
+                d.page.map_or(0, NonZeroU32::get),
+                d.code,
+                d.label.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            (1, DiagnosticCode::UnboundedSize, Some("layer-unbounded-h")),
+            (1, DiagnosticCode::MissingGlyph, Some("h-desc-text")),
+            (2, DiagnosticCode::UnboundedSize, Some("layer-unbounded-v")),
+            (2, DiagnosticCode::MissingGlyph, Some("v-desc-text")),
+            (
+                3,
+                DiagnosticCode::UnboundedSize,
+                Some("layer-unbounded-both"),
+            ),
+            (3, DiagnosticCode::MissingGlyph, Some("both-desc-text")),
+        ]
+    );
+    assert!(out.diagnostics[0].message.contains("horizontal"));
+    assert!(out.diagnostics[0].message.contains("layer"));
+    assert!(out.diagnostics[2].message.contains("vertical"));
+    assert!(out.diagnostics[2].message.contains("layer"));
+    assert!(out.diagnostics[4].message.contains("both"));
+    assert!(out.diagnostics[4].message.contains("layer"));
+
+    // CompiledDocument::emit_pdf() must refuse emission with EmitBlocked.
+    let compiled = crate::compile(&serde_json::to_string(&doc).unwrap(), &fonts).unwrap();
+    assert!(compiled.has_errors());
+    let err = compiled.emit_pdf().unwrap_err();
+    assert!(matches!(
+        err,
+        crate::error::F10Error::EmitBlocked { error_count } if error_count.get() == 6
+    ));
 }

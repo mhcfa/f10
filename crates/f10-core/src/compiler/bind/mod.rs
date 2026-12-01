@@ -8,8 +8,8 @@ mod tests;
 use indexmap::IndexMap;
 
 use crate::compiler::ingest::{
-    ValidatedDocument, ValidatedEdges, ValidatedGradientPoint, ValidatedGrid, ValidatedMetadata,
-    ValidatedRow, ValidatedStack,
+    ValidatedDocument, ValidatedEdges, ValidatedGradientPoint, ValidatedGrid, ValidatedLayer,
+    ValidatedLinkTarget, ValidatedMetadata, ValidatedRow, ValidatedStack,
 };
 use crate::error::F10Error;
 use crate::fonts::FontSet;
@@ -82,6 +82,11 @@ impl BoundDocument {
         &self.nodes
     }
 
+    #[cfg(test)]
+    pub(crate) fn nodes_mut(&mut self) -> &mut [BoundIndexedNode] {
+        &mut self.nodes
+    }
+
     pub(crate) fn node(&self, id: NodeId) -> Option<&BoundIndexedNode> {
         self.nodes.get(id.as_usize())
     }
@@ -116,13 +121,14 @@ pub(crate) struct BoundTextStyle {
     pub tnum: bool,
 }
 
-/// Bound single-spread page with resolved printed `page_number` and concrete fill.
+/// Bound single-spread page with resolved printed `page_number`, optional `bookmark`, and concrete fill.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct BoundPage {
     pub id: Option<PageId>,
     pub size: Size,
     pub fill: Option<BoundFill>,
     pub page_number: String,
+    pub bookmark: Option<String>,
     pub active_theme: ThemeId,
     pub root: Option<NodeId>,
 }
@@ -187,6 +193,7 @@ pub(crate) enum BoundNode {
     Stack(ValidatedStack),
     Row(ValidatedRow),
     Grid(ValidatedGrid),
+    Layer(ValidatedLayer),
     Text(BoundText),
     Rule(BoundRule),
 }
@@ -232,12 +239,6 @@ pub(crate) struct BoundRunStyle {
     pub superscript: bool,
 }
 
-/// Link destination entry stored in `BoundText.links`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) enum BoundLinkTarget {
-    External(String),
-}
-
 /// Coalesced flat text run carrying concrete style and optional index into `BoundText.links`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BoundTextRun {
@@ -254,5 +255,5 @@ pub(crate) struct BoundText {
     pub leading: Pt,
     pub align: TextAlign,
     pub runs: Vec<BoundTextRun>,
-    pub links: Vec<BoundLinkTarget>,
+    pub links: Vec<ValidatedLinkTarget>,
 }

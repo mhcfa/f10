@@ -147,6 +147,19 @@ pub struct GridItemSpec {
     pub node: NodeSpec,
 }
 
+/// Slot wrapper combining per-child alignment and edge insets with a child layout node inside `layer`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LayerItemSpec {
+    #[serde(default)]
+    pub align: Align,
+    #[serde(default)]
+    pub valign: Align,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inset: Option<EdgesSpec>,
+    pub node: NodeSpec,
+}
+
 /// Canonical layout AST node.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -155,6 +168,7 @@ pub enum NodeSpec {
     Stack(StackSpec),
     Row(RowSpec),
     Grid(GridSpec),
+    Layer(LayerSpec),
     Text(TextSpec),
     Rule(RuleSpec),
 }
@@ -247,6 +261,15 @@ pub struct GridSpec {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     pub children: Vec<GridItemSpec>,
+}
+
+/// Bounded-only Z-stack container.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LayerSpec {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub children: Vec<LayerItemSpec>,
 }
 
 /// Styled rich-text leaf.
