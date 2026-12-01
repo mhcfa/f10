@@ -1,0 +1,272 @@
+//! Canonical layout node, inline run, and shared alignment/style DTOs.
+
+use serde::{Deserialize, Serialize};
+
+use crate::spec::color::FillSpec;
+
+/// Cross-axis or box child alignment.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Align {
+    #[default]
+    Start,
+    Center,
+    End,
+    Stretch,
+}
+
+/// Horizontal text alignment (`start | center | end`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TextAlign {
+    #[default]
+    Start,
+    Center,
+    End,
+}
+
+/// Main-axis distribution inside `stack` and `row`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Justify {
+    #[default]
+    Start,
+    Center,
+    End,
+    SpaceBetween,
+}
+
+/// Explicit axis direction for `rule` leaves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Direction {
+    Horizontal,
+    Vertical,
+}
+
+/// Line pattern for `box` strokes and `rule` leaves.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StrokeStyle {
+    #[default]
+    Solid,
+    Dashed,
+    Dotted,
+}
+
+/// Canonical 4-side edge insets in PostScript points (`pt`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EdgesSpec {
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+    pub left: f32,
+}
+
+/// Single side stroke definition on a `box`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StrokeSideSpec {
+    pub weight: f32,
+    pub color: String,
+    #[serde(default)]
+    pub style: StrokeStyle,
+}
+
+/// Canonical 4-side `box` stroke specification.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BoxStrokeSpec {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub top: Option<StrokeSideSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub right: Option<StrokeSideSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bottom: Option<StrokeSideSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left: Option<StrokeSideSpec>,
+}
+
+/// Parent-slot sizing mode inside `stack` and `row`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+pub enum SlotSizeSpec {
+    Auto {},
+    Flex { weight: f32 },
+}
+
+impl Default for SlotSizeSpec {
+    fn default() -> Self {
+        Self::Auto {}
+    }
+}
+
+/// Slot wrapper combining parent-owned sizing with a child layout node.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FlexItemSpec {
+    #[serde(default)]
+    pub size: SlotSizeSpec,
+    pub node: NodeSpec,
+}
+
+/// Canonical v0 layout AST node.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum NodeSpec {
+    Box(BoxSpec),
+    Stack(StackSpec),
+    Row(RowSpec),
+    Text(TextSpec),
+    Rule(RuleSpec),
+}
+
+const fn default_opacity() -> f32 {
+    1.0
+}
+
+/// Surface and dimension owner container with optional single child.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BoxSpec {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_width: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aspect: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub padding: Option<EdgesSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fill: Option<FillSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stroke: Option<BoxStrokeSpec>,
+    #[serde(default)]
+    pub radius: f32,
+    #[serde(default)]
+    pub clip: bool,
+    #[serde(default = "default_opacity")]
+    pub opacity: f32,
+    #[serde(default)]
+    pub align: Align,
+    #[serde(default)]
+    pub valign: Align,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub theme: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub child: Option<Box<NodeSpec>>,
+}
+
+/// Vertical 1D flow container.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StackSpec {
+    #[serde(default)]
+    pub gap: f32,
+    #[serde(default)]
+    pub align: Align,
+    #[serde(default)]
+    pub justify: Justify,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub children: Vec<FlexItemSpec>,
+}
+
+/// Horizontal 1D flow container.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RowSpec {
+    #[serde(default)]
+    pub gap: f32,
+    #[serde(default)]
+    pub valign: Align,
+    #[serde(default)]
+    pub justify: Justify,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub children: Vec<FlexItemSpec>,
+}
+
+/// Styled rich-text leaf.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TextSpec {
+    pub text_style: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub align: TextAlign,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub runs: Vec<InlineSpec>,
+}
+
+/// Explicit horizontal or vertical divider leaf.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RuleSpec {
+    pub direction: Direction,
+    pub weight: f32,
+    pub color: String,
+    #[serde(default)]
+    pub style: StrokeStyle,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+/// Inline run inside `text` leaves.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+pub enum InlineSpec {
+    Text {
+        text: String,
+    },
+    Strong {
+        runs: Vec<InlineSpec>,
+    },
+    Emph {
+        runs: Vec<InlineSpec>,
+    },
+    Sup {
+        runs: Vec<InlineSpec>,
+    },
+    Link {
+        href: String,
+        runs: Vec<InlineSpec>,
+    },
+    Span {
+        style: SpanStyleSpec,
+        runs: Vec<InlineSpec>,
+    },
+    PageNumber {},
+    TotalPages {},
+    #[serde(rename_all = "camelCase")]
+    PageRef {
+        target_id: String,
+    },
+}
+
+/// Inline-only typography overrides for `InlineSpec::Span`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SpanStyleSpec {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_role: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weight: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub italic: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub letter_spacing: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tnum: Option<bool>,
+}

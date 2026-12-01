@@ -1,6 +1,7 @@
-//! Fail-fast error contract for boundary validation and asset registration.
+//! Fail-fast error contract for boundary validation, asset registration, and PDF emission.
 
 use std::fmt;
+use std::num::NonZeroUsize;
 
 use serde::{Deserialize, Serialize};
 
@@ -23,6 +24,23 @@ impl fmt::Display for FontRegistryResource {
     }
 }
 
+/// Inline run kind that cannot be nested inside itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NestedInlineKind {
+    Link,
+    Sup,
+}
+
+impl fmt::Display for NestedInlineKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Link => f.write_str("link"),
+            Self::Sup => f.write_str("sup"),
+        }
+    }
+}
+
 /// Stable machine-readable error code for `F10Error`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -32,9 +50,29 @@ pub enum ErrorCode {
     InvalidFont,
     UnsupportedVariableFont,
     FontRegistryCapacityExceeded,
+    InvalidJson,
+    EmptyDocument,
+    DuplicatePageId,
+    ControlCharacter,
+    InvalidIdentifier,
+    InvalidColor,
+    InvalidValue,
+    UnknownTheme,
+    UnknownColorToken,
+    UnknownFontRole,
+    UnknownFontFamily,
+    UnknownTextStyle,
+    UnknownPageRef,
+    InvalidBoxSizing,
+    InvalidBoxStroke,
+    NestedInline,
+    InvalidLinkUrl,
+    NodeCapacityExceeded,
+    EmitBlocked,
+    PdfEmitFailed,
 }
 
-/// Fail-fast error returned by geometry constructors, font registration, and Pass 1–2 validation.
+/// Fail-fast error returned by geometry constructors, font registration, Pass 1–2 validation, and Pass 4 emission.
 #[derive(Debug, thiserror::Error)]
 pub enum F10Error {
     #[error("{0}")]
@@ -54,6 +92,73 @@ pub enum F10Error {
     },
     #[error("font registry {resource} capacity exceeded")]
     FontRegistryCapacityExceeded { resource: FontRegistryResource },
+    #[error("invalid document JSON: {message}")]
+    InvalidJson { message: String },
+    #[error("document must contain at least one page")]
+    EmptyDocument,
+    #[error("duplicate page id `{page_id}` at `{ast_path}`")]
+    DuplicatePageId { ast_path: String, page_id: String },
+    #[error("forbidden control character U+{code_point:04X} at `{ast_path}`")]
+    ControlCharacter { ast_path: String, code_point: u32 },
+    #[error("invalid identifier at `{ast_path}`: {reason}")]
+    InvalidIdentifier { ast_path: String, reason: String },
+    #[error("invalid color `{value}` at `{ast_path}`")]
+    InvalidColor { ast_path: String, value: String },
+    #[error("invalid value at `{ast_path}`: {reason}")]
+    InvalidValue { ast_path: String, reason: String },
+    #[error("unknown theme `{theme}` at `{ast_path}`")]
+    UnknownTheme { ast_path: String, theme: String },
+    #[error("unknown color token `{token}` in theme `{theme}` at `{ast_path}`")]
+    UnknownColorToken {
+        ast_path: String,
+        theme: String,
+        token: String,
+    },
+    #[error("unknown font role `{role}` in theme `{theme}` at `{ast_path}`")]
+    UnknownFontRole {
+        ast_path: String,
+        theme: String,
+        role: String,
+    },
+    #[error("unknown font family `{family}` for role `{role}` in theme `{theme}` at `{ast_path}`")]
+    UnknownFontFamily {
+        ast_path: String,
+        theme: String,
+        role: String,
+        family: String,
+    },
+    #[error("unknown text style `{style}` in theme `{theme}` at `{ast_path}`")]
+    UnknownTextStyle {
+        ast_path: String,
+        theme: String,
+        style: String,
+    },
+    #[error("unknown page reference `{target_id}` at `{ast_path}`")]
+    UnknownPageRef { ast_path: String, target_id: String },
+    #[error("invalid box sizing at `{ast_path}`: {reason}")]
+    InvalidBoxSizing { ast_path: String, reason: String },
+    #[error("invalid box stroke at `{ast_path}`: {reason}")]
+    InvalidBoxStroke { ast_path: String, reason: String },
+    #[error("nested `{kind}` inline run is forbidden at `{ast_path}`")]
+    NestedInline {
+        ast_path: String,
+        kind: NestedInlineKind,
+    },
+    #[error("invalid link url `{href}` at `{ast_path}`: {reason}")]
+    InvalidLinkUrl {
+        ast_path: String,
+        href: String,
+        reason: String,
+    },
+    #[error("node arena capacity exceeded")]
+    NodeCapacityExceeded,
+    #[error(
+        "cannot emit PDF: document has {error_count} hard layout {}",
+        if error_count.get() == 1 { "error" } else { "errors" }
+    )]
+    EmitBlocked { error_count: NonZeroUsize },
+    #[error("PDF emission failed: {reason}")]
+    PdfEmitFailed { reason: String },
 }
 
 impl F10Error {
@@ -65,6 +170,57 @@ impl F10Error {
             Self::InvalidFont { .. } => ErrorCode::InvalidFont,
             Self::UnsupportedVariableFont { .. } => ErrorCode::UnsupportedVariableFont,
             Self::FontRegistryCapacityExceeded { .. } => ErrorCode::FontRegistryCapacityExceeded,
+            Self::InvalidJson { .. } => ErrorCode::InvalidJson,
+            Self::EmptyDocument => ErrorCode::EmptyDocument,
+            Self::DuplicatePageId { .. } => ErrorCode::DuplicatePageId,
+            Self::ControlCharacter { .. } => ErrorCode::ControlCharacter,
+            Self::InvalidIdentifier { .. } => ErrorCode::InvalidIdentifier,
+            Self::InvalidColor { .. } => ErrorCode::InvalidColor,
+            Self::InvalidValue { .. } => ErrorCode::InvalidValue,
+            Self::UnknownTheme { .. } => ErrorCode::UnknownTheme,
+            Self::UnknownColorToken { .. } => ErrorCode::UnknownColorToken,
+            Self::UnknownFontRole { .. } => ErrorCode::UnknownFontRole,
+            Self::UnknownFontFamily { .. } => ErrorCode::UnknownFontFamily,
+            Self::UnknownTextStyle { .. } => ErrorCode::UnknownTextStyle,
+            Self::UnknownPageRef { .. } => ErrorCode::UnknownPageRef,
+            Self::InvalidBoxSizing { .. } => ErrorCode::InvalidBoxSizing,
+            Self::InvalidBoxStroke { .. } => ErrorCode::InvalidBoxStroke,
+            Self::NestedInline { .. } => ErrorCode::NestedInline,
+            Self::InvalidLinkUrl { .. } => ErrorCode::InvalidLinkUrl,
+            Self::NodeCapacityExceeded => ErrorCode::NodeCapacityExceeded,
+            Self::EmitBlocked { .. } => ErrorCode::EmitBlocked,
+            Self::PdfEmitFailed { .. } => ErrorCode::PdfEmitFailed,
+        }
+    }
+
+    /// Returns the 0-based JSON AST path associated with this error, if any.
+    pub fn ast_path(&self) -> Option<&str> {
+        match self {
+            Self::InvalidGeometry(_)
+            | Self::EmptyFontData
+            | Self::InvalidFont { .. }
+            | Self::UnsupportedVariableFont { .. }
+            | Self::FontRegistryCapacityExceeded { .. }
+            | Self::InvalidJson { .. }
+            | Self::NodeCapacityExceeded
+            | Self::EmitBlocked { .. }
+            | Self::PdfEmitFailed { .. } => None,
+            Self::EmptyDocument => Some("pages"),
+            Self::DuplicatePageId { ast_path, .. }
+            | Self::ControlCharacter { ast_path, .. }
+            | Self::InvalidIdentifier { ast_path, .. }
+            | Self::InvalidColor { ast_path, .. }
+            | Self::InvalidValue { ast_path, .. }
+            | Self::UnknownTheme { ast_path, .. }
+            | Self::UnknownColorToken { ast_path, .. }
+            | Self::UnknownFontRole { ast_path, .. }
+            | Self::UnknownFontFamily { ast_path, .. }
+            | Self::UnknownTextStyle { ast_path, .. }
+            | Self::UnknownPageRef { ast_path, .. }
+            | Self::InvalidBoxSizing { ast_path, .. }
+            | Self::InvalidBoxStroke { ast_path, .. }
+            | Self::NestedInline { ast_path, .. }
+            | Self::InvalidLinkUrl { ast_path, .. } => Some(ast_path.as_str()),
         }
     }
 }
@@ -72,12 +228,13 @@ impl F10Error {
 #[cfg(test)]
 mod tests {
     use std::error::Error;
+    use std::num::NonZeroUsize;
 
-    use crate::error::{ErrorCode, F10Error, FontRegistryResource};
+    use crate::error::{ErrorCode, F10Error, FontRegistryResource, NestedInlineKind};
     use crate::geometry::{GeometryError, GeometryErrorKind};
 
     #[test]
-    fn error_variants_map_to_expected_codes_and_messages() {
+    fn error_variants_map_to_expected_codes_paths_and_messages() {
         let geom_err = GeometryError {
             field: "width",
             value: -4.0,
@@ -85,35 +242,266 @@ mod tests {
         };
         let err: F10Error = geom_err.into();
         assert_eq!(err.code(), ErrorCode::InvalidGeometry);
+        assert_eq!(err.ast_path(), None);
         assert!(err.source().is_some());
         assert!(err.to_string().contains("width"));
 
-        let empty = F10Error::EmptyFontData;
-        assert_eq!(empty.code(), ErrorCode::EmptyFontData);
-        assert_eq!(
-            serde_json::to_string(&empty.code()).unwrap(),
-            "\"EMPTY_FONT_DATA\""
-        );
+        let cases: Vec<(F10Error, ErrorCode, &str, Option<&str>, &str)> = vec![
+            (
+                F10Error::EmptyFontData,
+                ErrorCode::EmptyFontData,
+                "\"EMPTY_FONT_DATA\"",
+                None,
+                "empty",
+            ),
+            (
+                F10Error::InvalidFont {
+                    reason: "bad header".to_owned(),
+                },
+                ErrorCode::InvalidFont,
+                "\"INVALID_FONT\"",
+                None,
+                "bad header",
+            ),
+            (
+                F10Error::UnsupportedVariableFont {
+                    family: "Test Sans".to_owned(),
+                    face_index: 1,
+                    axes: vec!["wght".to_owned(), "opsz".to_owned()],
+                },
+                ErrorCode::UnsupportedVariableFont,
+                "\"UNSUPPORTED_VARIABLE_FONT\"",
+                None,
+                "wght, opsz",
+            ),
+            (
+                F10Error::FontRegistryCapacityExceeded {
+                    resource: FontRegistryResource::Blobs,
+                },
+                ErrorCode::FontRegistryCapacityExceeded,
+                "\"FONT_REGISTRY_CAPACITY_EXCEEDED\"",
+                None,
+                "blobs",
+            ),
+            (
+                F10Error::InvalidJson {
+                    message: "expected value".to_owned(),
+                },
+                ErrorCode::InvalidJson,
+                "\"INVALID_JSON\"",
+                None,
+                "expected value",
+            ),
+            (
+                F10Error::EmptyDocument,
+                ErrorCode::EmptyDocument,
+                "\"EMPTY_DOCUMENT\"",
+                Some("pages"),
+                "at least one page",
+            ),
+            (
+                F10Error::DuplicatePageId {
+                    ast_path: "pages[1].id".to_owned(),
+                    page_id: "cover".to_owned(),
+                },
+                ErrorCode::DuplicatePageId,
+                "\"DUPLICATE_PAGE_ID\"",
+                Some("pages[1].id"),
+                "cover",
+            ),
+            (
+                F10Error::ControlCharacter {
+                    ast_path: "metadata.title".to_owned(),
+                    code_point: 0x0009,
+                },
+                ErrorCode::ControlCharacter,
+                "\"CONTROL_CHARACTER\"",
+                Some("metadata.title"),
+                "U+0009",
+            ),
+            (
+                F10Error::InvalidIdentifier {
+                    ast_path: "pages[0].id".to_owned(),
+                    reason: "must not contain '#'".to_owned(),
+                },
+                ErrorCode::InvalidIdentifier,
+                "\"INVALID_IDENTIFIER\"",
+                Some("pages[0].id"),
+                "must not contain '#'",
+            ),
+            (
+                F10Error::InvalidColor {
+                    ast_path: "themes[\"light\"].colors[\"ink\"]".to_owned(),
+                    value: "#fff".to_owned(),
+                },
+                ErrorCode::InvalidColor,
+                "\"INVALID_COLOR\"",
+                Some("themes[\"light\"].colors[\"ink\"]"),
+                "#fff",
+            ),
+            (
+                F10Error::InvalidValue {
+                    ast_path: "defaultPageSize.width".to_owned(),
+                    reason: "must be positive".to_owned(),
+                },
+                ErrorCode::InvalidValue,
+                "\"INVALID_VALUE\"",
+                Some("defaultPageSize.width"),
+                "must be positive",
+            ),
+            (
+                F10Error::UnknownTheme {
+                    ast_path: "defaultTheme".to_owned(),
+                    theme: "missing".to_owned(),
+                },
+                ErrorCode::UnknownTheme,
+                "\"UNKNOWN_THEME\"",
+                Some("defaultTheme"),
+                "missing",
+            ),
+            (
+                F10Error::UnknownColorToken {
+                    ast_path: "pages[0].fill.color".to_owned(),
+                    theme: "light".to_owned(),
+                    token: "brand".to_owned(),
+                },
+                ErrorCode::UnknownColorToken,
+                "\"UNKNOWN_COLOR_TOKEN\"",
+                Some("pages[0].fill.color"),
+                "brand",
+            ),
+            (
+                F10Error::UnknownFontRole {
+                    ast_path: "themes[\"light\"].textStyles[\"body\"].fontRole".to_owned(),
+                    theme: "light".to_owned(),
+                    role: "serif".to_owned(),
+                },
+                ErrorCode::UnknownFontRole,
+                "\"UNKNOWN_FONT_ROLE\"",
+                Some("themes[\"light\"].textStyles[\"body\"].fontRole"),
+                "serif",
+            ),
+            (
+                F10Error::UnknownFontFamily {
+                    ast_path: "themes[\"light\"].fonts[\"sans\"][0]".to_owned(),
+                    theme: "light".to_owned(),
+                    role: "sans".to_owned(),
+                    family: "Arial".to_owned(),
+                },
+                ErrorCode::UnknownFontFamily,
+                "\"UNKNOWN_FONT_FAMILY\"",
+                Some("themes[\"light\"].fonts[\"sans\"][0]"),
+                "unknown font family `Arial` for role `sans` in theme `light` at `themes[\"light\"].fonts[\"sans\"][0]`",
+            ),
+            (
+                F10Error::UnknownTextStyle {
+                    ast_path: "pages[0].root.textStyle".to_owned(),
+                    theme: "light".to_owned(),
+                    style: "h1".to_owned(),
+                },
+                ErrorCode::UnknownTextStyle,
+                "\"UNKNOWN_TEXT_STYLE\"",
+                Some("pages[0].root.textStyle"),
+                "h1",
+            ),
+            (
+                F10Error::UnknownPageRef {
+                    ast_path: "pages[0].root.runs[0].targetId".to_owned(),
+                    target_id: "appendix".to_owned(),
+                },
+                ErrorCode::UnknownPageRef,
+                "\"UNKNOWN_PAGE_REF\"",
+                Some("pages[0].root.runs[0].targetId"),
+                "appendix",
+            ),
+            (
+                F10Error::InvalidBoxSizing {
+                    ast_path: "pages[0].root".to_owned(),
+                    reason: "width and maxWidth cannot be combined".to_owned(),
+                },
+                ErrorCode::InvalidBoxSizing,
+                "\"INVALID_BOX_SIZING\"",
+                Some("pages[0].root"),
+                "maxWidth",
+            ),
+            (
+                F10Error::InvalidBoxStroke {
+                    ast_path: "pages[0].root".to_owned(),
+                    reason: "per-side stroke requires radius 0".to_owned(),
+                },
+                ErrorCode::InvalidBoxStroke,
+                "\"INVALID_BOX_STROKE\"",
+                Some("pages[0].root"),
+                "radius 0",
+            ),
+            (
+                F10Error::NestedInline {
+                    ast_path: "pages[0].root.runs[0].runs[0]".to_owned(),
+                    kind: NestedInlineKind::Link,
+                },
+                ErrorCode::NestedInline,
+                "\"NESTED_INLINE\"",
+                Some("pages[0].root.runs[0].runs[0]"),
+                "link",
+            ),
+            (
+                F10Error::InvalidLinkUrl {
+                    ast_path: "pages[0].root.runs[0].href".to_owned(),
+                    href: "javascript:alert(1)".to_owned(),
+                    reason: "unsupported scheme".to_owned(),
+                },
+                ErrorCode::InvalidLinkUrl,
+                "\"INVALID_LINK_URL\"",
+                Some("pages[0].root.runs[0].href"),
+                "javascript:alert(1)",
+            ),
+            (
+                F10Error::NodeCapacityExceeded,
+                ErrorCode::NodeCapacityExceeded,
+                "\"NODE_CAPACITY_EXCEEDED\"",
+                None,
+                "capacity exceeded",
+            ),
+            (
+                F10Error::EmitBlocked {
+                    error_count: NonZeroUsize::new(1).unwrap(),
+                },
+                ErrorCode::EmitBlocked,
+                "\"EMIT_BLOCKED\"",
+                None,
+                "cannot emit PDF: document has 1 hard layout error",
+            ),
+            (
+                F10Error::EmitBlocked {
+                    error_count: NonZeroUsize::new(3).unwrap(),
+                },
+                ErrorCode::EmitBlocked,
+                "\"EMIT_BLOCKED\"",
+                None,
+                "cannot emit PDF: document has 3 hard layout errors",
+            ),
+            (
+                F10Error::PdfEmitFailed {
+                    reason: "missing cached font".to_owned(),
+                },
+                ErrorCode::PdfEmitFailed,
+                "\"PDF_EMIT_FAILED\"",
+                None,
+                "PDF emission failed: missing cached font",
+            ),
+        ];
 
-        let invalid = F10Error::InvalidFont {
-            reason: "bad header".to_owned(),
-        };
-        assert_eq!(invalid.code(), ErrorCode::InvalidFont);
-        assert!(invalid.to_string().contains("bad header"));
+        for (error, expected_code, expected_json, expected_path, expected_substr) in cases {
+            assert_eq!(error.code(), expected_code);
+            assert_eq!(serde_json::to_string(&error.code()).unwrap(), expected_json);
+            assert_eq!(error.ast_path(), expected_path);
+            assert!(
+                error.to_string().contains(expected_substr),
+                "expected `{}` to contain `{expected_substr}`",
+                error
+            );
+        }
 
-        let variable = F10Error::UnsupportedVariableFont {
-            family: "Test Sans".to_owned(),
-            face_index: 1,
-            axes: vec!["wght".to_owned(), "opsz".to_owned()],
-        };
-        assert_eq!(variable.code(), ErrorCode::UnsupportedVariableFont);
-        assert!(variable.to_string().contains("wght, opsz"));
-
-        let blobs_cap = F10Error::FontRegistryCapacityExceeded {
-            resource: FontRegistryResource::Blobs,
-        };
-        assert_eq!(blobs_cap.code(), ErrorCode::FontRegistryCapacityExceeded);
-        assert!(blobs_cap.to_string().contains("blobs"));
         assert_eq!(
             serde_json::to_string(&FontRegistryResource::Blobs).unwrap(),
             "\"blobs\""
@@ -122,5 +510,17 @@ mod tests {
             serde_json::to_string(&FontRegistryResource::Faces).unwrap(),
             "\"faces\""
         );
+        assert_eq!(FontRegistryResource::Faces.to_string(), "faces");
+
+        assert_eq!(
+            serde_json::to_string(&NestedInlineKind::Link).unwrap(),
+            "\"link\""
+        );
+        assert_eq!(
+            serde_json::to_string(&NestedInlineKind::Sup).unwrap(),
+            "\"sup\""
+        );
+        assert_eq!(NestedInlineKind::Link.to_string(), "link");
+        assert_eq!(NestedInlineKind::Sup.to_string(), "sup");
     }
 }

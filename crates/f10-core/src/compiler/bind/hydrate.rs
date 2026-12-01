@@ -1,0 +1,914 @@
+//! Pass 2 hydration logic lowering `ValidatedDocument` + `FontSet` into `BoundDocument`.
+
+use std::fmt::Write as _;
+use std::hash::{Hash, Hasher};
+
+use indexmap::{Equivalent, IndexMap};
+
+use crate::compiler::bind::{
+    BoundBox, BoundBoxStroke, BoundBoxStrokeSides, BoundDocument, BoundFill, BoundFontFamily,
+    BoundFontStack, BoundGradientStop, BoundIndexedNode, BoundLinkTarget, BoundNode, BoundPage,
+    BoundRule, BoundRunStyle, BoundStrokeSide, BoundText, BoundTextRun, BoundTextStyle, BoundTheme,
+    FontStackId,
+};
+use crate::compiler::format_map_key;
+use crate::compiler::ingest::{
+    ValidatedBox, ValidatedBoxStroke, ValidatedDocument, ValidatedFill, ValidatedInline,
+    ValidatedNode, ValidatedRule, ValidatedSpanStyle, ValidatedStrokeSide, ValidatedText,
+    ValidatedTextStyle, ValidatedTheme,
+};
+use crate::error::{F10Error, NestedInlineKind};
+use crate::fonts::FontSet;
+use crate::id::FontFaceId;
+use crate::spec::{ColorId, ColorSpec, FontRoleId, Rgba, TextStyleId, ThemeId};
+
+/// Stack-linked AST path node avoiding heap allocations on the Pass 2 success path.
+#[derive(Clone, Copy)]
+enum PathNode<'a> {
+    Root(&'a str),
+    Page(usize),
+    TextStyle(&'a ThemeId, &'a TextStyleId),
+    Field(&'a PathNode<'a>, &'a str),
+    Index(&'a PathNode<'a>, usize),
+}
+
+impl<'a> PathNode<'a> {
+    fn field<'b>(&'b self, name: &'b str) -> PathNode<'b> {
+        PathNode::Field(self, name)
+    }
+
+    fn index<'b>(&'b self, idx: usize) -> PathNode<'b> {
+        PathNode::Index(self, idx)
+    }
+
+    fn to_path_string(self) -> String {
+        let mut out = String::new();
+        self.write_to(&mut out);
+        out
+    }
+
+    fn write_to(self, out: &mut String) {
+        match self {
+            Self::Root(base) => out.push_str(base),
+            Self::Page(page_index) => {
+                let _ = write!(out, "pages[{page_index}]");
+            }
+            Self::TextStyle(theme_id, style_id) => {
+                let theme_path = format_map_key("themes", theme_id.as_str());
+                let styles_root = format!("{theme_path}.textStyles");
+                out.push_str(&format_map_key(&styles_root, style_id.as_str()));
+            }
+            Self::Field(parent, field) => {
+                parent.write_to(out);
+                out.push('.');
+                out.push_str(field);
+            }
+            Self::Index(parent, idx) => {
+                parent.write_to(out);
+                let _ = write!(out, "[{idx}]");
+            }
+        }
+    }
+}
+
+struct StackKeyRef<'a>(&'a [&'a str]);
+
+impl Hash for StackKeyRef<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.hash(state);
+    }
+}
+
+impl Equivalent<Vec<String>> for StackKeyRef<'_> {
+    fn equivalent(&self, key: &Vec<String>) -> bool {
+        self.0.len() == key.len()
+            && self
+                .0
+                .iter()
+                .zip(key.iter())
+                .all(|(lhs, rhs)| *lhs == rhs.as_str())
+    }
+}
+
+struct FontStackInterner {
+    stacks: Vec<BoundFontStack>,
+    by_canonical_names: IndexMap<Vec<String>, FontStackId>,
+}
+
+impl FontStackInterner {
+    fn new() -> Self {
+        Self {
+            stacks: Vec::new(),
+            by_canonical_names: IndexMap::new(),
+        }
+    }
+
+    fn intern(&mut self, resolved: &[(&str, &[FontFaceId])]) -> FontStackId {
+        let names: Vec<&str> = resolved.iter().map(|(name, _)| *name).collect();
+        if let Some(&existing) = self.by_canonical_names.get(&StackKeyRef(&names)) {
+            return existing;
+        }
+        let id = FontStackId::new(self.stacks.len());
+        let key: Vec<String> = names.into_iter().map(str::to_owned).collect();
+        let families = resolved
+            .iter()
+            .map(|(canonical_name, face_ids)| BoundFontFamily {
+                canonical_name: (*canonical_name).to_owned(),
+                face_ids: (*face_ids).to_vec(),
+            })
+            .collect();
+        self.stacks.push(BoundFontStack { families });
+        self.by_canonical_names.insert(key, id);
+        id
+    }
+
+    fn into_stacks(self) -> Vec<BoundFontStack> {
+        self.stacks
+    }
+}
+
+enum ActiveLink<'a> {
+    None,
+    Pending(&'a str),
+    Allocated(usize),
+}
+
+struct PageNumberContext<'a> {
+    page_number: &'a str,
+    total_pages: &'a str,
+    pages: &'a [BoundPage],
+}
+
+struct InlineBindContext<'a> {
+    theme_id: &'a ThemeId,
+    theme: &'a BoundTheme,
+    text_style: &'a BoundTextStyle,
+    page_ctx: &'a PageNumberContext<'a>,
+}
+
+#[derive(Default)]
+struct InlineRunSink {
+    runs: Vec<BoundTextRun>,
+    links: Vec<BoundLinkTarget>,
+}
+
+impl InlineRunSink {
+    fn push_text(&mut self, text: &str, style: BoundRunStyle, active_link: &mut ActiveLink<'_>) {
+        if text.is_empty() {
+            return;
+        }
+        let link_index = match *active_link {
+            ActiveLink::None => None,
+            ActiveLink::Pending(href) => {
+                let index = self.links.len();
+                self.links.push(BoundLinkTarget::External(href.to_owned()));
+                *active_link = ActiveLink::Allocated(index);
+                Some(index)
+            }
+            ActiveLink::Allocated(index) => Some(index),
+        };
+        if let Some(last) = self.runs.last_mut()
+            && last.style == style
+            && last.link_index == link_index
+        {
+            last.text.push_str(text);
+        } else {
+            self.runs.push(BoundTextRun {
+                text: text.to_owned(),
+                style,
+                link_index,
+            });
+        }
+    }
+}
+
+pub(super) fn bind_document(
+    doc: &ValidatedDocument,
+    fonts: &FontSet,
+) -> Result<BoundDocument, F10Error> {
+    // Stage 1: eagerly validate all theme font stacks and bind all themes in deterministic IndexMap order.
+    let mut font_interner = FontStackInterner::new();
+    let mut themes = IndexMap::with_capacity(doc.themes.len());
+    for (theme_id, validated_theme) in &doc.themes {
+        let bound_theme = bind_theme(theme_id, validated_theme, fonts, &mut font_interner)?;
+        themes.insert(theme_id.clone(), bound_theme);
+    }
+
+    if !themes.contains_key(&doc.default_theme) {
+        return Err(F10Error::UnknownTheme {
+            ast_path: "defaultTheme".to_owned(),
+            theme: doc.default_theme.as_str().to_owned(),
+        });
+    }
+
+    // Stage 2: resolve static page numbers (`override ?? 1-based physical index`) and page fills.
+    let mut pages = Vec::with_capacity(doc.pages.len());
+    for (page_index, page) in doc.pages.iter().enumerate() {
+        let page_path = PathNode::Page(page_index);
+        let active_theme = lookup_theme(&themes, &page.active_theme, page_path.field("theme"))?;
+        let fill = match &page.fill {
+            Some(fill_spec) => Some(bind_fill(
+                fill_spec,
+                &page.active_theme,
+                &active_theme.colors,
+                page_path.field("fill"),
+            )?),
+            None => None,
+        };
+        let page_number = match &page.page_number {
+            Some(override_value) => override_value.clone(),
+            None => (page_index + 1).to_string(),
+        };
+        pages.push(BoundPage {
+            id: page.id.clone(),
+            size: page.size,
+            fill,
+            page_number,
+            active_theme: page.active_theme.clone(),
+            root: page.root,
+        });
+    }
+
+    // Stage 3: bind nodes in exact 1:1 Pass 1 pre-order `NodeId` order.
+    // Pass 1 already resolves `box.theme ?? parent_theme` into `IndexedNode.active_theme`.
+    let total_pages = pages.len().to_string();
+    let mut nodes = Vec::with_capacity(doc.nodes().len());
+    for node in doc.nodes() {
+        let node_path = PathNode::Root(&node.ast_path);
+        let active_theme_id = &node.active_theme;
+        let active_theme = lookup_theme(&themes, active_theme_id, node_path.field("theme"))?;
+        let page = pages
+            .get(node.page_index)
+            .ok_or_else(|| F10Error::InvalidValue {
+                ast_path: node.ast_path.clone(),
+                reason: format!(
+                    "node page index {} out of bounds for {} pages",
+                    node.page_index,
+                    pages.len()
+                ),
+            })?;
+
+        let kind = match &node.kind {
+            ValidatedNode::Box(validated_box) => BoundNode::Box(bind_box(
+                validated_box,
+                active_theme_id,
+                &active_theme.colors,
+                node_path,
+            )?),
+            ValidatedNode::Stack(validated_stack) => BoundNode::Stack(validated_stack.clone()),
+            ValidatedNode::Row(validated_row) => BoundNode::Row(validated_row.clone()),
+            ValidatedNode::Text(validated_text) => {
+                let page_ctx = PageNumberContext {
+                    page_number: &page.page_number,
+                    total_pages: &total_pages,
+                    pages: &pages,
+                };
+                BoundNode::Text(bind_text(
+                    validated_text,
+                    active_theme_id,
+                    active_theme,
+                    node_path,
+                    &page_ctx,
+                )?)
+            }
+            ValidatedNode::Rule(validated_rule) => BoundNode::Rule(bind_rule(
+                validated_rule,
+                active_theme_id,
+                &active_theme.colors,
+                node_path,
+            )?),
+        };
+
+        nodes.push(BoundIndexedNode {
+            id: node.id,
+            page_index: node.page_index,
+            ast_path: node.ast_path.clone(),
+            label: node.label.clone(),
+            active_theme: active_theme_id.clone(),
+            kind,
+        });
+    }
+
+    Ok(BoundDocument {
+        metadata: doc.metadata.clone(),
+        default_page_size: doc.default_page_size,
+        themes,
+        default_theme: doc.default_theme.clone(),
+        pages,
+        page_index_by_id: doc.page_index_by_id.clone(),
+        font_stacks: font_interner.into_stacks(),
+        nodes,
+    })
+}
+
+fn bind_theme(
+    theme_id: &ThemeId,
+    theme: &ValidatedTheme,
+    fonts: &FontSet,
+    interner: &mut FontStackInterner,
+) -> Result<BoundTheme, F10Error> {
+    let mut bound_fonts = IndexMap::with_capacity(theme.fonts.len());
+    for (role_id, raw_stack) in &theme.fonts {
+        let mut resolved = Vec::with_capacity(raw_stack.len());
+        for (idx, raw_family) in raw_stack.iter().enumerate() {
+            let Some(entry) = fonts.resolve_family(raw_family) else {
+                let theme_path = format_map_key("themes", theme_id.as_str());
+                let fonts_root = format!("{theme_path}.fonts");
+                let role_path = format_map_key(&fonts_root, role_id.as_str());
+                return Err(F10Error::UnknownFontFamily {
+                    ast_path: format!("{role_path}[{idx}]"),
+                    theme: theme_id.as_str().to_owned(),
+                    role: role_id.as_str().to_owned(),
+                    family: raw_family.clone(),
+                });
+            };
+            resolved.push(entry);
+        }
+        let stack_id = interner.intern(&resolved);
+        bound_fonts.insert(role_id.clone(), stack_id);
+    }
+
+    let mut bound_text_styles = IndexMap::with_capacity(theme.text_styles.len());
+    for (style_id, style) in &theme.text_styles {
+        let style_path = PathNode::TextStyle(theme_id, style_id);
+        let bound_style =
+            bind_text_style(theme_id, style, &theme.colors, &bound_fonts, style_path)?;
+        bound_text_styles.insert(style_id.clone(), bound_style);
+    }
+
+    Ok(BoundTheme {
+        colors: theme.colors.clone(),
+        fonts: bound_fonts,
+        text_styles: bound_text_styles,
+    })
+}
+
+fn bind_text_style(
+    theme_id: &ThemeId,
+    style: &ValidatedTextStyle,
+    colors: &IndexMap<ColorId, Rgba>,
+    fonts: &IndexMap<FontRoleId, FontStackId>,
+    style_path: PathNode<'_>,
+) -> Result<BoundTextStyle, F10Error> {
+    let ValidatedTextStyle {
+        font_role,
+        size,
+        weight,
+        italic,
+        leading,
+        letter_spacing,
+        color,
+        strong_weight,
+        strong_color,
+        link_color,
+        link_underline,
+        tnum,
+    } = style;
+
+    let font_stack = fonts
+        .get(font_role)
+        .copied()
+        .ok_or_else(|| F10Error::UnknownFontRole {
+            ast_path: style_path.field("fontRole").to_path_string(),
+            theme: theme_id.as_str().to_owned(),
+            role: font_role.as_str().to_owned(),
+        })?;
+    let color = resolve_color(color, theme_id, colors, style_path.field("color"))?;
+    let strong_color = match strong_color {
+        Some(spec) => Some(resolve_color(
+            spec,
+            theme_id,
+            colors,
+            style_path.field("strongColor"),
+        )?),
+        None => None,
+    };
+    let link_color = match link_color {
+        Some(spec) => Some(resolve_color(
+            spec,
+            theme_id,
+            colors,
+            style_path.field("linkColor"),
+        )?),
+        None => None,
+    };
+
+    Ok(BoundTextStyle {
+        font_stack,
+        size: *size,
+        weight: *weight,
+        italic: *italic,
+        leading: *leading,
+        letter_spacing: *letter_spacing,
+        color,
+        strong_weight: *strong_weight,
+        strong_color,
+        link_color,
+        link_underline: *link_underline,
+        tnum: *tnum,
+    })
+}
+
+fn bind_box(
+    validated_box: &ValidatedBox,
+    theme_id: &ThemeId,
+    colors: &IndexMap<ColorId, Rgba>,
+    ast_path: PathNode<'_>,
+) -> Result<BoundBox, F10Error> {
+    let ValidatedBox {
+        width,
+        height,
+        max_width,
+        aspect,
+        padding,
+        fill,
+        stroke,
+        radius,
+        clip,
+        opacity,
+        align,
+        valign,
+        theme: _,
+        child,
+    } = validated_box;
+
+    let fill = match fill {
+        Some(fill_spec) => Some(bind_fill(
+            fill_spec,
+            theme_id,
+            colors,
+            ast_path.field("fill"),
+        )?),
+        None => None,
+    };
+    let stroke = match stroke {
+        Some(stroke_spec) => Some(bind_box_stroke(
+            stroke_spec,
+            theme_id,
+            colors,
+            ast_path.field("stroke"),
+        )?),
+        None => None,
+    };
+
+    Ok(BoundBox {
+        width: *width,
+        height: *height,
+        max_width: *max_width,
+        aspect: *aspect,
+        padding: *padding,
+        fill,
+        stroke,
+        radius: *radius,
+        clip: *clip,
+        opacity: *opacity,
+        align: *align,
+        valign: *valign,
+        child: *child,
+    })
+}
+
+fn bind_rule(
+    rule: &ValidatedRule,
+    theme_id: &ThemeId,
+    colors: &IndexMap<ColorId, Rgba>,
+    ast_path: PathNode<'_>,
+) -> Result<BoundRule, F10Error> {
+    let color = resolve_color(&rule.color, theme_id, colors, ast_path.field("color"))?;
+    Ok(BoundRule {
+        direction: rule.direction,
+        weight: rule.weight,
+        color,
+        style: rule.style,
+    })
+}
+
+fn bind_fill(
+    fill: &ValidatedFill,
+    theme_id: &ThemeId,
+    colors: &IndexMap<ColorId, Rgba>,
+    fill_path: PathNode<'_>,
+) -> Result<BoundFill, F10Error> {
+    match fill {
+        ValidatedFill::Solid(color) => Ok(BoundFill::Solid(resolve_color(
+            color,
+            theme_id,
+            colors,
+            fill_path.field("color"),
+        )?)),
+        ValidatedFill::LinearGradient { start, end, stops } => {
+            let stops_path = fill_path.field("stops");
+            let mut bound_stops = Vec::with_capacity(stops.len());
+            for (idx, stop) in stops.iter().enumerate() {
+                let stop_path = stops_path.index(idx);
+                let color = resolve_color(&stop.color, theme_id, colors, stop_path.field("color"))?;
+                bound_stops.push(BoundGradientStop {
+                    offset: stop.offset,
+                    color,
+                });
+            }
+            Ok(BoundFill::LinearGradient {
+                start: *start,
+                end: *end,
+                stops: bound_stops,
+            })
+        }
+    }
+}
+
+fn bind_box_stroke(
+    stroke: &ValidatedBoxStroke,
+    theme_id: &ThemeId,
+    colors: &IndexMap<ColorId, Rgba>,
+    stroke_path: PathNode<'_>,
+) -> Result<BoundBoxStroke, F10Error> {
+    match stroke {
+        ValidatedBoxStroke::Uniform(side) => Ok(BoundBoxStroke::Uniform(bind_stroke_side(
+            side,
+            theme_id,
+            colors,
+            stroke_path,
+        )?)),
+        ValidatedBoxStroke::PerSide(sides) => {
+            let top = match &sides.top {
+                Some(side) => Some(bind_stroke_side(
+                    side,
+                    theme_id,
+                    colors,
+                    stroke_path.field("top"),
+                )?),
+                None => None,
+            };
+            let right = match &sides.right {
+                Some(side) => Some(bind_stroke_side(
+                    side,
+                    theme_id,
+                    colors,
+                    stroke_path.field("right"),
+                )?),
+                None => None,
+            };
+            let bottom = match &sides.bottom {
+                Some(side) => Some(bind_stroke_side(
+                    side,
+                    theme_id,
+                    colors,
+                    stroke_path.field("bottom"),
+                )?),
+                None => None,
+            };
+            let left = match &sides.left {
+                Some(side) => Some(bind_stroke_side(
+                    side,
+                    theme_id,
+                    colors,
+                    stroke_path.field("left"),
+                )?),
+                None => None,
+            };
+            Ok(BoundBoxStroke::PerSide(BoundBoxStrokeSides {
+                top,
+                right,
+                bottom,
+                left,
+            }))
+        }
+    }
+}
+
+fn bind_stroke_side(
+    side: &ValidatedStrokeSide,
+    theme_id: &ThemeId,
+    colors: &IndexMap<ColorId, Rgba>,
+    side_path: PathNode<'_>,
+) -> Result<BoundStrokeSide, F10Error> {
+    let color = resolve_color(&side.color, theme_id, colors, side_path.field("color"))?;
+    Ok(BoundStrokeSide {
+        weight: side.weight,
+        color,
+        style: side.style,
+    })
+}
+
+fn bind_text(
+    text: &ValidatedText,
+    theme_id: &ThemeId,
+    theme: &BoundTheme,
+    ast_path: PathNode<'_>,
+    page_ctx: &PageNumberContext<'_>,
+) -> Result<BoundText, F10Error> {
+    let text_style =
+        theme
+            .text_styles
+            .get(&text.text_style)
+            .ok_or_else(|| F10Error::UnknownTextStyle {
+                ast_path: ast_path.field("textStyle").to_path_string(),
+                theme: theme_id.as_str().to_owned(),
+                style: text.text_style.as_str().to_owned(),
+            })?;
+
+    let base_color = match &text.color {
+        Some(spec) => resolve_color(spec, theme_id, &theme.colors, ast_path.field("color"))?,
+        None => text_style.color,
+    };
+
+    let base_style = BoundRunStyle {
+        font_stack: text_style.font_stack,
+        size: text_style.size,
+        weight: text_style.weight,
+        italic: text_style.italic,
+        letter_spacing: text_style.letter_spacing,
+        color: base_color,
+        tnum: text_style.tnum,
+        underline: false,
+        superscript: false,
+    };
+
+    let ctx = InlineBindContext {
+        theme_id,
+        theme,
+        text_style,
+        page_ctx,
+    };
+    let mut active_link = ActiveLink::None;
+    let mut sink = InlineRunSink::default();
+    bind_inlines(
+        &text.runs,
+        ast_path.field("runs"),
+        &ctx,
+        base_style,
+        &mut active_link,
+        &mut sink,
+    )?;
+
+    Ok(BoundText {
+        text_style: text.text_style.clone(),
+        base_style,
+        leading: text_style.leading,
+        align: text.align,
+        runs: sink.runs,
+        links: sink.links,
+    })
+}
+
+fn bind_inlines(
+    runs: &[ValidatedInline],
+    runs_path: PathNode<'_>,
+    ctx: &InlineBindContext<'_>,
+    current_style: BoundRunStyle,
+    active_link: &mut ActiveLink<'_>,
+    sink: &mut InlineRunSink,
+) -> Result<(), F10Error> {
+    for (idx, run) in runs.iter().enumerate() {
+        match run {
+            ValidatedInline::Text(text) => {
+                sink.push_text(text, current_style, active_link);
+            }
+            ValidatedInline::Strong(child_runs) => {
+                let run_path = runs_path.index(idx);
+                let mut next_style = current_style;
+                next_style.weight = ctx
+                    .text_style
+                    .strong_weight
+                    .unwrap_or_else(|| current_style.weight.max(700));
+                if let Some(strong_color) = ctx.text_style.strong_color {
+                    next_style.color = strong_color;
+                }
+                bind_inlines(
+                    child_runs,
+                    run_path.field("runs"),
+                    ctx,
+                    next_style,
+                    active_link,
+                    sink,
+                )?;
+            }
+            ValidatedInline::Emph(child_runs) => {
+                let run_path = runs_path.index(idx);
+                let mut next_style = current_style;
+                next_style.italic = true;
+                bind_inlines(
+                    child_runs,
+                    run_path.field("runs"),
+                    ctx,
+                    next_style,
+                    active_link,
+                    sink,
+                )?;
+            }
+            ValidatedInline::Sup(child_runs) => {
+                let run_path = runs_path.index(idx);
+                if current_style.superscript {
+                    return Err(F10Error::NestedInline {
+                        ast_path: run_path.to_path_string(),
+                        kind: NestedInlineKind::Sup,
+                    });
+                }
+                let mut next_style = current_style;
+                next_style.superscript = true;
+                bind_inlines(
+                    child_runs,
+                    run_path.field("runs"),
+                    ctx,
+                    next_style,
+                    active_link,
+                    sink,
+                )?;
+            }
+            ValidatedInline::Link {
+                href,
+                runs: child_runs,
+            } => {
+                let run_path = runs_path.index(idx);
+                match *active_link {
+                    ActiveLink::None => {}
+                    ActiveLink::Pending(_) | ActiveLink::Allocated(_) => {
+                        return Err(F10Error::NestedInline {
+                            ast_path: run_path.to_path_string(),
+                            kind: NestedInlineKind::Link,
+                        });
+                    }
+                }
+                let mut next_style = current_style;
+                if let Some(link_color) = ctx.text_style.link_color {
+                    next_style.color = link_color;
+                }
+                next_style.underline |= ctx.text_style.link_underline;
+                let mut link_state = ActiveLink::Pending(href.as_str());
+                bind_inlines(
+                    child_runs,
+                    run_path.field("runs"),
+                    ctx,
+                    next_style,
+                    &mut link_state,
+                    sink,
+                )?;
+            }
+            ValidatedInline::Span {
+                style,
+                runs: child_runs,
+            } => {
+                let run_path = runs_path.index(idx);
+                let next_style = apply_span_style(
+                    current_style,
+                    style,
+                    ctx.theme_id,
+                    ctx.theme,
+                    run_path.field("style"),
+                )?;
+                bind_inlines(
+                    child_runs,
+                    run_path.field("runs"),
+                    ctx,
+                    next_style,
+                    active_link,
+                    sink,
+                )?;
+            }
+            ValidatedInline::PageNumber => {
+                sink.push_text(ctx.page_ctx.page_number, current_style, active_link);
+            }
+            ValidatedInline::TotalPages => {
+                sink.push_text(ctx.page_ctx.total_pages, current_style, active_link);
+            }
+            ValidatedInline::PageRef {
+                target_id,
+                target_page_index,
+            } => {
+                let target_page = ctx.page_ctx.pages.get(*target_page_index).ok_or_else(|| {
+                    let run_path = runs_path.index(idx);
+                    F10Error::UnknownPageRef {
+                        ast_path: run_path.field("targetId").to_path_string(),
+                        target_id: target_id.as_str().to_owned(),
+                    }
+                })?;
+                sink.push_text(&target_page.page_number, current_style, active_link);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn apply_span_style(
+    current: BoundRunStyle,
+    span_style: &ValidatedSpanStyle,
+    theme_id: &ThemeId,
+    theme: &BoundTheme,
+    style_path: PathNode<'_>,
+) -> Result<BoundRunStyle, F10Error> {
+    let ValidatedSpanStyle {
+        font_role,
+        size,
+        weight,
+        italic,
+        letter_spacing,
+        color,
+        tnum,
+    } = span_style;
+
+    let mut next = current;
+    if let Some(role) = font_role {
+        let font_stack =
+            theme
+                .fonts
+                .get(role)
+                .copied()
+                .ok_or_else(|| F10Error::UnknownFontRole {
+                    ast_path: style_path.field("fontRole").to_path_string(),
+                    theme: theme_id.as_str().to_owned(),
+                    role: role.as_str().to_owned(),
+                })?;
+        next.font_stack = font_stack;
+    }
+    if let Some(size) = size {
+        next.size = *size;
+    }
+    if let Some(weight) = weight {
+        next.weight = *weight;
+    }
+    if let Some(italic) = italic {
+        next.italic = *italic;
+    }
+    if let Some(letter_spacing) = letter_spacing {
+        next.letter_spacing = *letter_spacing;
+    }
+    if let Some(color_spec) = color {
+        next.color = resolve_color(
+            color_spec,
+            theme_id,
+            &theme.colors,
+            style_path.field("color"),
+        )?;
+    }
+    if let Some(tnum) = tnum {
+        next.tnum = *tnum;
+    }
+    Ok(next)
+}
+
+fn lookup_theme<'a>(
+    themes: &'a IndexMap<ThemeId, BoundTheme>,
+    theme_id: &ThemeId,
+    ast_path: PathNode<'_>,
+) -> Result<&'a BoundTheme, F10Error> {
+    themes.get(theme_id).ok_or_else(|| F10Error::UnknownTheme {
+        ast_path: ast_path.to_path_string(),
+        theme: theme_id.as_str().to_owned(),
+    })
+}
+
+fn resolve_color(
+    spec: &ColorSpec,
+    theme_id: &ThemeId,
+    colors: &IndexMap<ColorId, Rgba>,
+    ast_path: PathNode<'_>,
+) -> Result<Rgba, F10Error> {
+    match spec {
+        ColorSpec::Literal(rgba) => Ok(*rgba),
+        ColorSpec::Token(token) => {
+            colors
+                .get(token)
+                .copied()
+                .ok_or_else(|| F10Error::UnknownColorToken {
+                    ast_path: ast_path.to_path_string(),
+                    theme: theme_id.as_str().to_owned(),
+                    token: token.as_str().to_owned(),
+                })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::compiler::bind::hydrate::PathNode;
+    use crate::spec::{TextStyleId, ThemeId};
+
+    #[test]
+    fn path_node_formats_all_segments_deterministically() {
+        let page = PathNode::Page(2);
+        let fill = page.field("fill");
+        let stops = fill.field("stops");
+        let stop = stops.index(1);
+        assert_eq!(
+            stop.field("color").to_path_string(),
+            "pages[2].fill.stops[1].color"
+        );
+
+        let root = PathNode::Root("pages[0].root");
+        let runs = root.field("runs");
+        let run0 = runs.index(0);
+        let style = run0.field("style");
+        assert_eq!(
+            style.field("fontRole").to_path_string(),
+            "pages[0].root.runs[0].style.fontRole"
+        );
+
+        let theme_id = ThemeId::new_unchecked("dark\"1".to_owned());
+        let style_id = TextStyleId::new_unchecked("body\\a".to_owned());
+        let text_style = PathNode::TextStyle(&theme_id, &style_id);
+        assert_eq!(
+            text_style.field("strongColor").to_path_string(),
+            "themes[\"dark\\\"1\"].textStyles[\"body\\\\a\"].strongColor"
+        );
+    }
+}

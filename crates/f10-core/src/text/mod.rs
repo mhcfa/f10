@@ -1,0 +1,178 @@
+//! Hermetic in-memory text shaping, OpenType cap-height metrics, and `FontMeasurer`.
+//!
+//! Decoupled from `crate::compiler::*` and leaks zero `parley` types across module boundaries.
+
+mod metrics;
+mod shaper;
+
+#[cfg(test)]
+mod tests;
+
+use std::ops::Range;
+
+use crate::geometry::{Pt, Rect};
+use crate::id::FontBlobId;
+use crate::spec::TextAlign;
+
+pub use metrics::{CAP_HEIGHT_FALLBACK_RATIO, cap_height_pt};
+pub use shaper::TextShaper;
+
+/// Superscript font-size scale factor relative to the run's base `size`.
+pub(crate) const SUPERSCRIPT_SIZE_SCALE: f32 = 0.65;
+
+/// Superscript upward baseline shift relative to the run's base `size`.
+pub(crate) const SUPERSCRIPT_BASELINE_SHIFT_RATIO: f32 = 0.35;
+
+/// Backend-agnostic single-style query for `FontMeasurer`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextMeasureStyle<'a> {
+    pub families: &'a [&'a str],
+    pub size: Pt,
+    pub weight: u16,
+    pub italic: bool,
+    pub letter_spacing: Pt,
+    pub tnum: bool,
+}
+
+/// Missing glyph occurrence (`glyph.id == 0` or unmatched stack) recorded during shaping/measurement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct MissingGlyph {
+    pub codepoint: char,
+    pub byte_offset: usize,
+    pub run_index: u32,
+}
+
+impl MissingGlyph {
+    /// Formats codepoint as `U+XXXX` (uppercase hex, minimum 4 digits) for diagnostics.
+    pub fn unicode_escape(self) -> String {
+        format!("U+{:04X}", u32::from(self.codepoint))
+    }
+}
+
+/// Single-style text metrics returned by `FontMeasurer::measure_text`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MeasuredText {
+    pub width: Pt,
+    pub ascent: Pt,
+    pub descent: Pt,
+    pub cap_height: Pt,
+    pub missing_glyphs: Vec<MissingGlyph>,
+}
+
+/// Backend-agnostic font measurement contract consumed by `charts` and list/text helpers.
+pub trait FontMeasurer {
+    fn measure_text(&self, text: &str, style: &TextMeasureStyle<'_>) -> MeasuredText;
+    fn cap_height_pt(&self, style: &TextMeasureStyle<'_>) -> Pt;
+}
+
+/// Intrinsic unwrapped/min-wrapped width bounds for a paragraph.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "Consumed by future table layout solver (S11)")
+)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ContentWidths {
+    pub min: Pt,
+    pub max: Pt,
+}
+
+/// Horizontal width constraint passed to `TextShaper::shape_paragraph`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TextWidthConstraint {
+    Unbounded,
+    Loose(Pt),
+    Tight(Pt),
+}
+
+/// Shaping-only run style decoupled from Pass 2 `BoundRunStyle` / `FontStackId`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ShapingRunStyle<'a> {
+    pub families: &'a [&'a str],
+    pub size: Pt,
+    pub weight: u16,
+    pub italic: bool,
+    pub letter_spacing: Pt,
+    pub tnum: bool,
+    pub superscript: bool,
+}
+
+/// Single borrowed input run with opaque caller tags (`run_index`, `link_index`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ShapingRun<'a> {
+    pub text: &'a str,
+    pub style: ShapingRunStyle<'a>,
+    pub run_index: u32,
+    pub link_index: Option<u32>,
+}
+
+/// Borrowed paragraph input to `TextShaper::measure_content_widths` and `shape_paragraph`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ParagraphSpec<'a> {
+    pub base_style: ShapingRunStyle<'a>,
+    pub leading: Pt,
+    pub align: TextAlign,
+    pub runs: &'a [ShapingRun<'a>],
+}
+
+/// Shaped paragraph geometry and missing glyph occurrences in paragraph-local top-left `pt`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ShapedParagraph {
+    pub text: String,
+    pub width: Pt,
+    pub height: Pt,
+    pub lines: Vec<ShapedLine>,
+    pub missing_glyphs: Vec<MissingGlyph>,
+}
+
+impl ShapedParagraph {
+    #[cfg_attr(not(test), expect(dead_code, reason = "Consumed by S09 list layout"))]
+    pub(crate) fn first_baseline(&self) -> Option<Pt> {
+        self.lines.first().map(|line| line.baseline)
+    }
+}
+
+/// Single laid-out line within `ShapedParagraph`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ShapedLine {
+    pub top: Pt,
+    pub height: Pt,
+    pub baseline: Pt,
+    pub offset_x: Pt,
+    pub advance: Pt,
+    pub visible_advance: Pt,
+    pub text_range: Range<usize>,
+    pub glyph_runs: Vec<ShapedGlyphRun>,
+    pub link_spans: Vec<ShapedLinkSpan>,
+}
+
+/// Contiguous visual run of glyphs sharing font face, size, baseline, and caller `run_index`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ShapedGlyphRun {
+    pub run_index: u32,
+    pub blob_id: FontBlobId,
+    pub face_index: u32,
+    pub font_size: Pt,
+    pub x: Pt,
+    pub baseline_y: Pt,
+    pub advance: Pt,
+    pub underline_offset: Pt,
+    pub underline_thickness: Pt,
+    pub glyphs: Vec<ShapedGlyph>,
+}
+
+/// Single positioned OpenType glyph with exact cluster UTF-8 range into `ShapedParagraph.text`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ShapedGlyph {
+    pub id: u32,
+    pub x_offset: Pt,
+    pub y_offset: Pt,
+    pub x_advance: Pt,
+    pub text_range: Range<usize>,
+}
+
+/// Contiguous per-line bounding rect for one inline link (`link_index`) in paragraph-local `pt`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ShapedLinkSpan {
+    pub link_index: u32,
+    pub rect: Rect,
+}

@@ -8,11 +8,12 @@ indexmap.workspace = true
 krilla.workspace = true
 parley.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
 f10-fonts.workspace = true
-serde_json.workspace = true
+flate2 = "1"
 
 [lints]
 workspace = true
