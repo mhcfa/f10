@@ -7,6 +7,7 @@ pub mod fonts;
 pub mod geometry;
 pub mod id;
 pub mod spec;
+pub mod text;
 
 pub use diagnostic::{Diagnostic, DiagnosticCode, Severity, sort_diagnostics};
 pub use error::{ErrorCode, F10Error, FontRegistryResource, NestedInlineKind};

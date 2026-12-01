@@ -1,0 +1,1970 @@
+//! Hermetic shaping, `cap_height_pt`, and `FontMeasurer` unit tests (Scenarios 1–8).
+
+use f10_fonts::DEFAULT_LATIN_FONTS;
+
+use crate::fonts::FontSet;
+use crate::geometry::Pt;
+use crate::id::FontBlobId;
+use crate::spec::TextAlign;
+use crate::text::{
+    CAP_HEIGHT_FALLBACK_RATIO, ContentWidths, FontMeasurer, MissingGlyph, ParagraphSpec,
+    SUPERSCRIPT_BASELINE_SHIFT_RATIO, SUPERSCRIPT_SIZE_SCALE, ShapedParagraph, ShapingRun,
+    ShapingRunStyle, TextMeasureStyle, TextShaper, cap_height_pt,
+};
+
+fn pt(value: f32) -> Pt {
+    Pt::new("test", value).unwrap()
+}
+
+fn default_latin_font_set() -> FontSet {
+    let mut fonts = FontSet::new();
+    for bundled in DEFAULT_LATIN_FONTS {
+        fonts.register(bundled.bytes).unwrap();
+    }
+    fonts
+}
+
+fn sans_run_style<'a>(families: &'a [&'a str], size: f32) -> ShapingRunStyle<'a> {
+    ShapingRunStyle {
+        families,
+        size: pt(size),
+        weight: 400,
+        italic: false,
+        letter_spacing: Pt::ZERO,
+        tnum: false,
+        superscript: false,
+    }
+}
+
+fn measure_style<'a>(families: &'a [&'a str], size: f32) -> TextMeasureStyle<'a> {
+    TextMeasureStyle {
+        families,
+        size: pt(size),
+        weight: 400,
+        italic: false,
+        letter_spacing: Pt::ZERO,
+        tnum: false,
+    }
+}
+
+fn single_run_spec<'a>(
+    text: &'a str,
+    style: ShapingRunStyle<'a>,
+    leading: f32,
+    align: TextAlign,
+) -> ([ShapingRun<'a>; 1], ShapingRunStyle<'a>, Pt, TextAlign) {
+    let runs = [ShapingRun {
+        text,
+        style,
+        run_index: 0,
+        link_index: None,
+    }];
+    (runs, style, pt(leading), align)
+}
+
+// ---------------------------------------------------------------------------
+// Hermetic SFNT / TTC test fixture builders
+// ---------------------------------------------------------------------------
+
+fn sfnt_checksum(data: &[u8]) -> u32 {
+    let (chunks, rem) = data.as_chunks::<4>();
+    let mut sum = 0_u32;
+    for chunk in chunks {
+        sum = sum.wrapping_add(u32::from_be_bytes(*chunk));
+    }
+    if !rem.is_empty() {
+        let mut tail = [0_u8; 4];
+        tail[..rem.len()].copy_from_slice(rem);
+        sum = sum.wrapping_add(u32::from_be_bytes(tail));
+    }
+    sum
+}
+
+type SfntTable = ([u8; 4], Vec<u8>);
+
+fn read_sfnt_tables(font_bytes: &[u8]) -> ([u8; 4], Vec<SfntTable>) {
+    let sfnt_version: [u8; 4] = font_bytes[0..4].try_into().unwrap();
+    let num_tables = usize::from(u16::from_be_bytes([font_bytes[4], font_bytes[5]]));
+    let mut tables = Vec::with_capacity(num_tables);
+    for idx in 0..num_tables {
+        let rec = 12 + idx * 16;
+        let tag: [u8; 4] = font_bytes[rec..rec + 4].try_into().unwrap();
+        let offset = usize::try_from(u32::from_be_bytes(
+            font_bytes[rec + 8..rec + 12].try_into().unwrap(),
+        ))
+        .unwrap();
+        let length = usize::try_from(u32::from_be_bytes(
+            font_bytes[rec + 12..rec + 16].try_into().unwrap(),
+        ))
+        .unwrap();
+        tables.push((tag, font_bytes[offset..offset + length].to_vec()));
+    }
+    (sfnt_version, tables)
+}
+
+fn build_sfnt(sfnt_version: [u8; 4], mut tables: Vec<SfntTable>) -> Vec<u8> {
+    tables.sort_by_key(|(tag, _)| *tag);
+
+    let num_tables = u16::try_from(tables.len()).unwrap();
+    let entry_selector = u16::try_from(num_tables.ilog2()).unwrap();
+    let search_range = (1_u16 << entry_selector) * 16;
+    let range_shift = num_tables * 16 - search_range;
+
+    let mut out = Vec::new();
+    out.extend_from_slice(&sfnt_version);
+    out.extend_from_slice(&num_tables.to_be_bytes());
+    out.extend_from_slice(&search_range.to_be_bytes());
+    out.extend_from_slice(&entry_selector.to_be_bytes());
+    out.extend_from_slice(&range_shift.to_be_bytes());
+
+    let dir_start = out.len();
+    out.resize(dir_start + tables.len() * 16, 0);
+
+    let mut head_offset = None;
+    for (idx, (tag, data)) in tables.iter_mut().enumerate() {
+        while !out.len().is_multiple_of(4) {
+            out.push(0);
+        }
+        if tag == b"head" && data.len() >= 12 {
+            data[8..12].fill(0);
+            head_offset = Some(out.len());
+        }
+        let offset = u32::try_from(out.len()).unwrap();
+        let length = u32::try_from(data.len()).unwrap();
+        let checksum = sfnt_checksum(data);
+        out.extend_from_slice(data);
+
+        let rec = dir_start + idx * 16;
+        out[rec..rec + 4].copy_from_slice(tag);
+        out[rec + 4..rec + 8].copy_from_slice(&checksum.to_be_bytes());
+        out[rec + 8..rec + 12].copy_from_slice(&offset.to_be_bytes());
+        out[rec + 12..rec + 16].copy_from_slice(&length.to_be_bytes());
+    }
+
+    if let Some(head_off) = head_offset {
+        let adjustment = 0xB1B0_AFBA_u32.wrapping_sub(sfnt_checksum(&out));
+        out[head_off + 8..head_off + 12].copy_from_slice(&adjustment.to_be_bytes());
+    }
+
+    out
+}
+
+fn pack_ttc(faces: &[&[u8]]) -> Vec<u8> {
+    let num_fonts = u32::try_from(faces.len()).unwrap();
+    let header_len = 12 + faces.len() * 4;
+    let mut out = vec![0_u8; header_len];
+    out[0..4].copy_from_slice(b"ttcf");
+    out[4..6].copy_from_slice(&1_u16.to_be_bytes());
+    out[6..8].copy_from_slice(&0_u16.to_be_bytes());
+    out[8..12].copy_from_slice(&num_fonts.to_be_bytes());
+
+    for (index, face) in faces.iter().enumerate() {
+        while !out.len().is_multiple_of(4) {
+            out.push(0);
+        }
+        let face_offset = u32::try_from(out.len()).unwrap();
+        let offset_slot = 12 + index * 4;
+        out[offset_slot..offset_slot + 4].copy_from_slice(&face_offset.to_be_bytes());
+
+        let start = out.len();
+        out.extend_from_slice(face);
+
+        let num_tables = usize::from(u16::from_be_bytes([face[4], face[5]]));
+        for table_idx in 0..num_tables {
+            let rec_offset = start + 12 + table_idx * 16;
+            let orig = u32::from_be_bytes(out[rec_offset + 8..rec_offset + 12].try_into().unwrap());
+            let patched = orig.checked_add(face_offset).unwrap();
+            out[rec_offset + 8..rec_offset + 12].copy_from_slice(&patched.to_be_bytes());
+        }
+    }
+    out
+}
+
+fn build_utf16_name_table(family: &str, subfamily: &str, postscript: &str) -> Vec<u8> {
+    let full = format!("{family} {subfamily}");
+    let entries: [(u16, &str); 4] = [
+        (1, family),
+        (2, subfamily),
+        (4, full.as_str()),
+        (6, postscript),
+    ];
+
+    let mut string_storage = Vec::new();
+    let mut records = Vec::with_capacity(entries.len());
+    for (name_id, value) in entries {
+        let offset = u16::try_from(string_storage.len()).unwrap();
+        let encoded: Vec<u8> = value.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        let length = u16::try_from(encoded.len()).unwrap();
+        string_storage.extend_from_slice(&encoded);
+        records.push((name_id, length, offset));
+    }
+
+    let count = u16::try_from(records.len()).unwrap();
+    let storage_offset = u16::try_from(6 + records.len() * 12).unwrap();
+
+    let mut out = Vec::with_capacity(usize::from(storage_offset) + string_storage.len());
+    out.extend_from_slice(&0_u16.to_be_bytes()); // format 0
+    out.extend_from_slice(&count.to_be_bytes());
+    out.extend_from_slice(&storage_offset.to_be_bytes());
+    for (name_id, length, offset) in records {
+        out.extend_from_slice(&3_u16.to_be_bytes()); // platformID: Windows
+        out.extend_from_slice(&1_u16.to_be_bytes()); // encodingID: Unicode BMP
+        out.extend_from_slice(&0x0409_u16.to_be_bytes()); // languageID: en-US
+        out.extend_from_slice(&name_id.to_be_bytes());
+        out.extend_from_slice(&length.to_be_bytes());
+        out.extend_from_slice(&offset.to_be_bytes());
+    }
+    out.extend_from_slice(&string_storage);
+    out
+}
+
+/// Builds a minimal OpenType `cmap` table with a single format-4 subtable mapping exact
+/// sorted BMP `(codepoint, glyph_id)` single-codepoint segments.
+fn build_format4_cmap(mappings: &[(u16, u16)]) -> Vec<u8> {
+    let mut segments: Vec<(u16, u16)> = mappings.to_vec();
+    segments.sort_by_key(|(cp, _)| *cp);
+    segments.push((0xFFFF, 0));
+
+    let seg_count = u16::try_from(segments.len()).unwrap();
+    let seg_count_x2 = seg_count * 2;
+    let entry_selector = u16::try_from(seg_count.ilog2()).unwrap();
+    let search_range = (1_u16 << entry_selector) * 2;
+    let range_shift = seg_count_x2 - search_range;
+
+    let mut subtable = Vec::new();
+    subtable.extend_from_slice(&4_u16.to_be_bytes()); // format 4
+    subtable.extend_from_slice(&0_u16.to_be_bytes()); // length placeholder
+    subtable.extend_from_slice(&0_u16.to_be_bytes()); // language
+    subtable.extend_from_slice(&seg_count_x2.to_be_bytes());
+    subtable.extend_from_slice(&search_range.to_be_bytes());
+    subtable.extend_from_slice(&entry_selector.to_be_bytes());
+    subtable.extend_from_slice(&range_shift.to_be_bytes());
+
+    // endCode[]
+    for (cp, _) in &segments {
+        subtable.extend_from_slice(&cp.to_be_bytes());
+    }
+    subtable.extend_from_slice(&0_u16.to_be_bytes()); // reservedPad
+    // startCode[]
+    for (cp, _) in &segments {
+        subtable.extend_from_slice(&cp.to_be_bytes());
+    }
+    // idDelta[]
+    for &(cp, gid) in &segments {
+        let delta = if cp == 0xFFFF {
+            1_u16
+        } else {
+            gid.wrapping_sub(cp)
+        };
+        subtable.extend_from_slice(&delta.to_be_bytes());
+    }
+    // idRangeOffset[] (all 0)
+    for _ in &segments {
+        subtable.extend_from_slice(&0_u16.to_be_bytes());
+    }
+
+    let subtable_len = u16::try_from(subtable.len()).unwrap();
+    subtable[2..4].copy_from_slice(&subtable_len.to_be_bytes());
+
+    let mut cmap = Vec::with_capacity(12 + subtable.len());
+    cmap.extend_from_slice(&0_u16.to_be_bytes()); // version
+    cmap.extend_from_slice(&1_u16.to_be_bytes()); // numTables
+    cmap.extend_from_slice(&3_u16.to_be_bytes()); // platformID: Windows
+    cmap.extend_from_slice(&1_u16.to_be_bytes()); // encodingID: Unicode BMP
+    cmap.extend_from_slice(&12_u32.to_be_bytes()); // subtable offset
+    cmap.extend_from_slice(&subtable);
+    cmap
+}
+
+fn build_synthetic_cjk_font() -> Vec<u8> {
+    let (version, mut tables) = read_sfnt_tables(DEFAULT_LATIN_FONTS[6].bytes);
+    tables.retain(|(tag, _)| tag != b"name" && tag != b"cmap");
+    tables.push((
+        *b"name",
+        build_utf16_name_table("Test CJK", "Regular", "TestCJK-Regular"),
+    ));
+    tables.push((
+        *b"cmap",
+        build_format4_cmap(&[
+            (0x4E2D, 4), // 中
+            (0x6587, 5), // 文
+            (0x6D4B, 6), // 测
+            (0x8BD5, 7), // 试
+        ]),
+    ));
+    build_sfnt(version, tables)
+}
+
+fn build_synthetic_arabic_font() -> Vec<u8> {
+    let (version, mut tables) = read_sfnt_tables(DEFAULT_LATIN_FONTS[6].bytes);
+    tables.retain(|(tag, _)| tag != b"name" && tag != b"cmap");
+    tables.push((
+        *b"name",
+        build_utf16_name_table("Test Arabic", "Regular", "TestArabic-Regular"),
+    ));
+    tables.push((
+        *b"cmap",
+        build_format4_cmap(&[
+            (0x0020, 3), // space
+            (0x0627, 4), // ا (Alef, strong RTL)
+            (0x0628, 5), // ب (Beh, strong RTL)
+            (0x062A, 6), // ت (Teh, strong RTL)
+        ]),
+    ));
+    build_sfnt(version, tables)
+}
+
+fn patch_font_without_os2(font_bytes: &[u8], family: &str) -> Vec<u8> {
+    let (version, mut tables) = read_sfnt_tables(font_bytes);
+    tables.retain(|(tag, _)| tag != b"OS/2" && tag != b"name");
+    tables.push((
+        *b"name",
+        build_utf16_name_table(family, "Regular", "NoOS2-Regular"),
+    ));
+    build_sfnt(version, tables)
+}
+
+fn patch_font_os2_v1(font_bytes: &[u8], family: &str) -> Vec<u8> {
+    let (version, mut tables) = read_sfnt_tables(font_bytes);
+    tables.retain(|(tag, _)| tag != b"name");
+    for (tag, data) in &mut tables {
+        if tag == b"OS/2" {
+            data[0..2].copy_from_slice(&1_u16.to_be_bytes());
+            data.truncate(86);
+        }
+    }
+    tables.push((
+        *b"name",
+        build_utf16_name_table(family, "Regular", "OS2V1-Regular"),
+    ));
+    build_sfnt(version, tables)
+}
+
+fn patch_font_os2_zero_cap_height(font_bytes: &[u8], family: &str) -> Vec<u8> {
+    let (version, mut tables) = read_sfnt_tables(font_bytes);
+    tables.retain(|(tag, _)| tag != b"name");
+    for (tag, data) in &mut tables {
+        if tag == b"OS/2" {
+            data[88..90].copy_from_slice(&0_i16.to_be_bytes());
+        }
+    }
+    tables.push((
+        *b"name",
+        build_utf16_name_table(family, "Regular", "ZeroCap-Regular"),
+    ));
+    build_sfnt(version, tables)
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 1: Hermetic shaping & bit-for-bit determinism
+// ---------------------------------------------------------------------------
+
+#[test]
+fn scenario_1_hermetic_shaping_and_bit_for_bit_determinism() {
+    let fonts = default_latin_font_set();
+    let reused = TextShaper::new(&fonts);
+    let fresh = TextShaper::new(&fonts);
+
+    let families = ["Instrument Sans"];
+    let style = sans_run_style(&families, 11.0);
+    let (runs, base_style, leading, align) =
+        single_run_spec("Quarterly Revenue +12.4%", style, 15.0, TextAlign::Start);
+    let spec = ParagraphSpec {
+        base_style,
+        leading,
+        align,
+        runs: &runs,
+    };
+
+    let first = reused.shape_paragraph(&spec, Some(pt(120.0)));
+    assert!(!first.lines.is_empty());
+    assert!(first.width.is_positive());
+    assert!(first.missing_glyphs.is_empty());
+
+    // Interleave a different style/width on the reused shaper to verify zero stale scratch state.
+    let mono_families = ["IBM Plex Mono"];
+    let mono_style = sans_run_style(&mono_families, 8.0);
+    let (mono_runs, mono_base, mono_leading, mono_align) =
+        single_run_spec("0123456789\nABC", mono_style, 10.0, TextAlign::Center);
+    let _ = reused.shape_paragraph(
+        &ParagraphSpec {
+            base_style: mono_base,
+            leading: mono_leading,
+            align: mono_align,
+            runs: &mono_runs,
+        },
+        Some(pt(40.0)),
+    );
+
+    let second = reused.shape_paragraph(&spec, Some(pt(120.0)));
+    let from_fresh = fresh.shape_paragraph(&spec, Some(pt(120.0)));
+    assert_eq!(first, second);
+    assert_eq!(first, from_fresh);
+
+    // Empty FontSet must never resolve OS fonts or emit fallback glyphs.
+    let empty_fonts = FontSet::new();
+    let empty_shaper = TextShaper::new(&empty_fonts);
+    assert!(format!("{empty_shaper:?}").contains("font_faces: 0"));
+
+    for os_family in ["Arial", "Helvetica", "DejaVu Sans"] {
+        let os_families = [os_family];
+        let os_style = sans_run_style(&os_families, 10.0);
+        let (os_runs, os_base, os_leading, os_align) =
+            single_run_spec("Hello", os_style, 14.0, TextAlign::Start);
+        let os_spec = ParagraphSpec {
+            base_style: os_base,
+            leading: os_leading,
+            align: os_align,
+            runs: &os_runs,
+        };
+
+        let widths = empty_shaper.measure_content_widths(&os_spec);
+        assert_eq!(
+            widths,
+            ContentWidths {
+                min: Pt::ZERO,
+                max: Pt::ZERO
+            }
+        );
+
+        let shaped = empty_shaper.shape_paragraph(&os_spec, None);
+        assert_eq!(shaped.width, Pt::ZERO);
+        let total_glyph_runs: usize = shaped.lines.iter().map(|line| line.glyph_runs.len()).sum();
+        assert_eq!(total_glyph_runs, 0, "expected zero faces for {os_family}");
+        assert_eq!(shaped.missing_glyphs.len(), 5);
+
+        let measured = empty_shaper.measure_text("Hello", &measure_style(&os_families, 10.0));
+        assert_eq!(measured.width, Pt::ZERO);
+        assert_eq!(measured.cap_height, pt(7.0));
+        assert_eq!(measured.missing_glyphs.len(), 5);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 2: Tabular numeral ('tnum' 1) exact digit parity
+// ---------------------------------------------------------------------------
+
+#[test]
+fn scenario_2_tabular_numeral_exact_digit_parity() {
+    let fonts = default_latin_font_set();
+    let shaper = TextShaper::new(&fonts);
+    let families = ["Instrument Sans"];
+    let digits = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+
+    let mut prop_shape_widths = Vec::with_capacity(10);
+    let mut prop_meas_widths = Vec::with_capacity(10);
+    let mut tnum_shape_widths = Vec::with_capacity(10);
+    let mut tnum_meas_widths = Vec::with_capacity(10);
+
+    for digit in digits {
+        let mut prop_run_style = sans_run_style(&families, 10.0);
+        prop_run_style.tnum = false;
+        let (prop_runs, prop_base, prop_leading, prop_align) =
+            single_run_spec(digit, prop_run_style, 14.0, TextAlign::Start);
+        let prop_shaped = shaper.shape_paragraph(
+            &ParagraphSpec {
+                base_style: prop_base,
+                leading: prop_leading,
+                align: prop_align,
+                runs: &prop_runs,
+            },
+            None,
+        );
+        let mut prop_ms = measure_style(&families, 10.0);
+        prop_ms.tnum = false;
+        let prop_measured = shaper.measure_text(digit, &prop_ms);
+        assert_eq!(prop_shaped.width, prop_measured.width);
+        prop_shape_widths.push(prop_shaped.width);
+        prop_meas_widths.push(prop_measured.width);
+
+        let mut tnum_run_style = sans_run_style(&families, 10.0);
+        tnum_run_style.tnum = true;
+        let (tnum_runs, tnum_base, tnum_leading, tnum_align) =
+            single_run_spec(digit, tnum_run_style, 14.0, TextAlign::Start);
+        let tnum_shaped = shaper.shape_paragraph(
+            &ParagraphSpec {
+                base_style: tnum_base,
+                leading: tnum_leading,
+                align: tnum_align,
+                runs: &tnum_runs,
+            },
+            None,
+        );
+        let mut tnum_ms = measure_style(&families, 10.0);
+        tnum_ms.tnum = true;
+        let tnum_measured = shaper.measure_text(digit, &tnum_ms);
+        assert_eq!(tnum_shaped.width, tnum_measured.width);
+        tnum_shape_widths.push(tnum_shaped.width);
+        tnum_meas_widths.push(tnum_measured.width);
+    }
+
+    // Proportional digits have unequal widths (`width("1") < width("0")`).
+    assert!(prop_shape_widths[1] < prop_shape_widths[0]);
+    assert!(prop_meas_widths[1] < prop_meas_widths[0]);
+
+    // Tabular digits have exact 0.0000pt bit-for-bit equality across all 10 digits.
+    let expected_tnum_width = tnum_shape_widths[0];
+    assert!(expected_tnum_width.is_positive());
+    for idx in 0..10 {
+        assert_eq!(
+            tnum_shape_widths[idx], expected_tnum_width,
+            "tnum shape width mismatch for digit {idx}"
+        );
+        assert_eq!(
+            tnum_meas_widths[idx], expected_tnum_width,
+            "tnum measure_text width mismatch for digit {idx}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 3: Intrinsic widths, wrapping, alignment, letter_spacing,
+//             \u{00A0} / \u{2060}, \n, and empty text
+// ---------------------------------------------------------------------------
+
+#[test]
+fn scenario_3_intrinsic_widths_wrapping_alignment_spacing_newlines_and_empty() {
+    let fonts = default_latin_font_set();
+    let shaper = TextShaper::new(&fonts);
+    let families = ["Instrument Sans"];
+    let style = sans_run_style(&families, 10.0);
+
+    // Breakable "$100 M" has min < max and wraps under intermediate max_width.
+    let (break_runs, break_base, break_leading, break_align) =
+        single_run_spec("$100 M", style, 14.0, TextAlign::Start);
+    let break_spec = ParagraphSpec {
+        base_style: break_base,
+        leading: break_leading,
+        align: break_align,
+        runs: &break_runs,
+    };
+    let break_widths = shaper.measure_content_widths(&break_spec);
+    assert!(break_widths.min.is_positive());
+    assert!(break_widths.min < break_widths.max);
+    let mid_width = pt((break_widths.min.get() + break_widths.max.get()) * 0.5);
+    let wrapped = shaper.shape_paragraph(&break_spec, Some(mid_width));
+    assert_eq!(wrapped.lines.len(), 2);
+    assert_eq!(wrapped.height, pt(28.0));
+
+    // Non-breaking "$100\u{00A0}M" and word-joined "foo\u{2060}bar" have min == max and stay unbroken.
+    for indivisible in ["$100\u{00A0}M", "foo\u{2060}bar"] {
+        let (runs, base_style, leading, align) =
+            single_run_spec(indivisible, style, 14.0, TextAlign::Start);
+        let spec = ParagraphSpec {
+            base_style,
+            leading,
+            align,
+            runs: &runs,
+        };
+        let cw = shaper.measure_content_widths(&spec);
+        assert_eq!(cw.min, cw.max, "expected min == max for {indivisible:?}");
+        assert!(cw.max.is_positive());
+
+        let narrow = shaper.shape_paragraph(&spec, Some(pt(cw.max.get() * 0.5)));
+        assert_eq!(
+            narrow.lines.len(),
+            1,
+            "expected indivisible token {indivisible:?} to stay on 1 line"
+        );
+        assert_eq!(narrow.lines[0].visible_advance, cw.max);
+    }
+
+    // Positive letter_spacing increases total advance and per-glyph advances consistently.
+    let mut spaced_style = style;
+    spaced_style.letter_spacing = pt(2.0);
+    let (tight_runs, tight_base, tight_leading, tight_align) =
+        single_run_spec("ABCD", style, 14.0, TextAlign::Start);
+    let (spaced_runs, spaced_base, spaced_leading, spaced_align) =
+        single_run_spec("ABCD", spaced_style, 14.0, TextAlign::Start);
+    let tight_spec = ParagraphSpec {
+        base_style: tight_base,
+        leading: tight_leading,
+        align: tight_align,
+        runs: &tight_runs,
+    };
+    let spaced_spec = ParagraphSpec {
+        base_style: spaced_base,
+        leading: spaced_leading,
+        align: spaced_align,
+        runs: &spaced_runs,
+    };
+    let tight_cw = shaper.measure_content_widths(&tight_spec);
+    let spaced_cw = shaper.measure_content_widths(&spaced_spec);
+    assert!(spaced_cw.max > tight_cw.max);
+
+    let tight_shaped = shaper.shape_paragraph(&tight_spec, None);
+    let spaced_shaped = shaper.shape_paragraph(&spaced_spec, None);
+    assert!(spaced_shaped.width > tight_shaped.width);
+    let tight_glyphs = &tight_shaped.lines[0].glyph_runs[0].glyphs;
+    let spaced_glyphs = &spaced_shaped.lines[0].glyph_runs[0].glyphs;
+    assert_eq!(tight_glyphs.len(), 4);
+    assert_eq!(spaced_glyphs.len(), 4);
+    let sum_spaced_adv: f32 = spaced_glyphs.iter().map(|g| g.x_advance.get()).sum();
+    assert!((sum_spaced_adv - spaced_shaped.lines[0].advance.get()).abs() < 1e-4);
+    for idx in 0..4 {
+        assert!(
+            spaced_glyphs[idx].x_advance > tight_glyphs[idx].x_advance,
+            "expected glyph {idx} advance to grow with letter_spacing"
+        );
+    }
+
+    // Alignment across Start / Center / End on fitting, overflowing, and unbounded widths.
+    let align_runs = [ShapingRun {
+        text: "Hello",
+        style,
+        run_index: 0,
+        link_index: None,
+    }];
+    let fit_width = pt(200.0);
+    let start_fit = shaper.shape_paragraph(
+        &ParagraphSpec {
+            base_style: style,
+            leading: pt(14.0),
+            align: TextAlign::Start,
+            runs: &align_runs,
+        },
+        Some(fit_width),
+    );
+    let center_fit = shaper.shape_paragraph(
+        &ParagraphSpec {
+            base_style: style,
+            leading: pt(14.0),
+            align: TextAlign::Center,
+            runs: &align_runs,
+        },
+        Some(fit_width),
+    );
+    let end_fit = shaper.shape_paragraph(
+        &ParagraphSpec {
+            base_style: style,
+            leading: pt(14.0),
+            align: TextAlign::End,
+            runs: &align_runs,
+        },
+        Some(fit_width),
+    );
+    let line_w = start_fit.lines[0].visible_advance.get();
+    assert_eq!(start_fit.lines[0].offset_x, Pt::ZERO);
+    assert!((center_fit.lines[0].offset_x.get() - (200.0 - line_w) * 0.5).abs() < 1e-4);
+    assert!((end_fit.lines[0].offset_x.get() - (200.0 - line_w)).abs() < 1e-4);
+    assert_eq!(
+        center_fit.lines[0].glyph_runs[0].x,
+        center_fit.lines[0].offset_x
+    );
+    assert_eq!(end_fit.lines[0].glyph_runs[0].x, end_fit.lines[0].offset_x);
+
+    // Overflowing lines anchor at 0pt for Start, Center, and End.
+    let overflow_max = pt(line_w * 0.5);
+    for align in [TextAlign::Start, TextAlign::Center, TextAlign::End] {
+        let overflowed = shaper.shape_paragraph(
+            &ParagraphSpec {
+                base_style: style,
+                leading: pt(14.0),
+                align,
+                runs: &align_runs,
+            },
+            Some(overflow_max),
+        );
+        assert_eq!(overflowed.lines.len(), 1);
+        assert_eq!(overflowed.lines[0].offset_x, Pt::ZERO);
+        assert_eq!(overflowed.lines[0].glyph_runs[0].x, Pt::ZERO);
+    }
+
+    // Unbounded multi-line alignment offsets shorter lines against the longest line.
+    let multi_runs = [ShapingRun {
+        text: "Hi\nMuch wider line",
+        style,
+        run_index: 0,
+        link_index: None,
+    }];
+    let unbounded_center = shaper.shape_paragraph(
+        &ParagraphSpec {
+            base_style: style,
+            leading: pt(14.0),
+            align: TextAlign::Center,
+            runs: &multi_runs,
+        },
+        None,
+    );
+    assert_eq!(unbounded_center.lines.len(), 2);
+    assert!(unbounded_center.lines[0].offset_x.is_positive());
+    assert_eq!(unbounded_center.lines[1].offset_x, Pt::ZERO);
+
+    // Explicit newlines: "a\nb" and "a\n" both produce 2 lines with exact height == lines.len() * leading.
+    for text in ["a\nb", "a\n"] {
+        let (runs, base_style, leading, align) =
+            single_run_spec(text, style, 15.0, TextAlign::Start);
+        let shaped = shaper.shape_paragraph(
+            &ParagraphSpec {
+                base_style,
+                leading,
+                align,
+                runs: &runs,
+            },
+            None,
+        );
+        assert_eq!(shaped.lines.len(), 2, "expected 2 lines for {text:?}");
+        assert_eq!(shaped.height, pt(30.0));
+        assert_eq!(shaped.lines[0].top, Pt::ZERO);
+        assert_eq!(shaped.lines[0].height, pt(15.0));
+        assert_eq!(shaped.lines[1].top, pt(15.0));
+        assert_eq!(shaped.lines[1].height, pt(15.0));
+        assert_eq!(shaped.first_baseline(), Some(shaped.lines[0].baseline));
+    }
+
+    // Empty runs `[]` and all-empty runs `[""]` return 0 lines and 0pt width/height.
+    let empty_slices: &[&[ShapingRun<'_>]] = &[
+        &[],
+        &[ShapingRun {
+            text: "",
+            style,
+            run_index: 0,
+            link_index: None,
+        }],
+    ];
+    for empty_runs in empty_slices {
+        let empty_spec = ParagraphSpec {
+            base_style: style,
+            leading: pt(14.0),
+            align: TextAlign::Start,
+            runs: empty_runs,
+        };
+        assert_eq!(
+            shaper.measure_content_widths(&empty_spec),
+            ContentWidths {
+                min: Pt::ZERO,
+                max: Pt::ZERO
+            }
+        );
+        let empty_shaped = shaper.shape_paragraph(&empty_spec, Some(pt(100.0)));
+        assert_eq!(empty_shaped.text, "");
+        assert_eq!(empty_shaped.width, Pt::ZERO);
+        assert_eq!(empty_shaped.height, Pt::ZERO);
+        assert!(empty_shaped.lines.is_empty());
+        assert_eq!(empty_shaped.first_baseline(), None);
+        assert!(empty_shaped.missing_glyphs.is_empty());
+    }
+
+    // Empty `measure_text` still returns font metrics with 0pt width.
+    let empty_measured = shaper.measure_text("", &measure_style(&families, 10.0));
+    assert_eq!(empty_measured.width, Pt::ZERO);
+    assert!(empty_measured.ascent.is_positive());
+    assert!(empty_measured.descent.is_positive());
+    assert_eq!(empty_measured.cap_height, pt(7.2));
+    assert!(empty_measured.missing_glyphs.is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 4: Rich inline runs, ligature text_range, kerning across brush
+//             splits, and sup leading invariance
+// ---------------------------------------------------------------------------
+
+#[test]
+fn scenario_4_rich_runs_ligatures_kerning_and_superscript_leading_invariance() {
+    let fonts = default_latin_font_set();
+    let shaper = TextShaper::new(&fonts);
+    let sans = ["Instrument Sans"];
+    let mono = ["IBM Plex Mono"];
+
+    let regular = sans_run_style(&sans, 10.0);
+    let mut bold = regular;
+    bold.weight = 700;
+    let mut italic = regular;
+    italic.italic = true;
+    let mono_small = sans_run_style(&mono, 8.0);
+
+    // Mixed bold / italic / mono span resolves exact (blob_id, face_index) and run_index.
+    let rich_runs = [
+        ShapingRun {
+            text: "Normal ",
+            style: regular,
+            run_index: 10,
+            link_index: None,
+        },
+        ShapingRun {
+            text: "Bold ",
+            style: bold,
+            run_index: 20,
+            link_index: None,
+        },
+        ShapingRun {
+            text: "Italic ",
+            style: italic,
+            run_index: 30,
+            link_index: None,
+        },
+        ShapingRun {
+            text: "Mono",
+            style: mono_small,
+            run_index: 40,
+            link_index: None,
+        },
+    ];
+    let rich = shaper.shape_paragraph(
+        &ParagraphSpec {
+            base_style: regular,
+            leading: pt(14.0),
+            align: TextAlign::Start,
+            runs: &rich_runs,
+        },
+        None,
+    );
+    assert_eq!(rich.lines.len(), 1);
+    let gr = &rich.lines[0].glyph_runs;
+    assert_eq!(gr.len(), 4);
+    // Registration order in DEFAULT_LATIN_FONTS:
+    // 0: Regular, 1: Italic, 2: Medium, 3: SemiBold, 4: Bold, 5: BoldItalic, 6: Mono Regular, 7: Mono Bold
+    assert_eq!(
+        (
+            gr[0].run_index,
+            gr[0].blob_id,
+            gr[0].face_index,
+            gr[0].font_size
+        ),
+        (10, FontBlobId::new(0), 0, pt(10.0))
+    );
+    assert_eq!(
+        (
+            gr[1].run_index,
+            gr[1].blob_id,
+            gr[1].face_index,
+            gr[1].font_size
+        ),
+        (20, FontBlobId::new(4), 0, pt(10.0))
+    );
+    assert_eq!(
+        (
+            gr[2].run_index,
+            gr[2].blob_id,
+            gr[2].face_index,
+            gr[2].font_size
+        ),
+        (30, FontBlobId::new(1), 0, pt(10.0))
+    );
+    assert_eq!(
+        (
+            gr[3].run_index,
+            gr[3].blob_id,
+            gr[3].face_index,
+            gr[3].font_size
+        ),
+        (40, FontBlobId::new(6), 0, pt(8.0))
+    );
+    for run in gr {
+        assert!(run.underline_offset.is_positive());
+        assert!(run.underline_thickness.is_positive());
+    }
+
+    // Inline span size/font changes keep the line's top/height/baseline identical to base_style.
+    let (plain_runs, plain_base, plain_leading, plain_align) =
+        single_run_spec("Normal", regular, 14.0, TextAlign::Start);
+    let plain = shaper.shape_paragraph(
+        &ParagraphSpec {
+            base_style: plain_base,
+            leading: plain_leading,
+            align: plain_align,
+            runs: &plain_runs,
+        },
+        None,
+    );
+    assert_eq!(rich.lines[0].top, plain.lines[0].top);
+    assert_eq!(rich.lines[0].height, plain.lines[0].height);
+    assert_eq!(rich.lines[0].baseline, plain.lines[0].baseline);
+
+    // Ligature word "office": "ffi" forms one ligature glyph with merged byte range 1..4.
+    let (office_runs, office_base, office_leading, office_align) =
+        single_run_spec("office", regular, 14.0, TextAlign::Start);
+    let office = shaper.shape_paragraph(
+        &ParagraphSpec {
+            base_style: office_base,
+            leading: office_leading,
+            align: office_align,
+            runs: &office_runs,
+        },
+        None,
+    );
+    let office_glyphs = &office.lines[0].glyph_runs[0].glyphs;
+    assert_eq!(
+        office_glyphs.len(),
+        4,
+        "expected 'o', 'ffi', 'c', 'e' (4 glyphs) for 'office'"
+    );
+    assert_eq!(office_glyphs[0].text_range, 0..1);
+    assert_eq!(office_glyphs[1].text_range, 1..4);
+    assert_eq!(&office.text[office_glyphs[1].text_range.clone()], "ffi");
+    assert_eq!(office_glyphs[2].text_range, 4..5);
+    assert_eq!(office_glyphs[3].text_range, 5..6);
+
+    // Mid-ligature brush split on "fi" merges full range 0..2 and attributes to logical-first run_index.
+    let (fi_unsplit_runs, fi_base, fi_leading, fi_align) =
+        single_run_spec("fi", regular, 14.0, TextAlign::Start);
+    let fi_unsplit = shaper.shape_paragraph(
+        &ParagraphSpec {
+            base_style: fi_base,
+            leading: fi_leading,
+            align: fi_align,
+            runs: &fi_unsplit_runs,
+        },
+        None,
+    );
+    let fi_split_runs = [
+        ShapingRun {
+            text: "f",
+            style: regular,
+            run_index: 7,
+            link_index: None,
+        },
+        ShapingRun {
+            text: "i",
+            style: regular,
+            run_index: 8,
+            link_index: None,
+        },
+    ];
+    let fi_split = shaper.shape_paragraph(
+        &ParagraphSpec {
+            base_style: regular,
+            leading: pt(14.0),
+            align: TextAlign::Start,
+            runs: &fi_split_runs,
+        },
+        None,
+    );
+    assert_eq!(fi_unsplit.lines[0].glyph_runs[0].glyphs.len(), 1);
+    assert_eq!(fi_split.lines[0].glyph_runs.len(), 1);
+    let split_lig_run = &fi_split.lines[0].glyph_runs[0];
+    assert_eq!(split_lig_run.run_index, 7);
+    assert_eq!(split_lig_run.glyphs.len(), 1);
+    assert_eq!(split_lig_run.glyphs[0].text_range, 0..2);
+    assert_eq!(
+        &fi_split.text[split_lig_run.glyphs[0].text_range.clone()],
+        "fi"
+    );
+    assert_eq!(
+        split_lig_run.glyphs[0].id,
+        fi_unsplit.lines[0].glyph_runs[0].glyphs[0].id
+    );
+    assert_eq!(fi_split.width, fi_unsplit.width);
+
+    // Mid-ligature brush split inside "office" ("of" + "fice") assigns "ffi" (1..4) to logical-first run 3.
+    let office_split_runs = [
+        ShapingRun {
+            text: "of",
+            style: regular,
+            run_index: 3,
+            link_index: None,
+        },
+        ShapingRun {
+            text: "fice",
+            style: regular,
+            run_index: 4,
+            link_index: None,
+        },
+    ];
+    let office_split = shaper.shape_paragraph(
+        &ParagraphSpec {
+            base_style: regular,
+            leading: pt(14.0),
+            align: TextAlign::Start,
+            runs: &office_split_runs,
+        },
+        None,
+    );
+    assert_eq!(office_split.lines[0].glyph_runs.len(), 2);
+    let run_a = &office_split.lines[0].glyph_runs[0];
+    let run_b = &office_split.lines[0].glyph_runs[1];
+    assert_eq!(run_a.run_index, 3);
+    assert_eq!(run_b.run_index, 4);
+    assert_eq!(run_a.glyphs.len(), 2);
+    assert_eq!(run_a.glyphs[0].text_range, 0..1);
+    assert_eq!(run_a.glyphs[1].text_range, 1..4);
+    assert_eq!(
+        &office_split.text[run_a.glyphs[1].text_range.clone()],
+        "ffi"
+    );
+    assert_eq!(run_b.glyphs.len(), 2);
+    assert_eq!(run_b.glyphs[0].text_range, 4..5);
+    assert_eq!(run_b.glyphs[1].text_range, 5..6);
+    assert_eq!(office_split.width, office.width);
+
+    // Kerning pair "A" + "V" split across distinct run_indexes retains kerning.
+    let width_a = shaper.measure_text("A", &measure_style(&sans, 10.0)).width;
+    let width_v = shaper.measure_text("V", &measure_style(&sans, 10.0)).width;
+    let av_unsplit = shaper.measure_text("AV", &measure_style(&sans, 10.0)).width;
+    assert!(
+        av_unsplit.get() < width_a.get() + width_v.get(),
+        "expected Instrument Sans to kern 'AV'"
+    );
+    let av_split_runs = [
+        ShapingRun {
+            text: "A",
+            style: regular,
+            run_index: 1,
+            link_index: None,
+        },
+        ShapingRun {
+            text: "V",
+            style: regular,
+            run_index: 2,
+            link_index: None,
+        },
+    ];
+    let av_split = shaper.shape_paragraph(
+        &ParagraphSpec {
+            base_style: regular,
+            leading: pt(14.0),
+            align: TextAlign::Start,
+            runs: &av_split_runs,
+        },
+        None,
+    );
+    assert_eq!(av_split.lines[0].glyph_runs.len(), 2);
+    assert_eq!(av_split.lines[0].glyph_runs[0].run_index, 1);
+    assert_eq!(av_split.lines[0].glyph_runs[1].run_index, 2);
+    assert_eq!(av_split.width, av_unsplit);
+
+    // Superscript leading invariance on first, middle, and last lines.
+    let base_runs = [ShapingRun {
+        text: "First line\nMiddle line\nLast line",
+        style: regular,
+        run_index: 0,
+        link_index: None,
+    }];
+    let baseline_para = shaper.shape_paragraph(
+        &ParagraphSpec {
+            base_style: regular,
+            leading: pt(14.0),
+            align: TextAlign::Start,
+            runs: &base_runs,
+        },
+        None,
+    );
+    assert_eq!(baseline_para.lines.len(), 3);
+
+    let mut sup_style = regular;
+    sup_style.superscript = true;
+
+    let sup_runs = [
+        ShapingRun {
+            text: "First line",
+            style: regular,
+            run_index: 0,
+            link_index: None,
+        },
+        ShapingRun {
+            text: "1",
+            style: sup_style,
+            run_index: 1,
+            link_index: None,
+        },
+        ShapingRun {
+            text: "\nMiddle line",
+            style: regular,
+            run_index: 2,
+            link_index: None,
+        },
+        ShapingRun {
+            text: "2",
+            style: sup_style,
+            run_index: 3,
+            link_index: None,
+        },
+        ShapingRun {
+            text: "\nLast line",
+            style: regular,
+            run_index: 4,
+            link_index: None,
+        },
+        ShapingRun {
+            text: "3",
+            style: sup_style,
+            run_index: 5,
+            link_index: None,
+        },
+    ];
+    let sup_para = shaper.shape_paragraph(
+        &ParagraphSpec {
+            base_style: regular,
+            leading: pt(14.0),
+            align: TextAlign::Start,
+            runs: &sup_runs,
+        },
+        None,
+    );
+
+    assert_eq!(sup_para.lines.len(), 3);
+    assert_eq!(sup_para.height, baseline_para.height);
+
+    let expected_sup_size = pt(10.0 * SUPERSCRIPT_SIZE_SCALE);
+    for (line_idx, (sup_line, base_line)) in
+        sup_para.lines.iter().zip(&baseline_para.lines).enumerate()
+    {
+        assert_eq!(sup_line.top, base_line.top, "line {line_idx} top changed");
+        assert_eq!(
+            sup_line.height, base_line.height,
+            "line {line_idx} height changed"
+        );
+        assert_eq!(
+            sup_line.baseline, base_line.baseline,
+            "line {line_idx} baseline changed"
+        );
+
+        let expected_sup_run_idx = u32::try_from(line_idx * 2 + 1).unwrap();
+        let sup_glyph_run = sup_line
+            .glyph_runs
+            .iter()
+            .find(|run| run.run_index == expected_sup_run_idx)
+            .unwrap();
+        assert_eq!(sup_glyph_run.font_size, expected_sup_size);
+        let expected_baseline_y =
+            pt(base_line.baseline.get() - 10.0 * SUPERSCRIPT_BASELINE_SHIFT_RATIO);
+        assert_eq!(sup_glyph_run.baseline_y, expected_baseline_y);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 5: Per-line inline link span tracking
+// ---------------------------------------------------------------------------
+
+#[test]
+fn scenario_5_per_line_inline_link_span_tracking() {
+    let fonts = default_latin_font_set();
+    let shaper = TextShaper::new(&fonts);
+    let sans = ["Instrument Sans"];
+
+    let regular = sans_run_style(&sans, 10.0);
+    let mut bold = regular;
+    bold.weight = 700;
+
+    // (a) Single link spanning multiple styled runs on one line and wrapped across two lines.
+    let link_runs = [
+        ShapingRun {
+            text: "Visit ",
+            style: regular,
+            run_index: 0,
+            link_index: Some(0),
+        },
+        ShapingRun {
+            text: "our site",
+            style: bold,
+            run_index: 1,
+            link_index: Some(0),
+        },
+        ShapingRun {
+            text: " now",
+            style: regular,
+            run_index: 2,
+            link_index: Some(0),
+        },
+    ];
+    let link_spec = ParagraphSpec {
+        base_style: regular,
+        leading: pt(14.0),
+        align: TextAlign::Start,
+        runs: &link_runs,
+    };
+
+    let single_line = shaper.shape_paragraph(&link_spec, None);
+    assert_eq!(single_line.lines.len(), 1);
+    assert_eq!(single_line.lines[0].link_spans.len(), 1);
+    let merged = single_line.lines[0].link_spans[0];
+    assert_eq!(merged.link_index, 0);
+    assert_eq!(merged.rect.x(), Pt::ZERO);
+    assert_eq!(merged.rect.y(), Pt::ZERO);
+    assert_eq!(merged.rect.height(), pt(14.0));
+    assert_eq!(merged.rect.width(), single_line.lines[0].visible_advance);
+
+    // Narrow width forcing a wrap after "Visit our " so line 0 has hanging wrap-trailing space.
+    let wrap_width = pt(single_line.width.get() * 0.55);
+    let wrapped = shaper.shape_paragraph(&link_spec, Some(wrap_width));
+    assert_eq!(wrapped.lines.len(), 2);
+
+    let line0 = &wrapped.lines[0];
+    let line1 = &wrapped.lines[1];
+    assert!(
+        line0.advance > line0.visible_advance,
+        "expected hanging wrap-trailing whitespace on line 0"
+    );
+    assert_eq!(line0.link_spans.len(), 1);
+    assert_eq!(line0.link_spans[0].link_index, 0);
+    assert_eq!(line0.link_spans[0].rect.x(), Pt::ZERO);
+    assert_eq!(line0.link_spans[0].rect.y(), Pt::ZERO);
+    assert_eq!(line0.link_spans[0].rect.height(), pt(14.0));
+    assert_eq!(line0.link_spans[0].rect.width(), line0.visible_advance);
+    assert!(line0.link_spans[0].rect.width() < line0.advance);
+
+    assert_eq!(line1.link_spans.len(), 1);
+    assert_eq!(line1.link_spans[0].link_index, 0);
+    assert_eq!(line1.link_spans[0].rect.x(), Pt::ZERO);
+    assert_eq!(line1.link_spans[0].rect.y(), pt(14.0));
+    assert_eq!(line1.link_spans[0].rect.height(), pt(14.0));
+    assert_eq!(line1.link_spans[0].rect.width(), line1.visible_advance);
+
+    // (b) Two adjacent distinct links keep separate non-overlapping horizontal rects.
+    let adjacent_runs = [
+        ShapingRun {
+            text: "First",
+            style: regular,
+            run_index: 0,
+            link_index: Some(0),
+        },
+        ShapingRun {
+            text: "Second",
+            style: regular,
+            run_index: 1,
+            link_index: Some(1),
+        },
+    ];
+    let adjacent = shaper.shape_paragraph(
+        &ParagraphSpec {
+            base_style: regular,
+            leading: pt(14.0),
+            align: TextAlign::Start,
+            runs: &adjacent_runs,
+        },
+        None,
+    );
+    assert_eq!(adjacent.lines.len(), 1);
+    let spans = &adjacent.lines[0].link_spans;
+    assert_eq!(spans.len(), 2);
+    assert_eq!(spans[0].link_index, 0);
+    assert_eq!(spans[1].link_index, 1);
+    assert_eq!(spans[0].rect.x(), Pt::ZERO);
+    assert!(spans[0].rect.width().is_positive());
+    assert!(spans[1].rect.width().is_positive());
+    assert!(spans[0].rect.right().unwrap() <= spans[1].rect.x());
+
+    // Adjacent links stay non-overlapping and offset accurately under Center alignment.
+    let centered_adjacent = shaper.shape_paragraph(
+        &ParagraphSpec {
+            base_style: regular,
+            leading: pt(14.0),
+            align: TextAlign::Center,
+            runs: &adjacent_runs,
+        },
+        Some(pt(200.0)),
+    );
+    let c_spans = &centered_adjacent.lines[0].link_spans;
+    assert_eq!(c_spans.len(), 2);
+    assert_eq!(c_spans[0].rect.x(), centered_adjacent.lines[0].offset_x);
+    assert!(c_spans[0].rect.x().is_positive());
+    assert!(c_spans[0].rect.right().unwrap() <= c_spans[1].rect.x());
+
+    // Intervening non-link splits runs that share the same link_index.
+    let separated_runs = [
+        ShapingRun {
+            text: "A",
+            style: regular,
+            run_index: 0,
+            link_index: Some(0),
+        },
+        ShapingRun {
+            text: " and ",
+            style: regular,
+            run_index: 1,
+            link_index: None,
+        },
+        ShapingRun {
+            text: "B",
+            style: regular,
+            run_index: 2,
+            link_index: Some(0),
+        },
+    ];
+    let separated = shaper.shape_paragraph(
+        &ParagraphSpec {
+            base_style: regular,
+            leading: pt(14.0),
+            align: TextAlign::Start,
+            runs: &separated_runs,
+        },
+        None,
+    );
+    assert_eq!(separated.lines[0].link_spans.len(), 2);
+    assert!(
+        separated.lines[0].link_spans[0].rect.right().unwrap()
+            < separated.lines[0].link_spans[1].rect.x()
+    );
+
+    // (c) RTL wrapped link: wrap-trailing space hangs off the LEFT edge and must be trimmed
+    // from rect.x() without truncating the visible RTL glyphs on the right.
+    let mut rtl_fonts = FontSet::new();
+    rtl_fonts.register(build_synthetic_arabic_font()).unwrap();
+    let rtl_shaper = TextShaper::new(&rtl_fonts);
+    let arabic_families = ["Test Arabic"];
+    let arabic_style = sans_run_style(&arabic_families, 10.0);
+    // Two 3-letter Arabic words ("ابت ابت"): each glyph + space is 6.0pt wide (IBM Plex Mono metrics).
+    // At max_width = 30pt: line 0 is "ابت " (advance 24pt, visible 18pt, hanging 6pt on the left).
+    let rtl_text = "\u{0627}\u{0628}\u{062A} \u{0627}\u{0628}\u{062A}";
+    let rtl_runs = [ShapingRun {
+        text: rtl_text,
+        style: arabic_style,
+        run_index: 0,
+        link_index: Some(0),
+    }];
+
+    // RTL Start alignment (right-aligned inside 30pt): hanging space is [6pt, 12pt],
+    // visible RTL glyphs span [12pt, 30pt].
+    let rtl_start = rtl_shaper.shape_paragraph(
+        &ParagraphSpec {
+            base_style: arabic_style,
+            leading: pt(14.0),
+            align: TextAlign::Start,
+            runs: &rtl_runs,
+        },
+        Some(pt(30.0)),
+    );
+    assert!(rtl_start.missing_glyphs.is_empty());
+    assert_eq!(rtl_start.lines.len(), 2);
+
+    let rtl_l0 = &rtl_start.lines[0];
+    let rtl_l1 = &rtl_start.lines[1];
+    let hanging = pt(rtl_l0.advance.get() - rtl_l0.visible_advance.get());
+    assert!(
+        hanging.is_positive(),
+        "expected left hanging space on RTL line 0"
+    );
+    assert_eq!(rtl_l0.advance, pt(24.0));
+    assert_eq!(rtl_l0.visible_advance, pt(18.0));
+    assert_eq!(rtl_l0.offset_x, pt(6.0));
+
+    // Confirm RTL visual ordering: space (byte 6..7) is leftmost, Alef (byte 0..2) is rightmost.
+    let rtl_glyphs = &rtl_l0.glyph_runs[0].glyphs;
+    assert_eq!(rtl_glyphs.len(), 4);
+    assert_eq!(&rtl_start.text[rtl_glyphs[0].text_range.clone()], " ");
+    assert_eq!(
+        &rtl_start.text[rtl_glyphs[3].text_range.clone()],
+        "\u{0627}"
+    );
+
+    assert_eq!(rtl_l0.link_spans.len(), 1);
+    let rtl_span0 = rtl_l0.link_spans[0];
+    assert_eq!(rtl_span0.link_index, 0);
+    assert_eq!(rtl_span0.rect.x(), pt(12.0));
+    assert_eq!(rtl_span0.rect.y(), Pt::ZERO);
+    assert_eq!(rtl_span0.rect.width(), pt(18.0));
+    assert_eq!(rtl_span0.rect.height(), pt(14.0));
+    assert_eq!(rtl_span0.rect.right(), Some(pt(30.0)));
+
+    assert_eq!(rtl_l1.link_spans.len(), 1);
+    let rtl_span1 = rtl_l1.link_spans[0];
+    assert_eq!(rtl_span1.rect.x(), pt(12.0));
+    assert_eq!(rtl_span1.rect.y(), pt(14.0));
+    assert_eq!(rtl_span1.rect.width(), pt(18.0));
+    assert_eq!(rtl_span1.rect.right(), Some(pt(30.0)));
+
+    // RTL End alignment (left-aligned): hanging space is [-6pt, 0pt], visible glyphs span [0pt, 18pt].
+    let rtl_end = rtl_shaper.shape_paragraph(
+        &ParagraphSpec {
+            base_style: arabic_style,
+            leading: pt(14.0),
+            align: TextAlign::End,
+            runs: &rtl_runs,
+        },
+        Some(pt(30.0)),
+    );
+    assert_eq!(rtl_end.lines.len(), 2);
+    assert_eq!(rtl_end.lines[0].offset_x, pt(-6.0));
+    assert_eq!(rtl_end.lines[0].link_spans.len(), 1);
+    let rtl_end_span0 = rtl_end.lines[0].link_spans[0];
+    assert_eq!(rtl_end_span0.rect.x(), Pt::ZERO);
+    assert_eq!(rtl_end_span0.rect.width(), pt(18.0));
+    assert_eq!(rtl_end_span0.rect.right(), Some(pt(18.0)));
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 6: Multi-face CJK .ttc shaping & fallback stack
+// ---------------------------------------------------------------------------
+
+#[test]
+fn scenario_6_multi_face_cjk_ttc_shaping_and_fallback() {
+    let synthetic_cjk = build_synthetic_cjk_font();
+    let ttc_bytes = pack_ttc(&[DEFAULT_LATIN_FONTS[0].bytes, &synthetic_cjk]);
+
+    let mut fonts = FontSet::new();
+    let faces = fonts.register(ttc_bytes).unwrap();
+    assert_eq!(faces.len(), 2);
+    assert_eq!(faces[0].blob_id, FontBlobId::new(0));
+    assert_eq!(faces[0].face_index, 0);
+    assert_eq!(faces[0].family, "Instrument Sans");
+    assert_eq!(faces[1].blob_id, FontBlobId::new(0));
+    assert_eq!(faces[1].face_index, 1);
+    assert_eq!(faces[1].family, "Test CJK");
+
+    let shaper = TextShaper::new(&fonts);
+    let fallback_stack = ["Instrument Sans", "Test CJK"];
+    let style = sans_run_style(&fallback_stack, 10.0);
+    let (runs, base_style, leading, align) =
+        single_run_spec("Hi 中文测试", style, 14.0, TextAlign::Start);
+    let spec = ParagraphSpec {
+        base_style,
+        leading,
+        align,
+        runs: &runs,
+    };
+
+    let unbounded = shaper.shape_paragraph(&spec, None);
+    assert!(unbounded.missing_glyphs.is_empty());
+    assert_eq!(unbounded.lines.len(), 1);
+    assert_eq!(unbounded.lines[0].glyph_runs.len(), 2);
+
+    let latin_run = &unbounded.lines[0].glyph_runs[0];
+    let cjk_run = &unbounded.lines[0].glyph_runs[1];
+    assert_eq!(
+        (latin_run.blob_id, latin_run.face_index),
+        (FontBlobId::new(0), 0)
+    );
+    assert_eq!(
+        (cjk_run.blob_id, cjk_run.face_index),
+        (FontBlobId::new(0), 1)
+    );
+    assert!(latin_run.glyphs.iter().all(|g| g.id != 0));
+    assert!(cjk_run.glyphs.iter().all(|g| g.id != 0));
+    assert_eq!(cjk_run.glyphs.len(), 4);
+    assert_eq!(
+        cjk_run
+            .glyphs
+            .iter()
+            .map(|g| &unbounded.text[g.text_range.clone()])
+            .collect::<Vec<_>>(),
+        vec!["中", "文", "测", "试"]
+    );
+
+    // Narrow max_width wraps CJK characters across multiple lines.
+    let single_cjk_adv = cjk_run.glyphs[0].x_advance.get();
+    let wrapped = shaper.shape_paragraph(&spec, Some(pt(single_cjk_adv * 2.1)));
+    assert!(wrapped.missing_glyphs.is_empty());
+    assert!(
+        wrapped.lines.len() >= 2,
+        "expected CJK text to wrap across multiple lines, got {} line(s)",
+        wrapped.lines.len()
+    );
+    let wrapped_cjk_glyphs: usize = wrapped
+        .lines
+        .iter()
+        .flat_map(|line| line.glyph_runs.iter())
+        .filter(|run| run.blob_id == FontBlobId::new(0) && run.face_index == 1)
+        .map(|run| {
+            assert!(run.glyphs.iter().all(|g| g.id != 0));
+            run.glyphs.len()
+        })
+        .sum();
+    assert_eq!(wrapped_cjk_glyphs, 4);
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 7: MISSING_GLYPH detection & zero false positives
+// ---------------------------------------------------------------------------
+
+#[test]
+fn scenario_7_missing_glyph_detection_and_zero_false_positives() {
+    let fonts = default_latin_font_set();
+    let shaper = TextShaper::new(&fonts);
+    let sans = ["Instrument Sans"];
+    let style = sans_run_style(&sans, 10.0);
+    let ms = measure_style(&sans, 10.0);
+
+    // (a) "Hi 世界!" under Latin-only FontSet.
+    let (cjk_runs, cjk_base, cjk_leading, cjk_align) =
+        single_run_spec("Hi 世界!", style, 14.0, TextAlign::Start);
+    let shaped_cjk = shaper.shape_paragraph(
+        &ParagraphSpec {
+            base_style: cjk_base,
+            leading: cjk_leading,
+            align: cjk_align,
+            runs: &cjk_runs,
+        },
+        None,
+    );
+    let measured_cjk = shaper.measure_text("Hi 世界!", &ms);
+    let expected_cjk_missing = vec![
+        MissingGlyph {
+            codepoint: '世',
+            byte_offset: 3,
+            run_index: 0,
+        },
+        MissingGlyph {
+            codepoint: '界',
+            byte_offset: 6,
+            run_index: 0,
+        },
+    ];
+    assert_eq!(shaped_cjk.missing_glyphs, expected_cjk_missing);
+    assert_eq!(measured_cjk.missing_glyphs, expected_cjk_missing);
+    assert_eq!(shaped_cjk.missing_glyphs[0].unicode_escape(), "U+4E16");
+    assert_eq!(shaped_cjk.missing_glyphs[1].unicode_escape(), "U+754C");
+    assert_eq!(
+        MissingGlyph {
+            codepoint: 'H',
+            byte_offset: 0,
+            run_index: 0
+        }
+        .unicode_escape(),
+        "U+0048"
+    );
+    assert_eq!(
+        MissingGlyph {
+            codepoint: '\u{1F600}',
+            byte_offset: 0,
+            run_index: 0
+        }
+        .unicode_escape(),
+        "U+1F600"
+    );
+
+    // (b) "Hi" under an empty FontSet.
+    let empty_fonts = FontSet::new();
+    let empty_shaper = TextShaper::new(&empty_fonts);
+    let (hi_runs, hi_base, hi_leading, hi_align) =
+        single_run_spec("Hi", style, 14.0, TextAlign::Start);
+    let shaped_empty = empty_shaper.shape_paragraph(
+        &ParagraphSpec {
+            base_style: hi_base,
+            leading: hi_leading,
+            align: hi_align,
+            runs: &hi_runs,
+        },
+        None,
+    );
+    let measured_empty = empty_shaper.measure_text("Hi", &ms);
+    let expected_hi_missing = vec![
+        MissingGlyph {
+            codepoint: 'H',
+            byte_offset: 0,
+            run_index: 0,
+        },
+        MissingGlyph {
+            codepoint: 'i',
+            byte_offset: 1,
+            run_index: 0,
+        },
+    ];
+    assert_eq!(shaped_empty.missing_glyphs, expected_hi_missing);
+    assert_eq!(measured_empty.missing_glyphs, expected_hi_missing);
+
+    // Unmatched stack with explicit newline skips '\n' from missing_glyphs.
+    let newline_empty = empty_shaper.measure_text("A\nB", &ms);
+    assert_eq!(
+        newline_empty.missing_glyphs,
+        vec![
+            MissingGlyph {
+                codepoint: 'A',
+                byte_offset: 0,
+                run_index: 0
+            },
+            MissingGlyph {
+                codepoint: 'B',
+                byte_offset: 2,
+                run_index: 0
+            },
+        ]
+    );
+
+    // (c) "$100\u{00A0}M\nfoo\u{2060}bar" produces zero false MISSING_GLYPH entries.
+    let special = "$100\u{00A0}M\nfoo\u{2060}bar";
+    let (sp_runs, sp_base, sp_leading, sp_align) =
+        single_run_spec(special, style, 14.0, TextAlign::Start);
+    let shaped_special = shaper.shape_paragraph(
+        &ParagraphSpec {
+            base_style: sp_base,
+            leading: sp_leading,
+            align: sp_align,
+            runs: &sp_runs,
+        },
+        None,
+    );
+    let measured_special = shaper.measure_text(special, &ms);
+    assert!(
+        shaped_special.missing_glyphs.is_empty(),
+        "unexpected missing glyphs in shape_paragraph: {:?}",
+        shaped_special.missing_glyphs
+    );
+    assert!(
+        measured_special.missing_glyphs.is_empty(),
+        "unexpected missing glyphs in measure_text: {:?}",
+        measured_special.missing_glyphs
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 8: Shared cap_height_pt & backend-agnostic FontMeasurer
+// ---------------------------------------------------------------------------
+
+#[test]
+fn scenario_8_shared_cap_height_and_font_measurer() {
+    let fonts = default_latin_font_set();
+    let shaper = TextShaper::new(&fonts);
+    let size = pt(10.0);
+
+    // Direct `cap_height_pt` and `FontMeasurer` on bundled Instrument Sans (720/1000) and IBM Plex Mono (698/1000).
+    let expected_sans = pt(7.2);
+    let expected_mono = pt(6.98);
+
+    assert_eq!(
+        cap_height_pt(&fonts, FontBlobId::new(0), 0, size),
+        expected_sans
+    );
+    assert_eq!(
+        cap_height_pt(&fonts, FontBlobId::new(6), 0, size),
+        expected_mono
+    );
+
+    let sans_ms = measure_style(&["Instrument Sans"], 10.0);
+    let mono_ms = measure_style(&["IBM Plex Mono"], 10.0);
+    assert_eq!(shaper.cap_height_pt(&sans_ms), expected_sans);
+    assert_eq!(shaper.measure_text("H", &sans_ms).cap_height, expected_sans);
+    assert_eq!(shaper.cap_height_pt(&mono_ms), expected_mono);
+    assert_eq!(shaper.measure_text("H", &mono_ms).cap_height, expected_mono);
+
+    // Bit-for-bit parity with `parley::FontMetrics.cap_height`.
+    let mut font_cx = fonts.to_parley_font_context();
+    let mut layout_cx: parley::LayoutContext<()> = parley::LayoutContext::new();
+    for (family_name, blob_id) in [
+        ("Instrument Sans", FontBlobId::new(0)),
+        ("IBM Plex Mono", FontBlobId::new(6)),
+    ] {
+        let mut builder = layout_cx.ranged_builder(&mut font_cx, "H", 1.0, false);
+        builder.push_default(parley::StyleProperty::FontFamily(
+            parley::FontFamily::Single(parley::FontFamilyName::named(family_name)),
+        ));
+        builder.push_default(parley::StyleProperty::FontSize(size.get()));
+        let mut layout = builder.build("H");
+        layout.break_all_lines(None);
+        let parley_cap = layout
+            .lines()
+            .next()
+            .unwrap()
+            .runs()
+            .next()
+            .unwrap()
+            .font_metrics()
+            .cap_height
+            .unwrap();
+        let our_cap = cap_height_pt(&fonts, blob_id, 0, size);
+        assert_eq!(
+            our_cap.get().to_bits(),
+            parley_cap.to_bits(),
+            "cap_height_pt diverged from parley::FontMetrics.cap_height for {family_name}"
+        );
+    }
+
+    // Multi-face `.ttc` containing both faces (`7.2pt` on face 0, `6.98pt` on face 1).
+    let ttc = pack_ttc(&[DEFAULT_LATIN_FONTS[0].bytes, DEFAULT_LATIN_FONTS[6].bytes]);
+    let mut ttc_fonts = FontSet::new();
+    ttc_fonts.register(ttc).unwrap();
+    let ttc_shaper = TextShaper::new(&ttc_fonts);
+    assert_eq!(
+        cap_height_pt(&ttc_fonts, FontBlobId::new(0), 0, size),
+        expected_sans
+    );
+    assert_eq!(
+        cap_height_pt(&ttc_fonts, FontBlobId::new(0), 1, size),
+        expected_mono
+    );
+    assert_eq!(ttc_shaper.cap_height_pt(&sans_ms), expected_sans);
+    assert_eq!(ttc_shaper.cap_height_pt(&mono_ms), expected_mono);
+
+    let fallback = pt(10.0 * CAP_HEIGHT_FALLBACK_RATIO);
+    assert_eq!(fallback, pt(7.0));
+    assert_eq!(
+        cap_height_pt(&ttc_fonts, FontBlobId::new(0), 2, size),
+        fallback
+    );
+    assert_eq!(
+        cap_height_pt(&ttc_fonts, FontBlobId::new(99), 0, size),
+        fallback
+    );
+    assert_eq!(cap_height_pt(&fonts, FontBlobId::new(0), 1, size), fallback);
+
+    // Three OS/2 fallback fixtures: OS/2 stripped, OS/2 version downgraded to 1, and sCapHeight = 0.
+    let no_os2 = patch_font_without_os2(DEFAULT_LATIN_FONTS[6].bytes, "No OS2 Font");
+    let v1_os2 = patch_font_os2_v1(DEFAULT_LATIN_FONTS[6].bytes, "OS2 V1 Font");
+    let zero_cap = patch_font_os2_zero_cap_height(DEFAULT_LATIN_FONTS[6].bytes, "Zero Cap Font");
+
+    let mut fallback_fonts = FontSet::new();
+    let no_os2_blob = fallback_fonts.register(no_os2).unwrap()[0].blob_id;
+    let v1_os2_blob = fallback_fonts.register(v1_os2).unwrap()[0].blob_id;
+    let zero_cap_blob = fallback_fonts.register(zero_cap).unwrap()[0].blob_id;
+    let fallback_shaper = TextShaper::new(&fallback_fonts);
+
+    for (blob_id, family_name) in [
+        (no_os2_blob, "No OS2 Font"),
+        (v1_os2_blob, "OS2 V1 Font"),
+        (zero_cap_blob, "Zero Cap Font"),
+    ] {
+        assert_eq!(
+            cap_height_pt(&fallback_fonts, blob_id, 0, size),
+            fallback,
+            "expected 0.70 fallback for {family_name}"
+        );
+        let query_families = [family_name];
+        let style_q = measure_style(&query_families, 10.0);
+        assert_eq!(fallback_shaper.cap_height_pt(&style_q), fallback);
+        assert_eq!(
+            fallback_shaper.measure_text("H", &style_q).cap_height,
+            fallback
+        );
+    }
+
+    // Missing family query falls back to exact `size * 0.70`.
+    let missing_ms = measure_style(&["Nonexistent Family"], 10.0);
+    assert_eq!(shaper.cap_height_pt(&missing_ms), fallback);
+    assert_eq!(shaper.measure_text("H", &missing_ms).cap_height, fallback);
+
+    // Fallback stack with leading unregistered family resolves the first registered family.
+    let fallback_stack_ms = measure_style(&["Missing Primary", "Instrument Sans"], 10.0);
+    assert_eq!(shaper.cap_height_pt(&fallback_stack_ms), expected_sans);
+    let fallback_measured = shaper.measure_text("Hello", &fallback_stack_ms);
+    assert_eq!(fallback_measured.cap_height, expected_sans);
+    assert!(fallback_measured.width.is_positive());
+    assert!(fallback_measured.missing_glyphs.is_empty());
+
+    // Zero and negative sizes return Pt::ZERO across cap_height_pt and MeasuredText metrics
+    // while preserving accurate missing_glyphs detection.
+    for non_positive_size in [Pt::ZERO, pt(-10.0)] {
+        assert_eq!(
+            cap_height_pt(&fonts, FontBlobId::new(0), 0, non_positive_size),
+            Pt::ZERO
+        );
+        assert_eq!(
+            cap_height_pt(&fonts, FontBlobId::new(6), 0, non_positive_size),
+            Pt::ZERO
+        );
+        assert_eq!(
+            cap_height_pt(&ttc_fonts, FontBlobId::new(0), 1, non_positive_size),
+            Pt::ZERO
+        );
+        assert_eq!(
+            cap_height_pt(&fallback_fonts, no_os2_blob, 0, non_positive_size),
+            Pt::ZERO
+        );
+        assert_eq!(
+            cap_height_pt(&fonts, FontBlobId::new(99), 0, non_positive_size),
+            Pt::ZERO
+        );
+
+        let non_pos_style = TextMeasureStyle {
+            families: &["Instrument Sans"],
+            size: non_positive_size,
+            weight: 400,
+            italic: false,
+            letter_spacing: pt(2.0),
+            tnum: false,
+        };
+        assert_eq!(shaper.cap_height_pt(&non_pos_style), Pt::ZERO);
+
+        let empty_non_pos = shaper.measure_text("", &non_pos_style);
+        assert_eq!(empty_non_pos.width, Pt::ZERO);
+        assert_eq!(empty_non_pos.ascent, Pt::ZERO);
+        assert_eq!(empty_non_pos.descent, Pt::ZERO);
+        assert_eq!(empty_non_pos.cap_height, Pt::ZERO);
+        assert!(empty_non_pos.missing_glyphs.is_empty());
+
+        let latin_non_pos = shaper.measure_text("Hello", &non_pos_style);
+        assert_eq!(latin_non_pos.width, Pt::ZERO);
+        assert_eq!(latin_non_pos.ascent, Pt::ZERO);
+        assert_eq!(latin_non_pos.descent, Pt::ZERO);
+        assert_eq!(latin_non_pos.cap_height, Pt::ZERO);
+        assert!(latin_non_pos.missing_glyphs.is_empty());
+
+        let missing_non_pos = shaper.measure_text("Hi 世界!", &non_pos_style);
+        assert_eq!(missing_non_pos.width, Pt::ZERO);
+        assert_eq!(missing_non_pos.ascent, Pt::ZERO);
+        assert_eq!(missing_non_pos.descent, Pt::ZERO);
+        assert_eq!(missing_non_pos.cap_height, Pt::ZERO);
+        assert_eq!(
+            missing_non_pos.missing_glyphs,
+            vec![
+                MissingGlyph {
+                    codepoint: '世',
+                    byte_offset: 3,
+                    run_index: 0,
+                },
+                MissingGlyph {
+                    codepoint: '界',
+                    byte_offset: 6,
+                    run_index: 0,
+                },
+            ]
+        );
+
+        let missing_family_non_pos = TextMeasureStyle {
+            families: &["Nonexistent Family"],
+            size: non_positive_size,
+            weight: 400,
+            italic: false,
+            letter_spacing: Pt::ZERO,
+            tnum: false,
+        };
+        assert_eq!(shaper.cap_height_pt(&missing_family_non_pos), Pt::ZERO);
+        let unreg_non_pos = shaper.measure_text("Hi", &missing_family_non_pos);
+        assert_eq!(unreg_non_pos.width, Pt::ZERO);
+        assert_eq!(unreg_non_pos.ascent, Pt::ZERO);
+        assert_eq!(unreg_non_pos.descent, Pt::ZERO);
+        assert_eq!(unreg_non_pos.cap_height, Pt::ZERO);
+        assert_eq!(unreg_non_pos.missing_glyphs.len(), 2);
+    }
+
+    // Verify backend-agnostic mock `impl FontMeasurer` without FontSet or parley imports.
+    mock_measurer_isolated::verify_mock_font_measurer();
+}
+
+/// Isolated module proving `FontMeasurer` can be implemented and consumed with zero
+/// `FontSet` or `parley` imports.
+mod mock_measurer_isolated {
+    use crate::geometry::Pt;
+    use crate::text::{FontMeasurer, MeasuredText, MissingGlyph, TextMeasureStyle};
+
+    struct FixedCharWidthMeasurer {
+        char_width_ratio: f32,
+    }
+
+    impl FontMeasurer for FixedCharWidthMeasurer {
+        fn measure_text(&self, text: &str, style: &TextMeasureStyle<'_>) -> MeasuredText {
+            let count = text.chars().count() as f32;
+            let width = style
+                .size
+                .checked_mul(self.char_width_ratio * count)
+                .unwrap_or(Pt::ZERO);
+            let ascent = style.size.checked_mul(0.8).unwrap_or(Pt::ZERO);
+            let descent = style.size.checked_mul(0.2).unwrap_or(Pt::ZERO);
+            let cap_height = self.cap_height_pt(style);
+            let missing_glyphs = text
+                .char_indices()
+                .filter(|(_, ch)| !ch.is_ascii())
+                .map(|(byte_offset, codepoint)| MissingGlyph {
+                    codepoint,
+                    byte_offset,
+                    run_index: 0,
+                })
+                .collect();
+            MeasuredText {
+                width,
+                ascent,
+                descent,
+                cap_height,
+                missing_glyphs,
+            }
+        }
+
+        fn cap_height_pt(&self, style: &TextMeasureStyle<'_>) -> Pt {
+            style.size.checked_mul(0.75).unwrap_or(Pt::ZERO)
+        }
+    }
+
+    fn measure_via_trait_object(
+        measurer: &dyn FontMeasurer,
+        text: &str,
+        style: &TextMeasureStyle<'_>,
+    ) -> MeasuredText {
+        measurer.measure_text(text, style)
+    }
+
+    pub(super) fn verify_mock_font_measurer() {
+        let mock = FixedCharWidthMeasurer {
+            char_width_ratio: 0.6,
+        };
+        let families = ["Mock Sans"];
+        let style = TextMeasureStyle {
+            families: &families,
+            size: Pt::new("size", 10.0).unwrap(),
+            weight: 400,
+            italic: false,
+            letter_spacing: Pt::ZERO,
+            tnum: true,
+        };
+        let measured = measure_via_trait_object(&mock, "1234", &style);
+        assert_eq!(measured.width, Pt::new("w", 24.0).unwrap());
+        assert_eq!(measured.ascent, Pt::new("a", 8.0).unwrap());
+        assert_eq!(measured.descent, Pt::new("d", 2.0).unwrap());
+        assert_eq!(measured.cap_height, Pt::new("c", 7.5).unwrap());
+        assert!(measured.missing_glyphs.is_empty());
+    }
+}
+
+#[test]
+fn shaped_paragraph_struct_fields_and_first_baseline_round_trip() {
+    let fonts = default_latin_font_set();
+    let shaper = TextShaper::new(&fonts);
+    let sans = ["Instrument Sans"];
+    let style = sans_run_style(&sans, 12.0);
+    let runs = [ShapingRun {
+        text: "Hello",
+        style,
+        run_index: 0,
+        link_index: None,
+    }];
+    let shaped: ShapedParagraph = shaper.shape_paragraph(
+        &ParagraphSpec {
+            base_style: style,
+            leading: pt(16.0),
+            align: TextAlign::Start,
+            runs: &runs,
+        },
+        None,
+    );
+    assert_eq!(shaped.text, "Hello");
+    assert_eq!(shaped.lines.len(), 1);
+    assert_eq!(shaped.lines[0].text_range, 0..5);
+    assert_eq!(shaped.first_baseline(), Some(shaped.lines[0].baseline));
+    assert_eq!(shaped.lines[0].glyph_runs[0].glyphs.len(), 5);
+    assert!(
+        shaped.lines[0].glyph_runs[0]
+            .glyphs
+            .iter()
+            .all(|g| g.x_offset == Pt::ZERO && g.y_offset == Pt::ZERO)
+    );
+}
+
+#[test]
+fn non_positive_leading_and_superscript_size_clamp_consistently() {
+    let fonts = default_latin_font_set();
+    let shaper = TextShaper::new(&fonts);
+    let sans = ["Instrument Sans"];
+
+    let regular = sans_run_style(&sans, 10.0);
+    let mut neg_sup = sans_run_style(&sans, -8.0);
+    neg_sup.superscript = true;
+
+    let runs = [
+        ShapingRun {
+            text: "Base",
+            style: regular,
+            run_index: 0,
+            link_index: Some(0),
+        },
+        ShapingRun {
+            text: "1",
+            style: neg_sup,
+            run_index: 1,
+            link_index: None,
+        },
+    ];
+    let shaped = shaper.shape_paragraph(
+        &ParagraphSpec {
+            base_style: regular,
+            leading: pt(-14.0),
+            align: TextAlign::Start,
+            runs: &runs,
+        },
+        None,
+    );
+
+    assert_eq!(shaped.lines.len(), 1);
+    assert_eq!(shaped.height, Pt::ZERO);
+    let line = &shaped.lines[0];
+    assert_eq!(line.top, Pt::ZERO);
+    assert_eq!(line.height, Pt::ZERO);
+
+    let sup_run = line
+        .glyph_runs
+        .iter()
+        .find(|run| run.run_index == 1)
+        .unwrap();
+    assert_eq!(sup_run.font_size, Pt::ZERO);
+    assert_eq!(sup_run.baseline_y, line.baseline);
+
+    // Clamping negative leading to 0pt preserves valid non-negative link rect construction.
+    assert_eq!(line.link_spans.len(), 1);
+    assert_eq!(line.link_spans[0].rect.height(), Pt::ZERO);
+}
