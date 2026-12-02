@@ -1,5 +1,6 @@
 //! Pass 1 ingest output: validated, `NodeId`-indexed internal AST.
 
+pub(crate) mod table;
 mod url;
 mod validate;
 

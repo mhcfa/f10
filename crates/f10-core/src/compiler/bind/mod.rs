@@ -1,6 +1,7 @@
 //! Pass 2 bind & hydrate output: theme-free, token-free, font-validated IR.
 
 mod hydrate;
+pub(crate) mod table;
 
 #[cfg(test)]
 mod tests;

@@ -120,6 +120,11 @@ pub(super) enum UnboundedNodeKind {
     Row,
     Grid,
     Layer,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "Consumed by S12 table pipeline wiring")
+    )]
+    Table,
     Image,
     Rule,
 }
@@ -132,6 +137,7 @@ impl UnboundedNodeKind {
             Self::Row => "row",
             Self::Grid => "grid",
             Self::Layer => "layer",
+            Self::Table => "table",
             Self::Image => "image",
             Self::Rule => "rule",
         }
@@ -374,7 +380,7 @@ impl<'a> PageSolver<'a> {
         if !excess.is_positive() {
             return;
         }
-        let message = format!("{} overflow by +{:.1}pt", axis.as_str(), excess.get());
+        let message = format_overflow_message(axis, excess);
         self.emit_diagnostic(node, DiagnosticCode::Overflow, message);
     }
 
@@ -392,7 +398,7 @@ impl<'a> PageSolver<'a> {
                 excess.get()
             )
         } else {
-            format!("vertical overflow by +{:.1}pt", excess.get())
+            format_overflow_message(Axis::Vertical, excess)
         };
         self.emit_diagnostic(node, DiagnosticCode::Overflow, message);
     }
@@ -404,11 +410,7 @@ impl<'a> PageSolver<'a> {
         node_kind: UnboundedNodeKind,
         reason: &str,
     ) {
-        let message = format!(
-            "unbounded {} axis on {}: {reason}",
-            axis.as_str(),
-            node_kind.as_str()
-        );
+        let message = format_unbounded_message(axis, node_kind, reason);
         self.emit_diagnostic(node, DiagnosticCode::UnboundedSize, message);
     }
 
@@ -417,30 +419,8 @@ impl<'a> PageSolver<'a> {
         node: &BoundIndexedNode,
         missing: &[MissingGlyph],
     ) {
-        if missing.is_empty() {
+        let Some(message) = format_missing_glyphs_message(missing) else {
             return;
-        }
-        let unique: IndexSet<char> = missing.iter().map(|entry| entry.codepoint).collect();
-        let count = unique.len();
-        let message = if count == 1 {
-            let mut out = String::from("missing glyph ");
-            if let Some(&ch) = unique.first() {
-                let _ = write!(out, "U+{:04X}", u32::from(ch));
-            }
-            out
-        } else if count <= MAX_INLINE_MISSING_GLYPHS {
-            let mut out = String::from("missing glyphs: ");
-            write_codepoint_list(&mut out, unique.iter().copied());
-            out
-        } else {
-            let rest = count - MAX_INLINE_MISSING_GLYPHS;
-            let mut out = format!("missing {count} unique glyphs: ");
-            write_codepoint_list(
-                &mut out,
-                unique.iter().copied().take(MAX_INLINE_MISSING_GLYPHS),
-            );
-            let _ = write!(out, " (+{rest} more)");
-            out
         };
         self.emit_diagnostic(node, DiagnosticCode::MissingGlyph, message);
     }
@@ -1603,6 +1583,51 @@ pub(super) fn to_shaping_runs<'a>(
                 .map(|link_idx| u32::try_from(link_idx).unwrap_or(u32::MAX)),
         })
         .collect()
+}
+
+pub(super) fn format_overflow_message(axis: Axis, excess: Pt) -> String {
+    format!("{} overflow by +{:.1}pt", axis.as_str(), excess.get())
+}
+
+pub(super) fn format_unbounded_message(
+    axis: UnboundedAxis,
+    node_kind: UnboundedNodeKind,
+    reason: &str,
+) -> String {
+    format!(
+        "unbounded {} axis on {}: {reason}",
+        axis.as_str(),
+        node_kind.as_str()
+    )
+}
+
+pub(super) fn format_missing_glyphs_message(missing: &[MissingGlyph]) -> Option<String> {
+    if missing.is_empty() {
+        return None;
+    }
+    let unique: IndexSet<char> = missing.iter().map(|entry| entry.codepoint).collect();
+    let count = unique.len();
+    let message = if count == 1 {
+        let mut out = String::from("missing glyph ");
+        if let Some(&ch) = unique.first() {
+            let _ = write!(out, "U+{:04X}", u32::from(ch));
+        }
+        out
+    } else if count <= MAX_INLINE_MISSING_GLYPHS {
+        let mut out = String::from("missing glyphs: ");
+        write_codepoint_list(&mut out, unique.iter().copied());
+        out
+    } else {
+        let rest = count - MAX_INLINE_MISSING_GLYPHS;
+        let mut out = format!("missing {count} unique glyphs: ");
+        write_codepoint_list(
+            &mut out,
+            unique.iter().copied().take(MAX_INLINE_MISSING_GLYPHS),
+        );
+        let _ = write!(out, " (+{rest} more)");
+        out
+    };
+    Some(message)
 }
 
 fn write_codepoint_list(out: &mut String, iter: impl Iterator<Item = char>) {

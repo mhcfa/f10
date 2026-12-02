@@ -4,6 +4,7 @@ mod grid;
 mod layer;
 mod list;
 mod solver;
+pub(crate) mod table;
 
 #[cfg(test)]
 mod tests;

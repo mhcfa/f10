@@ -62,12 +62,15 @@ pub enum ErrorCode {
     UnknownFontRole,
     UnknownFontFamily,
     UnknownTextStyle,
+    UnknownTableStyle,
     UnknownPageRef,
     UnknownImageAsset,
     InvalidImageAsset,
     InvalidBoxSizing,
     InvalidBoxStroke,
     InvalidGrid,
+    InvalidTable,
+    TableFillConflict,
     NestedInline,
     InvalidLinkUrl,
     NodeCapacityExceeded,
@@ -136,6 +139,12 @@ pub enum F10Error {
         theme: String,
         style: String,
     },
+    #[error("unknown table style `{style}` in theme `{theme}` at `{ast_path}`")]
+    UnknownTableStyle {
+        ast_path: String,
+        theme: String,
+        style: String,
+    },
     #[error("unknown page reference `{target_id}` at `{ast_path}`")]
     UnknownPageRef { ast_path: String, target_id: String },
     #[error("unknown image asset `{key}` at `{ast_path}`")]
@@ -152,6 +161,16 @@ pub enum F10Error {
     InvalidBoxStroke { ast_path: String, reason: String },
     #[error("invalid grid at `{ast_path}`: {reason}")]
     InvalidGrid { ast_path: String, reason: String },
+    #[error("invalid table at `{ast_path}`: {reason}")]
+    InvalidTable { ast_path: String, reason: String },
+    #[error(
+        "table fill conflict at row {row} col {col} at `{ast_path}`: explicit row.fill and column.fill both set without cell.fill override"
+    )]
+    TableFillConflict {
+        ast_path: String,
+        row: usize,
+        col: usize,
+    },
     #[error("nested `{kind}` inline run is forbidden at `{ast_path}`")]
     NestedInline {
         ast_path: String,
@@ -195,12 +214,15 @@ impl F10Error {
             Self::UnknownFontRole { .. } => ErrorCode::UnknownFontRole,
             Self::UnknownFontFamily { .. } => ErrorCode::UnknownFontFamily,
             Self::UnknownTextStyle { .. } => ErrorCode::UnknownTextStyle,
+            Self::UnknownTableStyle { .. } => ErrorCode::UnknownTableStyle,
             Self::UnknownPageRef { .. } => ErrorCode::UnknownPageRef,
             Self::UnknownImageAsset { .. } => ErrorCode::UnknownImageAsset,
             Self::InvalidImageAsset { .. } => ErrorCode::InvalidImageAsset,
             Self::InvalidBoxSizing { .. } => ErrorCode::InvalidBoxSizing,
             Self::InvalidBoxStroke { .. } => ErrorCode::InvalidBoxStroke,
             Self::InvalidGrid { .. } => ErrorCode::InvalidGrid,
+            Self::InvalidTable { .. } => ErrorCode::InvalidTable,
+            Self::TableFillConflict { .. } => ErrorCode::TableFillConflict,
             Self::NestedInline { .. } => ErrorCode::NestedInline,
             Self::InvalidLinkUrl { .. } => ErrorCode::InvalidLinkUrl,
             Self::NodeCapacityExceeded => ErrorCode::NodeCapacityExceeded,
@@ -232,12 +254,15 @@ impl F10Error {
             | Self::UnknownFontRole { ast_path, .. }
             | Self::UnknownFontFamily { ast_path, .. }
             | Self::UnknownTextStyle { ast_path, .. }
+            | Self::UnknownTableStyle { ast_path, .. }
             | Self::UnknownPageRef { ast_path, .. }
             | Self::UnknownImageAsset { ast_path, .. }
             | Self::InvalidImageAsset { ast_path, .. }
             | Self::InvalidBoxSizing { ast_path, .. }
             | Self::InvalidBoxStroke { ast_path, .. }
             | Self::InvalidGrid { ast_path, .. }
+            | Self::InvalidTable { ast_path, .. }
+            | Self::TableFillConflict { ast_path, .. }
             | Self::NestedInline { ast_path, .. }
             | Self::InvalidLinkUrl { ast_path, .. } => Some(ast_path.as_str()),
         }
@@ -424,6 +449,17 @@ mod tests {
                 "h1",
             ),
             (
+                F10Error::UnknownTableStyle {
+                    ast_path: "pages[0].root.tableStyle".to_owned(),
+                    theme: "light".to_owned(),
+                    style: "financial".to_owned(),
+                },
+                ErrorCode::UnknownTableStyle,
+                "\"UNKNOWN_TABLE_STYLE\"",
+                Some("pages[0].root.tableStyle"),
+                "financial",
+            ),
+            (
                 F10Error::UnknownPageRef {
                     ast_path: "pages[0].root.runs[0].targetId".to_owned(),
                     target_id: "appendix".to_owned(),
@@ -483,6 +519,27 @@ mod tests {
                 "\"INVALID_GRID\"",
                 Some("pages[0].root.columns"),
                 "at least one track",
+            ),
+            (
+                F10Error::InvalidTable {
+                    ast_path: "pages[0].root.columns".to_owned(),
+                    reason: "table `columns` must contain at least one column".to_owned(),
+                },
+                ErrorCode::InvalidTable,
+                "\"INVALID_TABLE\"",
+                Some("pages[0].root.columns"),
+                "at least one column",
+            ),
+            (
+                F10Error::TableFillConflict {
+                    ast_path: "pages[0].root.rows[1].cells[2]".to_owned(),
+                    row: 1,
+                    col: 2,
+                },
+                ErrorCode::TableFillConflict,
+                "\"TABLE_FILL_CONFLICT\"",
+                Some("pages[0].root.rows[1].cells[2]"),
+                "row 1 col 2",
             ),
             (
                 F10Error::NestedInline {
