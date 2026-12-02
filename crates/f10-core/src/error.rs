@@ -63,6 +63,8 @@ pub enum ErrorCode {
     UnknownFontFamily,
     UnknownTextStyle,
     UnknownPageRef,
+    UnknownImageAsset,
+    InvalidImageAsset,
     InvalidBoxSizing,
     InvalidBoxStroke,
     InvalidGrid,
@@ -136,6 +138,14 @@ pub enum F10Error {
     },
     #[error("unknown page reference `{target_id}` at `{ast_path}`")]
     UnknownPageRef { ast_path: String, target_id: String },
+    #[error("unknown image asset `{key}` at `{ast_path}`")]
+    UnknownImageAsset { ast_path: String, key: String },
+    #[error("invalid image asset `{key}` at `{ast_path}`: {reason}")]
+    InvalidImageAsset {
+        ast_path: String,
+        key: String,
+        reason: String,
+    },
     #[error("invalid box sizing at `{ast_path}`: {reason}")]
     InvalidBoxSizing { ast_path: String, reason: String },
     #[error("invalid box stroke at `{ast_path}`: {reason}")]
@@ -186,6 +196,8 @@ impl F10Error {
             Self::UnknownFontFamily { .. } => ErrorCode::UnknownFontFamily,
             Self::UnknownTextStyle { .. } => ErrorCode::UnknownTextStyle,
             Self::UnknownPageRef { .. } => ErrorCode::UnknownPageRef,
+            Self::UnknownImageAsset { .. } => ErrorCode::UnknownImageAsset,
+            Self::InvalidImageAsset { .. } => ErrorCode::InvalidImageAsset,
             Self::InvalidBoxSizing { .. } => ErrorCode::InvalidBoxSizing,
             Self::InvalidBoxStroke { .. } => ErrorCode::InvalidBoxStroke,
             Self::InvalidGrid { .. } => ErrorCode::InvalidGrid,
@@ -221,6 +233,8 @@ impl F10Error {
             | Self::UnknownFontFamily { ast_path, .. }
             | Self::UnknownTextStyle { ast_path, .. }
             | Self::UnknownPageRef { ast_path, .. }
+            | Self::UnknownImageAsset { ast_path, .. }
+            | Self::InvalidImageAsset { ast_path, .. }
             | Self::InvalidBoxSizing { ast_path, .. }
             | Self::InvalidBoxStroke { ast_path, .. }
             | Self::InvalidGrid { ast_path, .. }
@@ -418,6 +432,27 @@ mod tests {
                 "\"UNKNOWN_PAGE_REF\"",
                 Some("pages[0].root.runs[0].targetId"),
                 "appendix",
+            ),
+            (
+                F10Error::UnknownImageAsset {
+                    ast_path: "pages[0].root.key".to_owned(),
+                    key: "hero".to_owned(),
+                },
+                ErrorCode::UnknownImageAsset,
+                "\"UNKNOWN_IMAGE_ASSET\"",
+                Some("pages[0].root.key"),
+                "hero",
+            ),
+            (
+                F10Error::InvalidImageAsset {
+                    ast_path: "pages[0].root.key".to_owned(),
+                    key: "hero".to_owned(),
+                    reason: "corrupt PNG".to_owned(),
+                },
+                ErrorCode::InvalidImageAsset,
+                "\"INVALID_IMAGE_ASSET\"",
+                Some("pages[0].root.key"),
+                "corrupt PNG",
             ),
             (
                 F10Error::InvalidBoxSizing {

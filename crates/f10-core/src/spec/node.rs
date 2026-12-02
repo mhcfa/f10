@@ -171,6 +171,7 @@ pub enum NodeSpec {
     Layer(LayerSpec),
     Text(TextSpec),
     List(ListSpec),
+    Image(ImageSpec),
     Rule(RuleSpec),
 }
 
@@ -345,6 +346,27 @@ pub struct ListSpec {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     pub items: Vec<ListItemSpec>,
+}
+
+/// Fit mode for `image` leaves inside their resolved slot.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ImageFit {
+    #[default]
+    Contain,
+    Cover,
+    Fill,
+}
+
+/// Raster (`png`, `jpg`, `webp`) or vector (`svg`) media leaf.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ImageSpec {
+    pub key: String,
+    #[serde(default)]
+    pub fit: ImageFit,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 /// Explicit horizontal or vertical divider leaf.

@@ -9,12 +9,12 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 pub use color::{ColorSpec, FillSpec, GradientPointSpec, GradientStopSpec, Rgba};
-pub use id::{ColorId, FontRoleId, PageId, TextStyleId, ThemeId};
+pub use id::{AssetKey, ColorId, FontRoleId, PageId, TextStyleId, ThemeId};
 pub use node::{
     Align, BoxSpec, BoxStrokeSpec, Direction, EdgesSpec, FlexItemSpec, GridColumnTrackSpec,
-    GridItemSpec, GridRowTrackSpec, GridSpec, InlineSpec, Justify, LayerItemSpec, LayerSpec,
-    ListItemSpec, ListMarkerSpec, ListSpec, NodeSpec, RowSpec, RuleSpec, SlotSizeSpec,
-    SpanStyleSpec, StackSpec, StrokeSideSpec, StrokeStyle, TextAlign, TextSpec,
+    GridItemSpec, GridRowTrackSpec, GridSpec, ImageFit, ImageSpec, InlineSpec, Justify,
+    LayerItemSpec, LayerSpec, ListItemSpec, ListMarkerSpec, ListSpec, NodeSpec, RowSpec, RuleSpec,
+    SlotSizeSpec, SpanStyleSpec, StackSpec, StrokeSideSpec, StrokeStyle, TextAlign, TextSpec,
 };
 pub use theme::{TextStyleSpec, ThemeSpec};
 
@@ -86,13 +86,13 @@ mod tests {
     use serde_json::{Value, json};
 
     use crate::spec::{
-        Align, BoxSpec, BoxStrokeSpec, ColorId, Direction, DocumentMetadata, DocumentSpec,
-        EdgesSpec, FillSpec, FlexItemSpec, FontRoleId, GradientPointSpec, GradientStopSpec,
-        GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec, GridSpec, InlineSpec, Justify,
-        LayerItemSpec, LayerSpec, ListItemSpec, ListMarkerSpec, ListSpec, NodeSpec, PageEntrySpec,
-        PageId, PageSizeSpec, PageSpec, RowSpec, RuleSpec, SlotSizeSpec, SpanStyleSpec, StackSpec,
-        StrokeSideSpec, StrokeStyle, TextAlign, TextSpec, TextStyleId, TextStyleSpec, ThemeId,
-        ThemeSpec,
+        Align, AssetKey, BoxSpec, BoxStrokeSpec, ColorId, Direction, DocumentMetadata,
+        DocumentSpec, EdgesSpec, FillSpec, FlexItemSpec, FontRoleId, GradientPointSpec,
+        GradientStopSpec, GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec, GridSpec, ImageFit,
+        ImageSpec, InlineSpec, Justify, LayerItemSpec, LayerSpec, ListItemSpec, ListMarkerSpec,
+        ListSpec, NodeSpec, PageEntrySpec, PageId, PageSizeSpec, PageSpec, RowSpec, RuleSpec,
+        SlotSizeSpec, SpanStyleSpec, StackSpec, StrokeSideSpec, StrokeStyle, TextAlign, TextSpec,
+        TextStyleId, TextStyleSpec, ThemeId, ThemeSpec,
     };
 
     fn minimal_document_json() -> Value {
@@ -1082,6 +1082,77 @@ mod tests {
                 "extra": 1
             }))
             .is_err()
+        );
+    }
+
+    #[test]
+    fn image_spec_and_asset_key_round_trip_defaults_and_reject_unknown_fields() {
+        let asset_key = AssetKey::new_unchecked("charts/hero".to_owned());
+        assert_eq!(asset_key.as_str(), "charts/hero");
+        assert_eq!(asset_key.to_string(), "charts/hero");
+        assert_eq!(<AssetKey as AsRef<str>>::as_ref(&asset_key), "charts/hero");
+        assert_eq!(<AssetKey as Borrow<str>>::borrow(&asset_key), "charts/hero");
+        assert_eq!(
+            serde_json::to_string(&asset_key).unwrap(),
+            "\"charts/hero\""
+        );
+
+        // Omitted `fit` defaults to ImageFit::Contain.
+        let minimal: NodeSpec =
+            serde_json::from_value(json!({ "type": "image", "key": "hero" })).unwrap();
+        let NodeSpec::Image(minimal_img) = &minimal else {
+            panic!("expected NodeSpec::Image");
+        };
+        assert_eq!(minimal_img.key, "hero");
+        assert_eq!(minimal_img.fit, ImageFit::Contain);
+        assert_eq!(minimal_img.label, None);
+        let serialized = serde_json::to_string(&minimal).unwrap();
+        assert!(!serialized.contains("\"label\""));
+        assert_eq!(
+            serde_json::from_str::<NodeSpec>(&serialized).unwrap(),
+            minimal
+        );
+
+        // All fit modes and optional label round-trip cleanly.
+        for (raw_fit, expected_fit) in [
+            ("contain", ImageFit::Contain),
+            ("cover", ImageFit::Cover),
+            ("fill", ImageFit::Fill),
+        ] {
+            let parsed: NodeSpec = serde_json::from_value(json!({
+                "type": "image",
+                "key": "banner",
+                "fit": raw_fit,
+                "label": "hero-img"
+            }))
+            .unwrap();
+            let NodeSpec::Image(img) = &parsed else {
+                panic!("expected NodeSpec::Image");
+            };
+            assert_eq!(img.fit, expected_fit);
+            assert_eq!(img.label.as_deref(), Some("hero-img"));
+            assert_eq!(
+                serde_json::from_str::<NodeSpec>(&serde_json::to_string(&parsed).unwrap()).unwrap(),
+                parsed
+            );
+        }
+
+        // Unknown fields, shorthand sugar, missing key, and invalid fit rejected.
+        for bad in [
+            json!({ "type": "image", "key": "hero", "extra": 1 }),
+            json!({ "type": "image", "key": "hero", "aspect": 1.5 }),
+            json!({ "type": "image", "key": "hero", "radius": 8.0 }),
+            json!({ "type": "image", "key": "hero", "width": 100.0 }),
+            json!({ "type": "image", "key": "hero", "fit": "stretch" }),
+            json!({ "type": "image" }),
+        ] {
+            assert!(
+                serde_json::from_value::<NodeSpec>(bad.clone()).is_err(),
+                "expected NodeSpec::Image rejection for {bad}"
+            );
+        }
+        assert!(
+            serde_json::from_value::<ImageSpec>(json!({ "key": "hero", "extra": true })).is_err()
         );
     }
 }

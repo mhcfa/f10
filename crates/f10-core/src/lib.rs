@@ -6,6 +6,7 @@ pub mod error;
 pub mod fonts;
 pub mod geometry;
 pub mod id;
+pub mod images;
 pub mod spec;
 pub mod text;
 
@@ -15,6 +16,7 @@ pub use error::{ErrorCode, F10Error, FontRegistryResource, NestedInlineKind};
 pub use fonts::{FontBytes, FontFaceInfo, FontSet, FontSlant};
 pub use geometry::{GeometryError, GeometryErrorKind, Point, Pt, Rect, Size};
 pub use id::{FontBlobId, FontFaceId, NodeId};
+pub use images::{ImageAssets, ImageBytes};
 
 #[cfg(test)]
 #[path = "../tests/common/mod.rs"]

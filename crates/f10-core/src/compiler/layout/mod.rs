@@ -154,5 +154,6 @@ pub(crate) enum LaidOutNodeKind {
     Layer,
     Text(ShapedParagraph),
     List(LaidOutList),
+    Image { draw_rect: Rect },
     Rule,
 }

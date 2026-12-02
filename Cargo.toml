@@ -8,12 +8,17 @@ edition = "2024"
 
 [workspace.dependencies]
 f10-fonts = { path = "crates/f10-fonts" }
+image-webp = "0.2"
 indexmap = { version = "2", features = ["serde"] }
-krilla = { version = "0.8", default-features = false }
+krilla = { version = "0.8", default-features = false, features = ["raster-images"] }
+krilla-svg = "0.8"
 parley = { version = "0.13", default-features = false, features = ["std"] }
+png = "0.18"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
+usvg = { version = "0.47", default-features = false, features = ["text"] }
+zune-jpeg = "0.5"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

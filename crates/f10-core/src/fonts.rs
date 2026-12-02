@@ -2,6 +2,8 @@
 
 use std::fmt;
 use std::sync::Arc;
+#[cfg(feature = "svg")]
+use std::sync::OnceLock;
 
 use indexmap::IndexMap;
 use parley::fontique;
@@ -97,6 +99,8 @@ pub struct FontSet {
     parley_blob_ids: IndexMap<u64, FontBlobId>,
     families: IndexMap<String, FamilyEntry>,
     krilla_fonts: IndexMap<(FontBlobId, u32), krilla::text::Font>,
+    #[cfg(feature = "svg")]
+    svg_fontdb: Arc<OnceLock<Arc<usvg::fontdb::Database>>>,
 }
 
 impl Default for FontSet {
@@ -126,6 +130,8 @@ impl FontSet {
             parley_blob_ids: IndexMap::new(),
             families: IndexMap::new(),
             krilla_fonts: IndexMap::new(),
+            #[cfg(feature = "svg")]
+            svg_fontdb: Arc::new(OnceLock::new()),
         }
     }
 
@@ -227,6 +233,10 @@ impl FontSet {
         self.collection.register_fonts(blob, None);
         self.blobs.push(shared);
         self.parley_blob_ids.insert(parley_blob_id, blob_id);
+        #[cfg(feature = "svg")]
+        {
+            self.svg_fontdb = Arc::new(OnceLock::new());
+        }
 
         for (face_index, krilla_font) in validated_krilla_fonts {
             self.krilla_fonts.insert((blob_id, face_index), krilla_font);
@@ -305,12 +315,21 @@ impl FontSet {
             .map(|entry| (entry.canonical_name.as_str(), entry.face_ids.as_slice()))
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Consumed by S10 SVG fontdb bridge")
-    )]
+    #[cfg(test)]
     pub(crate) fn shared_blob(&self, id: FontBlobId) -> Option<Arc<dyn AsRef<[u8]> + Send + Sync>> {
         self.blobs.get(id.as_usize()).map(Arc::clone)
+    }
+
+    /// Lazily constructs a hermetic `usvg::fontdb::Database` backed strictly by registered `FontSet` blobs.
+    #[cfg(feature = "svg")]
+    pub(crate) fn svg_fontdb(&self) -> Arc<usvg::fontdb::Database> {
+        Arc::clone(self.svg_fontdb.get_or_init(|| {
+            let mut db = usvg::fontdb::Database::new();
+            for shared in &self.blobs {
+                db.load_font_source(usvg::fontdb::Source::Binary(Arc::clone(shared)));
+            }
+            Arc::new(db)
+        }))
     }
 
     pub(crate) fn blob_id_for_parley_blob(&self, parley_blob_id: u64) -> Option<FontBlobId> {
@@ -860,5 +879,78 @@ mod tests {
                 }
             ));
         }
+    }
+
+    #[cfg(feature = "svg")]
+    #[test]
+    fn svg_fontdb_is_hermetic_cached_and_invalidated_on_register() {
+        let mut font_set = FontSet::new();
+        let empty_db = font_set.svg_fontdb();
+        assert_eq!(empty_db.len(), 0);
+        for os_family in [
+            "Arial",
+            "DejaVu Sans",
+            "Liberation Sans",
+            "Noto Sans",
+            "Helvetica",
+            "Times New Roman",
+        ] {
+            let query = usvg::fontdb::Query {
+                families: &[usvg::fontdb::Family::Name(os_family)],
+                ..usvg::fontdb::Query::default()
+            };
+            assert_eq!(
+                empty_db.query(&query),
+                None,
+                "unexpected host OS font resolved in svg_fontdb: {os_family}"
+            );
+        }
+
+        // Repeated calls reuse the cached Arc<Database>.
+        assert!(Arc::ptr_eq(&empty_db, &font_set.svg_fontdb()));
+
+        // Registering a font invalidates the cache and populates exclusively registered blobs.
+        font_set.register(DEFAULT_LATIN_FONTS[0].bytes).unwrap();
+        let after_first = font_set.svg_fontdb();
+        assert!(!Arc::ptr_eq(&empty_db, &after_first));
+        assert_eq!(after_first.len(), 1);
+        assert!(
+            after_first
+                .query(&usvg::fontdb::Query {
+                    families: &[usvg::fontdb::Family::Name("Instrument Sans")],
+                    ..usvg::fontdb::Query::default()
+                })
+                .is_some()
+        );
+        assert!(
+            after_first
+                .query(&usvg::fontdb::Query {
+                    families: &[usvg::fontdb::Family::Name("IBM Plex Mono")],
+                    ..usvg::fontdb::Query::default()
+                })
+                .is_none()
+        );
+
+        // Failed registration preserves the cached Arc<Database> atomically.
+        assert!(font_set.register(&b"not-a-font"[..]).is_err());
+        assert!(Arc::ptr_eq(&after_first, &font_set.svg_fontdb()));
+
+        // Cloned snapshots stay isolated from later mutations to the original FontSet.
+        let snapshot = font_set.clone();
+        assert!(Arc::ptr_eq(&after_first, &snapshot.svg_fontdb()));
+
+        font_set.register(DEFAULT_LATIN_FONTS[6].bytes).unwrap();
+        let after_second = font_set.svg_fontdb();
+        assert!(!Arc::ptr_eq(&after_first, &after_second));
+        assert_eq!(after_second.len(), 2);
+        assert!(
+            after_second
+                .query(&usvg::fontdb::Query {
+                    families: &[usvg::fontdb::Family::Name("IBM Plex Mono")],
+                    ..usvg::fontdb::Query::default()
+                })
+                .is_some()
+        );
+        assert_eq!(snapshot.svg_fontdb().len(), 1);
     }
 }

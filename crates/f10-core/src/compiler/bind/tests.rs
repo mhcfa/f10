@@ -19,6 +19,7 @@ use crate::error::{ErrorCode, F10Error};
 use crate::fonts::FontSet;
 use crate::geometry::{Pt, Size};
 use crate::id::NodeId;
+use crate::images::ImageAssets;
 use crate::spec::{Align, Direction, Justify, Rgba, StrokeStyle, TextAlign};
 
 fn default_latin_fonts() -> FontSet {
@@ -38,9 +39,17 @@ fn rgba(r: u8, g: u8, b: u8, a: u8) -> Rgba {
 }
 
 fn bind_value(value: &Value, fonts: &FontSet) -> Result<BoundDocument, F10Error> {
+    bind_value_with_images(value, fonts, &ImageAssets::new())
+}
+
+fn bind_value_with_images(
+    value: &Value,
+    fonts: &FontSet,
+    images: &ImageAssets,
+) -> Result<BoundDocument, F10Error> {
     let raw = serde_json::to_string(value).unwrap();
     let validated = ingest_json(&raw).unwrap();
-    bind_document(&validated, fonts)
+    bind_document(&validated, fonts, images)
 }
 
 fn two_theme_base_doc(pages: Value) -> Value {
@@ -1257,9 +1266,10 @@ fn scenario_4_hermetic_font_stack_case_folding_and_deterministic_interning() {
     }"##;
 
     let validated = ingest_json(raw).unwrap();
+    let images = ImageAssets::new();
 
-    let bound_a = bind_document(&validated, &fonts).unwrap();
-    let bound_b = bind_document(&validated, &fonts).unwrap();
+    let bound_a = bind_document(&validated, &fonts, &images).unwrap();
+    let bound_b = bind_document(&validated, &fonts, &images).unwrap();
     assert_eq!(bound_a, bound_b);
 
     let expected_sans_faces = fonts.family_faces("Instrument Sans").unwrap().to_vec();
@@ -1483,8 +1493,9 @@ fn scenario_5_fail_fast_unknown_font_family_and_deterministic_ordering() {
         "pages": [{ "type": "page" }]
     }"#;
     let validated = ingest_json(multi_fail_json).unwrap();
-    let err1 = bind_document(&validated, &fonts).unwrap_err();
-    let err2 = bind_document(&validated, &fonts).unwrap_err();
+    let images = ImageAssets::new();
+    let err1 = bind_document(&validated, &fonts, &images).unwrap_err();
+    let err2 = bind_document(&validated, &fonts, &images).unwrap_err();
     assert_eq!(err1.to_string(), err2.to_string());
     assert_eq!(
         err1.ast_path(),
@@ -2111,7 +2122,7 @@ fn s09_list_theme_scoping_marker_color_lattice_and_recursive_inline_binding() {
 
     let raw = serde_json::to_string(&doc).unwrap();
     let validated = ingest_json(&raw).unwrap();
-    let bound = bind_document(&validated, &fonts).unwrap();
+    let bound = bind_document(&validated, &fonts, &ImageAssets::new()).unwrap();
 
     // Exact 1:1 NodeId preservation:
     // 0=stack, 1=disc list, 2=number list, 3=square list, 4=dash list, 5=dark box, 6=dark number list.
@@ -2274,4 +2285,234 @@ fn s09_list_theme_scoping_marker_color_lattice_and_recursive_inline_binding() {
         }
     );
     assert_eq!(list6.items[0].runs[0].text, "Dark item A-1");
+}
+
+#[test]
+fn s10_scenarios_2_3_4_6_image_binding_fail_fast_dedup_determinism_exif_and_features() {
+    use crate::compiler::bind::ImageAssetId;
+    use crate::images::{DecodedImagePayload, ExifOrientation, ImageFormat};
+    use crate::spec::ImageFit;
+    use crate::test_support::image_fixtures::{
+        TiffByteOrder, make_gif89a_bytes, make_jpeg, make_jpeg_with_app1_exif,
+        make_jpeg_with_orientation, make_png_rgb, make_webp_rgb,
+    };
+
+    let fonts = default_latin_fonts();
+    let img_doc = |key: &str| {
+        two_theme_base_doc(json!([{
+            "type": "page",
+            "root": { "type": "image", "key": key }
+        }]))
+    };
+
+    // Scenario 2: Missing key fails fast with UnknownImageAsset at `...key`.
+    let missing_err =
+        bind_value_with_images(&img_doc("missing"), &fonts, &ImageAssets::new()).unwrap_err();
+    assert_eq!(missing_err.code(), ErrorCode::UnknownImageAsset);
+    assert_eq!(missing_err.ast_path(), Some("pages[0].root.key"));
+
+    // Scenario 2: Empty, unrecognized, GIF, truncated PNG, truncated JPEG, corrupt WebP fail fast.
+    let valid_png = make_png_rgb(8, 8);
+    let valid_jpeg = make_jpeg(4, 2);
+    let valid_webp = make_webp_rgb(32, 32);
+    let trunc_png = valid_png[..valid_png.len() - 16].to_vec();
+    let trunc_webp_body = valid_webp[..valid_webp.len() - 4].to_vec();
+    let invalid_cases: Vec<(&str, Vec<u8>)> = vec![
+        ("empty", Vec::new()),
+        ("garbage", b"not an image".to_vec()),
+        ("gif", make_gif89a_bytes()),
+        ("trunc_png", trunc_png.clone()),
+        ("trunc_jpeg", valid_jpeg[..valid_jpeg.len() - 3].to_vec()),
+        ("trunc_webp_header", valid_webp[..16].to_vec()),
+        ("trunc_webp_body", trunc_webp_body.clone()),
+    ];
+    for (name, payload) in invalid_cases {
+        let mut assets = ImageAssets::new();
+        assets.insert(name, payload);
+        let err = bind_value_with_images(&img_doc(name), &fonts, &assets).unwrap_err();
+        assert_eq!(
+            err.code(),
+            ErrorCode::InvalidImageAsset,
+            "expected InvalidImageAsset for {name}"
+        );
+        assert_eq!(err.ast_path(), Some("pages[0].root.key"));
+    }
+
+    // SVG handling under default (`svg` enabled) vs `--no-default-features` (`svg` disabled).
+    let valid_svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><rect width="80" height="40" fill="black"/></svg>"#.to_vec();
+    let malformed_svg = b"<svg><broken".to_vec();
+    #[cfg(feature = "svg")]
+    {
+        use crate::test_support::image_fixtures::encode_base64;
+
+        let mut bad_svg_assets = ImageAssets::new();
+        bad_svg_assets.insert("bad_svg", malformed_svg);
+        let err = bind_value_with_images(&img_doc("bad_svg"), &fonts, &bad_svg_assets).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidImageAsset);
+        assert_eq!(err.ast_path(), Some("pages[0].root.key"));
+
+        let mut ok_svg_assets = ImageAssets::new();
+        ok_svg_assets.insert("ok_svg", valid_svg);
+        let bound = bind_value_with_images(&img_doc("ok_svg"), &fonts, &ok_svg_assets).unwrap();
+        assert_eq!(bound.images().len(), 1);
+        assert_eq!(bound.images()[0].format, ImageFormat::Svg);
+        assert_eq!(
+            (
+                bound.images()[0].natural_width,
+                bound.images()[0].natural_height
+            ),
+            (80.0, 40.0)
+        );
+
+        // Embedded data: URIs inside SVG: valid PNG succeeds; corrupt/unsupported/nested-corrupt fail fast in Pass 2.
+        let svg_valid_data_png = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><image width="40" height="40" href="data:image/png;base64,{}"/></svg>"##,
+            encode_base64(&valid_png)
+        );
+        let mut valid_embedded_assets = ImageAssets::new();
+        valid_embedded_assets.insert("svg_data_png", svg_valid_data_png.into_bytes());
+        assert!(
+            bind_value_with_images(&img_doc("svg_data_png"), &fonts, &valid_embedded_assets)
+                .is_ok()
+        );
+
+        let nested_bad_inner = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><image width="20" height="20" href="data:image/png;base64,{}"/></svg>"##,
+            encode_base64(&trunc_png)
+        );
+        let embedded_bad_cases = [
+            (
+                "svg_trunc_png",
+                format!(
+                    r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><image width="40" height="40" href="data:image/png;base64,{}"/></svg>"##,
+                    encode_base64(&trunc_png)
+                ),
+            ),
+            (
+                "svg_gif",
+                format!(
+                    r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><image width="40" height="40" href="data:image/gif;base64,{}"/></svg>"##,
+                    encode_base64(&make_gif89a_bytes())
+                ),
+            ),
+            (
+                "svg_trunc_webp",
+                format!(
+                    r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><image width="40" height="40" href="data:image/webp;base64,{}"/></svg>"##,
+                    encode_base64(&trunc_webp_body)
+                ),
+            ),
+            (
+                "svg_nested_trunc_png",
+                format!(
+                    r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><image width="40" height="40" href="data:image/svg+xml;base64,{}"/></svg>"##,
+                    encode_base64(nested_bad_inner.as_bytes())
+                ),
+            ),
+        ];
+        for (name, svg_body) in embedded_bad_cases {
+            let mut assets = ImageAssets::new();
+            assets.insert(name, svg_body.into_bytes());
+            let err = bind_value_with_images(&img_doc(name), &fonts, &assets).unwrap_err();
+            assert_eq!(
+                err.code(),
+                ErrorCode::InvalidImageAsset,
+                "expected InvalidImageAsset for embedded SVG case {name}"
+            );
+            assert_eq!(err.ast_path(), Some("pages[0].root.key"));
+        }
+    }
+    #[cfg(not(feature = "svg"))]
+    {
+        let _ = malformed_svg;
+        let mut svg_assets = ImageAssets::new();
+        svg_assets.insert("svg_disabled", valid_svg);
+        let err =
+            bind_value_with_images(&img_doc("svg_disabled"), &fonts, &svg_assets).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidImageAsset);
+        assert_eq!(err.ast_path(), Some("pages[0].root.key"));
+        assert!(err.to_string().contains("disabled"));
+    }
+
+    // Fail-fast order: missing font family in theme fails BEFORE missing/corrupt image asset.
+    let mut bad_font_and_img = img_doc("missing");
+    bad_font_and_img["themes"]["light"]["fonts"]["sans"] = json!(["NoSuchFont"]);
+    let err = bind_value_with_images(&bad_font_and_img, &fonts, &ImageAssets::new()).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::UnknownFontFamily);
+
+    // Scenario 3: Unused corrupt entries ignored, repeated references intern once, and
+    // insertion order never affects BoundDocument equality or ImageAssetId order.
+    let multi_doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "root": {
+                "type": "stack",
+                "children": [
+                    { "node": { "type": "image", "key": "photo.not-ext", "fit": "cover" } },
+                    { "node": { "type": "image", "key": "badge.jpg", "fit": "contain" } },
+                    { "node": { "type": "image", "key": "photo.not-ext", "fit": "fill" } }
+                ]
+            }
+        }
+    ]));
+    // Note: key "badge.jpg" carries PNG bytes to prove sniffing ignores key extension.
+    let mut assets_a = ImageAssets::new();
+    assets_a.insert("unused_corrupt", b"not-valid-anything".to_vec());
+    assets_a.insert("photo.not-ext", make_webp_rgb(10, 5));
+    assets_a.insert("badge.jpg", make_png_rgb(6, 4));
+
+    let mut assets_b = ImageAssets::new();
+    assets_b.insert("badge.jpg", make_png_rgb(6, 4));
+    assets_b.insert("photo.not-ext", make_webp_rgb(10, 5));
+    assets_b.insert("other_unused", make_gif89a_bytes());
+
+    let bound_a = bind_value_with_images(&multi_doc, &fonts, &assets_a).unwrap();
+    let bound_b = bind_value_with_images(&multi_doc, &fonts, &assets_b).unwrap();
+    assert_eq!(bound_a, bound_b);
+    assert_eq!(bound_a.images().len(), 2);
+    assert_eq!(bound_a.images()[0].key.as_str(), "photo.not-ext");
+    assert_eq!(bound_a.images()[0].format, ImageFormat::Webp);
+    assert_eq!(bound_a.images()[1].key.as_str(), "badge.jpg");
+    assert_eq!(bound_a.images()[1].format, ImageFormat::Png);
+
+    let BoundNode::Image(first_ref) = &bound_a.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected image node 1");
+    };
+    let BoundNode::Image(second_ref) = &bound_a.node(NodeId::new(2)).unwrap().kind else {
+        panic!("expected image node 2");
+    };
+    let BoundNode::Image(repeat_ref) = &bound_a.node(NodeId::new(3)).unwrap().kind else {
+        panic!("expected image node 3");
+    };
+    assert_eq!(first_ref.asset_id, ImageAssetId::new(0));
+    assert_eq!(first_ref.fit, ImageFit::Cover);
+    assert_eq!(second_ref.asset_id, ImageAssetId::new(1));
+    assert_eq!(second_ref.fit, ImageFit::Contain);
+    assert_eq!(repeat_ref.asset_id, ImageAssetId::new(0));
+    assert_eq!(repeat_ref.fit, ImageFit::Fill);
+
+    // Scenario 4: JPEG EXIF orientations 1..=8 (LE + BE) and malformed fallback in Pass 2.
+    for endian in [TiffByteOrder::Little, TiffByteOrder::Big] {
+        for ori in 1_u16..=8 {
+            let mut assets = ImageAssets::new();
+            assets.insert("jpg", make_jpeg_with_orientation(4, 2, endian, ori));
+            let bound = bind_value_with_images(&img_doc("jpg"), &fonts, &assets).unwrap();
+            let asset = bound.image(ImageAssetId::new(0)).unwrap();
+            let (exp_w, exp_h) = if ori >= 5 { (2.0, 4.0) } else { (4.0, 2.0) };
+            assert_eq!((asset.natural_width, asset.natural_height), (exp_w, exp_h));
+            assert!(matches!(
+                asset.payload,
+                DecodedImagePayload::Raster { orientation, .. }
+                    if orientation == ExifOrientation::from_tag(ori).unwrap()
+            ));
+        }
+    }
+    let mut bad_exif_assets = ImageAssets::new();
+    bad_exif_assets.insert("jpg", make_jpeg_with_app1_exif(4, 2, b"corrupt-tiff"));
+    let bound_fallback = bind_value_with_images(&img_doc("jpg"), &fonts, &bad_exif_assets).unwrap();
+    let asset_fallback = bound_fallback.image(ImageAssetId::new(0)).unwrap();
+    assert_eq!(
+        (asset_fallback.natural_width, asset_fallback.natural_height),
+        (4.0, 2.0)
+    );
 }

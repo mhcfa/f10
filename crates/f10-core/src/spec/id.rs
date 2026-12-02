@@ -69,3 +69,8 @@ define_spec_id! {
     /// Validated page identifier (`Page.id`; forbids `'#'` and whitespace).
     pub struct PageId;
 }
+
+define_spec_id! {
+    /// Validated image asset key (`ImageSpec.key`).
+    pub struct AssetKey;
+}

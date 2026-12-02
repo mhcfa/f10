@@ -75,13 +75,32 @@ fn base_doc(default_w: f32, default_h: f32, pages: Value) -> Value {
 }
 
 fn bind_value(value: &Value, fonts: &FontSet) -> BoundDocument {
+    bind_value_with_images(value, fonts, &crate::images::ImageAssets::new())
+}
+
+fn bind_value_with_images(
+    value: &Value,
+    fonts: &FontSet,
+    images: &crate::images::ImageAssets,
+) -> BoundDocument {
     let raw = serde_json::to_string(value).unwrap();
     let validated = ingest_json(&raw).unwrap();
-    bind_document(&validated, fonts).unwrap()
+    bind_document(&validated, fonts, images).unwrap()
 }
 
 fn layout_value(value: &Value, fonts: &FontSet) -> (BoundDocument, LayoutOutput) {
     let bound = bind_value(value, fonts);
+    let output = layout_document(&bound, fonts);
+    assert_arena_invariants(&bound, &output);
+    (bound, output)
+}
+
+fn layout_value_with_images(
+    value: &Value,
+    fonts: &FontSet,
+    images: &crate::images::ImageAssets,
+) -> (BoundDocument, LayoutOutput) {
+    let bound = bind_value_with_images(value, fonts, images);
     let output = layout_document(&bound, fonts);
     assert_arena_invariants(&bound, &output);
     (bound, output)
@@ -184,6 +203,18 @@ fn assert_arena_invariants(bound: &BoundDocument, output: &LayoutOutput) {
                 bound_node.id,
                 laid_out.kind
             ),
+            BoundNode::Image(_) => {
+                let LaidOutNodeKind::Image { draw_rect } = laid_out.kind else {
+                    panic!(
+                        "node {} kind mismatch: expected Image, got {:?}",
+                        bound_node.id, laid_out.kind
+                    );
+                };
+                assert_no_neg_zero_pt(draw_rect.x());
+                assert_no_neg_zero_pt(draw_rect.y());
+                assert_no_neg_zero_pt(draw_rect.width());
+                assert_no_neg_zero_pt(draw_rect.height());
+            }
             BoundNode::Rule(_) => assert!(
                 matches!(laid_out.kind, LaidOutNodeKind::Rule),
                 "node {} kind mismatch: expected Rule, got {:?}",
@@ -3727,7 +3758,12 @@ fn s08_scenario_4_layer_unbounded_rejection_recovery_and_emit_blocked() {
     assert!(out.diagnostics[4].message.contains("layer"));
 
     // CompiledDocument::emit_pdf() must refuse emission with EmitBlocked.
-    let compiled = crate::compile(&serde_json::to_string(&doc).unwrap(), &fonts).unwrap();
+    let compiled = crate::compile(
+        &serde_json::to_string(&doc).unwrap(),
+        &fonts,
+        &crate::images::ImageAssets::new(),
+    )
+    .unwrap();
     assert!(compiled.has_errors());
     let err = compiled.emit_pdf().unwrap_err();
     assert!(matches!(
@@ -4379,7 +4415,12 @@ fn s09_scenario_4_list_overflow_and_deduplicated_missing_glyphs() {
     );
 
     // CompiledDocument::emit_pdf() fails with EmitBlocked reporting all 5 errors.
-    let compiled = crate::compile(&serde_json::to_string(&doc).unwrap(), &fonts).unwrap();
+    let compiled = crate::compile(
+        &serde_json::to_string(&doc).unwrap(),
+        &fonts,
+        &crate::images::ImageAssets::new(),
+    )
+    .unwrap();
     assert!(compiled.has_errors());
     let err = compiled.emit_pdf().unwrap_err();
     assert!(matches!(
@@ -4507,4 +4548,398 @@ fn s09_extreme_f32_list_overflow_preserves_f64_excess_and_diagnostics() {
         p2_diags[1].message,
         format!("vertical overflow by +{:.1}pt", expected_1e38.get())
     );
+}
+
+// -----------------------------------------------------------------------------
+// S10 Scenario 7 & Scenario 4: Pass 3 `image` constraint classes, fit draw_rect,
+// EXIF natural aspect, container composition, zero-area & UNBOUNDED_SIZE
+// -----------------------------------------------------------------------------
+
+fn image_draw_rect_of(node: &LaidOutNode) -> Rect {
+    match &node.kind {
+        LaidOutNodeKind::Image { draw_rect } => *draw_rect,
+        other => panic!("expected Image node {}, got {other:?}", node.id),
+    }
+}
+
+#[test]
+fn s10_scenario_7_image_all_constraint_classes_fit_modes_and_unbounded() {
+    use crate::images::ImageAssets;
+    use crate::test_support::image_fixtures::make_png_rgb;
+
+    let fonts = default_latin_fonts();
+    let mut images = ImageAssets::new();
+    // 2:1 natural aspect ratio (200 x 100 px)
+    images.insert("wide", make_png_rgb(200, 100));
+
+    // Page 1: (Tight(200), Tight(200)) for contain, cover, fill via stretched boxes inside stack.
+    // Page 2: (Tight(200), Loose(300)), (Tight(200), Loose(50)), (Loose(300), Tight(100)), (Loose(100), Tight(100)).
+    // Page 3: (Loose(200), Loose(300)), (Loose(300), Loose(100)), (Loose(200), Unbounded),
+    //         (Tight(200), Unbounded), (Unbounded, Loose(100)), (Unbounded, Tight(100)).
+    // Page 4: (Unbounded, Unbounded) -> UNBOUNDED_SIZE + 0x0 recovery.
+    let doc = base_doc(
+        700.0,
+        300.0,
+        json!([
+            {
+                "type": "page",
+                "size": { "width": 700.0, "height": 300.0 },
+                "root": {
+                    "type": "row",
+                    "gap": 20.0,
+                    "children": [
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 200.0,
+                                "height": 200.0,
+                                "align": "stretch",
+                                "valign": "stretch",
+                                "child": { "type": "image", "key": "wide", "fit": "contain", "label": "tt-contain" }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 200.0,
+                                "height": 200.0,
+                                "align": "stretch",
+                                "valign": "stretch",
+                                "child": { "type": "image", "key": "wide", "fit": "cover", "label": "tt-cover" }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 200.0,
+                                "height": 200.0,
+                                "align": "stretch",
+                                "valign": "stretch",
+                                "child": { "type": "image", "key": "wide", "fit": "fill", "label": "tt-fill" }
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "size": { "width": 900.0, "height": 400.0 },
+                "root": {
+                    "type": "row",
+                    "gap": 10.0,
+                    "children": [
+                        // (Tight(200), Loose(300)) -> (200, 100)
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 200.0,
+                                "height": 300.0,
+                                "align": "stretch",
+                                "valign": "start",
+                                "child": { "type": "image", "key": "wide", "fit": "contain", "label": "tl-300" }
+                            }
+                        },
+                        // (Tight(200), Loose(50)) -> clamps to (200, 50) with no OVERFLOW; contain centers 100x50
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 200.0,
+                                "height": 50.0,
+                                "align": "stretch",
+                                "valign": "start",
+                                "child": { "type": "image", "key": "wide", "fit": "contain", "label": "tl-50" }
+                            }
+                        },
+                        // (Loose(300), Tight(100)) -> (200, 100)
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 300.0,
+                                "height": 100.0,
+                                "align": "start",
+                                "valign": "stretch",
+                                "child": { "type": "image", "key": "wide", "fit": "contain", "label": "lt-300" }
+                            }
+                        },
+                        // (Loose(100), Tight(100)) -> clamps to (100, 100) with no OVERFLOW
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 100.0,
+                                "height": 100.0,
+                                "align": "start",
+                                "valign": "stretch",
+                                "child": { "type": "image", "key": "wide", "fit": "cover", "label": "lt-100" }
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "size": { "width": 900.0, "height": 800.0 },
+                "root": {
+                    "type": "stack",
+                    "gap": 10.0,
+                    "children": [
+                        // (Loose(200), Loose(300)) -> (200, 100) [width-limited]
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 200.0,
+                                "height": 300.0,
+                                "child": { "type": "image", "key": "wide", "label": "ll-200x300" }
+                            }
+                        },
+                        // (Loose(300), Loose(100)) -> (200, 100) [height-limited]
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 300.0,
+                                "height": 100.0,
+                                "child": { "type": "image", "key": "wide", "label": "ll-300x100" }
+                            }
+                        },
+                        // (Loose(200), Unbounded) via auto stack child box(width=200)
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 200.0,
+                                "child": { "type": "image", "key": "wide", "label": "lu-200" }
+                            }
+                        },
+                        // (Tight(200), Unbounded) via auto stack child box(width=200, align=stretch)
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 200.0,
+                                "align": "stretch",
+                                "child": { "type": "image", "key": "wide", "label": "tu-200" }
+                            }
+                        },
+                        // (Unbounded, Loose(100)) and (Unbounded, Tight(100)) inside auto row children
+                        {
+                            "node": {
+                                "type": "row",
+                                "gap": 10.0,
+                                "children": [
+                                    {
+                                        "node": {
+                                            "type": "box",
+                                            "height": 100.0,
+                                            "child": { "type": "image", "key": "wide", "label": "ul-100" }
+                                        }
+                                    },
+                                    {
+                                        "node": {
+                                            "type": "box",
+                                            "height": 100.0,
+                                            "valign": "stretch",
+                                            "child": { "type": "image", "key": "wide", "label": "ut-100" }
+                                        }
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                }
+            }
+        ]),
+    );
+
+    let (bound, out) = layout_value_with_images(&doc, &fonts, &images);
+    assert!(
+        out.diagnostics.is_empty(),
+        "expected zero diagnostics on bounded image cases, got {:?}",
+        out.diagnostics
+    );
+
+    // Page 1: Tight(200) x Tight(200)
+    let tt_contain = node_by_label(&bound, &out, "tt-contain");
+    assert_rect_approx(tt_contain.rect, rect(0.0, 0.0, 200.0, 200.0));
+    assert_eq!(tt_contain.content_size, tt_contain.rect.size());
+    assert_rect_approx(
+        image_draw_rect_of(tt_contain),
+        rect(0.0, 50.0, 200.0, 100.0),
+    );
+
+    let tt_cover = node_by_label(&bound, &out, "tt-cover");
+    assert_rect_approx(tt_cover.rect, rect(220.0, 0.0, 200.0, 200.0));
+    assert_eq!(tt_cover.content_size, tt_cover.rect.size());
+    assert_rect_approx(image_draw_rect_of(tt_cover), rect(120.0, 0.0, 400.0, 200.0));
+
+    let tt_fill = node_by_label(&bound, &out, "tt-fill");
+    assert_rect_approx(tt_fill.rect, rect(440.0, 0.0, 200.0, 200.0));
+    assert_eq!(tt_fill.content_size, tt_fill.rect.size());
+    assert_rect_approx(image_draw_rect_of(tt_fill), rect(440.0, 0.0, 200.0, 200.0));
+
+    // Page 2: Tight/Loose combinations
+    let tl_300 = node_by_label(&bound, &out, "tl-300");
+    assert_rect_approx(tl_300.rect, rect(0.0, 0.0, 200.0, 100.0));
+    assert_rect_approx(image_draw_rect_of(tl_300), rect(0.0, 0.0, 200.0, 100.0));
+
+    let tl_50 = node_by_label(&bound, &out, "tl-50");
+    assert_rect_approx(tl_50.rect, rect(210.0, 0.0, 200.0, 50.0));
+    assert_rect_approx(image_draw_rect_of(tl_50), rect(260.0, 0.0, 100.0, 50.0));
+
+    let lt_300 = node_by_label(&bound, &out, "lt-300");
+    assert_rect_approx(lt_300.rect, rect(420.0, 0.0, 200.0, 100.0));
+    assert_rect_approx(image_draw_rect_of(lt_300), rect(420.0, 0.0, 200.0, 100.0));
+
+    let lt_100 = node_by_label(&bound, &out, "lt-100");
+    assert_rect_approx(lt_100.rect, rect(730.0, 0.0, 100.0, 100.0));
+    assert_rect_approx(image_draw_rect_of(lt_100), rect(680.0, 0.0, 200.0, 100.0));
+
+    // Page 3: Loose/Loose (both width-limited & height-limited) and single-bounded axes
+    for label in [
+        "ll-200x300",
+        "ll-300x100",
+        "lu-200",
+        "tu-200",
+        "ul-100",
+        "ut-100",
+    ] {
+        let node = node_by_label(&bound, &out, label);
+        assert_eq!(
+            node.rect.size(),
+            size(200.0, 100.0),
+            "size mismatch for {label}"
+        );
+        assert_rect_approx(image_draw_rect_of(node), node.rect);
+    }
+
+    // (Unbounded, Unbounded) inside auto row inside auto stack -> UNBOUNDED_SIZE + 0x0 + EmitBlocked.
+    let unbounded_doc = base_doc(
+        500.0,
+        500.0,
+        json!([{
+            "type": "page",
+            "size": { "width": 500.0, "height": 500.0 },
+            "root": {
+                "type": "stack",
+                "children": [{
+                    "node": {
+                        "type": "row",
+                        "children": [{
+                            "node": { "type": "image", "key": "wide", "label": "unbounded-img" }
+                        }]
+                    }
+                }]
+            }
+        }]),
+    );
+    let (u_bound, u_out) = layout_value_with_images(&unbounded_doc, &fonts, &images);
+    let u_node = node_by_label(&u_bound, &u_out, "unbounded-img");
+    assert_eq!(u_node.rect.size(), Size::ZERO);
+    assert_eq!(u_node.content_size, Size::ZERO);
+    assert_eq!(image_draw_rect_of(u_node).size(), Size::ZERO);
+    assert_eq!(u_out.diagnostics.len(), 1);
+    assert_eq!(u_out.diagnostics[0].code, DiagnosticCode::UnboundedSize);
+    assert_eq!(
+        u_out.diagnostics[0].message,
+        "unbounded both axis on image: image requires at least one bounded axis"
+    );
+
+    let compiled = crate::compile(
+        &serde_json::to_string(&unbounded_doc).unwrap(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    assert!(compiled.has_errors());
+    assert!(matches!(
+        compiled.emit_pdf().unwrap_err(),
+        crate::error::F10Error::EmitBlocked { error_count } if error_count.get() == 1
+    ));
+}
+
+#[test]
+fn s10_image_exif_swapped_aspect_containers_and_zero_area_slot() {
+    use crate::images::ImageAssets;
+    use crate::test_support::image_fixtures::{TiffByteOrder, make_jpeg_with_orientation};
+
+    let fonts = default_latin_fonts();
+    let mut images = ImageAssets::new();
+    // Raw 4x2: Normal stays 4x2 (2:1); Rotate90Cw swaps to 2x4 (1:2).
+    images.insert(
+        "normal",
+        make_jpeg_with_orientation(4, 2, TiffByteOrder::Little, 1),
+    );
+    images.insert(
+        "rot90",
+        make_jpeg_with_orientation(4, 2, TiffByteOrder::Big, 6),
+    );
+
+    let doc = base_doc(
+        600.0,
+        500.0,
+        json!([{
+            "type": "page",
+            "size": { "width": 600.0, "height": 500.0 },
+            "root": {
+                "type": "layer",
+                "children": [
+                    // Full-bleed stretched background image in layer (Tight x Tight)
+                    {
+                        "align": "stretch",
+                        "valign": "stretch",
+                        "node": { "type": "image", "key": "normal", "fit": "cover", "label": "bg-layer" }
+                    },
+                    // Corner logo in layer (Loose x Loose inside box width=80)
+                    {
+                        "align": "end",
+                        "valign": "start",
+                        "inset": { "top": 12.0, "right": 16.0, "bottom": 0.0, "left": 0.0 },
+                        "node": {
+                            "type": "box",
+                            "width": 80.0,
+                            "child": { "type": "image", "key": "normal", "label": "corner-logo" }
+                        }
+                    },
+                    // Grid with EXIF-rotated vs normal images in auto row + zero-area slot
+                    {
+                        "align": "start",
+                        "valign": "end",
+                        "inset": { "top": 0.0, "right": 0.0, "bottom": 10.0, "left": 10.0 },
+                        "node": {
+                            "type": "grid",
+                            "columns": [
+                                { "type": "pt", "value": 100.0 },
+                                { "type": "pt", "value": 100.0 },
+                                { "type": "pt", "value": 0.0 }
+                            ],
+                            "children": [
+                                { "node": { "type": "image", "key": "normal", "label": "grid-normal" } },
+                                { "node": { "type": "image", "key": "rot90", "label": "grid-rot90" } },
+                                { "node": { "type": "image", "key": "normal", "fit": "fill", "label": "grid-zero" } }
+                            ]
+                        }
+                    }
+                ]
+            }
+        }]),
+    );
+
+    let (bound, out) = layout_value_with_images(&doc, &fonts, &images);
+    assert!(out.diagnostics.is_empty(), "got {:?}", out.diagnostics);
+
+    // Full-bleed 600x500 with 2:1 cover -> draw_rect 1000x500 centered at x = -200
+    let bg = node_by_label(&bound, &out, "bg-layer");
+    assert_rect_approx(bg.rect, rect(0.0, 0.0, 600.0, 500.0));
+    assert_rect_approx(image_draw_rect_of(bg), rect(-200.0, 0.0, 1000.0, 500.0));
+
+    // Corner logo: 80x40 positioned at top-right (600 - 16 - 80 = 504, y = 12)
+    let corner = node_by_label(&bound, &out, "corner-logo");
+    assert_rect_approx(corner.rect, rect(504.0, 12.0, 80.0, 40.0));
+
+    // Grid auto row: normal 4x2 at width 100 -> 100x50; rot90 (swapped 2x4) at width 100 -> 100x200!
+    let grid_normal = node_by_label(&bound, &out, "grid-normal");
+    assert_eq!(grid_normal.rect.size(), size(100.0, 50.0));
+    let grid_rot90 = node_by_label(&bound, &out, "grid-rot90");
+    assert_eq!(grid_rot90.rect.size(), size(100.0, 200.0));
+
+    // Zero-area slot produces zero-sized draw_rect.
+    let grid_zero = node_by_label(&bound, &out, "grid-zero");
+    assert_eq!(grid_zero.rect.size(), Size::ZERO);
+    assert_eq!(image_draw_rect_of(grid_zero).size(), Size::ZERO);
 }
