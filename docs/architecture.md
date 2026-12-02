@@ -156,20 +156,20 @@ Ports the battle-tested `f12` financial chart architecture incrementally into an
 
 - **Unified named theme map (`Document.themes` + `defaultTheme`):** Every entry in `Document.themes` is a complete, self-contained `Theme` JSON object (zero hidden defaults in `f10-core`) composed of four uniform open registries plus optional chart styling:
   - `colors: IndexMap<ColorId, Color>` (semantic palette defined by the preset/author, e.g., `bg`, `surface`, `ink`, `primary`, `accent`, `border`, without hardcoding domain color role names in core; `ColorId` keys forbid leading `#` and `Theme.colors` values are strictly `#RRGGBB`/`#RRGGBBAA` hex literals—zero token aliases—so Pass 1 parses node color refs disjointly into `ColorSpec::Token(ColorId) | ColorSpec::Literal(Rgba)`),
-  - `fonts: IndexMap<FontRoleId, Vec<String>>` (ordered font stacks per role, e.g., `sans`, `mono`; default preset themes list only bundled Latin families so strict Pass 2 `UNKNOWN_FONT_FAMILY` checks pass without loading optional CJK fonts, while outer SDK helpers such as `withFallbackFonts(...)` append CJK/custom families alongside loading font bytes into `FontSet`),
+  - `fonts: IndexMap<FontRoleId, Vec<String>>` (ordered font stacks per role, e.g., `sans`, `mono`; default preset themes list only bundled Latin families so strict Pass 2 `UNKNOWN_FONT_FAMILY` checks pass without loading optional CJK fonts, while outer SDK helpers provide pure role-checked deduplicating `appendFallbackFonts(base, fallbacks)` and S17 host-side `withFallbackFonts(...)` alongside loading font bytes into `FontSet`),
   - `textStyles: IndexMap<TextStyleId, TextStyle>` (`fontRole`, `size`, `weight`, `italic`, explicit `pt` `leading` so `sup` never perturbs line spacing, `letterSpacing`, `color`, `strongWeight`, `strongColor`, `linkColor`, `linkUnderline`, `tnum`; zero `uppercase` transform in core),
   - `tableStyles: IndexMap<TableStyleId, TableStyle>`,
   - `chart?: ChartTheme` (optional light-/dark-surface-safe chart styling: `series[]`, legend card fill/border, marker halos, forecast zone fill, data-label contrast, compact thresholds—validated present in Pass 1 only when a `chart` renders under that theme, keeping non-chart themes minimal and M3 strictly additive).
   Spacing and radii design scales live strictly in outer TS presets/SDK, keeping core node geometry pure numeric `pt`.
-- **Bidirectional scoped theme switching:** Pages and `box` containers switch themes via `theme: ThemeId` referencing any entry in `Document.themes` (e.g., `"dark"`, `"accent"`, or switching a card inside a dark slide back to `defaultTheme`), validated in Pass 1 (`box.theme` activates *before* resolving `box.fill` and `box.stroke`). Outer SDKs provide `extendTheme(base, patch)` so users derive scoped themes ergonomically without partial-merge schemas in Rust or duplicated JSON blobs per slide.
+- **Bidirectional scoped theme switching:** Pages and `box` containers switch themes via `theme: ThemeId` referencing any entry in `Document.themes` (e.g., `"dark"`, `"accent"`, or switching a card inside a dark slide back to `defaultTheme`), validated in Pass 1 (`box.theme` activates *before* resolving `box.fill` and `box.stroke`). Outer SDKs provide pure `theme(input)` (lowering table-style shorthands) and immutable `extendTheme(base, patch)` (deep cloning, explicit `null` clearing of inherited optional properties, and completeness validation for newly added `textStyles`/`tableStyles`) so users derive scoped themes ergonomically without partial-merge schemas in Rust or duplicated JSON blobs per slide.
 - Real sRGB + RGBA alpha, `Fill::Solid(ColorSpec) | Fill::LinearGradient { start, end, stops }` (normalized `[0, 1] x [0, 1]` box coordinates with `start != end` and `stops.len() >= 2` non-decreasing `ColorSpec` stops in `0.0..=1.0` so gradients adapt cleanly under scoped `theme` switching; natively drawn by `krilla` for photo scrims and cover accents), and native `box` `opacity`.
 
 ### 6.4 Zero-framework preset plugins & `f8` adapter (the `f8` guardrail lesson)
 
 Raw primitives alone invite messy layouts (especially from AI agents), while domain-hardcoded cores become rigid dead ends. Because `DocumentSpec` JSON is style- and domain-agnostic, the IR itself serves as the plugin boundary—requiring **zero runtime plugin registry, lifecycle hooks, or custom core AST nodes**:
 
-- **External-consumer preset contract (`BuiltDocument`):** Any first-party or third-party preset is a plain TypeScript package consuming strictly public `f10` SDK exports and shipping up to four plain artifacts: `Theme` JSON(s), pure authoring builders lowering to `Node`/`Page`/`DocumentSpec`, optional pre-compile domain checks returning the core `Diagnostic` shape, and an optional preset-specific agent skill/craft guide.
-- **Unified TS/CLI envelope:** TS `compile()` and CLI `f10 check` / `f10 render` accept either a raw `DocumentSpec` or a lightweight `BuiltDocument` (`{ spec: DocumentSpec, assets?: AssetManifest, diagnostics?: readonly Diagnostic[] }`), automatically hydrating preset/deck `ImageAssets` and merging pre-compile preset diagnostics into the TS `CompiledDocument` wrapper so `diagnostics()`, `summary()`, `f10 check`, strict `emitPdf()` (refusing emission on preset hard errors uniformly with core errors), and permissive `emitDebugPdf()` treat preset and core diagnostics identically.
+- **External-consumer preset contract (`BuiltDocument`):** Any first-party or third-party preset is a plain TypeScript package consuming strictly public `f10` SDK exports and shipping up to four plain artifacts: `Theme` JSON(s), pure authoring builders lowering to `Node`/`Page`/`DocumentSpec`, optional pre-compile domain checks returning the core `Diagnostic` shape (using open `DiagnosticCode = CoreDiagnosticCode | (string & {})` alongside the 7 `CORE_DIAGNOSTIC_CODES`), and an optional preset-specific agent skill/craft guide.
+- **Unified TS/CLI envelope & pre-serialization boundary:** TS `compile()` and CLI `f10 check` / `f10 render` accept `DocumentInput = DocumentSpec | BuiltDocument` (`{ spec: DocumentSpec, assets?: AssetManifest, diagnostics?: readonly Diagnostic[] }`, constructed via `builtDocument()` and discriminated via `isBuiltDocument()`), with discriminated `AssetSource` entries (`{ type: "bytes", bytes: Uint8Array }` via `assetBytes()` enforcing intrinsic `%TypedArray%.prototype` + detached/out-of-bounds RAB validation, or `{ type: "file", path: string }` via `assetFile()`), automatically hydrating preset/deck `ImageAssets` and merging pre-compile preset diagnostics into the TS `CompiledDocument` wrapper so `diagnostics()`, `summary()`, `f10 check`, strict `emitPdf()` (refusing emission on preset hard errors uniformly with core errors), and permissive `emitDebugPdf()` treat preset and core diagnostics identically. Before crossing into WASM, `assertFiniteDocumentSpec()` / `serializeDocumentSpec()` enforce `f32`-finite numbers and `-0 -> 0` normalization across the whole document tree with Pass-1-parity 0-based `astPath` (including `formatMapKey` escaping) and `F10Error` (matching `ERROR_CODES` 1:1 with conditional own-property `astPath`), while preserving unknown own properties (and `"__proto__"` keys via `Object.defineProperty`) so `f10-core` remains single source of truth for `deny_unknown_fields`.
 - **v1 reference plugin — `consulting` preset:** Ship `consulting` from day one as an isolated workspace package (`presets/consulting/`, depending strictly on public `f10` exports with zero internal core imports), proving third-party extensibility while porting `f12`'s battle-tested `16:9` and `4:5` consulting design onto primitives:
   - Structured `12x6` slide grids with continuous interior hairlines composed via single-side-owned per-side `box` strokes/padding (`gap: 0`), action headers, `exhibit` chart/table frames, source footers, TOC, hero/cover slides, financial non-breaking and uppercasing text rules, and TS-side bidirectional footnote parity checks emitted via `BuiltDocument.diagnostics`.
   - Canonical preset `Theme` JSON stored once so any future SDK shares identical visual tokens.
@@ -199,16 +199,34 @@ Verified via scratch probe (`parley 0.13` + `krilla 0.8` + `krilla-svg 0.8`: 100
 ```text
 <repo>/
 ├── Cargo.toml                  # Shared Rust workspace config & lints
-├── package.json                # Root TypeScript package
+├── package.json                # Root `f10` pure ESM package (zero runtime deps, `"exports": { ".": ... }`, Oxc `oxlint --type-aware` + `oxfmt` + `tsc` + `vitest`)
+├── pnpm-workspace.yaml         # Registers `["." , "presets/*"]` so presets consume `"f10": "workspace:*"` via public exports
+├── tsconfig.build.json         # Browser-safe ES2023 ESM build (`"types": []` forbidding `node:*`/WASM imports in pure core)
 ├── crates/
 │   ├── f10-core/               # Pure in-memory compiler, parley shaper, layout solver, charts module, krilla PDF emitter (0 baked-in fonts)
 │   ├── f10-fonts/              # Optional default Latin font bytes (~800 KB; Instrument Sans + IBM Plex Mono)
 │   └── f10-wasm/               # Thin WASM bindings (`--target web` pure ESM, zero fs I/O; `src/{lib,bridge,error}.rs`; JSON-string + `Uint8Array` boundary; `default = ["bundled-fonts", "svg"]`)
-├── ts/                         # Core TypeScript SDK: fluent builders, BuiltDocument contract, asset/font loader, f8 adapter, CLI, core agent skill
+├── ts/                         # Core TypeScript SDK (`src/` pure browser-safe builders + S17+ runtime/loader/f8/CLI, `tests/` Vitest suites)
 ├── presets/
 │   └── consulting/             # Isolated preset plugin package (consumes strictly public `f10` exports: themes, builders, footnote checks, preset skill)
 └── docs/
     └── architecture.md
+```
+
+### `ts/src/` module layout (S16 pure browser-safe SDK)
+
+```text
+ts/src/
+├── errors.ts                   # S16: 32 ERROR_CODES (1:1 f10-core), F10Error (conditional own astPath), guards
+├── diagnostics.ts              # S16: 7 CORE_DIAGNOSTIC_CODES, open DiagnosticCode, Severity, Diagnostic
+├── audit.ts                    # S16: Shared Pass 4 & font wire DTOs (FontFaceInfo, DocumentSummary, PageSummary, MarkdownOptions, DebugPdfOptions)
+├── spec.ts                     # S16: Canonical readonly DocumentSpec / NodeSpec / InlineSpec / ThemeSpec / TableSpec DTOs (1:1 f10-core)
+├── validate.ts                 # S16: formatMapKey, defineDataProperty, generic finite/-0/cycle tree walker (assertFiniteDocumentSpec, serializeDocumentSpec), sub-spec union normalizers
+├── built.ts                    # S16: Discriminated AssetSource (assetBytes, assetFile), BuiltDocument, DocumentInput, isBuiltDocument
+├── shorthands.ts               # S16: Shared EdgesInput, FillInput, CellFillInput, BoxStrokeInput lowering
+├── theme.ts                    # S16: theme, immutable extendTheme (null optional clearing), appendFallbackFonts
+├── builders.ts                 # S16: PAGE_SIZES/pageSize, pure functional builders (document, page, containers, leaves, inlines, spacers, springs, slots, tracks, borders)
+└── index.ts                    # S16: Public barrel export (omitting internal normalizers and defineDataProperty)
 ```
 
 ### `f10-core` module layout & visibility boundaries

@@ -1,0 +1,58 @@
+/**
+ * Shared S16/S17 wire types mirroring `f10-core` font and Pass 4 audit JSON contracts.
+ */
+
+export type FontSlant = "normal" | "italic" | "oblique";
+
+export interface FontFaceInfo {
+  readonly id: number;
+  readonly blobId: number;
+  readonly faceIndex: number;
+  readonly family: string;
+  readonly weight: number;
+  readonly slant: FontSlant;
+}
+
+export type MarkdownView = "layout";
+
+export type WrapperDisplay = "collapsed" | "expanded";
+
+export type PageSelector = number | string;
+
+export interface MarkdownOptions {
+  readonly pages?: readonly PageSelector[];
+  readonly wrappers?: WrapperDisplay;
+}
+
+export interface DebugPdfOptions {
+  readonly pages?: readonly PageSelector[];
+  readonly wrappers?: WrapperDisplay;
+}
+
+export interface Size {
+  readonly width: number;
+  readonly height: number;
+}
+
+export interface PageSummary {
+  readonly page: number;
+  readonly pageId?: string;
+  readonly pageNumber: string;
+  readonly bookmark?: string;
+  readonly theme: string;
+  readonly size: Size;
+  readonly nodeCount: number;
+  readonly errorCount: number;
+  readonly warningCount: number;
+}
+
+export interface DocumentSummary {
+  readonly title?: string;
+  readonly pageCount: number;
+  readonly nodeCount: number;
+  readonly errorCount: number;
+  readonly warningCount: number;
+  readonly canEmitPdf: boolean;
+  readonly diagnosticsByCode: Readonly<Record<string, number>>;
+  readonly pages: readonly PageSummary[];
+}

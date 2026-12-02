@@ -1,0 +1,6 @@
+packages:
+  - "."
+  - "presets/*"
+
+allowBuilds:
+  esbuild: false
