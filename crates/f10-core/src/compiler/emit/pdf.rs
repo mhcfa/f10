@@ -24,6 +24,7 @@ use krilla::{Document, SerializeSettings};
 
 #[cfg(feature = "svg")]
 use crate::compiler::bind::ImageAssetId;
+use crate::compiler::bind::table::{BoundTable, BoundTableBorder};
 use crate::compiler::bind::{
     BoundBox, BoundBoxStroke, BoundDocument, BoundFill, BoundImage, BoundList, BoundListItem,
     BoundListMarker, BoundNode, BoundRule, BoundRunStyle, BoundStrokeSide, BoundText,
@@ -31,6 +32,7 @@ use crate::compiler::bind::{
 #[cfg(feature = "svg")]
 use crate::compiler::emit::svg::{SvgDrawRequest, paint_svg_image};
 use crate::compiler::ingest::{ValidatedGridItems, ValidatedLinkTarget, ValidatedMetadata};
+use crate::compiler::layout::table::LaidOutTable;
 use crate::compiler::layout::{LaidOutDocument, LaidOutList, LaidOutListMarker, LaidOutNodeKind};
 use crate::error::F10Error;
 use crate::fonts::FontSet;
@@ -114,6 +116,15 @@ impl ClipBounds {
             Self::Empty | Self::Unclipped => None,
         }
     }
+}
+
+struct TableBorderBand {
+    direction: Direction,
+    origin_f64: f64,
+    span_start_f64: f64,
+    span_end_f64: f64,
+    span_len_f64: f64,
+    border: BoundTableBorder,
 }
 
 struct EmitContext<'a, 's> {
@@ -344,6 +355,7 @@ impl EmitContext<'_, '_> {
                 | LaidOutNodeKind::Grid
                 | LaidOutNodeKind::Layer
                 | LaidOutNodeKind::List(_)
+                | LaidOutNodeKind::Table(_)
                 | LaidOutNodeKind::Image { .. }
                 | LaidOutNodeKind::Rule => Err(F10Error::PdfEmitFailed {
                     reason: format!("layout kind mismatch for text node {node_id}"),
@@ -363,9 +375,30 @@ impl EmitContext<'_, '_> {
                 | LaidOutNodeKind::Grid
                 | LaidOutNodeKind::Layer
                 | LaidOutNodeKind::Text(_)
+                | LaidOutNodeKind::Table(_)
                 | LaidOutNodeKind::Image { .. }
                 | LaidOutNodeKind::Rule => Err(F10Error::PdfEmitFailed {
                     reason: format!("layout kind mismatch for list node {node_id}"),
+                }),
+            },
+            BoundNode::Table(bound_table) => match &laid_out_node.kind {
+                LaidOutNodeKind::Table(laid_out_table) => self.paint_table(
+                    node_id,
+                    bound_table,
+                    laid_out_table,
+                    laid_out_node.rect,
+                    clip_bounds,
+                ),
+                LaidOutNodeKind::Box { .. }
+                | LaidOutNodeKind::Stack
+                | LaidOutNodeKind::Row
+                | LaidOutNodeKind::Grid
+                | LaidOutNodeKind::Layer
+                | LaidOutNodeKind::Text(_)
+                | LaidOutNodeKind::List(_)
+                | LaidOutNodeKind::Image { .. }
+                | LaidOutNodeKind::Rule => Err(F10Error::PdfEmitFailed {
+                    reason: format!("layout kind mismatch for table node {node_id}"),
                 }),
             },
             BoundNode::Image(bound_image) => match &laid_out_node.kind {
@@ -379,6 +412,7 @@ impl EmitContext<'_, '_> {
                 | LaidOutNodeKind::Layer
                 | LaidOutNodeKind::Text(_)
                 | LaidOutNodeKind::List(_)
+                | LaidOutNodeKind::Table(_)
                 | LaidOutNodeKind::Rule => Err(F10Error::PdfEmitFailed {
                     reason: format!("layout kind mismatch for image node {node_id}"),
                 }),
@@ -628,6 +662,247 @@ impl EmitContext<'_, '_> {
         }
 
         Ok(())
+    }
+
+    fn paint_table(
+        &mut self,
+        node_id: NodeId,
+        bound_table: &BoundTable,
+        laid_out_table: &LaidOutTable,
+        rect: Rect,
+        clip_bounds: ClipBounds,
+    ) -> Result<(), F10Error> {
+        if bound_table.rows.len() != laid_out_table.rows.len() {
+            return Err(F10Error::PdfEmitFailed {
+                reason: format!(
+                    "table row count mismatch for node {node_id}: bound has {} rows, layout has {}",
+                    bound_table.rows.len(),
+                    laid_out_table.rows.len()
+                ),
+            });
+        }
+        for (row_idx, (bound_row, laid_out_row)) in bound_table
+            .rows
+            .iter()
+            .zip(&laid_out_table.rows)
+            .enumerate()
+        {
+            if bound_row.cells.len() != laid_out_row.cells.len() {
+                return Err(F10Error::PdfEmitFailed {
+                    reason: format!(
+                        "table row {row_idx} cell count mismatch for node {node_id}: bound has {} cells, layout has {}",
+                        bound_row.cells.len(),
+                        laid_out_row.cells.len()
+                    ),
+                });
+            }
+        }
+
+        let table_x = rect.x().get();
+        let table_y = rect.y().get();
+        if !table_x.is_finite() || !table_y.is_finite() {
+            return Err(F10Error::PdfEmitFailed {
+                reason: format!(
+                    "non-finite table origin ({table_x}, {table_y}) for node {node_id}"
+                ),
+            });
+        }
+        let table_x_f64 = f64::from(table_x);
+        let table_y_f64 = f64::from(table_y);
+        let page_flip = Transform::from_row(1.0, 0.0, 0.0, -1.0, 0.0, self.page_height);
+
+        // Layer 1: cell fills (solid or cell-local linear gradient).
+        for (bound_row, laid_out_row) in bound_table.rows.iter().zip(&laid_out_table.rows) {
+            for (bound_cell, laid_out_cell) in bound_row.cells.iter().zip(&laid_out_row.cells) {
+                let Some(fill) = &bound_cell.fill else {
+                    continue;
+                };
+                let cx = (table_x_f64 + f64::from(laid_out_cell.rect.x().get())) as f32;
+                let cy = (table_y_f64 + f64::from(laid_out_cell.rect.y().get())) as f32;
+                let cw = laid_out_cell.rect.width().get();
+                let ch = laid_out_cell.rect.height().get();
+                if !cx.is_finite() || !cy.is_finite() || !cw.is_finite() || !ch.is_finite() {
+                    return Err(F10Error::PdfEmitFailed {
+                        reason: format!(
+                            "table cell fill rect ({cx}, {cy}, {cw} x {ch}) for node {node_id} overflows PDF coordinate space"
+                        ),
+                    });
+                }
+                if cw <= 0.0 || ch <= 0.0 {
+                    continue;
+                }
+                let Some(krilla_rect) = KrillaRect::from_xywh(cx, cy, cw, ch)
+                    .filter(|r| r.transform(page_flip).is_some())
+                else {
+                    return Err(F10Error::PdfEmitFailed {
+                        reason: format!(
+                            "table cell fill rect ({cx}, {cy}, {cw} x {ch}) for node {node_id} overflows PDF coordinate space"
+                        ),
+                    });
+                };
+                self.page_bbox = union_page_bbox(
+                    self.page_bbox,
+                    krilla_rect,
+                    page_flip,
+                    &format!("table cell fill (node {node_id})"),
+                )?;
+                let mut pb = PathBuilder::new();
+                pb.push_rect(krilla_rect);
+                let Some(path) = pb.finish() else {
+                    return Err(F10Error::PdfEmitFailed {
+                        reason: format!(
+                            "failed to build table cell fill path ({cx}, {cy}, {cw} x {ch}) for node {node_id}"
+                        ),
+                    });
+                };
+                let Some(krilla_fill) = make_fill(fill, cx, cy, cw, ch) else {
+                    return Err(F10Error::PdfEmitFailed {
+                        reason: format!(
+                            "failed to build table cell fill paint ({cx}, {cy}, {cw} x {ch}) for node {node_id}"
+                        ),
+                    });
+                };
+                self.surface.set_stroke(None);
+                self.surface.set_fill(Some(krilla_fill));
+                self.surface.draw_path(&path);
+            }
+        }
+
+        // Layer 2: segmented interior vertical `colRule`s (painted beneath horizontal rules).
+        for vrule in &laid_out_table.vertical_rules {
+            let y1_f64 = table_y_f64 + f64::from(vrule.y_start.get());
+            let y2_f64 = table_y_f64 + f64::from(vrule.y_end.get());
+            self.paint_checked_table_border_band(
+                node_id,
+                TableBorderBand {
+                    direction: Direction::Vertical,
+                    origin_f64: table_x_f64 + f64::from(vrule.x.get()),
+                    span_start_f64: y1_f64,
+                    span_end_f64: y2_f64,
+                    span_len_f64: y2_f64 - y1_f64,
+                    border: vrule.border,
+                },
+                page_flip,
+            )?;
+        }
+
+        // Layer 3: collapsed horizontal rules (painted over vertical `colRule`s).
+        for hrule in &laid_out_table.horizontal_rules {
+            let seg_w_f64 = f64::from(hrule.width.get());
+            self.paint_checked_table_border_band(
+                node_id,
+                TableBorderBand {
+                    direction: Direction::Horizontal,
+                    origin_f64: table_y_f64 + f64::from(hrule.y.get()),
+                    span_start_f64: table_x_f64,
+                    span_end_f64: table_x_f64 + seg_w_f64,
+                    span_len_f64: seg_w_f64,
+                    border: hrule.border,
+                },
+                page_flip,
+            )?;
+        }
+
+        // Layer 4: cell text & links (propagating `clip_bounds`).
+        for (bound_row, laid_out_row) in bound_table.rows.iter().zip(&laid_out_table.rows) {
+            for (bound_cell, laid_out_cell) in bound_row.cells.iter().zip(&laid_out_row.cells) {
+                let text_x = (table_x_f64 + f64::from(laid_out_cell.text_origin.x.get())) as f32;
+                let text_y = (table_y_f64 + f64::from(laid_out_cell.text_origin.y.get())) as f32;
+                if !text_x.is_finite() || !text_y.is_finite() {
+                    return Err(F10Error::PdfEmitFailed {
+                        reason: format!(
+                            "table cell text origin ({text_x}, {text_y}) for node {node_id} overflows PDF coordinate space"
+                        ),
+                    });
+                }
+                self.paint_paragraph(
+                    &laid_out_cell.paragraph,
+                    text_x,
+                    text_y,
+                    &bound_cell.links,
+                    clip_bounds,
+                    |run_idx| {
+                        bound_cell
+                            .runs
+                            .get(run_idx)
+                            .map(|run| (run.style, run.link_index))
+                            .ok_or_else(|| F10Error::PdfEmitFailed {
+                                reason: format!(
+                                    "glyph run index {run_idx} out of bounds for {} bound table cell runs",
+                                    bound_cell.runs.len()
+                                ),
+                            })
+                    },
+                )?;
+            }
+        }
+
+        Ok(())
+    }
+
+    fn paint_checked_table_border_band(
+        &mut self,
+        node_id: NodeId,
+        band: TableBorderBand,
+        page_flip: Transform,
+    ) -> Result<(), F10Error> {
+        let axis_name = match band.direction {
+            Direction::Horizontal => "horizontal",
+            Direction::Vertical => "vertical",
+        };
+        let thickness_f64 = band.border.thickness_f64();
+        if !band.origin_f64.is_finite()
+            || !band.span_start_f64.is_finite()
+            || !band.span_end_f64.is_finite()
+            || !band.span_len_f64.is_finite()
+            || !thickness_f64.is_finite()
+        {
+            return Err(F10Error::PdfEmitFailed {
+                reason: format!(
+                    "table {axis_name} border for node {node_id} overflows PDF coordinate space"
+                ),
+            });
+        }
+        if band.span_len_f64 <= 0.0 || thickness_f64 <= 0.0 {
+            return Ok(());
+        }
+        let (band_x, band_y, band_w, band_h) = match band.direction {
+            Direction::Horizontal => (
+                band.span_start_f64 as f32,
+                band.origin_f64 as f32,
+                band.span_len_f64 as f32,
+                thickness_f64 as f32,
+            ),
+            Direction::Vertical => (
+                band.origin_f64 as f32,
+                band.span_start_f64 as f32,
+                thickness_f64 as f32,
+                band.span_len_f64 as f32,
+            ),
+        };
+        let Some(band_rect) = KrillaRect::from_xywh(band_x, band_y, band_w, band_h)
+            .filter(|r| r.transform(page_flip).is_some())
+        else {
+            return Err(F10Error::PdfEmitFailed {
+                reason: format!(
+                    "table {axis_name} border band ({band_x}, {band_y}, {band_w} x {band_h}) for node {node_id} overflows PDF coordinate space"
+                ),
+            });
+        };
+        self.page_bbox = union_page_bbox(
+            self.page_bbox,
+            band_rect,
+            page_flip,
+            &format!("table {axis_name} border (node {node_id})"),
+        )?;
+        paint_table_border_band(
+            self.surface,
+            band.direction,
+            band.origin_f64,
+            band.span_start_f64 as f32,
+            band.span_end_f64 as f32,
+            band.border,
+        )
     }
 
     fn paint_paragraph<F>(
@@ -1209,6 +1484,67 @@ fn resolve_link_target(
                 )
                 .into(),
             ))
+        }
+    }
+}
+
+fn paint_table_border_band(
+    surface: &mut Surface<'_>,
+    direction: Direction,
+    band_origin_f64: f64,
+    span_start: f32,
+    span_end: f32,
+    border: BoundTableBorder,
+) -> Result<(), F10Error> {
+    let mut draw_at = |center_f64: f64, side: BoundStrokeSide| -> Result<(), F10Error> {
+        let center = center_f64 as f32;
+        if !center.is_finite() {
+            return Err(F10Error::PdfEmitFailed {
+                reason: format!("table border center coordinate ({center_f64}) overflows f32"),
+            });
+        }
+        let (start, end) = match direction {
+            Direction::Horizontal => ((span_start, center), (span_end, center)),
+            Direction::Vertical => ((center, span_start), (center, span_end)),
+        };
+        draw_line_segment(surface, start, end, side)
+    };
+
+    match border {
+        BoundTableBorder::Solid { weight, color } => draw_at(
+            band_origin_f64 + 0.5 * f64::from(weight.get()),
+            BoundStrokeSide {
+                weight,
+                color,
+                style: StrokeStyle::Solid,
+            },
+        ),
+        BoundTableBorder::Dashed { weight, color } => draw_at(
+            band_origin_f64 + 0.5 * f64::from(weight.get()),
+            BoundStrokeSide {
+                weight,
+                color,
+                style: StrokeStyle::Dashed,
+            },
+        ),
+        BoundTableBorder::Dotted { weight, color } => draw_at(
+            band_origin_f64 + 0.5 * f64::from(weight.get()),
+            BoundStrokeSide {
+                weight,
+                color,
+                style: StrokeStyle::Dotted,
+            },
+        ),
+        BoundTableBorder::Double { weight, gap, color } => {
+            let w_f64 = f64::from(weight.get());
+            let g_f64 = f64::from(gap.get());
+            let side = BoundStrokeSide {
+                weight,
+                color,
+                style: StrokeStyle::Solid,
+            };
+            draw_at(band_origin_f64 + 0.5 * w_f64, side)?;
+            draw_at(band_origin_f64 + 1.5 * w_f64 + g_f64, side)
         }
     }
 }

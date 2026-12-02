@@ -1,5 +1,6 @@
 //! Pass 1 ingest output: validated, `NodeId`-indexed internal AST.
 
+pub(crate) mod table;
 mod url;
 mod validate;
 
@@ -10,12 +11,13 @@ use std::num::NonZeroU32;
 
 use indexmap::IndexMap;
 
+use crate::compiler::ingest::table::{ValidatedTable, ValidatedTableStyle};
 use crate::error::F10Error;
 use crate::geometry::{Pt, Size};
 use crate::id::NodeId;
 use crate::spec::{
     Align, AssetKey, ColorId, ColorSpec, Direction, DocumentSpec, FontRoleId, ImageFit, Justify,
-    PageId, Rgba, StrokeStyle, TextAlign, TextStyleId, ThemeId,
+    PageId, Rgba, StrokeStyle, TableStyleId, TextAlign, TextStyleId, ThemeId,
 };
 
 /// Parses canonical `DocumentSpec` JSON and validates all Pass 1 invariants.
@@ -88,12 +90,13 @@ pub(crate) struct ValidatedMetadata {
     pub keywords: Vec<String>,
 }
 
-/// Validated theme entry with parsed RGBA colors, non-empty font stacks, and text styles.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Validated theme entry with parsed RGBA colors, non-empty font stacks, text styles, and table styles.
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ValidatedTheme {
     pub colors: IndexMap<ColorId, Rgba>,
     pub fonts: IndexMap<FontRoleId, Vec<String>>,
     pub text_styles: IndexMap<TextStyleId, ValidatedTextStyle>,
+    pub table_styles: IndexMap<TableStyleId, ValidatedTableStyle>,
 }
 
 /// Validated named text style.
@@ -171,6 +174,7 @@ pub(crate) enum ValidatedNode {
     Layer(ValidatedLayer),
     Text(ValidatedText),
     List(ValidatedList),
+    Table(ValidatedTable),
     Image(ValidatedImage),
     Rule(ValidatedRule),
 }

@@ -5,6 +5,7 @@ use std::hash::{Hash, Hasher};
 
 use indexmap::{Equivalent, IndexMap};
 
+use crate::compiler::bind::table::{bind_table, bind_table_style};
 use crate::compiler::bind::{
     BoundBox, BoundBoxStroke, BoundBoxStrokeSides, BoundDocument, BoundFill, BoundFontFamily,
     BoundFontStack, BoundGradientStop, BoundImage, BoundImageAsset, BoundIndexedNode, BoundList,
@@ -23,28 +24,31 @@ use crate::error::{F10Error, NestedInlineKind};
 use crate::fonts::FontSet;
 use crate::id::FontFaceId;
 use crate::images::{ImageAssets, decode_image};
-use crate::spec::{AssetKey, ColorId, ColorSpec, FontRoleId, Rgba, TextStyleId, ThemeId};
+use crate::spec::{
+    AssetKey, ColorId, ColorSpec, FontRoleId, Rgba, TableStyleId, TextStyleId, ThemeId,
+};
 
 /// Stack-linked AST path node avoiding heap allocations on the Pass 2 success path.
 #[derive(Clone, Copy)]
-enum PathNode<'a> {
+pub(crate) enum PathNode<'a> {
     Root(&'a str),
     Page(usize),
     TextStyle(&'a ThemeId, &'a TextStyleId),
+    TableStyle(&'a ThemeId, &'a TableStyleId),
     Field(&'a PathNode<'a>, &'a str),
     Index(&'a PathNode<'a>, usize),
 }
 
 impl<'a> PathNode<'a> {
-    fn field<'b>(&'b self, name: &'b str) -> PathNode<'b> {
+    pub(super) fn field<'b>(&'b self, name: &'b str) -> PathNode<'b> {
         PathNode::Field(self, name)
     }
 
-    fn index<'b>(&'b self, idx: usize) -> PathNode<'b> {
+    pub(super) fn index<'b>(&'b self, idx: usize) -> PathNode<'b> {
         PathNode::Index(self, idx)
     }
 
-    fn to_path_string(self) -> String {
+    pub(super) fn to_path_string(self) -> String {
         let mut out = String::new();
         self.write_to(&mut out);
         out
@@ -59,6 +63,11 @@ impl<'a> PathNode<'a> {
             Self::TextStyle(theme_id, style_id) => {
                 let theme_path = format_map_key("themes", theme_id.as_str());
                 let styles_root = format!("{theme_path}.textStyles");
+                out.push_str(&format_map_key(&styles_root, style_id.as_str()));
+            }
+            Self::TableStyle(theme_id, style_id) => {
+                let theme_path = format_map_key("themes", theme_id.as_str());
+                let styles_root = format!("{theme_path}.tableStyles");
                 out.push_str(&format_map_key(&styles_root, style_id.as_str()));
             }
             Self::Field(parent, field) => {
@@ -190,29 +199,30 @@ impl ImageAssetInterner {
     }
 }
 
-enum ActiveLink<'a> {
+pub(super) enum ActiveLink<'a> {
     None,
     Pending(&'a ValidatedLinkTarget),
     Allocated(usize),
 }
 
-struct PageNumberContext<'a> {
-    page_number: &'a str,
-    total_pages: &'a str,
-    pages: &'a [BoundPage],
+/// Static page numbering context shared across Pass 2 text, list, and table binding.
+pub(crate) struct PageNumberContext<'a> {
+    pub(crate) page_number: &'a str,
+    pub(crate) total_pages: &'a str,
+    pub(crate) pages: &'a [BoundPage],
 }
 
-struct InlineBindContext<'a> {
-    theme_id: &'a ThemeId,
-    theme: &'a BoundTheme,
-    text_style: &'a BoundTextStyle,
-    page_ctx: &'a PageNumberContext<'a>,
+pub(super) struct InlineBindContext<'a> {
+    pub(super) theme_id: &'a ThemeId,
+    pub(super) theme: &'a BoundTheme,
+    pub(super) text_style: &'a BoundTextStyle,
+    pub(super) page_ctx: &'a PageNumberContext<'a>,
 }
 
 #[derive(Default)]
-struct InlineRunSink {
-    runs: Vec<BoundTextRun>,
-    links: Vec<ValidatedLinkTarget>,
+pub(super) struct InlineRunSink {
+    pub(super) runs: Vec<BoundTextRun>,
+    pub(super) links: Vec<ValidatedLinkTarget>,
 }
 
 impl InlineRunSink {
@@ -353,6 +363,20 @@ pub(super) fn bind_document(
                     &page_ctx,
                 )?)
             }
+            ValidatedNode::Table(validated_table) => {
+                let page_ctx = PageNumberContext {
+                    page_number: &page.page_number,
+                    total_pages: &total_pages,
+                    pages: &pages,
+                };
+                BoundNode::Table(bind_table(
+                    validated_table,
+                    active_theme_id,
+                    active_theme,
+                    node_path,
+                    &page_ctx,
+                )?)
+            }
             ValidatedNode::Image(validated_image) => {
                 let asset_id = image_interner.intern(
                     &validated_image.key,
@@ -435,11 +459,21 @@ fn bind_theme(
         bound_text_styles.insert(style_id.clone(), bound_style);
     }
 
-    Ok(BoundTheme {
+    let mut bound_theme = BoundTheme {
         colors: theme.colors.clone(),
         fonts: bound_fonts,
         text_styles: bound_text_styles,
-    })
+        table_styles: IndexMap::with_capacity(theme.table_styles.len()),
+    };
+
+    for (style_id, style) in &theme.table_styles {
+        let bound_style = bind_table_style(style, theme_id, &bound_theme, style_id)?;
+        bound_theme
+            .table_styles
+            .insert(style_id.clone(), bound_style);
+    }
+
+    Ok(bound_theme)
 }
 
 fn bind_text_style(
@@ -582,7 +616,7 @@ fn bind_rule(
     })
 }
 
-fn bind_fill(
+pub(super) fn bind_fill(
     fill: &ValidatedFill,
     theme_id: &ThemeId,
     colors: &IndexMap<ColorId, Rgba>,
@@ -853,7 +887,7 @@ fn bind_list_items(
     Ok(bound)
 }
 
-fn lookup_text_style<'a>(
+pub(super) fn lookup_text_style<'a>(
     theme: &'a BoundTheme,
     theme_id: &ThemeId,
     style_id: &TextStyleId,
@@ -869,7 +903,7 @@ fn lookup_text_style<'a>(
         })
 }
 
-fn run_style_from_text_style(text_style: &BoundTextStyle, color: Rgba) -> BoundRunStyle {
+pub(super) fn run_style_from_text_style(text_style: &BoundTextStyle, color: Rgba) -> BoundRunStyle {
     BoundRunStyle {
         font_stack: text_style.font_stack,
         size: text_style.size,
@@ -883,7 +917,7 @@ fn run_style_from_text_style(text_style: &BoundTextStyle, color: Rgba) -> BoundR
     }
 }
 
-fn bind_inlines(
+pub(super) fn bind_inlines(
     runs: &[ValidatedInline],
     runs_path: PathNode<'_>,
     ctx: &InlineBindContext<'_>,
@@ -1109,7 +1143,7 @@ fn lookup_theme<'a>(
     })
 }
 
-fn resolve_color(
+pub(super) fn resolve_color(
     spec: &ColorSpec,
     theme_id: &ThemeId,
     colors: &IndexMap<ColorId, Rgba>,

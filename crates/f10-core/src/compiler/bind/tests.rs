@@ -114,7 +114,8 @@ fn two_theme_base_doc(pages: Value) -> Value {
                         "linkUnderline": false,
                         "tnum": false
                     }
-                }
+                },
+                "tableStyles": {}
             },
             "dark": {
                 "colors": {
@@ -141,7 +142,8 @@ fn two_theme_base_doc(pages: Value) -> Value {
                         "linkUnderline": true,
                         "tnum": true
                     }
-                }
+                },
+                "tableStyles": {}
             }
         },
         "defaultTheme": "light",
@@ -1232,7 +1234,8 @@ fn scenario_4_hermetic_font_stack_case_folding_and_deterministic_interning() {
                         "leading": 14.0,
                         "color": "ink"
                     }
-                }
+                },
+                "tableStyles": {}
             },
             "dark": {
                 "colors": { "ink": "#f8fafc" },
@@ -1249,7 +1252,8 @@ fn scenario_4_hermetic_font_stack_case_folding_and_deterministic_interning() {
                         "leading": 14.0,
                         "color": "ink"
                     }
-                }
+                },
+                "tableStyles": {}
             }
         },
         "defaultTheme": "light",
@@ -1350,7 +1354,8 @@ fn scenario_5_fail_fast_unknown_font_family_and_deterministic_ordering() {
             "light": {
                 "colors": { "ink": "#111827" },
                 "fonts": { "sans": ["Arial", "Instrument Sans"] },
-                "textStyles": {}
+                "textStyles": {},
+                "tableStyles": {}
             }
         },
         "defaultTheme": "light",
@@ -1384,7 +1389,8 @@ fn scenario_5_fail_fast_unknown_font_family_and_deterministic_ordering() {
             "light": {
                 "colors": { "ink": "#111827" },
                 "fonts": { "sans": ["Instrument Sans", "Missing Fallback"] },
-                "textStyles": {}
+                "textStyles": {},
+                "tableStyles": {}
             }
         },
         "defaultTheme": "light",
@@ -1415,14 +1421,16 @@ fn scenario_5_fail_fast_unknown_font_family_and_deterministic_ordering() {
             "light": {
                 "colors": { "ink": "#111827" },
                 "fonts": { "sans": ["Instrument Sans"] },
-                "textStyles": {}
+                "textStyles": {},
+                "tableStyles": {}
             },
             "brand\"quote\\slash": {
                 "colors": { "ink": "#ffffff" },
                 "fonts": {
                     "mono\"role\\1": ["Instrument Sans", "NoSuchFont"]
                 },
-                "textStyles": {}
+                "textStyles": {},
+                "tableStyles": {}
             }
         },
         "defaultTheme": "light",
@@ -1454,7 +1462,8 @@ fn scenario_5_fail_fast_unknown_font_family_and_deterministic_ordering() {
                 "light": {
                     "colors": {},
                     "fonts": { "sans": [candidate] },
-                    "textStyles": {}
+                    "textStyles": {},
+                    "tableStyles": {}
                 }
             },
             "defaultTheme": "light",
@@ -1479,14 +1488,16 @@ fn scenario_5_fail_fast_unknown_font_family_and_deterministic_ordering() {
                     "roleB": ["Instrument Sans", "FirstMissing", "SecondMissing"],
                     "roleA": ["LaterRoleMissing"]
                 },
-                "textStyles": {}
+                "textStyles": {},
+                "tableStyles": {}
             },
             "alpha": {
                 "colors": {},
                 "fonts": {
                     "sans": ["LaterThemeMissing"]
                 },
-                "textStyles": {}
+                "textStyles": {},
+                "tableStyles": {}
             }
         },
         "defaultTheme": "alpha",
@@ -1532,7 +1543,8 @@ fn scenario_6_minimal_theme_with_empty_fonts_map_succeeds_on_empty_font_set() {
                     "line": "#0f172a"
                 },
                 "fonts": {},
-                "textStyles": {}
+                "textStyles": {},
+                "tableStyles": {}
             }
         },
         "defaultTheme": "minimal",
@@ -2515,4 +2527,283 @@ fn s10_scenarios_2_3_4_6_image_binding_fail_fast_dedup_determinism_exif_and_feat
         (asset_fallback.natural_width, asset_fallback.natural_height),
         (4.0, 2.0)
     );
+}
+
+#[test]
+fn s12_scenario_2_table_styles_binding_scoped_themes_static_tokens_and_lazy_links() {
+    use crate::compiler::bind::table::{BoundTableBorder, BoundTableRowKind};
+    use crate::spec::PageId;
+
+    let fonts = default_latin_fonts();
+    let mut doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "id": "summary",
+            "root": {
+                "type": "stack",
+                "children": [
+                    {
+                        "node": {
+                            "type": "table",
+                            "tableStyle": "lightFin",
+                            "label": "summary-tbl",
+                            "columns": [
+                                { "width": { "type": "auto" } },
+                                { "width": { "type": "fr", "weight": 1.0 }, "align": "end" }
+                            ],
+                            "headers": [{
+                                "cells": [
+                                    { "runs": [{ "type": "text", "text": "Metric" }] },
+                                    { "runs": [{ "type": "text", "text": "Ref" }] }
+                                ]
+                            }],
+                            "rows": [
+                                {
+                                    "cells": [
+                                        {
+                                            "runs": [
+                                                { "type": "text", "text": "P" },
+                                                { "type": "pageNumber" },
+                                                { "type": "text", "text": "/" },
+                                                { "type": "totalPages" },
+                                                { "type": "link", "href": "https://empty.example", "runs": [] }
+                                            ]
+                                        },
+                                        {
+                                            "runs": [
+                                                {
+                                                    "type": "link",
+                                                    "href": "https://example.com",
+                                                    "runs": [{ "type": "text", "text": "Ext" }]
+                                                },
+                                                {
+                                                    "type": "link",
+                                                    "href": "#appendix",
+                                                    "runs": [{ "type": "pageRef", "targetId": "appendix" }]
+                                                }
+                                            ]
+                                        }
+                                    ]
+                                },
+                                {
+                                    "cells": [
+                                        { "runs": [{ "type": "text", "text": "Striped" }] },
+                                        { "runs": [{ "type": "text", "text": "200" }] }
+                                    ]
+                                },
+                                {
+                                    "kind": "section",
+                                    "cells": [
+                                        { "colSpan": 2, "runs": [{ "type": "text", "text": "Reset" }] }
+                                    ]
+                                },
+                                {
+                                    "cells": [
+                                        { "runs": [{ "type": "text", "text": "UnstripedAgain" }] },
+                                        { "runs": [{ "type": "text", "text": "300" }] }
+                                    ]
+                                },
+                                {
+                                    "kind": "total",
+                                    "cells": [
+                                        { "runs": [{ "type": "text", "text": "Total" }] },
+                                        { "runs": [{ "type": "text", "text": "500" }] }
+                                    ]
+                                }
+                            ]
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "theme": "dark",
+                            "child": {
+                                "type": "table",
+                                "tableStyle": "darkFin",
+                                "label": "dark-tbl",
+                                "columns": [{ "width": { "type": "auto" } }],
+                                "rows": [{
+                                    "cells": [{
+                                        "runs": [
+                                            { "type": "text", "text": "See " },
+                                            {
+                                                "type": "link",
+                                                "href": "#appendix",
+                                                "runs": [{ "type": "pageRef", "targetId": "appendix" }]
+                                            }
+                                        ]
+                                    }]
+                                }]
+                            }
+                        }
+                    }
+                ]
+            }
+        },
+        {
+            "type": "page",
+            "id": "appendix",
+            "pageNumber": "A-1",
+            "theme": "dark",
+            "root": {
+                "type": "table",
+                "tableStyle": "darkFin",
+                "columns": [{ "width": { "type": "auto" } }],
+                "rows": [{
+                    "cells": [{
+                        "runs": [
+                            { "type": "text", "text": "App " },
+                            { "type": "pageNumber" },
+                            { "type": "text", "text": " <- " },
+                            { "type": "pageRef", "targetId": "summary" }
+                        ]
+                    }]
+                }]
+            }
+        }
+    ]));
+
+    doc["themes"]["light"]["tableStyles"] = json!({
+        "lightFin": {
+            "cellPadding": { "top": 4.0, "right": 6.0, "bottom": 4.0, "left": 6.0 },
+            "headerPadding": { "top": 6.0, "right": 6.0, "bottom": 6.0, "left": 6.0 },
+            "textStyle": "body",
+            "headerTextStyle": "heavy",
+            "totalTextStyle": "bodyDefaultStrong",
+            "baseFill": { "type": "solid", "color": "bg" },
+            "headerFill": { "type": "solid", "color": "accent" },
+            "stripeFill": { "type": "solid", "color": "lightOnly" },
+            "sectionFill": { "type": "solid", "color": "border" },
+            "totalFill": { "type": "solid", "color": "muted" },
+            "topRule": { "type": "solid", "weight": 1.0, "color": "ink" },
+            "totalBottom": { "type": "double", "weight": 0.5, "gap": 1.25, "color": "ink" }
+        },
+        "unusedLight": {
+            "cellPadding": { "top": 1.0, "right": 2.0, "bottom": 1.0, "left": 2.0 },
+            "textStyle": "body"
+        }
+    });
+    doc["themes"]["dark"]["tableStyles"] = json!({
+        "darkFin": {
+            "cellPadding": { "top": 5.0, "right": 8.0, "bottom": 5.0, "left": 8.0 },
+            "textStyle": "body",
+            "baseFill": { "type": "solid", "color": "bg" },
+            "topRule": { "type": "dashed", "weight": 0.75, "color": "darkOnly" }
+        }
+    });
+
+    let bound_a = bind_value(&doc, &fonts).unwrap();
+    let bound_b = bind_value(&doc, &fonts).unwrap();
+    assert_eq!(bound_a, bound_b);
+
+    // Eager deterministic binding of `table_styles` including unused entries.
+    assert_eq!(
+        bound_a.themes["light"]
+            .table_styles
+            .keys()
+            .map(|k| k.as_str())
+            .collect::<Vec<_>>(),
+        vec!["lightFin", "unusedLight"]
+    );
+    assert_eq!(
+        bound_a.themes["dark"]
+            .table_styles
+            .keys()
+            .map(|k| k.as_str())
+            .collect::<Vec<_>>(),
+        vec!["darkFin"]
+    );
+
+    // Light table (NodeId 1): fills, stripe parity reset on section, typography, borders, tokens & lazy links.
+    let BoundNode::Table(light_tbl) = &bound_a.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected BoundNode::Table at node 1");
+    };
+    assert_eq!(light_tbl.rows.len(), 6);
+    assert_eq!(light_tbl.rows[0].kind, BoundTableRowKind::Header);
+    assert_eq!(
+        light_tbl.rows[0].cells[0].fill,
+        Some(BoundFill::Solid(rgba(0x25, 0x63, 0xeb, 0xff)))
+    );
+    assert_eq!(
+        light_tbl.borders.total_bottom,
+        Some(BoundTableBorder::Double {
+            weight: Pt::positive("w", 0.5).unwrap(),
+            gap: Pt::non_negative("g", 1.25).unwrap(),
+            color: rgba(0x11, 0x18, 0x27, 0xff),
+        })
+    );
+    // Data row 0 (rows[1]): unstriped -> baseFill (#ffffff), empty link omitted, static page tokens coalesced.
+    assert_eq!(
+        light_tbl.rows[1].cells[0].fill,
+        Some(BoundFill::Solid(rgba(0xff, 0xff, 0xff, 0xff)))
+    );
+    assert_eq!(light_tbl.rows[1].cells[0].runs.len(), 1);
+    assert_eq!(light_tbl.rows[1].cells[0].runs[0].text, "P1/2");
+    assert!(light_tbl.rows[1].cells[0].links.is_empty());
+    // Data row 0 cell 1: distinct external + internal links with resolved pageRef "A-1".
+    assert_eq!(light_tbl.rows[1].cells[1].runs.len(), 2);
+    assert_eq!(light_tbl.rows[1].cells[1].runs[0].text, "Ext");
+    assert_eq!(light_tbl.rows[1].cells[1].runs[0].link_index, Some(0));
+    assert_eq!(light_tbl.rows[1].cells[1].runs[1].text, "A-1");
+    assert_eq!(light_tbl.rows[1].cells[1].runs[1].link_index, Some(1));
+    assert_eq!(
+        light_tbl.rows[1].cells[1].links,
+        vec![
+            ValidatedLinkTarget::External("https://example.com".to_owned()),
+            ValidatedLinkTarget::InternalPage {
+                target_id: PageId::new_unchecked("appendix".to_owned()),
+                target_page_index: 1,
+            },
+        ]
+    );
+    // Data row 1 (rows[2]): striped -> lightOnly (#e5e7eb).
+    assert_eq!(
+        light_tbl.rows[2].cells[0].fill,
+        Some(BoundFill::Solid(rgba(0xe5, 0xe7, 0xeb, 0xff)))
+    );
+    // Section (rows[3]) resets parity -> data row after section (rows[4]) is unstriped (#ffffff).
+    assert_eq!(
+        light_tbl.rows[3].cells[0].fill,
+        Some(BoundFill::Solid(rgba(0xd1, 0xd5, 0xdb, 0xff)))
+    );
+    assert_eq!(
+        light_tbl.rows[4].cells[0].fill,
+        Some(BoundFill::Solid(rgba(0xff, 0xff, 0xff, 0xff)))
+    );
+    // Total row (rows[5]) uses totalTextStyle ("bodyDefaultStrong", tnum: true) and totalFill.
+    assert!(light_tbl.rows[5].cells[0].base_style.tnum);
+    assert_eq!(
+        light_tbl.rows[5].cells[0].fill,
+        Some(BoundFill::Solid(rgba(0x6b, 0x72, 0x80, 0xff)))
+    );
+
+    // Scoped dark table inside box (NodeId 3): resolves dark theme colors, font stack, and internal link.
+    let BoundNode::Table(dark_tbl) = &bound_a.node(NodeId::new(3)).unwrap().kind else {
+        panic!("expected BoundNode::Table at node 3");
+    };
+    assert_eq!(
+        dark_tbl.rows[0].cells[0].fill,
+        Some(BoundFill::Solid(rgba(0x0f, 0x17, 0x2a, 0xff)))
+    );
+    assert_eq!(
+        dark_tbl.rows[0].cells[0].base_style.color,
+        rgba(0xf8, 0xfa, 0xfc, 0xff)
+    );
+    assert!(dark_tbl.rows[0].cells[0].base_style.tnum);
+    assert_eq!(
+        dark_tbl.borders.top_rule,
+        Some(BoundTableBorder::Dashed {
+            weight: Pt::positive("w", 0.75).unwrap(),
+            color: rgba(0x22, 0xc5, 0x5e, 0xff),
+        })
+    );
+    assert_eq!(dark_tbl.rows[0].cells[0].runs[1].text, "A-1");
+    assert_eq!(dark_tbl.rows[0].cells[0].links.len(), 1);
+
+    // Page 1 root table (NodeId 4): resolves pageNumber override "A-1" and backward pageRef "1".
+    let BoundNode::Table(page1_tbl) = &bound_a.node(NodeId::new(4)).unwrap().kind else {
+        panic!("expected BoundNode::Table at node 4");
+    };
+    assert_eq!(page1_tbl.rows[0].cells[0].runs[0].text, "App A-1 <- 1");
+    assert!(page1_tbl.rows[0].cells[0].links.is_empty());
 }

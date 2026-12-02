@@ -67,7 +67,8 @@ fn standard_themes() -> Value {
                     "leading": 20.0,
                     "color": "ink"
                 }
-            }
+            },
+            "tableStyles": {}
         }
     })
 }
@@ -321,7 +322,8 @@ fn rich_text_ligatures_superscripts_and_multiface_ttc_extraction() {
                         "leading": 14.0,
                         "color": "ink"
                     }
-                }
+                },
+                "tableStyles": {}
             }
         },
         "defaultTheme": "light",
@@ -563,7 +565,8 @@ fn emit_pdf_blocks_hard_pass3_errors_while_pass1_and_pass2_fail_fast() {
                         "leading": 14.0,
                         "color": "ink"
                     }
-                }
+                },
+                "tableStyles": {}
             }
         },
         "defaultTheme": "light",
@@ -1757,7 +1760,8 @@ fn image_assets_raster_exif_svg_dedup_determinism_and_error_contracts_end_to_end
                     "fonts": { "sans": ["Instrument Sans"] },
                     "textStyles": {
                         "body": { "fontRole": "sans", "size": 10.0, "weight": 400, "leading": 14.0, "color": "ink" }
-                    }
+                    },
+                    "tableStyles": {}
                 }
             },
             "defaultTheme": "light",
@@ -1880,4 +1884,1175 @@ fn image_assets_raster_exif_svg_dedup_determinism_and_error_contracts_end_to_end
         compiled_unbounded.emit_pdf().unwrap_err(),
         F10Error::EmitBlocked { error_count } if error_count.get() == 1
     ));
+}
+
+#[test]
+fn s12_table_end_to_end_determinism_and_emit_blocked() {
+    let fonts_1 = default_latin_fonts();
+    let fonts_2 = default_latin_fonts();
+    let empty_images = ImageAssets::new();
+
+    let mut themes = standard_themes();
+    themes["light"]["tableStyles"] = json!({
+        "summary": {
+            "cellPadding": { "top": 4.0, "right": 6.0, "bottom": 4.0, "left": 6.0 },
+            "textStyle": "body",
+            "headerFill": { "type": "solid", "color": "surface" },
+            "stripeFill": { "type": "solid", "color": "surface" },
+            "topRule": { "type": "solid", "weight": 1.0, "color": "ink" },
+            "headerBottom": { "type": "solid", "weight": 0.75, "color": "ink" },
+            "bottomRule": { "type": "double", "weight": 0.5, "gap": 1.0, "color": "ink" },
+            "colRule": { "type": "solid", "weight": 0.5, "color": "ink" }
+        }
+    });
+
+    let valid_spec = json!({
+        "defaultPageSize": { "width": 400.0, "height": 260.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "tbl-page",
+            "root": {
+                "type": "box",
+                "padding": { "top": 20.0, "right": 20.0, "bottom": 20.0, "left": 20.0 },
+                "align": "stretch",
+                "child": {
+                    "type": "table",
+                    "tableStyle": "summary",
+                    "columns": [
+                        { "width": { "type": "auto" } },
+                        { "width": { "type": "fr", "weight": 1.0 }, "align": "end" }
+                    ],
+                    "headers": [{
+                        "cells": [
+                            { "runs": [{ "type": "text", "text": "Account" }] },
+                            { "runs": [{ "type": "text", "text": "FY25 ($M)" }] }
+                        ]
+                    }],
+                    "rows": [
+                        {
+                            "cells": [
+                                {
+                                    "runs": [{
+                                        "type": "link",
+                                        "href": "https://example.com/rev",
+                                        "runs": [{ "type": "text", "text": "Revenue" }]
+                                    }]
+                                },
+                                { "runs": [{ "type": "text", "text": "420.5" }] }
+                            ]
+                        },
+                        {
+                            "kind": "total",
+                            "cells": [
+                                { "runs": [{ "type": "text", "text": "Total" }] },
+                                { "runs": [{ "type": "text", "text": "420.5" }] }
+                            ]
+                        }
+                    ]
+                }
+            }
+        }]
+    });
+
+    let valid_json = to_json(&valid_spec);
+    let c1 = compile(&valid_json, &fonts_1, &empty_images).unwrap();
+    let c2 = compile(&valid_json, &fonts_2, &empty_images).unwrap();
+    assert!(c1.diagnostics().is_empty());
+    assert!(c2.diagnostics().is_empty());
+    let pdf_1 = c1.emit_pdf().unwrap();
+    let pdf_2 = c2.emit_pdf().unwrap();
+    assert_eq!(pdf_1, pdf_2);
+
+    let parsed = ParsedPdf::parse(&pdf_1);
+    let page_id = parsed.page_ids()[0];
+    let text = parsed.extract_page_text(page_id);
+    assert!(text.contains("Account"));
+    assert!(text.contains("Revenue"));
+    assert!(text.contains("420.5"));
+    assert_eq!(parsed.page_link_annotations(page_id).len(), 1);
+
+    // Pass 1 fail-fast on omitted `tableStyles` -> InvalidJson.
+    let mut missing_reg = valid_spec.clone();
+    missing_reg["themes"]["light"]
+        .as_object_mut()
+        .unwrap()
+        .remove("tableStyles");
+    let err = compile(&to_json(&missing_reg), &fonts_1, &empty_images).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidJson);
+
+    // Pass 3 hard table diagnostics (UNBOUNDED_SIZE + OVERFLOW + MISSING_GLYPH) block emit_pdf().
+    let failing_spec = json!({
+        "defaultPageSize": { "width": 200.0, "height": 120.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "p-unbounded",
+                "root": {
+                    "type": "row",
+                    "children": [{
+                        "size": { "type": "auto" },
+                        "node": {
+                            "type": "table",
+                            "tableStyle": "summary",
+                            "columns": [{ "width": { "type": "fr", "weight": 1.0 } }],
+                            "rows": [{ "cells": [{ "runs": [{ "type": "text", "text": "X" }] }] }]
+                        }
+                    }]
+                }
+            },
+            {
+                "type": "page",
+                "id": "p-overflow",
+                "root": {
+                    "type": "box",
+                    "width": 30.0,
+                    "height": 15.0,
+                    "child": {
+                        "type": "table",
+                        "tableStyle": "summary",
+                        "columns": [{ "width": { "type": "pt", "value": 50.0 } }],
+                        "rows": [{ "cells": [{ "runs": [{ "type": "text", "text": "Overflow \u{4E2D}" }] }] }]
+                    }
+                }
+            }
+        ]
+    });
+    let compiled_fail = compile(&to_json(&failing_spec), &fonts_1, &empty_images).unwrap();
+    assert!(compiled_fail.has_errors());
+    let codes: Vec<DiagnosticCode> = compiled_fail.diagnostics().iter().map(|d| d.code).collect();
+    assert!(codes.contains(&DiagnosticCode::UnboundedSize));
+    assert!(codes.contains(&DiagnosticCode::Overflow));
+    assert!(codes.contains(&DiagnosticCode::MissingGlyph));
+    assert!(matches!(
+        compiled_fail.emit_pdf().unwrap_err(),
+        F10Error::EmitBlocked { error_count } if error_count.get() == compiled_fail.diagnostics().len()
+    ));
+}
+
+#[test]
+fn s12_scenario_5_consulting_12x6_hairline_slide_with_table_list_callout_and_footer() {
+    let themes = json!({
+        "light": {
+            "colors": {
+                "bg": "#ffffff",
+                "surface": "#f3f4f6",
+                "stripeBg": "#eef2ff",
+                "sectionBg": "#e5e7eb",
+                "ink": "#111827",
+                "muted": "#6b7280",
+                "navy": "#1e3a8a",
+                "accent": "#2563eb",
+                "hairline": "#9ca3af"
+            },
+            "fonts": {
+                "sans": ["Instrument Sans"],
+                "mono": ["IBM Plex Mono"]
+            },
+            "textStyles": {
+                "actionTitle": {
+                    "fontRole": "sans",
+                    "size": 15.0,
+                    "weight": 700,
+                    "leading": 19.0,
+                    "color": "ink"
+                },
+                "subhead": {
+                    "fontRole": "sans",
+                    "size": 9.0,
+                    "weight": 600,
+                    "leading": 12.0,
+                    "color": "navy"
+                },
+                "body": {
+                    "fontRole": "sans",
+                    "size": 8.5,
+                    "weight": 400,
+                    "leading": 11.5,
+                    "color": "ink",
+                    "linkColor": "accent",
+                    "linkUnderline": true
+                },
+                "tblHdr": {
+                    "fontRole": "sans",
+                    "size": 7.5,
+                    "weight": 700,
+                    "leading": 10.0,
+                    "color": "bg"
+                },
+                "tblNum": {
+                    "fontRole": "sans",
+                    "size": 7.5,
+                    "weight": 400,
+                    "leading": 10.0,
+                    "color": "ink",
+                    "linkColor": "accent",
+                    "linkUnderline": false,
+                    "tnum": true
+                },
+                "tblBoldNum": {
+                    "fontRole": "sans",
+                    "size": 7.5,
+                    "weight": 700,
+                    "leading": 10.0,
+                    "color": "ink",
+                    "tnum": true
+                },
+                "footer": {
+                    "fontRole": "sans",
+                    "size": 7.5,
+                    "weight": 400,
+                    "leading": 10.0,
+                    "color": "muted"
+                }
+            },
+            "tableStyles": {
+                "financial": {
+                    "cellPadding": { "top": 2.0, "right": 5.0, "bottom": 2.0, "left": 5.0 },
+                    "headerPadding": { "top": 3.0, "right": 5.0, "bottom": 3.0, "left": 5.0 },
+                    "valign": "center",
+                    "textStyle": "tblNum",
+                    "headerTextStyle": "tblHdr",
+                    "sectionTextStyle": "tblBoldNum",
+                    "subtotalTextStyle": "tblBoldNum",
+                    "totalTextStyle": "tblBoldNum",
+                    "baseFill": { "type": "solid", "color": "bg" },
+                    "headerFill": { "type": "solid", "color": "navy" },
+                    "stripeFill": { "type": "solid", "color": "stripeBg" },
+                    "sectionFill": { "type": "solid", "color": "sectionBg" },
+                    "subtotalFill": { "type": "solid", "color": "surface" },
+                    "totalFill": { "type": "solid", "color": "surface" },
+                    "topRule": { "type": "solid", "weight": 1.0, "color": "navy" },
+                    "headerRowRule": { "type": "solid", "weight": 0.5, "color": "hairline" },
+                    "headerBottom": { "type": "solid", "weight": 0.75, "color": "navy" },
+                    "rowRule": { "type": "dotted", "weight": 0.5, "color": "hairline" },
+                    "subtotalTop": { "type": "solid", "weight": 0.5, "color": "ink" },
+                    "totalTop": { "type": "solid", "weight": 0.75, "color": "ink" },
+                    "totalBottom": { "type": "double", "weight": 0.5, "gap": 1.0, "color": "navy" },
+                    "colRule": { "type": "solid", "weight": 0.5, "color": "hairline" }
+                }
+            }
+        },
+        "dark": {
+            "colors": {
+                "bg": "#0f172a",
+                "ink": "#f8fafc",
+                "accent": "#38bdf8",
+                "muted": "#94a3b8"
+            },
+            "fonts": {
+                "sans": ["Instrument Sans"],
+                "mono": ["IBM Plex Mono"]
+            },
+            "textStyles": {
+                "calloutTitle": {
+                    "fontRole": "sans",
+                    "size": 10.0,
+                    "weight": 700,
+                    "leading": 13.0,
+                    "color": "accent"
+                },
+                "calloutBody": {
+                    "fontRole": "sans",
+                    "size": 8.5,
+                    "weight": 400,
+                    "leading": 12.0,
+                    "color": "ink"
+                }
+            },
+            "tableStyles": {}
+        }
+    });
+
+    let financial_table = json!({
+        "type": "table",
+        "tableStyle": "financial",
+        "label": "q4-pnl-table",
+        "columns": [
+            { "width": { "type": "fr", "weight": 2.0 } },
+            { "width": { "type": "fr", "weight": 1.0 }, "align": "end" },
+            { "width": { "type": "fr", "weight": 1.0 }, "align": "end" }
+        ],
+        "headers": [
+            {
+                "cells": [
+                    { "runs": [{ "type": "text", "text": "Segment ($M)" }] },
+                    { "colSpan": 2, "align": "center", "runs": [{ "type": "text", "text": "FY24-FY25" }] }
+                ]
+            },
+            {
+                "cells": [
+                    { "runs": [{ "type": "text", "text": "Line Item" }] },
+                    { "runs": [{ "type": "text", "text": "FY24" }] },
+                    { "runs": [{ "type": "text", "text": "FY25" }] }
+                ]
+            }
+        ],
+        "rows": [
+            {
+                "cells": [
+                    { "runs": [{ "type": "text", "text": "Licensing" }] },
+                    { "runs": [{ "type": "text", "text": "500.0" }] },
+                    { "runs": [{ "type": "text", "text": "620.0" }] }
+                ]
+            },
+            {
+                "kind": "section",
+                "cells": [{ "colSpan": 3, "runs": [{ "type": "text", "text": "Operating Revenue" }] }]
+            },
+            {
+                "cells": [
+                    {
+                        "runs": [
+                            {
+                                "type": "link",
+                                "href": "https://example.com/cloud",
+                                "runs": [{ "type": "text", "text": "Cloud Platform" }]
+                            },
+                            { "type": "sup", "runs": [{ "type": "text", "text": "1" }] }
+                        ]
+                    },
+                    { "runs": [{ "type": "text", "text": "1,111.0" }] },
+                    { "runs": [{ "type": "text", "text": "1,480.0" }] }
+                ]
+            },
+            {
+                "cells": [
+                    { "runs": [{ "type": "text", "text": "Enterprise Advisory" }] },
+                    { "runs": [{ "type": "text", "text": "8,888.0" }] },
+                    { "runs": [{ "type": "text", "text": "9,120.0" }] }
+                ]
+            },
+            {
+                "kind": "subtotal",
+                "cells": [
+                    { "runs": [{ "type": "text", "text": "Core Subtotal" }] },
+                    { "runs": [{ "type": "text", "text": "9,999.0" }] },
+                    { "runs": [{ "type": "text", "text": "10,600.0" }] }
+                ]
+            },
+            {
+                "kind": "total",
+                "cells": [
+                    {
+                        "runs": [{
+                            "type": "link",
+                            "href": "#consulting-slide",
+                            "runs": [{ "type": "text", "text": "Consolidated Total" }]
+                        }]
+                    },
+                    { "runs": [{ "type": "text", "text": "10,499.0" }] },
+                    { "runs": [{ "type": "text", "text": "11,220.0" }] }
+                ]
+            }
+        ]
+    });
+
+    let nested_list = json!({
+        "type": "list",
+        "textStyle": "body",
+        "marker": { "type": "disc", "size": 3.5 },
+        "markerColor": "navy",
+        "indent": 12.0,
+        "subIndent": 14.0,
+        "itemGap": 4.0,
+        "items": [
+            {
+                "runs": [
+                    { "type": "strong", "runs": [{ "type": "text", "text": "Cloud expansion: " }] },
+                    { "type": "text", "text": "+33% YoY driven by multi-year enterprise renewals." }
+                ],
+                "children": [
+                    {
+                        "runs": [{ "type": "text", "text": "Net dollar retention reached 118% across top-100 logos." }]
+                    }
+                ]
+            },
+            {
+                "runs": [
+                    { "type": "strong", "runs": [{ "type": "text", "text": "Margin discipline: " }] },
+                    { "type": "text", "text": "Operating leverage lifted EBITDA margin by 210 bps." }
+                ]
+            }
+        ]
+    });
+
+    let scoped_callout = json!({
+        "type": "box",
+        "theme": "dark",
+        "fill": { "type": "solid", "color": "bg" },
+        "padding": { "top": 12.0, "right": 14.0, "bottom": 12.0, "left": 14.0 },
+        "radius": 4.0,
+        "child": {
+            "type": "stack",
+            "gap": 6.0,
+            "children": [
+                {
+                    "node": {
+                        "type": "text",
+                        "textStyle": "calloutTitle",
+                        "runs": [{ "type": "text", "text": "EXECUTIVE TAKEAWAY" }]
+                    }
+                },
+                {
+                    "node": {
+                        "type": "text",
+                        "textStyle": "calloutBody",
+                        "runs": [{ "type": "text", "text": "Recurring cloud mix shift positions FY26 free cash flow conversion above 82%." }]
+                    }
+                }
+            ]
+        }
+    });
+
+    let grid_children = json!([
+        {
+            "col": 0,
+            "row": 0,
+            "colSpan": 12,
+            "rowSpan": 1,
+            "node": {
+                "type": "box",
+                "padding": { "top": 8.0, "right": 8.0, "bottom": 8.0, "left": 8.0 },
+                "stroke": { "bottom": { "weight": 0.5, "color": "hairline" } },
+                "child": {
+                    "type": "stack",
+                    "gap": 4.0,
+                    "children": [
+                        {
+                            "node": {
+                                "type": "text",
+                                "textStyle": "actionTitle",
+                                "runs": [{ "type": "text", "text": "Cloud Acceleration Drove 6% Consolidated Revenue Growth in FY25" }]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "text",
+                                "textStyle": "subhead",
+                                "runs": [{ "type": "text", "text": "12x6 Consulting Hairline Exhibit — Segment P&L and Key Drivers" }]
+                            }
+                        }
+                    ]
+                }
+            }
+        },
+        {
+            "col": 0,
+            "row": 1,
+            "colSpan": 6,
+            "rowSpan": 2,
+            "node": {
+                "type": "box",
+                "padding": { "top": 8.0, "right": 12.0, "bottom": 8.0, "left": 4.0 },
+                "align": "stretch",
+                "stroke": {
+                    "right": { "weight": 0.5, "color": "hairline" },
+                    "bottom": { "weight": 0.5, "color": "hairline" }
+                },
+                "child": financial_table
+            }
+        },
+        {
+            "col": 6,
+            "row": 1,
+            "colSpan": 6,
+            "rowSpan": 2,
+            "node": {
+                "type": "box",
+                "padding": { "top": 8.0, "right": 4.0, "bottom": 8.0, "left": 12.0 },
+                "align": "stretch",
+                "stroke": {
+                    "bottom": { "weight": 0.5, "color": "hairline" }
+                },
+                "child": {
+                    "type": "stack",
+                    "gap": 6.0,
+                    "children": [
+                        {
+                            "node": {
+                                "type": "text",
+                                "textStyle": "subhead",
+                                "runs": [{ "type": "text", "text": "Key Performance Drivers" }]
+                            }
+                        },
+                        { "node": nested_list }
+                    ]
+                }
+            }
+        },
+        {
+            "col": 0,
+            "row": 3,
+            "colSpan": 6,
+            "rowSpan": 2,
+            "node": {
+                "type": "box",
+                "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 4.0 },
+                "align": "stretch",
+                "stroke": {
+                    "right": { "weight": 0.5, "color": "hairline" }
+                },
+                "child": scoped_callout
+            }
+        },
+        {
+            "col": 6,
+            "row": 3,
+            "colSpan": 6,
+            "rowSpan": 2,
+            "node": {
+                "type": "box",
+                "padding": { "top": 12.0, "right": 4.0, "bottom": 12.0, "left": 12.0 },
+                "child": {
+                    "type": "stack",
+                    "gap": 6.0,
+                    "children": [
+                        {
+                            "node": {
+                                "type": "text",
+                                "textStyle": "subhead",
+                                "runs": [{ "type": "text", "text": "Methodology & Notes" }]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [
+                                    { "type": "sup", "runs": [{ "type": "text", "text": "1" }] },
+                                    { "type": "text", "text": " Constant-currency figures audited per management reporting conventions." }
+                                ]
+                            }
+                        }
+                    ]
+                }
+            }
+        },
+        {
+            "col": 0,
+            "row": 5,
+            "colSpan": 12,
+            "rowSpan": 1,
+            "node": {
+                "type": "box",
+                "padding": { "top": 8.0, "right": 4.0, "bottom": 4.0, "left": 4.0 },
+                "stroke": { "top": { "weight": 0.5, "color": "hairline" } },
+                "align": "stretch",
+                "child": {
+                    "type": "row",
+                    "justify": "space-between",
+                    "children": [
+                        {
+                            "node": {
+                                "type": "text",
+                                "textStyle": "footer",
+                                "runs": [{ "type": "text", "text": "Source: Company filings, internal FP&A model." }]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "text",
+                                "textStyle": "footer",
+                                "runs": [
+                                    { "type": "text", "text": "Page " },
+                                    { "type": "pageNumber" },
+                                    { "type": "text", "text": " of " },
+                                    { "type": "totalPages" }
+                                ]
+                            }
+                        }
+                    ]
+                }
+            }
+        }
+    ]);
+
+    let spec = json!({
+        "metadata": { "title": "Consulting Hairline Stress Spread" },
+        "defaultPageSize": { "width": 960.0, "height": 540.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "consulting-slide",
+            "root": {
+                "type": "box",
+                "padding": { "top": 36.0, "right": 36.0, "bottom": 36.0, "left": 36.0 },
+                "align": "stretch",
+                "valign": "stretch",
+                "child": {
+                    "type": "grid",
+                    "columns": vec![json!({ "type": "fr", "weight": 1.0 }); 12],
+                    "rows": vec![json!({ "type": "fr", "weight": 1.0 }); 6],
+                    "align": "stretch",
+                    "valign": "stretch",
+                    "children": grid_children
+                }
+            }
+        }]
+    });
+
+    let spec_json = to_json(&spec);
+    let fonts_1 = default_latin_fonts();
+    let fonts_2 = default_latin_fonts();
+    let empty_images = ImageAssets::new();
+    let c1 = compile(&spec_json, &fonts_1, &empty_images).unwrap();
+    let c2 = compile(&spec_json, &fonts_2, &empty_images).unwrap();
+    assert!(
+        c1.diagnostics().is_empty(),
+        "expected zero diagnostics on Scenario 5 spread, got {:?}",
+        c1.diagnostics()
+    );
+    assert!(!c1.has_errors());
+
+    let pdf_1 = c1.emit_pdf().unwrap();
+    let pdf_2 = c2.emit_pdf().unwrap();
+    assert_eq!(pdf_1, pdf_2);
+
+    let parsed = ParsedPdf::parse(&pdf_1);
+    let page_id = parsed.page_ids()[0];
+    assert_eq!(parsed.page_media_box(page_id), [0.0, 0.0, 960.0, 540.0]);
+
+    // Verify all 0.5pt hairline segments meet cleanly at top T-junction (480, 114),
+    // 4-way interior corner (480, 270), and bottom T-junction (480, 426) with zero notches or seam drift.
+    let stream = parsed.page_content_stream(page_id);
+    let tokens = tokenize_content_stream(stream.as_bytes());
+    let has_seg = |ex1: f32, ey1: f32, ex2: f32, ey2: f32| {
+        tokens.windows(6).any(|w| {
+            matches!(
+                w,
+                [
+                    StreamToken::Number(x1),
+                    StreamToken::Number(y1),
+                    StreamToken::Op(op1),
+                    StreamToken::Number(x2),
+                    StreamToken::Number(y2),
+                    StreamToken::Op(op2),
+                ] if (*x1 - ex1).abs() < 0.01
+                    && (*y1 - ey1).abs() < 0.01
+                    && op1 == "m"
+                    && (*x2 - ex2).abs() < 0.01
+                    && (*y2 - ey2).abs() < 0.01
+                    && op2 == "l"
+            )
+        })
+    };
+
+    // Header bottom: x = 36..924, y = 36 + 78 - 0.25 = 113.75 (meets top-left right at y = 114.0).
+    assert!(
+        has_seg(36.0, 113.75, 924.0, 113.75),
+        "missing header bottom hairline"
+    );
+    // Top-left right: x = 36 + 444 - 0.25 = 479.75, y = 114..270.
+    assert!(
+        has_seg(479.75, 114.0, 479.75, 270.0),
+        "missing top-left vertical hairline"
+    );
+    // Bottom-left right: x = 479.75, y = 270..426 (meets top-left right cleanly at y = 270.0).
+    assert!(
+        has_seg(479.75, 270.0, 479.75, 426.0),
+        "missing bottom-left vertical hairline"
+    );
+    // Top-left bottom: x = 36..480, y = 36 + 234 - 0.25 = 269.75.
+    assert!(
+        has_seg(36.0, 269.75, 480.0, 269.75),
+        "missing top-left horizontal hairline"
+    );
+    // Top-right bottom: x = 480..924, y = 269.75 (meets top-left bottom cleanly at x = 480.0).
+    assert!(
+        has_seg(480.0, 269.75, 924.0, 269.75),
+        "missing top-right horizontal hairline"
+    );
+    // Footer top: x = 36..924, y = 36 + 390 + 0.25 = 426.25 (meets bottom-left right at y = 426.0).
+    assert!(
+        has_seg(36.0, 426.25, 924.0, 426.25),
+        "missing footer top hairline"
+    );
+
+    // Verify financial table Double bottom rule (2 horizontal lines 1.5pt apart within top-left quadrant x = 40..467.5).
+    let table_horiz_ys: Vec<f32> = tokens
+        .windows(6)
+        .filter_map(|w| match w {
+            [
+                StreamToken::Number(x1),
+                StreamToken::Number(y1),
+                StreamToken::Op(op1),
+                StreamToken::Number(x2),
+                StreamToken::Number(y2),
+                StreamToken::Op(op2),
+            ] if op1 == "m"
+                && op2 == "l"
+                && (*y1 - *y2).abs() < 0.005
+                && (*x1 - 40.0).abs() < 0.1
+                && (*x2 - 467.5).abs() < 0.2 =>
+            {
+                Some(*y1)
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        table_horiz_ys
+            .windows(2)
+            .any(|pair| ((pair[1] - pair[0]).abs() - 1.5).abs() < 0.02),
+        "expected Double totalBottom rule (weight 0.5 + gap 1.0 = 1.5pt center delta) in {table_horiz_ys:?}"
+    );
+
+    // Verify segmented interior vertical `colRule`s inside the top-left financial table (`x` strictly within 40..467.5):
+    // 2 interior column boundaries each split around the `colSpan: 3` section row (and col 1|2 also around `colSpan: 2` header) -> 4 vertical segments.
+    let table_vert_segs: Vec<(f32, f32, f32)> = tokens
+        .windows(6)
+        .filter_map(|w| match w {
+            [
+                StreamToken::Number(x1),
+                StreamToken::Number(y1),
+                StreamToken::Op(op1),
+                StreamToken::Number(x2),
+                StreamToken::Number(y2),
+                StreamToken::Op(op2),
+            ] if op1 == "m"
+                && op2 == "l"
+                && (*x1 - *x2).abs() < 0.005
+                && *x1 > 45.0
+                && *x1 < 460.0
+                && (*y2 - *y1).abs() > 5.0 =>
+            {
+                Some((*x1, *y1, *y2))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        table_vert_segs.len(),
+        4,
+        "expected 4 segmented vertical colRule strokes across 2 interior boundaries, got {table_vert_segs:?}"
+    );
+
+    // Verify `section` resets stripe parity `1 -> 0` in the emitted PDF cell fills:
+    // - Body row 0 (`Licensing`, parity 0 -> advances to 1) uses `baseFill` (`#ffffff`, `1 1 1 rg`).
+    // - Body row 1 (`Operating Revenue`, `section`) uses `sectionFill` (`#e5e7eb`) and resets parity `1 -> 0`.
+    // - Body row 2 (`Cloud Platform`, post-reset parity 0) uses `baseFill` (`#ffffff`), NOT `stripeFill`.
+    // - Body row 3 (`Enterprise Advisory`, parity 1) uses `stripeFill` (`#eef2ff`).
+    let mut active_rgb = (0.0_f32, 0.0_f32, 0.0_f32);
+    let mut rgb_stack: Vec<(f32, f32, f32)> = Vec::new();
+    let mut ops_buf: Vec<StreamToken> = Vec::new();
+    let mut path_start_y: Option<f32> = None;
+    let mut base_fill_ys: Vec<f32> = Vec::new();
+    let mut section_fill_ys: Vec<f32> = Vec::new();
+    let mut stripe_fill_ys: Vec<f32> = Vec::new();
+    let matches_rgb = |actual: (f32, f32, f32), (r, g, b): (u8, u8, u8)| {
+        (actual.0 - f32::from(r) / 255.0).abs() < 0.01
+            && (actual.1 - f32::from(g) / 255.0).abs() < 0.01
+            && (actual.2 - f32::from(b) / 255.0).abs() < 0.01
+    };
+    for tok in &tokens {
+        match tok {
+            StreamToken::Op(op) => {
+                match op.as_str() {
+                    "q" => rgb_stack.push(active_rgb),
+                    "Q" => {
+                        if let Some(prev) = rgb_stack.pop() {
+                            active_rgb = prev;
+                        }
+                        path_start_y = None;
+                    }
+                    "rg" if ops_buf.len() >= 3 => {
+                        if let (
+                            StreamToken::Number(r),
+                            StreamToken::Number(g),
+                            StreamToken::Number(b),
+                        ) = (
+                            &ops_buf[ops_buf.len() - 3],
+                            &ops_buf[ops_buf.len() - 2],
+                            &ops_buf[ops_buf.len() - 1],
+                        ) {
+                            active_rgb = (*r, *g, *b);
+                        }
+                    }
+                    "g" if !ops_buf.is_empty() => {
+                        if let Some(StreamToken::Number(v)) = ops_buf.last() {
+                            active_rgb = (*v, *v, *v);
+                        }
+                    }
+                    "m" if ops_buf.len() >= 2 && path_start_y.is_none() => {
+                        if let (StreamToken::Number(x), StreamToken::Number(y)) =
+                            (&ops_buf[ops_buf.len() - 2], &ops_buf[ops_buf.len() - 1])
+                            && *x >= 39.5
+                            && *x <= 468.0
+                            && *y >= 120.0
+                            && *y <= 265.0
+                        {
+                            path_start_y = Some(*y);
+                        }
+                    }
+                    "re" if ops_buf.len() >= 4 => {
+                        if let (StreamToken::Number(x), StreamToken::Number(y)) =
+                            (&ops_buf[ops_buf.len() - 4], &ops_buf[ops_buf.len() - 3])
+                            && *x >= 39.5
+                            && *x <= 468.0
+                            && *y >= 120.0
+                            && *y <= 265.0
+                        {
+                            path_start_y = Some(*y);
+                        }
+                    }
+                    "f" | "f*" => {
+                        if let Some(y) = path_start_y.take() {
+                            if matches_rgb(active_rgb, (0xff, 0xff, 0xff)) {
+                                base_fill_ys.push(y);
+                            } else if matches_rgb(active_rgb, (0xe5, 0xe7, 0xeb)) {
+                                section_fill_ys.push(y);
+                            } else if matches_rgb(active_rgb, (0xee, 0xf2, 0xff)) {
+                                stripe_fill_ys.push(y);
+                            }
+                        }
+                    }
+                    "S" | "n" | "B" | "B*" => {
+                        path_start_y = None;
+                    }
+                    _ => {}
+                }
+                ops_buf.clear();
+            }
+            other => ops_buf.push(other.clone()),
+        }
+    }
+    assert_eq!(
+        section_fill_ys.len(),
+        1,
+        "expected 1 spanning section fill rect, got {section_fill_ys:?}"
+    );
+    assert_eq!(
+        base_fill_ys.len(),
+        6,
+        "expected 6 baseFill cell rects (3 before section + 3 after 1->0 reset), got {base_fill_ys:?}"
+    );
+    assert_eq!(
+        stripe_fill_ys.len(),
+        3,
+        "expected 3 stripeFill cell rects strictly on odd data row after reset, got {stripe_fill_ys:?}"
+    );
+    let sec_y = section_fill_ys[0];
+    let pre_sec_y = base_fill_ys[0];
+    let post_reset_base_y = base_fill_ys[3];
+    let stripe_y = stripe_fill_ys[0];
+    assert!(
+        pre_sec_y < sec_y && sec_y < post_reset_base_y && post_reset_base_y < stripe_y,
+        "expected Licensing(base y={pre_sec_y}) < section(y={sec_y}) < Cloud(post-reset base y={post_reset_base_y}) < Advisory(stripe y={stripe_y})"
+    );
+
+    // Verify extracted text across header, financial table, nested list, dark callout, and footer.
+    let extracted = parsed.extract_page_text(page_id);
+    for expected in [
+        "Cloud Acceleration Drove 6% Consolidated Revenue Growth in FY25",
+        "FY24-FY25",
+        "Licensing",
+        "Operating Revenue",
+        "Cloud Platform",
+        "1,111.0",
+        "8,888.0",
+        "Core Subtotal",
+        "Consolidated Total",
+        "11,220.0",
+        "Net dollar retention reached 118%",
+        "EXECUTIVE TAKEAWAY",
+        "Page 1 of 1",
+    ] {
+        assert!(
+            extracted.contains(expected),
+            "missing expected text {expected:?} in {extracted:?}"
+        );
+    }
+
+    // Verify external URL and internal anchor links inside the financial table.
+    let links = parsed.page_link_annotations(page_id);
+    assert!(
+        links
+            .iter()
+            .any(|a| a.target == ParsedLinkTarget::Uri("https://example.com/cloud".to_owned())),
+        "expected external cloud URI link, got {links:?}"
+    );
+    assert!(
+        links
+            .iter()
+            .any(|a| a.target == ParsedLinkTarget::NamedDest("consulting-slide".to_owned())),
+        "expected internal #consulting-slide anchor link, got {links:?}"
+    );
+}
+
+#[test]
+fn s12_scenario_6_dark_photo_scrim_cover_stress_fixture() {
+    let dark_themes = json!({
+        "dark": {
+            "colors": {
+                "bg": "#0f172a",
+                "ink": "#f8fafc",
+                "muted": "#cbd5e1",
+                "accent": "#38bdf8",
+                "scrimTop": "#0f172a40",
+                "scrimBottom": "#0f172ae6"
+            },
+            "fonts": {
+                "sans": ["Instrument Sans"],
+                "mono": ["IBM Plex Mono"]
+            },
+            "textStyles": {
+                "coverTitle": {
+                    "fontRole": "sans",
+                    "size": 34.0,
+                    "weight": 700,
+                    "leading": 40.0,
+                    "color": "ink"
+                },
+                "coverSubtitle": {
+                    "fontRole": "sans",
+                    "size": 14.0,
+                    "weight": 400,
+                    "leading": 20.0,
+                    "color": "muted"
+                }
+            },
+            "tableStyles": {}
+        }
+    });
+
+    let build_cover_spec = |badge_key: &str| {
+        json!({
+            "metadata": { "title": "FY25 Strategic Outlook" },
+            "defaultPageSize": { "width": 960.0, "height": 540.0 },
+            "themes": dark_themes,
+            "defaultTheme": "dark",
+            "pages": [{
+                "type": "page",
+                "id": "cover",
+                "theme": "dark",
+                "bookmark": "Cover — FY25 Strategic Outlook",
+                "root": {
+                    "type": "layer",
+                    "label": "cover-layer",
+                    "children": [
+                        {
+                            "align": "stretch",
+                            "valign": "stretch",
+                            "node": {
+                                "type": "image",
+                                "key": "hero_photo",
+                                "fit": "cover",
+                                "label": "bg-photo"
+                            }
+                        },
+                        {
+                            "align": "stretch",
+                            "valign": "stretch",
+                            "node": {
+                                "type": "box",
+                                "label": "gradient-scrim",
+                                "fill": {
+                                    "type": "linearGradient",
+                                    "start": { "x": 0.0, "y": 0.0 },
+                                    "end": { "x": 0.0, "y": 1.0 },
+                                    "stops": [
+                                        { "offset": 0.0, "color": "scrimTop" },
+                                        { "offset": 1.0, "color": "scrimBottom" }
+                                    ]
+                                }
+                            }
+                        },
+                        {
+                            "align": "stretch",
+                            "valign": "end",
+                            "inset": { "top": 48.0, "right": 56.0, "bottom": 56.0, "left": 56.0 },
+                            "node": {
+                                "type": "stack",
+                                "gap": 12.0,
+                                "align": "stretch",
+                                "children": [
+                                    {
+                                        "node": {
+                                            "type": "box",
+                                            "width": 72.0,
+                                            "child": {
+                                                "type": "rule",
+                                                "direction": "horizontal",
+                                                "weight": 3.0,
+                                                "color": "accent"
+                                            }
+                                        }
+                                    },
+                                    {
+                                        "node": {
+                                            "type": "text",
+                                            "textStyle": "coverTitle",
+                                            "runs": [{ "type": "text", "text": "FY25 Strategic Outlook" }]
+                                        }
+                                    },
+                                    {
+                                        "node": {
+                                            "type": "text",
+                                            "textStyle": "coverSubtitle",
+                                            "runs": [{ "type": "text", "text": "Capital Allocation, Cloud Margin Expansion, and Regional Growth" }]
+                                        }
+                                    }
+                                ]
+                            }
+                        },
+                        {
+                            "align": "end",
+                            "valign": "start",
+                            "inset": { "top": 36.0, "right": 56.0, "bottom": 0.0, "left": 0.0 },
+                            "node": {
+                                "type": "box",
+                                "width": 48.0,
+                                "height": 48.0,
+                                "align": "stretch",
+                                "valign": "stretch",
+                                "child": {
+                                    "type": "image",
+                                    "key": badge_key,
+                                    "fit": "contain",
+                                    "label": "corner-badge"
+                                }
+                            }
+                        }
+                    ]
+                }
+            }]
+        })
+    };
+
+    let mut images = ImageAssets::new();
+    images.insert("hero_photo", make_jpeg(160, 120));
+    images.insert("png_badge", make_png_rgb(24, 24));
+
+    let spec_json = to_json(&build_cover_spec("png_badge"));
+    let fonts_1 = default_latin_fonts();
+    let fonts_2 = default_latin_fonts();
+    let c1 = compile(&spec_json, &fonts_1, &images).unwrap();
+    let c2 = compile(&spec_json, &fonts_2, &images).unwrap();
+    assert!(
+        c1.diagnostics().is_empty(),
+        "expected zero diagnostics on Scenario 6 cover, got {:?}",
+        c1.diagnostics()
+    );
+    assert!(!c1.has_errors());
+
+    let pdf_1 = c1.emit_pdf().unwrap();
+    let pdf_2 = c2.emit_pdf().unwrap();
+    assert_eq!(pdf_1, pdf_2);
+
+    let parsed = ParsedPdf::parse(&pdf_1);
+    let page_id = parsed.page_ids()[0];
+    assert_eq!(parsed.page_media_box(page_id), [0.0, 0.0, 960.0, 540.0]);
+
+    // Verify /DCTDecode (JPEG), /ShadingType 2 (linear gradient scrim), scrim /SMask on ExtGState
+    // (with opaque RGB PNG badge emitting zero image /SMask), and /Outlines.
+    assert!(
+        parsed
+            .image_xobject_ids()
+            .iter()
+            .any(|&id| extract_name_value(&parsed.obj(id).dict, "Filter") == Some("DCTDecode")),
+        "expected /DCTDecode JPEG XObject on dark photo cover"
+    );
+    assert!(
+        parsed
+            .image_xobject_ids()
+            .iter()
+            .all(|&id| !parsed.obj(id).dict.contains("/SMask")),
+        "opaque JPEG + RGB PNG badge must emit zero image /SMask so scrim /SMask is isolated"
+    );
+    assert!(
+        parsed
+            .objects
+            .values()
+            .any(|obj| extract_usize(&obj.dict, "ShadingType") == Some(2)),
+        "expected /ShadingType 2 axial shading for RGBA LinearGradient scrim"
+    );
+    let page_resources = parsed.resolve_resources_dict(&parsed.obj(page_id).dict);
+    let has_extgstate_smask = parsed.objects.values().any(|obj| {
+        extract_name_value(&obj.dict, "Type") == Some("ExtGState") && obj.dict.contains("/SMask")
+    });
+    assert!(
+        page_resources.contains("/ExtGState") && has_extgstate_smask,
+        "expected /ExtGState object with /SMask soft mask for RGBA LinearGradient scrim (page resources: {page_resources})"
+    );
+    assert_eq!(
+        parsed.outlines(),
+        Some(vec![ParsedOutlineItem {
+            title: "Cover — FY25 Strategic Outlook".to_owned(),
+            dest: ParsedXyzDest {
+                page_obj_id: page_id,
+                x: 0.0,
+                y: 540.0,
+                zoom: Some(0.0),
+            },
+        }])
+    );
+
+    // Verify strict content-stream paint order: background image `Do` -> gradient scrim `f` -> foreground text `BT`.
+    let tokens = tokenize_content_stream(parsed.page_content_stream(page_id).as_bytes());
+    let first_do = tokens
+        .iter()
+        .position(|t| matches!(t, StreamToken::Op(op) if op == "Do"))
+        .expect("expected background image Do");
+    let first_fill_after_do = tokens
+        .iter()
+        .enumerate()
+        .skip(first_do + 1)
+        .find_map(|(idx, t)| {
+            matches!(t, StreamToken::Op(op) if op == "f" || op == "f*").then_some(idx)
+        })
+        .expect("expected gradient scrim fill `f` after background image Do");
+    let first_bt = tokens
+        .iter()
+        .position(|t| matches!(t, StreamToken::Op(op) if op == "BT"))
+        .expect("expected foreground text BT");
+    assert!(
+        first_do < first_fill_after_do && first_fill_after_do < first_bt,
+        "expected image Do ({first_do}) -> gradient scrim f ({first_fill_after_do}) -> foreground text BT ({first_bt})"
+    );
+
+    let extracted = parsed.extract_page_text(page_id);
+    assert!(extracted.contains("FY25 Strategic Outlook"));
+    assert!(extracted.contains("Capital Allocation, Cloud Margin Expansion, and Regional Growth"));
+
+    // Optional SVG corner logo assertion when `svg` feature is enabled.
+    #[cfg(feature = "svg")]
+    {
+        images.insert(
+            "svg_badge",
+            br##"<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48">
+                <rect x="2" y="2" width="44" height="44" rx="8" fill="#38bdf8"/>
+                <circle cx="24" cy="24" r="10" fill="#0f172a"/>
+            </svg>"##
+                .as_slice(),
+        );
+        let svg_json = to_json(&build_cover_spec("svg_badge"));
+        let sc1 = compile(&svg_json, &fonts_1, &images).unwrap();
+        let sc2 = compile(&svg_json, &fonts_2, &images).unwrap();
+        assert!(sc1.diagnostics().is_empty());
+        let spdf_1 = sc1.emit_pdf().unwrap();
+        let spdf_2 = sc2.emit_pdf().unwrap();
+        assert_eq!(spdf_1, spdf_2);
+
+        let sparsed = ParsedPdf::parse(&spdf_1);
+        assert_eq!(
+            sparsed.image_xobject_ids().len(),
+            1,
+            "SVG cover embeds only the JPEG hero photo as an Image XObject"
+        );
+        assert_eq!(
+            sparsed.form_xobject_ids().len(),
+            parsed.form_xobject_ids().len() + 1,
+            "SVG cover adds exactly 1 isolated Form XObject for the vector corner badge"
+        );
+        assert!(sparsed.objects.values().any(|obj| {
+            extract_name_value(&obj.dict, "Type") == Some("ExtGState")
+                && obj.dict.contains("/SMask")
+        }));
+        assert!(sparsed.outlines().is_some());
+    }
 }

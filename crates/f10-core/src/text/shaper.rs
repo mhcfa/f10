@@ -81,10 +81,6 @@ impl<'a> TextShaper<'a> {
         }
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Consumed by future table layout solver (S11)")
-    )]
     pub(crate) fn measure_content_widths(&self, spec: &ParagraphSpec<'_>) -> ContentWidths {
         let (text, run_spans) = concat_runs(spec.runs);
         if text.is_empty() {

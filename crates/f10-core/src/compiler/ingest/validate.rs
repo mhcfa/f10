@@ -5,6 +5,7 @@ use std::num::NonZeroU32;
 use indexmap::IndexMap;
 
 use crate::compiler::format_map_key;
+use crate::compiler::ingest::table::{validate_table, validate_table_style};
 use crate::compiler::ingest::url::validate_external_url;
 use crate::compiler::ingest::{
     IndexedNode, ValidatedAutoGridItem, ValidatedBox, ValidatedBoxStroke, ValidatedBoxStrokeSides,
@@ -21,11 +22,11 @@ use crate::geometry::{Pt, Size};
 use crate::id::NodeId;
 use crate::spec::{
     AssetKey, BoxSpec, BoxStrokeSpec, ColorId, ColorSpec, DocumentMetadata, DocumentSpec,
-    EdgesSpec, FillSpec, FlexItemSpec, FontRoleId, GridColumnTrackSpec, GridItemSpec,
-    GridRowTrackSpec, GridSpec, ImageSpec, InlineSpec, LayerSpec, ListItemSpec, ListMarkerSpec,
-    ListSpec, NodeSpec, PageEntrySpec, PageId, PageSizeSpec, PageSpec, Rgba, RowSpec, RuleSpec,
-    SlotSizeSpec, SpanStyleSpec, StackSpec, StrokeSideSpec, TextSpec, TextStyleId, TextStyleSpec,
-    ThemeId, ThemeSpec,
+    EdgesSpec, FillSpec, FlexItemSpec, FontRoleId, GradientPointSpec, GradientStopSpec,
+    GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec, GridSpec, ImageSpec, InlineSpec,
+    LayerSpec, ListItemSpec, ListMarkerSpec, ListSpec, NodeSpec, PageEntrySpec, PageId,
+    PageSizeSpec, PageSpec, Rgba, RowSpec, RuleSpec, SlotSizeSpec, SpanStyleSpec, StackSpec,
+    StrokeSideSpec, TableStyleId, TextSpec, TextStyleId, TextStyleSpec, ThemeId, ThemeSpec,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,9 +42,9 @@ struct InlineAncestors {
 }
 
 #[derive(Clone, Copy)]
-struct ActiveTheme<'a> {
-    id: &'a ThemeId,
-    theme: &'a ValidatedTheme,
+pub(super) struct ActiveTheme<'a> {
+    pub(super) id: &'a ThemeId,
+    pub(super) theme: &'a ValidatedTheme,
 }
 
 pub(super) fn validate_document(spec: &DocumentSpec) -> Result<ValidatedDocument, F10Error> {
@@ -285,6 +286,20 @@ impl<'a> IngestBuilder<'a> {
                     label,
                     parent_theme.id.clone(),
                     ValidatedNode::List(validated_list),
+                )
+            }
+            NodeSpec::Table(table_spec) => {
+                let (label, validated_table) = validate_table(
+                    table_spec,
+                    &ast_path,
+                    parent_theme.id,
+                    parent_theme.theme,
+                    self.page_index_by_id,
+                )?;
+                (
+                    label,
+                    parent_theme.id.clone(),
+                    ValidatedNode::Table(validated_table),
                 )
             }
             NodeSpec::Image(image_spec) => {
@@ -752,11 +767,11 @@ impl<'a> IngestBuilder<'a> {
             None => None,
         };
 
-        let runs = self.validate_inlines(
+        let runs = validate_inlines(
             &spec.runs,
             &format!("{ast_path}.runs"),
             active_theme,
-            InlineAncestors::default(),
+            self.page_index_by_id,
         )?;
 
         Ok((
@@ -847,11 +862,11 @@ impl<'a> IngestBuilder<'a> {
         let mut validated = Vec::with_capacity(items.len());
         for (idx, item) in items.iter().enumerate() {
             let item_path = format!("{items_path}[{idx}]");
-            let runs = self.validate_inlines(
+            let runs = validate_inlines(
                 &item.runs,
                 &format!("{item_path}.runs"),
                 active_theme,
-                InlineAncestors::default(),
+                self.page_index_by_id,
             )?;
             let children = self.validate_list_items(
                 &item.children,
@@ -862,152 +877,169 @@ impl<'a> IngestBuilder<'a> {
         }
         Ok(validated)
     }
-
-    fn validate_inlines(
-        &self,
-        runs: &[InlineSpec],
-        runs_path: &str,
-        active_theme: ActiveTheme<'a>,
-        ancestors: InlineAncestors,
-    ) -> Result<Vec<ValidatedInline>, F10Error> {
-        let mut validated = Vec::with_capacity(runs.len());
-        for (idx, run) in runs.iter().enumerate() {
-            let run_path = format!("{runs_path}[{idx}]");
-            let item = match run {
-                InlineSpec::Text { text } => {
-                    check_control_chars(
-                        text,
-                        NewlinePolicy::AllowLineFeed,
-                        &format!("{run_path}.text"),
-                    )?;
-                    ValidatedInline::Text(text.clone())
-                }
-                InlineSpec::Strong { runs: child_runs } => {
-                    ValidatedInline::Strong(self.validate_inlines(
-                        child_runs,
-                        &format!("{run_path}.runs"),
-                        active_theme,
-                        ancestors,
-                    )?)
-                }
-                InlineSpec::Emph { runs: child_runs } => {
-                    ValidatedInline::Emph(self.validate_inlines(
-                        child_runs,
-                        &format!("{run_path}.runs"),
-                        active_theme,
-                        ancestors,
-                    )?)
-                }
-                InlineSpec::Sup { runs: child_runs } => {
-                    if ancestors.in_sup {
-                        return Err(F10Error::NestedInline {
-                            ast_path: run_path,
-                            kind: NestedInlineKind::Sup,
-                        });
-                    }
-                    let next_ancestors = InlineAncestors {
-                        in_sup: true,
-                        ..ancestors
-                    };
-                    ValidatedInline::Sup(self.validate_inlines(
-                        child_runs,
-                        &format!("{run_path}.runs"),
-                        active_theme,
-                        next_ancestors,
-                    )?)
-                }
-                InlineSpec::Link {
-                    href,
-                    runs: child_runs,
-                } => {
-                    if ancestors.in_link {
-                        return Err(F10Error::NestedInline {
-                            ast_path: run_path,
-                            kind: NestedInlineKind::Link,
-                        });
-                    }
-                    let href_path = format!("{run_path}.href");
-                    check_control_chars(href, NewlinePolicy::Forbid, &href_path)?;
-                    let target = if let Some(raw_target) = href.strip_prefix('#') {
-                        check_page_id_syntax(raw_target).map_err(|reason| {
-                            F10Error::InvalidLinkUrl {
-                                ast_path: href_path.clone(),
-                                href: href.clone(),
-                                reason: reason.to_owned(),
-                            }
-                        })?;
-                        let Some(&target_page_index) = self.page_index_by_id.get(raw_target) else {
-                            return Err(F10Error::UnknownPageRef {
-                                ast_path: href_path,
-                                target_id: raw_target.to_owned(),
-                            });
-                        };
-                        ValidatedLinkTarget::InternalPage {
-                            target_id: PageId::new_unchecked(raw_target.to_owned()),
-                            target_page_index,
-                        }
-                    } else {
-                        validate_external_url(href, &href_path)?;
-                        ValidatedLinkTarget::External(href.clone())
-                    };
-                    let next_ancestors = InlineAncestors {
-                        in_link: true,
-                        ..ancestors
-                    };
-                    let validated_children = self.validate_inlines(
-                        child_runs,
-                        &format!("{run_path}.runs"),
-                        active_theme,
-                        next_ancestors,
-                    )?;
-                    ValidatedInline::Link {
-                        target,
-                        runs: validated_children,
-                    }
-                }
-                InlineSpec::Span {
-                    style,
-                    runs: child_runs,
-                } => {
-                    let validated_style =
-                        validate_span_style(style, active_theme, &format!("{run_path}.style"))?;
-                    let validated_children = self.validate_inlines(
-                        child_runs,
-                        &format!("{run_path}.runs"),
-                        active_theme,
-                        ancestors,
-                    )?;
-                    ValidatedInline::Span {
-                        style: validated_style,
-                        runs: validated_children,
-                    }
-                }
-                InlineSpec::PageNumber {} => ValidatedInline::PageNumber,
-                InlineSpec::TotalPages {} => ValidatedInline::TotalPages,
-                InlineSpec::PageRef { target_id } => {
-                    let target_path = format!("{run_path}.targetId");
-                    let validated_target = validate_page_id(target_id, &target_path)?;
-                    let Some(&target_page_index) =
-                        self.page_index_by_id.get(validated_target.as_str())
-                    else {
-                        return Err(F10Error::UnknownPageRef {
-                            ast_path: target_path,
-                            target_id: target_id.clone(),
-                        });
-                    };
-                    ValidatedInline::PageRef {
-                        target_id: validated_target,
-                        target_page_index,
-                    }
-                }
-            };
-            validated.push(item);
-        }
-        Ok(validated)
-    }
 }
 
-fn validate_text_style_ref(
+pub(super) fn validate_inlines(
+    runs: &[InlineSpec],
+    runs_path: &str,
+    active_theme: ActiveTheme<'_>,
+    page_index_by_id: &IndexMap<PageId, usize>,
+) -> Result<Vec<ValidatedInline>, F10Error> {
+    validate_inlines_inner(
+        runs,
+        runs_path,
+        active_theme,
+        page_index_by_id,
+        InlineAncestors::default(),
+    )
+}
+
+fn validate_inlines_inner(
+    runs: &[InlineSpec],
+    runs_path: &str,
+    active_theme: ActiveTheme<'_>,
+    page_index_by_id: &IndexMap<PageId, usize>,
+    ancestors: InlineAncestors,
+) -> Result<Vec<ValidatedInline>, F10Error> {
+    let mut validated = Vec::with_capacity(runs.len());
+    for (idx, run) in runs.iter().enumerate() {
+        let run_path = format!("{runs_path}[{idx}]");
+        let item = match run {
+            InlineSpec::Text { text } => {
+                check_control_chars(
+                    text,
+                    NewlinePolicy::AllowLineFeed,
+                    &format!("{run_path}.text"),
+                )?;
+                ValidatedInline::Text(text.clone())
+            }
+            InlineSpec::Strong { runs: child_runs } => {
+                ValidatedInline::Strong(validate_inlines_inner(
+                    child_runs,
+                    &format!("{run_path}.runs"),
+                    active_theme,
+                    page_index_by_id,
+                    ancestors,
+                )?)
+            }
+            InlineSpec::Emph { runs: child_runs } => ValidatedInline::Emph(validate_inlines_inner(
+                child_runs,
+                &format!("{run_path}.runs"),
+                active_theme,
+                page_index_by_id,
+                ancestors,
+            )?),
+            InlineSpec::Sup { runs: child_runs } => {
+                if ancestors.in_sup {
+                    return Err(F10Error::NestedInline {
+                        ast_path: run_path,
+                        kind: NestedInlineKind::Sup,
+                    });
+                }
+                let next_ancestors = InlineAncestors {
+                    in_sup: true,
+                    ..ancestors
+                };
+                ValidatedInline::Sup(validate_inlines_inner(
+                    child_runs,
+                    &format!("{run_path}.runs"),
+                    active_theme,
+                    page_index_by_id,
+                    next_ancestors,
+                )?)
+            }
+            InlineSpec::Link {
+                href,
+                runs: child_runs,
+            } => {
+                if ancestors.in_link {
+                    return Err(F10Error::NestedInline {
+                        ast_path: run_path,
+                        kind: NestedInlineKind::Link,
+                    });
+                }
+                let href_path = format!("{run_path}.href");
+                check_control_chars(href, NewlinePolicy::Forbid, &href_path)?;
+                let target = if let Some(raw_target) = href.strip_prefix('#') {
+                    check_page_id_syntax(raw_target).map_err(|reason| {
+                        F10Error::InvalidLinkUrl {
+                            ast_path: href_path.clone(),
+                            href: href.clone(),
+                            reason: reason.to_owned(),
+                        }
+                    })?;
+                    let Some(&target_page_index) = page_index_by_id.get(raw_target) else {
+                        return Err(F10Error::UnknownPageRef {
+                            ast_path: href_path,
+                            target_id: raw_target.to_owned(),
+                        });
+                    };
+                    ValidatedLinkTarget::InternalPage {
+                        target_id: PageId::new_unchecked(raw_target.to_owned()),
+                        target_page_index,
+                    }
+                } else {
+                    validate_external_url(href, &href_path)?;
+                    ValidatedLinkTarget::External(href.clone())
+                };
+                let next_ancestors = InlineAncestors {
+                    in_link: true,
+                    ..ancestors
+                };
+                let validated_children = validate_inlines_inner(
+                    child_runs,
+                    &format!("{run_path}.runs"),
+                    active_theme,
+                    page_index_by_id,
+                    next_ancestors,
+                )?;
+                ValidatedInline::Link {
+                    target,
+                    runs: validated_children,
+                }
+            }
+            InlineSpec::Span {
+                style,
+                runs: child_runs,
+            } => {
+                let validated_style =
+                    validate_span_style(style, active_theme, &format!("{run_path}.style"))?;
+                let validated_children = validate_inlines_inner(
+                    child_runs,
+                    &format!("{run_path}.runs"),
+                    active_theme,
+                    page_index_by_id,
+                    ancestors,
+                )?;
+                ValidatedInline::Span {
+                    style: validated_style,
+                    runs: validated_children,
+                }
+            }
+            InlineSpec::PageNumber {} => ValidatedInline::PageNumber,
+            InlineSpec::TotalPages {} => ValidatedInline::TotalPages,
+            InlineSpec::PageRef { target_id } => {
+                let target_path = format!("{run_path}.targetId");
+                let validated_target = validate_page_id(target_id, &target_path)?;
+                let Some(&target_page_index) = page_index_by_id.get(validated_target.as_str())
+                else {
+                    return Err(F10Error::UnknownPageRef {
+                        ast_path: target_path,
+                        target_id: target_id.clone(),
+                    });
+                };
+                ValidatedInline::PageRef {
+                    target_id: validated_target,
+                    target_page_index,
+                }
+            }
+        };
+        validated.push(item);
+    }
+    Ok(validated)
+}
+
+pub(super) fn validate_text_style_ref(
     raw_style: &str,
     active_theme: ActiveTheme<'_>,
     ast_path: &str,
@@ -1194,11 +1226,23 @@ fn validate_theme(
         text_styles.insert(style_id, validated);
     }
 
-    Ok(ValidatedTheme {
+    let mut validated_theme = ValidatedTheme {
         colors,
         fonts,
         text_styles,
-    })
+        table_styles: IndexMap::with_capacity(spec.table_styles.len()),
+    };
+
+    let table_styles_root = format!("{theme_path}.tableStyles");
+    for (raw_style_key, style_spec) in &spec.table_styles {
+        let style_path = format_map_key(&table_styles_root, raw_style_key);
+        validate_non_empty_identifier(raw_style_key, &style_path)?;
+        let style_id = TableStyleId::new_unchecked(raw_style_key.clone());
+        let validated = validate_table_style(style_spec, theme_id, &validated_theme, &style_path)?;
+        validated_theme.table_styles.insert(style_id, validated);
+    }
+
+    Ok(validated_theme)
 }
 
 fn validate_text_style(
@@ -1329,7 +1373,7 @@ fn validate_span_style(
     })
 }
 
-fn validate_fill(
+pub(super) fn validate_fill(
     spec: &FillSpec,
     active_theme: ActiveTheme<'_>,
     fill_path: &str,
@@ -1345,63 +1389,76 @@ fn validate_fill(
             Ok(ValidatedFill::Solid(validated_color))
         }
         FillSpec::LinearGradient { start, end, stops } => {
-            let start_pt = ValidatedGradientPoint {
-                x: validate_unit_interval(start.x, &format!("{fill_path}.start.x"))?,
-                y: validate_unit_interval(start.y, &format!("{fill_path}.start.y"))?,
-            };
-            let end_pt = ValidatedGradientPoint {
-                x: validate_unit_interval(end.x, &format!("{fill_path}.end.x"))?,
-                y: validate_unit_interval(end.y, &format!("{fill_path}.end.y"))?,
-            };
-            if start_pt.x == end_pt.x && start_pt.y == end_pt.y {
-                return Err(F10Error::InvalidValue {
-                    ast_path: fill_path.to_owned(),
-                    reason: "linear gradient `start` and `end` points must differ".to_owned(),
-                });
-            }
-            if stops.len() < 2 {
-                return Err(F10Error::InvalidValue {
-                    ast_path: format!("{fill_path}.stops"),
-                    reason: "linear gradient requires at least 2 stops".to_owned(),
-                });
-            }
-
-            let mut validated_stops = Vec::with_capacity(stops.len());
-            let mut prev_offset: Option<f32> = None;
-            for (idx, stop) in stops.iter().enumerate() {
-                let stop_path = format!("{fill_path}.stops[{idx}]");
-                let offset_path = format!("{stop_path}.offset");
-                let offset = validate_unit_interval(stop.offset, &offset_path)?;
-                if let Some(prev) = prev_offset
-                    && offset < prev
-                {
-                    return Err(F10Error::InvalidValue {
-                        ast_path: offset_path,
-                        reason: format!(
-                            "gradient stop offset ({offset}) must be >= previous offset ({prev})"
-                        ),
-                    });
-                }
-                prev_offset = Some(offset);
-                let color = validate_color_spec(
-                    &stop.color,
-                    active_theme.id,
-                    &active_theme.theme.colors,
-                    &format!("{stop_path}.color"),
-                )?;
-                validated_stops.push(ValidatedGradientStop { offset, color });
-            }
-
-            Ok(ValidatedFill::LinearGradient {
-                start: start_pt,
-                end: end_pt,
-                stops: validated_stops,
-            })
+            validate_linear_gradient(*start, *end, stops, active_theme, fill_path)
         }
     }
 }
 
-fn validate_edges(edges: &EdgesSpec, ast_path: &str) -> Result<ValidatedEdges, F10Error> {
+pub(super) fn validate_linear_gradient(
+    start: GradientPointSpec,
+    end: GradientPointSpec,
+    stops: &[GradientStopSpec],
+    active_theme: ActiveTheme<'_>,
+    fill_path: &str,
+) -> Result<ValidatedFill, F10Error> {
+    let start_pt = ValidatedGradientPoint {
+        x: validate_unit_interval(start.x, &format!("{fill_path}.start.x"))?,
+        y: validate_unit_interval(start.y, &format!("{fill_path}.start.y"))?,
+    };
+    let end_pt = ValidatedGradientPoint {
+        x: validate_unit_interval(end.x, &format!("{fill_path}.end.x"))?,
+        y: validate_unit_interval(end.y, &format!("{fill_path}.end.y"))?,
+    };
+    if start_pt.x == end_pt.x && start_pt.y == end_pt.y {
+        return Err(F10Error::InvalidValue {
+            ast_path: fill_path.to_owned(),
+            reason: "linear gradient `start` and `end` points must differ".to_owned(),
+        });
+    }
+    if stops.len() < 2 {
+        return Err(F10Error::InvalidValue {
+            ast_path: format!("{fill_path}.stops"),
+            reason: "linear gradient requires at least 2 stops".to_owned(),
+        });
+    }
+
+    let mut validated_stops = Vec::with_capacity(stops.len());
+    let mut prev_offset: Option<f32> = None;
+    for (idx, stop) in stops.iter().enumerate() {
+        let stop_path = format!("{fill_path}.stops[{idx}]");
+        let offset_path = format!("{stop_path}.offset");
+        let offset = validate_unit_interval(stop.offset, &offset_path)?;
+        if let Some(prev) = prev_offset
+            && offset < prev
+        {
+            return Err(F10Error::InvalidValue {
+                ast_path: offset_path,
+                reason: format!(
+                    "gradient stop offset ({offset}) must be >= previous offset ({prev})"
+                ),
+            });
+        }
+        prev_offset = Some(offset);
+        let color = validate_color_spec(
+            &stop.color,
+            active_theme.id,
+            &active_theme.theme.colors,
+            &format!("{stop_path}.color"),
+        )?;
+        validated_stops.push(ValidatedGradientStop { offset, color });
+    }
+
+    Ok(ValidatedFill::LinearGradient {
+        start: start_pt,
+        end: end_pt,
+        stops: validated_stops,
+    })
+}
+
+pub(super) fn validate_edges(
+    edges: &EdgesSpec,
+    ast_path: &str,
+) -> Result<ValidatedEdges, F10Error> {
     Ok(ValidatedEdges {
         top: validate_non_negative_pt(edges.top, &format!("{ast_path}.top"))?,
         right: validate_non_negative_pt(edges.right, &format!("{ast_path}.right"))?,
@@ -1483,7 +1540,7 @@ fn validate_stroke_side(
     })
 }
 
-fn validate_optional_label(
+pub(super) fn validate_optional_label(
     label: Option<&str>,
     node_path: &str,
 ) -> Result<Option<String>, F10Error> {
@@ -1549,7 +1606,7 @@ fn validate_page_id(raw: &str, ast_path: &str) -> Result<PageId, F10Error> {
     Ok(PageId::new_unchecked(raw.to_owned()))
 }
 
-fn validate_non_empty_identifier(raw: &str, ast_path: &str) -> Result<(), F10Error> {
+pub(super) fn validate_non_empty_identifier(raw: &str, ast_path: &str) -> Result<(), F10Error> {
     check_control_chars(raw, NewlinePolicy::Forbid, ast_path)?;
     if raw.trim().is_empty() {
         return Err(F10Error::InvalidIdentifier {
@@ -1560,7 +1617,7 @@ fn validate_non_empty_identifier(raw: &str, ast_path: &str) -> Result<(), F10Err
     Ok(())
 }
 
-fn validate_color_spec(
+pub(super) fn validate_color_spec(
     raw: &str,
     theme_id: &ThemeId,
     colors: &IndexMap<ColorId, Rgba>,
@@ -1648,21 +1705,21 @@ fn validate_finite_pt(value: f32, ast_path: &str) -> Result<Pt, F10Error> {
     })
 }
 
-fn validate_non_negative_pt(value: f32, ast_path: &str) -> Result<Pt, F10Error> {
+pub(super) fn validate_non_negative_pt(value: f32, ast_path: &str) -> Result<Pt, F10Error> {
     Pt::non_negative("pt", value).map_err(|err| F10Error::InvalidValue {
         ast_path: ast_path.to_owned(),
         reason: format!("value ({value}) {}", err.kind),
     })
 }
 
-fn validate_positive_pt(value: f32, ast_path: &str) -> Result<Pt, F10Error> {
+pub(super) fn validate_positive_pt(value: f32, ast_path: &str) -> Result<Pt, F10Error> {
     Pt::positive("pt", value).map_err(|err| F10Error::InvalidValue {
         ast_path: ast_path.to_owned(),
         reason: format!("value ({value}) {}", err.kind),
     })
 }
 
-fn validate_positive_f32(value: f32, ast_path: &str) -> Result<f32, F10Error> {
+pub(super) fn validate_positive_f32(value: f32, ast_path: &str) -> Result<f32, F10Error> {
     if !value.is_finite() {
         return Err(F10Error::InvalidValue {
             ast_path: ast_path.to_owned(),

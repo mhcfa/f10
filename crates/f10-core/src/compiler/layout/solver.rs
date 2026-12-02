@@ -5,11 +5,13 @@ use std::num::NonZeroU32;
 
 use indexmap::IndexSet;
 
+use crate::compiler::bind::table::BoundTable;
 use crate::compiler::bind::{
     BoundBox, BoundBoxStroke, BoundDocument, BoundImage, BoundIndexedNode, BoundNode, BoundPage,
     BoundRule, BoundRunStyle, BoundText, BoundTextRun, FontStackId,
 };
 use crate::compiler::ingest::{ValidatedFlexItem, ValidatedSlotSize};
+use crate::compiler::layout::table::{LaidOutTable, TableNodeMeta, solve_table};
 use crate::compiler::layout::{
     AxisConstraint, BoxConstraints, LaidOutDocument, LaidOutList, LaidOutNode, LaidOutNodeKind,
     LaidOutPage, LayoutOutput,
@@ -120,6 +122,7 @@ pub(super) enum UnboundedNodeKind {
     Row,
     Grid,
     Layer,
+    Table,
     Image,
     Rule,
 }
@@ -132,6 +135,7 @@ impl UnboundedNodeKind {
             Self::Row => "row",
             Self::Grid => "grid",
             Self::Layer => "layer",
+            Self::Table => "table",
             Self::Image => "image",
             Self::Rule => "rule",
         }
@@ -170,6 +174,7 @@ pub(super) enum MeasuredNodeKind {
     },
     Text(ShapedParagraph),
     List(LaidOutList),
+    Table(LaidOutTable),
     Image {
         fit: ImageFit,
         natural_width: f64,
@@ -374,7 +379,7 @@ impl<'a> PageSolver<'a> {
         if !excess.is_positive() {
             return;
         }
-        let message = format!("{} overflow by +{:.1}pt", axis.as_str(), excess.get());
+        let message = format_overflow_message(axis, excess);
         self.emit_diagnostic(node, DiagnosticCode::Overflow, message);
     }
 
@@ -392,7 +397,7 @@ impl<'a> PageSolver<'a> {
                 excess.get()
             )
         } else {
-            format!("vertical overflow by +{:.1}pt", excess.get())
+            format_overflow_message(Axis::Vertical, excess)
         };
         self.emit_diagnostic(node, DiagnosticCode::Overflow, message);
     }
@@ -404,11 +409,7 @@ impl<'a> PageSolver<'a> {
         node_kind: UnboundedNodeKind,
         reason: &str,
     ) {
-        let message = format!(
-            "unbounded {} axis on {}: {reason}",
-            axis.as_str(),
-            node_kind.as_str()
-        );
+        let message = format_unbounded_message(axis, node_kind, reason);
         self.emit_diagnostic(node, DiagnosticCode::UnboundedSize, message);
     }
 
@@ -417,30 +418,8 @@ impl<'a> PageSolver<'a> {
         node: &BoundIndexedNode,
         missing: &[MissingGlyph],
     ) {
-        if missing.is_empty() {
+        let Some(message) = format_missing_glyphs_message(missing) else {
             return;
-        }
-        let unique: IndexSet<char> = missing.iter().map(|entry| entry.codepoint).collect();
-        let count = unique.len();
-        let message = if count == 1 {
-            let mut out = String::from("missing glyph ");
-            if let Some(&ch) = unique.first() {
-                let _ = write!(out, "U+{:04X}", u32::from(ch));
-            }
-            out
-        } else if count <= MAX_INLINE_MISSING_GLYPHS {
-            let mut out = String::from("missing glyphs: ");
-            write_codepoint_list(&mut out, unique.iter().copied());
-            out
-        } else {
-            let rest = count - MAX_INLINE_MISSING_GLYPHS;
-            let mut out = format!("missing {count} unique glyphs: ");
-            write_codepoint_list(
-                &mut out,
-                unique.iter().copied().take(MAX_INLINE_MISSING_GLYPHS),
-            );
-            let _ = write!(out, " (+{rest} more)");
-            out
         };
         self.emit_diagnostic(node, DiagnosticCode::MissingGlyph, message);
     }
@@ -483,6 +462,7 @@ impl<'a> PageSolver<'a> {
             BoundNode::Layer(layer) => self.measure_layer(node, layer, constraints),
             BoundNode::Text(bound_text) => self.measure_text(node, bound_text, constraints),
             BoundNode::List(bound_list) => self.measure_list(node, bound_list, constraints),
+            BoundNode::Table(bound_table) => self.measure_table(node, bound_table, constraints),
             BoundNode::Image(bound_image) => self.measure_image(node, bound_image, constraints),
             BoundNode::Rule(bound_rule) => self.measure_rule(node, bound_rule, constraints),
         }
@@ -1165,6 +1145,35 @@ impl<'a> PageSolver<'a> {
         }
     }
 
+    fn measure_table(
+        &mut self,
+        node: &BoundIndexedNode,
+        bound_table: &BoundTable,
+        constraints: BoxConstraints,
+    ) -> MeasuredNode {
+        let meta = TableNodeMeta {
+            page: self.page_number,
+            page_id: self.page_id,
+            node_id: node.id,
+            ast_path: &node.ast_path,
+            label: node.label.as_deref(),
+        };
+        let output = solve_table(
+            bound_table,
+            self.shaper,
+            self.font_stacks,
+            constraints,
+            &meta,
+        );
+        self.diagnostics.extend(output.diagnostics);
+        MeasuredNode {
+            id: node.id,
+            size: output.size,
+            content_size: output.content_size,
+            kind: MeasuredNodeKind::Table(output.table),
+        }
+    }
+
     fn measure_image(
         &mut self,
         node: &BoundIndexedNode,
@@ -1352,6 +1361,7 @@ fn place_node(measured: MeasuredNode, origin: Point, placed: &mut [Option<LaidOu
         }
         MeasuredNodeKind::Text(shaped) => LaidOutNodeKind::Text(shaped),
         MeasuredNodeKind::List(laid_out_list) => LaidOutNodeKind::List(laid_out_list),
+        MeasuredNodeKind::Table(laid_out_table) => LaidOutNodeKind::Table(laid_out_table),
         MeasuredNodeKind::Image {
             fit,
             natural_width,
@@ -1467,6 +1477,7 @@ fn is_explicitly_sized(node: &BoundNode, axis: Axis) -> bool {
         | BoundNode::Layer(_)
         | BoundNode::Text(_)
         | BoundNode::List(_)
+        | BoundNode::Table(_)
         | BoundNode::Image(_) => false,
     }
 }
@@ -1603,6 +1614,51 @@ pub(super) fn to_shaping_runs<'a>(
                 .map(|link_idx| u32::try_from(link_idx).unwrap_or(u32::MAX)),
         })
         .collect()
+}
+
+pub(super) fn format_overflow_message(axis: Axis, excess: Pt) -> String {
+    format!("{} overflow by +{:.1}pt", axis.as_str(), excess.get())
+}
+
+pub(super) fn format_unbounded_message(
+    axis: UnboundedAxis,
+    node_kind: UnboundedNodeKind,
+    reason: &str,
+) -> String {
+    format!(
+        "unbounded {} axis on {}: {reason}",
+        axis.as_str(),
+        node_kind.as_str()
+    )
+}
+
+pub(super) fn format_missing_glyphs_message(missing: &[MissingGlyph]) -> Option<String> {
+    if missing.is_empty() {
+        return None;
+    }
+    let unique: IndexSet<char> = missing.iter().map(|entry| entry.codepoint).collect();
+    let count = unique.len();
+    let message = if count == 1 {
+        let mut out = String::from("missing glyph ");
+        if let Some(&ch) = unique.first() {
+            let _ = write!(out, "U+{:04X}", u32::from(ch));
+        }
+        out
+    } else if count <= MAX_INLINE_MISSING_GLYPHS {
+        let mut out = String::from("missing glyphs: ");
+        write_codepoint_list(&mut out, unique.iter().copied());
+        out
+    } else {
+        let rest = count - MAX_INLINE_MISSING_GLYPHS;
+        let mut out = format!("missing {count} unique glyphs: ");
+        write_codepoint_list(
+            &mut out,
+            unique.iter().copied().take(MAX_INLINE_MISSING_GLYPHS),
+        );
+        let _ = write!(out, " (+{rest} more)");
+        out
+    };
+    Some(message)
 }
 
 fn write_codepoint_list(out: &mut String, iter: impl Iterator<Item = char>) {
