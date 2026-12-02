@@ -21,6 +21,7 @@ pub(super) struct SvgDrawRequest<'a> {
     pub fit: ImageFit,
     pub slot_rect: [f32; 4],
     pub draw_rect: [f32; 4],
+    pub offset: (f32, f32),
     pub page_flip: Transform,
     pub page_bbox: KrillaRect,
 }
@@ -61,9 +62,22 @@ pub(super) fn paint_svg_image(
         });
     }
 
+    let (ox, oy) = req.offset;
+    let (bbox_dx, bbox_dy) = if ox == 0.0 && oy == 0.0 {
+        (dx, dy)
+    } else {
+        let odx = dx + ox;
+        let ody = dy + oy;
+        check_placement_coord(odx, label, "offset draw x")?;
+        check_placement_coord(ody, label, "offset draw y")?;
+        (odx, ody)
+    };
+
     let transform = Transform::from_row(sx, 0.0, 0.0, sy, dx, dy);
+    let bbox_transform = Transform::from_row(sx, 0.0, 0.0, sy, bbox_dx, bbox_dy);
     let [cl, ct, cr, cb] = req.content_bbox;
-    let Some(in_page) = KrillaRect::from_ltrb(cl, ct, cr, cb).and_then(|r| r.transform(transform))
+    let Some(in_page) =
+        KrillaRect::from_ltrb(cl, ct, cr, cb).and_then(|r| r.transform(bbox_transform))
     else {
         return Err(F10Error::PdfEmitFailed {
             reason: format!(

@@ -7,8 +7,9 @@ use std::sync::Arc;
 use std::thread;
 
 use f10_core::{
-    CompiledDocument, DiagnosticCode, DocumentSummary, ErrorCode, F10Error, FontSet, ImageAssets,
-    MarkdownOptions, MarkdownView, PageSelector, PageSummary, WrapperDisplay, compile,
+    CompiledDocument, DebugPdfOptions, DiagnosticCode, DocumentSummary, ErrorCode, F10Error,
+    FontSet, ImageAssets, MarkdownOptions, MarkdownView, PageSelector, PageSummary, WrapperDisplay,
+    compile,
 };
 use f10_fonts::DEFAULT_LATIN_FONTS;
 use serde_json::{Value, json};
@@ -3391,4 +3392,526 @@ fn audit_facade_end_to_end_failing_document_blocks_pdf_and_reports_deduplicated_
     assert!(text_line.contains("| overflow: +"));
     assert!(text_line.contains("| !OVERFLOW, !MISSING_GLYPH |"));
     assert_eq!(text_line.matches("!OVERFLOW").count(), 1);
+}
+
+// ---------------------------------------------------------------------------
+// S14: Debug X-Ray PDF (`emit_debug_pdf`) public API integration tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn s14_scenario_1_and_2_debug_xray_failing_overflow_and_all_pass3_errors() {
+    let fonts = default_latin_fonts();
+    let mut images = ImageAssets::new();
+    images.insert("img", make_png_rgb(8, 8));
+
+    let spec = json!({
+        "metadata": { "title": "S14 Failure Matrix" },
+        "defaultPageSize": { "width": 320.0, "height": 180.0 },
+        "themes": standard_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "overflow-page",
+                "root": {
+                    "type": "stack",
+                    "label": "overflow-stack",
+                    "children": [
+                        { "node": { "type": "box", "width": 340.0, "height": 120.0 } },
+                        { "node": { "type": "box", "width": 160.0, "height": 84.0 } }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "diagnostics-page",
+                "root": {
+                    "type": "stack",
+                    "gap": 4.0,
+                    "children": [
+                        { "node": { "type": "layer", "label": "unbounded-layer", "children": [] } },
+                        {
+                            "node": {
+                                "type": "row",
+                                "children": [
+                                    { "node": { "type": "image", "label": "unbounded-img", "key": "img" } }
+                                ]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "grid",
+                                "columns": [{ "type": "pt", "value": 80.0 }],
+                                "rows": [{ "type": "pt", "value": 24.0 }],
+                                "children": [
+                                    { "col": 0, "row": 0, "node": { "type": "box", "width": 40.0, "height": 16.0 } },
+                                    { "col": 0, "row": 0, "node": { "type": "box", "label": "grid-hit", "width": 40.0, "height": 16.0 } },
+                                    { "col": 3, "row": 0, "node": { "type": "box", "label": "grid-oob", "width": 40.0, "height": 16.0 } }
+                                ]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "list",
+                                "label": "marker-list",
+                                "textStyle": "body",
+                                "marker": { "type": "number", "start": 100, "suffix": "." },
+                                "indent": 2.0,
+                                "subIndent": 8.0,
+                                "items": [{ "runs": [{ "type": "text", "text": "Row 中文" }] }]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 80.0,
+                                "height": 20.0,
+                                "child": {
+                                    "type": "layer",
+                                    "label": "inset-layer",
+                                    "children": [{
+                                        "inset": { "top": 15.0, "right": 50.0, "bottom": 15.0, "left": 50.0 },
+                                        "node": { "type": "box", "width": 8.0, "height": 8.0 }
+                                    }]
+                                }
+                            }
+                        }
+                    ]
+                }
+            }
+        ]
+    });
+
+    let compiled = compile(&to_json(&spec), &fonts, &images).unwrap();
+    assert!(compiled.has_errors());
+    assert!(!compiled.summary().can_emit_pdf);
+    assert!(matches!(
+        compiled.emit_pdf(),
+        Err(F10Error::EmitBlocked { .. })
+    ));
+
+    let bytes = compiled
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    assert!(bytes.starts_with(b"%PDF-1.7"));
+    assert!(bytes.trim_ascii_end().ends_with(b"%%EOF"));
+
+    let parsed = ParsedPdf::parse(&bytes);
+    let pages = parsed.page_ids();
+    assert_eq!(pages.len(), 2);
+    assert_eq!(parsed.page_media_box(pages[0]), [0.0, 0.0, 368.0, 240.0]);
+    assert_eq!(parsed.page_media_box(pages[1]), [0.0, 0.0, 368.0, 240.0]);
+
+    let p0_text = parsed.extract_page_text(pages[0]);
+    assert!(
+        p0_text.contains("Page 1 (overflow-page) | 320x180pt | light | 2 errors: OVERFLOW"),
+        "got: {p0_text}"
+    );
+    assert!(
+        p0_text.contains("overflow-stack: !OVERFLOW +20pt h +24pt v"),
+        "got: {p0_text}"
+    );
+
+    let p1_text = parsed.extract_page_text_allowing_notdef(pages[1]);
+    assert!(p1_text.contains("UNBOUNDED_SIZE"), "got: {p1_text}");
+    assert!(p1_text.contains("GRID_COLLISION"), "got: {p1_text}");
+    assert!(p1_text.contains("GRID_OUT_OF_BOUNDS"), "got: {p1_text}");
+    assert!(p1_text.contains("MISSING_GLYPH"), "got: {p1_text}");
+    assert!(p1_text.contains("OVERFLOW"), "got: {p1_text}");
+    assert!(
+        p1_text.contains("unbounded-layer: !UNBOUNDED_SIZE"),
+        "got: {p1_text}"
+    );
+    assert!(
+        p1_text.contains("unbounded-img: !UNBOUNDED_SIZE"),
+        "got: {p1_text}"
+    );
+    assert!(
+        p1_text.contains("grid-hit: !GRID_COLLISION"),
+        "got: {p1_text}"
+    );
+    assert!(
+        p1_text.contains("grid-oob: !GRID_OUT_OF_BOUNDS"),
+        "got: {p1_text}"
+    );
+    assert!(
+        p1_text.contains("marker-list: !OVERFLOW, !MISSING_GLYPH"),
+        "got: {p1_text}"
+    );
+    assert!(
+        p1_text.contains("inset-layer: !OVERFLOW +28pt h +18pt v"),
+        "got: {p1_text}"
+    );
+    let md = compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+    assert!(
+        md.contains("`layer` (`inset-layer`)") && md.contains("overflow: +28pt h, +18pt v"),
+        "expected parity with layout Markdown, got:\n{md}"
+    );
+
+    // Scenario 6 determinism on failing multi-error document (Layer 3 overlays, header codes, pill nudging):
+    // repeated calls on the same CompiledDocument and independent compiles yield byte-for-byte identical PDFs.
+    let repeat_bytes = compiled
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    assert_eq!(bytes, repeat_bytes);
+
+    let mut fresh_images = ImageAssets::new();
+    fresh_images.insert("img", make_png_rgb(8, 8));
+    let fresh_compiled = compile(&to_json(&spec), &default_latin_fonts(), &fresh_images).unwrap();
+    let fresh_bytes = fresh_compiled
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    assert_eq!(bytes, fresh_bytes);
+    assert!(matches!(
+        compiled.emit_pdf(),
+        Err(F10Error::EmitBlocked { .. })
+    ));
+}
+
+#[test]
+fn s14_scenario_3_debug_xray_clean_containers_slack_grid_and_wrapper_modes() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let spec = json!({
+        "metadata": { "title": "Clean X-Ray" },
+        "defaultPageSize": { "width": 480.0, "height": 320.0 },
+        "themes": standard_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "exec",
+            "root": {
+                "type": "box",
+                "padding": { "top": 20.0, "right": 20.0, "bottom": 20.0, "left": 20.0 },
+                "align": "stretch",
+                "valign": "stretch",
+                "child": {
+                    "type": "stack",
+                    "label": "layout-root",
+                    "align": "stretch",
+                    "children": [
+                        {
+                            "node": {
+                                "type": "grid",
+                                "label": "metrics-grid",
+                                "columns": [
+                                    { "type": "fr", "weight": 1.0 },
+                                    { "type": "fr", "weight": 1.0 }
+                                ],
+                                "rows": [{ "type": "pt", "value": 40.0 }],
+                                "colGap": 8.0,
+                                "children": [
+                                    { "node": { "type": "text", "textStyle": "heading", "runs": [{ "type": "text", "text": "KPI 1" }] } },
+                                    { "node": { "type": "text", "textStyle": "heading", "runs": [{ "type": "text", "text": "KPI 2" }] } }
+                                ]
+                            }
+                        },
+                        {
+                            "size": { "type": "flex", "weight": 1.0 },
+                            "node": { "type": "box" }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "label": "footer-bar",
+                                "height": 20.0,
+                                "child": {
+                                    "type": "text",
+                                    "textStyle": "body",
+                                    "runs": [{ "type": "text", "text": "Confidential" }]
+                                }
+                            }
+                        }
+                    ]
+                }
+            }
+        }]
+    });
+
+    let compiled = compile(&to_json(&spec), &fonts, &images).unwrap();
+    assert!(!compiled.has_errors());
+    let normal_pdf = compiled.emit_pdf().unwrap();
+    let md = compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+    assert!(md.contains("slack: +220pt v"), "md:\n{md}");
+
+    let collapsed = compiled
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    let expanded = compiled
+        .emit_debug_pdf(&DebugPdfOptions {
+            pages: None,
+            wrappers: WrapperDisplay::Expanded,
+        })
+        .unwrap();
+    assert_ne!(collapsed, expanded);
+    assert_eq!(normal_pdf, compiled.emit_pdf().unwrap());
+
+    let c_pdf = ParsedPdf::parse(&collapsed);
+    let e_pdf = ParsedPdf::parse(&expanded);
+    let c_page = c_pdf.page_ids()[0];
+    let e_page = e_pdf.page_ids()[0];
+    assert_eq!(c_pdf.page_media_box(c_page), [0.0, 0.0, 528.0, 380.0]);
+
+    for (pdf, pid) in [(&c_pdf, c_page), (&e_pdf, e_page)] {
+        let text = pdf.extract_page_text(pid);
+        assert!(
+            text.contains("Page 1 (exec) | 480x320pt | light | OK"),
+            "got: {text}"
+        );
+        assert!(text.contains("stack (layout-root)"), "got: {text}");
+        assert!(text.contains("grid (metrics-grid)"), "got: {text}");
+        assert!(text.contains("box (footer-bar)"), "got: {text}");
+        assert!(text.contains("slack +220pt"), "got: {text}");
+    }
+}
+
+#[test]
+fn s14_scenario_4_debug_xray_page_selection_remapped_links_outlines_labels_and_errors() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let spec = json!({
+        "defaultPageSize": { "width": 360.0, "height": 240.0 },
+        "themes": standard_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "p1",
+                "size": { "width": 360.0, "height": 240.0 },
+                "pageNumber": "I",
+                "bookmark": "Cover",
+                "root": {
+                    "type": "text",
+                    "textStyle": "body",
+                    "runs": [
+                        { "type": "link", "href": "#p2", "runs": [{ "type": "text", "text": "Drop" }] },
+                        { "type": "text", "text": " " },
+                        { "type": "link", "href": "#p3", "runs": [{ "type": "text", "text": "Keep" }] }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "p2",
+                "size": { "width": 500.0, "height": 700.0 },
+                "bookmark": "Skipped",
+                "root": { "type": "text", "textStyle": "body", "runs": [{ "type": "text", "text": "Middle" }] }
+            },
+            {
+                "type": "page",
+                "id": "p3",
+                "size": { "width": 600.0, "height": 340.0 },
+                "pageNumber": "A-3",
+                "bookmark": "Appendix",
+                "root": {
+                    "type": "text",
+                    "textStyle": "body",
+                    "runs": [
+                        { "type": "link", "href": "#p1", "runs": [{ "type": "text", "text": "Home" }] }
+                    ]
+                }
+            }
+        ]
+    });
+
+    let compiled = compile(&to_json(&spec), &fonts, &images).unwrap();
+    let normal_pdf = ParsedPdf::parse(&compiled.emit_pdf().unwrap());
+    let orig_p1_links = normal_pdf.page_link_annotations(normal_pdf.page_ids()[0]);
+    assert_eq!(orig_p1_links.len(), 2);
+
+    let filtered = compiled
+        .emit_debug_pdf(&DebugPdfOptions {
+            pages: Some(vec![
+                PageSelector::Id("p3".to_owned()),
+                PageSelector::Number(NonZeroU32::new(1).unwrap()),
+                PageSelector::Id("p3".to_owned()),
+            ]),
+            wrappers: WrapperDisplay::Collapsed,
+        })
+        .unwrap();
+    let pdf = ParsedPdf::parse(&filtered);
+    let pages = pdf.page_ids();
+    assert_eq!(pages.len(), 2);
+    assert_eq!(pdf.page_media_box(pages[0]), [0.0, 0.0, 408.0, 300.0]);
+    assert_eq!(pdf.page_media_box(pages[1]), [0.0, 0.0, 648.0, 400.0]);
+    assert_eq!(
+        pdf.page_labels(),
+        Some(vec![(0, "I".to_owned()), (1, "A-3".to_owned())])
+    );
+
+    let outlines = pdf.outlines().expect("expected outlines");
+    assert_eq!(
+        outlines
+            .iter()
+            .map(|o| (o.title.as_str(), o.dest.page_obj_id))
+            .collect::<Vec<_>>(),
+        vec![("Cover", pages[0]), ("Appendix", pages[1])]
+    );
+
+    let dests = pdf.named_destinations().expect("expected dests");
+    assert_eq!(
+        dests
+            .iter()
+            .map(|d| (d.name.as_str(), d.dest.page_obj_id))
+            .collect::<Vec<_>>(),
+        vec![("p1", pages[0]), ("p3", pages[1])]
+    );
+
+    // Internal link to excluded `#p2` dropped; `#p3` preserved and translated by (24, 36) top-left.
+    let p0_links = pdf.page_link_annotations(pages[0]);
+    assert_eq!(p0_links.len(), 1);
+    assert_eq!(
+        p0_links[0].target,
+        ParsedLinkTarget::NamedDest("p3".to_owned())
+    );
+    let orig_keep = &orig_p1_links[1];
+    assert!((p0_links[0].rect[0] - (orig_keep.rect[0] + 24.0)).abs() < 0.05);
+    assert!((p0_links[0].rect[1] - (orig_keep.rect[1] + 24.0)).abs() < 0.05);
+    assert!((p0_links[0].rect[2] - (orig_keep.rect[2] + 24.0)).abs() < 0.05);
+    assert!((p0_links[0].rect[3] - (orig_keep.rect[3] + 24.0)).abs() < 0.05);
+
+    // Empty and invalid selectors fail fast with InvalidPageSelector.
+    for invalid_pages in [
+        vec![],
+        vec![PageSelector::Number(NonZeroU32::new(9).unwrap())],
+        vec![PageSelector::Id(String::new())],
+        vec![PageSelector::Id("unknown".to_owned())],
+    ] {
+        let err = compiled
+            .emit_debug_pdf(&DebugPdfOptions {
+                pages: Some(invalid_pages),
+                wrappers: WrapperDisplay::Collapsed,
+            })
+            .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidPageSelector);
+    }
+}
+
+#[test]
+fn s14_scenario_5_and_6_font_fallback_fontless_determinism_repeatability_and_serde() {
+    // 1. Serde contract: defaults, camelCase, round-trip, deny_unknown_fields.
+    let from_empty: DebugPdfOptions = serde_json::from_str("{}").unwrap();
+    assert_eq!(from_empty, DebugPdfOptions::default());
+
+    let parsed_opts: DebugPdfOptions =
+        serde_json::from_str(r#"{"pages":[1,"summary"],"wrappers":"expanded"}"#).unwrap();
+    assert_eq!(
+        parsed_opts,
+        DebugPdfOptions {
+            pages: Some(vec![
+                PageSelector::Number(NonZeroU32::new(1).unwrap()),
+                PageSelector::Id("summary".to_owned()),
+            ]),
+            wrappers: WrapperDisplay::Expanded,
+        }
+    );
+    assert_eq!(
+        serde_json::to_value(&parsed_opts).unwrap(),
+        json!({ "pages": [1, "summary"], "wrappers": "expanded" })
+    );
+    assert!(serde_json::from_str::<DebugPdfOptions>(r#"{"extraField":1}"#).is_err());
+
+    // 2. Determinism, repeatability, Send + Sync concurrency, and CompiledDocument reusability.
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let spec = json!({
+        "metadata": { "title": "Deterministic X-Ray" },
+        "defaultPageSize": { "width": 300.0, "height": 200.0 },
+        "themes": standard_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "summary",
+            "root": {
+                "type": "box",
+                "label": "card",
+                "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+                "child": {
+                    "type": "text",
+                    "textStyle": "body",
+                    "runs": [{ "type": "text", "text": "Repeatable body" }]
+                }
+            }
+        }]
+    });
+    let spec_json = to_json(&spec);
+    let compiled = Arc::new(compile(&spec_json, &fonts, &images).unwrap());
+
+    let first = compiled
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    let second = compiled
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    assert_eq!(first, second);
+
+    let (t1, t2) = thread::scope(|scope| {
+        let c1 = Arc::clone(&compiled);
+        let c2 = Arc::clone(&compiled);
+        let h1 = scope.spawn(move || c1.emit_debug_pdf(&DebugPdfOptions::default()).unwrap());
+        let h2 = scope.spawn(move || c2.emit_debug_pdf(&DebugPdfOptions::default()).unwrap());
+        (h1.join().unwrap(), h2.join().unwrap())
+    });
+    assert_eq!(first, t1);
+    assert_eq!(first, t2);
+
+    // Independent compile yields byte-for-byte identical debug PDF.
+    let fresh = compile(&spec_json, &default_latin_fonts(), &images).unwrap();
+    assert_eq!(
+        first,
+        fresh.emit_debug_pdf(&DebugPdfOptions::default()).unwrap()
+    );
+
+    // CompiledDocument remains reusable for summary / to_markdown / emit_pdf.
+    assert!(compiled.summary().can_emit_pdf);
+    assert!(
+        compiled
+            .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+            .unwrap()
+            .contains("# Deterministic X-Ray")
+    );
+    assert!(compiled.emit_pdf().unwrap().starts_with(b"%PDF-1.7"));
+
+    // 3. Fontless pure box/rule document degrades gracefully without errors.
+    let fontless_spec = json!({
+        "defaultPageSize": { "width": 200.0, "height": 100.0 },
+        "themes": {
+            "bare": {
+                "colors": { "ink": "#111827" },
+                "fonts": {},
+                "textStyles": {},
+                "tableStyles": {}
+            }
+        },
+        "defaultTheme": "bare",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "box",
+                "width": 100.0,
+                "height": 40.0,
+                "fill": { "type": "solid", "color": "ink" }
+            }
+        }]
+    });
+    let fontless = compile(&to_json(&fontless_spec), &FontSet::new(), &images).unwrap();
+    let fontless_debug = fontless
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    let fontless_parsed = ParsedPdf::parse(&fontless_debug);
+    let pid = fontless_parsed.page_ids()[0];
+    assert_eq!(
+        fontless_parsed.page_media_box(pid),
+        [0.0, 0.0, 248.0, 160.0]
+    );
+    let tokens = tokenize_content_stream(fontless_parsed.page_content_stream(pid).as_bytes());
+    assert!(
+        !tokens
+            .iter()
+            .any(|t| matches!(t, StreamToken::Op(op) if op == "BT"))
+    );
 }
