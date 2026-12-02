@@ -6,13 +6,10 @@ use f10_fonts::DEFAULT_LATIN_FONTS;
 use serde_json::{Value, json};
 
 use crate::compiler::bind::bind_document;
-use crate::compiler::compiled::markdown::{
-    format_pt_f64, format_rle_pts, format_text_preview, normalize_inline,
-};
-use crate::compiler::compiled::{
-    CompiledDocument, DocumentSummary, MarkdownOptions, MarkdownView, PageSelector, WrapperDisplay,
-};
+use crate::compiler::compiled::markdown::{format_rle_pts, format_text_preview};
+use crate::compiler::compiled::{CompiledDocument, DocumentSummary, MarkdownOptions, MarkdownView};
 use crate::compiler::ingest::ingest_json;
+use crate::compiler::inspect::{PageSelector, WrapperDisplay, format_pt_f64, normalize_inline};
 use crate::compiler::layout::layout_document;
 use crate::diagnostic::{Diagnostic, DiagnosticCode, Severity, sort_diagnostics};
 use crate::error::{ErrorCode, F10Error};

@@ -8,8 +8,10 @@ use serde_json::{Value, json};
 use crate::compile;
 use crate::compiler::bind::{BoundNode, bind_document};
 use crate::compiler::compiled::CompiledDocument;
-use crate::compiler::emit::emit_pdf;
+use crate::compiler::emit::debug::{PASTEBOARD_BOTTOM, PASTEBOARD_LEFT, select_debug_font_stack};
+use crate::compiler::emit::{emit_debug_pdf, emit_pdf};
 use crate::compiler::ingest::{ValidatedLinkTarget, ingest_json};
+use crate::compiler::inspect::{DebugPdfOptions, PageSelector, WrapperDisplay};
 use crate::compiler::layout::{LaidOutList, LaidOutListMarker, LaidOutNodeKind, layout_document};
 use crate::diagnostic::{Diagnostic, DiagnosticCode, Severity};
 use crate::error::{ErrorCode, F10Error};
@@ -5192,4 +5194,1736 @@ fn s12_scenario_4_synthetic_table_emit_guards() {
     let err = emit_pdf(&tbl_bound, &bad_link, &fonts).unwrap_err();
     assert_eq!(err.code(), ErrorCode::PdfEmitFailed);
     assert!(err.to_string().contains("link index"));
+}
+
+// ---------------------------------------------------------------------------
+// S14: Debug X-Ray PDF (`emit_debug_pdf`) unit tests
+// ---------------------------------------------------------------------------
+
+fn build_renamed_face(source: &[u8], family: &str, subfamily: &str, postscript: &str) -> Vec<u8> {
+    let (version, mut tables) = read_sfnt_tables(source);
+    tables.retain(|(tag, _)| tag != b"name");
+    tables.push((
+        *b"name",
+        build_utf16_name_table(family, subfamily, postscript),
+    ));
+    build_sfnt(version, tables)
+}
+
+fn stream_has_rgb_op(tokens: &[StreamToken], r_u8: u8, g_u8: u8, b_u8: u8, op_name: &str) -> bool {
+    let er = f32::from(r_u8) / 255.0;
+    let eg = f32::from(g_u8) / 255.0;
+    let eb = f32::from(b_u8) / 255.0;
+    tokens.windows(4).any(|w| {
+        matches!(
+            w,
+            [
+                StreamToken::Number(r),
+                StreamToken::Number(g),
+                StreamToken::Number(b),
+                StreamToken::Op(op)
+            ] if (*r - er).abs() < 0.005
+                && (*g - eg).abs() < 0.005
+                && (*b - eb).abs() < 0.005
+                && op == op_name
+        )
+    })
+}
+
+fn count_rgb_op(tokens: &[StreamToken], r_u8: u8, g_u8: u8, b_u8: u8, op_name: &str) -> usize {
+    let er = f32::from(r_u8) / 255.0;
+    let eg = f32::from(g_u8) / 255.0;
+    let eb = f32::from(b_u8) / 255.0;
+    tokens
+        .windows(4)
+        .filter(|w| {
+            matches!(
+                w,
+                [
+                    StreamToken::Number(r),
+                    StreamToken::Number(g),
+                    StreamToken::Number(b),
+                    StreamToken::Op(op)
+                ] if (*r - er).abs() < 0.005
+                    && (*g - eg).abs() < 0.005
+                    && (*b - eb).abs() < 0.005
+                    && op == op_name
+            )
+        })
+        .count()
+}
+
+fn stream_has_bt(tokens: &[StreamToken]) -> bool {
+    tokens
+        .iter()
+        .any(|t| matches!(t, StreamToken::Op(op) if op == "BT"))
+}
+
+fn s14_themes() -> Value {
+    json!({
+        "light": {
+            "colors": {
+                "bg": "#ffffff",
+                "surface": "#f3f4f6",
+                "ink": "#111827",
+                "muted": "#6b7280",
+                "accent": "#2563eb",
+                "border": "#d1d5db"
+            },
+            "fonts": {
+                "sans": ["Instrument Sans"],
+                "mono": ["IBM Plex Mono"]
+            },
+            "textStyles": {
+                "body": {
+                    "fontRole": "sans",
+                    "size": 10.0,
+                    "weight": 400,
+                    "leading": 14.0,
+                    "color": "ink",
+                    "linkColor": "accent",
+                    "linkUnderline": true
+                },
+                "heading": {
+                    "fontRole": "sans",
+                    "size": 16.0,
+                    "weight": 700,
+                    "leading": 20.0,
+                    "color": "ink"
+                }
+            },
+            "tableStyles": {
+                "financial": {
+                    "cellPadding": { "top": 4.0, "right": 6.0, "bottom": 4.0, "left": 6.0 },
+                    "textStyle": "body",
+                    "headerTextStyle": "body",
+                    "headerBottom": { "type": "solid", "weight": 1.0, "color": "ink" },
+                    "rowRule": { "type": "solid", "weight": 0.5, "color": "border" }
+                }
+            }
+        }
+    })
+}
+
+#[test]
+fn s14_metric_font_selection_uses_glyph_advances_and_deterministic_ranking() {
+    use crate::text::TextShaper;
+
+    // Empty FontSet -> None.
+    let empty = FontSet::new();
+    assert_eq!(
+        select_debug_font_stack(&empty, &TextShaper::new(&empty)),
+        None
+    );
+
+    // CJK-only FontSet (missing printable ASCII) -> None.
+    let mut cjk_only = FontSet::new();
+    cjk_only.register(build_synthetic_cjk_font()).unwrap();
+    assert_eq!(
+        select_debug_font_stack(&cjk_only, &TextShaper::new(&cjk_only)),
+        None
+    );
+
+    // Bundled Latin fonts -> picks IBM Plex Mono first, Instrument Sans fallback.
+    let bundled = default_latin_fonts();
+    let stack = select_debug_font_stack(&bundled, &TextShaper::new(&bundled)).unwrap();
+    assert_eq!(stack, vec!["IBM Plex Mono", "Instrument Sans"]);
+
+    // Anti-string-heuristic falsification:
+    // Register proportional Instrument Sans renamed to "Acme Mono" FIRST,
+    // and monospace IBM Plex Mono renamed to "Zebra Proportional" SECOND.
+    // Metric probe MUST pick "Zebra Proportional" because its glyph advances are uniform!
+    let mut renamed = FontSet::new();
+    renamed
+        .register(build_renamed_face(
+            DEFAULT_LATIN_FONTS[0].bytes,
+            "Acme Mono",
+            "Regular",
+            "AcmeMono-Regular",
+        ))
+        .unwrap();
+    renamed
+        .register(build_renamed_face(
+            DEFAULT_LATIN_FONTS[6].bytes,
+            "Zebra Proportional",
+            "Regular",
+            "ZebraProportional-Regular",
+        ))
+        .unwrap();
+    let stack = select_debug_font_stack(&renamed, &TextShaper::new(&renamed)).unwrap();
+    assert_eq!(stack, vec!["Zebra Proportional", "Acme Mono"]);
+
+    // Tie-breakers when no monospace is present:
+    // Normal slant beats Italic-only; weight closer to 400 beats farther from 400;
+    // registration order breaks exact ties.
+    let mut ranking = FontSet::new();
+    ranking
+        .register(build_renamed_face(
+            DEFAULT_LATIN_FONTS[1].bytes, // 400 Italic
+            "ItalicOnly",
+            "Italic",
+            "ItalicOnly-Italic",
+        ))
+        .unwrap();
+    ranking
+        .register(build_renamed_face(
+            DEFAULT_LATIN_FONTS[4].bytes, // 700 Normal (diff 300)
+            "BoldNormal",
+            "Bold",
+            "BoldNormal-Bold",
+        ))
+        .unwrap();
+    ranking
+        .register(build_renamed_face(
+            DEFAULT_LATIN_FONTS[2].bytes, // 500 Normal (diff 100)
+            "MediumNormal",
+            "Medium",
+            "MediumNormal-Medium",
+        ))
+        .unwrap();
+    ranking
+        .register(build_renamed_face(
+            DEFAULT_LATIN_FONTS[2].bytes, // 500 Normal (same metrics, later registration)
+            "MediumLater",
+            "Medium",
+            "MediumLater-Medium",
+        ))
+        .unwrap();
+    ranking.register(build_synthetic_cjk_font()).unwrap();
+    let stack = select_debug_font_stack(&ranking, &TextShaper::new(&ranking)).unwrap();
+    assert_eq!(
+        stack,
+        vec![
+            "MediumNormal",
+            "ItalicOnly",
+            "BoldNormal",
+            "MediumLater",
+            "Test CJK",
+        ]
+    );
+}
+
+#[test]
+fn s14_scenario_1_overflow_gating_pasteboard_mediabox_and_extreme_clamping() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let spec = json!({
+        "metadata": { "title": "Overflow Audit" },
+        "defaultPageSize": { "width": 240.0, "height": 100.0 },
+        "themes": s14_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "spill-v",
+                "root": {
+                    "type": "stack",
+                    "label": "tall-stack",
+                    "children": [
+                        { "node": { "type": "box", "width": 180.0, "height": 60.0 } },
+                        { "node": { "type": "box", "width": 180.0, "height": 56.0 } }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "spill-extreme",
+                "root": {
+                    "type": "stack",
+                    "label": "extreme-stack",
+                    "children": [
+                        { "node": { "type": "box", "width": 200.0, "height": 400.0 } }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "spill-h",
+                "root": {
+                    "type": "row",
+                    "label": "wide-row",
+                    "children": [
+                        { "node": { "type": "box", "width": 150.0, "height": 30.0 } },
+                        { "node": { "type": "box", "width": 104.0, "height": 30.0 } }
+                    ]
+                }
+            }
+        ]
+    });
+
+    let raw = serde_json::to_string(&spec).unwrap();
+    let compiled = compile(&raw, &fonts, &images).unwrap();
+    assert!(compiled.has_errors());
+    assert_eq!(
+        compiled.emit_pdf().unwrap_err().code(),
+        ErrorCode::EmitBlocked
+    );
+
+    let debug_bytes = compiled
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    assert!(debug_bytes.starts_with(b"%PDF-1.7"));
+    assert!(debug_bytes.trim_ascii_end().ends_with(b"%%EOF"));
+
+    let parsed = ParsedPdf::parse(&debug_bytes);
+    let pages = parsed.page_ids();
+    assert_eq!(pages.len(), 3);
+    for &pid in &pages {
+        assert_eq!(parsed.page_media_box(pid), [0.0, 0.0, 288.0, 160.0]);
+    }
+
+    // Page 1: +16pt v spill onto bottom pasteboard.
+    let p1_text = parsed.extract_page_text(pages[0]);
+    assert!(
+        p1_text.contains("Page 1 (spill-v) | 240x100pt | light | 1 error: OVERFLOW"),
+        "unexpected p1 header: {p1_text}"
+    );
+    assert!(
+        p1_text.contains("tall-stack: !OVERFLOW +16pt v"),
+        "expected vertical overflow badge, got: {p1_text}"
+    );
+    let p1_tokens = tokenize_content_stream(parsed.page_content_stream(pages[0]).as_bytes());
+    // Pasteboard #E8ECF1, error header #991B1B, overflow fill #EF4444, overflow stroke #DC2626.
+    assert!(stream_has_rgb_op(&p1_tokens, 0xE8, 0xEC, 0xF1, "rg"));
+    assert!(stream_has_rgb_op(&p1_tokens, 0x99, 0x1B, 0x1B, "rg"));
+    assert!(stream_has_rgb_op(&p1_tokens, 0xEF, 0x44, 0x44, "rg"));
+    assert!(stream_has_rgb_op(&p1_tokens, 0xDC, 0x26, 0x26, "RG"));
+
+    // Page 2: extreme +300pt v spill clamps cleanly inside pasteboard.
+    let p2_text = parsed.extract_page_text(pages[1]);
+    assert!(
+        p2_text.contains("extreme-stack: !OVERFLOW +300pt v"),
+        "expected clamped +300pt v badge, got: {p2_text}"
+    );
+
+    // Page 3: +14pt h spill onto right pasteboard.
+    let p3_text = parsed.extract_page_text(pages[2]);
+    assert!(
+        p3_text.contains("wide-row: !OVERFLOW +14pt h"),
+        "expected horizontal overflow badge, got: {p3_text}"
+    );
+}
+
+#[test]
+fn s14_scenario_2_all_pass3_failure_modes_crosshairs_and_advisory_warnings() {
+    let fonts = default_latin_fonts();
+    let mut images = ImageAssets::new();
+    images.insert(
+        "px",
+        crate::test_support::image_fixtures::make_png_rgb(4, 4),
+    );
+
+    let spec = json!({
+        "defaultPageSize": { "width": 360.0, "height": 260.0 },
+        "themes": s14_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "unbounded",
+                "root": {
+                    "type": "stack",
+                    "children": [
+                        {
+                            "node": {
+                                "type": "layer",
+                                "label": "collapsed-layer",
+                                "children": []
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "row",
+                                "children": [
+                                    {
+                                        "node": {
+                                            "type": "image",
+                                            "label": "unbounded-img",
+                                            "key": "px"
+                                        }
+                                    }
+                                ]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "stack",
+                                "label": "unbounded-flex-stack",
+                                "children": [
+                                    {
+                                        "size": { "type": "flex", "weight": 1.0 },
+                                        "node": { "type": "box", "width": 80.0, "height": 20.0 }
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "grid-errs",
+                "root": {
+                    "type": "grid",
+                    "columns": [
+                        { "type": "pt", "value": 100.0 },
+                        { "type": "pt", "value": 100.0 }
+                    ],
+                    "rows": [{ "type": "pt", "value": 40.0 }],
+                    "children": [
+                        {
+                            "col": 0,
+                            "row": 0,
+                            "node": { "type": "box", "label": "first", "width": 60.0, "height": 20.0 }
+                        },
+                        {
+                            "col": 0,
+                            "row": 0,
+                            "node": { "type": "box", "label": "collider", "width": 60.0, "height": 20.0 }
+                        },
+                        {
+                            "col": 5,
+                            "row": 0,
+                            "node": { "type": "box", "label": "oob-box", "width": 40.0, "height": 20.0 }
+                        },
+                        {
+                            "col": 6,
+                            "row": 0,
+                            "node": { "type": "box", "label": "oob-zero" }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "glyph-list-layer-table",
+                "root": {
+                    "type": "stack",
+                    "gap": 4.0,
+                    "children": [
+                        {
+                            "node": {
+                                "type": "text",
+                                "label": "cjk-text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "Hi 中文" }]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "list",
+                                "label": "narrow-list",
+                                "textStyle": "body",
+                                "marker": { "type": "number", "start": 100, "suffix": "." },
+                                "indent": 2.0,
+                                "subIndent": 8.0,
+                                "items": [
+                                    { "runs": [{ "type": "text", "text": "Item 中文" }] }
+                                ]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 100.0,
+                                "height": 40.0,
+                                "child": {
+                                    "type": "layer",
+                                    "label": "tight-layer",
+                                    "children": [
+                                        {
+                                            "inset": { "top": 25.0, "right": 60.0, "bottom": 25.0, "left": 60.0 },
+                                            "node": { "type": "box", "width": 10.0, "height": 10.0 }
+                                        }
+                                    ]
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 80.0,
+                                "height": 40.0,
+                                "child": {
+                                    "type": "table",
+                                    "label": "tight-table",
+                                    "tableStyle": "financial",
+                                    "columns": [{ "width": { "type": "pt", "value": 100.0 } }],
+                                    "rows": [
+                                        { "cells": [{ "runs": [{ "type": "text", "text": "Cell 中文" }] }] }
+                                    ]
+                                }
+                            }
+                        }
+                    ]
+                }
+            }
+        ]
+    });
+
+    let compiled = compile(&serde_json::to_string(&spec).unwrap(), &fonts, &images).unwrap();
+    assert!(compiled.has_errors());
+    assert_eq!(
+        compiled.emit_pdf().unwrap_err().code(),
+        ErrorCode::EmitBlocked
+    );
+
+    let debug_bytes = compiled
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    let parsed = ParsedPdf::parse(&debug_bytes);
+    let pages = parsed.page_ids();
+    assert_eq!(pages.len(), 3);
+
+    // Page 1: UNBOUNDED_SIZE including 0x0pt crosshair geometry (#D97706 1.25pt arms + filled diamond).
+    let p1_text = parsed.extract_page_text(pages[0]);
+    assert!(p1_text.contains("UNBOUNDED_SIZE"), "got: {p1_text}");
+    assert!(
+        p1_text.contains("collapsed-layer: !UNBOUNDED_SIZE"),
+        "got: {p1_text}"
+    );
+    assert!(
+        p1_text.contains("unbounded-img: !UNBOUNDED_SIZE"),
+        "got: {p1_text}"
+    );
+    assert!(
+        p1_text.contains("unbounded-flex-stack: !UNBOUNDED_SIZE"),
+        "got: {p1_text}"
+    );
+    let p1_segments = extract_page_stroked_segments(&parsed, pages[0]);
+    let crosshair_arms: Vec<&StrokedSegment> = p1_segments
+        .iter()
+        .filter(|s| {
+            let len = ((s.x2 - s.x1).powi(2) + (s.y2 - s.y1).powi(2)).sqrt();
+            (s.line_width - 1.25).abs() < 0.01 && (len - 16.0).abs() < 0.05 && s.dash.is_none()
+        })
+        .collect();
+    assert!(
+        crosshair_arms.len() >= 4,
+        "expected >= 4 16pt (2x8pt) crosshair arms for collapsed layer & image, got {}",
+        crosshair_arms.len()
+    );
+    let p1_tokens = tokenize_content_stream(parsed.page_content_stream(pages[0]).as_bytes());
+    assert!(stream_has_rgb_op(&p1_tokens, 0xD9, 0x77, 0x06, "rg")); // filled amber diamond
+    assert!(stream_has_rgb_op(&p1_tokens, 0xD9, 0x77, 0x06, "RG")); // amber crosshair / dashed border
+
+    // Page 2: GRID_COLLISION + GRID_OUT_OF_BOUNDS (both positive-area dashed border and zero-area crosshair).
+    let p2_text = parsed.extract_page_text(pages[1]);
+    assert!(p2_text.contains("GRID_COLLISION"), "got: {p2_text}");
+    assert!(p2_text.contains("GRID_OUT_OF_BOUNDS"), "got: {p2_text}");
+    assert!(
+        p2_text.contains("collider: !GRID_COLLISION"),
+        "got: {p2_text}"
+    );
+    assert!(
+        p2_text.contains("oob-box: !GRID_OUT_OF_BOUNDS"),
+        "got: {p2_text}"
+    );
+    assert!(
+        p2_text.contains("oob-zero: !GRID_OUT_OF_BOUNDS"),
+        "got: {p2_text}"
+    );
+    let p2_tokens = tokenize_content_stream(parsed.page_content_stream(pages[1]).as_bytes());
+    assert!(stream_has_rgb_op(&p2_tokens, 0xE1, 0x1D, 0x48, "rg")); // collision fill / oob-zero diamond
+    assert!(stream_has_rgb_op(&p2_tokens, 0xE1, 0x1D, 0x48, "RG")); // collision / oob border
+
+    // Page 3: MISSING_GLYPH (text/list/table), list marker-gutter OVERFLOW, layer inset OVERFLOW, table OVERFLOW.
+    let p3_text = parsed.extract_page_text_allowing_notdef(pages[2]);
+    assert!(
+        p3_text.contains("cjk-text: !MISSING_GLYPH"),
+        "got: {p3_text}"
+    );
+    assert!(p3_text.contains("narrow-list: !OVERFLOW"), "got: {p3_text}");
+    assert!(p3_text.contains("!MISSING_GLYPH"), "got: {p3_text}");
+    assert!(p3_text.contains("tight-layer: !OVERFLOW"), "got: {p3_text}");
+    assert!(p3_text.contains("tight-table: !OVERFLOW"), "got: {p3_text}");
+
+    // Synthetic ChartTooSmall + ChartLabelCollision (advisory Warning) coverage.
+    let clean_spec = json!({
+        "defaultPageSize": { "width": 300.0, "height": 180.0 },
+        "themes": s14_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "warn-only",
+                "root": { "type": "box", "label": "chart-warn", "width": 120.0, "height": 80.0 }
+            },
+            {
+                "type": "page",
+                "id": "err-and-warn",
+                "root": { "type": "box", "label": "chart-small", "width": 120.0, "height": 80.0 }
+            }
+        ]
+    });
+    let validated = ingest_json(&serde_json::to_string(&clean_spec).unwrap()).unwrap();
+    let bound = bind_document(&validated, &fonts, &ImageAssets::new()).unwrap();
+    let layout_out = layout_document(&bound, &fonts);
+    let synthetic_diags = vec![
+        Diagnostic {
+            code: DiagnosticCode::ChartLabelCollision,
+            severity: Severity::Warning,
+            page: NonZeroU32::new(1),
+            page_id: Some("warn-only".to_owned()),
+            node_id: Some(NodeId::new(0)),
+            ast_path: Some("pages[0].root".to_owned()),
+            label: Some("chart-warn".to_owned()),
+            message: "chart labels collide".to_owned(),
+        },
+        Diagnostic {
+            code: DiagnosticCode::ChartTooSmall,
+            severity: Severity::Error,
+            page: NonZeroU32::new(2),
+            page_id: Some("err-and-warn".to_owned()),
+            node_id: Some(NodeId::new(1)),
+            ast_path: Some("pages[1].root".to_owned()),
+            label: Some("chart-small".to_owned()),
+            message: "chart below threshold".to_owned(),
+        },
+        Diagnostic {
+            code: DiagnosticCode::ChartLabelCollision,
+            severity: Severity::Warning,
+            page: NonZeroU32::new(2),
+            page_id: Some("err-and-warn".to_owned()),
+            node_id: Some(NodeId::new(1)),
+            ast_path: Some("pages[1].root".to_owned()),
+            label: Some("chart-small".to_owned()),
+            message: "chart labels collide".to_owned(),
+        },
+    ];
+    let synthetic_compiled =
+        CompiledDocument::new(bound, layout_out.layout, synthetic_diags, fonts);
+    let syn_pdf = synthetic_compiled
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    let syn_parsed = ParsedPdf::parse(&syn_pdf);
+    let syn_pages = syn_parsed.page_ids();
+    let syn_p1_text = syn_parsed.extract_page_text(syn_pages[0]);
+    assert!(
+        syn_p1_text.contains("1 warning: CHART_LABEL_COLLISION"),
+        "got: {syn_p1_text}"
+    );
+    assert!(
+        syn_p1_text.contains("chart-warn: !CHART_LABEL_COLLISION"),
+        "got: {syn_p1_text}"
+    );
+    // Warning-only page keeps dark slate header (#0F172A), NOT error red (#991B1B).
+    let syn_p1_tokens =
+        tokenize_content_stream(syn_parsed.page_content_stream(syn_pages[0]).as_bytes());
+    assert!(stream_has_rgb_op(&syn_p1_tokens, 0x0F, 0x17, 0x2A, "rg"));
+    assert!(!stream_has_rgb_op(&syn_p1_tokens, 0x99, 0x1B, 0x1B, "rg"));
+
+    let syn_p2_text = syn_parsed.extract_page_text(syn_pages[1]);
+    assert!(
+        syn_p2_text.contains("1 error, 1 warning: CHART_TOO_SMALL, CHART_LABEL_COLLISION"),
+        "got: {syn_p2_text}"
+    );
+    assert!(
+        syn_p2_text.contains("chart-small: !CHART_TOO_SMALL, !CHART_LABEL_C..."),
+        "expected 48-char truncated diagnostic pill, got: {syn_p2_text}"
+    );
+    let syn_p2_tokens =
+        tokenize_content_stream(syn_parsed.page_content_stream(syn_pages[1]).as_bytes());
+    assert!(stream_has_rgb_op(&syn_p2_tokens, 0x99, 0x1B, 0x1B, "rg"));
+}
+
+#[test]
+fn s14_scenario_3_clean_containers_grid_tracks_slack_and_collapsed_vs_expanded() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let spec = json!({
+        "defaultPageSize": { "width": 500.0, "height": 400.0 },
+        "themes": s14_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "flex-slide",
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 20.0, "right": 20.0, "bottom": 20.0, "left": 20.0 },
+                    "align": "stretch",
+                    "valign": "stretch",
+                    "child": {
+                        "type": "stack",
+                        "label": "slide-body",
+                        "align": "stretch",
+                        "children": [
+                            {
+                                "node": {
+                                    "type": "box",
+                                    "label": "header",
+                                    "height": 30.0,
+                                    "padding": { "top": 4.0, "right": 8.0, "bottom": 4.0, "left": 8.0 },
+                                    "child": {
+                                        "type": "text",
+                                        "textStyle": "heading",
+                                        "runs": [{ "type": "text", "text": "Header" }]
+                                    }
+                                }
+                            },
+                            {
+                                "size": { "type": "flex", "weight": 1.0 },
+                                "node": { "type": "box" }
+                            },
+                            {
+                                "node": {
+                                    "type": "box",
+                                    "label": "footer",
+                                    "height": 20.0,
+                                    "child": {
+                                        "type": "text",
+                                        "textStyle": "body",
+                                        "runs": [{ "type": "text", "text": "Footer" }]
+                                    }
+                                }
+                            }
+                        ]
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "grid-and-slack",
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 16.0, "right": 16.0, "bottom": 16.0, "left": 16.0 },
+                    "child": {
+                        "type": "stack",
+                        "label": "content-stack",
+                        "gap": 12.0,
+                        "children": [
+                            {
+                                "node": {
+                                    "type": "grid",
+                                    "label": "explicit-grid",
+                                    "columns": [
+                                        { "type": "fr", "weight": 1.0 },
+                                        { "type": "fr", "weight": 1.0 }
+                                    ],
+                                    "rows": [
+                                        { "type": "pt", "value": 40.0 },
+                                        { "type": "pt", "value": 40.0 }
+                                    ],
+                                    "colGap": 8.0,
+                                    "rowGap": 6.0,
+                                    "children": [
+                                        { "node": { "type": "text", "textStyle": "body", "runs": [{ "type": "text", "text": "A" }] } },
+                                        { "node": { "type": "text", "textStyle": "body", "runs": [{ "type": "text", "text": "B" }] } }
+                                    ]
+                                }
+                            },
+                            {
+                                "node": {
+                                    "type": "grid",
+                                    "label": "sparse-grid",
+                                    "columns": [{ "type": "pt", "value": 120.0 }, { "type": "pt", "value": 120.0 }],
+                                    "rowGap": 6.0,
+                                    "children": [
+                                        { "col": 0, "row": 0, "node": { "type": "box", "width": 60.0, "height": 20.0 } },
+                                        { "col": 1, "row": 5, "node": { "type": "box", "width": 60.0, "height": 20.0 } }
+                                    ]
+                                }
+                            }
+                        ]
+                    }
+                }
+            }
+        ]
+    });
+
+    let compiled = compile(&serde_json::to_string(&spec).unwrap(), &fonts, &images).unwrap();
+    assert!(!compiled.has_errors());
+    let normal_pdf_before = compiled.emit_pdf().unwrap();
+    let md = compiled
+        .to_markdown(
+            crate::MarkdownView::Layout,
+            &crate::MarkdownOptions::default(),
+        )
+        .unwrap();
+    assert!(
+        md.contains("slack: +310pt v"),
+        "expected +310pt v in md:\n{md}"
+    );
+    assert!(
+        md.contains("slack: +200pt v"),
+        "expected +200pt v in md:\n{md}"
+    );
+
+    let collapsed_bytes = compiled
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    let expanded_bytes = compiled
+        .emit_debug_pdf(&DebugPdfOptions {
+            pages: None,
+            wrappers: WrapperDisplay::Expanded,
+        })
+        .unwrap();
+
+    // `emit_pdf()` remains bit-for-bit identical after `emit_debug_pdf()`.
+    assert_eq!(normal_pdf_before, compiled.emit_pdf().unwrap());
+
+    let collapsed_pdf = ParsedPdf::parse(&collapsed_bytes);
+    let expanded_pdf = ParsedPdf::parse(&expanded_bytes);
+    let c_pages = collapsed_pdf.page_ids();
+    let e_pages = expanded_pdf.page_ids();
+    assert_eq!(c_pages.len(), 2);
+    assert_eq!(e_pages.len(), 2);
+
+    // Page 1: header + flex(1) spacer (+310pt slack) + footer.
+    let c_p1_text = collapsed_pdf.extract_page_text(c_pages[0]);
+    assert!(
+        c_p1_text.contains("Page 1 (flex-slide) | 500x400pt | light | OK"),
+        "got: {c_p1_text}"
+    );
+    assert!(c_p1_text.contains("stack (slide-body)"), "got: {c_p1_text}");
+    assert!(c_p1_text.contains("box (header)"), "got: {c_p1_text}");
+    assert!(c_p1_text.contains("box (footer)"), "got: {c_p1_text}");
+    assert!(c_p1_text.contains("slack +310pt"), "got: {c_p1_text}");
+
+    // Page 2: explicit + sparse grids + bottom slack (+200pt).
+    let c_p2_text = collapsed_pdf.extract_page_text(c_pages[1]);
+    assert!(
+        c_p2_text.contains("Page 2 (grid-and-slack) | 500x400pt | light | OK"),
+        "got: {c_p2_text}"
+    );
+    assert!(
+        c_p2_text.contains("grid (explicit-grid)"),
+        "got: {c_p2_text}"
+    );
+    assert!(c_p2_text.contains("grid (sparse-grid)"), "got: {c_p2_text}");
+    assert!(c_p2_text.contains("slack +200pt"), "got: {c_p2_text}");
+
+    // Expanded outlines unlabeled single-child wrapper boxes and unlabeled leaves, so it emits
+    // strictly more `#4F46E5` indigo box strokes and `#64748B` leaf strokes than Collapsed.
+    let c_p1_tokens =
+        tokenize_content_stream(collapsed_pdf.page_content_stream(c_pages[0]).as_bytes());
+    let e_p1_tokens =
+        tokenize_content_stream(expanded_pdf.page_content_stream(e_pages[0]).as_bytes());
+    assert!(stream_has_rgb_op(&c_p1_tokens, 0x0F, 0x17, 0x2A, "rg"));
+    assert!(stream_has_rgb_op(&c_p1_tokens, 0x06, 0xB6, 0xD4, "rg")); // cyan slack fill
+    assert!(
+        count_rgb_op(&e_p1_tokens, 0x4F, 0x46, 0xE5, "RG")
+            > count_rgb_op(&c_p1_tokens, 0x4F, 0x46, 0xE5, "RG"),
+        "Expanded mode must outline collapsed wrapper boxes"
+    );
+    assert!(
+        count_rgb_op(&e_p1_tokens, 0x64, 0x74, 0x8B, "RG")
+            > count_rgb_op(&c_p1_tokens, 0x64, 0x74, 0x8B, "RG"),
+        "Expanded mode must outline unlabeled leaf nodes"
+    );
+}
+
+#[test]
+fn s14_scenario_4_page_filtering_remapped_links_outlines_labels_and_selector_errors() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let spec = json!({
+        "defaultPageSize": { "width": 400.0, "height": 300.0 },
+        "themes": s14_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "p1",
+                "size": { "width": 400.0, "height": 300.0 },
+                "pageNumber": "A-1",
+                "bookmark": "Intro",
+                "root": {
+                    "type": "text",
+                    "textStyle": "body",
+                    "runs": [
+                        { "type": "link", "href": "https://example.com", "runs": [{ "type": "text", "text": "Ext" }] },
+                        { "type": "text", "text": " " },
+                        { "type": "link", "href": "#p2", "runs": [{ "type": "text", "text": "ToP2" }] },
+                        { "type": "text", "text": " " },
+                        { "type": "link", "href": "#p3", "runs": [{ "type": "text", "text": "ToP3" }] }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "p2",
+                "size": { "width": 500.0, "height": 600.0 },
+                "bookmark": "Middle",
+                "root": {
+                    "type": "text",
+                    "textStyle": "body",
+                    "runs": [{ "type": "text", "text": "Excluded middle page" }]
+                }
+            },
+            {
+                "type": "page",
+                "id": "p3",
+                "size": { "width": 600.0, "height": 400.0 },
+                "pageNumber": "C-9",
+                "bookmark": "End",
+                "root": {
+                    "type": "text",
+                    "textStyle": "body",
+                    "runs": [
+                        { "type": "link", "href": "#p1", "runs": [{ "type": "text", "text": "BackToP1" }] }
+                    ]
+                }
+            }
+        ]
+    });
+
+    let compiled = compile(&serde_json::to_string(&spec).unwrap(), &fonts, &images).unwrap();
+    let normal_pdf = ParsedPdf::parse(&compiled.emit_pdf().unwrap());
+    let normal_pages = normal_pdf.page_ids();
+    let normal_p1_links = normal_pdf.page_link_annotations(normal_pages[0]);
+    let normal_p3_links = normal_pdf.page_link_annotations(normal_pages[2]);
+    assert_eq!(normal_p1_links.len(), 3);
+    assert_eq!(normal_p3_links.len(), 1);
+
+    // Deduplicated ascending selection: [Id("p3"), Number(1), Id("p3")] -> [Page 1, Page 3].
+    let filtered_bytes = compiled
+        .emit_debug_pdf(&DebugPdfOptions {
+            pages: Some(vec![
+                PageSelector::Id("p3".to_owned()),
+                PageSelector::Number(NonZeroU32::new(1).unwrap()),
+                PageSelector::Id("p3".to_owned()),
+            ]),
+            wrappers: WrapperDisplay::Collapsed,
+        })
+        .unwrap();
+    let parsed = ParsedPdf::parse(&filtered_bytes);
+    let pages = parsed.page_ids();
+    assert_eq!(pages.len(), 2);
+    assert_eq!(parsed.page_media_box(pages[0]), [0.0, 0.0, 448.0, 360.0]);
+    assert_eq!(parsed.page_media_box(pages[1]), [0.0, 0.0, 648.0, 460.0]);
+
+    assert_eq!(
+        parsed.page_labels(),
+        Some(vec![(0, "A-1".to_owned()), (1, "C-9".to_owned())])
+    );
+
+    // Outlines strictly for selected pages at remapped emitted indices 0..2.
+    let outlines = parsed.outlines().expect("expected /Outlines");
+    assert_eq!(outlines.len(), 2);
+    assert_eq!(outlines[0].title, "Intro");
+    assert_eq!(outlines[0].dest.page_obj_id, pages[0]);
+    assert_eq!(outlines[1].title, "End");
+    assert_eq!(outlines[1].dest.page_obj_id, pages[1]);
+
+    // Named destinations strictly for selected pages at remapped emitted indices 0..2.
+    let dests = parsed.named_destinations().expect("expected /Names /Dests");
+    assert_eq!(dests.len(), 2);
+    assert_eq!(dests[0].name, "p1");
+    assert_eq!(dests[0].dest.page_obj_id, pages[0]);
+    assert_eq!(dests[1].name, "p3");
+    assert_eq!(dests[1].dest.page_obj_id, pages[1]);
+
+    // Link annotations on Page 1: `#p2` omitted; external & `#p3` preserved and translated by
+    // (+PASTEBOARD_LEFT, +PASTEBOARD_BOTTOM) in PDF bottom-left space (== (+24, +36) top-left).
+    let dbg_p1_links = parsed.page_link_annotations(pages[0]);
+    assert_eq!(dbg_p1_links.len(), 2);
+    assert_eq!(
+        dbg_p1_links[0].target,
+        ParsedLinkTarget::Uri("https://example.com".to_owned())
+    );
+    assert_eq!(
+        dbg_p1_links[1].target,
+        ParsedLinkTarget::NamedDest("p3".to_owned())
+    );
+    for (dbg, orig) in [
+        (&dbg_p1_links[0], &normal_p1_links[0]),
+        (&dbg_p1_links[1], &normal_p1_links[2]),
+    ] {
+        assert_approx(dbg.rect[0], orig.rect[0] + PASTEBOARD_LEFT, 0.05, "link x0");
+        assert_approx(
+            dbg.rect[1],
+            orig.rect[1] + PASTEBOARD_BOTTOM,
+            0.05,
+            "link y0",
+        );
+        assert_approx(dbg.rect[2], orig.rect[2] + PASTEBOARD_LEFT, 0.05, "link x1");
+        assert_approx(
+            dbg.rect[3],
+            orig.rect[3] + PASTEBOARD_BOTTOM,
+            0.05,
+            "link y1",
+        );
+    }
+
+    let dbg_p3_links = parsed.page_link_annotations(pages[1]);
+    assert_eq!(dbg_p3_links.len(), 1);
+    assert_eq!(
+        dbg_p3_links[0].target,
+        ParsedLinkTarget::NamedDest("p1".to_owned())
+    );
+    assert_approx(
+        dbg_p3_links[0].rect[0],
+        normal_p3_links[0].rect[0] + PASTEBOARD_LEFT,
+        0.05,
+        "p3 link x0",
+    );
+    assert_approx(
+        dbg_p3_links[0].rect[1],
+        normal_p3_links[0].rect[1] + PASTEBOARD_BOTTOM,
+        0.05,
+        "p3 link y0",
+    );
+
+    // Invalid / empty selectors fail fast with InvalidPageSelector.
+    for bad in [
+        vec![],
+        vec![PageSelector::Number(NonZeroU32::new(4).unwrap())],
+        vec![PageSelector::Id(String::new())],
+        vec![PageSelector::Id("missing-id".to_owned())],
+    ] {
+        let err = compiled
+            .emit_debug_pdf(&DebugPdfOptions {
+                pages: Some(bad),
+                wrappers: WrapperDisplay::Collapsed,
+            })
+            .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidPageSelector);
+    }
+}
+
+#[test]
+fn s14_scenario_5_fallback_unicode_and_fontless_degradation() {
+    // (a) Proportional-only + synthetic CJK font: falls back cleanly so non-ASCII Page.id & label extract.
+    let mut prop_cjk = FontSet::new();
+    prop_cjk.register(DEFAULT_LATIN_FONTS[0].bytes).unwrap();
+    prop_cjk.register(build_synthetic_cjk_font()).unwrap();
+
+    let spec_cjk = json!({
+        "defaultPageSize": { "width": 320.0, "height": 180.0 },
+        "themes": {
+            "light": {
+                "colors": { "ink": "#111827" },
+                "fonts": { "sans": ["Instrument Sans", "Test CJK"] },
+                "textStyles": {
+                    "body": { "fontRole": "sans", "size": 10.0, "weight": 400, "leading": 14.0, "color": "ink" }
+                },
+                "tableStyles": {}
+            }
+        },
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "中文",
+            "root": {
+                "type": "box",
+                "label": "测试",
+                "width": 140.0,
+                "height": 60.0,
+                "child": {
+                    "type": "text",
+                    "textStyle": "body",
+                    "runs": [{ "type": "text", "text": "Hello" }]
+                }
+            }
+        }]
+    });
+    let compiled_cjk = compile(
+        &serde_json::to_string(&spec_cjk).unwrap(),
+        &prop_cjk,
+        &ImageAssets::new(),
+    )
+    .unwrap();
+    let pdf_cjk = ParsedPdf::parse(
+        &compiled_cjk
+            .emit_debug_pdf(&DebugPdfOptions::default())
+            .unwrap(),
+    );
+    let p_cjk = pdf_cjk.page_ids()[0];
+    let text_cjk = pdf_cjk.extract_page_text(p_cjk);
+    assert!(
+        text_cjk.contains("Page 1 (中文)"),
+        "expected non-ASCII Page.id via fallback stack, got: {text_cjk}"
+    );
+    assert!(
+        text_cjk.contains("box (测试)"),
+        "expected non-ASCII label via fallback stack, got: {text_cjk}"
+    );
+
+    // (b) Pure box/rule document compiled with empty FontSet::new() -> geometry-only debug PDF with zero BT ops.
+    let empty_fonts = FontSet::new();
+    let spec_fontless = json!({
+        "defaultPageSize": { "width": 200.0, "height": 120.0 },
+        "themes": {
+            "minimal": {
+                "colors": { "ink": "#111827", "accent": "#2563eb" },
+                "fonts": {},
+                "textStyles": {},
+                "tableStyles": {}
+            }
+        },
+        "defaultTheme": "minimal",
+        "pages": [{
+            "type": "page",
+            "id": "no-fonts",
+            "root": {
+                "type": "stack",
+                "children": [
+                    { "node": { "type": "box", "label": "bar", "width": 240.0, "height": 30.0, "fill": { "type": "solid", "color": "accent" } } },
+                    { "node": { "type": "rule", "direction": "horizontal", "weight": 1.0, "color": "ink" } }
+                ]
+            }
+        }]
+    });
+    let compiled_fontless = compile(
+        &serde_json::to_string(&spec_fontless).unwrap(),
+        &empty_fonts,
+        &ImageAssets::new(),
+    )
+    .unwrap();
+    assert!(compiled_fontless.has_errors());
+    assert_eq!(
+        compiled_fontless.emit_pdf().unwrap_err().code(),
+        ErrorCode::EmitBlocked
+    );
+    let fontless_bytes = compiled_fontless
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    let parsed_fontless = ParsedPdf::parse(&fontless_bytes);
+    let pid = parsed_fontless.page_ids()[0];
+    assert_eq!(
+        parsed_fontless.page_media_box(pid),
+        [0.0, 0.0, 248.0, 180.0]
+    );
+    let tokens = tokenize_content_stream(parsed_fontless.page_content_stream(pid).as_bytes());
+    assert!(
+        !stream_has_bt(&tokens),
+        "fontless debug PDF must emit zero BT text operators"
+    );
+    assert!(stream_has_rgb_op(&tokens, 0xE8, 0xEC, 0xF1, "rg")); // pasteboard
+    assert!(stream_has_rgb_op(&tokens, 0x99, 0x1B, 0x1B, "rg")); // error header bar
+    assert!(stream_has_rgb_op(&tokens, 0x33, 0x41, 0x55, "RG")); // trim frame
+    assert!(stream_has_rgb_op(&tokens, 0xDC, 0x26, 0x26, "RG")); // overflow border
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn s14_debug_pdf_renders_svg_image_with_pasteboard_offset() {
+    let fonts = default_latin_fonts();
+    let mut images = ImageAssets::new();
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20" viewBox="0 0 40 20"><rect x="0" y="0" width="40" height="20" fill="#2563eb"/></svg>"##;
+    images.insert("logo", svg.as_slice());
+
+    let spec = json!({
+        "defaultPageSize": { "width": 200.0, "height": 120.0 },
+        "themes": s14_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "svg-page",
+            "root": {
+                "type": "box",
+                "width": 80.0,
+                "height": 40.0,
+                "child": {
+                    "type": "image",
+                    "label": "vector-logo",
+                    "key": "logo"
+                }
+            }
+        }]
+    });
+    let compiled = compile(&serde_json::to_string(&spec).unwrap(), &fonts, &images).unwrap();
+    let bytes = compiled
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    let parsed = ParsedPdf::parse(&bytes);
+    let pid = parsed.page_ids()[0];
+    assert_eq!(parsed.page_media_box(pid), [0.0, 0.0, 248.0, 180.0]);
+    assert!(
+        !parsed.form_xobject_ids().is_empty(),
+        "expected SVG Form XObject in debug PDF"
+    );
+    assert!(
+        parsed
+            .extract_page_text(pid)
+            .contains("image (vector-logo)")
+    );
+}
+
+#[test]
+fn s14_defensive_debug_emit_guards_non_finite_and_mismatched_pages() {
+    let fonts = default_latin_fonts();
+    let spec = json!({
+        "defaultPageSize": { "width": 200.0, "height": 100.0 },
+        "themes": s14_themes(),
+        "defaultTheme": "light",
+        "pages": [{ "type": "page" }]
+    });
+    let validated = ingest_json(&serde_json::to_string(&spec).unwrap()).unwrap();
+    let bound = bind_document(&validated, &fonts, &ImageAssets::new()).unwrap();
+    let layout_out = layout_document(&bound, &fonts);
+
+    // Huge page dimensions where page_w + 48 overflows f32 -> PdfEmitFailed (no panic).
+    let mut huge_layout = layout_out.layout.clone();
+    huge_layout.pages[0].size = Size::new(
+        Pt::positive("w", f32::MAX).unwrap(),
+        Pt::positive("h", 100.0).unwrap(),
+    )
+    .unwrap();
+    let err = emit_debug_pdf(
+        &bound,
+        &huge_layout,
+        &[],
+        &fonts,
+        &DebugPdfOptions::default(),
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::PdfEmitFailed);
+
+    // Mismatched page count -> PdfEmitFailed.
+    let mut empty_layout = layout_out.layout;
+    empty_layout.pages.clear();
+    let err = emit_debug_pdf(
+        &bound,
+        &empty_layout,
+        &[],
+        &fonts,
+        &DebugPdfOptions::default(),
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::PdfEmitFailed);
+}
+
+fn extract_cyan_fill_rects(parsed: &ParsedPdf, page_id: u32) -> Vec<[f32; 4]> {
+    let tokens = tokenize_content_stream(parsed.page_content_stream(page_id).as_bytes());
+    let mut cyan_fill_rects: Vec<[f32; 4]> = Vec::new();
+    let mut in_cyan = false;
+    let mut path_pts: Vec<(f32, f32)> = Vec::new();
+    let mut operands: Vec<StreamToken> = Vec::new();
+    for tok in &tokens {
+        match tok {
+            StreamToken::Op(op) => {
+                match op.as_str() {
+                    "rg" if operands.len() >= 3 => {
+                        let base = operands.len() - 3;
+                        if let (
+                            StreamToken::Number(r),
+                            StreamToken::Number(g),
+                            StreamToken::Number(b),
+                        ) = (&operands[base], &operands[base + 1], &operands[base + 2])
+                        {
+                            in_cyan = (*r - 6.0 / 255.0).abs() < 0.005
+                                && (*g - 182.0 / 255.0).abs() < 0.005
+                                && (*b - 212.0 / 255.0).abs() < 0.005;
+                        }
+                    }
+                    "m" | "l" if operands.len() >= 2 => {
+                        let base = operands.len() - 2;
+                        if let (StreamToken::Number(x), StreamToken::Number(y)) =
+                            (&operands[base], &operands[base + 1])
+                        {
+                            path_pts.push((*x, *y));
+                        }
+                    }
+                    "f" | "f*" => {
+                        if in_cyan && !path_pts.is_empty() {
+                            let min_x = path_pts.iter().map(|p| p.0).fold(f32::INFINITY, f32::min);
+                            let min_y = path_pts.iter().map(|p| p.1).fold(f32::INFINITY, f32::min);
+                            let max_x = path_pts
+                                .iter()
+                                .map(|p| p.0)
+                                .fold(f32::NEG_INFINITY, f32::max);
+                            let max_y = path_pts
+                                .iter()
+                                .map(|p| p.1)
+                                .fold(f32::NEG_INFINITY, f32::max);
+                            cyan_fill_rects.push([min_x, min_y, max_x - min_x, max_y - min_y]);
+                        }
+                        path_pts.clear();
+                    }
+                    "S" | "s" | "n" | "B" | "B*" | "q" | "Q" => {
+                        path_pts.clear();
+                    }
+                    _ => {}
+                }
+                operands.clear();
+            }
+            other => operands.push(other.clone()),
+        }
+    }
+    cyan_fill_rects
+}
+
+#[test]
+fn s14_pill_nudging_non_overlapping_slack_and_mono_font_embedding() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    // Document with two colliding labeled boxes at identical (0, 0) in a layer (forcing pill nudging)
+    // plus a slide with header + flex(1) spacer + footer using ONLY Instrument Sans in slide content
+    // so IBM Plex Mono appears in the debug PDF strictly via metric-based debug font selection.
+    let spec = json!({
+        "defaultPageSize": { "width": 400.0, "height": 300.0 },
+        "themes": s14_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "nudge",
+                "root": {
+                    "type": "layer",
+                    "children": [
+                        {
+                            "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                            "node": { "type": "box", "label": "card-a", "width": 80.0, "height": 40.0 }
+                        },
+                        {
+                            "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                            "node": { "type": "box", "label": "card-b", "width": 80.0, "height": 40.0 }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "no-footer-overlap",
+                "root": {
+                    "type": "stack",
+                    "align": "stretch",
+                    "children": [
+                        { "node": { "type": "box", "label": "hdr", "height": 40.0 } },
+                        { "size": { "type": "flex", "weight": 1.0 }, "node": { "type": "box" } },
+                        {
+                            "node": {
+                                "type": "box",
+                                "label": "ftr",
+                                "height": 40.0,
+                                "child": {
+                                    "type": "text",
+                                    "textStyle": "body",
+                                    "runs": [{ "type": "text", "text": "Footer Copy" }]
+                                }
+                            }
+                        }
+                    ]
+                }
+            }
+        ]
+    });
+
+    let compiled = compile(&serde_json::to_string(&spec).unwrap(), &fonts, &images).unwrap();
+    let bytes = compiled
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    let parsed = ParsedPdf::parse(&bytes);
+    let pages = parsed.page_ids();
+
+    // Verify IBM Plex Mono is actually embedded in PDF FontDescriptor (metric selection, not Instrument Sans).
+    let has_plex_mono = parsed
+        .objects
+        .values()
+        .any(|obj| obj.dict.contains("IBMPlexMono"));
+    assert!(
+        has_plex_mono,
+        "expected IBM Plex Mono FontDescriptor in debug PDF"
+    );
+
+    // Page 1: both overlapping cards extract cleanly and their pill text matrices have distinct Y positions.
+    let p1_text = parsed.extract_page_text(pages[0]);
+    assert!(p1_text.contains("box (card-a)"), "got: {p1_text}");
+    assert!(p1_text.contains("box (card-b)"), "got: {p1_text}");
+    let p1_matrices = extract_page_text_matrices(&parsed, pages[0]);
+    let pill_ys: Vec<f32> = p1_matrices
+        .iter()
+        .filter(|&&(size, _, _)| (size - 6.5).abs() < 0.05)
+        .map(|&(_, _, y)| y)
+        .collect();
+    assert_eq!(pill_ys.len(), 2, "expected 2 label pills, got {pill_ys:?}");
+    assert!(
+        (pill_ys[0] - pill_ys[1]).abs() >= 10.0,
+        "expected vertical nudging to separate colliding pills by >= pill_h, got {pill_ys:?}"
+    );
+
+    // Page 2: inspect filled cyan (#06B6D4) rect in page-local coordinates (under translate(24, 36)):
+    // header is y=0..40, spacer is y=40..260 (height 220), footer is y=260..300.
+    // Cyan slack fill must occupy y=40..260 and NEVER extend into footer y=260..300!
+    let p2_text = parsed.extract_page_text(pages[1]);
+    assert!(p2_text.contains("slack +220pt"), "got: {p2_text}");
+    let cyan_fill_rects = extract_cyan_fill_rects(&parsed, pages[1]);
+
+    // Page 2: inspect filled cyan (#06B6D4) rects in page-local coordinates:
+    // header is y=0..40, spacer is y=40..260 (220pt), footer box is y=260..300 containing
+    // 14pt "Footer Copy" at y=260..274 with 26pt inner slack below it at y=274..300.
+    // Neither cyan slack rect may overlap "Footer Copy" (y=260..274) or each other!
+    assert_eq!(
+        cyan_fill_rects.len(),
+        2,
+        "expected stack spacer slack + footer inner slack (zero overlap), got {cyan_fill_rects:?}"
+    );
+    let [sx, sy, sw, sh] = cyan_fill_rects[0];
+    assert_approx(sx, 0.0, 0.05, "spacer cyan x");
+    assert_approx(sy, 40.0, 0.05, "spacer cyan y (starts below header)");
+    assert_approx(sw, 400.0, 0.05, "spacer cyan w");
+    assert_approx(
+        sh,
+        220.0,
+        0.05,
+        "spacer cyan h (stops above footer at y=260)",
+    );
+
+    let [fx, fy, fw, fh] = cyan_fill_rects[1];
+    assert_approx(fx, 0.0, 0.05, "footer inner slack x");
+    assert_approx(
+        fy,
+        274.0,
+        0.05,
+        "footer inner slack y (starts below 14pt footer text)",
+    );
+    assert_approx(fw, 400.0, 0.05, "footer inner slack w");
+    assert_approx(fh, 26.0, 0.05, "footer inner slack h");
+    assert!(p2_text.contains("slack +26pt"), "got: {p2_text}");
+}
+
+#[test]
+fn s14_non_start_aligned_unsized_box_slack_stays_inside_owning_slot() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    // Case 1: grid(2x200pt, 2x100pt, align: end, valign: end) with labeled unsized box(padding: 5) in [0, 0],
+    // plus a second labeled unsized box(padding: 5, maxWidth: 100) in [1, 0].
+    let grid_labeled_spec = json!({
+        "defaultPageSize": { "width": 400.0, "height": 200.0 },
+        "themes": s14_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "grid-labeled",
+            "root": {
+                "type": "grid",
+                "columns": [
+                    { "type": "pt", "value": 200.0 },
+                    { "type": "pt", "value": 200.0 }
+                ],
+                "rows": [
+                    { "type": "pt", "value": 100.0 },
+                    { "type": "pt", "value": 100.0 }
+                ],
+                "align": "end",
+                "valign": "end",
+                "children": [
+                    {
+                        "col": 0,
+                        "row": 0,
+                        "node": {
+                            "type": "box",
+                            "label": "cell-box",
+                            "padding": { "top": 5.0, "right": 5.0, "bottom": 5.0, "left": 5.0 },
+                            "child": { "type": "box", "width": 40.0, "height": 20.0 }
+                        }
+                    },
+                    {
+                        "col": 1,
+                        "row": 0,
+                        "node": {
+                            "type": "box",
+                            "label": "capped-box",
+                            "maxWidth": 100.0,
+                            "padding": { "top": 5.0, "right": 5.0, "bottom": 5.0, "left": 5.0 },
+                            "child": { "type": "box", "width": 40.0, "height": 20.0 }
+                        }
+                    }
+                ]
+            }
+        }]
+    });
+    let compiled_1 = compile(
+        &serde_json::to_string(&grid_labeled_spec).unwrap(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    let pdf_1 = ParsedPdf::parse(
+        &compiled_1
+            .emit_debug_pdf(&DebugPdfOptions::default())
+            .unwrap(),
+    );
+    let rects_1 = extract_cyan_fill_rects(&pdf_1, pdf_1.page_ids()[0]);
+    assert_eq!(rects_1.len(), 2, "got: {rects_1:?}");
+    // Cell [0, 0] is [0..200] x [0..100], padding 5 -> inner avail [5..195] x [5..95], child at y=75..95.
+    assert_approx(rects_1[0][0], 5.0, 0.05, "case1 cell0 x");
+    assert_approx(rects_1[0][1], 5.0, 0.05, "case1 cell0 y");
+    assert_approx(rects_1[0][2], 190.0, 0.05, "case1 cell0 w");
+    assert_approx(rects_1[0][3], 70.0, 0.05, "case1 cell0 h");
+    assert!(rects_1[0][0] + rects_1[0][2] <= 200.0);
+    assert!(rects_1[0][1] + rects_1[0][3] <= 75.01);
+    // Cell [1, 0] is [200..400] x [0..100], maxWidth 100, padding 5 -> avail w=90 clamped to [305..395] x [5..75].
+    assert_approx(rects_1[1][0], 305.0, 0.05, "case1 cell1 capped x");
+    assert_approx(rects_1[1][1], 5.0, 0.05, "case1 cell1 capped y");
+    assert_approx(rects_1[1][2], 90.0, 0.05, "case1 cell1 capped w");
+    assert_approx(rects_1[1][3], 70.0, 0.05, "case1 cell1 capped h");
+    assert!(rects_1[1][0] >= 200.0 && rects_1[1][0] + rects_1[1][2] <= 400.0);
+    assert!(rects_1[1][1] + rects_1[1][3] <= 75.01);
+
+    // Case 2: grid(2x200pt, 2x100pt, align: end, valign: end) with unlabeled box(padding: 5) -> stack
+    // under both Collapsed and Expanded.
+    let grid_unlabeled_spec = json!({
+        "defaultPageSize": { "width": 400.0, "height": 200.0 },
+        "themes": s14_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "grid-unlabeled",
+            "root": {
+                "type": "grid",
+                "columns": [
+                    { "type": "pt", "value": 200.0 },
+                    { "type": "pt", "value": 200.0 }
+                ],
+                "rows": [
+                    { "type": "pt", "value": 100.0 },
+                    { "type": "pt", "value": 100.0 }
+                ],
+                "align": "end",
+                "valign": "end",
+                "children": [
+                    {
+                        "col": 0,
+                        "row": 0,
+                        "node": {
+                            "type": "box",
+                            "padding": { "top": 5.0, "right": 5.0, "bottom": 5.0, "left": 5.0 },
+                            "child": {
+                                "type": "stack",
+                                "children": [
+                                    { "node": { "type": "box", "width": 80.0, "height": 20.0 } }
+                                ]
+                            }
+                        }
+                    }
+                ]
+            }
+        }]
+    });
+    let compiled_2 = compile(
+        &serde_json::to_string(&grid_unlabeled_spec).unwrap(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    for (wrappers, expected) in [
+        (WrapperDisplay::Collapsed, [115.0, 5.0, 80.0, 70.0]),
+        (WrapperDisplay::Expanded, [5.0, 5.0, 190.0, 70.0]),
+    ] {
+        let pdf_2 = ParsedPdf::parse(
+            &compiled_2
+                .emit_debug_pdf(&DebugPdfOptions {
+                    pages: None,
+                    wrappers,
+                })
+                .unwrap(),
+        );
+        let rects_2 = extract_cyan_fill_rects(&pdf_2, pdf_2.page_ids()[0]);
+        assert_eq!(rects_2.len(), 1, "wrappers={wrappers:?}, got {rects_2:?}");
+        assert_approx(rects_2[0][0], expected[0], 0.05, "case2 x");
+        assert_approx(rects_2[0][1], expected[1], 0.05, "case2 y");
+        assert_approx(rects_2[0][2], expected[2], 0.05, "case2 w");
+        assert_approx(rects_2[0][3], expected[3], 0.05, "case2 h");
+        // Strictly inside cell [0, 0] ([0..200] x [0..100]) and strictly above stack (y=75..95).
+        assert!(rects_2[0][0] >= 0.0 && rects_2[0][0] + rects_2[0][2] <= 200.0);
+        assert!(rects_2[0][1] >= 0.0 && rects_2[0][1] + rects_2[0][3] <= 75.01);
+        let text_2 = pdf_2.extract_page_text(pdf_2.page_ids()[0]);
+        assert!(text_2.contains("slack +70pt"), "got: {text_2}");
+    }
+
+    // Case 3: nested box(height: 200, valign: end) -> unlabeled box(padding: 10) -> stack(60x20)
+    // on a 300x300 page under both Collapsed and Expanded.
+    let nested_end_spec = json!({
+        "defaultPageSize": { "width": 300.0, "height": 300.0 },
+        "themes": s14_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "nested-end",
+            "root": {
+                "type": "box",
+                "height": 200.0,
+                "valign": "end",
+                "child": {
+                    "type": "box",
+                    "padding": { "top": 10.0, "right": 10.0, "bottom": 10.0, "left": 10.0 },
+                    "child": {
+                        "type": "stack",
+                        "children": [
+                            { "node": { "type": "box", "width": 60.0, "height": 20.0 } }
+                        ]
+                    }
+                }
+            }
+        }]
+    });
+    let compiled_3 = compile(
+        &serde_json::to_string(&nested_end_spec).unwrap(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    for (wrappers, expected) in [
+        (WrapperDisplay::Collapsed, [10.0, 10.0, 60.0, 160.0]),
+        (WrapperDisplay::Expanded, [0.0, 0.0, 300.0, 160.0]),
+    ] {
+        let pdf_3 = ParsedPdf::parse(
+            &compiled_3
+                .emit_debug_pdf(&DebugPdfOptions {
+                    pages: None,
+                    wrappers,
+                })
+                .unwrap(),
+        );
+        let rects_3 = extract_cyan_fill_rects(&pdf_3, pdf_3.page_ids()[0]);
+        assert_eq!(rects_3.len(), 1, "wrappers={wrappers:?}, got {rects_3:?}");
+        assert_approx(rects_3[0][0], expected[0], 0.05, "case3 x");
+        assert_approx(rects_3[0][1], expected[1], 0.05, "case3 y");
+        assert_approx(rects_3[0][2], expected[2], 0.05, "case3 w");
+        assert_approx(rects_3[0][3], expected[3], 0.05, "case3 h");
+        // Strictly inside outer box height [0..200] and never overlapping child at y=160..200 / stack at y=170..190.
+        assert!(rects_3[0][1] >= 0.0 && rects_3[0][1] + rects_3[0][3] <= 200.0);
+        let text_3 = pdf_3.extract_page_text(pdf_3.page_ids()[0]);
+        assert!(text_3.contains("slack +160pt"), "got: {text_3}");
+    }
+}
+
+#[test]
+fn s14_multi_diagnostic_red_border_precedence_and_overflowing_grid_guide_symmetry() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    // Page 1: list triggering both non-geometric OVERFLOW (marker exceeds indent) and MISSING_GLYPH.
+    // The red OVERFLOW border (#DC2626) must not be painted beneath the amber MISSING_GLYPH border (#D97706).
+    // Page 2: horizontally overflowing grid inside a 160x80 box (3x80pt cols, 2x40pt rows).
+    // Page 3: vertically overflowing grid inside a 160x50 box (2x80pt cols, 3x40pt rows).
+    let spec = json!({
+        "defaultPageSize": { "width": 300.0, "height": 200.0 },
+        "themes": s14_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "multi-diag",
+                "root": {
+                    "type": "list",
+                    "label": "narrow-cjk-list",
+                    "textStyle": "body",
+                    "marker": { "type": "number", "start": 100, "suffix": "." },
+                    "indent": 2.0,
+                    "subIndent": 8.0,
+                    "items": [{ "runs": [{ "type": "text", "text": "Item 中文" }] }]
+                }
+            },
+            {
+                "type": "page",
+                "id": "grid-over-h",
+                "root": {
+                    "type": "box",
+                    "width": 160.0,
+                    "height": 80.0,
+                    "child": {
+                        "type": "grid",
+                        "columns": [
+                            { "type": "pt", "value": 80.0 },
+                            { "type": "pt", "value": 80.0 },
+                            { "type": "pt", "value": 80.0 }
+                        ],
+                        "rows": [
+                            { "type": "pt", "value": 40.0 },
+                            { "type": "pt", "value": 40.0 }
+                        ],
+                        "children": []
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "grid-over-v",
+                "root": {
+                    "type": "box",
+                    "width": 160.0,
+                    "height": 50.0,
+                    "child": {
+                        "type": "grid",
+                        "columns": [
+                            { "type": "pt", "value": 80.0 },
+                            { "type": "pt", "value": 80.0 }
+                        ],
+                        "rows": [
+                            { "type": "pt", "value": 40.0 },
+                            { "type": "pt", "value": 40.0 },
+                            { "type": "pt", "value": 40.0 }
+                        ],
+                        "children": []
+                    }
+                }
+            }
+        ]
+    });
+
+    let compiled = compile(&serde_json::to_string(&spec).unwrap(), &fonts, &images).unwrap();
+    let bytes = compiled
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    let parsed = ParsedPdf::parse(&bytes);
+    let pages = parsed.page_ids();
+    assert_eq!(pages.len(), 3);
+
+    // Page 1: find last token index of red (#DC2626) vs amber (#D97706) stroke RGB ops.
+    let p1_tokens = tokenize_content_stream(parsed.page_content_stream(pages[0]).as_bytes());
+    let last_rg_pos = |r_u8: u8, g_u8: u8, b_u8: u8| -> Option<usize> {
+        let er = f32::from(r_u8) / 255.0;
+        let eg = f32::from(g_u8) / 255.0;
+        let eb = f32::from(b_u8) / 255.0;
+        p1_tokens.windows(4).rposition(|w| {
+            matches!(
+                w,
+                [
+                    StreamToken::Number(r),
+                    StreamToken::Number(g),
+                    StreamToken::Number(b),
+                    StreamToken::Op(op)
+                ] if (*r - er).abs() < 0.005
+                    && (*g - eg).abs() < 0.005
+                    && (*b - eb).abs() < 0.005
+                    && op == "RG"
+            )
+        })
+    };
+    let last_red = last_rg_pos(0xDC, 0x26, 0x26).expect("expected red OVERFLOW border stroke");
+    if let Some(last_amber) = last_rg_pos(0xD9, 0x77, 0x06) {
+        assert!(
+            last_red > last_amber,
+            "red OVERFLOW border (pos {last_red}) must paint above amber MISSING_GLYPH border (pos {last_amber})"
+        );
+    }
+
+    // Page 2: horizontal row guide (0.4pt dashed) must stop at outer.right() == 160pt, not extend to 240pt.
+    let p2_guides: Vec<StrokedSegment> = extract_page_stroked_segments(&parsed, pages[1])
+        .into_iter()
+        .filter(|s| (s.line_width - 0.4).abs() < 0.01 && s.dash.is_some())
+        .collect();
+    assert!(
+        !p2_guides.is_empty(),
+        "expected interior grid track guides on page 2"
+    );
+    for seg in &p2_guides {
+        assert!(
+            seg.x1 >= -0.05 && seg.x2 <= 160.05 && seg.y1 >= -0.05 && seg.y2 <= 80.05,
+            "page 2 grid guide exceeded outer 160x80 bounds: {seg:?}"
+        );
+    }
+
+    // Page 3: vertical column guide (0.4pt dashed) must stop at outer.bottom() == 50pt, not extend to 120pt.
+    let p3_guides: Vec<StrokedSegment> = extract_page_stroked_segments(&parsed, pages[2])
+        .into_iter()
+        .filter(|s| (s.line_width - 0.4).abs() < 0.01 && s.dash.is_some())
+        .collect();
+    assert!(
+        !p3_guides.is_empty(),
+        "expected interior grid track guides on page 3"
+    );
+    for seg in &p3_guides {
+        assert!(
+            seg.x1 >= -0.05 && seg.x2 <= 160.05 && seg.y1 >= -0.05 && seg.y2 <= 50.05,
+            "page 3 grid guide exceeded outer 160x50 bounds: {seg:?}"
+        );
+    }
 }

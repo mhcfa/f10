@@ -1,52 +1,34 @@
 //! Deterministic `MarkdownView::Layout` renderer for `CompiledDocument::to_markdown`.
 
-use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use indexmap::IndexSet;
 
 use crate::compiler::bind::table::BoundTableRowKind;
-use crate::compiler::bind::{BoundBox, BoundDocument, BoundFill, BoundListMarker, BoundNode};
-use crate::compiler::compiled::{CompiledDocument, MarkdownOptions, PageSelector, WrapperDisplay};
+use crate::compiler::bind::{BoundDocument, BoundFill, BoundListMarker, BoundNode};
+use crate::compiler::compiled::{CompiledDocument, MarkdownOptions};
 use crate::compiler::ingest::{ValidatedGridItems, ValidatedSlotSize};
+use crate::compiler::inspect::{
+    AvailSize, CollapsedNode, OVERFLOW_THRESHOLD_PT, SLACK_THRESHOLD_PT, SelectedPages,
+    WrapperDisplay, bound_node_kind_str, collect_node_diag_codes, diagnostic_code_str,
+    format_positive_delta, format_pt, format_pt_f64, laid_out_box_inner_rect,
+    laid_out_grid_payload, normalize_inline, resolve_box_inner_avail, resolve_collapsed_node,
+    resolve_selected_pages, severity_str,
+};
 use crate::compiler::layout::table::LaidOutTable;
 use crate::compiler::layout::{
-    LaidOutDocument, LaidOutGrid, LaidOutGridItemPlacement, LaidOutGridRows, LaidOutList,
-    LaidOutNodeKind,
+    LaidOutDocument, LaidOutGridItemPlacement, LaidOutGridRows, LaidOutList, LaidOutNodeKind,
 };
-use crate::diagnostic::{Diagnostic, DiagnosticCode, Severity};
+use crate::diagnostic::{Diagnostic, DiagnosticCode};
 use crate::error::F10Error;
-use crate::geometry::{Pt, Rect, Size};
+use crate::geometry::{Pt, Rect};
 use crate::id::NodeId;
 use crate::images::ImageFormat;
 use crate::spec::{Align, Direction, ImageFit, Justify, StrokeStyle, ThemeId};
 use crate::text::ShapedParagraph;
 
 const MAX_PREVIEW_CHARS: usize = 48;
-const SLACK_THRESHOLD_PT: f64 = 0.1;
-const OVERFLOW_THRESHOLD_PT: f64 = 0.05;
 const IMAGE_CUE_EPS_PT: f64 = 0.05;
-const MAX_EXACT_TENTHS_F64: f64 = 9_007_199_254_740_992.0;
-
-#[derive(Debug, Clone, Copy)]
-struct AvailSize {
-    width: f64,
-    height: f64,
-}
-
-impl AvailSize {
-    fn from_size(size: Size) -> Self {
-        Self {
-            width: f64::from(size.width().get()),
-            height: f64::from(size.height().get()),
-        }
-    }
-}
-
-enum SelectedPages {
-    All,
-    Filtered(BTreeSet<usize>),
-}
 
 struct NodeRenderArgs<'a> {
     node_id: NodeId,
@@ -112,15 +94,7 @@ pub(super) fn render_layout(
         return Ok(out);
     }
 
-    let mut node_diag_codes: Vec<IndexSet<DiagnosticCode>> =
-        (0..doc.node_count()).map(|_| IndexSet::new()).collect();
-    for diag in diagnostics {
-        if let Some(node_id) = diag.node_id
-            && let Some(set) = node_diag_codes.get_mut(node_id.as_usize())
-        {
-            set.insert(diag.code);
-        }
-    }
+    let node_diag_codes = collect_node_diag_codes(doc, diagnostics);
 
     let ctx = RenderContext {
         doc,
@@ -197,57 +171,6 @@ pub(super) fn render_layout(
     Ok(out)
 }
 
-fn resolve_selected_pages(
-    doc: &BoundDocument,
-    selectors: Option<&[PageSelector]>,
-) -> Result<SelectedPages, F10Error> {
-    let Some(selectors) = selectors else {
-        return Ok(SelectedPages::All);
-    };
-
-    let page_count = doc.pages.len();
-    let mut selected = BTreeSet::new();
-    for selector in selectors {
-        match selector {
-            PageSelector::Number(num) => {
-                let idx = usize::try_from(num.get())
-                    .ok()
-                    .and_then(|n| n.checked_sub(1));
-                if let Some(i) = idx
-                    && i < page_count
-                {
-                    selected.insert(i);
-                } else {
-                    let unit = if page_count == 1 { "page" } else { "pages" };
-                    return Err(F10Error::InvalidPageSelector {
-                        selector: num.to_string(),
-                        reason: format!(
-                            "page {num} is out of range for document with {page_count} {unit}"
-                        ),
-                    });
-                }
-            }
-            PageSelector::Id(id) => {
-                if id.is_empty() {
-                    return Err(F10Error::InvalidPageSelector {
-                        selector: String::new(),
-                        reason: "page id must not be empty".to_owned(),
-                    });
-                }
-                let Some(&idx) = doc.page_index_by_id.get(id.as_str()) else {
-                    return Err(F10Error::InvalidPageSelector {
-                        selector: id.clone(),
-                        reason: "no page with this id exists".to_owned(),
-                    });
-                };
-                selected.insert(idx);
-            }
-        }
-    }
-
-    Ok(SelectedPages::Filtered(selected))
-}
-
 fn collect_scoped_diagnostics<'a>(
     diagnostics: &'a [Diagnostic],
     selected: &SelectedPages,
@@ -294,12 +217,6 @@ fn write_diagnostic_line(out: &mut String, diag: &Diagnostic) {
 }
 
 impl<'a> RenderContext<'a> {
-    fn has_node_diagnostics(&self, id: NodeId) -> bool {
-        self.node_diag_codes
-            .get(id.as_usize())
-            .is_some_and(|set| !set.is_empty())
-    }
-
     fn diag_codes(&self, id: NodeId) -> Option<&IndexSet<DiagnosticCode>> {
         self.node_diag_codes
             .get(id.as_usize())
@@ -307,57 +224,36 @@ impl<'a> RenderContext<'a> {
     }
 
     fn render_node(&self, out: &mut String, args: NodeRenderArgs<'_>) {
-        let mut current_id = args.node_id;
-        let mut current_avail = args.enclosing_avail;
-        let max_steps = self.doc.node_count().max(1);
-        let mut steps = 0_usize;
-
-        // Collapse transitive unlabeled, single-child, diagnostic-free wrapper `box`es.
-        loop {
-            let (Some(bound_node), Some(laid_out)) =
-                (self.doc.node(current_id), self.layout.node(current_id))
-            else {
-                return;
-            };
-
-            let can_collapse = match self.wrappers {
-                WrapperDisplay::Collapsed => {
-                    bound_node.label.is_none() && !self.has_node_diagnostics(current_id)
-                }
-                WrapperDisplay::Expanded => false,
-            };
-
-            if can_collapse
-                && steps < max_steps
-                && let BoundNode::Box(bound_box) = &bound_node.kind
-                && let Some(child_id) = bound_box.child
-                && child_id != current_id
-                && let Some(inner_rect) = laid_out_box_inner_rect(&laid_out.kind)
-            {
-                current_avail = Some(resolve_box_inner_avail(
-                    bound_box,
-                    inner_rect,
-                    current_avail,
-                ));
-                current_id = child_id;
-                steps += 1;
-                continue;
-            }
-
-            self.render_resolved_node(
-                out,
-                bound_node,
-                laid_out,
-                NodeRenderArgs {
-                    node_id: current_id,
-                    depth: args.depth,
-                    slot_tag: args.slot_tag,
-                    parent_theme: args.parent_theme,
-                    enclosing_avail: current_avail,
-                },
-            );
+        let Some(CollapsedNode {
+            bound,
+            laid_out,
+            enclosing_avail,
+            enclosing_origin: _,
+        }) = resolve_collapsed_node(
+            self.doc,
+            self.layout,
+            self.wrappers,
+            &self.node_diag_codes,
+            args.node_id,
+            args.enclosing_avail,
+            None,
+        )
+        else {
             return;
-        }
+        };
+
+        self.render_resolved_node(
+            out,
+            bound,
+            laid_out,
+            NodeRenderArgs {
+                node_id: bound.id,
+                depth: args.depth,
+                slot_tag: args.slot_tag,
+                parent_theme: args.parent_theme,
+                enclosing_avail,
+            },
+        );
     }
 
     fn render_resolved_node(
@@ -768,39 +664,6 @@ impl<'a> RenderContext<'a> {
     }
 }
 
-fn resolve_box_inner_avail(
-    bound_box: &BoundBox,
-    inner_rect: Rect,
-    incoming_avail: Option<AvailSize>,
-) -> AvailSize {
-    let (insets_w, insets_h) = bound_box.insets_f64();
-    let explicit_w = bound_box.has_explicit_width();
-    let explicit_h = bound_box.has_explicit_height();
-    let inner_w = f64::from(inner_rect.width().get());
-    let inner_h = f64::from(inner_rect.height().get());
-
-    let width = if explicit_w {
-        inner_w
-    } else if let Some(avail) = incoming_avail {
-        let outer_w = bound_box
-            .max_width
-            .map_or(avail.width, |limit| avail.width.min(f64::from(limit.get())));
-        (outer_w - insets_w).max(0.0).max(inner_w)
-    } else {
-        inner_w
-    };
-
-    let height = if explicit_h {
-        inner_h
-    } else if let Some(avail) = incoming_avail {
-        (avail.height - insets_h).max(0.0).max(inner_h)
-    } else {
-        inner_h
-    };
-
-    AvailSize { width, height }
-}
-
 fn write_image_fit_segment(out: &mut String, fit: ImageFit, rect: Rect, draw_rect: Option<Rect>) {
     match fit {
         ImageFit::Cover => {
@@ -865,52 +728,6 @@ fn write_overflow_segment(out: &mut String, over_h: f64, over_v: f64) {
             let _ = write!(out, " | overflow: +{v_str}pt v");
         }
         (None, None) => {}
-    }
-}
-
-fn format_positive_delta(diff_f64: f64, threshold: f64) -> Option<String> {
-    if !diff_f64.is_finite() || diff_f64 < threshold {
-        return None;
-    }
-    let formatted = format_pt_f64(diff_f64);
-    if formatted == "0" {
-        return None;
-    }
-    Some(formatted)
-}
-
-fn format_pt(value: Pt) -> String {
-    format_pt_f64(f64::from(value.get()))
-}
-
-pub(super) fn format_pt_f64(value: f64) -> String {
-    if !value.is_finite() {
-        return "0".to_owned();
-    }
-    let scaled = (value * 10.0).round();
-    if !scaled.is_finite() {
-        let rounded = value.round();
-        let normalized = if rounded == 0.0 { 0.0 } else { rounded };
-        return format!("{normalized:.0}");
-    }
-    if scaled == 0.0 {
-        return "0".to_owned();
-    }
-    if scaled.abs() <= MAX_EXACT_TENTHS_F64 {
-        let tenths = scaled as i64;
-        let abs = tenths.unsigned_abs();
-        let whole = abs / 10;
-        let frac = abs % 10;
-        let sign = if tenths < 0 { "-" } else { "" };
-        if frac == 0 {
-            format!("{sign}{whole}")
-        } else {
-            format!("{sign}{whole}.{frac}")
-        }
-    } else {
-        let rounded = value.round();
-        let normalized = if rounded == 0.0 { 0.0 } else { rounded };
-        format!("{normalized:.0}")
     }
 }
 
@@ -993,24 +810,6 @@ fn format_grid_rows(rows: &LaidOutGridRows) -> String {
     }
 }
 
-pub(super) fn normalize_inline(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let mut chars = raw.chars().peekable();
-    while let Some(ch) = chars.next() {
-        match ch {
-            '\r' => {
-                if chars.peek() == Some(&'\n') {
-                    chars.next();
-                }
-                out.push(' ');
-            }
-            '\n' | '\t' => out.push(' '),
-            other => out.push(other),
-        }
-    }
-    out
-}
-
 pub(super) fn format_text_preview(raw: &str) -> String {
     let normalized = normalize_inline(raw);
     let mut out = String::new();
@@ -1032,44 +831,10 @@ pub(super) fn format_text_preview(raw: &str) -> String {
     out
 }
 
-const fn severity_str(severity: Severity) -> &'static str {
-    match severity {
-        Severity::Error => "error",
-        Severity::Warning => "warning",
-    }
-}
-
-const fn diagnostic_code_str(code: DiagnosticCode) -> &'static str {
-    match code {
-        DiagnosticCode::Overflow => "OVERFLOW",
-        DiagnosticCode::UnboundedSize => "UNBOUNDED_SIZE",
-        DiagnosticCode::GridCollision => "GRID_COLLISION",
-        DiagnosticCode::GridOutOfBounds => "GRID_OUT_OF_BOUNDS",
-        DiagnosticCode::MissingGlyph => "MISSING_GLYPH",
-        DiagnosticCode::ChartTooSmall => "CHART_TOO_SMALL",
-        DiagnosticCode::ChartLabelCollision => "CHART_LABEL_COLLISION",
-    }
-}
-
 const fn fill_kind_str(fill: &BoundFill) -> &'static str {
     match fill {
         BoundFill::Solid(_) => "solid",
         BoundFill::LinearGradient { .. } => "gradient",
-    }
-}
-
-const fn bound_node_kind_str(kind: &BoundNode) -> &'static str {
-    match kind {
-        BoundNode::Box(_) => "box",
-        BoundNode::Stack(_) => "stack",
-        BoundNode::Row(_) => "row",
-        BoundNode::Grid(_) => "grid",
-        BoundNode::Layer(_) => "layer",
-        BoundNode::Text(_) => "text",
-        BoundNode::List(_) => "list",
-        BoundNode::Table(_) => "table",
-        BoundNode::Image(_) => "image",
-        BoundNode::Rule(_) => "rule",
     }
 }
 
@@ -1113,36 +878,6 @@ const fn image_format_str(format: ImageFormat) -> &'static str {
         ImageFormat::Jpeg => "JPEG",
         ImageFormat::Webp => "WebP",
         ImageFormat::Svg => "SVG",
-    }
-}
-
-const fn laid_out_box_inner_rect(kind: &LaidOutNodeKind) -> Option<Rect> {
-    match kind {
-        LaidOutNodeKind::Box { inner_rect } => Some(*inner_rect),
-        LaidOutNodeKind::Stack
-        | LaidOutNodeKind::Row
-        | LaidOutNodeKind::Grid(_)
-        | LaidOutNodeKind::Layer
-        | LaidOutNodeKind::Text(_)
-        | LaidOutNodeKind::List(_)
-        | LaidOutNodeKind::Table(_)
-        | LaidOutNodeKind::Image { .. }
-        | LaidOutNodeKind::Rule => None,
-    }
-}
-
-const fn laid_out_grid_payload(kind: &LaidOutNodeKind) -> Option<&LaidOutGrid> {
-    match kind {
-        LaidOutNodeKind::Grid(grid) => Some(grid),
-        LaidOutNodeKind::Box { .. }
-        | LaidOutNodeKind::Stack
-        | LaidOutNodeKind::Row
-        | LaidOutNodeKind::Layer
-        | LaidOutNodeKind::Text(_)
-        | LaidOutNodeKind::List(_)
-        | LaidOutNodeKind::Table(_)
-        | LaidOutNodeKind::Image { .. }
-        | LaidOutNodeKind::Rule => None,
     }
 }
 

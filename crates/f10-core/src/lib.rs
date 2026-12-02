@@ -11,8 +11,8 @@ pub mod spec;
 pub mod text;
 
 pub use compiler::{
-    CompiledDocument, DocumentSummary, MarkdownOptions, MarkdownView, PageSelector, PageSummary,
-    WrapperDisplay, compile,
+    CompiledDocument, DebugPdfOptions, DocumentSummary, MarkdownOptions, MarkdownView,
+    PageSelector, PageSummary, WrapperDisplay, compile,
 };
 pub use diagnostic::{Diagnostic, DiagnosticCode, Severity, sort_diagnostics};
 pub use error::{ErrorCode, F10Error, FontRegistryResource, NestedInlineKind};

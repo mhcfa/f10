@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::compiler::bind::BoundDocument;
 use crate::compiler::emit;
+use crate::compiler::inspect::{DebugPdfOptions, PageSelector, WrapperDisplay};
 use crate::compiler::layout::LaidOutDocument;
 use crate::diagnostic::{Diagnostic, DiagnosticCode, Severity, sort_diagnostics};
 use crate::error::F10Error;
@@ -26,6 +27,7 @@ const _: fn() = || {
     assert_send_sync::<WrapperDisplay>();
     assert_send_sync::<PageSelector>();
     assert_send_sync::<MarkdownOptions>();
+    assert_send_sync::<DebugPdfOptions>();
     assert_send_sync::<PageSummary>();
     assert_send_sync::<DocumentSummary>();
 };
@@ -36,23 +38,6 @@ const _: fn() = || {
 pub enum MarkdownView {
     #[default]
     Layout,
-}
-
-/// Controls whether unlabeled single-child diagnostic-free wrapper `box`es collapse in layout Markdown.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum WrapperDisplay {
-    #[default]
-    Collapsed,
-    Expanded,
-}
-
-/// Selector targeting a page by 1-based physical page number or `Page.id`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum PageSelector {
-    Number(NonZeroU32),
-    Id(String),
 }
 
 /// Filtering and display options for `CompiledDocument::to_markdown`.
@@ -240,5 +225,17 @@ impl CompiledDocument {
             return Err(F10Error::EmitBlocked { error_count });
         }
         emit::emit_pdf(&self.doc, &self.layout, &self.fonts)
+    }
+
+    /// Emits a deterministic debug X-Ray PDF with pasteboard framing, status header,
+    /// layout overlays, and diagnostic markers—permitting documents with Pass 3 errors.
+    pub fn emit_debug_pdf(&self, options: &DebugPdfOptions) -> Result<Vec<u8>, F10Error> {
+        emit::emit_debug_pdf(
+            &self.doc,
+            &self.layout,
+            &self.diagnostics,
+            &self.fonts,
+            options,
+        )
     }
 }

@@ -6,12 +6,11 @@ pub(crate) mod bind;
 pub(crate) mod compiled;
 pub(crate) mod emit;
 pub(crate) mod ingest;
+pub(crate) mod inspect;
 pub(crate) mod layout;
 
-pub use compiled::{
-    CompiledDocument, DocumentSummary, MarkdownOptions, MarkdownView, PageSelector, PageSummary,
-    WrapperDisplay,
-};
+pub use compiled::{CompiledDocument, DocumentSummary, MarkdownOptions, MarkdownView, PageSummary};
+pub use inspect::{DebugPdfOptions, PageSelector, WrapperDisplay};
 
 use crate::error::F10Error;
 use crate::fonts::FontSet;
