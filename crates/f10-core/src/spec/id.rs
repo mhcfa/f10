@@ -66,6 +66,11 @@ define_spec_id! {
 }
 
 define_spec_id! {
+    /// Validated theme table style identifier (`Theme.tableStyles` key).
+    pub struct TableStyleId;
+}
+
+define_spec_id! {
     /// Validated page identifier (`Page.id`; forbids `'#'` and whitespace).
     pub struct PageId;
 }

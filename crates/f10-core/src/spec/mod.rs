@@ -3,18 +3,23 @@
 pub mod color;
 pub mod id;
 pub mod node;
+pub mod table;
 pub mod theme;
 
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 pub use color::{ColorSpec, FillSpec, GradientPointSpec, GradientStopSpec, Rgba};
-pub use id::{AssetKey, ColorId, FontRoleId, PageId, TextStyleId, ThemeId};
+pub use id::{AssetKey, ColorId, FontRoleId, PageId, TableStyleId, TextStyleId, ThemeId};
 pub use node::{
     Align, BoxSpec, BoxStrokeSpec, Direction, EdgesSpec, FlexItemSpec, GridColumnTrackSpec,
     GridItemSpec, GridRowTrackSpec, GridSpec, ImageFit, ImageSpec, InlineSpec, Justify,
     LayerItemSpec, LayerSpec, ListItemSpec, ListMarkerSpec, ListSpec, NodeSpec, RowSpec, RuleSpec,
     SlotSizeSpec, SpanStyleSpec, StackSpec, StrokeSideSpec, StrokeStyle, TextAlign, TextSpec,
+};
+pub use table::{
+    CellFillSpec, TableBorderSpec, TableCellSpec, TableColumnSpec, TableColumnWidthSpec,
+    TableHeaderRowSpec, TableRowKind, TableRowSpec, TableSpec, TableStyleSpec,
 };
 pub use theme::{TextStyleSpec, ThemeSpec};
 
