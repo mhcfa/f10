@@ -1,14 +1,16 @@
 //! Exhaustive Pass 3 layout solver tests covering Scenarios 2–7.
 
+use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
 use f10_fonts::DEFAULT_LATIN_FONTS;
 use serde_json::{Value, json};
 
 use crate::compiler::bind::{BoundDocument, BoundNode, bind_document};
-use crate::compiler::ingest::ingest_json;
+use crate::compiler::ingest::{ValidatedGridItems, ingest_json};
 use crate::compiler::layout::{
-    AxisConstraint, LaidOutListMarker, LaidOutNode, LaidOutNodeKind, LayoutOutput, layout_document,
+    AxisConstraint, LaidOutGridItemPlacement, LaidOutGridRows, LaidOutListMarker, LaidOutNode,
+    LaidOutNodeKind, LayoutOutput, layout_document,
 };
 use crate::diagnostic::{Diagnostic, DiagnosticCode, Severity, sort_diagnostics};
 use crate::fonts::FontSet;
@@ -180,12 +182,55 @@ fn assert_arena_invariants(bound: &BoundDocument, output: &LayoutOutput) {
                 bound_node.id,
                 laid_out.kind
             ),
-            BoundNode::Grid(_) => assert!(
-                matches!(laid_out.kind, LaidOutNodeKind::Grid),
-                "node {} kind mismatch: expected Grid, got {:?}",
-                bound_node.id,
-                laid_out.kind
-            ),
+            BoundNode::Grid(grid) => {
+                let LaidOutNodeKind::Grid(ref laid_out_grid) = laid_out.kind else {
+                    panic!(
+                        "node {} kind mismatch: expected Grid, got {:?}",
+                        bound_node.id, laid_out.kind
+                    );
+                };
+                assert_eq!(laid_out_grid.col_widths.len(), grid.columns.len());
+                let expected_item_count = match &grid.items {
+                    ValidatedGridItems::Pinned(items) => items.len(),
+                    ValidatedGridItems::Auto(items) => items.len(),
+                };
+                assert_eq!(laid_out_grid.item_placements.len(), expected_item_count);
+                for &w in &laid_out_grid.col_widths {
+                    assert_no_neg_zero_pt(w);
+                }
+                match &laid_out_grid.rows {
+                    LaidOutGridRows::Explicit(heights) => {
+                        assert_eq!(
+                            Some(heights.len()),
+                            grid.rows.as_ref().map(Vec::len),
+                            "explicit grid row count mismatch on node {}",
+                            bound_node.id
+                        );
+                        for &h in heights {
+                            assert_no_neg_zero_pt(h);
+                        }
+                    }
+                    LaidOutGridRows::Implicit(map) => {
+                        assert!(
+                            grid.rows.is_none(),
+                            "implicit LaidOutGridRows on explicit grid node {}",
+                            bound_node.id
+                        );
+                        for &h in map.values() {
+                            assert_no_neg_zero_pt(h);
+                        }
+                    }
+                }
+                for placement in &laid_out_grid.item_placements {
+                    match placement {
+                        LaidOutGridItemPlacement::Placed { cell_size, .. } => {
+                            assert_no_neg_zero_pt(cell_size.width());
+                            assert_no_neg_zero_pt(cell_size.height());
+                        }
+                        LaidOutGridItemPlacement::OutOfBounds => {}
+                    }
+                }
+            }
             BoundNode::Layer(_) => assert!(
                 matches!(laid_out.kind, LaidOutNodeKind::Layer),
                 "node {} kind mismatch: expected Layer, got {:?}",
@@ -5353,4 +5398,219 @@ fn s12_scenario_3_table_diagnostics_unbounded_overflow_missing_glyph_and_spatial
     assert_eq!(sibling_a.rect, sibling_b.rect);
     assert_eq!(sibling_a.content_size, sibling_b.content_size);
     assert_eq!(sibling_a.kind, sibling_b.kind);
+}
+
+#[test]
+fn grid_layout_metadata_records_tracks_and_auto_pinned_oob_sparse_placements() {
+    let fonts = default_latin_fonts();
+    let doc = base_doc(
+        500.0,
+        400.0,
+        json!([
+            {
+                "type": "page",
+                "id": "pinned-explicit",
+                "root": {
+                    "type": "grid",
+                    "label": "explicit-grid",
+                    "columns": [
+                        { "type": "pt", "value": 100.0 },
+                        { "type": "fr", "weight": 1.0 },
+                        { "type": "fr", "weight": 2.0 }
+                    ],
+                    "rows": [
+                        { "type": "auto" },
+                        { "type": "pt", "value": 50.0 },
+                        { "type": "fr", "weight": 1.0 }
+                    ],
+                    "colGap": 10.0,
+                    "rowGap": 20.0,
+                    "align": "stretch",
+                    "valign": "stretch",
+                    "children": [
+                        {
+                            "col": 0,
+                            "row": 0,
+                            "colSpan": 3,
+                            "rowSpan": 1,
+                            "node": { "type": "box", "height": 30.0 }
+                        },
+                        {
+                            "col": 1,
+                            "row": 1,
+                            "colSpan": 2,
+                            "rowSpan": 2,
+                            "node": { "type": "box" }
+                        },
+                        {
+                            "col": 3,
+                            "row": 0,
+                            "colSpan": 1,
+                            "rowSpan": 1,
+                            "node": { "type": "box", "width": 10.0, "height": 10.0 }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "auto-wrapped",
+                "root": {
+                    "type": "grid",
+                    "label": "auto-grid",
+                    "columns": [
+                        { "type": "fr", "weight": 1.0 },
+                        { "type": "fr", "weight": 1.0 }
+                    ],
+                    "rows": [
+                        { "type": "pt", "value": 40.0 },
+                        { "type": "pt", "value": 60.0 }
+                    ],
+                    "children": [
+                        { "colSpan": 1, "node": { "type": "box", "height": 20.0 } },
+                        { "colSpan": 2, "node": { "type": "box", "height": 20.0 } },
+                        { "colSpan": 1, "node": { "type": "box", "height": 20.0 } }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "sparse-implicit",
+                "root": {
+                    "type": "grid",
+                    "label": "sparse-grid",
+                    "columns": [
+                        { "type": "pt", "value": 120.0 },
+                        { "type": "pt", "value": 180.0 }
+                    ],
+                    "children": [
+                        {
+                            "col": 0,
+                            "row": 0,
+                            "node": { "type": "box", "height": 25.0 }
+                        },
+                        {
+                            "col": 1,
+                            "row": 1000,
+                            "node": { "type": "box", "height": 42.0 }
+                        },
+                        {
+                            "col": 2,
+                            "row": 5,
+                            "node": { "type": "box", "height": 10.0 }
+                        }
+                    ]
+                }
+            }
+        ]),
+    );
+
+    let (bound, out) = layout_value(&doc, &fonts);
+
+    // 1. Explicit grid: col widths [100, 126.6667, 253.3333] (remaining = 500 - 100 - 20 = 380 -> 1/3 & 2/3),
+    // row heights [30, 50, 280] (remaining = 400 - 30 - 50 - 40 = 280).
+    let explicit_node = node_by_label(&bound, &out, "explicit-grid");
+    let LaidOutNodeKind::Grid(ref explicit) = explicit_node.kind else {
+        panic!("expected Grid");
+    };
+    assert_eq!(explicit.col_widths.len(), 3);
+    assert_eq!(explicit.col_widths[0], pt(100.0));
+    assert!((explicit.col_widths[1].get() - (380.0 / 3.0)).abs() < 0.01);
+    assert!((explicit.col_widths[2].get() - (760.0 / 3.0)).abs() < 0.01);
+    assert_eq!(
+        explicit.rows,
+        LaidOutGridRows::Explicit(vec![pt(30.0), pt(50.0), pt(280.0)])
+    );
+    assert_eq!(explicit.item_placements.len(), 3);
+    assert_eq!(
+        explicit.item_placements[0],
+        LaidOutGridItemPlacement::Placed {
+            col: 0,
+            row: 0,
+            col_span: 3,
+            row_span: 1,
+            cell_size: size(500.0, 30.0),
+        }
+    );
+    match explicit.item_placements[1] {
+        LaidOutGridItemPlacement::Placed {
+            col,
+            row,
+            col_span,
+            row_span,
+            cell_size,
+        } => {
+            assert_eq!((col, row, col_span, row_span), (1, 1, 2, 2));
+            // Spans col 1 + gap(10) + col 2 = 390pt; row 1 (50) + gap(20) + row 2 (280) = 350pt.
+            assert!((cell_size.width().get() - 390.0).abs() < 0.01);
+            assert_eq!(cell_size.height(), pt(350.0));
+        }
+        LaidOutGridItemPlacement::OutOfBounds => panic!("expected Placed for item 1"),
+    }
+    assert_eq!(
+        explicit.item_placements[2],
+        LaidOutGridItemPlacement::OutOfBounds
+    );
+
+    // 2. Auto-placed grid: item 0 at (0,0 1x1), item 1 wraps to (0,1 2x1), item 2 wraps to row 2 -> OutOfBounds.
+    let auto_node = node_by_label(&bound, &out, "auto-grid");
+    let LaidOutNodeKind::Grid(ref auto_grid) = auto_node.kind else {
+        panic!("expected Grid");
+    };
+    assert_eq!(auto_grid.col_widths, vec![pt(250.0), pt(250.0)]);
+    assert_eq!(
+        auto_grid.rows,
+        LaidOutGridRows::Explicit(vec![pt(40.0), pt(60.0)])
+    );
+    assert_eq!(
+        auto_grid.item_placements,
+        vec![
+            LaidOutGridItemPlacement::Placed {
+                col: 0,
+                row: 0,
+                col_span: 1,
+                row_span: 1,
+                cell_size: size(250.0, 40.0),
+            },
+            LaidOutGridItemPlacement::Placed {
+                col: 0,
+                row: 1,
+                col_span: 2,
+                row_span: 1,
+                cell_size: size(500.0, 60.0),
+            },
+            LaidOutGridItemPlacement::OutOfBounds,
+        ]
+    );
+
+    // 3. Sparse pinned implicit grid: only populated rows {0: 25, 1000: 42} stored (no dense allocation).
+    let sparse_node = node_by_label(&bound, &out, "sparse-grid");
+    let LaidOutNodeKind::Grid(ref sparse) = sparse_node.kind else {
+        panic!("expected Grid");
+    };
+    assert_eq!(sparse.col_widths, vec![pt(120.0), pt(180.0)]);
+    let mut expected_rows = BTreeMap::new();
+    expected_rows.insert(0, pt(25.0));
+    expected_rows.insert(1000, pt(42.0));
+    assert_eq!(sparse.rows, LaidOutGridRows::Implicit(expected_rows));
+    assert_eq!(
+        sparse.item_placements,
+        vec![
+            LaidOutGridItemPlacement::Placed {
+                col: 0,
+                row: 0,
+                col_span: 1,
+                row_span: 1,
+                cell_size: size(120.0, 25.0),
+            },
+            LaidOutGridItemPlacement::Placed {
+                col: 1,
+                row: 1000,
+                col_span: 1,
+                row_span: 1,
+                cell_size: size(180.0, 42.0),
+            },
+            LaidOutGridItemPlacement::OutOfBounds,
+        ]
+    );
 }

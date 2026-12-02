@@ -352,7 +352,7 @@ impl EmitContext<'_, '_> {
                 LaidOutNodeKind::Box { .. }
                 | LaidOutNodeKind::Stack
                 | LaidOutNodeKind::Row
-                | LaidOutNodeKind::Grid
+                | LaidOutNodeKind::Grid(_)
                 | LaidOutNodeKind::Layer
                 | LaidOutNodeKind::List(_)
                 | LaidOutNodeKind::Table(_)
@@ -372,7 +372,7 @@ impl EmitContext<'_, '_> {
                 LaidOutNodeKind::Box { .. }
                 | LaidOutNodeKind::Stack
                 | LaidOutNodeKind::Row
-                | LaidOutNodeKind::Grid
+                | LaidOutNodeKind::Grid(_)
                 | LaidOutNodeKind::Layer
                 | LaidOutNodeKind::Text(_)
                 | LaidOutNodeKind::Table(_)
@@ -392,7 +392,7 @@ impl EmitContext<'_, '_> {
                 LaidOutNodeKind::Box { .. }
                 | LaidOutNodeKind::Stack
                 | LaidOutNodeKind::Row
-                | LaidOutNodeKind::Grid
+                | LaidOutNodeKind::Grid(_)
                 | LaidOutNodeKind::Layer
                 | LaidOutNodeKind::Text(_)
                 | LaidOutNodeKind::List(_)
@@ -408,7 +408,7 @@ impl EmitContext<'_, '_> {
                 LaidOutNodeKind::Box { .. }
                 | LaidOutNodeKind::Stack
                 | LaidOutNodeKind::Row
-                | LaidOutNodeKind::Grid
+                | LaidOutNodeKind::Grid(_)
                 | LaidOutNodeKind::Layer
                 | LaidOutNodeKind::Text(_)
                 | LaidOutNodeKind::List(_)

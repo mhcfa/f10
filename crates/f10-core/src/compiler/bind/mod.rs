@@ -98,7 +98,6 @@ pub(crate) struct BoundDocument {
     #[cfg(test)]
     pub default_theme: ThemeId,
     pub pages: Vec<BoundPage>,
-    #[cfg(test)]
     pub page_index_by_id: IndexMap<PageId, usize>,
     font_stacks: Vec<BoundFontStack>,
     images: Vec<BoundImageAsset>,
@@ -271,6 +270,48 @@ pub(crate) struct BoundBox {
     pub align: Align,
     pub valign: Align,
     pub child: Option<NodeId>,
+}
+
+impl BoundBox {
+    /// Returns per-side stroke weights as `(top, right, bottom, left)`.
+    pub(crate) fn stroke_weights(&self) -> (Pt, Pt, Pt, Pt) {
+        match self.stroke {
+            None => (Pt::ZERO, Pt::ZERO, Pt::ZERO, Pt::ZERO),
+            Some(BoundBoxStroke::Uniform(side)) => {
+                (side.weight, side.weight, side.weight, side.weight)
+            }
+            Some(BoundBoxStroke::PerSide(sides)) => (
+                sides.top.map_or(Pt::ZERO, |s| s.weight),
+                sides.right.map_or(Pt::ZERO, |s| s.weight),
+                sides.bottom.map_or(Pt::ZERO, |s| s.weight),
+                sides.left.map_or(Pt::ZERO, |s| s.weight),
+            ),
+        }
+    }
+
+    /// Returns total border-box `(horizontal, vertical)` insets (`padding + stroke`) in `f64` pt.
+    pub(crate) fn insets_f64(&self) -> (f64, f64) {
+        let (stroke_top, stroke_right, stroke_bottom, stroke_left) = self.stroke_weights();
+        let insets_w = f64::from(self.padding.left.get())
+            + f64::from(stroke_left.get())
+            + f64::from(self.padding.right.get())
+            + f64::from(stroke_right.get());
+        let insets_h = f64::from(self.padding.top.get())
+            + f64::from(stroke_top.get())
+            + f64::from(self.padding.bottom.get())
+            + f64::from(stroke_bottom.get());
+        (insets_w, insets_h)
+    }
+
+    /// Returns `true` when this box declares an explicit horizontal dimension (`width` or `aspect`).
+    pub(crate) const fn has_explicit_width(&self) -> bool {
+        self.width.is_some() || self.aspect.is_some()
+    }
+
+    /// Returns `true` when this box declares an explicit vertical dimension (`height` or `aspect`).
+    pub(crate) const fn has_explicit_height(&self) -> bool {
+        self.height.is_some() || self.aspect.is_some()
+    }
 }
 
 /// Bound `rule` divider leaf with concrete `Rgba` color.

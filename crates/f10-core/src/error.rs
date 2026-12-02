@@ -1,4 +1,4 @@
-//! Fail-fast error contract for boundary validation, asset registration, and PDF emission.
+//! Fail-fast error contract for boundary validation, asset registration, and Pass 4 audit/emission.
 
 use std::fmt;
 use std::num::NonZeroUsize;
@@ -76,9 +76,10 @@ pub enum ErrorCode {
     NodeCapacityExceeded,
     EmitBlocked,
     PdfEmitFailed,
+    InvalidPageSelector,
 }
 
-/// Fail-fast error returned by geometry constructors, font registration, Pass 1–2 validation, and Pass 4 emission.
+/// Fail-fast error returned by geometry constructors, font registration, Pass 1–2 validation, and Pass 4 audit/emission.
 #[derive(Debug, thiserror::Error)]
 pub enum F10Error {
     #[error("{0}")]
@@ -191,6 +192,8 @@ pub enum F10Error {
     EmitBlocked { error_count: NonZeroUsize },
     #[error("PDF emission failed: {reason}")]
     PdfEmitFailed { reason: String },
+    #[error("invalid page selector `{selector}`: {reason}")]
+    InvalidPageSelector { selector: String, reason: String },
 }
 
 impl F10Error {
@@ -228,6 +231,7 @@ impl F10Error {
             Self::NodeCapacityExceeded => ErrorCode::NodeCapacityExceeded,
             Self::EmitBlocked { .. } => ErrorCode::EmitBlocked,
             Self::PdfEmitFailed { .. } => ErrorCode::PdfEmitFailed,
+            Self::InvalidPageSelector { .. } => ErrorCode::InvalidPageSelector,
         }
     }
 
@@ -242,7 +246,8 @@ impl F10Error {
             | Self::InvalidJson { .. }
             | Self::NodeCapacityExceeded
             | Self::EmitBlocked { .. }
-            | Self::PdfEmitFailed { .. } => None,
+            | Self::PdfEmitFailed { .. }
+            | Self::InvalidPageSelector { .. } => None,
             Self::EmptyDocument => Some("pages"),
             Self::DuplicatePageId { ast_path, .. }
             | Self::ControlCharacter { ast_path, .. }
@@ -595,6 +600,16 @@ mod tests {
                 "\"PDF_EMIT_FAILED\"",
                 None,
                 "PDF emission failed: missing cached font",
+            ),
+            (
+                F10Error::InvalidPageSelector {
+                    selector: "missing".to_owned(),
+                    reason: "no page with this id exists".to_owned(),
+                },
+                ErrorCode::InvalidPageSelector,
+                "\"INVALID_PAGE_SELECTOR\"",
+                None,
+                "invalid page selector `missing`: no page with this id exists",
             ),
         ];
 

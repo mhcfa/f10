@@ -416,7 +416,6 @@ pub(super) fn bind_document(
         #[cfg(test)]
         default_theme: doc.default_theme.clone(),
         pages,
-        #[cfg(test)]
         page_index_by_id: doc.page_index_by_id.clone(),
         font_stacks: font_interner.into_stacks(),
         images: image_interner.into_assets(),
