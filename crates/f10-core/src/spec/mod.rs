@@ -115,7 +115,8 @@ mod tests {
                             "leading": 14.0,
                             "color": "ink"
                         }
-                    }
+                    },
+                    "tableStyles": {}
                 }
             },
             "defaultTheme": "light",
@@ -152,7 +153,8 @@ mod tests {
                             "leading": 14.0,
                             "color": "ink"
                         }
-                    }
+                    },
+                    "tableStyles": {}
                 }
             },
             "defaultTheme": "light",
@@ -322,7 +324,7 @@ mod tests {
         assert!(serde_json::from_value::<PageSpec>(json!({ "extra": 1 })).is_err());
         assert!(
             serde_json::from_value::<ThemeSpec>(
-                json!({ "colors": {}, "fonts": {}, "textStyles": {}, "extra": 1 })
+                json!({ "colors": {}, "fonts": {}, "textStyles": {}, "tableStyles": {}, "extra": 1 })
             )
             .is_err()
         );
@@ -726,7 +728,8 @@ mod tests {
                             "leading": 14.0,
                             "color": "ink"
                         }
-                    }
+                    },
+                    "tableStyles": {}
                 }
             },
             "defaultTheme": "light",
@@ -1158,6 +1161,101 @@ mod tests {
         }
         assert!(
             serde_json::from_value::<ImageSpec>(json!({ "key": "hero", "extra": true })).is_err()
+        );
+    }
+
+    #[test]
+    fn theme_table_styles_and_table_node_spec_round_trip_and_reject_missing_or_unknown() {
+        let doc_json = json!({
+            "defaultPageSize": { "width": 792.0, "height": 612.0 },
+            "themes": {
+                "light": {
+                    "colors": { "ink": "#111827", "tint": "#f3f4f6" },
+                    "fonts": { "sans": ["Instrument Sans"] },
+                    "textStyles": {
+                        "body": {
+                            "fontRole": "sans",
+                            "size": 10.0,
+                            "weight": 400,
+                            "leading": 14.0,
+                            "color": "ink"
+                        }
+                    },
+                    "tableStyles": {
+                        "financial": {
+                            "cellPadding": { "top": 4.0, "right": 6.0, "bottom": 4.0, "left": 6.0 },
+                            "textStyle": "body",
+                            "stripeFill": { "type": "solid", "color": "tint" },
+                            "bottomRule": { "type": "double", "weight": 0.5, "gap": 1.0, "color": "ink" }
+                        }
+                    }
+                }
+            },
+            "defaultTheme": "light",
+            "pages": [{
+                "type": "page",
+                "root": {
+                    "type": "table",
+                    "tableStyle": "financial",
+                    "label": "summary-tbl",
+                    "columns": [
+                        { "width": { "type": "auto" } },
+                        { "width": { "type": "fr", "weight": 1.0 }, "align": "end" }
+                    ],
+                    "headers": [{
+                        "cells": [
+                            { "runs": [{ "type": "text", "text": "Item" }] },
+                            { "runs": [{ "type": "text", "text": "FY25" }] }
+                        ]
+                    }],
+                    "rows": [{
+                        "cells": [
+                            { "runs": [{ "type": "text", "text": "Revenue" }] },
+                            { "runs": [{ "type": "text", "text": "1,250" }] }
+                        ]
+                    }]
+                }
+            }]
+        });
+
+        let parsed: DocumentSpec = serde_json::from_value(doc_json).unwrap();
+        assert!(
+            parsed.themes["light"]
+                .table_styles
+                .contains_key("financial")
+        );
+        let PageEntrySpec::Page(page) = &parsed.pages[0];
+        let Some(NodeSpec::Table(tbl)) = &page.root else {
+            panic!("expected NodeSpec::Table root");
+        };
+        assert_eq!(tbl.table_style, "financial");
+        assert_eq!(tbl.label.as_deref(), Some("summary-tbl"));
+        assert_eq!(tbl.columns.len(), 2);
+
+        let serialized = serde_json::to_string(&parsed).unwrap();
+        let reparsed: DocumentSpec = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(reparsed, parsed);
+
+        // Omitting `tableStyles` in ThemeSpec is rejected (required registry, no #[serde(default)]).
+        assert!(
+            serde_json::from_value::<ThemeSpec>(json!({
+                "colors": {},
+                "fonts": {},
+                "textStyles": {}
+            }))
+            .is_err()
+        );
+
+        // Unknown field on NodeSpec::Table is rejected.
+        assert!(
+            serde_json::from_value::<NodeSpec>(json!({
+                "type": "table",
+                "tableStyle": "financial",
+                "columns": [{ "width": { "type": "auto" } }],
+                "rows": [{ "cells": [{ "runs": [] }] }],
+                "extra": 1
+            }))
+            .is_err()
         );
     }
 }

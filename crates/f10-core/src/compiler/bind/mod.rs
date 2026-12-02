@@ -10,6 +10,7 @@ use std::num::NonZeroU32;
 
 use indexmap::IndexMap;
 
+use crate::compiler::bind::table::{BoundTable, BoundTableStyle};
 use crate::compiler::ingest::{
     ValidatedDocument, ValidatedEdges, ValidatedGradientPoint, ValidatedGrid, ValidatedLayer,
     ValidatedLinkTarget, ValidatedMetadata, ValidatedRow, ValidatedStack,
@@ -21,7 +22,7 @@ use crate::id::{FontFaceId, NodeId};
 use crate::images::{DecodedImagePayload, ImageAssets, ImageFormat};
 use crate::spec::{
     Align, AssetKey, ColorId, Direction, FontRoleId, ImageFit, PageId, Rgba, StrokeStyle,
-    TextAlign, TextStyleId, ThemeId,
+    TableStyleId, TextAlign, TextStyleId, ThemeId,
 };
 
 /// Binds static page tokens, scoped theme surfaces, hermetic font stacks, image assets, and flat inline runs.
@@ -141,12 +142,13 @@ impl BoundDocument {
     }
 }
 
-/// Bound theme entry with concrete colors, interned font stacks, and bound text styles.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Bound theme entry with concrete colors, interned font stacks, bound text styles, and bound table styles.
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct BoundTheme {
     pub colors: IndexMap<ColorId, Rgba>,
     pub fonts: IndexMap<FontRoleId, FontStackId>,
     pub text_styles: IndexMap<TextStyleId, BoundTextStyle>,
+    pub table_styles: IndexMap<TableStyleId, BoundTableStyle>,
 }
 
 /// Bound named text style with resolved `FontStackId` and concrete `Rgba` colors.
@@ -241,6 +243,7 @@ pub(crate) enum BoundNode {
     Layer(ValidatedLayer),
     Text(BoundText),
     List(BoundList),
+    Table(BoundTable),
     Image(BoundImage),
     Rule(BoundRule),
 }

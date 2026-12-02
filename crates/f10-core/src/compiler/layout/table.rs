@@ -95,10 +95,6 @@ pub(crate) struct TableSolveOutput {
 ///
 /// Strict tier precedence: `outerRule (topRule/bottomRule) > total > subtotal > section > headerBottom > rowRule`.
 /// Within the same tier at interior boundaries, `above`'s bottom rule wins over `below`'s top rule.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Consumed by S12 table pipeline wiring")
-)]
 pub(crate) fn resolve_horizontal_borders(
     borders: &BoundTableBorders,
     rows: &[BoundTableRow],
@@ -278,10 +274,6 @@ struct VerticalTableLayout {
 }
 
 /// Solves a `BoundTable` in one closed-form `Pt -> Auto -> Fr` pass plus row-height/border layout.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Consumed by S12 table pipeline wiring")
-)]
 pub(crate) fn solve_table(
     table: &BoundTable,
     shaper: &TextShaper<'_>,
@@ -1061,7 +1053,7 @@ mod tests {
 
     use crate::compiler::bind::table::{
         BoundTable, BoundTableBorder, BoundTableBorders, BoundTableCell, BoundTableRow,
-        BoundTableRowKind, PageNumberContext, bind_table, bind_table_style,
+        BoundTableRowKind, PageNumberContext, PathNode, bind_table, bind_table_style,
     };
     use crate::compiler::bind::{
         BoundPage, BoundRunStyle, BoundTextRun, BoundTextStyle, BoundTheme, FontStackId,
@@ -2573,15 +2565,17 @@ mod tests {
                 tnum: true,
             },
         );
-        let v_theme = ValidatedTheme {
+        let mut v_theme = ValidatedTheme {
             colors: colors.clone(),
             fonts: v_fonts,
             text_styles: v_ts,
+            table_styles: IndexMap::new(),
         };
-        let b_theme = BoundTheme {
+        let mut b_theme = BoundTheme {
             colors,
             fonts: b_fonts,
             text_styles: b_ts,
+            table_styles: IndexMap::new(),
         };
         let ts_spec: TableStyleSpec = serde_json::from_value(json!({
             "cellPadding": { "top": 4.0, "right": 6.0, "bottom": 4.0, "left": 6.0 },
@@ -2600,10 +2594,8 @@ mod tests {
         )
         .unwrap();
         let b_tstyle = bind_table_style(&v_tstyle, &theme_id, &b_theme, &style_id).unwrap();
-        let mut v_tstyles = IndexMap::new();
-        v_tstyles.insert(style_id.clone(), v_tstyle);
-        let mut b_tstyles = IndexMap::new();
-        b_tstyles.insert(style_id, b_tstyle);
+        v_theme.table_styles.insert(style_id.clone(), v_tstyle);
+        b_theme.table_styles.insert(style_id, b_tstyle);
 
         let tbl_spec: TableSpec = serde_json::from_value(json!({
             "tableStyle": "earnings",
@@ -2634,15 +2626,8 @@ mod tests {
         }))
         .unwrap();
         let pages_map: IndexMap<PageId, usize> = IndexMap::new();
-        let (_, v_tbl) = validate_table(
-            &tbl_spec,
-            "pages[0].root",
-            &theme_id,
-            &v_theme,
-            &v_tstyles,
-            &pages_map,
-        )
-        .unwrap();
+        let (_, v_tbl) =
+            validate_table(&tbl_spec, "pages[0].root", &theme_id, &v_theme, &pages_map).unwrap();
         let bound_pages = vec![BoundPage {
             id: None,
             size: Size::new(pt(612.0), pt(792.0)).unwrap(),
@@ -2661,8 +2646,7 @@ mod tests {
             &v_tbl,
             &theme_id,
             &b_theme,
-            &b_tstyles,
-            "pages[0].root",
+            PathNode::Root("pages[0].root"),
             &pctx,
         )
         .unwrap();

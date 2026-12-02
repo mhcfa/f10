@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::spec::color::FillSpec;
+use crate::spec::table::TableSpec;
 
 /// Cross-axis or box child alignment.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -171,6 +172,7 @@ pub enum NodeSpec {
     Layer(LayerSpec),
     Text(TextSpec),
     List(ListSpec),
+    Table(TableSpec),
     Image(ImageSpec),
     Rule(RuleSpec),
 }

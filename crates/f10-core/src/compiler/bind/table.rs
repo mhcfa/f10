@@ -1,14 +1,14 @@
-//! Pass 2 standalone table binding & styling lattice resolution.
+//! Pass 2 table binding & styling lattice resolution.
 
 use std::num::NonZeroU32;
 
 use indexmap::IndexMap;
 
-pub(crate) use crate::compiler::bind::hydrate::PageNumberContext;
 use crate::compiler::bind::hydrate::{
-    ActiveLink, InlineBindContext, InlineRunSink, PathNode, bind_fill, bind_inlines,
-    lookup_text_style, resolve_color, run_style_from_text_style,
+    ActiveLink, InlineBindContext, InlineRunSink, bind_fill, bind_inlines, lookup_text_style,
+    resolve_color, run_style_from_text_style,
 };
+pub(crate) use crate::compiler::bind::hydrate::{PageNumberContext, PathNode};
 use crate::compiler::bind::{BoundFill, BoundRunStyle, BoundTextRun, BoundTextStyle, BoundTheme};
 use crate::compiler::ingest::table::{
     ValidatedCellFill, ValidatedTable, ValidatedTableBorder, ValidatedTableCell,
@@ -30,10 +30,6 @@ pub(crate) enum BoundTableBorder {
 
 impl BoundTableBorder {
     /// Returns the total physical border band thickness in `f64` points (`weight`, or `2 * weight + gap` for `Double`).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Consumed by S12 table pipeline wiring")
-    )]
     pub(crate) fn thickness_f64(self) -> f64 {
         match self {
             Self::Solid { weight, .. }
@@ -130,10 +126,6 @@ pub(crate) struct BoundTable {
 }
 
 /// Binds a `ValidatedTableStyle` into a concrete, theme-free `BoundTableStyle`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Consumed by S12 table pipeline wiring")
-)]
 pub(crate) fn bind_table_style(
     style: &ValidatedTableStyle,
     theme_id: &ThemeId,
@@ -311,21 +303,16 @@ pub(crate) fn bind_table_style(
 }
 
 /// Binds a `ValidatedTable` by resolving all styling lattices, stripe parity, and inline runs.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Consumed by S12 table pipeline wiring")
-)]
 pub(crate) fn bind_table(
     table: &ValidatedTable,
     theme_id: &ThemeId,
     theme: &BoundTheme,
-    table_styles: &IndexMap<TableStyleId, BoundTableStyle>,
-    ast_path: &str,
+    table_path: PathNode<'_>,
     page_ctx: &PageNumberContext<'_>,
 ) -> Result<BoundTable, F10Error> {
-    let table_path = PathNode::Root(ast_path);
     let style =
-        table_styles
+        theme
+            .table_styles
             .get(&table.table_style)
             .ok_or_else(|| F10Error::UnknownTableStyle {
                 ast_path: table_path.field("tableStyle").to_path_string(),
@@ -685,9 +672,9 @@ mod tests {
     use indexmap::IndexMap;
     use serde_json::json;
 
-    use crate::compiler::bind::hydrate::PageNumberContext;
+    use crate::compiler::bind::hydrate::{PageNumberContext, PathNode};
     use crate::compiler::bind::table::{
-        BoundTableBorder, BoundTableRowKind, BoundTableStyle, bind_table, bind_table_style,
+        BoundTableBorder, BoundTableRowKind, bind_table, bind_table_style,
     };
     use crate::compiler::bind::{BoundFill, BoundPage, BoundTextStyle, BoundTheme, FontStackId};
     use crate::compiler::ingest::table::{validate_table, validate_table_style};
@@ -924,11 +911,13 @@ mod tests {
                 colors: colors.clone(),
                 fonts: v_fonts,
                 text_styles: v_styles,
+                table_styles: IndexMap::new(),
             },
             bound_theme: BoundTheme {
                 colors,
                 fonts: b_fonts,
                 text_styles: b_styles,
+                table_styles: IndexMap::new(),
             },
             pages,
             page_index_by_id,
@@ -937,7 +926,7 @@ mod tests {
 
     #[test]
     fn bind_table_resolves_fill_align_colspan_typography_valign_padding_striping_and_inlines() {
-        let fx = build_fixture();
+        let mut fx = build_fixture();
         let style_id = TableStyleId::new_unchecked("financial".to_owned());
 
         let style_spec: TableStyleSpec = serde_json::from_value(json!({
@@ -983,10 +972,10 @@ mod tests {
         );
         assert_eq!(b_style.borders.bottom_rule.unwrap().thickness_f64(), 2.5);
 
-        let mut v_table_styles = IndexMap::new();
-        v_table_styles.insert(style_id.clone(), v_style);
-        let mut b_table_styles = IndexMap::new();
-        b_table_styles.insert(style_id, b_style);
+        fx.validated_theme
+            .table_styles
+            .insert(style_id.clone(), v_style);
+        fx.bound_theme.table_styles.insert(style_id, b_style);
 
         let table_spec: TableSpec = serde_json::from_value(json!({
             "tableStyle": "financial",
@@ -1136,7 +1125,6 @@ mod tests {
             "pages[0].root",
             &fx.theme_id,
             &fx.validated_theme,
-            &v_table_styles,
             &fx.page_index_by_id,
         )
         .unwrap();
@@ -1150,8 +1138,7 @@ mod tests {
             &v_table,
             &fx.theme_id,
             &fx.bound_theme,
-            &b_table_styles,
-            "pages[0].root",
+            PathNode::Root("pages[0].root"),
             &page_ctx,
         )
         .unwrap();
@@ -1293,7 +1280,7 @@ mod tests {
 
     #[test]
     fn bind_table_defaults_header_padding_to_cell_padding_and_falls_back_to_base_fill() {
-        let fx = build_fixture();
+        let mut fx = build_fixture();
         let style_id = TableStyleId::new_unchecked("minimal".to_owned());
         let style_spec: TableStyleSpec = serde_json::from_value(json!({
             "cellPadding": { "top": 3.0, "right": 5.0, "bottom": 3.0, "left": 5.0 },
@@ -1319,10 +1306,10 @@ mod tests {
             }
         );
 
-        let mut v_styles = IndexMap::new();
-        v_styles.insert(style_id.clone(), v_style);
-        let mut b_styles: IndexMap<TableStyleId, BoundTableStyle> = IndexMap::new();
-        b_styles.insert(style_id, b_style);
+        fx.validated_theme
+            .table_styles
+            .insert(style_id.clone(), v_style);
+        fx.bound_theme.table_styles.insert(style_id, b_style);
 
         let table_spec: TableSpec = serde_json::from_value(json!({
             "tableStyle": "minimal",
@@ -1340,7 +1327,6 @@ mod tests {
             "pages[0].root",
             &fx.theme_id,
             &fx.validated_theme,
-            &v_styles,
             &fx.page_index_by_id,
         )
         .unwrap();
@@ -1353,8 +1339,7 @@ mod tests {
             &v_table,
             &fx.theme_id,
             &fx.bound_theme,
-            &b_styles,
-            "pages[0].root",
+            PathNode::Root("pages[0].root"),
             &page_ctx,
         )
         .unwrap();
@@ -1372,12 +1357,13 @@ mod tests {
         assert_eq!(bound.rows[3].cells[0].fill, expected_base);
 
         // Missing tableStyle in Pass 2 returns UnknownTableStyle.
+        let mut empty_theme = fx.bound_theme.clone();
+        empty_theme.table_styles.clear();
         let err = bind_table(
             &v_table,
             &fx.theme_id,
-            &fx.bound_theme,
-            &IndexMap::new(),
-            "pages[0].root",
+            &empty_theme,
+            PathNode::Root("pages[0].root"),
             &page_ctx,
         )
         .unwrap_err();
@@ -1396,8 +1382,7 @@ mod tests {
             &tampered,
             &fx.theme_id,
             &fx.bound_theme,
-            &b_styles,
-            "pages[0].root",
+            PathNode::Root("pages[0].root"),
             &page_ctx,
         )
         .unwrap_err();
@@ -1413,7 +1398,7 @@ mod tests {
 
     #[test]
     fn bind_table_resolves_gradients_lazy_links_and_escaped_style_error_paths() {
-        let fx = build_fixture();
+        let mut fx = build_fixture();
         let style_id = TableStyleId::new_unchecked("grad\\1".to_owned());
         let style_spec: TableStyleSpec = serde_json::from_value(json!({
             "cellPadding": { "top": 2.0, "right": 4.0, "bottom": 2.0, "left": 4.0 },
@@ -1438,10 +1423,10 @@ mod tests {
         .unwrap();
         let b_style = bind_table_style(&v_style, &fx.theme_id, &fx.bound_theme, &style_id).unwrap();
 
-        let mut v_styles = IndexMap::new();
-        v_styles.insert(style_id.clone(), v_style.clone());
-        let mut b_styles = IndexMap::new();
-        b_styles.insert(style_id, b_style);
+        fx.validated_theme
+            .table_styles
+            .insert(style_id.clone(), v_style.clone());
+        fx.bound_theme.table_styles.insert(style_id, b_style);
 
         let table_spec: TableSpec = serde_json::from_value(json!({
             "tableStyle": "grad\\1",
@@ -1479,7 +1464,6 @@ mod tests {
             "pages[0].root",
             &fx.theme_id,
             &fx.validated_theme,
-            &v_styles,
             &fx.page_index_by_id,
         )
         .unwrap();
@@ -1492,8 +1476,7 @@ mod tests {
             &v_table,
             &fx.theme_id,
             &fx.bound_theme,
-            &b_styles,
-            "pages[0].root",
+            PathNode::Root("pages[0].root"),
             &page_ctx,
         )
         .unwrap();

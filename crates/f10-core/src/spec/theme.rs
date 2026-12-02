@@ -3,6 +3,8 @@
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
+use crate::spec::table::TableStyleSpec;
+
 /// Complete, self-contained theme entry in `DocumentSpec.themes`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -10,6 +12,7 @@ pub struct ThemeSpec {
     pub colors: IndexMap<String, String>,
     pub fonts: IndexMap<String, Vec<String>>,
     pub text_styles: IndexMap<String, TextStyleSpec>,
+    pub table_styles: IndexMap<String, TableStyleSpec>,
 }
 
 /// Named text style definition inside `ThemeSpec.text_styles`.

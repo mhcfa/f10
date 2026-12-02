@@ -52,7 +52,8 @@ fn base_doc() -> Value {
                         "leading": 22.0,
                         "color": "lightOnly"
                     }
-                }
+                },
+                "tableStyles": {}
             },
             "dark": {
                 "colors": {
@@ -79,7 +80,8 @@ fn base_doc() -> Value {
                         "leading": 22.0,
                         "color": "darkOnly"
                     }
-                }
+                },
+                "tableStyles": {}
             }
         },
         "defaultTheme": "light",
@@ -247,7 +249,8 @@ fn scenario_1_canonical_multipage_ingest_is_deterministic_and_preorder_indexed()
                         "linkUnderline": true,
                         "tnum": true
                     }
-                }
+                },
+                "tableStyles": {}
             },
             "dark": {
                 "colors": {
@@ -267,7 +270,8 @@ fn scenario_1_canonical_multipage_ingest_is_deterministic_and_preorder_indexed()
                         "leading": 14.0,
                         "color": "ink"
                     }
-                }
+                },
+                "tableStyles": {}
             }
         },
         "defaultTheme": "light",
@@ -1845,7 +1849,8 @@ fn scenario_7_lexical_theme_scoping_and_eager_unused_theme_validation() {
                 "leading": 14.0,
                 "color": "ink"
             }
-        }
+        },
+        "tableStyles": {}
     });
     let err = ingest_value(&broken_unused).unwrap_err();
     assert_eq!(err.code(), ErrorCode::UnknownFontRole);
@@ -3830,7 +3835,8 @@ fn s09_list_pass1_validation_single_node_id_and_nested_inlines() {
                 "fonts": { "sans": ["Instrument Sans"] },
                 "textStyles": {
                     "body": { "fontRole": "sans", "size": 10, "weight": 400, "leading": 14, "color": "ink" }
-                }
+                },
+                "tableStyles": {}
             }
         },
         "defaultTheme": "light",
@@ -3932,7 +3938,8 @@ fn s10_scenario_1_image_pass1_validation_defaults_and_error_precedence() {
                 "fonts": { "sans": ["Instrument Sans"] },
                 "textStyles": {
                     "body": { "fontRole": "sans", "size": 10, "weight": 400, "leading": 14, "color": "ink" }
-                }
+                },
+                "tableStyles": {}
             }
         },
         "defaultTheme": "light",
@@ -3943,4 +3950,237 @@ fn s10_scenario_1_image_pass1_validation_defaults_and_error_precedence() {
     }"##;
     let err = ingest_json(bad_json).unwrap_err();
     assert_eq!(err.code(), ErrorCode::InvalidJson);
+}
+
+#[test]
+fn s12_scenario_1_table_styles_and_table_node_pass1_validation() {
+    let mut doc = base_doc();
+    doc["themes"]["light"]["tableStyles"] = json!({
+        "lightFin": {
+            "cellPadding": { "top": 4.0, "right": 6.0, "bottom": 4.0, "left": 6.0 },
+            "textStyle": "body",
+            "baseFill": { "type": "solid", "color": "lightOnly" },
+            "bottomRule": { "type": "double", "weight": 0.5, "gap": 1.0, "color": "ink" }
+        },
+        "secondary": {
+            "cellPadding": { "top": 2.0, "right": 4.0, "bottom": 2.0, "left": 4.0 },
+            "textStyle": "lightTitle"
+        }
+    });
+    doc["themes"]["dark"]["tableStyles"] = json!({
+        "darkFin": {
+            "cellPadding": { "top": 4.0, "right": 6.0, "bottom": 4.0, "left": 6.0 },
+            "textStyle": "darkTitle",
+            "headerFill": { "type": "solid", "color": "darkOnly" }
+        }
+    });
+    doc["themes"]["unused"] = json!({
+        "colors": { "ink": "#000000" },
+        "fonts": { "sans": ["Instrument Sans"] },
+        "textStyles": {
+            "body": {
+                "fontRole": "sans",
+                "size": 10.0,
+                "weight": 400,
+                "leading": 14.0,
+                "color": "ink"
+            }
+        },
+        "tableStyles": {
+            "unusedOk": {
+                "cellPadding": { "top": 2.0, "right": 2.0, "bottom": 2.0, "left": 2.0 },
+                "textStyle": "body"
+            }
+        }
+    });
+    doc["pages"] = json!([
+        {
+            "type": "page",
+            "id": "p1",
+            "root": {
+                "type": "stack",
+                "children": [
+                    {
+                        "node": {
+                            "type": "table",
+                            "tableStyle": "lightFin",
+                            "label": "light-table",
+                            "columns": [{ "width": { "type": "auto" } }],
+                            "rows": [{
+                                "cells": [{
+                                    "runs": [{ "type": "pageRef", "targetId": "p2" }]
+                                }]
+                            }]
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "theme": "dark",
+                            "child": {
+                                "type": "table",
+                                "tableStyle": "darkFin",
+                                "label": "dark-table",
+                                "columns": [{ "width": { "type": "fr", "weight": 1.0 } }],
+                                "headers": [{
+                                    "cells": [{
+                                        "runs": [{
+                                            "type": "link",
+                                            "href": "#p2",
+                                            "runs": [{ "type": "text", "text": "Jump" }]
+                                        }]
+                                    }]
+                                }]
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "table",
+                            "tableStyle": "secondary",
+                            "columns": [{ "width": { "type": "pt", "value": 60.0 } }],
+                            "rows": [{ "cells": [{ "runs": [{ "type": "text", "text": "Back to light" }] }] }]
+                        }
+                    }
+                ]
+            }
+        },
+        {
+            "type": "page",
+            "id": "p2",
+            "pageNumber": "A-1"
+        }
+    ]);
+
+    let validated = ingest_value(&doc).unwrap();
+    // Pre-order NodeIds: 0=stack, 1=light-table, 2=dark-box, 3=dark-table, 4=sibling-light-table.
+    assert_eq!(validated.node_count(), 5);
+    assert_eq!(
+        validated.themes["light"]
+            .table_styles
+            .keys()
+            .map(|k| k.as_str())
+            .collect::<Vec<_>>(),
+        vec!["lightFin", "secondary"]
+    );
+    assert!(
+        validated.themes["unused"]
+            .table_styles
+            .contains_key("unusedOk")
+    );
+
+    let n1 = validated.node(NodeId::new(1)).unwrap();
+    assert_eq!(n1.ast_path, "pages[0].root.children[0].node");
+    assert_eq!(n1.label.as_deref(), Some("light-table"));
+    assert_eq!(n1.active_theme.as_str(), "light");
+    assert!(matches!(n1.kind, ValidatedNode::Table(ref t) if t.table_style.as_str() == "lightFin"));
+
+    let n3 = validated.node(NodeId::new(3)).unwrap();
+    assert_eq!(n3.ast_path, "pages[0].root.children[1].node.child");
+    assert_eq!(n3.label.as_deref(), Some("dark-table"));
+    assert_eq!(n3.active_theme.as_str(), "dark");
+    assert!(matches!(n3.kind, ValidatedNode::Table(ref t) if t.table_style.as_str() == "darkFin"));
+
+    let n4 = validated.node(NodeId::new(4)).unwrap();
+    assert_eq!(n4.ast_path, "pages[0].root.children[2].node");
+    assert_eq!(n4.active_theme.as_str(), "light");
+    assert!(
+        matches!(n4.kind, ValidatedNode::Table(ref t) if t.table_style.as_str() == "secondary")
+    );
+
+    // Omitted `tableStyles` in any theme fails with InvalidJson.
+    let mut missing_reg = doc.clone();
+    missing_reg["themes"]["unused"]
+        .as_object_mut()
+        .unwrap()
+        .remove("tableStyles");
+    let err = ingest_value(&missing_reg).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidJson);
+    assert_eq!(err.ast_path(), None);
+
+    // Bad `tableStyles` keys: control character fails with ControlCharacter before InvalidIdentifier.
+    let mut ctrl_key = doc.clone();
+    let sample_style = ctrl_key["themes"]["light"]["tableStyles"]["lightFin"].clone();
+    ctrl_key["themes"]["light"]["tableStyles"]["bad\nstyle"] = sample_style.clone();
+    let err = ingest_value(&ctrl_key).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::ControlCharacter);
+    assert_eq!(
+        err.ast_path(),
+        Some("themes[\"light\"].tableStyles[\"bad\\nstyle\"]")
+    );
+
+    let mut blank_key = doc.clone();
+    blank_key["themes"]["light"]["tableStyles"]["   "] = sample_style;
+    let err = ingest_value(&blank_key).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidIdentifier);
+    assert_eq!(
+        err.ast_path(),
+        Some("themes[\"light\"].tableStyles[\"   \"]")
+    );
+
+    // Eager validation of unused theme's broken tableStyle fails fast with exact ast_path.
+    let mut broken_unused_style = doc.clone();
+    broken_unused_style["themes"]["unused"]["tableStyles"]["broken"] = json!({
+        "cellPadding": { "top": 2.0, "right": 2.0, "bottom": 2.0, "left": 2.0 },
+        "textStyle": "nonexistent"
+    });
+    let err = ingest_value(&broken_unused_style).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::UnknownTextStyle);
+    assert_eq!(
+        err.ast_path(),
+        Some("themes[\"unused\"].tableStyles[\"broken\"].textStyle")
+    );
+
+    // Scoped UnknownTableStyle: dark box referencing light-only style fails against theme "dark".
+    let mut wrong_scope = doc.clone();
+    wrong_scope["pages"][0]["root"]["children"][1]["node"]["child"]["tableStyle"] =
+        json!("lightFin");
+    let err = ingest_value(&wrong_scope).unwrap_err();
+    assert!(matches!(
+        err,
+        F10Error::UnknownTableStyle {
+            ref ast_path,
+            ref theme,
+            ref style,
+        } if ast_path == "pages[0].root.children[1].node.child.tableStyle"
+            && theme == "dark"
+            && style == "lightFin"
+    ));
+
+    // InvalidTable (colSpan sum mismatch) at exact nested ast_path.
+    let mut bad_span = doc.clone();
+    bad_span["pages"][0]["root"]["children"][0]["node"]["rows"][0]["cells"] = json!([
+        { "colSpan": 2, "runs": [] }
+    ]);
+    let err = ingest_value(&bad_span).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidTable);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.children[0].node.rows[0].cells")
+    );
+
+    // TableFillConflict at exact nested ast_path, row, and col.
+    let mut fill_conflict = doc;
+    fill_conflict["pages"][0]["root"]["children"][0]["node"]["columns"] = json!([
+        { "width": { "type": "auto" } },
+        { "width": { "type": "auto" }, "fill": { "type": "solid", "color": "lightOnly" } }
+    ]);
+    fill_conflict["pages"][0]["root"]["children"][0]["node"]["rows"] = json!([
+        {
+            "fill": { "type": "solid", "color": "bg" },
+            "cells": [
+                { "runs": [] },
+                { "runs": [] }
+            ]
+        }
+    ]);
+    let err = ingest_value(&fill_conflict).unwrap_err();
+    assert!(matches!(
+        err,
+        F10Error::TableFillConflict {
+            ref ast_path,
+            row: 0,
+            col: 1,
+        } if ast_path == "pages[0].root.children[0].node.rows[0].cells[1]"
+    ));
 }

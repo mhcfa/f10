@@ -5,11 +5,13 @@ use std::num::NonZeroU32;
 
 use indexmap::IndexSet;
 
+use crate::compiler::bind::table::BoundTable;
 use crate::compiler::bind::{
     BoundBox, BoundBoxStroke, BoundDocument, BoundImage, BoundIndexedNode, BoundNode, BoundPage,
     BoundRule, BoundRunStyle, BoundText, BoundTextRun, FontStackId,
 };
 use crate::compiler::ingest::{ValidatedFlexItem, ValidatedSlotSize};
+use crate::compiler::layout::table::{LaidOutTable, TableNodeMeta, solve_table};
 use crate::compiler::layout::{
     AxisConstraint, BoxConstraints, LaidOutDocument, LaidOutList, LaidOutNode, LaidOutNodeKind,
     LaidOutPage, LayoutOutput,
@@ -120,10 +122,6 @@ pub(super) enum UnboundedNodeKind {
     Row,
     Grid,
     Layer,
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Consumed by S12 table pipeline wiring")
-    )]
     Table,
     Image,
     Rule,
@@ -176,6 +174,7 @@ pub(super) enum MeasuredNodeKind {
     },
     Text(ShapedParagraph),
     List(LaidOutList),
+    Table(LaidOutTable),
     Image {
         fit: ImageFit,
         natural_width: f64,
@@ -463,6 +462,7 @@ impl<'a> PageSolver<'a> {
             BoundNode::Layer(layer) => self.measure_layer(node, layer, constraints),
             BoundNode::Text(bound_text) => self.measure_text(node, bound_text, constraints),
             BoundNode::List(bound_list) => self.measure_list(node, bound_list, constraints),
+            BoundNode::Table(bound_table) => self.measure_table(node, bound_table, constraints),
             BoundNode::Image(bound_image) => self.measure_image(node, bound_image, constraints),
             BoundNode::Rule(bound_rule) => self.measure_rule(node, bound_rule, constraints),
         }
@@ -1145,6 +1145,35 @@ impl<'a> PageSolver<'a> {
         }
     }
 
+    fn measure_table(
+        &mut self,
+        node: &BoundIndexedNode,
+        bound_table: &BoundTable,
+        constraints: BoxConstraints,
+    ) -> MeasuredNode {
+        let meta = TableNodeMeta {
+            page: self.page_number,
+            page_id: self.page_id,
+            node_id: node.id,
+            ast_path: &node.ast_path,
+            label: node.label.as_deref(),
+        };
+        let output = solve_table(
+            bound_table,
+            self.shaper,
+            self.font_stacks,
+            constraints,
+            &meta,
+        );
+        self.diagnostics.extend(output.diagnostics);
+        MeasuredNode {
+            id: node.id,
+            size: output.size,
+            content_size: output.content_size,
+            kind: MeasuredNodeKind::Table(output.table),
+        }
+    }
+
     fn measure_image(
         &mut self,
         node: &BoundIndexedNode,
@@ -1332,6 +1361,7 @@ fn place_node(measured: MeasuredNode, origin: Point, placed: &mut [Option<LaidOu
         }
         MeasuredNodeKind::Text(shaped) => LaidOutNodeKind::Text(shaped),
         MeasuredNodeKind::List(laid_out_list) => LaidOutNodeKind::List(laid_out_list),
+        MeasuredNodeKind::Table(laid_out_table) => LaidOutNodeKind::Table(laid_out_table),
         MeasuredNodeKind::Image {
             fit,
             natural_width,
@@ -1447,6 +1477,7 @@ fn is_explicitly_sized(node: &BoundNode, axis: Axis) -> bool {
         | BoundNode::Layer(_)
         | BoundNode::Text(_)
         | BoundNode::List(_)
+        | BoundNode::Table(_)
         | BoundNode::Image(_) => false,
     }
 }
