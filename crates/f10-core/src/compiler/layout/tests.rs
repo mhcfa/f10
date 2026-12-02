@@ -66,7 +66,8 @@ fn base_doc(default_w: f32, default_h: f32, pages: Value) -> Value {
                         "leading": 12.0,
                         "color": "ink"
                     }
-                }
+                },
+                "tableStyles": {}
             }
         },
         "defaultTheme": "light",
@@ -200,6 +201,12 @@ fn assert_arena_invariants(bound: &BoundDocument, output: &LayoutOutput) {
             BoundNode::List(_) => assert!(
                 matches!(laid_out.kind, LaidOutNodeKind::List(_)),
                 "node {} kind mismatch: expected List, got {:?}",
+                bound_node.id,
+                laid_out.kind
+            ),
+            BoundNode::Table(_) => assert!(
+                matches!(laid_out.kind, LaidOutNodeKind::Table(_)),
+                "node {} kind mismatch: expected Table, got {:?}",
                 bound_node.id,
                 laid_out.kind
             ),
@@ -4942,4 +4949,408 @@ fn s10_image_exif_swapped_aspect_containers_and_zero_area_slot() {
     let grid_zero = node_by_label(&bound, &out, "grid-zero");
     assert_eq!(grid_zero.rect.size(), Size::ZERO);
     assert_eq!(image_draw_rect_of(grid_zero).size(), Size::ZERO);
+}
+
+#[test]
+fn s12_scenario_3_table_layout_in_page_box_stack_row_grid_and_stretch() {
+    let fonts = default_latin_fonts();
+    let table_styles = json!({
+        "fin": {
+            "cellPadding": { "top": 4.0, "right": 6.0, "bottom": 4.0, "left": 6.0 },
+            "textStyle": "body",
+            "topRule": { "type": "solid", "weight": 1.0, "color": "ink" },
+            "headerBottom": { "type": "solid", "weight": 0.75, "color": "ink" },
+            "bottomRule": { "type": "double", "weight": 0.5, "gap": 1.0, "color": "ink" },
+            "colRule": { "type": "solid", "weight": 0.5, "color": "border" }
+        }
+    });
+
+    let mut doc = base_doc(
+        400.0,
+        300.0,
+        json!([
+            {
+                "type": "page",
+                "id": "root-tbl",
+                "size": { "width": 400.0, "height": 200.0 },
+                "root": {
+                    "type": "table",
+                    "tableStyle": "fin",
+                    "label": "page-root-table",
+                    "columns": [
+                        { "width": { "type": "pt", "value": 100.0 } },
+                        { "width": { "type": "fr", "weight": 1.0 }, "align": "end" }
+                    ],
+                    "headers": [{
+                        "cells": [
+                            { "runs": [{ "type": "text", "text": "Metric" }] },
+                            { "runs": [{ "type": "text", "text": "FY25" }] }
+                        ]
+                    }],
+                    "rows": [{
+                        "cells": [
+                            { "runs": [{ "type": "text", "text": "Revenue" }] },
+                            { "runs": [{ "type": "text", "text": "1,250" }] }
+                        ]
+                    }]
+                }
+            },
+            {
+                "type": "page",
+                "id": "containers",
+                "root": {
+                    "type": "stack",
+                    "gap": 10.0,
+                    "align": "stretch",
+                    "children": [
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 240.0,
+                                "padding": { "top": 10.0, "right": 12.0, "bottom": 10.0, "left": 12.0 },
+                                "clip": true,
+                                "align": "stretch",
+                                "child": {
+                                    "type": "table",
+                                    "tableStyle": "fin",
+                                    "label": "box-stretched-tbl",
+                                    "columns": [
+                                        { "width": { "type": "auto" } },
+                                        { "width": { "type": "fr", "weight": 1.0 }, "align": "end" }
+                                    ],
+                                    "rows": [{
+                                        "cells": [
+                                            { "runs": [{ "type": "text", "text": "A" }] },
+                                            { "runs": [{ "type": "text", "text": "10" }] }
+                                        ]
+                                    }]
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 240.0,
+                                "align": "start",
+                                "child": {
+                                    "type": "table",
+                                    "tableStyle": "fin",
+                                    "label": "box-loose-auto-tbl",
+                                    "columns": [
+                                        { "width": { "type": "auto" } },
+                                        { "width": { "type": "pt", "value": 40.0 } }
+                                    ],
+                                    "rows": [{
+                                        "cells": [
+                                            { "runs": [{ "type": "text", "text": "Hi" }] },
+                                            { "runs": [{ "type": "text", "text": "1" }] }
+                                        ]
+                                    }]
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "row",
+                                "gap": 10.0,
+                                "valign": "start",
+                                "children": [
+                                    {
+                                        "size": { "type": "auto" },
+                                        "node": {
+                                            "type": "table",
+                                            "tableStyle": "fin",
+                                            "label": "row-unbounded-auto-tbl",
+                                            "columns": [
+                                                { "width": { "type": "pt", "value": 50.0 } },
+                                                { "width": { "type": "auto" } }
+                                            ],
+                                            "rows": [{
+                                                "cells": [
+                                                    { "runs": [{ "type": "text", "text": "K" }] },
+                                                    { "runs": [{ "type": "text", "text": "Val" }] }
+                                                ]
+                                            }]
+                                        }
+                                    },
+                                    {
+                                        "size": { "type": "flex", "weight": 1.0 },
+                                        "node": {
+                                            "type": "table",
+                                            "tableStyle": "fin",
+                                            "label": "row-flex-fr-tbl",
+                                            "columns": [
+                                                { "width": { "type": "fr", "weight": 1.0 } },
+                                                { "width": { "type": "fr", "weight": 1.0 } }
+                                            ],
+                                            "rows": [{
+                                                "cells": [
+                                                    { "runs": [{ "type": "text", "text": "L" }] },
+                                                    { "runs": [{ "type": "text", "text": "R" }] }
+                                                ]
+                                            }]
+                                        }
+                                    }
+                                ]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "grid",
+                                "columns": [
+                                    { "type": "fr", "weight": 1.0 },
+                                    { "type": "fr", "weight": 1.0 }
+                                ],
+                                "colGap": 12.0,
+                                "align": "stretch",
+                                "children": [
+                                    {
+                                        "node": {
+                                            "type": "table",
+                                            "tableStyle": "fin",
+                                            "label": "grid-stretched-tbl",
+                                            "columns": [
+                                                { "width": { "type": "fr", "weight": 1.0 } },
+                                                { "width": { "type": "fr", "weight": 2.0 } }
+                                            ],
+                                            "rows": [{
+                                                "cells": [
+                                                    { "runs": [{ "type": "text", "text": "G1" }] },
+                                                    { "runs": [{ "type": "text", "text": "G2" }] }
+                                                ]
+                                            }]
+                                        }
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                }
+            }
+        ]),
+    );
+    doc["themes"]["light"]["tableStyles"] = table_styles;
+
+    let (bound, out) = layout_value(&doc, &fonts);
+    assert!(out.diagnostics.is_empty(), "got {:?}", out.diagnostics);
+
+    // 1. Page root table acts as unsized (`is_explicitly_sized == false`) under page Tight stretch.
+    let root_tbl = node_by_label(&bound, &out, "page-root-table");
+    assert_eq!(root_tbl.rect, rect(0.0, 0.0, 400.0, 200.0));
+    let LaidOutNodeKind::Table(root_lo) = &root_tbl.kind else {
+        panic!("expected LaidOutNodeKind::Table for page-root-table");
+    };
+    assert_eq!(root_lo.tracks_total_width, pt(400.0));
+    assert_eq!(root_lo.col_starts, vec![pt(0.0), pt(100.5)]);
+    assert_eq!(root_lo.col_ends, vec![pt(100.0), pt(400.0)]);
+    assert_eq!(root_lo.rows.len(), 2);
+    assert_eq!(root_lo.horizontal_rules.len(), 3);
+    assert_eq!(root_lo.vertical_rules.len(), 1);
+    // Content height: 1.0 (top) + 22 (hdr) + 0.75 (headerBottom) + 22 (row) + 2.0 (double bottom) = 47.75pt
+    assert_eq!(root_tbl.content_size, size(400.0, 47.75));
+
+    // 2. Box-stretched table receives Tight(240 - 24 = 216) and places at (12, 10).
+    let box_stretched = node_by_label(&bound, &out, "box-stretched-tbl");
+    assert_eq!(box_stretched.rect.x(), pt(12.0));
+    assert_eq!(box_stretched.rect.y(), pt(10.0));
+    assert_eq!(box_stretched.rect.width(), pt(216.0));
+    let LaidOutNodeKind::Table(box_lo) = &box_stretched.kind else {
+        panic!("expected LaidOutNodeKind::Table");
+    };
+    assert_eq!(box_lo.tracks_total_width, pt(216.0));
+
+    // 3. Loose auto-only table shrink-wraps narrower than parent box width 240.
+    let box_loose = node_by_label(&bound, &out, "box-loose-auto-tbl");
+    assert!(box_loose.rect.width().get() < 240.0);
+    assert_eq!(box_loose.rect.width(), box_loose.content_size.width());
+
+    // 4. Row auto slot passes Unbounded width -> pt+auto table works without UNBOUNDED_SIZE;
+    //    row flex(1) slot stretches fr table to remaining row width.
+    let row_auto = node_by_label(&bound, &out, "row-unbounded-auto-tbl");
+    let row_flex = node_by_label(&bound, &out, "row-flex-fr-tbl");
+    assert!(
+        ((row_auto.rect.width().get() + 10.0 + row_flex.rect.width().get()) - 400.0).abs() < 0.02
+    );
+    assert!((row_flex.rect.x().get() - (row_auto.rect.width().get() + 10.0)).abs() < 0.02);
+
+    // 5. Grid stretched table fills first fr column (`(400 - 12) / 2 = 194pt`).
+    let grid_tbl = node_by_label(&bound, &out, "grid-stretched-tbl");
+    assert_eq!(grid_tbl.rect.width(), pt(194.0));
+    let LaidOutNodeKind::Table(grid_lo) = &grid_tbl.kind else {
+        panic!("expected LaidOutNodeKind::Table");
+    };
+    assert_eq!(grid_lo.tracks_total_width, pt(194.0));
+}
+
+#[test]
+fn s12_scenario_3_table_diagnostics_unbounded_overflow_missing_glyph_and_spatial_isolation() {
+    let fonts = default_latin_fonts();
+    let table_styles = json!({
+        "fin": {
+            "cellPadding": { "top": 4.0, "right": 6.0, "bottom": 4.0, "left": 6.0 },
+            "textStyle": "body",
+            "topRule": { "type": "solid", "weight": 1.0, "color": "ink" },
+            "bottomRule": { "type": "solid", "weight": 1.0, "color": "ink" }
+        }
+    });
+
+    let build_doc = |extra_rows: usize| {
+        let mut overflow_rows = vec![
+            json!({
+                "cells": [{ "runs": [{ "type": "text", "text": "Supercalifragilistic \u{4E2D}" }] }]
+            }),
+            json!({
+                "cells": [{ "runs": [{ "type": "text", "text": "Second row" }] }]
+            }),
+        ];
+        for i in 0..extra_rows {
+            overflow_rows.push(json!({
+                "cells": [{ "runs": [{ "type": "text", "text": format!("Extra {i}") }] }]
+            }));
+        }
+
+        let mut d = base_doc(
+            300.0,
+            200.0,
+            json!([
+                {
+                    "type": "page",
+                    "id": "failing-tables",
+                    "root": {
+                        "type": "stack",
+                        "gap": 8.0,
+                        "children": [
+                            {
+                                "node": {
+                                    "type": "row",
+                                    "children": [{
+                                        "size": { "type": "auto" },
+                                        "node": {
+                                            "type": "table",
+                                            "tableStyle": "fin",
+                                            "label": "unbounded-fr-tbl",
+                                            "columns": [{ "width": { "type": "fr", "weight": 1.0 } }],
+                                            "rows": [{ "cells": [{ "runs": [{ "type": "text", "text": "X" }] }] }]
+                                        }
+                                    }]
+                                }
+                            },
+                            {
+                                "node": {
+                                    "type": "box",
+                                    "width": 40.0,
+                                    "height": 20.0,
+                                    "child": {
+                                        "type": "table",
+                                        "tableStyle": "fin",
+                                        "label": "overflow-glyph-tbl",
+                                        "columns": [{ "width": { "type": "pt", "value": 60.0 } }],
+                                        "rows": overflow_rows
+                                    }
+                                }
+                            }
+                        ]
+                    }
+                },
+                {
+                    "type": "page",
+                    "id": "clean-sibling",
+                    "root": {
+                        "type": "box",
+                        "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+                        "align": "stretch",
+                        "child": {
+                            "type": "table",
+                            "tableStyle": "fin",
+                            "label": "sibling-tbl",
+                            "columns": [
+                                { "width": { "type": "auto" } },
+                                { "width": { "type": "fr", "weight": 1.0 }, "align": "end" }
+                            ],
+                            "rows": [{
+                                "cells": [
+                                    { "runs": [{ "type": "text", "text": "Isolated" }] },
+                                    { "runs": [{ "type": "text", "text": "42" }] }
+                                ]
+                            }]
+                        }
+                    }
+                }
+            ]),
+        );
+        d["themes"]["light"]["tableStyles"] = table_styles.clone();
+        d
+    };
+
+    let (bound_a, out_a) = layout_value(&build_doc(0), &fonts);
+
+    let unbounded_id = node_id_by_label(&bound_a, "unbounded-fr-tbl");
+    let overflow_id = node_id_by_label(&bound_a, "overflow-glyph-tbl");
+
+    // Verify UNBOUNDED_SIZE diagnostic on `unbounded-fr-tbl`.
+    let unbounded_diag = out_a
+        .diagnostics
+        .iter()
+        .find(|d| d.code == DiagnosticCode::UnboundedSize)
+        .expect("expected UNBOUNDED_SIZE diagnostic");
+    assert_eq!(unbounded_diag.severity, Severity::Error);
+    assert_eq!(unbounded_diag.page, Some(NonZeroU32::new(1).unwrap()));
+    assert_eq!(unbounded_diag.page_id.as_deref(), Some("failing-tables"));
+    assert_eq!(unbounded_diag.node_id, Some(unbounded_id));
+    assert_eq!(
+        unbounded_diag.ast_path.as_deref(),
+        Some("pages[0].root.children[0].node.children[0].node")
+    );
+    assert_eq!(unbounded_diag.label.as_deref(), Some("unbounded-fr-tbl"));
+    assert!(
+        unbounded_diag
+            .message
+            .contains("unbounded horizontal axis on table")
+    );
+
+    // Verify horizontal OVERFLOW, vertical OVERFLOW, and MISSING_GLYPH on `overflow-glyph-tbl`.
+    let tbl_diags: Vec<_> = out_a
+        .diagnostics
+        .iter()
+        .filter(|d| d.node_id == Some(overflow_id))
+        .collect();
+    assert!(
+        tbl_diags.iter().any(|d| d.code == DiagnosticCode::Overflow
+            && d.message.starts_with("horizontal overflow by +")),
+        "expected horizontal OVERFLOW on overflow-glyph-tbl, got {tbl_diags:?}"
+    );
+    assert!(
+        tbl_diags.iter().any(|d| d.code == DiagnosticCode::Overflow
+            && d.message.starts_with("vertical overflow by +")),
+        "expected vertical OVERFLOW on overflow-glyph-tbl, got {tbl_diags:?}"
+    );
+    let mg_diag = tbl_diags
+        .iter()
+        .find(|d| d.code == DiagnosticCode::MissingGlyph)
+        .expect("expected MISSING_GLYPH on overflow-glyph-tbl");
+    assert_eq!(mg_diag.severity, Severity::Error);
+    assert_eq!(mg_diag.page, Some(NonZeroU32::new(1).unwrap()));
+    assert_eq!(mg_diag.page_id.as_deref(), Some("failing-tables"));
+    assert_eq!(
+        mg_diag.ast_path.as_deref(),
+        Some("pages[0].root.children[1].node.child")
+    );
+    assert_eq!(mg_diag.label.as_deref(), Some("overflow-glyph-tbl"));
+    assert!(mg_diag.message.contains("U+4E2D"));
+
+    // Zero diagnostics on sibling page 2.
+    assert!(
+        out_a
+            .diagnostics
+            .iter()
+            .all(|d| d.page == Some(NonZeroU32::new(1).unwrap()))
+    );
+
+    // Spatial isolation: adding heavy extra overflow rows to page 0 never changes a single coordinate on page 1.
+    let (bound_b, out_b) = layout_value(&build_doc(6), &fonts);
+    let sibling_a = node_by_label(&bound_a, &out_a, "sibling-tbl");
+    let sibling_b = node_by_label(&bound_b, &out_b, "sibling-tbl");
+    assert_eq!(sibling_a.rect, sibling_b.rect);
+    assert_eq!(sibling_a.content_size, sibling_b.content_size);
+    assert_eq!(sibling_a.kind, sibling_b.kind);
 }

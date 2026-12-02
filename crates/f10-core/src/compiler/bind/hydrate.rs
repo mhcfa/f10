@@ -5,6 +5,7 @@ use std::hash::{Hash, Hasher};
 
 use indexmap::{Equivalent, IndexMap};
 
+use crate::compiler::bind::table::{bind_table, bind_table_style};
 use crate::compiler::bind::{
     BoundBox, BoundBoxStroke, BoundBoxStrokeSides, BoundDocument, BoundFill, BoundFontFamily,
     BoundFontStack, BoundGradientStop, BoundImage, BoundImageAsset, BoundIndexedNode, BoundList,
@@ -29,14 +30,10 @@ use crate::spec::{
 
 /// Stack-linked AST path node avoiding heap allocations on the Pass 2 success path.
 #[derive(Clone, Copy)]
-pub(super) enum PathNode<'a> {
+pub(crate) enum PathNode<'a> {
     Root(&'a str),
     Page(usize),
     TextStyle(&'a ThemeId, &'a TextStyleId),
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Consumed by S12 table pipeline wiring")
-    )]
     TableStyle(&'a ThemeId, &'a TableStyleId),
     Field(&'a PathNode<'a>, &'a str),
     Index(&'a PathNode<'a>, usize),
@@ -366,6 +363,20 @@ pub(super) fn bind_document(
                     &page_ctx,
                 )?)
             }
+            ValidatedNode::Table(validated_table) => {
+                let page_ctx = PageNumberContext {
+                    page_number: &page.page_number,
+                    total_pages: &total_pages,
+                    pages: &pages,
+                };
+                BoundNode::Table(bind_table(
+                    validated_table,
+                    active_theme_id,
+                    active_theme,
+                    node_path,
+                    &page_ctx,
+                )?)
+            }
             ValidatedNode::Image(validated_image) => {
                 let asset_id = image_interner.intern(
                     &validated_image.key,
@@ -448,11 +459,21 @@ fn bind_theme(
         bound_text_styles.insert(style_id.clone(), bound_style);
     }
 
-    Ok(BoundTheme {
+    let mut bound_theme = BoundTheme {
         colors: theme.colors.clone(),
         fonts: bound_fonts,
         text_styles: bound_text_styles,
-    })
+        table_styles: IndexMap::with_capacity(theme.table_styles.len()),
+    };
+
+    for (style_id, style) in &theme.table_styles {
+        let bound_style = bind_table_style(style, theme_id, &bound_theme, style_id)?;
+        bound_theme
+            .table_styles
+            .insert(style_id.clone(), bound_style);
+    }
+
+    Ok(bound_theme)
 }
 
 fn bind_text_style(

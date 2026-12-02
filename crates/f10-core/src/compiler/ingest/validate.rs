@@ -5,6 +5,7 @@ use std::num::NonZeroU32;
 use indexmap::IndexMap;
 
 use crate::compiler::format_map_key;
+use crate::compiler::ingest::table::{validate_table, validate_table_style};
 use crate::compiler::ingest::url::validate_external_url;
 use crate::compiler::ingest::{
     IndexedNode, ValidatedAutoGridItem, ValidatedBox, ValidatedBoxStroke, ValidatedBoxStrokeSides,
@@ -25,7 +26,7 @@ use crate::spec::{
     GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec, GridSpec, ImageSpec, InlineSpec,
     LayerSpec, ListItemSpec, ListMarkerSpec, ListSpec, NodeSpec, PageEntrySpec, PageId,
     PageSizeSpec, PageSpec, Rgba, RowSpec, RuleSpec, SlotSizeSpec, SpanStyleSpec, StackSpec,
-    StrokeSideSpec, TextSpec, TextStyleId, TextStyleSpec, ThemeId, ThemeSpec,
+    StrokeSideSpec, TableStyleId, TextSpec, TextStyleId, TextStyleSpec, ThemeId, ThemeSpec,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -285,6 +286,20 @@ impl<'a> IngestBuilder<'a> {
                     label,
                     parent_theme.id.clone(),
                     ValidatedNode::List(validated_list),
+                )
+            }
+            NodeSpec::Table(table_spec) => {
+                let (label, validated_table) = validate_table(
+                    table_spec,
+                    &ast_path,
+                    parent_theme.id,
+                    parent_theme.theme,
+                    self.page_index_by_id,
+                )?;
+                (
+                    label,
+                    parent_theme.id.clone(),
+                    ValidatedNode::Table(validated_table),
                 )
             }
             NodeSpec::Image(image_spec) => {
@@ -1211,11 +1226,23 @@ fn validate_theme(
         text_styles.insert(style_id, validated);
     }
 
-    Ok(ValidatedTheme {
+    let mut validated_theme = ValidatedTheme {
         colors,
         fonts,
         text_styles,
-    })
+        table_styles: IndexMap::with_capacity(spec.table_styles.len()),
+    };
+
+    let table_styles_root = format!("{theme_path}.tableStyles");
+    for (raw_style_key, style_spec) in &spec.table_styles {
+        let style_path = format_map_key(&table_styles_root, raw_style_key);
+        validate_non_empty_identifier(raw_style_key, &style_path)?;
+        let style_id = TableStyleId::new_unchecked(raw_style_key.clone());
+        let validated = validate_table_style(style_spec, theme_id, &validated_theme, &style_path)?;
+        validated_theme.table_styles.insert(style_id, validated);
+    }
+
+    Ok(validated_theme)
 }
 
 fn validate_text_style(

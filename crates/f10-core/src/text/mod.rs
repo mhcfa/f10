@@ -66,10 +66,6 @@ pub trait FontMeasurer {
 }
 
 /// Intrinsic unwrapped/min-wrapped width bounds for a paragraph.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Consumed by S12 table pipeline wiring")
-)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ContentWidths {
     pub min: Pt,

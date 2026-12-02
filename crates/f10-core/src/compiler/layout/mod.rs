@@ -10,6 +10,7 @@ pub(crate) mod table;
 mod tests;
 
 use crate::compiler::bind::BoundDocument;
+use crate::compiler::layout::table::LaidOutTable;
 use crate::diagnostic::Diagnostic;
 use crate::fonts::FontSet;
 use crate::geometry::{Point, Pt, Rect, Size};
@@ -155,6 +156,7 @@ pub(crate) enum LaidOutNodeKind {
     Layer,
     Text(ShapedParagraph),
     List(LaidOutList),
+    Table(LaidOutTable),
     Image { draw_rect: Rect },
     Rule,
 }

@@ -1,4 +1,4 @@
-//! Pass 1 standalone validation and lowering for `TableStyleSpec` and `TableSpec`.
+//! Pass 1 validation and lowering for `TableStyleSpec` and `TableSpec`.
 
 use std::num::NonZeroU32;
 
@@ -136,10 +136,6 @@ pub(crate) struct ValidatedTable {
 }
 
 /// Validates a canonical `TableStyleSpec` against an active `ValidatedTheme`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Consumed by S12 table pipeline wiring")
-)]
 pub(crate) fn validate_table_style(
     spec: &TableStyleSpec,
     theme_id: &ThemeId,
@@ -309,17 +305,12 @@ pub(crate) fn validate_table_style(
     })
 }
 
-/// Validates a canonical `TableSpec` against the active theme, table styles, and page ID registry.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Consumed by S12 table pipeline wiring")
-)]
+/// Validates a canonical `TableSpec` against the active theme and page ID registry.
 pub(crate) fn validate_table(
     spec: &TableSpec,
     ast_path: &str,
     theme_id: &ThemeId,
     theme: &ValidatedTheme,
-    table_styles: &IndexMap<TableStyleId, ValidatedTableStyle>,
     page_index_by_id: &IndexMap<PageId, usize>,
 ) -> Result<(Option<String>, ValidatedTable), F10Error> {
     let active_theme = ActiveTheme {
@@ -331,7 +322,7 @@ pub(crate) fn validate_table(
 
     let style_path = format!("{ast_path}.tableStyle");
     validate_non_empty_identifier(&spec.table_style, &style_path)?;
-    if !table_styles.contains_key(spec.table_style.as_str()) {
+    if !theme.table_styles.contains_key(spec.table_style.as_str()) {
         return Err(F10Error::UnknownTableStyle {
             ast_path: style_path,
             theme: theme_id.as_str().to_owned(),
@@ -626,8 +617,8 @@ mod tests {
     use serde_json::json;
 
     use crate::compiler::ingest::table::{
-        ValidatedCellFill, ValidatedTableBorder, ValidatedTableColumnWidth, ValidatedTableStyle,
-        validate_table, validate_table_style,
+        ValidatedCellFill, ValidatedTableBorder, ValidatedTableColumnWidth, validate_table,
+        validate_table_style,
     };
     use crate::compiler::ingest::{ValidatedFill, ValidatedTextStyle, ValidatedTheme};
     use crate::error::{ErrorCode, F10Error, NestedInlineKind};
@@ -704,20 +695,12 @@ mod tests {
             );
         }
 
-        (
-            theme_id,
-            ValidatedTheme {
-                colors,
-                fonts,
-                text_styles,
-            },
-        )
-    }
-
-    fn sample_table_styles(
-        theme_id: &ThemeId,
-        theme: &ValidatedTheme,
-    ) -> IndexMap<TableStyleId, ValidatedTableStyle> {
+        let mut theme = ValidatedTheme {
+            colors,
+            fonts,
+            text_styles,
+            table_styles: IndexMap::new(),
+        };
         let style_spec: TableStyleSpec = serde_json::from_value(json!({
             "cellPadding": { "top": 4.0, "right": 6.0, "bottom": 4.0, "left": 6.0 },
             "textStyle": "body",
@@ -727,17 +710,17 @@ mod tests {
         .unwrap();
         let validated = validate_table_style(
             &style_spec,
-            theme_id,
-            theme,
+            &theme_id,
+            &theme,
             "themes[\"light\"].tableStyles[\"financial\"]",
         )
         .unwrap();
-        let mut map = IndexMap::new();
-        map.insert(
+        theme.table_styles.insert(
             TableStyleId::new_unchecked("financial".to_owned()),
             validated,
         );
-        map
+
+        (theme_id, theme)
     }
 
     fn sample_pages() -> IndexMap<PageId, usize> {
@@ -874,7 +857,6 @@ mod tests {
     #[test]
     fn validate_table_enforces_structural_numeric_reference_and_inline_invariants() {
         let (theme_id, theme) = sample_theme();
-        let styles = sample_table_styles(&theme_id, &theme);
         let pages = sample_pages();
         let path = "pages[0].root";
 
@@ -885,8 +867,7 @@ mod tests {
             "rows": [{ "cells": [{ "runs": [] }] }]
         }))
         .unwrap();
-        let err =
-            validate_table(&unknown_style, path, &theme_id, &theme, &styles, &pages).unwrap_err();
+        let err = validate_table(&unknown_style, path, &theme_id, &theme, &pages).unwrap_err();
         assert_eq!(err.code(), ErrorCode::UnknownTableStyle);
         assert_eq!(err.ast_path(), Some("pages[0].root.tableStyle"));
 
@@ -897,8 +878,7 @@ mod tests {
             "rows": []
         }))
         .unwrap();
-        let err =
-            validate_table(&empty_cols, path, &theme_id, &theme, &styles, &pages).unwrap_err();
+        let err = validate_table(&empty_cols, path, &theme_id, &theme, &pages).unwrap_err();
         assert_eq!(err.code(), ErrorCode::InvalidTable);
         assert_eq!(err.ast_path(), Some("pages[0].root.columns"));
 
@@ -908,8 +888,7 @@ mod tests {
             "columns": [{ "width": { "type": "auto" } }]
         }))
         .unwrap();
-        let err =
-            validate_table(&empty_rows, path, &theme_id, &theme, &styles, &pages).unwrap_err();
+        let err = validate_table(&empty_rows, path, &theme_id, &theme, &pages).unwrap_err();
         assert_eq!(err.code(), ErrorCode::InvalidTable);
         assert_eq!(err.ast_path(), Some("pages[0].root"));
 
@@ -921,7 +900,7 @@ mod tests {
         }))
         .unwrap();
         let (_, validated_header_only) =
-            validate_table(&header_only, path, &theme_id, &theme, &styles, &pages).unwrap();
+            validate_table(&header_only, path, &theme_id, &theme, &pages).unwrap();
         assert_eq!(
             validated_header_only.columns[0].width,
             ValidatedTableColumnWidth::Pt(Pt::ZERO)
@@ -938,8 +917,7 @@ mod tests {
             "headers": [{ "cells": [{ "runs": [] }] }]
         }))
         .unwrap();
-        let err =
-            validate_table(&bad_header_span, path, &theme_id, &theme, &styles, &pages).unwrap_err();
+        let err = validate_table(&bad_header_span, path, &theme_id, &theme, &pages).unwrap_err();
         assert_eq!(err.code(), ErrorCode::InvalidTable);
         assert_eq!(err.ast_path(), Some("pages[0].root.headers[0].cells"));
 
@@ -949,8 +927,7 @@ mod tests {
             "rows": [{ "cells": [{ "colSpan": 3, "runs": [] }] }]
         }))
         .unwrap();
-        let err =
-            validate_table(&bad_body_span, path, &theme_id, &theme, &styles, &pages).unwrap_err();
+        let err = validate_table(&bad_body_span, path, &theme_id, &theme, &pages).unwrap_err();
         assert_eq!(err.code(), ErrorCode::InvalidTable);
         assert_eq!(err.ast_path(), Some("pages[0].root.rows[0].cells"));
 
@@ -961,7 +938,7 @@ mod tests {
             "rows": [{ "cells": [{ "colSpan": 0, "runs": [] }] }]
         }))
         .unwrap();
-        let err = validate_table(&zero_span, path, &theme_id, &theme, &styles, &pages).unwrap_err();
+        let err = validate_table(&zero_span, path, &theme_id, &theme, &pages).unwrap_err();
         assert_eq!(err.code(), ErrorCode::InvalidValue);
         assert_eq!(
             err.ast_path(),
@@ -975,7 +952,7 @@ mod tests {
             "rows": [{ "cells": [{ "runs": [] }] }]
         }))
         .unwrap();
-        let err = validate_table(&neg_pt, path, &theme_id, &theme, &styles, &pages).unwrap_err();
+        let err = validate_table(&neg_pt, path, &theme_id, &theme, &pages).unwrap_err();
         assert_eq!(err.code(), ErrorCode::InvalidValue);
         assert_eq!(err.ast_path(), Some("pages[0].root.columns[0].width.value"));
 
@@ -985,7 +962,7 @@ mod tests {
             "rows": [{ "cells": [{ "runs": [] }] }]
         }))
         .unwrap();
-        let err = validate_table(&zero_fr, path, &theme_id, &theme, &styles, &pages).unwrap_err();
+        let err = validate_table(&zero_fr, path, &theme_id, &theme, &pages).unwrap_err();
         assert_eq!(err.code(), ErrorCode::InvalidValue);
         assert_eq!(
             err.ast_path(),
@@ -998,8 +975,7 @@ mod tests {
             "rows": [{ "cells": [{ "indent": -2.0, "runs": [] }] }]
         }))
         .unwrap();
-        let err =
-            validate_table(&neg_indent, path, &theme_id, &theme, &styles, &pages).unwrap_err();
+        let err = validate_table(&neg_indent, path, &theme_id, &theme, &pages).unwrap_err();
         assert_eq!(err.code(), ErrorCode::InvalidValue);
         assert_eq!(
             err.ast_path(),
@@ -1013,8 +989,7 @@ mod tests {
             "rows": [{ "cells": [{ "textStyle": "nope", "runs": [] }] }]
         }))
         .unwrap();
-        let err =
-            validate_table(&bad_cell_ts, path, &theme_id, &theme, &styles, &pages).unwrap_err();
+        let err = validate_table(&bad_cell_ts, path, &theme_id, &theme, &pages).unwrap_err();
         assert_eq!(err.code(), ErrorCode::UnknownTextStyle);
         assert_eq!(
             err.ast_path(),
@@ -1040,8 +1015,7 @@ mod tests {
             }]
         }))
         .unwrap();
-        let err =
-            validate_table(&nested_link, path, &theme_id, &theme, &styles, &pages).unwrap_err();
+        let err = validate_table(&nested_link, path, &theme_id, &theme, &pages).unwrap_err();
         assert!(matches!(
             err,
             F10Error::NestedInline {
@@ -1067,8 +1041,7 @@ mod tests {
             }]
         }))
         .unwrap();
-        let err =
-            validate_table(&nested_sup, path, &theme_id, &theme, &styles, &pages).unwrap_err();
+        let err = validate_table(&nested_sup, path, &theme_id, &theme, &pages).unwrap_err();
         assert!(matches!(
             err,
             F10Error::NestedInline {
@@ -1091,7 +1064,7 @@ mod tests {
             }]
         }))
         .unwrap();
-        let err = validate_table(&bad_url, path, &theme_id, &theme, &styles, &pages).unwrap_err();
+        let err = validate_table(&bad_url, path, &theme_id, &theme, &pages).unwrap_err();
         assert_eq!(err.code(), ErrorCode::InvalidLinkUrl);
         assert_eq!(
             err.ast_path(),
@@ -1108,8 +1081,7 @@ mod tests {
             }]
         }))
         .unwrap();
-        let err =
-            validate_table(&bad_pageref, path, &theme_id, &theme, &styles, &pages).unwrap_err();
+        let err = validate_table(&bad_pageref, path, &theme_id, &theme, &pages).unwrap_err();
         assert_eq!(err.code(), ErrorCode::UnknownPageRef);
         assert_eq!(
             err.ast_path(),
@@ -1120,7 +1092,6 @@ mod tests {
     #[test]
     fn validate_table_enforces_table_fill_conflict_rules() {
         let (theme_id, theme) = sample_theme();
-        let styles = sample_table_styles(&theme_id, &theme);
         let pages = sample_pages();
         let path = "pages[0].root";
 
@@ -1151,7 +1122,7 @@ mod tests {
             ]
         }))
         .unwrap();
-        let err = validate_table(&conflict, path, &theme_id, &theme, &styles, &pages).unwrap_err();
+        let err = validate_table(&conflict, path, &theme_id, &theme, &pages).unwrap_err();
         assert!(matches!(
             err,
             F10Error::TableFillConflict {
@@ -1214,7 +1185,7 @@ mod tests {
         }))
         .unwrap();
         let (_, validated) =
-            validate_table(&non_conflicting, path, &theme_id, &theme, &styles, &pages).unwrap();
+            validate_table(&non_conflicting, path, &theme_id, &theme, &pages).unwrap();
         assert_eq!(
             validated.rows[0].cells[1].fill,
             Some(ValidatedCellFill::Clear)
@@ -1230,7 +1201,6 @@ mod tests {
     #[test]
     fn validate_table_checks_cell_gradients_labels_non_finite_numbers_and_colspan_overflow() {
         let (theme_id, theme) = sample_theme();
-        let styles = sample_table_styles(&theme_id, &theme);
         let pages = sample_pages();
         let path = "pages[0].root";
 
@@ -1255,8 +1225,7 @@ mod tests {
             }]
         }))
         .unwrap();
-        let (label, validated) =
-            validate_table(&valid, path, &theme_id, &theme, &styles, &pages).unwrap();
+        let (label, validated) = validate_table(&valid, path, &theme_id, &theme, &pages).unwrap();
         assert_eq!(label.as_deref(), Some("summary-table"));
         assert!(matches!(
             validated.rows[0].cells[0].fill,
@@ -1323,7 +1292,7 @@ mod tests {
                 "rows": [{ "cells": [{ "fill": bad_fill, "runs": [] }] }]
             }))
             .unwrap();
-            let err = validate_table(&spec, path, &theme_id, &theme, &styles, &pages).unwrap_err();
+            let err = validate_table(&spec, path, &theme_id, &theme, &pages).unwrap_err();
             assert_eq!(err.code(), expected_code);
             assert_eq!(err.ast_path(), Some(expected_path));
         }
@@ -1331,23 +1300,20 @@ mod tests {
         // Control char & whitespace-only checks on label and tableStyle.
         let mut ctrl_label = valid.clone();
         ctrl_label.label = Some("bad\tlabel".to_owned());
-        let err =
-            validate_table(&ctrl_label, path, &theme_id, &theme, &styles, &pages).unwrap_err();
+        let err = validate_table(&ctrl_label, path, &theme_id, &theme, &pages).unwrap_err();
         assert_eq!(err.code(), ErrorCode::ControlCharacter);
         assert_eq!(err.ast_path(), Some("pages[0].root.label"));
 
         let mut blank_style = valid.clone();
         blank_style.table_style = "   ".to_owned();
-        let err =
-            validate_table(&blank_style, path, &theme_id, &theme, &styles, &pages).unwrap_err();
+        let err = validate_table(&blank_style, path, &theme_id, &theme, &pages).unwrap_err();
         assert_eq!(err.code(), ErrorCode::InvalidIdentifier);
         assert_eq!(err.ast_path(), Some("pages[0].root.tableStyle"));
 
         // Non-finite numbers rejected directly on Rust structs.
         let mut nan_indent = valid.clone();
         nan_indent.rows[0].cells[0].indent = f32::NAN;
-        let err =
-            validate_table(&nan_indent, path, &theme_id, &theme, &styles, &pages).unwrap_err();
+        let err = validate_table(&nan_indent, path, &theme_id, &theme, &pages).unwrap_err();
         assert_eq!(err.code(), ErrorCode::InvalidValue);
         assert_eq!(
             err.ast_path(),
@@ -1358,7 +1324,7 @@ mod tests {
         inf_fr.columns[0].width = crate::spec::TableColumnWidthSpec::Fr {
             weight: f32::INFINITY,
         };
-        let err = validate_table(&inf_fr, path, &theme_id, &theme, &styles, &pages).unwrap_err();
+        let err = validate_table(&inf_fr, path, &theme_id, &theme, &pages).unwrap_err();
         assert_eq!(err.code(), ErrorCode::InvalidValue);
         assert_eq!(
             err.ast_path(),
@@ -1377,7 +1343,7 @@ mod tests {
             }]
         }))
         .unwrap();
-        let err = validate_table(&huge_span, path, &theme_id, &theme, &styles, &pages).unwrap_err();
+        let err = validate_table(&huge_span, path, &theme_id, &theme, &pages).unwrap_err();
         assert_eq!(err.code(), ErrorCode::InvalidTable);
         assert_eq!(err.ast_path(), Some("pages[0].root.rows[0].cells"));
     }

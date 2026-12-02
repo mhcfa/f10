@@ -258,7 +258,8 @@ fn base_themes() -> Value {
                     "leading": 22.0,
                     "color": "ink"
                 }
-            }
+            },
+            "tableStyles": {}
         }
     })
 }
@@ -550,7 +551,8 @@ fn scenario_2_rich_text_ligatures_superscripts_tokens_ttc_and_y_offset_normaliza
                         "leading": 15.0,
                         "color": "ink"
                     }
-                }
+                },
+                "tableStyles": {}
             }
         },
         "defaultTheme": "light",
@@ -981,7 +983,8 @@ fn scenario_3_wrapped_links_clipped_links_and_hanging_trimmed_underlines() {
                         "linkColor": "accent",
                         "linkUnderline": true
                     }
-                }
+                },
+                "tableStyles": {}
             }
         },
         "defaultTheme": "light",
@@ -1469,7 +1472,8 @@ fn scenario_5_emit_gating_hard_errors_vs_warnings_and_fail_fast_passes() {
                         "leading": 14.0,
                         "color": "ink"
                     }
-                }
+                },
+                "tableStyles": {}
             }
         },
         "defaultTheme": "light",
@@ -1975,7 +1979,8 @@ fn scenario_6_degenerate_geometry_and_pdf_emit_failed_paths() {
                             "letterSpacing": 10.0,
                             "color": "ink"
                         }
-                    }
+                    },
+                    "tableStyles": {}
                 }
             },
             "defaultTheme": "light",
@@ -4338,4 +4343,853 @@ fn s10_svg_empty_hidden_emits_zero_forms_and_valid_data_uri_renders() {
     let parsed_data = ParsedPdf::parse(&data_pdf);
     assert_eq!(parsed_data.form_xobject_ids().len(), 1);
     assert_eq!(parsed_data.image_xobject_ids().len(), 1);
+}
+
+#[test]
+fn s12_scenario_4_table_pdf_emission_paint_order_borders_fills_links_clip_and_determinism() {
+    let fonts = default_latin_fonts();
+    let mut themes = base_themes();
+    themes["light"]["textStyles"]["tblNum"] = json!({
+        "fontRole": "sans",
+        "size": 9.0,
+        "weight": 400,
+        "leading": 12.0,
+        "color": "ink",
+        "linkColor": "accent",
+        "linkUnderline": false,
+        "tnum": true
+    });
+    themes["light"]["textStyles"]["tblHdr"] = json!({
+        "fontRole": "sans",
+        "size": 9.0,
+        "weight": 700,
+        "leading": 12.0,
+        "color": "bg"
+    });
+    themes["light"]["tableStyles"] = json!({
+        "showcase": {
+            "cellPadding": { "top": 4.0, "right": 6.0, "bottom": 4.0, "left": 6.0 },
+            "headerPadding": { "top": 5.0, "right": 6.0, "bottom": 5.0, "left": 6.0 },
+            "textStyle": "tblNum",
+            "headerTextStyle": "tblHdr",
+            "baseFill": { "type": "solid", "color": "bg" },
+            "headerFill": { "type": "solid", "color": "ink" },
+            "stripeFill": { "type": "solid", "color": "surface" },
+            "sectionFill": { "type": "solid", "color": "border" },
+            "subtotalFill": { "type": "solid", "color": "surface" },
+            "totalFill": { "type": "solid", "color": "surface" },
+            "topRule": { "type": "solid", "weight": 1.0, "color": "ink" },
+            "headerRowRule": { "type": "dashed", "weight": 0.5, "color": "border" },
+            "headerBottom": { "type": "solid", "weight": 1.0, "color": "ink" },
+            "rowRule": { "type": "dotted", "weight": 0.5, "color": "muted" },
+            "subtotalTop": { "type": "double", "weight": 0.5, "gap": 0.0, "color": "ink" },
+            "totalBottom": { "type": "double", "weight": 0.5, "gap": 1.5, "color": "ink" },
+            "colRule": { "type": "solid", "weight": 0.5, "color": "border" }
+        },
+        "doubleCol": {
+            "cellPadding": { "top": 4.0, "right": 6.0, "bottom": 4.0, "left": 6.0 },
+            "textStyle": "tblNum",
+            "colRule": { "type": "double", "weight": 0.5, "gap": 1.0, "color": "ink" }
+        }
+    });
+
+    let page0_table = json!({
+        "type": "table",
+        "tableStyle": "showcase",
+        "label": "main-tbl",
+        "columns": [
+            { "width": { "type": "pt", "value": 120.0 } },
+            { "width": { "type": "fr", "weight": 1.0 }, "align": "end" },
+            { "width": { "type": "fr", "weight": 1.0 }, "align": "end" }
+        ],
+        "headers": [
+            {
+                "cells": [
+                    { "runs": [{ "type": "text", "text": "Line Item" }] },
+                    { "colSpan": 2, "align": "center", "runs": [{ "type": "text", "text": "FY24-FY25" }] }
+                ]
+            },
+            {
+                "cells": [
+                    { "runs": [{ "type": "text", "text": "Segment" }] },
+                    { "runs": [{ "type": "text", "text": "FY24" }] },
+                    { "runs": [{ "type": "text", "text": "FY25" }] }
+                ]
+            }
+        ],
+        "rows": [
+            {
+                "cells": [
+                    {
+                        "runs": [{
+                            "type": "link",
+                            "href": "https://example.com/financials",
+                            "runs": [{ "type": "text", "text": "North America Core Software Revenue" }]
+                        }]
+                    },
+                    {
+                        "fill": {
+                            "type": "linearGradient",
+                            "start": { "x": 0.0, "y": 0.0 },
+                            "end": { "x": 1.0, "y": 0.0 },
+                            "stops": [
+                                { "offset": 0.0, "color": "bg" },
+                                { "offset": 1.0, "color": "surface" }
+                            ]
+                        },
+                        "runs": [{ "type": "text", "text": "1,111.00" }]
+                    },
+                    {
+                        "runs": [{
+                            "type": "link",
+                            "href": "#notes",
+                            "runs": [{ "type": "text", "text": "8,888.00" }]
+                        }]
+                    }
+                ]
+            },
+            {
+                "cells": [
+                    { "runs": [{ "type": "text", "text": "Services" }] },
+                    { "runs": [{ "type": "text", "text": "222.00" }] },
+                    { "runs": [{ "type": "text", "text": "333.00" }] }
+                ]
+            },
+            {
+                "kind": "section",
+                "cells": [
+                    { "colSpan": 3, "runs": [{ "type": "text", "text": "Summary Section" }] }
+                ]
+            },
+            {
+                "kind": "subtotal",
+                "cells": [
+                    { "runs": [{ "type": "text", "text": "Subtotal" }] },
+                    { "runs": [{ "type": "text", "text": "1,333.00" }] },
+                    { "runs": [{ "type": "text", "text": "9,221.00" }] }
+                ]
+            },
+            {
+                "kind": "total",
+                "cells": [
+                    { "runs": [{ "type": "text", "text": "Total" }] },
+                    { "runs": [{ "type": "text", "text": "1,333.00" }] },
+                    { "runs": [{ "type": "text", "text": "9,221.00" }] }
+                ]
+            }
+        ]
+    });
+
+    let page1_table = json!({
+        "type": "table",
+        "tableStyle": "doubleCol",
+        "columns": [
+            { "width": { "type": "fr", "weight": 1.0 } },
+            { "width": { "type": "fr", "weight": 1.0 } }
+        ],
+        "rows": [{
+            "cells": [
+                {
+                    "runs": [{
+                        "type": "link",
+                        "href": "#tables",
+                        "runs": [{ "type": "text", "text": "Back" }]
+                    }]
+                },
+                { "runs": [{ "type": "text", "text": "Note 1" }] }
+            ]
+        }]
+    });
+
+    let spec = json!({
+        "defaultPageSize": { "width": 500.0, "height": 500.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "tables",
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 20.0, "right": 20.0, "bottom": 20.0, "left": 20.0 },
+                    "align": "start",
+                    "valign": "start",
+                    "child": {
+                        "type": "box",
+                        "width": 300.0,
+                        "align": "stretch",
+                        "child": page0_table
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "notes",
+                "size": { "width": 300.0, "height": 200.0 },
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 16.0, "right": 16.0, "bottom": 16.0, "left": 16.0 },
+                    "align": "start",
+                    "valign": "start",
+                    "child": {
+                        "type": "box",
+                        "width": 180.0,
+                        "height": 60.0,
+                        "radius": 8.0,
+                        "clip": true,
+                        "align": "stretch",
+                        "stroke": {
+                            "top": { "weight": 0.5, "color": "ink" },
+                            "right": { "weight": 0.5, "color": "ink" },
+                            "bottom": { "weight": 0.5, "color": "ink" },
+                            "left": { "weight": 0.5, "color": "ink" }
+                        },
+                        "child": page1_table
+                    }
+                }
+            }
+        ]
+    });
+
+    // Bit-for-bit determinism across fresh compiles.
+    let pdf_a = compile_and_emit(&spec, &fonts);
+    let pdf_b = compile_and_emit(&spec, &fonts);
+    assert_eq!(pdf_a, pdf_b);
+
+    // Inspect exact layout coordinates to cross-check PDF stream coordinates.
+    let validated = ingest_json(&serde_json::to_string(&spec).unwrap()).unwrap();
+    let bound = bind_document(&validated, &fonts, &ImageAssets::new()).unwrap();
+    let layout_out = layout_document(&bound, &fonts);
+    assert!(layout_out.diagnostics.is_empty());
+    let tbl_id = bound
+        .nodes()
+        .iter()
+        .find(|n| n.label.as_deref() == Some("main-tbl"))
+        .unwrap()
+        .id;
+    let tbl_node = layout_out.layout.node(tbl_id).unwrap();
+    let LaidOutNodeKind::Table(lo_tbl) = &tbl_node.kind else {
+        panic!("expected LaidOutNodeKind::Table");
+    };
+    let tx = tbl_node.rect.x().get();
+    let ty = tbl_node.rect.y().get();
+    assert_approx(tx, 20.0, 0.001, "table x");
+    assert_approx(ty, 20.0, 0.001, "table y");
+
+    let parsed = ParsedPdf::parse(&pdf_a);
+    let pages = parsed.page_ids();
+    assert_eq!(pages.len(), 2);
+
+    // 1. Verify cell-local LinearGradient shading coordinates match row 2 cell 1's exact rect.
+    let grad_cell = &lo_tbl.rows[2].cells[1];
+    let gx1 = tx + grad_cell.rect.x().get();
+    let gy1 = ty + grad_cell.rect.y().get();
+    let gx2 = gx1 + grad_cell.rect.width().get();
+    let has_cell_gradient = parsed.objects.values().any(|obj| {
+        if extract_usize(&obj.dict, "ShadingType") != Some(2) {
+            return false;
+        }
+        let coords = extract_f32_array(&obj.dict, "Coords");
+        coords.len() == 4
+            && (coords[0] - gx1).abs() < 0.05
+            && (coords[1] - gy1).abs() < 0.05
+            && (coords[2] - gx2).abs() < 0.05
+            && (coords[3] - gy1).abs() < 0.05
+    });
+    assert!(
+        has_cell_gradient,
+        "expected cell-local /ShadingType 2 gradient at ({gx1}, {gy1}) -> ({gx2}, {gy1})"
+    );
+
+    // 2. Verify strict 4-layer paint order in page 0 content stream:
+    //    cell fills (`f`) -> vertical colRule (`S`, x1 == x2) -> horizontal rules (`S`, y1 == y2) -> text (`BT`).
+    let stream0 = parsed.page_content_stream(pages[0]);
+    let tokens0 = tokenize_content_stream(stream0.as_bytes());
+    let mut fill_indices = Vec::new();
+    let mut vert_stroke_indices = Vec::new();
+    let mut horiz_stroke_indices = Vec::new();
+    let mut first_bt_index = None;
+    let mut ops_buf: Vec<StreamToken> = Vec::new();
+    let mut path_pts: Vec<(char, f32, f32)> = Vec::new();
+    for (tok_idx, tok) in tokens0.iter().enumerate() {
+        match tok {
+            StreamToken::Op(op) => {
+                match op.as_str() {
+                    "m" if ops_buf.len() >= 2 => {
+                        if let (StreamToken::Number(x), StreamToken::Number(y)) =
+                            (&ops_buf[ops_buf.len() - 2], &ops_buf[ops_buf.len() - 1])
+                        {
+                            path_pts.push(('m', *x, *y));
+                        }
+                    }
+                    "l" if ops_buf.len() >= 2 => {
+                        if let (StreamToken::Number(x), StreamToken::Number(y)) =
+                            (&ops_buf[ops_buf.len() - 2], &ops_buf[ops_buf.len() - 1])
+                        {
+                            path_pts.push(('l', *x, *y));
+                        }
+                    }
+                    "S" => {
+                        if path_pts.len() == 2 && path_pts[0].0 == 'm' && path_pts[1].0 == 'l' {
+                            let (_, x1, y1) = path_pts[0];
+                            let (_, x2, y2) = path_pts[1];
+                            if (x1 - x2).abs() < 0.001 && (y1 - y2).abs() > 0.01 {
+                                vert_stroke_indices.push(tok_idx);
+                            } else if (y1 - y2).abs() < 0.001 && (x1 - x2).abs() > 0.01 {
+                                horiz_stroke_indices.push(tok_idx);
+                            }
+                        }
+                        path_pts.clear();
+                    }
+                    "f" | "f*" => {
+                        fill_indices.push(tok_idx);
+                        path_pts.clear();
+                    }
+                    "sh" => {
+                        fill_indices.push(tok_idx);
+                    }
+                    "BT" if first_bt_index.is_none() => {
+                        first_bt_index = Some(tok_idx);
+                    }
+                    "n" | "B" | "B*" => path_pts.clear(),
+                    _ => {}
+                }
+                ops_buf.clear();
+            }
+            other => ops_buf.push(other.clone()),
+        }
+    }
+    let last_fill = *fill_indices.last().expect("expected cell fill ops");
+    let first_vert = *vert_stroke_indices
+        .first()
+        .expect("expected vertical colRule strokes");
+    let last_vert = *vert_stroke_indices.last().unwrap();
+    let first_horiz = *horiz_stroke_indices
+        .first()
+        .expect("expected horizontal rule strokes");
+    let last_horiz = *horiz_stroke_indices.last().unwrap();
+    let first_bt = first_bt_index.expect("expected text BT op");
+    assert!(
+        last_fill < first_vert,
+        "all cell fills ({last_fill}) must paint before vertical colRules ({first_vert})"
+    );
+    assert!(
+        last_vert < first_horiz,
+        "all vertical colRules ({last_vert}) must paint before horizontal rules ({first_horiz})"
+    );
+    assert!(
+        last_horiz < first_bt,
+        "all horizontal rules ({last_horiz}) must paint before cell text ({first_bt})"
+    );
+
+    // 3. Verify exact dash arrays (`[4w 2w]`, `[w 2w]`), Double two-line coordinates (`gap == 0` and `gap == 1.5`),
+    //    and segmented vertical colRule skipping `colSpan > 1` rows.
+    let segs0 = extract_page_stroked_segments(&parsed, pages[0]);
+
+    // Dashed headerRowRule (`weight = 0.5` -> `[2.0, 1.0]`, phase `0.0`).
+    let dashed_seg = segs0
+        .iter()
+        .find(|s| {
+            (s.y1 - s.y2).abs() < 0.001
+                && (s.x2 - s.x1 - 300.0).abs() < 0.05
+                && s.dash.as_ref().is_some_and(|(arr, phase)| {
+                    arr.len() == 2
+                        && (arr[0] - 2.0).abs() < 0.001
+                        && (arr[1] - 1.0).abs() < 0.001
+                        && phase.abs() < 0.001
+                })
+        })
+        .expect("expected dashed headerRowRule with [4w 2w] = [2.0 1.0]");
+    assert_approx(dashed_seg.line_width, 0.5, 0.001, "dashed weight");
+
+    // Dotted rowRule (`weight = 0.5` -> `[0.5, 1.0]`, phase `0.0`).
+    let dotted_seg = segs0
+        .iter()
+        .find(|s| {
+            (s.y1 - s.y2).abs() < 0.001
+                && (s.x2 - s.x1 - 300.0).abs() < 0.05
+                && s.dash.as_ref().is_some_and(|(arr, phase)| {
+                    arr.len() == 2
+                        && (arr[0] - 0.5).abs() < 0.001
+                        && (arr[1] - 1.0).abs() < 0.001
+                        && phase.abs() < 0.001
+                })
+        })
+        .expect("expected dotted rowRule with [w 2w] = [0.5 1.0]");
+    assert_approx(dotted_seg.line_width, 0.5, 0.001, "dotted weight");
+
+    // Double subtotalTop (`gap == 0.0`, `weight == 0.5`): two solid strokes at `origin + 0.25` and `origin + 0.75`.
+    let sub_rule = lo_tbl
+        .horizontal_rules
+        .iter()
+        .find(|r| r.boundary_index == 5)
+        .expect("expected subtotalTop boundary 5");
+    let sub_origin = ty + sub_rule.y.get();
+    for (idx, expected_y) in [sub_origin + 0.25, sub_origin + 0.75]
+        .into_iter()
+        .enumerate()
+    {
+        assert!(
+            segs0.iter().any(|s| {
+                (s.y1 - expected_y).abs() < 0.005
+                    && (s.y2 - expected_y).abs() < 0.005
+                    && (s.x1 - tx).abs() < 0.01
+                    && (s.x2 - (tx + 300.0)).abs() < 0.05
+                    && (s.line_width - 0.5).abs() < 0.001
+                    && s.dash.is_none()
+            }),
+            "missing Double(gap=0) line {idx} at y={expected_y}"
+        );
+    }
+
+    // Double totalBottom (`gap == 1.5`, `weight == 0.5`): two solid strokes at `origin + 0.25` and `origin + 2.25`.
+    let tot_rule = lo_tbl
+        .horizontal_rules
+        .iter()
+        .find(|r| r.boundary_index == 7)
+        .expect("expected totalBottom boundary 7");
+    let tot_origin = ty + tot_rule.y.get();
+    for (idx, expected_y) in [tot_origin + 0.25, tot_origin + 2.25]
+        .into_iter()
+        .enumerate()
+    {
+        assert!(
+            segs0.iter().any(|s| {
+                (s.y1 - expected_y).abs() < 0.005
+                    && (s.y2 - expected_y).abs() < 0.005
+                    && (s.x1 - tx).abs() < 0.01
+                    && (s.x2 - (tx + 300.0)).abs() < 0.05
+                    && (s.line_width - 0.5).abs() < 0.001
+                    && s.dash.is_none()
+            }),
+            "missing Double(gap=1.5) line {idx} at y={expected_y}"
+        );
+    }
+
+    // Vertical colRule segmentation: boundary 1 (between col 1 & col 2) is crossed by header 0 (`colSpan: 2`)
+    // AND section row 4 (`colSpan: 3`), so it emits 2 separate vertical segments (rows 1..=3 and rows 5..=6).
+    let boundary1_x = tx + lo_tbl.col_ends[1].get() + 0.25;
+    let boundary1_segs: Vec<_> = segs0
+        .iter()
+        .filter(|s| (s.x1 - boundary1_x).abs() < 0.01 && (s.x2 - boundary1_x).abs() < 0.01)
+        .collect();
+    assert_eq!(
+        boundary1_segs.len(),
+        2,
+        "expected boundary 1 colRule split into 2 segments around colSpan>1 rows, got {boundary1_segs:?}"
+    );
+    // First segment starts at row 1 (header row 1, skipping header row 0's colSpan=2).
+    assert_approx(
+        boundary1_segs[0].y1,
+        ty + lo_tbl.rows[1].y.get(),
+        0.01,
+        "colRule segment 0 y1",
+    );
+    assert_approx(
+        boundary1_segs[0].y2,
+        ty + lo_tbl.rows[3].y.get() + lo_tbl.rows[3].height.get(),
+        0.01,
+        "colRule segment 0 y2",
+    );
+    // Second segment starts at row 5 (subtotal, skipping section row 4's colSpan=3).
+    assert_approx(
+        boundary1_segs[1].y1,
+        ty + lo_tbl.rows[5].y.get(),
+        0.01,
+        "colRule segment 1 y1",
+    );
+    assert_approx(
+        boundary1_segs[1].y2,
+        ty + lo_tbl.rows[6].y.get() + lo_tbl.rows[6].height.get(),
+        0.01,
+        "colRule segment 1 y2",
+    );
+
+    // 4. Verify extracted text & multi-line external + internal link annotations on page 0.
+    let p0_text = parsed.extract_page_text(pages[0]);
+    for expected in [
+        "Line Item",
+        "FY24-FY25",
+        "North America",
+        "1,111.00",
+        "8,888.00",
+        "Total",
+    ] {
+        assert!(
+            p0_text.contains(expected),
+            "missing {expected:?} in {p0_text:?}"
+        );
+    }
+    let p0_links = parsed.page_link_annotations(pages[0]);
+    let ext_links: Vec<_> = p0_links
+        .iter()
+        .filter(|a| a.target == ParsedLinkTarget::Uri("https://example.com/financials".to_owned()))
+        .collect();
+    assert!(
+        ext_links.len() >= 2,
+        "expected wrapped external table cell link to emit >= 2 per-line URI annotations, got {ext_links:?}"
+    );
+    assert!(
+        p0_links
+            .iter()
+            .any(|a| a.target == ParsedLinkTarget::NamedDest("notes".to_owned())),
+        "expected internal #notes link annotation in table cell, got {p0_links:?}"
+    );
+
+    // 5. Verify page 1 rounded clipped box + vertical Double colRule (`gap = 1.0`, two solid vertical lines).
+    let segs1 = extract_page_stroked_segments(&parsed, pages[1]);
+    let vert1: Vec<_> = segs1
+        .iter()
+        .filter(|s| (s.x1 - s.x2).abs() < 0.001 && (s.y2 - s.y1).abs() > 1.0)
+        .collect();
+    assert_eq!(
+        vert1.len(),
+        2,
+        "expected vertical Double colRule to emit 2 solid vertical lines, got {vert1:?}"
+    );
+    assert_approx(
+        (vert1[1].x1 - vert1[0].x1).abs(),
+        1.5, // weight (0.5) + gap (1.0)
+        0.01,
+        "vertical Double colRule center spacing",
+    );
+    let stream1 = parsed.page_content_stream(pages[1]);
+    assert!(
+        stream1.contains("W\nn"),
+        "expected rounded clip path `W n` around clipped table box"
+    );
+    let p1_links = parsed.page_link_annotations(pages[1]);
+    assert_eq!(p1_links.len(), 1);
+    assert_eq!(
+        p1_links[0].target,
+        ParsedLinkTarget::NamedDest("tables".to_owned())
+    );
+
+    // 6. Clipped overflowed table cell links: ClipBounds trims partially visible links and drops fully clipped ones;
+    //    simultaneously, `CompiledDocument::emit_pdf()` refuses the hard OVERFLOW via `EmitBlocked`.
+    let clip_overflow_spec = json!({
+        "defaultPageSize": { "width": 200.0, "height": 200.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "clipped",
+            "root": {
+                "type": "box",
+                "padding": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                "align": "start",
+                "valign": "start",
+                "child": {
+                    "type": "box",
+                    "width": 120.0,
+                    "height": 26.0,
+                    "radius": 4.0,
+                    "clip": true,
+                    "align": "stretch",
+                    "child": {
+                        "type": "table",
+                        "tableStyle": "doubleCol",
+                        "columns": [{ "width": { "type": "fr", "weight": 1.0 } }],
+                        "rows": [
+                            {
+                                "cells": [{
+                                    "runs": [{
+                                        "type": "link",
+                                        "href": "https://visible.example",
+                                        "runs": [{ "type": "text", "text": "Row 1" }]
+                                    }]
+                                }]
+                            },
+                            {
+                                "cells": [{
+                                    "runs": [{
+                                        "type": "link",
+                                        "href": "https://partially-clipped.example",
+                                        "runs": [{ "type": "text", "text": "Row 2" }]
+                                    }]
+                                }]
+                            },
+                            {
+                                "cells": [{
+                                    "runs": [{
+                                        "type": "link",
+                                        "href": "https://clipped-out.example",
+                                        "runs": [{ "type": "text", "text": "Row 3" }]
+                                    }]
+                                }]
+                            }
+                        ]
+                    }
+                }
+            }
+        }]
+    });
+    let clip_json = serde_json::to_string(&clip_overflow_spec).unwrap();
+    let compiled_overflow = compile(&clip_json, &fonts, &ImageAssets::new()).unwrap();
+    assert!(compiled_overflow.has_errors());
+    assert!(matches!(
+        compiled_overflow.emit_pdf(),
+        Err(F10Error::EmitBlocked { error_count }) if error_count == NonZeroUsize::new(1).unwrap()
+    ));
+
+    // Direct Pass 4 emit verifies ClipBounds clips row 2's protruding link to `[154..180]` (PDF bottom-up)
+    // and completely omits row 3's link outside `[20..46]` top-left.
+    let cv = ingest_json(&clip_json).unwrap();
+    let cb = bind_document(&cv, &fonts, &ImageAssets::new()).unwrap();
+    let cl = layout_document(&cb, &fonts);
+    let clip_pdf = emit_pdf(&cb, &cl.layout, &fonts).unwrap();
+    let clip_parsed = ParsedPdf::parse(&clip_pdf);
+    let clip_links = clip_parsed.page_link_annotations(clip_parsed.page_ids()[0]);
+    assert_eq!(
+        clip_links.len(),
+        2,
+        "row 1 visible + row 2 partially clipped; row 3 outside clip box must be omitted: {clip_links:?}"
+    );
+    assert_eq!(
+        clip_links[0].target,
+        ParsedLinkTarget::Uri("https://visible.example".to_owned())
+    );
+    assert_eq!(
+        clip_links[1].target,
+        ParsedLinkTarget::Uri("https://partially-clipped.example".to_owned())
+    );
+    assert!(clip_links[0].rect[1] >= 153.99 && clip_links[0].rect[3] <= 180.01);
+    assert_approx(
+        clip_links[1].rect[1],
+        154.0,
+        0.05,
+        "clipped row 2 link bottom",
+    );
+    assert_approx(clip_links[1].rect[3], 156.0, 0.05, "clipped row 2 link top");
+}
+
+#[test]
+fn s12_scenario_4_synthetic_table_emit_guards() {
+    use crate::compiler::bind::table::BoundTableBorder;
+    use crate::compiler::layout::table::LaidOutTable;
+
+    let fonts = default_latin_fonts();
+    let mut themes = base_themes();
+    themes["light"]["tableStyles"] = json!({
+        "fin": {
+            "cellPadding": { "top": 4.0, "right": 6.0, "bottom": 4.0, "left": 6.0 },
+            "textStyle": "body",
+            "baseFill": { "type": "solid", "color": "surface" },
+            "topRule": { "type": "solid", "weight": 1.0, "color": "ink" },
+            "colRule": { "type": "solid", "weight": 0.5, "color": "border" }
+        }
+    });
+
+    let tbl_spec = json!({
+        "defaultPageSize": { "width": 240.0, "height": 200.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "table",
+                "tableStyle": "fin",
+                "columns": [
+                    { "width": { "type": "fr", "weight": 1.0 } },
+                    { "width": { "type": "fr", "weight": 1.0 } }
+                ],
+                "rows": [{
+                    "cells": [
+                        {
+                            "runs": [{
+                                "type": "link",
+                                "href": "https://example.com",
+                                "runs": [{ "type": "text", "text": "A" }]
+                            }]
+                        },
+                        { "runs": [{ "type": "text", "text": "B" }] }
+                    ]
+                }]
+            }
+        }]
+    });
+    let tbl_val = ingest_json(&serde_json::to_string(&tbl_spec).unwrap()).unwrap();
+    let tbl_bound = bind_document(&tbl_val, &fonts, &ImageAssets::new()).unwrap();
+    let tbl_layout = layout_document(&tbl_bound, &fonts).layout;
+
+    // 1. BoundNode::Table with mismatched LaidOutNodeKind::Rule -> PdfEmitFailed.
+    let mut bad_kind = tbl_layout.clone();
+    bad_kind.nodes_mut()[0].kind = LaidOutNodeKind::Rule;
+    let err = emit_pdf(&tbl_bound, &bad_kind, &fonts).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::PdfEmitFailed);
+    assert!(
+        err.to_string()
+            .contains("layout kind mismatch for table node")
+    );
+
+    // 2. BoundNode::Text with mismatched LaidOutNodeKind::Table -> PdfEmitFailed.
+    let text_spec = json!({
+        "defaultPageSize": { "width": 200.0, "height": 200.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "text",
+                "textStyle": "body",
+                "runs": [{ "type": "text", "text": "Hi" }]
+            }
+        }]
+    });
+    let text_val = ingest_json(&serde_json::to_string(&text_spec).unwrap()).unwrap();
+    let text_bound = bind_document(&text_val, &fonts, &ImageAssets::new()).unwrap();
+    let mut text_bad = layout_document(&text_bound, &fonts).layout;
+    text_bad.nodes_mut()[0].kind = LaidOutNodeKind::Table(LaidOutTable {
+        col_starts: Vec::new(),
+        col_ends: Vec::new(),
+        tracks_total_width: Pt::ZERO,
+        rows: Vec::new(),
+        horizontal_rules: Vec::new(),
+        vertical_rules: Vec::new(),
+    });
+    let err = emit_pdf(&text_bound, &text_bad, &fonts).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::PdfEmitFailed);
+    assert!(
+        err.to_string()
+            .contains("layout kind mismatch for text node")
+    );
+
+    // 3. Table row count mismatch -> PdfEmitFailed.
+    let mut bad_rows = tbl_layout.clone();
+    let LaidOutNodeKind::Table(ref mut lo) = bad_rows.nodes_mut()[0].kind else {
+        panic!("expected table");
+    };
+    lo.rows.clear();
+    let err = emit_pdf(&tbl_bound, &bad_rows, &fonts).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::PdfEmitFailed);
+    assert!(err.to_string().contains("table row count mismatch"));
+
+    // 4. Table row cell count mismatch -> PdfEmitFailed.
+    let mut bad_cells = tbl_layout.clone();
+    let LaidOutNodeKind::Table(ref mut lo) = bad_cells.nodes_mut()[0].kind else {
+        panic!("expected table");
+    };
+    lo.rows[0].cells.pop();
+    let err = emit_pdf(&tbl_bound, &bad_cells, &fonts).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::PdfEmitFailed);
+    assert!(err.to_string().contains("table row 0 cell count mismatch"));
+
+    // 5. Cell fill rect overflows PDF coordinate space -> PdfEmitFailed without panicking.
+    let mut bad_cell_rect = tbl_layout.clone();
+    let LaidOutNodeKind::Table(ref mut lo) = bad_cell_rect.nodes_mut()[0].kind else {
+        panic!("expected table");
+    };
+    lo.rows[0].cells[0].rect = Rect::new(
+        Pt::new("x", f32::MAX).unwrap(),
+        Pt::ZERO,
+        Pt::new("w", f32::MAX).unwrap(),
+        Pt::new("h", 10.0).unwrap(),
+    )
+    .unwrap();
+    let err = emit_pdf(&tbl_bound, &bad_cell_rect, &fonts).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::PdfEmitFailed);
+    assert!(err.to_string().contains("table cell fill rect"));
+
+    // 6. Vertical border band overflows PDF coordinate space -> PdfEmitFailed.
+    let mut bad_vrule = tbl_layout.clone();
+    let LaidOutNodeKind::Table(ref mut lo) = bad_vrule.nodes_mut()[0].kind else {
+        panic!("expected table");
+    };
+    lo.vertical_rules[0].y_end = Pt::new("y", f32::MAX).unwrap();
+    let err = emit_pdf(&tbl_bound, &bad_vrule, &fonts).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::PdfEmitFailed);
+    assert!(err.to_string().contains("table vertical border band"));
+
+    // 7. Horizontal border band overflows PDF coordinate space -> PdfEmitFailed.
+    let mut bad_hrule = tbl_layout.clone();
+    let LaidOutNodeKind::Table(ref mut lo) = bad_hrule.nodes_mut()[0].kind else {
+        panic!("expected table");
+    };
+    lo.horizontal_rules[0].width = Pt::new("w", f32::MAX).unwrap();
+    let err = emit_pdf(&tbl_bound, &bad_hrule, &fonts).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::PdfEmitFailed);
+    assert!(err.to_string().contains("table horizontal border band"));
+
+    // 8. Dashed table border weight overflow (`4 * w` overflows f32) -> PdfEmitFailed.
+    let mut bad_dash = tbl_layout.clone();
+    let LaidOutNodeKind::Table(ref mut lo) = bad_dash.nodes_mut()[0].kind else {
+        panic!("expected table");
+    };
+    lo.horizontal_rules[0].border = BoundTableBorder::Dashed {
+        weight: Pt::positive("w", 1.0e38).unwrap(),
+        color: crate::spec::Rgba {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 255,
+        },
+    };
+    let err = emit_pdf(&tbl_bound, &bad_dash, &fonts).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::PdfEmitFailed);
+
+    // 9. Table origin near f32::MAX overflows page bounding box -> PdfEmitFailed.
+    let mut bad_origin = tbl_layout.clone();
+    bad_origin.nodes_mut()[0].rect = Rect::new(
+        Pt::new("x", f32::MAX).unwrap(),
+        Pt::ZERO,
+        Pt::new("w", 100.0).unwrap(),
+        Pt::new("h", 40.0).unwrap(),
+    )
+    .unwrap();
+    let err = emit_pdf(&tbl_bound, &bad_origin, &fonts).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::PdfEmitFailed);
+    assert!(
+        err.to_string().contains("overflows page bounding box"),
+        "unexpected error for bad_origin: {err}"
+    );
+
+    // 9b. Table cell text origin overflows f32 (`f32::MAX` + `f32::MAX`) -> PdfEmitFailed.
+    let mut bad_text_origin = tbl_layout.clone();
+    bad_text_origin.nodes_mut()[0].rect = Rect::new(
+        Pt::new("x", f32::MAX).unwrap(),
+        Pt::ZERO,
+        Pt::new("w", 100.0).unwrap(),
+        Pt::new("h", 40.0).unwrap(),
+    )
+    .unwrap();
+    let mut no_fill_bound = tbl_bound.clone();
+    if let BoundNode::Table(ref mut bt) = no_fill_bound.nodes_mut()[0].kind {
+        for row in &mut bt.rows {
+            for cell in &mut row.cells {
+                cell.fill = None;
+            }
+        }
+    }
+    let LaidOutNodeKind::Table(ref mut lo) = bad_text_origin.nodes_mut()[0].kind else {
+        panic!("expected table");
+    };
+    lo.horizontal_rules.clear();
+    lo.vertical_rules.clear();
+    lo.rows[0].cells[0].text_origin.x = Pt::new("x", f32::MAX).unwrap();
+    let err = emit_pdf(&no_fill_bound, &bad_text_origin, &fonts).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::PdfEmitFailed);
+    assert!(
+        err.to_string().contains("table cell text origin"),
+        "unexpected error for bad_text_origin: {err}"
+    );
+
+    // 10. Out-of-bounds cell glyph run_index -> PdfEmitFailed.
+    let mut bad_run = tbl_layout.clone();
+    let LaidOutNodeKind::Table(ref mut lo) = bad_run.nodes_mut()[0].kind else {
+        panic!("expected table");
+    };
+    lo.rows[0].cells[0].paragraph.lines[0].glyph_runs[0].run_index = 99;
+    let err = emit_pdf(&tbl_bound, &bad_run, &fonts).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::PdfEmitFailed);
+    assert!(err.to_string().contains("out of bounds"));
+
+    // 11. Out-of-bounds cell link_index -> PdfEmitFailed.
+    let mut bad_link = tbl_layout;
+    let LaidOutNodeKind::Table(ref mut lo) = bad_link.nodes_mut()[0].kind else {
+        panic!("expected table");
+    };
+    lo.rows[0].cells[0].paragraph.lines[0].link_spans[0].link_index = 99;
+    let err = emit_pdf(&tbl_bound, &bad_link, &fonts).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::PdfEmitFailed);
+    assert!(err.to_string().contains("link index"));
 }
