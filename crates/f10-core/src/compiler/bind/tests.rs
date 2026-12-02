@@ -1,20 +1,25 @@
 //! Exhaustive Pass 2 bind & hydrate test suite covering Scenarios 1–6.
 
+use std::num::NonZeroU32;
+
 use f10_fonts::DEFAULT_LATIN_FONTS;
 use serde_json::{Value, json};
 
 use crate::compiler::bind::{
     BoundBoxStroke, BoundBoxStrokeSides, BoundDocument, BoundFill, BoundFontFamily, BoundFontStack,
-    BoundGradientStop, BoundLinkTarget, BoundNode, BoundRunStyle, BoundStrokeSide, BoundTextRun,
+    BoundGradientStop, BoundListMarker, BoundNode, BoundRunStyle, BoundStrokeSide, BoundTextRun,
     FontStackId, bind_document,
 };
 use crate::compiler::ingest::{
-    ValidatedEdges, ValidatedGradientPoint, ValidatedSlotSize, ingest_json,
+    ValidatedColumnTrack, ValidatedEdges, ValidatedGradientPoint, ValidatedGridItems,
+    ValidatedLayerItem, ValidatedLinkTarget, ValidatedPinnedGridItem, ValidatedRowTrack,
+    ValidatedSlotSize, ingest_json,
 };
 use crate::error::{ErrorCode, F10Error};
 use crate::fonts::FontSet;
 use crate::geometry::{Pt, Size};
 use crate::id::NodeId;
+use crate::images::ImageAssets;
 use crate::spec::{Align, Direction, Justify, Rgba, StrokeStyle, TextAlign};
 
 fn default_latin_fonts() -> FontSet {
@@ -34,9 +39,17 @@ fn rgba(r: u8, g: u8, b: u8, a: u8) -> Rgba {
 }
 
 fn bind_value(value: &Value, fonts: &FontSet) -> Result<BoundDocument, F10Error> {
+    bind_value_with_images(value, fonts, &ImageAssets::new())
+}
+
+fn bind_value_with_images(
+    value: &Value,
+    fonts: &FontSet,
+    images: &ImageAssets,
+) -> Result<BoundDocument, F10Error> {
     let raw = serde_json::to_string(value).unwrap();
     let validated = ingest_json(&raw).unwrap();
-    bind_document(&validated, fonts)
+    bind_document(&validated, fonts, images)
 }
 
 fn two_theme_base_doc(pages: Value) -> Value {
@@ -273,7 +286,7 @@ fn scenario_1_static_page_tokens_and_run_coalescing() {
     };
     assert_eq!(
         exec_text.links,
-        vec![BoundLinkTarget::External(
+        vec![ValidatedLinkTarget::External(
             "https://example.com/exec".to_owned()
         )]
     );
@@ -940,9 +953,9 @@ fn scenario_3_inline_cascading_link_identity_and_empty_run_hygiene() {
     assert_eq!(
         t1.links,
         vec![
-            BoundLinkTarget::External("https://a.example".to_owned()),
-            BoundLinkTarget::External("https://same.example".to_owned()),
-            BoundLinkTarget::External("https://same.example".to_owned()),
+            ValidatedLinkTarget::External("https://a.example".to_owned()),
+            ValidatedLinkTarget::External("https://same.example".to_owned()),
+            ValidatedLinkTarget::External("https://same.example".to_owned()),
         ]
     );
     assert_eq!(
@@ -1068,7 +1081,7 @@ fn scenario_3_inline_cascading_link_identity_and_empty_run_hygiene() {
     assert_eq!(t2.base_style, t2_base);
     assert_eq!(
         t2.links,
-        vec![BoundLinkTarget::External(
+        vec![ValidatedLinkTarget::External(
             "https://no-underline.example".to_owned()
         )]
     );
@@ -1188,8 +1201,8 @@ fn scenario_3_adjacent_links_with_identical_style_and_href_do_not_coalesce() {
     assert_eq!(
         text.links,
         vec![
-            BoundLinkTarget::External("https://example.com".to_owned()),
-            BoundLinkTarget::External("https://example.com".to_owned()),
+            ValidatedLinkTarget::External("https://example.com".to_owned()),
+            ValidatedLinkTarget::External("https://example.com".to_owned()),
         ]
     );
 }
@@ -1253,9 +1266,10 @@ fn scenario_4_hermetic_font_stack_case_folding_and_deterministic_interning() {
     }"##;
 
     let validated = ingest_json(raw).unwrap();
+    let images = ImageAssets::new();
 
-    let bound_a = bind_document(&validated, &fonts).unwrap();
-    let bound_b = bind_document(&validated, &fonts).unwrap();
+    let bound_a = bind_document(&validated, &fonts, &images).unwrap();
+    let bound_b = bind_document(&validated, &fonts, &images).unwrap();
     assert_eq!(bound_a, bound_b);
 
     let expected_sans_faces = fonts.family_faces("Instrument Sans").unwrap().to_vec();
@@ -1479,8 +1493,9 @@ fn scenario_5_fail_fast_unknown_font_family_and_deterministic_ordering() {
         "pages": [{ "type": "page" }]
     }"#;
     let validated = ingest_json(multi_fail_json).unwrap();
-    let err1 = bind_document(&validated, &fonts).unwrap_err();
-    let err2 = bind_document(&validated, &fonts).unwrap_err();
+    let images = ImageAssets::new();
+    let err1 = bind_document(&validated, &fonts, &images).unwrap_err();
+    let err2 = bind_document(&validated, &fonts, &images).unwrap_err();
     assert_eq!(err1.to_string(), err2.to_string());
     assert_eq!(
         err1.ast_path(),
@@ -1582,4 +1597,922 @@ fn scenario_6_minimal_theme_with_empty_fonts_map_succeeds_on_empty_font_set() {
     assert_eq!(rule_node.weight, pt(0.75));
     assert_eq!(rule_node.color, rgba(0x0f, 0x17, 0x2a, 0xff));
     assert_eq!(rule_node.style, StrokeStyle::Dotted);
+}
+
+// -----------------------------------------------------------------------------
+// S07 Scenario 2 (Pass 2): Grid zero-duplication forwarding & lexical themes
+// -----------------------------------------------------------------------------
+
+#[test]
+fn s07_grid_pass2_forwards_validated_grid_and_resolves_lexical_child_themes() {
+    let fonts = default_latin_fonts();
+    let doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "id": "grid-page",
+            "theme": "dark",
+            "root": {
+                "type": "grid",
+                "label": "exhibit-grid",
+                "columns": [
+                    { "type": "pt", "value": 120.0 },
+                    { "type": "fr", "weight": 1.0 }
+                ],
+                "rows": [
+                    { "type": "auto" },
+                    { "type": "fr", "weight": 1.0 }
+                ],
+                "colGap": 12.0,
+                "rowGap": 8.0,
+                "align": "stretch",
+                "valign": "end",
+                "children": [
+                    {
+                        "col": 0,
+                        "row": 0,
+                        "node": {
+                            "type": "text",
+                            "textStyle": "body",
+                            "runs": [{ "type": "text", "text": "Dark cell" }]
+                        }
+                    },
+                    {
+                        "col": 1,
+                        "row": 1,
+                        "node": {
+                            "type": "box",
+                            "theme": "light",
+                            "fill": { "type": "solid", "color": "lightOnly" },
+                            "child": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "Light override" }]
+                            }
+                        }
+                    }
+                ]
+            }
+        }
+    ]));
+
+    let bound = bind_value(&doc, &fonts).unwrap();
+    assert_eq!(bound.node_count(), 4);
+
+    let grid_indexed = bound.node(NodeId::new(0)).unwrap();
+    assert_eq!(grid_indexed.ast_path, "pages[0].root");
+    assert_eq!(grid_indexed.label.as_deref(), Some("exhibit-grid"));
+    assert_eq!(grid_indexed.active_theme.as_str(), "dark");
+    let BoundNode::Grid(bound_grid) = &grid_indexed.kind else {
+        panic!("expected BoundNode::Grid at node 0");
+    };
+    assert_eq!(
+        bound_grid.columns,
+        vec![
+            ValidatedColumnTrack::Pt(pt(120.0)),
+            ValidatedColumnTrack::Fr(1.0),
+        ]
+    );
+    assert_eq!(
+        bound_grid.rows,
+        Some(vec![ValidatedRowTrack::Auto, ValidatedRowTrack::Fr(1.0)])
+    );
+    assert_eq!(bound_grid.col_gap, pt(12.0));
+    assert_eq!(bound_grid.row_gap, pt(8.0));
+    assert_eq!(bound_grid.align, Align::Stretch);
+    assert_eq!(bound_grid.valign, Align::End);
+    assert_eq!(
+        bound_grid.items,
+        ValidatedGridItems::Pinned(vec![
+            ValidatedPinnedGridItem {
+                col: 0,
+                row: 0,
+                col_span: NonZeroU32::new(1).unwrap(),
+                row_span: NonZeroU32::new(1).unwrap(),
+                node: NodeId::new(1),
+            },
+            ValidatedPinnedGridItem {
+                col: 1,
+                row: 1,
+                col_span: NonZeroU32::new(1).unwrap(),
+                row_span: NonZeroU32::new(1).unwrap(),
+                node: NodeId::new(2),
+            },
+        ])
+    );
+
+    // Child 0 inherited dark theme (`ink` = #f8fafc, size = 11pt).
+    let BoundNode::Text(dark_text) = &bound.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected dark text at node 1");
+    };
+    assert_eq!(dark_text.base_style.color, rgba(0xf8, 0xfa, 0xfc, 0xff));
+    assert_eq!(dark_text.base_style.size, pt(11.0));
+
+    // Child 1 switched back to light theme (`lightOnly` = #e5e7eb, `ink` = #111827, size = 10pt).
+    let BoundNode::Box(light_box) = &bound.node(NodeId::new(2)).unwrap().kind else {
+        panic!("expected light box at node 2");
+    };
+    assert_eq!(
+        light_box.fill,
+        Some(BoundFill::Solid(rgba(0xe5, 0xe7, 0xeb, 0xff)))
+    );
+    let BoundNode::Text(light_text) = &bound.node(NodeId::new(3)).unwrap().kind else {
+        panic!("expected light text at node 3");
+    };
+    assert_eq!(light_text.base_style.color, rgba(0x11, 0x18, 0x27, 0xff));
+    assert_eq!(light_text.base_style.size, pt(10.0));
+}
+
+#[test]
+fn s08_pass2_forwards_bookmarks_layer_themes_and_hydrates_internal_page_links() {
+    let fonts = default_latin_fonts();
+    let doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "id": "cover",
+            "pageNumber": "i",
+            "bookmark": "  Cover — 概览  ",
+            "theme": "dark",
+            "root": {
+                "type": "layer",
+                "label": "cover-layer",
+                "children": [
+                    {
+                        "align": "stretch",
+                        "valign": "end",
+                        "inset": { "top": 0.0, "right": 24.0, "bottom": 32.0, "left": 24.0 },
+                        "node": {
+                            "type": "text",
+                            "textStyle": "body",
+                            "runs": [
+                                {
+                                    "type": "link",
+                                    "href": "#summary",
+                                    "runs": [
+                                        { "type": "text", "text": "Jump to p." },
+                                        { "type": "pageRef", "targetId": "summary" }
+                                    ]
+                                },
+                                {
+                                    "type": "link",
+                                    "href": "#summary",
+                                    "runs": []
+                                },
+                                {
+                                    "type": "link",
+                                    "href": "#summary",
+                                    "runs": [{ "type": "text", "text": "" }]
+                                },
+                                {
+                                    "type": "link",
+                                    "href": "#summary",
+                                    "runs": [{ "type": "text", "text": "Again" }]
+                                },
+                                {
+                                    "type": "link",
+                                    "href": "#cover",
+                                    "runs": [{ "type": "text", "text": "Self" }]
+                                }
+                            ]
+                        }
+                    },
+                    {
+                        "align": "end",
+                        "valign": "start",
+                        "node": {
+                            "type": "box",
+                            "theme": "light",
+                            "fill": { "type": "solid", "color": "lightOnly" },
+                            "child": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "Badge" }]
+                            }
+                        }
+                    }
+                ]
+            }
+        },
+        {
+            "type": "page",
+            "id": "summary",
+            "pageNumber": "A-2",
+            "bookmark": "Summary",
+            "root": {
+                "type": "text",
+                "textStyle": "body",
+                "runs": [
+                    {
+                        "type": "link",
+                        "href": "#cover",
+                        "runs": [{ "type": "text", "text": "Back to Cover" }]
+                    },
+                    {
+                        "type": "link",
+                        "href": "https://example.com/report",
+                        "runs": [{ "type": "text", "text": "External" }]
+                    }
+                ]
+            }
+        },
+        {
+            "type": "page",
+            "id": "unbookmarked"
+        }
+    ]));
+
+    let bound = bind_value(&doc, &fonts).unwrap();
+
+    // Bookmarks forward verbatim (WYSIWYG).
+    assert_eq!(bound.pages[0].bookmark.as_deref(), Some("  Cover — 概览  "));
+    assert_eq!(bound.pages[1].bookmark.as_deref(), Some("Summary"));
+    assert_eq!(bound.pages[2].bookmark, None);
+
+    // Layer node preserves items, insets, and scoped child theme overrides.
+    let layer_indexed = bound.node(NodeId::new(0)).unwrap();
+    assert_eq!(layer_indexed.ast_path, "pages[0].root");
+    assert_eq!(layer_indexed.label.as_deref(), Some("cover-layer"));
+    assert_eq!(layer_indexed.active_theme.as_str(), "dark");
+    let BoundNode::Layer(bound_layer) = &layer_indexed.kind else {
+        panic!("expected BoundNode::Layer at node 0");
+    };
+    assert_eq!(
+        bound_layer.children,
+        vec![
+            ValidatedLayerItem {
+                align: Align::Stretch,
+                valign: Align::End,
+                inset: ValidatedEdges {
+                    top: Pt::ZERO,
+                    right: pt(24.0),
+                    bottom: pt(32.0),
+                    left: pt(24.0),
+                },
+                node: NodeId::new(1),
+            },
+            ValidatedLayerItem {
+                align: Align::End,
+                valign: Align::Start,
+                inset: ValidatedEdges::ZERO,
+                node: NodeId::new(2),
+            },
+        ]
+    );
+
+    // Page 0 internal links: pageRef hydrated inside link, empty links omitted,
+    // adjacent identical `#summary` links kept distinct, linkColor/linkUnderline applied.
+    let BoundNode::Text(cover_text) = &bound.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected text at node 1");
+    };
+    let dark_link_style = BoundRunStyle {
+        color: rgba(0x38, 0xbd, 0xf8, 0xff), // dark theme accent (linkColor)
+        underline: true,                     // dark theme body has linkUnderline: true
+        ..cover_text.base_style
+    };
+    assert_eq!(
+        cover_text.links,
+        vec![
+            ValidatedLinkTarget::InternalPage {
+                target_id: crate::spec::PageId::new_unchecked("summary".to_owned()),
+                target_page_index: 1,
+            },
+            ValidatedLinkTarget::InternalPage {
+                target_id: crate::spec::PageId::new_unchecked("summary".to_owned()),
+                target_page_index: 1,
+            },
+            ValidatedLinkTarget::InternalPage {
+                target_id: crate::spec::PageId::new_unchecked("cover".to_owned()),
+                target_page_index: 0,
+            },
+        ]
+    );
+    assert_eq!(
+        cover_text.runs,
+        vec![
+            BoundTextRun {
+                text: "Jump to p.A-2".to_owned(),
+                style: dark_link_style,
+                link_index: Some(0),
+            },
+            BoundTextRun {
+                text: "Again".to_owned(),
+                style: dark_link_style,
+                link_index: Some(1),
+            },
+            BoundTextRun {
+                text: "Self".to_owned(),
+                style: dark_link_style,
+                link_index: Some(2),
+            },
+        ]
+    );
+
+    // Child 1 inside dark layer overrode back to light theme.
+    let BoundNode::Box(badge_box) = &bound.node(NodeId::new(2)).unwrap().kind else {
+        panic!("expected box at node 2");
+    };
+    assert_eq!(
+        badge_box.fill,
+        Some(BoundFill::Solid(rgba(0xe5, 0xe7, 0xeb, 0xff)))
+    );
+    let BoundNode::Text(badge_text) = &bound.node(NodeId::new(3)).unwrap().kind else {
+        panic!("expected text at node 3");
+    };
+    assert_eq!(badge_text.base_style.color, rgba(0x11, 0x18, 0x27, 0xff));
+
+    // Page 1 (light theme): backward `#cover` link gets linkColor + linkUnderline: true alongside external link.
+    let BoundNode::Text(summary_text) = &bound.node(NodeId::new(4)).unwrap().kind else {
+        panic!("expected text at node 4");
+    };
+    let light_link_style = BoundRunStyle {
+        color: rgba(0x25, 0x63, 0xeb, 0xff),
+        underline: true,
+        ..summary_text.base_style
+    };
+    assert_eq!(
+        summary_text.links,
+        vec![
+            ValidatedLinkTarget::InternalPage {
+                target_id: crate::spec::PageId::new_unchecked("cover".to_owned()),
+                target_page_index: 0,
+            },
+            ValidatedLinkTarget::External("https://example.com/report".to_owned()),
+        ]
+    );
+    assert_eq!(
+        summary_text.runs,
+        vec![
+            BoundTextRun {
+                text: "Back to Cover".to_owned(),
+                style: light_link_style,
+                link_index: Some(0),
+            },
+            BoundTextRun {
+                text: "External".to_owned(),
+                style: light_link_style,
+                link_index: Some(1),
+            },
+        ]
+    );
+}
+
+#[test]
+fn s09_list_theme_scoping_marker_color_lattice_and_recursive_inline_binding() {
+    let fonts = default_latin_fonts();
+    // Lattice 1: markerColor wins over markerTextStyle.color, color, textStyle.color.
+    let disc_list_node = json!({
+        "type": "list",
+        "textStyle": "body",
+        "color": "muted",
+        "marker": { "type": "disc", "size": 4.0 },
+        "markerColor": "accent",
+        "markerTextStyle": "markerBold",
+        "indent": 12.0,
+        "subIndent": 16.0,
+        "itemGap": 3.0,
+        "items": [
+            {
+                "runs": [
+                    { "type": "text", "text": "Page " },
+                    { "type": "pageNumber" },
+                    { "type": "text", "text": "/" },
+                    { "type": "totalPages" },
+                    { "type": "text", "text": " -> " },
+                    { "type": "pageRef", "targetId": "appendix" }
+                ],
+                "children": [
+                    {
+                        "runs": [
+                            { "type": "strong", "runs": [{ "type": "text", "text": "B" }] },
+                            { "type": "emph", "runs": [{ "type": "text", "text": "I" }] },
+                            { "type": "sup", "runs": [{ "type": "text", "text": "1" }] },
+                            {
+                                "type": "span",
+                                "style": { "fontRole": "mono", "color": "#ff0000", "tnum": true },
+                                "runs": [{ "type": "text", "text": "42" }]
+                            },
+                            {
+                                "type": "link",
+                                "href": "https://example.com/empty",
+                                "runs": []
+                            },
+                            {
+                                "type": "link",
+                                "href": "https://example.com/a",
+                                "runs": [{ "type": "text", "text": "Ext" }]
+                            },
+                            {
+                                "type": "link",
+                                "href": "#appendix",
+                                "runs": [{ "type": "text", "text": "Int" }]
+                            }
+                        ]
+                    }
+                ]
+            }
+        ]
+    });
+    // Lattice 2: markerColor omitted, markerTextStyle set -> markerTextStyle.color wins over list.color.
+    // Also verifies Number inherits markerTextStyle font_stack, size, weight, tnum, leading.
+    let number_list_node = json!({
+        "type": "list",
+        "textStyle": "body",
+        "color": "muted",
+        "marker": { "type": "number", "start": 2, "suffix": ")" },
+        "markerTextStyle": "markerBold",
+        "indent": 18.0,
+        "subIndent": 16.0,
+        "items": [
+            {
+                "runs": [
+                    {
+                        "type": "link",
+                        "href": "https://example.com/item0",
+                        "runs": [{ "type": "text", "text": "First" }]
+                    }
+                ],
+                "children": [
+                    {
+                        "runs": [
+                            {
+                                "type": "link",
+                                "href": "#cover",
+                                "runs": [{ "type": "text", "text": "Back" }]
+                            }
+                        ]
+                    }
+                ]
+            }
+        ]
+    });
+    // Lattice 3: markerColor & markerTextStyle omitted -> list.color wins over textStyle.color.
+    let square_list_node = json!({
+        "type": "list",
+        "textStyle": "body",
+        "color": "muted",
+        "marker": { "type": "square", "size": 3.5 },
+        "indent": 10.0,
+        "subIndent": 12.0,
+        "items": [{ "runs": [{ "type": "text", "text": "Muted" }] }]
+    });
+    // Lattice 4: all optional overrides omitted -> textStyle.color.
+    let dash_list_node = json!({
+        "type": "list",
+        "textStyle": "body",
+        "marker": { "type": "dash", "width": 6.0, "thickness": 1.0 },
+        "indent": 10.0,
+        "subIndent": 12.0,
+        "items": [{ "runs": [{ "type": "text", "text": "Default ink" }] }]
+    });
+    // Scoped box.theme switching to `dark` resolves dark textStyle, dark colors, and dark font_stack.
+    let dark_box_node = json!({
+        "type": "box",
+        "theme": "dark",
+        "child": {
+            "type": "list",
+            "textStyle": "body",
+            "marker": { "type": "number" },
+            "markerColor": "darkOnly",
+            "indent": 16.0,
+            "subIndent": 16.0,
+            "items": [
+                {
+                    "runs": [
+                        { "type": "text", "text": "Dark item " },
+                        { "type": "pageRef", "targetId": "appendix" }
+                    ]
+                }
+            ]
+        }
+    });
+
+    let mut doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "id": "cover",
+            "pageNumber": "I",
+            "root": {
+                "type": "stack",
+                "children": [
+                    { "node": disc_list_node },
+                    { "node": number_list_node },
+                    { "node": square_list_node },
+                    { "node": dash_list_node },
+                    { "node": dark_box_node }
+                ]
+            }
+        },
+        {
+            "type": "page",
+            "id": "appendix",
+            "pageNumber": "A-1"
+        }
+    ]));
+
+    // Add a distinct `markerBold` text style to `light` theme to distinguish every lattice tier.
+    doc["themes"]["light"]["textStyles"]["markerBold"] = json!({
+        "fontRole": "mono",
+        "size": 12.0,
+        "weight": 700,
+        "italic": true,
+        "leading": 16.0,
+        "letterSpacing": 0.5,
+        "color": "strong",
+        "tnum": true
+    });
+
+    let raw = serde_json::to_string(&doc).unwrap();
+    let validated = ingest_json(&raw).unwrap();
+    let bound = bind_document(&validated, &fonts, &ImageAssets::new()).unwrap();
+
+    // Exact 1:1 NodeId preservation:
+    // 0=stack, 1=disc list, 2=number list, 3=square list, 4=dash list, 5=dark box, 6=dark number list.
+    assert_eq!(bound.node_count(), validated.node_count());
+    assert_eq!(bound.node_count(), 7);
+    for (v_node, b_node) in validated.nodes().iter().zip(bound.nodes().iter()) {
+        assert_eq!(v_node.id, b_node.id);
+        assert_eq!(v_node.ast_path, b_node.ast_path);
+        assert_eq!(v_node.active_theme, b_node.active_theme);
+    }
+
+    let light_theme = &bound.themes["light"];
+    let dark_theme = &bound.themes["dark"];
+    let light_sans = light_theme.fonts["sans"];
+    let light_mono = light_theme.fonts["mono"];
+    let dark_sans = dark_theme.fonts["sans"];
+    assert_ne!(light_sans, light_mono);
+    assert_ne!(light_sans, dark_sans);
+
+    // Node 1: Lattice 1 (markerColor = accent #2563eb beats markerTextStyle.color #000000).
+    let BoundNode::List(list1) = &bound.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected BoundNode::List at node 1");
+    };
+    assert_eq!(list1.text_style.as_str(), "body");
+    assert_eq!(list1.leading, pt(14.0));
+    assert_eq!(list1.base_style.font_stack, light_sans);
+    assert_eq!(list1.base_style.color, rgba(0x6b, 0x72, 0x80, 0xff)); // muted
+    assert_eq!(
+        list1.marker,
+        BoundListMarker::Disc {
+            size: pt(4.0),
+            color: rgba(0x25, 0x63, 0xeb, 0xff), // accent
+        }
+    );
+    assert_eq!(list1.indent, pt(12.0));
+    assert_eq!(list1.sub_indent, pt(16.0));
+    assert_eq!(list1.item_gap, pt(3.0));
+    // Item 0 coalesced static tokens: "Page I/2 -> A-1".
+    assert_eq!(list1.items.len(), 1);
+    assert!(list1.items[0].links.is_empty());
+    assert_eq!(list1.items[0].runs.len(), 1);
+    assert_eq!(list1.items[0].runs[0].text, "Page I/2 -> A-1");
+    assert_eq!(list1.items[0].runs[0].style, list1.base_style);
+
+    // Item 0 child 0: strong, emph, sup, span(mono, #ff0000, tnum), omitted empty link, external + internal links.
+    let child0 = &list1.items[0].children[0];
+    assert_eq!(
+        child0.links,
+        vec![
+            ValidatedLinkTarget::External("https://example.com/a".to_owned()),
+            ValidatedLinkTarget::InternalPage {
+                target_id: crate::spec::PageId::new_unchecked("appendix".to_owned()),
+                target_page_index: 1,
+            },
+        ]
+    );
+    assert_eq!(child0.runs.len(), 6);
+    assert_eq!(child0.runs[0].text, "B");
+    assert_eq!(child0.runs[0].style.weight, 600);
+    assert_eq!(child0.runs[0].style.color, rgba(0x00, 0x00, 0x00, 0xff));
+    assert_eq!(child0.runs[1].text, "I");
+    assert!(child0.runs[1].style.italic);
+    assert_eq!(child0.runs[2].text, "1");
+    assert!(child0.runs[2].style.superscript);
+    assert_eq!(child0.runs[3].text, "42");
+    assert_eq!(child0.runs[3].style.font_stack, light_mono);
+    assert_eq!(child0.runs[3].style.color, rgba(0xff, 0x00, 0x00, 0xff));
+    assert!(child0.runs[3].style.tnum);
+    assert_eq!(child0.runs[4].text, "Ext");
+    assert_eq!(child0.runs[4].link_index, Some(0));
+    assert!(child0.runs[4].style.underline);
+    assert_eq!(child0.runs[4].style.color, rgba(0x25, 0x63, 0xeb, 0xff));
+    assert_eq!(child0.runs[5].text, "Int");
+    assert_eq!(child0.runs[5].link_index, Some(1));
+
+    // Node 2: Lattice 2 (markerTextStyle = markerBold wins over list.color = muted) + independent per-item link tables.
+    let BoundNode::List(list2) = &bound.node(NodeId::new(2)).unwrap().kind else {
+        panic!("expected BoundNode::List at node 2");
+    };
+    assert_eq!(
+        list2.marker,
+        BoundListMarker::Number {
+            start: NonZeroU32::new(2).unwrap(),
+            suffix: ")".to_owned(),
+            style: BoundRunStyle {
+                font_stack: light_mono,
+                size: pt(12.0),
+                weight: 700,
+                italic: true,
+                letter_spacing: pt(0.5),
+                color: rgba(0x00, 0x00, 0x00, 0xff), // markerBold.color = strong
+                tnum: true,
+                underline: false,
+                superscript: false,
+            },
+            leading: pt(16.0),
+        }
+    );
+    // Parent item and child item each start their own link_index at 0.
+    assert_eq!(
+        list2.items[0].links,
+        vec![ValidatedLinkTarget::External(
+            "https://example.com/item0".to_owned()
+        )]
+    );
+    assert_eq!(list2.items[0].runs[0].link_index, Some(0));
+    assert_eq!(
+        list2.items[0].children[0].links,
+        vec![ValidatedLinkTarget::InternalPage {
+            target_id: crate::spec::PageId::new_unchecked("cover".to_owned()),
+            target_page_index: 0,
+        }]
+    );
+    assert_eq!(list2.items[0].children[0].runs[0].link_index, Some(0));
+
+    // Node 3: Lattice 3 (list.color = muted wins over textStyle.color = ink).
+    let BoundNode::List(list3) = &bound.node(NodeId::new(3)).unwrap().kind else {
+        panic!("expected BoundNode::List at node 3");
+    };
+    assert_eq!(
+        list3.marker,
+        BoundListMarker::Square {
+            size: pt(3.5),
+            color: rgba(0x6b, 0x72, 0x80, 0xff),
+        }
+    );
+
+    // Node 4: Lattice 4 (textStyle.color = ink).
+    let BoundNode::List(list4) = &bound.node(NodeId::new(4)).unwrap().kind else {
+        panic!("expected BoundNode::List at node 4");
+    };
+    assert_eq!(
+        list4.marker,
+        BoundListMarker::Dash {
+            width: pt(6.0),
+            thickness: pt(1.0),
+            color: rgba(0x11, 0x18, 0x27, 0xff),
+        }
+    );
+
+    // Node 6: Dark theme scoped list resolves dark `body` style, dark font_stack, and `darkOnly` marker color.
+    let BoundNode::List(list6) = &bound.node(NodeId::new(6)).unwrap().kind else {
+        panic!("expected BoundNode::List at node 6");
+    };
+    assert_eq!(list6.base_style.font_stack, dark_sans);
+    assert_eq!(list6.base_style.size, pt(11.0));
+    assert_eq!(list6.base_style.weight, 500);
+    assert_eq!(list6.base_style.color, rgba(0xf8, 0xfa, 0xfc, 0xff));
+    assert_eq!(list6.leading, pt(15.0));
+    assert_eq!(
+        list6.marker,
+        BoundListMarker::Number {
+            start: NonZeroU32::new(1).unwrap(),
+            suffix: ".".to_owned(),
+            style: BoundRunStyle {
+                color: rgba(0x22, 0xc5, 0x5e, 0xff), // darkOnly
+                ..list6.base_style
+            },
+            leading: pt(15.0),
+        }
+    );
+    assert_eq!(list6.items[0].runs[0].text, "Dark item A-1");
+}
+
+#[test]
+fn s10_scenarios_2_3_4_6_image_binding_fail_fast_dedup_determinism_exif_and_features() {
+    use crate::compiler::bind::ImageAssetId;
+    use crate::images::{DecodedImagePayload, ExifOrientation, ImageFormat};
+    use crate::spec::ImageFit;
+    use crate::test_support::image_fixtures::{
+        TiffByteOrder, make_gif89a_bytes, make_jpeg, make_jpeg_with_app1_exif,
+        make_jpeg_with_orientation, make_png_rgb, make_webp_rgb,
+    };
+
+    let fonts = default_latin_fonts();
+    let img_doc = |key: &str| {
+        two_theme_base_doc(json!([{
+            "type": "page",
+            "root": { "type": "image", "key": key }
+        }]))
+    };
+
+    // Scenario 2: Missing key fails fast with UnknownImageAsset at `...key`.
+    let missing_err =
+        bind_value_with_images(&img_doc("missing"), &fonts, &ImageAssets::new()).unwrap_err();
+    assert_eq!(missing_err.code(), ErrorCode::UnknownImageAsset);
+    assert_eq!(missing_err.ast_path(), Some("pages[0].root.key"));
+
+    // Scenario 2: Empty, unrecognized, GIF, truncated PNG, truncated JPEG, corrupt WebP fail fast.
+    let valid_png = make_png_rgb(8, 8);
+    let valid_jpeg = make_jpeg(4, 2);
+    let valid_webp = make_webp_rgb(32, 32);
+    let trunc_png = valid_png[..valid_png.len() - 16].to_vec();
+    let trunc_webp_body = valid_webp[..valid_webp.len() - 4].to_vec();
+    let invalid_cases: Vec<(&str, Vec<u8>)> = vec![
+        ("empty", Vec::new()),
+        ("garbage", b"not an image".to_vec()),
+        ("gif", make_gif89a_bytes()),
+        ("trunc_png", trunc_png.clone()),
+        ("trunc_jpeg", valid_jpeg[..valid_jpeg.len() - 3].to_vec()),
+        ("trunc_webp_header", valid_webp[..16].to_vec()),
+        ("trunc_webp_body", trunc_webp_body.clone()),
+    ];
+    for (name, payload) in invalid_cases {
+        let mut assets = ImageAssets::new();
+        assets.insert(name, payload);
+        let err = bind_value_with_images(&img_doc(name), &fonts, &assets).unwrap_err();
+        assert_eq!(
+            err.code(),
+            ErrorCode::InvalidImageAsset,
+            "expected InvalidImageAsset for {name}"
+        );
+        assert_eq!(err.ast_path(), Some("pages[0].root.key"));
+    }
+
+    // SVG handling under default (`svg` enabled) vs `--no-default-features` (`svg` disabled).
+    let valid_svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><rect width="80" height="40" fill="black"/></svg>"#.to_vec();
+    let malformed_svg = b"<svg><broken".to_vec();
+    #[cfg(feature = "svg")]
+    {
+        use crate::test_support::image_fixtures::encode_base64;
+
+        let mut bad_svg_assets = ImageAssets::new();
+        bad_svg_assets.insert("bad_svg", malformed_svg);
+        let err = bind_value_with_images(&img_doc("bad_svg"), &fonts, &bad_svg_assets).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidImageAsset);
+        assert_eq!(err.ast_path(), Some("pages[0].root.key"));
+
+        let mut ok_svg_assets = ImageAssets::new();
+        ok_svg_assets.insert("ok_svg", valid_svg);
+        let bound = bind_value_with_images(&img_doc("ok_svg"), &fonts, &ok_svg_assets).unwrap();
+        assert_eq!(bound.images().len(), 1);
+        assert_eq!(bound.images()[0].format, ImageFormat::Svg);
+        assert_eq!(
+            (
+                bound.images()[0].natural_width,
+                bound.images()[0].natural_height
+            ),
+            (80.0, 40.0)
+        );
+
+        // Embedded data: URIs inside SVG: valid PNG succeeds; corrupt/unsupported/nested-corrupt fail fast in Pass 2.
+        let svg_valid_data_png = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><image width="40" height="40" href="data:image/png;base64,{}"/></svg>"##,
+            encode_base64(&valid_png)
+        );
+        let mut valid_embedded_assets = ImageAssets::new();
+        valid_embedded_assets.insert("svg_data_png", svg_valid_data_png.into_bytes());
+        assert!(
+            bind_value_with_images(&img_doc("svg_data_png"), &fonts, &valid_embedded_assets)
+                .is_ok()
+        );
+
+        let nested_bad_inner = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><image width="20" height="20" href="data:image/png;base64,{}"/></svg>"##,
+            encode_base64(&trunc_png)
+        );
+        let embedded_bad_cases = [
+            (
+                "svg_trunc_png",
+                format!(
+                    r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><image width="40" height="40" href="data:image/png;base64,{}"/></svg>"##,
+                    encode_base64(&trunc_png)
+                ),
+            ),
+            (
+                "svg_gif",
+                format!(
+                    r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><image width="40" height="40" href="data:image/gif;base64,{}"/></svg>"##,
+                    encode_base64(&make_gif89a_bytes())
+                ),
+            ),
+            (
+                "svg_trunc_webp",
+                format!(
+                    r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><image width="40" height="40" href="data:image/webp;base64,{}"/></svg>"##,
+                    encode_base64(&trunc_webp_body)
+                ),
+            ),
+            (
+                "svg_nested_trunc_png",
+                format!(
+                    r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><image width="40" height="40" href="data:image/svg+xml;base64,{}"/></svg>"##,
+                    encode_base64(nested_bad_inner.as_bytes())
+                ),
+            ),
+        ];
+        for (name, svg_body) in embedded_bad_cases {
+            let mut assets = ImageAssets::new();
+            assets.insert(name, svg_body.into_bytes());
+            let err = bind_value_with_images(&img_doc(name), &fonts, &assets).unwrap_err();
+            assert_eq!(
+                err.code(),
+                ErrorCode::InvalidImageAsset,
+                "expected InvalidImageAsset for embedded SVG case {name}"
+            );
+            assert_eq!(err.ast_path(), Some("pages[0].root.key"));
+        }
+    }
+    #[cfg(not(feature = "svg"))]
+    {
+        let _ = malformed_svg;
+        let mut svg_assets = ImageAssets::new();
+        svg_assets.insert("svg_disabled", valid_svg);
+        let err =
+            bind_value_with_images(&img_doc("svg_disabled"), &fonts, &svg_assets).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidImageAsset);
+        assert_eq!(err.ast_path(), Some("pages[0].root.key"));
+        assert!(err.to_string().contains("disabled"));
+    }
+
+    // Fail-fast order: missing font family in theme fails BEFORE missing/corrupt image asset.
+    let mut bad_font_and_img = img_doc("missing");
+    bad_font_and_img["themes"]["light"]["fonts"]["sans"] = json!(["NoSuchFont"]);
+    let err = bind_value_with_images(&bad_font_and_img, &fonts, &ImageAssets::new()).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::UnknownFontFamily);
+
+    // Scenario 3: Unused corrupt entries ignored, repeated references intern once, and
+    // insertion order never affects BoundDocument equality or ImageAssetId order.
+    let multi_doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "root": {
+                "type": "stack",
+                "children": [
+                    { "node": { "type": "image", "key": "photo.not-ext", "fit": "cover" } },
+                    { "node": { "type": "image", "key": "badge.jpg", "fit": "contain" } },
+                    { "node": { "type": "image", "key": "photo.not-ext", "fit": "fill" } }
+                ]
+            }
+        }
+    ]));
+    // Note: key "badge.jpg" carries PNG bytes to prove sniffing ignores key extension.
+    let mut assets_a = ImageAssets::new();
+    assets_a.insert("unused_corrupt", b"not-valid-anything".to_vec());
+    assets_a.insert("photo.not-ext", make_webp_rgb(10, 5));
+    assets_a.insert("badge.jpg", make_png_rgb(6, 4));
+
+    let mut assets_b = ImageAssets::new();
+    assets_b.insert("badge.jpg", make_png_rgb(6, 4));
+    assets_b.insert("photo.not-ext", make_webp_rgb(10, 5));
+    assets_b.insert("other_unused", make_gif89a_bytes());
+
+    let bound_a = bind_value_with_images(&multi_doc, &fonts, &assets_a).unwrap();
+    let bound_b = bind_value_with_images(&multi_doc, &fonts, &assets_b).unwrap();
+    assert_eq!(bound_a, bound_b);
+    assert_eq!(bound_a.images().len(), 2);
+    assert_eq!(bound_a.images()[0].key.as_str(), "photo.not-ext");
+    assert_eq!(bound_a.images()[0].format, ImageFormat::Webp);
+    assert_eq!(bound_a.images()[1].key.as_str(), "badge.jpg");
+    assert_eq!(bound_a.images()[1].format, ImageFormat::Png);
+
+    let BoundNode::Image(first_ref) = &bound_a.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected image node 1");
+    };
+    let BoundNode::Image(second_ref) = &bound_a.node(NodeId::new(2)).unwrap().kind else {
+        panic!("expected image node 2");
+    };
+    let BoundNode::Image(repeat_ref) = &bound_a.node(NodeId::new(3)).unwrap().kind else {
+        panic!("expected image node 3");
+    };
+    assert_eq!(first_ref.asset_id, ImageAssetId::new(0));
+    assert_eq!(first_ref.fit, ImageFit::Cover);
+    assert_eq!(second_ref.asset_id, ImageAssetId::new(1));
+    assert_eq!(second_ref.fit, ImageFit::Contain);
+    assert_eq!(repeat_ref.asset_id, ImageAssetId::new(0));
+    assert_eq!(repeat_ref.fit, ImageFit::Fill);
+
+    // Scenario 4: JPEG EXIF orientations 1..=8 (LE + BE) and malformed fallback in Pass 2.
+    for endian in [TiffByteOrder::Little, TiffByteOrder::Big] {
+        for ori in 1_u16..=8 {
+            let mut assets = ImageAssets::new();
+            assets.insert("jpg", make_jpeg_with_orientation(4, 2, endian, ori));
+            let bound = bind_value_with_images(&img_doc("jpg"), &fonts, &assets).unwrap();
+            let asset = bound.image(ImageAssetId::new(0)).unwrap();
+            let (exp_w, exp_h) = if ori >= 5 { (2.0, 4.0) } else { (4.0, 2.0) };
+            assert_eq!((asset.natural_width, asset.natural_height), (exp_w, exp_h));
+            assert!(matches!(
+                asset.payload,
+                DecodedImagePayload::Raster { orientation, .. }
+                    if orientation == ExifOrientation::from_tag(ori).unwrap()
+            ));
+        }
+    }
+    let mut bad_exif_assets = ImageAssets::new();
+    bad_exif_assets.insert("jpg", make_jpeg_with_app1_exif(4, 2, b"corrupt-tiff"));
+    let bound_fallback = bind_value_with_images(&img_doc("jpg"), &fonts, &bad_exif_assets).unwrap();
+    let asset_fallback = bound_fallback.image(ImageAssetId::new(0)).unwrap();
+    assert_eq!(
+        (asset_fallback.natural_width, asset_fallback.natural_height),
+        (4.0, 2.0)
+    );
 }

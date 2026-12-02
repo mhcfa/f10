@@ -1,24 +1,31 @@
 //! Pass 1 validation and lowering from canonical `DocumentSpec` into `ValidatedDocument`.
 
+use std::num::NonZeroU32;
+
 use indexmap::IndexMap;
 
 use crate::compiler::format_map_key;
 use crate::compiler::ingest::url::validate_external_url;
 use crate::compiler::ingest::{
-    IndexedNode, ValidatedBox, ValidatedBoxStroke, ValidatedBoxStrokeSides, ValidatedDocument,
-    ValidatedEdges, ValidatedFill, ValidatedFlexItem, ValidatedGradientPoint,
-    ValidatedGradientStop, ValidatedInline, ValidatedMetadata, ValidatedNode, ValidatedPage,
-    ValidatedRow, ValidatedRule, ValidatedSlotSize, ValidatedSpanStyle, ValidatedStack,
-    ValidatedStrokeSide, ValidatedText, ValidatedTextStyle, ValidatedTheme,
+    IndexedNode, ValidatedAutoGridItem, ValidatedBox, ValidatedBoxStroke, ValidatedBoxStrokeSides,
+    ValidatedColumnTrack, ValidatedDocument, ValidatedEdges, ValidatedFill, ValidatedFlexItem,
+    ValidatedGradientPoint, ValidatedGradientStop, ValidatedGrid, ValidatedGridItems,
+    ValidatedImage, ValidatedInline, ValidatedLayer, ValidatedLayerItem, ValidatedLinkTarget,
+    ValidatedList, ValidatedListItem, ValidatedListMarker, ValidatedMetadata, ValidatedNode,
+    ValidatedPage, ValidatedPinnedGridItem, ValidatedRow, ValidatedRowTrack, ValidatedRule,
+    ValidatedSlotSize, ValidatedSpanStyle, ValidatedStack, ValidatedStrokeSide, ValidatedText,
+    ValidatedTextStyle, ValidatedTheme,
 };
 use crate::error::{F10Error, NestedInlineKind};
 use crate::geometry::{Pt, Size};
 use crate::id::NodeId;
 use crate::spec::{
-    BoxSpec, BoxStrokeSpec, ColorId, ColorSpec, DocumentMetadata, DocumentSpec, EdgesSpec,
-    FillSpec, FlexItemSpec, FontRoleId, InlineSpec, NodeSpec, PageEntrySpec, PageId, PageSizeSpec,
-    PageSpec, Rgba, RowSpec, RuleSpec, SlotSizeSpec, SpanStyleSpec, StackSpec, StrokeSideSpec,
-    TextSpec, TextStyleId, TextStyleSpec, ThemeId, ThemeSpec,
+    AssetKey, BoxSpec, BoxStrokeSpec, ColorId, ColorSpec, DocumentMetadata, DocumentSpec,
+    EdgesSpec, FillSpec, FlexItemSpec, FontRoleId, GridColumnTrackSpec, GridItemSpec,
+    GridRowTrackSpec, GridSpec, ImageSpec, InlineSpec, LayerSpec, ListItemSpec, ListMarkerSpec,
+    ListSpec, NodeSpec, PageEntrySpec, PageId, PageSizeSpec, PageSpec, Rgba, RowSpec, RuleSpec,
+    SlotSizeSpec, SpanStyleSpec, StackSpec, StrokeSideSpec, TextSpec, TextStyleId, TextStyleSpec,
+    ThemeId, ThemeSpec,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,6 +178,21 @@ impl<'a> IngestBuilder<'a> {
             None => None,
         };
 
+        let bookmark = match &page.bookmark {
+            Some(raw_bookmark) => {
+                let bookmark_path = format!("{page_path}.bookmark");
+                check_control_chars(raw_bookmark, NewlinePolicy::Forbid, &bookmark_path)?;
+                if raw_bookmark.trim().is_empty() {
+                    return Err(F10Error::InvalidValue {
+                        ast_path: bookmark_path,
+                        reason: "page bookmark must not be empty or whitespace-only".to_owned(),
+                    });
+                }
+                Some(raw_bookmark.clone())
+            }
+            None => None,
+        };
+
         let root = match &page.root {
             Some(root_spec) => Some(self.validate_node(
                 root_spec,
@@ -186,6 +208,7 @@ impl<'a> IngestBuilder<'a> {
             size,
             fill,
             page_number,
+            bookmark,
             active_theme: active_theme.id.clone(),
             root,
         })
@@ -228,6 +251,24 @@ impl<'a> IngestBuilder<'a> {
                     ValidatedNode::Row(validated_row),
                 )
             }
+            NodeSpec::Grid(grid_spec) => {
+                let (label, validated_grid) =
+                    self.validate_grid(grid_spec, page_index, &ast_path, parent_theme)?;
+                (
+                    label,
+                    parent_theme.id.clone(),
+                    ValidatedNode::Grid(validated_grid),
+                )
+            }
+            NodeSpec::Layer(layer_spec) => {
+                let (label, validated_layer) =
+                    self.validate_layer(layer_spec, page_index, &ast_path, parent_theme)?;
+                (
+                    label,
+                    parent_theme.id.clone(),
+                    ValidatedNode::Layer(validated_layer),
+                )
+            }
             NodeSpec::Text(text_spec) => {
                 let (label, validated_text) =
                     self.validate_text(text_spec, &ast_path, parent_theme)?;
@@ -235,6 +276,23 @@ impl<'a> IngestBuilder<'a> {
                     label,
                     parent_theme.id.clone(),
                     ValidatedNode::Text(validated_text),
+                )
+            }
+            NodeSpec::List(list_spec) => {
+                let (label, validated_list) =
+                    self.validate_list(list_spec, &ast_path, parent_theme)?;
+                (
+                    label,
+                    parent_theme.id.clone(),
+                    ValidatedNode::List(validated_list),
+                )
+            }
+            NodeSpec::Image(image_spec) => {
+                let (label, validated_image) = validate_image(image_spec, &ast_path)?;
+                (
+                    label,
+                    parent_theme.id.clone(),
+                    ValidatedNode::Image(validated_image),
                 )
             }
             NodeSpec::Rule(rule_spec) => {
@@ -451,6 +509,226 @@ impl<'a> IngestBuilder<'a> {
         Ok(validated)
     }
 
+    fn validate_grid(
+        &mut self,
+        spec: &GridSpec,
+        page_index: usize,
+        ast_path: &str,
+        active_theme: ActiveTheme<'a>,
+    ) -> Result<(Option<String>, ValidatedGrid), F10Error> {
+        let label = validate_optional_label(spec.label.as_deref(), ast_path)?;
+
+        let columns_path = format!("{ast_path}.columns");
+        if spec.columns.is_empty() {
+            return Err(F10Error::InvalidGrid {
+                ast_path: columns_path,
+                reason: "grid `columns` must contain at least one track".to_owned(),
+            });
+        }
+        let mut columns = Vec::with_capacity(spec.columns.len());
+        for (idx, track) in spec.columns.iter().enumerate() {
+            let track_path = format!("{columns_path}[{idx}]");
+            let validated = match track {
+                GridColumnTrackSpec::Pt { value } => ValidatedColumnTrack::Pt(
+                    validate_non_negative_pt(*value, &format!("{track_path}.value"))?,
+                ),
+                GridColumnTrackSpec::Fr { weight } => ValidatedColumnTrack::Fr(
+                    validate_positive_f32(*weight, &format!("{track_path}.weight"))?,
+                ),
+            };
+            columns.push(validated);
+        }
+
+        let rows = match &spec.rows {
+            Some(raw_rows) => {
+                let rows_path = format!("{ast_path}.rows");
+                if raw_rows.is_empty() {
+                    return Err(F10Error::InvalidGrid {
+                        ast_path: rows_path,
+                        reason: "explicit grid `rows` must contain at least one track".to_owned(),
+                    });
+                }
+                let mut validated_rows = Vec::with_capacity(raw_rows.len());
+                for (idx, track) in raw_rows.iter().enumerate() {
+                    let track_path = format!("{rows_path}[{idx}]");
+                    let validated = match track {
+                        GridRowTrackSpec::Pt { value } => ValidatedRowTrack::Pt(
+                            validate_non_negative_pt(*value, &format!("{track_path}.value"))?,
+                        ),
+                        GridRowTrackSpec::Fr { weight } => ValidatedRowTrack::Fr(
+                            validate_positive_f32(*weight, &format!("{track_path}.weight"))?,
+                        ),
+                        GridRowTrackSpec::Auto {} => ValidatedRowTrack::Auto,
+                    };
+                    validated_rows.push(validated);
+                }
+                Some(validated_rows)
+            }
+            None => None,
+        };
+
+        let col_gap = validate_non_negative_pt(spec.col_gap, &format!("{ast_path}.colGap"))?;
+        let row_gap = validate_non_negative_pt(spec.row_gap, &format!("{ast_path}.rowGap"))?;
+
+        let items = self.validate_grid_items(
+            &spec.children,
+            rows.as_deref(),
+            page_index,
+            ast_path,
+            active_theme,
+        )?;
+
+        Ok((
+            label,
+            ValidatedGrid {
+                columns,
+                rows,
+                col_gap,
+                row_gap,
+                align: spec.align,
+                valign: spec.valign,
+                items,
+            },
+        ))
+    }
+
+    fn validate_grid_items(
+        &mut self,
+        items: &[GridItemSpec],
+        rows: Option<&[ValidatedRowTrack]>,
+        page_index: usize,
+        parent_path: &str,
+        active_theme: ActiveTheme<'a>,
+    ) -> Result<ValidatedGridItems, F10Error> {
+        let mut mode: Option<ValidatedGridItems> = None;
+
+        for (idx, item) in items.iter().enumerate() {
+            let item_path = format!("{parent_path}.children[{idx}]");
+            let item_coords = match (item.col, item.row) {
+                (Some(col), Some(row)) => Some((col, row)),
+                (None, None) => None,
+                (Some(_), None) | (None, Some(_)) => {
+                    return Err(F10Error::InvalidGrid {
+                        ast_path: item_path,
+                        reason: "grid item must specify both `col` and `row` or omit both"
+                            .to_owned(),
+                    });
+                }
+            };
+
+            let mode_ref = mode.get_or_insert_with(|| match item_coords {
+                Some(_) => ValidatedGridItems::Pinned(Vec::with_capacity(items.len())),
+                None => ValidatedGridItems::Auto(Vec::with_capacity(items.len())),
+            });
+
+            match (item_coords, mode_ref) {
+                (Some((col, row)), ValidatedGridItems::Pinned(pinned)) => {
+                    let (col_span, row_span) = validate_grid_spans(item, &item_path)?;
+                    if row_span.get() > 1 {
+                        let crosses_auto = match rows {
+                            None => true,
+                            Some(row_tracks) => {
+                                let start = u64::from(row);
+                                let end = start + u64::from(row_span.get());
+                                let len = row_tracks.len() as u64;
+                                if start < len
+                                    && let (Ok(start_idx), Ok(end_idx)) =
+                                        (usize::try_from(start), usize::try_from(end.min(len)))
+                                    && let Some(slice) = row_tracks.get(start_idx..end_idx)
+                                {
+                                    slice
+                                        .iter()
+                                        .any(|track| matches!(track, ValidatedRowTrack::Auto))
+                                } else {
+                                    false
+                                }
+                            }
+                        };
+                        if crosses_auto {
+                            return Err(F10Error::InvalidGrid {
+                                ast_path: format!("{item_path}.rowSpan"),
+                                reason: "pinned grid `rowSpan > 1` cannot cross an `auto` row"
+                                    .to_owned(),
+                            });
+                        }
+                    }
+                    let node_id = self.validate_node(
+                        &item.node,
+                        page_index,
+                        format!("{item_path}.node"),
+                        active_theme,
+                    )?;
+                    pinned.push(ValidatedPinnedGridItem {
+                        col,
+                        row,
+                        col_span,
+                        row_span,
+                        node: node_id,
+                    });
+                }
+                (None, ValidatedGridItems::Auto(auto_items)) => {
+                    let (col_span, row_span) = validate_grid_spans(item, &item_path)?;
+                    if row_span.get() > 1 {
+                        return Err(F10Error::InvalidGrid {
+                            ast_path: format!("{item_path}.rowSpan"),
+                            reason: "grid `rowSpan > 1` is forbidden in all-auto placement mode"
+                                .to_owned(),
+                        });
+                    }
+                    let node_id = self.validate_node(
+                        &item.node,
+                        page_index,
+                        format!("{item_path}.node"),
+                        active_theme,
+                    )?;
+                    auto_items.push(ValidatedAutoGridItem {
+                        col_span,
+                        node: node_id,
+                    });
+                }
+                (Some(_), ValidatedGridItems::Auto(_)) | (None, ValidatedGridItems::Pinned(_)) => {
+                    return Err(F10Error::InvalidGrid {
+                        ast_path: item_path,
+                        reason: "grid cannot mix pinned and auto-placed children".to_owned(),
+                    });
+                }
+            }
+        }
+
+        Ok(mode.unwrap_or_else(|| ValidatedGridItems::Auto(Vec::new())))
+    }
+
+    fn validate_layer(
+        &mut self,
+        spec: &LayerSpec,
+        page_index: usize,
+        ast_path: &str,
+        active_theme: ActiveTheme<'a>,
+    ) -> Result<(Option<String>, ValidatedLayer), F10Error> {
+        let label = validate_optional_label(spec.label.as_deref(), ast_path)?;
+        let mut children = Vec::with_capacity(spec.children.len());
+        for (idx, item) in spec.children.iter().enumerate() {
+            let item_path = format!("{ast_path}.children[{idx}]");
+            let inset = match &item.inset {
+                Some(edges) => validate_edges(edges, &format!("{item_path}.inset"))?,
+                None => ValidatedEdges::ZERO,
+            };
+            let node_id = self.validate_node(
+                &item.node,
+                page_index,
+                format!("{item_path}.node"),
+                active_theme,
+            )?;
+            children.push(ValidatedLayerItem {
+                align: item.align,
+                valign: item.valign,
+                inset,
+                node: node_id,
+            });
+        }
+        Ok((label, ValidatedLayer { children }))
+    }
+
     fn validate_text(
         &self,
         spec: &TextSpec,
@@ -458,21 +736,11 @@ impl<'a> IngestBuilder<'a> {
         active_theme: ActiveTheme<'a>,
     ) -> Result<(Option<String>, ValidatedText), F10Error> {
         let label = validate_optional_label(spec.label.as_deref(), ast_path)?;
-
-        let style_path = format!("{ast_path}.textStyle");
-        validate_non_empty_identifier(&spec.text_style, &style_path)?;
-        if !active_theme
-            .theme
-            .text_styles
-            .contains_key(spec.text_style.as_str())
-        {
-            return Err(F10Error::UnknownTextStyle {
-                ast_path: style_path,
-                theme: active_theme.id.as_str().to_owned(),
-                style: spec.text_style.clone(),
-            });
-        }
-        let text_style = TextStyleId::new_unchecked(spec.text_style.clone());
+        let text_style = validate_text_style_ref(
+            &spec.text_style,
+            active_theme,
+            &format!("{ast_path}.textStyle"),
+        )?;
 
         let color = match &spec.color {
             Some(raw_color) => Some(validate_color_spec(
@@ -500,6 +768,99 @@ impl<'a> IngestBuilder<'a> {
                 runs,
             },
         ))
+    }
+
+    fn validate_list(
+        &self,
+        spec: &ListSpec,
+        ast_path: &str,
+        active_theme: ActiveTheme<'a>,
+    ) -> Result<(Option<String>, ValidatedList), F10Error> {
+        let label = validate_optional_label(spec.label.as_deref(), ast_path)?;
+        let text_style = validate_text_style_ref(
+            &spec.text_style,
+            active_theme,
+            &format!("{ast_path}.textStyle"),
+        )?;
+
+        let color = match &spec.color {
+            Some(raw_color) => Some(validate_color_spec(
+                raw_color,
+                active_theme.id,
+                &active_theme.theme.colors,
+                &format!("{ast_path}.color"),
+            )?),
+            None => None,
+        };
+
+        let marker = validate_list_marker(&spec.marker, &format!("{ast_path}.marker"))?;
+
+        let marker_color = match &spec.marker_color {
+            Some(raw_color) => Some(validate_color_spec(
+                raw_color,
+                active_theme.id,
+                &active_theme.theme.colors,
+                &format!("{ast_path}.markerColor"),
+            )?),
+            None => None,
+        };
+
+        let marker_text_style = match &spec.marker_text_style {
+            Some(raw_style) => Some(validate_text_style_ref(
+                raw_style,
+                active_theme,
+                &format!("{ast_path}.markerTextStyle"),
+            )?),
+            None => None,
+        };
+
+        let indent = validate_non_negative_pt(spec.indent, &format!("{ast_path}.indent"))?;
+        let sub_indent =
+            validate_non_negative_pt(spec.sub_indent, &format!("{ast_path}.subIndent"))?;
+        let item_gap = validate_non_negative_pt(spec.item_gap, &format!("{ast_path}.itemGap"))?;
+
+        let items =
+            self.validate_list_items(&spec.items, &format!("{ast_path}.items"), active_theme)?;
+
+        Ok((
+            label,
+            ValidatedList {
+                text_style,
+                color,
+                marker,
+                marker_color,
+                marker_text_style,
+                indent,
+                sub_indent,
+                item_gap,
+                items,
+            },
+        ))
+    }
+
+    fn validate_list_items(
+        &self,
+        items: &[ListItemSpec],
+        items_path: &str,
+        active_theme: ActiveTheme<'a>,
+    ) -> Result<Vec<ValidatedListItem>, F10Error> {
+        let mut validated = Vec::with_capacity(items.len());
+        for (idx, item) in items.iter().enumerate() {
+            let item_path = format!("{items_path}[{idx}]");
+            let runs = self.validate_inlines(
+                &item.runs,
+                &format!("{item_path}.runs"),
+                active_theme,
+                InlineAncestors::default(),
+            )?;
+            let children = self.validate_list_items(
+                &item.children,
+                &format!("{item_path}.children"),
+                active_theme,
+            )?;
+            validated.push(ValidatedListItem { runs, children });
+        }
+        Ok(validated)
     }
 
     fn validate_inlines(
@@ -567,7 +928,28 @@ impl<'a> IngestBuilder<'a> {
                     }
                     let href_path = format!("{run_path}.href");
                     check_control_chars(href, NewlinePolicy::Forbid, &href_path)?;
-                    validate_external_url(href, &href_path)?;
+                    let target = if let Some(raw_target) = href.strip_prefix('#') {
+                        check_page_id_syntax(raw_target).map_err(|reason| {
+                            F10Error::InvalidLinkUrl {
+                                ast_path: href_path.clone(),
+                                href: href.clone(),
+                                reason: reason.to_owned(),
+                            }
+                        })?;
+                        let Some(&target_page_index) = self.page_index_by_id.get(raw_target) else {
+                            return Err(F10Error::UnknownPageRef {
+                                ast_path: href_path,
+                                target_id: raw_target.to_owned(),
+                            });
+                        };
+                        ValidatedLinkTarget::InternalPage {
+                            target_id: PageId::new_unchecked(raw_target.to_owned()),
+                            target_page_index,
+                        }
+                    } else {
+                        validate_external_url(href, &href_path)?;
+                        ValidatedLinkTarget::External(href.clone())
+                    };
                     let next_ancestors = InlineAncestors {
                         in_link: true,
                         ..ancestors
@@ -579,7 +961,7 @@ impl<'a> IngestBuilder<'a> {
                         next_ancestors,
                     )?;
                     ValidatedInline::Link {
-                        href: href.clone(),
+                        target,
                         runs: validated_children,
                     }
                 }
@@ -623,6 +1005,70 @@ impl<'a> IngestBuilder<'a> {
         }
         Ok(validated)
     }
+}
+
+fn validate_text_style_ref(
+    raw_style: &str,
+    active_theme: ActiveTheme<'_>,
+    ast_path: &str,
+) -> Result<TextStyleId, F10Error> {
+    validate_non_empty_identifier(raw_style, ast_path)?;
+    if !active_theme.theme.text_styles.contains_key(raw_style) {
+        return Err(F10Error::UnknownTextStyle {
+            ast_path: ast_path.to_owned(),
+            theme: active_theme.id.as_str().to_owned(),
+            style: raw_style.to_owned(),
+        });
+    }
+    Ok(TextStyleId::new_unchecked(raw_style.to_owned()))
+}
+
+fn validate_list_marker(
+    spec: &ListMarkerSpec,
+    marker_path: &str,
+) -> Result<ValidatedListMarker, F10Error> {
+    match spec {
+        ListMarkerSpec::Disc { size } => Ok(ValidatedListMarker::Disc {
+            size: validate_positive_pt(*size, &format!("{marker_path}.size"))?,
+        }),
+        ListMarkerSpec::Square { size } => Ok(ValidatedListMarker::Square {
+            size: validate_positive_pt(*size, &format!("{marker_path}.size"))?,
+        }),
+        ListMarkerSpec::Dash { width, thickness } => Ok(ValidatedListMarker::Dash {
+            width: validate_positive_pt(*width, &format!("{marker_path}.width"))?,
+            thickness: validate_positive_pt(*thickness, &format!("{marker_path}.thickness"))?,
+        }),
+        ListMarkerSpec::Number { start, suffix } => {
+            let start = NonZeroU32::new(*start).ok_or_else(|| F10Error::InvalidValue {
+                ast_path: format!("{marker_path}.start"),
+                reason: "list marker `start` must be >= 1".to_owned(),
+            })?;
+            check_control_chars(
+                suffix,
+                NewlinePolicy::Forbid,
+                &format!("{marker_path}.suffix"),
+            )?;
+            Ok(ValidatedListMarker::Number {
+                start,
+                suffix: suffix.clone(),
+            })
+        }
+    }
+}
+
+fn validate_image(
+    spec: &ImageSpec,
+    ast_path: &str,
+) -> Result<(Option<String>, ValidatedImage), F10Error> {
+    let label = validate_optional_label(spec.label.as_deref(), ast_path)?;
+    validate_non_empty_identifier(&spec.key, &format!("{ast_path}.key"))?;
+    Ok((
+        label,
+        ValidatedImage {
+            key: AssetKey::new_unchecked(spec.key.clone()),
+            fit: spec.fit,
+        },
+    ))
 }
 
 fn validate_rule(
@@ -1081,26 +1527,25 @@ fn validate_color_id(raw: &str, ast_path: &str) -> Result<ColorId, F10Error> {
     Ok(ColorId::new_unchecked(raw.to_owned()))
 }
 
-fn validate_page_id(raw: &str, ast_path: &str) -> Result<PageId, F10Error> {
-    check_control_chars(raw, NewlinePolicy::Forbid, ast_path)?;
+fn check_page_id_syntax(raw: &str) -> Result<(), &'static str> {
     if raw.is_empty() {
-        return Err(F10Error::InvalidIdentifier {
-            ast_path: ast_path.to_owned(),
-            reason: "page id must not be empty".to_owned(),
-        });
+        return Err("page id must not be empty");
     }
     if raw.contains('#') {
-        return Err(F10Error::InvalidIdentifier {
-            ast_path: ast_path.to_owned(),
-            reason: "page id must not contain '#'".to_owned(),
-        });
+        return Err("page id must not contain '#'");
     }
     if raw.chars().any(char::is_whitespace) {
-        return Err(F10Error::InvalidIdentifier {
-            ast_path: ast_path.to_owned(),
-            reason: "page id must not contain whitespace".to_owned(),
-        });
+        return Err("page id must not contain whitespace");
     }
+    Ok(())
+}
+
+fn validate_page_id(raw: &str, ast_path: &str) -> Result<PageId, F10Error> {
+    check_control_chars(raw, NewlinePolicy::Forbid, ast_path)?;
+    check_page_id_syntax(raw).map_err(|reason| F10Error::InvalidIdentifier {
+        ast_path: ast_path.to_owned(),
+        reason: reason.to_owned(),
+    })?;
     Ok(PageId::new_unchecked(raw.to_owned()))
 }
 
@@ -1257,6 +1702,21 @@ fn validate_font_weight(weight: u16, ast_path: &str) -> Result<u16, F10Error> {
         });
     }
     Ok(weight)
+}
+
+fn validate_grid_spans(
+    item: &GridItemSpec,
+    item_path: &str,
+) -> Result<(NonZeroU32, NonZeroU32), F10Error> {
+    let col_span = NonZeroU32::new(item.col_span).ok_or_else(|| F10Error::InvalidValue {
+        ast_path: format!("{item_path}.colSpan"),
+        reason: "grid `colSpan` must be >= 1".to_owned(),
+    })?;
+    let row_span = NonZeroU32::new(item.row_span).ok_or_else(|| F10Error::InvalidValue {
+        ast_path: format!("{item_path}.rowSpan"),
+        reason: "grid `rowSpan` must be >= 1".to_owned(),
+    })?;
+    Ok((col_span, row_span))
 }
 
 fn normalize_zero(value: f32) -> f32 {

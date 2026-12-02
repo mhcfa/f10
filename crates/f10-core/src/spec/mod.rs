@@ -1,4 +1,4 @@
-//! Canonical v0 `DocumentSpec` AST DTOs and validated domain value types.
+//! Canonical `DocumentSpec` AST DTOs and validated domain value types.
 
 pub mod color;
 pub mod id;
@@ -9,11 +9,12 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 pub use color::{ColorSpec, FillSpec, GradientPointSpec, GradientStopSpec, Rgba};
-pub use id::{ColorId, FontRoleId, PageId, TextStyleId, ThemeId};
+pub use id::{AssetKey, ColorId, FontRoleId, PageId, TextStyleId, ThemeId};
 pub use node::{
-    Align, BoxSpec, BoxStrokeSpec, Direction, EdgesSpec, FlexItemSpec, InlineSpec, Justify,
-    NodeSpec, RowSpec, RuleSpec, SlotSizeSpec, SpanStyleSpec, StackSpec, StrokeSideSpec,
-    StrokeStyle, TextAlign, TextSpec,
+    Align, BoxSpec, BoxStrokeSpec, Direction, EdgesSpec, FlexItemSpec, GridColumnTrackSpec,
+    GridItemSpec, GridRowTrackSpec, GridSpec, ImageFit, ImageSpec, InlineSpec, Justify,
+    LayerItemSpec, LayerSpec, ListItemSpec, ListMarkerSpec, ListSpec, NodeSpec, RowSpec, RuleSpec,
+    SlotSizeSpec, SpanStyleSpec, StackSpec, StrokeSideSpec, StrokeStyle, TextAlign, TextSpec,
 };
 pub use theme::{TextStyleSpec, ThemeSpec};
 
@@ -71,6 +72,8 @@ pub struct PageSpec {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page_number: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub bookmark: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub theme: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub root: Option<NodeSpec>,
@@ -83,11 +86,13 @@ mod tests {
     use serde_json::{Value, json};
 
     use crate::spec::{
-        Align, BoxSpec, BoxStrokeSpec, ColorId, Direction, DocumentMetadata, DocumentSpec,
-        EdgesSpec, FillSpec, FlexItemSpec, FontRoleId, GradientPointSpec, GradientStopSpec,
-        InlineSpec, Justify, NodeSpec, PageEntrySpec, PageId, PageSizeSpec, PageSpec, RowSpec,
-        RuleSpec, SlotSizeSpec, SpanStyleSpec, StackSpec, StrokeSideSpec, StrokeStyle, TextAlign,
-        TextSpec, TextStyleId, TextStyleSpec, ThemeId, ThemeSpec,
+        Align, AssetKey, BoxSpec, BoxStrokeSpec, ColorId, Direction, DocumentMetadata,
+        DocumentSpec, EdgesSpec, FillSpec, FlexItemSpec, FontRoleId, GradientPointSpec,
+        GradientStopSpec, GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec, GridSpec, ImageFit,
+        ImageSpec, InlineSpec, Justify, LayerItemSpec, LayerSpec, ListItemSpec, ListMarkerSpec,
+        ListSpec, NodeSpec, PageEntrySpec, PageId, PageSizeSpec, PageSpec, RowSpec, RuleSpec,
+        SlotSizeSpec, SpanStyleSpec, StackSpec, StrokeSideSpec, StrokeStyle, TextAlign, TextSpec,
+        TextStyleId, TextStyleSpec, ThemeId, ThemeSpec,
     };
 
     fn minimal_document_json() -> Value {
@@ -536,5 +541,618 @@ mod tests {
         assert_eq!(<PageId as AsRef<str>>::as_ref(&page), "exec-summary");
         assert_eq!(<PageId as Borrow<str>>::borrow(&page), "exec-summary");
         assert_eq!(serde_json::to_string(&page).unwrap(), "\"exec-summary\"");
+    }
+
+    #[test]
+    fn grid_spec_round_trips_defaults_tracks_and_rejects_invalid_schema() {
+        let pinned_grid_json = json!({
+            "type": "grid",
+            "columns": [
+                { "type": "pt", "value": 80.0 },
+                { "type": "fr", "weight": 1.0 },
+                { "type": "fr", "weight": 2.0 }
+            ],
+            "rows": [
+                { "type": "pt", "value": 24.0 },
+                { "type": "auto" },
+                { "type": "fr", "weight": 1.5 }
+            ],
+            "children": [
+                {
+                    "col": 0,
+                    "row": 0,
+                    "colSpan": 2,
+                    "node": { "type": "box" }
+                },
+                {
+                    "col": 2,
+                    "row": 0,
+                    "rowSpan": 1,
+                    "node": { "type": "box" }
+                }
+            ]
+        });
+        let parsed_pinned: NodeSpec = serde_json::from_value(pinned_grid_json).unwrap();
+        let NodeSpec::Grid(pinned_grid) = &parsed_pinned else {
+            panic!("expected grid node");
+        };
+        assert_eq!(
+            pinned_grid.columns,
+            vec![
+                GridColumnTrackSpec::Pt { value: 80.0 },
+                GridColumnTrackSpec::Fr { weight: 1.0 },
+                GridColumnTrackSpec::Fr { weight: 2.0 },
+            ]
+        );
+        assert_eq!(
+            pinned_grid.rows,
+            Some(vec![
+                GridRowTrackSpec::Pt { value: 24.0 },
+                GridRowTrackSpec::Auto {},
+                GridRowTrackSpec::Fr { weight: 1.5 },
+            ])
+        );
+        assert_eq!(pinned_grid.col_gap, 0.0);
+        assert_eq!(pinned_grid.row_gap, 0.0);
+        assert_eq!(pinned_grid.align, Align::Start);
+        assert_eq!(pinned_grid.valign, Align::Start);
+        assert_eq!(pinned_grid.label, None);
+        assert_eq!(pinned_grid.children[0].col, Some(0));
+        assert_eq!(pinned_grid.children[0].row, Some(0));
+        assert_eq!(pinned_grid.children[0].col_span, 2);
+        assert_eq!(pinned_grid.children[0].row_span, 1);
+        assert_eq!(pinned_grid.children[1].col_span, 1);
+        assert_eq!(pinned_grid.children[1].row_span, 1);
+
+        let serialized_pinned = serde_json::to_string(&parsed_pinned).unwrap();
+        let reparsed_pinned: NodeSpec = serde_json::from_str(&serialized_pinned).unwrap();
+        assert_eq!(reparsed_pinned, parsed_pinned);
+
+        let auto_grid_json = json!({
+            "type": "grid",
+            "columns": [{ "type": "fr", "weight": 1.0 }],
+            "colGap": 8.0,
+            "rowGap": 12.0,
+            "align": "center",
+            "valign": "stretch",
+            "label": "cards",
+            "children": [
+                { "node": { "type": "box" } }
+            ]
+        });
+        let parsed_auto: NodeSpec = serde_json::from_value(auto_grid_json).unwrap();
+        let NodeSpec::Grid(auto_grid) = &parsed_auto else {
+            panic!("expected auto grid node");
+        };
+        assert_eq!(auto_grid.rows, None);
+        assert_eq!(auto_grid.col_gap, 8.0);
+        assert_eq!(auto_grid.row_gap, 12.0);
+        assert_eq!(auto_grid.align, Align::Center);
+        assert_eq!(auto_grid.valign, Align::Stretch);
+        assert_eq!(auto_grid.label.as_deref(), Some("cards"));
+        assert_eq!(auto_grid.children[0].col, None);
+        assert_eq!(auto_grid.children[0].row, None);
+        assert_eq!(auto_grid.children[0].col_span, 1);
+        assert_eq!(auto_grid.children[0].row_span, 1);
+
+        let serialized_auto = serde_json::to_string(&parsed_auto).unwrap();
+        assert!(!serialized_auto.contains("\"rows\""));
+        let reparsed_auto: NodeSpec = serde_json::from_str(&serialized_auto).unwrap();
+        assert_eq!(reparsed_auto, parsed_auto);
+
+        // `auto` columns are unrepresentable at the serde boundary.
+        assert!(serde_json::from_value::<GridColumnTrackSpec>(json!({ "type": "auto" })).is_err());
+        assert!(
+            serde_json::from_value::<NodeSpec>(json!({
+                "type": "grid",
+                "columns": [{ "type": "auto" }],
+                "children": []
+            }))
+            .is_err()
+        );
+
+        // Unknown fields rejected on all grid structs and tagged track variants.
+        for bad_col in [
+            json!({ "type": "pt", "value": 10.0, "extra": 1 }),
+            json!({ "type": "fr", "weight": 1.0, "extra": 1 }),
+            json!("1fr"),
+        ] {
+            assert!(
+                serde_json::from_value::<GridColumnTrackSpec>(bad_col.clone()).is_err(),
+                "expected GridColumnTrackSpec rejection for {bad_col}"
+            );
+        }
+        for bad_row in [
+            json!({ "type": "pt", "value": 10.0, "extra": 1 }),
+            json!({ "type": "fr", "weight": 1.0, "extra": 1 }),
+            json!({ "type": "auto", "extra": 1 }),
+            json!("auto"),
+        ] {
+            assert!(
+                serde_json::from_value::<GridRowTrackSpec>(bad_row.clone()).is_err(),
+                "expected GridRowTrackSpec rejection for {bad_row}"
+            );
+        }
+        for bad_item in [
+            json!({ "node": { "type": "box" }, "extra": 1 }),
+            json!({ "node": { "type": "box" }, "align": "center" }),
+            json!({ "node": { "type": "box" }, "valign": "end" }),
+            json!({ "col": -1, "row": 0, "node": { "type": "box" } }),
+        ] {
+            assert!(
+                serde_json::from_value::<GridItemSpec>(bad_item.clone()).is_err(),
+                "expected GridItemSpec rejection for {bad_item}"
+            );
+        }
+        for bad_grid in [
+            json!({ "columns": [], "children": [], "extra": 1 }),
+            json!({ "columns": [], "children": [], "gap": 12.0 }),
+            json!({ "cols": 3, "children": [] }),
+        ] {
+            assert!(
+                serde_json::from_value::<GridSpec>(bad_grid.clone()).is_err(),
+                "expected GridSpec rejection for {bad_grid}"
+            );
+        }
+        assert!(
+            serde_json::from_value::<NodeSpec>(json!({
+                "type": "grid",
+                "columns": [{ "type": "fr", "weight": 1.0 }],
+                "children": [],
+                "extra": 1
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn layer_bookmark_and_internal_link_round_trip_and_reject_unknown_or_sugar() {
+        let doc_json = json!({
+            "defaultPageSize": { "width": 960.0, "height": 540.0 },
+            "themes": {
+                "light": {
+                    "colors": { "ink": "#111827", "bg": "#ffffff" },
+                    "fonts": { "sans": ["Instrument Sans"] },
+                    "textStyles": {
+                        "body": {
+                            "fontRole": "sans",
+                            "size": 10.0,
+                            "weight": 400,
+                            "leading": 14.0,
+                            "color": "ink"
+                        }
+                    }
+                }
+            },
+            "defaultTheme": "light",
+            "pages": [
+                {
+                    "type": "page",
+                    "id": "cover",
+                    "bookmark": "Executive Summary — 概览",
+                    "root": {
+                        "type": "layer",
+                        "label": "hero-layer",
+                        "children": [
+                            {
+                                "node": { "type": "box" }
+                            },
+                            {
+                                "align": "end",
+                                "valign": "center",
+                                "inset": { "top": 12.0, "right": 16.0, "bottom": 12.0, "left": 16.0 },
+                                "node": {
+                                    "type": "text",
+                                    "textStyle": "body",
+                                    "runs": [
+                                        {
+                                            "type": "link",
+                                            "href": "#summary",
+                                            "runs": [{ "type": "text", "text": "Jump" }]
+                                        }
+                                    ]
+                                }
+                            }
+                        ]
+                    }
+                },
+                {
+                    "type": "page",
+                    "id": "summary",
+                    "root": {
+                        "type": "layer",
+                        "children": []
+                    }
+                }
+            ]
+        });
+
+        let parsed: DocumentSpec = serde_json::from_value(doc_json).unwrap();
+        let PageEntrySpec::Page(cover) = &parsed.pages[0];
+        assert_eq!(cover.bookmark.as_deref(), Some("Executive Summary — 概览"));
+        let Some(NodeSpec::Layer(layer)) = &cover.root else {
+            panic!("expected layer root on page 0");
+        };
+        assert_eq!(layer.label.as_deref(), Some("hero-layer"));
+        assert_eq!(layer.children.len(), 2);
+        assert_eq!(layer.children[0].align, Align::Start);
+        assert_eq!(layer.children[0].valign, Align::Start);
+        assert_eq!(layer.children[0].inset, None);
+        assert_eq!(layer.children[1].align, Align::End);
+        assert_eq!(layer.children[1].valign, Align::Center);
+        assert_eq!(
+            layer.children[1].inset,
+            Some(EdgesSpec {
+                top: 12.0,
+                right: 16.0,
+                bottom: 12.0,
+                left: 16.0,
+            })
+        );
+
+        let PageEntrySpec::Page(summary) = &parsed.pages[1];
+        assert_eq!(summary.bookmark, None);
+        let Some(NodeSpec::Layer(empty_layer)) = &summary.root else {
+            panic!("expected empty layer root on page 1");
+        };
+        assert_eq!(empty_layer.label, None);
+        assert!(empty_layer.children.is_empty());
+
+        let serialized = serde_json::to_string(&parsed).unwrap();
+        let reparsed: DocumentSpec = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(reparsed, parsed);
+
+        // Omitted optional fields are skipped during serialization.
+        let summary_json = serde_json::to_string(summary).unwrap();
+        assert!(!summary_json.contains("\"bookmark\""));
+        let default_item_json = serde_json::to_string(&layer.children[0]).unwrap();
+        assert!(!default_item_json.contains("\"inset\""));
+
+        // `deny_unknown_fields` and zero IR sugar on PageSpec, LayerSpec, LayerItemSpec, and NodeSpec::Layer.
+        assert!(
+            serde_json::from_value::<PageSpec>(json!({ "bookmark": "Intro", "extra": 1 })).is_err()
+        );
+        assert!(
+            serde_json::from_value::<PageEntrySpec>(
+                json!({ "type": "page", "bookmark": "Intro", "extra": 1 })
+            )
+            .is_err()
+        );
+        for bad_layer in [
+            json!({ "children": [], "extra": 1 }),
+            json!({ "children": [], "align": "center" }),
+            json!({ "children": [], "valign": "end" }),
+            json!({}),
+        ] {
+            assert!(
+                serde_json::from_value::<LayerSpec>(bad_layer.clone()).is_err(),
+                "expected LayerSpec rejection for {bad_layer}"
+            );
+        }
+        assert!(
+            serde_json::from_value::<NodeSpec>(
+                json!({ "type": "layer", "children": [], "extra": 1 })
+            )
+            .is_err()
+        );
+        for bad_item in [
+            json!({ "node": { "type": "box" }, "extra": 1 }),
+            json!({ "node": { "type": "box" }, "inset": 12 }),
+            json!({ "node": { "type": "box" }, "inset": { "top": 4.0 } }),
+            json!({ "align": "center" }),
+        ] {
+            assert!(
+                serde_json::from_value::<LayerItemSpec>(bad_item.clone()).is_err(),
+                "expected LayerItemSpec rejection for {bad_item}"
+            );
+        }
+    }
+
+    #[test]
+    fn list_spec_round_trips_all_markers_defaults_and_rejects_unknown_or_sugar() {
+        let list_nodes = json!({
+            "type": "stack",
+            "children": [
+                {
+                    "node": {
+                        "type": "list",
+                        "textStyle": "body",
+                        "color": "ink",
+                        "marker": { "type": "disc", "size": 4.0 },
+                        "markerColor": "accent",
+                        "markerTextStyle": "body",
+                        "indent": 12.0,
+                        "subIndent": 16.0,
+                        "itemGap": 4.0,
+                        "label": "key-points",
+                        "items": [
+                            {
+                                "runs": [{ "type": "text", "text": "Parent" }],
+                                "children": [
+                                    { "runs": [{ "type": "text", "text": "Nested" }] }
+                                ]
+                            }
+                        ]
+                    }
+                },
+                {
+                    "node": {
+                        "type": "list",
+                        "textStyle": "body",
+                        "marker": { "type": "square", "size": 3.5 },
+                        "indent": 10.0,
+                        "subIndent": 12.0,
+                        "items": []
+                    }
+                },
+                {
+                    "node": {
+                        "type": "list",
+                        "textStyle": "body",
+                        "marker": { "type": "dash", "width": 6.0, "thickness": 1.0 },
+                        "indent": 12.0,
+                        "subIndent": 14.0,
+                        "items": [{ "runs": [{ "type": "text", "text": "Dash item" }] }]
+                    }
+                },
+                {
+                    "node": {
+                        "type": "list",
+                        "textStyle": "body",
+                        "marker": { "type": "number" },
+                        "indent": 14.0,
+                        "subIndent": 14.0,
+                        "items": [{ "runs": [{ "type": "text", "text": "Default number" }] }]
+                    }
+                },
+                {
+                    "node": {
+                        "type": "list",
+                        "textStyle": "body",
+                        "marker": { "type": "number", "start": 3, "suffix": "" },
+                        "indent": 14.0,
+                        "subIndent": 14.0,
+                        "items": [{ "runs": [{ "type": "text", "text": "Custom number" }] }]
+                    }
+                }
+            ]
+        });
+
+        let parsed: NodeSpec = serde_json::from_value(list_nodes).unwrap();
+        let NodeSpec::Stack(stack) = &parsed else {
+            panic!("expected stack");
+        };
+        assert_eq!(stack.children.len(), 5);
+
+        let NodeSpec::List(disc_list) = &stack.children[0].node else {
+            panic!("expected disc list");
+        };
+        assert_eq!(disc_list.marker, ListMarkerSpec::Disc { size: 4.0 });
+        assert_eq!(disc_list.color.as_deref(), Some("ink"));
+        assert_eq!(disc_list.marker_color.as_deref(), Some("accent"));
+        assert_eq!(disc_list.marker_text_style.as_deref(), Some("body"));
+        assert_eq!(disc_list.indent, 12.0);
+        assert_eq!(disc_list.sub_indent, 16.0);
+        assert_eq!(disc_list.item_gap, 4.0);
+        assert_eq!(disc_list.label.as_deref(), Some("key-points"));
+        assert_eq!(disc_list.items.len(), 1);
+        assert_eq!(disc_list.items[0].children.len(), 1);
+        assert!(disc_list.items[0].children[0].children.is_empty());
+
+        let NodeSpec::List(square_list) = &stack.children[1].node else {
+            panic!("expected square list");
+        };
+        assert_eq!(square_list.marker, ListMarkerSpec::Square { size: 3.5 });
+        assert_eq!(square_list.item_gap, 0.0);
+        assert_eq!(square_list.color, None);
+        assert_eq!(square_list.marker_color, None);
+        assert_eq!(square_list.marker_text_style, None);
+        assert_eq!(square_list.label, None);
+        assert!(square_list.items.is_empty());
+
+        let NodeSpec::List(dash_list) = &stack.children[2].node else {
+            panic!("expected dash list");
+        };
+        assert_eq!(
+            dash_list.marker,
+            ListMarkerSpec::Dash {
+                width: 6.0,
+                thickness: 1.0,
+            }
+        );
+
+        let NodeSpec::List(default_num) = &stack.children[3].node else {
+            panic!("expected default number list");
+        };
+        assert_eq!(
+            default_num.marker,
+            ListMarkerSpec::Number {
+                start: 1,
+                suffix: ".".to_owned(),
+            }
+        );
+
+        let NodeSpec::List(custom_num) = &stack.children[4].node else {
+            panic!("expected custom number list");
+        };
+        assert_eq!(
+            custom_num.marker,
+            ListMarkerSpec::Number {
+                start: 3,
+                suffix: String::new(),
+            }
+        );
+
+        // Round-trip preserves exact equality and skips omitted optional fields / empty children.
+        let serialized = serde_json::to_string(&parsed).unwrap();
+        let reparsed: NodeSpec = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(reparsed, parsed);
+
+        let square_json = serde_json::to_string(square_list).unwrap();
+        assert!(!square_json.contains("\"color\""));
+        assert!(!square_json.contains("\"markerColor\""));
+        assert!(!square_json.contains("\"markerTextStyle\""));
+        assert!(!square_json.contains("\"label\""));
+        let leaf_item_json = serde_json::to_string(&disc_list.items[0].children[0]).unwrap();
+        assert!(!leaf_item_json.contains("\"children\""));
+
+        // Reject unknown fields and shorthand sugar on ListMarkerSpec, ListItemSpec, ListSpec, NodeSpec::List.
+        for bad_marker in [
+            json!("disc"),
+            json!("number"),
+            json!({ "type": "disc" }),
+            json!({ "type": "disc", "size": 4.0, "extra": 1 }),
+            json!({ "type": "square" }),
+            json!({ "type": "square", "size": 4.0, "extra": 1 }),
+            json!({ "type": "dash", "width": 6.0 }),
+            json!({ "type": "dash", "width": 6.0, "thickness": 1.0, "extra": 1 }),
+            json!({ "type": "number", "start": 1, "suffix": ".", "extra": 1 }),
+            json!({ "type": "number", "start": -1 }),
+            json!({ "type": "bullet", "size": 4.0 }),
+        ] {
+            assert!(
+                serde_json::from_value::<ListMarkerSpec>(bad_marker.clone()).is_err(),
+                "expected ListMarkerSpec rejection for {bad_marker}"
+            );
+        }
+
+        for bad_item in [
+            json!("plain text item"),
+            json!({}),
+            json!({ "runs": [], "extra": 1 }),
+            json!({ "runs": [], "items": [] }),
+        ] {
+            assert!(
+                serde_json::from_value::<ListItemSpec>(bad_item.clone()).is_err(),
+                "expected ListItemSpec rejection for {bad_item}"
+            );
+        }
+
+        for bad_list in [
+            json!({
+                "textStyle": "body",
+                "marker": { "type": "disc", "size": 4.0 },
+                "indent": 12.0,
+                "subIndent": 16.0,
+                "items": [],
+                "extra": 1
+            }),
+            json!({
+                "textStyle": "body",
+                "marker": { "type": "disc", "size": 4.0 },
+                "subIndent": 16.0,
+                "items": []
+            }),
+            json!({
+                "textStyle": "body",
+                "marker": { "type": "disc", "size": 4.0 },
+                "indent": 12.0,
+                "items": []
+            }),
+            json!({
+                "textStyle": "body",
+                "marker": { "type": "disc", "size": 4.0 },
+                "indent": 12.0,
+                "subIndent": 16.0,
+                "align": "center",
+                "items": []
+            }),
+            json!({
+                "textStyle": "body",
+                "marker": "disc",
+                "indent": 12.0,
+                "subIndent": 16.0,
+                "items": []
+            }),
+        ] {
+            assert!(
+                serde_json::from_value::<ListSpec>(bad_list.clone()).is_err(),
+                "expected ListSpec rejection for {bad_list}"
+            );
+        }
+
+        assert!(
+            serde_json::from_value::<NodeSpec>(json!({
+                "type": "list",
+                "textStyle": "body",
+                "marker": { "type": "disc", "size": 4.0 },
+                "indent": 12.0,
+                "subIndent": 16.0,
+                "items": [],
+                "extra": 1
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn image_spec_and_asset_key_round_trip_defaults_and_reject_unknown_fields() {
+        let asset_key = AssetKey::new_unchecked("charts/hero".to_owned());
+        assert_eq!(asset_key.as_str(), "charts/hero");
+        assert_eq!(asset_key.to_string(), "charts/hero");
+        assert_eq!(<AssetKey as AsRef<str>>::as_ref(&asset_key), "charts/hero");
+        assert_eq!(<AssetKey as Borrow<str>>::borrow(&asset_key), "charts/hero");
+        assert_eq!(
+            serde_json::to_string(&asset_key).unwrap(),
+            "\"charts/hero\""
+        );
+
+        // Omitted `fit` defaults to ImageFit::Contain.
+        let minimal: NodeSpec =
+            serde_json::from_value(json!({ "type": "image", "key": "hero" })).unwrap();
+        let NodeSpec::Image(minimal_img) = &minimal else {
+            panic!("expected NodeSpec::Image");
+        };
+        assert_eq!(minimal_img.key, "hero");
+        assert_eq!(minimal_img.fit, ImageFit::Contain);
+        assert_eq!(minimal_img.label, None);
+        let serialized = serde_json::to_string(&minimal).unwrap();
+        assert!(!serialized.contains("\"label\""));
+        assert_eq!(
+            serde_json::from_str::<NodeSpec>(&serialized).unwrap(),
+            minimal
+        );
+
+        // All fit modes and optional label round-trip cleanly.
+        for (raw_fit, expected_fit) in [
+            ("contain", ImageFit::Contain),
+            ("cover", ImageFit::Cover),
+            ("fill", ImageFit::Fill),
+        ] {
+            let parsed: NodeSpec = serde_json::from_value(json!({
+                "type": "image",
+                "key": "banner",
+                "fit": raw_fit,
+                "label": "hero-img"
+            }))
+            .unwrap();
+            let NodeSpec::Image(img) = &parsed else {
+                panic!("expected NodeSpec::Image");
+            };
+            assert_eq!(img.fit, expected_fit);
+            assert_eq!(img.label.as_deref(), Some("hero-img"));
+            assert_eq!(
+                serde_json::from_str::<NodeSpec>(&serde_json::to_string(&parsed).unwrap()).unwrap(),
+                parsed
+            );
+        }
+
+        // Unknown fields, shorthand sugar, missing key, and invalid fit rejected.
+        for bad in [
+            json!({ "type": "image", "key": "hero", "extra": 1 }),
+            json!({ "type": "image", "key": "hero", "aspect": 1.5 }),
+            json!({ "type": "image", "key": "hero", "radius": 8.0 }),
+            json!({ "type": "image", "key": "hero", "width": 100.0 }),
+            json!({ "type": "image", "key": "hero", "fit": "stretch" }),
+            json!({ "type": "image" }),
+        ] {
+            assert!(
+                serde_json::from_value::<NodeSpec>(bad.clone()).is_err(),
+                "expected NodeSpec::Image rejection for {bad}"
+            );
+        }
+        assert!(
+            serde_json::from_value::<ImageSpec>(json!({ "key": "hero", "extra": true })).is_err()
+        );
     }
 }

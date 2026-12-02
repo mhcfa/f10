@@ -6,14 +6,16 @@ mod validate;
 #[cfg(test)]
 mod tests;
 
+use std::num::NonZeroU32;
+
 use indexmap::IndexMap;
 
 use crate::error::F10Error;
 use crate::geometry::{Pt, Size};
 use crate::id::NodeId;
 use crate::spec::{
-    Align, ColorId, ColorSpec, Direction, DocumentSpec, FontRoleId, Justify, PageId, Rgba,
-    StrokeStyle, TextAlign, TextStyleId, ThemeId,
+    Align, AssetKey, ColorId, ColorSpec, Direction, DocumentSpec, FontRoleId, ImageFit, Justify,
+    PageId, Rgba, StrokeStyle, TextAlign, TextStyleId, ThemeId,
 };
 
 /// Parses canonical `DocumentSpec` JSON and validates all Pass 1 invariants.
@@ -118,6 +120,7 @@ pub(crate) struct ValidatedPage {
     pub size: Size,
     pub fill: Option<ValidatedFill>,
     pub page_number: Option<String>,
+    pub bookmark: Option<String>,
     pub active_theme: ThemeId,
     pub root: Option<NodeId>,
 }
@@ -158,13 +161,17 @@ pub(crate) struct IndexedNode {
     pub kind: ValidatedNode,
 }
 
-/// Validated v0 layout AST node payload.
+/// Validated layout AST node payload.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ValidatedNode {
     Box(ValidatedBox),
     Stack(ValidatedStack),
     Row(ValidatedRow),
+    Grid(ValidatedGrid),
+    Layer(ValidatedLayer),
     Text(ValidatedText),
+    List(ValidatedList),
+    Image(ValidatedImage),
     Rule(ValidatedRule),
 }
 
@@ -261,6 +268,82 @@ pub(crate) struct ValidatedRow {
     pub children: Vec<ValidatedFlexItem>,
 }
 
+/// Validated column track inside `grid`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum ValidatedColumnTrack {
+    Pt(Pt),
+    Fr(f32),
+}
+
+/// Validated row track inside `grid`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum ValidatedRowTrack {
+    Pt(Pt),
+    Fr(f32),
+    Auto,
+}
+
+/// Validated pinned item inside `grid`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ValidatedPinnedGridItem {
+    pub col: u32,
+    pub row: u32,
+    pub col_span: NonZeroU32,
+    pub row_span: NonZeroU32,
+    pub node: NodeId,
+}
+
+/// Validated auto-placed item inside `grid` (`row_span == 1` statically enforced).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ValidatedAutoGridItem {
+    pub col_span: NonZeroU32,
+    pub node: NodeId,
+}
+
+/// Statically typed `grid` placement mode (all-pinned XOR all-auto).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ValidatedGridItems {
+    Pinned(Vec<ValidatedPinnedGridItem>),
+    Auto(Vec<ValidatedAutoGridItem>),
+}
+
+/// Validated 2D `grid` container.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedGrid {
+    pub columns: Vec<ValidatedColumnTrack>,
+    pub rows: Option<Vec<ValidatedRowTrack>>,
+    pub col_gap: Pt,
+    pub row_gap: Pt,
+    pub align: Align,
+    pub valign: Align,
+    pub items: ValidatedGridItems,
+}
+
+/// Validated bounded-only `layer` container.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ValidatedLayer {
+    pub children: Vec<ValidatedLayerItem>,
+}
+
+/// Validated slot entry inside `layer`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ValidatedLayerItem {
+    pub align: Align,
+    pub valign: Align,
+    pub inset: ValidatedEdges,
+    pub node: NodeId,
+}
+
+/// Validated link destination shared across Pass 1, Pass 2, and Pass 4.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum ValidatedLinkTarget {
+    External(String),
+    InternalPage {
+        target_id: PageId,
+        target_page_index: usize,
+    },
+}
+
 /// Validated `text` leaf.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ValidatedText {
@@ -282,7 +365,7 @@ pub(crate) struct ValidatedSpanStyle {
     pub tnum: Option<bool>,
 }
 
-/// Validated inline run with pre-resolved `PageRef.target_page_index`.
+/// Validated inline run with pre-resolved `PageRef.target_page_index` and internal page link targets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ValidatedInline {
     Text(String),
@@ -290,7 +373,7 @@ pub(crate) enum ValidatedInline {
     Emph(Vec<ValidatedInline>),
     Sup(Vec<ValidatedInline>),
     Link {
-        href: String,
+        target: ValidatedLinkTarget,
         runs: Vec<ValidatedInline>,
     },
     Span {
@@ -303,6 +386,43 @@ pub(crate) enum ValidatedInline {
         target_id: PageId,
         target_page_index: usize,
     },
+}
+
+/// Validated marker configuration for `list` leaves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ValidatedListMarker {
+    Disc { size: Pt },
+    Square { size: Pt },
+    Dash { width: Pt, thickness: Pt },
+    Number { start: NonZeroU32, suffix: String },
+}
+
+/// Validated recursive item entry inside a `list` leaf.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ValidatedListItem {
+    pub runs: Vec<ValidatedInline>,
+    pub children: Vec<ValidatedListItem>,
+}
+
+/// Validated `list` leaf.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ValidatedList {
+    pub text_style: TextStyleId,
+    pub color: Option<ColorSpec>,
+    pub marker: ValidatedListMarker,
+    pub marker_color: Option<ColorSpec>,
+    pub marker_text_style: Option<TextStyleId>,
+    pub indent: Pt,
+    pub sub_indent: Pt,
+    pub item_gap: Pt,
+    pub items: Vec<ValidatedListItem>,
+}
+
+/// Validated `image` leaf.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ValidatedImage {
+    pub key: AssetKey,
+    pub fit: ImageFit,
 }
 
 /// Validated `rule` divider leaf.

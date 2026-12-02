@@ -7,20 +7,23 @@ use indexmap::{Equivalent, IndexMap};
 
 use crate::compiler::bind::{
     BoundBox, BoundBoxStroke, BoundBoxStrokeSides, BoundDocument, BoundFill, BoundFontFamily,
-    BoundFontStack, BoundGradientStop, BoundIndexedNode, BoundLinkTarget, BoundNode, BoundPage,
-    BoundRule, BoundRunStyle, BoundStrokeSide, BoundText, BoundTextRun, BoundTextStyle, BoundTheme,
-    FontStackId,
+    BoundFontStack, BoundGradientStop, BoundImage, BoundImageAsset, BoundIndexedNode, BoundList,
+    BoundListItem, BoundListMarker, BoundNode, BoundPage, BoundRule, BoundRunStyle,
+    BoundStrokeSide, BoundText, BoundTextRun, BoundTextStyle, BoundTheme, FontStackId,
+    ImageAssetId,
 };
 use crate::compiler::format_map_key;
 use crate::compiler::ingest::{
     ValidatedBox, ValidatedBoxStroke, ValidatedDocument, ValidatedFill, ValidatedInline,
-    ValidatedNode, ValidatedRule, ValidatedSpanStyle, ValidatedStrokeSide, ValidatedText,
-    ValidatedTextStyle, ValidatedTheme,
+    ValidatedLinkTarget, ValidatedList, ValidatedListItem, ValidatedListMarker, ValidatedNode,
+    ValidatedRule, ValidatedSpanStyle, ValidatedStrokeSide, ValidatedText, ValidatedTextStyle,
+    ValidatedTheme,
 };
 use crate::error::{F10Error, NestedInlineKind};
 use crate::fonts::FontSet;
 use crate::id::FontFaceId;
-use crate::spec::{ColorId, ColorSpec, FontRoleId, Rgba, TextStyleId, ThemeId};
+use crate::images::{ImageAssets, decode_image};
+use crate::spec::{AssetKey, ColorId, ColorSpec, FontRoleId, Rgba, TextStyleId, ThemeId};
 
 /// Stack-linked AST path node avoiding heap allocations on the Pass 2 success path.
 #[derive(Clone, Copy)]
@@ -127,9 +130,69 @@ impl FontStackInterner {
     }
 }
 
+struct ImageAssetInterner {
+    assets: Vec<BoundImageAsset>,
+    by_key: IndexMap<AssetKey, ImageAssetId>,
+}
+
+impl ImageAssetInterner {
+    fn new() -> Self {
+        Self {
+            assets: Vec::new(),
+            by_key: IndexMap::new(),
+        }
+    }
+
+    fn intern(
+        &mut self,
+        key: &AssetKey,
+        key_path: PathNode<'_>,
+        images: &ImageAssets,
+        fonts: &FontSet,
+    ) -> Result<ImageAssetId, F10Error> {
+        if let Some(&existing) = self.by_key.get(key) {
+            return Ok(existing);
+        }
+
+        let Some(raw_bytes) = images.get_bytes(key.as_str()) else {
+            return Err(F10Error::UnknownImageAsset {
+                ast_path: key_path.to_path_string(),
+                key: key.as_str().to_owned(),
+            });
+        };
+
+        let decoded =
+            decode_image(raw_bytes, fonts).map_err(|reason| F10Error::InvalidImageAsset {
+                ast_path: key_path.to_path_string(),
+                key: key.as_str().to_owned(),
+                reason,
+            })?;
+
+        let raw_id = u32::try_from(self.assets.len()).map_err(|_| F10Error::InvalidImageAsset {
+            ast_path: key_path.to_path_string(),
+            key: key.as_str().to_owned(),
+            reason: "image asset table capacity exceeded".to_owned(),
+        })?;
+        let id = ImageAssetId::new(raw_id);
+        self.assets.push(BoundImageAsset {
+            key: key.clone(),
+            format: decoded.format,
+            natural_width: decoded.natural_width,
+            natural_height: decoded.natural_height,
+            payload: decoded.payload,
+        });
+        self.by_key.insert(key.clone(), id);
+        Ok(id)
+    }
+
+    fn into_assets(self) -> Vec<BoundImageAsset> {
+        self.assets
+    }
+}
+
 enum ActiveLink<'a> {
     None,
-    Pending(&'a str),
+    Pending(&'a ValidatedLinkTarget),
     Allocated(usize),
 }
 
@@ -149,7 +212,7 @@ struct InlineBindContext<'a> {
 #[derive(Default)]
 struct InlineRunSink {
     runs: Vec<BoundTextRun>,
-    links: Vec<BoundLinkTarget>,
+    links: Vec<ValidatedLinkTarget>,
 }
 
 impl InlineRunSink {
@@ -159,9 +222,9 @@ impl InlineRunSink {
         }
         let link_index = match *active_link {
             ActiveLink::None => None,
-            ActiveLink::Pending(href) => {
+            ActiveLink::Pending(target) => {
                 let index = self.links.len();
-                self.links.push(BoundLinkTarget::External(href.to_owned()));
+                self.links.push(target.clone());
                 *active_link = ActiveLink::Allocated(index);
                 Some(index)
             }
@@ -185,6 +248,7 @@ impl InlineRunSink {
 pub(super) fn bind_document(
     doc: &ValidatedDocument,
     fonts: &FontSet,
+    images: &ImageAssets,
 ) -> Result<BoundDocument, F10Error> {
     // Stage 1: eagerly validate all theme font stacks and bind all themes in deterministic IndexMap order.
     let mut font_interner = FontStackInterner::new();
@@ -224,6 +288,7 @@ pub(super) fn bind_document(
             size: page.size,
             fill,
             page_number,
+            bookmark: page.bookmark.clone(),
             active_theme: page.active_theme.clone(),
             root: page.root,
         });
@@ -232,6 +297,7 @@ pub(super) fn bind_document(
     // Stage 3: bind nodes in exact 1:1 Pass 1 pre-order `NodeId` order.
     // Pass 1 already resolves `box.theme ?? parent_theme` into `IndexedNode.active_theme`.
     let total_pages = pages.len().to_string();
+    let mut image_interner = ImageAssetInterner::new();
     let mut nodes = Vec::with_capacity(doc.nodes().len());
     for node in doc.nodes() {
         let node_path = PathNode::Root(&node.ast_path);
@@ -257,6 +323,8 @@ pub(super) fn bind_document(
             )?),
             ValidatedNode::Stack(validated_stack) => BoundNode::Stack(validated_stack.clone()),
             ValidatedNode::Row(validated_row) => BoundNode::Row(validated_row.clone()),
+            ValidatedNode::Grid(validated_grid) => BoundNode::Grid(validated_grid.clone()),
+            ValidatedNode::Layer(validated_layer) => BoundNode::Layer(validated_layer.clone()),
             ValidatedNode::Text(validated_text) => {
                 let page_ctx = PageNumberContext {
                     page_number: &page.page_number,
@@ -270,6 +338,32 @@ pub(super) fn bind_document(
                     node_path,
                     &page_ctx,
                 )?)
+            }
+            ValidatedNode::List(validated_list) => {
+                let page_ctx = PageNumberContext {
+                    page_number: &page.page_number,
+                    total_pages: &total_pages,
+                    pages: &pages,
+                };
+                BoundNode::List(bind_list(
+                    validated_list,
+                    active_theme_id,
+                    active_theme,
+                    node_path,
+                    &page_ctx,
+                )?)
+            }
+            ValidatedNode::Image(validated_image) => {
+                let asset_id = image_interner.intern(
+                    &validated_image.key,
+                    node_path.field("key"),
+                    images,
+                    fonts,
+                )?;
+                BoundNode::Image(BoundImage {
+                    asset_id,
+                    fit: validated_image.fit,
+                })
             }
             ValidatedNode::Rule(validated_rule) => BoundNode::Rule(bind_rule(
                 validated_rule,
@@ -291,12 +385,17 @@ pub(super) fn bind_document(
 
     Ok(BoundDocument {
         metadata: doc.metadata.clone(),
+        #[cfg(test)]
         default_page_size: doc.default_page_size,
+        #[cfg(test)]
         themes,
+        #[cfg(test)]
         default_theme: doc.default_theme.clone(),
         pages,
+        #[cfg(test)]
         page_index_by_id: doc.page_index_by_id.clone(),
         font_stacks: font_interner.into_stacks(),
+        images: image_interner.into_assets(),
         nodes,
     })
 }
@@ -597,32 +696,19 @@ fn bind_text(
     ast_path: PathNode<'_>,
     page_ctx: &PageNumberContext<'_>,
 ) -> Result<BoundText, F10Error> {
-    let text_style =
-        theme
-            .text_styles
-            .get(&text.text_style)
-            .ok_or_else(|| F10Error::UnknownTextStyle {
-                ast_path: ast_path.field("textStyle").to_path_string(),
-                theme: theme_id.as_str().to_owned(),
-                style: text.text_style.as_str().to_owned(),
-            })?;
+    let text_style = lookup_text_style(
+        theme,
+        theme_id,
+        &text.text_style,
+        ast_path.field("textStyle"),
+    )?;
 
     let base_color = match &text.color {
         Some(spec) => resolve_color(spec, theme_id, &theme.colors, ast_path.field("color"))?,
         None => text_style.color,
     };
 
-    let base_style = BoundRunStyle {
-        font_stack: text_style.font_stack,
-        size: text_style.size,
-        weight: text_style.weight,
-        italic: text_style.italic,
-        letter_spacing: text_style.letter_spacing,
-        color: base_color,
-        tnum: text_style.tnum,
-        underline: false,
-        superscript: false,
-    };
+    let base_style = run_style_from_text_style(text_style, base_color);
 
     let ctx = InlineBindContext {
         theme_id,
@@ -649,6 +735,152 @@ fn bind_text(
         runs: sink.runs,
         links: sink.links,
     })
+}
+
+fn bind_list(
+    list: &ValidatedList,
+    theme_id: &ThemeId,
+    theme: &BoundTheme,
+    ast_path: PathNode<'_>,
+    page_ctx: &PageNumberContext<'_>,
+) -> Result<BoundList, F10Error> {
+    let text_style = lookup_text_style(
+        theme,
+        theme_id,
+        &list.text_style,
+        ast_path.field("textStyle"),
+    )?;
+
+    let base_color = match &list.color {
+        Some(spec) => resolve_color(spec, theme_id, &theme.colors, ast_path.field("color"))?,
+        None => text_style.color,
+    };
+
+    let base_style = run_style_from_text_style(text_style, base_color);
+
+    let marker_text_style = match &list.marker_text_style {
+        Some(style_id) => Some(lookup_text_style(
+            theme,
+            theme_id,
+            style_id,
+            ast_path.field("markerTextStyle"),
+        )?),
+        None => None,
+    };
+
+    // Marker color precedence lattice:
+    // `markerColor` > `markerTextStyle.color` (when set) > `color` > `textStyle.color`.
+    let marker_color = match &list.marker_color {
+        Some(spec) => resolve_color(spec, theme_id, &theme.colors, ast_path.field("markerColor"))?,
+        None => match marker_text_style {
+            Some(style) => style.color,
+            None => base_color,
+        },
+    };
+
+    let marker = match &list.marker {
+        ValidatedListMarker::Disc { size } => BoundListMarker::Disc {
+            size: *size,
+            color: marker_color,
+        },
+        ValidatedListMarker::Square { size } => BoundListMarker::Square {
+            size: *size,
+            color: marker_color,
+        },
+        ValidatedListMarker::Dash { width, thickness } => BoundListMarker::Dash {
+            width: *width,
+            thickness: *thickness,
+            color: marker_color,
+        },
+        ValidatedListMarker::Number { start, suffix } => {
+            let effective_ts = marker_text_style.unwrap_or(text_style);
+            BoundListMarker::Number {
+                start: *start,
+                suffix: suffix.clone(),
+                style: run_style_from_text_style(effective_ts, marker_color),
+                leading: effective_ts.leading,
+            }
+        }
+    };
+
+    let ctx = InlineBindContext {
+        theme_id,
+        theme,
+        text_style,
+        page_ctx,
+    };
+    let items = bind_list_items(&list.items, ast_path.field("items"), &ctx, base_style)?;
+
+    Ok(BoundList {
+        text_style: list.text_style.clone(),
+        base_style,
+        leading: text_style.leading,
+        marker,
+        indent: list.indent,
+        sub_indent: list.sub_indent,
+        item_gap: list.item_gap,
+        items,
+    })
+}
+
+fn bind_list_items(
+    items: &[ValidatedListItem],
+    items_path: PathNode<'_>,
+    ctx: &InlineBindContext<'_>,
+    base_style: BoundRunStyle,
+) -> Result<Vec<BoundListItem>, F10Error> {
+    let mut bound = Vec::with_capacity(items.len());
+    for (idx, item) in items.iter().enumerate() {
+        let item_path = items_path.index(idx);
+        let mut active_link = ActiveLink::None;
+        let mut sink = InlineRunSink::default();
+        bind_inlines(
+            &item.runs,
+            item_path.field("runs"),
+            ctx,
+            base_style,
+            &mut active_link,
+            &mut sink,
+        )?;
+        let children =
+            bind_list_items(&item.children, item_path.field("children"), ctx, base_style)?;
+        bound.push(BoundListItem {
+            runs: sink.runs,
+            links: sink.links,
+            children,
+        });
+    }
+    Ok(bound)
+}
+
+fn lookup_text_style<'a>(
+    theme: &'a BoundTheme,
+    theme_id: &ThemeId,
+    style_id: &TextStyleId,
+    ast_path: PathNode<'_>,
+) -> Result<&'a BoundTextStyle, F10Error> {
+    theme
+        .text_styles
+        .get(style_id)
+        .ok_or_else(|| F10Error::UnknownTextStyle {
+            ast_path: ast_path.to_path_string(),
+            theme: theme_id.as_str().to_owned(),
+            style: style_id.as_str().to_owned(),
+        })
+}
+
+fn run_style_from_text_style(text_style: &BoundTextStyle, color: Rgba) -> BoundRunStyle {
+    BoundRunStyle {
+        font_stack: text_style.font_stack,
+        size: text_style.size,
+        weight: text_style.weight,
+        italic: text_style.italic,
+        letter_spacing: text_style.letter_spacing,
+        color,
+        tnum: text_style.tnum,
+        underline: false,
+        superscript: false,
+    }
 }
 
 fn bind_inlines(
@@ -716,7 +948,7 @@ fn bind_inlines(
                 )?;
             }
             ValidatedInline::Link {
-                href,
+                target,
                 runs: child_runs,
             } => {
                 let run_path = runs_path.index(idx);
@@ -729,12 +961,32 @@ fn bind_inlines(
                         });
                     }
                 }
+                match target {
+                    ValidatedLinkTarget::External(_) => {}
+                    ValidatedLinkTarget::InternalPage {
+                        target_id,
+                        target_page_index,
+                    } => {
+                        if ctx
+                            .page_ctx
+                            .pages
+                            .get(*target_page_index)
+                            .and_then(|page| page.id.as_ref())
+                            != Some(target_id)
+                        {
+                            return Err(F10Error::UnknownPageRef {
+                                ast_path: run_path.field("href").to_path_string(),
+                                target_id: target_id.as_str().to_owned(),
+                            });
+                        }
+                    }
+                }
                 let mut next_style = current_style;
                 if let Some(link_color) = ctx.text_style.link_color {
                     next_style.color = link_color;
                 }
                 next_style.underline |= ctx.text_style.link_underline;
-                let mut link_state = ActiveLink::Pending(href.as_str());
+                let mut link_state = ActiveLink::Pending(target);
                 bind_inlines(
                     child_runs,
                     run_path.field("runs"),

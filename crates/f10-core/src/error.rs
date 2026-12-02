@@ -63,8 +63,11 @@ pub enum ErrorCode {
     UnknownFontFamily,
     UnknownTextStyle,
     UnknownPageRef,
+    UnknownImageAsset,
+    InvalidImageAsset,
     InvalidBoxSizing,
     InvalidBoxStroke,
+    InvalidGrid,
     NestedInline,
     InvalidLinkUrl,
     NodeCapacityExceeded,
@@ -135,10 +138,20 @@ pub enum F10Error {
     },
     #[error("unknown page reference `{target_id}` at `{ast_path}`")]
     UnknownPageRef { ast_path: String, target_id: String },
+    #[error("unknown image asset `{key}` at `{ast_path}`")]
+    UnknownImageAsset { ast_path: String, key: String },
+    #[error("invalid image asset `{key}` at `{ast_path}`: {reason}")]
+    InvalidImageAsset {
+        ast_path: String,
+        key: String,
+        reason: String,
+    },
     #[error("invalid box sizing at `{ast_path}`: {reason}")]
     InvalidBoxSizing { ast_path: String, reason: String },
     #[error("invalid box stroke at `{ast_path}`: {reason}")]
     InvalidBoxStroke { ast_path: String, reason: String },
+    #[error("invalid grid at `{ast_path}`: {reason}")]
+    InvalidGrid { ast_path: String, reason: String },
     #[error("nested `{kind}` inline run is forbidden at `{ast_path}`")]
     NestedInline {
         ast_path: String,
@@ -183,8 +196,11 @@ impl F10Error {
             Self::UnknownFontFamily { .. } => ErrorCode::UnknownFontFamily,
             Self::UnknownTextStyle { .. } => ErrorCode::UnknownTextStyle,
             Self::UnknownPageRef { .. } => ErrorCode::UnknownPageRef,
+            Self::UnknownImageAsset { .. } => ErrorCode::UnknownImageAsset,
+            Self::InvalidImageAsset { .. } => ErrorCode::InvalidImageAsset,
             Self::InvalidBoxSizing { .. } => ErrorCode::InvalidBoxSizing,
             Self::InvalidBoxStroke { .. } => ErrorCode::InvalidBoxStroke,
+            Self::InvalidGrid { .. } => ErrorCode::InvalidGrid,
             Self::NestedInline { .. } => ErrorCode::NestedInline,
             Self::InvalidLinkUrl { .. } => ErrorCode::InvalidLinkUrl,
             Self::NodeCapacityExceeded => ErrorCode::NodeCapacityExceeded,
@@ -217,8 +233,11 @@ impl F10Error {
             | Self::UnknownFontFamily { ast_path, .. }
             | Self::UnknownTextStyle { ast_path, .. }
             | Self::UnknownPageRef { ast_path, .. }
+            | Self::UnknownImageAsset { ast_path, .. }
+            | Self::InvalidImageAsset { ast_path, .. }
             | Self::InvalidBoxSizing { ast_path, .. }
             | Self::InvalidBoxStroke { ast_path, .. }
+            | Self::InvalidGrid { ast_path, .. }
             | Self::NestedInline { ast_path, .. }
             | Self::InvalidLinkUrl { ast_path, .. } => Some(ast_path.as_str()),
         }
@@ -415,6 +434,27 @@ mod tests {
                 "appendix",
             ),
             (
+                F10Error::UnknownImageAsset {
+                    ast_path: "pages[0].root.key".to_owned(),
+                    key: "hero".to_owned(),
+                },
+                ErrorCode::UnknownImageAsset,
+                "\"UNKNOWN_IMAGE_ASSET\"",
+                Some("pages[0].root.key"),
+                "hero",
+            ),
+            (
+                F10Error::InvalidImageAsset {
+                    ast_path: "pages[0].root.key".to_owned(),
+                    key: "hero".to_owned(),
+                    reason: "corrupt PNG".to_owned(),
+                },
+                ErrorCode::InvalidImageAsset,
+                "\"INVALID_IMAGE_ASSET\"",
+                Some("pages[0].root.key"),
+                "corrupt PNG",
+            ),
+            (
                 F10Error::InvalidBoxSizing {
                     ast_path: "pages[0].root".to_owned(),
                     reason: "width and maxWidth cannot be combined".to_owned(),
@@ -433,6 +473,16 @@ mod tests {
                 "\"INVALID_BOX_STROKE\"",
                 Some("pages[0].root"),
                 "radius 0",
+            ),
+            (
+                F10Error::InvalidGrid {
+                    ast_path: "pages[0].root.columns".to_owned(),
+                    reason: "grid `columns` must contain at least one track".to_owned(),
+                },
+                ErrorCode::InvalidGrid,
+                "\"INVALID_GRID\"",
+                Some("pages[0].root.columns"),
+                "at least one track",
             ),
             (
                 F10Error::NestedInline {

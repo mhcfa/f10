@@ -1,5 +1,8 @@
 //! Pass 3 single-pass constraint layout solver (`BoundDocument` + `FontSet` -> `LaidOutDocument`).
 
+mod grid;
+mod layer;
+mod list;
 mod solver;
 
 #[cfg(test)]
@@ -8,7 +11,7 @@ mod tests;
 use crate::compiler::bind::BoundDocument;
 use crate::diagnostic::Diagnostic;
 use crate::fonts::FontSet;
-use crate::geometry::{Pt, Rect, Size};
+use crate::geometry::{Point, Pt, Rect, Size};
 use crate::id::NodeId;
 use crate::text::ShapedParagraph;
 
@@ -107,12 +110,50 @@ pub(crate) struct LaidOutNode {
     pub kind: LaidOutNodeKind,
 }
 
+/// Laid-out marker geometry in `list`-local top-left `pt` coordinates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LaidOutListMarker {
+    Disc {
+        center: Point,
+        diameter: Pt,
+    },
+    Square {
+        rect: Rect,
+    },
+    Dash {
+        rect: Rect,
+    },
+    Number {
+        origin: Point,
+        paragraph: ShapedParagraph,
+    },
+}
+
+/// Single flattened laid-out item inside `LaidOutList` in DFS pre-order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LaidOutListItem {
+    pub depth: u32,
+    pub marker: LaidOutListMarker,
+    pub text_origin: Point,
+    pub paragraph: ShapedParagraph,
+}
+
+/// Laid-out `list` leaf geometry flattened in DFS pre-order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LaidOutList {
+    pub items: Vec<LaidOutListItem>,
+}
+
 /// Node-kind-specific layout payload (semantic AST properties remain in `BoundDocument`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LaidOutNodeKind {
     Box { inner_rect: Rect },
     Stack,
     Row,
+    Grid,
+    Layer,
     Text(ShapedParagraph),
+    List(LaidOutList),
+    Image { draw_rect: Rect },
     Rule,
 }

@@ -1,13 +1,19 @@
-//! Pure in-memory `krilla 0.8` PDF renderer for v0 primitives.
+//! Pure in-memory `krilla 0.8` PDF renderer.
 
 use std::f32::consts::SQRT_2;
 
+#[cfg(feature = "svg")]
+use indexmap::IndexMap;
 use krilla::action::LinkAction;
 use krilla::annotation::{LinkAnnotation, Target};
 use krilla::color::rgb;
-use krilla::geom::{Path, PathBuilder, Point, Rect as KrillaRect, Transform};
+use krilla::destination::{NamedDestination, XyzDestination};
+use krilla::geom::{Path, PathBuilder, Point, Rect as KrillaRect, Size as KrillaSize, Transform};
+#[cfg(feature = "svg")]
+use krilla::graphic::Graphic;
 use krilla::metadata::Metadata;
 use krilla::num::NormalizedF32;
+use krilla::outline::{Outline, OutlineNode};
 use krilla::page::{PageLabel, PageSettings};
 use krilla::paint::{
     Fill, FillRule, LineCap, LineJoin, LinearGradient, SpreadMethod, Stop, Stroke, StrokeDash,
@@ -16,17 +22,22 @@ use krilla::surface::Surface;
 use krilla::text::{GlyphId, KrillaGlyph};
 use krilla::{Document, SerializeSettings};
 
+#[cfg(feature = "svg")]
+use crate::compiler::bind::ImageAssetId;
 use crate::compiler::bind::{
-    BoundBox, BoundBoxStroke, BoundDocument, BoundFill, BoundLinkTarget, BoundNode, BoundRule,
-    BoundStrokeSide, BoundText,
+    BoundBox, BoundBoxStroke, BoundDocument, BoundFill, BoundImage, BoundList, BoundListItem,
+    BoundListMarker, BoundNode, BoundRule, BoundRunStyle, BoundStrokeSide, BoundText,
 };
-use crate::compiler::ingest::ValidatedMetadata;
-use crate::compiler::layout::{LaidOutDocument, LaidOutNodeKind};
+#[cfg(feature = "svg")]
+use crate::compiler::emit::svg::{SvgDrawRequest, paint_svg_image};
+use crate::compiler::ingest::{ValidatedGridItems, ValidatedLinkTarget, ValidatedMetadata};
+use crate::compiler::layout::{LaidOutDocument, LaidOutList, LaidOutListMarker, LaidOutNodeKind};
 use crate::error::F10Error;
 use crate::fonts::FontSet;
 use crate::geometry::Rect;
 use crate::id::NodeId;
-use crate::spec::{Direction, Rgba, StrokeStyle};
+use crate::images::{DecodedImagePayload, ExifOrientation};
+use crate::spec::{Direction, ImageFit, PageId, Rgba, StrokeStyle};
 use crate::text::ShapedParagraph;
 
 /// Quarter-circle cubic Bézier control-point ratio: `4 * (sqrt(2) - 1) / 3`.
@@ -111,6 +122,9 @@ struct EmitContext<'a, 's> {
     fonts: &'a FontSet,
     surface: &'a mut Surface<'s>,
     links: &'a mut Vec<LinkAnnotation>,
+    #[cfg(feature = "svg")]
+    svg_graphics: &'a mut IndexMap<ImageAssetId, Option<Graphic>>,
+    page_bbox: KrillaRect,
     page_height: f32,
 }
 
@@ -141,18 +155,57 @@ pub(super) fn emit_pdf(
     let mut pdf_doc = Document::new_with(settings);
     pdf_doc.set_metadata(build_metadata(&doc.metadata));
 
+    for (page_idx, bound_page) in doc.pages.iter().enumerate() {
+        if let Some(page_id) = &bound_page.id {
+            let dest = NamedDestination::new(
+                page_id.as_str().to_owned(),
+                XyzDestination::new(page_idx, Point::from_xy(0.0, 0.0)),
+            );
+            if pdf_doc.register_named_destination(dest).is_none() {
+                return Err(F10Error::PdfEmitFailed {
+                    reason: format!(
+                        "duplicate named destination `{}` while registering page {}",
+                        page_id.as_str(),
+                        page_idx + 1
+                    ),
+                });
+            }
+        }
+    }
+
+    let mut outline = Outline::new();
+    let mut has_bookmarks = false;
+    for (page_idx, bound_page) in doc.pages.iter().enumerate() {
+        if let Some(title) = &bound_page.bookmark {
+            outline.push_child(OutlineNode::new(
+                title.clone(),
+                XyzDestination::new(page_idx, Point::from_xy(0.0, 0.0)),
+            ));
+            has_bookmarks = true;
+        }
+    }
+    if has_bookmarks {
+        pdf_doc.set_outline(outline);
+    }
+
     let has_custom_page_labels = doc
         .pages
         .iter()
         .enumerate()
         .any(|(idx, page)| page.page_number != (idx + 1).to_string());
 
+    #[cfg(feature = "svg")]
+    let mut svg_graphics: IndexMap<ImageAssetId, Option<Graphic>> =
+        IndexMap::with_capacity(doc.images().len());
+
     for (page_idx, (bound_page, laid_out_page)) in doc.pages.iter().zip(&layout.pages).enumerate() {
         let page_w = laid_out_page.size.width().get();
         let page_h = laid_out_page.size.height().get();
-        let Some(mut page_settings) = KrillaRect::from_xywh(0.0, 0.0, page_w, page_h)
-            .and_then(|rect| rect.transform(Transform::from_row(1.0, 0.0, 0.0, -1.0, 0.0, page_h)))
-            .and_then(|_| PageSettings::from_wh(page_w, page_h))
+        let Some((initial_page_bbox, mut page_settings)) =
+            KrillaRect::from_xywh(0.0, 0.0, page_w, page_h).and_then(|rect| {
+                rect.transform(Transform::from_row(1.0, 0.0, 0.0, -1.0, 0.0, page_h))?;
+                Some((rect, PageSettings::from_wh(page_w, page_h)?))
+            })
         else {
             return Err(F10Error::PdfEmitFailed {
                 reason: format!(
@@ -185,6 +238,9 @@ pub(super) fn emit_pdf(
                     fonts,
                     surface: &mut surface,
                     links: &mut page_links,
+                    #[cfg(feature = "svg")]
+                    svg_graphics: &mut svg_graphics,
+                    page_bbox: initial_page_bbox,
                     page_height: page_h,
                 };
                 ctx.paint_node(root_id, ClipBounds::Unclipped)?;
@@ -257,6 +313,27 @@ impl EmitContext<'_, '_> {
                 }
                 Ok(())
             }
+            BoundNode::Grid(grid) => {
+                match &grid.items {
+                    ValidatedGridItems::Pinned(items) => {
+                        for item in items {
+                            self.paint_node(item.node, clip_bounds)?;
+                        }
+                    }
+                    ValidatedGridItems::Auto(items) => {
+                        for item in items {
+                            self.paint_node(item.node, clip_bounds)?;
+                        }
+                    }
+                }
+                Ok(())
+            }
+            BoundNode::Layer(layer) => {
+                for item in &layer.children {
+                    self.paint_node(item.node, clip_bounds)?;
+                }
+                Ok(())
+            }
             BoundNode::Text(bound_text) => match &laid_out_node.kind {
                 LaidOutNodeKind::Text(paragraph) => {
                     self.paint_text(bound_text, paragraph, laid_out_node.rect, clip_bounds)
@@ -264,8 +341,46 @@ impl EmitContext<'_, '_> {
                 LaidOutNodeKind::Box { .. }
                 | LaidOutNodeKind::Stack
                 | LaidOutNodeKind::Row
+                | LaidOutNodeKind::Grid
+                | LaidOutNodeKind::Layer
+                | LaidOutNodeKind::List(_)
+                | LaidOutNodeKind::Image { .. }
                 | LaidOutNodeKind::Rule => Err(F10Error::PdfEmitFailed {
                     reason: format!("layout kind mismatch for text node {node_id}"),
+                }),
+            },
+            BoundNode::List(bound_list) => match &laid_out_node.kind {
+                LaidOutNodeKind::List(laid_out_list) => self.paint_list(
+                    node_id,
+                    bound_list,
+                    laid_out_list,
+                    laid_out_node.rect,
+                    clip_bounds,
+                ),
+                LaidOutNodeKind::Box { .. }
+                | LaidOutNodeKind::Stack
+                | LaidOutNodeKind::Row
+                | LaidOutNodeKind::Grid
+                | LaidOutNodeKind::Layer
+                | LaidOutNodeKind::Text(_)
+                | LaidOutNodeKind::Image { .. }
+                | LaidOutNodeKind::Rule => Err(F10Error::PdfEmitFailed {
+                    reason: format!("layout kind mismatch for list node {node_id}"),
+                }),
+            },
+            BoundNode::Image(bound_image) => match &laid_out_node.kind {
+                LaidOutNodeKind::Image { draw_rect } => {
+                    self.paint_image(node_id, bound_image, laid_out_node.rect, *draw_rect)
+                }
+                LaidOutNodeKind::Box { .. }
+                | LaidOutNodeKind::Stack
+                | LaidOutNodeKind::Row
+                | LaidOutNodeKind::Grid
+                | LaidOutNodeKind::Layer
+                | LaidOutNodeKind::Text(_)
+                | LaidOutNodeKind::List(_)
+                | LaidOutNodeKind::Rule => Err(F10Error::PdfEmitFailed {
+                    reason: format!("layout kind mismatch for image node {node_id}"),
                 }),
             },
             BoundNode::Rule(bound_rule) => paint_rule(self.surface, bound_rule, laid_out_node.rect),
@@ -351,8 +466,182 @@ impl EmitContext<'_, '_> {
         rect: Rect,
         clip_bounds: ClipBounds,
     ) -> Result<(), F10Error> {
+        self.paint_paragraph(
+            paragraph,
+            rect.x().get(),
+            rect.y().get(),
+            &text_node.links,
+            clip_bounds,
+            |run_idx| {
+                text_node
+                    .runs
+                    .get(run_idx)
+                    .map(|run| (run.style, run.link_index))
+                    .ok_or_else(|| F10Error::PdfEmitFailed {
+                        reason: format!(
+                            "glyph run index {run_idx} out of bounds for {} bound runs",
+                            text_node.runs.len()
+                        ),
+                    })
+            },
+        )
+    }
+
+    fn paint_list(
+        &mut self,
+        node_id: NodeId,
+        bound_list: &BoundList,
+        laid_out_list: &LaidOutList,
+        rect: Rect,
+        clip_bounds: ClipBounds,
+    ) -> Result<(), F10Error> {
+        let mut bound_items = Vec::new();
+        collect_bound_list_items(&bound_list.items, &mut bound_items);
+        if bound_items.len() != laid_out_list.items.len() {
+            return Err(F10Error::PdfEmitFailed {
+                reason: format!(
+                    "list item count mismatch for node {node_id}: bound has {} items, layout has {}",
+                    bound_items.len(),
+                    laid_out_list.items.len()
+                ),
+            });
+        }
+
         let node_x = rect.x().get();
         let node_y = rect.y().get();
+
+        for (bound_item, laid_out_item) in bound_items.into_iter().zip(&laid_out_list.items) {
+            match (&bound_list.marker, &laid_out_item.marker) {
+                (
+                    BoundListMarker::Disc { color, .. },
+                    LaidOutListMarker::Disc { center, diameter },
+                ) => {
+                    paint_disc_marker(
+                        self.surface,
+                        self.page_height,
+                        node_x + center.x.get(),
+                        node_y + center.y.get(),
+                        diameter.get(),
+                        *color,
+                    )?;
+                }
+                (
+                    BoundListMarker::Square { color, .. },
+                    LaidOutListMarker::Square { rect: marker_rect },
+                ) => {
+                    paint_rect_marker(
+                        self.surface,
+                        self.page_height,
+                        node_x + marker_rect.x().get(),
+                        node_y + marker_rect.y().get(),
+                        marker_rect.width().get(),
+                        marker_rect.height().get(),
+                        *color,
+                    )?;
+                }
+                (
+                    BoundListMarker::Dash { color, .. },
+                    LaidOutListMarker::Dash { rect: marker_rect },
+                ) => {
+                    paint_rect_marker(
+                        self.surface,
+                        self.page_height,
+                        node_x + marker_rect.x().get(),
+                        node_y + marker_rect.y().get(),
+                        marker_rect.width().get(),
+                        marker_rect.height().get(),
+                        *color,
+                    )?;
+                }
+                (
+                    BoundListMarker::Number { style, .. },
+                    LaidOutListMarker::Number { origin, paragraph },
+                ) => {
+                    self.paint_paragraph(
+                        paragraph,
+                        node_x + origin.x.get(),
+                        node_y + origin.y.get(),
+                        &[],
+                        clip_bounds,
+                        |run_idx| {
+                            if run_idx == 0 {
+                                Ok((*style, None))
+                            } else {
+                                Err(F10Error::PdfEmitFailed {
+                                    reason: format!(
+                                        "number marker glyph run index {run_idx} out of bounds for 1 marker run"
+                                    ),
+                                })
+                            }
+                        },
+                    )?;
+                }
+                (
+                    BoundListMarker::Disc { .. },
+                    LaidOutListMarker::Square { .. }
+                    | LaidOutListMarker::Dash { .. }
+                    | LaidOutListMarker::Number { .. },
+                )
+                | (
+                    BoundListMarker::Square { .. },
+                    LaidOutListMarker::Disc { .. }
+                    | LaidOutListMarker::Dash { .. }
+                    | LaidOutListMarker::Number { .. },
+                )
+                | (
+                    BoundListMarker::Dash { .. },
+                    LaidOutListMarker::Disc { .. }
+                    | LaidOutListMarker::Square { .. }
+                    | LaidOutListMarker::Number { .. },
+                )
+                | (
+                    BoundListMarker::Number { .. },
+                    LaidOutListMarker::Disc { .. }
+                    | LaidOutListMarker::Square { .. }
+                    | LaidOutListMarker::Dash { .. },
+                ) => {
+                    return Err(F10Error::PdfEmitFailed {
+                        reason: format!("list marker kind mismatch for node {node_id}"),
+                    });
+                }
+            }
+
+            self.paint_paragraph(
+                &laid_out_item.paragraph,
+                node_x + laid_out_item.text_origin.x.get(),
+                node_y + laid_out_item.text_origin.y.get(),
+                &bound_item.links,
+                clip_bounds,
+                |run_idx| {
+                    bound_item
+                        .runs
+                        .get(run_idx)
+                        .map(|run| (run.style, run.link_index))
+                        .ok_or_else(|| F10Error::PdfEmitFailed {
+                            reason: format!(
+                                "glyph run index {run_idx} out of bounds for {} bound runs",
+                                bound_item.runs.len()
+                            ),
+                        })
+                },
+            )?;
+        }
+
+        Ok(())
+    }
+
+    fn paint_paragraph<F>(
+        &mut self,
+        paragraph: &ShapedParagraph,
+        node_x: f32,
+        node_y: f32,
+        links: &[ValidatedLinkTarget],
+        clip_bounds: ClipBounds,
+        resolve_run: F,
+    ) -> Result<(), F10Error>
+    where
+        F: Fn(usize) -> Result<(BoundRunStyle, Option<usize>), F10Error>,
+    {
         let mut glyph_buf = Vec::new();
 
         for line in &paragraph.lines {
@@ -365,14 +654,7 @@ impl EmitContext<'_, '_> {
                     usize::try_from(glyph_run.run_index).map_err(|_| F10Error::PdfEmitFailed {
                         reason: format!("glyph run index {} exceeds usize", glyph_run.run_index),
                     })?;
-                let Some(bound_run) = text_node.runs.get(run_idx) else {
-                    return Err(F10Error::PdfEmitFailed {
-                        reason: format!(
-                            "glyph run index {run_idx} out of bounds for {} bound runs",
-                            text_node.runs.len()
-                        ),
-                    });
-                };
+                let (run_style, run_link_index) = resolve_run(run_idx)?;
 
                 let Some(font) = self
                     .fonts
@@ -469,8 +751,7 @@ impl EmitContext<'_, '_> {
                 }
 
                 self.surface.set_stroke(None);
-                self.surface
-                    .set_fill(Some(solid_fill(bound_run.style.color)));
+                self.surface.set_fill(Some(solid_fill(run_style.color)));
                 self.surface.draw_glyphs(
                     Point::from_xy(origin_x, origin_y),
                     &glyph_buf,
@@ -480,16 +761,16 @@ impl EmitContext<'_, '_> {
                     false,
                 );
 
-                if bound_run.style.underline && glyph_run.underline_thickness.is_positive() {
+                if run_style.underline && glyph_run.underline_thickness.is_positive() {
                     let underline_y = origin_y + glyph_run.underline_offset.get();
                     let underline_stroke = BoundStrokeSide {
                         weight: glyph_run.underline_thickness,
-                        color: bound_run.style.color,
+                        color: run_style.color,
                         style: StrokeStyle::Solid,
                     };
                     let run_start = glyph_run.x.get();
                     let run_end = run_start + glyph_run.advance.get();
-                    if let Some(link_idx) = bound_run.link_index {
+                    if let Some(link_idx) = run_link_index {
                         for span in &line.link_spans {
                             if usize::try_from(span.link_index).ok() != Some(link_idx) {
                                 continue;
@@ -523,14 +804,16 @@ impl EmitContext<'_, '_> {
                     usize::try_from(span.link_index).map_err(|_| F10Error::PdfEmitFailed {
                         reason: format!("link index {} exceeds usize", span.link_index),
                     })?;
-                let Some(target) = text_node.links.get(link_idx) else {
+                let Some(target) = links.get(link_idx) else {
                     return Err(F10Error::PdfEmitFailed {
                         reason: format!(
                             "link index {link_idx} out of bounds for {} bound links",
-                            text_node.links.len()
+                            links.len()
                         ),
                     });
                 };
+
+                let krilla_target = resolve_link_target(self.doc, target)?;
 
                 let Some(clipped_rect) = clip_bounds.clip_rect(
                     node_x + span.rect.x().get(),
@@ -541,17 +824,392 @@ impl EmitContext<'_, '_> {
                     continue;
                 };
 
-                let krilla_target = match target {
-                    BoundLinkTarget::External(href) => {
-                        Target::Action(LinkAction::new(href.clone()).into())
-                    }
-                };
                 self.links
                     .push(LinkAnnotation::new(clipped_rect, krilla_target));
             }
         }
 
         Ok(())
+    }
+
+    fn paint_image(
+        &mut self,
+        node_id: NodeId,
+        bound_image: &BoundImage,
+        rect: Rect,
+        draw_rect: Rect,
+    ) -> Result<(), F10Error> {
+        let Some(asset) = self.doc.image(bound_image.asset_id) else {
+            return Err(F10Error::PdfEmitFailed {
+                reason: format!(
+                    "missing bound image asset {} for node {node_id}",
+                    bound_image.asset_id.as_usize()
+                ),
+            });
+        };
+
+        let rx = rect.x().get();
+        let ry = rect.y().get();
+        let rw = rect.width().get();
+        let rh = rect.height().get();
+        let dx = draw_rect.x().get();
+        let dy = draw_rect.y().get();
+        let dw = draw_rect.width().get();
+        let dh = draw_rect.height().get();
+
+        if !rx.is_finite()
+            || !ry.is_finite()
+            || !rw.is_finite()
+            || !rh.is_finite()
+            || !dx.is_finite()
+            || !dy.is_finite()
+            || !dw.is_finite()
+            || !dh.is_finite()
+        {
+            return Err(F10Error::PdfEmitFailed {
+                reason: format!("non-finite image geometry for node {node_id}"),
+            });
+        }
+
+        if rw <= 0.0 || rh <= 0.0 || dw <= 0.0 || dh <= 0.0 {
+            return Ok(());
+        }
+
+        let page_flip = Transform::from_row(1.0, 0.0, 0.0, -1.0, 0.0, self.page_height);
+        let asset_label = format!("image `{}` ({:?})", asset.key, asset.format);
+        if KrillaRect::from_xywh(rx, ry, rw, rh)
+            .and_then(|r| r.transform(page_flip))
+            .is_none()
+        {
+            return Err(F10Error::PdfEmitFailed {
+                reason: format!(
+                    "{asset_label} slot rect ({rx}, {ry}, {rw} x {rh}) overflows PDF coordinate space"
+                ),
+            });
+        }
+        let Some(draw_krilla_rect) =
+            KrillaRect::from_xywh(dx, dy, dw, dh).filter(|r| r.transform(page_flip).is_some())
+        else {
+            return Err(F10Error::PdfEmitFailed {
+                reason: format!(
+                    "{asset_label} draw rect ({dx}, {dy}, {dw} x {dh}) overflows PDF coordinate space"
+                ),
+            });
+        };
+
+        match &asset.payload {
+            DecodedImagePayload::Raster { image, orientation } => {
+                let (raw_w, raw_h, transform) = exif_image_transform(*orientation, dx, dy, dw, dh);
+                if !transform.tx().is_finite() || !transform.ty().is_finite() {
+                    return Err(F10Error::PdfEmitFailed {
+                        reason: format!(
+                            "{asset_label} transform ({dx}, {dy}, {dw} x {dh}) overflows PDF coordinate space"
+                        ),
+                    });
+                }
+                let Some(draw_size) = KrillaSize::from_wh(raw_w, raw_h) else {
+                    return Err(F10Error::PdfEmitFailed {
+                        reason: format!(
+                            "{asset_label} invalid raster draw size ({raw_w} x {raw_h})"
+                        ),
+                    });
+                };
+                let next_page_bbox =
+                    union_page_bbox(self.page_bbox, draw_krilla_rect, page_flip, &asset_label)?;
+
+                let pushed_clip = push_cover_clip(self.surface, bound_image.fit, rx, ry, rw, rh)?;
+                self.surface.push_transform(&transform);
+                self.surface.draw_image(image.clone(), draw_size);
+                self.surface.pop();
+                if pushed_clip {
+                    self.surface.pop();
+                }
+                self.page_bbox = next_page_bbox;
+                Ok(())
+            }
+            #[cfg(feature = "svg")]
+            DecodedImagePayload::Svg {
+                tree,
+                has_visible_content,
+                content_bbox,
+                ..
+            } => {
+                self.page_bbox = paint_svg_image(
+                    self.surface,
+                    self.svg_graphics,
+                    SvgDrawRequest {
+                        asset_id: bound_image.asset_id,
+                        asset_label: &asset_label,
+                        tree,
+                        has_visible_content: *has_visible_content,
+                        content_bbox: *content_bbox,
+                        fit: bound_image.fit,
+                        slot_rect: [rx, ry, rw, rh],
+                        draw_rect: [dx, dy, dw, dh],
+                        page_flip,
+                        page_bbox: self.page_bbox,
+                    },
+                )?;
+                Ok(())
+            }
+        }
+    }
+}
+
+pub(super) fn push_cover_clip(
+    surface: &mut Surface<'_>,
+    fit: ImageFit,
+    rx: f32,
+    ry: f32,
+    rw: f32,
+    rh: f32,
+) -> Result<bool, F10Error> {
+    match fit {
+        ImageFit::Cover => {
+            let Some(clip_path) = rounded_rect_path(rx, ry, rw, rh, 0.0) else {
+                return Err(F10Error::PdfEmitFailed {
+                    reason: format!("failed to build cover clip path ({rx}, {ry}, {rw} x {rh})"),
+                });
+            };
+            surface.push_clip_path(&clip_path, &FillRule::NonZero);
+            Ok(true)
+        }
+        ImageFit::Contain | ImageFit::Fill => Ok(false),
+    }
+}
+
+fn exif_image_transform(
+    orientation: ExifOrientation,
+    dx: f32,
+    dy: f32,
+    dw: f32,
+    dh: f32,
+) -> (f32, f32, Transform) {
+    match orientation {
+        ExifOrientation::Normal => (dw, dh, Transform::from_row(1.0, 0.0, 0.0, 1.0, dx, dy)),
+        ExifOrientation::FlipH => (
+            dw,
+            dh,
+            Transform::from_row(-1.0, 0.0, 0.0, 1.0, dx + dw, dy),
+        ),
+        ExifOrientation::Rotate180 => (
+            dw,
+            dh,
+            Transform::from_row(-1.0, 0.0, 0.0, -1.0, dx + dw, dy + dh),
+        ),
+        ExifOrientation::FlipV => (
+            dw,
+            dh,
+            Transform::from_row(1.0, 0.0, 0.0, -1.0, dx, dy + dh),
+        ),
+        ExifOrientation::Transpose => (dh, dw, Transform::from_row(0.0, 1.0, 1.0, 0.0, dx, dy)),
+        ExifOrientation::Rotate90Cw => (
+            dh,
+            dw,
+            Transform::from_row(0.0, 1.0, -1.0, 0.0, dx + dw, dy),
+        ),
+        ExifOrientation::Transverse => (
+            dh,
+            dw,
+            Transform::from_row(0.0, -1.0, -1.0, 0.0, dx + dw, dy + dh),
+        ),
+        ExifOrientation::Rotate270Cw => (
+            dh,
+            dw,
+            Transform::from_row(0.0, -1.0, 1.0, 0.0, dx, dy + dh),
+        ),
+    }
+}
+
+pub(super) fn union_page_bbox(
+    current: KrillaRect,
+    added: KrillaRect,
+    page_flip: Transform,
+    label: &str,
+) -> Result<KrillaRect, F10Error> {
+    let Some(merged) = KrillaRect::from_ltrb(
+        current.left().min(added.left()),
+        current.top().min(added.top()),
+        current.right().max(added.right()),
+        current.bottom().max(added.bottom()),
+    ) else {
+        return Err(F10Error::PdfEmitFailed {
+            reason: format!("{label} overflows page bounding box"),
+        });
+    };
+    let Some(flipped) = merged.transform(page_flip) else {
+        return Err(F10Error::PdfEmitFailed {
+            reason: format!("{label} overflows PDF page coordinate flip"),
+        });
+    };
+    if !(flipped.left() + flipped.width()).is_finite()
+        || !(flipped.top() + flipped.height()).is_finite()
+    {
+        return Err(F10Error::PdfEmitFailed {
+            reason: format!("{label} overflows PDF rect serialization"),
+        });
+    }
+    Ok(merged)
+}
+
+fn collect_bound_list_items<'a>(items: &'a [BoundListItem], out: &mut Vec<&'a BoundListItem>) {
+    for item in items {
+        out.push(item);
+        collect_bound_list_items(&item.children, out);
+    }
+}
+
+fn paint_disc_marker(
+    surface: &mut Surface<'_>,
+    page_height: f32,
+    cx: f32,
+    cy: f32,
+    diameter: f32,
+    color: Rgba,
+) -> Result<(), F10Error> {
+    if !cx.is_finite() || !cy.is_finite() || !diameter.is_finite() {
+        return Err(F10Error::PdfEmitFailed {
+            reason: format!("non-finite disc marker geometry ({cx}, {cy}, d={diameter})"),
+        });
+    }
+    if diameter <= 0.0 {
+        return Ok(());
+    }
+    let radius = diameter * 0.5;
+    let page_flip = Transform::from_row(1.0, 0.0, 0.0, -1.0, 0.0, page_height);
+    if KrillaRect::from_xywh(cx - radius, cy - radius, diameter, diameter)
+        .and_then(|r| r.transform(page_flip))
+        .is_none()
+    {
+        return Err(F10Error::PdfEmitFailed {
+            reason: format!(
+                "disc marker ({cx}, {cy}, d={diameter}) overflows PDF coordinate space"
+            ),
+        });
+    }
+    let Some(path) = circle_path(cx, cy, radius) else {
+        return Err(F10Error::PdfEmitFailed {
+            reason: format!("failed to build disc marker path ({cx}, {cy}, d={diameter})"),
+        });
+    };
+    surface.set_stroke(None);
+    surface.set_fill(Some(solid_fill(color)));
+    surface.draw_path(&path);
+    Ok(())
+}
+
+fn paint_rect_marker(
+    surface: &mut Surface<'_>,
+    page_height: f32,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    color: Rgba,
+) -> Result<(), F10Error> {
+    if !x.is_finite() || !y.is_finite() || !w.is_finite() || !h.is_finite() {
+        return Err(F10Error::PdfEmitFailed {
+            reason: format!("non-finite rect marker geometry ({x}, {y}, {w} x {h})"),
+        });
+    }
+    if w <= 0.0 || h <= 0.0 {
+        return Ok(());
+    }
+    let page_flip = Transform::from_row(1.0, 0.0, 0.0, -1.0, 0.0, page_height);
+    let Some(krilla_rect) = KrillaRect::from_xywh(x, y, w, h) else {
+        return Err(F10Error::PdfEmitFailed {
+            reason: format!("rect marker ({x}, {y}, {w} x {h}) overflows PDF coordinate space"),
+        });
+    };
+    if krilla_rect.transform(page_flip).is_none() {
+        return Err(F10Error::PdfEmitFailed {
+            reason: format!("rect marker ({x}, {y}, {w} x {h}) overflows PDF coordinate space"),
+        });
+    }
+    let mut pb = PathBuilder::new();
+    pb.push_rect(krilla_rect);
+    let Some(path) = pb.finish() else {
+        return Err(F10Error::PdfEmitFailed {
+            reason: format!("failed to build rect marker path ({x}, {y}, {w} x {h})"),
+        });
+    };
+    surface.set_stroke(None);
+    surface.set_fill(Some(solid_fill(color)));
+    surface.draw_path(&path);
+    Ok(())
+}
+
+fn circle_path(cx: f32, cy: f32, radius: f32) -> Option<Path> {
+    if !cx.is_finite() || !cy.is_finite() || !radius.is_finite() || radius <= 0.0 {
+        return None;
+    }
+    let left = cx - radius;
+    let right = cx + radius;
+    let top = cy - radius;
+    let bottom = cy + radius;
+    let k = radius * KAPPA;
+    if !left.is_finite()
+        || !right.is_finite()
+        || !top.is_finite()
+        || !bottom.is_finite()
+        || !k.is_finite()
+        || !(cx + k).is_finite()
+        || !(cx - k).is_finite()
+        || !(cy + k).is_finite()
+        || !(cy - k).is_finite()
+    {
+        return None;
+    }
+    let mut pb = PathBuilder::new();
+    pb.move_to(cx, top);
+    pb.cubic_to(cx + k, top, right, cy - k, right, cy);
+    pb.cubic_to(right, cy + k, cx + k, bottom, cx, bottom);
+    pb.cubic_to(cx - k, bottom, left, cy + k, left, cy);
+    pb.cubic_to(left, cy - k, cx - k, top, cx, top);
+    pb.close();
+    pb.finish()
+}
+
+fn resolve_link_target(
+    doc: &BoundDocument,
+    target: &ValidatedLinkTarget,
+) -> Result<Target, F10Error> {
+    match target {
+        ValidatedLinkTarget::External(href) => {
+            Ok(Target::Action(LinkAction::new(href.clone()).into()))
+        }
+        ValidatedLinkTarget::InternalPage {
+            target_id,
+            target_page_index,
+        } => {
+            let Some(target_page) = doc.pages.get(*target_page_index) else {
+                return Err(F10Error::PdfEmitFailed {
+                    reason: format!(
+                        "internal link target `#{}` references out-of-range page index {} for {} pages",
+                        target_id.as_str(),
+                        target_page_index,
+                        doc.pages.len()
+                    ),
+                });
+            };
+            if target_page.id.as_ref() != Some(target_id) {
+                return Err(F10Error::PdfEmitFailed {
+                    reason: format!(
+                        "internal link target `#{}` does not match page {} id {:?}",
+                        target_id.as_str(),
+                        target_page_index + 1,
+                        target_page.id.as_ref().map(PageId::as_str)
+                    ),
+                });
+            }
+            Ok(Target::Destination(
+                NamedDestination::new(
+                    target_id.as_str().to_owned(),
+                    XyzDestination::new(*target_page_index, Point::from_xy(0.0, 0.0)),
+                )
+                .into(),
+            ))
+        }
     }
 }
 

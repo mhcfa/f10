@@ -1,4 +1,4 @@
-//! Unified single-pass `measure` -> `place` layout solver for v0 primitives.
+//! Unified single-pass `measure` -> `place` layout solver.
 
 use std::fmt::Write as _;
 use std::num::NonZeroU32;
@@ -6,19 +6,19 @@ use std::num::NonZeroU32;
 use indexmap::IndexSet;
 
 use crate::compiler::bind::{
-    BoundBox, BoundBoxStroke, BoundDocument, BoundIndexedNode, BoundNode, BoundPage, BoundRule,
-    BoundRunStyle, BoundText, FontStackId,
+    BoundBox, BoundBoxStroke, BoundDocument, BoundImage, BoundIndexedNode, BoundNode, BoundPage,
+    BoundRule, BoundRunStyle, BoundText, BoundTextRun, FontStackId,
 };
 use crate::compiler::ingest::{ValidatedFlexItem, ValidatedSlotSize};
 use crate::compiler::layout::{
-    AxisConstraint, BoxConstraints, LaidOutDocument, LaidOutNode, LaidOutNodeKind, LaidOutPage,
-    LayoutOutput,
+    AxisConstraint, BoxConstraints, LaidOutDocument, LaidOutList, LaidOutNode, LaidOutNodeKind,
+    LaidOutPage, LayoutOutput,
 };
 use crate::diagnostic::{Diagnostic, DiagnosticCode, Severity, sort_diagnostics};
 use crate::fonts::FontSet;
 use crate::geometry::{Point, Pt, Rect, Size};
 use crate::id::NodeId;
-use crate::spec::{Align, Direction, Justify};
+use crate::spec::{Align, Direction, ImageFit, Justify};
 use crate::text::{
     MissingGlyph, ParagraphSpec, ShapedParagraph, ShapingRun, ShapingRunStyle, TextShaper,
     TextWidthConstraint,
@@ -27,13 +27,13 @@ use crate::text::{
 const MAX_INLINE_MISSING_GLYPHS: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Axis {
+pub(super) enum Axis {
     Horizontal,
     Vertical,
 }
 
 impl Axis {
-    const fn as_str(self) -> &'static str {
+    pub(super) const fn as_str(self) -> &'static str {
         match self {
             Self::Horizontal => "horizontal",
             Self::Vertical => "vertical",
@@ -97,7 +97,7 @@ impl Axis {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum UnboundedAxis {
+pub(super) enum UnboundedAxis {
     Horizontal,
     Vertical,
     Both,
@@ -114,10 +114,13 @@ impl UnboundedAxis {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum UnboundedNodeKind {
+pub(super) enum UnboundedNodeKind {
     Box,
     Stack,
     Row,
+    Grid,
+    Layer,
+    Image,
     Rule,
 }
 
@@ -127,19 +130,22 @@ impl UnboundedNodeKind {
             Self::Box => "box",
             Self::Stack => "stack",
             Self::Row => "row",
+            Self::Grid => "grid",
+            Self::Layer => "layer",
+            Self::Image => "image",
             Self::Rule => "rule",
         }
     }
 }
 
-struct MeasuredNode {
-    id: NodeId,
-    size: Size,
-    content_size: Size,
-    kind: MeasuredNodeKind,
+pub(super) struct MeasuredNode {
+    pub(super) id: NodeId,
+    pub(super) size: Size,
+    pub(super) content_size: Size,
+    pub(super) kind: MeasuredNodeKind,
 }
 
-enum MeasuredNodeKind {
+pub(super) enum MeasuredNodeKind {
     Box {
         inset_left: Pt,
         inset_top: Pt,
@@ -156,14 +162,26 @@ enum MeasuredNodeKind {
     Row {
         children: Vec<PositionedChild>,
     },
+    Grid {
+        children: Vec<PositionedChild>,
+    },
+    Layer {
+        children: Vec<PositionedChild>,
+    },
     Text(ShapedParagraph),
+    List(LaidOutList),
+    Image {
+        fit: ImageFit,
+        natural_width: f64,
+        natural_height: f64,
+    },
     Rule,
 }
 
-struct PositionedChild {
-    dx: Pt,
-    dy: Pt,
-    node: MeasuredNode,
+pub(super) struct PositionedChild {
+    pub(super) dx: Pt,
+    pub(super) dy: Pt,
+    pub(super) node: MeasuredNode,
 }
 
 struct BoxAxisRequest {
@@ -195,7 +213,7 @@ enum CrossStretchMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CrossRuleDeferral {
+pub(super) enum CrossRuleDeferral {
     Immediate,
     DeferredToContainerCross,
 }
@@ -207,10 +225,10 @@ struct MeasuredFlexChild {
     cross_rule: CrossRuleDeferral,
 }
 
-struct PageSolver<'a> {
-    doc: &'a BoundDocument,
-    shaper: &'a TextShaper<'a>,
-    font_stacks: &'a [Vec<&'a str>],
+pub(super) struct PageSolver<'a> {
+    pub(super) doc: &'a BoundDocument,
+    pub(super) shaper: &'a TextShaper<'a>,
+    pub(super) font_stacks: &'a [Vec<&'a str>],
     page_number: Option<NonZeroU32>,
     page_id: Option<&'a str>,
     diagnostics: Vec<Diagnostic>,
@@ -334,7 +352,12 @@ fn layout_page(
 }
 
 impl<'a> PageSolver<'a> {
-    fn emit_diagnostic(&mut self, node: &BoundIndexedNode, code: DiagnosticCode, message: String) {
+    pub(super) fn emit_diagnostic(
+        &mut self,
+        node: &BoundIndexedNode,
+        code: DiagnosticCode,
+        message: String,
+    ) {
         self.diagnostics.push(Diagnostic {
             code,
             severity: Severity::Error,
@@ -347,7 +370,7 @@ impl<'a> PageSolver<'a> {
         });
     }
 
-    fn emit_overflow(&mut self, node: &BoundIndexedNode, axis: Axis, excess: Pt) {
+    pub(super) fn emit_overflow(&mut self, node: &BoundIndexedNode, axis: Axis, excess: Pt) {
         if !excess.is_positive() {
             return;
         }
@@ -374,7 +397,7 @@ impl<'a> PageSolver<'a> {
         self.emit_diagnostic(node, DiagnosticCode::Overflow, message);
     }
 
-    fn emit_unbounded(
+    pub(super) fn emit_unbounded(
         &mut self,
         node: &BoundIndexedNode,
         axis: UnboundedAxis,
@@ -389,7 +412,11 @@ impl<'a> PageSolver<'a> {
         self.emit_diagnostic(node, DiagnosticCode::UnboundedSize, message);
     }
 
-    fn emit_missing_glyphs(&mut self, node: &BoundIndexedNode, missing: &[MissingGlyph]) {
+    pub(super) fn emit_missing_glyphs(
+        &mut self,
+        node: &BoundIndexedNode,
+        missing: &[MissingGlyph],
+    ) {
         if missing.is_empty() {
             return;
         }
@@ -418,7 +445,7 @@ impl<'a> PageSolver<'a> {
         self.emit_diagnostic(node, DiagnosticCode::MissingGlyph, message);
     }
 
-    fn measure_node(&mut self, id: NodeId, constraints: BoxConstraints) -> MeasuredNode {
+    pub(super) fn measure_node(&mut self, id: NodeId, constraints: BoxConstraints) -> MeasuredNode {
         let Some(node) = self.doc.node(id) else {
             return MeasuredNode {
                 id,
@@ -452,7 +479,11 @@ impl<'a> PageSolver<'a> {
                 },
                 constraints,
             ),
+            BoundNode::Grid(grid) => self.measure_grid(node, grid, constraints),
+            BoundNode::Layer(layer) => self.measure_layer(node, layer, constraints),
             BoundNode::Text(bound_text) => self.measure_text(node, bound_text, constraints),
+            BoundNode::List(bound_list) => self.measure_list(node, bound_list, constraints),
+            BoundNode::Image(bound_image) => self.measure_image(node, bound_image, constraints),
             BoundNode::Rule(bound_rule) => self.measure_rule(node, bound_rule, constraints),
         }
     }
@@ -1051,7 +1082,7 @@ impl<'a> PageSolver<'a> {
         }
     }
 
-    fn measure_deferred_cross_rule(
+    pub(super) fn measure_deferred_cross_rule(
         &mut self,
         node: &BoundIndexedNode,
         rule: &BoundRule,
@@ -1082,19 +1113,7 @@ impl<'a> PageSolver<'a> {
         bound_text: &BoundText,
         constraints: BoxConstraints,
     ) -> MeasuredNode {
-        let shaping_runs: Vec<ShapingRun<'_>> = bound_text
-            .runs
-            .iter()
-            .enumerate()
-            .map(|(idx, run)| ShapingRun {
-                text: run.text.as_str(),
-                style: to_shaping_style(&run.style, self.font_stacks),
-                run_index: u32::try_from(idx).unwrap_or(u32::MAX),
-                link_index: run
-                    .link_index
-                    .map(|link_idx| u32::try_from(link_idx).unwrap_or(u32::MAX)),
-            })
-            .collect();
+        let shaping_runs = to_shaping_runs(&bound_text.runs, self.font_stacks);
 
         let spec = ParagraphSpec {
             base_style: to_shaping_style(&bound_text.base_style, self.font_stacks),
@@ -1143,6 +1162,84 @@ impl<'a> PageSolver<'a> {
             size: size_non_neg(alloc_w, alloc_h),
             content_size,
             kind: MeasuredNodeKind::Text(shaped),
+        }
+    }
+
+    fn measure_image(
+        &mut self,
+        node: &BoundIndexedNode,
+        image: &BoundImage,
+        constraints: BoxConstraints,
+    ) -> MeasuredNode {
+        let Some(asset) = self.doc.image(image.asset_id) else {
+            return MeasuredNode {
+                id: node.id,
+                size: Size::ZERO,
+                content_size: Size::ZERO,
+                kind: MeasuredNodeKind::Image {
+                    fit: image.fit,
+                    natural_width: 0.0,
+                    natural_height: 0.0,
+                },
+            };
+        };
+
+        let nat_w = asset.natural_width;
+        let nat_h = asset.natural_height;
+        let ratio = nat_w / nat_h;
+
+        let size = match (constraints.width, constraints.height) {
+            (AxisConstraint::Tight(w), AxisConstraint::Tight(h)) => size_non_neg(w, h),
+            (AxisConstraint::Tight(w), AxisConstraint::Loose(h)) => {
+                let w_f64 = f64::from(w.get());
+                let h_f64 = f64::from(h.get());
+                let resolved_h = pt_non_neg_f64((w_f64 / ratio).min(h_f64));
+                size_non_neg(w, resolved_h)
+            }
+            (AxisConstraint::Loose(w), AxisConstraint::Tight(h)) => {
+                let w_f64 = f64::from(w.get());
+                let h_f64 = f64::from(h.get());
+                let resolved_w = pt_non_neg_f64((h_f64 * ratio).min(w_f64));
+                size_non_neg(resolved_w, h)
+            }
+            (AxisConstraint::Loose(w), AxisConstraint::Loose(h)) => {
+                let w_f64 = f64::from(w.get());
+                let h_f64 = f64::from(h.get());
+                let h_from_w = w_f64 / ratio;
+                if h_from_w <= h_f64 {
+                    size_non_neg(w, pt_non_neg_f64(h_from_w.min(h_f64)))
+                } else {
+                    size_non_neg(pt_non_neg_f64((h_f64 * ratio).min(w_f64)), h)
+                }
+            }
+            (AxisConstraint::Tight(w) | AxisConstraint::Loose(w), AxisConstraint::Unbounded) => {
+                let w_f64 = f64::from(w.get());
+                size_non_neg(w, pt_non_neg_f64(w_f64 / ratio))
+            }
+            (AxisConstraint::Unbounded, AxisConstraint::Tight(h) | AxisConstraint::Loose(h)) => {
+                let h_f64 = f64::from(h.get());
+                size_non_neg(pt_non_neg_f64(h_f64 * ratio), h)
+            }
+            (AxisConstraint::Unbounded, AxisConstraint::Unbounded) => {
+                self.emit_unbounded(
+                    node,
+                    UnboundedAxis::Both,
+                    UnboundedNodeKind::Image,
+                    "image requires at least one bounded axis",
+                );
+                Size::ZERO
+            }
+        };
+
+        MeasuredNode {
+            id: node.id,
+            size,
+            content_size: size,
+            kind: MeasuredNodeKind::Image {
+                fit: image.fit,
+                natural_width: nat_w,
+                natural_height: nat_h,
+            },
         }
     }
 
@@ -1233,7 +1330,35 @@ fn place_node(measured: MeasuredNode, origin: Point, placed: &mut [Option<LaidOu
             }
             LaidOutNodeKind::Row
         }
+        MeasuredNodeKind::Grid { children } => {
+            for child_pos in children {
+                let child_origin = Point {
+                    x: pt_add_coord(origin.x, child_pos.dx),
+                    y: pt_add_coord(origin.y, child_pos.dy),
+                };
+                place_node(child_pos.node, child_origin, placed);
+            }
+            LaidOutNodeKind::Grid
+        }
+        MeasuredNodeKind::Layer { children } => {
+            for child_pos in children {
+                let child_origin = Point {
+                    x: pt_add_coord(origin.x, child_pos.dx),
+                    y: pt_add_coord(origin.y, child_pos.dy),
+                };
+                place_node(child_pos.node, child_origin, placed);
+            }
+            LaidOutNodeKind::Layer
+        }
         MeasuredNodeKind::Text(shaped) => LaidOutNodeKind::Text(shaped),
+        MeasuredNodeKind::List(laid_out_list) => LaidOutNodeKind::List(laid_out_list),
+        MeasuredNodeKind::Image {
+            fit,
+            natural_width,
+            natural_height,
+        } => LaidOutNodeKind::Image {
+            draw_rect: compute_image_draw_rect(rect, fit, natural_width, natural_height),
+        },
         MeasuredNodeKind::Rule => LaidOutNodeKind::Rule,
     };
 
@@ -1247,7 +1372,11 @@ fn place_node(measured: MeasuredNode, origin: Point, placed: &mut [Option<LaidOu
     }
 }
 
-fn stretch_deferred_cross_rule(measured: &mut MeasuredNode, cross_axis: Axis, target_cross: Pt) {
+pub(super) fn stretch_deferred_cross_rule(
+    measured: &mut MeasuredNode,
+    cross_axis: Axis,
+    target_cross: Pt,
+) {
     let main_axis = cross_axis.other();
     let main_dim = main_axis.size_component(measured.size);
     let new_size = main_axis.make_size(main_dim, target_cross);
@@ -1255,7 +1384,7 @@ fn stretch_deferred_cross_rule(measured: &mut MeasuredNode, cross_axis: Axis, ta
     measured.content_size = new_size;
 }
 
-fn stretch_direct_child_box(
+pub(super) fn stretch_direct_child_box(
     measured: &mut MeasuredNode,
     bound_box: &BoundBox,
     cross_axis: Axis,
@@ -1332,11 +1461,60 @@ fn is_explicitly_sized(node: &BoundNode, axis: Axis) -> bool {
             Axis::Vertical => b.height.is_some() || b.aspect.is_some(),
         },
         BoundNode::Rule(r) => rule_main_axis(r.direction) != axis,
-        BoundNode::Stack(_) | BoundNode::Row(_) | BoundNode::Text(_) => false,
+        BoundNode::Stack(_)
+        | BoundNode::Row(_)
+        | BoundNode::Grid(_)
+        | BoundNode::Layer(_)
+        | BoundNode::Text(_)
+        | BoundNode::List(_)
+        | BoundNode::Image(_) => false,
     }
 }
 
-fn stretch_axis_constraint(
+fn compute_image_draw_rect(
+    rect: Rect,
+    fit: ImageFit,
+    natural_width: f64,
+    natural_height: f64,
+) -> Rect {
+    if !rect.width().is_positive()
+        || !rect.height().is_positive()
+        || !natural_width.is_finite()
+        || !natural_height.is_finite()
+        || natural_width <= 0.0
+        || natural_height <= 0.0
+    {
+        return Rect::from_origin_size(rect.origin(), Size::ZERO);
+    }
+
+    match fit {
+        ImageFit::Fill => rect,
+        ImageFit::Contain => {
+            let w_f64 = f64::from(rect.width().get());
+            let h_f64 = f64::from(rect.height().get());
+            let scale = (w_f64 / natural_width).min(h_f64 / natural_height);
+            let dw_f64 = (natural_width * scale).min(w_f64);
+            let dh_f64 = (natural_height * scale).min(h_f64);
+            let dx = pt_coord_f64(f64::from(rect.x().get()) + (w_f64 - dw_f64) * 0.5);
+            let dy = pt_coord_f64(f64::from(rect.y().get()) + (h_f64 - dh_f64) * 0.5);
+            let size = size_non_neg(pt_non_neg_f64(dw_f64), pt_non_neg_f64(dh_f64));
+            Rect::from_origin_size(Point { x: dx, y: dy }, size)
+        }
+        ImageFit::Cover => {
+            let w_f64 = f64::from(rect.width().get());
+            let h_f64 = f64::from(rect.height().get());
+            let scale = (w_f64 / natural_width).max(h_f64 / natural_height);
+            let dw_f64 = (natural_width * scale).max(w_f64);
+            let dh_f64 = (natural_height * scale).max(h_f64);
+            let dx = pt_coord_f64(f64::from(rect.x().get()) + (w_f64 - dw_f64) * 0.5);
+            let dy = pt_coord_f64(f64::from(rect.y().get()) + (h_f64 - dh_f64) * 0.5);
+            let size = size_non_neg(pt_non_neg_f64(dw_f64), pt_non_neg_f64(dh_f64));
+            Rect::from_origin_size(Point { x: dx, y: dy }, size)
+        }
+    }
+}
+
+pub(super) fn stretch_axis_constraint(
     node: &BoundNode,
     axis: Axis,
     slot_size: Pt,
@@ -1349,7 +1527,7 @@ fn stretch_axis_constraint(
     }
 }
 
-const fn rule_main_axis(direction: Direction) -> Axis {
+pub(super) const fn rule_main_axis(direction: Direction) -> Axis {
     match direction {
         Direction::Horizontal => Axis::Horizontal,
         Direction::Vertical => Axis::Vertical,
@@ -1379,7 +1557,7 @@ fn clamp_to_constraint(size: Pt, constraint: AxisConstraint) -> Pt {
     }
 }
 
-fn align_offset(align: Align, slot: Pt, child: Pt) -> Pt {
+pub(super) fn align_offset(align: Align, slot: Pt, child: Pt) -> Pt {
     let free = pt_sub_non_neg(slot, child);
     match align {
         Align::Start | Align::Stretch => Pt::ZERO,
@@ -1388,11 +1566,14 @@ fn align_offset(align: Align, slot: Pt, child: Pt) -> Pt {
     }
 }
 
-fn stack_families<'a>(font_stacks: &'a [Vec<&'a str>], id: FontStackId) -> &'a [&'a str] {
+pub(super) fn stack_families<'a>(
+    font_stacks: &'a [Vec<&'a str>],
+    id: FontStackId,
+) -> &'a [&'a str] {
     font_stacks.get(id.as_usize()).map_or(&[], Vec::as_slice)
 }
 
-fn to_shaping_style<'a>(
+pub(super) fn to_shaping_style<'a>(
     style: &BoundRunStyle,
     font_stacks: &'a [Vec<&'a str>],
 ) -> ShapingRunStyle<'a> {
@@ -1405,6 +1586,23 @@ fn to_shaping_style<'a>(
         tnum: style.tnum,
         superscript: style.superscript,
     }
+}
+
+pub(super) fn to_shaping_runs<'a>(
+    runs: &'a [BoundTextRun],
+    font_stacks: &'a [Vec<&'a str>],
+) -> Vec<ShapingRun<'a>> {
+    runs.iter()
+        .enumerate()
+        .map(|(idx, run)| ShapingRun {
+            text: run.text.as_str(),
+            style: to_shaping_style(&run.style, font_stacks),
+            run_index: u32::try_from(idx).unwrap_or(u32::MAX),
+            link_index: run
+                .link_index
+                .map(|link_idx| u32::try_from(link_idx).unwrap_or(u32::MAX)),
+        })
+        .collect()
 }
 
 fn write_codepoint_list(out: &mut String, iter: impl Iterator<Item = char>) {
@@ -1420,13 +1618,25 @@ fn pt_max() -> Pt {
     Pt::non_negative("layout", f32::MAX).unwrap_or(Pt::ZERO)
 }
 
-fn pt_non_neg_f64(value: f64) -> Pt {
+pub(super) fn pt_non_neg_f64(value: f64) -> Pt {
     if value.is_nan() || value <= 0.0 {
         Pt::ZERO
     } else if value >= f64::from(f32::MAX) {
         pt_max()
     } else {
         Pt::non_negative("layout", value as f32).unwrap_or(Pt::ZERO)
+    }
+}
+
+pub(super) fn pt_coord_f64(value: f64) -> Pt {
+    if value.is_nan() {
+        Pt::ZERO
+    } else if value >= f64::from(f32::MAX) {
+        pt_max()
+    } else if value <= f64::from(-f32::MAX) {
+        Pt::new("layout", -f32::MAX).unwrap_or(Pt::ZERO)
+    } else {
+        Pt::new("layout", value as f32).unwrap_or(Pt::ZERO)
     }
 }
 
@@ -1439,11 +1649,11 @@ fn pt_add_non_neg(a: Pt, b: Pt) -> Pt {
         .max(Pt::ZERO)
 }
 
-fn pt_sub_non_neg(a: Pt, b: Pt) -> Pt {
+pub(super) fn pt_sub_non_neg(a: Pt, b: Pt) -> Pt {
     a.checked_sub(b).map_or(Pt::ZERO, |diff| diff.max(Pt::ZERO))
 }
 
-fn pt_add_coord(a: Pt, b: Pt) -> Pt {
+pub(super) fn pt_add_coord(a: Pt, b: Pt) -> Pt {
     a.checked_add(b).unwrap_or_else(|| {
         let sum = f64::from(a.get()) + f64::from(b.get());
         if sum >= 0.0 {
@@ -1458,6 +1668,6 @@ fn pt_half(value: Pt) -> Pt {
     value.checked_mul(0.5).unwrap_or(Pt::ZERO)
 }
 
-fn size_non_neg(width: Pt, height: Pt) -> Size {
+pub(super) fn size_non_neg(width: Pt, height: Pt) -> Size {
     Size::new(width.max(Pt::ZERO), height.max(Pt::ZERO)).unwrap_or(Size::ZERO)
 }

@@ -1,20 +1,25 @@
 //! Exhaustive Pass 1 ingest & validator test suite covering Scenarios 1–9.
 
+use std::num::NonZeroU32;
+
 use serde_json::{Value, json};
 
 use crate::compiler::ingest::validate::{next_node_id, test_allocate_at_u32_max};
 use crate::compiler::ingest::{
-    ValidatedBoxStroke, ValidatedBoxStrokeSides, ValidatedEdges, ValidatedFill,
-    ValidatedGradientPoint, ValidatedGradientStop, ValidatedInline, ValidatedNode,
-    ValidatedSlotSize, ValidatedStrokeSide, ingest_json, validate_document,
+    ValidatedAutoGridItem, ValidatedBoxStroke, ValidatedBoxStrokeSides, ValidatedColumnTrack,
+    ValidatedEdges, ValidatedFill, ValidatedGradientPoint, ValidatedGradientStop,
+    ValidatedGridItems, ValidatedInline, ValidatedLayerItem, ValidatedLinkTarget,
+    ValidatedListItem, ValidatedListMarker, ValidatedNode, ValidatedPinnedGridItem,
+    ValidatedRowTrack, ValidatedSlotSize, ValidatedStrokeSide, ingest_json, validate_document,
 };
 use crate::error::{ErrorCode, F10Error, NestedInlineKind};
 use crate::geometry::{Pt, Size};
 use crate::id::NodeId;
 use crate::spec::{
     Align, BoxSpec, ColorId, ColorSpec, Direction, DocumentSpec, EdgesSpec, FillSpec, FontRoleId,
-    GradientPointSpec, GradientStopSpec, Justify, NodeSpec, PageEntrySpec, PageId, Rgba,
-    StrokeStyle, TextAlign, TextStyleId, ThemeId,
+    GradientPointSpec, GradientStopSpec, GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec,
+    GridSpec, Justify, LayerItemSpec, LayerSpec, ListItemSpec, ListMarkerSpec, ListSpec, NodeSpec,
+    PageEntrySpec, PageId, Rgba, StrokeStyle, TextAlign, TextStyleId, ThemeId,
 };
 
 fn base_doc() -> Value {
@@ -2074,7 +2079,10 @@ fn scenario_8_inline_nesting_external_urls_and_page_refs() {
         "file:///etc/passwd",
         "ftp://example.com/file.pdf",
         "/relative/path",
-        "#anchor",
+        "#",
+        "#a#b",
+        "#a b",
+        "#a\u{00A0}b",
         "https://",
         "https:///path",
         "https://?query=1",
@@ -2211,4 +2219,1728 @@ fn scenario_9_node_id_capacity_guard_enforces_u32_limit() {
         assert_eq!(err.ast_path(), None);
         assert!(matches!(err, F10Error::NodeCapacityExceeded));
     }
+}
+
+// -----------------------------------------------------------------------------
+// S07 Scenario 2: Grid Pass 1 validation, pre-order NodeIds & theme scoping
+// -----------------------------------------------------------------------------
+
+#[test]
+fn s07_grid_pass1_rejects_structural_and_numeric_violations_with_exact_paths() {
+    let cases: Vec<(Value, ErrorCode, &str)> = vec![
+        // Empty columns -> InvalidGrid
+        (
+            json!({
+                "type": "grid",
+                "columns": [],
+                "children": []
+            }),
+            ErrorCode::InvalidGrid,
+            "pages[0].root.columns",
+        ),
+        // Explicit empty rows -> InvalidGrid
+        (
+            json!({
+                "type": "grid",
+                "columns": [{ "type": "fr", "weight": 1.0 }],
+                "rows": [],
+                "children": []
+            }),
+            ErrorCode::InvalidGrid,
+            "pages[0].root.rows",
+        ),
+        // Negative column pt -> InvalidValue
+        (
+            json!({
+                "type": "grid",
+                "columns": [{ "type": "pt", "value": -1.0 }],
+                "children": []
+            }),
+            ErrorCode::InvalidValue,
+            "pages[0].root.columns[0].value",
+        ),
+        // Zero / negative column fr -> InvalidValue
+        (
+            json!({
+                "type": "grid",
+                "columns": [{ "type": "pt", "value": 10.0 }, { "type": "fr", "weight": 0.0 }],
+                "children": []
+            }),
+            ErrorCode::InvalidValue,
+            "pages[0].root.columns[1].weight",
+        ),
+        (
+            json!({
+                "type": "grid",
+                "columns": [{ "type": "fr", "weight": -2.0 }],
+                "children": []
+            }),
+            ErrorCode::InvalidValue,
+            "pages[0].root.columns[0].weight",
+        ),
+        // Negative row pt / non-positive row fr -> InvalidValue
+        (
+            json!({
+                "type": "grid",
+                "columns": [{ "type": "fr", "weight": 1.0 }],
+                "rows": [{ "type": "auto" }, { "type": "pt", "value": -0.5 }],
+                "children": []
+            }),
+            ErrorCode::InvalidValue,
+            "pages[0].root.rows[1].value",
+        ),
+        (
+            json!({
+                "type": "grid",
+                "columns": [{ "type": "fr", "weight": 1.0 }],
+                "rows": [{ "type": "fr", "weight": 0.0 }],
+                "children": []
+            }),
+            ErrorCode::InvalidValue,
+            "pages[0].root.rows[0].weight",
+        ),
+        // Negative colGap / rowGap -> InvalidValue
+        (
+            json!({
+                "type": "grid",
+                "columns": [{ "type": "fr", "weight": 1.0 }],
+                "colGap": -4.0,
+                "children": []
+            }),
+            ErrorCode::InvalidValue,
+            "pages[0].root.colGap",
+        ),
+        (
+            json!({
+                "type": "grid",
+                "columns": [{ "type": "fr", "weight": 1.0 }],
+                "rowGap": -1.0,
+                "children": []
+            }),
+            ErrorCode::InvalidValue,
+            "pages[0].root.rowGap",
+        ),
+        // Control char / blank label -> ControlCharacter / InvalidIdentifier
+        (
+            json!({
+                "type": "grid",
+                "columns": [{ "type": "fr", "weight": 1.0 }],
+                "label": "bad\nlabel",
+                "children": []
+            }),
+            ErrorCode::ControlCharacter,
+            "pages[0].root.label",
+        ),
+        (
+            json!({
+                "type": "grid",
+                "columns": [{ "type": "fr", "weight": 1.0 }],
+                "label": "   ",
+                "children": []
+            }),
+            ErrorCode::InvalidIdentifier,
+            "pages[0].root.label",
+        ),
+        // Partial pin: col without row and row without col -> InvalidGrid
+        (
+            json!({
+                "type": "grid",
+                "columns": [{ "type": "fr", "weight": 1.0 }],
+                "children": [
+                    { "col": 0, "node": { "type": "box" } }
+                ]
+            }),
+            ErrorCode::InvalidGrid,
+            "pages[0].root.children[0]",
+        ),
+        (
+            json!({
+                "type": "grid",
+                "columns": [{ "type": "fr", "weight": 1.0 }],
+                "children": [
+                    { "row": 0, "node": { "type": "box" } }
+                ]
+            }),
+            ErrorCode::InvalidGrid,
+            "pages[0].root.children[0]",
+        ),
+        // Mixed pinned then auto -> InvalidGrid at first mismatch
+        (
+            json!({
+                "type": "grid",
+                "columns": [{ "type": "fr", "weight": 1.0 }],
+                "children": [
+                    { "col": 0, "row": 0, "node": { "type": "box" } },
+                    { "node": { "type": "box" } }
+                ]
+            }),
+            ErrorCode::InvalidGrid,
+            "pages[0].root.children[1]",
+        ),
+        // Mixed auto then pinned -> InvalidGrid at first mismatch
+        (
+            json!({
+                "type": "grid",
+                "columns": [{ "type": "fr", "weight": 1.0 }],
+                "children": [
+                    { "node": { "type": "box" } },
+                    { "col": 0, "row": 1, "node": { "type": "box" } }
+                ]
+            }),
+            ErrorCode::InvalidGrid,
+            "pages[0].root.children[1]",
+        ),
+        // Zero colSpan / rowSpan -> InvalidValue
+        (
+            json!({
+                "type": "grid",
+                "columns": [{ "type": "fr", "weight": 1.0 }],
+                "children": [
+                    { "colSpan": 0, "node": { "type": "box" } }
+                ]
+            }),
+            ErrorCode::InvalidValue,
+            "pages[0].root.children[0].colSpan",
+        ),
+        (
+            json!({
+                "type": "grid",
+                "columns": [{ "type": "fr", "weight": 1.0 }],
+                "children": [
+                    { "rowSpan": 0, "node": { "type": "box" } }
+                ]
+            }),
+            ErrorCode::InvalidValue,
+            "pages[0].root.children[0].rowSpan",
+        ),
+        // rowSpan > 1 in all-auto mode -> InvalidGrid
+        (
+            json!({
+                "type": "grid",
+                "columns": [{ "type": "fr", "weight": 1.0 }],
+                "rows": [{ "type": "pt", "value": 20.0 }, { "type": "pt", "value": 20.0 }],
+                "children": [
+                    { "rowSpan": 2, "node": { "type": "box" } }
+                ]
+            }),
+            ErrorCode::InvalidGrid,
+            "pages[0].root.children[0].rowSpan",
+        ),
+        // Pinned rowSpan > 1 with omitted rows (implicit auto) -> InvalidGrid
+        (
+            json!({
+                "type": "grid",
+                "columns": [{ "type": "fr", "weight": 1.0 }],
+                "children": [
+                    { "col": 0, "row": 0, "rowSpan": 2, "node": { "type": "box" } }
+                ]
+            }),
+            ErrorCode::InvalidGrid,
+            "pages[0].root.children[0].rowSpan",
+        ),
+        // Pinned rowSpan > 1 crossing an explicit auto row -> InvalidGrid
+        (
+            json!({
+                "type": "grid",
+                "columns": [{ "type": "fr", "weight": 1.0 }],
+                "rows": [
+                    { "type": "pt", "value": 20.0 },
+                    { "type": "auto" },
+                    { "type": "fr", "weight": 1.0 }
+                ],
+                "children": [
+                    { "col": 0, "row": 0, "rowSpan": 2, "node": { "type": "box" } }
+                ]
+            }),
+            ErrorCode::InvalidGrid,
+            "pages[0].root.children[0].rowSpan",
+        ),
+        // Pinned rowSpan > 1 partially OOB but touching an in-bounds auto row -> InvalidGrid
+        (
+            json!({
+                "type": "grid",
+                "columns": [{ "type": "fr", "weight": 1.0 }],
+                "rows": [
+                    { "type": "pt", "value": 20.0 },
+                    { "type": "auto" }
+                ],
+                "children": [
+                    { "col": 0, "row": 1, "rowSpan": 3, "node": { "type": "box" } }
+                ]
+            }),
+            ErrorCode::InvalidGrid,
+            "pages[0].root.children[0].rowSpan",
+        ),
+    ];
+
+    for (grid_json, expected_code, expected_path) in cases {
+        let mut doc = base_doc();
+        doc["pages"][0]["root"] = grid_json.clone();
+        let err = ingest_value(&doc).unwrap_err();
+        assert_eq!(err.code(), expected_code, "grid: {grid_json}");
+        assert_eq!(err.ast_path(), Some(expected_path), "grid: {grid_json}");
+    }
+
+    // Non-finite values tested via direct DocumentSpec construction (JSON cannot represent NaN/Inf).
+    let base_spec: DocumentSpec = serde_json::from_value(base_doc()).unwrap();
+    let non_finite_cases: Vec<(GridSpec, &str)> = vec![
+        (
+            GridSpec {
+                columns: vec![GridColumnTrackSpec::Pt { value: f32::NAN }],
+                rows: None,
+                col_gap: 0.0,
+                row_gap: 0.0,
+                align: Align::Start,
+                valign: Align::Start,
+                label: None,
+                children: vec![],
+            },
+            "pages[0].root.columns[0].value",
+        ),
+        (
+            GridSpec {
+                columns: vec![GridColumnTrackSpec::Fr {
+                    weight: f32::INFINITY,
+                }],
+                rows: None,
+                col_gap: 0.0,
+                row_gap: 0.0,
+                align: Align::Start,
+                valign: Align::Start,
+                label: None,
+                children: vec![],
+            },
+            "pages[0].root.columns[0].weight",
+        ),
+        (
+            GridSpec {
+                columns: vec![GridColumnTrackSpec::Pt { value: 10.0 }],
+                rows: Some(vec![GridRowTrackSpec::Pt {
+                    value: f32::NEG_INFINITY,
+                }]),
+                col_gap: 0.0,
+                row_gap: 0.0,
+                align: Align::Start,
+                valign: Align::Start,
+                label: None,
+                children: vec![],
+            },
+            "pages[0].root.rows[0].value",
+        ),
+        (
+            GridSpec {
+                columns: vec![GridColumnTrackSpec::Pt { value: 10.0 }],
+                rows: Some(vec![GridRowTrackSpec::Fr { weight: f32::NAN }]),
+                col_gap: 0.0,
+                row_gap: 0.0,
+                align: Align::Start,
+                valign: Align::Start,
+                label: None,
+                children: vec![],
+            },
+            "pages[0].root.rows[0].weight",
+        ),
+        (
+            GridSpec {
+                columns: vec![GridColumnTrackSpec::Pt { value: 10.0 }],
+                rows: None,
+                col_gap: f32::INFINITY,
+                row_gap: 0.0,
+                align: Align::Start,
+                valign: Align::Start,
+                label: None,
+                children: vec![],
+            },
+            "pages[0].root.colGap",
+        ),
+        (
+            GridSpec {
+                columns: vec![GridColumnTrackSpec::Pt { value: 10.0 }],
+                rows: None,
+                col_gap: 0.0,
+                row_gap: f32::NAN,
+                align: Align::Start,
+                valign: Align::Start,
+                label: None,
+                children: vec![],
+            },
+            "pages[0].root.rowGap",
+        ),
+    ];
+    for (grid_spec, expected_path) in non_finite_cases {
+        let mut spec = base_spec.clone();
+        let PageEntrySpec::Page(page) = &mut spec.pages[0];
+        page.root = Some(NodeSpec::Grid(grid_spec));
+        let err = validate_document(&spec).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidValue);
+        assert_eq!(err.ast_path(), Some(expected_path));
+    }
+
+    // Pinned rowSpan > 1 starting at or past rows.len() does NOT cross an in-bounds auto row;
+    // Pass 1 accepts (Pass 3 will emit GRID_OUT_OF_BOUNDS), and u32::MAX + span does not overflow.
+    let mut oob_past_auto = base_spec;
+    {
+        let PageEntrySpec::Page(page) = &mut oob_past_auto.pages[0];
+        page.root = Some(NodeSpec::Grid(GridSpec {
+            columns: vec![GridColumnTrackSpec::Fr { weight: 1.0 }],
+            rows: Some(vec![GridRowTrackSpec::Auto {}]),
+            col_gap: 0.0,
+            row_gap: 0.0,
+            align: Align::Start,
+            valign: Align::Start,
+            label: None,
+            children: vec![GridItemSpec {
+                col: Some(0),
+                row: Some(u32::MAX),
+                col_span: 1,
+                row_span: 2,
+                node: NodeSpec::Box(BoxSpec {
+                    width: None,
+                    height: None,
+                    max_width: None,
+                    aspect: None,
+                    padding: None,
+                    fill: None,
+                    stroke: None,
+                    radius: 0.0,
+                    clip: false,
+                    opacity: 1.0,
+                    align: Align::Start,
+                    valign: Align::Start,
+                    theme: None,
+                    label: None,
+                    child: None,
+                }),
+            }],
+        }));
+    }
+    assert!(validate_document(&oob_past_auto).is_ok());
+}
+
+#[test]
+fn s07_grid_pass1_lowers_pinned_auto_empty_preserves_preorder_and_theme_inheritance() {
+    let mut doc = base_doc();
+    doc["pages"][0]["root"] = json!({
+        "type": "box",
+        "theme": "dark",
+        "label": "dark-wrapper",
+        "child": {
+            "type": "grid",
+            "label": "main-grid",
+            "columns": [
+                { "type": "pt", "value": -0.0 },
+                { "type": "fr", "weight": 2.0 }
+            ],
+            "rows": [
+                { "type": "pt", "value": 24.0 },
+                { "type": "fr", "weight": 1.0 },
+                { "type": "auto" }
+            ],
+            "colGap": -0.0,
+            "rowGap": 8.0,
+            "align": "stretch",
+            "valign": "center",
+            "children": [
+                {
+                    "col": 0,
+                    "row": 0,
+                    "colSpan": 1,
+                    "rowSpan": 2,
+                    "node": {
+                        "type": "box",
+                        "fill": { "type": "solid", "color": "darkOnly" },
+                        "child": {
+                            "type": "text",
+                            "textStyle": "darkTitle",
+                            "runs": [{ "type": "text", "text": "A" }]
+                        }
+                    }
+                },
+                {
+                    "col": 1,
+                    "row": 2,
+                    "node": {
+                        "type": "grid",
+                        "label": "empty-nested-grid",
+                        "columns": [{ "type": "pt", "value": 40.0 }],
+                        "children": []
+                    }
+                }
+            ]
+        }
+    });
+
+    let validated = ingest_value(&doc).unwrap();
+    // Pre-order NodeIds: 0=dark-wrapper, 1=main-grid, 2=child0 box, 3=child0 text, 4=empty-nested-grid
+    assert_eq!(validated.node_count(), 5);
+    assert_eq!(
+        validated.node(NodeId::new(0)).unwrap().ast_path,
+        "pages[0].root"
+    );
+    assert_eq!(
+        validated.node(NodeId::new(1)).unwrap().ast_path,
+        "pages[0].root.child"
+    );
+    assert_eq!(
+        validated.node(NodeId::new(2)).unwrap().ast_path,
+        "pages[0].root.child.children[0].node"
+    );
+    assert_eq!(
+        validated.node(NodeId::new(3)).unwrap().ast_path,
+        "pages[0].root.child.children[0].node.child"
+    );
+    assert_eq!(
+        validated.node(NodeId::new(4)).unwrap().ast_path,
+        "pages[0].root.child.children[1].node"
+    );
+    for id in 0..5 {
+        assert_eq!(
+            validated.node(NodeId::new(id)).unwrap().active_theme,
+            ThemeId::new_unchecked("dark".to_owned())
+        );
+    }
+
+    let ValidatedNode::Grid(main_grid) = &validated.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected main grid at node 1");
+    };
+    assert_eq!(
+        main_grid.columns,
+        vec![
+            ValidatedColumnTrack::Pt(Pt::ZERO),
+            ValidatedColumnTrack::Fr(2.0),
+        ]
+    );
+    assert_eq!(
+        main_grid.rows,
+        Some(vec![
+            ValidatedRowTrack::Pt(pt(24.0)),
+            ValidatedRowTrack::Fr(1.0),
+            ValidatedRowTrack::Auto,
+        ])
+    );
+    assert_eq!(main_grid.col_gap.get().to_bits(), 0.0_f32.to_bits());
+    assert_eq!(main_grid.row_gap, pt(8.0));
+    assert_eq!(main_grid.align, Align::Stretch);
+    assert_eq!(main_grid.valign, Align::Center);
+    assert_eq!(
+        main_grid.items,
+        ValidatedGridItems::Pinned(vec![
+            ValidatedPinnedGridItem {
+                col: 0,
+                row: 0,
+                col_span: NonZeroU32::new(1).unwrap(),
+                row_span: NonZeroU32::new(2).unwrap(),
+                node: NodeId::new(2),
+            },
+            ValidatedPinnedGridItem {
+                col: 1,
+                row: 2,
+                col_span: NonZeroU32::new(1).unwrap(),
+                row_span: NonZeroU32::new(1).unwrap(),
+                node: NodeId::new(4),
+            },
+        ])
+    );
+
+    let ValidatedNode::Grid(nested_grid) = &validated.node(NodeId::new(4)).unwrap().kind else {
+        panic!("expected nested grid at node 4");
+    };
+    assert_eq!(nested_grid.rows, None);
+    assert_eq!(nested_grid.items, ValidatedGridItems::Auto(vec![]));
+
+    // Auto-placed grid with colSpan > 1 lowers cleanly to ValidatedGridItems::Auto.
+    let mut auto_doc = base_doc();
+    auto_doc["pages"][0]["root"] = json!({
+        "type": "grid",
+        "columns": [
+            { "type": "fr", "weight": 1.0 },
+            { "type": "fr", "weight": 1.0 }
+        ],
+        "children": [
+            { "colSpan": 2, "node": { "type": "box" } },
+            { "node": { "type": "box" } }
+        ]
+    });
+    let validated_auto = ingest_value(&auto_doc).unwrap();
+    let ValidatedNode::Grid(auto_grid) = &validated_auto.node(NodeId::new(0)).unwrap().kind else {
+        panic!("expected auto grid at node 0");
+    };
+    assert_eq!(
+        auto_grid.items,
+        ValidatedGridItems::Auto(vec![
+            ValidatedAutoGridItem {
+                col_span: NonZeroU32::new(2).unwrap(),
+                node: NodeId::new(1),
+            },
+            ValidatedAutoGridItem {
+                col_span: NonZeroU32::new(1).unwrap(),
+                node: NodeId::new(2),
+            },
+        ])
+    );
+}
+
+#[test]
+fn s08_layer_pass1_lowers_preorder_paths_theme_inheritance_and_rejects_bad_insets_or_label() {
+    let mut doc = base_doc();
+    doc["pages"][0]["root"] = json!({
+        "type": "box",
+        "theme": "dark",
+        "child": {
+            "type": "layer",
+            "label": "cover-layer",
+            "children": [
+                {
+                    "node": {
+                        "type": "box",
+                        "fill": { "type": "solid", "color": "darkOnly" }
+                    }
+                },
+                {
+                    "align": "end",
+                    "valign": "center",
+                    "inset": { "top": -0.0, "right": 12.0, "bottom": 4.0, "left": 8.0 },
+                    "node": {
+                        "type": "box",
+                        "theme": "light",
+                        "fill": { "type": "solid", "color": "lightOnly" },
+                        "child": {
+                            "type": "layer",
+                            "children": []
+                        }
+                    }
+                }
+            ]
+        }
+    });
+
+    let validated = ingest_value(&doc).unwrap();
+    // Pre-order NodeIds: 0=outer box(dark), 1=layer(dark), 2=child0 box(dark), 3=child1 box(light), 4=nested empty layer(light).
+    assert_eq!(validated.node_count(), 5);
+    assert_eq!(
+        validated.node(NodeId::new(0)).unwrap().ast_path,
+        "pages[0].root"
+    );
+    assert_eq!(
+        validated.node(NodeId::new(1)).unwrap().ast_path,
+        "pages[0].root.child"
+    );
+    assert_eq!(
+        validated.node(NodeId::new(1)).unwrap().label.as_deref(),
+        Some("cover-layer")
+    );
+    assert_eq!(
+        validated.node(NodeId::new(2)).unwrap().ast_path,
+        "pages[0].root.child.children[0].node"
+    );
+    assert_eq!(
+        validated.node(NodeId::new(3)).unwrap().ast_path,
+        "pages[0].root.child.children[1].node"
+    );
+    assert_eq!(
+        validated.node(NodeId::new(4)).unwrap().ast_path,
+        "pages[0].root.child.children[1].node.child"
+    );
+
+    assert_eq!(
+        validated
+            .node(NodeId::new(0))
+            .unwrap()
+            .active_theme
+            .as_str(),
+        "dark"
+    );
+    assert_eq!(
+        validated
+            .node(NodeId::new(1))
+            .unwrap()
+            .active_theme
+            .as_str(),
+        "dark"
+    );
+    assert_eq!(
+        validated
+            .node(NodeId::new(2))
+            .unwrap()
+            .active_theme
+            .as_str(),
+        "dark"
+    );
+    assert_eq!(
+        validated
+            .node(NodeId::new(3))
+            .unwrap()
+            .active_theme
+            .as_str(),
+        "light"
+    );
+    assert_eq!(
+        validated
+            .node(NodeId::new(4))
+            .unwrap()
+            .active_theme
+            .as_str(),
+        "light"
+    );
+
+    let ValidatedNode::Layer(main_layer) = &validated.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected layer at node 1");
+    };
+    assert_eq!(
+        main_layer.children,
+        vec![
+            ValidatedLayerItem {
+                align: Align::Start,
+                valign: Align::Start,
+                inset: ValidatedEdges::ZERO,
+                node: NodeId::new(2),
+            },
+            ValidatedLayerItem {
+                align: Align::End,
+                valign: Align::Center,
+                inset: ValidatedEdges {
+                    top: Pt::ZERO,
+                    right: pt(12.0),
+                    bottom: pt(4.0),
+                    left: pt(8.0),
+                },
+                node: NodeId::new(3),
+            },
+        ]
+    );
+    // `-0.0` normalizes to positive `0.0`.
+    assert_eq!(
+        main_layer.children[1].inset.top.get().to_bits(),
+        0.0_f32.to_bits()
+    );
+
+    let ValidatedNode::Layer(empty_layer) = &validated.node(NodeId::new(4)).unwrap().kind else {
+        panic!("expected empty layer at node 4");
+    };
+    assert!(empty_layer.children.is_empty());
+
+    // Negative inset rejected with exact AST path.
+    let mut neg_inset = base_doc();
+    neg_inset["pages"][0]["root"] = json!({
+        "type": "layer",
+        "children": [{
+            "inset": { "top": 0.0, "right": -1.0, "bottom": 0.0, "left": 0.0 },
+            "node": { "type": "box" }
+        }]
+    });
+    let err = ingest_value(&neg_inset).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidValue);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.children[0].inset.right")
+    );
+
+    // Non-finite inset rejected at validate_document boundary.
+    let mut parsed_spec: DocumentSpec = serde_json::from_value(base_doc()).unwrap();
+    let PageEntrySpec::Page(page0) = &mut parsed_spec.pages[0];
+    page0.root = Some(NodeSpec::Layer(LayerSpec {
+        label: None,
+        children: vec![LayerItemSpec {
+            align: Align::Start,
+            valign: Align::Start,
+            inset: Some(EdgesSpec {
+                top: 0.0,
+                right: 0.0,
+                bottom: f32::NAN,
+                left: 0.0,
+            }),
+            node: NodeSpec::Box(BoxSpec {
+                width: None,
+                height: None,
+                max_width: None,
+                aspect: None,
+                padding: None,
+                fill: None,
+                stroke: None,
+                radius: 0.0,
+                clip: false,
+                opacity: 1.0,
+                align: Align::Start,
+                valign: Align::Start,
+                theme: None,
+                label: None,
+                child: None,
+            }),
+        }],
+    }));
+    let err = validate_document(&parsed_spec).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidValue);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.children[0].inset.bottom")
+    );
+
+    // Invalid layer label (blank and control char).
+    let mut bad_label = base_doc();
+    bad_label["pages"][0]["root"] = json!({
+        "type": "layer",
+        "label": "   ",
+        "children": []
+    });
+    let err = ingest_value(&bad_label).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidIdentifier);
+    assert_eq!(err.ast_path(), Some("pages[0].root.label"));
+
+    let mut ctrl_label = base_doc();
+    ctrl_label["pages"][0]["root"] = json!({
+        "type": "layer",
+        "label": "hero\nlayer",
+        "children": []
+    });
+    let err = ingest_value(&ctrl_label).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::ControlCharacter);
+    assert_eq!(err.ast_path(), Some("pages[0].root.label"));
+}
+
+#[test]
+fn s08_bookmark_and_internal_page_anchor_link_pass1_validation() {
+    // Valid bookmarks (including Unicode and verbatim whitespace) + forward/backward/self #targetId links.
+    let mut doc = base_doc();
+    doc["pages"] = json!([
+        {
+            "type": "page",
+            "id": "cover",
+            "bookmark": "  Cover — 封面  ",
+            "root": {
+                "type": "text",
+                "textStyle": "body",
+                "runs": [
+                    {
+                        "type": "link",
+                        "href": "#summary",
+                        "runs": [
+                            { "type": "text", "text": "Forward p." },
+                            { "type": "pageRef", "targetId": "summary" }
+                        ]
+                    },
+                    {
+                        "type": "link",
+                        "href": "#cover",
+                        "runs": [{ "type": "text", "text": "Self" }]
+                    }
+                ]
+            }
+        },
+        {
+            "type": "page",
+            "id": "summary",
+            "bookmark": "Executive Summary",
+            "root": {
+                "type": "text",
+                "textStyle": "body",
+                "runs": [
+                    {
+                        "type": "link",
+                        "href": "#cover",
+                        "runs": [{ "type": "text", "text": "Back" }]
+                    },
+                    {
+                        "type": "link",
+                        "href": "https://example.com",
+                        "runs": [{ "type": "text", "text": "Ext" }]
+                    }
+                ]
+            }
+        },
+        {
+            "type": "page",
+            "id": "appendix"
+        }
+    ]);
+
+    let validated = ingest_value(&doc).unwrap();
+    assert_eq!(
+        validated.pages[0].bookmark.as_deref(),
+        Some("  Cover — 封面  ")
+    );
+    assert_eq!(
+        validated.pages[1].bookmark.as_deref(),
+        Some("Executive Summary")
+    );
+    assert_eq!(validated.pages[2].bookmark, None);
+
+    let ValidatedNode::Text(cover_text) = &validated.node(NodeId::new(0)).unwrap().kind else {
+        panic!("expected text on page 0");
+    };
+    assert_eq!(
+        cover_text.runs,
+        vec![
+            ValidatedInline::Link {
+                target: ValidatedLinkTarget::InternalPage {
+                    target_id: PageId::new_unchecked("summary".to_owned()),
+                    target_page_index: 1,
+                },
+                runs: vec![
+                    ValidatedInline::Text("Forward p.".to_owned()),
+                    ValidatedInline::PageRef {
+                        target_id: PageId::new_unchecked("summary".to_owned()),
+                        target_page_index: 1,
+                    },
+                ],
+            },
+            ValidatedInline::Link {
+                target: ValidatedLinkTarget::InternalPage {
+                    target_id: PageId::new_unchecked("cover".to_owned()),
+                    target_page_index: 0,
+                },
+                runs: vec![ValidatedInline::Text("Self".to_owned())],
+            },
+        ]
+    );
+
+    let ValidatedNode::Text(summary_text) = &validated.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected text on page 1");
+    };
+    assert_eq!(
+        summary_text.runs,
+        vec![
+            ValidatedInline::Link {
+                target: ValidatedLinkTarget::InternalPage {
+                    target_id: PageId::new_unchecked("cover".to_owned()),
+                    target_page_index: 0,
+                },
+                runs: vec![ValidatedInline::Text("Back".to_owned())],
+            },
+            ValidatedInline::Link {
+                target: ValidatedLinkTarget::External("https://example.com".to_owned()),
+                runs: vec![ValidatedInline::Text("Ext".to_owned())],
+            },
+        ]
+    );
+
+    // Control chars in Page.bookmark fail with ControlCharacter BEFORE blank-string check.
+    for ctrl_bookmark in ["\n", "\t", "Section\n1", "Sec\r1", "Sec\0"] {
+        let mut d = base_doc();
+        d["pages"][0]["bookmark"] = json!(ctrl_bookmark);
+        let err = ingest_value(&d).unwrap_err();
+        assert_eq!(
+            err.code(),
+            ErrorCode::ControlCharacter,
+            "expected ControlCharacter for bookmark {ctrl_bookmark:?}, got {err:?}"
+        );
+        assert_eq!(err.ast_path(), Some("pages[0].bookmark"));
+    }
+
+    // Empty / whitespace-only Page.bookmark fails with InvalidValue at pages[i].bookmark.
+    for blank_bookmark in ["", "   ", "\u{00A0}"] {
+        let mut d = base_doc();
+        d["pages"][0]["bookmark"] = json!(blank_bookmark);
+        let err = ingest_value(&d).unwrap_err();
+        assert_eq!(
+            err.code(),
+            ErrorCode::InvalidValue,
+            "expected InvalidValue for bookmark {blank_bookmark:?}, got {err:?}"
+        );
+        assert_eq!(err.ast_path(), Some("pages[0].bookmark"));
+    }
+
+    // Control chars in `#...` href fail with ControlCharacter before format checks.
+    for ctrl_href in ["#\n", "#\t", "#sec\n1", "#sec\0"] {
+        let mut d = base_doc();
+        d["pages"][0]["root"]["runs"] = json!([{
+            "type": "link",
+            "href": ctrl_href,
+            "runs": [{ "type": "text", "text": "bad" }]
+        }]);
+        let err = ingest_value(&d).unwrap_err();
+        assert_eq!(
+            err.code(),
+            ErrorCode::ControlCharacter,
+            "expected ControlCharacter for href {ctrl_href:?}, got {err:?}"
+        );
+        assert_eq!(err.ast_path(), Some("pages[0].root.runs[0].href"));
+    }
+
+    // Malformed `#...` hrefs fail with InvalidLinkUrl at ...href.
+    for bad_anchor in ["#", "#a#b", "#a b", "#a\u{00A0}b"] {
+        let mut d = base_doc();
+        d["pages"][0]["root"]["runs"] = json!([{
+            "type": "link",
+            "href": bad_anchor,
+            "runs": [{ "type": "text", "text": "bad" }]
+        }]);
+        let err = ingest_value(&d).unwrap_err();
+        assert_eq!(
+            err.code(),
+            ErrorCode::InvalidLinkUrl,
+            "expected InvalidLinkUrl for href {bad_anchor:?}, got {err:?}"
+        );
+        assert_eq!(err.ast_path(), Some("pages[0].root.runs[0].href"));
+    }
+
+    // Syntactically valid `#targetId` missing from document fails with UnknownPageRef (target_id without '#').
+    for missing_target in ["does-not-exist", "anchor"] {
+        let mut d = base_doc();
+        d["pages"][0]["root"]["runs"] = json!([{
+            "type": "link",
+            "href": format!("#{missing_target}"),
+            "runs": [{ "type": "text", "text": "missing" }]
+        }]);
+        let err = ingest_value(&d).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::UnknownPageRef);
+        assert_eq!(err.ast_path(), Some("pages[0].root.runs[0].href"));
+        assert!(matches!(
+            err,
+            F10Error::UnknownPageRef { ref target_id, .. } if target_id == missing_target
+        ));
+    }
+
+    // Nested `#targetId` link inside external or internal link fails with NestedInline(Link).
+    for (outer, inner) in [
+        ("https://example.com", "#p1"),
+        ("#p1", "#p1"),
+        ("#p1", "https://example.com"),
+    ] {
+        let mut d = base_doc();
+        d["pages"][0]["id"] = json!("p1");
+        d["pages"][0]["root"]["runs"] = json!([{
+            "type": "link",
+            "href": outer,
+            "runs": [{
+                "type": "link",
+                "href": inner,
+                "runs": [{ "type": "text", "text": "nested" }]
+            }]
+        }]);
+        let err = ingest_value(&d).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::NestedInline);
+        assert_eq!(err.ast_path(), Some("pages[0].root.runs[0].runs[0]"));
+        assert!(matches!(
+            err,
+            F10Error::NestedInline {
+                kind: NestedInlineKind::Link,
+                ..
+            }
+        ));
+    }
+}
+
+#[test]
+fn s09_list_pass1_validation_single_node_id_and_nested_inlines() {
+    // Valid lists covering all 4 markers, empty items, nested children, -0.0 normalization,
+    // custom number start/suffix (including empty suffix ""), scoped box.theme, and rich inlines.
+    let mut doc = base_doc();
+    doc["pages"] = json!([
+        {
+            "type": "page",
+            "id": "p1",
+            "root": {
+                "type": "stack",
+                "children": [
+                    {
+                        "node": {
+                            "type": "list",
+                            "textStyle": "body",
+                            "color": "ink",
+                            "marker": { "type": "disc", "size": 4.0 },
+                            "markerColor": "#2563eb",
+                            "markerTextStyle": "lightTitle",
+                            "indent": -0.0,
+                            "subIndent": -0.0,
+                            "itemGap": -0.0,
+                            "label": "bullet-list",
+                            "items": [
+                                {
+                                    "runs": [
+                                        { "type": "text", "text": "Top " },
+                                        {
+                                            "type": "link",
+                                            "href": "#p2",
+                                            "runs": [{ "type": "text", "text": "jump" }]
+                                        }
+                                    ],
+                                    "children": [
+                                        {
+                                            "runs": [
+                                                { "type": "strong", "runs": [{ "type": "text", "text": "Sub " }] },
+                                                { "type": "pageRef", "targetId": "p2" }
+                                            ],
+                                            "children": [
+                                                { "runs": [{ "type": "text", "text": "Leaf" }] }
+                                            ]
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "list",
+                            "textStyle": "body",
+                            "marker": { "type": "square", "size": 3.0 },
+                            "indent": 10.0,
+                            "subIndent": 12.0,
+                            "items": []
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "list",
+                            "textStyle": "body",
+                            "marker": { "type": "dash", "width": 6.0, "thickness": 1.25 },
+                            "indent": 12.0,
+                            "subIndent": 14.0,
+                            "items": [{ "runs": [] }]
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "theme": "dark",
+                            "child": {
+                                "type": "list",
+                                "textStyle": "darkTitle",
+                                "marker": { "type": "number", "start": 5, "suffix": "" },
+                                "markerColor": "darkOnly",
+                                "indent": 16.0,
+                                "subIndent": 18.0,
+                                "itemGap": 3.0,
+                                "items": [
+                                    { "runs": [{ "type": "text", "text": "Dark numbered" }] }
+                                ]
+                            }
+                        }
+                    }
+                ]
+            }
+        },
+        {
+            "type": "page",
+            "id": "p2"
+        }
+    ]);
+
+    let validated = ingest_value(&doc).unwrap();
+    // NodeIds: 0=stack, 1=disc list (single NodeId despite 3 nested items!),
+    //          2=square list, 3=dash list, 4=dark box, 5=number list.
+    assert_eq!(validated.node_count(), 6);
+
+    let disc_node = validated.node(NodeId::new(1)).unwrap();
+    assert_eq!(disc_node.ast_path, "pages[0].root.children[0].node");
+    assert_eq!(disc_node.label.as_deref(), Some("bullet-list"));
+    assert_eq!(disc_node.active_theme.as_str(), "light");
+    let ValidatedNode::List(disc_list) = &disc_node.kind else {
+        panic!("expected ValidatedNode::List at node 1");
+    };
+    assert_eq!(disc_list.text_style.as_str(), "body");
+    assert_eq!(
+        disc_list.color,
+        Some(ColorSpec::Token(ColorId::new_unchecked("ink".to_owned())))
+    );
+    assert_eq!(
+        disc_list.marker,
+        ValidatedListMarker::Disc {
+            size: Pt::positive("size", 4.0).unwrap()
+        }
+    );
+    assert_eq!(
+        disc_list.marker_color,
+        Some(ColorSpec::Literal(Rgba {
+            r: 0x25,
+            g: 0x63,
+            b: 0xeb,
+            a: 0xff,
+        }))
+    );
+    assert_eq!(
+        disc_list.marker_text_style,
+        Some(TextStyleId::new_unchecked("lightTitle".to_owned()))
+    );
+    // -0.0 normalized to +0.0.
+    assert_eq!(disc_list.indent.get().to_bits(), 0.0_f32.to_bits());
+    assert_eq!(disc_list.sub_indent.get().to_bits(), 0.0_f32.to_bits());
+    assert_eq!(disc_list.item_gap.get().to_bits(), 0.0_f32.to_bits());
+    assert_eq!(
+        disc_list.items,
+        vec![ValidatedListItem {
+            runs: vec![
+                ValidatedInline::Text("Top ".to_owned()),
+                ValidatedInline::Link {
+                    target: ValidatedLinkTarget::InternalPage {
+                        target_id: PageId::new_unchecked("p2".to_owned()),
+                        target_page_index: 1,
+                    },
+                    runs: vec![ValidatedInline::Text("jump".to_owned())],
+                },
+            ],
+            children: vec![ValidatedListItem {
+                runs: vec![
+                    ValidatedInline::Strong(vec![ValidatedInline::Text("Sub ".to_owned())]),
+                    ValidatedInline::PageRef {
+                        target_id: PageId::new_unchecked("p2".to_owned()),
+                        target_page_index: 1,
+                    },
+                ],
+                children: vec![ValidatedListItem {
+                    runs: vec![ValidatedInline::Text("Leaf".to_owned())],
+                    children: Vec::new(),
+                }],
+            }],
+        }]
+    );
+
+    let ValidatedNode::List(square_list) = &validated.node(NodeId::new(2)).unwrap().kind else {
+        panic!("expected square list at node 2");
+    };
+    assert_eq!(
+        square_list.marker,
+        ValidatedListMarker::Square {
+            size: Pt::positive("size", 3.0).unwrap()
+        }
+    );
+    assert!(square_list.items.is_empty());
+
+    let ValidatedNode::List(dash_list) = &validated.node(NodeId::new(3)).unwrap().kind else {
+        panic!("expected dash list at node 3");
+    };
+    assert_eq!(
+        dash_list.marker,
+        ValidatedListMarker::Dash {
+            width: Pt::positive("width", 6.0).unwrap(),
+            thickness: Pt::positive("thickness", 1.25).unwrap(),
+        }
+    );
+
+    let num_node = validated.node(NodeId::new(5)).unwrap();
+    assert_eq!(num_node.active_theme.as_str(), "dark");
+    let ValidatedNode::List(num_list) = &num_node.kind else {
+        panic!("expected number list at node 5");
+    };
+    assert_eq!(
+        num_list.marker,
+        ValidatedListMarker::Number {
+            start: NonZeroU32::new(5).unwrap(),
+            suffix: String::new(),
+        }
+    );
+    assert_eq!(
+        num_list.item_gap,
+        Pt::non_negative("item_gap", 3.0).unwrap()
+    );
+
+    // Invalid numeric bounds via JSON -> InvalidValue at exact AST paths.
+    let invalid_json_cases: Vec<(Value, &str)> = vec![
+        (
+            json!({
+                "type": "list",
+                "textStyle": "body",
+                "marker": { "type": "disc", "size": 0.0 },
+                "indent": 12.0,
+                "subIndent": 16.0,
+                "items": []
+            }),
+            "pages[0].root.marker.size",
+        ),
+        (
+            json!({
+                "type": "list",
+                "textStyle": "body",
+                "marker": { "type": "disc", "size": -1.0 },
+                "indent": 12.0,
+                "subIndent": 16.0,
+                "items": []
+            }),
+            "pages[0].root.marker.size",
+        ),
+        (
+            json!({
+                "type": "list",
+                "textStyle": "body",
+                "marker": { "type": "square", "size": 0.0 },
+                "indent": 12.0,
+                "subIndent": 16.0,
+                "items": []
+            }),
+            "pages[0].root.marker.size",
+        ),
+        (
+            json!({
+                "type": "list",
+                "textStyle": "body",
+                "marker": { "type": "dash", "width": 0.0, "thickness": 1.0 },
+                "indent": 12.0,
+                "subIndent": 16.0,
+                "items": []
+            }),
+            "pages[0].root.marker.width",
+        ),
+        (
+            json!({
+                "type": "list",
+                "textStyle": "body",
+                "marker": { "type": "dash", "width": 6.0, "thickness": -0.5 },
+                "indent": 12.0,
+                "subIndent": 16.0,
+                "items": []
+            }),
+            "pages[0].root.marker.thickness",
+        ),
+        (
+            json!({
+                "type": "list",
+                "textStyle": "body",
+                "marker": { "type": "number", "start": 0 },
+                "indent": 12.0,
+                "subIndent": 16.0,
+                "items": []
+            }),
+            "pages[0].root.marker.start",
+        ),
+        (
+            json!({
+                "type": "list",
+                "textStyle": "body",
+                "marker": { "type": "disc", "size": 4.0 },
+                "indent": -1.0,
+                "subIndent": 16.0,
+                "items": []
+            }),
+            "pages[0].root.indent",
+        ),
+        (
+            json!({
+                "type": "list",
+                "textStyle": "body",
+                "marker": { "type": "disc", "size": 4.0 },
+                "indent": 12.0,
+                "subIndent": -0.5,
+                "items": []
+            }),
+            "pages[0].root.subIndent",
+        ),
+        (
+            json!({
+                "type": "list",
+                "textStyle": "body",
+                "marker": { "type": "disc", "size": 4.0 },
+                "indent": 12.0,
+                "subIndent": 16.0,
+                "itemGap": -2.0,
+                "items": []
+            }),
+            "pages[0].root.itemGap",
+        ),
+    ];
+    for (root_node, expected_path) in invalid_json_cases {
+        let mut d = base_doc();
+        d["pages"][0]["root"] = root_node;
+        let err = ingest_value(&d).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidValue);
+        assert_eq!(err.ast_path(), Some(expected_path));
+    }
+
+    // Non-finite f32 (NaN / Infinity) on marker and list geometry via validate_document.
+    let make_base_list = || ListSpec {
+        text_style: "body".to_owned(),
+        color: None,
+        marker: ListMarkerSpec::Disc { size: 4.0 },
+        marker_color: None,
+        marker_text_style: None,
+        indent: 12.0,
+        sub_indent: 16.0,
+        item_gap: 0.0,
+        label: None,
+        items: vec![ListItemSpec {
+            runs: Vec::new(),
+            children: Vec::new(),
+        }],
+    };
+    let non_finite_cases: Vec<(ListSpec, &str)> = vec![
+        (
+            {
+                let mut l = make_base_list();
+                l.marker = ListMarkerSpec::Disc { size: f32::NAN };
+                l
+            },
+            "pages[0].root.marker.size",
+        ),
+        (
+            {
+                let mut l = make_base_list();
+                l.marker = ListMarkerSpec::Dash {
+                    width: f32::INFINITY,
+                    thickness: 1.0,
+                };
+                l
+            },
+            "pages[0].root.marker.width",
+        ),
+        (
+            {
+                let mut l = make_base_list();
+                l.indent = f32::INFINITY;
+                l
+            },
+            "pages[0].root.indent",
+        ),
+        (
+            {
+                let mut l = make_base_list();
+                l.sub_indent = f32::NAN;
+                l
+            },
+            "pages[0].root.subIndent",
+        ),
+        (
+            {
+                let mut l = make_base_list();
+                l.item_gap = f32::NEG_INFINITY;
+                l
+            },
+            "pages[0].root.itemGap",
+        ),
+    ];
+    for (bad_list, expected_path) in non_finite_cases {
+        let mut parsed_spec: DocumentSpec = serde_json::from_value(base_doc()).unwrap();
+        let PageEntrySpec::Page(page0) = &mut parsed_spec.pages[0];
+        page0.root = Some(NodeSpec::List(bad_list));
+        let err = validate_document(&parsed_spec).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidValue);
+        assert_eq!(err.ast_path(), Some(expected_path));
+    }
+
+    // Control characters in label and marker.suffix (including \n, \t, \0).
+    for ctrl in ["\n", "\t", "bad\0val", "a\nb"] {
+        let mut d_label = base_doc();
+        d_label["pages"][0]["root"] = json!({
+            "type": "list",
+            "textStyle": "body",
+            "marker": { "type": "disc", "size": 4.0 },
+            "indent": 12.0,
+            "subIndent": 16.0,
+            "label": ctrl,
+            "items": []
+        });
+        let err = ingest_value(&d_label).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::ControlCharacter);
+        assert_eq!(err.ast_path(), Some("pages[0].root.label"));
+
+        let mut d_suffix = base_doc();
+        d_suffix["pages"][0]["root"] = json!({
+            "type": "list",
+            "textStyle": "body",
+            "marker": { "type": "number", "suffix": ctrl },
+            "indent": 12.0,
+            "subIndent": 16.0,
+            "items": []
+        });
+        let err = ingest_value(&d_suffix).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::ControlCharacter);
+        assert_eq!(err.ast_path(), Some("pages[0].root.marker.suffix"));
+    }
+
+    // Blank label -> InvalidIdentifier.
+    let mut blank_label = base_doc();
+    blank_label["pages"][0]["root"] = json!({
+        "type": "list",
+        "textStyle": "body",
+        "marker": { "type": "disc", "size": 4.0 },
+        "indent": 12.0,
+        "subIndent": 16.0,
+        "label": "   ",
+        "items": []
+    });
+    let err = ingest_value(&blank_label).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidIdentifier);
+    assert_eq!(err.ast_path(), Some("pages[0].root.label"));
+
+    // Unknown textStyle, unknown markerTextStyle (eagerly validated even for disc!),
+    // unknown color, unknown markerColor, and invalid hex color.
+    let theme_error_cases: Vec<(Value, ErrorCode, &str)> = vec![
+        (
+            json!({
+                "type": "list",
+                "textStyle": "missingStyle",
+                "marker": { "type": "disc", "size": 4.0 },
+                "indent": 12.0,
+                "subIndent": 16.0,
+                "items": []
+            }),
+            ErrorCode::UnknownTextStyle,
+            "pages[0].root.textStyle",
+        ),
+        (
+            json!({
+                "type": "list",
+                "textStyle": "body",
+                "marker": { "type": "disc", "size": 4.0 },
+                "markerTextStyle": "darkTitle",
+                "indent": 12.0,
+                "subIndent": 16.0,
+                "items": []
+            }),
+            ErrorCode::UnknownTextStyle,
+            "pages[0].root.markerTextStyle",
+        ),
+        (
+            json!({
+                "type": "list",
+                "textStyle": "body",
+                "marker": { "type": "number" },
+                "markerTextStyle": "missingMarkerStyle",
+                "indent": 12.0,
+                "subIndent": 16.0,
+                "items": []
+            }),
+            ErrorCode::UnknownTextStyle,
+            "pages[0].root.markerTextStyle",
+        ),
+        (
+            json!({
+                "type": "list",
+                "textStyle": "body",
+                "color": "darkOnly",
+                "marker": { "type": "disc", "size": 4.0 },
+                "indent": 12.0,
+                "subIndent": 16.0,
+                "items": []
+            }),
+            ErrorCode::UnknownColorToken,
+            "pages[0].root.color",
+        ),
+        (
+            json!({
+                "type": "list",
+                "textStyle": "body",
+                "marker": { "type": "disc", "size": 4.0 },
+                "markerColor": "missingColor",
+                "indent": 12.0,
+                "subIndent": 16.0,
+                "items": []
+            }),
+            ErrorCode::UnknownColorToken,
+            "pages[0].root.markerColor",
+        ),
+        (
+            json!({
+                "type": "list",
+                "textStyle": "body",
+                "marker": { "type": "disc", "size": 4.0 },
+                "markerColor": "#fff",
+                "indent": 12.0,
+                "subIndent": 16.0,
+                "items": []
+            }),
+            ErrorCode::InvalidColor,
+            "pages[0].root.markerColor",
+        ),
+    ];
+    for (root_node, expected_code, expected_path) in theme_error_cases {
+        let mut d = base_doc();
+        d["pages"][0]["root"] = root_node;
+        let err = ingest_value(&d).unwrap_err();
+        assert_eq!(err.code(), expected_code);
+        assert_eq!(err.ast_path(), Some(expected_path));
+    }
+
+    // Nested items[i].children[j].runs[k] enforce NestedInline, InvalidLinkUrl, UnknownPageRef, ControlCharacter.
+    let nested_inline_cases: Vec<(Value, ErrorCode, &str)> = vec![
+        (
+            json!([{
+                "type": "link",
+                "href": "https://example.com",
+                "runs": [{
+                    "type": "link",
+                    "href": "https://nested.example.com",
+                    "runs": [{ "type": "text", "text": "bad" }]
+                }]
+            }]),
+            ErrorCode::NestedInline,
+            "pages[0].root.items[0].children[1].runs[0].runs[0]",
+        ),
+        (
+            json!([{
+                "type": "sup",
+                "runs": [{
+                    "type": "sup",
+                    "runs": [{ "type": "text", "text": "2" }]
+                }]
+            }]),
+            ErrorCode::NestedInline,
+            "pages[0].root.items[0].children[1].runs[0].runs[0]",
+        ),
+        (
+            json!([{
+                "type": "link",
+                "href": "javascript:alert(1)",
+                "runs": [{ "type": "text", "text": "xss" }]
+            }]),
+            ErrorCode::InvalidLinkUrl,
+            "pages[0].root.items[0].children[1].runs[0].href",
+        ),
+        (
+            json!([{
+                "type": "link",
+                "href": "#nonexistent",
+                "runs": [{ "type": "text", "text": "broken anchor" }]
+            }]),
+            ErrorCode::UnknownPageRef,
+            "pages[0].root.items[0].children[1].runs[0].href",
+        ),
+        (
+            json!([{
+                "type": "pageRef",
+                "targetId": "nonexistent"
+            }]),
+            ErrorCode::UnknownPageRef,
+            "pages[0].root.items[0].children[1].runs[0].targetId",
+        ),
+        (
+            json!([{
+                "type": "text",
+                "text": "tab\tforbidden"
+            }]),
+            ErrorCode::ControlCharacter,
+            "pages[0].root.items[0].children[1].runs[0].text",
+        ),
+    ];
+    for (bad_runs, expected_code, expected_path) in nested_inline_cases {
+        let mut d = base_doc();
+        d["pages"][0]["root"] = json!({
+            "type": "list",
+            "textStyle": "body",
+            "marker": { "type": "disc", "size": 4.0 },
+            "indent": 12.0,
+            "subIndent": 16.0,
+            "items": [{
+                "runs": [{ "type": "text", "text": "Parent" }],
+                "children": [
+                    { "runs": [{ "type": "text", "text": "Child 0 ok" }] },
+                    { "runs": bad_runs }
+                ]
+            }]
+        });
+        let err = ingest_value(&d).unwrap_err();
+        assert_eq!(err.code(), expected_code);
+        assert_eq!(err.ast_path(), Some(expected_path));
+    }
+
+    // Unknown field through ingest_json fails with InvalidJson.
+    let bad_json = r##"{
+        "defaultPageSize": { "width": 500, "height": 500 },
+        "themes": {
+            "light": {
+                "colors": { "ink": "#111827" },
+                "fonts": { "sans": ["Instrument Sans"] },
+                "textStyles": {
+                    "body": { "fontRole": "sans", "size": 10, "weight": 400, "leading": 14, "color": "ink" }
+                }
+            }
+        },
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "list",
+                "textStyle": "body",
+                "marker": { "type": "disc", "size": 4 },
+                "indent": 12,
+                "subIndent": 16,
+                "items": [],
+                "unknownField": true
+            }
+        }]
+    }"##;
+    let err = ingest_json(bad_json).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidJson);
+}
+
+#[test]
+fn s10_scenario_1_image_pass1_validation_defaults_and_error_precedence() {
+    let mut doc = base_doc();
+    doc["pages"][0]["root"] = json!({
+        "type": "stack",
+        "children": [
+            { "node": { "type": "image", "key": "hero" } },
+            { "node": { "type": "image", "key": "assets/photo 1", "fit": "cover", "label": "cover-img" } },
+            { "node": { "type": "image", "key": "logo.bin", "fit": "fill" } }
+        ]
+    });
+    let validated = ingest_value(&doc).unwrap();
+    assert_eq!(validated.node_count(), 4);
+
+    let ValidatedNode::Image(img0) = &validated.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected ValidatedNode::Image at node 1");
+    };
+    assert_eq!(img0.key.as_str(), "hero");
+    assert_eq!(img0.fit, crate::spec::ImageFit::Contain);
+    assert_eq!(validated.node(NodeId::new(1)).unwrap().label, None);
+
+    let ValidatedNode::Image(img1) = &validated.node(NodeId::new(2)).unwrap().kind else {
+        panic!("expected ValidatedNode::Image at node 2");
+    };
+    assert_eq!(img1.key.as_str(), "assets/photo 1");
+    assert_eq!(img1.fit, crate::spec::ImageFit::Cover);
+    assert_eq!(
+        validated.node(NodeId::new(2)).unwrap().label.as_deref(),
+        Some("cover-img")
+    );
+
+    let ValidatedNode::Image(img2) = &validated.node(NodeId::new(3)).unwrap().kind else {
+        panic!("expected ValidatedNode::Image at node 3");
+    };
+    assert_eq!(img2.key.as_str(), "logo.bin");
+    assert_eq!(img2.fit, crate::spec::ImageFit::Fill);
+
+    // Control characters in `key` fail with ControlCharacter BEFORE empty/whitespace-only rejection.
+    for bad_key in ["\n", "\t", " \x07 ", "hero\nline", "bad\0key"] {
+        let mut d = base_doc();
+        d["pages"][0]["root"] = json!({ "type": "image", "key": bad_key });
+        let err = ingest_value(&d).unwrap_err();
+        assert_eq!(
+            err.code(),
+            ErrorCode::ControlCharacter,
+            "expected ControlCharacter for key {bad_key:?}"
+        );
+        assert_eq!(err.ast_path(), Some("pages[0].root.key"));
+    }
+
+    // Empty / whitespace-only `key` fails with InvalidIdentifier at `...key`.
+    for blank_key in ["", "   "] {
+        let mut d = base_doc();
+        d["pages"][0]["root"] = json!({ "type": "image", "key": blank_key });
+        let err = ingest_value(&d).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidIdentifier);
+        assert_eq!(err.ast_path(), Some("pages[0].root.key"));
+    }
+
+    // Label control-char & whitespace-only hygiene.
+    let mut ctrl_label = base_doc();
+    ctrl_label["pages"][0]["root"] = json!({ "type": "image", "key": "hero", "label": "bad\n" });
+    let err = ingest_value(&ctrl_label).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::ControlCharacter);
+    assert_eq!(err.ast_path(), Some("pages[0].root.label"));
+
+    let mut blank_label = base_doc();
+    blank_label["pages"][0]["root"] = json!({ "type": "image", "key": "hero", "label": "   " });
+    let err = ingest_value(&blank_label).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidIdentifier);
+    assert_eq!(err.ast_path(), Some("pages[0].root.label"));
+
+    // Unknown extra field fails with InvalidJson.
+    let bad_json = r##"{
+        "defaultPageSize": { "width": 500, "height": 500 },
+        "themes": {
+            "light": {
+                "colors": { "ink": "#111827" },
+                "fonts": { "sans": ["Instrument Sans"] },
+                "textStyles": {
+                    "body": { "fontRole": "sans", "size": 10, "weight": 400, "leading": 14, "color": "ink" }
+                }
+            }
+        },
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": { "type": "image", "key": "hero", "extra": 123 }
+        }]
+    }"##;
+    let err = ingest_json(bad_json).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidJson);
 }

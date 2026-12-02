@@ -12,11 +12,16 @@ pub use compiled::CompiledDocument;
 
 use crate::error::F10Error;
 use crate::fonts::FontSet;
+use crate::images::ImageAssets;
 
-/// Compiles canonical `DocumentSpec` JSON against a hermetic `FontSet` through Passes 1–3.
-pub fn compile(spec_json: &str, fonts: &FontSet) -> Result<CompiledDocument, F10Error> {
+/// Compiles canonical `DocumentSpec` JSON against hermetic `FontSet` and `ImageAssets` through Passes 1–3.
+pub fn compile(
+    spec_json: &str,
+    fonts: &FontSet,
+    images: &ImageAssets,
+) -> Result<CompiledDocument, F10Error> {
     let validated = ingest::ingest_json(spec_json)?;
-    let bound = bind::bind_document(&validated, fonts)?;
+    let bound = bind::bind_document(&validated, fonts, images)?;
     let output = layout::layout_document(&bound, fonts);
     Ok(CompiledDocument::new(
         bound,

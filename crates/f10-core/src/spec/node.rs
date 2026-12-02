@@ -111,14 +111,67 @@ pub struct FlexItemSpec {
     pub node: NodeSpec,
 }
 
-/// Canonical v0 layout AST node.
+/// Column track sizing specification inside `grid` (`auto` columns are omitted in v1).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+pub enum GridColumnTrackSpec {
+    Pt { value: f32 },
+    Fr { weight: f32 },
+}
+
+/// Row track sizing specification inside `grid`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+pub enum GridRowTrackSpec {
+    Pt { value: f32 },
+    Fr { weight: f32 },
+    Auto {},
+}
+
+const fn default_grid_span() -> u32 {
+    1
+}
+
+/// Slot wrapper combining parent-owned 2D grid placement with a child layout node.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GridItemSpec {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub col: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub row: Option<u32>,
+    #[serde(default = "default_grid_span")]
+    pub col_span: u32,
+    #[serde(default = "default_grid_span")]
+    pub row_span: u32,
+    pub node: NodeSpec,
+}
+
+/// Slot wrapper combining per-child alignment and edge insets with a child layout node inside `layer`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LayerItemSpec {
+    #[serde(default)]
+    pub align: Align,
+    #[serde(default)]
+    pub valign: Align,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inset: Option<EdgesSpec>,
+    pub node: NodeSpec,
+}
+
+/// Canonical layout AST node.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum NodeSpec {
     Box(BoxSpec),
     Stack(StackSpec),
     Row(RowSpec),
+    Grid(GridSpec),
+    Layer(LayerSpec),
     Text(TextSpec),
+    List(ListSpec),
+    Image(ImageSpec),
     Rule(RuleSpec),
 }
 
@@ -192,6 +245,35 @@ pub struct RowSpec {
     pub children: Vec<FlexItemSpec>,
 }
 
+/// 2D track grid container.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GridSpec {
+    pub columns: Vec<GridColumnTrackSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rows: Option<Vec<GridRowTrackSpec>>,
+    #[serde(default)]
+    pub col_gap: f32,
+    #[serde(default)]
+    pub row_gap: f32,
+    #[serde(default)]
+    pub align: Align,
+    #[serde(default)]
+    pub valign: Align,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub children: Vec<GridItemSpec>,
+}
+
+/// Bounded-only Z-stack container.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LayerSpec {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub children: Vec<LayerItemSpec>,
+}
+
 /// Styled rich-text leaf.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -204,6 +286,87 @@ pub struct TextSpec {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     pub runs: Vec<InlineSpec>,
+}
+
+const fn default_number_start() -> u32 {
+    1
+}
+
+fn default_number_suffix() -> String {
+    ".".to_owned()
+}
+
+/// Marker configuration for `list` leaves.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+pub enum ListMarkerSpec {
+    Disc {
+        size: f32,
+    },
+    Square {
+        size: f32,
+    },
+    Dash {
+        width: f32,
+        thickness: f32,
+    },
+    Number {
+        #[serde(default = "default_number_start")]
+        start: u32,
+        #[serde(default = "default_number_suffix")]
+        suffix: String,
+    },
+}
+
+/// Recursive item entry inside a `list` leaf.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ListItemSpec {
+    pub runs: Vec<InlineSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<ListItemSpec>,
+}
+
+/// Structured bulleted or numbered list leaf.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ListSpec {
+    pub text_style: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    pub marker: ListMarkerSpec,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub marker_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub marker_text_style: Option<String>,
+    pub indent: f32,
+    pub sub_indent: f32,
+    #[serde(default)]
+    pub item_gap: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub items: Vec<ListItemSpec>,
+}
+
+/// Fit mode for `image` leaves inside their resolved slot.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ImageFit {
+    #[default]
+    Contain,
+    Cover,
+    Fill,
+}
+
+/// Raster (`png`, `jpg`, `webp`) or vector (`svg`) media leaf.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ImageSpec {
+    pub key: String,
+    #[serde(default)]
+    pub fit: ImageFit,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 /// Explicit horizontal or vertical divider leaf.
