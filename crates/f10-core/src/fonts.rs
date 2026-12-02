@@ -66,7 +66,8 @@ impl From<Arc<[u8]>> for FontBytes {
 }
 
 /// Deterministic metadata for a single registered font face.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FontFaceInfo {
     pub id: FontFaceId,
     pub blob_id: FontBlobId,
@@ -446,8 +447,11 @@ mod tests {
     };
 
     use crate::error::{ErrorCode, F10Error, FontRegistryResource};
-    use crate::fonts::{FontSet, check_face_capacity, new_hermetic_collection, next_blob_id};
-    use crate::id::FontBlobId;
+    use crate::fonts::{
+        FontFaceInfo, FontSet, FontSlant, check_face_capacity, new_hermetic_collection,
+        next_blob_id,
+    };
+    use crate::id::{FontBlobId, FontFaceId};
 
     fn pack_ttc(faces: &[&[u8]]) -> Vec<u8> {
         let num_fonts = u32::try_from(faces.len()).unwrap();
@@ -952,5 +956,65 @@ mod tests {
                 .is_some()
         );
         assert_eq!(snapshot.svg_fontdb().len(), 1);
+    }
+
+    #[test]
+    fn font_face_info_serializes_with_camel_case_fields() {
+        let faces = vec![
+            FontFaceInfo {
+                id: FontFaceId::new(0),
+                blob_id: FontBlobId::new(0),
+                face_index: 0,
+                family: "Instrument Sans".to_owned(),
+                weight: 400,
+                slant: FontSlant::Normal,
+            },
+            FontFaceInfo {
+                id: FontFaceId::new(1),
+                blob_id: FontBlobId::new(1),
+                face_index: 0,
+                family: "Instrument Sans".to_owned(),
+                weight: 400,
+                slant: FontSlant::Italic,
+            },
+            FontFaceInfo {
+                id: FontFaceId::new(2),
+                blob_id: FontBlobId::new(2),
+                face_index: 1,
+                family: "IBM Plex Mono".to_owned(),
+                weight: 700,
+                slant: FontSlant::Oblique,
+            },
+        ];
+
+        assert_eq!(
+            serde_json::to_value(&faces).unwrap(),
+            serde_json::json!([
+                {
+                    "id": 0,
+                    "blobId": 0,
+                    "faceIndex": 0,
+                    "family": "Instrument Sans",
+                    "weight": 400,
+                    "slant": "normal"
+                },
+                {
+                    "id": 1,
+                    "blobId": 1,
+                    "faceIndex": 0,
+                    "family": "Instrument Sans",
+                    "weight": 400,
+                    "slant": "italic"
+                },
+                {
+                    "id": 2,
+                    "blobId": 2,
+                    "faceIndex": 1,
+                    "family": "IBM Plex Mono",
+                    "weight": 700,
+                    "slant": "oblique"
+                }
+            ])
+        );
     }
 }

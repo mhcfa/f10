@@ -1,0 +1,1166 @@
+//! Native `f10-core` parity oracle generating deterministic fonts, images, specs,
+//! and expected native outputs for `tests/wasm_smoke.mjs`.
+
+use std::collections::BTreeSet;
+use std::env;
+use std::error::Error;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use f10_core::{
+    DebugPdfOptions, DiagnosticCode, ErrorCode, FontSet, ImageAssets, MarkdownOptions,
+    MarkdownView, compile,
+};
+use f10_fonts::DEFAULT_LATIN_FONTS;
+use serde_json::{Value, json};
+
+#[cfg(feature = "svg")]
+use f10_core::{PageSelector, WrapperDisplay};
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let out_dir = match env::args_os().nth(1) {
+        Some(arg) => PathBuf::from(arg),
+        None => {
+            return Err("usage: parity_oracle <output-dir>".into());
+        }
+    };
+
+    let fonts_dir = out_dir.join("fonts");
+    let assets_dir = out_dir.join("assets");
+    let fixtures_dir = out_dir.join("fixtures");
+    fs::create_dir_all(&fonts_dir)?;
+    fs::create_dir_all(&assets_dir)?;
+    fs::create_dir_all(&fixtures_dir)?;
+
+    let mut manifest = Vec::with_capacity(DEFAULT_LATIN_FONTS.len());
+    let mut fonts = FontSet::new();
+    for bundled in DEFAULT_LATIN_FONTS {
+        fs::write(fonts_dir.join(bundled.file_name), bundled.bytes)?;
+        manifest.push(bundled.file_name);
+        fonts.register(bundled.bytes)?;
+    }
+    fs::write(
+        fonts_dir.join("manifest.json"),
+        serde_json::to_string(&manifest)?,
+    )?;
+
+    let variable_font = inject_fvar_wght(DEFAULT_LATIN_FONTS[6].bytes)?;
+    fs::write(fonts_dir.join("variable_wght.ttf"), &variable_font)?;
+
+    let late_added_font =
+        build_renamed_font(DEFAULT_LATIN_FONTS[6].bytes, "Late Added", "LateAdded")?;
+    fs::write(fonts_dir.join("late_added.ttf"), &late_added_font)?;
+
+    let photo_png = make_png_rgb(16, 12)?;
+    let photo_jpeg_exif6 = make_jpeg_with_orientation6(16, 12)?;
+    let photo_webp = make_webp_rgb(12, 10)?;
+    let diagram_svg = make_svg_with_text();
+
+    fs::write(assets_dir.join("photo_png.png"), &photo_png)?;
+    fs::write(assets_dir.join("photo_jpeg_exif6.jpg"), &photo_jpeg_exif6)?;
+    fs::write(assets_dir.join("photo_webp.webp"), &photo_webp)?;
+    fs::write(assets_dir.join("diagram_svg.svg"), &diagram_svg)?;
+
+    let mut raster_images = ImageAssets::new();
+    raster_images.insert("photo_png", photo_png.clone());
+    raster_images.insert("photo_jpeg_exif6", photo_jpeg_exif6.clone());
+    raster_images.insert("photo_webp", photo_webp.clone());
+
+    #[cfg(feature = "svg")]
+    {
+        let mut full_images = raster_images.clone();
+        full_images.insert("diagram_svg", diagram_svg);
+        write_clean_fixture(&fixtures_dir.join("clean"), &fonts, &full_images)?;
+    }
+
+    write_raster_fixture(&fixtures_dir.join("raster"), &fonts, &raster_images)?;
+    write_failing_fixture(&fixtures_dir.join("failing"), &fonts)?;
+    write_hero_overwrite_fixture(&fixtures_dir, &fonts, &photo_jpeg_exif6)?;
+
+    let svg_only_spec = build_single_image_spec("diagram_svg");
+    fs::write(
+        fixtures_dir.join("svg_only_spec.json"),
+        serde_json::to_string(&svg_only_spec)?,
+    )?;
+
+    Ok(())
+}
+
+#[cfg(feature = "svg")]
+fn write_clean_fixture(
+    dir: &Path,
+    fonts: &FontSet,
+    images: &ImageAssets,
+) -> Result<(), Box<dyn Error>> {
+    fs::create_dir_all(dir)?;
+    let spec_json = serde_json::to_string(&build_rich_spec(true))?;
+    let compiled = compile(&spec_json, fonts, images)?;
+
+    if !compiled.diagnostics().is_empty() {
+        return Err(format!(
+            "clean fixture unexpectedly produced diagnostics: {:?}",
+            compiled.diagnostics()
+        )
+        .into());
+    }
+
+    let diagnostics_json = serde_json::to_string(compiled.diagnostics())?;
+    let summary_json = serde_json::to_string(&compiled.summary())?;
+    let layout_collapsed =
+        compiled.to_markdown(MarkdownView::Layout, &MarkdownOptions::default())?;
+    let layout_expanded = compiled.to_markdown(
+        MarkdownView::Layout,
+        &MarkdownOptions {
+            pages: None,
+            wrappers: WrapperDisplay::Expanded,
+        },
+    )?;
+    if layout_collapsed == layout_expanded {
+        return Err("clean fixture must distinguish collapsed vs expanded markdown".into());
+    }
+
+    let pdf = compiled.emit_pdf()?;
+    let debug_default = compiled.emit_debug_pdf(&DebugPdfOptions::default())?;
+    let debug_filtered_options = DebugPdfOptions {
+        pages: Some(vec![PageSelector::Id("exhibit".to_owned())]),
+        wrappers: WrapperDisplay::Expanded,
+    };
+    let debug_filtered_options_json = serde_json::to_string(&debug_filtered_options)?;
+    let debug_filtered = compiled.emit_debug_pdf(&debug_filtered_options)?;
+    if debug_default == debug_filtered {
+        return Err("clean fixture must distinguish default vs filtered debug PDF".into());
+    }
+
+    fs::write(dir.join("spec.json"), &spec_json)?;
+    fs::write(dir.join("diagnostics.json"), &diagnostics_json)?;
+    fs::write(dir.join("summary.json"), &summary_json)?;
+    fs::write(dir.join("layout_collapsed.md"), &layout_collapsed)?;
+    fs::write(dir.join("layout_expanded.md"), &layout_expanded)?;
+    fs::write(dir.join("output.pdf"), &pdf)?;
+    fs::write(dir.join("debug_default.pdf"), &debug_default)?;
+    fs::write(
+        dir.join("debug_filtered_options.json"),
+        &debug_filtered_options_json,
+    )?;
+    fs::write(dir.join("debug_filtered.pdf"), &debug_filtered)?;
+    Ok(())
+}
+
+fn write_raster_fixture(
+    dir: &Path,
+    fonts: &FontSet,
+    images: &ImageAssets,
+) -> Result<(), Box<dyn Error>> {
+    fs::create_dir_all(dir)?;
+    let spec_json = serde_json::to_string(&build_rich_spec(false))?;
+    let compiled = compile(&spec_json, fonts, images)?;
+
+    if !compiled.diagnostics().is_empty() {
+        return Err(format!(
+            "raster fixture unexpectedly produced diagnostics: {:?}",
+            compiled.diagnostics()
+        )
+        .into());
+    }
+
+    fs::write(dir.join("spec.json"), &spec_json)?;
+    fs::write(
+        dir.join("diagnostics.json"),
+        serde_json::to_string(compiled.diagnostics())?,
+    )?;
+    fs::write(
+        dir.join("summary.json"),
+        serde_json::to_string(&compiled.summary())?,
+    )?;
+    fs::write(
+        dir.join("layout_collapsed.md"),
+        compiled.to_markdown(MarkdownView::Layout, &MarkdownOptions::default())?,
+    )?;
+    fs::write(dir.join("output.pdf"), compiled.emit_pdf()?)?;
+    fs::write(
+        dir.join("debug_default.pdf"),
+        compiled.emit_debug_pdf(&DebugPdfOptions::default())?,
+    )?;
+    Ok(())
+}
+
+fn write_failing_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Error>> {
+    fs::create_dir_all(dir)?;
+    let spec_json = serde_json::to_string(&build_failing_spec())?;
+    let empty_images = ImageAssets::new();
+    let compiled = compile(&spec_json, fonts, &empty_images)?;
+
+    let codes: BTreeSet<DiagnosticCode> = compiled.diagnostics().iter().map(|d| d.code).collect();
+    for expected in [
+        DiagnosticCode::Overflow,
+        DiagnosticCode::MissingGlyph,
+        DiagnosticCode::UnboundedSize,
+        DiagnosticCode::GridCollision,
+        DiagnosticCode::GridOutOfBounds,
+    ] {
+        if !codes.contains(&expected) {
+            return Err(format!("failing fixture missing expected {expected:?}: {codes:?}").into());
+        }
+    }
+
+    match compiled.emit_pdf() {
+        Err(err) if err.code() == ErrorCode::EmitBlocked => {}
+        other => {
+            return Err(format!(
+                "expected EmitBlocked on failing fixture, got {:?}",
+                other.map(|bytes| bytes.len())
+            )
+            .into());
+        }
+    }
+
+    let summary = compiled.summary();
+    if summary.can_emit_pdf {
+        return Err("failing fixture unexpectedly reported can_emit_pdf == true".into());
+    }
+
+    fs::write(dir.join("spec.json"), &spec_json)?;
+    fs::write(
+        dir.join("diagnostics.json"),
+        serde_json::to_string(compiled.diagnostics())?,
+    )?;
+    fs::write(dir.join("summary.json"), serde_json::to_string(&summary)?)?;
+    fs::write(
+        dir.join("layout_collapsed.md"),
+        compiled.to_markdown(MarkdownView::Layout, &MarkdownOptions::default())?,
+    )?;
+    fs::write(
+        dir.join("debug_default.pdf"),
+        compiled.emit_debug_pdf(&DebugPdfOptions::default())?,
+    )?;
+    Ok(())
+}
+
+fn write_hero_overwrite_fixture(
+    fixtures_dir: &Path,
+    fonts: &FontSet,
+    jpeg_bytes: &[u8],
+) -> Result<(), Box<dyn Error>> {
+    let spec_json = serde_json::to_string(&build_single_image_spec("hero"))?;
+    let mut images = ImageAssets::new();
+    images.insert("hero", jpeg_bytes.to_vec());
+    let compiled = compile(&spec_json, fonts, &images)?;
+    let pdf = compiled.emit_pdf()?;
+
+    fs::write(fixtures_dir.join("hero_spec.json"), &spec_json)?;
+    fs::write(fixtures_dir.join("hero_jpeg.pdf"), &pdf)?;
+    Ok(())
+}
+
+fn standard_themes() -> Value {
+    let financial = json!({
+        "cellPadding": { "top": 4.0, "right": 6.0, "bottom": 4.0, "left": 6.0 },
+        "headerPadding": { "top": 5.0, "right": 6.0, "bottom": 5.0, "left": 6.0 },
+        "valign": "center",
+        "textStyle": "mono",
+        "headerTextStyle": "small",
+        "sectionTextStyle": "small",
+        "subtotalTextStyle": "mono",
+        "totalTextStyle": "mono",
+        "baseFill": { "type": "solid", "color": "bg" },
+        "headerFill": { "type": "solid", "color": "accent" },
+        "stripeFill": { "type": "solid", "color": "surface" },
+        "sectionFill": { "type": "solid", "color": "surface" },
+        "subtotalFill": { "type": "solid", "color": "bg" },
+        "totalFill": { "type": "solid", "color": "surface" },
+        "topRule": { "type": "solid", "weight": 1.0, "color": "ink" },
+        "headerBottom": { "type": "solid", "weight": 0.75, "color": "ink" },
+        "rowRule": { "type": "dotted", "weight": 0.5, "color": "border" },
+        "totalTop": { "type": "solid", "weight": 0.75, "color": "ink" },
+        "bottomRule": { "type": "double", "weight": 0.5, "gap": 1.0, "color": "ink" },
+        "colRule": { "type": "solid", "weight": 0.5, "color": "border" }
+    });
+
+    json!({
+        "light": {
+            "colors": {
+                "bg": "#ffffff",
+                "surface": "#f3f4f6",
+                "ink": "#111827",
+                "muted": "#4b5563",
+                "accent": "#2563eb",
+                "border": "#d1d5db",
+                "onAccent": "#ffffff"
+            },
+            "fonts": {
+                "sans": ["Instrument Sans"],
+                "mono": ["IBM Plex Mono"]
+            },
+            "textStyles": {
+                "heading": {
+                    "fontRole": "sans",
+                    "size": 18.0,
+                    "weight": 700,
+                    "leading": 22.0,
+                    "color": "ink"
+                },
+                "body": {
+                    "fontRole": "sans",
+                    "size": 10.0,
+                    "weight": 400,
+                    "leading": 14.0,
+                    "color": "ink",
+                    "linkColor": "accent",
+                    "linkUnderline": true
+                },
+                "small": {
+                    "fontRole": "sans",
+                    "size": 8.5,
+                    "weight": 600,
+                    "leading": 11.0,
+                    "color": "ink"
+                },
+                "mono": {
+                    "fontRole": "mono",
+                    "size": 8.5,
+                    "weight": 400,
+                    "leading": 11.0,
+                    "color": "ink",
+                    "tnum": true
+                }
+            },
+            "tableStyles": {
+                "financial": financial.clone()
+            }
+        },
+        "dark": {
+            "colors": {
+                "bg": "#0f172a",
+                "surface": "#1e293b",
+                "ink": "#f8fafc",
+                "muted": "#cbd5e1",
+                "accent": "#38bdf8",
+                "border": "#334155",
+                "onAccent": "#0f172a"
+            },
+            "fonts": {
+                "sans": ["Instrument Sans"],
+                "mono": ["IBM Plex Mono"]
+            },
+            "textStyles": {
+                "heading": {
+                    "fontRole": "sans",
+                    "size": 18.0,
+                    "weight": 700,
+                    "leading": 22.0,
+                    "color": "ink"
+                },
+                "body": {
+                    "fontRole": "sans",
+                    "size": 10.0,
+                    "weight": 400,
+                    "leading": 14.0,
+                    "color": "ink",
+                    "linkColor": "accent",
+                    "linkUnderline": true
+                },
+                "small": {
+                    "fontRole": "sans",
+                    "size": 8.5,
+                    "weight": 600,
+                    "leading": 11.0,
+                    "color": "ink"
+                },
+                "mono": {
+                    "fontRole": "mono",
+                    "size": 8.5,
+                    "weight": 400,
+                    "leading": 11.0,
+                    "color": "ink",
+                    "tnum": true
+                }
+            },
+            "tableStyles": {
+                "financial": financial
+            }
+        }
+    })
+}
+
+fn build_summary_table() -> Value {
+    json!({
+        "type": "table",
+        "tableStyle": "financial",
+        "label": "summary-table",
+        "columns": [
+            { "width": { "type": "auto" } },
+            { "width": { "type": "pt", "value": 72.0 }, "align": "end" },
+            { "width": { "type": "fr", "weight": 1.0 }, "align": "end" }
+        ],
+        "headers": [
+            {
+                "cells": [
+                    { "color": "onAccent", "runs": [{ "type": "text", "text": "Metric" }] },
+                    { "colSpan": 2, "align": "center", "color": "onAccent", "runs": [{ "type": "text", "text": "FY24–FY25" }] }
+                ]
+            }
+        ],
+        "rows": [
+            {
+                "kind": "section",
+                "cells": [
+                    { "colSpan": 3, "runs": [{ "type": "text", "text": "Core Revenue" }] }
+                ]
+            },
+            {
+                "cells": [
+                    { "indent": 6.0, "runs": [{ "type": "text", "text": "Subscriptions" }] },
+                    { "runs": [{ "type": "text", "text": "1,240" }] },
+                    { "runs": [{ "type": "text", "text": "1,510" }] }
+                ]
+            },
+            {
+                "cells": [
+                    { "indent": 6.0, "runs": [{ "type": "text", "text": "Services" }] },
+                    { "runs": [{ "type": "text", "text": "310" }] },
+                    { "runs": [{ "type": "text", "text": "390" }] }
+                ]
+            },
+            {
+                "kind": "subtotal",
+                "cells": [
+                    { "runs": [{ "type": "text", "text": "Subtotal" }] },
+                    { "runs": [{ "type": "text", "text": "1,550" }] },
+                    { "runs": [{ "type": "text", "text": "1,900" }] }
+                ]
+            },
+            {
+                "kind": "total",
+                "cells": [
+                    { "runs": [{ "type": "text", "text": "Total" }] },
+                    { "runs": [{ "type": "text", "text": "1,550" }] },
+                    { "runs": [{ "type": "text", "text": "1,900" }] }
+                ]
+            }
+        ]
+    })
+}
+
+fn build_dark_band() -> Value {
+    let highlights_list = json!({
+        "type": "list",
+        "textStyle": "body",
+        "marker": { "type": "disc", "size": 4.0 },
+        "markerColor": "accent",
+        "indent": 12.0,
+        "subIndent": 12.0,
+        "itemGap": 4.0,
+        "label": "highlights",
+        "items": [
+            {
+                "runs": [{ "type": "text", "text": "Deterministic shaping" }],
+                "children": [
+                    { "runs": [{ "type": "text", "text": "Nested bullet item" }] }
+                ]
+            },
+            {
+                "runs": [{ "type": "text", "text": "Zero filesystem I/O" }]
+            }
+        ]
+    });
+
+    json!({
+        "type": "box",
+        "theme": "dark",
+        "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+        "fill": { "type": "solid", "color": "bg" },
+        "stroke": {
+            "top": { "weight": 2.0, "color": "accent", "style": "solid" },
+            "left": { "weight": 3.0, "color": "accent", "style": "solid" }
+        },
+        "label": "dark-band",
+        "child": {
+            "type": "row",
+            "gap": 16.0,
+            "valign": "start",
+            "children": [
+                {
+                    "size": { "type": "flex", "weight": 1.0 },
+                    "node": highlights_list
+                },
+                {
+                    "size": { "type": "flex", "weight": 2.0 },
+                    "node": build_summary_table()
+                }
+            ]
+        }
+    })
+}
+
+fn build_cover_page() -> Value {
+    let rich_body = json!({
+        "type": "text",
+        "textStyle": "body",
+        "runs": [
+            { "type": "text", "text": "Verified with " },
+            { "type": "strong", "runs": [{ "type": "text", "text": "bold" }] },
+            { "type": "text", "text": ", " },
+            { "type": "emph", "runs": [{ "type": "text", "text": "italic" }] },
+            { "type": "text", "text": ", note" },
+            { "type": "sup", "runs": [{ "type": "text", "text": "1" }] },
+            { "type": "text", "text": ", " },
+            {
+                "type": "link",
+                "href": "https://example.com/report",
+                "runs": [{ "type": "text", "text": "external docs" }]
+            },
+            { "type": "text", "text": ", and " },
+            {
+                "type": "link",
+                "href": "#exhibit",
+                "runs": [
+                    { "type": "text", "text": "page " },
+                    { "type": "pageRef", "targetId": "exhibit" }
+                ]
+            },
+            { "type": "text", "text": " (current " },
+            { "type": "pageNumber" },
+            { "type": "text", "text": " of " },
+            { "type": "totalPages" },
+            { "type": "text", "text": ")." }
+        ]
+    });
+
+    let hero_card = json!({
+        "type": "box",
+        "padding": { "top": 18.0, "right": 18.0, "bottom": 18.0, "left": 18.0 },
+        "fill": {
+            "type": "linearGradient",
+            "start": { "x": 0.0, "y": 0.0 },
+            "end": { "x": 0.0, "y": 1.0 },
+            "stops": [
+                { "offset": 0.0, "color": "bg" },
+                { "offset": 1.0, "color": "surface" }
+            ]
+        },
+        "radius": 10.0,
+        "clip": true,
+        "opacity": 0.96,
+        "label": "hero-card",
+        "child": {
+            "type": "stack",
+            "gap": 12.0,
+            "align": "stretch",
+            "children": [
+                {
+                    "node": {
+                        "type": "text",
+                        "textStyle": "heading",
+                        "label": "title",
+                        "runs": [
+                            { "type": "text", "text": "Executive Parity Briefing" }
+                        ]
+                    }
+                },
+                { "node": rich_body },
+                {
+                    "node": {
+                        "type": "rule",
+                        "direction": "horizontal",
+                        "weight": 1.0,
+                        "color": "border",
+                        "style": "dashed"
+                    }
+                },
+                { "node": build_dark_band() }
+            ]
+        }
+    });
+
+    let corner_badge = json!({
+        "type": "box",
+        "padding": { "top": 4.0, "right": 8.0, "bottom": 4.0, "left": 8.0 },
+        "fill": { "type": "solid", "color": "accent" },
+        "radius": 4.0,
+        "child": {
+            "type": "text",
+            "textStyle": "small",
+            "color": "onAccent",
+            "runs": [{ "type": "text", "text": "HERMETIC" }]
+        }
+    });
+
+    json!({
+        "type": "page",
+        "id": "cover",
+        "size": { "width": 792.0, "height": 612.0 },
+        "pageNumber": "A-1",
+        "bookmark": "Executive Cover",
+        "fill": {
+            "type": "linearGradient",
+            "start": { "x": 0.0, "y": 0.0 },
+            "end": { "x": 1.0, "y": 1.0 },
+            "stops": [
+                { "offset": 0.0, "color": "bg" },
+                { "offset": 1.0, "color": "surface" }
+            ]
+        },
+        "root": {
+            "type": "layer",
+            "label": "cover-layer",
+            "children": [
+                {
+                    "align": "stretch",
+                    "valign": "stretch",
+                    "inset": { "top": 24.0, "right": 24.0, "bottom": 24.0, "left": 24.0 },
+                    "node": hero_card
+                },
+                {
+                    "align": "end",
+                    "valign": "start",
+                    "inset": { "top": 32.0, "right": 36.0, "bottom": 32.0, "left": 36.0 },
+                    "node": corner_badge
+                }
+            ]
+        }
+    })
+}
+
+fn build_exhibit_page(include_svg: bool) -> Value {
+    let fourth_grid_cell = if include_svg {
+        json!({
+            "type": "box",
+            "padding": { "top": 6.0, "right": 6.0, "bottom": 6.0, "left": 6.0 },
+            "fill": { "type": "solid", "color": "surface" },
+            "child": {
+                "type": "image",
+                "key": "diagram_svg",
+                "fit": "contain",
+                "label": "svg-diagram"
+            }
+        })
+    } else {
+        json!({
+            "type": "box",
+            "padding": { "top": 6.0, "right": 6.0, "bottom": 6.0, "left": 6.0 },
+            "fill": { "type": "solid", "color": "surface" },
+            "child": {
+                "type": "text",
+                "textStyle": "body",
+                "runs": [{ "type": "text", "text": "Raster-only build slot" }]
+            }
+        })
+    };
+
+    let media_grid = json!({
+        "type": "grid",
+        "columns": [
+            { "type": "fr", "weight": 1.0 },
+            { "type": "fr", "weight": 1.0 }
+        ],
+        "rows": [
+            { "type": "pt", "value": 150.0 },
+            { "type": "pt", "value": 150.0 }
+        ],
+        "colGap": 12.0,
+        "rowGap": 12.0,
+        "align": "stretch",
+        "valign": "stretch",
+        "label": "media-grid",
+        "children": [
+            {
+                "node": {
+                    "type": "box",
+                    "padding": { "top": 6.0, "right": 6.0, "bottom": 6.0, "left": 6.0 },
+                    "fill": { "type": "solid", "color": "surface" },
+                    "child": {
+                        "type": "image",
+                        "key": "photo_png",
+                        "fit": "contain",
+                        "label": "png-photo"
+                    }
+                }
+            },
+            {
+                "node": {
+                    "type": "box",
+                    "radius": 8.0,
+                    "clip": true,
+                    "child": {
+                        "type": "image",
+                        "key": "photo_jpeg_exif6",
+                        "fit": "cover",
+                        "label": "jpeg-exif6"
+                    }
+                }
+            },
+            {
+                "node": {
+                    "type": "box",
+                    "padding": { "top": 6.0, "right": 6.0, "bottom": 6.0, "left": 6.0 },
+                    "fill": { "type": "solid", "color": "surface" },
+                    "child": {
+                        "type": "image",
+                        "key": "photo_webp",
+                        "fit": "fill",
+                        "label": "webp-photo"
+                    }
+                }
+            },
+            { "node": fourth_grid_cell }
+        ]
+    });
+
+    let back_link_wrapper = json!({
+        "type": "box",
+        "padding": { "top": 4.0, "right": 4.0, "bottom": 4.0, "left": 4.0 },
+        "child": {
+            "type": "text",
+            "textStyle": "body",
+            "runs": [
+                { "type": "text", "text": "Back to " },
+                {
+                    "type": "link",
+                    "href": "#cover",
+                    "runs": [
+                        { "type": "text", "text": "Cover (" },
+                        { "type": "pageRef", "targetId": "cover" },
+                        { "type": "text", "text": ")" }
+                    ]
+                }
+            ]
+        }
+    });
+
+    json!({
+        "type": "page",
+        "id": "exhibit",
+        "bookmark": "Visual Exhibits",
+        "root": {
+            "type": "box",
+            "padding": { "top": 24.0, "right": 24.0, "bottom": 24.0, "left": 24.0 },
+            "child": {
+                "type": "stack",
+                "gap": 14.0,
+                "align": "stretch",
+                "children": [
+                    { "node": back_link_wrapper },
+                    { "node": media_grid }
+                ]
+            }
+        }
+    })
+}
+
+fn build_rich_spec(include_svg: bool) -> Value {
+    json!({
+        "metadata": {
+            "title": "f10 WASM Parity Report",
+            "author": "f10-wasm",
+            "subject": "Native vs WASM Determinism",
+            "keywords": ["f10", "wasm", "parity"]
+        },
+        "defaultPageSize": { "width": 595.0, "height": 842.0 },
+        "themes": standard_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            build_cover_page(),
+            build_exhibit_page(include_svg)
+        ]
+    })
+}
+
+fn build_failing_spec() -> Value {
+    json!({
+        "defaultPageSize": { "width": 400.0, "height": 300.0 },
+        "themes": standard_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "broken",
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+                    "child": {
+                        "type": "stack",
+                        "gap": 8.0,
+                        "align": "stretch",
+                        "children": [
+                            {
+                                "node": {
+                                    "type": "box",
+                                    "width": 120.0,
+                                    "height": 14.0,
+                                    "label": "overflow-box",
+                                    "child": {
+                                        "type": "text",
+                                        "textStyle": "body",
+                                        "runs": [{
+                                            "type": "text",
+                                            "text": "This paragraph intentionally overflows a narrow fourteen point fixed height container across multiple lines."
+                                        }]
+                                    }
+                                }
+                            },
+                            {
+                                "node": {
+                                    "type": "text",
+                                    "textStyle": "body",
+                                    "label": "missing-glyph-text",
+                                    "runs": [{ "type": "text", "text": "Unmapped CJK: \u{4E2D}\u{6587}" }]
+                                }
+                            },
+                            {
+                                "node": {
+                                    "type": "layer",
+                                    "label": "unbounded-layer",
+                                    "children": [
+                                        {
+                                            "node": {
+                                                "type": "text",
+                                                "textStyle": "body",
+                                                "runs": [{ "type": "text", "text": "Inside unbounded height" }]
+                                            }
+                                        }
+                                    ]
+                                }
+                            },
+                            {
+                                "node": {
+                                    "type": "grid",
+                                    "columns": [
+                                        { "type": "fr", "weight": 1.0 },
+                                        { "type": "fr", "weight": 1.0 }
+                                    ],
+                                    "rows": [
+                                        { "type": "pt", "value": 30.0 }
+                                    ],
+                                    "label": "broken-grid",
+                                    "children": [
+                                        {
+                                            "col": 0,
+                                            "row": 0,
+                                            "node": {
+                                                "type": "text",
+                                                "textStyle": "small",
+                                                "runs": [{ "type": "text", "text": "A" }]
+                                            }
+                                        },
+                                        {
+                                            "col": 0,
+                                            "row": 0,
+                                            "node": {
+                                                "type": "text",
+                                                "textStyle": "small",
+                                                "runs": [{ "type": "text", "text": "B" }]
+                                            }
+                                        },
+                                        {
+                                            "col": 2,
+                                            "row": 0,
+                                            "node": {
+                                                "type": "text",
+                                                "textStyle": "small",
+                                                "runs": [{ "type": "text", "text": "OOB" }]
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        ]
+                    }
+                }
+            }
+        ]
+    })
+}
+
+fn build_single_image_spec(key: &str) -> Value {
+    json!({
+        "defaultPageSize": { "width": 200.0, "height": 200.0 },
+        "themes": standard_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "img-page",
+                "root": {
+                    "type": "image",
+                    "key": key,
+                    "fit": "contain"
+                }
+            }
+        ]
+    })
+}
+
+fn make_png_rgb(width: u32, height: u32) -> Result<Vec<u8>, Box<dyn Error>> {
+    let mut out = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut out, width, height);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header()?;
+        let mut pixels = Vec::with_capacity((width * height * 3) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                pixels.push(((x * 37 + 16) % 256) as u8);
+                pixels.push(((y * 53 + 32) % 256) as u8);
+                pixels.push((((x + y) * 29 + 64) % 256) as u8);
+            }
+        }
+        writer.write_image_data(&pixels)?;
+    }
+    Ok(out)
+}
+
+fn make_webp_rgb(width: u32, height: u32) -> Result<Vec<u8>, Box<dyn Error>> {
+    let mut pixels = Vec::with_capacity((width * height * 3) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            pixels.push(((x * 23 + 40) % 256) as u8);
+            pixels.push(((y * 47 + 80) % 256) as u8);
+            pixels.push(140);
+        }
+    }
+    let mut out = Vec::new();
+    image_webp::WebPEncoder::new(&mut out).encode(
+        &pixels,
+        width,
+        height,
+        image_webp::ColorType::Rgb8,
+    )?;
+    Ok(out)
+}
+
+fn make_jpeg_with_orientation6(width: u16, height: u16) -> Result<Vec<u8>, Box<dyn Error>> {
+    let mut tiff = Vec::with_capacity(26);
+    tiff.extend_from_slice(b"II");
+    tiff.extend_from_slice(&42_u16.to_le_bytes());
+    tiff.extend_from_slice(&8_u32.to_le_bytes());
+    tiff.extend_from_slice(&1_u16.to_le_bytes());
+    tiff.extend_from_slice(&0x0112_u16.to_le_bytes());
+    tiff.extend_from_slice(&3_u16.to_le_bytes());
+    tiff.extend_from_slice(&1_u32.to_le_bytes());
+    tiff.extend_from_slice(&6_u16.to_le_bytes());
+    tiff.extend_from_slice(&0_u16.to_le_bytes());
+    tiff.extend_from_slice(&0_u32.to_le_bytes());
+
+    let mut out = Vec::new();
+    out.extend_from_slice(&[0xFF, 0xD8]);
+
+    let seg_len = u16::try_from(2 + 6 + tiff.len())?;
+    out.extend_from_slice(&[0xFF, 0xE1]);
+    out.extend_from_slice(&seg_len.to_be_bytes());
+    out.extend_from_slice(b"Exif\x00\x00");
+    out.extend_from_slice(&tiff);
+
+    out.extend_from_slice(&[0xFF, 0xDB, 0x00, 0x43, 0x00]);
+    out.extend_from_slice(&[16_u8; 64]);
+
+    out.extend_from_slice(&[0xFF, 0xC0, 0x00, 0x0B, 0x08]);
+    out.extend_from_slice(&height.to_be_bytes());
+    out.extend_from_slice(&width.to_be_bytes());
+    out.extend_from_slice(&[0x01, 0x01, 0x11, 0x00]);
+
+    out.extend_from_slice(&[0xFF, 0xC4, 0x00, 0x14, 0x00]);
+    out.extend_from_slice(&[1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    out.push(0x00);
+
+    out.extend_from_slice(&[0xFF, 0xC4, 0x00, 0x14, 0x10]);
+    out.extend_from_slice(&[1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    out.push(0x00);
+
+    out.extend_from_slice(&[0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00]);
+
+    let mcu_cols = usize::from(width).div_ceil(8);
+    let mcu_rows = usize::from(height).div_ceil(8);
+    let total_zero_bits = mcu_cols * mcu_rows * 2;
+    let full_zero_bytes = total_zero_bits / 8;
+    let rem_zero_bits = total_zero_bits % 8;
+    out.extend(std::iter::repeat_n(0x00_u8, full_zero_bytes));
+    if rem_zero_bits > 0 {
+        let pad_ones = (1_u8 << (8 - rem_zero_bits)) - 1;
+        out.push(pad_ones);
+    }
+
+    out.extend_from_slice(&[0xFF, 0xD9]);
+    Ok(out)
+}
+
+fn make_svg_with_text() -> Vec<u8> {
+    br##"<svg xmlns="http://www.w3.org/2000/svg" width="160" height="80" viewBox="0 0 160 80">
+  <rect x="4" y="4" width="152" height="72" rx="8" fill="#e0f2fe" stroke="#0284c7" stroke-width="2"/>
+  <circle cx="24" cy="40" r="10" fill="#2563eb"/>
+  <text x="44" y="44" font-family="Instrument Sans" font-size="12" fill="#111827">WASM Parity</text>
+</svg>"##
+        .to_vec()
+}
+
+fn sfnt_checksum(data: &[u8]) -> u32 {
+    let (chunks, rem) = data.as_chunks::<4>();
+    let mut sum = 0_u32;
+    for chunk in chunks {
+        sum = sum.wrapping_add(u32::from_be_bytes(*chunk));
+    }
+    if !rem.is_empty() {
+        let mut tail = [0_u8; 4];
+        tail[..rem.len()].copy_from_slice(rem);
+        sum = sum.wrapping_add(u32::from_be_bytes(tail));
+    }
+    sum
+}
+
+fn read_be_u16(bytes: &[u8], offset: usize) -> Result<u16, Box<dyn Error>> {
+    let slice = bytes
+        .get(offset..offset + 2)
+        .ok_or("SFNT u16 offset out of bounds")?;
+    Ok(u16::from_be_bytes([slice[0], slice[1]]))
+}
+
+fn read_be_u32(bytes: &[u8], offset: usize) -> Result<u32, Box<dyn Error>> {
+    let slice = bytes
+        .get(offset..offset + 4)
+        .ok_or("SFNT u32 offset out of bounds")?;
+    Ok(u32::from_be_bytes([slice[0], slice[1], slice[2], slice[3]]))
+}
+
+type SfntTable = ([u8; 4], Vec<u8>);
+
+fn read_sfnt_tables(font_bytes: &[u8]) -> Result<([u8; 4], Vec<SfntTable>), Box<dyn Error>> {
+    let ver = font_bytes
+        .get(0..4)
+        .ok_or("SFNT header shorter than 4 bytes")?;
+    let version = [ver[0], ver[1], ver[2], ver[3]];
+    let num_tables = usize::from(read_be_u16(font_bytes, 4)?);
+    let mut tables = Vec::with_capacity(num_tables);
+    for idx in 0..num_tables {
+        let rec = 12 + idx * 16;
+        let tag_slice = font_bytes
+            .get(rec..rec + 4)
+            .ok_or("SFNT record tag out of bounds")?;
+        let tag = [tag_slice[0], tag_slice[1], tag_slice[2], tag_slice[3]];
+        let offset = usize::try_from(read_be_u32(font_bytes, rec + 8)?)?;
+        let length = usize::try_from(read_be_u32(font_bytes, rec + 12)?)?;
+        let data = font_bytes
+            .get(offset..offset + length)
+            .ok_or("SFNT table body out of bounds")?
+            .to_vec();
+        tables.push((tag, data));
+    }
+    Ok((version, tables))
+}
+
+fn build_sfnt(
+    sfnt_version: [u8; 4],
+    mut tables: Vec<SfntTable>,
+) -> Result<Vec<u8>, Box<dyn Error>> {
+    tables.sort_by_key(|(tag, _)| *tag);
+    let num_tables = u16::try_from(tables.len())?;
+    let entry_selector = u16::try_from(num_tables.ilog2())?;
+    let search_range = (1_u16 << entry_selector) * 16;
+    let range_shift = num_tables * 16 - search_range;
+
+    let mut out = Vec::new();
+    out.extend_from_slice(&sfnt_version);
+    out.extend_from_slice(&num_tables.to_be_bytes());
+    out.extend_from_slice(&search_range.to_be_bytes());
+    out.extend_from_slice(&entry_selector.to_be_bytes());
+    out.extend_from_slice(&range_shift.to_be_bytes());
+
+    let dir_start = out.len();
+    out.resize(dir_start + tables.len() * 16, 0);
+
+    let mut head_offset = None;
+    for (idx, (tag, data)) in tables.iter_mut().enumerate() {
+        while !out.len().is_multiple_of(4) {
+            out.push(0);
+        }
+        if tag == b"head" && data.len() >= 12 {
+            data[8..12].fill(0);
+            head_offset = Some(out.len());
+        }
+        let offset = u32::try_from(out.len())?;
+        let length = u32::try_from(data.len())?;
+        let checksum = sfnt_checksum(data);
+        out.extend_from_slice(data);
+
+        let rec = dir_start + idx * 16;
+        out[rec..rec + 4].copy_from_slice(tag);
+        out[rec + 4..rec + 8].copy_from_slice(&checksum.to_be_bytes());
+        out[rec + 8..rec + 12].copy_from_slice(&offset.to_be_bytes());
+        out[rec + 12..rec + 16].copy_from_slice(&length.to_be_bytes());
+    }
+
+    if let Some(head_off) = head_offset {
+        let adjustment = 0xB1B0_AFBA_u32.wrapping_sub(sfnt_checksum(&out));
+        out[head_off + 8..head_off + 12].copy_from_slice(&adjustment.to_be_bytes());
+    }
+
+    Ok(out)
+}
+
+fn inject_fvar_wght(font_bytes: &[u8]) -> Result<Vec<u8>, Box<dyn Error>> {
+    let (version, mut tables) = read_sfnt_tables(font_bytes)?;
+
+    let mut fvar = Vec::with_capacity(36);
+    fvar.extend_from_slice(&1_u16.to_be_bytes());
+    fvar.extend_from_slice(&0_u16.to_be_bytes());
+    fvar.extend_from_slice(&16_u16.to_be_bytes());
+    fvar.extend_from_slice(&2_u16.to_be_bytes());
+    fvar.extend_from_slice(&1_u16.to_be_bytes());
+    fvar.extend_from_slice(&20_u16.to_be_bytes());
+    fvar.extend_from_slice(&0_u16.to_be_bytes());
+    fvar.extend_from_slice(&8_u16.to_be_bytes());
+    fvar.extend_from_slice(b"wght");
+    fvar.extend_from_slice(&(100_u32 << 16).to_be_bytes());
+    fvar.extend_from_slice(&(400_u32 << 16).to_be_bytes());
+    fvar.extend_from_slice(&(900_u32 << 16).to_be_bytes());
+    fvar.extend_from_slice(&0_u16.to_be_bytes());
+    fvar.extend_from_slice(&256_u16.to_be_bytes());
+
+    tables.push((*b"fvar", fvar));
+    build_sfnt(version, tables)
+}
+
+fn build_renamed_font(
+    font_bytes: &[u8],
+    family: &str,
+    postscript: &str,
+) -> Result<Vec<u8>, Box<dyn Error>> {
+    let (version, mut tables) = read_sfnt_tables(font_bytes)?;
+    tables.retain(|(tag, _)| tag != b"name");
+
+    let full = format!("{family} Regular");
+    let entries: [(u16, &str); 4] = [
+        (1, family),
+        (2, "Regular"),
+        (4, full.as_str()),
+        (6, postscript),
+    ];
+
+    let mut string_storage = Vec::new();
+    let mut records = Vec::with_capacity(entries.len());
+    for (name_id, value) in entries {
+        let offset = u16::try_from(string_storage.len())?;
+        let encoded: Vec<u8> = value.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        let length = u16::try_from(encoded.len())?;
+        string_storage.extend_from_slice(&encoded);
+        records.push((name_id, length, offset));
+    }
+
+    let count = u16::try_from(records.len())?;
+    let storage_offset = u16::try_from(6 + records.len() * 12)?;
+    let mut name_table = Vec::with_capacity(usize::from(storage_offset) + string_storage.len());
+    name_table.extend_from_slice(&0_u16.to_be_bytes());
+    name_table.extend_from_slice(&count.to_be_bytes());
+    name_table.extend_from_slice(&storage_offset.to_be_bytes());
+    for (name_id, length, offset) in records {
+        name_table.extend_from_slice(&3_u16.to_be_bytes());
+        name_table.extend_from_slice(&1_u16.to_be_bytes());
+        name_table.extend_from_slice(&0x0409_u16.to_be_bytes());
+        name_table.extend_from_slice(&name_id.to_be_bytes());
+        name_table.extend_from_slice(&length.to_be_bytes());
+        name_table.extend_from_slice(&offset.to_be_bytes());
+    }
+    name_table.extend_from_slice(&string_storage);
+
+    tables.push((*b"name", name_table));
+    build_sfnt(version, tables)
+}

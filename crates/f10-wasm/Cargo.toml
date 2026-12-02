@@ -1,0 +1,28 @@
+[package]
+name = "f10-wasm"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["bundled-fonts", "svg"]
+bundled-fonts = ["dep:f10-fonts"]
+svg = ["f10-core/svg"]
+
+[dependencies]
+f10-core.workspace = true
+f10-fonts = { workspace = true, optional = true }
+js-sys.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+wasm-bindgen.workspace = true
+
+[dev-dependencies]
+f10-fonts.workspace = true
+image-webp.workspace = true
+png.workspace = true
+
+[lints]
+workspace = true
