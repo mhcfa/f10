@@ -1,0 +1,1013 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { after, before, describe, test } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import vm from "node:vm";
+
+const WORKSPACE_ROOT = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "../../..",
+);
+
+let tempRoot = null;
+let defaultPkgDir = null;
+let minimalPkgDir = null;
+let oracleDir = null;
+let defaultMod = null;
+let defaultWasmExports = null;
+let minimalMod = null;
+
+function runChecked(command, args) {
+  execFileSync(command, args, {
+    cwd: WORKSPACE_ROOT,
+    stdio: "pipe",
+  });
+}
+
+async function loadWasmModule(pkgDir) {
+  const jsPath = path.join(pkgDir, "f10_wasm.js");
+  const wasmPath = path.join(pkgDir, "f10_wasm_bg.wasm");
+  const mod = await import(pathToFileURL(jsPath).href);
+  const wasmBytes = fs.readFileSync(wasmPath);
+  const wasmExports = mod.initSync({ module: wasmBytes });
+  return { mod, wasmExports };
+}
+
+function readOracleBytes(...segments) {
+  return new Uint8Array(fs.readFileSync(path.join(oracleDir, ...segments)));
+}
+
+function readOracleUtf8(...segments) {
+  return fs.readFileSync(path.join(oracleDir, ...segments), "utf8");
+}
+
+function assertBytesEqual(actual, expected, label) {
+  assert.ok(actual instanceof Uint8Array, `${label}: expected Uint8Array`);
+  assert.strictEqual(
+    Buffer.compare(Buffer.from(actual), Buffer.from(expected)),
+    0,
+    `${label}: byte mismatch (actual=${actual.byteLength}B, expected=${expected.byteLength}B)`,
+  );
+}
+
+function assertF10Error(fn, expectedCode, expectedAstPath = undefined) {
+  let caught = null;
+  try {
+    fn();
+  } catch (err) {
+    caught = err;
+  }
+  assert.ok(caught !== null, `expected F10Error(${expectedCode}) to be thrown`);
+  assert.ok(
+    caught instanceof Error,
+    `expected Error instance, got ${Object.prototype.toString.call(caught)}`,
+  );
+  assert.strictEqual(caught.name, "F10Error");
+  assert.strictEqual(typeof caught.message, "string");
+  assert.ok(caught.message.length > 0, "expected non-empty error message");
+  assert.strictEqual(caught.code, expectedCode);
+  if (expectedAstPath === undefined) {
+    assert.strictEqual(caught.astPath, undefined);
+    assert.strictEqual(
+      Object.hasOwn(caught, "astPath"),
+      false,
+      "astPath property must be omitted when None",
+    );
+  } else {
+    assert.strictEqual(caught.astPath, expectedAstPath);
+  }
+}
+
+class ThrowingLengthUint8Array extends Uint8Array {
+  get length() {
+    throw new Error("overridden subclass length getter should not be called");
+  }
+}
+
+function makeDetachedUint8Array() {
+  const ab = new ArrayBuffer(8);
+  const view = new Uint8Array(ab);
+  ab.transfer();
+  return view;
+}
+
+function makeDetachedWithFakeLength() {
+  const view = makeDetachedUint8Array();
+  Object.defineProperty(view, "length", { value: 4 });
+  return view;
+}
+
+function makeResizedOobFixedUint8Array() {
+  const rab = new ArrayBuffer(16, { maxByteLength: 32 });
+  const view = new Uint8Array(rab, 8, 4);
+  rab.resize(10);
+  return view;
+}
+
+function makeResizedOobTrackingUint8Array() {
+  const rab = new ArrayBuffer(16, { maxByteLength: 32 });
+  const view = new Uint8Array(rab, 8);
+  rab.resize(4);
+  return view;
+}
+
+function makeResizedOobWithFakeLength() {
+  const view = makeResizedOobTrackingUint8Array();
+  Object.defineProperty(view, "length", { value: 4 });
+  return view;
+}
+
+function makeValidZeroResizableUint8Array() {
+  const rab = new ArrayBuffer(16, { maxByteLength: 32 });
+  const view = new Uint8Array(rab);
+  rab.resize(0);
+  return view;
+}
+
+function copyIntoSharedArrayBufferSubarray(srcBytes) {
+  const sab = new SharedArrayBuffer(srcBytes.byteLength + 16);
+  const full = new Uint8Array(sab);
+  full.set(srcBytes, 8);
+  return full.subarray(8, 8 + srcBytes.byteLength);
+}
+
+function copyIntoCrossRealmUint8Array(srcBytes) {
+  const target = vm.runInNewContext(`new Uint8Array(${srcBytes.byteLength})`);
+  target.set(srcBytes);
+  return target;
+}
+
+function makeWithOverriddenLength(srcBytes, fakeLength) {
+  const copy = new Uint8Array(srcBytes);
+  Object.defineProperty(copy, "length", { value: fakeLength });
+  return copy;
+}
+
+function makeWithThrowingLengthGetter(srcBytes) {
+  const copy = new Uint8Array(srcBytes);
+  Object.defineProperty(copy, "length", {
+    get() {
+      throw new Error("overridden instance length getter should not be called");
+    },
+  });
+  return copy;
+}
+
+function makeInvalidByteInputs() {
+  return [
+    [1, 2, 3],
+    "raw",
+    null,
+    undefined,
+    new Uint16Array([1, 2]),
+    new Int8Array([1, 2]),
+    Object.create(Uint8Array.prototype),
+    Object.setPrototypeOf(new DataView(new ArrayBuffer(4)), Uint8Array.prototype),
+    Object.setPrototypeOf(new BigInt64Array([1n, 2n]), Uint8Array.prototype),
+    Object.setPrototypeOf(new Uint16Array([1, 2]), Uint8Array.prototype),
+    Object.setPrototypeOf(new Int8Array([1, 2]), Uint8Array.prototype),
+    Object.setPrototypeOf(new Uint8ClampedArray([1, 2]), Uint8Array.prototype),
+    new Proxy(new Uint8Array([1, 2, 3]), {}),
+    makeDetachedUint8Array(),
+    makeDetachedWithFakeLength(),
+    makeResizedOobFixedUint8Array(),
+    makeResizedOobTrackingUint8Array(),
+    makeResizedOobWithFakeLength(),
+  ];
+}
+
+function buildMinimalThemeSpec(pageRoot, overrides = {}) {
+  return JSON.stringify({
+    defaultPageSize: { width: 400, height: 300 },
+    themes: overrides.themes ?? {
+      light: {
+        colors: { ink: "#111827" },
+        fonts: { sans: ["Instrument Sans"] },
+        textStyles: {
+          body: {
+            fontRole: "sans",
+            size: 10,
+            weight: 400,
+            leading: 14,
+            color: "ink",
+          },
+        },
+        tableStyles: {},
+      },
+    },
+    defaultTheme: overrides.defaultTheme ?? "light",
+    pages: [
+      {
+        type: "page",
+        id: "p1",
+        root: pageRoot,
+      },
+    ],
+  });
+}
+
+function populateCleanImages(mod, includeSvg) {
+  const images = new mod.ImageAssets();
+  images.insert("photo_png", readOracleBytes("assets", "photo_png.png"));
+  images.insert(
+    "photo_jpeg_exif6",
+    readOracleBytes("assets", "photo_jpeg_exif6.jpg"),
+  );
+  images.insert("photo_webp", readOracleBytes("assets", "photo_webp.webp"));
+  if (includeSvg) {
+    images.insert("diagram_svg", readOracleBytes("assets", "diagram_svg.svg"));
+  }
+  return images;
+}
+
+before(async () => {
+  const needsTemp =
+    !process.env.F10_WASM_PKG_DEFAULT ||
+    !process.env.F10_WASM_PKG_MINIMAL ||
+    !process.env.F10_WASM_ORACLE_DIR;
+
+  if (needsTemp) {
+    tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "f10-wasm-smoke-"));
+  }
+
+  defaultPkgDir =
+    process.env.F10_WASM_PKG_DEFAULT ?? path.join(tempRoot, "pkg-default");
+  minimalPkgDir =
+    process.env.F10_WASM_PKG_MINIMAL ?? path.join(tempRoot, "pkg-minimal");
+  oracleDir = process.env.F10_WASM_ORACLE_DIR ?? path.join(tempRoot, "oracle");
+
+  if (!process.env.F10_WASM_PKG_DEFAULT) {
+    runChecked("wasm-pack", [
+      "build",
+      "crates/f10-wasm",
+      "--target",
+      "web",
+      "--dev",
+      "--no-opt",
+      "--out-dir",
+      defaultPkgDir,
+    ]);
+  }
+
+  if (!process.env.F10_WASM_PKG_MINIMAL) {
+    runChecked("wasm-pack", [
+      "build",
+      "crates/f10-wasm",
+      "--target",
+      "web",
+      "--dev",
+      "--no-opt",
+      "--out-dir",
+      minimalPkgDir,
+      "--",
+      "--no-default-features",
+    ]);
+  }
+
+  if (!process.env.F10_WASM_ORACLE_DIR) {
+    runChecked("cargo", [
+      "run",
+      "--quiet",
+      "--example",
+      "parity_oracle",
+      "-p",
+      "f10-wasm",
+      "--",
+      oracleDir,
+    ]);
+  }
+
+  ({ mod: defaultMod, wasmExports: defaultWasmExports } =
+    await loadWasmModule(defaultPkgDir));
+  ({ mod: minimalMod } = await loadWasmModule(minimalPkgDir));
+});
+
+after(() => {
+  if (tempRoot !== null) {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+describe("f10-wasm S15 acceptance scenarios", () => {
+  test("Scenario 1: bundled font loading, face inspection, and atomic registration rollback", () => {
+    assert.strictEqual(defaultMod.hasBundledFonts(), true);
+    assert.strictEqual(defaultMod.hasSvgSupport(), true);
+
+    const bundled = defaultMod.FontSet.withBundledLatin();
+    try {
+      assert.strictEqual(bundled.blobCount(), 8);
+      assert.strictEqual(bundled.faceCount(), 8);
+      assert.deepStrictEqual(bundled.familyNames(), [
+        "Instrument Sans",
+        "IBM Plex Mono",
+      ]);
+      assert.strictEqual(bundled.hasFamily("Instrument Sans"), true);
+      assert.strictEqual(bundled.hasFamily("instrument sans"), true);
+      assert.strictEqual(bundled.hasFamily("IBM Plex Mono"), true);
+      assert.strictEqual(bundled.hasFamily("Arial"), false);
+
+      const bundledFaces = JSON.parse(bundled.faces());
+      assert.strictEqual(bundledFaces.length, 8);
+      assert.deepStrictEqual(Object.keys(bundledFaces[0]), [
+        "id",
+        "blobId",
+        "faceIndex",
+        "family",
+        "weight",
+        "slant",
+      ]);
+      assert.strictEqual(bundledFaces[0].family, "Instrument Sans");
+      assert.strictEqual(bundledFaces[1].slant, "italic");
+      assert.strictEqual(bundledFaces[6].family, "IBM Plex Mono");
+    } finally {
+      bundled.free();
+    }
+
+    const manual = new defaultMod.FontSet();
+    try {
+      assert.strictEqual(manual.blobCount(), 0);
+      assert.strictEqual(manual.faceCount(), 0);
+      assert.deepStrictEqual(manual.familyNames(), []);
+      assert.strictEqual(manual.faces(), "[]");
+
+      // Exercise a non-zero byteOffset subarray view to prove exact slice copy semantics.
+      const regularBytes = readOracleBytes(
+        "fonts",
+        "InstrumentSans-Regular.ttf",
+      );
+      const padded = new Uint8Array(regularBytes.byteLength + 16);
+      padded.set(regularBytes, 8);
+      const slicedView = padded.subarray(8, 8 + regularBytes.byteLength);
+
+      const addedFirst = JSON.parse(manual.register(slicedView));
+      assert.deepStrictEqual(addedFirst, [
+        {
+          id: 0,
+          blobId: 0,
+          faceIndex: 0,
+          family: "Instrument Sans",
+          weight: 400,
+          slant: "normal",
+        },
+      ]);
+      assert.deepStrictEqual(JSON.parse(manual.faces()), addedFirst);
+
+      // Exercise Node Buffer (Uint8Array subclass).
+      const monoBuffer = Buffer.from(
+        readOracleBytes("fonts", "IBMPlexMono-Regular.ttf"),
+      );
+      const addedSecond = JSON.parse(manual.register(monoBuffer));
+      assert.deepStrictEqual(addedSecond, [
+        {
+          id: 1,
+          blobId: 1,
+          faceIndex: 0,
+          family: "IBM Plex Mono",
+          weight: 400,
+          slant: "normal",
+        },
+      ]);
+      assert.deepStrictEqual(JSON.parse(manual.faces()), [
+        ...addedFirst,
+        ...addedSecond,
+      ]);
+
+      const snapshotBlobs = manual.blobCount();
+      const snapshotFacesCount = manual.faceCount();
+      const snapshotFamilies = manual.familyNames();
+      const snapshotFacesJson = manual.faces();
+
+      const assertUnchanged = () => {
+        assert.strictEqual(manual.blobCount(), snapshotBlobs);
+        assert.strictEqual(manual.faceCount(), snapshotFacesCount);
+        assert.deepStrictEqual(manual.familyNames(), snapshotFamilies);
+        assert.strictEqual(manual.faces(), snapshotFacesJson);
+      };
+
+      assertF10Error(() => manual.register(new Uint8Array(0)), "EMPTY_FONT_DATA");
+      assertUnchanged();
+
+      assertF10Error(() => manual.register(Buffer.alloc(0)), "EMPTY_FONT_DATA");
+      assertUnchanged();
+
+      assertF10Error(
+        () => manual.register(makeValidZeroResizableUint8Array()),
+        "EMPTY_FONT_DATA",
+      );
+      assertUnchanged();
+
+      assertF10Error(
+        () => manual.register(makeWithThrowingLengthGetter(new Uint8Array(0))),
+        "EMPTY_FONT_DATA",
+      );
+      assertUnchanged();
+
+      assertF10Error(
+        () => manual.register(new ThrowingLengthUint8Array(0)),
+        "EMPTY_FONT_DATA",
+      );
+      assertUnchanged();
+
+      assertF10Error(
+        () => manual.register(new TextEncoder().encode("not-a-font")),
+        "INVALID_FONT",
+      );
+      assertUnchanged();
+
+      assertF10Error(
+        () => manual.register(readOracleBytes("fonts", "variable_wght.ttf")),
+        "UNSUPPORTED_VARIABLE_FONT",
+      );
+      assertUnchanged();
+
+      for (const badArg of makeInvalidByteInputs()) {
+        assertF10Error(() => manual.register(badArg), "INVALID_VALUE");
+        assertUnchanged();
+      }
+
+      // View aliasing wasm.memory.buffer large enough to trigger memory.grow must not detach or poison FontSet.
+      assertF10Error(
+        () => manual.register(new Uint8Array(defaultWasmExports.memory.buffer)),
+        "INVALID_FONT",
+      );
+      assertUnchanged();
+
+      // Confirm FontSet RefCell borrow was not poisoned and exotic valid Uint8Array views copy exact bytes.
+      const boldBytes = readOracleBytes("fonts", "IBMPlexMono-Bold.ttf");
+      const exoticValidFonts = [
+        makeWithOverriddenLength(boldBytes, 1),
+        makeWithOverriddenLength(boldBytes, boldBytes.byteLength + 32),
+        makeWithThrowingLengthGetter(boldBytes),
+        new ThrowingLengthUint8Array(boldBytes),
+        copyIntoSharedArrayBufferSubarray(boldBytes),
+        copyIntoCrossRealmUint8Array(boldBytes),
+      ];
+      let expectedBlobs = snapshotBlobs;
+      let expectedFaces = snapshotFacesCount;
+      for (const exoticBytes of exoticValidFonts) {
+        const added = JSON.parse(manual.register(exoticBytes));
+        assert.strictEqual(added.length, 1);
+        assert.strictEqual(added[0].family, "IBM Plex Mono");
+        assert.strictEqual(added[0].weight, 700);
+        expectedBlobs += 1;
+        expectedFaces += 1;
+        assert.strictEqual(manual.blobCount(), expectedBlobs);
+        assert.strictEqual(manual.faceCount(), expectedFaces);
+      }
+    } finally {
+      manual.free();
+    }
+  });
+
+  test("Scenario 2: ImageAssets raw-buffer transfer, overwrite semantics, and type guard", () => {
+    const images = new defaultMod.ImageAssets();
+    const fonts = defaultMod.FontSet.withBundledLatin();
+    try {
+      assert.strictEqual(images.len(), 0);
+      assert.strictEqual(images.isEmpty(), true);
+      assert.strictEqual(images.containsKey("hero"), false);
+      assert.deepStrictEqual(images.keys(), []);
+
+      const pngBytes = readOracleBytes("assets", "photo_png.png");
+      const jpegBytes = readOracleBytes("assets", "photo_jpeg_exif6.jpg");
+      const webpBuffer = Buffer.from(
+        readOracleBytes("assets", "photo_webp.webp"),
+      );
+
+      images.insert("hero", pngBytes);
+      assert.strictEqual(images.len(), 1);
+      assert.strictEqual(images.isEmpty(), false);
+      assert.strictEqual(images.containsKey("hero"), true);
+      assert.deepStrictEqual(images.keys(), ["hero"]);
+
+      images.insert("badge", webpBuffer);
+      images.insert("unused-raw", new Uint8Array([1, 2, 3]));
+      assert.strictEqual(images.len(), 3);
+      assert.deepStrictEqual(images.keys(), ["hero", "badge", "unused-raw"]);
+
+      // Overwrite replaces bytes in place without duplicating key or changing insertion order.
+      images.insert("hero", jpegBytes);
+      assert.strictEqual(images.len(), 3);
+      assert.deepStrictEqual(images.keys(), ["hero", "badge", "unused-raw"]);
+
+      for (const badArg of makeInvalidByteInputs()) {
+        assertF10Error(() => images.insert("bad", badArg), "INVALID_VALUE");
+        assert.strictEqual(images.len(), 3);
+        assert.strictEqual(images.containsKey("bad"), false);
+        assert.deepStrictEqual(images.keys(), ["hero", "badge", "unused-raw"]);
+      }
+
+      // Confirm ImageAssets RefCell borrow was not poisoned and exotic valid Uint8Array views copy exact bytes.
+      images.insert("empty-valid", Buffer.alloc(0));
+      images.insert("empty-rab", makeValidZeroResizableUint8Array());
+      images.insert(
+        "empty-throwing-len",
+        makeWithThrowingLengthGetter(new Uint8Array(0)),
+      );
+      images.insert("empty-subclass", new ThrowingLengthUint8Array(0));
+      assert.strictEqual(images.len(), 7);
+      assert.strictEqual(images.containsKey("empty-valid"), true);
+      assert.strictEqual(images.containsKey("empty-rab"), true);
+
+      const heroSpec = readOracleUtf8("fixtures", "hero_spec.json");
+      const expectedHeroPdf = readOracleBytes("fixtures", "hero_jpeg.pdf");
+      const exoticValidJpegs = [
+        ["smaller-len", makeWithOverriddenLength(jpegBytes, 1)],
+        [
+          "larger-len",
+          makeWithOverriddenLength(jpegBytes, jpegBytes.byteLength + 32),
+        ],
+        ["throwing-len-getter", makeWithThrowingLengthGetter(jpegBytes)],
+        ["throwing-len-subclass", new ThrowingLengthUint8Array(jpegBytes)],
+        ["shared-array-buffer", copyIntoSharedArrayBufferSubarray(jpegBytes)],
+        ["cross-realm", copyIntoCrossRealmUint8Array(jpegBytes)],
+      ];
+      for (const [label, exoticJpeg] of exoticValidJpegs) {
+        images.insert("hero", exoticJpeg);
+        const doc = defaultMod.compile(heroSpec, fonts, images);
+        try {
+          assertBytesEqual(
+            doc.emitPdf(),
+            expectedHeroPdf,
+            `hero JPEG PDF parity via ${label}`,
+          );
+        } finally {
+          doc.free();
+        }
+      }
+
+      // View aliasing wasm.memory.buffer large enough to trigger memory.grow must copy safely without poisoning ImageAssets.
+      images.insert(
+        "wasm-mem-alias",
+        new Uint8Array(defaultWasmExports.memory.buffer),
+      );
+      assert.strictEqual(images.containsKey("wasm-mem-alias"), true);
+
+      images.insert("post-error-png", pngBytes);
+      assert.strictEqual(images.len(), 9);
+      assert.strictEqual(images.containsKey("post-error-png"), true);
+    } finally {
+      images.free();
+      fonts.free();
+    }
+  });
+
+  test("Scenario 3: end-to-end live bit-for-bit parity with native f10-core (clean rich document)", () => {
+    // Verify CompiledDocument exports strictly the 5 facade methods plus wasm-bindgen lifecycle hooks.
+    const protoMethods = Object.getOwnPropertyNames(
+      defaultMod.CompiledDocument.prototype,
+    ).sort();
+    assert.deepStrictEqual(protoMethods, [
+      "__destroy_into_raw",
+      "constructor",
+      "diagnostics",
+      "emitDebugPdf",
+      "emitPdf",
+      "free",
+      "summary",
+      "toMarkdown",
+    ]);
+    assert.strictEqual(
+      typeof defaultMod.CompiledDocument.prototype[Symbol.dispose],
+      "function",
+    );
+
+    const fonts = defaultMod.FontSet.withBundledLatin();
+    const images = populateCleanImages(defaultMod, true);
+    const specJson = readOracleUtf8("fixtures", "clean", "spec.json");
+    const doc = defaultMod.compile(specJson, fonts, images);
+    try {
+      const expectedDiagnostics = readOracleUtf8(
+        "fixtures",
+        "clean",
+        "diagnostics.json",
+      );
+      const expectedSummary = readOracleUtf8(
+        "fixtures",
+        "clean",
+        "summary.json",
+      );
+      const expectedCollapsed = readOracleUtf8(
+        "fixtures",
+        "clean",
+        "layout_collapsed.md",
+      );
+      const expectedExpanded = readOracleUtf8(
+        "fixtures",
+        "clean",
+        "layout_expanded.md",
+      );
+      const expectedPdf = readOracleBytes("fixtures", "clean", "output.pdf");
+      const expectedDebugDefault = readOracleBytes(
+        "fixtures",
+        "clean",
+        "debug_default.pdf",
+      );
+      const debugFilteredOpts = readOracleUtf8(
+        "fixtures",
+        "clean",
+        "debug_filtered_options.json",
+      );
+      const expectedDebugFiltered = readOracleBytes(
+        "fixtures",
+        "clean",
+        "debug_filtered.pdf",
+      );
+
+      assert.strictEqual(doc.diagnostics(), expectedDiagnostics);
+      assert.strictEqual(doc.diagnostics(), "[]");
+      assert.strictEqual(doc.summary(), expectedSummary);
+      assert.strictEqual(JSON.parse(doc.summary()).canEmitPdf, true);
+
+      assert.strictEqual(doc.toMarkdown("layout"), expectedCollapsed);
+      assert.strictEqual(doc.toMarkdown("layout", null), expectedCollapsed);
+      assert.strictEqual(
+        doc.toMarkdown("layout", '{"wrappers":"expanded"}'),
+        expectedExpanded,
+      );
+      assert.notStrictEqual(expectedCollapsed, expectedExpanded);
+
+      // Explicit empty allowlist in toMarkdown emits 2-line header only.
+      const emptyFilterMd = doc.toMarkdown("layout", '{"pages":[]}');
+      assert.strictEqual(emptyFilterMd.trimEnd().split("\n").length, 2);
+
+      const pdf1 = doc.emitPdf();
+      const pdf2 = doc.emitPdf();
+      assertBytesEqual(pdf1, expectedPdf, "clean emitPdf()");
+      assertBytesEqual(pdf2, pdf1, "repeated emitPdf()");
+
+      const debugDefault = doc.emitDebugPdf();
+      assertBytesEqual(
+        debugDefault,
+        expectedDebugDefault,
+        "clean emitDebugPdf() default",
+      );
+      const debugFiltered = doc.emitDebugPdf(debugFilteredOpts);
+      assertBytesEqual(
+        debugFiltered,
+        expectedDebugFiltered,
+        "clean emitDebugPdf(filtered)",
+      );
+    } finally {
+      doc.free();
+      images.free();
+      fonts.free();
+    }
+  });
+
+  test("Scenario 4: handle reuse, font snapshot isolation, and deterministic disposal", () => {
+    const fonts = defaultMod.FontSet.withBundledLatin();
+    const images = populateCleanImages(defaultMod, true);
+    const cleanSpec = readOracleUtf8("fixtures", "clean", "spec.json");
+    const rasterSpec = readOracleUtf8("fixtures", "raster", "spec.json");
+    const expectedRasterPdf = readOracleBytes(
+      "fixtures",
+      "raster",
+      "output.pdf",
+    );
+
+    const doc1 = defaultMod.compile(cleanSpec, fonts, images);
+    const pdf1Initial = doc1.emitPdf();
+
+    // Reuse same FontSet and ImageAssets for a second compile.
+    const doc2 = defaultMod.compile(rasterSpec, fonts, images);
+    assertBytesEqual(
+      doc2.emitPdf(),
+      expectedRasterPdf,
+      "reused handles second compile",
+    );
+
+    // Mutate FontSet and ImageAssets after compile; doc1 snapshot remains isolated.
+    fonts.register(readOracleBytes("fonts", "late_added.ttf"));
+    assert.strictEqual(fonts.blobCount(), 9);
+    images.insert("photo_png", new Uint8Array([9, 9, 9]));
+    assertBytesEqual(
+      doc1.emitPdf(),
+      pdf1Initial,
+      "emitPdf() after post-compile FontSet/ImageAssets mutation",
+    );
+
+    // Free FontSet and ImageAssets; doc1 remains valid and byte-identical.
+    fonts.free();
+    images.free();
+    assert.throws(() => fonts.blobCount(), Error);
+    assert.throws(() => images.len(), Error);
+    assertBytesEqual(
+      doc1.emitPdf(),
+      pdf1Initial,
+      "emitPdf() after freeing FontSet and ImageAssets",
+    );
+
+    // Free doc1 via free() and doc2 via [Symbol.dispose]().
+    doc1.free();
+    assert.throws(() => doc1.diagnostics(), Error);
+
+    doc2[Symbol.dispose]();
+    assert.throws(() => doc2.diagnostics(), Error);
+
+    // Exercise TC39 `using` deterministic disposal across all 3 handle types.
+    let leakedFonts = null;
+    let leakedImages = null;
+    let leakedDoc = null;
+    {
+      using scopedFonts = defaultMod.FontSet.withBundledLatin();
+      using scopedImages = populateCleanImages(defaultMod, true);
+      using scopedDoc = defaultMod.compile(
+        cleanSpec,
+        scopedFonts,
+        scopedImages,
+      );
+      leakedFonts = scopedFonts;
+      leakedImages = scopedImages;
+      leakedDoc = scopedDoc;
+      assert.strictEqual(scopedDoc.diagnostics(), "[]");
+    }
+    assert.throws(() => leakedFonts.blobCount(), Error);
+    assert.throws(() => leakedImages.len(), Error);
+    assert.throws(() => leakedDoc.diagnostics(), Error);
+  });
+
+  test("Scenario 5: Pass 3 hard errors block emitPdf() while emitDebugPdf() and audit facade match native", () => {
+    const fonts = defaultMod.FontSet.withBundledLatin();
+    const images = new defaultMod.ImageAssets();
+    const failingSpec = readOracleUtf8("fixtures", "failing", "spec.json");
+    const doc = defaultMod.compile(failingSpec, fonts, images);
+    try {
+      const expectedDiagnostics = readOracleUtf8(
+        "fixtures",
+        "failing",
+        "diagnostics.json",
+      );
+      const expectedSummary = readOracleUtf8(
+        "fixtures",
+        "failing",
+        "summary.json",
+      );
+      const expectedMarkdown = readOracleUtf8(
+        "fixtures",
+        "failing",
+        "layout_collapsed.md",
+      );
+      const expectedDebugPdf = readOracleBytes(
+        "fixtures",
+        "failing",
+        "debug_default.pdf",
+      );
+
+      const actualDiagnostics = doc.diagnostics();
+      assert.strictEqual(actualDiagnostics, expectedDiagnostics);
+      const codes = new Set(JSON.parse(actualDiagnostics).map((d) => d.code));
+      for (const expectedCode of [
+        "OVERFLOW",
+        "MISSING_GLYPH",
+        "UNBOUNDED_SIZE",
+        "GRID_COLLISION",
+        "GRID_OUT_OF_BOUNDS",
+      ]) {
+        assert.ok(
+          codes.has(expectedCode),
+          `expected diagnostic code ${expectedCode} in ${[...codes].join(", ")}`,
+        );
+      }
+
+      const actualSummary = doc.summary();
+      assert.strictEqual(actualSummary, expectedSummary);
+      const parsedSummary = JSON.parse(actualSummary);
+      assert.strictEqual(parsedSummary.canEmitPdf, false);
+      assert.ok(parsedSummary.errorCount >= 5);
+
+      assert.strictEqual(doc.toMarkdown("layout"), expectedMarkdown);
+
+      assertF10Error(() => doc.emitPdf(), "EMIT_BLOCKED");
+
+      const debugPdf = doc.emitDebugPdf();
+      assertBytesEqual(
+        debugPdf,
+        expectedDebugPdf,
+        "failing emitDebugPdf() parity",
+      );
+    } finally {
+      doc.free();
+      images.free();
+      fonts.free();
+    }
+  });
+
+  test("Scenario 6: fail-fast Pass 1-2 and Pass 4 options/view error contract", () => {
+    const fonts = defaultMod.FontSet.withBundledLatin();
+    const images = new defaultMod.ImageAssets();
+    images.insert("corrupt", new Uint8Array([0x01, 0x02, 0x03, 0x04]));
+
+    try {
+      // Pass 1-2 errors.
+      assertF10Error(
+        () => defaultMod.compile("{bad", fonts, images),
+        "INVALID_JSON",
+      );
+
+      assertF10Error(
+        () =>
+          defaultMod.compile(
+            buildMinimalThemeSpec(
+              {
+                type: "text",
+                textStyle: "body",
+                runs: [{ type: "text", text: "Hi" }],
+              },
+              { defaultTheme: "missing" },
+            ),
+            fonts,
+            images,
+          ),
+        "UNKNOWN_THEME",
+        "defaultTheme",
+      );
+
+      assertF10Error(
+        () =>
+          defaultMod.compile(
+            buildMinimalThemeSpec(
+              {
+                type: "text",
+                textStyle: "body",
+                runs: [{ type: "text", text: "Hi" }],
+              },
+              {
+                themes: {
+                  light: {
+                    colors: { ink: "#111827" },
+                    fonts: { sans: ["Missing Family"] },
+                    textStyles: {
+                      body: {
+                        fontRole: "sans",
+                        size: 10,
+                        weight: 400,
+                        leading: 14,
+                        color: "ink",
+                      },
+                    },
+                    tableStyles: {},
+                  },
+                },
+              },
+            ),
+            fonts,
+            images,
+          ),
+        "UNKNOWN_FONT_FAMILY",
+        'themes["light"].fonts["sans"][0]',
+      );
+
+      assertF10Error(
+        () =>
+          defaultMod.compile(
+            buildMinimalThemeSpec({ type: "image", key: "does_not_exist" }),
+            fonts,
+            images,
+          ),
+        "UNKNOWN_IMAGE_ASSET",
+        "pages[0].root.key",
+      );
+
+      assertF10Error(
+        () =>
+          defaultMod.compile(
+            buildMinimalThemeSpec({ type: "image", key: "corrupt" }),
+            fonts,
+            images,
+          ),
+        "INVALID_IMAGE_ASSET",
+        "pages[0].root.key",
+      );
+
+      // Pass 4 options/view errors.
+      const doc = defaultMod.compile(
+        buildMinimalThemeSpec({
+          type: "text",
+          textStyle: "body",
+          runs: [{ type: "text", text: "Valid" }],
+        }),
+        fonts,
+        images,
+      );
+      try {
+        assertF10Error(() => doc.toMarkdown("html"), "INVALID_VALUE");
+        assertF10Error(() => doc.toMarkdown("layout", "{bad"), "INVALID_JSON");
+        assertF10Error(
+          () => doc.toMarkdown("layout", '{"unknown":true}'),
+          "INVALID_JSON",
+        );
+        assertF10Error(
+          () => doc.toMarkdown("layout", '{"pages":[0]}'),
+          "INVALID_JSON",
+        );
+        assertF10Error(
+          () => doc.toMarkdown("layout", '{"pages":[99]}'),
+          "INVALID_PAGE_SELECTOR",
+        );
+        assertF10Error(
+          () => doc.emitDebugPdf('{"pages":[]}'),
+          "INVALID_PAGE_SELECTOR",
+        );
+        assertF10Error(
+          () => doc.emitDebugPdf('{"pages":["missing"]}'),
+          "INVALID_PAGE_SELECTOR",
+        );
+        assertF10Error(
+          () => doc.emitDebugPdf('{"unknown":true}'),
+          "INVALID_JSON",
+        );
+      } finally {
+        doc.free();
+      }
+    } finally {
+      images.free();
+      fonts.free();
+    }
+  });
+
+  test("Scenario 7: --no-default-features capability probes, hermeticity, raster parity, and SVG rejection", () => {
+    // Generated --target web JS glue must contain zero `fs` imports in both builds.
+    for (const pkgDir of [defaultPkgDir, minimalPkgDir]) {
+      const jsGlue = fs.readFileSync(path.join(pkgDir, "f10_wasm.js"), "utf8");
+      assert.doesNotMatch(
+        jsGlue,
+        /(?:from\s+['"](?:node:)?fs['"]|require\s*\(\s*['"](?:node:)?fs['"]\s*\)|import\s*\(\s*['"](?:node:)?fs['"]\s*\))/,
+        `${pkgDir}/f10_wasm.js must not import fs`,
+      );
+    }
+
+    // Verify .d.ts feature gating for withBundledLatin.
+    const defaultDts = fs.readFileSync(
+      path.join(defaultPkgDir, "f10_wasm.d.ts"),
+      "utf8",
+    );
+    const minimalDts = fs.readFileSync(
+      path.join(minimalPkgDir, "f10_wasm.d.ts"),
+      "utf8",
+    );
+    assert.match(defaultDts, /static withBundledLatin\(\): FontSet;/);
+    assert.doesNotMatch(minimalDts, /withBundledLatin/);
+
+    assert.strictEqual(minimalMod.hasBundledFonts(), false);
+    assert.strictEqual(minimalMod.hasSvgSupport(), false);
+    assert.strictEqual(minimalMod.FontSet.withBundledLatin, undefined);
+    assert.strictEqual("withBundledLatin" in minimalMod.FontSet, false);
+
+    // Manually register Latin fonts into --no-default-features FontSet.
+    const manifest = JSON.parse(readOracleUtf8("fonts", "manifest.json"));
+    const fonts = new minimalMod.FontSet();
+    const images = populateCleanImages(minimalMod, false);
+    try {
+      for (const fileName of manifest) {
+        fonts.register(readOracleBytes("fonts", fileName));
+      }
+      assert.strictEqual(fonts.blobCount(), 8);
+      assert.strictEqual(fonts.faceCount(), 8);
+
+      const rasterSpec = readOracleUtf8("fixtures", "raster", "spec.json");
+      const doc = minimalMod.compile(rasterSpec, fonts, images);
+      try {
+        assert.strictEqual(
+          doc.diagnostics(),
+          readOracleUtf8("fixtures", "raster", "diagnostics.json"),
+        );
+        assert.strictEqual(
+          doc.summary(),
+          readOracleUtf8("fixtures", "raster", "summary.json"),
+        );
+        assert.strictEqual(
+          doc.toMarkdown("layout"),
+          readOracleUtf8("fixtures", "raster", "layout_collapsed.md"),
+        );
+        assertBytesEqual(
+          doc.emitPdf(),
+          readOracleBytes("fixtures", "raster", "output.pdf"),
+          "--no-default-features raster emitPdf() parity",
+        );
+        assertBytesEqual(
+          doc.emitDebugPdf(),
+          readOracleBytes("fixtures", "raster", "debug_default.pdf"),
+          "--no-default-features raster emitDebugPdf() parity",
+        );
+      } finally {
+        doc.free();
+      }
+
+      // SVG image asset must be rejected with INVALID_IMAGE_ASSET at the image node's astPath.
+      images.insert("diagram_svg", readOracleBytes("assets", "diagram_svg.svg"));
+      const svgOnlySpec = readOracleUtf8("fixtures", "svg_only_spec.json");
+      assertF10Error(
+        () => minimalMod.compile(svgOnlySpec, fonts, images),
+        "INVALID_IMAGE_ASSET",
+        "pages[0].root.key",
+      );
+    } finally {
+      images.free();
+      fonts.free();
+    }
+  });
+});
