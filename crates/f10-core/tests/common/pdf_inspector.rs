@@ -50,6 +50,13 @@ pub struct ParsedNamedDest {
     pub dest: ParsedXyzDest,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParsedXObjectDraw {
+    pub name: String,
+    pub obj_id: u32,
+    pub cm: [f32; 6],
+}
+
 #[derive(Debug, Clone)]
 pub enum StreamToken {
     Name(String),
@@ -381,7 +388,9 @@ impl ParsedPdf {
                                 && let Some(&xobj_id) = xobjects.get(name)
                             {
                                 let xobj = self.obj(xobj_id);
-                                if let Some(xstream) = &xobj.stream {
+                                if extract_name_value(&xobj.dict, "Subtype") == Some("Form")
+                                    && let Some(xstream) = &xobj.stream
+                                {
                                     let xres = self.resolve_resources_dict(&xobj.dict);
                                     self.extract_stream_text(xstream, &xres, out);
                                 }
@@ -620,6 +629,108 @@ impl ParsedPdf {
             .filter(|obj| extract_usize(&obj.dict, key) == Some(expected))
             .count()
     }
+
+    pub fn image_xobject_ids(&self) -> Vec<u32> {
+        self.objects
+            .iter()
+            .filter_map(|(&id, obj)| {
+                (extract_name_value(&obj.dict, "Subtype") == Some("Image")).then_some(id)
+            })
+            .collect()
+    }
+
+    pub fn form_xobject_ids(&self) -> Vec<u32> {
+        self.objects
+            .iter()
+            .filter_map(|(&id, obj)| {
+                (extract_name_value(&obj.dict, "Subtype") == Some("Form")).then_some(id)
+            })
+            .collect()
+    }
+
+    pub fn xobject_draw_ops(&self, page_id: u32) -> Vec<ParsedXObjectDraw> {
+        let page_dict = &self.obj(page_id).dict;
+        let Some(contents_id) = extract_ref(page_dict, "Contents") else {
+            panic!("missing /Contents on page {page_id}");
+        };
+        let Some(stream) = self.obj(contents_id).stream.as_ref() else {
+            panic!("missing content stream on page {page_id}");
+        };
+        let resources = self.resolve_resources_dict(page_dict);
+        let xobjects = self.xobjects_from_resources(&resources);
+        let tokens = tokenize_content_stream(stream);
+        let mut operands: Vec<StreamToken> = Vec::new();
+        let mut ctm: [f32; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        let mut stack: Vec<[f32; 6]> = Vec::new();
+        let mut out = Vec::new();
+
+        for tok in tokens {
+            match tok {
+                StreamToken::Op(op) => {
+                    match op.as_str() {
+                        "q" => stack.push(ctm),
+                        "Q" => {
+                            if let Some(prev) = stack.pop() {
+                                ctm = prev;
+                            }
+                        }
+                        "cm" => {
+                            if operands.len() >= 6 {
+                                let base = operands.len() - 6;
+                                if let (
+                                    StreamToken::Number(a),
+                                    StreamToken::Number(b),
+                                    StreamToken::Number(c),
+                                    StreamToken::Number(d),
+                                    StreamToken::Number(e),
+                                    StreamToken::Number(f),
+                                ) = (
+                                    &operands[base],
+                                    &operands[base + 1],
+                                    &operands[base + 2],
+                                    &operands[base + 3],
+                                    &operands[base + 4],
+                                    &operands[base + 5],
+                                ) {
+                                    // PDF `cm` pre-concatenates M onto CTM: CTM' = M * CTM
+                                    // where row vectors transform as [x y 1] * M * CTM.
+                                    ctm = concat_pdf_matrix([*a, *b, *c, *d, *e, *f], ctm);
+                                }
+                            }
+                        }
+                        "Do" => {
+                            if let Some(StreamToken::Name(name)) = operands.last()
+                                && let Some(&obj_id) = xobjects.get(name)
+                            {
+                                out.push(ParsedXObjectDraw {
+                                    name: name.clone(),
+                                    obj_id,
+                                    cm: ctm,
+                                });
+                            }
+                        }
+                        _ => {}
+                    }
+                    operands.clear();
+                }
+                other => operands.push(other),
+            }
+        }
+        out
+    }
+}
+
+fn concat_pdf_matrix(m: [f32; 6], ctm: [f32; 6]) -> [f32; 6] {
+    let [a1, b1, c1, d1, e1, f1] = m;
+    let [a2, b2, c2, d2, e2, f2] = ctm;
+    [
+        a1 * a2 + b1 * c2,
+        a1 * b2 + b1 * d2,
+        c1 * a2 + d1 * c2,
+        c1 * b2 + d1 * d2,
+        e1 * a2 + f1 * c2 + e2,
+        e1 * b2 + f1 * d2 + f2,
+    ]
 }
 
 fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {

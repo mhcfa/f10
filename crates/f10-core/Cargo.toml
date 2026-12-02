@@ -3,13 +3,22 @@ name = "f10-core"
 version.workspace = true
 edition.workspace = true
 
+[features]
+default = ["svg"]
+svg = ["dep:krilla-svg", "dep:usvg"]
+
 [dependencies]
+image-webp.workspace = true
 indexmap.workspace = true
 krilla.workspace = true
+krilla-svg = { workspace = true, optional = true }
 parley.workspace = true
+png.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+usvg = { workspace = true, optional = true }
+zune-jpeg.workspace = true
 
 [dev-dependencies]
 f10-fonts.workspace = true

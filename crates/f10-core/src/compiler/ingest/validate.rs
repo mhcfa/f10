@@ -10,22 +10,22 @@ use crate::compiler::ingest::{
     IndexedNode, ValidatedAutoGridItem, ValidatedBox, ValidatedBoxStroke, ValidatedBoxStrokeSides,
     ValidatedColumnTrack, ValidatedDocument, ValidatedEdges, ValidatedFill, ValidatedFlexItem,
     ValidatedGradientPoint, ValidatedGradientStop, ValidatedGrid, ValidatedGridItems,
-    ValidatedInline, ValidatedLayer, ValidatedLayerItem, ValidatedLinkTarget, ValidatedList,
-    ValidatedListItem, ValidatedListMarker, ValidatedMetadata, ValidatedNode, ValidatedPage,
-    ValidatedPinnedGridItem, ValidatedRow, ValidatedRowTrack, ValidatedRule, ValidatedSlotSize,
-    ValidatedSpanStyle, ValidatedStack, ValidatedStrokeSide, ValidatedText, ValidatedTextStyle,
-    ValidatedTheme,
+    ValidatedImage, ValidatedInline, ValidatedLayer, ValidatedLayerItem, ValidatedLinkTarget,
+    ValidatedList, ValidatedListItem, ValidatedListMarker, ValidatedMetadata, ValidatedNode,
+    ValidatedPage, ValidatedPinnedGridItem, ValidatedRow, ValidatedRowTrack, ValidatedRule,
+    ValidatedSlotSize, ValidatedSpanStyle, ValidatedStack, ValidatedStrokeSide, ValidatedText,
+    ValidatedTextStyle, ValidatedTheme,
 };
 use crate::error::{F10Error, NestedInlineKind};
 use crate::geometry::{Pt, Size};
 use crate::id::NodeId;
 use crate::spec::{
-    BoxSpec, BoxStrokeSpec, ColorId, ColorSpec, DocumentMetadata, DocumentSpec, EdgesSpec,
-    FillSpec, FlexItemSpec, FontRoleId, GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec,
-    GridSpec, InlineSpec, LayerSpec, ListItemSpec, ListMarkerSpec, ListSpec, NodeSpec,
-    PageEntrySpec, PageId, PageSizeSpec, PageSpec, Rgba, RowSpec, RuleSpec, SlotSizeSpec,
-    SpanStyleSpec, StackSpec, StrokeSideSpec, TextSpec, TextStyleId, TextStyleSpec, ThemeId,
-    ThemeSpec,
+    AssetKey, BoxSpec, BoxStrokeSpec, ColorId, ColorSpec, DocumentMetadata, DocumentSpec,
+    EdgesSpec, FillSpec, FlexItemSpec, FontRoleId, GridColumnTrackSpec, GridItemSpec,
+    GridRowTrackSpec, GridSpec, ImageSpec, InlineSpec, LayerSpec, ListItemSpec, ListMarkerSpec,
+    ListSpec, NodeSpec, PageEntrySpec, PageId, PageSizeSpec, PageSpec, Rgba, RowSpec, RuleSpec,
+    SlotSizeSpec, SpanStyleSpec, StackSpec, StrokeSideSpec, TextSpec, TextStyleId, TextStyleSpec,
+    ThemeId, ThemeSpec,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -285,6 +285,14 @@ impl<'a> IngestBuilder<'a> {
                     label,
                     parent_theme.id.clone(),
                     ValidatedNode::List(validated_list),
+                )
+            }
+            NodeSpec::Image(image_spec) => {
+                let (label, validated_image) = validate_image(image_spec, &ast_path)?;
+                (
+                    label,
+                    parent_theme.id.clone(),
+                    ValidatedNode::Image(validated_image),
                 )
             }
             NodeSpec::Rule(rule_spec) => {
@@ -1046,6 +1054,21 @@ fn validate_list_marker(
             })
         }
     }
+}
+
+fn validate_image(
+    spec: &ImageSpec,
+    ast_path: &str,
+) -> Result<(Option<String>, ValidatedImage), F10Error> {
+    let label = validate_optional_label(spec.label.as_deref(), ast_path)?;
+    validate_non_empty_identifier(&spec.key, &format!("{ast_path}.key"))?;
+    Ok((
+        label,
+        ValidatedImage {
+            key: AssetKey::new_unchecked(spec.key.clone()),
+            fit: spec.fit,
+        },
+    ))
 }
 
 fn validate_rule(

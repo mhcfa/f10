@@ -17,17 +17,44 @@ use crate::error::F10Error;
 use crate::fonts::FontSet;
 use crate::geometry::{Pt, Size};
 use crate::id::{FontFaceId, NodeId};
+use crate::images::{DecodedImagePayload, ImageAssets, ImageFormat};
 use crate::spec::{
-    Align, ColorId, Direction, FontRoleId, PageId, Rgba, StrokeStyle, TextAlign, TextStyleId,
-    ThemeId,
+    Align, AssetKey, ColorId, Direction, FontRoleId, ImageFit, PageId, Rgba, StrokeStyle,
+    TextAlign, TextStyleId, ThemeId,
 };
 
-/// Binds static page tokens, scoped theme surfaces, hermetic font stacks, and flat inline runs.
+/// Binds static page tokens, scoped theme surfaces, hermetic font stacks, image assets, and flat inline runs.
 pub(crate) fn bind_document(
     doc: &ValidatedDocument,
     fonts: &FontSet,
+    images: &ImageAssets,
 ) -> Result<BoundDocument, F10Error> {
-    hydrate::bind_document(doc, fonts)
+    hydrate::bind_document(doc, fonts, images)
+}
+
+/// Dense 0-based interned image asset identifier assigned in deterministic pre-order AST order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct ImageAssetId(u32);
+
+impl ImageAssetId {
+    pub(crate) const fn new(raw: u32) -> Self {
+        Self(raw)
+    }
+
+    pub(crate) const fn as_usize(self) -> usize {
+        self.0 as usize
+    }
+}
+
+/// Decoded image asset interned once per referenced `AssetKey` in Pass 2.
+#[derive(Debug, Clone)]
+#[cfg_attr(test, derive(PartialEq))]
+pub(crate) struct BoundImageAsset {
+    pub key: AssetKey,
+    pub format: ImageFormat,
+    pub natural_width: f64,
+    pub natural_height: f64,
+    pub payload: DecodedImagePayload,
 }
 
 /// Dense 0-based interned font stack identifier assigned in first-seen deterministic order.
@@ -57,16 +84,22 @@ pub(crate) struct BoundFontStack {
     pub families: Vec<BoundFontFamily>,
 }
 
-/// Bound Pass 2 document with resolved colors, static page tokens, interned font stacks, and 1:1 `NodeId` arena.
-#[derive(Debug, Clone, PartialEq)]
+/// Bound Pass 2 document with resolved colors, static page tokens, interned font stacks, decoded images, and 1:1 `NodeId` arena.
+#[derive(Debug, Clone)]
+#[cfg_attr(test, derive(PartialEq))]
 pub(crate) struct BoundDocument {
     pub metadata: ValidatedMetadata,
+    #[cfg(test)]
     pub default_page_size: Size,
+    #[cfg(test)]
     pub themes: IndexMap<ThemeId, BoundTheme>,
+    #[cfg(test)]
     pub default_theme: ThemeId,
     pub pages: Vec<BoundPage>,
+    #[cfg(test)]
     pub page_index_by_id: IndexMap<PageId, usize>,
     font_stacks: Vec<BoundFontStack>,
+    images: Vec<BoundImageAsset>,
     nodes: Vec<BoundIndexedNode>,
 }
 
@@ -78,6 +111,15 @@ impl BoundDocument {
     #[cfg(test)]
     pub(crate) fn font_stack(&self, id: FontStackId) -> Option<&BoundFontStack> {
         self.font_stacks.get(id.as_usize())
+    }
+
+    #[cfg(any(feature = "svg", test))]
+    pub(crate) fn images(&self) -> &[BoundImageAsset] {
+        &self.images
+    }
+
+    pub(crate) fn image(&self, id: ImageAssetId) -> Option<&BoundImageAsset> {
+        self.images.get(id.as_usize())
     }
 
     pub(crate) fn nodes(&self) -> &[BoundIndexedNode] {
@@ -198,7 +240,15 @@ pub(crate) enum BoundNode {
     Layer(ValidatedLayer),
     Text(BoundText),
     List(BoundList),
+    Image(BoundImage),
     Rule(BoundRule),
+}
+
+/// Bound `image` leaf referencing an interned `BoundImageAsset`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BoundImage {
+    pub asset_id: ImageAssetId,
+    pub fit: ImageFit,
 }
 
 /// Bound `box` container with concrete fill and stroke surfaces.

@@ -3850,3 +3850,97 @@ fn s09_list_pass1_validation_single_node_id_and_nested_inlines() {
     let err = ingest_json(bad_json).unwrap_err();
     assert_eq!(err.code(), ErrorCode::InvalidJson);
 }
+
+#[test]
+fn s10_scenario_1_image_pass1_validation_defaults_and_error_precedence() {
+    let mut doc = base_doc();
+    doc["pages"][0]["root"] = json!({
+        "type": "stack",
+        "children": [
+            { "node": { "type": "image", "key": "hero" } },
+            { "node": { "type": "image", "key": "assets/photo 1", "fit": "cover", "label": "cover-img" } },
+            { "node": { "type": "image", "key": "logo.bin", "fit": "fill" } }
+        ]
+    });
+    let validated = ingest_value(&doc).unwrap();
+    assert_eq!(validated.node_count(), 4);
+
+    let ValidatedNode::Image(img0) = &validated.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected ValidatedNode::Image at node 1");
+    };
+    assert_eq!(img0.key.as_str(), "hero");
+    assert_eq!(img0.fit, crate::spec::ImageFit::Contain);
+    assert_eq!(validated.node(NodeId::new(1)).unwrap().label, None);
+
+    let ValidatedNode::Image(img1) = &validated.node(NodeId::new(2)).unwrap().kind else {
+        panic!("expected ValidatedNode::Image at node 2");
+    };
+    assert_eq!(img1.key.as_str(), "assets/photo 1");
+    assert_eq!(img1.fit, crate::spec::ImageFit::Cover);
+    assert_eq!(
+        validated.node(NodeId::new(2)).unwrap().label.as_deref(),
+        Some("cover-img")
+    );
+
+    let ValidatedNode::Image(img2) = &validated.node(NodeId::new(3)).unwrap().kind else {
+        panic!("expected ValidatedNode::Image at node 3");
+    };
+    assert_eq!(img2.key.as_str(), "logo.bin");
+    assert_eq!(img2.fit, crate::spec::ImageFit::Fill);
+
+    // Control characters in `key` fail with ControlCharacter BEFORE empty/whitespace-only rejection.
+    for bad_key in ["\n", "\t", " \x07 ", "hero\nline", "bad\0key"] {
+        let mut d = base_doc();
+        d["pages"][0]["root"] = json!({ "type": "image", "key": bad_key });
+        let err = ingest_value(&d).unwrap_err();
+        assert_eq!(
+            err.code(),
+            ErrorCode::ControlCharacter,
+            "expected ControlCharacter for key {bad_key:?}"
+        );
+        assert_eq!(err.ast_path(), Some("pages[0].root.key"));
+    }
+
+    // Empty / whitespace-only `key` fails with InvalidIdentifier at `...key`.
+    for blank_key in ["", "   "] {
+        let mut d = base_doc();
+        d["pages"][0]["root"] = json!({ "type": "image", "key": blank_key });
+        let err = ingest_value(&d).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidIdentifier);
+        assert_eq!(err.ast_path(), Some("pages[0].root.key"));
+    }
+
+    // Label control-char & whitespace-only hygiene.
+    let mut ctrl_label = base_doc();
+    ctrl_label["pages"][0]["root"] = json!({ "type": "image", "key": "hero", "label": "bad\n" });
+    let err = ingest_value(&ctrl_label).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::ControlCharacter);
+    assert_eq!(err.ast_path(), Some("pages[0].root.label"));
+
+    let mut blank_label = base_doc();
+    blank_label["pages"][0]["root"] = json!({ "type": "image", "key": "hero", "label": "   " });
+    let err = ingest_value(&blank_label).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidIdentifier);
+    assert_eq!(err.ast_path(), Some("pages[0].root.label"));
+
+    // Unknown extra field fails with InvalidJson.
+    let bad_json = r##"{
+        "defaultPageSize": { "width": 500, "height": 500 },
+        "themes": {
+            "light": {
+                "colors": { "ink": "#111827" },
+                "fonts": { "sans": ["Instrument Sans"] },
+                "textStyles": {
+                    "body": { "fontRole": "sans", "size": 10, "weight": 400, "leading": 14, "color": "ink" }
+                }
+            }
+        },
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": { "type": "image", "key": "hero", "extra": 123 }
+        }]
+    }"##;
+    let err = ingest_json(bad_json).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidJson);
+}

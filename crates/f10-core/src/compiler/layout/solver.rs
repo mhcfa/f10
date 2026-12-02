@@ -6,8 +6,8 @@ use std::num::NonZeroU32;
 use indexmap::IndexSet;
 
 use crate::compiler::bind::{
-    BoundBox, BoundBoxStroke, BoundDocument, BoundIndexedNode, BoundNode, BoundPage, BoundRule,
-    BoundRunStyle, BoundText, BoundTextRun, FontStackId,
+    BoundBox, BoundBoxStroke, BoundDocument, BoundImage, BoundIndexedNode, BoundNode, BoundPage,
+    BoundRule, BoundRunStyle, BoundText, BoundTextRun, FontStackId,
 };
 use crate::compiler::ingest::{ValidatedFlexItem, ValidatedSlotSize};
 use crate::compiler::layout::{
@@ -18,7 +18,7 @@ use crate::diagnostic::{Diagnostic, DiagnosticCode, Severity, sort_diagnostics};
 use crate::fonts::FontSet;
 use crate::geometry::{Point, Pt, Rect, Size};
 use crate::id::NodeId;
-use crate::spec::{Align, Direction, Justify};
+use crate::spec::{Align, Direction, ImageFit, Justify};
 use crate::text::{
     MissingGlyph, ParagraphSpec, ShapedParagraph, ShapingRun, ShapingRunStyle, TextShaper,
     TextWidthConstraint,
@@ -120,6 +120,7 @@ pub(super) enum UnboundedNodeKind {
     Row,
     Grid,
     Layer,
+    Image,
     Rule,
 }
 
@@ -131,6 +132,7 @@ impl UnboundedNodeKind {
             Self::Row => "row",
             Self::Grid => "grid",
             Self::Layer => "layer",
+            Self::Image => "image",
             Self::Rule => "rule",
         }
     }
@@ -168,6 +170,11 @@ pub(super) enum MeasuredNodeKind {
     },
     Text(ShapedParagraph),
     List(LaidOutList),
+    Image {
+        fit: ImageFit,
+        natural_width: f64,
+        natural_height: f64,
+    },
     Rule,
 }
 
@@ -476,6 +483,7 @@ impl<'a> PageSolver<'a> {
             BoundNode::Layer(layer) => self.measure_layer(node, layer, constraints),
             BoundNode::Text(bound_text) => self.measure_text(node, bound_text, constraints),
             BoundNode::List(bound_list) => self.measure_list(node, bound_list, constraints),
+            BoundNode::Image(bound_image) => self.measure_image(node, bound_image, constraints),
             BoundNode::Rule(bound_rule) => self.measure_rule(node, bound_rule, constraints),
         }
     }
@@ -1157,6 +1165,84 @@ impl<'a> PageSolver<'a> {
         }
     }
 
+    fn measure_image(
+        &mut self,
+        node: &BoundIndexedNode,
+        image: &BoundImage,
+        constraints: BoxConstraints,
+    ) -> MeasuredNode {
+        let Some(asset) = self.doc.image(image.asset_id) else {
+            return MeasuredNode {
+                id: node.id,
+                size: Size::ZERO,
+                content_size: Size::ZERO,
+                kind: MeasuredNodeKind::Image {
+                    fit: image.fit,
+                    natural_width: 0.0,
+                    natural_height: 0.0,
+                },
+            };
+        };
+
+        let nat_w = asset.natural_width;
+        let nat_h = asset.natural_height;
+        let ratio = nat_w / nat_h;
+
+        let size = match (constraints.width, constraints.height) {
+            (AxisConstraint::Tight(w), AxisConstraint::Tight(h)) => size_non_neg(w, h),
+            (AxisConstraint::Tight(w), AxisConstraint::Loose(h)) => {
+                let w_f64 = f64::from(w.get());
+                let h_f64 = f64::from(h.get());
+                let resolved_h = pt_non_neg_f64((w_f64 / ratio).min(h_f64));
+                size_non_neg(w, resolved_h)
+            }
+            (AxisConstraint::Loose(w), AxisConstraint::Tight(h)) => {
+                let w_f64 = f64::from(w.get());
+                let h_f64 = f64::from(h.get());
+                let resolved_w = pt_non_neg_f64((h_f64 * ratio).min(w_f64));
+                size_non_neg(resolved_w, h)
+            }
+            (AxisConstraint::Loose(w), AxisConstraint::Loose(h)) => {
+                let w_f64 = f64::from(w.get());
+                let h_f64 = f64::from(h.get());
+                let h_from_w = w_f64 / ratio;
+                if h_from_w <= h_f64 {
+                    size_non_neg(w, pt_non_neg_f64(h_from_w.min(h_f64)))
+                } else {
+                    size_non_neg(pt_non_neg_f64((h_f64 * ratio).min(w_f64)), h)
+                }
+            }
+            (AxisConstraint::Tight(w) | AxisConstraint::Loose(w), AxisConstraint::Unbounded) => {
+                let w_f64 = f64::from(w.get());
+                size_non_neg(w, pt_non_neg_f64(w_f64 / ratio))
+            }
+            (AxisConstraint::Unbounded, AxisConstraint::Tight(h) | AxisConstraint::Loose(h)) => {
+                let h_f64 = f64::from(h.get());
+                size_non_neg(pt_non_neg_f64(h_f64 * ratio), h)
+            }
+            (AxisConstraint::Unbounded, AxisConstraint::Unbounded) => {
+                self.emit_unbounded(
+                    node,
+                    UnboundedAxis::Both,
+                    UnboundedNodeKind::Image,
+                    "image requires at least one bounded axis",
+                );
+                Size::ZERO
+            }
+        };
+
+        MeasuredNode {
+            id: node.id,
+            size,
+            content_size: size,
+            kind: MeasuredNodeKind::Image {
+                fit: image.fit,
+                natural_width: nat_w,
+                natural_height: nat_h,
+            },
+        }
+    }
+
     fn measure_rule(
         &mut self,
         node: &BoundIndexedNode,
@@ -1266,6 +1352,13 @@ fn place_node(measured: MeasuredNode, origin: Point, placed: &mut [Option<LaidOu
         }
         MeasuredNodeKind::Text(shaped) => LaidOutNodeKind::Text(shaped),
         MeasuredNodeKind::List(laid_out_list) => LaidOutNodeKind::List(laid_out_list),
+        MeasuredNodeKind::Image {
+            fit,
+            natural_width,
+            natural_height,
+        } => LaidOutNodeKind::Image {
+            draw_rect: compute_image_draw_rect(rect, fit, natural_width, natural_height),
+        },
         MeasuredNodeKind::Rule => LaidOutNodeKind::Rule,
     };
 
@@ -1373,7 +1466,51 @@ fn is_explicitly_sized(node: &BoundNode, axis: Axis) -> bool {
         | BoundNode::Grid(_)
         | BoundNode::Layer(_)
         | BoundNode::Text(_)
-        | BoundNode::List(_) => false,
+        | BoundNode::List(_)
+        | BoundNode::Image(_) => false,
+    }
+}
+
+fn compute_image_draw_rect(
+    rect: Rect,
+    fit: ImageFit,
+    natural_width: f64,
+    natural_height: f64,
+) -> Rect {
+    if !rect.width().is_positive()
+        || !rect.height().is_positive()
+        || !natural_width.is_finite()
+        || !natural_height.is_finite()
+        || natural_width <= 0.0
+        || natural_height <= 0.0
+    {
+        return Rect::from_origin_size(rect.origin(), Size::ZERO);
+    }
+
+    match fit {
+        ImageFit::Fill => rect,
+        ImageFit::Contain => {
+            let w_f64 = f64::from(rect.width().get());
+            let h_f64 = f64::from(rect.height().get());
+            let scale = (w_f64 / natural_width).min(h_f64 / natural_height);
+            let dw_f64 = (natural_width * scale).min(w_f64);
+            let dh_f64 = (natural_height * scale).min(h_f64);
+            let dx = pt_coord_f64(f64::from(rect.x().get()) + (w_f64 - dw_f64) * 0.5);
+            let dy = pt_coord_f64(f64::from(rect.y().get()) + (h_f64 - dh_f64) * 0.5);
+            let size = size_non_neg(pt_non_neg_f64(dw_f64), pt_non_neg_f64(dh_f64));
+            Rect::from_origin_size(Point { x: dx, y: dy }, size)
+        }
+        ImageFit::Cover => {
+            let w_f64 = f64::from(rect.width().get());
+            let h_f64 = f64::from(rect.height().get());
+            let scale = (w_f64 / natural_width).max(h_f64 / natural_height);
+            let dw_f64 = (natural_width * scale).max(w_f64);
+            let dh_f64 = (natural_height * scale).max(h_f64);
+            let dx = pt_coord_f64(f64::from(rect.x().get()) + (w_f64 - dw_f64) * 0.5);
+            let dy = pt_coord_f64(f64::from(rect.y().get()) + (h_f64 - dh_f64) * 0.5);
+            let size = size_non_neg(pt_non_neg_f64(dw_f64), pt_non_neg_f64(dh_f64));
+            Rect::from_origin_size(Point { x: dx, y: dy }, size)
+        }
     }
 }
 

@@ -14,8 +14,8 @@ use crate::error::F10Error;
 use crate::geometry::{Pt, Size};
 use crate::id::NodeId;
 use crate::spec::{
-    Align, ColorId, ColorSpec, Direction, DocumentSpec, FontRoleId, Justify, PageId, Rgba,
-    StrokeStyle, TextAlign, TextStyleId, ThemeId,
+    Align, AssetKey, ColorId, ColorSpec, Direction, DocumentSpec, FontRoleId, ImageFit, Justify,
+    PageId, Rgba, StrokeStyle, TextAlign, TextStyleId, ThemeId,
 };
 
 /// Parses canonical `DocumentSpec` JSON and validates all Pass 1 invariants.
@@ -171,6 +171,7 @@ pub(crate) enum ValidatedNode {
     Layer(ValidatedLayer),
     Text(ValidatedText),
     List(ValidatedList),
+    Image(ValidatedImage),
     Rule(ValidatedRule),
 }
 
@@ -415,6 +416,13 @@ pub(crate) struct ValidatedList {
     pub sub_indent: Pt,
     pub item_gap: Pt,
     pub items: Vec<ValidatedListItem>,
+}
+
+/// Validated `image` leaf.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ValidatedImage {
+    pub key: AssetKey,
+    pub fit: ImageFit,
 }
 
 /// Validated `rule` divider leaf.

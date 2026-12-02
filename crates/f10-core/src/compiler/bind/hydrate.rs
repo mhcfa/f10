@@ -7,9 +7,10 @@ use indexmap::{Equivalent, IndexMap};
 
 use crate::compiler::bind::{
     BoundBox, BoundBoxStroke, BoundBoxStrokeSides, BoundDocument, BoundFill, BoundFontFamily,
-    BoundFontStack, BoundGradientStop, BoundIndexedNode, BoundList, BoundListItem, BoundListMarker,
-    BoundNode, BoundPage, BoundRule, BoundRunStyle, BoundStrokeSide, BoundText, BoundTextRun,
-    BoundTextStyle, BoundTheme, FontStackId,
+    BoundFontStack, BoundGradientStop, BoundImage, BoundImageAsset, BoundIndexedNode, BoundList,
+    BoundListItem, BoundListMarker, BoundNode, BoundPage, BoundRule, BoundRunStyle,
+    BoundStrokeSide, BoundText, BoundTextRun, BoundTextStyle, BoundTheme, FontStackId,
+    ImageAssetId,
 };
 use crate::compiler::format_map_key;
 use crate::compiler::ingest::{
@@ -21,7 +22,8 @@ use crate::compiler::ingest::{
 use crate::error::{F10Error, NestedInlineKind};
 use crate::fonts::FontSet;
 use crate::id::FontFaceId;
-use crate::spec::{ColorId, ColorSpec, FontRoleId, Rgba, TextStyleId, ThemeId};
+use crate::images::{ImageAssets, decode_image};
+use crate::spec::{AssetKey, ColorId, ColorSpec, FontRoleId, Rgba, TextStyleId, ThemeId};
 
 /// Stack-linked AST path node avoiding heap allocations on the Pass 2 success path.
 #[derive(Clone, Copy)]
@@ -128,6 +130,66 @@ impl FontStackInterner {
     }
 }
 
+struct ImageAssetInterner {
+    assets: Vec<BoundImageAsset>,
+    by_key: IndexMap<AssetKey, ImageAssetId>,
+}
+
+impl ImageAssetInterner {
+    fn new() -> Self {
+        Self {
+            assets: Vec::new(),
+            by_key: IndexMap::new(),
+        }
+    }
+
+    fn intern(
+        &mut self,
+        key: &AssetKey,
+        key_path: PathNode<'_>,
+        images: &ImageAssets,
+        fonts: &FontSet,
+    ) -> Result<ImageAssetId, F10Error> {
+        if let Some(&existing) = self.by_key.get(key) {
+            return Ok(existing);
+        }
+
+        let Some(raw_bytes) = images.get_bytes(key.as_str()) else {
+            return Err(F10Error::UnknownImageAsset {
+                ast_path: key_path.to_path_string(),
+                key: key.as_str().to_owned(),
+            });
+        };
+
+        let decoded =
+            decode_image(raw_bytes, fonts).map_err(|reason| F10Error::InvalidImageAsset {
+                ast_path: key_path.to_path_string(),
+                key: key.as_str().to_owned(),
+                reason,
+            })?;
+
+        let raw_id = u32::try_from(self.assets.len()).map_err(|_| F10Error::InvalidImageAsset {
+            ast_path: key_path.to_path_string(),
+            key: key.as_str().to_owned(),
+            reason: "image asset table capacity exceeded".to_owned(),
+        })?;
+        let id = ImageAssetId::new(raw_id);
+        self.assets.push(BoundImageAsset {
+            key: key.clone(),
+            format: decoded.format,
+            natural_width: decoded.natural_width,
+            natural_height: decoded.natural_height,
+            payload: decoded.payload,
+        });
+        self.by_key.insert(key.clone(), id);
+        Ok(id)
+    }
+
+    fn into_assets(self) -> Vec<BoundImageAsset> {
+        self.assets
+    }
+}
+
 enum ActiveLink<'a> {
     None,
     Pending(&'a ValidatedLinkTarget),
@@ -186,6 +248,7 @@ impl InlineRunSink {
 pub(super) fn bind_document(
     doc: &ValidatedDocument,
     fonts: &FontSet,
+    images: &ImageAssets,
 ) -> Result<BoundDocument, F10Error> {
     // Stage 1: eagerly validate all theme font stacks and bind all themes in deterministic IndexMap order.
     let mut font_interner = FontStackInterner::new();
@@ -234,6 +297,7 @@ pub(super) fn bind_document(
     // Stage 3: bind nodes in exact 1:1 Pass 1 pre-order `NodeId` order.
     // Pass 1 already resolves `box.theme ?? parent_theme` into `IndexedNode.active_theme`.
     let total_pages = pages.len().to_string();
+    let mut image_interner = ImageAssetInterner::new();
     let mut nodes = Vec::with_capacity(doc.nodes().len());
     for node in doc.nodes() {
         let node_path = PathNode::Root(&node.ast_path);
@@ -289,6 +353,18 @@ pub(super) fn bind_document(
                     &page_ctx,
                 )?)
             }
+            ValidatedNode::Image(validated_image) => {
+                let asset_id = image_interner.intern(
+                    &validated_image.key,
+                    node_path.field("key"),
+                    images,
+                    fonts,
+                )?;
+                BoundNode::Image(BoundImage {
+                    asset_id,
+                    fit: validated_image.fit,
+                })
+            }
             ValidatedNode::Rule(validated_rule) => BoundNode::Rule(bind_rule(
                 validated_rule,
                 active_theme_id,
@@ -309,12 +385,17 @@ pub(super) fn bind_document(
 
     Ok(BoundDocument {
         metadata: doc.metadata.clone(),
+        #[cfg(test)]
         default_page_size: doc.default_page_size,
+        #[cfg(test)]
         themes,
+        #[cfg(test)]
         default_theme: doc.default_theme.clone(),
         pages,
+        #[cfg(test)]
         page_index_by_id: doc.page_index_by_id.clone(),
         font_stacks: font_interner.into_stacks(),
+        images: image_interner.into_assets(),
         nodes,
     })
 }

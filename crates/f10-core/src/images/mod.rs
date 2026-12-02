@@ -1,0 +1,1320 @@
+//! Hermetic in-memory image asset container and Pass 2 raster/EXIF/SVG decoder.
+
+#[cfg(feature = "svg")]
+mod svg;
+
+use std::fmt;
+use std::io::Cursor;
+use std::sync::Arc;
+
+use indexmap::IndexMap;
+use zune_jpeg::zune_core::options::DecoderOptions;
+
+use crate::fonts::FontSet;
+#[cfg(feature = "svg")]
+pub(crate) use svg::MAX_SVG_COORD;
+
+const _: fn() = || {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<ImageBytes>();
+    assert_send_sync::<ImageAssets>();
+    assert_send_sync::<DecodedImage>();
+};
+
+/// Upper bound on single raster decoded pixel buffer validation (256 MiB) to guard against
+/// corrupt header dimensions causing out-of-memory allocations.
+const MAX_RASTER_DECODE_BYTES: usize = 256 * 1024 * 1024;
+
+/// Shared, zero-copy image byte buffer accepted by `ImageAssets::insert`.
+#[derive(Clone)]
+pub struct ImageBytes(Arc<dyn AsRef<[u8]> + Send + Sync>);
+
+impl ImageBytes {
+    pub(crate) fn shared(&self) -> Arc<dyn AsRef<[u8]> + Send + Sync> {
+        Arc::clone(&self.0)
+    }
+
+    #[cfg(feature = "svg")]
+    pub(crate) fn from_shared(shared: Arc<dyn AsRef<[u8]> + Send + Sync>) -> Self {
+        Self(shared)
+    }
+}
+
+impl fmt::Debug for ImageBytes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ImageBytes")
+            .field("len", &self.as_ref().len())
+            .finish()
+    }
+}
+
+impl AsRef<[u8]> for ImageBytes {
+    fn as_ref(&self) -> &[u8] {
+        (*self.0).as_ref()
+    }
+}
+
+impl From<&'static [u8]> for ImageBytes {
+    fn from(bytes: &'static [u8]) -> Self {
+        Self(Arc::new(bytes))
+    }
+}
+
+impl From<Vec<u8>> for ImageBytes {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self(Arc::new(bytes))
+    }
+}
+
+impl From<Arc<[u8]>> for ImageBytes {
+    fn from(bytes: Arc<[u8]>) -> Self {
+        Self(Arc::new(bytes))
+    }
+}
+
+/// Per-compile in-memory image asset bundle keyed by `ImageSpec.key`.
+///
+/// Entries are stored lazily on `insert()` without parsing; Pass 2 decodes only assets
+/// referenced by the document in deterministic pre-order AST traversal order.
+#[derive(Debug, Clone, Default)]
+pub struct ImageAssets {
+    entries: IndexMap<String, ImageBytes>,
+}
+
+impl ImageAssets {
+    /// Creates an empty `ImageAssets` bundle.
+    pub fn new() -> Self {
+        Self {
+            entries: IndexMap::new(),
+        }
+    }
+
+    /// Inserts raw image bytes for `key`, returning any previous value for that key.
+    pub fn insert(
+        &mut self,
+        key: impl Into<String>,
+        data: impl Into<ImageBytes>,
+    ) -> Option<ImageBytes> {
+        self.entries.insert(key.into(), data.into())
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn contains_key(&self, key: &str) -> bool {
+        self.entries.contains_key(key)
+    }
+
+    pub fn get(&self, key: &str) -> Option<&[u8]> {
+        self.entries.get(key).map(AsRef::as_ref)
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = &str> {
+        self.entries.keys().map(String::as_str)
+    }
+
+    pub(crate) fn get_bytes(&self, key: &str) -> Option<&ImageBytes> {
+        self.entries.get(key)
+    }
+}
+
+/// Supported decoded image formats detected strictly from magic bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum ImageFormat {
+    Png,
+    Jpeg,
+    Webp,
+    Svg,
+}
+
+/// EXIF IFD0 tag `0x0112` orientation values (`1..=8`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub(crate) enum ExifOrientation {
+    #[default]
+    Normal, // 1
+    FlipH,       // 2
+    Rotate180,   // 3
+    FlipV,       // 4
+    Transpose,   // 5 (swaps axes)
+    Rotate90Cw,  // 6 (swaps axes)
+    Transverse,  // 7 (swaps axes)
+    Rotate270Cw, // 8 (swaps axes)
+}
+
+impl ExifOrientation {
+    pub(crate) const fn from_tag(tag: u16) -> Option<Self> {
+        match tag {
+            1 => Some(Self::Normal),
+            2 => Some(Self::FlipH),
+            3 => Some(Self::Rotate180),
+            4 => Some(Self::FlipV),
+            5 => Some(Self::Transpose),
+            6 => Some(Self::Rotate90Cw),
+            7 => Some(Self::Transverse),
+            8 => Some(Self::Rotate270Cw),
+            _ => None,
+        }
+    }
+
+    pub(crate) const fn swaps_axes(self) -> bool {
+        match self {
+            Self::Normal | Self::FlipH | Self::Rotate180 | Self::FlipV => false,
+            Self::Transpose | Self::Rotate90Cw | Self::Transverse | Self::Rotate270Cw => true,
+        }
+    }
+}
+
+/// Decoded media payload cached on `BoundImageAsset` for Pass 4 emission.
+#[derive(Debug, Clone)]
+pub(crate) enum DecodedImagePayload {
+    Raster {
+        image: krilla::image::Image,
+        orientation: ExifOrientation,
+    },
+    #[cfg(feature = "svg")]
+    Svg {
+        tree: Arc<usvg::Tree>,
+        has_visible_content: bool,
+        /// Conservative SVG-local bounding box `[left, top, right, bottom]` validated in Pass 2.
+        content_bbox: [f32; 4],
+        #[cfg(test)]
+        raw_bytes: ImageBytes,
+    },
+}
+
+#[cfg(all(test, feature = "svg"))]
+fn svg_fontdb_faces_eq(lhs: &usvg::fontdb::Database, rhs: &usvg::fontdb::Database) -> bool {
+    lhs.len() == rhs.len()
+        && lhs.faces().zip(rhs.faces()).all(|(a, b)| {
+            a.index == b.index
+                && a.families == b.families
+                && a.post_script_name == b.post_script_name
+                && a.style == b.style
+                && a.weight == b.weight
+                && a.stretch == b.stretch
+        })
+}
+
+#[cfg(test)]
+impl PartialEq for DecodedImagePayload {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Raster {
+                    image: lhs_img,
+                    orientation: lhs_ori,
+                },
+                Self::Raster {
+                    image: rhs_img,
+                    orientation: rhs_ori,
+                },
+            ) => lhs_img == rhs_img && lhs_ori == rhs_ori,
+            #[cfg(feature = "svg")]
+            (
+                Self::Svg {
+                    tree: lhs_tree,
+                    has_visible_content: lhs_vis,
+                    content_bbox: lhs_bbox,
+                    raw_bytes: lhs_bytes,
+                },
+                Self::Svg {
+                    tree: rhs_tree,
+                    has_visible_content: rhs_vis,
+                    content_bbox: rhs_bbox,
+                    raw_bytes: rhs_bytes,
+                },
+            ) => {
+                lhs_tree.size() == rhs_tree.size()
+                    && lhs_vis == rhs_vis
+                    && lhs_bbox == rhs_bbox
+                    && lhs_bytes.as_ref() == rhs_bytes.as_ref()
+                    && svg_fontdb_faces_eq(lhs_tree.fontdb(), rhs_tree.fontdb())
+            }
+            #[cfg(feature = "svg")]
+            (Self::Raster { .. }, Self::Svg { .. }) | (Self::Svg { .. }, Self::Raster { .. }) => {
+                false
+            }
+        }
+    }
+}
+
+/// Fully validated and decoded image metadata + payload produced in Pass 2.
+#[derive(Debug, Clone)]
+#[cfg_attr(test, derive(PartialEq))]
+pub(crate) struct DecodedImage {
+    pub format: ImageFormat,
+    pub natural_width: f64,
+    pub natural_height: f64,
+    pub payload: DecodedImagePayload,
+}
+
+/// Sniffs format strictly from magic bytes (ignoring asset key naming/extensions).
+pub(crate) fn detect_image_format(bytes: &[u8]) -> Option<ImageFormat> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Some(ImageFormat::Png);
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Some(ImageFormat::Jpeg);
+    }
+    if bytes.len() >= 12
+        && bytes.get(0..4) == Some(b"RIFF".as_slice())
+        && bytes.get(8..12) == Some(b"WEBP".as_slice())
+    {
+        return Some(ImageFormat::Webp);
+    }
+    if bytes.starts_with(&[0x1F, 0x8B]) {
+        return Some(ImageFormat::Svg);
+    }
+
+    let without_bom = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    let trimmed_start = without_bom
+        .iter()
+        .position(|b| !b.is_ascii_whitespace())
+        .unwrap_or(without_bom.len());
+    let rest = &without_bom[trimmed_start..];
+    if rest.starts_with(b"<svg")
+        || rest.starts_with(b"<?xml")
+        || rest.starts_with(b"<!--")
+        || rest.starts_with(b"<!DOCTYPE")
+        || rest.starts_with(b"<!doctype")
+    {
+        return Some(ImageFormat::Svg);
+    }
+
+    None
+}
+
+/// Eagerly validates and decodes raw image bytes into a Pass 2 `DecodedImage`.
+pub(crate) fn decode_image(data: &ImageBytes, fonts: &FontSet) -> Result<DecodedImage, String> {
+    let bytes = data.as_ref();
+    if bytes.is_empty() {
+        return Err("image data is empty".to_owned());
+    }
+
+    let Some(format) = detect_image_format(bytes) else {
+        if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+            return Err("unsupported image format: GIF is not supported".to_owned());
+        }
+        return Err("unrecognized or unsupported image format".to_owned());
+    };
+
+    match format {
+        ImageFormat::Png => decode_png(data),
+        ImageFormat::Jpeg => decode_jpeg(data),
+        ImageFormat::Webp => decode_webp(data),
+        ImageFormat::Svg => decode_svg_dispatch(data, fonts),
+    }
+}
+
+#[cfg(feature = "svg")]
+fn decode_svg_dispatch(data: &ImageBytes, fonts: &FontSet) -> Result<DecodedImage, String> {
+    svg::decode_svg(data, fonts)
+}
+
+#[cfg(not(feature = "svg"))]
+fn decode_svg_dispatch(_data: &ImageBytes, _fonts: &FontSet) -> Result<DecodedImage, String> {
+    Err("SVG image assets are unsupported because the `svg` feature is disabled".to_owned())
+}
+
+pub(super) fn decode_png(data: &ImageBytes) -> Result<DecodedImage, String> {
+    let bytes = data.as_ref();
+    let mut decoder = png::Decoder::new(Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::EXPAND);
+    let mut reader = decoder
+        .read_info()
+        .map_err(|err| format!("invalid PNG header: {err}"))?;
+
+    let width = reader.info().width;
+    let height = reader.info().height;
+    if width == 0 || height == 0 {
+        return Err("PNG has zero width or height".to_owned());
+    }
+
+    let buf_size = reader
+        .output_buffer_size()
+        .ok_or_else(|| "PNG image dimensions overflow buffer size".to_owned())?;
+    if buf_size > MAX_RASTER_DECODE_BYTES {
+        return Err(format!(
+            "PNG decoded buffer size ({buf_size} bytes) exceeds limit"
+        ));
+    }
+
+    let mut frame_buf = vec![0_u8; buf_size];
+    reader
+        .next_frame(&mut frame_buf)
+        .map_err(|err| format!("corrupt or truncated PNG body: {err}"))?;
+
+    let image = krilla::image::Image::from_png(krilla::Data::from(data.shared()), false)
+        .map_err(|err| format!("failed to construct PDF PNG image: {err}"))?;
+
+    Ok(DecodedImage {
+        format: ImageFormat::Png,
+        natural_width: f64::from(width),
+        natural_height: f64::from(height),
+        payload: DecodedImagePayload::Raster {
+            image,
+            orientation: ExifOrientation::Normal,
+        },
+    })
+}
+
+pub(super) fn decode_jpeg(data: &ImageBytes) -> Result<DecodedImage, String> {
+    let bytes = data.as_ref();
+    validate_jpeg_framing(bytes)?;
+
+    let options = DecoderOptions::default().set_strict_mode(true);
+    let mut decoder = zune_jpeg::JpegDecoder::new_with_options(Cursor::new(bytes), options);
+    decoder
+        .decode_headers()
+        .map_err(|err| format!("invalid JPEG header: {err}"))?;
+
+    let Some((raw_w, raw_h)) = decoder.dimensions() else {
+        return Err("JPEG missing dimensions".to_owned());
+    };
+    if raw_w == 0 || raw_h == 0 {
+        return Err("JPEG has zero width or height".to_owned());
+    }
+
+    let buf_size = decoder
+        .output_buffer_size()
+        .ok_or_else(|| "JPEG image dimensions overflow buffer size".to_owned())?;
+    if buf_size > MAX_RASTER_DECODE_BYTES {
+        return Err(format!(
+            "JPEG decoded buffer size ({buf_size} bytes) exceeds limit"
+        ));
+    }
+
+    let mut pixels = vec![0_u8; buf_size];
+    decoder
+        .decode_into(&mut pixels)
+        .map_err(|err| format!("corrupt or truncated JPEG scan: {err}"))?;
+
+    let orientation = decoder
+        .exif()
+        .map_or(ExifOrientation::Normal, |exif| parse_tiff_orientation(exif));
+
+    let image = krilla::image::Image::from_jpeg(krilla::Data::from(data.shared()), false)
+        .map_err(|err| format!("failed to construct PDF JPEG image: {err}"))?;
+
+    let (natural_width, natural_height) = if orientation.swaps_axes() {
+        (raw_h as f64, raw_w as f64)
+    } else {
+        (raw_w as f64, raw_h as f64)
+    };
+
+    Ok(DecodedImage {
+        format: ImageFormat::Jpeg,
+        natural_width,
+        natural_height,
+        payload: DecodedImagePayload::Raster { image, orientation },
+    })
+}
+
+/// Validates ITU-T T.81 JPEG marker framing so truncated single-MCU scans missing EOI (`FF D9`)
+/// fail fast instead of being silently zero-padded by `zune-jpeg`.
+fn validate_jpeg_framing(bytes: &[u8]) -> Result<(), String> {
+    if bytes.get(0..2) != Some(&[0xFF, 0xD8]) {
+        return Err("JPEG missing SOI marker".to_owned());
+    }
+    let mut pos = 2_usize;
+    let mut seen_sos = false;
+
+    loop {
+        if bytes.get(pos) != Some(&0xFF) {
+            return Err(if pos >= bytes.len() {
+                "truncated JPEG stream: unexpected end of data".to_owned()
+            } else {
+                "corrupt JPEG stream: expected marker prefix 0xFF".to_owned()
+            });
+        }
+        while bytes.get(pos) == Some(&0xFF) {
+            pos += 1;
+        }
+        let Some(&marker) = bytes.get(pos) else {
+            return Err("truncated JPEG stream: unexpected end of data".to_owned());
+        };
+        pos += 1;
+
+        match marker {
+            0x00 => {
+                return Err("corrupt JPEG stream: unexpected stuffed zero byte".to_owned());
+            }
+            0xD9 => {
+                if seen_sos {
+                    return Ok(());
+                }
+                return Err("corrupt JPEG stream: EOI encountered before scan data".to_owned());
+            }
+            0xD8 | 0x01 | 0xD0..=0xD7 => {
+                // Standalone zero-length marker.
+            }
+            _ => {
+                let Some(len_slice) = bytes.get(pos..pos + 2) else {
+                    return Err("truncated JPEG marker segment length".to_owned());
+                };
+                let seg_len = usize::from(u16::from_be_bytes([len_slice[0], len_slice[1]]));
+                if seg_len < 2 {
+                    return Err(format!("invalid JPEG marker segment length ({seg_len})"));
+                }
+                let Some(seg_end) = pos.checked_add(seg_len) else {
+                    return Err("JPEG marker segment length overflow".to_owned());
+                };
+                if seg_end > bytes.len() {
+                    return Err("truncated JPEG marker segment".to_owned());
+                }
+                pos = seg_end;
+
+                if marker == 0xDA {
+                    seen_sos = true;
+                    // Scan entropy-coded bytes until a real (non-stuffed, non-RST) marker.
+                    loop {
+                        let Some(&b) = bytes.get(pos) else {
+                            return Err("truncated JPEG scan: missing EOI marker".to_owned());
+                        };
+                        pos += 1;
+                        if b != 0xFF {
+                            continue;
+                        }
+                        while bytes.get(pos) == Some(&0xFF) {
+                            pos += 1;
+                        }
+                        let Some(&next) = bytes.get(pos) else {
+                            return Err("truncated JPEG scan: missing EOI marker".to_owned());
+                        };
+                        match next {
+                            0x00 | 0xD0..=0xD7 => {
+                                pos += 1;
+                            }
+                            0xD9 => return Ok(()),
+                            _ => {
+                                // Back up so the outer loop parses this inter-scan marker.
+                                pos -= 1;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TiffEndian {
+    Little,
+    Big,
+}
+
+impl TiffEndian {
+    fn read_u16(self, bytes: [u8; 2]) -> u16 {
+        match self {
+            Self::Little => u16::from_le_bytes(bytes),
+            Self::Big => u16::from_be_bytes(bytes),
+        }
+    }
+
+    fn read_u32(self, bytes: [u8; 4]) -> u32 {
+        match self {
+            Self::Little => u32::from_le_bytes(bytes),
+            Self::Big => u32::from_be_bytes(bytes),
+        }
+    }
+}
+
+/// Parses TIFF IFD0 orientation tag `0x0112` (`SHORT`, count `1`) from raw EXIF TIFF bytes.
+///
+/// Absent, malformed, or out-of-range orientation entries default safely to `ExifOrientation::Normal`.
+pub(crate) fn parse_tiff_orientation(tiff: &[u8]) -> ExifOrientation {
+    let endian = match tiff.get(0..2) {
+        Some(b"II") => TiffEndian::Little,
+        Some(b"MM") => TiffEndian::Big,
+        _ => return ExifOrientation::Normal,
+    };
+
+    let Some(magic_slice) = tiff.get(2..4) else {
+        return ExifOrientation::Normal;
+    };
+    if endian.read_u16([magic_slice[0], magic_slice[1]]) != 42 {
+        return ExifOrientation::Normal;
+    }
+
+    let Some(ifd_off_slice) = tiff.get(4..8) else {
+        return ExifOrientation::Normal;
+    };
+    let Ok(ifd_offset) = usize::try_from(endian.read_u32([
+        ifd_off_slice[0],
+        ifd_off_slice[1],
+        ifd_off_slice[2],
+        ifd_off_slice[3],
+    ])) else {
+        return ExifOrientation::Normal;
+    };
+    if ifd_offset < 8 {
+        return ExifOrientation::Normal;
+    }
+
+    let Some(count_end) = ifd_offset.checked_add(2) else {
+        return ExifOrientation::Normal;
+    };
+    let Some(count_slice) = tiff.get(ifd_offset..count_end) else {
+        return ExifOrientation::Normal;
+    };
+    let entry_count = usize::from(endian.read_u16([count_slice[0], count_slice[1]]));
+
+    for idx in 0..entry_count {
+        let Some(entry_rel) = idx.checked_mul(12) else {
+            break;
+        };
+        let Some(entry_start) = count_end.checked_add(entry_rel) else {
+            break;
+        };
+        let Some(entry_end) = entry_start.checked_add(12) else {
+            break;
+        };
+        let Some(entry) = tiff.get(entry_start..entry_end) else {
+            break;
+        };
+
+        let tag = endian.read_u16([entry[0], entry[1]]);
+        if tag != 0x0112 {
+            continue;
+        }
+        let field_type = endian.read_u16([entry[2], entry[3]]);
+        let count = endian.read_u32([entry[4], entry[5], entry[6], entry[7]]);
+        if field_type != 3 || count != 1 {
+            return ExifOrientation::Normal;
+        }
+        let raw_val = endian.read_u16([entry[8], entry[9]]);
+        return ExifOrientation::from_tag(raw_val).unwrap_or(ExifOrientation::Normal);
+    }
+
+    ExifOrientation::Normal
+}
+
+pub(super) fn decode_webp(data: &ImageBytes) -> Result<DecodedImage, String> {
+    let bytes = data.as_ref();
+    let mut decoder = image_webp::WebPDecoder::new(Cursor::new(bytes))
+        .map_err(|err| format!("invalid WebP header: {err}"))?;
+
+    let (width, height) = decoder.dimensions();
+    if width == 0 || height == 0 {
+        return Err("WebP has zero width or height".to_owned());
+    }
+
+    let buf_size = decoder
+        .output_buffer_size()
+        .ok_or_else(|| "WebP image dimensions overflow buffer size".to_owned())?;
+    if buf_size > MAX_RASTER_DECODE_BYTES {
+        return Err(format!(
+            "WebP decoded buffer size ({buf_size} bytes) exceeds limit"
+        ));
+    }
+
+    let mut pixels = vec![0_u8; buf_size];
+    decoder
+        .read_image(&mut pixels)
+        .map_err(|err| format!("corrupt or truncated WebP body: {err}"))?;
+
+    let image = krilla::image::Image::from_webp(krilla::Data::from(data.shared()), false)
+        .map_err(|err| format!("failed to construct PDF WebP image: {err}"))?;
+
+    Ok(DecodedImage {
+        format: ImageFormat::Webp,
+        natural_width: f64::from(width),
+        natural_height: f64::from(height),
+        payload: DecodedImagePayload::Raster {
+            image,
+            orientation: ExifOrientation::Normal,
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use crate::fonts::FontSet;
+    use crate::images::{
+        DecodedImagePayload, ExifOrientation, ImageAssets, ImageBytes, ImageFormat, decode_image,
+        detect_image_format, parse_tiff_orientation,
+    };
+    use crate::test_support::image_fixtures::{
+        TiffByteOrder, make_gif89a_bytes, make_jpeg, make_jpeg_with_app1_exif,
+        make_jpeg_with_orientation, make_png_rgb, make_svgz, make_tiff_orientation_payload,
+        make_webp_rgb,
+    };
+
+    #[test]
+    fn image_assets_store_and_query_lazily_without_parsing() {
+        let mut assets = ImageAssets::new();
+        assert!(assets.is_empty());
+        assert_eq!(assets.len(), 0);
+        assert!(!assets.contains_key("bad"));
+        assert_eq!(assets.get("bad"), None);
+
+        let static_bytes: ImageBytes = (&b"not-an-image"[..]).into();
+        let vec_bytes: ImageBytes = vec![1_u8, 2, 3].into();
+        let arc_bytes: ImageBytes = Arc::<[u8]>::from(&[4_u8, 5, 6, 7][..]).into();
+
+        assert!(format!("{static_bytes:?}").contains("len: 12"));
+        assert!(assets.insert("first", static_bytes).is_none());
+        assert!(assets.insert("second", vec_bytes).is_none());
+        assert!(assets.insert("third", arc_bytes).is_none());
+
+        assert_eq!(assets.len(), 3);
+        assert!(!assets.is_empty());
+        assert!(assets.contains_key("first"));
+        assert_eq!(assets.get("first"), Some(b"not-an-image".as_slice()));
+        assert_eq!(assets.get("second"), Some([1_u8, 2, 3].as_slice()));
+        assert_eq!(assets.get("third"), Some([4_u8, 5, 6, 7].as_slice()));
+        let keys: Vec<&str> = assets.keys().collect();
+        assert_eq!(keys, vec!["first", "second", "third"]);
+
+        let replaced = assets.insert("second", vec![9_u8]).unwrap();
+        assert_eq!(replaced.as_ref(), &[1, 2, 3]);
+        assert_eq!(assets.get("second"), Some([9_u8].as_slice()));
+    }
+
+    #[test]
+    fn magic_byte_detection_covers_all_formats_and_svg_prefixes() {
+        assert_eq!(
+            detect_image_format(&make_png_rgb(2, 2)),
+            Some(ImageFormat::Png)
+        );
+        assert_eq!(
+            detect_image_format(&make_jpeg(4, 2)),
+            Some(ImageFormat::Jpeg)
+        );
+        assert_eq!(
+            detect_image_format(&make_webp_rgb(4, 2)),
+            Some(ImageFormat::Webp)
+        );
+        assert_eq!(
+            detect_image_format(&make_svgz(r#"<svg width="10" height="10"/>"#)),
+            Some(ImageFormat::Svg)
+        );
+        for svg_prefix in [
+            b"<svg width=\"10\" height=\"10\"/>".as_slice(),
+            b"\xEF\xBB\xBF  \n\t<svg width=\"10\" height=\"10\"/>".as_slice(),
+            b"<?xml version=\"1.0\"?><svg width=\"10\" height=\"10\"/>".as_slice(),
+            b"<!-- comment --><svg width=\"10\" height=\"10\"/>".as_slice(),
+            b"<!DOCTYPE svg><svg width=\"10\" height=\"10\"/>".as_slice(),
+            b"<!doctype svg><svg width=\"10\" height=\"10\"/>".as_slice(),
+        ] {
+            assert_eq!(detect_image_format(svg_prefix), Some(ImageFormat::Svg));
+        }
+
+        assert_eq!(detect_image_format(b""), None);
+        assert_eq!(detect_image_format(&make_gif89a_bytes()), None);
+        assert_eq!(detect_image_format(b"RIFF\x00\x00\x00\x00WAVE"), None);
+        assert_eq!(detect_image_format(b"random bytes"), None);
+    }
+
+    #[test]
+    fn decode_raster_formats_validate_full_bodies_and_reject_corruption() {
+        let fonts = FontSet::new();
+
+        // Valid PNG, JPEG, WebP succeed with exact natural dimensions.
+        let png_decoded = decode_image(&make_png_rgb(6, 3).into(), &fonts).unwrap();
+        assert_eq!(png_decoded.format, ImageFormat::Png);
+        assert_eq!(png_decoded.natural_width, 6.0);
+        assert_eq!(png_decoded.natural_height, 3.0);
+
+        let jpeg_decoded = decode_image(&make_jpeg(4, 2).into(), &fonts).unwrap();
+        assert_eq!(jpeg_decoded.format, ImageFormat::Jpeg);
+        assert_eq!(jpeg_decoded.natural_width, 4.0);
+        assert_eq!(jpeg_decoded.natural_height, 2.0);
+        assert!(matches!(
+            jpeg_decoded.payload,
+            DecodedImagePayload::Raster {
+                orientation: ExifOrientation::Normal,
+                ..
+            }
+        ));
+
+        let webp_decoded = decode_image(&make_webp_rgb(5, 3).into(), &fonts).unwrap();
+        assert_eq!(webp_decoded.format, ImageFormat::Webp);
+        assert_eq!(webp_decoded.natural_width, 5.0);
+        assert_eq!(webp_decoded.natural_height, 3.0);
+
+        // Empty and GIF rejected.
+        assert!(
+            decode_image(&Vec::new().into(), &fonts)
+                .unwrap_err()
+                .contains("empty")
+        );
+        assert!(
+            decode_image(&make_gif89a_bytes().into(), &fonts)
+                .unwrap_err()
+                .contains("GIF")
+        );
+
+        // Truncated PNG (valid IHDR accepted by png::Decoder::read_info + truncated IDAT body).
+        let valid_png = make_png_rgb(8, 8);
+        let truncated_png = valid_png[..valid_png.len() - 16].to_vec();
+        assert!(
+            png::Decoder::new(std::io::Cursor::new(&truncated_png))
+                .read_info()
+                .is_ok(),
+            "body-truncated PNG fixture must pass header parsing to exercise next_frame()"
+        );
+        let png_body_err = decode_image(&truncated_png.into(), &fonts).unwrap_err();
+        assert!(
+            png_body_err.contains("corrupt or truncated PNG body"),
+            "expected eager PNG body failure, got: {png_body_err}"
+        );
+
+        // Truncated JPEG (valid headers accepted by zune_jpeg::decode_headers + missing EOI).
+        let valid_jpeg = make_jpeg(4, 2);
+        let truncated_jpeg = valid_jpeg[..valid_jpeg.len() - 3].to_vec();
+        assert!(
+            zune_jpeg::JpegDecoder::new(std::io::Cursor::new(&truncated_jpeg))
+                .decode_headers()
+                .is_ok(),
+            "truncated JPEG fixture must pass header parsing"
+        );
+        let jpeg_eoi_err = decode_image(&truncated_jpeg.into(), &fonts).unwrap_err();
+        assert!(
+            jpeg_eoi_err.contains("missing EOI marker"),
+            "expected JPEG framing EOI failure, got: {jpeg_eoi_err}"
+        );
+
+        // Corrupt JPEG scan body with valid framing + EOI (passes framing + header parsing;
+        // caught by strict zune-jpeg Huffman scan decode).
+        let mut corrupt_scan_with_eoi = make_jpeg(16, 16);
+        let scan_byte_idx = corrupt_scan_with_eoi.len() - 3;
+        corrupt_scan_with_eoi[scan_byte_idx] = 0xFE;
+        assert!(
+            super::validate_jpeg_framing(&corrupt_scan_with_eoi).is_ok(),
+            "framing must pass so strict zune-jpeg scan validation is exercised"
+        );
+        assert!(
+            zune_jpeg::JpegDecoder::new(std::io::Cursor::new(&corrupt_scan_with_eoi))
+                .decode_headers()
+                .is_ok()
+        );
+        let jpeg_scan_err = decode_image(&corrupt_scan_with_eoi.into(), &fonts).unwrap_err();
+        assert!(
+            jpeg_scan_err.contains("corrupt or truncated JPEG scan"),
+            "expected strict JPEG scan decode failure, got: {jpeg_scan_err}"
+        );
+
+        // Stray non-0xFF byte between JPEG markers (after first segment so FF D8 FF magic holds)
+        // fails framing validation.
+        let mut stray_byte_jpeg = valid_jpeg.clone();
+        let first_seg_len = usize::from(u16::from_be_bytes([valid_jpeg[4], valid_jpeg[5]]));
+        stray_byte_jpeg.insert(4 + first_seg_len, 0x42);
+        let stray_err = decode_image(&stray_byte_jpeg.into(), &fonts).unwrap_err();
+        assert!(
+            stray_err.contains("expected marker prefix 0xFF"),
+            "expected framing marker prefix error, got: {stray_err}"
+        );
+
+        // Truncated WebP header fails fast.
+        let valid_webp = make_webp_rgb(32, 32);
+        let truncated_webp_header = valid_webp[..16].to_vec();
+        assert!(decode_image(&truncated_webp_header.into(), &fonts).is_err());
+
+        // Truncated WebP body (valid RIFF/WEBP + VP8L header accepted by WebPDecoder::new,
+        // truncated payload rejected during eager full-body read_image).
+        let truncated_webp_body = valid_webp[..valid_webp.len() - 4].to_vec();
+        assert!(
+            image_webp::WebPDecoder::new(std::io::Cursor::new(&truncated_webp_body)).is_ok(),
+            "body-truncated WebP fixture must pass header parsing to exercise read_image()"
+        );
+        let webp_body_err = decode_image(&truncated_webp_body.into(), &fonts).unwrap_err();
+        assert!(
+            webp_body_err.contains("corrupt or truncated WebP body"),
+            "expected eager WebP body failure, got: {webp_body_err}"
+        );
+    }
+
+    fn ieee_crc32(data: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFF_u32;
+        for &byte in data {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                crc = if (crc & 1) != 0 {
+                    (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+
+    #[test]
+    fn decode_raster_formats_enforce_max_raster_decode_bytes_without_large_allocations() {
+        let fonts = FontSet::new();
+
+        // 1. Oversized PNG header (12000 x 12000 RGB = 432 MiB > 256 MiB) in tiny payload.
+        let mut oversized_png = make_png_rgb(2, 2);
+        oversized_png[16..20].copy_from_slice(&12_000_u32.to_be_bytes());
+        oversized_png[20..24].copy_from_slice(&12_000_u32.to_be_bytes());
+        let crc = ieee_crc32(&oversized_png[12..29]);
+        oversized_png[29..33].copy_from_slice(&crc.to_be_bytes());
+        let png_err = decode_image(&oversized_png.into(), &fonts).unwrap_err();
+        assert!(
+            png_err.contains("PNG decoded buffer size") && png_err.contains("exceeds limit"),
+            "expected PNG MAX_RASTER_DECODE_BYTES error, got: {png_err}"
+        );
+
+        // 2. Oversized JPEG header (12000 x 12000 RGB output = 432 MiB > 256 MiB) in tiny payload.
+        let mut oversized_jpeg = make_jpeg(4, 2);
+        let sof0_pos = oversized_jpeg
+            .windows(5)
+            .position(|w| w == [0xFF, 0xC0, 0x00, 0x0B, 0x08])
+            .unwrap();
+        oversized_jpeg[sof0_pos + 5..sof0_pos + 7].copy_from_slice(&12_000_u16.to_be_bytes());
+        oversized_jpeg[sof0_pos + 7..sof0_pos + 9].copy_from_slice(&12_000_u16.to_be_bytes());
+        let jpeg_err = decode_image(&oversized_jpeg.into(), &fonts).unwrap_err();
+        assert!(
+            jpeg_err.contains("JPEG decoded buffer size") && jpeg_err.contains("exceeds limit"),
+            "expected JPEG MAX_RASTER_DECODE_BYTES error, got: {jpeg_err}"
+        );
+
+        // 3. Oversized WebP VP8L header (12000 x 12000 RGB = 432 MiB > 256 MiB) in tiny payload.
+        let mut oversized_webp = make_webp_rgb(4, 4);
+        assert_eq!(&oversized_webp[12..16], b"VP8L");
+        assert_eq!(oversized_webp[20], 0x2F);
+        let packed_dims: u32 = (12_000 - 1) | ((12_000 - 1) << 14);
+        oversized_webp[21..25].copy_from_slice(&packed_dims.to_le_bytes());
+        assert!(
+            image_webp::WebPDecoder::new(std::io::Cursor::new(&oversized_webp)).is_ok(),
+            "oversized WebP header must parse cleanly before hitting MAX_RASTER_DECODE_BYTES"
+        );
+        let webp_err = decode_image(&oversized_webp.into(), &fonts).unwrap_err();
+        assert!(
+            webp_err.contains("WebP decoded buffer size") && webp_err.contains("exceeds limit"),
+            "expected WebP MAX_RASTER_DECODE_BYTES error, got: {webp_err}"
+        );
+    }
+
+    #[test]
+    fn jpeg_exif_orientation_parses_all_1_to_8_le_and_be_and_falls_back_on_malformed() {
+        let fonts = FontSet::new();
+        let expected = [
+            (1_u16, ExifOrientation::Normal, false),
+            (2, ExifOrientation::FlipH, false),
+            (3, ExifOrientation::Rotate180, false),
+            (4, ExifOrientation::FlipV, false),
+            (5, ExifOrientation::Transpose, true),
+            (6, ExifOrientation::Rotate90Cw, true),
+            (7, ExifOrientation::Transverse, true),
+            (8, ExifOrientation::Rotate270Cw, true),
+        ];
+
+        for endian in [TiffByteOrder::Little, TiffByteOrder::Big] {
+            for (tag_val, expected_ori, swaps) in expected {
+                let jpeg = make_jpeg_with_orientation(4, 2, endian, tag_val);
+                let decoded = decode_image(&jpeg.into(), &fonts).unwrap();
+                assert_eq!(decoded.format, ImageFormat::Jpeg);
+                let (exp_w, exp_h) = if swaps { (2.0, 4.0) } else { (4.0, 2.0) };
+                assert_eq!(
+                    (decoded.natural_width, decoded.natural_height),
+                    (exp_w, exp_h),
+                    "orientation {tag_val} ({endian:?}) dimension mismatch"
+                );
+                assert!(matches!(
+                    decoded.payload,
+                    DecodedImagePayload::Raster { orientation, .. } if orientation == expected_ori
+                ));
+            }
+        }
+
+        // Absent, out-of-range, wrong type/count, bad magic, and truncated TIFF fallback to Normal.
+        for malformed in [
+            Vec::new(),
+            b"XX\x2a\x00\x08\x00\x00\x00".to_vec(),
+            b"II\x2b\x00\x08\x00\x00\x00".to_vec(),
+            b"II\x2a\x00\x04\x00\x00\x00".to_vec(),
+            b"II\x2a\x00\x99\x00\x00\x00".to_vec(),
+            make_tiff_orientation_payload(TiffByteOrder::Little, 0),
+            make_tiff_orientation_payload(TiffByteOrder::Big, 9),
+            // Wrong TIFF field type (4 = LONG instead of 3 = SHORT)
+            {
+                let mut bad = make_tiff_orientation_payload(TiffByteOrder::Little, 6);
+                bad[12] = 4;
+                bad
+            },
+            // Wrong count (2 instead of 1)
+            {
+                let mut bad = make_tiff_orientation_payload(TiffByteOrder::Big, 6);
+                bad[17] = 2;
+                bad
+            },
+            // Truncated entry
+            make_tiff_orientation_payload(TiffByteOrder::Little, 6)[..16].to_vec(),
+        ] {
+            assert_eq!(parse_tiff_orientation(&malformed), ExifOrientation::Normal);
+            let jpeg = make_jpeg_with_app1_exif(4, 2, &malformed);
+            let decoded = decode_image(&jpeg.into(), &fonts).unwrap();
+            assert_eq!((decoded.natural_width, decoded.natural_height), (4.0, 2.0));
+            assert!(matches!(
+                decoded.payload,
+                DecodedImagePayload::Raster {
+                    orientation: ExifOrientation::Normal,
+                    ..
+                }
+            ));
+        }
+    }
+
+    #[test]
+    fn svg_decode_respects_svg_feature_flag_and_rejects_malformed_svg() {
+        let fonts = FontSet::new();
+        let valid_svg =
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><rect width="120" height="60" fill="red"/></svg>"#;
+        let valid_svgz = make_svgz(std::str::from_utf8(valid_svg).unwrap());
+
+        #[cfg(feature = "svg")]
+        {
+            let decoded = decode_image(&valid_svg.as_slice().into(), &fonts).unwrap();
+            assert_eq!(decoded.format, ImageFormat::Svg);
+            assert_eq!(
+                (decoded.natural_width, decoded.natural_height),
+                (120.0, 60.0)
+            );
+            assert!(matches!(
+                decoded.payload,
+                DecodedImagePayload::Svg {
+                    has_visible_content: true,
+                    content_bbox: [0.0, 0.0, 120.0, 60.0],
+                    ..
+                }
+            ));
+
+            let decoded_gz = decode_image(&valid_svgz.into(), &fonts).unwrap();
+            assert_eq!(decoded_gz.format, ImageFormat::Svg);
+            assert_eq!(
+                (decoded_gz.natural_width, decoded_gz.natural_height),
+                (120.0, 60.0)
+            );
+
+            // Malformed SVG fails fast.
+            assert!(decode_image(&b"<svg><unclosed>".as_slice().into(), &fonts).is_err());
+
+            // Test equality distinguishes SVG trees bound against different FontSets.
+            let mut other_fonts = FontSet::new();
+            other_fonts
+                .register(f10_fonts::DEFAULT_LATIN_FONTS[0].bytes)
+                .unwrap();
+            let decoded_other = decode_image(&valid_svg.as_slice().into(), &other_fonts).unwrap();
+            assert_ne!(
+                decoded, decoded_other,
+                "SVG decoded with different FontSets must not spuriously compare equal"
+            );
+        }
+
+        #[cfg(not(feature = "svg"))]
+        {
+            let err = decode_image(&valid_svg.as_slice().into(), &fonts).unwrap_err();
+            assert!(
+                err.contains("disabled"),
+                "expected disabled-SVG reason, got: {err}"
+            );
+            let err_gz = decode_image(&valid_svgz.into(), &fonts).unwrap_err();
+            assert!(
+                err_gz.contains("disabled"),
+                "expected disabled-SVG reason for SVGZ, got: {err_gz}"
+            );
+        }
+    }
+
+    #[cfg(feature = "svg")]
+    #[test]
+    fn svg_embedded_data_uris_eagerly_validate_bodies_and_reject_unsupported_media() {
+        use crate::test_support::image_fixtures::encode_base64;
+
+        let fonts = FontSet::new();
+        let valid_png = make_png_rgb(8, 8);
+        let trunc_png = valid_png[..valid_png.len() - 16].to_vec();
+        let valid_jpeg = make_jpeg(4, 2);
+        let trunc_jpeg = valid_jpeg[..valid_jpeg.len() - 3].to_vec();
+        let valid_webp = make_webp_rgb(32, 32);
+        let trunc_webp = valid_webp[..valid_webp.len() - 4].to_vec();
+        let gif = make_gif89a_bytes();
+        let valid_inner_svg =
+            br##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="blue"/></svg>"##;
+
+        let wrap_data_uri = |mime: &str, payload: &[u8]| -> Vec<u8> {
+            format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><image width="40" height="40" href="data:{mime};base64,{}"/></svg>"##,
+                encode_base64(payload)
+            )
+            .into_bytes()
+        };
+
+        // Accepted branches: PNG, JPEG, JPG, WebP, valid nested SVG, and text/plain sniffing PNG & SVG.
+        for (label, svg_bytes) in [
+            ("png", wrap_data_uri("image/png", &valid_png)),
+            ("jpeg", wrap_data_uri("image/jpeg", &valid_jpeg)),
+            ("jpg", wrap_data_uri("image/jpg", &valid_jpeg)),
+            ("webp", wrap_data_uri("image/webp", &valid_webp)),
+            (
+                "nested_svg",
+                wrap_data_uri("image/svg+xml", valid_inner_svg),
+            ),
+            ("text_plain_png", wrap_data_uri("text/plain", &valid_png)),
+            (
+                "text_plain_svg",
+                wrap_data_uri("text/plain", valid_inner_svg),
+            ),
+        ] {
+            let decoded = decode_image(&svg_bytes.into(), &fonts).unwrap_or_else(|e| {
+                panic!("expected embedded SVG data URI {label} to succeed, got: {e}")
+            });
+            assert_eq!(decoded.format, ImageFormat::Svg);
+        }
+
+        // Empty data: URI payload fails fast.
+        let empty_err = decode_image(&wrap_data_uri("image/png", &[]).into(), &fonts).unwrap_err();
+        assert!(
+            empty_err.contains("empty"),
+            "expected empty data URI error, got: {empty_err}"
+        );
+
+        // Truncated PNG, JPEG, JPG, and WebP data URIs fail fast.
+        let png_err =
+            decode_image(&wrap_data_uri("image/png", &trunc_png).into(), &fonts).unwrap_err();
+        assert!(
+            png_err.contains("data:image/png"),
+            "expected embedded PNG error, got: {png_err}"
+        );
+        let jpeg_err =
+            decode_image(&wrap_data_uri("image/jpeg", &trunc_jpeg).into(), &fonts).unwrap_err();
+        assert!(
+            jpeg_err.contains("data:image/jpeg"),
+            "expected embedded JPEG error, got: {jpeg_err}"
+        );
+        let jpg_err =
+            decode_image(&wrap_data_uri("image/jpg", &trunc_jpeg).into(), &fonts).unwrap_err();
+        assert!(
+            jpg_err.contains("data:image/jpeg"),
+            "expected embedded JPG error, got: {jpg_err}"
+        );
+        let webp_err =
+            decode_image(&wrap_data_uri("image/webp", &trunc_webp).into(), &fonts).unwrap_err();
+        assert!(
+            webp_err.contains("data:image/webp"),
+            "expected embedded WebP error, got: {webp_err}"
+        );
+
+        // Unsupported image/gif and text/plain with GIF or unrecognized bytes fail fast.
+        let gif_err = decode_image(&wrap_data_uri("image/gif", &gif).into(), &fonts).unwrap_err();
+        assert!(
+            gif_err.contains("image/gif"),
+            "expected unsupported GIF data URI error, got: {gif_err}"
+        );
+        let text_gif_err =
+            decode_image(&wrap_data_uri("text/plain", &gif).into(), &fonts).unwrap_err();
+        assert!(
+            text_gif_err.contains("data:text/plain"),
+            "expected text/plain GIF rejection, got: {text_gif_err}"
+        );
+        let text_unknown_err = decode_image(
+            &wrap_data_uri("text/plain", b"plain text garbage").into(),
+            &fonts,
+        )
+        .unwrap_err();
+        assert!(
+            text_unknown_err.contains("data:text/plain"),
+            "expected text/plain unrecognized rejection, got: {text_unknown_err}"
+        );
+
+        // Malformed nested SVG fails fast.
+        let malformed_nested_err = decode_image(
+            &wrap_data_uri("image/svg+xml", b"<svg><broken").into(),
+            &fonts,
+        )
+        .unwrap_err();
+        assert!(
+            malformed_nested_err.contains("data:image/svg+xml"),
+            "expected malformed nested SVG error, got: {malformed_nested_err}"
+        );
+
+        // Oversized and undersized nested data:image/svg+xml fail fast in Pass 2 without panicking.
+        let huge_nested_svg =
+            br##"<svg xmlns="http://www.w3.org/2000/svg" width="1e38" height="1e38"><rect width="10" height="10" fill="red"/></svg>"##;
+        let huge_nested_err = decode_image(
+            &wrap_data_uri("image/svg+xml", huge_nested_svg).into(),
+            &fonts,
+        )
+        .unwrap_err();
+        assert!(
+            huge_nested_err.contains("outside allowed range"),
+            "expected nested SVG dimension envelope error, got: {huge_nested_err}"
+        );
+        let tiny_nested_svg =
+            br##"<svg xmlns="http://www.w3.org/2000/svg" width="1e-20" height="1e-20"><rect width="10" height="10" fill="red"/></svg>"##;
+        let tiny_nested_err = decode_image(
+            &wrap_data_uri("image/svg+xml", tiny_nested_svg).into(),
+            &fonts,
+        )
+        .unwrap_err();
+        assert!(
+            tiny_nested_err.contains("outside allowed range"),
+            "expected nested SVG min extent error, got: {tiny_nested_err}"
+        );
+
+        // Nested data:image/svg+xml containing truncated-IDAT data:image/png fails fast.
+        let inner_svg = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><image width="20" height="20" href="data:image/png;base64,{}"/></svg>"##,
+            encode_base64(&trunc_png)
+        );
+        let nested_err = decode_image(
+            &wrap_data_uri("image/svg+xml", inner_svg.as_bytes()).into(),
+            &fonts,
+        )
+        .unwrap_err();
+        assert!(
+            nested_err.contains("data:image/png"),
+            "expected nested embedded PNG error, got: {nested_err}"
+        );
+    }
+
+    #[cfg(feature = "svg")]
+    #[test]
+    fn svg_pass2_rejects_filters_and_extreme_geometry_and_accepts_scaled_patterns() {
+        use crate::test_support::image_fixtures::encode_base64;
+
+        let fonts = FontSet::new();
+        let nested_wide_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="1e15" height="10" fill="red"/></svg>"##;
+        let nested_wide_b64 = encode_base64(nested_wide_svg.as_bytes());
+        let nested_in_normal_outer = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><image width="10" height="10" href="data:image/svg+xml;base64,{nested_wide_b64}"/></svg>"##
+        );
+
+        // Intrinsic extreme vector geometry, transforms, and gradients fail fast in Pass 2.
+        let rejected_svgs: Vec<(&str, String)> = vec![
+            (
+                "empty_huge_viewbox",
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="1e38" height="1e38"></svg>"##
+                    .to_owned(),
+            ),
+            (
+                "tiny_viewbox_huge_rect",
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="1e-20" height="1e-20"><rect width="1e30" height="1e30" fill="red"/></svg>"##
+                    .to_owned(),
+            ),
+            (
+                "wide_rect",
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect x="0" y="0" width="1e38" height="10" fill="red"/></svg>"##
+                    .to_owned(),
+            ),
+            (
+                "symmetric_huge_rect",
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect x="-1e38" y="-1e38" width="2e38" height="2e38" fill="red"/></svg>"##
+                    .to_owned(),
+            ),
+            ("nested_wide_in_normal_outer", nested_in_normal_outer),
+            (
+                "simple_clip_path_scaled_envelope",
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs><clipPath id="c"><rect width="1e8" height="10"/></clipPath></defs><g transform="scale(100)" clip-path="url(#c)"><rect width="10" height="10" fill="red"/></g></svg>"##
+                    .to_owned(),
+            ),
+            (
+                "complex_evenodd_clip_path",
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs><clipPath id="c"><rect x="-2e38" y="0" width="10" height="10" clip-rule="evenodd"/><rect x="1e38" y="0" width="10" height="10" clip-rule="evenodd"/></clipPath></defs><g clip-path="url(#c)"><rect width="10" height="10" fill="red"/></g></svg>"##
+                    .to_owned(),
+            ),
+            (
+                "mask_extreme_rects",
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs><mask id="m"><rect x="-2e38" y="0" width="10" height="10" fill="white"/><rect x="1e38" y="0" width="10" height="10" fill="white"/></mask></defs><rect width="10" height="10" fill="red" mask="url(#m)"/></svg>"##
+                    .to_owned(),
+            ),
+            (
+                "pattern_extreme_rects",
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs><pattern id="p" width="10" height="10" patternUnits="userSpaceOnUse"><rect x="-2e38" y="0" width="10" height="10" fill="red"/><rect x="1e38" y="0" width="10" height="10" fill="blue"/></pattern></defs><rect width="10" height="10" fill="url(#p)"/></svg>"##
+                    .to_owned(),
+            ),
+            (
+                "repeating_linear_gradient_tiny_scale_bbox_overflow",
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="10000" height="10000"><defs><linearGradient id="g" spreadMethod="repeat" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="10" y2="0" gradientTransform="scale(1e-6)"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient></defs><rect width="10000" height="10000" fill="url(#g)"/></svg>"##
+                    .to_owned(),
+            ),
+            (
+                "repeating_linear_gradient_inv_tx_overflow",
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><defs><linearGradient id="g" spreadMethod="repeat" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="10" y2="0" gradientTransform="translate(1e5, 0) scale(1e-5)"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient></defs><rect width="100" height="100" fill="url(#g)"/></svg>"##
+                    .to_owned(),
+            ),
+            (
+                "reflecting_radial_gradient_inv_tx_overflow",
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><defs><radialGradient id="rg" spreadMethod="reflect" gradientUnits="userSpaceOnUse" cx="5" cy="5" r="5" gradientTransform="translate(1e5, 0) scale(1e-5)"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></radialGradient></defs><rect width="100" height="100" fill="url(#rg)"/></svg>"##
+                    .to_owned(),
+            ),
+        ];
+
+        for (name, svg) in rejected_svgs {
+            assert!(
+                decode_image(&svg.into_bytes().into(), &fonts).is_err(),
+                "expected Pass 2 rejection for {name}"
+            );
+        }
+
+        // All applied SVG `<filter>` elements (including normal blurs, drop shadows, shaders,
+        // and filters nested inside patterns, masks, or embedded SVG data URIs) fail fast in Pass 2.
+        let nested_filtered_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><defs><filter id="f"><feGaussianBlur stdDeviation="2"/></filter></defs><rect width="20" height="20" fill="red" filter="url(#f)"/></svg>"##;
+        let nested_filtered_b64 = encode_base64(nested_filtered_svg.as_bytes());
+        let rejected_filter_svgs: Vec<(&str, String)> = vec![
+            (
+                "normal_gaussian_blur",
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><defs><filter id="f"><feGaussianBlur stdDeviation="3"/></filter></defs><rect x="20" y="20" width="60" height="60" fill="red" filter="url(#f)"/></svg>"##
+                    .to_owned(),
+            ),
+            (
+                "drop_shadow",
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><defs><filter id="f"><feDropShadow dx="2" dy="2" stdDeviation="2"/></filter></defs><rect x="20" y="20" width="60" height="60" fill="red" filter="url(#f)"/></svg>"##
+                    .to_owned(),
+            ),
+            (
+                "turbulence_and_seed_min",
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><defs><filter id="f"><feTurbulence baseFrequency="0.05" numOctaves="2" seed="-2147483648"/></filter></defs><rect x="20" y="20" width="60" height="60" fill="red" filter="url(#f)"/></svg>"##
+                    .to_owned(),
+            ),
+            (
+                "morphology",
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><defs><filter id="f"><feMorphology operator="dilate" radius="2"/></filter></defs><rect x="20" y="20" width="60" height="60" fill="red" filter="url(#f)"/></svg>"##
+                    .to_owned(),
+            ),
+            (
+                "filter_inside_pattern",
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><defs><filter id="f"><feGaussianBlur stdDeviation="1"/></filter><pattern id="p" width="10" height="10" patternUnits="userSpaceOnUse"><rect width="10" height="10" fill="red" filter="url(#f)"/></pattern></defs><rect width="40" height="40" fill="url(#p)"/></svg>"##
+                    .to_owned(),
+            ),
+            (
+                "filter_inside_mask",
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><defs><filter id="f"><feGaussianBlur stdDeviation="1"/></filter><mask id="m"><rect width="40" height="40" fill="white" filter="url(#f)"/></mask></defs><rect width="40" height="40" fill="red" mask="url(#m)"/></svg>"##
+                    .to_owned(),
+            ),
+            (
+                "filter_inside_nested_svg_data_uri",
+                format!(
+                    r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><image width="40" height="40" href="data:image/svg+xml;base64,{nested_filtered_b64}"/></svg>"##
+                ),
+            ),
+        ];
+
+        for (name, svg) in rejected_filter_svgs {
+            let err = decode_image(&svg.into_bytes().into(), &fonts).unwrap_err();
+            assert!(
+                err.contains("<filter>"),
+                "expected unsupported `<filter>` error for {name}, got: {err}"
+            );
+        }
+
+        // Unreferenced `<filter>` in `<defs>` is stripped by `usvg` and does not fail valid vector SVGs.
+        let unused_filter_def = br##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><defs><filter id="unused"><feGaussianBlur stdDeviation="3"/></filter></defs><rect width="40" height="40" fill="#2563eb"/></svg>"##;
+        assert!(decode_image(&unused_filter_def.as_slice().into(), &fonts).is_ok());
+
+        // Valid scaled pattern passes Pass 2 cleanly.
+        let scaled_pattern = br##"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><defs><pattern id="p" width="100000" height="100000" patternUnits="userSpaceOnUse" patternTransform="scale(0.00001)"><rect width="100000" height="100000" fill="red"/></pattern></defs><rect width="1" height="1" fill="url(#p)"/></svg>"##;
+        assert!(decode_image(&scaled_pattern.as_slice().into(), &fonts).is_ok());
+    }
+}
