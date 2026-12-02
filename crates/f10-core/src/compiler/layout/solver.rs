@@ -7,14 +7,14 @@ use indexmap::IndexSet;
 
 use crate::compiler::bind::table::BoundTable;
 use crate::compiler::bind::{
-    BoundBox, BoundBoxStroke, BoundDocument, BoundImage, BoundIndexedNode, BoundNode, BoundPage,
-    BoundRule, BoundRunStyle, BoundText, BoundTextRun, FontStackId,
+    BoundBox, BoundDocument, BoundImage, BoundIndexedNode, BoundNode, BoundPage, BoundRule,
+    BoundRunStyle, BoundText, BoundTextRun, FontStackId,
 };
 use crate::compiler::ingest::{ValidatedFlexItem, ValidatedSlotSize};
 use crate::compiler::layout::table::{LaidOutTable, TableNodeMeta, solve_table};
 use crate::compiler::layout::{
-    AxisConstraint, BoxConstraints, LaidOutDocument, LaidOutList, LaidOutNode, LaidOutNodeKind,
-    LaidOutPage, LayoutOutput,
+    AxisConstraint, BoxConstraints, LaidOutDocument, LaidOutGrid, LaidOutList, LaidOutNode,
+    LaidOutNodeKind, LaidOutPage, LayoutOutput,
 };
 use crate::diagnostic::{Diagnostic, DiagnosticCode, Severity, sort_diagnostics};
 use crate::fonts::FontSet;
@@ -167,6 +167,7 @@ pub(super) enum MeasuredNodeKind {
         children: Vec<PositionedChild>,
     },
     Grid {
+        grid: LaidOutGrid,
         children: Vec<PositionedChild>,
     },
     Layer {
@@ -474,31 +475,13 @@ impl<'a> PageSolver<'a> {
         b: &BoundBox,
         constraints: BoxConstraints,
     ) -> MeasuredNode {
-        let (stroke_top, stroke_right, stroke_bottom, stroke_left) = match b.stroke {
-            None => (Pt::ZERO, Pt::ZERO, Pt::ZERO, Pt::ZERO),
-            Some(BoundBoxStroke::Uniform(side)) => {
-                (side.weight, side.weight, side.weight, side.weight)
-            }
-            Some(BoundBoxStroke::PerSide(sides)) => (
-                sides.top.map_or(Pt::ZERO, |s| s.weight),
-                sides.right.map_or(Pt::ZERO, |s| s.weight),
-                sides.bottom.map_or(Pt::ZERO, |s| s.weight),
-                sides.left.map_or(Pt::ZERO, |s| s.weight),
-            ),
-        };
+        let (stroke_top, stroke_right, stroke_bottom, stroke_left) = b.stroke_weights();
 
         let inset_top = pt_add_non_neg(b.padding.top, stroke_top);
         let inset_right = pt_add_non_neg(b.padding.right, stroke_right);
         let inset_bottom = pt_add_non_neg(b.padding.bottom, stroke_bottom);
         let inset_left = pt_add_non_neg(b.padding.left, stroke_left);
-        let insets_w_f64 = f64::from(b.padding.left.get())
-            + f64::from(stroke_left.get())
-            + f64::from(b.padding.right.get())
-            + f64::from(stroke_right.get());
-        let insets_h_f64 = f64::from(b.padding.top.get())
-            + f64::from(stroke_top.get())
-            + f64::from(b.padding.bottom.get())
-            + f64::from(stroke_bottom.get());
+        let (insets_w_f64, insets_h_f64) = b.insets_f64();
 
         let eff_parent_w = match b.max_width {
             Some(limit) => constraints.width.cap_max(limit),
@@ -1339,7 +1322,7 @@ fn place_node(measured: MeasuredNode, origin: Point, placed: &mut [Option<LaidOu
             }
             LaidOutNodeKind::Row
         }
-        MeasuredNodeKind::Grid { children } => {
+        MeasuredNodeKind::Grid { grid, children } => {
             for child_pos in children {
                 let child_origin = Point {
                     x: pt_add_coord(origin.x, child_pos.dx),
@@ -1347,7 +1330,7 @@ fn place_node(measured: MeasuredNode, origin: Point, placed: &mut [Option<LaidOu
                 };
                 place_node(child_pos.node, child_origin, placed);
             }
-            LaidOutNodeKind::Grid
+            LaidOutNodeKind::Grid(grid)
         }
         MeasuredNodeKind::Layer { children } => {
             for child_pos in children {
@@ -1402,13 +1385,13 @@ pub(super) fn stretch_direct_child_box(
 ) {
     let target = match cross_axis {
         Axis::Vertical => {
-            if bound_box.height.is_some() || bound_box.aspect.is_some() {
+            if bound_box.has_explicit_height() {
                 return;
             }
             container_cross
         }
         Axis::Horizontal => {
-            if bound_box.width.is_some() || bound_box.aspect.is_some() {
+            if bound_box.has_explicit_width() {
                 return;
             }
             match bound_box.max_width {
@@ -1467,8 +1450,8 @@ pub(super) fn stretch_direct_child_box(
 fn is_explicitly_sized(node: &BoundNode, axis: Axis) -> bool {
     match node {
         BoundNode::Box(b) => match axis {
-            Axis::Horizontal => b.width.is_some() || b.aspect.is_some(),
-            Axis::Vertical => b.height.is_some() || b.aspect.is_some(),
+            Axis::Horizontal => b.has_explicit_width(),
+            Axis::Vertical => b.has_explicit_height(),
         },
         BoundNode::Rule(r) => rule_main_axis(r.direction) != axis,
         BoundNode::Stack(_)

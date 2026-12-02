@@ -2,11 +2,13 @@
 
 mod common;
 
+use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::thread;
 
 use f10_core::{
-    CompiledDocument, DiagnosticCode, ErrorCode, F10Error, FontSet, ImageAssets, compile,
+    CompiledDocument, DiagnosticCode, DocumentSummary, ErrorCode, F10Error, FontSet, ImageAssets,
+    MarkdownOptions, MarkdownView, PageSelector, PageSummary, WrapperDisplay, compile,
 };
 use f10_fonts::DEFAULT_LATIN_FONTS;
 use serde_json::{Value, json};
@@ -3055,4 +3057,338 @@ fn s12_scenario_6_dark_photo_scrim_cover_stress_fixture() {
         }));
         assert!(sparsed.outlines().is_some());
     }
+}
+
+#[test]
+fn audit_facade_end_to_end_summary_layout_markdown_filtering_and_determinism() {
+    let fonts_1 = default_latin_fonts();
+    let fonts_2 = default_latin_fonts();
+    let mut images = ImageAssets::new();
+    images.insert("hero_photo", make_jpeg(800, 600));
+
+    let mut themes = standard_themes();
+    themes["light"]["tableStyles"]["compact"] = json!({
+        "cellPadding": { "top": 4.0, "right": 6.0, "bottom": 4.0, "left": 6.0 },
+        "textStyle": "body",
+        "headerBottom": { "type": "solid", "weight": 1.0, "color": "ink" }
+    });
+    themes["dark"] = json!({
+        "colors": { "bg": "#0f172a", "ink": "#f8fafc", "accent": "#38bdf8" },
+        "fonts": { "sans": ["Instrument Sans"], "mono": ["IBM Plex Mono"] },
+        "textStyles": {
+            "body": { "fontRole": "sans", "size": 10.0, "weight": 400, "leading": 14.0, "color": "ink" },
+            "heading": { "fontRole": "sans", "size": 16.0, "weight": 700, "leading": 20.0, "color": "ink" }
+        },
+        "tableStyles": {}
+    });
+
+    let right_table = json!({
+        "type": "table",
+        "tableStyle": "compact",
+        "columns": [
+            { "width": { "type": "pt", "value": 160.0 }, "align": "start" },
+            { "width": { "type": "fr", "weight": 1.0 }, "align": "end" },
+            { "width": { "type": "fr", "weight": 1.0 }, "align": "end" }
+        ],
+        "headers": [{
+            "cells": [
+                { "runs": [{ "type": "text", "text": "Region" }] },
+                { "runs": [{ "type": "text", "text": "FY24" }] },
+                { "runs": [{ "type": "text", "text": "FY25" }] }
+            ]
+        }],
+        "rows": [{
+            "kind": "data",
+            "cells": [
+                { "runs": [{ "type": "text", "text": "EMEA" }] },
+                { "runs": [{ "type": "text", "text": "$84M" }] },
+                { "runs": [{ "type": "text", "text": "$102M" }] }
+            ]
+        }]
+    });
+
+    let page_slide = json!({
+        "type": "page",
+        "id": "consulting-slide",
+        "size": { "width": 960.0, "height": 540.0 },
+        "bookmark": "Operating Summary",
+        "root": {
+            "type": "box",
+            "padding": { "top": 36.0, "right": 36.0, "bottom": 36.0, "left": 36.0 },
+            "align": "stretch",
+            "valign": "stretch",
+            "child": {
+                "type": "grid",
+                "columns": vec![json!({ "type": "fr", "weight": 1.0 }); 12],
+                "rows": vec![json!({ "type": "fr", "weight": 1.0 }); 6],
+                "align": "stretch",
+                "valign": "stretch",
+                "children": [
+                    {
+                        "col": 0,
+                        "row": 0,
+                        "colSpan": 12,
+                        "rowSpan": 1,
+                        "node": {
+                            "type": "box",
+                            "padding": { "top": 8.0, "right": 8.0, "bottom": 8.0, "left": 8.0 },
+                            "stroke": { "bottom": { "weight": 0.5, "color": "ink" } },
+                            "child": {
+                                "type": "text",
+                                "textStyle": "heading",
+                                "runs": [{ "type": "text", "text": "Q4 Operating Performance Across Regions" }]
+                            }
+                        }
+                    },
+                    {
+                        "col": 0,
+                        "row": 1,
+                        "colSpan": 6,
+                        "rowSpan": 5,
+                        "node": {
+                            "type": "box",
+                            "padding": { "top": 10.0, "right": 12.0, "bottom": 10.0, "left": 8.0 },
+                            "stroke": { "right": { "weight": 0.5, "color": "ink" } },
+                            "child": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "Left exhibit panel: North America enterprise software revenue expanded 18.4% YoY on strong net retention." }]
+                            }
+                        }
+                    },
+                    {
+                        "col": 6,
+                        "row": 1,
+                        "colSpan": 6,
+                        "rowSpan": 5,
+                        "node": {
+                            "type": "box",
+                            "padding": { "top": 10.0, "right": 8.0, "bottom": 10.0, "left": 12.0 },
+                            "child": right_table
+                        }
+                    }
+                ]
+            }
+        }
+    });
+
+    let page_cover = json!({
+        "type": "page",
+        "id": "cover-hero",
+        "pageNumber": "A-1",
+        "theme": "dark",
+        "fill": { "type": "solid", "color": "bg" },
+        "root": {
+            "type": "layer",
+            "children": [
+                {
+                    "align": "stretch",
+                    "valign": "stretch",
+                    "node": { "type": "image", "key": "hero_photo", "fit": "cover" }
+                },
+                {
+                    "align": "start",
+                    "valign": "end",
+                    "inset": { "top": 24.0, "right": 24.0, "bottom": 24.0, "left": 24.0 },
+                    "node": {
+                        "type": "text",
+                        "label": "cover-title",
+                        "textStyle": "heading",
+                        "runs": [{ "type": "text", "text": "Annual Strategy Deck" }]
+                    }
+                }
+            ]
+        }
+    });
+
+    let spec = json!({
+        "metadata": { "title": "Board Briefing" },
+        "defaultPageSize": { "width": 595.0, "height": 842.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [
+            page_slide,
+            page_cover,
+            { "type": "page", "id": "notes" }
+        ]
+    });
+    let spec_json = to_json(&spec);
+
+    let compiled_1 = compile(&spec_json, &fonts_1, &images).unwrap();
+    let compiled_2 = compile(&spec_json, &fonts_2, &images).unwrap();
+
+    // Summary public contract & determinism.
+    let summary_1: DocumentSummary = compiled_1.summary();
+    let summary_2: DocumentSummary = compiled_2.summary();
+    assert_eq!(summary_1, summary_2);
+    assert!(summary_1.can_emit_pdf);
+    assert_eq!(summary_1.page_count, 3);
+    assert_eq!(summary_1.error_count, 0);
+    assert_eq!(summary_1.warning_count, 0);
+    let page_2: &PageSummary = &summary_1.pages[1];
+    assert_eq!(page_2.page, NonZeroU32::new(2).unwrap());
+    assert_eq!(page_2.page_id.as_deref(), Some("cover-hero"));
+    assert_eq!(page_2.page_number, "A-1");
+    assert_eq!(page_2.theme, "dark");
+    assert_eq!(summary_1.pages[2].node_count, 0);
+
+    // Clean document emits valid deterministic PDF alongside audit facade.
+    assert_eq!(
+        compiled_1.emit_pdf().unwrap(),
+        compiled_2.emit_pdf().unwrap()
+    );
+
+    // Collapsed vs Expanded layout Markdown determinism & content.
+    let md_collapsed_1 = compiled_1
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+    let md_collapsed_2 = compiled_2
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+    assert_eq!(md_collapsed_1, md_collapsed_2);
+    assert!(md_collapsed_1.starts_with(
+        "# Board Briefing\nPages: 3 | Nodes: 11 | Errors: 0 | Warnings: 0 | Emit PDF: ok\n"
+    ));
+    assert!(md_collapsed_1.contains("| cols: 12x74pt | rows: 6x78pt |"));
+    assert!(md_collapsed_1.contains("[0,1 6x5] `text` [44,124 "));
+    assert!(md_collapsed_1.contains("| slack: +342pt v |"));
+    assert!(md_collapsed_1.contains("[6,1 6x5] `table` [492,124 "));
+    assert!(md_collapsed_1.contains("| compact | 3c x 2r (1h+1b) | cols: 160pt, 2x132pt"));
+    assert!(md_collapsed_1.contains("## Page 2 (`cover-hero`, number=\"A-1\")\n"));
+    assert!(md_collapsed_1.contains("| key=\"hero_photo\" | JPEG 800x600 | fit=cover (cropped)"));
+    assert!(md_collapsed_1.contains("## Page 3 (`notes`)\n"));
+    assert!(md_collapsed_1.ends_with("_(empty)_\n"));
+
+    let md_expanded = compiled_1
+        .to_markdown(
+            MarkdownView::Layout,
+            &MarkdownOptions {
+                pages: Some(vec![PageSelector::Id("consulting-slide".to_owned())]),
+                wrappers: WrapperDisplay::Expanded,
+            },
+        )
+        .unwrap();
+    assert!(md_expanded.contains("- `box` [0,0 960x540pt] | inner: 888x468pt\n"));
+    assert!(md_expanded.contains(
+        "    - [0,1 6x5] `box` [36,114 444x390pt] | inner: 423.5x370pt | slack: +342pt v\n"
+    ));
+    assert!(!md_expanded.contains("## Page 2"));
+
+    // Page filtering deduplication, empty allowlist, and invalid selector fail-fast.
+    let md_filtered = compiled_1
+        .to_markdown(
+            MarkdownView::Layout,
+            &MarkdownOptions {
+                pages: Some(vec![
+                    PageSelector::Id("notes".to_owned()),
+                    PageSelector::Number(NonZeroU32::new(1).unwrap()),
+                    PageSelector::Id("consulting-slide".to_owned()),
+                ]),
+                wrappers: WrapperDisplay::Collapsed,
+            },
+        )
+        .unwrap();
+    let p1 = md_filtered.find("## Page 1 (`consulting-slide`)").unwrap();
+    let p3 = md_filtered.find("## Page 3 (`notes`)").unwrap();
+    assert!(p1 < p3);
+    assert_eq!(md_filtered.matches("## Page 1").count(), 1);
+    assert!(!md_filtered.contains("## Page 2"));
+
+    let md_empty = compiled_1
+        .to_markdown(
+            MarkdownView::Layout,
+            &MarkdownOptions {
+                pages: Some(vec![]),
+                wrappers: WrapperDisplay::Collapsed,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        md_empty,
+        "# Board Briefing\nPages: 3 | Nodes: 11 | Errors: 0 | Warnings: 0 | Emit PDF: ok\n"
+    );
+
+    let bad_err = compiled_1
+        .to_markdown(
+            MarkdownView::Layout,
+            &MarkdownOptions {
+                pages: Some(vec![PageSelector::Number(NonZeroU32::new(99).unwrap())]),
+                wrappers: WrapperDisplay::Collapsed,
+            },
+        )
+        .unwrap_err();
+    assert_eq!(bad_err.code(), ErrorCode::InvalidPageSelector);
+    assert_eq!(bad_err.ast_path(), None);
+}
+
+#[test]
+fn audit_facade_end_to_end_failing_document_blocks_pdf_and_reports_deduplicated_diagnostics() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let spec = json!({
+        "metadata": { "title": "Failing Audit" },
+        "defaultPageSize": { "width": 200.0, "height": 120.0 },
+        "themes": standard_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "p1",
+                "root": {
+                    "type": "box",
+                    "label": "clip-card",
+                    "width": 32.0,
+                    "height": 10.0,
+                    "child": {
+                        "type": "text",
+                        "label": "overflow-copy",
+                        "textStyle": "body",
+                        "runs": [{ "type": "text", "text": "UnbreakableSuperLongIdentifier 中文\nLine2" }]
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "p2",
+                "root": {
+                    "type": "text",
+                    "textStyle": "body",
+                    "runs": [{ "type": "text", "text": "Healthy page" }]
+                }
+            }
+        ]
+    });
+
+    let compiled = compile(&to_json(&spec), &fonts, &images).unwrap();
+    let summary = compiled.summary();
+    assert!(!summary.can_emit_pdf);
+    assert_eq!(summary.error_count, 3);
+    assert_eq!(
+        summary.diagnostics_by_code.get(&DiagnosticCode::Overflow),
+        Some(&2)
+    );
+    assert_eq!(
+        summary
+            .diagnostics_by_code
+            .get(&DiagnosticCode::MissingGlyph),
+        Some(&1)
+    );
+    assert_eq!(
+        compiled.emit_pdf().unwrap_err().code(),
+        ErrorCode::EmitBlocked
+    );
+
+    let md = compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+    assert!(md.starts_with(
+        "# Failing Audit\nPages: 2 | Nodes: 3 | Errors: 3 | Warnings: 0 | Emit PDF: blocked\n\n## Diagnostics\n\n"
+    ));
+    let text_line = md
+        .lines()
+        .find(|line| line.contains("`text` (`overflow-copy`)"))
+        .expect("expected overflow-copy line");
+    assert!(text_line.contains("| overflow: +"));
+    assert!(text_line.contains("| !OVERFLOW, !MISSING_GLYPH |"));
+    assert_eq!(text_line.matches("!OVERFLOW").count(), 1);
 }
