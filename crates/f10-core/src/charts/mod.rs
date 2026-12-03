@@ -3,6 +3,8 @@
 //! Strictly decoupled from `crate::compiler::*`, `krilla`, `parley`, and `usvg`.
 
 pub mod cartesian;
+pub mod marks;
+pub mod multi_scenario_lines;
 pub mod scales;
 pub mod scene;
 pub mod theme;
@@ -11,10 +13,17 @@ pub mod timeline_bars;
 #[cfg(test)]
 mod tests;
 
+use crate::text::FontMeasurer;
+
+pub use crate::spec::{EndLabelMode, SeriesMarker};
 pub use cartesian::{
     CartesianFrameSpec, CartesianPlotContext, ChartLegendLoc, ChartOrientation, LegendEntry,
     LegendSwatch, SolvedPlotBox, ValueDomainMode, render_cartesian_frame,
     render_cartesian_frame_with, solve_plot_box, solve_value_domain,
+};
+pub use marks::{CalloutMark, ChartMark, ReferenceLineMark, collect_mark_domain_values};
+pub use multi_scenario_lines::{
+    LineSeriesInput, MultiScenarioLinesInput, render_multi_scenario_lines,
 };
 pub use scales::{
     BandScale, LinearScale, NiceLinearDomain, compute_explicit_linear_ticks,
@@ -30,6 +39,38 @@ pub use theme::{
     ResolvedChartViewport,
 };
 pub use timeline_bars::{
-    ChartRenderSpec, TIMELINE_BARS_BAND_PADDING, TimelineBarsInput, VALUE_LABEL_HEADROOM_FRACTION,
-    render_chart, render_timeline_bars,
+    TIMELINE_BARS_BAND_PADDING, TimelineBarsInput, VALUE_LABEL_HEADROOM_FRACTION,
+    render_timeline_bars,
 };
+
+/// Bound chart preset union dispatched by `render_chart`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ChartRenderSpec {
+    TimelineBars(TimelineBarsInput),
+    MultiScenarioLines(MultiScenarioLinesInput),
+}
+
+impl ChartRenderSpec {
+    /// Returns the canonical `camelCase` preset name used in JSON and layout Markdown.
+    pub const fn preset_name(&self) -> &'static str {
+        match self {
+            Self::TimelineBars(_) => "timelineBars",
+            Self::MultiScenarioLines(_) => "multiScenarioLines",
+        }
+    }
+}
+
+/// Dispatches any `ChartRenderSpec` variant to its pure-Rust renderer.
+pub fn render_chart(
+    spec: &ChartRenderSpec,
+    viewport: ChartViewport,
+    theme: &ChartTheme,
+    fonts: &dyn FontMeasurer,
+) -> Result<ChartOutput, ChartError> {
+    match spec {
+        ChartRenderSpec::TimelineBars(input) => render_timeline_bars(input, viewport, theme, fonts),
+        ChartRenderSpec::MultiScenarioLines(input) => {
+            render_multi_scenario_lines(input, viewport, theme, fonts)
+        }
+    }
+}

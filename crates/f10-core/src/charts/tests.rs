@@ -6,14 +6,23 @@ use std::num::NonZeroUsize;
 
 use f10_fonts::DEFAULT_LATIN_FONTS;
 
+use crate::charts::marks::{
+    Aabb, Segment2D, segment_interior_overlap_length, segment_intersects_aabb, segments_intersect,
+};
+use crate::charts::multi_scenario_lines::{
+    PavLabelInput, clip_segment_to_value_slab, solve_pav_1d,
+};
+use crate::charts::scene::{TextBoxMetrics, chart_text_aabb};
 use crate::charts::theme::{ChartCompactThresholds, ChartMinPlotSize};
 use crate::charts::{
-    BandScale, CartesianFrameSpec, ChartDiagnostic, ChartError, ChartLegendLoc, ChartMarkerShape,
-    ChartOrientation, ChartPrimitive, ChartRenderSpec, ChartTextAnchor, ChartTextBaseline,
-    ChartTheme, ChartTypography, ChartTypographyScale, ChartViewport, LegendEntry, LegendSwatch,
-    LinearScale, TIMELINE_BARS_BAND_PADDING, TimelineBarsInput, ValueDomainMode,
-    render_cartesian_frame, render_cartesian_frame_with, render_chart, render_timeline_bars,
-    solve_plot_box, solve_value_domain,
+    BandScale, CalloutMark, CartesianFrameSpec, ChartDiagnostic, ChartError, ChartLegendLoc,
+    ChartMark, ChartMarkerShape, ChartOrientation, ChartPrimitive, ChartRenderSpec,
+    ChartTextAnchor, ChartTextBaseline, ChartTheme, ChartTypography, ChartTypographyScale,
+    ChartViewport, EndLabelMode, LegendEntry, LegendSwatch, LineSeriesInput, LinearScale,
+    MultiScenarioLinesInput, PathCommand, ReferenceLineMark, SeriesMarker,
+    TIMELINE_BARS_BAND_PADDING, TimelineBarsInput, ValueDomainMode, collect_mark_domain_values,
+    render_cartesian_frame, render_cartesian_frame_with, render_chart, render_multi_scenario_lines,
+    render_timeline_bars, solve_plot_box, solve_value_domain,
 };
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::fonts::FontSet;
@@ -1024,6 +1033,7 @@ fn base_timeline_bars_input() -> TimelineBarsInput {
         show_values: true,
         legend_loc: None,
         legend_ncol: None,
+        marks: Vec::new(),
     }
 }
 
@@ -1168,6 +1178,7 @@ fn s20_scenario_4_timeline_bars_actual_forecast_negative_headroom_labels_and_yli
         show_values: true,
         legend_loc: None,
         legend_ncol: None,
+        marks: Vec::new(),
     };
     let out_b = render_timeline_bars(&input_b, vp, &theme, &shaper).unwrap();
     assert!(out_b.diagnostics.is_empty());
@@ -1222,6 +1233,7 @@ fn s20_scenario_4_timeline_bars_actual_forecast_negative_headroom_labels_and_yli
         show_values: false,
         legend_loc: None,
         legend_ncol: None,
+        marks: Vec::new(),
     };
     let out_no_vals = render_timeline_bars(&input_c_no_vals, vp, &theme, &shaper).unwrap();
     input_c_no_vals.show_values = true;
@@ -1329,6 +1341,7 @@ fn s20_scenario_4_timeline_bars_actual_forecast_negative_headroom_labels_and_yli
         show_values: true,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
+        marks: Vec::new(),
     };
     let out_e = render_timeline_bars(&input_e, vp, &theme, &shaper).unwrap();
     assert!(out_e.diagnostics.is_empty());
@@ -1394,6 +1407,7 @@ fn s20_scenario_5_chart_level_too_small_collisions_missing_glyph_and_errors() {
         show_values: true,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
+        marks: Vec::new(),
     };
     let narrow_vp = ChartViewport::new(pt(180.0), pt(160.0)).unwrap();
     let out_collide_a = render_timeline_bars(&crowded_input, narrow_vp, &theme, &shaper).unwrap();
@@ -1427,6 +1441,7 @@ fn s20_scenario_5_chart_level_too_small_collisions_missing_glyph_and_errors() {
         show_values: true,
         legend_loc: Some(ChartLegendLoc::UpperRight),
         legend_ncol: None,
+        marks: Vec::new(),
     };
     let vp_leg = ChartViewport::new(pt(240.0), pt(160.0)).unwrap();
     let out_leg = render_timeline_bars(&legend_collide_input, vp_leg, &theme, &shaper).unwrap();
@@ -1451,6 +1466,7 @@ fn s20_scenario_5_chart_level_too_small_collisions_missing_glyph_and_errors() {
         show_values: true,
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
+        marks: Vec::new(),
     };
     let vp_wide = ChartViewport::new(pt(420.0), pt(240.0)).unwrap();
     let out_cjk = render_timeline_bars(&cjk_input, vp_wide, &theme, &shaper).unwrap();
@@ -1534,6 +1550,7 @@ fn s20_regression_bottom_clamped_value_label_collision_with_category_axis_labels
         show_values: true,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
+        marks: Vec::new(),
     };
     let out_neg = render_timeline_bars(&neg_clipped, vp, &theme, &shaper).unwrap();
     assert_eq!(
@@ -1593,6 +1610,7 @@ fn s20_regression_bottom_clamped_value_label_collision_with_category_axis_labels
         show_values: false,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
+        marks: Vec::new(),
     };
     let out_extreme = render_timeline_bars(&extreme_ylim, vp, &theme, &shaper).unwrap();
     assert!(out_extreme.diagnostics.is_empty());
@@ -1663,6 +1681,7 @@ fn s20_regression_top_clamped_clearance_external_legend_and_viewport_bounds_coll
         show_values: true,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
+        marks: Vec::new(),
     };
     let out_plain = render_timeline_bars(&top_clamped_plain, vp_reg, &base_theme, &shaper).unwrap();
     assert!(
@@ -1743,6 +1762,7 @@ fn s20_regression_top_clamped_clearance_external_legend_and_viewport_bounds_coll
         show_values: true,
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
+        marks: Vec::new(),
     };
     let out_auto_top =
         render_timeline_bars(&auto_top_overlap, vp_short, &huge_val_theme, &shaper).unwrap();
@@ -1780,6 +1800,7 @@ fn s20_regression_top_clamped_clearance_external_legend_and_viewport_bounds_coll
         show_values: true,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
+        marks: Vec::new(),
     };
     let out_right = render_timeline_bars(&right_overflow, vp_narrow, &base_theme, &shaper).unwrap();
     assert_eq!(
@@ -1817,6 +1838,7 @@ fn s20_regression_top_clamped_clearance_external_legend_and_viewport_bounds_coll
         show_values: true,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
+        marks: Vec::new(),
     };
     let vp_short_plain = ChartViewport::new(pt(240.0), pt(100.0)).unwrap();
     let out_escape =
@@ -1888,6 +1910,7 @@ fn s20_regression_top_clamped_clearance_external_legend_and_viewport_bounds_coll
         show_values: true,
         legend_loc: Some(ChartLegendLoc::Bottom),
         legend_ncol: None,
+        marks: Vec::new(),
     };
     let vp_bottom = ChartViewport::new(pt(240.0), pt(140.0)).unwrap();
     let out_bottom =
@@ -1906,5 +1929,1553 @@ fn s20_regression_top_clamped_clearance_external_legend_and_viewport_bounds_coll
         out_bottom.diagnostics[0].message.contains("legend"),
         "expected bottom legend collision detail, got `{}`",
         out_bottom.diagnostics[0].message
+    );
+}
+
+fn clipped_children_for_plot(primitives: &[ChartPrimitive], plot_box: Rect) -> &[ChartPrimitive] {
+    primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::ClipRect { rect, children } if *rect == plot_box => {
+                Some(children.as_slice())
+            }
+            _ => None,
+        })
+        .unwrap_or(&[])
+}
+
+fn measure_chart_text_aabb(
+    shaper: &TextShaper<'_>,
+    font_families: &[String],
+    txt: &crate::charts::ChartText,
+) -> Rect {
+    let fam_refs: Vec<&str> = font_families.iter().map(String::as_str).collect();
+    let measured = shaper.measure_text(
+        &txt.content,
+        &TextMeasureStyle {
+            families: &fam_refs,
+            size: txt.size,
+            weight: txt.weight,
+            italic: txt.italic,
+            letter_spacing: Pt::ZERO,
+            tnum: txt.tnum,
+        },
+    );
+    chart_text_aabb(
+        txt.position,
+        txt.anchor,
+        txt.baseline,
+        TextBoxMetrics::from_measured(&measured),
+    )
+    .unwrap()
+}
+
+#[test]
+fn s21_scenario_3_multi_scenario_lines_sparse_curves_markers_halo_and_f64_slab_clip() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(460.0), pt(250.0)).unwrap();
+
+    // 1. Direct unit test of overflow-safe f64 vertical slab clipping.
+    assert_eq!(
+        clip_segment_to_value_slab(0.0, 200.0, 100.0, 300.0, 0.0, 100.0),
+        None
+    );
+    assert_eq!(
+        clip_segment_to_value_slab(0.0, -50.0, 100.0, -10.0, 0.0, 100.0),
+        None
+    );
+    // Exact slope check: (0, -100) -> (100, 300) crossing [0, 100] enters at x=25, exits at x=50.
+    let ((cx0, cv0), (cx1, cv1)) =
+        clip_segment_to_value_slab(0.0, -100.0, 100.0, 300.0, 0.0, 100.0).unwrap();
+    assert!((cx0 - 25.0).abs() < 1e-9 && (cv0 - 0.0).abs() < 1e-9);
+    assert!((cx1 - 50.0).abs() < 1e-9 && (cv1 - 100.0).abs() < 1e-9);
+    // Extreme ±1e308 crossing [-10, 10] both ascending and descending without f64 overflow.
+    let ((ex0, ev0), (ex1, ev1)) =
+        clip_segment_to_value_slab(10.0, -1e308, 110.0, 1e308, -10.0, 10.0).unwrap();
+    assert!((ex0 - 60.0).abs() < 1e-9 && (ev0 - (-10.0)).abs() < 1e-9);
+    assert!((ex1 - 60.0).abs() < 1e-9 && (ev1 - 10.0).abs() < 1e-9);
+    let ((dx0, dv0), (dx1, dv1)) =
+        clip_segment_to_value_slab(10.0, 1e308, 110.0, -1e308, -10.0, 10.0).unwrap();
+    assert!((dx0 - 60.0).abs() < 1e-9 && (dv0 - 10.0).abs() < 1e-9);
+    assert!((dx1 - 60.0).abs() < 1e-9 && (dv1 - (-10.0)).abs() < 1e-9);
+
+    // 2. Branching dataset: Historical ending at FY24, Bull/Base/Bear starting at FY24,
+    // gapped series with None in the middle, isolated single-point series, and SeriesMarker::None series.
+    let input = MultiScenarioLinesInput {
+        categories: ["FY22", "FY23", "FY24", "FY25E", "FY26E"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        series: vec![
+            LineSeriesInput {
+                name: "Historical".to_owned(),
+                values: vec![Some(80.0), Some(92.0), Some(100.0), None, None],
+                color: Some(rgb(30, 41, 59)),
+                line_style: Some(StrokeStyle::Solid),
+                marker: SeriesMarker::Auto, // idx 0 -> Circle
+            },
+            LineSeriesInput {
+                name: "Bull".to_owned(),
+                values: vec![None, None, Some(100.0), Some(130.0), Some(165.0)],
+                color: Some(rgb(16, 185, 129)),
+                line_style: Some(StrokeStyle::Dashed),
+                marker: SeriesMarker::Auto, // idx 1 -> TriangleUp (3-pt Polygon)
+            },
+            LineSeriesInput {
+                name: "Base".to_owned(),
+                values: vec![None, None, Some(100.0), Some(115.0), Some(130.0)],
+                color: Some(rgb(37, 99, 235)),
+                line_style: Some(StrokeStyle::Solid),
+                marker: SeriesMarker::Auto, // idx 2 -> Square (Rect)
+            },
+            LineSeriesInput {
+                name: "Bear".to_owned(),
+                values: vec![None, None, Some(100.0), Some(90.0), Some(75.0)],
+                color: Some(rgb(239, 68, 68)),
+                line_style: Some(StrokeStyle::Dotted),
+                marker: SeriesMarker::Diamond, // explicit override -> 4-pt Polygon
+            },
+            LineSeriesInput {
+                name: "Gapped".to_owned(),
+                values: vec![Some(60.0), Some(68.0), None, Some(58.0), Some(50.0)],
+                color: Some(rgb(139, 92, 246)),
+                line_style: Some(StrokeStyle::Solid),
+                marker: SeriesMarker::None, // omitted markers
+            },
+            LineSeriesInput {
+                name: "Spot".to_owned(),
+                values: vec![None, Some(140.0), None, None, None],
+                color: Some(rgb(245, 158, 11)),
+                line_style: Some(StrokeStyle::Solid),
+                marker: SeriesMarker::Plus, // isolated single point -> 12-pt Polygon, no polyline
+            },
+        ],
+        forecast_start: Some(3),
+        axis_label: Some("Revenue ($M)".to_owned()),
+        value_fmt: Some(ValueFormatSpec::parse("${:.0f}M").unwrap()),
+        y_lim: None,
+        domain_mode: None,
+        end_labels: EndLabelMode::None, // test clean curves/markers without crowded early labels
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+
+    let wrapped = ChartRenderSpec::MultiScenarioLines(input.clone());
+    assert_eq!(wrapped.preset_name(), "multiScenarioLines");
+    let out = render_chart(&wrapped, vp, &theme, &shaper).unwrap();
+    let out_direct = render_multi_scenario_lines(&input, vp, &theme, &shaper).unwrap();
+    assert_eq!(out, out_direct, "render_chart must delegate identically");
+    assert!(
+        out.diagnostics.is_empty(),
+        "expected 0 diagnostics, got {:?}",
+        out.diagnostics
+    );
+
+    let plot = out.scene.plot_box;
+    let clipped = clipped_children_for_plot(&out.scene.primitives, plot);
+
+    // Polylines:
+    // - Historical: 1 path (3 pts)
+    // - Bull: 1 path (3 pts, Dashed)
+    // - Base: 1 path (3 pts)
+    // - Bear: 1 path (3 pts, Dotted)
+    // - Gapped: 2 separate paths (2 pts + 2 pts across None gap!)
+    // - Spot: 0 paths (single isolated point)
+    // Total = 6 Path primitives strictly inside ClipRect { rect: plot_box }.
+    let paths: Vec<_> = clipped
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Path {
+                commands, stroke, ..
+            } => Some((commands, stroke.unwrap())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        paths.len(),
+        6,
+        "expected 6 split polyline paths across sparse/gapped/isolated series, got {}",
+        paths.len()
+    );
+    let gapped_paths: Vec<_> = paths
+        .iter()
+        .filter(|(_, s)| s.color == rgb(139, 92, 246))
+        .collect();
+    assert_eq!(
+        gapped_paths.len(),
+        2,
+        "gapped series must split into 2 disconnected paths across None"
+    );
+    assert!(gapped_paths.iter().all(|(cmds, _)| cmds.len() == 2));
+    assert!(
+        paths.iter().all(|(_, s)| s.color != rgb(245, 158, 11)),
+        "isolated single-point series must emit zero polyline paths"
+    );
+    assert!(
+        paths
+            .iter()
+            .any(|(_, s)| s.color == rgb(16, 185, 129) && s.style == StrokeStyle::Dashed)
+    );
+    assert!(
+        paths
+            .iter()
+            .any(|(_, s)| s.color == rgb(239, 68, 68) && s.style == StrokeStyle::Dotted)
+    );
+
+    // Markers inside ClipRect, all stroked with theme.marker_halo_color:
+    // - Historical (Circle): 3 Circles
+    // - Bull (TriangleUp): 3 3-vertex Polygons
+    // - Base (Square): 3 Rects
+    // - Bear (Diamond): 3 4-vertex Polygons
+    // - Gapped (None): 0 markers with purple fill
+    // - Spot (Plus): 1 12-vertex Polygon
+    let circles: Vec<_> = clipped
+        .iter()
+        .filter(|p| {
+            matches!(
+                p,
+                ChartPrimitive::Circle { fill: Some(c), stroke: Some(st), .. }
+                if *c == rgb(30, 41, 59) && st.color == theme.marker_halo_color
+            )
+        })
+        .collect();
+    assert_eq!(circles.len(), 3);
+
+    let tri_ups: Vec<_> = clipped
+        .iter()
+        .filter(|p| matches!(
+            p,
+            ChartPrimitive::Polygon { points, fill: Some(c), stroke: Some(st) }
+            if points.len() == 3 && *c == rgb(16, 185, 129) && st.color == theme.marker_halo_color
+        ))
+        .collect();
+    assert_eq!(tri_ups.len(), 3);
+
+    let squares: Vec<_> = clipped
+        .iter()
+        .filter(|p| {
+            matches!(
+                p,
+                ChartPrimitive::Rect { fill: Some(c), stroke: Some(st), .. }
+                if *c == rgb(37, 99, 235) && st.color == theme.marker_halo_color
+            )
+        })
+        .collect();
+    assert_eq!(squares.len(), 3);
+
+    let diamonds: Vec<_> = clipped
+        .iter()
+        .filter(|p| matches!(
+            p,
+            ChartPrimitive::Polygon { points, fill: Some(c), stroke: Some(st) }
+            if points.len() == 4 && *c == rgb(239, 68, 68) && st.color == theme.marker_halo_color
+        ))
+        .collect();
+    assert_eq!(diamonds.len(), 3);
+
+    let plus_markers: Vec<_> = clipped
+        .iter()
+        .filter(|p| matches!(
+            p,
+            ChartPrimitive::Polygon { points, fill: Some(c), stroke: Some(st) }
+            if points.len() == 12 && *c == rgb(245, 158, 11) && st.color == theme.marker_halo_color
+        ))
+        .collect();
+    assert_eq!(plus_markers.len(), 1);
+
+    // Gapped series with `SeriesMarker::None` emits ZERO markers anywhere.
+    let gapped_markers = clipped.iter().filter(|p| match p {
+        ChartPrimitive::Circle { fill: Some(c), .. }
+        | ChartPrimitive::Rect { fill: Some(c), .. }
+        | ChartPrimitive::Polygon { fill: Some(c), .. } => *c == rgb(139, 92, 246),
+        _ => false,
+    });
+    assert_eq!(gapped_markers.count(), 0);
+
+    // Zero Path/marker primitives leak outside ClipRect.
+    assert!(!out.scene.primitives.iter().any(|p| matches!(
+        p,
+        ChartPrimitive::Path { .. } | ChartPrimitive::Circle { .. }
+    )));
+
+    // 3. Extreme out-of-range points under explicit `yLim` clip cleanly in f64 without error or drift.
+    let extreme_input = MultiScenarioLinesInput {
+        categories: ["A", "B", "C", "D"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        series: vec![LineSeriesInput {
+            name: "Extreme".to_owned(),
+            values: vec![Some(-1e308), Some(50.0), Some(1e308), Some(200.0)],
+            color: None,
+            line_style: None,
+            marker: SeriesMarker::Circle,
+        }],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: Some((0.0, 100.0)),
+        domain_mode: None,
+        end_labels: EndLabelMode::NameAndValue,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+    let out_ext = render_multi_scenario_lines(&extreme_input, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_ext.diagnostics.is_empty(),
+        "extreme yLim clipped line must produce zero diagnostics, got {:?}",
+        out_ext.diagnostics
+    );
+    let ext_plot = out_ext.scene.plot_box;
+    let ext_clipped = clipped_children_for_plot(&out_ext.scene.primitives, ext_plot);
+    // Only index 1 (`50.0`) is inside `[0.0, 100.0]`, so exactly 1 Circle marker emits.
+    let ext_circles: Vec<_> = ext_clipped
+        .iter()
+        .filter(|p| matches!(p, ChartPrimitive::Circle { .. }))
+        .collect();
+    assert_eq!(ext_circles.len(), 1);
+    // Clipped polyline segments must have all coordinates strictly inside plot_box.
+    let ext_paths: Vec<_> = ext_clipped
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Path { commands, .. } => Some(commands),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ext_paths.len(), 1);
+    for cmd in ext_paths[0] {
+        let pt_pos = match *cmd {
+            PathCommand::MoveTo(p) | PathCommand::LineTo(p) => p,
+            _ => continue,
+        };
+        assert!(pt_pos.x.get() >= ext_plot.x().get() - 1e-3);
+        assert!(pt_pos.x.get() <= ext_plot.x().get() + ext_plot.width().get() + 1e-3);
+        assert!(pt_pos.y.get() >= ext_plot.y().get() - 1e-3);
+        assert!(pt_pos.y.get() <= ext_plot.y().get() + ext_plot.height().get() + 1e-3);
+    }
+}
+
+#[test]
+fn s21_scenario_4_right_pad_pav_1d_relaxation_connectors_early_end_and_legend_suppression() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(440.0), pt(220.0)).unwrap();
+
+    // 1. Direct exact unit tests of `solve_pav_1d`:
+    // Three tightly clustered labels at y = 100, 100.5, 101 with top=5, bot=4, min_gap=2 (sep=11).
+    let clustered_pav = solve_pav_1d(
+        &[
+            PavLabelInput {
+                target_y: 100.0,
+                top_offset: 5.0,
+                bottom_offset: 4.0,
+            },
+            PavLabelInput {
+                target_y: 100.5,
+                top_offset: 5.0,
+                bottom_offset: 4.0,
+            },
+            PavLabelInput {
+                target_y: 101.0,
+                top_offset: 5.0,
+                bottom_offset: 4.0,
+            },
+        ],
+        2.0,
+        10.0,
+        200.0,
+    );
+    assert_eq!(clustered_pav.len(), 3);
+    // L2-optimal mean center is 100.5, so optimal y = [89.5, 100.5, 111.5]!
+    assert!((clustered_pav[0] - 89.5).abs() < 1e-9);
+    assert!((clustered_pav[1] - 100.5).abs() < 1e-9);
+    assert!((clustered_pav[2] - 111.5).abs() < 1e-9);
+
+    // Box-constrained clamping at allowed_top = 10.0 (lo_0 = 15.0):
+    let top_clamped_pav = solve_pav_1d(
+        &[
+            PavLabelInput {
+                target_y: 12.0,
+                top_offset: 5.0,
+                bottom_offset: 4.0,
+            },
+            PavLabelInput {
+                target_y: 13.0,
+                top_offset: 5.0,
+                bottom_offset: 4.0,
+            },
+        ],
+        2.0,
+        10.0,
+        200.0,
+    );
+    assert!((top_clamped_pav[0] - 15.0).abs() < 1e-9);
+    assert!((top_clamped_pav[1] - 26.0).abs() < 1e-9);
+
+    // 2. Clustered terminal values (`100.0`, `100.5`, `101.0`) with default `endLabels: NameAndValue`
+    // and omitted `legendLoc`: measured right_pad keeps labels inside viewport, legend suppressed,
+    // 1D PAV separates strictly >= min_gap (2.0pt) with 0.6pt connectors and 0 collisions.
+    let clustered_input = MultiScenarioLinesInput {
+        categories: ["FY23", "FY24", "FY25E", "FY26E"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        series: vec![
+            LineSeriesInput {
+                name: "Bull Case".to_owned(),
+                values: vec![Some(80.0), Some(90.0), Some(98.0), Some(101.0)],
+                color: Some(rgb(16, 185, 129)),
+                line_style: None,
+                marker: SeriesMarker::Auto,
+            },
+            LineSeriesInput {
+                name: "Base Case".to_owned(),
+                values: vec![Some(80.0), Some(88.0), Some(95.0), Some(100.5)],
+                color: Some(rgb(37, 99, 235)),
+                line_style: None,
+                marker: SeriesMarker::Auto,
+            },
+            LineSeriesInput {
+                name: "Bear Case".to_owned(),
+                values: vec![Some(80.0), Some(85.0), Some(92.0), Some(100.0)],
+                color: Some(rgb(239, 68, 68)),
+                line_style: None,
+                marker: SeriesMarker::Auto,
+            },
+        ],
+        forecast_start: Some(2),
+        axis_label: Some("Index".to_owned()),
+        value_fmt: Some(ValueFormatSpec::parse("{:.1f}").unwrap()),
+        y_lim: None,
+        domain_mode: None,
+        end_labels: EndLabelMode::NameAndValue,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+
+    let out_clustered = render_multi_scenario_lines(&clustered_input, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_clustered.diagnostics.is_empty(),
+        "PAV must cleanly separate clustered endpoint labels, got {:?}",
+        out_clustered.diagnostics
+    );
+
+    let plot = out_clustered.scene.plot_box;
+    let plot_right = plot.x().get() + plot.width().get();
+    // Measured right_pad reserves substantial space on the right for "Bull Case 101.0".
+    assert!(
+        vp.width().get() - plot_right > 60.0,
+        "expected FontMeasurer right_pad > 60pt, got {}",
+        vp.width().get() - plot_right
+    );
+
+    // Default legend suppressed: no standalone "Bull Case" / "Base Case" legend text exists.
+    assert!(
+        !out_clustered
+            .scene
+            .primitives
+            .iter()
+            .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "Bull Case"))
+    );
+
+    // Find all 3 endpoint labels and verify viewport bounds & vertical gap >= 2.0pt.
+    let mut end_label_aabbs: Vec<Rect> = Vec::new();
+    for expected in ["Bull Case 101.0", "Base Case 100.5", "Bear Case 100.0"] {
+        let txt = out_clustered
+            .scene
+            .primitives
+            .iter()
+            .find_map(|p| match p {
+                ChartPrimitive::Text(t) if t.content == expected => Some(t),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing endpoint label `{expected}`"));
+        assert!(txt.position.x.get() > plot_right);
+        let aabb = measure_chart_text_aabb(&shaper, &out_clustered.scene.font_families, txt);
+        assert!(aabb.x().get() >= 0.0 && aabb.x().get() + aabb.width().get() <= vp.width().get());
+        assert!(aabb.y().get() >= 0.0 && aabb.y().get() + aabb.height().get() <= vp.height().get());
+        end_label_aabbs.push(aabb);
+    }
+    end_label_aabbs.sort_by(|a, b| a.y().get().total_cmp(&b.y().get()));
+    for pair in end_label_aabbs.windows(2) {
+        let gap = pair[1].y().get() - (pair[0].y().get() + pair[0].height().get());
+        assert!(
+            gap >= 1.95,
+            "expected PAV vertical separation >= 2.0pt, got {gap}pt"
+        );
+    }
+
+    // Connector lines (`0.6pt` width from `plot_right + 1.5` to `plot_right + 8.0 - 1.5`) must exist for shifted labels.
+    let connectors: Vec<_> = out_clustered
+        .scene
+        .primitives
+        .iter()
+        .filter(|p| {
+            matches!(
+                p,
+                ChartPrimitive::Line { start, end, stroke }
+                if (stroke.width.get() - 0.6).abs() < 1e-3
+                    && (start.x.get() - (plot_right + 1.5)).abs() < 0.05
+                    && (end.x.get() - (plot_right + 6.5)).abs() < 0.05
+            )
+        })
+        .collect();
+    assert!(
+        connectors.len() >= 2,
+        "expected >= 2 connector lines for shifted clustered labels, got {}",
+        connectors.len()
+    );
+
+    // 3. Switching `endLabels: None` activates default `Top` legend with `LegendSwatch::Line { style, marker }`.
+    let mut legend_mode_input = clustered_input.clone();
+    legend_mode_input.end_labels = EndLabelMode::None;
+    let out_legend = render_multi_scenario_lines(&legend_mode_input, vp, &theme, &shaper).unwrap();
+    assert!(out_legend.diagnostics.is_empty());
+    // Plot area expands rightward because right_pad = 0pt when endLabels == None.
+    assert!(
+        out_legend.scene.plot_box.width().get() > plot.width().get() + 50.0,
+        "endLabels: None must reclaim right_pad"
+    );
+    // Top legend renders series names and line swatches above plot_box.y().
+    for name in ["Bull Case", "Base Case", "Bear Case"] {
+        assert!(out_legend.scene.primitives.iter().any(|p| matches!(
+            p,
+            ChartPrimitive::Text(t) if t.content == name && t.position.y.get() < out_legend.scene.plot_box.y().get()
+        )));
+    }
+    let swatch_lines = out_legend
+        .scene
+        .primitives
+        .iter()
+        .filter(|p| {
+            matches!(
+                p,
+                ChartPrimitive::Line { start, end, stroke }
+                if start.y.get() < out_legend.scene.plot_box.y().get()
+                    && ((end.x.get() - start.x.get()) - 16.0).abs() < 0.1
+                    && (stroke.width.get() - 1.5).abs() < 0.05
+            )
+        })
+        .count();
+    assert_eq!(
+        swatch_lines, 3,
+        "expected 3 LegendSwatch::Line swatches in Top legend"
+    );
+
+    // 4. `endLabels: Name` renders name-only endpoint labels; early-ending series label flips below
+    // when near plot_top and uses PAV when multiple series terminate at the same early index.
+    let early_input = MultiScenarioLinesInput {
+        categories: ["FY22", "FY23", "FY24", "FY25E"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        series: vec![
+            LineSeriesInput {
+                name: "Hist A".to_owned(),
+                values: vec![Some(80.0), Some(100.0), None, None],
+                color: Some(rgb(30, 41, 59)),
+                line_style: None,
+                marker: SeriesMarker::Circle,
+            },
+            LineSeriesInput {
+                name: "Hist B".to_owned(),
+                values: vec![Some(78.0), Some(99.5), None, None],
+                color: Some(rgb(100, 116, 139)),
+                line_style: None,
+                marker: SeriesMarker::Square,
+            },
+            LineSeriesInput {
+                name: "Proj".to_owned(),
+                values: vec![None, Some(100.0), Some(100.0), Some(100.0)],
+                color: Some(rgb(37, 99, 235)),
+                line_style: None,
+                marker: SeriesMarker::Diamond,
+            },
+        ],
+        forecast_start: Some(2),
+        axis_label: Some("Revenue".to_owned()),
+        value_fmt: None,
+        y_lim: Some((50.0, 100.0)),
+        domain_mode: None,
+        end_labels: EndLabelMode::Name,
+        legend_loc: Some(ChartLegendLoc::Top), // verifies top_pad keeps "Proj" at plot_top below Top legend!
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+    let out_early = render_multi_scenario_lines(&early_input, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_early.diagnostics.is_empty(),
+        "early-ending PAV + top_pad right-edge label must produce 0 collisions, got {:?}",
+        out_early.diagnostics
+    );
+
+    // 5. Severely undersized height where 9 clustered endpoint labels cannot fit emits CHART_LABEL_COLLISION.
+    let mut many_series = Vec::new();
+    for i in 0..9 {
+        many_series.push(LineSeriesInput {
+            name: format!("S{i}"),
+            values: vec![Some(50.0), Some(50.0 + (i as f64) * 0.1)],
+            color: None,
+            line_style: None,
+            marker: SeriesMarker::Auto,
+        });
+    }
+    let short_crowded = MultiScenarioLinesInput {
+        categories: vec!["Q1".to_owned(), "Q2".to_owned()],
+        series: many_series,
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.1f}").unwrap()),
+        y_lim: None,
+        domain_mode: None,
+        end_labels: EndLabelMode::NameAndValue,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+    // Height 92pt gives plot_box height ~56pt (> min_plot_size 50pt) so NOT CHART_TOO_SMALL,
+    // while 9 labels of ~8.5pt height (~76.5pt) cannot fit -> CHART_LABEL_COLLISION!
+    let vp_short = ChartViewport::new(pt(360.0), pt(92.0)).unwrap();
+    let out_short = render_multi_scenario_lines(&short_crowded, vp_short, &theme, &shaper).unwrap();
+    assert!(
+        out_short
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::ChartLabelCollision && d.severity == Severity::Error),
+        "expected CHART_LABEL_COLLISION when 9 endpoint labels cannot fit in short viewport, got {:?}",
+        out_short.diagnostics
+    );
+}
+
+#[test]
+fn s21_scenario_5_mark_auto_domain_extents_reference_line_and_ylim_clipping() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(420.0), pt(240.0)).unwrap();
+
+    let marks_high = vec![
+        ChartMark::ReferenceLine(ReferenceLineMark {
+            value: 300.0,
+            label: Some("Target 300".to_owned()),
+            color: Some(rgb(220, 38, 38)),
+            line_style: Some(StrokeStyle::Dotted),
+        }),
+        ChartMark::Callout(CalloutMark {
+            category_index: 1,
+            value: 260.0,
+            text: "Stretch".to_owned(),
+            color: None,
+        }),
+    ];
+    assert_eq!(
+        collect_mark_domain_values(&marks_high).unwrap(),
+        vec![300.0, 260.0]
+    );
+
+    // 1. `timelineBars`: marks exceeding primary bar max (140 -> 300) expand auto-domain cleanly.
+    let tb_input = TimelineBarsInput {
+        categories: ["FY22", "FY23", "FY24"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        values: vec![100.0, 120.0, 140.0],
+        forecast_start: None,
+        actual_color: None,
+        forecast_color: None,
+        actual_label: None,
+        forecast_label: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        y_lim: None,
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: marks_high.clone(),
+    };
+    let out_tb = render_timeline_bars(&tb_input, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_tb.diagnostics.is_empty(),
+        "expected 0 diagnostics on timelineBars with marks, got {:?}",
+        out_tb.diagnostics
+    );
+    // Tick "300" must appear because auto-domain expanded to enclose referenceLine(300.0)!
+    assert!(
+        out_tb
+            .scene
+            .primitives
+            .iter()
+            .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "300" && t.anchor == ChartTextAnchor::End)),
+        "expected value tick >= 300 from mark auto-domain extent"
+    );
+    // Reference line must live inside ClipRect with red Dotted 1.0pt stroke spanning full plot width.
+    let tb_plot = out_tb.scene.plot_box;
+    let tb_clipped = clipped_children_for_plot(&out_tb.scene.primitives, tb_plot);
+    let ref_line = tb_clipped.iter().find(|p| {
+        matches!(
+            p,
+            ChartPrimitive::Line { start, end, stroke }
+            if stroke.color == rgb(220, 38, 38)
+                && stroke.style == StrokeStyle::Dotted
+                && (stroke.width.get() - 1.0).abs() < 1e-3
+                && (start.x.get() - tb_plot.x().get()).abs() < 0.05
+                && (end.x.get() - (tb_plot.x().get() + tb_plot.width().get())).abs() < 0.05
+        )
+    });
+    assert!(
+        ref_line.is_some(),
+        "expected clipped Dotted red 1.0pt referenceLine"
+    );
+    // Because referenceLine is at y = plot_top (value == d_max == 300), its label must flip BELOW the line!
+    let ref_lbl = out_tb
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "Target 300" => Some(t),
+            _ => None,
+        })
+        .expect("expected Target 300 label");
+    assert_eq!(ref_lbl.baseline, ChartTextBaseline::Hanging);
+    assert!(ref_lbl.position.y.get() > tb_plot.y().get());
+
+    // 2. `multiScenarioLines`: marks below min (40 vs series 100..130) expand AutoFit domain down to <= 40,
+    // and default referenceLine uses Dashed + theme.reference_line_color (`0.75pt` in compact viewport).
+    let compact_vp = ChartViewport::new(pt(280.0), pt(175.0)).unwrap();
+    let msl_input = MultiScenarioLinesInput {
+        categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
+        series: vec![LineSeriesInput {
+            name: "Core".to_owned(),
+            values: vec![Some(100.0), Some(115.0), Some(130.0)],
+            color: None,
+            line_style: None,
+            marker: SeriesMarker::Circle,
+        }],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        y_lim: None,
+        domain_mode: Some(ValueDomainMode::AutoFit),
+        end_labels: EndLabelMode::NameAndValue,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: vec![ChartMark::ReferenceLine(ReferenceLineMark {
+            value: 40.0,
+            label: Some("Floor".to_owned()),
+            color: None,
+            line_style: None,
+        })],
+    };
+    let out_msl = render_multi_scenario_lines(&msl_input, compact_vp, &theme, &shaper).unwrap();
+    assert!(
+        out_msl.diagnostics.is_empty(),
+        "expected 0 diagnostics, got {:?}",
+        out_msl.diagnostics
+    );
+    let msl_clipped = clipped_children_for_plot(&out_msl.scene.primitives, out_msl.scene.plot_box);
+    assert!(msl_clipped.iter().any(|p| matches!(
+        p,
+        ChartPrimitive::Line { stroke, .. }
+        if stroke.color == theme.reference_line_color
+            && stroke.style == StrokeStyle::Dashed
+            && (stroke.width.get() - 0.75).abs() < 1e-3
+    )));
+    // Minimum Y tick must be <= 40 (and strictly below series min 100) because auto-domain
+    // expanded downward to enclose referenceLine(40.0).
+    let min_msl_tick = out_msl
+        .scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Text(t) if t.anchor == ChartTextAnchor::End && t.tnum => {
+                t.content.parse::<f64>().ok()
+            }
+            _ => None,
+        })
+        .fold(f64::INFINITY, f64::min);
+    assert!(
+        min_msl_tick <= 40.0,
+        "expected AutoFit domain min tick <= 40.0 from referenceLine extent, got {min_msl_tick}"
+    );
+
+    // 3. Under explicit `yLim: (0, 150)`, out-of-range marks (including 1e308 and -1e308) clip away
+    // cleanly without error, clipped lines/dots, or disembodied labels.
+    let clipped_marks_tb = TimelineBarsInput {
+        y_lim: Some((0.0, 150.0)),
+        marks: vec![
+            ChartMark::ReferenceLine(ReferenceLineMark {
+                value: 1e308,
+                label: Some("Ghost High".to_owned()),
+                color: None,
+                line_style: None,
+            }),
+            ChartMark::Callout(CalloutMark {
+                category_index: 1,
+                value: -1e308,
+                text: "Ghost Low".to_owned(),
+                color: None,
+            }),
+        ],
+        ..tb_input
+    };
+    let out_clipped = render_timeline_bars(&clipped_marks_tb, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_clipped.diagnostics.is_empty(),
+        "out-of-range marks under explicit yLim must clip cleanly, got {:?}",
+        out_clipped.diagnostics
+    );
+    assert!(
+        !out_clipped
+            .scene
+            .primitives
+            .iter()
+            .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "Ghost High" || t.content == "Ghost Low")),
+        "out-of-range marks must not emit floating labels"
+    );
+    let out_clipped_plot =
+        clipped_children_for_plot(&out_clipped.scene.primitives, out_clipped.scene.plot_box);
+    assert!(
+        !out_clipped_plot.iter().any(|p| matches!(
+            p,
+            ChartPrimitive::Line { .. } | ChartPrimitive::Circle { .. }
+        )),
+        "out-of-range marks must not emit clipped lines or dots"
+    );
+}
+
+#[test]
+fn s21_scenario_6_callout_obstacle_placement_legend_card_ray_clearance_and_collisions() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+
+    // 1. Direct unit tests for Liang-Barsky ray-AABB, interior overlap, and segment-segment intersection.
+    let box_a = Aabb::from_ltrb(10.0, 10.0, 30.0, 30.0);
+    assert!(segment_intersects_aabb(
+        Segment2D {
+            x1: 0.0,
+            y1: 20.0,
+            x2: 40.0,
+            y2: 20.0
+        },
+        box_a
+    ));
+    assert!(!segment_intersects_aabb(
+        Segment2D {
+            x1: 0.0,
+            y1: 0.0,
+            x2: 40.0,
+            y2: 5.0
+        },
+        box_a
+    ));
+    // Boundary-only grazing segment has 0 interior overlap length.
+    assert_eq!(
+        segment_interior_overlap_length(
+            Segment2D {
+                x1: 0.0,
+                y1: 10.0,
+                x2: 40.0,
+                y2: 10.0
+            },
+            box_a
+        ),
+        0.0
+    );
+    assert!(
+        (segment_interior_overlap_length(
+            Segment2D {
+                x1: 0.0,
+                y1: 20.0,
+                x2: 40.0,
+                y2: 20.0
+            },
+            box_a
+        ) - 20.0)
+            .abs()
+            < 1e-9
+    );
+    assert!(segments_intersect(
+        Segment2D {
+            x1: 0.0,
+            y1: 0.0,
+            x2: 10.0,
+            y2: 10.0
+        },
+        Segment2D {
+            x1: 0.0,
+            y1: 10.0,
+            x2: 10.0,
+            y2: 0.0
+        }
+    ));
+    assert!(!segments_intersect(
+        Segment2D {
+            x1: 0.0,
+            y1: 0.0,
+            x2: 10.0,
+            y2: 0.0
+        },
+        Segment2D {
+            x1: 0.0,
+            y1: 5.0,
+            x2: 10.0,
+            y2: 5.0
+        }
+    ));
+    assert!(segments_intersect(
+        Segment2D {
+            x1: 0.0,
+            y1: 0.0,
+            x2: 10.0,
+            y2: 0.0
+        },
+        Segment2D {
+            x1: 5.0,
+            y1: 0.0,
+            x2: 15.0,
+            y2: 0.0
+        }
+    ));
+
+    // 2. Corner `legend_card_box` + multiple callouts + polyline/marker obstacles:
+    // callouts steer cleanly around legend card, series geometry, and each other with 0 collisions.
+    let vp = ChartViewport::new(pt(460.0), pt(260.0)).unwrap();
+    let accent_red = rgb(220, 38, 38);
+    let msl_callouts = MultiScenarioLinesInput {
+        categories: ["FY22", "FY23", "FY24", "FY25E", "FY26E"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        series: vec![
+            LineSeriesInput {
+                name: "Bull Scenario".to_owned(),
+                values: vec![
+                    Some(80.0),
+                    Some(95.0),
+                    Some(120.0),
+                    Some(150.0),
+                    Some(180.0),
+                ],
+                color: Some(rgb(16, 185, 129)),
+                line_style: None,
+                marker: SeriesMarker::Circle,
+            },
+            LineSeriesInput {
+                name: "Bear Scenario".to_owned(),
+                values: vec![Some(80.0), Some(75.0), Some(70.0), Some(60.0), Some(50.0)],
+                color: Some(rgb(239, 68, 68)),
+                line_style: None,
+                marker: SeriesMarker::Square,
+            },
+        ],
+        forecast_start: Some(3),
+        axis_label: Some("Revenue ($M)".to_owned()),
+        value_fmt: Some(ValueFormatSpec::parse("${:.0f}M").unwrap()),
+        y_lim: Some((20.0, 220.0)),
+        domain_mode: None,
+        end_labels: EndLabelMode::None,
+        legend_loc: Some(ChartLegendLoc::UpperLeft), // corner legend card obstacle!
+        legend_ncol: None,
+        marks: vec![
+            // Anchor right below/near UpperLeft legend card -> must steer around legend_card_box!
+            ChartMark::Callout(CalloutMark {
+                category_index: 1,
+                value: 155.0,
+                text: "Guidance".to_owned(),
+                color: Some(accent_red),
+            }),
+            // Second callout near first -> must also steer clear of first callout & lines!
+            ChartMark::Callout(CalloutMark {
+                category_index: 2,
+                value: 120.0,
+                text: "Inflection".to_owned(),
+                color: None,
+            }),
+        ],
+    };
+
+    let out_ok = render_multi_scenario_lines(&msl_callouts, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_ok.diagnostics.is_empty(),
+        "unobstructed callouts must avoid legend_card_box and series with 0 collisions, got {:?}",
+        out_ok.diagnostics
+    );
+
+    // Find legend card box and callout card boxes and prove strict non-overlap.
+    let legend_card = out_ok
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Rect {
+                rect,
+                fill: Some(f),
+                stroke: Some(s),
+                ..
+            } if *f == theme.legend_card_fill && s.color == theme.legend_card_border => Some(*rect),
+            _ => None,
+        })
+        .expect("expected corner legend card");
+
+    let callout_cards: Vec<Rect> = out_ok
+        .scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Rect {
+                rect,
+                radius,
+                fill: Some(f),
+                stroke: Some(s),
+            } if *f == theme.callout_fill
+                && (*radius == pt(2.0))
+                && (s.width.get() - 0.75).abs() < 1e-3 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        callout_cards.len(),
+        2,
+        "expected 2 rounded unclipped callout cards"
+    );
+    let legend_aabb = Aabb::from_rect(legend_card);
+    for card in &callout_cards {
+        let ca = Aabb::from_rect(*card);
+        assert!(
+            !ca.overlaps(legend_aabb),
+            "callout card {ca:?} must not overlap corner legend card {legend_aabb:?}"
+        );
+    }
+    assert!(
+        !Aabb::from_rect(callout_cards[0]).overlaps(Aabb::from_rect(callout_cards[1])),
+        "multiple callout cards must not overlap each other"
+    );
+
+    // Target dots (`2.5pt` regular + halo) and `0.75pt` leader lines must live inside ClipRect!
+    let clipped_ok = clipped_children_for_plot(&out_ok.scene.primitives, out_ok.scene.plot_box);
+    let target_dots = clipped_ok
+        .iter()
+        .filter(|p| {
+            matches!(
+                p,
+                ChartPrimitive::Circle { radius, stroke: Some(st), .. }
+                if (radius.get() - 2.5).abs() < 1e-3 && st.color == theme.marker_halo_color
+            )
+        })
+        .count();
+    assert_eq!(target_dots, 2, "expected 2 clipped callout target dots");
+    let leaders = clipped_ok
+        .iter()
+        .filter(|p| {
+            matches!(
+                p,
+                ChartPrimitive::Line { stroke, .. } if (stroke.width.get() - 0.75).abs() < 1e-3
+            )
+        })
+        .count();
+    assert_eq!(leaders, 2, "expected 2 clipped callout leader lines");
+
+    // 2b. Ray-AABB leader clearance: when a series line runs horizontally right above a callout
+    // anchor (`value = 100`, line at `value = 112`) so a Tier 1 `N` card itself has zero overlap
+    // with the line while its `N` leader ray WOULD cross the line, the solver must steer away
+    // from `N` (e.g. `E`/`W`/`S`) to achieve `leader_crossings == 0`!
+    let ray_test_input = MultiScenarioLinesInput {
+        categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
+        series: vec![LineSeriesInput {
+            name: "Barrier".to_owned(),
+            values: vec![Some(112.0), Some(112.0), Some(112.0)],
+            color: Some(rgb(37, 99, 235)),
+            line_style: None,
+            marker: SeriesMarker::None,
+        }],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: Some((0.0, 200.0)),
+        domain_mode: None,
+        end_labels: EndLabelMode::None,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![ChartMark::Callout(CalloutMark {
+            category_index: 1,
+            value: 100.0,
+            text: "Clear".to_owned(),
+            color: Some(accent_red),
+        })],
+    };
+    let out_ray = render_multi_scenario_lines(&ray_test_input, vp, &theme, &shaper).unwrap();
+    assert!(out_ray.diagnostics.is_empty());
+    let ray_clipped = clipped_children_for_plot(&out_ray.scene.primitives, out_ray.scene.plot_box);
+    let (leader_start, leader_end) = ray_clipped
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Line { start, end, stroke }
+                if stroke.color == accent_red && (stroke.width.get() - 0.75).abs() < 1e-3 =>
+            {
+                Some((*start, *end))
+            }
+            _ => None,
+        })
+        .expect("expected callout leader line");
+    let barrier_y = ray_clipped
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Path { commands, .. } => match commands.first() {
+                Some(PathCommand::MoveTo(pt)) => Some(pt.y.get()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("expected barrier polyline");
+    // Barrier sits strictly above anchor (`barrier_y < leader_start.y`); leader must NOT cross upward past barrier_y!
+    assert!(barrier_y < leader_start.y.get());
+    assert!(
+        leader_end.y.get() > barrier_y,
+        "callout leader ({:?} -> {:?}) must steer around horizontal barrier at y={barrier_y}pt",
+        leader_start,
+        leader_end
+    );
+
+    // 3. Genuinely overcrowded chart with residual overlap > 0 emits CHART_LABEL_COLLISION.
+    let tight_vp = ChartViewport::new(pt(210.0), pt(135.0)).unwrap();
+    let crowded_callouts = TimelineBarsInput {
+        categories: ["A", "B", "C", "D"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        values: vec![95.0, 95.0, 95.0, 95.0],
+        forecast_start: None,
+        actual_color: None,
+        forecast_color: None,
+        actual_label: None,
+        forecast_label: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        y_lim: Some((0.0, 100.0)),
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![
+            ChartMark::Callout(CalloutMark {
+                category_index: 1,
+                value: 50.0,
+                text: "Long Callout Annotation One".to_owned(),
+                color: None,
+            }),
+            ChartMark::Callout(CalloutMark {
+                category_index: 2,
+                value: 50.0,
+                text: "Long Callout Annotation Two".to_owned(),
+                color: None,
+            }),
+        ],
+    };
+    let out_crowded = render_timeline_bars(&crowded_callouts, tight_vp, &theme, &shaper).unwrap();
+    let collision_diags: Vec<_> = out_crowded
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == DiagnosticCode::ChartLabelCollision && d.severity == Severity::Error)
+        .collect();
+    assert_eq!(
+        collision_diags.len(),
+        1,
+        "overcrowded callouts must emit single CHART_LABEL_COLLISION, got {:?}",
+        out_crowded.diagnostics
+    );
+    assert!(
+        collision_diags[0].message.contains("callout"),
+        "expected callout detail in collision diagnostic, got `{}`",
+        collision_diags[0].message
+    );
+    assert!(
+        collision_diags[0]
+            .message
+            .starts_with("chart value labels overlap ("),
+        "expected S20 value-label prefix when show_values=true, got `{}`",
+        collision_diags[0].message
+    );
+
+    let crowded_no_values = TimelineBarsInput {
+        show_values: false,
+        ..crowded_callouts
+    };
+    let out_crowded_no_vals =
+        render_timeline_bars(&crowded_no_values, tight_vp, &theme, &shaper).unwrap();
+    let no_val_diags: Vec<_> = out_crowded_no_vals
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == DiagnosticCode::ChartLabelCollision && d.severity == Severity::Error)
+        .collect();
+    assert_eq!(no_val_diags.len(), 1);
+    assert!(
+        no_val_diags[0]
+            .message
+            .starts_with("chart labels overlap (")
+            && no_val_diags[0].message.contains("callout"),
+        "expected `chart labels overlap (...)` prefix when show_values=false, got `{}`",
+        no_val_diags[0].message
+    );
+
+    // 4. Deduplicated MISSING_GLYPH across series names, referenceLine label, and callout text.
+    let cjk_msl = MultiScenarioLinesInput {
+        categories: vec!["Q1".to_owned(), "Q2".to_owned()],
+        series: vec![LineSeriesInput {
+            name: "乐观".to_owned(),
+            values: vec![Some(10.0), Some(20.0)],
+            color: None,
+            line_style: None,
+            marker: SeriesMarker::Circle,
+        }],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: None,
+        domain_mode: None,
+        end_labels: EndLabelMode::NameAndValue,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: vec![
+            ChartMark::ReferenceLine(ReferenceLineMark {
+                value: 15.0,
+                label: Some("目标".to_owned()),
+                color: None,
+                line_style: None,
+            }),
+            ChartMark::Callout(CalloutMark {
+                category_index: 1,
+                value: 20.0,
+                text: "峰值".to_owned(),
+                color: None,
+            }),
+        ],
+    };
+    let out_cjk = render_multi_scenario_lines(&cjk_msl, vp, &theme, &shaper).unwrap();
+    let mg: Vec<_> = out_cjk
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == DiagnosticCode::MissingGlyph && d.severity == Severity::Error)
+        .collect();
+    assert_eq!(mg.len(), 1);
+    assert_eq!(
+        mg[0].message, "missing glyphs: U+4E50, U+89C2, U+76EE, U+6807, U+5CF0, U+503C",
+        "expected 6 deduplicated CJK glyphs across series/refLine/callout"
+    );
+
+    // 5. Programmatic ChartError checks for invalid MultiScenarioLinesInput & ChartMark.
+    let mut bad_empty_series = msl_callouts.clone();
+    bad_empty_series.series.clear();
+    assert!(matches!(
+        render_multi_scenario_lines(&bad_empty_series, vp, &theme, &shaper),
+        Err(ChartError::InvalidInput {
+            field: "series",
+            ..
+        })
+    ));
+
+    let mut bad_all_null = msl_callouts.clone();
+    bad_all_null.series[0].values = vec![None; 5];
+    assert!(matches!(
+        render_multi_scenario_lines(&bad_all_null, vp, &theme, &shaper),
+        Err(ChartError::InvalidInput {
+            field: "series",
+            ..
+        })
+    ));
+
+    let mut bad_mark_idx = msl_callouts;
+    bad_mark_idx.marks = vec![ChartMark::Callout(CalloutMark {
+        category_index: 99,
+        value: 100.0,
+        text: "Bad".to_owned(),
+        color: None,
+    })];
+    assert!(matches!(
+        render_multi_scenario_lines(&bad_mark_idx, vp, &theme, &shaper),
+        Err(ChartError::InvalidInput { field: "marks", .. })
+    ));
+}
+
+#[test]
+fn s21_regression_pav_f32_quantization_viewport_bottom_and_bottom_legend_bounds() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+
+    // Tall value font (`37.3pt`) vs tiny tick font (`6.0pt`) causes `plot_bottom + bot_offset`
+    // to clamp against viewport bottom (`h = 120.0`) and against `Bottom` legend (`h = 140.0`).
+    // Feasible PAV placements must NEVER emit spurious `CHART_LABEL_COLLISION` from `f32` rounding.
+    let mut theme = sample_theme();
+    theme.typography.regular.value_size = pt(37.3);
+    theme.typography.compact.value_size = pt(37.3);
+    theme.typography.regular.tick_size = pt(6.0);
+    theme.typography.compact.tick_size = pt(6.0);
+    theme.typography.regular.legend_size = pt(6.0);
+    theme.typography.compact.legend_size = pt(6.0);
+
+    let base_low = MultiScenarioLinesInput {
+        categories: vec!["Q1".to_owned(), "Q2".to_owned()],
+        series: vec![LineSeriesInput {
+            name: "Low".to_owned(),
+            values: vec![Some(50.0), Some(0.0)],
+            color: None,
+            line_style: None,
+            marker: SeriesMarker::Circle,
+        }],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        y_lim: Some((0.0, 100.0)),
+        domain_mode: None,
+        end_labels: EndLabelMode::NameAndValue,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+
+    // 1. Viewport-bottom clamping swept across fractional heights around `120.0pt`.
+    for step in 0..=10 {
+        let h = 118.0 + (step as f32) * 0.5;
+        let vp = ChartViewport::new(pt(420.0), pt(h)).unwrap();
+        let out = render_multi_scenario_lines(&base_low, vp, &theme, &shaper).unwrap();
+        assert!(
+            out.diagnostics.is_empty(),
+            "viewport-bottom PAV clamp at h={h} must emit zero spurious collisions, got {:?}",
+            out.diagnostics
+        );
+    }
+
+    // 2. `Bottom` external legend clamping swept across fractional heights around `140.0pt`.
+    let mut bottom_leg_low = base_low;
+    bottom_leg_low.legend_loc = Some(ChartLegendLoc::Bottom);
+    for step in 0..=10 {
+        let h = 138.0 + (step as f32) * 0.5;
+        let vp = ChartViewport::new(pt(420.0), pt(h)).unwrap();
+        let out = render_multi_scenario_lines(&bottom_leg_low, vp, &theme, &shaper).unwrap();
+        assert!(
+            out.diagnostics.is_empty(),
+            "Bottom-legend PAV clamp at h={h} must emit zero spurious collisions, got {:?}",
+            out.diagnostics
+        );
+    }
+}
+
+#[test]
+fn s21_regression_premeasured_endpoint_missing_glyph_parity_under_chart_too_small() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+
+    // CJK `series[0].name` with default `legendLoc: None` (legend suppressed) and `endLabels: NameAndValue`:
+    // both readable and `CHART_TOO_SMALL` viewports must emit the exact same `MISSING_GLYPH` diagnostic!
+    let cjk_series = MultiScenarioLinesInput {
+        categories: vec!["Q1".to_owned(), "Q2".to_owned()],
+        series: vec![LineSeriesInput {
+            name: "乐观预期".to_owned(),
+            values: vec![Some(10.0), Some(20.0)],
+            color: None,
+            line_style: None,
+            marker: SeriesMarker::Circle,
+        }],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        y_lim: None,
+        domain_mode: None,
+        end_labels: EndLabelMode::NameAndValue,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+
+    let readable_vp = ChartViewport::new(pt(420.0), pt(220.0)).unwrap();
+    let tiny_vp = ChartViewport::new(pt(95.0), pt(65.0)).unwrap();
+
+    let out_readable =
+        render_multi_scenario_lines(&cjk_series, readable_vp, &theme, &shaper).unwrap();
+    let out_tiny = render_multi_scenario_lines(&cjk_series, tiny_vp, &theme, &shaper).unwrap();
+
+    let readable_mg = out_readable
+        .diagnostics
+        .iter()
+        .find(|d| d.code == DiagnosticCode::MissingGlyph)
+        .expect("readable chart must emit MISSING_GLYPH for CJK series name");
+    let tiny_mg = out_tiny
+        .diagnostics
+        .iter()
+        .find(|d| d.code == DiagnosticCode::MissingGlyph)
+        .expect(
+            "CHART_TOO_SMALL chart must also emit MISSING_GLYPH for pre-measured CJK series name",
+        );
+    assert!(
+        out_tiny
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::ChartTooSmall),
+        "expected CHART_TOO_SMALL on tiny viewport"
+    );
+    assert_eq!(
+        tiny_mg.message, readable_mg.message,
+        "MISSING_GLYPH message must have exact parity between readable and CHART_TOO_SMALL viewports"
+    );
+    assert_eq!(
+        tiny_mg.message,
+        "missing glyphs: U+4E50, U+89C2, U+9884, U+671F"
+    );
+}
+
+#[test]
+fn s21_secondary_paths_ref_line_legend_card_flip_and_zero_anchored_domain_mode() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(440.0), pt(240.0)).unwrap();
+
+    // (a) `referenceLine` label strictly below `plot_top` whose `above` candidate overlaps
+    // `UpperRight` `legend_card_box` must flip below (`ChartTextBaseline::Hanging`) and clear it!
+    let base_ref_flip = MultiScenarioLinesInput {
+        categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
+        series: vec![LineSeriesInput {
+            name: "Series Alpha".to_owned(),
+            values: vec![Some(20.0), Some(30.0), Some(40.0)],
+            color: None,
+            line_style: None,
+            marker: SeriesMarker::Circle,
+        }],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        y_lim: Some((0.0, 100.0)),
+        domain_mode: None,
+        end_labels: EndLabelMode::None,
+        legend_loc: Some(ChartLegendLoc::UpperRight),
+        legend_ncol: None,
+        marks: vec![ChartMark::ReferenceLine(ReferenceLineMark {
+            value: 83.0,
+            label: Some("Threshold".to_owned()),
+            color: None,
+            line_style: None,
+        })],
+    };
+    let out_flip = render_multi_scenario_lines(&base_ref_flip, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_flip.diagnostics.is_empty(),
+        "flipped referenceLine label below UpperRight legend card must produce 0 collisions, got {:?}",
+        out_flip.diagnostics
+    );
+    let plot_flip = out_flip.scene.plot_box;
+    let ref_y = clipped_children_for_plot(&out_flip.scene.primitives, plot_flip)
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Line { start, stroke, .. }
+                if stroke.color == theme.reference_line_color =>
+            {
+                Some(start.y.get())
+            }
+            _ => None,
+        })
+        .expect("expected clipped referenceLine");
+    // Prove the referenceLine is strictly far enough below plot_top that `above` would NOT exceed plot_top!
+    assert!(
+        ref_y - plot_flip.y().get() > 20.0,
+        "referenceLine (y={ref_y}) must sit well below plot_top ({}) so flip is driven strictly by UpperRight legend_card_box",
+        plot_flip.y().get()
+    );
+    let ref_txt = out_flip
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "Threshold" => Some(t),
+            _ => None,
+        })
+        .expect("expected Threshold label");
+    assert_eq!(
+        ref_txt.baseline,
+        ChartTextBaseline::Hanging,
+        "referenceLine label overlapping UpperRight legend card must flip below (Hanging)"
+    );
+    assert!(ref_txt.position.y.get() > ref_y);
+
+    // Control: with `legend_loc: None` at the exact same `value: 83.0`, label stays ABOVE (`Alphabetic`)!
+    let mut no_legend_control = base_ref_flip;
+    no_legend_control.legend_loc = Some(ChartLegendLoc::None);
+    let out_ctrl = render_multi_scenario_lines(&no_legend_control, vp, &theme, &shaper).unwrap();
+    assert!(out_ctrl.diagnostics.is_empty());
+    let ctrl_txt = out_ctrl
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "Threshold" => Some(t),
+            _ => None,
+        })
+        .expect("expected control Threshold label");
+    assert_eq!(
+        ctrl_txt.baseline,
+        ChartTextBaseline::Alphabetic,
+        "without UpperRight legend card, referenceLine at 83.0 must stay above (Alphabetic)"
+    );
+
+    // (b) `multiScenarioLines` explicit `domain_mode: Some(ValueDomainMode::ZeroAnchored)` vs default `AutoFit`.
+    let autofit_spec = MultiScenarioLinesInput {
+        categories: ["FY23", "FY24", "FY25"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        series: vec![LineSeriesInput {
+            name: "Revenue".to_owned(),
+            values: vec![Some(80.0), Some(95.0), Some(110.0)],
+            color: None,
+            line_style: None,
+            marker: SeriesMarker::Circle,
+        }],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        y_lim: None,
+        domain_mode: None, // defaults to AutoFit
+        end_labels: EndLabelMode::NameAndValue,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+    let mut zero_anchored_spec = autofit_spec.clone();
+    zero_anchored_spec.domain_mode = Some(ValueDomainMode::ZeroAnchored);
+
+    let min_y_tick = |out: &crate::charts::ChartOutput| -> f64 {
+        out.scene
+            .primitives
+            .iter()
+            .filter_map(|p| match p {
+                ChartPrimitive::Text(t) if t.anchor == ChartTextAnchor::End && t.tnum => {
+                    t.content.parse::<f64>().ok()
+                }
+                _ => None,
+            })
+            .fold(f64::INFINITY, f64::min)
+    };
+
+    let out_auto = render_multi_scenario_lines(&autofit_spec, vp, &theme, &shaper).unwrap();
+    let out_zero = render_multi_scenario_lines(&zero_anchored_spec, vp, &theme, &shaper).unwrap();
+    assert!(out_auto.diagnostics.is_empty());
+    assert!(out_zero.diagnostics.is_empty());
+    assert!(
+        min_y_tick(&out_auto) >= 75.0,
+        "default AutoFit on [80, 110] must not anchor at 0, got min tick {}",
+        min_y_tick(&out_auto)
+    );
+    assert_eq!(
+        min_y_tick(&out_zero),
+        0.0,
+        "explicit ZeroAnchored on [80, 110] must anchor minimum Y tick at 0"
     );
 }

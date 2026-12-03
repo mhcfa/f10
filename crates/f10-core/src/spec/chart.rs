@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::spec::node::StrokeStyle;
+
 /// Placement of the chart legend relative to the plot area.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -13,6 +15,99 @@ pub enum ChartLegendLoc {
     LowerLeft,
     LowerRight,
     None,
+}
+
+/// Series point marker geometry lowered to typed `Circle`/`Rect`/`Polygon` primitives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChartMarkerShape {
+    Circle,
+    TriangleUp,
+    Square,
+    Diamond,
+    TriangleDown,
+    Plus,
+}
+
+/// Series marker configuration (`auto` cycles shapes by series index, `none` omits markers).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SeriesMarker {
+    #[default]
+    Auto,
+    None,
+    Circle,
+    TriangleUp,
+    Square,
+    Diamond,
+    TriangleDown,
+    Plus,
+}
+
+impl SeriesMarker {
+    /// Returns `true` when this marker selection is the default `Auto` mode.
+    pub const fn is_auto(&self) -> bool {
+        match self {
+            Self::Auto => true,
+            Self::None
+            | Self::Circle
+            | Self::TriangleUp
+            | Self::Square
+            | Self::Diamond
+            | Self::TriangleDown
+            | Self::Plus => false,
+        }
+    }
+
+    /// Resolves this marker selection for a 0-based `series_index`.
+    pub const fn resolve(self, series_index: usize) -> Option<ChartMarkerShape> {
+        const CYCLE: [ChartMarkerShape; 6] = [
+            ChartMarkerShape::Circle,
+            ChartMarkerShape::TriangleUp,
+            ChartMarkerShape::Square,
+            ChartMarkerShape::Diamond,
+            ChartMarkerShape::TriangleDown,
+            ChartMarkerShape::Plus,
+        ];
+        match self {
+            Self::Auto => Some(CYCLE[series_index % CYCLE.len()]),
+            Self::None => None,
+            Self::Circle => Some(ChartMarkerShape::Circle),
+            Self::TriangleUp => Some(ChartMarkerShape::TriangleUp),
+            Self::Square => Some(ChartMarkerShape::Square),
+            Self::Diamond => Some(ChartMarkerShape::Diamond),
+            Self::TriangleDown => Some(ChartMarkerShape::TriangleDown),
+            Self::Plus => Some(ChartMarkerShape::Plus),
+        }
+    }
+}
+
+/// Auto-domain anchoring strategy when explicit axis limits are omitted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ValueDomainMode {
+    ZeroAnchored,
+    AutoFit,
+}
+
+/// Direct endpoint label mode for line-series charts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EndLabelMode {
+    #[default]
+    NameAndValue,
+    Name,
+    None,
+}
+
+impl EndLabelMode {
+    /// Returns `true` when this mode is the default `NameAndValue`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::NameAndValue => true,
+            Self::Name | Self::None => false,
+        }
+    }
 }
 
 /// Complete, self-contained chart styling block inside `ThemeSpec.chart`.
@@ -84,6 +179,52 @@ const fn default_show_values() -> bool {
     true
 }
 
+/// Horizontal reference-line overlay mark on the value axis.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReferenceLineMarkSpec {
+    pub value: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line_style: Option<StrokeStyle>,
+}
+
+/// Targeted point callout overlay mark anchored at `(categoryIndex, value)`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CalloutMarkSpec {
+    pub category_index: u32,
+    pub value: f64,
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
+/// Tagged Cartesian chart overlay mark union.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum ChartMarkSpec {
+    ReferenceLine(ReferenceLineMarkSpec),
+    Callout(CalloutMarkSpec),
+}
+
+/// Single named sparse line series inside `MultiScenarioLinesSpec`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LineSeriesSpec {
+    pub name: String,
+    pub values: Vec<Option<f64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line_style: Option<StrokeStyle>,
+    #[serde(default, skip_serializing_if = "SeriesMarker::is_auto")]
+    pub marker: SeriesMarker,
+}
+
 /// Canonical `timelineBars` chart preset specification.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -112,6 +253,34 @@ pub struct TimelineBarsSpec {
     pub legend_loc: Option<ChartLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_ncol: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<ChartMarkSpec>,
+}
+
+/// Canonical `multiScenarioLines` chart preset specification.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MultiScenarioLinesSpec {
+    pub categories: Vec<String>,
+    pub series: Vec<LineSeriesSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forecast_start: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub axis_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_fmt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub y_lim: Option<AxisLimitsSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub domain_mode: Option<ValueDomainMode>,
+    #[serde(default, skip_serializing_if = "EndLabelMode::is_default")]
+    pub end_labels: EndLabelMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legend_loc: Option<ChartLegendLoc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legend_ncol: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<ChartMarkSpec>,
 }
 
 /// Tagged chart preset union embedded inside `ChartNodeSpec`.
@@ -119,6 +288,7 @@ pub struct TimelineBarsSpec {
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum ChartSpec {
     TimelineBars(TimelineBarsSpec),
+    MultiScenarioLines(MultiScenarioLinesSpec),
 }
 
 /// Canonical `chart` layout leaf node.

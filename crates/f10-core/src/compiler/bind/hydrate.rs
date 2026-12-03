@@ -6,7 +6,10 @@ use std::sync::Arc;
 
 use indexmap::{Equivalent, IndexMap};
 
-use crate::charts::{ChartRenderSpec, ChartTheme, TimelineBarsInput};
+use crate::charts::{
+    CalloutMark, ChartMark, ChartRenderSpec, ChartTheme, LineSeriesInput, MultiScenarioLinesInput,
+    ReferenceLineMark, TimelineBarsInput,
+};
 use crate::compiler::bind::table::{bind_table, bind_table_style};
 use crate::compiler::bind::{
     BoundBox, BoundBoxStroke, BoundBoxStrokeSides, BoundChart, BoundDocument, BoundFill,
@@ -16,7 +19,9 @@ use crate::compiler::bind::{
     FontStackId, ImageAssetId,
 };
 use crate::compiler::format_map_key;
-use crate::compiler::ingest::chart::{ValidatedChart, ValidatedChartSpec, ValidatedChartTheme};
+use crate::compiler::ingest::chart::{
+    ValidatedChart, ValidatedChartMark, ValidatedChartSpec, ValidatedChartTheme,
+};
 use crate::compiler::ingest::{
     ValidatedBox, ValidatedBoxStroke, ValidatedDocument, ValidatedFill, ValidatedInline,
     ValidatedLinkTarget, ValidatedList, ValidatedListItem, ValidatedListMarker, ValidatedNode,
@@ -786,6 +791,8 @@ fn bind_chart(
                 )?),
                 None => None,
             };
+            let marks =
+                bind_chart_marks(&tb.marks, theme_id, &theme.colors, spec_path.field("marks"))?;
             ChartRenderSpec::TimelineBars(TimelineBarsInput {
                 categories: tb.categories.clone(),
                 values: tb.values.clone(),
@@ -800,6 +807,49 @@ fn bind_chart(
                 show_values: tb.show_values,
                 legend_loc: tb.legend_loc,
                 legend_ncol: tb.legend_ncol,
+                marks,
+            })
+        }
+        ValidatedChartSpec::MultiScenarioLines(msl) => {
+            let series_path = spec_path.field("series");
+            let mut series = Vec::with_capacity(msl.series.len());
+            for (idx, s) in msl.series.iter().enumerate() {
+                let s_path = series_path.index(idx);
+                let color = match &s.color {
+                    Some(color_spec) => Some(resolve_color(
+                        color_spec,
+                        theme_id,
+                        &theme.colors,
+                        s_path.field("color"),
+                    )?),
+                    None => None,
+                };
+                series.push(LineSeriesInput {
+                    name: s.name.clone(),
+                    values: s.values.clone(),
+                    color,
+                    line_style: s.line_style,
+                    marker: s.marker,
+                });
+            }
+            let marks = bind_chart_marks(
+                &msl.marks,
+                theme_id,
+                &theme.colors,
+                spec_path.field("marks"),
+            )?;
+            ChartRenderSpec::MultiScenarioLines(MultiScenarioLinesInput {
+                categories: msl.categories.clone(),
+                series,
+                forecast_start: msl.forecast_start,
+                axis_label: msl.axis_label.clone(),
+                value_fmt: msl.value_fmt.clone(),
+                y_lim: msl.y_lim,
+                domain_mode: msl.domain_mode,
+                end_labels: msl.end_labels,
+                legend_loc: msl.legend_loc,
+                legend_ncol: msl.legend_ncol,
+                marks,
             })
         }
     };
@@ -808,6 +858,55 @@ fn bind_chart(
         theme: Arc::clone(chart_theme),
         spec,
     })
+}
+
+fn bind_chart_marks(
+    marks: &[ValidatedChartMark],
+    theme_id: &ThemeId,
+    colors: &IndexMap<ColorId, Rgba>,
+    marks_path: PathNode<'_>,
+) -> Result<Vec<ChartMark>, F10Error> {
+    let mut out = Vec::with_capacity(marks.len());
+    for (idx, mark) in marks.iter().enumerate() {
+        let mark_path = marks_path.index(idx);
+        match mark {
+            ValidatedChartMark::ReferenceLine(rl) => {
+                let color = match &rl.color {
+                    Some(color_spec) => Some(resolve_color(
+                        color_spec,
+                        theme_id,
+                        colors,
+                        mark_path.field("color"),
+                    )?),
+                    None => None,
+                };
+                out.push(ChartMark::ReferenceLine(ReferenceLineMark {
+                    value: rl.value,
+                    label: rl.label.clone(),
+                    color,
+                    line_style: rl.line_style,
+                }));
+            }
+            ValidatedChartMark::Callout(co) => {
+                let color = match &co.color {
+                    Some(color_spec) => Some(resolve_color(
+                        color_spec,
+                        theme_id,
+                        colors,
+                        mark_path.field("color"),
+                    )?),
+                    None => None,
+                };
+                out.push(ChartMark::Callout(CalloutMark {
+                    category_index: co.category_index,
+                    value: co.value,
+                    text: co.text.clone(),
+                    color,
+                }));
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn bind_rule(

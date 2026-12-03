@@ -5945,7 +5945,9 @@ fn s20_regression_pass3_chart_error_propagates_invalid_chart_instead_of_swallowi
     let BoundNode::Chart(ref mut bound_chart) = bound.nodes_mut()[1].kind else {
         panic!("expected BoundNode::Chart at node 1");
     };
-    let crate::charts::ChartRenderSpec::TimelineBars(ref mut tb) = bound_chart.spec;
+    let crate::charts::ChartRenderSpec::TimelineBars(ref mut tb) = bound_chart.spec else {
+        panic!("expected ChartRenderSpec::TimelineBars");
+    };
     tb.values.pop();
 
     let err = layout_document(&bound, &fonts).unwrap_err();

@@ -1,4 +1,4 @@
-//! Pure-Rust `timelineBars` vertical bar chart preset and preset dispatch (`render_chart`).
+//! Pure-Rust `timelineBars` vertical bar chart preset.
 
 use std::num::NonZeroUsize;
 
@@ -6,14 +6,16 @@ use crate::charts::cartesian::{
     CartesianFrameSpec, ChartLegendLoc, ChartOrientation, LegendEntry, LegendSwatch,
     ValueDomainMode, render_cartesian_frame_with,
 };
+use crate::charts::marks::{
+    Aabb, ChartMark, SeriesObstacles, collect_mark_domain_values, detect_chart_label_collisions,
+    render_overlay_marks, validate_marks,
+};
 use crate::charts::scales::{normalize_f64_zero, validate_categories};
 use crate::charts::scene::{
-    ChartDiagnostic, ChartError, ChartOutput, ChartPrimitive, ChartText, ChartTextAnchor,
-    ChartTextBaseline, ChartViewport, TextBoxMetrics, chart_text_aabb, pt_from_f64,
-    pt_non_neg_from_f64,
+    ChartError, ChartOutput, ChartPrimitive, ChartText, ChartTextAnchor, ChartTextBaseline,
+    ChartViewport, TextBoxMetrics, chart_text_aabb, pt_from_f64, pt_non_neg_from_f64,
 };
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
-use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::{ValueFormatSpec, format_number};
 use crate::geometry::{Point, Pt, Rect};
 use crate::spec::Rgba;
@@ -68,33 +70,7 @@ pub struct TimelineBarsInput {
     pub show_values: bool,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
-}
-
-/// Bound chart preset union dispatched by `render_chart`.
-#[derive(Debug, Clone, PartialEq)]
-pub enum ChartRenderSpec {
-    TimelineBars(TimelineBarsInput),
-}
-
-impl ChartRenderSpec {
-    /// Returns the canonical `camelCase` preset name used in JSON and layout Markdown.
-    pub const fn preset_name(&self) -> &'static str {
-        match self {
-            Self::TimelineBars(_) => "timelineBars",
-        }
-    }
-}
-
-/// Dispatches any `ChartRenderSpec` variant to its pure-Rust renderer.
-pub fn render_chart(
-    spec: &ChartRenderSpec,
-    viewport: ChartViewport,
-    theme: &ChartTheme,
-    fonts: &dyn FontMeasurer,
-) -> Result<ChartOutput, ChartError> {
-    match spec {
-        ChartRenderSpec::TimelineBars(input) => render_timeline_bars(input, viewport, theme, fonts),
-    }
+    pub marks: Vec<ChartMark>,
 }
 
 /// Renders a vertical zero-anchored `timelineBars` chart at the resolved `viewport`.
@@ -138,6 +114,7 @@ pub fn render_timeline_bars(
     }
     validate_optional_text_label("actual_label", spec.actual_label.as_deref())?;
     validate_optional_text_label("forecast_label", spec.forecast_label.as_deref())?;
+    validate_marks(&spec.marks, spec.categories.len())?;
 
     let extra_domain_values = if spec.y_lim.is_some() {
         Vec::new()
@@ -147,7 +124,9 @@ pub fn render_timeline_bars(
         } else {
             ValueLabelHeadroom::Disabled
         };
-        compute_timeline_bars_headroom(&normalized_values, headroom)?
+        let mut extra = compute_timeline_bars_headroom(&normalized_values, headroom)?;
+        extra.extend(collect_mark_domain_values(&spec.marks)?);
+        extra
     };
 
     let resolved_vp = theme.resolve_viewport(viewport)?;
@@ -205,6 +184,7 @@ pub fn render_timeline_bars(
         };
 
         let mut label_boxes: Vec<Rect> = Vec::new();
+        let mut series_obstacles = SeriesObstacles::default();
 
         for (idx, &val) in normalized_values.iter().enumerate() {
             let bar_x = ctx
@@ -255,6 +235,19 @@ pub fn render_timeline_bars(
                 stroke: None,
             });
 
+            let vis_top = bar_top_f64.clamp(plot_top_f64, plot_bottom_f64);
+            let vis_bot = bar_bot_f64.clamp(plot_top_f64, plot_bottom_f64);
+            let bar_x_f64 = f64::from(bar_x.get());
+            let bar_w_f64 = f64::from(bar_w.get());
+            if vis_bot > vis_top && bar_w_f64 > 0.0 {
+                series_obstacles.rects.push(Aabb::from_ltrb(
+                    bar_x_f64,
+                    vis_top,
+                    bar_x_f64 + bar_w_f64,
+                    vis_bot,
+                ));
+            }
+
             if spec.show_values {
                 let label_text = format_number(val, spec.value_fmt.as_ref())?;
                 let measured = ctx.fonts.measure_text(&label_text, &value_label_style);
@@ -297,13 +290,16 @@ pub fn render_timeline_bars(
             }
         }
 
-        if let Some(collision_diag) = detect_label_collisions(
-            &label_boxes,
-            ctx.resolved_viewport.viewport,
-            ctx.legend_card_box,
-            ctx.external_legend_boxes,
-            ctx.frame_label_boxes,
-        ) {
+        let marks_outcome =
+            render_overlay_marks(ctx, &spec.marks, &label_boxes, &series_obstacles)?;
+        let collision_prefix = if spec.show_values {
+            "chart value labels overlap"
+        } else {
+            "chart labels overlap"
+        };
+        if let Some(collision_diag) =
+            detect_chart_label_collisions(ctx, collision_prefix, &label_boxes, &marks_outcome)
+        {
             ctx.diagnostics.push(collision_diag);
         }
 
@@ -479,115 +475,4 @@ fn build_legend_entries(
         });
     }
     entries
-}
-
-fn rects_overlap(a: Rect, b: Rect) -> bool {
-    let a_left = f64::from(a.x().get());
-    let a_top = f64::from(a.y().get());
-    let a_right = a_left + f64::from(a.width().get());
-    let a_bottom = a_top + f64::from(a.height().get());
-
-    let b_left = f64::from(b.x().get());
-    let b_top = f64::from(b.y().get());
-    let b_right = b_left + f64::from(b.width().get());
-    let b_bottom = b_top + f64::from(b.height().get());
-
-    let overlap_w = a_right.min(b_right) - a_left.max(b_left);
-    let overlap_h = a_bottom.min(b_bottom) - a_top.max(b_top);
-    overlap_w > 0.0 && overlap_h > 0.0
-}
-
-fn rect_exceeds_viewport(rect: Rect, viewport: ChartViewport) -> bool {
-    let left = f64::from(rect.x().get());
-    let top = f64::from(rect.y().get());
-    let right = left + f64::from(rect.width().get());
-    let bottom = top + f64::from(rect.height().get());
-    let vw = f64::from(viewport.width().get());
-    let vh = f64::from(viewport.height().get());
-    left < 0.0 || top < 0.0 || right > vw || bottom > vh
-}
-
-fn detect_label_collisions(
-    label_boxes: &[Rect],
-    viewport: ChartViewport,
-    legend_card_box: Option<Rect>,
-    external_legend_boxes: &[Rect],
-    frame_label_boxes: &[Rect],
-) -> Option<ChartDiagnostic> {
-    let mut label_pairs = 0_usize;
-    for (idx, &left_box) in label_boxes.iter().enumerate() {
-        if let Some(rest) = label_boxes.get(idx + 1..) {
-            for &right_box in rest {
-                if rects_overlap(left_box, right_box) {
-                    label_pairs += 1;
-                }
-            }
-        }
-    }
-
-    let legend_overlaps = label_boxes
-        .iter()
-        .filter(|&&lb| {
-            legend_card_box.is_some_and(|card| rects_overlap(lb, card))
-                || external_legend_boxes
-                    .iter()
-                    .any(|&entry_box| rects_overlap(lb, entry_box))
-        })
-        .count();
-
-    let axis_label_overlaps = label_boxes
-        .iter()
-        .filter(|&&lb| {
-            frame_label_boxes
-                .iter()
-                .any(|&frame_box| rects_overlap(lb, frame_box))
-        })
-        .count();
-
-    let out_of_bounds = label_boxes
-        .iter()
-        .filter(|&&lb| rect_exceeds_viewport(lb, viewport))
-        .count();
-
-    let mut reasons = Vec::new();
-    if label_pairs > 0 {
-        let unit = if label_pairs == 1 { "pair" } else { "pairs" };
-        reasons.push(format!("{label_pairs} overlapping label {unit}"));
-    }
-    if legend_overlaps > 0 {
-        let unit = if legend_overlaps == 1 {
-            "label"
-        } else {
-            "labels"
-        };
-        reasons.push(format!("{legend_overlaps} {unit} overlapping legend"));
-    }
-    if axis_label_overlaps > 0 {
-        let unit = if axis_label_overlaps == 1 {
-            "label"
-        } else {
-            "labels"
-        };
-        reasons.push(format!(
-            "{axis_label_overlaps} {unit} overlapping axis labels"
-        ));
-    }
-    if out_of_bounds > 0 {
-        let unit = if out_of_bounds == 1 {
-            "label"
-        } else {
-            "labels"
-        };
-        reasons.push(format!("{out_of_bounds} {unit} outside chart bounds"));
-    }
-
-    if reasons.is_empty() {
-        return None;
-    }
-
-    Some(ChartDiagnostic {
-        code: DiagnosticCode::ChartLabelCollision,
-        severity: Severity::Error,
-        message: format!("chart value labels overlap ({})", reasons.join(", ")),
-    })
 }
