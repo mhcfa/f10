@@ -2927,7 +2927,9 @@ fn s20_scenario_3_pass2_scoped_chart_theme_and_color_override_binding() {
     );
     assert_eq!(light_chart.theme.actual_color, rgba(0x25, 0x63, 0xeb, 0xff));
     assert_eq!(light_chart.theme.label_color, rgba(0x11, 0x18, 0x27, 0xff));
-    let ChartRenderSpec::TimelineBars(ref light_tb) = light_chart.spec;
+    let ChartRenderSpec::TimelineBars(ref light_tb) = light_chart.spec else {
+        panic!("expected ChartRenderSpec::TimelineBars");
+    };
     assert_eq!(light_tb.actual_color, None);
     assert_eq!(light_tb.forecast_color, None);
 
@@ -2942,7 +2944,9 @@ fn s20_scenario_3_pass2_scoped_chart_theme_and_color_override_binding() {
     assert_eq!(dark_chart.theme.label_color, rgba(0xf8, 0xfa, 0xfc, 0xff));
     assert_eq!(dark_chart.theme.callout_fill, rgba(0x0f, 0x17, 0x2a, 0xff));
     assert_eq!(dark_chart.theme.min_plot_size.width, pt(70.0));
-    let ChartRenderSpec::TimelineBars(ref dark_tb) = dark_chart.spec;
+    let ChartRenderSpec::TimelineBars(ref dark_tb) = dark_chart.spec else {
+        panic!("expected ChartRenderSpec::TimelineBars");
+    };
     // `actualColor: "darkOnly"` resolves against `dark.colors["darkOnly"]` (#22c55e in two_theme_base_doc),
     // `forecastColor: "#38bdf8cc"` resolves to concrete RGBA with alpha 0xcc.
     assert_eq!(dark_tb.actual_color, Some(rgba(0x22, 0xc5, 0x5e, 0xff)));
@@ -2951,4 +2955,189 @@ fn s20_scenario_3_pass2_scoped_chart_theme_and_color_override_binding() {
         dark_tb.legend_loc,
         Some(crate::spec::ChartLegendLoc::UpperLeft)
     );
+}
+
+#[test]
+fn s21_scenario_2_pass2_scoped_multi_scenario_lines_and_marks_color_binding() {
+    use crate::charts::{ChartMark, ChartRenderSpec};
+    use std::sync::Arc;
+
+    let fonts = default_latin_fonts();
+    let mut doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "id": "scenarios",
+            "root": {
+                "type": "stack",
+                "gap": 12.0,
+                "children": [
+                    {
+                        "node": {
+                            "type": "chart",
+                            "label": "light-lines",
+                            "spec": {
+                                "type": "multiScenarioLines",
+                                "categories": ["FY23", "FY24", "FY25E"],
+                                "series": [
+                                    {
+                                        "name": "Base",
+                                        "values": [100.0, 110.0, 120.0],
+                                        "color": "accent"
+                                    },
+                                    {
+                                        "name": "Bear",
+                                        "values": [100.0, 98.0, 95.0]
+                                    }
+                                ],
+                                "marks": [
+                                    {
+                                        "type": "referenceLine",
+                                        "value": 105.0,
+                                        "label": "Target",
+                                        "color": "lightOnly"
+                                    },
+                                    {
+                                        "type": "callout",
+                                        "categoryIndex": 2,
+                                        "value": 120.0,
+                                        "text": "Peak"
+                                    }
+                                ]
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "theme": "dark",
+                            "child": {
+                                "type": "chart",
+                                "label": "dark-lines",
+                                "spec": {
+                                    "type": "multiScenarioLines",
+                                    "categories": ["FY23", "FY24", "FY25E"],
+                                    "series": [
+                                        {
+                                            "name": "Bull",
+                                            "values": [null, 110.0, 140.0],
+                                            "color": "darkOnly",
+                                            "lineStyle": "dashed",
+                                            "marker": "diamond"
+                                        }
+                                    ],
+                                    "marks": [
+                                        {
+                                            "type": "referenceLine",
+                                            "value": 125.0
+                                        },
+                                        {
+                                            "type": "callout",
+                                            "categoryIndex": 2,
+                                            "value": 140.0,
+                                            "text": "Upside",
+                                            "color": "#f59e0bcc"
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    }
+                ]
+            }
+        }
+    ]));
+
+    doc["themes"]["light"]["chart"] = json!({
+        "fontRole": "sans",
+        "series": ["accent", "#10b981"],
+        "actualColor": "accent",
+        "forecastColor": "#93c5fd",
+        "axisColor": "border",
+        "gridColor": "lightOnly",
+        "labelColor": "ink",
+        "mutedLabelColor": "muted",
+        "forecastZoneFill": "#f1f5f9b4",
+        "legendCardFill": "#ffffffeb",
+        "legendCardBorder": "border",
+        "calloutFill": "bg",
+        "referenceLineColor": "muted",
+        "markerHaloColor": "bg",
+        "compactThresholds": { "narrowWidth": 300.0, "shortHeight": 190.0 },
+        "minPlotSize": { "width": 80.0, "height": 50.0 },
+        "typography": {
+            "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+            "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+        }
+    });
+    doc["themes"]["dark"]["chart"] = json!({
+        "fontRole": "mono",
+        "series": ["darkOnly", "#fbbf24"],
+        "actualColor": "ink",
+        "forecastColor": "darkOnly",
+        "axisColor": "border",
+        "gridColor": "border",
+        "labelColor": "ink",
+        "mutedLabelColor": "#94a3b8",
+        "forecastZoneFill": "#1e293b99",
+        "legendCardFill": "#0f172ae6",
+        "legendCardBorder": "border",
+        "calloutFill": "bg",
+        "referenceLineColor": "#94a3b8",
+        "markerHaloColor": "bg",
+        "compactThresholds": { "narrowWidth": 280.0, "shortHeight": 170.0 },
+        "minPlotSize": { "width": 70.0, "height": 45.0 },
+        "typography": {
+            "regular": { "tickSize": 8.0, "axisLabelSize": 8.5, "valueSize": 8.0, "legendSize": 8.0 },
+            "compact": { "tickSize": 6.5, "axisLabelSize": 7.0, "valueSize": 6.5, "legendSize": 6.5 }
+        }
+    });
+
+    let bound_a = bind_value(&doc, &fonts).unwrap();
+    let bound_b = bind_value(&doc, &fonts).unwrap();
+    assert_eq!(bound_a, bound_b);
+
+    let light_theme_chart = bound_a.themes["light"].chart.as_ref().unwrap();
+    let dark_theme_chart = bound_a.themes["dark"].chart.as_ref().unwrap();
+
+    // Node 1: light-lines.
+    let BoundNode::Chart(light_chart) = &bound_a.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected BoundNode::Chart at node 1");
+    };
+    assert!(Arc::ptr_eq(&light_chart.theme, light_theme_chart));
+    assert_eq!(light_chart.spec.preset_name(), "multiScenarioLines");
+    let ChartRenderSpec::MultiScenarioLines(ref light_msl) = light_chart.spec else {
+        panic!("expected MultiScenarioLines");
+    };
+    assert_eq!(
+        light_msl.series[0].color,
+        Some(rgba(0x25, 0x63, 0xeb, 0xff))
+    );
+    assert_eq!(light_msl.series[1].color, None);
+    let ChartMark::ReferenceLine(ref l_rl) = light_msl.marks[0] else {
+        panic!("expected ReferenceLine");
+    };
+    assert_eq!(l_rl.color, Some(rgba(0xe5, 0xe7, 0xeb, 0xff)));
+    let ChartMark::Callout(ref l_co) = light_msl.marks[1] else {
+        panic!("expected Callout");
+    };
+    assert_eq!(l_co.color, None);
+
+    // Node 3: dark-lines inside dark box.
+    let BoundNode::Chart(dark_chart) = &bound_a.node(NodeId::new(3)).unwrap().kind else {
+        panic!("expected BoundNode::Chart at node 3");
+    };
+    assert!(Arc::ptr_eq(&dark_chart.theme, dark_theme_chart));
+    assert_eq!(dark_chart.spec.preset_name(), "multiScenarioLines");
+    let ChartRenderSpec::MultiScenarioLines(ref dark_msl) = dark_chart.spec else {
+        panic!("expected MultiScenarioLines");
+    };
+    assert_eq!(dark_msl.series[0].color, Some(rgba(0x22, 0xc5, 0x5e, 0xff)));
+    let ChartMark::ReferenceLine(ref d_rl) = dark_msl.marks[0] else {
+        panic!("expected ReferenceLine");
+    };
+    assert_eq!(d_rl.color, None);
+    let ChartMark::Callout(ref d_co) = dark_msl.marks[1] else {
+        panic!("expected Callout");
+    };
+    assert_eq!(d_co.color, Some(rgba(0xf5, 0x9e, 0x0b, 0xcc)));
 }

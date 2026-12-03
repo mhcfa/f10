@@ -3,6 +3,7 @@
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::FormatError;
 use crate::geometry::{GeometryError, GeometryErrorKind, Point, Pt, Rect, Size};
+pub use crate::spec::ChartMarkerShape;
 use crate::spec::{Rgba, StrokeStyle};
 use crate::text::MeasuredText;
 
@@ -79,17 +80,6 @@ pub enum PathCommand {
         to: Point,
     },
     Close,
-}
-
-/// Series point marker geometry lowered to typed `Circle`/`Rect`/`Polygon` primitives.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ChartMarkerShape {
-    Circle,
-    TriangleUp,
-    Square,
-    Diamond,
-    TriangleDown,
-    Plus,
 }
 
 /// Horizontal text anchor for `ChartText`.

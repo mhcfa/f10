@@ -17,8 +17,9 @@ use crate::compiler::ingest::validate::{
 use crate::error::F10Error;
 use crate::format::{FormatError, ValueFormatSpec};
 use crate::spec::{
-    ChartLegendLoc, ChartNodeSpec, ChartSpec, ChartThemeSpec, ChartTypographyScaleSpec, ColorId,
-    ColorSpec, FontRoleId, Rgba, ThemeId, TimelineBarsSpec,
+    AxisLimitsSpec, ChartLegendLoc, ChartMarkSpec, ChartNodeSpec, ChartSpec, ChartThemeSpec,
+    ChartTypographyScaleSpec, ColorId, ColorSpec, EndLabelMode, FontRoleId, MultiScenarioLinesSpec,
+    Rgba, SeriesMarker, StrokeStyle, ThemeId, TimelineBarsSpec,
 };
 
 /// Validated Pass 1 chart theme (`ThemeSpec.chart`).
@@ -43,6 +44,41 @@ pub(crate) struct ValidatedChartTheme {
     pub typography: ChartTypography,
 }
 
+/// Validated Pass 1 horizontal reference-line overlay mark.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedReferenceLineMark {
+    pub value: f64,
+    pub label: Option<String>,
+    pub color: Option<ColorSpec>,
+    pub line_style: Option<StrokeStyle>,
+}
+
+/// Validated Pass 1 targeted point callout overlay mark.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedCalloutMark {
+    pub category_index: usize,
+    pub value: f64,
+    pub text: String,
+    pub color: Option<ColorSpec>,
+}
+
+/// Validated Pass 1 Cartesian overlay mark.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ValidatedChartMark {
+    ReferenceLine(ValidatedReferenceLineMark),
+    Callout(ValidatedCalloutMark),
+}
+
+/// Validated Pass 1 sparse line series inside `ValidatedMultiScenarioLines`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedLineSeries {
+    pub name: String,
+    pub values: Vec<Option<f64>>,
+    pub color: Option<ColorSpec>,
+    pub line_style: Option<StrokeStyle>,
+    pub marker: SeriesMarker,
+}
+
 /// Validated Pass 1 `timelineBars` preset specification.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ValidatedTimelineBars {
@@ -59,12 +95,30 @@ pub(crate) struct ValidatedTimelineBars {
     pub show_values: bool,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
+    pub marks: Vec<ValidatedChartMark>,
+}
+
+/// Validated Pass 1 `multiScenarioLines` preset specification.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedMultiScenarioLines {
+    pub categories: Vec<String>,
+    pub series: Vec<ValidatedLineSeries>,
+    pub forecast_start: Option<usize>,
+    pub axis_label: Option<String>,
+    pub value_fmt: Option<ValueFormatSpec>,
+    pub y_lim: Option<(f64, f64)>,
+    pub domain_mode: Option<ValueDomainMode>,
+    pub end_labels: EndLabelMode,
+    pub legend_loc: Option<ChartLegendLoc>,
+    pub legend_ncol: Option<NonZeroUsize>,
+    pub marks: Vec<ValidatedChartMark>,
 }
 
 /// Validated Pass 1 chart preset union.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ValidatedChartSpec {
     TimelineBars(ValidatedTimelineBars),
+    MultiScenarioLines(ValidatedMultiScenarioLines),
 }
 
 /// Validated Pass 1 `chart` leaf node payload.
@@ -271,6 +325,9 @@ pub(super) fn validate_chart(
         ChartSpec::TimelineBars(tb) => {
             ValidatedChartSpec::TimelineBars(validate_timeline_bars(tb, &spec_path, active_theme)?)
         }
+        ChartSpec::MultiScenarioLines(msl) => ValidatedChartSpec::MultiScenarioLines(
+            validate_multi_scenario_lines(msl, &spec_path, active_theme)?,
+        ),
     };
 
     Ok((label, ValidatedChart { spec }))
@@ -281,16 +338,7 @@ fn validate_timeline_bars(
     spec_path: &str,
     active_theme: ActiveTheme<'_>,
 ) -> Result<ValidatedTimelineBars, F10Error> {
-    let categories_path = format!("{spec_path}.categories");
-    if spec.categories.is_empty() {
-        return Err(F10Error::InvalidChart {
-            ast_path: categories_path,
-            reason: "timelineBars `categories` must not be empty".to_owned(),
-        });
-    }
-    for (idx, cat) in spec.categories.iter().enumerate() {
-        validate_non_blank_text(cat, "chart category", &format!("{categories_path}[{idx}]"))?;
-    }
+    validate_categories_list(&spec.categories, "timelineBars", spec_path)?;
 
     let values_path = format!("{spec_path}.values");
     if spec.values.len() != spec.categories.len() {
@@ -308,22 +356,8 @@ fn validate_timeline_bars(
         values.push(validate_finite_f64(val, &format!("{values_path}[{idx}]"))?);
     }
 
-    let forecast_start = match spec.forecast_start {
-        Some(raw) => {
-            let idx = usize::try_from(raw).ok();
-            if idx.is_none_or(|i| i >= spec.categories.len()) {
-                return Err(F10Error::InvalidChart {
-                    ast_path: format!("{spec_path}.forecastStart"),
-                    reason: format!(
-                        "`forecastStart` ({raw}) must be less than `categories` length ({})",
-                        spec.categories.len()
-                    ),
-                });
-            }
-            idx
-        }
-        None => None,
-    };
+    let forecast_start =
+        validate_forecast_start(spec.forecast_start, spec.categories.len(), spec_path)?;
 
     let actual_color = match &spec.actual_color {
         Some(raw) => Some(validate_color_spec(
@@ -377,100 +411,66 @@ fn validate_timeline_bars(
         None => None,
     };
 
+    let marks = validate_chart_marks(&spec.marks, spec.categories.len(), spec_path, active_theme)?;
+    let mark_values = collect_validated_mark_values(&marks);
+
     let y_lim = match spec.y_lim {
-        Some(lim) => {
-            let lim_path = format!("{spec_path}.yLim");
-            let min = validate_finite_f64(lim.min, &format!("{lim_path}.min"))?;
-            let max = validate_finite_f64(lim.max, &format!("{lim_path}.max"))?;
-            if min >= max {
-                return Err(F10Error::InvalidChart {
-                    ast_path: lim_path,
-                    reason: format!(
-                        "`yLim.min` ({min}) must be strictly less than `yLim.max` ({max})"
-                    ),
-                });
-            }
-            if !(max - min).is_finite() {
-                return Err(F10Error::InvalidChart {
-                    ast_path: lim_path,
-                    reason: "`yLim` span overflows finite f64 range".to_owned(),
-                });
-            }
-            for max_ticks in CARTESIAN_MAX_TICK_COUNTS {
-                let domain = solve_value_domain(
-                    &values,
-                    &[],
-                    ValueDomainMode::ZeroAnchored,
-                    Some((min, max)),
-                    max_ticks,
-                )
-                .map_err(|err| F10Error::InvalidChart {
-                    ast_path: lim_path.clone(),
-                    reason: err.to_string(),
-                })?;
-                format_ticks(&domain, value_fmt.as_ref()).map_err(|err| {
-                    F10Error::InvalidChart {
-                        ast_path: lim_path.clone(),
-                        reason: err.to_string(),
-                    }
-                })?;
-            }
-            Some((min, max))
-        }
+        Some(lim) => Some(validate_explicit_ylim(
+            lim,
+            &values,
+            ValueDomainMode::ZeroAnchored,
+            value_fmt.as_ref(),
+            spec_path,
+        )?),
         None => {
             let headroom = if spec.show_values {
                 ValueLabelHeadroom::Enabled
             } else {
                 ValueLabelHeadroom::Disabled
             };
-            let extra = compute_timeline_bars_headroom(&values, headroom).map_err(|err| {
-                F10Error::InvalidChart {
-                    ast_path: values_path.clone(),
-                    reason: err.to_string(),
-                }
-            })?;
-            for max_ticks in CARTESIAN_MAX_TICK_COUNTS {
-                let domain = solve_value_domain(
-                    &values,
-                    &extra,
-                    ValueDomainMode::ZeroAnchored,
-                    None,
-                    max_ticks,
-                )
-                .map_err(|err| F10Error::InvalidChart {
-                    ast_path: values_path.clone(),
-                    reason: err.to_string(),
-                })?;
-                format_ticks(&domain, value_fmt.as_ref()).map_err(|err| {
+            let headroom_extra =
+                compute_timeline_bars_headroom(&values, headroom).map_err(|err| {
                     F10Error::InvalidChart {
                         ast_path: values_path.clone(),
                         reason: err.to_string(),
                     }
                 })?;
+            let mut combined_extra = headroom_extra.clone();
+            combined_extra.extend(mark_values.iter().copied());
+            if let Err(combined_reason) = check_auto_domain_and_ticks(
+                &values,
+                &combined_extra,
+                ValueDomainMode::ZeroAnchored,
+                value_fmt.as_ref(),
+            ) {
+                if mark_values.is_empty() {
+                    return Err(F10Error::InvalidChart {
+                        ast_path: values_path,
+                        reason: combined_reason,
+                    });
+                }
+                // Check values+headroom alone on the error path to attribute ast_path accurately.
+                if let Err(values_reason) = check_auto_domain_and_ticks(
+                    &values,
+                    &headroom_extra,
+                    ValueDomainMode::ZeroAnchored,
+                    value_fmt.as_ref(),
+                ) {
+                    return Err(F10Error::InvalidChart {
+                        ast_path: values_path,
+                        reason: values_reason,
+                    });
+                }
+                return Err(F10Error::InvalidChart {
+                    ast_path: format!("{spec_path}.marks"),
+                    reason: combined_reason,
+                });
             }
             None
         }
     };
 
-    let legend_ncol = match spec.legend_ncol {
-        Some(0) => {
-            return Err(F10Error::InvalidValue {
-                ast_path: format!("{spec_path}.legendNcol"),
-                reason: "chart `legendNcol` must be >= 1".to_owned(),
-            });
-        }
-        Some(raw) => {
-            let ncol = usize::try_from(raw)
-                .ok()
-                .and_then(NonZeroUsize::new)
-                .ok_or_else(|| F10Error::InvalidValue {
-                    ast_path: format!("{spec_path}.legendNcol"),
-                    reason: format!("chart `legendNcol` ({raw}) exceeds platform bounds"),
-                })?;
-            Some(ncol)
-        }
-        None => None,
-    };
+    let legend_ncol = validate_legend_ncol(spec.legend_ncol, spec_path)?;
 
     Ok(ValidatedTimelineBars {
         categories: spec.categories.clone(),
@@ -486,7 +486,368 @@ fn validate_timeline_bars(
         show_values: spec.show_values,
         legend_loc: spec.legend_loc,
         legend_ncol,
+        marks,
     })
+}
+
+fn validate_multi_scenario_lines(
+    spec: &MultiScenarioLinesSpec,
+    spec_path: &str,
+    active_theme: ActiveTheme<'_>,
+) -> Result<ValidatedMultiScenarioLines, F10Error> {
+    validate_categories_list(&spec.categories, "multiScenarioLines", spec_path)?;
+
+    let series_path = format!("{spec_path}.series");
+    if spec.series.is_empty() {
+        return Err(F10Error::InvalidChart {
+            ast_path: series_path,
+            reason: "multiScenarioLines `series` must not be empty".to_owned(),
+        });
+    }
+
+    let mut validated_series = Vec::with_capacity(spec.series.len());
+    let mut all_series_values = Vec::new();
+    for (s_idx, s) in spec.series.iter().enumerate() {
+        let s_path = format!("{series_path}[{s_idx}]");
+        validate_non_blank_text(&s.name, "series name", &format!("{s_path}.name"))?;
+
+        let s_values_path = format!("{s_path}.values");
+        if s.values.len() != spec.categories.len() {
+            return Err(F10Error::InvalidChart {
+                ast_path: s_values_path,
+                reason: format!(
+                    "multiScenarioLines `series[{s_idx}].values` length ({}) must match `categories` length ({})",
+                    s.values.len(),
+                    spec.categories.len()
+                ),
+            });
+        }
+
+        let mut normalized_vals = Vec::with_capacity(s.values.len());
+        let mut non_null_count = 0_usize;
+        for (v_idx, opt_val) in s.values.iter().enumerate() {
+            match opt_val {
+                Some(raw) => {
+                    let val = validate_finite_f64(*raw, &format!("{s_values_path}[{v_idx}]"))?;
+                    normalized_vals.push(Some(val));
+                    all_series_values.push(val);
+                    non_null_count += 1;
+                }
+                None => normalized_vals.push(None),
+            }
+        }
+        if non_null_count == 0 {
+            return Err(F10Error::InvalidChart {
+                ast_path: s_values_path,
+                reason: format!(
+                    "multiScenarioLines `series[{s_idx}].values` must contain at least one non-null value"
+                ),
+            });
+        }
+
+        let color = match &s.color {
+            Some(raw) => Some(validate_color_spec(
+                raw,
+                active_theme.id,
+                &active_theme.theme.colors,
+                &format!("{s_path}.color"),
+            )?),
+            None => None,
+        };
+
+        validated_series.push(ValidatedLineSeries {
+            name: s.name.clone(),
+            values: normalized_vals,
+            color,
+            line_style: s.line_style,
+            marker: s.marker,
+        });
+    }
+
+    let forecast_start =
+        validate_forecast_start(spec.forecast_start, spec.categories.len(), spec_path)?;
+    let axis_label = validate_optional_non_blank_text(
+        spec.axis_label.as_deref(),
+        "axisLabel",
+        &format!("{spec_path}.axisLabel"),
+    )?;
+
+    let value_fmt = match &spec.value_fmt {
+        Some(raw_fmt) => {
+            let fmt_path = format!("{spec_path}.valueFmt");
+            let parsed = parse_value_format_spec(raw_fmt, &fmt_path)?;
+            for (s_idx, s) in validated_series.iter().enumerate() {
+                for (v_idx, opt_val) in s.values.iter().enumerate() {
+                    if let Some(val) = opt_val
+                        && let Err(err) = parsed.format(*val)
+                    {
+                        return Err(F10Error::InvalidChart {
+                            ast_path: format!("{series_path}[{s_idx}].values[{v_idx}]"),
+                            reason: format!("value cannot be formatted with `valueFmt`: {err}"),
+                        });
+                    }
+                }
+            }
+            Some(parsed)
+        }
+        None => None,
+    };
+
+    let marks = validate_chart_marks(&spec.marks, spec.categories.len(), spec_path, active_theme)?;
+    let mark_values = collect_validated_mark_values(&marks);
+    let effective_domain_mode = spec.domain_mode.unwrap_or(ValueDomainMode::AutoFit);
+
+    let y_lim = match spec.y_lim {
+        Some(lim) => Some(validate_explicit_ylim(
+            lim,
+            &all_series_values,
+            effective_domain_mode,
+            value_fmt.as_ref(),
+            spec_path,
+        )?),
+        None => {
+            if let Err(combined_reason) = check_auto_domain_and_ticks(
+                &all_series_values,
+                &mark_values,
+                effective_domain_mode,
+                value_fmt.as_ref(),
+            ) {
+                if mark_values.is_empty() {
+                    return Err(F10Error::InvalidChart {
+                        ast_path: series_path,
+                        reason: combined_reason,
+                    });
+                }
+                // Check series alone on the error path to attribute ast_path accurately.
+                if let Err(series_reason) = check_auto_domain_and_ticks(
+                    &all_series_values,
+                    &[],
+                    effective_domain_mode,
+                    value_fmt.as_ref(),
+                ) {
+                    return Err(F10Error::InvalidChart {
+                        ast_path: series_path,
+                        reason: series_reason,
+                    });
+                }
+                return Err(F10Error::InvalidChart {
+                    ast_path: format!("{spec_path}.marks"),
+                    reason: combined_reason,
+                });
+            }
+            None
+        }
+    };
+
+    let legend_ncol = validate_legend_ncol(spec.legend_ncol, spec_path)?;
+
+    Ok(ValidatedMultiScenarioLines {
+        categories: spec.categories.clone(),
+        series: validated_series,
+        forecast_start,
+        axis_label,
+        value_fmt,
+        y_lim,
+        domain_mode: spec.domain_mode,
+        end_labels: spec.end_labels,
+        legend_loc: spec.legend_loc,
+        legend_ncol,
+        marks,
+    })
+}
+
+fn validate_categories_list(
+    categories: &[String],
+    preset_name: &str,
+    spec_path: &str,
+) -> Result<(), F10Error> {
+    let categories_path = format!("{spec_path}.categories");
+    if categories.is_empty() {
+        return Err(F10Error::InvalidChart {
+            ast_path: categories_path,
+            reason: format!("{preset_name} `categories` must not be empty"),
+        });
+    }
+    for (idx, cat) in categories.iter().enumerate() {
+        validate_non_blank_text(cat, "chart category", &format!("{categories_path}[{idx}]"))?;
+    }
+    Ok(())
+}
+
+fn validate_forecast_start(
+    raw: Option<u32>,
+    category_count: usize,
+    spec_path: &str,
+) -> Result<Option<usize>, F10Error> {
+    match raw {
+        Some(val) => {
+            let idx = usize::try_from(val).ok();
+            if idx.is_none_or(|i| i >= category_count) {
+                return Err(F10Error::InvalidChart {
+                    ast_path: format!("{spec_path}.forecastStart"),
+                    reason: format!(
+                        "`forecastStart` ({val}) must be less than `categories` length ({category_count})"
+                    ),
+                });
+            }
+            Ok(idx)
+        }
+        None => Ok(None),
+    }
+}
+
+fn validate_legend_ncol(
+    raw: Option<u32>,
+    spec_path: &str,
+) -> Result<Option<NonZeroUsize>, F10Error> {
+    match raw {
+        Some(0) => Err(F10Error::InvalidValue {
+            ast_path: format!("{spec_path}.legendNcol"),
+            reason: "chart `legendNcol` must be >= 1".to_owned(),
+        }),
+        Some(val) => {
+            let ncol = usize::try_from(val)
+                .ok()
+                .and_then(NonZeroUsize::new)
+                .ok_or_else(|| F10Error::InvalidValue {
+                    ast_path: format!("{spec_path}.legendNcol"),
+                    reason: format!("chart `legendNcol` ({val}) exceeds platform bounds"),
+                })?;
+            Ok(Some(ncol))
+        }
+        None => Ok(None),
+    }
+}
+
+fn validate_chart_marks(
+    marks: &[ChartMarkSpec],
+    category_count: usize,
+    spec_path: &str,
+    active_theme: ActiveTheme<'_>,
+) -> Result<Vec<ValidatedChartMark>, F10Error> {
+    let marks_path = format!("{spec_path}.marks");
+    let mut out = Vec::with_capacity(marks.len());
+    for (idx, mark) in marks.iter().enumerate() {
+        let mark_path = format!("{marks_path}[{idx}]");
+        match mark {
+            ChartMarkSpec::ReferenceLine(rl) => {
+                let value = validate_finite_f64(rl.value, &format!("{mark_path}.value"))?;
+                let label = validate_optional_non_blank_text(
+                    rl.label.as_deref(),
+                    "referenceLine label",
+                    &format!("{mark_path}.label"),
+                )?;
+                let color = match &rl.color {
+                    Some(raw) => Some(validate_color_spec(
+                        raw,
+                        active_theme.id,
+                        &active_theme.theme.colors,
+                        &format!("{mark_path}.color"),
+                    )?),
+                    None => None,
+                };
+                out.push(ValidatedChartMark::ReferenceLine(
+                    ValidatedReferenceLineMark {
+                        value,
+                        label,
+                        color,
+                        line_style: rl.line_style,
+                    },
+                ));
+            }
+            ChartMarkSpec::Callout(co) => {
+                let category_index = usize::try_from(co.category_index)
+                    .ok()
+                    .filter(|&i| i < category_count)
+                    .ok_or_else(|| F10Error::InvalidChart {
+                        ast_path: format!("{mark_path}.categoryIndex"),
+                        reason: format!(
+                            "`categoryIndex` ({}) must be less than `categories` length ({category_count})",
+                            co.category_index
+                        ),
+                    })?;
+                let value = validate_finite_f64(co.value, &format!("{mark_path}.value"))?;
+                validate_non_blank_text(&co.text, "callout text", &format!("{mark_path}.text"))?;
+                let color = match &co.color {
+                    Some(raw) => Some(validate_color_spec(
+                        raw,
+                        active_theme.id,
+                        &active_theme.theme.colors,
+                        &format!("{mark_path}.color"),
+                    )?),
+                    None => None,
+                };
+                out.push(ValidatedChartMark::Callout(ValidatedCalloutMark {
+                    category_index,
+                    value,
+                    text: co.text.clone(),
+                    color,
+                }));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn collect_validated_mark_values(marks: &[ValidatedChartMark]) -> Vec<f64> {
+    marks
+        .iter()
+        .map(|mark| match mark {
+            ValidatedChartMark::ReferenceLine(rl) => rl.value,
+            ValidatedChartMark::Callout(co) => co.value,
+        })
+        .collect()
+}
+
+fn validate_explicit_ylim(
+    lim: AxisLimitsSpec,
+    domain_values: &[f64],
+    domain_mode: ValueDomainMode,
+    value_fmt: Option<&ValueFormatSpec>,
+    spec_path: &str,
+) -> Result<(f64, f64), F10Error> {
+    let lim_path = format!("{spec_path}.yLim");
+    let min = validate_finite_f64(lim.min, &format!("{lim_path}.min"))?;
+    let max = validate_finite_f64(lim.max, &format!("{lim_path}.max"))?;
+    if min >= max {
+        return Err(F10Error::InvalidChart {
+            ast_path: lim_path,
+            reason: format!("`yLim.min` ({min}) must be strictly less than `yLim.max` ({max})"),
+        });
+    }
+    if !(max - min).is_finite() {
+        return Err(F10Error::InvalidChart {
+            ast_path: lim_path,
+            reason: "`yLim` span overflows finite f64 range".to_owned(),
+        });
+    }
+    for max_ticks in CARTESIAN_MAX_TICK_COUNTS {
+        let domain =
+            solve_value_domain(domain_values, &[], domain_mode, Some((min, max)), max_ticks)
+                .map_err(|err| F10Error::InvalidChart {
+                    ast_path: lim_path.clone(),
+                    reason: err.to_string(),
+                })?;
+        format_ticks(&domain, value_fmt).map_err(|err| F10Error::InvalidChart {
+            ast_path: lim_path.clone(),
+            reason: err.to_string(),
+        })?;
+    }
+    Ok((min, max))
+}
+
+fn check_auto_domain_and_ticks(
+    domain_values: &[f64],
+    extra_values: &[f64],
+    domain_mode: ValueDomainMode,
+    value_fmt: Option<&ValueFormatSpec>,
+) -> Result<(), String> {
+    for max_ticks in CARTESIAN_MAX_TICK_COUNTS {
+        let domain = solve_value_domain(domain_values, extra_values, domain_mode, None, max_ticks)
+            .map_err(|err| err.to_string())?;
+        format_ticks(&domain, value_fmt).map_err(|err| err.to_string())?;
+    }
+    Ok(())
 }
 
 fn parse_value_format_spec(raw: &str, ast_path: &str) -> Result<ValueFormatSpec, F10Error> {

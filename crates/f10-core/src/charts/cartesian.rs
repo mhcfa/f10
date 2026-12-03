@@ -17,7 +17,7 @@ use crate::format::ValueFormatSpec;
 use crate::geometry::{
     GeometryError, GeometryErrorKind, Point, Pt, Rect, format_pt, format_pt_f64,
 };
-pub use crate::spec::ChartLegendLoc;
+pub use crate::spec::{ChartLegendLoc, ValueDomainMode};
 use crate::spec::{Rgba, StrokeStyle};
 use crate::text::{
     FontMeasurer, MeasuredText, MissingGlyph, TextMeasureStyle, format_missing_glyphs_message,
@@ -53,13 +53,6 @@ const SWATCH_LABEL_GAP_PT: f64 = 5.0;
 pub enum ChartOrientation {
     Vertical,
     Horizontal,
-}
-
-/// Auto-domain anchoring strategy when `explicit_lim` is omitted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ValueDomainMode {
-    ZeroAnchored,
-    AutoFit,
 }
 
 /// Swatch symbol rendered alongside a `LegendEntry`.
@@ -232,9 +225,26 @@ pub fn render_cartesian_frame_with<F>(
 where
     F: FnOnce(&mut CartesianPlotContext<'_>) -> Result<(), ChartError>,
 {
+    render_cartesian_frame_with_premeasured(spec, viewport, theme, fonts, &[], render_plot)
+}
+
+/// Renders a Cartesian frame while preserving caller pre-measured `MissingGlyph`s (such as
+/// pre-measured endpoint labels) across both readable and `CHART_TOO_SMALL` viewports.
+pub(crate) fn render_cartesian_frame_with_premeasured<F>(
+    spec: &CartesianFrameSpec,
+    viewport: ChartViewport,
+    theme: &ChartTheme,
+    fonts: &dyn FontMeasurer,
+    premeasured_missing_glyphs: &[MissingGlyph],
+    render_plot: F,
+) -> Result<ChartOutput, ChartError>
+where
+    F: FnOnce(&mut CartesianPlotContext<'_>) -> Result<(), ChartError>,
+{
     let internal = solve_plot_box_internal(spec, viewport, theme, fonts)?;
     let solved = internal.solved;
     let mut missing_glyphs = internal.missing_glyphs;
+    missing_glyphs.extend_from_slice(premeasured_missing_glyphs);
     let mut diagnostics = Vec::new();
 
     if solved.too_small {
@@ -445,6 +455,11 @@ impl ViewportDensity {
             Self::Regular
         }
     }
+}
+
+/// Returns the outer viewport margin (`pad_outer`) used by the Cartesian frame solver.
+pub(crate) const fn frame_outer_pad_pt(resolved: ResolvedChartViewport) -> f64 {
+    FrameSpacing::for_density(ViewportDensity::from_resolved(resolved)).pad_outer
 }
 
 impl FrameSpacing {
