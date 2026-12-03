@@ -2,6 +2,9 @@
   "name": "f10",
   "version": "0.1.0",
   "description": "Programmatic document compiler SDK for f10",
+  "bin": {
+    "f10": "./dist/node/bin.js"
+  },
   "files": [
     "dist",
     "ts/src/wasm-contract.d.ts"
@@ -32,9 +35,10 @@
     "format:check": "oxfmt --check .",
     "build:wasm": "node scripts/build-wasm.mjs",
     "build:wasm:dev": "node scripts/build-wasm.mjs --dev",
-    "build:ts": "tsc -b --force tsconfig.build.node.json",
+    "chmod:bin": "node -e \"import('node:fs').then((fs) => fs.chmodSync('dist/node/bin.js', 0o755))\"",
+    "build:ts": "tsc -b --force tsconfig.build.node.json && pnpm run chmod:bin",
     "build": "pnpm run build:wasm && pnpm run build:ts",
-    "test": "tsc -b tsconfig.build.node.json && vitest run"
+    "test": "tsc -b tsconfig.build.node.json && pnpm run chmod:bin && vitest run"
   },
   "devDependencies": {
     "@types/node": "^22.20.7",
@@ -43,5 +47,8 @@
     "oxlint-tsgolint": "^7.0.2009",
     "typescript": "^5.9.3",
     "vitest": "^3.2.7"
+  },
+  "engines": {
+    "node": ">=22.18.0"
   }
 }

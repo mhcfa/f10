@@ -1,0 +1,331 @@
+import { writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+
+import type { DebugPdfOptions, DocumentSummary, MarkdownOptions } from "../../audit.js";
+import { isF10Error } from "../../errors.js";
+import { loadFonts } from "../fonts.js";
+import { compile } from "../index.js";
+import { formatHelp, parseCliArgs, readPackageVersion } from "./args.js";
+import type { CheckCommand, CheckCommandOutput, CheckFormat, RenderCommand } from "./args.js";
+import {
+  describeError,
+  formatCheckJson,
+  formatEmitBlockedError,
+  formatError,
+  formatRenderStatus,
+  formatSummaryText,
+} from "./format.js";
+import type { CheckJsonOutput } from "./format.js";
+import { loadDocumentInput } from "./input.js";
+
+export type { CheckFormat, CheckJsonOutput };
+
+export interface CliIo {
+  readonly cwd: string;
+  readonly readStdin: () => Promise<string>;
+  readonly writeStdout: (text: string) => void | Promise<void>;
+  readonly writeStdoutBytes: (bytes: Uint8Array) => void | Promise<void>;
+  readonly writeStderr: (text: string) => void | Promise<void>;
+}
+
+/**
+ * Error thrown when CLI output writing fails on disk.
+ */
+export class CliIoError extends Error {
+  override readonly name = "CliIoError";
+}
+
+function readDefaultStdin(): Promise<string> {
+  return new Promise<string>((resolveRead, rejectRead) => {
+    const chunks: Uint8Array[] = [];
+
+    const cleanup = (): void => {
+      process.stdin.off("data", onData);
+      process.stdin.off("end", onEnd);
+      process.stdin.off("error", onError);
+    };
+
+    const onData = (chunk: unknown): void => {
+      if (typeof chunk === "string") {
+        chunks.push(Buffer.from(chunk, "utf8"));
+      } else if (chunk instanceof Uint8Array) {
+        chunks.push(chunk);
+      }
+    };
+
+    const onEnd = (): void => {
+      cleanup();
+      resolveRead(Buffer.concat(chunks).toString("utf8"));
+    };
+
+    const onError = (err: Error): void => {
+      cleanup();
+      rejectRead(err);
+    };
+
+    process.stdin.on("data", onData);
+    process.stdin.once("end", onEnd);
+    process.stdin.once("error", onError);
+  });
+}
+
+type StreamErrorPolicy = "reject" | "absorb";
+type ErrorCleanupMode = "keep-pending-error" | "cleanup-all";
+
+function writeStreamChunk(
+  stream: NodeJS.WritableStream,
+  chunk: string | Uint8Array,
+  errorPolicy: StreamErrorPolicy,
+): Promise<void> {
+  return new Promise<void>((resolveWrite, rejectWrite) => {
+    let settled = false;
+    let writeReturned = false;
+    let needsDrain = false;
+    let writeDone = false;
+    let drained = false;
+
+    const wasAlreadyDestroyed = Reflect.get(stream, "destroyed") === true;
+
+    const cleanupAll = (): void => {
+      stream.off("error", onError);
+      stream.off("drain", onDrain);
+      stream.off("close", onClose);
+    };
+
+    const settleSuccess = (): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanupAll();
+      resolveWrite();
+    };
+
+    const settleError = (err: Error, cleanupMode: ErrorCleanupMode): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      stream.off("drain", onDrain);
+      if (cleanupMode === "cleanup-all" || wasAlreadyDestroyed) {
+        cleanupAll();
+      }
+      if (errorPolicy === "absorb") {
+        resolveWrite();
+      } else {
+        rejectWrite(err);
+      }
+    };
+
+    const maybeFinish = (): void => {
+      if (writeReturned && writeDone && (!needsDrain || drained)) {
+        settleSuccess();
+      }
+    };
+
+    const onError = (err: Error): void => {
+      stream.off("close", onClose);
+      settleError(err, "cleanup-all");
+    };
+
+    const onClose = (): void => {
+      stream.off("error", onError);
+    };
+
+    const onDrain = (): void => {
+      drained = true;
+      maybeFinish();
+    };
+
+    stream.once("error", onError);
+    stream.once("drain", onDrain);
+    stream.once("close", onClose);
+
+    let canContinue = true;
+    try {
+      canContinue = stream.write(chunk, (err) => {
+        if (err !== undefined && err !== null) {
+          settleError(err, "keep-pending-error");
+          return;
+        }
+        writeDone = true;
+        maybeFinish();
+      });
+    } catch (err: unknown) {
+      settleError(err instanceof Error ? err : new Error(String(err)), "cleanup-all");
+      return;
+    }
+
+    writeReturned = true;
+    if (!canContinue) {
+      needsDrain = true;
+    }
+    maybeFinish();
+  });
+}
+
+/**
+ * Creates the default Node process-backed `CliIo` adapter with backpressure-aware stream writes.
+ */
+export function createDefaultCliIo(): CliIo {
+  return {
+    get cwd(): string {
+      return process.cwd();
+    },
+    readStdin: readDefaultStdin,
+    writeStdout: (text: string): Promise<void> => writeStreamChunk(process.stdout, text, "reject"),
+    writeStdoutBytes: (bytes: Uint8Array): Promise<void> =>
+      writeStreamChunk(process.stdout, bytes, "reject"),
+    writeStderr: (text: string): Promise<void> => writeStreamChunk(process.stderr, text, "absorb"),
+  };
+}
+
+function buildMarkdownOptions(
+  output: Extract<CheckCommandOutput, { readonly format: "layout" }>,
+): MarkdownOptions | undefined {
+  if (output.pages === undefined && output.wrappers === undefined) {
+    return undefined;
+  }
+  return {
+    ...(output.pages !== undefined ? { pages: output.pages } : {}),
+    ...(output.wrappers !== undefined ? { wrappers: output.wrappers } : {}),
+  };
+}
+
+function buildDebugPdfOptions(
+  mode: Extract<RenderCommand["mode"], { readonly kind: "debug" }>,
+): DebugPdfOptions | undefined {
+  if (mode.pages === undefined && mode.wrappers === undefined) {
+    return undefined;
+  }
+  return {
+    ...(mode.pages !== undefined ? { pages: mode.pages } : {}),
+    ...(mode.wrappers !== undefined ? { wrappers: mode.wrappers } : {}),
+  };
+}
+
+async function runCheck(cmd: CheckCommand, io: CliIo): Promise<number> {
+  const loaded = await loadDocumentInput(cmd.input, cmd.baseDir, io);
+  let output: string;
+  let hasErrors: boolean;
+
+  const fonts = loadFonts(cmd.fonts, { bundledLatin: cmd.bundledFonts, baseDir: io.cwd });
+  try {
+    const compiled = compile(loaded.document, { fonts, baseDir: loaded.baseDir });
+    try {
+      switch (cmd.output.format) {
+        case "layout":
+          output = compiled.toMarkdown("layout", buildMarkdownOptions(cmd.output));
+          break;
+        case "summary":
+          output = formatSummaryText(compiled.summary(), compiled.diagnostics());
+          break;
+        case "json":
+          output = formatCheckJson(compiled.summary(), compiled.diagnostics());
+          break;
+        default: {
+          const unreachable: never = cmd.output;
+          throw new Error(`unexpected check output format: ${String(unreachable)}`);
+        }
+      }
+      hasErrors = compiled.hasErrors();
+    } finally {
+      compiled.dispose();
+    }
+  } finally {
+    fonts.dispose();
+  }
+
+  await io.writeStdout(output);
+  return hasErrors ? 1 : 0;
+}
+
+async function runRender(cmd: RenderCommand, io: CliIo): Promise<number> {
+  const loaded = await loadDocumentInput(cmd.input, cmd.baseDir, io);
+  let pdfBytes: Uint8Array;
+  let summary: DocumentSummary;
+
+  const fonts = loadFonts(cmd.fonts, { bundledLatin: cmd.bundledFonts, baseDir: io.cwd });
+  try {
+    const compiled = compile(loaded.document, { fonts, baseDir: loaded.baseDir });
+    try {
+      switch (cmd.mode.kind) {
+        case "debug":
+          pdfBytes = compiled.emitDebugPdf(buildDebugPdfOptions(cmd.mode));
+          break;
+        case "strict":
+          try {
+            pdfBytes = compiled.emitPdf();
+          } catch (err: unknown) {
+            if (isF10Error(err) && err.code === "EMIT_BLOCKED") {
+              await io.writeStderr(formatEmitBlockedError(err, compiled.diagnostics()));
+              return 1;
+            }
+            throw err;
+          }
+          break;
+        default: {
+          const unreachable: never = cmd.mode;
+          throw new Error(`unexpected render mode: ${String(unreachable)}`);
+        }
+      }
+      summary = compiled.summary();
+    } finally {
+      compiled.dispose();
+    }
+  } finally {
+    fonts.dispose();
+  }
+
+  const statusLine = formatRenderStatus(cmd.output, pdfBytes.byteLength, summary, cmd.mode.kind);
+
+  if (cmd.output === "-") {
+    await io.writeStdoutBytes(pdfBytes);
+    await io.writeStderr(statusLine);
+    return 0;
+  }
+
+  const resolvedOutputPath = resolve(io.cwd, cmd.output);
+  try {
+    writeFileSync(resolvedOutputPath, pdfBytes);
+  } catch (err: unknown) {
+    throw new CliIoError(
+      `failed to write output file "${cmd.output}" (resolved: "${resolvedOutputPath}"): ${describeError(err)}`,
+      { cause: err },
+    );
+  }
+
+  await io.writeStdout(statusLine);
+  return 0;
+}
+
+/**
+ * Executes the `f10` CLI with explicit `argv` (excluding `node` and script path) and injectable
+ * `CliIo`, returning the strict 3-way exit code (`0`, `1`, or `2`).
+ */
+export async function runCli(argv: readonly string[], io?: CliIo): Promise<number> {
+  const activeIo = io ?? createDefaultCliIo();
+
+  try {
+    const cmd = parseCliArgs(argv);
+    switch (cmd.kind) {
+      case "help":
+        await activeIo.writeStdout(formatHelp(cmd.topic));
+        return 0;
+      case "version":
+        await activeIo.writeStdout(`f10 ${readPackageVersion()}\n`);
+        return 0;
+      case "check":
+        return await runCheck(cmd, activeIo);
+      case "render":
+        return await runRender(cmd, activeIo);
+      default: {
+        const unreachable: never = cmd;
+        throw new Error(`unexpected parsed command: ${String(unreachable)}`);
+      }
+    }
+  } catch (err: unknown) {
+    await activeIo.writeStderr(formatError(err));
+    return 2;
+  }
+}

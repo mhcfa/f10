@@ -1,0 +1,1720 @@
+import { spawn, spawnSync } from "node:child_process";
+import {
+  copyFileSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, relative, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { runInNewContext } from "node:vm";
+
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+
+import {
+  CompiledDocument,
+  F10Error,
+  FontSet,
+  assetFile,
+  box,
+  builtDocument,
+  document,
+  image,
+  isF10Error,
+  page,
+  pageSize,
+  stack,
+  text,
+  theme,
+} from "../src/index.js";
+import type { DocumentInput, DocumentSpec, ThemeSpec } from "../src/index.js";
+import * as browserBarrel from "../src/index.js";
+import { rehydrateF10Error } from "../src/errors.js";
+import { compile, loadFonts } from "../src/node/index.js";
+import * as nodeBarrel from "../src/node/index.js";
+import {
+  CliUsageError,
+  formatHelp,
+  parseCliArgs,
+  parsePageSelector,
+  readPackageVersion,
+} from "../src/node/cli/args.js";
+import {
+  describeError,
+  formatCheckJson,
+  formatDiagnosticLine,
+  formatEmitBlockedError,
+  formatError,
+  formatRenderStatus,
+  formatSummaryText,
+} from "../src/node/cli/format.js";
+import type { CheckJsonOutput } from "../src/node/cli/format.js";
+import { runCli } from "../src/node/cli/index.js";
+import type { CliIo } from "../src/node/cli/index.js";
+import { CliInputError, loadDocumentInput } from "../src/node/cli/input.js";
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const DIST_INDEX_URL = pathToFileURL(resolve(REPO_ROOT, "dist/index.js")).href;
+const DIST_BIN_PATH = resolve(REPO_ROOT, "dist/node/bin.js");
+const FONTS_DIR = resolve(REPO_ROOT, "crates/f10-fonts/fonts");
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function readRootPackageMeta(): {
+  readonly name: string;
+  readonly version: string;
+  readonly binF10?: string;
+} {
+  const parsed: unknown = JSON.parse(readFileSync(resolve(REPO_ROOT, "package.json"), "utf8"));
+  if (!isRecord(parsed)) {
+    throw new Error("expected package.json to be a JSON object");
+  }
+  const name = parsed.name;
+  const version = parsed.version;
+  if (typeof name !== "string" || typeof version !== "string") {
+    throw new Error("expected package.json name and version strings");
+  }
+  const bin = parsed.bin;
+  const binF10 = isRecord(bin) && typeof bin.f10 === "string" ? bin.f10 : undefined;
+  return { name, version, ...(binF10 !== undefined ? { binF10 } : {}) };
+}
+
+function isCheckJsonOutput(value: unknown): value is CheckJsonOutput {
+  return isRecord(value) && isRecord(value.summary) && Array.isArray(value.diagnostics);
+}
+
+function parseCheckJsonOutput(raw: string): CheckJsonOutput {
+  const parsed: unknown = JSON.parse(raw);
+  if (!isCheckJsonOutput(parsed)) {
+    throw new Error("expected CheckJsonOutput with summary object and diagnostics array");
+  }
+  return parsed;
+}
+
+const PACKAGE_JSON = readRootPackageMeta();
+
+const VALID_PNG_1X1 = new Uint8Array([
+  137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0,
+  0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 144, 240, 152, 0, 0, 1, 108, 0,
+  241, 91, 53, 52, 97, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+]);
+
+const VALID_SVG_MARK =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" fill="#1D4ED8"/></svg>';
+
+const PDF_HEADER = "%PDF-1.7";
+
+interface CapturedRun {
+  readonly exitCode: number;
+  readonly stdout: string;
+  readonly stdoutBytes: Uint8Array;
+  readonly stderr: string;
+}
+
+function pdfHeaderOf(bytes: Uint8Array): string {
+  return new TextDecoder().decode(bytes.subarray(0, 8));
+}
+
+function makeTestTheme(): ThemeSpec {
+  return theme({
+    colors: {
+      canvas: "#FFFFFF",
+      ink: "#0F172A",
+      muted: "#475569",
+      accent: "#1D4ED8",
+    },
+    fonts: {
+      sans: ["Instrument Sans"],
+      mono: ["IBM Plex Mono"],
+    },
+    textStyles: {
+      title: {
+        fontRole: "sans",
+        size: 18,
+        weight: 700,
+        leading: 24,
+        color: "ink",
+      },
+      body: {
+        fontRole: "sans",
+        size: 11,
+        weight: 400,
+        leading: 16,
+        color: "ink",
+      },
+      mono: {
+        fontRole: "mono",
+        size: 10,
+        weight: 400,
+        leading: 14,
+        color: "muted",
+      },
+    },
+    tableStyles: {
+      simple: {
+        cellPadding: 4,
+        valign: "start",
+        textStyle: "body",
+      },
+    },
+  });
+}
+
+function makeCleanSpec(): DocumentSpec {
+  return document({
+    metadata: { title: "Quarterly Brief" },
+    defaultPageSize: pageSize("16:9", "landscape"),
+    themes: { light: makeTestTheme() },
+    defaultTheme: "light",
+    pages: [
+      page(
+        { id: "cover", pageNumber: "i", bookmark: "Cover", fill: "canvas" },
+        box(
+          { padding: 24 },
+          stack({ gap: 8 }, [
+            text("title", "Quarterly Brief"),
+            text("body", "Clean fixed-page spread compiled by f10."),
+          ]),
+        ),
+      ),
+      page(
+        { id: "summary", fill: "canvas" },
+        box({ padding: 24 }, text("body", "Second page with default physical numbering.")),
+      ),
+    ],
+  });
+}
+
+function makeNumericIdMultiPageSpec(): DocumentSpec {
+  return document({
+    metadata: { title: "Selector & Wrapper Test" },
+    defaultPageSize: { width: 400, height: 240 },
+    themes: { light: makeTestTheme() },
+    defaultTheme: "light",
+    pages: [
+      page(
+        { id: "2", fill: "canvas" },
+        box(
+          { padding: 12 },
+          box({ padding: 6 }, text("title", "Physical page 1 with numeric Page.id 2")),
+        ),
+      ),
+      page(
+        { id: "second", fill: "canvas" },
+        box({ padding: 12 }, text("body", "Physical page 2 with string id")),
+      ),
+    ],
+  });
+}
+
+function makeOverflowMultiPageSpec(): DocumentSpec {
+  const repeated = Array.from({ length: 24 }, (_, idx) => `Overflow line ${idx + 1}`).join("\n");
+  return document({
+    metadata: { title: "Overflow Deck" },
+    defaultPageSize: { width: 320, height: 120 },
+    themes: { light: makeTestTheme() },
+    defaultTheme: "light",
+    pages: [
+      page({ id: "clean-page", fill: "canvas" }, box({ padding: 12 }, text("body", "Fits fine."))),
+      page(
+        { id: "overflow-page", fill: "canvas" },
+        box({ padding: 12 }, text("body", repeated, { label: "overflow-body" })),
+      ),
+    ],
+  });
+}
+
+function makeImageBuiltSpec(): DocumentSpec {
+  return document({
+    metadata: { title: "Asset Spread" },
+    defaultPageSize: { width: 320, height: 200 },
+    themes: { light: makeTestTheme() },
+    defaultTheme: "light",
+    pages: [
+      page(
+        { id: "media", fill: "canvas" },
+        box(
+          { padding: 16 },
+          stack({ gap: 8 }, [
+            image("photo", { width: 48, height: 48, fit: "cover" }),
+            image("mark", { width: 24, height: 24, fit: "contain" }),
+          ]),
+        ),
+      ),
+    ],
+  });
+}
+
+async function captureCli(
+  argv: readonly string[],
+  options?: { readonly cwd?: string; readonly stdin?: string },
+): Promise<CapturedRun> {
+  const stdoutChunks: string[] = [];
+  const stdoutByteChunks: Uint8Array[] = [];
+  const stderrChunks: string[] = [];
+
+  const io: CliIo = {
+    cwd: options?.cwd ?? fixtureDir,
+    readStdin: (): Promise<string> => Promise.resolve(options?.stdin ?? ""),
+    writeStdout: (textChunk: string): void => {
+      stdoutChunks.push(textChunk);
+    },
+    writeStdoutBytes: (bytes: Uint8Array): void => {
+      stdoutByteChunks.push(new Uint8Array(bytes));
+    },
+    writeStderr: (textChunk: string): void => {
+      stderrChunks.push(textChunk);
+    },
+  };
+
+  const exitCode = await runCli(argv, io);
+  return {
+    exitCode,
+    stdout: stdoutChunks.join(""),
+    stdoutBytes: Buffer.concat(stdoutByteChunks),
+    stderr: stderrChunks.join(""),
+  };
+}
+
+function spawnBin(
+  argv: readonly string[],
+  options?: { readonly cwd?: string; readonly stdin?: string },
+): { readonly status: number | null; readonly stdout: Buffer; readonly stderr: string } {
+  const result = spawnSync(process.execPath, [DIST_BIN_PATH, ...argv], {
+    cwd: options?.cwd ?? fixtureDir,
+    input: options?.stdin,
+    encoding: null,
+  });
+  return {
+    status: result.status,
+    stdout: result.stdout,
+    stderr: result.stderr.toString("utf8"),
+  };
+}
+
+let fixtureDir = "";
+let nestedDir = "";
+let sharedAssetsDir = "";
+
+beforeAll(() => {
+  fixtureDir = mkdtempSync(join(tmpdir(), "f10-s18-cli-"));
+  nestedDir = mkdtempSync(join(fixtureDir, "nested-"));
+  sharedAssetsDir = mkdtempSync(join(fixtureDir, "shared-assets-"));
+
+  writeFileSync(join(fixtureDir, "hero.png"), VALID_PNG_1X1);
+  writeFileSync(join(fixtureDir, "logo.svg"), VALID_SVG_MARK, "utf8");
+  writeFileSync(join(nestedDir, "hero.png"), VALID_PNG_1X1);
+  writeFileSync(join(nestedDir, "logo.svg"), VALID_SVG_MARK, "utf8");
+  writeFileSync(join(sharedAssetsDir, "hero.png"), VALID_PNG_1X1);
+  writeFileSync(join(sharedAssetsDir, "logo.svg"), VALID_SVG_MARK, "utf8");
+  writeFileSync(join(fixtureDir, "corrupt.ttf"), new Uint8Array([0xde, 0xad, 0xbe, 0xef]));
+
+  writeFileSync(join(fixtureDir, "clean.json"), JSON.stringify(makeCleanSpec(), null, 2), "utf8");
+  writeFileSync(
+    join(fixtureDir, "numeric-ids.json"),
+    JSON.stringify(makeNumericIdMultiPageSpec(), null, 2),
+    "utf8",
+  );
+  writeFileSync(
+    join(fixtureDir, "overflow.json"),
+    JSON.stringify(makeOverflowMultiPageSpec(), null, 2),
+    "utf8",
+  );
+
+  // BuiltDocument JSON using assetFile
+  const builtJson = builtDocument({
+    spec: makeImageBuiltSpec(),
+    assets: {
+      photo: assetFile("hero.png"),
+      mark: assetFile("logo.svg"),
+    },
+  });
+  writeFileSync(join(nestedDir, "built.json"), JSON.stringify(builtJson, null, 2), "utf8");
+
+  // Module inputs (.js, .mjs, .cjs, .ts, .mts)
+  const cleanJsonLiteral = JSON.stringify(makeCleanSpec());
+  const imageSpecLiteral = JSON.stringify(makeImageBuiltSpec());
+  const pngBytesLiteral = `[${Array.from(VALID_PNG_1X1).join(",")}]`;
+
+  writeFileSync(join(nestedDir, "direct.js"), `export default ${cleanJsonLiteral};\n`, "utf8");
+
+  writeFileSync(
+    join(nestedDir, "sync-factory.mjs"),
+    `import { assetBytes, assetFile, builtDocument } from ${JSON.stringify(DIST_INDEX_URL)};
+export default function buildDoc() {
+  return builtDocument({
+    spec: ${imageSpecLiteral},
+    assets: {
+      photo: assetBytes(new Uint8Array(${pngBytesLiteral})),
+      mark: assetFile("logo.svg"),
+    },
+  });
+}
+`,
+    "utf8",
+  );
+
+  writeFileSync(
+    join(nestedDir, "common.cjs"),
+    `module.exports = () => (${cleanJsonLiteral});\n`,
+    "utf8",
+  );
+
+  writeFileSync(
+    join(nestedDir, "async-ts.ts"),
+    `import { assetBytes, assetFile, builtDocument } from ${JSON.stringify(DIST_INDEX_URL)};
+import type { BuiltDocument } from ${JSON.stringify(DIST_INDEX_URL)};
+
+const build = async (): Promise<BuiltDocument> => {
+  await Promise.resolve();
+  return builtDocument({
+    spec: ${imageSpecLiteral},
+    assets: {
+      photo: assetBytes(new Uint8Array(${pngBytesLiteral})),
+      mark: assetFile("logo.svg"),
+    },
+  });
+};
+
+export default build;
+`,
+    "utf8",
+  );
+
+  writeFileSync(
+    join(nestedDir, "direct-mts.mts"),
+    `import type { DocumentSpec } from ${JSON.stringify(DIST_INDEX_URL)};
+const doc: DocumentSpec = ${cleanJsonLiteral};
+export default doc;
+`,
+    "utf8",
+  );
+
+  // Module referencing shared asset only present in sharedAssetsDir (for --base-dir override test)
+  writeFileSync(
+    join(nestedDir, "override-base.ts"),
+    `import { assetFile, builtDocument } from ${JSON.stringify(DIST_INDEX_URL)};
+import type { BuiltDocument } from ${JSON.stringify(DIST_INDEX_URL)};
+export default (): BuiltDocument => builtDocument({
+  spec: ${imageSpecLiteral},
+  assets: {
+    photo: assetFile("only-in-shared.png"),
+    mark: assetFile("logo.svg"),
+  },
+});
+`,
+    "utf8",
+  );
+  writeFileSync(join(sharedAssetsDir, "only-in-shared.png"), VALID_PNG_1X1);
+
+  // Invalid inputs for Scenario 9
+  writeFileSync(join(fixtureDir, "malformed.json"), "{ not valid json", "utf8");
+  writeFileSync(join(fixtureDir, "array.json"), "[1, 2, 3]", "utf8");
+  writeFileSync(join(fixtureDir, "unsupported.txt"), "hello", "utf8");
+  writeFileSync(join(fixtureDir, "UPPER.JSON"), JSON.stringify(makeCleanSpec()), "utf8");
+  writeFileSync(join(fixtureDir, "UPPER.TS"), `export default ${cleanJsonLiteral};\n`, "utf8");
+  writeFileSync(join(fixtureDir, "UPPER.MJS"), `export default ${cleanJsonLiteral};\n`, "utf8");
+  writeFileSync(
+    join(fixtureDir, "throw-null-proto.mjs"),
+    "export default () => { throw Object.create(null); };\n",
+    "utf8",
+  );
+  writeFileSync(
+    join(fixtureDir, "throw-getter.mjs"),
+    'export default () => { throw { get name() { throw new Error("getter-boom"); } }; };\n',
+    "utf8",
+  );
+  writeFileSync(join(fixtureDir, "bad-export-number.mjs"), "export default 42;\n", "utf8");
+  writeFileSync(join(fixtureDir, "bad-export-null.mjs"), "export default null;\n", "utf8");
+  writeFileSync(join(fixtureDir, "no-default.mjs"), "export const x = 1;\n", "utf8");
+  writeFileSync(
+    join(fixtureDir, "throwing-factory.mjs"),
+    'export default () => { throw new Error("factory exploded"); };\n',
+    "utf8",
+  );
+  writeFileSync(
+    join(fixtureDir, "f10-throwing-factory.mjs"),
+    `import { F10Error } from ${JSON.stringify(DIST_INDEX_URL)};
+export default () => { throw new F10Error("INVALID_VALUE", "bad builder input", { astPath: "pages[0].root" }); };
+`,
+    "utf8",
+  );
+  writeFileSync(
+    join(fixtureDir, "vm-f10-throwing-factory.mjs"),
+    `import { runInNewContext } from "node:vm";
+export default () => {
+  const err = runInNewContext(
+    'Object.assign(new Error("cross-realm builder failure"), { name: "F10Error", code: "INVALID_VALUE", astPath: "pages[0].root" })',
+  );
+  throw err;
+};
+`,
+    "utf8",
+  );
+  writeFileSync(
+    join(fixtureDir, "bad-factory-return.mjs"),
+    "export default async () => 'not-an-object';\n",
+    "utf8",
+  );
+  writeFileSync(
+    join(fixtureDir, "invalid-pass1.json"),
+    JSON.stringify({
+      defaultPageSize: { width: 400, height: 200 },
+      themes: { light: makeTestTheme() },
+      defaultTheme: "light",
+      pages: [],
+    }),
+    "utf8",
+  );
+  writeFileSync(
+    join(fixtureDir, "missing-image.json"),
+    JSON.stringify(makeImageBuiltSpec()),
+    "utf8",
+  );
+});
+
+afterAll(() => {
+  if (fixtureDir.length > 0) {
+    rmSync(fixtureDir, { recursive: true, force: true });
+  }
+});
+
+describe("Unit: CLI argument parsing, page selectors, version, and formatters", () => {
+  it("parses page selectors unambiguously and rejects 0 or >u32::MAX with F10Error(INVALID_PAGE_SELECTOR)", () => {
+    expect(parsePageSelector("1")).toBe(1);
+    expect(parsePageSelector("01")).toBe(1);
+    expect(parsePageSelector("4294967295")).toBe(4294967295);
+    expect(parsePageSelector("#1")).toBe("1");
+    expect(parsePageSelector("#2")).toBe("2");
+    expect(parsePageSelector("#0")).toBe("0");
+    expect(parsePageSelector("#cover")).toBe("cover");
+    expect(parsePageSelector("#")).toBe("");
+    expect(parsePageSelector("")).toBe("");
+    expect(parsePageSelector("cover")).toBe("cover");
+    expect(parsePageSelector("-1")).toBe("-1");
+
+    for (const bad of ["0", "00", "4294967296", "999999999999999999999999"]) {
+      let caught: unknown;
+      try {
+        parsePageSelector(bad);
+      } catch (err: unknown) {
+        caught = err;
+      }
+      expect(isF10Error(caught)).toBe(true);
+      if (isF10Error(caught)) {
+        expect(caught.code).toBe("INVALID_PAGE_SELECTOR");
+        expect(Object.hasOwn(caught, "astPath")).toBe(false);
+      }
+    }
+  });
+
+  it("reads package version dynamically from package.json from both source and dist locations", () => {
+    expect(readPackageVersion()).toBe(PACKAGE_JSON.version);
+    expect(readPackageVersion(pathToFileURL(DIST_BIN_PATH).href)).toBe(PACKAGE_JSON.version);
+  });
+
+  it("parses valid CLI commands and rejects grammar violations with CliUsageError", () => {
+    expect(parseCliArgs([])).toEqual({ kind: "help", topic: "main" });
+    expect(parseCliArgs(["-h"])).toEqual({ kind: "help", topic: "main" });
+    expect(parseCliArgs(["--help", "check"])).toEqual({ kind: "help", topic: "check" });
+    expect(parseCliArgs(["-h", "render"])).toEqual({ kind: "help", topic: "render" });
+    expect(parseCliArgs(["check", "--help"])).toEqual({ kind: "help", topic: "check" });
+    expect(parseCliArgs(["render", "-h"])).toEqual({ kind: "help", topic: "render" });
+    expect(parseCliArgs(["-V"])).toEqual({ kind: "version" });
+    expect(parseCliArgs(["--version"])).toEqual({ kind: "version" });
+
+    expect(
+      parseCliArgs([
+        "check",
+        "-",
+        "-p",
+        "1",
+        "-p",
+        "#2",
+        "--wrappers",
+        "expanded",
+        "--font",
+        "a.ttf",
+        "--font",
+        "b.ttf",
+        "--no-bundled-fonts",
+        "--base-dir",
+        "assets",
+      ]),
+    ).toEqual({
+      kind: "check",
+      input: "-",
+      output: {
+        format: "layout",
+        pages: [1, "2"],
+        wrappers: "expanded",
+      },
+      fonts: ["a.ttf", "b.ttf"],
+      bundledFonts: false,
+      baseDir: "assets",
+    });
+
+    expect(parseCliArgs(["check", "doc.json", "-f", "summary"])).toEqual({
+      kind: "check",
+      input: "doc.json",
+      output: { format: "summary" },
+      fonts: [],
+      bundledFonts: true,
+    });
+
+    expect(parseCliArgs(["check", "doc.json", "--format", "json"])).toEqual({
+      kind: "check",
+      input: "doc.json",
+      output: { format: "json" },
+      fonts: [],
+      bundledFonts: true,
+    });
+
+    expect(parseCliArgs(["render", "doc.json", "-o", "out.pdf"])).toEqual({
+      kind: "render",
+      input: "doc.json",
+      output: "out.pdf",
+      mode: { kind: "strict" },
+      fonts: [],
+      bundledFonts: true,
+    });
+
+    expect(parseCliArgs(["render", "doc.json", "-o", "-", "--debug", "-p", "cover"])).toEqual({
+      kind: "render",
+      input: "doc.json",
+      output: "-",
+      mode: { kind: "debug", pages: ["cover"] },
+      fonts: [],
+      bundledFonts: true,
+    });
+
+    const badInvocations: readonly (readonly string[])[] = [
+      ["unknown"],
+      ["-v"],
+      ["--unknown"],
+      ["-h", "-V"],
+      ["-h", "unknown"],
+      ["-h", "check", "extra"],
+      ["-V", "extra"],
+      ["--"],
+      ["check"],
+      ["check", "a.json", "b.json"],
+      ["check", "   "],
+      ["check", "a.json", "-f", "yaml"],
+      ["check", "a.json", "--wrappers", "all"],
+      ["check", "a.json", "-f", "summary", "-p", "1"],
+      ["check", "a.json", "-f", "json", "--wrappers", "collapsed"],
+      ["check", "a.json", "--base-dir", "   "],
+      ["check", "a.json", "--debug"],
+      ["render"],
+      ["render", "a.json"],
+      ["render", "a.json", "-o", "  "],
+      ["render", "a.json", "-o", "out.pdf", "-p", "1"],
+      ["render", "a.json", "-o", "out.pdf", "--wrappers", "collapsed"],
+      ["render", "a.json", "-o", "out.pdf", "--debug", "--wrappers", "bogus"],
+      ["render", "a.json", "-o", "out.pdf", "--format", "json"],
+    ];
+
+    for (const args of badInvocations) {
+      expect(() => parseCliArgs(args), `expected usage error for ${args.join(" ")}`).toThrow(
+        CliUsageError,
+      );
+    }
+  });
+
+  it("formats diagnostics identically to f10-core Markdown lines and formats summaries/errors cleanly", () => {
+    using compiled = compile(makeOverflowMultiPageSpec());
+    const diags = compiled.diagnostics();
+    const summary = compiled.summary();
+    const layoutMd = compiled.toMarkdown("layout");
+
+    expect(diags.length).toBeGreaterThan(0);
+    for (const diag of diags) {
+      const formatted = formatDiagnosticLine(diag);
+      expect(layoutMd).toContain(`${formatted}\n`);
+    }
+
+    const summaryText = formatSummaryText(summary, diags);
+    expect(summaryText).toContain("# Overflow Deck\n");
+    expect(summaryText).toContain("Emit PDF: blocked\n");
+    expect(summaryText).toContain("Codes: OVERFLOW=1\n");
+    expect(summaryText).toContain(
+      "- Page 1 (`clean-page`): 320x120pt | theme=light | nodes=2 | errors=0 | warnings=0\n",
+    );
+    expect(summaryText).toContain(
+      "- Page 2 (`overflow-page`): 320x120pt | theme=light | nodes=2 | errors=1 | warnings=0\n",
+    );
+    expect(summaryText).toContain("Diagnostics:\n");
+    for (const diag of diags) {
+      expect(summaryText).toContain(`${formatDiagnosticLine(diag)}\n`);
+    }
+
+    // Blank/omitted title defaults to "Document"
+    const untitledSummary = formatSummaryText(
+      {
+        pageCount: 1,
+        nodeCount: 1,
+        errorCount: 0,
+        warningCount: 0,
+        canEmitPdf: true,
+        diagnosticsByCode: {},
+        pages: [
+          {
+            page: 1,
+            pageNumber: "A-1",
+            theme: "light",
+            size: { width: 595.28, height: 841.89 },
+            nodeCount: 1,
+            errorCount: 0,
+            warningCount: 0,
+          },
+        ],
+      },
+      [],
+    );
+    expect(untitledSummary).toContain("# Document\n");
+    expect(untitledSummary).toContain(
+      '- Page 1 (number="A-1"): 595.3x841.9pt | theme=light | nodes=1 | errors=0 | warnings=0\n',
+    );
+    expect(untitledSummary).not.toContain("Codes:");
+    expect(untitledSummary).not.toContain("Diagnostics:");
+
+    // Extreme finite f32 page dimensions exceeding safe tenths format cleanly without bogus `.d`
+    const extremeSummary = formatSummaryText(
+      {
+        title: "Extreme",
+        pageCount: 1,
+        nodeCount: 1,
+        errorCount: 0,
+        warningCount: 0,
+        canEmitPdf: true,
+        diagnosticsByCode: {},
+        pages: [
+          {
+            page: 1,
+            pageNumber: "1",
+            theme: "light",
+            size: { width: 1e38, height: 1e16 },
+            nodeCount: 1,
+            errorCount: 0,
+            warningCount: 0,
+          },
+        ],
+      },
+      [],
+    );
+    expect(extremeSummary).toContain(
+      `- Page 1: ${BigInt(Math.round(1e38)).toString()}x10000000000000000pt | theme=light | nodes=1 | errors=0 | warnings=0\n`,
+    );
+    expect(extremeSummary).not.toContain("e+");
+    expect(extremeSummary).not.toContain("1e38.");
+
+    // JSON formatting
+    const jsonText = formatCheckJson(summary, diags);
+    expect(jsonText.endsWith("\n")).toBe(true);
+    const parsedJson = parseCheckJsonOutput(jsonText);
+    expect(parsedJson.summary).toEqual(summary);
+    expect(parsedJson.diagnostics).toEqual(diags);
+
+    // Status lines (singular vs plural, file vs stdout)
+    expect(formatRenderStatus("out.pdf", 1234, { ...summary, pageCount: 1 }, "strict")).toBe(
+      "Wrote out.pdf (1234 bytes, 1 page)\n",
+    );
+    expect(formatRenderStatus("-", 4567, { ...summary, pageCount: 2 }, "strict")).toBe(
+      "Wrote stdout (4567 bytes, 2 pages)\n",
+    );
+    expect(
+      formatRenderStatus(
+        "debug.pdf",
+        7890,
+        { ...summary, errorCount: 1, warningCount: 0 },
+        "debug",
+      ),
+    ).toBe("Wrote debug PDF debug.pdf (7890 bytes, 1 error, 0 warnings)\n");
+    expect(
+      formatRenderStatus("-", 7890, { ...summary, errorCount: 2, warningCount: 1 }, "debug"),
+    ).toBe("Wrote debug PDF stdout (7890 bytes, 2 errors, 1 warning)\n");
+
+    // Error formatting
+    expect(
+      formatError(new F10Error("UNKNOWN_THEME", "unknown theme", { astPath: "defaultTheme" })),
+    ).toBe("error[UNKNOWN_THEME] (defaultTheme): unknown theme\n");
+    expect(formatError(new F10Error("INVALID_PAGE_SELECTOR", "bad selector"))).toBe(
+      "error[INVALID_PAGE_SELECTOR]: bad selector\n",
+    );
+    expect(formatError(new CliUsageError("bad flag"))).toBe("error: bad flag\n");
+    expect(formatError(new CliInputError("bad input"))).toBe("error: bad input\n");
+
+    const blockedErr = new F10Error(
+      "EMIT_BLOCKED",
+      "cannot emit PDF: document has 1 hard layout error",
+    );
+    const blockedText = formatEmitBlockedError(blockedErr, diags);
+    expect(blockedText).toContain(
+      "error[EMIT_BLOCKED]: cannot emit PDF: document has 1 hard layout error\n",
+    );
+    for (const diag of diags) {
+      expect(blockedText).toContain(`${formatDiagnosticLine(diag)}\n`);
+    }
+  });
+
+  it("rehydrates cross-realm and structural F10Error payloads via shared rehydrateF10Error", () => {
+    const nativeErr = new F10Error("UNKNOWN_THEME", "missing theme", { astPath: "defaultTheme" });
+    expect(rehydrateF10Error(nativeErr)).toBe(nativeErr);
+
+    const crossRealmWithPath: unknown = runInNewContext(
+      'Object.assign(new Error("cross-realm value error"), { name: "F10Error", code: "INVALID_VALUE", astPath: "pages[0].root" })',
+    );
+    expect(crossRealmWithPath instanceof Error).toBe(false);
+    const rehydratedWithPath = rehydrateF10Error(crossRealmWithPath);
+    expect(rehydratedWithPath).toBeInstanceOf(F10Error);
+    expect(rehydratedWithPath?.code).toBe("INVALID_VALUE");
+    expect(rehydratedWithPath?.message).toBe("cross-realm value error");
+    expect(rehydratedWithPath?.astPath).toBe("pages[0].root");
+    expect(rehydratedWithPath?.cause).toBe(crossRealmWithPath);
+    expect(formatError(crossRealmWithPath)).toBe(
+      "error[INVALID_VALUE] (pages[0].root): cross-realm value error\n",
+    );
+
+    const crossRealmNoPath: unknown = runInNewContext(
+      'Object.assign(new Error("cross-realm selector error"), { name: "F10Error", code: "INVALID_PAGE_SELECTOR" })',
+    );
+    const rehydratedNoPath = rehydrateF10Error(crossRealmNoPath);
+    expect(rehydratedNoPath).toBeInstanceOf(F10Error);
+    expect(rehydratedNoPath?.code).toBe("INVALID_PAGE_SELECTOR");
+    expect(rehydratedNoPath !== undefined && Object.hasOwn(rehydratedNoPath, "astPath")).toBe(
+      false,
+    );
+    expect(rehydratedNoPath?.cause).toBe(crossRealmNoPath);
+
+    expect(rehydrateF10Error(new Error("ordinary error"))).toBeUndefined();
+    expect(rehydrateF10Error({ name: "F10Error", code: "NOT_A_REAL_CODE" })).toBeUndefined();
+    expect(rehydrateF10Error("raw string")).toBeUndefined();
+
+    // Null-prototype objects and hostile throwing getters never crash rehydration or formatting
+    const nullProto: unknown = Object.create(null);
+    expect(rehydrateF10Error(nullProto)).toBeUndefined();
+    expect(describeError(nullProto)).toContain("null prototype");
+    expect(formatError(nullProto)).toMatch(/^error: .+\n$/);
+
+    const throwingGetter = {
+      get name(): string {
+        throw new Error("getter-boom");
+      },
+    };
+    expect(rehydrateF10Error(throwingGetter)).toBeUndefined();
+    expect(formatError(throwingGetter)).toMatch(/^error: .+\n$/);
+  });
+
+  it("loads stdin and file inputs with correct default and overridden baseDir", async () => {
+    const stdinResult = await loadDocumentInput("-", undefined, {
+      cwd: sharedAssetsDir,
+      readStdin: () => Promise.resolve(JSON.stringify(makeCleanSpec())),
+    });
+    expect(stdinResult.baseDir).toBe(sharedAssetsDir);
+
+    const fileResult = await loadDocumentInput(
+      relative(fixtureDir, join(nestedDir, "built.json")),
+      undefined,
+      {
+        cwd: fixtureDir,
+        readStdin: () => Promise.resolve(""),
+      },
+    );
+    expect(fileResult.baseDir).toBe(nestedDir);
+
+    const overriddenResult = await loadDocumentInput(
+      relative(fixtureDir, join(nestedDir, "built.json")),
+      relative(fixtureDir, sharedAssetsDir),
+      {
+        cwd: fixtureDir,
+        readStdin: () => Promise.resolve(""),
+      },
+    );
+    expect(overriddenResult.baseDir).toBe(sharedAssetsDir);
+  });
+});
+
+describe("Scenario 1: Global help, bare invocation, subcommand help, version, and unknown commands", () => {
+  it("prints help or version and exits 0 for valid global/subcommand help and version flags", async () => {
+    const bare = await captureCli([]);
+    expect(bare.exitCode).toBe(0);
+    expect(bare.stdout).toBe(formatHelp("main"));
+    expect(bare.stderr).toBe("");
+
+    for (const args of [["--help"], ["-h"]]) {
+      const res = await captureCli(args);
+      expect(res.exitCode).toBe(0);
+      expect(res.stdout).toBe(formatHelp("main"));
+      expect(res.stderr).toBe("");
+    }
+
+    for (const args of [
+      ["check", "--help"],
+      ["check", "-h"],
+      ["--help", "check"],
+      ["-h", "check"],
+    ]) {
+      const res = await captureCli(args);
+      expect(res.exitCode).toBe(0);
+      expect(res.stdout).toBe(formatHelp("check"));
+      expect(res.stderr).toBe("");
+    }
+
+    for (const args of [
+      ["render", "--help"],
+      ["render", "-h"],
+      ["--help", "render"],
+      ["-h", "render"],
+    ]) {
+      const res = await captureCli(args);
+      expect(res.exitCode).toBe(0);
+      expect(res.stdout).toBe(formatHelp("render"));
+      expect(res.stderr).toBe("");
+    }
+
+    for (const args of [["-V"], ["--version"]]) {
+      const res = await captureCli(args);
+      expect(res.exitCode).toBe(0);
+      expect(res.stdout).toBe(`f10 ${PACKAGE_JSON.version}\n`);
+      expect(res.stderr).toBe("");
+    }
+  });
+
+  it("prints an error to stderr and exits 2 for unknown subcommands and unknown flags including -v", async () => {
+    for (const args of [["compile", "clean.json"], ["-v"], ["--bogus"], ["check", "--bogus"]]) {
+      const res = await captureCli(args);
+      expect(res.exitCode).toBe(2);
+      expect(res.stdout).toBe("");
+      expect(res.stderr).toMatch(/^error: /);
+    }
+  });
+});
+
+describe("Scenario 2: check on valid JSON DocumentSpec across all three formats", () => {
+  it("produces deterministic layout, summary, and json outputs with exit 0", async () => {
+    using compiled = compile(makeCleanSpec());
+    const expectedLayout = compiled.toMarkdown("layout");
+    const expectedSummary = compiled.summary();
+    const expectedDiagnostics = compiled.diagnostics();
+
+    const layoutRun1 = await captureCli(["check", "clean.json"]);
+    const layoutRun2 = await captureCli(["check", "clean.json", "--format", "layout"]);
+    expect(layoutRun1.exitCode).toBe(0);
+    expect(layoutRun1.stderr).toBe("");
+    expect(layoutRun1.stdout).toBe(expectedLayout);
+    expect(layoutRun2.stdout).toBe(layoutRun1.stdout);
+
+    const summaryRun = await captureCli(["check", "clean.json", "-f", "summary"]);
+    expect(summaryRun.exitCode).toBe(0);
+    expect(summaryRun.stderr).toBe("");
+    expect(summaryRun.stdout).toContain("# Quarterly Brief\n");
+    expect(summaryRun.stdout).toContain("Pages: 2 | Nodes: ");
+    expect(summaryRun.stdout).toContain("Emit PDF: ok\n");
+    expect(summaryRun.stdout).toContain('- Page 1 (`cover`, number="i"): 960x540pt');
+    expect(summaryRun.stdout).toContain("- Page 2 (`summary`): 960x540pt");
+
+    const jsonRun = await captureCli(["check", "clean.json", "--format", "json"]);
+    expect(jsonRun.exitCode).toBe(0);
+    expect(jsonRun.stderr).toBe("");
+    const parsed = parseCheckJsonOutput(jsonRun.stdout);
+    expect(parsed.summary).toEqual(expectedSummary);
+    expect(parsed.summary.canEmitPdf).toBe(true);
+    expect(parsed.diagnostics).toEqual(expectedDiagnostics);
+  });
+});
+
+describe("Scenario 3: check on stdin (-) and JS/TS authoring modules (.js, .mjs, .cjs, .ts, .mts)", () => {
+  it("compiles raw DocumentSpec and BuiltDocument JSON from stdin with cwd and --base-dir asset resolution", async () => {
+    const rawStdin = await captureCli(["check", "-", "--format", "json"], {
+      cwd: fixtureDir,
+      stdin: JSON.stringify(makeCleanSpec()),
+    });
+    expect(rawStdin.exitCode).toBe(0);
+    expect(rawStdin.stderr).toBe("");
+    const rawParsed = parseCheckJsonOutput(rawStdin.stdout);
+    expect(rawParsed.summary.canEmitPdf).toBe(true);
+
+    const builtStdinPayload = JSON.stringify(
+      builtDocument({
+        spec: makeImageBuiltSpec(),
+        assets: {
+          photo: assetFile("hero.png"),
+          mark: assetFile("logo.svg"),
+        },
+      }),
+    );
+    const builtStdinCwd = await captureCli(["check", "-"], {
+      cwd: fixtureDir,
+      stdin: builtStdinPayload,
+    });
+    expect(builtStdinCwd.exitCode).toBe(0);
+    expect(builtStdinCwd.stdout).toContain('key="photo"');
+    expect(builtStdinCwd.stdout).toContain('key="mark"');
+
+    // Override base-dir for stdin BuiltDocument
+    const overrideStdinPayload = JSON.stringify(
+      builtDocument({
+        spec: makeImageBuiltSpec(),
+        assets: {
+          photo: assetFile("only-in-shared.png"),
+          mark: assetFile("logo.svg"),
+        },
+      }),
+    );
+    const builtStdinBaseDir = await captureCli(
+      ["check", "-", "--base-dir", relative(fixtureDir, sharedAssetsDir)],
+      {
+        cwd: fixtureDir,
+        stdin: overrideStdinPayload,
+      },
+    );
+    expect(builtStdinBaseDir.exitCode).toBe(0);
+    expect(builtStdinBaseDir.stdout).toContain('key="photo"');
+  });
+
+  it("compiles .js, .mjs, .cjs, .ts, and .mts modules exporting direct specs or sync/async factories", async () => {
+    const nestedRel = relative(fixtureDir, nestedDir);
+    const moduleFiles = [
+      "direct.js",
+      "sync-factory.mjs",
+      "common.cjs",
+      "async-ts.ts",
+      "direct-mts.mts",
+    ];
+
+    for (const file of moduleFiles) {
+      const res = await captureCli(["check", join(nestedRel, file), "--format", "json"], {
+        cwd: fixtureDir,
+      });
+      expect(res.exitCode, `module ${file} failed: ${res.stderr}`).toBe(0);
+      expect(res.stderr).toBe("");
+      const parsed = parseCheckJsonOutput(res.stdout);
+      expect(parsed.summary.canEmitPdf).toBe(true);
+    }
+
+    // BuiltDocument JSON file resolves assetFile relative to dirname(input) even when cwd differs
+    const nestedBuiltJson = await captureCli(["check", join(nestedRel, "built.json")], {
+      cwd: tmpdir(),
+    });
+    expect(nestedBuiltJson.exitCode).toBe(2); // relative input path from tmpdir does not exist
+    const nestedBuiltAbs = await captureCli(["check", join(nestedDir, "built.json")], {
+      cwd: tmpdir(),
+    });
+    expect(nestedBuiltAbs.exitCode).toBe(0);
+    expect(nestedBuiltAbs.stdout).toContain('key="photo"');
+
+    // Module referencing file only in sharedAssetsDir fails without --base-dir and succeeds with --base-dir
+    const withoutOverride = await captureCli(["check", join(nestedRel, "override-base.ts")], {
+      cwd: fixtureDir,
+    });
+    expect(withoutOverride.exitCode).toBe(2);
+    expect(withoutOverride.stderr).toContain("error[INVALID_IMAGE_ASSET]");
+
+    const withOverride = await captureCli(
+      [
+        "check",
+        join(nestedRel, "override-base.ts"),
+        "--base-dir",
+        relative(fixtureDir, sharedAssetsDir),
+      ],
+      { cwd: fixtureDir },
+    );
+    expect(withOverride.exitCode).toBe(0);
+    expect(withOverride.stdout).toContain('key="photo"');
+  });
+});
+
+describe("Scenario 4: check layout filtering (--page and --wrappers) and selector disambiguation", () => {
+  it("matches compiled.toMarkdown('layout', { pages: [1, '2'], wrappers: 'expanded' }) and rejects invalid flags", async () => {
+    using compiled = compile(makeNumericIdMultiPageSpec());
+    const expected = compiled.toMarkdown("layout", { pages: [1, "2"], wrappers: "expanded" });
+    const collapsed = compiled.toMarkdown("layout", { pages: [1], wrappers: "collapsed" });
+    expect(expected).not.toBe(collapsed);
+
+    const res = await captureCli([
+      "check",
+      "numeric-ids.json",
+      "-p",
+      "1",
+      "-p",
+      "#2",
+      "--wrappers",
+      "expanded",
+    ]);
+    expect(res.exitCode).toBe(0);
+    expect(res.stderr).toBe("");
+    expect(res.stdout).toBe(expected);
+
+    // Invalid selectors fail fast with exit 2
+    for (const badPage of ["0", "4294967296", "#", "", "unknown"]) {
+      const badRes = await captureCli(["check", "numeric-ids.json", "-p", badPage]);
+      expect(badRes.exitCode, `expected exit 2 for -p ${JSON.stringify(badPage)}`).toBe(2);
+      expect(badRes.stdout).toBe("");
+      expect(badRes.stderr).toContain("error[INVALID_PAGE_SELECTOR]:");
+    }
+
+    // Combining -p or --wrappers with summary/json fails fast with exit 2
+    for (const args of [
+      ["check", "numeric-ids.json", "--format", "summary", "-p", "1"],
+      ["check", "numeric-ids.json", "--format", "json", "-p", "1"],
+      ["check", "numeric-ids.json", "--format", "summary", "--wrappers", "expanded"],
+      ["check", "numeric-ids.json", "--format", "json", "--wrappers", "collapsed"],
+    ]) {
+      const badRes = await captureCli(args);
+      expect(badRes.exitCode).toBe(2);
+      expect(badRes.stdout).toBe("");
+      expect(badRes.stderr).toMatch(/^error: /);
+    }
+  });
+});
+
+describe("Scenario 5: check exit code 1 on Pass 3 hard diagnostics (including filtered views)", () => {
+  it("exits 1 and emits complete output across layout, summary, json, and filtered clean page views", async () => {
+    const layoutRun = await captureCli(["check", "overflow.json"]);
+    expect(layoutRun.exitCode).toBe(1);
+    expect(layoutRun.stderr).toBe("");
+    expect(layoutRun.stdout).toContain("Emit PDF: blocked");
+    expect(layoutRun.stdout).toContain("`OVERFLOW`");
+
+    const summaryRun = await captureCli(["check", "overflow.json", "--format", "summary"]);
+    expect(summaryRun.exitCode).toBe(1);
+    expect(summaryRun.stderr).toBe("");
+    expect(summaryRun.stdout).toContain("Emit PDF: blocked");
+    expect(summaryRun.stdout).toContain("Codes: OVERFLOW=1");
+    expect(summaryRun.stdout).toContain("`OVERFLOW`");
+
+    const jsonRun = await captureCli(["check", "overflow.json", "--format", "json"]);
+    expect(jsonRun.exitCode).toBe(1);
+    expect(jsonRun.stderr).toBe("");
+    const parsed = parseCheckJsonOutput(jsonRun.stdout);
+    expect(parsed.summary.canEmitPdf).toBe(false);
+    expect(parsed.summary.errorCount).toBeGreaterThan(0);
+    expect(parsed.diagnostics.some((d) => d.code === "OVERFLOW")).toBe(true);
+
+    // Filtered to page 1 (which has no errors itself) still exits 1 to match whole-document status
+    const filteredRun = await captureCli(["check", "overflow.json", "-p", "1"]);
+    expect(filteredRun.exitCode).toBe(1);
+    expect(filteredRun.stderr).toBe("");
+    expect(filteredRun.stdout).toContain("Emit PDF: blocked");
+    expect(filteredRun.stdout).toContain("## Page 1 (`clean-page`)");
+    expect(filteredRun.stdout).not.toContain("## Page 2");
+  });
+});
+
+describe("Scenario 6: Host font flags (--font, --no-bundled-fonts)", () => {
+  it("fails fast with UNKNOWN_FONT_FAMILY when bundled fonts are disabled and succeeds when external --font files are supplied", async () => {
+    const withoutFonts = await captureCli(["check", "clean.json", "--no-bundled-fonts"]);
+    expect(withoutFonts.exitCode).toBe(2);
+    expect(withoutFonts.stdout).toBe("");
+    expect(withoutFonts.stderr).toContain("error[UNKNOWN_FONT_FAMILY]");
+
+    const relSans = relative(fixtureDir, join(FONTS_DIR, "InstrumentSans-Regular.ttf"));
+    const relSansBold = relative(fixtureDir, join(FONTS_DIR, "InstrumentSans-Bold.ttf"));
+    const relMono = relative(fixtureDir, join(FONTS_DIR, "IBMPlexMono-Regular.ttf"));
+
+    const withExplicitFonts = await captureCli([
+      "check",
+      "clean.json",
+      "--no-bundled-fonts",
+      "--font",
+      relSans,
+      "--font",
+      relSansBold,
+      "--font",
+      relMono,
+    ]);
+    expect(withExplicitFonts.exitCode).toBe(0);
+    expect(withExplicitFonts.stderr).toBe("");
+    expect(withExplicitFonts.stdout).toContain("Emit PDF: ok");
+
+    // --font always resolves relative to io.cwd (never dirname(input) or --base-dir) on both check and render
+    const cwdFontsDir = mkdtempSync(join(fixtureDir, "cwd-fonts-"));
+    const cwdFontsRel = relative(fixtureDir, cwdFontsDir);
+    copyFileSync(
+      join(FONTS_DIR, "InstrumentSans-Regular.ttf"),
+      join(cwdFontsDir, "InstrumentSans-Regular.ttf"),
+    );
+    copyFileSync(
+      join(FONTS_DIR, "InstrumentSans-Bold.ttf"),
+      join(cwdFontsDir, "InstrumentSans-Bold.ttf"),
+    );
+    copyFileSync(
+      join(FONTS_DIR, "IBMPlexMono-Regular.ttf"),
+      join(cwdFontsDir, "IBMPlexMono-Regular.ttf"),
+    );
+
+    const nestedInputRel = join(relative(fixtureDir, nestedDir), "override-base.ts");
+    const sharedBaseRel = relative(fixtureDir, sharedAssetsDir);
+    const cwdFontFlags = [
+      "--no-bundled-fonts",
+      "--font",
+      join(cwdFontsRel, "InstrumentSans-Regular.ttf"),
+      "--font",
+      join(cwdFontsRel, "InstrumentSans-Bold.ttf"),
+      "--font",
+      join(cwdFontsRel, "IBMPlexMono-Regular.ttf"),
+      "--base-dir",
+      sharedBaseRel,
+    ];
+
+    const nestedCheck = await captureCli(["check", nestedInputRel, ...cwdFontFlags]);
+    expect(nestedCheck.exitCode).toBe(0);
+    expect(nestedCheck.stderr).toBe("");
+    expect(nestedCheck.stdout).toContain("Emit PDF: ok");
+    expect(nestedCheck.stdout).toContain('key="photo"');
+
+    const nestedRender = await captureCli(["render", nestedInputRel, "-o", "-", ...cwdFontFlags]);
+    expect(nestedRender.exitCode).toBe(0);
+    expect(pdfHeaderOf(nestedRender.stdoutBytes)).toBe(PDF_HEADER);
+    expect(nestedRender.stderr).toContain("Wrote stdout");
+
+    // Corrupt or missing --font fails fast with INVALID_FONT and exit 2
+    const corruptFont = await captureCli(["check", "clean.json", "--font", "corrupt.ttf"]);
+    expect(corruptFont.exitCode).toBe(2);
+    expect(corruptFont.stdout).toBe("");
+    expect(corruptFont.stderr).toContain("error[INVALID_FONT]:");
+
+    const missingFont = await captureCli(["check", "clean.json", "--font", "no-such-font.ttf"]);
+    expect(missingFont.exitCode).toBe(2);
+    expect(missingFont.stdout).toBe("");
+    expect(missingFont.stderr).toContain("error[INVALID_FONT]:");
+  });
+});
+
+describe("Scenario 7: Strict render writes deterministic PDFs and refuses hard diagnostics without touching disk", () => {
+  it("emits bit-for-bit identical %PDF-1.7 files and pure binary stdout on -o -", async () => {
+    const out1 = join(fixtureDir, "strict-1.pdf");
+    const out2 = join(fixtureDir, "strict-2.pdf");
+
+    const run1 = await captureCli(["render", "clean.json", "-o", "strict-1.pdf"]);
+    const run2 = await captureCli(["render", "clean.json", "-o", "strict-2.pdf"]);
+
+    expect(run1.exitCode).toBe(0);
+    expect(run2.exitCode).toBe(0);
+    expect(run1.stderr).toBe("");
+    expect(run2.stderr).toBe("");
+
+    const bytes1 = readFileSync(out1);
+    const bytes2 = readFileSync(out2);
+    expect(pdfHeaderOf(bytes1)).toBe(PDF_HEADER);
+    expect(Buffer.compare(bytes1, bytes2)).toBe(0);
+    expect(run1.stdout).toBe(`Wrote strict-1.pdf (${bytes1.byteLength} bytes, 2 pages)\n`);
+
+    // -o - emits strictly raw PDF bytes to stdout and status to stderr
+    const stdoutRun = await captureCli(["render", "clean.json", "-o", "-"]);
+    expect(stdoutRun.exitCode).toBe(0);
+    expect(stdoutRun.stdout).toBe("");
+    expect(pdfHeaderOf(stdoutRun.stdoutBytes)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(stdoutRun.stdoutBytes), bytes1)).toBe(0);
+    expect(stdoutRun.stderr).toBe(`Wrote stdout (${bytes1.byteLength} bytes, 2 pages)\n`);
+  });
+
+  it("refuses overflowing documents with exit 1 and never creates or overwrites output files", async () => {
+    const absentOut = join(fixtureDir, "should-not-exist.pdf");
+    const absentRun = await captureCli(["render", "overflow.json", "-o", "should-not-exist.pdf"]);
+    expect(absentRun.exitCode).toBe(1);
+    expect(absentRun.stdout).toBe("");
+    expect(absentRun.stdoutBytes.byteLength).toBe(0);
+    expect(absentRun.stderr).toContain("error[EMIT_BLOCKED]:");
+    expect(absentRun.stderr).toContain("`OVERFLOW`");
+    expect(existsSync(absentOut)).toBe(false);
+
+    const sentinelOut = join(fixtureDir, "sentinel.pdf");
+    const sentinelContent = "SENTINEL-UNMODIFIED";
+    writeFileSync(sentinelOut, sentinelContent, "utf8");
+
+    const sentinelRun = await captureCli(["render", "overflow.json", "-o", "sentinel.pdf"]);
+    expect(sentinelRun.exitCode).toBe(1);
+    expect(sentinelRun.stdout).toBe("");
+    expect(sentinelRun.stderr).toContain("error[EMIT_BLOCKED]:");
+    expect(readFileSync(sentinelOut, "utf8")).toBe(sentinelContent);
+  });
+});
+
+describe("Scenario 8: Permissive render --debug with --page and --wrappers", () => {
+  it("writes a valid debug X-ray PDF matching compiled.emitDebugPdf() and exits 0 even with hard errors", async () => {
+    using compiled = compile(makeOverflowMultiPageSpec());
+    const expectedDebugBytes = compiled.emitDebugPdf({ pages: [1], wrappers: "expanded" });
+
+    const outPath = join(fixtureDir, "debug-filtered.pdf");
+    const res = await captureCli([
+      "render",
+      "overflow.json",
+      "-o",
+      "debug-filtered.pdf",
+      "--debug",
+      "-p",
+      "1",
+      "--wrappers",
+      "expanded",
+    ]);
+
+    expect(res.exitCode).toBe(0);
+    expect(res.stderr).toBe("");
+    expect(res.stdout).toBe(
+      `Wrote debug PDF debug-filtered.pdf (${expectedDebugBytes.byteLength} bytes, 1 error, 0 warnings)\n`,
+    );
+
+    const written = readFileSync(outPath);
+    expect(pdfHeaderOf(written)).toBe(PDF_HEADER);
+    expect(Buffer.compare(written, Buffer.from(expectedDebugBytes))).toBe(0);
+
+    // -o - --debug writes raw debug PDF bytes to stdout and status to stderr
+    const stdoutDebug = await captureCli([
+      "render",
+      "overflow.json",
+      "-o",
+      "-",
+      "--debug",
+      "-p",
+      "1",
+      "--wrappers",
+      "expanded",
+    ]);
+    expect(stdoutDebug.exitCode).toBe(0);
+    expect(stdoutDebug.stdout).toBe("");
+    expect(
+      Buffer.compare(Buffer.from(stdoutDebug.stdoutBytes), Buffer.from(expectedDebugBytes)),
+    ).toBe(0);
+    expect(stdoutDebug.stderr).toBe(
+      `Wrote debug PDF stdout (${expectedDebugBytes.byteLength} bytes, 1 error, 0 warnings)\n`,
+    );
+
+    // Passing -p or --wrappers without --debug fails fast with exit 2 and does not touch disk
+    const untouched = join(fixtureDir, "untouched-debug.pdf");
+    for (const args of [
+      ["render", "overflow.json", "-o", "untouched-debug.pdf", "-p", "1"],
+      ["render", "overflow.json", "-o", "untouched-debug.pdf", "--wrappers", "expanded"],
+    ]) {
+      const bad = await captureCli(args);
+      expect(bad.exitCode).toBe(2);
+      expect(bad.stdout).toBe("");
+      expect(bad.stderr).toMatch(/^error: /);
+      expect(existsSync(untouched)).toBe(false);
+    }
+
+    // Invalid selector in --debug fails with INVALID_PAGE_SELECTOR, exit 2, without touching disk
+    const badSel = await captureCli([
+      "render",
+      "overflow.json",
+      "-o",
+      "untouched-debug.pdf",
+      "--debug",
+      "-p",
+      "nonexistent",
+    ]);
+    expect(badSel.exitCode).toBe(2);
+    expect(badSel.stdout).toBe("");
+    expect(badSel.stderr).toContain("error[INVALID_PAGE_SELECTOR]:");
+    expect(existsSync(untouched)).toBe(false);
+  });
+});
+
+describe("Scenario 9: Fail-fast exit 2 on malformed inputs, bad exports, Pass 1–2 errors, I/O failures, and handle disposal", () => {
+  it("reports structured F10Error or CLI/I/O errors on stderr with empty stdout and exit 2", async () => {
+    const f10Cases: readonly {
+      readonly args: readonly string[];
+      readonly code: string;
+      readonly stdin?: string;
+    }[] = [
+      { args: ["check", "malformed.json"], code: "INVALID_JSON" },
+      { args: ["check", "-"], stdin: "{ broken", code: "INVALID_JSON" },
+      { args: ["check", "f10-throwing-factory.mjs"], code: "INVALID_VALUE" },
+      { args: ["check", "vm-f10-throwing-factory.mjs"], code: "INVALID_VALUE" },
+      { args: ["check", "invalid-pass1.json"], code: "EMPTY_DOCUMENT" },
+      { args: ["check", "missing-image.json"], code: "UNKNOWN_IMAGE_ASSET" },
+    ];
+
+    for (const testCase of f10Cases) {
+      const res = await captureCli(testCase.args, { stdin: testCase.stdin });
+      expect(res.exitCode, `expected exit 2 for ${testCase.args.join(" ")}`).toBe(2);
+      expect(res.stdout).toBe("");
+      expect(res.stderr).toContain(`error[${testCase.code}]`);
+    }
+
+    const cliErrorCases: readonly (readonly string[])[] = [
+      ["check", "array.json"],
+      ["check", "unsupported.txt"],
+      ["check", "no-extension-file"],
+      ["check", "does-not-exist.json"],
+      ["check", "does-not-exist.ts"],
+      ["check", "bad-export-number.mjs"],
+      ["check", "bad-export-null.mjs"],
+      ["check", "no-default.mjs"],
+      ["check", "throwing-factory.mjs"],
+      ["check", "bad-factory-return.mjs"],
+      ["render", "clean.json", "-o", "nonexistent-subdir/out.pdf"],
+      ["render", "clean.json", "-o", "."],
+    ];
+
+    for (const args of cliErrorCases) {
+      const res = await captureCli(args);
+      expect(res.exitCode, `expected exit 2 for ${args.join(" ")}`).toBe(2);
+      expect(res.stdout).toBe("");
+      expect(res.stderr).toMatch(/^error: /);
+    }
+
+    // Uppercase .JSON succeeds, while uppercase module extensions (.TS, .MJS) fail consistently at extension check
+    const upperJson = await captureCli(["check", "UPPER.JSON", "--format", "json"]);
+    expect(upperJson.exitCode).toBe(0);
+    expect(upperJson.stderr).toBe("");
+
+    for (const upperMod of ["UPPER.TS", "UPPER.MJS"]) {
+      const res = await captureCli(["check", upperMod]);
+      expect(res.exitCode).toBe(2);
+      expect(res.stdout).toBe("");
+      expect(res.stderr).toContain("unsupported input file extension");
+    }
+
+    // Null-prototype and throwing-getter factory errors preserve context and never escape runCli
+    for (const hostileMod of ["throw-null-proto.mjs", "throw-getter.mjs"]) {
+      const res = await captureCli(["check", hostileMod]);
+      expect(res.exitCode).toBe(2);
+      expect(res.stdout).toBe("");
+      expect(res.stderr).toContain(`input module "${hostileMod}" default factory failed:`);
+    }
+
+    const stderrChunks: string[] = [];
+    const hostileWriteCode = await runCli(["--version"], {
+      cwd: fixtureDir,
+      readStdin: () => Promise.resolve(""),
+      writeStdout: () => Promise.reject(Object.create(null)),
+      writeStdoutBytes: () => {},
+      writeStderr: (chunk: string) => {
+        stderrChunks.push(chunk);
+      },
+    });
+    expect(hostileWriteCode).toBe(2);
+    expect(stderrChunks.join("")).toMatch(/^error: .+\n$/);
+  });
+
+  it("disposes FontSet and CompiledDocument WASM handles deterministically across success and error paths", async () => {
+    const fontDisposeSpy = vi.spyOn(FontSet.prototype, "dispose");
+    const docDisposeSpy = vi.spyOn(CompiledDocument.prototype, "dispose");
+
+    try {
+      // Clean check -> disposes both
+      fontDisposeSpy.mockClear();
+      docDisposeSpy.mockClear();
+      expect((await captureCli(["check", "clean.json"])).exitCode).toBe(0);
+      expect(fontDisposeSpy).toHaveBeenCalledTimes(1);
+      expect(docDisposeSpy).toHaveBeenCalledTimes(1);
+
+      // Invalid page selector (Pass 4 error) -> disposes both
+      fontDisposeSpy.mockClear();
+      docDisposeSpy.mockClear();
+      expect((await captureCli(["check", "clean.json", "-p", "nope"])).exitCode).toBe(2);
+      expect(fontDisposeSpy).toHaveBeenCalledTimes(1);
+      expect(docDisposeSpy).toHaveBeenCalledTimes(1);
+
+      // Pass 2 error -> FontSet still disposed
+      fontDisposeSpy.mockClear();
+      docDisposeSpy.mockClear();
+      expect((await captureCli(["check", "clean.json", "--no-bundled-fonts"])).exitCode).toBe(2);
+      expect(fontDisposeSpy).toHaveBeenCalledTimes(1);
+      expect(docDisposeSpy).toHaveBeenCalledTimes(0);
+
+      // Strict render EMIT_BLOCKED -> disposes both
+      fontDisposeSpy.mockClear();
+      docDisposeSpy.mockClear();
+      expect((await captureCli(["render", "overflow.json", "-o", "blocked.pdf"])).exitCode).toBe(1);
+      expect(fontDisposeSpy).toHaveBeenCalledTimes(1);
+      expect(docDisposeSpy).toHaveBeenCalledTimes(1);
+
+      // Debug render -> disposes both
+      fontDisposeSpy.mockClear();
+      docDisposeSpy.mockClear();
+      expect(
+        (await captureCli(["render", "overflow.json", "-o", "dbg-dispose.pdf", "--debug"]))
+          .exitCode,
+      ).toBe(0);
+      expect(fontDisposeSpy).toHaveBeenCalledTimes(1);
+      expect(docDisposeSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      fontDisposeSpy.mockRestore();
+      docDisposeSpy.mockRestore();
+    }
+  });
+});
+
+describe("Scenario 10: End-to-end Node subprocess verification of compiled dist/node/bin.js", () => {
+  it("verifies package bin metadata, shebang, library barrel isolation, and browser-safe zero node:* isolation", () => {
+    expect(PACKAGE_JSON.binF10).toBe("./dist/node/bin.js");
+    const binSource = readFileSync(DIST_BIN_PATH, "utf8");
+    expect(binSource.startsWith("#!/usr/bin/env node\n")).toBe(true);
+    expect(statSync(DIST_BIN_PATH).mode & 0o111).not.toBe(0);
+
+    // Direct shebang execution without explicit `node` prefix
+    const directExec = spawnSync(DIST_BIN_PATH, ["--version"], { encoding: "utf8" });
+    expect(directExec.status).toBe(0);
+    expect(directExec.stdout).toBe(`f10 ${PACKAGE_JSON.version}\n`);
+    expect(directExec.stderr).toBe("");
+
+    // Out-of-scope / internal-helper guarantees: CLI and internal helpers are not in public barrels
+    expect("runCli" in browserBarrel).toBe(false);
+    expect("createDefaultCliIo" in browserBarrel).toBe(false);
+    expect("rehydrateF10Error" in browserBarrel).toBe(false);
+    expect("runCli" in nodeBarrel).toBe(false);
+    expect("createDefaultCliIo" in nodeBarrel).toBe(false);
+
+    // Browser-safe dist/index.js dependency graph has zero node:* imports
+    const visited = new Set<string>();
+    const queue = [resolve(REPO_ROOT, "dist/index.js")];
+    const importRe = /(?:import|export)\s+(?:[^"']*?\s+from\s+)?["']([^"']+)["']/g;
+    while (queue.length > 0) {
+      const current = queue.pop();
+      if (current === undefined || visited.has(current)) continue;
+      visited.add(current);
+      const source = readFileSync(current, "utf8");
+      for (const match of source.matchAll(importRe)) {
+        const spec = match[1];
+        if (spec === undefined) continue;
+        expect(spec.startsWith("node:"), `unexpected node import ${spec} in ${current}`).toBe(
+          false,
+        );
+        if (spec.startsWith(".")) {
+          queue.push(resolve(dirname(current), spec));
+        }
+      }
+    }
+  });
+
+  it("executes check and render subcommands end-to-end via node dist/node/bin.js", () => {
+    // Version & bare help
+    const versionProc = spawnBin(["--version"]);
+    expect(versionProc.status).toBe(0);
+    expect(versionProc.stdout.toString("utf8")).toBe(`f10 ${PACKAGE_JSON.version}\n`);
+    expect(versionProc.stderr).toBe("");
+
+    const bareProc = spawnBin([]);
+    expect(bareProc.status).toBe(0);
+    expect(bareProc.stdout.toString("utf8")).toContain("Usage:");
+
+    // check on JSON
+    const checkJsonProc = spawnBin(["check", "clean.json", "--format", "json"]);
+    expect(checkJsonProc.status).toBe(0);
+    expect(checkJsonProc.stderr).toBe("");
+    const parsedCheck = parseCheckJsonOutput(checkJsonProc.stdout.toString("utf8"));
+    expect(parsedCheck.summary.canEmitPdf).toBe(true);
+    expect(parsedCheck.summary.pageCount).toBe(2);
+
+    // check on .ts module with BuiltDocument assetBytes + assetFile
+    const nestedRel = relative(fixtureDir, nestedDir);
+    const checkTsProc = spawnBin(["check", join(nestedRel, "async-ts.ts")]);
+    expect(checkTsProc.status).toBe(0);
+    expect(checkTsProc.stderr).toBe("");
+    expect(checkTsProc.stdout.toString("utf8")).toContain("Emit PDF: ok");
+    expect(checkTsProc.stdout.toString("utf8")).toContain('key="photo"');
+    expect(checkTsProc.stdout.toString("utf8")).toContain('key="mark"');
+
+    // check on stdin (-)
+    const checkStdinProc = spawnBin(["check", "-", "--format", "summary"], {
+      stdin: JSON.stringify(makeCleanSpec()),
+    });
+    expect(checkStdinProc.status).toBe(0);
+    expect(checkStdinProc.stderr).toBe("");
+    expect(checkStdinProc.stdout.toString("utf8")).toContain("# Quarterly Brief\n");
+
+    // check on overflowing doc -> exit 1
+    const checkOverflowProc = spawnBin(["check", "overflow.json"]);
+    expect(checkOverflowProc.status).toBe(1);
+    expect(checkOverflowProc.stdout.toString("utf8")).toContain("`OVERFLOW`");
+
+    // check on invalid doc -> exit 2
+    const checkInvalidProc = spawnBin(["check", "invalid-pass1.json"]);
+    expect(checkInvalidProc.status).toBe(2);
+    expect(checkInvalidProc.stdout.byteLength).toBe(0);
+    expect(checkInvalidProc.stderr).toContain("error[EMPTY_DOCUMENT]");
+
+    // render strict to file -> exit 0
+    const strictPdfPath = join(fixtureDir, "subproc-strict.pdf");
+    const renderFileProc = spawnBin(["render", "clean.json", "-o", "subproc-strict.pdf"]);
+    expect(renderFileProc.status).toBe(0);
+    expect(renderFileProc.stderr).toBe("");
+    const strictFileBytes = readFileSync(strictPdfPath);
+    expect(pdfHeaderOf(strictFileBytes)).toBe(PDF_HEADER);
+    expect(renderFileProc.stdout.toString("utf8")).toBe(
+      `Wrote subproc-strict.pdf (${strictFileBytes.byteLength} bytes, 2 pages)\n`,
+    );
+
+    // render strict to stdout (-o -) -> exact binary bytes on stdout, status on stderr
+    const renderStdoutProc = spawnBin(["render", "clean.json", "-o", "-"]);
+    expect(renderStdoutProc.status).toBe(0);
+    expect(pdfHeaderOf(renderStdoutProc.stdout)).toBe(PDF_HEADER);
+    expect(Buffer.compare(renderStdoutProc.stdout, strictFileBytes)).toBe(0);
+    expect(renderStdoutProc.stderr).toBe(
+      `Wrote stdout (${strictFileBytes.byteLength} bytes, 2 pages)\n`,
+    );
+
+    // render --debug on overflowing doc -> exit 0, valid PDF
+    const debugPdfPath = join(fixtureDir, "subproc-debug.pdf");
+    const renderDebugProc = spawnBin([
+      "render",
+      "overflow.json",
+      "-o",
+      "subproc-debug.pdf",
+      "--debug",
+    ]);
+    expect(renderDebugProc.status).toBe(0);
+    expect(renderDebugProc.stderr).toBe("");
+    const debugFileBytes = readFileSync(debugPdfPath);
+    expect(pdfHeaderOf(debugFileBytes)).toBe(PDF_HEADER);
+    expect(renderDebugProc.stdout.toString("utf8")).toContain("Wrote debug PDF subproc-debug.pdf");
+    expect(renderDebugProc.stdout.toString("utf8")).toContain("1 error");
+
+    // render strict on overflowing doc -> exit 1, file untouched
+    const refusedPdfPath = join(fixtureDir, "subproc-refused.pdf");
+    const renderRefusedProc = spawnBin(["render", "overflow.json", "-o", "subproc-refused.pdf"]);
+    expect(renderRefusedProc.status).toBe(1);
+    expect(renderRefusedProc.stdout.byteLength).toBe(0);
+    expect(renderRefusedProc.stderr).toContain("error[EMIT_BLOCKED]:");
+    expect(renderRefusedProc.stderr).toContain("`OVERFLOW`");
+    expect(existsSync(refusedPdfPath)).toBe(false);
+  });
+
+  it("compiles a document via external --font with --no-bundled-fonts in a subprocess", () => {
+    const relSans = relative(fixtureDir, join(FONTS_DIR, "InstrumentSans-Regular.ttf"));
+    const relSansBold = relative(fixtureDir, join(FONTS_DIR, "InstrumentSans-Bold.ttf"));
+    const relMono = relative(fixtureDir, join(FONTS_DIR, "IBMPlexMono-Regular.ttf"));
+
+    // Verify helper matches direct compile() using loadFonts()
+    using customFonts = loadFonts([relSans, relSansBold, relMono], {
+      bundledLatin: false,
+      baseDir: fixtureDir,
+    });
+    const cleanInput: DocumentInput = makeCleanSpec();
+    using direct = compile(cleanInput, { fonts: customFonts });
+    const expectedPdf = direct.emitPdf();
+
+    const proc = spawnBin([
+      "render",
+      "clean.json",
+      "-o",
+      "-",
+      "--no-bundled-fonts",
+      "--font",
+      relSans,
+      "--font",
+      relSansBold,
+      "--font",
+      relMono,
+    ]);
+    expect(proc.status).toBe(0);
+    expect(Buffer.compare(proc.stdout, Buffer.from(expectedPdf))).toBe(0);
+    expect(proc.stderr).toContain("Wrote stdout");
+  });
+
+  it("handles broken stdout and stderr pipes (EPIPE) cleanly with exit 2 and zero unhandled error crash", async () => {
+    // Build a large document whose layout and PDF outputs exceed OS pipe buffers (>128 KiB) so
+    // closing the reader triggers a real async EPIPE on stdout.
+    const bigPages = Array.from({ length: 120 }, (_pageSlot, p) =>
+      page(
+        { id: `p-${p + 1}`, fill: "canvas" },
+        box(
+          { padding: 12 },
+          stack(
+            { gap: 2 },
+            Array.from({ length: 24 }, (_lineSlot, i) =>
+              text("body", `Page ${p + 1} item ${i + 1}: deterministic pipe stress line`),
+            ),
+          ),
+        ),
+      ),
+    );
+    const bigSpec = document({
+      metadata: { title: "Big Pipe Document" },
+      defaultPageSize: { width: 612, height: 792 },
+      themes: { light: makeTestTheme() },
+      defaultTheme: "light",
+      pages: bigPages,
+    });
+    const bigPath = join(fixtureDir, "big-pipe.json");
+    writeFileSync(bigPath, JSON.stringify(bigSpec), "utf8");
+
+    const runBrokenStdoutMidStream = (
+      argv: readonly string[],
+    ): Promise<{ readonly code: number | null; readonly stderr: string }> =>
+      new Promise((resolveProc, rejectProc) => {
+        const child = spawn(process.execPath, [DIST_BIN_PATH, ...argv], {
+          cwd: fixtureDir,
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        const stderrChunks: Buffer[] = [];
+        let closedStdout = false;
+
+        child.stdout.on("data", () => {
+          if (!closedStdout) {
+            closedStdout = true;
+            child.stdout.destroy();
+          }
+        });
+        child.stderr.on("data", (chunk: Buffer) => {
+          stderrChunks.push(chunk);
+        });
+        child.once("error", rejectProc);
+        child.once("close", (code) => {
+          resolveProc({ code, stderr: Buffer.concat(stderrChunks).toString("utf8") });
+        });
+      });
+
+    // Mid-stream EPIPE while streaming >256 KiB check output
+    const checkBroken = await runBrokenStdoutMidStream(["check", "big-pipe.json"]);
+    expect(checkBroken.code).toBe(2);
+    expect(checkBroken.stderr).toMatch(/^error: /);
+    expect(checkBroken.stderr).not.toContain("Unhandled 'error' event");
+    expect(checkBroken.stderr).not.toContain("UnhandledPromiseRejection");
+
+    // Broken stdout pipe when emitting binary PDF bytes (`render -o -`)
+    const renderBroken = await new Promise<{
+      readonly code: number | null;
+      readonly stderr: string;
+    }>((resolveProc, rejectProc) => {
+      const child = spawn(process.execPath, [DIST_BIN_PATH, "render", "clean.json", "-o", "-"], {
+        cwd: fixtureDir,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      const stderrChunks: Buffer[] = [];
+      child.stdout.destroy();
+      child.stderr.on("data", (chunk: Buffer) => {
+        stderrChunks.push(chunk);
+      });
+      child.once("error", rejectProc);
+      child.once("close", (code) => {
+        resolveProc({ code, stderr: Buffer.concat(stderrChunks).toString("utf8") });
+      });
+    });
+    expect(renderBroken.code).toBe(2);
+    expect(renderBroken.stderr).toMatch(/^error: /);
+    expect(renderBroken.stderr).not.toContain("Unhandled 'error' event");
+    expect(renderBroken.stderr).not.toContain("UnhandledPromiseRejection");
+
+    // Simultaneously broken stdout + stderr (simulating `2>&1 | head -c 8`):
+    // stderr breaking during error reporting must still exit cleanly with code 2 and no crash.
+    const bothBrokenCode = await new Promise<number | null>((resolveProc, rejectProc) => {
+      const child = spawn(process.execPath, [DIST_BIN_PATH, "check", "big-pipe.json"], {
+        cwd: fixtureDir,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let closed = false;
+      child.stdout.on("data", () => {
+        if (!closed) {
+          closed = true;
+          child.stderr.destroy();
+          child.stdout.destroy();
+        }
+      });
+      child.once("error", rejectProc);
+      child.once("close", (code) => {
+        resolveProc(code);
+      });
+    });
+    expect(bothBrokenCode).toBe(2);
+  });
+});

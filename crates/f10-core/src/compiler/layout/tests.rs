@@ -2891,8 +2891,8 @@ fn s07_scenario_5_grid_diagnostics_recovery_and_sparse_rows() {
                     "rowSpan": 2,
                     "node": { "type": "box", "label": "owner-0" }
                 },
-                // 4: collides at (0,1) AND (1,1) with children[3], and claims (0,2), (1,2).
-                // Must emit ONLY ONE GRID_COLLISION citing (0, 1) and children[3].
+                // 4: collides at (col=1, row=0) AND (col=1, row=1) with children[3], and claims (col=2, row=0), (col=2, row=1).
+                // Must emit ONLY ONE GRID_COLLISION citing (col=1, row=0) and children[3].
                 {
                     "col": 1,
                     "row": 0,
@@ -2900,7 +2900,7 @@ fn s07_scenario_5_grid_diagnostics_recovery_and_sparse_rows() {
                     "rowSpan": 2,
                     "node": { "type": "box", "label": "collider-1" }
                 },
-                // 5: transitive collision at (1,2) with children[4].
+                // 5: transitive collision at (col=2, row=1) with children[4].
                 {
                     "col": 2,
                     "row": 1,
@@ -3304,10 +3304,14 @@ fn s07_scenario_5_grid_diagnostics_recovery_and_sparse_rows() {
     assert!(out.diagnostics[2].message.contains("2 rows"));
     assert!(out.diagnostics[2].message.contains("3 columns"));
 
-    assert!(out.diagnostics[3].message.contains("(0, 1)"));
-    assert!(out.diagnostics[3].message.contains("children[3]"));
-    assert!(out.diagnostics[4].message.contains("(1, 2)"));
-    assert!(out.diagnostics[4].message.contains("children[4]"));
+    assert_eq!(
+        out.diagnostics[3].message,
+        "grid item collides at cell (col=1, row=0) with children[3]"
+    );
+    assert_eq!(
+        out.diagnostics[4].message,
+        "grid item collides at cell (col=2, row=1) with children[4]"
+    );
 
     assert!(out.diagnostics[7].message.contains("horizontal"));
     assert!(out.diagnostics[7].message.contains("grid"));

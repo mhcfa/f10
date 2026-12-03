@@ -299,4 +299,39 @@ describe("BuiltDocument & AssetSource contract", () => {
       }
     }
   });
+
+  it("rejects non-object inputs, missing/non-object spec (e.g. positional args), and non-object assets in builtDocument", () => {
+    const spec = minimalSpec();
+    const invalidInputs: readonly unknown[] = [
+      null,
+      undefined,
+      "spec",
+      42,
+      [],
+      // Common mistake in plain JS or type-stripped TS: passing `spec` directly instead of `{ spec, assets }`
+      spec,
+      {},
+      { spec: undefined },
+      { spec: null },
+      { spec: [] },
+      { spec: "raw" },
+      { spec, assets: null },
+      { spec, assets: [] },
+      { spec, assets: "assets" },
+    ];
+
+    for (const invalid of invalidInputs) {
+      let caught: unknown;
+      try {
+        Reflect.apply(builtDocument, undefined, [invalid]);
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(F10Error);
+      if (isF10Error(caught)) {
+        expect(caught.code).toBe("INVALID_VALUE");
+        expect(Object.hasOwn(caught, "astPath")).toBe(false);
+      }
+    }
+  });
 });

@@ -1,6 +1,6 @@
 import { F10Error } from "./errors.js";
 import type { DocumentSpec } from "./spec.js";
-import { defineDataProperty } from "./validate.js";
+import { defineDataProperty, isPlainRecord } from "./validate.js";
 
 /**
  * Discriminated binary asset source for `BuiltDocument.assets`.
@@ -114,15 +114,31 @@ export function assetFile(path: string): AssetSource {
  * Constructs a canonical `BuiltDocument` envelope without `undefined` own properties.
  */
 export function builtDocument(input: BuiltDocument): BuiltDocument {
+  if (!isPlainRecord(input)) {
+    throw new F10Error("INVALID_VALUE", "builtDocument expects an object with `{ spec, assets? }`");
+  }
+  const spec = input.spec;
+  if (!isPlainRecord(spec)) {
+    throw new F10Error(
+      "INVALID_VALUE",
+      "builtDocument requires a `spec` object (pass `{ spec, assets? }`)",
+    );
+  }
+
   const result: {
     spec: DocumentSpec;
     assets?: AssetManifest;
   } = {
-    spec: input.spec,
+    spec,
   };
-  if (input.assets !== undefined) {
+
+  const rawAssets = input.assets;
+  if (rawAssets !== undefined) {
+    if (!isPlainRecord(rawAssets)) {
+      throw new F10Error("INVALID_VALUE", "builtDocument `assets` must be an object");
+    }
     const assets: Record<string, AssetSource> = {};
-    for (const [key, source] of Object.entries(input.assets)) {
+    for (const [key, source] of Object.entries(rawAssets)) {
       if (source === undefined) continue;
       defineDataProperty(assets, key, source);
     }
@@ -135,13 +151,5 @@ export function builtDocument(input: BuiltDocument): BuiltDocument {
  * Deterministically distinguishes `BuiltDocument` envelopes from raw `DocumentSpec` inputs.
  */
 export function isBuiltDocument(input: DocumentInput): input is BuiltDocument {
-  return (
-    typeof input === "object" &&
-    input !== null &&
-    !Array.isArray(input) &&
-    "spec" in input &&
-    typeof input.spec === "object" &&
-    input.spec !== null &&
-    !Array.isArray(input.spec)
-  );
+  return isPlainRecord(input) && "spec" in input && isPlainRecord(Reflect.get(input, "spec"));
 }

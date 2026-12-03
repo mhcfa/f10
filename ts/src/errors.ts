@@ -71,3 +71,34 @@ export function isErrorCode(value: unknown): value is ErrorCode {
 export function isF10Error(value: unknown): value is F10Error {
   return value instanceof F10Error;
 }
+
+/**
+ * Internal helper returning `err` directly when already an `F10Error`, or rehydrating a
+ * structural `{ name: "F10Error", code, message, astPath? }` payload (e.g., from `f10-wasm`,
+ * another `f10` package instance, or another JS realm) into a genuine `F10Error` preserving `cause`.
+ */
+export function rehydrateF10Error(err: unknown): F10Error | undefined {
+  if (isF10Error(err)) {
+    return err;
+  }
+  if (typeof err === "object" && err !== null) {
+    try {
+      const name: unknown = Reflect.get(err, "name");
+      const code: unknown = Reflect.get(err, "code");
+      if (name === "F10Error" && isErrorCode(code)) {
+        const rawMessage: unknown = Reflect.get(err, "message");
+        const message = typeof rawMessage === "string" && rawMessage.length > 0 ? rawMessage : code;
+        const rawAstPath: unknown = Object.hasOwn(err, "astPath")
+          ? Reflect.get(err, "astPath")
+          : undefined;
+        if (typeof rawAstPath === "string") {
+          return new F10Error(code, message, { astPath: rawAstPath, cause: err });
+        }
+        return new F10Error(code, message, { cause: err });
+      }
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
