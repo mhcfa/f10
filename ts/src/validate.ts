@@ -1,7 +1,12 @@
 import { F10Error } from "./errors.js";
 import type {
+  AxisLimitsSpec,
   CellFillSpec,
+  ChartLegendLoc,
+  ChartMarkSpec,
+  ChartSpec,
   DocumentSpec,
+  EndLabelMode,
   FillSpec,
   GradientPointSpec,
   GradientStopSpec,
@@ -9,20 +14,60 @@ import type {
   GridRowTrackSpec,
   InlineSpec,
   LinearGradientFillSpec,
+  LineSeriesSpec,
   ListMarkerSpec,
+  MultiScenarioLinesSpec,
+  SeriesMarker,
   SlotSizeSpec,
   SpanStyleSpec,
+  StrokeStyle,
   TableBorderSpec,
   TableColumnWidthSpec,
   ThemeSpec,
+  TimelineBarsSpec,
+  ValueDomainMode,
 } from "./spec.js";
 
 const SIMPLE_IDENTIFIER_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 
-type WalkContext = "root" | "themesMap" | "themeObj" | "themeSubMap" | "normal";
+type WalkContext =
+  | "root"
+  | "themesMap"
+  | "themeObj"
+  | "themeSubMap"
+  | "pagesArray"
+  | "pageObj"
+  | "nodeObj"
+  | "childItemsArray"
+  | "childItemObj"
+  | "chartSpecObj"
+  | "axisLimitsObj"
+  | "lineSeriesArray"
+  | "lineSeriesObj"
+  | "chartMarksArray"
+  | "chartMarkObj"
+  | "f64Array"
+  | "f64"
+  | "normal";
+
+function mapDense<T, U>(items: readonly T[], fn: (item: T | undefined, idx: number) => U): U[] {
+  const out: U[] = [];
+  for (let idx = 0; idx < items.length; idx += 1) {
+    out.push(fn(items[idx], idx));
+  }
+  return out;
+}
 
 export function isPlainRecord(value: unknown): value is object {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function getOwnTypeTag(obj: object): string | undefined {
+  if (!Object.hasOwn(obj, "type")) {
+    return undefined;
+  }
+  const tag: unknown = Reflect.get(obj, "type");
+  return typeof tag === "string" ? tag : undefined;
 }
 
 function assertObjectInput(value: unknown, astPath: string): asserts value is object {
@@ -48,7 +93,7 @@ function assertArrayInput(value: unknown, astPath: string): asserts value is rea
 function assertNeverTag(variant: never, astPath: string): never {
   const rawTag: unknown =
     typeof variant === "object" && variant !== null ? Reflect.get(variant, "type") : variant;
-  const typePath = `${astPath}.type`;
+  const typePath = joinAstPath(astPath, "type");
   throw new F10Error("INVALID_VALUE", `unexpected variant at \`${typePath}\`: ${String(rawTag)}`, {
     astPath: typePath,
   });
@@ -99,7 +144,41 @@ export function defineDataProperty(target: object, key: string, value: unknown):
   });
 }
 
+function arrayElementContext(ctx: WalkContext): WalkContext {
+  switch (ctx) {
+    case "pagesArray":
+      return "pageObj";
+    case "childItemsArray":
+      return "childItemObj";
+    case "lineSeriesArray":
+      return "lineSeriesObj";
+    case "chartMarksArray":
+      return "chartMarkObj";
+    case "f64Array":
+      return "f64";
+    case "root":
+    case "themesMap":
+    case "themeObj":
+    case "themeSubMap":
+    case "pageObj":
+    case "nodeObj":
+    case "childItemObj":
+    case "chartSpecObj":
+    case "axisLimitsObj":
+    case "lineSeriesObj":
+    case "chartMarkObj":
+    case "f64":
+    case "normal":
+      return "normal";
+    default: {
+      const unreachable: never = ctx;
+      throw new F10Error("INVALID_VALUE", `unexpected walk context: ${String(unreachable)}`);
+    }
+  }
+}
+
 function nextWalkStep(
+  obj: object,
   parentPath: string,
   ctx: WalkContext,
   key: string,
@@ -108,6 +187,9 @@ function nextWalkStep(
     case "root":
       if (key === "themes") {
         return { astPath: "themes", ctx: "themesMap" };
+      }
+      if (key === "pages") {
+        return { astPath: "pages", ctx: "pagesArray" };
       }
       return { astPath: formatPropertyPath("", key), ctx: "normal" };
     case "themesMap":
@@ -119,6 +201,83 @@ function nextWalkStep(
       return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
     case "themeSubMap":
       return { astPath: formatMapKey(parentPath, key), ctx: "normal" };
+    case "pageObj":
+      if (getOwnTypeTag(obj) === "page" && key === "root") {
+        return { astPath: formatPropertyPath(parentPath, key), ctx: "nodeObj" };
+      }
+      return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
+    case "nodeObj": {
+      const nodeType = getOwnTypeTag(obj);
+      if (nodeType === "box" && key === "child") {
+        return { astPath: formatPropertyPath(parentPath, key), ctx: "nodeObj" };
+      }
+      if (
+        (nodeType === "stack" ||
+          nodeType === "row" ||
+          nodeType === "grid" ||
+          nodeType === "layer") &&
+        key === "children"
+      ) {
+        return { astPath: formatPropertyPath(parentPath, key), ctx: "childItemsArray" };
+      }
+      if (nodeType === "chart" && key === "spec") {
+        return { astPath: formatPropertyPath(parentPath, key), ctx: "chartSpecObj" };
+      }
+      return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
+    }
+    case "childItemObj":
+      if (key === "node") {
+        return { astPath: formatPropertyPath(parentPath, key), ctx: "nodeObj" };
+      }
+      return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
+    case "chartSpecObj": {
+      const chartType = getOwnTypeTag(obj);
+      if (chartType === "timelineBars") {
+        if (key === "values") {
+          return { astPath: formatPropertyPath(parentPath, key), ctx: "f64Array" };
+        }
+        if (key === "yLim") {
+          return { astPath: formatPropertyPath(parentPath, key), ctx: "axisLimitsObj" };
+        }
+        if (key === "marks") {
+          return { astPath: formatPropertyPath(parentPath, key), ctx: "chartMarksArray" };
+        }
+      } else if (chartType === "multiScenarioLines") {
+        if (key === "series") {
+          return { astPath: formatPropertyPath(parentPath, key), ctx: "lineSeriesArray" };
+        }
+        if (key === "yLim") {
+          return { astPath: formatPropertyPath(parentPath, key), ctx: "axisLimitsObj" };
+        }
+        if (key === "marks") {
+          return { astPath: formatPropertyPath(parentPath, key), ctx: "chartMarksArray" };
+        }
+      }
+      return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
+    }
+    case "axisLimitsObj":
+      if (key === "min" || key === "max") {
+        return { astPath: formatPropertyPath(parentPath, key), ctx: "f64" };
+      }
+      return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
+    case "lineSeriesObj":
+      if (key === "values") {
+        return { astPath: formatPropertyPath(parentPath, key), ctx: "f64Array" };
+      }
+      return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
+    case "chartMarkObj": {
+      const markType = getOwnTypeTag(obj);
+      if ((markType === "referenceLine" || markType === "callout") && key === "value") {
+        return { astPath: formatPropertyPath(parentPath, key), ctx: "f64" };
+      }
+      return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
+    }
+    case "pagesArray":
+    case "childItemsArray":
+    case "lineSeriesArray":
+    case "chartMarksArray":
+    case "f64Array":
+    case "f64":
     case "normal":
       return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
     default: {
@@ -141,7 +300,7 @@ function cloneFiniteRecord<T extends object>(
         Reflect.deleteProperty(cloned, key);
         continue;
       }
-      const next = nextWalkStep(astPath, ctx, key);
+      const next = nextWalkStep(cloned, astPath, ctx, key);
       const normalized = walkFiniteValue(entry, next.astPath, next.ctx, seen);
       defineDataProperty(cloned, key, normalized);
     }
@@ -156,7 +315,9 @@ function walkFiniteValue(
   seen: Set<object>,
 ): unknown {
   if (typeof value === "number") {
-    return normalizeFiniteNumber(value, astPath);
+    return ctx === "f64"
+      ? normalizeFiniteF64(value, astPath)
+      : normalizeFiniteNumber(value, astPath);
   }
   if (
     value === null ||
@@ -174,9 +335,10 @@ function walkFiniteValue(
     );
   }
   if (Array.isArray(value)) {
+    const itemCtx = arrayElementContext(ctx);
     return withCycleGuard(value, astPath, seen, () =>
       value.map((item: unknown, idx: number) =>
-        walkFiniteValue(item, `${astPath}[${idx}]`, "normal", seen),
+        walkFiniteValue(item, `${astPath}[${idx}]`, itemCtx, seen),
       ),
     );
   }
@@ -237,6 +399,27 @@ export function normalizeFiniteNumber(value: number, astPath?: string): number {
           : !Number.isFinite(value)
             ? `value (${String(value)}) must be finite`
             : `value (${String(value)}) overflows finite f32 range`;
+    const message =
+      astPath !== undefined
+        ? `invalid value at \`${astPath}\`: ${reason}`
+        : `invalid value: ${reason}`;
+    throw new F10Error("INVALID_VALUE", message, astPath !== undefined ? { astPath } : undefined);
+  }
+  return value === 0 ? 0 : value;
+}
+
+/**
+ * Verifies that `value` is a finite IEEE-754 `f64` number (without `f32` range rejection)
+ * and normalizes `-0` to `0`.
+ */
+export function normalizeFiniteF64(value: number, astPath?: string): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    const reason =
+      typeof value !== "number"
+        ? `expected finite f64 number, got ${typeof value}`
+        : Number.isNaN(value)
+          ? "value (NaN) must be finite"
+          : `value (${String(value)}) must be finite`;
     const message =
       astPath !== undefined
         ? `invalid value at \`${astPath}\`: ${reason}`
@@ -586,6 +769,310 @@ export function normalizeTableColumnWidth(
   }
 }
 
+type AxisLimitsNormalizer<TLimits> = (
+  limits: TLimits,
+  astPath: string,
+  seen: Set<object>,
+) => AxisLimitsSpec;
+
+function normalizeDenseF64(value: number | undefined, astPath: string): number {
+  if (value === undefined) {
+    throw new F10Error(
+      "INVALID_VALUE",
+      `invalid value at \`${astPath}\`: expected finite f64 number, got undefined`,
+      { astPath },
+    );
+  }
+  return normalizeFiniteF64(value, astPath);
+}
+
+export function normalizeAxisLimitsSpec(
+  limits: AxisLimitsSpec,
+  astPath: string,
+  seen: Set<object> = new Set(),
+): AxisLimitsSpec {
+  return withObjectCycleGuard(limits, astPath, seen, () => ({
+    min: normalizeFiniteF64(limits.min, joinAstPath(astPath, "min")),
+    max: normalizeFiniteF64(limits.max, joinAstPath(astPath, "max")),
+  }));
+}
+
+export function normalizeChartMark(
+  mark: ChartMarkSpec,
+  astPath: string,
+  seen: Set<object> = new Set(),
+): ChartMarkSpec {
+  assertObjectInput(mark, astPath);
+  switch (mark.type) {
+    case "referenceLine":
+      return withObjectCycleGuard(mark, astPath, seen, () => {
+        const out: {
+          type: "referenceLine";
+          value: number;
+          label?: string;
+          color?: string;
+          lineStyle?: StrokeStyle;
+        } = {
+          type: "referenceLine",
+          value: normalizeFiniteF64(mark.value, joinAstPath(astPath, "value")),
+        };
+        if (mark.label !== undefined) out.label = mark.label;
+        if (mark.color !== undefined) out.color = mark.color;
+        if (mark.lineStyle !== undefined) out.lineStyle = mark.lineStyle;
+        return out;
+      });
+    case "callout":
+      return withObjectCycleGuard(mark, astPath, seen, () => {
+        const out: {
+          type: "callout";
+          categoryIndex: number;
+          value: number;
+          text: string;
+          color?: string;
+        } = {
+          type: "callout",
+          categoryIndex: normalizeFiniteNumber(
+            mark.categoryIndex,
+            joinAstPath(astPath, "categoryIndex"),
+          ),
+          value: normalizeFiniteF64(mark.value, joinAstPath(astPath, "value")),
+          text: mark.text,
+        };
+        if (mark.color !== undefined) out.color = mark.color;
+        return out;
+      });
+    default:
+      return assertNeverTag(mark, astPath);
+  }
+}
+
+export function normalizeLineSeries(
+  series: LineSeriesSpec,
+  astPath: string,
+  seen: Set<object> = new Set(),
+): LineSeriesSpec {
+  return withObjectCycleGuard(series, astPath, seen, () => {
+    const valuesPath = joinAstPath(astPath, "values");
+    assertArrayInput(series.values, valuesPath);
+    const values = withCycleGuard(series.values, valuesPath, seen, () =>
+      mapDense(series.values, (val, idx) =>
+        val === null ? null : normalizeDenseF64(val, `${valuesPath}[${idx}]`),
+      ),
+    );
+    const out: {
+      name: string;
+      values: readonly (number | null)[];
+      color?: string;
+      lineStyle?: StrokeStyle;
+      marker?: SeriesMarker;
+    } = {
+      name: series.name,
+      values,
+    };
+    if (series.color !== undefined) out.color = series.color;
+    if (series.lineStyle !== undefined) out.lineStyle = series.lineStyle;
+    if (series.marker !== undefined) out.marker = series.marker;
+    return out;
+  });
+}
+
+function normalizeChartMarks(
+  marks: readonly ChartMarkSpec[],
+  marksPath: string,
+  seen: Set<object>,
+): readonly ChartMarkSpec[] {
+  assertArrayInput(marks, marksPath);
+  return withCycleGuard(marks, marksPath, seen, () =>
+    mapDense(marks, (mark, idx) => {
+      const markPath = `${marksPath}[${idx}]`;
+      if (mark === undefined) {
+        throw new F10Error("INVALID_VALUE", `invalid value at \`${markPath}\`: expected object`, {
+          astPath: markPath,
+        });
+      }
+      return normalizeChartMark(mark, markPath, seen);
+    }),
+  );
+}
+
+export function normalizeTimelineBarsFields<TLimits>(
+  spec: Omit<TimelineBarsSpec, "type" | "yLim"> & { readonly yLim?: TLimits },
+  astPath: string,
+  seen: Set<object>,
+  normalizeYLim: AxisLimitsNormalizer<TLimits>,
+): TimelineBarsSpec {
+  return withObjectCycleGuard(spec, astPath, seen, () => {
+    const categoriesPath = joinAstPath(astPath, "categories");
+    assertArrayInput(spec.categories, categoriesPath);
+    const categories = withCycleGuard(spec.categories, categoriesPath, seen, () => [
+      ...spec.categories,
+    ]);
+
+    const valuesPath = joinAstPath(astPath, "values");
+    assertArrayInput(spec.values, valuesPath);
+    const values = withCycleGuard(spec.values, valuesPath, seen, () =>
+      mapDense(spec.values, (val, idx) => normalizeDenseF64(val, `${valuesPath}[${idx}]`)),
+    );
+
+    const out: {
+      type: "timelineBars";
+      categories: readonly string[];
+      values: readonly number[];
+      forecastStart?: number;
+      actualColor?: string;
+      forecastColor?: string;
+      actualLabel?: string;
+      forecastLabel?: string;
+      axisLabel?: string;
+      valueFmt?: string;
+      yLim?: AxisLimitsSpec;
+      showValues?: boolean;
+      legendLoc?: ChartLegendLoc;
+      legendNcol?: number;
+      marks?: readonly ChartMarkSpec[];
+    } = {
+      type: "timelineBars",
+      categories,
+      values,
+    };
+
+    if (spec.forecastStart !== undefined) {
+      out.forecastStart = normalizeFiniteNumber(
+        spec.forecastStart,
+        joinAstPath(astPath, "forecastStart"),
+      );
+    }
+    if (spec.actualColor !== undefined) out.actualColor = spec.actualColor;
+    if (spec.forecastColor !== undefined) out.forecastColor = spec.forecastColor;
+    if (spec.actualLabel !== undefined) out.actualLabel = spec.actualLabel;
+    if (spec.forecastLabel !== undefined) out.forecastLabel = spec.forecastLabel;
+    if (spec.axisLabel !== undefined) out.axisLabel = spec.axisLabel;
+    if (spec.valueFmt !== undefined) out.valueFmt = spec.valueFmt;
+    if (spec.yLim !== undefined) {
+      out.yLim = normalizeYLim(spec.yLim, joinAstPath(astPath, "yLim"), seen);
+    }
+    if (spec.showValues !== undefined) out.showValues = spec.showValues;
+    if (spec.legendLoc !== undefined) out.legendLoc = spec.legendLoc;
+    if (spec.legendNcol !== undefined) {
+      out.legendNcol = normalizeFiniteNumber(spec.legendNcol, joinAstPath(astPath, "legendNcol"));
+    }
+    if (spec.marks !== undefined) {
+      const marks = normalizeChartMarks(spec.marks, joinAstPath(astPath, "marks"), seen);
+      if (marks.length > 0) {
+        out.marks = marks;
+      }
+    }
+    return out;
+  });
+}
+
+export function normalizeTimelineBarsSpec(
+  spec: Omit<TimelineBarsSpec, "type">,
+  astPath: string,
+  seen: Set<object> = new Set(),
+): TimelineBarsSpec {
+  return normalizeTimelineBarsFields(spec, astPath, seen, normalizeAxisLimitsSpec);
+}
+
+export function normalizeMultiScenarioLinesFields<TLimits>(
+  spec: Omit<MultiScenarioLinesSpec, "type" | "yLim"> & { readonly yLim?: TLimits },
+  astPath: string,
+  seen: Set<object>,
+  normalizeYLim: AxisLimitsNormalizer<TLimits>,
+): MultiScenarioLinesSpec {
+  return withObjectCycleGuard(spec, astPath, seen, () => {
+    const categoriesPath = joinAstPath(astPath, "categories");
+    assertArrayInput(spec.categories, categoriesPath);
+    const categories = withCycleGuard(spec.categories, categoriesPath, seen, () => [
+      ...spec.categories,
+    ]);
+
+    const seriesPath = joinAstPath(astPath, "series");
+    assertArrayInput(spec.series, seriesPath);
+    const series = withCycleGuard(spec.series, seriesPath, seen, () =>
+      mapDense(spec.series, (entry, idx) => {
+        const entryPath = `${seriesPath}[${idx}]`;
+        if (entry === undefined) {
+          throw new F10Error(
+            "INVALID_VALUE",
+            `invalid value at \`${entryPath}\`: expected object`,
+            { astPath: entryPath },
+          );
+        }
+        return normalizeLineSeries(entry, entryPath, seen);
+      }),
+    );
+
+    const out: {
+      type: "multiScenarioLines";
+      categories: readonly string[];
+      series: readonly LineSeriesSpec[];
+      forecastStart?: number;
+      axisLabel?: string;
+      valueFmt?: string;
+      yLim?: AxisLimitsSpec;
+      domainMode?: ValueDomainMode;
+      endLabels?: EndLabelMode;
+      legendLoc?: ChartLegendLoc;
+      legendNcol?: number;
+      marks?: readonly ChartMarkSpec[];
+    } = {
+      type: "multiScenarioLines",
+      categories,
+      series,
+    };
+
+    if (spec.forecastStart !== undefined) {
+      out.forecastStart = normalizeFiniteNumber(
+        spec.forecastStart,
+        joinAstPath(astPath, "forecastStart"),
+      );
+    }
+    if (spec.axisLabel !== undefined) out.axisLabel = spec.axisLabel;
+    if (spec.valueFmt !== undefined) out.valueFmt = spec.valueFmt;
+    if (spec.yLim !== undefined) {
+      out.yLim = normalizeYLim(spec.yLim, joinAstPath(astPath, "yLim"), seen);
+    }
+    if (spec.domainMode !== undefined) out.domainMode = spec.domainMode;
+    if (spec.endLabels !== undefined) out.endLabels = spec.endLabels;
+    if (spec.legendLoc !== undefined) out.legendLoc = spec.legendLoc;
+    if (spec.legendNcol !== undefined) {
+      out.legendNcol = normalizeFiniteNumber(spec.legendNcol, joinAstPath(astPath, "legendNcol"));
+    }
+    if (spec.marks !== undefined) {
+      const marks = normalizeChartMarks(spec.marks, joinAstPath(astPath, "marks"), seen);
+      if (marks.length > 0) {
+        out.marks = marks;
+      }
+    }
+    return out;
+  });
+}
+
+export function normalizeMultiScenarioLinesSpec(
+  spec: Omit<MultiScenarioLinesSpec, "type">,
+  astPath: string,
+  seen: Set<object> = new Set(),
+): MultiScenarioLinesSpec {
+  return normalizeMultiScenarioLinesFields(spec, astPath, seen, normalizeAxisLimitsSpec);
+}
+
+export function normalizeChartSpec(
+  spec: ChartSpec,
+  astPath: string,
+  seen: Set<object> = new Set(),
+): ChartSpec {
+  assertObjectInput(spec, astPath);
+  switch (spec.type) {
+    case "timelineBars":
+      return normalizeTimelineBarsSpec(spec, astPath, seen);
+    case "multiScenarioLines":
+      return normalizeMultiScenarioLinesSpec(spec, astPath, seen);
+    default:
+      return assertNeverTag(spec, astPath);
+  }
+}
+
 export function normalizeThemeSpec(
   theme: ThemeSpec,
   themePath: string,
@@ -595,10 +1082,11 @@ export function normalizeThemeSpec(
 }
 
 /**
- * Validates that every numeric value across `spec` (including unknown properties) is finite in
- * IEEE-754 `f32`, rejects non-JSON values (`bigint`, `function`, `symbol`) and cyclic references,
- * and returns a fresh deep-cloned `DocumentSpec` with `-0` normalized to `+0` and `undefined` own
- * properties omitted.
+ * Validates that every numeric value across `spec` (including unknown properties) is finite—
+ * accepting IEEE-754 `f64` values strictly on canonical chart data/limit/mark-value fields and
+ * enforcing finite `f32` everywhere else—rejects non-JSON values (`bigint`, `function`, `symbol`)
+ * and cyclic references, and returns a fresh deep-cloned `DocumentSpec` with `-0` normalized to
+ * `+0` and `undefined` own properties omitted.
  */
 export function assertFiniteDocumentSpec(spec: DocumentSpec): DocumentSpec {
   return cloneFiniteRecord(spec, "", "root", new Set());

@@ -16,6 +16,29 @@ export type ImageFit = "contain" | "cover" | "fill";
 
 export type TableRowKind = "data" | "section" | "subtotal" | "total";
 
+export type ChartLegendLoc =
+  | "top"
+  | "bottom"
+  | "upperLeft"
+  | "upperRight"
+  | "lowerLeft"
+  | "lowerRight"
+  | "none";
+
+export type ChartMarkerShape =
+  | "circle"
+  | "triangleUp"
+  | "square"
+  | "diamond"
+  | "triangleDown"
+  | "plus";
+
+export type SeriesMarker = "auto" | "none" | ChartMarkerShape;
+
+export type ValueDomainMode = "zeroAnchored" | "autoFit";
+
+export type EndLabelMode = "nameAndValue" | "name" | "none";
+
 export interface GradientPointSpec {
   readonly x: number;
   readonly y: number;
@@ -265,6 +288,78 @@ export interface ImageSpec {
   readonly label?: string;
 }
 
+export interface AxisLimitsSpec {
+  readonly min: number;
+  readonly max: number;
+}
+
+export interface ReferenceLineMarkSpec {
+  readonly type: "referenceLine";
+  readonly value: number;
+  readonly label?: string;
+  readonly color?: string;
+  readonly lineStyle?: StrokeStyle;
+}
+
+export interface CalloutMarkSpec {
+  readonly type: "callout";
+  readonly categoryIndex: number;
+  readonly value: number;
+  readonly text: string;
+  readonly color?: string;
+}
+
+export type ChartMarkSpec = ReferenceLineMarkSpec | CalloutMarkSpec;
+
+export interface LineSeriesSpec {
+  readonly name: string;
+  readonly values: readonly (number | null)[];
+  readonly color?: string;
+  readonly lineStyle?: StrokeStyle;
+  readonly marker?: SeriesMarker;
+}
+
+export interface TimelineBarsSpec {
+  readonly type: "timelineBars";
+  readonly categories: readonly string[];
+  readonly values: readonly number[];
+  readonly forecastStart?: number;
+  readonly actualColor?: string;
+  readonly forecastColor?: string;
+  readonly actualLabel?: string;
+  readonly forecastLabel?: string;
+  readonly axisLabel?: string;
+  readonly valueFmt?: string;
+  readonly yLim?: AxisLimitsSpec;
+  readonly showValues?: boolean;
+  readonly legendLoc?: ChartLegendLoc;
+  readonly legendNcol?: number;
+  readonly marks?: readonly ChartMarkSpec[];
+}
+
+export interface MultiScenarioLinesSpec {
+  readonly type: "multiScenarioLines";
+  readonly categories: readonly string[];
+  readonly series: readonly LineSeriesSpec[];
+  readonly forecastStart?: number;
+  readonly axisLabel?: string;
+  readonly valueFmt?: string;
+  readonly yLim?: AxisLimitsSpec;
+  readonly domainMode?: ValueDomainMode;
+  readonly endLabels?: EndLabelMode;
+  readonly legendLoc?: ChartLegendLoc;
+  readonly legendNcol?: number;
+  readonly marks?: readonly ChartMarkSpec[];
+}
+
+export type ChartSpec = TimelineBarsSpec | MultiScenarioLinesSpec;
+
+export interface ChartNodeSpec {
+  readonly type: "chart";
+  readonly spec: ChartSpec;
+  readonly label?: string;
+}
+
 export interface RuleSpec {
   readonly type: "rule";
   readonly direction: Direction;
@@ -284,6 +379,7 @@ export type NodeSpec =
   | ListSpec
   | TableSpec
   | ImageSpec
+  | ChartNodeSpec
   | RuleSpec;
 
 export interface TextStyleSpec {
@@ -334,11 +430,54 @@ export interface TableStyleSpec {
   readonly colRule?: TableBorderSpec;
 }
 
+export interface ChartCompactThresholdsSpec {
+  readonly narrowWidth: number;
+  readonly shortHeight: number;
+}
+
+export interface ChartMinPlotSizeSpec {
+  readonly width: number;
+  readonly height: number;
+}
+
+export interface ChartTypographyScaleSpec {
+  readonly tickSize: number;
+  readonly axisLabelSize: number;
+  readonly valueSize: number;
+  readonly legendSize: number;
+}
+
+export interface ChartTypographySpec {
+  readonly regular: ChartTypographyScaleSpec;
+  readonly compact: ChartTypographyScaleSpec;
+}
+
+export interface ChartThemeSpec {
+  readonly fontRole: string;
+  readonly series: readonly string[];
+  readonly actualColor: string;
+  readonly forecastColor: string;
+  readonly axisColor: string;
+  readonly gridColor: string;
+  readonly labelColor: string;
+  readonly mutedLabelColor: string;
+  readonly forecastZoneFill: string;
+  readonly legendCardFill: string;
+  readonly legendCardBorder: string;
+  readonly calloutFill: string;
+  readonly referenceLineColor: string;
+  readonly markerHaloColor: string;
+  readonly compactThresholds: ChartCompactThresholdsSpec;
+  readonly minPlotSize: ChartMinPlotSizeSpec;
+  readonly typography: ChartTypographySpec;
+}
+
 export interface ThemeSpec {
   readonly colors: Readonly<Record<string, string>>;
   readonly fonts: Readonly<Record<string, readonly string[]>>;
   readonly textStyles: Readonly<Record<string, TextStyleSpec>>;
   readonly tableStyles: Readonly<Record<string, TableStyleSpec>>;
+  readonly chart?: ChartThemeSpec;
 }
 
 export interface DocumentMetadata {

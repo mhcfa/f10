@@ -1,6 +1,13 @@
 import { F10Error } from "./errors.js";
-import type { BoxStrokeInput, CellFillInput, EdgesInput, FillInput } from "./shorthands.js";
+import type {
+  AxisLimitsInput,
+  BoxStrokeInput,
+  CellFillInput,
+  EdgesInput,
+  FillInput,
+} from "./shorthands.js";
 import {
+  normalizeAxisLimitsInput,
   normalizeBoxStrokeInput,
   normalizeCellFillInput,
   normalizeEdgesInput,
@@ -10,11 +17,17 @@ import type {
   Align,
   BoxSpec,
   BoxStrokeSpec,
+  CalloutMarkSpec,
   CellFillSpec,
+  ChartLegendLoc,
+  ChartMarkSpec,
+  ChartNodeSpec,
+  ChartSpec,
   Direction,
   DocumentMetadata,
   DocumentSpec,
   EdgesSpec,
+  EndLabelMode,
   FillSpec,
   FlexItemSpec,
   GradientPointSpec,
@@ -30,15 +43,20 @@ import type {
   LayerItemSpec,
   LayerSpec,
   LinearGradientFillSpec,
+  LineSeriesSpec,
   ListItemSpec,
   ListMarkerSpec,
   ListSpec,
+  MultiScenarioLinesSpec,
   NodeSpec,
   PageEntrySpec,
   PageSizeSpec,
   PageSpec,
+  ReferenceLineMarkSpec,
   RowSpec,
   RuleSpec,
+  SeriesMarker,
+  SlotSizeSpec,
   SolidFillSpec,
   SpanStyleSpec,
   StackSpec,
@@ -54,20 +72,27 @@ import type {
   TextAlign,
   TextSpec,
   ThemeSpec,
+  TimelineBarsSpec,
+  ValueDomainMode,
 } from "./spec.js";
 import {
   defineDataProperty,
   formatMapKey,
+  normalizeChartSpec,
+  normalizeFiniteF64,
   normalizeFiniteNumber,
   normalizeGridColumnTrack,
   normalizeGridRowTrack,
   normalizeInline,
   normalizeLinearGradient,
+  normalizeLineSeries,
   normalizeListMarker,
+  normalizeMultiScenarioLinesFields,
   normalizeSlotSize,
   normalizeSpanStyle,
   normalizeTableColumnWidth,
   normalizeThemeSpec,
+  normalizeTimelineBarsFields,
 } from "./validate.js";
 
 /** Conditional authoring wrapper; `null`, `undefined`, and `false` entries are omitted. */
@@ -270,12 +295,7 @@ export interface TableOptions {
   readonly label?: string;
 }
 
-interface ImageLeafBaseOptions {
-  readonly fit?: ImageFit;
-  readonly label?: string;
-}
-
-export interface ImageBoxOptions {
+export interface BoxWrapperOptions {
   readonly width?: number;
   readonly height?: number;
   readonly maxWidth?: number;
@@ -291,11 +311,93 @@ export interface ImageBoxOptions {
   readonly theme?: string;
 }
 
+export type ImageBoxOptions = BoxWrapperOptions;
+export type ChartBoxOptions = BoxWrapperOptions;
+export type ExhibitBoxOptions = BoxWrapperOptions;
+
+interface ImageLeafBaseOptions {
+  readonly fit?: ImageFit;
+  readonly label?: string;
+}
+
 export type ImageLeafOptions = ImageLeafBaseOptions & {
   readonly [K in keyof ImageBoxOptions]?: never;
 };
 
 export type ImageOptions = ImageLeafBaseOptions & ImageBoxOptions;
+
+export type ChartLeafOptions = { readonly label?: string } & {
+  readonly [K in keyof ChartBoxOptions]?: never;
+};
+
+export type ChartOptions = { readonly label?: string } & ChartBoxOptions;
+
+export interface ReferenceLineOptions {
+  readonly label?: string;
+  readonly color?: string;
+  readonly lineStyle?: StrokeStyle;
+}
+
+export interface CalloutOptions {
+  readonly categoryIndex: number;
+  readonly value: number;
+  readonly text: string;
+  readonly color?: string;
+}
+
+export interface LineSeriesOptions {
+  readonly color?: string;
+  readonly lineStyle?: StrokeStyle;
+  readonly marker?: SeriesMarker;
+}
+
+export interface TimelineBarsOptions {
+  readonly categories: readonly string[];
+  readonly values: readonly number[];
+  readonly forecastStart?: number;
+  readonly actualColor?: string;
+  readonly forecastColor?: string;
+  readonly actualLabel?: string;
+  readonly forecastLabel?: string;
+  readonly axisLabel?: string;
+  readonly valueFmt?: string;
+  readonly yLim?: AxisLimitsInput;
+  readonly showValues?: boolean;
+  readonly legendLoc?: ChartLegendLoc;
+  readonly legendNcol?: number;
+  readonly marks?: readonly Maybe<ChartMarkSpec>[];
+}
+
+export interface MultiScenarioLinesOptions {
+  readonly categories: readonly string[];
+  readonly series: readonly Maybe<LineSeriesSpec>[];
+  readonly forecastStart?: number;
+  readonly axisLabel?: string;
+  readonly valueFmt?: string;
+  readonly yLim?: AxisLimitsInput;
+  readonly domainMode?: ValueDomainMode;
+  readonly endLabels?: EndLabelMode;
+  readonly legendLoc?: ChartLegendLoc;
+  readonly legendNcol?: number;
+  readonly marks?: readonly Maybe<ChartMarkSpec>[];
+}
+
+export interface ExhibitStackBaseOptions {
+  readonly title?: Maybe<NodeSpec>;
+  readonly subtitle?: Maybe<NodeSpec>;
+  readonly body: NodeSpec;
+  readonly source?: Maybe<NodeSpec>;
+  readonly gap?: number;
+  readonly headerGap?: number;
+  readonly bodySize?: SlotSizeSpec;
+  readonly label?: string;
+}
+
+export type ExhibitStackOptions = ExhibitStackBaseOptions & {
+  readonly [K in keyof ExhibitBoxOptions]?: never;
+};
+
+export type ExhibitOptions = ExhibitStackBaseOptions & ExhibitBoxOptions;
 
 export interface RuleOptions {
   readonly weight: number;
@@ -1227,7 +1329,9 @@ export function table(options: TableOptions): TableSpec {
   return out;
 }
 
-function hasImageBoxOption(options: ImageOptions): boolean {
+type WrapperClipPolicy = "explicit" | "autoOnPositiveRadius";
+
+function hasBoxWrapperOption(options: BoxWrapperOptions): boolean {
   return (
     options.width !== undefined ||
     options.height !== undefined ||
@@ -1245,34 +1349,19 @@ function hasImageBoxOption(options: ImageOptions): boolean {
   );
 }
 
-export function image(key: string, options?: ImageLeafOptions): ImageSpec;
-export function image(key: string, options?: ImageOptions): ImageSpec | BoxSpec;
-export function image(key: string, options?: ImageOptions): ImageSpec | BoxSpec {
-  if (options === undefined || !hasImageBoxOption(options)) {
-    const leaf: {
-      type: "image";
-      key: string;
-      fit?: ImageFit;
-      label?: string;
-    } = { type: "image", key };
-    if (options?.fit !== undefined) leaf.fit = options.fit;
-    if (options?.label !== undefined) leaf.label = options.label;
-    return leaf;
-  }
-
-  const inner: {
-    type: "image";
-    key: string;
-    fit?: ImageFit;
-  } = { type: "image", key };
-  if (options.fit !== undefined) inner.fit = options.fit;
-
+function wrapInBox(
+  options: BoxWrapperOptions & { readonly label?: string },
+  child: NodeSpec,
+  clipPolicy: WrapperClipPolicy,
+): BoxSpec {
   const normalizedRadius =
     options.radius !== undefined ? normalizeFiniteNumber(options.radius, "radius") : undefined;
   const effectiveClip =
     options.clip !== undefined
       ? options.clip
-      : normalizedRadius !== undefined && normalizedRadius > 0
+      : clipPolicy === "autoOnPositiveRadius" &&
+          normalizedRadius !== undefined &&
+          normalizedRadius > 0
         ? true
         : undefined;
 
@@ -1308,7 +1397,218 @@ export function image(key: string, options?: ImageOptions): ImageSpec | BoxSpec 
   if (options.theme !== undefined) wrapperOptions.theme = options.theme;
   if (options.label !== undefined) wrapperOptions.label = options.label;
 
-  return box(wrapperOptions, inner);
+  return box(wrapperOptions, child);
+}
+
+export function image(key: string, options?: ImageLeafOptions): ImageSpec;
+export function image(key: string, options?: ImageOptions): ImageSpec | BoxSpec;
+export function image(key: string, options?: ImageOptions): ImageSpec | BoxSpec {
+  if (options === undefined || !hasBoxWrapperOption(options)) {
+    const leaf: {
+      type: "image";
+      key: string;
+      fit?: ImageFit;
+      label?: string;
+    } = { type: "image", key };
+    if (options?.fit !== undefined) leaf.fit = options.fit;
+    if (options?.label !== undefined) leaf.label = options.label;
+    return leaf;
+  }
+
+  const inner: {
+    type: "image";
+    key: string;
+    fit?: ImageFit;
+  } = { type: "image", key };
+  if (options.fit !== undefined) inner.fit = options.fit;
+
+  return wrapInBox(options, inner, "autoOnPositiveRadius");
+}
+
+// ---------------------------------------------------------------------------
+// Chart & Exhibit builders
+// ---------------------------------------------------------------------------
+
+export function referenceLine(
+  value: number,
+  options?: ReferenceLineOptions,
+): ReferenceLineMarkSpec {
+  const out: {
+    type: "referenceLine";
+    value: number;
+    label?: string;
+    color?: string;
+    lineStyle?: StrokeStyle;
+  } = {
+    type: "referenceLine",
+    value: normalizeFiniteF64(value, "value"),
+  };
+  if (options?.label !== undefined) out.label = options.label;
+  if (options?.color !== undefined) out.color = options.color;
+  if (options?.lineStyle !== undefined) out.lineStyle = options.lineStyle;
+  return out;
+}
+
+export function callout(options: CalloutOptions): CalloutMarkSpec {
+  const out: {
+    type: "callout";
+    categoryIndex: number;
+    value: number;
+    text: string;
+    color?: string;
+  } = {
+    type: "callout",
+    categoryIndex: normalizeFiniteNumber(options.categoryIndex, "categoryIndex"),
+    value: normalizeFiniteF64(options.value, "value"),
+    text: options.text,
+  };
+  if (options.color !== undefined) out.color = options.color;
+  return out;
+}
+
+export function lineSeries(
+  name: string,
+  values: readonly (number | null)[],
+  options?: LineSeriesOptions,
+): LineSeriesSpec {
+  return normalizeLineSeries(
+    {
+      name,
+      values,
+      ...(options?.color !== undefined ? { color: options.color } : {}),
+      ...(options?.lineStyle !== undefined ? { lineStyle: options.lineStyle } : {}),
+      ...(options?.marker !== undefined ? { marker: options.marker } : {}),
+    },
+    "",
+  );
+}
+
+function assertChartArrayInput(value: unknown, astPath: string): void {
+  if (!isReadonlyArray(value)) {
+    throw new F10Error("INVALID_VALUE", `invalid value at \`${astPath}\`: expected array`, {
+      astPath,
+    });
+  }
+}
+
+export function timelineBars(options: TimelineBarsOptions): TimelineBarsSpec {
+  assertChartArrayInput(options.categories, "categories");
+  assertChartArrayInput(options.values, "values");
+
+  let compactedMarks: readonly ChartMarkSpec[] | undefined;
+  if (options.marks !== undefined) {
+    assertChartArrayInput(options.marks, "marks");
+    compactedMarks = compactMaybe(options.marks);
+  }
+
+  return normalizeTimelineBarsFields(
+    {
+      ...options,
+      ...(compactedMarks !== undefined ? { marks: compactedMarks } : { marks: undefined }),
+    },
+    "",
+    new Set(),
+    normalizeAxisLimitsInput,
+  );
+}
+
+export function multiScenarioLines(options: MultiScenarioLinesOptions): MultiScenarioLinesSpec {
+  assertChartArrayInput(options.categories, "categories");
+  assertChartArrayInput(options.series, "series");
+
+  const compactedSeries = compactMaybe(options.series);
+
+  let compactedMarks: readonly ChartMarkSpec[] | undefined;
+  if (options.marks !== undefined) {
+    assertChartArrayInput(options.marks, "marks");
+    compactedMarks = compactMaybe(options.marks);
+  }
+
+  return normalizeMultiScenarioLinesFields(
+    {
+      ...options,
+      series: compactedSeries,
+      ...(compactedMarks !== undefined ? { marks: compactedMarks } : { marks: undefined }),
+    },
+    "",
+    new Set(),
+    normalizeAxisLimitsInput,
+  );
+}
+
+export function chart(spec: ChartSpec, options?: ChartLeafOptions): ChartNodeSpec;
+export function chart(spec: ChartSpec, options?: ChartOptions): ChartNodeSpec | BoxSpec;
+export function chart(spec: ChartSpec, options?: ChartOptions): ChartNodeSpec | BoxSpec {
+  const normalizedSpec = normalizeChartSpec(spec, "spec");
+  if (options === undefined || !hasBoxWrapperOption(options)) {
+    const leaf: {
+      type: "chart";
+      spec: ChartSpec;
+      label?: string;
+    } = { type: "chart", spec: normalizedSpec };
+    if (options?.label !== undefined) leaf.label = options.label;
+    return leaf;
+  }
+
+  const inner: ChartNodeSpec = { type: "chart", spec: normalizedSpec };
+  return wrapInBox(options, inner, "explicit");
+}
+
+export function exhibit(options: ExhibitStackOptions): StackSpec;
+export function exhibit(options: ExhibitOptions): StackSpec | BoxSpec;
+export function exhibit(options: ExhibitOptions): StackSpec | BoxSpec {
+  const gap = options.gap !== undefined ? normalizeFiniteNumber(options.gap, "gap") : undefined;
+  const headerGap =
+    options.headerGap !== undefined
+      ? normalizeFiniteNumber(options.headerGap, "headerGap")
+      : undefined;
+  const bodySize: SlotSizeSpec =
+    options.bodySize !== undefined
+      ? normalizeSlotSize(options.bodySize, "bodySize")
+      : { type: "flex", weight: 1 };
+
+  const title = normalizeMaybeValue(options.title);
+  const subtitle = normalizeMaybeValue(options.subtitle);
+  const source = normalizeMaybeValue(options.source);
+
+  const children: FlexItemSpec[] = [];
+  if (title !== undefined && subtitle !== undefined && headerGap !== undefined) {
+    children.push({
+      size: { type: "auto" },
+      node: stack({ gap: headerGap, align: "stretch" }, [title, subtitle]),
+    });
+  } else {
+    if (title !== undefined) {
+      children.push({ size: { type: "auto" }, node: title });
+    }
+    if (subtitle !== undefined) {
+      children.push({ size: { type: "auto" }, node: subtitle });
+    }
+  }
+
+  children.push({ size: bodySize, node: options.body });
+
+  if (source !== undefined) {
+    children.push({ size: { type: "auto" }, node: source });
+  }
+
+  const wrapped = hasBoxWrapperOption(options);
+  const stackOpts: {
+    gap?: number;
+    align: "stretch";
+    label?: string;
+  } = { align: "stretch" };
+  if (gap !== undefined) stackOpts.gap = gap;
+  if (!wrapped && options.label !== undefined) stackOpts.label = options.label;
+
+  const innerStack = stack(stackOpts, children);
+  return wrapped
+    ? wrapInBox(
+        options.align !== undefined ? options : { ...options, align: "stretch" },
+        innerStack,
+        "explicit",
+      )
+    : innerStack;
 }
 
 export function rule(direction: Direction, options: RuleOptions): RuleSpec {

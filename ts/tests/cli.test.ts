@@ -56,6 +56,10 @@ import type { CheckJsonOutput } from "../src/node/cli/format.js";
 import { runCli } from "../src/node/cli/index.js";
 import type { CliIo } from "../src/node/cli/index.js";
 import { CliInputError, loadDocumentInput } from "../src/node/cli/input.js";
+import {
+  DEFAULT_SYNTHETIC_CJK_FAMILY,
+  buildSyntheticCjkFont,
+} from "./helpers/synthetic-cjk-font.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const DIST_INDEX_URL = pathToFileURL(resolve(REPO_ROOT, "dist/index.js")).href;
@@ -1716,5 +1720,428 @@ describe("Scenario 10: End-to-end Node subprocess verification of compiled dist/
       });
     });
     expect(bothBrokenCode).toBe(2);
+  });
+});
+
+describe("S22 Scenario 8: CLI end-to-end chart verification (f10 check, f10 render)", () => {
+  let chartFixtureDir = "";
+
+  beforeAll(() => {
+    chartFixtureDir = mkdtempSync(join(tmpdir(), "f10-s22-cli-charts-"));
+    writeFileSync(join(chartFixtureDir, "test-cjk.ttf"), buildSyntheticCjkFont());
+
+    const sharedChartThemeSnippet = `
+const light = theme({
+  colors: {
+    canvas: "#FFFFFF",
+    surface: "#F8FAFC",
+    ink: "#0F172A",
+    muted: "#475569",
+    accent: "#1D4ED8",
+    border: "#CBD5E1",
+  },
+  fonts: {
+    sans: ["Instrument Sans"],
+    mono: ["IBM Plex Mono"],
+  },
+  textStyles: {
+    title: { fontRole: "sans", size: 13, weight: 600, leading: 17, color: "ink" },
+    subtitle: { fontRole: "sans", size: 9, weight: 400, leading: 12, color: "muted" },
+    source: { fontRole: "sans", size: 8, weight: 400, leading: 11, color: "muted" },
+  },
+  chart: {
+    fontRole: "sans",
+    series: ["accent", "#0F766E", "#D97706"],
+    actualColor: "accent",
+    forecastColor: "#93C5FD",
+    axisColor: "ink",
+    gridColor: "border",
+    labelColor: "ink",
+    mutedLabelColor: "muted",
+    forecastZoneFill: "surface",
+    legendCardFill: "canvas",
+    legendCardBorder: "border",
+    calloutFill: "canvas",
+    referenceLineColor: "#DC2626",
+    markerHaloColor: "canvas",
+    compactThresholds: { narrowWidth: 260, shortHeight: 150 },
+    minPlotSize: { width: 80, height: 50 },
+    typography: {
+      regular: { tickSize: 8.5, axisLabelSize: 9, valueSize: 8.5, legendSize: 8.5 },
+      compact: { tickSize: 7, axisLabelSize: 7.5, valueSize: 7, legendSize: 7 },
+    },
+  },
+});
+`;
+
+    writeFileSync(
+      join(chartFixtureDir, "charts-clean.ts"),
+      `import {
+  box,
+  callout,
+  chart,
+  document,
+  exhibit,
+  extendTheme,
+  lineSeries,
+  multiScenarioLines,
+  page,
+  pageSize,
+  referenceLine,
+  text,
+  theme,
+  timelineBars,
+} from ${JSON.stringify(DIST_INDEX_URL)};
+import type { DocumentSpec } from ${JSON.stringify(DIST_INDEX_URL)};
+
+${sharedChartThemeSnippet}
+
+const dark = extendTheme(light, {
+  colors: {
+    canvas: "#0F172A",
+    surface: "#1E293B",
+    ink: "#F8FAFC",
+    muted: "#94A3B8",
+    accent: "#38BDF8",
+    border: "#334155",
+  },
+  chart: {
+    series: ["accent", "#34D399", "#FBBF24"],
+    actualColor: "accent",
+    forecastColor: "#0284C7",
+    forecastZoneFill: "#1E293B",
+    legendCardFill: "#0F172A",
+    calloutFill: "#1E293B",
+    markerHaloColor: "canvas",
+  },
+});
+
+export default function buildCleanChartDeck(): DocumentSpec {
+  return document({
+    metadata: { title: "S22 CLI Charts" },
+    defaultPageSize: pageSize("16:9", "landscape"),
+    themes: { light, dark },
+    defaultTheme: "light",
+    pages: [
+      page(
+        { id: "bars", fill: "canvas" },
+        box(
+          { padding: 28 },
+          exhibit({
+            title: text("title", "Revenue Trajectory"),
+            subtitle: text("subtitle", "USD millions"),
+            body: chart(
+              timelineBars({
+                categories: ["FY22", "FY23", "FY24E", "FY25E"],
+                values: [320, 410, 505, 610],
+                forecastStart: 2,
+                valueFmt: "\${:,.0f}M",
+                marks: [
+                  referenceLine(450, { label: "Plan" }),
+                  callout({ categoryIndex: 3, value: 610, text: "Peak" }),
+                ],
+              }),
+              { label: "cli-bars" },
+            ),
+            source: text("source", "Source: Internal model."),
+            gap: 8,
+            headerGap: 2,
+          }),
+        ),
+      ),
+      page(
+        { id: "lines", theme: "dark", fill: "canvas" },
+        box(
+          { padding: 28 },
+          exhibit({
+            title: text("title", "Margin Scenarios"),
+            body: chart(
+              multiScenarioLines({
+                categories: ["FY22", "FY23", "FY24E", "FY25E"],
+                series: [
+                  lineSeries("Bull", [18, 21, 24, 27]),
+                  lineSeries("Base", [18, 20, 22, 24]),
+                  lineSeries("Bear", [null, 17, 16, 15], { lineStyle: "dashed" }),
+                ],
+                forecastStart: 2,
+                valueFmt: "{:.0f}%",
+              }),
+              { label: "cli-lines" },
+            ),
+            gap: 8,
+          }),
+        ),
+      ),
+    ],
+  });
+}
+`,
+      "utf8",
+    );
+
+    writeFileSync(
+      join(chartFixtureDir, "charts-cjk.mjs"),
+      `import {
+  appendFallbackFonts,
+  box,
+  callout,
+  chart,
+  document,
+  page,
+  referenceLine,
+  theme,
+  timelineBars,
+} from ${JSON.stringify(DIST_INDEX_URL)};
+
+${sharedChartThemeSnippet}
+
+const cjkTheme = appendFallbackFonts(light, {
+  sans: [${JSON.stringify(DEFAULT_SYNTHETIC_CJK_FAMILY)}],
+});
+
+export default document({
+  metadata: { title: "S22 CLI CJK Chart" },
+  defaultPageSize: { width: 560, height: 320 },
+  themes: { light: cjkTheme },
+  defaultTheme: "light",
+  pages: [
+    page(
+      { id: "cjk", fill: "canvas" },
+      box(
+        { padding: 20 },
+        chart(
+          timelineBars({
+            categories: ["年度1", "年度2", "年度3"],
+            values: [120, 180, 240],
+            axisLabel: "收入亿元",
+            marks: [
+              referenceLine(160, { label: "目标" }),
+              callout({ categoryIndex: 2, value: 240, text: "峰值" }),
+            ],
+          }),
+          { label: "cli-cjk-bars" },
+        ),
+      ),
+    ),
+  ],
+});
+`,
+      "utf8",
+    );
+
+    writeFileSync(
+      join(chartFixtureDir, "charts-too-small.ts"),
+      `import { box, chart, document, page, theme, timelineBars } from ${JSON.stringify(DIST_INDEX_URL)};
+
+${sharedChartThemeSnippet}
+
+export default document({
+  metadata: { title: "Undersized Chart Deck" },
+  defaultPageSize: { width: 320, height: 200 },
+  themes: { light },
+  defaultTheme: "light",
+  pages: [
+    page(
+      { id: "small", fill: "canvas" },
+      box(
+        { padding: 12 },
+        chart(
+          timelineBars({
+            categories: ["A", "B", "C"],
+            values: [10, 20, 30],
+            axisLabel: "USD",
+          }),
+          { width: 90, height: 55, label: "too-small-bars" },
+        ),
+      ),
+    ),
+  ],
+});
+`,
+      "utf8",
+    );
+
+    writeFileSync(
+      join(chartFixtureDir, "charts-invalid-pass1.ts"),
+      `import { chart, document, page, theme, timelineBars } from ${JSON.stringify(DIST_INDEX_URL)};
+
+${sharedChartThemeSnippet}
+
+export default document({
+  defaultPageSize: { width: 480, height: 280 },
+  themes: { light },
+  defaultTheme: "light",
+  pages: [
+    page(
+      { id: "bad" },
+      chart(timelineBars({ categories: ["A", "B"], values: [10] })),
+    ),
+  ],
+});
+`,
+      "utf8",
+    );
+
+    writeFileSync(
+      join(chartFixtureDir, "charts-missing-theme.ts"),
+      `import { chart, document, extendTheme, page, theme, timelineBars } from ${JSON.stringify(DIST_INDEX_URL)};
+
+${sharedChartThemeSnippet}
+
+const bare = extendTheme(light, { chart: null });
+
+export default document({
+  defaultPageSize: { width: 480, height: 280 },
+  themes: { bare },
+  defaultTheme: "bare",
+  pages: [
+    page(
+      { id: "missing-theme" },
+      chart(timelineBars({ categories: ["A"], values: [10] })),
+    ),
+  ],
+});
+`,
+      "utf8",
+    );
+  });
+
+  afterAll(() => {
+    if (chartFixtureDir.length > 0) {
+      rmSync(chartFixtureDir, { recursive: true, force: true });
+    }
+  });
+
+  it("checks and renders clean multi-chart TS modules with plotBox Markdown and deterministic PDF bytes", () => {
+    const checkLayout = spawnBin(["check", "charts-clean.ts"], { cwd: chartFixtureDir });
+    expect(checkLayout.status).toBe(0);
+    expect(checkLayout.stderr).toBe("");
+    const layoutText = checkLayout.stdout.toString("utf8");
+    expect(layoutText).toContain("Emit PDF: ok");
+    expect(layoutText).toContain("| timelineBars | plotBox:");
+    expect(layoutText).toContain("| multiScenarioLines | plotBox:");
+
+    const checkSummary = spawnBin(["check", "charts-clean.ts", "--format", "summary"], {
+      cwd: chartFixtureDir,
+    });
+    expect(checkSummary.status).toBe(0);
+    expect(checkSummary.stderr).toBe("");
+    expect(checkSummary.stdout.toString("utf8")).toContain("# S22 CLI Charts");
+    expect(checkSummary.stdout.toString("utf8")).toContain("Emit PDF: ok");
+
+    const checkJson = spawnBin(["check", "charts-clean.ts", "--format", "json"], {
+      cwd: chartFixtureDir,
+    });
+    expect(checkJson.status).toBe(0);
+    expect(checkJson.stderr).toBe("");
+    const parsedJson = parseCheckJsonOutput(checkJson.stdout.toString("utf8"));
+    expect(parsedJson.summary.canEmitPdf).toBe(true);
+    expect(parsedJson.summary.pageCount).toBe(2);
+    expect(parsedJson.diagnostics).toEqual([]);
+
+    const renderFile = spawnBin(["render", "charts-clean.ts", "-o", "charts-clean.pdf"], {
+      cwd: chartFixtureDir,
+    });
+    expect(renderFile.status).toBe(0);
+    expect(renderFile.stderr).toBe("");
+    const fileBytes = readFileSync(join(chartFixtureDir, "charts-clean.pdf"));
+    expect(pdfHeaderOf(fileBytes)).toBe(PDF_HEADER);
+
+    const renderStdout = spawnBin(["render", "charts-clean.ts", "-o", "-"], {
+      cwd: chartFixtureDir,
+    });
+    expect(renderStdout.status).toBe(0);
+    expect(Buffer.compare(renderStdout.stdout, fileBytes)).toBe(0);
+  });
+
+  it("loads a hermetic synthetic CJK font via --font for CLI chart checking and rendering", () => {
+    // Missing --font fails Pass 2 UNKNOWN_FONT_FAMILY with exit 2.
+    const missingFont = spawnBin(["check", "charts-cjk.mjs"], { cwd: chartFixtureDir });
+    expect(missingFont.status).toBe(2);
+    expect(missingFont.stderr).toContain("error[UNKNOWN_FONT_FAMILY]");
+
+    // Passing --font test-cjk.ttf compiles cleanly with exit 0 and deterministic PDF.
+    const checkCjk = spawnBin(["check", "charts-cjk.mjs", "--font", "test-cjk.ttf"], {
+      cwd: chartFixtureDir,
+    });
+    expect(checkCjk.status).toBe(0);
+    expect(checkCjk.stderr).toBe("");
+    expect(checkCjk.stdout.toString("utf8")).toContain("| timelineBars | plotBox:");
+
+    const renderCjk1 = spawnBin(
+      ["render", "charts-cjk.mjs", "--font", "test-cjk.ttf", "-o", "charts-cjk.pdf"],
+      { cwd: chartFixtureDir },
+    );
+    expect(renderCjk1.status).toBe(0);
+    const cjkPdfBytes = readFileSync(join(chartFixtureDir, "charts-cjk.pdf"));
+    expect(pdfHeaderOf(cjkPdfBytes)).toBe(PDF_HEADER);
+
+    const renderCjk2 = spawnBin(["render", "charts-cjk.mjs", "--font", "test-cjk.ttf", "-o", "-"], {
+      cwd: chartFixtureDir,
+    });
+    expect(renderCjk2.status).toBe(0);
+    expect(Buffer.compare(renderCjk2.stdout, cjkPdfBytes)).toBe(0);
+  });
+
+  it("enforces exit codes for CHART_TOO_SMALL (exit 1 check/strict render, exit 0 debug render) and Pass 1 chart errors (exit 2)", () => {
+    // CHART_TOO_SMALL check -> exit 1
+    const checkSmall = spawnBin(["check", "charts-too-small.ts"], { cwd: chartFixtureDir });
+    expect(checkSmall.status).toBe(1);
+    expect(checkSmall.stdout.toString("utf8")).toContain("`CHART_TOO_SMALL`");
+
+    const checkSmallJson = spawnBin(["check", "charts-too-small.ts", "--format", "json"], {
+      cwd: chartFixtureDir,
+    });
+    expect(checkSmallJson.status).toBe(1);
+    const parsedSmall = parseCheckJsonOutput(checkSmallJson.stdout.toString("utf8"));
+    expect(parsedSmall.summary.canEmitPdf).toBe(false);
+    expect(parsedSmall.diagnostics.some((d) => d.code === "CHART_TOO_SMALL")).toBe(true);
+
+    // Strict render refused -> exit 1, file untouched
+    const refusedPath = join(chartFixtureDir, "charts-refused.pdf");
+    const renderRefused = spawnBin(["render", "charts-too-small.ts", "-o", "charts-refused.pdf"], {
+      cwd: chartFixtureDir,
+    });
+    expect(renderRefused.status).toBe(1);
+    expect(renderRefused.stdout.byteLength).toBe(0);
+    expect(renderRefused.stderr).toContain("error[EMIT_BLOCKED]:");
+    expect(renderRefused.stderr).toContain("`CHART_TOO_SMALL`");
+    expect(existsSync(refusedPath)).toBe(false);
+
+    // Debug render -> exit 0, valid deterministic PDF
+    const debugPath = join(chartFixtureDir, "charts-debug.pdf");
+    const renderDebug1 = spawnBin(
+      ["render", "charts-too-small.ts", "-o", "charts-debug.pdf", "--debug"],
+      { cwd: chartFixtureDir },
+    );
+    expect(renderDebug1.status).toBe(0);
+    expect(renderDebug1.stderr).toBe("");
+    const debugBytes = readFileSync(debugPath);
+    expect(pdfHeaderOf(debugBytes)).toBe(PDF_HEADER);
+
+    const renderDebug2 = spawnBin(["render", "charts-too-small.ts", "-o", "-", "--debug"], {
+      cwd: chartFixtureDir,
+    });
+    expect(renderDebug2.status).toBe(0);
+    expect(Buffer.compare(renderDebug2.stdout, debugBytes)).toBe(0);
+
+    // Pass 1 chart errors -> exit 2
+    const invalidChart = spawnBin(["check", "charts-invalid-pass1.ts"], { cwd: chartFixtureDir });
+    expect(invalidChart.status).toBe(2);
+    expect(invalidChart.stdout.byteLength).toBe(0);
+    expect(invalidChart.stderr).toContain("error[INVALID_CHART]");
+    expect(invalidChart.stderr).toContain("pages[0].root.spec.values");
+
+    const missingTheme = spawnBin(["check", "charts-missing-theme.ts"], { cwd: chartFixtureDir });
+    expect(missingTheme.status).toBe(2);
+    expect(missingTheme.stdout.byteLength).toBe(0);
+    expect(missingTheme.stderr).toContain("error[MISSING_CHART_THEME]");
+
+    const invalidRenderPath = join(chartFixtureDir, "never.pdf");
+    const invalidRender = spawnBin(["render", "charts-invalid-pass1.ts", "-o", "never.pdf"], {
+      cwd: chartFixtureDir,
+    });
+    expect(invalidRender.status).toBe(2);
+    expect(existsSync(invalidRenderPath)).toBe(false);
   });
 });
