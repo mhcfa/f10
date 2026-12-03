@@ -1,4 +1,3 @@
-import type { Diagnostic } from "./diagnostics.js";
 import { F10Error } from "./errors.js";
 import type { DocumentSpec } from "./spec.js";
 import { defineDataProperty } from "./validate.js";
@@ -13,13 +12,12 @@ export type AssetSource =
 export type AssetManifest = Readonly<Record<string, AssetSource>>;
 
 /**
- * Browser-safe document envelope pairing a canonical `DocumentSpec` with optional
- * asset sources and pre-compile preset diagnostics.
+ * Browser-safe document envelope pairing a canonical `DocumentSpec` with optional binary or file
+ * asset sources.
  */
 export interface BuiltDocument {
   readonly spec: DocumentSpec;
   readonly assets?: AssetManifest;
-  readonly diagnostics?: readonly Diagnostic[];
 }
 
 export type DocumentInput = DocumentSpec | BuiltDocument;
@@ -40,7 +38,7 @@ const TYPED_ARRAY_BYTE_OFFSET_DESC = getIntrinsicTypedArrayDescriptor("byteOffse
 const TYPED_ARRAY_BUFFER_DESC = getIntrinsicTypedArrayDescriptor("buffer");
 const TYPED_ARRAY_SET_DESC = getIntrinsicTypedArrayDescriptor("set");
 
-function isGenuineUint8Array(value: unknown): value is Uint8Array {
+export function isGenuineUint8Array(value: unknown): value is Uint8Array {
   if (typeof value !== "object" || value === null) {
     return false;
   }
@@ -119,7 +117,6 @@ export function builtDocument(input: BuiltDocument): BuiltDocument {
   const result: {
     spec: DocumentSpec;
     assets?: AssetManifest;
-    diagnostics?: readonly Diagnostic[];
   } = {
     spec: input.spec,
   };
@@ -130,9 +127,6 @@ export function builtDocument(input: BuiltDocument): BuiltDocument {
       defineDataProperty(assets, key, source);
     }
     result.assets = assets;
-  }
-  if (input.diagnostics !== undefined) {
-    result.diagnostics = [...input.diagnostics];
   }
   return result;
 }

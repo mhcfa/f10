@@ -2,6 +2,8 @@
  * Shared S16/S17 wire types mirroring `f10-core` font and Pass 4 audit JSON contracts.
  */
 
+import type { DiagnosticCode } from "./diagnostics.js";
+
 export type FontSlant = "normal" | "italic" | "oblique";
 
 export interface FontFaceInfo {
@@ -53,6 +55,6 @@ export interface DocumentSummary {
   readonly errorCount: number;
   readonly warningCount: number;
   readonly canEmitPdf: boolean;
-  readonly diagnosticsByCode: Readonly<Record<string, number>>;
+  readonly diagnosticsByCode: Readonly<Partial<Record<DiagnosticCode, number>>>;
   readonly pages: readonly PageSummary[];
 }

@@ -3,15 +3,26 @@
   "version": "0.1.0",
   "description": "Programmatic document compiler SDK for f10",
   "files": [
-    "dist"
+    "dist",
+    "ts/src/wasm-contract.d.ts"
   ],
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "imports": {
+    "#f10-wasm": {
+      "types": "./ts/src/wasm-contract.d.ts",
+      "default": "./dist/wasm/f10_wasm.js"
+    }
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./node": {
+      "types": "./dist/node/index.d.ts",
+      "import": "./dist/node/index.js"
     }
   },
   "scripts": {
@@ -19,8 +30,11 @@
     "lint": "oxlint --type-aware",
     "format": "oxfmt --write .",
     "format:check": "oxfmt --check .",
-    "build": "tsc -p tsconfig.build.json",
-    "test": "vitest run"
+    "build:wasm": "node scripts/build-wasm.mjs",
+    "build:wasm:dev": "node scripts/build-wasm.mjs --dev",
+    "build:ts": "tsc -b --force tsconfig.build.node.json",
+    "build": "pnpm run build:wasm && pnpm run build:ts",
+    "test": "tsc -b tsconfig.build.node.json && vitest run"
   },
   "devDependencies": {
     "@types/node": "^22.20.7",

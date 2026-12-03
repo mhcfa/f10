@@ -9,8 +9,8 @@ import type {
 } from "../src/audit.js";
 import { assetBytes, assetFile, builtDocument, isBuiltDocument } from "../src/built.js";
 import type { DocumentInput } from "../src/built.js";
-import { CORE_DIAGNOSTIC_CODES, isCoreDiagnosticCode } from "../src/diagnostics.js";
-import type { Diagnostic, DiagnosticCode } from "../src/diagnostics.js";
+import { DIAGNOSTIC_CODES, isDiagnosticCode } from "../src/diagnostics.js";
+import type { Diagnostic } from "../src/diagnostics.js";
 import { ERROR_CODES, F10Error, isErrorCode, isF10Error } from "../src/errors.js";
 import type { DocumentSpec } from "../src/spec.js";
 
@@ -110,8 +110,8 @@ describe("errors contract", () => {
 });
 
 describe("diagnostics & audit wire contracts", () => {
-  it("enumerates all 7 core diagnostic codes and permits custom preset codes", () => {
-    expect(CORE_DIAGNOSTIC_CODES).toEqual([
+  it("enumerates all 7 closed Pass 3 diagnostic codes matching f10-core 1:1", () => {
+    expect(DIAGNOSTIC_CODES).toEqual([
       "OVERFLOW",
       "UNBOUNDED_SIZE",
       "GRID_COLLISION",
@@ -121,10 +121,11 @@ describe("diagnostics & audit wire contracts", () => {
       "CHART_LABEL_COLLISION",
     ]);
 
-    for (const code of CORE_DIAGNOSTIC_CODES) {
-      expect(isCoreDiagnosticCode(code)).toBe(true);
+    for (const code of DIAGNOSTIC_CODES) {
+      expect(isDiagnosticCode(code)).toBe(true);
     }
-    expect(isCoreDiagnosticCode("FOOTNOTE_PARITY")).toBe(false);
+    expect(isDiagnosticCode("CUSTOM_CHECK")).toBe(false);
+    expect(isDiagnosticCode(42)).toBe(false);
 
     const coreDiag: Diagnostic = {
       code: "OVERFLOW",
@@ -136,16 +137,8 @@ describe("diagnostics & audit wire contracts", () => {
       label: "body",
       message: "overflow by 12pt",
     };
-    const customCode: DiagnosticCode = "FOOTNOTE_PARITY";
-    const presetDiag: Diagnostic = {
-      code: customCode,
-      severity: "warning",
-      page: 2,
-      message: "missing source (1)",
-    };
 
     expect(coreDiag.code).toBe("OVERFLOW");
-    expect(presetDiag.code).toBe("FOOTNOTE_PARITY");
   });
 
   it("models audit wire types 1:1 with f10-core and f10-wasm", () => {
@@ -198,14 +191,6 @@ describe("BuiltDocument & AssetSource contract", () => {
         hero: assetBytes(rawBytes),
         logo: assetFile("./logo.svg"),
       },
-      diagnostics: [
-        {
-          code: "FOOTNOTE_PARITY",
-          severity: "error",
-          page: 1,
-          message: "missing source (1)",
-        },
-      ],
     });
 
     const specInput: DocumentInput = spec;
@@ -218,11 +203,9 @@ describe("BuiltDocument & AssetSource contract", () => {
     expect(built.spec).toBe(spec);
     expect(built.assets?.hero).toEqual({ type: "bytes", bytes: rawBytes });
     expect(built.assets?.logo).toEqual({ type: "file", path: "./logo.svg" });
-    expect(built.diagnostics).toHaveLength(1);
 
     const minimalBuilt = builtDocument({ spec });
     expect(Object.hasOwn(minimalBuilt, "assets")).toBe(false);
-    expect(Object.hasOwn(minimalBuilt, "diagnostics")).toBe(false);
 
     // Preserve own __proto__ asset key without mutating assets prototype.
     const protoAssets: Record<string, ReturnType<typeof assetFile>> = {};

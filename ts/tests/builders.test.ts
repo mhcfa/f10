@@ -1159,7 +1159,7 @@ describe("Scenario 5 (builders): Eager finite-number rejection and -0 normalizat
 });
 
 describe("Scenario 7: Pure browser-safe ESM boundary", () => {
-  it("contains only local relative ESM imports and zero node:* or WASM imports inside ts/src/", () => {
+  it("contains only local relative ESM imports (plus #f10-wasm strictly in runtime.ts) and zero node:* imports inside ts/src/", () => {
     const testsDir = dirname(fileURLToPath(import.meta.url));
     const srcDir = join(testsDir, "..", "src");
     const entries = readdirSync(srcDir).filter((name) => name.endsWith(".ts"));
@@ -1170,10 +1170,14 @@ describe("Scenario 7: Pure browser-safe ESM boundary", () => {
 
     for (const file of entries) {
       const content = readFileSync(join(srcDir, file), "utf8");
+      const allowedSpecifier =
+        file === "runtime.ts"
+          ? /^(?:\.\/[a-zA-Z0-9_-]+\.js|#f10-wasm)$/
+          : /^\.\/[a-zA-Z0-9_-]+\.js$/;
       for (const match of content.matchAll(staticSpecifierPattern)) {
         const specifier = match[1] ?? "";
-        expect(specifier, `${file} must only import local relative .js modules`).toMatch(
-          /^\.\/[a-zA-Z0-9_-]+\.js$/,
+        expect(specifier, `${file} has disallowed static import specifier`).toMatch(
+          allowedSpecifier,
         );
       }
       for (const match of content.matchAll(bareImportPattern)) {

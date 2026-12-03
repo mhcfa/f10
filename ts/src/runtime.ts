@@ -1,0 +1,909 @@
+/// <reference lib="esnext.disposable" preserve="true" />
+
+import * as wasm from "#f10-wasm";
+import type {
+  CompiledDocument as WasmCompiledDocument,
+  FontSet as WasmFontSet,
+  ImageAssets as WasmImageAssets,
+  WasmContractInitInput,
+} from "#f10-wasm";
+
+import type {
+  DebugPdfOptions,
+  DocumentSummary,
+  FontFaceInfo,
+  FontSlant,
+  MarkdownOptions,
+  MarkdownView,
+  PageSummary,
+} from "./audit.js";
+import { isBuiltDocument, isGenuineUint8Array } from "./built.js";
+import type { DocumentInput } from "./built.js";
+import { isDiagnosticCode } from "./diagnostics.js";
+import type { Diagnostic, DiagnosticCode, Severity } from "./diagnostics.js";
+import { F10Error, isErrorCode, isF10Error } from "./errors.js";
+import { isPlainRecord, serializeDocumentSpec } from "./validate.js";
+import type { DocumentSpec } from "./spec.js";
+
+export interface WasmResponseLike {
+  readonly ok: boolean;
+  readonly status: number;
+  readonly statusText: string;
+  readonly url: string;
+  arrayBuffer(): Promise<ArrayBuffer>;
+}
+
+export interface WasmUrlLike {
+  readonly href: string;
+  toString(): string;
+}
+
+export type WasmSyncInitInput = ArrayBuffer | ArrayBufferView;
+export type WasmInitInput = string | WasmUrlLike | WasmResponseLike | WasmSyncInitInput;
+
+export interface CompileOptions {
+  readonly fonts?: FontSet;
+  readonly images?: ImageAssets;
+}
+
+const MAX_U32 = 0xffff_ffff;
+
+let initialized = false;
+let initPromise: Promise<void> | null = null;
+
+function assertInitialized(): void {
+  if (!initialized) {
+    throw new Error(
+      'f10 WASM runtime is not initialized; call init() or initSync() first (or use "f10/node" in Node.js)',
+    );
+  }
+}
+
+function isNonNegativeInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+
+function isPositiveU32(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= MAX_U32;
+}
+
+function isU32(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= MAX_U32;
+}
+
+function isFontSlant(value: unknown): value is FontSlant {
+  return value === "normal" || value === "italic" || value === "oblique";
+}
+
+function isSeverity(value: unknown): value is Severity {
+  return value === "error" || value === "warning";
+}
+
+function isInstanceOfGlobal(value: object, globalName: string): boolean {
+  const ctor: unknown = Reflect.get(globalThis, globalName);
+  return typeof ctor === "function" && value instanceof ctor;
+}
+
+function isWasmResponseLike(value: WasmInitInput): value is WasmResponseLike {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  return (
+    typeof Reflect.get(value, "arrayBuffer") === "function" &&
+    typeof Reflect.get(value, "ok") === "boolean"
+  );
+}
+
+function isWasmUrlLike(value: WasmInitInput): value is WasmUrlLike {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  return (
+    !(value instanceof ArrayBuffer) &&
+    !ArrayBuffer.isView(value) &&
+    typeof Reflect.get(value, "href") === "string"
+  );
+}
+
+/**
+ * Rehydrates `f10-wasm` JS `Error` payloads (`name === "F10Error"`) into genuine TypeScript
+ * `F10Error` instances preserving `code`, `message`, conditional own-property `astPath`, and `cause`.
+ */
+function rethrowWasmError(err: unknown): never {
+  if (isF10Error(err)) {
+    throw err;
+  }
+  if (typeof err === "object" && err !== null) {
+    const name: unknown = Reflect.get(err, "name");
+    const code: unknown = Reflect.get(err, "code");
+    if (name === "F10Error" && isErrorCode(code)) {
+      const rawMessage: unknown = Reflect.get(err, "message");
+      const message = typeof rawMessage === "string" && rawMessage.length > 0 ? rawMessage : code;
+      const rawAstPath: unknown = Object.hasOwn(err, "astPath")
+        ? Reflect.get(err, "astPath")
+        : undefined;
+      if (typeof rawAstPath === "string") {
+        throw new F10Error(code, message, { astPath: rawAstPath, cause: err });
+      }
+      throw new F10Error(code, message, { cause: err });
+    }
+  }
+  throw err;
+}
+
+function callWasm<T>(fn: () => T): T {
+  try {
+    return fn();
+  } catch (err: unknown) {
+    return rethrowWasmError(err);
+  }
+}
+
+function parseJson(raw: string, context: string): unknown {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return parsed;
+  } catch (err: unknown) {
+    throw new F10Error("INVALID_JSON", `failed to parse ${context} JSON`, { cause: err });
+  }
+}
+
+function serializeOptionsJson(options: unknown, context: string): string {
+  try {
+    const json = JSON.stringify(options);
+    if (typeof json !== "string") {
+      throw new F10Error("INVALID_JSON", `failed to serialize ${context} JSON`);
+    }
+    return json;
+  } catch (err: unknown) {
+    if (isF10Error(err)) {
+      throw err;
+    }
+    throw new F10Error("INVALID_JSON", `failed to serialize ${context} JSON`, { cause: err });
+  }
+}
+
+function decodeFontFaceInfoList(raw: string): readonly FontFaceInfo[] {
+  const parsed = parseJson(raw, "font faces");
+  if (!Array.isArray(parsed)) {
+    throw new F10Error("INVALID_JSON", "expected font faces JSON array");
+  }
+
+  const out: FontFaceInfo[] = [];
+  for (let idx = 0; idx < parsed.length; idx += 1) {
+    const item: unknown = parsed[idx];
+    if (!isPlainRecord(item)) {
+      throw new F10Error("INVALID_JSON", `expected object at font faces[${idx}]`);
+    }
+    const id: unknown = Reflect.get(item, "id");
+    const blobId: unknown = Reflect.get(item, "blobId");
+    const faceIndex: unknown = Reflect.get(item, "faceIndex");
+    const family: unknown = Reflect.get(item, "family");
+    const weight: unknown = Reflect.get(item, "weight");
+    const slant: unknown = Reflect.get(item, "slant");
+    if (
+      !isNonNegativeInt(id) ||
+      !isNonNegativeInt(blobId) ||
+      !isNonNegativeInt(faceIndex) ||
+      typeof family !== "string" ||
+      typeof weight !== "number" ||
+      !Number.isFinite(weight) ||
+      !isFontSlant(slant)
+    ) {
+      throw new F10Error("INVALID_JSON", `malformed FontFaceInfo at index ${idx}`);
+    }
+    out.push(Object.freeze({ id, blobId, faceIndex, family, weight, slant }));
+  }
+  return Object.freeze(out);
+}
+
+function decodeDiagnosticList(raw: string): readonly Diagnostic[] {
+  const parsed = parseJson(raw, "diagnostics");
+  if (!Array.isArray(parsed)) {
+    throw new F10Error("INVALID_JSON", "expected diagnostics JSON array");
+  }
+
+  const out: Diagnostic[] = [];
+  for (let idx = 0; idx < parsed.length; idx += 1) {
+    const item: unknown = parsed[idx];
+    if (!isPlainRecord(item)) {
+      throw new F10Error("INVALID_JSON", `expected object at diagnostics[${idx}]`);
+    }
+    const code: unknown = Reflect.get(item, "code");
+    const severity: unknown = Reflect.get(item, "severity");
+    const message: unknown = Reflect.get(item, "message");
+    if (!isDiagnosticCode(code) || !isSeverity(severity) || typeof message !== "string") {
+      throw new F10Error("INVALID_JSON", `malformed Diagnostic at index ${idx}`);
+    }
+
+    const diag: {
+      code: DiagnosticCode;
+      severity: Severity;
+      page?: number;
+      pageId?: string;
+      nodeId?: number;
+      astPath?: string;
+      label?: string;
+      message: string;
+    } = { code, severity, message };
+
+    const page: unknown = Reflect.get(item, "page");
+    if (page !== undefined) {
+      if (!isPositiveU32(page)) {
+        throw new F10Error("INVALID_JSON", `malformed Diagnostic.page at index ${idx}`);
+      }
+      diag.page = page;
+    }
+
+    const pageId: unknown = Reflect.get(item, "pageId");
+    if (pageId !== undefined) {
+      if (typeof pageId !== "string") {
+        throw new F10Error("INVALID_JSON", `malformed Diagnostic.pageId at index ${idx}`);
+      }
+      diag.pageId = pageId;
+    }
+
+    const nodeId: unknown = Reflect.get(item, "nodeId");
+    if (nodeId !== undefined) {
+      if (!isU32(nodeId)) {
+        throw new F10Error("INVALID_JSON", `malformed Diagnostic.nodeId at index ${idx}`);
+      }
+      diag.nodeId = nodeId;
+    }
+
+    const astPath: unknown = Reflect.get(item, "astPath");
+    if (astPath !== undefined) {
+      if (typeof astPath !== "string") {
+        throw new F10Error("INVALID_JSON", `malformed Diagnostic.astPath at index ${idx}`);
+      }
+      diag.astPath = astPath;
+    }
+
+    const label: unknown = Reflect.get(item, "label");
+    if (label !== undefined) {
+      if (typeof label !== "string") {
+        throw new F10Error("INVALID_JSON", `malformed Diagnostic.label at index ${idx}`);
+      }
+      diag.label = label;
+    }
+
+    out.push(Object.freeze(diag));
+  }
+  return Object.freeze(out);
+}
+
+function decodePageSummary(item: unknown, idx: number): PageSummary {
+  if (!isPlainRecord(item)) {
+    throw new F10Error("INVALID_JSON", `expected object at summary.pages[${idx}]`);
+  }
+  const page: unknown = Reflect.get(item, "page");
+  const pageId: unknown = Reflect.get(item, "pageId");
+  const pageNumber: unknown = Reflect.get(item, "pageNumber");
+  const bookmark: unknown = Reflect.get(item, "bookmark");
+  const theme: unknown = Reflect.get(item, "theme");
+  const size: unknown = Reflect.get(item, "size");
+  const nodeCount: unknown = Reflect.get(item, "nodeCount");
+  const errorCount: unknown = Reflect.get(item, "errorCount");
+  const warningCount: unknown = Reflect.get(item, "warningCount");
+
+  if (!isPlainRecord(size)) {
+    throw new F10Error("INVALID_JSON", `malformed PageSummary.size at index ${idx}`);
+  }
+  const width: unknown = Reflect.get(size, "width");
+  const height: unknown = Reflect.get(size, "height");
+
+  if (
+    !isPositiveU32(page) ||
+    (pageId !== undefined && typeof pageId !== "string") ||
+    typeof pageNumber !== "string" ||
+    (bookmark !== undefined && typeof bookmark !== "string") ||
+    typeof theme !== "string" ||
+    typeof width !== "number" ||
+    !Number.isFinite(width) ||
+    typeof height !== "number" ||
+    !Number.isFinite(height) ||
+    !isNonNegativeInt(nodeCount) ||
+    !isNonNegativeInt(errorCount) ||
+    !isNonNegativeInt(warningCount)
+  ) {
+    throw new F10Error("INVALID_JSON", `malformed PageSummary at index ${idx}`);
+  }
+
+  const out: {
+    page: number;
+    pageId?: string;
+    pageNumber: string;
+    bookmark?: string;
+    theme: string;
+    size: { readonly width: number; readonly height: number };
+    nodeCount: number;
+    errorCount: number;
+    warningCount: number;
+  } = {
+    page,
+    pageNumber,
+    theme,
+    size: Object.freeze({ width, height }),
+    nodeCount,
+    errorCount,
+    warningCount,
+  };
+  if (pageId !== undefined) {
+    out.pageId = pageId;
+  }
+  if (bookmark !== undefined) {
+    out.bookmark = bookmark;
+  }
+  return Object.freeze(out);
+}
+
+function decodeDocumentSummary(raw: string): DocumentSummary {
+  const parsed = parseJson(raw, "document summary");
+  if (!isPlainRecord(parsed)) {
+    throw new F10Error("INVALID_JSON", "expected DocumentSummary JSON object");
+  }
+  const title: unknown = Reflect.get(parsed, "title");
+  const pageCount: unknown = Reflect.get(parsed, "pageCount");
+  const nodeCount: unknown = Reflect.get(parsed, "nodeCount");
+  const errorCount: unknown = Reflect.get(parsed, "errorCount");
+  const warningCount: unknown = Reflect.get(parsed, "warningCount");
+  const canEmitPdf: unknown = Reflect.get(parsed, "canEmitPdf");
+  const rawByCode: unknown = Reflect.get(parsed, "diagnosticsByCode");
+  const rawPages: unknown = Reflect.get(parsed, "pages");
+
+  if (
+    (title !== undefined && typeof title !== "string") ||
+    !isNonNegativeInt(pageCount) ||
+    !isNonNegativeInt(nodeCount) ||
+    !isNonNegativeInt(errorCount) ||
+    !isNonNegativeInt(warningCount) ||
+    typeof canEmitPdf !== "boolean" ||
+    !isPlainRecord(rawByCode) ||
+    !Array.isArray(rawPages)
+  ) {
+    throw new F10Error("INVALID_JSON", "malformed DocumentSummary JSON");
+  }
+
+  const diagnosticsByCode: Partial<Record<DiagnosticCode, number>> = {};
+  for (const [key, value] of Object.entries(rawByCode)) {
+    if (!isDiagnosticCode(key) || !isNonNegativeInt(value)) {
+      throw new F10Error("INVALID_JSON", `malformed diagnosticsByCode entry for "${key}"`);
+    }
+    diagnosticsByCode[key] = value;
+  }
+  Object.freeze(diagnosticsByCode);
+
+  const pages: PageSummary[] = rawPages.map((entry: unknown, idx: number) =>
+    decodePageSummary(entry, idx),
+  );
+
+  const out: {
+    title?: string;
+    pageCount: number;
+    nodeCount: number;
+    errorCount: number;
+    warningCount: number;
+    canEmitPdf: boolean;
+    diagnosticsByCode: Readonly<Partial<Record<DiagnosticCode, number>>>;
+    pages: readonly PageSummary[];
+  } = {
+    pageCount,
+    nodeCount,
+    errorCount,
+    warningCount,
+    canEmitPdf,
+    diagnosticsByCode,
+    pages: Object.freeze(pages),
+  };
+  if (title !== undefined) {
+    out.title = title;
+  }
+  return Object.freeze(out);
+}
+
+async function runAsyncInit(source?: WasmInitInput): Promise<void> {
+  if (source === undefined) {
+    await wasm.default();
+    return;
+  }
+
+  let resolved: WasmContractInitInput;
+  if (isWasmResponseLike(source)) {
+    if (isInstanceOfGlobal(source, "Response")) {
+      resolved = source;
+    } else {
+      if (!source.ok) {
+        throw new Error(
+          `failed to fetch Wasm: ${source.status} ${source.statusText} fetching '${source.url}'`,
+        );
+      }
+      resolved = await source.arrayBuffer();
+    }
+  } else if (isWasmUrlLike(source)) {
+    resolved = isInstanceOfGlobal(source, "URL") ? source : source.href;
+  } else {
+    resolved = source;
+  }
+
+  await wasm.default({ module_or_path: resolved });
+}
+
+/**
+ * Asynchronously initializes the `f10` WASM runtime. Safe to call repeatedly (idempotent).
+ */
+export function init(source?: WasmInitInput): Promise<void> {
+  if (initialized) {
+    return Promise.resolve();
+  }
+  if (initPromise !== null) {
+    return initPromise;
+  }
+  const pending = Promise.resolve()
+    .then(() => runAsyncInit(source))
+    .then(
+      () => {
+        initialized = true;
+        initPromise = null;
+      },
+      (err: unknown) => {
+        initPromise = null;
+        rethrowWasmError(err);
+      },
+    );
+  initPromise = pending;
+  return pending;
+}
+
+/**
+ * Synchronously initializes the `f10` WASM runtime from raw `.wasm` bytes. Safe to call repeatedly.
+ * Throws if an asynchronous `init()` call is currently in progress.
+ */
+export function initSync(source: WasmSyncInitInput): void {
+  if (initialized) {
+    return;
+  }
+  if (initPromise !== null) {
+    throw new Error(
+      "cannot call initSync() while async init() is in progress; await init() or initialize synchronously before calling init()",
+    );
+  }
+  callWasm(() => {
+    wasm.initSync({ module: source });
+  });
+  initialized = true;
+}
+
+/**
+ * Returns `true` once `init()` or `initSync()` has successfully initialized the WASM runtime.
+ */
+export function isInitialized(): boolean {
+  return initialized;
+}
+
+/**
+ * Returns `true` when the active WASM build includes the bundled Latin font pair.
+ */
+export function hasBundledFonts(): boolean {
+  assertInitialized();
+  return callWasm(() => wasm.hasBundledFonts());
+}
+
+/**
+ * Returns `true` when the active WASM build supports SVG image assets.
+ */
+export function hasSvgSupport(): boolean {
+  assertInitialized();
+  return callWasm(() => wasm.hasSvgSupport());
+}
+
+let unwrapFontSet = (_fonts: FontSet): WasmFontSet => {
+  throw new Error("FontSet unwrapper not initialized");
+};
+
+/**
+ * Reusable, hermetic in-memory font registry backed by `f10-wasm`.
+ */
+export class FontSet implements Disposable {
+  static #pendingRaw: WasmFontSet | null = null;
+  #raw: WasmFontSet | null;
+
+  static {
+    unwrapFontSet = (fonts: FontSet): WasmFontSet => fonts.#requireRaw();
+  }
+
+  constructor() {
+    if (FontSet.#pendingRaw !== null) {
+      this.#raw = FontSet.#pendingRaw;
+      FontSet.#pendingRaw = null;
+      return;
+    }
+    assertInitialized();
+    this.#raw = callWasm(() => new wasm.FontSet());
+  }
+
+  static withBundledLatin(): FontSet {
+    assertInitialized();
+    const factory = wasm.FontSet.withBundledLatin;
+    if (!wasm.hasBundledFonts() || typeof factory !== "function") {
+      throw new F10Error(
+        "INVALID_FONT",
+        "bundled Latin fonts are not included in this f10 WASM build",
+      );
+    }
+    const raw = callWasm(() => Reflect.apply(factory, wasm.FontSet, []));
+    FontSet.#pendingRaw = raw;
+    try {
+      return new FontSet();
+    } catch (err: unknown) {
+      raw.free();
+      throw err;
+    } finally {
+      FontSet.#pendingRaw = null;
+    }
+  }
+
+  get disposed(): boolean {
+    return this.#raw === null;
+  }
+
+  dispose(): void {
+    const raw = this.#raw;
+    if (raw === null) {
+      return;
+    }
+    this.#raw = null;
+    raw.free();
+  }
+
+  [Symbol.dispose](): void {
+    this.dispose();
+  }
+
+  #requireRaw(): WasmFontSet {
+    if (this.#raw === null) {
+      throw new Error("FontSet handle has been disposed");
+    }
+    return this.#raw;
+  }
+
+  register(bytes: Uint8Array): readonly FontFaceInfo[] {
+    const raw = this.#requireRaw();
+    const json = callWasm(() => raw.register(bytes));
+    return decodeFontFaceInfoList(json);
+  }
+
+  blobCount(): number {
+    const raw = this.#requireRaw();
+    return callWasm(() => raw.blobCount());
+  }
+
+  faceCount(): number {
+    const raw = this.#requireRaw();
+    return callWasm(() => raw.faceCount());
+  }
+
+  hasFamily(name: string): boolean {
+    const raw = this.#requireRaw();
+    return callWasm(() => raw.hasFamily(name));
+  }
+
+  familyNames(): readonly string[] {
+    const raw = this.#requireRaw();
+    return Object.freeze([...callWasm(() => raw.familyNames())]);
+  }
+
+  faces(): readonly FontFaceInfo[] {
+    const raw = this.#requireRaw();
+    const json = callWasm(() => raw.faces());
+    return decodeFontFaceInfoList(json);
+  }
+}
+
+let unwrapImageAssets = (_images: ImageAssets): WasmImageAssets => {
+  throw new Error("ImageAssets unwrapper not initialized");
+};
+
+/**
+ * Per-compile in-memory binary image asset bundle backed by `f10-wasm`.
+ */
+export class ImageAssets implements Disposable {
+  #raw: WasmImageAssets | null;
+
+  static {
+    unwrapImageAssets = (images: ImageAssets): WasmImageAssets => images.#requireRaw();
+  }
+
+  constructor() {
+    assertInitialized();
+    this.#raw = callWasm(() => new wasm.ImageAssets());
+  }
+
+  get disposed(): boolean {
+    return this.#raw === null;
+  }
+
+  dispose(): void {
+    const raw = this.#raw;
+    if (raw === null) {
+      return;
+    }
+    this.#raw = null;
+    raw.free();
+  }
+
+  [Symbol.dispose](): void {
+    this.dispose();
+  }
+
+  #requireRaw(): WasmImageAssets {
+    if (this.#raw === null) {
+      throw new Error("ImageAssets handle has been disposed");
+    }
+    return this.#raw;
+  }
+
+  insert(key: string, bytes: Uint8Array): void {
+    const raw = this.#requireRaw();
+    callWasm(() => {
+      raw.insert(key, bytes);
+    });
+  }
+
+  len(): number {
+    const raw = this.#requireRaw();
+    return callWasm(() => raw.len());
+  }
+
+  isEmpty(): boolean {
+    const raw = this.#requireRaw();
+    return callWasm(() => raw.isEmpty());
+  }
+
+  containsKey(key: string): boolean {
+    const raw = this.#requireRaw();
+    return callWasm(() => raw.containsKey(key));
+  }
+
+  keys(): readonly string[] {
+    const raw = this.#requireRaw();
+    return Object.freeze([...callWasm(() => raw.keys())]);
+  }
+}
+
+let makeCompiledDocument = (_raw: WasmCompiledDocument): CompiledDocument => {
+  throw new Error("CompiledDocument factory not initialized");
+};
+
+/**
+ * Opaque compiled document handle exposing Pass 3 layout/glyph/chart diagnostics, audit summaries,
+ * Markdown layout maps, strict `emitPdf()`, and permissive `emitDebugPdf()`.
+ */
+export class CompiledDocument implements Disposable {
+  #raw: WasmCompiledDocument | null;
+  #diagnostics: readonly Diagnostic[] | null = null;
+  #summary: DocumentSummary | null = null;
+
+  static {
+    makeCompiledDocument = (raw: WasmCompiledDocument): CompiledDocument =>
+      new CompiledDocument(raw);
+  }
+
+  private constructor(raw: WasmCompiledDocument) {
+    this.#raw = raw;
+  }
+
+  get disposed(): boolean {
+    return this.#raw === null;
+  }
+
+  dispose(): void {
+    const raw = this.#raw;
+    if (raw === null) {
+      return;
+    }
+    this.#raw = null;
+    this.#diagnostics = null;
+    this.#summary = null;
+    raw.free();
+  }
+
+  [Symbol.dispose](): void {
+    this.dispose();
+  }
+
+  #requireRaw(): WasmCompiledDocument {
+    if (this.#raw === null) {
+      throw new Error("CompiledDocument handle has been disposed");
+    }
+    return this.#raw;
+  }
+
+  diagnostics(): readonly Diagnostic[] {
+    const raw = this.#requireRaw();
+    if (this.#diagnostics === null) {
+      const json = callWasm(() => raw.diagnostics());
+      this.#diagnostics = decodeDiagnosticList(json);
+    }
+    return this.#diagnostics;
+  }
+
+  hasErrors(): boolean {
+    return this.diagnostics().some((diag) => diag.severity === "error");
+  }
+
+  summary(): DocumentSummary {
+    const raw = this.#requireRaw();
+    if (this.#summary === null) {
+      const json = callWasm(() => raw.summary());
+      this.#summary = decodeDocumentSummary(json);
+    }
+    return this.#summary;
+  }
+
+  toMarkdown(view: MarkdownView = "layout", options?: MarkdownOptions): string {
+    const raw = this.#requireRaw();
+    const optionsJson =
+      options !== undefined ? serializeOptionsJson(options, "markdown options") : undefined;
+    return callWasm(() => raw.toMarkdown(view, optionsJson));
+  }
+
+  emitPdf(): Uint8Array {
+    const raw = this.#requireRaw();
+    return callWasm(() => raw.emitPdf());
+  }
+
+  emitDebugPdf(options?: DebugPdfOptions): Uint8Array {
+    const raw = this.#requireRaw();
+    const optionsJson =
+      options !== undefined ? serializeOptionsJson(options, "debug PDF options") : undefined;
+    return callWasm(() => raw.emitDebugPdf(optionsJson));
+  }
+}
+
+/** Internal liveness and identity check for `f10/node` host loaders before disk I/O. */
+export function assertLiveFontSet(fonts: FontSet): void {
+  unwrapFontSet(fonts);
+}
+
+/** Internal liveness and identity check for `f10/node` host loaders before disk I/O. */
+export function assertLiveImageAssets(images: ImageAssets): void {
+  unwrapImageAssets(images);
+}
+
+export type FileAssetResolver = (key: string, filePath: string) => Uint8Array;
+
+function rejectBrowserFileAsset(key: string, filePath: string): never {
+  throw new F10Error(
+    "INVALID_VALUE",
+    `asset "${key}" uses file source (${filePath}), which is unsupported in browser-safe f10 compile(); use assetBytes() or "f10/node" compile()`,
+  );
+}
+
+/**
+ * Internal canonical `AssetManifest` validator/resolver shared across browser-safe `compile()`,
+ * `f10/node` `compile()`, and `hydrateAssetManifest()`.
+ */
+export function resolveAssetManifestEntries(
+  manifest: unknown,
+  resolveFile: FileAssetResolver,
+  context = "AssetManifest",
+): readonly (readonly [string, Uint8Array])[] {
+  if (!isPlainRecord(manifest)) {
+    throw new F10Error("INVALID_VALUE", `${context} must be an object`);
+  }
+
+  const entries: (readonly [string, Uint8Array])[] = [];
+  for (const [key, rawSource] of Object.entries(manifest)) {
+    if (rawSource === undefined) {
+      continue;
+    }
+    if (!isPlainRecord(rawSource)) {
+      throw new F10Error("INVALID_VALUE", `invalid asset source for "${key}": expected object`);
+    }
+    const sourceType: unknown = Reflect.get(rawSource, "type");
+    if (sourceType === "bytes") {
+      const rawBytes: unknown = Reflect.get(rawSource, "bytes");
+      if (!isGenuineUint8Array(rawBytes)) {
+        throw new F10Error("INVALID_VALUE", `asset "${key}" bytes must be a valid Uint8Array`);
+      }
+      entries.push([key, rawBytes]);
+    } else if (sourceType === "file") {
+      const rawPath: unknown = Reflect.get(rawSource, "path");
+      if (typeof rawPath !== "string") {
+        throw new F10Error("INVALID_VALUE", `asset "${key}" file source path must be a string`);
+      }
+      entries.push([key, resolveFile(key, rawPath)]);
+    } else {
+      throw new F10Error(
+        "INVALID_VALUE",
+        `invalid asset source for "${key}": unsupported type "${String(sourceType)}"`,
+      );
+    }
+  }
+
+  return entries;
+}
+
+/**
+ * Internal unified compile pipeline shared by browser-safe `f10` and Node `f10/node`.
+ */
+export function compileWithFileResolver(
+  input: DocumentInput,
+  options: CompileOptions | undefined,
+  resolveFile: FileAssetResolver,
+): CompiledDocument {
+  assertInitialized();
+
+  if (options?.fonts !== undefined) {
+    unwrapFontSet(options.fonts);
+  }
+  if (options?.images !== undefined) {
+    unwrapImageAssets(options.images);
+  }
+
+  let spec: DocumentSpec;
+  let pendingAssets: unknown;
+
+  if (isBuiltDocument(input)) {
+    spec = input.spec;
+    if (input.assets !== undefined) {
+      if (!isPlainRecord(input.assets)) {
+        throw new F10Error("INVALID_VALUE", "BuiltDocument.assets must be an object");
+      }
+      const hasAssets = Object.entries(input.assets).some(([, source]) => source !== undefined);
+      if (hasAssets) {
+        if (options?.images !== undefined) {
+          throw new F10Error(
+            "INVALID_VALUE",
+            "cannot combine non-empty BuiltDocument.assets with options.images; supply image assets via only one path",
+          );
+        }
+        pendingAssets = input.assets;
+      }
+    }
+  } else {
+    spec = input;
+  }
+
+  const specJson = serializeDocumentSpec(spec);
+  const resolvedAssets =
+    pendingAssets !== undefined
+      ? resolveAssetManifestEntries(pendingAssets, resolveFile, "BuiltDocument.assets")
+      : undefined;
+
+  let ownedFonts: FontSet | null = null;
+  let ownedImages: ImageAssets | null = null;
+  try {
+    const fonts = options?.fonts ?? (ownedFonts = FontSet.withBundledLatin());
+    let images: ImageAssets;
+    if (options?.images !== undefined) {
+      images = options.images;
+    } else {
+      ownedImages = new ImageAssets();
+      if (resolvedAssets !== undefined) {
+        for (const [key, bytes] of resolvedAssets) {
+          ownedImages.insert(key, bytes);
+        }
+      }
+      images = ownedImages;
+    }
+
+    const rawDoc = callWasm(() =>
+      wasm.compile(specJson, unwrapFontSet(fonts), unwrapImageAssets(images)),
+    );
+    return makeCompiledDocument(rawDoc);
+  } finally {
+    ownedImages?.dispose();
+    ownedFonts?.dispose();
+  }
+}
+
+/**
+ * Compiles a canonical `DocumentSpec` or `BuiltDocument` against hermetic fonts and images.
+ *
+ * Browser-safe: accepts `assetBytes` entries in `BuiltDocument.assets` and rejects `assetFile`
+ * entries or combining non-empty `BuiltDocument.assets` with `options.images`.
+ */
+export function compile(input: DocumentInput, options?: CompileOptions): CompiledDocument {
+  return compileWithFileResolver(input, options, rejectBrowserFileAsset);
+}

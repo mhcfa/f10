@@ -21,8 +21,12 @@ const SIMPLE_IDENTIFIER_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 
 type WalkContext = "root" | "themesMap" | "themeObj" | "themeSubMap" | "normal";
 
+export function isPlainRecord(value: unknown): value is object {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 function assertObjectInput(value: unknown, astPath: string): asserts value is object {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+  if (!isPlainRecord(value)) {
     throw new F10Error(
       "INVALID_VALUE",
       astPath.length > 0
