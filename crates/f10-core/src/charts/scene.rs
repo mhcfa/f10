@@ -4,6 +4,7 @@ use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::FormatError;
 use crate::geometry::{GeometryError, GeometryErrorKind, Point, Pt, Rect, Size};
 use crate::spec::{Rgba, StrokeStyle};
+use crate::text::MeasuredText;
 
 /// Half-arm thickness ratio relative to radius for `ChartMarkerShape::Plus`.
 const PLUS_HALF_ARM_RATIO: f64 = 1.0 / 3.0;
@@ -191,6 +192,53 @@ pub fn resolve_baseline_y(y: Pt, cap_height: Pt, baseline: ChartTextBaseline) ->
     };
     let resolved = f64::from(y.get()) + offset;
     pt_from_f64_saturated(resolved)
+}
+
+/// Lightweight text box metrics used for chart label AABB geometry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TextBoxMetrics {
+    pub width: Pt,
+    pub ascent: Pt,
+    pub descent: Pt,
+    pub cap_height: Pt,
+}
+
+impl TextBoxMetrics {
+    pub(crate) const fn from_measured(measured: &MeasuredText) -> Self {
+        Self {
+            width: measured.width,
+            ascent: measured.ascent,
+            descent: measured.descent,
+            cap_height: measured.cap_height,
+        }
+    }
+}
+
+/// Computes the axis-aligned bounding `Rect` for a positioned `ChartText` anchor and measured metrics.
+pub(crate) fn chart_text_aabb(
+    position: Point,
+    anchor: ChartTextAnchor,
+    baseline: ChartTextBaseline,
+    metrics: TextBoxMetrics,
+) -> Result<Rect, ChartError> {
+    let x = f64::from(position.x.get());
+    let w = f64::from(metrics.width.get());
+    let left = match anchor {
+        ChartTextAnchor::Start => x,
+        ChartTextAnchor::Middle => x - 0.5 * w,
+        ChartTextAnchor::End => x - w,
+    };
+    let baseline_y = f64::from(resolve_baseline_y(position.y, metrics.cap_height, baseline).get());
+    let asc = f64::from(metrics.ascent.get()).max(f64::from(metrics.cap_height.get()));
+    let desc = f64::from(metrics.descent.get());
+    let top = baseline_y - asc;
+    let height = (asc + desc).max(0.0);
+    Ok(Rect::new(
+        pt_from_f64("text_aabb.x", left)?,
+        pt_from_f64("text_aabb.y", top)?,
+        pt_non_neg_from_f64("text_aabb.width", w)?,
+        pt_non_neg_from_f64("text_aabb.height", height)?,
+    )?)
 }
 
 /// Lowers a `ChartMarkerShape` at `center` with positive `radius` into a typed `ChartPrimitive`.

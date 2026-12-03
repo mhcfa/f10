@@ -11,16 +11,21 @@ mod tests;
 
 use std::collections::BTreeMap;
 
+use crate::charts::ChartScene;
 use crate::compiler::bind::BoundDocument;
 use crate::compiler::layout::table::LaidOutTable;
 use crate::diagnostic::Diagnostic;
+use crate::error::F10Error;
 use crate::fonts::FontSet;
 use crate::geometry::{Point, Pt, Rect, Size};
 use crate::id::NodeId;
 use crate::text::ShapedParagraph;
 
 /// Solves per-page top-left `pt` geometry and collects sorted Pass 3 diagnostics.
-pub(crate) fn layout_document(doc: &BoundDocument, fonts: &FontSet) -> LayoutOutput {
+pub(crate) fn layout_document(
+    doc: &BoundDocument,
+    fonts: &FontSet,
+) -> Result<LayoutOutput, F10Error> {
     solver::layout_document(doc, fonts)
 }
 
@@ -188,5 +193,6 @@ pub(crate) enum LaidOutNodeKind {
     List(LaidOutList),
     Table(LaidOutTable),
     Image { draw_rect: Rect },
+    Chart(Box<ChartScene>),
     Rule,
 }

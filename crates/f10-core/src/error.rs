@@ -77,6 +77,8 @@ pub enum ErrorCode {
     EmitBlocked,
     PdfEmitFailed,
     InvalidPageSelector,
+    MissingChartTheme,
+    InvalidChart,
 }
 
 /// Fail-fast error returned by geometry constructors, font registration, Pass 1–2 validation, and Pass 4 audit/emission.
@@ -194,6 +196,10 @@ pub enum F10Error {
     PdfEmitFailed { reason: String },
     #[error("invalid page selector `{selector}`: {reason}")]
     InvalidPageSelector { selector: String, reason: String },
+    #[error("theme `{theme}` has no `chart` configuration required by chart at `{ast_path}`")]
+    MissingChartTheme { ast_path: String, theme: String },
+    #[error("invalid chart at `{ast_path}`: {reason}")]
+    InvalidChart { ast_path: String, reason: String },
 }
 
 impl F10Error {
@@ -232,6 +238,8 @@ impl F10Error {
             Self::EmitBlocked { .. } => ErrorCode::EmitBlocked,
             Self::PdfEmitFailed { .. } => ErrorCode::PdfEmitFailed,
             Self::InvalidPageSelector { .. } => ErrorCode::InvalidPageSelector,
+            Self::MissingChartTheme { .. } => ErrorCode::MissingChartTheme,
+            Self::InvalidChart { .. } => ErrorCode::InvalidChart,
         }
     }
 
@@ -269,7 +277,9 @@ impl F10Error {
             | Self::InvalidTable { ast_path, .. }
             | Self::TableFillConflict { ast_path, .. }
             | Self::NestedInline { ast_path, .. }
-            | Self::InvalidLinkUrl { ast_path, .. } => Some(ast_path.as_str()),
+            | Self::InvalidLinkUrl { ast_path, .. }
+            | Self::MissingChartTheme { ast_path, .. }
+            | Self::InvalidChart { ast_path, .. } => Some(ast_path.as_str()),
         }
     }
 }
@@ -610,6 +620,26 @@ mod tests {
                 "\"INVALID_PAGE_SELECTOR\"",
                 None,
                 "invalid page selector `missing`: no page with this id exists",
+            ),
+            (
+                F10Error::MissingChartTheme {
+                    ast_path: "pages[0].root".to_owned(),
+                    theme: "light".to_owned(),
+                },
+                ErrorCode::MissingChartTheme,
+                "\"MISSING_CHART_THEME\"",
+                Some("pages[0].root"),
+                "theme `light` has no `chart` configuration required by chart at `pages[0].root`",
+            ),
+            (
+                F10Error::InvalidChart {
+                    ast_path: "pages[0].root.spec.categories".to_owned(),
+                    reason: "categories must not be empty".to_owned(),
+                },
+                ErrorCode::InvalidChart,
+                "\"INVALID_CHART\"",
+                Some("pages[0].root.spec.categories"),
+                "invalid chart at `pages[0].root.spec.categories`: categories must not be empty",
             ),
         ];
 

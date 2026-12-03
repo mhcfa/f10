@@ -1,5 +1,6 @@
 //! Canonical `DocumentSpec` AST DTOs and validated domain value types.
 
+pub mod chart;
 pub mod color;
 pub mod id;
 pub mod node;
@@ -9,6 +10,11 @@ pub mod theme;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
+pub use chart::{
+    AxisLimitsSpec, ChartCompactThresholdsSpec, ChartLegendLoc, ChartMinPlotSizeSpec,
+    ChartNodeSpec, ChartSpec, ChartThemeSpec, ChartTypographyScaleSpec, ChartTypographySpec,
+    TimelineBarsSpec,
+};
 pub use color::{ColorSpec, FillSpec, GradientPointSpec, GradientStopSpec, Rgba};
 pub use id::{AssetKey, ColorId, FontRoleId, PageId, TableStyleId, TextStyleId, ThemeId};
 pub use node::{
@@ -91,13 +97,15 @@ mod tests {
     use serde_json::{Value, json};
 
     use crate::spec::{
-        Align, AssetKey, BoxSpec, BoxStrokeSpec, ColorId, Direction, DocumentMetadata,
+        Align, AssetKey, AxisLimitsSpec, BoxSpec, BoxStrokeSpec, ChartCompactThresholdsSpec,
+        ChartLegendLoc, ChartMinPlotSizeSpec, ChartNodeSpec, ChartSpec, ChartThemeSpec,
+        ChartTypographyScaleSpec, ChartTypographySpec, ColorId, Direction, DocumentMetadata,
         DocumentSpec, EdgesSpec, FillSpec, FlexItemSpec, FontRoleId, GradientPointSpec,
         GradientStopSpec, GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec, GridSpec, ImageFit,
         ImageSpec, InlineSpec, Justify, LayerItemSpec, LayerSpec, ListItemSpec, ListMarkerSpec,
         ListSpec, NodeSpec, PageEntrySpec, PageId, PageSizeSpec, PageSpec, RowSpec, RuleSpec,
         SlotSizeSpec, SpanStyleSpec, StackSpec, StrokeSideSpec, StrokeStyle, TextAlign, TextSpec,
-        TextStyleId, TextStyleSpec, ThemeId, ThemeSpec,
+        TextStyleId, TextStyleSpec, ThemeId, ThemeSpec, TimelineBarsSpec,
     };
 
     fn minimal_document_json() -> Value {
@@ -1254,6 +1262,248 @@ mod tests {
                 "columns": [{ "width": { "type": "auto" } }],
                 "rows": [{ "cells": [{ "runs": [] }] }],
                 "extra": 1
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn s20_scenario_1_chart_theme_and_node_spec_round_trip_and_deny_unknown_fields() {
+        let valid_chart_theme = json!({
+            "fontRole": "sans",
+            "series": ["accent", "#10b981", "#f59e0b"],
+            "actualColor": "accent",
+            "forecastColor": "#93c5fd",
+            "axisColor": "#64748b",
+            "gridColor": "#e2e8f0",
+            "labelColor": "ink",
+            "mutedLabelColor": "#475569",
+            "forecastZoneFill": "#f1f5f9b4",
+            "legendCardFill": "#ffffffeb",
+            "legendCardBorder": "#cbd5e1",
+            "calloutFill": "#ffffff",
+            "referenceLineColor": "#64748b",
+            "markerHaloColor": "#ffffff",
+            "compactThresholds": { "narrowWidth": 300.0, "shortHeight": 190.0 },
+            "minPlotSize": { "width": 80.0, "height": 50.0 },
+            "typography": {
+                "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+                "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+            }
+        });
+
+        let doc_json = json!({
+            "defaultPageSize": { "width": 792.0, "height": 612.0 },
+            "themes": {
+                "light": {
+                    "colors": { "ink": "#111827", "accent": "#2563eb" },
+                    "fonts": { "sans": ["Instrument Sans"] },
+                    "textStyles": {
+                        "body": {
+                            "fontRole": "sans",
+                            "size": 10.0,
+                            "weight": 400,
+                            "leading": 14.0,
+                            "color": "ink"
+                        }
+                    },
+                    "tableStyles": {},
+                    "chart": valid_chart_theme.clone()
+                },
+                "minimal": {
+                    "colors": { "ink": "#111827" },
+                    "fonts": { "sans": ["Instrument Sans"] },
+                    "textStyles": {},
+                    "tableStyles": {}
+                }
+            },
+            "defaultTheme": "light",
+            "pages": [
+                {
+                    "type": "page",
+                    "root": {
+                        "type": "chart",
+                        "label": "rev-chart",
+                        "spec": {
+                            "type": "timelineBars",
+                            "categories": ["FY22", "FY23", "FY24E", "FY25E"],
+                            "values": [120.0, 145.0, 180.0, 215.0],
+                            "forecastStart": 2,
+                            "actualColor": "accent",
+                            "forecastColor": "#93c5fdcc",
+                            "actualLabel": "Historical",
+                            "forecastLabel": "Projected",
+                            "axisLabel": "Revenue ($M)",
+                            "valueFmt": "${:.0f}M",
+                            "yLim": { "min": 0.0, "max": 250.0 },
+                            "legendLoc": "upperLeft",
+                            "legendNcol": 2
+                        }
+                    }
+                },
+                {
+                    "type": "page",
+                    "root": {
+                        "type": "chart",
+                        "spec": {
+                            "type": "timelineBars",
+                            "categories": ["Q1"],
+                            "values": [42.0],
+                            "showValues": false,
+                            "legendLoc": "none"
+                        }
+                    }
+                }
+            ]
+        });
+
+        let parsed: DocumentSpec = serde_json::from_value(doc_json).unwrap();
+        assert!(parsed.themes["light"].chart.is_some());
+        assert!(parsed.themes["minimal"].chart.is_none());
+
+        // `showValues` defaults to `true` when omitted; explicit `false` is preserved.
+        let PageEntrySpec::Page(page0) = &parsed.pages[0];
+        let Some(NodeSpec::Chart(chart0)) = &page0.root else {
+            panic!("expected NodeSpec::Chart on page 0");
+        };
+        assert_eq!(chart0.label.as_deref(), Some("rev-chart"));
+        let ChartSpec::TimelineBars(tb0) = &chart0.spec;
+        assert!(tb0.show_values);
+        assert_eq!(tb0.legend_loc, Some(ChartLegendLoc::UpperLeft));
+        assert_eq!(
+            tb0.y_lim,
+            Some(AxisLimitsSpec {
+                min: 0.0,
+                max: 250.0
+            })
+        );
+        assert_eq!(tb0.forecast_start, Some(2));
+        assert_eq!(tb0.legend_ncol, Some(2));
+
+        let PageEntrySpec::Page(page1) = &parsed.pages[1];
+        let Some(NodeSpec::Chart(chart1)) = &page1.root else {
+            panic!("expected NodeSpec::Chart on page 1");
+        };
+        assert_eq!(chart1.label, None);
+        let ChartSpec::TimelineBars(tb1) = &chart1.spec;
+        assert!(!tb1.show_values);
+        assert_eq!(tb1.legend_loc, Some(ChartLegendLoc::None));
+
+        // Round-trip equality and skipped `None` fields.
+        let serialized = serde_json::to_string(&parsed).unwrap();
+        let reparsed: DocumentSpec = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(reparsed, parsed);
+
+        let minimal_json = serde_json::to_string(&parsed.themes["minimal"]).unwrap();
+        assert!(!minimal_json.contains("\"chart\""));
+
+        // All 7 canonical `ChartLegendLoc` camelCase tags round-trip.
+        for (tag, expected) in [
+            ("top", ChartLegendLoc::Top),
+            ("bottom", ChartLegendLoc::Bottom),
+            ("upperLeft", ChartLegendLoc::UpperLeft),
+            ("upperRight", ChartLegendLoc::UpperRight),
+            ("lowerLeft", ChartLegendLoc::LowerLeft),
+            ("lowerRight", ChartLegendLoc::LowerRight),
+            ("none", ChartLegendLoc::None),
+        ] {
+            let decoded: ChartLegendLoc = serde_json::from_value(json!(tag)).unwrap();
+            assert_eq!(decoded, expected);
+            assert_eq!(serde_json::to_value(decoded).unwrap(), json!(tag));
+        }
+
+        // Strict `deny_unknown_fields` on `ChartThemeSpec`, sub-structs, `ChartNodeSpec`,
+        // `TimelineBarsSpec`, `ChartSpec`, and `AxisLimitsSpec` (including outer `title`/`titleSize`).
+        let mut bad_chart_theme = valid_chart_theme.clone();
+        bad_chart_theme["titleSize"] = json!(14.0);
+        assert!(serde_json::from_value::<ChartThemeSpec>(bad_chart_theme).is_err());
+
+        assert!(
+            serde_json::from_value::<ChartCompactThresholdsSpec>(json!({
+                "narrowWidth": 300.0,
+                "shortHeight": 190.0,
+                "extra": 1
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<ChartMinPlotSizeSpec>(json!({
+                "width": 80.0,
+                "height": 50.0,
+                "extra": 1
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<ChartTypographyScaleSpec>(json!({
+                "tickSize": 8.5,
+                "axisLabelSize": 9.0,
+                "valueSize": 8.5,
+                "legendSize": 8.5,
+                "titleSize": 12.0
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<ChartTypographySpec>(json!({
+                "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+                "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 },
+                "extra": 1
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<AxisLimitsSpec>(json!({
+                "min": 0.0,
+                "max": 100.0,
+                "extra": 1
+            }))
+            .is_err()
+        );
+        for bad_tb in [
+            json!({ "categories": ["Q1"], "values": [10.0], "title": "Forbidden outer title" }),
+            json!({ "categories": ["Q1"], "values": [10.0], "width": 300.0 }),
+            json!({ "categories": ["Q1"], "values": [10.0], "yLim": { "min": 0.0 } }),
+            json!({ "categories": ["Q1"], "values": [10.0], "yLim": 100.0 }),
+            json!({ "categories": ["Q1"], "values": [10.0], "legendLoc": "upper_left" }),
+            // Fixed-width u32 contract: integers above u32::MAX fail deterministically on 64-bit and wasm32.
+            json!({ "categories": ["Q1"], "values": [10.0], "forecastStart": 5_000_000_000_u64 }),
+            json!({ "categories": ["Q1"], "values": [10.0], "legendNcol": 5_000_000_000_u64 }),
+        ] {
+            assert!(
+                serde_json::from_value::<TimelineBarsSpec>(bad_tb.clone()).is_err(),
+                "expected TimelineBarsSpec rejection for {bad_tb}"
+            );
+        }
+        for bad_node in [
+            json!({
+                "type": "chart",
+                "title": "Forbidden outer title",
+                "spec": { "type": "timelineBars", "categories": ["Q1"], "values": [10.0] }
+            }),
+            json!({
+                "type": "chart",
+                "spec": { "type": "timelineBars", "categories": ["Q1"], "values": [10.0], "title": "Bad" }
+            }),
+            json!({
+                "type": "chart",
+                "spec": { "type": "unknownPreset", "categories": ["Q1"], "values": [10.0] }
+            }),
+            json!({
+                "type": "chart",
+                "categories": ["Q1"],
+                "values": [10.0]
+            }),
+        ] {
+            assert!(
+                serde_json::from_value::<NodeSpec>(bad_node.clone()).is_err(),
+                "expected NodeSpec::Chart rejection for {bad_node}"
+            );
+        }
+        assert!(
+            serde_json::from_value::<ChartNodeSpec>(json!({
+                "spec": { "type": "timelineBars", "categories": ["Q1"], "values": [10.0] },
+                "extra": true
             }))
             .is_err()
         );

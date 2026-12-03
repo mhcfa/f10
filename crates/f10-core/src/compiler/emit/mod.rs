@@ -1,5 +1,6 @@
 //! Pass 4 deterministic in-memory PDF emitter (`krilla 0.8`).
 
+mod chart;
 mod debug;
 mod pdf;
 #[cfg(feature = "svg")]

@@ -4184,3 +4184,301 @@ fn s12_scenario_1_table_styles_and_table_node_pass1_validation() {
         } if ast_path == "pages[0].root.children[0].node.rows[0].cells[1]"
     ));
 }
+
+fn sample_chart_theme_json() -> Value {
+    json!({
+        "fontRole": "sans",
+        "series": ["accent", "#10b981"],
+        "actualColor": "accent",
+        "forecastColor": "#93c5fd",
+        "axisColor": "ink",
+        "gridColor": "lightOnly",
+        "labelColor": "ink",
+        "mutedLabelColor": "#475569",
+        "forecastZoneFill": "#f1f5f9b4",
+        "legendCardFill": "#ffffffeb",
+        "legendCardBorder": "#cbd5e1",
+        "calloutFill": "#ffffff",
+        "referenceLineColor": "#64748b",
+        "markerHaloColor": "#ffffff",
+        "compactThresholds": { "narrowWidth": 300.0, "shortHeight": 190.0 },
+        "minPlotSize": { "width": 80.0, "height": 50.0 },
+        "typography": {
+            "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+            "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+        }
+    })
+}
+
+fn chart_doc_base() -> Value {
+    let mut doc = base_doc();
+    doc["themes"]["light"]["chart"] = sample_chart_theme_json();
+    // `dark` deliberately omits `chart` initially so we can test scoped MISSING_CHART_THEME.
+    doc["themes"]["unused"] = json!({
+        "colors": { "ink": "#111827", "accent": "#2563eb", "lightOnly": "#e5e7eb" },
+        "fonts": { "sans": ["Instrument Sans"] },
+        "textStyles": {},
+        "tableStyles": {},
+        "chart": sample_chart_theme_json()
+    });
+    doc["pages"][0]["root"] = json!({
+        "type": "chart",
+        "label": "rev-chart",
+        "spec": {
+            "type": "timelineBars",
+            "categories": ["FY22", "FY23", "FY24E"],
+            "values": [100.0, -0.0, 150.0],
+            "forecastStart": 2,
+            "actualColor": "accent",
+            "forecastColor": "#93c5fdcc",
+            "actualLabel": "Actual",
+            "forecastLabel": "Forecast",
+            "axisLabel": "Revenue ($M)",
+            "valueFmt": "${:.0f}M",
+            "yLim": { "min": 0.0, "max": 200.0 },
+            "legendLoc": "upperLeft",
+            "legendNcol": 2
+        }
+    });
+    doc
+}
+
+#[test]
+fn s20_scenario_2_pass1_chart_and_chart_theme_fail_fast_validation_and_exact_paths() {
+    // Baseline succeeds and normalizes `-0.0` to `+0.0`.
+    let base = chart_doc_base();
+    let validated = ingest_value(&base).unwrap();
+    let root = validated.node(NodeId::new(0)).unwrap();
+    assert_eq!(root.ast_path, "pages[0].root");
+    assert_eq!(root.label.as_deref(), Some("rev-chart"));
+    let ValidatedNode::Chart(ref chart) = root.kind else {
+        panic!("expected ValidatedNode::Chart");
+    };
+    let crate::compiler::ingest::chart::ValidatedChartSpec::TimelineBars(ref tb) = chart.spec;
+    assert_eq!(tb.values[1], 0.0);
+    assert!(
+        tb.values[1].is_sign_positive(),
+        "-0.0 must normalize to +0.0"
+    );
+
+    // (a) `chart` node under a theme omitting `chart` -> MISSING_CHART_THEME at exact ast_path.
+    let mut no_chart_root = base.clone();
+    no_chart_root["themes"]["light"]
+        .as_object_mut()
+        .unwrap()
+        .remove("chart");
+    let err = ingest_value(&no_chart_root).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::MissingChartTheme);
+    assert_eq!(err.ast_path(), Some("pages[0].root"));
+    assert!(matches!(
+        err,
+        F10Error::MissingChartTheme { ref theme, .. } if theme == "light"
+    ));
+
+    // Scoped `box({ theme: "dark" })` where `dark` omits `chart` fails at child ast_path.
+    let mut scoped_missing = base.clone();
+    scoped_missing["pages"][0]["root"] = json!({
+        "type": "box",
+        "theme": "dark",
+        "child": base["pages"][0]["root"].clone()
+    });
+    let err = ingest_value(&scoped_missing).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::MissingChartTheme);
+    assert_eq!(err.ast_path(), Some("pages[0].root.child"));
+    assert!(matches!(
+        err,
+        F10Error::MissingChartTheme { ref theme, .. } if theme == "dark"
+    ));
+
+    // (b) Eager validation of unused theme's `chart`: bad fontRole, empty series, non-positive minPlotSize/compactThresholds/typography, unknown color token.
+    let mut bad_font_role = base.clone();
+    bad_font_role["themes"]["unused"]["chart"]["fontRole"] = json!("missingRole");
+    let err = ingest_value(&bad_font_role).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::UnknownFontRole);
+    assert_eq!(err.ast_path(), Some("themes[\"unused\"].chart.fontRole"));
+
+    let mut empty_series = base.clone();
+    empty_series["themes"]["unused"]["chart"]["series"] = json!([]);
+    let err = ingest_value(&empty_series).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidValue);
+    assert_eq!(err.ast_path(), Some("themes[\"unused\"].chart.series"));
+
+    let mut bad_min_plot = base.clone();
+    bad_min_plot["themes"]["unused"]["chart"]["minPlotSize"]["width"] = json!(0.0);
+    let err = ingest_value(&bad_min_plot).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidValue);
+    assert_eq!(
+        err.ast_path(),
+        Some("themes[\"unused\"].chart.minPlotSize.width")
+    );
+
+    let mut bad_compact = base.clone();
+    bad_compact["themes"]["unused"]["chart"]["compactThresholds"]["shortHeight"] = json!(-1.0);
+    let err = ingest_value(&bad_compact).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidValue);
+    assert_eq!(
+        err.ast_path(),
+        Some("themes[\"unused\"].chart.compactThresholds.shortHeight")
+    );
+
+    let mut bad_typo = base.clone();
+    bad_typo["themes"]["unused"]["chart"]["typography"]["compact"]["valueSize"] = json!(0.0);
+    let err = ingest_value(&bad_typo).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidValue);
+    assert_eq!(
+        err.ast_path(),
+        Some("themes[\"unused\"].chart.typography.compact.valueSize")
+    );
+
+    let mut bad_color_tok = base.clone();
+    bad_color_tok["themes"]["unused"]["chart"]["gridColor"] = json!("nopeToken");
+    let err = ingest_value(&bad_color_tok).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::UnknownColorToken);
+    assert_eq!(err.ast_path(), Some("themes[\"unused\"].chart.gridColor"));
+
+    // (c) `timelineBars` structural/numeric/format errors -> INVALID_CHART with exact 0-based ast_path.
+    let mut empty_cats = base.clone();
+    empty_cats["pages"][0]["root"]["spec"]["categories"] = json!([]);
+    let err = ingest_value(&empty_cats).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.categories"));
+
+    let mut len_mismatch = base.clone();
+    len_mismatch["pages"][0]["root"]["spec"]["values"] = json!([100.0, 200.0]);
+    let err = ingest_value(&len_mismatch).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.values"));
+
+    let mut bad_forecast = base.clone();
+    bad_forecast["pages"][0]["root"]["spec"]["forecastStart"] = json!(3);
+    let err = ingest_value(&bad_forecast).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.forecastStart"));
+
+    let mut bad_ylim = base.clone();
+    bad_ylim["pages"][0]["root"]["spec"]["yLim"] = json!({ "min": 100.0, "max": 100.0 });
+    let err = ingest_value(&bad_ylim).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.yLim"));
+
+    let mut overflow_ylim = base.clone();
+    overflow_ylim["pages"][0]["root"]["spec"]["yLim"] = json!({ "min": -1e308, "max": 1e308 });
+    let err = ingest_value(&overflow_ylim).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.yLim"));
+
+    // Auto-domain (`yLim` omitted): zero-to-value span overflow and `showValues: true` headroom overflow.
+    let mut overflow_auto_span = base.clone();
+    overflow_auto_span["pages"][0]["root"]["spec"]
+        .as_object_mut()
+        .unwrap()
+        .remove("yLim");
+    overflow_auto_span["pages"][0]["root"]["spec"]
+        .as_object_mut()
+        .unwrap()
+        .remove("forecastStart");
+    overflow_auto_span["pages"][0]["root"]["spec"]["categories"] = json!(["A", "B"]);
+    overflow_auto_span["pages"][0]["root"]["spec"]["values"] = json!([-1e308, 1e308]);
+    overflow_auto_span["pages"][0]["root"]["spec"]["showValues"] = json!(false);
+    let err = ingest_value(&overflow_auto_span).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.values"));
+
+    let mut overflow_headroom = base.clone();
+    overflow_headroom["pages"][0]["root"]["spec"]
+        .as_object_mut()
+        .unwrap()
+        .remove("yLim");
+    overflow_headroom["pages"][0]["root"]["spec"]
+        .as_object_mut()
+        .unwrap()
+        .remove("forecastStart");
+    overflow_headroom["pages"][0]["root"]["spec"]["categories"] = json!(["A"]);
+    overflow_headroom["pages"][0]["root"]["spec"]["values"] = json!([1.7e308]);
+    overflow_headroom["pages"][0]["root"]["spec"]["showValues"] = json!(true);
+    let err = ingest_value(&overflow_headroom).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.values"));
+
+    let mut bad_fmt = base.clone();
+    bad_fmt["pages"][0]["root"]["spec"]["valueFmt"] = json!("{:.2q}");
+    let err = ingest_value(&bad_fmt).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.valueFmt"));
+
+    let mut pct_overflow = base.clone();
+    pct_overflow["pages"][0]["root"]["spec"]["valueFmt"] = json!("{:.1%}");
+    pct_overflow["pages"][0]["root"]["spec"]["values"] = json!([1.0, 1e308, 2.0]);
+    let err = ingest_value(&pct_overflow).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.values[1]"));
+
+    let mut unknown_actual_color = base.clone();
+    unknown_actual_color["pages"][0]["root"]["spec"]["actualColor"] = json!("darkOnly");
+    let err = ingest_value(&unknown_actual_color).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::UnknownColorToken);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.actualColor"));
+
+    // (d) Control chars (before format/blank), blank strings, `legendNcol: 0`, and non-finite `values`/`yLim`.
+    let mut ctrl_cat = base.clone();
+    ctrl_cat["pages"][0]["root"]["spec"]["categories"][1] = json!("FY\n23");
+    let err = ingest_value(&ctrl_cat).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::ControlCharacter);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.categories[1]"));
+
+    let mut ctrl_axis = base.clone();
+    ctrl_axis["pages"][0]["root"]["spec"]["axisLabel"] = json!("Rev\t($M)");
+    let err = ingest_value(&ctrl_axis).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::ControlCharacter);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.axisLabel"));
+
+    let mut ctrl_fmt = base.clone();
+    ctrl_fmt["pages"][0]["root"]["spec"]["valueFmt"] = json!("{:.0f}\x07");
+    let err = ingest_value(&ctrl_fmt).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::ControlCharacter);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.valueFmt"));
+
+    let mut blank_cat = base.clone();
+    blank_cat["pages"][0]["root"]["spec"]["categories"][0] = json!("   ");
+    let err = ingest_value(&blank_cat).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidValue);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.categories[0]"));
+
+    let mut blank_actual_label = base.clone();
+    blank_actual_label["pages"][0]["root"]["spec"]["actualLabel"] = json!(" ");
+    let err = ingest_value(&blank_actual_label).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidValue);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.actualLabel"));
+
+    let mut zero_ncol = base.clone();
+    zero_ncol["pages"][0]["root"]["spec"]["legendNcol"] = json!(0);
+    let err = ingest_value(&zero_ncol).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidValue);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.legendNcol"));
+
+    // Non-finite values and yLim via programmatic `validate_document`.
+    let mut doc_nan: DocumentSpec = serde_json::from_value(base.clone()).unwrap();
+    if let PageEntrySpec::Page(page) = &mut doc_nan.pages[0]
+        && let Some(NodeSpec::Chart(chart)) = &mut page.root
+    {
+        let crate::spec::ChartSpec::TimelineBars(tb) = &mut chart.spec;
+        tb.values[2] = f64::NAN;
+    }
+    let err = validate_document(&doc_nan).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidValue);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.values[2]"));
+
+    let mut doc_inf_lim: DocumentSpec = serde_json::from_value(base).unwrap();
+    if let PageEntrySpec::Page(page) = &mut doc_inf_lim.pages[0]
+        && let Some(NodeSpec::Chart(chart)) = &mut page.root
+    {
+        let crate::spec::ChartSpec::TimelineBars(tb) = &mut chart.spec;
+        tb.y_lim = Some(crate::spec::AxisLimitsSpec {
+            min: 0.0,
+            max: f64::INFINITY,
+        });
+    }
+    let err = validate_document(&doc_inf_lim).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidValue);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.yLim.max"));
+}

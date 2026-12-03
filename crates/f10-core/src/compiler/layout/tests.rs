@@ -93,7 +93,7 @@ fn bind_value_with_images(
 
 fn layout_value(value: &Value, fonts: &FontSet) -> (BoundDocument, LayoutOutput) {
     let bound = bind_value(value, fonts);
-    let output = layout_document(&bound, fonts);
+    let output = layout_document(&bound, fonts).unwrap();
     assert_arena_invariants(&bound, &output);
     (bound, output)
 }
@@ -104,7 +104,7 @@ fn layout_value_with_images(
     images: &crate::images::ImageAssets,
 ) -> (BoundDocument, LayoutOutput) {
     let bound = bind_value_with_images(value, fonts, images);
-    let output = layout_document(&bound, fonts);
+    let output = layout_document(&bound, fonts).unwrap();
     assert_arena_invariants(&bound, &output);
     (bound, output)
 }
@@ -267,6 +267,18 @@ fn assert_arena_invariants(bound: &BoundDocument, output: &LayoutOutput) {
                 assert_no_neg_zero_pt(draw_rect.width());
                 assert_no_neg_zero_pt(draw_rect.height());
             }
+            BoundNode::Chart(_) => {
+                let LaidOutNodeKind::Chart(ref scene) = laid_out.kind else {
+                    panic!(
+                        "node {} kind mismatch: expected Chart, got {:?}",
+                        bound_node.id, laid_out.kind
+                    );
+                };
+                assert_no_neg_zero_pt(scene.plot_box.x());
+                assert_no_neg_zero_pt(scene.plot_box.y());
+                assert_no_neg_zero_pt(scene.plot_box.width());
+                assert_no_neg_zero_pt(scene.plot_box.height());
+            }
             BoundNode::Rule(_) => assert!(
                 matches!(laid_out.kind, LaidOutNodeKind::Rule),
                 "node {} kind mismatch: expected Rule, got {:?}",
@@ -382,8 +394,8 @@ fn scenario_2_page_root_empty_pages_determinism_and_spatial_isolation() {
     };
 
     let bound_a = bind_value(&make_doc(700.0), &fonts);
-    let out_a1 = layout_document(&bound_a, &fonts);
-    let out_a2 = layout_document(&bound_a, &fonts);
+    let out_a1 = layout_document(&bound_a, &fonts).unwrap();
+    let out_a2 = layout_document(&bound_a, &fonts).unwrap();
     assert_arena_invariants(&bound_a, &out_a1);
 
     // Bit-for-bit determinism across repeated runs.
@@ -5617,4 +5629,327 @@ fn grid_layout_metadata_records_tracks_and_auto_pinned_oob_sparse_placements() {
             LaidOutGridItemPlacement::OutOfBounds,
         ]
     );
+}
+
+fn chart_theme_value() -> Value {
+    json!({
+        "fontRole": "sans",
+        "series": ["accent", "#10b981"],
+        "actualColor": "accent",
+        "forecastColor": "#93c5fd",
+        "axisColor": "border",
+        "gridColor": "#e2e8f0",
+        "labelColor": "ink",
+        "mutedLabelColor": "#475569",
+        "forecastZoneFill": "#f1f5f9b4",
+        "legendCardFill": "#ffffffeb",
+        "legendCardBorder": "border",
+        "calloutFill": "bg",
+        "referenceLineColor": "#64748b",
+        "markerHaloColor": "bg",
+        "compactThresholds": { "narrowWidth": 300.0, "shortHeight": 190.0 },
+        "minPlotSize": { "width": 80.0, "height": 50.0 },
+        "typography": {
+            "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+            "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+        }
+    })
+}
+
+fn chart_base_doc(default_w: f32, default_h: f32, pages: Value) -> Value {
+    let mut doc = base_doc(default_w, default_h, pages);
+    doc["themes"]["light"]["chart"] = chart_theme_value();
+    doc
+}
+
+#[test]
+fn s20_scenario_5_pass3_chart_boundedness_too_small_collisions_and_missing_glyph_block_pdf() {
+    let fonts = default_latin_fonts();
+    let images = crate::images::ImageAssets::new();
+    let sample_chart = |label: &str| {
+        json!({
+            "type": "chart",
+            "label": label,
+            "spec": {
+                "type": "timelineBars",
+                "categories": ["FY22", "FY23", "FY24E"],
+                "values": [120.0, 150.0, 190.0],
+                "forecastStart": 2,
+                "valueFmt": "${:.0f}M"
+            }
+        })
+    };
+
+    // (a) Unbounded `chart` inside `stack` (Vertical), `row` (Horizontal), and `row` inside `stack` (Both):
+    // must emit UNBOUNDED_SIZE without cascading CHART_TOO_SMALL, recover unbounded axis to 0pt, and block emit_pdf.
+    let unbounded_doc = chart_base_doc(
+        400.0,
+        300.0,
+        json!([
+            {
+                "type": "page",
+                "id": "unbounded-v",
+                "root": {
+                    "type": "stack",
+                    "children": [{ "node": sample_chart("chart-v") }]
+                }
+            },
+            {
+                "type": "page",
+                "id": "unbounded-h",
+                "root": {
+                    "type": "row",
+                    "children": [{ "node": sample_chart("chart-h") }]
+                }
+            },
+            {
+                "type": "page",
+                "id": "unbounded-both",
+                "root": {
+                    "type": "stack",
+                    "children": [{
+                        "node": {
+                            "type": "row",
+                            "children": [{ "node": sample_chart("chart-both") }]
+                        }
+                    }]
+                }
+            }
+        ]),
+    );
+    let (bound_u, out_u) = layout_value(&unbounded_doc, &fonts);
+    assert!(
+        !out_u
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::ChartTooSmall),
+        "UNBOUNDED_SIZE chart must NOT cascade CHART_TOO_SMALL: {:?}",
+        out_u.diagnostics
+    );
+    let u_diags: Vec<&Diagnostic> = out_u
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == DiagnosticCode::UnboundedSize)
+        .collect();
+    assert_eq!(
+        u_diags.len(),
+        3,
+        "expected 3 UNBOUNDED_SIZE diagnostics: {u_diags:?}"
+    );
+    assert!(u_diags[0].message.contains("vertical"));
+    assert!(u_diags[1].message.contains("horizontal"));
+    assert!(u_diags[2].message.contains("both"));
+
+    let v_node = node_by_label(&bound_u, &out_u, "chart-v");
+    assert_eq!(v_node.rect.width(), pt(400.0));
+    assert_eq!(v_node.rect.height(), Pt::ZERO);
+    assert!(matches!(v_node.kind, LaidOutNodeKind::Chart(ref s) if s.primitives.is_empty()));
+
+    let h_node = node_by_label(&bound_u, &out_u, "chart-h");
+    assert_eq!(h_node.rect.width(), Pt::ZERO);
+    assert_eq!(h_node.rect.height(), pt(300.0));
+    assert!(matches!(h_node.kind, LaidOutNodeKind::Chart(ref s) if s.primitives.is_empty()));
+
+    let both_node = node_by_label(&bound_u, &out_u, "chart-both");
+    assert_eq!(both_node.rect.width(), Pt::ZERO);
+    assert_eq!(both_node.rect.height(), Pt::ZERO);
+    assert!(matches!(both_node.kind, LaidOutNodeKind::Chart(ref s) if s.primitives.is_empty()));
+
+    let compiled_u = crate::compile(
+        &serde_json::to_string(&unbounded_doc).unwrap(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    assert!(matches!(
+        compiled_u.emit_pdf(),
+        Err(crate::error::F10Error::EmitBlocked { error_count }) if error_count.get() == 3
+    ));
+
+    // (b) Bounded chart slot too small for `minPlotSize` (80x50pt) -> CHART_TOO_SMALL + EmitBlocked.
+    let small_doc = chart_base_doc(
+        400.0,
+        300.0,
+        json!([{
+            "type": "page",
+            "root": {
+                "type": "box",
+                "width": 95.0,
+                "height": 65.0,
+                "child": sample_chart("tiny-chart")
+            }
+        }]),
+    );
+    let (_, out_s) = layout_value(&small_doc, &fonts);
+    assert_eq!(out_s.diagnostics.len(), 1);
+    assert_eq!(out_s.diagnostics[0].code, DiagnosticCode::ChartTooSmall);
+    assert_eq!(out_s.diagnostics[0].severity, Severity::Error);
+    assert!(
+        out_s.diagnostics[0]
+            .message
+            .contains("below minimum 80x50pt"),
+        "unexpected CHART_TOO_SMALL message: {}",
+        out_s.diagnostics[0].message
+    );
+    let compiled_s =
+        crate::compile(&serde_json::to_string(&small_doc).unwrap(), &fonts, &images).unwrap();
+    assert!(matches!(
+        compiled_s.emit_pdf(),
+        Err(crate::error::F10Error::EmitBlocked { error_count }) if error_count.get() == 1
+    ));
+
+    // (c) Narrow chart overlapping adjacent value labels AND corner `upperRight` legend card collision ->
+    // each emits one deterministic CHART_LABEL_COLLISION (Severity::Error) and blocks emit_pdf.
+    let collision_doc = chart_base_doc(
+        400.0,
+        300.0,
+        json!([
+            {
+                "type": "page",
+                "id": "adj-collision",
+                "root": {
+                    "type": "box",
+                    "width": 180.0,
+                    "height": 160.0,
+                    "child": {
+                        "type": "chart",
+                        "label": "crowded-bars",
+                        "spec": {
+                            "type": "timelineBars",
+                            "categories": ["A", "B", "C", "D", "E", "F", "G", "H"],
+                            "values": [123456.0, 123456.0, 123456.0, 123456.0, 123456.0, 123456.0, 123456.0, 123456.0],
+                            "valueFmt": "${:,.2f}",
+                            "legendLoc": "none"
+                        }
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "legend-collision",
+                "root": {
+                    "type": "box",
+                    "width": 240.0,
+                    "height": 160.0,
+                    "child": {
+                        "type": "chart",
+                        "label": "legend-overlap",
+                        "spec": {
+                            "type": "timelineBars",
+                            "categories": ["Q1", "Q2"],
+                            "values": [10.0, 88.0],
+                            "forecastStart": 1,
+                            "actualLabel": "Actual Series",
+                            "forecastLabel": "Forecast Series",
+                            "valueFmt": "${:.0f}M",
+                            "yLim": { "min": 0.0, "max": 100.0 },
+                            "legendLoc": "upperRight"
+                        }
+                    }
+                }
+            }
+        ]),
+    );
+    let (_, out_c) = layout_value(&collision_doc, &fonts);
+    assert_eq!(out_c.diagnostics.len(), 2, "got {:?}", out_c.diagnostics);
+    for d in &out_c.diagnostics {
+        assert_eq!(d.code, DiagnosticCode::ChartLabelCollision);
+        assert_eq!(d.severity, Severity::Error);
+    }
+    let compiled_c = crate::compile(
+        &serde_json::to_string(&collision_doc).unwrap(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    assert!(matches!(
+        compiled_c.emit_pdf(),
+        Err(crate::error::F10Error::EmitBlocked { error_count }) if error_count.get() == 2
+    ));
+
+    // (d) Unmapped CJK characters across categories/valueFmt/axisLabel under Latin-only font ->
+    // deduplicated MISSING_GLYPH (Severity::Error) blocking emit_pdf.
+    let missing_glyph_doc = chart_base_doc(
+        420.0,
+        240.0,
+        json!([{
+            "type": "page",
+            "root": {
+                "type": "chart",
+                "label": "cjk-missing",
+                "spec": {
+                    "type": "timelineBars",
+                    "categories": ["中文", "中文"],
+                    "values": [10.0, 20.0],
+                    "axisLabel": "收入",
+                    "valueFmt": "{:.0f}元",
+                    "legendLoc": "none"
+                }
+            }
+        }]),
+    );
+    let (_, out_mg) = layout_value(&missing_glyph_doc, &fonts);
+    assert_eq!(out_mg.diagnostics.len(), 1, "got {:?}", out_mg.diagnostics);
+    assert_eq!(out_mg.diagnostics[0].code, DiagnosticCode::MissingGlyph);
+    assert_eq!(out_mg.diagnostics[0].severity, Severity::Error);
+    assert!(
+        out_mg.diagnostics[0].message.starts_with("missing glyphs:"),
+        "expected deduplicated missing glyphs message, got `{}`",
+        out_mg.diagnostics[0].message
+    );
+    for codepoint in ["U+4E2D", "U+6587", "U+6536", "U+5165", "U+5143"] {
+        assert_eq!(
+            out_mg.diagnostics[0].message.matches(codepoint).count(),
+            1,
+            "expected deduplicated `{codepoint}` once in `{}`",
+            out_mg.diagnostics[0].message
+        );
+    }
+    let compiled_mg = crate::compile(
+        &serde_json::to_string(&missing_glyph_doc).unwrap(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    assert!(matches!(
+        compiled_mg.emit_pdf(),
+        Err(crate::error::F10Error::EmitBlocked { error_count }) if error_count.get() == 1
+    ));
+}
+
+#[test]
+fn s20_regression_pass3_chart_error_propagates_invalid_chart_instead_of_swallowing() {
+    let fonts = default_latin_fonts();
+    let doc = chart_base_doc(
+        400.0,
+        300.0,
+        json!([{
+            "type": "page",
+            "root": {
+                "type": "box",
+                "child": {
+                    "type": "chart",
+                    "label": "broken-chart",
+                    "spec": {
+                        "type": "timelineBars",
+                        "categories": ["FY22", "FY23"],
+                        "values": [10.0, 20.0]
+                    }
+                }
+            }
+        }]),
+    );
+
+    // Mutate the bound chart node to force an internal `ChartError` in `render_chart` during Pass 3.
+    let mut bound = bind_value(&doc, &fonts);
+    let BoundNode::Chart(ref mut bound_chart) = bound.nodes_mut()[1].kind else {
+        panic!("expected BoundNode::Chart at node 1");
+    };
+    let crate::charts::ChartRenderSpec::TimelineBars(ref mut tb) = bound_chart.spec;
+    tb.values.pop();
+
+    let err = layout_document(&bound, &fonts).unwrap_err();
+    assert_eq!(err.code(), crate::error::ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.child"));
+    assert!(matches!(err, crate::error::F10Error::InvalidChart { .. }));
 }

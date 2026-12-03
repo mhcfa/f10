@@ -5,6 +5,7 @@ use std::num::NonZeroU32;
 use indexmap::IndexMap;
 
 use crate::compiler::format_map_key;
+use crate::compiler::ingest::chart::{validate_chart, validate_chart_theme};
 use crate::compiler::ingest::table::{validate_table, validate_table_style};
 use crate::compiler::ingest::url::validate_external_url;
 use crate::compiler::ingest::{
@@ -30,7 +31,7 @@ use crate::spec::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum NewlinePolicy {
+pub(super) enum NewlinePolicy {
     Forbid,
     AllowLineFeed,
 }
@@ -308,6 +309,14 @@ impl<'a> IngestBuilder<'a> {
                     label,
                     parent_theme.id.clone(),
                     ValidatedNode::Image(validated_image),
+                )
+            }
+            NodeSpec::Chart(chart_spec) => {
+                let (label, validated_chart) = validate_chart(chart_spec, &ast_path, parent_theme)?;
+                (
+                    label,
+                    parent_theme.id.clone(),
+                    ValidatedNode::Chart(validated_chart),
                 )
             }
             NodeSpec::Rule(rule_spec) => {
@@ -1226,11 +1235,23 @@ fn validate_theme(
         text_styles.insert(style_id, validated);
     }
 
+    let chart = match &spec.chart {
+        Some(chart_spec) => Some(validate_chart_theme(
+            chart_spec,
+            theme_id,
+            &colors,
+            &fonts,
+            &format!("{theme_path}.chart"),
+        )?),
+        None => None,
+    };
+
     let mut validated_theme = ValidatedTheme {
         colors,
         fonts,
         text_styles,
         table_styles: IndexMap::with_capacity(spec.table_styles.len()),
+        chart,
     };
 
     let table_styles_root = format!("{theme_path}.tableStyles");
@@ -1682,7 +1703,11 @@ fn hex_nibble(byte: u8) -> Option<u8> {
     }
 }
 
-fn check_control_chars(value: &str, policy: NewlinePolicy, ast_path: &str) -> Result<(), F10Error> {
+pub(super) fn check_control_chars(
+    value: &str,
+    policy: NewlinePolicy,
+    ast_path: &str,
+) -> Result<(), F10Error> {
     for ch in value.chars() {
         let allowed = match policy {
             NewlinePolicy::Forbid => false,

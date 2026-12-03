@@ -2,10 +2,11 @@
 
 use std::num::NonZeroU32;
 
+use crate::charts::{ChartScene, ChartViewport, render_chart};
 use crate::compiler::bind::table::BoundTable;
 use crate::compiler::bind::{
-    BoundBox, BoundDocument, BoundImage, BoundIndexedNode, BoundNode, BoundPage, BoundRule,
-    BoundRunStyle, BoundText, BoundTextRun, FontStackId,
+    BoundBox, BoundChart, BoundDocument, BoundImage, BoundIndexedNode, BoundNode, BoundPage,
+    BoundRule, BoundRunStyle, BoundText, BoundTextRun, FontStackId,
 };
 use crate::compiler::ingest::{ValidatedFlexItem, ValidatedSlotSize};
 use crate::compiler::layout::table::{LaidOutTable, TableNodeMeta, solve_table};
@@ -14,6 +15,7 @@ use crate::compiler::layout::{
     LaidOutNodeKind, LaidOutPage, LayoutOutput,
 };
 use crate::diagnostic::{Diagnostic, DiagnosticCode, Severity, sort_diagnostics};
+use crate::error::F10Error;
 use crate::fonts::FontSet;
 use crate::geometry::{Point, Pt, Rect, Size};
 use crate::id::NodeId;
@@ -119,6 +121,7 @@ pub(super) enum UnboundedNodeKind {
     Layer,
     Table,
     Image,
+    Chart,
     Rule,
 }
 
@@ -132,6 +135,7 @@ impl UnboundedNodeKind {
             Self::Layer => "layer",
             Self::Table => "table",
             Self::Image => "image",
+            Self::Chart => "chart",
             Self::Rule => "rule",
         }
     }
@@ -176,6 +180,7 @@ pub(super) enum MeasuredNodeKind {
         natural_width: f64,
         natural_height: f64,
     },
+    Chart(Box<ChartScene>),
     Rule,
 }
 
@@ -233,9 +238,13 @@ pub(super) struct PageSolver<'a> {
     page_number: Option<NonZeroU32>,
     page_id: Option<&'a str>,
     diagnostics: Vec<Diagnostic>,
+    fatal_error: Option<F10Error>,
 }
 
-pub(super) fn layout_document(doc: &BoundDocument, fonts: &FontSet) -> LayoutOutput {
+pub(super) fn layout_document(
+    doc: &BoundDocument,
+    fonts: &FontSet,
+) -> Result<LayoutOutput, F10Error> {
     let shaper = TextShaper::new(fonts);
     let font_stacks: Vec<Vec<&str>> = doc
         .font_stacks()
@@ -255,7 +264,7 @@ pub(super) fn layout_document(doc: &BoundDocument, fonts: &FontSet) -> LayoutOut
 
     for (page_index, page) in doc.pages.iter().enumerate() {
         let (laid_out_page, page_diags) =
-            layout_page(doc, page_index, page, &shaper, &font_stacks, &mut placed);
+            layout_page(doc, page_index, page, &shaper, &font_stacks, &mut placed)?;
         pages.push(laid_out_page);
         diagnostics.extend(page_diags);
     }
@@ -287,10 +296,10 @@ pub(super) fn layout_document(doc: &BoundDocument, fonts: &FontSet) -> LayoutOut
 
     sort_diagnostics(&mut diagnostics);
 
-    LayoutOutput {
+    Ok(LayoutOutput {
         layout: LaidOutDocument::new(pages, nodes),
         diagnostics,
-    }
+    })
 }
 
 fn layout_page(
@@ -300,7 +309,7 @@ fn layout_page(
     shaper: &TextShaper<'_>,
     font_stacks: &[Vec<&str>],
     placed: &mut [Option<LaidOutNode>],
-) -> (LaidOutPage, Vec<Diagnostic>) {
+) -> Result<(LaidOutPage, Vec<Diagnostic>), F10Error> {
     let laid_out_page = LaidOutPage {
         page_index,
         size: page.size,
@@ -308,10 +317,10 @@ fn layout_page(
     };
 
     let Some(root_id) = page.root else {
-        return (laid_out_page, Vec::new());
+        return Ok((laid_out_page, Vec::new()));
     };
     let Some(root_node) = doc.node(root_id) else {
-        return (laid_out_page, Vec::new());
+        return Ok((laid_out_page, Vec::new()));
     };
 
     let page_number = u32::try_from(page_index + 1).ok().and_then(NonZeroU32::new);
@@ -322,6 +331,7 @@ fn layout_page(
         page_number,
         page_id: page.id.as_ref().map(|id| id.as_str()),
         diagnostics: Vec::new(),
+        fatal_error: None,
     };
 
     let root_constraints = BoxConstraints {
@@ -340,6 +350,9 @@ fn layout_page(
     };
 
     let measured_root = solver.measure_node(root_id, root_constraints);
+    if let Some(err) = solver.fatal_error {
+        return Err(err);
+    }
     place_node(
         measured_root,
         Point {
@@ -349,7 +362,7 @@ fn layout_page(
         placed,
     );
 
-    (laid_out_page, solver.diagnostics)
+    Ok((laid_out_page, solver.diagnostics))
 }
 
 impl<'a> PageSolver<'a> {
@@ -460,6 +473,7 @@ impl<'a> PageSolver<'a> {
             BoundNode::List(bound_list) => self.measure_list(node, bound_list, constraints),
             BoundNode::Table(bound_table) => self.measure_table(node, bound_table, constraints),
             BoundNode::Image(bound_image) => self.measure_image(node, bound_image, constraints),
+            BoundNode::Chart(bound_chart) => self.measure_chart(node, bound_chart, constraints),
             BoundNode::Rule(bound_rule) => self.measure_rule(node, bound_rule, constraints),
         }
     }
@@ -1230,6 +1244,99 @@ impl<'a> PageSolver<'a> {
         }
     }
 
+    fn measure_chart(
+        &mut self,
+        node: &BoundIndexedNode,
+        chart: &BoundChart,
+        constraints: BoxConstraints,
+    ) -> MeasuredNode {
+        let bounded_w = constraints.width.max_bound();
+        let bounded_h = constraints.height.max_bound();
+
+        let unbounded_axis = match (bounded_w, bounded_h) {
+            (Some(_), Some(_)) => None,
+            (None, Some(_)) => Some(UnboundedAxis::Horizontal),
+            (Some(_), None) => Some(UnboundedAxis::Vertical),
+            (None, None) => Some(UnboundedAxis::Both),
+        };
+
+        if let Some(axis) = unbounded_axis {
+            self.emit_unbounded(
+                node,
+                axis,
+                UnboundedNodeKind::Chart,
+                "chart requires both axes bounded",
+            );
+            let size = size_non_neg(bounded_w.unwrap_or(Pt::ZERO), bounded_h.unwrap_or(Pt::ZERO));
+            let empty_scene = ChartScene {
+                viewport: ChartViewport::from_size(size),
+                plot_box: Rect::from_origin_size(
+                    Point {
+                        x: Pt::ZERO,
+                        y: Pt::ZERO,
+                    },
+                    Size::ZERO,
+                ),
+                font_families: chart.theme.font_families.clone(),
+                primitives: Vec::new(),
+            };
+            return MeasuredNode {
+                id: node.id,
+                size,
+                content_size: size,
+                kind: MeasuredNodeKind::Chart(Box::new(empty_scene)),
+            };
+        }
+
+        let size = size_non_neg(bounded_w.unwrap_or(Pt::ZERO), bounded_h.unwrap_or(Pt::ZERO));
+        let viewport = ChartViewport::from_size(size);
+
+        let scene = match render_chart(&chart.spec, viewport, &chart.theme, self.shaper) {
+            Ok(output) => {
+                for diag in output.diagnostics {
+                    self.diagnostics.push(Diagnostic {
+                        code: diag.code,
+                        severity: diag.severity,
+                        page: self.page_number,
+                        page_id: self.page_id.map(str::to_owned),
+                        node_id: Some(node.id),
+                        ast_path: Some(node.ast_path.clone()),
+                        label: node.label.clone(),
+                        message: diag.message,
+                    });
+                }
+                output.scene
+            }
+            Err(err) => {
+                if self.fatal_error.is_none() {
+                    self.fatal_error = Some(F10Error::InvalidChart {
+                        ast_path: node.ast_path.clone(),
+                        reason: err.to_string(),
+                    });
+                }
+                ChartScene {
+                    viewport,
+                    plot_box: Rect::from_origin_size(
+                        Point {
+                            x: Pt::ZERO,
+                            y: Pt::ZERO,
+                        },
+                        Size::ZERO,
+                    ),
+                    font_families: chart.theme.font_families.clone(),
+                    primitives: Vec::new(),
+                }
+            }
+        };
+
+        MeasuredNode {
+            id: node.id,
+            size,
+            content_size: size,
+            kind: MeasuredNodeKind::Chart(Box::new(scene)),
+        }
+    }
+
     fn measure_rule(
         &mut self,
         node: &BoundIndexedNode,
@@ -1347,6 +1454,7 @@ fn place_node(measured: MeasuredNode, origin: Point, placed: &mut [Option<LaidOu
         } => LaidOutNodeKind::Image {
             draw_rect: compute_image_draw_rect(rect, fit, natural_width, natural_height),
         },
+        MeasuredNodeKind::Chart(scene) => LaidOutNodeKind::Chart(scene),
         MeasuredNodeKind::Rule => LaidOutNodeKind::Rule,
     };
 
@@ -1456,7 +1564,8 @@ fn is_explicitly_sized(node: &BoundNode, axis: Axis) -> bool {
         | BoundNode::Text(_)
         | BoundNode::List(_)
         | BoundNode::Table(_)
-        | BoundNode::Image(_) => false,
+        | BoundNode::Image(_)
+        | BoundNode::Chart(_) => false,
     }
 }
 

@@ -39,9 +39,9 @@ function minimalSpec(): DocumentSpec {
 }
 
 describe("errors contract", () => {
-  it("enumerates all 32 f10-core ErrorCode variants in exact order", () => {
-    expect(ERROR_CODES).toHaveLength(32);
-    expect(new Set(ERROR_CODES).size).toBe(32);
+  it("enumerates all 34 f10-core ErrorCode variants in exact order", () => {
+    expect(ERROR_CODES).toHaveLength(34);
+    expect(new Set(ERROR_CODES).size).toBe(34);
     expect(ERROR_CODES).toEqual([
       "INVALID_GEOMETRY",
       "EMPTY_FONT_DATA",
@@ -75,6 +75,8 @@ describe("errors contract", () => {
       "EMIT_BLOCKED",
       "PDF_EMIT_FAILED",
       "INVALID_PAGE_SELECTOR",
+      "MISSING_CHART_THEME",
+      "INVALID_CHART",
     ]);
 
     for (const code of ERROR_CODES) {

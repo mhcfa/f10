@@ -24,7 +24,7 @@ pub fn compile(
 ) -> Result<CompiledDocument, F10Error> {
     let validated = ingest::ingest_json(spec_json)?;
     let bound = bind::bind_document(&validated, fonts, images)?;
-    let output = layout::layout_document(&bound, fonts);
+    let output = layout::layout_document(&bound, fonts)?;
     Ok(CompiledDocument::new(
         bound,
         output.layout,

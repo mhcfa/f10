@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::spec::chart::ChartNodeSpec;
 use crate::spec::color::FillSpec;
 use crate::spec::table::TableSpec;
 
@@ -174,6 +175,7 @@ pub enum NodeSpec {
     List(ListSpec),
     Table(TableSpec),
     Image(ImageSpec),
+    Chart(ChartNodeSpec),
     Rule(RuleSpec),
 }
 

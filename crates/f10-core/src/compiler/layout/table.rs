@@ -2572,12 +2572,14 @@ mod tests {
             fonts: v_fonts,
             text_styles: v_ts,
             table_styles: IndexMap::new(),
+            chart: None,
         };
         let mut b_theme = BoundTheme {
             colors,
             fonts: b_fonts,
             text_styles: b_ts,
             table_styles: IndexMap::new(),
+            chart: None,
         };
         let ts_spec: TableStyleSpec = serde_json::from_value(json!({
             "cellPadding": { "top": 4.0, "right": 6.0, "bottom": 4.0, "left": 6.0 },

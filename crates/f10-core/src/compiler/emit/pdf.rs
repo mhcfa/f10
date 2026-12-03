@@ -28,6 +28,7 @@ use crate::compiler::bind::{
     BoundBox, BoundBoxStroke, BoundDocument, BoundFill, BoundImage, BoundList, BoundListItem,
     BoundListMarker, BoundNode, BoundPage, BoundRule, BoundRunStyle, BoundStrokeSide, BoundText,
 };
+use crate::compiler::emit::chart::{ChartDrawContext, paint_chart_scene};
 #[cfg(feature = "svg")]
 use crate::compiler::emit::svg::{SvgDrawRequest, paint_svg_image};
 use crate::compiler::ingest::{ValidatedGridItems, ValidatedLinkTarget, ValidatedMetadata};
@@ -41,7 +42,7 @@ use crate::geometry::Rect;
 use crate::id::NodeId;
 use crate::images::{DecodedImagePayload, ExifOrientation};
 use crate::spec::{Direction, ImageFit, PageId, Rgba, StrokeStyle};
-use crate::text::{ShapedGlyphRun, ShapedParagraph};
+use crate::text::{ShapedGlyphRun, ShapedParagraph, TextShaper};
 
 /// Quarter-circle cubic Bézier control-point ratio: `4 * (sqrt(2) - 1) / 3`.
 const KAPPA: f32 = 4.0 * (SQRT_2 - 1.0) / 3.0;
@@ -134,10 +135,25 @@ pub(super) struct PreparedPdfDocument {
     pub has_custom_page_labels: bool,
 }
 
-pub(super) struct PageBodyEmitArgs<'a, 's> {
+pub(super) enum SharedTextShaper<'f, 'b> {
+    Borrowed(&'b TextShaper<'f>),
+    Lazy(&'b mut Option<TextShaper<'f>>),
+}
+
+impl<'f> SharedTextShaper<'f, '_> {
+    fn get_or_init(&mut self, fonts: &'f FontSet) -> &TextShaper<'f> {
+        match self {
+            Self::Borrowed(shaper) => shaper,
+            Self::Lazy(slot) => slot.get_or_insert_with(|| TextShaper::new(fonts)),
+        }
+    }
+}
+
+pub(super) struct PageBodyEmitArgs<'f, 'a, 'b, 's> {
     pub doc: &'a BoundDocument,
     pub layout: &'a LaidOutDocument,
-    pub fonts: &'a FontSet,
+    pub fonts: &'f FontSet,
+    pub shaper: SharedTextShaper<'f, 'b>,
     pub bound_page: &'a BoundPage,
     pub laid_out_page: &'a LaidOutPage,
     pub surface: &'a mut Surface<'s>,
@@ -151,10 +167,11 @@ pub(super) struct PageBodyEmitArgs<'a, 's> {
     pub page_index_map: Option<&'a IndexMap<usize, usize>>,
 }
 
-struct EmitContext<'a, 's> {
+struct EmitContext<'f, 'a, 'b, 's> {
     doc: &'a BoundDocument,
     layout: &'a LaidOutDocument,
-    fonts: &'a FontSet,
+    fonts: &'f FontSet,
+    shaper: SharedTextShaper<'f, 'b>,
     surface: &'a mut Surface<'s>,
     links: &'a mut Vec<LinkAnnotation>,
     #[cfg(feature = "svg")]
@@ -239,33 +256,51 @@ pub(super) fn prepare_pdf_document(
     })
 }
 
-pub(super) fn paint_page_body(args: PageBodyEmitArgs<'_, '_>) -> Result<(), F10Error> {
-    let page_w = args.laid_out_page.size.width().get();
-    let page_h = args.laid_out_page.size.height().get();
-    let has_offset = args.offset_x != 0.0 || args.offset_y != 0.0;
+pub(super) fn paint_page_body(args: PageBodyEmitArgs<'_, '_, '_, '_>) -> Result<(), F10Error> {
+    let PageBodyEmitArgs {
+        doc,
+        layout,
+        fonts,
+        shaper,
+        bound_page,
+        laid_out_page,
+        surface,
+        links,
+        #[cfg(feature = "svg")]
+        svg_graphics,
+        offset_x,
+        offset_y,
+        emitted_page_height,
+        initial_page_bbox,
+        page_index_map,
+    } = args;
+
+    let page_w = laid_out_page.size.width().get();
+    let page_h = laid_out_page.size.height().get();
+    let has_offset = offset_x != 0.0 || offset_y != 0.0;
     if has_offset {
-        args.surface
-            .push_transform(&Transform::from_translate(args.offset_x, args.offset_y));
+        surface.push_transform(&Transform::from_translate(offset_x, offset_y));
     }
 
     let result = (|| -> Result<(), F10Error> {
-        if let Some(fill) = &args.bound_page.fill {
-            paint_rect_fill(args.surface, 0.0, 0.0, page_w, page_h, 0.0, fill);
+        if let Some(fill) = &bound_page.fill {
+            paint_rect_fill(surface, 0.0, 0.0, page_w, page_h, 0.0, fill);
         }
-        if let Some(root_id) = args.laid_out_page.root {
+        if let Some(root_id) = laid_out_page.root {
             let mut ctx = EmitContext {
-                doc: args.doc,
-                layout: args.layout,
-                fonts: args.fonts,
-                surface: args.surface,
-                links: args.links,
+                doc,
+                layout,
+                fonts,
+                shaper,
+                surface,
+                links,
                 #[cfg(feature = "svg")]
-                svg_graphics: args.svg_graphics,
-                page_bbox: args.initial_page_bbox,
-                page_height: args.emitted_page_height,
-                offset_x: args.offset_x,
-                offset_y: args.offset_y,
-                page_index_map: args.page_index_map,
+                svg_graphics,
+                page_bbox: initial_page_bbox,
+                page_height: emitted_page_height,
+                offset_x,
+                offset_y,
+                page_index_map,
             };
             ctx.paint_node(root_id, ClipBounds::Unclipped)?;
         }
@@ -273,7 +308,7 @@ pub(super) fn paint_page_body(args: PageBodyEmitArgs<'_, '_>) -> Result<(), F10E
     })();
 
     if has_offset {
-        args.surface.pop();
+        surface.pop();
     }
     result
 }
@@ -308,6 +343,7 @@ pub(super) fn emit_pdf(
     #[cfg(feature = "svg")]
     let mut svg_graphics: IndexMap<ImageAssetId, Option<Graphic>> =
         IndexMap::with_capacity(doc.images().len());
+    let mut chart_shaper: Option<TextShaper<'_>> = None;
 
     for (page_idx, (bound_page, laid_out_page)) in doc.pages.iter().zip(&layout.pages).enumerate() {
         let page_w = laid_out_page.size.width().get();
@@ -343,6 +379,7 @@ pub(super) fn emit_pdf(
                 doc,
                 layout,
                 fonts,
+                shaper: SharedTextShaper::Lazy(&mut chart_shaper),
                 bound_page,
                 laid_out_page,
                 surface: &mut surface,
@@ -396,7 +433,7 @@ fn build_metadata(meta: &ValidatedMetadata) -> Metadata {
     out
 }
 
-impl EmitContext<'_, '_> {
+impl EmitContext<'_, '_, '_, '_> {
     fn paint_node(&mut self, node_id: NodeId, clip_bounds: ClipBounds) -> Result<(), F10Error> {
         let Some(bound_node) = self.doc.node(node_id) else {
             return Err(F10Error::PdfEmitFailed {
@@ -456,6 +493,7 @@ impl EmitContext<'_, '_> {
                 | LaidOutNodeKind::List(_)
                 | LaidOutNodeKind::Table(_)
                 | LaidOutNodeKind::Image { .. }
+                | LaidOutNodeKind::Chart(_)
                 | LaidOutNodeKind::Rule => Err(F10Error::PdfEmitFailed {
                     reason: format!("layout kind mismatch for text node {node_id}"),
                 }),
@@ -476,6 +514,7 @@ impl EmitContext<'_, '_> {
                 | LaidOutNodeKind::Text(_)
                 | LaidOutNodeKind::Table(_)
                 | LaidOutNodeKind::Image { .. }
+                | LaidOutNodeKind::Chart(_)
                 | LaidOutNodeKind::Rule => Err(F10Error::PdfEmitFailed {
                     reason: format!("layout kind mismatch for list node {node_id}"),
                 }),
@@ -496,6 +535,7 @@ impl EmitContext<'_, '_> {
                 | LaidOutNodeKind::Text(_)
                 | LaidOutNodeKind::List(_)
                 | LaidOutNodeKind::Image { .. }
+                | LaidOutNodeKind::Chart(_)
                 | LaidOutNodeKind::Rule => Err(F10Error::PdfEmitFailed {
                     reason: format!("layout kind mismatch for table node {node_id}"),
                 }),
@@ -512,8 +552,43 @@ impl EmitContext<'_, '_> {
                 | LaidOutNodeKind::Text(_)
                 | LaidOutNodeKind::List(_)
                 | LaidOutNodeKind::Table(_)
+                | LaidOutNodeKind::Chart(_)
                 | LaidOutNodeKind::Rule => Err(F10Error::PdfEmitFailed {
                     reason: format!("layout kind mismatch for image node {node_id}"),
+                }),
+            },
+            BoundNode::Chart(_) => match &laid_out_node.kind {
+                LaidOutNodeKind::Chart(scene) => {
+                    let page_flip = Transform::from_row(1.0, 0.0, 0.0, -1.0, 0.0, self.page_height);
+                    let shaper = self.shaper.get_or_init(self.fonts);
+                    let mut chart_ctx = ChartDrawContext {
+                        surface: self.surface,
+                        fonts: self.fonts,
+                        shaper,
+                        page_bbox: &mut self.page_bbox,
+                        page_flip,
+                        offset_x: self.offset_x,
+                        offset_y: self.offset_y,
+                    };
+                    paint_chart_scene(
+                        &mut chart_ctx,
+                        node_id,
+                        laid_out_node.rect.x().get(),
+                        laid_out_node.rect.y().get(),
+                        scene,
+                    )
+                }
+                LaidOutNodeKind::Box { .. }
+                | LaidOutNodeKind::Stack
+                | LaidOutNodeKind::Row
+                | LaidOutNodeKind::Grid(_)
+                | LaidOutNodeKind::Layer
+                | LaidOutNodeKind::Text(_)
+                | LaidOutNodeKind::List(_)
+                | LaidOutNodeKind::Table(_)
+                | LaidOutNodeKind::Image { .. }
+                | LaidOutNodeKind::Rule => Err(F10Error::PdfEmitFailed {
+                    reason: format!("layout kind mismatch for chart node {node_id}"),
                 }),
             },
             BoundNode::Rule(bound_rule) => paint_rule(self.surface, bound_rule, laid_out_node.rect),
@@ -1411,7 +1486,14 @@ fn offset_krilla_rect(x: f32, y: f32, w: f32, h: f32, ox: f32, oy: f32) -> Optio
     }
 }
 
-fn offset_ltrb_rect(l: f32, t: f32, r: f32, b: f32, ox: f32, oy: f32) -> Option<KrillaRect> {
+pub(super) fn offset_ltrb_rect(
+    l: f32,
+    t: f32,
+    r: f32,
+    b: f32,
+    ox: f32,
+    oy: f32,
+) -> Option<KrillaRect> {
     if ox == 0.0 && oy == 0.0 {
         KrillaRect::from_ltrb(l, t, r, b)
     } else {
@@ -1612,7 +1694,7 @@ fn paint_rect_marker(
     Ok(())
 }
 
-fn circle_path(cx: f32, cy: f32, radius: f32) -> Option<Path> {
+pub(super) fn circle_path(cx: f32, cy: f32, radius: f32) -> Option<Path> {
     if !cx.is_finite() || !cy.is_finite() || !radius.is_finite() || radius <= 0.0 {
         return None;
     }
