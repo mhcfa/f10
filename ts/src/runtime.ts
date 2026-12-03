@@ -21,7 +21,7 @@ import { isBuiltDocument, isGenuineUint8Array } from "./built.js";
 import type { DocumentInput } from "./built.js";
 import { isDiagnosticCode } from "./diagnostics.js";
 import type { Diagnostic, DiagnosticCode, Severity } from "./diagnostics.js";
-import { F10Error, isErrorCode, isF10Error } from "./errors.js";
+import { F10Error, isF10Error, rehydrateF10Error } from "./errors.js";
 import { isPlainRecord, serializeDocumentSpec } from "./validate.js";
 import type { DocumentSpec } from "./spec.js";
 
@@ -110,23 +110,9 @@ function isWasmUrlLike(value: WasmInitInput): value is WasmUrlLike {
  * `F10Error` instances preserving `code`, `message`, conditional own-property `astPath`, and `cause`.
  */
 function rethrowWasmError(err: unknown): never {
-  if (isF10Error(err)) {
-    throw err;
-  }
-  if (typeof err === "object" && err !== null) {
-    const name: unknown = Reflect.get(err, "name");
-    const code: unknown = Reflect.get(err, "code");
-    if (name === "F10Error" && isErrorCode(code)) {
-      const rawMessage: unknown = Reflect.get(err, "message");
-      const message = typeof rawMessage === "string" && rawMessage.length > 0 ? rawMessage : code;
-      const rawAstPath: unknown = Object.hasOwn(err, "astPath")
-        ? Reflect.get(err, "astPath")
-        : undefined;
-      if (typeof rawAstPath === "string") {
-        throw new F10Error(code, message, { astPath: rawAstPath, cause: err });
-      }
-      throw new F10Error(code, message, { cause: err });
-    }
+  const rehydrated = rehydrateF10Error(err);
+  if (rehydrated !== undefined) {
+    throw rehydrated;
   }
   throw err;
 }
