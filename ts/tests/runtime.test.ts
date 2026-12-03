@@ -1,0 +1,719 @@
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { describe, expect, it, vi } from "vitest";
+
+import {
+  CompiledDocument,
+  F10Error,
+  FontSet,
+  ImageAssets,
+  assetBytes,
+  assetFile,
+  box,
+  builtDocument,
+  compile,
+  document,
+  hasBundledFonts,
+  hasSvgSupport,
+  image,
+  init,
+  initSync,
+  isF10Error,
+  isInitialized,
+  page,
+  text,
+  theme,
+} from "../src/index.js";
+import type { DocumentSpec, ErrorCode, WasmResponseLike } from "../src/index.js";
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const WASM_PATH = resolve(REPO_ROOT, "dist/wasm/f10_wasm_bg.wasm");
+const INSTRUMENT_SANS_REGULAR_PATH = resolve(
+  REPO_ROOT,
+  "crates/f10-fonts/fonts/InstrumentSans-Regular.ttf",
+);
+
+const VALID_PNG_1X1 = new Uint8Array([
+  137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0,
+  0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 144, 240, 152, 0, 0, 1, 108, 0,
+  241, 91, 53, 52, 97, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+]);
+
+const VALID_SVG_BYTES = new TextEncoder().encode(
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" fill="#1D4ED8"/></svg>',
+);
+
+const PDF_HEADER = "%PDF-1.7";
+
+function readWasmBytes(): Uint8Array {
+  return new Uint8Array(readFileSync(WASM_PATH));
+}
+
+function pdfHeaderOf(bytes: Uint8Array): string {
+  return new TextDecoder().decode(bytes.subarray(0, 8));
+}
+
+function baseTheme() {
+  return theme({
+    colors: {
+      ink: "#111827",
+      muted: "#6B7280",
+      surface: "#F9FAFB",
+    },
+    fonts: {
+      sans: ["Instrument Sans"],
+      mono: ["IBM Plex Mono"],
+    },
+    textStyles: {
+      body: {
+        fontRole: "sans",
+        size: 11,
+        weight: 400,
+        leading: 15,
+        color: "ink",
+      },
+      title: {
+        fontRole: "sans",
+        size: 18,
+        weight: 700,
+        leading: 24,
+        color: "ink",
+      },
+    },
+  });
+}
+
+function makeSimpleSpec(title = "Runtime Test"): DocumentSpec {
+  return document({
+    metadata: { title },
+    defaultPageSize: { width: 400, height: 240 },
+    themes: { light: baseTheme() },
+    defaultTheme: "light",
+    pages: [
+      page(
+        { id: "p1", bookmark: "First" },
+        box({ padding: 16 }, text("body", "Hello from f10 WASM runtime.")),
+      ),
+    ],
+  });
+}
+
+function makeOverflowSpec(): DocumentSpec {
+  return document({
+    metadata: { title: "Overflow Deck" },
+    defaultPageSize: { width: 200, height: 60 },
+    themes: { light: baseTheme() },
+    defaultTheme: "light",
+    pages: [
+      page(
+        { id: "p1", fill: "#F9FAFB" },
+        box(
+          { label: "tight-box", height: 24 },
+          text(
+            "body",
+            "This paragraph is intentionally long enough to wrap across several lines and overflow the 24pt box height.",
+            { label: "overflow-text" },
+          ),
+        ),
+      ),
+      page({ id: "p2" }, text("body", "Clean second page.")),
+    ],
+  });
+}
+
+function expectF10Error(
+  fn: () => unknown,
+  expectedCode: ErrorCode,
+  expectedAstPath?: string,
+  options?: { readonly expectCause?: boolean },
+): F10Error {
+  let caught: unknown;
+  try {
+    fn();
+  } catch (err: unknown) {
+    caught = err;
+  }
+  expect(isF10Error(caught)).toBe(true);
+  expect(caught).toBeInstanceOf(F10Error);
+  if (!isF10Error(caught)) {
+    throw new Error(`expected F10Error(${expectedCode}), got ${String(caught)}`);
+  }
+  expect(caught.code).toBe(expectedCode);
+  expect(caught.message.length).toBeGreaterThan(0);
+  if (expectedAstPath === undefined) {
+    expect(Object.hasOwn(caught, "astPath")).toBe(false);
+    expect(caught.astPath).toBeUndefined();
+  } else {
+    expect(Object.hasOwn(caught, "astPath")).toBe(true);
+    expect(caught.astPath).toBe(expectedAstPath);
+  }
+  if (options?.expectCause === true) {
+    expect(caught.cause).toBeInstanceOf(Error);
+  }
+  return caught;
+}
+
+describe("Scenario 1: uninitialized guard, idempotent init, and capability probes", () => {
+  it("guards all runtime entrypoints before initialization and stays uninitialized on failed init", async () => {
+    expect(isInitialized()).toBe(false);
+
+    const spec = makeSimpleSpec();
+    const calls: readonly (() => unknown)[] = [
+      () => hasBundledFonts(),
+      () => hasSvgSupport(),
+      () => new FontSet(),
+      () => FontSet.withBundledLatin(),
+      () => new ImageAssets(),
+      () => compile(spec),
+    ];
+
+    for (const call of calls) {
+      expect(call).toThrow(/not initialized/i);
+    }
+
+    const failedResponse: WasmResponseLike = {
+      ok: false,
+      status: 404,
+      statusText: "Not Found",
+      url: "https://example.invalid/f10_wasm_bg.wasm",
+      arrayBuffer: () => Promise.resolve(new ArrayBuffer(0)),
+    };
+    await expect(init(failedResponse)).rejects.toThrow(/404/);
+    expect(isInitialized()).toBe(false);
+  });
+
+  it("initializes idempotently via initSync and init and reports default capabilities", async () => {
+    const wasmBytes = readWasmBytes();
+
+    initSync(wasmBytes);
+    expect(isInitialized()).toBe(true);
+
+    // Repeated sync and async init calls are idempotent no-ops.
+    initSync(wasmBytes);
+    await init(wasmBytes);
+    await init();
+    expect(isInitialized()).toBe(true);
+    expect(hasBundledFonts()).toBe(true);
+    expect(hasSvgSupport()).toBe(true);
+  });
+
+  it("initializes cleanly via async init() with WasmResponseLike and raw bytes in isolated modules", async () => {
+    const wasmBytes = readWasmBytes();
+    const arrayBuf = new ArrayBuffer(wasmBytes.byteLength);
+    new Uint8Array(arrayBuf).set(wasmBytes);
+
+    vi.resetModules();
+    const responseMod = await import("../src/runtime.js");
+    expect(responseMod.isInitialized()).toBe(false);
+
+    const responseLike: WasmResponseLike = {
+      ok: true,
+      status: 200,
+      statusText: "OK",
+      url: "https://example.invalid/f10_wasm_bg.wasm",
+      arrayBuffer: () => Promise.resolve(arrayBuf),
+    };
+    await responseMod.init(responseLike);
+    expect(responseMod.isInitialized()).toBe(true);
+    expect(responseMod.hasBundledFonts()).toBe(true);
+    expect(responseMod.hasSvgSupport()).toBe(true);
+
+    // Direct raw Uint8Array bytes (with non-zero byteOffset subarray) on a fresh module.
+    const padded = new Uint8Array(wasmBytes.byteLength + 16);
+    padded.set(wasmBytes, 8);
+    const wasmSubarray = padded.subarray(8, 8 + wasmBytes.byteLength);
+
+    vi.resetModules();
+    const bytesMod = await import("../src/runtime.js");
+    expect(bytesMod.isInitialized()).toBe(false);
+    await bytesMod.init(wasmSubarray);
+    expect(bytesMod.isInitialized()).toBe(true);
+    expect(bytesMod.hasBundledFonts()).toBe(true);
+    expect(bytesMod.hasSvgSupport()).toBe(true);
+    vi.resetModules();
+  });
+
+  it("rejects initSync() while an async init() is in progress without clobbering WASM state", async () => {
+    const wasmBytes = readWasmBytes();
+
+    vi.resetModules();
+    const freshMod = await import("../src/runtime.js");
+    expect(freshMod.isInitialized()).toBe(false);
+
+    let releaseStream: (() => void) | undefined;
+    const streamGate = new Promise<void>((resolveGate) => {
+      releaseStream = resolveGate;
+    });
+    const stream = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        await streamGate;
+        controller.enqueue(wasmBytes);
+        controller.close();
+      },
+    });
+    const delayedResponse = new Response(stream, {
+      status: 200,
+      headers: { "Content-Type": "application/wasm" },
+    });
+
+    const pendingInit = freshMod.init(delayedResponse);
+    expect(() => freshMod.initSync(wasmBytes)).toThrow(/in progress/i);
+    expect(freshMod.isInitialized()).toBe(false);
+
+    // Concurrent init() shares the in-flight promise.
+    const joinedInit = freshMod.init(delayedResponse);
+    expect(joinedInit).toBe(pendingInit);
+
+    releaseStream?.();
+    await pendingInit;
+
+    expect(freshMod.isInitialized()).toBe(true);
+    using fonts = freshMod.FontSet.withBundledLatin();
+    expect(fonts.blobCount()).toBe(8);
+    expect(fonts.familyNames()).toEqual(["Instrument Sans", "IBM Plex Mono"]);
+    vi.resetModules();
+  });
+
+  it("allows initSync() to succeed after a failed async init()", async () => {
+    const wasmBytes = readWasmBytes();
+
+    vi.resetModules();
+    const freshMod = await import("../src/runtime.js");
+
+    const failedResponse: WasmResponseLike = {
+      ok: false,
+      status: 500,
+      statusText: "Internal Server Error",
+      url: "https://example.invalid/f10_wasm_bg.wasm",
+      arrayBuffer: () => Promise.resolve(new ArrayBuffer(0)),
+    };
+    await expect(freshMod.init(failedResponse)).rejects.toThrow(/500/);
+    expect(freshMod.isInitialized()).toBe(false);
+
+    freshMod.initSync(wasmBytes);
+    expect(freshMod.isInitialized()).toBe(true);
+    expect(freshMod.hasBundledFonts()).toBe(true);
+    vi.resetModules();
+  });
+});
+
+describe("Scenario 2: reusable handles and deterministic disposal", () => {
+  it("supports reusable FontSet/ImageAssets, idempotent dispose(), using blocks, and post-dispose guards", () => {
+    const ttfBytes = new Uint8Array(readFileSync(INSTRUMENT_SANS_REGULAR_PATH));
+
+    const emptyFonts = new FontSet();
+    expect(emptyFonts.disposed).toBe(false);
+    expect(emptyFonts.blobCount()).toBe(0);
+    expect(emptyFonts.faceCount()).toBe(0);
+    expect(emptyFonts.hasFamily("Instrument Sans")).toBe(false);
+    expect(emptyFonts.familyNames()).toEqual([]);
+    expect(emptyFonts.faces()).toEqual([]);
+
+    const registered = emptyFonts.register(ttfBytes);
+    expect(registered).toHaveLength(1);
+    expect(registered[0]?.family).toBe("Instrument Sans");
+    expect(emptyFonts.blobCount()).toBe(1);
+    expect(emptyFonts.faceCount()).toBe(1);
+    expect(emptyFonts.hasFamily("instrument sans")).toBe(true);
+    emptyFonts.dispose();
+    expect(emptyFonts.disposed).toBe(true);
+    emptyFonts.dispose(); // idempotent no-op
+    expect(() => emptyFonts.blobCount()).toThrow(/disposed/i);
+    expect(() => emptyFonts.register(ttfBytes)).toThrow(/disposed/i);
+
+    const fonts = FontSet.withBundledLatin();
+    expect(fonts.blobCount()).toBe(8);
+    expect(fonts.faceCount()).toBe(8);
+    expect(fonts.hasFamily("Instrument Sans")).toBe(true);
+    expect(fonts.hasFamily("IBM Plex Mono")).toBe(true);
+    expect(fonts.familyNames()).toEqual(["Instrument Sans", "IBM Plex Mono"]);
+    expect(fonts.faces()).toHaveLength(8);
+
+    const images = new ImageAssets();
+    expect(images.len()).toBe(0);
+    expect(images.isEmpty()).toBe(true);
+    expect(images.containsKey("hero")).toBe(false);
+    expect(images.keys()).toEqual([]);
+
+    images.insert("hero", VALID_PNG_1X1);
+    expect(images.len()).toBe(1);
+    expect(images.isEmpty()).toBe(false);
+    expect(images.containsKey("hero")).toBe(true);
+    expect(images.keys()).toEqual(["hero"]);
+
+    const imageSpec = document({
+      defaultPageSize: { width: 320, height: 200 },
+      themes: { light: baseTheme() },
+      defaultTheme: "light",
+      pages: [page({}, image("hero", { width: 80, height: 80, fit: "cover" }))],
+    });
+
+    const doc1 = compile(makeSimpleSpec("Doc 1"), { fonts, images });
+    const doc2 = compile(imageSpec, { fonts, images });
+    expect(doc1).toBeInstanceOf(CompiledDocument);
+
+    // Caller disposes FontSet and ImageAssets before emitting PDFs; compiled docs remain valid.
+    fonts.dispose();
+    fonts.dispose();
+    images.dispose();
+    images.dispose();
+    expect(fonts.disposed).toBe(true);
+    expect(images.disposed).toBe(true);
+    expect(() => images.len()).toThrow(/disposed/i);
+    expect(() => compile(makeSimpleSpec(), { fonts })).toThrow(/disposed/i);
+    expect(() => compile(makeSimpleSpec(), { images })).toThrow(/disposed/i);
+
+    const pdf1 = doc1.emitPdf();
+    const pdf2 = doc2.emitPdf();
+    expect(pdfHeaderOf(pdf1)).toBe(PDF_HEADER);
+    expect(pdfHeaderOf(pdf2)).toBe(PDF_HEADER);
+
+    doc1.dispose();
+    doc1.dispose();
+    doc2.dispose();
+    expect(doc1.disposed).toBe(true);
+    expect(() => doc1.diagnostics()).toThrow(/disposed/i);
+    expect(() => doc1.hasErrors()).toThrow(/disposed/i);
+    expect(() => doc1.summary()).toThrow(/disposed/i);
+    expect(() => doc1.toMarkdown()).toThrow(/disposed/i);
+    expect(() => doc1.emitPdf()).toThrow(/disposed/i);
+    expect(() => doc1.emitDebugPdf()).toThrow(/disposed/i);
+
+    // Explicit `using` scope auto-disposal.
+    let scopedFonts: FontSet;
+    let scopedImages: ImageAssets;
+    let scopedDoc: CompiledDocument;
+    {
+      using fs = FontSet.withBundledLatin();
+      using imgs = new ImageAssets();
+      imgs.insert("logo", VALID_SVG_BYTES);
+      using compiled = compile(makeSimpleSpec("Using Scope"), { fonts: fs, images: imgs });
+      scopedFonts = fs;
+      scopedImages = imgs;
+      scopedDoc = compiled;
+      expect(scopedFonts.disposed).toBe(false);
+      expect(scopedImages.disposed).toBe(false);
+      expect(scopedDoc.disposed).toBe(false);
+      expect(pdfHeaderOf(compiled.emitPdf())).toBe(PDF_HEADER);
+    }
+    expect(scopedFonts.disposed).toBe(true);
+    expect(scopedImages.disposed).toBe(true);
+    expect(scopedDoc.disposed).toBe(true);
+  });
+});
+
+describe("Scenario 3: F10Error rehydration and S16 pre-validation boundary", () => {
+  it("rehydrates Pass 1, Pass 2, Pass 4, and font/image boundary errors into genuine F10Error instances", () => {
+    // S16 finite-number pre-validation (NaN / Infinity)
+    const nanSpec: DocumentSpec = {
+      ...makeSimpleSpec(),
+      defaultPageSize: { width: Number.NaN, height: 240 },
+    };
+    expectF10Error(() => compile(nanSpec), "INVALID_VALUE", "defaultPageSize.width");
+
+    const infSpec: DocumentSpec = {
+      ...makeSimpleSpec(),
+      defaultPageSize: { width: 400, height: Number.POSITIVE_INFINITY },
+    };
+    expectF10Error(() => compile(infSpec), "INVALID_VALUE", "defaultPageSize.height");
+
+    // Pass 1: UNKNOWN_THEME
+    const unknownThemeSpec: DocumentSpec = {
+      ...makeSimpleSpec(),
+      defaultTheme: "missing-theme",
+    };
+    expectF10Error(() => compile(unknownThemeSpec), "UNKNOWN_THEME", "defaultTheme", {
+      expectCause: true,
+    });
+
+    // Pass 2: UNKNOWN_FONT_FAMILY
+    const unknownFontSpec = document({
+      defaultPageSize: { width: 400, height: 240 },
+      themes: {
+        light: theme({
+          colors: { ink: "#111827" },
+          fonts: { sans: ["Nonexistent Font Family"] },
+          textStyles: {
+            body: { fontRole: "sans", size: 11, weight: 400, leading: 15, color: "ink" },
+          },
+        }),
+      },
+      defaultTheme: "light",
+      pages: [page({}, text("body", "hello"))],
+    });
+    expectF10Error(
+      () => compile(unknownFontSpec),
+      "UNKNOWN_FONT_FAMILY",
+      'themes["light"].fonts["sans"][0]',
+      { expectCause: true },
+    );
+
+    // Pass 2: UNKNOWN_IMAGE_ASSET
+    const missingImgSpec = document({
+      defaultPageSize: { width: 400, height: 240 },
+      themes: { light: baseTheme() },
+      defaultTheme: "light",
+      pages: [page({}, image("missing-key", { width: 64, height: 64 }))],
+    });
+    expectF10Error(
+      () => compile(missingImgSpec),
+      "UNKNOWN_IMAGE_ASSET",
+      "pages[0].root.child.key",
+      {
+        expectCause: true,
+      },
+    );
+
+    // FontSet.register: INVALID_FONT and non-Uint8Array INVALID_VALUE (no astPath)
+    {
+      using fonts = new FontSet();
+      expectF10Error(
+        () => fonts.register(new Uint8Array([1, 2, 3, 4])),
+        "INVALID_FONT",
+        undefined,
+        {
+          expectCause: true,
+        },
+      );
+      expectF10Error(
+        () => {
+          const registerMethod: unknown = Reflect.get(fonts, "register");
+          if (typeof registerMethod === "function") {
+            Reflect.apply(registerMethod, fonts, [[1, 2, 3]]);
+          }
+        },
+        "INVALID_VALUE",
+        undefined,
+        { expectCause: true },
+      );
+    }
+
+    // ImageAssets.insert: detached Uint8Array -> INVALID_VALUE (no astPath)
+    {
+      using images = new ImageAssets();
+      const buf = new ArrayBuffer(4);
+      const detached = new Uint8Array(buf);
+      buf.transfer();
+      expectF10Error(() => images.insert("bad", detached), "INVALID_VALUE", undefined, {
+        expectCause: true,
+      });
+    }
+
+    // Pass 4: EMIT_BLOCKED and INVALID_PAGE_SELECTOR (no astPath)
+    {
+      using overflowing = compile(makeOverflowSpec());
+      expectF10Error(() => overflowing.emitPdf(), "EMIT_BLOCKED", undefined, { expectCause: true });
+      expectF10Error(
+        () => overflowing.toMarkdown("layout", { pages: ["does-not-exist"] }),
+        "INVALID_PAGE_SELECTOR",
+        undefined,
+        { expectCause: true },
+      );
+      expectF10Error(
+        () => overflowing.toMarkdown("layout", { pages: [99] }),
+        "INVALID_PAGE_SELECTOR",
+        undefined,
+        { expectCause: true },
+      );
+      expectF10Error(
+        () => overflowing.emitDebugPdf({ pages: [] }),
+        "INVALID_PAGE_SELECTOR",
+        undefined,
+        { expectCause: true },
+      );
+    }
+  });
+});
+
+describe("Scenario 4: browser-safe compile() with DocumentSpec and BuiltDocument", () => {
+  it("compiles DocumentSpec and BuiltDocument(assetBytes) deterministically without mutating inputs", () => {
+    const spec = makeSimpleSpec("Determinism Check");
+    let pdfA: Uint8Array;
+    let pdfB: Uint8Array;
+    {
+      using d1 = compile(spec);
+      pdfA = d1.emitPdf();
+    }
+    {
+      using fonts = FontSet.withBundledLatin();
+      using d2 = compile(spec, { fonts });
+      pdfB = d2.emitPdf();
+    }
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(pdfA).toEqual(pdfB);
+
+    const pngCopy = new Uint8Array(VALID_PNG_1X1);
+    const svgCopy = new Uint8Array(VALID_SVG_BYTES);
+    const built = builtDocument({
+      spec: document({
+        metadata: { title: "Media Built" },
+        defaultPageSize: { width: 320, height: 200 },
+        themes: { light: baseTheme() },
+        defaultTheme: "light",
+        pages: [
+          page({}, box({ padding: 12 }, image("photo", { width: 100, height: 60, fit: "cover" }))),
+          page({}, box({ padding: 12 }, image("badge", { width: 40, height: 40, fit: "contain" }))),
+        ],
+      }),
+      assets: {
+        photo: assetBytes(pngCopy),
+        badge: assetBytes(svgCopy),
+      },
+    });
+    const beforeSnapshot = JSON.stringify(built.spec);
+
+    let builtPdf1: Uint8Array;
+    let builtPdf2: Uint8Array;
+    {
+      using c1 = compile(built);
+      expect(c1.diagnostics()).toEqual([]);
+      expect(c1.hasErrors()).toBe(false);
+      builtPdf1 = c1.emitPdf();
+    }
+    {
+      using c2 = compile(built);
+      builtPdf2 = c2.emitPdf();
+    }
+    expect(pdfHeaderOf(builtPdf1)).toBe(PDF_HEADER);
+    expect(builtPdf1).toEqual(builtPdf2);
+    expect(JSON.stringify(built.spec)).toBe(beforeSnapshot);
+    expect(pngCopy).toEqual(VALID_PNG_1X1);
+    expect(svgCopy).toEqual(VALID_SVG_BYTES);
+
+    // Empty BuiltDocument.assets `{}` may be combined with explicit options.images.
+    {
+      using images = new ImageAssets();
+      images.insert("photo", VALID_PNG_1X1);
+      const emptyAssetsBuilt = builtDocument({
+        spec: document({
+          defaultPageSize: { width: 200, height: 150 },
+          themes: { light: baseTheme() },
+          defaultTheme: "light",
+          pages: [page({}, image("photo", { width: 40, height: 40 }))],
+        }),
+        assets: {},
+      });
+      using compiled = compile(emptyAssetsBuilt, { images });
+      expect(pdfHeaderOf(compiled.emitPdf())).toBe(PDF_HEADER);
+    }
+  });
+
+  it("rejects assetFile entries and non-empty BuiltDocument.assets combined with options.images", () => {
+    const fileBuilt = builtDocument({
+      spec: makeSimpleSpec(),
+      assets: { hero: assetFile("./hero.png") },
+    });
+    expectF10Error(() => compile(fileBuilt), "INVALID_VALUE");
+
+    const bytesBuilt = builtDocument({
+      spec: makeSimpleSpec(),
+      assets: { hero: assetBytes(VALID_PNG_1X1) },
+    });
+    {
+      using images = new ImageAssets();
+      expectF10Error(() => compile(bytesBuilt, { images }), "INVALID_VALUE");
+    }
+  });
+});
+
+describe("Scenario 5: Pass 3 audit facade, toMarkdown(), and strict emitPdf() gating", () => {
+  it("exposes immutable Pass 3 diagnostics, summary(), filtered toMarkdown(), strict emitPdf(), and permissive emitDebugPdf()", () => {
+    using compiled = compile(makeOverflowSpec());
+
+    const diags = compiled.diagnostics();
+    expect(Object.isFrozen(diags)).toBe(true);
+    expect(diags.length).toBeGreaterThan(0);
+    expect(diags[0]?.code).toBe("OVERFLOW");
+    expect(diags[0]?.severity).toBe("error");
+    expect(diags[0]?.page).toBe(1);
+    expect(diags[0]?.pageId).toBe("p1");
+    expect(compiled.hasErrors()).toBe(true);
+
+    // Repeated calls return the cached immutable diagnostics array.
+    expect(compiled.diagnostics()).toBe(diags);
+
+    const summary = compiled.summary();
+    expect(Object.isFrozen(summary)).toBe(true);
+    expect(Object.isFrozen(summary.diagnosticsByCode)).toBe(true);
+    expect(summary.pageCount).toBe(2);
+    expect(summary.errorCount).toBe(diags.length);
+    expect(summary.warningCount).toBe(0);
+    expect(summary.canEmitPdf).toBe(false);
+    expect(summary.diagnosticsByCode).toEqual({ OVERFLOW: diags.length });
+    expect(summary.pages[0]?.errorCount).toBe(diags.length);
+    expect(summary.pages[0]?.warningCount).toBe(0);
+    expect(summary.pages[1]?.errorCount).toBe(0);
+    expect(summary.pages[1]?.warningCount).toBe(0);
+
+    // Full Markdown report
+    const fullMd = compiled.toMarkdown("layout");
+    expect(fullMd).toContain("# Overflow Deck");
+    expect(fullMd).toContain(`| Errors: ${diags.length} | Warnings: 0 | Emit PDF: blocked`);
+    expect(fullMd).toContain("## Diagnostics");
+    expect(fullMd).toContain("`OVERFLOW`");
+    expect(fullMd).toContain("## Page 1 (`p1`)");
+    expect(fullMd).toContain("## Page 2 (`p2`)");
+
+    // Page-filtered Markdown (page 2 by pageId excludes page 1 overflow diagnostics)
+    const p2Md = compiled.toMarkdown("layout", { pages: ["p2"] });
+    expect(p2Md).toContain(`| Errors: ${diags.length} | Warnings: 0 | Emit PDF: blocked`);
+    expect(p2Md).not.toContain("## Diagnostics");
+    expect(p2Md).not.toContain("## Page 1");
+    expect(p2Md).toContain("## Page 2 (`p2`)");
+
+    // Page-filtered Markdown by 1-based numeric PageSelector and wrappers: "expanded"
+    const p2ByNumberMd = compiled.toMarkdown("layout", { pages: [2] });
+    expect(p2ByNumberMd).toBe(p2Md);
+
+    const p1ExpandedMd = compiled.toMarkdown("layout", { pages: [1], wrappers: "expanded" });
+    expect(p1ExpandedMd).toContain("## Diagnostics");
+    expect(p1ExpandedMd).toContain("## Page 1 (`p1`)");
+    expect(p1ExpandedMd).not.toContain("## Page 2");
+
+    // Empty allowlist `pages: []` emits strictly 2-line header
+    const emptyMd = compiled.toMarkdown("layout", { pages: [] });
+    const emptyLines = emptyMd.trimEnd().split("\n");
+    expect(emptyLines).toHaveLength(2);
+    expect(emptyLines[0]).toBe("# Overflow Deck");
+    expect(emptyLines[1]).toContain(`| Errors: ${diags.length} | Warnings: 0 | Emit PDF: blocked`);
+
+    // Invalid selector throws F10Error(INVALID_PAGE_SELECTOR)
+    expectF10Error(
+      () => compiled.toMarkdown("layout", { pages: ["missing"] }),
+      "INVALID_PAGE_SELECTOR",
+      undefined,
+      { expectCause: true },
+    );
+
+    // emitPdf() is strictly blocked; emitDebugPdf() succeeds permissively (with and without options)
+    expectF10Error(() => compiled.emitPdf(), "EMIT_BLOCKED", undefined, { expectCause: true });
+    const debugPdf = compiled.emitDebugPdf();
+    expect(pdfHeaderOf(debugPdf)).toBe(PDF_HEADER);
+    const filteredDebugPdf = compiled.emitDebugPdf({ pages: [1], wrappers: "expanded" });
+    expect(pdfHeaderOf(filteredDebugPdf)).toBe(PDF_HEADER);
+  });
+
+  it("reports clean summary and allows emitPdf() when layout has zero diagnostics", () => {
+    using compiled = compile(makeSimpleSpec("Clean Deck"));
+
+    expect(compiled.diagnostics()).toEqual([]);
+    expect(compiled.hasErrors()).toBe(false);
+
+    const summary = compiled.summary();
+    expect(summary.title).toBe("Clean Deck");
+    expect(summary.pageCount).toBe(1);
+    expect(summary.errorCount).toBe(0);
+    expect(summary.warningCount).toBe(0);
+    expect(summary.canEmitPdf).toBe(true);
+    expect(summary.diagnosticsByCode).toEqual({});
+
+    const md = compiled.toMarkdown("layout");
+    expect(md).toContain("# Clean Deck");
+    expect(md).toContain("| Errors: 0 | Warnings: 0 | Emit PDF: ok");
+    expect(md).not.toContain("## Diagnostics");
+
+    expect(pdfHeaderOf(compiled.emitPdf())).toBe(PDF_HEADER);
+  });
+});

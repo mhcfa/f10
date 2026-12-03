@@ -1,0 +1,17 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "composite": true,
+    "tsBuildInfoFile": "./tsconfig.build.node.tsbuildinfo",
+    "lib": ["ES2023", "ESNext.Disposable"],
+    "allowJs": false,
+    "types": ["node"],
+    "rootDir": "ts/src/node",
+    "outDir": "dist/node",
+    "declaration": true,
+    "declarationMap": true,
+    "noEmit": false
+  },
+  "include": ["ts/src/node/**/*.ts"],
+  "references": [{ "path": "./tsconfig.build.json" }]
+}

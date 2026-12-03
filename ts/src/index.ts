@@ -115,13 +115,33 @@ export { assetBytes, assetFile, builtDocument, isBuiltDocument } from "./built.j
 
 export type { AssetManifest, AssetSource, BuiltDocument, DocumentInput } from "./built.js";
 
-export { CORE_DIAGNOSTIC_CODES, isCoreDiagnosticCode } from "./diagnostics.js";
+export { DIAGNOSTIC_CODES, isDiagnosticCode } from "./diagnostics.js";
 
-export type { CoreDiagnosticCode, Diagnostic, DiagnosticCode, Severity } from "./diagnostics.js";
+export type { Diagnostic, DiagnosticCode, Severity } from "./diagnostics.js";
 
 export { ERROR_CODES, F10Error, isErrorCode, isF10Error } from "./errors.js";
 
 export type { ErrorCode, F10ErrorOptions } from "./errors.js";
+
+export {
+  CompiledDocument,
+  FontSet,
+  ImageAssets,
+  compile,
+  hasBundledFonts,
+  hasSvgSupport,
+  init,
+  initSync,
+  isInitialized,
+} from "./runtime.js";
+
+export type {
+  CompileOptions,
+  WasmInitInput,
+  WasmResponseLike,
+  WasmSyncInitInput,
+  WasmUrlLike,
+} from "./runtime.js";
 
 export type { BoxStrokeInput, CellFillInput, EdgesInput, FillInput } from "./shorthands.js";
 

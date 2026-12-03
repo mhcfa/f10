@@ -1,0 +1,1137 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, relative, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import {
+  F10Error,
+  FontSet,
+  ImageAssets,
+  assetBytes,
+  assetFile,
+  autoTrack,
+  box,
+  builtDocument,
+  dashedBorder,
+  document,
+  doubleBorder,
+  extendTheme,
+  flex,
+  fr,
+  grid,
+  gridItem,
+  hRule,
+  image,
+  isF10Error,
+  isInitialized,
+  layer,
+  layerItem,
+  linearGradient,
+  link,
+  list,
+  listItem,
+  numberMarker,
+  page,
+  pageNumber,
+  pageRef,
+  pageSize,
+  row,
+  solidBorder,
+  spring,
+  stack,
+  strong,
+  table,
+  tableCell,
+  tableColumn,
+  tableHeaderRow,
+  tableRow,
+  text,
+  theme,
+  totalPages,
+} from "../src/index.js";
+import type { DocumentSpec, ErrorCode, ThemeSpec } from "../src/index.js";
+import {
+  compile,
+  hydrateAssetManifest,
+  initNode,
+  loadFontFile,
+  loadFonts,
+  loadImageFile,
+  withFallbackFonts,
+} from "../src/node/index.js";
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const FONTS_DIR = resolve(REPO_ROOT, "crates/f10-fonts/fonts");
+const DIST_DIR = resolve(REPO_ROOT, "dist");
+
+const VALID_PNG_1X1 = new Uint8Array([
+  137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0,
+  0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 144, 240, 152, 0, 0, 1, 108, 0,
+  241, 91, 53, 52, 97, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+]);
+
+const VALID_SVG_MARK =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect x="2" y="2" width="28" height="28" rx="4" fill="#38BDF8"/><path d="M8 22 L16 10 L24 22 Z" fill="#0F172A"/></svg>';
+
+const PDF_HEADER = "%PDF-1.7";
+
+let fixtureDir = "";
+
+function pdfHeaderOf(bytes: Uint8Array): string {
+  return new TextDecoder().decode(bytes.subarray(0, 8));
+}
+
+function expectF10Error(
+  fn: () => unknown,
+  expectedCode: ErrorCode,
+  expectedAstPath?: string,
+  options?: { readonly expectCause?: boolean },
+): F10Error {
+  let caught: unknown;
+  try {
+    fn();
+  } catch (err: unknown) {
+    caught = err;
+  }
+  expect(isF10Error(caught)).toBe(true);
+  expect(caught).toBeInstanceOf(F10Error);
+  if (!isF10Error(caught)) {
+    throw new Error(`expected F10Error(${expectedCode}), got ${String(caught)}`);
+  }
+  expect(caught.code).toBe(expectedCode);
+  expect(caught.message.length).toBeGreaterThan(0);
+  if (expectedAstPath === undefined) {
+    expect(Object.hasOwn(caught, "astPath")).toBe(false);
+  } else {
+    expect(Object.hasOwn(caught, "astPath")).toBe(true);
+    expect(caught.astPath).toBe(expectedAstPath);
+  }
+  if (options?.expectCause === true) {
+    expect(caught.cause).toBeDefined();
+  }
+  return caught;
+}
+
+function makeLightTheme(): ThemeSpec {
+  return theme({
+    colors: {
+      canvas: "#FFFFFF",
+      surface: "#F8FAFC",
+      ink: "#0F172A",
+      muted: "#475569",
+      accent: "#1D4ED8",
+      rule: "#CBD5E1",
+      ruleDark: "#0F172A",
+      subtotalBg: "#EFF6FF",
+      totalBg: "#E2E8F0",
+    },
+    fonts: {
+      sans: ["Instrument Sans"],
+      mono: ["IBM Plex Mono"],
+    },
+    textStyles: {
+      kicker: {
+        fontRole: "sans",
+        size: 9,
+        weight: 600,
+        leading: 12,
+        letterSpacing: 0.6,
+        color: "accent",
+      },
+      title: {
+        fontRole: "sans",
+        size: 20,
+        weight: 700,
+        leading: 25,
+        color: "ink",
+      },
+      h2: {
+        fontRole: "sans",
+        size: 13,
+        weight: 600,
+        leading: 17,
+        color: "ink",
+      },
+      body: {
+        fontRole: "sans",
+        size: 10,
+        weight: 400,
+        leading: 14,
+        color: "ink",
+        linkColor: "accent",
+        linkUnderline: true,
+      },
+      caption: {
+        fontRole: "sans",
+        size: 8.5,
+        weight: 400,
+        leading: 12,
+        color: "muted",
+      },
+      tableHeader: {
+        fontRole: "sans",
+        size: 9,
+        weight: 600,
+        leading: 12,
+        color: "ink",
+        tnum: true,
+      },
+      tableNum: {
+        fontRole: "sans",
+        size: 9.5,
+        weight: 400,
+        leading: 13,
+        color: "ink",
+        tnum: true,
+      },
+      tableSection: {
+        fontRole: "sans",
+        size: 9.5,
+        weight: 600,
+        leading: 13,
+        color: "accent",
+      },
+      tableTotal: {
+        fontRole: "sans",
+        size: 9.5,
+        weight: 700,
+        leading: 13,
+        color: "ink",
+        tnum: true,
+      },
+    },
+    tableStyles: {
+      financial: {
+        cellPadding: [5, 8],
+        headerPadding: [6, 8],
+        valign: "center",
+        textStyle: "tableNum",
+        headerTextStyle: "tableHeader",
+        sectionTextStyle: "tableSection",
+        subtotalTextStyle: "tableTotal",
+        totalTextStyle: "tableTotal",
+        headerFill: "surface",
+        stripeFill: "#F8FAFC",
+        sectionFill: "canvas",
+        subtotalFill: "subtotalBg",
+        totalFill: "totalBg",
+        topRule: solidBorder(1.2, "ruleDark"),
+        headerRowRule: solidBorder(0.5, "rule"),
+        headerBottom: solidBorder(1, "ruleDark"),
+        rowRule: dashedBorder(0.5, "rule"),
+        sectionBottom: solidBorder(0.6, "rule"),
+        subtotalTop: solidBorder(0.75, "ruleDark"),
+        totalTop: solidBorder(0.75, "ruleDark"),
+        totalBottom: doubleBorder(0.75, 1.5, "ruleDark"),
+      },
+    },
+  });
+}
+
+function makeDarkTheme(light: ThemeSpec): ThemeSpec {
+  return extendTheme(light, {
+    colors: {
+      canvas: "#0B1120",
+      surface: "#1E293B",
+      ink: "#F8FAFC",
+      muted: "#CBD5E1",
+      accent: "#38BDF8",
+      rule: "#334155",
+    },
+    textStyles: {
+      title: {
+        size: 32,
+        leading: 38,
+        color: "ink",
+      },
+      body: {
+        size: 12,
+        leading: 18,
+        color: "muted",
+      },
+    },
+  });
+}
+
+function spreadFooter(note: string) {
+  return row({ valign: "center" }, [
+    text("caption", note),
+    spring(),
+    text("caption", ["Page ", pageNumber(), " of ", totalPages()]),
+  ]);
+}
+
+function buildFourPageSpreadDeck() {
+  const light = makeLightTheme();
+  const dark = makeDarkTheme(light);
+
+  // Page 1: Full-bleed dark photo + linearGradient scrim + SVG logo + headline inside `layer`
+  const coverPage = page(
+    { id: "cover", bookmark: "Cover", theme: "dark" },
+    layer({ label: "cover-layer" }, [
+      layerItem({ align: "stretch", valign: "stretch" }, image("hero-photo", { fit: "cover" })),
+      layerItem(
+        { align: "stretch", valign: "stretch" },
+        box({
+          label: "cover-scrim",
+          fill: linearGradient({
+            start: { x: 0, y: 0 },
+            end: { x: 0, y: 1 },
+            stops: [
+              { offset: 0, color: "#0B112033" },
+              { offset: 0.55, color: "#0B1120B3" },
+              { offset: 1, color: "#0B1120F2" },
+            ],
+          }),
+        }),
+      ),
+      layerItem(
+        { align: "start", valign: "start", inset: [28, 36, 28, 36] },
+        row({ gap: 10, valign: "center" }, [
+          image("brand-logo", { width: 28, height: 28, fit: "contain" }),
+          text("kicker", "F10 CAPITAL RESEARCH"),
+        ]),
+      ),
+      layerItem(
+        { align: "stretch", valign: "end", inset: [36, 40, 36, 40] },
+        stack({ gap: 10 }, [
+          text("title", "FY2026 Annual Operating Review"),
+          text("body", "Fixed-page spreads compiled deterministically from TypeScript to PDF 1.7."),
+        ]),
+      ),
+    ]),
+  );
+
+  // Page 2: TOC with `list`, internal `#targetId` links, and `pageRef(...)`
+  const tocPage = page(
+    { id: "toc", bookmark: "Table of Contents", fill: "canvas" },
+    box(
+      { padding: [28, 36, 24, 36] },
+      stack({ gap: 14, align: "stretch" }, [
+        text("kicker", "CONTENTS"),
+        text("title", "Executive Navigation"),
+        hRule({ weight: 0.75, color: "rule" }),
+        flex(
+          1,
+          list(
+            {
+              textStyle: "body",
+              marker: numberMarker({ start: 1, suffix: "." }),
+              markerColor: "accent",
+              indent: 22,
+              subIndent: 18,
+              itemGap: 10,
+              label: "toc-list",
+            },
+            [
+              listItem([
+                link("#cover", [strong("Cover Spread")]),
+                " — Dark canvas photo + gradient scrim (p. ",
+                pageRef("cover"),
+                ")",
+              ]),
+              listItem([
+                link("#financials", [strong("Consolidated Financial Summary")]),
+                " — Spanned headers, subtotals, totals, double/dashed rules & tnum (p. ",
+                pageRef("financials"),
+                ")",
+              ]),
+              listItem([
+                link("#grid-overview", [strong("Operating Model Matrix")]),
+                " — 2D hairline grid with pinned spans (p. ",
+                pageRef("grid-overview"),
+                ")",
+              ]),
+            ],
+          ),
+        ),
+        spreadFooter("Confidential — Internal Review"),
+      ]),
+    ),
+  );
+
+  // Page 3: Financial table with colSpan, section/subtotal/total, double/dashed borders, and tnum
+  const financialPage = page(
+    { id: "financials", bookmark: "Financial Summary", fill: "canvas" },
+    box(
+      { padding: [28, 36, 24, 36] },
+      stack({ gap: 12, align: "stretch" }, [
+        text("kicker", "FINANCIAL EXHIBITS"),
+        text("title", "Consolidated P&L Summary ($M)"),
+        flex(
+          1,
+          table({
+            tableStyle: "financial",
+            label: "pnl-table",
+            columns: [
+              tableColumn(fr(2.4), { align: "start" }),
+              tableColumn(fr(1), { align: "end" }),
+              tableColumn(fr(1), { align: "end" }),
+              tableColumn(fr(1), { align: "end" }),
+            ],
+            headers: [
+              tableHeaderRow([
+                tableCell("Line Item", { align: "start" }),
+                tableCell("Actuals", { colSpan: 2, align: "center" }),
+                tableCell("Guidance", { align: "end" }),
+              ]),
+              tableHeaderRow(["Metric", "FY24A", "FY25A", "FY26E"]),
+            ],
+            rows: [
+              tableRow([tableCell("Revenue Breakdown", { colSpan: 4 })], { kind: "section" }),
+              tableRow([tableCell("Core Platform", { indent: 10 }), "412.5", "488.0", "565.2"]),
+              tableRow([
+                tableCell("Enterprise Services", { indent: 10 }),
+                "128.4",
+                "144.6",
+                "162.8",
+              ]),
+              tableRow(["Total Revenue", "540.9", "632.6", "728.0"], { kind: "subtotal" }),
+              tableRow([tableCell("Profitability", { colSpan: 4 })], { kind: "section" }),
+              tableRow([tableCell("Gross Profit", { indent: 10 }), "389.4", "461.8", "538.7"]),
+              tableRow([
+                tableCell("Operating Expenses", { indent: 10 }),
+                "(241.0)",
+                "(268.2)",
+                "(295.4)",
+              ]),
+              tableRow(["Operating Income (EBIT)", "148.4", "193.6", "243.3"], { kind: "total" }),
+            ],
+          }),
+        ),
+        spreadFooter("Source: Audited filings; tnum enabled for numeric columns."),
+      ]),
+    ),
+  );
+
+  // Page 4: 2D grid with continuous single-side-owned per-side hairline box strokes
+  const hairline = { weight: 0.5, color: "rule" } as const;
+  const gridPage = page(
+    { id: "grid-overview", bookmark: "Operating Model", fill: "canvas" },
+    box(
+      { padding: [28, 36, 24, 36] },
+      stack({ gap: 12, align: "stretch" }, [
+        text("kicker", "OPERATING MODEL"),
+        text("title", "Three-Pillar Execution Grid"),
+        flex(
+          1,
+          grid(
+            {
+              columns: [fr(1), fr(1), fr(1)],
+              rows: [autoTrack(), fr(1)],
+              colGap: 0,
+              rowGap: 0,
+              align: "stretch",
+              valign: "stretch",
+              label: "hairline-grid",
+            },
+            [
+              gridItem(
+                { col: 0, row: 0, colSpan: 2 },
+                box(
+                  {
+                    padding: 12,
+                    stroke: { right: hairline, bottom: hairline },
+                    fill: "surface",
+                  },
+                  stack({ gap: 4 }, [
+                    text("h2", "Commercial & Product Engine"),
+                    text(
+                      "body",
+                      "Spanned header cell across columns 0..1 with single-side-owned right and bottom hairlines.",
+                    ),
+                  ]),
+                ),
+              ),
+              gridItem(
+                { col: 2, row: 0 },
+                box(
+                  { padding: 12, stroke: { bottom: hairline }, fill: "surface" },
+                  stack({ gap: 4 }, [
+                    text("h2", "Capital Discipline"),
+                    text("body", "Free cash flow conversion > 85%."),
+                  ]),
+                ),
+              ),
+              gridItem(
+                { col: 0, row: 1 },
+                box(
+                  { padding: 12, stroke: { right: hairline } },
+                  stack({ gap: 6 }, [
+                    text("h2", "1. Distribution"),
+                    text("body", "Direct enterprise coverage paired with partner channels."),
+                  ]),
+                ),
+              ),
+              gridItem(
+                { col: 1, row: 1 },
+                box(
+                  { padding: 12, stroke: { right: hairline } },
+                  stack({ gap: 6 }, [
+                    text("h2", "2. Platform R&D"),
+                    text("body", "Unified layout engine and deterministic artifact builds."),
+                  ]),
+                ),
+              ),
+              gridItem(
+                { col: 2, row: 1 },
+                box(
+                  { padding: 12 },
+                  stack({ gap: 6 }, [
+                    text("h2", "3. Margin Expansion"),
+                    text("body", "Cloud unit-cost leverage across multi-region clusters."),
+                  ]),
+                ),
+              ),
+            ],
+          ),
+        ),
+        spreadFooter("2D Grid with gap: 0 continuous per-side box hairlines."),
+      ]),
+    ),
+  );
+
+  const spec = document({
+    metadata: {
+      title: "FY2026 Annual Operating Review",
+      author: "f10 Integration Suite",
+    },
+    defaultPageSize: pageSize("16:9", "landscape"),
+    themes: { light, dark },
+    defaultTheme: "light",
+    pages: [coverPage, tocPage, financialPage, gridPage],
+  });
+
+  return builtDocument({
+    spec,
+    assets: {
+      "hero-photo": assetFile("hero.png"),
+      "brand-logo": assetFile("logo.svg"),
+    },
+  });
+}
+
+function collectBrowserImports(entryFile: string): ReadonlySet<string> {
+  const visited = new Set<string>();
+  const specifiers = new Set<string>();
+  const queue = [entryFile];
+  const importRe = /(?:import|export)\s+(?:[^"']*?\s+from\s+)?["']([^"']+)["']/g;
+
+  while (queue.length > 0) {
+    const file = queue.pop();
+    if (file === undefined || visited.has(file)) {
+      continue;
+    }
+    visited.add(file);
+    const source = readFileSync(file, "utf8");
+    for (const match of source.matchAll(importRe)) {
+      const spec = match[1];
+      if (spec === undefined) continue;
+      specifiers.add(spec);
+      if (spec.startsWith(".")) {
+        queue.push(resolve(dirname(file), spec));
+      } else if (spec === "#f10-wasm") {
+        queue.push(resolve(DIST_DIR, "wasm/f10_wasm.js"));
+      }
+    }
+  }
+  return specifiers;
+}
+
+beforeAll(() => {
+  fixtureDir = mkdtempSync(join(tmpdir(), "f10-s17-spreads-"));
+  writeFileSync(join(fixtureDir, "hero.png"), VALID_PNG_1X1);
+  writeFileSync(join(fixtureDir, "logo.svg"), VALID_SVG_MARK, "utf8");
+  writeFileSync(join(fixtureDir, "corrupt.ttf"), new Uint8Array([0xde, 0xad, 0xbe, 0xef]));
+});
+
+afterAll(() => {
+  if (fixtureDir.length > 0) {
+    rmSync(fixtureDir, { recursive: true, force: true });
+  }
+});
+
+describe("Scenario 6: Node auto-init, disk font/image loaders, and atomic withFallbackFonts", () => {
+  it("auto-initializes WASM without manual init() and loads fonts from disk", () => {
+    // Fresh Vitest file: WASM has NOT been manually initialized yet.
+    expect(isInitialized()).toBe(false);
+
+    // First Node helper call auto-initializes WASM from dist/wasm/f10_wasm_bg.wasm.
+    using customOnly = loadFonts(["InstrumentSans-Regular.ttf", "IBMPlexMono-Regular.ttf"], {
+      baseDir: FONTS_DIR,
+      bundledLatin: false,
+    });
+    expect(isInitialized()).toBe(true);
+    expect(customOnly.blobCount()).toBe(2);
+    expect(customOnly.faceCount()).toBe(2);
+    expect(customOnly.hasFamily("Instrument Sans")).toBe(true);
+    expect(customOnly.hasFamily("IBM Plex Mono")).toBe(true);
+
+    // Idempotent initNode()
+    initNode();
+    expect(isInitialized()).toBe(true);
+
+    // Default loadFonts() includes bundled Latin fonts
+    using withBundled = loadFonts([], { baseDir: FONTS_DIR });
+    expect(withBundled.blobCount()).toBe(8);
+    expect(withBundled.familyNames()).toEqual(["Instrument Sans", "IBM Plex Mono"]);
+
+    // loadFontFile registers into existing FontSet and rejects missing/disposed cleanly
+    const added = loadFontFile(customOnly, "InstrumentSans-Bold.ttf", { baseDir: FONTS_DIR });
+    expect(added).toHaveLength(1);
+    expect(added[0]?.family).toBe("Instrument Sans");
+    expect(added[0]?.weight).toBe(700);
+    expect(customOnly.blobCount()).toBe(3);
+
+    expectF10Error(
+      () => loadFontFile(customOnly, "does-not-exist.ttf", { baseDir: FONTS_DIR }),
+      "INVALID_FONT",
+      undefined,
+      { expectCause: true },
+    );
+
+    // Failed loadFonts frees its temporary handle cleanly and reports INVALID_FONT
+    expectF10Error(
+      () =>
+        loadFonts(["InstrumentSans-Regular.ttf", join(fixtureDir, "corrupt.ttf")], {
+          baseDir: FONTS_DIR,
+          bundledLatin: false,
+        }),
+      "INVALID_FONT",
+    );
+
+    // Malformed non-string path entries fail fast with INVALID_VALUE across all font loaders;
+    // empty/whitespace strings fail with INVALID_FONT.
+    expectF10Error(() => Reflect.apply(loadFonts, undefined, [[123]]), "INVALID_VALUE");
+    expectF10Error(
+      () => Reflect.apply(loadFontFile, undefined, [customOnly, 123, { baseDir: FONTS_DIR }]),
+      "INVALID_VALUE",
+    );
+    expectF10Error(() => loadFontFile(customOnly, "   ", { baseDir: FONTS_DIR }), "INVALID_FONT");
+
+    const disposedSet = new FontSet();
+    disposedSet.dispose();
+    expect(() =>
+      loadFontFile(disposedSet, "InstrumentSans-Regular.ttf", { baseDir: FONTS_DIR }),
+    ).toThrow(/disposed/i);
+  });
+
+  it("executes withFallbackFonts deduplicating resolved paths and aborting atomically on errors", () => {
+    const base = makeLightTheme();
+    const baseSnapshot = JSON.stringify(base);
+
+    using fontSet = new FontSet();
+    loadFontFile(fontSet, "InstrumentSans-Regular.ttf", { baseDir: FONTS_DIR });
+    expect(fontSet.blobCount()).toBe(1);
+
+    // Deduplicates repeated resolved path across roles; appends family once without duplicating in mono.
+    const extended = withFallbackFonts(
+      base,
+      fontSet,
+      {
+        sans: ["IBMPlexMono-Regular.ttf", "./IBMPlexMono-Regular.ttf"],
+        mono: "IBMPlexMono-Regular.ttf",
+      },
+      { baseDir: FONTS_DIR },
+    );
+
+    expect(fontSet.blobCount()).toBe(2); // loaded ONCE despite 3 references
+    expect(extended.fonts.sans).toEqual(["Instrument Sans", "IBM Plex Mono"]);
+    expect(extended.fonts.mono).toEqual(["IBM Plex Mono"]);
+    expect(JSON.stringify(base)).toBe(baseSnapshot); // base never mutated
+
+    // Invalid role fails with UNKNOWN_FONT_ROLE + astPath and leaves fontSet untouched.
+    expectF10Error(
+      () =>
+        withFallbackFonts(
+          base,
+          fontSet,
+          { serif: "InstrumentSans-Bold.ttf" },
+          { baseDir: FONTS_DIR },
+        ),
+      "UNKNOWN_FONT_ROLE",
+      'fonts["serif"]',
+    );
+    expect(fontSet.blobCount()).toBe(2);
+
+    // Unreadable font path fails with INVALID_FONT + cause and leaves fontSet untouched.
+    expectF10Error(
+      () =>
+        withFallbackFonts(
+          base,
+          fontSet,
+          { sans: ["InstrumentSans-Bold.ttf", "nonexistent-fallback.ttf"] },
+          { baseDir: FONTS_DIR },
+        ),
+      "INVALID_FONT",
+      undefined,
+      { expectCause: true },
+    );
+    expect(fontSet.blobCount()).toBe(2);
+
+    // Corrupt font bytes in second file abort atomically without registering first file.
+    expectF10Error(
+      () =>
+        withFallbackFonts(
+          base,
+          fontSet,
+          { sans: ["InstrumentSans-Bold.ttf", join(fixtureDir, "corrupt.ttf")] },
+          { baseDir: FONTS_DIR },
+        ),
+      "INVALID_FONT",
+    );
+    expect(fontSet.blobCount()).toBe(2);
+
+    // Invalid base ThemeSpec fails upfront before mutating fontSet.
+    const invalidBase: ThemeSpec = {
+      ...base,
+      textStyles: {
+        ...base.textStyles,
+        body: {
+          fontRole: "sans",
+          size: Number.NaN,
+          weight: 400,
+          leading: 14,
+          color: "ink",
+        },
+      },
+    };
+    const blobsBeforeInvalidBase = fontSet.blobCount();
+    const facesBeforeInvalidBase = fontSet.faceCount();
+    expectF10Error(
+      () =>
+        withFallbackFonts(
+          invalidBase,
+          fontSet,
+          { sans: "InstrumentSans-Bold.ttf" },
+          { baseDir: FONTS_DIR },
+        ),
+      "INVALID_VALUE",
+      'textStyles["body"].size',
+    );
+    expect(fontSet.blobCount()).toBe(blobsBeforeInvalidBase);
+    expect(fontSet.faceCount()).toBe(facesBeforeInvalidBase);
+
+    // Own `undefined`-valued role in base.fonts is stripped during normalization and must fail
+    // atomically before mutating fontSet.
+    const fontsWithUndefinedRole: Record<string, readonly string[]> = { ...base.fonts };
+    Object.defineProperty(fontsWithUndefinedRole, "ghost", {
+      value: undefined,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+    const baseWithUndefinedRole: ThemeSpec = {
+      ...base,
+      fonts: fontsWithUndefinedRole,
+    };
+    const blobsBeforeGhost = fontSet.blobCount();
+    const facesBeforeGhost = fontSet.faceCount();
+    expectF10Error(
+      () =>
+        withFallbackFonts(
+          baseWithUndefinedRole,
+          fontSet,
+          { ghost: "InstrumentSans-Bold.ttf" },
+          { baseDir: FONTS_DIR },
+        ),
+      "UNKNOWN_FONT_ROLE",
+      'fonts["ghost"]',
+    );
+    expect(fontSet.blobCount()).toBe(blobsBeforeGhost);
+    expect(fontSet.faceCount()).toBe(facesBeforeGhost);
+
+    // Disposed FontSet throws Error before touching disk.
+    const disposed = new FontSet();
+    disposed.dispose();
+    expect(() =>
+      withFallbackFonts(
+        base,
+        disposed,
+        { sans: "InstrumentSans-Regular.ttf" },
+        { baseDir: FONTS_DIR },
+      ),
+    ).toThrow(/disposed/i);
+
+    // Forged non-FontSet handle fails identity check immediately (even with empty fallbacks).
+    expect(() => {
+      Reflect.apply(withFallbackFonts, undefined, [base, { disposed: false }, {}]);
+    }).toThrow(TypeError);
+    expect(() => {
+      Reflect.apply(loadFontFile, undefined, [
+        { disposed: false },
+        "does-not-exist.ttf",
+        { baseDir: FONTS_DIR },
+      ]);
+    }).toThrow(TypeError);
+  });
+
+  it("hydrates mixed assetBytes/assetFile manifests relative to baseDir and fails fast on missing files", () => {
+    using hydrated = hydrateAssetManifest(
+      {
+        "inline-png": assetBytes(VALID_PNG_1X1),
+        "disk-png": assetFile("hero.png"),
+        "disk-svg": assetFile("logo.svg"),
+      },
+      { baseDir: fixtureDir },
+    );
+    expect(hydrated.len()).toBe(3);
+    expect(hydrated.keys()).toEqual(["inline-png", "disk-png", "disk-svg"]);
+
+    loadImageFile(hydrated, "extra-logo", "logo.svg", { baseDir: fixtureDir });
+    expect(hydrated.containsKey("extra-logo")).toBe(true);
+
+    expectF10Error(
+      () => loadImageFile(hydrated, "missing", "missing.png", { baseDir: fixtureDir }),
+      "INVALID_IMAGE_ASSET",
+      undefined,
+      { expectCause: true },
+    );
+
+    expectF10Error(
+      () =>
+        hydrateAssetManifest(
+          {
+            ok: assetFile("hero.png"),
+            missing: assetFile("no-such-file.png"),
+          },
+          { baseDir: fixtureDir },
+        ),
+      "INVALID_IMAGE_ASSET",
+      undefined,
+      { expectCause: true },
+    );
+
+    // Malformed non-string file paths fail fast with INVALID_VALUE across all image loaders;
+    // empty/whitespace strings fail with INVALID_IMAGE_ASSET.
+    expectF10Error(
+      () =>
+        Reflect.apply(hydrateAssetManifest, undefined, [
+          { bad: { type: "file", path: 123 } },
+          { baseDir: fixtureDir },
+        ]),
+      "INVALID_VALUE",
+    );
+    expectF10Error(
+      () =>
+        Reflect.apply(loadImageFile, undefined, [hydrated, "bad", 123, { baseDir: fixtureDir }]),
+      "INVALID_VALUE",
+    );
+    expectF10Error(
+      () => loadImageFile(hydrated, "blank", "   ", { baseDir: fixtureDir }),
+      "INVALID_IMAGE_ASSET",
+    );
+
+    // Disposed ImageAssets throws Error before disk I/O; forged handle fails identity check before disk I/O.
+    const disposedImgs = new ImageAssets();
+    disposedImgs.dispose();
+    expect(() => loadImageFile(disposedImgs, "k", "hero.png", { baseDir: fixtureDir })).toThrow(
+      /disposed/i,
+    );
+    expect(() => {
+      Reflect.apply(loadImageFile, undefined, [
+        { disposed: false },
+        "k",
+        "does-not-exist.png",
+        { baseDir: fixtureDir },
+      ]);
+    }).toThrow(TypeError);
+
+    const builtWithFile = builtDocument({
+      spec: document({
+        defaultPageSize: { width: 320, height: 200 },
+        themes: { light: makeLightTheme() },
+        defaultTheme: "light",
+        pages: [page({}, image("hero", { width: 64, height: 64 }))],
+      }),
+      assets: { hero: assetFile("hero.png") },
+    });
+
+    // Disposed options.images takes precedence over BuiltDocument.assets mutual-exclusivity check.
+    expect(() => compile(builtWithFile, { baseDir: fixtureDir, images: disposedImgs })).toThrow(
+      /disposed/i,
+    );
+
+    // Mutual exclusivity in Node compile()
+    expectF10Error(
+      () => compile(builtWithFile, { baseDir: fixtureDir, images: hydrated }),
+      "INVALID_VALUE",
+    );
+
+    // Missing assetFile inside Node compile() reports INVALID_IMAGE_ASSET with cause.
+    const missingBuilt = builtDocument({
+      spec: builtWithFile.spec,
+      assets: { hero: assetFile("missing-hero.png") },
+    });
+    expectF10Error(
+      () => compile(missingBuilt, { baseDir: fixtureDir }),
+      "INVALID_IMAGE_ASSET",
+      undefined,
+      { expectCause: true },
+    );
+
+    // Invalid spec fails fast before performing disk reads for BuiltDocument.assets.
+    const invalidSpecWithMissingAsset = builtDocument({
+      spec: {
+        ...builtWithFile.spec,
+        defaultPageSize: { width: Number.NaN, height: 200 },
+      },
+      assets: { hero: assetFile("missing-hero.png") },
+    });
+    expectF10Error(
+      () => compile(invalidSpecWithMissingAsset, { baseDir: fixtureDir }),
+      "INVALID_VALUE",
+      "defaultPageSize.width",
+    );
+
+    // BuiltDocument whose inner spec carries an unknown extra `spec` object property must not be
+    // double-unwrapped in Node compile(); f10-core deny_unknown_fields must reject it as INVALID_JSON.
+    const specWithUnknownSpecField: DocumentSpec = {
+      ...builtWithFile.spec,
+    };
+    Object.defineProperty(specWithUnknownSpecField, "spec", {
+      value: builtWithFile.spec,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+    const builtWithUnknownInnerSpec = builtDocument({
+      spec: specWithUnknownSpecField,
+      assets: { hero: assetFile("hero.png") },
+    });
+    expectF10Error(
+      () => compile(builtWithUnknownInnerSpec, { baseDir: fixtureDir }),
+      "INVALID_JSON",
+      undefined,
+      { expectCause: true },
+    );
+  });
+
+  it("resolves disk font and image paths relative to process.cwd() when options.baseDir is omitted", () => {
+    const cwdRelativeRegular = relative(
+      process.cwd(),
+      join(FONTS_DIR, "InstrumentSans-Regular.ttf"),
+    );
+    const cwdRelativeMono = relative(process.cwd(), join(FONTS_DIR, "IBMPlexMono-Regular.ttf"));
+    const cwdRelativeMonoBold = relative(process.cwd(), join(FONTS_DIR, "IBMPlexMono-Bold.ttf"));
+    const cwdRelativeHero = relative(process.cwd(), join(fixtureDir, "hero.png"));
+    const cwdRelativeLogo = relative(process.cwd(), join(fixtureDir, "logo.svg"));
+
+    using fonts = loadFonts([cwdRelativeRegular], { bundledLatin: false });
+    expect(fonts.blobCount()).toBe(1);
+    expect(fonts.hasFamily("Instrument Sans")).toBe(true);
+
+    const monoFaces = loadFontFile(fonts, cwdRelativeMono);
+    expect(monoFaces).toHaveLength(1);
+    expect(fonts.blobCount()).toBe(2);
+
+    const updatedTheme = withFallbackFonts(makeLightTheme(), fonts, {
+      sans: cwdRelativeMonoBold,
+    });
+    expect(fonts.blobCount()).toBe(3);
+    expect(updatedTheme.fonts.sans).toEqual(["Instrument Sans", "IBM Plex Mono"]);
+
+    using images = hydrateAssetManifest({
+      hero: assetFile(cwdRelativeHero),
+    });
+    expect(images.containsKey("hero")).toBe(true);
+    loadImageFile(images, "logo", cwdRelativeLogo);
+    expect(images.containsKey("logo")).toBe(true);
+  });
+});
+
+describe("Scenario 7: end-to-end non-chart spreads and compiled dist/ verification", () => {
+  it("compiles a 4-page non-chart deck deterministically and gates overflowing spreads with debug X-ray PDF", () => {
+    const deck = buildFourPageSpreadDeck();
+
+    let pdf1: Uint8Array;
+    let pdf2: Uint8Array;
+    {
+      using compiled1 = compile(deck, { baseDir: fixtureDir });
+      expect(compiled1.diagnostics()).toEqual([]);
+      expect(compiled1.hasErrors()).toBe(false);
+
+      const summary = compiled1.summary();
+      expect(summary.title).toBe("FY2026 Annual Operating Review");
+      expect(summary.pageCount).toBe(4);
+      expect(summary.errorCount).toBe(0);
+      expect(summary.warningCount).toBe(0);
+      expect(summary.canEmitPdf).toBe(true);
+      expect(summary.diagnosticsByCode).toEqual({});
+      expect(summary.pages.map((p) => p.pageId)).toEqual([
+        "cover",
+        "toc",
+        "financials",
+        "grid-overview",
+      ]);
+      expect(summary.pages.map((p) => p.bookmark)).toEqual([
+        "Cover",
+        "Table of Contents",
+        "Financial Summary",
+        "Operating Model",
+      ]);
+
+      const md = compiled1.toMarkdown("layout");
+      expect(md).toContain("# FY2026 Annual Operating Review");
+      expect(md).toContain("Pages: 4 | Nodes: ");
+      expect(md).toContain("| Errors: 0 | Warnings: 0 | Emit PDF: ok");
+      expect(md).toContain("## Page 1 (`cover`)");
+      expect(md).toContain("`layer` (`cover-layer`)");
+      expect(md).toContain("`image`");
+      expect(md).toContain("PNG");
+      expect(md).toContain("SVG");
+      expect(md).toContain("## Page 2 (`toc`)");
+      expect(md).toContain("`list` (`toc-list`)");
+      expect(md).toContain("## Page 3 (`financials`)");
+      expect(md).toContain("`table` (`pnl-table`)");
+      expect(md).toContain("## Page 4 (`grid-overview`)");
+      expect(md).toContain("`grid` (`hairline-grid`)");
+
+      pdf1 = compiled1.emitPdf();
+      expect(pdfHeaderOf(pdf1)).toBe(PDF_HEADER);
+      expect(pdf1.byteLength).toBeGreaterThan(2000);
+    }
+    {
+      using compiled2 = compile(deck, { baseDir: fixtureDir });
+      pdf2 = compiled2.emitPdf();
+    }
+    expect(pdf1).toEqual(pdf2);
+
+    // Intentional overflow spread: reports OVERFLOW, blocks emitPdf(), permits emitDebugPdf().
+    const overflowSpec: DocumentSpec = document({
+      metadata: { title: "Overflow Spread" },
+      defaultPageSize: { width: 220, height: 80 },
+      themes: { light: makeLightTheme() },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "bad-page" },
+          box(
+            { padding: 12, height: 32, label: "too-short" },
+            text(
+              "body",
+              "Line one and line two and line three and line four forcing vertical overflow past thirty-two points.",
+              { label: "overflowing-copy" },
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using overflowing = compile(overflowSpec);
+    const diags = overflowing.diagnostics();
+    expect(diags.length).toBeGreaterThan(0);
+    expect(diags.some((d) => d.code === "OVERFLOW")).toBe(true);
+    expect(overflowing.hasErrors()).toBe(true);
+    expect(overflowing.summary().canEmitPdf).toBe(false);
+    expectF10Error(() => overflowing.emitPdf(), "EMIT_BLOCKED");
+
+    const debugPdf = overflowing.emitDebugPdf();
+    expect(pdfHeaderOf(debugPdf)).toBe(PDF_HEADER);
+    expect(debugPdf.byteLength).toBeGreaterThan(1000);
+  });
+
+  it("verifies compiled dist/index.js has zero node:* imports and dist/node/index.js compiles cleanly", async () => {
+    const browserEntry = resolve(DIST_DIR, "index.js");
+    const browserSpecifiers = collectBrowserImports(browserEntry);
+    const nodeSpecifiers = [...browserSpecifiers].filter((spec) => spec.startsWith("node:"));
+    expect(nodeSpecifiers).toEqual([]);
+
+    const distBrowserUrl = pathToFileURL(browserEntry).href;
+    const distNodeUrl = pathToFileURL(resolve(DIST_DIR, "node/index.js")).href;
+
+    const distBrowser: unknown = await import(distBrowserUrl);
+    const distNode: unknown = await import(distNodeUrl);
+
+    expect(typeof distBrowser).toBe("object");
+    expect(distBrowser).not.toBeNull();
+    expect(typeof distNode).toBe("object");
+    expect(distNode).not.toBeNull();
+
+    if (
+      typeof distNode === "object" &&
+      distNode !== null &&
+      typeof distBrowser === "object" &&
+      distBrowser !== null
+    ) {
+      // Verify dist/index.js exposes the browser runtime surface.
+      for (const exportName of [
+        "init",
+        "initSync",
+        "isInitialized",
+        "hasBundledFonts",
+        "hasSvgSupport",
+        "FontSet",
+        "ImageAssets",
+        "CompiledDocument",
+        "compile",
+      ]) {
+        expect(typeof Reflect.get(distBrowser, exportName)).toBe("function");
+      }
+
+      const distCompile: unknown = Reflect.get(distNode, "compile");
+      expect(typeof distCompile).toBe("function");
+      if (typeof distCompile === "function") {
+        const deck = buildFourPageSpreadDeck();
+        const compiled: unknown = Reflect.apply(distCompile, undefined, [
+          deck,
+          { baseDir: fixtureDir },
+        ]);
+        expect(typeof compiled).toBe("object");
+        expect(compiled).not.toBeNull();
+        if (typeof compiled === "object" && compiled !== null) {
+          const emitPdfFn: unknown = Reflect.get(compiled, "emitPdf");
+          const disposeFn: unknown = Reflect.get(compiled, "dispose");
+          expect(typeof emitPdfFn).toBe("function");
+          expect(typeof disposeFn).toBe("function");
+          try {
+            if (typeof emitPdfFn === "function") {
+              const bytes: unknown = Reflect.apply(emitPdfFn, compiled, []);
+              expect(bytes).toBeInstanceOf(Uint8Array);
+              if (bytes instanceof Uint8Array) {
+                expect(pdfHeaderOf(bytes)).toBe(PDF_HEADER);
+              }
+            }
+          } finally {
+            if (typeof disposeFn === "function") {
+              Reflect.apply(disposeFn, compiled, []);
+            }
+          }
+        }
+      }
+
+      // After dist/node initialized dist's WASM instance, dist/index.js compile() also works directly.
+      const distBrowserIsInit: unknown = Reflect.get(distBrowser, "isInitialized");
+      const distBrowserCompile: unknown = Reflect.get(distBrowser, "compile");
+      if (typeof distBrowserIsInit === "function" && typeof distBrowserCompile === "function") {
+        expect(Reflect.apply(distBrowserIsInit, undefined, [])).toBe(true);
+        const simpleSpec = document({
+          defaultPageSize: { width: 320, height: 180 },
+          themes: { light: makeLightTheme() },
+          defaultTheme: "light",
+          pages: [page({}, text("body", "Compiled via dist/index.js"))],
+        });
+        const browserCompiled: unknown = Reflect.apply(distBrowserCompile, undefined, [simpleSpec]);
+        if (typeof browserCompiled === "object" && browserCompiled !== null) {
+          const emitPdfFn: unknown = Reflect.get(browserCompiled, "emitPdf");
+          const disposeFn: unknown = Reflect.get(browserCompiled, "dispose");
+          try {
+            if (typeof emitPdfFn === "function") {
+              const bytes: unknown = Reflect.apply(emitPdfFn, browserCompiled, []);
+              expect(bytes).toBeInstanceOf(Uint8Array);
+              if (bytes instanceof Uint8Array) {
+                expect(pdfHeaderOf(bytes)).toBe(PDF_HEADER);
+              }
+            }
+          } finally {
+            if (typeof disposeFn === "function") {
+              Reflect.apply(disposeFn, browserCompiled, []);
+            }
+          }
+        }
+      }
+    }
+  });
+});
