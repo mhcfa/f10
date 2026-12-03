@@ -11,9 +11,8 @@ use crate::compiler::ingest::{ValidatedGridItems, ValidatedSlotSize};
 use crate::compiler::inspect::{
     AvailSize, CollapsedNode, OVERFLOW_THRESHOLD_PT, SLACK_THRESHOLD_PT, SelectedPages,
     WrapperDisplay, bound_node_kind_str, collect_node_diag_codes, diagnostic_code_str,
-    format_positive_delta, format_pt, format_pt_f64, laid_out_box_inner_rect,
-    laid_out_grid_payload, normalize_inline, resolve_box_inner_avail, resolve_collapsed_node,
-    resolve_selected_pages, severity_str,
+    format_positive_delta, laid_out_box_inner_rect, laid_out_grid_payload, normalize_inline,
+    resolve_box_inner_avail, resolve_collapsed_node, resolve_selected_pages, severity_str,
 };
 use crate::compiler::layout::table::LaidOutTable;
 use crate::compiler::layout::{
@@ -21,7 +20,7 @@ use crate::compiler::layout::{
 };
 use crate::diagnostic::{Diagnostic, DiagnosticCode};
 use crate::error::F10Error;
-use crate::geometry::{Pt, Rect};
+use crate::geometry::{Pt, Rect, format_pt, format_pt_f64};
 use crate::id::NodeId;
 use crate::images::ImageFormat;
 use crate::spec::{Align, Direction, ImageFit, Justify, StrokeStyle, ThemeId};

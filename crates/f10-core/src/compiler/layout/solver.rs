@@ -1,9 +1,6 @@
 //! Unified single-pass `measure` -> `place` layout solver.
 
-use std::fmt::Write as _;
 use std::num::NonZeroU32;
-
-use indexmap::IndexSet;
 
 use crate::compiler::bind::table::BoundTable;
 use crate::compiler::bind::{
@@ -23,10 +20,8 @@ use crate::id::NodeId;
 use crate::spec::{Align, Direction, ImageFit, Justify};
 use crate::text::{
     MissingGlyph, ParagraphSpec, ShapedParagraph, ShapingRun, ShapingRunStyle, TextShaper,
-    TextWidthConstraint,
+    TextWidthConstraint, format_missing_glyphs_message,
 };
-
-const MAX_INLINE_MISSING_GLYPHS: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Axis {
@@ -1613,44 +1608,6 @@ pub(super) fn format_unbounded_message(
         axis.as_str(),
         node_kind.as_str()
     )
-}
-
-pub(super) fn format_missing_glyphs_message(missing: &[MissingGlyph]) -> Option<String> {
-    if missing.is_empty() {
-        return None;
-    }
-    let unique: IndexSet<char> = missing.iter().map(|entry| entry.codepoint).collect();
-    let count = unique.len();
-    let message = if count == 1 {
-        let mut out = String::from("missing glyph ");
-        if let Some(&ch) = unique.first() {
-            let _ = write!(out, "U+{:04X}", u32::from(ch));
-        }
-        out
-    } else if count <= MAX_INLINE_MISSING_GLYPHS {
-        let mut out = String::from("missing glyphs: ");
-        write_codepoint_list(&mut out, unique.iter().copied());
-        out
-    } else {
-        let rest = count - MAX_INLINE_MISSING_GLYPHS;
-        let mut out = format!("missing {count} unique glyphs: ");
-        write_codepoint_list(
-            &mut out,
-            unique.iter().copied().take(MAX_INLINE_MISSING_GLYPHS),
-        );
-        let _ = write!(out, " (+{rest} more)");
-        out
-    };
-    Some(message)
-}
-
-fn write_codepoint_list(out: &mut String, iter: impl Iterator<Item = char>) {
-    for (idx, ch) in iter.enumerate() {
-        if idx > 0 {
-            out.push_str(", ");
-        }
-        let _ = write!(out, "U+{:04X}", u32::from(ch));
-    }
 }
 
 fn pt_max() -> Pt {
