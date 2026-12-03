@@ -248,7 +248,9 @@ impl PageSolver<'_> {
                         self.emit_diagnostic(
                             child_node,
                             DiagnosticCode::GridCollision,
-                            format!("grid item collides at cell ({r}, {c}) with children[{owner}]"),
+                            format!(
+                                "grid item collides at cell (col={c}, row={r}) with children[{owner}]"
+                            ),
                         );
                     }
 
