@@ -1,9 +1,11 @@
 //! Pure in-memory document compiler core for `f10`.
 
+pub mod charts;
 pub(crate) mod compiler;
 pub mod diagnostic;
 pub mod error;
 pub mod fonts;
+pub mod format;
 pub mod geometry;
 pub mod id;
 pub mod images;

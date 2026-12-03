@@ -14,12 +14,11 @@ use crate::compiler::bind::{BoundBox, BoundDocument, BoundIndexedNode, BoundNode
 use crate::compiler::layout::{LaidOutDocument, LaidOutGrid, LaidOutNode, LaidOutNodeKind};
 use crate::diagnostic::{Diagnostic, DiagnosticCode, Severity};
 use crate::error::F10Error;
-use crate::geometry::{Pt, Rect, Size};
+use crate::geometry::{Rect, Size, format_pt_f64};
 use crate::id::NodeId;
 
 pub(crate) const SLACK_THRESHOLD_PT: f64 = 0.1;
 pub(crate) const OVERFLOW_THRESHOLD_PT: f64 = 0.05;
-const MAX_EXACT_TENTHS_F64: f64 = 9_007_199_254_740_992.0;
 
 const _: fn() = || {
     fn assert_send_sync<T: Send + Sync>() {}
@@ -289,41 +288,6 @@ pub(crate) fn format_positive_delta(diff_f64: f64, threshold: f64) -> Option<Str
         return None;
     }
     Some(formatted)
-}
-
-pub(crate) fn format_pt(value: Pt) -> String {
-    format_pt_f64(f64::from(value.get()))
-}
-
-pub(crate) fn format_pt_f64(value: f64) -> String {
-    if !value.is_finite() {
-        return "0".to_owned();
-    }
-    let scaled = (value * 10.0).round();
-    if !scaled.is_finite() {
-        let rounded = value.round();
-        let normalized = if rounded == 0.0 { 0.0 } else { rounded };
-        return format!("{normalized:.0}");
-    }
-    if scaled == 0.0 {
-        return "0".to_owned();
-    }
-    if scaled.abs() <= MAX_EXACT_TENTHS_F64 {
-        let tenths = scaled as i64;
-        let abs = tenths.unsigned_abs();
-        let whole = abs / 10;
-        let frac = abs % 10;
-        let sign = if tenths < 0 { "-" } else { "" };
-        if frac == 0 {
-            format!("{sign}{whole}")
-        } else {
-            format!("{sign}{whole}.{frac}")
-        }
-    } else {
-        let rounded = value.round();
-        let normalized = if rounded == 0.0 { 0.0 } else { rounded };
-        format!("{normalized:.0}")
-    }
 }
 
 pub(crate) fn normalize_inline(raw: &str) -> String {

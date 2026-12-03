@@ -7,16 +7,18 @@ use crate::compiler::bind::table::{
 };
 use crate::compiler::ingest::table::ValidatedTableColumnWidth;
 use crate::compiler::layout::solver::{
-    Axis, UnboundedAxis, UnboundedNodeKind, format_missing_glyphs_message, format_overflow_message,
-    format_unbounded_message, pt_non_neg_f64, pt_sub_non_neg, size_non_neg, to_shaping_runs,
-    to_shaping_style,
+    Axis, UnboundedAxis, UnboundedNodeKind, format_overflow_message, format_unbounded_message,
+    pt_non_neg_f64, pt_sub_non_neg, size_non_neg, to_shaping_runs, to_shaping_style,
 };
 use crate::compiler::layout::{AxisConstraint, BoxConstraints};
 use crate::diagnostic::{Diagnostic, DiagnosticCode, Severity, sort_diagnostics};
 use crate::geometry::{Point, Pt, Rect, Size};
 use crate::id::NodeId;
 use crate::spec::TextAlign;
-use crate::text::{MissingGlyph, ParagraphSpec, ShapedParagraph, TextShaper, TextWidthConstraint};
+use crate::text::{
+    MissingGlyph, ParagraphSpec, ShapedParagraph, TextShaper, TextWidthConstraint,
+    format_missing_glyphs_message,
+};
 
 /// Relative `f64` round-off floor preventing false `+0.0pt` overflow diagnostics from
 /// IEEE-754 `f64` division noise while remaining orders of magnitude below `f32`/`Pt` precision.
