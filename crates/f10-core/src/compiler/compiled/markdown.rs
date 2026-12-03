@@ -11,8 +11,9 @@ use crate::compiler::ingest::{ValidatedGridItems, ValidatedSlotSize};
 use crate::compiler::inspect::{
     AvailSize, CollapsedNode, OVERFLOW_THRESHOLD_PT, SLACK_THRESHOLD_PT, SelectedPages,
     WrapperDisplay, bound_node_kind_str, collect_node_diag_codes, diagnostic_code_str,
-    format_positive_delta, laid_out_box_inner_rect, laid_out_grid_payload, normalize_inline,
-    resolve_box_inner_avail, resolve_collapsed_node, resolve_selected_pages, severity_str,
+    format_positive_delta, laid_out_box_inner_rect, laid_out_chart_scene, laid_out_grid_payload,
+    normalize_inline, resolve_box_inner_avail, resolve_collapsed_node, resolve_selected_pages,
+    severity_str,
 };
 use crate::compiler::layout::table::LaidOutTable;
 use crate::compiler::layout::{
@@ -477,6 +478,20 @@ impl<'a> RenderContext<'a> {
                     enclosing_avail.map_or_else(|| f64::from(rect.height().get()), |a| a.height);
                 slack_v = Some(avail_h - f64::from(content_size.height().get()));
             }
+            BoundNode::Chart(bound_chart) => {
+                let _ = write!(out, " | {}", bound_chart.spec.preset_name());
+                if let Some(scene) = laid_out_chart_scene(&laid_out.kind) {
+                    let _ = write!(
+                        out,
+                        " | plotBox: {}x{}pt",
+                        format_pt(scene.plot_box.width()),
+                        format_pt(scene.plot_box.height()),
+                    );
+                }
+                let avail_h =
+                    enclosing_avail.map_or_else(|| f64::from(rect.height().get()), |a| a.height);
+                slack_v = Some(avail_h - f64::from(content_size.height().get()));
+            }
             BoundNode::Rule(bound_rule) => {
                 let _ = write!(
                     out,
@@ -621,6 +636,7 @@ impl<'a> RenderContext<'a> {
             | BoundNode::List(_)
             | BoundNode::Table(_)
             | BoundNode::Image(_)
+            | BoundNode::Chart(_)
             | BoundNode::Rule(_) => {}
         }
     }
@@ -891,6 +907,7 @@ const fn laid_out_text_payload(kind: &LaidOutNodeKind) -> Option<&ShapedParagrap
         | LaidOutNodeKind::List(_)
         | LaidOutNodeKind::Table(_)
         | LaidOutNodeKind::Image { .. }
+        | LaidOutNodeKind::Chart(_)
         | LaidOutNodeKind::Rule => None,
     }
 }
@@ -906,6 +923,7 @@ const fn laid_out_list_payload(kind: &LaidOutNodeKind) -> Option<&LaidOutList> {
         | LaidOutNodeKind::Text(_)
         | LaidOutNodeKind::Table(_)
         | LaidOutNodeKind::Image { .. }
+        | LaidOutNodeKind::Chart(_)
         | LaidOutNodeKind::Rule => None,
     }
 }
@@ -921,6 +939,7 @@ const fn laid_out_table_payload(kind: &LaidOutNodeKind) -> Option<&LaidOutTable>
         | LaidOutNodeKind::Text(_)
         | LaidOutNodeKind::List(_)
         | LaidOutNodeKind::Image { .. }
+        | LaidOutNodeKind::Chart(_)
         | LaidOutNodeKind::Rule => None,
     }
 }
@@ -936,6 +955,7 @@ const fn laid_out_image_draw_rect(kind: &LaidOutNodeKind) -> Option<Rect> {
         | LaidOutNodeKind::Text(_)
         | LaidOutNodeKind::List(_)
         | LaidOutNodeKind::Table(_)
+        | LaidOutNodeKind::Chart(_)
         | LaidOutNodeKind::Rule => None,
     }
 }

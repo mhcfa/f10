@@ -8,8 +8,8 @@ use crate::charts::scales::{
 };
 use crate::charts::scene::{
     ChartDiagnostic, ChartError, ChartMarkerShape, ChartOutput, ChartPrimitive, ChartScene,
-    ChartStroke, ChartText, ChartTextAnchor, ChartTextBaseline, ChartViewport, marker_primitive,
-    point_from_f64, pt_from_f64, pt_non_neg_from_f64,
+    ChartStroke, ChartText, ChartTextAnchor, ChartTextBaseline, ChartViewport, TextBoxMetrics,
+    chart_text_aabb, marker_primitive, point_from_f64, pt_from_f64, pt_non_neg_from_f64,
 };
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
 use crate::diagnostic::{DiagnosticCode, Severity};
@@ -17,6 +17,7 @@ use crate::format::ValueFormatSpec;
 use crate::geometry::{
     GeometryError, GeometryErrorKind, Point, Pt, Rect, format_pt, format_pt_f64,
 };
+pub use crate::spec::ChartLegendLoc;
 use crate::spec::{Rgba, StrokeStyle};
 use crate::text::{
     FontMeasurer, MeasuredText, MissingGlyph, TextMeasureStyle, format_missing_glyphs_message,
@@ -24,6 +25,9 @@ use crate::text::{
 
 const REGULAR_MAX_TICKS: usize = 6;
 const COMPACT_MAX_TICKS: usize = 5;
+
+/// Cartesian max tick counts used at runtime for compact and regular chart viewports.
+pub(crate) const CARTESIAN_MAX_TICK_COUNTS: [usize; 2] = [COMPACT_MAX_TICKS, REGULAR_MAX_TICKS];
 
 const AXIS_LABEL_WEIGHT: u16 = 500;
 const TICK_WEIGHT: u16 = 400;
@@ -56,18 +60,6 @@ pub enum ChartOrientation {
 pub enum ValueDomainMode {
     ZeroAnchored,
     AutoFit,
-}
-
-/// Placement of the chart legend relative to the plot area.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ChartLegendLoc {
-    Top,
-    Bottom,
-    UpperLeft,
-    UpperRight,
-    LowerLeft,
-    LowerRight,
-    None,
 }
 
 /// Swatch symbol rendered alongside a `LegendEntry`.
@@ -105,6 +97,7 @@ pub struct CartesianFrameSpec {
     pub legend_entries: Vec<LegendEntry>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
+    pub top_pad: Pt,
     pub right_pad: Pt,
 }
 
@@ -132,6 +125,8 @@ pub struct CartesianPlotContext<'a> {
     pub value_scale: &'a LinearScale,
     pub forecast_start: Option<usize>,
     pub legend_card_box: Option<Rect>,
+    pub external_legend_boxes: &'a [Rect],
+    pub frame_label_boxes: &'a [Rect],
     pub theme: &'a ChartTheme,
     pub fonts: &'a dyn FontMeasurer,
     pub clipped_primitives: Vec<ChartPrimitive>,
@@ -300,6 +295,46 @@ where
         ),
     };
 
+    let spacing =
+        FrameSpacing::for_density(ViewportDensity::from_resolved(solved.resolved_viewport));
+
+    let mut axis_primitives = Vec::new();
+    let mut frame_label_boxes = Vec::new();
+    emit_axis_labels_and_ticks(
+        &mut axis_primitives,
+        &mut frame_label_boxes,
+        &AxisRenderEnv {
+            spec,
+            solved: &solved,
+            category_scale: &category_scale,
+            value_scale: &value_scale,
+            metrics: &internal.metrics,
+            spacing,
+            theme,
+        },
+    )?;
+
+    let mut legend_primitives = Vec::new();
+    let mut external_legend_boxes = Vec::new();
+    if let Some(legend_grid) = &internal.legend_grid {
+        emit_legend(
+            &mut legend_primitives,
+            &mut external_legend_boxes,
+            &LegendRenderEnv {
+                entries: &spec.legend_entries,
+                loc: solved.legend_loc,
+                grid: legend_grid,
+                label_metrics: &internal.metrics.legend_label_metrics,
+                plot_box,
+                viewport,
+                card_box: solved.legend_card_box,
+                legend_size: solved.resolved_viewport.typography.legend_size,
+                spacing,
+                theme,
+            },
+        )?;
+    }
+
     let mut ctx = CartesianPlotContext {
         plot_box,
         resolved_viewport: solved.resolved_viewport,
@@ -309,6 +344,8 @@ where
         value_scale: &value_scale,
         forecast_start: spec.forecast_start,
         legend_card_box: solved.legend_card_box,
+        external_legend_boxes: &external_legend_boxes,
+        frame_label_boxes: &frame_label_boxes,
         theme,
         fonts,
         clipped_primitives: Vec::new(),
@@ -329,8 +366,6 @@ where
     }
 
     let mut primitives = Vec::new();
-    let spacing =
-        FrameSpacing::for_density(ViewportDensity::from_resolved(solved.resolved_viewport));
 
     // 1. Background forecast zone shading.
     if let Some(f_start) = spec.forecast_start
@@ -356,18 +391,7 @@ where
     )?;
 
     // 4. Value ticks, 5. Category labels, 6. Axis label.
-    emit_axis_labels_and_ticks(
-        &mut primitives,
-        &AxisRenderEnv {
-            spec,
-            solved: &solved,
-            category_scale: &category_scale,
-            value_scale: &value_scale,
-            metrics: &internal.metrics,
-            spacing,
-            theme,
-        },
-    )?;
+    primitives.extend(axis_primitives);
 
     // 7. Clipped plot primitives wrapped in ClipRect { rect: plot_box, children }.
     if !ctx.clipped_primitives.is_empty() {
@@ -381,22 +405,7 @@ where
     primitives.extend(ctx.unclipped_primitives);
 
     // 9. Legend primitives (external or corner card).
-    if let Some(legend_grid) = &internal.legend_grid {
-        emit_legend(
-            &mut primitives,
-            &LegendRenderEnv {
-                entries: &spec.legend_entries,
-                loc: solved.legend_loc,
-                grid: legend_grid,
-                plot_box,
-                viewport,
-                card_box: solved.legend_card_box,
-                legend_size: solved.resolved_viewport.typography.legend_size,
-                spacing,
-                theme,
-            },
-        )?;
-    }
+    primitives.extend(legend_primitives);
 
     Ok(ChartOutput {
         scene: ChartScene {
@@ -467,10 +476,14 @@ impl FrameSpacing {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct MeasuredFrameMetrics {
     value_tick_h: f64,
     top_legend_h: f64,
+    value_tick_metrics: Vec<TextBoxMetrics>,
+    category_metrics: Vec<TextBoxMetrics>,
+    axis_label_metric: Option<TextBoxMetrics>,
+    legend_label_metrics: Vec<TextBoxMetrics>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -581,8 +594,10 @@ fn solve_plot_box_internal(
     let mut first_value_tick_w: Option<f64> = None;
     let mut last_value_tick_w = 0.0_f64;
     let mut value_tick_h = f64::from(typo.tick_size.get());
+    let mut value_tick_metrics = Vec::with_capacity(formatted_ticks.len());
     for label in &formatted_ticks {
         let measured = fonts.measure_text(label, &value_tick_style);
+        value_tick_metrics.push(TextBoxMetrics::from_measured(&measured));
         let w = f64::from(measured.width.get());
         let h = measured_line_height(&measured, typo.tick_size);
         max_value_tick_w = max_value_tick_w.max(w);
@@ -598,8 +613,10 @@ fn solve_plot_box_internal(
     // 2. Measure category labels.
     let mut max_cat_w = 0.0_f64;
     let mut cat_h = f64::from(typo.tick_size.get());
+    let mut category_metrics = Vec::with_capacity(spec.categories.len());
     for cat in &spec.categories {
         let measured = fonts.measure_text(cat, &category_tick_style);
+        category_metrics.push(TextBoxMetrics::from_measured(&measured));
         let w = f64::from(measured.width.get());
         let h = measured_line_height(&measured, typo.tick_size);
         max_cat_w = max_cat_w.max(w);
@@ -608,13 +625,14 @@ fn solve_plot_box_internal(
     }
 
     // 3. Measure optional axis label.
-    let axis_label_h = if let Some(label) = active_axis_label {
+    let (axis_label_h, axis_label_metric) = if let Some(label) = active_axis_label {
         let measured = fonts.measure_text(label, &axis_label_style);
+        let box_metric = TextBoxMetrics::from_measured(&measured);
         let h = measured_line_height(&measured, typo.axis_label_size);
         missing_glyphs.extend(measured.missing_glyphs);
-        h
+        (h, Some(box_metric))
     } else {
-        0.0
+        (0.0, None)
     };
 
     // 4. Measure rendered legend entries.
@@ -628,11 +646,14 @@ fn solve_plot_box_internal(
         | ChartLegendLoc::LowerLeft
         | ChartLegendLoc::LowerRight => Some(LegendPlacement::Corner),
     };
+    let mut legend_label_metrics = Vec::new();
     let legend_grid = legend_placement.map(|placement| {
         let mut entry_widths = Vec::with_capacity(spec.legend_entries.len());
+        legend_label_metrics.reserve(spec.legend_entries.len());
         let mut row_h = SWATCH_BOX_SIZE_PT.max(f64::from(typo.legend_size.get()) * 1.2);
         for entry in &spec.legend_entries {
             let measured = fonts.measure_text(&entry.label, &legend_style);
+            legend_label_metrics.push(TextBoxMetrics::from_measured(&measured));
             let w =
                 swatch_width(entry.swatch) + SWATCH_LABEL_GAP_PT + f64::from(measured.width.get());
             let h = measured_line_height(&measured, typo.legend_size);
@@ -679,6 +700,7 @@ fn solve_plot_box_internal(
         | ChartLegendLoc::None => 0.0,
     };
 
+    let top_pad_f64 = f64::from(spec.top_pad.get());
     let right_pad_f64 = f64::from(spec.right_pad.get());
     let (margin_left, margin_right, margin_top, margin_bottom) = match spec.orientation {
         ChartOrientation::Vertical => {
@@ -687,8 +709,8 @@ fn solve_plot_box_internal(
             } else {
                 0.0
             };
-            let top_tick_overhang = 0.5 * value_tick_h;
-            let top = spacing.pad_outer + top_legend_h + axis_label_band + top_tick_overhang;
+            let top_overhang = (0.5 * value_tick_h).max(top_pad_f64);
+            let top = spacing.pad_outer + top_legend_h + axis_label_band + top_overhang;
             let bottom = (spacing.tick_gap + cat_h).max(0.5 * value_tick_h)
                 + bottom_legend_h
                 + spacing.pad_outer;
@@ -702,7 +724,7 @@ fn solve_plot_box_internal(
             } else {
                 0.0
             };
-            let top = spacing.pad_outer + top_legend_h;
+            let top = spacing.pad_outer + top_legend_h + top_pad_f64;
             let bottom = spacing.tick_gap
                 + value_tick_h
                 + axis_label_band
@@ -756,6 +778,10 @@ fn solve_plot_box_internal(
         metrics: MeasuredFrameMetrics {
             value_tick_h,
             top_legend_h,
+            value_tick_metrics,
+            category_metrics,
+            axis_label_metric,
+            legend_label_metrics,
         },
         legend_grid,
     })
@@ -771,6 +797,13 @@ fn validate_frame_spec(spec: &CartesianFrameSpec) -> Result<(), ChartError> {
                 spec.band_padding
             ),
         });
+    }
+    if !spec.top_pad.is_non_negative() {
+        return Err(ChartError::Geometry(GeometryError {
+            field: "top_pad",
+            value: spec.top_pad.get(),
+            kind: GeometryErrorKind::Negative,
+        }));
     }
     if !spec.right_pad.is_non_negative() {
         return Err(ChartError::Geometry(GeometryError {
@@ -1097,8 +1130,27 @@ struct AxisRenderEnv<'a> {
     theme: &'a ChartTheme,
 }
 
+fn push_frame_text(
+    primitives: &mut Vec<ChartPrimitive>,
+    label_boxes: &mut Vec<Rect>,
+    text: ChartText,
+    metrics: Option<TextBoxMetrics>,
+) -> Result<(), ChartError> {
+    if let Some(m) = metrics {
+        label_boxes.push(chart_text_aabb(
+            text.position,
+            text.anchor,
+            text.baseline,
+            m,
+        )?);
+    }
+    primitives.push(ChartPrimitive::Text(text));
+    Ok(())
+}
+
 fn emit_axis_labels_and_ticks(
     primitives: &mut Vec<ChartPrimitive>,
+    label_boxes: &mut Vec<Rect>,
     env: &AxisRenderEnv<'_>,
 ) -> Result<(), ChartError> {
     let plot_box = env.solved.plot_box;
@@ -1112,99 +1164,126 @@ fn emit_axis_labels_and_ticks(
     match env.spec.orientation {
         ChartOrientation::Vertical => {
             let tick_x = pt_from_f64("tick.x", px - env.spacing.tick_gap)?;
-            for (&tick_val, label) in env
+            for (idx, (&tick_val, label)) in env
                 .solved
                 .domain
                 .ticks
                 .iter()
                 .zip(env.solved.formatted_ticks.iter())
+                .enumerate()
             {
                 let y = env.value_scale.map(tick_val)?;
-                primitives.push(ChartPrimitive::Text(ChartText {
-                    content: label.clone(),
-                    position: Point { x: tick_x, y },
-                    anchor: ChartTextAnchor::End,
-                    baseline: ChartTextBaseline::CapCenter,
-                    size: typo.tick_size,
-                    weight: TICK_WEIGHT,
-                    italic: false,
-                    tnum: true,
-                    color: env.theme.muted_label_color,
-                }));
-            }
-
-            let cat_y = pt_from_f64("category.y", bottom + env.spacing.tick_gap)?;
-            for (idx, cat) in env.spec.categories.iter().enumerate() {
-                if let Some(cx) = env.category_scale.center(idx) {
-                    primitives.push(ChartPrimitive::Text(ChartText {
-                        content: cat.clone(),
-                        position: Point { x: cx, y: cat_y },
-                        anchor: ChartTextAnchor::Middle,
-                        baseline: ChartTextBaseline::Hanging,
-                        size: typo.tick_size,
-                        weight: TICK_WEIGHT,
-                        italic: false,
-                        tnum: false,
-                        color: env.theme.label_color,
-                    }));
-                }
-            }
-
-            if let Some(axis_label) = active_axis_label {
-                let label_y = env.spacing.pad_outer + env.metrics.top_legend_h;
-                primitives.push(ChartPrimitive::Text(ChartText {
-                    content: axis_label.to_owned(),
-                    position: Point {
-                        x: plot_box.x(),
-                        y: pt_from_f64("axis_label.y", label_y)?,
-                    },
-                    anchor: ChartTextAnchor::Start,
-                    baseline: ChartTextBaseline::Hanging,
-                    size: typo.axis_label_size,
-                    weight: AXIS_LABEL_WEIGHT,
-                    italic: false,
-                    tnum: false,
-                    color: env.theme.muted_label_color,
-                }));
-            }
-        }
-        ChartOrientation::Horizontal => {
-            let tick_y = pt_from_f64("tick.y", bottom + env.spacing.tick_gap)?;
-            for (&tick_val, label) in env
-                .solved
-                .domain
-                .ticks
-                .iter()
-                .zip(env.solved.formatted_ticks.iter())
-            {
-                let x = env.value_scale.map(tick_val)?;
-                primitives.push(ChartPrimitive::Text(ChartText {
-                    content: label.clone(),
-                    position: Point { x, y: tick_y },
-                    anchor: ChartTextAnchor::Middle,
-                    baseline: ChartTextBaseline::Hanging,
-                    size: typo.tick_size,
-                    weight: TICK_WEIGHT,
-                    italic: false,
-                    tnum: true,
-                    color: env.theme.muted_label_color,
-                }));
-            }
-
-            let cat_x = pt_from_f64("category.x", px - env.spacing.tick_gap)?;
-            for (idx, cat) in env.spec.categories.iter().enumerate() {
-                if let Some(cy) = env.category_scale.center(idx) {
-                    primitives.push(ChartPrimitive::Text(ChartText {
-                        content: cat.clone(),
-                        position: Point { x: cat_x, y: cy },
+                push_frame_text(
+                    primitives,
+                    label_boxes,
+                    ChartText {
+                        content: label.clone(),
+                        position: Point { x: tick_x, y },
                         anchor: ChartTextAnchor::End,
                         baseline: ChartTextBaseline::CapCenter,
                         size: typo.tick_size,
                         weight: TICK_WEIGHT,
                         italic: false,
+                        tnum: true,
+                        color: env.theme.muted_label_color,
+                    },
+                    env.metrics.value_tick_metrics.get(idx).copied(),
+                )?;
+            }
+
+            let cat_y = pt_from_f64("category.y", bottom + env.spacing.tick_gap)?;
+            for (idx, cat) in env.spec.categories.iter().enumerate() {
+                if let Some(cx) = env.category_scale.center(idx) {
+                    push_frame_text(
+                        primitives,
+                        label_boxes,
+                        ChartText {
+                            content: cat.clone(),
+                            position: Point { x: cx, y: cat_y },
+                            anchor: ChartTextAnchor::Middle,
+                            baseline: ChartTextBaseline::Hanging,
+                            size: typo.tick_size,
+                            weight: TICK_WEIGHT,
+                            italic: false,
+                            tnum: false,
+                            color: env.theme.label_color,
+                        },
+                        env.metrics.category_metrics.get(idx).copied(),
+                    )?;
+                }
+            }
+
+            if let Some(axis_label) = active_axis_label {
+                let label_y = env.spacing.pad_outer + env.metrics.top_legend_h;
+                push_frame_text(
+                    primitives,
+                    label_boxes,
+                    ChartText {
+                        content: axis_label.to_owned(),
+                        position: Point {
+                            x: plot_box.x(),
+                            y: pt_from_f64("axis_label.y", label_y)?,
+                        },
+                        anchor: ChartTextAnchor::Start,
+                        baseline: ChartTextBaseline::Hanging,
+                        size: typo.axis_label_size,
+                        weight: AXIS_LABEL_WEIGHT,
+                        italic: false,
                         tnum: false,
-                        color: env.theme.label_color,
-                    }));
+                        color: env.theme.muted_label_color,
+                    },
+                    env.metrics.axis_label_metric,
+                )?;
+            }
+        }
+        ChartOrientation::Horizontal => {
+            let tick_y = pt_from_f64("tick.y", bottom + env.spacing.tick_gap)?;
+            for (idx, (&tick_val, label)) in env
+                .solved
+                .domain
+                .ticks
+                .iter()
+                .zip(env.solved.formatted_ticks.iter())
+                .enumerate()
+            {
+                let x = env.value_scale.map(tick_val)?;
+                push_frame_text(
+                    primitives,
+                    label_boxes,
+                    ChartText {
+                        content: label.clone(),
+                        position: Point { x, y: tick_y },
+                        anchor: ChartTextAnchor::Middle,
+                        baseline: ChartTextBaseline::Hanging,
+                        size: typo.tick_size,
+                        weight: TICK_WEIGHT,
+                        italic: false,
+                        tnum: true,
+                        color: env.theme.muted_label_color,
+                    },
+                    env.metrics.value_tick_metrics.get(idx).copied(),
+                )?;
+            }
+
+            let cat_x = pt_from_f64("category.x", px - env.spacing.tick_gap)?;
+            for (idx, cat) in env.spec.categories.iter().enumerate() {
+                if let Some(cy) = env.category_scale.center(idx) {
+                    push_frame_text(
+                        primitives,
+                        label_boxes,
+                        ChartText {
+                            content: cat.clone(),
+                            position: Point { x: cat_x, y: cy },
+                            anchor: ChartTextAnchor::End,
+                            baseline: ChartTextBaseline::CapCenter,
+                            size: typo.tick_size,
+                            weight: TICK_WEIGHT,
+                            italic: false,
+                            tnum: false,
+                            color: env.theme.label_color,
+                        },
+                        env.metrics.category_metrics.get(idx).copied(),
+                    )?;
                 }
             }
 
@@ -1214,17 +1293,22 @@ fn emit_axis_labels_and_ticks(
                     + env.spacing.tick_gap
                     + env.metrics.value_tick_h
                     + env.spacing.axis_label_gap;
-                primitives.push(ChartPrimitive::Text(ChartText {
-                    content: axis_label.to_owned(),
-                    position: point_from_f64("axis_label", label_x, label_y)?,
-                    anchor: ChartTextAnchor::Middle,
-                    baseline: ChartTextBaseline::Hanging,
-                    size: typo.axis_label_size,
-                    weight: AXIS_LABEL_WEIGHT,
-                    italic: false,
-                    tnum: false,
-                    color: env.theme.muted_label_color,
-                }));
+                push_frame_text(
+                    primitives,
+                    label_boxes,
+                    ChartText {
+                        content: axis_label.to_owned(),
+                        position: point_from_f64("axis_label", label_x, label_y)?,
+                        anchor: ChartTextAnchor::Middle,
+                        baseline: ChartTextBaseline::Hanging,
+                        size: typo.axis_label_size,
+                        weight: AXIS_LABEL_WEIGHT,
+                        italic: false,
+                        tnum: false,
+                        color: env.theme.muted_label_color,
+                    },
+                    env.metrics.axis_label_metric,
+                )?;
             }
         }
     }
@@ -1236,6 +1320,7 @@ struct LegendRenderEnv<'a> {
     entries: &'a [LegendEntry],
     loc: ChartLegendLoc,
     grid: &'a LegendGridLayout,
+    label_metrics: &'a [TextBoxMetrics],
     plot_box: Rect,
     viewport: ChartViewport,
     card_box: Option<Rect>,
@@ -1246,22 +1331,23 @@ struct LegendRenderEnv<'a> {
 
 fn emit_legend(
     primitives: &mut Vec<ChartPrimitive>,
+    external_boxes: &mut Vec<Rect>,
     env: &LegendRenderEnv<'_>,
 ) -> Result<(), ChartError> {
     if env.entries.is_empty() || env.loc == ChartLegendLoc::None {
         return Ok(());
     }
 
-    let (origin_x, origin_y) = match env.loc {
+    let (origin_x, origin_y, collect_external) = match env.loc {
         ChartLegendLoc::Top => {
             let x = external_legend_origin_x(env.grid, env.plot_box, env.spacing);
-            (x, env.spacing.pad_outer)
+            (x, env.spacing.pad_outer, true)
         }
         ChartLegendLoc::Bottom => {
             let x = external_legend_origin_x(env.grid, env.plot_box, env.spacing);
             let vh = f64::from(env.viewport.height().get());
             let y = (vh - env.spacing.pad_outer - env.grid.total_height).max(0.0);
-            (x, y)
+            (x, y, true)
         }
         ChartLegendLoc::UpperLeft
         | ChartLegendLoc::UpperRight
@@ -1286,6 +1372,7 @@ fn emit_legend(
             (
                 f64::from(card.x().get()) + env.spacing.legend_card_pad_x,
                 f64::from(card.y().get()) + env.spacing.legend_card_pad_y,
+                false,
             )
         }
         ChartLegendLoc::None => return Ok(()),
@@ -1309,12 +1396,40 @@ fn emit_legend(
         let row_top = origin_y + (row as f64) * (env.grid.row_height + env.spacing.legend_row_gap);
         let center_y = row_top + 0.5 * env.grid.row_height;
 
-        emit_legend_swatch(primitives, entry, entry_x, center_y, env.theme)?;
+        let [sw_l, sw_t, sw_r, sw_b] =
+            emit_legend_swatch(primitives, entry, entry_x, center_y, env.theme)?;
 
         let label_x = entry_x + swatch_width(entry.swatch) + SWATCH_LABEL_GAP_PT;
+        let label_pos = point_from_f64("legend.label", label_x, center_y)?;
+        if collect_external {
+            let (mut l, mut t, mut r, mut b) = (sw_l, sw_t, sw_r, sw_b);
+            if let Some(&metric) = env.label_metrics.get(idx) {
+                let text_box = chart_text_aabb(
+                    label_pos,
+                    ChartTextAnchor::Start,
+                    ChartTextBaseline::CapCenter,
+                    metric,
+                )?;
+                let tl = f64::from(text_box.x().get());
+                let tt = f64::from(text_box.y().get());
+                let tr = tl + f64::from(text_box.width().get());
+                let tb = tt + f64::from(text_box.height().get());
+                l = l.min(tl);
+                t = t.min(tt);
+                r = r.max(tr);
+                b = b.max(tb);
+            }
+            external_boxes.push(Rect::new(
+                pt_from_f64("external_legend.x", l)?,
+                pt_from_f64("external_legend.y", t)?,
+                pt_non_neg_from_f64("external_legend.width", (r - l).max(0.0))?,
+                pt_non_neg_from_f64("external_legend.height", (b - t).max(0.0))?,
+            )?);
+        }
+
         primitives.push(ChartPrimitive::Text(ChartText {
             content: entry.label.clone(),
-            position: point_from_f64("legend.label", label_x, center_y)?,
+            position: label_pos,
             anchor: ChartTextAnchor::Start,
             baseline: ChartTextBaseline::CapCenter,
             size: env.legend_size,
@@ -1344,7 +1459,7 @@ fn emit_legend_swatch(
     x: f64,
     center_y: f64,
     theme: &ChartTheme,
-) -> Result<(), ChartError> {
+) -> Result<[f64; 4], ChartError> {
     match entry.swatch {
         LegendSwatch::Box => {
             let half = 0.5 * SWATCH_BOX_SIZE_PT;
@@ -1360,6 +1475,7 @@ fn emit_legend_swatch(
                 fill: Some(entry.color),
                 stroke: None,
             });
+            Ok([x, center_y - half, x + SWATCH_BOX_SIZE_PT, center_y + half])
         }
         LegendSwatch::Band => {
             let half = 0.5 * SWATCH_BAND_HEIGHT_PT;
@@ -1375,6 +1491,12 @@ fn emit_legend_swatch(
                 fill: Some(entry.color),
                 stroke: None,
             });
+            Ok([
+                x,
+                center_y - half,
+                x + SWATCH_BAND_WIDTH_PT,
+                center_y + half,
+            ])
         }
         LegendSwatch::Line { style, marker } => {
             primitives.push(ChartPrimitive::Line {
@@ -1386,7 +1508,7 @@ fn emit_legend_swatch(
                     style,
                 },
             });
-            if let Some(shape) = marker {
+            let half_h = if let Some(shape) = marker {
                 let halo = ChartStroke {
                     color: theme.marker_halo_color,
                     width: pt_non_neg_from_f64("swatch.halo_width", SWATCH_LINE_HALO_STROKE_PT)?,
@@ -1399,10 +1521,19 @@ fn emit_legend_swatch(
                     entry.color,
                     Some(halo),
                 )?);
-            }
+                (SWATCH_LINE_MARKER_RADIUS_PT + 0.5 * SWATCH_LINE_HALO_STROKE_PT)
+                    .max(0.5 * SWATCH_LINE_STROKE_PT)
+            } else {
+                0.5 * SWATCH_LINE_STROKE_PT
+            };
+            Ok([
+                x,
+                center_y - half_h,
+                x + SWATCH_LINE_WIDTH_PT,
+                center_y + half_h,
+            ])
         }
     }
-    Ok(())
 }
 
 fn format_chart_too_small_message(

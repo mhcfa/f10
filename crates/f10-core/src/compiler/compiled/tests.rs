@@ -346,7 +346,7 @@ fn compiled_new_sorts_unsorted_diagnostics_and_handles_warnings_and_doc_level_di
     });
     let validated = ingest_json(&serde_json::to_string(&spec).unwrap()).unwrap();
     let bound = bind_document(&validated, &fonts, &images).unwrap();
-    let layout_out = layout_document(&bound, &fonts);
+    let layout_out = layout_document(&bound, &fonts).unwrap();
 
     let unsorted = vec![
         Diagnostic {
@@ -2284,5 +2284,187 @@ fn collapsed_box_with_max_width_caps_carried_horizontal_avail() {
     assert!(
         row3.contains("| slack: +360pt v, +30pt h"),
         "expected +360pt v, +30pt h (bounded by cell width 100), got: {row3}"
+    );
+}
+
+#[test]
+fn s20_scenario_7_chart_markdown_layout_plot_box_inline_badges_and_diagnostics() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    let mut themes = standard_themes();
+    themes["light"]["chart"] = json!({
+        "fontRole": "sans",
+        "series": ["accent", "#10b981"],
+        "actualColor": "accent",
+        "forecastColor": "#93c5fd",
+        "axisColor": "border",
+        "gridColor": "#e2e8f0",
+        "labelColor": "ink",
+        "mutedLabelColor": "muted",
+        "forecastZoneFill": "#f1f5f9b4",
+        "legendCardFill": "#ffffffeb",
+        "legendCardBorder": "border",
+        "calloutFill": "bg",
+        "referenceLineColor": "muted",
+        "markerHaloColor": "bg",
+        "compactThresholds": { "narrowWidth": 300.0, "shortHeight": 190.0 },
+        "minPlotSize": { "width": 80.0, "height": 50.0 },
+        "typography": {
+            "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+            "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+        }
+    });
+
+    // 1. Valid chart document: prints `chart` [x,y WxHpt] | timelineBars | plotBox: WpxHppt and zero diagnostics.
+    let valid_spec = json!({
+        "metadata": { "title": "Chart Overview" },
+        "defaultPageSize": { "width": 440.0, "height": 260.0 },
+        "themes": themes.clone(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "valid-chart",
+            "root": {
+                "type": "box",
+                "padding": { "top": 10.0, "right": 10.0, "bottom": 10.0, "left": 10.0 },
+                "child": {
+                    "type": "chart",
+                    "spec": {
+                        "type": "timelineBars",
+                        "categories": ["FY22", "FY23", "FY24E", "FY25E"],
+                        "values": [120.0, 145.0, 180.0, 215.0],
+                        "forecastStart": 2,
+                        "valueFmt": "${:.0f}M"
+                    }
+                }
+            }
+        }]
+    });
+    let valid_compiled = compile_value(&valid_spec, &fonts, &images);
+    assert!(valid_compiled.summary().can_emit_pdf);
+    assert_eq!(valid_compiled.summary().error_count, 0);
+    let valid_md = valid_compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+    let valid_md_2 = valid_compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+    assert_eq!(valid_md, valid_md_2);
+    assert!(valid_md.contains("Emit PDF: ok"));
+    assert!(!valid_md.contains("## Diagnostics"));
+    let chart_line = valid_md
+        .lines()
+        .find(|line| line.contains("`chart` [10,10 420x240pt]"))
+        .unwrap_or_else(|| panic!("expected chart line in:\n{valid_md}"));
+    assert!(
+        chart_line.contains("| timelineBars | plotBox: ") && chart_line.ends_with("pt"),
+        "unexpected valid chart markdown line: {chart_line}"
+    );
+
+    // 2. Failing chart document with CHART_TOO_SMALL, CHART_LABEL_COLLISION, and UNBOUNDED_SIZE.
+    let failing_spec = json!({
+        "metadata": { "title": "Failing Charts" },
+        "defaultPageSize": { "width": 400.0, "height": 260.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "too-small",
+                "root": {
+                    "type": "box",
+                    "width": 95.0,
+                    "height": 65.0,
+                    "child": {
+                        "type": "chart",
+                        "label": "tiny-chart",
+                        "spec": {
+                            "type": "timelineBars",
+                            "categories": ["FY22", "FY23"],
+                            "values": [100.0, 140.0]
+                        }
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "collision",
+                "root": {
+                    "type": "box",
+                    "width": 180.0,
+                    "height": 160.0,
+                    "child": {
+                        "type": "chart",
+                        "label": "crowded-chart",
+                        "spec": {
+                            "type": "timelineBars",
+                            "categories": ["A", "B", "C", "D", "E", "F", "G", "H"],
+                            "values": [123456.0, 123456.0, 123456.0, 123456.0, 123456.0, 123456.0, 123456.0, 123456.0],
+                            "valueFmt": "${:,.2f}",
+                            "legendLoc": "none"
+                        }
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "unbounded",
+                "root": {
+                    "type": "stack",
+                    "children": [{
+                        "node": {
+                            "type": "chart",
+                            "label": "unbounded-chart",
+                            "spec": {
+                                "type": "timelineBars",
+                                "categories": ["Q1", "Q2"],
+                                "values": [10.0, 20.0]
+                            }
+                        }
+                    }]
+                }
+            }
+        ]
+    });
+    let failing_compiled = compile_value(&failing_spec, &fonts, &images);
+    assert!(!failing_compiled.summary().can_emit_pdf);
+    assert_eq!(failing_compiled.summary().error_count, 3);
+    let failing_md = failing_compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+    assert!(failing_md.contains("Emit PDF: blocked"));
+    assert!(failing_md.contains("## Diagnostics"));
+    assert!(failing_md.contains("`CHART_TOO_SMALL`"));
+    assert!(failing_md.contains("`CHART_LABEL_COLLISION`"));
+    assert!(failing_md.contains("`UNBOUNDED_SIZE`"));
+
+    let tiny_line = failing_md
+        .lines()
+        .find(|line| line.contains("`chart` (`tiny-chart`)"))
+        .expect("expected tiny-chart line");
+    assert!(
+        tiny_line.contains("| timelineBars | plotBox: ")
+            && tiny_line.contains("| !CHART_TOO_SMALL")
+    );
+
+    let crowded_line = failing_md
+        .lines()
+        .find(|line| line.contains("`chart` (`crowded-chart`)"))
+        .expect("expected crowded-chart line");
+    assert!(
+        crowded_line.contains("| timelineBars | plotBox: ")
+            && crowded_line.contains("| !CHART_LABEL_COLLISION")
+    );
+
+    let unbounded_line = failing_md
+        .lines()
+        .find(|line| line.contains("`chart` (`unbounded-chart`)"))
+        .expect("expected unbounded-chart line");
+    assert!(
+        unbounded_line.contains("| timelineBars | plotBox: 0x0pt")
+            && unbounded_line.contains("| !UNBOUNDED_SIZE")
+            && !unbounded_line.contains("!CHART_TOO_SMALL"),
+        "unexpected unbounded chart line: {unbounded_line}"
     );
 }

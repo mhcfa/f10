@@ -34,6 +34,8 @@ export const ERROR_CODES = [
   "EMIT_BLOCKED",
   "PDF_EMIT_FAILED",
   "INVALID_PAGE_SELECTOR",
+  "MISSING_CHART_THEME",
+  "INVALID_CHART",
 ] as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[number];

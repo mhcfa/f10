@@ -2807,3 +2807,148 @@ fn s12_scenario_2_table_styles_binding_scoped_themes_static_tokens_and_lazy_link
     assert_eq!(page1_tbl.rows[0].cells[0].runs[0].text, "App A-1 <- 1");
     assert!(page1_tbl.rows[0].cells[0].links.is_empty());
 }
+
+#[test]
+fn s20_scenario_3_pass2_scoped_chart_theme_and_color_override_binding() {
+    use crate::charts::ChartRenderSpec;
+    use std::sync::Arc;
+
+    let fonts = default_latin_fonts();
+    let mut doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "id": "charts",
+            "root": {
+                "type": "stack",
+                "gap": 12.0,
+                "children": [
+                    {
+                        "node": {
+                            "type": "chart",
+                            "label": "light-chart",
+                            "spec": {
+                                "type": "timelineBars",
+                                "categories": ["FY23", "FY24E"],
+                                "values": [100.0, 130.0],
+                                "forecastStart": 1
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "theme": "dark",
+                            "child": {
+                                "type": "chart",
+                                "label": "dark-chart",
+                                "spec": {
+                                    "type": "timelineBars",
+                                    "categories": ["FY23", "FY24E"],
+                                    "values": [100.0, 130.0],
+                                    "forecastStart": 1,
+                                    "actualColor": "darkOnly",
+                                    "forecastColor": "#38bdf8cc",
+                                    "legendLoc": "upperLeft"
+                                }
+                            }
+                        }
+                    }
+                ]
+            }
+        }
+    ]));
+
+    doc["themes"]["light"]["chart"] = json!({
+        "fontRole": "sans",
+        "series": ["accent", "#10b981"],
+        "actualColor": "accent",
+        "forecastColor": "#93c5fd",
+        "axisColor": "border",
+        "gridColor": "lightOnly",
+        "labelColor": "ink",
+        "mutedLabelColor": "muted",
+        "forecastZoneFill": "#f1f5f9b4",
+        "legendCardFill": "#ffffffeb",
+        "legendCardBorder": "border",
+        "calloutFill": "bg",
+        "referenceLineColor": "muted",
+        "markerHaloColor": "bg",
+        "compactThresholds": { "narrowWidth": 300.0, "shortHeight": 190.0 },
+        "minPlotSize": { "width": 80.0, "height": 50.0 },
+        "typography": {
+            "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+            "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+        }
+    });
+    doc["themes"]["dark"]["chart"] = json!({
+        "fontRole": "mono",
+        "series": ["darkOnly", "#fbbf24"],
+        "actualColor": "ink",
+        "forecastColor": "darkOnly",
+        "axisColor": "border",
+        "gridColor": "border",
+        "labelColor": "ink",
+        "mutedLabelColor": "#94a3b8",
+        "forecastZoneFill": "#1e293b99",
+        "legendCardFill": "#0f172ae6",
+        "legendCardBorder": "border",
+        "calloutFill": "bg",
+        "referenceLineColor": "#94a3b8",
+        "markerHaloColor": "bg",
+        "compactThresholds": { "narrowWidth": 280.0, "shortHeight": 170.0 },
+        "minPlotSize": { "width": 70.0, "height": 45.0 },
+        "typography": {
+            "regular": { "tickSize": 8.0, "axisLabelSize": 8.5, "valueSize": 8.0, "legendSize": 8.0 },
+            "compact": { "tickSize": 6.5, "axisLabelSize": 7.0, "valueSize": 6.5, "legendSize": 6.5 }
+        }
+    });
+
+    let bound_a = bind_value(&doc, &fonts).unwrap();
+    let bound_b = bind_value(&doc, &fonts).unwrap();
+    assert_eq!(bound_a, bound_b);
+
+    let light_theme_chart = bound_a.themes["light"]
+        .chart
+        .as_ref()
+        .expect("light BoundTheme.chart");
+    let dark_theme_chart = bound_a.themes["dark"]
+        .chart
+        .as_ref()
+        .expect("dark BoundTheme.chart");
+
+    // NodeIds: 0=stack, 1=light-chart, 2=dark-box, 3=dark-chart.
+    let BoundNode::Chart(light_chart) = &bound_a.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected BoundNode::Chart at node 1");
+    };
+    assert!(Arc::ptr_eq(&light_chart.theme, light_theme_chart));
+    assert_eq!(
+        light_chart.theme.font_families,
+        vec!["Instrument Sans".to_owned()]
+    );
+    assert_eq!(light_chart.theme.actual_color, rgba(0x25, 0x63, 0xeb, 0xff));
+    assert_eq!(light_chart.theme.label_color, rgba(0x11, 0x18, 0x27, 0xff));
+    let ChartRenderSpec::TimelineBars(ref light_tb) = light_chart.spec;
+    assert_eq!(light_tb.actual_color, None);
+    assert_eq!(light_tb.forecast_color, None);
+
+    let BoundNode::Chart(dark_chart) = &bound_a.node(NodeId::new(3)).unwrap().kind else {
+        panic!("expected BoundNode::Chart at node 3");
+    };
+    assert!(Arc::ptr_eq(&dark_chart.theme, dark_theme_chart));
+    assert_eq!(
+        dark_chart.theme.font_families,
+        vec!["IBM Plex Mono".to_owned()]
+    );
+    assert_eq!(dark_chart.theme.label_color, rgba(0xf8, 0xfa, 0xfc, 0xff));
+    assert_eq!(dark_chart.theme.callout_fill, rgba(0x0f, 0x17, 0x2a, 0xff));
+    assert_eq!(dark_chart.theme.min_plot_size.width, pt(70.0));
+    let ChartRenderSpec::TimelineBars(ref dark_tb) = dark_chart.spec;
+    // `actualColor: "darkOnly"` resolves against `dark.colors["darkOnly"]` (#22c55e in two_theme_base_doc),
+    // `forecastColor: "#38bdf8cc"` resolves to concrete RGBA with alpha 0xcc.
+    assert_eq!(dark_tb.actual_color, Some(rgba(0x22, 0xc5, 0x5e, 0xff)));
+    assert_eq!(dark_tb.forecast_color, Some(rgba(0x38, 0xbd, 0xf8, 0xcc)));
+    assert_eq!(
+        dark_tb.legend_loc,
+        Some(crate::spec::ChartLegendLoc::UpperLeft)
+    );
+}

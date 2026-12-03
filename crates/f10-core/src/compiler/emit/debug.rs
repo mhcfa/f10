@@ -21,7 +21,7 @@ use crate::compiler::bind::{
     BoundDocument, BoundIndexedNode, BoundNode, BoundPage, BoundStrokeSide,
 };
 use crate::compiler::emit::pdf::{
-    GlyphRunDrawArgs, PageBodyEmitArgs, PreparedPdfDocument, draw_line_segment,
+    GlyphRunDrawArgs, PageBodyEmitArgs, PreparedPdfDocument, SharedTextShaper, draw_line_segment,
     draw_shaped_glyph_run, make_stroke, paint_page_body, prepare_pdf_document, rounded_rect_path,
     solid_fill,
 };
@@ -29,8 +29,9 @@ use crate::compiler::ingest::{ValidatedGridItems, ValidatedSlotSize};
 use crate::compiler::inspect::{
     AvailSize, CollapsedNode, DebugPdfOptions, OVERFLOW_THRESHOLD_PT, SLACK_THRESHOLD_PT,
     SelectedPages, WrapperDisplay, bound_node_kind_str, collect_node_diag_codes,
-    diagnostic_code_str, format_positive_delta, laid_out_box_inner_rect, laid_out_grid_payload,
-    normalize_inline, resolve_box_inner_bounds, resolve_collapsed_node, resolve_selected_pages,
+    diagnostic_code_str, format_positive_delta, laid_out_box_inner_rect, laid_out_chart_scene,
+    laid_out_grid_payload, normalize_inline, resolve_box_inner_bounds, resolve_collapsed_node,
+    resolve_selected_pages,
 };
 use crate::compiler::layout::{
     LaidOutDocument, LaidOutGridItemPlacement, LaidOutGridRows, LaidOutNode, LaidOutPage,
@@ -160,6 +161,12 @@ const COLOR_LEAF: Rgba = Rgba {
     g: 0x74,
     b: 0x8B,
     a: 90,
+};
+const COLOR_CHART_PLOT_BOX: Rgba = Rgba {
+    r: 0x0D,
+    g: 0x94,
+    b: 0x88,
+    a: 165,
 };
 const COLOR_OVERFLOW_FILL: Rgba = Rgba {
     r: 0xEF,
@@ -658,6 +665,7 @@ pub(super) fn emit_debug_pdf(
                 doc,
                 layout,
                 fonts,
+                shaper: SharedTextShaper::Borrowed(&shaper),
                 bound_page,
                 laid_out_page,
                 surface: &mut surface,
@@ -1213,7 +1221,11 @@ impl OverlayCollector<'_> {
                     });
                 }
             }
-            BoundNode::Text(_) | BoundNode::List(_) | BoundNode::Table(_) | BoundNode::Image(_) => {
+            BoundNode::Text(_)
+            | BoundNode::List(_)
+            | BoundNode::Table(_)
+            | BoundNode::Image(_)
+            | BoundNode::Chart(_) => {
                 if (bound.label.is_some() || is_expanded_wrappers(self.wrappers))
                     && let Some(r) = node_rect_opt
                 {
@@ -1223,6 +1235,22 @@ impl OverlayCollector<'_> {
                         weight: 0.4,
                         style: StrokeStyle::Solid,
                     });
+                }
+                if let Some(scene) = laid_out_chart_scene(&laid_out.kind) {
+                    let pb_x = rx + f64::from(scene.plot_box.x().get());
+                    let pb_y = ry + f64::from(scene.plot_box.y().get());
+                    let pb_w = f64::from(scene.plot_box.width().get());
+                    let pb_h = f64::from(scene.plot_box.height().get());
+                    if let Some(pb_rect) =
+                        F32Rect::from_ltrb_f64(pb_x, pb_y, pb_x + pb_w, pb_y + pb_h)
+                    {
+                        self.out.structure.push(StructureOverlay::RectStroke {
+                            rect: pb_rect,
+                            color: COLOR_CHART_PLOT_BOX,
+                            weight: 0.5,
+                            style: StrokeStyle::Dashed,
+                        });
+                    }
                 }
                 let avail_h = enclosing_avail.map_or(rh, |a| a.height);
                 let slack_v = avail_h - f64::from(content_size.height().get());
@@ -1526,6 +1554,7 @@ impl OverlayCollector<'_> {
             | BoundNode::List(_)
             | BoundNode::Table(_)
             | BoundNode::Image(_)
+            | BoundNode::Chart(_)
             | BoundNode::Rule(_) => {}
         }
     }
@@ -1780,6 +1809,7 @@ fn is_empty_flex_spacer(doc: &BoundDocument, node_id: NodeId, axis: FlexAxis) ->
         | BoundNode::List(_)
         | BoundNode::Table(_)
         | BoundNode::Image(_)
+        | BoundNode::Chart(_)
         | BoundNode::Rule(_) => false,
     }
 }

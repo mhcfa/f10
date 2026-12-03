@@ -1,5 +1,6 @@
 //! Pass 1 ingest output: validated, `NodeId`-indexed internal AST.
 
+pub(crate) mod chart;
 pub(crate) mod table;
 mod url;
 mod validate;
@@ -11,6 +12,7 @@ use std::num::NonZeroU32;
 
 use indexmap::IndexMap;
 
+use crate::compiler::ingest::chart::{ValidatedChart, ValidatedChartTheme};
 use crate::compiler::ingest::table::{ValidatedTable, ValidatedTableStyle};
 use crate::error::F10Error;
 use crate::geometry::{Pt, Size};
@@ -90,13 +92,14 @@ pub(crate) struct ValidatedMetadata {
     pub keywords: Vec<String>,
 }
 
-/// Validated theme entry with parsed RGBA colors, non-empty font stacks, text styles, and table styles.
+/// Validated theme entry with parsed RGBA colors, non-empty font stacks, text styles, table styles, and optional chart theme.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ValidatedTheme {
     pub colors: IndexMap<ColorId, Rgba>,
     pub fonts: IndexMap<FontRoleId, Vec<String>>,
     pub text_styles: IndexMap<TextStyleId, ValidatedTextStyle>,
     pub table_styles: IndexMap<TableStyleId, ValidatedTableStyle>,
+    pub chart: Option<ValidatedChartTheme>,
 }
 
 /// Validated named text style.
@@ -176,6 +179,7 @@ pub(crate) enum ValidatedNode {
     List(ValidatedList),
     Table(ValidatedTable),
     Image(ValidatedImage),
+    Chart(ValidatedChart),
     Rule(ValidatedRule),
 }
 

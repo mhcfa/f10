@@ -119,6 +119,8 @@ pub(crate) const fn error_code_str(code: ErrorCode) -> &'static str {
         ErrorCode::EmitBlocked => "EMIT_BLOCKED",
         ErrorCode::PdfEmitFailed => "PDF_EMIT_FAILED",
         ErrorCode::InvalidPageSelector => "INVALID_PAGE_SELECTOR",
+        ErrorCode::MissingChartTheme => "MISSING_CHART_THEME",
+        ErrorCode::InvalidChart => "INVALID_CHART",
     }
 }
 
@@ -165,7 +167,11 @@ mod tests {
             ErrorCode::EmitBlocked,
             ErrorCode::PdfEmitFailed,
             ErrorCode::InvalidPageSelector,
+            ErrorCode::MissingChartTheme,
+            ErrorCode::InvalidChart,
         ];
+
+        assert_eq!(all_codes.len(), 34);
 
         for code in all_codes {
             let expected = match serde_json::to_value(code) {

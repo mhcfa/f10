@@ -7,9 +7,11 @@ pub(crate) mod table;
 mod tests;
 
 use std::num::NonZeroU32;
+use std::sync::Arc;
 
 use indexmap::IndexMap;
 
+use crate::charts::{ChartRenderSpec, ChartTheme};
 use crate::compiler::bind::table::{BoundTable, BoundTableStyle};
 use crate::compiler::ingest::{
     ValidatedDocument, ValidatedEdges, ValidatedGradientPoint, ValidatedGrid, ValidatedLayer,
@@ -141,13 +143,14 @@ impl BoundDocument {
     }
 }
 
-/// Bound theme entry with concrete colors, interned font stacks, bound text styles, and bound table styles.
+/// Bound theme entry with concrete colors, interned font stacks, bound text styles, bound table styles, and optional chart theme.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct BoundTheme {
     pub colors: IndexMap<ColorId, Rgba>,
     pub fonts: IndexMap<FontRoleId, FontStackId>,
     pub text_styles: IndexMap<TextStyleId, BoundTextStyle>,
     pub table_styles: IndexMap<TableStyleId, BoundTableStyle>,
+    pub chart: Option<Arc<ChartTheme>>,
 }
 
 /// Bound named text style with resolved `FontStackId` and concrete `Rgba` colors.
@@ -244,7 +247,15 @@ pub(crate) enum BoundNode {
     List(BoundList),
     Table(BoundTable),
     Image(BoundImage),
+    Chart(BoundChart),
     Rule(BoundRule),
+}
+
+/// Bound `chart` leaf pairing resolved theme (`Arc<ChartTheme>`) and preset specification.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct BoundChart {
+    pub theme: Arc<ChartTheme>,
+    pub spec: ChartRenderSpec,
 }
 
 /// Bound `image` leaf referencing an interned `BoundImageAsset`.

@@ -10,6 +10,7 @@ use std::num::NonZeroU32;
 use indexmap::IndexSet;
 use serde::{Deserialize, Serialize};
 
+use crate::charts::ChartScene;
 use crate::compiler::bind::{BoundBox, BoundDocument, BoundIndexedNode, BoundNode};
 use crate::compiler::layout::{LaidOutDocument, LaidOutGrid, LaidOutNode, LaidOutNodeKind};
 use crate::diagnostic::{Diagnostic, DiagnosticCode, Severity};
@@ -338,6 +339,7 @@ pub(crate) const fn bound_node_kind_str(kind: &BoundNode) -> &'static str {
         BoundNode::List(_) => "list",
         BoundNode::Table(_) => "table",
         BoundNode::Image(_) => "image",
+        BoundNode::Chart(_) => "chart",
         BoundNode::Rule(_) => "rule",
     }
 }
@@ -353,6 +355,7 @@ pub(crate) const fn laid_out_box_inner_rect(kind: &LaidOutNodeKind) -> Option<Re
         | LaidOutNodeKind::List(_)
         | LaidOutNodeKind::Table(_)
         | LaidOutNodeKind::Image { .. }
+        | LaidOutNodeKind::Chart(_)
         | LaidOutNodeKind::Rule => None,
     }
 }
@@ -363,6 +366,23 @@ pub(crate) const fn laid_out_grid_payload(kind: &LaidOutNodeKind) -> Option<&Lai
         LaidOutNodeKind::Box { .. }
         | LaidOutNodeKind::Stack
         | LaidOutNodeKind::Row
+        | LaidOutNodeKind::Layer
+        | LaidOutNodeKind::Text(_)
+        | LaidOutNodeKind::List(_)
+        | LaidOutNodeKind::Table(_)
+        | LaidOutNodeKind::Image { .. }
+        | LaidOutNodeKind::Chart(_)
+        | LaidOutNodeKind::Rule => None,
+    }
+}
+
+pub(crate) fn laid_out_chart_scene(kind: &LaidOutNodeKind) -> Option<&ChartScene> {
+    match kind {
+        LaidOutNodeKind::Chart(scene) => Some(scene),
+        LaidOutNodeKind::Box { .. }
+        | LaidOutNodeKind::Stack
+        | LaidOutNodeKind::Row
+        | LaidOutNodeKind::Grid(_)
         | LaidOutNodeKind::Layer
         | LaidOutNodeKind::Text(_)
         | LaidOutNodeKind::List(_)

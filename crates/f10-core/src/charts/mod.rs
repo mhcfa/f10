@@ -6,6 +6,7 @@ pub mod cartesian;
 pub mod scales;
 pub mod scene;
 pub mod theme;
+pub mod timeline_bars;
 
 #[cfg(test)]
 mod tests;
@@ -27,4 +28,8 @@ pub use scene::{
 pub use theme::{
     ChartCompactThresholds, ChartMinPlotSize, ChartTheme, ChartTypography, ChartTypographyScale,
     ResolvedChartViewport,
+};
+pub use timeline_bars::{
+    ChartRenderSpec, TIMELINE_BARS_BAND_PADDING, TimelineBarsInput, VALUE_LABEL_HEADROOM_FRACTION,
+    render_chart, render_timeline_bars,
 };
