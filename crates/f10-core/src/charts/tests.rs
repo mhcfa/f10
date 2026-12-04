@@ -3933,3 +3933,543 @@ fn callout_leader_prefers_crossing_series_segment_over_hard_text_label() {
         "callout leader ({start:?} -> {end:?}) must avoid crossing referenceLine label ({ref_rect:?})"
     );
 }
+
+#[test]
+fn reference_line_label_emits_callout_fill_backdrop_only_when_overlapping_series() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+
+    // Case A: Mid-height reference line across tall bars (reproduces portrait appendix exhibit).
+    let occluded = TimelineBarsInput {
+        categories: ["2026E", "2027E", "2028E", "2029E", "2030E", "2031E"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        values: vec![145.0, 218.0, 304.0, 246.0, 358.0, 224.0],
+        forecast_start: Some(0),
+        actual_color: None,
+        forecast_color: None,
+        actual_label: None,
+        forecast_label: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("${:,.0f}").unwrap()),
+        y_lim: None,
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![ChartMark::ReferenceLine(ReferenceLineMark {
+            value: 165.0,
+            label: Some("TLA maturity (2029)".to_owned()),
+            color: None,
+            line_style: Some(StrokeStyle::Dashed),
+        })],
+    };
+    let vp_wide_short = ChartViewport::new(pt(552.0), pt(120.0)).unwrap();
+    let out_occ = render_timeline_bars(&occluded, vp_wide_short, &theme, &shaper).unwrap();
+    assert!(
+        out_occ.diagnostics.is_empty(),
+        "expected 0 diagnostics, got {:?}",
+        out_occ.diagnostics
+    );
+    let label_idx = out_occ
+        .scene
+        .primitives
+        .iter()
+        .position(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "TLA maturity (2029)"))
+        .expect("expected referenceLine label text");
+    let ChartPrimitive::Text(ref_text) = &out_occ.scene.primitives[label_idx] else {
+        unreachable!();
+    };
+    let families: Vec<&str> = theme.font_families.iter().map(String::as_str).collect();
+    let measured = shaper.measure_text(
+        &ref_text.content,
+        &TextMeasureStyle {
+            families: &families,
+            size: ref_text.size,
+            weight: ref_text.weight,
+            italic: ref_text.italic,
+            letter_spacing: Pt::ZERO,
+            tnum: ref_text.tnum,
+        },
+    );
+    let text_rect = chart_text_aabb(
+        ref_text.position,
+        ref_text.anchor,
+        ref_text.baseline,
+        TextBoxMetrics::from_measured(&measured),
+    )
+    .unwrap();
+    assert!(
+        label_idx > 0,
+        "expected backdrop Rect immediately before occluded referenceLine label"
+    );
+    match &out_occ.scene.primitives[label_idx - 1] {
+        ChartPrimitive::Rect {
+            rect, fill, stroke, ..
+        } => {
+            assert_eq!(*fill, Some(theme.callout_fill));
+            assert_eq!(*stroke, None);
+            let pill = Aabb::from_rect(*rect);
+            let txt = Aabb::from_rect(text_rect);
+            assert!(
+                pill.left < txt.left
+                    && pill.right > txt.right
+                    && pill.top < txt.top
+                    && pill.bottom > txt.bottom,
+                "expected backdrop pill {pill:?} to strictly enclose label {txt:?}"
+            );
+        }
+        other => panic!(
+            "expected callout_fill backdrop Rect before occluded referenceLine label, got {other:?}"
+        ),
+    }
+
+    // Case B: Open-air reference line label must NOT emit a backdrop Rect.
+    let open_air = TimelineBarsInput {
+        categories: ["FY22", "FY23", "FY24", "FY25"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        values: vec![100.0, 120.0, 140.0, 420.0],
+        forecast_start: None,
+        actual_color: None,
+        forecast_color: None,
+        actual_label: None,
+        forecast_label: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("${:,.0f}").unwrap()),
+        y_lim: Some((0.0, 500.0)),
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![ChartMark::ReferenceLine(ReferenceLineMark {
+            value: 350.0,
+            label: Some("Open target".to_owned()),
+            color: None,
+            line_style: Some(StrokeStyle::Dashed),
+        })],
+    };
+    let vp_reg = ChartViewport::new(pt(420.0), pt(240.0)).unwrap();
+    let out_open = render_timeline_bars(&open_air, vp_reg, &theme, &shaper).unwrap();
+    assert!(out_open.diagnostics.is_empty());
+    let open_idx = out_open
+        .scene
+        .primitives
+        .iter()
+        .position(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "Open target"))
+        .expect("expected open-air referenceLine label");
+    let has_backdrop = open_idx > 0
+        && matches!(
+            &out_open.scene.primitives[open_idx - 1],
+            ChartPrimitive::Rect { fill, stroke: None, .. } if *fill == Some(theme.callout_fill)
+        );
+    assert!(
+        !has_backdrop,
+        "open-air referenceLine label must stay unboxed without a backdrop Rect"
+    );
+}
+
+#[test]
+fn reference_line_stroke_breaks_around_intersecting_bar_value_labels() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let ref_color = rgb(192, 57, 43);
+
+    // Reproduces 4:5 revenue chart where y=750 reference line passes directly through `$718`.
+    let spec = TimelineBarsInput {
+        categories: ["FY23", "FY24", "FY25", "FY26E", "FY27E", "FY28E"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        values: vec![540.0, 592.0, 646.0, 718.0, 801.0, 892.0],
+        forecast_start: Some(3),
+        actual_color: None,
+        forecast_color: None,
+        actual_label: None,
+        forecast_label: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("${:,.0f}").unwrap()),
+        y_lim: Some((0.0, 1000.0)),
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::Top),
+        legend_ncol: None,
+        marks: vec![
+            ChartMark::ReferenceLine(ReferenceLineMark {
+                value: 750.0,
+                label: Some("Prior plan".to_owned()),
+                color: Some(ref_color),
+                line_style: Some(StrokeStyle::Dashed),
+            }),
+            ChartMark::ReferenceLine(ReferenceLineMark {
+                value: 300.0,
+                label: None,
+                color: Some(rgb(15, 77, 146)),
+                line_style: Some(StrokeStyle::Dotted),
+            }),
+        ],
+    };
+    let vp = ChartViewport::new(pt(468.0), pt(260.0)).unwrap();
+    let out = render_timeline_bars(&spec, vp, &theme, &shaper).unwrap();
+    assert!(
+        out.diagnostics.is_empty(),
+        "expected 0 diagnostics, got {:?}",
+        out.diagnostics
+    );
+
+    let lbl_718 = out
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "$718" => Some(t),
+            _ => None,
+        })
+        .expect("expected `$718` bar value label");
+    let families: Vec<&str> = theme.font_families.iter().map(String::as_str).collect();
+    let measured = shaper.measure_text(
+        &lbl_718.content,
+        &TextMeasureStyle {
+            families: &families,
+            size: lbl_718.size,
+            weight: lbl_718.weight,
+            italic: lbl_718.italic,
+            letter_spacing: Pt::ZERO,
+            tnum: lbl_718.tnum,
+        },
+    );
+    let aabb_718 = Aabb::from_rect(
+        chart_text_aabb(
+            lbl_718.position,
+            lbl_718.anchor,
+            lbl_718.baseline,
+            TextBoxMetrics::from_measured(&measured),
+        )
+        .unwrap(),
+    );
+
+    let clipped = clipped_children_for_plot(&out.scene.primitives, out.scene.plot_box);
+    let broken_segs: Vec<(Point, Point)> = clipped
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Line { start, end, stroke } if stroke.color == ref_color => {
+                Some((*start, *end))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        broken_segs.len() >= 2,
+        "expected referenceLine at 750 to split around `$718`, got {} segment(s): {broken_segs:?}",
+        broken_segs.len()
+    );
+    for (s, e) in &broken_segs {
+        let seg = crate::charts::marks::Segment2D {
+            x1: f64::from(s.x.get()),
+            y1: f64::from(s.y.get()),
+            x2: f64::from(e.x.get()),
+            y2: f64::from(e.y.get()),
+        };
+        assert!(
+            !crate::charts::marks::segment_intersects_aabb(seg, aabb_718),
+            "referenceLine segment {seg:?} must not intersect `$718` label {aabb_718:?}"
+        );
+    }
+
+    // Non-intersecting reference line at y=300 stays a single contiguous segment.
+    let unbroken_count = clipped
+        .iter()
+        .filter(|p| {
+            matches!(
+                p,
+                ChartPrimitive::Line { stroke, .. } if stroke.color == rgb(15, 77, 146)
+            )
+        })
+        .count();
+    assert_eq!(
+        unbroken_count, 1,
+        "unobstructed referenceLine must stay 1 segment"
+    );
+}
+
+#[test]
+fn early_ending_line_label_avoids_sibling_polylines_and_backs_occluded_labels() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let families: Vec<&str> = theme.font_families.iter().map(String::as_str).collect();
+
+    let extract_line_segments =
+        |out: &crate::charts::ChartOutput, color: Rgba| -> Vec<crate::charts::marks::Segment2D> {
+            let clipped = clipped_children_for_plot(&out.scene.primitives, out.scene.plot_box);
+            let mut segs = Vec::new();
+            for p in clipped {
+                if let ChartPrimitive::Path {
+                    commands,
+                    stroke: Some(stroke),
+                    ..
+                } = p
+                    && stroke.color == color
+                {
+                    let mut cur: Option<Point> = None;
+                    for cmd in commands {
+                        match cmd {
+                            PathCommand::MoveTo(pt) => cur = Some(*pt),
+                            PathCommand::LineTo(pt) => {
+                                if let Some(prev) = cur {
+                                    segs.push(crate::charts::marks::Segment2D {
+                                        x1: f64::from(prev.x.get()),
+                                        y1: f64::from(prev.y.get()),
+                                        x2: f64::from(pt.x.get()),
+                                        y2: f64::from(pt.y.get()),
+                                    });
+                                }
+                                cur = Some(*pt);
+                            }
+                            PathCommand::QuadTo { to, .. } | PathCommand::CubicTo { to, .. } => {
+                                cur = Some(*to);
+                            }
+                            PathCommand::Close => {}
+                        }
+                    }
+                }
+            }
+            segs
+        };
+
+    let measure_aabb = |t: &crate::charts::ChartText| -> Aabb {
+        let m = shaper.measure_text(
+            &t.content,
+            &TextMeasureStyle {
+                families: &families,
+                size: t.size,
+                weight: t.weight,
+                italic: t.italic,
+                letter_spacing: Pt::ZERO,
+                tnum: t.tnum,
+            },
+        );
+        Aabb::from_rect(
+            chart_text_aabb(
+                t.position,
+                t.anchor,
+                t.baseline,
+                TextBoxMetrics::from_measured(&m),
+            )
+            .unwrap(),
+        )
+    };
+
+    // Case A (reproduces exec summary Exhibit 2): Consensus ends below Base with wide open space beneath.
+    let base_color = rgb(41, 132, 209);
+    let case_a = MultiScenarioLinesInput {
+        categories: ["FY25", "FY26E", "FY27E", "FY28E"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        series: vec![
+            LineSeriesInput {
+                name: "Upside".to_owned(),
+                values: vec![Some(115.0), Some(134.0), Some(158.0), Some(184.0)],
+                color: Some(rgb(0, 53, 107)),
+                line_style: None,
+                marker: SeriesMarker::Circle,
+            },
+            LineSeriesInput {
+                name: "Base".to_owned(),
+                values: vec![Some(115.0), Some(128.0), Some(144.0), Some(158.0)],
+                color: Some(base_color),
+                line_style: None,
+                marker: SeriesMarker::TriangleUp,
+            },
+            LineSeriesInput {
+                name: "Consensus".to_owned(),
+                values: vec![Some(115.0), Some(122.0), Some(131.0), None],
+                color: Some(rgb(157, 195, 230)),
+                line_style: Some(StrokeStyle::Dashed),
+                marker: SeriesMarker::Square,
+            },
+            LineSeriesInput {
+                name: "Downside".to_owned(),
+                values: vec![Some(115.0), Some(108.0), Some(104.0), Some(109.0)],
+                color: Some(rgb(31, 122, 112)),
+                line_style: None,
+                marker: SeriesMarker::Diamond,
+            },
+        ],
+        forecast_start: Some(1),
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("${:,.0f}").unwrap()),
+        y_lim: None,
+        domain_mode: None,
+        end_labels: EndLabelMode::NameAndValue,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+    let out_a = render_multi_scenario_lines(
+        &case_a,
+        ChartViewport::new(pt(340.0), pt(128.0)).unwrap(),
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert!(out_a.diagnostics.is_empty(), "{:?}", out_a.diagnostics);
+    let cons_lbl = out_a
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "Consensus $131" => Some(t),
+            _ => None,
+        })
+        .expect("expected Consensus early-end label");
+    let cons_aabb = measure_aabb(cons_lbl);
+    for seg in extract_line_segments(&out_a, base_color) {
+        assert!(
+            crate::charts::marks::segment_interior_overlap_length(seg, cons_aabb) == 0.0,
+            "Consensus label {cons_aabb:?} should avoid crossing Base polyline {seg:?}"
+        );
+    }
+
+    // Case B (reproduces dark Exhibit 4): Peer Avg ends at FY26E with Accelerated rising sharply to its right.
+    let accel_color = rgb(96, 165, 250);
+    let case_b = MultiScenarioLinesInput {
+        categories: ["FY24", "FY25", "FY26E", "FY27E", "FY28E", "FY29E"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        series: vec![
+            LineSeriesInput {
+                name: "Accelerated".to_owned(),
+                values: vec![
+                    Some(37.8),
+                    Some(40.5),
+                    Some(44.8),
+                    Some(49.5),
+                    Some(54.2),
+                    Some(58.6),
+                ],
+                color: Some(accel_color),
+                line_style: None,
+                marker: SeriesMarker::Circle,
+            },
+            LineSeriesInput {
+                name: "Base Plan".to_owned(),
+                values: vec![
+                    Some(37.8),
+                    Some(40.5),
+                    Some(44.0),
+                    Some(47.4),
+                    Some(50.8),
+                    Some(53.4),
+                ],
+                color: Some(rgb(56, 189, 248)),
+                line_style: None,
+                marker: SeriesMarker::Square,
+            },
+            LineSeriesInput {
+                name: "Peer Avg".to_owned(),
+                values: vec![Some(42.0), Some(44.2), Some(46.0), None, None, None],
+                color: Some(rgb(163, 163, 163)),
+                line_style: Some(StrokeStyle::Dotted),
+                marker: SeriesMarker::None,
+            },
+        ],
+        forecast_start: Some(2),
+        axis_label: Some("% of Revenue".to_owned()),
+        value_fmt: Some(ValueFormatSpec::parse("{:.1f}%").unwrap()),
+        y_lim: None,
+        domain_mode: None,
+        end_labels: EndLabelMode::NameAndValue,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+    let out_b = render_multi_scenario_lines(
+        &case_b,
+        ChartViewport::new(pt(430.0), pt(290.0)).unwrap(),
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert!(out_b.diagnostics.is_empty(), "{:?}", out_b.diagnostics);
+    let peer_lbl = out_b
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "Peer Avg 46.0%" => Some(t),
+            _ => None,
+        })
+        .expect("expected Peer Avg early-end label");
+    let peer_aabb = measure_aabb(peer_lbl);
+    for seg in extract_line_segments(&out_b, accel_color) {
+        assert!(
+            crate::charts::marks::segment_interior_overlap_length(seg, peer_aabb) == 0.0,
+            "Peer Avg label {peer_aabb:?} should shift left to avoid crossing Accelerated polyline {seg:?}"
+        );
+    }
+
+    // Case C: Early-ending label boxed in above and below by crossing lines gets a callout_fill backdrop pill.
+    let case_c = MultiScenarioLinesInput {
+        categories: ["C0", "C1", "C2", "C3"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        series: vec![
+            LineSeriesInput {
+                name: "Top".to_owned(),
+                values: vec![Some(53.0), Some(53.0), Some(53.0), Some(53.0)],
+                color: Some(rgb(0, 53, 107)),
+                line_style: None,
+                marker: SeriesMarker::None,
+            },
+            LineSeriesInput {
+                name: "Bot".to_owned(),
+                values: vec![Some(47.0), Some(47.0), Some(47.0), Some(47.0)],
+                color: Some(rgb(31, 122, 112)),
+                line_style: None,
+                marker: SeriesMarker::None,
+            },
+            LineSeriesInput {
+                name: "Early".to_owned(),
+                values: vec![Some(50.0), Some(50.0), None, None],
+                color: Some(rgb(192, 57, 43)),
+                line_style: None,
+                marker: SeriesMarker::None,
+            },
+        ],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: Some((0.0, 100.0)),
+        domain_mode: None,
+        end_labels: EndLabelMode::Name,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+    let out_c = render_multi_scenario_lines(
+        &case_c,
+        ChartViewport::new(pt(300.0), pt(120.0)).unwrap(),
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    let early_idx = out_c
+        .scene
+        .primitives
+        .iter()
+        .position(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "Early"))
+        .expect("expected Early label");
+    assert!(
+        early_idx > 0
+            && matches!(
+                &out_c.scene.primitives[early_idx - 1],
+                ChartPrimitive::Rect { fill, stroke: None, .. } if *fill == Some(theme.callout_fill)
+            ),
+        "expected callout_fill backdrop Rect behind trapped early-ending label"
+    );
+}

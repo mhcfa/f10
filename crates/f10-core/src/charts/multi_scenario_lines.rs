@@ -2,6 +2,7 @@
 //! exact `f64` vertical slab clipping, typed markers + halo, `FontMeasurer`-measured
 //! endpoint padding, exact box-constrained 1D PAV relaxation, and shared overlay marks.
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 
@@ -10,8 +11,9 @@ use crate::charts::cartesian::{
     ValueDomainMode, frame_outer_pad_pt, render_cartesian_frame_with_premeasured,
 };
 use crate::charts::marks::{
-    Aabb, ChartMark, Segment2D, SeriesObstacles, collect_mark_domain_values,
-    detect_chart_label_collisions, render_overlay_marks, validate_marks,
+    Aabb, ChartMark, LabelSlotScore, Segment2D, SeriesObstacles, collect_mark_domain_values,
+    compute_series_overlap_score, detect_chart_label_collisions, emit_label_backdrop,
+    expand_label_backdrop, render_overlay_marks, score_label_slot, validate_marks,
 };
 use crate::charts::scales::{normalize_f64_zero, validate_categories};
 use crate::charts::scene::{
@@ -594,6 +596,24 @@ pub fn render_multi_scenario_lines(
             } else {
                 EARLY_LABEL_CLEARANCE_REGULAR_PT
             };
+            let plot_aabb = Aabb::from_rect(ctx.plot_box);
+            let viewport_aabb = Aabb::from_viewport(ctx.resolved_viewport.viewport);
+            let mut early_hard_obstacles: Vec<Aabb> = Vec::new();
+            if !early_groups.is_empty() {
+                if let Some(card) = ctx.legend_card_box {
+                    early_hard_obstacles.push(Aabb::from_rect(card));
+                }
+                early_hard_obstacles.extend(
+                    ctx.external_legend_boxes
+                        .iter()
+                        .copied()
+                        .map(Aabb::from_rect),
+                );
+                early_hard_obstacles
+                    .extend(ctx.frame_label_boxes.iter().copied().map(Aabb::from_rect));
+                early_hard_obstacles
+                    .extend(primary_label_boxes.iter().copied().map(Aabb::from_rect));
+            }
             for (last_idx, mut group) in early_groups {
                 let anchor_x = ctx.category_scale.center(last_idx).ok_or_else(|| {
                     ChartError::InvalidInput {
@@ -609,46 +629,105 @@ pub fn render_multi_scenario_lines(
                         } else {
                             base_early_clearance
                         };
-                        let pos_above = Point {
-                            x: anchor_x,
-                            y: pt_from_f64("early_label.y", clamped_point_y - clearance)?,
-                        };
-                        let rect_above = chart_text_aabb(
-                            pos_above,
-                            ChartTextAnchor::Middle,
-                            ChartTextBaseline::Alphabetic,
-                            label.metrics,
-                        )?;
-                        let (chosen_pos, chosen_baseline, chosen_rect) =
-                            if f64::from(rect_above.y().get()) < plot_top_f64 {
-                                let pos_below = Point {
-                                    x: anchor_x,
-                                    y: pt_from_f64("early_label.y", clamped_point_y + clearance)?,
-                                };
-                                let rect_below = chart_text_aabb(
-                                    pos_below,
-                                    ChartTextAnchor::Middle,
-                                    ChartTextBaseline::Hanging,
-                                    label.metrics,
-                                )?;
-                                (pos_below, ChartTextBaseline::Hanging, rect_below)
-                            } else {
-                                (pos_above, ChartTextBaseline::Alphabetic, rect_above)
+                        let y_above = pt_from_f64("early_label.y", clamped_point_y - clearance)?;
+                        let y_below = pt_from_f64("early_label.y", clamped_point_y + clearance)?;
+                        let candidates = [
+                            (
+                                y_above,
+                                ChartTextAnchor::Middle,
+                                ChartTextBaseline::Alphabetic,
+                            ),
+                            (y_below, ChartTextAnchor::Middle, ChartTextBaseline::Hanging),
+                            (y_above, ChartTextAnchor::End, ChartTextBaseline::Alphabetic),
+                            (y_below, ChartTextAnchor::End, ChartTextBaseline::Hanging),
+                            (
+                                y_above,
+                                ChartTextAnchor::Start,
+                                ChartTextBaseline::Alphabetic,
+                            ),
+                            (y_below, ChartTextAnchor::Start, ChartTextBaseline::Hanging),
+                        ];
+                        let mut best: Option<(
+                            Point,
+                            ChartTextAnchor,
+                            ChartTextBaseline,
+                            Rect,
+                            Aabb,
+                            bool,
+                            LabelSlotScore,
+                        )> = None;
+                        for (slot_idx, (pos_y, anchor, baseline)) in
+                            candidates.into_iter().enumerate()
+                        {
+                            let pos = Point {
+                                x: anchor_x,
+                                y: pos_y,
                             };
+                            let rect = chart_text_aabb(pos, anchor, baseline, label.metrics)?;
+                            let (effective, needs_backdrop, score) = score_label_slot(
+                                Aabb::from_rect(rect),
+                                viewport_aabb,
+                                plot_aabb,
+                                &early_hard_obstacles,
+                                &series_obstacles,
+                                is_compact,
+                                slot_idx,
+                            );
+                            let is_better = match best {
+                                None => true,
+                                Some((_, _, _, _, _, _, best_score)) => {
+                                    score.cmp_lex(&best_score) == Ordering::Less
+                                }
+                            };
+                            if is_better {
+                                best = Some((
+                                    pos,
+                                    anchor,
+                                    baseline,
+                                    rect,
+                                    effective,
+                                    needs_backdrop,
+                                    score,
+                                ));
+                            }
+                        }
 
-                        primary_label_boxes.push(chosen_rect);
-                        ctx.unclipped_primitives
-                            .push(ChartPrimitive::Text(ChartText {
-                                content: label.text.clone(),
-                                position: chosen_pos,
-                                anchor: ChartTextAnchor::Middle,
-                                baseline: chosen_baseline,
-                                size: typo.value_size,
-                                weight: END_LABEL_WEIGHT,
-                                italic: false,
-                                tnum: end_label_tnum,
-                                color: s.color,
-                            }));
+                        if let Some((
+                            chosen_pos,
+                            chosen_anchor,
+                            chosen_baseline,
+                            chosen_rect,
+                            effective,
+                            needs_backdrop,
+                            _,
+                        )) = best
+                        {
+                            let recorded_rect = if needs_backdrop {
+                                let pill_rect = effective.to_rect("early_label.backdrop")?;
+                                emit_label_backdrop(
+                                    &mut ctx.unclipped_primitives,
+                                    pill_rect,
+                                    ctx.theme.callout_fill,
+                                )?;
+                                pill_rect
+                            } else {
+                                chosen_rect
+                            };
+                            primary_label_boxes.push(recorded_rect);
+                            early_hard_obstacles.push(Aabb::from_rect(recorded_rect));
+                            ctx.unclipped_primitives
+                                .push(ChartPrimitive::Text(ChartText {
+                                    content: label.text.clone(),
+                                    position: chosen_pos,
+                                    anchor: chosen_anchor,
+                                    baseline: chosen_baseline,
+                                    size: typo.value_size,
+                                    weight: END_LABEL_WEIGHT,
+                                    italic: false,
+                                    tnum: end_label_tnum,
+                                    color: s.color,
+                                }));
+                        }
                     }
                 } else {
                     // Multiple series terminate at the same `last_idx`: 1D PAV separation at `anchor_x`.
@@ -688,12 +767,28 @@ pub fn render_multi_scenario_lines(
                             x: anchor_x,
                             y: pt_from_f64("early_label.y", relaxed_y)?,
                         };
-                        primary_label_boxes.push(chart_text_aabb(
+                        let raw_rect = chart_text_aabb(
                             position,
                             ChartTextAnchor::Middle,
                             ChartTextBaseline::CapCenter,
                             label.metrics,
-                        )?);
+                        )?;
+                        let raw_aabb = Aabb::from_rect(raw_rect);
+                        let recorded_rect =
+                            if compute_series_overlap_score(raw_aabb, &series_obstacles) > 0.0 {
+                                let pill_rect = expand_label_backdrop(raw_aabb, is_compact)
+                                    .to_rect("early_label.backdrop")?;
+                                emit_label_backdrop(
+                                    &mut ctx.unclipped_primitives,
+                                    pill_rect,
+                                    ctx.theme.callout_fill,
+                                )?;
+                                pill_rect
+                            } else {
+                                raw_rect
+                            };
+                        primary_label_boxes.push(recorded_rect);
+                        early_hard_obstacles.push(Aabb::from_rect(recorded_rect));
                         ctx.unclipped_primitives
                             .push(ChartPrimitive::Text(ChartText {
                                 content: label.text.clone(),

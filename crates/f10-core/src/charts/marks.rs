@@ -17,10 +17,18 @@ use crate::text::TextMeasureStyle;
 
 const REF_LINE_WIDTH_REGULAR_PT: f64 = 1.0;
 const REF_LINE_WIDTH_COMPACT_PT: f64 = 0.75;
+const REF_LINE_LABEL_BREAK_PAD_X_PT: f64 = 1.5;
+const REF_LINE_LABEL_BREAK_PAD_Y_PT: f64 = 0.5;
 const REF_LABEL_X_INSET_PT: f64 = 4.0;
 const REF_LABEL_GAP_REGULAR_PT: f64 = 3.0;
 const REF_LABEL_GAP_COMPACT_PT: f64 = 2.5;
 const REF_LABEL_WEIGHT: u16 = 500;
+
+const LABEL_BACKDROP_PAD_X_REGULAR_PT: f64 = 2.5;
+const LABEL_BACKDROP_PAD_X_COMPACT_PT: f64 = 2.0;
+const LABEL_BACKDROP_PAD_Y_REGULAR_PT: f64 = 0.75;
+const LABEL_BACKDROP_PAD_Y_COMPACT_PT: f64 = 0.5;
+const LABEL_BACKDROP_RADIUS_PT: f64 = 1.5;
 
 const CALLOUT_TIERS_REGULAR_PT: [f64; 3] = [14.0, 28.0, 44.0];
 const CALLOUT_TIERS_COMPACT_PT: [f64; 3] = [10.0, 20.0, 32.0];
@@ -133,6 +141,15 @@ impl Aabb {
             || self.top < container.top
             || self.right > container.right
             || self.bottom > container.bottom
+    }
+
+    pub(crate) fn expand(self, pad_x: f64, pad_y: f64) -> Self {
+        Self {
+            left: self.left - pad_x,
+            top: self.top - pad_y,
+            right: self.right + pad_x,
+            bottom: self.bottom + pad_y,
+        }
     }
 
     pub(crate) fn closest_point(self, px: f64, py: f64) -> (f64, f64) {
@@ -461,16 +478,16 @@ impl RefLabelSlot {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct RefLabelScore {
-    viewport_overflow_area: f64,
-    plot_outside_area: f64,
-    hard_overlap_area: f64,
-    series_overlap_score: f64,
-    slot_idx: usize,
+pub(crate) struct LabelSlotScore {
+    pub viewport_overflow_area: f64,
+    pub plot_outside_area: f64,
+    pub hard_overlap_area: f64,
+    pub series_overlap_score: f64,
+    pub slot_idx: usize,
 }
 
-impl RefLabelScore {
-    fn cmp_lex(&self, other: &Self) -> Ordering {
+impl LabelSlotScore {
+    pub(crate) fn cmp_lex(&self, other: &Self) -> Ordering {
         normalize_f64_zero(self.viewport_overflow_area)
             .total_cmp(&normalize_f64_zero(other.viewport_overflow_area))
             .then_with(|| {
@@ -495,7 +512,7 @@ struct LeaderCrossings {
     series: usize,
 }
 
-fn compute_hard_overlap_area(cand: Aabb, hard_obstacles: &[Aabb]) -> f64 {
+pub(crate) fn compute_hard_overlap_area(cand: Aabb, hard_obstacles: &[Aabb]) -> f64 {
     let mut overlap = 0.0_f64;
     for &obs in hard_obstacles {
         overlap += cand.overlap_area(obs);
@@ -503,7 +520,7 @@ fn compute_hard_overlap_area(cand: Aabb, hard_obstacles: &[Aabb]) -> f64 {
     overlap
 }
 
-fn compute_series_overlap_score(cand: Aabb, series_obstacles: &SeriesObstacles) -> f64 {
+pub(crate) fn compute_series_overlap_score(cand: Aabb, series_obstacles: &SeriesObstacles) -> f64 {
     let mut score = 0.0_f64;
     for &rect in &series_obstacles.rects {
         score += cand.overlap_area(rect);
@@ -512,6 +529,144 @@ fn compute_series_overlap_score(cand: Aabb, series_obstacles: &SeriesObstacles) 
         score += segment_interior_overlap_length(seg, cand) * SERIES_SEGMENT_OVERLAP_WEIGHT;
     }
     score
+}
+
+/// Expands a label text AABB into its opaque backdrop pill bounds for occluded labels.
+pub(crate) fn expand_label_backdrop(cand: Aabb, is_compact: bool) -> Aabb {
+    let (pad_x, pad_y) = if is_compact {
+        (
+            LABEL_BACKDROP_PAD_X_COMPACT_PT,
+            LABEL_BACKDROP_PAD_Y_COMPACT_PT,
+        )
+    } else {
+        (
+            LABEL_BACKDROP_PAD_X_REGULAR_PT,
+            LABEL_BACKDROP_PAD_Y_REGULAR_PT,
+        )
+    };
+    cand.expand(pad_x, pad_y)
+}
+
+/// Scores a candidate in-plot label slot, accounting for backdrop expansion when series overlap > 0.
+pub(crate) fn score_label_slot(
+    cand: Aabb,
+    viewport_aabb: Aabb,
+    plot_aabb: Aabb,
+    hard_obstacles: &[Aabb],
+    series_obstacles: &SeriesObstacles,
+    is_compact: bool,
+    slot_idx: usize,
+) -> (Aabb, bool, LabelSlotScore) {
+    let series_overlap_score = compute_series_overlap_score(cand, series_obstacles);
+    let needs_backdrop = series_overlap_score > 0.0;
+    let effective = if needs_backdrop {
+        expand_label_backdrop(cand, is_compact)
+    } else {
+        cand
+    };
+    let score = LabelSlotScore {
+        viewport_overflow_area: effective.outside_area(viewport_aabb),
+        plot_outside_area: effective.outside_area(plot_aabb),
+        hard_overlap_area: compute_hard_overlap_area(effective, hard_obstacles),
+        series_overlap_score,
+        slot_idx,
+    };
+    (effective, needs_backdrop, score)
+}
+
+/// Emits a tight opaque rounded backdrop pill directly behind an occluded in-plot text label.
+pub(crate) fn emit_label_backdrop(
+    primitives: &mut Vec<ChartPrimitive>,
+    rect: Rect,
+    fill: Rgba,
+) -> Result<(), ChartError> {
+    primitives.push(ChartPrimitive::Rect {
+        rect,
+        radius: pt_non_neg_from_f64("label_backdrop.radius", LABEL_BACKDROP_RADIUS_PT)?,
+        fill: Some(fill),
+        stroke: None,
+    });
+    Ok(())
+}
+
+/// Emits horizontal reference-line segments across `[plot_left, plot_right]`, breaking around any
+/// label box whose vertical extent intersects the stroke band.
+fn emit_reference_line_segments<'a>(
+    clipped_primitives: &mut Vec<ChartPrimitive>,
+    plot_aabb: Aabb,
+    y_pt: Pt,
+    y_f64: f64,
+    stroke: ChartStroke,
+    ref_stroke_w: f64,
+    label_boxes: impl Iterator<Item = &'a Rect>,
+) -> Result<(), ChartError> {
+    let band_half = 0.5 * ref_stroke_w + REF_LINE_LABEL_BREAK_PAD_Y_PT;
+    let band_top = y_f64 - band_half;
+    let band_bottom = y_f64 + band_half;
+
+    let mut gaps: Vec<(f64, f64)> = Vec::new();
+    for &rect in label_boxes {
+        let lb = Aabb::from_rect(rect);
+        if lb.bottom > band_top && lb.top < band_bottom {
+            let start =
+                (lb.left - REF_LINE_LABEL_BREAK_PAD_X_PT).clamp(plot_aabb.left, plot_aabb.right);
+            let end =
+                (lb.right + REF_LINE_LABEL_BREAK_PAD_X_PT).clamp(plot_aabb.left, plot_aabb.right);
+            if end > start {
+                gaps.push((start, end));
+            }
+        }
+    }
+
+    if gaps.is_empty() {
+        clipped_primitives.push(ChartPrimitive::Line {
+            start: Point {
+                x: pt_from_f64("ref_line.left", plot_aabb.left)?,
+                y: y_pt,
+            },
+            end: Point {
+                x: pt_from_f64("ref_line.right", plot_aabb.right)?,
+                y: y_pt,
+            },
+            stroke,
+        });
+        return Ok(());
+    }
+
+    gaps.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+    let mut cursor = plot_aabb.left;
+    for (gap_start, gap_end) in gaps {
+        if gap_start > cursor {
+            let start_x = pt_from_f64("ref_line.seg_start", cursor)?;
+            let end_x = pt_from_f64("ref_line.seg_end", gap_start)?;
+            if end_x.get() > start_x.get() {
+                clipped_primitives.push(ChartPrimitive::Line {
+                    start: Point {
+                        x: start_x,
+                        y: y_pt,
+                    },
+                    end: Point { x: end_x, y: y_pt },
+                    stroke,
+                });
+            }
+        }
+        cursor = cursor.max(gap_end);
+    }
+    if plot_aabb.right > cursor {
+        let start_x = pt_from_f64("ref_line.seg_start", cursor)?;
+        let end_x = pt_from_f64("ref_line.seg_end", plot_aabb.right)?;
+        if end_x.get() > start_x.get() {
+            clipped_primitives.push(ChartPrimitive::Line {
+                start: Point {
+                    x: start_x,
+                    y: y_pt,
+                },
+                end: Point { x: end_x, y: y_pt },
+                stroke,
+            });
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -625,21 +780,22 @@ pub(crate) fn render_overlay_marks(
         let color = rl.color.unwrap_or(ctx.theme.reference_line_color);
         let style = rl.line_style.unwrap_or(StrokeStyle::Dashed);
 
-        ctx.clipped_primitives.push(ChartPrimitive::Line {
-            start: Point {
-                x: ctx.plot_box.x(),
-                y: y_pt,
-            },
-            end: Point {
-                x: pt_from_f64("ref_line.right", plot_aabb.right)?,
-                y: y_pt,
-            },
-            stroke: ChartStroke {
-                color,
-                width: pt_non_neg_from_f64("ref_line.width", ref_stroke_w)?,
-                style,
-            },
-        });
+        let stroke = ChartStroke {
+            color,
+            width: pt_non_neg_from_f64("ref_line.width", ref_stroke_w)?,
+            style,
+        };
+        emit_reference_line_segments(
+            &mut ctx.clipped_primitives,
+            plot_aabb,
+            y_pt,
+            y_f64,
+            stroke,
+            ref_stroke_w,
+            primary_label_boxes
+                .iter()
+                .chain(outcome.ref_label_boxes.iter()),
+        )?;
 
         if let Some(label_text) = &rl.label {
             let measured = ctx.fonts.measure_text(label_text, &ref_label_style);
@@ -652,31 +808,65 @@ pub(crate) fn render_overlay_marks(
                 ChartTextAnchor,
                 ChartTextBaseline,
                 Rect,
-                RefLabelScore,
+                Aabb,
+                bool,
+                LabelSlotScore,
             )> = None;
             for (slot_idx, &slot) in RefLabelSlot::ALL.iter().enumerate() {
                 let (pos, anchor, baseline) = slot.geometry(plot_aabb, y_f64, ref_gap)?;
                 let rect = chart_text_aabb(pos, anchor, baseline, metrics)?;
                 let cand = Aabb::from_rect(rect);
-                let score = RefLabelScore {
-                    viewport_overflow_area: cand.outside_area(viewport_aabb),
-                    plot_outside_area: cand.outside_area(plot_aabb),
-                    hard_overlap_area: compute_hard_overlap_area(cand, &hard_obstacles),
-                    series_overlap_score: compute_series_overlap_score(cand, series_obstacles),
+                let (effective, needs_backdrop, score) = score_label_slot(
+                    cand,
+                    viewport_aabb,
+                    plot_aabb,
+                    &hard_obstacles,
+                    series_obstacles,
+                    is_compact,
                     slot_idx,
-                };
+                );
                 let is_better = match best_slot {
                     None => true,
-                    Some((_, _, _, _, best_score)) => score.cmp_lex(&best_score) == Ordering::Less,
+                    Some((_, _, _, _, _, _, best_score)) => {
+                        score.cmp_lex(&best_score) == Ordering::Less
+                    }
                 };
                 if is_better {
-                    best_slot = Some((pos, anchor, baseline, rect, score));
+                    best_slot = Some((
+                        pos,
+                        anchor,
+                        baseline,
+                        rect,
+                        effective,
+                        needs_backdrop,
+                        score,
+                    ));
                 }
             }
 
-            if let Some((chosen_pos, chosen_anchor, chosen_baseline, chosen_rect, _)) = best_slot {
-                outcome.ref_label_boxes.push(chosen_rect);
-                hard_obstacles.push(Aabb::from_rect(chosen_rect));
+            if let Some((
+                chosen_pos,
+                chosen_anchor,
+                chosen_baseline,
+                chosen_rect,
+                effective,
+                needs_backdrop,
+                _,
+            )) = best_slot
+            {
+                let recorded_rect = if needs_backdrop {
+                    let pill_rect = effective.to_rect("ref_label.backdrop")?;
+                    emit_label_backdrop(
+                        &mut ctx.unclipped_primitives,
+                        pill_rect,
+                        ctx.theme.callout_fill,
+                    )?;
+                    pill_rect
+                } else {
+                    chosen_rect
+                };
+                outcome.ref_label_boxes.push(recorded_rect);
+                hard_obstacles.push(Aabb::from_rect(recorded_rect));
                 ctx.unclipped_primitives
                     .push(ChartPrimitive::Text(ChartText {
                         content: label_text.clone(),
