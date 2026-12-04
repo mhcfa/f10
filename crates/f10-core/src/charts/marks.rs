@@ -17,7 +17,7 @@ use crate::text::TextMeasureStyle;
 
 const REF_LINE_WIDTH_REGULAR_PT: f64 = 1.0;
 const REF_LINE_WIDTH_COMPACT_PT: f64 = 0.75;
-const REF_LABEL_RIGHT_INSET_PT: f64 = 4.0;
+const REF_LABEL_X_INSET_PT: f64 = 4.0;
 const REF_LABEL_GAP_REGULAR_PT: f64 = 3.0;
 const REF_LABEL_GAP_COMPACT_PT: f64 = 2.5;
 const REF_LABEL_WEIGHT: u16 = 500;
@@ -401,11 +401,124 @@ impl CalloutDirection {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RefLabelSlot {
+    RightAbove,
+    LeftAbove,
+    RightBelow,
+    LeftBelow,
+}
+
+impl RefLabelSlot {
+    const ALL: [Self; 4] = [
+        Self::RightAbove,
+        Self::LeftAbove,
+        Self::RightBelow,
+        Self::LeftBelow,
+    ];
+
+    fn geometry(
+        self,
+        plot_aabb: Aabb,
+        y_f64: f64,
+        ref_gap: f64,
+    ) -> Result<(Point, ChartTextAnchor, ChartTextBaseline), ChartError> {
+        let (x, y, anchor, baseline) = match self {
+            Self::RightAbove => (
+                plot_aabb.right - REF_LABEL_X_INSET_PT,
+                y_f64 - ref_gap,
+                ChartTextAnchor::End,
+                ChartTextBaseline::Alphabetic,
+            ),
+            Self::LeftAbove => (
+                plot_aabb.left + REF_LABEL_X_INSET_PT,
+                y_f64 - ref_gap,
+                ChartTextAnchor::Start,
+                ChartTextBaseline::Alphabetic,
+            ),
+            Self::RightBelow => (
+                plot_aabb.right - REF_LABEL_X_INSET_PT,
+                y_f64 + ref_gap,
+                ChartTextAnchor::End,
+                ChartTextBaseline::Hanging,
+            ),
+            Self::LeftBelow => (
+                plot_aabb.left + REF_LABEL_X_INSET_PT,
+                y_f64 + ref_gap,
+                ChartTextAnchor::Start,
+                ChartTextBaseline::Hanging,
+            ),
+        };
+        Ok((
+            Point {
+                x: pt_from_f64("ref_label.x", x)?,
+                y: pt_from_f64("ref_label.y", y)?,
+            },
+            anchor,
+            baseline,
+        ))
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct RefLabelScore {
+    viewport_overflow_area: f64,
+    plot_outside_area: f64,
+    hard_overlap_area: f64,
+    series_overlap_score: f64,
+    slot_idx: usize,
+}
+
+impl RefLabelScore {
+    fn cmp_lex(&self, other: &Self) -> Ordering {
+        normalize_f64_zero(self.viewport_overflow_area)
+            .total_cmp(&normalize_f64_zero(other.viewport_overflow_area))
+            .then_with(|| {
+                normalize_f64_zero(self.plot_outside_area)
+                    .total_cmp(&normalize_f64_zero(other.plot_outside_area))
+            })
+            .then_with(|| {
+                normalize_f64_zero(self.hard_overlap_area)
+                    .total_cmp(&normalize_f64_zero(other.hard_overlap_area))
+            })
+            .then_with(|| {
+                normalize_f64_zero(self.series_overlap_score)
+                    .total_cmp(&normalize_f64_zero(other.series_overlap_score))
+            })
+            .then_with(|| self.slot_idx.cmp(&other.slot_idx))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct LeaderCrossings {
+    hard: usize,
+    series: usize,
+}
+
+fn compute_hard_overlap_area(cand: Aabb, hard_obstacles: &[Aabb]) -> f64 {
+    let mut overlap = 0.0_f64;
+    for &obs in hard_obstacles {
+        overlap += cand.overlap_area(obs);
+    }
+    overlap
+}
+
+fn compute_series_overlap_score(cand: Aabb, series_obstacles: &SeriesObstacles) -> f64 {
+    let mut score = 0.0_f64;
+    for &rect in &series_obstacles.rects {
+        score += cand.overlap_area(rect);
+    }
+    for &seg in &series_obstacles.segments {
+        score += segment_interior_overlap_length(seg, cand) * SERIES_SEGMENT_OVERLAP_WEIGHT;
+    }
+    score
+}
+
 #[derive(Debug, Clone, Copy)]
 struct CalloutScore {
     viewport_overflow_area: f64,
     residual_overlap_score: f64,
-    leader_crossings: usize,
+    leader_crossings: LeaderCrossings,
     plot_outside_area: f64,
     tier_idx: usize,
     dir_idx: usize,
@@ -459,7 +572,30 @@ pub(crate) fn render_overlay_marks(
         }
     }
 
-    // Pass 1: referenceLine marks (clipped horizontal line + unclipped right-aligned label).
+    // Shared hard obstacles across referenceLine and callout placement:
+    // legend_card_box + external_legend_boxes + frame_label_boxes + primary_label_boxes
+    // (extended incrementally with placed ref_label_boxes and callout cards).
+    let mut hard_obstacles: Vec<Aabb> = Vec::with_capacity(
+        usize::from(legend_card_aabb.is_some())
+            + ctx.external_legend_boxes.len()
+            + ctx.frame_label_boxes.len()
+            + primary_label_boxes.len()
+            + ref_lines.len()
+            + callouts.len(),
+    );
+    if let Some(card) = legend_card_aabb {
+        hard_obstacles.push(card);
+    }
+    hard_obstacles.extend(
+        ctx.external_legend_boxes
+            .iter()
+            .copied()
+            .map(Aabb::from_rect),
+    );
+    hard_obstacles.extend(ctx.frame_label_boxes.iter().copied().map(Aabb::from_rect));
+    hard_obstacles.extend(primary_label_boxes.iter().copied().map(Aabb::from_rect));
+
+    // Pass 1: referenceLine marks (clipped horizontal line + 4-slot auto-scored unclipped label).
     let ref_stroke_w = if is_compact {
         REF_LINE_WIDTH_COMPACT_PT
     } else {
@@ -510,89 +646,52 @@ pub(crate) fn render_overlay_marks(
             ctx.missing_glyphs
                 .extend(measured.missing_glyphs.iter().copied());
             let metrics = TextBoxMetrics::from_measured(&measured);
-            let label_x = pt_from_f64("ref_label.x", plot_aabb.right - REF_LABEL_RIGHT_INSET_PT)?;
 
-            let pos_above = Point {
-                x: label_x,
-                y: pt_from_f64("ref_label.y", y_f64 - ref_gap)?,
-            };
-            let rect_above = chart_text_aabb(
-                pos_above,
-                ChartTextAnchor::End,
-                ChartTextBaseline::Alphabetic,
-                metrics,
-            )?;
-            let aabb_above = Aabb::from_rect(rect_above);
-
-            let above_exceeds_top = aabb_above.top < plot_aabb.top;
-            let above_legend_overlap =
-                legend_card_aabb.map_or(0.0, |card| aabb_above.overlap_area(card));
-
-            let (chosen_pos, chosen_baseline, chosen_rect) =
-                if above_exceeds_top || above_legend_overlap > 0.0 {
-                    let pos_below = Point {
-                        x: label_x,
-                        y: pt_from_f64("ref_label.y", y_f64 + ref_gap)?,
-                    };
-                    let rect_below = chart_text_aabb(
-                        pos_below,
-                        ChartTextAnchor::End,
-                        ChartTextBaseline::Hanging,
-                        metrics,
-                    )?;
-                    let aabb_below = Aabb::from_rect(rect_below);
-                    let below_fits_bottom = aabb_below.bottom <= plot_aabb.bottom;
-                    let below_legend_overlap =
-                        legend_card_aabb.map_or(0.0, |card| aabb_below.overlap_area(card));
-                    if below_fits_bottom
-                        && (below_legend_overlap < above_legend_overlap
-                            || (above_exceeds_top && below_legend_overlap <= above_legend_overlap))
-                    {
-                        (pos_below, ChartTextBaseline::Hanging, rect_below)
-                    } else {
-                        (pos_above, ChartTextBaseline::Alphabetic, rect_above)
-                    }
-                } else {
-                    (pos_above, ChartTextBaseline::Alphabetic, rect_above)
+            let mut best_slot: Option<(
+                Point,
+                ChartTextAnchor,
+                ChartTextBaseline,
+                Rect,
+                RefLabelScore,
+            )> = None;
+            for (slot_idx, &slot) in RefLabelSlot::ALL.iter().enumerate() {
+                let (pos, anchor, baseline) = slot.geometry(plot_aabb, y_f64, ref_gap)?;
+                let rect = chart_text_aabb(pos, anchor, baseline, metrics)?;
+                let cand = Aabb::from_rect(rect);
+                let score = RefLabelScore {
+                    viewport_overflow_area: cand.outside_area(viewport_aabb),
+                    plot_outside_area: cand.outside_area(plot_aabb),
+                    hard_overlap_area: compute_hard_overlap_area(cand, &hard_obstacles),
+                    series_overlap_score: compute_series_overlap_score(cand, series_obstacles),
+                    slot_idx,
                 };
+                let is_better = match best_slot {
+                    None => true,
+                    Some((_, _, _, _, best_score)) => score.cmp_lex(&best_score) == Ordering::Less,
+                };
+                if is_better {
+                    best_slot = Some((pos, anchor, baseline, rect, score));
+                }
+            }
 
-            outcome.ref_label_boxes.push(chosen_rect);
-            ctx.unclipped_primitives
-                .push(ChartPrimitive::Text(ChartText {
-                    content: label_text.clone(),
-                    position: chosen_pos,
-                    anchor: ChartTextAnchor::End,
-                    baseline: chosen_baseline,
-                    size: typo.value_size,
-                    weight: REF_LABEL_WEIGHT,
-                    italic: false,
-                    tnum: false,
-                    color,
-                }));
+            if let Some((chosen_pos, chosen_anchor, chosen_baseline, chosen_rect, _)) = best_slot {
+                outcome.ref_label_boxes.push(chosen_rect);
+                hard_obstacles.push(Aabb::from_rect(chosen_rect));
+                ctx.unclipped_primitives
+                    .push(ChartPrimitive::Text(ChartText {
+                        content: label_text.clone(),
+                        position: chosen_pos,
+                        anchor: chosen_anchor,
+                        baseline: chosen_baseline,
+                        size: typo.value_size,
+                        weight: REF_LABEL_WEIGHT,
+                        italic: false,
+                        tnum: false,
+                        color,
+                    }));
+            }
         }
     }
-
-    // Build hard_obstacles for callout placement:
-    // legend_card_box + external_legend_boxes + frame_label_boxes + primary_label_boxes + ref_label_boxes.
-    let mut hard_obstacles: Vec<Aabb> = Vec::with_capacity(
-        usize::from(legend_card_aabb.is_some())
-            + ctx.external_legend_boxes.len()
-            + ctx.frame_label_boxes.len()
-            + primary_label_boxes.len()
-            + outcome.ref_label_boxes.len(),
-    );
-    if let Some(card) = legend_card_aabb {
-        hard_obstacles.push(card);
-    }
-    hard_obstacles.extend(
-        ctx.external_legend_boxes
-            .iter()
-            .copied()
-            .map(Aabb::from_rect),
-    );
-    hard_obstacles.extend(ctx.frame_label_boxes.iter().copied().map(Aabb::from_rect));
-    hard_obstacles.extend(primary_label_boxes.iter().copied().map(Aabb::from_rect));
-    hard_obstacles.extend(outcome.ref_label_boxes.iter().copied().map(Aabb::from_rect));
 
     let mut placed_leaders: Vec<Segment2D> = Vec::new();
 
@@ -674,22 +773,9 @@ pub(crate) fn render_overlay_marks(
                 let viewport_overflow_area = cand.outside_area(viewport_aabb);
                 let plot_outside_area = cand.outside_area(plot_aabb);
 
-                let mut hard_overlap = 0.0_f64;
-                for &obs in &hard_obstacles {
-                    hard_overlap += cand.overlap_area(obs);
-                }
-                let mut series_rect_overlap = 0.0_f64;
-                for &rect in &series_obstacles.rects {
-                    series_rect_overlap += cand.overlap_area(rect);
-                }
-                let mut series_seg_overlap = 0.0_f64;
-                for &seg in &series_obstacles.segments {
-                    series_seg_overlap +=
-                        segment_interior_overlap_length(seg, cand) * SERIES_SEGMENT_OVERLAP_WEIGHT;
-                }
+                let hard_overlap = compute_hard_overlap_area(cand, &hard_obstacles);
                 let residual_overlap_score = HARD_OBSTACLE_OVERLAP_WEIGHT * hard_overlap
-                    + series_rect_overlap
-                    + series_seg_overlap;
+                    + compute_series_overlap_score(cand, series_obstacles);
 
                 let (bx, by) = cand.closest_point(ax, ay);
                 let leader_crossings = count_leader_crossings(
@@ -816,12 +902,12 @@ fn count_leader_crossings(
     hard_obstacles: &[Aabb],
     series_obstacles: &SeriesObstacles,
     placed_leaders: &[Segment2D],
-) -> usize {
+) -> LeaderCrossings {
     let dx = query.bx - query.ax;
     let dy = query.by - query.ay;
     let dist = dx.hypot(dy);
     if dist <= query.trim_start {
-        return 0;
+        return LeaderCrossings { hard: 0, series: 0 };
     }
     let inv = 1.0 / dist;
     let seg = Segment2D {
@@ -831,28 +917,29 @@ fn count_leader_crossings(
         y2: query.by,
     };
 
-    let mut crossings = 0_usize;
+    let mut hard = 0_usize;
     for &obs in hard_obstacles {
         if segment_intersects_aabb(seg, obs) {
-            crossings += 1;
+            hard += 1;
         }
     }
+    let mut series = 0_usize;
     for &rect in &series_obstacles.rects {
-        if segment_intersects_aabb(seg, rect) {
-            crossings += 1;
+        if segment_interior_overlap_length(seg, rect) > 0.0 {
+            series += 1;
         }
     }
     for &series_seg in &series_obstacles.segments {
         if segments_intersect(seg, series_seg) {
-            crossings += 1;
+            series += 1;
         }
     }
     for &prior_leader in placed_leaders {
         if segments_intersect(seg, prior_leader) {
-            crossings += 1;
+            series += 1;
         }
     }
-    crossings
+    LeaderCrossings { hard, series }
 }
 
 /// Shared collision detector covering primary labels, reference-line labels, legends, axis labels,
