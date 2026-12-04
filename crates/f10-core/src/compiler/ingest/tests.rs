@@ -1746,6 +1746,67 @@ fn scenario_7_lexical_theme_scoping_and_eager_unused_theme_validation() {
             if theme == "light" && style == "darkTitle"
     ));
 
+    // Span textStyle validation: unknown, empty/control char, and scoped theme resolution.
+    let mut bad_span_style = base_doc();
+    bad_span_style["pages"][0]["root"]["runs"] = json!([{
+        "type": "span",
+        "style": { "textStyle": "darkTitle" },
+        "runs": [{ "type": "text", "text": "x" }]
+    }]);
+    let err = ingest_value(&bad_span_style).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::UnknownTextStyle);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.runs[0].style.textStyle")
+    );
+    assert!(matches!(
+        err,
+        F10Error::UnknownTextStyle { ref theme, ref style, .. }
+            if theme == "light" && style == "darkTitle"
+    ));
+
+    let mut ctrl_span_style = base_doc();
+    ctrl_span_style["pages"][0]["root"]["runs"] = json!([{
+        "type": "span",
+        "style": { "textStyle": "bad\nstyle" },
+        "runs": [{ "type": "text", "text": "x" }]
+    }]);
+    let err = ingest_value(&ctrl_span_style).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::ControlCharacter);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.runs[0].style.textStyle")
+    );
+
+    let mut empty_span_style = base_doc();
+    empty_span_style["pages"][0]["root"]["runs"] = json!([{
+        "type": "span",
+        "style": { "textStyle": "   " },
+        "runs": [{ "type": "text", "text": "x" }]
+    }]);
+    let err = ingest_value(&empty_span_style).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidIdentifier);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.runs[0].style.textStyle")
+    );
+
+    let mut scoped_span_style = base_doc();
+    scoped_span_style["pages"][0]["root"] = json!({
+        "type": "box",
+        "theme": "dark",
+        "child": {
+            "type": "text",
+            "textStyle": "body",
+            "runs": [{
+                "type": "span",
+                "style": { "textStyle": "darkTitle", "color": "darkOnly" },
+                "runs": [{ "type": "text", "text": "ok" }]
+            }]
+        }
+    });
+    assert!(ingest_value(&scoped_span_style).is_ok());
+
     // Unknown color token across text, textStyle optional colors, rule, stroke, gradient, span.
     let unknown_color_cases: Vec<(Value, &str)> = vec![
         (

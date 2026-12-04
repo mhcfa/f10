@@ -718,6 +718,19 @@ describe("Scenario 1: Canonical full-surface document authoring", () => {
     const json = serializeDocumentSpec(doc);
     expect(JSON.parse(json)).toEqual(expectedCanonicalJson);
   });
+
+  it("emits span textStyle only when defined", () => {
+    expect(span({ textStyle: "mono", color: "accent" }, "42")).toStrictEqual({
+      type: "span",
+      style: { textStyle: "mono", color: "accent" },
+      runs: [{ type: "text", text: "42" }],
+    });
+    expect(span({ color: "accent" }, "42")).toStrictEqual({
+      type: "span",
+      style: { color: "accent" },
+      runs: [{ type: "text", text: "42" }],
+    });
+  });
 });
 
 describe("Scenario 2: Ergonomic shorthand lowering", () => {

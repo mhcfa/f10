@@ -576,7 +576,7 @@ describe("micro-atoms and exhibitFrame (Scenario 10)", () => {
         { type: "text", text: "\u00A0" },
         {
           type: "span",
-          style: { size: 9, weight: 600, color: "positive", tnum: true },
+          style: { textStyle: "kpiDelta", color: "positive" },
           runs: [{ type: "text", text: "+18.4%" }],
         },
       ]);
@@ -682,14 +682,14 @@ describe("micro-atoms and exhibitFrame (Scenario 10)", () => {
       nodeLabel: "kpi-margin-inline",
     });
 
-    // Inline span reads 4:5 kpiDelta theme tokens (size: 13, weight: 600, tnum: true) and maps spaces to NBSP.
+    // Inline span references theme `kpiDelta` via SpanStyleSpec.textStyle and maps spaces to NBSP.
     if (marginInline.type === "stack") {
       expect(expectText(marginInline.children[1]?.node).runs).toStrictEqual([
         { type: "text", text: "30.6%" },
         { type: "text", text: "\u00A0" },
         {
           type: "span",
-          style: { size: 13, weight: 600, color: "positive", tnum: true },
+          style: { textStyle: "kpiDelta", color: "positive" },
           runs: [{ type: "text", text: "+420\u00A0bps" }],
         },
       ]);
@@ -731,7 +731,7 @@ describe("micro-atoms and exhibitFrame (Scenario 10)", () => {
       const valNode = expectText(richInline.children[1]?.node);
       expect(valNode.runs[2]).toStrictEqual({
         type: "span",
-        style: { size: 13, weight: 600, color: "accent", tnum: true },
+        style: { textStyle: "kpiDelta", color: "accent" },
         runs: [
           {
             type: "link",
@@ -774,13 +774,14 @@ describe("micro-atoms and exhibitFrame (Scenario 10)", () => {
       expect(expectText(revBelow.children[3]?.node).textStyle).toBe("kpiNote");
     }
 
-    // Omitted deltaTone leaves color unset on below layout so extendTheme kpiDelta.color applies
-    // (canonical themes default kpiDelta.color to "muted"), while inline spans still default to "muted".
+    // Omitted deltaTone leaves color unset on both inline and below layouts so extendTheme
+    // kpiDelta.color applies uniformly (canonical themes default kpiDelta.color to "muted").
     const defaultToneInline = c45.kpi({ label: "Margin", value: "30.6%", delta: "+420 bps" });
     if (defaultToneInline.type === "stack") {
-      expect(expectText(defaultToneInline.children[1]?.node).runs[2]).toMatchObject({
+      expect(expectText(defaultToneInline.children[1]?.node).runs[2]).toStrictEqual({
         type: "span",
-        style: { color: "muted" },
+        style: { textStyle: "kpiDelta" },
+        runs: [{ type: "text", text: "+420\u00A0bps" }],
       });
     }
     const defaultToneBelow = c45.kpi({
@@ -821,6 +822,47 @@ describe("micro-atoms and exhibitFrame (Scenario 10)", () => {
       expect(md).toContain("x22pt] | kpiDelta | 1L");
     } finally {
       belowCompiled.dispose();
+    }
+
+    // Inline layout tracks overridden kpiDelta typography, color, and scoped box themes
+    // while keeping paragraph leading anchored to kpiValue (36pt).
+    const baseInlineFit = compile(
+      c45.document({
+        pages: [c45.page({}, box({ width: 170 }, defaultToneInline))],
+      }),
+    );
+    const oversizedDeltaTheme = extendTheme(c45.themes.light, {
+      textStyles: { kpiDelta: { size: 22, leading: 60, color: "secondary" } },
+    });
+    const recoloredDeltaTheme = extendTheme(c45.themes.light, {
+      textStyles: { kpiDelta: { color: "accent" } },
+    });
+    const oversizedInline = compile(
+      c45.document({
+        themes: { bigDelta: oversizedDeltaTheme },
+        pages: [c45.page({}, box({ width: 170, theme: "bigDelta" }, defaultToneInline))],
+      }),
+    );
+    const recoloredInline = compile(
+      c45.document({
+        themes: { light: recoloredDeltaTheme },
+        pages: [c45.page({}, box({ width: 170 }, defaultToneInline))],
+      }),
+    );
+    try {
+      expect(baseInlineFit.diagnostics()).toStrictEqual([]);
+      const oversizedDiags = oversizedInline.diagnostics().filter((d) => d.code === "OVERFLOW");
+      expect(oversizedDiags).toHaveLength(1);
+      expect(oversizedDiags[0]?.message).toContain("horizontal overflow");
+      expect(oversizedInline.toMarkdown("layout", { wrappers: "expanded" })).toContain(
+        "170x36pt] | kpiValue | 1L",
+      );
+      expect(recoloredInline.diagnostics()).toStrictEqual([]);
+      expect(Buffer.compare(baseInlineFit.emitPdf(), recoloredInline.emitPdf())).not.toBe(0);
+    } finally {
+      baseInlineFit.dispose();
+      oversizedInline.dispose();
+      recoloredInline.dispose();
     }
 
     // Valid deltaLayout allowed when delta is omitted (data-driven mapping ergonomics).

@@ -768,15 +768,3 @@ export function consultingThemes(format?: ConsultingFormat): {
   const profile = resolveFormatProfile(format);
   return profile.format === "4:5" ? THEMES_4X5 : THEMES_16X9;
 }
-
-export function getKpiDeltaStyle(format: ConsultingFormat): TextStyleSpec {
-  const style = consultingThemes(format).light.textStyles["kpiDelta"];
-  if (style === undefined) {
-    throw new F10Error(
-      "INVALID_VALUE",
-      `missing required \`kpiDelta\` textStyle in consulting ${format} theme`,
-      { astPath: 'textStyles["kpiDelta"]' },
-    );
-  }
-  return style;
-}

@@ -117,6 +117,7 @@ export interface LayerItemSpec {
 }
 
 export interface SpanStyleSpec {
+  readonly textStyle?: string;
   readonly fontRole?: string;
   readonly size?: number;
   readonly weight?: number;

@@ -361,9 +361,10 @@ pub(crate) struct ValidatedText {
     pub runs: Vec<ValidatedInline>,
 }
 
-/// Validated inline-only style overrides for `ValidatedInline::Span`.
+/// Validated optional base `textStyle` plus per-axis inline overrides for `ValidatedInline::Span`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ValidatedSpanStyle {
+    pub text_style: Option<TextStyleId>,
     pub font_role: Option<FontRoleId>,
     pub size: Option<Pt>,
     pub weight: Option<u16>,

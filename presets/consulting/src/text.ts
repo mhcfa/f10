@@ -49,15 +49,17 @@ const NODE_TYPE_MAP: Readonly<Record<NodeSpec["type"], true>> = {
 };
 const NODE_TYPE_TAGS: ReadonlySet<string> = new Set(Object.keys(NODE_TYPE_MAP));
 
-const SPAN_STYLE_KEYS: ReadonlySet<string> = new Set([
-  "fontRole",
-  "size",
-  "weight",
-  "italic",
-  "letterSpacing",
-  "color",
-  "tnum",
-]);
+const SPAN_STYLE_KEY_MAP: Readonly<Record<keyof SpanStyleSpec, true>> = {
+  textStyle: true,
+  fontRole: true,
+  size: true,
+  weight: true,
+  italic: true,
+  letterSpacing: true,
+  color: true,
+  tnum: true,
+};
+const SPAN_STYLE_KEYS: ReadonlySet<string> = new Set(Object.keys(SPAN_STYLE_KEY_MAP));
 
 function isControlCodePoint(cp: number): boolean {
   return cp <= 0x1f || (cp >= 0x7f && cp <= 0x9f);
@@ -238,6 +240,7 @@ function parseSpanStyle(raw: unknown, astPath: string): SpanStyleSpec {
     }
   }
   const out: {
+    textStyle?: string;
     fontRole?: string;
     size?: number;
     weight?: number;
@@ -246,6 +249,18 @@ function parseSpanStyle(raw: unknown, astPath: string): SpanStyleSpec {
     color?: string;
     tnum?: boolean;
   } = {};
+
+  const textStyle = getOwnProp(obj, "textStyle");
+  if (textStyle !== undefined) {
+    if (typeof textStyle !== "string") {
+      throw new F10Error(
+        "INVALID_VALUE",
+        `invalid span style at \`${astPath}.textStyle\`: expected string`,
+        { astPath: `${astPath}.textStyle` },
+      );
+    }
+    out.textStyle = textStyle;
+  }
 
   const fontRole = getOwnProp(obj, "fontRole");
   if (fontRole !== undefined) {

@@ -106,7 +106,7 @@ describe("financial text rules, uppercasing, inline/node discriminators, and NBS
       " ",
       emph(["in ", sup("FY 2026E")]),
       " ",
-      span({ color: "positive", tnum: true }, "-$3.4B"),
+      span({ textStyle: "kpiDelta", color: "positive", tnum: true }, "-$3.4B"),
       " ",
       link(href, "See $42/sh memo"),
       " p.",
@@ -131,7 +131,7 @@ describe("financial text rules, uppercasing, inline/node discriminators, and NBS
       { type: "text", text: " " },
       {
         type: "span",
-        style: { color: "positive", tnum: true },
+        style: { textStyle: "kpiDelta", color: "positive", tnum: true },
         runs: [{ type: "text", text: `-${WJ}$3.4B` }],
       },
       { type: "text", text: " " },
@@ -205,6 +205,13 @@ describe("financial text rules, uppercasing, inline/node discriminators, and NBS
     expectInvalidValue(
       () => Reflect.apply(applyFinancialInlines, undefined, [{ type: nullProto }]),
       "runs[0].type",
+    );
+    expectInvalidValue(
+      () =>
+        Reflect.apply(applyFinancialInlines, undefined, [
+          { type: "span", style: { textStyle: 42 }, runs: [{ type: "text", text: "x" }] },
+        ]),
+      "runs[0].style.textStyle",
     );
     expectInvalidValue(
       () =>

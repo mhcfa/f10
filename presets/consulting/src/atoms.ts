@@ -50,7 +50,6 @@ import {
   upper,
   withCycleGuard,
 } from "./text.js";
-import { getKpiDeltaStyle } from "./themes.js";
 import type {
   BulletMarkerKind,
   ConsultingFormatProfile,
@@ -543,8 +542,7 @@ export function kpi(profile: ConsultingFormatProfile, options: KpiOptions): Node
   const children: Maybe<NodeSpec>[] = [text("kpiLabel", labelRuns, alignOpt)];
   if (deltaRuns !== undefined) {
     switch (deltaLayout) {
-      case "inline": {
-        const kpiDeltaStyle = getKpiDeltaStyle(profile.format);
+      case "inline":
         children.push(
           text(
             "kpiValue",
@@ -552,12 +550,9 @@ export function kpi(profile: ConsultingFormatProfile, options: KpiOptions): Node
               ...valueRuns,
               textRun("\u00A0"),
               span(
-                {
-                  size: kpiDeltaStyle.size,
-                  weight: kpiDeltaStyle.weight,
-                  color: deltaTone ?? "muted",
-                  ...(kpiDeltaStyle.tnum !== undefined ? { tnum: kpiDeltaStyle.tnum } : {}),
-                },
+                deltaTone !== undefined
+                  ? { textStyle: "kpiDelta", color: deltaTone }
+                  : { textStyle: "kpiDelta" },
                 replaceInlineSpacesWithNbsp(deltaRuns),
               ),
             ],
@@ -565,7 +560,6 @@ export function kpi(profile: ConsultingFormatProfile, options: KpiOptions): Node
           ),
         );
         break;
-      }
       case "below":
         children.push(
           text("kpiValue", valueRuns, alignOpt),

@@ -418,10 +418,13 @@ pub enum InlineSpec {
     },
 }
 
-/// Inline-only typography overrides for `InlineSpec::Span`.
+/// Optional base `textStyle` (7 inline axes + lexical `strong`/`link` context; ignores `leading`)
+/// plus per-axis inline overrides for `InlineSpec::Span`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SpanStyleSpec {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_style: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub font_role: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -3141,3 +3141,186 @@ fn s21_scenario_2_pass2_scoped_multi_scenario_lines_and_marks_color_binding() {
     };
     assert_eq!(d_co.color, Some(rgba(0xf5, 0x9e, 0x0b, 0xcc)));
 }
+
+#[test]
+fn span_text_style_cascades_inline_axes_and_lexical_context_while_preserving_leading() {
+    let fonts = default_latin_fonts();
+    let mut doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "root": {
+                "type": "stack",
+                "children": [
+                    {
+                        "node": {
+                            "type": "text",
+                            "textStyle": "body",
+                            "runs": [
+                                { "type": "text", "text": "before " },
+                                {
+                                    "type": "emph",
+                                    "runs": [{
+                                        "type": "span",
+                                        "style": { "textStyle": "badge" },
+                                        "runs": [
+                                            { "type": "text", "text": "base " },
+                                            { "type": "strong", "runs": [{ "type": "text", "text": "bold " }] },
+                                            {
+                                                "type": "link",
+                                                "href": "https://example.com/badge",
+                                                "runs": [{ "type": "text", "text": "href" }]
+                                            }
+                                        ]
+                                    }]
+                                },
+                                {
+                                    "type": "span",
+                                    "style": { "textStyle": "badge", "color": "accent", "size": 12.0 },
+                                    "runs": [
+                                        { "type": "text", "text": " override " },
+                                        {
+                                            "type": "span",
+                                            "style": { "italic": true },
+                                            "runs": [{
+                                                "type": "strong",
+                                                "runs": [{ "type": "text", "text": "nestedBold" }]
+                                            }]
+                                        }
+                                    ]
+                                },
+                                {
+                                    "type": "sup",
+                                    "runs": [{
+                                        "type": "link",
+                                        "href": "https://example.com/outer",
+                                        "runs": [{
+                                            "type": "span",
+                                            "style": { "textStyle": "badge" },
+                                            "runs": [{ "type": "text", "text": "supLink" }]
+                                        }]
+                                    }]
+                                },
+                                { "type": "strong", "runs": [{ "type": "text", "text": " after" }] }
+                            ]
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "theme": "dark",
+                            "child": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [{
+                                    "type": "span",
+                                    "style": { "textStyle": "badge" },
+                                    "runs": [{ "type": "text", "text": "darkBadge" }]
+                                }]
+                            }
+                        }
+                    }
+                ]
+            }
+        }
+    ]));
+    doc["themes"]["light"]["textStyles"]["badge"] = json!({
+        "fontRole": "mono",
+        "size": 8.5,
+        "weight": 600,
+        "italic": false,
+        "leading": 30.0,
+        "letterSpacing": 0.4,
+        "color": "muted",
+        "strongColor": "lightOnly",
+        "linkColor": "ink",
+        "linkUnderline": false,
+        "tnum": true
+    });
+    doc["themes"]["dark"]["textStyles"]["badge"] = json!({
+        "fontRole": "mono",
+        "size": 13.0,
+        "weight": 700,
+        "italic": true,
+        "leading": 24.0,
+        "letterSpacing": -0.2,
+        "color": "darkOnly",
+        "tnum": true
+    });
+
+    let bound = bind_value(&doc, &fonts).unwrap();
+    let BoundNode::Text(light_text) = &bound.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected BoundNode::Text at node 1");
+    };
+    // Paragraph leading stays on outer `body` (14pt), ignoring `badge.leading` (30pt).
+    assert_eq!(light_text.leading, pt(14.0));
+    assert_eq!(light_text.runs.len(), 8);
+
+    let sans_stack = light_text.runs[0].style.font_stack;
+    let mono_stack = light_text.runs[1].style.font_stack;
+    assert_ne!(sans_stack, mono_stack);
+
+    // Run 1: `badge` resets italic=false despite outer `emph`, applying all 7 inline axes.
+    assert_eq!(light_text.runs[1].text, "base ");
+    assert_eq!(light_text.runs[1].style.size, pt(8.5));
+    assert_eq!(light_text.runs[1].style.weight, 600);
+    assert!(!light_text.runs[1].style.italic);
+    assert_eq!(light_text.runs[1].style.letter_spacing, pt(0.4));
+    assert_eq!(light_text.runs[1].style.color, rgba(0x6b, 0x72, 0x80, 0xff));
+    assert!(light_text.runs[1].style.tnum);
+    assert!(!light_text.runs[1].style.underline);
+    assert!(!light_text.runs[1].style.superscript);
+
+    // Run 2: nested `strong` uses `badge`'s lexical context (no strongWeight -> max(600, 700)=700,
+    // strongColor=lightOnly instead of outer `body`'s strongWeight=600 / strongColor=strong).
+    assert_eq!(light_text.runs[2].text, "bold ");
+    assert_eq!(light_text.runs[2].style.weight, 700);
+    assert_eq!(light_text.runs[2].style.color, rgba(0xe5, 0xe7, 0xeb, 0xff));
+
+    // Run 3: nested `link` uses `badge`'s linkColor=ink and linkUnderline=false (not `body`'s).
+    assert_eq!(light_text.runs[3].text, "href");
+    assert_eq!(light_text.runs[3].style.color, rgba(0x11, 0x18, 0x27, 0xff));
+    assert!(!light_text.runs[3].style.underline);
+
+    // Run 4: explicit sibling overrides (`color`, `size`) beat `badge` while keeping its other axes.
+    assert_eq!(light_text.runs[4].text, " override ");
+    assert_eq!(light_text.runs[4].style.font_stack, mono_stack);
+    assert_eq!(light_text.runs[4].style.size, pt(12.0));
+    assert_eq!(light_text.runs[4].style.weight, 600);
+    assert_eq!(light_text.runs[4].style.color, rgba(0x25, 0x63, 0xeb, 0xff));
+    assert!(light_text.runs[4].style.tnum);
+
+    // Run 5: inner textStyle-less `span` preserves enclosing `badge` lexical `strong` context.
+    assert_eq!(light_text.runs[5].text, "nestedBold");
+    assert_eq!(light_text.runs[5].style.font_stack, mono_stack);
+    assert_eq!(light_text.runs[5].style.size, pt(12.0));
+    assert!(light_text.runs[5].style.italic);
+    assert_eq!(light_text.runs[5].style.weight, 700);
+    assert_eq!(light_text.runs[5].style.color, rgba(0xe5, 0xe7, 0xeb, 0xff));
+    assert!(light_text.runs[5].style.tnum);
+
+    // Run 6: outer `sup`, `link` underline, and link target stay preserved across `span({ textStyle })`,
+    // while `badge.color` (`muted`) overrides outer `linkColor` (`accent`).
+    assert_eq!(light_text.runs[6].text, "supLink");
+    assert!(light_text.runs[6].style.superscript);
+    assert!(light_text.runs[6].style.underline);
+    assert_eq!(light_text.runs[6].style.size, pt(8.5));
+    assert_eq!(light_text.runs[6].style.color, rgba(0x6b, 0x72, 0x80, 0xff));
+    assert_eq!(light_text.runs[6].link_index, Some(1));
+
+    // Run 7: trailing sibling `strong` reverts to enclosing `body` context (weight=600, strong color).
+    assert_eq!(light_text.runs[7].text, " after");
+    assert_eq!(light_text.runs[7].style.font_stack, sans_stack);
+    assert_eq!(light_text.runs[7].style.weight, 600);
+    assert_eq!(light_text.runs[7].style.color, rgba(0x00, 0x00, 0x00, 0xff));
+
+    // Dark-scoped box resolves `badge` against `dark` theme.
+    let BoundNode::Text(dark_text) = &bound.node(NodeId::new(3)).unwrap().kind else {
+        panic!("expected BoundNode::Text at node 3");
+    };
+    assert_eq!(dark_text.leading, pt(15.0));
+    assert_eq!(dark_text.runs[0].text, "darkBadge");
+    assert_eq!(dark_text.runs[0].style.size, pt(13.0));
+    assert_eq!(dark_text.runs[0].style.weight, 700);
+    assert!(dark_text.runs[0].style.italic);
+    assert_eq!(dark_text.runs[0].style.color, rgba(0x22, 0xc5, 0x5e, 0xff));
+}

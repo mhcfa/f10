@@ -1343,17 +1343,24 @@ pub(super) fn bind_inlines(
                 runs: child_runs,
             } => {
                 let run_path = runs_path.index(idx);
-                let next_style = apply_span_style(
+                let (next_text_style, next_style) = apply_span_style(
                     current_style,
                     style,
+                    ctx.text_style,
                     ctx.theme_id,
                     ctx.theme,
                     run_path.field("style"),
                 )?;
+                let next_ctx = InlineBindContext {
+                    theme_id: ctx.theme_id,
+                    theme: ctx.theme,
+                    text_style: next_text_style,
+                    page_ctx: ctx.page_ctx,
+                };
                 bind_inlines(
                     child_runs,
                     run_path.field("runs"),
-                    ctx,
+                    &next_ctx,
                     next_style,
                     active_link,
                     sink,
@@ -1383,14 +1390,16 @@ pub(super) fn bind_inlines(
     Ok(())
 }
 
-fn apply_span_style(
+fn apply_span_style<'a>(
     current: BoundRunStyle,
     span_style: &ValidatedSpanStyle,
+    current_text_style: &'a BoundTextStyle,
     theme_id: &ThemeId,
-    theme: &BoundTheme,
+    theme: &'a BoundTheme,
     style_path: PathNode<'_>,
-) -> Result<BoundRunStyle, F10Error> {
+) -> Result<(&'a BoundTextStyle, BoundRunStyle), F10Error> {
     let ValidatedSpanStyle {
+        text_style,
         font_role,
         size,
         weight,
@@ -1400,7 +1409,17 @@ fn apply_span_style(
         tnum,
     } = span_style;
 
-    let mut next = current;
+    let (active_text_style, mut next) = match text_style {
+        Some(style_id) => {
+            let resolved =
+                lookup_text_style(theme, theme_id, style_id, style_path.field("textStyle"))?;
+            let mut base = run_style_from_text_style(resolved, resolved.color);
+            base.underline = current.underline;
+            base.superscript = current.superscript;
+            (resolved, base)
+        }
+        None => (current_text_style, current),
+    };
     if let Some(role) = font_role {
         let font_stack =
             theme
@@ -1437,7 +1456,7 @@ fn apply_span_style(
     if let Some(tnum) = tnum {
         next.tnum = *tnum;
     }
-    Ok(next)
+    Ok((active_text_style, next))
 }
 
 fn lookup_theme<'a>(

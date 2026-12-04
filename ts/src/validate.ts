@@ -623,6 +623,7 @@ export function normalizeSpanStyle(
 ): SpanStyleSpec {
   return withObjectCycleGuard(style, astPath, seen, () => {
     const out: {
+      textStyle?: string;
       fontRole?: string;
       size?: number;
       weight?: number;
@@ -631,6 +632,7 @@ export function normalizeSpanStyle(
       color?: string;
       tnum?: boolean;
     } = {};
+    if (style.textStyle !== undefined) out.textStyle = style.textStyle;
     if (style.fontRole !== undefined) out.fontRole = style.fontRole;
     if (style.size !== undefined) out.size = normalizeFiniteNumber(style.size, `${astPath}.size`);
     if (style.weight !== undefined) {

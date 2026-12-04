@@ -24,7 +24,7 @@ import {
   createConsulting,
   resolveFormatProfile,
 } from "../src/index.js";
-import { getKpiDeltaStyle, parseThemeJson } from "../src/themes.js";
+import { parseThemeJson } from "../src/themes.js";
 
 const PRESET_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const REPO_ROOT = resolve(PRESET_ROOT, "../..");
@@ -129,7 +129,6 @@ describe("consulting canonical themes, style tokens, and format profiles (Scenar
           ? { fontRole: "sans", size: 9, weight: 600, leading: 12, color: "muted", tnum: true }
           : { fontRole: "sans", size: 13, weight: 600, leading: 17, color: "muted", tnum: true },
       );
-      expect(getKpiDeltaStyle(format)).toStrictEqual(themeSpec.textStyles["kpiDelta"]);
       expect(themeSpec.textStyles["tableRegularSubtotal"]?.weight).toBe(600);
       expect(themeSpec.textStyles["tableScheduleSubtotal"]?.weight).toBe(600);
       expect(Object.keys(themeSpec.tableStyles)).toStrictEqual([...CONSULTING_TABLE_STYLES]);

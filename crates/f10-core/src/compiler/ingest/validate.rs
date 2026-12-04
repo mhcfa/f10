@@ -1343,6 +1343,14 @@ fn validate_span_style(
     active_theme: ActiveTheme<'_>,
     style_path: &str,
 ) -> Result<ValidatedSpanStyle, F10Error> {
+    let text_style = match &spec.text_style {
+        Some(raw_style) => Some(validate_text_style_ref(
+            raw_style,
+            active_theme,
+            &format!("{style_path}.textStyle"),
+        )?),
+        None => None,
+    };
     let font_role = match &spec.font_role {
         Some(raw_role) => {
             let role_path = format!("{style_path}.fontRole");
@@ -1384,6 +1392,7 @@ fn validate_span_style(
     };
 
     Ok(ValidatedSpanStyle {
+        text_style,
         font_role,
         size,
         weight,

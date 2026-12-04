@@ -585,7 +585,8 @@ describe("createConsulting factory, barrel surface, and browser-safe boundary (S
     expect(bNode.type === "list" && bNode.indent === 14).toBe(true);
 
     const kNode = kpi({ label: "L", value: "V", delta: "+1%" });
-    expect(JSON.stringify(kNode)).toContain('"size":13');
+    expect(JSON.stringify(kNode)).toContain('"textStyle":"kpiDelta"');
+    expect(portKit.themes.light.textStyles["kpiDelta"]?.size).toBe(13);
 
     const tkNode = takeaway("Takeaway");
     expect(tkNode.type === "box" && tkNode.padding?.left === 13.5).toBe(true);
