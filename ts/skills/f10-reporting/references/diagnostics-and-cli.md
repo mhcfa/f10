@@ -1,0 +1,127 @@
+# Diagnostics, Audit, and CLI Reference
+
+`CompiledDocument` inspection facade, Markdown layout maps, X-ray debug PDFs, Pass 3 `DiagnosticCode`s, fail-fast `ErrorCode`s, and the `f10` CLI.
+
+## 1. `CompiledDocument` API
+
+```ts
+using compiled = compile(doc); // or try { ... } finally { compiled.dispose(); }
+```
+
+- `diagnostics(): readonly Diagnostic[]` — cached, frozen, deterministically sorted Pass 3 diagnostics.
+- `hasErrors(): boolean` — `true` if any diagnostic has `severity === "error"`.
+- `summary(): DocumentSummary` — cached, frozen summary:
+  - `{ title?, pageCount, nodeCount, errorCount, warningCount, canEmitPdf, diagnosticsByCode, pages: readonly PageSummary[] }`.
+  - `PageSummary`: `{ page (1-based), pageId?, pageNumber: string, bookmark?, theme, size: { width, height }, nodeCount, errorCount, warningCount }`.
+  - `diagnosticsByCode` includes only non-zero entries, ordered by `DiagnosticCode` enum order.
+- `toMarkdown(view: "layout" = "layout", options?: MarkdownOptions): string`
+  - `options`: `{ pages?: readonly PageSelector[], wrappers?: "collapsed" | "expanded" }` (`deny_unknown_fields`; unknown keys or invalid `wrappers` throw `F10Error("INVALID_JSON")`; unsupported `view` throws `F10Error("INVALID_VALUE")`).
+  - `PageSelector`: `number` (1-based physical `u32 >= 1`) or `string` (`Page.id`). Deduplicated in ascending physical order. Out-of-range `NonZeroU32` (`> pageCount`), `""`, or unknown `Page.id` throws `F10Error("INVALID_PAGE_SELECTOR")`; malformed numeric/type selectors (`0`, `-1`, `1.5`, `> 4294967295`, `NaN`/`Infinity`) fail WASM option JSON deserialization with `F10Error("INVALID_JSON")`.
+  - Explicit `pages: []` returns only the 2-line document header (`# <title>` + counts line reflecting whole-document totals).
+  - `wrappers: "collapsed"` (default) transitively collapses unlabeled, diagnostic-free single-child wrapper `box`es (even with `fill`/`stroke`/`padding`/`width`/`height`/`theme`) while carrying forward parent slot tags and `maxWidth`-capped inner availability (empty `box`es never collapse). Pass `"expanded"` to show every wrapper `box`.
+- `emitPdf(): Uint8Array` — deterministic PDF 1.7 bytes. Throws `F10Error("EMIT_BLOCKED")` when any `severity === "error"` diagnostic exists (advisory `"warning"` allowed). Throws `F10Error("PDF_EMIT_FAILED")` on coordinate/emitter failure. Zero-arg and repeatable.
+- `emitDebugPdf(options?: DebugPdfOptions): Uint8Array` — permissive pasteboard-framed X-ray PDF (`(pageW + 48pt) x (pageH + 60pt)`, `24pt` side/bottom bleed, `36pt` top band with `22pt` status bar). Accepts `{ pages?, wrappers? }` (`deny_unknown_fields`); rejects empty `pages: []` (`INVALID_PAGE_SELECTOR`) because PDFs require at least one page. Works even with Pass 3 errors (still throws `PDF_EMIT_FAILED` on coordinate/pasteboard `f32` overflow). Remaps `/PageLabels`, `/Outlines`, `/Names /Dests`, and internal `#targetId` links onto emitted pages (dropping links targeting excluded pages).
+- `dispose(): void` / `[Symbol.dispose](): void` (`disposed: boolean`). `CompiledDocument` has a private constructor; calling methods after `dispose()` throws plain `Error` (not `F10Error`).
+
+### Reading `toMarkdown("layout")` Output
+
+- Top 2 lines: `# <title>` (defaults to `# Document` when `metadata.title` is omitted or blank) and `Pages: N | Nodes: N | Errors: N | Warnings: N | Emit PDF: ok|blocked` (whole-document counts).
+- Scoped `## Diagnostics` section (omitted if 0 in selected pages; when `pages` is provided, diagnostics without `page` are excluded), using canonical line format (bracketed groups omit when their field is absent):
+  `- [<severity>][ Page <n>][ (\`<pageId>\`)] \`<CODE>\`[ \`<astPath>\`][ (\`<label>\`)]: <message>`
+- Per-page tree (`## Page <n>`) showing node kind, slot tags, RLE explicit `grid`/`table` tracks (sparse implicit `grid` rows print `r<idx>:<h>pt`), text line counts and single-line previews (`48` chars + `...`), table wrapped-cell counts, image crop/letterbox cues, `plotBox: WxHpt` on charts, inline `!CODE` badges, and suffixes:
+  - `| slack: +<v>pt v, +<h>pt h` — partitioned remaining box space (threshold `>= 0.1pt`; only `row` emits `+h`). Vertical slack is conserved across collapsed shrink-wrapped `box`es wrapping slack-reporting children (`row` under a collapsed `box` gains `slack_h`; `grid`/`layer`/`rule`/empty `box` drop `slack_v`).
+  - `| overflow: +<h>pt h, +<v>pt v` — rounded (`0.1pt`) overrun where `content_size - rect >= 0.05pt` (active axes only; omitted for marker-gutter or layer-inset overflows without `content_size > rect`).
+
+### X-Ray Debug Overlays (`emitDebugPdf`)
+
+- Cyan hatched fills: slack regions partitioned within each container/wrapper chain (overlapping `layer` siblings and colliding `grid` items report independently).
+- Container/padding/`grid` track guides (both explicit and sparse implicit rows) and dashed chart `plotBox`. Under `wrappers: "expanded"`, unlabeled leaf nodes also receive wireframe outlines.
+- Red overflow hatches (`>= 0.05pt` overrun) + solid red border (`OVERFLOW`), dashed amber outlines when both axes `> 0` or `0pt`-axis crosshairs + diamonds (`UNBOUNDED_SIZE`), translucent crimson fills + solid border (`GRID_COLLISION`), dashed crimson outlines with zero-size/off-bounds crosshair fallback (`GRID_OUT_OF_BOUNDS`), amber outlines (`MISSING_GLYPH`, `CHART_LABEL_COLLISION`), red outlines (`CHART_TOO_SMALL`), and nudged pill badges (up to 6 vertical offsets; diagnostic/label pills fall back to base position and may overlap, slack pills are omitted when no space fits). Status-bar text and pills degrade to vector-only whenever no registered font covers printable ASCII `0x20..=0x7E`.
+
+## 2. Pass 3 Diagnostics (`DIAGNOSTIC_CODES`, 7 codes)
+
+```ts
+interface Diagnostic {
+  readonly code: DiagnosticCode;
+  readonly severity: "error" | "warning";
+  readonly page?: number; // 1-based physical index
+  readonly pageId?: string;
+  readonly nodeId?: number; // 0-based u32
+  readonly astPath?: string; // 0-based JSON path (e.g. pages[0].root.children[1].node)
+  readonly label?: string;
+  readonly message: string;
+}
+```
+
+Check codes with `isDiagnosticCode(value)`. All 7 codes emit at `severity: "error"`:
+
+| Code                    | Trigger & message cues                                                                                                                                                                          | Resolution levers (examples)                                                                                                                                                                     |
+| :---------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `OVERFLOW`              | Content, insets, `rule.weight`, or fixed tracks exceed bounded width or height (`~N line/lines` on vertical `text`, `(children[i].inset)` on `layer`, `(marker exceeds indent)` on `list`)      | Widen/heighten slot, wrap `row`/`stack` child in `flex`, adjust text/padding/gap/stroke/size/leading, shrink `pt` tracks, lower `rule.weight`, reduce `layer` `inset`, or increase `list.indent` |
+| `UNBOUNDED_SIZE`        | `chart`/`layer` (either axis unbounded), `rule`/`flex`/non-`start` `justify` (unbounded main axis), `fr` (unbounded track axis), or `image`/unsized `box({ aspect })` (**both** axes unbounded) | Bound slot via `flex(1, ...)`, `box({ width/height/maxWidth })`, or `fr`/`pt` tracks; or remove `fr`/`flex` / set `justify: "start"`                                                             |
+| `GRID_COLLISION`        | Overlapping pinned cell ranges in `grid` (attributed to the later colliding child node)                                                                                                         | Adjust `col`/`row`/`colSpan`/`rowSpan` to disjoint ranges, or switch to auto-placement                                                                                                           |
+| `GRID_OUT_OF_BOUNDS`    | Item extends past `columns` or explicit `rows` (attributed to the offending child node)                                                                                                         | Reduce span/coords, expand `grid` tracks, or omit explicit `rows` for implicit rows                                                                                                              |
+| `MISSING_GLYPH`         | `glyph.id == 0` or unmatched font stack; deduplicated per node (lists unique `U+XXXX`, truncated after 8)                                                                                       | Register fallback font (`FontSet`, CLI `--font`) and append to role (`"f10"` `appendFallbackFonts` / `"f10/node"` `withFallbackFonts`), or replace unsupported characters                        |
+| `CHART_TOO_SMALL`       | Inner `plotBox` `< ThemeSpec.chart.minPlotSize`                                                                                                                                                 | Enlarge chart slot, change/hide legend, disable `endLabels` (`multiScenarioLines`), shorten labels, or lower `minPlotSize` / chart typography                                                    |
+| `CHART_LABEL_COLLISION` | Overlapping value/end/reference labels, corner legend card, external legend boxes, frame labels, label or callout viewport exit, or callout overlap `> 0`                                       | Enlarge chart slot, shorten labels, adjust `yLim`/`legendLoc`/`marks`, disable `endLabels` (`multiScenarioLines`) or `showValues` (`timelineBars`), or lower chart typography                    |
+
+## 3. Fail-Fast Errors (`F10Error` & 34 `ERROR_CODES`)
+
+```ts
+class F10Error extends Error {
+  override readonly name = "F10Error";
+  readonly code: ErrorCode;
+  readonly astPath?: string; // own property present iff defined
+  constructor(code: ErrorCode, message: string, options?: F10ErrorOptions); // { astPath?, cause? }
+}
+```
+
+Guards: `isF10Error(value)` (`value instanceof F10Error`), `isErrorCode(value)`. Structured `{ name: "F10Error", code }` WASM error payloads are rehydrated into `F10Error` instances with `cause` preserved (other JS/WASM errors pass through unmodified).
+
+| Phase / group                  | `ErrorCode` values                                                                                                                                                          |
+| :----------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Geometry & JSON                | `INVALID_GEOMETRY`, `INVALID_JSON`, `INVALID_VALUE`, `CONTROL_CHARACTER`, `INVALID_IDENTIFIER`, `INVALID_COLOR`                                                             |
+| Fonts (`FontSet` / Pass 1–2)   | `EMPTY_FONT_DATA`, `INVALID_FONT`, `UNSUPPORTED_VARIABLE_FONT`, `FONT_REGISTRY_CAPACITY_EXCEEDED`, `UNKNOWN_FONT_ROLE` (Pass 1–2 & TS theme helpers), `UNKNOWN_FONT_FAMILY` |
+| Document & refs                | `EMPTY_DOCUMENT`, `DUPLICATE_PAGE_ID`, `UNKNOWN_THEME`, `UNKNOWN_COLOR_TOKEN`, `UNKNOWN_TEXT_STYLE`, `UNKNOWN_TABLE_STYLE`, `UNKNOWN_PAGE_REF`, `NODE_CAPACITY_EXCEEDED`    |
+| Images                         | `UNKNOWN_IMAGE_ASSET`, `INVALID_IMAGE_ASSET`                                                                                                                                |
+| Node invariants                | `INVALID_BOX_SIZING`, `INVALID_BOX_STROKE`, `INVALID_GRID`, `INVALID_TABLE`, `TABLE_FILL_CONFLICT`, `NESTED_INLINE`, `INVALID_LINK_URL`                                     |
+| Charts (Pass 1 & fatal Pass 3) | `MISSING_CHART_THEME`, `INVALID_CHART`                                                                                                                                      |
+| Pass 4 audit & emit            | `INVALID_PAGE_SELECTOR`, `EMIT_BLOCKED`, `PDF_EMIT_FAILED`                                                                                                                  |
+
+## 4. CLI (`f10`)
+
+Binary entrypoint: `f10` (`dist/node/bin.js`, Node `>=22.18.0`, zero runtime deps). Bare `f10` prints main help (`exit 0`). Global flags: `-h`/`--help [check|render]` (also `f10 check -h` / `f10 render -h`), `-V`/`--version` (prints `f10 <version>`; lowercase `-v` rejected; rejects positionals and cannot combine with help). Long `--flag=value` is supported (not `-f=value`); `--` ends options inside `check`/`render`; duplicate single-value flags use last-one-wins.
+
+### Accepted `<input>` Forms
+
+- `-`: UTF-8 JSON on stdin (`DocumentSpec` or `BuiltDocument` plain object; `baseDir` defaults to `cwd`).
+- `.json` (case-insensitive): JSON file (`DocumentSpec` or `BuiltDocument` plain object; `baseDir` defaults to `dirname(input)`).
+- `.js`, `.mjs`, `.cjs`, `.ts`, `.mts` (case-sensitive; `.cts`/`.jsx`/`.tsx` rejected): Native Node module whose `default` export is a plain `DocumentSpec` / `BuiltDocument` object (class instances rejected) or a zero-arg sync/async factory returning one (`baseDir` defaults to `dirname(input)`).
+
+### `f10 check <input> [options]`
+
+- `-f, --format <layout|summary|json>`: Output format (default `layout`). `json` outputs 2-space pretty-printed `{ summary, diagnostics }`. When exiting `1`, the complete formatted report is still written to stdout.
+- `-p, --page <selector>`: Repeatable; `layout` only (error with `summary`/`json`).
+- `--wrappers <collapsed|expanded>`: `layout` only (default `collapsed`; rejected even when explicitly set to `collapsed` with `summary`/`json`).
+- `--font <path>`: Repeatable extra font file path, resolved from `cwd`.
+- `--no-bundled-fonts`: Disable preloaded `Instrument Sans` / `IBM Plex Mono`.
+- `--base-dir <dir>`: Override base directory for `BuiltDocument` `assetFile` entries (resolved from `cwd`).
+
+### `f10 render <input> -o <path> [options]`
+
+- `-o, --output <path>` (required): Any non-blank output path (no `.pdf` extension check; parent directories are not auto-created; status line prints to stdout), or `-` to stream raw PDF bytes to stdout (status line prints to stderr). Both strict and `--debug` PDFs buffer fully in memory before touching disk (`--debug` status reports whole-document error/warning counts even with `-p`).
+- `--debug`: Emit permissive X-ray debug PDF even with Pass 3 errors.
+- `-p, --page <selector>` / `--wrappers <collapsed|expanded>`: Valid only when `--debug` is set.
+- `--font <path>`, `--no-bundled-fonts`, `--base-dir <dir>`: Same as `check`.
+
+### `--page` Selector Grammar
+
+- Leading `#` strips only the first `#` and forces a string `Page.id` lookup (required for all-digit IDs such as `#1`; bare `#` -> `""` -> `INVALID_PAGE_SELECTOR`).
+- Bare ASCII digits (`^[0-9]+$`) parse as a 1-based physical `u32` (`1..=4294967295`; `0` or overflow fails fast with `INVALID_PAGE_SELECTOR`).
+- Any other string passes verbatim as a `Page.id` (no whitespace trimming and no comma splitting — repeat `-p` for multiple pages).
+
+### Exit Codes
+
+- `0`: Help/version printed, `check` passed with zero `error` diagnostics, strict `render` wrote PDF, or `render --debug` wrote PDF (even when errors exist).
+- `1`: `check` found Pass 3 `error` diagnostics (checked on the whole document even when `-p` filters displayed pages), or strict `render` hit `EMIT_BLOCKED` (diagnostics printed to stderr without writing output).
+- `2`: Any fail-fast `F10Error` (incl. `FontSet`, TS/WASM `INVALID_JSON`/`INVALID_VALUE`, Pass 1–2, Pass 3 fatal `INVALID_CHART`, `INVALID_PAGE_SELECTOR`, `PDF_EMIT_FAILED`), CLI usage error, input load error, disk I/O error, or stdout stream write error (stderr write errors are absorbed).

@@ -45,9 +45,10 @@
     "build:wasm": "node scripts/build-wasm.mjs",
     "build:wasm:dev": "node scripts/build-wasm.mjs --dev",
     "chmod:bin": "node -e \"import('node:fs').then((fs) => fs.chmodSync('dist/node/bin.js', 0o755))\"",
-    "build:ts": "tsc -b --force tsconfig.build.node.json presets/consulting/tsconfig.build.json && pnpm run chmod:bin",
+    "copy:skills": "node -e \"import('node:fs').then((fs) => { fs.rmSync('dist/skills', { recursive: true, force: true }); fs.cpSync('ts/skills', 'dist/skills', { recursive: true }); })\"",
+    "build:ts": "tsc -b --force tsconfig.build.node.json presets/consulting/tsconfig.build.json && pnpm run chmod:bin && pnpm run copy:skills",
     "build": "pnpm run build:wasm && pnpm run build:ts",
-    "test": "tsc -b tsconfig.build.node.json presets/consulting/tsconfig.build.json && pnpm run chmod:bin && vitest run"
+    "test": "tsc -b tsconfig.build.node.json presets/consulting/tsconfig.build.json && pnpm run chmod:bin && pnpm run copy:skills && vitest run"
   },
   "devDependencies": {
     "@types/node": "^22.20.7",
