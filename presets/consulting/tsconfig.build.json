@@ -8,7 +8,7 @@
     "resolveJsonModule": true,
     "types": [],
     "rootDir": "src",
-    "outDir": "dist",
+    "outDir": "../../dist/presets/consulting",
     "declaration": true,
     "declarationMap": true,
     "noEmit": false

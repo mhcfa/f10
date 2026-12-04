@@ -49,7 +49,7 @@ import type {
   GridSpanInput,
   TitleBandMode,
 } from "./tokens.js";
-import { resolveFormatProfile } from "./tokens.js";
+import { resolveFormatProfile, resolveFormatProfileAt } from "./tokens.js";
 
 const MAX_GRID_DIMENSION = 64;
 const SPAN_STRING_RE = /^([1-9]\d*)x([1-9]\d*)$/;
@@ -834,7 +834,7 @@ export function slideGrid(
         ? { padding: mod.padding }
         : {}),
       ...(getOwnProp(mod, "format") !== undefined && mod.format !== undefined
-        ? { format: resolveFormatProfile(mod.format).format }
+        ? { format: resolveFormatProfileAt(mod.format, `${modPath}.format`).format }
         : {}),
       ...(getOwnProp(mod, "label") !== undefined && mod.label !== undefined
         ? { label: mod.label }

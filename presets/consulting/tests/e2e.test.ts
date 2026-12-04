@@ -1,8 +1,17 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
 import { afterAll, describe, expect, it } from "vitest";
 
@@ -57,9 +66,9 @@ import {
   tracker,
 } from "../src/index.js";
 
-const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const REPO_ROOT = resolve(PACKAGE_ROOT, "../..");
-const SRC_DIR = resolve(PACKAGE_ROOT, "src");
+const PRESET_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const REPO_ROOT = resolve(PRESET_ROOT, "../..");
+const SRC_DIR = resolve(PRESET_ROOT, "src");
 const DIST_BIN_PATH = resolve(REPO_ROOT, "dist/node/bin.js");
 
 const VALID_PNG_1X1 = new Uint8Array([
@@ -115,7 +124,7 @@ function buildHybrid16x9Deck(): DocumentSpec {
           text("heroTitleDisplay", "Acme Global Holdings", { color: "#FFFFFF" }),
           text(
             "heroSubtitle",
-            "Full-bleed raw f10 cover seamlessly mixed with @f10/consulting spreads.",
+            "Full-bleed raw f10 cover seamlessly mixed with f10/presets/consulting spreads.",
             {
               color: "#E5E5E5",
             },
@@ -483,7 +492,7 @@ describe("public-only browser-safe boundary audit (Scenario 1)", () => {
     const requireRe = /\brequire\s*\(\s*["']([^"']+)["']\s*\)/g;
     const suppressionRe = /oxlint-disable|eslint-disable|@ts-ignore|@ts-expect-error/;
     const tsBuild: unknown = JSON.parse(
-      readFileSync(resolve(PACKAGE_ROOT, "tsconfig.build.json"), "utf8"),
+      readFileSync(resolve(PRESET_ROOT, "tsconfig.build.json"), "utf8"),
     );
     expect(typeof tsBuild === "object" && tsBuild !== null).toBe(true);
     if (typeof tsBuild === "object" && tsBuild !== null) {
@@ -494,11 +503,32 @@ describe("public-only browser-safe boundary audit (Scenario 1)", () => {
       }
     }
 
-    const pkgJson: unknown = JSON.parse(
-      readFileSync(resolve(PACKAGE_ROOT, "package.json"), "utf8"),
+    expect(existsSync(resolve(PRESET_ROOT, "package.json"))).toBe(false);
+
+    const rootPkgJson: unknown = JSON.parse(
+      readFileSync(resolve(REPO_ROOT, "package.json"), "utf8"),
     );
-    if (typeof pkgJson === "object" && pkgJson !== null) {
-      expect(Reflect.get(pkgJson, "dependencies")).toStrictEqual({ f10: "workspace:*" });
+    expect(typeof rootPkgJson === "object" && rootPkgJson !== null).toBe(true);
+    if (typeof rootPkgJson === "object" && rootPkgJson !== null) {
+      const exportsMap: unknown = Reflect.get(rootPkgJson, "exports");
+      expect(typeof exportsMap === "object" && exportsMap !== null).toBe(true);
+      if (typeof exportsMap === "object" && exportsMap !== null) {
+        expect(Reflect.get(exportsMap, "./presets/consulting")).toStrictEqual({
+          types: "./dist/presets/consulting/index.d.ts",
+          import: "./dist/presets/consulting/index.js",
+        });
+        for (const file of [
+          "consulting-16x9-light.json",
+          "consulting-16x9-dark.json",
+          "consulting-4x5-light.json",
+          "consulting-4x5-dark.json",
+        ]) {
+          expect(Reflect.get(exportsMap, `./presets/consulting/themes/${file}`)).toBe(
+            `./dist/presets/consulting/themes/${file}`,
+          );
+        }
+      }
+      expect(Reflect.get(rootPkgJson, "dependencies")).toBeUndefined();
     }
 
     for (const file of files) {
@@ -535,28 +565,49 @@ describe("public-only browser-safe boundary audit (Scenario 1)", () => {
     }
   });
 
-  it("loads emitted dist/index.js and all four dist/themes/*.json exports cleanly in Node ESM", async () => {
-    const distMod: unknown = await import(
-      pathToFileURL(resolve(PACKAGE_ROOT, "dist/index.js")).href
-    );
-    expect(typeof distMod).toBe("object");
-    expect(distMod).not.toBeNull();
-    if (typeof distMod === "object" && distMod !== null) {
-      expect(typeof Reflect.get(distMod, "consultingDocument")).toBe("function");
-      expect(typeof Reflect.get(distMod, "slideGrid")).toBe("function");
-    }
+  it("loads f10/presets/consulting and all four theme JSON subpath exports cleanly in Node ESM", () => {
+    const script = [
+      'const rootMod = await import("f10");',
+      'const nodeMod = await import("f10/node");',
+      'const mod = await import("f10/presets/consulting");',
+      "const presetKeys = Object.keys(mod);",
+      "if (presetKeys.length === 0) {",
+      '  throw new Error("empty f10/presets/consulting barrel");',
+      "}",
+      "for (const key of presetKeys) {",
+      "  if (key in rootMod) {",
+      "    throw new Error(`consulting export ${key} leaked into root f10 barrel`);",
+      "  }",
+      "  if (key in nodeMod) {",
+      "    throw new Error(`consulting export ${key} leaked into f10/node barrel`);",
+      "  }",
+      "}",
+      'if (typeof mod.consultingDocument !== "function" || typeof mod.slideGrid !== "function") {',
+      '  throw new Error("missing expected exports from f10/presets/consulting");',
+      "}",
+      "const themeFiles = [",
+      '  "consulting-16x9-light.json",',
+      '  "consulting-16x9-dark.json",',
+      '  "consulting-4x5-light.json",',
+      '  "consulting-4x5-dark.json",',
+      "];",
+      "for (const file of themeFiles) {",
+      '  const themeMod = await import(`f10/presets/consulting/themes/${file}`, { with: { type: "json" } });',
+      '  if (typeof themeMod.default !== "object" || themeMod.default === null) {',
+      "    throw new Error(`missing default object for ${file}`);",
+      "  }",
+      "}",
+      'const distMod = await import("./dist/presets/consulting/index.js");',
+      "if (distMod.consultingDocument !== mod.consultingDocument) {",
+      '  throw new Error("subpath export did not resolve to dist/presets/consulting/index.js");',
+      "}",
+    ].join("\n");
 
-    const themeFiles = [
-      "consulting-16x9-light.json",
-      "consulting-16x9-dark.json",
-      "consulting-4x5-light.json",
-      "consulting-4x5-dark.json",
-    ];
-    for (const file of themeFiles) {
-      const url = pathToFileURL(resolve(PACKAGE_ROOT, "dist/themes", file)).href;
-      const mod: unknown = await import(url, { with: { type: "json" } });
-      expect(typeof mod === "object" && mod !== null && "default" in mod).toBe(true);
-    }
+    const probe = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+      cwd: REPO_ROOT,
+      encoding: "utf8",
+    });
+    expect(probe.status, probe.stderr).toBe(0);
   });
 });
 
@@ -627,17 +678,28 @@ describe("end-to-end hybrid deck, 4:5 multi-module, determinism, debug PDF, and 
     });
     expect(portraitCheck.status, portraitCheck.stderr).toBe(0);
 
+    // Link root f10 into temp consumer dir so CLI exercises bare `f10` and `f10/presets/consulting` imports.
+    const nodeModulesDir = join(dir, "node_modules");
+    mkdirSync(nodeModulesDir);
+    symlinkSync(REPO_ROOT, join(nodeModulesDir, "f10"), "dir");
+
     // Hybrid 16:9 BuiltDocument module referencing PNG via assetFile.
     const wideSpecJson = serializeDocumentSpec(buildHybrid16x9Deck());
     const wideSpecPath = join(dir, "wide-spec.json");
     writeFileSync(wideSpecPath, wideSpecJson, "utf8");
-    const f10Url = pathToFileURL(resolve(REPO_ROOT, "dist/index.js")).href;
     const wideModulePath = join(dir, "wide.mjs");
     writeFileSync(
       wideModulePath,
       [
         'import { readFileSync } from "node:fs";',
-        `import { assetFile, builtDocument } from ${JSON.stringify(f10Url)};`,
+        'import { assetFile, builtDocument } from "f10";',
+        'import { consultingDocument, consultingPage, module, p, slideGrid } from "f10/presets/consulting";',
+        "const smokeSpec = consultingDocument({",
+        '  pages: [consultingPage({}, slideGrid({ title: "CLI smoke" }, [module({}, p("ok"))]))],',
+        "});",
+        "if (smokeSpec.pages.length !== 1) {",
+        '  throw new Error("unexpected consultingDocument output from f10/presets/consulting");',
+        "}",
         `const spec = JSON.parse(readFileSync(${JSON.stringify(wideSpecPath)}, "utf8"));`,
         `export default builtDocument({ spec, assets: { "hero-photo": assetFile(${JSON.stringify(pngPath)}) } });`,
       ].join("\n"),

@@ -6,9 +6,10 @@
     "types": ["node"],
     "noEmit": true
   },
-  "include": ["src/**/*.ts", "src/themes/*.json", "tests/**/*.ts"],
+  "include": ["tests/**/*.ts"],
   "references": [
     { "path": "../../tsconfig.build.json" },
-    { "path": "../../tsconfig.build.node.json" }
+    { "path": "../../tsconfig.build.node.json" },
+    { "path": "./tsconfig.build.json" }
   ]
 }

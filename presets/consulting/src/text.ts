@@ -493,7 +493,7 @@ export function assertValidPageIdTarget(value: unknown, astPath: string): string
   }
   if (hasControlChar(value)) {
     throw new F10Error(
-      "INVALID_VALUE",
+      "CONTROL_CHARACTER",
       `invalid page target at \`${astPath}\`: must not contain control characters`,
       { astPath },
     );

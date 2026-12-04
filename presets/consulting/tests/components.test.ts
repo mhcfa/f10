@@ -12,7 +12,7 @@ import {
   strong,
   timelineBars,
 } from "f10";
-import type { Maybe, NodeSpec } from "f10";
+import type { ErrorCode, Maybe, NodeSpec } from "f10";
 import { compile } from "f10/node";
 
 import type { BulletItemInput } from "../src/index.js";
@@ -30,7 +30,7 @@ import {
   toc,
 } from "../src/index.js";
 
-function expectInvalidValue(fn: () => unknown, astPath?: string): void {
+function expectF10Error(fn: () => unknown, code: ErrorCode, astPath?: string): void {
   let caught: unknown;
   try {
     fn();
@@ -39,11 +39,15 @@ function expectInvalidValue(fn: () => unknown, astPath?: string): void {
   }
   expect(isF10Error(caught)).toBe(true);
   if (isF10Error(caught)) {
-    expect(caught.code).toBe("INVALID_VALUE");
+    expect(caught.code).toBe(code);
     if (astPath !== undefined) {
       expect(caught.astPath).toBe(astPath);
     }
   }
+}
+
+function expectInvalidValue(fn: () => unknown, astPath?: string): void {
+  expectF10Error(fn, "INVALID_VALUE", astPath);
 }
 
 function collectNodeTypes(node: NodeSpec, out: string[] = []): string[] {
@@ -238,7 +242,7 @@ describe("hero and clickable toc bodies (Scenario 8)", () => {
     }
   });
 
-  it("fails fast with F10Error(INVALID_VALUE) on invalid hero and toc inputs", () => {
+  it("fails fast with structured F10Error on invalid hero and toc inputs", () => {
     expectInvalidValue(() => hero({}), "hero");
     expectInvalidValue(() => hero({ rule: "accent" }), "hero");
     expectInvalidValue(() => hero({ title: "Ok", meta: [] }), "meta");
@@ -286,6 +290,16 @@ describe("hero and clickable toc bodies (Scenario 8)", () => {
     expectInvalidValue(() => toc([{ title: "Sec", target: "#p1" }]), "entries[0].target");
     expectInvalidValue(() => toc([{ title: "Sec", target: "has space" }]), "entries[0].target");
     expectInvalidValue(() => toc([{ title: "Sec", target: "" }]), "entries[0].target");
+    expectF10Error(
+      () => toc([{ title: "Sec", target: "bad\nid" }]),
+      "CONTROL_CHARACTER",
+      "entries[0].target",
+    );
+    expectF10Error(
+      () => toc([{ title: "Sec", target: "bad\u007fid" }]),
+      "CONTROL_CHARACTER",
+      "entries[0].target",
+    );
   });
 });
 

@@ -365,10 +365,10 @@ export function formatUnknown(value: unknown): string {
   return Array.isArray(value) ? "[array]" : "[object]";
 }
 
-/**
- * Resolves the calibrated geometry and spacing profile for `format` (defaults to `"16:9"`).
- */
-export function resolveFormatProfile(format: ConsultingFormat = "16:9"): ConsultingFormatProfile {
+export function resolveFormatProfileAt(
+  format: ConsultingFormat = "16:9",
+  astPath = "format",
+): ConsultingFormatProfile {
   if (format === "16:9") {
     return CONSULTING_FORMATS["16:9"];
   }
@@ -378,6 +378,13 @@ export function resolveFormatProfile(format: ConsultingFormat = "16:9"): Consult
   throw new F10Error(
     "INVALID_VALUE",
     `invalid consulting format \`${formatUnknown(format)}\`: expected "16:9" or "4:5"`,
-    { astPath: "format" },
+    { astPath },
   );
+}
+
+/**
+ * Resolves the calibrated geometry and spacing profile for `format` (defaults to `"16:9"`).
+ */
+export function resolveFormatProfile(format: ConsultingFormat = "16:9"): ConsultingFormatProfile {
+  return resolveFormatProfileAt(format, "format");
 }

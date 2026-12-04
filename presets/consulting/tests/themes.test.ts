@@ -22,9 +22,10 @@ import {
 } from "../src/index.js";
 import { parseThemeJson } from "../src/themes.js";
 
-const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const SRC_THEMES_DIR = resolve(PACKAGE_ROOT, "src/themes");
-const DIST_THEMES_DIR = resolve(PACKAGE_ROOT, "dist/themes");
+const PRESET_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const REPO_ROOT = resolve(PRESET_ROOT, "../..");
+const SRC_THEMES_DIR = resolve(PRESET_ROOT, "src/themes");
+const DIST_THEMES_DIR = resolve(REPO_ROOT, "dist/presets/consulting/themes");
 
 function stripThemeColors(spec: ThemeSpec) {
   return {

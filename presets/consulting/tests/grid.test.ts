@@ -419,6 +419,14 @@ describe("slideGrid validation failures (Scenario 6)", () => {
       "INVALID_VALUE",
       "modules[0].gap",
     );
+    expectF10Error(
+      () =>
+        Reflect.apply(slideGrid, undefined, [
+          [{ type: "consultingModule", body: [], format: "9:9" }],
+        ]),
+      "INVALID_VALUE",
+      "modules[0].format",
+    );
     const nullProto: unknown = Object.create(null);
     expectF10Error(
       () => Reflect.apply(slideGrid, undefined, [{ flow: nullProto }, [module({})]]),
