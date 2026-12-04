@@ -7,6 +7,7 @@
   },
   "files": [
     "dist",
+    "!dist/**/*.d.ts.map",
     "ts/src/wasm-contract.d.ts"
   ],
   "type": "module",
@@ -26,19 +27,27 @@
     "./node": {
       "types": "./dist/node/index.d.ts",
       "import": "./dist/node/index.js"
-    }
+    },
+    "./presets/consulting": {
+      "types": "./dist/presets/consulting/index.d.ts",
+      "import": "./dist/presets/consulting/index.js"
+    },
+    "./presets/consulting/themes/consulting-16x9-light.json": "./dist/presets/consulting/themes/consulting-16x9-light.json",
+    "./presets/consulting/themes/consulting-16x9-dark.json": "./dist/presets/consulting/themes/consulting-16x9-dark.json",
+    "./presets/consulting/themes/consulting-4x5-light.json": "./dist/presets/consulting/themes/consulting-4x5-light.json",
+    "./presets/consulting/themes/consulting-4x5-dark.json": "./dist/presets/consulting/themes/consulting-4x5-dark.json"
   },
   "scripts": {
-    "typecheck": "tsc -p tsconfig.build.json --noEmit && tsc --noEmit",
+    "typecheck": "tsc -b tsconfig.build.node.json presets/consulting/tsconfig.build.json && pnpm run chmod:bin && tsc --noEmit && tsc -p presets/consulting/tsconfig.json --noEmit",
     "lint": "oxlint --type-aware",
     "format": "oxfmt --write .",
     "format:check": "oxfmt --check .",
     "build:wasm": "node scripts/build-wasm.mjs",
     "build:wasm:dev": "node scripts/build-wasm.mjs --dev",
     "chmod:bin": "node -e \"import('node:fs').then((fs) => fs.chmodSync('dist/node/bin.js', 0o755))\"",
-    "build:ts": "tsc -b --force tsconfig.build.node.json && pnpm run chmod:bin",
+    "build:ts": "tsc -b --force tsconfig.build.node.json presets/consulting/tsconfig.build.json && pnpm run chmod:bin",
     "build": "pnpm run build:wasm && pnpm run build:ts",
-    "test": "tsc -b tsconfig.build.node.json && pnpm run chmod:bin && vitest run"
+    "test": "tsc -b tsconfig.build.node.json presets/consulting/tsconfig.build.json && pnpm run chmod:bin && vitest run"
   },
   "devDependencies": {
     "@types/node": "^22.20.7",
