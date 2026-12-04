@@ -1,0 +1,753 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import {
+  F10Error,
+  FontSet,
+  appendFallbackFonts,
+  box,
+  callout,
+  chart,
+  document,
+  exhibit,
+  extendTheme,
+  flex,
+  grid,
+  gridItem,
+  isF10Error,
+  lineSeries,
+  multiScenarioLines,
+  page,
+  pageSize,
+  referenceLine,
+  stack,
+  text,
+  theme,
+  timelineBars,
+} from "../src/index.js";
+import type { ChartThemeSpec, ErrorCode, ThemeSpec } from "../src/index.js";
+import { compile, initNode, withFallbackFonts } from "../src/node/index.js";
+import {
+  DEFAULT_SYNTHETIC_CJK_FAMILY,
+  buildSyntheticCjkFont,
+} from "./helpers/synthetic-cjk-font.js";
+
+const PDF_HEADER = "%PDF-1.7";
+
+let tempDir = "";
+let cjkFontPath = "";
+let cjkFontBytes: Uint8Array = new Uint8Array(0);
+
+function pdfHeaderOf(bytes: Uint8Array): string {
+  return new TextDecoder().decode(bytes.subarray(0, 8));
+}
+
+function expectF10Error(
+  fn: () => unknown,
+  expectedCode: ErrorCode,
+  expectedAstPath?: string,
+): F10Error {
+  let caught: unknown;
+  try {
+    fn();
+  } catch (err: unknown) {
+    caught = err;
+  }
+  expect(isF10Error(caught)).toBe(true);
+  expect(caught).toBeInstanceOf(F10Error);
+  if (!isF10Error(caught)) {
+    throw new Error(`expected F10Error(${expectedCode}), got ${String(caught)}`);
+  }
+  expect(caught.code).toBe(expectedCode);
+  expect(caught.message.length).toBeGreaterThan(0);
+  if (expectedAstPath === undefined) {
+    expect(Object.hasOwn(caught, "astPath")).toBe(false);
+  } else {
+    expect(Object.hasOwn(caught, "astPath")).toBe(true);
+    expect(caught.astPath).toBe(expectedAstPath);
+  }
+  return caught;
+}
+
+function makeLightChartTheme(): ChartThemeSpec {
+  return {
+    fontRole: "sans",
+    series: ["accent", "#0F766E", "#D97706", "#7C3AED"],
+    actualColor: "accent",
+    forecastColor: "#93C5FD",
+    axisColor: "ink",
+    gridColor: "border",
+    labelColor: "ink",
+    mutedLabelColor: "muted",
+    forecastZoneFill: "surface",
+    legendCardFill: "canvas",
+    legendCardBorder: "border",
+    calloutFill: "canvas",
+    referenceLineColor: "#DC2626",
+    markerHaloColor: "canvas",
+    compactThresholds: { narrowWidth: 260, shortHeight: 150 },
+    minPlotSize: { width: 80, height: 50 },
+    typography: {
+      regular: { tickSize: 8.5, axisLabelSize: 9, valueSize: 8.5, legendSize: 8.5 },
+      compact: { tickSize: 7, axisLabelSize: 7.5, valueSize: 7, legendSize: 7 },
+    },
+  };
+}
+
+function makeLightTheme(): ThemeSpec {
+  return theme({
+    colors: {
+      canvas: "#FFFFFF",
+      surface: "#F8FAFC",
+      ink: "#0F172A",
+      muted: "#475569",
+      accent: "#1D4ED8",
+      border: "#CBD5E1",
+    },
+    fonts: {
+      sans: ["Instrument Sans"],
+      mono: ["IBM Plex Mono"],
+    },
+    textStyles: {
+      title: {
+        fontRole: "sans",
+        size: 16,
+        weight: 700,
+        leading: 20,
+        color: "ink",
+      },
+      exhibitTitle: {
+        fontRole: "sans",
+        size: 12,
+        weight: 600,
+        leading: 16,
+        color: "ink",
+      },
+      subtitle: {
+        fontRole: "sans",
+        size: 9,
+        weight: 400,
+        leading: 12,
+        color: "muted",
+      },
+      source: {
+        fontRole: "sans",
+        size: 8,
+        weight: 400,
+        leading: 11,
+        color: "muted",
+      },
+      body: {
+        fontRole: "sans",
+        size: 10,
+        weight: 400,
+        leading: 14,
+        color: "ink",
+      },
+    },
+    chart: makeLightChartTheme(),
+  });
+}
+
+function makeDarkTheme(light: ThemeSpec): ThemeSpec {
+  return extendTheme(light, {
+    colors: {
+      canvas: "#0F172A",
+      surface: "#1E293B",
+      ink: "#F8FAFC",
+      muted: "#94A3B8",
+      accent: "#38BDF8",
+      border: "#334155",
+    },
+    chart: {
+      series: ["accent", "#34D399", "#FBBF24", "#C084FC"],
+      actualColor: "accent",
+      forecastColor: "#0284C7",
+      forecastZoneFill: "#1E293B",
+      legendCardFill: "#0F172A",
+      calloutFill: "#1E293B",
+      markerHaloColor: "canvas",
+      referenceLineColor: "#F87171",
+    },
+  });
+}
+
+beforeAll(() => {
+  initNode();
+  tempDir = mkdtempSync(join(tmpdir(), "f10-s22-charts-"));
+  cjkFontBytes = buildSyntheticCjkFont();
+  cjkFontPath = join(tempDir, "test-cjk.ttf");
+  writeFileSync(cjkFontPath, cjkFontBytes);
+});
+
+afterAll(() => {
+  if (tempDir.length > 0) {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+describe("Scenario 5: End-to-end TS -> WASM chart compilation (light & dark themes, exhibit, f64 scale, determinism)", () => {
+  it("compiles a multi-page light/dark chart deck with exhibit(), marks, and > f32::MAX f64 data to bit-identical PDF bytes", () => {
+    const light = makeLightTheme();
+    const dark = makeDarkTheme(light);
+
+    const buildDeck = () =>
+      document({
+        metadata: { title: "S22 Financial Charts Deck" },
+        defaultPageSize: pageSize("16:9", "landscape"),
+        themes: { light, dark },
+        defaultTheme: "light",
+        pages: [
+          page(
+            { id: "light-spread", bookmark: "Light Exhibits", fill: "canvas" },
+            box(
+              { padding: 28 },
+              grid(
+                {
+                  cols: 2,
+                  rows: [{ type: "fr", weight: 1 }],
+                  colGap: 20,
+                  align: "stretch",
+                  valign: "stretch",
+                },
+                [
+                  gridItem(
+                    { col: 0, row: 0 },
+                    exhibit({
+                      title: text("exhibitTitle", "Consolidated Revenue Trajectory"),
+                      subtitle: text("subtitle", "USD millions, FY22–FY26E"),
+                      body: chart(
+                        timelineBars({
+                          categories: ["FY22", "FY23", "FY24", "FY25E", "FY26E"],
+                          values: [410, 485, 560, 645, 740],
+                          forecastStart: 3,
+                          actualLabel: "Actual",
+                          forecastLabel: "Consensus",
+                          axisLabel: "USD M",
+                          valueFmt: "${:,.0f}M",
+                          showValues: true,
+                          legendLoc: "top",
+                          marks: [
+                            referenceLine(600, { label: "Target $600M", lineStyle: "dashed" }),
+                            callout({ categoryIndex: 4, value: 740, text: "+15% YoY" }),
+                          ],
+                        }),
+                        { label: "rev-bars" },
+                      ),
+                      source: text("source", "Source: Company filings and consensus estimates."),
+                      gap: 8,
+                      headerGap: 2,
+                      padding: 12,
+                      fill: "surface",
+                      stroke: { weight: 0.75, color: "border" },
+                      radius: 6,
+                      label: "rev-exhibit",
+                    }),
+                  ),
+                  gridItem(
+                    { col: 1, row: 0 },
+                    exhibit({
+                      title: text("exhibitTitle", "Operating Margin Scenarios"),
+                      subtitle: text("subtitle", "Percent of revenue, sparse downside history"),
+                      body: chart(
+                        multiScenarioLines({
+                          categories: ["FY22", "FY23", "FY24", "FY25E", "FY26E"],
+                          series: [
+                            lineSeries("Bull", [18.2, 20.1, 22.4, 25.0, 27.8], {
+                              marker: "circle",
+                            }),
+                            lineSeries("Base", [18.2, 19.5, 21.0, 22.6, 24.1], {
+                              lineStyle: "solid",
+                              marker: "square",
+                            }),
+                            lineSeries("Bear", [null, null, 18.0, 17.2, 16.5], {
+                              lineStyle: "dashed",
+                              marker: "triangleDown",
+                            }),
+                          ],
+                          forecastStart: 3,
+                          axisLabel: "Margin (%)",
+                          valueFmt: "{:.1f}%",
+                          endLabels: "nameAndValue",
+                          marks: [
+                            referenceLine(20.0, { label: "20% Floor", lineStyle: "dotted" }),
+                            callout({ categoryIndex: 3, value: 25.0, text: "Inflection" }),
+                          ],
+                        }),
+                        { label: "margin-lines" },
+                      ),
+                      source: text("source", "Source: Internal scenario model."),
+                      gap: 8,
+                      headerGap: 2,
+                      padding: 12,
+                      fill: "surface",
+                      stroke: { weight: 0.75, color: "border" },
+                      radius: 6,
+                      label: "margin-exhibit",
+                    }),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          page(
+            { id: "dark-spread", bookmark: "Dark & F64 Scale", theme: "dark", fill: "canvas" },
+            box(
+              { padding: 28 },
+              stack({ gap: 16, align: "stretch" }, [
+                text("title", "Scoped Dark Theme & Extreme f64 Data"),
+                flex(
+                  1,
+                  exhibit({
+                    title: text("exhibitTitle", "Large-Scale f64 Series (> f32::MAX)"),
+                    subtitle: text("subtitle", "Verifies f64 transport without f32 overflow"),
+                    body: chart(
+                      timelineBars({
+                        categories: ["T1", "T2", "T3", "T4"],
+                        values: [1e45, 2.2e45, 3.1e45, 4.0e45],
+                        forecastStart: 2,
+                        showValues: false,
+                        yLim: [0, 5e45],
+                        marks: [referenceLine(2.5e45, { label: "Midpoint" })],
+                      }),
+                      { label: "f64-bars" },
+                    ),
+                    gap: 6,
+                    headerGap: 2,
+                    padding: 12,
+                    fill: "surface",
+                    stroke: { weight: 0.75, color: "border" },
+                    radius: 6,
+                    label: "f64-exhibit",
+                  }),
+                ),
+              ]),
+            ),
+          ),
+        ],
+      });
+
+    using compiledA = compile(buildDeck());
+    using compiledB = compile(buildDeck());
+
+    expect(compiledA.diagnostics()).toEqual([]);
+    expect(compiledA.hasErrors()).toBe(false);
+
+    const summary = compiledA.summary();
+    expect(summary.canEmitPdf).toBe(true);
+    expect(summary.errorCount).toBe(0);
+    expect(summary.pageCount).toBe(2);
+    expect(summary.pages[0]?.theme).toBe("light");
+    expect(summary.pages[1]?.theme).toBe("dark");
+
+    const md = compiledA.toMarkdown("layout");
+    expect(md).toContain("`chart` (`rev-bars`)");
+    expect(md).toContain("| timelineBars | plotBox:");
+    expect(md).toContain("`chart` (`margin-lines`)");
+    expect(md).toContain("| multiScenarioLines | plotBox:");
+    expect(md).toContain("`chart` (`f64-bars`)");
+    expect(md).toMatch(/\| timelineBars \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt/);
+    expect(md).toMatch(/\| multiScenarioLines \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt/);
+
+    const pdfA1 = compiledA.emitPdf();
+    const pdfA2 = compiledA.emitPdf();
+    const pdfB = compiledB.emitPdf();
+    expect(pdfHeaderOf(pdfA1)).toBe(PDF_HEADER);
+    expect(pdfA1.byteLength).toBeGreaterThan(2_000);
+    expect(Buffer.compare(Buffer.from(pdfA1), Buffer.from(pdfA2))).toBe(0);
+    expect(Buffer.compare(Buffer.from(pdfA1), Buffer.from(pdfB))).toBe(0);
+  });
+
+  it("stretches centered titles and right-aligned sources to full inner width inside framed exhibits", () => {
+    const light = makeLightTheme();
+    const doc = document({
+      defaultPageSize: { width: 500, height: 320 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "framed", fill: "canvas" },
+          box(
+            { padding: 20 },
+            grid(
+              {
+                cols: 1,
+                rows: [{ type: "pt", value: 260 }],
+                align: "stretch",
+                valign: "stretch",
+              },
+              [
+                gridItem(
+                  { col: 0, row: 0 },
+                  exhibit({
+                    title: text("exhibitTitle", "Centered Title", {
+                      align: "center",
+                      label: "framed-title",
+                    }),
+                    subtitle: text("subtitle", "Right Subtitle", {
+                      align: "end",
+                      label: "framed-subtitle",
+                    }),
+                    body: chart(timelineBars({ categories: ["A", "B"], values: [10, 20] }), {
+                      label: "framed-chart",
+                    }),
+                    source: text("source", "Right Source", {
+                      align: "end",
+                      label: "framed-source",
+                    }),
+                    gap: 6,
+                    headerGap: 2,
+                    padding: 12,
+                    fill: "surface",
+                    label: "framed-exhibit",
+                  }),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using compiled = compile(doc);
+    expect(compiled.diagnostics()).toEqual([]);
+    const md = compiled.toMarkdown("layout");
+    // 500 - 2*20 (page box) = 460pt outer exhibit; 460 - 2*12 (exhibit padding) = 436pt inner width.
+    expect(md).toContain("`text` (`framed-title`) [32,32 436x16pt]");
+    expect(md).toContain("`text` (`framed-subtitle`) [32,50 436x12pt]");
+    expect(md).toContain("`text` (`framed-source`) [32,257 436x11pt]");
+  });
+});
+
+function buildCjkChartDoc(activeTheme: ThemeSpec) {
+  return document({
+    metadata: { title: "CJK Chart Parity" },
+    defaultPageSize: { width: 560, height: 320 },
+    themes: { light: activeTheme },
+    defaultTheme: "light",
+    pages: [
+      page(
+        { id: "cjk-chart", fill: "canvas" },
+        box(
+          { padding: 20 },
+          chart(
+            timelineBars({
+              categories: ["年度1", "年度2", "年度3"],
+              values: [120, 185, 240],
+              axisLabel: "收入亿元",
+              valueFmt: "{:,.0f}",
+              marks: [
+                referenceLine(160, { label: "目标" }),
+                callout({ categoryIndex: 2, value: 240, text: "峰值" }),
+              ],
+            }),
+            { label: "cjk-bars" },
+          ),
+        ),
+      ),
+    ],
+  });
+}
+
+describe("Scenario 6: 'tnum' 1 tabular digits and hermetic synthetic CJK chart parity", () => {
+  it("shapes numeric chart labels with 'tnum' 1 tabular width parity (falsifiable vs proportional Name-only labels)", () => {
+    const light = makeLightTheme();
+
+    const makeLinesDoc = (
+      seriesName: string,
+      terminalValue: number,
+      endLabels: "nameAndValue" | "name",
+    ) =>
+      document({
+        defaultPageSize: { width: 480, height: 280 },
+        themes: { light },
+        defaultTheme: "light",
+        pages: [
+          page(
+            { id: "tnum", fill: "canvas" },
+            box(
+              { padding: 16 },
+              chart(
+                multiScenarioLines({
+                  categories: ["Q1", "Q2"],
+                  series: [lineSeries(seriesName, [100_000, terminalValue])],
+                  yLim: [0, 1_000_000],
+                  valueFmt: "{:,.0f}",
+                  endLabels,
+                }),
+                { label: "tnum-lines" },
+              ),
+            ),
+          ),
+        ],
+      });
+
+    // Under `nameAndValue` (`'tnum' 1`), "S 111,111" and "S 888,888" have identical tabular advance,
+    // yielding identical right-edge label padding and identical `plotBox` width.
+    using tnumOnes = compile(makeLinesDoc("S", 111_111, "nameAndValue"));
+    using tnumEights = compile(makeLinesDoc("S", 888_888, "nameAndValue"));
+    expect(tnumOnes.diagnostics()).toEqual([]);
+    expect(tnumEights.diagnostics()).toEqual([]);
+
+    const tnumOnesPlot = tnumOnes
+      .toMarkdown("layout")
+      .match(/plotBox: (\d+(?:\.\d+)?x\d+(?:\.\d+)?pt)/)?.[1];
+    const tnumEightsPlot = tnumEights
+      .toMarkdown("layout")
+      .match(/plotBox: (\d+(?:\.\d+)?x\d+(?:\.\d+)?pt)/)?.[1];
+    expect(tnumOnesPlot).toBeDefined();
+    expect(tnumOnesPlot).toBe(tnumEightsPlot);
+
+    // Control (proportional `name` mode without `tnum`): "S 111,111" is narrower than "S 888,888"
+    // in Instrument Sans, yielding a measurably wider `plotBox` for the "1" string.
+    using propOnes = compile(makeLinesDoc("S 111,111", 100_000, "name"));
+    using propEights = compile(makeLinesDoc("S 888,888", 100_000, "name"));
+    expect(propOnes.diagnostics()).toEqual([]);
+    expect(propEights.diagnostics()).toEqual([]);
+
+    const propOnesPlot = propOnes
+      .toMarkdown("layout")
+      .match(/plotBox: (\d+(?:\.\d+)?x\d+(?:\.\d+)?pt)/)?.[1];
+    const propEightsPlot = propEights
+      .toMarkdown("layout")
+      .match(/plotBox: (\d+(?:\.\d+)?x\d+(?:\.\d+)?pt)/)?.[1];
+    expect(propOnesPlot).toBeDefined();
+    expect(propEightsPlot).toBeDefined();
+    expect(propOnesPlot).not.toBe(propEightsPlot);
+
+    expect(pdfHeaderOf(tnumOnes.emitPdf())).toBe(PDF_HEADER);
+    expect(pdfHeaderOf(tnumEights.emitPdf())).toBe(PDF_HEADER);
+  });
+
+  it("emits MISSING_GLYPH on CJK chart text under Latin-only fonts and compiles cleanly with hermetic synthetic CJK font via FontSet.register and withFallbackFonts", () => {
+    const latinTheme = makeLightTheme();
+
+    // 1. Latin-only bundled fonts -> MISSING_GLYPH on chart node, blocking emitPdf() with EMIT_BLOCKED.
+    using latinCompiled = compile(buildCjkChartDoc(latinTheme));
+    const missingDiags = latinCompiled.diagnostics();
+    expect(missingDiags.length).toBeGreaterThanOrEqual(1);
+    expect(missingDiags.some((d) => d.code === "MISSING_GLYPH")).toBe(true);
+    const chartMissing = missingDiags.find((d) => d.code === "MISSING_GLYPH");
+    expect(chartMissing?.astPath).toBe("pages[0].root.child");
+    expect(chartMissing?.label).toBe("cjk-bars");
+    expect(latinCompiled.hasErrors()).toBe(true);
+    expect(latinCompiled.summary().canEmitPdf).toBe(false);
+    expectF10Error(() => latinCompiled.emitPdf(), "EMIT_BLOCKED");
+
+    // 2. In-memory synthetic CJK font registered via FontSet.register + appendFallbackFonts -> 0 diagnostics, valid PDF.
+    using regFonts = FontSet.withBundledLatin();
+    const addedFaces = regFonts.register(cjkFontBytes);
+    expect(addedFaces.some((f) => f.family === DEFAULT_SYNTHETIC_CJK_FAMILY)).toBe(true);
+    const themeViaRegister = appendFallbackFonts(latinTheme, {
+      sans: [DEFAULT_SYNTHETIC_CJK_FAMILY],
+    });
+    using regCompiled = compile(buildCjkChartDoc(themeViaRegister), { fonts: regFonts });
+    expect(regCompiled.diagnostics()).toEqual([]);
+    expect(regCompiled.summary().canEmitPdf).toBe(true);
+    const pdfViaRegister = regCompiled.emitPdf();
+    expect(pdfHeaderOf(pdfViaRegister)).toBe(PDF_HEADER);
+
+    // 3. Disk synthetic CJK font loaded via withFallbackFonts -> 0 diagnostics, bit-identical PDF bytes.
+    using diskFonts = FontSet.withBundledLatin();
+    const themeViaDisk = withFallbackFonts(latinTheme, diskFonts, { sans: cjkFontPath });
+    expect(themeViaDisk.fonts.sans).toEqual(["Instrument Sans", DEFAULT_SYNTHETIC_CJK_FAMILY]);
+    expect(themeViaDisk.chart).toEqual(latinTheme.chart);
+
+    using diskCompiled = compile(buildCjkChartDoc(themeViaDisk), { fonts: diskFonts });
+    expect(diskCompiled.diagnostics()).toEqual([]);
+    expect(diskCompiled.summary().canEmitPdf).toBe(true);
+    const pdfViaDisk = diskCompiled.emitPdf();
+    expect(Buffer.compare(Buffer.from(pdfViaRegister), Buffer.from(pdfViaDisk))).toBe(0);
+  });
+});
+
+describe("Scenario 7: Chart error/diagnostic lifecycle & debug X-ray PDF", () => {
+  it("throws Pass 1 fail-fast F10Error for MISSING_CHART_THEME and INVALID_CHART with exact 0-based astPaths", () => {
+    const lightWithChart = makeLightTheme();
+    const chartless = extendTheme(lightWithChart, { chart: null });
+
+    // MISSING_CHART_THEME at root
+    const missingThemeDoc = document({
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { bare: chartless },
+      defaultTheme: "bare",
+      pages: [
+        page(
+          { id: "p1" },
+          chart(timelineBars({ categories: ["A"], values: [10] }), { label: "no-chart-theme" }),
+        ),
+      ],
+    });
+    expectF10Error(() => compile(missingThemeDoc), "MISSING_CHART_THEME", "pages[0].root");
+
+    // MISSING_CHART_THEME via scoped box.theme switch
+    const scopedMissingDoc = document({
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { light: lightWithChart, bare: chartless },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "p1" },
+          box({ theme: "bare" }, chart(timelineBars({ categories: ["A"], values: [10] }))),
+        ),
+      ],
+    });
+    expectF10Error(() => compile(scopedMissingDoc), "MISSING_CHART_THEME", "pages[0].root.child");
+
+    // INVALID_CHART: values length mismatch
+    const mismatchDoc = document({
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { light: lightWithChart },
+      defaultTheme: "light",
+      pages: [page({ id: "p1" }, chart(timelineBars({ categories: ["A", "B"], values: [10] })))],
+    });
+    expectF10Error(() => compile(mismatchDoc), "INVALID_CHART", "pages[0].root.spec.values");
+
+    // INVALID_CHART: inverted yLim (min >= max)
+    const badYLimDoc = document({
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { light: lightWithChart },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "p1" },
+          chart(
+            multiScenarioLines({
+              categories: ["Q1", "Q2"],
+              series: [lineSeries("Base", [10, 20])],
+              yLim: [50, 10],
+            }),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(() => compile(badYLimDoc), "INVALID_CHART", "pages[0].root.spec.yLim");
+
+    // INVALID_CHART: callout categoryIndex out of range
+    const badCalloutDoc = document({
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { light: lightWithChart },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "p1" },
+          chart(
+            timelineBars({
+              categories: ["FY24", "FY25"],
+              values: [10, 20],
+              marks: [callout({ categoryIndex: 5, value: 20, text: "OOB" })],
+            }),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(
+      () => compile(badCalloutDoc),
+      "INVALID_CHART",
+      "pages[0].root.spec.marks[0].categoryIndex",
+    );
+  });
+
+  it("collects CHART_TOO_SMALL, CHART_LABEL_COLLISION, and UNBOUNDED_SIZE in Pass 3, blocks emitPdf(), and emits deterministic debug X-ray PDFs", () => {
+    const light = makeLightTheme();
+
+    // 1. CHART_TOO_SMALL
+    const smallDoc = document({
+      defaultPageSize: { width: 320, height: 200 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "too-small", fill: "canvas" },
+          box(
+            { padding: 12 },
+            chart(
+              timelineBars({
+                categories: ["FY22", "FY23", "FY24"],
+                values: [10, 20, 30],
+                axisLabel: "Revenue",
+              }),
+              { width: 90, height: 55, label: "cramped-bars" },
+            ),
+          ),
+        ),
+      ],
+    });
+    using smallCompiled = compile(smallDoc);
+    expect(smallCompiled.diagnostics().some((d) => d.code === "CHART_TOO_SMALL")).toBe(true);
+    expect(smallCompiled.hasErrors()).toBe(true);
+    expect(smallCompiled.summary().canEmitPdf).toBe(false);
+    expectF10Error(() => smallCompiled.emitPdf(), "EMIT_BLOCKED");
+    const smallDebug1 = smallCompiled.emitDebugPdf();
+    const smallDebug2 = smallCompiled.emitDebugPdf();
+    expect(pdfHeaderOf(smallDebug1)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(smallDebug1), Buffer.from(smallDebug2))).toBe(0);
+
+    // 2. CHART_LABEL_COLLISION (dense bars with wide formatted value labels in a narrow chart)
+    const collisionDoc = document({
+      defaultPageSize: { width: 360, height: 260 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "collision", fill: "canvas" },
+          box(
+            { padding: 12 },
+            chart(
+              timelineBars({
+                categories: ["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8"],
+                values: [123_456, 123_457, 123_458, 123_459, 123_460, 123_461, 123_462, 123_463],
+                valueFmt: "${:,.0f}",
+                showValues: true,
+              }),
+              { width: 220, height: 180, label: "crowded-bars" },
+            ),
+          ),
+        ),
+      ],
+    });
+    using collisionCompiled = compile(collisionDoc);
+    expect(collisionCompiled.diagnostics().some((d) => d.code === "CHART_LABEL_COLLISION")).toBe(
+      true,
+    );
+    expect(collisionCompiled.hasErrors()).toBe(true);
+    expectF10Error(() => collisionCompiled.emitPdf(), "EMIT_BLOCKED");
+    const collisionDebug1 = collisionCompiled.emitDebugPdf();
+    const collisionDebug2 = collisionCompiled.emitDebugPdf();
+    expect(pdfHeaderOf(collisionDebug1)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(collisionDebug1), Buffer.from(collisionDebug2))).toBe(0);
+
+    // 3. UNBOUNDED_SIZE (chart placed in an auto-height stack slot with no explicit height)
+    const unboundedDoc = document({
+      defaultPageSize: { width: 480, height: 320 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "unbounded", fill: "canvas" },
+          box(
+            { padding: 16 },
+            stack({ align: "stretch" }, [
+              chart(timelineBars({ categories: ["A", "B"], values: [10, 20] }), {
+                label: "unbounded-chart",
+              }),
+            ]),
+          ),
+        ),
+      ],
+    });
+    using unboundedCompiled = compile(unboundedDoc);
+    const unboundedDiags = unboundedCompiled.diagnostics();
+    expect(unboundedDiags.some((d) => d.code === "UNBOUNDED_SIZE")).toBe(true);
+    expect(unboundedDiags.some((d) => d.code === "CHART_TOO_SMALL")).toBe(false);
+    expect(unboundedCompiled.hasErrors()).toBe(true);
+    expectF10Error(() => unboundedCompiled.emitPdf(), "EMIT_BLOCKED");
+    const unboundedDebug1 = unboundedCompiled.emitDebugPdf();
+    const unboundedDebug2 = unboundedCompiled.emitDebugPdf();
+    expect(pdfHeaderOf(unboundedDebug1)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(unboundedDebug1), Buffer.from(unboundedDebug2))).toBe(0);
+  });
+});

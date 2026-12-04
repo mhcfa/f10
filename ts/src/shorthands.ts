@@ -1,5 +1,6 @@
 import { F10Error } from "./errors.js";
 import type {
+  AxisLimitsSpec,
   BoxStrokeSpec,
   CellFillSpec,
   EdgesSpec,
@@ -7,7 +8,13 @@ import type {
   StrokeSideSpec,
   StrokeStyle,
 } from "./spec.js";
-import { normalizeCellFillSpec, normalizeFillSpec, normalizeFiniteNumber } from "./validate.js";
+import {
+  normalizeAxisLimitsSpec,
+  normalizeCellFillSpec,
+  normalizeFillSpec,
+  normalizeFiniteF64,
+  normalizeFiniteNumber,
+} from "./validate.js";
 
 /** Ergonomic edge shorthand: uniform scalar, `[v, h]`, `[t, r, b, l]`, or partial edges. */
 export type EdgesInput =
@@ -27,6 +34,9 @@ export type CellFillInput = null | string | CellFillSpec;
 
 /** Ergonomic `box` stroke shorthand: uniform side or per-side `BoxStrokeSpec`. */
 export type BoxStrokeInput = StrokeSideSpec | BoxStrokeSpec;
+
+/** Ergonomic chart axis-limits shorthand: `[min, max]` tuple or canonical `AxisLimitsSpec`. */
+export type AxisLimitsInput = AxisLimitsSpec | readonly [number, number];
 
 function isReadonlyArray(value: unknown): value is readonly unknown[] {
   return Array.isArray(value);
@@ -227,4 +237,28 @@ export function normalizeBoxStrokeInput(
     out.left = normalizeStrokeSideInput(sideLeft, `${astPath}.left`);
   }
   return out;
+}
+
+export function normalizeAxisLimitsInput(
+  input: AxisLimitsInput,
+  astPath: string,
+  seen: Set<object> = new Set(),
+): AxisLimitsSpec {
+  if (isReadonlyArray(input)) {
+    const len: number = input.length;
+    if (input.length !== 2) {
+      throw new F10Error(
+        "INVALID_VALUE",
+        `invalid yLim tuple at \`${astPath}\`: expected length 2, got ${len}`,
+        { astPath },
+      );
+    }
+    const minPath = astPath.length === 0 ? "min" : `${astPath}.min`;
+    const maxPath = astPath.length === 0 ? "max" : `${astPath}.max`;
+    return {
+      min: normalizeFiniteF64(input[0], minPath),
+      max: normalizeFiniteF64(input[1], maxPath),
+    };
+  }
+  return normalizeAxisLimitsSpec(input, astPath, seen);
 }

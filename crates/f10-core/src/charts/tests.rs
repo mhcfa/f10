@@ -3339,8 +3339,9 @@ fn s21_secondary_paths_ref_line_legend_card_flip_and_zero_anchored_domain_mode()
     let theme = sample_theme();
     let vp = ChartViewport::new(pt(440.0), pt(240.0)).unwrap();
 
-    // (a) `referenceLine` label strictly below `plot_top` whose `above` candidate overlaps
-    // `UpperRight` `legend_card_box` must flip below (`ChartTextBaseline::Hanging`) and clear it!
+    // (a) `referenceLine` label strictly below `plot_top` whose `RightAbove` candidate overlaps
+    // `UpperRight` `legend_card_box` shifts to open `LeftAbove` (`Start`, `Alphabetic`), and flips
+    // to `RightBelow` (`End`, `Hanging`) when `LeftAbove` is also obstructed by series geometry.
     let base_ref_flip = MultiScenarioLinesInput {
         categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
         series: vec![LineSeriesInput {
@@ -3368,7 +3369,7 @@ fn s21_secondary_paths_ref_line_legend_card_flip_and_zero_anchored_domain_mode()
     let out_flip = render_multi_scenario_lines(&base_ref_flip, vp, &theme, &shaper).unwrap();
     assert!(
         out_flip.diagnostics.is_empty(),
-        "flipped referenceLine label below UpperRight legend card must produce 0 collisions, got {:?}",
+        "shifted referenceLine label avoiding UpperRight legend card must produce 0 collisions, got {:?}",
         out_flip.diagnostics
     );
     let plot_flip = out_flip.scene.plot_box;
@@ -3386,7 +3387,7 @@ fn s21_secondary_paths_ref_line_legend_card_flip_and_zero_anchored_domain_mode()
     // Prove the referenceLine is strictly far enough below plot_top that `above` would NOT exceed plot_top!
     assert!(
         ref_y - plot_flip.y().get() > 20.0,
-        "referenceLine (y={ref_y}) must sit well below plot_top ({}) so flip is driven strictly by UpperRight legend_card_box",
+        "referenceLine (y={ref_y}) must sit well below plot_top ({}) so shift is driven strictly by UpperRight legend_card_box",
         plot_flip.y().get()
     );
     let ref_txt = out_flip
@@ -3399,13 +3400,51 @@ fn s21_secondary_paths_ref_line_legend_card_flip_and_zero_anchored_domain_mode()
         })
         .expect("expected Threshold label");
     assert_eq!(
-        ref_txt.baseline,
-        ChartTextBaseline::Hanging,
-        "referenceLine label overlapping UpperRight legend card must flip below (Hanging)"
+        (ref_txt.anchor, ref_txt.baseline),
+        (ChartTextAnchor::Start, ChartTextBaseline::Alphabetic),
+        "referenceLine label overlapping UpperRight legend card must shift to open LeftAbove"
     );
-    assert!(ref_txt.position.y.get() > ref_y);
+    assert!(ref_txt.position.y.get() < ref_y);
 
-    // Control: with `legend_loc: None` at the exact same `value: 83.0`, label stays ABOVE (`Alphabetic`)!
+    // When `LeftAbove` is also obstructed by descending series geometry, falls back to `RightBelow` (`Hanging`)!
+    let mut both_top_blocked = base_ref_flip.clone();
+    both_top_blocked.categories = ["Q1", "Q2", "Q3", "Q4", "Q5", "Q6"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    both_top_blocked.series = vec![LineSeriesInput {
+        name: "Series Alpha".to_owned(),
+        values: vec![
+            Some(87.0),
+            Some(87.0),
+            Some(87.0),
+            Some(30.0),
+            Some(30.0),
+            Some(30.0),
+        ],
+        color: None,
+        line_style: None,
+        marker: SeriesMarker::Circle,
+    }];
+    let out_below = render_multi_scenario_lines(&both_top_blocked, vp, &theme, &shaper).unwrap();
+    assert!(out_below.diagnostics.is_empty());
+    let below_txt = out_below
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "Threshold" => Some(t),
+            _ => None,
+        })
+        .expect("expected Threshold label in both-top-blocked case");
+    assert_eq!(
+        (below_txt.anchor, below_txt.baseline),
+        (ChartTextAnchor::End, ChartTextBaseline::Hanging),
+        "when both RightAbove (legend) and LeftAbove (series) are obstructed, label must flip to RightBelow"
+    );
+    assert!(below_txt.position.y.get() > ref_y);
+
+    // Control: with `legend_loc: None` at the exact same `value: 83.0`, label stays `RightAbove` (`End`, `Alphabetic`)!
     let mut no_legend_control = base_ref_flip;
     no_legend_control.legend_loc = Some(ChartLegendLoc::None);
     let out_ctrl = render_multi_scenario_lines(&no_legend_control, vp, &theme, &shaper).unwrap();
@@ -3420,9 +3459,9 @@ fn s21_secondary_paths_ref_line_legend_card_flip_and_zero_anchored_domain_mode()
         })
         .expect("expected control Threshold label");
     assert_eq!(
-        ctrl_txt.baseline,
-        ChartTextBaseline::Alphabetic,
-        "without UpperRight legend card, referenceLine at 83.0 must stay above (Alphabetic)"
+        (ctrl_txt.anchor, ctrl_txt.baseline),
+        (ChartTextAnchor::End, ChartTextBaseline::Alphabetic),
+        "without UpperRight legend card, referenceLine at 83.0 must stay RightAbove"
     );
 
     // (b) `multiScenarioLines` explicit `domain_mode: Some(ValueDomainMode::ZeroAnchored)` vs default `AutoFit`.
@@ -3477,5 +3516,420 @@ fn s21_secondary_paths_ref_line_legend_card_flip_and_zero_anchored_domain_mode()
         min_y_tick(&out_zero),
         0.0,
         "explicit ZeroAnchored on [80, 110] must anchor minimum Y tick at 0"
+    );
+}
+
+#[test]
+fn reference_line_four_slot_auto_scoring_avoids_bars_lines_legends_and_prior_labels() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(440.0), pt(260.0)).unwrap();
+
+    let find_label =
+        |out: &crate::charts::ChartOutput, content: &str| -> crate::charts::ChartText {
+            out.scene
+                .primitives
+                .iter()
+                .find_map(|p| match p {
+                    ChartPrimitive::Text(t) if t.content == content => Some(t.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("expected label `{content}`"))
+        };
+
+    // 1. Ascending timelineBars: right side of y=500 overlaps FY26E/FY27E bars and `$518M` label;
+    // left side above FY21..FY24 is open -> chooses LeftAbove with 0 diagnostics.
+    let ascending_bars = TimelineBarsInput {
+        categories: ["FY21", "FY22", "FY23", "FY24", "FY25E", "FY26E", "FY27E"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        values: vec![148.0, 200.0, 258.0, 334.0, 426.0, 518.0, 635.0],
+        forecast_start: Some(4),
+        actual_color: None,
+        forecast_color: None,
+        actual_label: None,
+        forecast_label: None,
+        axis_label: Some("Revenue ($M)".to_owned()),
+        value_fmt: Some(ValueFormatSpec::parse("${:,.0f}M").unwrap()),
+        y_lim: Some((0.0, 740.0)),
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::Top),
+        legend_ncol: None,
+        marks: vec![ChartMark::ReferenceLine(ReferenceLineMark {
+            value: 500.0,
+            label: Some("$500M Milestone".to_owned()),
+            color: None,
+            line_style: None,
+        })],
+    };
+    let out_bars = render_timeline_bars(&ascending_bars, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_bars.diagnostics.is_empty(),
+        "expected 0 diagnostics when referenceLine shifts to open LeftAbove, got {:?}",
+        out_bars.diagnostics
+    );
+    let bars_lbl = find_label(&out_bars, "$500M Milestone");
+    assert_eq!(bars_lbl.anchor, ChartTextAnchor::Start);
+    assert_eq!(bars_lbl.baseline, ChartTextBaseline::Alphabetic);
+
+    // 2. Ascending multiScenarioLines: right side of y=700 crosses Bull/Base polylines;
+    // left side is open -> chooses LeftAbove.
+    let ascending_lines = MultiScenarioLinesInput {
+        categories: ["FY22", "FY23", "FY24", "FY25E", "FY26E", "FY27E", "FY28E"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        series: vec![
+            LineSeriesInput {
+                name: "Bull".to_owned(),
+                values: vec![
+                    None,
+                    None,
+                    Some(342.0),
+                    Some(462.0),
+                    Some(598.0),
+                    Some(742.0),
+                    Some(865.0),
+                ],
+                color: None,
+                line_style: Some(StrokeStyle::Dashed),
+                marker: SeriesMarker::TriangleUp,
+            },
+            LineSeriesInput {
+                name: "Base".to_owned(),
+                values: vec![
+                    Some(204.0),
+                    Some(266.0),
+                    Some(342.0),
+                    Some(438.0),
+                    Some(536.0),
+                    Some(634.0),
+                    Some(720.0),
+                ],
+                color: None,
+                line_style: Some(StrokeStyle::Solid),
+                marker: SeriesMarker::Circle,
+            },
+        ],
+        forecast_start: Some(3),
+        axis_label: Some("ARR ($M)".to_owned()),
+        value_fmt: Some(ValueFormatSpec::parse("${:,.0f}M").unwrap()),
+        y_lim: None,
+        domain_mode: Some(ValueDomainMode::ZeroAnchored),
+        end_labels: EndLabelMode::NameAndValue,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: vec![ChartMark::ReferenceLine(ReferenceLineMark {
+            value: 700.0,
+            label: Some("Board FY28 Target".to_owned()),
+            color: None,
+            line_style: None,
+        })],
+    };
+    let out_lines = render_multi_scenario_lines(&ascending_lines, vp, &theme, &shaper).unwrap();
+    assert!(out_lines.diagnostics.is_empty());
+    let lines_lbl = find_label(&out_lines, "Board FY28 Target");
+    assert_eq!(lines_lbl.anchor, ChartTextAnchor::Start);
+    assert_eq!(lines_lbl.baseline, ChartTextBaseline::Alphabetic);
+
+    // 3. Two unobstructed reference lines at the same value: first takes RightAbove,
+    // second dodges first placed ref label into LeftAbove with 0 diagnostics.
+    let dual_refs = TimelineBarsInput {
+        categories: ["Q1", "Q2", "Q3", "Q4"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        values: vec![20.0, 25.0, 22.0, 28.0],
+        forecast_start: None,
+        actual_color: None,
+        forecast_color: None,
+        actual_label: None,
+        forecast_label: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        y_lim: Some((0.0, 100.0)),
+        show_values: false,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![
+            ChartMark::ReferenceLine(ReferenceLineMark {
+                value: 75.0,
+                label: Some("Cap A".to_owned()),
+                color: None,
+                line_style: None,
+            }),
+            ChartMark::ReferenceLine(ReferenceLineMark {
+                value: 75.0,
+                label: Some("Cap B".to_owned()),
+                color: None,
+                line_style: None,
+            }),
+        ],
+    };
+    let out_dual = render_timeline_bars(&dual_refs, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_dual.diagnostics.is_empty(),
+        "second referenceLine label must dodge first without collision, got {:?}",
+        out_dual.diagnostics
+    );
+    let cap_a = find_label(&out_dual, "Cap A");
+    let cap_b = find_label(&out_dual, "Cap B");
+    assert_eq!(
+        (cap_a.anchor, cap_a.baseline),
+        (ChartTextAnchor::End, ChartTextBaseline::Alphabetic)
+    );
+    assert_eq!(
+        (cap_b.anchor, cap_b.baseline),
+        (ChartTextAnchor::Start, ChartTextBaseline::Alphabetic)
+    );
+
+    // 4. RightAbove blocked by single-row UpperRight legend AND LeftAbove blocked by tall left bar -> RightBelow.
+    let right_below_bars = TimelineBarsInput {
+        values: vec![95.0, 20.0, 20.0, 20.0],
+        forecast_start: Some(2),
+        legend_loc: Some(ChartLegendLoc::UpperRight),
+        legend_ncol: std::num::NonZeroUsize::new(2),
+        marks: vec![ChartMark::ReferenceLine(ReferenceLineMark {
+            value: 88.0,
+            label: Some("Target Threshold".to_owned()),
+            color: None,
+            line_style: None,
+        })],
+        ..dual_refs.clone()
+    };
+    let out_rb = render_timeline_bars(&right_below_bars, vp, &theme, &shaper).unwrap();
+    assert!(out_rb.diagnostics.is_empty());
+    let rb_lbl = find_label(&out_rb, "Target Threshold");
+    assert_eq!(
+        (rb_lbl.anchor, rb_lbl.baseline),
+        (ChartTextAnchor::End, ChartTextBaseline::Hanging)
+    );
+
+    // 5. RightAbove + RightBelow blocked by tall right bar AND LeftAbove blocked by single-row UpperLeft legend -> LeftBelow.
+    let left_below_bars = TimelineBarsInput {
+        values: vec![20.0, 20.0, 20.0, 95.0],
+        forecast_start: Some(2),
+        legend_loc: Some(ChartLegendLoc::UpperLeft),
+        legend_ncol: std::num::NonZeroUsize::new(2),
+        marks: vec![ChartMark::ReferenceLine(ReferenceLineMark {
+            value: 88.0,
+            label: Some("Floor Threshold".to_owned()),
+            color: None,
+            line_style: None,
+        })],
+        ..dual_refs
+    };
+    let out_lb = render_timeline_bars(&left_below_bars, vp, &theme, &shaper).unwrap();
+    assert!(out_lb.diagnostics.is_empty());
+    let lb_lbl = find_label(&out_lb, "Floor Threshold");
+    assert_eq!(
+        (lb_lbl.anchor, lb_lbl.baseline),
+        (ChartTextAnchor::Start, ChartTextBaseline::Hanging)
+    );
+}
+
+#[test]
+fn callout_leader_avoids_value_label_without_bar_top_graze_penalty() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(405.5), pt(315.0)).unwrap();
+    let callout_color = rgb(217, 119, 6);
+
+    // 1. Ascending timelineBars matching showcase Exhibit 1: bar-top callout on FY25E (426)
+    // has open space to the West (`y == bar_top` boundary graze on FY25E itself) while
+    // upward rays (`N`/`NE`/`NW`) cross the `$426M` value label -> leader must not intersect `$426M`.
+    let spec = TimelineBarsInput {
+        categories: ["FY21", "FY22", "FY23", "FY24", "FY25E", "FY26E", "FY27E"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        values: vec![148.0, 200.0, 258.0, 334.0, 426.0, 518.0, 635.0],
+        forecast_start: Some(4),
+        actual_color: None,
+        forecast_color: None,
+        actual_label: Some("Actual".to_owned()),
+        forecast_label: Some("Forecast".to_owned()),
+        axis_label: Some("Revenue ($M)".to_owned()),
+        value_fmt: Some(ValueFormatSpec::parse("${:,.0f}M").unwrap()),
+        y_lim: Some((0.0, 740.0)),
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::Top),
+        legend_ncol: None,
+        marks: vec![ChartMark::Callout(CalloutMark {
+            category_index: 4,
+            value: 426.0,
+            text: "Copilot GA (+28% YoY)".to_owned(),
+            color: Some(callout_color),
+        })],
+    };
+    let out = render_timeline_bars(&spec, vp, &theme, &shaper).unwrap();
+    assert!(
+        out.diagnostics.is_empty(),
+        "expected 0 diagnostics, got {:?}",
+        out.diagnostics
+    );
+    let clipped = clipped_children_for_plot(&out.scene.primitives, out.scene.plot_box);
+    let (start, end) = clipped
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Line { start, end, stroke } if stroke.color == callout_color => {
+                Some((*start, *end))
+            }
+            _ => None,
+        })
+        .expect("expected callout leader line");
+    let val_lbl = out
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "$426M" => Some(t),
+            _ => None,
+        })
+        .expect("expected $426M value label");
+    let families: Vec<&str> = theme.font_families.iter().map(String::as_str).collect();
+    let measured = shaper.measure_text(
+        "$426M",
+        &TextMeasureStyle {
+            families: &families,
+            size: val_lbl.size,
+            weight: val_lbl.weight,
+            italic: val_lbl.italic,
+            letter_spacing: Pt::ZERO,
+            tnum: val_lbl.tnum,
+        },
+    );
+    let val_rect = chart_text_aabb(
+        val_lbl.position,
+        val_lbl.anchor,
+        val_lbl.baseline,
+        TextBoxMetrics::from_measured(&measured),
+    )
+    .unwrap();
+    let leader_seg = crate::charts::marks::Segment2D {
+        x1: f64::from(start.x.get()),
+        y1: f64::from(start.y.get()),
+        x2: f64::from(end.x.get()),
+        y2: f64::from(end.y.get()),
+    };
+    assert!(
+        !crate::charts::marks::segment_intersects_aabb(leader_seg, Aabb::from_rect(val_rect)),
+        "callout leader ({start:?} -> {end:?}) must not cross `$426M` label ({val_rect:?})"
+    );
+    assert!(
+        end.x.get() < start.x.get() && (end.y.get() - start.y.get()).abs() < 0.05,
+        "expected horizontal West leader grazing bar top, got ({start:?} -> {end:?})"
+    );
+}
+
+#[test]
+fn callout_leader_prefers_crossing_series_segment_over_hard_text_label() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(360.0), pt(240.0)).unwrap();
+    let callout_color = rgb(14, 165, 233);
+
+    // Anchor at (Q2, 50): wide referenceLine label at y=53 sits strictly above y=50 (stays RightAbove
+    // with 0 overlap) covering N/NE/NW (`hard = 1, series = 0`), while flat series at y=50 and y=44
+    // intersect E/W and S/SE/SW (`hard = 0, series = 1`). Under flat crossing counts, N (`dir_idx = 0`)
+    // ties at 1 and cuts through the label; with `(hard, series)` precedence, the leader crosses a
+    // series line instead of readable text.
+    let spec = MultiScenarioLinesInput {
+        categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
+        series: vec![
+            LineSeriesInput {
+                name: "Mid".to_owned(),
+                values: vec![Some(50.0), Some(50.0), Some(50.0)],
+                color: None,
+                line_style: None,
+                marker: SeriesMarker::None,
+            },
+            LineSeriesInput {
+                name: "Below".to_owned(),
+                values: vec![Some(44.0), Some(44.0), Some(44.0)],
+                color: None,
+                line_style: None,
+                marker: SeriesMarker::None,
+            },
+        ],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        y_lim: Some((0.0, 100.0)),
+        domain_mode: None,
+        end_labels: EndLabelMode::None,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![
+            ChartMark::ReferenceLine(ReferenceLineMark {
+                value: 53.0,
+                label: Some("WIDE REFERENCE THRESHOLD ACROSS PLOT CENTER".to_owned()),
+                color: None,
+                line_style: None,
+            }),
+            ChartMark::Callout(CalloutMark {
+                category_index: 1,
+                value: 50.0,
+                text: "Note".to_owned(),
+                color: Some(callout_color),
+            }),
+        ],
+    };
+    let out = render_multi_scenario_lines(&spec, vp, &theme, &shaper).unwrap();
+    let clipped = clipped_children_for_plot(&out.scene.primitives, out.scene.plot_box);
+    let (start, end) = clipped
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Line { start, end, stroke } if stroke.color == callout_color => {
+                Some((*start, *end))
+            }
+            _ => None,
+        })
+        .expect("expected callout leader line");
+    let ref_lbl = out
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t)
+                if t.content == "WIDE REFERENCE THRESHOLD ACROSS PLOT CENTER" =>
+            {
+                Some(t)
+            }
+            _ => None,
+        })
+        .expect("expected ref label");
+    let families: Vec<&str> = theme.font_families.iter().map(String::as_str).collect();
+    let measured = shaper.measure_text(
+        &ref_lbl.content,
+        &TextMeasureStyle {
+            families: &families,
+            size: ref_lbl.size,
+            weight: ref_lbl.weight,
+            italic: ref_lbl.italic,
+            letter_spacing: Pt::ZERO,
+            tnum: ref_lbl.tnum,
+        },
+    );
+    let ref_rect = chart_text_aabb(
+        ref_lbl.position,
+        ref_lbl.anchor,
+        ref_lbl.baseline,
+        TextBoxMetrics::from_measured(&measured),
+    )
+    .unwrap();
+    let leader_seg = crate::charts::marks::Segment2D {
+        x1: f64::from(start.x.get()),
+        y1: f64::from(start.y.get()),
+        x2: f64::from(end.x.get()),
+        y2: f64::from(end.y.get()),
+    };
+    assert!(
+        !crate::charts::marks::segment_intersects_aabb(leader_seg, Aabb::from_rect(ref_rect)),
+        "callout leader ({start:?} -> {end:?}) must avoid crossing referenceLine label ({ref_rect:?})"
     );
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { F10Error, isF10Error } from "../src/errors.js";
-import type { ThemeSpec } from "../src/spec.js";
+import type { ChartThemeSpec, ThemeSpec } from "../src/spec.js";
 import type { TableStylePatch } from "../src/theme.js";
 import { appendFallbackFonts, extendTheme, theme } from "../src/theme.js";
 
@@ -571,5 +571,361 @@ describe("appendFallbackFonts", () => {
         mono: ["IBM Plex Mono", "Noto Sans Mono"],
       },
     });
+  });
+});
+
+function makeChartTheme(): ChartThemeSpec {
+  return {
+    fontRole: "sans",
+    series: ["accent", "#0f766e", "#d97706"],
+    actualColor: "accent",
+    forecastColor: "#93c5fd",
+    axisColor: "ink",
+    gridColor: "border",
+    labelColor: "ink",
+    mutedLabelColor: "#64748b",
+    forecastZoneFill: "surface",
+    legendCardFill: "bg",
+    legendCardBorder: "border",
+    calloutFill: "surface",
+    referenceLineColor: "#dc2626",
+    markerHaloColor: "bg",
+    compactThresholds: { narrowWidth: 260, shortHeight: 150 },
+    minPlotSize: { width: 80, height: 50 },
+    typography: {
+      regular: { tickSize: 8, axisLabelSize: 8.5, valueSize: 8, legendSize: 8 },
+      compact: { tickSize: 7, axisLabelSize: 7.5, valueSize: 7, legendSize: 7 },
+    },
+  };
+}
+
+function makeBaseThemeWithChart(): ThemeSpec {
+  return extendTheme(makeBaseTheme(), { chart: makeChartTheme() });
+}
+
+describe("Scenario 3: ThemeSpec.chart creation, merging, clearing, and preservation", () => {
+  it("deep-clones input.chart in theme(), normalizes -0, omits chart when absent, and strips unknown keys", () => {
+    const baseWithoutChart = makeBaseTheme();
+    expect(Object.hasOwn(baseWithoutChart, "chart")).toBe(false);
+
+    const seriesInput = ["accent", "#0f766e"];
+    const compactThresholdsInput = { narrowWidth: 260, shortHeight: 150 };
+    const minPlotSizeInput = { width: 80, height: 50 };
+    const regularInput = { tickSize: 8, axisLabelSize: 8.5, valueSize: 8, legendSize: -0 };
+    const compactInput = { tickSize: 7, axisLabelSize: 7.5, valueSize: 7, legendSize: 7 };
+    const chartInput = {
+      fontRole: "sans",
+      series: seriesInput,
+      actualColor: "accent",
+      forecastColor: "#93c5fd",
+      axisColor: "ink",
+      gridColor: "border",
+      labelColor: "ink",
+      mutedLabelColor: "#64748b",
+      forecastZoneFill: "surface",
+      legendCardFill: "bg",
+      legendCardBorder: "border",
+      calloutFill: "surface",
+      referenceLineColor: "#dc2626",
+      markerHaloColor: "bg",
+      compactThresholds: compactThresholdsInput,
+      minPlotSize: minPlotSizeInput,
+      typography: { regular: regularInput, compact: compactInput },
+      extraKey: "ignored",
+    };
+
+    const built = theme({
+      colors: {
+        bg: "#ffffff",
+        surface: "#f8fafc",
+        ink: "#111827",
+        accent: "#1d4ed8",
+        border: "#cbd5e1",
+      },
+      fonts: { sans: ["Instrument Sans"] },
+      textStyles: {
+        body: { fontRole: "sans", size: 10, weight: 400, leading: 14, color: "ink" },
+      },
+      chart: chartInput,
+    });
+
+    // Mutate caller inputs after construction; output must stay immutable.
+    seriesInput.push("#999999");
+    compactThresholdsInput.narrowWidth = 999;
+    minPlotSizeInput.width = 999;
+    regularInput.tickSize = 99;
+    compactInput.legendSize = 99;
+
+    expect(built.chart).toBeDefined();
+    expect(built.chart?.series).toEqual(["accent", "#0f766e"]);
+    expect(built.chart?.compactThresholds).toEqual({ narrowWidth: 260, shortHeight: 150 });
+    expect(built.chart?.minPlotSize).toEqual({ width: 80, height: 50 });
+    expect(built.chart?.typography.regular).toEqual({
+      tickSize: 8,
+      axisLabelSize: 8.5,
+      valueSize: 8,
+      legendSize: 0,
+    });
+    expect(Object.is(built.chart?.typography.regular.legendSize, 0)).toBe(true);
+    expect(built.chart?.typography.compact.legendSize).toBe(7);
+    expect(Object.hasOwn(built.chart ?? {}, "extraKey")).toBe(false);
+  });
+
+  it("deep-merges partial chart patches, replaces series cleanly, preserves on undefined, and clears via null in extendTheme()", () => {
+    const base = makeBaseThemeWithChart();
+    const baseSnapshot = structuredClone(base);
+
+    // 1. Partial deep merge (including nested compactThresholds, minPlotSize, typography.{regular,compact}, and series copy)
+    const nextSeries = ["#38bdf8", "#34d399"];
+    const dark = extendTheme(base, {
+      colors: { bg: "#0f172a", surface: "#1e293b", ink: "#f8fafc", border: "#334155" },
+      chart: {
+        series: nextSeries,
+        labelColor: "ink",
+        markerHaloColor: "bg",
+        compactThresholds: { narrowWidth: 240 },
+        minPlotSize: { height: 48 },
+        typography: {
+          regular: { tickSize: 8.5 },
+          compact: { legendSize: 6.5 },
+        },
+      },
+    });
+
+    nextSeries.push("#f43f5e");
+
+    expect(base).toEqual(baseSnapshot);
+    expect(dark.chart).toEqual({
+      ...baseSnapshot.chart,
+      series: ["#38bdf8", "#34d399"],
+      labelColor: "ink",
+      markerHaloColor: "bg",
+      compactThresholds: { narrowWidth: 240, shortHeight: 150 },
+      minPlotSize: { width: 80, height: 48 },
+      typography: {
+        regular: { tickSize: 8.5, axisLabelSize: 8.5, valueSize: 8, legendSize: 8 },
+        compact: { tickSize: 7, axisLabelSize: 7.5, valueSize: 7, legendSize: 6.5 },
+      },
+    });
+    expect(dark.chart).not.toBe(base.chart);
+    expect(dark.chart?.compactThresholds).not.toBe(base.chart?.compactThresholds);
+    expect(dark.chart?.minPlotSize).not.toBe(base.chart?.minPlotSize);
+    expect(dark.chart?.typography).not.toBe(base.chart?.typography);
+    expect(dark.chart?.typography.regular).not.toBe(base.chart?.typography.regular);
+    expect(dark.chart?.typography.compact).not.toBe(base.chart?.typography.compact);
+
+    // 2. Omitted patch.chart preserves base.chart as a fresh deep clone.
+    const untouched = extendTheme(base, { colors: { accent: "#2563eb" } });
+    expect(untouched.chart).toEqual(base.chart);
+    expect(untouched.chart).not.toBe(base.chart);
+    expect(untouched.chart?.series).not.toBe(base.chart?.series);
+    expect(untouched.chart?.typography.regular).not.toBe(base.chart?.typography.regular);
+
+    // 3. chart: null clears chart immutably without mutating base.
+    const cleared = extendTheme(base, { chart: null });
+    expect(Object.hasOwn(cleared, "chart")).toBe(false);
+    expect(cleared.chart).toBeUndefined();
+    expect(base).toEqual(baseSnapshot);
+
+    // Clearing chart on an already chartless base also leaves chart omitted.
+    const clearedChartless = extendTheme(makeBaseTheme(), { chart: null });
+    expect(Object.hasOwn(clearedChartless, "chart")).toBe(false);
+
+    // 4. Adding a complete chart block to a chartless base succeeds.
+    const added = extendTheme(makeBaseTheme(), { chart: makeChartTheme() });
+    expect(added.chart).toEqual(makeChartTheme());
+  });
+
+  it("preserves ThemeSpec.chart immutably in appendFallbackFonts()", () => {
+    const base = makeBaseThemeWithChart();
+    const baseSnapshot = structuredClone(base);
+
+    const withCjk = appendFallbackFonts(base, { sans: ["Test CJK"] });
+    expect(base).toEqual(baseSnapshot);
+    expect(withCjk.fonts.sans).toEqual(["Instrument Sans", "Test CJK"]);
+    expect(withCjk.chart).toEqual(base.chart);
+    expect(withCjk.chart).not.toBe(base.chart);
+    expect(withCjk.chart?.series).not.toBe(base.chart?.series);
+    expect(withCjk.chart?.compactThresholds).not.toBe(base.chart?.compactThresholds);
+    expect(withCjk.chart?.minPlotSize).not.toBe(base.chart?.minPlotSize);
+    expect(withCjk.chart?.typography.regular).not.toBe(base.chart?.typography.regular);
+    expect(withCjk.chart?.typography.compact).not.toBe(base.chart?.typography.compact);
+  });
+
+  it("rejects chart: null in theme(), incomplete chart additions, null subfields, and non-finite f32 numbers with exact astPaths", () => {
+    // chart: null is forbidden in theme().
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(theme, undefined, [
+          {
+            colors: { ink: "#111827" },
+            fonts: { sans: ["Instrument Sans"] },
+            textStyles: {
+              body: { fontRole: "sans", size: 10, weight: 400, leading: 14, color: "ink" },
+            },
+            chart: null,
+          },
+        ]),
+      "chart",
+    );
+
+    // Incomplete chart addition to a chartless base throws INVALID_VALUE at "chart".
+    const chartless = makeBaseTheme();
+    expectInvalidValueAt(
+      () =>
+        extendTheme(chartless, {
+          chart: { fontRole: "sans", series: ["accent"] },
+        }),
+      "chart",
+    );
+    expectInvalidValueAt(
+      () =>
+        extendTheme(chartless, {
+          chart: {
+            ...makeChartTheme(),
+            compactThresholds: { narrowWidth: 260 },
+          },
+        }),
+      "chart",
+    );
+    expectInvalidValueAt(
+      () =>
+        extendTheme(chartless, {
+          chart: {
+            ...makeChartTheme(),
+            typography: {
+              regular: { tickSize: 8, axisLabelSize: 8.5, valueSize: 8 },
+              compact: { tickSize: 7, axisLabelSize: 7.5, valueSize: 7, legendSize: 7 },
+            },
+          },
+        }),
+      "chart",
+    );
+
+    // null on required subfields (both top-level and nested) throws INVALID_VALUE at exact chart.<field>.
+    const withChart = makeBaseThemeWithChart();
+    const topRequiredFields = [
+      "fontRole",
+      "series",
+      "actualColor",
+      "forecastColor",
+      "axisColor",
+      "gridColor",
+      "labelColor",
+      "mutedLabelColor",
+      "forecastZoneFill",
+      "legendCardFill",
+      "legendCardBorder",
+      "calloutFill",
+      "referenceLineColor",
+      "markerHaloColor",
+      "compactThresholds",
+      "minPlotSize",
+      "typography",
+    ] as const;
+
+    for (const field of topRequiredFields) {
+      expectInvalidValueAt(
+        () => Reflect.apply(extendTheme, undefined, [withChart, { chart: { [field]: null } }]),
+        `chart.${field}`,
+      );
+      expectInvalidValueAt(
+        () =>
+          Reflect.apply(theme, undefined, [
+            {
+              colors: {
+                bg: "#ffffff",
+                surface: "#f8fafc",
+                ink: "#111827",
+                accent: "#1d4ed8",
+                border: "#cbd5e1",
+              },
+              fonts: { sans: ["Instrument Sans"] },
+              textStyles: {
+                body: { fontRole: "sans", size: 10, weight: 400, leading: 14, color: "ink" },
+              },
+              chart: { ...makeChartTheme(), [field]: null },
+            },
+          ]),
+        `chart.${field}`,
+      );
+    }
+
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(extendTheme, undefined, [
+          withChart,
+          { chart: { compactThresholds: { narrowWidth: null } } },
+        ]),
+      "chart.compactThresholds.narrowWidth",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(extendTheme, undefined, [
+          withChart,
+          { chart: { minPlotSize: { height: null } } },
+        ]),
+      "chart.minPlotSize.height",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(extendTheme, undefined, [
+          withChart,
+          { chart: { typography: { regular: null } } },
+        ]),
+      "chart.typography.regular",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(extendTheme, undefined, [
+          withChart,
+          { chart: { typography: { compact: { legendSize: null } } } },
+        ]),
+      "chart.typography.compact.legendSize",
+    );
+
+    // NaN / ±Infinity / 1e39 across all 12 chart theme numeric fields fail with exact astPath.
+    const badValues = [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 1e39];
+    const numericPatches: readonly (readonly [string, (v: number) => unknown])[] = [
+      ["chart.compactThresholds.narrowWidth", (v) => ({ compactThresholds: { narrowWidth: v } })],
+      ["chart.compactThresholds.shortHeight", (v) => ({ compactThresholds: { shortHeight: v } })],
+      ["chart.minPlotSize.width", (v) => ({ minPlotSize: { width: v } })],
+      ["chart.minPlotSize.height", (v) => ({ minPlotSize: { height: v } })],
+      ["chart.typography.regular.tickSize", (v) => ({ typography: { regular: { tickSize: v } } })],
+      [
+        "chart.typography.regular.axisLabelSize",
+        (v) => ({ typography: { regular: { axisLabelSize: v } } }),
+      ],
+      [
+        "chart.typography.regular.valueSize",
+        (v) => ({ typography: { regular: { valueSize: v } } }),
+      ],
+      [
+        "chart.typography.regular.legendSize",
+        (v) => ({ typography: { regular: { legendSize: v } } }),
+      ],
+      ["chart.typography.compact.tickSize", (v) => ({ typography: { compact: { tickSize: v } } })],
+      [
+        "chart.typography.compact.axisLabelSize",
+        (v) => ({ typography: { compact: { axisLabelSize: v } } }),
+      ],
+      [
+        "chart.typography.compact.valueSize",
+        (v) => ({ typography: { compact: { valueSize: v } } }),
+      ],
+      [
+        "chart.typography.compact.legendSize",
+        (v) => ({ typography: { compact: { legendSize: v } } }),
+      ],
+    ];
+
+    for (const [expectedPath, makePatch] of numericPatches) {
+      for (const bad of badValues) {
+        expectInvalidValueAt(
+          () => Reflect.apply(extendTheme, undefined, [withChart, { chart: makePatch(bad) }]),
+          expectedPath,
+        );
+      }
+    }
   });
 });

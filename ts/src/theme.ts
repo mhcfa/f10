@@ -2,6 +2,11 @@ import { F10Error } from "./errors.js";
 import type { EdgesInput, FillInput } from "./shorthands.js";
 import { normalizeEdgesInput, normalizeFillInput } from "./shorthands.js";
 import type {
+  ChartCompactThresholdsSpec,
+  ChartMinPlotSizeSpec,
+  ChartThemeSpec,
+  ChartTypographyScaleSpec,
+  ChartTypographySpec,
   EdgesSpec,
   FillSpec,
   TableBorderSpec,
@@ -13,6 +18,7 @@ import type {
 import {
   defineDataProperty,
   formatMapKey,
+  isPlainRecord,
   normalizeFiniteNumber,
   normalizeTableBorderSpec,
 } from "./validate.js";
@@ -100,11 +106,56 @@ export interface TableStylePatch {
   readonly colRule?: TableBorderSpec | null;
 }
 
+export type ChartThemeInput = ChartThemeSpec;
+
+export interface ChartCompactThresholdsPatch {
+  readonly narrowWidth?: number;
+  readonly shortHeight?: number;
+}
+
+export interface ChartMinPlotSizePatch {
+  readonly width?: number;
+  readonly height?: number;
+}
+
+export interface ChartTypographyScalePatch {
+  readonly tickSize?: number;
+  readonly axisLabelSize?: number;
+  readonly valueSize?: number;
+  readonly legendSize?: number;
+}
+
+export interface ChartTypographyPatch {
+  readonly regular?: ChartTypographyScalePatch;
+  readonly compact?: ChartTypographyScalePatch;
+}
+
+export interface ChartThemePatch {
+  readonly fontRole?: string;
+  readonly series?: readonly string[];
+  readonly actualColor?: string;
+  readonly forecastColor?: string;
+  readonly axisColor?: string;
+  readonly gridColor?: string;
+  readonly labelColor?: string;
+  readonly mutedLabelColor?: string;
+  readonly forecastZoneFill?: string;
+  readonly legendCardFill?: string;
+  readonly legendCardBorder?: string;
+  readonly calloutFill?: string;
+  readonly referenceLineColor?: string;
+  readonly markerHaloColor?: string;
+  readonly compactThresholds?: ChartCompactThresholdsPatch;
+  readonly minPlotSize?: ChartMinPlotSizePatch;
+  readonly typography?: ChartTypographyPatch;
+}
+
 export interface ThemeInput {
   readonly colors: Readonly<Record<string, string>>;
   readonly fonts: Readonly<Record<string, readonly string[]>>;
   readonly textStyles: Readonly<Record<string, TextStyleInput>>;
   readonly tableStyles?: Readonly<Record<string, TableStyleInput>>;
+  readonly chart?: ChartThemeInput;
 }
 
 export interface ThemePatch {
@@ -112,6 +163,7 @@ export interface ThemePatch {
   readonly fonts?: Readonly<Record<string, readonly string[]>>;
   readonly textStyles?: Readonly<Record<string, TextStylePatch>>;
   readonly tableStyles?: Readonly<Record<string, TableStylePatch>>;
+  readonly chart?: ChartThemePatch | null;
 }
 
 type CheckedDraft<Spec extends object, Draft extends object> = [keyof Spec] extends [keyof Draft]
@@ -127,6 +179,64 @@ type MutableTheme = CheckedDraft<
     fonts: Record<string, string[]>;
     textStyles: Record<string, TextStyleSpec>;
     tableStyles: Record<string, TableStyleSpec>;
+    chart?: ChartThemeSpec;
+  }
+>;
+
+type MutableChartCompactThresholds = CheckedDraft<
+  ChartCompactThresholdsSpec,
+  {
+    narrowWidth: number;
+    shortHeight: number;
+  }
+>;
+
+type MutableChartMinPlotSize = CheckedDraft<
+  ChartMinPlotSizeSpec,
+  {
+    width: number;
+    height: number;
+  }
+>;
+
+type MutableChartTypographyScale = CheckedDraft<
+  ChartTypographyScaleSpec,
+  {
+    tickSize: number;
+    axisLabelSize: number;
+    valueSize: number;
+    legendSize: number;
+  }
+>;
+
+type MutableChartTypography = CheckedDraft<
+  ChartTypographySpec,
+  {
+    regular: ChartTypographyScaleSpec;
+    compact: ChartTypographyScaleSpec;
+  }
+>;
+
+type MutableChartTheme = CheckedDraft<
+  ChartThemeSpec,
+  {
+    fontRole: string;
+    series: string[];
+    actualColor: string;
+    forecastColor: string;
+    axisColor: string;
+    gridColor: string;
+    labelColor: string;
+    mutedLabelColor: string;
+    forecastZoneFill: string;
+    legendCardFill: string;
+    legendCardBorder: string;
+    calloutFill: string;
+    referenceLineColor: string;
+    markerHaloColor: string;
+    compactThresholds: ChartCompactThresholdsSpec;
+    minPlotSize: ChartMinPlotSizeSpec;
+    typography: ChartTypographySpec;
   }
 >;
 
@@ -635,6 +745,365 @@ function buildTableStyle(
   return out;
 }
 
+function assertOptionalPatchRecord<T extends object>(
+  value: T | undefined,
+  fieldName: string,
+  parentPath: string,
+): T | undefined {
+  const raw: unknown = value;
+  if (raw === undefined) {
+    return undefined;
+  }
+  const fieldPath = `${parentPath}.${fieldName}`;
+  if (raw === null) {
+    throw new F10Error(
+      "INVALID_VALUE",
+      `invalid value at \`${fieldPath}\`: required field \`${fieldName}\` cannot be null`,
+      { astPath: fieldPath },
+    );
+  }
+  if (!isPlainRecord(raw)) {
+    throw new F10Error("INVALID_VALUE", `invalid value at \`${fieldPath}\`: expected object`, {
+      astPath: fieldPath,
+    });
+  }
+  return value;
+}
+
+interface ResolvedTypographyScaleDraft {
+  readonly tickSize: number | undefined;
+  readonly axisLabelSize: number | undefined;
+  readonly valueSize: number | undefined;
+  readonly legendSize: number | undefined;
+}
+
+function resolveTypographyScaleDraft(
+  base: ChartTypographyScaleSpec | undefined,
+  patch: ChartTypographyScalePatch | undefined,
+  scalePath: string,
+): ResolvedTypographyScaleDraft {
+  return {
+    tickSize: resolveRequiredField(base?.tickSize, patch?.tickSize, "tickSize", scalePath),
+    axisLabelSize: resolveRequiredField(
+      base?.axisLabelSize,
+      patch?.axisLabelSize,
+      "axisLabelSize",
+      scalePath,
+    ),
+    valueSize: resolveRequiredField(base?.valueSize, patch?.valueSize, "valueSize", scalePath),
+    legendSize: resolveRequiredField(base?.legendSize, patch?.legendSize, "legendSize", scalePath),
+  };
+}
+
+function collectMissingTypographyScaleFields(
+  patch: ChartTypographyScalePatch | undefined,
+  draft: ResolvedTypographyScaleDraft,
+  prefix: string,
+  missing: string[],
+): void {
+  if (patch === undefined) {
+    missing.push(prefix);
+    return;
+  }
+  if (draft.tickSize === undefined) missing.push(`${prefix}.tickSize`);
+  if (draft.axisLabelSize === undefined) missing.push(`${prefix}.axisLabelSize`);
+  if (draft.valueSize === undefined) missing.push(`${prefix}.valueSize`);
+  if (draft.legendSize === undefined) missing.push(`${prefix}.legendSize`);
+}
+
+function finalizeTypographyScale(
+  draft: ResolvedTypographyScaleDraft,
+  scalePath: string,
+  chartPath: string,
+): MutableChartTypographyScale {
+  if (
+    draft.tickSize === undefined ||
+    draft.axisLabelSize === undefined ||
+    draft.valueSize === undefined ||
+    draft.legendSize === undefined
+  ) {
+    throw new F10Error(
+      "INVALID_VALUE",
+      `chart theme at \`${chartPath}\` is missing required typography fields`,
+      { astPath: chartPath },
+    );
+  }
+  return {
+    tickSize: normalizeFiniteNumber(draft.tickSize, `${scalePath}.tickSize`),
+    axisLabelSize: normalizeFiniteNumber(draft.axisLabelSize, `${scalePath}.axisLabelSize`),
+    valueSize: normalizeFiniteNumber(draft.valueSize, `${scalePath}.valueSize`),
+    legendSize: normalizeFiniteNumber(draft.legendSize, `${scalePath}.legendSize`),
+  };
+}
+
+function buildChartTheme(
+  base: ChartThemeSpec | undefined,
+  patch: ChartThemePatch,
+  astPath: string,
+): ChartThemeSpec {
+  const rawPatch: unknown = patch;
+  if (!isPlainRecord(rawPatch)) {
+    throw new F10Error("INVALID_VALUE", `invalid value at \`${astPath}\`: expected object`, {
+      astPath,
+    });
+  }
+
+  const fontRole = resolveRequiredField(base?.fontRole, patch.fontRole, "fontRole", astPath);
+  const series = resolveRequiredField(base?.series, patch.series, "series", astPath);
+  const rawSeries: unknown = series;
+  if (rawSeries !== undefined && !Array.isArray(rawSeries)) {
+    const seriesPath = `${astPath}.series`;
+    throw new F10Error("INVALID_VALUE", `invalid value at \`${seriesPath}\`: expected array`, {
+      astPath: seriesPath,
+    });
+  }
+
+  const actualColor = resolveRequiredField(
+    base?.actualColor,
+    patch.actualColor,
+    "actualColor",
+    astPath,
+  );
+  const forecastColor = resolveRequiredField(
+    base?.forecastColor,
+    patch.forecastColor,
+    "forecastColor",
+    astPath,
+  );
+  const axisColor = resolveRequiredField(base?.axisColor, patch.axisColor, "axisColor", astPath);
+  const gridColor = resolveRequiredField(base?.gridColor, patch.gridColor, "gridColor", astPath);
+  const labelColor = resolveRequiredField(
+    base?.labelColor,
+    patch.labelColor,
+    "labelColor",
+    astPath,
+  );
+  const mutedLabelColor = resolveRequiredField(
+    base?.mutedLabelColor,
+    patch.mutedLabelColor,
+    "mutedLabelColor",
+    astPath,
+  );
+  const forecastZoneFill = resolveRequiredField(
+    base?.forecastZoneFill,
+    patch.forecastZoneFill,
+    "forecastZoneFill",
+    astPath,
+  );
+  const legendCardFill = resolveRequiredField(
+    base?.legendCardFill,
+    patch.legendCardFill,
+    "legendCardFill",
+    astPath,
+  );
+  const legendCardBorder = resolveRequiredField(
+    base?.legendCardBorder,
+    patch.legendCardBorder,
+    "legendCardBorder",
+    astPath,
+  );
+  const calloutFill = resolveRequiredField(
+    base?.calloutFill,
+    patch.calloutFill,
+    "calloutFill",
+    astPath,
+  );
+  const referenceLineColor = resolveRequiredField(
+    base?.referenceLineColor,
+    patch.referenceLineColor,
+    "referenceLineColor",
+    astPath,
+  );
+  const markerHaloColor = resolveRequiredField(
+    base?.markerHaloColor,
+    patch.markerHaloColor,
+    "markerHaloColor",
+    astPath,
+  );
+
+  const compactPatch = assertOptionalPatchRecord(
+    patch.compactThresholds,
+    "compactThresholds",
+    astPath,
+  );
+  const compactPath = `${astPath}.compactThresholds`;
+  const narrowWidth = resolveRequiredField(
+    base?.compactThresholds.narrowWidth,
+    compactPatch?.narrowWidth,
+    "narrowWidth",
+    compactPath,
+  );
+  const shortHeight = resolveRequiredField(
+    base?.compactThresholds.shortHeight,
+    compactPatch?.shortHeight,
+    "shortHeight",
+    compactPath,
+  );
+
+  const minPlotPatch = assertOptionalPatchRecord(patch.minPlotSize, "minPlotSize", astPath);
+  const minPlotPath = `${astPath}.minPlotSize`;
+  const minPlotWidth = resolveRequiredField(
+    base?.minPlotSize.width,
+    minPlotPatch?.width,
+    "width",
+    minPlotPath,
+  );
+  const minPlotHeight = resolveRequiredField(
+    base?.minPlotSize.height,
+    minPlotPatch?.height,
+    "height",
+    minPlotPath,
+  );
+
+  const typographyPatch = assertOptionalPatchRecord(patch.typography, "typography", astPath);
+  const typographyPath = `${astPath}.typography`;
+  const regularPatch = assertOptionalPatchRecord(
+    typographyPatch?.regular,
+    "regular",
+    typographyPath,
+  );
+  const compactScalePatch = assertOptionalPatchRecord(
+    typographyPatch?.compact,
+    "compact",
+    typographyPath,
+  );
+  const regularPath = `${typographyPath}.regular`;
+  const compactScalePath = `${typographyPath}.compact`;
+  const regularDraft = resolveTypographyScaleDraft(
+    base?.typography.regular,
+    regularPatch,
+    regularPath,
+  );
+  const compactScaleDraft = resolveTypographyScaleDraft(
+    base?.typography.compact,
+    compactScalePatch,
+    compactScalePath,
+  );
+
+  if (base === undefined) {
+    const missing: string[] = [];
+    if (fontRole === undefined) missing.push("fontRole");
+    if (series === undefined) missing.push("series");
+    if (actualColor === undefined) missing.push("actualColor");
+    if (forecastColor === undefined) missing.push("forecastColor");
+    if (axisColor === undefined) missing.push("axisColor");
+    if (gridColor === undefined) missing.push("gridColor");
+    if (labelColor === undefined) missing.push("labelColor");
+    if (mutedLabelColor === undefined) missing.push("mutedLabelColor");
+    if (forecastZoneFill === undefined) missing.push("forecastZoneFill");
+    if (legendCardFill === undefined) missing.push("legendCardFill");
+    if (legendCardBorder === undefined) missing.push("legendCardBorder");
+    if (calloutFill === undefined) missing.push("calloutFill");
+    if (referenceLineColor === undefined) missing.push("referenceLineColor");
+    if (markerHaloColor === undefined) missing.push("markerHaloColor");
+
+    if (compactPatch === undefined) {
+      missing.push("compactThresholds");
+    } else {
+      if (narrowWidth === undefined) missing.push("compactThresholds.narrowWidth");
+      if (shortHeight === undefined) missing.push("compactThresholds.shortHeight");
+    }
+
+    if (minPlotPatch === undefined) {
+      missing.push("minPlotSize");
+    } else {
+      if (minPlotWidth === undefined) missing.push("minPlotSize.width");
+      if (minPlotHeight === undefined) missing.push("minPlotSize.height");
+    }
+
+    if (typographyPatch === undefined) {
+      missing.push("typography");
+    } else {
+      collectMissingTypographyScaleFields(
+        regularPatch,
+        regularDraft,
+        "typography.regular",
+        missing,
+      );
+      collectMissingTypographyScaleFields(
+        compactScalePatch,
+        compactScaleDraft,
+        "typography.compact",
+        missing,
+      );
+    }
+
+    if (missing.length > 0) {
+      throw new F10Error(
+        "INVALID_VALUE",
+        `chart theme at \`${astPath}\` is missing required field(s): ${missing.join(", ")}`,
+        { astPath },
+      );
+    }
+  }
+
+  if (
+    fontRole === undefined ||
+    series === undefined ||
+    actualColor === undefined ||
+    forecastColor === undefined ||
+    axisColor === undefined ||
+    gridColor === undefined ||
+    labelColor === undefined ||
+    mutedLabelColor === undefined ||
+    forecastZoneFill === undefined ||
+    legendCardFill === undefined ||
+    legendCardBorder === undefined ||
+    calloutFill === undefined ||
+    referenceLineColor === undefined ||
+    markerHaloColor === undefined ||
+    narrowWidth === undefined ||
+    shortHeight === undefined ||
+    minPlotWidth === undefined ||
+    minPlotHeight === undefined
+  ) {
+    throw new F10Error(
+      "INVALID_VALUE",
+      `chart theme at \`${astPath}\` is missing required fields`,
+      {
+        astPath,
+      },
+    );
+  }
+
+  const compactThresholds: MutableChartCompactThresholds = {
+    narrowWidth: normalizeFiniteNumber(narrowWidth, `${compactPath}.narrowWidth`),
+    shortHeight: normalizeFiniteNumber(shortHeight, `${compactPath}.shortHeight`),
+  };
+
+  const minPlotSize: MutableChartMinPlotSize = {
+    width: normalizeFiniteNumber(minPlotWidth, `${minPlotPath}.width`),
+    height: normalizeFiniteNumber(minPlotHeight, `${minPlotPath}.height`),
+  };
+
+  const typography: MutableChartTypography = {
+    regular: finalizeTypographyScale(regularDraft, regularPath, astPath),
+    compact: finalizeTypographyScale(compactScaleDraft, compactScalePath, astPath),
+  };
+
+  const out: MutableChartTheme = {
+    fontRole,
+    series: [...series],
+    actualColor,
+    forecastColor,
+    axisColor,
+    gridColor,
+    labelColor,
+    mutedLabelColor,
+    forecastZoneFill,
+    legendCardFill,
+    legendCardBorder,
+    calloutFill,
+    referenceLineColor,
+    markerHaloColor,
+    compactThresholds,
+    minPlotSize,
+    typography,
+  };
+
+  return out;
+}
+
 function buildMutableTheme(input: ThemeInput): MutableTheme {
   const colors: Record<string, string> = {};
   for (const [key, value] of Object.entries(input.colors)) {
@@ -670,7 +1139,17 @@ function buildMutableTheme(input: ThemeInput): MutableTheme {
     }
   }
 
-  return { colors, fonts, textStyles, tableStyles };
+  const out: MutableTheme = { colors, fonts, textStyles, tableStyles };
+
+  const rawChart: unknown = input.chart;
+  if (rawChart === null) {
+    rejectForbiddenNull("chart");
+  }
+  if (input.chart !== undefined) {
+    out.chart = buildChartTheme(undefined, input.chart, "chart");
+  }
+
+  return out;
 }
 
 /**
@@ -684,7 +1163,9 @@ export function theme(input: ThemeInput): ThemeSpec {
  * Immutably derives a new `ThemeSpec` by merging `patch` onto `base`.
  *
  * Existing `textStyles` / `tableStyles` entries merge shallowly and strip optional properties
- * patched to `null`; newly added entries must provide all required fields.
+ * patched to `null`; newly added entries must provide all required fields. `chart` deep-merges
+ * onto an existing `base.chart`, clears when patched to `null`, or requires all fields when
+ * adding `chart` to a chartless base.
  */
 export function extendTheme(base: ThemeSpec, patch: ThemePatch): ThemeSpec {
   const next = buildMutableTheme(base);
@@ -725,6 +1206,12 @@ export function extendTheme(base: ThemeSpec, patch: ThemePatch): ThemeSpec {
         buildTableStyle(existing, stylePatch, key, formatMapKey("tableStyles", key), "clear"),
       );
     }
+  }
+
+  if (patch.chart === null) {
+    delete next.chart;
+  } else if (patch.chart !== undefined) {
+    next.chart = buildChartTheme(next.chart, patch.chart, "chart");
   }
 
   return next;
