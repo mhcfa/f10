@@ -83,7 +83,7 @@ describe("consulting canonical themes and format profiles (Scenario 2)", () => {
     }
   });
 
-  it("exposes exactly 26 semantic color tokens, 37 textStyles, 2 tableStyles, and chart tokens", () => {
+  it("exposes exactly 26 semantic color tokens, 39 textStyles, 2 tableStyles, and chart tokens", () => {
     expect(CONSULTING_COLOR_TOKENS).toHaveLength(26);
     expect(Object.keys(CONSULTING_LIGHT_COLORS)).toStrictEqual([...CONSULTING_COLOR_TOKENS]);
     expect(Object.keys(CONSULTING_DARK_COLORS)).toStrictEqual([...CONSULTING_COLOR_TOKENS]);
@@ -106,8 +106,22 @@ describe("consulting canonical themes and format profiles (Scenario 2)", () => {
         sans: ["Instrument Sans"],
         mono: ["IBM Plex Mono"],
       });
-      expect(Object.keys(themeSpec.textStyles)).toHaveLength(37);
+      expect(Object.keys(themeSpec.textStyles)).toHaveLength(39);
+      expect(themeSpec.textStyles["tableRegularSubtotal"]?.weight).toBe(600);
+      expect(themeSpec.textStyles["tableScheduleSubtotal"]?.weight).toBe(600);
       expect(Object.keys(themeSpec.tableStyles)).toStrictEqual(["regular", "schedule"]);
+      expect(themeSpec.tableStyles["regular"]?.subtotalTextStyle).toBe("tableRegularSubtotal");
+      expect(themeSpec.tableStyles["schedule"]?.subtotalTextStyle).toBe("tableScheduleSubtotal");
+      expect(themeSpec.tableStyles["regular"]?.headerRowRule).toStrictEqual({
+        type: "solid",
+        weight: 0.45,
+        color: "borderLight",
+      });
+      expect(themeSpec.tableStyles["schedule"]?.headerRowRule).toStrictEqual({
+        type: "solid",
+        weight: 0.45,
+        color: "borderLight",
+      });
       expect(themeSpec.chart).toBeDefined();
       expect(themeSpec.chart?.compactThresholds).toStrictEqual(
         format === "16:9"

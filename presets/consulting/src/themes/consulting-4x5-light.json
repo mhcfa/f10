@@ -321,6 +321,14 @@
       "color": "primary",
       "tnum": true
     },
+    "tableRegularSubtotal": {
+      "fontRole": "sans",
+      "size": 13,
+      "weight": 600,
+      "leading": 17.5,
+      "color": "ink",
+      "tnum": true
+    },
     "tableRegularTotal": {
       "fontRole": "sans",
       "size": 13,
@@ -354,6 +362,14 @@
       "color": "primary",
       "tnum": true
     },
+    "tableScheduleSubtotal": {
+      "fontRole": "sans",
+      "size": 11,
+      "weight": 600,
+      "leading": 14,
+      "color": "ink",
+      "tnum": true
+    },
     "tableScheduleTotal": {
       "fontRole": "sans",
       "size": 11,
@@ -375,6 +391,7 @@
       "textStyle": "tableRegular",
       "headerTextStyle": "tableRegularHeader",
       "sectionTextStyle": "tableRegularSection",
+      "subtotalTextStyle": "tableRegularSubtotal",
       "totalTextStyle": "tableRegularTotal",
       "headerFill": {
         "type": "solid",
@@ -393,6 +410,11 @@
         "type": "solid",
         "weight": 1,
         "color": "primary"
+      },
+      "headerRowRule": {
+        "type": "solid",
+        "weight": 0.45,
+        "color": "borderLight"
       },
       "headerBottom": {
         "type": "solid",
@@ -431,6 +453,7 @@
       "textStyle": "tableSchedule",
       "headerTextStyle": "tableScheduleHeader",
       "sectionTextStyle": "tableScheduleSection",
+      "subtotalTextStyle": "tableScheduleSubtotal",
       "totalTextStyle": "tableScheduleTotal",
       "headerFill": {
         "type": "solid",
@@ -449,6 +472,11 @@
         "type": "solid",
         "weight": 1,
         "color": "primary"
+      },
+      "headerRowRule": {
+        "type": "solid",
+        "weight": 0.45,
+        "color": "borderLight"
       },
       "headerBottom": {
         "type": "solid",
