@@ -1,12 +1,12 @@
 # Consulting Subpath Preset Reference (`f10/presets/consulting`)
 
-Browser-safe subpath preset layered on public `"f10"` exports. Document, page, grid, and atom builders emit plain `DocumentSpec` / `PageSpec` / `NodeSpec` IR (chrome constructors and `module` return frozen descriptors lowered by `page` / `slideGrid`), allowing raw `"f10"` primitives in page bodies, `page.top`, module bodies/footers, and `exhibitFrame.body` (`page.bottom` accepts only `footer(...)` or `disclaimer(...)`).
+Browser-safe subpath preset layered on public `"f10"` exports. Document, page, grid, structural-body (`hero`, `toc`), and atom builders emit plain `DocumentSpec` / `PageSpec` / `NodeSpec` IR (chrome constructors and `module` return frozen descriptors lowered by `page` / `slideGrid`), allowing raw `"f10"` primitives in page bodies, `page.top`, module bodies/footers, and `exhibitFrame.body` (`page.bottom` accepts only `footer(...)` or `disclaimer(...)` descriptors).
 
 ## 1. Subpath Exports & Top-Level Symbols
 
 Package subpath exports:
 
-- `f10/presets/consulting` — main JS/TS barrel (never re-exported from `"f10"` or `"f10/node"`).
+- `f10/presets/consulting` — main ESM barrel (not re-exported from `"f10"` or `"f10/node"`; loads canonical theme JSON via `with { type: "json" }` import attributes).
 - `f10/presets/consulting/themes/consulting-16x9-light.json`
 - `f10/presets/consulting/themes/consulting-16x9-dark.json`
 - `f10/presets/consulting/themes/consulting-4x5-light.json`
@@ -57,15 +57,15 @@ const c = createConsulting("16:9"); // or destructure: const { format, profile, 
 
 - `document({ metadata?, themes?, defaultTheme?, pages })`: Always sets `defaultPageSize` from `profile` (no override option); pre-populates `{ light, dark }` from `consultingThemes(format)` and merges optional `themes` on top (skipping `undefined` entries). `defaultTheme` defaults to `"light"`.
 - `page(options?: ConsultingPageOptions, body?: Maybe<NodeSpec>)`:
-  - `options`: `{ id?, size?, fill?, pageNumber?, bookmark?, theme?, top?, bottom?, eyebrow?, title?, lead?, titleBand?, label? }`. Omitting `top` or `bottom` still reserves empty fixed `topBand` / `botBand` height without a horizontal rule.
-  - Defaults `fill` to `"canvas"` so `theme: "dark"` paints `#171717` automatically.
+  - `options`: `{ id?, size?, fill?, pageNumber?, bookmark?, theme?, top?, bottom?, eyebrow?, title?, lead?, titleBand?, label? }` (`label` attaches to the root padding `box`). Omitting `top` or `bottom` still reserves empty fixed `topBand` / `botBand` height without a horizontal rule.
+  - Defaults `fill` to `"canvas"` (e.g. built-in `theme: "dark"` paints `#171717` unless overridden via `document({ themes })`).
   - `eyebrow` (rendered in `tracker` style, `"secondary"` color), `lead`, and `titleBand` (`"fixed"` default | `"auto"`, which adds `titleBelow` `7.5`/`10pt` spacer) each require `title` (`INVALID_VALUE` if passed without `title`). Unheaded pages receive the full `containerHeight`.
   - `top: { left?, right? }` (must specify at least `left` or `right`; emits `0.75pt solid borderStrong` bottom rule): every `left` variant (`branding(...)`, `tracker(...)`, or raw `NodeSpec`) sits inside `flex(1, ...)` (raw `NodeSpec` is additionally wrapped in `box({ align: "start", valign: "end" })`; `left` rejects `sticker`). `right` accepts `sticker(...)` or any raw `NodeSpec` (rejects `branding`/`tracker`).
   - `bottom`: `footer({ source?, pageNumber? })` (at least one required; `0.75pt solid borderStrong` top rule; `pageNumber`: `"page" | "pageOfTotal"`, using `" / "`) or `disclaimer(runs)` (no top rule; rejects raw `NodeSpec`).
 
 ### Chrome Constructors
 
-- `branding(title, subtitle?)` / `branding({ title?, subtitle? })` — at least one of `title` or `subtitle` required (non-empty, not whitespace-only strings).
+- `branding(title, subtitle?)` / `branding({ title?, subtitle? })` — positional form requires `title`; object form requires at least one of `title` or `subtitle` (non-empty, not whitespace-only strings).
 - `tracker(label)` / `sticker(label)` — non-empty, not whitespace-only string labels.
 - `source(cite)` / `source({ note?, cite, noteLabel?, sourceLabel? })` — defaults `noteLabel: "Note:"`, `sourceLabel: "Source:"`. `noteLabel` requires `note` (`INVALID_VALUE`). Both `cite` and `note` must be non-empty `InlinesInput`.
 - `footer({ source?, pageNumber? })` / `disclaimer(runs)` (`disclaimer` requires non-empty `runs`).
@@ -84,7 +84,7 @@ c.module(options: ModuleOptions, body?: Maybe<FlexChildInput> | readonly Maybe<F
   - 3-pass 0-based occupancy packer: fully pinned (`col` + `row`) -> partially pinned (`col` or `row`) -> unpinned, scanning in `flow` order.
   - Hairlines are single-side-owned (`right` / `bottom` neighbor edges only). Unfilled/unthemed modules without explicit `padding` receive neighbor-aware default insets (`dividedInsetX` / `dividedInsetY`) regardless of `dividers`. When a module specifies both (`theme` or `fill`) and an active hairline stroke, an outer `box` owns `label` and `stroke` (resolved under the parent theme) and an inner `box` owns `theme`/`fill`/`padding`.
   - `tag`: Optional eyebrow rendered in `tracker` (allowed without `title`, as is `subtitle`).
-  - `footer`: `InlinesInput | NodeSpec` rendered in a top-bordered (`0.5pt solid borderStrong`) box. When `children.length > 0`, always inserts `vSpacer(cardFooterMinGap)` (`9pt`), plus `spring(1)` unless `body` already contains a `flex` child.
+  - `footer`: `InlinesInput | NodeSpec` rendered in a top-bordered (`0.5pt solid borderStrong`) box. Inserts `vSpacer(cardFooterMinGap)` (`9pt`) when any of `tag`, `title`, `subtitle`, or `body` is present; independently (including on footer-only modules), inserts `spring(1)` unless `body` already contains a `flex` child.
 
 ### Structural Bodies & Micro-Atoms
 
@@ -92,7 +92,7 @@ c.module(options: ModuleOptions, body?: Maybe<FlexChildInput> | readonly Maybe<F
   - Unified cover / section-divider / closing body; requires at least one content field (`eyebrow`, `numeral`, `title`, `subtitle`, `byline`, `meta`, or `note`; `{}` or `{ rule: "accent" }` alone throws `INVALID_VALUE`).
   - Defaults: `align: "start"` (`"start" | "center"`; `"end"` throws `INVALID_VALUE`), `valign: "optical"` (`0.85` / `1.15` vertical springs; alternatives `"top"` | `"center"`), `titleScale: "display"` (`"display" | "section"`), `rule: "none"` (`"accent" | "none"`; `"accent"` draws a `48x2.5pt` bar filled with `"secondary"`, not `"accent"`).
   - `byline`: `{ author?: string | readonly string[], date?: string }` (at least one required; `author: []` rejected).
-  - `meta`: Non-empty `readonly { label: string, value: InlinesInput }[]` (uncapped length; does **not** strip `Maybe` entries; `"row"` on `16:9`, `"stack"` on `4:5`).
+  - `meta`: Non-empty `readonly { label: string, value: InlinesInput }[]` (uncapped length; does **not** strip `Maybe` entries; `"row"` of `auto` slots with `36pt` gap on `16:9` — can overflow `maxWidths.hero` `720pt` — and `"stack"` on `4:5`).
 - `toc(entries)` / `toc({ columns?, label? }, entries)`:
   - `entries`: Non-empty `readonly Maybe<{ number?, title: InlinesInput, target: string }>[]`. Omitted `number` defaults to 1-based zero-padded 2-digit index (`"01"`, `"02"`, ...). `target` is a `Page.id` (forbids `#` anywhere and whitespace -> `INVALID_VALUE`, control chars -> `CONTROL_CHARACTER`; no nested links inside `title`). Wraps **both** `title` and `pageRef(target)` in clickable `#target` links (`number` is unlinked).
   - `columns` defaults: `{ number: "NO.", section: "SECTION", page: "PAGE" }`.
@@ -101,7 +101,7 @@ c.module(options: ModuleOptions, body?: Maybe<FlexChildInput> | readonly Maybe<F
 - `p(runs, { align?, color?, label? }?)` — body paragraph (allows empty `runs`, unlike `takeaway`, `disclaimer`, `source`, headings, and `kpi`).
 - `bullets(items, { marker?, start?, suffix?, indent?, subIndent?, itemGap?, markerColor?, color?, label? }?)`:
   - `marker`: `"square"` (default) | `"disc"` | `"dash"` | `"number"`. `start` / `suffix` are rejected unless `marker === "number"`. `markerColor` defaults to `"muted"`; `itemGap` defaults to `gaps.listItem` (`7.5`/`6.5pt`).
-  - Item forms: `string | InlineSpec | readonly Maybe<InlineInput>[] | { runs, children? } | { lead, body, children? }` (bold non-empty lead-in; `body` may be empty; cannot mix `runs` with `lead`/`body`). Empty `items: []` lowers to an empty `list`.
+  - Item forms: `string | InlineSpec | readonly Maybe<InlineInput>[] | { runs, children? } | { lead, body, children? }` (bold non-empty lead-in; `body` property is required — omitting it throws `INVALID_VALUE` — though its content may be empty/whitespace-only; cannot mix `runs` with `lead`/`body`). Empty `items: []` lowers to an empty `list`.
 - `kpi({ label, value, delta?, deltaTone?, deltaLayout?, note?, align?, nodeLabel? })`:
   - `nodeLabel` sets the diagnostic `Node.label` (`label` is the metric caption).
   - `deltaTone`: `"primary" | "accent" | "positive" | "negative" | "warning" | "muted"` (omitted inherits `kpiDelta` color `"muted"`).
@@ -119,13 +119,13 @@ c.module(options: ModuleOptions, body?: Maybe<FlexChildInput> | readonly Maybe<F
 
 Automatic builder transforms (unlike core `"f10"`, which is verbatim):
 
-- **`upper()` + `applyFinancialTextRules()`**: `branding.subtitle`, `tracker`, `sticker`, `page.eyebrow`, `module.tag`, `hero.eyebrow`, `hero.meta[].label`, `toc.columns.{number,section,page}`, `exhibitFrame.tag`.
-- **`applyFinancialTextRules()` / `applyFinancialInlines()` only**: `branding.title`, `source` (`noteLabel`/`sourceLabel`/`note`/`cite`), `disclaimer`, `page.{title,lead}`, `module.{title,subtitle}` & inline `footer`, `hero.{title,subtitle,byline,meta[].value,note}`, `toc.entries[].title`, `exhibitFrame.{title,subtitle,source}`, `p`, `bullets` (all item forms & nested `children`), `kpi.{label,value,delta,note}`, `takeaway`.
-- **Verbatim (no transform)**: `hero.numeral`, `toc.entries[].number`, and any raw `NodeSpec` passed into `page`, `module`, or `exhibitFrame`.
+- **`upper()` then `applyFinancialTextRules()`** (`"fy 2026"` -> `"FY\u00A02026"`): `branding.subtitle`, `tracker`, `sticker`, `page.eyebrow`, `module.tag`, `hero.eyebrow`, `hero.meta[].label`, `toc.columns.{number,section,page}`, `exhibitFrame.tag`.
+- **`applyFinancialTextRules()` / `applyFinancialInlines()` only**: `branding.title`, `source` (`noteLabel`/`sourceLabel`/`note`/`cite`), `disclaimer`, `page.{title,lead}`, `module.{title,subtitle}` & inline `footer`, `hero.{title,subtitle,byline,meta[].value,note}`, `toc.entries[].title`, `exhibitFrame.{title,subtitle,source}`, `p`, `bullets` (all item forms & nested `children`), `kpi.{label,value,delta,note}` (`kpi.delta` additionally replaces ASCII `" "` with `\u00A0` under `deltaLayout: "inline"`), `takeaway`.
+- **Verbatim (no transform)**: `hero.numeral`, `toc.entries[].number`, `bullets` `suffix`, `page.{pageNumber,bookmark}`, `document.metadata`, raw `PageEntrySpec` entries in `document({ pages })`, and any raw `NodeSpec` passed into `page`, `module`, or `exhibitFrame`.
 
 ## 5. Theme Token Catalogs
 
-Fonts in all 4 canonical themes: `{ sans: ["Instrument Sans"], mono: ["IBM Plex Mono"] }`. Light and dark themes are structurally identical outside `colors`.
+Fonts in all 4 canonical themes: `{ sans: ["Instrument Sans"], mono: ["IBM Plex Mono"] }`. Light and dark themes within each format are structurally identical outside `colors`.
 
 ### Color Tokens (`26`)
 
