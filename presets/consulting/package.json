@@ -1,0 +1,31 @@
+{
+  "name": "@f10/consulting",
+  "version": "0.1.0",
+  "description": "Institutional consulting preset plugin for f10",
+  "files": [
+    "dist"
+  ],
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./themes/consulting-16x9-light.json": "./dist/themes/consulting-16x9-light.json",
+    "./themes/consulting-16x9-dark.json": "./dist/themes/consulting-16x9-dark.json",
+    "./themes/consulting-4x5-light.json": "./dist/themes/consulting-4x5-light.json",
+    "./themes/consulting-4x5-dark.json": "./dist/themes/consulting-4x5-dark.json"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.build.json --noEmit && tsc --noEmit",
+    "build": "tsc -b --force tsconfig.build.json"
+  },
+  "dependencies": {
+    "f10": "workspace:*"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  }
+}

@@ -19,5 +19,13 @@
     "typescript/no-unsafe-return": "error",
     "typescript/no-unsafe-type-assertion": "error"
   },
-  "ignorePatterns": ["crates/**", "docs/**", ".agents/**", "dist/**", "pkg/**", "target/**"]
+  "ignorePatterns": [
+    "crates/**",
+    "docs/**",
+    ".agents/**",
+    "dist/**",
+    "presets/*/dist/**",
+    "pkg/**",
+    "target/**"
+  ]
 }

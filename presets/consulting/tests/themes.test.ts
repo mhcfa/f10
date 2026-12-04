@@ -1,0 +1,368 @@
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { describe, expect, it } from "vitest";
+
+import { document, isF10Error, page, stack, text } from "f10";
+import type { ErrorCode, F10Error, ThemeSpec } from "f10";
+import { compile } from "f10/node";
+
+import {
+  CONSULTING_COLOR_TOKENS,
+  CONSULTING_DARK_16X9,
+  CONSULTING_DARK_4X5,
+  CONSULTING_DARK_COLORS,
+  CONSULTING_FORMATS,
+  CONSULTING_LIGHT_16X9,
+  CONSULTING_LIGHT_4X5,
+  CONSULTING_LIGHT_COLORS,
+  consultingThemes,
+  resolveFormatProfile,
+} from "../src/index.js";
+import { parseThemeJson } from "../src/themes.js";
+
+const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const SRC_THEMES_DIR = resolve(PACKAGE_ROOT, "src/themes");
+const DIST_THEMES_DIR = resolve(PACKAGE_ROOT, "dist/themes");
+
+function stripThemeColors(spec: ThemeSpec) {
+  return {
+    fonts: spec.fonts,
+    textStyles: spec.textStyles,
+    tableStyles: spec.tableStyles,
+    chart: spec.chart,
+  };
+}
+
+function readRawJson(dir: string, filename: string): unknown {
+  return JSON.parse(readFileSync(resolve(dir, filename), "utf8"));
+}
+
+function expectF10Error(fn: () => unknown, code: ErrorCode, astPath?: string): F10Error {
+  let caught: unknown;
+  try {
+    fn();
+  } catch (err: unknown) {
+    caught = err;
+  }
+  expect(isF10Error(caught)).toBe(true);
+  if (!isF10Error(caught)) {
+    throw new Error(`expected F10Error(${code}), got ${String(caught)}`);
+  }
+  expect(caught.code).toBe(code);
+  if (astPath !== undefined) {
+    expect(caught.astPath).toBe(astPath);
+  }
+  return caught;
+}
+
+describe("consulting canonical themes and format profiles (Scenario 2)", () => {
+  const themeCases: readonly (readonly [string, ThemeSpec, "16:9" | "4:5", "light" | "dark"])[] = [
+    ["consulting-16x9-light.json", CONSULTING_LIGHT_16X9, "16:9", "light"],
+    ["consulting-16x9-dark.json", CONSULTING_DARK_16X9, "16:9", "dark"],
+    ["consulting-4x5-light.json", CONSULTING_LIGHT_4X5, "4:5", "light"],
+    ["consulting-4x5-dark.json", CONSULTING_DARK_4X5, "4:5", "dark"],
+  ];
+
+  it("deep-equals raw src and emitted dist theme JSON files and deep-freezes constants", () => {
+    for (const [filename, exported] of themeCases) {
+      const rawSrc = readRawJson(SRC_THEMES_DIR, filename);
+      const rawDist = readRawJson(DIST_THEMES_DIR, filename);
+      expect(exported).toStrictEqual(rawSrc);
+      expect(JSON.stringify(exported)).toBe(JSON.stringify(rawSrc));
+      expect(rawDist).toStrictEqual(rawSrc);
+      expect(JSON.stringify(rawDist)).toBe(JSON.stringify(rawSrc));
+      expect(Object.isFrozen(exported)).toBe(true);
+      expect(Object.isFrozen(exported.colors)).toBe(true);
+      expect(Object.isFrozen(exported.fonts)).toBe(true);
+      expect(Object.isFrozen(exported.textStyles)).toBe(true);
+      expect(Object.isFrozen(exported.tableStyles)).toBe(true);
+      expect(Object.isFrozen(exported.chart)).toBe(true);
+    }
+  });
+
+  it("exposes exactly 26 semantic color tokens, 37 textStyles, 2 tableStyles, and chart tokens", () => {
+    expect(CONSULTING_COLOR_TOKENS).toHaveLength(26);
+    expect(Object.keys(CONSULTING_LIGHT_COLORS)).toStrictEqual([...CONSULTING_COLOR_TOKENS]);
+    expect(Object.keys(CONSULTING_DARK_COLORS)).toStrictEqual([...CONSULTING_COLOR_TOKENS]);
+    expect(Object.isFrozen(CONSULTING_COLOR_TOKENS)).toBe(true);
+    expect(Object.isFrozen(CONSULTING_LIGHT_COLORS)).toBe(true);
+    expect(Object.isFrozen(CONSULTING_DARK_COLORS)).toBe(true);
+
+    expect(CONSULTING_DARK_COLORS.canvas).toBe("#171717");
+    expect(CONSULTING_DARK_COLORS.surface).toBe("#262626");
+    expect(CONSULTING_DARK_COLORS.cardFill).toBe("#1F1F1F");
+    expect(CONSULTING_LIGHT_COLORS.canvas).toBe("#FFFFFF");
+    expect(CONSULTING_LIGHT_COLORS.primary).toBe("#00356B");
+
+    for (const [, themeSpec, format, mode] of themeCases) {
+      expect(Object.keys(themeSpec.colors)).toStrictEqual([...CONSULTING_COLOR_TOKENS]);
+      expect(themeSpec.colors).toStrictEqual(
+        mode === "light" ? CONSULTING_LIGHT_COLORS : CONSULTING_DARK_COLORS,
+      );
+      expect(themeSpec.fonts).toStrictEqual({
+        sans: ["Instrument Sans"],
+        mono: ["IBM Plex Mono"],
+      });
+      expect(Object.keys(themeSpec.textStyles)).toHaveLength(37);
+      expect(Object.keys(themeSpec.tableStyles)).toStrictEqual(["regular", "schedule"]);
+      expect(themeSpec.chart).toBeDefined();
+      expect(themeSpec.chart?.compactThresholds).toStrictEqual(
+        format === "16:9"
+          ? { narrowWidth: 300, shortHeight: 190 }
+          : { narrowWidth: 260, shortHeight: 180 },
+      );
+      expect(themeSpec.chart?.minPlotSize).toStrictEqual({ width: 80, height: 50 });
+      expect(Object.hasOwn(themeSpec.chart?.typography.regular ?? {}, "titleSize")).toBe(false);
+    }
+  });
+
+  it("keeps light and dark JSON themes structurally identical outside colors", () => {
+    expect(JSON.stringify(stripThemeColors(CONSULTING_LIGHT_16X9))).toBe(
+      JSON.stringify(stripThemeColors(CONSULTING_DARK_16X9)),
+    );
+    expect(JSON.stringify(stripThemeColors(CONSULTING_LIGHT_4X5))).toBe(
+      JSON.stringify(stripThemeColors(CONSULTING_DARK_4X5)),
+    );
+  });
+
+  it("compiles every canonical JSON theme cleanly through f10-core Pass 1-4 with bundled fonts", () => {
+    for (const [, themeSpec, format] of themeCases) {
+      const profile = resolveFormatProfile(format);
+      const spec = document({
+        defaultPageSize: { width: profile.pageWidth, height: profile.pageHeight },
+        themes: { active: themeSpec },
+        defaultTheme: "active",
+        pages: [
+          page(
+            { fill: "canvas" },
+            stack({ gap: 6 }, [
+              text("slideTitle", "Consulting theme check"),
+              text("body", "Instrument Sans body with tnum 123,456"),
+              text("mono", "IBM Plex Mono 0123456789"),
+            ]),
+          ),
+        ],
+      });
+      const compiled = compile(spec);
+      try {
+        expect(compiled.diagnostics()).toStrictEqual([]);
+        expect(compiled.summary().canEmitPdf).toBe(true);
+        const pdf = compiled.emitPdf();
+        expect(new TextDecoder().decode(pdf.subarray(0, 8))).toBe("%PDF-1.7");
+      } finally {
+        compiled.dispose();
+      }
+    }
+  });
+
+  it("returns frozen theme pairs from consultingThemes() and rejects invalid format", () => {
+    const defaultPair = consultingThemes();
+    expect(defaultPair.light).toBe(CONSULTING_LIGHT_16X9);
+    expect(defaultPair.dark).toBe(CONSULTING_DARK_16X9);
+    expect(Object.isFrozen(defaultPair)).toBe(true);
+
+    const portraitPair = consultingThemes("4:5");
+    expect(portraitPair.light).toBe(CONSULTING_LIGHT_4X5);
+    expect(portraitPair.dark).toBe(CONSULTING_DARK_4X5);
+
+    expectF10Error(
+      () => Reflect.apply(consultingThemes, undefined, ["A4"]),
+      "INVALID_VALUE",
+      "format",
+    );
+  });
+
+  it("validates calibrated format profile geometry invariants", () => {
+    expect(Object.isFrozen(CONSULTING_FORMATS)).toBe(true);
+
+    const wide = resolveFormatProfile("16:9");
+    expect(wide.pageWidth).toBe(960);
+    expect(wide.pageHeight).toBe(540);
+    expect(wide.pageWidth - 2 * wide.padX).toBe(wide.bodyWidth);
+    expect(wide.pageHeight - wide.topBand - wide.botBand).toBe(wide.containerHeight);
+    expect(wide.containerHeight - wide.insets.titleTop).toBe(462);
+    expect(wide.titleBand).toBe(85.5);
+    expect(wide.dividedInsetX).toBe(16.5);
+    expect(wide.dividedInsetY).toBe(15);
+    expect(wide.tintedCardPadding).toBe(12);
+    expect(wide.cardFooterMinGap).toBe(9);
+    expect(wide.heroMetaLayout).toBe("row");
+    expect(wide.listMarker.squareSize).toBe(2.75);
+    expect(wide.listMarker.squareIndent).toBe(9);
+    expect(wide.listMarker.dashIndent).toBe(11);
+    expect(wide.listMarker.numberIndent).toBe(18);
+
+    const portrait = resolveFormatProfile("4:5");
+    expect(portrait.pageWidth).toBe(540);
+    expect(portrait.pageHeight).toBe(675);
+    expect(portrait.pageWidth - 2 * portrait.padX).toBe(portrait.bodyWidth);
+    expect(portrait.pageHeight - portrait.topBand - portrait.botBand).toBe(
+      portrait.containerHeight,
+    );
+    expect(portrait.containerHeight - portrait.insets.titleTop).toBe(576);
+    expect(portrait.titleBand).toBe(150);
+    expect(portrait.heroMetaLayout).toBe("stack");
+    expect(portrait.listMarker.squareSize).toBe(4);
+    expect(portrait.listMarker.squareIndent).toBe(14);
+    expect(portrait.listMarker.dashIndent).toBe(16);
+    expect(portrait.listMarker.numberIndent).toBe(28);
+  });
+
+  it("rejects malformed payloads in parseThemeJson with structured F10Error astPath", () => {
+    const validBase = readRawJson(SRC_THEMES_DIR, "consulting-16x9-light.json");
+    expect(parseThemeJson(validBase)).toStrictEqual(validBase);
+
+    expectF10Error(() => parseThemeJson(null, "root"), "INVALID_VALUE", "root");
+    expectF10Error(() => parseThemeJson([], "root"), "INVALID_VALUE", "root");
+    expectF10Error(
+      () => parseThemeJson({ ...CONSULTING_LIGHT_16X9, extra: 1 }, "root"),
+      "INVALID_VALUE",
+      "root.extra",
+    );
+    expectF10Error(
+      () =>
+        parseThemeJson(
+          {
+            ...CONSULTING_LIGHT_16X9,
+            colors: { ...CONSULTING_LIGHT_16X9.colors, bad: "navy" },
+          },
+          "t",
+        ),
+      "INVALID_COLOR",
+      't.colors["bad"]',
+    );
+    expectF10Error(
+      () =>
+        parseThemeJson(
+          {
+            ...CONSULTING_LIGHT_16X9,
+            colors: { "#bad": "#FFFFFF" },
+          },
+          "t",
+        ),
+      "INVALID_COLOR",
+      't.colors["#bad"]',
+    );
+    expectF10Error(
+      () =>
+        parseThemeJson(
+          {
+            ...CONSULTING_LIGHT_16X9,
+            textStyles: {
+              body: { fontRole: "sans", size: Number.NaN, weight: 400, leading: 14, color: "body" },
+            },
+          },
+          "t",
+        ),
+      "INVALID_VALUE",
+      't.textStyles["body"].size',
+    );
+    expectF10Error(
+      () =>
+        parseThemeJson(
+          {
+            ...CONSULTING_LIGHT_16X9,
+            textStyles: {
+              body: {
+                fontRole: "sans",
+                size: 10,
+                weight: 400,
+                leading: 14,
+                color: "body",
+                bogus: true,
+              },
+            },
+          },
+          "t",
+        ),
+      "INVALID_VALUE",
+      't.textStyles["body"].bogus',
+    );
+    expectF10Error(
+      () =>
+        parseThemeJson(
+          {
+            ...CONSULTING_LIGHT_16X9,
+            tableStyles: {
+              bad: {
+                cellPadding: { top: 4, right: 4, bottom: 4, left: 4 },
+                textStyle: "body",
+                valign: "stretch",
+              },
+            },
+          },
+          "t",
+        ),
+      "INVALID_VALUE",
+      't.tableStyles["bad"].valign',
+    );
+    expectF10Error(
+      () =>
+        parseThemeJson(
+          {
+            ...CONSULTING_LIGHT_16X9,
+            tableStyles: {
+              bad: {
+                cellPadding: { top: 4, right: 4, bottom: 4, left: 4 },
+                textStyle: "body",
+                headerFill: { type: "radialGradient" },
+              },
+            },
+          },
+          "t",
+        ),
+      "INVALID_VALUE",
+      't.tableStyles["bad"].headerFill.type',
+    );
+    expectF10Error(
+      () =>
+        parseThemeJson(
+          {
+            ...CONSULTING_LIGHT_16X9,
+            tableStyles: {
+              bad: {
+                cellPadding: { top: 4, right: 4, bottom: 4, left: 4 },
+                textStyle: "body",
+                topRule: { type: "wavy", weight: 1, color: "primary" },
+              },
+            },
+          },
+          "t",
+        ),
+      "INVALID_VALUE",
+      't.tableStyles["bad"].topRule.type',
+    );
+  });
+
+  it("supports optional linearGradient fills, double borders, and omitted chart in parseThemeJson", () => {
+    const custom = {
+      colors: { bg: "#FFFFFF", ink: "#112233CC" },
+      fonts: { sans: ["Instrument Sans"] },
+      textStyles: {
+        body: { fontRole: "sans", size: 10, weight: 400, italic: true, leading: 14, color: "ink" },
+      },
+      tableStyles: {
+        fancy: {
+          cellPadding: { top: 4, right: 6, bottom: 4, left: 6 },
+          headerPadding: { top: 6, right: 6, bottom: 6, left: 6 },
+          textStyle: "body",
+          headerFill: {
+            type: "linearGradient",
+            start: { x: 0, y: 0 },
+            end: { x: 1, y: 0 },
+            stops: [
+              { offset: 0, color: "bg" },
+              { offset: 1, color: "ink" },
+            ],
+          },
+          bottomRule: { type: "double", weight: 0.75, gap: 1.5, color: "ink" },
+          rowRule: { type: "dashed", weight: 0.5, color: "ink" },
+          colRule: { type: "dotted", weight: 0.5, color: "ink" },
+        },
+      },
+    };
+    expect(parseThemeJson(custom)).toStrictEqual(custom);
+  });
+});

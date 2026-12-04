@@ -10,6 +10,7 @@
     ".agents/**",
     "AGENTS.md",
     "dist/**",
+    "presets/*/dist/**",
     "pkg/**",
     "target/**",
     "pnpm-lock.yaml"

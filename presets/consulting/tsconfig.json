@@ -1,0 +1,14 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "allowJs": false,
+    "resolveJsonModule": true,
+    "types": ["node"],
+    "noEmit": true
+  },
+  "include": ["src/**/*.ts", "src/themes/*.json", "tests/**/*.ts"],
+  "references": [
+    { "path": "../../tsconfig.build.json" },
+    { "path": "../../tsconfig.build.node.json" }
+  ]
+}
