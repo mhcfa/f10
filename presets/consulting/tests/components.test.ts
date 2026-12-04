@@ -1,34 +1,30 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  box,
   callout,
   chart,
+  extendTheme,
   flex,
   isF10Error,
   lineSeries,
   link,
   multiScenarioLines,
+  pageRef,
   referenceLine,
+  stack,
   strong,
+  text,
   timelineBars,
 } from "f10";
-import type { ErrorCode, Maybe, NodeSpec } from "f10";
+import type { ErrorCode, Maybe, NodeSpec, TextSpec } from "f10";
 import { compile } from "f10/node";
 
 import type { BulletItemInput } from "../src/index.js";
-import {
-  bullets,
-  consultingDocument,
-  consultingPage,
-  exhibitFrame,
-  hero,
-  kpi,
-  module,
-  p,
-  slideGrid,
-  takeaway,
-  toc,
-} from "../src/index.js";
+import { createConsulting } from "../src/index.js";
+
+const c = createConsulting();
+const c45 = createConsulting("4:5");
 
 function expectF10Error(fn: () => unknown, code: ErrorCode, astPath?: string): void {
   let caught: unknown;
@@ -48,6 +44,14 @@ function expectF10Error(fn: () => unknown, code: ErrorCode, astPath?: string): v
 
 function expectInvalidValue(fn: () => unknown, astPath?: string): void {
   expectF10Error(fn, "INVALID_VALUE", astPath);
+}
+
+function expectText(node: NodeSpec | undefined): TextSpec {
+  expect(node?.type).toBe("text");
+  if (node?.type !== "text") {
+    throw new Error(`expected TextSpec, got ${String(node?.type)}`);
+  }
+  return node;
 }
 
 function collectNodeTypes(node: NodeSpec, out: string[] = []): string[] {
@@ -72,9 +76,9 @@ function collectNodeTypes(node: NodeSpec, out: string[] = []): string[] {
   return out;
 }
 
-describe("hero and clickable toc bodies (Scenario 8)", () => {
+describe("hero and clickable toc bodies (Scenarios 4 & 9)", () => {
   it("uses 0.85/1.15 optical springs, row meta on 16:9, stack meta on 4:5, and compiles all variants", () => {
-    const cover16x9 = hero({
+    const cover16x9 = c.hero({
       eyebrow: "equity research · q4 2026",
       title: "Acme Corp Strategic Review",
       rule: "accent",
@@ -95,8 +99,7 @@ describe("hero and clickable toc bodies (Scenario 8)", () => {
     }
     expect(collectNodeTypes(cover16x9)).toContain("row");
 
-    const cover4x5 = hero({
-      format: "4:5",
+    const cover4x5 = c45.hero({
       eyebrow: "briefing",
       title: "Portrait Cover",
       meta: [
@@ -106,7 +109,7 @@ describe("hero and clickable toc bodies (Scenario 8)", () => {
     });
     expect(collectNodeTypes(cover4x5)).not.toContain("row");
 
-    const divider = hero({
+    const divider = c.hero({
       numeral: "01",
       title: "Executive Summary",
       titleScale: "section",
@@ -114,7 +117,7 @@ describe("hero and clickable toc bodies (Scenario 8)", () => {
     });
     expect(divider.type).toBe("box");
 
-    const closing = hero({
+    const closing = c.hero({
       align: "center",
       valign: "center",
       title: "Thank you",
@@ -127,11 +130,11 @@ describe("hero and clickable toc bodies (Scenario 8)", () => {
     }
 
     const compiledWide = compile(
-      consultingDocument({
+      c.document({
         pages: [
-          consultingPage({}, cover16x9),
-          consultingPage({ id: "sec-1", theme: "dark" }, divider),
-          consultingPage({ id: "close" }, closing),
+          c.page({}, cover16x9),
+          c.page({ id: "sec-1", theme: "dark" }, divider),
+          c.page({ id: "close" }, closing),
         ],
       }),
     );
@@ -143,9 +146,8 @@ describe("hero and clickable toc bodies (Scenario 8)", () => {
     }
 
     const compiledPortrait = compile(
-      consultingDocument({
-        format: "4:5",
-        pages: [consultingPage({ format: "4:5" }, cover4x5)],
+      c45.document({
+        pages: [c45.page({}, cover4x5)],
       }),
     );
     try {
@@ -155,12 +157,63 @@ describe("hero and clickable toc bodies (Scenario 8)", () => {
     }
   });
 
-  it("generates clickable #target internal links and pageRef numbers in toc", () => {
-    const tocBody = toc(
+  it("allows 5+ hero.meta entries without artificial cap and relies on Pass 3 OVERFLOW when too wide (Scenario 9)", () => {
+    const fiveMetaFit = c.hero({
+      title: "Five Meta Cover",
+      meta: [
+        { label: "ticker", value: "ACME" },
+        { label: "price", value: "$118" },
+        { label: "target", value: "$145" },
+        { label: "rating", value: "Buy" },
+        { label: "mcap", value: "$14B" },
+      ],
+    });
+    const sixMetaStacked = c45.hero({
+      title: "Six Meta Portrait",
+      meta: [
+        { label: "ticker", value: "ACME" },
+        { label: "price", value: "$118" },
+        { label: "target", value: "$145" },
+        { label: "rating", value: "Buy" },
+        { label: "mcap", value: "$14B" },
+        { label: "ev", value: "$15B" },
+      ],
+    });
+
+    const wideFit = compile(c.document({ pages: [c.page({}, fiveMetaFit)] }));
+    try {
+      expect(wideFit.diagnostics()).toStrictEqual([]);
+    } finally {
+      wideFit.dispose();
+    }
+
+    const portraitFit = compile(c45.document({ pages: [c45.page({}, sixMetaStacked)] }));
+    try {
+      expect(portraitFit.diagnostics()).toStrictEqual([]);
+    } finally {
+      portraitFit.dispose();
+    }
+
+    const tooWideMeta = c.hero({
+      title: "Overflowing Meta Cover",
+      meta: Array.from({ length: 8 }, (_, idx) => ({
+        label: `metric ${String(idx + 1)}`,
+        value: `Long Value Label ${String(idx + 1)}`,
+      })),
+    });
+    const wideOverflow = compile(c.document({ pages: [c.page({}, tooWideMeta)] }));
+    try {
+      expect(wideOverflow.diagnostics().some((d) => d.code === "OVERFLOW")).toBe(true);
+    } finally {
+      wideOverflow.dispose();
+    }
+  });
+
+  it("generates clickable #target internal links and pageRef numbers in toc with tocTop padding", () => {
+    const tocBody = c.toc(
       {
-        title: "Contents",
-        lead: "Navigate directly to each section.",
         columns: { number: "sec", section: "topic", page: "pg" },
+        label: "main-toc",
       },
       [
         { title: "Executive summary", target: "sec-exec" },
@@ -169,6 +222,11 @@ describe("hero and clickable toc bodies (Scenario 8)", () => {
         null,
       ],
     );
+    expect(tocBody.type).toBe("box");
+    if (tocBody.type === "box") {
+      expect(tocBody.padding).toStrictEqual({ top: 3, right: 0, bottom: 0, left: 0 });
+      expect(tocBody.label).toBe("main-toc");
+    }
     const json = JSON.stringify(tocBody);
     expect(json).toContain('"#sec-exec"');
     expect(json).toContain('"targetId":"sec-exec"');
@@ -177,19 +235,23 @@ describe("hero and clickable toc bodies (Scenario 8)", () => {
     expect(json).toContain('"01"');
     expect(json).toContain('"A1"');
 
-    const unheadedToc = toc([{ title: "Only section", target: "sec-exec" }]);
-    const autoToc = toc({ title: "Auto contents", titleBand: "auto" }, [
-      { title: "Only section", target: "sec-exec" },
-    ]);
+    const unheadedToc = c.toc([{ title: "Only section", target: "sec-exec" }]);
+    const autoToc = c.toc([{ title: "Only section", target: "sec-exec" }]);
 
     const compiled = compile(
-      consultingDocument({
+      c.document({
         pages: [
-          consultingPage({}, tocBody),
-          consultingPage({}, unheadedToc),
-          consultingPage({}, autoToc),
-          consultingPage({ id: "sec-exec" }, slideGrid([module({}, p("Exec"))])),
-          consultingPage({ id: "sec-app", pageNumber: "A-1" }, slideGrid([module({}, p("App"))])),
+          c.page(
+            {
+              title: "Contents",
+              lead: "Navigate directly to each section.",
+            },
+            tocBody,
+          ),
+          c.page({}, unheadedToc),
+          c.page({ title: "Auto contents", titleBand: "auto" }, autoToc),
+          c.page({ id: "sec-exec" }, c.slideGrid([c.module({}, c.p("Exec"))])),
+          c.page({ id: "sec-app", pageNumber: "A-1" }, c.slideGrid([c.module({}, c.p("App"))])),
         ],
       }),
     );
@@ -197,8 +259,11 @@ describe("hero and clickable toc bodies (Scenario 8)", () => {
       expect(compiled.diagnostics()).toStrictEqual([]);
       expect(compiled.summary().canEmitPdf).toBe(true);
       const mdFixed = compiled.toMarkdown("layout", { pages: [1], wrappers: "expanded" });
+      const mdUnheaded = compiled.toMarkdown("layout", { pages: [2], wrappers: "expanded" });
       const mdAuto = compiled.toMarkdown("layout", { pages: [3], wrappers: "expanded" });
       expect(mdFixed).toContain("900x85.5pt");
+      expect(mdFixed).toContain("900x387pt");
+      expect(mdUnheaded).toContain("900x472.5pt");
       expect(mdAuto).toContain("900x32.5pt");
       expect(mdFixed).toContain("A-1");
       const pdf = compiled.emitPdf();
@@ -207,24 +272,22 @@ describe("hero and clickable toc bodies (Scenario 8)", () => {
       compiled.dispose();
     }
 
+    const portraitToc = c45.toc([
+      { title: "Overview", target: "p-ov" },
+      { title: "Appendix", target: "p-app" },
+    ]);
+    expect(portraitToc.type).toBe("box");
+    if (portraitToc.type === "box") {
+      expect(portraitToc.padding).toStrictEqual({ top: 4.5, right: 0, bottom: 0, left: 0 });
+    }
     const portraitTocCompiled = compile(
-      consultingDocument({
-        format: "4:5",
+      c45.document({
         pages: [
-          consultingPage(
-            { format: "4:5" },
-            toc({ format: "4:5", title: "Contents" }, [
-              { title: "Overview", target: "p-ov" },
-              { title: "Appendix", target: "p-app" },
-            ]),
-          ),
-          consultingPage(
-            { format: "4:5", id: "p-ov" },
-            slideGrid({ format: "4:5" }, [module({}, p("Overview"))]),
-          ),
-          consultingPage(
-            { format: "4:5", id: "p-app", pageNumber: "A-1" },
-            slideGrid({ format: "4:5" }, [module({}, p("Appendix"))]),
+          c45.page({ title: "Contents" }, portraitToc),
+          c45.page({ id: "p-ov" }, c45.slideGrid([c45.module({}, c45.p("Overview"))])),
+          c45.page(
+            { id: "p-app", pageNumber: "A-1" },
+            c45.slideGrid([c45.module({}, c45.p("Appendix"))]),
           ),
         ],
       }),
@@ -236,6 +299,7 @@ describe("hero and clickable toc bodies (Scenario 8)", () => {
         wrappers: "expanded",
       });
       expect(mdPortraitToc).toContain("468x150pt");
+      expect(mdPortraitToc).toContain("468x441pt");
       expect(mdPortraitToc).toContain("A-1");
     } finally {
       portraitTocCompiled.dispose();
@@ -243,69 +307,54 @@ describe("hero and clickable toc bodies (Scenario 8)", () => {
   });
 
   it("fails fast with structured F10Error on invalid hero and toc inputs", () => {
-    expectInvalidValue(() => hero({}), "hero");
-    expectInvalidValue(() => hero({ rule: "accent" }), "hero");
-    expectInvalidValue(() => hero({ title: "Ok", meta: [] }), "meta");
+    expectInvalidValue(() => c.hero({}), "hero");
+    expectInvalidValue(() => c.hero({ rule: "accent" }), "hero");
+    expectInvalidValue(() => c.hero({ title: "Ok", meta: [] }), "meta");
+    expectInvalidValue(() => c.hero({ byline: {} }), "byline");
     expectInvalidValue(
-      () =>
-        hero({
-          title: "Ok",
-          meta: [
-            { label: "1", value: "a" },
-            { label: "2", value: "b" },
-            { label: "3", value: "c" },
-            { label: "4", value: "d" },
-            { label: "5", value: "e" },
-          ],
-        }),
-      "meta",
-    );
-    expectInvalidValue(() => hero({ byline: {} }), "byline");
-    expectInvalidValue(
-      () => hero({ byline: { author: [], date: "December 2026" } }),
+      () => c.hero({ byline: { author: [], date: "December 2026" } }),
       "byline.author",
     );
-    expectInvalidValue(() => hero({ eyebrow: "  " }), "eyebrow");
+    expectInvalidValue(() => c.hero({ eyebrow: "  " }), "eyebrow");
     expectInvalidValue(
-      () => Reflect.apply(hero, undefined, [{ title: "Ok", valign: "bottom" }]),
+      () => Reflect.apply(c.hero, undefined, [{ title: "Ok", valign: "bottom" }]),
       "valign",
     );
     const nullProto: unknown = Object.create(null);
     expectInvalidValue(
-      () => Reflect.apply(hero, undefined, [{ title: "Ok", align: nullProto }]),
+      () => Reflect.apply(c.hero, undefined, [{ title: "Ok", align: nullProto }]),
       "align",
     );
 
-    expectInvalidValue(() => toc([]), "entries");
-    expectInvalidValue(() => toc([null, false]), "entries");
-    expectInvalidValue(() => toc({ lead: "No title" }, [{ title: "Sec", target: "p1" }]), "lead");
+    expectInvalidValue(() => c.toc([]), "entries");
+    expectInvalidValue(() => c.toc([null, false]), "entries");
     expectInvalidValue(
-      () => toc([{ title: link("https://example.com", "Nested"), target: "p1" }]),
+      () => c.toc([{ title: link("https://example.com", "Nested"), target: "p1" }]),
       "entries[0].title[0]",
     );
     expectInvalidValue(
-      () => toc([{ title: strong(link("https://example.com", "Deep")), target: "p1" }]),
+      () => c.toc([{ title: strong(link("https://example.com", "Deep")), target: "p1" }]),
       "entries[0].title[0].runs[0]",
     );
-    expectInvalidValue(() => toc([{ title: "Sec", target: "#p1" }]), "entries[0].target");
-    expectInvalidValue(() => toc([{ title: "Sec", target: "has space" }]), "entries[0].target");
-    expectInvalidValue(() => toc([{ title: "Sec", target: "" }]), "entries[0].target");
+    expectInvalidValue(() => c.toc([{ title: "Sec", target: "#p1" }]), "entries[0].target");
+    expectInvalidValue(() => c.toc([{ title: "Sec", target: "has space" }]), "entries[0].target");
+    expectInvalidValue(() => c.toc([{ title: "Sec", target: "" }]), "entries[0].target");
     expectF10Error(
-      () => toc([{ title: "Sec", target: "bad\nid" }]),
+      () => c.toc([{ title: "Sec", target: "bad\nid" }]),
       "CONTROL_CHARACTER",
       "entries[0].target",
     );
     expectF10Error(
-      () => toc([{ title: "Sec", target: "bad\u007fid" }]),
+      () => c.toc([{ title: "Sec", target: "bad\u007fid" }]),
       "CONTROL_CHARACTER",
       "entries[0].target",
     );
   });
 });
 
-describe("micro-atoms and exhibitFrame (Scenario 9)", () => {
+describe("micro-atoms and exhibitFrame (Scenario 10)", () => {
   it("renders all bullets marker kinds safely in 16:9 and 4:5 without marker-gutter OVERFLOW", () => {
-    const emptyList = bullets([]);
+    const emptyList = c.bullets([]);
     expect(emptyList.type).toBe("list");
     if (emptyList.type === "list") {
       expect(emptyList.items).toStrictEqual([]);
@@ -326,22 +375,22 @@ describe("micro-atoms and exhibitFrame (Scenario 9)", () => {
       null,
     ];
 
-    const widePage = consultingPage(
-      {},
-      slideGrid({ title: "Bullets 16:9" }, [
-        module({ span: "3x6", title: "Square" }, bullets(mixedItems, { marker: "square" })),
-        module({ span: "3x6", title: "Disc" }, bullets(mixedItems, { marker: "disc" })),
-        module({ span: "3x6", title: "Dash" }, bullets(mixedItems, { marker: "dash" })),
-        module(
+    const widePage = c.page(
+      { title: "Bullets 16:9" },
+      c.slideGrid([
+        c.module({ span: "3x6", title: "Square" }, c.bullets(mixedItems, { marker: "square" })),
+        c.module({ span: "3x6", title: "Disc" }, c.bullets(mixedItems, { marker: "disc" })),
+        c.module({ span: "3x6", title: "Dash" }, c.bullets(mixedItems, { marker: "dash" })),
+        c.module(
           { span: "3x6", title: "Number" },
-          bullets(
+          c.bullets(
             Array.from({ length: 10 }, (_, i) => `Step ${String(i + 1)}`),
             { marker: "number", start: 1, suffix: "." },
           ),
         ),
       ]),
     );
-    const wideCompiled = compile(consultingDocument({ pages: [widePage] }));
+    const wideCompiled = compile(c.document({ pages: [widePage] }));
     try {
       expect(wideCompiled.diagnostics()).toStrictEqual([]);
     } finally {
@@ -349,17 +398,16 @@ describe("micro-atoms and exhibitFrame (Scenario 9)", () => {
     }
 
     const portraitPages = (["square", "disc", "dash", "number"] as const).map((marker) =>
-      consultingPage(
-        { format: "4:5" },
-        slideGrid({ format: "4:5", title: `Marker ${marker}` }, [
-          module(
+      c45.page(
+        { title: `Marker ${marker}` },
+        c45.slideGrid([
+          c45.module(
             {},
-            bullets(
+            c45.bullets(
               marker === "number"
                 ? [{ lead: "Tenth:", body: "Double-digit number gutter check." }]
                 : mixedItems,
               {
-                format: "4:5",
                 marker,
                 ...(marker === "number" ? { start: 10 } : {}),
               },
@@ -368,7 +416,7 @@ describe("micro-atoms and exhibitFrame (Scenario 9)", () => {
         ]),
       ),
     );
-    const portraitCompiled = compile(consultingDocument({ format: "4:5", pages: portraitPages }));
+    const portraitCompiled = compile(c45.document({ pages: portraitPages }));
     try {
       expect(portraitCompiled.diagnostics()).toStrictEqual([]);
     } finally {
@@ -376,7 +424,7 @@ describe("micro-atoms and exhibitFrame (Scenario 9)", () => {
     }
 
     // Empty and whitespace-only bodies in { lead, body } omit the trailing space separator.
-    const leadOnly = bullets([
+    const leadOnly = c.bullets([
       { lead: "Empty:", body: "" },
       { lead: "Spaces:", body: "   " },
       { lead: "Array:", body: [] },
@@ -398,7 +446,7 @@ describe("micro-atoms and exhibitFrame (Scenario 9)", () => {
     const inheritedRuns: unknown = Object.assign(Object.create({ children: ["polluted"] }), {
       runs: "Plain",
     });
-    const inheritedList: unknown = Reflect.apply(bullets, undefined, [
+    const inheritedList: unknown = Reflect.apply(c.bullets, undefined, [
       [inheritedLead, inheritedRuns],
     ]);
     expect(inheritedList).toMatchObject({
@@ -422,20 +470,20 @@ describe("micro-atoms and exhibitFrame (Scenario 9)", () => {
     }
 
     const nullMarker: unknown = Object.create(null);
-    expectInvalidValue(() => bullets(["a"], { marker: "square", start: 2 }), "start");
-    expectInvalidValue(() => bullets(["a"], { marker: "disc", suffix: ")" }), "suffix");
+    expectInvalidValue(() => c.bullets(["a"], { marker: "square", start: 2 }), "start");
+    expectInvalidValue(() => c.bullets(["a"], { marker: "disc", suffix: ")" }), "suffix");
     expectInvalidValue(
-      () => Reflect.apply(bullets, undefined, [["a"], { marker: nullMarker }]),
+      () => Reflect.apply(c.bullets, undefined, [["a"], { marker: nullMarker }]),
       "marker",
     );
     expectInvalidValue(
-      () => Reflect.apply(bullets, undefined, [[{ runs: "a", lead: "b", body: "c" }]]),
+      () => Reflect.apply(c.bullets, undefined, [[{ runs: "a", lead: "b", body: "c" }]]),
       "items[0]",
     );
 
     const sharedChild = { runs: "Shared" };
     expect(
-      bullets([
+      c.bullets([
         { runs: "A", children: [sharedChild] },
         { runs: "B", children: [sharedChild] },
       ]),
@@ -455,7 +503,7 @@ describe("micro-atoms and exhibitFrame (Scenario 9)", () => {
     const cyclicRunsItem: { runs: string; children: unknown[] } = { runs: "a", children: [] };
     cyclicRunsItem.children.push(cyclicRunsItem);
     expectInvalidValue(
-      () => Reflect.apply(bullets, undefined, [[cyclicRunsItem]]),
+      () => Reflect.apply(c.bullets, undefined, [[cyclicRunsItem]]),
       "items[0].children[0]",
     );
     const cyclicLeadItem: { lead: string; body: string; children: unknown[] } = {
@@ -465,13 +513,41 @@ describe("micro-atoms and exhibitFrame (Scenario 9)", () => {
     };
     cyclicLeadItem.children.push(cyclicLeadItem);
     expectInvalidValue(
-      () => Reflect.apply(bullets, undefined, [[cyclicLeadItem]]),
+      () => Reflect.apply(c.bullets, undefined, [[cyclicLeadItem]]),
       "items[0].children[0]",
     );
+
+    // Tagged non-inline objects (with own `type`) must fail fast instead of falling through to `{ runs }`.
+    expectInvalidValue(
+      () => Reflect.apply(c.bullets, undefined, [[text("body", "hello")]]),
+      "items[0].runs[0]",
+    );
+    expectInvalidValue(
+      () => Reflect.apply(c.bullets, undefined, [[c.p("hello")]]),
+      "items[0].runs[0]",
+    );
+    expectInvalidValue(
+      () =>
+        Reflect.apply(c.bullets, undefined, [[{ type: "text", text: "hybrid", runs: ["oops"] }]]),
+      "items[0].runs[0]",
+    );
+    expectInvalidValue(
+      () => Reflect.apply(c.bullets, undefined, [[c.disclaimer("x")]]),
+      "items[0].runs[0].type",
+    );
+
+    // Inherited prototype `type` is ignored so plain `{ runs }` still succeeds.
+    const inheritedTypeBullet: unknown = Object.assign(Object.create({ type: "disclaimer" }), {
+      runs: "Inherited type ignored",
+    });
+    expect(Reflect.apply(c.bullets, undefined, [[inheritedTypeBullet]])).toMatchObject({
+      type: "list",
+      items: [{ runs: [{ type: "text", text: "Inherited type ignored" }] }],
+    });
   });
 
   it("renders kpi with semantic deltaTone and nodeLabel, takeaway with tones, and p with financial rules", () => {
-    const para = p("EPS +$3/sh in FY 2026E", { align: "end", color: "primary", label: "p-eps" });
+    const para = c.p("EPS +$3/sh in FY 2026E", { align: "end", color: "primary", label: "p-eps" });
     expect(para.type).toBe("text");
     if (para.type === "text") {
       expect(para.textStyle).toBe("body");
@@ -483,7 +559,7 @@ describe("micro-atoms and exhibitFrame (Scenario 9)", () => {
       ]);
     }
 
-    const metric = kpi({
+    const metric = c.kpi({
       label: "Free cash flow",
       value: "$4.2B",
       delta: "+18.4%",
@@ -495,10 +571,18 @@ describe("micro-atoms and exhibitFrame (Scenario 9)", () => {
     if (metric.type === "stack") {
       expect(metric.label).toBe("kpi-fcf");
       expect(metric.children).toHaveLength(3);
-      expect(JSON.stringify(metric.children[1]?.node)).toContain('"color":"positive"');
+      expect(expectText(metric.children[1]?.node).runs).toStrictEqual([
+        { type: "text", text: "$4.2B" },
+        { type: "text", text: "\u00A0" },
+        {
+          type: "span",
+          style: { size: 9, weight: 600, color: "positive", tnum: true },
+          runs: [{ type: "text", text: "+18.4%" }],
+        },
+      ]);
     }
 
-    const calloutBox = takeaway("Core takeaway at $42/sh.", {
+    const calloutBox = c.takeaway("Core takeaway at $42/sh.", {
       tone: "warning",
       label: "tk-warn",
     });
@@ -510,19 +594,260 @@ describe("micro-atoms and exhibitFrame (Scenario 9)", () => {
     }
 
     expectInvalidValue(
-      () => Reflect.apply(takeaway, undefined, ["Bad tone", { tone: "muted" }]),
+      () => Reflect.apply(c.takeaway, undefined, ["Bad tone", { tone: "muted" }]),
       "tone",
     );
-    expectInvalidValue(() => takeaway("   "), "runs");
-    expectInvalidValue(() => kpi({ label: " ", value: "1" }), "label");
+    expectInvalidValue(() => c.takeaway("   "), "runs");
+    expectInvalidValue(() => c.kpi({ label: " ", value: "1" }), "label");
     expectInvalidValue(
-      () => Reflect.apply(kpi, undefined, [{ label: "Rev", value: "$1B", deltaTone: "blue" }]),
+      () => Reflect.apply(c.kpi, undefined, [{ label: "Rev", value: "$1B", deltaTone: "blue" }]),
       "deltaTone",
+    );
+
+    // Inherited prototype options are ignored across atoms, hero, and toc.
+    const inheritedKpiOpts: unknown = Object.assign(Object.create({ nodeLabel: "polluted" }), {
+      label: "Rev",
+      value: "$1B",
+    });
+    const inheritedAtomOpt: unknown = Object.create({
+      label: "polluted",
+      align: "end",
+      color: "primary",
+      tone: "warning",
+      marker: "disc",
+    });
+    const inheritedExhibitOpts: unknown = Object.assign(
+      Object.create({ label: "polluted", tag: "polluted" }),
+      {
+        body: c.p("Body"),
+      },
+    );
+    const inheritedHeroOpts: unknown = Object.assign(Object.create({ label: "polluted" }), {
+      title: "Hero",
+    });
+    const kpiFromInherited: unknown = Reflect.apply(c.kpi, undefined, [inheritedKpiOpts]);
+    const pFromInherited: unknown = Reflect.apply(c.p, undefined, ["Text", inheritedAtomOpt]);
+    const bulletsFromInherited: unknown = Reflect.apply(c.bullets, undefined, [
+      ["Item"],
+      inheritedAtomOpt,
+    ]);
+    const takeawayFromInherited: unknown = Reflect.apply(c.takeaway, undefined, [
+      "Note",
+      inheritedAtomOpt,
+    ]);
+    const exhibitFromInherited: unknown = Reflect.apply(c.exhibitFrame, undefined, [
+      inheritedExhibitOpts,
+    ]);
+    const heroFromInherited: unknown = Reflect.apply(c.hero, undefined, [inheritedHeroOpts]);
+    const tocFromInherited: unknown = Reflect.apply(c.toc, undefined, [
+      inheritedAtomOpt,
+      [{ title: "Sec", target: "p1" }],
+    ]);
+    for (const node of [
+      kpiFromInherited,
+      pFromInherited,
+      bulletsFromInherited,
+      takeawayFromInherited,
+      exhibitFromInherited,
+      heroFromInherited,
+      tocFromInherited,
+    ]) {
+      expect(typeof node === "object" && node !== null).toBe(true);
+      if (typeof node === "object" && node !== null) {
+        expect(Reflect.get(node, "label")).toBeUndefined();
+      }
+    }
+    expect(pFromInherited).not.toHaveProperty("align");
+    expect(pFromInherited).not.toHaveProperty("color");
+    expect(bulletsFromInherited).toMatchObject({ marker: { type: "square" } });
+    expect(takeawayFromInherited).toMatchObject({
+      stroke: { left: { weight: 2.5, color: "primary" } },
+    });
+    expect(JSON.stringify(exhibitFromInherited)).not.toContain("POLLUTED");
+  });
+
+  it("prevents silent inline wrap with NBSP (emitting OVERFLOW) and supports deltaLayout: below with extendTheme (Scenario 10)", () => {
+    const revInline = c45.kpi({
+      label: "FY 2028E Rev",
+      value: "$892M",
+      delta: "+11%",
+      deltaTone: "positive",
+      nodeLabel: "kpi-rev-inline",
+    });
+    const marginInline = c45.kpi({
+      label: "EBITDA Margin",
+      value: "30.6%",
+      delta: "+420 bps",
+      deltaTone: "positive",
+      nodeLabel: "kpi-margin-inline",
+    });
+
+    // Inline span reads 4:5 kpiDelta theme tokens (size: 13, weight: 600, tnum: true) and maps spaces to NBSP.
+    if (marginInline.type === "stack") {
+      expect(expectText(marginInline.children[1]?.node).runs).toStrictEqual([
+        { type: "text", text: "30.6%" },
+        { type: "text", text: "\u00A0" },
+        {
+          type: "span",
+          style: { size: 13, weight: 600, color: "positive", tnum: true },
+          runs: [{ type: "text", text: "+420\u00A0bps" }],
+        },
+      ]);
+    }
+
+    const inlineCompiled = compile(
+      c45.document({
+        pages: [
+          c45.page(
+            {},
+            stack({ gap: 12 }, [box({ width: 140 }, revInline), box({ width: 140 }, marginInline)]),
+          ),
+        ],
+      }),
+    );
+    try {
+      const overflowDiags = inlineCompiled.diagnostics().filter((d) => d.code === "OVERFLOW");
+      expect(overflowDiags).toHaveLength(2);
+      for (const diag of overflowDiags) {
+        expect(diag.message).toContain("horizontal overflow");
+      }
+      const md = inlineCompiled.toMarkdown("layout", { wrappers: "expanded" });
+      expect(md).toContain("140x36pt] | kpiValue | 1L");
+      expect(md).not.toContain("| kpiValue | 2L");
+      expect(md).not.toContain("x72pt] | kpiValue");
+    } finally {
+      inlineCompiled.dispose();
+    }
+
+    // Inline NBSP preserves newline, link.href, and pageRef.targetId untouched.
+    const richInline = c45.kpi({
+      label: "Linked Metric",
+      value: "$100M",
+      delta: [link("https://example.com/a b", "+5 bps\nYoY"), " ", pageRef("sec 1")],
+      deltaTone: "accent",
+    });
+    expect(richInline.type).toBe("stack");
+    if (richInline.type === "stack") {
+      const valNode = expectText(richInline.children[1]?.node);
+      expect(valNode.runs[2]).toStrictEqual({
+        type: "span",
+        style: { size: 13, weight: 600, color: "accent", tnum: true },
+        runs: [
+          {
+            type: "link",
+            href: "https://example.com/a b",
+            runs: [{ type: "text", text: "+5\u00A0bps\nYoY" }],
+          },
+          { type: "text", text: "\u00A0" },
+          { type: "pageRef", targetId: "sec 1" },
+        ],
+      });
+    }
+
+    // deltaLayout: "below" emits separate text("kpiDelta", ...) between kpiValue and kpiNote with zero diagnostics.
+    const revBelow = c45.kpi({
+      label: "FY 2028E Rev",
+      value: "$892M",
+      delta: "+11%",
+      deltaTone: "positive",
+      deltaLayout: "below",
+      note: "Consensus estimate",
+      align: "center",
+    });
+    const marginBelow = c45.kpi({
+      label: "EBITDA Margin",
+      value: "30.6%",
+      delta: "+420 bps",
+      deltaTone: "positive",
+      deltaLayout: "below",
+      note: "vs FY 2025",
+    });
+    expect(revBelow.type).toBe("stack");
+    if (revBelow.type === "stack") {
+      expect(revBelow.children).toHaveLength(4);
+      expect(expectText(revBelow.children[0]?.node).textStyle).toBe("kpiLabel");
+      expect(expectText(revBelow.children[1]?.node).textStyle).toBe("kpiValue");
+      const deltaNode = expectText(revBelow.children[2]?.node);
+      expect(deltaNode.textStyle).toBe("kpiDelta");
+      expect(deltaNode.color).toBe("positive");
+      expect(deltaNode.align).toBe("center");
+      expect(expectText(revBelow.children[3]?.node).textStyle).toBe("kpiNote");
+    }
+
+    // Omitted deltaTone leaves color unset on below layout so extendTheme kpiDelta.color applies
+    // (canonical themes default kpiDelta.color to "muted"), while inline spans still default to "muted".
+    const defaultToneInline = c45.kpi({ label: "Margin", value: "30.6%", delta: "+420 bps" });
+    if (defaultToneInline.type === "stack") {
+      expect(expectText(defaultToneInline.children[1]?.node).runs[2]).toMatchObject({
+        type: "span",
+        style: { color: "muted" },
+      });
+    }
+    const defaultToneBelow = c45.kpi({
+      label: "Margin",
+      value: "30.6%",
+      delta: "+420 bps",
+      deltaLayout: "below",
+    });
+    if (defaultToneBelow.type === "stack") {
+      expect(expectText(defaultToneBelow.children[2]?.node).color).toBeUndefined();
+      // Spaces stay regular ASCII spaces in "below" mode so long deltas wrap at tight leading.
+      expect(expectText(defaultToneBelow.children[2]?.node).runs).toStrictEqual([
+        { type: "text", text: "+420 bps" },
+      ]);
+    }
+
+    const customTheme = extendTheme(c45.themes.light, {
+      textStyles: { kpiDelta: { size: 15, leading: 22, color: "secondary" } },
+    });
+    const belowCompiled = compile(
+      c45.document({
+        themes: { light: customTheme },
+        pages: [
+          c45.page(
+            {},
+            stack({ gap: 12 }, [
+              box({ width: 140 }, revBelow),
+              box({ width: 140 }, marginBelow),
+              box({ width: 140 }, defaultToneBelow),
+            ]),
+          ),
+        ],
+      }),
+    );
+    try {
+      expect(belowCompiled.diagnostics()).toStrictEqual([]);
+      const md = belowCompiled.toMarkdown("layout", { wrappers: "expanded" });
+      expect(md).toContain("x22pt] | kpiDelta | 1L");
+    } finally {
+      belowCompiled.dispose();
+    }
+
+    // Valid deltaLayout allowed when delta is omitted (data-driven mapping ergonomics).
+    const noDeltaBelow = c45.kpi({ label: "Net Debt", value: "$120M", deltaLayout: "below" });
+    expect(noDeltaBelow.type).toBe("stack");
+    if (noDeltaBelow.type === "stack") {
+      expect(noDeltaBelow.children).toHaveLength(2);
+    }
+
+    // Invalid deltaLayout rejected eagerly (even when delta is omitted or null-prototype).
+    expectInvalidValue(
+      () =>
+        Reflect.apply(c45.kpi, undefined, [{ label: "Rev", value: "$1B", deltaLayout: "side" }]),
+      "deltaLayout",
+    );
+    const nullLayout: unknown = Object.create(null);
+    expectInvalidValue(
+      () =>
+        Reflect.apply(c45.kpi, undefined, [
+          { label: "Rev", value: "$1B", delta: "+1%", deltaLayout: nullLayout },
+        ]),
+      "deltaLayout",
     );
   });
 
   it("bounds timelineBars and multiScenarioLines inside exhibitFrame with zero UNBOUNDED_SIZE", () => {
-    const barsExhibit = exhibitFrame({
+    const barsExhibit = c.exhibitFrame({
       tag: "exhibit 1",
       title: "Annual revenue ($M)",
       subtitle: "FY 2023 - FY 2027E",
@@ -539,7 +864,7 @@ describe("micro-atoms and exhibitFrame (Scenario 9)", () => {
       source: "Source: Company filings and estimates.",
     });
 
-    const linesExhibit = exhibitFrame({
+    const linesExhibit = c.exhibitFrame({
       tag: "exhibit 2",
       title: "Scenario trajectories",
       body: chart(
@@ -564,13 +889,13 @@ describe("micro-atoms and exhibitFrame (Scenario 9)", () => {
     });
 
     const compiled = compile(
-      consultingDocument({
+      c.document({
         pages: [
-          consultingPage(
-            {},
-            slideGrid({ title: "Exhibits" }, [
-              module({ span: "6x6" }, [flex(1, barsExhibit)]),
-              module({ span: "6x6" }, [flex(1, linesExhibit)]),
+          c.page(
+            { title: "Exhibits" },
+            c.slideGrid([
+              c.module({ span: "6x6" }, [flex(1, barsExhibit)]),
+              c.module({ span: "6x6" }, [flex(1, linesExhibit)]),
             ]),
           ),
         ],
@@ -584,17 +909,15 @@ describe("micro-atoms and exhibitFrame (Scenario 9)", () => {
     }
 
     const portraitCompiled = compile(
-      consultingDocument({
-        format: "4:5",
+      c45.document({
         pages: [
-          consultingPage(
-            { format: "4:5" },
-            slideGrid({ format: "4:5", title: "Portrait exhibit" }, [
-              module({ span: "12x4" }, [
+          c45.page(
+            { title: "Portrait exhibit" },
+            c45.slideGrid([
+              c45.module({ span: "12x4" }, [
                 flex(
                   1,
-                  exhibitFrame({
-                    format: "4:5",
+                  c45.exhibitFrame({
                     title: "Revenue",
                     body: chart(
                       timelineBars({
@@ -608,23 +931,21 @@ describe("micro-atoms and exhibitFrame (Scenario 9)", () => {
                   }),
                 ),
               ]),
-              module(
+              c45.module(
                 { span: "12x2" },
-                takeaway("Portrait takeaway callout in FY 2026E.", {
-                  format: "4:5",
+                c45.takeaway("Portrait takeaway callout in FY 2026E.", {
                   tone: "positive",
                 }),
               ),
             ]),
           ),
-          consultingPage(
-            { format: "4:5" },
-            slideGrid({ format: "4:5", title: "Portrait scenarios" }, [
-              module({}, [
+          c45.page(
+            { title: "Portrait scenarios" },
+            c45.slideGrid([
+              c45.module({}, [
                 flex(
                   1,
-                  exhibitFrame({
-                    format: "4:5",
+                  c45.exhibitFrame({
                     tag: "exhibit 3",
                     title: "Scenario trajectories",
                     body: chart(

@@ -35,25 +35,20 @@ import {
   assertNonEmptyInlines,
   assertNonEmptyString,
   assertPlainRecord,
+  assertTitleBand,
   defineDataProperty,
   formatUnknown,
+  getOwnOption,
   getOwnProp,
-  isInlineSpecCandidate,
+  isNodeSpecCandidate,
   isPlainRecord,
   normalizeMaybe,
   upper,
 } from "./text.js";
 import { consultingThemes } from "./themes.js";
-import type {
-  ConsultingFormat,
-  ConsultingFormatProfile,
-  PageNumberDisplay,
-  TitleBandMode,
-} from "./tokens.js";
-import { resolveFormatProfile } from "./tokens.js";
+import type { ConsultingFormatProfile, PageNumberDisplay, TitleBandMode } from "./tokens.js";
 
 export interface ConsultingDocumentOptions {
-  readonly format?: ConsultingFormat;
   readonly metadata?: DocumentMetadata;
   /** Extra or override themes merged on top of `consultingThemes(format)` (`{ light, dark }`). */
   readonly themes?: Readonly<Record<string, ThemeSpec>>;
@@ -82,22 +77,28 @@ export interface StickerChrome {
   readonly text: string;
 }
 
-export type TopLeftChrome = BrandingChrome | TrackerChrome;
+export type TopLeftChrome = BrandingChrome | TrackerChrome | NodeSpec;
+
+export type TopRightChrome = StickerChrome | NodeSpec;
 
 export interface TopChromeOptions {
   readonly left?: TopLeftChrome;
-  readonly right?: StickerChrome;
+  readonly right?: TopRightChrome;
 }
 
 export interface SourceOptions {
   readonly note?: InlinesInput;
   readonly cite: InlinesInput;
+  readonly noteLabel?: string;
+  readonly sourceLabel?: string;
 }
 
 export interface SourceSpec {
   readonly type: "source";
   readonly note?: readonly InlineSpec[];
   readonly cite: readonly InlineSpec[];
+  readonly noteLabel?: string;
+  readonly sourceLabel?: string;
 }
 
 export interface FooterOptions {
@@ -120,7 +121,6 @@ export type BottomChrome = FooterChrome | DisclaimerChrome;
 
 export interface ConsultingPageOptions {
   readonly id?: string;
-  readonly format?: ConsultingFormat;
   readonly size?: PageSizeSpec;
   readonly fill?: FillInput;
   readonly pageNumber?: string;
@@ -128,6 +128,10 @@ export interface ConsultingPageOptions {
   readonly theme?: string;
   readonly top?: TopChromeOptions;
   readonly bottom?: BottomChrome;
+  readonly eyebrow?: string;
+  readonly title?: InlinesInput;
+  readonly lead?: InlinesInput;
+  readonly titleBand?: TitleBandMode;
   readonly label?: string;
 }
 
@@ -157,6 +161,32 @@ function validateBranding(raw: unknown, astPath: string): BrandingChrome {
     ...(title !== undefined ? { title } : {}),
     ...(subtitle !== undefined ? { subtitle } : {}),
   });
+}
+
+function resolveSourceLabels(
+  obj: object,
+  hasNote: boolean,
+  astPath: string,
+): { readonly noteLabel?: string; readonly sourceLabel?: string } {
+  const rawNoteLabel = getOwnProp(obj, "noteLabel");
+  let noteLabel: string | undefined;
+  if (rawNoteLabel !== undefined) {
+    if (!hasNote) {
+      throw new F10Error("INVALID_VALUE", "source `noteLabel` requires `note`", {
+        astPath: `${astPath}.noteLabel`,
+      });
+    }
+    noteLabel = assertNonEmptyString(rawNoteLabel, `${astPath}.noteLabel`);
+  }
+  const rawSourceLabel = getOwnProp(obj, "sourceLabel");
+  const sourceLabel =
+    rawSourceLabel !== undefined
+      ? assertNonEmptyString(rawSourceLabel, `${astPath}.sourceLabel`)
+      : undefined;
+  return {
+    ...(noteLabel !== undefined ? { noteLabel } : {}),
+    ...(sourceLabel !== undefined ? { sourceLabel } : {}),
+  };
 }
 
 function validateSourceSpec(raw: unknown, astPath: string): SourceSpec {
@@ -193,6 +223,7 @@ function validateSourceSpec(raw: unknown, astPath: string): SourceSpec {
     type: "source" as const,
     ...(note !== undefined ? { note } : {}),
     cite,
+    ...resolveSourceLabels(obj, note !== undefined, astPath),
   });
 }
 
@@ -230,7 +261,7 @@ export function sticker(label: string): StickerChrome {
 }
 
 function isSourceOptionsObject(value: SourceOptions | InlinesInput): value is SourceOptions {
-  return isPlainRecord(value) && !isInlineSpecCandidate(value);
+  return isPlainRecord(value) && !Object.hasOwn(value, "type");
 }
 
 export function source(cite: InlinesInput): SourceSpec;
@@ -250,6 +281,7 @@ export function source(citeOrOptions: InlinesInput | SourceOptions): SourceSpec 
       type: "source" as const,
       ...(note !== undefined ? { note } : {}),
       cite,
+      ...resolveSourceLabels(citeOrOptions, note !== undefined, "source"),
     });
   }
   return Object.freeze({
@@ -318,29 +350,34 @@ function validateTopChrome(raw: unknown): TopChromeOptions {
         type: "tracker" as const,
         text: assertNonEmptyString(getOwnProp(leftObj, "text"), "top.left.text"),
       });
+    } else if (isNodeSpecCandidate(leftObj)) {
+      left = leftObj;
     } else {
       throw new F10Error(
         "INVALID_VALUE",
-        `invalid top.left chrome type \`${formatUnknown(leftType)}\`: expected "branding" or "tracker"`,
+        `invalid top.left chrome type \`${formatUnknown(leftType)}\`: expected "branding", "tracker", or core NodeSpec`,
         { astPath: "top.left.type" },
       );
     }
   }
-  let right: StickerChrome | undefined;
+  let right: TopRightChrome | undefined;
   if (rawRight !== undefined) {
     const rightObj = assertPlainRecord(rawRight, "top.right");
     const rightType = getOwnProp(rightObj, "type");
-    if (rightType !== "sticker") {
+    if (rightType === "sticker") {
+      right = Object.freeze({
+        type: "sticker" as const,
+        text: assertNonEmptyString(getOwnProp(rightObj, "text"), "top.right.text"),
+      });
+    } else if (isNodeSpecCandidate(rightObj)) {
+      right = rightObj;
+    } else {
       throw new F10Error(
         "INVALID_VALUE",
-        `invalid top.right chrome type \`${formatUnknown(rightType)}\`: expected "sticker"`,
+        `invalid top.right chrome type \`${formatUnknown(rightType)}\`: expected "sticker" or core NodeSpec`,
         { astPath: "top.right.type" },
       );
     }
-    right = Object.freeze({
-      type: "sticker" as const,
-      text: assertNonEmptyString(getOwnProp(rightObj, "text"), "top.right.text"),
-    });
   }
   return {
     ...(left !== undefined ? { left } : {}),
@@ -398,8 +435,43 @@ function renderTopLeft(left: TopLeftChrome, profile: ConsultingFormatProfile): N
     }
     case "tracker":
       return text("tracker", applyFinancialTextRules(upper(left.text)));
+    case "box":
+    case "stack":
+    case "row":
+    case "grid":
+    case "layer":
+    case "text":
+    case "list":
+    case "table":
+    case "image":
+    case "chart":
+    case "rule":
+      return box({ align: "start", valign: "end" }, left);
     default:
       return assertNever(left, "top.left chrome", "top.left");
+  }
+}
+
+function renderTopRight(right: TopRightChrome): NodeSpec {
+  switch (right.type) {
+    case "sticker":
+      return text("tracker", applyFinancialTextRules(upper(right.text)), {
+        align: "end",
+      });
+    case "box":
+    case "stack":
+    case "row":
+    case "grid":
+    case "layer":
+    case "text":
+    case "list":
+    case "table":
+    case "image":
+    case "chart":
+    case "rule":
+      return right;
+    default:
+      return assertNever(right, "top.right chrome", "top.right");
   }
 }
 
@@ -417,11 +489,7 @@ function renderTopChromeBand(
     items.push(spring(1));
   }
   if (top.right !== undefined) {
-    items.push(
-      text("tracker", applyFinancialTextRules(upper(top.right.text)), {
-        align: "end",
-      }),
-    );
+    items.push(renderTopRight(top.right));
   }
   return box(
     {
@@ -436,18 +504,20 @@ function renderTopChromeBand(
 }
 
 function renderSourceNode(spec: SourceSpec): NodeSpec {
+  const noteLabel = spec.noteLabel ?? "Note:";
+  const sourceLabel = spec.sourceLabel ?? "Source:";
   const runs: InlineSpec[] =
     spec.note !== undefined
       ? [
-          strong("Note:"),
+          strong(applyFinancialTextRules(noteLabel)),
           textRun(" "),
           ...spec.note,
           textRun("\n"),
-          strong("Source:"),
+          strong(applyFinancialTextRules(sourceLabel)),
           textRun(" "),
           ...spec.cite,
         ]
-      : [strong("Source:"), textRun(" "), ...spec.cite];
+      : [strong(applyFinancialTextRules(sourceLabel)), textRun(" "), ...spec.cite];
   return text("source", runs);
 }
 
@@ -517,22 +587,32 @@ function renderBottomChromeBand(
   }
 }
 
-/**
- * Shared header band builder used by `slideGrid` and `toc`.
- */
-export function buildPageHeader(
+function buildPageHeader(
   profile: ConsultingFormatProfile,
+  eyebrow: string | undefined,
   title: readonly InlineSpec[],
   lead: readonly InlineSpec[] | undefined,
   titleBand: TitleBandMode,
 ): readonly FlexChildInput[] {
-  const headerContent =
-    lead !== undefined
-      ? stack({ gap: profile.gaps.titleToLead, align: "stretch" }, [
-          text("slideTitle", title),
-          text("lead", lead),
-        ])
-      : text("slideTitle", title);
+  let headerContent: NodeSpec;
+  if (eyebrow !== undefined) {
+    const headerChildren: FlexChildInput[] = [
+      text("tracker", applyFinancialTextRules(upper(eyebrow)), { color: "secondary" }),
+      vSpacer(profile.gaps.eyebrowToTitle),
+      text("slideTitle", title),
+    ];
+    if (lead !== undefined) {
+      headerChildren.push(vSpacer(profile.gaps.titleToLead), text("lead", lead));
+    }
+    headerContent = stack({ align: "stretch" }, headerChildren);
+  } else if (lead !== undefined) {
+    headerContent = stack({ gap: profile.gaps.titleToLead, align: "stretch" }, [
+      text("slideTitle", title),
+      text("lead", lead),
+    ]);
+  } else {
+    headerContent = text("slideTitle", title);
+  }
 
   const headerPadding = { top: profile.insets.titleTop, right: 0, bottom: 0, left: 0 };
 
@@ -567,27 +647,74 @@ export function buildPageHeader(
 }
 
 /**
- * Creates a consulting `PageSpec` framed by fixed `topBand`/`botBand` chrome slots and `padX` side
- * insets, defaulting `fill` to `"canvas"` so `theme: "dark"` paints `#171717` automatically.
+ * Creates a consulting `PageSpec` framed by fixed `topBand`/`botBand` chrome slots, optional
+ * page-owned header band (`eyebrow`/`title`/`lead`/`titleBand`), and `padX` side insets,
+ * defaulting `fill` to `"canvas"` so `theme: "dark"` paints `#171717` automatically.
  */
-export function consultingPage(options?: ConsultingPageOptions, body?: Maybe<NodeSpec>): PageSpec {
+export function consultingPage(
+  profile: ConsultingFormatProfile,
+  options?: ConsultingPageOptions,
+  body?: Maybe<NodeSpec>,
+): PageSpec {
   if (options !== undefined) {
     assertPlainRecord(options, "page");
   }
-  const profile = resolveFormatProfile(options?.format);
-  const top = options?.top !== undefined ? validateTopChrome(options.top) : undefined;
-  const bottom = options?.bottom !== undefined ? validateBottomChrome(options.bottom) : undefined;
+  const rawTop = options !== undefined ? getOwnProp(options, "top") : undefined;
+  const rawBottom = options !== undefined ? getOwnProp(options, "bottom") : undefined;
+  const top = rawTop !== undefined ? validateTopChrome(rawTop) : undefined;
+  const bottom = rawBottom !== undefined ? validateBottomChrome(rawBottom) : undefined;
+
+  const rawEyebrow = options !== undefined ? getOwnProp(options, "eyebrow") : undefined;
+  const rawTitle = options !== undefined ? getOwnProp(options, "title") : undefined;
+  const rawLead = options !== undefined ? getOwnProp(options, "lead") : undefined;
+  const rawTitleBand = options !== undefined ? getOwnProp(options, "titleBand") : undefined;
+
+  let headerNodes: readonly FlexChildInput[] = [];
+  if (rawTitle === undefined) {
+    if (rawEyebrow !== undefined) {
+      throw new F10Error("INVALID_VALUE", "page `eyebrow` requires `title`", {
+        astPath: "eyebrow",
+      });
+    }
+    if (rawLead !== undefined) {
+      throw new F10Error("INVALID_VALUE", "page `lead` requires `title`", {
+        astPath: "lead",
+      });
+    }
+    if (rawTitleBand !== undefined) {
+      throw new F10Error("INVALID_VALUE", "page `titleBand` requires `title`", {
+        astPath: "titleBand",
+      });
+    }
+  } else {
+    const title = assertNonEmptyInlines(rawTitle, "title");
+    const eyebrow =
+      rawEyebrow !== undefined ? assertNonEmptyString(rawEyebrow, "eyebrow") : undefined;
+    const lead = rawLead !== undefined ? assertNonEmptyInlines(rawLead, "lead") : undefined;
+    const titleBand =
+      rawTitleBand !== undefined ? assertTitleBand(rawTitleBand, "titleBand") : "fixed";
+    headerNodes = buildPageHeader(profile, eyebrow, title, lead, titleBand);
+  }
+
   const resolvedBody = normalizeMaybe(body);
+  const label = getOwnOption(options, "label");
+  const id = getOwnOption(options, "id");
+  const size = getOwnOption(options, "size");
+  const fill = getOwnOption(options, "fill");
+  const pageNum = getOwnOption(options, "pageNumber");
+  const bookmark = getOwnOption(options, "bookmark");
+  const theme = getOwnOption(options, "theme");
 
   const root = box(
     {
       padding: { top: 0, right: profile.padX, bottom: 0, left: profile.padX },
       align: "stretch",
       valign: "stretch",
-      ...(options?.label !== undefined ? { label: options.label } : {}),
+      ...(label !== undefined ? { label } : {}),
     },
     stack({ align: "stretch" }, [
       renderTopChromeBand(top, profile),
+      ...headerNodes,
       flex(1, resolvedBody ?? box()),
       renderBottomChromeBand(bottom, profile),
     ]),
@@ -595,12 +722,12 @@ export function consultingPage(options?: ConsultingPageOptions, body?: Maybe<Nod
 
   return page(
     {
-      ...(options?.id !== undefined ? { id: options.id } : {}),
-      ...(options?.size !== undefined ? { size: options.size } : {}),
-      fill: options?.fill !== undefined ? options.fill : "canvas",
-      ...(options?.pageNumber !== undefined ? { pageNumber: options.pageNumber } : {}),
-      ...(options?.bookmark !== undefined ? { bookmark: options.bookmark } : {}),
-      ...(options?.theme !== undefined ? { theme: options.theme } : {}),
+      ...(id !== undefined ? { id } : {}),
+      ...(size !== undefined ? { size } : {}),
+      fill: fill !== undefined ? fill : "canvas",
+      ...(pageNum !== undefined ? { pageNumber: pageNum } : {}),
+      ...(bookmark !== undefined ? { bookmark } : {}),
+      ...(theme !== undefined ? { theme } : {}),
     },
     root,
   );
@@ -608,24 +735,28 @@ export function consultingPage(options?: ConsultingPageOptions, body?: Maybe<Nod
 
 /**
  * Creates a canonical `DocumentSpec` pre-populated with consulting `light` and `dark` themes and
- * the default page size for `options.format` (`"16:9"` or `"4:5"`).
+ * the default page size for `profile.format` (`"16:9"` or `"4:5"`).
  */
-export function consultingDocument(options: ConsultingDocumentOptions): DocumentSpec {
+export function consultingDocument(
+  profile: ConsultingFormatProfile,
+  options: ConsultingDocumentOptions,
+): DocumentSpec {
   assertPlainRecord(options, "document");
-  if (!Array.isArray(options.pages)) {
+  const pages = getOwnOption(options, "pages");
+  if (!Array.isArray(pages)) {
     throw new F10Error("INVALID_VALUE", "invalid value at `pages`: expected array", {
       astPath: "pages",
     });
   }
-  const profile = resolveFormatProfile(options.format);
   const baseThemes = consultingThemes(profile.format);
   const mergedThemes: Record<string, ThemeSpec> = {
     light: baseThemes.light,
     dark: baseThemes.dark,
   };
-  if (options.themes !== undefined) {
-    assertPlainRecord(options.themes, "themes");
-    for (const [key, entry] of Object.entries(options.themes)) {
+  const customThemes = getOwnOption(options, "themes");
+  if (customThemes !== undefined) {
+    assertPlainRecord(customThemes, "themes");
+    for (const [key, entry] of Object.entries(customThemes)) {
       if (entry === undefined) {
         continue;
       }
@@ -633,16 +764,17 @@ export function consultingDocument(options: ConsultingDocumentOptions): Document
     }
   }
 
-  const hasMetadata = getOwnProp(options, "metadata") !== undefined;
-  if (hasMetadata) {
-    assertPlainRecord(options.metadata, "metadata");
+  const metadata = getOwnOption(options, "metadata");
+  if (metadata !== undefined) {
+    assertPlainRecord(metadata, "metadata");
   }
+  const defaultTheme = getOwnOption(options, "defaultTheme");
 
   return document({
-    ...(hasMetadata && options.metadata !== undefined ? { metadata: options.metadata } : {}),
+    ...(metadata !== undefined ? { metadata } : {}),
     defaultPageSize: { width: profile.pageWidth, height: profile.pageHeight },
     themes: mergedThemes,
-    defaultTheme: options.defaultTheme ?? "light",
-    pages: options.pages,
+    defaultTheme: defaultTheme ?? "light",
+    pages,
   });
 }

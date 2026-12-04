@@ -40,23 +40,24 @@ import {
   assertTextAlign,
   compactMaybe,
   formatUnknown,
+  getOwnOption,
   getOwnProp,
   inlineHasContent,
-  isInlineSpecCandidate,
   isPlainRecord,
   isReadonlyArray,
   normalizeFinancialInlines,
+  replaceInlineSpacesWithNbsp,
   upper,
   withCycleGuard,
 } from "./text.js";
+import { getKpiDeltaStyle } from "./themes.js";
 import type {
   BulletMarkerKind,
-  ConsultingFormat,
   ConsultingFormatProfile,
+  KpiDeltaLayout,
   SemanticTone,
   TakeawayTone,
 } from "./tokens.js";
-import { resolveFormatProfile } from "./tokens.js";
 
 export interface ExhibitFrameOptions {
   readonly tag?: string;
@@ -65,7 +66,6 @@ export interface ExhibitFrameOptions {
   readonly body: NodeSpec;
   readonly bodySize?: SlotSizeSpec;
   readonly source?: InlinesInput;
-  readonly format?: ConsultingFormat;
   readonly fill?: FillInput;
   readonly stroke?: BoxStrokeInput;
   readonly padding?: EdgesInput;
@@ -108,7 +108,6 @@ export interface BulletsOptions {
   readonly itemGap?: number;
   readonly markerColor?: string;
   readonly color?: string;
-  readonly format?: ConsultingFormat;
   readonly label?: string;
 }
 
@@ -117,16 +116,26 @@ export interface KpiOptions {
   readonly value: InlinesInput;
   readonly delta?: InlinesInput;
   readonly deltaTone?: SemanticTone;
+  readonly deltaLayout?: KpiDeltaLayout;
   readonly note?: InlinesInput;
   readonly align?: TextAlign;
-  readonly format?: ConsultingFormat;
   readonly nodeLabel?: string;
 }
 
 export interface TakeawayOptions {
   readonly tone?: TakeawayTone;
-  readonly format?: ConsultingFormat;
   readonly label?: string;
+}
+
+function assertKpiDeltaLayout(value: unknown, astPath: string): KpiDeltaLayout {
+  if (value === "inline" || value === "below") {
+    return value;
+  }
+  throw new F10Error(
+    "INVALID_VALUE",
+    `invalid kpi deltaLayout \`${formatUnknown(value)}\` at \`${astPath}\`: expected "inline" | "below"`,
+    { astPath },
+  );
 }
 
 function assertSemanticTone(value: unknown, astPath: string): SemanticTone {
@@ -232,7 +241,7 @@ function normalizeBulletItem(item: unknown, astPath: string, seen: Set<object>):
       { astPath },
     );
   }
-  if (isInlineSpecCandidate(item)) {
+  if (Object.hasOwn(item, "type")) {
     return { runs: normalizeFinancialInlines(item, `${astPath}.runs`) };
   }
 
@@ -333,24 +342,36 @@ function normalizeBulletChildren(
  * Consulting exhibit frame delegating directly to `f10`'s `exhibit()` with calibrated header/body
  * spacing and default `flex(1)` body sizing so bounded charts render with zero `UNBOUNDED_SIZE`.
  */
-export function exhibitFrame(options: ExhibitFrameOptions): NodeSpec {
+export function exhibitFrame(
+  profile: ConsultingFormatProfile,
+  options: ExhibitFrameOptions,
+): NodeSpec {
   assertPlainRecord(options, "exhibitFrame");
-  if (!isPlainRecord(options.body) || typeof getOwnProp(options.body, "type") !== "string") {
+  const body = getOwnOption(options, "body");
+  if (!isPlainRecord(body) || typeof getOwnProp(body, "type") !== "string") {
     throw new F10Error("INVALID_VALUE", "exhibitFrame requires a valid `body` NodeSpec", {
       astPath: "body",
     });
   }
-  const profile = resolveFormatProfile(options.format);
 
-  const tag = options.tag !== undefined ? assertNonEmptyString(options.tag, "tag") : undefined;
-  const titleRuns =
-    options.title !== undefined ? assertNonEmptyInlines(options.title, "title") : undefined;
+  const rawTag = getOwnOption(options, "tag");
+  const rawTitle = getOwnOption(options, "title");
+  const rawSubtitle = getOwnOption(options, "subtitle");
+  const rawSource = getOwnOption(options, "source");
+  const bodySize = getOwnOption(options, "bodySize");
+  const fill = getOwnOption(options, "fill");
+  const stroke = getOwnOption(options, "stroke");
+  const padding = getOwnOption(options, "padding");
+  const radius = getOwnOption(options, "radius");
+  const theme = getOwnOption(options, "theme");
+  const label = getOwnOption(options, "label");
+
+  const tag = rawTag !== undefined ? assertNonEmptyString(rawTag, "tag") : undefined;
+  const titleRuns = rawTitle !== undefined ? assertNonEmptyInlines(rawTitle, "title") : undefined;
   const subtitleRuns =
-    options.subtitle !== undefined
-      ? assertNonEmptyInlines(options.subtitle, "subtitle")
-      : undefined;
+    rawSubtitle !== undefined ? assertNonEmptyInlines(rawSubtitle, "subtitle") : undefined;
   const sourceRuns =
-    options.source !== undefined ? assertNonEmptyInlines(options.source, "source") : undefined;
+    rawSource !== undefined ? assertNonEmptyInlines(rawSource, "source") : undefined;
 
   let titleNode: NodeSpec | undefined;
   if (tag !== undefined && titleRuns !== undefined) {
@@ -368,27 +389,27 @@ export function exhibitFrame(options: ExhibitFrameOptions): NodeSpec {
   const sourceNode = sourceRuns !== undefined ? text("source", sourceRuns) : undefined;
 
   const hasBoxWrapper =
-    options.fill !== undefined ||
-    options.stroke !== undefined ||
-    options.padding !== undefined ||
-    options.radius !== undefined ||
-    options.theme !== undefined;
+    fill !== undefined ||
+    stroke !== undefined ||
+    padding !== undefined ||
+    radius !== undefined ||
+    theme !== undefined;
 
   const exhibitOpts: ExhibitOptions = {
-    body: options.body,
+    body,
     gap: profile.gaps.exhibitBody,
     headerGap: profile.gaps.exhibitHeader,
     ...(titleNode !== undefined ? { title: titleNode } : {}),
     ...(subtitleNode !== undefined ? { subtitle: subtitleNode } : {}),
     ...(sourceNode !== undefined ? { source: sourceNode } : {}),
-    ...(options.bodySize !== undefined ? { bodySize: options.bodySize } : {}),
-    ...(options.fill !== undefined ? { fill: options.fill } : {}),
-    ...(options.stroke !== undefined ? { stroke: options.stroke } : {}),
-    ...(options.padding !== undefined ? { padding: options.padding } : {}),
-    ...(options.radius !== undefined ? { radius: options.radius } : {}),
-    ...(options.theme !== undefined ? { theme: options.theme } : {}),
+    ...(bodySize !== undefined ? { bodySize } : {}),
+    ...(fill !== undefined ? { fill } : {}),
+    ...(stroke !== undefined ? { stroke } : {}),
+    ...(padding !== undefined ? { padding } : {}),
+    ...(radius !== undefined ? { radius } : {}),
+    ...(theme !== undefined ? { theme } : {}),
     ...(hasBoxWrapper ? { align: "stretch", valign: "stretch" } : {}),
-    ...(options.label !== undefined ? { label: options.label } : {}),
+    ...(label !== undefined ? { label } : {}),
   };
 
   return exhibit(exhibitOpts);
@@ -401,13 +422,15 @@ export function p(runs: InlinesInput, options?: ParagraphOptions): NodeSpec {
   if (options !== undefined) {
     assertPlainRecord(options, "p");
   }
-  const align = options?.align !== undefined ? assertTextAlign(options.align, "align") : undefined;
-  const color =
-    options?.color !== undefined ? assertNonEmptyString(options.color, "color") : undefined;
+  const rawAlign = getOwnOption(options, "align");
+  const rawColor = getOwnOption(options, "color");
+  const label = getOwnOption(options, "label");
+  const align = rawAlign !== undefined ? assertTextAlign(rawAlign, "align") : undefined;
+  const color = rawColor !== undefined ? assertNonEmptyString(rawColor, "color") : undefined;
   return text("body", normalizeFinancialInlines(runs, "runs"), {
     ...(align !== undefined ? { align } : {}),
     ...(color !== undefined ? { color } : {}),
-    ...(options?.label !== undefined ? { label: options.label } : {}),
+    ...(label !== undefined ? { label } : {}),
   });
 }
 
@@ -417,6 +440,7 @@ export function p(runs: InlinesInput, options?: ParagraphOptions): NodeSpec {
  * Empty `items: []` lowers cleanly to an empty `f10` `list`.
  */
 export function bullets(
+  profile: ConsultingFormatProfile,
   items: readonly Maybe<BulletItemInput>[],
   options?: BulletsOptions,
 ): NodeSpec {
@@ -428,44 +452,42 @@ export function bullets(
   if (options !== undefined) {
     assertPlainRecord(options, "bullets");
   }
-  const profile = resolveFormatProfile(options?.format);
-  const markerKind =
-    options?.marker !== undefined ? assertBulletMarkerKind(options.marker) : "square";
+  const rawMarker = getOwnOption(options, "marker");
+  const start = getOwnOption(options, "start");
+  const suffix = getOwnOption(options, "suffix");
+  const rawIndent = getOwnOption(options, "indent");
+  const rawSubIndent = getOwnOption(options, "subIndent");
+  const rawItemGap = getOwnOption(options, "itemGap");
+  const rawMarkerColor = getOwnOption(options, "markerColor");
+  const rawColor = getOwnOption(options, "color");
+  const label = getOwnOption(options, "label");
 
-  if (markerKind !== "number" && options?.start !== undefined) {
+  const markerKind = rawMarker !== undefined ? assertBulletMarkerKind(rawMarker) : "square";
+
+  if (markerKind !== "number" && start !== undefined) {
     throw new F10Error("INVALID_VALUE", '`start` is only valid when `marker` is "number"', {
       astPath: "start",
     });
   }
-  if (markerKind !== "number" && options?.suffix !== undefined) {
+  if (markerKind !== "number" && suffix !== undefined) {
     throw new F10Error("INVALID_VALUE", '`suffix` is only valid when `marker` is "number"', {
       astPath: "suffix",
     });
   }
 
-  const { marker, defaultIndent } = buildBulletMarker(
-    markerKind,
-    profile,
-    options?.start,
-    options?.suffix,
-  );
+  const { marker, defaultIndent } = buildBulletMarker(markerKind, profile, start, suffix);
 
   const indent =
-    options?.indent !== undefined ? normalizeFiniteNumber(options.indent, "indent") : defaultIndent;
+    rawIndent !== undefined ? normalizeFiniteNumber(rawIndent, "indent") : defaultIndent;
   const subIndent =
-    options?.subIndent !== undefined
-      ? normalizeFiniteNumber(options.subIndent, "subIndent")
+    rawSubIndent !== undefined
+      ? normalizeFiniteNumber(rawSubIndent, "subIndent")
       : profile.listMarker.subIndent;
   const itemGap =
-    options?.itemGap !== undefined
-      ? normalizeFiniteNumber(options.itemGap, "itemGap")
-      : profile.gaps.listItem;
+    rawItemGap !== undefined ? normalizeFiniteNumber(rawItemGap, "itemGap") : profile.gaps.listItem;
   const markerColor =
-    options?.markerColor !== undefined
-      ? assertNonEmptyString(options.markerColor, "markerColor")
-      : "muted";
-  const color =
-    options?.color !== undefined ? assertNonEmptyString(options.color, "color") : undefined;
+    rawMarkerColor !== undefined ? assertNonEmptyString(rawMarkerColor, "markerColor") : "muted";
+  const color = rawColor !== undefined ? assertNonEmptyString(rawColor, "color") : undefined;
 
   const seen = new Set<object>();
   const normalizedItems = withCycleGuard(
@@ -488,74 +510,106 @@ export function bullets(
       subIndent,
       itemGap,
       ...(color !== undefined ? { color } : {}),
-      ...(options?.label !== undefined ? { label: options.label } : {}),
+      ...(label !== undefined ? { label } : {}),
     },
     normalizedItems,
   );
 }
 
 /**
- * Plain editorial KPI block with metric `label`, tabular `value`, optional semantic `delta` tag,
- * and optional `note`. Pass `nodeLabel` to set the diagnostic `Node.label`.
+ * Plain editorial KPI block with metric `label`, tabular `value`, optional semantic `delta` tag
+ * (`"inline"` non-breaking default or `"below"` theme `kpiDelta` line), and optional `note`.
+ * Pass `nodeLabel` to set the diagnostic `Node.label`.
  */
-export function kpi(options: KpiOptions): NodeSpec {
+export function kpi(profile: ConsultingFormatProfile, options: KpiOptions): NodeSpec {
   assertPlainRecord(options, "kpi");
-  const profile = resolveFormatProfile(options.format);
-  const labelRuns = assertNonEmptyInlines(options.label, "label");
-  const valueRuns = assertNonEmptyInlines(options.value, "value");
-  const deltaRuns =
-    options.delta !== undefined ? assertNonEmptyInlines(options.delta, "delta") : undefined;
+  const labelRuns = assertNonEmptyInlines(getOwnOption(options, "label"), "label");
+  const valueRuns = assertNonEmptyInlines(getOwnOption(options, "value"), "value");
+  const rawDelta = getOwnOption(options, "delta");
+  const deltaRuns = rawDelta !== undefined ? assertNonEmptyInlines(rawDelta, "delta") : undefined;
+  const rawDeltaTone = getOwnOption(options, "deltaTone");
   const deltaTone =
-    options.deltaTone !== undefined ? assertSemanticTone(options.deltaTone, "deltaTone") : "muted";
-  const noteRuns =
-    options.note !== undefined ? assertNonEmptyInlines(options.note, "note") : undefined;
-  const align = options.align !== undefined ? assertTextAlign(options.align, "align") : undefined;
+    rawDeltaTone !== undefined ? assertSemanticTone(rawDeltaTone, "deltaTone") : undefined;
+  const rawDeltaLayout = getOwnOption(options, "deltaLayout");
+  const deltaLayout: KpiDeltaLayout =
+    rawDeltaLayout !== undefined ? assertKpiDeltaLayout(rawDeltaLayout, "deltaLayout") : "inline";
+  const rawNote = getOwnOption(options, "note");
+  const noteRuns = rawNote !== undefined ? assertNonEmptyInlines(rawNote, "note") : undefined;
+  const rawAlign = getOwnOption(options, "align");
+  const align = rawAlign !== undefined ? assertTextAlign(rawAlign, "align") : undefined;
+  const nodeLabel = getOwnOption(options, "nodeLabel");
   const alignOpt = align !== undefined ? { align } : undefined;
 
-  const valueNode =
-    deltaRuns !== undefined
-      ? text(
-          "kpiValue",
-          [
-            ...valueRuns,
-            textRun(" "),
-            span(
-              {
-                size: profile.kpiDeltaSize,
-                weight: 600,
-                color: deltaTone,
-                tnum: true,
-              },
-              deltaRuns,
-            ),
-          ],
-          alignOpt,
-        )
-      : text("kpiValue", valueRuns, alignOpt);
+  const children: Maybe<NodeSpec>[] = [text("kpiLabel", labelRuns, alignOpt)];
+  if (deltaRuns !== undefined) {
+    switch (deltaLayout) {
+      case "inline": {
+        const kpiDeltaStyle = getKpiDeltaStyle(profile.format);
+        children.push(
+          text(
+            "kpiValue",
+            [
+              ...valueRuns,
+              textRun("\u00A0"),
+              span(
+                {
+                  size: kpiDeltaStyle.size,
+                  weight: kpiDeltaStyle.weight,
+                  color: deltaTone ?? "muted",
+                  ...(kpiDeltaStyle.tnum !== undefined ? { tnum: kpiDeltaStyle.tnum } : {}),
+                },
+                replaceInlineSpacesWithNbsp(deltaRuns),
+              ),
+            ],
+            alignOpt,
+          ),
+        );
+        break;
+      }
+      case "below":
+        children.push(
+          text("kpiValue", valueRuns, alignOpt),
+          text(
+            "kpiDelta",
+            deltaRuns,
+            deltaTone !== undefined ? { color: deltaTone, ...alignOpt } : alignOpt,
+          ),
+        );
+        break;
+      default:
+        assertNever(deltaLayout, "kpi deltaLayout", "deltaLayout");
+    }
+  } else {
+    children.push(text("kpiValue", valueRuns, alignOpt));
+  }
+  if (noteRuns !== undefined) {
+    children.push(text("kpiNote", noteRuns, alignOpt));
+  }
 
   return stack(
     {
       gap: profile.gaps.kpiStack,
       align: "stretch",
-      ...(options.nodeLabel !== undefined ? { label: options.nodeLabel } : {}),
+      ...(nodeLabel !== undefined ? { label: nodeLabel } : {}),
     },
-    [
-      text("kpiLabel", labelRuns, alignOpt),
-      valueNode,
-      noteRuns !== undefined ? text("kpiNote", noteRuns, alignOpt) : undefined,
-    ],
+    children,
   );
 }
 
 /**
  * Surface-tinted takeaway callout box with a `2.5pt` left accent rule driven by semantic `tone`.
  */
-export function takeaway(runs: InlinesInput, options?: TakeawayOptions): NodeSpec {
+export function takeaway(
+  profile: ConsultingFormatProfile,
+  runs: InlinesInput,
+  options?: TakeawayOptions,
+): NodeSpec {
   if (options !== undefined) {
     assertPlainRecord(options, "takeaway");
   }
-  const profile = resolveFormatProfile(options?.format);
-  const tone = options?.tone !== undefined ? assertTakeawayTone(options.tone, "tone") : "primary";
+  const rawTone = getOwnOption(options, "tone");
+  const label = getOwnOption(options, "label");
+  const tone = rawTone !== undefined ? assertTakeawayTone(rawTone, "tone") : "primary";
   const contentRuns = assertNonEmptyInlines(runs, "runs");
 
   return box(
@@ -569,7 +623,7 @@ export function takeaway(runs: InlinesInput, options?: TakeawayOptions): NodeSpe
         left: profile.insets.takeawayX,
       },
       align: "stretch",
-      ...(options?.label !== undefined ? { label: options.label } : {}),
+      ...(label !== undefined ? { label } : {}),
     },
     text("takeaway", contentRuns),
   );

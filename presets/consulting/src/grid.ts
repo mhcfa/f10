@@ -28,28 +28,23 @@ import type {
   StrokeStyle,
 } from "f10";
 
-import { buildPageHeader } from "./chrome.js";
 import {
+  applyFinancialTextRules,
   assertNever,
   assertNonEmptyInlines,
   assertNonEmptyString,
   assertPlainRecord,
-  assertTitleBand,
   compactMaybe,
   formatUnknown,
+  getOwnOption,
   getOwnProp,
+  isInlineSpecCandidate,
+  isNodeSpecCandidate,
   isPlainRecord,
   isReadonlyArray,
+  upper,
 } from "./text.js";
-import type {
-  ConsultingFormat,
-  ConsultingFormatProfile,
-  GridDividers,
-  GridFlow,
-  GridSpanInput,
-  TitleBandMode,
-} from "./tokens.js";
-import { resolveFormatProfile, resolveFormatProfileAt } from "./tokens.js";
+import type { ConsultingFormatProfile, GridDividers, GridFlow, GridSpanInput } from "./tokens.js";
 
 const MAX_GRID_DIMENSION = 64;
 const SPAN_STRING_RE = /^([1-9]\d*)x([1-9]\d*)$/;
@@ -67,12 +62,8 @@ export interface HairlineOptions {
 }
 
 export interface SlideGridOptions {
-  readonly format?: ConsultingFormat;
   readonly cols?: number;
   readonly rows?: number;
-  readonly title?: InlinesInput;
-  readonly lead?: InlinesInput;
-  readonly titleBand?: TitleBandMode;
   readonly flow?: GridFlow;
   readonly dividers?: GridDividers;
   readonly hairline?: HairlineOptions;
@@ -83,14 +74,14 @@ export interface ModuleOptions {
   readonly span?: GridSpanInput;
   readonly col?: number;
   readonly row?: number;
+  readonly tag?: string;
   readonly title?: InlinesInput;
   readonly subtitle?: InlinesInput;
-  readonly footer?: InlinesInput;
+  readonly footer?: InlinesInput | NodeSpec;
   readonly gap?: number;
   readonly fill?: FillInput;
   readonly theme?: string;
   readonly padding?: EdgesInput;
-  readonly format?: ConsultingFormat;
   readonly label?: string;
 }
 
@@ -99,14 +90,14 @@ export interface GridModule {
   readonly span?: ResolvedSpan;
   readonly col?: number;
   readonly row?: number;
+  readonly tag?: string;
   readonly title?: readonly InlineSpec[];
   readonly subtitle?: readonly InlineSpec[];
-  readonly footer?: readonly InlineSpec[];
+  readonly footer?: readonly InlineSpec[] | NodeSpec;
   readonly gap?: number;
   readonly fill?: FillInput;
   readonly theme?: string;
   readonly padding?: EdgesInput;
-  readonly format?: ConsultingFormat;
   readonly label?: string;
   readonly body: readonly FlexItemSpec[];
 }
@@ -394,6 +385,36 @@ function normalizeModuleBody(
   return Object.freeze([normalizeFlexBodyItem(body, "body")]);
 }
 
+function isInlineSpecArray(
+  value: readonly InlineSpec[] | NodeSpec,
+): value is readonly InlineSpec[] {
+  return Array.isArray(value);
+}
+
+function validateModuleFooter(raw: unknown, astPath: string): readonly InlineSpec[] | NodeSpec {
+  if (isPlainRecord(raw)) {
+    if (isNodeSpecCandidate(raw)) {
+      return raw;
+    }
+    if (!isInlineSpecCandidate(raw)) {
+      const tag = getOwnProp(raw, "type");
+      if (tag !== undefined) {
+        throw new F10Error(
+          "INVALID_VALUE",
+          `invalid module footer type \`${formatUnknown(tag)}\` at \`${astPath}.type\`: expected InlineSpec or core NodeSpec`,
+          { astPath: `${astPath}.type` },
+        );
+      }
+      throw new F10Error(
+        "INVALID_VALUE",
+        `invalid module footer at \`${astPath}\`: expected InlinesInput or core NodeSpec`,
+        { astPath },
+      );
+    }
+  }
+  return assertNonEmptyInlines(raw, astPath);
+}
+
 /**
  * Defines a grid cell module for `slideGrid` with optional 0-based pinning, open `WxH` span,
  * header/footer chrome, scoped `theme`/`fill`, and open `f10` flex-child body slots.
@@ -403,39 +424,44 @@ export function module(
   body?: Maybe<FlexChildInput> | readonly Maybe<FlexChildInput>[],
 ): GridModule {
   assertPlainRecord(options, "module");
-  const span = options.span !== undefined ? parseGridSpan(options.span, "span") : undefined;
-  const col =
-    options.col !== undefined ? parseNonNegativeInt(options.col, "col", "col") : undefined;
-  const row =
-    options.row !== undefined ? parseNonNegativeInt(options.row, "row", "row") : undefined;
-  const title =
-    options.title !== undefined ? assertNonEmptyInlines(options.title, "title") : undefined;
+  const rawSpan = getOwnProp(options, "span");
+  const rawCol = getOwnProp(options, "col");
+  const rawRow = getOwnProp(options, "row");
+  const rawTag = getOwnProp(options, "tag");
+  const rawTitle = getOwnProp(options, "title");
+  const rawSubtitle = getOwnProp(options, "subtitle");
+  const rawFooter = getOwnProp(options, "footer");
+  const rawGap = getOwnProp(options, "gap");
+
+  const span = rawSpan !== undefined ? parseGridSpan(rawSpan, "span") : undefined;
+  const col = rawCol !== undefined ? parseNonNegativeInt(rawCol, "col", "col") : undefined;
+  const row = rawRow !== undefined ? parseNonNegativeInt(rawRow, "row", "row") : undefined;
+  const tag = rawTag !== undefined ? assertNonEmptyString(rawTag, "tag") : undefined;
+  const title = rawTitle !== undefined ? assertNonEmptyInlines(rawTitle, "title") : undefined;
   const subtitle =
-    options.subtitle !== undefined
-      ? assertNonEmptyInlines(options.subtitle, "subtitle")
-      : undefined;
-  const footer =
-    options.footer !== undefined ? assertNonEmptyInlines(options.footer, "footer") : undefined;
+    rawSubtitle !== undefined ? assertNonEmptyInlines(rawSubtitle, "subtitle") : undefined;
+  const footer = rawFooter !== undefined ? validateModuleFooter(rawFooter, "footer") : undefined;
+  const gap = rawGap !== undefined ? parseModuleGap(rawGap, "gap") : undefined;
 
-  const gap = options.gap !== undefined ? parseModuleGap(options.gap, "gap") : undefined;
-
-  const format =
-    options.format !== undefined ? resolveFormatProfile(options.format).format : undefined;
+  const fill = getOwnOption(options, "fill");
+  const theme = getOwnOption(options, "theme");
+  const padding = getOwnOption(options, "padding");
+  const label = getOwnOption(options, "label");
 
   return Object.freeze({
     type: "consultingModule" as const,
     ...(span !== undefined ? { span } : {}),
     ...(col !== undefined ? { col } : {}),
     ...(row !== undefined ? { row } : {}),
+    ...(tag !== undefined ? { tag } : {}),
     ...(title !== undefined ? { title } : {}),
     ...(subtitle !== undefined ? { subtitle } : {}),
     ...(footer !== undefined ? { footer } : {}),
     ...(gap !== undefined ? { gap } : {}),
-    ...(options.fill !== undefined ? { fill: options.fill } : {}),
-    ...(options.theme !== undefined ? { theme: options.theme } : {}),
-    ...(options.padding !== undefined ? { padding: options.padding } : {}),
-    ...(format !== undefined ? { format } : {}),
-    ...(options.label !== undefined ? { label: options.label } : {}),
+    ...(fill !== undefined ? { fill } : {}),
+    ...(theme !== undefined ? { theme } : {}),
+    ...(padding !== undefined ? { padding } : {}),
+    ...(label !== undefined ? { label } : {}),
     body: normalizeModuleBody(body),
   });
 }
@@ -597,27 +623,38 @@ function detectNeighbors(
 
 function buildModuleContent(
   mod: GridModule,
-  modProfile: ConsultingFormatProfile,
+  profile: ConsultingFormatProfile,
 ): NodeSpec | undefined {
   const children: FlexChildInput[] = [];
+
+  if (mod.tag !== undefined) {
+    children.push(text("tracker", applyFinancialTextRules(upper(mod.tag))));
+    if (mod.title !== undefined) {
+      children.push(vSpacer(profile.gaps.exhibitHeader));
+    } else if (mod.subtitle !== undefined) {
+      children.push(vSpacer(profile.gaps.moduleTitleToSubtitle));
+    } else if (mod.body.length > 0) {
+      children.push(vSpacer(profile.gaps.moduleTitleToBody));
+    }
+  }
 
   if (mod.title !== undefined) {
     children.push(text("moduleTitle", mod.title));
     if (mod.subtitle !== undefined) {
-      children.push(vSpacer(modProfile.gaps.moduleTitleToSubtitle));
+      children.push(vSpacer(profile.gaps.moduleTitleToSubtitle));
     } else if (mod.body.length > 0) {
-      children.push(vSpacer(modProfile.gaps.moduleTitleToBody));
+      children.push(vSpacer(profile.gaps.moduleTitleToBody));
     }
   }
 
   if (mod.subtitle !== undefined) {
     children.push(text("subtitle", mod.subtitle));
     if (mod.body.length > 0) {
-      children.push(vSpacer(modProfile.gaps.subtitleToBody));
+      children.push(vSpacer(profile.gaps.subtitleToBody));
     }
   }
 
-  const bodyGap = mod.gap ?? modProfile.gaps.moduleBody;
+  const bodyGap = mod.gap ?? profile.gaps.moduleBody;
   for (let idx = 0; idx < mod.body.length; idx += 1) {
     const item = mod.body[idx];
     if (item === undefined) {
@@ -632,19 +669,20 @@ function buildModuleContent(
   if (mod.footer !== undefined) {
     const hasFlexBody = mod.body.some((item) => item.size?.type === "flex");
     if (children.length > 0) {
-      children.push(vSpacer(modProfile.cardFooterMinGap));
+      children.push(vSpacer(profile.cardFooterMinGap));
     }
     if (!hasFlexBody) {
       children.push(spring(1));
     }
+    const footerNode = isInlineSpecArray(mod.footer) ? text("cardFooter", mod.footer) : mod.footer;
     children.push(
       box(
         {
-          padding: { top: modProfile.insets.cardFooterTop, right: 0, bottom: 0, left: 0 },
+          padding: { top: profile.insets.cardFooterTop, right: 0, bottom: 0, left: 0 },
           stroke: { top: { weight: 0.5, color: "borderStrong" } },
           align: "stretch",
         },
-        text("cardFooter", mod.footer),
+        footerNode,
       ),
     );
   }
@@ -697,12 +735,8 @@ function isModulesArray(
   return Array.isArray(value);
 }
 
-export function slideGrid(modules: readonly Maybe<GridModule>[]): NodeSpec;
 export function slideGrid(
-  options: SlideGridOptions,
-  modules: readonly Maybe<GridModule>[],
-): NodeSpec;
-export function slideGrid(
+  profile: ConsultingFormatProfile,
   optionsOrModules: SlideGridOptions | readonly Maybe<GridModule>[],
   maybeModules?: readonly Maybe<GridModule>[],
 ): NodeSpec {
@@ -726,30 +760,20 @@ export function slideGrid(
     });
   }
 
-  const profile = resolveFormatProfile(options.format);
+  const rawCols = getOwnOption(options, "cols");
+  const rawRows = getOwnOption(options, "rows");
+  const rawFlow = getOwnOption(options, "flow");
+  const rawDividers = getOwnOption(options, "dividers");
+  const rawHairline = getOwnOption(options, "hairline");
+  const gridLabel = getOwnOption(options, "label");
+
   const cols =
-    options.cols !== undefined
-      ? parseGridDimension(options.cols, "cols", "cols")
-      : profile.gridCols;
+    rawCols !== undefined ? parseGridDimension(rawCols, "cols", "cols") : profile.gridCols;
   const rows =
-    options.rows !== undefined
-      ? parseGridDimension(options.rows, "rows", "rows")
-      : profile.gridRows;
-  const titleBand =
-    options.titleBand !== undefined ? assertTitleBand(options.titleBand, "titleBand") : "fixed";
-  const flow = options.flow !== undefined ? parseGridFlow(options.flow) : "row";
-  const dividers = options.dividers !== undefined ? parseGridDividers(options.dividers) : "both";
-  const hairlineSide = resolveHairlineSide(options.hairline, profile);
-
-  if (options.lead !== undefined && options.title === undefined) {
-    throw new F10Error("INVALID_VALUE", "slideGrid `lead` requires `title`", {
-      astPath: "lead",
-    });
-  }
-
-  const title =
-    options.title !== undefined ? assertNonEmptyInlines(options.title, "title") : undefined;
-  const lead = options.lead !== undefined ? assertNonEmptyInlines(options.lead, "lead") : undefined;
+    rawRows !== undefined ? parseGridDimension(rawRows, "rows", "rows") : profile.gridRows;
+  const flow = rawFlow !== undefined ? parseGridFlow(rawFlow) : "row";
+  const dividers = rawDividers !== undefined ? parseGridDividers(rawDividers) : "both";
+  const hairlineSide = resolveHairlineSide(rawHairline, profile);
 
   // Validate module identity, span, and coordinate bounds up front.
   const specs: {
@@ -791,6 +815,9 @@ export function slideGrid(
       rawRow !== undefined ? parseNonNegativeInt(rawRow, `${modPath}.row`, "row") : undefined;
     const rawGap = getOwnProp(mod, "gap");
     const gap = rawGap !== undefined ? parseModuleGap(rawGap, `${modPath}.gap`) : undefined;
+    const rawTag = getOwnProp(mod, "tag");
+    const modTag =
+      rawTag !== undefined ? assertNonEmptyString(rawTag, `${modPath}.tag`) : undefined;
     const rawTitle = getOwnProp(mod, "title");
     const modTitle =
       rawTitle !== undefined ? assertNonEmptyInlines(rawTitle, `${modPath}.title`) : undefined;
@@ -801,7 +828,7 @@ export function slideGrid(
         : undefined;
     const rawFooter = getOwnProp(mod, "footer");
     const modFooter =
-      rawFooter !== undefined ? assertNonEmptyInlines(rawFooter, `${modPath}.footer`) : undefined;
+      rawFooter !== undefined ? validateModuleFooter(rawFooter, `${modPath}.footer`) : undefined;
     const validatedBody: FlexItemSpec[] = [];
     for (let bIdx = 0; bIdx < mod.body.length; bIdx += 1) {
       const entry = mod.body[bIdx];
@@ -815,30 +842,24 @@ export function slideGrid(
       }
       validatedBody.push(normalizeFlexBodyItem(entry, itemPath));
     }
+    const modFill = getOwnOption(mod, "fill");
+    const modTheme = getOwnOption(mod, "theme");
+    const modPadding = getOwnOption(mod, "padding");
+    const modLabel = getOwnOption(mod, "label");
     const normalizedMod: GridModule = {
       type: "consultingModule",
       span: resolvedSpan,
       ...(col !== undefined ? { col } : {}),
       ...(row !== undefined ? { row } : {}),
+      ...(modTag !== undefined ? { tag: modTag } : {}),
       ...(modTitle !== undefined ? { title: modTitle } : {}),
       ...(modSubtitle !== undefined ? { subtitle: modSubtitle } : {}),
       ...(modFooter !== undefined ? { footer: modFooter } : {}),
       ...(gap !== undefined ? { gap } : {}),
-      ...(getOwnProp(mod, "fill") !== undefined && mod.fill !== undefined
-        ? { fill: mod.fill }
-        : {}),
-      ...(getOwnProp(mod, "theme") !== undefined && mod.theme !== undefined
-        ? { theme: mod.theme }
-        : {}),
-      ...(getOwnProp(mod, "padding") !== undefined && mod.padding !== undefined
-        ? { padding: mod.padding }
-        : {}),
-      ...(getOwnProp(mod, "format") !== undefined && mod.format !== undefined
-        ? { format: resolveFormatProfileAt(mod.format, `${modPath}.format`).format }
-        : {}),
-      ...(getOwnProp(mod, "label") !== undefined && mod.label !== undefined
-        ? { label: mod.label }
-        : {}),
+      ...(modFill !== undefined ? { fill: modFill } : {}),
+      ...(modTheme !== undefined ? { theme: modTheme } : {}),
+      ...(modPadding !== undefined ? { padding: modPadding } : {}),
+      ...(modLabel !== undefined ? { label: modLabel } : {}),
       body: validatedBody,
     };
 
@@ -960,18 +981,16 @@ export function slideGrid(
     if (placed === undefined) {
       continue;
     }
-    const modProfile =
-      placed.mod.format !== undefined ? resolveFormatProfile(placed.mod.format) : profile;
     const neighbors = detectNeighbors(cells, cols, rows, placed);
     const stroke = buildCellStroke(neighbors, dividers, hairlineSide);
     const isBottomEdge = placed.row + placed.rowSpan >= rows;
-    const content = buildModuleContent(placed.mod, modProfile);
+    const content = buildModuleContent(placed.mod, profile);
     const hasScopedSurface = placed.mod.theme !== undefined || placed.mod.fill !== undefined;
     const padding =
       placed.mod.padding !== undefined
         ? placed.mod.padding
         : hasScopedSurface
-          ? modProfile.tintedCardPadding
+          ? profile.tintedCardPadding
           : buildDefaultInsets(neighbors, isBottomEdge, profile);
 
     let cellNode: NodeSpec;
@@ -1023,7 +1042,7 @@ export function slideGrid(
     );
   }
 
-  const gridNode = grid(
+  return grid(
     {
       columns: Array.from({ length: cols }, () => fr(1)),
       rows: Array.from({ length: rows }, () => fr(1)),
@@ -1031,28 +1050,8 @@ export function slideGrid(
       rowGap: 0,
       align: "stretch",
       valign: "stretch",
+      ...(gridLabel !== undefined ? { label: gridLabel } : {}),
     },
     items,
-  );
-
-  if (title !== undefined) {
-    const headerNodes = buildPageHeader(profile, title, lead, titleBand);
-    return stack(
-      {
-        align: "stretch",
-        ...(options.label !== undefined ? { label: options.label } : {}),
-      },
-      [...headerNodes, flex(1, gridNode)],
-    );
-  }
-
-  return box(
-    {
-      padding: { top: profile.insets.titleTop, right: 0, bottom: 0, left: 0 },
-      align: "stretch",
-      valign: "stretch",
-      ...(options.label !== undefined ? { label: options.label } : {}),
-    },
-    gridNode,
   );
 }

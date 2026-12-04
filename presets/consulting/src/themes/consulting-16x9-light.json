@@ -150,6 +150,14 @@
       "color": "primary",
       "tnum": true
     },
+    "kpiDelta": {
+      "fontRole": "sans",
+      "size": 9,
+      "weight": 600,
+      "leading": 12,
+      "color": "muted",
+      "tnum": true
+    },
     "kpiNote": {
       "fontRole": "sans",
       "size": 8,

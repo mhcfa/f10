@@ -8,20 +8,18 @@ import {
   assertNonEmptyString,
   assertPlainRecord,
   formatUnknown,
+  getOwnOption,
   getOwnProp,
   isReadonlyArray,
   upper,
 } from "./text.js";
 import type {
-  ConsultingFormat,
+  ConsultingFormatProfile,
   HeroAlign,
   HeroRule,
   HeroTitleScale,
   HeroValign,
 } from "./tokens.js";
-import { resolveFormatProfile } from "./tokens.js";
-
-const MAX_HERO_META_ITEMS = 4;
 
 export interface HeroBylineInput {
   readonly author?: string | readonly string[];
@@ -34,7 +32,6 @@ export interface HeroMetaItemInput {
 }
 
 export interface HeroOptions {
-  readonly format?: ConsultingFormat;
   readonly align?: HeroAlign;
   readonly valign?: HeroValign;
   readonly eyebrow?: string;
@@ -149,12 +146,10 @@ function normalizeMeta(
       astPath: "meta",
     });
   }
-  if (raw.length < 1 || raw.length > MAX_HERO_META_ITEMS) {
-    throw new F10Error(
-      "INVALID_VALUE",
-      `hero meta length (${String(raw.length)}) must be between 1 and ${String(MAX_HERO_META_ITEMS)}`,
-      { astPath: "meta" },
-    );
+  if (raw.length < 1) {
+    throw new F10Error("INVALID_VALUE", "hero meta must not be empty", {
+      astPath: "meta",
+    });
   }
   const out: { readonly label: string; readonly value: readonly InlineSpec[] }[] = [];
   for (let idx = 0; idx < raw.length; idx += 1) {
@@ -162,16 +157,13 @@ function normalizeMeta(
     const itemPath = `meta[${String(idx)}]`;
     const obj = assertPlainRecord(item, itemPath);
     const label = assertNonEmptyString(getOwnProp(obj, "label"), `${itemPath}.label`);
-    if (
-      item === undefined ||
-      !Object.hasOwn(obj, "value") ||
-      getOwnProp(obj, "value") === undefined
-    ) {
+    const rawValue = getOwnProp(obj, "value");
+    if (rawValue === undefined) {
       throw new F10Error("INVALID_VALUE", `missing hero meta value at \`${itemPath}.value\``, {
         astPath: `${itemPath}.value`,
       });
     }
-    const value = assertNonEmptyInlines(item.value, `${itemPath}.value`);
+    const value = assertNonEmptyInlines(rawValue, `${itemPath}.value`);
     out.push({ label, value });
   }
   return out;
@@ -182,28 +174,36 @@ function normalizeMeta(
  * Uses `0.85`/`1.15` vertical flex springs under default `valign: "optical"` and switches `meta`
  * between horizontal row (`16:9`) and vertical stack (`4:5`).
  */
-export function hero(options: HeroOptions): NodeSpec {
+export function hero(profile: ConsultingFormatProfile, options: HeroOptions): NodeSpec {
   assertPlainRecord(options, "hero");
-  const profile = resolveFormatProfile(options.format);
-  const align = options.align !== undefined ? parseHeroAlign(options.align) : "start";
-  const valign = options.valign !== undefined ? parseHeroValign(options.valign) : "optical";
-  const titleScale =
-    options.titleScale !== undefined ? parseHeroTitleScale(options.titleScale) : "display";
-  const rule = options.rule !== undefined ? parseHeroRule(options.rule) : "none";
+  const rawAlign = getOwnOption(options, "align");
+  const rawValign = getOwnOption(options, "valign");
+  const rawTitleScale = getOwnOption(options, "titleScale");
+  const rawRule = getOwnOption(options, "rule");
+  const rawEyebrow = getOwnOption(options, "eyebrow");
+  const rawNumeral = getOwnOption(options, "numeral");
+  const rawTitle = getOwnOption(options, "title");
+  const rawSubtitle = getOwnOption(options, "subtitle");
+  const rawByline = getOwnOption(options, "byline");
+  const rawMeta = getOwnOption(options, "meta");
+  const rawNote = getOwnOption(options, "note");
+  const label = getOwnOption(options, "label");
+
+  const align = rawAlign !== undefined ? parseHeroAlign(rawAlign) : "start";
+  const valign = rawValign !== undefined ? parseHeroValign(rawValign) : "optical";
+  const titleScale = rawTitleScale !== undefined ? parseHeroTitleScale(rawTitleScale) : "display";
+  const rule = rawRule !== undefined ? parseHeroRule(rawRule) : "none";
 
   const eyebrow =
-    options.eyebrow !== undefined ? assertNonEmptyString(options.eyebrow, "eyebrow") : undefined;
+    rawEyebrow !== undefined ? assertNonEmptyString(rawEyebrow, "eyebrow") : undefined;
   const numeral =
-    options.numeral !== undefined ? assertNonEmptyString(options.numeral, "numeral") : undefined;
-  const title =
-    options.title !== undefined ? assertNonEmptyInlines(options.title, "title") : undefined;
+    rawNumeral !== undefined ? assertNonEmptyString(rawNumeral, "numeral") : undefined;
+  const title = rawTitle !== undefined ? assertNonEmptyInlines(rawTitle, "title") : undefined;
   const subtitle =
-    options.subtitle !== undefined
-      ? assertNonEmptyInlines(options.subtitle, "subtitle")
-      : undefined;
-  const byline = options.byline !== undefined ? normalizeByline(options.byline) : undefined;
-  const meta = options.meta !== undefined ? normalizeMeta(options.meta) : undefined;
-  const note = options.note !== undefined ? assertNonEmptyInlines(options.note, "note") : undefined;
+    rawSubtitle !== undefined ? assertNonEmptyInlines(rawSubtitle, "subtitle") : undefined;
+  const byline = rawByline !== undefined ? normalizeByline(rawByline) : undefined;
+  const meta = rawMeta !== undefined ? normalizeMeta(rawMeta) : undefined;
+  const note = rawNote !== undefined ? assertNonEmptyInlines(rawNote, "note") : undefined;
 
   const hasContent =
     eyebrow !== undefined ||
@@ -347,7 +347,7 @@ export function hero(options: HeroOptions): NodeSpec {
   }
 
   const heroContent = stack({ align: boxAlign }, stackChildren);
-  const labelOpt = options.label !== undefined ? { label: options.label } : {};
+  const labelOpt = label !== undefined ? { label } : {};
 
   switch (valign) {
     case "top":

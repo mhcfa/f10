@@ -1,13 +1,35 @@
 import { describe, expect, it } from "vitest";
 
-import { emph, isF10Error, link, pageNumber, pageRef, span, strong, sup, totalPages } from "f10";
+import {
+  box,
+  emph,
+  image,
+  isF10Error,
+  link,
+  pageNumber,
+  pageRef,
+  row,
+  rule,
+  span,
+  stack,
+  strong,
+  sup,
+  text,
+  textRun,
+  totalPages,
+} from "f10";
 
 import { applyFinancialInlines, applyFinancialTextRules, upper } from "../src/index.js";
+import {
+  isInlineSpecCandidate,
+  isNodeSpecCandidate,
+  replaceInlineSpacesWithNbsp,
+} from "../src/text.js";
 
 const WJ = "\u2060";
 const NBSP = "\u00A0";
 
-function expectInvalidValue(fn: () => unknown, astPath?: string): void {
+function expectInvalidValue(fn: () => unknown, astPath?: string, messageSubstring?: string): void {
   let caught: unknown;
   try {
     fn();
@@ -20,10 +42,13 @@ function expectInvalidValue(fn: () => unknown, astPath?: string): void {
     if (astPath !== undefined) {
       expect(caught.astPath).toBe(astPath);
     }
+    if (messageSubstring !== undefined) {
+      expect(caught.message).toContain(messageSubstring);
+    }
   }
 }
 
-describe("financial text rules and deterministic uppercasing (Scenario 3)", () => {
+describe("financial text rules, uppercasing, inline/node discriminators, and NBSP helper", () => {
   it("inserts word joiners for per-share units without touching unrelated words", () => {
     expect(applyFinancialTextRules("$42/sh")).toBe(`$42${WJ}/${WJ}sh`);
     expect(applyFinancialTextRules("($/sh)")).toBe(`($${WJ}/${WJ}sh)`);
@@ -188,5 +213,138 @@ describe("financial text rules and deterministic uppercasing (Scenario 3)", () =
         ]),
       "runs[0].style.bad",
     );
+    expectInvalidValue(
+      () =>
+        Reflect.apply(applyFinancialInlines, undefined, [
+          { type: "text", text: "hybrid", textStyle: "body" },
+        ]),
+      "runs[0]",
+    );
+    expectInvalidValue(
+      () =>
+        Reflect.apply(applyFinancialInlines, undefined, [{ type: "text", text: "h", runs: [] }]),
+      "runs[0]",
+    );
+    expectInvalidValue(
+      () => Reflect.apply(applyFinancialInlines, undefined, [text("body", "node")]),
+      "runs[0]",
+      "expected inline text run, got node property `textStyle`/`runs`",
+    );
+    expectInvalidValue(
+      () =>
+        Reflect.apply(applyFinancialInlines, undefined, [
+          { type: "text", text: "hybrid", textStyle: "body" },
+        ]),
+      "runs[0]",
+      "cannot combine inline `text` with node `textStyle`/`runs`",
+    );
+  });
+
+  it("discriminates core NodeSpec and InlineSpec candidates disjointly including text tag", () => {
+    const nodeSamples: readonly object[] = [
+      box(),
+      stack([]),
+      row([]),
+      { type: "grid" },
+      { type: "layer" },
+      text("body", "hello"),
+      { type: "text", textStyle: "body" },
+      { type: "text", runs: [] },
+      { type: "list" },
+      { type: "table" },
+      image("logo"),
+      { type: "chart" },
+      rule("horizontal", { weight: 1, color: "primary" }),
+    ];
+    for (const sample of nodeSamples) {
+      expect(isNodeSpecCandidate(sample)).toBe(true);
+      expect(isInlineSpecCandidate(sample)).toBe(false);
+    }
+
+    const inlineSamples: readonly object[] = [
+      textRun("hello"),
+      strong("bold"),
+      emph("ital"),
+      sup("1"),
+      link("https://example.com", "link"),
+      span({ weight: 600 }, "s"),
+      pageNumber(),
+      totalPages(),
+      pageRef("p1"),
+    ];
+    for (const sample of inlineSamples) {
+      expect(isInlineSpecCandidate(sample)).toBe(true);
+      expect(isNodeSpecCandidate(sample)).toBe(false);
+    }
+
+    const nullTag: unknown = Object.create(null);
+    const neitherSamples: readonly object[] = [
+      { type: "text" },
+      { type: "text", text: "hybrid", textStyle: "body" },
+      { type: "text", text: "hybrid", runs: [] },
+      { type: "text", text: "hybrid", textStyle: "body", runs: [] },
+      { type: "branding", title: "Acme" },
+      { type: "tracker", text: "01" },
+      { type: "sticker", text: "draft" },
+      { type: "footer" },
+      { type: "disclaimer", runs: [] },
+      { type: "source", cite: [] },
+      { type: "unknown" },
+      { type: nullTag },
+      {},
+    ];
+    for (const sample of neitherSamples) {
+      expect(isNodeSpecCandidate(sample)).toBe(false);
+      expect(isInlineSpecCandidate(sample)).toBe(false);
+    }
+
+    // Inherited prototype `textStyle` must not disqualify a valid inline text run.
+    const inheritedInline: unknown = Object.assign(Object.create({ textStyle: "body" }), {
+      type: "text",
+      text: "clean",
+    });
+    expect(typeof inheritedInline === "object" && inheritedInline !== null).toBe(true);
+    if (typeof inheritedInline === "object" && inheritedInline !== null) {
+      expect(isInlineSpecCandidate(inheritedInline)).toBe(true);
+      expect(isNodeSpecCandidate(inheritedInline)).toBe(false);
+    }
+  });
+
+  it("replaces ASCII spaces with NBSP recursively while preserving newlines, href, and targetId", () => {
+    const href = "https://example.com/a b?c=1";
+    const input = [
+      textRun("+420 bps\nYoY"),
+      strong("vs prior year"),
+      emph(["q/q ", sup("1 a")]),
+      span({ color: "positive", tnum: true }, "net +2 pts"),
+      link(href, "see note 1"),
+      pageNumber(),
+      totalPages(),
+      pageRef("sec 1"),
+    ];
+    expect(replaceInlineSpacesWithNbsp(input)).toStrictEqual([
+      { type: "text", text: `+420${NBSP}bps\nYoY` },
+      { type: "strong", runs: [{ type: "text", text: `vs${NBSP}prior${NBSP}year` }] },
+      {
+        type: "emph",
+        runs: [
+          { type: "text", text: `q/q${NBSP}` },
+          { type: "sup", runs: [{ type: "text", text: `1${NBSP}a` }] },
+        ],
+      },
+      {
+        type: "span",
+        style: { color: "positive", tnum: true },
+        runs: [{ type: "text", text: `net${NBSP}+2${NBSP}pts` }],
+      },
+      {
+        type: "link",
+        href,
+        runs: [{ type: "text", text: `see${NBSP}note${NBSP}1` }],
+      },
+      { type: "pageNumber" },
+      { type: "totalPages" },
+      { type: "pageRef", targetId: "sec 1" },
+    ]);
   });
 });

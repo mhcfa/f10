@@ -1,22 +1,20 @@
 import { F10Error, box, flex, link, pageRef, row, stack, text } from "f10";
 import type { InlineSpec, InlinesInput, Maybe, NodeSpec } from "f10";
 
-import { buildPageHeader } from "./chrome.js";
 import {
   applyFinancialTextRules,
   assertNoNestedLinks,
   assertNonEmptyInlines,
   assertNonEmptyString,
   assertPlainRecord,
-  assertTitleBand,
   assertValidPageIdTarget,
   compactMaybe,
+  getOwnOption,
   getOwnProp,
   isReadonlyArray,
   upper,
 } from "./text.js";
-import type { ConsultingFormat, TitleBandMode } from "./tokens.js";
-import { resolveFormatProfile } from "./tokens.js";
+import type { ConsultingFormatProfile } from "./tokens.js";
 
 export interface TocColumnsOptions {
   readonly number?: string;
@@ -25,10 +23,6 @@ export interface TocColumnsOptions {
 }
 
 export interface TocOptions {
-  readonly format?: ConsultingFormat;
-  readonly title?: InlinesInput;
-  readonly lead?: InlinesInput;
-  readonly titleBand?: TitleBandMode;
   readonly columns?: TocColumnsOptions;
   readonly label?: string;
 }
@@ -55,9 +49,8 @@ function isEntriesArray(
  * Builds a clickable consulting table-of-contents body targeting `Page.id` anchors via internal
  * `#target` links and static `pageRef(target)` printed page numbers.
  */
-export function toc(entries: readonly Maybe<TocEntryInput>[]): NodeSpec;
-export function toc(options: TocOptions, entries: readonly Maybe<TocEntryInput>[]): NodeSpec;
 export function toc(
+  profile: ConsultingFormatProfile,
   optionsOrEntries: TocOptions | readonly Maybe<TocEntryInput>[],
   maybeEntries?: readonly Maybe<TocEntryInput>[],
 ): NodeSpec {
@@ -81,25 +74,12 @@ export function toc(
     });
   }
 
-  const profile = resolveFormatProfile(options.format);
-  const titleBand =
-    options.titleBand !== undefined ? assertTitleBand(options.titleBand, "titleBand") : "fixed";
-
-  if (options.lead !== undefined && options.title === undefined) {
-    throw new F10Error("INVALID_VALUE", "toc `lead` requires `title`", {
-      astPath: "lead",
-    });
-  }
-
-  const title =
-    options.title !== undefined ? assertNonEmptyInlines(options.title, "title") : undefined;
-  const lead = options.lead !== undefined ? assertNonEmptyInlines(options.lead, "lead") : undefined;
-
   let colNumber = "NO.";
   let colSection = "SECTION";
   let colPage = "PAGE";
-  if (options.columns !== undefined) {
-    const colObj = assertPlainRecord(options.columns, "columns");
+  const rawColumns = getOwnOption(options, "columns");
+  if (rawColumns !== undefined) {
+    const colObj = assertPlainRecord(rawColumns, "columns");
     const rawNum = getOwnProp(colObj, "number");
     const rawSec = getOwnProp(colObj, "section");
     const rawPage = getOwnProp(colObj, "page");
@@ -125,16 +105,13 @@ export function toc(
         ? assertNonEmptyString(rawNumber, `${entryPath}.number`)
         : String(idx + 1).padStart(2, "0");
 
-    if (
-      entry === undefined ||
-      !Object.hasOwn(entryObj, "title") ||
-      getOwnProp(entryObj, "title") === undefined
-    ) {
+    const rawTitle = getOwnProp(entryObj, "title");
+    if (rawTitle === undefined) {
       throw new F10Error("INVALID_VALUE", `missing toc entry title at \`${entryPath}.title\``, {
         astPath: `${entryPath}.title`,
       });
     }
-    const entryTitle = assertNonEmptyInlines(entry.title, `${entryPath}.title`);
+    const entryTitle = assertNonEmptyInlines(rawTitle, `${entryPath}.title`);
     assertNoNestedLinks(entryTitle, `${entryPath}.title`);
 
     const target = assertValidPageIdTarget(getOwnProp(entryObj, "target"), `${entryPath}.target`);
@@ -190,31 +167,14 @@ export function toc(
 
   const tocContent = stack({ align: "stretch" }, [headerRow, ...rowNodes]);
 
-  if (title !== undefined) {
-    const headerNodes = buildPageHeader(profile, title, lead, titleBand);
-    const tocBody = box(
-      {
-        padding: { top: profile.insets.tocTop, right: 0, bottom: 0, left: 0 },
-        align: "stretch",
-        valign: "start",
-      },
-      tocContent,
-    );
-    return stack(
-      {
-        align: "stretch",
-        ...(options.label !== undefined ? { label: options.label } : {}),
-      },
-      [...headerNodes, flex(1, tocBody)],
-    );
-  }
+  const label = getOwnOption(options, "label");
 
   return box(
     {
-      padding: { top: profile.insets.titleTop, right: 0, bottom: 0, left: 0 },
+      padding: { top: profile.insets.tocTop, right: 0, bottom: 0, left: 0 },
       align: "stretch",
       valign: "start",
-      ...(options.label !== undefined ? { label: options.label } : {}),
+      ...(label !== undefined ? { label } : {}),
     },
     tocContent,
   );

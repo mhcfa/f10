@@ -32,6 +32,8 @@ export type SemanticTone = "primary" | "accent" | "positive" | "negative" | "war
 
 export type TakeawayTone = Exclude<SemanticTone, "muted">;
 
+export type KpiDeltaLayout = "inline" | "below";
+
 export const CONSULTING_COLOR_TOKENS = Object.freeze([
   "canvas",
   "surface",
@@ -63,6 +65,55 @@ export const CONSULTING_COLOR_TOKENS = Object.freeze([
 
 export type ConsultingColorToken = (typeof CONSULTING_COLOR_TOKENS)[number];
 
+export const CONSULTING_TEXT_STYLES = Object.freeze([
+  "brandTitle",
+  "tracker",
+  "slideTitle",
+  "lead",
+  "moduleTitle",
+  "subtitle",
+  "body",
+  "mono",
+  "source",
+  "pageNumber",
+  "cardFooter",
+  "kpiLabel",
+  "kpiValue",
+  "kpiDelta",
+  "kpiNote",
+  "takeaway",
+  "tocHeader",
+  "tocNum",
+  "tocBody",
+  "tocPage",
+  "heroEyebrow",
+  "heroNumeral",
+  "heroTitleDisplay",
+  "heroTitleSection",
+  "heroSubtitle",
+  "heroByline",
+  "heroMetaLabel",
+  "heroMetaValue",
+  "heroNote",
+  "disclaimer",
+  "tableRegular",
+  "tableRegularHeader",
+  "tableRegularSection",
+  "tableRegularSubtotal",
+  "tableRegularTotal",
+  "tableSchedule",
+  "tableScheduleHeader",
+  "tableScheduleSection",
+  "tableScheduleSubtotal",
+  "tableScheduleTotal",
+] as const);
+
+export type ConsultingTextStyle = (typeof CONSULTING_TEXT_STYLES)[number];
+
+export const CONSULTING_TABLE_STYLES = Object.freeze(["regular", "schedule"] as const);
+
+export type ConsultingTableStyle = (typeof CONSULTING_TABLE_STYLES)[number];
+
 export interface ConsultingInsetsProfile {
   readonly chromeTopBottom: number;
   readonly chromeBotTop: number;
@@ -80,6 +131,7 @@ export interface ConsultingInsetsProfile {
 }
 
 export interface ConsultingGapsProfile {
+  readonly eyebrowToTitle: number;
   readonly titleToLead: number;
   readonly titleBelow: number;
   readonly moduleTitleToSubtitle: number;
@@ -153,7 +205,6 @@ export interface ConsultingFormatProfile {
   readonly dividedInsetY: number;
   readonly tintedCardPadding: number;
   readonly cardFooterMinGap: number;
-  readonly kpiDeltaSize: number;
   readonly insets: ConsultingInsetsProfile;
   readonly gaps: ConsultingGapsProfile;
   readonly listMarker: ConsultingListMarkerProfile;
@@ -184,7 +235,6 @@ const PROFILE_16X9: ConsultingFormatProfile = Object.freeze({
   dividedInsetY: 15,
   tintedCardPadding: 12,
   cardFooterMinGap: 9,
-  kpiDeltaSize: 9,
   insets: Object.freeze({
     chromeTopBottom: 6.75,
     chromeBotTop: 4.5,
@@ -203,6 +253,7 @@ const PROFILE_16X9: ConsultingFormatProfile = Object.freeze({
   // Inter-block gaps calibrated by subtracting Instrument Sans line-box half-leadings
   // from f12 Typst block/item spacings so vertical rhythm matches without spurious overflow.
   gaps: Object.freeze({
+    eyebrowToTitle: 3,
     titleToLead: 7.5,
     titleBelow: 7.5,
     moduleTitleToSubtitle: 1.5,
@@ -275,7 +326,6 @@ const PROFILE_4X5: ConsultingFormatProfile = Object.freeze({
   dividedInsetY: 15,
   tintedCardPadding: 12,
   cardFooterMinGap: 9,
-  kpiDeltaSize: 13,
   insets: Object.freeze({
     chromeTopBottom: 6.75,
     chromeBotTop: 6,
@@ -292,6 +342,7 @@ const PROFILE_4X5: ConsultingFormatProfile = Object.freeze({
     takeawayY: 10.5,
   }),
   gaps: Object.freeze({
+    eyebrowToTitle: 4,
     titleToLead: 5,
     titleBelow: 10,
     moduleTitleToSubtitle: 1.5,
@@ -365,10 +416,10 @@ export function formatUnknown(value: unknown): string {
   return Array.isArray(value) ? "[array]" : "[object]";
 }
 
-export function resolveFormatProfileAt(
-  format: ConsultingFormat = "16:9",
-  astPath = "format",
-): ConsultingFormatProfile {
+/**
+ * Resolves the calibrated geometry and spacing profile for `format` (defaults to `"16:9"`).
+ */
+export function resolveFormatProfile(format: ConsultingFormat = "16:9"): ConsultingFormatProfile {
   if (format === "16:9") {
     return CONSULTING_FORMATS["16:9"];
   }
@@ -378,13 +429,6 @@ export function resolveFormatProfileAt(
   throw new F10Error(
     "INVALID_VALUE",
     `invalid consulting format \`${formatUnknown(format)}\`: expected "16:9" or "4:5"`,
-    { astPath },
+    { astPath: "format" },
   );
-}
-
-/**
- * Resolves the calibrated geometry and spacing profile for `format` (defaults to `"16:9"`).
- */
-export function resolveFormatProfile(format: ConsultingFormat = "16:9"): ConsultingFormatProfile {
-  return resolveFormatProfileAt(format, "format");
 }

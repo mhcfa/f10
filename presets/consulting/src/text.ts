@@ -11,7 +11,7 @@ import {
   textRun,
   totalPages,
 } from "f10";
-import type { InlineSpec, InlinesInput, Maybe, SpanStyleSpec, TextAlign } from "f10";
+import type { InlineSpec, InlinesInput, Maybe, NodeSpec, SpanStyleSpec, TextAlign } from "f10";
 
 import type { TitleBandMode } from "./tokens.js";
 import { formatUnknown } from "./tokens.js";
@@ -21,17 +21,33 @@ const SIGNED_CURRENCY_RE = /([+-])\u2060?\$(?=\d)/g;
 const FISCAL_PERIOD_RE = /\b(FY|CY|Q[1-4]) ((?:19|20)\d{2}[A-Za-z]?)\b/g;
 const WHITESPACE_RE = /\s/u;
 
-const INLINE_TYPE_TAGS: ReadonlySet<string> = new Set([
-  "text",
-  "strong",
-  "emph",
-  "sup",
-  "link",
-  "span",
-  "pageNumber",
-  "totalPages",
-  "pageRef",
-]);
+const INLINE_TYPE_MAP: Readonly<Record<InlineSpec["type"], true>> = {
+  text: true,
+  strong: true,
+  emph: true,
+  sup: true,
+  link: true,
+  span: true,
+  pageNumber: true,
+  totalPages: true,
+  pageRef: true,
+};
+const INLINE_TYPE_TAGS: ReadonlySet<string> = new Set(Object.keys(INLINE_TYPE_MAP));
+
+const NODE_TYPE_MAP: Readonly<Record<NodeSpec["type"], true>> = {
+  box: true,
+  stack: true,
+  row: true,
+  grid: true,
+  layer: true,
+  text: true,
+  list: true,
+  table: true,
+  image: true,
+  chart: true,
+  rule: true,
+};
+const NODE_TYPE_TAGS: ReadonlySet<string> = new Set(Object.keys(NODE_TYPE_MAP));
 
 const SPAN_STYLE_KEYS: ReadonlySet<string> = new Set([
   "fontRole",
@@ -78,6 +94,13 @@ export function assertPlainRecord(value: unknown, astPath: string): object {
 
 export function getOwnProp(obj: object, key: string): unknown {
   return Object.hasOwn(obj, key) ? Reflect.get(obj, key) : undefined;
+}
+
+export function getOwnOption<T extends object, K extends keyof T>(
+  obj: T | undefined,
+  key: K,
+): T[K] | undefined {
+  return obj !== undefined && Object.hasOwn(obj, key) ? obj[key] : undefined;
 }
 
 export function defineDataProperty(target: object, key: string, value: unknown): void {
@@ -146,7 +169,31 @@ export function assertTitleBand(value: unknown, astPath: string): TitleBandMode 
 
 export function isInlineSpecCandidate(value: object): boolean {
   const tag = getOwnProp(value, "type");
-  return typeof tag === "string" && INLINE_TYPE_TAGS.has(tag);
+  if (typeof tag !== "string" || !INLINE_TYPE_TAGS.has(tag)) {
+    return false;
+  }
+  if (tag === "text") {
+    return (
+      Object.hasOwn(value, "text") &&
+      !Object.hasOwn(value, "textStyle") &&
+      !Object.hasOwn(value, "runs")
+    );
+  }
+  return true;
+}
+
+export function isNodeSpecCandidate(value: object): value is NodeSpec {
+  const tag = getOwnProp(value, "type");
+  if (typeof tag !== "string" || !NODE_TYPE_TAGS.has(tag)) {
+    return false;
+  }
+  if (tag === "text") {
+    return (
+      (Object.hasOwn(value, "textStyle") || Object.hasOwn(value, "runs")) &&
+      !Object.hasOwn(value, "text")
+    );
+  }
+  return true;
 }
 
 /**
@@ -345,6 +392,14 @@ function transformInline(raw: unknown, astPath: string, seen: Set<object>): Inli
     const tag = getOwnProp(raw, "type");
     switch (tag) {
       case "text": {
+        if (Object.hasOwn(raw, "textStyle") || Object.hasOwn(raw, "runs")) {
+          const detail = Object.hasOwn(raw, "text")
+            ? "cannot combine inline `text` with node `textStyle`/`runs`"
+            : "expected inline text run, got node property `textStyle`/`runs`";
+          throw new F10Error("INVALID_VALUE", `invalid text inline at \`${astPath}\`: ${detail}`, {
+            astPath,
+          });
+        }
         const content = getOwnProp(raw, "text");
         if (typeof content !== "string") {
           throw new F10Error(
@@ -419,6 +474,33 @@ export function normalizeFinancialInlines(input: unknown, astPath: string): read
  */
 export function applyFinancialInlines(input: InlinesInput): readonly InlineSpec[] {
   return normalizeFinancialInlines(input, "runs");
+}
+
+function replaceInlineRunSpacesWithNbsp(run: InlineSpec): InlineSpec {
+  switch (run.type) {
+    case "text":
+      return textRun(run.text.replaceAll(" ", "\u00A0"));
+    case "strong":
+      return strong(replaceInlineSpacesWithNbsp(run.runs));
+    case "emph":
+      return emph(replaceInlineSpacesWithNbsp(run.runs));
+    case "sup":
+      return sup(replaceInlineSpacesWithNbsp(run.runs));
+    case "link":
+      return link(run.href, replaceInlineSpacesWithNbsp(run.runs));
+    case "span":
+      return span(run.style, replaceInlineSpacesWithNbsp(run.runs));
+    case "pageNumber":
+    case "totalPages":
+    case "pageRef":
+      return run;
+    default:
+      return assertNever(run, "inline");
+  }
+}
+
+export function replaceInlineSpacesWithNbsp(runs: readonly InlineSpec[]): readonly InlineSpec[] {
+  return runs.map(replaceInlineRunSpacesWithNbsp);
 }
 
 export function inlineHasContent(run: InlineSpec): boolean {

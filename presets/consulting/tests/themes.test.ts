@@ -8,6 +8,7 @@ import { document, isF10Error, page, stack, text } from "f10";
 import type { ErrorCode, F10Error, ThemeSpec } from "f10";
 import { compile } from "f10/node";
 
+import type { ConsultingTableStyle, ConsultingTextStyle } from "../src/index.js";
 import {
   CONSULTING_COLOR_TOKENS,
   CONSULTING_DARK_16X9,
@@ -17,10 +18,13 @@ import {
   CONSULTING_LIGHT_16X9,
   CONSULTING_LIGHT_4X5,
   CONSULTING_LIGHT_COLORS,
+  CONSULTING_TABLE_STYLES,
+  CONSULTING_TEXT_STYLES,
   consultingThemes,
+  createConsulting,
   resolveFormatProfile,
 } from "../src/index.js";
-import { parseThemeJson } from "../src/themes.js";
+import { getKpiDeltaStyle, parseThemeJson } from "../src/themes.js";
 
 const PRESET_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const REPO_ROOT = resolve(PRESET_ROOT, "../..");
@@ -58,7 +62,7 @@ function expectF10Error(fn: () => unknown, code: ErrorCode, astPath?: string): F
   return caught;
 }
 
-describe("consulting canonical themes and format profiles (Scenario 2)", () => {
+describe("consulting canonical themes, style tokens, and format profiles (Scenarios 2 & 3)", () => {
   const themeCases: readonly (readonly [string, ThemeSpec, "16:9" | "4:5", "light" | "dark"])[] = [
     ["consulting-16x9-light.json", CONSULTING_LIGHT_16X9, "16:9", "light"],
     ["consulting-16x9-dark.json", CONSULTING_DARK_16X9, "16:9", "dark"],
@@ -83,13 +87,26 @@ describe("consulting canonical themes and format profiles (Scenario 2)", () => {
     }
   });
 
-  it("exposes exactly 26 semantic color tokens, 39 textStyles, 2 tableStyles, and chart tokens", () => {
+  it("exposes exactly 26 semantic color tokens, 40 textStyles, 2 tableStyles, and chart tokens", () => {
+    const sampleTextStyle: ConsultingTextStyle = "kpiDelta";
+    const sampleTableStyle: ConsultingTableStyle = "regular";
+    expect(sampleTextStyle).toBe("kpiDelta");
+    expect(sampleTableStyle).toBe("regular");
+
     expect(CONSULTING_COLOR_TOKENS).toHaveLength(26);
     expect(Object.keys(CONSULTING_LIGHT_COLORS)).toStrictEqual([...CONSULTING_COLOR_TOKENS]);
     expect(Object.keys(CONSULTING_DARK_COLORS)).toStrictEqual([...CONSULTING_COLOR_TOKENS]);
     expect(Object.isFrozen(CONSULTING_COLOR_TOKENS)).toBe(true);
     expect(Object.isFrozen(CONSULTING_LIGHT_COLORS)).toBe(true);
     expect(Object.isFrozen(CONSULTING_DARK_COLORS)).toBe(true);
+
+    expect(CONSULTING_TEXT_STYLES).toHaveLength(40);
+    expect(Object.isFrozen(CONSULTING_TEXT_STYLES)).toBe(true);
+    expect(CONSULTING_TEXT_STYLES.indexOf("kpiDelta")).toBe(
+      CONSULTING_TEXT_STYLES.indexOf("kpiValue") + 1,
+    );
+    expect(CONSULTING_TABLE_STYLES).toStrictEqual(["regular", "schedule"]);
+    expect(Object.isFrozen(CONSULTING_TABLE_STYLES)).toBe(true);
 
     expect(CONSULTING_DARK_COLORS.canvas).toBe("#171717");
     expect(CONSULTING_DARK_COLORS.surface).toBe("#262626");
@@ -106,10 +123,16 @@ describe("consulting canonical themes and format profiles (Scenario 2)", () => {
         sans: ["Instrument Sans"],
         mono: ["IBM Plex Mono"],
       });
-      expect(Object.keys(themeSpec.textStyles)).toHaveLength(39);
+      expect(Object.keys(themeSpec.textStyles)).toStrictEqual([...CONSULTING_TEXT_STYLES]);
+      expect(themeSpec.textStyles["kpiDelta"]).toStrictEqual(
+        format === "16:9"
+          ? { fontRole: "sans", size: 9, weight: 600, leading: 12, color: "muted", tnum: true }
+          : { fontRole: "sans", size: 13, weight: 600, leading: 17, color: "muted", tnum: true },
+      );
+      expect(getKpiDeltaStyle(format)).toStrictEqual(themeSpec.textStyles["kpiDelta"]);
       expect(themeSpec.textStyles["tableRegularSubtotal"]?.weight).toBe(600);
       expect(themeSpec.textStyles["tableScheduleSubtotal"]?.weight).toBe(600);
-      expect(Object.keys(themeSpec.tableStyles)).toStrictEqual(["regular", "schedule"]);
+      expect(Object.keys(themeSpec.tableStyles)).toStrictEqual([...CONSULTING_TABLE_STYLES]);
       expect(themeSpec.tableStyles["regular"]?.subtotalTextStyle).toBe("tableRegularSubtotal");
       expect(themeSpec.tableStyles["schedule"]?.subtotalTextStyle).toBe("tableScheduleSubtotal");
       expect(themeSpec.tableStyles["regular"]?.headerRowRule).toStrictEqual({
@@ -182,8 +205,29 @@ describe("consulting canonical themes and format profiles (Scenario 2)", () => {
     expect(portraitPair.light).toBe(CONSULTING_LIGHT_4X5);
     expect(portraitPair.dark).toBe(CONSULTING_DARK_4X5);
 
+    const nullProto: unknown = Object.create(null);
     expectF10Error(
       () => Reflect.apply(consultingThemes, undefined, ["A4"]),
+      "INVALID_VALUE",
+      "format",
+    );
+    expectF10Error(
+      () => Reflect.apply(createConsulting, undefined, ["A4"]),
+      "INVALID_VALUE",
+      "format",
+    );
+    expectF10Error(
+      () => Reflect.apply(createConsulting, undefined, [nullProto]),
+      "INVALID_VALUE",
+      "format",
+    );
+    expectF10Error(
+      () => Reflect.apply(createConsulting, undefined, [null]),
+      "INVALID_VALUE",
+      "format",
+    );
+    expectF10Error(
+      () => Reflect.apply(createConsulting, undefined, [16]),
       "INVALID_VALUE",
       "format",
     );
@@ -193,6 +237,8 @@ describe("consulting canonical themes and format profiles (Scenario 2)", () => {
     expect(Object.isFrozen(CONSULTING_FORMATS)).toBe(true);
 
     const wide = resolveFormatProfile("16:9");
+    expect(Object.hasOwn(wide, "kpiDeltaSize")).toBe(false);
+    expect(wide.gaps.eyebrowToTitle).toBe(3);
     expect(wide.pageWidth).toBe(960);
     expect(wide.pageHeight).toBe(540);
     expect(wide.pageWidth - 2 * wide.padX).toBe(wide.bodyWidth);
@@ -210,6 +256,8 @@ describe("consulting canonical themes and format profiles (Scenario 2)", () => {
     expect(wide.listMarker.numberIndent).toBe(18);
 
     const portrait = resolveFormatProfile("4:5");
+    expect(Object.hasOwn(portrait, "kpiDeltaSize")).toBe(false);
+    expect(portrait.gaps.eyebrowToTitle).toBe(4);
     expect(portrait.pageWidth).toBe(540);
     expect(portrait.pageHeight).toBe(675);
     expect(portrait.pageWidth - 2 * portrait.padX).toBe(portrait.bodyWidth);

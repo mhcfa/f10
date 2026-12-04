@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 
-import { chart, flex, isF10Error, timelineBars } from "f10";
-import type { BoxSpec, ErrorCode, GridSpec, NodeSpec, StackSpec } from "f10";
+import { box, chart, flex, isF10Error, row, text, textRun, timelineBars } from "f10";
+import type { BoxSpec, ErrorCode, GridSpec, NodeSpec, StackSpec, TextSpec } from "f10";
 import { compile } from "f10/node";
 
-import { consultingDocument, consultingPage, module, p, slideGrid } from "../src/index.js";
+import { createConsulting } from "../src/index.js";
+
+const c = createConsulting();
+const c45 = createConsulting("4:5");
 
 function expectF10Error(fn: () => unknown, code: ErrorCode, astPath?: string): void {
   let caught: unknown;
@@ -23,17 +26,12 @@ function expectF10Error(fn: () => unknown, code: ErrorCode, astPath?: string): v
   }
 }
 
-function unwrapGrid(node: NodeSpec): GridSpec {
-  if (node.type === "box" && node.child?.type === "grid") {
-    return node.child;
+function expectGrid(node: NodeSpec): GridSpec {
+  expect(node.type).toBe("grid");
+  if (node.type !== "grid") {
+    throw new Error(`expected GridSpec directly from slideGrid, got ${node.type}`);
   }
-  if (node.type === "stack") {
-    const last = node.children[node.children.length - 1]?.node;
-    if (last?.type === "grid") {
-      return last;
-    }
-  }
-  throw new Error(`expected GridSpec inside slideGrid output, got ${node.type}`);
+  return node;
 }
 
 function expectBox(node: NodeSpec | undefined): BoxSpec {
@@ -52,32 +50,41 @@ function expectStack(node: NodeSpec | undefined): StackSpec {
   return node;
 }
 
+function expectText(node: NodeSpec | undefined): TextSpec {
+  expect(node?.type).toBe("text");
+  if (node?.type !== "text") {
+    throw new Error(`expected TextSpec, got ${String(node?.type)}`);
+  }
+  return node;
+}
+
 function buildSparseGrid(dividers: "both" | "vertical" | "horizontal" | "none"): GridSpec {
-  return unwrapGrid(
-    slideGrid({ dividers, hairline: { weight: 0.75, color: "borderStrong", style: "dashed" } }, [
-      module({ span: "6x3", col: 0, row: 0 }, p("TL")),
-      module({ span: "6x3", col: 6, row: 0 }, p("TR")),
-      module({ span: "6x3", col: 0, row: 3 }, p("BL")),
+  return expectGrid(
+    c.slideGrid({ dividers, hairline: { weight: 0.75, color: "borderStrong", style: "dashed" } }, [
+      c.module({ span: "6x3", col: 0, row: 0 }, c.p("TL")),
+      c.module({ span: "6x3", col: 6, row: 0 }, c.p("TR")),
+      c.module({ span: "6x3", col: 0, row: 3 }, c.p("BL")),
       // Bottom-right (6,3,6,3) intentionally empty.
     ]),
   );
 }
 
-describe("slideGrid auto-flow packing and single-side-owned hairlines (Scenario 4)", () => {
-  it("packs 4x5 x 3 + 12x1 in row flow with exact 0-based rects, single-side strokes, and insets", () => {
-    const node = slideGrid([
-      module({ span: "4x5" }, p("A")),
-      module({ span: "4x5" }, p("B")),
-      module({ span: "4x5" }, p("C")),
-      module({ span: "12x1" }, p("Footer band")),
+describe("slideGrid auto-flow packing and single-side-owned hairlines", () => {
+  it("returns grid NodeSpec directly with exact 0-based rects, single-side strokes, and insets", () => {
+    const node = c.slideGrid({ label: "main-grid" }, [
+      c.module({ span: "4x5" }, c.p("A")),
+      c.module({ span: "4x5" }, c.p("B")),
+      c.module({ span: "4x5" }, c.p("C")),
+      c.module({ span: "12x1" }, c.p("Footer band")),
     ]);
-    const g = unwrapGrid(node);
+    const g = expectGrid(node);
+    expect(g.label).toBe("main-grid");
     expect(g.colGap).toBe(0);
     expect(g.rowGap).toBe(0);
     expect(g.columns).toHaveLength(12);
     expect(g.rows).toHaveLength(6);
 
-    const rects = g.children.map((c) => [c.col, c.row, c.colSpan, c.rowSpan]);
+    const rects = g.children.map((item) => [item.col, item.row, item.colSpan, item.rowSpan]);
     expect(rects).toStrictEqual([
       [0, 0, 4, 5],
       [4, 0, 4, 5],
@@ -86,30 +93,32 @@ describe("slideGrid auto-flow packing and single-side-owned hairlines (Scenario 
     ]);
 
     const side = { weight: 0.5, color: "borderLight" };
-    const [a, b, c, d] = g.children.map((item) => expectBox(item.node));
+    const [a, b, modC, d] = g.children.map((item) => expectBox(item.node));
 
     // Only right/bottom strokes, never top/left, never outer grid boundary.
     expect(a?.stroke).toStrictEqual({ right: side, bottom: side });
     expect(b?.stroke).toStrictEqual({ right: side, bottom: side });
-    expect(c?.stroke).toStrictEqual({ bottom: side });
+    expect(modC?.stroke).toStrictEqual({ bottom: side });
     expect(d?.stroke).toBeUndefined();
 
     // Divided insets 16.5pt horizontal / 15pt vertical; outer edges flush (0/3/4.5 floor).
     expect(a?.padding).toStrictEqual({ top: 3, right: 16.5, bottom: 15, left: 0 });
     expect(b?.padding).toStrictEqual({ top: 3, right: 16.5, bottom: 15, left: 16.5 });
-    expect(c?.padding).toStrictEqual({ top: 3, right: 0, bottom: 15, left: 16.5 });
+    expect(modC?.padding).toStrictEqual({ top: 3, right: 0, bottom: 15, left: 16.5 });
     expect(d?.padding).toStrictEqual({ top: 15, right: 0, bottom: 4.5, left: 0 });
   });
 
   it("tiles asymmetric 7x4 + 5x6 + 7x2 and column-flow 6x3 x 4 layouts", () => {
-    const asym = unwrapGrid(
-      slideGrid([
-        module({ span: "7x4" }, p("Main")),
-        module({ span: "5x6" }, p("Sidebar")),
-        module({ span: { colSpan: 7, rowSpan: 2 } }, p("Bottom")),
+    const asym = expectGrid(
+      c.slideGrid([
+        c.module({ span: "7x4" }, c.p("Main")),
+        c.module({ span: "5x6" }, c.p("Sidebar")),
+        c.module({ span: { colSpan: 7, rowSpan: 2 } }, c.p("Bottom")),
       ]),
     );
-    expect(asym.children.map((c) => [c.col, c.row, c.colSpan, c.rowSpan])).toStrictEqual([
+    expect(
+      asym.children.map((item) => [item.col, item.row, item.colSpan, item.rowSpan]),
+    ).toStrictEqual([
       [0, 0, 7, 4],
       [7, 0, 5, 6],
       [0, 4, 7, 2],
@@ -119,15 +128,17 @@ describe("slideGrid auto-flow packing and single-side-owned hairlines (Scenario 
     expect(expectBox(asym.children[1]?.node).stroke).toBeUndefined();
     expect(expectBox(asym.children[2]?.node).stroke).toStrictEqual({ right: side });
 
-    const colFlow = unwrapGrid(
-      slideGrid({ flow: "col" }, [
-        module({ span: "6x3" }, p("1")),
-        module({ span: "6x3" }, p("2")),
-        module({ span: "6x3" }, p("3")),
-        module({ span: "6x3" }, p("4")),
+    const colFlow = expectGrid(
+      c.slideGrid({ flow: "col" }, [
+        c.module({ span: "6x3" }, c.p("1")),
+        c.module({ span: "6x3" }, c.p("2")),
+        c.module({ span: "6x3" }, c.p("3")),
+        c.module({ span: "6x3" }, c.p("4")),
       ]),
     );
-    expect(colFlow.children.map((c) => [c.col, c.row, c.colSpan, c.rowSpan])).toStrictEqual([
+    expect(
+      colFlow.children.map((item) => [item.col, item.row, item.colSpan, item.rowSpan]),
+    ).toStrictEqual([
       [0, 0, 6, 3],
       [0, 3, 6, 3],
       [6, 0, 6, 3],
@@ -136,47 +147,55 @@ describe("slideGrid auto-flow packing and single-side-owned hairlines (Scenario 
   });
 
   it("packs in 3 passes: fully pinned -> partially pinned -> unpinned", () => {
-    const g = unwrapGrid(
-      slideGrid([
-        module({ span: "6x6" }, p("Auto flows right")),
-        module({ span: "6x6", col: 0, row: 0 }, p("Pinned left")),
+    const g = expectGrid(
+      c.slideGrid([
+        c.module({ span: "6x6" }, c.p("Auto flows right")),
+        c.module({ span: "6x6", col: 0, row: 0 }, c.p("Pinned left")),
       ]),
     );
-    expect(g.children.map((c) => [c.col, c.row, c.colSpan, c.rowSpan])).toStrictEqual([
+    expect(
+      g.children.map((item) => [item.col, item.row, item.colSpan, item.rowSpan]),
+    ).toStrictEqual([
       [6, 0, 6, 6],
       [0, 0, 6, 6],
     ]);
 
-    const rowPartial = unwrapGrid(
-      slideGrid([
-        module({ span: "12x3" }, p("Unpinned flows below")),
-        module({ span: "12x3", row: 0 }, p("Row-pinned top")),
+    const rowPartial = expectGrid(
+      c.slideGrid([
+        c.module({ span: "12x3" }, c.p("Unpinned flows below")),
+        c.module({ span: "12x3", row: 0 }, c.p("Row-pinned top")),
       ]),
     );
-    expect(rowPartial.children.map((c) => [c.col, c.row, c.colSpan, c.rowSpan])).toStrictEqual([
+    expect(
+      rowPartial.children.map((item) => [item.col, item.row, item.colSpan, item.rowSpan]),
+    ).toStrictEqual([
       [0, 3, 12, 3],
       [0, 0, 12, 3],
     ]);
 
-    const colPartial = unwrapGrid(
-      slideGrid([
-        module({ span: "6x6" }, p("Unpinned flows right")),
-        module({ span: "6x6", col: 0 }, p("Col-pinned left")),
+    const colPartial = expectGrid(
+      c.slideGrid([
+        c.module({ span: "6x6" }, c.p("Unpinned flows right")),
+        c.module({ span: "6x6", col: 0 }, c.p("Col-pinned left")),
       ]),
     );
-    expect(colPartial.children.map((c) => [c.col, c.row, c.colSpan, c.rowSpan])).toStrictEqual([
+    expect(
+      colPartial.children.map((item) => [item.col, item.row, item.colSpan, item.rowSpan]),
+    ).toStrictEqual([
       [6, 0, 6, 6],
       [0, 0, 6, 6],
     ]);
 
-    const allThreeTiers = unwrapGrid(
-      slideGrid([
-        module({ span: "4x3" }, p("Unpinned")),
-        module({ span: "4x3", row: 0 }, p("Partial row 0")),
-        module({ span: "4x3", col: 0, row: 0 }, p("Fully pinned (0,0)")),
+    const allThreeTiers = expectGrid(
+      c.slideGrid([
+        c.module({ span: "4x3" }, c.p("Unpinned")),
+        c.module({ span: "4x3", row: 0 }, c.p("Partial row 0")),
+        c.module({ span: "4x3", col: 0, row: 0 }, c.p("Fully pinned (0,0)")),
       ]),
     );
-    expect(allThreeTiers.children.map((c) => [c.col, c.row, c.colSpan, c.rowSpan])).toStrictEqual([
+    expect(
+      allThreeTiers.children.map((item) => [item.col, item.row, item.colSpan, item.rowSpan]),
+    ).toStrictEqual([
       [8, 0, 4, 3],
       [4, 0, 4, 3],
       [0, 0, 4, 3],
@@ -220,10 +239,10 @@ describe("slideGrid auto-flow packing and single-side-owned hairlines (Scenario 
     });
   });
 
-  it("propagates slideGrid format to modules omitting format and defaults omitted span to full grid", () => {
-    const g = unwrapGrid(
-      slideGrid({ format: "4:5", cols: 4, rows: 2 }, [
-        module({ title: "Heading" }, [p("One"), p("Two")]),
+  it("applies bound 4:5 kit profile to modules automatically and defaults omitted span to full grid", () => {
+    const g = expectGrid(
+      c45.slideGrid({ cols: 4, rows: 2 }, [
+        c45.module({ title: "Heading" }, [c45.p("One"), c45.p("Two")]),
       ]),
     );
     expect(g.children[0]?.colSpan).toBe(4);
@@ -235,14 +254,17 @@ describe("slideGrid auto-flow packing and single-side-owned hairlines (Scenario 
   });
 });
 
-describe("scoped theme / fill hairline isolation (Scenario 5)", () => {
+describe("scoped theme / fill hairline isolation", () => {
   it("isolates hairline stroke on an outer theme-less box and applies tintedCardPadding inside", () => {
-    const gridBody = slideGrid({ title: "Scoped card demo" }, [
-      module({ span: "4x6", theme: "dark", fill: "canvas", label: "dark-mod" }, p("Dark insight")),
-      module({ span: "4x6", fill: "surface", padding: 18 }, p("Custom pad")),
-      module({ span: "4x6" }, p("Plain neighbor")),
+    const gridBody = c.slideGrid([
+      c.module(
+        { span: "4x6", theme: "dark", fill: "canvas", label: "dark-mod" },
+        c.p("Dark insight"),
+      ),
+      c.module({ span: "4x6", fill: "surface", padding: 18 }, c.p("Custom pad")),
+      c.module({ span: "4x6" }, c.p("Plain neighbor")),
     ]);
-    const g = unwrapGrid(gridBody);
+    const g = expectGrid(gridBody);
 
     // Module 0: dark scoped theme + fill -> outer box owns hairline without theme/fill.
     const darkOuter = expectBox(g.children[0]?.node);
@@ -267,7 +289,9 @@ describe("scoped theme / fill hairline isolation (Scenario 5)", () => {
     expect(plainBox.child?.type).toBe("stack");
     expect(plainBox.stroke).toBeUndefined();
 
-    const compiled = compile(consultingDocument({ pages: [consultingPage({}, gridBody)] }));
+    const compiled = compile(
+      c.document({ pages: [c.page({ title: "Scoped card demo" }, gridBody)] }),
+    );
     try {
       expect(compiled.diagnostics()).toStrictEqual([]);
       expect(compiled.summary().canEmitPdf).toBe(true);
@@ -278,12 +302,12 @@ describe("scoped theme / fill hairline isolation (Scenario 5)", () => {
   });
 
   it("emits a single box for tinted or themed modules when no hairline stroke is owned", () => {
-    const rightmost = unwrapGrid(
-      slideGrid([
-        module({ span: "6x6" }, p("Left plain")),
-        module(
+    const rightmost = expectGrid(
+      c.slideGrid([
+        c.module({ span: "6x6" }, c.p("Left plain")),
+        c.module(
           { span: "6x6", theme: "dark", fill: "canvas", label: "dark-right" },
-          p("Right dark"),
+          c.p("Right dark"),
         ),
       ]),
     );
@@ -295,10 +319,10 @@ describe("scoped theme / fill hairline isolation (Scenario 5)", () => {
     expect(darkRight.stroke).toBeUndefined();
     expect(darkRight.child?.type).toBe("stack");
 
-    const noDividers = unwrapGrid(
-      slideGrid({ dividers: "none" }, [
-        module({ span: "6x6", fill: "surface", label: "tinted-left" }, p("Tinted")),
-        module({ span: "6x6" }, p("Right")),
+    const noDividers = expectGrid(
+      c.slideGrid({ dividers: "none" }, [
+        c.module({ span: "6x6", fill: "surface", label: "tinted-left" }, c.p("Tinted")),
+        c.module({ span: "6x6" }, c.p("Right")),
       ]),
     );
     const tintedLeft = expectBox(noDividers.children[0]?.node);
@@ -309,165 +333,225 @@ describe("scoped theme / fill hairline isolation (Scenario 5)", () => {
   });
 });
 
-describe("slideGrid validation failures (Scenario 6)", () => {
+describe("slideGrid validation failures", () => {
   it("throws structured F10Error with astPath for every invalid grid or module input", () => {
-    expectF10Error(() => slideGrid([]), "INVALID_VALUE", "modules");
-    expectF10Error(() => slideGrid([null, false, undefined]), "INVALID_VALUE", "modules");
+    expectF10Error(() => c.slideGrid([]), "INVALID_VALUE", "modules");
+    expectF10Error(() => c.slideGrid([null, false, undefined]), "INVALID_VALUE", "modules");
+    expectF10Error(() => c.module({ span: "0x3" }), "INVALID_VALUE", "span");
     expectF10Error(
-      () => slideGrid({ lead: "Missing title" }, [module({}, p("x"))]),
-      "INVALID_VALUE",
-      "lead",
-    );
-    expectF10Error(() => module({ span: "0x3" }), "INVALID_VALUE", "span");
-    expectF10Error(
-      () => Reflect.apply(module, undefined, [{ span: "04x2" }]),
+      () => Reflect.apply(c.module, undefined, [{ span: "04x2" }]),
       "INVALID_VALUE",
       "span",
     );
     expectF10Error(
-      () => Reflect.apply(module, undefined, [{ span: "abc" }]),
+      () => Reflect.apply(c.module, undefined, [{ span: "abc" }]),
       "INVALID_VALUE",
       "span",
     );
     expectF10Error(
-      () => module({ span: { colSpan: 0, rowSpan: 2 } }),
+      () => c.module({ span: { colSpan: 0, rowSpan: 2 } }),
       "INVALID_VALUE",
       "span.colSpan",
     );
     expectF10Error(
-      () => module({ span: { colSpan: 1e20, rowSpan: 1 } }),
+      () => c.module({ span: { colSpan: 1e20, rowSpan: 1 } }),
       "INVALID_VALUE",
       "span.colSpan",
     );
     expectF10Error(
-      () => Reflect.apply(module, undefined, [{ span: "100000000000000000000x1" }]),
+      () => Reflect.apply(c.module, undefined, [{ span: "100000000000000000000x1" }]),
       "INVALID_VALUE",
       "span",
     );
-    expectF10Error(() => module({ col: 1e20 }), "INVALID_VALUE", "col");
-    expectF10Error(() => slideGrid([module({ span: "13x2" })]), "INVALID_GRID", "modules[0].span");
-    expectF10Error(() => slideGrid([module({ span: "4x7" })]), "INVALID_GRID", "modules[0].span");
-    expectF10Error(() => module({ col: -1 }), "INVALID_VALUE", "col");
-    expectF10Error(() => module({ row: 1.5 }), "INVALID_VALUE", "row");
-    expectF10Error(() => module({ col: Number.NaN }), "INVALID_VALUE", "col");
+    expectF10Error(() => c.module({ col: 1e20 }), "INVALID_VALUE", "col");
     expectF10Error(
-      () => slideGrid([module({ span: "4x2", col: 9, row: 0 })]),
+      () => c.slideGrid([c.module({ span: "13x2" })]),
+      "INVALID_GRID",
+      "modules[0].span",
+    );
+    expectF10Error(
+      () => c.slideGrid([c.module({ span: "4x7" })]),
+      "INVALID_GRID",
+      "modules[0].span",
+    );
+    expectF10Error(() => c.module({ col: -1 }), "INVALID_VALUE", "col");
+    expectF10Error(() => c.module({ row: 1.5 }), "INVALID_VALUE", "row");
+    expectF10Error(() => c.module({ col: Number.NaN }), "INVALID_VALUE", "col");
+    expectF10Error(
+      () => c.slideGrid([c.module({ span: "4x2", col: 9, row: 0 })]),
       "INVALID_GRID",
       "modules[0].col",
     );
     expectF10Error(
-      () => slideGrid([module({ span: "4x3", col: 0, row: 4 })]),
+      () => c.slideGrid([c.module({ span: "4x3", col: 0, row: 4 })]),
       "INVALID_GRID",
       "modules[0].row",
     );
     expectF10Error(
       () =>
-        slideGrid([
-          module({ span: "6x6", col: 0, row: 0 }),
-          module({ span: "6x6", col: 3, row: 0 }),
+        c.slideGrid([
+          c.module({ span: "6x6", col: 0, row: 0 }),
+          c.module({ span: "6x6", col: 3, row: 0 }),
         ]),
       "INVALID_GRID",
       "modules[1]",
     );
     expectF10Error(
-      () => slideGrid([module({ span: "8x6" }), module({ span: "5x6" })]),
+      () => c.slideGrid([c.module({ span: "8x6" }), c.module({ span: "5x6" })]),
       "INVALID_GRID",
       "modules[1]",
     );
-    expectF10Error(() => slideGrid({ cols: 0 }, [module({})]), "INVALID_VALUE", "cols");
-    expectF10Error(() => slideGrid({ rows: 65 }, [module({})]), "INVALID_VALUE", "rows");
+    expectF10Error(() => c.slideGrid({ cols: 0 }, [c.module({})]), "INVALID_VALUE", "cols");
+    expectF10Error(() => c.slideGrid({ rows: 65 }, [c.module({})]), "INVALID_VALUE", "rows");
     expectF10Error(
-      () => slideGrid({ hairline: { weight: 0 } }, [module({})]),
+      () => c.slideGrid({ hairline: { weight: 0 } }, [c.module({})]),
       "INVALID_VALUE",
       "hairline.weight",
     );
-    expectF10Error(() => module({ gap: -2 }), "INVALID_VALUE", "gap");
+    expectF10Error(() => c.module({ gap: -2 }), "INVALID_VALUE", "gap");
+    expectF10Error(() => c.module({ tag: "   " }), "INVALID_VALUE", "tag");
+    expectF10Error(() => c.module({ footer: "   " }), "INVALID_VALUE", "footer");
+    expectF10Error(
+      () => Reflect.apply(c.module, undefined, [{ footer: { foo: 1 } }]),
+      "INVALID_VALUE",
+      "footer",
+    );
+    expectF10Error(
+      () =>
+        Reflect.apply(c.module, undefined, [
+          { footer: { type: "text", text: "hybrid", textStyle: "cardFooter" } },
+        ]),
+      "INVALID_VALUE",
+      "footer.type",
+    );
+    expectF10Error(
+      () =>
+        Reflect.apply(c.module, undefined, [
+          { footer: [{ type: "text", text: "hybrid", textStyle: "cardFooter" }] },
+        ]),
+      "INVALID_VALUE",
+      "footer[0]",
+    );
+    expectF10Error(
+      () => Reflect.apply(c.module, undefined, [{ footer: { type: "sticker", text: "bad" } }]),
+      "INVALID_VALUE",
+      "footer.type",
+    );
 
     // Malformed runtime FlexItemSpec and forged GridModule records fail fast with F10Error.
     expectF10Error(
-      () => Reflect.apply(module, undefined, [{}, { node: p("x"), size: null }]),
+      () => Reflect.apply(c.module, undefined, [{}, { node: c.p("x"), size: null }]),
       "INVALID_VALUE",
       "body.size",
     );
     expectF10Error(
-      () => Reflect.apply(module, undefined, [{}, { node: null, size: { type: "auto" } }]),
+      () => Reflect.apply(c.module, undefined, [{}, { node: null, size: { type: "auto" } }]),
       "INVALID_VALUE",
       "body.node",
     );
     expectF10Error(
-      () => Reflect.apply(module, undefined, [{}, { node: p("x"), size: { type: "bogus" } }]),
+      () => Reflect.apply(c.module, undefined, [{}, { node: c.p("x"), size: { type: "bogus" } }]),
       "INVALID_VALUE",
       "body.size.type",
     );
     expectF10Error(
       () =>
-        Reflect.apply(module, undefined, [
+        Reflect.apply(c.module, undefined, [
           {},
-          { node: p("x"), size: { type: "flex", weight: "1" } },
+          { node: c.p("x"), size: { type: "flex", weight: "1" } },
         ]),
       "INVALID_VALUE",
       "body.size.weight",
     );
     expectF10Error(
-      () => Reflect.apply(slideGrid, undefined, [[{ type: "consultingModule", body: [123] }]]),
+      () => Reflect.apply(c.slideGrid, undefined, [[{ type: "consultingModule", body: [123] }]]),
       "INVALID_VALUE",
       "modules[0].body[0]",
     );
     expectF10Error(
       () =>
-        Reflect.apply(slideGrid, undefined, [[{ type: "consultingModule", body: [], gap: -1 }]]),
+        Reflect.apply(c.slideGrid, undefined, [[{ type: "consultingModule", body: [], gap: -1 }]]),
       "INVALID_VALUE",
       "modules[0].gap",
     );
     expectF10Error(
       () =>
-        Reflect.apply(slideGrid, undefined, [
-          [{ type: "consultingModule", body: [], format: "9:9" }],
+        Reflect.apply(c.slideGrid, undefined, [[{ type: "consultingModule", body: [], tag: "" }]]),
+      "INVALID_VALUE",
+      "modules[0].tag",
+    );
+    expectF10Error(
+      () =>
+        Reflect.apply(c.slideGrid, undefined, [
+          [
+            {
+              type: "consultingModule",
+              body: [],
+              footer: { type: "text", text: "x", textStyle: "cardFooter" },
+            },
+          ],
         ]),
       "INVALID_VALUE",
-      "modules[0].format",
+      "modules[0].footer.type",
     );
     const nullProto: unknown = Object.create(null);
     expectF10Error(
-      () => Reflect.apply(slideGrid, undefined, [{ flow: nullProto }, [module({})]]),
+      () => Reflect.apply(c.slideGrid, undefined, [{ flow: nullProto }, [c.module({})]]),
       "INVALID_VALUE",
       "flow",
     );
     expectF10Error(
-      () => Reflect.apply(slideGrid, undefined, [{ dividers: nullProto }, [module({})]]),
+      () => Reflect.apply(c.slideGrid, undefined, [{ dividers: nullProto }, [c.module({})]]),
       "INVALID_VALUE",
       "dividers",
     );
+
+    // Inherited prototype `fill`/`theme`/`padding`/`label` on module() options are ignored.
+    const inheritedModOpts: unknown = Object.create({
+      fill: "surface",
+      theme: "dark",
+      padding: 20,
+      label: "polluted",
+    });
+    const parsedMod: unknown = Reflect.apply(c.module, undefined, [inheritedModOpts]);
+    expect(parsedMod).toStrictEqual({
+      type: "consultingModule",
+      body: [],
+    });
+
+    // Inherited prototype options on slideGrid() are ignored.
+    const inheritedGridOpts: unknown = Object.create({ label: "polluted", cols: 4 });
+    const parsedGrid: unknown = Reflect.apply(c.slideGrid, undefined, [
+      inheritedGridOpts,
+      [c.module({})],
+    ]);
+    expect(typeof parsedGrid === "object" && parsedGrid !== null).toBe(true);
+    if (typeof parsedGrid === "object" && parsedGrid !== null) {
+      expect(Reflect.get(parsedGrid, "label")).toBeUndefined();
+      const cols: unknown = Reflect.get(parsedGrid, "columns");
+      expect(Array.isArray(cols) && cols.length).toBe(12);
+    }
   });
 });
 
-describe("titleBand modes and module footer anchoring (Scenarios 7 & 9)", () => {
-  it("holds fixed 85.5pt (16:9) and 150pt (4:5) titleBand, shrinks under auto, and reclaims full height when unheaded", () => {
-    const oneLine = slideGrid(
-      { title: "Short title", lead: "Single lead line.", label: "fixed-1" },
-      [module({}, p("Body"))],
-    );
-    const twoLine = slideGrid(
-      {
-        title:
-          "Global enterprise cloud revenue accelerated strongly across North America, EMEA, and APAC regions while disciplined cost controls drove sustainable operating leverage in FY 2026E",
-        lead: "Single lead line.",
-        label: "fixed-2",
-      },
-      [module({}, p("Body"))],
-    );
-    const autoHead = slideGrid({ title: "Short title", titleBand: "auto", label: "auto-1" }, [
-      module({}, p("Body")),
-    ]);
-    const unheaded = slideGrid({ label: "unheaded-1" }, [module({}, p("Body"))]);
-
+describe("page titleBand, module.tag, and module.footer (Scenarios 4 & 8)", () => {
+  it("holds fixed 85.5pt (16:9) and 150pt (4:5) titleBand, shrinks under auto, and gives full containerHeight when unheaded", () => {
+    const body = () => c.slideGrid([c.module({}, c.p("Body"))]);
     const wideCompiled = compile(
-      consultingDocument({
+      c.document({
         pages: [
-          consultingPage({}, oneLine),
-          consultingPage({}, twoLine),
-          consultingPage({}, autoHead),
-          consultingPage({}, unheaded),
+          c.page({ title: "Short title", lead: "Single lead line.", label: "fixed-1" }, body()),
+          c.page(
+            {
+              title:
+                "Global enterprise cloud revenue accelerated strongly across North America, EMEA, and APAC regions while disciplined cost controls drove sustainable operating leverage in FY 2026E",
+              lead: "Single lead line.",
+              label: "fixed-2",
+            },
+            body(),
+          ),
+          c.page({ title: "Short title", titleBand: "auto", label: "auto-1" }, body()),
+          c.page({ label: "unheaded-1" }, body()),
         ],
       }),
     );
@@ -487,40 +571,31 @@ describe("titleBand modes and module footer anchoring (Scenarios 7 & 9)", () => 
       expect(md2).toContain("900x387pt");
       // Auto header shrinks to 10.5 (titleTop) + 22 (1 line slideTitle) = 32.5pt.
       expect(md3).toContain("900x32.5pt");
-      // Unheaded grid gets exact 472.5 - 10.5 = 462pt.
-      expect(md4).toContain("900x462pt");
+      // Unheaded grid receives full containerHeight 472.5pt (zero wrapper top inset).
+      expect(md4).toContain("900x472.5pt");
     } finally {
       wideCompiled.dispose();
     }
 
     const portraitCompiled = compile(
-      consultingDocument({
-        format: "4:5",
+      c45.document({
         pages: [
-          consultingPage(
-            { format: "4:5" },
-            slideGrid({ format: "4:5", title: "Portrait fixed", lead: "Lead sentence." }, [
-              module({}, p("A")),
-            ]),
+          c45.page(
+            { title: "Portrait fixed", lead: "Lead sentence." },
+            c45.slideGrid([c45.module({}, c45.p("A"))]),
           ),
-          consultingPage(
-            { format: "4:5" },
-            slideGrid(
-              {
-                format: "4:5",
-                title: "Enterprise software revenue accelerated strongly",
-                lead: "Lead sentence.",
-              },
-              [module({}, p("B"))],
-            ),
+          c45.page(
+            {
+              title: "Enterprise software revenue accelerated strongly",
+              lead: "Lead sentence.",
+            },
+            c45.slideGrid([c45.module({}, c45.p("B"))]),
           ),
-          consultingPage(
-            { format: "4:5" },
-            slideGrid({ format: "4:5", title: "Portrait auto", titleBand: "auto" }, [
-              module({}, p("C")),
-            ]),
+          c45.page(
+            { title: "Portrait auto", titleBand: "auto" },
+            c45.slideGrid([c45.module({}, c45.p("C"))]),
           ),
-          consultingPage({ format: "4:5" }, slideGrid({ format: "4:5" }, [module({}, p("D"))])),
+          c45.page({}, c45.slideGrid([c45.module({}, c45.p("D"))])),
         ],
       }),
     );
@@ -539,13 +614,62 @@ describe("titleBand modes and module footer anchoring (Scenarios 7 & 9)", () => 
       // Auto header shrinks to 15 (titleTop) + 30.75 (1 line slideTitle) = 45.75pt (printed as 45.8pt).
       expect(mdAuto).toContain("468x45.8pt");
       expect(mdAuto).toContain("468x535.3pt");
-      expect(mdFull).toContain("468x576pt");
+      // Unheaded portrait grid receives full containerHeight 591pt.
+      expect(mdFull).toContain("468x591pt");
     } finally {
       portraitCompiled.dispose();
     }
   });
 
-  it("adds spring(1) before module.footer for all-auto prose and omits spring(1) when a flex child exists", () => {
+  it("renders module.tag uppercased with financial rules and calibrated gaps (Scenario 8)", () => {
+    const g16 = expectGrid(
+      c.slideGrid([
+        c.module({ span: "4x6", tag: "exhibit 1 · fy 2026e $/sh", title: "Title" }, c.p("Body")),
+        c.module({ span: "4x6", tag: "exhibit 2", subtitle: "Subtitle only" }, c.p("Body")),
+        c.module({ span: "4x6", tag: "exhibit 3" }, c.p("Body only")),
+      ]),
+    );
+    const s0 = expectStack(expectBox(g16.children[0]?.node).child);
+    const tag0 = expectText(s0.children[0]?.node);
+    expect(tag0.textStyle).toBe("tracker");
+    expect(tag0.runs).toStrictEqual([
+      { type: "text", text: "EXHIBIT 1 · FY\u00A02026E $\u2060/\u2060SH" },
+    ]);
+    // exhibitHeader = 2pt before title
+    expect(expectBox(s0.children[1]?.node).height).toBe(2);
+    expect(expectText(s0.children[2]?.node).textStyle).toBe("moduleTitle");
+
+    const s1 = expectStack(expectBox(g16.children[1]?.node).child);
+    // moduleTitleToSubtitle = 1.5pt before subtitle alone
+    expect(expectBox(s1.children[1]?.node).height).toBe(1.5);
+    expect(expectText(s1.children[2]?.node).textStyle).toBe("subtitle");
+
+    const s2 = expectStack(expectBox(g16.children[2]?.node).child);
+    // moduleTitleToBody = 12.5pt before body alone
+    expect(expectBox(s2.children[1]?.node).height).toBe(12.5);
+
+    const g45 = expectGrid(
+      c45.slideGrid([
+        c45.module({ span: "12x3", tag: "exhibit a", title: "Portrait title" }, c45.p("Body")),
+        c45.module({ span: "12x3", tag: "exhibit b" }, c45.p("Body")),
+      ]),
+    );
+    expect(
+      expectBox(expectStack(expectBox(g45.children[0]?.node).child).children[1]?.node).height,
+    ).toBe(2.5);
+    expect(
+      expectBox(expectStack(expectBox(g45.children[1]?.node).child).children[1]?.node).height,
+    ).toBe(6.5);
+
+    const compiled = compile(c.document({ pages: [c.page({ title: "Tags" }, g16)] }));
+    try {
+      expect(compiled.diagnostics()).toStrictEqual([]);
+    } finally {
+      compiled.dispose();
+    }
+  });
+
+  it("supports inline and NodeSpec module.footer with conditional spring(1) anchoring (Scenario 8)", () => {
     const barChart = chart(
       timelineBars({
         categories: ["FY23", "FY24", "FY25", "FY26E"],
@@ -555,26 +679,56 @@ describe("titleBand modes and module footer anchoring (Scenarios 7 & 9)", () => 
       }),
     );
 
-    const body = slideGrid({ title: "Footer anchoring" }, [
-      module({ span: "6x6", title: "Prose", footer: "Implication: steady margin expansion." }, [
-        p("All-auto paragraph content."),
+    const legendRow = row({ gap: 8, valign: "center", label: "legend-footer" }, [
+      box({ width: 6, height: 6, fill: "actual" }),
+      text("cardFooter", "Actual"),
+      box({ width: 6, height: 6, fill: "forecast" }),
+      text("cardFooter", "Forecast"),
+    ]);
+
+    const body = c.slideGrid([
+      c.module({ span: "4x6", title: "Prose", footer: textRun("Inline textRun footer.") }, [
+        c.p("All-auto paragraph content."),
       ]),
-      module({ span: "6x6", title: "Chart", footer: "Source: internal model." }, [
+      c.module({ span: "4x6", title: "Node Footer Auto", footer: legendRow }, [
+        c.p("All-auto body with custom row footer."),
+      ]),
+      c.module({ span: "4x6", title: "Chart Node Footer", footer: text("source", "Node text") }, [
         flex(1, barChart),
       ]),
     ]);
-    const g = unwrapGrid(body);
+    const g = expectGrid(body);
 
     const proseStack = expectStack(expectBox(g.children[0]?.node).child);
-    const proseFlexCount = proseStack.children.filter((c) => c.size?.type === "flex").length;
-    expect(proseFlexCount).toBe(1);
+    expect(proseStack.children.filter((item) => item.size?.type === "flex")).toHaveLength(1);
+    const proseFooterBox = expectBox(proseStack.children[proseStack.children.length - 1]?.node);
+    expect(proseFooterBox.stroke).toStrictEqual({ top: { weight: 0.5, color: "borderStrong" } });
+    expect(proseFooterBox.padding).toStrictEqual({ top: 5.25, right: 0, bottom: 0, left: 0 });
+    expect(expectText(proseFooterBox.child).textStyle).toBe("cardFooter");
 
-    const chartStack = expectStack(expectBox(g.children[1]?.node).child);
-    const chartFlexItems = chartStack.children.filter((c) => c.size?.type === "flex");
+    const rowFooterStack = expectStack(expectBox(g.children[1]?.node).child);
+    // cardFooterMinGap = 9pt before spring(1) and footer box
+    expect(
+      expectBox(rowFooterStack.children[rowFooterStack.children.length - 3]?.node).height,
+    ).toBe(9);
+    expect(rowFooterStack.children[rowFooterStack.children.length - 2]?.size).toStrictEqual({
+      type: "flex",
+      weight: 1,
+    });
+    const rowFooterBox = expectBox(
+      rowFooterStack.children[rowFooterStack.children.length - 1]?.node,
+    );
+    expect(rowFooterBox.stroke).toStrictEqual({ top: { weight: 0.5, color: "borderStrong" } });
+    expect(rowFooterBox.child?.label).toBe("legend-footer");
+
+    const chartStack = expectStack(expectBox(g.children[2]?.node).child);
+    const chartFlexItems = chartStack.children.filter((item) => item.size?.type === "flex");
     expect(chartFlexItems).toHaveLength(1);
     expect(chartFlexItems[0]?.node.type).toBe("chart");
+    const chartFooterBox = expectBox(chartStack.children[chartStack.children.length - 1]?.node);
+    expect(expectText(chartFooterBox.child).textStyle).toBe("source");
 
-    const compiled = compile(consultingDocument({ pages: [consultingPage({}, body)] }));
+    const compiled = compile(c.document({ pages: [c.page({ title: "Footer anchoring" }, body)] }));
     try {
       expect(compiled.diagnostics()).toStrictEqual([]);
       expect(compiled.summary().canEmitPdf).toBe(true);
@@ -583,14 +737,13 @@ describe("titleBand modes and module footer anchoring (Scenarios 7 & 9)", () => 
     }
 
     const portraitCompiled = compile(
-      consultingDocument({
-        format: "4:5",
+      c45.document({
         pages: [
-          consultingPage(
-            { format: "4:5" },
-            slideGrid({ format: "4:5", title: "Portrait footers" }, [
-              module({ span: "12x2", footer: "Prose note" }, [p("Summary insight.")]),
-              module({ span: "12x4", footer: "Chart source" }, [flex(1, barChart)]),
+          c45.page(
+            { title: "Portrait footers" },
+            c45.slideGrid([
+              c45.module({ span: "12x2", footer: "Prose note" }, [c45.p("Summary insight.")]),
+              c45.module({ span: "12x4", footer: legendRow }, [flex(1, barChart)]),
             ]),
           ),
         ],
