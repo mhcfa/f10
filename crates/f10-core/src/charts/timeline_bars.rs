@@ -28,9 +28,9 @@ pub const TIMELINE_BARS_BAND_PADDING: f64 = 0.34;
 /// Fractional auto-domain headroom added above/below bars when `show_values == true` and `y_lim == None`.
 pub const VALUE_LABEL_HEADROOM_FRACTION: f64 = 0.12;
 
-const VALUE_LABEL_WEIGHT: u16 = 500;
-const VALUE_LABEL_GAP_REGULAR_PT: f64 = 3.5;
-const VALUE_LABEL_GAP_COMPACT_PT: f64 = 2.5;
+pub(crate) const VALUE_LABEL_WEIGHT: u16 = 500;
+pub(crate) const VALUE_LABEL_GAP_REGULAR_PT: f64 = 3.5;
+pub(crate) const VALUE_LABEL_GAP_COMPACT_PT: f64 = 2.5;
 const DEFAULT_ACTUAL_LABEL: &str = "Actual";
 const DEFAULT_FORECAST_LABEL: &str = "Forecast";
 
@@ -42,12 +42,12 @@ pub(crate) enum ValueLabelHeadroom {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ValueLabelPlacement {
+pub(crate) enum ValueLabelPlacement {
     Above,
     Below,
 }
 
-fn value_label_placement(val: f64, baseline_val: f64) -> ValueLabelPlacement {
+pub(crate) fn value_label_placement(val: f64, baseline_val: f64) -> ValueLabelPlacement {
     if val < baseline_val || (val == baseline_val && val < 0.0) {
         ValueLabelPlacement::Below
     } else {

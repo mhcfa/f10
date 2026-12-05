@@ -13,9 +13,9 @@ use serde::{Deserialize, Serialize};
 pub use chart::{
     AxisLimitsSpec, BarSeriesSpec, CalloutMarkSpec, ChartCompactThresholdsSpec, ChartLegendLoc,
     ChartMarkSpec, ChartMarkerShape, ChartMinPlotSizeSpec, ChartNodeSpec, ChartSpec,
-    ChartThemeSpec, ChartTypographyScaleSpec, ChartTypographySpec, EndLabelMode, LineSeriesSpec,
-    MultiScenarioLinesSpec, ReferenceLineMarkSpec, SeriesMarker, StackedTimelineBarsSpec,
-    TimelineBarsSpec, ValueDomainMode,
+    ChartThemeSpec, ChartTypographyScaleSpec, ChartTypographySpec, EndLabelMode, GroupedBarsSpec,
+    LineSeriesSpec, MultiScenarioLinesSpec, ReferenceLineMarkSpec, SeriesMarker,
+    StackedTimelineBarsSpec, TimelineBarsSpec, ValueDomainMode,
 };
 pub use color::{ColorSpec, FillSpec, GradientPointSpec, GradientStopSpec, Rgba};
 pub use id::{AssetKey, ColorId, FontRoleId, PageId, TableStyleId, TextStyleId, ThemeId};
@@ -104,8 +104,8 @@ mod tests {
         ChartMinPlotSizeSpec, ChartNodeSpec, ChartSpec, ChartThemeSpec, ChartTypographyScaleSpec,
         ChartTypographySpec, ColorId, Direction, DocumentMetadata, DocumentSpec, EdgesSpec,
         EndLabelMode, FillSpec, FlexItemSpec, FontRoleId, GradientPointSpec, GradientStopSpec,
-        GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec, GridSpec, ImageFit, ImageSpec,
-        InlineSpec, Justify, LayerItemSpec, LayerSpec, LineSeriesSpec, ListItemSpec,
+        GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec, GridSpec, GroupedBarsSpec, ImageFit,
+        ImageSpec, InlineSpec, Justify, LayerItemSpec, LayerSpec, LineSeriesSpec, ListItemSpec,
         ListMarkerSpec, ListSpec, MultiScenarioLinesSpec, NodeSpec, PageEntrySpec, PageId,
         PageSizeSpec, PageSpec, ReferenceLineMarkSpec, RowSpec, RuleSpec, SeriesMarker,
         SlotSizeSpec, SpanStyleSpec, StackSpec, StackedTimelineBarsSpec, StrokeSideSpec,
@@ -1871,5 +1871,98 @@ mod tests {
                 "expected rejection for {bad}"
             );
         }
+    }
+
+    #[test]
+    fn grouped_bars_spec_round_trips_defaults_and_rejects_unknown_fields() {
+        let full_json = json!({
+            "type": "groupedBars",
+            "categories": ["North", "South", "EMEA"],
+            "series": [
+                { "name": "FY23", "values": [40.0, 50.0, 60.0], "color": "accent" },
+                { "name": "FY24", "values": [45.0, 55.0, 72.0] }
+            ],
+            "axisLabel": "Revenue ($M)",
+            "valueFmt": "${:.0f}M",
+            "yLim": { "min": 0.0, "max": 80.0 },
+            "showValues": false,
+            "legendLoc": "bottom",
+            "legendNcol": 2,
+            "marks": [
+                { "type": "referenceLine", "value": 65.0, "label": "Target" },
+                { "type": "callout", "categoryIndex": 2, "value": 72.0, "text": "Leader" }
+            ]
+        });
+        let parsed: ChartSpec = serde_json::from_value(full_json).unwrap();
+        let ChartSpec::GroupedBars(gb) = &parsed else {
+            panic!("expected ChartSpec::GroupedBars");
+        };
+        assert_eq!(gb.series.len(), 2);
+        assert_eq!(gb.series[0].color.as_deref(), Some("accent"));
+        assert_eq!(gb.series[1].color, None);
+        assert!(!gb.show_values);
+        assert_eq!(gb.legend_loc, Some(ChartLegendLoc::Bottom));
+        assert_eq!(gb.legend_ncol, Some(2));
+        assert_eq!(gb.marks.len(), 2);
+
+        let serialized = serde_json::to_string(&parsed).unwrap();
+        assert!(serialized.contains("\"type\":\"groupedBars\""));
+        let reparsed: ChartSpec = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(reparsed, parsed);
+
+        let minimal_tagged: ChartSpec = serde_json::from_value(json!({
+            "type": "groupedBars",
+            "categories": ["Q1"],
+            "series": [{ "name": "A", "values": [12.5] }]
+        }))
+        .unwrap();
+        let ChartSpec::GroupedBars(minimal) = &minimal_tagged else {
+            panic!("expected ChartSpec::GroupedBars");
+        };
+        assert!(minimal.show_values);
+        assert!(minimal.marks.is_empty());
+        let minimal_json = serde_json::to_string(&minimal_tagged).unwrap();
+        assert!(minimal_json.contains("\"type\":\"groupedBars\""));
+        for omitted in [
+            "\"color\"",
+            "\"axisLabel\"",
+            "\"valueFmt\"",
+            "\"yLim\"",
+            "\"legendLoc\"",
+            "\"legendNcol\"",
+            "\"marks\"",
+        ] {
+            assert!(
+                !minimal_json.contains(omitted),
+                "expected {omitted} omitted from {minimal_json}"
+            );
+        }
+        assert!(minimal_json.contains("\"showValues\":true"));
+
+        // Unknown fields (`forecastStart`, `groups`, `showTotals`, arbitrary), missing required fields, and u32 bounds.
+        for bad in [
+            json!({ "categories": ["Q1"], "series": [{ "name": "A", "values": [1.0] }], "forecastStart": 0 }),
+            json!({ "categories": ["Q1"], "groups": [{ "name": "A", "values": [1.0] }] }),
+            json!({ "categories": ["Q1"], "series": [{ "name": "A", "values": [1.0] }], "groups": [] }),
+            json!({ "categories": ["Q1"], "series": [{ "name": "A", "values": [1.0] }], "showTotals": true }),
+            json!({ "categories": ["Q1"], "series": [{ "name": "A", "values": [1.0] }], "title": "No" }),
+            json!({ "categories": ["Q1"] }),
+            json!({ "series": [{ "name": "A", "values": [1.0] }] }),
+            json!({ "categories": ["Q1"], "series": [{ "name": "A", "values": [1.0] }], "legendNcol": 5_000_000_000_u64 }),
+        ] {
+            assert!(
+                serde_json::from_value::<GroupedBarsSpec>(bad.clone()).is_err(),
+                "expected rejection for {bad}"
+            );
+        }
+        assert!(
+            serde_json::from_value::<ChartSpec>(json!({
+                "type": "groupedBars",
+                "categories": ["Q1"],
+                "series": [{ "name": "A", "values": [1.0] }],
+                "forecastStart": 0
+            }))
+            .is_err()
+        );
     }
 }

@@ -7,8 +7,9 @@ use std::sync::Arc;
 use indexmap::{Equivalent, IndexMap};
 
 use crate::charts::{
-    BarSeriesInput, CalloutMark, ChartMark, ChartRenderSpec, ChartTheme, LineSeriesInput,
-    MultiScenarioLinesInput, ReferenceLineMark, StackedTimelineBarsInput, TimelineBarsInput,
+    BarSeriesInput, CalloutMark, ChartMark, ChartRenderSpec, ChartTheme, GroupedBarsInput,
+    LineSeriesInput, MultiScenarioLinesInput, ReferenceLineMark, StackedTimelineBarsInput,
+    TimelineBarsInput,
 };
 use crate::compiler::bind::table::{bind_table, bind_table_style};
 use crate::compiler::bind::{
@@ -20,7 +21,7 @@ use crate::compiler::bind::{
 };
 use crate::compiler::format_map_key;
 use crate::compiler::ingest::chart::{
-    ValidatedChart, ValidatedChartMark, ValidatedChartSpec, ValidatedChartTheme,
+    ValidatedBarSeries, ValidatedChart, ValidatedChartMark, ValidatedChartSpec, ValidatedChartTheme,
 };
 use crate::compiler::ingest::{
     IndexedNode, ValidatedBox, ValidatedBoxStroke, ValidatedDocument, ValidatedFill,
@@ -865,25 +866,12 @@ fn bind_chart(
             })
         }
         ValidatedChartSpec::StackedTimelineBars(stb) => {
-            let series_path = spec_path.field("series");
-            let mut series = Vec::with_capacity(stb.series.len());
-            for (idx, s) in stb.series.iter().enumerate() {
-                let s_path = series_path.index(idx);
-                let color = match &s.color {
-                    Some(color_spec) => Some(resolve_color(
-                        color_spec,
-                        theme_id,
-                        &theme.colors,
-                        s_path.field("color"),
-                    )?),
-                    None => None,
-                };
-                series.push(BarSeriesInput {
-                    name: s.name.clone(),
-                    values: s.values.clone(),
-                    color,
-                });
-            }
+            let series = bind_bar_series(
+                &stb.series,
+                theme_id,
+                &theme.colors,
+                spec_path.field("series"),
+            )?;
             let marks = bind_chart_marks(
                 &stb.marks,
                 theme_id,
@@ -900,6 +888,27 @@ fn bind_chart(
                 show_totals: stb.show_totals,
                 legend_loc: stb.legend_loc,
                 legend_ncol: stb.legend_ncol,
+                marks,
+            })
+        }
+        ValidatedChartSpec::GroupedBars(gb) => {
+            let series = bind_bar_series(
+                &gb.series,
+                theme_id,
+                &theme.colors,
+                spec_path.field("series"),
+            )?;
+            let marks =
+                bind_chart_marks(&gb.marks, theme_id, &theme.colors, spec_path.field("marks"))?;
+            ChartRenderSpec::GroupedBars(GroupedBarsInput {
+                categories: gb.categories.clone(),
+                series,
+                axis_label: gb.axis_label.clone(),
+                value_fmt: gb.value_fmt.clone(),
+                y_lim: gb.y_lim,
+                show_values: gb.show_values,
+                legend_loc: gb.legend_loc,
+                legend_ncol: gb.legend_ncol,
                 marks,
             })
         }
@@ -951,6 +960,33 @@ fn bind_chart(
         theme: Arc::clone(chart_theme),
         spec,
     })
+}
+
+fn bind_bar_series(
+    series: &[ValidatedBarSeries],
+    theme_id: &ThemeId,
+    colors: &IndexMap<ColorId, Rgba>,
+    series_path: PathNode<'_>,
+) -> Result<Vec<BarSeriesInput>, F10Error> {
+    let mut out = Vec::with_capacity(series.len());
+    for (idx, s) in series.iter().enumerate() {
+        let s_path = series_path.index(idx);
+        let color = match &s.color {
+            Some(color_spec) => Some(resolve_color(
+                color_spec,
+                theme_id,
+                colors,
+                s_path.field("color"),
+            )?),
+            None => None,
+        };
+        out.push(BarSeriesInput {
+            name: s.name.clone(),
+            values: s.values.clone(),
+            color,
+        });
+    }
+    Ok(out)
 }
 
 fn bind_chart_marks(

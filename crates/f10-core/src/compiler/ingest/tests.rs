@@ -5243,3 +5243,273 @@ fn stacked_timeline_bars_pass1_validation_and_exact_ast_paths() {
     assert_eq!(err.code(), ErrorCode::InvalidChart);
     assert_eq!(err.ast_path(), Some("pages[0].root.spec.marks"));
 }
+
+#[test]
+fn grouped_bars_pass1_validation_and_exact_ast_paths() {
+    use crate::compiler::ingest::chart::{ValidatedChartMark, ValidatedChartSpec};
+
+    let mut base = chart_doc_base();
+    base["pages"][0]["root"]["spec"] = json!({
+        "type": "groupedBars",
+        "categories": ["North", "South", "EMEA"],
+        "series": [
+            { "name": "FY23", "values": [40.0, -0.0, 60.0], "color": "accent" },
+            { "name": "FY24", "values": [20.0, -10.0, -0.0], "color": "#10b981" }
+        ],
+        "axisLabel": "Revenue ($M)",
+        "valueFmt": "${:,.0f}M",
+        "legendLoc": "top",
+        "legendNcol": 2,
+        "marks": [
+            { "type": "referenceLine", "value": -0.0, "label": "Zero", "color": "ink" },
+            { "type": "callout", "categoryIndex": 2, "value": 60.0, "text": "Peak", "color": "#ef4444" }
+        ]
+    });
+
+    // 1. Valid spec lowers cleanly, defaults `show_values = true`, and normalizes `-0.0 -> +0.0`.
+    let validated = ingest_value(&base).unwrap();
+    let ValidatedNode::Chart(ref chart) = validated.node(NodeId::new(0)).unwrap().kind else {
+        panic!("expected ValidatedNode::Chart");
+    };
+    let ValidatedChartSpec::GroupedBars(ref gb) = chart.spec else {
+        panic!("expected ValidatedChartSpec::GroupedBars");
+    };
+    assert!(gb.show_values);
+    assert_eq!(gb.series[0].values[1], 0.0);
+    assert!(gb.series[0].values[1].is_sign_positive());
+    assert_eq!(gb.series[1].values[2], 0.0);
+    assert!(gb.series[1].values[2].is_sign_positive());
+    let ValidatedChartMark::ReferenceLine(ref rl) = gb.marks[0] else {
+        panic!("expected ReferenceLine");
+    };
+    assert!(rl.value.is_sign_positive());
+
+    // 2. Single-series (K == 1) passes.
+    let mut k1 = base.clone();
+    k1["pages"][0]["root"]["spec"] = json!({
+        "type": "groupedBars",
+        "categories": ["Q1"],
+        "series": [{ "name": "Only", "values": [12.5] }]
+    });
+    assert!(ingest_value(&k1).is_ok());
+
+    // 3. No cumulative stacking sum: two series holding 1e308 at same category with explicit yLim pass.
+    let mut no_stack_sum = base.clone();
+    no_stack_sum["pages"][0]["root"]["spec"] = json!({
+        "type": "groupedBars",
+        "categories": ["Q1"],
+        "series": [
+            { "name": "A", "values": [1.0e308] },
+            { "name": "B", "values": [1.0e308] }
+        ],
+        "yLim": { "min": 0.0, "max": 1.5e308 }
+    });
+    assert!(ingest_value(&no_stack_sum).is_ok());
+
+    // 4. Missing Theme.chart -> MISSING_CHART_THEME.
+    let mut missing_theme = base.clone();
+    missing_theme["themes"]["light"]
+        .as_object_mut()
+        .unwrap()
+        .remove("chart");
+    let err = ingest_value(&missing_theme).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::MissingChartTheme);
+    assert_eq!(err.ast_path(), Some("pages[0].root"));
+
+    // 5. Unknown fields (`forecastStart`, `showTotals`, `groups`) fail fast at JSON ingest.
+    for unknown_key in ["forecastStart", "showTotals", "groups"] {
+        let mut bad = base.clone();
+        bad["pages"][0]["root"]["spec"][unknown_key] = json!(0);
+        let err = ingest_value(&bad).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidJson);
+    }
+
+    // 6. Categories & series structural errors with exact astPaths.
+    let mut empty_cats = base.clone();
+    empty_cats["pages"][0]["root"]["spec"]["categories"] = json!([]);
+    let err = ingest_value(&empty_cats).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.categories"));
+
+    let mut blank_cat = base.clone();
+    blank_cat["pages"][0]["root"]["spec"]["categories"][1] = json!("   ");
+    let err = ingest_value(&blank_cat).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidValue);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.categories[1]"));
+
+    let mut ctrl_cat = base.clone();
+    ctrl_cat["pages"][0]["root"]["spec"]["categories"][0] = json!("No\nrth");
+    let err = ingest_value(&ctrl_cat).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::ControlCharacter);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.categories[0]"));
+
+    let mut empty_series = base.clone();
+    empty_series["pages"][0]["root"]["spec"]["series"] = json!([]);
+    let err = ingest_value(&empty_series).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.series"));
+
+    let mut blank_name = base.clone();
+    blank_name["pages"][0]["root"]["spec"]["series"][1]["name"] = json!("  ");
+    let err = ingest_value(&blank_name).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidValue);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.series[1].name"));
+
+    let mut ctrl_name = base.clone();
+    ctrl_name["pages"][0]["root"]["spec"]["series"][0]["name"] = json!("FY\t23");
+    let err = ingest_value(&ctrl_name).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::ControlCharacter);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.series[0].name"));
+
+    let mut len_mismatch = base.clone();
+    len_mismatch["pages"][0]["root"]["spec"]["series"][1]["values"] = json!([10.0, 20.0]);
+    let err = ingest_value(&len_mismatch).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.series[1].values"));
+
+    // 7. Non-finite entry via programmatic `validate_document`.
+    let mut doc_nan: DocumentSpec = serde_json::from_value(base.clone()).unwrap();
+    if let PageEntrySpec::Page(page) = &mut doc_nan.pages[0]
+        && let Some(NodeSpec::Chart(chart_node)) = &mut page.root
+    {
+        let crate::spec::ChartSpec::GroupedBars(gb_mut) = &mut chart_node.spec else {
+            panic!("expected GroupedBars");
+        };
+        gb_mut.series[1].values[2] = f64::NAN;
+    }
+    let err = validate_document(&doc_nan).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidValue);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.spec.series[1].values[2]")
+    );
+
+    // 8. Unknown color token & malformed hex on series.color.
+    let mut unknown_color = base.clone();
+    unknown_color["pages"][0]["root"]["spec"]["series"][0]["color"] = json!("missingToken");
+    let err = ingest_value(&unknown_color).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::UnknownColorToken);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.series[0].color"));
+
+    let mut bad_hex = base.clone();
+    bad_hex["pages"][0]["root"]["spec"]["series"][1]["color"] = json!("#zzzzzz");
+    let err = ingest_value(&bad_hex).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidColor);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.series[1].color"));
+
+    // 9. Blank/control-char axisLabel, invalid valueFmt, per-element valueFmt overflow.
+    let mut blank_axis = base.clone();
+    blank_axis["pages"][0]["root"]["spec"]["axisLabel"] = json!("   ");
+    let err = ingest_value(&blank_axis).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidValue);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.axisLabel"));
+
+    let mut ctrl_axis = base.clone();
+    ctrl_axis["pages"][0]["root"]["spec"]["axisLabel"] = json!("Rev\n$M");
+    let err = ingest_value(&ctrl_axis).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::ControlCharacter);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.axisLabel"));
+
+    let mut bad_fmt = base.clone();
+    bad_fmt["pages"][0]["root"]["spec"]["valueFmt"] = json!("{:bad}");
+    let err = ingest_value(&bad_fmt).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.valueFmt"));
+
+    let mut pct_overflow = base.clone();
+    pct_overflow["pages"][0]["root"]["spec"] = json!({
+        "type": "groupedBars",
+        "categories": ["Q1", "Q2"],
+        "series": [
+            { "name": "A", "values": [1.0, 2.0] },
+            { "name": "B", "values": [3.0, 1.0e307] }
+        ],
+        "valueFmt": "{:.0%}",
+        "yLim": { "min": 0.0, "max": 100.0 }
+    });
+    let err = ingest_value(&pct_overflow).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.spec.series[1].values[1]")
+    );
+
+    // 10. yLim.min >= yLim.max, legendNcol == 0, out-of-range marks.
+    let mut bad_ylim = base.clone();
+    bad_ylim["pages"][0]["root"]["spec"]["yLim"] = json!({ "min": 50.0, "max": 50.0 });
+    let err = ingest_value(&bad_ylim).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.yLim"));
+
+    let mut zero_ncol = base.clone();
+    zero_ncol["pages"][0]["root"]["spec"]["legendNcol"] = json!(0);
+    let err = ingest_value(&zero_ncol).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidValue);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.legendNcol"));
+
+    let mut oob_mark = base.clone();
+    oob_mark["pages"][0]["root"]["spec"]["marks"] = json!([
+        { "type": "callout", "categoryIndex": 3, "value": 10.0, "text": "OOB" }
+    ]);
+    let err = ingest_value(&oob_mark).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.spec.marks[0].categoryIndex")
+    );
+
+    // 11. Auto-domain span, headroom, nice-snap overflow -> `...series`; mark-caused -> `...marks`.
+    let mut series_span_fail = base.clone();
+    series_span_fail["pages"][0]["root"]["spec"] = json!({
+        "type": "groupedBars",
+        "categories": ["Q1", "Q2"],
+        "series": [
+            { "name": "Pos", "values": [1.0e308, 0.0] },
+            { "name": "Neg", "values": [0.0, -1.0e308] }
+        ],
+        "showValues": false,
+        "marks": [{ "type": "referenceLine", "value": 0.0 }]
+    });
+    let err = ingest_value(&series_span_fail).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.series"));
+    assert!(err.to_string().contains("`series`"));
+
+    let mut headroom_fail = base.clone();
+    headroom_fail["pages"][0]["root"]["spec"] = json!({
+        "type": "groupedBars",
+        "categories": ["Q1"],
+        "series": [{ "name": "Pos", "values": [1.7e308] }],
+        "showValues": true
+    });
+    let err = ingest_value(&headroom_fail).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.series"));
+    assert!(err.to_string().contains("`series`"));
+
+    let mut snap_overflow_with_mark = base.clone();
+    snap_overflow_with_mark["pages"][0]["root"]["spec"] = json!({
+        "type": "groupedBars",
+        "categories": ["Q1"],
+        "series": [{ "name": "Pos", "values": [1.7e308] }],
+        "showValues": false,
+        "marks": [{ "type": "referenceLine", "value": 0.0 }]
+    });
+    let err = ingest_value(&snap_overflow_with_mark).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.series"));
+
+    let mut mark_domain_fail = base;
+    mark_domain_fail["pages"][0]["root"]["spec"] = json!({
+        "type": "groupedBars",
+        "categories": ["Q1", "Q2"],
+        "series": [{ "name": "A", "values": [10.0, 20.0] }],
+        "marks": [
+            { "type": "referenceLine", "value": -1.0e308 },
+            { "type": "referenceLine", "value": 1.0e308 }
+        ]
+    });
+    let err = ingest_value(&mark_domain_fail).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.marks"));
+}

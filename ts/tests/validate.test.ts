@@ -13,6 +13,7 @@ import {
   normalizeChartSpec,
   normalizeFiniteF64,
   normalizeFiniteNumber,
+  normalizeGroupedBarsSpec,
   normalizeStackedTimelineBarsSpec,
   serializeDocumentSpec,
 } from "../src/validate.js";
@@ -1614,6 +1615,210 @@ describe("Scenario 4: Field-aware f64 finiteness and chart sub-spec normalizers"
       categories: string[];
       series: unknown[];
     } = { type: "stackedTimelineBars", categories: ["Q1"], series: [] };
+    cyclic.series.push(cyclic);
+    expectInvalidValueAt(
+      () => Reflect.apply(normalizeChartSpec, undefined, [cyclic, "spec"]),
+      "spec.series[0]",
+    );
+  });
+
+  it("normalizes groupedBars f64 series/yLim/marks, rejects non-finite/sparse/null/undefined/non-array/cycles, and preserves unknown keys", () => {
+    const doc = baseDoc({
+      type: "box",
+      child: {
+        type: "chart",
+        spec: {
+          type: "groupedBars",
+          categories: ["Q1", "Q2"],
+          series: [
+            { name: "A", values: [1e100, -0], color: "ink" },
+            { name: "B", values: [-2e100, 3e100] },
+          ],
+          yLim: { min: -3e100, max: 4e100 },
+          marks: [
+            { type: "referenceLine", value: -0 },
+            { type: "callout", categoryIndex: 1, value: 3e100, text: "Hi" },
+          ],
+        },
+      },
+    });
+    const normalized = assertFiniteDocumentSpec(doc);
+    expect(JSON.parse(serializeDocumentSpec(doc))).toEqual(normalized);
+    const root = normalized.pages[0]?.root;
+    if (
+      root?.type === "box" &&
+      root.child?.type === "chart" &&
+      root.child.spec.type === "groupedBars"
+    ) {
+      expect(root.child.spec.series[0]?.values).toEqual([1e100, 0]);
+      expect(Object.is(root.child.spec.series[0]?.values[1], 0)).toBe(true);
+      expect(Object.is(root.child.spec.marks?.[0]?.value, 0)).toBe(true);
+    } else {
+      expect.unreachable("expected box > chart > groupedBars");
+    }
+
+    // Order-independent `series` before `type` still walks values as f64.
+    const seriesFirst = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              series: [{ name: "A", values: [1e100] }],
+              categories: ["Q1"],
+              type: "groupedBars",
+            },
+          },
+        },
+      ],
+    };
+    const serialized: unknown = Reflect.apply(serializeDocumentSpec, undefined, [seriesFirst]);
+    expect(typeof serialized).toBe("string");
+    if (typeof serialized === "string") {
+      expect(serialized).toContain("1e+100");
+    }
+
+    // Non-finite f64 series values (NaN, ±Infinity) and f32 overflow on legendNcol.
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "groupedBars",
+              categories: ["Q1", "Q2"],
+              series: [{ name: "A", values: [1, Number.NaN] }],
+            },
+          }),
+        ),
+      "pages[0].root.spec.series[0].values[1]",
+    );
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "groupedBars",
+              categories: ["Q1"],
+              series: [{ name: "A", values: [Number.POSITIVE_INFINITY] }],
+            },
+          }),
+        ),
+      "pages[0].root.spec.series[0].values[0]",
+    );
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "groupedBars",
+              categories: ["Q1"],
+              series: [{ name: "A", values: [1] }],
+              legendNcol: 1e39,
+            },
+          }),
+        ),
+      "pages[0].root.spec.legendNcol",
+    );
+
+    // Unknown own properties (including `forecastStart`) pass through serializeDocumentSpec for Rust deny_unknown_fields.
+    const withUnknown = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "groupedBars",
+              categories: ["Q1"],
+              series: [{ name: "A", values: [1e100], extraSeriesKey: 7 }],
+              forecastStart: 0,
+              extraChartKey: "keep",
+            },
+          },
+        },
+      ],
+    };
+    const unknownJson: unknown = Reflect.apply(serializeDocumentSpec, undefined, [withUnknown]);
+    expect(typeof unknownJson).toBe("string");
+    if (typeof unknownJson === "string") {
+      expect(unknownJson).toContain('"extraSeriesKey":7');
+      expect(unknownJson).toContain('"forecastStart":0');
+      expect(unknownJson).toContain('"extraChartKey":"keep"');
+    }
+
+    // Focused normalizer: non-array, sparse series hole, null/undefined entry, tuple yLim, empty marks omission, cycles.
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeGroupedBarsSpec, undefined, [
+          { categories: "bad", series: [] },
+          "spec",
+        ]),
+      "spec.categories",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeGroupedBarsSpec, undefined, [
+          { categories: ["Q1"], series: "bad" },
+          "spec",
+        ]),
+      "spec.series",
+    );
+    const sparseSeries: unknown[] = [];
+    sparseSeries[1] = { name: "S", values: [1] };
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeGroupedBarsSpec, undefined, [
+          { categories: ["Q1"], series: sparseSeries },
+          "spec",
+        ]),
+      "spec.series[0]",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeGroupedBarsSpec, undefined, [
+          { categories: ["Q1"], series: [null] },
+          "spec",
+        ]),
+      "spec.series[0]",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeGroupedBarsSpec, undefined, [
+          { categories: ["Q1"], series: [undefined] },
+          "spec",
+        ]),
+      "spec.series[0]",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeGroupedBarsSpec, undefined, [
+          { categories: ["Q1"], series: [{ name: "S", values: [1] }], yLim: [0, 10] },
+          "spec",
+        ]),
+      "spec.yLim",
+    );
+    const omittedMarks = normalizeChartSpec(
+      {
+        type: "groupedBars",
+        categories: ["Q1"],
+        series: [{ name: "S", values: [1] }],
+        marks: [],
+      },
+      "spec",
+    );
+    expect(Object.hasOwn(omittedMarks, "marks")).toBe(false);
+
+    const cyclic: {
+      type: "groupedBars";
+      categories: string[];
+      series: unknown[];
+    } = { type: "groupedBars", categories: ["Q1"], series: [] };
     cyclic.series.push(cyclic);
     expectInvalidValueAt(
       () => Reflect.apply(normalizeChartSpec, undefined, [cyclic, "spec"]),

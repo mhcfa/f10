@@ -18,6 +18,7 @@ import {
   flex,
   grid,
   gridItem,
+  groupedBars,
   isF10Error,
   lineSeries,
   multiScenarioLines,
@@ -896,6 +897,177 @@ describe("Scenario 9: stackedTimelineBars WASM E2E, f64 boundary, unknown keys, 
     });
     expectF10Error(
       () => compile(overflowDoc),
+      "INVALID_CHART",
+      "pages[0].root.spec.series[1].values[1]",
+    );
+  });
+});
+
+describe("Scenario 10: groupedBars WASM E2E, light/dark themes, f64 boundary, unknown keys, and determinism", () => {
+  it("compiles groupedBars across light and dark themes (mixed-sign, marks, f64 > f32::MAX, CJK) deterministically via Node WASM", () => {
+    const light = makeLightTheme();
+    using cjkFonts = FontSet.withBundledLatin();
+    cjkFonts.register(cjkFontBytes);
+    const lightCjk = appendFallbackFonts(light, { sans: [DEFAULT_SYNTHETIC_CJK_FAMILY] });
+    const darkCjk = extendTheme(lightCjk, {
+      colors: {
+        canvas: "#0f172a",
+        ink: "#f8fafc",
+        accent: "#38bdf8",
+      },
+      chart: {
+        series: ["#38bdf8", "#34d399", "#fbbf24"],
+        labelColor: "ink",
+        markerHaloColor: "canvas",
+        calloutFill: "canvas",
+        legendCardFill: "#1e293b",
+      },
+    });
+
+    const doc = document({
+      metadata: { title: "Grouped Bars WASM E2E" },
+      defaultPageSize: pageSize("16:9"),
+      themes: { light: lightCjk, dark: darkCjk },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "light-cluster", fill: "canvas" },
+          box(
+            { padding: 24 },
+            chart(
+              groupedBars({
+                categories: ["North", "South", "EMEA", "APAC"],
+                series: [
+                  barSeries("FY23", [40, 50, 62, 35], { color: "accent" }),
+                  false,
+                  null,
+                  barSeries("FY24", [48, -12, 78, 0]),
+                  barSeries("FY25", [55, 22, -0, 46]),
+                ],
+                axisLabel: "Revenue ($M)",
+                valueFmt: "${:.0f}M",
+                yLim: [-25, 95],
+                marks: [
+                  undefined,
+                  referenceLine(70, { label: "Plan", lineStyle: "dashed" }),
+                  callout({ categoryIndex: 2, value: 78, text: "Peak" }),
+                ],
+              }),
+              { label: "rev-cluster" },
+            ),
+          ),
+        ),
+        page(
+          { id: "dark-f64", theme: "dark", fill: "canvas" },
+          box(
+            { padding: 24 },
+            chart(
+              groupedBars({
+                categories: ["中文", "测试"],
+                series: [barSeries("中文", [1e100, 2e100]), barSeries("测试", [1e100, 1.5e100])],
+                yLim: [0, 3e100],
+                showValues: false,
+                marks: [referenceLine(1.5e100)],
+              }),
+              { label: "huge-cluster" },
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using compiledA = compile(doc, { fonts: cjkFonts });
+    using compiledB = compile(doc, { fonts: cjkFonts });
+    expect(compiledA.diagnostics()).toEqual([]);
+    expect(compiledA.summary().canEmitPdf).toBe(true);
+
+    const md = compiledA.toMarkdown("layout");
+    expect(md).toContain("(`rev-cluster`)");
+    expect(md).toContain("(`huge-cluster`)");
+    expect(md.match(/\| groupedBars \| plotBox:/g)?.length).toBe(2);
+
+    const pdfA = compiledA.emitPdf();
+    const pdfB = compiledB.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(pdfA), Buffer.from(pdfB))).toBe(0);
+
+    const dbgA = compiledA.emitDebugPdf();
+    const dbgB = compiledB.emitDebugPdf();
+    expect(pdfHeaderOf(dbgA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(dbgA), Buffer.from(dbgB))).toBe(0);
+  });
+
+  it("passes unknown own keys through serializeDocumentSpec to Rust deny_unknown_fields and surfaces Pass 1 astPaths", () => {
+    const light = makeLightTheme();
+
+    for (const extra of [{ forecastStart: 0 }, { showTotals: true }, { groups: [] }]) {
+      const unknownSpecDoc = {
+        defaultPageSize: { width: 480, height: 280 },
+        themes: { light },
+        defaultTheme: "light",
+        pages: [
+          {
+            type: "page",
+            root: {
+              type: "chart",
+              spec: {
+                type: "groupedBars",
+                categories: ["Q1"],
+                series: [{ name: "A", values: [10] }],
+                ...extra,
+              },
+            },
+          },
+        ],
+      };
+      expectF10Error(() => Reflect.apply(compile, undefined, [unknownSpecDoc]), "INVALID_JSON");
+    }
+
+    // Two series holding 1e308 at same category pass Pass 1 (no cumulative stacking sum overflow).
+    // Wide page accommodates 309-digit unformatted fixed tick labels without CHART_TOO_SMALL.
+    const noStackOverflowDoc = document({
+      defaultPageSize: { width: 2400, height: 280 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "ok" },
+          chart(
+            groupedBars({
+              categories: ["Q1"],
+              series: [barSeries("A", [1e308]), barSeries("B", [1e308])],
+              yLim: [0, 1.5e308],
+              showValues: false,
+            }),
+          ),
+        ),
+      ],
+    });
+    using compiledOk = compile(noStackOverflowDoc);
+    expect(compiledOk.diagnostics()).toEqual([]);
+    expect(compiledOk.summary().canEmitPdf).toBe(true);
+
+    // Per-element valueFmt overflow surfaces exact series[s].values[v] astPath.
+    const fmtOverflowDoc = document({
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "fmt-ov" },
+          chart(
+            groupedBars({
+              categories: ["Q1", "Q2"],
+              series: [barSeries("A", [1, 2]), barSeries("B", [3, 1e307])],
+              valueFmt: "{:.0%}",
+              yLim: [0, 100],
+            }),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(
+      () => compile(fmtOverflowDoc),
       "INVALID_CHART",
       "pages[0].root.spec.series[1].values[1]",
     );

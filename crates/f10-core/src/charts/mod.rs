@@ -3,6 +3,7 @@
 //! Strictly decoupled from `crate::compiler::*`, `krilla`, `parley`, and `usvg`.
 
 pub mod cartesian;
+pub mod grouped_bars;
 pub mod marks;
 pub mod multi_scenario_lines;
 pub mod scales;
@@ -21,6 +22,9 @@ pub use cartesian::{
     CartesianFrameSpec, CartesianPlotContext, ChartLegendLoc, ChartOrientation, LegendEntry,
     LegendSwatch, SolvedPlotBox, ValueDomainMode, render_cartesian_frame,
     render_cartesian_frame_with, solve_plot_box, solve_value_domain,
+};
+pub use grouped_bars::{
+    GROUPED_BARS_BAND_PADDING, GROUPED_BARS_INNER_FILL_RATIO, GroupedBarsInput, render_grouped_bars,
 };
 pub use marks::{CalloutMark, ChartMark, ReferenceLineMark, collect_mark_domain_values};
 pub use multi_scenario_lines::{
@@ -53,6 +57,7 @@ pub use timeline_bars::{
 pub enum ChartRenderSpec {
     TimelineBars(TimelineBarsInput),
     StackedTimelineBars(StackedTimelineBarsInput),
+    GroupedBars(GroupedBarsInput),
     MultiScenarioLines(MultiScenarioLinesInput),
 }
 
@@ -62,6 +67,7 @@ impl ChartRenderSpec {
         match self {
             Self::TimelineBars(_) => "timelineBars",
             Self::StackedTimelineBars(_) => "stackedTimelineBars",
+            Self::GroupedBars(_) => "groupedBars",
             Self::MultiScenarioLines(_) => "multiScenarioLines",
         }
     }
@@ -79,6 +85,7 @@ pub fn render_chart(
         ChartRenderSpec::StackedTimelineBars(input) => {
             render_stacked_timeline_bars(input, viewport, theme, fonts)
         }
+        ChartRenderSpec::GroupedBars(input) => render_grouped_bars(input, viewport, theme, fonts),
         ChartRenderSpec::MultiScenarioLines(input) => {
             render_multi_scenario_lines(input, viewport, theme, fonts)
         }

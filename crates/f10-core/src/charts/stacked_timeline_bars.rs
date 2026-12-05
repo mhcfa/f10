@@ -32,7 +32,7 @@ const TOTAL_LABEL_GAP_REGULAR_PT: f64 = 3.5;
 const TOTAL_LABEL_GAP_COMPACT_PT: f64 = 2.5;
 const SEPARATOR_WIDTH_PT: f64 = 0.5;
 
-/// Bound, theme-token-free dense bar series inside `StackedTimelineBarsInput`.
+/// Bound, theme-token-free dense bar series inside `StackedTimelineBarsInput` and `GroupedBarsInput`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BarSeriesInput {
     pub name: String,
@@ -169,61 +169,39 @@ fn total_label_placement(pos_sum: f64, neg_sum: f64) -> TotalLabelPlacement {
     }
 }
 
-struct PreparedBarSeries {
-    name: String,
-    values: Vec<f64>,
-    color: Rgba,
+pub(crate) struct PreparedBarSeries {
+    pub(crate) name: String,
+    pub(crate) values: Vec<f64>,
+    pub(crate) color: Rgba,
 }
 
-struct PremeasuredTotalLabel {
-    text: String,
-    metrics: TextBoxMetrics,
-}
-
-struct ExplicitYLimTopPad {
-    top_pad: Pt,
-    labels: Vec<PremeasuredTotalLabel>,
-    missing_glyphs: Vec<MissingGlyph>,
-}
-
-/// Renders a vertical zero-anchored `stackedTimelineBars` chart at the resolved `viewport`.
-pub fn render_stacked_timeline_bars(
-    spec: &StackedTimelineBarsInput,
-    viewport: ChartViewport,
+/// Validates dense bar series names/lengths/finiteness, normalizes `-0.0` to `+0.0`,
+/// and resolves omitted colors against `theme.series` with modulo cycling.
+pub(crate) fn prepare_bar_series(
+    series: &[BarSeriesInput],
+    category_count: usize,
     theme: &ChartTheme,
-    fonts: &dyn FontMeasurer,
-) -> Result<ChartOutput, ChartError> {
-    validate_categories(&spec.categories)?;
-    if spec.series.is_empty() {
+) -> Result<Vec<PreparedBarSeries>, ChartError> {
+    if series.is_empty() {
         return Err(ChartError::InvalidInput {
             field: "series",
             message: "series must contain at least one series".to_owned(),
         });
     }
-    if let Some(forecast_start) = spec.forecast_start
-        && forecast_start >= spec.categories.len()
-    {
-        return Err(ChartError::InvalidInput {
-            field: "forecast_start",
-            message: format!(
-                "index {forecast_start} out of range for {} categories",
-                spec.categories.len()
-            ),
+    if theme.series.is_empty() {
+        return Err(ChartError::InvalidTheme {
+            message: "series palette must contain at least one color".to_owned(),
         });
     }
-    validate_marks(&spec.marks, spec.categories.len())?;
-
-    let resolved_vp = theme.resolve_viewport(viewport)?;
-    let mut prepared_series = Vec::with_capacity(spec.series.len());
-    for (s_idx, s) in spec.series.iter().enumerate() {
+    let mut prepared_series = Vec::with_capacity(series.len());
+    for (s_idx, s) in series.iter().enumerate() {
         validate_series_name(&s.name, s_idx)?;
-        if s.values.len() != spec.categories.len() {
+        if s.values.len() != category_count {
             return Err(ChartError::InvalidInput {
                 field: "series",
                 message: format!(
-                    "series[{s_idx}].values length ({}) must match categories length ({})",
+                    "series[{s_idx}].values length ({}) must match categories length ({category_count})",
                     s.values.len(),
-                    spec.categories.len()
                 ),
             });
         }
@@ -249,6 +227,43 @@ pub fn render_stacked_timeline_bars(
             color,
         });
     }
+    Ok(prepared_series)
+}
+
+struct PremeasuredTotalLabel {
+    text: String,
+    metrics: TextBoxMetrics,
+}
+
+struct ExplicitYLimTopPad {
+    top_pad: Pt,
+    labels: Vec<PremeasuredTotalLabel>,
+    missing_glyphs: Vec<MissingGlyph>,
+}
+
+/// Renders a vertical zero-anchored `stackedTimelineBars` chart at the resolved `viewport`.
+pub fn render_stacked_timeline_bars(
+    spec: &StackedTimelineBarsInput,
+    viewport: ChartViewport,
+    theme: &ChartTheme,
+    fonts: &dyn FontMeasurer,
+) -> Result<ChartOutput, ChartError> {
+    validate_categories(&spec.categories)?;
+    if let Some(forecast_start) = spec.forecast_start
+        && forecast_start >= spec.categories.len()
+    {
+        return Err(ChartError::InvalidInput {
+            field: "forecast_start",
+            message: format!(
+                "index {forecast_start} out of range for {} categories",
+                spec.categories.len()
+            ),
+        });
+    }
+    validate_marks(&spec.marks, spec.categories.len())?;
+
+    let resolved_vp = theme.resolve_viewport(viewport)?;
+    let prepared_series = prepare_bar_series(&spec.series, spec.categories.len(), theme)?;
 
     let stacked = accumulate_stacked_columns(
         spec.categories.len(),
@@ -579,7 +594,7 @@ pub fn render_stacked_timeline_bars(
     )
 }
 
-fn map_clamped_value_y(
+pub(crate) fn map_clamped_value_y(
     scale: &LinearScale,
     value: f64,
     d_min: f64,

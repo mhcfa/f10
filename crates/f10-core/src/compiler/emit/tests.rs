@@ -8862,3 +8862,118 @@ fn stacked_timeline_bars_scenario_8_light_dark_cjk_markdown_deterministic_pdf_an
     assert_eq!(dbg_a, dbg_b);
     assert!(dbg_a.starts_with(b"%PDF-1.7"));
 }
+
+#[test]
+fn grouped_bars_scenario_9_light_dark_cjk_markdown_deterministic_pdf_and_debug() {
+    use crate::{MarkdownOptions, MarkdownView};
+
+    let mut fonts = default_latin_fonts();
+    fonts.register(build_synthetic_cjk_font()).unwrap();
+    let images = ImageAssets::new();
+
+    let spec = json!({
+        "metadata": { "title": "Grouped Bars E2E" },
+        "defaultPageSize": { "width": 520.0, "height": 300.0 },
+        "themes": s20_chart_themes(true),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "light-grouped",
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+                    "child": {
+                        "type": "chart",
+                        "label": "light-cluster",
+                        "spec": {
+                            "type": "groupedBars",
+                            "categories": ["North", "South", "EMEA"],
+                            "series": [
+                                { "name": "FY23", "values": [40.0, 50.0, 62.0], "color": "accent" },
+                                { "name": "FY24", "values": [48.0, -12.0, 78.0] }
+                            ],
+                            "axisLabel": "Revenue ($M)",
+                            "valueFmt": "${:.0f}M",
+                            "marks": [
+                                { "type": "referenceLine", "value": 70.0, "label": "Target", "lineStyle": "dashed" },
+                                { "type": "callout", "categoryIndex": 2, "value": 78.0, "text": "Leader" }
+                            ]
+                        }
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "dark-grouped",
+                "theme": "dark",
+                "root": {
+                    "type": "box",
+                    "fill": { "type": "solid", "color": "bg" },
+                    "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+                    "child": {
+                        "type": "chart",
+                        "label": "dark-cjk",
+                        "spec": {
+                            "type": "groupedBars",
+                            "categories": ["中文", "测试"],
+                            "series": [
+                                { "name": "中文", "values": [35.0, 55.0] },
+                                { "name": "测试", "values": [15.0, -10.0] }
+                            ],
+                            "valueFmt": "{:.0f}"
+                        }
+                    }
+                }
+            }
+        ]
+    });
+
+    let raw = serde_json::to_string(&spec).unwrap();
+    let compiled_a = compile(&raw, &fonts, &images).unwrap();
+    let compiled_b = compile(&raw, &fonts, &images).unwrap();
+    assert!(
+        compiled_a.diagnostics().is_empty(),
+        "unexpected diagnostics: {:?}",
+        compiled_a.diagnostics()
+    );
+
+    let md = compiled_a
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+    assert_eq!(md.matches("| groupedBars | plotBox:").count(), 2);
+
+    let pdf_a = compiled_a.emit_pdf().unwrap();
+    let pdf_b = compiled_b.emit_pdf().unwrap();
+    assert_eq!(pdf_a, pdf_b, "repeated emit_pdf() must be byte-identical");
+    assert!(pdf_a.starts_with(b"%PDF-1.7"));
+
+    let parsed = ParsedPdf::parse(&pdf_a);
+    let pages = parsed.page_ids();
+    assert_eq!(pages.len(), 2);
+    let p0_text = parsed.extract_page_text(pages[0]);
+    for expected in [
+        "FY23", "FY24", "$40M", "$48M", "$50M", "-$12M", "$62M", "$78M", "Target", "Leader",
+    ] {
+        assert!(
+            p0_text.contains(expected),
+            "missing `{expected}` in page 1: {p0_text:?}"
+        );
+    }
+    let p1_text = parsed.extract_page_text(pages[1]);
+    for expected in ["中文", "测试", "35", "15", "55", "-10"] {
+        assert!(
+            p1_text.contains(expected),
+            "missing `{expected}` in page 2: {p1_text:?}"
+        );
+    }
+
+    let dbg_a = compiled_a
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    let dbg_b = compiled_b
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    assert_eq!(dbg_a, dbg_b);
+    assert!(dbg_a.starts_with(b"%PDF-1.7"));
+}

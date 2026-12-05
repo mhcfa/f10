@@ -18,9 +18,10 @@ use crate::compiler::ingest::validate::{
 use crate::error::F10Error;
 use crate::format::{FormatError, ValueFormatSpec};
 use crate::spec::{
-    AxisLimitsSpec, ChartLegendLoc, ChartMarkSpec, ChartNodeSpec, ChartSpec, ChartThemeSpec,
-    ChartTypographyScaleSpec, ColorId, ColorSpec, EndLabelMode, FontRoleId, MultiScenarioLinesSpec,
-    Rgba, SeriesMarker, StackedTimelineBarsSpec, StrokeStyle, ThemeId, TimelineBarsSpec,
+    AxisLimitsSpec, BarSeriesSpec, ChartLegendLoc, ChartMarkSpec, ChartNodeSpec, ChartSpec,
+    ChartThemeSpec, ChartTypographyScaleSpec, ColorId, ColorSpec, EndLabelMode, FontRoleId,
+    GroupedBarsSpec, MultiScenarioLinesSpec, Rgba, SeriesMarker, StackedTimelineBarsSpec,
+    StrokeStyle, ThemeId, TimelineBarsSpec,
 };
 
 /// Validated Pass 1 chart theme (`ThemeSpec.chart`).
@@ -70,7 +71,7 @@ pub(crate) enum ValidatedChartMark {
     Callout(ValidatedCalloutMark),
 }
 
-/// Validated Pass 1 dense bar series inside `ValidatedStackedTimelineBars`.
+/// Validated Pass 1 dense bar series inside `ValidatedStackedTimelineBars` and `ValidatedGroupedBars`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ValidatedBarSeries {
     pub name: String,
@@ -122,6 +123,20 @@ pub(crate) struct ValidatedStackedTimelineBars {
     pub marks: Vec<ValidatedChartMark>,
 }
 
+/// Validated Pass 1 `groupedBars` preset specification.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedGroupedBars {
+    pub categories: Vec<String>,
+    pub series: Vec<ValidatedBarSeries>,
+    pub axis_label: Option<String>,
+    pub value_fmt: Option<ValueFormatSpec>,
+    pub y_lim: Option<(f64, f64)>,
+    pub show_values: bool,
+    pub legend_loc: Option<ChartLegendLoc>,
+    pub legend_ncol: Option<NonZeroUsize>,
+    pub marks: Vec<ValidatedChartMark>,
+}
+
 /// Validated Pass 1 `multiScenarioLines` preset specification.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ValidatedMultiScenarioLines {
@@ -143,6 +158,7 @@ pub(crate) struct ValidatedMultiScenarioLines {
 pub(crate) enum ValidatedChartSpec {
     TimelineBars(ValidatedTimelineBars),
     StackedTimelineBars(ValidatedStackedTimelineBars),
+    GroupedBars(ValidatedGroupedBars),
     MultiScenarioLines(ValidatedMultiScenarioLines),
 }
 
@@ -353,6 +369,9 @@ pub(super) fn validate_chart(
         ChartSpec::StackedTimelineBars(stb) => ValidatedChartSpec::StackedTimelineBars(
             validate_stacked_timeline_bars(stb, &spec_path, active_theme)?,
         ),
+        ChartSpec::GroupedBars(gb) => {
+            ValidatedChartSpec::GroupedBars(validate_grouped_bars(gb, &spec_path, active_theme)?)
+        }
         ChartSpec::MultiScenarioLines(msl) => ValidatedChartSpec::MultiScenarioLines(
             validate_multi_scenario_lines(msl, &spec_path, active_theme)?,
         ),
@@ -516,34 +535,32 @@ fn validate_timeline_bars(
     })
 }
 
-fn validate_stacked_timeline_bars(
-    spec: &StackedTimelineBarsSpec,
-    spec_path: &str,
+fn validate_bar_series_list(
+    series: &[BarSeriesSpec],
+    category_count: usize,
+    preset_name: &str,
+    series_path: &str,
     active_theme: ActiveTheme<'_>,
-) -> Result<ValidatedStackedTimelineBars, F10Error> {
-    validate_categories_list(&spec.categories, "stackedTimelineBars", spec_path)?;
-
-    let series_path = format!("{spec_path}.series");
-    if spec.series.is_empty() {
+) -> Result<Vec<ValidatedBarSeries>, F10Error> {
+    if series.is_empty() {
         return Err(F10Error::InvalidChart {
-            ast_path: series_path,
-            reason: "stackedTimelineBars `series` must not be empty".to_owned(),
+            ast_path: series_path.to_owned(),
+            reason: format!("{preset_name} `series` must not be empty"),
         });
     }
 
-    let mut validated_series = Vec::with_capacity(spec.series.len());
-    for (s_idx, s) in spec.series.iter().enumerate() {
+    let mut validated_series = Vec::with_capacity(series.len());
+    for (s_idx, s) in series.iter().enumerate() {
         let s_path = format!("{series_path}[{s_idx}]");
         validate_non_blank_text(&s.name, "series name", &format!("{s_path}.name"))?;
 
         let s_values_path = format!("{s_path}.values");
-        if s.values.len() != spec.categories.len() {
+        if s.values.len() != category_count {
             return Err(F10Error::InvalidChart {
                 ast_path: s_values_path,
                 reason: format!(
-                    "stackedTimelineBars `series[{s_idx}].values` length ({}) must match `categories` length ({})",
+                    "{preset_name} `series[{s_idx}].values` length ({}) must match `categories` length ({category_count})",
                     s.values.len(),
-                    spec.categories.len()
                 ),
             });
         }
@@ -572,6 +589,24 @@ fn validate_stacked_timeline_bars(
             color,
         });
     }
+    Ok(validated_series)
+}
+
+fn validate_stacked_timeline_bars(
+    spec: &StackedTimelineBarsSpec,
+    spec_path: &str,
+    active_theme: ActiveTheme<'_>,
+) -> Result<ValidatedStackedTimelineBars, F10Error> {
+    validate_categories_list(&spec.categories, "stackedTimelineBars", spec_path)?;
+
+    let series_path = format!("{spec_path}.series");
+    let validated_series = validate_bar_series_list(
+        &spec.series,
+        spec.categories.len(),
+        "stackedTimelineBars",
+        &series_path,
+        active_theme,
+    )?;
 
     let stacked = accumulate_stacked_columns(
         spec.categories.len(),
@@ -684,6 +719,132 @@ fn validate_stacked_timeline_bars(
         value_fmt,
         y_lim,
         show_totals: spec.show_totals,
+        legend_loc: spec.legend_loc,
+        legend_ncol,
+        marks,
+    })
+}
+
+fn validate_grouped_bars(
+    spec: &GroupedBarsSpec,
+    spec_path: &str,
+    active_theme: ActiveTheme<'_>,
+) -> Result<ValidatedGroupedBars, F10Error> {
+    validate_categories_list(&spec.categories, "groupedBars", spec_path)?;
+
+    let series_path = format!("{spec_path}.series");
+    let validated_series = validate_bar_series_list(
+        &spec.series,
+        spec.categories.len(),
+        "groupedBars",
+        &series_path,
+        active_theme,
+    )?;
+
+    let total_values = spec
+        .categories
+        .len()
+        .checked_mul(validated_series.len())
+        .ok_or_else(|| F10Error::InvalidChart {
+            ast_path: series_path.clone(),
+            reason: "groupedBars total series value count overflows platform bounds".to_owned(),
+        })?;
+    let mut domain_values = Vec::with_capacity(total_values);
+    for s in &validated_series {
+        domain_values.extend_from_slice(&s.values);
+    }
+
+    let axis_label = validate_optional_non_blank_text(
+        spec.axis_label.as_deref(),
+        "axisLabel",
+        &format!("{spec_path}.axisLabel"),
+    )?;
+
+    let value_fmt = match &spec.value_fmt {
+        Some(raw_fmt) => {
+            let fmt_path = format!("{spec_path}.valueFmt");
+            let parsed = parse_value_format_spec(raw_fmt, &fmt_path)?;
+            for (s_idx, s) in validated_series.iter().enumerate() {
+                for (v_idx, &val) in s.values.iter().enumerate() {
+                    if let Err(err) = parsed.format(val) {
+                        return Err(F10Error::InvalidChart {
+                            ast_path: format!("{series_path}[{s_idx}].values[{v_idx}]"),
+                            reason: format!("value cannot be formatted with `valueFmt`: {err}"),
+                        });
+                    }
+                }
+            }
+            Some(parsed)
+        }
+        None => None,
+    };
+
+    let marks = validate_chart_marks(&spec.marks, spec.categories.len(), spec_path, active_theme)?;
+    let mark_values = collect_validated_mark_values(&marks);
+
+    let y_lim = match spec.y_lim {
+        Some(lim) => Some(validate_explicit_ylim(
+            lim,
+            &domain_values,
+            ValueDomainMode::ZeroAnchored,
+            value_fmt.as_ref(),
+            spec_path,
+        )?),
+        None => {
+            let headroom = if spec.show_values {
+                ValueLabelHeadroom::Enabled
+            } else {
+                ValueLabelHeadroom::Disabled
+            };
+            let headroom_extra = compute_timeline_bars_headroom(&domain_values, headroom, "series")
+                .map_err(|err| F10Error::InvalidChart {
+                    ast_path: series_path.clone(),
+                    reason: err.to_string(),
+                })?;
+            let mut combined_extra = headroom_extra.clone();
+            combined_extra.extend(mark_values.iter().copied());
+            if let Err(combined_reason) = check_auto_domain_and_ticks(
+                &domain_values,
+                &combined_extra,
+                ValueDomainMode::ZeroAnchored,
+                value_fmt.as_ref(),
+            ) {
+                if mark_values.is_empty() {
+                    return Err(F10Error::InvalidChart {
+                        ast_path: series_path,
+                        reason: combined_reason,
+                    });
+                }
+                // Check series+headroom alone on the error path to attribute ast_path accurately.
+                if let Err(series_reason) = check_auto_domain_and_ticks(
+                    &domain_values,
+                    &headroom_extra,
+                    ValueDomainMode::ZeroAnchored,
+                    value_fmt.as_ref(),
+                ) {
+                    return Err(F10Error::InvalidChart {
+                        ast_path: series_path,
+                        reason: series_reason,
+                    });
+                }
+                return Err(F10Error::InvalidChart {
+                    ast_path: format!("{spec_path}.marks"),
+                    reason: combined_reason,
+                });
+            }
+            None
+        }
+    };
+
+    let legend_ncol = validate_legend_ncol(spec.legend_ncol, spec_path)?;
+
+    Ok(ValidatedGroupedBars {
+        categories: spec.categories.clone(),
+        series: validated_series,
+        axis_label,
+        value_fmt,
+        y_lim,
+        show_values: spec.show_values,
         legend_loc: spec.legend_loc,
         legend_ncol,
         marks,

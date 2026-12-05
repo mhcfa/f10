@@ -37,6 +37,7 @@ import type {
   GridItemSpec,
   GridRowTrackSpec,
   GridSpec,
+  GroupedBarsSpec,
   ImageFit,
   ImageSpec,
   InlineSpec,
@@ -86,6 +87,7 @@ import {
   normalizeFiniteNumber,
   normalizeGridColumnTrack,
   normalizeGridRowTrack,
+  normalizeGroupedBarsFields,
   normalizeInline,
   normalizeLinearGradient,
   normalizeLineSeries,
@@ -384,6 +386,18 @@ export interface StackedTimelineBarsOptions {
   readonly valueFmt?: string;
   readonly yLim?: AxisLimitsInput;
   readonly showTotals?: boolean;
+  readonly legendLoc?: ChartLegendLoc;
+  readonly legendNcol?: number;
+  readonly marks?: readonly Maybe<ChartMarkSpec>[];
+}
+
+export interface GroupedBarsOptions {
+  readonly categories: readonly string[];
+  readonly series: readonly Maybe<BarSeriesSpec>[];
+  readonly axisLabel?: string;
+  readonly valueFmt?: string;
+  readonly yLim?: AxisLimitsInput;
+  readonly showValues?: boolean;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
   readonly marks?: readonly Maybe<ChartMarkSpec>[];
@@ -1561,6 +1575,30 @@ export function stackedTimelineBars(options: StackedTimelineBarsOptions): Stacke
   }
 
   return normalizeStackedTimelineBarsFields(
+    {
+      ...options,
+      series: compactedSeries,
+      ...(compactedMarks !== undefined ? { marks: compactedMarks } : { marks: undefined }),
+    },
+    "",
+    new Set(),
+    normalizeAxisLimitsInput,
+  );
+}
+
+export function groupedBars(options: GroupedBarsOptions): GroupedBarsSpec {
+  assertChartArrayInput(options.categories, "categories");
+  assertChartArrayInput(options.series, "series");
+
+  const compactedSeries = compactMaybe(options.series);
+
+  let compactedMarks: readonly ChartMarkSpec[] | undefined;
+  if (options.marks !== undefined) {
+    assertChartArrayInput(options.marks, "marks");
+    compactedMarks = compactMaybe(options.marks);
+  }
+
+  return normalizeGroupedBarsFields(
     {
       ...options,
       series: compactedSeries,

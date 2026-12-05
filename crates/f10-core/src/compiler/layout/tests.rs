@@ -6352,3 +6352,80 @@ fn stacked_timeline_bars_pass3_unbounded_recovery_and_chart_error_propagation() 
     assert_eq!(err.code(), crate::error::ErrorCode::InvalidChart);
     assert_eq!(err.ast_path(), Some("pages[0].root.child"));
 }
+
+#[test]
+fn grouped_bars_pass3_unbounded_recovery_and_chart_error_propagation() {
+    let fonts = default_latin_fonts();
+    let images = crate::images::ImageAssets::new();
+
+    let unbounded_doc = chart_base_doc(
+        400.0,
+        300.0,
+        json!([{
+            "type": "page",
+            "root": {
+                "type": "stack",
+                "children": [{
+                    "node": {
+                        "type": "chart",
+                        "label": "unbounded-grouped",
+                        "spec": {
+                            "type": "groupedBars",
+                            "categories": ["Q1", "Q2"],
+                            "series": [{ "name": "A", "values": [10.0, 20.0] }]
+                        }
+                    }
+                }]
+            }
+        }]),
+    );
+    let compiled = crate::compile(
+        &serde_json::to_string(&unbounded_doc).unwrap(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    assert!(
+        compiled
+            .diagnostics()
+            .iter()
+            .any(|d| d.code == DiagnosticCode::UnboundedSize)
+    );
+    assert!(
+        !compiled
+            .diagnostics()
+            .iter()
+            .any(|d| d.code == DiagnosticCode::ChartTooSmall)
+    );
+
+    let bounded_doc = chart_base_doc(
+        400.0,
+        300.0,
+        json!([{
+            "type": "page",
+            "root": {
+                "type": "box",
+                "child": {
+                    "type": "chart",
+                    "label": "broken-grouped",
+                    "spec": {
+                        "type": "groupedBars",
+                        "categories": ["Q1", "Q2"],
+                        "series": [{ "name": "A", "values": [10.0, 20.0] }]
+                    }
+                }
+            }
+        }]),
+    );
+    let mut bound = bind_value(&bounded_doc, &fonts);
+    let BoundNode::Chart(ref mut bound_chart) = bound.nodes_mut()[1].kind else {
+        panic!("expected BoundNode::Chart");
+    };
+    let crate::charts::ChartRenderSpec::GroupedBars(ref mut gb) = bound_chart.spec else {
+        panic!("expected GroupedBars");
+    };
+    gb.series[0].values.pop();
+    let err = layout_document(&bound, &fonts).unwrap_err();
+    assert_eq!(err.code(), crate::error::ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.child"));
+}

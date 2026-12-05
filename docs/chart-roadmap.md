@@ -1,0 +1,71 @@
+# Chart Expansion Roadmap
+
+Purpose: Track incremental chart presets and overlay marks for `f10` from `f12` parity through beyond-`f12` chart families.
+
+Status: Planning checklist (sequential SDD specs). Execute one draft spec per row in `docs/specs/drafts/`, fold completed contracts into `docs/architecture.md` and `ts/skills/f10-reporting/`, and delete this file once finished.
+
+## Baseline (shipped)
+
+- Presets (4): `timelineBars`, `stackedTimelineBars`, `groupedBars`, `multiScenarioLines`.
+- Marks (2): `referenceLine` (vertical value-axis, inline label), `callout` (vertical, explicit `categoryIndex` + `value`).
+- Existing reusable primitives:
+  - `ChartOrientation::Horizontal` in `crates/f10-core/src/charts/cartesian.rs` (Y band scale, X linear scale, margins, axes, gridlines, forecast zone).
+  - `LegendSwatch::Band` and `LegendSwatch::Line` in `crates/f10-core/src/charts/cartesian.rs`.
+  - All 6 `ChartMarkerShape` variants (`circle`, `triangleUp`, `square`, `diamond`, `triangleDown`, `plus`) and `BarSeriesSpec` in `crates/f10-core/src/spec/chart.rs`.
+  - `format_signed_delta` in `crates/f10-core/src/format.rs`.
+  - `PathCommand::CubicTo`, `Polygon`, `Circle`, `ClipRect`, and `Rgba` alpha fills in `crates/f10-core/src/charts/scene.rs` and `crates/f10-core/src/compiler/emit/chart.rs`.
+  - Horizontal axis-label placement above plot box (secondary right axis needs no rotated `ChartText`).
+  - JSON-string WASM boundary (`f10-wasm` requires rebuild only, no new facade methods).
+
+## Shared design defaults (recommended)
+
+Confirm or adjust per spec before implementation.
+
+| Topic | Recommendation | Rationale |
+| :--- | :--- | :--- |
+| `Theme.chart` color slots | Add **required** `positiveColor`, `negativeColor` (in `C02`) and `mutedBarColor` (in `C03`) to `ChartThemeSpec`; keep per-spec `ColorSpec` overrides optional | Preserves strict complete-theme contract (`v0.1.0`, zero hidden Rust defaults); avoids dark-mode highlight inversion (`series3` is brighter than `series1` in `consulting-*-dark.json`). Alternative: optional `Option<String>` slots with fail-fast Pass 1 error when required by a preset. |
+| Single vs. grouped horizontal bars | Separate flat `ChartSpec` variants: `horizontalBars` and `groupedHorizontalBars` | Mirrors `timelineBars` + `groupedBars`; eliminates untagged `values` XOR `series` cross-field rules; shares internal horizontal bar helpers. |
+| Category references | Keep canonical `0`-based `u32` indices in Rust IR | Matches `forecastStart` and `categoryIndex`; zero `string \| number` unions in core IR. Optional label-to-index lookup belongs in `ts/src/builders.ts`. |
+| Mark axis modeling | Orientation-neutral typed shapes (`value` vs `category`), no `axis: "auto" \| "x" \| "y"` | Avoids forcing callers to swap `x`/`y` on horizontal charts; keeps `f64` value fields disjoint from `u32` index fields for strict serde and `ts/src/validate.ts`. |
+| Bar geometry & clipping | `radius = 0pt` across all bar presets; omit `0.0` / quantized zero-size bars; clip inside `ClipRect { rect: plot_box }` with exact `ChartClipState::Clipped` | Matches `timelineBars`, `stackedTimelineBars`, and `groupedBars`; preserves crisp print geometry and zero-seam stacking. |
+| Horizontal axis limits | `xLim: AxisLimitsSpec` (`{ min, max }`), TS `[min, max]` shorthand | Mirrors `yLim` on vertical presets. |
+| `lineOverlay` values | Sparse `Vec<Option<f64>>` (`>= 1` finite non-null point) | Matches `LineSeriesSpec`; reuses polyline segmentation and `f64` vertical slab clipping from `multi_scenario_lines.rs`. |
+| Inside-label contrast (`footballField`) | Pick higher relative-luminance contrast between theme `labelColor` and `markerHaloColor` | Light- and dark-theme safe; avoids hardcoded `#FFFFFF`. |
+| Metrics & diagnostics | Measure all labels/margins via `FontMeasurer` (`'tnum' 1`); keep `premeasured_missing_glyphs` parity under `CHART_TOO_SMALL`; Pass 1 `f64` overflow checks; `CHART_LABEL_COLLISION` checks | Eliminates static width tables and silent `Math.max(...)` clamps; single source of truth across audit and PDF emit. |
+| Outer chrome | No `title` in `ChartSpec` and no `titleSize` in `ChartThemeSpec` | Outer titles, subtitles, and sources compose via `text` nodes / `exhibit(...)`. |
+
+## Planned specs
+
+### Phase 1 — `f12` preset parity
+
+| ID | Status | Scope | Notes / prerequisites |
+| :--- | :--- | :--- | :--- |
+| **C01** | `done` | `groupedBars` | Vertical clustered multi-series bars (`BarSeriesSpec`, `showValues`, `yLim`, value labels + collision checks). Zero theme or frame changes. |
+| **C02** | `next` | `varianceBridge` | Vertical waterfall (`total \| delta` step kinds, Pass 1 cumulative `f64` overflow check, dotted step connectors using `axisColor`, `format_signed_delta` labels). Adds `positiveColor` and `negativeColor` to `ChartThemeSpec` (optionally bundle `mutedBarColor` here to touch theme JSONs once). Extract shared `validate_zero_anchored_auto_domain` helper in `compiler/ingest/chart.rs` (4th caller). |
+| **C03** | `planned` | Horizontal marks + `horizontalBars` & `groupedHorizontalBars` | Generalize `crates/f10-core/src/charts/marks.rs` (`referenceLine`, `callout`) for `ChartOrientation::Horizontal`. Add `horizontalBars` (single-series, optional `highlightIndex`, `mutedBarColor`) and `groupedHorizontalBars` (`BarSeriesSpec`), `xLim`, and `FontMeasurer`-driven right/left value-label padding. |
+| **C04** | `planned` | `footballField` | Horizontal valuation range bars (`lows <= highs`, optional `midpoints` diamond within `[low, high]`, `autoFit` domain, `xLim`, endpoint value labels avoiding vertical `referenceLine`s, theme-contrast inside labels). Depends on `C03` horizontal marks. |
+
+### Phase 2 — `f12` overlay mark parity
+
+| ID | Status | Scope | Notes / prerequisites |
+| :--- | :--- | :--- | :--- |
+| **C05** | `planned` | `band`, `pointMarker` & `referenceLine` legend support | Wire mark-contributed legend entries into `solve_plot_box`. Add `band` (tagged `value` / `category` span, alpha fill painted behind series inside `ClipRect`, optional edge stroke, inline or legend label via `LegendSwatch::Band`), `pointMarker` (`categoryIndex`, `value`, `ChartMarkerShape`, optional label + legend entry), and `referenceLine` `labelPlacement: "inline" \| "legend"` (plus `categoryLine` if category-axis lines are needed). |
+| **C06** | `planned` | `growthArrow` | Stepped CAGR/delta bracket between `startIndex` and `endIndex` with obstacle-scored bridge coordinate, arrowhead `Polygon`, and pill label (`calloutFill` + border); supports vertical and horizontal orientations. |
+| **C07** | `planned` | `lineOverlay` & secondary right Y-axis | Extend `CartesianFrameSpec` and `solve_plot_box` with an optional single secondary right-hand `LinearScale`, horizontal right-aligned axis label, and ticks (vertical charts only; Pass 1 rejects secondary overlay on horizontal charts and rejects `> 1` secondary overlay). Sparse `Option<f64>` values, markers, optional value labels, legend entry. |
+
+### Phase 3 — Beyond `f12` (scoped when reached)
+
+| ID | Status | Scope | Notes / prerequisites |
+| :--- | :--- | :--- | :--- |
+| **C08** | `backlog` | `scatter` & `bubble` | Dual-`LinearScale` numeric-X / numeric-Y Cartesian frame (reuses `LinearScale`, `solve_value_domain`, `FontMeasurer` margin solving, legends); numeric `(x, y)` mark anchors; optional `size` channel + bubble scale legend. |
+| **C09** | `backlog` | `pie` & `donut` | Polar/non-Cartesian layout using `PathCommand::CubicTo` arcs, optional `innerRadiusRatio` for donut, `minPlotSize` `CHART_TOO_SMALL`, direct/callout slice labels with `CHART_LABEL_COLLISION`, legend. |
+
+Unscheduled candidates: `stackedHorizontalBars`, `area` / `stackedArea`, `lollipop` / `dumbbell`, `bullet`.
+
+## Standard touchpoints per spec
+
+1. Rust IR & compiler: `crates/f10-core/src/spec/chart.rs`, `spec/mod.rs`, `charts/`, `compiler/ingest/chart.rs`, `compiler/bind/hydrate.rs` (plus `compiled/markdown.rs` only if output format changes).
+2. WASM build: rebuild `dist/wasm/` via `pnpm build:wasm` (`crates/f10-wasm` unchanged).
+3. TS SDK: `ts/src/{spec,validate,builders,index}.ts` (plus `ts/src/theme.ts` and `presets/consulting/src/themes/*.json` + `examples/meridian-grid/tearsheet-letter.ts` when `ChartThemeSpec` changes).
+4. Verification: Rust + TS unit and WASM E2E tests per `AGENTS.md` verification suite.
+5. Durable docs: fold into `docs/architecture.md` and `ts/skills/f10-reporting/` (`SKILL.md`, `references/tables-and-charts.md`, `references/themes-assets-and-runtime.md`, `references/diagnostics-and-cli.md`, `references/preset-consulting.md`), then update row status in this file.

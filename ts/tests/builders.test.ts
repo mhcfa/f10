@@ -25,6 +25,7 @@ import {
   fr,
   grid,
   gridItem,
+  groupedBars,
   hRule,
   hSpacer,
   image,
@@ -82,6 +83,8 @@ import type {
   ChartLeafOptions,
   ChartNodeSpec,
   ChartOptions,
+  GroupedBarsOptions,
+  GroupedBarsSpec,
   StackedTimelineBarsOptions,
   StackedTimelineBarsSpec,
   ChartSpec,
@@ -1823,6 +1826,160 @@ describe("S22 Scenario 2: exhibit() composition helper", () => {
     expectTypeOf<StackedTimelineBarsSpec>().toMatchTypeOf<ChartSpec>();
     expectTypeOf<BarSeriesOptions>().toEqualTypeOf<{ readonly color?: string }>();
     expectTypeOf(stackedTimelineBars).parameter(0).toEqualTypeOf<StackedTimelineBarsOptions>();
+  });
+
+  it("builds canonical groupedBars with tuple yLim, Maybe compaction, empty marks omission, and f64 validation", () => {
+    const fy23 = barSeries("FY23", [40, -0, 1e100], { color: "accent" });
+    const fy24 = barSeries("FY24", [48, -12, 5e99]);
+
+    const spec = groupedBars({
+      categories: ["North", "South", "EMEA"],
+      series: [fy23, false, null, undefined, fy24],
+      axisLabel: "Revenue",
+      valueFmt: "${:.0f}M",
+      yLim: [-0, 2e100],
+      showValues: false,
+      legendLoc: "bottom",
+      legendNcol: 2,
+      marks: [null, referenceLine(1.5e100, { label: "Cap" }), false, undefined],
+    });
+    assertNoUndefinedOwnProperties(spec);
+    expect(spec).toEqual({
+      type: "groupedBars",
+      categories: ["North", "South", "EMEA"],
+      series: [
+        { name: "FY23", values: [40, 0, 1e100], color: "accent" },
+        { name: "FY24", values: [48, -12, 5e99] },
+      ],
+      axisLabel: "Revenue",
+      valueFmt: "${:.0f}M",
+      yLim: { min: 0, max: 2e100 },
+      showValues: false,
+      legendLoc: "bottom",
+      legendNcol: 2,
+      marks: [{ type: "referenceLine", value: 1.5e100, label: "Cap" }],
+    });
+    expect(Object.is(spec.yLim?.min, 0)).toBe(true);
+
+    // Empty or all-falsy marks are omitted from canonical JSON.
+    const emptyMarks = groupedBars({
+      categories: ["Q1"],
+      series: [barSeries("A", [10])],
+      marks: [],
+    });
+    expect(Object.hasOwn(emptyMarks, "marks")).toBe(false);
+    const falsyMarks = groupedBars({
+      categories: ["Q1"],
+      series: [barSeries("A", [10])],
+      marks: [false, null, undefined],
+    });
+    expect(Object.hasOwn(falsyMarks, "marks")).toBe(false);
+
+    // Non-array inputs reject with exact astPath.
+    expect(
+      expectF10Error(
+        () => Reflect.apply(groupedBars, undefined, [{ categories: "Q1", series: [] }]),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("categories");
+    expect(
+      expectF10Error(
+        () => Reflect.apply(groupedBars, undefined, [{ categories: ["Q1"], series: "bad" }]),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("series");
+    expect(
+      expectF10Error(
+        () =>
+          Reflect.apply(groupedBars, undefined, [
+            { categories: ["Q1"], series: [barSeries("A", [1])], marks: "bad" },
+          ]),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("marks");
+
+    // Integer metadata stays f32-checked; nested series values report exact astPath.
+    expect(
+      expectF10Error(
+        () =>
+          groupedBars({
+            categories: ["Q1"],
+            series: [barSeries("A", [1])],
+            legendNcol: 1e39,
+          }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("legendNcol");
+    expect(
+      expectF10Error(
+        () =>
+          groupedBars({
+            categories: ["Q1", "Q2"],
+            series: [{ name: "Raw", values: [1, Number.NaN] }],
+          }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("series[0].values[1]");
+    expect(
+      expectF10Error(
+        () =>
+          groupedBars({
+            categories: ["Q1"],
+            series: [{ name: "Raw", values: [Number.POSITIVE_INFINITY] }],
+          }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("series[0].values[0]");
+    expect(
+      expectF10Error(
+        () =>
+          groupedBars({
+            categories: ["Q1"],
+            series: [{ name: "Raw", values: [Number.NEGATIVE_INFINITY] }],
+          }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("series[0].values[0]");
+
+    const sparse: number[] = [];
+    sparse[0] = 1;
+    sparse[2] = 3;
+    expect(
+      expectF10Error(
+        () =>
+          groupedBars({
+            categories: ["Q1", "Q2", "Q3"],
+            series: [{ name: "Raw", values: sparse }],
+          }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("series[0].values[1]");
+
+    expect(
+      expectF10Error(
+        () =>
+          Reflect.apply(groupedBars, undefined, [
+            { categories: ["Q1"], series: [{ name: "Raw", values: [null] }] },
+          ]),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("series[0].values[0]");
+    expect(
+      expectF10Error(
+        () =>
+          Reflect.apply(groupedBars, undefined, [
+            { categories: ["Q1"], series: [{ name: "Raw", values: [undefined] }] },
+          ]),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("series[0].values[0]");
+
+    // Type-level parity with ChartSpec union and chart() leaf builder.
+    const leaf = chart(spec, { label: "cluster" });
+    expect(leaf).toEqual({ type: "chart", spec, label: "cluster" });
+    expectTypeOf(spec).toEqualTypeOf<GroupedBarsSpec>();
+    expectTypeOf<GroupedBarsSpec>().toMatchTypeOf<ChartSpec>();
+    expectTypeOf(groupedBars).parameter(0).toEqualTypeOf<GroupedBarsOptions>();
   });
 });
 

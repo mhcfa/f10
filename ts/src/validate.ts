@@ -13,6 +13,7 @@ import type {
   GradientStopSpec,
   GridColumnTrackSpec,
   GridRowTrackSpec,
+  GroupedBarsSpec,
   InlineSpec,
   LinearGradientFillSpec,
   LineSeriesSpec,
@@ -244,7 +245,11 @@ function nextWalkStep(
         if (key === "marks") {
           return { astPath: formatPropertyPath(parentPath, key), ctx: "chartMarksArray" };
         }
-      } else if (chartType === "stackedTimelineBars" || chartType === "multiScenarioLines") {
+      } else if (
+        chartType === "stackedTimelineBars" ||
+        chartType === "groupedBars" ||
+        chartType === "multiScenarioLines"
+      ) {
         if (key === "series") {
           return { astPath: formatPropertyPath(parentPath, key), ctx: "chartSeriesArray" };
         }
@@ -1002,6 +1007,25 @@ export function normalizeTimelineBarsSpec(
   return normalizeTimelineBarsFields(spec, astPath, seen, normalizeAxisLimitsSpec);
 }
 
+function normalizeBarSeriesArray(
+  series: readonly BarSeriesSpec[],
+  seriesPath: string,
+  seen: Set<object>,
+): readonly BarSeriesSpec[] {
+  assertArrayInput(series, seriesPath);
+  return withCycleGuard(series, seriesPath, seen, () =>
+    mapDense(series, (entry, idx) => {
+      const entryPath = `${seriesPath}[${idx}]`;
+      if (entry === undefined) {
+        throw new F10Error("INVALID_VALUE", `invalid value at \`${entryPath}\`: expected object`, {
+          astPath: entryPath,
+        });
+      }
+      return normalizeBarSeries(entry, entryPath, seen);
+    }),
+  );
+}
+
 export function normalizeStackedTimelineBarsFields<TLimits>(
   spec: Omit<StackedTimelineBarsSpec, "type" | "yLim"> & { readonly yLim?: TLimits },
   astPath: string,
@@ -1015,21 +1039,7 @@ export function normalizeStackedTimelineBarsFields<TLimits>(
       ...spec.categories,
     ]);
 
-    const seriesPath = joinAstPath(astPath, "series");
-    assertArrayInput(spec.series, seriesPath);
-    const series = withCycleGuard(spec.series, seriesPath, seen, () =>
-      mapDense(spec.series, (entry, idx) => {
-        const entryPath = `${seriesPath}[${idx}]`;
-        if (entry === undefined) {
-          throw new F10Error(
-            "INVALID_VALUE",
-            `invalid value at \`${entryPath}\`: expected object`,
-            { astPath: entryPath },
-          );
-        }
-        return normalizeBarSeries(entry, entryPath, seen);
-      }),
-    );
+    const series = normalizeBarSeriesArray(spec.series, joinAstPath(astPath, "series"), seen);
 
     const out: {
       type: "stackedTimelineBars";
@@ -1081,6 +1091,66 @@ export function normalizeStackedTimelineBarsSpec(
   seen: Set<object> = new Set(),
 ): StackedTimelineBarsSpec {
   return normalizeStackedTimelineBarsFields(spec, astPath, seen, normalizeAxisLimitsSpec);
+}
+
+export function normalizeGroupedBarsFields<TLimits>(
+  spec: Omit<GroupedBarsSpec, "type" | "yLim"> & { readonly yLim?: TLimits },
+  astPath: string,
+  seen: Set<object>,
+  normalizeYLim: AxisLimitsNormalizer<TLimits>,
+): GroupedBarsSpec {
+  return withObjectCycleGuard(spec, astPath, seen, () => {
+    const categoriesPath = joinAstPath(astPath, "categories");
+    assertArrayInput(spec.categories, categoriesPath);
+    const categories = withCycleGuard(spec.categories, categoriesPath, seen, () => [
+      ...spec.categories,
+    ]);
+
+    const series = normalizeBarSeriesArray(spec.series, joinAstPath(astPath, "series"), seen);
+
+    const out: {
+      type: "groupedBars";
+      categories: readonly string[];
+      series: readonly BarSeriesSpec[];
+      axisLabel?: string;
+      valueFmt?: string;
+      yLim?: AxisLimitsSpec;
+      showValues?: boolean;
+      legendLoc?: ChartLegendLoc;
+      legendNcol?: number;
+      marks?: readonly ChartMarkSpec[];
+    } = {
+      type: "groupedBars",
+      categories,
+      series,
+    };
+
+    if (spec.axisLabel !== undefined) out.axisLabel = spec.axisLabel;
+    if (spec.valueFmt !== undefined) out.valueFmt = spec.valueFmt;
+    if (spec.yLim !== undefined) {
+      out.yLim = normalizeYLim(spec.yLim, joinAstPath(astPath, "yLim"), seen);
+    }
+    if (spec.showValues !== undefined) out.showValues = spec.showValues;
+    if (spec.legendLoc !== undefined) out.legendLoc = spec.legendLoc;
+    if (spec.legendNcol !== undefined) {
+      out.legendNcol = normalizeFiniteNumber(spec.legendNcol, joinAstPath(astPath, "legendNcol"));
+    }
+    if (spec.marks !== undefined) {
+      const marks = normalizeChartMarks(spec.marks, joinAstPath(astPath, "marks"), seen);
+      if (marks.length > 0) {
+        out.marks = marks;
+      }
+    }
+    return out;
+  });
+}
+
+export function normalizeGroupedBarsSpec(
+  spec: Omit<GroupedBarsSpec, "type">,
+  astPath: string,
+  seen: Set<object> = new Set(),
+): GroupedBarsSpec {
+  return normalizeGroupedBarsFields(spec, astPath, seen, normalizeAxisLimitsSpec);
 }
 
 export function normalizeMultiScenarioLinesFields<TLimits>(
@@ -1177,6 +1247,8 @@ export function normalizeChartSpec(
       return normalizeTimelineBarsSpec(spec, astPath, seen);
     case "stackedTimelineBars":
       return normalizeStackedTimelineBarsSpec(spec, astPath, seen);
+    case "groupedBars":
+      return normalizeGroupedBarsSpec(spec, astPath, seen);
     case "multiScenarioLines":
       return normalizeMultiScenarioLinesSpec(spec, astPath, seen);
     default:

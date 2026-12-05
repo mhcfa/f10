@@ -3576,3 +3576,129 @@ fn stacked_timeline_bars_pass2_hydrates_scoped_theme_colors_and_marks() {
     };
     assert_eq!(d_co.color, Some(rgba(0x22, 0xc5, 0x5e, 0xff)));
 }
+
+#[test]
+fn grouped_bars_pass2_hydrates_scoped_theme_colors_and_marks() {
+    use crate::charts::{ChartMark, ChartRenderSpec};
+    use std::sync::Arc;
+
+    let fonts = default_latin_fonts();
+    let mut doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "root": {
+                "type": "stack",
+                "children": [
+                    {
+                        "node": {
+                            "type": "chart",
+                            "label": "light-grouped",
+                            "spec": {
+                                "type": "groupedBars",
+                                "categories": ["Q1", "Q2"],
+                                "series": [
+                                    { "name": "FY23", "values": [40.0, 50.0], "color": "accent" },
+                                    { "name": "FY24", "values": [45.0, 58.0] }
+                                ],
+                                "marks": [
+                                    { "type": "referenceLine", "value": 55.0, "color": "lightOnly" },
+                                    { "type": "callout", "categoryIndex": 1, "value": 58.0, "text": "Peak" }
+                                ]
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "theme": "dark",
+                            "child": {
+                                "type": "chart",
+                                "label": "dark-grouped",
+                                "spec": {
+                                    "type": "groupedBars",
+                                    "categories": ["Q1", "Q2"],
+                                    "series": [
+                                        { "name": "FY23", "values": [30.0, 40.0], "color": "darkOnly" },
+                                        { "name": "FY24", "values": [35.0, 48.0], "color": "#f59e0bcc" },
+                                        { "name": "FY25", "values": [42.0, 52.0], "color": "#10b981" }
+                                    ],
+                                    "showValues": false,
+                                    "marks": [
+                                        { "type": "callout", "categoryIndex": 0, "value": 42.0, "text": "Base", "color": "darkOnly" }
+                                    ]
+                                }
+                            }
+                        }
+                    }
+                ]
+            }
+        }
+    ]));
+
+    let chart_theme = json!({
+        "fontRole": "sans",
+        "series": ["ink", "#10b981"],
+        "actualColor": "ink",
+        "forecastColor": "#93c5fd",
+        "axisColor": "border",
+        "gridColor": "border",
+        "labelColor": "ink",
+        "mutedLabelColor": "#94a3b8",
+        "forecastZoneFill": "#f1f5f9b4",
+        "legendCardFill": "#ffffffeb",
+        "legendCardBorder": "border",
+        "calloutFill": "bg",
+        "referenceLineColor": "#94a3b8",
+        "markerHaloColor": "bg",
+        "compactThresholds": { "narrowWidth": 280.0, "shortHeight": 180.0 },
+        "minPlotSize": { "width": 70.0, "height": 45.0 },
+        "typography": {
+            "regular": { "tickSize": 8.0, "axisLabelSize": 8.5, "valueSize": 8.0, "legendSize": 8.0 },
+            "compact": { "tickSize": 6.5, "axisLabelSize": 7.0, "valueSize": 6.5, "legendSize": 6.5 }
+        }
+    });
+    doc["themes"]["light"]["chart"] = chart_theme.clone();
+    doc["themes"]["dark"]["chart"] = chart_theme;
+
+    let bound_a = bind_value(&doc, &fonts).unwrap();
+    let bound_b = bind_value(&doc, &fonts).unwrap();
+    assert_eq!(bound_a, bound_b);
+
+    let BoundNode::Chart(light_chart) = &bound_a.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected BoundNode::Chart at node 1");
+    };
+    assert!(Arc::ptr_eq(
+        &light_chart.theme,
+        bound_a.themes["light"].chart.as_ref().unwrap()
+    ));
+    assert_eq!(light_chart.spec.preset_name(), "groupedBars");
+    let ChartRenderSpec::GroupedBars(ref l_gb) = light_chart.spec else {
+        panic!("expected GroupedBars");
+    };
+    assert!(l_gb.show_values);
+    assert_eq!(l_gb.series[0].color, Some(rgba(0x25, 0x63, 0xeb, 0xff)));
+    assert_eq!(l_gb.series[1].color, None);
+    let ChartMark::ReferenceLine(ref l_rl) = l_gb.marks[0] else {
+        panic!("expected ReferenceLine");
+    };
+    assert_eq!(l_rl.color, Some(rgba(0xe5, 0xe7, 0xeb, 0xff)));
+
+    let BoundNode::Chart(dark_chart) = &bound_a.node(NodeId::new(3)).unwrap().kind else {
+        panic!("expected BoundNode::Chart at node 3");
+    };
+    assert!(Arc::ptr_eq(
+        &dark_chart.theme,
+        bound_a.themes["dark"].chart.as_ref().unwrap()
+    ));
+    let ChartRenderSpec::GroupedBars(ref d_gb) = dark_chart.spec else {
+        panic!("expected GroupedBars");
+    };
+    assert!(!d_gb.show_values);
+    assert_eq!(d_gb.series[0].color, Some(rgba(0x22, 0xc5, 0x5e, 0xff)));
+    assert_eq!(d_gb.series[1].color, Some(rgba(0xf5, 0x9e, 0x0b, 0xcc)));
+    assert_eq!(d_gb.series[2].color, Some(rgba(0x10, 0xb9, 0x81, 0xff)));
+    let ChartMark::Callout(ref d_co) = d_gb.marks[0] else {
+        panic!("expected Callout");
+    };
+    assert_eq!(d_co.color, Some(rgba(0x22, 0xc5, 0x5e, 0xff)));
+}

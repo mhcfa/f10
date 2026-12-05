@@ -358,6 +358,19 @@ export interface StackedTimelineBarsSpec {
   readonly marks?: readonly ChartMarkSpec[];
 }
 
+export interface GroupedBarsSpec {
+  readonly type: "groupedBars";
+  readonly categories: readonly string[];
+  readonly series: readonly BarSeriesSpec[];
+  readonly axisLabel?: string;
+  readonly valueFmt?: string;
+  readonly yLim?: AxisLimitsSpec;
+  readonly showValues?: boolean;
+  readonly legendLoc?: ChartLegendLoc;
+  readonly legendNcol?: number;
+  readonly marks?: readonly ChartMarkSpec[];
+}
+
 export interface MultiScenarioLinesSpec {
   readonly type: "multiScenarioLines";
   readonly categories: readonly string[];
@@ -373,7 +386,11 @@ export interface MultiScenarioLinesSpec {
   readonly marks?: readonly ChartMarkSpec[];
 }
 
-export type ChartSpec = TimelineBarsSpec | StackedTimelineBarsSpec | MultiScenarioLinesSpec;
+export type ChartSpec =
+  | TimelineBarsSpec
+  | StackedTimelineBarsSpec
+  | GroupedBarsSpec
+  | MultiScenarioLinesSpec;
 
 export interface ChartNodeSpec {
   readonly type: "chart";
