@@ -5,11 +5,14 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use f10_fonts::DEFAULT_LATIN_FONTS;
 use serde_json::{Value, json};
 
+use crate::charts::{ChartClipState, ChartCompactMode};
 use crate::compile;
 use crate::compiler::bind::{BoundNode, bind_document};
 use crate::compiler::compiled::CompiledDocument;
-use crate::compiler::emit::emit_pdf;
+use crate::compiler::emit::debug::{PASTEBOARD_BOTTOM, PASTEBOARD_LEFT, select_debug_font_stack};
+use crate::compiler::emit::{emit_debug_pdf, emit_pdf};
 use crate::compiler::ingest::{ValidatedLinkTarget, ingest_json};
+use crate::compiler::inspect::{DebugPdfOptions, PageSelector, WrapperDisplay};
 use crate::compiler::layout::{LaidOutList, LaidOutListMarker, LaidOutNodeKind, layout_document};
 use crate::diagnostic::{Diagnostic, DiagnosticCode, Severity};
 use crate::error::{ErrorCode, F10Error};
@@ -676,7 +679,7 @@ fn scenario_2_rich_text_ligatures_superscripts_tokens_ttc_and_y_offset_normaliza
     });
     let validated = ingest_json(&serde_json::to_string(&simple_spec).unwrap()).unwrap();
     let bound = bind_document(&validated, &fonts, &ImageAssets::new()).unwrap();
-    let baseline_out = layout_document(&bound, &fonts);
+    let baseline_out = layout_document(&bound, &fonts).unwrap();
 
     let baseline_pdf = emit_pdf(&bound, &baseline_out.layout, &fonts).unwrap();
     let baseline_parsed = ParsedPdf::parse(&baseline_pdf);
@@ -846,7 +849,7 @@ fn scenario_3_wrapped_links_clipped_links_and_hanging_trimmed_underlines() {
     // so call `emit_pdf` directly after Passes 1–3 to inspect exact clip intersection behavior.
     let validated = ingest_json(&serde_json::to_string(&spec).unwrap()).unwrap();
     let bound = bind_document(&validated, &fonts, &ImageAssets::new()).unwrap();
-    let out = layout_document(&bound, &fonts);
+    let out = layout_document(&bound, &fonts).unwrap();
     let pdf = emit_pdf(&bound, &out.layout, &fonts).unwrap();
     let parsed = ParsedPdf::parse(&pdf);
     let page_id = parsed.page_ids()[0];
@@ -1007,7 +1010,7 @@ fn scenario_3_wrapped_links_clipped_links_and_hanging_trimmed_underlines() {
     });
     let rtl_validated = ingest_json(&serde_json::to_string(&rtl_spec).unwrap()).unwrap();
     let rtl_bound = bind_document(&rtl_validated, &rtl_fonts, &ImageAssets::new()).unwrap();
-    let rtl_out = layout_document(&rtl_bound, &rtl_fonts);
+    let rtl_out = layout_document(&rtl_bound, &rtl_fonts).unwrap();
     let rtl_pdf = emit_pdf(&rtl_bound, &rtl_out.layout, &rtl_fonts).unwrap();
     let rtl_parsed = ParsedPdf::parse(&rtl_pdf);
     let rtl_page = rtl_parsed.page_ids()[0];
@@ -1583,7 +1586,7 @@ fn scenario_5_emit_gating_hard_errors_vs_warnings_and_fail_fast_passes() {
     });
     let validated = ingest_json(&serde_json::to_string(&clean_spec).unwrap()).unwrap();
     let bound = bind_document(&validated, &fonts, &ImageAssets::new()).unwrap();
-    let layout_out = layout_document(&bound, &fonts);
+    let layout_out = layout_document(&bound, &fonts).unwrap();
     let warning = Diagnostic {
         code: DiagnosticCode::ChartLabelCollision,
         severity: Severity::Warning,
@@ -1592,6 +1595,7 @@ fn scenario_5_emit_gating_hard_errors_vs_warnings_and_fail_fast_passes() {
         node_id: Some(NodeId::new(0)),
         ast_path: Some("pages[0].root".to_owned()),
         label: None,
+        ancestor_label: None,
         message: "advisory warning".to_owned(),
     };
     let with_warning = CompiledDocument::new(
@@ -1616,6 +1620,7 @@ fn scenario_5_emit_gating_hard_errors_vs_warnings_and_fail_fast_passes() {
         node_id: Some(NodeId::new(0)),
         ast_path: Some("pages[0].root".to_owned()),
         label: None,
+        ancestor_label: None,
         message: "hard overflow".to_owned(),
     };
     let mixed = CompiledDocument::new(bound, layout_out.layout, vec![hard_err, warning], fonts);
@@ -1776,7 +1781,7 @@ fn scenario_6_degenerate_geometry_and_pdf_emit_failed_paths() {
     });
     let validated_zu = ingest_json(&serde_json::to_string(&zero_uniform_spec).unwrap()).unwrap();
     let bound_zu = bind_document(&validated_zu, &fonts, &ImageAssets::new()).unwrap();
-    let out_zu = layout_document(&bound_zu, &fonts);
+    let out_zu = layout_document(&bound_zu, &fonts).unwrap();
     let zu_pdf = emit_pdf(&bound_zu, &out_zu.layout, &fonts).unwrap();
     let zu_parsed = ParsedPdf::parse(&zu_pdf);
     let zu_tokens = tokenize_content_stream(
@@ -1815,7 +1820,7 @@ fn scenario_6_degenerate_geometry_and_pdf_emit_failed_paths() {
     });
     let validated_tiny = ingest_json(&serde_json::to_string(&tiny_box_spec).unwrap()).unwrap();
     let bound_tiny = bind_document(&validated_tiny, &fonts, &ImageAssets::new()).unwrap();
-    let out_tiny = layout_document(&bound_tiny, &fonts);
+    let out_tiny = layout_document(&bound_tiny, &fonts).unwrap();
     let thick_stroke_pdf = emit_pdf(&bound_tiny, &out_tiny.layout, &fonts).unwrap();
     let thick_parsed = ParsedPdf::parse(&thick_stroke_pdf);
     let thick_stream = thick_parsed.page_content_stream(thick_parsed.page_ids()[0]);
@@ -1852,7 +1857,7 @@ fn scenario_6_degenerate_geometry_and_pdf_emit_failed_paths() {
     });
     let validated_text = ingest_json(&serde_json::to_string(&text_in_group_spec).unwrap()).unwrap();
     let bound_text = bind_document(&validated_text, &fonts, &ImageAssets::new()).unwrap();
-    let out_text = layout_document(&bound_text, &fonts);
+    let out_text = layout_document(&bound_text, &fonts).unwrap();
     let empty_fonts = FontSet::new();
     let missing_font_err = emit_pdf(&bound_text, &out_text.layout, &empty_fonts).unwrap_err();
     assert_eq!(missing_font_err.code(), ErrorCode::PdfEmitFailed);
@@ -2677,7 +2682,7 @@ fn s08_scenario_5_layer_zorder_outlines_named_dests_and_internal_links() {
     });
     let validated_clip = ingest_json(&serde_json::to_string(&clip_spec).unwrap()).unwrap();
     let bound_clip = bind_document(&validated_clip, &fonts_a, &ImageAssets::new()).unwrap();
-    let laid_out_clip = layout_document(&bound_clip, &fonts_a);
+    let laid_out_clip = layout_document(&bound_clip, &fonts_a).unwrap();
     let clip_pdf = emit_pdf(&bound_clip, &laid_out_clip.layout, &fonts_a).unwrap();
     let clip_parsed = ParsedPdf::parse(&clip_pdf);
     let clip_page0 = clip_parsed.page_ids()[0];
@@ -2817,7 +2822,7 @@ fn s08_scenario_5_synthetic_internal_link_and_named_dest_emit_guards() {
 
     let validated = ingest_json(&serde_json::to_string(&spec).unwrap()).unwrap();
     let bound_base = bind_document(&validated, &fonts, &ImageAssets::new()).unwrap();
-    let out = layout_document(&bound_base, &fonts);
+    let out = layout_document(&bound_base, &fonts).unwrap();
 
     // 1. Out-of-range target_page_index returns PdfEmitFailed without panicking.
     let mut bad_index = bound_base.clone();
@@ -3007,7 +3012,7 @@ fn s09_scenario_5_list_pdf_emission_markers_reading_order_links_clip_and_determi
     let raw = serde_json::to_string(&spec).unwrap();
     let validated = ingest_json(&raw).unwrap();
     let bound = bind_document(&validated, &fonts, &ImageAssets::new()).unwrap();
-    let layout_out = layout_document(&bound, &fonts);
+    let layout_out = layout_document(&bound, &fonts).unwrap();
     assert!(
         layout_out.diagnostics.is_empty(),
         "expected zero diagnostics, got {:?}",
@@ -3279,7 +3284,7 @@ fn s09_scenario_5_list_pdf_emission_markers_reading_order_links_clip_and_determi
     });
     let clip_validated = ingest_json(&serde_json::to_string(&clip_spec).unwrap()).unwrap();
     let clip_bound = bind_document(&clip_validated, &fonts, &ImageAssets::new()).unwrap();
-    let clip_layout = layout_document(&clip_bound, &fonts);
+    let clip_layout = layout_document(&clip_bound, &fonts).unwrap();
     let clip_pdf = emit_pdf(&clip_bound, &clip_layout.layout, &fonts).unwrap();
     let clip_parsed = ParsedPdf::parse(&clip_pdf);
     let clip_annots = clip_parsed.page_link_annotations(clip_parsed.page_ids()[0]);
@@ -3347,7 +3352,7 @@ fn s09_scenario_5_synthetic_list_emit_guards() {
     let disc_spec = make_doc(json!({ "type": "disc", "size": 4.0 }));
     let disc_val = ingest_json(&serde_json::to_string(&disc_spec).unwrap()).unwrap();
     let disc_bound = bind_document(&disc_val, &fonts, &ImageAssets::new()).unwrap();
-    let disc_out = layout_document(&disc_bound, &fonts);
+    let disc_out = layout_document(&disc_bound, &fonts).unwrap();
 
     // 1. BoundNode::List with mismatched LaidOutNodeKind::Rule -> PdfEmitFailed.
     let mut bad_kind = disc_out.layout.clone();
@@ -3375,7 +3380,7 @@ fn s09_scenario_5_synthetic_list_emit_guards() {
     });
     let text_val = ingest_json(&serde_json::to_string(&text_spec).unwrap()).unwrap();
     let text_bound = bind_document(&text_val, &fonts, &ImageAssets::new()).unwrap();
-    let mut text_bad_kind = layout_document(&text_bound, &fonts).layout;
+    let mut text_bad_kind = layout_document(&text_bound, &fonts).unwrap().layout;
     text_bad_kind.nodes_mut()[0].kind = LaidOutNodeKind::List(LaidOutList { items: Vec::new() });
     let err = emit_pdf(&text_bound, &text_bad_kind, &fonts).unwrap_err();
     assert_eq!(err.code(), ErrorCode::PdfEmitFailed);
@@ -3452,7 +3457,7 @@ fn s09_scenario_5_synthetic_list_emit_guards() {
     let sq_spec = make_doc(json!({ "type": "square", "size": 4.0 }));
     let sq_val = ingest_json(&serde_json::to_string(&sq_spec).unwrap()).unwrap();
     let sq_bound = bind_document(&sq_val, &fonts, &ImageAssets::new()).unwrap();
-    let mut bad_sq_coord = layout_document(&sq_bound, &fonts).layout;
+    let mut bad_sq_coord = layout_document(&sq_bound, &fonts).unwrap().layout;
     let LaidOutNodeKind::List(ref mut sq_list) = bad_sq_coord.nodes_mut()[0].kind else {
         panic!("expected square list");
     };
@@ -3473,7 +3478,7 @@ fn s09_scenario_5_synthetic_list_emit_guards() {
     let num_spec = make_doc(json!({ "type": "number" }));
     let num_val = ingest_json(&serde_json::to_string(&num_spec).unwrap()).unwrap();
     let num_bound = bind_document(&num_val, &fonts, &ImageAssets::new()).unwrap();
-    let num_out = layout_document(&num_bound, &fonts);
+    let num_out = layout_document(&num_bound, &fonts).unwrap();
 
     let mut bad_num_run = num_out.layout.clone();
     let LaidOutNodeKind::List(ref mut lo_list) = bad_num_run.nodes_mut()[0].kind else {
@@ -3915,7 +3920,7 @@ fn s10_defensive_image_pdf_emit_failed_paths() {
     });
     let validated = ingest_json(&serde_json::to_string(&spec).unwrap()).unwrap();
     let bound = bind_document(&validated, &fonts, &images).unwrap();
-    let base_layout = layout_document(&bound, &fonts).layout;
+    let base_layout = layout_document(&bound, &fonts).unwrap().layout;
 
     // 1. Layout kind mismatch on BoundNode::Image -> PdfEmitFailed.
     let mut bad_kind = base_layout.clone();
@@ -3970,7 +3975,7 @@ fn s10_defensive_image_pdf_emit_failed_paths() {
     });
     let pair_validated = ingest_json(&serde_json::to_string(&pair_spec).unwrap()).unwrap();
     let pair_bound = bind_document(&pair_validated, &fonts, &images).unwrap();
-    let mut pair_layout = layout_document(&pair_bound, &fonts).layout;
+    let mut pair_layout = layout_document(&pair_bound, &fonts).unwrap().layout;
     let img_node_ids: Vec<_> = pair_bound
         .nodes()
         .iter()
@@ -4559,7 +4564,7 @@ fn s12_scenario_4_table_pdf_emission_paint_order_borders_fills_links_clip_and_de
     // Inspect exact layout coordinates to cross-check PDF stream coordinates.
     let validated = ingest_json(&serde_json::to_string(&spec).unwrap()).unwrap();
     let bound = bind_document(&validated, &fonts, &ImageAssets::new()).unwrap();
-    let layout_out = layout_document(&bound, &fonts);
+    let layout_out = layout_document(&bound, &fonts).unwrap();
     assert!(layout_out.diagnostics.is_empty());
     let tbl_id = bound
         .nodes()
@@ -4936,7 +4941,7 @@ fn s12_scenario_4_table_pdf_emission_paint_order_borders_fills_links_clip_and_de
     // and completely omits row 3's link outside `[20..46]` top-left.
     let cv = ingest_json(&clip_json).unwrap();
     let cb = bind_document(&cv, &fonts, &ImageAssets::new()).unwrap();
-    let cl = layout_document(&cb, &fonts);
+    let cl = layout_document(&cb, &fonts).unwrap();
     let clip_pdf = emit_pdf(&cb, &cl.layout, &fonts).unwrap();
     let clip_parsed = ParsedPdf::parse(&clip_pdf);
     let clip_links = clip_parsed.page_link_annotations(clip_parsed.page_ids()[0]);
@@ -5010,7 +5015,7 @@ fn s12_scenario_4_synthetic_table_emit_guards() {
     });
     let tbl_val = ingest_json(&serde_json::to_string(&tbl_spec).unwrap()).unwrap();
     let tbl_bound = bind_document(&tbl_val, &fonts, &ImageAssets::new()).unwrap();
-    let tbl_layout = layout_document(&tbl_bound, &fonts).layout;
+    let tbl_layout = layout_document(&tbl_bound, &fonts).unwrap().layout;
 
     // 1. BoundNode::Table with mismatched LaidOutNodeKind::Rule -> PdfEmitFailed.
     let mut bad_kind = tbl_layout.clone();
@@ -5038,7 +5043,7 @@ fn s12_scenario_4_synthetic_table_emit_guards() {
     });
     let text_val = ingest_json(&serde_json::to_string(&text_spec).unwrap()).unwrap();
     let text_bound = bind_document(&text_val, &fonts, &ImageAssets::new()).unwrap();
-    let mut text_bad = layout_document(&text_bound, &fonts).layout;
+    let mut text_bad = layout_document(&text_bound, &fonts).unwrap().layout;
     text_bad.nodes_mut()[0].kind = LaidOutNodeKind::Table(LaidOutTable {
         col_starts: Vec::new(),
         col_ends: Vec::new(),
@@ -5192,4 +5197,3551 @@ fn s12_scenario_4_synthetic_table_emit_guards() {
     let err = emit_pdf(&tbl_bound, &bad_link, &fonts).unwrap_err();
     assert_eq!(err.code(), ErrorCode::PdfEmitFailed);
     assert!(err.to_string().contains("link index"));
+}
+
+// ---------------------------------------------------------------------------
+// S14: Debug X-Ray PDF (`emit_debug_pdf`) unit tests
+// ---------------------------------------------------------------------------
+
+fn build_renamed_face(source: &[u8], family: &str, subfamily: &str, postscript: &str) -> Vec<u8> {
+    let (version, mut tables) = read_sfnt_tables(source);
+    tables.retain(|(tag, _)| tag != b"name");
+    tables.push((
+        *b"name",
+        build_utf16_name_table(family, subfamily, postscript),
+    ));
+    build_sfnt(version, tables)
+}
+
+fn stream_has_rgb_op(tokens: &[StreamToken], r_u8: u8, g_u8: u8, b_u8: u8, op_name: &str) -> bool {
+    let er = f32::from(r_u8) / 255.0;
+    let eg = f32::from(g_u8) / 255.0;
+    let eb = f32::from(b_u8) / 255.0;
+    tokens.windows(4).any(|w| {
+        matches!(
+            w,
+            [
+                StreamToken::Number(r),
+                StreamToken::Number(g),
+                StreamToken::Number(b),
+                StreamToken::Op(op)
+            ] if (*r - er).abs() < 0.005
+                && (*g - eg).abs() < 0.005
+                && (*b - eb).abs() < 0.005
+                && op == op_name
+        )
+    })
+}
+
+fn count_rgb_op(tokens: &[StreamToken], r_u8: u8, g_u8: u8, b_u8: u8, op_name: &str) -> usize {
+    let er = f32::from(r_u8) / 255.0;
+    let eg = f32::from(g_u8) / 255.0;
+    let eb = f32::from(b_u8) / 255.0;
+    tokens
+        .windows(4)
+        .filter(|w| {
+            matches!(
+                w,
+                [
+                    StreamToken::Number(r),
+                    StreamToken::Number(g),
+                    StreamToken::Number(b),
+                    StreamToken::Op(op)
+                ] if (*r - er).abs() < 0.005
+                    && (*g - eg).abs() < 0.005
+                    && (*b - eb).abs() < 0.005
+                    && op == op_name
+            )
+        })
+        .count()
+}
+
+fn stream_has_bt(tokens: &[StreamToken]) -> bool {
+    tokens
+        .iter()
+        .any(|t| matches!(t, StreamToken::Op(op) if op == "BT"))
+}
+
+fn s14_themes() -> Value {
+    json!({
+        "light": {
+            "colors": {
+                "bg": "#ffffff",
+                "surface": "#f3f4f6",
+                "ink": "#111827",
+                "muted": "#6b7280",
+                "accent": "#2563eb",
+                "border": "#d1d5db"
+            },
+            "fonts": {
+                "sans": ["Instrument Sans"],
+                "mono": ["IBM Plex Mono"]
+            },
+            "textStyles": {
+                "body": {
+                    "fontRole": "sans",
+                    "size": 10.0,
+                    "weight": 400,
+                    "leading": 14.0,
+                    "color": "ink",
+                    "linkColor": "accent",
+                    "linkUnderline": true
+                },
+                "heading": {
+                    "fontRole": "sans",
+                    "size": 16.0,
+                    "weight": 700,
+                    "leading": 20.0,
+                    "color": "ink"
+                }
+            },
+            "tableStyles": {
+                "financial": {
+                    "cellPadding": { "top": 4.0, "right": 6.0, "bottom": 4.0, "left": 6.0 },
+                    "textStyle": "body",
+                    "headerTextStyle": "body",
+                    "headerBottom": { "type": "solid", "weight": 1.0, "color": "ink" },
+                    "rowRule": { "type": "solid", "weight": 0.5, "color": "border" }
+                }
+            }
+        }
+    })
+}
+
+#[test]
+fn s14_metric_font_selection_uses_glyph_advances_and_deterministic_ranking() {
+    use crate::text::TextShaper;
+
+    // Empty FontSet -> None.
+    let empty = FontSet::new();
+    assert_eq!(
+        select_debug_font_stack(&empty, &TextShaper::new(&empty)),
+        None
+    );
+
+    // CJK-only FontSet (missing printable ASCII) -> None.
+    let mut cjk_only = FontSet::new();
+    cjk_only.register(build_synthetic_cjk_font()).unwrap();
+    assert_eq!(
+        select_debug_font_stack(&cjk_only, &TextShaper::new(&cjk_only)),
+        None
+    );
+
+    // Bundled Latin fonts -> picks IBM Plex Mono first, remaining bundled families as fallbacks.
+    let bundled = default_latin_fonts();
+    let stack = select_debug_font_stack(&bundled, &TextShaper::new(&bundled)).unwrap();
+    assert_eq!(
+        stack,
+        vec!["IBM Plex Mono", "Instrument Sans", "Newsreader 16pt"]
+    );
+
+    // Anti-string-heuristic falsification:
+    // Register proportional Instrument Sans renamed to "Acme Mono" FIRST,
+    // and monospace IBM Plex Mono renamed to "Zebra Proportional" SECOND.
+    // Metric probe MUST pick "Zebra Proportional" because its glyph advances are uniform!
+    let mut renamed = FontSet::new();
+    renamed
+        .register(build_renamed_face(
+            DEFAULT_LATIN_FONTS[0].bytes,
+            "Acme Mono",
+            "Regular",
+            "AcmeMono-Regular",
+        ))
+        .unwrap();
+    renamed
+        .register(build_renamed_face(
+            DEFAULT_LATIN_FONTS[6].bytes,
+            "Zebra Proportional",
+            "Regular",
+            "ZebraProportional-Regular",
+        ))
+        .unwrap();
+    let stack = select_debug_font_stack(&renamed, &TextShaper::new(&renamed)).unwrap();
+    assert_eq!(stack, vec!["Zebra Proportional", "Acme Mono"]);
+
+    // Tie-breakers when no monospace is present:
+    // Normal slant beats Italic-only; weight closer to 400 beats farther from 400;
+    // registration order breaks exact ties.
+    let mut ranking = FontSet::new();
+    ranking
+        .register(build_renamed_face(
+            DEFAULT_LATIN_FONTS[1].bytes, // 400 Italic
+            "ItalicOnly",
+            "Italic",
+            "ItalicOnly-Italic",
+        ))
+        .unwrap();
+    ranking
+        .register(build_renamed_face(
+            DEFAULT_LATIN_FONTS[4].bytes, // 700 Normal (diff 300)
+            "BoldNormal",
+            "Bold",
+            "BoldNormal-Bold",
+        ))
+        .unwrap();
+    ranking
+        .register(build_renamed_face(
+            DEFAULT_LATIN_FONTS[2].bytes, // 500 Normal (diff 100)
+            "MediumNormal",
+            "Medium",
+            "MediumNormal-Medium",
+        ))
+        .unwrap();
+    ranking
+        .register(build_renamed_face(
+            DEFAULT_LATIN_FONTS[2].bytes, // 500 Normal (same metrics, later registration)
+            "MediumLater",
+            "Medium",
+            "MediumLater-Medium",
+        ))
+        .unwrap();
+    ranking.register(build_synthetic_cjk_font()).unwrap();
+    let stack = select_debug_font_stack(&ranking, &TextShaper::new(&ranking)).unwrap();
+    assert_eq!(
+        stack,
+        vec![
+            "MediumNormal",
+            "ItalicOnly",
+            "BoldNormal",
+            "MediumLater",
+            "Test CJK",
+        ]
+    );
+}
+
+#[test]
+fn s14_scenario_1_overflow_gating_pasteboard_mediabox_and_extreme_clamping() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let spec = json!({
+        "metadata": { "title": "Overflow Audit" },
+        "defaultPageSize": { "width": 240.0, "height": 100.0 },
+        "themes": s14_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "spill-v",
+                "root": {
+                    "type": "stack",
+                    "label": "tall-stack",
+                    "children": [
+                        { "node": { "type": "box", "width": 180.0, "height": 60.0 } },
+                        { "node": { "type": "box", "width": 180.0, "height": 56.0 } }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "spill-extreme",
+                "root": {
+                    "type": "stack",
+                    "label": "extreme-stack",
+                    "children": [
+                        { "node": { "type": "box", "width": 200.0, "height": 400.0 } }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "spill-h",
+                "root": {
+                    "type": "row",
+                    "label": "wide-row",
+                    "children": [
+                        { "node": { "type": "box", "width": 150.0, "height": 30.0 } },
+                        { "node": { "type": "box", "width": 104.0, "height": 30.0 } }
+                    ]
+                }
+            }
+        ]
+    });
+
+    let raw = serde_json::to_string(&spec).unwrap();
+    let compiled = compile(&raw, &fonts, &images).unwrap();
+    assert!(compiled.has_errors());
+    assert_eq!(
+        compiled.emit_pdf().unwrap_err().code(),
+        ErrorCode::EmitBlocked
+    );
+
+    let debug_bytes = compiled
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    assert!(debug_bytes.starts_with(b"%PDF-1.7"));
+    assert!(debug_bytes.trim_ascii_end().ends_with(b"%%EOF"));
+
+    let parsed = ParsedPdf::parse(&debug_bytes);
+    let pages = parsed.page_ids();
+    assert_eq!(pages.len(), 3);
+    for &pid in &pages {
+        assert_eq!(parsed.page_media_box(pid), [0.0, 0.0, 288.0, 160.0]);
+    }
+
+    // Page 1: +16pt v spill onto bottom pasteboard.
+    let p1_text = parsed.extract_page_text(pages[0]);
+    assert!(
+        p1_text.contains("Page 1 (spill-v) | 240x100pt | light | 1 error: OVERFLOW"),
+        "unexpected p1 header: {p1_text}"
+    );
+    assert!(
+        p1_text.contains("tall-stack: !OVERFLOW +16pt v"),
+        "expected vertical overflow badge, got: {p1_text}"
+    );
+    let p1_tokens = tokenize_content_stream(parsed.page_content_stream(pages[0]).as_bytes());
+    // Pasteboard #E8ECF1, error header #991B1B, overflow fill #EF4444, overflow stroke #DC2626.
+    assert!(stream_has_rgb_op(&p1_tokens, 0xE8, 0xEC, 0xF1, "rg"));
+    assert!(stream_has_rgb_op(&p1_tokens, 0x99, 0x1B, 0x1B, "rg"));
+    assert!(stream_has_rgb_op(&p1_tokens, 0xEF, 0x44, 0x44, "rg"));
+    assert!(stream_has_rgb_op(&p1_tokens, 0xDC, 0x26, 0x26, "RG"));
+
+    // Page 2: extreme +300pt v spill clamps cleanly inside pasteboard.
+    let p2_text = parsed.extract_page_text(pages[1]);
+    assert!(
+        p2_text.contains("extreme-stack: !OVERFLOW +300pt v"),
+        "expected clamped +300pt v badge, got: {p2_text}"
+    );
+
+    // Page 3: +14pt h spill onto right pasteboard.
+    let p3_text = parsed.extract_page_text(pages[2]);
+    assert!(
+        p3_text.contains("wide-row: !OVERFLOW +14pt h"),
+        "expected horizontal overflow badge, got: {p3_text}"
+    );
+}
+
+#[test]
+fn s14_scenario_2_all_pass3_failure_modes_crosshairs_and_advisory_warnings() {
+    let fonts = default_latin_fonts();
+    let mut images = ImageAssets::new();
+    images.insert(
+        "px",
+        crate::test_support::image_fixtures::make_png_rgb(4, 4),
+    );
+
+    let spec = json!({
+        "defaultPageSize": { "width": 360.0, "height": 260.0 },
+        "themes": s14_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "unbounded",
+                "root": {
+                    "type": "stack",
+                    "children": [
+                        {
+                            "node": {
+                                "type": "layer",
+                                "label": "collapsed-layer",
+                                "children": []
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "row",
+                                "children": [
+                                    {
+                                        "node": {
+                                            "type": "image",
+                                            "label": "unbounded-img",
+                                            "key": "px"
+                                        }
+                                    }
+                                ]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "stack",
+                                "label": "unbounded-flex-stack",
+                                "children": [
+                                    {
+                                        "size": { "type": "flex", "weight": 1.0 },
+                                        "node": { "type": "box", "width": 80.0, "height": 20.0 }
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "grid-errs",
+                "root": {
+                    "type": "grid",
+                    "columns": [
+                        { "type": "pt", "value": 100.0 },
+                        { "type": "pt", "value": 100.0 }
+                    ],
+                    "rows": [{ "type": "pt", "value": 40.0 }],
+                    "children": [
+                        {
+                            "col": 0,
+                            "row": 0,
+                            "node": { "type": "box", "label": "first", "width": 60.0, "height": 20.0 }
+                        },
+                        {
+                            "col": 0,
+                            "row": 0,
+                            "node": { "type": "box", "label": "collider", "width": 60.0, "height": 20.0 }
+                        },
+                        {
+                            "col": 5,
+                            "row": 0,
+                            "node": { "type": "box", "label": "oob-box", "width": 40.0, "height": 20.0 }
+                        },
+                        {
+                            "col": 6,
+                            "row": 0,
+                            "node": { "type": "box", "label": "oob-zero" }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "glyph-list-layer-table",
+                "root": {
+                    "type": "stack",
+                    "gap": 4.0,
+                    "children": [
+                        {
+                            "node": {
+                                "type": "text",
+                                "label": "cjk-text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "Hi 中文" }]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "list",
+                                "label": "narrow-list",
+                                "textStyle": "body",
+                                "marker": { "type": "number", "start": 100, "suffix": "." },
+                                "indent": 2.0,
+                                "subIndent": 8.0,
+                                "items": [
+                                    { "runs": [{ "type": "text", "text": "Item 中文" }] }
+                                ]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 100.0,
+                                "height": 40.0,
+                                "child": {
+                                    "type": "layer",
+                                    "label": "tight-layer",
+                                    "children": [
+                                        {
+                                            "inset": { "top": 25.0, "right": 60.0, "bottom": 25.0, "left": 60.0 },
+                                            "node": { "type": "box", "width": 10.0, "height": 10.0 }
+                                        }
+                                    ]
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 80.0,
+                                "height": 40.0,
+                                "child": {
+                                    "type": "table",
+                                    "label": "tight-table",
+                                    "tableStyle": "financial",
+                                    "columns": [{ "width": { "type": "pt", "value": 100.0 } }],
+                                    "rows": [
+                                        { "cells": [{ "runs": [{ "type": "text", "text": "Cell 中文" }] }] }
+                                    ]
+                                }
+                            }
+                        }
+                    ]
+                }
+            }
+        ]
+    });
+
+    let compiled = compile(&serde_json::to_string(&spec).unwrap(), &fonts, &images).unwrap();
+    assert!(compiled.has_errors());
+    assert_eq!(
+        compiled.emit_pdf().unwrap_err().code(),
+        ErrorCode::EmitBlocked
+    );
+
+    let debug_bytes = compiled
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    let parsed = ParsedPdf::parse(&debug_bytes);
+    let pages = parsed.page_ids();
+    assert_eq!(pages.len(), 3);
+
+    // Page 1: UNBOUNDED_SIZE including 0x0pt crosshair geometry (#D97706 1.25pt arms + filled diamond).
+    let p1_text = parsed.extract_page_text(pages[0]);
+    assert!(p1_text.contains("UNBOUNDED_SIZE"), "got: {p1_text}");
+    assert!(
+        p1_text.contains("collapsed-layer: !UNBOUNDED_SIZE"),
+        "got: {p1_text}"
+    );
+    assert!(
+        p1_text.contains("unbounded-img: !UNBOUNDED_SIZE"),
+        "got: {p1_text}"
+    );
+    assert!(
+        p1_text.contains("unbounded-flex-stack: !UNBOUNDED_SIZE"),
+        "got: {p1_text}"
+    );
+    let p1_segments = extract_page_stroked_segments(&parsed, pages[0]);
+    let crosshair_arms: Vec<&StrokedSegment> = p1_segments
+        .iter()
+        .filter(|s| {
+            let len = ((s.x2 - s.x1).powi(2) + (s.y2 - s.y1).powi(2)).sqrt();
+            (s.line_width - 1.25).abs() < 0.01 && (len - 16.0).abs() < 0.05 && s.dash.is_none()
+        })
+        .collect();
+    assert!(
+        crosshair_arms.len() >= 4,
+        "expected >= 4 16pt (2x8pt) crosshair arms for collapsed layer & image, got {}",
+        crosshair_arms.len()
+    );
+    let p1_tokens = tokenize_content_stream(parsed.page_content_stream(pages[0]).as_bytes());
+    assert!(stream_has_rgb_op(&p1_tokens, 0xD9, 0x77, 0x06, "rg")); // filled amber diamond
+    assert!(stream_has_rgb_op(&p1_tokens, 0xD9, 0x77, 0x06, "RG")); // amber crosshair / dashed border
+
+    // Page 2: GRID_COLLISION + GRID_OUT_OF_BOUNDS (both positive-area dashed border and zero-area crosshair).
+    let p2_text = parsed.extract_page_text(pages[1]);
+    assert!(p2_text.contains("GRID_COLLISION"), "got: {p2_text}");
+    assert!(p2_text.contains("GRID_OUT_OF_BOUNDS"), "got: {p2_text}");
+    assert!(
+        p2_text.contains("collider: !GRID_COLLISION"),
+        "got: {p2_text}"
+    );
+    assert!(
+        p2_text.contains("oob-box: !GRID_OUT_OF_BOUNDS"),
+        "got: {p2_text}"
+    );
+    assert!(
+        p2_text.contains("oob-zero: !GRID_OUT_OF_BOUNDS"),
+        "got: {p2_text}"
+    );
+    let p2_tokens = tokenize_content_stream(parsed.page_content_stream(pages[1]).as_bytes());
+    assert!(stream_has_rgb_op(&p2_tokens, 0xE1, 0x1D, 0x48, "rg")); // collision fill / oob-zero diamond
+    assert!(stream_has_rgb_op(&p2_tokens, 0xE1, 0x1D, 0x48, "RG")); // collision / oob border
+
+    // Page 3: MISSING_GLYPH (text/list/table), list marker-gutter OVERFLOW, layer inset OVERFLOW, table OVERFLOW.
+    let p3_text = parsed.extract_page_text_allowing_notdef(pages[2]);
+    assert!(
+        p3_text.contains("cjk-text: !MISSING_GLYPH"),
+        "got: {p3_text}"
+    );
+    assert!(p3_text.contains("narrow-list: !OVERFLOW"), "got: {p3_text}");
+    assert!(p3_text.contains("!MISSING_GLYPH"), "got: {p3_text}");
+    assert!(p3_text.contains("tight-layer: !OVERFLOW"), "got: {p3_text}");
+    assert!(p3_text.contains("tight-table: !OVERFLOW"), "got: {p3_text}");
+
+    // Synthetic ChartTooSmall + ChartLabelCollision (advisory Warning) coverage.
+    let clean_spec = json!({
+        "defaultPageSize": { "width": 300.0, "height": 180.0 },
+        "themes": s14_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "warn-only",
+                "root": { "type": "box", "label": "chart-warn", "width": 120.0, "height": 80.0 }
+            },
+            {
+                "type": "page",
+                "id": "err-and-warn",
+                "root": { "type": "box", "label": "chart-small", "width": 120.0, "height": 80.0 }
+            }
+        ]
+    });
+    let validated = ingest_json(&serde_json::to_string(&clean_spec).unwrap()).unwrap();
+    let bound = bind_document(&validated, &fonts, &ImageAssets::new()).unwrap();
+    let layout_out = layout_document(&bound, &fonts).unwrap();
+    let synthetic_diags = vec![
+        Diagnostic {
+            code: DiagnosticCode::ChartLabelCollision,
+            severity: Severity::Warning,
+            page: NonZeroU32::new(1),
+            page_id: Some("warn-only".to_owned()),
+            node_id: Some(NodeId::new(0)),
+            ast_path: Some("pages[0].root".to_owned()),
+            label: Some("chart-warn".to_owned()),
+            ancestor_label: None,
+            message: "chart labels collide".to_owned(),
+        },
+        Diagnostic {
+            code: DiagnosticCode::ChartTooSmall,
+            severity: Severity::Error,
+            page: NonZeroU32::new(2),
+            page_id: Some("err-and-warn".to_owned()),
+            node_id: Some(NodeId::new(1)),
+            ast_path: Some("pages[1].root".to_owned()),
+            label: Some("chart-small".to_owned()),
+            ancestor_label: None,
+            message: "chart below threshold".to_owned(),
+        },
+        Diagnostic {
+            code: DiagnosticCode::ChartLabelCollision,
+            severity: Severity::Warning,
+            page: NonZeroU32::new(2),
+            page_id: Some("err-and-warn".to_owned()),
+            node_id: Some(NodeId::new(1)),
+            ast_path: Some("pages[1].root".to_owned()),
+            label: Some("chart-small".to_owned()),
+            ancestor_label: None,
+            message: "chart labels collide".to_owned(),
+        },
+    ];
+    let synthetic_compiled =
+        CompiledDocument::new(bound, layout_out.layout, synthetic_diags, fonts);
+    let syn_pdf = synthetic_compiled
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    let syn_parsed = ParsedPdf::parse(&syn_pdf);
+    let syn_pages = syn_parsed.page_ids();
+    let syn_p1_text = syn_parsed.extract_page_text(syn_pages[0]);
+    assert!(
+        syn_p1_text.contains("1 warning: CHART_LABEL_COLLISION"),
+        "got: {syn_p1_text}"
+    );
+    assert!(
+        syn_p1_text.contains("chart-warn: !CHART_LABEL_COLLISION"),
+        "got: {syn_p1_text}"
+    );
+    // Warning-only page keeps dark slate header (#0F172A), NOT error red (#991B1B).
+    let syn_p1_tokens =
+        tokenize_content_stream(syn_parsed.page_content_stream(syn_pages[0]).as_bytes());
+    assert!(stream_has_rgb_op(&syn_p1_tokens, 0x0F, 0x17, 0x2A, "rg"));
+    assert!(!stream_has_rgb_op(&syn_p1_tokens, 0x99, 0x1B, 0x1B, "rg"));
+
+    let syn_p2_text = syn_parsed.extract_page_text(syn_pages[1]);
+    assert!(
+        syn_p2_text.contains("1 error, 1 warning: CHART_TOO_SMALL, CHART_LABEL_COLLISION"),
+        "got: {syn_p2_text}"
+    );
+    assert!(
+        syn_p2_text.contains("chart-small: !CHART_TOO_SMALL, !CHART_LABEL_C..."),
+        "expected 48-char truncated diagnostic pill, got: {syn_p2_text}"
+    );
+    let syn_p2_tokens =
+        tokenize_content_stream(syn_parsed.page_content_stream(syn_pages[1]).as_bytes());
+    assert!(stream_has_rgb_op(&syn_p2_tokens, 0x99, 0x1B, 0x1B, "rg"));
+}
+
+#[test]
+fn s14_scenario_3_clean_containers_grid_tracks_slack_and_collapsed_vs_expanded() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let spec = json!({
+        "defaultPageSize": { "width": 500.0, "height": 400.0 },
+        "themes": s14_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "flex-slide",
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 20.0, "right": 20.0, "bottom": 20.0, "left": 20.0 },
+                    "align": "stretch",
+                    "valign": "stretch",
+                    "child": {
+                        "type": "stack",
+                        "label": "slide-body",
+                        "align": "stretch",
+                        "children": [
+                            {
+                                "node": {
+                                    "type": "box",
+                                    "label": "header",
+                                    "height": 30.0,
+                                    "padding": { "top": 4.0, "right": 8.0, "bottom": 4.0, "left": 8.0 },
+                                    "child": {
+                                        "type": "text",
+                                        "textStyle": "heading",
+                                        "runs": [{ "type": "text", "text": "Header" }]
+                                    }
+                                }
+                            },
+                            {
+                                "size": { "type": "flex", "weight": 1.0 },
+                                "node": { "type": "box" }
+                            },
+                            {
+                                "node": {
+                                    "type": "box",
+                                    "label": "footer",
+                                    "height": 20.0,
+                                    "child": {
+                                        "type": "text",
+                                        "textStyle": "body",
+                                        "runs": [{ "type": "text", "text": "Footer" }]
+                                    }
+                                }
+                            }
+                        ]
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "grid-and-slack",
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 16.0, "right": 16.0, "bottom": 16.0, "left": 16.0 },
+                    "child": {
+                        "type": "stack",
+                        "label": "content-stack",
+                        "gap": 12.0,
+                        "children": [
+                            {
+                                "node": {
+                                    "type": "grid",
+                                    "label": "explicit-grid",
+                                    "columns": [
+                                        { "type": "fr", "weight": 1.0 },
+                                        { "type": "fr", "weight": 1.0 }
+                                    ],
+                                    "rows": [
+                                        { "type": "pt", "value": 40.0 },
+                                        { "type": "pt", "value": 40.0 }
+                                    ],
+                                    "colGap": 8.0,
+                                    "rowGap": 6.0,
+                                    "children": [
+                                        { "node": { "type": "text", "textStyle": "body", "runs": [{ "type": "text", "text": "A" }] } },
+                                        { "node": { "type": "text", "textStyle": "body", "runs": [{ "type": "text", "text": "B" }] } }
+                                    ]
+                                }
+                            },
+                            {
+                                "node": {
+                                    "type": "grid",
+                                    "label": "sparse-grid",
+                                    "columns": [{ "type": "pt", "value": 120.0 }, { "type": "pt", "value": 120.0 }],
+                                    "rowGap": 6.0,
+                                    "children": [
+                                        { "col": 0, "row": 0, "node": { "type": "box", "width": 60.0, "height": 20.0 } },
+                                        { "col": 1, "row": 5, "node": { "type": "box", "width": 60.0, "height": 20.0 } }
+                                    ]
+                                }
+                            }
+                        ]
+                    }
+                }
+            }
+        ]
+    });
+
+    let compiled = compile(&serde_json::to_string(&spec).unwrap(), &fonts, &images).unwrap();
+    assert!(!compiled.has_errors());
+    let normal_pdf_before = compiled.emit_pdf().unwrap();
+    let md = compiled
+        .to_markdown(
+            crate::MarkdownView::Layout,
+            &crate::MarkdownOptions::default(),
+        )
+        .unwrap();
+    assert!(
+        md.contains("slack: +310pt v"),
+        "expected +310pt v in md:\n{md}"
+    );
+    assert!(
+        md.contains("slack: +200pt v"),
+        "expected +200pt v in md:\n{md}"
+    );
+
+    let collapsed_bytes = compiled
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    let expanded_bytes = compiled
+        .emit_debug_pdf(&DebugPdfOptions {
+            pages: None,
+            wrappers: WrapperDisplay::Expanded,
+        })
+        .unwrap();
+
+    // `emit_pdf()` remains bit-for-bit identical after `emit_debug_pdf()`.
+    assert_eq!(normal_pdf_before, compiled.emit_pdf().unwrap());
+
+    let collapsed_pdf = ParsedPdf::parse(&collapsed_bytes);
+    let expanded_pdf = ParsedPdf::parse(&expanded_bytes);
+    let c_pages = collapsed_pdf.page_ids();
+    let e_pages = expanded_pdf.page_ids();
+    assert_eq!(c_pages.len(), 2);
+    assert_eq!(e_pages.len(), 2);
+
+    // Page 1: header + flex(1) spacer (+310pt slack) + footer.
+    let c_p1_text = collapsed_pdf.extract_page_text(c_pages[0]);
+    assert!(
+        c_p1_text.contains("Page 1 (flex-slide) | 500x400pt | light | OK"),
+        "got: {c_p1_text}"
+    );
+    assert!(c_p1_text.contains("stack (slide-body)"), "got: {c_p1_text}");
+    assert!(c_p1_text.contains("box (header)"), "got: {c_p1_text}");
+    assert!(c_p1_text.contains("box (footer)"), "got: {c_p1_text}");
+    assert!(c_p1_text.contains("slack +310pt"), "got: {c_p1_text}");
+
+    // Page 2: explicit + sparse grids + bottom slack (+200pt).
+    let c_p2_text = collapsed_pdf.extract_page_text(c_pages[1]);
+    assert!(
+        c_p2_text.contains("Page 2 (grid-and-slack) | 500x400pt | light | OK"),
+        "got: {c_p2_text}"
+    );
+    assert!(
+        c_p2_text.contains("grid (explicit-grid)"),
+        "got: {c_p2_text}"
+    );
+    assert!(c_p2_text.contains("grid (sparse-grid)"), "got: {c_p2_text}");
+    assert!(c_p2_text.contains("slack +200pt"), "got: {c_p2_text}");
+
+    // Expanded outlines unlabeled single-child wrapper boxes and unlabeled leaves, so it emits
+    // strictly more `#4F46E5` indigo box strokes and `#64748B` leaf strokes than Collapsed.
+    let c_p1_tokens =
+        tokenize_content_stream(collapsed_pdf.page_content_stream(c_pages[0]).as_bytes());
+    let e_p1_tokens =
+        tokenize_content_stream(expanded_pdf.page_content_stream(e_pages[0]).as_bytes());
+    assert!(stream_has_rgb_op(&c_p1_tokens, 0x0F, 0x17, 0x2A, "rg"));
+    assert!(stream_has_rgb_op(&c_p1_tokens, 0x06, 0xB6, 0xD4, "rg")); // cyan slack fill
+    assert!(
+        count_rgb_op(&e_p1_tokens, 0x4F, 0x46, 0xE5, "RG")
+            > count_rgb_op(&c_p1_tokens, 0x4F, 0x46, 0xE5, "RG"),
+        "Expanded mode must outline collapsed wrapper boxes"
+    );
+    assert!(
+        count_rgb_op(&e_p1_tokens, 0x64, 0x74, 0x8B, "RG")
+            > count_rgb_op(&c_p1_tokens, 0x64, 0x74, 0x8B, "RG"),
+        "Expanded mode must outline unlabeled leaf nodes"
+    );
+}
+
+#[test]
+fn s14_scenario_4_page_filtering_remapped_links_outlines_labels_and_selector_errors() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let spec = json!({
+        "defaultPageSize": { "width": 400.0, "height": 300.0 },
+        "themes": s14_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "p1",
+                "size": { "width": 400.0, "height": 300.0 },
+                "pageNumber": "A-1",
+                "bookmark": "Intro",
+                "root": {
+                    "type": "text",
+                    "textStyle": "body",
+                    "runs": [
+                        { "type": "link", "href": "https://example.com", "runs": [{ "type": "text", "text": "Ext" }] },
+                        { "type": "text", "text": " " },
+                        { "type": "link", "href": "#p2", "runs": [{ "type": "text", "text": "ToP2" }] },
+                        { "type": "text", "text": " " },
+                        { "type": "link", "href": "#p3", "runs": [{ "type": "text", "text": "ToP3" }] }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "p2",
+                "size": { "width": 500.0, "height": 600.0 },
+                "bookmark": "Middle",
+                "root": {
+                    "type": "text",
+                    "textStyle": "body",
+                    "runs": [{ "type": "text", "text": "Excluded middle page" }]
+                }
+            },
+            {
+                "type": "page",
+                "id": "p3",
+                "size": { "width": 600.0, "height": 400.0 },
+                "pageNumber": "C-9",
+                "bookmark": "End",
+                "root": {
+                    "type": "text",
+                    "textStyle": "body",
+                    "runs": [
+                        { "type": "link", "href": "#p1", "runs": [{ "type": "text", "text": "BackToP1" }] }
+                    ]
+                }
+            }
+        ]
+    });
+
+    let compiled = compile(&serde_json::to_string(&spec).unwrap(), &fonts, &images).unwrap();
+    let normal_pdf = ParsedPdf::parse(&compiled.emit_pdf().unwrap());
+    let normal_pages = normal_pdf.page_ids();
+    let normal_p1_links = normal_pdf.page_link_annotations(normal_pages[0]);
+    let normal_p3_links = normal_pdf.page_link_annotations(normal_pages[2]);
+    assert_eq!(normal_p1_links.len(), 3);
+    assert_eq!(normal_p3_links.len(), 1);
+
+    // Deduplicated ascending selection: [Id("p3"), Number(1), Id("p3")] -> [Page 1, Page 3].
+    let filtered_bytes = compiled
+        .emit_debug_pdf(&DebugPdfOptions {
+            pages: Some(vec![
+                PageSelector::Id("p3".to_owned()),
+                PageSelector::Number(NonZeroU32::new(1).unwrap()),
+                PageSelector::Id("p3".to_owned()),
+            ]),
+            wrappers: WrapperDisplay::Collapsed,
+        })
+        .unwrap();
+    let parsed = ParsedPdf::parse(&filtered_bytes);
+    let pages = parsed.page_ids();
+    assert_eq!(pages.len(), 2);
+    assert_eq!(parsed.page_media_box(pages[0]), [0.0, 0.0, 448.0, 360.0]);
+    assert_eq!(parsed.page_media_box(pages[1]), [0.0, 0.0, 648.0, 460.0]);
+
+    assert_eq!(
+        parsed.page_labels(),
+        Some(vec![(0, "A-1".to_owned()), (1, "C-9".to_owned())])
+    );
+
+    // Outlines strictly for selected pages at remapped emitted indices 0..2.
+    let outlines = parsed.outlines().expect("expected /Outlines");
+    assert_eq!(outlines.len(), 2);
+    assert_eq!(outlines[0].title, "Intro");
+    assert_eq!(outlines[0].dest.page_obj_id, pages[0]);
+    assert_eq!(outlines[1].title, "End");
+    assert_eq!(outlines[1].dest.page_obj_id, pages[1]);
+
+    // Named destinations strictly for selected pages at remapped emitted indices 0..2.
+    let dests = parsed.named_destinations().expect("expected /Names /Dests");
+    assert_eq!(dests.len(), 2);
+    assert_eq!(dests[0].name, "p1");
+    assert_eq!(dests[0].dest.page_obj_id, pages[0]);
+    assert_eq!(dests[1].name, "p3");
+    assert_eq!(dests[1].dest.page_obj_id, pages[1]);
+
+    // Link annotations on Page 1: `#p2` omitted; external & `#p3` preserved and translated by
+    // (+PASTEBOARD_LEFT, +PASTEBOARD_BOTTOM) in PDF bottom-left space (== (+24, +36) top-left).
+    let dbg_p1_links = parsed.page_link_annotations(pages[0]);
+    assert_eq!(dbg_p1_links.len(), 2);
+    assert_eq!(
+        dbg_p1_links[0].target,
+        ParsedLinkTarget::Uri("https://example.com".to_owned())
+    );
+    assert_eq!(
+        dbg_p1_links[1].target,
+        ParsedLinkTarget::NamedDest("p3".to_owned())
+    );
+    for (dbg, orig) in [
+        (&dbg_p1_links[0], &normal_p1_links[0]),
+        (&dbg_p1_links[1], &normal_p1_links[2]),
+    ] {
+        assert_approx(dbg.rect[0], orig.rect[0] + PASTEBOARD_LEFT, 0.05, "link x0");
+        assert_approx(
+            dbg.rect[1],
+            orig.rect[1] + PASTEBOARD_BOTTOM,
+            0.05,
+            "link y0",
+        );
+        assert_approx(dbg.rect[2], orig.rect[2] + PASTEBOARD_LEFT, 0.05, "link x1");
+        assert_approx(
+            dbg.rect[3],
+            orig.rect[3] + PASTEBOARD_BOTTOM,
+            0.05,
+            "link y1",
+        );
+    }
+
+    let dbg_p3_links = parsed.page_link_annotations(pages[1]);
+    assert_eq!(dbg_p3_links.len(), 1);
+    assert_eq!(
+        dbg_p3_links[0].target,
+        ParsedLinkTarget::NamedDest("p1".to_owned())
+    );
+    assert_approx(
+        dbg_p3_links[0].rect[0],
+        normal_p3_links[0].rect[0] + PASTEBOARD_LEFT,
+        0.05,
+        "p3 link x0",
+    );
+    assert_approx(
+        dbg_p3_links[0].rect[1],
+        normal_p3_links[0].rect[1] + PASTEBOARD_BOTTOM,
+        0.05,
+        "p3 link y0",
+    );
+
+    // Invalid / empty selectors fail fast with InvalidPageSelector.
+    for bad in [
+        vec![],
+        vec![PageSelector::Number(NonZeroU32::new(4).unwrap())],
+        vec![PageSelector::Id(String::new())],
+        vec![PageSelector::Id("missing-id".to_owned())],
+    ] {
+        let err = compiled
+            .emit_debug_pdf(&DebugPdfOptions {
+                pages: Some(bad),
+                wrappers: WrapperDisplay::Collapsed,
+            })
+            .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidPageSelector);
+    }
+}
+
+#[test]
+fn s14_scenario_5_fallback_unicode_and_fontless_degradation() {
+    // (a) Proportional-only + synthetic CJK font: falls back cleanly so non-ASCII Page.id & label extract.
+    let mut prop_cjk = FontSet::new();
+    prop_cjk.register(DEFAULT_LATIN_FONTS[0].bytes).unwrap();
+    prop_cjk.register(build_synthetic_cjk_font()).unwrap();
+
+    let spec_cjk = json!({
+        "defaultPageSize": { "width": 320.0, "height": 180.0 },
+        "themes": {
+            "light": {
+                "colors": { "ink": "#111827" },
+                "fonts": { "sans": ["Instrument Sans", "Test CJK"] },
+                "textStyles": {
+                    "body": { "fontRole": "sans", "size": 10.0, "weight": 400, "leading": 14.0, "color": "ink" }
+                },
+                "tableStyles": {}
+            }
+        },
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "中文",
+            "root": {
+                "type": "box",
+                "label": "测试",
+                "width": 140.0,
+                "height": 60.0,
+                "child": {
+                    "type": "text",
+                    "textStyle": "body",
+                    "runs": [{ "type": "text", "text": "Hello" }]
+                }
+            }
+        }]
+    });
+    let compiled_cjk = compile(
+        &serde_json::to_string(&spec_cjk).unwrap(),
+        &prop_cjk,
+        &ImageAssets::new(),
+    )
+    .unwrap();
+    let pdf_cjk = ParsedPdf::parse(
+        &compiled_cjk
+            .emit_debug_pdf(&DebugPdfOptions::default())
+            .unwrap(),
+    );
+    let p_cjk = pdf_cjk.page_ids()[0];
+    let text_cjk = pdf_cjk.extract_page_text(p_cjk);
+    assert!(
+        text_cjk.contains("Page 1 (中文)"),
+        "expected non-ASCII Page.id via fallback stack, got: {text_cjk}"
+    );
+    assert!(
+        text_cjk.contains("box (测试)"),
+        "expected non-ASCII label via fallback stack, got: {text_cjk}"
+    );
+
+    // (b) Pure box/rule document compiled with empty FontSet::new() -> geometry-only debug PDF with zero BT ops.
+    let empty_fonts = FontSet::new();
+    let spec_fontless = json!({
+        "defaultPageSize": { "width": 200.0, "height": 120.0 },
+        "themes": {
+            "minimal": {
+                "colors": { "ink": "#111827", "accent": "#2563eb" },
+                "fonts": {},
+                "textStyles": {},
+                "tableStyles": {}
+            }
+        },
+        "defaultTheme": "minimal",
+        "pages": [{
+            "type": "page",
+            "id": "no-fonts",
+            "root": {
+                "type": "stack",
+                "children": [
+                    { "node": { "type": "box", "label": "bar", "width": 240.0, "height": 30.0, "fill": { "type": "solid", "color": "accent" } } },
+                    { "node": { "type": "rule", "direction": "horizontal", "weight": 1.0, "color": "ink" } }
+                ]
+            }
+        }]
+    });
+    let compiled_fontless = compile(
+        &serde_json::to_string(&spec_fontless).unwrap(),
+        &empty_fonts,
+        &ImageAssets::new(),
+    )
+    .unwrap();
+    assert!(compiled_fontless.has_errors());
+    assert_eq!(
+        compiled_fontless.emit_pdf().unwrap_err().code(),
+        ErrorCode::EmitBlocked
+    );
+    let fontless_bytes = compiled_fontless
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    let parsed_fontless = ParsedPdf::parse(&fontless_bytes);
+    let pid = parsed_fontless.page_ids()[0];
+    assert_eq!(
+        parsed_fontless.page_media_box(pid),
+        [0.0, 0.0, 248.0, 180.0]
+    );
+    let tokens = tokenize_content_stream(parsed_fontless.page_content_stream(pid).as_bytes());
+    assert!(
+        !stream_has_bt(&tokens),
+        "fontless debug PDF must emit zero BT text operators"
+    );
+    assert!(stream_has_rgb_op(&tokens, 0xE8, 0xEC, 0xF1, "rg")); // pasteboard
+    assert!(stream_has_rgb_op(&tokens, 0x99, 0x1B, 0x1B, "rg")); // error header bar
+    assert!(stream_has_rgb_op(&tokens, 0x33, 0x41, 0x55, "RG")); // trim frame
+    assert!(stream_has_rgb_op(&tokens, 0xDC, 0x26, 0x26, "RG")); // overflow border
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn s14_debug_pdf_renders_svg_image_with_pasteboard_offset() {
+    let fonts = default_latin_fonts();
+    let mut images = ImageAssets::new();
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20" viewBox="0 0 40 20"><rect x="0" y="0" width="40" height="20" fill="#2563eb"/></svg>"##;
+    images.insert("logo", svg.as_slice());
+
+    let spec = json!({
+        "defaultPageSize": { "width": 200.0, "height": 120.0 },
+        "themes": s14_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "svg-page",
+            "root": {
+                "type": "box",
+                "width": 80.0,
+                "height": 40.0,
+                "child": {
+                    "type": "image",
+                    "label": "vector-logo",
+                    "key": "logo"
+                }
+            }
+        }]
+    });
+    let compiled = compile(&serde_json::to_string(&spec).unwrap(), &fonts, &images).unwrap();
+    let bytes = compiled
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    let parsed = ParsedPdf::parse(&bytes);
+    let pid = parsed.page_ids()[0];
+    assert_eq!(parsed.page_media_box(pid), [0.0, 0.0, 248.0, 180.0]);
+    assert!(
+        !parsed.form_xobject_ids().is_empty(),
+        "expected SVG Form XObject in debug PDF"
+    );
+    assert!(
+        parsed
+            .extract_page_text(pid)
+            .contains("image (vector-logo)")
+    );
+}
+
+#[test]
+fn s14_defensive_debug_emit_guards_non_finite_and_mismatched_pages() {
+    let fonts = default_latin_fonts();
+    let spec = json!({
+        "defaultPageSize": { "width": 200.0, "height": 100.0 },
+        "themes": s14_themes(),
+        "defaultTheme": "light",
+        "pages": [{ "type": "page" }]
+    });
+    let validated = ingest_json(&serde_json::to_string(&spec).unwrap()).unwrap();
+    let bound = bind_document(&validated, &fonts, &ImageAssets::new()).unwrap();
+    let layout_out = layout_document(&bound, &fonts).unwrap();
+
+    // Huge page dimensions where page_w + 48 overflows f32 -> PdfEmitFailed (no panic).
+    let mut huge_layout = layout_out.layout.clone();
+    huge_layout.pages[0].size = Size::new(
+        Pt::positive("w", f32::MAX).unwrap(),
+        Pt::positive("h", 100.0).unwrap(),
+    )
+    .unwrap();
+    let err = emit_debug_pdf(
+        &bound,
+        &huge_layout,
+        &[],
+        &fonts,
+        &DebugPdfOptions::default(),
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::PdfEmitFailed);
+
+    // Mismatched page count -> PdfEmitFailed.
+    let mut empty_layout = layout_out.layout;
+    empty_layout.pages.clear();
+    let err = emit_debug_pdf(
+        &bound,
+        &empty_layout,
+        &[],
+        &fonts,
+        &DebugPdfOptions::default(),
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::PdfEmitFailed);
+}
+
+fn extract_cyan_fill_rects(parsed: &ParsedPdf, page_id: u32) -> Vec<[f32; 4]> {
+    let tokens = tokenize_content_stream(parsed.page_content_stream(page_id).as_bytes());
+    let mut cyan_fill_rects: Vec<[f32; 4]> = Vec::new();
+    let mut in_cyan = false;
+    let mut path_pts: Vec<(f32, f32)> = Vec::new();
+    let mut operands: Vec<StreamToken> = Vec::new();
+    for tok in &tokens {
+        match tok {
+            StreamToken::Op(op) => {
+                match op.as_str() {
+                    "rg" if operands.len() >= 3 => {
+                        let base = operands.len() - 3;
+                        if let (
+                            StreamToken::Number(r),
+                            StreamToken::Number(g),
+                            StreamToken::Number(b),
+                        ) = (&operands[base], &operands[base + 1], &operands[base + 2])
+                        {
+                            in_cyan = (*r - 6.0 / 255.0).abs() < 0.005
+                                && (*g - 182.0 / 255.0).abs() < 0.005
+                                && (*b - 212.0 / 255.0).abs() < 0.005;
+                        }
+                    }
+                    "m" | "l" if operands.len() >= 2 => {
+                        let base = operands.len() - 2;
+                        if let (StreamToken::Number(x), StreamToken::Number(y)) =
+                            (&operands[base], &operands[base + 1])
+                        {
+                            path_pts.push((*x, *y));
+                        }
+                    }
+                    "f" | "f*" => {
+                        if in_cyan && !path_pts.is_empty() {
+                            let min_x = path_pts.iter().map(|p| p.0).fold(f32::INFINITY, f32::min);
+                            let min_y = path_pts.iter().map(|p| p.1).fold(f32::INFINITY, f32::min);
+                            let max_x = path_pts
+                                .iter()
+                                .map(|p| p.0)
+                                .fold(f32::NEG_INFINITY, f32::max);
+                            let max_y = path_pts
+                                .iter()
+                                .map(|p| p.1)
+                                .fold(f32::NEG_INFINITY, f32::max);
+                            cyan_fill_rects.push([min_x, min_y, max_x - min_x, max_y - min_y]);
+                        }
+                        path_pts.clear();
+                    }
+                    "S" | "s" | "n" | "B" | "B*" | "q" | "Q" => {
+                        path_pts.clear();
+                    }
+                    _ => {}
+                }
+                operands.clear();
+            }
+            other => operands.push(other.clone()),
+        }
+    }
+    cyan_fill_rects
+}
+
+#[test]
+fn s14_pill_nudging_non_overlapping_slack_and_mono_font_embedding() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    // Document with two colliding labeled boxes at identical (0, 0) in a layer (forcing pill nudging)
+    // plus a slide with header + flex(1) spacer + footer using ONLY Instrument Sans in slide content
+    // so IBM Plex Mono appears in the debug PDF strictly via metric-based debug font selection.
+    let spec = json!({
+        "defaultPageSize": { "width": 400.0, "height": 300.0 },
+        "themes": s14_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "nudge",
+                "root": {
+                    "type": "layer",
+                    "children": [
+                        {
+                            "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                            "node": { "type": "box", "label": "card-a", "width": 80.0, "height": 40.0 }
+                        },
+                        {
+                            "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                            "node": { "type": "box", "label": "card-b", "width": 80.0, "height": 40.0 }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "no-footer-overlap",
+                "root": {
+                    "type": "stack",
+                    "align": "stretch",
+                    "children": [
+                        { "node": { "type": "box", "label": "hdr", "height": 40.0 } },
+                        { "size": { "type": "flex", "weight": 1.0 }, "node": { "type": "box" } },
+                        {
+                            "node": {
+                                "type": "box",
+                                "label": "ftr",
+                                "height": 40.0,
+                                "child": {
+                                    "type": "text",
+                                    "textStyle": "body",
+                                    "runs": [{ "type": "text", "text": "Footer Copy" }]
+                                }
+                            }
+                        }
+                    ]
+                }
+            }
+        ]
+    });
+
+    let compiled = compile(&serde_json::to_string(&spec).unwrap(), &fonts, &images).unwrap();
+    let bytes = compiled
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    let parsed = ParsedPdf::parse(&bytes);
+    let pages = parsed.page_ids();
+
+    // Verify IBM Plex Mono is actually embedded in PDF FontDescriptor (metric selection, not Instrument Sans).
+    let has_plex_mono = parsed
+        .objects
+        .values()
+        .any(|obj| obj.dict.contains("IBMPlexMono"));
+    assert!(
+        has_plex_mono,
+        "expected IBM Plex Mono FontDescriptor in debug PDF"
+    );
+
+    // Page 1: both overlapping cards extract cleanly and their pill text matrices have distinct Y positions.
+    let p1_text = parsed.extract_page_text(pages[0]);
+    assert!(p1_text.contains("box (card-a)"), "got: {p1_text}");
+    assert!(p1_text.contains("box (card-b)"), "got: {p1_text}");
+    let p1_matrices = extract_page_text_matrices(&parsed, pages[0]);
+    let pill_ys: Vec<f32> = p1_matrices
+        .iter()
+        .filter(|&&(size, _, _)| (size - 6.5).abs() < 0.05)
+        .map(|&(_, _, y)| y)
+        .collect();
+    assert_eq!(pill_ys.len(), 2, "expected 2 label pills, got {pill_ys:?}");
+    assert!(
+        (pill_ys[0] - pill_ys[1]).abs() >= 10.0,
+        "expected vertical nudging to separate colliding pills by >= pill_h, got {pill_ys:?}"
+    );
+
+    // Page 2: inspect filled cyan (#06B6D4) rect in page-local coordinates (under translate(24, 36)):
+    // header is y=0..40, spacer is y=40..260 (height 220), footer is y=260..300.
+    // Cyan slack fill must occupy y=40..260 and NEVER extend into footer y=260..300!
+    let p2_text = parsed.extract_page_text(pages[1]);
+    assert!(p2_text.contains("slack +220pt"), "got: {p2_text}");
+    let cyan_fill_rects = extract_cyan_fill_rects(&parsed, pages[1]);
+
+    // Page 2: inspect filled cyan (#06B6D4) rects in page-local coordinates:
+    // header is y=0..40, spacer is y=40..260 (220pt), footer box is y=260..300 containing
+    // 14pt "Footer Copy" at y=260..274 with 26pt inner slack below it at y=274..300.
+    // Neither cyan slack rect may overlap "Footer Copy" (y=260..274) or each other!
+    assert_eq!(
+        cyan_fill_rects.len(),
+        2,
+        "expected stack spacer slack + footer inner slack (zero overlap), got {cyan_fill_rects:?}"
+    );
+    let [sx, sy, sw, sh] = cyan_fill_rects[0];
+    assert_approx(sx, 0.0, 0.05, "spacer cyan x");
+    assert_approx(sy, 40.0, 0.05, "spacer cyan y (starts below header)");
+    assert_approx(sw, 400.0, 0.05, "spacer cyan w");
+    assert_approx(
+        sh,
+        220.0,
+        0.05,
+        "spacer cyan h (stops above footer at y=260)",
+    );
+
+    let [fx, fy, fw, fh] = cyan_fill_rects[1];
+    assert_approx(fx, 0.0, 0.05, "footer inner slack x");
+    assert_approx(
+        fy,
+        274.0,
+        0.05,
+        "footer inner slack y (starts below 14pt footer text)",
+    );
+    assert_approx(fw, 400.0, 0.05, "footer inner slack w");
+    assert_approx(fh, 26.0, 0.05, "footer inner slack h");
+    assert!(p2_text.contains("slack +26pt"), "got: {p2_text}");
+}
+
+#[test]
+fn s14_non_start_aligned_unsized_box_slack_stays_inside_owning_slot() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    // Case 1: grid(2x200pt, 2x100pt, align: end, valign: end) with labeled unsized box(padding: 5) in [0, 0],
+    // plus a second labeled unsized box(padding: 5, maxWidth: 100) in [1, 0].
+    let grid_labeled_spec = json!({
+        "defaultPageSize": { "width": 400.0, "height": 200.0 },
+        "themes": s14_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "grid-labeled",
+            "root": {
+                "type": "grid",
+                "columns": [
+                    { "type": "pt", "value": 200.0 },
+                    { "type": "pt", "value": 200.0 }
+                ],
+                "rows": [
+                    { "type": "pt", "value": 100.0 },
+                    { "type": "pt", "value": 100.0 }
+                ],
+                "align": "end",
+                "valign": "end",
+                "children": [
+                    {
+                        "col": 0,
+                        "row": 0,
+                        "node": {
+                            "type": "box",
+                            "label": "cell-box",
+                            "padding": { "top": 5.0, "right": 5.0, "bottom": 5.0, "left": 5.0 },
+                            "child": { "type": "box", "width": 40.0, "height": 20.0 }
+                        }
+                    },
+                    {
+                        "col": 1,
+                        "row": 0,
+                        "node": {
+                            "type": "box",
+                            "label": "capped-box",
+                            "maxWidth": 100.0,
+                            "padding": { "top": 5.0, "right": 5.0, "bottom": 5.0, "left": 5.0 },
+                            "child": { "type": "box", "width": 40.0, "height": 20.0 }
+                        }
+                    }
+                ]
+            }
+        }]
+    });
+    let compiled_1 = compile(
+        &serde_json::to_string(&grid_labeled_spec).unwrap(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    let pdf_1 = ParsedPdf::parse(
+        &compiled_1
+            .emit_debug_pdf(&DebugPdfOptions::default())
+            .unwrap(),
+    );
+    let rects_1 = extract_cyan_fill_rects(&pdf_1, pdf_1.page_ids()[0]);
+    assert_eq!(rects_1.len(), 2, "got: {rects_1:?}");
+    // Cell [0, 0] is [0..200] x [0..100], padding 5 -> inner avail [5..195] x [5..95], child at y=75..95.
+    assert_approx(rects_1[0][0], 5.0, 0.05, "case1 cell0 x");
+    assert_approx(rects_1[0][1], 5.0, 0.05, "case1 cell0 y");
+    assert_approx(rects_1[0][2], 190.0, 0.05, "case1 cell0 w");
+    assert_approx(rects_1[0][3], 70.0, 0.05, "case1 cell0 h");
+    assert!(rects_1[0][0] + rects_1[0][2] <= 200.0);
+    assert!(rects_1[0][1] + rects_1[0][3] <= 75.01);
+    // Cell [1, 0] is [200..400] x [0..100], maxWidth 100, padding 5 -> avail w=90 clamped to [305..395] x [5..75].
+    assert_approx(rects_1[1][0], 305.0, 0.05, "case1 cell1 capped x");
+    assert_approx(rects_1[1][1], 5.0, 0.05, "case1 cell1 capped y");
+    assert_approx(rects_1[1][2], 90.0, 0.05, "case1 cell1 capped w");
+    assert_approx(rects_1[1][3], 70.0, 0.05, "case1 cell1 capped h");
+    assert!(rects_1[1][0] >= 200.0 && rects_1[1][0] + rects_1[1][2] <= 400.0);
+    assert!(rects_1[1][1] + rects_1[1][3] <= 75.01);
+
+    // Case 2: grid(2x200pt, 2x100pt, align: end, valign: end) with unlabeled box(padding: 5) -> stack
+    // under both Collapsed and Expanded.
+    let grid_unlabeled_spec = json!({
+        "defaultPageSize": { "width": 400.0, "height": 200.0 },
+        "themes": s14_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "grid-unlabeled",
+            "root": {
+                "type": "grid",
+                "columns": [
+                    { "type": "pt", "value": 200.0 },
+                    { "type": "pt", "value": 200.0 }
+                ],
+                "rows": [
+                    { "type": "pt", "value": 100.0 },
+                    { "type": "pt", "value": 100.0 }
+                ],
+                "align": "end",
+                "valign": "end",
+                "children": [
+                    {
+                        "col": 0,
+                        "row": 0,
+                        "node": {
+                            "type": "box",
+                            "padding": { "top": 5.0, "right": 5.0, "bottom": 5.0, "left": 5.0 },
+                            "child": {
+                                "type": "stack",
+                                "children": [
+                                    { "node": { "type": "box", "width": 80.0, "height": 20.0 } }
+                                ]
+                            }
+                        }
+                    }
+                ]
+            }
+        }]
+    });
+    let compiled_2 = compile(
+        &serde_json::to_string(&grid_unlabeled_spec).unwrap(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    for (wrappers, expected) in [
+        (WrapperDisplay::Collapsed, [115.0, 5.0, 80.0, 70.0]),
+        (WrapperDisplay::Expanded, [5.0, 5.0, 190.0, 70.0]),
+    ] {
+        let pdf_2 = ParsedPdf::parse(
+            &compiled_2
+                .emit_debug_pdf(&DebugPdfOptions {
+                    pages: None,
+                    wrappers,
+                })
+                .unwrap(),
+        );
+        let rects_2 = extract_cyan_fill_rects(&pdf_2, pdf_2.page_ids()[0]);
+        assert_eq!(rects_2.len(), 1, "wrappers={wrappers:?}, got {rects_2:?}");
+        assert_approx(rects_2[0][0], expected[0], 0.05, "case2 x");
+        assert_approx(rects_2[0][1], expected[1], 0.05, "case2 y");
+        assert_approx(rects_2[0][2], expected[2], 0.05, "case2 w");
+        assert_approx(rects_2[0][3], expected[3], 0.05, "case2 h");
+        // Strictly inside cell [0, 0] ([0..200] x [0..100]) and strictly above stack (y=75..95).
+        assert!(rects_2[0][0] >= 0.0 && rects_2[0][0] + rects_2[0][2] <= 200.0);
+        assert!(rects_2[0][1] >= 0.0 && rects_2[0][1] + rects_2[0][3] <= 75.01);
+        let text_2 = pdf_2.extract_page_text(pdf_2.page_ids()[0]);
+        assert!(text_2.contains("slack +70pt"), "got: {text_2}");
+    }
+
+    // Case 3: nested box(height: 200, valign: end) -> unlabeled box(padding: 10) -> stack(60x20)
+    // on a 300x300 page under both Collapsed and Expanded.
+    let nested_end_spec = json!({
+        "defaultPageSize": { "width": 300.0, "height": 300.0 },
+        "themes": s14_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "nested-end",
+            "root": {
+                "type": "box",
+                "height": 200.0,
+                "valign": "end",
+                "child": {
+                    "type": "box",
+                    "padding": { "top": 10.0, "right": 10.0, "bottom": 10.0, "left": 10.0 },
+                    "child": {
+                        "type": "stack",
+                        "children": [
+                            { "node": { "type": "box", "width": 60.0, "height": 20.0 } }
+                        ]
+                    }
+                }
+            }
+        }]
+    });
+    let compiled_3 = compile(
+        &serde_json::to_string(&nested_end_spec).unwrap(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    for (wrappers, expected) in [
+        (WrapperDisplay::Collapsed, [10.0, 10.0, 60.0, 160.0]),
+        (WrapperDisplay::Expanded, [0.0, 0.0, 300.0, 160.0]),
+    ] {
+        let pdf_3 = ParsedPdf::parse(
+            &compiled_3
+                .emit_debug_pdf(&DebugPdfOptions {
+                    pages: None,
+                    wrappers,
+                })
+                .unwrap(),
+        );
+        let rects_3 = extract_cyan_fill_rects(&pdf_3, pdf_3.page_ids()[0]);
+        assert_eq!(rects_3.len(), 1, "wrappers={wrappers:?}, got {rects_3:?}");
+        assert_approx(rects_3[0][0], expected[0], 0.05, "case3 x");
+        assert_approx(rects_3[0][1], expected[1], 0.05, "case3 y");
+        assert_approx(rects_3[0][2], expected[2], 0.05, "case3 w");
+        assert_approx(rects_3[0][3], expected[3], 0.05, "case3 h");
+        // Strictly inside outer box height [0..200] and never overlapping child at y=160..200 / stack at y=170..190.
+        assert!(rects_3[0][1] >= 0.0 && rects_3[0][1] + rects_3[0][3] <= 200.0);
+        let text_3 = pdf_3.extract_page_text(pdf_3.page_ids()[0]);
+        assert!(text_3.contains("slack +160pt"), "got: {text_3}");
+    }
+}
+
+#[test]
+fn s14_multi_diagnostic_red_border_precedence_and_overflowing_grid_guide_symmetry() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    // Page 1: list triggering both non-geometric OVERFLOW (marker exceeds indent) and MISSING_GLYPH.
+    // The red OVERFLOW border (#DC2626) must not be painted beneath the amber MISSING_GLYPH border (#D97706).
+    // Page 2: horizontally overflowing grid inside a 160x80 box (3x80pt cols, 2x40pt rows).
+    // Page 3: vertically overflowing grid inside a 160x50 box (2x80pt cols, 3x40pt rows).
+    let spec = json!({
+        "defaultPageSize": { "width": 300.0, "height": 200.0 },
+        "themes": s14_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "multi-diag",
+                "root": {
+                    "type": "list",
+                    "label": "narrow-cjk-list",
+                    "textStyle": "body",
+                    "marker": { "type": "number", "start": 100, "suffix": "." },
+                    "indent": 2.0,
+                    "subIndent": 8.0,
+                    "items": [{ "runs": [{ "type": "text", "text": "Item 中文" }] }]
+                }
+            },
+            {
+                "type": "page",
+                "id": "grid-over-h",
+                "root": {
+                    "type": "box",
+                    "width": 160.0,
+                    "height": 80.0,
+                    "child": {
+                        "type": "grid",
+                        "columns": [
+                            { "type": "pt", "value": 80.0 },
+                            { "type": "pt", "value": 80.0 },
+                            { "type": "pt", "value": 80.0 }
+                        ],
+                        "rows": [
+                            { "type": "pt", "value": 40.0 },
+                            { "type": "pt", "value": 40.0 }
+                        ],
+                        "children": []
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "grid-over-v",
+                "root": {
+                    "type": "box",
+                    "width": 160.0,
+                    "height": 50.0,
+                    "child": {
+                        "type": "grid",
+                        "columns": [
+                            { "type": "pt", "value": 80.0 },
+                            { "type": "pt", "value": 80.0 }
+                        ],
+                        "rows": [
+                            { "type": "pt", "value": 40.0 },
+                            { "type": "pt", "value": 40.0 },
+                            { "type": "pt", "value": 40.0 }
+                        ],
+                        "children": []
+                    }
+                }
+            }
+        ]
+    });
+
+    let compiled = compile(&serde_json::to_string(&spec).unwrap(), &fonts, &images).unwrap();
+    let bytes = compiled
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    let parsed = ParsedPdf::parse(&bytes);
+    let pages = parsed.page_ids();
+    assert_eq!(pages.len(), 3);
+
+    // Page 1: find last token index of red (#DC2626) vs amber (#D97706) stroke RGB ops.
+    let p1_tokens = tokenize_content_stream(parsed.page_content_stream(pages[0]).as_bytes());
+    let last_rg_pos = |r_u8: u8, g_u8: u8, b_u8: u8| -> Option<usize> {
+        let er = f32::from(r_u8) / 255.0;
+        let eg = f32::from(g_u8) / 255.0;
+        let eb = f32::from(b_u8) / 255.0;
+        p1_tokens.windows(4).rposition(|w| {
+            matches!(
+                w,
+                [
+                    StreamToken::Number(r),
+                    StreamToken::Number(g),
+                    StreamToken::Number(b),
+                    StreamToken::Op(op)
+                ] if (*r - er).abs() < 0.005
+                    && (*g - eg).abs() < 0.005
+                    && (*b - eb).abs() < 0.005
+                    && op == "RG"
+            )
+        })
+    };
+    let last_red = last_rg_pos(0xDC, 0x26, 0x26).expect("expected red OVERFLOW border stroke");
+    if let Some(last_amber) = last_rg_pos(0xD9, 0x77, 0x06) {
+        assert!(
+            last_red > last_amber,
+            "red OVERFLOW border (pos {last_red}) must paint above amber MISSING_GLYPH border (pos {last_amber})"
+        );
+    }
+
+    // Page 2: horizontal row guide (0.4pt dashed) must stop at outer.right() == 160pt, not extend to 240pt.
+    let p2_guides: Vec<StrokedSegment> = extract_page_stroked_segments(&parsed, pages[1])
+        .into_iter()
+        .filter(|s| (s.line_width - 0.4).abs() < 0.01 && s.dash.is_some())
+        .collect();
+    assert!(
+        !p2_guides.is_empty(),
+        "expected interior grid track guides on page 2"
+    );
+    for seg in &p2_guides {
+        assert!(
+            seg.x1 >= -0.05 && seg.x2 <= 160.05 && seg.y1 >= -0.05 && seg.y2 <= 80.05,
+            "page 2 grid guide exceeded outer 160x80 bounds: {seg:?}"
+        );
+    }
+
+    // Page 3: vertical column guide (0.4pt dashed) must stop at outer.bottom() == 50pt, not extend to 120pt.
+    let p3_guides: Vec<StrokedSegment> = extract_page_stroked_segments(&parsed, pages[2])
+        .into_iter()
+        .filter(|s| (s.line_width - 0.4).abs() < 0.01 && s.dash.is_some())
+        .collect();
+    assert!(
+        !p3_guides.is_empty(),
+        "expected interior grid track guides on page 3"
+    );
+    for seg in &p3_guides {
+        assert!(
+            seg.x1 >= -0.05 && seg.x2 <= 160.05 && seg.y1 >= -0.05 && seg.y2 <= 50.05,
+            "page 3 grid guide exceeded outer 160x50 bounds: {seg:?}"
+        );
+    }
+}
+
+fn s20_chart_themes(include_cjk: bool) -> Value {
+    let mut themes = base_themes();
+    let role = if include_cjk {
+        themes["light"]["fonts"]["cjk"] = json!(["Instrument Sans", "Test CJK"]);
+        "cjk"
+    } else {
+        "sans"
+    };
+    themes["light"]["chart"] = json!({
+        "fontRole": role,
+        "series": ["accent", "#10b981", "#f59e0b"],
+        "actualColor": "accent",
+        "forecastColor": "#93c5fd",
+        "axisColor": "border",
+        "gridColor": "#e2e8f0",
+        "labelColor": "ink",
+        "mutedLabelColor": "muted",
+        "forecastZoneFill": "#f1f5f9b4",
+        "legendCardFill": "#ffffffeb",
+        "legendCardBorder": "border",
+        "calloutFill": "bg",
+        "referenceLineColor": "muted",
+        "markerHaloColor": "bg",
+        "compactThresholds": { "narrowWidth": 300.0, "shortHeight": 190.0 },
+        "minPlotSize": { "width": 80.0, "height": 50.0 },
+        "typography": {
+            "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+            "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+        }
+    });
+    let dark_fonts = if include_cjk {
+        json!({
+            "sans": ["Instrument Sans"],
+            "cjk": ["Instrument Sans", "Test CJK"]
+        })
+    } else {
+        json!({ "sans": ["Instrument Sans"] })
+    };
+    themes["dark"] = json!({
+        "colors": {
+            "bg": "#0f172a",
+            "surface": "#1e293b",
+            "ink": "#f8fafc",
+            "muted": "#94a3b8",
+            "accent": "#38bdf8",
+            "border": "#334155"
+        },
+        "fonts": dark_fonts,
+        "textStyles": {
+            "body": {
+                "fontRole": "sans",
+                "size": 10.0,
+                "weight": 400,
+                "leading": 14.0,
+                "color": "ink"
+            }
+        },
+        "tableStyles": {},
+        "chart": {
+            "fontRole": role,
+            "series": ["accent", "#34d399"],
+            "actualColor": "accent",
+            "forecastColor": "#818cf8",
+            "axisColor": "border",
+            "gridColor": "#1e293b",
+            "labelColor": "ink",
+            "mutedLabelColor": "muted",
+            "forecastZoneFill": "#1e293b99",
+            "legendCardFill": "#0f172ae6",
+            "legendCardBorder": "border",
+            "calloutFill": "bg",
+            "referenceLineColor": "muted",
+            "markerHaloColor": "bg",
+            "compactThresholds": { "narrowWidth": 300.0, "shortHeight": 190.0 },
+            "minPlotSize": { "width": 80.0, "height": 50.0 },
+            "typography": {
+                "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+                "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+            }
+        }
+    });
+    themes
+}
+
+#[test]
+fn s20_scenario_6_multi_page_light_dark_cjk_tnum_clipped_bars_and_determinism() {
+    let mut fonts = default_latin_fonts();
+    fonts.register(build_synthetic_cjk_font()).unwrap();
+    let images = ImageAssets::new();
+
+    let spec = json!({
+        "metadata": { "title": "S20 Light & Dark Charts" },
+        "defaultPageSize": { "width": 460.0, "height": 280.0 },
+        "themes": s20_chart_themes(true),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "light-chart",
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+                    "child": {
+                        "type": "chart",
+                        "label": "light-rev",
+                        "spec": {
+                            "type": "timelineBars",
+                            "categories": ["FY22", "FY23", "FY24E", "FY25E"],
+                            "values": [120.0, -35.0, 180.0, 215.0],
+                            "forecastStart": 2,
+                            "axisLabel": "Revenue ($M)",
+                            "valueFmt": "${:.0f}M"
+                        }
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "dark-cjk-chart",
+                "theme": "dark",
+                "root": {
+                    "type": "box",
+                    "fill": { "type": "solid", "color": "bg" },
+                    "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+                    "child": {
+                        "type": "chart",
+                        "label": "dark-cjk",
+                        "spec": {
+                            "type": "timelineBars",
+                            "categories": ["中文", "测试"],
+                            "values": [60.0, 150.0],
+                            "forecastStart": 1,
+                            "actualLabel": "中文",
+                            "forecastLabel": "测试",
+                            "axisLabel": "中文",
+                            "valueFmt": "{:.0f}",
+                            "yLim": { "min": 0.0, "max": 100.0 },
+                            "legendLoc": "upperLeft"
+                        }
+                    }
+                }
+            }
+        ]
+    });
+
+    let raw = serde_json::to_string(&spec).unwrap();
+    let compiled_a = compile(&raw, &fonts, &images).unwrap();
+    let compiled_b = compile(&raw, &fonts, &images).unwrap();
+    assert!(
+        compiled_a.diagnostics().is_empty(),
+        "expected zero diagnostics on valid multi-page light/dark/CJK charts, got {:?}",
+        compiled_a.diagnostics()
+    );
+
+    let pdf_a = compiled_a.emit_pdf().unwrap();
+    let pdf_b = compiled_b.emit_pdf().unwrap();
+    assert_eq!(
+        pdf_a, pdf_b,
+        "chart PDF emission must be bit-for-bit deterministic"
+    );
+    assert!(
+        pdf_a.starts_with(b"%PDF-1.7"),
+        "expected valid PDF 1.7 header"
+    );
+
+    let parsed = ParsedPdf::parse(&pdf_a);
+    let pages = parsed.page_ids();
+    assert_eq!(pages.len(), 2);
+
+    // Page 1 (light): ASCII categories, value labels, ticks, axis label, and auto Actual/Forecast legend.
+    let p1_text = parsed.extract_page_text(pages[0]);
+    for expected in [
+        "FY22",
+        "FY25E",
+        "$120M",
+        "-$35M",
+        "$215M",
+        "Actual",
+        "Forecast",
+        "Revenue ($M)",
+    ] {
+        assert!(
+            p1_text.contains(expected),
+            "expected `{expected}` in page 1 extracted text: {p1_text:?}"
+        );
+    }
+
+    // Page 2 (dark + CJK + clipped bars under yLim): CJK strings and clipped bar value label recover cleanly.
+    let p2_text = parsed.extract_page_text(pages[1]);
+    for expected in ["中文", "测试", "60", "150", "100"] {
+        assert!(
+            p2_text.contains(expected),
+            "expected `{expected}` in page 2 extracted text: {p2_text:?}"
+        );
+    }
+    // Clipped plot_box bars must emit PDF clipping path (`W`) on both pages.
+    let p2_tokens = tokenize_content_stream(parsed.page_content_stream(pages[1]).as_bytes());
+    assert!(
+        p2_tokens
+            .iter()
+            .any(|tok| matches!(tok, StreamToken::Op(op) if op == "W")),
+        "expected ClipRect (`W`) operator in page 2 chart content stream"
+    );
+}
+
+#[test]
+fn s20_scenario_6_all_seven_chart_primitives_and_pdf_emit_failed_guards() {
+    use crate::charts::{
+        ChartPrimitive, ChartScene, ChartStroke, ChartText, ChartTextAnchor, ChartTextBaseline,
+        ChartViewport, PathCommand,
+    };
+    use crate::spec::{Rgba, StrokeStyle};
+
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let themes = s20_chart_themes(false);
+
+    let base_spec = json!({
+        "defaultPageSize": { "width": 300.0, "height": 200.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "chart",
+                "spec": {
+                    "type": "timelineBars",
+                    "categories": ["Q1"],
+                    "values": [10.0],
+                    "legendLoc": "none"
+                }
+            }
+        }]
+    });
+    let validated = ingest_json(&serde_json::to_string(&base_spec).unwrap()).unwrap();
+    let bound = bind_document(&validated, &fonts, &images).unwrap();
+    let out = layout_document(&bound, &fonts).unwrap();
+
+    let pt = |v: f32| Pt::new("test", v).unwrap();
+    let pt_pos = |v: f32| Pt::positive("test", v).unwrap();
+    let pt_nn = |v: f32| Pt::non_negative("test", v).unwrap();
+    let p = |x: f32, y: f32| Point { x: pt(x), y: pt(y) };
+    let rgb = |r: u8, g: u8, b: u8| Rgba { r, g, b, a: 255 };
+    let stroke = |style: StrokeStyle, w: f32, c: Rgba| ChartStroke {
+        width: pt_pos(w),
+        color: c,
+        style,
+    };
+    let vp = ChartViewport::new(pt_pos(300.0), pt_pos(200.0)).unwrap();
+
+    // Synthetic scene exercising all 7 ChartPrimitive variants, dashed/dotted strokes, all 5 PathCommands,
+    // and all 3 ChartTextAnchor x 3 ChartTextBaseline variants + tnum + italic + zero-alpha skip.
+    let all_primitives_scene = ChartScene {
+        viewport: vp,
+        plot_box: Rect::new(pt(20.0), pt(20.0), pt_nn(260.0), pt_nn(160.0)).unwrap(),
+        font_families: vec!["Instrument Sans".to_owned()],
+        compact_mode: ChartCompactMode::Regular,
+        clip_state: ChartClipState::Unclipped,
+        primitives: vec![
+            ChartPrimitive::Rect {
+                rect: Rect::new(pt(24.0), pt(24.0), pt_nn(40.0), pt_nn(24.0)).unwrap(),
+                fill: Some(rgb(37, 99, 235)),
+                stroke: Some(stroke(StrokeStyle::Dashed, 1.0, rgb(15, 23, 42))),
+                radius: pt_nn(4.0),
+            },
+            ChartPrimitive::Line {
+                start: p(24.0, 60.0),
+                end: p(120.0, 60.0),
+                stroke: stroke(StrokeStyle::Solid, 1.0, rgb(100, 116, 139)),
+            },
+            ChartPrimitive::Line {
+                start: p(24.0, 68.0),
+                end: p(120.0, 68.0),
+                stroke: stroke(StrokeStyle::Dashed, 0.75, rgb(100, 116, 139)),
+            },
+            ChartPrimitive::Line {
+                start: p(24.0, 76.0),
+                end: p(120.0, 76.0),
+                stroke: stroke(StrokeStyle::Dotted, 0.75, rgb(100, 116, 139)),
+            },
+            ChartPrimitive::Path {
+                commands: vec![
+                    PathCommand::MoveTo(p(140.0, 30.0)),
+                    PathCommand::LineTo(p(180.0, 30.0)),
+                    PathCommand::QuadTo {
+                        ctrl: p(200.0, 45.0),
+                        to: p(180.0, 60.0),
+                    },
+                    PathCommand::CubicTo {
+                        ctrl1: p(170.0, 75.0),
+                        ctrl2: p(150.0, 75.0),
+                        to: p(140.0, 60.0),
+                    },
+                    PathCommand::Close,
+                ],
+                fill: Some(Rgba {
+                    r: 16,
+                    g: 185,
+                    b: 129,
+                    a: 128,
+                }),
+                stroke: Some(stroke(StrokeStyle::Solid, 0.75, rgb(15, 23, 42))),
+            },
+            ChartPrimitive::Polygon {
+                points: vec![p(210.0, 30.0), p(250.0, 30.0), p(230.0, 65.0)],
+                fill: Some(rgb(245, 158, 11)),
+                stroke: Some(stroke(StrokeStyle::Solid, 0.5, rgb(15, 23, 42))),
+            },
+            // Degenerate polygon (< 3 vertices) must be ignored cleanly.
+            ChartPrimitive::Polygon {
+                points: vec![p(10.0, 10.0), p(20.0, 20.0)],
+                fill: Some(rgb(245, 158, 11)),
+                stroke: None,
+            },
+            ChartPrimitive::Circle {
+                center: p(230.0, 95.0),
+                radius: pt_pos(8.0),
+                fill: Some(rgb(239, 68, 68)),
+                stroke: Some(stroke(StrokeStyle::Dotted, 0.75, rgb(15, 23, 42))),
+            },
+            ChartPrimitive::ClipRect {
+                rect: Rect::new(pt(20.0), pt(110.0), pt_nn(120.0), pt_nn(60.0)).unwrap(),
+                children: vec![
+                    ChartPrimitive::Rect {
+                        rect: Rect::new(pt(10.0), pt(105.0), pt_nn(140.0), pt_nn(70.0)).unwrap(),
+                        fill: Some(Rgba {
+                            r: 226,
+                            g: 232,
+                            b: 240,
+                            a: 180,
+                        }),
+                        stroke: None,
+                        radius: Pt::ZERO,
+                    },
+                    ChartPrimitive::Text(ChartText {
+                        content: "ClippedTxt".to_owned(),
+                        position: p(30.0, 140.0),
+                        size: pt_pos(9.0),
+                        weight: 500,
+                        italic: false,
+                        color: rgb(15, 23, 42),
+                        anchor: ChartTextAnchor::Start,
+                        baseline: ChartTextBaseline::Alphabetic,
+                        tnum: true,
+                    }),
+                ],
+            },
+            ChartPrimitive::Text(ChartText {
+                content: "StartAlpha".to_owned(),
+                position: p(150.0, 125.0),
+                size: pt_pos(9.0),
+                weight: 400,
+                italic: false,
+                color: rgb(15, 23, 42),
+                anchor: ChartTextAnchor::Start,
+                baseline: ChartTextBaseline::Alphabetic,
+                tnum: false,
+            }),
+            ChartPrimitive::Text(ChartText {
+                content: "MidCap 123".to_owned(),
+                position: p(210.0, 145.0),
+                size: pt_pos(9.0),
+                weight: 600,
+                italic: true,
+                color: rgb(15, 23, 42),
+                anchor: ChartTextAnchor::Middle,
+                baseline: ChartTextBaseline::CapCenter,
+                tnum: true,
+            }),
+            ChartPrimitive::Text(ChartText {
+                content: "EndHang".to_owned(),
+                position: p(275.0, 160.0),
+                size: pt_pos(9.0),
+                weight: 400,
+                italic: false,
+                color: rgb(15, 23, 42),
+                anchor: ChartTextAnchor::End,
+                baseline: ChartTextBaseline::Hanging,
+                tnum: false,
+            }),
+            // Transparent text renders cleanly (parity with Node::Text transparent color).
+            ChartPrimitive::Text(ChartText {
+                content: "ClearTxt".to_owned(),
+                position: p(50.0, 50.0),
+                size: pt_pos(9.0),
+                weight: 400,
+                italic: false,
+                color: Rgba {
+                    r: 0,
+                    g: 0,
+                    b: 0,
+                    a: 0,
+                },
+                anchor: ChartTextAnchor::Start,
+                baseline: ChartTextBaseline::Alphabetic,
+                tnum: false,
+            }),
+        ],
+    };
+
+    let mut custom_layout = out.layout.clone();
+    custom_layout.nodes_mut()[0].kind = LaidOutNodeKind::Chart(Box::new(all_primitives_scene));
+    let pdf_1 = emit_pdf(&bound, &custom_layout, &fonts).unwrap();
+    let pdf_2 = emit_pdf(&bound, &custom_layout, &fonts).unwrap();
+    assert_eq!(pdf_1, pdf_2);
+    assert!(pdf_1.starts_with(b"%PDF-1.7"));
+
+    let parsed = ParsedPdf::parse(&pdf_1);
+    let page0 = parsed.page_ids()[0];
+    let text = parsed.extract_page_text(page0);
+    for expected in [
+        "ClippedTxt",
+        "StartAlpha",
+        "MidCap 123",
+        "EndHang",
+        "ClearTxt",
+    ] {
+        assert!(text.contains(expected), "expected `{expected}` in {text:?}");
+    }
+
+    // 4(c): Verify exact `[4w, 2w]` (Dashed) and `[w, 2w]` (Dotted) PDF `d` dash arrays on lines & shapes.
+    let segs = extract_page_stroked_segments(&parsed, page0);
+    let solid_line = segs
+        .iter()
+        .find(|s| (s.y1 - 60.0).abs() < 0.05 && (s.y2 - 60.0).abs() < 0.05)
+        .expect("expected Solid Line segment at y=60");
+    assert_approx(solid_line.x1, 24.0, 0.05, "solid line x1");
+    assert_approx(solid_line.x2, 120.0, 0.05, "solid line x2");
+    assert_approx(solid_line.line_width, 1.0, 0.01, "solid line width");
+    assert_eq!(solid_line.dash, None, "Solid line must have no dash array");
+
+    let dashed_line = segs
+        .iter()
+        .find(|s| (s.y1 - 68.0).abs() < 0.05 && (s.y2 - 68.0).abs() < 0.05)
+        .expect("expected Dashed Line segment at y=68");
+    assert_approx(dashed_line.line_width, 0.75, 0.01, "dashed line width");
+    let (dashed_arr, dashed_phase) = dashed_line
+        .dash
+        .as_ref()
+        .expect("Dashed line must set PDF `d` dash array");
+    assert_eq!(dashed_arr.len(), 2);
+    assert_approx(dashed_arr[0], 4.0 * 0.75, 0.01, "Dashed on = 4w");
+    assert_approx(dashed_arr[1], 2.0 * 0.75, 0.01, "Dashed off = 2w");
+    assert_approx(*dashed_phase, 0.0, 0.01, "Dashed phase");
+
+    let dotted_line = segs
+        .iter()
+        .find(|s| (s.y1 - 76.0).abs() < 0.05 && (s.y2 - 76.0).abs() < 0.05)
+        .expect("expected Dotted Line segment at y=76");
+    assert_approx(dotted_line.line_width, 0.75, 0.01, "dotted line width");
+    let (dotted_arr, dotted_phase) = dotted_line
+        .dash
+        .as_ref()
+        .expect("Dotted line must set PDF `d` dash array");
+    assert_eq!(dotted_arr.len(), 2);
+    assert_approx(dotted_arr[0], 0.75, 0.01, "Dotted on = w");
+    assert_approx(dotted_arr[1], 2.0 * 0.75, 0.01, "Dotted off = 2w");
+    assert_approx(*dotted_phase, 0.0, 0.01, "Dotted phase");
+
+    // 4(d): Parse every filled/stroked path in the stream to verify Rect, Path (QuadTo/CubicTo),
+    // Polygon (3 vertices), Circle, and ClipRect individually by color, path ops, and geometry.
+    #[derive(Debug)]
+    struct EmittedPath {
+        paint_op: String,
+        rgb: [f32; 3],
+        dash: Option<DashPattern>,
+        ops: Vec<String>,
+        pts: Vec<(f32, f32)>,
+    }
+    let parse_paths = |stream: &str| -> Vec<EmittedPath> {
+        let mut out = Vec::new();
+        let mut fill_rgb = [0.0_f32; 3];
+        let mut stroke_rgb = [0.0_f32; 3];
+        let mut cur_dash: Option<DashPattern> = None;
+        let mut state_stack: Vec<([f32; 3], [f32; 3], Option<DashPattern>)> = Vec::new();
+        let mut cur_ops: Vec<String> = Vec::new();
+        let mut cur_pts: Vec<(f32, f32)> = Vec::new();
+        let mut operands: Vec<StreamToken> = Vec::new();
+        for tok in tokenize_content_stream(stream.as_bytes()) {
+            match tok {
+                StreamToken::Op(op) => {
+                    match op.as_str() {
+                        "q" => state_stack.push((fill_rgb, stroke_rgb, cur_dash.clone())),
+                        "Q" => {
+                            if let Some((f, s, d)) = state_stack.pop() {
+                                fill_rgb = f;
+                                stroke_rgb = s;
+                                cur_dash = d;
+                            }
+                            cur_ops.clear();
+                            cur_pts.clear();
+                        }
+                        "rg" if operands.len() >= 3 => {
+                            let b = operands.len() - 3;
+                            if let (
+                                StreamToken::Number(r),
+                                StreamToken::Number(g),
+                                StreamToken::Number(bl),
+                            ) = (&operands[b], &operands[b + 1], &operands[b + 2])
+                            {
+                                fill_rgb = [*r, *g, *bl];
+                            }
+                        }
+                        "RG" if operands.len() >= 3 => {
+                            let b = operands.len() - 3;
+                            if let (
+                                StreamToken::Number(r),
+                                StreamToken::Number(g),
+                                StreamToken::Number(bl),
+                            ) = (&operands[b], &operands[b + 1], &operands[b + 2])
+                            {
+                                stroke_rgb = [*r, *g, *bl];
+                            }
+                        }
+                        "d" if operands.len() >= 3 => {
+                            if let Some(StreamToken::Number(phase)) = operands.last() {
+                                let arr: Vec<f32> = operands[..operands.len() - 1]
+                                    .iter()
+                                    .filter_map(|t| match t {
+                                        StreamToken::Number(n) => Some(*n),
+                                        _ => None,
+                                    })
+                                    .collect();
+                                cur_dash = Some((arr, *phase));
+                            }
+                        }
+                        "m" | "l" if operands.len() >= 2 => {
+                            let b = operands.len() - 2;
+                            if let (StreamToken::Number(x), StreamToken::Number(y)) =
+                                (&operands[b], &operands[b + 1])
+                            {
+                                cur_ops.push(op);
+                                cur_pts.push((*x, *y));
+                            }
+                        }
+                        "c" if operands.len() >= 6 => {
+                            let b = operands.len() - 6;
+                            if let (StreamToken::Number(x), StreamToken::Number(y)) =
+                                (&operands[b + 4], &operands[b + 5])
+                            {
+                                cur_ops.push(op);
+                                cur_pts.push((*x, *y));
+                            }
+                        }
+                        "h" => cur_ops.push(op),
+                        "f" | "f*" | "S" | "s" | "B" | "B*" => {
+                            let rgb = if op == "S" || op == "s" {
+                                stroke_rgb
+                            } else {
+                                fill_rgb
+                            };
+                            out.push(EmittedPath {
+                                paint_op: op,
+                                rgb,
+                                dash: cur_dash.clone(),
+                                ops: std::mem::take(&mut cur_ops),
+                                pts: std::mem::take(&mut cur_pts),
+                            });
+                        }
+                        "n" => {
+                            cur_ops.clear();
+                            cur_pts.clear();
+                        }
+                        _ => {}
+                    }
+                    operands.clear();
+                }
+                other => operands.push(other),
+            }
+        }
+        out
+    };
+    let matches_rgb = |c: [f32; 3], r: u8, g: u8, b: u8| -> bool {
+        (c[0] - f32::from(r) / 255.0).abs() < 0.005
+            && (c[1] - f32::from(g) / 255.0).abs() < 0.005
+            && (c[2] - f32::from(b) / 255.0).abs() < 0.005
+    };
+    let path_bbox = |pts: &[(f32, f32)]| -> (f32, f32, f32, f32) {
+        let min_x = pts.iter().map(|p| p.0).fold(f32::INFINITY, f32::min);
+        let min_y = pts.iter().map(|p| p.1).fold(f32::INFINITY, f32::min);
+        let max_x = pts.iter().map(|p| p.0).fold(f32::NEG_INFINITY, f32::max);
+        let max_y = pts.iter().map(|p| p.1).fold(f32::NEG_INFINITY, f32::max);
+        (min_x, min_y, max_x - min_x, max_y - min_y)
+    };
+
+    let page0_stream = parsed.page_content_stream(page0);
+    let paths = parse_paths(&page0_stream);
+
+    // Rect (24, 24, 40x24, r=4, fill RGB 37,99,235 + dashed stroke w=1.0 -> [4.0, 2.0]):
+    let rect_fill = paths
+        .iter()
+        .find(|p| p.paint_op == "f" && matches_rgb(p.rgb, 37, 99, 235))
+        .expect("expected Rect fill path");
+    assert_eq!(
+        rect_fill.ops.iter().filter(|o| *o == "c").count(),
+        4,
+        "rounded Rect must emit 4 cubic corner curves"
+    );
+    let (rx, ry, rw, rh) = path_bbox(&rect_fill.pts);
+    assert_approx(rx, 24.0, 0.05, "Rect x");
+    assert_approx(ry, 24.0, 0.05, "Rect y");
+    assert_approx(rw, 40.0, 0.05, "Rect w");
+    assert_approx(rh, 24.0, 0.05, "Rect h");
+    let rect_stroke = paths
+        .iter()
+        .find(|p| {
+            p.paint_op == "S"
+                && p.ops.iter().filter(|o| *o == "c").count() == 4
+                && p.dash.as_ref().is_some_and(|(a, _)| {
+                    a.len() == 2 && (a[0] - 4.0).abs() < 0.05 && (a[1] - 2.0).abs() < 0.05
+                })
+        })
+        .expect("expected rounded Rect dashed [4, 2] stroke");
+    assert_eq!(rect_stroke.pts, rect_fill.pts);
+
+    // Path (MoveTo, LineTo, QuadTo, CubicTo, Close; fill RGB 16,185,129):
+    let path_fill = paths
+        .iter()
+        .find(|p| p.paint_op == "f" && matches_rgb(p.rgb, 16, 185, 129))
+        .expect("expected ChartPrimitive::Path fill");
+    assert!(
+        path_fill.ops.iter().filter(|o| *o == "c").count() >= 2,
+        "Path with QuadTo + CubicTo must emit >= 2 curve segments, got {:?}",
+        path_fill.ops
+    );
+    assert!(
+        path_fill.ops.iter().any(|o| o == "h"),
+        "Path must close with `h`"
+    );
+    assert_approx(path_fill.pts[0].0, 140.0, 0.05, "Path MoveTo x");
+    assert_approx(path_fill.pts[0].1, 30.0, 0.05, "Path MoveTo y");
+    assert_approx(path_fill.pts[1].0, 180.0, 0.05, "Path LineTo x");
+    assert_approx(path_fill.pts[1].1, 30.0, 0.05, "Path LineTo y");
+
+    // Polygon (3 vertices; fill RGB 245,158,11): exactly 1 fill + 1 stroke, and the 2-vertex polygon emits NONE.
+    let poly_fills: Vec<&EmittedPath> = paths
+        .iter()
+        .filter(|p| p.paint_op == "f" && matches_rgb(p.rgb, 245, 158, 11))
+        .collect();
+    assert_eq!(
+        poly_fills.len(),
+        1,
+        "only the 3-vertex polygon must be painted (2-vertex polygon must emit zero draws)"
+    );
+    assert_eq!(
+        poly_fills[0].pts,
+        vec![(210.0, 30.0), (250.0, 30.0), (230.0, 65.0)]
+    );
+    assert!(poly_fills[0].ops.iter().any(|o| o == "h"));
+
+    // Circle (center 230, 95, r=8; fill RGB 239,68,68): 4 cubic arcs spanning [222..238] x [87..103].
+    let circle_fill = paths
+        .iter()
+        .find(|p| p.paint_op == "f" && matches_rgb(p.rgb, 239, 68, 68))
+        .expect("expected Circle fill path");
+    assert_eq!(circle_fill.ops.iter().filter(|o| *o == "c").count(), 4);
+    let (cx0, cy0, cw, ch) = path_bbox(&circle_fill.pts);
+    assert_approx(cx0, 222.0, 0.05, "Circle left");
+    assert_approx(cy0, 87.0, 0.05, "Circle top");
+    assert_approx(cw, 16.0, 0.05, "Circle diameter w");
+    assert_approx(ch, 16.0, 0.05, "Circle diameter h");
+
+    let tokens = tokenize_content_stream(page0_stream.as_bytes());
+    assert!(
+        tokens
+            .iter()
+            .any(|t| matches!(t, StreamToken::Op(op) if op == "W")),
+        "expected ClipRect (`W`) operator"
+    );
+
+    // Blocker 3: Standalone < 3-vertex polygons (0, 1, 2 vertices, filled + stroked) emit ZERO PDF draw ops.
+    let mut degen_layout = out.layout.clone();
+    degen_layout.nodes_mut()[0].kind = LaidOutNodeKind::Chart(Box::new(ChartScene {
+        viewport: vp,
+        plot_box: Rect::new(pt(10.0), pt(10.0), pt_nn(100.0), pt_nn(100.0)).unwrap(),
+        font_families: vec!["Instrument Sans".to_owned()],
+        compact_mode: ChartCompactMode::Regular,
+        clip_state: ChartClipState::Unclipped,
+        primitives: vec![
+            ChartPrimitive::Polygon {
+                points: vec![],
+                fill: Some(rgb(245, 158, 11)),
+                stroke: Some(stroke(StrokeStyle::Solid, 1.0, rgb(15, 23, 42))),
+            },
+            ChartPrimitive::Polygon {
+                points: vec![p(10.0, 10.0)],
+                fill: Some(rgb(245, 158, 11)),
+                stroke: Some(stroke(StrokeStyle::Solid, 1.0, rgb(15, 23, 42))),
+            },
+            ChartPrimitive::Polygon {
+                points: vec![p(10.0, 10.0), p(40.0, 40.0)],
+                fill: Some(rgb(245, 158, 11)),
+                stroke: Some(stroke(StrokeStyle::Solid, 1.0, rgb(15, 23, 42))),
+            },
+        ],
+    }));
+    let degen_pdf = emit_pdf(&bound, &degen_layout, &fonts).unwrap();
+    let degen_parsed = ParsedPdf::parse(&degen_pdf);
+    let degen_paths = parse_paths(&degen_parsed.page_content_stream(degen_parsed.page_ids()[0]));
+    assert!(
+        degen_paths.is_empty(),
+        "polygons with < 3 vertices must emit zero PDF draw commands, got {degen_paths:?}"
+    );
+
+    // 4(a) & 4(b): Verify exact PDF `Tm` X/Y coordinates for:
+    // - `'tnum' 1` equal glyph advances for "111" vs "888" vs strictly unequal advances under `tnum: false`;
+    // - `Start`/`Middle`/`End` horizontal anchoring and `Alphabetic`/`CapCenter`/`Hanging` baselines matching `resolve_baseline_y`.
+    let shaper = crate::text::TextShaper::new(&fonts);
+    let families = ["Instrument Sans"];
+    let prop_style = crate::text::TextMeasureStyle {
+        families: &families,
+        size: pt_pos(10.0),
+        weight: 400,
+        italic: false,
+        letter_spacing: Pt::ZERO,
+        tnum: false,
+    };
+    let measured_hg_w = crate::text::FontMeasurer::measure_text(&shaper, "Hg123", &prop_style)
+        .width
+        .get();
+    let cap_h = crate::text::FontMeasurer::cap_height_pt(&shaper, &prop_style);
+    assert!(cap_h.get() > 4.0, "expected positive cap_height");
+
+    let text_geometry_scene = ChartScene {
+        viewport: vp,
+        plot_box: Rect::new(pt(10.0), pt(10.0), pt_nn(280.0), pt_nn(180.0)).unwrap(),
+        font_families: vec!["Instrument Sans".to_owned()],
+        compact_mode: ChartCompactMode::Regular,
+        clip_state: ChartClipState::Unclipped,
+        primitives: vec![
+            // [0, 1]: tnum: true ("111" vs "888", End-anchored at x=200) -> identical `tm_x` (equal advance).
+            ChartPrimitive::Text(ChartText {
+                content: "111".to_owned(),
+                position: p(200.0, 25.0),
+                size: pt_pos(10.0),
+                weight: 400,
+                italic: false,
+                color: rgb(15, 23, 42),
+                anchor: ChartTextAnchor::End,
+                baseline: ChartTextBaseline::Alphabetic,
+                tnum: true,
+            }),
+            ChartPrimitive::Text(ChartText {
+                content: "888".to_owned(),
+                position: p(200.0, 40.0),
+                size: pt_pos(10.0),
+                weight: 400,
+                italic: false,
+                color: rgb(15, 23, 42),
+                anchor: ChartTextAnchor::End,
+                baseline: ChartTextBaseline::Alphabetic,
+                tnum: true,
+            }),
+            // [2, 3]: tnum: false ("111" vs "888", End-anchored at x=200) -> unequal `tm_x` ("111" narrower).
+            ChartPrimitive::Text(ChartText {
+                content: "111".to_owned(),
+                position: p(200.0, 55.0),
+                size: pt_pos(10.0),
+                weight: 400,
+                italic: false,
+                color: rgb(15, 23, 42),
+                anchor: ChartTextAnchor::End,
+                baseline: ChartTextBaseline::Alphabetic,
+                tnum: false,
+            }),
+            ChartPrimitive::Text(ChartText {
+                content: "888".to_owned(),
+                position: p(200.0, 70.0),
+                size: pt_pos(10.0),
+                weight: 400,
+                italic: false,
+                color: rgb(15, 23, 42),
+                anchor: ChartTextAnchor::End,
+                baseline: ChartTextBaseline::Alphabetic,
+                tnum: false,
+            }),
+            // [4, 5, 6]: Start / Middle / End at identical (150.0, 95.0), Alphabetic.
+            ChartPrimitive::Text(ChartText {
+                content: "Hg123".to_owned(),
+                position: p(150.0, 95.0),
+                size: pt_pos(10.0),
+                weight: 400,
+                italic: false,
+                color: rgb(15, 23, 42),
+                anchor: ChartTextAnchor::Start,
+                baseline: ChartTextBaseline::Alphabetic,
+                tnum: false,
+            }),
+            ChartPrimitive::Text(ChartText {
+                content: "Hg123".to_owned(),
+                position: p(150.0, 95.0),
+                size: pt_pos(10.0),
+                weight: 400,
+                italic: false,
+                color: rgb(15, 23, 42),
+                anchor: ChartTextAnchor::Middle,
+                baseline: ChartTextBaseline::Alphabetic,
+                tnum: false,
+            }),
+            ChartPrimitive::Text(ChartText {
+                content: "Hg123".to_owned(),
+                position: p(150.0, 95.0),
+                size: pt_pos(10.0),
+                weight: 400,
+                italic: false,
+                color: rgb(15, 23, 42),
+                anchor: ChartTextAnchor::End,
+                baseline: ChartTextBaseline::Alphabetic,
+                tnum: false,
+            }),
+            // [7, 8, 9]: Alphabetic / CapCenter / Hanging at identical (40.0, 140.0), Start.
+            ChartPrimitive::Text(ChartText {
+                content: "Hg123".to_owned(),
+                position: p(40.0, 140.0),
+                size: pt_pos(10.0),
+                weight: 400,
+                italic: false,
+                color: rgb(15, 23, 42),
+                anchor: ChartTextAnchor::Start,
+                baseline: ChartTextBaseline::Alphabetic,
+                tnum: false,
+            }),
+            ChartPrimitive::Text(ChartText {
+                content: "Hg123".to_owned(),
+                position: p(40.0, 140.0),
+                size: pt_pos(10.0),
+                weight: 400,
+                italic: false,
+                color: rgb(15, 23, 42),
+                anchor: ChartTextAnchor::Start,
+                baseline: ChartTextBaseline::CapCenter,
+                tnum: false,
+            }),
+            ChartPrimitive::Text(ChartText {
+                content: "Hg123".to_owned(),
+                position: p(40.0, 140.0),
+                size: pt_pos(10.0),
+                weight: 400,
+                italic: false,
+                color: rgb(15, 23, 42),
+                anchor: ChartTextAnchor::Start,
+                baseline: ChartTextBaseline::Hanging,
+                tnum: false,
+            }),
+        ],
+    };
+    let mut text_geo_layout = out.layout.clone();
+    text_geo_layout.nodes_mut()[0].kind = LaidOutNodeKind::Chart(Box::new(text_geometry_scene));
+    let text_geo_pdf = emit_pdf(&bound, &text_geo_layout, &fonts).unwrap();
+    let text_geo_parsed = ParsedPdf::parse(&text_geo_pdf);
+    let tms = extract_page_text_matrices(&text_geo_parsed, text_geo_parsed.page_ids()[0]);
+    assert_eq!(tms.len(), 10, "expected 10 text matrices, got {tms:?}");
+
+    // (a) `'tnum' 1` advance equality vs proportional inequality in emitted PDF:
+    assert_approx(
+        tms[0].1,
+        tms[1].1,
+        0.005,
+        "tnum=true '111' vs '888' End Tm x",
+    );
+    assert!(
+        tms[2].1 - tms[3].1 > 0.5,
+        "tnum=false '111' ({}) must be strictly narrower than '888' ({})",
+        tms[2].1,
+        tms[3].1
+    );
+    assert!(
+        tms[2].1 - tms[0].1 > 0.5,
+        "tnum=true '111' ({}) must have strictly wider tabular advance than tnum=false '111' ({})",
+        tms[0].1,
+        tms[2].1
+    );
+
+    // (b) Anchor X offsets (`End < Middle < Start`) and baseline Y offsets (`resolve_baseline_y`):
+    assert_approx(tms[4].1, 150.0, 0.01, "Start anchor Tm x");
+    assert_approx(
+        tms[5].1,
+        150.0 - 0.5 * measured_hg_w,
+        0.01,
+        "Middle anchor Tm x",
+    );
+    assert_approx(tms[6].1, 150.0 - measured_hg_w, 0.01, "End anchor Tm x");
+    assert!(tms[6].1 < tms[5].1 && tms[5].1 < tms[4].1);
+
+    let y_alpha =
+        crate::charts::resolve_baseline_y(pt(140.0), cap_h, ChartTextBaseline::Alphabetic).get();
+    let y_cap =
+        crate::charts::resolve_baseline_y(pt(140.0), cap_h, ChartTextBaseline::CapCenter).get();
+    let y_hang =
+        crate::charts::resolve_baseline_y(pt(140.0), cap_h, ChartTextBaseline::Hanging).get();
+    assert_approx(tms[7].2, y_alpha, 0.01, "Alphabetic baseline Tm y");
+    assert_approx(tms[8].2, y_cap, 0.01, "CapCenter baseline Tm y");
+    assert_approx(tms[9].2, y_hang, 0.01, "Hanging baseline Tm y");
+    assert!(tms[7].2 < tms[8].2 && tms[8].2 < tms[9].2);
+
+    // Defensive `PdfEmitFailed` guards:
+    // 1. Layout kind mismatch (`BoundNode::Chart` vs `LaidOutNodeKind::Rule`).
+    let mut bad_kind = out.layout.clone();
+    bad_kind.nodes_mut()[0].kind = LaidOutNodeKind::Rule;
+    let err = emit_pdf(&bound, &bad_kind, &fonts).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::PdfEmitFailed);
+
+    // 2. Coordinate-overflow (`f32::MAX`) on each primitive variant — including a valid `ClipRect`
+    // containing an overflowing child (4(e)) — fails cleanly with `PdfEmitFailed` and balanced clip pop.
+    let overflow_cases: Vec<ChartPrimitive> = vec![
+        ChartPrimitive::Rect {
+            rect: Rect::new(pt(f32::MAX), pt(10.0), pt_nn(10.0), pt_nn(10.0)).unwrap(),
+            fill: Some(rgb(0, 0, 0)),
+            stroke: None,
+            radius: Pt::ZERO,
+        },
+        ChartPrimitive::Line {
+            start: p(f32::MAX, 10.0),
+            end: p(f32::MAX, 20.0),
+            stroke: stroke(StrokeStyle::Solid, 1.0, rgb(0, 0, 0)),
+        },
+        ChartPrimitive::Line {
+            start: p(10.0, 10.0),
+            end: p(20.0, 10.0),
+            stroke: stroke(StrokeStyle::Dashed, f32::MAX, rgb(0, 0, 0)),
+        },
+        ChartPrimitive::Path {
+            commands: vec![
+                PathCommand::MoveTo(p(f32::MAX, 10.0)),
+                PathCommand::LineTo(p(f32::MAX, 20.0)),
+            ],
+            fill: None,
+            stroke: Some(stroke(StrokeStyle::Solid, 1.0, rgb(0, 0, 0))),
+        },
+        ChartPrimitive::Polygon {
+            points: vec![p(-f32::MAX, 0.0), p(f32::MAX, 0.0), p(10.0, 10.0)],
+            fill: Some(rgb(0, 0, 0)),
+            stroke: None,
+        },
+        ChartPrimitive::Circle {
+            center: p(f32::MAX, 10.0),
+            radius: pt_pos(5.0),
+            fill: Some(rgb(0, 0, 0)),
+            stroke: None,
+        },
+        ChartPrimitive::ClipRect {
+            rect: Rect::new(pt(f32::MAX), pt(10.0), pt_nn(20.0), pt_nn(20.0)).unwrap(),
+            children: vec![ChartPrimitive::Line {
+                start: p(0.0, 0.0),
+                end: p(5.0, 5.0),
+                stroke: stroke(StrokeStyle::Solid, 1.0, rgb(0, 0, 0)),
+            }],
+        },
+        // 4(e): Valid ClipRect pushing clip state whose child overflows — must pop cleanly & return PdfEmitFailed.
+        ChartPrimitive::ClipRect {
+            rect: Rect::new(pt(20.0), pt(20.0), pt_nn(100.0), pt_nn(100.0)).unwrap(),
+            children: vec![ChartPrimitive::Line {
+                start: p(f32::MAX, 10.0),
+                end: p(f32::MAX, 20.0),
+                stroke: stroke(StrokeStyle::Solid, 1.0, rgb(0, 0, 0)),
+            }],
+        },
+        ChartPrimitive::Text(ChartText {
+            content: "Overflow".to_owned(),
+            position: p(f32::MAX, 20.0),
+            size: pt_pos(9.0),
+            weight: 400,
+            italic: false,
+            color: rgb(0, 0, 0),
+            anchor: ChartTextAnchor::Start,
+            baseline: ChartTextBaseline::Alphabetic,
+            tnum: false,
+        }),
+    ];
+    for (idx, prim) in overflow_cases.into_iter().enumerate() {
+        let mut overflow_layout = out.layout.clone();
+        overflow_layout.nodes_mut()[0].kind = LaidOutNodeKind::Chart(Box::new(ChartScene {
+            viewport: vp,
+            plot_box: Rect::new(pt(10.0), pt(10.0), pt_nn(100.0), pt_nn(100.0)).unwrap(),
+            font_families: vec!["Instrument Sans".to_owned()],
+            compact_mode: ChartCompactMode::Regular,
+            clip_state: ChartClipState::Unclipped,
+            primitives: vec![prim],
+        }));
+        let err = emit_pdf(&bound, &overflow_layout, &fonts)
+            .expect_err(&format!("overflow case {idx} must return PdfEmitFailed"));
+        assert_eq!(
+            err.code(),
+            ErrorCode::PdfEmitFailed,
+            "overflow case {idx} must return PdfEmitFailed"
+        );
+    }
+}
+
+#[test]
+fn s20_regression_extreme_out_of_range_values_under_explicit_ylim_emit_cleanly() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let spec = json!({
+        "defaultPageSize": { "width": 400.0, "height": 300.0 },
+        "themes": s20_chart_themes(false),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "extreme-ylim",
+            "root": {
+                "type": "chart",
+                "label": "clipped-extreme",
+                "spec": {
+                    "type": "timelineBars",
+                    "categories": ["High", "Low"],
+                    "values": [1e36, -1e36],
+                    "yLim": { "min": 0.0, "max": 1.0 },
+                    "showValues": false,
+                    "legendLoc": "none"
+                }
+            }
+        }]
+    });
+
+    let raw = serde_json::to_string(&spec).unwrap();
+    let compiled = compile(&raw, &fonts, &images).unwrap();
+    assert!(
+        compiled.diagnostics().is_empty(),
+        "expected 0 diagnostics, got {:?}",
+        compiled.diagnostics()
+    );
+
+    let pdf_a = compiled.emit_pdf().unwrap();
+    let pdf_b = compiled.emit_pdf().unwrap();
+    assert_eq!(pdf_a, pdf_b);
+    let parsed_pdf = ParsedPdf::parse(&pdf_a);
+    let p0_tokens = tokenize_content_stream(
+        parsed_pdf
+            .page_content_stream(parsed_pdf.page_ids()[0])
+            .as_bytes(),
+    );
+    assert!(
+        p0_tokens
+            .iter()
+            .any(|t| matches!(t, StreamToken::Op(op) if op == "W")),
+        "expected ClipRect (`W`) clipping extreme out-of-range bars"
+    );
+
+    let dbg_a = compiled
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    let dbg_b = compiled
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    assert_eq!(dbg_a, dbg_b);
+    let parsed_dbg = ParsedPdf::parse(&dbg_a);
+    assert_eq!(parsed_dbg.page_ids().len(), 1);
+}
+
+#[test]
+fn s20_scenario_7_debug_pdf_chart_plot_box_overlays_and_diagnostic_highlights() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let themes = s20_chart_themes(false);
+
+    // 1. Valid chart doc placed inside padded box at (20, 30) so plotBox translation is strictly non-zero.
+    let valid_spec = json!({
+        "metadata": { "title": "Valid Debug Chart" },
+        "defaultPageSize": { "width": 440.0, "height": 280.0 },
+        "themes": themes.clone(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "valid",
+            "root": {
+                "type": "box",
+                "padding": { "top": 30.0, "right": 20.0, "bottom": 10.0, "left": 20.0 },
+                "child": {
+                    "type": "chart",
+                    "label": "valid-rev",
+                    "spec": {
+                        "type": "timelineBars",
+                        "categories": ["FY22", "FY23", "FY24E"],
+                        "values": [100.0, 140.0, 180.0],
+                        "forecastStart": 2
+                    }
+                }
+            }
+        }]
+    });
+    let validated_valid = ingest_json(&serde_json::to_string(&valid_spec).unwrap()).unwrap();
+    let bound_valid = bind_document(&validated_valid, &fonts, &images).unwrap();
+    let laid_out_valid = layout_document(&bound_valid, &fonts).unwrap();
+    let chart_node = laid_out_valid.layout.node(NodeId::new(1)).unwrap();
+    let LaidOutNodeKind::Chart(ref chart_scene) = chart_node.kind else {
+        panic!("expected LaidOutNodeKind::Chart at node 1");
+    };
+    let expected_px = chart_node.rect.x().get() + chart_scene.plot_box.x().get();
+    let expected_py = chart_node.rect.y().get() + chart_scene.plot_box.y().get();
+    let expected_pw = chart_scene.plot_box.width().get();
+    let expected_ph = chart_scene.plot_box.height().get();
+    assert!(
+        expected_px > 20.0 && expected_py > 30.0,
+        "expected non-zero translated plotBox origin inside padded box"
+    );
+
+    let compiled_valid = compile(
+        &serde_json::to_string(&valid_spec).unwrap(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    assert!(compiled_valid.diagnostics().is_empty());
+    let dbg_valid_a = compiled_valid
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    let dbg_valid_b = compiled_valid
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    assert_eq!(dbg_valid_a, dbg_valid_b);
+
+    let parsed_valid = ParsedPdf::parse(&dbg_valid_a);
+    let valid_page = parsed_valid.page_ids()[0];
+    let valid_tokens =
+        tokenize_content_stream(parsed_valid.page_content_stream(valid_page).as_bytes());
+    // Verify teal `COLOR_CHART_PLOT_BOX` (#0D9488) dashed stroke AND translated plotBox rect coordinates
+    // in page-local top-left space (emitted as `m`/`l` path segments stroked with `S`).
+    let tr = 13.0_f32 / 255.0;
+    let tg = 148.0_f32 / 255.0;
+    let tb = 136.0_f32 / 255.0;
+    let mut teal_stroke_active = false;
+    let mut path_pts: Vec<(f32, f32)> = Vec::new();
+    let mut found_translated_plot_box = false;
+    let mut operands: Vec<StreamToken> = Vec::new();
+    for tok in valid_tokens {
+        match tok {
+            StreamToken::Op(op) => {
+                match op.as_str() {
+                    "RG" if operands.len() >= 3 => {
+                        let base = operands.len() - 3;
+                        if let (
+                            StreamToken::Number(r),
+                            StreamToken::Number(g),
+                            StreamToken::Number(b),
+                        ) = (&operands[base], &operands[base + 1], &operands[base + 2])
+                        {
+                            teal_stroke_active = (*r - tr).abs() < 0.005
+                                && (*g - tg).abs() < 0.005
+                                && (*b - tb).abs() < 0.005;
+                        }
+                    }
+                    "m" | "l" if operands.len() >= 2 => {
+                        let base = operands.len() - 2;
+                        if let (StreamToken::Number(x), StreamToken::Number(y)) =
+                            (&operands[base], &operands[base + 1])
+                        {
+                            path_pts.push((*x, *y));
+                        }
+                    }
+                    "S" | "s" => {
+                        if teal_stroke_active && path_pts.len() >= 4 {
+                            let min_x = path_pts.iter().map(|p| p.0).fold(f32::INFINITY, f32::min);
+                            let min_y = path_pts.iter().map(|p| p.1).fold(f32::INFINITY, f32::min);
+                            let max_x = path_pts
+                                .iter()
+                                .map(|p| p.0)
+                                .fold(f32::NEG_INFINITY, f32::max);
+                            let max_y = path_pts
+                                .iter()
+                                .map(|p| p.1)
+                                .fold(f32::NEG_INFINITY, f32::max);
+                            if (min_x - expected_px).abs() < 0.1
+                                && (min_y - expected_py).abs() < 0.1
+                                && ((max_x - min_x) - expected_pw).abs() < 0.1
+                                && ((max_y - min_y) - expected_ph).abs() < 0.1
+                            {
+                                found_translated_plot_box = true;
+                            }
+                        }
+                        path_pts.clear();
+                    }
+                    "f" | "f*" | "n" | "B" | "B*" | "q" => {
+                        path_pts.clear();
+                    }
+                    "Q" => {
+                        teal_stroke_active = false;
+                        path_pts.clear();
+                    }
+                    _ => {}
+                }
+                operands.clear();
+            }
+            other => operands.push(other),
+        }
+    }
+    assert!(
+        found_translated_plot_box,
+        "expected teal (#0D9488) translated plotBox rect ({expected_px}, {expected_py}, {expected_pw}x{expected_ph}) in debug PDF"
+    );
+
+    // 2. Failing chart doc (`CHART_TOO_SMALL`, `CHART_LABEL_COLLISION`, `UNBOUNDED_SIZE`):
+    // emit_pdf is blocked, while emit_debug_pdf succeeds deterministically with diagnostic highlights/pills.
+    let failing_spec = json!({
+        "metadata": { "title": "Failing Debug Charts" },
+        "defaultPageSize": { "width": 400.0, "height": 260.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "too-small",
+                "root": {
+                    "type": "box",
+                    "width": 95.0,
+                    "height": 65.0,
+                    "child": {
+                        "type": "chart",
+                        "label": "tiny-chart",
+                        "spec": {
+                            "type": "timelineBars",
+                            "categories": ["FY22", "FY23"],
+                            "values": [100.0, 140.0]
+                        }
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "collision",
+                "root": {
+                    "type": "box",
+                    "width": 180.0,
+                    "height": 160.0,
+                    "child": {
+                        "type": "chart",
+                        "label": "crowded-chart",
+                        "spec": {
+                            "type": "timelineBars",
+                            "categories": ["A", "B", "C", "D", "E", "F", "G", "H"],
+                            "values": [123456.0, 123456.0, 123456.0, 123456.0, 123456.0, 123456.0, 123456.0, 123456.0],
+                            "valueFmt": "${:,.2f}",
+                            "legendLoc": "none"
+                        }
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "unbounded",
+                "root": {
+                    "type": "stack",
+                    "children": [{
+                        "node": {
+                            "type": "chart",
+                            "label": "unbounded-chart",
+                            "spec": {
+                                "type": "timelineBars",
+                                "categories": ["Q1", "Q2"],
+                                "values": [10.0, 20.0]
+                            }
+                        }
+                    }]
+                }
+            }
+        ]
+    });
+    let compiled_fail = compile(
+        &serde_json::to_string(&failing_spec).unwrap(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    assert!(matches!(
+        compiled_fail.emit_pdf(),
+        Err(F10Error::EmitBlocked { error_count }) if error_count.get() == 3
+    ));
+    let dbg_fail_a = compiled_fail
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    let dbg_fail_b = compiled_fail
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    assert_eq!(dbg_fail_a, dbg_fail_b);
+
+    let parsed_fail = ParsedPdf::parse(&dbg_fail_a);
+    let fail_pages = parsed_fail.page_ids();
+    assert_eq!(fail_pages.len(), 3);
+    assert!(
+        parsed_fail
+            .extract_page_text(fail_pages[0])
+            .contains("CHART_TOO_SMALL")
+    );
+    assert!(
+        parsed_fail
+            .extract_page_text(fail_pages[1])
+            .contains("CHART_LABEL_COLLISION")
+    );
+    assert!(
+        parsed_fail
+            .extract_page_text(fail_pages[2])
+            .contains("UNBOUNDED_SIZE")
+    );
+}
+
+#[test]
+fn s21_scenario_7_end_to_end_multi_scenario_lines_marks_light_dark_cjk_markdown_debug_and_pdf() {
+    use crate::{MarkdownOptions, MarkdownView};
+
+    let mut fonts = default_latin_fonts();
+    fonts.register(build_synthetic_cjk_font()).unwrap();
+    let images = ImageAssets::new();
+
+    // 1. Clean 3-page document:
+    //    - Page 1 (light): `multiScenarioLines` with branching Historical/Bull/Base/Bear, clustered
+    //      PAV endpoint labels, forecast zone, `referenceLine`, and `callout`.
+    //    - Page 2 (dark): `timelineBars` with `referenceLine` and `callout` marks.
+    //    - Page 3 (dark + CJK): `multiScenarioLines` with CJK series, categories, and marks.
+    let clean_spec = json!({
+        "metadata": { "title": "S21 Multi-Scenario & Marks" },
+        "defaultPageSize": { "width": 500.0, "height": 300.0 },
+        "themes": s20_chart_themes(true),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "light-scenarios",
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+                    "child": {
+                        "type": "chart",
+                        "label": "scenario-lines",
+                        "spec": {
+                            "type": "multiScenarioLines",
+                            "categories": ["FY22", "FY23", "FY24", "FY25E", "FY26E"],
+                            "series": [
+                                {
+                                    "name": "Historical",
+                                    "values": [80.0, 92.0, 100.0, null, null],
+                                    "color": "ink"
+                                },
+                                {
+                                    "name": "Bull",
+                                    "values": [null, null, 100.0, 128.0, 152.0],
+                                    "color": "#10b981",
+                                    "lineStyle": "dashed",
+                                    "marker": "triangleUp"
+                                },
+                                {
+                                    "name": "Base",
+                                    "values": [null, null, 100.0, 118.0, 150.5],
+                                    "color": "accent"
+                                },
+                                {
+                                    "name": "Bear",
+                                    "values": [null, null, 100.0, 94.0, 88.0],
+                                    "color": "#ef4444",
+                                    "lineStyle": "dotted",
+                                    "marker": "diamond"
+                                }
+                            ],
+                            "forecastStart": 3,
+                            "axisLabel": "Revenue ($M)",
+                            "valueFmt": "${:.1f}M",
+                            "marks": [
+                                {
+                                    "type": "referenceLine",
+                                    "value": 165.0,
+                                    "label": "Target $165M",
+                                    "color": "#64748b",
+                                    "lineStyle": "dashed"
+                                },
+                                {
+                                    "type": "callout",
+                                    "categoryIndex": 3,
+                                    "value": 128.0,
+                                    "text": "Launch",
+                                    "color": "#10b981"
+                                }
+                            ]
+                        }
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "dark-bars-marks",
+                "theme": "dark",
+                "root": {
+                    "type": "box",
+                    "fill": { "type": "solid", "color": "bg" },
+                    "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+                    "child": {
+                        "type": "chart",
+                        "label": "marked-bars",
+                        "spec": {
+                            "type": "timelineBars",
+                            "categories": ["Q1", "Q2", "Q3", "Q4E"],
+                            "values": [40.0, 55.0, 62.0, 78.0],
+                            "forecastStart": 3,
+                            "axisLabel": "EBITDA ($M)",
+                            "valueFmt": "${:.0f}M",
+                            "legendLoc": "upperLeft",
+                            "marks": [
+                                {
+                                    "type": "referenceLine",
+                                    "value": 100.0,
+                                    "label": "Plan $100M"
+                                },
+                                {
+                                    "type": "callout",
+                                    "categoryIndex": 1,
+                                    "value": 55.0,
+                                    "text": "Inflection"
+                                }
+                            ]
+                        }
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "dark-cjk-lines",
+                "theme": "dark",
+                "root": {
+                    "type": "box",
+                    "fill": { "type": "solid", "color": "bg" },
+                    "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+                    "child": {
+                        "type": "chart",
+                        "label": "cjk-lines",
+                        "spec": {
+                            "type": "multiScenarioLines",
+                            "categories": ["中文", "测试"],
+                            "series": [
+                                {
+                                    "name": "中文",
+                                    "values": [40.0, 80.0]
+                                }
+                            ],
+                            "valueFmt": "{:.0f}",
+                            "marks": [
+                                {
+                                    "type": "referenceLine",
+                                    "value": 100.0,
+                                    "label": "测试"
+                                },
+                                {
+                                    "type": "callout",
+                                    "categoryIndex": 0,
+                                    "value": 40.0,
+                                    "text": "中文"
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        ]
+    });
+
+    let raw_clean = serde_json::to_string(&clean_spec).unwrap();
+    let compiled_a = compile(&raw_clean, &fonts, &images).unwrap();
+    let compiled_b = compile(&raw_clean, &fonts, &images).unwrap();
+    assert!(
+        compiled_a.diagnostics().is_empty(),
+        "expected 0 diagnostics on valid S21 multi-page doc, got {:?}",
+        compiled_a.diagnostics()
+    );
+
+    // Markdown audit reports `multiScenarioLines | plotBox: ...` and `timelineBars | plotBox: ...`.
+    let md = compiled_a
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+    assert!(
+        md.contains("multiScenarioLines | plotBox:"),
+        "expected `multiScenarioLines | plotBox:` in layout markdown:\n{md}"
+    );
+    assert!(
+        md.contains("timelineBars | plotBox:"),
+        "expected `timelineBars | plotBox:` in layout markdown:\n{md}"
+    );
+
+    // Deterministic bit-for-bit identical valid PDF output with extracted label text.
+    let pdf_a = compiled_a.emit_pdf().unwrap();
+    let pdf_b = compiled_b.emit_pdf().unwrap();
+    assert_eq!(pdf_a, pdf_b, "S21 PDF output must be bit-for-bit identical");
+    assert!(pdf_a.starts_with(b"%PDF-1.7"));
+
+    let parsed = ParsedPdf::parse(&pdf_a);
+    let pages = parsed.page_ids();
+    assert_eq!(pages.len(), 3);
+
+    let p0_text = parsed.extract_page_text(pages[0]);
+    for expected in [
+        "FY22",
+        "FY26E",
+        "Historical",
+        "Bull $152.0M",
+        "Base $150.5M",
+        "Bear $88.0M",
+        "Target $165M",
+        "Launch",
+        "Revenue ($M)",
+    ] {
+        assert!(
+            p0_text.contains(expected),
+            "expected `{expected}` in page 1 text: {p0_text:?}"
+        );
+    }
+
+    let p1_text = parsed.extract_page_text(pages[1]);
+    for expected in [
+        "Q1",
+        "Q4E",
+        "$78M",
+        "Plan $100M",
+        "Inflection",
+        "EBITDA ($M)",
+    ] {
+        assert!(
+            p1_text.contains(expected),
+            "expected `{expected}` in page 2 text: {p1_text:?}"
+        );
+    }
+
+    let p2_text = parsed.extract_page_text(pages[2]);
+    for expected in ["中文", "测试", "80", "100"] {
+        assert!(
+            p2_text.contains(expected),
+            "expected `{expected}` in page 3 CJK text: {p2_text:?}"
+        );
+    }
+
+    // Debug PDF emits deterministically on clean doc.
+    let dbg_clean_a = compiled_a
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    let dbg_clean_b = compiled_b
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    assert_eq!(dbg_clean_a, dbg_clean_b);
+
+    // 2. Failing doc: Page 1 has `CHART_LABEL_COLLISION` (overcrowded endpoint labels on short chart),
+    //    Page 2 has `MISSING_GLYPH` inside mark/series labels under Latin-only fonts.
+    //    `emit_pdf()` blocks with `EmitBlocked`, while `emit_debug_pdf()` renders cleanly.
+    let latin_only = default_latin_fonts();
+    let failing_spec = json!({
+        "metadata": { "title": "S21 Failing Diagnostics" },
+        "defaultPageSize": { "width": 380.0, "height": 220.0 },
+        "themes": s20_chart_themes(false),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "line-collision",
+                "root": {
+                    "type": "box",
+                    "width": 340.0,
+                    "height": 92.0,
+                    "child": {
+                        "type": "chart",
+                        "label": "crowded-lines",
+                        "spec": {
+                            "type": "multiScenarioLines",
+                            "categories": ["Q1", "Q2"],
+                            "series": [
+                                { "name": "S1", "values": [50.0, 50.1] },
+                                { "name": "S2", "values": [50.0, 50.2] },
+                                { "name": "S3", "values": [50.0, 50.3] },
+                                { "name": "S4", "values": [50.0, 50.4] },
+                                { "name": "S5", "values": [50.0, 50.5] },
+                                { "name": "S6", "values": [50.0, 50.6] },
+                                { "name": "S7", "values": [50.0, 50.7] },
+                                { "name": "S8", "values": [50.0, 50.8] },
+                                { "name": "S9", "values": [50.0, 50.9] }
+                            ]
+                        }
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "mark-missing-glyph",
+                "root": {
+                    "type": "chart",
+                    "label": "missing-glyph-chart",
+                    "spec": {
+                        "type": "multiScenarioLines",
+                        "categories": ["Q1", "Q2"],
+                        "series": [
+                            { "name": "乐观", "values": [10.0, 20.0] }
+                        ],
+                        "marks": [
+                            { "type": "referenceLine", "value": 25.0, "label": "目标" },
+                            { "type": "callout", "categoryIndex": 0, "value": 10.0, "text": "峰值" }
+                        ]
+                    }
+                }
+            }
+        ]
+    });
+
+    let compiled_fail = compile(
+        &serde_json::to_string(&failing_spec).unwrap(),
+        &latin_only,
+        &images,
+    )
+    .unwrap();
+    let diags = compiled_fail.diagnostics();
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code == DiagnosticCode::ChartLabelCollision
+                && d.page == std::num::NonZeroU32::new(1)),
+        "expected CHART_LABEL_COLLISION on page 1, got {diags:?}"
+    );
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code == DiagnosticCode::MissingGlyph
+                && d.page == std::num::NonZeroU32::new(2)),
+        "expected lifted MISSING_GLYPH on page 2 from series/mark labels, got {diags:?}"
+    );
+    assert!(matches!(
+        compiled_fail.emit_pdf(),
+        Err(F10Error::EmitBlocked { error_count }) if error_count.get() >= 2
+    ));
+
+    let dbg_fail_a = compiled_fail
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    let dbg_fail_b = compiled_fail
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    assert_eq!(dbg_fail_a, dbg_fail_b);
+    let parsed_dbg = ParsedPdf::parse(&dbg_fail_a);
+    let dbg_pages = parsed_dbg.page_ids();
+    assert_eq!(dbg_pages.len(), 2);
+    assert!(
+        parsed_dbg
+            .extract_page_text(dbg_pages[0])
+            .contains("CHART_LABEL_COLLISION")
+    );
+    assert!(
+        parsed_dbg
+            .extract_page_text_allowing_notdef(dbg_pages[1])
+            .contains("MISSING_GLYPH")
+    );
+}
+
+#[test]
+fn debug_pdf_overflow_f64_parity_and_painted_childless_box_slack_pill() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let spec = json!({
+        "defaultPageSize": { "width": 400.0, "height": 160.0 },
+        "themes": {
+            "light": {
+                "colors": { "ink": "#111111", "bg": "#ffffff", "accent": "#2563eb" },
+                "fonts": { "sans": ["Instrument Sans"], "mono": ["IBM Plex Mono"] },
+                "textStyles": {
+                    "tight": {
+                        "fontRole": "sans",
+                        "size": 10.0,
+                        "weight": 400,
+                        "leading": 14.75,
+                        "color": "ink"
+                    }
+                },
+                "tableStyles": {}
+            }
+        },
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "p-ov",
+                "root": {
+                    "type": "box",
+                    "width": 200.0,
+                    "height": 32.8,
+                    "child": {
+                        "type": "text",
+                        "label": "err-text-v-overflow",
+                        "textStyle": "tight",
+                        "runs": [{ "type": "text", "text": "L1\nL2\nL3\nL4\nL5\nL6\nL7" }]
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "p-bar",
+                "root": {
+                    "type": "box",
+                    "width": 338.0,
+                    "height": 20.0,
+                    "align": "stretch",
+                    "valign": "stretch",
+                    "child": {
+                        "type": "row",
+                        "label": "bar-strip",
+                        "valign": "stretch",
+                        "children": [
+                            {
+                                "size": { "type": "flex", "weight": 58.0 },
+                                "node": {
+                                    "type": "box",
+                                    "fill": { "type": "solid", "color": "accent" }
+                                }
+                            },
+                            {
+                                "size": { "type": "flex", "weight": 42.0 },
+                                "node": { "type": "box" }
+                            }
+                        ]
+                    }
+                }
+            }
+        ]
+    });
+
+    let compiled = compile(&serde_json::to_string(&spec).unwrap(), &fonts, &images).unwrap();
+    assert_eq!(
+        compiled.diagnostics()[0].message,
+        "vertical overflow by +70.5pt (~5 lines)"
+    );
+
+    let debug_bytes = compiled
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    let parsed = ParsedPdf::parse(&debug_bytes);
+    let pages = parsed.page_ids();
+    assert_eq!(pages.len(), 2);
+
+    let p1_text = parsed.extract_page_text(pages[0]);
+    assert!(
+        p1_text.contains("!OVERFLOW +70.5pt v"),
+        "expected !OVERFLOW +70.5pt v pill on page 1, got: {p1_text}"
+    );
+
+    // 338 * 42 / 100 = 141.96 -> +142pt (not +338pt!).
+    let p2_text = parsed.extract_page_text(pages[1]);
+    assert!(
+        p2_text.contains("slack +142pt"),
+        "expected slack +142pt pill for partial-fill bar strip, got: {p2_text}"
+    );
+    assert!(
+        !p2_text.contains("slack +338pt"),
+        "must not count painted childless box as empty slack (+338pt), got: {p2_text}"
+    );
+}
+
+#[test]
+fn debug_pdf_does_not_duplicate_ancestor_label_pill_on_unlabeled_overflowing_child() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let spec = json!({
+        "defaultPageSize": { "width": 320.0, "height": 140.0 },
+        "themes": {
+            "light": {
+                "colors": { "ink": "#111111", "bg": "#ffffff", "border": "#cccccc" },
+                "fonts": { "sans": ["Instrument Sans"], "mono": ["IBM Plex Mono"] },
+                "textStyles": {
+                    "body": {
+                        "fontRole": "sans",
+                        "size": 10.0,
+                        "weight": 400,
+                        "leading": 14.0,
+                        "color": "ink"
+                    }
+                },
+                "tableStyles": {}
+            }
+        },
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "p-anc",
+            "root": {
+                "type": "box",
+                "label": "exec-risks-mod",
+                "width": 160.0,
+                "height": 24.0,
+                "child": {
+                    "type": "box",
+                    "child": {
+                        "type": "stack",
+                        "children": [
+                            { "node": { "type": "box", "height": 50.0 } }
+                        ]
+                    }
+                }
+            }
+        }]
+    });
+
+    let compiled = compile(&serde_json::to_string(&spec).unwrap(), &fonts, &images).unwrap();
+    let stack_diag = compiled
+        .diagnostics()
+        .iter()
+        .find(|d| d.ast_path.as_deref() == Some("pages[0].root.child.child"))
+        .expect("expected overflowing inner stack diagnostic");
+    assert_eq!(stack_diag.label, None);
+    assert_eq!(stack_diag.ancestor_label.as_deref(), Some("exec-risks-mod"));
+
+    let debug_bytes = compiled
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    let parsed = ParsedPdf::parse(&debug_bytes);
+    let page_text = parsed.extract_page_text(parsed.page_ids()[0]);
+    assert_eq!(
+        page_text.matches("exec-risks-mod").count(),
+        1,
+        "ancestor label pill must appear exactly once (no duplicate body pill), got: {page_text}"
+    );
 }

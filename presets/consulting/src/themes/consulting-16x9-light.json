@@ -1,0 +1,555 @@
+{
+  "colors": {
+    "canvas": "#FFFFFF",
+    "surface": "#F5F5F5",
+    "cardFill": "#FAFAFA",
+    "ink": "#171717",
+    "body": "#262626",
+    "lead": "#404040",
+    "muted": "#737373",
+    "primary": "#00356B",
+    "secondary": "#0F4D92",
+    "accent": "#C0392B",
+    "positive": "#17786C",
+    "negative": "#C0392B",
+    "warning": "#C46A1B",
+    "benchmark": "#737373",
+    "actual": "#00356B",
+    "forecast": "#1F7A70",
+    "series1": "#00356B",
+    "series2": "#2984D1",
+    "series3": "#9DC3E6",
+    "series4": "#1F7A70",
+    "series5": "#A1A1A1",
+    "brandRule": "#737373",
+    "borderStrong": "#D4D4D4",
+    "borderLight": "#E5E5E5",
+    "forecastZone": "#F5F5F5",
+    "legendFill": "#FFFFFF"
+  },
+  "fonts": {
+    "sans": ["Instrument Sans"],
+    "serif": ["Newsreader 16pt"],
+    "mono": ["IBM Plex Mono"]
+  },
+  "textStyles": {
+    "brandTitle": {
+      "fontRole": "sans",
+      "size": 12,
+      "weight": 600,
+      "leading": 14,
+      "letterSpacing": -0.1,
+      "color": "primary"
+    },
+    "tracker": {
+      "fontRole": "sans",
+      "size": 9,
+      "weight": 500,
+      "leading": 11,
+      "letterSpacing": 0.6,
+      "color": "muted"
+    },
+    "slideTitle": {
+      "fontRole": "sans",
+      "size": 20,
+      "weight": 500,
+      "leading": 22,
+      "letterSpacing": -0.2,
+      "color": "ink",
+      "strongWeight": 600
+    },
+    "lead": {
+      "fontRole": "sans",
+      "size": 11,
+      "weight": 400,
+      "leading": 15.5,
+      "color": "lead",
+      "strongWeight": 500,
+      "strongColor": "ink",
+      "linkColor": "secondary",
+      "linkUnderline": false,
+      "tnum": true
+    },
+    "moduleTitle": {
+      "fontRole": "sans",
+      "size": 12,
+      "weight": 500,
+      "leading": 16,
+      "color": "primary",
+      "strongWeight": 600
+    },
+    "subtitle": {
+      "fontRole": "sans",
+      "size": 9,
+      "weight": 400,
+      "leading": 14,
+      "color": "muted"
+    },
+    "body": {
+      "fontRole": "sans",
+      "size": 10,
+      "weight": 400,
+      "leading": 14.75,
+      "color": "body",
+      "strongWeight": 500,
+      "linkColor": "secondary",
+      "linkUnderline": false,
+      "tnum": true
+    },
+    "mono": {
+      "fontRole": "mono",
+      "size": 9,
+      "weight": 400,
+      "leading": 13.5,
+      "color": "body",
+      "tnum": true
+    },
+    "source": {
+      "fontRole": "sans",
+      "size": 8,
+      "weight": 400,
+      "leading": 9.5,
+      "color": "muted",
+      "strongWeight": 600,
+      "strongColor": "body",
+      "linkColor": "secondary",
+      "linkUnderline": false,
+      "tnum": true
+    },
+    "pageNumber": {
+      "fontRole": "sans",
+      "size": 8.5,
+      "weight": 600,
+      "leading": 10.5,
+      "color": "lead",
+      "tnum": true
+    },
+    "cardFooter": {
+      "fontRole": "sans",
+      "size": 8,
+      "weight": 400,
+      "leading": 10.25,
+      "color": "muted",
+      "strongWeight": 600,
+      "strongColor": "primary",
+      "linkColor": "secondary",
+      "linkUnderline": false,
+      "tnum": true
+    },
+    "kpiLabel": {
+      "fontRole": "sans",
+      "size": 9,
+      "weight": 500,
+      "leading": 12,
+      "color": "muted"
+    },
+    "kpiValue": {
+      "fontRole": "sans",
+      "size": 16,
+      "weight": 600,
+      "leading": 19,
+      "color": "primary",
+      "tnum": true
+    },
+    "kpiDelta": {
+      "fontRole": "sans",
+      "size": 9,
+      "weight": 600,
+      "leading": 12,
+      "color": "muted",
+      "tnum": true
+    },
+    "kpiNote": {
+      "fontRole": "sans",
+      "size": 8,
+      "weight": 400,
+      "leading": 11.5,
+      "color": "muted",
+      "tnum": true
+    },
+    "takeaway": {
+      "fontRole": "sans",
+      "size": 10,
+      "weight": 400,
+      "leading": 14.25,
+      "color": "ink",
+      "strongWeight": 600,
+      "strongColor": "primary",
+      "linkColor": "secondary",
+      "linkUnderline": false,
+      "tnum": true
+    },
+    "tocHeader": {
+      "fontRole": "sans",
+      "size": 8,
+      "weight": 500,
+      "leading": 10,
+      "letterSpacing": 0.6,
+      "color": "muted"
+    },
+    "tocNum": {
+      "fontRole": "sans",
+      "size": 9,
+      "weight": 500,
+      "leading": 12,
+      "color": "secondary",
+      "tnum": true
+    },
+    "tocBody": {
+      "fontRole": "sans",
+      "size": 10,
+      "weight": 500,
+      "leading": 14,
+      "color": "ink",
+      "linkColor": "ink",
+      "linkUnderline": false
+    },
+    "tocPage": {
+      "fontRole": "sans",
+      "size": 8,
+      "weight": 500,
+      "leading": 12,
+      "color": "primary",
+      "linkColor": "primary",
+      "linkUnderline": false,
+      "tnum": true
+    },
+    "heroEyebrow": {
+      "fontRole": "sans",
+      "size": 10,
+      "weight": 600,
+      "leading": 12,
+      "letterSpacing": 1,
+      "color": "secondary"
+    },
+    "heroNumeral": {
+      "fontRole": "sans",
+      "size": 78,
+      "weight": 500,
+      "leading": 64,
+      "color": "borderStrong",
+      "tnum": true
+    },
+    "heroTitleDisplay": {
+      "fontRole": "sans",
+      "size": 36,
+      "weight": 500,
+      "leading": 38,
+      "letterSpacing": -0.4,
+      "color": "ink",
+      "strongWeight": 600
+    },
+    "heroTitleSection": {
+      "fontRole": "sans",
+      "size": 28,
+      "weight": 500,
+      "leading": 30.25,
+      "letterSpacing": -0.3,
+      "color": "primary",
+      "strongWeight": 600
+    },
+    "heroSubtitle": {
+      "fontRole": "sans",
+      "size": 13,
+      "weight": 400,
+      "leading": 19,
+      "color": "lead",
+      "strongWeight": 600
+    },
+    "heroByline": {
+      "fontRole": "sans",
+      "size": 10,
+      "weight": 400,
+      "leading": 12.75,
+      "color": "muted",
+      "strongWeight": 500,
+      "strongColor": "body"
+    },
+    "heroMetaLabel": {
+      "fontRole": "sans",
+      "size": 7.5,
+      "weight": 600,
+      "leading": 9.5,
+      "letterSpacing": 0.6,
+      "color": "muted"
+    },
+    "heroMetaValue": {
+      "fontRole": "sans",
+      "size": 10.5,
+      "weight": 500,
+      "leading": 13,
+      "color": "ink",
+      "linkColor": "secondary",
+      "linkUnderline": false,
+      "tnum": true
+    },
+    "heroNote": {
+      "fontRole": "sans",
+      "size": 8.5,
+      "weight": 400,
+      "leading": 10.75,
+      "color": "muted",
+      "strongWeight": 600,
+      "strongColor": "body",
+      "linkColor": "secondary",
+      "linkUnderline": false,
+      "tnum": true
+    },
+    "disclaimer": {
+      "fontRole": "sans",
+      "size": 8,
+      "weight": 400,
+      "leading": 9.5,
+      "color": "muted",
+      "strongWeight": 600,
+      "linkColor": "secondary",
+      "linkUnderline": false
+    },
+    "tableRegular": {
+      "fontRole": "sans",
+      "size": 10,
+      "weight": 400,
+      "leading": 14.25,
+      "color": "ink",
+      "strongWeight": 500,
+      "tnum": true
+    },
+    "tableRegularHeader": {
+      "fontRole": "sans",
+      "size": 10,
+      "weight": 600,
+      "leading": 14.25,
+      "color": "primary",
+      "tnum": true
+    },
+    "tableRegularSection": {
+      "fontRole": "sans",
+      "size": 10,
+      "weight": 600,
+      "leading": 14.25,
+      "color": "primary",
+      "tnum": true
+    },
+    "tableRegularSubtotal": {
+      "fontRole": "sans",
+      "size": 10,
+      "weight": 600,
+      "leading": 14.25,
+      "color": "ink",
+      "tnum": true
+    },
+    "tableRegularTotal": {
+      "fontRole": "sans",
+      "size": 10,
+      "weight": 700,
+      "leading": 14.25,
+      "color": "ink",
+      "tnum": true
+    },
+    "tableSchedule": {
+      "fontRole": "sans",
+      "size": 9,
+      "weight": 400,
+      "leading": 11.5,
+      "color": "ink",
+      "strongWeight": 500,
+      "tnum": true
+    },
+    "tableScheduleHeader": {
+      "fontRole": "sans",
+      "size": 9,
+      "weight": 600,
+      "leading": 11.5,
+      "color": "primary",
+      "tnum": true
+    },
+    "tableScheduleSection": {
+      "fontRole": "sans",
+      "size": 9,
+      "weight": 600,
+      "leading": 11.5,
+      "color": "primary",
+      "tnum": true
+    },
+    "tableScheduleSubtotal": {
+      "fontRole": "sans",
+      "size": 9,
+      "weight": 600,
+      "leading": 11.5,
+      "color": "ink",
+      "tnum": true
+    },
+    "tableScheduleTotal": {
+      "fontRole": "sans",
+      "size": 9,
+      "weight": 700,
+      "leading": 11.5,
+      "color": "ink",
+      "tnum": true
+    }
+  },
+  "tableStyles": {
+    "regular": {
+      "cellPadding": {
+        "top": 7.5,
+        "right": 7.5,
+        "bottom": 7.5,
+        "left": 7.5
+      },
+      "valign": "center",
+      "textStyle": "tableRegular",
+      "headerTextStyle": "tableRegularHeader",
+      "sectionTextStyle": "tableRegularSection",
+      "subtotalTextStyle": "tableRegularSubtotal",
+      "totalTextStyle": "tableRegularTotal",
+      "headerFill": {
+        "type": "solid",
+        "color": "surface"
+      },
+      "stripeFill": {
+        "type": "solid",
+        "color": "surface"
+      },
+      "topRule": {
+        "type": "solid",
+        "weight": 1,
+        "color": "primary"
+      },
+      "bottomRule": {
+        "type": "solid",
+        "weight": 1,
+        "color": "primary"
+      },
+      "headerRowRule": {
+        "type": "solid",
+        "weight": 0.45,
+        "color": "borderLight"
+      },
+      "headerBottom": {
+        "type": "solid",
+        "weight": 0.45,
+        "color": "borderStrong"
+      },
+      "rowRule": {
+        "type": "solid",
+        "weight": 0.45,
+        "color": "borderLight"
+      },
+      "sectionBottom": {
+        "type": "solid",
+        "weight": 0.45,
+        "color": "borderLight"
+      },
+      "subtotalTop": {
+        "type": "solid",
+        "weight": 0.45,
+        "color": "borderStrong"
+      },
+      "totalTop": {
+        "type": "solid",
+        "weight": 0.45,
+        "color": "borderStrong"
+      }
+    },
+    "schedule": {
+      "cellPadding": {
+        "top": 4.5,
+        "right": 4.5,
+        "bottom": 4.5,
+        "left": 4.5
+      },
+      "valign": "center",
+      "textStyle": "tableSchedule",
+      "headerTextStyle": "tableScheduleHeader",
+      "sectionTextStyle": "tableScheduleSection",
+      "subtotalTextStyle": "tableScheduleSubtotal",
+      "totalTextStyle": "tableScheduleTotal",
+      "headerFill": {
+        "type": "solid",
+        "color": "surface"
+      },
+      "stripeFill": {
+        "type": "solid",
+        "color": "surface"
+      },
+      "topRule": {
+        "type": "solid",
+        "weight": 1,
+        "color": "primary"
+      },
+      "bottomRule": {
+        "type": "solid",
+        "weight": 1,
+        "color": "primary"
+      },
+      "headerRowRule": {
+        "type": "solid",
+        "weight": 0.45,
+        "color": "borderLight"
+      },
+      "headerBottom": {
+        "type": "solid",
+        "weight": 0.45,
+        "color": "borderStrong"
+      },
+      "rowRule": {
+        "type": "solid",
+        "weight": 0.45,
+        "color": "borderLight"
+      },
+      "sectionBottom": {
+        "type": "solid",
+        "weight": 0.45,
+        "color": "borderLight"
+      },
+      "subtotalTop": {
+        "type": "solid",
+        "weight": 0.45,
+        "color": "borderStrong"
+      },
+      "totalTop": {
+        "type": "solid",
+        "weight": 0.45,
+        "color": "borderStrong"
+      }
+    }
+  },
+  "chart": {
+    "fontRole": "sans",
+    "series": ["series1", "series2", "series3", "series4", "series5"],
+    "actualColor": "actual",
+    "forecastColor": "forecast",
+    "axisColor": "borderStrong",
+    "gridColor": "borderLight",
+    "labelColor": "body",
+    "mutedLabelColor": "muted",
+    "forecastZoneFill": "forecastZone",
+    "legendCardFill": "legendFill",
+    "legendCardBorder": "borderLight",
+    "calloutFill": "cardFill",
+    "referenceLineColor": "accent",
+    "markerHaloColor": "canvas",
+    "compactThresholds": {
+      "narrowWidth": 300,
+      "shortHeight": 190
+    },
+    "minPlotSize": {
+      "width": 80,
+      "height": 50
+    },
+    "typography": {
+      "regular": {
+        "tickSize": 8.2,
+        "axisLabelSize": 8.5,
+        "valueSize": 7.6,
+        "legendSize": 8
+      },
+      "compact": {
+        "tickSize": 7.2,
+        "axisLabelSize": 7.8,
+        "valueSize": 6.8,
+        "legendSize": 7.2
+      }
+    }
+  }
+}

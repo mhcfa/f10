@@ -1,16 +1,21 @@
 //! Pure in-memory document compiler core for `f10`.
 
+pub mod charts;
 pub(crate) mod compiler;
 pub mod diagnostic;
 pub mod error;
 pub mod fonts;
+pub mod format;
 pub mod geometry;
 pub mod id;
 pub mod images;
 pub mod spec;
 pub mod text;
 
-pub use compiler::{CompiledDocument, compile};
+pub use compiler::{
+    CompiledDocument, DebugPdfOptions, DocumentSummary, MarkdownOptions, MarkdownView,
+    PageSelector, PageSummary, WrapperDisplay, compile,
+};
 pub use diagnostic::{Diagnostic, DiagnosticCode, Severity, sort_diagnostics};
 pub use error::{ErrorCode, F10Error, FontRegistryResource, NestedInlineKind};
 pub use fonts::{FontBytes, FontFaceInfo, FontSet, FontSlant};

@@ -12,6 +12,8 @@
 //!     (`ITALIC`), with recomputed `OS/2`, `head`, and `head.checkSumAdjustment` checksums.
 //! - `IBM Plex Mono` (2 static `.ttf` faces): `google/fonts` `ofl/ibmplexmono`
 //!   (`OFL-IBMPlexMono.txt`).
+//! - `Newsreader 16pt` (4 static `.ttf` faces): `ProductionType/Newsreader@cfcb4f7a`
+//!   (`OFL-Newsreader.txt`, no Reserved Font Name; optical size `16pt` kept verbatim).
 
 /// A bundled static font face with its source filename, family name, and raw bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,9 +23,10 @@ pub struct BundledFont {
     pub bytes: &'static [u8],
 }
 
-/// 8 static OFL-1.1 Latin faces (~796 KB total):
+/// 12 static OFL-1.1 Latin faces (~1,306 KiB total):
 /// - Instrument Sans: Regular, Italic, Medium, SemiBold, Bold, BoldItalic
 /// - IBM Plex Mono: Regular, Bold
+/// - Newsreader 16pt: Regular, Italic, Bold, BoldItalic
 pub const DEFAULT_LATIN_FONTS: &[BundledFont] = &[
     BundledFont {
         file_name: "InstrumentSans-Regular.ttf",
@@ -65,6 +68,26 @@ pub const DEFAULT_LATIN_FONTS: &[BundledFont] = &[
         family: "IBM Plex Mono",
         bytes: include_bytes!("../fonts/IBMPlexMono-Bold.ttf"),
     },
+    BundledFont {
+        file_name: "Newsreader16pt-Regular.ttf",
+        family: "Newsreader 16pt",
+        bytes: include_bytes!("../fonts/Newsreader16pt-Regular.ttf"),
+    },
+    BundledFont {
+        file_name: "Newsreader16pt-Italic.ttf",
+        family: "Newsreader 16pt",
+        bytes: include_bytes!("../fonts/Newsreader16pt-Italic.ttf"),
+    },
+    BundledFont {
+        file_name: "Newsreader16pt-Bold.ttf",
+        family: "Newsreader 16pt",
+        bytes: include_bytes!("../fonts/Newsreader16pt-Bold.ttf"),
+    },
+    BundledFont {
+        file_name: "Newsreader16pt-BoldItalic.ttf",
+        family: "Newsreader 16pt",
+        bytes: include_bytes!("../fonts/Newsreader16pt-BoldItalic.ttf"),
+    },
 ];
 
 #[cfg(test)]
@@ -77,7 +100,7 @@ mod tests {
     const SFNT_HEADER_LEN: usize = 12;
     const TABLE_RECORD_LEN: usize = 16;
     const HEAD_CHECKSUM_MAGIC: u32 = 0xB1B0_AFBA;
-    const MAX_BUNDLE_BYTES: usize = 800 * 1024;
+    const MAX_BUNDLE_BYTES: usize = 1350 * 1024;
 
     struct TableRecord {
         checksum: u32,
@@ -153,13 +176,13 @@ mod tests {
 
     #[test]
     fn bundled_fonts_count_and_metadata() {
-        assert_eq!(DEFAULT_LATIN_FONTS.len(), 8);
+        assert_eq!(DEFAULT_LATIN_FONTS.len(), 12);
 
         let file_names: BTreeSet<&str> = DEFAULT_LATIN_FONTS
             .iter()
             .map(|font| font.file_name)
             .collect();
-        assert_eq!(file_names.len(), 8);
+        assert_eq!(file_names.len(), 12);
 
         let instrument_count = DEFAULT_LATIN_FONTS
             .iter()
@@ -169,8 +192,13 @@ mod tests {
             .iter()
             .filter(|font| font.family == "IBM Plex Mono")
             .count();
+        let newsreader_count = DEFAULT_LATIN_FONTS
+            .iter()
+            .filter(|font| font.family == "Newsreader 16pt")
+            .count();
         assert_eq!(instrument_count, 6);
         assert_eq!(plex_count, 2);
+        assert_eq!(newsreader_count, 4);
     }
 
     #[test]
@@ -231,11 +259,16 @@ mod tests {
     }
 
     #[test]
-    fn bundled_fonts_have_accurate_italic_style_flags() {
+    fn bundled_fonts_have_accurate_style_flags() {
         for font in DEFAULT_LATIN_FONTS {
             let tables = read_tables(font.bytes);
             let os2 = tables.get(b"OS/2").expect("missing OS/2 table");
             let head = tables.get(b"head").expect("missing head table");
+            let weight = u16::from_be_bytes(
+                font.bytes[os2.offset + 4..os2.offset + 6]
+                    .try_into()
+                    .unwrap(),
+            );
             let fs_selection = u16::from_be_bytes(
                 font.bytes[os2.offset + 62..os2.offset + 64]
                     .try_into()
@@ -245,6 +278,26 @@ mod tests {
                 font.bytes[head.offset + 44..head.offset + 46]
                     .try_into()
                     .unwrap(),
+            );
+
+            let expect_bold = font.file_name.contains("-Bold");
+            assert_eq!(
+                weight == 700,
+                expect_bold,
+                "{} OS/2.usWeightClass bold mismatch ({weight})",
+                font.file_name
+            );
+            assert_eq!(
+                fs_selection & 0x0020 != 0,
+                expect_bold,
+                "{} OS/2.fsSelection BOLD bit mismatch (0x{fs_selection:04x})",
+                font.file_name
+            );
+            assert_eq!(
+                mac_style & 0x0001 != 0,
+                expect_bold,
+                "{} head.macStyle BOLD bit mismatch (0x{mac_style:04x})",
+                font.file_name
             );
 
             let expect_italic = font.file_name.contains("Italic");

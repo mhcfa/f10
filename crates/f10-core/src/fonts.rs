@@ -66,7 +66,8 @@ impl From<Arc<[u8]>> for FontBytes {
 }
 
 /// Deterministic metadata for a single registered font face.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FontFaceInfo {
     pub id: FontFaceId,
     pub blob_id: FontBlobId,
@@ -446,8 +447,11 @@ mod tests {
     };
 
     use crate::error::{ErrorCode, F10Error, FontRegistryResource};
-    use crate::fonts::{FontSet, check_face_capacity, new_hermetic_collection, next_blob_id};
-    use crate::id::FontBlobId;
+    use crate::fonts::{
+        FontFaceInfo, FontSet, FontSlant, check_face_capacity, new_hermetic_collection,
+        next_blob_id,
+    };
+    use crate::id::{FontBlobId, FontFaceId};
 
     fn pack_ttc(faces: &[&[u8]]) -> Vec<u8> {
         let num_fonts = u32::try_from(faces.len()).unwrap();
@@ -533,7 +537,11 @@ mod tests {
         let mut font_cx = font_set.to_parley_font_context();
         let mut mapped_blobs = BTreeSet::new();
 
-        for (family_name, expected_faces) in [("Instrument Sans", 6_usize), ("IBM Plex Mono", 2)] {
+        for (family_name, expected_faces) in [
+            ("Instrument Sans", 6_usize),
+            ("IBM Plex Mono", 2),
+            ("Newsreader 16pt", 4),
+        ] {
             let family = font_cx.collection.family_by_name(family_name).unwrap();
             assert_eq!(family.fonts().len(), expected_faces);
             for font in family.fonts() {
@@ -543,21 +551,55 @@ mod tests {
                 mapped_blobs.insert(blob_id);
             }
         }
-        assert_eq!(mapped_blobs.len(), 8);
+        assert_eq!(mapped_blobs.len(), 12);
 
         // End-to-end shaping bridge: shaped glyph runs map back to exact FontBlobId and krilla_font,
-        // and 400 Italic resolves directly to InstrumentSans-Italic.ttf (blob 1) with no faux skew.
+        // resolving real static faces with zero faux bold/italic synthesis.
         let mut layout_cx: LayoutContext<[u8; 4]> = LayoutContext::new();
-        for (style, expected_blob_id) in [
-            (FontStyle::Normal, FontBlobId::new(0)),
-            (FontStyle::Italic, FontBlobId::new(1)),
+        for (family, weight, style, expected_blob_id) in [
+            (
+                "Instrument Sans",
+                FontWeight::NORMAL,
+                FontStyle::Normal,
+                FontBlobId::new(0),
+            ),
+            (
+                "Instrument Sans",
+                FontWeight::NORMAL,
+                FontStyle::Italic,
+                FontBlobId::new(1),
+            ),
+            (
+                "Newsreader 16pt",
+                FontWeight::NORMAL,
+                FontStyle::Normal,
+                FontBlobId::new(8),
+            ),
+            (
+                "Newsreader 16pt",
+                FontWeight::NORMAL,
+                FontStyle::Italic,
+                FontBlobId::new(9),
+            ),
+            (
+                "Newsreader 16pt",
+                FontWeight::BOLD,
+                FontStyle::Normal,
+                FontBlobId::new(10),
+            ),
+            (
+                "Newsreader 16pt",
+                FontWeight::BOLD,
+                FontStyle::Italic,
+                FontBlobId::new(11),
+            ),
         ] {
             let mut builder = layout_cx.ranged_builder(&mut font_cx, "Hello 123", 1.0, false);
             builder.push_default(StyleProperty::FontFamily(FontFamily::Single(
-                FontFamilyName::named("Instrument Sans"),
+                FontFamilyName::named(family),
             )));
             builder.push_default(StyleProperty::FontSize(12.0));
-            builder.push_default(StyleProperty::FontWeight(FontWeight::NORMAL));
+            builder.push_default(StyleProperty::FontWeight(weight));
             builder.push_default(StyleProperty::FontStyle(style));
             let mut layout: Layout<[u8; 4]> = builder.build("Hello 123");
             layout.break_all_lines(None);
@@ -792,6 +834,13 @@ mod tests {
             Some(("IBM Plex Mono", expected_mono))
         );
 
+        let expected_serif = font_set.family_faces("Newsreader 16pt").unwrap();
+        assert_eq!(expected_serif.len(), 4);
+        assert_eq!(
+            font_set.resolve_family("newsreader 16pt"),
+            Some(("Newsreader 16pt", expected_serif))
+        );
+
         assert_eq!(font_set.resolve_family("Missing Family"), None);
         assert_eq!(font_set.resolve_family("Arial"), None);
     }
@@ -952,5 +1001,65 @@ mod tests {
                 .is_some()
         );
         assert_eq!(snapshot.svg_fontdb().len(), 1);
+    }
+
+    #[test]
+    fn font_face_info_serializes_with_camel_case_fields() {
+        let faces = vec![
+            FontFaceInfo {
+                id: FontFaceId::new(0),
+                blob_id: FontBlobId::new(0),
+                face_index: 0,
+                family: "Instrument Sans".to_owned(),
+                weight: 400,
+                slant: FontSlant::Normal,
+            },
+            FontFaceInfo {
+                id: FontFaceId::new(1),
+                blob_id: FontBlobId::new(1),
+                face_index: 0,
+                family: "Instrument Sans".to_owned(),
+                weight: 400,
+                slant: FontSlant::Italic,
+            },
+            FontFaceInfo {
+                id: FontFaceId::new(2),
+                blob_id: FontBlobId::new(2),
+                face_index: 1,
+                family: "IBM Plex Mono".to_owned(),
+                weight: 700,
+                slant: FontSlant::Oblique,
+            },
+        ];
+
+        assert_eq!(
+            serde_json::to_value(&faces).unwrap(),
+            serde_json::json!([
+                {
+                    "id": 0,
+                    "blobId": 0,
+                    "faceIndex": 0,
+                    "family": "Instrument Sans",
+                    "weight": 400,
+                    "slant": "normal"
+                },
+                {
+                    "id": 1,
+                    "blobId": 1,
+                    "faceIndex": 0,
+                    "family": "Instrument Sans",
+                    "weight": 400,
+                    "slant": "italic"
+                },
+                {
+                    "id": 2,
+                    "blobId": 2,
+                    "faceIndex": 1,
+                    "family": "IBM Plex Mono",
+                    "weight": 700,
+                    "slant": "oblique"
+                }
+            ])
+        );
     }
 }

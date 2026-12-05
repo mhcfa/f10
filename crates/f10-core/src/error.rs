@@ -1,4 +1,4 @@
-//! Fail-fast error contract for boundary validation, asset registration, and PDF emission.
+//! Fail-fast error contract for boundary validation, asset registration, and Pass 4 audit/emission.
 
 use std::fmt;
 use std::num::NonZeroUsize;
@@ -76,9 +76,12 @@ pub enum ErrorCode {
     NodeCapacityExceeded,
     EmitBlocked,
     PdfEmitFailed,
+    InvalidPageSelector,
+    MissingChartTheme,
+    InvalidChart,
 }
 
-/// Fail-fast error returned by geometry constructors, font registration, Pass 1–2 validation, and Pass 4 emission.
+/// Fail-fast error returned by geometry constructors, font registration, Pass 1–2 validation, and Pass 4 audit/emission.
 #[derive(Debug, thiserror::Error)]
 pub enum F10Error {
     #[error("{0}")]
@@ -191,6 +194,12 @@ pub enum F10Error {
     EmitBlocked { error_count: NonZeroUsize },
     #[error("PDF emission failed: {reason}")]
     PdfEmitFailed { reason: String },
+    #[error("invalid page selector `{selector}`: {reason}")]
+    InvalidPageSelector { selector: String, reason: String },
+    #[error("theme `{theme}` has no `chart` configuration required by chart at `{ast_path}`")]
+    MissingChartTheme { ast_path: String, theme: String },
+    #[error("invalid chart at `{ast_path}`: {reason}")]
+    InvalidChart { ast_path: String, reason: String },
 }
 
 impl F10Error {
@@ -228,6 +237,9 @@ impl F10Error {
             Self::NodeCapacityExceeded => ErrorCode::NodeCapacityExceeded,
             Self::EmitBlocked { .. } => ErrorCode::EmitBlocked,
             Self::PdfEmitFailed { .. } => ErrorCode::PdfEmitFailed,
+            Self::InvalidPageSelector { .. } => ErrorCode::InvalidPageSelector,
+            Self::MissingChartTheme { .. } => ErrorCode::MissingChartTheme,
+            Self::InvalidChart { .. } => ErrorCode::InvalidChart,
         }
     }
 
@@ -242,7 +254,8 @@ impl F10Error {
             | Self::InvalidJson { .. }
             | Self::NodeCapacityExceeded
             | Self::EmitBlocked { .. }
-            | Self::PdfEmitFailed { .. } => None,
+            | Self::PdfEmitFailed { .. }
+            | Self::InvalidPageSelector { .. } => None,
             Self::EmptyDocument => Some("pages"),
             Self::DuplicatePageId { ast_path, .. }
             | Self::ControlCharacter { ast_path, .. }
@@ -264,7 +277,9 @@ impl F10Error {
             | Self::InvalidTable { ast_path, .. }
             | Self::TableFillConflict { ast_path, .. }
             | Self::NestedInline { ast_path, .. }
-            | Self::InvalidLinkUrl { ast_path, .. } => Some(ast_path.as_str()),
+            | Self::InvalidLinkUrl { ast_path, .. }
+            | Self::MissingChartTheme { ast_path, .. }
+            | Self::InvalidChart { ast_path, .. } => Some(ast_path.as_str()),
         }
     }
 }
@@ -595,6 +610,36 @@ mod tests {
                 "\"PDF_EMIT_FAILED\"",
                 None,
                 "PDF emission failed: missing cached font",
+            ),
+            (
+                F10Error::InvalidPageSelector {
+                    selector: "missing".to_owned(),
+                    reason: "no page with this id exists".to_owned(),
+                },
+                ErrorCode::InvalidPageSelector,
+                "\"INVALID_PAGE_SELECTOR\"",
+                None,
+                "invalid page selector `missing`: no page with this id exists",
+            ),
+            (
+                F10Error::MissingChartTheme {
+                    ast_path: "pages[0].root".to_owned(),
+                    theme: "light".to_owned(),
+                },
+                ErrorCode::MissingChartTheme,
+                "\"MISSING_CHART_THEME\"",
+                Some("pages[0].root"),
+                "theme `light` has no `chart` configuration required by chart at `pages[0].root`",
+            ),
+            (
+                F10Error::InvalidChart {
+                    ast_path: "pages[0].root.spec.categories".to_owned(),
+                    reason: "categories must not be empty".to_owned(),
+                },
+                ErrorCode::InvalidChart,
+                "\"INVALID_CHART\"",
+                Some("pages[0].root.spec.categories"),
+                "invalid chart at `pages[0].root.spec.categories`: categories must not be empty",
             ),
         ];
 

@@ -311,6 +311,14 @@ impl ParsedPdf {
     }
 
     pub fn extract_page_text(&self, page_id: u32) -> String {
+        self.extract_page_text_inner(page_id, false)
+    }
+
+    pub fn extract_page_text_allowing_notdef(&self, page_id: u32) -> String {
+        self.extract_page_text_inner(page_id, true)
+    }
+
+    fn extract_page_text_inner(&self, page_id: u32, allow_notdef: bool) -> String {
         let page_dict = &self.obj(page_id).dict;
         let Some(contents_id) = extract_ref(page_dict, "Contents") else {
             panic!("missing /Contents on page {page_id}");
@@ -320,11 +328,17 @@ impl ParsedPdf {
         };
         let resources = self.resolve_resources_dict(page_dict);
         let mut out = String::new();
-        self.extract_stream_text(stream, &resources, &mut out);
+        self.extract_stream_text(stream, &resources, allow_notdef, &mut out);
         out
     }
 
-    fn extract_stream_text(&self, stream: &[u8], resources: &str, out: &mut String) {
+    fn extract_stream_text(
+        &self,
+        stream: &[u8],
+        resources: &str,
+        allow_notdef: bool,
+        out: &mut String,
+    ) {
         let cmaps = self.font_cmaps_from_resources(resources);
         let xobjects = self.xobjects_from_resources(resources);
         let tokens = tokenize_content_stream(stream);
@@ -368,7 +382,7 @@ impl ParsedPdf {
                                 && let Some(cmap) = cmaps.get(font_name)
                                 && let Some(StreamToken::Str(raw)) = operands.last()
                             {
-                                decode_cid_string(raw, cmap, out);
+                                decode_cid_string(raw, cmap, allow_notdef, out);
                             }
                         }
                         "TJ" => {
@@ -378,7 +392,7 @@ impl ParsedPdf {
                             {
                                 for operand in &operands {
                                     if let StreamToken::Str(raw) = operand {
-                                        decode_cid_string(raw, cmap, out);
+                                        decode_cid_string(raw, cmap, allow_notdef, out);
                                     }
                                 }
                             }
@@ -392,7 +406,7 @@ impl ParsedPdf {
                                     && let Some(xstream) = &xobj.stream
                                 {
                                     let xres = self.resolve_resources_dict(&xobj.dict);
-                                    self.extract_stream_text(xstream, &xres, out);
+                                    self.extract_stream_text(xstream, &xres, allow_notdef, out);
                                 }
                             }
                         }
@@ -1420,7 +1434,12 @@ fn extract_actual_text_from_operands(operands: &[StreamToken]) -> Option<String>
     None
 }
 
-fn decode_cid_string(raw: &[u8], cmap: &IndexMap<u16, String>, out: &mut String) {
+fn decode_cid_string(
+    raw: &[u8],
+    cmap: &IndexMap<u16, String>,
+    allow_notdef: bool,
+    out: &mut String,
+) {
     assert!(
         raw.len().is_multiple_of(2),
         "expected 2-byte Identity-H CIDs, got {} bytes",
@@ -1428,9 +1447,12 @@ fn decode_cid_string(raw: &[u8], cmap: &IndexMap<u16, String>, out: &mut String)
     );
     for &pair in raw.as_chunks::<2>().0 {
         let cid = u16::from_be_bytes(pair);
-        let Some(mapped) = cmap.get(&cid) else {
+        if let Some(mapped) = cmap.get(&cid) {
+            out.push_str(mapped);
+        } else if allow_notdef && cid == 0 {
+            out.push('\u{FFFD}');
+        } else {
             panic!("missing ToUnicode CMap entry for CID 0x{cid:04X}");
-        };
-        out.push_str(mapped);
+        }
     }
 }

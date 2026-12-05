@@ -7,9 +7,11 @@ pub(crate) mod table;
 mod tests;
 
 use std::num::NonZeroU32;
+use std::sync::Arc;
 
 use indexmap::IndexMap;
 
+use crate::charts::{ChartRenderSpec, ChartTheme};
 use crate::compiler::bind::table::{BoundTable, BoundTableStyle};
 use crate::compiler::ingest::{
     ValidatedDocument, ValidatedEdges, ValidatedGradientPoint, ValidatedGrid, ValidatedLayer,
@@ -98,7 +100,6 @@ pub(crate) struct BoundDocument {
     #[cfg(test)]
     pub default_theme: ThemeId,
     pub pages: Vec<BoundPage>,
-    #[cfg(test)]
     pub page_index_by_id: IndexMap<PageId, usize>,
     font_stacks: Vec<BoundFontStack>,
     images: Vec<BoundImageAsset>,
@@ -140,15 +141,37 @@ impl BoundDocument {
     pub(crate) fn node_count(&self) -> usize {
         self.nodes.len()
     }
+
+    /// Walks `parent` links upward from `node_id` (excluding `node_id` itself) and returns the nearest label.
+    pub(crate) fn nearest_ancestor_label(&self, node_id: NodeId) -> Option<&str> {
+        let mut current = self.node(node_id)?.parent?;
+        if current == node_id {
+            return None;
+        }
+        let max_steps = self.node_count();
+        for _ in 0..max_steps {
+            let ancestor = self.node(current)?;
+            if let Some(label) = ancestor.label.as_deref() {
+                return Some(label);
+            }
+            let next = ancestor.parent?;
+            if next == current || next == node_id {
+                return None;
+            }
+            current = next;
+        }
+        None
+    }
 }
 
-/// Bound theme entry with concrete colors, interned font stacks, bound text styles, and bound table styles.
+/// Bound theme entry with concrete colors, interned font stacks, bound text styles, bound table styles, and optional chart theme.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct BoundTheme {
     pub colors: IndexMap<ColorId, Rgba>,
     pub fonts: IndexMap<FontRoleId, FontStackId>,
     pub text_styles: IndexMap<TextStyleId, BoundTextStyle>,
     pub table_styles: IndexMap<TableStyleId, BoundTableStyle>,
+    pub chart: Option<Arc<ChartTheme>>,
 }
 
 /// Bound named text style with resolved `FontStackId` and concrete `Rgba` colors.
@@ -226,6 +249,7 @@ pub(crate) enum BoundBoxStroke {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct BoundIndexedNode {
     pub id: NodeId,
+    pub parent: Option<NodeId>,
     pub page_index: usize,
     pub ast_path: String,
     pub label: Option<String>,
@@ -245,7 +269,15 @@ pub(crate) enum BoundNode {
     List(BoundList),
     Table(BoundTable),
     Image(BoundImage),
+    Chart(BoundChart),
     Rule(BoundRule),
+}
+
+/// Bound `chart` leaf pairing resolved theme (`Arc<ChartTheme>`) and preset specification.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct BoundChart {
+    pub theme: Arc<ChartTheme>,
+    pub spec: ChartRenderSpec,
 }
 
 /// Bound `image` leaf referencing an interned `BoundImageAsset`.
@@ -271,6 +303,53 @@ pub(crate) struct BoundBox {
     pub align: Align,
     pub valign: Align,
     pub child: Option<NodeId>,
+}
+
+impl BoundBox {
+    /// Returns per-side stroke weights as `(top, right, bottom, left)`.
+    pub(crate) fn stroke_weights(&self) -> (Pt, Pt, Pt, Pt) {
+        match self.stroke {
+            None => (Pt::ZERO, Pt::ZERO, Pt::ZERO, Pt::ZERO),
+            Some(BoundBoxStroke::Uniform(side)) => {
+                (side.weight, side.weight, side.weight, side.weight)
+            }
+            Some(BoundBoxStroke::PerSide(sides)) => (
+                sides.top.map_or(Pt::ZERO, |s| s.weight),
+                sides.right.map_or(Pt::ZERO, |s| s.weight),
+                sides.bottom.map_or(Pt::ZERO, |s| s.weight),
+                sides.left.map_or(Pt::ZERO, |s| s.weight),
+            ),
+        }
+    }
+
+    /// Returns total border-box `(horizontal, vertical)` insets (`padding + stroke`) in `f64` pt.
+    pub(crate) fn insets_f64(&self) -> (f64, f64) {
+        let (stroke_top, stroke_right, stroke_bottom, stroke_left) = self.stroke_weights();
+        let insets_w = f64::from(self.padding.left.get())
+            + f64::from(stroke_left.get())
+            + f64::from(self.padding.right.get())
+            + f64::from(stroke_right.get());
+        let insets_h = f64::from(self.padding.top.get())
+            + f64::from(stroke_top.get())
+            + f64::from(self.padding.bottom.get())
+            + f64::from(stroke_bottom.get());
+        (insets_w, insets_h)
+    }
+
+    /// Returns `true` when this box declares an explicit horizontal dimension (`width` or `aspect`).
+    pub(crate) const fn has_explicit_width(&self) -> bool {
+        self.width.is_some() || self.aspect.is_some()
+    }
+
+    /// Returns `true` when this box declares an explicit vertical dimension (`height` or `aspect`).
+    pub(crate) const fn has_explicit_height(&self) -> bool {
+        self.height.is_some() || self.aspect.is_some()
+    }
+
+    /// Returns `true` when this childless box paints a fill or stroke surface (visual leaf).
+    pub(crate) const fn is_painted_leaf(&self) -> bool {
+        self.child.is_none() && (self.fill.is_some() || self.stroke.is_some())
+    }
 }
 
 /// Bound `rule` divider leaf with concrete `Rgba` color.

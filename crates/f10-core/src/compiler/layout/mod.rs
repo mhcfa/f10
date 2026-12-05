@@ -9,16 +9,23 @@ pub(crate) mod table;
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeMap;
+
+use crate::charts::ChartScene;
 use crate::compiler::bind::BoundDocument;
 use crate::compiler::layout::table::LaidOutTable;
 use crate::diagnostic::Diagnostic;
+use crate::error::F10Error;
 use crate::fonts::FontSet;
 use crate::geometry::{Point, Pt, Rect, Size};
 use crate::id::NodeId;
 use crate::text::ShapedParagraph;
 
 /// Solves per-page top-left `pt` geometry and collects sorted Pass 3 diagnostics.
-pub(crate) fn layout_document(doc: &BoundDocument, fonts: &FontSet) -> LayoutOutput {
+pub(crate) fn layout_document(
+    doc: &BoundDocument,
+    fonts: &FontSet,
+) -> Result<LayoutOutput, F10Error> {
     solver::layout_document(doc, fonts)
 }
 
@@ -146,17 +153,46 @@ pub(crate) struct LaidOutList {
     pub items: Vec<LaidOutListItem>,
 }
 
+/// Resolved placement metadata for a single `grid` child item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LaidOutGridItemPlacement {
+    Placed {
+        col: u32,
+        row: u32,
+        col_span: u32,
+        row_span: u32,
+        cell_size: Size,
+    },
+    OutOfBounds,
+}
+
+/// Resolved `grid` row track heights (dense for explicit rows, sparse `BTreeMap` for implicit rows).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LaidOutGridRows {
+    Explicit(Vec<Pt>),
+    Implicit(BTreeMap<u32, Pt>),
+}
+
+/// Resolved `grid` track sizes and per-item placements.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LaidOutGrid {
+    pub col_widths: Vec<Pt>,
+    pub rows: LaidOutGridRows,
+    pub item_placements: Vec<LaidOutGridItemPlacement>,
+}
+
 /// Node-kind-specific layout payload (semantic AST properties remain in `BoundDocument`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LaidOutNodeKind {
     Box { inner_rect: Rect },
     Stack,
     Row,
-    Grid,
+    Grid(LaidOutGrid),
     Layer,
     Text(ShapedParagraph),
     List(LaidOutList),
     Table(LaidOutTable),
     Image { draw_rect: Rect },
+    Chart(Box<ChartScene>),
     Rule,
 }

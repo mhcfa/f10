@@ -7,9 +7,10 @@ use crate::geometry::Pt;
 use crate::id::FontBlobId;
 use crate::spec::TextAlign;
 use crate::text::{
-    CAP_HEIGHT_FALLBACK_RATIO, ContentWidths, FontMeasurer, MissingGlyph, ParagraphSpec,
-    SUPERSCRIPT_BASELINE_SHIFT_RATIO, SUPERSCRIPT_SIZE_SCALE, ShapedParagraph, ShapingRun,
-    ShapingRunStyle, TextMeasureStyle, TextShaper, TextWidthConstraint, cap_height_pt,
+    CAP_HEIGHT_FALLBACK_RATIO, ContentWidths, FontMeasurer, MAX_INLINE_MISSING_GLYPHS,
+    MissingGlyph, ParagraphSpec, SUPERSCRIPT_BASELINE_SHIFT_RATIO, SUPERSCRIPT_SIZE_SCALE,
+    ShapedParagraph, ShapingRun, ShapingRunStyle, TextMeasureStyle, TextShaper,
+    TextWidthConstraint, cap_height_pt, format_missing_glyphs_message,
 };
 
 fn pt(value: f32) -> Pt {
@@ -2268,4 +2269,65 @@ fn scenario_9_text_width_constraint_alignment_fidelity_ltr_and_rtl() {
             assert_eq!(shaped.lines[0].link_spans[0].rect.x(), Pt::ZERO);
         }
     }
+}
+
+#[test]
+fn shared_format_missing_glyphs_message_deduplicates_and_truncates_after_limit() {
+    let mg = |codepoint: char| MissingGlyph {
+        codepoint,
+        byte_offset: 0,
+        run_index: 0,
+    };
+
+    assert_eq!(MAX_INLINE_MISSING_GLYPHS, 8);
+    assert_eq!(format_missing_glyphs_message(&[]), None);
+    assert_eq!(
+        format_missing_glyphs_message(&[mg('中'), mg('中')]),
+        Some("missing glyph: U+4E2D".to_owned())
+    );
+    assert_eq!(
+        format_missing_glyphs_message(&[mg('★')]),
+        Some("missing glyph: U+2605".to_owned())
+    );
+    assert_eq!(
+        format_missing_glyphs_message(&[mg('★'), mg('☆')]),
+        Some("missing glyphs: U+2605, U+2606".to_owned())
+    );
+    assert_eq!(
+        format_missing_glyphs_message(&[mg('文'), mg('中'), mg('文')]),
+        Some("missing glyphs: U+6587, U+4E2D".to_owned())
+    );
+
+    let eight: Vec<MissingGlyph> = ['一', '二', '三', '四', '五', '六', '七', '八']
+        .into_iter()
+        .map(mg)
+        .collect();
+    assert_eq!(
+        format_missing_glyphs_message(&eight),
+        Some(
+            "missing glyphs: U+4E00, U+4E8C, U+4E09, U+56DB, U+4E94, U+516D, U+4E03, U+516B"
+                .to_owned()
+        )
+    );
+
+    let mut nine = eight;
+    nine.push(mg('一'));
+    nine.push(mg('九'));
+    assert_eq!(
+        format_missing_glyphs_message(&nine),
+        Some(
+            "missing 9 unique glyphs: U+4E00, U+4E8C, U+4E09, U+56DB, U+4E94, U+516D, U+4E03, U+516B (+1 more)"
+                .to_owned()
+        )
+    );
+
+    let mut ten = nine;
+    ten.push(mg('十'));
+    assert_eq!(
+        format_missing_glyphs_message(&ten),
+        Some(
+            "missing 10 unique glyphs: U+4E00, U+4E8C, U+4E09, U+56DB, U+4E94, U+516D, U+4E03, U+516B (+2 more)"
+                .to_owned()
+        )
+    );
 }

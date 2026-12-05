@@ -2807,3 +2807,648 @@ fn s12_scenario_2_table_styles_binding_scoped_themes_static_tokens_and_lazy_link
     assert_eq!(page1_tbl.rows[0].cells[0].runs[0].text, "App A-1 <- 1");
     assert!(page1_tbl.rows[0].cells[0].links.is_empty());
 }
+
+#[test]
+fn s20_scenario_3_pass2_scoped_chart_theme_and_color_override_binding() {
+    use crate::charts::ChartRenderSpec;
+    use std::sync::Arc;
+
+    let fonts = default_latin_fonts();
+    let mut doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "id": "charts",
+            "root": {
+                "type": "stack",
+                "gap": 12.0,
+                "children": [
+                    {
+                        "node": {
+                            "type": "chart",
+                            "label": "light-chart",
+                            "spec": {
+                                "type": "timelineBars",
+                                "categories": ["FY23", "FY24E"],
+                                "values": [100.0, 130.0],
+                                "forecastStart": 1
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "theme": "dark",
+                            "child": {
+                                "type": "chart",
+                                "label": "dark-chart",
+                                "spec": {
+                                    "type": "timelineBars",
+                                    "categories": ["FY23", "FY24E"],
+                                    "values": [100.0, 130.0],
+                                    "forecastStart": 1,
+                                    "actualColor": "darkOnly",
+                                    "forecastColor": "#38bdf8cc",
+                                    "legendLoc": "upperLeft"
+                                }
+                            }
+                        }
+                    }
+                ]
+            }
+        }
+    ]));
+
+    doc["themes"]["light"]["chart"] = json!({
+        "fontRole": "sans",
+        "series": ["accent", "#10b981"],
+        "actualColor": "accent",
+        "forecastColor": "#93c5fd",
+        "axisColor": "border",
+        "gridColor": "lightOnly",
+        "labelColor": "ink",
+        "mutedLabelColor": "muted",
+        "forecastZoneFill": "#f1f5f9b4",
+        "legendCardFill": "#ffffffeb",
+        "legendCardBorder": "border",
+        "calloutFill": "bg",
+        "referenceLineColor": "muted",
+        "markerHaloColor": "bg",
+        "compactThresholds": { "narrowWidth": 300.0, "shortHeight": 190.0 },
+        "minPlotSize": { "width": 80.0, "height": 50.0 },
+        "typography": {
+            "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+            "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+        }
+    });
+    doc["themes"]["dark"]["chart"] = json!({
+        "fontRole": "mono",
+        "series": ["darkOnly", "#fbbf24"],
+        "actualColor": "ink",
+        "forecastColor": "darkOnly",
+        "axisColor": "border",
+        "gridColor": "border",
+        "labelColor": "ink",
+        "mutedLabelColor": "#94a3b8",
+        "forecastZoneFill": "#1e293b99",
+        "legendCardFill": "#0f172ae6",
+        "legendCardBorder": "border",
+        "calloutFill": "bg",
+        "referenceLineColor": "#94a3b8",
+        "markerHaloColor": "bg",
+        "compactThresholds": { "narrowWidth": 280.0, "shortHeight": 170.0 },
+        "minPlotSize": { "width": 70.0, "height": 45.0 },
+        "typography": {
+            "regular": { "tickSize": 8.0, "axisLabelSize": 8.5, "valueSize": 8.0, "legendSize": 8.0 },
+            "compact": { "tickSize": 6.5, "axisLabelSize": 7.0, "valueSize": 6.5, "legendSize": 6.5 }
+        }
+    });
+
+    let bound_a = bind_value(&doc, &fonts).unwrap();
+    let bound_b = bind_value(&doc, &fonts).unwrap();
+    assert_eq!(bound_a, bound_b);
+
+    let light_theme_chart = bound_a.themes["light"]
+        .chart
+        .as_ref()
+        .expect("light BoundTheme.chart");
+    let dark_theme_chart = bound_a.themes["dark"]
+        .chart
+        .as_ref()
+        .expect("dark BoundTheme.chart");
+
+    // NodeIds: 0=stack, 1=light-chart, 2=dark-box, 3=dark-chart.
+    let BoundNode::Chart(light_chart) = &bound_a.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected BoundNode::Chart at node 1");
+    };
+    assert!(Arc::ptr_eq(&light_chart.theme, light_theme_chart));
+    assert_eq!(
+        light_chart.theme.font_families,
+        vec!["Instrument Sans".to_owned()]
+    );
+    assert_eq!(light_chart.theme.actual_color, rgba(0x25, 0x63, 0xeb, 0xff));
+    assert_eq!(light_chart.theme.label_color, rgba(0x11, 0x18, 0x27, 0xff));
+    let ChartRenderSpec::TimelineBars(ref light_tb) = light_chart.spec else {
+        panic!("expected ChartRenderSpec::TimelineBars");
+    };
+    assert_eq!(light_tb.actual_color, None);
+    assert_eq!(light_tb.forecast_color, None);
+
+    let BoundNode::Chart(dark_chart) = &bound_a.node(NodeId::new(3)).unwrap().kind else {
+        panic!("expected BoundNode::Chart at node 3");
+    };
+    assert!(Arc::ptr_eq(&dark_chart.theme, dark_theme_chart));
+    assert_eq!(
+        dark_chart.theme.font_families,
+        vec!["IBM Plex Mono".to_owned()]
+    );
+    assert_eq!(dark_chart.theme.label_color, rgba(0xf8, 0xfa, 0xfc, 0xff));
+    assert_eq!(dark_chart.theme.callout_fill, rgba(0x0f, 0x17, 0x2a, 0xff));
+    assert_eq!(dark_chart.theme.min_plot_size.width, pt(70.0));
+    let ChartRenderSpec::TimelineBars(ref dark_tb) = dark_chart.spec else {
+        panic!("expected ChartRenderSpec::TimelineBars");
+    };
+    // `actualColor: "darkOnly"` resolves against `dark.colors["darkOnly"]` (#22c55e in two_theme_base_doc),
+    // `forecastColor: "#38bdf8cc"` resolves to concrete RGBA with alpha 0xcc.
+    assert_eq!(dark_tb.actual_color, Some(rgba(0x22, 0xc5, 0x5e, 0xff)));
+    assert_eq!(dark_tb.forecast_color, Some(rgba(0x38, 0xbd, 0xf8, 0xcc)));
+    assert_eq!(
+        dark_tb.legend_loc,
+        Some(crate::spec::ChartLegendLoc::UpperLeft)
+    );
+}
+
+#[test]
+fn s21_scenario_2_pass2_scoped_multi_scenario_lines_and_marks_color_binding() {
+    use crate::charts::{ChartMark, ChartRenderSpec};
+    use std::sync::Arc;
+
+    let fonts = default_latin_fonts();
+    let mut doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "id": "scenarios",
+            "root": {
+                "type": "stack",
+                "gap": 12.0,
+                "children": [
+                    {
+                        "node": {
+                            "type": "chart",
+                            "label": "light-lines",
+                            "spec": {
+                                "type": "multiScenarioLines",
+                                "categories": ["FY23", "FY24", "FY25E"],
+                                "series": [
+                                    {
+                                        "name": "Base",
+                                        "values": [100.0, 110.0, 120.0],
+                                        "color": "accent"
+                                    },
+                                    {
+                                        "name": "Bear",
+                                        "values": [100.0, 98.0, 95.0]
+                                    }
+                                ],
+                                "marks": [
+                                    {
+                                        "type": "referenceLine",
+                                        "value": 105.0,
+                                        "label": "Target",
+                                        "color": "lightOnly"
+                                    },
+                                    {
+                                        "type": "callout",
+                                        "categoryIndex": 2,
+                                        "value": 120.0,
+                                        "text": "Peak"
+                                    }
+                                ]
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "theme": "dark",
+                            "child": {
+                                "type": "chart",
+                                "label": "dark-lines",
+                                "spec": {
+                                    "type": "multiScenarioLines",
+                                    "categories": ["FY23", "FY24", "FY25E"],
+                                    "series": [
+                                        {
+                                            "name": "Bull",
+                                            "values": [null, 110.0, 140.0],
+                                            "color": "darkOnly",
+                                            "lineStyle": "dashed",
+                                            "marker": "diamond"
+                                        }
+                                    ],
+                                    "marks": [
+                                        {
+                                            "type": "referenceLine",
+                                            "value": 125.0
+                                        },
+                                        {
+                                            "type": "callout",
+                                            "categoryIndex": 2,
+                                            "value": 140.0,
+                                            "text": "Upside",
+                                            "color": "#f59e0bcc"
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    }
+                ]
+            }
+        }
+    ]));
+
+    doc["themes"]["light"]["chart"] = json!({
+        "fontRole": "sans",
+        "series": ["accent", "#10b981"],
+        "actualColor": "accent",
+        "forecastColor": "#93c5fd",
+        "axisColor": "border",
+        "gridColor": "lightOnly",
+        "labelColor": "ink",
+        "mutedLabelColor": "muted",
+        "forecastZoneFill": "#f1f5f9b4",
+        "legendCardFill": "#ffffffeb",
+        "legendCardBorder": "border",
+        "calloutFill": "bg",
+        "referenceLineColor": "muted",
+        "markerHaloColor": "bg",
+        "compactThresholds": { "narrowWidth": 300.0, "shortHeight": 190.0 },
+        "minPlotSize": { "width": 80.0, "height": 50.0 },
+        "typography": {
+            "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+            "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+        }
+    });
+    doc["themes"]["dark"]["chart"] = json!({
+        "fontRole": "mono",
+        "series": ["darkOnly", "#fbbf24"],
+        "actualColor": "ink",
+        "forecastColor": "darkOnly",
+        "axisColor": "border",
+        "gridColor": "border",
+        "labelColor": "ink",
+        "mutedLabelColor": "#94a3b8",
+        "forecastZoneFill": "#1e293b99",
+        "legendCardFill": "#0f172ae6",
+        "legendCardBorder": "border",
+        "calloutFill": "bg",
+        "referenceLineColor": "#94a3b8",
+        "markerHaloColor": "bg",
+        "compactThresholds": { "narrowWidth": 280.0, "shortHeight": 170.0 },
+        "minPlotSize": { "width": 70.0, "height": 45.0 },
+        "typography": {
+            "regular": { "tickSize": 8.0, "axisLabelSize": 8.5, "valueSize": 8.0, "legendSize": 8.0 },
+            "compact": { "tickSize": 6.5, "axisLabelSize": 7.0, "valueSize": 6.5, "legendSize": 6.5 }
+        }
+    });
+
+    let bound_a = bind_value(&doc, &fonts).unwrap();
+    let bound_b = bind_value(&doc, &fonts).unwrap();
+    assert_eq!(bound_a, bound_b);
+
+    let light_theme_chart = bound_a.themes["light"].chart.as_ref().unwrap();
+    let dark_theme_chart = bound_a.themes["dark"].chart.as_ref().unwrap();
+
+    // Node 1: light-lines.
+    let BoundNode::Chart(light_chart) = &bound_a.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected BoundNode::Chart at node 1");
+    };
+    assert!(Arc::ptr_eq(&light_chart.theme, light_theme_chart));
+    assert_eq!(light_chart.spec.preset_name(), "multiScenarioLines");
+    let ChartRenderSpec::MultiScenarioLines(ref light_msl) = light_chart.spec else {
+        panic!("expected MultiScenarioLines");
+    };
+    assert_eq!(
+        light_msl.series[0].color,
+        Some(rgba(0x25, 0x63, 0xeb, 0xff))
+    );
+    assert_eq!(light_msl.series[1].color, None);
+    let ChartMark::ReferenceLine(ref l_rl) = light_msl.marks[0] else {
+        panic!("expected ReferenceLine");
+    };
+    assert_eq!(l_rl.color, Some(rgba(0xe5, 0xe7, 0xeb, 0xff)));
+    let ChartMark::Callout(ref l_co) = light_msl.marks[1] else {
+        panic!("expected Callout");
+    };
+    assert_eq!(l_co.color, None);
+
+    // Node 3: dark-lines inside dark box.
+    let BoundNode::Chart(dark_chart) = &bound_a.node(NodeId::new(3)).unwrap().kind else {
+        panic!("expected BoundNode::Chart at node 3");
+    };
+    assert!(Arc::ptr_eq(&dark_chart.theme, dark_theme_chart));
+    assert_eq!(dark_chart.spec.preset_name(), "multiScenarioLines");
+    let ChartRenderSpec::MultiScenarioLines(ref dark_msl) = dark_chart.spec else {
+        panic!("expected MultiScenarioLines");
+    };
+    assert_eq!(dark_msl.series[0].color, Some(rgba(0x22, 0xc5, 0x5e, 0xff)));
+    let ChartMark::ReferenceLine(ref d_rl) = dark_msl.marks[0] else {
+        panic!("expected ReferenceLine");
+    };
+    assert_eq!(d_rl.color, None);
+    let ChartMark::Callout(ref d_co) = dark_msl.marks[1] else {
+        panic!("expected Callout");
+    };
+    assert_eq!(d_co.color, Some(rgba(0xf5, 0x9e, 0x0b, 0xcc)));
+}
+
+#[test]
+fn span_text_style_cascades_inline_axes_and_lexical_context_while_preserving_leading() {
+    let fonts = default_latin_fonts();
+    let mut doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "root": {
+                "type": "stack",
+                "children": [
+                    {
+                        "node": {
+                            "type": "text",
+                            "textStyle": "body",
+                            "runs": [
+                                { "type": "text", "text": "before " },
+                                {
+                                    "type": "emph",
+                                    "runs": [{
+                                        "type": "span",
+                                        "style": { "textStyle": "badge" },
+                                        "runs": [
+                                            { "type": "text", "text": "base " },
+                                            { "type": "strong", "runs": [{ "type": "text", "text": "bold " }] },
+                                            {
+                                                "type": "link",
+                                                "href": "https://example.com/badge",
+                                                "runs": [{ "type": "text", "text": "href" }]
+                                            }
+                                        ]
+                                    }]
+                                },
+                                {
+                                    "type": "span",
+                                    "style": { "textStyle": "badge", "color": "accent", "size": 12.0 },
+                                    "runs": [
+                                        { "type": "text", "text": " override " },
+                                        {
+                                            "type": "span",
+                                            "style": { "italic": true },
+                                            "runs": [{
+                                                "type": "strong",
+                                                "runs": [{ "type": "text", "text": "nestedBold" }]
+                                            }]
+                                        }
+                                    ]
+                                },
+                                {
+                                    "type": "sup",
+                                    "runs": [{
+                                        "type": "link",
+                                        "href": "https://example.com/outer",
+                                        "runs": [{
+                                            "type": "span",
+                                            "style": { "textStyle": "badge" },
+                                            "runs": [{ "type": "text", "text": "supLink" }]
+                                        }]
+                                    }]
+                                },
+                                { "type": "strong", "runs": [{ "type": "text", "text": " after" }] }
+                            ]
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "theme": "dark",
+                            "child": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [{
+                                    "type": "span",
+                                    "style": { "textStyle": "badge" },
+                                    "runs": [{ "type": "text", "text": "darkBadge" }]
+                                }]
+                            }
+                        }
+                    }
+                ]
+            }
+        }
+    ]));
+    doc["themes"]["light"]["textStyles"]["badge"] = json!({
+        "fontRole": "mono",
+        "size": 8.5,
+        "weight": 600,
+        "italic": false,
+        "leading": 30.0,
+        "letterSpacing": 0.4,
+        "color": "muted",
+        "strongColor": "lightOnly",
+        "linkColor": "ink",
+        "linkUnderline": false,
+        "tnum": true
+    });
+    doc["themes"]["dark"]["textStyles"]["badge"] = json!({
+        "fontRole": "mono",
+        "size": 13.0,
+        "weight": 700,
+        "italic": true,
+        "leading": 24.0,
+        "letterSpacing": -0.2,
+        "color": "darkOnly",
+        "tnum": true
+    });
+
+    let bound = bind_value(&doc, &fonts).unwrap();
+    let BoundNode::Text(light_text) = &bound.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected BoundNode::Text at node 1");
+    };
+    // Paragraph leading stays on outer `body` (14pt), ignoring `badge.leading` (30pt).
+    assert_eq!(light_text.leading, pt(14.0));
+    assert_eq!(light_text.runs.len(), 8);
+
+    let sans_stack = light_text.runs[0].style.font_stack;
+    let mono_stack = light_text.runs[1].style.font_stack;
+    assert_ne!(sans_stack, mono_stack);
+
+    // Run 1: `badge` resets italic=false despite outer `emph`, applying all 7 inline axes.
+    assert_eq!(light_text.runs[1].text, "base ");
+    assert_eq!(light_text.runs[1].style.size, pt(8.5));
+    assert_eq!(light_text.runs[1].style.weight, 600);
+    assert!(!light_text.runs[1].style.italic);
+    assert_eq!(light_text.runs[1].style.letter_spacing, pt(0.4));
+    assert_eq!(light_text.runs[1].style.color, rgba(0x6b, 0x72, 0x80, 0xff));
+    assert!(light_text.runs[1].style.tnum);
+    assert!(!light_text.runs[1].style.underline);
+    assert!(!light_text.runs[1].style.superscript);
+
+    // Run 2: nested `strong` uses `badge`'s lexical context (no strongWeight -> max(600, 700)=700,
+    // strongColor=lightOnly instead of outer `body`'s strongWeight=600 / strongColor=strong).
+    assert_eq!(light_text.runs[2].text, "bold ");
+    assert_eq!(light_text.runs[2].style.weight, 700);
+    assert_eq!(light_text.runs[2].style.color, rgba(0xe5, 0xe7, 0xeb, 0xff));
+
+    // Run 3: nested `link` uses `badge`'s linkColor=ink and linkUnderline=false (not `body`'s).
+    assert_eq!(light_text.runs[3].text, "href");
+    assert_eq!(light_text.runs[3].style.color, rgba(0x11, 0x18, 0x27, 0xff));
+    assert!(!light_text.runs[3].style.underline);
+
+    // Run 4: explicit sibling overrides (`color`, `size`) beat `badge` while keeping its other axes.
+    assert_eq!(light_text.runs[4].text, " override ");
+    assert_eq!(light_text.runs[4].style.font_stack, mono_stack);
+    assert_eq!(light_text.runs[4].style.size, pt(12.0));
+    assert_eq!(light_text.runs[4].style.weight, 600);
+    assert_eq!(light_text.runs[4].style.color, rgba(0x25, 0x63, 0xeb, 0xff));
+    assert!(light_text.runs[4].style.tnum);
+
+    // Run 5: inner textStyle-less `span` preserves enclosing `badge` lexical `strong` context.
+    assert_eq!(light_text.runs[5].text, "nestedBold");
+    assert_eq!(light_text.runs[5].style.font_stack, mono_stack);
+    assert_eq!(light_text.runs[5].style.size, pt(12.0));
+    assert!(light_text.runs[5].style.italic);
+    assert_eq!(light_text.runs[5].style.weight, 700);
+    assert_eq!(light_text.runs[5].style.color, rgba(0xe5, 0xe7, 0xeb, 0xff));
+    assert!(light_text.runs[5].style.tnum);
+
+    // Run 6: outer `sup`, `link` underline, and link target stay preserved across `span({ textStyle })`,
+    // while `badge.color` (`muted`) overrides outer `linkColor` (`accent`).
+    assert_eq!(light_text.runs[6].text, "supLink");
+    assert!(light_text.runs[6].style.superscript);
+    assert!(light_text.runs[6].style.underline);
+    assert_eq!(light_text.runs[6].style.size, pt(8.5));
+    assert_eq!(light_text.runs[6].style.color, rgba(0x6b, 0x72, 0x80, 0xff));
+    assert_eq!(light_text.runs[6].link_index, Some(1));
+
+    // Run 7: trailing sibling `strong` reverts to enclosing `body` context (weight=600, strong color).
+    assert_eq!(light_text.runs[7].text, " after");
+    assert_eq!(light_text.runs[7].style.font_stack, sans_stack);
+    assert_eq!(light_text.runs[7].style.weight, 600);
+    assert_eq!(light_text.runs[7].style.color, rgba(0x00, 0x00, 0x00, 0xff));
+
+    // Dark-scoped box resolves `badge` against `dark` theme.
+    let BoundNode::Text(dark_text) = &bound.node(NodeId::new(3)).unwrap().kind else {
+        panic!("expected BoundNode::Text at node 3");
+    };
+    assert_eq!(dark_text.leading, pt(15.0));
+    assert_eq!(dark_text.runs[0].text, "darkBadge");
+    assert_eq!(dark_text.runs[0].style.size, pt(13.0));
+    assert_eq!(dark_text.runs[0].style.weight, 700);
+    assert!(dark_text.runs[0].style.italic);
+    assert_eq!(dark_text.runs[0].style.color, rgba(0x22, 0xc5, 0x5e, 0xff));
+}
+
+#[test]
+fn parent_links_and_nearest_ancestor_label_handle_all_containers_and_cycles() {
+    let fonts = default_latin_fonts();
+    let doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "root": {
+                "type": "box",
+                "label": "outer",
+                "child": {
+                    "type": "stack",
+                    "children": [
+                        {
+                            "node": {
+                                "type": "row",
+                                "label": "row-lbl",
+                                "children": [
+                                    { "node": { "type": "box", "label": "self-lbl" } },
+                                    { "node": { "type": "box" } }
+                                ]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "grid",
+                                "columns": [{ "type": "fr", "weight": 1.0 }],
+                                "children": [
+                                    { "col": 0, "row": 0, "node": { "type": "box" } }
+                                ]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "grid",
+                                "columns": [{ "type": "fr", "weight": 1.0 }],
+                                "children": [
+                                    { "node": { "type": "box" } }
+                                ]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "layer",
+                                "label": "layer-lbl",
+                                "children": [
+                                    {
+                                        "inset": { "top": 0.0, "right": 0.0, "bottom": 0.0, "left": 0.0 },
+                                        "node": { "type": "box" }
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                }
+            }
+        }
+    ]));
+
+    let mut bound = bind_value(&doc, &fonts).unwrap();
+    let by_path = |b: &crate::compiler::bind::BoundDocument, path: &str| {
+        b.nodes()
+            .iter()
+            .find(|n| n.ast_path == path)
+            .unwrap_or_else(|| panic!("missing node at {path}"))
+            .id
+    };
+
+    let root_id = by_path(&bound, "pages[0].root");
+    let stack_id = by_path(&bound, "pages[0].root.child");
+    let row_id = by_path(&bound, "pages[0].root.child.children[0].node");
+    let self_box_id = by_path(
+        &bound,
+        "pages[0].root.child.children[0].node.children[0].node",
+    );
+    let anon_row_box_id = by_path(
+        &bound,
+        "pages[0].root.child.children[0].node.children[1].node",
+    );
+    let pinned_grid_child_id = by_path(
+        &bound,
+        "pages[0].root.child.children[1].node.children[0].node",
+    );
+    let auto_grid_child_id = by_path(
+        &bound,
+        "pages[0].root.child.children[2].node.children[0].node",
+    );
+    let layer_child_id = by_path(
+        &bound,
+        "pages[0].root.child.children[3].node.children[0].node",
+    );
+
+    assert_eq!(bound.node(root_id).unwrap().parent, None);
+    assert_eq!(bound.nearest_ancestor_label(root_id), None);
+    assert_eq!(bound.node(stack_id).unwrap().parent, Some(root_id));
+    assert_eq!(bound.nearest_ancestor_label(stack_id), Some("outer"));
+    assert_eq!(bound.nearest_ancestor_label(row_id), Some("outer"));
+    // Excludes self label, walks upward to enclosing row.
+    assert_eq!(bound.nearest_ancestor_label(self_box_id), Some("row-lbl"));
+    assert_eq!(
+        bound.nearest_ancestor_label(anon_row_box_id),
+        Some("row-lbl")
+    );
+    assert_eq!(
+        bound.nearest_ancestor_label(pinned_grid_child_id),
+        Some("outer")
+    );
+    assert_eq!(
+        bound.nearest_ancestor_label(auto_grid_child_id),
+        Some("outer")
+    );
+    assert_eq!(
+        bound.nearest_ancestor_label(layer_child_id),
+        Some("layer-lbl")
+    );
+
+    // Cycle guard terminates on labeled cycles (`a -> b -> a` and `a -> a` without returning `a`'s
+    // own label), unlabeled 2-node cycles, and unlabeled self-loops.
+    bound.nodes_mut()[root_id.as_usize()].parent = Some(stack_id);
+    assert_eq!(bound.nearest_ancestor_label(root_id), None);
+    bound.nodes_mut()[root_id.as_usize()].parent = Some(root_id);
+    assert_eq!(bound.nearest_ancestor_label(root_id), None);
+    bound.nodes_mut()[root_id.as_usize()].label = None;
+    bound.nodes_mut()[root_id.as_usize()].parent = Some(stack_id);
+    assert_eq!(bound.nearest_ancestor_label(stack_id), None);
+    bound.nodes_mut()[root_id.as_usize()].parent = Some(root_id);
+    assert_eq!(bound.nearest_ancestor_label(stack_id), None);
+}

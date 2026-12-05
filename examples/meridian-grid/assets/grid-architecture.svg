@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 210" width="520" height="210">
+  <!-- Background canvas -->
+  <rect x="0" y="0" width="520" height="210" rx="4" fill="#FAFAFA" stroke="#D4D4D4" stroke-width="1"/>
+
+  <!-- Layer headers -->
+  <text x="18" y="24" font-family="IBM Plex Mono" font-size="7.5" font-weight="700" letter-spacing="0.8" fill="#737373">CLOUD / ISO CONTROL</text>
+  <text x="104" y="96" font-family="IBM Plex Mono" font-size="7.5" font-weight="700" letter-spacing="0.8" fill="#737373">EDGE POWER &amp; STORAGE</text>
+  <text x="18" y="168" font-family="IBM Plex Mono" font-size="7.5" font-weight="700" letter-spacing="0.8" fill="#737373">UTILITY INTERCONNECT</text>
+
+  <!-- Subtle horizontal zone dividers -->
+  <line x1="16" y1="78" x2="504" y2="78" stroke="#E5E5E5" stroke-width="0.8" stroke-dasharray="3,2"/>
+  <line x1="16" y1="150" x2="504" y2="150" stroke="#E5E5E5" stroke-width="0.8" stroke-dasharray="3,2"/>
+
+  <!-- Top Layer: GridOS Software Stack -->
+  <rect x="18" y="32" width="150" height="36" rx="2.5" fill="#00356B"/>
+  <text x="30" y="48" font-family="Instrument Sans" font-size="9.5" font-weight="600" fill="#FFFFFF">GridOS Bidding Engine</text>
+  <text x="30" y="60" font-family="IBM Plex Mono" font-size="7" fill="#A9CFF0">5-min LMP co-optimization</text>
+
+  <rect x="185" y="32" width="150" height="36" rx="2.5" fill="#0F4D92"/>
+  <text x="197" y="48" font-family="Instrument Sans" font-size="9.5" font-weight="600" fill="#FFFFFF">Fleet Telemetry Hub</text>
+  <text x="197" y="60" font-family="IBM Plex Mono" font-size="7" fill="#D2E6F8">142 sites · 99.4% uptime</text>
+
+  <rect x="352" y="32" width="150" height="36" rx="2.5" fill="#1F7A70"/>
+  <text x="364" y="48" font-family="Instrument Sans" font-size="9.5" font-weight="600" fill="#FFFFFF">Cell Health Digital Twin</text>
+  <text x="364" y="60" font-family="IBM Plex Mono" font-size="7" fill="#D5EFEA">Warranty + SoH forecast</text>
+
+  <!-- Horizontal arrows between top cards -->
+  <line x1="168" y1="50" x2="184" y2="50" stroke="#00356B" stroke-width="1.2"/>
+  <polygon points="184,50 179,47.5 179,52.5" fill="#00356B"/>
+  <line x1="335" y1="50" x2="351" y2="50" stroke="#1F7A70" stroke-width="1.2"/>
+  <polygon points="351,50 346,47.5 346,52.5" fill="#1F7A70"/>
+
+  <!-- Vertical telemetry links: Cloud <-> Edge -->
+  <line x1="93" y1="68" x2="93" y2="103" stroke="#0F4D92" stroke-width="1.2"/>
+  <polygon points="93,103 90.5,98 95.5,98" fill="#0F4D92"/>
+  <line x1="260" y1="103" x2="260" y2="68" stroke="#0F4D92" stroke-width="1.2"/>
+  <polygon points="260,68 257.5,73 262.5,73" fill="#0F4D92"/>
+  <line x1="427" y1="103" x2="427" y2="68" stroke="#1F7A70" stroke-width="1.2" stroke-dasharray="2.5,1.5"/>
+  <polygon points="427,68 424.5,73 429.5,73" fill="#1F7A70"/>
+
+  <!-- Latency callout pill -->
+  <rect x="214" y="81" width="92" height="14" rx="2" fill="#FFFFFF" stroke="#D4D4D4" stroke-width="0.7"/>
+  <text x="260" y="90.5" text-anchor="middle" font-family="IBM Plex Mono" font-size="6.6" fill="#00356B">TLS · 250 ms sync</text>
+
+  <!-- Middle Layer: Edge Power & Storage -->
+  <rect x="18" y="104" width="150" height="36" rx="2.5" fill="#FFFFFF" stroke="#00356B" stroke-width="1.2"/>
+  <text x="30" y="120" font-family="Instrument Sans" font-size="9.5" font-weight="600" fill="#171717">Edge Site Controller</text>
+  <text x="30" y="132" font-family="IBM Plex Mono" font-size="7" fill="#525252">Autonomous droop &lt; 8 ms</text>
+
+  <rect x="185" y="104" width="150" height="36" rx="2.5" fill="#FFFFFF" stroke="#00356B" stroke-width="1.2"/>
+  <text x="197" y="120" font-family="Instrument Sans" font-size="9.5" font-weight="600" fill="#171717">SiC Grid-Forming Inverter</text>
+  <text x="197" y="132" font-family="IBM Plex Mono" font-size="7" fill="#525252">98.7% peak · 4.2 MVA</text>
+
+  <rect x="352" y="104" width="150" height="36" rx="2.5" fill="#FFFFFF" stroke="#1F7A70" stroke-width="1.2"/>
+  <text x="364" y="120" font-family="Instrument Sans" font-size="9.5" font-weight="600" fill="#171717">LFP Storage Blocks</text>
+  <text x="364" y="132" font-family="IBM Plex Mono" font-size="7" fill="#525252">Liquid-cooled · 5.0 MWh</text>
+
+  <!-- Bidirectional DC/AC bus connections -->
+  <line x1="168" y1="122" x2="184" y2="122" stroke="#262626" stroke-width="1.3"/>
+  <polygon points="184,122 179,119.5 179,124.5" fill="#262626"/>
+  <line x1="336" y1="122" x2="351" y2="122" stroke="#1F7A70" stroke-width="1.6"/>
+  <polygon points="335,122 340,119.5 340,124.5" fill="#1F7A70"/>
+  <polygon points="352,122 347,119.5 347,124.5" fill="#1F7A70"/>
+
+  <!-- Vertical power link to transformer -->
+  <line x1="260" y1="140" x2="260" y2="174" stroke="#171717" stroke-width="2"/>
+  <polygon points="260,140 257,145 263,145" fill="#171717"/>
+  <polygon points="260,175 257,170 263,170" fill="#171717"/>
+
+  <!-- Bottom Layer: Utility Interconnect -->
+  <rect x="18" y="175" width="484" height="24" rx="2.5" fill="#F0F4F8" stroke="#9DC3E6" stroke-width="1"/>
+  <text x="32" y="190" font-family="Instrument Sans" font-size="8.5" font-weight="600" fill="#00356B">345 kV Step-Up Substation &amp; Transmission Bus</text>
+  <text x="488" y="190" text-anchor="end" font-family="IBM Plex Mono" font-size="7" fill="#1F7A70">ERCOT · CAISO · PJM · ENTSO-E</text>
+</svg>

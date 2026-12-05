@@ -11,6 +11,9 @@ dist/
 coverage/
 *.tsbuildinfo
 
+# Example rendered outputs
+examples/*/out/
+
 # Logs
 *.log
 npm-debug.log*

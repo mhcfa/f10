@@ -3,6 +3,7 @@
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
+use crate::spec::chart::ChartThemeSpec;
 use crate::spec::table::TableStyleSpec;
 
 /// Complete, self-contained theme entry in `DocumentSpec.themes`.
@@ -13,6 +14,8 @@ pub struct ThemeSpec {
     pub fonts: IndexMap<String, Vec<String>>,
     pub text_styles: IndexMap<String, TextStyleSpec>,
     pub table_styles: IndexMap<String, TableStyleSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chart: Option<ChartThemeSpec>,
 }
 
 /// Named text style definition inside `ThemeSpec.text_styles`.

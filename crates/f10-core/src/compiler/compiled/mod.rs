@@ -1,18 +1,86 @@
-//! Opaque compiled document handle exposing Pass 3 diagnostics and gated Pass 4 PDF emission.
+//! Opaque compiled document handle exposing Pass 3 diagnostics, audit summaries, layout maps, and gated PDF emission.
 
-use std::num::NonZeroUsize;
+mod markdown;
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::BTreeMap;
+use std::num::{NonZeroU32, NonZeroUsize};
+
+use indexmap::IndexMap;
+use serde::{Deserialize, Serialize};
 
 use crate::compiler::bind::BoundDocument;
 use crate::compiler::emit;
+use crate::compiler::inspect::{DebugPdfOptions, PageSelector, WrapperDisplay};
 use crate::compiler::layout::LaidOutDocument;
-use crate::diagnostic::Diagnostic;
+use crate::diagnostic::{Diagnostic, DiagnosticCode, Severity, sort_diagnostics};
 use crate::error::F10Error;
 use crate::fonts::FontSet;
+use crate::geometry::Size;
 
 const _: fn() = || {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<CompiledDocument>();
+    assert_send_sync::<MarkdownView>();
+    assert_send_sync::<WrapperDisplay>();
+    assert_send_sync::<PageSelector>();
+    assert_send_sync::<MarkdownOptions>();
+    assert_send_sync::<DebugPdfOptions>();
+    assert_send_sync::<PageSummary>();
+    assert_send_sync::<DocumentSummary>();
 };
+
+/// Markdown inspection view supported by `CompiledDocument::to_markdown`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MarkdownView {
+    #[default]
+    Layout,
+}
+
+/// Filtering and display options for `CompiledDocument::to_markdown`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MarkdownOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pages: Option<Vec<PageSelector>>,
+    #[serde(default)]
+    pub wrappers: WrapperDisplay,
+}
+
+/// Per-page structural and diagnostic summary using 1-based physical page numbers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageSummary {
+    pub page: NonZeroU32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_id: Option<String>,
+    pub page_number: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bookmark: Option<String>,
+    pub theme: String,
+    pub size: Size,
+    pub node_count: usize,
+    pub error_count: usize,
+    pub warning_count: usize,
+}
+
+/// Whole-document structural, readiness, and diagnostic summary returned by `CompiledDocument::summary`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentSummary {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub page_count: usize,
+    pub node_count: usize,
+    pub error_count: usize,
+    pub warning_count: usize,
+    pub can_emit_pdf: bool,
+    pub diagnostics_by_code: IndexMap<DiagnosticCode, usize>,
+    pub pages: Vec<PageSummary>,
+}
 
 /// Opaque in-memory compiled document retaining bound AST, solved geometry, diagnostics, and font snapshot.
 #[derive(Debug)]
@@ -27,15 +95,24 @@ impl CompiledDocument {
     pub(crate) fn new(
         doc: BoundDocument,
         layout: LaidOutDocument,
-        diagnostics: Vec<Diagnostic>,
+        mut diagnostics: Vec<Diagnostic>,
         fonts: FontSet,
     ) -> Self {
+        sort_diagnostics(&mut diagnostics);
         Self {
             doc,
             layout,
             diagnostics,
             fonts,
         }
+    }
+
+    pub(super) fn doc(&self) -> &BoundDocument {
+        &self.doc
+    }
+
+    pub(super) fn layout(&self) -> &LaidOutDocument {
+        &self.layout
     }
 
     /// Returns deterministically sorted Pass 3 diagnostics collected across all pages.
@@ -46,6 +123,95 @@ impl CompiledDocument {
     /// Returns `true` when at least one hard (`Severity::Error`) diagnostic is present.
     pub fn has_errors(&self) -> bool {
         self.diagnostics.iter().any(Diagnostic::is_error)
+    }
+
+    /// Returns whole-document and per-page counts, geometry, readiness, and canonical diagnostic tallies.
+    pub fn summary(&self) -> DocumentSummary {
+        let page_count = self.doc.pages.len();
+        let mut page_node_counts = vec![0_usize; page_count];
+        for node in self.doc.nodes() {
+            if let Some(count) = page_node_counts.get_mut(node.page_index) {
+                *count += 1;
+            }
+        }
+
+        let mut error_count = 0_usize;
+        let mut warning_count = 0_usize;
+        let mut page_errors = vec![0_usize; page_count];
+        let mut page_warnings = vec![0_usize; page_count];
+        let mut code_counts: BTreeMap<DiagnosticCode, usize> = BTreeMap::new();
+
+        for diag in &self.diagnostics {
+            *code_counts.entry(diag.code).or_insert(0) += 1;
+            let page_idx = diag
+                .page
+                .and_then(|p| usize::try_from(p.get()).ok())
+                .and_then(|n| n.checked_sub(1));
+            match diag.severity {
+                Severity::Error => {
+                    error_count += 1;
+                    if let Some(idx) = page_idx
+                        && let Some(slot) = page_errors.get_mut(idx)
+                    {
+                        *slot += 1;
+                    }
+                }
+                Severity::Warning => {
+                    warning_count += 1;
+                    if let Some(idx) = page_idx
+                        && let Some(slot) = page_warnings.get_mut(idx)
+                    {
+                        *slot += 1;
+                    }
+                }
+            }
+        }
+
+        let pages = self
+            .doc
+            .pages
+            .iter()
+            .enumerate()
+            .map(|(idx, page)| {
+                let page_num = u32::try_from(idx + 1)
+                    .ok()
+                    .and_then(NonZeroU32::new)
+                    .unwrap_or(NonZeroU32::MIN);
+                PageSummary {
+                    page: page_num,
+                    page_id: page.id.as_ref().map(|id| id.as_str().to_owned()),
+                    page_number: page.page_number.clone(),
+                    bookmark: page.bookmark.clone(),
+                    theme: page.active_theme.as_str().to_owned(),
+                    size: page.size,
+                    node_count: page_node_counts.get(idx).copied().unwrap_or(0),
+                    error_count: page_errors.get(idx).copied().unwrap_or(0),
+                    warning_count: page_warnings.get(idx).copied().unwrap_or(0),
+                }
+            })
+            .collect();
+
+        DocumentSummary {
+            title: self.doc.metadata.title.clone(),
+            page_count,
+            node_count: self.doc.node_count(),
+            error_count,
+            warning_count,
+            can_emit_pdf: error_count == 0,
+            diagnostics_by_code: code_counts.into_iter().collect(),
+            pages,
+        }
+    }
+
+    /// Renders a deterministic Markdown audit report for the requested view and page filter.
+    pub fn to_markdown(
+        &self,
+        view: MarkdownView,
+        options: &MarkdownOptions,
+    ) -> Result<String, F10Error> {
+        match view {
+            MarkdownView::Layout => markdown::render_layout(self, options),
+        }
     }
 
     /// Emits deterministic in-memory PDF bytes, refusing documents with hard layout errors.
@@ -59,5 +225,17 @@ impl CompiledDocument {
             return Err(F10Error::EmitBlocked { error_count });
         }
         emit::emit_pdf(&self.doc, &self.layout, &self.fonts)
+    }
+
+    /// Emits a deterministic debug X-Ray PDF with pasteboard framing, status header,
+    /// layout overlays, and diagnostic markers—permitting documents with Pass 3 errors.
+    pub fn emit_debug_pdf(&self, options: &DebugPdfOptions) -> Result<Vec<u8>, F10Error> {
+        emit::emit_debug_pdf(
+            &self.doc,
+            &self.layout,
+            &self.diagnostics,
+            &self.fonts,
+            options,
+        )
     }
 }

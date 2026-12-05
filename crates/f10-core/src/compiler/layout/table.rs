@@ -7,7 +7,7 @@ use crate::compiler::bind::table::{
 };
 use crate::compiler::ingest::table::ValidatedTableColumnWidth;
 use crate::compiler::layout::solver::{
-    Axis, UnboundedAxis, UnboundedNodeKind, format_missing_glyphs_message, format_overflow_message,
+    Axis, UnboundedAxis, UnboundedNodeKind, displayed_overflow_excess, format_overflow_message,
     format_unbounded_message, pt_non_neg_f64, pt_sub_non_neg, size_non_neg, to_shaping_runs,
     to_shaping_style,
 };
@@ -16,7 +16,10 @@ use crate::diagnostic::{Diagnostic, DiagnosticCode, Severity, sort_diagnostics};
 use crate::geometry::{Point, Pt, Rect, Size};
 use crate::id::NodeId;
 use crate::spec::TextAlign;
-use crate::text::{MissingGlyph, ParagraphSpec, ShapedParagraph, TextShaper, TextWidthConstraint};
+use crate::text::{
+    MissingGlyph, ParagraphSpec, ShapedParagraph, TextShaper, TextWidthConstraint,
+    format_missing_glyphs_message,
+};
 
 /// Relative `f64` round-off floor preventing false `+0.0pt` overflow diagnostics from
 /// IEEE-754 `f64` division noise while remaining orders of magnitude below `f32`/`Pt` precision.
@@ -30,6 +33,7 @@ pub(crate) struct TableNodeMeta<'a> {
     pub node_id: NodeId,
     pub ast_path: &'a str,
     pub label: Option<&'a str>,
+    pub ancestor_label: Option<&'a str>,
 }
 
 /// Laid-out cell geometry and shaped paragraph in table-local top-left `pt` coordinates.
@@ -353,34 +357,6 @@ pub(crate) fn solve_table(
         diagnostics.push(make_diagnostic(meta, DiagnosticCode::MissingGlyph, message));
     }
 
-    let horiz_excess_f64 = tracks.table_excess_f64.max(shaped.worst_cell_excess_f64);
-    if horiz_excess_f64 > 0.0 {
-        let excess = pt_non_neg_f64(horiz_excess_f64);
-        if excess.is_positive() {
-            diagnostics.push(make_diagnostic(
-                meta,
-                DiagnosticCode::Overflow,
-                format_overflow_message(Axis::Horizontal, excess),
-            ));
-        }
-    }
-
-    if let Some(max_h) = constraints.height.max_bound() {
-        let max_h_f64 = f64::from(max_h.get());
-        if vertical.total_h_f64 > max_h_f64 {
-            let excess = pt_non_neg_f64(vertical.total_h_f64 - max_h_f64);
-            if excess.is_positive() {
-                diagnostics.push(make_diagnostic(
-                    meta,
-                    DiagnosticCode::Overflow,
-                    format_overflow_message(Axis::Vertical, excess),
-                ));
-            }
-        }
-    }
-
-    sort_diagnostics(&mut diagnostics);
-
     let content_w = pt_non_neg_f64(shaped.content_w_f64);
     let content_h = pt_non_neg_f64(vertical.total_h_f64);
     let outer_w = match constraints.width {
@@ -398,6 +374,42 @@ pub(crate) fn solve_table(
         AxisConstraint::Loose(avail_h) => content_h.min(avail_h),
         AxisConstraint::Unbounded => content_h,
     };
+
+    let horiz_excess_f64 = tracks.table_excess_f64.max(shaped.worst_cell_excess_f64);
+    if horiz_excess_f64 > 0.0 {
+        let display_excess = if shaped.worst_cell_excess_f64 > tracks.table_excess_f64 {
+            shaped.worst_cell_excess_f64
+        } else if let Some(max_w) = constraints.width.max_bound() {
+            let min_table_w_pt = pt_non_neg_f64(f64::from(max_w.get()) + tracks.table_excess_f64);
+            if content_w == min_table_w_pt {
+                displayed_overflow_excess(content_w, max_w, tracks.table_excess_f64)
+            } else {
+                tracks.table_excess_f64
+            }
+        } else {
+            horiz_excess_f64
+        };
+        diagnostics.push(make_diagnostic(
+            meta,
+            DiagnosticCode::Overflow,
+            format_overflow_message(Axis::Horizontal, display_excess),
+        ));
+    }
+
+    if let Some(max_h) = constraints.height.max_bound() {
+        let max_h_f64 = f64::from(max_h.get());
+        if vertical.total_h_f64 > max_h_f64 {
+            let display_excess =
+                displayed_overflow_excess(content_h, max_h, vertical.total_h_f64 - max_h_f64);
+            diagnostics.push(make_diagnostic(
+                meta,
+                DiagnosticCode::Overflow,
+                format_overflow_message(Axis::Vertical, display_excess),
+            ));
+        }
+    }
+
+    sort_diagnostics(&mut diagnostics);
 
     TableSolveOutput {
         size: size_non_neg(outer_w, outer_h),
@@ -1039,6 +1051,11 @@ fn make_diagnostic(meta: &TableNodeMeta<'_>, code: DiagnosticCode, message: Stri
         node_id: Some(meta.node_id),
         ast_path: Some(meta.ast_path.to_owned()),
         label: meta.label.map(str::to_owned),
+        ancestor_label: if meta.label.is_some() {
+            None
+        } else {
+            meta.ancestor_label.map(str::to_owned)
+        },
         message,
     }
 }
@@ -1194,6 +1211,7 @@ mod tests {
             node_id: NodeId::new(7),
             ast_path: "pages[0].root",
             label: Some("fin-table"),
+            ancestor_label: None,
         }
     }
 
@@ -2000,7 +2018,10 @@ mod tests {
         assert_eq!(out_a2.diagnostics[0].code, DiagnosticCode::Overflow);
         assert_eq!(
             out_a2.diagnostics[0].message,
-            format!("horizontal overflow by +{:.1}pt", expected_pt_excess as f32)
+            format!(
+                "horizontal overflow by +{}pt",
+                crate::geometry::format_pt_f64(expected_pt_excess)
+            )
         );
         assert_eq!(out_a2.diagnostics[1].code, DiagnosticCode::UnboundedSize);
 
@@ -2032,7 +2053,10 @@ mod tests {
         assert_eq!(out_b.diagnostics[0].code, DiagnosticCode::Overflow);
         assert_eq!(
             out_b.diagnostics[0].message,
-            format!("horizontal overflow by +{:.1}pt", expected_b as f32)
+            format!(
+                "horizontal overflow by +{}pt",
+                crate::geometry::format_pt_f64(expected_b)
+            )
         );
 
         // (b2) sum(min_w) > avail across multiple overflowing Fr columns reports full sum(min_w) - avail.
@@ -2064,7 +2088,10 @@ mod tests {
         assert_eq!(out_b2.diagnostics[0].code, DiagnosticCode::Overflow);
         assert_eq!(
             out_b2.diagnostics[0].message,
-            format!("horizontal overflow by +{:.1}pt", expected_b2 as f32)
+            format!(
+                "horizontal overflow by +{}pt",
+                crate::geometry::format_pt_f64(expected_b2)
+            )
         );
 
         // (b3) sum(min_w) > avail on Pt + Auto + Fr where Pt + Auto already exceed avail includes Fr col_min.
@@ -2101,7 +2128,13 @@ mod tests {
         assert_eq!(out_b3.diagnostics[0].code, DiagnosticCode::Overflow);
         assert_eq!(
             out_b3.diagnostics[0].message,
-            format!("horizontal overflow by +{:.1}pt", expected_b3 as f32)
+            format!(
+                "horizontal overflow by +{}pt",
+                crate::geometry::format_pt_f64(
+                    f64::from(out_b3.content_size.width().get())
+                        - f64::from(out_b3.size.width().get())
+                )
+            )
         );
         approx_eq(
             out_b3.content_size.width().get() - out_b3.size.width().get(),
@@ -2132,7 +2165,10 @@ mod tests {
         let expected_c = (8.0 + word_min) - 30.0;
         assert_eq!(
             out_c.diagnostics[0].message,
-            format!("horizontal overflow by +{:.1}pt", expected_c as f32)
+            format!(
+                "horizontal overflow by +{}pt",
+                crate::geometry::format_pt_f64(expected_c)
+            )
         );
 
         // (d) colSpan > 1 over only Pt/Fr columns narrower than span min_w.
@@ -2163,7 +2199,10 @@ mod tests {
         let expected_d = (8.0 + word_min) - avail_d;
         assert_eq!(
             out_d.diagnostics[0].message,
-            format!("horizontal overflow by +{:.1}pt", expected_d as f32)
+            format!(
+                "horizontal overflow by +{}pt",
+                crate::geometry::format_pt_f64(expected_d)
+            )
         );
 
         // (e) squeezed Fr column narrower than its col_min.
@@ -2191,10 +2230,7 @@ mod tests {
             &default_meta(),
         );
         assert_eq!(out_e.diagnostics.len(), 1);
-        assert_eq!(
-            out_e.diagnostics[0].message,
-            "horizontal overflow by +15.0pt"
-        );
+        assert_eq!(out_e.diagnostics[0].message, "horizontal overflow by +15pt");
 
         // (f) vertical OVERFLOW when total height (rows + collapsed borders) exceeds bounded vertical height.
         let tall_table = make_table(
@@ -2223,7 +2259,7 @@ mod tests {
         );
         assert_eq!(out_f.diagnostics.len(), 1);
         assert_eq!(out_f.diagnostics[0].code, DiagnosticCode::Overflow);
-        assert_eq!(out_f.diagnostics[0].message, "vertical overflow by +11.0pt");
+        assert_eq!(out_f.diagnostics[0].message, "vertical overflow by +11pt");
         assert_eq!(out_f.content_size.height(), pt(41.0));
         assert_eq!(out_f.size.height(), pt(30.0));
 
@@ -2241,7 +2277,7 @@ mod tests {
         assert_eq!(out_f_tight.size.height(), pt(30.0));
         assert_eq!(
             out_f_tight.diagnostics[0].message,
-            "vertical overflow by +11.0pt"
+            "vertical overflow by +11pt"
         );
 
         // (g) unmapped codepoints across multiple cells -> ONE deduplicated MISSING_GLYPH in row-major order.
@@ -2354,10 +2390,7 @@ mod tests {
         );
         assert_eq!(out_h.diagnostics.len(), 1);
         assert_eq!(out_h.diagnostics[0].code, DiagnosticCode::Overflow);
-        assert_eq!(
-            out_h.diagnostics[0].message,
-            "horizontal overflow by +6.0pt"
-        );
+        assert_eq!(out_h.diagnostics[0].message, "horizontal overflow by +6pt");
 
         // (i) Unbounded Fr suppresses OVERFLOW on colSpan > 1 spanning Fr while checking Pt-only colSpan > 1.
         let unbounded_spans = make_table(
@@ -2394,8 +2427,8 @@ mod tests {
         assert_eq!(
             out_i.diagnostics[0].message,
             format!(
-                "horizontal overflow by +{:.1}pt",
-                (8.0 + word_min - 20.0) as f32
+                "horizontal overflow by +{}pt",
+                crate::geometry::format_pt_f64(8.0 + word_min - 20.0)
             )
         );
         assert_eq!(out_i.diagnostics[1].code, DiagnosticCode::UnboundedSize);
@@ -2570,12 +2603,14 @@ mod tests {
             fonts: v_fonts,
             text_styles: v_ts,
             table_styles: IndexMap::new(),
+            chart: None,
         };
         let mut b_theme = BoundTheme {
             colors,
             fonts: b_fonts,
             text_styles: b_ts,
             table_styles: IndexMap::new(),
+            chart: None,
         };
         let ts_spec: TableStyleSpec = serde_json::from_value(json!({
             "cellPadding": { "top": 4.0, "right": 6.0, "bottom": 4.0, "left": 6.0 },

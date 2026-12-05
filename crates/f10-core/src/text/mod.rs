@@ -8,7 +8,10 @@ mod shaper;
 #[cfg(test)]
 mod tests;
 
+use std::fmt::Write as _;
 use std::ops::Range;
+
+use indexmap::IndexSet;
 
 use crate::geometry::{Pt, Rect};
 use crate::id::FontBlobId;
@@ -16,6 +19,9 @@ use crate::spec::TextAlign;
 
 pub use metrics::{CAP_HEIGHT_FALLBACK_RATIO, cap_height_pt};
 pub use shaper::TextShaper;
+
+/// Maximum unique codepoints listed inline in a `MISSING_GLYPH` diagnostic message.
+pub const MAX_INLINE_MISSING_GLYPHS: usize = 8;
 
 /// Superscript font-size scale factor relative to the run's base `size`.
 pub(crate) const SUPERSCRIPT_SIZE_SCALE: f32 = 0.65;
@@ -46,6 +52,48 @@ impl MissingGlyph {
     /// Formats codepoint as `U+XXXX` (uppercase hex, minimum 4 digits) for diagnostics.
     pub fn unicode_escape(self) -> String {
         format!("U+{:04X}", u32::from(self.codepoint))
+    }
+}
+
+/// Formats deduplicated missing glyph occurrences into the canonical `MISSING_GLYPH` message.
+///
+/// Preserves first-seen codepoint order and truncates after `MAX_INLINE_MISSING_GLYPHS` entries
+/// with `(+N more)`. Returns `None` when `missing` is empty.
+pub fn format_missing_glyphs_message(missing: &[MissingGlyph]) -> Option<String> {
+    if missing.is_empty() {
+        return None;
+    }
+    let unique: IndexSet<char> = missing.iter().map(|entry| entry.codepoint).collect();
+    let count = unique.len();
+    let message = if count == 1 {
+        let mut out = String::from("missing glyph: ");
+        if let Some(&ch) = unique.first() {
+            let _ = write!(out, "U+{:04X}", u32::from(ch));
+        }
+        out
+    } else if count <= MAX_INLINE_MISSING_GLYPHS {
+        let mut out = String::from("missing glyphs: ");
+        write_codepoint_list(&mut out, unique.iter().copied());
+        out
+    } else {
+        let rest = count - MAX_INLINE_MISSING_GLYPHS;
+        let mut out = format!("missing {count} unique glyphs: ");
+        write_codepoint_list(
+            &mut out,
+            unique.iter().copied().take(MAX_INLINE_MISSING_GLYPHS),
+        );
+        let _ = write!(out, " (+{rest} more)");
+        out
+    };
+    Some(message)
+}
+
+fn write_codepoint_list(out: &mut String, iter: impl Iterator<Item = char>) {
+    for (idx, ch) in iter.enumerate() {
+        if idx > 0 {
+            out.push_str(", ");
+        }
+        let _ = write!(out, "U+{:04X}", u32::from(ch));
     }
 }
 

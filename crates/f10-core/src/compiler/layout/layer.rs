@@ -4,8 +4,8 @@ use crate::compiler::bind::BoundIndexedNode;
 use crate::compiler::ingest::ValidatedLayer;
 use crate::compiler::layout::solver::{
     Axis, MeasuredNode, MeasuredNodeKind, PageSolver, PositionedChild, UnboundedAxis,
-    UnboundedNodeKind, align_offset, pt_add_coord, pt_non_neg_f64, size_non_neg,
-    stretch_axis_constraint,
+    UnboundedNodeKind, align_offset, format_overflow_message, pt_add_coord, pt_non_neg_f64,
+    size_non_neg, stretch_axis_constraint,
 };
 use crate::compiler::layout::{AxisConstraint, BoxConstraints};
 use crate::diagnostic::DiagnosticCode;
@@ -146,16 +146,13 @@ impl PageSolver<'_> {
         };
         let outer_f64 = f64::from(outer.get());
         let slot = if input.inset_sum_f64 > outer_f64 {
-            let excess = pt_non_neg_f64(input.inset_sum_f64 - outer_f64);
-            if excess.is_positive() {
-                let message = format!(
-                    "{} overflow by +{:.1}pt (children[{}].inset)",
-                    input.axis.as_str(),
-                    excess.get(),
-                    input.child_idx
-                );
-                self.emit_diagnostic(layer_node, DiagnosticCode::Overflow, message);
-            }
+            let raw_excess = input.inset_sum_f64 - outer_f64;
+            let message = format!(
+                "{} (children[{}].inset)",
+                format_overflow_message(input.axis, raw_excess),
+                input.child_idx,
+            );
+            self.emit_diagnostic(layer_node, DiagnosticCode::Overflow, message);
             Pt::ZERO
         } else {
             pt_non_neg_f64(outer_f64 - input.inset_sum_f64)

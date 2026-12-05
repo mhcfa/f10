@@ -6,9 +6,11 @@ pub(crate) mod bind;
 pub(crate) mod compiled;
 pub(crate) mod emit;
 pub(crate) mod ingest;
+pub(crate) mod inspect;
 pub(crate) mod layout;
 
-pub use compiled::CompiledDocument;
+pub use compiled::{CompiledDocument, DocumentSummary, MarkdownOptions, MarkdownView, PageSummary};
+pub use inspect::{DebugPdfOptions, PageSelector, WrapperDisplay};
 
 use crate::error::F10Error;
 use crate::fonts::FontSet;
@@ -22,7 +24,7 @@ pub fn compile(
 ) -> Result<CompiledDocument, F10Error> {
     let validated = ingest::ingest_json(spec_json)?;
     let bound = bind::bind_document(&validated, fonts, images)?;
-    let output = layout::layout_document(&bound, fonts);
+    let output = layout::layout_document(&bound, fonts)?;
     Ok(CompiledDocument::new(
         bound,
         output.layout,

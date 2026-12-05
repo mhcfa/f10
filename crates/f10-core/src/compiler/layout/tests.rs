@@ -1,14 +1,16 @@
 //! Exhaustive Pass 3 layout solver tests covering Scenarios 2–7.
 
+use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
 use f10_fonts::DEFAULT_LATIN_FONTS;
 use serde_json::{Value, json};
 
 use crate::compiler::bind::{BoundDocument, BoundNode, bind_document};
-use crate::compiler::ingest::ingest_json;
+use crate::compiler::ingest::{ValidatedGridItems, ingest_json};
 use crate::compiler::layout::{
-    AxisConstraint, LaidOutListMarker, LaidOutNode, LaidOutNodeKind, LayoutOutput, layout_document,
+    AxisConstraint, LaidOutGridItemPlacement, LaidOutGridRows, LaidOutListMarker, LaidOutNode,
+    LaidOutNodeKind, LayoutOutput, layout_document,
 };
 use crate::diagnostic::{Diagnostic, DiagnosticCode, Severity, sort_diagnostics};
 use crate::fonts::FontSet;
@@ -91,7 +93,7 @@ fn bind_value_with_images(
 
 fn layout_value(value: &Value, fonts: &FontSet) -> (BoundDocument, LayoutOutput) {
     let bound = bind_value(value, fonts);
-    let output = layout_document(&bound, fonts);
+    let output = layout_document(&bound, fonts).unwrap();
     assert_arena_invariants(&bound, &output);
     (bound, output)
 }
@@ -102,7 +104,7 @@ fn layout_value_with_images(
     images: &crate::images::ImageAssets,
 ) -> (BoundDocument, LayoutOutput) {
     let bound = bind_value_with_images(value, fonts, images);
-    let output = layout_document(&bound, fonts);
+    let output = layout_document(&bound, fonts).unwrap();
     assert_arena_invariants(&bound, &output);
     (bound, output)
 }
@@ -180,12 +182,55 @@ fn assert_arena_invariants(bound: &BoundDocument, output: &LayoutOutput) {
                 bound_node.id,
                 laid_out.kind
             ),
-            BoundNode::Grid(_) => assert!(
-                matches!(laid_out.kind, LaidOutNodeKind::Grid),
-                "node {} kind mismatch: expected Grid, got {:?}",
-                bound_node.id,
-                laid_out.kind
-            ),
+            BoundNode::Grid(grid) => {
+                let LaidOutNodeKind::Grid(ref laid_out_grid) = laid_out.kind else {
+                    panic!(
+                        "node {} kind mismatch: expected Grid, got {:?}",
+                        bound_node.id, laid_out.kind
+                    );
+                };
+                assert_eq!(laid_out_grid.col_widths.len(), grid.columns.len());
+                let expected_item_count = match &grid.items {
+                    ValidatedGridItems::Pinned(items) => items.len(),
+                    ValidatedGridItems::Auto(items) => items.len(),
+                };
+                assert_eq!(laid_out_grid.item_placements.len(), expected_item_count);
+                for &w in &laid_out_grid.col_widths {
+                    assert_no_neg_zero_pt(w);
+                }
+                match &laid_out_grid.rows {
+                    LaidOutGridRows::Explicit(heights) => {
+                        assert_eq!(
+                            Some(heights.len()),
+                            grid.rows.as_ref().map(Vec::len),
+                            "explicit grid row count mismatch on node {}",
+                            bound_node.id
+                        );
+                        for &h in heights {
+                            assert_no_neg_zero_pt(h);
+                        }
+                    }
+                    LaidOutGridRows::Implicit(map) => {
+                        assert!(
+                            grid.rows.is_none(),
+                            "implicit LaidOutGridRows on explicit grid node {}",
+                            bound_node.id
+                        );
+                        for &h in map.values() {
+                            assert_no_neg_zero_pt(h);
+                        }
+                    }
+                }
+                for placement in &laid_out_grid.item_placements {
+                    match placement {
+                        LaidOutGridItemPlacement::Placed { cell_size, .. } => {
+                            assert_no_neg_zero_pt(cell_size.width());
+                            assert_no_neg_zero_pt(cell_size.height());
+                        }
+                        LaidOutGridItemPlacement::OutOfBounds => {}
+                    }
+                }
+            }
             BoundNode::Layer(_) => assert!(
                 matches!(laid_out.kind, LaidOutNodeKind::Layer),
                 "node {} kind mismatch: expected Layer, got {:?}",
@@ -221,6 +266,18 @@ fn assert_arena_invariants(bound: &BoundDocument, output: &LayoutOutput) {
                 assert_no_neg_zero_pt(draw_rect.y());
                 assert_no_neg_zero_pt(draw_rect.width());
                 assert_no_neg_zero_pt(draw_rect.height());
+            }
+            BoundNode::Chart(_) => {
+                let LaidOutNodeKind::Chart(ref scene) = laid_out.kind else {
+                    panic!(
+                        "node {} kind mismatch: expected Chart, got {:?}",
+                        bound_node.id, laid_out.kind
+                    );
+                };
+                assert_no_neg_zero_pt(scene.plot_box.x());
+                assert_no_neg_zero_pt(scene.plot_box.y());
+                assert_no_neg_zero_pt(scene.plot_box.width());
+                assert_no_neg_zero_pt(scene.plot_box.height());
             }
             BoundNode::Rule(_) => assert!(
                 matches!(laid_out.kind, LaidOutNodeKind::Rule),
@@ -337,8 +394,8 @@ fn scenario_2_page_root_empty_pages_determinism_and_spatial_isolation() {
     };
 
     let bound_a = bind_value(&make_doc(700.0), &fonts);
-    let out_a1 = layout_document(&bound_a, &fonts);
-    let out_a2 = layout_document(&bound_a, &fonts);
+    let out_a1 = layout_document(&bound_a, &fonts).unwrap();
+    let out_a2 = layout_document(&bound_a, &fonts).unwrap();
     assert_arena_invariants(&bound_a, &out_a1);
 
     // Bit-for-bit determinism across repeated runs.
@@ -379,15 +436,12 @@ fn scenario_2_page_root_empty_pages_determinism_and_spatial_isolation() {
     assert_eq!(p4_diag.page, NonZeroU32::new(4));
     assert_eq!(p4_diag.page_id.as_deref(), Some("p-overflow"));
     assert_eq!(p4_diag.label.as_deref(), Some("overflow-root"));
-    assert_eq!(p4_diag.message, "vertical overflow by +88.0pt");
+    assert_eq!(p4_diag.message, "vertical overflow by +88pt");
 
     // Mutate page 4 to 800pt (changing its overflow to +188.0pt): pages 1–3 must be bit-for-bit identical.
     let (bound_b, out_b) = layout_value(&make_doc(800.0), &fonts);
     assert_eq!(out_b.diagnostics.len(), 1);
-    assert_eq!(
-        out_b.diagnostics[0].message,
-        "vertical overflow by +188.0pt"
-    );
+    assert_eq!(out_b.diagnostics[0].message, "vertical overflow by +188pt");
 
     for page_idx in 0..3 {
         assert_eq!(out_a1.layout.pages[page_idx], out_b.layout.pages[page_idx]);
@@ -777,17 +831,17 @@ fn scenario_3_box_border_box_insets_max_width_align_and_aspect() {
             (
                 Some("insets-overflow-box"),
                 DiagnosticCode::Overflow,
-                "horizontal overflow by +8.0pt"
+                "horizontal overflow by +8pt"
             ),
             (
                 Some("insets-overflow-box"),
                 DiagnosticCode::Overflow,
-                "vertical overflow by +5.0pt"
+                "vertical overflow by +5pt"
             ),
             (
                 Some("aspect-from-height"),
                 DiagnosticCode::Overflow,
-                "horizontal overflow by +20.0pt"
+                "horizontal overflow by +20pt"
             ),
             (
                 Some("aspect-unbounded-both"),
@@ -1111,12 +1165,12 @@ fn scenario_4_stack_and_row_auto_flex_gap_justify_and_core_law_4_stretch() {
             (
                 Some("row-auto-text-ov"),
                 DiagnosticCode::Overflow,
-                "horizontal overflow by +20.0pt"
+                "horizontal overflow by +20pt"
             ),
             (
                 Some("explicit-wider-than-stretch"),
                 DiagnosticCode::Overflow,
-                "horizontal overflow by +40.0pt"
+                "horizontal overflow by +40pt"
             ),
         ]
     );
@@ -1601,12 +1655,12 @@ fn scenario_6_rule_boundedness_and_sizing() {
             (
                 Some("thick-hrule-ov"),
                 DiagnosticCode::Overflow,
-                "vertical overflow by +3.0pt"
+                "vertical overflow by +3pt"
             ),
             (
                 Some("thick-vrule-ov"),
                 DiagnosticCode::Overflow,
-                "horizontal overflow by +4.0pt"
+                "horizontal overflow by +4pt"
             ),
             (
                 Some("unbounded-hrule"),
@@ -1839,7 +1893,7 @@ fn scenario_7_single_point_overflow_unbounded_recovery_missing_glyph_and_sorting
                 "pages[0].root.children[0].node.child",
                 "text-ov-plural",
                 DiagnosticCode::Overflow,
-                "vertical overflow by +30.0pt (~3 lines)"
+                "vertical overflow by +30pt (~3 lines)"
             ),
             (
                 1,
@@ -1847,7 +1901,7 @@ fn scenario_7_single_point_overflow_unbounded_recovery_missing_glyph_and_sorting
                 "pages[0].root.children[1].node.child",
                 "text-ov-singular",
                 DiagnosticCode::Overflow,
-                "vertical overflow by +8.0pt (~1 line)"
+                "vertical overflow by +8pt (~1 line)"
             ),
             (
                 1,
@@ -1855,7 +1909,7 @@ fn scenario_7_single_point_overflow_unbounded_recovery_missing_glyph_and_sorting
                 "pages[0].root.children[2].node.child",
                 "overflowing-stack",
                 DiagnosticCode::Overflow,
-                "vertical overflow by +20.0pt"
+                "vertical overflow by +20pt"
             ),
             (
                 1,
@@ -1863,7 +1917,7 @@ fn scenario_7_single_point_overflow_unbounded_recovery_missing_glyph_and_sorting
                 "pages[0].root.children[3].node.child",
                 "overflowing-row",
                 DiagnosticCode::Overflow,
-                "horizontal overflow by +25.0pt"
+                "horizontal overflow by +25pt"
             ),
             (
                 2,
@@ -1879,7 +1933,7 @@ fn scenario_7_single_point_overflow_unbounded_recovery_missing_glyph_and_sorting
                 "pages[1].root.children[0].node.children[0].node",
                 "missing-single-in-recovery",
                 DiagnosticCode::MissingGlyph,
-                "missing glyph U+4E16"
+                "missing glyph: U+4E16"
             ),
             (
                 2,
@@ -2081,22 +2135,22 @@ fn overflow_anchoring_flex_zero_budget_text_alignment_and_horizontal_text_overfl
             (
                 Some("centered-ov-child"),
                 DiagnosticCode::Overflow,
-                "horizontal overflow by +40.0pt"
+                "horizontal overflow by +40pt"
             ),
             (
                 Some("aspect-h-ov-child"),
                 DiagnosticCode::Overflow,
-                "vertical overflow by +40.0pt"
+                "vertical overflow by +40pt"
             ),
             (
                 Some("row-auto-starves-flex"),
                 DiagnosticCode::Overflow,
-                "horizontal overflow by +30.0pt"
+                "horizontal overflow by +30pt"
             ),
             (
                 Some("horiz-text-ov"),
                 DiagnosticCode::Overflow,
-                "horizontal overflow by +30.0pt"
+                "horizontal overflow by +30pt"
             ),
         ]
     );
@@ -2846,8 +2900,8 @@ fn s07_scenario_5_grid_diagnostics_recovery_and_sparse_rows() {
                     "rowSpan": 2,
                     "node": { "type": "box", "label": "owner-0" }
                 },
-                // 4: collides at (0,1) AND (1,1) with children[3], and claims (0,2), (1,2).
-                // Must emit ONLY ONE GRID_COLLISION citing (0, 1) and children[3].
+                // 4: collides at (col=1, row=0) AND (col=1, row=1) with children[3], and claims (col=2, row=0), (col=2, row=1).
+                // Must emit ONLY ONE GRID_COLLISION citing (col=1, row=0) and children[3].
                 {
                     "col": 1,
                     "row": 0,
@@ -2855,7 +2909,7 @@ fn s07_scenario_5_grid_diagnostics_recovery_and_sparse_rows() {
                     "rowSpan": 2,
                     "node": { "type": "box", "label": "collider-1" }
                 },
-                // 5: transitive collision at (1,2) with children[4].
+                // 5: transitive collision at (col=2, row=1) with children[4].
                 {
                     "col": 2,
                     "row": 1,
@@ -3259,22 +3313,26 @@ fn s07_scenario_5_grid_diagnostics_recovery_and_sparse_rows() {
     assert!(out.diagnostics[2].message.contains("2 rows"));
     assert!(out.diagnostics[2].message.contains("3 columns"));
 
-    assert!(out.diagnostics[3].message.contains("(0, 1)"));
-    assert!(out.diagnostics[3].message.contains("children[3]"));
-    assert!(out.diagnostics[4].message.contains("(1, 2)"));
-    assert!(out.diagnostics[4].message.contains("children[4]"));
+    assert_eq!(
+        out.diagnostics[3].message,
+        "grid item collides at cell (col=1, row=0) with children[3]"
+    );
+    assert_eq!(
+        out.diagnostics[4].message,
+        "grid item collides at cell (col=2, row=1) with children[4]"
+    );
 
     assert!(out.diagnostics[7].message.contains("horizontal"));
     assert!(out.diagnostics[7].message.contains("grid"));
     assert!(out.diagnostics[8].message.contains("vertical"));
     assert!(out.diagnostics[8].message.contains("grid"));
 
-    assert_eq!(out.diagnostics[9].message, "horizontal overflow by +30.0pt");
-    assert_eq!(out.diagnostics[10].message, "vertical overflow by +30.0pt");
+    assert_eq!(out.diagnostics[9].message, "horizontal overflow by +30pt");
+    assert_eq!(out.diagnostics[10].message, "vertical overflow by +30pt");
     assert!(
         out.diagnostics[11]
             .message
-            .contains("vertical overflow by +9999550.0pt"),
+            .contains("vertical overflow by +9999550pt"),
         "actual message: {}",
         out.diagnostics[11].message
     );
@@ -3552,25 +3610,25 @@ fn s08_scenario_3_layer_bounded_positioning_alignment_insets_core_law_4_and_over
                 3,
                 DiagnosticCode::Overflow,
                 Some("overflow-layer"),
-                "horizontal overflow by +40.0pt (children[1].inset)",
+                "horizontal overflow by +40pt (children[1].inset)",
             ),
             (
                 3,
                 DiagnosticCode::Overflow,
                 Some("overflow-layer"),
-                "vertical overflow by +25.0pt (children[1].inset)",
+                "vertical overflow by +25pt (children[1].inset)",
             ),
             (
                 3,
                 DiagnosticCode::Overflow,
                 Some("oversized-child"),
-                "horizontal overflow by +30.0pt",
+                "horizontal overflow by +30pt",
             ),
             (
                 3,
                 DiagnosticCode::Overflow,
                 Some("oversized-child"),
-                "vertical overflow by +15.0pt",
+                "vertical overflow by +15pt",
             ),
         ]
     );
@@ -4339,23 +4397,26 @@ fn s09_scenario_4_list_overflow_and_deduplicated_missing_glyphs() {
         w_10 > w_11 && w_11 > 8.0 && w_10 > w_9,
         "expected width(\"10.\")={w_10} > width(\"11.\")={w_11} > 8.0 and > width(\"9.\")={w_9}"
     );
-    let expected_gutter_excess = (f64::from(w_10) - 8.0) as f32;
-    let last_item_excess = (f64::from(w_11) - 8.0) as f32;
+    let expected_gutter_excess = f64::from(w_10) - 8.0;
+    let last_item_excess = f64::from(w_11) - 8.0;
     assert_ne!(
-        format!("{expected_gutter_excess:.1}"),
-        format!("{last_item_excess:.1}"),
+        crate::geometry::format_pt_f64(expected_gutter_excess),
+        crate::geometry::format_pt_f64(last_item_excess),
         "formatted 10. excess must differ from 11. excess to falsify last-item overwrite"
     );
     assert_eq!(
         p1_diags[0].message,
-        format!("horizontal overflow by +{expected_gutter_excess:.1}pt (marker exceeds indent)")
+        format!(
+            "horizontal overflow by +{}pt (marker exceeds indent)",
+            crate::geometry::format_pt_f64(expected_gutter_excess)
+        )
     );
 
     assert_eq!(p1_diags[1].code, DiagnosticCode::Overflow);
     assert_eq!(p1_diags[1].label.as_deref(), Some("dash-gutter"));
     assert_eq!(
         p1_diags[1].message,
-        "horizontal overflow by +6.0pt (marker exceeds indent)"
+        "horizontal overflow by +6pt (marker exceeds indent)"
     );
 
     // Page 2 (index 1): outer horizontal overflow AND outer vertical overflow (NO `(~N lines)` suffix!).
@@ -4373,21 +4434,23 @@ fn s09_scenario_4_list_overflow_and_deduplicated_missing_glyphs() {
     );
     assert_eq!(p2_diags[0].ast_path.as_deref(), Some("pages[1].root.child"));
     let bounded_node = node_by_label(&bound, &out, "bounded-overflow");
-    let expected_outer_h_excess =
-        (f64::from(bounded_node.content_size.width().get()) - 80.0) as f32;
+    let expected_outer_h_excess = f64::from(bounded_node.content_size.width().get()) - 80.0;
     assert!(
         expected_outer_h_excess > 0.0,
         "expected positive outer horizontal excess, got {expected_outer_h_excess}"
     );
     assert_eq!(
         p2_diags[0].message,
-        format!("horizontal overflow by +{expected_outer_h_excess:.1}pt")
+        format!(
+            "horizontal overflow by +{}pt",
+            crate::geometry::format_pt_f64(expected_outer_h_excess)
+        )
     );
 
     assert_eq!(p2_diags[1].code, DiagnosticCode::Overflow);
     assert_eq!(p2_diags[1].label.as_deref(), Some("bounded-overflow"));
     // Height = 14 + 4 + 14 + 4 + 14 = 50pt > 35pt -> +15.0pt, NO `(~N lines)` suffix!
-    assert_eq!(p2_diags[1].message, "vertical overflow by +15.0pt");
+    assert_eq!(p2_diags[1].message, "vertical overflow by +15pt");
 
     // Page 3 (index 2): ONE deduplicated MISSING_GLYPH in DFS marker-then-body order truncated after 8.
     // Unique CJK codepoints in DFS marker-then-body order:
@@ -4442,11 +4505,6 @@ fn s09_extreme_f32_list_overflow_preserves_f64_excess_and_diagnostics() {
     let max_f32 = f32::MAX;
     let bound_3e38 = 3.0e38_f32;
     let step_2e38 = 2.0e38_f32;
-    let expected_1e38 = Pt::non_negative(
-        "expected_excess",
-        (f64::from(step_2e38) * 2.0 - f64::from(bound_3e38)) as f32,
-    )
-    .unwrap();
 
     let doc = base_doc(
         max_f32,
@@ -4522,15 +4580,22 @@ fn s09_extreme_f32_list_overflow_preserves_f64_excess_and_diagnostics() {
     );
     assert_eq!(
         p1_diags[0].message,
-        format!("horizontal overflow by +{:.1}pt", max_f32)
+        format!(
+            "horizontal overflow by +{}pt",
+            crate::geometry::format_pt_f64(f64::from(max_f32))
+        )
     );
     assert_eq!(p1_diags[1].code, DiagnosticCode::Overflow);
     assert_eq!(
         p1_diags[1].message,
-        format!("vertical overflow by +{:.1}pt", max_f32)
+        format!(
+            "vertical overflow by +{}pt",
+            crate::geometry::format_pt_f64(f64::from(max_f32))
+        )
     );
 
     // Page 2: 3.0e38 bounds with 4.0e38 list extents MUST report exact 1.0e38 excess (not f32::MAX - 3.0e38).
+    let expected_1e38_f64 = f64::from(step_2e38) * 2.0 - f64::from(bound_3e38);
     let p2_diags: Vec<&Diagnostic> = out
         .diagnostics
         .iter()
@@ -4548,12 +4613,18 @@ fn s09_extreme_f32_list_overflow_preserves_f64_excess_and_diagnostics() {
     );
     assert_eq!(
         p2_diags[0].message,
-        format!("horizontal overflow by +{:.1}pt", expected_1e38.get())
+        format!(
+            "horizontal overflow by +{}pt",
+            crate::geometry::format_pt_f64(expected_1e38_f64)
+        )
     );
     assert_eq!(p2_diags[1].code, DiagnosticCode::Overflow);
     assert_eq!(
         p2_diags[1].message,
-        format!("vertical overflow by +{:.1}pt", expected_1e38.get())
+        format!(
+            "vertical overflow by +{}pt",
+            crate::geometry::format_pt_f64(expected_1e38_f64)
+        )
     );
 }
 
@@ -5353,4 +5424,854 @@ fn s12_scenario_3_table_diagnostics_unbounded_overflow_missing_glyph_and_spatial
     assert_eq!(sibling_a.rect, sibling_b.rect);
     assert_eq!(sibling_a.content_size, sibling_b.content_size);
     assert_eq!(sibling_a.kind, sibling_b.kind);
+}
+
+#[test]
+fn grid_layout_metadata_records_tracks_and_auto_pinned_oob_sparse_placements() {
+    let fonts = default_latin_fonts();
+    let doc = base_doc(
+        500.0,
+        400.0,
+        json!([
+            {
+                "type": "page",
+                "id": "pinned-explicit",
+                "root": {
+                    "type": "grid",
+                    "label": "explicit-grid",
+                    "columns": [
+                        { "type": "pt", "value": 100.0 },
+                        { "type": "fr", "weight": 1.0 },
+                        { "type": "fr", "weight": 2.0 }
+                    ],
+                    "rows": [
+                        { "type": "auto" },
+                        { "type": "pt", "value": 50.0 },
+                        { "type": "fr", "weight": 1.0 }
+                    ],
+                    "colGap": 10.0,
+                    "rowGap": 20.0,
+                    "align": "stretch",
+                    "valign": "stretch",
+                    "children": [
+                        {
+                            "col": 0,
+                            "row": 0,
+                            "colSpan": 3,
+                            "rowSpan": 1,
+                            "node": { "type": "box", "height": 30.0 }
+                        },
+                        {
+                            "col": 1,
+                            "row": 1,
+                            "colSpan": 2,
+                            "rowSpan": 2,
+                            "node": { "type": "box" }
+                        },
+                        {
+                            "col": 3,
+                            "row": 0,
+                            "colSpan": 1,
+                            "rowSpan": 1,
+                            "node": { "type": "box", "width": 10.0, "height": 10.0 }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "auto-wrapped",
+                "root": {
+                    "type": "grid",
+                    "label": "auto-grid",
+                    "columns": [
+                        { "type": "fr", "weight": 1.0 },
+                        { "type": "fr", "weight": 1.0 }
+                    ],
+                    "rows": [
+                        { "type": "pt", "value": 40.0 },
+                        { "type": "pt", "value": 60.0 }
+                    ],
+                    "children": [
+                        { "colSpan": 1, "node": { "type": "box", "height": 20.0 } },
+                        { "colSpan": 2, "node": { "type": "box", "height": 20.0 } },
+                        { "colSpan": 1, "node": { "type": "box", "height": 20.0 } }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "sparse-implicit",
+                "root": {
+                    "type": "grid",
+                    "label": "sparse-grid",
+                    "columns": [
+                        { "type": "pt", "value": 120.0 },
+                        { "type": "pt", "value": 180.0 }
+                    ],
+                    "children": [
+                        {
+                            "col": 0,
+                            "row": 0,
+                            "node": { "type": "box", "height": 25.0 }
+                        },
+                        {
+                            "col": 1,
+                            "row": 1000,
+                            "node": { "type": "box", "height": 42.0 }
+                        },
+                        {
+                            "col": 2,
+                            "row": 5,
+                            "node": { "type": "box", "height": 10.0 }
+                        }
+                    ]
+                }
+            }
+        ]),
+    );
+
+    let (bound, out) = layout_value(&doc, &fonts);
+
+    // 1. Explicit grid: col widths [100, 126.6667, 253.3333] (remaining = 500 - 100 - 20 = 380 -> 1/3 & 2/3),
+    // row heights [30, 50, 280] (remaining = 400 - 30 - 50 - 40 = 280).
+    let explicit_node = node_by_label(&bound, &out, "explicit-grid");
+    let LaidOutNodeKind::Grid(ref explicit) = explicit_node.kind else {
+        panic!("expected Grid");
+    };
+    assert_eq!(explicit.col_widths.len(), 3);
+    assert_eq!(explicit.col_widths[0], pt(100.0));
+    assert!((explicit.col_widths[1].get() - (380.0 / 3.0)).abs() < 0.01);
+    assert!((explicit.col_widths[2].get() - (760.0 / 3.0)).abs() < 0.01);
+    assert_eq!(
+        explicit.rows,
+        LaidOutGridRows::Explicit(vec![pt(30.0), pt(50.0), pt(280.0)])
+    );
+    assert_eq!(explicit.item_placements.len(), 3);
+    assert_eq!(
+        explicit.item_placements[0],
+        LaidOutGridItemPlacement::Placed {
+            col: 0,
+            row: 0,
+            col_span: 3,
+            row_span: 1,
+            cell_size: size(500.0, 30.0),
+        }
+    );
+    match explicit.item_placements[1] {
+        LaidOutGridItemPlacement::Placed {
+            col,
+            row,
+            col_span,
+            row_span,
+            cell_size,
+        } => {
+            assert_eq!((col, row, col_span, row_span), (1, 1, 2, 2));
+            // Spans col 1 + gap(10) + col 2 = 390pt; row 1 (50) + gap(20) + row 2 (280) = 350pt.
+            assert!((cell_size.width().get() - 390.0).abs() < 0.01);
+            assert_eq!(cell_size.height(), pt(350.0));
+        }
+        LaidOutGridItemPlacement::OutOfBounds => panic!("expected Placed for item 1"),
+    }
+    assert_eq!(
+        explicit.item_placements[2],
+        LaidOutGridItemPlacement::OutOfBounds
+    );
+
+    // 2. Auto-placed grid: item 0 at (0,0 1x1), item 1 wraps to (0,1 2x1), item 2 wraps to row 2 -> OutOfBounds.
+    let auto_node = node_by_label(&bound, &out, "auto-grid");
+    let LaidOutNodeKind::Grid(ref auto_grid) = auto_node.kind else {
+        panic!("expected Grid");
+    };
+    assert_eq!(auto_grid.col_widths, vec![pt(250.0), pt(250.0)]);
+    assert_eq!(
+        auto_grid.rows,
+        LaidOutGridRows::Explicit(vec![pt(40.0), pt(60.0)])
+    );
+    assert_eq!(
+        auto_grid.item_placements,
+        vec![
+            LaidOutGridItemPlacement::Placed {
+                col: 0,
+                row: 0,
+                col_span: 1,
+                row_span: 1,
+                cell_size: size(250.0, 40.0),
+            },
+            LaidOutGridItemPlacement::Placed {
+                col: 0,
+                row: 1,
+                col_span: 2,
+                row_span: 1,
+                cell_size: size(500.0, 60.0),
+            },
+            LaidOutGridItemPlacement::OutOfBounds,
+        ]
+    );
+
+    // 3. Sparse pinned implicit grid: only populated rows {0: 25, 1000: 42} stored (no dense allocation).
+    let sparse_node = node_by_label(&bound, &out, "sparse-grid");
+    let LaidOutNodeKind::Grid(ref sparse) = sparse_node.kind else {
+        panic!("expected Grid");
+    };
+    assert_eq!(sparse.col_widths, vec![pt(120.0), pt(180.0)]);
+    let mut expected_rows = BTreeMap::new();
+    expected_rows.insert(0, pt(25.0));
+    expected_rows.insert(1000, pt(42.0));
+    assert_eq!(sparse.rows, LaidOutGridRows::Implicit(expected_rows));
+    assert_eq!(
+        sparse.item_placements,
+        vec![
+            LaidOutGridItemPlacement::Placed {
+                col: 0,
+                row: 0,
+                col_span: 1,
+                row_span: 1,
+                cell_size: size(120.0, 25.0),
+            },
+            LaidOutGridItemPlacement::Placed {
+                col: 1,
+                row: 1000,
+                col_span: 1,
+                row_span: 1,
+                cell_size: size(180.0, 42.0),
+            },
+            LaidOutGridItemPlacement::OutOfBounds,
+        ]
+    );
+}
+
+fn chart_theme_value() -> Value {
+    json!({
+        "fontRole": "sans",
+        "series": ["accent", "#10b981"],
+        "actualColor": "accent",
+        "forecastColor": "#93c5fd",
+        "axisColor": "border",
+        "gridColor": "#e2e8f0",
+        "labelColor": "ink",
+        "mutedLabelColor": "#475569",
+        "forecastZoneFill": "#f1f5f9b4",
+        "legendCardFill": "#ffffffeb",
+        "legendCardBorder": "border",
+        "calloutFill": "bg",
+        "referenceLineColor": "#64748b",
+        "markerHaloColor": "bg",
+        "compactThresholds": { "narrowWidth": 300.0, "shortHeight": 190.0 },
+        "minPlotSize": { "width": 80.0, "height": 50.0 },
+        "typography": {
+            "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+            "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+        }
+    })
+}
+
+fn chart_base_doc(default_w: f32, default_h: f32, pages: Value) -> Value {
+    let mut doc = base_doc(default_w, default_h, pages);
+    doc["themes"]["light"]["chart"] = chart_theme_value();
+    doc
+}
+
+#[test]
+fn s20_scenario_5_pass3_chart_boundedness_too_small_collisions_and_missing_glyph_block_pdf() {
+    let fonts = default_latin_fonts();
+    let images = crate::images::ImageAssets::new();
+    let sample_chart = |label: &str| {
+        json!({
+            "type": "chart",
+            "label": label,
+            "spec": {
+                "type": "timelineBars",
+                "categories": ["FY22", "FY23", "FY24E"],
+                "values": [120.0, 150.0, 190.0],
+                "forecastStart": 2,
+                "valueFmt": "${:.0f}M"
+            }
+        })
+    };
+
+    // (a) Unbounded `chart` inside `stack` (Vertical), `row` (Horizontal), and `row` inside `stack` (Both):
+    // must emit UNBOUNDED_SIZE without cascading CHART_TOO_SMALL, recover unbounded axis to 0pt, and block emit_pdf.
+    let unbounded_doc = chart_base_doc(
+        400.0,
+        300.0,
+        json!([
+            {
+                "type": "page",
+                "id": "unbounded-v",
+                "root": {
+                    "type": "stack",
+                    "children": [{ "node": sample_chart("chart-v") }]
+                }
+            },
+            {
+                "type": "page",
+                "id": "unbounded-h",
+                "root": {
+                    "type": "row",
+                    "children": [{ "node": sample_chart("chart-h") }]
+                }
+            },
+            {
+                "type": "page",
+                "id": "unbounded-both",
+                "root": {
+                    "type": "stack",
+                    "children": [{
+                        "node": {
+                            "type": "row",
+                            "children": [{ "node": sample_chart("chart-both") }]
+                        }
+                    }]
+                }
+            }
+        ]),
+    );
+    let (bound_u, out_u) = layout_value(&unbounded_doc, &fonts);
+    assert!(
+        !out_u
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::ChartTooSmall),
+        "UNBOUNDED_SIZE chart must NOT cascade CHART_TOO_SMALL: {:?}",
+        out_u.diagnostics
+    );
+    let u_diags: Vec<&Diagnostic> = out_u
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == DiagnosticCode::UnboundedSize)
+        .collect();
+    assert_eq!(
+        u_diags.len(),
+        3,
+        "expected 3 UNBOUNDED_SIZE diagnostics: {u_diags:?}"
+    );
+    assert!(u_diags[0].message.contains("vertical"));
+    assert!(u_diags[1].message.contains("horizontal"));
+    assert!(u_diags[2].message.contains("both"));
+
+    let v_node = node_by_label(&bound_u, &out_u, "chart-v");
+    assert_eq!(v_node.rect.width(), pt(400.0));
+    assert_eq!(v_node.rect.height(), Pt::ZERO);
+    assert!(matches!(v_node.kind, LaidOutNodeKind::Chart(ref s) if s.primitives.is_empty()));
+
+    let h_node = node_by_label(&bound_u, &out_u, "chart-h");
+    assert_eq!(h_node.rect.width(), Pt::ZERO);
+    assert_eq!(h_node.rect.height(), pt(300.0));
+    assert!(matches!(h_node.kind, LaidOutNodeKind::Chart(ref s) if s.primitives.is_empty()));
+
+    let both_node = node_by_label(&bound_u, &out_u, "chart-both");
+    assert_eq!(both_node.rect.width(), Pt::ZERO);
+    assert_eq!(both_node.rect.height(), Pt::ZERO);
+    assert!(matches!(both_node.kind, LaidOutNodeKind::Chart(ref s) if s.primitives.is_empty()));
+
+    let compiled_u = crate::compile(
+        &serde_json::to_string(&unbounded_doc).unwrap(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    assert!(matches!(
+        compiled_u.emit_pdf(),
+        Err(crate::error::F10Error::EmitBlocked { error_count }) if error_count.get() == 3
+    ));
+
+    // (b) Bounded chart slot too small for `minPlotSize` (80x50pt) -> CHART_TOO_SMALL + EmitBlocked.
+    let small_doc = chart_base_doc(
+        400.0,
+        300.0,
+        json!([{
+            "type": "page",
+            "root": {
+                "type": "box",
+                "width": 95.0,
+                "height": 65.0,
+                "child": sample_chart("tiny-chart")
+            }
+        }]),
+    );
+    let (_, out_s) = layout_value(&small_doc, &fonts);
+    assert_eq!(out_s.diagnostics.len(), 1);
+    assert_eq!(out_s.diagnostics[0].code, DiagnosticCode::ChartTooSmall);
+    assert_eq!(out_s.diagnostics[0].severity, Severity::Error);
+    assert!(
+        out_s.diagnostics[0]
+            .message
+            .contains("below minimum 80x50pt"),
+        "unexpected CHART_TOO_SMALL message: {}",
+        out_s.diagnostics[0].message
+    );
+    let compiled_s =
+        crate::compile(&serde_json::to_string(&small_doc).unwrap(), &fonts, &images).unwrap();
+    assert!(matches!(
+        compiled_s.emit_pdf(),
+        Err(crate::error::F10Error::EmitBlocked { error_count }) if error_count.get() == 1
+    ));
+
+    // (c) Narrow chart overlapping adjacent value labels AND corner `upperRight` legend card collision ->
+    // each emits one deterministic CHART_LABEL_COLLISION (Severity::Error) and blocks emit_pdf.
+    let collision_doc = chart_base_doc(
+        400.0,
+        300.0,
+        json!([
+            {
+                "type": "page",
+                "id": "adj-collision",
+                "root": {
+                    "type": "box",
+                    "width": 180.0,
+                    "height": 160.0,
+                    "child": {
+                        "type": "chart",
+                        "label": "crowded-bars",
+                        "spec": {
+                            "type": "timelineBars",
+                            "categories": ["A", "B", "C", "D", "E", "F", "G", "H"],
+                            "values": [123456.0, 123456.0, 123456.0, 123456.0, 123456.0, 123456.0, 123456.0, 123456.0],
+                            "valueFmt": "${:,.2f}",
+                            "legendLoc": "none"
+                        }
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "legend-collision",
+                "root": {
+                    "type": "box",
+                    "width": 240.0,
+                    "height": 160.0,
+                    "child": {
+                        "type": "chart",
+                        "label": "legend-overlap",
+                        "spec": {
+                            "type": "timelineBars",
+                            "categories": ["Q1", "Q2"],
+                            "values": [10.0, 88.0],
+                            "forecastStart": 1,
+                            "actualLabel": "Actual Series",
+                            "forecastLabel": "Forecast Series",
+                            "valueFmt": "${:.0f}M",
+                            "yLim": { "min": 0.0, "max": 100.0 },
+                            "legendLoc": "upperRight"
+                        }
+                    }
+                }
+            }
+        ]),
+    );
+    let (_, out_c) = layout_value(&collision_doc, &fonts);
+    assert_eq!(out_c.diagnostics.len(), 2, "got {:?}", out_c.diagnostics);
+    for d in &out_c.diagnostics {
+        assert_eq!(d.code, DiagnosticCode::ChartLabelCollision);
+        assert_eq!(d.severity, Severity::Error);
+    }
+    let compiled_c = crate::compile(
+        &serde_json::to_string(&collision_doc).unwrap(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    assert!(matches!(
+        compiled_c.emit_pdf(),
+        Err(crate::error::F10Error::EmitBlocked { error_count }) if error_count.get() == 2
+    ));
+
+    // (d) Unmapped CJK characters across categories/valueFmt/axisLabel under Latin-only font ->
+    // deduplicated MISSING_GLYPH (Severity::Error) blocking emit_pdf.
+    let missing_glyph_doc = chart_base_doc(
+        420.0,
+        240.0,
+        json!([{
+            "type": "page",
+            "root": {
+                "type": "chart",
+                "label": "cjk-missing",
+                "spec": {
+                    "type": "timelineBars",
+                    "categories": ["中文", "中文"],
+                    "values": [10.0, 20.0],
+                    "axisLabel": "收入",
+                    "valueFmt": "{:.0f}元",
+                    "legendLoc": "none"
+                }
+            }
+        }]),
+    );
+    let (_, out_mg) = layout_value(&missing_glyph_doc, &fonts);
+    assert_eq!(out_mg.diagnostics.len(), 1, "got {:?}", out_mg.diagnostics);
+    assert_eq!(out_mg.diagnostics[0].code, DiagnosticCode::MissingGlyph);
+    assert_eq!(out_mg.diagnostics[0].severity, Severity::Error);
+    assert!(
+        out_mg.diagnostics[0].message.starts_with("missing glyphs:"),
+        "expected deduplicated missing glyphs message, got `{}`",
+        out_mg.diagnostics[0].message
+    );
+    for codepoint in ["U+4E2D", "U+6587", "U+6536", "U+5165", "U+5143"] {
+        assert_eq!(
+            out_mg.diagnostics[0].message.matches(codepoint).count(),
+            1,
+            "expected deduplicated `{codepoint}` once in `{}`",
+            out_mg.diagnostics[0].message
+        );
+    }
+    let compiled_mg = crate::compile(
+        &serde_json::to_string(&missing_glyph_doc).unwrap(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    assert!(matches!(
+        compiled_mg.emit_pdf(),
+        Err(crate::error::F10Error::EmitBlocked { error_count }) if error_count.get() == 1
+    ));
+}
+
+#[test]
+fn s20_regression_pass3_chart_error_propagates_invalid_chart_instead_of_swallowing() {
+    let fonts = default_latin_fonts();
+    let doc = chart_base_doc(
+        400.0,
+        300.0,
+        json!([{
+            "type": "page",
+            "root": {
+                "type": "box",
+                "child": {
+                    "type": "chart",
+                    "label": "broken-chart",
+                    "spec": {
+                        "type": "timelineBars",
+                        "categories": ["FY22", "FY23"],
+                        "values": [10.0, 20.0]
+                    }
+                }
+            }
+        }]),
+    );
+
+    // Mutate the bound chart node to force an internal `ChartError` in `render_chart` during Pass 3.
+    let mut bound = bind_value(&doc, &fonts);
+    let BoundNode::Chart(ref mut bound_chart) = bound.nodes_mut()[1].kind else {
+        panic!("expected BoundNode::Chart at node 1");
+    };
+    let crate::charts::ChartRenderSpec::TimelineBars(ref mut tb) = bound_chart.spec else {
+        panic!("expected ChartRenderSpec::TimelineBars");
+    };
+    tb.values.pop();
+
+    let err = layout_document(&bound, &fonts).unwrap_err();
+    assert_eq!(err.code(), crate::error::ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.child"));
+    assert!(matches!(err, crate::error::F10Error::InvalidChart { .. }));
+}
+
+#[test]
+fn overflow_f64_rounding_parity_integer_and_sub_tenth_delta() {
+    let fonts = default_latin_fonts();
+    let images = crate::images::ImageAssets::new();
+    let doc = json!({
+        "defaultPageSize": { "width": 300.0, "height": 200.0 },
+        "themes": {
+            "light": {
+                "colors": { "ink": "#111111", "bg": "#ffffff" },
+                "fonts": { "sans": ["Instrument Sans"] },
+                "textStyles": {
+                    "tight": {
+                        "fontRole": "sans",
+                        "size": 10.0,
+                        "weight": 400,
+                        "leading": 14.75,
+                        "color": "ink"
+                    },
+                    "body": {
+                        "fontRole": "sans",
+                        "size": 10.0,
+                        "weight": 400,
+                        "leading": 12.0,
+                        "color": "ink"
+                    }
+                },
+                "tableStyles": {
+                    "basic": {
+                        "cellPadding": { "top": 0.0, "right": 2.0, "bottom": 0.0, "left": 2.0 },
+                        "textStyle": "body"
+                    }
+                }
+            }
+        },
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "p-parity",
+                "root": {
+                    "type": "stack",
+                    "children": [
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 200.0,
+                                "height": 32.8,
+                                "child": {
+                                    "type": "text",
+                                    "label": "err-text-v-overflow",
+                                    "textStyle": "tight",
+                                    "runs": [{ "type": "text", "text": "L1\nL2\nL3\nL4\nL5\nL6\nL7" }]
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 100.0,
+                                "height": 20.0,
+                                "child": {
+                                    "type": "box",
+                                    "label": "int-overflow",
+                                    "width": 100.0,
+                                    "height": 35.0
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 100.0,
+                                "height": 10.0,
+                                "child": {
+                                    "type": "box",
+                                    "label": "tiny-overflow",
+                                    "width": 100.0,
+                                    "height": 10.02
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 100.0,
+                                "height": 100.0,
+                                "child": {
+                                    "type": "stack",
+                                    "label": "sub-ulp-overflow",
+                                    "children": [
+                                        { "node": { "type": "box", "height": 100.0 } },
+                                        { "node": { "type": "box", "height": 0.000001 } }
+                                    ]
+                                }
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "p-primitives",
+                "root": {
+                    "type": "stack",
+                    "children": [
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 50.0,
+                                "height": 20.0,
+                                "child": {
+                                    "type": "layer",
+                                    "label": "tiny-layer",
+                                    "children": [
+                                        {
+                                            "inset": { "top": 0.0, "right": 25.02, "bottom": 0.0, "left": 25.0 },
+                                            "node": { "type": "box" }
+                                        }
+                                    ]
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 200.0,
+                                "height": 20.0,
+                                "child": {
+                                    "type": "list",
+                                    "label": "tiny-list-gutter",
+                                    "textStyle": "body",
+                                    "marker": { "type": "square", "size": 4.02 },
+                                    "indent": 4.0,
+                                    "subIndent": 0.0,
+                                    "items": [{ "runs": [{ "type": "text", "text": "A" }] }]
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 200.0,
+                                "height": 11.98,
+                                "child": {
+                                    "type": "list",
+                                    "label": "tiny-list-outer",
+                                    "textStyle": "body",
+                                    "marker": { "type": "square", "size": 3.0 },
+                                    "indent": 6.0,
+                                    "subIndent": 0.0,
+                                    "items": [{ "runs": [{ "type": "text", "text": "A" }] }]
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 100.0,
+                                "height": 20.0,
+                                "child": {
+                                    "type": "table",
+                                    "label": "tiny-track-table",
+                                    "tableStyle": "basic",
+                                    "columns": [
+                                        { "width": { "type": "pt", "value": 50.0 } },
+                                        { "width": { "type": "pt", "value": 50.02 } }
+                                    ],
+                                    "rows": [
+                                        {
+                                            "kind": "data",
+                                            "cells": [
+                                                { "runs": [{ "type": "text", "text": "A" }] },
+                                                { "runs": [{ "type": "text", "text": "B" }] }
+                                            ]
+                                        }
+                                    ]
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 100.0,
+                                "height": 20.0,
+                                "child": {
+                                    "type": "grid",
+                                    "label": "half-tenth-grid",
+                                    "columns": [
+                                        { "type": "pt", "value": 103.25 }
+                                    ],
+                                    "rows": [
+                                        { "type": "pt", "value": 20.02 }
+                                    ],
+                                    "children": []
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 100.0,
+                                "height": 20.0,
+                                "child": {
+                                    "type": "rule",
+                                    "label": "tiny-rule",
+                                    "direction": "horizontal",
+                                    "weight": 20.02,
+                                    "color": "ink"
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 205.0,
+                                "height": 11.98,
+                                "child": {
+                                    "type": "table",
+                                    "label": "narrow-col-table",
+                                    "tableStyle": "basic",
+                                    "columns": [
+                                        { "width": { "type": "pt", "value": 10.0 } },
+                                        { "width": { "type": "pt", "value": 200.0 } }
+                                    ],
+                                    "rows": [
+                                        {
+                                            "kind": "data",
+                                            "cells": [
+                                                { "runs": [], "indent": 16.25 },
+                                                { "runs": [{ "type": "text", "text": "ok" }] }
+                                            ]
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    ]
+                }
+            }
+        ]
+    });
+
+    let compiled = crate::compile(&serde_json::to_string(&doc).unwrap(), &fonts, &images).unwrap();
+    let msg_of = |label: &str| -> Vec<&str> {
+        compiled
+            .diagnostics()
+            .iter()
+            .filter(|d| d.label.as_deref() == Some(label))
+            .map(|d| d.message.as_str())
+            .collect()
+    };
+
+    // Scenario 1: 103.25 - 32.8 in f64 rounds half-away-from-zero to +70.5pt (not f32 +70.4pt).
+    assert_eq!(
+        msg_of("err-text-v-overflow"),
+        vec!["vertical overflow by +70.5pt (~5 lines)"]
+    );
+    let md = compiled
+        .to_markdown(
+            crate::MarkdownView::Layout,
+            &crate::MarkdownOptions::default(),
+        )
+        .unwrap();
+    assert!(
+        md.contains("`err-text-v-overflow`") && md.contains("| overflow: +70.5pt v"),
+        "expected +70.5pt parity in layout markdown:\n{md}"
+    );
+    assert_eq!(msg_of("int-overflow"), vec!["vertical overflow by +15pt"]);
+    assert_eq!(msg_of("tiny-overflow"), vec!["vertical overflow by <0.1pt"]);
+    assert_eq!(
+        msg_of("sub-ulp-overflow"),
+        vec!["vertical overflow by <0.1pt"]
+    );
+
+    // Scenario 2: uniform format across layer, list, grid, rule, and narrow-col table.
+    assert_eq!(
+        msg_of("tiny-layer"),
+        vec!["horizontal overflow by <0.1pt (children[0].inset)"]
+    );
+    assert_eq!(
+        msg_of("tiny-list-gutter"),
+        vec!["horizontal overflow by <0.1pt (marker exceeds indent)"]
+    );
+    assert_eq!(
+        msg_of("tiny-list-outer"),
+        vec!["vertical overflow by <0.1pt"]
+    );
+    assert_eq!(
+        msg_of("tiny-track-table"),
+        vec!["horizontal overflow by <0.1pt"]
+    );
+    assert_eq!(
+        msg_of("half-tenth-grid"),
+        vec![
+            "horizontal overflow by +3.3pt",
+            "vertical overflow by <0.1pt",
+        ]
+    );
+    assert_eq!(msg_of("tiny-rule"), vec!["vertical overflow by <0.1pt"]);
+    // `0 < table_excess (5.0pt) < worst_cell_excess (20.25 - 10.0 = 10.25pt)`:
+    // falsifies both outer_w masking (+5pt) and banker's rounding (+10.2pt).
+    assert_eq!(
+        msg_of("narrow-col-table"),
+        vec![
+            "horizontal overflow by +10.3pt",
+            "vertical overflow by <0.1pt",
+        ]
+    );
 }

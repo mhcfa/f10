@@ -1,0 +1,74 @@
+/**
+ * Checked-in browser-safe TypeScript contract for `crates/f10-wasm` (`#f10-wasm`).
+ *
+ * Keeps `tsconfig.build.json` (`"types": []`, no DOM globals) and clean checkouts before
+ * `pnpm run build:wasm` free of `any` and DOM-only types.
+ */
+
+export interface WasmContractResponseLike {
+  readonly ok: boolean;
+  readonly status: number;
+  readonly statusText: string;
+  readonly url: string;
+  arrayBuffer(): Promise<ArrayBuffer>;
+}
+
+export interface WasmContractUrlLike {
+  readonly href: string;
+  toString(): string;
+}
+
+export type WasmContractSyncInitInput = ArrayBuffer | ArrayBufferView;
+
+export type WasmContractInitInput =
+  | string
+  | WasmContractUrlLike
+  | WasmContractResponseLike
+  | WasmContractSyncInitInput;
+
+export class CompiledDocument implements Disposable {
+  private constructor();
+  free(): void;
+  [Symbol.dispose](): void;
+  diagnostics(): string;
+  emitDebugPdf(optionsJson?: string | null): Uint8Array;
+  emitPdf(): Uint8Array;
+  summary(): string;
+  toMarkdown(view: string, optionsJson?: string | null): string;
+}
+
+export class FontSet implements Disposable {
+  constructor();
+  free(): void;
+  [Symbol.dispose](): void;
+  blobCount(): number;
+  faceCount(): number;
+  faces(): string;
+  familyNames(): string[];
+  hasFamily(name: string): boolean;
+  register(bytes: Uint8Array): string;
+  static readonly withBundledLatin?: () => FontSet;
+}
+
+export class ImageAssets implements Disposable {
+  constructor();
+  free(): void;
+  [Symbol.dispose](): void;
+  containsKey(key: string): boolean;
+  insert(key: string, bytes: Uint8Array): void;
+  isEmpty(): boolean;
+  keys(): string[];
+  len(): number;
+}
+
+export function compile(specJson: string, fonts: FontSet, images: ImageAssets): CompiledDocument;
+
+export function hasBundledFonts(): boolean;
+
+export function hasSvgSupport(): boolean;
+
+export function initSync(module: { readonly module: WasmContractSyncInitInput }): unknown;
+
+export default function init(module_or_path?: {
+  readonly module_or_path: WasmContractInitInput;
+}): Promise<unknown>;

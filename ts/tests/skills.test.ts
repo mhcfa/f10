@@ -1,0 +1,121 @@
+import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { describe, expect, it } from "vitest";
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const SRC_SKILLS_DIR = resolve(REPO_ROOT, "ts/skills");
+const DIST_SKILLS_DIR = resolve(REPO_ROOT, "dist/skills");
+
+const EXPECTED_SKILL_DIRS: readonly string[] = ["f10-reporting", "f10-reporting/references"];
+
+const EXPECTED_SKILL_FILES: readonly string[] = [
+  "f10-reporting/SKILL.md",
+  "f10-reporting/references/diagnostics-and-cli.md",
+  "f10-reporting/references/preset-consulting.md",
+  "f10-reporting/references/primitives-and-layout.md",
+  "f10-reporting/references/tables-and-charts.md",
+  "f10-reporting/references/themes-assets-and-runtime.md",
+];
+
+interface SkillTree {
+  readonly dirs: readonly string[];
+  readonly files: readonly string[];
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function compareCodeUnits(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function walkSkillTree(rootDir: string): SkillTree {
+  expect(existsSync(rootDir), `missing directory: ${rootDir}`).toBe(true);
+  expect(lstatSync(rootDir).isDirectory(), `expected directory: ${rootDir}`).toBe(true);
+
+  const dirs: string[] = [];
+  const files: string[] = [];
+
+  function visit(absDir: string, relPrefix: string): void {
+    for (const name of readdirSync(absDir)) {
+      const absPath = resolve(absDir, name);
+      const relPath = relPrefix === "" ? name : `${relPrefix}/${name}`;
+      const stat = lstatSync(absPath);
+      if (stat.isDirectory()) {
+        dirs.push(relPath);
+        visit(absPath, relPath);
+      } else if (stat.isFile()) {
+        files.push(relPath);
+      } else {
+        throw new Error(`unexpected non-regular entry in skills tree: ${absPath}`);
+      }
+    }
+  }
+
+  visit(rootDir, "");
+  dirs.sort(compareCodeUnits);
+  files.sort(compareCodeUnits);
+  return { dirs, files };
+}
+
+describe("packaged agent skills (S25)", () => {
+  it("contains the expected non-empty regular skill files in ts/skills", () => {
+    const srcTree = walkSkillTree(SRC_SKILLS_DIR);
+    expect(srcTree.dirs).toStrictEqual(EXPECTED_SKILL_DIRS);
+    expect(srcTree.files).toStrictEqual(EXPECTED_SKILL_FILES);
+
+    for (const relPath of srcTree.files) {
+      const bytes = readFileSync(resolve(SRC_SKILLS_DIR, relPath));
+      expect(bytes.byteLength, `empty source skill file: ${relPath}`).toBeGreaterThan(0);
+    }
+  });
+
+  it("copies ts/skills into dist/skills with exact tree and byte-for-byte parity", () => {
+    const srcTree = walkSkillTree(SRC_SKILLS_DIR);
+    const distTree = walkSkillTree(DIST_SKILLS_DIR);
+
+    expect(distTree.dirs).toStrictEqual(srcTree.dirs);
+    expect(distTree.files).toStrictEqual(srcTree.files);
+
+    for (const relPath of srcTree.files) {
+      const srcBytes = readFileSync(resolve(SRC_SKILLS_DIR, relPath));
+      const distBytes = readFileSync(resolve(DIST_SKILLS_DIR, relPath));
+      expect(distBytes.byteLength, `byte length mismatch: ${relPath}`).toBe(srcBytes.byteLength);
+      expect(distBytes.equals(srcBytes), `byte content mismatch: ${relPath}`).toBe(true);
+    }
+  });
+
+  it("wires copy:skills into build:ts and test and publishes dist in package.json", () => {
+    const pkg: unknown = JSON.parse(readFileSync(resolve(REPO_ROOT, "package.json"), "utf8"));
+    expect(isRecord(pkg)).toBe(true);
+    if (!isRecord(pkg)) {
+      return;
+    }
+
+    const files = pkg.files;
+    expect(Array.isArray(files)).toBe(true);
+    if (Array.isArray(files)) {
+      expect(files).toContain("dist");
+      expect(
+        files.some(
+          (entry) =>
+            typeof entry === "string" &&
+            entry.startsWith("!") &&
+            (entry.startsWith("!dist/skills") || entry.endsWith(".md")),
+        ),
+      ).toBe(false);
+    }
+
+    const scripts = pkg.scripts;
+    expect(isRecord(scripts)).toBe(true);
+    if (isRecord(scripts)) {
+      const copySkills = scripts["copy:skills"];
+      expect(typeof copySkills === "string" && copySkills.trim().length > 0).toBe(true);
+      expect(scripts["build:ts"]).toMatch(/\bcopy:skills\b/);
+      expect(scripts.test).toMatch(/\bcopy:skills\b/);
+    }
+  });
+});

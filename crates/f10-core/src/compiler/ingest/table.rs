@@ -700,6 +700,7 @@ mod tests {
             fonts,
             text_styles,
             table_styles: IndexMap::new(),
+            chart: None,
         };
         let style_spec: TableStyleSpec = serde_json::from_value(json!({
             "cellPadding": { "top": 4.0, "right": 6.0, "bottom": 4.0, "left": 6.0 },

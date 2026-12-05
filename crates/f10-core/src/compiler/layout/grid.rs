@@ -11,11 +11,13 @@ use crate::compiler::ingest::{
 };
 use crate::compiler::layout::solver::{
     Axis, CrossRuleDeferral, MeasuredNode, MeasuredNodeKind, PageSolver, PositionedChild,
-    UnboundedAxis, UnboundedNodeKind, align_offset, pt_add_coord, pt_non_neg_f64, pt_sub_non_neg,
-    rule_main_axis, size_non_neg, stretch_axis_constraint, stretch_deferred_cross_rule,
-    stretch_direct_child_box,
+    UnboundedAxis, UnboundedNodeKind, align_offset, displayed_overflow_excess, pt_add_coord,
+    pt_non_neg_f64, pt_sub_non_neg, rule_main_axis, size_non_neg, stretch_axis_constraint,
+    stretch_deferred_cross_rule, stretch_direct_child_box,
 };
-use crate::compiler::layout::{AxisConstraint, BoxConstraints};
+use crate::compiler::layout::{
+    AxisConstraint, BoxConstraints, LaidOutGrid, LaidOutGridItemPlacement, LaidOutGridRows,
+};
 use crate::diagnostic::DiagnosticCode;
 use crate::geometry::Pt;
 use crate::id::NodeId;
@@ -25,6 +27,7 @@ use crate::spec::Align;
 enum Placement {
     Placed {
         col: usize,
+        col_u32: u32,
         row: u32,
         col_span: u32,
         row_span: u32,
@@ -39,12 +42,6 @@ struct TrackEdges {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum GridItemPlacementStatus {
-    Placed,
-    RecoveredOutOfBounds,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AxisFrPresence {
     HasFr,
     NoFr,
@@ -53,7 +50,9 @@ enum AxisFrPresence {
 struct AutoRowMeasured {
     child_idx: usize,
     node_id: NodeId,
+    col_u32: u32,
     row: u32,
+    col_span: u32,
     cell_x: Pt,
     cell_w: Pt,
     measured: MeasuredNode,
@@ -64,6 +63,7 @@ struct AutoRowItemInput {
     child_idx: usize,
     node_id: NodeId,
     col: usize,
+    col_u32: u32,
     row: u32,
     col_span: u32,
 }
@@ -80,7 +80,7 @@ struct MeasuredGridItem {
     measured: MeasuredNode,
     dx: Pt,
     dy: Pt,
-    status: GridItemPlacementStatus,
+    placement: LaidOutGridItemPlacement,
 }
 
 impl PageSolver<'_> {
@@ -96,6 +96,9 @@ impl PageSolver<'_> {
         // Phase 2: solve columns (`pt` -> `fr`) in one algebraic step.
         let (col_edges, outer_w) = self.solve_grid_columns(node, grid, constraints.width);
         let tracks_total_w = col_edges.total;
+        let col_widths: Vec<Pt> = (0..col_edges.starts.len())
+            .map(|idx| span_rect_1d(&col_edges, idx, 1).1)
+            .collect();
 
         // Phase 3: solve rows (`auto` -> `pt`/`fr`) and measure placed children.
         let mut slots: Vec<Option<MeasuredGridItem>> =
@@ -107,7 +110,7 @@ impl PageSolver<'_> {
             col_edges: &col_edges,
             placements: &placements,
         };
-        let (tracks_total_h, outer_h) = match &grid.rows {
+        let (tracks_total_h, outer_h, resolved_rows) = match &grid.rows {
             Some(row_tracks) => self.solve_explicit_grid_rows(&row_input, row_tracks, &mut slots),
             None => self.solve_implicit_grid_rows(&row_input, &mut slots),
         };
@@ -131,26 +134,28 @@ impl PageSolver<'_> {
                         measured,
                         dx: Pt::ZERO,
                         dy: Pt::ZERO,
-                        status: GridItemPlacementStatus::RecoveredOutOfBounds,
+                        placement: LaidOutGridItemPlacement::OutOfBounds,
                     });
                 }
             }
         }
 
-        // Phase 5: assemble positioned children and compute content_size.
+        // Phase 5: assemble positioned children, resolved grid metadata, and compute content_size.
         let mut content_w = tracks_total_w;
         let mut content_h = tracks_total_h;
         let mut positioned = Vec::with_capacity(slots.len());
+        let mut item_placements = Vec::with_capacity(slots.len());
         for item in slots.into_iter().flatten() {
-            match item.status {
-                GridItemPlacementStatus::Placed => {
+            match item.placement {
+                LaidOutGridItemPlacement::Placed { .. } => {
                     content_w =
                         content_w.max(pt_add_coord(item.dx, item.measured.content_size.width()));
                     content_h =
                         content_h.max(pt_add_coord(item.dy, item.measured.content_size.height()));
                 }
-                GridItemPlacementStatus::RecoveredOutOfBounds => {}
+                LaidOutGridItemPlacement::OutOfBounds => {}
             }
+            item_placements.push(item.placement);
             positioned.push(PositionedChild {
                 dx: item.dx,
                 dy: item.dy,
@@ -163,6 +168,11 @@ impl PageSolver<'_> {
             size: size_non_neg(outer_w, outer_h),
             content_size: size_non_neg(content_w, content_h),
             kind: MeasuredNodeKind::Grid {
+                grid: LaidOutGrid {
+                    col_widths,
+                    rows: resolved_rows,
+                    item_placements,
+                },
                 children: positioned,
             },
         }
@@ -238,7 +248,9 @@ impl PageSolver<'_> {
                         self.emit_diagnostic(
                             child_node,
                             DiagnosticCode::GridCollision,
-                            format!("grid item collides at cell ({r}, {c}) with children[{owner}]"),
+                            format!(
+                                "grid item collides at cell (col={c}, row={r}) with children[{owner}]"
+                            ),
                         );
                     }
 
@@ -247,6 +259,7 @@ impl PageSolver<'_> {
                             item.node,
                             Placement::Placed {
                                 col: col_usize,
+                                col_u32: item.col,
                                 row: item.row,
                                 col_span: item.col_span.get(),
                                 row_span: item.row_span.get(),
@@ -301,13 +314,16 @@ impl PageSolver<'_> {
                         continue;
                     }
 
-                    if let (Ok(col_usize), Ok(row_u32)) =
-                        (usize::try_from(cur_col), u32::try_from(cur_row))
-                    {
+                    if let (Ok(col_usize), Ok(col_u32), Ok(row_u32)) = (
+                        usize::try_from(cur_col),
+                        u32::try_from(cur_col),
+                        u32::try_from(cur_row),
+                    ) {
                         out.push((
                             item.node,
                             Placement::Placed {
                                 col: col_usize,
+                                col_u32,
                                 row: row_u32,
                                 col_span: item.col_span.get(),
                                 row_span: 1,
@@ -358,6 +374,7 @@ impl PageSolver<'_> {
             })
             .sum();
 
+        let mut col_overflow: Option<(Pt, f64)> = None;
         let col_remaining_f64 = match width_c {
             AxisConstraint::Unbounded => {
                 match col_fr_presence {
@@ -376,11 +393,7 @@ impl PageSolver<'_> {
             AxisConstraint::Tight(max_w) | AxisConstraint::Loose(max_w) => {
                 let max_w_f64 = f64::from(max_w.get());
                 if known_col_sum_f64 > max_w_f64 {
-                    self.emit_overflow(
-                        node,
-                        Axis::Horizontal,
-                        pt_non_neg_f64(known_col_sum_f64 - max_w_f64),
-                    );
+                    col_overflow = Some((max_w, known_col_sum_f64 - max_w_f64));
                     0.0_f64
                 } else {
                     max_w_f64 - known_col_sum_f64
@@ -404,6 +417,13 @@ impl PageSolver<'_> {
             .collect();
 
         let col_edges = build_track_edges(&col_sizes_f64, grid.col_gap);
+        if let Some((max_w, raw_excess)) = col_overflow {
+            self.emit_overflow(
+                node,
+                Axis::Horizontal,
+                displayed_overflow_excess(col_edges.total, max_w, raw_excess),
+            );
+        }
         let outer_w = resolve_outer_axis_size(width_c, col_fr_presence, col_edges.total);
         (col_edges, outer_w)
     }
@@ -413,7 +433,7 @@ impl PageSolver<'_> {
         input: &GridRowSolveInput<'_>,
         row_tracks: &[ValidatedRowTrack],
         slots: &mut [Option<MeasuredGridItem>],
-    ) -> (Pt, Pt) {
+    ) -> (Pt, Pt, LaidOutGridRows) {
         let GridRowSolveInput {
             node,
             grid,
@@ -451,6 +471,7 @@ impl PageSolver<'_> {
         for (child_idx, &(node_id, placement)) in placements.iter().enumerate() {
             let Placement::Placed {
                 col,
+                col_u32,
                 row,
                 col_span,
                 row_span: _,
@@ -469,6 +490,7 @@ impl PageSolver<'_> {
                         child_idx,
                         node_id,
                         col,
+                        col_u32,
                         row,
                         col_span,
                     },
@@ -507,16 +529,13 @@ impl PageSolver<'_> {
             })
             .sum();
 
+        let mut row_overflow: Option<(Pt, f64)> = None;
         let row_remaining_f64 = match height_c {
             AxisConstraint::Unbounded => 0.0_f64,
             AxisConstraint::Tight(max_h) | AxisConstraint::Loose(max_h) => {
                 let max_h_f64 = f64::from(max_h.get());
                 if known_row_sum_f64 > max_h_f64 {
-                    self.emit_overflow(
-                        node,
-                        Axis::Vertical,
-                        pt_non_neg_f64(known_row_sum_f64 - max_h_f64),
-                    );
+                    row_overflow = Some((max_h, known_row_sum_f64 - max_h_f64));
                     0.0_f64
                 } else {
                     max_h_f64 - known_row_sum_f64
@@ -542,6 +561,13 @@ impl PageSolver<'_> {
             })
             .collect();
         let row_edges = build_track_edges(&row_sizes_f64, grid.row_gap);
+        if let Some((max_h, raw_excess)) = row_overflow {
+            self.emit_overflow(
+                node,
+                Axis::Vertical,
+                displayed_overflow_excess(row_edges.total, max_h, raw_excess),
+            );
+        }
 
         // Finalize `Auto` row items with O(1) post-measure stretch and placement.
         for item in auto_items {
@@ -563,6 +589,7 @@ impl PageSolver<'_> {
             }
             let Placement::Placed {
                 col,
+                col_u32,
                 row,
                 col_span,
                 row_span,
@@ -602,21 +629,34 @@ impl PageSolver<'_> {
                     measured,
                     dx,
                     dy,
-                    status: GridItemPlacementStatus::Placed,
+                    placement: LaidOutGridItemPlacement::Placed {
+                        col: col_u32,
+                        row,
+                        col_span,
+                        row_span,
+                        cell_size: size_non_neg(cell_w, cell_h),
+                    },
                 });
             }
         }
 
+        let resolved_row_heights: Vec<Pt> = (0..row_edges.starts.len())
+            .map(|idx| span_rect_1d(&row_edges, idx, 1).1)
+            .collect();
         let tracks_total_h = row_edges.total;
         let outer_h = resolve_outer_axis_size(height_c, row_fr_presence, tracks_total_h);
-        (tracks_total_h, outer_h)
+        (
+            tracks_total_h,
+            outer_h,
+            LaidOutGridRows::Explicit(resolved_row_heights),
+        )
     }
 
     fn solve_implicit_grid_rows(
         &mut self,
         input: &GridRowSolveInput<'_>,
         slots: &mut [Option<MeasuredGridItem>],
-    ) -> (Pt, Pt) {
+    ) -> (Pt, Pt, LaidOutGridRows) {
         let GridRowSolveInput {
             node,
             grid,
@@ -629,6 +669,7 @@ impl PageSolver<'_> {
         for (child_idx, &(node_id, placement)) in placements.iter().enumerate() {
             let Placement::Placed {
                 col,
+                col_u32,
                 row,
                 col_span,
                 row_span: _,
@@ -643,6 +684,7 @@ impl PageSolver<'_> {
                     child_idx,
                     node_id,
                     col,
+                    col_u32,
                     row,
                     col_span,
                 },
@@ -683,7 +725,7 @@ impl PageSolver<'_> {
                 self.emit_overflow(
                     node,
                     Axis::Vertical,
-                    pt_non_neg_f64(total_h_f64 - max_h_f64),
+                    displayed_overflow_excess(tracks_total_h, max_h, total_h_f64 - max_h_f64),
                 );
             }
         }
@@ -700,8 +742,16 @@ impl PageSolver<'_> {
             }
         }
 
+        let resolved_rows: BTreeMap<u32, Pt> = row_bounds
+            .iter()
+            .map(|(&row_idx, &(_, slot_h))| (row_idx, slot_h))
+            .collect();
         let outer_h = resolve_outer_axis_size(height_c, AxisFrPresence::NoFr, tracks_total_h);
-        (tracks_total_h, outer_h)
+        (
+            tracks_total_h,
+            outer_h,
+            LaidOutGridRows::Implicit(resolved_rows),
+        )
     }
 
     fn measure_auto_row_item(
@@ -714,6 +764,7 @@ impl PageSolver<'_> {
             child_idx,
             node_id,
             col,
+            col_u32,
             row,
             col_span,
         } = item;
@@ -748,7 +799,9 @@ impl PageSolver<'_> {
         AutoRowMeasured {
             child_idx,
             node_id,
+            col_u32,
             row,
+            col_span,
             cell_x,
             cell_w,
             measured,
@@ -794,7 +847,13 @@ impl PageSolver<'_> {
             measured: item.measured,
             dx,
             dy,
-            status: GridItemPlacementStatus::Placed,
+            placement: LaidOutGridItemPlacement::Placed {
+                col: item.col_u32,
+                row: item.row,
+                col_span: item.col_span,
+                row_span: 1,
+                cell_size: size_non_neg(item.cell_w, cell_h),
+            },
         }
     }
 }

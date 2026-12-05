@@ -43,6 +43,8 @@ pub struct Diagnostic {
     pub ast_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ancestor_label: Option<String>,
     pub message: String,
 }
 
@@ -57,7 +59,7 @@ impl Diagnostic {
 }
 
 /// Sorts deterministically by:
-/// `(page, severity, ast_path, node_id, code, page_id, label, message)`.
+/// `(page, severity, ast_path, node_id, code, page_id, label, ancestor_label, message)`.
 pub fn sort_diagnostics(diagnostics: &mut [Diagnostic]) {
     diagnostics.sort_by(|left, right| {
         (
@@ -68,6 +70,7 @@ pub fn sort_diagnostics(diagnostics: &mut [Diagnostic]) {
             left.code,
             left.page_id.as_deref(),
             left.label.as_deref(),
+            left.ancestor_label.as_deref(),
             left.message.as_str(),
         )
             .cmp(&(
@@ -78,6 +81,7 @@ pub fn sort_diagnostics(diagnostics: &mut [Diagnostic]) {
                 right.code,
                 right.page_id.as_deref(),
                 right.label.as_deref(),
+                right.ancestor_label.as_deref(),
                 right.message.as_str(),
             ))
     });
@@ -101,6 +105,7 @@ mod tests {
             node_id: None,
             ast_path: None,
             label: None,
+            ancestor_label: None,
             message: message.to_owned(),
         }
     }
@@ -122,6 +127,7 @@ mod tests {
             node_id: Some(NodeId::new(node_id)),
             ast_path: Some(ast_path.to_owned()),
             label: label.map(str::to_owned),
+            ancestor_label: None,
             message: "m1".to_owned(),
         }
     }
@@ -197,6 +203,107 @@ mod tests {
             "message": "invalid page"
         });
         assert!(serde_json::from_value::<Diagnostic>(zero_page).is_err());
+
+        // `ancestorLabel` omitted when None, serialized and round-tripped when Some.
+        let mut with_ancestor = page_diag(
+            DiagnosticCode::Overflow,
+            Severity::Error,
+            1,
+            "p1",
+            4,
+            "pages[0].root.child",
+            None,
+        );
+        with_ancestor.ancestor_label = Some("exec-risks-mod".to_owned());
+        let with_ancestor_json = serde_json::to_value(&with_ancestor).unwrap();
+        assert_eq!(
+            with_ancestor_json,
+            json!({
+                "code": "OVERFLOW",
+                "severity": "error",
+                "page": 1,
+                "pageId": "p1",
+                "nodeId": 4,
+                "astPath": "pages[0].root.child",
+                "ancestorLabel": "exec-risks-mod",
+                "message": "m1"
+            })
+        );
+        assert!(with_ancestor_json.get("label").is_none());
+        assert_eq!(
+            serde_json::from_value::<Diagnostic>(with_ancestor_json).unwrap(),
+            with_ancestor
+        );
+    }
+
+    #[test]
+    fn sort_diagnostics_breaks_ties_on_ancestor_label_after_label() {
+        let mut label_a_anc_z = page_diag(
+            DiagnosticCode::Overflow,
+            Severity::Error,
+            1,
+            "p1",
+            2,
+            "pages[0].b",
+            Some("a"),
+        );
+        label_a_anc_z.ancestor_label = Some("z".to_owned());
+        label_a_anc_z.message = "m9".to_owned();
+
+        let mut label_b_anc_none = page_diag(
+            DiagnosticCode::Overflow,
+            Severity::Error,
+            1,
+            "p1",
+            2,
+            "pages[0].b",
+            Some("b"),
+        );
+        label_b_anc_none.message = "m9".to_owned();
+
+        let mut label_b_anc_a_msg2 = page_diag(
+            DiagnosticCode::Overflow,
+            Severity::Error,
+            1,
+            "p1",
+            2,
+            "pages[0].b",
+            Some("b"),
+        );
+        label_b_anc_a_msg2.ancestor_label = Some("a".to_owned());
+        label_b_anc_a_msg2.message = "m2".to_owned();
+
+        let mut label_b_anc_b_msg1 = page_diag(
+            DiagnosticCode::Overflow,
+            Severity::Error,
+            1,
+            "p1",
+            2,
+            "pages[0].b",
+            Some("b"),
+        );
+        label_b_anc_b_msg1.ancestor_label = Some("b".to_owned());
+        label_b_anc_b_msg1.message = "m1".to_owned();
+
+        let mut label_b_anc_b_msg2 = label_b_anc_b_msg1.clone();
+        label_b_anc_b_msg2.message = "m2".to_owned();
+
+        let expected = vec![
+            // label ("a" < "b") beats ancestor_label ("z" > None)
+            label_a_anc_z,
+            // ancestor_label (None < Some("a")) beats message ("m9" > "m2")
+            label_b_anc_none,
+            // ancestor_label ("a" < "b") beats message ("m2" > "m1")
+            label_b_anc_a_msg2,
+            // message ("m1" < "m2") breaks ties when ancestor_label matches
+            label_b_anc_b_msg1,
+            label_b_anc_b_msg2,
+        ];
+
+        let mut reversed = expected.clone();
+        reversed.reverse();
+        sort_diagnostics(&mut reversed);
+        assert_eq!(reversed, expected);
     }
 
     #[test]

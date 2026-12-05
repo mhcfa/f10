@@ -1,5 +1,6 @@
 //! Canonical `DocumentSpec` AST DTOs and validated domain value types.
 
+pub mod chart;
 pub mod color;
 pub mod id;
 pub mod node;
@@ -9,6 +10,12 @@ pub mod theme;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
+pub use chart::{
+    AxisLimitsSpec, CalloutMarkSpec, ChartCompactThresholdsSpec, ChartLegendLoc, ChartMarkSpec,
+    ChartMarkerShape, ChartMinPlotSizeSpec, ChartNodeSpec, ChartSpec, ChartThemeSpec,
+    ChartTypographyScaleSpec, ChartTypographySpec, EndLabelMode, LineSeriesSpec,
+    MultiScenarioLinesSpec, ReferenceLineMarkSpec, SeriesMarker, TimelineBarsSpec, ValueDomainMode,
+};
 pub use color::{ColorSpec, FillSpec, GradientPointSpec, GradientStopSpec, Rgba};
 pub use id::{AssetKey, ColorId, FontRoleId, PageId, TableStyleId, TextStyleId, ThemeId};
 pub use node::{
@@ -91,13 +98,17 @@ mod tests {
     use serde_json::{Value, json};
 
     use crate::spec::{
-        Align, AssetKey, BoxSpec, BoxStrokeSpec, ColorId, Direction, DocumentMetadata,
-        DocumentSpec, EdgesSpec, FillSpec, FlexItemSpec, FontRoleId, GradientPointSpec,
-        GradientStopSpec, GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec, GridSpec, ImageFit,
-        ImageSpec, InlineSpec, Justify, LayerItemSpec, LayerSpec, ListItemSpec, ListMarkerSpec,
-        ListSpec, NodeSpec, PageEntrySpec, PageId, PageSizeSpec, PageSpec, RowSpec, RuleSpec,
+        Align, AssetKey, AxisLimitsSpec, BoxSpec, BoxStrokeSpec, CalloutMarkSpec,
+        ChartCompactThresholdsSpec, ChartLegendLoc, ChartMarkSpec, ChartMarkerShape,
+        ChartMinPlotSizeSpec, ChartNodeSpec, ChartSpec, ChartThemeSpec, ChartTypographyScaleSpec,
+        ChartTypographySpec, ColorId, Direction, DocumentMetadata, DocumentSpec, EdgesSpec,
+        EndLabelMode, FillSpec, FlexItemSpec, FontRoleId, GradientPointSpec, GradientStopSpec,
+        GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec, GridSpec, ImageFit, ImageSpec,
+        InlineSpec, Justify, LayerItemSpec, LayerSpec, LineSeriesSpec, ListItemSpec,
+        ListMarkerSpec, ListSpec, MultiScenarioLinesSpec, NodeSpec, PageEntrySpec, PageId,
+        PageSizeSpec, PageSpec, ReferenceLineMarkSpec, RowSpec, RuleSpec, SeriesMarker,
         SlotSizeSpec, SpanStyleSpec, StackSpec, StrokeSideSpec, StrokeStyle, TextAlign, TextSpec,
-        TextStyleId, TextStyleSpec, ThemeId, ThemeSpec,
+        TextStyleId, TextStyleSpec, ThemeId, ThemeSpec, TimelineBarsSpec, ValueDomainMode,
     };
 
     fn minimal_document_json() -> Value {
@@ -1254,6 +1265,515 @@ mod tests {
                 "columns": [{ "width": { "type": "auto" } }],
                 "rows": [{ "cells": [{ "runs": [] }] }],
                 "extra": 1
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn s20_scenario_1_chart_theme_and_node_spec_round_trip_and_deny_unknown_fields() {
+        let valid_chart_theme = json!({
+            "fontRole": "sans",
+            "series": ["accent", "#10b981", "#f59e0b"],
+            "actualColor": "accent",
+            "forecastColor": "#93c5fd",
+            "axisColor": "#64748b",
+            "gridColor": "#e2e8f0",
+            "labelColor": "ink",
+            "mutedLabelColor": "#475569",
+            "forecastZoneFill": "#f1f5f9b4",
+            "legendCardFill": "#ffffffeb",
+            "legendCardBorder": "#cbd5e1",
+            "calloutFill": "#ffffff",
+            "referenceLineColor": "#64748b",
+            "markerHaloColor": "#ffffff",
+            "compactThresholds": { "narrowWidth": 300.0, "shortHeight": 190.0 },
+            "minPlotSize": { "width": 80.0, "height": 50.0 },
+            "typography": {
+                "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+                "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+            }
+        });
+
+        let doc_json = json!({
+            "defaultPageSize": { "width": 792.0, "height": 612.0 },
+            "themes": {
+                "light": {
+                    "colors": { "ink": "#111827", "accent": "#2563eb" },
+                    "fonts": { "sans": ["Instrument Sans"] },
+                    "textStyles": {
+                        "body": {
+                            "fontRole": "sans",
+                            "size": 10.0,
+                            "weight": 400,
+                            "leading": 14.0,
+                            "color": "ink"
+                        }
+                    },
+                    "tableStyles": {},
+                    "chart": valid_chart_theme.clone()
+                },
+                "minimal": {
+                    "colors": { "ink": "#111827" },
+                    "fonts": { "sans": ["Instrument Sans"] },
+                    "textStyles": {},
+                    "tableStyles": {}
+                }
+            },
+            "defaultTheme": "light",
+            "pages": [
+                {
+                    "type": "page",
+                    "root": {
+                        "type": "chart",
+                        "label": "rev-chart",
+                        "spec": {
+                            "type": "timelineBars",
+                            "categories": ["FY22", "FY23", "FY24E", "FY25E"],
+                            "values": [120.0, 145.0, 180.0, 215.0],
+                            "forecastStart": 2,
+                            "actualColor": "accent",
+                            "forecastColor": "#93c5fdcc",
+                            "actualLabel": "Historical",
+                            "forecastLabel": "Projected",
+                            "axisLabel": "Revenue ($M)",
+                            "valueFmt": "${:.0f}M",
+                            "yLim": { "min": 0.0, "max": 250.0 },
+                            "legendLoc": "upperLeft",
+                            "legendNcol": 2
+                        }
+                    }
+                },
+                {
+                    "type": "page",
+                    "root": {
+                        "type": "chart",
+                        "spec": {
+                            "type": "timelineBars",
+                            "categories": ["Q1"],
+                            "values": [42.0],
+                            "showValues": false,
+                            "legendLoc": "none"
+                        }
+                    }
+                }
+            ]
+        });
+
+        let parsed: DocumentSpec = serde_json::from_value(doc_json).unwrap();
+        assert!(parsed.themes["light"].chart.is_some());
+        assert!(parsed.themes["minimal"].chart.is_none());
+
+        // `showValues` defaults to `true` when omitted; explicit `false` is preserved.
+        let PageEntrySpec::Page(page0) = &parsed.pages[0];
+        let Some(NodeSpec::Chart(chart0)) = &page0.root else {
+            panic!("expected NodeSpec::Chart on page 0");
+        };
+        assert_eq!(chart0.label.as_deref(), Some("rev-chart"));
+        let ChartSpec::TimelineBars(tb0) = &chart0.spec else {
+            panic!("expected ChartSpec::TimelineBars on page 0");
+        };
+        assert!(tb0.show_values);
+        assert_eq!(tb0.legend_loc, Some(ChartLegendLoc::UpperLeft));
+        assert_eq!(
+            tb0.y_lim,
+            Some(AxisLimitsSpec {
+                min: 0.0,
+                max: 250.0
+            })
+        );
+        assert_eq!(tb0.forecast_start, Some(2));
+        assert_eq!(tb0.legend_ncol, Some(2));
+
+        let PageEntrySpec::Page(page1) = &parsed.pages[1];
+        let Some(NodeSpec::Chart(chart1)) = &page1.root else {
+            panic!("expected NodeSpec::Chart on page 1");
+        };
+        assert_eq!(chart1.label, None);
+        let ChartSpec::TimelineBars(tb1) = &chart1.spec else {
+            panic!("expected ChartSpec::TimelineBars on page 1");
+        };
+        assert!(!tb1.show_values);
+        assert_eq!(tb1.legend_loc, Some(ChartLegendLoc::None));
+
+        // Round-trip equality and skipped `None` fields.
+        let serialized = serde_json::to_string(&parsed).unwrap();
+        let reparsed: DocumentSpec = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(reparsed, parsed);
+
+        let minimal_json = serde_json::to_string(&parsed.themes["minimal"]).unwrap();
+        assert!(!minimal_json.contains("\"chart\""));
+
+        // All 7 canonical `ChartLegendLoc` camelCase tags round-trip.
+        for (tag, expected) in [
+            ("top", ChartLegendLoc::Top),
+            ("bottom", ChartLegendLoc::Bottom),
+            ("upperLeft", ChartLegendLoc::UpperLeft),
+            ("upperRight", ChartLegendLoc::UpperRight),
+            ("lowerLeft", ChartLegendLoc::LowerLeft),
+            ("lowerRight", ChartLegendLoc::LowerRight),
+            ("none", ChartLegendLoc::None),
+        ] {
+            let decoded: ChartLegendLoc = serde_json::from_value(json!(tag)).unwrap();
+            assert_eq!(decoded, expected);
+            assert_eq!(serde_json::to_value(decoded).unwrap(), json!(tag));
+        }
+
+        // Strict `deny_unknown_fields` on `ChartThemeSpec`, sub-structs, `ChartNodeSpec`,
+        // `TimelineBarsSpec`, `ChartSpec`, and `AxisLimitsSpec` (including outer `title`/`titleSize`).
+        let mut bad_chart_theme = valid_chart_theme.clone();
+        bad_chart_theme["titleSize"] = json!(14.0);
+        assert!(serde_json::from_value::<ChartThemeSpec>(bad_chart_theme).is_err());
+
+        assert!(
+            serde_json::from_value::<ChartCompactThresholdsSpec>(json!({
+                "narrowWidth": 300.0,
+                "shortHeight": 190.0,
+                "extra": 1
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<ChartMinPlotSizeSpec>(json!({
+                "width": 80.0,
+                "height": 50.0,
+                "extra": 1
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<ChartTypographyScaleSpec>(json!({
+                "tickSize": 8.5,
+                "axisLabelSize": 9.0,
+                "valueSize": 8.5,
+                "legendSize": 8.5,
+                "titleSize": 12.0
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<ChartTypographySpec>(json!({
+                "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+                "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 },
+                "extra": 1
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<AxisLimitsSpec>(json!({
+                "min": 0.0,
+                "max": 100.0,
+                "extra": 1
+            }))
+            .is_err()
+        );
+        for bad_tb in [
+            json!({ "categories": ["Q1"], "values": [10.0], "title": "Forbidden outer title" }),
+            json!({ "categories": ["Q1"], "values": [10.0], "width": 300.0 }),
+            json!({ "categories": ["Q1"], "values": [10.0], "yLim": { "min": 0.0 } }),
+            json!({ "categories": ["Q1"], "values": [10.0], "yLim": 100.0 }),
+            json!({ "categories": ["Q1"], "values": [10.0], "legendLoc": "upper_left" }),
+            // Fixed-width u32 contract: integers above u32::MAX fail deterministically on 64-bit and wasm32.
+            json!({ "categories": ["Q1"], "values": [10.0], "forecastStart": 5_000_000_000_u64 }),
+            json!({ "categories": ["Q1"], "values": [10.0], "legendNcol": 5_000_000_000_u64 }),
+        ] {
+            assert!(
+                serde_json::from_value::<TimelineBarsSpec>(bad_tb.clone()).is_err(),
+                "expected TimelineBarsSpec rejection for {bad_tb}"
+            );
+        }
+        for bad_node in [
+            json!({
+                "type": "chart",
+                "title": "Forbidden outer title",
+                "spec": { "type": "timelineBars", "categories": ["Q1"], "values": [10.0] }
+            }),
+            json!({
+                "type": "chart",
+                "spec": { "type": "timelineBars", "categories": ["Q1"], "values": [10.0], "title": "Bad" }
+            }),
+            json!({
+                "type": "chart",
+                "spec": { "type": "unknownPreset", "categories": ["Q1"], "values": [10.0] }
+            }),
+            json!({
+                "type": "chart",
+                "categories": ["Q1"],
+                "values": [10.0]
+            }),
+        ] {
+            assert!(
+                serde_json::from_value::<NodeSpec>(bad_node.clone()).is_err(),
+                "expected NodeSpec::Chart rejection for {bad_node}"
+            );
+        }
+        assert!(
+            serde_json::from_value::<ChartNodeSpec>(json!({
+                "spec": { "type": "timelineBars", "categories": ["Q1"], "values": [10.0] },
+                "extra": true
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn s21_scenario_1_multi_scenario_lines_marks_enums_serde_and_deny_unknown_fields() {
+        // 1. All enum variants round-trip in camelCase and `SeriesMarker::resolve` cycles all 6 shapes.
+        let marker_cases = [
+            ("auto", SeriesMarker::Auto, true),
+            ("none", SeriesMarker::None, false),
+            ("circle", SeriesMarker::Circle, false),
+            ("triangleUp", SeriesMarker::TriangleUp, false),
+            ("square", SeriesMarker::Square, false),
+            ("diamond", SeriesMarker::Diamond, false),
+            ("triangleDown", SeriesMarker::TriangleDown, false),
+            ("plus", SeriesMarker::Plus, false),
+        ];
+        for (tag, expected, is_auto) in marker_cases {
+            let decoded: SeriesMarker = serde_json::from_value(json!(tag)).unwrap();
+            assert_eq!(decoded, expected);
+            assert_eq!(decoded.is_auto(), is_auto);
+            assert_eq!(serde_json::to_value(decoded).unwrap(), json!(tag));
+        }
+
+        let expected_cycle = [
+            ChartMarkerShape::Circle,
+            ChartMarkerShape::TriangleUp,
+            ChartMarkerShape::Square,
+            ChartMarkerShape::Diamond,
+            ChartMarkerShape::TriangleDown,
+            ChartMarkerShape::Plus,
+        ];
+        for (idx, expected) in expected_cycle.iter().enumerate() {
+            assert_eq!(SeriesMarker::Auto.resolve(idx), Some(*expected));
+            assert_eq!(SeriesMarker::Auto.resolve(idx + 6), Some(*expected));
+        }
+        assert_eq!(SeriesMarker::None.resolve(0), None);
+        assert_eq!(
+            SeriesMarker::Diamond.resolve(0),
+            Some(ChartMarkerShape::Diamond)
+        );
+        assert_eq!(
+            SeriesMarker::TriangleDown.resolve(3),
+            Some(ChartMarkerShape::TriangleDown)
+        );
+
+        for (tag, expected) in [
+            ("circle", ChartMarkerShape::Circle),
+            ("triangleUp", ChartMarkerShape::TriangleUp),
+            ("square", ChartMarkerShape::Square),
+            ("diamond", ChartMarkerShape::Diamond),
+            ("triangleDown", ChartMarkerShape::TriangleDown),
+            ("plus", ChartMarkerShape::Plus),
+        ] {
+            let decoded: ChartMarkerShape = serde_json::from_value(json!(tag)).unwrap();
+            assert_eq!(decoded, expected);
+            assert_eq!(serde_json::to_value(decoded).unwrap(), json!(tag));
+        }
+
+        for (tag, expected) in [
+            ("zeroAnchored", ValueDomainMode::ZeroAnchored),
+            ("autoFit", ValueDomainMode::AutoFit),
+        ] {
+            let decoded: ValueDomainMode = serde_json::from_value(json!(tag)).unwrap();
+            assert_eq!(decoded, expected);
+            assert_eq!(serde_json::to_value(decoded).unwrap(), json!(tag));
+        }
+
+        for (tag, expected, is_def) in [
+            ("nameAndValue", EndLabelMode::NameAndValue, true),
+            ("name", EndLabelMode::Name, false),
+            ("none", EndLabelMode::None, false),
+        ] {
+            let decoded: EndLabelMode = serde_json::from_value(json!(tag)).unwrap();
+            assert_eq!(decoded, expected);
+            assert_eq!(decoded.is_default(), is_def);
+            assert_eq!(serde_json::to_value(decoded).unwrap(), json!(tag));
+        }
+
+        // 2. Canonical `multiScenarioLines` with sparse nulls, explicit & default fields, and marks.
+        let msl_json = json!({
+            "type": "multiScenarioLines",
+            "categories": ["FY23", "FY24", "FY25E", "FY26E"],
+            "series": [
+                {
+                    "name": "Historical",
+                    "values": [90.0, 100.0, null, null],
+                    "color": "ink",
+                    "lineStyle": "solid"
+                },
+                {
+                    "name": "Bull",
+                    "values": [null, 100.0, 120.0, 145.0],
+                    "color": "#10b981",
+                    "lineStyle": "dashed",
+                    "marker": "diamond"
+                },
+                {
+                    "name": "Bear",
+                    "values": [null, 100.0, 95.0, 88.0],
+                    "marker": "none"
+                }
+            ],
+            "forecastStart": 2,
+            "axisLabel": "Revenue ($M)",
+            "valueFmt": "${:.0f}M",
+            "yLim": { "min": 60.0, "max": 160.0 },
+            "domainMode": "autoFit",
+            "endLabels": "name",
+            "legendLoc": "upperLeft",
+            "legendNcol": 2,
+            "marks": [
+                {
+                    "type": "referenceLine",
+                    "value": 125.0,
+                    "label": "Target",
+                    "color": "accent",
+                    "lineStyle": "dotted"
+                },
+                {
+                    "type": "callout",
+                    "categoryIndex": 2,
+                    "value": 120.0,
+                    "text": "Inflection",
+                    "color": "#ef4444"
+                }
+            ]
+        });
+        let parsed: ChartSpec = serde_json::from_value(msl_json).unwrap();
+        let ChartSpec::MultiScenarioLines(msl) = &parsed else {
+            panic!("expected ChartSpec::MultiScenarioLines");
+        };
+        assert_eq!(msl.categories.len(), 4);
+        assert_eq!(msl.series.len(), 3);
+        assert_eq!(msl.series[0].marker, SeriesMarker::Auto);
+        assert_eq!(msl.series[1].marker, SeriesMarker::Diamond);
+        assert_eq!(msl.series[2].marker, SeriesMarker::None);
+        assert_eq!(
+            msl.series[0].values,
+            vec![Some(90.0), Some(100.0), None, None]
+        );
+        assert_eq!(msl.domain_mode, Some(ValueDomainMode::AutoFit));
+        assert_eq!(msl.end_labels, EndLabelMode::Name);
+        assert_eq!(msl.marks.len(), 2);
+        assert!(matches!(msl.marks[0], ChartMarkSpec::ReferenceLine(_)));
+        assert!(matches!(msl.marks[1], ChartMarkSpec::Callout(_)));
+
+        let serialized = serde_json::to_string(&parsed).unwrap();
+        let reparsed: ChartSpec = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(reparsed, parsed);
+
+        // 3. Minimal `multiScenarioLines` omits default `marker`, `endLabels`, and empty `marks`.
+        let minimal_msl: MultiScenarioLinesSpec = serde_json::from_value(json!({
+            "categories": ["Q1", "Q2"],
+            "series": [{ "name": "Base", "values": [10.0, 20.0] }]
+        }))
+        .unwrap();
+        assert_eq!(minimal_msl.end_labels, EndLabelMode::NameAndValue);
+        assert_eq!(minimal_msl.series[0].marker, SeriesMarker::Auto);
+        assert!(minimal_msl.marks.is_empty());
+        let minimal_str = serde_json::to_string(&minimal_msl).unwrap();
+        assert!(!minimal_str.contains("\"marker\""));
+        assert!(!minimal_str.contains("\"endLabels\""));
+        assert!(!minimal_str.contains("\"marks\""));
+
+        // 4. `timelineBars` with marks round-trips and omits empty `marks`.
+        let tb_with_marks: TimelineBarsSpec = serde_json::from_value(json!({
+            "categories": ["Q1", "Q2"],
+            "values": [10.0, 20.0],
+            "marks": [
+                { "type": "referenceLine", "value": 15.0 },
+                { "type": "callout", "categoryIndex": 1, "value": 20.0, "text": "Peak" }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(tb_with_marks.marks.len(), 2);
+        let tb_str = serde_json::to_string(&tb_with_marks).unwrap();
+        let tb_reparsed: TimelineBarsSpec = serde_json::from_str(&tb_str).unwrap();
+        assert_eq!(tb_reparsed, tb_with_marks);
+
+        let tb_no_marks: TimelineBarsSpec = serde_json::from_value(json!({
+            "categories": ["Q1"],
+            "values": [10.0]
+        }))
+        .unwrap();
+        assert!(tb_no_marks.marks.is_empty());
+        assert!(
+            !serde_json::to_string(&tb_no_marks)
+                .unwrap()
+                .contains("\"marks\"")
+        );
+
+        // 5. `deny_unknown_fields` and u32 bounds on all new structs/variants.
+        assert!(
+            serde_json::from_value::<ReferenceLineMarkSpec>(json!({
+                "value": 10.0,
+                "extra": 1
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<CalloutMarkSpec>(json!({
+                "categoryIndex": 0,
+                "value": 10.0,
+                "text": "Hi",
+                "extra": 1
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<CalloutMarkSpec>(json!({
+                "categoryIndex": 5_000_000_000_u64,
+                "value": 10.0,
+                "text": "Hi"
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<ChartMarkSpec>(json!({
+                "type": "referenceLine",
+                "value": 10.0,
+                "axis": "x"
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<ChartMarkSpec>(json!({
+                "type": "band",
+                "min": 0.0,
+                "max": 10.0
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<LineSeriesSpec>(json!({
+                "name": "Base",
+                "values": [1.0],
+                "extra": true
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<MultiScenarioLinesSpec>(json!({
+                "categories": ["Q1"],
+                "series": [{ "name": "Base", "values": [1.0] }],
+                "title": "Forbidden"
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<MultiScenarioLinesSpec>(json!({
+                "categories": ["Q1"],
+                "series": [{ "name": "Base", "values": [1.0] }],
+                "forecastStart": 5_000_000_000_u64
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<MultiScenarioLinesSpec>(json!({
+                "categories": ["Q1"],
+                "series": [{ "name": "Base", "values": [1.0] }],
+                "legendNcol": 5_000_000_000_u64
             }))
             .is_err()
         );
