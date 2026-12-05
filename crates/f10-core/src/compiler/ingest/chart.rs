@@ -5,6 +5,7 @@ use std::num::NonZeroUsize;
 use indexmap::IndexMap;
 
 use crate::charts::cartesian::CARTESIAN_MAX_TICK_COUNTS;
+use crate::charts::stacked_timeline_bars::accumulate_stacked_columns;
 use crate::charts::timeline_bars::{ValueLabelHeadroom, compute_timeline_bars_headroom};
 use crate::charts::{
     ChartCompactThresholds, ChartMinPlotSize, ChartTypography, ChartTypographyScale,
@@ -19,7 +20,7 @@ use crate::format::{FormatError, ValueFormatSpec};
 use crate::spec::{
     AxisLimitsSpec, ChartLegendLoc, ChartMarkSpec, ChartNodeSpec, ChartSpec, ChartThemeSpec,
     ChartTypographyScaleSpec, ColorId, ColorSpec, EndLabelMode, FontRoleId, MultiScenarioLinesSpec,
-    Rgba, SeriesMarker, StrokeStyle, ThemeId, TimelineBarsSpec,
+    Rgba, SeriesMarker, StackedTimelineBarsSpec, StrokeStyle, ThemeId, TimelineBarsSpec,
 };
 
 /// Validated Pass 1 chart theme (`ThemeSpec.chart`).
@@ -69,6 +70,14 @@ pub(crate) enum ValidatedChartMark {
     Callout(ValidatedCalloutMark),
 }
 
+/// Validated Pass 1 dense bar series inside `ValidatedStackedTimelineBars`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedBarSeries {
+    pub name: String,
+    pub values: Vec<f64>,
+    pub color: Option<ColorSpec>,
+}
+
 /// Validated Pass 1 sparse line series inside `ValidatedMultiScenarioLines`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ValidatedLineSeries {
@@ -98,6 +107,21 @@ pub(crate) struct ValidatedTimelineBars {
     pub marks: Vec<ValidatedChartMark>,
 }
 
+/// Validated Pass 1 `stackedTimelineBars` preset specification.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedStackedTimelineBars {
+    pub categories: Vec<String>,
+    pub series: Vec<ValidatedBarSeries>,
+    pub forecast_start: Option<usize>,
+    pub axis_label: Option<String>,
+    pub value_fmt: Option<ValueFormatSpec>,
+    pub y_lim: Option<(f64, f64)>,
+    pub show_totals: bool,
+    pub legend_loc: Option<ChartLegendLoc>,
+    pub legend_ncol: Option<NonZeroUsize>,
+    pub marks: Vec<ValidatedChartMark>,
+}
+
 /// Validated Pass 1 `multiScenarioLines` preset specification.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ValidatedMultiScenarioLines {
@@ -118,6 +142,7 @@ pub(crate) struct ValidatedMultiScenarioLines {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ValidatedChartSpec {
     TimelineBars(ValidatedTimelineBars),
+    StackedTimelineBars(ValidatedStackedTimelineBars),
     MultiScenarioLines(ValidatedMultiScenarioLines),
 }
 
@@ -325,6 +350,9 @@ pub(super) fn validate_chart(
         ChartSpec::TimelineBars(tb) => {
             ValidatedChartSpec::TimelineBars(validate_timeline_bars(tb, &spec_path, active_theme)?)
         }
+        ChartSpec::StackedTimelineBars(stb) => ValidatedChartSpec::StackedTimelineBars(
+            validate_stacked_timeline_bars(stb, &spec_path, active_theme)?,
+        ),
         ChartSpec::MultiScenarioLines(msl) => ValidatedChartSpec::MultiScenarioLines(
             validate_multi_scenario_lines(msl, &spec_path, active_theme)?,
         ),
@@ -428,12 +456,10 @@ fn validate_timeline_bars(
             } else {
                 ValueLabelHeadroom::Disabled
             };
-            let headroom_extra =
-                compute_timeline_bars_headroom(&values, headroom).map_err(|err| {
-                    F10Error::InvalidChart {
-                        ast_path: values_path.clone(),
-                        reason: err.to_string(),
-                    }
+            let headroom_extra = compute_timeline_bars_headroom(&values, headroom, "values")
+                .map_err(|err| F10Error::InvalidChart {
+                    ast_path: values_path.clone(),
+                    reason: err.to_string(),
                 })?;
             let mut combined_extra = headroom_extra.clone();
             combined_extra.extend(mark_values.iter().copied());
@@ -484,6 +510,180 @@ fn validate_timeline_bars(
         value_fmt,
         y_lim,
         show_values: spec.show_values,
+        legend_loc: spec.legend_loc,
+        legend_ncol,
+        marks,
+    })
+}
+
+fn validate_stacked_timeline_bars(
+    spec: &StackedTimelineBarsSpec,
+    spec_path: &str,
+    active_theme: ActiveTheme<'_>,
+) -> Result<ValidatedStackedTimelineBars, F10Error> {
+    validate_categories_list(&spec.categories, "stackedTimelineBars", spec_path)?;
+
+    let series_path = format!("{spec_path}.series");
+    if spec.series.is_empty() {
+        return Err(F10Error::InvalidChart {
+            ast_path: series_path,
+            reason: "stackedTimelineBars `series` must not be empty".to_owned(),
+        });
+    }
+
+    let mut validated_series = Vec::with_capacity(spec.series.len());
+    for (s_idx, s) in spec.series.iter().enumerate() {
+        let s_path = format!("{series_path}[{s_idx}]");
+        validate_non_blank_text(&s.name, "series name", &format!("{s_path}.name"))?;
+
+        let s_values_path = format!("{s_path}.values");
+        if s.values.len() != spec.categories.len() {
+            return Err(F10Error::InvalidChart {
+                ast_path: s_values_path,
+                reason: format!(
+                    "stackedTimelineBars `series[{s_idx}].values` length ({}) must match `categories` length ({})",
+                    s.values.len(),
+                    spec.categories.len()
+                ),
+            });
+        }
+
+        let mut normalized_vals = Vec::with_capacity(s.values.len());
+        for (v_idx, &raw) in s.values.iter().enumerate() {
+            normalized_vals.push(validate_finite_f64(
+                raw,
+                &format!("{s_values_path}[{v_idx}]"),
+            )?);
+        }
+
+        let color = match &s.color {
+            Some(raw) => Some(validate_color_spec(
+                raw,
+                active_theme.id,
+                &active_theme.theme.colors,
+                &format!("{s_path}.color"),
+            )?),
+            None => None,
+        };
+
+        validated_series.push(ValidatedBarSeries {
+            name: s.name.clone(),
+            values: normalized_vals,
+            color,
+        });
+    }
+
+    let stacked = accumulate_stacked_columns(
+        spec.categories.len(),
+        validated_series.iter().map(|s| s.values.as_slice()),
+    )
+    .map_err(|err| F10Error::InvalidChart {
+        ast_path: format!(
+            "{series_path}[{}].values[{}]",
+            err.series_idx, err.category_idx
+        ),
+        reason: format!(
+            "stackedTimelineBars cumulative {} sum at category {} overflows finite f64 range",
+            err.sign.as_str(),
+            err.category_idx
+        ),
+    })?;
+    let domain_values = stacked.domain_values();
+
+    let forecast_start =
+        validate_forecast_start(spec.forecast_start, spec.categories.len(), spec_path)?;
+    let axis_label = validate_optional_non_blank_text(
+        spec.axis_label.as_deref(),
+        "axisLabel",
+        &format!("{spec_path}.axisLabel"),
+    )?;
+
+    let value_fmt = match &spec.value_fmt {
+        Some(raw_fmt) => {
+            let fmt_path = format!("{spec_path}.valueFmt");
+            let parsed = parse_value_format_spec(raw_fmt, &fmt_path)?;
+            for (c_idx, &total) in stacked.net_totals.iter().enumerate() {
+                if let Err(err) = parsed.format(total) {
+                    return Err(F10Error::InvalidChart {
+                        ast_path: series_path.clone(),
+                        reason: format!(
+                            "column {c_idx} net total cannot be formatted with `valueFmt`: {err}"
+                        ),
+                    });
+                }
+            }
+            Some(parsed)
+        }
+        None => None,
+    };
+
+    let marks = validate_chart_marks(&spec.marks, spec.categories.len(), spec_path, active_theme)?;
+    let mark_values = collect_validated_mark_values(&marks);
+
+    let y_lim = match spec.y_lim {
+        Some(lim) => Some(validate_explicit_ylim(
+            lim,
+            &domain_values,
+            ValueDomainMode::ZeroAnchored,
+            value_fmt.as_ref(),
+            spec_path,
+        )?),
+        None => {
+            let headroom = if spec.show_totals {
+                ValueLabelHeadroom::Enabled
+            } else {
+                ValueLabelHeadroom::Disabled
+            };
+            let headroom_extra = compute_timeline_bars_headroom(&domain_values, headroom, "series")
+                .map_err(|err| F10Error::InvalidChart {
+                    ast_path: series_path.clone(),
+                    reason: err.to_string(),
+                })?;
+            let mut combined_extra = headroom_extra.clone();
+            combined_extra.extend(mark_values.iter().copied());
+            if let Err(combined_reason) = check_auto_domain_and_ticks(
+                &domain_values,
+                &combined_extra,
+                ValueDomainMode::ZeroAnchored,
+                value_fmt.as_ref(),
+            ) {
+                if mark_values.is_empty() {
+                    return Err(F10Error::InvalidChart {
+                        ast_path: series_path,
+                        reason: combined_reason,
+                    });
+                }
+                // Check stacked series+headroom alone on the error path to attribute ast_path accurately.
+                if let Err(series_reason) = check_auto_domain_and_ticks(
+                    &domain_values,
+                    &headroom_extra,
+                    ValueDomainMode::ZeroAnchored,
+                    value_fmt.as_ref(),
+                ) {
+                    return Err(F10Error::InvalidChart {
+                        ast_path: series_path,
+                        reason: series_reason,
+                    });
+                }
+                return Err(F10Error::InvalidChart {
+                    ast_path: format!("{spec_path}.marks"),
+                    reason: combined_reason,
+                });
+            }
+            None
+        }
+    };
+
+    let legend_ncol = validate_legend_ncol(spec.legend_ncol, spec_path)?;
+
+    Ok(ValidatedStackedTimelineBars {
+        categories: spec.categories.clone(),
+        series: validated_series,
+        forecast_start,
+        axis_label,
+        value_fmt,
+        y_lim,
+        show_totals: spec.show_totals,
         legend_loc: spec.legend_loc,
         legend_ncol,
         marks,

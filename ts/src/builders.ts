@@ -15,6 +15,7 @@ import {
 } from "./shorthands.js";
 import type {
   Align,
+  BarSeriesSpec,
   BoxSpec,
   BoxStrokeSpec,
   CalloutMarkSpec,
@@ -59,6 +60,7 @@ import type {
   SlotSizeSpec,
   SolidFillSpec,
   SpanStyleSpec,
+  StackedTimelineBarsSpec,
   StackSpec,
   StrokeStyle,
   TableBorderSpec,
@@ -78,6 +80,7 @@ import type {
 import {
   defineDataProperty,
   formatMapKey,
+  normalizeBarSeries,
   normalizeChartSpec,
   normalizeFiniteF64,
   normalizeFiniteNumber,
@@ -90,6 +93,7 @@ import {
   normalizeMultiScenarioLinesFields,
   normalizeSlotSize,
   normalizeSpanStyle,
+  normalizeStackedTimelineBarsFields,
   normalizeTableColumnWidth,
   normalizeThemeSpec,
   normalizeTimelineBarsFields,
@@ -345,6 +349,10 @@ export interface CalloutOptions {
   readonly color?: string;
 }
 
+export interface BarSeriesOptions {
+  readonly color?: string;
+}
+
 export interface LineSeriesOptions {
   readonly color?: string;
   readonly lineStyle?: StrokeStyle;
@@ -363,6 +371,19 @@ export interface TimelineBarsOptions {
   readonly valueFmt?: string;
   readonly yLim?: AxisLimitsInput;
   readonly showValues?: boolean;
+  readonly legendLoc?: ChartLegendLoc;
+  readonly legendNcol?: number;
+  readonly marks?: readonly Maybe<ChartMarkSpec>[];
+}
+
+export interface StackedTimelineBarsOptions {
+  readonly categories: readonly string[];
+  readonly series: readonly Maybe<BarSeriesSpec>[];
+  readonly forecastStart?: number;
+  readonly axisLabel?: string;
+  readonly valueFmt?: string;
+  readonly yLim?: AxisLimitsInput;
+  readonly showTotals?: boolean;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
   readonly marks?: readonly Maybe<ChartMarkSpec>[];
@@ -1466,6 +1487,21 @@ export function callout(options: CalloutOptions): CalloutMarkSpec {
   return out;
 }
 
+export function barSeries(
+  name: string,
+  values: readonly number[],
+  options?: BarSeriesOptions,
+): BarSeriesSpec {
+  return normalizeBarSeries(
+    {
+      name,
+      values,
+      ...(options?.color !== undefined ? { color: options.color } : {}),
+    },
+    "",
+  );
+}
+
 export function lineSeries(
   name: string,
   values: readonly (number | null)[],
@@ -1504,6 +1540,30 @@ export function timelineBars(options: TimelineBarsOptions): TimelineBarsSpec {
   return normalizeTimelineBarsFields(
     {
       ...options,
+      ...(compactedMarks !== undefined ? { marks: compactedMarks } : { marks: undefined }),
+    },
+    "",
+    new Set(),
+    normalizeAxisLimitsInput,
+  );
+}
+
+export function stackedTimelineBars(options: StackedTimelineBarsOptions): StackedTimelineBarsSpec {
+  assertChartArrayInput(options.categories, "categories");
+  assertChartArrayInput(options.series, "series");
+
+  const compactedSeries = compactMaybe(options.series);
+
+  let compactedMarks: readonly ChartMarkSpec[] | undefined;
+  if (options.marks !== undefined) {
+    assertChartArrayInput(options.marks, "marks");
+    compactedMarks = compactMaybe(options.marks);
+  }
+
+  return normalizeStackedTimelineBarsFields(
+    {
+      ...options,
+      series: compactedSeries,
       ...(compactedMarks !== undefined ? { marks: compactedMarks } : { marks: undefined }),
     },
     "",

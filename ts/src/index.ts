@@ -14,6 +14,7 @@ export type {
 export {
   autoSlot,
   autoTrack,
+  barSeries,
   box,
   callout,
   chart,
@@ -59,6 +60,7 @@ export {
   spring,
   squareMarker,
   stack,
+  stackedTimelineBars,
   strong,
   sup,
   table,
@@ -75,6 +77,7 @@ export {
 } from "./builders.js";
 
 export type {
+  BarSeriesOptions,
   BoxOptions,
   BoxWrapperOptions,
   CalloutOptions,
@@ -114,6 +117,7 @@ export type {
   RowOptions,
   RuleOptions,
   SpacerOptions,
+  StackedTimelineBarsOptions,
   StackOptions,
   TableCellInput,
   TableCellObjectInput,
@@ -174,6 +178,7 @@ export type {
 export type {
   Align,
   AxisLimitsSpec,
+  BarSeriesSpec,
   BoxSpec,
   BoxStrokeSpec,
   CalloutMarkSpec,
@@ -224,6 +229,7 @@ export type {
   SlotSizeSpec,
   SolidFillSpec,
   SpanStyleSpec,
+  StackedTimelineBarsSpec,
   StackSpec,
   StrokeSideSpec,
   StrokeStyle,

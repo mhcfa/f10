@@ -8,10 +8,12 @@ import {
   assertFiniteDocumentSpec,
   formatMapKey,
   normalizeAxisLimitsSpec,
+  normalizeBarSeries,
   normalizeChartMark,
   normalizeChartSpec,
   normalizeFiniteF64,
   normalizeFiniteNumber,
+  normalizeStackedTimelineBarsSpec,
   serializeDocumentSpec,
 } from "../src/validate.js";
 
@@ -1456,5 +1458,166 @@ describe("Scenario 4: Field-aware f64 finiteness and chart sub-spec normalizers"
       expect(root.spec.yLim).toEqual({ min: 0, max: 3e100 });
       expect(root.spec.marks?.[0]?.value).toBe(1e100);
     }
+  });
+
+  it("normalizes stackedTimelineBars f64 series/yLim/marks, rejects non-finite/sparse/null, and preserves unknown keys", () => {
+    const doc = baseDoc({
+      type: "box",
+      child: {
+        type: "chart",
+        spec: {
+          type: "stackedTimelineBars",
+          categories: ["Q1", "Q2"],
+          series: [
+            { name: "A", values: [1e100, -0], color: "ink" },
+            { name: "B", values: [-2e100, 3e100] },
+          ],
+          yLim: { min: -3e100, max: 4e100 },
+          marks: [
+            { type: "referenceLine", value: -0 },
+            { type: "callout", categoryIndex: 1, value: 3e100, text: "Hi" },
+          ],
+        },
+      },
+    });
+    const normalized = assertFiniteDocumentSpec(doc);
+    expect(JSON.parse(serializeDocumentSpec(doc))).toEqual(normalized);
+    const root = normalized.pages[0]?.root;
+    if (
+      root?.type === "box" &&
+      root.child?.type === "chart" &&
+      root.child.spec.type === "stackedTimelineBars"
+    ) {
+      expect(root.child.spec.series[0]?.values).toEqual([1e100, 0]);
+      expect(Object.is(root.child.spec.series[0]?.values[1], 0)).toBe(true);
+      expect(Object.is(root.child.spec.marks?.[0]?.value, 0)).toBe(true);
+    } else {
+      expect.unreachable("expected box > chart > stackedTimelineBars");
+    }
+
+    // Order-independent `series` before `type` still walks values as f64.
+    const seriesFirst = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              series: [{ name: "A", values: [1e100] }],
+              categories: ["Q1"],
+              type: "stackedTimelineBars",
+            },
+          },
+        },
+      ],
+    };
+    const serialized: unknown = Reflect.apply(serializeDocumentSpec, undefined, [seriesFirst]);
+    expect(typeof serialized).toBe("string");
+    if (typeof serialized === "string") {
+      expect(serialized).toContain("1e+100");
+    }
+
+    // Non-finite f64 series value and f32 overflow on integer metadata.
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "stackedTimelineBars",
+              categories: ["Q1", "Q2"],
+              series: [{ name: "A", values: [1, Number.NaN] }],
+            },
+          }),
+        ),
+      "pages[0].root.spec.series[0].values[1]",
+    );
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "stackedTimelineBars",
+              categories: ["Q1"],
+              series: [{ name: "A", values: [1] }],
+              legendNcol: 1e39,
+            },
+          }),
+        ),
+      "pages[0].root.spec.legendNcol",
+    );
+
+    // Unknown own properties pass through serializeDocumentSpec for Rust deny_unknown_fields.
+    const withUnknown = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "stackedTimelineBars",
+              categories: ["Q1"],
+              series: [{ name: "A", values: [1e100], extraSeriesKey: 7 }],
+              extraChartKey: "keep",
+            },
+          },
+        },
+      ],
+    };
+    const unknownJson: unknown = Reflect.apply(serializeDocumentSpec, undefined, [withUnknown]);
+    expect(typeof unknownJson).toBe("string");
+    if (typeof unknownJson === "string") {
+      expect(unknownJson).toContain('"extraSeriesKey":7');
+      expect(unknownJson).toContain('"extraChartKey":"keep"');
+    }
+
+    // Focused normalizers: dense null, sparse holes, tuple yLim rejection, empty marks omission, cycles.
+    expect(normalizeBarSeries({ name: "S", values: [-0, 1e100] }, "series[0]")).toEqual({
+      name: "S",
+      values: [0, 1e100],
+    });
+    expectInvalidValueAt(
+      () => Reflect.apply(normalizeBarSeries, undefined, [{ name: "S", values: [null] }, "s"]),
+      "s.values[0]",
+    );
+    const sparse: number[] = [];
+    sparse[0] = 1;
+    sparse[2] = 3;
+    expectInvalidValueAt(
+      () => normalizeBarSeries({ name: "S", values: sparse }, "s"),
+      "s.values[1]",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeStackedTimelineBarsSpec, undefined, [
+          { categories: ["Q1"], series: [{ name: "S", values: [1] }], yLim: [0, 10] },
+          "spec",
+        ]),
+      "spec.yLim",
+    );
+    const omittedMarks = normalizeChartSpec(
+      {
+        type: "stackedTimelineBars",
+        categories: ["Q1"],
+        series: [{ name: "S", values: [1] }],
+        marks: [],
+      },
+      "spec",
+    );
+    expect(Object.hasOwn(omittedMarks, "marks")).toBe(false);
+
+    const cyclic: {
+      type: "stackedTimelineBars";
+      categories: string[];
+      series: unknown[];
+    } = { type: "stackedTimelineBars", categories: ["Q1"], series: [] };
+    cyclic.series.push(cyclic);
+    expectInvalidValueAt(
+      () => Reflect.apply(normalizeChartSpec, undefined, [cyclic, "spec"]),
+      "spec.series[0]",
+    );
   });
 });

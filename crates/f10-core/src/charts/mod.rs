@@ -7,6 +7,7 @@ pub mod marks;
 pub mod multi_scenario_lines;
 pub mod scales;
 pub mod scene;
+pub mod stacked_timeline_bars;
 pub mod theme;
 pub mod timeline_bars;
 
@@ -34,6 +35,10 @@ pub use scene::{
     ChartPrimitive, ChartScene, ChartStroke, ChartText, ChartTextAnchor, ChartTextBaseline,
     ChartViewport, PathCommand, marker_primitive, resolve_baseline_y,
 };
+pub use stacked_timeline_bars::{
+    BarSeriesInput, STACKED_TIMELINE_BARS_BAND_PADDING, StackedTimelineBarsInput,
+    render_stacked_timeline_bars,
+};
 pub use theme::{
     ChartCompactThresholds, ChartMinPlotSize, ChartTheme, ChartTypography, ChartTypographyScale,
     ResolvedChartViewport,
@@ -47,6 +52,7 @@ pub use timeline_bars::{
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChartRenderSpec {
     TimelineBars(TimelineBarsInput),
+    StackedTimelineBars(StackedTimelineBarsInput),
     MultiScenarioLines(MultiScenarioLinesInput),
 }
 
@@ -55,6 +61,7 @@ impl ChartRenderSpec {
     pub const fn preset_name(&self) -> &'static str {
         match self {
             Self::TimelineBars(_) => "timelineBars",
+            Self::StackedTimelineBars(_) => "stackedTimelineBars",
             Self::MultiScenarioLines(_) => "multiScenarioLines",
         }
     }
@@ -69,6 +76,9 @@ pub fn render_chart(
 ) -> Result<ChartOutput, ChartError> {
     match spec {
         ChartRenderSpec::TimelineBars(input) => render_timeline_bars(input, viewport, theme, fonts),
+        ChartRenderSpec::StackedTimelineBars(input) => {
+            render_stacked_timeline_bars(input, viewport, theme, fonts)
+        }
         ChartRenderSpec::MultiScenarioLines(input) => {
             render_multi_scenario_lines(input, viewport, theme, fonts)
         }

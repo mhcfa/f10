@@ -3285,3 +3285,111 @@ fn scenario_8_chart_compact_mode_and_explicit_ylim_clip_state_markdown_cues() {
         "unexpected UNBOUNDED_SIZE line: {unbounded}"
     );
 }
+
+#[test]
+fn stacked_timeline_bars_markdown_layout_reports_preset_compact_and_clipped_badges() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let mut themes = standard_themes();
+    themes["light"]["chart"] = json!({
+        "fontRole": "sans",
+        "series": ["accent", "#10b981", "#f59e0b"],
+        "actualColor": "accent",
+        "forecastColor": "#93c5fd",
+        "axisColor": "border",
+        "gridColor": "#e2e8f0",
+        "labelColor": "ink",
+        "mutedLabelColor": "muted",
+        "forecastZoneFill": "#f1f5f9b4",
+        "legendCardFill": "#ffffffeb",
+        "legendCardBorder": "border",
+        "calloutFill": "bg",
+        "referenceLineColor": "muted",
+        "markerHaloColor": "bg",
+        "compactThresholds": { "narrowWidth": 300.0, "shortHeight": 190.0 },
+        "minPlotSize": { "width": 80.0, "height": 50.0 },
+        "typography": {
+            "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+            "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+        }
+    });
+
+    let spec = json!({
+        "metadata": { "title": "Stacked Layout Badges" },
+        "defaultPageSize": { "width": 460.0, "height": 280.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "regular-unclipped",
+                "root": {
+                    "type": "chart",
+                    "label": "stb-reg",
+                    "spec": {
+                        "type": "stackedTimelineBars",
+                        "categories": ["Q1", "Q2"],
+                        "series": [
+                            { "name": "A", "values": [20.0, 30.0] },
+                            { "name": "B", "values": [20.0, 30.0] }
+                        ],
+                        "yLim": { "min": 0.0, "max": 60.0 }
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "compact-clipped",
+                "root": {
+                    "type": "box",
+                    "width": 240.0,
+                    "height": 150.0,
+                    "child": {
+                        "type": "chart",
+                        "label": "stb-compact-clip",
+                        "spec": {
+                            "type": "stackedTimelineBars",
+                            "categories": ["Q1", "Q2"],
+                            "series": [
+                                { "name": "A", "values": [30.0, 40.0] },
+                                { "name": "B", "values": [30.0, 40.0] }
+                            ],
+                            "yLim": { "min": 0.0, "max": 50.0 }
+                        }
+                    }
+                }
+            }
+        ]
+    });
+
+    let compiled = compile_value(&spec, &fonts, &images);
+    assert!(
+        compiled.diagnostics().is_empty(),
+        "{:?}",
+        compiled.diagnostics()
+    );
+    let md = compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+
+    let reg_line = md
+        .lines()
+        .find(|l| l.contains("(`stb-reg`)"))
+        .expect("expected stb-reg line");
+    assert!(
+        reg_line.contains("| stackedTimelineBars | plotBox: ")
+            && !reg_line.contains("| compact(")
+            && !reg_line.contains("| clipped"),
+        "unexpected regular line: {reg_line}"
+    );
+
+    let clip_line = md
+        .lines()
+        .find(|l| l.contains("(`stb-compact-clip`)"))
+        .expect("expected stb-compact-clip line");
+    assert!(
+        clip_line.contains("| stackedTimelineBars | plotBox: ")
+            && clip_line.contains("| compact(narrow, short) | clipped"),
+        "unexpected compact+clipped line: {clip_line}"
+    );
+}

@@ -179,6 +179,10 @@ const fn default_show_values() -> bool {
     true
 }
 
+const fn default_show_totals() -> bool {
+    true
+}
+
 /// Horizontal reference-line overlay mark on the value axis.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -209,6 +213,16 @@ pub struct CalloutMarkSpec {
 pub enum ChartMarkSpec {
     ReferenceLine(ReferenceLineMarkSpec),
     Callout(CalloutMarkSpec),
+}
+
+/// Single named dense bar series inside `StackedTimelineBarsSpec`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BarSeriesSpec {
+    pub name: String,
+    pub values: Vec<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
 }
 
 /// Single named sparse line series inside `MultiScenarioLinesSpec`.
@@ -257,6 +271,30 @@ pub struct TimelineBarsSpec {
     pub marks: Vec<ChartMarkSpec>,
 }
 
+/// Canonical `stackedTimelineBars` chart preset specification.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StackedTimelineBarsSpec {
+    pub categories: Vec<String>,
+    pub series: Vec<BarSeriesSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forecast_start: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub axis_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_fmt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub y_lim: Option<AxisLimitsSpec>,
+    #[serde(default = "default_show_totals")]
+    pub show_totals: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legend_loc: Option<ChartLegendLoc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legend_ncol: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<ChartMarkSpec>,
+}
+
 /// Canonical `multiScenarioLines` chart preset specification.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -288,6 +326,7 @@ pub struct MultiScenarioLinesSpec {
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum ChartSpec {
     TimelineBars(TimelineBarsSpec),
+    StackedTimelineBars(StackedTimelineBarsSpec),
     MultiScenarioLines(MultiScenarioLinesSpec),
 }
 

@@ -125,7 +125,7 @@ pub fn render_timeline_bars(
         } else {
             ValueLabelHeadroom::Disabled
         };
-        let mut extra = compute_timeline_bars_headroom(&normalized_values, headroom)?;
+        let mut extra = compute_timeline_bars_headroom(&normalized_values, headroom, "values")?;
         extra.extend(collect_mark_domain_values(&spec.marks)?);
         extra
     };
@@ -380,6 +380,7 @@ fn compute_explicit_ylim_top_pad(
 pub(crate) fn compute_timeline_bars_headroom(
     values: &[f64],
     headroom: ValueLabelHeadroom,
+    field: &'static str,
 ) -> Result<Vec<f64>, ChartError> {
     let mut min_v = f64::INFINITY;
     let mut max_v = f64::NEG_INFINITY;
@@ -396,7 +397,7 @@ pub(crate) fn compute_timeline_bars_headroom(
     let span = hi - lo;
     if !span.is_finite() {
         return Err(ChartError::InvalidInput {
-            field: "values",
+            field,
             message: "zero-to-value span overflows finite f64 range".to_owned(),
         });
     }
@@ -410,7 +411,7 @@ pub(crate) fn compute_timeline_bars_headroom(
                 let padded_hi = hi + pad;
                 if !padded_hi.is_finite() {
                     return Err(ChartError::InvalidInput {
-                        field: "values",
+                        field,
                         message: "auto-domain positive headroom overflows finite f64 range"
                             .to_owned(),
                     });
@@ -421,7 +422,7 @@ pub(crate) fn compute_timeline_bars_headroom(
                 let padded_lo = lo - pad;
                 if !padded_lo.is_finite() {
                     return Err(ChartError::InvalidInput {
-                        field: "values",
+                        field,
                         message: "auto-domain negative headroom overflows finite f64 range"
                             .to_owned(),
                     });

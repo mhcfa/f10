@@ -7,6 +7,7 @@ import { describe, expect, expectTypeOf, it } from "vitest";
 import {
   autoSlot,
   autoTrack,
+  barSeries,
   box,
   callout,
   chart,
@@ -55,6 +56,7 @@ import {
   spring,
   squareMarker,
   stack,
+  stackedTimelineBars,
   strong,
   sup,
   table,
@@ -71,6 +73,8 @@ import {
   vSpacer,
 } from "../src/index.js";
 import type {
+  BarSeriesOptions,
+  BarSeriesSpec,
   BoxSpec,
   BoxStrokeInput,
   BoxWrapperOptions,
@@ -78,6 +82,8 @@ import type {
   ChartLeafOptions,
   ChartNodeSpec,
   ChartOptions,
+  StackedTimelineBarsOptions,
+  StackedTimelineBarsSpec,
   ChartSpec,
   ErrorCode,
   ExhibitBoxOptions,
@@ -1709,6 +1715,114 @@ describe("S22 Scenario 2: exhibit() composition helper", () => {
       expectF10Error(() => exhibit({ body: bodyNode, height: Number.NaN }), "INVALID_VALUE")
         .astPath,
     ).toBe("height");
+  });
+
+  it("builds canonical barSeries and stackedTimelineBars with tuple yLim, Maybe compaction, empty marks omission, and f64 validation", () => {
+    const core = barSeries("Core", [40, -0, 1e100], { color: "accent" });
+    const cloud = barSeries("Cloud", [20, 30, 5e99]);
+    assertNoUndefinedOwnProperties(core);
+    assertNoUndefinedOwnProperties(cloud);
+    expect(core).toEqual({ name: "Core", values: [40, 0, 1e100], color: "accent" });
+    expect(Object.is(core.values[1], 0)).toBe(true);
+    expect(cloud).toEqual({ name: "Cloud", values: [20, 30, 5e99] });
+    expect(Object.hasOwn(cloud, "color")).toBe(false);
+
+    const spec = stackedTimelineBars({
+      categories: ["FY22", "FY23", "FY24E"],
+      series: [core, false, null, undefined, cloud],
+      forecastStart: 2,
+      axisLabel: "Revenue",
+      valueFmt: "${:.0f}M",
+      yLim: [-0, 2e100],
+      showTotals: false,
+      legendLoc: "bottom",
+      legendNcol: 2,
+      marks: [null, referenceLine(1.5e100, { label: "Cap" }), false, undefined],
+    });
+    assertNoUndefinedOwnProperties(spec);
+    expect(spec).toEqual({
+      type: "stackedTimelineBars",
+      categories: ["FY22", "FY23", "FY24E"],
+      series: [
+        { name: "Core", values: [40, 0, 1e100], color: "accent" },
+        { name: "Cloud", values: [20, 30, 5e99] },
+      ],
+      forecastStart: 2,
+      axisLabel: "Revenue",
+      valueFmt: "${:.0f}M",
+      yLim: { min: 0, max: 2e100 },
+      showTotals: false,
+      legendLoc: "bottom",
+      legendNcol: 2,
+      marks: [{ type: "referenceLine", value: 1.5e100, label: "Cap" }],
+    });
+    expect(Object.is(spec.yLim?.min, 0)).toBe(true);
+
+    // Empty or all-falsy marks are omitted from canonical JSON.
+    const emptyMarks = stackedTimelineBars({
+      categories: ["Q1"],
+      series: [barSeries("A", [10])],
+      marks: [],
+    });
+    expect(Object.hasOwn(emptyMarks, "marks")).toBe(false);
+    const falsyMarks = stackedTimelineBars({
+      categories: ["Q1"],
+      series: [barSeries("A", [10])],
+      marks: [false, null, undefined],
+    });
+    expect(Object.hasOwn(falsyMarks, "marks")).toBe(false);
+
+    // NaN, ±Infinity, sparse holes, and null in barSeries throw F10Error("INVALID_VALUE") with exact astPath.
+    expect(expectF10Error(() => barSeries("A", [1, Number.NaN]), "INVALID_VALUE").astPath).toBe(
+      "values[1]",
+    );
+    expect(
+      expectF10Error(() => barSeries("A", [Number.POSITIVE_INFINITY]), "INVALID_VALUE").astPath,
+    ).toBe("values[0]");
+    expect(
+      expectF10Error(() => barSeries("A", [1, 2, Number.NEGATIVE_INFINITY]), "INVALID_VALUE")
+        .astPath,
+    ).toBe("values[2]");
+    const sparse: number[] = [];
+    sparse[0] = 1;
+    sparse[2] = 3;
+    expect(expectF10Error(() => barSeries("A", sparse), "INVALID_VALUE").astPath).toBe("values[1]");
+    expect(
+      expectF10Error(() => Reflect.apply(barSeries, undefined, ["A", [1, null]]), "INVALID_VALUE")
+        .astPath,
+    ).toBe("values[1]");
+
+    // Integer metadata stays f32-checked; nested series values report exact astPath.
+    expect(
+      expectF10Error(
+        () =>
+          stackedTimelineBars({
+            categories: ["Q1"],
+            series: [barSeries("A", [1])],
+            forecastStart: 1e39,
+          }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("forecastStart");
+    expect(
+      expectF10Error(
+        () =>
+          stackedTimelineBars({
+            categories: ["Q1", "Q2"],
+            series: [{ name: "Raw", values: [1, Number.NaN] }],
+          }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("series[0].values[1]");
+
+    // Type-level parity with ChartSpec union and chart() leaf builder.
+    const leaf = chart(spec, { label: "mix" });
+    expect(leaf).toEqual({ type: "chart", spec, label: "mix" });
+    expectTypeOf(core).toEqualTypeOf<BarSeriesSpec>();
+    expectTypeOf(spec).toEqualTypeOf<StackedTimelineBarsSpec>();
+    expectTypeOf<StackedTimelineBarsSpec>().toMatchTypeOf<ChartSpec>();
+    expectTypeOf<BarSeriesOptions>().toEqualTypeOf<{ readonly color?: string }>();
+    expectTypeOf(stackedTimelineBars).parameter(0).toEqualTypeOf<StackedTimelineBarsOptions>();
   });
 });
 

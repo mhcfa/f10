@@ -1,6 +1,6 @@
 # Tables and Charts Reference
 
-Presentation `table` contracts, `timelineBars` and `multiScenarioLines` chart presets, overlay marks (`referenceLine`, `callout`), `ValueFormatSpec` syntax, and `exhibit` composition.
+Presentation `table` contracts, `timelineBars`, `stackedTimelineBars`, and `multiScenarioLines` chart presets, overlay marks (`referenceLine`, `callout`), `ValueFormatSpec` syntax, and `exhibit` composition.
 
 ## 1. Tables (`table`)
 
@@ -65,15 +65,15 @@ Styling comes from `ThemeSpec.tableStyles[tableStyle]` (`UNKNOWN_TABLE_STYLE` if
 4. Tables with `fr` columns expand to `outer_w = avail` under both `Tight` and `Loose`. No-`fr` tables resolve `tracks_total = sum(pt.value) + sum(resolved_auto) + (N - 1) * colRule.thickness` (`outer_w = avail` under `Tight`, `min(tracks_total, avail)` under `Loose`). When `auto` budget `< sum(auto.col_max)`, `auto` columns expand above `col_min` proportionally to `col_max - col_min` (never below `col_min`). Remaining width splits proportionally by `fr` weight (shrinking `fr` down to `0pt` if remaining `< fr_min_pool`).
 5. Emits at most one horizontal `OVERFLOW` (reporting `max` of table excess `min_table_w - avail` and worst cell/span excess, where `min_table_w = sum(pt.value) + sum(auto.col_min) + sum(fr.col_min) + (N - 1) * colRule.thickness`), vertical `OVERFLOW` if total height exceeds `max_h`, and row-major deduplicated `MISSING_GLYPH`. Empty cells (`runs: []` or `""`) contribute `0pt` text height.
 
-## 2. Charts (`chart`, `timelineBars`, `multiScenarioLines`)
+## 2. Charts (`chart`, `timelineBars`, `stackedTimelineBars`, `multiScenarioLines`)
 
 Charts declare data and marks without outer title/subtitle/source chrome or container size. Layout resolves exact `(width, height)` first; charts render directly at `1pt = 1pt`. The active scoped theme must define `ThemeSpec.chart` whenever a `chart` renders under it (`MISSING_CHART_THEME`).
 
-Numeric chart values (`timelineBars.values[*]`, non-`null` `multiScenarioLines.series[*].values[*]`, `yLim.{min,max}`, `marks[*].value`) use full finite IEEE-754 `f64` (`-0 -> 0`). Every provided chart string (`categories[*]`, `actualLabel`, `forecastLabel`, `axisLabel`, `series[*].name`, `referenceLine.label`, `callout.text`) must be non-empty, not whitespace-only (`INVALID_VALUE`), and free of control characters including `\n` (`CONTROL_CHARACTER`), even when unused (for example `forecastLabel` without `forecastStart`).
+Numeric chart values (`timelineBars.values[*]`, `stackedTimelineBars.series[*].values[*]`, non-`null` `multiScenarioLines.series[*].values[*]`, `yLim.{min,max}`, `marks[*].value`) use full finite IEEE-754 `f64` (`-0 -> 0`). Every provided chart string (`categories[*]`, `actualLabel`, `forecastLabel`, `axisLabel`, `series[*].name`, `referenceLine.label`, `callout.text`) must be non-empty, not whitespace-only (`INVALID_VALUE`), and free of control characters including `\n` (`CONTROL_CHARACTER`), even when unused (for example `forecastLabel` without `forecastStart`).
 
 ### `chart(spec: ChartSpec, options?: ChartOptions): ChartNodeSpec | BoxSpec`
 
-- Leaf options: `{ label? }`. Canonical `spec` requires `{ min, max }` for `yLim` (the `[min, max]` tuple shorthand is accepted only by `timelineBars()` and `multiScenarioLines()`, not raw `chart({...})` or canonical JSON).
+- Leaf options: `{ label? }`. Canonical `spec` requires `{ min, max }` for `yLim` (the `[min, max]` tuple shorthand is accepted only by `timelineBars()`, `stackedTimelineBars()`, and `multiScenarioLines()`, not raw `chart({...})` or canonical JSON).
 - Passing any `BoxWrapperOptions` returns a wrapping `BoxSpec` (with `label` on the wrapper). Unlike `image()`, `clip` is explicit (not auto-enabled on `radius > 0`).
 - Requires bounded width and height: inside a height-bounded `stack`, height can be bounded via `flex(weight, chart(...))`, `{ height }`, or `{ aspect }` with a bounded width; inside a vertically unbounded `stack`, height requires explicit `{ height }` or `{ aspect }` with a bounded width (`flex` inside an unbounded `stack` emits `UNBOUNDED_SIZE`).
 
@@ -95,6 +95,21 @@ Numeric chart values (`timelineBars.values[*]`, non-`null` `multiScenarioLines.s
 | `marks`                         | `readonly Maybe<ChartMarkSpec>[]` | Optional overlay marks (`referenceLine`, `callout`)                                                                                                                                                                                                             |
 
 Always vertical, `zeroAnchored` domain, `band_padding = 0.34`, square corners (`radius = 0pt`), tabular digits (`tnum`) on value-axis ticks and bar values (category ticks use `tnum: false`).
+
+### `stackedTimelineBars(options: StackedTimelineBarsOptions): StackedTimelineBarsSpec`
+
+```ts
+barSeries(name: string, values: readonly number[], options?: { color?: string }): BarSeriesSpec
+```
+
+- `categories`: Required non-empty `readonly string[]` (each non-blank, no control chars). Always vertical, `zeroAnchored` domain, `band_padding = 0.34`, square corners (`radius = 0pt`).
+- `series`: Non-empty `readonly Maybe<BarSeriesSpec>[]` (compacted in `stackedTimelineBars()`; raw `ChartSpec` rejects `Maybe`). Each `name` is non-blank; each `values` array is dense finite `f64` matching `categories.length` (`null`, sparse holes, `NaN`, and `±Infinity` are rejected). Running per-column positive and negative sums must remain finite `f64` (`INVALID_CHART` at `...series[s].values[i]` on cumulative overflow).
+- Stacking & separators: Positive values stack upward from `0.0` and negative values stack downward from `0.0` in declaration order. Zero entries (`0.0`), `f64`-absorbed zero-delta steps, and sub-`f32`-precision zero-height segments omit rect/separator/obstacle emission. Drawn touching segments share a `0.5pt` solid horizontal separator line in `ThemeSpec.chart.markerHaloColor` strictly inside `(min, max)` (including at `0.0` when both positive and negative segments are drawn in that column), painted after all column rects.
+- `series[i].color`: Optional color ref; defaults to cycling `ThemeSpec.chart.series[i % len]`.
+- `showTotals`: Default `true`. Renders SemiBold (`600`) `'tnum'` net column totals (`pos_sum + neg_sum`, minimal grouped decimals when `valueFmt` is omitted; `3.5pt` regular / `2.5pt` compact gap) placed below `neg_sum` (`Hanging`) iff `pos_sum == 0 && neg_sum < 0`, otherwise above `pos_sum` (`Alphabetic`). Adds `0.12 * (hi - lo)` headroom over `[pos_sums..., neg_sums...]` when `yLim` is omitted (skipped when `span == 0`), or pre-measures all total labels in column order under explicit `yLim` (reserving `top_pad` for above-placed totals and forwarding all pre-measured `MISSING_GLYPH`s even under `CHART_TOO_SMALL`).
+- `forecastStart`: Optional 0-based `u32` `< categories.length`. Shades the background forecast zone (`forecastZoneFill`) only — segment fills preserve series palette colors and legend stays strictly the series list (no auto Actual/Forecast entries).
+- `legendLoc`: Box swatch entries in series declaration order; defaults to `"top"`.
+- Also accepts `axisLabel`, `valueFmt`, `yLim` (`[min, max] | { min, max }`), `legendNcol`, and `marks` (`readonly Maybe<ChartMarkSpec>[]`; omitted when empty).
 
 ### `multiScenarioLines(options: MultiScenarioLinesOptions): MultiScenarioLinesSpec`
 
@@ -127,13 +142,13 @@ lineSeries(
 All chart diagnostics emit at `severity: "error"`:
 
 - `UNBOUNDED_SIZE`: Either chart axis is `Unbounded` (skips `render_chart`, recovering the unbounded axis to `0pt`).
-- `CHART_TOO_SMALL`: Unclamped `f64` inner `plotBox` width or height after axes/legend is strictly `< ThemeSpec.chart.minPlotSize` (clears the entire `ChartScene` — axes, ticks, gridlines, legend, and plot — and skips `CHART_LABEL_COLLISION`, while still checking frame and pre-measured endpoint `MISSING_GLYPH`).
-- `CHART_LABEL_COLLISION`: Aggregated per chart when `primary` (value/endpoint) or `referenceLine` labels overlap each other, overlap the corner legend card / external legend boxes / `frame_label_boxes`, or exit the viewport; or when a `callout` card has residual overlap `> 0` (against hard or series obstacles) or exits the viewport. Does **not** check frame-vs-frame (e.g. adjacent ticks), frame-vs-legend, frame-vs-viewport, or legend-vs-viewport overlaps.
+- `CHART_TOO_SMALL`: Unclamped `f64` inner `plotBox` width or height after axes/legend is strictly `< ThemeSpec.chart.minPlotSize` (clears the entire `ChartScene` — axes, ticks, gridlines, legend, and plot — and skips `CHART_LABEL_COLLISION`, while still checking frame and pre-measured endpoint / explicit-`yLim` total-label `MISSING_GLYPH`).
+- `CHART_LABEL_COLLISION`: Aggregated per chart when `primary` (value/total/endpoint) or `referenceLine` labels overlap each other, overlap the corner legend card / external legend boxes / `frame_label_boxes`, or exit the viewport; or when a `callout` card has residual overlap `> 0` (against hard or series obstacles) or exits the viewport (`stackedTimelineBars` prefixes `"chart total labels overlap"` when `showTotals: true`, else `"chart labels overlap"`). Does **not** check frame-vs-frame (e.g. adjacent ticks), frame-vs-legend, frame-vs-viewport, or legend-vs-viewport overlaps.
 - `MISSING_GLYPH`: Deduplicated unmapped codepoints in chart text/labels.
 - Compact mode activates when `viewport.width < compactThresholds.narrowWidth` or `viewport.height < compactThresholds.shortHeight` using `typography.compact`. Vertical `max_ticks` switches `6 -> 5` strictly when `viewport.height < compactThresholds.shortHeight`.
 - Layout Markdown audit cues (`toMarkdown("layout")`): `| <preset> | plotBox: <W>x<H>pt[ | compact(<narrow|short|narrow, short>)][ | clipped]`.
   - `compact(...)`: omitted for regular viewports; prints `narrow`, `short`, or `narrow, short` matching strict `<` thresholds.
-  - `clipped`: emitted strictly when explicit `yLim` clips drawn geometry (`v < min || v > max`; exact boundary equality stays unclipped) — `timelineBars` checks bar values, the zero-anchored baseline `0.0` (so truncated non-zero baselines report `clipped`), and mark values (`referenceLine`/`callout`); `multiScenarioLines` checks non-null series points and mark values (excludes `0.0`).
+  - `clipped`: emitted strictly when explicit `yLim` clips drawn geometry (`v < min || v > max`; exact boundary equality stays unclipped) — `timelineBars` checks bar values, the zero-anchored baseline `0.0` (so truncated non-zero baselines report `clipped`), and mark values (`referenceLine`/`callout`); `stackedTimelineBars` checks the zero-anchored baseline `0.0`, every nonzero segment endpoint `[seg_lo, seg_hi]` (even when zero-visible-height after clamping/quantization), and mark values; `multiScenarioLines` checks non-null series points and mark values (excludes `0.0`).
   - Failure states: `CHART_TOO_SMALL` emits its resolved `compact(...)` mode without `| clipped`; `UNBOUNDED_SIZE` emits neither `| compact(...)` nor `| clipped`.
 
 ## 3. `ValueFormatSpec` Grammar
@@ -149,7 +164,7 @@ All chart diagnostics emit at `severity: "error"`:
 - Kind: omitted (default) | `f` (fixed) | `d` (integer, `prec = 0`, rounds fractional `f64` inputs) | `%` (multiplies finite input by `100` and appends `%`; overflow fails Pass 1 with `INVALID_CHART`).
 - Sign-before-currency splitting activates when `<prefix>` **ends** with a Unicode `Sc` currency symbol (`$`, `€`, `£`, `¥`, etc.), optionally preceded by `[A-Z]{1,3}` bounded on the left by start-of-string or a non-alphanumeric char (so negative `"${:,.1f}"` -> `"-$12.3"` and `"Rev: US${:,.0f}M"` -> `"Rev: -US$45M"`, while `"$ "` with trailing space does not split).
 - Post-rounding zero (whether originally positive or negative) omits `-`, `+`, and `(...)`.
-- Pass 1 eagerly validates `valueFmt` against all series values (even when `showValues: false` or `endLabels: "none" | "name"`) and candidate ticks for both compact (`5`) and regular (`6`) `max_ticks`, under whichever domain mode (auto-domain or explicit `yLim`) is configured on that chart (`INVALID_CHART` on syntax, precision, or `%` overflow).
+- Pass 1 eagerly validates `valueFmt` against all `timelineBars` values (even when `showValues: false`), all `stackedTimelineBars` column net totals (`pos_sum + neg_sum`, even when `showTotals: false`), all non-`null` `multiScenarioLines` series values (even when `endLabels: "none" | "name"`), and candidate ticks for both compact (`5`) and regular (`6`) `max_ticks`, under whichever domain mode (auto-domain or explicit `yLim`) is configured on that chart (`INVALID_CHART` on syntax, precision, or `%` overflow).
 
 ## 4. `exhibit` Composition Helper
 

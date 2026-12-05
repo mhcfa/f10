@@ -11,10 +11,11 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 pub use chart::{
-    AxisLimitsSpec, CalloutMarkSpec, ChartCompactThresholdsSpec, ChartLegendLoc, ChartMarkSpec,
-    ChartMarkerShape, ChartMinPlotSizeSpec, ChartNodeSpec, ChartSpec, ChartThemeSpec,
-    ChartTypographyScaleSpec, ChartTypographySpec, EndLabelMode, LineSeriesSpec,
-    MultiScenarioLinesSpec, ReferenceLineMarkSpec, SeriesMarker, TimelineBarsSpec, ValueDomainMode,
+    AxisLimitsSpec, BarSeriesSpec, CalloutMarkSpec, ChartCompactThresholdsSpec, ChartLegendLoc,
+    ChartMarkSpec, ChartMarkerShape, ChartMinPlotSizeSpec, ChartNodeSpec, ChartSpec,
+    ChartThemeSpec, ChartTypographyScaleSpec, ChartTypographySpec, EndLabelMode, LineSeriesSpec,
+    MultiScenarioLinesSpec, ReferenceLineMarkSpec, SeriesMarker, StackedTimelineBarsSpec,
+    TimelineBarsSpec, ValueDomainMode,
 };
 pub use color::{ColorSpec, FillSpec, GradientPointSpec, GradientStopSpec, Rgba};
 pub use id::{AssetKey, ColorId, FontRoleId, PageId, TableStyleId, TextStyleId, ThemeId};
@@ -98,7 +99,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use crate::spec::{
-        Align, AssetKey, AxisLimitsSpec, BoxSpec, BoxStrokeSpec, CalloutMarkSpec,
+        Align, AssetKey, AxisLimitsSpec, BarSeriesSpec, BoxSpec, BoxStrokeSpec, CalloutMarkSpec,
         ChartCompactThresholdsSpec, ChartLegendLoc, ChartMarkSpec, ChartMarkerShape,
         ChartMinPlotSizeSpec, ChartNodeSpec, ChartSpec, ChartThemeSpec, ChartTypographyScaleSpec,
         ChartTypographySpec, ColorId, Direction, DocumentMetadata, DocumentSpec, EdgesSpec,
@@ -107,8 +108,9 @@ mod tests {
         InlineSpec, Justify, LayerItemSpec, LayerSpec, LineSeriesSpec, ListItemSpec,
         ListMarkerSpec, ListSpec, MultiScenarioLinesSpec, NodeSpec, PageEntrySpec, PageId,
         PageSizeSpec, PageSpec, ReferenceLineMarkSpec, RowSpec, RuleSpec, SeriesMarker,
-        SlotSizeSpec, SpanStyleSpec, StackSpec, StrokeSideSpec, StrokeStyle, TextAlign, TextSpec,
-        TextStyleId, TextStyleSpec, ThemeId, ThemeSpec, TimelineBarsSpec, ValueDomainMode,
+        SlotSizeSpec, SpanStyleSpec, StackSpec, StackedTimelineBarsSpec, StrokeSideSpec,
+        StrokeStyle, TextAlign, TextSpec, TextStyleId, TextStyleSpec, ThemeId, ThemeSpec,
+        TimelineBarsSpec, ValueDomainMode,
     };
 
     fn minimal_document_json() -> Value {
@@ -1777,5 +1779,97 @@ mod tests {
             }))
             .is_err()
         );
+    }
+
+    #[test]
+    fn stacked_timeline_bars_spec_round_trips_defaults_and_rejects_unknown_fields() {
+        let full_json = json!({
+            "type": "stackedTimelineBars",
+            "categories": ["FY22", "FY23", "FY24E"],
+            "series": [
+                { "name": "Core", "values": [40.0, 50.0, 60.0], "color": "accent" },
+                { "name": "Cloud", "values": [20.0, 30.0, 45.0] }
+            ],
+            "forecastStart": 2,
+            "axisLabel": "Revenue ($M)",
+            "valueFmt": "${:.0f}M",
+            "yLim": { "min": 0.0, "max": 120.0 },
+            "showTotals": false,
+            "legendLoc": "bottom",
+            "legendNcol": 2,
+            "marks": [
+                { "type": "referenceLine", "value": 100.0, "label": "Target" },
+                { "type": "callout", "categoryIndex": 2, "value": 105.0, "text": "Peak" }
+            ]
+        });
+        let parsed: ChartSpec = serde_json::from_value(full_json).unwrap();
+        let ChartSpec::StackedTimelineBars(stb) = &parsed else {
+            panic!("expected ChartSpec::StackedTimelineBars");
+        };
+        assert_eq!(stb.series.len(), 2);
+        assert_eq!(stb.series[0].color.as_deref(), Some("accent"));
+        assert_eq!(stb.series[1].color, None);
+        assert!(!stb.show_totals);
+        assert_eq!(stb.forecast_start, Some(2));
+        assert_eq!(stb.legend_loc, Some(ChartLegendLoc::Bottom));
+        assert_eq!(stb.legend_ncol, Some(2));
+        assert_eq!(stb.marks.len(), 2);
+
+        let serialized = serde_json::to_string(&parsed).unwrap();
+        let reparsed: ChartSpec = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(reparsed, parsed);
+
+        let minimal: StackedTimelineBarsSpec = serde_json::from_value(json!({
+            "categories": ["Q1"],
+            "series": [{ "name": "A", "values": [12.5] }]
+        }))
+        .unwrap();
+        assert!(minimal.show_totals);
+        assert!(minimal.marks.is_empty());
+        let minimal_json = serde_json::to_string(&minimal).unwrap();
+        for omitted in [
+            "\"color\"",
+            "\"forecastStart\"",
+            "\"axisLabel\"",
+            "\"valueFmt\"",
+            "\"yLim\"",
+            "\"legendLoc\"",
+            "\"legendNcol\"",
+            "\"marks\"",
+        ] {
+            assert!(
+                !minimal_json.contains(omitted),
+                "expected {omitted} omitted from {minimal_json}"
+            );
+        }
+        assert!(minimal_json.contains("\"showTotals\":true"));
+
+        // Unknown fields, dense null rejection, and u32 bounds.
+        assert!(
+            serde_json::from_value::<BarSeriesSpec>(json!({
+                "name": "A",
+                "values": [1.0],
+                "extra": true
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<BarSeriesSpec>(json!({
+                "name": "A",
+                "values": [1.0, null]
+            }))
+            .is_err()
+        );
+        for bad in [
+            json!({ "categories": ["Q1"], "series": [{ "name": "A", "values": [1.0] }], "title": "No" }),
+            json!({ "categories": ["Q1"], "series": [{ "name": "A", "values": [1.0] }], "showValues": true }),
+            json!({ "categories": ["Q1"], "series": [{ "name": "A", "values": [1.0] }], "forecastStart": 5_000_000_000_u64 }),
+            json!({ "categories": ["Q1"], "series": [{ "name": "A", "values": [1.0] }], "legendNcol": 5_000_000_000_u64 }),
+        ] {
+            assert!(
+                serde_json::from_value::<StackedTimelineBarsSpec>(bad.clone()).is_err(),
+                "expected rejection for {bad}"
+            );
+        }
     }
 }

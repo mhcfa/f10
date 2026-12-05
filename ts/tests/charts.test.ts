@@ -8,6 +8,7 @@ import {
   F10Error,
   FontSet,
   appendFallbackFonts,
+  barSeries,
   box,
   callout,
   chart,
@@ -24,6 +25,7 @@ import {
   pageSize,
   referenceLine,
   stack,
+  stackedTimelineBars,
   text,
   theme,
   timelineBars,
@@ -749,5 +751,153 @@ describe("Scenario 7: Chart error/diagnostic lifecycle & debug X-ray PDF", () =>
     const unboundedDebug2 = unboundedCompiled.emitDebugPdf();
     expect(pdfHeaderOf(unboundedDebug1)).toBe(PDF_HEADER);
     expect(Buffer.compare(Buffer.from(unboundedDebug1), Buffer.from(unboundedDebug2))).toBe(0);
+  });
+});
+
+describe("Scenario 9: stackedTimelineBars WASM E2E, f64 boundary, unknown keys, and determinism", () => {
+  it("compiles stackedTimelineBars (diverging, forecastStart, marks, f64 > f32::MAX, CJK) deterministically via Node WASM", () => {
+    const light = makeLightTheme();
+    using cjkFonts = FontSet.withBundledLatin();
+    cjkFonts.register(cjkFontBytes);
+    const lightCjk = appendFallbackFonts(light, { sans: [DEFAULT_SYNTHETIC_CJK_FAMILY] });
+
+    const doc = document({
+      metadata: { title: "Stacked Bars WASM E2E" },
+      defaultPageSize: pageSize("16:9"),
+      themes: { light: lightCjk },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "mix", fill: "canvas" },
+          box(
+            { padding: 24 },
+            chart(
+              stackedTimelineBars({
+                categories: ["FY22", "FY23", "FY24E", "FY25E"],
+                series: [
+                  barSeries("Core", [40, 50, 60, 75], { color: "accent" }),
+                  false,
+                  null,
+                  barSeries("Cloud", [20, 30, 45, 60]),
+                  barSeries("Rebates", [-5, -0, 0, -10]),
+                ],
+                forecastStart: 2,
+                axisLabel: "Revenue ($M)",
+                valueFmt: "${:.0f}M",
+                yLim: [-20, 160],
+                marks: [
+                  undefined,
+                  referenceLine(120, { label: "Plan", lineStyle: "dashed" }),
+                  callout({ categoryIndex: 3, value: 135, text: "Peak" }),
+                ],
+              }),
+              { label: "rev-mix" },
+            ),
+          ),
+        ),
+        page(
+          { id: "f64-scale", fill: "canvas" },
+          box(
+            { padding: 24 },
+            chart(
+              stackedTimelineBars({
+                categories: ["中文", "测试"],
+                series: [barSeries("中文", [1e45, 2e45]), barSeries("测试", [5e44, 1e45])],
+                yLim: [0, 4e45],
+                showTotals: false,
+              }),
+              { label: "huge-mix" },
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using compiledA = compile(doc, { fonts: cjkFonts });
+    using compiledB = compile(doc, { fonts: cjkFonts });
+    expect(compiledA.diagnostics()).toEqual([]);
+    expect(compiledA.summary().canEmitPdf).toBe(true);
+
+    const md = compiledA.toMarkdown("layout");
+    expect(md).toContain("(`rev-mix`)");
+    expect(md).toContain("(`huge-mix`)");
+    expect(md.match(/\| stackedTimelineBars \| plotBox:/g)?.length).toBe(2);
+
+    const pdfA = compiledA.emitPdf();
+    const pdfB = compiledB.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(pdfA), Buffer.from(pdfB))).toBe(0);
+
+    const dbgA = compiledA.emitDebugPdf();
+    const dbgB = compiledB.emitDebugPdf();
+    expect(pdfHeaderOf(dbgA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(dbgA), Buffer.from(dbgB))).toBe(0);
+  });
+
+  it("passes unknown own keys through serializeDocumentSpec to Rust deny_unknown_fields and surfaces Pass 1 astPaths", () => {
+    const light = makeLightTheme();
+
+    const unknownSpecDoc = {
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "stackedTimelineBars",
+              categories: ["Q1"],
+              series: [{ name: "A", values: [10] }],
+              showValues: true,
+            },
+          },
+        },
+      ],
+    };
+    expectF10Error(() => Reflect.apply(compile, undefined, [unknownSpecDoc]), "INVALID_JSON");
+
+    const unknownSeriesDoc = {
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "stackedTimelineBars",
+              categories: ["Q1"],
+              series: [{ name: "A", values: [10], unknownKey: 1 }],
+            },
+          },
+        },
+      ],
+    };
+    expectF10Error(() => Reflect.apply(compile, undefined, [unknownSeriesDoc]), "INVALID_JSON");
+
+    const overflowDoc = document({
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "ov" },
+          chart(
+            stackedTimelineBars({
+              categories: ["Q1", "Q2"],
+              series: [barSeries("A", [10, 1e308]), barSeries("B", [10, 1e308])],
+            }),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(
+      () => compile(overflowDoc),
+      "INVALID_CHART",
+      "pages[0].root.spec.series[1].values[1]",
+    );
   });
 });

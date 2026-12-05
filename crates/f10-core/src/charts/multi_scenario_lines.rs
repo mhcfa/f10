@@ -1040,7 +1040,7 @@ fn flush_polyline_chain(
     chain.clear();
 }
 
-fn validate_series_name(name: &str, idx: usize) -> Result<(), ChartError> {
+pub(crate) fn validate_series_name(name: &str, idx: usize) -> Result<(), ChartError> {
     if let Some(ctrl) = name.chars().find(|ch| ch.is_control()) {
         return Err(ChartError::InvalidInput {
             field: "series",

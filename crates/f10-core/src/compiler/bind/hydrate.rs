@@ -7,8 +7,8 @@ use std::sync::Arc;
 use indexmap::{Equivalent, IndexMap};
 
 use crate::charts::{
-    CalloutMark, ChartMark, ChartRenderSpec, ChartTheme, LineSeriesInput, MultiScenarioLinesInput,
-    ReferenceLineMark, TimelineBarsInput,
+    BarSeriesInput, CalloutMark, ChartMark, ChartRenderSpec, ChartTheme, LineSeriesInput,
+    MultiScenarioLinesInput, ReferenceLineMark, StackedTimelineBarsInput, TimelineBarsInput,
 };
 use crate::compiler::bind::table::{bind_table, bind_table_style};
 use crate::compiler::bind::{
@@ -861,6 +861,45 @@ fn bind_chart(
                 show_values: tb.show_values,
                 legend_loc: tb.legend_loc,
                 legend_ncol: tb.legend_ncol,
+                marks,
+            })
+        }
+        ValidatedChartSpec::StackedTimelineBars(stb) => {
+            let series_path = spec_path.field("series");
+            let mut series = Vec::with_capacity(stb.series.len());
+            for (idx, s) in stb.series.iter().enumerate() {
+                let s_path = series_path.index(idx);
+                let color = match &s.color {
+                    Some(color_spec) => Some(resolve_color(
+                        color_spec,
+                        theme_id,
+                        &theme.colors,
+                        s_path.field("color"),
+                    )?),
+                    None => None,
+                };
+                series.push(BarSeriesInput {
+                    name: s.name.clone(),
+                    values: s.values.clone(),
+                    color,
+                });
+            }
+            let marks = bind_chart_marks(
+                &stb.marks,
+                theme_id,
+                &theme.colors,
+                spec_path.field("marks"),
+            )?;
+            ChartRenderSpec::StackedTimelineBars(StackedTimelineBarsInput {
+                categories: stb.categories.clone(),
+                series,
+                forecast_start: stb.forecast_start,
+                axis_label: stb.axis_label.clone(),
+                value_fmt: stb.value_fmt.clone(),
+                y_lim: stb.y_lim,
+                show_totals: stb.show_totals,
+                legend_loc: stb.legend_loc,
+                legend_ncol: stb.legend_ncol,
                 marks,
             })
         }

@@ -312,6 +312,12 @@ export interface CalloutMarkSpec {
 
 export type ChartMarkSpec = ReferenceLineMarkSpec | CalloutMarkSpec;
 
+export interface BarSeriesSpec {
+  readonly name: string;
+  readonly values: readonly number[];
+  readonly color?: string;
+}
+
 export interface LineSeriesSpec {
   readonly name: string;
   readonly values: readonly (number | null)[];
@@ -338,6 +344,20 @@ export interface TimelineBarsSpec {
   readonly marks?: readonly ChartMarkSpec[];
 }
 
+export interface StackedTimelineBarsSpec {
+  readonly type: "stackedTimelineBars";
+  readonly categories: readonly string[];
+  readonly series: readonly BarSeriesSpec[];
+  readonly forecastStart?: number;
+  readonly axisLabel?: string;
+  readonly valueFmt?: string;
+  readonly yLim?: AxisLimitsSpec;
+  readonly showTotals?: boolean;
+  readonly legendLoc?: ChartLegendLoc;
+  readonly legendNcol?: number;
+  readonly marks?: readonly ChartMarkSpec[];
+}
+
 export interface MultiScenarioLinesSpec {
   readonly type: "multiScenarioLines";
   readonly categories: readonly string[];
@@ -353,7 +373,7 @@ export interface MultiScenarioLinesSpec {
   readonly marks?: readonly ChartMarkSpec[];
 }
 
-export type ChartSpec = TimelineBarsSpec | MultiScenarioLinesSpec;
+export type ChartSpec = TimelineBarsSpec | StackedTimelineBarsSpec | MultiScenarioLinesSpec;
 
 export interface ChartNodeSpec {
   readonly type: "chart";
