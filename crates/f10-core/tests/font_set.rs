@@ -242,17 +242,22 @@ fn scenario_4_bundled_latin_fonts_registration_and_typographic_families() {
         assert_eq!(added[0].family, bundled.family);
     }
 
-    assert_eq!(font_set.blob_count(), 8);
-    assert_eq!(font_set.face_count(), 8);
+    assert_eq!(font_set.blob_count(), 12);
+    assert_eq!(font_set.face_count(), 12);
 
     let families: Vec<&str> = font_set.family_names().collect();
-    assert_eq!(families, vec!["Instrument Sans", "IBM Plex Mono"]);
+    assert_eq!(
+        families,
+        vec!["Instrument Sans", "IBM Plex Mono", "Newsreader 16pt"]
+    );
 
     assert!(font_set.has_family("Instrument Sans"));
     assert!(font_set.has_family("instrument sans"));
     assert!(font_set.has_family("INSTRUMENT SANS"));
     assert!(font_set.has_family("IBM Plex Mono"));
     assert!(font_set.has_family("ibm plex mono"));
+    assert!(font_set.has_family("Newsreader 16pt"));
+    assert!(font_set.has_family("newsreader 16pt"));
     assert!(!font_set.has_family("Nonexistent Family"));
 
     let instrument_ids = font_set.family_faces("instrument sans").unwrap();
@@ -292,6 +297,27 @@ fn scenario_4_bundled_latin_fonts_registration_and_typographic_families() {
     assert_eq!(
         plex_styles,
         vec![(400, FontSlant::Normal), (700, FontSlant::Normal)]
+    );
+
+    let newsreader_ids = font_set.family_faces("NEWSREADER 16PT").unwrap();
+    assert_eq!(newsreader_ids.len(), 4);
+    let newsreader_styles: Vec<(u16, FontSlant)> = newsreader_ids
+        .iter()
+        .map(|id| {
+            let info = font_set.face(*id).unwrap();
+            assert_eq!(info.family, "Newsreader 16pt");
+            assert_eq!(info.face_index, 0);
+            (info.weight, info.slant)
+        })
+        .collect();
+    assert_eq!(
+        newsreader_styles,
+        vec![
+            (400, FontSlant::Normal),
+            (400, FontSlant::Italic),
+            (700, FontSlant::Normal),
+            (700, FontSlant::Italic),
+        ]
     );
 
     for (idx, bundled) in DEFAULT_LATIN_FONTS.iter().enumerate() {

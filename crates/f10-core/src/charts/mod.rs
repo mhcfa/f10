@@ -30,9 +30,9 @@ pub use scales::{
     compute_nice_linear_domain, format_ticks,
 };
 pub use scene::{
-    ChartDiagnostic, ChartError, ChartMarkerShape, ChartOutput, ChartPrimitive, ChartScene,
-    ChartStroke, ChartText, ChartTextAnchor, ChartTextBaseline, ChartViewport, PathCommand,
-    marker_primitive, resolve_baseline_y,
+    ChartClipState, ChartCompactMode, ChartDiagnostic, ChartError, ChartMarkerShape, ChartOutput,
+    ChartPrimitive, ChartScene, ChartStroke, ChartText, ChartTextAnchor, ChartTextBaseline,
+    ChartViewport, PathCommand, marker_primitive, resolve_baseline_y,
 };
 pub use theme::{
     ChartCompactThresholds, ChartMinPlotSize, ChartTheme, ChartTypography, ChartTypographyScale,

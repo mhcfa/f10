@@ -11,9 +11,9 @@ use crate::compiler::ingest::{
 };
 use crate::compiler::layout::solver::{
     Axis, CrossRuleDeferral, MeasuredNode, MeasuredNodeKind, PageSolver, PositionedChild,
-    UnboundedAxis, UnboundedNodeKind, align_offset, pt_add_coord, pt_non_neg_f64, pt_sub_non_neg,
-    rule_main_axis, size_non_neg, stretch_axis_constraint, stretch_deferred_cross_rule,
-    stretch_direct_child_box,
+    UnboundedAxis, UnboundedNodeKind, align_offset, displayed_overflow_excess, pt_add_coord,
+    pt_non_neg_f64, pt_sub_non_neg, rule_main_axis, size_non_neg, stretch_axis_constraint,
+    stretch_deferred_cross_rule, stretch_direct_child_box,
 };
 use crate::compiler::layout::{
     AxisConstraint, BoxConstraints, LaidOutGrid, LaidOutGridItemPlacement, LaidOutGridRows,
@@ -374,6 +374,7 @@ impl PageSolver<'_> {
             })
             .sum();
 
+        let mut col_overflow: Option<(Pt, f64)> = None;
         let col_remaining_f64 = match width_c {
             AxisConstraint::Unbounded => {
                 match col_fr_presence {
@@ -392,11 +393,7 @@ impl PageSolver<'_> {
             AxisConstraint::Tight(max_w) | AxisConstraint::Loose(max_w) => {
                 let max_w_f64 = f64::from(max_w.get());
                 if known_col_sum_f64 > max_w_f64 {
-                    self.emit_overflow(
-                        node,
-                        Axis::Horizontal,
-                        pt_non_neg_f64(known_col_sum_f64 - max_w_f64),
-                    );
+                    col_overflow = Some((max_w, known_col_sum_f64 - max_w_f64));
                     0.0_f64
                 } else {
                     max_w_f64 - known_col_sum_f64
@@ -420,6 +417,13 @@ impl PageSolver<'_> {
             .collect();
 
         let col_edges = build_track_edges(&col_sizes_f64, grid.col_gap);
+        if let Some((max_w, raw_excess)) = col_overflow {
+            self.emit_overflow(
+                node,
+                Axis::Horizontal,
+                displayed_overflow_excess(col_edges.total, max_w, raw_excess),
+            );
+        }
         let outer_w = resolve_outer_axis_size(width_c, col_fr_presence, col_edges.total);
         (col_edges, outer_w)
     }
@@ -525,16 +529,13 @@ impl PageSolver<'_> {
             })
             .sum();
 
+        let mut row_overflow: Option<(Pt, f64)> = None;
         let row_remaining_f64 = match height_c {
             AxisConstraint::Unbounded => 0.0_f64,
             AxisConstraint::Tight(max_h) | AxisConstraint::Loose(max_h) => {
                 let max_h_f64 = f64::from(max_h.get());
                 if known_row_sum_f64 > max_h_f64 {
-                    self.emit_overflow(
-                        node,
-                        Axis::Vertical,
-                        pt_non_neg_f64(known_row_sum_f64 - max_h_f64),
-                    );
+                    row_overflow = Some((max_h, known_row_sum_f64 - max_h_f64));
                     0.0_f64
                 } else {
                     max_h_f64 - known_row_sum_f64
@@ -560,6 +561,13 @@ impl PageSolver<'_> {
             })
             .collect();
         let row_edges = build_track_edges(&row_sizes_f64, grid.row_gap);
+        if let Some((max_h, raw_excess)) = row_overflow {
+            self.emit_overflow(
+                node,
+                Axis::Vertical,
+                displayed_overflow_excess(row_edges.total, max_h, raw_excess),
+            );
+        }
 
         // Finalize `Auto` row items with O(1) post-measure stretch and placement.
         for item in auto_items {
@@ -717,7 +725,7 @@ impl PageSolver<'_> {
                 self.emit_overflow(
                     node,
                     Axis::Vertical,
-                    pt_non_neg_f64(total_h_f64 - max_h_f64),
+                    displayed_overflow_excess(tracks_total_h, max_h, total_h_f64 - max_h_f64),
                 );
             }
         }

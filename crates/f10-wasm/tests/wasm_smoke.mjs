@@ -298,19 +298,22 @@ describe("f10-wasm S15 acceptance scenarios", () => {
 
     const bundled = defaultMod.FontSet.withBundledLatin();
     try {
-      assert.strictEqual(bundled.blobCount(), 8);
-      assert.strictEqual(bundled.faceCount(), 8);
+      assert.strictEqual(bundled.blobCount(), 12);
+      assert.strictEqual(bundled.faceCount(), 12);
       assert.deepStrictEqual(bundled.familyNames(), [
         "Instrument Sans",
         "IBM Plex Mono",
+        "Newsreader 16pt",
       ]);
       assert.strictEqual(bundled.hasFamily("Instrument Sans"), true);
       assert.strictEqual(bundled.hasFamily("instrument sans"), true);
       assert.strictEqual(bundled.hasFamily("IBM Plex Mono"), true);
+      assert.strictEqual(bundled.hasFamily("Newsreader 16pt"), true);
+      assert.strictEqual(bundled.hasFamily("newsreader 16pt"), true);
       assert.strictEqual(bundled.hasFamily("Arial"), false);
 
       const bundledFaces = JSON.parse(bundled.faces());
-      assert.strictEqual(bundledFaces.length, 8);
+      assert.strictEqual(bundledFaces.length, 12);
       assert.deepStrictEqual(Object.keys(bundledFaces[0]), [
         "id",
         "blobId",
@@ -322,6 +325,11 @@ describe("f10-wasm S15 acceptance scenarios", () => {
       assert.strictEqual(bundledFaces[0].family, "Instrument Sans");
       assert.strictEqual(bundledFaces[1].slant, "italic");
       assert.strictEqual(bundledFaces[6].family, "IBM Plex Mono");
+      assert.strictEqual(bundledFaces[8].family, "Newsreader 16pt");
+      assert.strictEqual(bundledFaces[9].slant, "italic");
+      assert.strictEqual(bundledFaces[10].weight, 700);
+      assert.strictEqual(bundledFaces[11].weight, 700);
+      assert.strictEqual(bundledFaces[11].slant, "italic");
     } finally {
       bundled.free();
     }
@@ -682,7 +690,7 @@ describe("f10-wasm S15 acceptance scenarios", () => {
 
     // Mutate FontSet and ImageAssets after compile; doc1 snapshot remains isolated.
     fonts.register(readOracleBytes("fonts", "late_added.ttf"));
-    assert.strictEqual(fonts.blobCount(), 9);
+    assert.strictEqual(fonts.blobCount(), 13);
     images.insert("photo_png", new Uint8Array([9, 9, 9]));
     assertBytesEqual(
       doc1.emitPdf(),
@@ -965,8 +973,8 @@ describe("f10-wasm S15 acceptance scenarios", () => {
       for (const fileName of manifest) {
         fonts.register(readOracleBytes("fonts", fileName));
       }
-      assert.strictEqual(fonts.blobCount(), 8);
-      assert.strictEqual(fonts.faceCount(), 8);
+      assert.strictEqual(fonts.blobCount(), 12);
+      assert.strictEqual(fonts.faceCount(), 12);
 
       const rasterSpec = readOracleUtf8("fixtures", "raster", "spec.json");
       const doc = minimalMod.compile(rasterSpec, fonts, images);

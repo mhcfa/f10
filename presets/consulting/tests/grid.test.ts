@@ -1,6 +1,16 @@
 import { describe, expect, it } from "vitest";
 
-import { box, chart, flex, isF10Error, row, text, textRun, timelineBars } from "f10";
+import {
+  box,
+  chart,
+  flex,
+  isF10Error,
+  linearGradient,
+  row,
+  text,
+  textRun,
+  timelineBars,
+} from "f10";
 import type { BoxSpec, ErrorCode, GridSpec, NodeSpec, StackSpec, TextSpec } from "f10";
 import { compile } from "f10/node";
 
@@ -755,5 +765,96 @@ describe("page titleBand, module.tag, and module.footer (Scenarios 4 & 8)", () =
     } finally {
       portraitCompiled.dispose();
     }
+  });
+
+  it('defaults themed module fill to "canvas" in slideGrid while keeping DTO fill undefined and honoring overrides (Scenario 9)', () => {
+    const darkMod = c.module({ span: "6x6", theme: "dark", label: "dark-mod" }, c.p("Dark"));
+    // GridModule DTO omits `fill` when caller did not specify it.
+    expect(darkMod.fill).toBeUndefined();
+    expect(Object.hasOwn(darkMod, "fill")).toBe(false);
+
+    const expectedPad = {
+      top: c.profile.tintedCardPadding,
+      right: c.profile.tintedCardPadding,
+      bottom: c.profile.tintedCardPadding,
+      left: c.profile.tintedCardPadding,
+    };
+
+    // 1. Solo themed module (no neighbor hairline stroke isolation).
+    const soloGrid = expectGrid(c.slideGrid([darkMod]));
+    const soloBox = expectBox(soloGrid.children[0]?.node);
+    expect(soloBox.label).toBe("dark-mod");
+    expect(soloBox.theme).toBe("dark");
+    expect(soloBox.fill).toStrictEqual({ type: "solid", color: "canvas" });
+    expect(soloBox.padding).toStrictEqual(expectedPad);
+    expect(soloBox.stroke).toBeUndefined();
+
+    // 2. Themed module with adjacent neighbor (hairline stroke isolation on outer box, fill on inner box).
+    const isoGrid = expectGrid(
+      c.slideGrid([darkMod, c.module({ span: "6x6", label: "plain-mod" }, c.p("Plain"))]),
+    );
+    const isoOuter = expectBox(isoGrid.children[0]?.node);
+    expect(isoOuter.label).toBe("dark-mod");
+    expect(isoOuter.stroke).toBeDefined();
+    expect(isoOuter.theme).toBeUndefined();
+    expect(isoOuter.fill).toBeUndefined();
+    const isoInner = expectBox(isoOuter.child);
+    expect(isoInner.theme).toBe("dark");
+    expect(isoInner.fill).toStrictEqual({ type: "solid", color: "canvas" });
+    expect(isoInner.padding).toStrictEqual(expectedPad);
+    expect(isoInner.align).toBe("stretch");
+    expect(isoInner.valign).toBe("stretch");
+
+    // Plain unthemed module omits `fill` and `theme`.
+    const plainBox = expectBox(isoGrid.children[1]?.node);
+    expect(plainBox.theme).toBeUndefined();
+    expect(plainBox.fill).toBeUndefined();
+
+    // 3. Explicit solid and linearGradient `fill` override the `"canvas"` default.
+    const grad = linearGradient({
+      start: { x: 0, y: 0 },
+      end: { x: 1, y: 1 },
+      stops: [
+        { offset: 0, color: "canvas" },
+        { offset: 1, color: "surface" },
+      ],
+    });
+    const overrideGrid = expectGrid(
+      c.slideGrid([
+        c.module({ span: "6x6", theme: "dark", fill: "surface" }, c.p("Solid")),
+        c.module({ span: "6x6", theme: "dark", fill: grad }, c.p("Grad")),
+      ]),
+    );
+    const solidInner = expectBox(expectBox(overrideGrid.children[0]?.node).child);
+    expect(solidInner.theme).toBe("dark");
+    expect(solidInner.fill).toStrictEqual({ type: "solid", color: "surface" });
+    const gradBox = expectBox(overrideGrid.children[1]?.node);
+    expect(gradBox.theme).toBe("dark");
+    expect(gradBox.fill).toStrictEqual(grad);
+
+    // 4. Raw core `box({ theme })` remains transparent (fill omitted).
+    const rawCoreBox = box({ theme: "dark" }, c.p("Raw"));
+    expect(rawCoreBox.fill).toBeUndefined();
+
+    // 5. Runtime `fill: null` forwards to core `box()` and fails with INVALID_VALUE (plain and themed).
+    const plainNullMod: unknown = Reflect.apply(c.module, undefined, [
+      { span: "6x6", fill: null },
+      c.p("Plain"),
+    ]);
+    expectF10Error(
+      () => Reflect.apply(c.slideGrid, undefined, [[plainNullMod]]),
+      "INVALID_VALUE",
+      "fill",
+    );
+
+    const themedNullMod: unknown = Reflect.apply(c.module, undefined, [
+      { span: "6x6", theme: "dark", fill: null },
+      c.p("Dark"),
+    ]);
+    expectF10Error(
+      () => Reflect.apply(c.slideGrid, undefined, [[themedNullMod]]),
+      "INVALID_VALUE",
+      "fill",
+    );
   });
 });

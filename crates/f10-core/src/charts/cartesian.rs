@@ -7,9 +7,10 @@ use crate::charts::scales::{
     compute_nice_linear_domain, format_ticks, normalize_f64_zero, validate_categories,
 };
 use crate::charts::scene::{
-    ChartDiagnostic, ChartError, ChartMarkerShape, ChartOutput, ChartPrimitive, ChartScene,
-    ChartStroke, ChartText, ChartTextAnchor, ChartTextBaseline, ChartViewport, TextBoxMetrics,
-    chart_text_aabb, marker_primitive, point_from_f64, pt_from_f64, pt_non_neg_from_f64,
+    ChartClipState, ChartDiagnostic, ChartError, ChartMarkerShape, ChartOutput, ChartPrimitive,
+    ChartScene, ChartStroke, ChartText, ChartTextAnchor, ChartTextBaseline, ChartViewport,
+    TextBoxMetrics, chart_text_aabb, marker_primitive, point_from_f64, pt_from_f64,
+    pt_non_neg_from_f64,
 };
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
 use crate::diagnostic::{DiagnosticCode, Severity};
@@ -124,6 +125,7 @@ pub struct CartesianPlotContext<'a> {
     pub fonts: &'a dyn FontMeasurer,
     pub clipped_primitives: Vec<ChartPrimitive>,
     pub unclipped_primitives: Vec<ChartPrimitive>,
+    pub clip_state: ChartClipState,
     pub diagnostics: Vec<ChartDiagnostic>,
     pub missing_glyphs: Vec<MissingGlyph>,
 }
@@ -271,6 +273,8 @@ where
                 plot_box: solved.plot_box,
                 font_families: theme.font_families.clone(),
                 primitives: Vec::new(),
+                compact_mode: solved.resolved_viewport.compact_mode(),
+                clip_state: ChartClipState::Unclipped,
             },
             diagnostics,
         });
@@ -360,6 +364,7 @@ where
         fonts,
         clipped_primitives: Vec::new(),
         unclipped_primitives: Vec::new(),
+        clip_state: ChartClipState::Unclipped,
         diagnostics: Vec::new(),
         missing_glyphs: Vec::new(),
     };
@@ -423,6 +428,8 @@ where
             plot_box,
             font_families: theme.font_families.clone(),
             primitives,
+            compact_mode: solved.resolved_viewport.compact_mode(),
+            clip_state: ctx.clip_state,
         },
         diagnostics,
     })

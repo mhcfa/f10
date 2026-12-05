@@ -26,6 +26,7 @@ export interface Diagnostic {
   readonly nodeId?: number;
   readonly astPath?: string;
   readonly label?: string;
+  readonly ancestorLabel?: string;
   readonly message: string;
 }
 

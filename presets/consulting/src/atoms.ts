@@ -50,6 +50,7 @@ import {
   upper,
   withCycleGuard,
 } from "./text.js";
+import { resolveScopedSurfaceFill } from "./tokens.js";
 import type {
   BulletMarkerKind,
   ConsultingFormatProfile,
@@ -387,8 +388,9 @@ export function exhibitFrame(
   const subtitleNode = subtitleRuns !== undefined ? text("subtitle", subtitleRuns) : undefined;
   const sourceNode = sourceRuns !== undefined ? text("source", sourceRuns) : undefined;
 
+  const effectiveFill = resolveScopedSurfaceFill(fill, theme);
   const hasBoxWrapper =
-    fill !== undefined ||
+    effectiveFill !== undefined ||
     stroke !== undefined ||
     padding !== undefined ||
     radius !== undefined ||
@@ -402,7 +404,7 @@ export function exhibitFrame(
     ...(subtitleNode !== undefined ? { subtitle: subtitleNode } : {}),
     ...(sourceNode !== undefined ? { source: sourceNode } : {}),
     ...(bodySize !== undefined ? { bodySize } : {}),
-    ...(fill !== undefined ? { fill } : {}),
+    ...(effectiveFill !== undefined ? { fill: effectiveFill } : {}),
     ...(stroke !== undefined ? { stroke } : {}),
     ...(padding !== undefined ? { padding } : {}),
     ...(radius !== undefined ? { radius } : {}),

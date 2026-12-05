@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 
 use indexmap::IndexSet;
 
+use crate::charts::{ChartClipState, ChartCompactMode};
 use crate::compiler::bind::table::BoundTableRowKind;
 use crate::compiler::bind::{BoundDocument, BoundFill, BoundListMarker, BoundNode};
 use crate::compiler::compiled::{CompiledDocument, MarkdownOptions};
@@ -211,6 +212,9 @@ fn write_diagnostic_line(out: &mut String, diag: &Diagnostic) {
     if let Some(label) = &diag.label {
         let normalized = normalize_inline(label);
         let _ = write!(out, " (`{normalized}`)");
+    } else if let Some(ancestor_label) = &diag.ancestor_label {
+        let normalized = normalize_inline(ancestor_label);
+        let _ = write!(out, " (in `{normalized}`)");
     }
     let normalized_msg = normalize_inline(&diag.message);
     let _ = write!(out, ": {normalized_msg}");
@@ -487,6 +491,18 @@ impl<'a> RenderContext<'a> {
                         format_pt(scene.plot_box.width()),
                         format_pt(scene.plot_box.height()),
                     );
+                    match scene.compact_mode {
+                        ChartCompactMode::Regular => {}
+                        ChartCompactMode::Narrow => out.push_str(" | compact(narrow)"),
+                        ChartCompactMode::Short => out.push_str(" | compact(short)"),
+                        ChartCompactMode::NarrowAndShort => {
+                            out.push_str(" | compact(narrow, short)");
+                        }
+                    }
+                    match scene.clip_state {
+                        ChartClipState::Unclipped => {}
+                        ChartClipState::Clipped => out.push_str(" | clipped"),
+                    }
                 }
                 let avail_h =
                     enclosing_avail.map_or_else(|| f64::from(rect.height().get()), |a| a.height);

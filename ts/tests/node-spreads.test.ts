@@ -575,8 +575,12 @@ describe("Scenario 6: Node auto-init, disk font/image loaders, and atomic withFa
 
     // Default loadFonts() includes bundled Latin fonts
     using withBundled = loadFonts([], { baseDir: FONTS_DIR });
-    expect(withBundled.blobCount()).toBe(8);
-    expect(withBundled.familyNames()).toEqual(["Instrument Sans", "IBM Plex Mono"]);
+    expect(withBundled.blobCount()).toBe(12);
+    expect(withBundled.familyNames()).toEqual([
+      "Instrument Sans",
+      "IBM Plex Mono",
+      "Newsreader 16pt",
+    ]);
 
     // loadFontFile registers into existing FontSet and rejects missing/disposed cleanly
     const added = loadFontFile(customOnly, "InstrumentSans-Bold.ttf", { baseDir: FONTS_DIR });

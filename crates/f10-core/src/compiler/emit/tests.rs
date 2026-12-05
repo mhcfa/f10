@@ -5,6 +5,7 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use f10_fonts::DEFAULT_LATIN_FONTS;
 use serde_json::{Value, json};
 
+use crate::charts::{ChartClipState, ChartCompactMode};
 use crate::compile;
 use crate::compiler::bind::{BoundNode, bind_document};
 use crate::compiler::compiled::CompiledDocument;
@@ -1594,6 +1595,7 @@ fn scenario_5_emit_gating_hard_errors_vs_warnings_and_fail_fast_passes() {
         node_id: Some(NodeId::new(0)),
         ast_path: Some("pages[0].root".to_owned()),
         label: None,
+        ancestor_label: None,
         message: "advisory warning".to_owned(),
     };
     let with_warning = CompiledDocument::new(
@@ -1618,6 +1620,7 @@ fn scenario_5_emit_gating_hard_errors_vs_warnings_and_fail_fast_passes() {
         node_id: Some(NodeId::new(0)),
         ast_path: Some("pages[0].root".to_owned()),
         label: None,
+        ancestor_label: None,
         message: "hard overflow".to_owned(),
     };
     let mixed = CompiledDocument::new(bound, layout_out.layout, vec![hard_err, warning], fonts);
@@ -5324,10 +5327,13 @@ fn s14_metric_font_selection_uses_glyph_advances_and_deterministic_ranking() {
         None
     );
 
-    // Bundled Latin fonts -> picks IBM Plex Mono first, Instrument Sans fallback.
+    // Bundled Latin fonts -> picks IBM Plex Mono first, remaining bundled families as fallbacks.
     let bundled = default_latin_fonts();
     let stack = select_debug_font_stack(&bundled, &TextShaper::new(&bundled)).unwrap();
-    assert_eq!(stack, vec!["IBM Plex Mono", "Instrument Sans"]);
+    assert_eq!(
+        stack,
+        vec!["IBM Plex Mono", "Instrument Sans", "Newsreader 16pt"]
+    );
 
     // Anti-string-heuristic falsification:
     // Register proportional Instrument Sans renamed to "Acme Mono" FIRST,
@@ -5768,6 +5774,7 @@ fn s14_scenario_2_all_pass3_failure_modes_crosshairs_and_advisory_warnings() {
             node_id: Some(NodeId::new(0)),
             ast_path: Some("pages[0].root".to_owned()),
             label: Some("chart-warn".to_owned()),
+            ancestor_label: None,
             message: "chart labels collide".to_owned(),
         },
         Diagnostic {
@@ -5778,6 +5785,7 @@ fn s14_scenario_2_all_pass3_failure_modes_crosshairs_and_advisory_warnings() {
             node_id: Some(NodeId::new(1)),
             ast_path: Some("pages[1].root".to_owned()),
             label: Some("chart-small".to_owned()),
+            ancestor_label: None,
             message: "chart below threshold".to_owned(),
         },
         Diagnostic {
@@ -5788,6 +5796,7 @@ fn s14_scenario_2_all_pass3_failure_modes_crosshairs_and_advisory_warnings() {
             node_id: Some(NodeId::new(1)),
             ast_path: Some("pages[1].root".to_owned()),
             label: Some("chart-small".to_owned()),
+            ancestor_label: None,
             message: "chart labels collide".to_owned(),
         },
     ];
@@ -7184,6 +7193,8 @@ fn s20_scenario_6_all_seven_chart_primitives_and_pdf_emit_failed_guards() {
         viewport: vp,
         plot_box: Rect::new(pt(20.0), pt(20.0), pt_nn(260.0), pt_nn(160.0)).unwrap(),
         font_families: vec!["Instrument Sans".to_owned()],
+        compact_mode: ChartCompactMode::Regular,
+        clip_state: ChartClipState::Unclipped,
         primitives: vec![
             ChartPrimitive::Rect {
                 rect: Rect::new(pt(24.0), pt(24.0), pt_nn(40.0), pt_nn(24.0)).unwrap(),
@@ -7602,6 +7613,8 @@ fn s20_scenario_6_all_seven_chart_primitives_and_pdf_emit_failed_guards() {
         viewport: vp,
         plot_box: Rect::new(pt(10.0), pt(10.0), pt_nn(100.0), pt_nn(100.0)).unwrap(),
         font_families: vec!["Instrument Sans".to_owned()],
+        compact_mode: ChartCompactMode::Regular,
+        clip_state: ChartClipState::Unclipped,
         primitives: vec![
             ChartPrimitive::Polygon {
                 points: vec![],
@@ -7651,6 +7664,8 @@ fn s20_scenario_6_all_seven_chart_primitives_and_pdf_emit_failed_guards() {
         viewport: vp,
         plot_box: Rect::new(pt(10.0), pt(10.0), pt_nn(280.0), pt_nn(180.0)).unwrap(),
         font_families: vec!["Instrument Sans".to_owned()],
+        compact_mode: ChartCompactMode::Regular,
+        clip_state: ChartClipState::Unclipped,
         primitives: vec![
             // [0, 1]: tnum: true ("111" vs "888", End-anchored at x=200) -> identical `tm_x` (equal advance).
             ChartPrimitive::Text(ChartText {
@@ -7897,6 +7912,8 @@ fn s20_scenario_6_all_seven_chart_primitives_and_pdf_emit_failed_guards() {
             viewport: vp,
             plot_box: Rect::new(pt(10.0), pt(10.0), pt_nn(100.0), pt_nn(100.0)).unwrap(),
             font_families: vec!["Instrument Sans".to_owned()],
+            compact_mode: ChartCompactMode::Regular,
+            clip_state: ChartClipState::Unclipped,
             primitives: vec![prim],
         }));
         let err = emit_pdf(&bound, &overflow_layout, &fonts)
@@ -8559,5 +8576,172 @@ fn s21_scenario_7_end_to_end_multi_scenario_lines_marks_light_dark_cjk_markdown_
         parsed_dbg
             .extract_page_text_allowing_notdef(dbg_pages[1])
             .contains("MISSING_GLYPH")
+    );
+}
+
+#[test]
+fn debug_pdf_overflow_f64_parity_and_painted_childless_box_slack_pill() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let spec = json!({
+        "defaultPageSize": { "width": 400.0, "height": 160.0 },
+        "themes": {
+            "light": {
+                "colors": { "ink": "#111111", "bg": "#ffffff", "accent": "#2563eb" },
+                "fonts": { "sans": ["Instrument Sans"], "mono": ["IBM Plex Mono"] },
+                "textStyles": {
+                    "tight": {
+                        "fontRole": "sans",
+                        "size": 10.0,
+                        "weight": 400,
+                        "leading": 14.75,
+                        "color": "ink"
+                    }
+                },
+                "tableStyles": {}
+            }
+        },
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "p-ov",
+                "root": {
+                    "type": "box",
+                    "width": 200.0,
+                    "height": 32.8,
+                    "child": {
+                        "type": "text",
+                        "label": "err-text-v-overflow",
+                        "textStyle": "tight",
+                        "runs": [{ "type": "text", "text": "L1\nL2\nL3\nL4\nL5\nL6\nL7" }]
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "p-bar",
+                "root": {
+                    "type": "box",
+                    "width": 338.0,
+                    "height": 20.0,
+                    "align": "stretch",
+                    "valign": "stretch",
+                    "child": {
+                        "type": "row",
+                        "label": "bar-strip",
+                        "valign": "stretch",
+                        "children": [
+                            {
+                                "size": { "type": "flex", "weight": 58.0 },
+                                "node": {
+                                    "type": "box",
+                                    "fill": { "type": "solid", "color": "accent" }
+                                }
+                            },
+                            {
+                                "size": { "type": "flex", "weight": 42.0 },
+                                "node": { "type": "box" }
+                            }
+                        ]
+                    }
+                }
+            }
+        ]
+    });
+
+    let compiled = compile(&serde_json::to_string(&spec).unwrap(), &fonts, &images).unwrap();
+    assert_eq!(
+        compiled.diagnostics()[0].message,
+        "vertical overflow by +70.5pt (~5 lines)"
+    );
+
+    let debug_bytes = compiled
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    let parsed = ParsedPdf::parse(&debug_bytes);
+    let pages = parsed.page_ids();
+    assert_eq!(pages.len(), 2);
+
+    let p1_text = parsed.extract_page_text(pages[0]);
+    assert!(
+        p1_text.contains("!OVERFLOW +70.5pt v"),
+        "expected !OVERFLOW +70.5pt v pill on page 1, got: {p1_text}"
+    );
+
+    // 338 * 42 / 100 = 141.96 -> +142pt (not +338pt!).
+    let p2_text = parsed.extract_page_text(pages[1]);
+    assert!(
+        p2_text.contains("slack +142pt"),
+        "expected slack +142pt pill for partial-fill bar strip, got: {p2_text}"
+    );
+    assert!(
+        !p2_text.contains("slack +338pt"),
+        "must not count painted childless box as empty slack (+338pt), got: {p2_text}"
+    );
+}
+
+#[test]
+fn debug_pdf_does_not_duplicate_ancestor_label_pill_on_unlabeled_overflowing_child() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let spec = json!({
+        "defaultPageSize": { "width": 320.0, "height": 140.0 },
+        "themes": {
+            "light": {
+                "colors": { "ink": "#111111", "bg": "#ffffff", "border": "#cccccc" },
+                "fonts": { "sans": ["Instrument Sans"], "mono": ["IBM Plex Mono"] },
+                "textStyles": {
+                    "body": {
+                        "fontRole": "sans",
+                        "size": 10.0,
+                        "weight": 400,
+                        "leading": 14.0,
+                        "color": "ink"
+                    }
+                },
+                "tableStyles": {}
+            }
+        },
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "p-anc",
+            "root": {
+                "type": "box",
+                "label": "exec-risks-mod",
+                "width": 160.0,
+                "height": 24.0,
+                "child": {
+                    "type": "box",
+                    "child": {
+                        "type": "stack",
+                        "children": [
+                            { "node": { "type": "box", "height": 50.0 } }
+                        ]
+                    }
+                }
+            }
+        }]
+    });
+
+    let compiled = compile(&serde_json::to_string(&spec).unwrap(), &fonts, &images).unwrap();
+    let stack_diag = compiled
+        .diagnostics()
+        .iter()
+        .find(|d| d.ast_path.as_deref() == Some("pages[0].root.child.child"))
+        .expect("expected overflowing inner stack diagnostic");
+    assert_eq!(stack_diag.label, None);
+    assert_eq!(stack_diag.ancestor_label.as_deref(), Some("exec-risks-mod"));
+
+    let debug_bytes = compiled
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    let parsed = ParsedPdf::parse(&debug_bytes);
+    let page_text = parsed.extract_page_text(parsed.page_ids()[0]);
+    assert_eq!(
+        page_text.matches("exec-risks-mod").count(),
+        1,
+        "ancestor label pill must appear exactly once (no duplicate body pill), got: {page_text}"
     );
 }

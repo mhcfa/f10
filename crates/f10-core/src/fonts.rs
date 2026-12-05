@@ -537,7 +537,11 @@ mod tests {
         let mut font_cx = font_set.to_parley_font_context();
         let mut mapped_blobs = BTreeSet::new();
 
-        for (family_name, expected_faces) in [("Instrument Sans", 6_usize), ("IBM Plex Mono", 2)] {
+        for (family_name, expected_faces) in [
+            ("Instrument Sans", 6_usize),
+            ("IBM Plex Mono", 2),
+            ("Newsreader 16pt", 4),
+        ] {
             let family = font_cx.collection.family_by_name(family_name).unwrap();
             assert_eq!(family.fonts().len(), expected_faces);
             for font in family.fonts() {
@@ -547,21 +551,55 @@ mod tests {
                 mapped_blobs.insert(blob_id);
             }
         }
-        assert_eq!(mapped_blobs.len(), 8);
+        assert_eq!(mapped_blobs.len(), 12);
 
         // End-to-end shaping bridge: shaped glyph runs map back to exact FontBlobId and krilla_font,
-        // and 400 Italic resolves directly to InstrumentSans-Italic.ttf (blob 1) with no faux skew.
+        // resolving real static faces with zero faux bold/italic synthesis.
         let mut layout_cx: LayoutContext<[u8; 4]> = LayoutContext::new();
-        for (style, expected_blob_id) in [
-            (FontStyle::Normal, FontBlobId::new(0)),
-            (FontStyle::Italic, FontBlobId::new(1)),
+        for (family, weight, style, expected_blob_id) in [
+            (
+                "Instrument Sans",
+                FontWeight::NORMAL,
+                FontStyle::Normal,
+                FontBlobId::new(0),
+            ),
+            (
+                "Instrument Sans",
+                FontWeight::NORMAL,
+                FontStyle::Italic,
+                FontBlobId::new(1),
+            ),
+            (
+                "Newsreader 16pt",
+                FontWeight::NORMAL,
+                FontStyle::Normal,
+                FontBlobId::new(8),
+            ),
+            (
+                "Newsreader 16pt",
+                FontWeight::NORMAL,
+                FontStyle::Italic,
+                FontBlobId::new(9),
+            ),
+            (
+                "Newsreader 16pt",
+                FontWeight::BOLD,
+                FontStyle::Normal,
+                FontBlobId::new(10),
+            ),
+            (
+                "Newsreader 16pt",
+                FontWeight::BOLD,
+                FontStyle::Italic,
+                FontBlobId::new(11),
+            ),
         ] {
             let mut builder = layout_cx.ranged_builder(&mut font_cx, "Hello 123", 1.0, false);
             builder.push_default(StyleProperty::FontFamily(FontFamily::Single(
-                FontFamilyName::named("Instrument Sans"),
+                FontFamilyName::named(family),
             )));
             builder.push_default(StyleProperty::FontSize(12.0));
-            builder.push_default(StyleProperty::FontWeight(FontWeight::NORMAL));
+            builder.push_default(StyleProperty::FontWeight(weight));
             builder.push_default(StyleProperty::FontStyle(style));
             let mut layout: Layout<[u8; 4]> = builder.build("Hello 123");
             layout.break_all_lines(None);
@@ -794,6 +832,13 @@ mod tests {
         assert_eq!(
             font_set.resolve_family("ibm plex mono"),
             Some(("IBM Plex Mono", expected_mono))
+        );
+
+        let expected_serif = font_set.family_faces("Newsreader 16pt").unwrap();
+        assert_eq!(expected_serif.len(), 4);
+        assert_eq!(
+            font_set.resolve_family("newsreader 16pt"),
+            Some(("Newsreader 16pt", expected_serif))
         );
 
         assert_eq!(font_set.resolve_family("Missing Family"), None);

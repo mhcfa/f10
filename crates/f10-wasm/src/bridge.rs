@@ -176,13 +176,16 @@ mod tests {
 
     #[cfg(feature = "bundled-fonts")]
     #[test]
-    fn load_bundled_latin_fonts_registers_eight_faces_across_two_families() {
+    fn load_bundled_latin_fonts_registers_twelve_faces_across_three_families() {
         let Ok(fonts) = crate::bridge::load_bundled_latin_fonts() else {
             panic!("bundled Latin fonts should load cleanly");
         };
-        assert_eq!(fonts.blob_count(), 8);
-        assert_eq!(fonts.face_count(), 8);
+        assert_eq!(fonts.blob_count(), 12);
+        assert_eq!(fonts.face_count(), 12);
         let families: Vec<&str> = fonts.family_names().collect();
-        assert_eq!(families, vec!["Instrument Sans", "IBM Plex Mono"]);
+        assert_eq!(
+            families,
+            vec!["Instrument Sans", "IBM Plex Mono", "Newsreader 16pt"]
+        );
     }
 }

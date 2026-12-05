@@ -1,0 +1,58 @@
+---
+name: f10-reporting
+description: >-
+  Author, compile, inspect, and render fixed-page PDF documents with the f10 TypeScript SDK,
+  Node CLI, and consulting subpath preset. Use when building, auditing, or debugging f10
+  DocumentSpec specs, layouts, tables, charts, or themes in TypeScript, JavaScript, or JSON.
+  Do not use for non-f10 PDF generators or modifying f10 Rust compiler internals.
+---
+
+# f10 Document Compiler Guide
+
+Deterministic in-memory document compiler, WebAssembly layout engine, and TypeScript SDK. Compiles fixed-page canonical `DocumentSpec` JSON plus hermetic binary font and image assets into exact PostScript-point (`1pt = 1/72in`) layouts, structured diagnostics, and PDF 1.7 bytes.
+
+## Mental Model
+
+- Fixed-page spreads: A `DocumentSpec` holds explicit, spatially isolated `PageSpec` entries (no `margin` field; always full-bleed `0pt`, top-left origin, optional mixed orientations/sizes). Content never auto-paginates across pages.
+- Closed grammar: 1 document/page shell, 5 containers (`box`, `stack`, `row`, `grid`, `layer`), and 6 leaves (`text`, `list`, `table`, `image`, `chart`, `rule`).
+- Single ownership: `box` owns node dimensions (`width`/`height`/`maxWidth`/`aspect`), surfaces (`padding`/`fill`/`stroke`/`radius`/`clip`/`opacity`), and scoped `theme`. Parent slots own placement (`stack`/`row`: `auto | flex(weight)`; `grid`: 0-based `col`/`row`/`colSpan`/`rowSpan`; `layer`: per-item `align`/`valign`/`inset`). Container `align`/`valign` align children inside that container (for `layer`, each item aligns inside its own `inset` slot), never the container inside its parent.
+- Hermetic assets: Zero OS font discovery or filesystem reads inside WASM. Binary fonts (`FontSet`) and images (`ImageAssets`) cross the WASM boundary as raw `Uint8Array` buffers, never base64 inside `DocumentSpec` JSON (`BuiltDocument.assets` accepts `assetBytes` or Node-hydrated `assetFile`).
+- Two-stage error lifecycle:
+  - Fail-fast `F10Error` (`code` across 34 `ErrorCode`s, optional 0-based `astPath`): thrown by `FontSet.register()` / `FontSet.withBundledLatin()`, `ImageAssets.insert()`, TS/Node helpers, Pass 1–2 ingest/binding, Pass 3 fatal `INVALID_CHART`, and Pass 4 audit/emit (`INVALID_VALUE`, `INVALID_JSON`, `INVALID_PAGE_SELECTOR`, `EMIT_BLOCKED`, `PDF_EMIT_FAILED`).
+  - Pass 3 (layout, glyphs, charts) collects `Diagnostic` entries (7 `DiagnosticCode`s, 1-based `page`) across all pages inside `CompiledDocument`. `emitPdf()` rejects hard errors (`EMIT_BLOCKED`); `emitDebugPdf()` emits a pasteboard X-ray PDF even when errors exist.
+
+## Workflow & CLI
+
+1. Choose entrypoint:
+   - Node.js (`>=22.18.0`): Import builders, theme/asset helpers, `FontSet`, `ImageAssets`, probes, and `F10Error` from `"f10"`; `"f10/node"` provides disk loaders and auto-initializing `compile()` with `assetFile` hydration (`"f10"` `compile()` also runs in Node after init when `assetFile` is unused). Call `initNode()` first if using `"f10"` runtime classes or probes before any `"f10/node"` call.
+   - Browser / non-Node: Import from `"f10"` and call `await init()` (or `initSync(wasmBytes)`) once before constructing `FontSet` (including `FontSet.withBundledLatin()`) / `ImageAssets`, calling `hasBundledFonts()` / `hasSvgSupport()`, or calling `compile()`.
+   - Optional subpath preset: Import `createConsulting` from `"f10/presets/consulting"` (`references/preset-consulting.md`).
+2. Author: Build a `DocumentSpec` (or `builtDocument({ spec, assets })` when bundling images).
+3. Compile: Call `compile(input, options?)` (synchronous; `init()` is the only async runtime API) to get a `CompiledDocument`.
+4. Inspect: Check `compiled.hasErrors()`, `compiled.diagnostics()`, `compiled.summary()`, and `compiled.toMarkdown("layout", { pages, wrappers })`.
+5. Emit & dispose: Write `compiled.emitPdf()` (strict) or `compiled.emitDebugPdf(options)` (permissive X-ray) and release WASM memory on `CompiledDocument` (and any caller-created `FontSet` / `ImageAssets`) via `.dispose()` or `using`.
+
+CLI (`f10` or `npx f10`; accepts `.json`, `-` stdin JSON, or `.js`/`.mjs`/`.cjs`/`.ts`/`.mts` default export / zero-arg factory):
+
+- `f10 check <input> [-f layout|summary|json] [-p <sel>...] [--wrappers collapsed|expanded] [--font <path>...] [--no-bundled-fonts] [--base-dir <dir>]` (`-p`/`--wrappers` require `-f layout`)
+- `f10 render <input> -o <path|-> [--debug [-p <sel>...] [--wrappers collapsed|expanded]] [--font <path>...] [--no-bundled-fonts] [--base-dir <dir>]`
+- Exit codes: `0` help/version, clean `check`, or `render` written (including `--debug` with errors), `1` Pass 3 hard diagnostics (`check` even with `-p`, or strict `render` `EMIT_BLOCKED`), `2` fail-fast / selector / usage / input / I/O error.
+
+## Core Contracts & Divergences
+
+- `row` `auto` sizing (no shrink/wrap negotiation): In `row`, `auto` children measure at unwrapped intrinsic `max_w`; the parent `row` emits `OVERFLOW` if wider than available space. Fluid or multi-line slots bound width via `flex(weight, node)`, `box({ width })`, `box({ maxWidth })`, or `box({ height, aspect })` (by contrast, `table` `auto` columns negotiate between `col_min` and `col_max`).
+- Boundedness law: Every axis is `Tight(pt)`, `Loose(pt)`, or `Unbounded`. `UNBOUNDED_SIZE` emits when `chart` or `layer` has either axis unbounded, `rule`/`flex`/non-`start` `justify` has an unbounded main axis (except direct cross-axis `rule`s under `AutoCrossStretch`), `grid`/`table` has `fr` tracks on an unbounded track axis, or `image` / `box({ aspect })` (with `width`, `height`, and `maxWidth` all omitted) has **both** axes unbounded (`references/primitives-and-layout.md`).
+- `stretch` vs explicit `box`: `stretch` sends tight constraints only to unsized axes. Explicit `width`/`height` receives loose slot bounds and emits `OVERFLOW` if larger; `box({ aspect })` (without `width`/`height`) receives loose bounds and fits inside without `OVERFLOW`; `box({ maxWidth })` caps `Tight` bounds while keeping them `Tight` (no `OVERFLOW`).
+- `box.clip` is non-layout: It masks painted visuals (for example rounded corners) and clips PDF link annotation hit rects, and never suppresses `OVERFLOW`. Media cropping via `image` `fit: "cover"` and `chart` primitive clipping under explicit `yLim` do not emit `OVERFLOW`.
+- WYSIWYG Unicode & JSON strictness: Core applies no automatic uppercasing or non-breaking spaces (honors `\u00A0` / `\u2060` verbatim; outer presets such as `f10/presets/consulting` may apply text transforms before lowering). `DocumentSpec` enforces `deny_unknown_fields`, rejects control characters (`\n` allowed strictly in inline `{ type: "text", text }` runs, never in `label` fields or chart strings), uses unsigned integers for `u16` font weights and `u32` indices/counts, requires finite `f64` for chart data/limits/mark values, and requires finite `f32` for other numbers.
+- Indexing: User-facing page APIs (`Diagnostic.page`, `PageSummary.page`, `PageSelector` numbers, `--page`) are 1-based physical indices; `astPath` (`pages[0]`), `Diagnostic.nodeId`, `grid` `col`/`row`, `table` `TABLE_FILL_CONFLICT` `row`/`col`, `chart` `forecastStart`, and `callout.categoryIndex` are 0-based.
+
+## Reference Index
+
+Read on demand — load only the files needed for the current task:
+
+- `references/primitives-and-layout.md`: `Document`/`Page` shell, shorthands, 5 containers, `text`/`list`/`image`/`rule`, 9 inline runs, `BoxConstraints` boundedness table, and Pass 1 rules.
+- `references/tables-and-charts.md`: `table` lattices, border collapse, column solver, `timelineBars`, `multiScenarioLines`, `referenceLine`/`callout` marks, `ValueFormatSpec`, and `exhibit`.
+- `references/themes-assets-and-runtime.md`: `ThemeSpec`, `theme`/`extendTheme`/`appendFallbackFonts`, bundled fonts, `FontSet`, `ImageAssets`, `BuiltDocument`/`AssetSource`, image formats, browser vs Node runtime, WASM disposal, and numeric/serialization guards.
+- `references/diagnostics-and-cli.md`: `CompiledDocument` API, `toMarkdown("layout")` & `emitDebugPdf`, 7 `DiagnosticCode`s, 34 `ErrorCode`s, `F10Error`, and CLI flags/selectors/exit codes.
+- `references/preset-consulting.md`: `f10/presets/consulting` exports, `createConsulting(format?)` kit, `16:9`/`4:5` profiles, theme JSON subpaths, 26 color tokens, 40 text styles, 2 table styles, chart theme, and text helpers.

@@ -17,8 +17,8 @@ use crate::charts::marks::{
 };
 use crate::charts::scales::{normalize_f64_zero, validate_categories};
 use crate::charts::scene::{
-    ChartError, ChartMarkerShape, ChartOutput, ChartPrimitive, ChartStroke, ChartText,
-    ChartTextAnchor, ChartTextBaseline, ChartViewport, PathCommand, TextBoxMetrics,
+    ChartClipState, ChartError, ChartMarkerShape, ChartOutput, ChartPrimitive, ChartStroke,
+    ChartText, ChartTextAnchor, ChartTextBaseline, ChartViewport, PathCommand, TextBoxMetrics,
     chart_text_aabb, marker_primitive, pt_from_f64, pt_non_neg_from_f64,
 };
 use crate::charts::theme::ChartTheme;
@@ -307,6 +307,7 @@ pub fn render_multi_scenario_lines(
         &premeasured_missing_glyphs,
         |ctx| {
             let (d_min, d_max) = ctx.value_scale.domain();
+            let has_explicit_ylim = spec.y_lim.is_some();
             let plot_left_f64 = f64::from(ctx.plot_box.x().get());
             let plot_top_f64 = f64::from(ctx.plot_box.y().get());
             let plot_right_f64 = plot_left_f64 + f64::from(ctx.plot_box.width().get());
@@ -348,6 +349,9 @@ pub fn render_multi_scenario_lines(
                 for (idx, opt_val) in s.values.iter().enumerate() {
                     match opt_val {
                         Some(val) => {
+                            if has_explicit_ylim && (*val < d_min || *val > d_max) {
+                                ctx.clip_state = ChartClipState::Clipped;
+                            }
                             let x_pt = ctx.category_scale.center(idx).ok_or_else(|| {
                                 ChartError::InvalidInput {
                                     field: "categories",
@@ -808,6 +812,12 @@ pub fn render_multi_scenario_lines(
             // 4. Shared overlay marks (`referenceLine`, `callout`) & unified collision diagnostics.
             let marks_outcome =
                 render_overlay_marks(ctx, &spec.marks, &primary_label_boxes, &series_obstacles)?;
+            if has_explicit_ylim {
+                match marks_outcome.clip_state {
+                    ChartClipState::Clipped => ctx.clip_state = ChartClipState::Clipped,
+                    ChartClipState::Unclipped => {}
+                }
+            }
             if let Some(collision_diag) = detect_chart_label_collisions(
                 ctx,
                 "chart labels overlap",

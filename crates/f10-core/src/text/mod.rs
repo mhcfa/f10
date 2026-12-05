@@ -66,7 +66,7 @@ pub fn format_missing_glyphs_message(missing: &[MissingGlyph]) -> Option<String>
     let unique: IndexSet<char> = missing.iter().map(|entry| entry.codepoint).collect();
     let count = unique.len();
     let message = if count == 1 {
-        let mut out = String::from("missing glyph ");
+        let mut out = String::from("missing glyph: ");
         if let Some(&ch) = unique.first() {
             let _ = write!(out, "U+{:04X}", u32::from(ch));
         }

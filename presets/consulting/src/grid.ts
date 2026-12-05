@@ -44,6 +44,7 @@ import {
   isReadonlyArray,
   upper,
 } from "./text.js";
+import { resolveScopedSurfaceFill } from "./tokens.js";
 import type { ConsultingFormatProfile, GridDividers, GridFlow, GridSpanInput } from "./tokens.js";
 
 const MAX_GRID_DIMENSION = 64;
@@ -986,6 +987,7 @@ export function slideGrid(
     const isBottomEdge = placed.row + placed.rowSpan >= rows;
     const content = buildModuleContent(placed.mod, profile);
     const hasScopedSurface = placed.mod.theme !== undefined || placed.mod.fill !== undefined;
+    const effectiveFill = resolveScopedSurfaceFill(placed.mod.fill, placed.mod.theme);
     const padding =
       placed.mod.padding !== undefined
         ? placed.mod.padding
@@ -998,7 +1000,7 @@ export function slideGrid(
       const inner = box(
         {
           ...(placed.mod.theme !== undefined ? { theme: placed.mod.theme } : {}),
-          ...(placed.mod.fill !== undefined ? { fill: placed.mod.fill } : {}),
+          ...(effectiveFill !== undefined ? { fill: effectiveFill } : {}),
           padding,
           align: "stretch",
           valign: "stretch",
@@ -1018,7 +1020,7 @@ export function slideGrid(
       cellNode = box(
         {
           ...(placed.mod.theme !== undefined ? { theme: placed.mod.theme } : {}),
-          ...(placed.mod.fill !== undefined ? { fill: placed.mod.fill } : {}),
+          ...(effectiveFill !== undefined ? { fill: effectiveFill } : {}),
           padding,
           ...(stroke !== undefined ? { stroke } : {}),
           align: "stretch",

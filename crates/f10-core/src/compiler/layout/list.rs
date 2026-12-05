@@ -2,8 +2,9 @@
 
 use crate::compiler::bind::{BoundIndexedNode, BoundList, BoundListItem, BoundListMarker};
 use crate::compiler::layout::solver::{
-    Axis, MeasuredNode, MeasuredNodeKind, PageSolver, pt_coord_f64, pt_non_neg_f64, size_non_neg,
-    stack_families, to_shaping_runs, to_shaping_style,
+    Axis, MeasuredNode, MeasuredNodeKind, PageSolver, displayed_overflow_excess,
+    format_overflow_message, pt_coord_f64, pt_non_neg_f64, size_non_neg, stack_families,
+    to_shaping_runs, to_shaping_style,
 };
 use crate::compiler::layout::{
     AxisConstraint, BoxConstraints, LaidOutList, LaidOutListItem, LaidOutListMarker,
@@ -82,14 +83,11 @@ impl PageSolver<'_> {
         self.emit_missing_glyphs(node, &state.missing_glyphs);
 
         if state.max_gutter_excess_f64 > 0.0 {
-            let excess = pt_non_neg_f64(state.max_gutter_excess_f64);
-            if excess.is_positive() {
-                let message = format!(
-                    "horizontal overflow by +{:.1}pt (marker exceeds indent)",
-                    excess.get()
-                );
-                self.emit_diagnostic(node, DiagnosticCode::Overflow, message);
-            }
+            let message = format!(
+                "{} (marker exceeds indent)",
+                format_overflow_message(Axis::Horizontal, state.max_gutter_excess_f64),
+            );
+            self.emit_diagnostic(node, DiagnosticCode::Overflow, message);
         }
 
         let content_w = pt_non_neg_f64(state.max_right_f64);
@@ -101,7 +99,7 @@ impl PageSolver<'_> {
                 self.emit_overflow(
                     node,
                     Axis::Horizontal,
-                    pt_non_neg_f64(state.max_right_f64 - max_w_f64),
+                    displayed_overflow_excess(content_w, max_w, state.max_right_f64 - max_w_f64),
                 );
             }
         }
@@ -111,7 +109,7 @@ impl PageSolver<'_> {
                 self.emit_overflow(
                     node,
                     Axis::Vertical,
-                    pt_non_neg_f64(state.cursor_y_f64 - max_h_f64),
+                    displayed_overflow_excess(content_h, max_h, state.cursor_y_f64 - max_h_f64),
                 );
             }
         }

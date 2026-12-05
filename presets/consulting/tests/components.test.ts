@@ -4,9 +4,11 @@ import {
   box,
   callout,
   chart,
+  exhibit,
   extendTheme,
   flex,
   isF10Error,
+  linearGradient,
   lineSeries,
   link,
   multiScenarioLines,
@@ -1017,5 +1019,79 @@ describe("micro-atoms and exhibitFrame (Scenario 10)", () => {
     } finally {
       portraitCompiled.dispose();
     }
+  });
+
+  it('defaults themed exhibitFrame fill to "canvas", honors explicit overrides, and leaves plain/core exhibits transparent (Scenario 9)', () => {
+    const themed = c.exhibitFrame({ theme: "dark", title: "T", body: c.p("Dark") });
+    expect(themed.type).toBe("box");
+    if (themed.type === "box") {
+      expect(themed.theme).toBe("dark");
+      expect(themed.fill).toStrictEqual({ type: "solid", color: "canvas" });
+      expect(themed.align).toBe("stretch");
+      expect(themed.valign).toBe("stretch");
+    }
+
+    const solidOverride = c.exhibitFrame({
+      theme: "dark",
+      fill: "surface",
+      title: "T",
+      body: c.p("Solid"),
+    });
+    expect(solidOverride.type).toBe("box");
+    if (solidOverride.type === "box") {
+      expect(solidOverride.theme).toBe("dark");
+      expect(solidOverride.fill).toStrictEqual({ type: "solid", color: "surface" });
+    }
+
+    const grad = linearGradient({
+      start: { x: 0, y: 0 },
+      end: { x: 1, y: 0 },
+      stops: [
+        { offset: 0, color: "canvas" },
+        { offset: 1, color: "surface" },
+      ],
+    });
+    const gradOverride = c.exhibitFrame({
+      theme: "dark",
+      fill: grad,
+      title: "T",
+      body: c.p("Grad"),
+    });
+    expect(gradOverride.type).toBe("box");
+    if (gradOverride.type === "box") {
+      expect(gradOverride.theme).toBe("dark");
+      expect(gradOverride.fill).toStrictEqual(grad);
+    }
+
+    // Unthemed exhibitFrame leaves `fill` undefined (both unwrapped and padded wrapper).
+    const plain = c.exhibitFrame({ title: "T", body: c.p("Plain") });
+    expect(plain.type).toBe("stack");
+    const paddedPlain = c.exhibitFrame({ title: "T", padding: 8, body: c.p("Padded") });
+    expect(paddedPlain.type).toBe("box");
+    if (paddedPlain.type === "box") {
+      expect(paddedPlain.theme).toBeUndefined();
+      expect(paddedPlain.fill).toBeUndefined();
+    }
+
+    // Raw core `exhibit({ theme, body })` stays transparent (fill omitted).
+    const rawCoreExhibit = exhibit({ theme: "dark", body: c.p("Raw") });
+    expect(rawCoreExhibit.type).toBe("box");
+    if (rawCoreExhibit.type === "box") {
+      expect(rawCoreExhibit.theme).toBe("dark");
+      expect(rawCoreExhibit.fill).toBeUndefined();
+    }
+
+    // Runtime `fill: null` forwards to core `exhibit()`/`box()` and fails with INVALID_VALUE.
+    expectInvalidValue(
+      () => Reflect.apply(c.exhibitFrame, undefined, [{ fill: null, title: "T", body: c.p("X") }]),
+      "fill",
+    );
+    expectInvalidValue(
+      () =>
+        Reflect.apply(c.exhibitFrame, undefined, [
+          { theme: "dark", fill: null, title: "T", body: c.p("X") },
+        ]),
+      "fill",
+    );
   });
 });

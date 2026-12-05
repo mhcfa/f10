@@ -2,7 +2,7 @@
 
 use std::num::NonZeroU32;
 
-use crate::charts::{ChartScene, ChartViewport, render_chart};
+use crate::charts::{ChartClipState, ChartCompactMode, ChartScene, ChartViewport, render_chart};
 use crate::compiler::bind::table::BoundTable;
 use crate::compiler::bind::{
     BoundBox, BoundChart, BoundDocument, BoundImage, BoundIndexedNode, BoundNode, BoundPage,
@@ -17,7 +17,7 @@ use crate::compiler::layout::{
 use crate::diagnostic::{Diagnostic, DiagnosticCode, Severity, sort_diagnostics};
 use crate::error::F10Error;
 use crate::fonts::FontSet;
-use crate::geometry::{Point, Pt, Rect, Size};
+use crate::geometry::{Point, Pt, Rect, Size, format_pt_f64};
 use crate::id::NodeId;
 use crate::spec::{Align, Direction, ImageFit, Justify};
 use crate::text::{
@@ -366,12 +366,21 @@ fn layout_page(
 }
 
 impl<'a> PageSolver<'a> {
+    fn ancestor_label(&self, node: &BoundIndexedNode) -> Option<&'a str> {
+        if node.label.is_some() {
+            None
+        } else {
+            self.doc.nearest_ancestor_label(node.id)
+        }
+    }
+
     pub(super) fn emit_diagnostic(
         &mut self,
         node: &BoundIndexedNode,
         code: DiagnosticCode,
         message: String,
     ) {
+        let ancestor_label = self.ancestor_label(node).map(str::to_owned);
         self.diagnostics.push(Diagnostic {
             code,
             severity: Severity::Error,
@@ -380,33 +389,37 @@ impl<'a> PageSolver<'a> {
             node_id: Some(node.id),
             ast_path: Some(node.ast_path.clone()),
             label: node.label.clone(),
+            ancestor_label,
             message,
         });
     }
 
-    pub(super) fn emit_overflow(&mut self, node: &BoundIndexedNode, axis: Axis, excess: Pt) {
-        if !excess.is_positive() {
+    pub(super) fn emit_overflow(&mut self, node: &BoundIndexedNode, axis: Axis, excess_f64: f64) {
+        if !excess_f64.is_finite() || excess_f64 <= 0.0 {
             return;
         }
-        let message = format_overflow_message(axis, excess);
+        let message = format_overflow_message(axis, excess_f64);
         self.emit_diagnostic(node, DiagnosticCode::Overflow, message);
     }
 
-    fn emit_text_vertical_overflow(&mut self, node: &BoundIndexedNode, excess: Pt, leading: Pt) {
-        if !excess.is_positive() {
+    fn emit_text_vertical_overflow(
+        &mut self,
+        node: &BoundIndexedNode,
+        excess_f64: f64,
+        leading: Pt,
+    ) {
+        if !excess_f64.is_finite() || excess_f64 <= 0.0 {
             return;
         }
         let message = if leading.is_positive() {
-            let approx_lines = (f64::from(excess.get()) / f64::from(leading.get()))
-                .ceil()
-                .max(1.0) as u64;
+            let approx_lines = (excess_f64 / f64::from(leading.get())).ceil().max(1.0) as u64;
             let unit = if approx_lines == 1 { "line" } else { "lines" };
             format!(
-                "vertical overflow by +{:.1}pt (~{approx_lines} {unit})",
-                excess.get()
+                "{} (~{approx_lines} {unit})",
+                format_overflow_message(Axis::Vertical, excess_f64),
             )
         } else {
-            format_overflow_message(Axis::Vertical, excess)
+            format_overflow_message(Axis::Vertical, excess_f64)
         };
         self.emit_diagnostic(node, DiagnosticCode::Overflow, message);
     }
@@ -558,12 +571,18 @@ impl<'a> PageSolver<'a> {
         let inner_w = pt_non_neg_f64(f64::from(outer_w.get()) - insets_w_f64);
         let inner_h = pt_non_neg_f64(f64::from(outer_h.get()) - insets_h_f64);
 
-        let content_w = pt_non_neg_f64(
-            (insets_w_f64 + f64::from(child_content_w.get())).max(desired_w_f64.unwrap_or(0.0)),
-        );
-        let content_h = pt_non_neg_f64(
-            (insets_h_f64 + f64::from(child_content_h.get())).max(desired_h_f64.unwrap_or(0.0)),
-        );
+        let raw_content_w =
+            (insets_w_f64 + f64::from(child_content_w.get())).max(desired_w_f64.unwrap_or(0.0));
+        let raw_content_h =
+            (insets_h_f64 + f64::from(child_content_h.get())).max(desired_h_f64.unwrap_or(0.0));
+        let (content_w, content_h) = if b.is_painted_leaf() {
+            (
+                pt_non_neg_f64(raw_content_w.max(f64::from(outer_w.get()))),
+                pt_non_neg_f64(raw_content_h.max(f64::from(outer_h.get()))),
+            )
+        } else {
+            (pt_non_neg_f64(raw_content_w), pt_non_neg_f64(raw_content_h))
+        };
 
         let positioned_child = measured_child.map(|child| {
             let dx = pt_add_coord(
@@ -664,11 +683,23 @@ impl<'a> PageSolver<'a> {
             if let Some(max_p) = req.eff_parent.max_bound() {
                 let max_p_f64 = f64::from(max_p.get());
                 if outer_f64 > max_p_f64 {
-                    self.emit_overflow(node, req.axis, pt_non_neg_f64(outer_f64 - max_p_f64));
+                    self.emit_overflow(
+                        node,
+                        req.axis,
+                        displayed_overflow_excess(outer, max_p, outer_f64 - max_p_f64),
+                    );
                 }
             }
             if req.insets_f64 > outer_f64 {
-                self.emit_overflow(node, req.axis, pt_non_neg_f64(req.insets_f64 - outer_f64));
+                self.emit_overflow(
+                    node,
+                    req.axis,
+                    displayed_overflow_excess(
+                        pt_non_neg_f64(req.insets_f64),
+                        outer,
+                        req.insets_f64 - outer_f64,
+                    ),
+                );
             }
             let inner_avail = pt_non_neg_f64(f64::from(outer.get()) - req.insets_f64);
             let child_constraint = if req.align == Align::Stretch && !req.child_is_explicit {
@@ -686,7 +717,15 @@ impl<'a> PageSolver<'a> {
             AxisConstraint::Tight(outer) => {
                 let outer_f64 = f64::from(outer.get());
                 if req.insets_f64 > outer_f64 {
-                    self.emit_overflow(node, req.axis, pt_non_neg_f64(req.insets_f64 - outer_f64));
+                    self.emit_overflow(
+                        node,
+                        req.axis,
+                        displayed_overflow_excess(
+                            pt_non_neg_f64(req.insets_f64),
+                            outer,
+                            req.insets_f64 - outer_f64,
+                        ),
+                    );
                 }
                 let inner_avail = pt_non_neg_f64(outer_f64 - req.insets_f64);
                 let child_constraint = if req.align == Align::Stretch && !req.child_is_explicit {
@@ -702,7 +741,15 @@ impl<'a> PageSolver<'a> {
             AxisConstraint::Loose(max_p) => {
                 let max_p_f64 = f64::from(max_p.get());
                 if req.insets_f64 > max_p_f64 {
-                    self.emit_overflow(node, req.axis, pt_non_neg_f64(req.insets_f64 - max_p_f64));
+                    self.emit_overflow(
+                        node,
+                        req.axis,
+                        displayed_overflow_excess(
+                            pt_non_neg_f64(req.insets_f64),
+                            max_p,
+                            req.insets_f64 - max_p_f64,
+                        ),
+                    );
                 }
                 let inner_avail = pt_non_neg_f64(max_p_f64 - req.insets_f64);
                 BoxAxisPre {
@@ -804,7 +851,11 @@ impl<'a> PageSolver<'a> {
             let auto_plus_gap_f64 = auto_sum_f64 + total_gap_f64;
             let max_m_f64 = f64::from(max_m.get());
             let remaining_f64 = if auto_plus_gap_f64 > max_m_f64 {
-                let excess = pt_non_neg_f64(auto_plus_gap_f64 - max_m_f64);
+                let excess = displayed_overflow_excess(
+                    pt_non_neg_f64(auto_plus_gap_f64),
+                    max_m,
+                    auto_plus_gap_f64 - max_m_f64,
+                );
                 self.emit_overflow(node, main_axis, excess);
                 0.0_f64
             } else {
@@ -1067,7 +1118,7 @@ impl<'a> PageSolver<'a> {
             self.emit_overflow(
                 node,
                 container_main_axis,
-                pt_sub_non_neg(rule.weight, max_cross),
+                f64::from(rule.weight.get()) - f64::from(max_cross.get()),
             );
         }
         let size = container_main_axis.make_size(rule.weight, Pt::ZERO);
@@ -1105,14 +1156,18 @@ impl<'a> PageSolver<'a> {
         if let Some(max_w) = constraints.width.max_bound()
             && shaped.width > max_w
         {
-            self.emit_overflow(node, Axis::Horizontal, pt_sub_non_neg(shaped.width, max_w));
+            self.emit_overflow(
+                node,
+                Axis::Horizontal,
+                f64::from(shaped.width.get()) - f64::from(max_w.get()),
+            );
         }
         if let Some(max_h) = constraints.height.max_bound()
             && shaped.height > max_h
         {
             self.emit_text_vertical_overflow(
                 node,
-                pt_sub_non_neg(shaped.height, max_h),
+                f64::from(shaped.height.get()) - f64::from(max_h.get()),
                 bound_text.leading,
             );
         }
@@ -1149,6 +1204,7 @@ impl<'a> PageSolver<'a> {
             node_id: node.id,
             ast_path: &node.ast_path,
             label: node.label.as_deref(),
+            ancestor_label: self.ancestor_label(node),
         };
         let output = solve_table(
             bound_table,
@@ -1279,6 +1335,8 @@ impl<'a> PageSolver<'a> {
                 ),
                 font_families: chart.theme.font_families.clone(),
                 primitives: Vec::new(),
+                compact_mode: ChartCompactMode::Regular,
+                clip_state: ChartClipState::Unclipped,
             };
             return MeasuredNode {
                 id: node.id,
@@ -1293,6 +1351,7 @@ impl<'a> PageSolver<'a> {
 
         let scene = match render_chart(&chart.spec, viewport, &chart.theme, self.shaper) {
             Ok(output) => {
+                let ancestor_label = self.ancestor_label(node);
                 for diag in output.diagnostics {
                     self.diagnostics.push(Diagnostic {
                         code: diag.code,
@@ -1302,6 +1361,7 @@ impl<'a> PageSolver<'a> {
                         node_id: Some(node.id),
                         ast_path: Some(node.ast_path.clone()),
                         label: node.label.clone(),
+                        ancestor_label: ancestor_label.map(str::to_owned),
                         message: diag.message,
                     });
                 }
@@ -1325,6 +1385,8 @@ impl<'a> PageSolver<'a> {
                     ),
                     font_families: chart.theme.font_families.clone(),
                     primitives: Vec::new(),
+                    compact_mode: ChartCompactMode::Regular,
+                    clip_state: ChartClipState::Unclipped,
                 }
             }
         };
@@ -1364,7 +1426,11 @@ impl<'a> PageSolver<'a> {
         if let Some(max_cross) = cross_c.max_bound()
             && rule.weight > max_cross
         {
-            self.emit_overflow(node, cross_axis, pt_sub_non_neg(rule.weight, max_cross));
+            self.emit_overflow(
+                node,
+                cross_axis,
+                f64::from(rule.weight.get()) - f64::from(max_cross.get()),
+            );
         }
 
         let size = main_axis.make_size(main_len, rule.weight);
@@ -1525,6 +1591,12 @@ pub(super) fn stretch_direct_child_box(
     match cross_axis {
         Axis::Vertical => {
             measured.size = size_non_neg(measured.size.width(), target);
+            if bound_box.is_painted_leaf() {
+                measured.content_size = size_non_neg(
+                    measured.content_size.width(),
+                    measured.content_size.height().max(target),
+                );
+            }
             let insets_h_f64 = f64::from(inset_top.get()) + f64::from(inset_bottom.get());
             let new_inner_h = pt_non_neg_f64(f64::from(target.get()) - insets_h_f64);
             *inner_size = size_non_neg(inner_size.width(), new_inner_h);
@@ -1537,6 +1609,12 @@ pub(super) fn stretch_direct_child_box(
         }
         Axis::Horizontal => {
             measured.size = size_non_neg(target, measured.size.height());
+            if bound_box.is_painted_leaf() {
+                measured.content_size = size_non_neg(
+                    measured.content_size.width().max(target),
+                    measured.content_size.height(),
+                );
+            }
             let insets_w_f64 = f64::from(inset_left.get()) + f64::from(inset_right.get());
             let new_inner_w = pt_non_neg_f64(f64::from(target.get()) - insets_w_f64);
             *inner_size = size_non_neg(new_inner_w, inner_size.height());
@@ -1703,8 +1781,29 @@ pub(super) fn to_shaping_runs<'a>(
         .collect()
 }
 
-pub(super) fn format_overflow_message(axis: Axis, excess: Pt) -> String {
-    format!("{} overflow by +{:.1}pt", axis.as_str(), excess.get())
+pub(super) fn format_overflow_delta(excess_f64: f64) -> String {
+    let formatted = format_pt_f64(excess_f64);
+    if excess_f64.is_finite() && excess_f64 > 0.0 && formatted == "0" {
+        "<0.1pt".to_owned()
+    } else {
+        format!("+{formatted}pt")
+    }
+}
+
+pub(super) fn format_overflow_message(axis: Axis, excess_f64: f64) -> String {
+    format!(
+        "{} overflow by {}",
+        axis.as_str(),
+        format_overflow_delta(excess_f64)
+    )
+}
+
+pub(super) fn displayed_overflow_excess(content_pt: Pt, limit_pt: Pt, raw_excess_f64: f64) -> f64 {
+    let diff = f64::from(content_pt.get()) - f64::from(limit_pt.get());
+    if content_pt.get() == f32::MAX && raw_excess_f64 > diff {
+        return raw_excess_f64;
+    }
+    if diff > 0.0 { diff } else { raw_excess_f64 }
 }
 
 pub(super) fn format_unbounded_message(
