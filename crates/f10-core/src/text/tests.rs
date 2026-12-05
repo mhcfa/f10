@@ -2283,7 +2283,15 @@ fn shared_format_missing_glyphs_message_deduplicates_and_truncates_after_limit()
     assert_eq!(format_missing_glyphs_message(&[]), None);
     assert_eq!(
         format_missing_glyphs_message(&[mg('中'), mg('中')]),
-        Some("missing glyph U+4E2D".to_owned())
+        Some("missing glyph: U+4E2D".to_owned())
+    );
+    assert_eq!(
+        format_missing_glyphs_message(&[mg('★')]),
+        Some("missing glyph: U+2605".to_owned())
+    );
+    assert_eq!(
+        format_missing_glyphs_message(&[mg('★'), mg('☆')]),
+        Some("missing glyphs: U+2605, U+2606".to_owned())
     );
     assert_eq!(
         format_missing_glyphs_message(&[mg('文'), mg('中'), mg('文')]),
@@ -2309,6 +2317,16 @@ fn shared_format_missing_glyphs_message_deduplicates_and_truncates_after_limit()
         format_missing_glyphs_message(&nine),
         Some(
             "missing 9 unique glyphs: U+4E00, U+4E8C, U+4E09, U+56DB, U+4E94, U+516D, U+4E03, U+516B (+1 more)"
+                .to_owned()
+        )
+    );
+
+    let mut ten = nine;
+    ten.push(mg('十'));
+    assert_eq!(
+        format_missing_glyphs_message(&ten),
+        Some(
+            "missing 10 unique glyphs: U+4E00, U+4E8C, U+4E09, U+56DB, U+4E94, U+516D, U+4E03, U+516B (+2 more)"
                 .to_owned()
         )
     );

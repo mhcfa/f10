@@ -23,14 +23,14 @@ use crate::compiler::ingest::chart::{
     ValidatedChart, ValidatedChartMark, ValidatedChartSpec, ValidatedChartTheme,
 };
 use crate::compiler::ingest::{
-    ValidatedBox, ValidatedBoxStroke, ValidatedDocument, ValidatedFill, ValidatedInline,
-    ValidatedLinkTarget, ValidatedList, ValidatedListItem, ValidatedListMarker, ValidatedNode,
-    ValidatedRule, ValidatedSpanStyle, ValidatedStrokeSide, ValidatedText, ValidatedTextStyle,
-    ValidatedTheme,
+    IndexedNode, ValidatedBox, ValidatedBoxStroke, ValidatedDocument, ValidatedFill,
+    ValidatedGridItems, ValidatedInline, ValidatedLinkTarget, ValidatedList, ValidatedListItem,
+    ValidatedListMarker, ValidatedNode, ValidatedRule, ValidatedSpanStyle, ValidatedStrokeSide,
+    ValidatedText, ValidatedTextStyle, ValidatedTheme,
 };
 use crate::error::{F10Error, NestedInlineKind};
 use crate::fonts::FontSet;
-use crate::id::FontFaceId;
+use crate::id::{FontFaceId, NodeId};
 use crate::images::{ImageAssets, decode_image};
 use crate::spec::{
     AssetKey, ColorId, ColorSpec, FontRoleId, Rgba, TableStyleId, TextStyleId, ThemeId,
@@ -324,6 +324,7 @@ pub(super) fn bind_document(
 
     // Stage 3: bind nodes in exact 1:1 Pass 1 pre-order `NodeId` order.
     // Pass 1 already resolves `box.theme ?? parent_theme` into `IndexedNode.active_theme`.
+    let parents = compute_parent_links(doc.nodes());
     let total_pages = pages.len().to_string();
     let mut image_interner = ImageAssetInterner::new();
     let mut nodes = Vec::with_capacity(doc.nodes().len());
@@ -423,6 +424,7 @@ pub(super) fn bind_document(
 
         nodes.push(BoundIndexedNode {
             id: node.id,
+            parent: parents.get(node.id.as_usize()).copied().flatten(),
             page_index: node.page_index,
             ast_path: node.ast_path.clone(),
             label: node.label.clone(),
@@ -445,6 +447,58 @@ pub(super) fn bind_document(
         images: image_interner.into_assets(),
         nodes,
     })
+}
+
+fn compute_parent_links(nodes: &[IndexedNode]) -> Vec<Option<NodeId>> {
+    let mut parents = vec![None; nodes.len()];
+    let mut record = |child: NodeId, parent: NodeId| {
+        if let Some(slot) = parents.get_mut(child.as_usize()) {
+            *slot = Some(parent);
+        }
+    };
+    for node in nodes {
+        match &node.kind {
+            ValidatedNode::Box(b) => {
+                if let Some(child) = b.child {
+                    record(child, node.id);
+                }
+            }
+            ValidatedNode::Stack(s) => {
+                for item in &s.children {
+                    record(item.node, node.id);
+                }
+            }
+            ValidatedNode::Row(r) => {
+                for item in &r.children {
+                    record(item.node, node.id);
+                }
+            }
+            ValidatedNode::Grid(g) => match &g.items {
+                ValidatedGridItems::Pinned(items) => {
+                    for item in items {
+                        record(item.node, node.id);
+                    }
+                }
+                ValidatedGridItems::Auto(items) => {
+                    for item in items {
+                        record(item.node, node.id);
+                    }
+                }
+            },
+            ValidatedNode::Layer(l) => {
+                for item in &l.children {
+                    record(item.node, node.id);
+                }
+            }
+            ValidatedNode::Text(_)
+            | ValidatedNode::List(_)
+            | ValidatedNode::Table(_)
+            | ValidatedNode::Image(_)
+            | ValidatedNode::Chart(_)
+            | ValidatedNode::Rule(_) => {}
+        }
+    }
+    parents
 }
 
 fn bind_theme(

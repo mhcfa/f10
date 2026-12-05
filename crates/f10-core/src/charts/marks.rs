@@ -6,9 +6,9 @@ use std::f64::consts::FRAC_1_SQRT_2;
 use crate::charts::cartesian::CartesianPlotContext;
 use crate::charts::scales::normalize_f64_zero;
 use crate::charts::scene::{
-    ChartDiagnostic, ChartError, ChartPrimitive, ChartStroke, ChartText, ChartTextAnchor,
-    ChartTextBaseline, ChartViewport, TextBoxMetrics, chart_text_aabb, point_from_f64, pt_from_f64,
-    pt_non_neg_from_f64,
+    ChartClipState, ChartDiagnostic, ChartError, ChartPrimitive, ChartStroke, ChartText,
+    ChartTextAnchor, ChartTextBaseline, ChartViewport, TextBoxMetrics, chart_text_aabb,
+    point_from_f64, pt_from_f64, pt_non_neg_from_f64,
 };
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::geometry::{Point, Pt, Rect};
@@ -191,6 +191,7 @@ pub(crate) struct OverlayMarksOutcome {
     pub ref_label_boxes: Vec<Rect>,
     pub callout_overlap_count: usize,
     pub callout_out_of_bounds_count: usize,
+    pub clip_state: ChartClipState,
 }
 
 /// Collects normalized finite value-axis domain values from all overlay marks.
@@ -773,6 +774,7 @@ pub(crate) fn render_overlay_marks(
     for rl in ref_lines {
         let val = normalize_f64_zero(rl.value);
         if val < d_min || val > d_max {
+            outcome.clip_state = ChartClipState::Clipped;
             continue;
         }
         let y_pt = ctx.value_scale.map(val)?;
@@ -929,6 +931,7 @@ pub(crate) fn render_overlay_marks(
     for co in callouts {
         let val = normalize_f64_zero(co.value);
         if val < d_min || val > d_max {
+            outcome.clip_state = ChartClipState::Clipped;
             continue;
         }
         let anchor_x_pt = ctx

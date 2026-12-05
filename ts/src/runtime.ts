@@ -183,7 +183,12 @@ function decodeFontFaceInfoList(raw: string): readonly FontFaceInfo[] {
   return Object.freeze(out);
 }
 
-function decodeDiagnosticList(raw: string): readonly Diagnostic[] {
+/**
+ * Internal helper decoding serialized `Diagnostic[]` JSON from WASM.
+ *
+ * @internal
+ */
+export function decodeDiagnosticList(raw: string): readonly Diagnostic[] {
   const parsed = parseJson(raw, "diagnostics");
   if (!Array.isArray(parsed)) {
     throw new F10Error("INVALID_JSON", "expected diagnostics JSON array");
@@ -210,6 +215,7 @@ function decodeDiagnosticList(raw: string): readonly Diagnostic[] {
       nodeId?: number;
       astPath?: string;
       label?: string;
+      ancestorLabel?: string;
       message: string;
     } = { code, severity, message };
 
@@ -251,6 +257,14 @@ function decodeDiagnosticList(raw: string): readonly Diagnostic[] {
         throw new F10Error("INVALID_JSON", `malformed Diagnostic.label at index ${idx}`);
       }
       diag.label = label;
+    }
+
+    const ancestorLabel: unknown = Reflect.get(item, "ancestorLabel");
+    if (ancestorLabel !== undefined) {
+      if (typeof ancestorLabel !== "string") {
+        throw new F10Error("INVALID_JSON", `malformed Diagnostic.ancestorLabel at index ${idx}`);
+      }
+      diag.ancestorLabel = ancestorLabel;
     }
 
     out.push(Object.freeze(diag));

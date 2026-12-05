@@ -149,6 +149,24 @@ pub enum ChartPrimitive {
     Text(ChartText),
 }
 
+/// Viewport compactness classification derived strictly (`<`) from `ChartCompactThresholds`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum ChartCompactMode {
+    #[default]
+    Regular,
+    Narrow,
+    Short,
+    NarrowAndShort,
+}
+
+/// Explicit `yLim` value-axis clipping state for rendered chart geometry.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum ChartClipState {
+    #[default]
+    Unclipped,
+    Clipped,
+}
+
 /// Pure backend-neutral vector chart output in viewport-local top-left `pt` coordinates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChartScene {
@@ -156,6 +174,8 @@ pub struct ChartScene {
     pub plot_box: Rect,
     pub font_families: Vec<String>,
     pub primitives: Vec<ChartPrimitive>,
+    pub compact_mode: ChartCompactMode,
+    pub clip_state: ChartClipState,
 }
 
 /// Chart-local diagnostic lifted 1:1 into `Diagnostic` by Pass 3 layout.

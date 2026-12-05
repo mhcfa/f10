@@ -27,6 +27,7 @@ import {
   theme,
 } from "../src/index.js";
 import type { DocumentSpec, ErrorCode, WasmResponseLike } from "../src/index.js";
+import { decodeDiagnosticList } from "../src/runtime.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const WASM_PATH = resolve(REPO_ROOT, "dist/wasm/f10_wasm_bg.wasm");
@@ -716,5 +717,65 @@ describe("Scenario 5: Pass 3 audit facade, toMarkdown(), and strict emitPdf() ga
     expect(md).not.toContain("## Diagnostics");
 
     expect(pdfHeaderOf(compiled.emitPdf())).toBe(PDF_HEADER);
+  });
+
+  it("decodes optional Diagnostic.ancestorLabel and rejects non-string ancestorLabel with INVALID_JSON", () => {
+    const valid = decodeDiagnosticList(
+      JSON.stringify([
+        {
+          code: "OVERFLOW",
+          severity: "error",
+          page: 1,
+          pageId: "p1",
+          nodeId: 3,
+          astPath: "pages[0].root.child.child",
+          ancestorLabel: "exec-risks-mod",
+          message: "vertical overflow by +12pt",
+        },
+        {
+          code: "OVERFLOW",
+          severity: "error",
+          page: 1,
+          label: "self",
+          message: "horizontal overflow by +4pt",
+        },
+      ]),
+    );
+
+    expect(valid).toHaveLength(2);
+    expect(valid[0]).toEqual({
+      code: "OVERFLOW",
+      severity: "error",
+      page: 1,
+      pageId: "p1",
+      nodeId: 3,
+      astPath: "pages[0].root.child.child",
+      ancestorLabel: "exec-risks-mod",
+      message: "vertical overflow by +12pt",
+    });
+    expect(Object.isFrozen(valid[0])).toBe(true);
+    expect("label" in (valid[0] ?? {})).toBe(false);
+    expect("ancestorLabel" in (valid[1] ?? {})).toBe(false);
+
+    for (const bad of [42, true, null, { name: "x" }, ["x"]]) {
+      const payload = JSON.stringify([
+        {
+          code: "OVERFLOW",
+          severity: "error",
+          ancestorLabel: bad,
+          message: "bad ancestorLabel",
+        },
+      ]);
+      try {
+        decodeDiagnosticList(payload);
+        expect.unreachable(`expected INVALID_JSON for ancestorLabel=${JSON.stringify(bad)}`);
+      } catch (err: unknown) {
+        expect(isF10Error(err)).toBe(true);
+        if (isF10Error(err)) {
+          expect(err.code).toBe("INVALID_JSON");
+          expect(err.message).toContain("ancestorLabel");
+        }
+      }
+    }
   });
 });

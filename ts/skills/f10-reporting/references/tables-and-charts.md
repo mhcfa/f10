@@ -131,6 +131,10 @@ All chart diagnostics emit at `severity: "error"`:
 - `CHART_LABEL_COLLISION`: Aggregated per chart when `primary` (value/endpoint) or `referenceLine` labels overlap each other, overlap the corner legend card / external legend boxes / `frame_label_boxes`, or exit the viewport; or when a `callout` card has residual overlap `> 0` (against hard or series obstacles) or exits the viewport. Does **not** check frame-vs-frame (e.g. adjacent ticks), frame-vs-legend, frame-vs-viewport, or legend-vs-viewport overlaps.
 - `MISSING_GLYPH`: Deduplicated unmapped codepoints in chart text/labels.
 - Compact mode activates when `viewport.width < compactThresholds.narrowWidth` or `viewport.height < compactThresholds.shortHeight` using `typography.compact`. Vertical `max_ticks` switches `6 -> 5` strictly when `viewport.height < compactThresholds.shortHeight`.
+- Layout Markdown audit cues (`toMarkdown("layout")`): `| <preset> | plotBox: <W>x<H>pt[ | compact(<narrow|short|narrow, short>)][ | clipped]`.
+  - `compact(...)`: omitted for regular viewports; prints `narrow`, `short`, or `narrow, short` matching strict `<` thresholds.
+  - `clipped`: emitted strictly when explicit `yLim` clips drawn geometry (`v < min || v > max`; exact boundary equality stays unclipped) — `timelineBars` checks bar values, the zero-anchored baseline `0.0` (so truncated non-zero baselines report `clipped`), and mark values (`referenceLine`/`callout`); `multiScenarioLines` checks non-null series points and mark values (excludes `0.0`).
+  - Failure states: `CHART_TOO_SMALL` emits its resolved `compact(...)` mode without `| clipped`; `UNBOUNDED_SIZE` emits neither `| compact(...)` nor `| clipped`.
 
 ## 3. `ValueFormatSpec` Grammar
 

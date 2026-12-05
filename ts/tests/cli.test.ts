@@ -2144,4 +2144,103 @@ export default document({
     expect(invalidRender.status).toBe(2);
     expect(existsSync(invalidRenderPath)).toBe(false);
   });
+
+  it("formats ancestorLabel identically across formatDiagnosticLine, check formats, and strict render stderr", () => {
+    expect(
+      formatDiagnosticLine({
+        code: "OVERFLOW",
+        severity: "error",
+        page: 1,
+        pageId: "risks",
+        astPath: "pages[0].root.child.child",
+        ancestorLabel: "exec-risks-mod",
+        message: "vertical overflow by +12pt",
+      }),
+    ).toBe(
+      "- [error] Page 1 (`risks`) `OVERFLOW` `pages[0].root.child.child` (in `exec-risks-mod`): vertical overflow by +12pt",
+    );
+
+    // Explicit precedence: label wins over ancestorLabel when both are present.
+    expect(
+      formatDiagnosticLine({
+        code: "OVERFLOW",
+        severity: "error",
+        page: 1,
+        pageId: "risks",
+        astPath: "pages[0].root",
+        label: "self",
+        ancestorLabel: "parent",
+        message: "both present",
+      }),
+    ).toBe("- [error] Page 1 (`risks`) `OVERFLOW` `pages[0].root` (`self`): both present");
+
+    // Inline whitespace normalization on ancestorLabel.
+    expect(
+      formatDiagnosticLine({
+        code: "OVERFLOW",
+        severity: "warning",
+        ancestorLabel: "anc\nwith\ttab",
+        message: "normalized",
+      }),
+    ).toBe("- [warning] `OVERFLOW` (in `anc with tab`): normalized");
+
+    const dir = mkdtempSync(join(tmpdir(), "f10-cli-ancestor-"));
+    try {
+      const consultingUrl = pathToFileURL(
+        resolve(REPO_ROOT, "dist/presets/consulting/index.js"),
+      ).href;
+      const lines = Array.from({ length: 40 }, (_, i) => `Risk line ${i + 1}`).join("\\n");
+      writeFileSync(
+        join(dir, "ancestor-overflow.ts"),
+        [
+          `import { createConsulting } from ${JSON.stringify(consultingUrl)};`,
+          `const c = createConsulting("16:9");`,
+          `export default c.document({`,
+          `  title: "Ancestor CLI Parity",`,
+          `  pages: [`,
+          `    c.page(`,
+          `      { id: "risks" },`,
+          `      c.slideGrid([`,
+          `        c.module({ span: "6x6", label: "exec-risks-mod", theme: "dark" }, c.p("${lines}")),`,
+          `        c.module({ span: "6x6", label: "neighbor-mod" }, c.p("OK")),`,
+          `      ]),`,
+          `    ),`,
+          `  ],`,
+          `});`,
+        ].join("\n"),
+        "utf8",
+      );
+
+      const layoutRun = spawnBin(["check", "ancestor-overflow.ts", "-f", "layout"], { cwd: dir });
+      expect(layoutRun.status).toBe(1);
+      const layoutOut = layoutRun.stdout.toString("utf8");
+
+      const summaryRun = spawnBin(["check", "ancestor-overflow.ts", "-f", "summary"], { cwd: dir });
+      expect(summaryRun.status).toBe(1);
+      const summaryOut = summaryRun.stdout.toString("utf8");
+
+      const jsonRun = spawnBin(["check", "ancestor-overflow.ts", "-f", "json"], { cwd: dir });
+      expect(jsonRun.status).toBe(1);
+      const parsed = parseCheckJsonOutput(jsonRun.stdout.toString("utf8"));
+
+      const renderRun = spawnBin(["render", "ancestor-overflow.ts", "-o", "blocked.pdf"], {
+        cwd: dir,
+      });
+      expect(renderRun.status).toBe(1);
+      const renderErr = renderRun.stderr;
+
+      const ancestorDiags = parsed.diagnostics.filter((d) => d.ancestorLabel === "exec-risks-mod");
+      expect(ancestorDiags.length).toBeGreaterThan(0);
+      for (const diag of ancestorDiags) {
+        expect("label" in diag).toBe(false);
+        const line = formatDiagnosticLine(diag);
+        expect(line).toContain(" (in `exec-risks-mod`): ");
+        expect(layoutOut).toContain(`${line}\n`);
+        expect(summaryOut).toContain(`${line}\n`);
+        expect(renderErr).toContain(`${line}\n`);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

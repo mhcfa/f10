@@ -12,8 +12,9 @@ use crate::charts::marks::{
 };
 use crate::charts::scales::{normalize_f64_zero, validate_categories};
 use crate::charts::scene::{
-    ChartError, ChartOutput, ChartPrimitive, ChartText, ChartTextAnchor, ChartTextBaseline,
-    ChartViewport, TextBoxMetrics, chart_text_aabb, pt_from_f64, pt_non_neg_from_f64,
+    ChartClipState, ChartError, ChartOutput, ChartPrimitive, ChartText, ChartTextAnchor,
+    ChartTextBaseline, ChartViewport, TextBoxMetrics, chart_text_aabb, pt_from_f64,
+    pt_non_neg_from_f64,
 };
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
 use crate::format::{ValueFormatSpec, format_number};
@@ -157,6 +158,10 @@ pub fn render_timeline_bars(
 
     render_cartesian_frame_with(&frame_spec, viewport, theme, fonts, |ctx| {
         let (d_min, d_max) = ctx.value_scale.domain();
+        let has_explicit_ylim = spec.y_lim.is_some();
+        if has_explicit_ylim && (0.0 < d_min || 0.0 > d_max) {
+            ctx.clip_state = ChartClipState::Clipped;
+        }
         let baseline_val = 0.0_f64.clamp(d_min, d_max);
         let y_base_pt = ctx.value_scale.map(baseline_val)?;
         let y_base_f64 = f64::from(y_base_pt.get());
@@ -210,8 +215,14 @@ pub fn render_timeline_bars(
 
             let clip_pad = plot_h_f64.min(1.0);
             let y_val_f64 = if val > d_max {
+                if has_explicit_ylim {
+                    ctx.clip_state = ChartClipState::Clipped;
+                }
                 plot_top_f64 - clip_pad
             } else if val < d_min {
+                if has_explicit_ylim {
+                    ctx.clip_state = ChartClipState::Clipped;
+                }
                 plot_bottom_f64 + clip_pad
             } else {
                 f64::from(ctx.value_scale.map(val)?.get())
@@ -292,6 +303,12 @@ pub fn render_timeline_bars(
 
         let marks_outcome =
             render_overlay_marks(ctx, &spec.marks, &label_boxes, &series_obstacles)?;
+        if has_explicit_ylim {
+            match marks_outcome.clip_state {
+                ChartClipState::Clipped => ctx.clip_state = ChartClipState::Clipped,
+                ChartClipState::Unclipped => {}
+            }
+        }
         let collision_prefix = if spec.show_values {
             "chart value labels overlap"
         } else {

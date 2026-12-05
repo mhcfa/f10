@@ -141,6 +141,27 @@ impl BoundDocument {
     pub(crate) fn node_count(&self) -> usize {
         self.nodes.len()
     }
+
+    /// Walks `parent` links upward from `node_id` (excluding `node_id` itself) and returns the nearest label.
+    pub(crate) fn nearest_ancestor_label(&self, node_id: NodeId) -> Option<&str> {
+        let mut current = self.node(node_id)?.parent?;
+        if current == node_id {
+            return None;
+        }
+        let max_steps = self.node_count();
+        for _ in 0..max_steps {
+            let ancestor = self.node(current)?;
+            if let Some(label) = ancestor.label.as_deref() {
+                return Some(label);
+            }
+            let next = ancestor.parent?;
+            if next == current || next == node_id {
+                return None;
+            }
+            current = next;
+        }
+        None
+    }
 }
 
 /// Bound theme entry with concrete colors, interned font stacks, bound text styles, bound table styles, and optional chart theme.
@@ -228,6 +249,7 @@ pub(crate) enum BoundBoxStroke {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct BoundIndexedNode {
     pub id: NodeId,
+    pub parent: Option<NodeId>,
     pub page_index: usize,
     pub ast_path: String,
     pub label: Option<String>,
@@ -322,6 +344,11 @@ impl BoundBox {
     /// Returns `true` when this box declares an explicit vertical dimension (`height` or `aspect`).
     pub(crate) const fn has_explicit_height(&self) -> bool {
         self.height.is_some() || self.aspect.is_some()
+    }
+
+    /// Returns `true` when this childless box paints a fill or stroke surface (visual leaf).
+    pub(crate) const fn is_painted_leaf(&self) -> bool {
+        self.child.is_none() && (self.fill.is_some() || self.stroke.is_some())
     }
 }
 

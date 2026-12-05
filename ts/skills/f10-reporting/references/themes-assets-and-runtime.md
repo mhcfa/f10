@@ -42,6 +42,7 @@ Default WASM builds include 3 bundled Latin families (12 static `.ttf` faces, `1
 - `Instrument Sans`: Regular (`400`), Italic (`400`), Medium (`500`), SemiBold (`600`), Bold (`700`), BoldItalic (`700`).
 - `IBM Plex Mono`: Regular (`400`), Bold (`700`).
 - `Newsreader 16pt`: Regular (`400`), Italic (`400`), Bold (`700`), BoldItalic (`700`). Works unquoted in `DocumentSpec` JSON; quote as `font-family="'Newsreader 16pt'"` in embedded SVG `<text>` (`16pt` starts with a digit, so `usvg` silently ignores unquoted CSS/SVG identifiers).
+- Bundled glyph coverage: Latin prose, numerals, and standard punctuation only; decorative/symbol glyphs such as `★` (`U+2605`) and `☆` (`U+2606`) are unmapped and emit `MISSING_GLYPH` unless a fallback font covering them is registered (or replaced with supported text / vector boxes).
 
 Variable fonts are rejected during `FontSet.register()` with `UNSUPPORTED_VARIABLE_FONT`. Multi-face `.ttc` collections (for example CJK fonts) are supported; register static `.ttf`/`.otf`/`.ttc` bytes. `register()` is atomic and returns only the newly registered faces (throws `EMPTY_FONT_DATA`, `INVALID_FONT`, `UNSUPPORTED_VARIABLE_FONT`, `INVALID_VALUE`, or `FONT_REGISTRY_CAPACITY_EXCEEDED`).
 

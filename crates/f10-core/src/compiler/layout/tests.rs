@@ -436,15 +436,12 @@ fn scenario_2_page_root_empty_pages_determinism_and_spatial_isolation() {
     assert_eq!(p4_diag.page, NonZeroU32::new(4));
     assert_eq!(p4_diag.page_id.as_deref(), Some("p-overflow"));
     assert_eq!(p4_diag.label.as_deref(), Some("overflow-root"));
-    assert_eq!(p4_diag.message, "vertical overflow by +88.0pt");
+    assert_eq!(p4_diag.message, "vertical overflow by +88pt");
 
     // Mutate page 4 to 800pt (changing its overflow to +188.0pt): pages 1–3 must be bit-for-bit identical.
     let (bound_b, out_b) = layout_value(&make_doc(800.0), &fonts);
     assert_eq!(out_b.diagnostics.len(), 1);
-    assert_eq!(
-        out_b.diagnostics[0].message,
-        "vertical overflow by +188.0pt"
-    );
+    assert_eq!(out_b.diagnostics[0].message, "vertical overflow by +188pt");
 
     for page_idx in 0..3 {
         assert_eq!(out_a1.layout.pages[page_idx], out_b.layout.pages[page_idx]);
@@ -834,17 +831,17 @@ fn scenario_3_box_border_box_insets_max_width_align_and_aspect() {
             (
                 Some("insets-overflow-box"),
                 DiagnosticCode::Overflow,
-                "horizontal overflow by +8.0pt"
+                "horizontal overflow by +8pt"
             ),
             (
                 Some("insets-overflow-box"),
                 DiagnosticCode::Overflow,
-                "vertical overflow by +5.0pt"
+                "vertical overflow by +5pt"
             ),
             (
                 Some("aspect-from-height"),
                 DiagnosticCode::Overflow,
-                "horizontal overflow by +20.0pt"
+                "horizontal overflow by +20pt"
             ),
             (
                 Some("aspect-unbounded-both"),
@@ -1168,12 +1165,12 @@ fn scenario_4_stack_and_row_auto_flex_gap_justify_and_core_law_4_stretch() {
             (
                 Some("row-auto-text-ov"),
                 DiagnosticCode::Overflow,
-                "horizontal overflow by +20.0pt"
+                "horizontal overflow by +20pt"
             ),
             (
                 Some("explicit-wider-than-stretch"),
                 DiagnosticCode::Overflow,
-                "horizontal overflow by +40.0pt"
+                "horizontal overflow by +40pt"
             ),
         ]
     );
@@ -1658,12 +1655,12 @@ fn scenario_6_rule_boundedness_and_sizing() {
             (
                 Some("thick-hrule-ov"),
                 DiagnosticCode::Overflow,
-                "vertical overflow by +3.0pt"
+                "vertical overflow by +3pt"
             ),
             (
                 Some("thick-vrule-ov"),
                 DiagnosticCode::Overflow,
-                "horizontal overflow by +4.0pt"
+                "horizontal overflow by +4pt"
             ),
             (
                 Some("unbounded-hrule"),
@@ -1896,7 +1893,7 @@ fn scenario_7_single_point_overflow_unbounded_recovery_missing_glyph_and_sorting
                 "pages[0].root.children[0].node.child",
                 "text-ov-plural",
                 DiagnosticCode::Overflow,
-                "vertical overflow by +30.0pt (~3 lines)"
+                "vertical overflow by +30pt (~3 lines)"
             ),
             (
                 1,
@@ -1904,7 +1901,7 @@ fn scenario_7_single_point_overflow_unbounded_recovery_missing_glyph_and_sorting
                 "pages[0].root.children[1].node.child",
                 "text-ov-singular",
                 DiagnosticCode::Overflow,
-                "vertical overflow by +8.0pt (~1 line)"
+                "vertical overflow by +8pt (~1 line)"
             ),
             (
                 1,
@@ -1912,7 +1909,7 @@ fn scenario_7_single_point_overflow_unbounded_recovery_missing_glyph_and_sorting
                 "pages[0].root.children[2].node.child",
                 "overflowing-stack",
                 DiagnosticCode::Overflow,
-                "vertical overflow by +20.0pt"
+                "vertical overflow by +20pt"
             ),
             (
                 1,
@@ -1920,7 +1917,7 @@ fn scenario_7_single_point_overflow_unbounded_recovery_missing_glyph_and_sorting
                 "pages[0].root.children[3].node.child",
                 "overflowing-row",
                 DiagnosticCode::Overflow,
-                "horizontal overflow by +25.0pt"
+                "horizontal overflow by +25pt"
             ),
             (
                 2,
@@ -1936,7 +1933,7 @@ fn scenario_7_single_point_overflow_unbounded_recovery_missing_glyph_and_sorting
                 "pages[1].root.children[0].node.children[0].node",
                 "missing-single-in-recovery",
                 DiagnosticCode::MissingGlyph,
-                "missing glyph U+4E16"
+                "missing glyph: U+4E16"
             ),
             (
                 2,
@@ -2138,22 +2135,22 @@ fn overflow_anchoring_flex_zero_budget_text_alignment_and_horizontal_text_overfl
             (
                 Some("centered-ov-child"),
                 DiagnosticCode::Overflow,
-                "horizontal overflow by +40.0pt"
+                "horizontal overflow by +40pt"
             ),
             (
                 Some("aspect-h-ov-child"),
                 DiagnosticCode::Overflow,
-                "vertical overflow by +40.0pt"
+                "vertical overflow by +40pt"
             ),
             (
                 Some("row-auto-starves-flex"),
                 DiagnosticCode::Overflow,
-                "horizontal overflow by +30.0pt"
+                "horizontal overflow by +30pt"
             ),
             (
                 Some("horiz-text-ov"),
                 DiagnosticCode::Overflow,
-                "horizontal overflow by +30.0pt"
+                "horizontal overflow by +30pt"
             ),
         ]
     );
@@ -3330,12 +3327,12 @@ fn s07_scenario_5_grid_diagnostics_recovery_and_sparse_rows() {
     assert!(out.diagnostics[8].message.contains("vertical"));
     assert!(out.diagnostics[8].message.contains("grid"));
 
-    assert_eq!(out.diagnostics[9].message, "horizontal overflow by +30.0pt");
-    assert_eq!(out.diagnostics[10].message, "vertical overflow by +30.0pt");
+    assert_eq!(out.diagnostics[9].message, "horizontal overflow by +30pt");
+    assert_eq!(out.diagnostics[10].message, "vertical overflow by +30pt");
     assert!(
         out.diagnostics[11]
             .message
-            .contains("vertical overflow by +9999550.0pt"),
+            .contains("vertical overflow by +9999550pt"),
         "actual message: {}",
         out.diagnostics[11].message
     );
@@ -3613,25 +3610,25 @@ fn s08_scenario_3_layer_bounded_positioning_alignment_insets_core_law_4_and_over
                 3,
                 DiagnosticCode::Overflow,
                 Some("overflow-layer"),
-                "horizontal overflow by +40.0pt (children[1].inset)",
+                "horizontal overflow by +40pt (children[1].inset)",
             ),
             (
                 3,
                 DiagnosticCode::Overflow,
                 Some("overflow-layer"),
-                "vertical overflow by +25.0pt (children[1].inset)",
+                "vertical overflow by +25pt (children[1].inset)",
             ),
             (
                 3,
                 DiagnosticCode::Overflow,
                 Some("oversized-child"),
-                "horizontal overflow by +30.0pt",
+                "horizontal overflow by +30pt",
             ),
             (
                 3,
                 DiagnosticCode::Overflow,
                 Some("oversized-child"),
-                "vertical overflow by +15.0pt",
+                "vertical overflow by +15pt",
             ),
         ]
     );
@@ -4400,23 +4397,26 @@ fn s09_scenario_4_list_overflow_and_deduplicated_missing_glyphs() {
         w_10 > w_11 && w_11 > 8.0 && w_10 > w_9,
         "expected width(\"10.\")={w_10} > width(\"11.\")={w_11} > 8.0 and > width(\"9.\")={w_9}"
     );
-    let expected_gutter_excess = (f64::from(w_10) - 8.0) as f32;
-    let last_item_excess = (f64::from(w_11) - 8.0) as f32;
+    let expected_gutter_excess = f64::from(w_10) - 8.0;
+    let last_item_excess = f64::from(w_11) - 8.0;
     assert_ne!(
-        format!("{expected_gutter_excess:.1}"),
-        format!("{last_item_excess:.1}"),
+        crate::geometry::format_pt_f64(expected_gutter_excess),
+        crate::geometry::format_pt_f64(last_item_excess),
         "formatted 10. excess must differ from 11. excess to falsify last-item overwrite"
     );
     assert_eq!(
         p1_diags[0].message,
-        format!("horizontal overflow by +{expected_gutter_excess:.1}pt (marker exceeds indent)")
+        format!(
+            "horizontal overflow by +{}pt (marker exceeds indent)",
+            crate::geometry::format_pt_f64(expected_gutter_excess)
+        )
     );
 
     assert_eq!(p1_diags[1].code, DiagnosticCode::Overflow);
     assert_eq!(p1_diags[1].label.as_deref(), Some("dash-gutter"));
     assert_eq!(
         p1_diags[1].message,
-        "horizontal overflow by +6.0pt (marker exceeds indent)"
+        "horizontal overflow by +6pt (marker exceeds indent)"
     );
 
     // Page 2 (index 1): outer horizontal overflow AND outer vertical overflow (NO `(~N lines)` suffix!).
@@ -4434,21 +4434,23 @@ fn s09_scenario_4_list_overflow_and_deduplicated_missing_glyphs() {
     );
     assert_eq!(p2_diags[0].ast_path.as_deref(), Some("pages[1].root.child"));
     let bounded_node = node_by_label(&bound, &out, "bounded-overflow");
-    let expected_outer_h_excess =
-        (f64::from(bounded_node.content_size.width().get()) - 80.0) as f32;
+    let expected_outer_h_excess = f64::from(bounded_node.content_size.width().get()) - 80.0;
     assert!(
         expected_outer_h_excess > 0.0,
         "expected positive outer horizontal excess, got {expected_outer_h_excess}"
     );
     assert_eq!(
         p2_diags[0].message,
-        format!("horizontal overflow by +{expected_outer_h_excess:.1}pt")
+        format!(
+            "horizontal overflow by +{}pt",
+            crate::geometry::format_pt_f64(expected_outer_h_excess)
+        )
     );
 
     assert_eq!(p2_diags[1].code, DiagnosticCode::Overflow);
     assert_eq!(p2_diags[1].label.as_deref(), Some("bounded-overflow"));
     // Height = 14 + 4 + 14 + 4 + 14 = 50pt > 35pt -> +15.0pt, NO `(~N lines)` suffix!
-    assert_eq!(p2_diags[1].message, "vertical overflow by +15.0pt");
+    assert_eq!(p2_diags[1].message, "vertical overflow by +15pt");
 
     // Page 3 (index 2): ONE deduplicated MISSING_GLYPH in DFS marker-then-body order truncated after 8.
     // Unique CJK codepoints in DFS marker-then-body order:
@@ -4503,11 +4505,6 @@ fn s09_extreme_f32_list_overflow_preserves_f64_excess_and_diagnostics() {
     let max_f32 = f32::MAX;
     let bound_3e38 = 3.0e38_f32;
     let step_2e38 = 2.0e38_f32;
-    let expected_1e38 = Pt::non_negative(
-        "expected_excess",
-        (f64::from(step_2e38) * 2.0 - f64::from(bound_3e38)) as f32,
-    )
-    .unwrap();
 
     let doc = base_doc(
         max_f32,
@@ -4583,15 +4580,22 @@ fn s09_extreme_f32_list_overflow_preserves_f64_excess_and_diagnostics() {
     );
     assert_eq!(
         p1_diags[0].message,
-        format!("horizontal overflow by +{:.1}pt", max_f32)
+        format!(
+            "horizontal overflow by +{}pt",
+            crate::geometry::format_pt_f64(f64::from(max_f32))
+        )
     );
     assert_eq!(p1_diags[1].code, DiagnosticCode::Overflow);
     assert_eq!(
         p1_diags[1].message,
-        format!("vertical overflow by +{:.1}pt", max_f32)
+        format!(
+            "vertical overflow by +{}pt",
+            crate::geometry::format_pt_f64(f64::from(max_f32))
+        )
     );
 
     // Page 2: 3.0e38 bounds with 4.0e38 list extents MUST report exact 1.0e38 excess (not f32::MAX - 3.0e38).
+    let expected_1e38_f64 = f64::from(step_2e38) * 2.0 - f64::from(bound_3e38);
     let p2_diags: Vec<&Diagnostic> = out
         .diagnostics
         .iter()
@@ -4609,12 +4613,18 @@ fn s09_extreme_f32_list_overflow_preserves_f64_excess_and_diagnostics() {
     );
     assert_eq!(
         p2_diags[0].message,
-        format!("horizontal overflow by +{:.1}pt", expected_1e38.get())
+        format!(
+            "horizontal overflow by +{}pt",
+            crate::geometry::format_pt_f64(expected_1e38_f64)
+        )
     );
     assert_eq!(p2_diags[1].code, DiagnosticCode::Overflow);
     assert_eq!(
         p2_diags[1].message,
-        format!("vertical overflow by +{:.1}pt", expected_1e38.get())
+        format!(
+            "vertical overflow by +{}pt",
+            crate::geometry::format_pt_f64(expected_1e38_f64)
+        )
     );
 }
 
@@ -5954,4 +5964,314 @@ fn s20_regression_pass3_chart_error_propagates_invalid_chart_instead_of_swallowi
     assert_eq!(err.code(), crate::error::ErrorCode::InvalidChart);
     assert_eq!(err.ast_path(), Some("pages[0].root.child"));
     assert!(matches!(err, crate::error::F10Error::InvalidChart { .. }));
+}
+
+#[test]
+fn overflow_f64_rounding_parity_integer_and_sub_tenth_delta() {
+    let fonts = default_latin_fonts();
+    let images = crate::images::ImageAssets::new();
+    let doc = json!({
+        "defaultPageSize": { "width": 300.0, "height": 200.0 },
+        "themes": {
+            "light": {
+                "colors": { "ink": "#111111", "bg": "#ffffff" },
+                "fonts": { "sans": ["Instrument Sans"] },
+                "textStyles": {
+                    "tight": {
+                        "fontRole": "sans",
+                        "size": 10.0,
+                        "weight": 400,
+                        "leading": 14.75,
+                        "color": "ink"
+                    },
+                    "body": {
+                        "fontRole": "sans",
+                        "size": 10.0,
+                        "weight": 400,
+                        "leading": 12.0,
+                        "color": "ink"
+                    }
+                },
+                "tableStyles": {
+                    "basic": {
+                        "cellPadding": { "top": 0.0, "right": 2.0, "bottom": 0.0, "left": 2.0 },
+                        "textStyle": "body"
+                    }
+                }
+            }
+        },
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "p-parity",
+                "root": {
+                    "type": "stack",
+                    "children": [
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 200.0,
+                                "height": 32.8,
+                                "child": {
+                                    "type": "text",
+                                    "label": "err-text-v-overflow",
+                                    "textStyle": "tight",
+                                    "runs": [{ "type": "text", "text": "L1\nL2\nL3\nL4\nL5\nL6\nL7" }]
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 100.0,
+                                "height": 20.0,
+                                "child": {
+                                    "type": "box",
+                                    "label": "int-overflow",
+                                    "width": 100.0,
+                                    "height": 35.0
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 100.0,
+                                "height": 10.0,
+                                "child": {
+                                    "type": "box",
+                                    "label": "tiny-overflow",
+                                    "width": 100.0,
+                                    "height": 10.02
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 100.0,
+                                "height": 100.0,
+                                "child": {
+                                    "type": "stack",
+                                    "label": "sub-ulp-overflow",
+                                    "children": [
+                                        { "node": { "type": "box", "height": 100.0 } },
+                                        { "node": { "type": "box", "height": 0.000001 } }
+                                    ]
+                                }
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "p-primitives",
+                "root": {
+                    "type": "stack",
+                    "children": [
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 50.0,
+                                "height": 20.0,
+                                "child": {
+                                    "type": "layer",
+                                    "label": "tiny-layer",
+                                    "children": [
+                                        {
+                                            "inset": { "top": 0.0, "right": 25.02, "bottom": 0.0, "left": 25.0 },
+                                            "node": { "type": "box" }
+                                        }
+                                    ]
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 200.0,
+                                "height": 20.0,
+                                "child": {
+                                    "type": "list",
+                                    "label": "tiny-list-gutter",
+                                    "textStyle": "body",
+                                    "marker": { "type": "square", "size": 4.02 },
+                                    "indent": 4.0,
+                                    "subIndent": 0.0,
+                                    "items": [{ "runs": [{ "type": "text", "text": "A" }] }]
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 200.0,
+                                "height": 11.98,
+                                "child": {
+                                    "type": "list",
+                                    "label": "tiny-list-outer",
+                                    "textStyle": "body",
+                                    "marker": { "type": "square", "size": 3.0 },
+                                    "indent": 6.0,
+                                    "subIndent": 0.0,
+                                    "items": [{ "runs": [{ "type": "text", "text": "A" }] }]
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 100.0,
+                                "height": 20.0,
+                                "child": {
+                                    "type": "table",
+                                    "label": "tiny-track-table",
+                                    "tableStyle": "basic",
+                                    "columns": [
+                                        { "width": { "type": "pt", "value": 50.0 } },
+                                        { "width": { "type": "pt", "value": 50.02 } }
+                                    ],
+                                    "rows": [
+                                        {
+                                            "kind": "data",
+                                            "cells": [
+                                                { "runs": [{ "type": "text", "text": "A" }] },
+                                                { "runs": [{ "type": "text", "text": "B" }] }
+                                            ]
+                                        }
+                                    ]
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 100.0,
+                                "height": 20.0,
+                                "child": {
+                                    "type": "grid",
+                                    "label": "half-tenth-grid",
+                                    "columns": [
+                                        { "type": "pt", "value": 103.25 }
+                                    ],
+                                    "rows": [
+                                        { "type": "pt", "value": 20.02 }
+                                    ],
+                                    "children": []
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 100.0,
+                                "height": 20.0,
+                                "child": {
+                                    "type": "rule",
+                                    "label": "tiny-rule",
+                                    "direction": "horizontal",
+                                    "weight": 20.02,
+                                    "color": "ink"
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 205.0,
+                                "height": 11.98,
+                                "child": {
+                                    "type": "table",
+                                    "label": "narrow-col-table",
+                                    "tableStyle": "basic",
+                                    "columns": [
+                                        { "width": { "type": "pt", "value": 10.0 } },
+                                        { "width": { "type": "pt", "value": 200.0 } }
+                                    ],
+                                    "rows": [
+                                        {
+                                            "kind": "data",
+                                            "cells": [
+                                                { "runs": [], "indent": 16.25 },
+                                                { "runs": [{ "type": "text", "text": "ok" }] }
+                                            ]
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    ]
+                }
+            }
+        ]
+    });
+
+    let compiled = crate::compile(&serde_json::to_string(&doc).unwrap(), &fonts, &images).unwrap();
+    let msg_of = |label: &str| -> Vec<&str> {
+        compiled
+            .diagnostics()
+            .iter()
+            .filter(|d| d.label.as_deref() == Some(label))
+            .map(|d| d.message.as_str())
+            .collect()
+    };
+
+    // Scenario 1: 103.25 - 32.8 in f64 rounds half-away-from-zero to +70.5pt (not f32 +70.4pt).
+    assert_eq!(
+        msg_of("err-text-v-overflow"),
+        vec!["vertical overflow by +70.5pt (~5 lines)"]
+    );
+    let md = compiled
+        .to_markdown(
+            crate::MarkdownView::Layout,
+            &crate::MarkdownOptions::default(),
+        )
+        .unwrap();
+    assert!(
+        md.contains("`err-text-v-overflow`") && md.contains("| overflow: +70.5pt v"),
+        "expected +70.5pt parity in layout markdown:\n{md}"
+    );
+    assert_eq!(msg_of("int-overflow"), vec!["vertical overflow by +15pt"]);
+    assert_eq!(msg_of("tiny-overflow"), vec!["vertical overflow by <0.1pt"]);
+    assert_eq!(
+        msg_of("sub-ulp-overflow"),
+        vec!["vertical overflow by <0.1pt"]
+    );
+
+    // Scenario 2: uniform format across layer, list, grid, rule, and narrow-col table.
+    assert_eq!(
+        msg_of("tiny-layer"),
+        vec!["horizontal overflow by <0.1pt (children[0].inset)"]
+    );
+    assert_eq!(
+        msg_of("tiny-list-gutter"),
+        vec!["horizontal overflow by <0.1pt (marker exceeds indent)"]
+    );
+    assert_eq!(
+        msg_of("tiny-list-outer"),
+        vec!["vertical overflow by <0.1pt"]
+    );
+    assert_eq!(
+        msg_of("tiny-track-table"),
+        vec!["horizontal overflow by <0.1pt"]
+    );
+    assert_eq!(
+        msg_of("half-tenth-grid"),
+        vec![
+            "horizontal overflow by +3.3pt",
+            "vertical overflow by <0.1pt",
+        ]
+    );
+    assert_eq!(msg_of("tiny-rule"), vec!["vertical overflow by <0.1pt"]);
+    // `0 < table_excess (5.0pt) < worst_cell_excess (20.25 - 10.0 = 10.25pt)`:
+    // falsifies both outer_w masking (+5pt) and banker's rounding (+10.2pt).
+    assert_eq!(
+        msg_of("narrow-col-table"),
+        vec![
+            "horizontal overflow by +10.3pt",
+            "vertical overflow by <0.1pt",
+        ]
+    );
 }

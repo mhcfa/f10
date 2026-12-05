@@ -1799,7 +1799,7 @@ fn is_empty_flex_spacer(doc: &BoundDocument, node_id: NodeId, axis: FlexAxis) ->
                 FlexAxis::Vertical => b.has_explicit_height(),
                 FlexAxis::Horizontal => b.has_explicit_width(),
             };
-            b.child.is_none() && b.fill.is_none() && b.stroke.is_none() && !explicit_main
+            b.child.is_none() && !b.is_painted_leaf() && !explicit_main
         }
         BoundNode::Stack(_)
         | BoundNode::Row(_)

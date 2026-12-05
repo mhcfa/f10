@@ -3324,3 +3324,131 @@ fn span_text_style_cascades_inline_axes_and_lexical_context_while_preserving_lea
     assert!(dark_text.runs[0].style.italic);
     assert_eq!(dark_text.runs[0].style.color, rgba(0x22, 0xc5, 0x5e, 0xff));
 }
+
+#[test]
+fn parent_links_and_nearest_ancestor_label_handle_all_containers_and_cycles() {
+    let fonts = default_latin_fonts();
+    let doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "root": {
+                "type": "box",
+                "label": "outer",
+                "child": {
+                    "type": "stack",
+                    "children": [
+                        {
+                            "node": {
+                                "type": "row",
+                                "label": "row-lbl",
+                                "children": [
+                                    { "node": { "type": "box", "label": "self-lbl" } },
+                                    { "node": { "type": "box" } }
+                                ]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "grid",
+                                "columns": [{ "type": "fr", "weight": 1.0 }],
+                                "children": [
+                                    { "col": 0, "row": 0, "node": { "type": "box" } }
+                                ]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "grid",
+                                "columns": [{ "type": "fr", "weight": 1.0 }],
+                                "children": [
+                                    { "node": { "type": "box" } }
+                                ]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "layer",
+                                "label": "layer-lbl",
+                                "children": [
+                                    {
+                                        "inset": { "top": 0.0, "right": 0.0, "bottom": 0.0, "left": 0.0 },
+                                        "node": { "type": "box" }
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                }
+            }
+        }
+    ]));
+
+    let mut bound = bind_value(&doc, &fonts).unwrap();
+    let by_path = |b: &crate::compiler::bind::BoundDocument, path: &str| {
+        b.nodes()
+            .iter()
+            .find(|n| n.ast_path == path)
+            .unwrap_or_else(|| panic!("missing node at {path}"))
+            .id
+    };
+
+    let root_id = by_path(&bound, "pages[0].root");
+    let stack_id = by_path(&bound, "pages[0].root.child");
+    let row_id = by_path(&bound, "pages[0].root.child.children[0].node");
+    let self_box_id = by_path(
+        &bound,
+        "pages[0].root.child.children[0].node.children[0].node",
+    );
+    let anon_row_box_id = by_path(
+        &bound,
+        "pages[0].root.child.children[0].node.children[1].node",
+    );
+    let pinned_grid_child_id = by_path(
+        &bound,
+        "pages[0].root.child.children[1].node.children[0].node",
+    );
+    let auto_grid_child_id = by_path(
+        &bound,
+        "pages[0].root.child.children[2].node.children[0].node",
+    );
+    let layer_child_id = by_path(
+        &bound,
+        "pages[0].root.child.children[3].node.children[0].node",
+    );
+
+    assert_eq!(bound.node(root_id).unwrap().parent, None);
+    assert_eq!(bound.nearest_ancestor_label(root_id), None);
+    assert_eq!(bound.node(stack_id).unwrap().parent, Some(root_id));
+    assert_eq!(bound.nearest_ancestor_label(stack_id), Some("outer"));
+    assert_eq!(bound.nearest_ancestor_label(row_id), Some("outer"));
+    // Excludes self label, walks upward to enclosing row.
+    assert_eq!(bound.nearest_ancestor_label(self_box_id), Some("row-lbl"));
+    assert_eq!(
+        bound.nearest_ancestor_label(anon_row_box_id),
+        Some("row-lbl")
+    );
+    assert_eq!(
+        bound.nearest_ancestor_label(pinned_grid_child_id),
+        Some("outer")
+    );
+    assert_eq!(
+        bound.nearest_ancestor_label(auto_grid_child_id),
+        Some("outer")
+    );
+    assert_eq!(
+        bound.nearest_ancestor_label(layer_child_id),
+        Some("layer-lbl")
+    );
+
+    // Cycle guard terminates on labeled cycles (`a -> b -> a` and `a -> a` without returning `a`'s
+    // own label), unlabeled 2-node cycles, and unlabeled self-loops.
+    bound.nodes_mut()[root_id.as_usize()].parent = Some(stack_id);
+    assert_eq!(bound.nearest_ancestor_label(root_id), None);
+    bound.nodes_mut()[root_id.as_usize()].parent = Some(root_id);
+    assert_eq!(bound.nearest_ancestor_label(root_id), None);
+    bound.nodes_mut()[root_id.as_usize()].label = None;
+    bound.nodes_mut()[root_id.as_usize()].parent = Some(stack_id);
+    assert_eq!(bound.nearest_ancestor_label(stack_id), None);
+    bound.nodes_mut()[root_id.as_usize()].parent = Some(root_id);
+    assert_eq!(bound.nearest_ancestor_label(stack_id), None);
+}

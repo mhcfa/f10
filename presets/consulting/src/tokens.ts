@@ -1,4 +1,5 @@
 import { F10Error } from "f10";
+import type { FillInput } from "f10";
 
 export type ConsultingFormat = "16:9" | "4:5";
 
@@ -431,4 +432,15 @@ export function resolveFormatProfile(format: ConsultingFormat = "16:9"): Consult
     `invalid consulting format \`${formatUnknown(format)}\`: expected "16:9" or "4:5"`,
     { astPath: "format" },
   );
+}
+
+/**
+ * Defaults `fill` to `"canvas"` when `theme` is scoped without an explicit `fill`
+ * (strict `!== undefined` preserves runtime `fill: null` for fail-fast core validation).
+ */
+export function resolveScopedSurfaceFill(
+  fill: FillInput | undefined,
+  theme: string | undefined,
+): FillInput | undefined {
+  return fill !== undefined ? fill : theme !== undefined ? "canvas" : undefined;
 }

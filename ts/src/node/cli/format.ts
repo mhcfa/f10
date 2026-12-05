@@ -54,7 +54,7 @@ function formatPt(value: number): string {
 
 /**
  * Formats one Pass 3 diagnostic in exact parity with `f10-core`'s canonical Markdown line format:
- * `- [<severity>] Page <n> (`<pageId>`) `<CODE>` `<astPath>` (`<label>`): <message>`
+ * `- [<severity>] Page <n> (`<pageId>`) `<CODE>` `<astPath>` (`<label>` | in `<ancestorLabel>`): <message>`
  */
 export function formatDiagnosticLine(diag: Diagnostic): string {
   let line = `- [${diag.severity}]`;
@@ -70,6 +70,8 @@ export function formatDiagnosticLine(diag: Diagnostic): string {
   }
   if (diag.label !== undefined) {
     line += ` (\`${normalizeInline(diag.label)}\`)`;
+  } else if (diag.ancestorLabel !== undefined) {
+    line += ` (in \`${normalizeInline(diag.ancestorLabel)}\`)`;
   }
   line += `: ${normalizeInline(diag.message)}`;
   return line;

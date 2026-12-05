@@ -1,6 +1,6 @@
 //! Self-contained bound chart theme and physical viewport compactness resolution.
 
-use crate::charts::scene::{ChartError, ChartViewport};
+use crate::charts::scene::{ChartCompactMode, ChartError, ChartViewport};
 use crate::geometry::Pt;
 use crate::spec::Rgba;
 
@@ -64,6 +64,18 @@ pub struct ResolvedChartViewport {
     pub is_short: bool,
     pub is_compact: bool,
     pub typography: ChartTypographyScale,
+}
+
+impl ResolvedChartViewport {
+    /// Returns the typed compactness mode derived from `is_narrow` and `is_short`.
+    pub const fn compact_mode(self) -> ChartCompactMode {
+        match (self.is_narrow, self.is_short) {
+            (false, false) => ChartCompactMode::Regular,
+            (true, false) => ChartCompactMode::Narrow,
+            (false, true) => ChartCompactMode::Short,
+            (true, true) => ChartCompactMode::NarrowAndShort,
+        }
+    }
 }
 
 impl ChartTheme {
@@ -157,7 +169,7 @@ fn validate_positive_pt(prefix: &str, field: &str, value: Pt) -> Result<(), Char
 
 #[cfg(test)]
 mod tests {
-    use crate::charts::scene::{ChartError, ChartViewport};
+    use crate::charts::scene::{ChartCompactMode, ChartError, ChartViewport};
     use crate::charts::theme::{
         ChartCompactThresholds, ChartMinPlotSize, ChartTheme, ChartTypography, ChartTypographyScale,
     };
@@ -233,6 +245,7 @@ mod tests {
         assert!(narrow.is_narrow);
         assert!(!narrow.is_short);
         assert!(narrow.is_compact);
+        assert_eq!(narrow.compact_mode(), ChartCompactMode::Narrow);
         assert_eq!(narrow.typography, theme.typography.compact);
 
         let short = theme
@@ -241,7 +254,20 @@ mod tests {
         assert!(!short.is_narrow);
         assert!(short.is_short);
         assert!(short.is_compact);
+        assert_eq!(short.compact_mode(), ChartCompactMode::Short);
         assert_eq!(short.typography, theme.typography.compact);
+
+        let narrow_and_short = theme
+            .resolve_viewport(ChartViewport::new(pt(260.0), pt(160.0)).unwrap())
+            .unwrap();
+        assert!(narrow_and_short.is_narrow);
+        assert!(narrow_and_short.is_short);
+        assert!(narrow_and_short.is_compact);
+        assert_eq!(
+            narrow_and_short.compact_mode(),
+            ChartCompactMode::NarrowAndShort
+        );
+        assert_eq!(narrow_and_short.typography, theme.typography.compact);
 
         let boundary = theme
             .resolve_viewport(ChartViewport::new(pt(300.0), pt(190.0)).unwrap())
@@ -249,6 +275,7 @@ mod tests {
         assert!(!boundary.is_narrow);
         assert!(!boundary.is_short);
         assert!(!boundary.is_compact);
+        assert_eq!(boundary.compact_mode(), ChartCompactMode::Regular);
         assert_eq!(boundary.typography, theme.typography.regular);
 
         let regular = theme
@@ -257,6 +284,7 @@ mod tests {
         assert!(!regular.is_narrow);
         assert!(!regular.is_short);
         assert!(!regular.is_compact);
+        assert_eq!(regular.compact_mode(), ChartCompactMode::Regular);
         assert_eq!(regular.typography, theme.typography.regular);
     }
 

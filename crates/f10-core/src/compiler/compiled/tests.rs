@@ -357,6 +357,7 @@ fn compiled_new_sorts_unsorted_diagnostics_and_handles_warnings_and_doc_level_di
             node_id: Some(NodeId::new(0)),
             ast_path: Some("pages[0].root".to_owned()),
             label: Some("lbl\nwith\tbreak".to_owned()),
+            ancestor_label: None,
             message: "label overlap\r\ndetected".to_owned(),
         },
         Diagnostic {
@@ -367,6 +368,7 @@ fn compiled_new_sorts_unsorted_diagnostics_and_handles_warnings_and_doc_level_di
             node_id: None,
             ast_path: None,
             label: None,
+            ancestor_label: None,
             message: "document-level advisory".to_owned(),
         },
     ];
@@ -2466,5 +2468,820 @@ fn s20_scenario_7_chart_markdown_layout_plot_box_inline_badges_and_diagnostics()
             && unbounded_line.contains("| !UNBOUNDED_SIZE")
             && !unbounded_line.contains("!CHART_TOO_SMALL"),
         "unexpected unbounded chart line: {unbounded_line}"
+    );
+}
+
+#[test]
+fn painted_childless_box_content_size_slack_stretch_nesting_and_overflow() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let partial_bar = json!({
+        "type": "box",
+        "width": 338.0,
+        "height": 5.5,
+        "align": "stretch",
+        "valign": "stretch",
+        "child": {
+            "type": "row",
+            "label": "partial-bar",
+            "valign": "stretch",
+            "children": [
+                {
+                    "size": { "type": "flex", "weight": 58.0 },
+                    "node": { "type": "box", "fill": { "type": "solid", "color": "accent" } }
+                },
+                {
+                    "size": { "type": "flex", "weight": 42.0 },
+                    "node": { "type": "box" }
+                }
+            ]
+        }
+    });
+    let full_bar = json!({
+        "type": "box",
+        "width": 338.0,
+        "height": 5.5,
+        "align": "stretch",
+        "valign": "stretch",
+        "child": {
+            "type": "row",
+            "label": "full-bar-fill-stroke",
+            "valign": "stretch",
+            "children": [
+                {
+                    "size": { "type": "flex", "weight": 58.0 },
+                    "node": { "type": "box", "fill": { "type": "solid", "color": "accent" } }
+                },
+                {
+                    "size": { "type": "flex", "weight": 42.0 },
+                    "node": {
+                        "type": "box",
+                        "stroke": {
+                            "top": { "weight": 0.5, "color": "border", "style": "solid" },
+                            "right": { "weight": 0.5, "color": "border", "style": "solid" },
+                            "bottom": { "weight": 0.5, "color": "border", "style": "solid" },
+                            "left": { "weight": 0.5, "color": "border", "style": "solid" }
+                        }
+                    }
+                }
+            ]
+        }
+    });
+    let auto_stretch_row = json!({
+        "type": "row",
+        "label": "auto-stretch-row",
+        "valign": "stretch",
+        "children": [
+            {
+                "node": {
+                    "type": "box",
+                    "label": "stretched-fill-box",
+                    "width": 10.0,
+                    "fill": { "type": "solid", "color": "accent" }
+                }
+            },
+            {
+                "node": {
+                    "type": "box",
+                    "label": "stretched-stroke-box",
+                    "width": 10.0,
+                    "stroke": {
+                        "left": { "weight": 1.0, "color": "border", "style": "solid" }
+                    }
+                }
+            },
+            { "node": { "type": "box", "width": 20.0, "height": 24.0 } }
+        ]
+    });
+    let auto_stretch_stack = json!({
+        "type": "stack",
+        "label": "auto-stretch-stack",
+        "align": "stretch",
+        "children": [
+            {
+                "node": {
+                    "type": "box",
+                    "label": "h-stretched-fill-box",
+                    "height": 4.0,
+                    "fill": { "type": "solid", "color": "accent" }
+                }
+            },
+            { "node": { "type": "box", "width": 120.0, "height": 4.0 } }
+        ]
+    });
+    let nested_bar = json!({
+        "type": "box",
+        "width": 200.0,
+        "height": 40.0,
+        "align": "stretch",
+        "valign": "stretch",
+        "child": {
+            "type": "stack",
+            "label": "nested-bar-stack",
+            "align": "stretch",
+            "children": [
+                {
+                    "size": { "type": "flex", "weight": 1.0 },
+                    "node": {
+                        "type": "row",
+                        "valign": "stretch",
+                        "children": [
+                            {
+                                "size": { "type": "flex", "weight": 1.0 },
+                                "node": {
+                                    "type": "box",
+                                    "fill": { "type": "solid", "color": "accent" }
+                                }
+                            }
+                        ]
+                    }
+                },
+                {
+                    "size": { "type": "flex", "weight": 1.0 },
+                    "node": { "type": "box" }
+                }
+            ]
+        }
+    });
+    let spring_box = json!({
+        "type": "box",
+        "width": 100.0,
+        "height": 30.0,
+        "align": "stretch",
+        "valign": "stretch",
+        "child": {
+            "type": "stack",
+            "label": "spring-stack",
+            "children": [
+                {
+                    "size": { "type": "flex", "weight": 1.0 },
+                    "node": { "type": "box", "label": "empty-spring" }
+                }
+            ]
+        }
+    });
+    let childed_box = json!({
+        "type": "box",
+        "label": "childed-box",
+        "width": 100.0,
+        "height": 30.0,
+        "fill": { "type": "solid", "color": "surface" },
+        "child": { "type": "box", "width": 40.0, "height": 10.0 }
+    });
+    let spec = json!({
+        "defaultPageSize": { "width": 400.0, "height": 200.0 },
+        "themes": standard_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "p-bars",
+                "root": {
+                    "type": "stack",
+                    "gap": 4.0,
+                    "children": [
+                        { "node": partial_bar },
+                        { "node": full_bar },
+                        { "node": auto_stretch_row },
+                        { "node": auto_stretch_stack },
+                        { "node": nested_bar },
+                        { "node": spring_box },
+                        { "node": childed_box }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "p-ov-empty",
+                "root": {
+                    "type": "row",
+                    "label": "ov-row",
+                    "children": [
+                        {
+                            "node": {
+                                "type": "box",
+                                "label": "ov-painted-box",
+                                "width": 20.0,
+                                "height": 10.0,
+                                "padding": { "top": 0.0, "right": 15.0, "bottom": 0.0, "left": 15.0 },
+                                "fill": { "type": "solid", "color": "accent" }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "label": "ov-stroked-box",
+                                "width": 20.0,
+                                "height": 10.0,
+                                "padding": { "top": 0.0, "right": 10.0, "bottom": 0.0, "left": 10.0 },
+                                "stroke": {
+                                    "left": { "weight": 3.0, "color": "border", "style": "solid" },
+                                    "right": { "weight": 3.0, "color": "border", "style": "solid" }
+                                }
+                            }
+                        }
+                    ]
+                }
+            }
+        ]
+    });
+
+    let compiled = compile_value(&spec, &fonts, &images);
+    let md = compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+
+    let line_for = |label: &str| -> &str {
+        md.lines()
+            .find(|line| line.contains(&format!("(`{label}`) [")))
+            .unwrap_or_else(|| panic!("missing line for `{label}` in:\n{md}"))
+    };
+    let laid_out_by_label = |label: &str| {
+        let node = compiled
+            .doc()
+            .nodes()
+            .iter()
+            .find(|n| n.label.as_deref() == Some(label))
+            .unwrap();
+        compiled.layout().node(node.id).unwrap()
+    };
+
+    // Scenario 3: partial-fill bar reports +142pt h with no vertical slack.
+    let partial_lo = laid_out_by_label("partial-bar");
+    assert!((partial_lo.content_size.width().get() - 196.04).abs() < 0.05);
+    assert_eq!(partial_lo.content_size.height(), pt(5.5));
+    let partial_line = line_for("partial-bar");
+    assert!(
+        partial_line.contains("| slack: +142pt h") && !partial_line.contains("pt v"),
+        "unexpected partial-bar line: {partial_line}"
+    );
+
+    // Fully painted bar (fill + stroke) emits no slack.
+    let full_line = line_for("full-bar-fill-stroke");
+    assert!(
+        !full_line.contains("| slack:"),
+        "unexpected slack on fully painted bar: {full_line}"
+    );
+
+    // Auto-cross stretched childless filled/stroked boxes update content_size.
+    assert_eq!(
+        laid_out_by_label("stretched-fill-box")
+            .content_size
+            .height(),
+        pt(24.0)
+    );
+    assert_eq!(
+        laid_out_by_label("stretched-stroke-box")
+            .content_size
+            .height(),
+        pt(24.0)
+    );
+    assert_eq!(
+        laid_out_by_label("h-stretched-fill-box")
+            .content_size
+            .width(),
+        pt(120.0)
+    );
+
+    // Nested stack -> row -> flex(1, box({ fill })) propagates occupied height transitively.
+    let nested_line = line_for("nested-bar-stack");
+    assert!(
+        nested_line.contains("| slack: +20pt v"),
+        "expected +20pt v slack on nested-bar-stack, got: {nested_line}"
+    );
+
+    // Unpainted spring stays 0x0 and childed box keeps vertical slack unchanged.
+    assert_eq!(laid_out_by_label("empty-spring").content_size, Size::ZERO);
+    assert!(line_for("spring-stack").contains("| slack: +30pt v"));
+    assert!(line_for("childed-box").contains("| slack: +20pt v"));
+
+    // Scenario 4: overflowing empty painted/stroked box keeps content_size == insets and exact overflow.
+    assert_eq!(
+        laid_out_by_label("ov-painted-box").content_size.width(),
+        pt(30.0)
+    );
+    assert_eq!(
+        laid_out_by_label("ov-stroked-box").content_size.width(),
+        pt(26.0)
+    );
+    assert!(line_for("ov-painted-box").contains("| overflow: +10pt h"));
+    assert!(!line_for("ov-painted-box").contains("| slack:"));
+    assert!(line_for("ov-stroked-box").contains("| overflow: +6pt h"));
+    assert!(!line_for("ov-stroked-box").contains("| slack:"));
+    let ov_msgs: Vec<(&str, &str)> = compiled
+        .diagnostics()
+        .iter()
+        .map(|d| (d.label.as_deref().unwrap_or(""), d.message.as_str()))
+        .collect();
+    assert_eq!(
+        ov_msgs,
+        vec![
+            ("ov-painted-box", "horizontal overflow by +10pt"),
+            ("ov-stroked-box", "horizontal overflow by +6pt"),
+        ]
+    );
+}
+
+#[test]
+fn scenarios_6_and_7_diagnostic_ancestor_label_resolution_and_markdown_precedence() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let mut themes = standard_themes();
+    themes["light"]["chart"] = json!({
+        "fontRole": "sans",
+        "series": ["accent", "#10b981"],
+        "actualColor": "accent",
+        "forecastColor": "#93c5fd",
+        "axisColor": "border",
+        "gridColor": "#e2e8f0",
+        "labelColor": "ink",
+        "mutedLabelColor": "muted",
+        "forecastZoneFill": "#f1f5f9b4",
+        "legendCardFill": "#ffffffeb",
+        "legendCardBorder": "border",
+        "calloutFill": "bg",
+        "referenceLineColor": "muted",
+        "markerHaloColor": "bg",
+        "compactThresholds": { "narrowWidth": 300.0, "shortHeight": 190.0 },
+        "minPlotSize": { "width": 80.0, "height": 50.0 },
+        "typography": {
+            "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+            "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+        }
+    });
+
+    let spec = json!({
+        "metadata": { "title": "Ancestor Labels" },
+        "defaultPageSize": { "width": 400.0, "height": 300.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "p-nested",
+                "root": {
+                    "type": "stack",
+                    "children": [
+                        // 1. box(outer) -> box() -> stack() -> overflowing unlabeled child + labeled child
+                        {
+                            "node": {
+                                "type": "box",
+                                "label": "outer",
+                                "width": 120.0,
+                                "height": 10.0,
+                                "child": {
+                                    "type": "box",
+                                    "child": {
+                                        "type": "stack",
+                                        "children": [
+                                            { "node": { "type": "box", "height": 18.0 } },
+                                            { "node": { "type": "box", "label": "self-lbl", "width": 140.0, "height": 2.0 } }
+                                        ]
+                                    }
+                                }
+                            }
+                        },
+                        // 2. outer -> inner -> unlabeled overflowing child (nearest ancestor wins)
+                        {
+                            "node": {
+                                "type": "box",
+                                "label": "outer-2",
+                                "width": 120.0,
+                                "height": 10.0,
+                                "child": {
+                                    "type": "box",
+                                    "label": "inner",
+                                    "child": { "type": "box", "width": 150.0, "height": 4.0 }
+                                }
+                            }
+                        },
+                        // 3. No labeled ancestor at all
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 40.0,
+                                "height": 10.0,
+                                "padding": { "top": 0.0, "right": 30.0, "bottom": 0.0, "left": 30.0 }
+                            }
+                        },
+                        // 4. Stroke-isolated themed module shape: outer labeled box -> inner themed box -> overflowing stack
+                        {
+                            "node": {
+                                "type": "box",
+                                "label": "mod",
+                                "width": 120.0,
+                                "height": 12.0,
+                                "stroke": {
+                                    "right": { "weight": 0.5, "color": "border", "style": "solid" }
+                                },
+                                "child": {
+                                    "type": "box",
+                                    "theme": "dark",
+                                    "fill": { "type": "solid", "color": "bg" },
+                                    "child": {
+                                        "type": "stack",
+                                        "children": [
+                                            { "node": { "type": "box", "height": 25.0 } }
+                                        ]
+                                    }
+                                }
+                            }
+                        },
+                        // 5. Failing unlabeled table + failing unlabeled chart (CHART_TOO_SMALL) inside labeled ancestors
+                        {
+                            "node": {
+                                "type": "box",
+                                "label": "table-host",
+                                "width": 40.0,
+                                "height": 40.0,
+                                "child": {
+                                    "type": "table",
+                                    "tableStyle": "financial",
+                                    "columns": [
+                                        { "width": { "type": "pt", "value": 80.0 } }
+                                    ],
+                                    "rows": [
+                                        { "kind": "data", "cells": [{ "runs": [{ "type": "text", "text": "Wide" }] }] }
+                                    ]
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "label": "chart-host",
+                                "width": 40.0,
+                                "height": 30.0,
+                                "child": {
+                                    "type": "chart",
+                                    "spec": {
+                                        "type": "timelineBars",
+                                        "categories": ["Q1", "Q2"],
+                                        "values": [10.0, 20.0]
+                                    }
+                                }
+                            }
+                        },
+                        // 6. Labeled failing table & labeled failing chart inside labeled ancestors omit ancestor_label
+                        {
+                            "node": {
+                                "type": "box",
+                                "label": "table-host-2",
+                                "width": 40.0,
+                                "height": 40.0,
+                                "child": {
+                                    "type": "table",
+                                    "label": "own-table",
+                                    "tableStyle": "financial",
+                                    "columns": [
+                                        { "width": { "type": "pt", "value": 80.0 } }
+                                    ],
+                                    "rows": [
+                                        { "kind": "data", "cells": [{ "runs": [{ "type": "text", "text": "Wide" }] }] }
+                                    ]
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "label": "chart-host-2",
+                                "width": 40.0,
+                                "height": 30.0,
+                                "child": {
+                                    "type": "chart",
+                                    "label": "own-chart",
+                                    "spec": {
+                                        "type": "timelineBars",
+                                        "categories": ["Q1", "Q2"],
+                                        "values": [10.0, 20.0]
+                                    }
+                                }
+                            }
+                        }
+                    ]
+                }
+            }
+        ]
+    });
+
+    let compiled = compile_value(&spec, &fonts, &images);
+    let diags = compiled.diagnostics();
+
+    // Every compiler-emitted diagnostic maintains mutual exclusivity between label and ancestor_label.
+    for d in diags {
+        assert!(
+            !(d.label.is_some() && d.ancestor_label.is_some()),
+            "both label and ancestor_label set on {d:?}"
+        );
+    }
+
+    let find_by_path = |path: &str| {
+        diags
+            .iter()
+            .find(|d| d.ast_path.as_deref() == Some(path))
+            .unwrap_or_else(|| panic!("missing diagnostic at {path}; got {diags:#?}"))
+    };
+
+    let stack_in_outer = find_by_path("pages[0].root.children[0].node.child.child");
+    assert_eq!(stack_in_outer.label, None);
+    assert_eq!(stack_in_outer.ancestor_label.as_deref(), Some("outer"));
+
+    let self_labeled = find_by_path("pages[0].root.children[0].node.child.child.children[1].node");
+    assert_eq!(self_labeled.label.as_deref(), Some("self-lbl"));
+    assert_eq!(self_labeled.ancestor_label, None);
+    assert!(
+        serde_json::to_value(self_labeled)
+            .unwrap()
+            .get("ancestorLabel")
+            .is_none()
+    );
+
+    let in_inner = find_by_path("pages[0].root.children[1].node.child.child");
+    assert_eq!(in_inner.label, None);
+    assert_eq!(in_inner.ancestor_label.as_deref(), Some("inner"));
+
+    let unparented_label = find_by_path("pages[0].root.children[2].node");
+    assert_eq!(unparented_label.label, None);
+    assert_eq!(unparented_label.ancestor_label, None);
+
+    let mod_stack = find_by_path("pages[0].root.children[3].node.child.child");
+    assert_eq!(mod_stack.label, None);
+    assert_eq!(mod_stack.ancestor_label.as_deref(), Some("mod"));
+
+    let table_diag = find_by_path("pages[0].root.children[4].node.child");
+    assert_eq!(table_diag.label, None);
+    assert_eq!(table_diag.ancestor_label.as_deref(), Some("table-host"));
+
+    let chart_diag = find_by_path("pages[0].root.children[5].node.child");
+    assert_eq!(chart_diag.code, DiagnosticCode::ChartTooSmall);
+    assert_eq!(chart_diag.label, None);
+    assert_eq!(chart_diag.ancestor_label.as_deref(), Some("chart-host"));
+
+    let own_table_diag = find_by_path("pages[0].root.children[6].node.child");
+    assert_eq!(own_table_diag.label.as_deref(), Some("own-table"));
+    assert_eq!(own_table_diag.ancestor_label, None);
+
+    let own_chart_diag = find_by_path("pages[0].root.children[7].node.child");
+    assert_eq!(own_chart_diag.label.as_deref(), Some("own-chart"));
+    assert_eq!(own_chart_diag.ancestor_label, None);
+
+    let md = compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+    assert!(md.contains("`pages[0].root.children[3].node.child.child` (in `mod`):"));
+    assert!(md.contains("`pages[0].root.children[4].node.child` (in `table-host`):"));
+    assert!(md.contains("`pages[0].root.children[5].node.child` (in `chart-host`):"));
+    assert!(md.contains("`pages[0].root.children[2].node`: horizontal overflow by +20pt"));
+
+    // Dual label + ancestor_label precedence in write_diagnostic_line (manual Diagnostic) + inline normalization.
+    let minimal = json!({
+        "defaultPageSize": { "width": 200.0, "height": 100.0 },
+        "themes": standard_themes(),
+        "defaultTheme": "light",
+        "pages": [{ "type": "page", "id": "p1" }]
+    });
+    let validated = ingest_json(&serde_json::to_string(&minimal).unwrap()).unwrap();
+    let bound = bind_document(&validated, &fonts, &images).unwrap();
+    let layout_out = layout_document(&bound, &fonts).unwrap();
+    let manual = CompiledDocument::new(
+        bound,
+        layout_out.layout,
+        vec![
+            Diagnostic {
+                code: DiagnosticCode::Overflow,
+                severity: Severity::Error,
+                page: Some(nz(1)),
+                page_id: Some("p1".to_owned()),
+                node_id: None,
+                ast_path: Some("pages[0].root".to_owned()),
+                label: Some("self".to_owned()),
+                ancestor_label: Some("parent".to_owned()),
+                message: "both set".to_owned(),
+            },
+            Diagnostic {
+                code: DiagnosticCode::Overflow,
+                severity: Severity::Warning,
+                page: Some(nz(1)),
+                page_id: Some("p1".to_owned()),
+                node_id: None,
+                ast_path: Some("pages[0].root.child".to_owned()),
+                label: None,
+                ancestor_label: Some("anc\nwith\ttab".to_owned()),
+                message: "only ancestor".to_owned(),
+            },
+        ],
+        fonts,
+    );
+    let manual_md = manual
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+    assert!(
+        manual_md
+            .contains("- [error] Page 1 (`p1`) `OVERFLOW` `pages[0].root` (`self`): both set\n")
+    );
+    assert!(!manual_md.contains("(in `parent`)"));
+    assert!(manual_md.contains(
+        "- [warning] Page 1 (`p1`) `OVERFLOW` `pages[0].root.child` (in `anc with tab`): only ancestor\n"
+    ));
+}
+
+#[test]
+fn scenario_8_chart_compact_mode_and_explicit_ylim_clip_state_markdown_cues() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let mut themes = standard_themes();
+    themes["light"]["chart"] = json!({
+        "fontRole": "sans",
+        "series": ["accent", "#10b981"],
+        "actualColor": "accent",
+        "forecastColor": "#93c5fd",
+        "axisColor": "border",
+        "gridColor": "#e2e8f0",
+        "labelColor": "ink",
+        "mutedLabelColor": "muted",
+        "forecastZoneFill": "#f1f5f9b4",
+        "legendCardFill": "#ffffffeb",
+        "legendCardBorder": "border",
+        "calloutFill": "bg",
+        "referenceLineColor": "muted",
+        "markerHaloColor": "bg",
+        "compactThresholds": { "narrowWidth": 300.0, "shortHeight": 190.0 },
+        "minPlotSize": { "width": 80.0, "height": 50.0 },
+        "typography": {
+            "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+            "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+        }
+    });
+
+    let bars_spec = |values: Value, y_lim: Option<Value>, marks: Value| -> Value {
+        let mut s = json!({
+            "type": "timelineBars",
+            "categories": ["Q1", "Q2"],
+            "values": values,
+            "marks": marks
+        });
+        if let Some(lim) = y_lim {
+            s["yLim"] = lim;
+        }
+        s
+    };
+
+    let lines_spec = |values: Value, y_lim: Option<Value>, marks: Value| -> Value {
+        let mut s = json!({
+            "type": "multiScenarioLines",
+            "categories": ["Q1", "Q2"],
+            "series": [{ "name": "Base", "values": values }],
+            "marks": marks
+        });
+        if let Some(lim) = y_lim {
+            s["yLim"] = lim;
+        }
+        s
+    };
+
+    let chart_page = |id: &str, w: f64, h: f64, label: &str, spec: Value| -> Value {
+        json!({
+            "type": "page",
+            "id": id,
+            "size": { "width": w.max(400.0), "height": h.max(300.0) },
+            "root": {
+                "type": "box",
+                "width": w,
+                "height": h,
+                "align": "stretch",
+                "valign": "stretch",
+                "child": {
+                    "type": "chart",
+                    "label": label,
+                    "spec": spec
+                }
+            }
+        })
+    };
+
+    let doc = json!({
+        "metadata": { "title": "Chart Cues" },
+        "defaultPageSize": { "width": 400.0, "height": 300.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [
+            // 4 compact modes (thresholds 300 x 190, strict <)
+            chart_page("p-reg", 300.0, 190.0, "c-regular", bars_spec(json!([10.0, 20.0]), None, json!([]))),
+            chart_page("p-nar", 250.0, 220.0, "c-narrow", bars_spec(json!([10.0, 20.0]), None, json!([]))),
+            chart_page("p-sht", 340.0, 150.0, "c-short", bars_spec(json!([10.0, 20.0]), None, json!([]))),
+            chart_page("p-both", 250.0, 150.0, "c-both", bars_spec(json!([10.0, 20.0]), None, json!([]))),
+            // Explicit yLim: in-bounds and exact boundary equality stay unclipped
+            chart_page("p-bars-in", 340.0, 220.0, "c-bars-in", bars_spec(json!([10.0, 80.0]), Some(json!({ "min": 0.0, "max": 100.0 })), json!([]))),
+            chart_page("p-bars-eq", 340.0, 220.0, "c-bars-eq", bars_spec(json!([0.0, 100.0]), Some(json!({ "min": 0.0, "max": 100.0 })), json!([
+                { "type": "referenceLine", "value": 100.0 },
+                { "type": "callout", "categoryIndex": 0, "value": 0.0, "text": "Zero" }
+            ]))),
+            // Explicit yLim: bar value clipped above, clipped below
+            chart_page("p-bars-hi", 340.0, 220.0, "c-bars-hi", bars_spec(json!([10.0, 100.1]), Some(json!({ "min": 0.0, "max": 100.0 })), json!([]))),
+            chart_page("p-bars-lo", 340.0, 220.0, "c-bars-lo", bars_spec(json!([-10.0, 50.0]), Some(json!({ "min": 0.0, "max": 100.0 })), json!([]))),
+            // Truncated zero baseline: timelineBars clipped (0.0 < 20.0), negative range (0.0 > -10.0), multiScenarioLines unclipped!
+            chart_page("p-bars-trunc-pos", 340.0, 220.0, "c-bars-trunc-pos", bars_spec(json!([50.0, 80.0]), Some(json!({ "min": 20.0, "max": 100.0 })), json!([]))),
+            chart_page("p-bars-trunc-neg", 340.0, 220.0, "c-bars-trunc-neg", bars_spec(json!([-50.0, -20.0]), Some(json!({ "min": -100.0, "max": -10.0 })), json!([]))),
+            chart_page("p-lines-notrunc", 340.0, 220.0, "c-lines-notrunc", lines_spec(json!([50.0, 80.0]), Some(json!({ "min": 20.0, "max": 100.0 })), json!([]))),
+            // multiScenarioLines: boundary-equal unclipped, out-of-bounds single point clipped (with null neighbor)
+            chart_page("p-lines-eq", 340.0, 220.0, "c-lines-eq", lines_spec(json!([20.0, 100.0]), Some(json!({ "min": 20.0, "max": 100.0 })), json!([]))),
+            chart_page("p-lines-clip", 340.0, 220.0, "c-lines-clip", lines_spec(json!([null, 105.0]), Some(json!({ "min": 20.0, "max": 100.0 })), json!([]))),
+            // Clipped overlay marks (referenceLine and callout) on both presets
+            chart_page("p-ref-clip", 340.0, 220.0, "c-ref-clip", bars_spec(json!([10.0, 50.0]), Some(json!({ "min": 0.0, "max": 100.0 })), json!([
+                { "type": "referenceLine", "value": 120.0, "label": "Target" }
+            ]))),
+            chart_page("p-co-clip", 340.0, 220.0, "c-co-clip", lines_spec(json!([40.0, 60.0]), Some(json!({ "min": 20.0, "max": 100.0 })), json!([
+                { "type": "callout", "categoryIndex": 1, "value": 10.0, "text": "Low" }
+            ]))),
+            // Combined compact + clipped suffix order
+            chart_page("p-both-clip", 250.0, 150.0, "c-both-clip", bars_spec(json!([10.0, 150.0]), Some(json!({ "min": 0.0, "max": 100.0 })), json!([]))),
+            // CHART_TOO_SMALL: reports resolved compact(...) without | clipped even if yLim would clip
+            chart_page("p-small-short", 340.0, 40.0, "c-small-short", bars_spec(json!([50.0, 150.0]), Some(json!({ "min": 20.0, "max": 100.0 })), json!([]))),
+            chart_page("p-small-both", 60.0, 40.0, "c-small-both", bars_spec(json!([50.0, 150.0]), Some(json!({ "min": 20.0, "max": 100.0 })), json!([]))),
+            // UNBOUNDED_SIZE: neither | compact(...) nor | clipped
+            {
+                "type": "page",
+                "id": "p-unbounded",
+                "root": {
+                    "type": "stack",
+                    "children": [{
+                        "node": {
+                            "type": "chart",
+                            "label": "c-unbounded",
+                            "spec": bars_spec(json!([50.0, 150.0]), Some(json!({ "min": 20.0, "max": 100.0 })), json!([]))
+                        }
+                    }]
+                }
+            }
+        ]
+    });
+
+    let compiled = compile_value(&doc, &fonts, &images);
+    let md = compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+
+    let line_for = |label: &str| -> &str {
+        let needle = format!("`chart` (`{label}`)");
+        md.lines()
+            .find(|l| l.contains(&needle))
+            .unwrap_or_else(|| panic!("missing chart line for {label} in:\n{md}"))
+    };
+
+    assert!(!line_for("c-regular").contains("| compact("));
+    assert!(!line_for("c-regular").contains("| clipped"));
+
+    assert!(line_for("c-narrow").contains("| compact(narrow)"));
+    assert!(!line_for("c-narrow").contains("| clipped"));
+
+    assert!(line_for("c-short").contains("| compact(short)"));
+    assert!(!line_for("c-short").contains("| clipped"));
+
+    assert!(line_for("c-both").contains("| compact(narrow, short)"));
+    assert!(!line_for("c-both").contains("| clipped"));
+
+    assert!(!line_for("c-bars-in").contains("| clipped"));
+    assert!(!line_for("c-bars-eq").contains("| clipped"));
+    assert!(line_for("c-bars-hi").contains("| clipped"));
+    assert!(line_for("c-bars-lo").contains("| clipped"));
+
+    assert!(line_for("c-bars-trunc-pos").contains("| clipped"));
+    assert!(line_for("c-bars-trunc-neg").contains("| clipped"));
+    assert!(!line_for("c-lines-notrunc").contains("| clipped"));
+
+    assert!(!line_for("c-lines-eq").contains("| clipped"));
+    assert!(line_for("c-lines-clip").contains("| clipped"));
+
+    assert!(line_for("c-ref-clip").contains("| clipped"));
+    assert!(line_for("c-co-clip").contains("| clipped"));
+
+    let both_clip = line_for("c-both-clip");
+    assert!(
+        both_clip.contains("| compact(narrow, short) | clipped"),
+        "expected compact before clipped, got: {both_clip}"
+    );
+
+    let small_short = line_for("c-small-short");
+    assert!(
+        small_short.contains("| compact(short) | !CHART_TOO_SMALL")
+            && !small_short.contains("| clipped"),
+        "unexpected CHART_TOO_SMALL (short) line: {small_short}"
+    );
+
+    let small_both = line_for("c-small-both");
+    assert!(
+        small_both.contains("| compact(narrow, short) | !CHART_TOO_SMALL")
+            && !small_both.contains("| clipped"),
+        "unexpected CHART_TOO_SMALL (narrow, short) line: {small_both}"
+    );
+
+    let unbounded = line_for("c-unbounded");
+    assert!(
+        unbounded.contains("| plotBox: 0x0pt")
+            && unbounded.contains("| !UNBOUNDED_SIZE")
+            && !unbounded.contains("| compact(")
+            && !unbounded.contains("| clipped"),
+        "unexpected UNBOUNDED_SIZE line: {unbounded}"
     );
 }
