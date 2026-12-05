@@ -104,7 +104,7 @@ Binary entrypoint: `f10` (`dist/node/bin.js`, Node `>=22.18.0`, zero runtime dep
 - `-p, --page <selector>`: Repeatable; `layout` only (error with `summary`/`json`).
 - `--wrappers <collapsed|expanded>`: `layout` only (default `collapsed`; rejected even when explicitly set to `collapsed` with `summary`/`json`).
 - `--font <path>`: Repeatable extra font file path, resolved from `cwd`.
-- `--no-bundled-fonts`: Disable preloaded `Instrument Sans` / `IBM Plex Mono`.
+- `--no-bundled-fonts`: Disable preloaded `Instrument Sans` / `IBM Plex Mono` / `Newsreader 16pt`.
 - `--base-dir <dir>`: Override base directory for `BuiltDocument` `assetFile` entries (resolved from `cwd`).
 
 ### `f10 render <input> -o <path> [options]`

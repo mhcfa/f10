@@ -5324,10 +5324,13 @@ fn s14_metric_font_selection_uses_glyph_advances_and_deterministic_ranking() {
         None
     );
 
-    // Bundled Latin fonts -> picks IBM Plex Mono first, Instrument Sans fallback.
+    // Bundled Latin fonts -> picks IBM Plex Mono first, remaining bundled families as fallbacks.
     let bundled = default_latin_fonts();
     let stack = select_debug_font_stack(&bundled, &TextShaper::new(&bundled)).unwrap();
-    assert_eq!(stack, vec!["IBM Plex Mono", "Instrument Sans"]);
+    assert_eq!(
+        stack,
+        vec!["IBM Plex Mono", "Instrument Sans", "Newsreader 16pt"]
+    );
 
     // Anti-string-heuristic falsification:
     // Register proportional Instrument Sans renamed to "Acme Mono" FIRST,

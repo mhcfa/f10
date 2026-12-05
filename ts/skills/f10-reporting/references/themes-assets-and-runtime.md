@@ -37,10 +37,11 @@ Override order: `box.theme` overrides `PageSpec.theme`, which overrides `Documen
 
 ## 2. Bundled Fonts & Hermetic `FontSet`
 
-Default WASM builds include 2 bundled Latin families (8 static `.ttf` faces, `796,420` bytes / `~778 KiB`):
+Default WASM builds include 3 bundled Latin families (12 static `.ttf` faces, `1,337,336` bytes / `~1,306 KiB`):
 
 - `Instrument Sans`: Regular (`400`), Italic (`400`), Medium (`500`), SemiBold (`600`), Bold (`700`), BoldItalic (`700`).
 - `IBM Plex Mono`: Regular (`400`), Bold (`700`).
+- `Newsreader 16pt`: Regular (`400`), Italic (`400`), Bold (`700`), BoldItalic (`700`). Works unquoted in `DocumentSpec` JSON; quote as `font-family="'Newsreader 16pt'"` in embedded SVG `<text>` (`16pt` starts with a digit, so `usvg` silently ignores unquoted CSS/SVG identifiers).
 
 Variable fonts are rejected during `FontSet.register()` with `UNSUPPORTED_VARIABLE_FONT`. Multi-face `.ttc` collections (for example CJK fonts) are supported; register static `.ttf`/`.otf`/`.ttc` bytes. `register()` is atomic and returns only the newly registered faces (throws `EMPTY_FONT_DATA`, `INVALID_FONT`, `UNSUPPORTED_VARIABLE_FONT`, `INVALID_VALUE`, or `FONT_REGISTRY_CAPACITY_EXCEEDED`).
 

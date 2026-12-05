@@ -271,8 +271,8 @@ describe("Scenario 1: uninitialized guard, idempotent init, and capability probe
 
     expect(freshMod.isInitialized()).toBe(true);
     using fonts = freshMod.FontSet.withBundledLatin();
-    expect(fonts.blobCount()).toBe(8);
-    expect(fonts.familyNames()).toEqual(["Instrument Sans", "IBM Plex Mono"]);
+    expect(fonts.blobCount()).toBe(12);
+    expect(fonts.familyNames()).toEqual(["Instrument Sans", "IBM Plex Mono", "Newsreader 16pt"]);
     vi.resetModules();
   });
 
@@ -324,12 +324,13 @@ describe("Scenario 2: reusable handles and deterministic disposal", () => {
     expect(() => emptyFonts.register(ttfBytes)).toThrow(/disposed/i);
 
     const fonts = FontSet.withBundledLatin();
-    expect(fonts.blobCount()).toBe(8);
-    expect(fonts.faceCount()).toBe(8);
+    expect(fonts.blobCount()).toBe(12);
+    expect(fonts.faceCount()).toBe(12);
     expect(fonts.hasFamily("Instrument Sans")).toBe(true);
     expect(fonts.hasFamily("IBM Plex Mono")).toBe(true);
-    expect(fonts.familyNames()).toEqual(["Instrument Sans", "IBM Plex Mono"]);
-    expect(fonts.faces()).toHaveLength(8);
+    expect(fonts.hasFamily("Newsreader 16pt")).toBe(true);
+    expect(fonts.familyNames()).toEqual(["Instrument Sans", "IBM Plex Mono", "Newsreader 16pt"]);
+    expect(fonts.faces()).toHaveLength(12);
 
     const images = new ImageAssets();
     expect(images.len()).toBe(0);

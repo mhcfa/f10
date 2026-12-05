@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { document, isF10Error, page, stack, text } from "f10";
+import { document, isF10Error, page, span, stack, text } from "f10";
 import type { ErrorCode, F10Error, ThemeSpec } from "f10";
 import { compile } from "f10/node";
 
@@ -121,6 +121,7 @@ describe("consulting canonical themes, style tokens, and format profiles (Scenar
       );
       expect(themeSpec.fonts).toStrictEqual({
         sans: ["Instrument Sans"],
+        serif: ["Newsreader 16pt"],
         mono: ["IBM Plex Mono"],
       });
       expect(Object.keys(themeSpec.textStyles)).toStrictEqual([...CONSULTING_TEXT_STYLES]);
@@ -177,6 +178,7 @@ describe("consulting canonical themes, style tokens, and format profiles (Scenar
             stack({ gap: 6 }, [
               text("slideTitle", "Consulting theme check"),
               text("body", "Instrument Sans body with tnum 123,456"),
+              text("body", [span({ fontRole: "serif" }, "Newsreader 16pt serif 123,456")]),
               text("mono", "IBM Plex Mono 0123456789"),
             ]),
           ),

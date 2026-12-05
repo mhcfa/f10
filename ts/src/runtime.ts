@@ -467,7 +467,7 @@ export function isInitialized(): boolean {
 }
 
 /**
- * Returns `true` when the active WASM build includes the bundled Latin font pair.
+ * Returns `true` when the active WASM build includes the bundled Latin font set.
  */
 export function hasBundledFonts(): boolean {
   assertInitialized();
