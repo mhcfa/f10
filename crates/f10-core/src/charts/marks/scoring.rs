@@ -45,7 +45,7 @@ impl LabelSlotScore {
     }
 }
 
-pub(super) fn compute_hard_overlap_area(cand: Aabb, hard_obstacles: &[Aabb]) -> f64 {
+pub(crate) fn compute_hard_overlap_area(cand: Aabb, hard_obstacles: &[Aabb]) -> f64 {
     let mut overlap = 0.0_f64;
     for &obs in hard_obstacles {
         overlap += cand.overlap_area(obs);

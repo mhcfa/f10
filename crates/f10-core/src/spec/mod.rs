@@ -14,9 +14,10 @@ pub use chart::{
     AxisLimitsSpec, BarSeriesSpec, BridgeStepKind, CalloutMarkSpec, ChartCompactThresholdsSpec,
     ChartLegendLoc, ChartMarkSpec, ChartMarkerShape, ChartMinPlotSizeSpec, ChartNodeSpec,
     ChartSpec, ChartThemeSpec, ChartTypographyScaleSpec, ChartTypographySpec, EndLabelMode,
-    GroupedBarsSpec, GroupedHorizontalBarsSpec, HorizontalBarsSpec, LineSeriesSpec,
-    MultiScenarioLinesSpec, ReferenceLineMarkSpec, SeriesMarker, StackedTimelineBarsSpec,
-    TimelineBarsSpec, ValueDomainMode, VarianceBridgeSpec, VarianceBridgeStepSpec,
+    FootballFieldRangeSpec, FootballFieldSpec, GroupedBarsSpec, GroupedHorizontalBarsSpec,
+    HorizontalBarsSpec, LineSeriesSpec, MultiScenarioLinesSpec, ReferenceLineMarkSpec,
+    SeriesMarker, StackedTimelineBarsSpec, TimelineBarsSpec, ValueDomainMode, VarianceBridgeSpec,
+    VarianceBridgeStepSpec,
 };
 pub use color::{ColorSpec, FillSpec, GradientPointSpec, GradientStopSpec, Rgba};
 pub use id::{AssetKey, ColorId, FontRoleId, PageId, TableStyleId, TextStyleId, ThemeId};
@@ -105,14 +106,15 @@ mod tests {
         ChartMarkerShape, ChartMinPlotSizeSpec, ChartNodeSpec, ChartSpec, ChartThemeSpec,
         ChartTypographyScaleSpec, ChartTypographySpec, ColorId, Direction, DocumentMetadata,
         DocumentSpec, EdgesSpec, EndLabelMode, FillSpec, FlexItemSpec, FontRoleId,
-        GradientPointSpec, GradientStopSpec, GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec,
-        GridSpec, GroupedBarsSpec, GroupedHorizontalBarsSpec, HorizontalBarsSpec, ImageFit,
-        ImageSpec, InlineSpec, Justify, LayerItemSpec, LayerSpec, LineSeriesSpec, ListItemSpec,
-        ListMarkerSpec, ListSpec, MultiScenarioLinesSpec, NodeSpec, PageEntrySpec, PageId,
-        PageSizeSpec, PageSpec, ReferenceLineMarkSpec, RowSpec, RuleSpec, SeriesMarker,
-        SlotSizeSpec, SpanStyleSpec, StackSpec, StackedTimelineBarsSpec, StrokeSideSpec,
-        StrokeStyle, TextAlign, TextSpec, TextStyleId, TextStyleSpec, ThemeId, ThemeSpec,
-        TimelineBarsSpec, ValueDomainMode, VarianceBridgeSpec, VarianceBridgeStepSpec,
+        FootballFieldRangeSpec, FootballFieldSpec, GradientPointSpec, GradientStopSpec,
+        GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec, GridSpec, GroupedBarsSpec,
+        GroupedHorizontalBarsSpec, HorizontalBarsSpec, ImageFit, ImageSpec, InlineSpec, Justify,
+        LayerItemSpec, LayerSpec, LineSeriesSpec, ListItemSpec, ListMarkerSpec, ListSpec,
+        MultiScenarioLinesSpec, NodeSpec, PageEntrySpec, PageId, PageSizeSpec, PageSpec,
+        ReferenceLineMarkSpec, RowSpec, RuleSpec, SeriesMarker, SlotSizeSpec, SpanStyleSpec,
+        StackSpec, StackedTimelineBarsSpec, StrokeSideSpec, StrokeStyle, TextAlign, TextSpec,
+        TextStyleId, TextStyleSpec, ThemeId, ThemeSpec, TimelineBarsSpec, ValueDomainMode,
+        VarianceBridgeSpec, VarianceBridgeStepSpec,
     };
 
     fn minimal_document_json() -> Value {
@@ -2282,6 +2284,106 @@ mod tests {
             assert!(
                 serde_json::from_value::<GroupedHorizontalBarsSpec>(bad_ghb.clone()).is_err(),
                 "expected GroupedHorizontalBarsSpec rejection for {bad_ghb}"
+            );
+        }
+    }
+
+    #[test]
+    fn c04_scenario_1_football_field_serde_round_trip_and_strict_rejection() {
+        let full_ff = json!({
+            "type": "footballField",
+            "ranges": [
+                { "label": "DCF", "low": 100.0, "high": 160.0, "midpoint": 130.0, "color": "accent" },
+                { "label": "Trading Comps", "low": 110.0, "high": 145.0 }
+            ],
+            "barColor": "#00356b",
+            "midpointColor": "#d97706",
+            "rangeLabel": "Valuation Range",
+            "midpointLabel": "Midpoint",
+            "axisLabel": "Implied Share Price ($)",
+            "valueFmt": "${:,.0f}",
+            "xLim": { "min": 80.0, "max": 180.0 },
+            "domainMode": "zeroAnchored",
+            "showValues": false,
+            "legendLoc": "bottom",
+            "legendNcol": 2,
+            "marks": [
+                { "type": "referenceLine", "value": 125.0, "label": "Spot" },
+                { "type": "callout", "categoryIndex": 0, "value": 160.0, "text": "Bull" }
+            ]
+        });
+        let parsed: ChartSpec = serde_json::from_value(full_ff).unwrap();
+        let ChartSpec::FootballField(ff) = &parsed else {
+            panic!("expected ChartSpec::FootballField");
+        };
+        assert_eq!(ff.ranges.len(), 2);
+        assert_eq!(ff.ranges[0].midpoint, Some(130.0));
+        assert_eq!(ff.ranges[0].color.as_deref(), Some("accent"));
+        assert_eq!(ff.ranges[1].midpoint, None);
+        assert_eq!(ff.ranges[1].color, None);
+        assert_eq!(
+            ff.x_lim,
+            Some(AxisLimitsSpec {
+                min: 80.0,
+                max: 180.0
+            })
+        );
+        assert_eq!(ff.domain_mode, Some(ValueDomainMode::ZeroAnchored));
+        assert!(!ff.show_values);
+        assert_eq!(ff.marks.len(), 2);
+        let ser = serde_json::to_string(&parsed).unwrap();
+        assert!(ser.contains("\"type\":\"footballField\""));
+        assert_eq!(serde_json::from_str::<ChartSpec>(&ser).unwrap(), parsed);
+
+        let min_ff: ChartSpec = serde_json::from_value(json!({
+            "type": "footballField",
+            "ranges": [{ "label": "Spot", "low": 100.0, "high": 120.0 }]
+        }))
+        .unwrap();
+        let ChartSpec::FootballField(ff_min) = &min_ff else {
+            panic!("expected FootballField");
+        };
+        assert!(ff_min.show_values);
+        assert!(ff_min.marks.is_empty());
+        let min_json = serde_json::to_string(&min_ff).unwrap();
+        assert!(min_json.contains("\"showValues\":true"));
+        for omitted in [
+            "\"midpoint\"",
+            "\"color\"",
+            "\"barColor\"",
+            "\"midpointColor\"",
+            "\"rangeLabel\"",
+            "\"midpointLabel\"",
+            "\"axisLabel\"",
+            "\"valueFmt\"",
+            "\"xLim\"",
+            "\"domainMode\"",
+            "\"legendLoc\"",
+            "\"legendNcol\"",
+            "\"marks\"",
+        ] {
+            assert!(!min_json.contains(omitted), "expected {omitted} omitted");
+        }
+
+        for bad_ff in [
+            json!({ "ranges": [{ "label": "A", "low": 1.0, "high": 2.0 }], "yLim": { "min": 0.0, "max": 5.0 } }),
+            json!({ "ranges": [{ "label": "A", "low": 1.0, "high": 2.0 }], "forecastStart": 0 }),
+            json!({ "ranges": [{ "label": "A", "low": 1.0, "high": 2.0 }], "categories": ["A"] }),
+            json!({ "ranges": [{ "label": "A", "low": 1.0, "high": 2.0 }], "extra": true }),
+            json!({}),
+        ] {
+            assert!(
+                serde_json::from_value::<FootballFieldSpec>(bad_ff.clone()).is_err(),
+                "expected FootballFieldSpec rejection for {bad_ff}"
+            );
+        }
+        for bad_range in [
+            json!({ "label": "A", "low": 1.0, "high": 2.0, "extra": 1 }),
+            json!({ "label": "A", "low": 1.0 }),
+        ] {
+            assert!(
+                serde_json::from_value::<FootballFieldRangeSpec>(bad_range.clone()).is_err(),
+                "expected FootballFieldRangeSpec rejection for {bad_range}"
             );
         }
     }

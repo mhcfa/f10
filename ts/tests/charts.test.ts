@@ -18,6 +18,8 @@ import {
   exhibit,
   extendTheme,
   flex,
+  footballField,
+  footballFieldRange,
   grid,
   gridItem,
   groupedBars,
@@ -1388,5 +1390,185 @@ describe("C03 Scenario 10: horizontalBars & groupedHorizontalBars WASM E2E, f64 
       ],
     });
     expectF10Error(() => compile(badXLim), "INVALID_CHART", "pages[0].root.spec.xLim");
+  });
+});
+
+describe("C04 Scenario 9: footballField WASM E2E, f64 boundary, unknown keys, and determinism", () => {
+  it("compiles footballField (light/dark, midpoints, point range, referenceLine avoidance, CJK, f64 > f32::MAX) deterministically via Node WASM", () => {
+    const light = makeLightTheme();
+    using cjkFonts = FontSet.withBundledLatin();
+    cjkFonts.register(cjkFontBytes);
+    const lightCjk = appendFallbackFonts(light, { sans: [DEFAULT_SYNTHETIC_CJK_FAMILY] });
+    const darkCjk = makeDarkTheme(lightCjk);
+
+    const doc = document({
+      metadata: { title: "C04 Football Field WASM E2E" },
+      defaultPageSize: pageSize("16:9"),
+      themes: { light: lightCjk, dark: darkCjk },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "ff-light", fill: "canvas" },
+          box(
+            { padding: 24 },
+            chart(
+              footballField({
+                ranges: [
+                  footballFieldRange("DCF (Perpetuity)", 110, 168, {
+                    midpoint: 138,
+                    color: "#00356b",
+                  }),
+                  false,
+                  null,
+                  footballFieldRange("Trading Comps", 102, 148, {
+                    midpoint: 124,
+                    color: "#9dc3e6",
+                  }),
+                  undefined,
+                  footballFieldRange("52-Week Spot", 128, 128),
+                ],
+                rangeLabel: "Valuation Range",
+                midpointLabel: "Midpoint",
+                axisLabel: "Implied Share Price ($)",
+                valueFmt: "${:,.0f}",
+                marks: [
+                  false,
+                  referenceLine(108, { label: "Current $108", lineStyle: "dashed" }),
+                  callout({ categoryIndex: 0, value: 168, text: "Upside" }),
+                ],
+              }),
+              { label: "ff-main" },
+            ),
+          ),
+        ),
+        page(
+          { id: "ff-dark-cjk", theme: "dark", fill: "canvas" },
+          box(
+            { padding: 24 },
+            chart(
+              footballField({
+                ranges: [
+                  footballFieldRange("中文", 80, 165, { midpoint: 120, color: "#6ba8e5" }),
+                  footballFieldRange("测试", 100, 195, { color: "#404040" }),
+                ],
+                rangeLabel: "中文",
+                midpointLabel: "测试",
+                valueFmt: "{:.0f}",
+                xLim: [90, 175],
+              }),
+              { label: "ff-cjk-clip" },
+            ),
+          ),
+        ),
+        page(
+          { id: "ff-f64", fill: "canvas" },
+          box(
+            { padding: 24 },
+            chart(
+              footballField({
+                ranges: [
+                  footballFieldRange("Huge", 1e100, 2e100, { midpoint: 1.5e100 }),
+                  footballFieldRange("Point", -0, -0),
+                ],
+                xLim: { min: 0, max: 2.5e100 },
+                domainMode: "zeroAnchored",
+                showValues: false,
+                marks: [],
+              }),
+              { label: "ff-huge" },
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using compiledA = compile(doc, { fonts: cjkFonts });
+    using compiledB = compile(doc, { fonts: cjkFonts });
+    expect(compiledA.diagnostics()).toEqual([]);
+    expect(compiledA.summary().canEmitPdf).toBe(true);
+
+    const md = compiledA.toMarkdown("layout");
+    expect(md).toContain("(`ff-main`)");
+    expect(md).toContain("| footballField | plotBox: ");
+    expect(md).toContain("(`ff-cjk-clip`)");
+    expect(md).toMatch(/\| footballField \| plotBox: .*\| clipped/);
+
+    const pdfA = compiledA.emitPdf();
+    const pdfB = compiledB.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(pdfA), Buffer.from(pdfB))).toBe(0);
+
+    const dbgA = compiledA.emitDebugPdf();
+    const dbgB = compiledB.emitDebugPdf();
+    expect(pdfHeaderOf(dbgA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(dbgA), Buffer.from(dbgB))).toBe(0);
+  });
+
+  it("rejects unknown keys via Rust deny_unknown_fields and surfaces Pass 1 astPaths for footballField", () => {
+    const light = makeLightTheme();
+
+    for (const badSpec of [
+      {
+        type: "footballField",
+        ranges: [{ label: "A", low: 10, high: 20 }],
+        yLim: { min: 0, max: 30 },
+      },
+      { type: "footballField", ranges: [{ label: "A", low: 10, high: 20 }], forecastStart: 0 },
+      { type: "footballField", ranges: [{ label: "A", low: 10, high: 20 }], categories: ["A"] },
+      { type: "footballField", ranges: [{ label: "A", low: 10, high: 20, extra: true }] },
+    ]) {
+      const badDoc = {
+        defaultPageSize: { width: 480, height: 280 },
+        themes: { light },
+        defaultTheme: "light",
+        pages: [{ type: "page", root: { type: "chart", spec: badSpec } }],
+      };
+      expectF10Error(() => Reflect.apply(compile, undefined, [badDoc]), "INVALID_JSON");
+    }
+
+    const flipped = document({
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page({ id: "flip" }, chart(footballField({ ranges: [footballFieldRange("A", 30, 10)] }))),
+      ],
+    });
+    expectF10Error(() => compile(flipped), "INVALID_CHART", "pages[0].root.spec.ranges[0]");
+
+    const badMid = document({
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "mid" },
+          chart(footballField({ ranges: [footballFieldRange("A", 10, 20, { midpoint: 25 })] })),
+        ),
+      ],
+    });
+    expectF10Error(() => compile(badMid), "INVALID_CHART", "pages[0].root.spec.ranges[0].midpoint");
+
+    const badCallout = document({
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "co" },
+          chart(
+            footballField({
+              ranges: [footballFieldRange("A", 10, 20)],
+              marks: [callout({ categoryIndex: 1, value: 15, text: "OOB" })],
+            }),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(
+      () => compile(badCallout),
+      "INVALID_CHART",
+      "pages[0].root.spec.marks[0].categoryIndex",
+    );
   });
 });

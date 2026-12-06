@@ -443,6 +443,31 @@ export interface GroupedHorizontalBarsSpec {
   readonly marks?: readonly ChartMarkSpec[];
 }
 
+export interface FootballFieldRangeSpec {
+  readonly label: string;
+  readonly low: number;
+  readonly high: number;
+  readonly midpoint?: number;
+  readonly color?: string;
+}
+
+export interface FootballFieldSpec {
+  readonly type: "footballField";
+  readonly ranges: readonly FootballFieldRangeSpec[];
+  readonly barColor?: string;
+  readonly midpointColor?: string;
+  readonly rangeLabel?: string;
+  readonly midpointLabel?: string;
+  readonly axisLabel?: string;
+  readonly valueFmt?: string;
+  readonly xLim?: AxisLimitsSpec;
+  readonly domainMode?: ValueDomainMode;
+  readonly showValues?: boolean;
+  readonly legendLoc?: ChartLegendLoc;
+  readonly legendNcol?: number;
+  readonly marks?: readonly ChartMarkSpec[];
+}
+
 export type ChartSpec =
   | TimelineBarsSpec
   | StackedTimelineBarsSpec
@@ -450,7 +475,8 @@ export type ChartSpec =
   | MultiScenarioLinesSpec
   | VarianceBridgeSpec
   | HorizontalBarsSpec
-  | GroupedHorizontalBarsSpec;
+  | GroupedHorizontalBarsSpec
+  | FootballFieldSpec;
 
 export interface ChartNodeSpec {
   readonly type: "chart";

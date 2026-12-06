@@ -2,6 +2,7 @@
 //! (`f10-fonts` + `TextShaper`) and mock `FontMeasurer`s.
 
 mod cartesian;
+mod football_field;
 mod grouped_bars;
 mod grouped_horizontal_bars;
 mod horizontal_bars;

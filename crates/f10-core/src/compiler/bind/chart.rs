@@ -5,10 +5,10 @@ use std::sync::Arc;
 use indexmap::IndexMap;
 
 use crate::charts::{
-    BarSeriesInput, CalloutMark, ChartMark, ChartRenderSpec, ChartTheme, GroupedBarsInput,
-    GroupedHorizontalBarsInput, HorizontalBarsInput, LineSeriesInput, MultiScenarioLinesInput,
-    ReferenceLineMark, StackedTimelineBarsInput, TimelineBarsInput, VarianceBridgeInput,
-    VarianceBridgeStepInput,
+    BarSeriesInput, CalloutMark, ChartMark, ChartRenderSpec, ChartTheme, FootballFieldInput,
+    FootballFieldRangeInput, GroupedBarsInput, GroupedHorizontalBarsInput, HorizontalBarsInput,
+    LineSeriesInput, MultiScenarioLinesInput, ReferenceLineMark, StackedTimelineBarsInput,
+    TimelineBarsInput, VarianceBridgeInput, VarianceBridgeStepInput,
 };
 use crate::compiler::bind::hydrate::{
     FontStackInterner, PathNode, resolve_color, resolve_optional_color,
@@ -393,6 +393,54 @@ pub(super) fn bind_chart(
                 show_values: ghb.show_values,
                 legend_loc: ghb.legend_loc,
                 legend_ncol: ghb.legend_ncol,
+                marks,
+            })
+        }
+        ValidatedChartSpec::FootballField(ff) => {
+            let ranges_path = spec_path.field("ranges");
+            let mut ranges = Vec::with_capacity(ff.ranges.len());
+            for (idx, range) in ff.ranges.iter().enumerate() {
+                let color = resolve_optional_color(
+                    range.color.as_ref(),
+                    theme_id,
+                    &theme.colors,
+                    ranges_path.index(idx).field("color"),
+                )?;
+                ranges.push(FootballFieldRangeInput {
+                    label: range.label.clone(),
+                    low: range.low,
+                    high: range.high,
+                    midpoint: range.midpoint,
+                    color,
+                });
+            }
+            let bar_color = resolve_optional_color(
+                ff.bar_color.as_ref(),
+                theme_id,
+                &theme.colors,
+                spec_path.field("barColor"),
+            )?;
+            let midpoint_color = resolve_optional_color(
+                ff.midpoint_color.as_ref(),
+                theme_id,
+                &theme.colors,
+                spec_path.field("midpointColor"),
+            )?;
+            let marks =
+                bind_chart_marks(&ff.marks, theme_id, &theme.colors, spec_path.field("marks"))?;
+            ChartRenderSpec::FootballField(FootballFieldInput {
+                ranges,
+                bar_color,
+                midpoint_color,
+                range_label: ff.range_label.clone(),
+                midpoint_label: ff.midpoint_label.clone(),
+                axis_label: ff.axis_label.clone(),
+                value_fmt: ff.value_fmt.clone(),
+                x_lim: ff.x_lim,
+                domain_mode: ff.domain_mode,
+                show_values: ff.show_values,
+                legend_loc: ff.legend_loc,
+                legend_ncol: ff.legend_ncol,
                 marks,
             })
         }

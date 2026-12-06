@@ -31,6 +31,8 @@ import type {
   EndLabelMode,
   FillSpec,
   FlexItemSpec,
+  FootballFieldRangeSpec,
+  FootballFieldSpec,
   GradientPointSpec,
   GradientStopSpec,
   GridColumnTrackSpec,
@@ -89,6 +91,8 @@ import {
   normalizeChartSpec,
   normalizeFiniteF64,
   normalizeFiniteNumber,
+  normalizeFootballFieldFields,
+  normalizeFootballFieldRange,
   normalizeGridColumnTrack,
   normalizeGridRowTrack,
   normalizeGroupedBarsFields,
@@ -465,6 +469,27 @@ export interface GroupedHorizontalBarsOptions {
   readonly axisLabel?: string;
   readonly valueFmt?: string;
   readonly xLim?: AxisLimitsInput;
+  readonly showValues?: boolean;
+  readonly legendLoc?: ChartLegendLoc;
+  readonly legendNcol?: number;
+  readonly marks?: readonly Maybe<ChartMarkSpec>[];
+}
+
+export interface FootballFieldRangeOptions {
+  readonly midpoint?: number;
+  readonly color?: string;
+}
+
+export interface FootballFieldOptions {
+  readonly ranges: readonly Maybe<FootballFieldRangeSpec>[];
+  readonly barColor?: string;
+  readonly midpointColor?: string;
+  readonly rangeLabel?: string;
+  readonly midpointLabel?: string;
+  readonly axisLabel?: string;
+  readonly valueFmt?: string;
+  readonly xLim?: AxisLimitsInput;
+  readonly domainMode?: ValueDomainMode;
   readonly showValues?: boolean;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
@@ -1563,6 +1588,24 @@ export function bridgeDelta(label: string, value: number): VarianceBridgeStepSpe
   return normalizeVarianceBridgeStep({ label, kind: "delta", value }, "");
 }
 
+export function footballFieldRange(
+  label: string,
+  low: number,
+  high: number,
+  options?: FootballFieldRangeOptions,
+): FootballFieldRangeSpec {
+  return normalizeFootballFieldRange(
+    {
+      label,
+      low,
+      high,
+      ...(options?.midpoint !== undefined ? { midpoint: options.midpoint } : {}),
+      ...(options?.color !== undefined ? { color: options.color } : {}),
+    },
+    "",
+  );
+}
+
 export function barSeries(
   name: string,
   values: readonly number[],
@@ -1714,6 +1757,21 @@ export function groupedHorizontalBars(
     {
       ...options,
       series: compactMaybe(options.series),
+      marks: compactOptionalMarks(options.marks),
+    },
+    "",
+    new Set(),
+    normalizeAxisLimitsInput,
+  );
+}
+
+export function footballField(options: FootballFieldOptions): FootballFieldSpec {
+  assertChartArrayInput(options.ranges, "ranges");
+
+  return normalizeFootballFieldFields(
+    {
+      ...options,
+      ranges: compactMaybe(options.ranges),
       marks: compactOptionalMarks(options.marks),
     },
     "",

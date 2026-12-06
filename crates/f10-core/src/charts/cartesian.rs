@@ -48,6 +48,8 @@ const SWATCH_LINE_WIDTH_PT: f64 = 16.0;
 const SWATCH_LINE_STROKE_PT: f64 = 1.5;
 const SWATCH_LINE_MARKER_RADIUS_PT: f64 = 2.5;
 const SWATCH_LINE_HALO_STROKE_PT: f64 = 0.75;
+const SWATCH_MARKER_RADIUS_PT: f64 = 3.0;
+const SWATCH_MARKER_STROKE_PT: f64 = 0.75;
 const SWATCH_LABEL_GAP_PT: f64 = 5.0;
 
 /// Orientation of a Cartesian chart frame.
@@ -65,6 +67,10 @@ pub enum LegendSwatch {
     Line {
         style: StrokeStyle,
         marker: Option<ChartMarkerShape>,
+    },
+    Marker {
+        shape: ChartMarkerShape,
+        stroke: Option<Rgba>,
     },
 }
 
@@ -889,7 +895,7 @@ fn measured_line_height(measured: &MeasuredText, font_size: Pt) -> f64 {
 
 fn swatch_width(swatch: LegendSwatch) -> f64 {
     match swatch {
-        LegendSwatch::Box => SWATCH_BOX_SIZE_PT,
+        LegendSwatch::Box | LegendSwatch::Marker { .. } => SWATCH_BOX_SIZE_PT,
         LegendSwatch::Band => SWATCH_BAND_WIDTH_PT,
         LegendSwatch::Line { .. } => SWATCH_LINE_WIDTH_PT,
     }
@@ -1552,6 +1558,38 @@ fn emit_legend_swatch(
                 x,
                 center_y - half_h,
                 x + SWATCH_LINE_WIDTH_PT,
+                center_y + half_h,
+            ])
+        }
+        LegendSwatch::Marker { shape, stroke } => {
+            let chart_stroke = match stroke {
+                Some(color) => Some(ChartStroke {
+                    color,
+                    width: pt_non_neg_from_f64(
+                        "swatch.marker_stroke_width",
+                        SWATCH_MARKER_STROKE_PT,
+                    )?,
+                    style: StrokeStyle::Solid,
+                }),
+                None => None,
+            };
+            primitives.push(marker_primitive(
+                shape,
+                point_from_f64("swatch.marker", x + 0.5 * SWATCH_BOX_SIZE_PT, center_y)?,
+                pt_non_neg_from_f64("swatch.marker_radius", SWATCH_MARKER_RADIUS_PT)?,
+                entry.color,
+                chart_stroke,
+            )?);
+            let half_h = SWATCH_MARKER_RADIUS_PT
+                + if stroke.is_some() {
+                    0.5 * SWATCH_MARKER_STROKE_PT
+                } else {
+                    0.0
+                };
+            Ok([
+                x,
+                center_y - half_h,
+                x + SWATCH_BOX_SIZE_PT,
                 center_y + half_h,
             ])
         }

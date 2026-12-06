@@ -453,6 +453,50 @@ pub struct GroupedHorizontalBarsSpec {
     pub marks: Vec<ChartMarkSpec>,
 }
 
+/// Single labeled valuation/sensitivity interval inside `FootballFieldSpec`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FootballFieldRangeSpec {
+    pub label: String,
+    pub low: f64,
+    pub high: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub midpoint: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
+/// Canonical `footballField` horizontal valuation range-bar chart preset specification.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FootballFieldSpec {
+    pub ranges: Vec<FootballFieldRangeSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bar_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub midpoint_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub range_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub midpoint_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub axis_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_fmt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x_lim: Option<AxisLimitsSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub domain_mode: Option<ValueDomainMode>,
+    #[serde(default = "default_show_values")]
+    pub show_values: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legend_loc: Option<ChartLegendLoc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legend_ncol: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<ChartMarkSpec>,
+}
+
 /// Tagged chart preset union embedded inside `ChartNodeSpec`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -464,6 +508,7 @@ pub enum ChartSpec {
     VarianceBridge(VarianceBridgeSpec),
     HorizontalBars(HorizontalBarsSpec),
     GroupedHorizontalBars(GroupedHorizontalBarsSpec),
+    FootballField(FootballFieldSpec),
 }
 
 /// Canonical `chart` layout leaf node.

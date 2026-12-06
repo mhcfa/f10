@@ -13,6 +13,8 @@ import {
   normalizeChartSpec,
   normalizeFiniteF64,
   normalizeFiniteNumber,
+  normalizeFootballFieldRange,
+  normalizeFootballFieldSpec,
   normalizeGroupedBarsSpec,
   normalizeGroupedHorizontalBarsSpec,
   normalizeHorizontalBarsSpec,
@@ -2159,5 +2161,166 @@ describe("C03 Scenario 10 (validate): horizontalBars & groupedHorizontalBars Wal
       () => Reflect.apply(normalizeChartSpec, undefined, [cyclicGhb, "spec"]),
       "spec.series[0]",
     );
+  });
+
+  it("walks footballField ranges/xLim/marks as f64, keeps legendNcol and unknown yLim f32, rejects cycles/sparse/non-array/null midpoint, and preserves unknown keys (C04 Scenario 9)", () => {
+    const doc: DocumentSpec = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "box",
+            child: {
+              type: "chart",
+              spec: {
+                type: "footballField",
+                ranges: [
+                  { label: "DCF", low: -1e100, high: 2e100, midpoint: -0, color: "ink" },
+                  { label: "Huge", low: 1e100, high: 3e100, midpoint: 2e100 },
+                  { label: "Spot", low: -0, high: -0 },
+                ],
+                xLim: { min: -2e100, max: 4e100 },
+                marks: [
+                  { type: "referenceLine", value: 1.5e100, label: "Mid" },
+                  { type: "callout", categoryIndex: 0, value: -1e100, text: "Low" },
+                ],
+              },
+            },
+          },
+        },
+      ],
+    };
+
+    const normalized = assertFiniteDocumentSpec(doc);
+    expect(JSON.parse(serializeDocumentSpec(doc))).toEqual(normalized);
+    const root = normalized.pages[0]?.root;
+    if (
+      root?.type === "box" &&
+      root.child?.type === "chart" &&
+      root.child.spec.type === "footballField"
+    ) {
+      expect(Object.is(root.child.spec.ranges[0]?.midpoint, 0)).toBe(true);
+      expect(root.child.spec.ranges[1]?.midpoint).toBe(2e100);
+      expect(Object.is(root.child.spec.ranges[2]?.low, 0)).toBe(true);
+      expect(Object.is(root.child.spec.ranges[2]?.high, 0)).toBe(true);
+      expect(root.child.spec.xLim).toEqual({ min: -2e100, max: 4e100 });
+    } else {
+      expect.unreachable("expected box > chart > footballField");
+    }
+
+    // Order-independence: `ranges` appearing before `type` still uses f64.
+    const rangesFirst = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              ranges: [{ label: "A", low: 1e100, high: 2e100, midpoint: 1.5e100 }],
+              type: "footballField",
+              extraUnknown: 42,
+            },
+          },
+        },
+      ],
+    };
+    const serialized: unknown = Reflect.apply(serializeDocumentSpec, undefined, [rangesFirst]);
+    expect(typeof serialized).toBe("string");
+    if (typeof serialized === "string") {
+      expect(serialized).toContain("1.5e+100");
+      expect(serialized).toContain('"extraUnknown":42');
+    }
+
+    // Strict f32 on legendNcol and unknown yLim (NOT f64).
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "footballField",
+              ranges: [{ label: "A", low: 1, high: 2 }],
+              legendNcol: 1e39,
+            },
+          }),
+        ),
+      "pages[0].root.spec.legendNcol",
+    );
+    const unknownYLim = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "footballField",
+              ranges: [{ label: "A", low: 1, high: 2 }],
+              yLim: { min: 0, max: 1e39 },
+            },
+          },
+        },
+      ],
+    };
+    expectInvalidValueAt(
+      () => Reflect.apply(assertFiniteDocumentSpec, undefined, [unknownYLim]),
+      "pages[0].root.spec.yLim.max",
+    );
+
+    // Non-finite low/high/midpoint rejected with exact astPath.
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "footballField",
+              ranges: [{ label: "A", low: 1, high: 2, midpoint: Number.NaN }],
+            },
+          }),
+        ),
+      "pages[0].root.spec.ranges[0].midpoint",
+    );
+
+    // Focused normalizers: null midpoint, sparse holes, non-array, cycles, empty marks omission.
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeFootballFieldRange, undefined, [
+          { label: "A", low: 10, high: 20, midpoint: null },
+          "spec.ranges[0]",
+        ]),
+      "spec.ranges[0].midpoint",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeFootballFieldSpec, undefined, [{ ranges: "not-an-array" }, "spec"]),
+      "spec.ranges",
+    );
+    const sparseRanges: unknown[] = [];
+    sparseRanges[1] = { label: "B", low: 10, high: 20 };
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeFootballFieldSpec, undefined, [{ ranges: sparseRanges }, "spec"]),
+      "spec.ranges[0]",
+    );
+    const cyclicFf: { type: "footballField"; ranges: unknown[] } = {
+      type: "footballField",
+      ranges: [],
+    };
+    cyclicFf.ranges.push(cyclicFf);
+    const cycleErr = expectInvalidValueAt(
+      () => Reflect.apply(normalizeChartSpec, undefined, [cyclicFf, "spec"]),
+      "spec.ranges[0]",
+    );
+    expect(cycleErr.message).toMatch(/cyclic reference/);
+
+    const noMarks = normalizeFootballFieldSpec(
+      { ranges: [{ label: "A", low: -0, high: 1e100 }], marks: [] },
+      "spec",
+    );
+    expect(Object.hasOwn(noMarks, "marks")).toBe(false);
+    expect(Object.is(noMarks.ranges[0]?.low, 0)).toBe(true);
   });
 });

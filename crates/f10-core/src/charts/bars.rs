@@ -1,5 +1,5 @@
 //! Shared internal helpers for bar-family chart presets (`timelineBars`, `stackedTimelineBars`,
-//! `groupedBars`, `varianceBridge`, `horizontalBars`, and `groupedHorizontalBars`).
+//! `groupedBars`, `varianceBridge`, `horizontalBars`, `groupedHorizontalBars`, and `footballField`).
 
 use crate::charts::cartesian::{CartesianPlotContext, LegendEntry, LegendSwatch};
 use crate::charts::marks::{Aabb, SeriesObstacles};
@@ -21,7 +21,7 @@ pub(crate) const TOTAL_LABEL_WEIGHT: u16 = 600;
 const BAR_LABEL_GAP_REGULAR_PT: f64 = 3.5;
 const BAR_LABEL_GAP_COMPACT_PT: f64 = 2.5;
 
-const fn bar_label_gap_pt(resolved_vp: ResolvedChartViewport) -> f64 {
+pub(crate) const fn bar_label_gap_pt(resolved_vp: ResolvedChartViewport) -> f64 {
     if resolved_vp.is_compact {
         BAR_LABEL_GAP_COMPACT_PT
     } else {
@@ -465,16 +465,16 @@ impl VerticalPlotBounds {
     /// Emits a vertical `radius = 0pt` unstroked `Rect` and records its visible `Aabb` obstacle,
     /// omitting zero-span, wholly out-of-range, or quantized zero-size bars.
     ///
-    /// Returns `true` iff a bar primitive was emitted.
+    /// Returns `Some(visible_aabb)` iff a bar primitive was emitted.
     pub(crate) fn emit_bar_rect(
         &self,
         ctx: &mut CartesianPlotContext<'_>,
         bar: VerticalBarRect,
         obstacles: &mut SeriesObstacles,
-    ) -> Result<bool, ChartError> {
+    ) -> Result<Option<Aabb>, ChartError> {
         if bar.hi <= bar.lo || bar.width <= Pt::ZERO || bar.hi <= self.d_min || bar.lo >= self.d_max
         {
-            return Ok(false);
+            return Ok(None);
         }
 
         let y_lo = self.map_clamped_y(ctx.value_scale, bar.lo)?;
@@ -486,7 +486,7 @@ impl VerticalPlotBounds {
         let vis_top = top.clamp(self.plot_top, self.plot_bottom);
         let vis_bot = bot.clamp(self.plot_top, self.plot_bottom);
         if height <= Pt::ZERO || vis_bot <= vis_top {
-            return Ok(false);
+            return Ok(None);
         }
 
         ctx.clipped_primitives.push(ChartPrimitive::Rect {
@@ -497,10 +497,9 @@ impl VerticalPlotBounds {
         });
         let x_f64 = f64::from(bar.x.get());
         let w_f64 = f64::from(bar.width.get());
-        obstacles
-            .rects
-            .push(Aabb::from_ltrb(x_f64, vis_top, x_f64 + w_f64, vis_bot));
-        Ok(true)
+        let vis_aabb = Aabb::from_ltrb(x_f64, vis_top, x_f64 + w_f64, vis_bot);
+        obstacles.rects.push(vis_aabb);
+        Ok(Some(vis_aabb))
     }
 }
 
@@ -721,19 +720,19 @@ impl HorizontalPlotBounds {
     /// Emits a horizontal `radius = 0pt` unstroked `Rect` and records its visible `Aabb` obstacle,
     /// omitting zero-span, wholly out-of-range, or quantized zero-size bars.
     ///
-    /// Returns `true` iff a bar primitive was emitted.
+    /// Returns `Some(visible_aabb)` iff a bar primitive was emitted.
     pub(crate) fn emit_bar_rect(
         &self,
         ctx: &mut CartesianPlotContext<'_>,
         bar: HorizontalBarRect,
         obstacles: &mut SeriesObstacles,
-    ) -> Result<bool, ChartError> {
+    ) -> Result<Option<Aabb>, ChartError> {
         if bar.hi <= bar.lo
             || bar.height <= Pt::ZERO
             || bar.hi <= self.d_min
             || bar.lo >= self.d_max
         {
-            return Ok(false);
+            return Ok(None);
         }
 
         let x_lo = self.map_clamped_x(ctx.value_scale, bar.lo)?;
@@ -745,7 +744,7 @@ impl HorizontalPlotBounds {
         let vis_left = left.clamp(self.plot_left, self.plot_right);
         let vis_right = right.clamp(self.plot_left, self.plot_right);
         if width <= Pt::ZERO || vis_right <= vis_left {
-            return Ok(false);
+            return Ok(None);
         }
 
         ctx.clipped_primitives.push(ChartPrimitive::Rect {
@@ -756,10 +755,9 @@ impl HorizontalPlotBounds {
         });
         let y_f64 = f64::from(bar.y.get());
         let h_f64 = f64::from(bar.height.get());
-        obstacles
-            .rects
-            .push(Aabb::from_ltrb(vis_left, y_f64, vis_right, y_f64 + h_f64));
-        Ok(true)
+        let vis_aabb = Aabb::from_ltrb(vis_left, y_f64, vis_right, y_f64 + h_f64);
+        obstacles.rects.push(vis_aabb);
+        Ok(Some(vis_aabb))
     }
 }
 

@@ -17,10 +17,11 @@ pub(crate) use self::geom::{Aabb, Segment2D, SeriesObstacles};
 pub(crate) use self::geom::{
     segment_interior_overlap_length, segment_intersects_aabb, segments_intersect,
 };
+pub(crate) use self::render::ref_line_stroke_width_pt;
 use self::render::render_overlay_marks;
 pub(crate) use self::scoring::{
-    LabelSlotScore, compute_series_overlap_score, emit_label_backdrop, expand_label_backdrop,
-    score_label_slot,
+    LabelSlotScore, compute_hard_overlap_area, compute_series_overlap_score, emit_label_backdrop,
+    expand_label_backdrop, score_label_slot,
 };
 
 /// Bound value-axis reference-line overlay mark (horizontal on vertical charts, vertical on

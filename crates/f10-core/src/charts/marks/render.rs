@@ -19,12 +19,21 @@ use crate::charts::scene::{
     ChartTextBaseline, TextBoxMetrics, chart_text_aabb, point_from_f64, pt_from_f64,
     pt_non_neg_from_f64,
 };
+use crate::charts::theme::ResolvedChartViewport;
 use crate::geometry::{Point, Pt, Rect};
 use crate::spec::StrokeStyle;
 use crate::text::TextMeasureStyle;
 
 const REF_LINE_WIDTH_REGULAR_PT: f64 = 1.0;
 const REF_LINE_WIDTH_COMPACT_PT: f64 = 0.75;
+
+pub(crate) const fn ref_line_stroke_width_pt(resolved_vp: ResolvedChartViewport) -> f64 {
+    if resolved_vp.is_compact {
+        REF_LINE_WIDTH_COMPACT_PT
+    } else {
+        REF_LINE_WIDTH_REGULAR_PT
+    }
+}
 const REF_LINE_BREAK_PAD_ALONG_PT: f64 = 1.5;
 const REF_LINE_BREAK_PAD_PERP_PT: f64 = 0.5;
 const REF_LABEL_EDGE_INSET_PT: f64 = 4.0;
@@ -422,11 +431,7 @@ fn render_reference_lines(
     let (d_min, d_max) = ctx.value_scale.domain();
     let is_compact = ctx.resolved_viewport.is_compact;
     let typo = ctx.resolved_viewport.typography;
-    let ref_stroke_w = if is_compact {
-        REF_LINE_WIDTH_COMPACT_PT
-    } else {
-        REF_LINE_WIDTH_REGULAR_PT
-    };
+    let ref_stroke_w = ref_line_stroke_width_pt(ctx.resolved_viewport);
     let ref_gap = if is_compact {
         REF_LABEL_GAP_COMPACT_PT
     } else {

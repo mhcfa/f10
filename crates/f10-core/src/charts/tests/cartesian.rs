@@ -2,8 +2,8 @@ use std::num::NonZeroUsize;
 
 use super::{RecordingMeasurer, base_vertical_spec, bundled_latin_fonts, pt, rgb, sample_theme};
 use crate::charts::{
-    BandScale, CartesianFrameSpec, ChartDiagnostic, ChartError, ChartLegendLoc, ChartOrientation,
-    ChartPrimitive, ChartViewport, LegendEntry, LegendSwatch, ValueDomainMode,
+    BandScale, CartesianFrameSpec, ChartDiagnostic, ChartError, ChartLegendLoc, ChartMarkerShape,
+    ChartOrientation, ChartPrimitive, ChartViewport, LegendEntry, LegendSwatch, ValueDomainMode,
     render_cartesian_frame, render_cartesian_frame_with, solve_plot_box, solve_value_domain,
 };
 use crate::diagnostic::{DiagnosticCode, Severity};
@@ -1050,4 +1050,120 @@ fn c03_scenario_1_left_pad_and_horizontal_margin_right_max() {
             ..
         }))
     ));
+}
+
+#[test]
+fn c04_legend_swatch_marker_renders_with_box_width_radius_stroke_and_external_bounds() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let viewport = ChartViewport::new(pt(420.0), pt(240.0)).unwrap();
+    let stroke_color = rgb(0, 53, 107);
+    let fill_color = rgb(255, 255, 255);
+    let circle_fill = rgb(22, 101, 52);
+
+    let mut box_spec = base_vertical_spec();
+    box_spec.legend_entries = vec![LegendEntry {
+        label: "Midpoint".to_owned(),
+        color: stroke_color,
+        swatch: LegendSwatch::Box,
+    }];
+    box_spec.legend_loc = Some(ChartLegendLoc::UpperRight);
+
+    let mut marker_spec = box_spec.clone();
+    marker_spec.legend_entries = vec![LegendEntry {
+        label: "Midpoint".to_owned(),
+        color: fill_color,
+        swatch: LegendSwatch::Marker {
+            shape: ChartMarkerShape::Diamond,
+            stroke: Some(stroke_color),
+        },
+    }];
+
+    // Swatch width matches LegendSwatch::Box (8.0pt) exactly, yielding identical corner card width.
+    let box_solved = solve_plot_box(&box_spec, viewport, &theme, &shaper).unwrap();
+    let marker_solved = solve_plot_box(&marker_spec, viewport, &theme, &shaper).unwrap();
+    assert_eq!(marker_solved.legend_card_box, box_solved.legend_card_box);
+
+    // Top external legend emits stroked Diamond (radius 3.0pt, stroke 0.75pt) and unstroked Circle
+    // with exact 8.0pt swatch column + 5.0pt label gap and accurate external_legend_boxes.
+    marker_spec.legend_loc = Some(ChartLegendLoc::Top);
+    marker_spec.legend_entries.push(LegendEntry {
+        label: "Point".to_owned(),
+        color: circle_fill,
+        swatch: LegendSwatch::Marker {
+            shape: ChartMarkerShape::Circle,
+            stroke: None,
+        },
+    });
+    let mut ext_boxes = Vec::new();
+    let out = render_cartesian_frame_with(&marker_spec, viewport, &theme, &shaper, |ctx| {
+        ext_boxes.extend_from_slice(ctx.external_legend_boxes);
+        Ok(())
+    })
+    .unwrap();
+    assert!(out.diagnostics.is_empty());
+    assert_eq!(ext_boxes.len(), 2);
+
+    let diamond = out
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Polygon {
+                points,
+                fill,
+                stroke,
+            } if points.len() == 4 => Some((points, *fill, *stroke)),
+            _ => None,
+        })
+        .expect("expected 4-point Diamond Polygon legend swatch");
+    assert_eq!(diamond.1, Some(fill_color));
+    let d_stroke = diamond.2.expect("expected 0.75pt solid stroke on diamond");
+    assert_eq!(d_stroke.color, stroke_color);
+    assert_eq!(d_stroke.width, pt(0.75));
+    assert_eq!(d_stroke.style, StrokeStyle::Solid);
+    let cx = f64::from(diamond.0[0].x.get());
+    let cy = f64::from(diamond.0[1].y.get());
+    assert!((f64::from(diamond.0[1].x.get()) - (cx + 3.0)).abs() < 1e-3);
+    assert!((f64::from(diamond.0[3].x.get()) - (cx - 3.0)).abs() < 1e-3);
+    assert!((f64::from(diamond.0[0].y.get()) - (cy - 3.0)).abs() < 1e-3);
+    assert!((f64::from(diamond.0[2].y.get()) - (cy + 3.0)).abs() < 1e-3);
+    let entry_x = f64::from(ext_boxes[0].x().get());
+    assert!((cx - (entry_x + 4.0)).abs() < 1e-3);
+
+    let mid_label = out
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "Midpoint" => Some(t),
+            _ => None,
+        })
+        .expect("expected Midpoint legend label");
+    assert!((f64::from(mid_label.position.x.get()) - (entry_x + 8.0 + 5.0)).abs() < 1e-3);
+    assert!(f64::from(ext_boxes[0].y().get()) <= cy - 3.375 + 1e-3);
+    assert!(
+        f64::from(ext_boxes[0].y().get()) + f64::from(ext_boxes[0].height().get())
+            >= cy + 3.375 - 1e-3
+    );
+
+    let circle = out
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Circle {
+                center,
+                radius,
+                fill,
+                stroke,
+            } => Some((*center, *radius, *fill, *stroke)),
+            _ => None,
+        })
+        .expect("expected Circle legend swatch");
+    assert_eq!(circle.1, pt(3.0));
+    assert_eq!(circle.2, Some(circle_fill));
+    assert_eq!(circle.3, None);
+    assert!((f64::from(circle.0.x.get()) - (f64::from(ext_boxes[1].x().get()) + 4.0)).abs() < 1e-3);
 }

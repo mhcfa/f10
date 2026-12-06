@@ -24,6 +24,8 @@ import {
   exhibit,
   F10Error,
   flex,
+  footballField,
+  footballFieldRange,
   fr,
   grid,
   gridItem,
@@ -89,6 +91,10 @@ import type {
   ChartLeafOptions,
   ChartNodeSpec,
   ChartOptions,
+  FootballFieldOptions,
+  FootballFieldRangeOptions,
+  FootballFieldRangeSpec,
+  FootballFieldSpec,
   GroupedBarsOptions,
   GroupedBarsSpec,
   GroupedHorizontalBarsOptions,
@@ -2290,6 +2296,130 @@ describe("C03 Scenario 10 (builders): horizontalBars and groupedHorizontalBars b
     expectTypeOf<GroupedHorizontalBarsSpec>().toMatchTypeOf<ChartSpec>();
     expectTypeOf(horizontalBars).parameter(0).toEqualTypeOf<HorizontalBarsOptions>();
     expectTypeOf(groupedHorizontalBars).parameter(0).toEqualTypeOf<GroupedHorizontalBarsOptions>();
+  });
+
+  it("builds canonical footballField & footballFieldRange with exact Rust DTO key order, tuple xLim, Maybe compaction, -0 -> 0, f64 values, and strict rejections (C04 Scenario 9)", () => {
+    const r0 = footballFieldRange("DCF", -0, 2e100, { midpoint: -0, color: "accent" });
+    const r1 = footballFieldRange("Comps", 1e100, 1.8e100);
+    assertNoUndefinedOwnProperties(r0);
+    assertNoUndefinedOwnProperties(r1);
+    expect(Object.keys(r0)).toEqual(["label", "low", "high", "midpoint", "color"]);
+    expect(Object.keys(r1)).toEqual(["label", "low", "high"]);
+    expect(Object.is(r0.low, 0)).toBe(true);
+    expect(Object.is(r0.midpoint, 0)).toBe(true);
+
+    // Deliberately pass options out of canonical order to confirm canonical output ordering.
+    const ff = footballField({
+      marks: [false, referenceLine(1.5e100, { label: "Spot" }), null, undefined],
+      legendNcol: 2,
+      legendLoc: "top",
+      showValues: false,
+      domainMode: "zeroAnchored",
+      xLim: [-0, 3e100],
+      valueFmt: "${:,.0f}",
+      axisLabel: "Share Price ($)",
+      midpointLabel: "Midpoint",
+      rangeLabel: "Valuation Range",
+      midpointColor: "#d97706",
+      barColor: "#00356b",
+      ranges: [r0, false, null, undefined, r1],
+    });
+    assertNoUndefinedOwnProperties(ff);
+    expect(Object.keys(ff)).toEqual([
+      "type",
+      "ranges",
+      "barColor",
+      "midpointColor",
+      "rangeLabel",
+      "midpointLabel",
+      "axisLabel",
+      "valueFmt",
+      "xLim",
+      "domainMode",
+      "showValues",
+      "legendLoc",
+      "legendNcol",
+      "marks",
+    ]);
+    expect(ff).toEqual({
+      type: "footballField",
+      ranges: [
+        { label: "DCF", low: 0, high: 2e100, midpoint: 0, color: "accent" },
+        { label: "Comps", low: 1e100, high: 1.8e100 },
+      ],
+      barColor: "#00356b",
+      midpointColor: "#d97706",
+      rangeLabel: "Valuation Range",
+      midpointLabel: "Midpoint",
+      axisLabel: "Share Price ($)",
+      valueFmt: "${:,.0f}",
+      xLim: { min: 0, max: 3e100 },
+      domainMode: "zeroAnchored",
+      showValues: false,
+      legendLoc: "top",
+      legendNcol: 2,
+      marks: [{ type: "referenceLine", value: 1.5e100, label: "Spot" }],
+    });
+    expect(Object.is(ff.xLim?.min, 0)).toBe(true);
+
+    // Empty and all-falsy marks omitted.
+    expect(Object.hasOwn(footballField({ ranges: [r1], marks: [] }), "marks")).toBe(false);
+    expect(
+      Object.hasOwn(footballField({ ranges: [r1], marks: [false, null, undefined] }), "marks"),
+    ).toBe(false);
+
+    // Rejections with exact astPath.
+    expect(
+      expectF10Error(
+        () => Reflect.apply(footballFieldRange, undefined, ["DCF", 10, 20, { midpoint: null }]),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("midpoint");
+    expect(
+      expectF10Error(() => footballFieldRange("DCF", Number.NaN, 20), "INVALID_VALUE").astPath,
+    ).toBe("low");
+    expect(
+      expectF10Error(
+        () => Reflect.apply(footballField, undefined, [{ ranges: "bad" }]),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("ranges");
+    expect(
+      expectF10Error(() => footballField({ ranges: [r1], legendNcol: 1e39 }), "INVALID_VALUE")
+        .astPath,
+    ).toBe("legendNcol");
+    expect(
+      expectF10Error(
+        () => footballField({ ranges: [r1], xLim: [0, Number.POSITIVE_INFINITY] }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("xLim.max");
+    expect(
+      expectF10Error(
+        () =>
+          Reflect.apply(chart, undefined, [{ type: "footballField", ranges: [r1], xLim: [0, 10] }]),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("spec.xLim");
+
+    const sparseRanges: unknown[] = [];
+    sparseRanges[1] = r1;
+    expect(
+      expectF10Error(
+        () => Reflect.apply(chart, undefined, [{ type: "footballField", ranges: sparseRanges }]),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("spec.ranges[0]");
+
+    expect(chart(ff, { label: "ff" })).toEqual({ type: "chart", spec: ff, label: "ff" });
+    expectTypeOf(r0).toEqualTypeOf<FootballFieldRangeSpec>();
+    expectTypeOf(ff).toEqualTypeOf<FootballFieldSpec>();
+    expectTypeOf<FootballFieldSpec>().toMatchTypeOf<ChartSpec>();
+    expectTypeOf<FootballFieldRangeOptions>().toEqualTypeOf<{
+      readonly midpoint?: number;
+      readonly color?: string;
+    }>();
+    expectTypeOf(footballField).parameter(0).toEqualTypeOf<FootballFieldOptions>();
   });
 });
 

@@ -831,3 +831,112 @@ fn c03_scenario_9_horizontal_bars_markdown_layout_badges() {
         "unexpected ghb line: {clip_line}"
     );
 }
+
+#[test]
+fn c04_scenario_8_football_field_layout_markdown_badges() {
+    let fonts = default_latin_fonts();
+    let images = crate::images::ImageAssets::new();
+    let mut themes = standard_themes();
+    themes["light"]["chart"] = json!({
+        "fontRole": "sans",
+        "series": ["#2563eb", "#10b981"],
+        "actualColor": "#00356b",
+        "forecastColor": "#93c5fd",
+        "positiveColor": "#166534",
+        "negativeColor": "#991b1b",
+        "mutedBarColor": "#a1a1a1",
+        "axisColor": "#64748b",
+        "gridColor": "#e2e8f0",
+        "labelColor": "#262626",
+        "mutedLabelColor": "#475569",
+        "forecastZoneFill": "#f1f5f9",
+        "legendCardFill": "#ffffff",
+        "legendCardBorder": "#cbd5e1",
+        "calloutFill": "#f8fafc",
+        "referenceLineColor": "#475569",
+        "markerHaloColor": "#ffffff",
+        "compactThresholds": { "narrowWidth": 280.0, "shortHeight": 180.0 },
+        "minPlotSize": { "width": 80.0, "height": 50.0 },
+        "typography": {
+            "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+            "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+        }
+    });
+
+    let spec = json!({
+        "metadata": { "title": "Football Field Layout Badges" },
+        "defaultPageSize": { "width": 460.0, "height": 280.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "ff-regular",
+                "root": {
+                    "type": "chart",
+                    "label": "ff-reg",
+                    "spec": {
+                        "type": "footballField",
+                        "ranges": [
+                            { "label": "DCF", "low": 100.0, "high": 160.0, "midpoint": 130.0 },
+                            { "label": "Comps", "low": 110.0, "high": 150.0 }
+                        ],
+                        "xLim": { "min": 100.0, "max": 160.0 }
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "ff-compact-clipped",
+                "root": {
+                    "type": "box",
+                    "width": 240.0,
+                    "height": 220.0,
+                    "child": {
+                        "type": "chart",
+                        "label": "ff-narrow-clip",
+                        "spec": {
+                            "type": "footballField",
+                            "ranges": [
+                                { "label": "DCF", "low": 80.0, "high": 180.0, "midpoint": 130.0 },
+                                { "label": "Spot", "low": 120.0, "high": 120.0 }
+                            ],
+                            "xLim": { "min": 100.0, "max": 160.0 }
+                        }
+                    }
+                }
+            }
+        ]
+    });
+
+    let compiled = compile_value(&spec, &fonts, &images);
+    assert!(
+        compiled.diagnostics().is_empty(),
+        "{:?}",
+        compiled.diagnostics()
+    );
+    let md = compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+
+    let reg_line = md
+        .lines()
+        .find(|l| l.contains("(`ff-reg`)"))
+        .expect("expected ff-reg line");
+    assert!(
+        reg_line.contains("| footballField | plotBox: ")
+            && !reg_line.contains("| compact(")
+            && !reg_line.contains("| clipped"),
+        "unexpected ff regular line: {reg_line}"
+    );
+
+    let clip_line = md
+        .lines()
+        .find(|l| l.contains("(`ff-narrow-clip`)"))
+        .expect("expected ff-narrow-clip line");
+    assert!(
+        clip_line.contains("| footballField | plotBox: ")
+            && clip_line.contains("| compact(narrow) | clipped"),
+        "unexpected ff clipped line: {clip_line}"
+    );
+}

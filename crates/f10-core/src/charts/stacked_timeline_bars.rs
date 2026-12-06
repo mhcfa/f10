@@ -346,7 +346,7 @@ pub fn render_stacked_timeline_bars(
                         },
                         &mut series_obstacles,
                     )?;
-                    if !drawn {
+                    if drawn.is_none() {
                         continue;
                     }
 

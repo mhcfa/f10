@@ -9,6 +9,8 @@ import type {
   DocumentSpec,
   EndLabelMode,
   FillSpec,
+  FootballFieldRangeSpec,
+  FootballFieldSpec,
   GradientPointSpec,
   GradientStopSpec,
   GridColumnTrackSpec,
@@ -53,11 +55,56 @@ type WalkContext =
   | "chartSeriesObj"
   | "chartStepsArray"
   | "chartStepObj"
+  | "chartRangesArray"
+  | "chartRangeObj"
   | "chartMarksArray"
   | "chartMarkObj"
   | "f64Array"
   | "f64"
   | "normal";
+
+function buildTagFieldMap(
+  table: Readonly<Record<string, Readonly<Record<string, WalkContext>>>>,
+): ReadonlyMap<string, ReadonlyMap<string, WalkContext>> {
+  return new Map(
+    Object.entries(table).map(([tag, fields]) => [tag, new Map(Object.entries(fields))]),
+  );
+}
+
+const CHART_SPEC_WALK_FIELDS: Readonly<
+  Record<ChartSpec["type"], Readonly<Record<string, WalkContext>>>
+> = {
+  timelineBars: { values: "f64Array", yLim: "axisLimitsObj", marks: "chartMarksArray" },
+  stackedTimelineBars: {
+    series: "chartSeriesArray",
+    yLim: "axisLimitsObj",
+    marks: "chartMarksArray",
+  },
+  groupedBars: { series: "chartSeriesArray", yLim: "axisLimitsObj", marks: "chartMarksArray" },
+  multiScenarioLines: {
+    series: "chartSeriesArray",
+    yLim: "axisLimitsObj",
+    marks: "chartMarksArray",
+  },
+  varianceBridge: { steps: "chartStepsArray", yLim: "axisLimitsObj", marks: "chartMarksArray" },
+  horizontalBars: { values: "f64Array", xLim: "axisLimitsObj", marks: "chartMarksArray" },
+  groupedHorizontalBars: {
+    series: "chartSeriesArray",
+    xLim: "axisLimitsObj",
+    marks: "chartMarksArray",
+  },
+  footballField: { ranges: "chartRangesArray", xLim: "axisLimitsObj", marks: "chartMarksArray" },
+};
+
+const CHART_MARK_WALK_FIELDS: Readonly<
+  Record<ChartMarkSpec["type"], Readonly<Record<string, WalkContext>>>
+> = {
+  referenceLine: { value: "f64" },
+  callout: { value: "f64" },
+};
+
+const CHART_SPEC_FIELD_MAP = buildTagFieldMap(CHART_SPEC_WALK_FIELDS);
+const CHART_MARK_FIELD_MAP = buildTagFieldMap(CHART_MARK_WALK_FIELDS);
 
 function mapDense<T, U>(items: readonly T[], fn: (item: T | undefined, idx: number) => U): U[] {
   const out: U[] = [];
@@ -163,6 +210,8 @@ function arrayElementContext(ctx: WalkContext): WalkContext {
       return "chartSeriesObj";
     case "chartStepsArray":
       return "chartStepObj";
+    case "chartRangesArray":
+      return "chartRangeObj";
     case "chartMarksArray":
       return "chartMarkObj";
     case "f64Array":
@@ -178,6 +227,7 @@ function arrayElementContext(ctx: WalkContext): WalkContext {
     case "axisLimitsObj":
     case "chartSeriesObj":
     case "chartStepObj":
+    case "chartRangeObj":
     case "chartMarkObj":
     case "f64":
     case "normal":
@@ -244,62 +294,11 @@ function nextWalkStep(
       return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
     case "chartSpecObj": {
       const chartType = getOwnTypeTag(obj);
-      if (chartType === "timelineBars") {
-        if (key === "values") {
-          return { astPath: formatPropertyPath(parentPath, key), ctx: "f64Array" };
-        }
-        if (key === "yLim") {
-          return { astPath: formatPropertyPath(parentPath, key), ctx: "axisLimitsObj" };
-        }
-        if (key === "marks") {
-          return { astPath: formatPropertyPath(parentPath, key), ctx: "chartMarksArray" };
-        }
-      } else if (
-        chartType === "stackedTimelineBars" ||
-        chartType === "groupedBars" ||
-        chartType === "multiScenarioLines"
-      ) {
-        if (key === "series") {
-          return { astPath: formatPropertyPath(parentPath, key), ctx: "chartSeriesArray" };
-        }
-        if (key === "yLim") {
-          return { astPath: formatPropertyPath(parentPath, key), ctx: "axisLimitsObj" };
-        }
-        if (key === "marks") {
-          return { astPath: formatPropertyPath(parentPath, key), ctx: "chartMarksArray" };
-        }
-      } else if (chartType === "varianceBridge") {
-        if (key === "steps") {
-          return { astPath: formatPropertyPath(parentPath, key), ctx: "chartStepsArray" };
-        }
-        if (key === "yLim") {
-          return { astPath: formatPropertyPath(parentPath, key), ctx: "axisLimitsObj" };
-        }
-        if (key === "marks") {
-          return { astPath: formatPropertyPath(parentPath, key), ctx: "chartMarksArray" };
-        }
-      } else if (chartType === "horizontalBars") {
-        if (key === "values") {
-          return { astPath: formatPropertyPath(parentPath, key), ctx: "f64Array" };
-        }
-        if (key === "xLim") {
-          return { astPath: formatPropertyPath(parentPath, key), ctx: "axisLimitsObj" };
-        }
-        if (key === "marks") {
-          return { astPath: formatPropertyPath(parentPath, key), ctx: "chartMarksArray" };
-        }
-      } else if (chartType === "groupedHorizontalBars") {
-        if (key === "series") {
-          return { astPath: formatPropertyPath(parentPath, key), ctx: "chartSeriesArray" };
-        }
-        if (key === "xLim") {
-          return { astPath: formatPropertyPath(parentPath, key), ctx: "axisLimitsObj" };
-        }
-        if (key === "marks") {
-          return { astPath: formatPropertyPath(parentPath, key), ctx: "chartMarksArray" };
-        }
-      }
-      return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
+      const nextCtx =
+        chartType !== undefined
+          ? (CHART_SPEC_FIELD_MAP.get(chartType)?.get(key) ?? "normal")
+          : "normal";
+      return { astPath: formatPropertyPath(parentPath, key), ctx: nextCtx };
     }
     case "axisLimitsObj":
       if (key === "min" || key === "max") {
@@ -316,17 +315,24 @@ function nextWalkStep(
         return { astPath: formatPropertyPath(parentPath, key), ctx: "f64" };
       }
       return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
-    case "chartMarkObj": {
-      const markType = getOwnTypeTag(obj);
-      if ((markType === "referenceLine" || markType === "callout") && key === "value") {
+    case "chartRangeObj":
+      if (key === "low" || key === "high" || key === "midpoint") {
         return { astPath: formatPropertyPath(parentPath, key), ctx: "f64" };
       }
       return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
+    case "chartMarkObj": {
+      const markType = getOwnTypeTag(obj);
+      const nextCtx =
+        markType !== undefined
+          ? (CHART_MARK_FIELD_MAP.get(markType)?.get(key) ?? "normal")
+          : "normal";
+      return { astPath: formatPropertyPath(parentPath, key), ctx: nextCtx };
     }
     case "pagesArray":
     case "childItemsArray":
     case "chartSeriesArray":
     case "chartStepsArray":
+    case "chartRangesArray":
     case "chartMarksArray":
     case "f64Array":
     case "f64":
@@ -1445,6 +1451,85 @@ export function normalizeGroupedHorizontalBarsSpec(
   return normalizeGroupedHorizontalBarsFields(spec, astPath, seen, normalizeAxisLimitsSpec);
 }
 
+export function normalizeFootballFieldRange(
+  range: FootballFieldRangeSpec,
+  astPath: string,
+  seen: Set<object> = new Set(),
+): FootballFieldRangeSpec {
+  return withObjectCycleGuard(range, astPath, seen, () => {
+    const out: {
+      label: string;
+      low: number;
+      high: number;
+      midpoint?: number;
+      color?: string;
+    } = {
+      label: range.label,
+      low: normalizeDenseF64(range.low, joinAstPath(astPath, "low")),
+      high: normalizeDenseF64(range.high, joinAstPath(astPath, "high")),
+    };
+    if (range.midpoint !== undefined) {
+      out.midpoint = normalizeFiniteF64(range.midpoint, joinAstPath(astPath, "midpoint"));
+    }
+    if (range.color !== undefined) out.color = range.color;
+    return out;
+  });
+}
+
+export function normalizeFootballFieldFields<TLimits>(
+  spec: Omit<FootballFieldSpec, "type" | "xLim"> & { readonly xLim?: TLimits },
+  astPath: string,
+  seen: Set<object>,
+  normalizeXLim: AxisLimitsNormalizer<TLimits>,
+): FootballFieldSpec {
+  return withObjectCycleGuard(spec, astPath, seen, () => {
+    const ranges = normalizeDenseObjectArray(
+      spec.ranges,
+      joinAstPath(astPath, "ranges"),
+      seen,
+      normalizeFootballFieldRange,
+    );
+
+    const out: {
+      type: "footballField";
+      ranges: readonly FootballFieldRangeSpec[];
+      barColor?: string;
+      midpointColor?: string;
+      rangeLabel?: string;
+      midpointLabel?: string;
+      axisLabel?: string;
+      valueFmt?: string;
+      xLim?: AxisLimitsSpec;
+      domainMode?: ValueDomainMode;
+      showValues?: boolean;
+      legendLoc?: ChartLegendLoc;
+      legendNcol?: number;
+      marks?: readonly ChartMarkSpec[];
+    } = {
+      type: "footballField",
+      ranges,
+    };
+
+    if (spec.barColor !== undefined) out.barColor = spec.barColor;
+    if (spec.midpointColor !== undefined) out.midpointColor = spec.midpointColor;
+    if (spec.rangeLabel !== undefined) out.rangeLabel = spec.rangeLabel;
+    if (spec.midpointLabel !== undefined) out.midpointLabel = spec.midpointLabel;
+    assignChartAxisAndXLim(out, spec, astPath, seen, normalizeXLim);
+    if (spec.domainMode !== undefined) out.domainMode = spec.domainMode;
+    if (spec.showValues !== undefined) out.showValues = spec.showValues;
+    assignChartLegendAndMarks(out, spec, astPath, seen);
+    return out;
+  });
+}
+
+export function normalizeFootballFieldSpec(
+  spec: Omit<FootballFieldSpec, "type">,
+  astPath: string,
+  seen: Set<object> = new Set(),
+): FootballFieldSpec {
+  return normalizeFootballFieldFields(spec, astPath, seen, normalizeAxisLimitsSpec);
+}
+
 export function normalizeChartSpec(
   spec: ChartSpec,
   astPath: string,
@@ -1466,6 +1551,8 @@ export function normalizeChartSpec(
       return normalizeHorizontalBarsSpec(spec, astPath, seen);
     case "groupedHorizontalBars":
       return normalizeGroupedHorizontalBarsSpec(spec, astPath, seen);
+    case "footballField":
+      return normalizeFootballFieldSpec(spec, astPath, seen);
     default:
       return assertNeverTag(spec, astPath);
   }
