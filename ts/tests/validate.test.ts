@@ -14,6 +14,8 @@ import {
   normalizeFiniteF64,
   normalizeFiniteNumber,
   normalizeGroupedBarsSpec,
+  normalizeGroupedHorizontalBarsSpec,
+  normalizeHorizontalBarsSpec,
   normalizeStackedTimelineBarsSpec,
   normalizeVarianceBridgeSpec,
   normalizeVarianceBridgeStep,
@@ -2014,6 +2016,148 @@ describe("Scenario 4: Field-aware f64 finiteness and chart sub-spec normalizers"
     expectInvalidValueAt(
       () => Reflect.apply(normalizeChartSpec, undefined, [cyclic, "spec"]),
       "spec.steps[0]",
+    );
+  });
+});
+
+describe("C03 Scenario 10 (validate): horizontalBars & groupedHorizontalBars WalkContext f64 boundary", () => {
+  it("allows f64 > f32::MAX strictly on values/series[*].values/xLim/marks[*].value and enforces f32 on highlightIndex and unknown yLim", () => {
+    const doc: DocumentSpec = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "horizontalBars",
+              categories: ["A", "B"],
+              values: [-1e100, -0],
+              highlightIndex: 0,
+              xLim: { min: -2e100, max: 2e100 },
+              marks: [
+                { type: "referenceLine", value: 1.5e100 },
+                { type: "callout", categoryIndex: 1, value: -1e100, text: "Low" },
+              ],
+            },
+          },
+        },
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "groupedHorizontalBars",
+              categories: ["A", "B"],
+              series: [{ name: "S", values: [1e100, -0] }],
+              xLim: { min: -0, max: 2e100 },
+              marks: [{ type: "referenceLine", value: 5e99 }],
+            },
+          },
+        },
+      ],
+    };
+
+    const normalized = assertFiniteDocumentSpec(doc);
+    expect(JSON.parse(serializeDocumentSpec(doc))).toEqual(normalized);
+    const hbRoot = normalized.pages[0]?.root;
+    if (hbRoot?.type === "chart" && hbRoot.spec.type === "horizontalBars") {
+      expect(Object.is(hbRoot.spec.values[1], 0)).toBe(true);
+    }
+    const ghbRoot = normalized.pages[1]?.root;
+    if (ghbRoot?.type === "chart" && ghbRoot.spec.type === "groupedHorizontalBars") {
+      expect(Object.is(ghbRoot.spec.series[0]?.values[1], 0)).toBe(true);
+      expect(Object.is(ghbRoot.spec.xLim?.min, 0)).toBe(true);
+    }
+
+    // Strict f32 on highlightIndex.
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "horizontalBars",
+              categories: ["A"],
+              values: [1],
+              highlightIndex: 1e39,
+            },
+          }),
+        ),
+      "pages[0].root.spec.highlightIndex",
+    );
+
+    // Unknown yLim on horizontalBars and groupedHorizontalBars stays f32-checked (NOT f64).
+    for (const chartType of ["horizontalBars", "groupedHorizontalBars"] as const) {
+      const unknownYLimDoc = {
+        ...baseDoc(),
+        pages: [
+          {
+            type: "page",
+            root: {
+              type: "chart",
+              spec:
+                chartType === "horizontalBars"
+                  ? { type: chartType, categories: ["A"], values: [1], yLim: { min: 0, max: 1e39 } }
+                  : {
+                      type: chartType,
+                      categories: ["A"],
+                      series: [{ name: "S", values: [1] }],
+                      yLim: { min: 1e39, max: 2e39 },
+                    },
+            },
+          },
+        ],
+      };
+      expectInvalidValueAt(
+        () => Reflect.apply(assertFiniteDocumentSpec, undefined, [unknownYLimDoc]),
+        chartType === "horizontalBars"
+          ? "pages[0].root.spec.yLim.max"
+          : "pages[0].root.spec.yLim.min",
+      );
+    }
+
+    // Sparse holes & cycles in focused normalizers.
+    const sparseNums: number[] = [];
+    sparseNums[1] = 10;
+    expectInvalidValueAt(
+      () => normalizeHorizontalBarsSpec({ categories: ["A", "B"], values: sparseNums }, "spec"),
+      "spec.values[0]",
+    );
+    const sparseSeries: unknown[] = [];
+    sparseSeries[1] = { name: "S", values: [1] };
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeGroupedHorizontalBarsSpec, undefined, [
+          { categories: ["A"], series: sparseSeries },
+          "spec",
+        ]),
+      "spec.series[0]",
+    );
+    const cyclicHb: {
+      type: "horizontalBars";
+      categories: string[];
+      values: number[];
+      xLim?: unknown;
+    } = {
+      type: "horizontalBars",
+      categories: ["A"],
+      values: [1],
+    };
+    cyclicHb.xLim = cyclicHb;
+    expectInvalidValueAt(
+      () => Reflect.apply(normalizeChartSpec, undefined, [cyclicHb, "spec"]),
+      "spec.xLim",
+    );
+    const cyclicGhb: { type: "groupedHorizontalBars"; categories: string[]; series: unknown[] } = {
+      type: "groupedHorizontalBars",
+      categories: ["A"],
+      series: [],
+    };
+    cyclicGhb.series.push(cyclicGhb);
+    expectInvalidValueAt(
+      () => Reflect.apply(normalizeChartSpec, undefined, [cyclicGhb, "spec"]),
+      "spec.series[0]",
     );
   });
 });

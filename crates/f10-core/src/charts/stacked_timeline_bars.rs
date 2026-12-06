@@ -245,6 +245,7 @@ pub fn render_stacked_timeline_bars(
         legend_ncol: spec.legend_ncol,
         top_pad,
         right_pad: Pt::ZERO,
+        left_pad: Pt::ZERO,
     };
 
     render_cartesian_frame_with_premeasured(

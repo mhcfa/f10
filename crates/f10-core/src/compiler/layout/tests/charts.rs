@@ -561,3 +561,120 @@ fn c02_variance_bridge_pass3_unbounded_recovery_and_chart_error_propagation() {
     assert_eq!(err.code(), crate::error::ErrorCode::InvalidChart);
     assert_eq!(err.ast_path(), Some("pages[0].root.child"));
 }
+
+#[test]
+fn c03_scenario_9_horizontal_bars_unbounded_recovery_and_chart_error_propagation() {
+    let fonts = default_latin_fonts();
+    let images = crate::images::ImageAssets::new();
+
+    for (label, spec_json) in [
+        (
+            "unbounded-hb",
+            json!({
+                "type": "horizontalBars",
+                "categories": ["A", "B"],
+                "values": [40.0, 80.0]
+            }),
+        ),
+        (
+            "unbounded-ghb",
+            json!({
+                "type": "groupedHorizontalBars",
+                "categories": ["A", "B"],
+                "series": [{ "name": "S", "values": [40.0, 80.0] }]
+            }),
+        ),
+    ] {
+        let unbounded_doc = chart_base_doc(
+            400.0,
+            300.0,
+            json!([{
+                "type": "page",
+                "root": {
+                    "type": "stack",
+                    "children": [{
+                        "node": { "type": "chart", "label": label, "spec": spec_json }
+                    }]
+                }
+            }]),
+        );
+        let compiled = crate::compile(
+            &serde_json::to_string(&unbounded_doc).unwrap(),
+            &fonts,
+            &images,
+        )
+        .unwrap();
+        assert!(
+            compiled
+                .diagnostics()
+                .iter()
+                .any(|d| d.code == DiagnosticCode::UnboundedSize),
+            "{label}: expected UNBOUNDED_SIZE"
+        );
+        assert!(
+            !compiled
+                .diagnostics()
+                .iter()
+                .any(|d| d.code == DiagnosticCode::ChartTooSmall),
+            "{label}: must not cascade CHART_TOO_SMALL"
+        );
+    }
+
+    // Mutated invalid HorizontalBars BoundChart propagates as F10Error::InvalidChart.
+    let hb_doc = chart_base_doc(
+        400.0,
+        300.0,
+        json!([{
+            "type": "page",
+            "root": {
+                "type": "box",
+                "child": {
+                    "type": "chart",
+                    "spec": { "type": "horizontalBars", "categories": ["A"], "values": [10.0] }
+                }
+            }
+        }]),
+    );
+    let mut hb_bound = bind_value(&hb_doc, &fonts);
+    let BoundNode::Chart(ref mut bc) = hb_bound.nodes_mut()[1].kind else {
+        panic!("expected Chart");
+    };
+    let crate::charts::ChartRenderSpec::HorizontalBars(ref mut hb) = bc.spec else {
+        panic!("expected HorizontalBars");
+    };
+    hb.highlight_index = Some(5);
+    let err = layout_document(&hb_bound, &fonts).unwrap_err();
+    assert_eq!(err.code(), crate::error::ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.child"));
+
+    // Mutated invalid GroupedHorizontalBars BoundChart propagates as F10Error::InvalidChart.
+    let ghb_doc = chart_base_doc(
+        400.0,
+        300.0,
+        json!([{
+            "type": "page",
+            "root": {
+                "type": "box",
+                "child": {
+                    "type": "chart",
+                    "spec": {
+                        "type": "groupedHorizontalBars",
+                        "categories": ["A"],
+                        "series": [{ "name": "S", "values": [10.0] }]
+                    }
+                }
+            }
+        }]),
+    );
+    let mut ghb_bound = bind_value(&ghb_doc, &fonts);
+    let BoundNode::Chart(ref mut bc) = ghb_bound.nodes_mut()[1].kind else {
+        panic!("expected Chart");
+    };
+    let crate::charts::ChartRenderSpec::GroupedHorizontalBars(ref mut ghb) = bc.spec else {
+        panic!("expected GroupedHorizontalBars");
+    };
+    ghb.series.clear();
+    let err = layout_document(&ghb_bound, &fonts).unwrap_err();
+    assert_eq!(err.code(), crate::error::ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.child"));
+}

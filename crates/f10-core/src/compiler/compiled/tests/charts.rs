@@ -722,3 +722,112 @@ fn c02_scenario_8_variance_bridge_markdown_layout_reports_preset_plot_box_compac
         "unexpected compact+clipped line: {clip_line}"
     );
 }
+
+#[test]
+fn c03_scenario_9_horizontal_bars_markdown_layout_badges() {
+    let fonts = default_latin_fonts();
+    let images = crate::images::ImageAssets::new();
+    let mut themes = standard_themes();
+    themes["light"]["chart"] = json!({
+        "fontRole": "sans",
+        "series": ["#2563eb", "#10b981"],
+        "actualColor": "#1e3a8a",
+        "forecastColor": "#93c5fd",
+        "positiveColor": "#166534",
+        "negativeColor": "#991b1b",
+        "mutedBarColor": "#a1a1a1",
+        "axisColor": "#64748b",
+        "gridColor": "#e2e8f0",
+        "labelColor": "#0f172a",
+        "mutedLabelColor": "#475569",
+        "forecastZoneFill": "#f1f5f9",
+        "legendCardFill": "#ffffff",
+        "legendCardBorder": "#cbd5e1",
+        "calloutFill": "#f8fafc",
+        "referenceLineColor": "#475569",
+        "markerHaloColor": "#ffffff",
+        "compactThresholds": { "narrowWidth": 280.0, "shortHeight": 180.0 },
+        "minPlotSize": { "width": 80.0, "height": 50.0 },
+        "typography": {
+            "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+            "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+        }
+    });
+
+    let spec = json!({
+        "metadata": { "title": "Horizontal Bars Layout Badges" },
+        "defaultPageSize": { "width": 460.0, "height": 280.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "hb-regular",
+                "root": {
+                    "type": "chart",
+                    "label": "hb-reg",
+                    "spec": {
+                        "type": "horizontalBars",
+                        "categories": ["North", "South"],
+                        "values": [40.0, 100.0],
+                        "highlightIndex": 1,
+                        "xLim": { "min": 0.0, "max": 100.0 }
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "ghb-compact-clipped",
+                "root": {
+                    "type": "box",
+                    "width": 240.0,
+                    "height": 220.0,
+                    "child": {
+                        "type": "chart",
+                        "label": "ghb-narrow-clip",
+                        "spec": {
+                            "type": "groupedHorizontalBars",
+                            "categories": ["A", "B"],
+                            "series": [
+                                { "name": "S1", "values": [50.0, 140.0] },
+                                { "name": "S2", "values": [30.0, 80.0] }
+                            ],
+                            "xLim": { "min": 0.0, "max": 100.0 }
+                        }
+                    }
+                }
+            }
+        ]
+    });
+
+    let compiled = compile_value(&spec, &fonts, &images);
+    assert!(
+        compiled.diagnostics().is_empty(),
+        "{:?}",
+        compiled.diagnostics()
+    );
+    let md = compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+
+    let reg_line = md
+        .lines()
+        .find(|l| l.contains("(`hb-reg`)"))
+        .expect("expected hb-reg line");
+    assert!(
+        reg_line.contains("| horizontalBars | plotBox: ")
+            && !reg_line.contains("| compact(")
+            && !reg_line.contains("| clipped"),
+        "unexpected hb line: {reg_line}"
+    );
+
+    let clip_line = md
+        .lines()
+        .find(|l| l.contains("(`ghb-narrow-clip`)"))
+        .expect("expected ghb-narrow-clip line");
+    assert!(
+        clip_line.contains("| groupedHorizontalBars | plotBox: ")
+            && clip_line.contains("| compact(narrow) | clipped"),
+        "unexpected ghb line: {clip_line}"
+    );
+}

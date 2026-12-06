@@ -28,6 +28,8 @@ import {
   grid,
   gridItem,
   groupedBars,
+  groupedHorizontalBars,
+  horizontalBars,
   hRule,
   hSpacer,
   image,
@@ -89,6 +91,10 @@ import type {
   ChartOptions,
   GroupedBarsOptions,
   GroupedBarsSpec,
+  GroupedHorizontalBarsOptions,
+  GroupedHorizontalBarsSpec,
+  HorizontalBarsOptions,
+  HorizontalBarsSpec,
   StackedTimelineBarsOptions,
   StackedTimelineBarsSpec,
   ChartSpec,
@@ -2108,6 +2114,182 @@ describe("S22 Scenario 2: exhibit() composition helper", () => {
     expectTypeOf(spec).toEqualTypeOf<VarianceBridgeSpec>();
     expectTypeOf<VarianceBridgeSpec>().toMatchTypeOf<ChartSpec>();
     expectTypeOf(varianceBridge).parameter(0).toEqualTypeOf<VarianceBridgeOptions>();
+  });
+});
+
+describe("C03 Scenario 10 (builders): horizontalBars and groupedHorizontalBars builders", () => {
+  it("constructs horizontalBars and groupedHorizontalBars with exact canonical key order, xLim shorthands, Maybe compaction, -0 -> 0, and f64 support", () => {
+    const rawCats = ["Alpha", "Beta", "Gamma"];
+    const rawVals = [1e100, -0, -25.5];
+    const hb = horizontalBars({
+      categories: rawCats,
+      values: rawVals,
+      highlightIndex: -0,
+      barColor: "#a1a1a1",
+      highlightColor: "accent",
+      barLabel: "Peers",
+      highlightLabel: "Focus",
+      axisLabel: "Revenue ($M)",
+      valueFmt: "${:,.1f}M",
+      xLim: [-5e99, 2e100],
+      showValues: true,
+      legendLoc: "top",
+      legendNcol: 2,
+      marks: [
+        false,
+        referenceLine(-0, { label: "Zero" }),
+        null,
+        callout({ categoryIndex: 0, value: 1e100, text: "Top" }),
+        undefined,
+      ],
+    });
+    rawCats.push("Mutated");
+    rawVals.push(999);
+
+    assertNoUndefinedOwnProperties(hb);
+    expect(Object.keys(hb)).toEqual([
+      "type",
+      "categories",
+      "values",
+      "highlightIndex",
+      "barColor",
+      "highlightColor",
+      "barLabel",
+      "highlightLabel",
+      "axisLabel",
+      "valueFmt",
+      "xLim",
+      "showValues",
+      "legendLoc",
+      "legendNcol",
+      "marks",
+    ]);
+    expect(hb.categories).toEqual(["Alpha", "Beta", "Gamma"]);
+    expect(hb.values).toEqual([1e100, 0, -25.5]);
+    expect(Object.is(hb.values[1], 0)).toBe(true);
+    expect(Object.is(hb.highlightIndex, 0)).toBe(true);
+    expect(hb.xLim).toEqual({ min: -5e99, max: 2e100 });
+    expect(hb.marks).toEqual([
+      { type: "referenceLine", value: 0, label: "Zero" },
+      { type: "callout", categoryIndex: 0, value: 1e100, text: "Top" },
+    ]);
+
+    const hbEmptyMarks = horizontalBars({
+      categories: ["A"],
+      values: [1],
+      xLim: { min: -0, max: 10 },
+      marks: [false, null, undefined],
+    });
+    expect(Object.hasOwn(hbEmptyMarks, "marks")).toBe(false);
+    expect(Object.is(hbEmptyMarks.xLim?.min, 0)).toBe(true);
+
+    const ghb = groupedHorizontalBars({
+      categories: ["Americas", "EMEA"],
+      series: [
+        barSeries("FY25", [1e100, -0], { color: "accent" }),
+        false,
+        null,
+        undefined,
+        barSeries("FY26", [2e100, 50]),
+      ],
+      axisLabel: "Share (%)",
+      valueFmt: "{:.0f}%",
+      xLim: [-0, 3e100],
+      showValues: false,
+      legendLoc: "bottom",
+      legendNcol: 2,
+      marks: [referenceLine(1.5e100)],
+    });
+    assertNoUndefinedOwnProperties(ghb);
+    expect(Object.keys(ghb)).toEqual([
+      "type",
+      "categories",
+      "series",
+      "axisLabel",
+      "valueFmt",
+      "xLim",
+      "showValues",
+      "legendLoc",
+      "legendNcol",
+      "marks",
+    ]);
+    expect(Object.is(ghb.series[0]?.values[1], 0)).toBe(true);
+    expect(Object.is(ghb.xLim?.min, 0)).toBe(true);
+    expect(ghb.xLim).toEqual({ min: 0, max: 3e100 });
+
+    const ghbEmptyMarks = groupedHorizontalBars({
+      categories: ["A"],
+      series: [barSeries("S", [1])],
+      marks: [],
+    });
+    expect(Object.hasOwn(ghbEmptyMarks, "marks")).toBe(false);
+
+    // Rejections with exact astPaths.
+    expect(
+      expectF10Error(
+        () => horizontalBars({ categories: ["A"], values: [1], highlightIndex: 1e39 }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("highlightIndex");
+    expect(
+      expectF10Error(
+        () => horizontalBars({ categories: ["A"], values: [Number.NaN] }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("values[0]");
+    const badTupleErr = expectF10Error(
+      () =>
+        Reflect.apply(horizontalBars, undefined, [{ categories: ["A"], values: [1], xLim: [0] }]),
+      "INVALID_VALUE",
+    );
+    expect(badTupleErr.astPath).toBe("xLim");
+    expect(badTupleErr.message).not.toContain("yLim");
+    expect(
+      expectF10Error(
+        () =>
+          horizontalBars({ categories: ["A"], values: [1], xLim: [0, Number.POSITIVE_INFINITY] }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("xLim.max");
+    expect(
+      expectF10Error(
+        () =>
+          groupedHorizontalBars({
+            categories: ["A"],
+            series: [{ name: "S", values: [Number.NEGATIVE_INFINITY] }],
+          }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("series[0].values[0]");
+    expect(
+      expectF10Error(
+        () =>
+          Reflect.apply(chart, undefined, [
+            { type: "horizontalBars", categories: ["A"], values: [1], xLim: [0, 10] },
+          ]),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("spec.xLim");
+
+    const sparseVals: number[] = [];
+    sparseVals[0] = 1;
+    sparseVals[2] = 3;
+    expect(
+      expectF10Error(
+        () => horizontalBars({ categories: ["A", "B", "C"], values: sparseVals }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("values[1]");
+
+    // Type-level parity with ChartSpec union.
+    expect(chart(hb, { label: "hb" })).toEqual({ type: "chart", spec: hb, label: "hb" });
+    expect(chart(ghb, { label: "ghb" })).toEqual({ type: "chart", spec: ghb, label: "ghb" });
+    expectTypeOf(hb).toEqualTypeOf<HorizontalBarsSpec>();
+    expectTypeOf(ghb).toEqualTypeOf<GroupedHorizontalBarsSpec>();
+    expectTypeOf<HorizontalBarsSpec>().toMatchTypeOf<ChartSpec>();
+    expectTypeOf<GroupedHorizontalBarsSpec>().toMatchTypeOf<ChartSpec>();
+    expectTypeOf(horizontalBars).parameter(0).toEqualTypeOf<HorizontalBarsOptions>();
+    expectTypeOf(groupedHorizontalBars).parameter(0).toEqualTypeOf<GroupedHorizontalBarsOptions>();
   });
 });
 

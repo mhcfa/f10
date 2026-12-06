@@ -14,6 +14,8 @@ import type {
   GridColumnTrackSpec,
   GridRowTrackSpec,
   GroupedBarsSpec,
+  GroupedHorizontalBarsSpec,
+  HorizontalBarsSpec,
   InlineSpec,
   LinearGradientFillSpec,
   LineSeriesSpec,
@@ -271,6 +273,26 @@ function nextWalkStep(
           return { astPath: formatPropertyPath(parentPath, key), ctx: "chartStepsArray" };
         }
         if (key === "yLim") {
+          return { astPath: formatPropertyPath(parentPath, key), ctx: "axisLimitsObj" };
+        }
+        if (key === "marks") {
+          return { astPath: formatPropertyPath(parentPath, key), ctx: "chartMarksArray" };
+        }
+      } else if (chartType === "horizontalBars") {
+        if (key === "values") {
+          return { astPath: formatPropertyPath(parentPath, key), ctx: "f64Array" };
+        }
+        if (key === "xLim") {
+          return { astPath: formatPropertyPath(parentPath, key), ctx: "axisLimitsObj" };
+        }
+        if (key === "marks") {
+          return { astPath: formatPropertyPath(parentPath, key), ctx: "chartMarksArray" };
+        }
+      } else if (chartType === "groupedHorizontalBars") {
+        if (key === "series") {
+          return { astPath: formatPropertyPath(parentPath, key), ctx: "chartSeriesArray" };
+        }
+        if (key === "xLim") {
           return { astPath: formatPropertyPath(parentPath, key), ctx: "axisLimitsObj" };
         }
         if (key === "marks") {
@@ -878,17 +900,25 @@ export function normalizeChartMark(
   }
 }
 
+function normalizeDenseValuesArray(
+  rawValues: readonly number[],
+  astPath: string,
+  seen: Set<object>,
+): readonly number[] {
+  const valuesPath = joinAstPath(astPath, "values");
+  assertArrayInput(rawValues, valuesPath);
+  return withCycleGuard(rawValues, valuesPath, seen, () =>
+    mapDense(rawValues, (val, idx) => normalizeDenseF64(val, `${valuesPath}[${idx}]`)),
+  );
+}
+
 export function normalizeBarSeries(
   series: BarSeriesSpec,
   astPath: string,
   seen: Set<object> = new Set(),
 ): BarSeriesSpec {
   return withObjectCycleGuard(series, astPath, seen, () => {
-    const valuesPath = joinAstPath(astPath, "values");
-    assertArrayInput(series.values, valuesPath);
-    const values = withCycleGuard(series.values, valuesPath, seen, () =>
-      mapDense(series.values, (val, idx) => normalizeDenseF64(val, `${valuesPath}[${idx}]`)),
-    );
+    const values = normalizeDenseValuesArray(series.values, astPath, seen);
     const out: {
       name: string;
       values: readonly number[];
@@ -980,6 +1010,24 @@ function assignChartAxisAndYLim<TLimits>(
   }
 }
 
+function assignChartAxisAndXLim<TLimits>(
+  out: { axisLabel?: string; valueFmt?: string; xLim?: AxisLimitsSpec },
+  spec: {
+    readonly axisLabel?: string;
+    readonly valueFmt?: string;
+    readonly xLim?: TLimits;
+  },
+  astPath: string,
+  seen: Set<object>,
+  normalizeXLim: AxisLimitsNormalizer<TLimits>,
+): void {
+  if (spec.axisLabel !== undefined) out.axisLabel = spec.axisLabel;
+  if (spec.valueFmt !== undefined) out.valueFmt = spec.valueFmt;
+  if (spec.xLim !== undefined) {
+    out.xLim = normalizeXLim(spec.xLim, joinAstPath(astPath, "xLim"), seen);
+  }
+}
+
 function assignChartLegendAndMarks(
   out: {
     legendLoc?: ChartLegendLoc;
@@ -1019,12 +1067,7 @@ export function normalizeTimelineBarsFields<TLimits>(
 ): TimelineBarsSpec {
   return withObjectCycleGuard(spec, astPath, seen, () => {
     const categories = normalizeCategoriesArray(spec.categories, astPath, seen);
-
-    const valuesPath = joinAstPath(astPath, "values");
-    assertArrayInput(spec.values, valuesPath);
-    const values = withCycleGuard(spec.values, valuesPath, seen, () =>
-      mapDense(spec.values, (val, idx) => normalizeDenseF64(val, `${valuesPath}[${idx}]`)),
-    );
+    const values = normalizeDenseValuesArray(spec.values, astPath, seen);
 
     const out: {
       type: "timelineBars";
@@ -1298,6 +1341,110 @@ export function normalizeVarianceBridgeSpec(
   return normalizeVarianceBridgeFields(spec, astPath, seen, normalizeAxisLimitsSpec);
 }
 
+export function normalizeHorizontalBarsFields<TLimits>(
+  spec: Omit<HorizontalBarsSpec, "type" | "xLim"> & { readonly xLim?: TLimits },
+  astPath: string,
+  seen: Set<object>,
+  normalizeXLim: AxisLimitsNormalizer<TLimits>,
+): HorizontalBarsSpec {
+  return withObjectCycleGuard(spec, astPath, seen, () => {
+    const categories = normalizeCategoriesArray(spec.categories, astPath, seen);
+    const values = normalizeDenseValuesArray(spec.values, astPath, seen);
+
+    const out: {
+      type: "horizontalBars";
+      categories: readonly string[];
+      values: readonly number[];
+      highlightIndex?: number;
+      barColor?: string;
+      highlightColor?: string;
+      barLabel?: string;
+      highlightLabel?: string;
+      axisLabel?: string;
+      valueFmt?: string;
+      xLim?: AxisLimitsSpec;
+      showValues?: boolean;
+      legendLoc?: ChartLegendLoc;
+      legendNcol?: number;
+      marks?: readonly ChartMarkSpec[];
+    } = {
+      type: "horizontalBars",
+      categories,
+      values,
+    };
+
+    if (spec.highlightIndex !== undefined) {
+      out.highlightIndex = normalizeFiniteNumber(
+        spec.highlightIndex,
+        joinAstPath(astPath, "highlightIndex"),
+      );
+    }
+    if (spec.barColor !== undefined) out.barColor = spec.barColor;
+    if (spec.highlightColor !== undefined) out.highlightColor = spec.highlightColor;
+    if (spec.barLabel !== undefined) out.barLabel = spec.barLabel;
+    if (spec.highlightLabel !== undefined) out.highlightLabel = spec.highlightLabel;
+    assignChartAxisAndXLim(out, spec, astPath, seen, normalizeXLim);
+    if (spec.showValues !== undefined) out.showValues = spec.showValues;
+    assignChartLegendAndMarks(out, spec, astPath, seen);
+    return out;
+  });
+}
+
+export function normalizeHorizontalBarsSpec(
+  spec: Omit<HorizontalBarsSpec, "type">,
+  astPath: string,
+  seen: Set<object> = new Set(),
+): HorizontalBarsSpec {
+  return normalizeHorizontalBarsFields(spec, astPath, seen, normalizeAxisLimitsSpec);
+}
+
+export function normalizeGroupedHorizontalBarsFields<TLimits>(
+  spec: Omit<GroupedHorizontalBarsSpec, "type" | "xLim"> & { readonly xLim?: TLimits },
+  astPath: string,
+  seen: Set<object>,
+  normalizeXLim: AxisLimitsNormalizer<TLimits>,
+): GroupedHorizontalBarsSpec {
+  return withObjectCycleGuard(spec, astPath, seen, () => {
+    const categories = normalizeCategoriesArray(spec.categories, astPath, seen);
+    const series = normalizeDenseObjectArray(
+      spec.series,
+      joinAstPath(astPath, "series"),
+      seen,
+      normalizeBarSeries,
+    );
+
+    const out: {
+      type: "groupedHorizontalBars";
+      categories: readonly string[];
+      series: readonly BarSeriesSpec[];
+      axisLabel?: string;
+      valueFmt?: string;
+      xLim?: AxisLimitsSpec;
+      showValues?: boolean;
+      legendLoc?: ChartLegendLoc;
+      legendNcol?: number;
+      marks?: readonly ChartMarkSpec[];
+    } = {
+      type: "groupedHorizontalBars",
+      categories,
+      series,
+    };
+
+    assignChartAxisAndXLim(out, spec, astPath, seen, normalizeXLim);
+    if (spec.showValues !== undefined) out.showValues = spec.showValues;
+    assignChartLegendAndMarks(out, spec, astPath, seen);
+    return out;
+  });
+}
+
+export function normalizeGroupedHorizontalBarsSpec(
+  spec: Omit<GroupedHorizontalBarsSpec, "type">,
+  astPath: string,
+  seen: Set<object> = new Set(),
+): GroupedHorizontalBarsSpec {
+  return normalizeGroupedHorizontalBarsFields(spec, astPath, seen, normalizeAxisLimitsSpec);
+}
+
 export function normalizeChartSpec(
   spec: ChartSpec,
   astPath: string,
@@ -1315,6 +1462,10 @@ export function normalizeChartSpec(
       return normalizeMultiScenarioLinesSpec(spec, astPath, seen);
     case "varianceBridge":
       return normalizeVarianceBridgeSpec(spec, astPath, seen);
+    case "horizontalBars":
+      return normalizeHorizontalBarsSpec(spec, astPath, seen);
+    case "groupedHorizontalBars":
+      return normalizeGroupedHorizontalBarsSpec(spec, astPath, seen);
     default:
       return assertNeverTag(spec, astPath);
   }

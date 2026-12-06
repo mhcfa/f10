@@ -345,6 +345,7 @@ pub fn render_variance_bridge(
         legend_ncol: spec.legend_ncol,
         top_pad,
         right_pad: Pt::ZERO,
+        left_pad: Pt::ZERO,
     };
 
     render_cartesian_frame_with_premeasured(

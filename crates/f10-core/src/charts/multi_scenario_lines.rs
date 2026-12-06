@@ -288,6 +288,7 @@ pub fn render_multi_scenario_lines(
         legend_ncol: spec.legend_ncol,
         top_pad,
         right_pad,
+        left_pad: Pt::ZERO,
     };
 
     render_cartesian_frame_with_premeasured(

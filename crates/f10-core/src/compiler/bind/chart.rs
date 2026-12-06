@@ -6,8 +6,9 @@ use indexmap::IndexMap;
 
 use crate::charts::{
     BarSeriesInput, CalloutMark, ChartMark, ChartRenderSpec, ChartTheme, GroupedBarsInput,
-    LineSeriesInput, MultiScenarioLinesInput, ReferenceLineMark, StackedTimelineBarsInput,
-    TimelineBarsInput, VarianceBridgeInput, VarianceBridgeStepInput,
+    GroupedHorizontalBarsInput, HorizontalBarsInput, LineSeriesInput, MultiScenarioLinesInput,
+    ReferenceLineMark, StackedTimelineBarsInput, TimelineBarsInput, VarianceBridgeInput,
+    VarianceBridgeStepInput,
 };
 use crate::compiler::bind::hydrate::{
     FontStackInterner, PathNode, resolve_color, resolve_optional_color,
@@ -335,6 +336,63 @@ pub(super) fn bind_chart(
                 show_values: vb.show_values,
                 legend_loc: vb.legend_loc,
                 legend_ncol: vb.legend_ncol,
+                marks,
+            })
+        }
+        ValidatedChartSpec::HorizontalBars(hb) => {
+            let bar_color = resolve_optional_color(
+                hb.bar_color.as_ref(),
+                theme_id,
+                &theme.colors,
+                spec_path.field("barColor"),
+            )?;
+            let highlight_color = resolve_optional_color(
+                hb.highlight_color.as_ref(),
+                theme_id,
+                &theme.colors,
+                spec_path.field("highlightColor"),
+            )?;
+            let marks =
+                bind_chart_marks(&hb.marks, theme_id, &theme.colors, spec_path.field("marks"))?;
+            ChartRenderSpec::HorizontalBars(HorizontalBarsInput {
+                categories: hb.categories.clone(),
+                values: hb.values.clone(),
+                highlight_index: hb.highlight_index,
+                bar_color,
+                highlight_color,
+                bar_label: hb.bar_label.clone(),
+                highlight_label: hb.highlight_label.clone(),
+                axis_label: hb.axis_label.clone(),
+                value_fmt: hb.value_fmt.clone(),
+                x_lim: hb.x_lim,
+                show_values: hb.show_values,
+                legend_loc: hb.legend_loc,
+                legend_ncol: hb.legend_ncol,
+                marks,
+            })
+        }
+        ValidatedChartSpec::GroupedHorizontalBars(ghb) => {
+            let series = bind_bar_series(
+                &ghb.series,
+                theme_id,
+                &theme.colors,
+                spec_path.field("series"),
+            )?;
+            let marks = bind_chart_marks(
+                &ghb.marks,
+                theme_id,
+                &theme.colors,
+                spec_path.field("marks"),
+            )?;
+            ChartRenderSpec::GroupedHorizontalBars(GroupedHorizontalBarsInput {
+                categories: ghb.categories.clone(),
+                series,
+                axis_label: ghb.axis_label.clone(),
+                value_fmt: ghb.value_fmt.clone(),
+                x_lim: ghb.x_lim,
+                show_values: ghb.show_values,
+                legend_loc: ghb.legend_loc,
+                legend_ncol: ghb.legend_ncol,
                 marks,
             })
         }

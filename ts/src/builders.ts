@@ -38,6 +38,8 @@ import type {
   GridRowTrackSpec,
   GridSpec,
   GroupedBarsSpec,
+  GroupedHorizontalBarsSpec,
+  HorizontalBarsSpec,
   ImageFit,
   ImageSpec,
   InlineSpec,
@@ -90,6 +92,8 @@ import {
   normalizeGridColumnTrack,
   normalizeGridRowTrack,
   normalizeGroupedBarsFields,
+  normalizeGroupedHorizontalBarsFields,
+  normalizeHorizontalBarsFields,
   normalizeInline,
   normalizeLinearGradient,
   normalizeLineSeries,
@@ -432,6 +436,35 @@ export interface VarianceBridgeOptions {
   readonly axisLabel?: string;
   readonly valueFmt?: string;
   readonly yLim?: AxisLimitsInput;
+  readonly showValues?: boolean;
+  readonly legendLoc?: ChartLegendLoc;
+  readonly legendNcol?: number;
+  readonly marks?: readonly Maybe<ChartMarkSpec>[];
+}
+
+export interface HorizontalBarsOptions {
+  readonly categories: readonly string[];
+  readonly values: readonly number[];
+  readonly highlightIndex?: number;
+  readonly barColor?: string;
+  readonly highlightColor?: string;
+  readonly barLabel?: string;
+  readonly highlightLabel?: string;
+  readonly axisLabel?: string;
+  readonly valueFmt?: string;
+  readonly xLim?: AxisLimitsInput;
+  readonly showValues?: boolean;
+  readonly legendLoc?: ChartLegendLoc;
+  readonly legendNcol?: number;
+  readonly marks?: readonly Maybe<ChartMarkSpec>[];
+}
+
+export interface GroupedHorizontalBarsOptions {
+  readonly categories: readonly string[];
+  readonly series: readonly Maybe<BarSeriesSpec>[];
+  readonly axisLabel?: string;
+  readonly valueFmt?: string;
+  readonly xLim?: AxisLimitsInput;
   readonly showValues?: boolean;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
@@ -1648,6 +1681,39 @@ export function varianceBridge(options: VarianceBridgeOptions): VarianceBridgeSp
     {
       ...options,
       steps: compactMaybe(options.steps),
+      marks: compactOptionalMarks(options.marks),
+    },
+    "",
+    new Set(),
+    normalizeAxisLimitsInput,
+  );
+}
+
+export function horizontalBars(options: HorizontalBarsOptions): HorizontalBarsSpec {
+  assertChartArrayInput(options.categories, "categories");
+  assertChartArrayInput(options.values, "values");
+
+  return normalizeHorizontalBarsFields(
+    {
+      ...options,
+      marks: compactOptionalMarks(options.marks),
+    },
+    "",
+    new Set(),
+    normalizeAxisLimitsInput,
+  );
+}
+
+export function groupedHorizontalBars(
+  options: GroupedHorizontalBarsOptions,
+): GroupedHorizontalBarsSpec {
+  assertChartArrayInput(options.categories, "categories");
+  assertChartArrayInput(options.series, "series");
+
+  return normalizeGroupedHorizontalBarsFields(
+    {
+      ...options,
+      series: compactMaybe(options.series),
       marks: compactOptionalMarks(options.marks),
     },
     "",

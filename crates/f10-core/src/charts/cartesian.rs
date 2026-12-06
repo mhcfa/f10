@@ -94,6 +94,7 @@ pub struct CartesianFrameSpec {
     pub legend_ncol: Option<NonZeroUsize>,
     pub top_pad: Pt,
     pub right_pad: Pt,
+    pub left_pad: Pt,
 }
 
 /// Solved Cartesian `plotBox`, resolved domain/ticks, compactness, and corner legend card bounds.
@@ -206,20 +207,29 @@ pub fn solve_plot_box(
     Ok(internal.solved)
 }
 
+/// Validates that an optional 0-based category index lies strictly below `category_count`.
+pub(crate) fn validate_optional_category_index(
+    field: &'static str,
+    index: Option<usize>,
+    category_count: usize,
+) -> Result<(), ChartError> {
+    if let Some(idx) = index
+        && idx >= category_count
+    {
+        return Err(ChartError::InvalidInput {
+            field,
+            message: format!("index {idx} out of range for {category_count} categories"),
+        });
+    }
+    Ok(())
+}
+
 /// Validates that an optional `forecast_start` index lies strictly below `category_count`.
 pub(crate) fn validate_forecast_start(
     forecast_start: Option<usize>,
     category_count: usize,
 ) -> Result<(), ChartError> {
-    if let Some(idx) = forecast_start
-        && idx >= category_count
-    {
-        return Err(ChartError::InvalidInput {
-            field: "forecast_start",
-            message: format!("index {idx} out of range for {category_count} categories"),
-        });
-    }
-    Ok(())
+    validate_optional_category_index("forecast_start", forecast_start, category_count)
 }
 
 /// Renders a standalone Cartesian frame (axes, gridlines, forecast zone, ticks, axis label, legend).
@@ -741,6 +751,7 @@ fn solve_plot_box_internal(
 
     let top_pad_f64 = f64::from(spec.top_pad.get());
     let right_pad_f64 = f64::from(spec.right_pad.get());
+    let left_pad_f64 = f64::from(spec.left_pad.get());
     let (margin_left, margin_right, margin_top, margin_bottom) = match spec.orientation {
         ChartOrientation::Vertical => {
             let axis_label_band = if active_axis_label.is_some() {
@@ -753,7 +764,7 @@ fn solve_plot_box_internal(
             let bottom = (spacing.tick_gap + cat_h).max(0.5 * value_tick_h)
                 + bottom_legend_h
                 + spacing.pad_outer;
-            let left = spacing.pad_outer + max_value_tick_w + spacing.tick_gap;
+            let left = spacing.pad_outer + max_value_tick_w + spacing.tick_gap + left_pad_f64;
             let right = spacing.pad_outer + right_pad_f64;
             (left, right, top, bottom)
         }
@@ -769,9 +780,9 @@ fn solve_plot_box_internal(
                 + axis_label_band
                 + bottom_legend_h
                 + spacing.pad_outer;
-            let left =
-                spacing.pad_outer + (max_cat_w + spacing.tick_gap).max(0.5 * first_value_tick_w);
-            let right = spacing.pad_outer + 0.5 * last_value_tick_w + right_pad_f64;
+            let left = spacing.pad_outer
+                + (max_cat_w + spacing.tick_gap + left_pad_f64).max(0.5 * first_value_tick_w);
+            let right = spacing.pad_outer + (0.5 * last_value_tick_w).max(right_pad_f64);
             (left, right, top, bottom)
         }
     };
@@ -848,6 +859,13 @@ fn validate_frame_spec(spec: &CartesianFrameSpec) -> Result<(), ChartError> {
         return Err(ChartError::Geometry(GeometryError {
             field: "right_pad",
             value: spec.right_pad.get(),
+            kind: GeometryErrorKind::Negative,
+        }));
+    }
+    if !spec.left_pad.is_non_negative() {
+        return Err(ChartError::Geometry(GeometryError {
+            field: "left_pad",
+            value: spec.left_pad.get(),
             kind: GeometryErrorKind::Negative,
         }));
     }
@@ -1162,11 +1180,12 @@ fn emit_axis_labels_and_ticks(
     let py = f64::from(plot_box.y().get());
     let pw = f64::from(plot_box.width().get());
     let bottom = py + f64::from(plot_box.height().get());
+    let left_pad_f64 = f64::from(env.spec.left_pad.get());
     let active_axis_label = env.spec.axis_label.as_deref();
 
     match env.spec.orientation {
         ChartOrientation::Vertical => {
-            let tick_x = pt_from_f64("tick.x", px - env.spacing.tick_gap)?;
+            let tick_x = pt_from_f64("tick.x", px - left_pad_f64 - env.spacing.tick_gap)?;
             for (idx, (&tick_val, label)) in env
                 .solved
                 .domain
@@ -1268,7 +1287,7 @@ fn emit_axis_labels_and_ticks(
                 )?;
             }
 
-            let cat_x = pt_from_f64("category.x", px - env.spacing.tick_gap)?;
+            let cat_x = pt_from_f64("category.x", px - left_pad_f64 - env.spacing.tick_gap)?;
             for (idx, cat) in env.spec.categories.iter().enumerate() {
                 if let Some(cy) = env.category_scale.center(idx) {
                     push_frame_text(

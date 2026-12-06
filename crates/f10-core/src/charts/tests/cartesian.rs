@@ -8,7 +8,7 @@ use crate::charts::{
 };
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::ValueFormatSpec;
-use crate::geometry::{Point, Pt, Rect};
+use crate::geometry::{GeometryError, GeometryErrorKind, Point, Pt, Rect};
 use crate::spec::StrokeStyle;
 use crate::text::{
     FontMeasurer, MeasuredText, MissingGlyph, TextMeasureStyle, TextShaper,
@@ -237,6 +237,7 @@ fn scenario_4_vertical_and_horizontal_plot_box_tnum_forecast_cliprect_legends_an
         legend_ncol: Some(NonZeroUsize::new(2).unwrap()),
         top_pad: Pt::ZERO,
         right_pad: pt(12.0),
+        left_pad: Pt::ZERO,
     };
     let horiz_out = render_cartesian_frame(&horiz_spec, viewport, &theme, &shaper).unwrap();
     assert!(horiz_out.diagnostics.is_empty());
@@ -727,6 +728,7 @@ fn regression_horizontal_left_tick_overhang_keeps_all_x_ticks_on_canvas() {
         legend_ncol: None,
         top_pad: Pt::ZERO,
         right_pad: Pt::ZERO,
+        left_pad: Pt::ZERO,
     };
 
     let solved = solve_plot_box(&spec, viewport, &theme, &shaper).unwrap();
@@ -857,4 +859,195 @@ fn regression_chart_too_small_floors_under_minimum_axis_instead_of_rounding_up_t
             .message
             .contains("below minimum 79.9x50pt")
     );
+}
+
+#[test]
+fn c03_scenario_1_left_pad_and_horizontal_margin_right_max() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let viewport = ChartViewport::new(pt(460.0), pt(240.0)).unwrap();
+    let pad_outer = 6.0_f64;
+    let tick_gap = 6.0_f64;
+    let families = ["Instrument Sans"];
+
+    let base_horiz = CartesianFrameSpec {
+        orientation: ChartOrientation::Horizontal,
+        categories: vec!["North America".to_owned(), "Europe".to_owned()],
+        domain_values: vec![-50.0, 100.0],
+        extra_domain_values: Vec::new(),
+        domain_mode: ValueDomainMode::ZeroAnchored,
+        explicit_lim: None,
+        band_padding: 0.34,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("${:,.2f}M").unwrap()),
+        forecast_start: None,
+        legend_entries: Vec::new(),
+        legend_loc: None,
+        legend_ncol: None,
+        top_pad: Pt::ZERO,
+        right_pad: Pt::ZERO,
+        left_pad: Pt::ZERO,
+    };
+
+    let solved_zero = solve_plot_box(&base_horiz, viewport, &theme, &shaper).unwrap();
+    let tick_size = solved_zero.resolved_viewport.typography.tick_size;
+    let cat_style = TextMeasureStyle {
+        families: &families,
+        size: tick_size,
+        weight: 400,
+        italic: false,
+        letter_spacing: Pt::ZERO,
+        tnum: false,
+    };
+    let val_style = TextMeasureStyle {
+        tnum: true,
+        ..cat_style
+    };
+    let max_cat_w = base_horiz
+        .categories
+        .iter()
+        .map(|c| f64::from(shaper.measure_text(c, &cat_style).width.get()))
+        .fold(0.0_f64, f64::max);
+    let first_tick_w = f64::from(
+        shaper
+            .measure_text(&solved_zero.formatted_ticks[0], &val_style)
+            .width
+            .get(),
+    );
+    let last_tick_w = f64::from(
+        shaper
+            .measure_text(solved_zero.formatted_ticks.last().unwrap(), &val_style)
+            .width
+            .get(),
+    );
+
+    // 1. Positive left_pad shifts plot_box.x and keeps category labels at plot_box.x - left_pad - tick_gap.
+    //    Small right_pad (< 0.5 * last_value_tick_w) does NOT shrink width further (`.max()`, not additive).
+    let small_right = (0.25 * last_tick_w) as f32;
+    let mut padded_small = base_horiz.clone();
+    padded_small.left_pad = pt(28.0);
+    padded_small.right_pad = pt(small_right);
+    let solved_small = solve_plot_box(&padded_small, viewport, &theme, &shaper).unwrap();
+    let expected_left = pad_outer + (max_cat_w + tick_gap + 28.0).max(0.5 * first_tick_w);
+    let expected_right_small = pad_outer + (0.5 * last_tick_w).max(f64::from(small_right));
+    let expected_width_small =
+        f64::from(viewport.width().get()) - expected_left - expected_right_small;
+    assert!(
+        (f64::from(solved_small.plot_box.x().get()) - expected_left).abs() < 1e-3,
+        "plot_box.x {} != expected {expected_left}",
+        solved_small.plot_box.x().get()
+    );
+    assert!(
+        (f64::from(solved_small.plot_box.width().get()) - expected_width_small).abs() < 1e-3,
+        "plot_box.width {} != expected {expected_width_small} (margin_right must use .max, not additive)",
+        solved_small.plot_box.width().get()
+    );
+    let out_small = render_cartesian_frame(&padded_small, viewport, &theme, &shaper).unwrap();
+    let cat_positions: Vec<f64> = out_small
+        .scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Text(t) if !t.tnum => Some(f64::from(t.position.x.get())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cat_positions.len(), 2);
+    let expected_cat_x = f64::from(solved_small.plot_box.x().get()) - 28.0 - tick_gap;
+    for cx in cat_positions {
+        assert!((cx - expected_cat_x).abs() < 1e-3);
+    }
+
+    // 2. Large right_pad (> 0.5 * last_value_tick_w) dominates margin_right via `.max()`.
+    let large_right = (last_tick_w + 24.0) as f32;
+    let mut padded_large = padded_small.clone();
+    padded_large.right_pad = pt(large_right);
+    let solved_large = solve_plot_box(&padded_large, viewport, &theme, &shaper).unwrap();
+    let expected_right_large = pad_outer + f64::from(large_right);
+    let expected_width_large =
+        f64::from(viewport.width().get()) - expected_left - expected_right_large;
+    assert!(
+        (f64::from(solved_large.plot_box.width().get()) - expected_width_large).abs() < 1e-3,
+        "plot_box.width {} != expected {expected_width_large}",
+        solved_large.plot_box.width().get()
+    );
+
+    // 3. When 0.5 * first_value_tick_w exceeds max_cat_w + tick_gap + left_pad, plot_box.x uses the max
+    //    while category labels still anchor at plot_box.x - left_pad - tick_gap.
+    let mut wide_tick_horiz = base_horiz.clone();
+    wide_tick_horiz.categories = vec!["A".to_owned(), "B".to_owned()];
+    wide_tick_horiz.domain_values = vec![-1_234_567.0, 1_234_567.0];
+    wide_tick_horiz.left_pad = pt(4.0);
+    let solved_wide = solve_plot_box(&wide_tick_horiz, viewport, &theme, &shaper).unwrap();
+    let wide_first_tick_w = f64::from(
+        shaper
+            .measure_text(&solved_wide.formatted_ticks[0], &val_style)
+            .width
+            .get(),
+    );
+    let wide_cat_w = f64::from(shaper.measure_text("A", &cat_style).width.get());
+    assert!(0.5 * wide_first_tick_w > wide_cat_w + tick_gap + 4.0);
+    assert!(
+        (f64::from(solved_wide.plot_box.x().get()) - (pad_outer + 0.5 * wide_first_tick_w)).abs()
+            < 1e-3
+    );
+    let out_wide = render_cartesian_frame(&wide_tick_horiz, viewport, &theme, &shaper).unwrap();
+    let wide_cat_xs: Vec<f64> = out_wide
+        .scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Text(t) if !t.tnum => Some(f64::from(t.position.x.get())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(wide_cat_xs.len(), 2);
+    let expected_wide_cat_x = f64::from(solved_wide.plot_box.x().get()) - 4.0 - tick_gap;
+    for cx in wide_cat_xs {
+        assert!(
+            (cx - expected_wide_cat_x).abs() < 1e-3,
+            "wide-tick category x {cx} != expected {expected_wide_cat_x}"
+        );
+    }
+
+    // 4. Vertical orientation: left_pad shifts plot_box.x and tick_x identically; left_pad == 0 is unchanged.
+    let vert_zero = base_vertical_spec();
+    let mut vert_padded = vert_zero.clone();
+    vert_padded.left_pad = pt(18.0);
+    let solved_vz = solve_plot_box(&vert_zero, viewport, &theme, &shaper).unwrap();
+    let solved_vp = solve_plot_box(&vert_padded, viewport, &theme, &shaper).unwrap();
+    assert!(
+        (f64::from(solved_vp.plot_box.x().get())
+            - (f64::from(solved_vz.plot_box.x().get()) + 18.0))
+            .abs()
+            < 1e-3
+    );
+    assert!(
+        (f64::from(solved_vp.plot_box.width().get())
+            - (f64::from(solved_vz.plot_box.width().get()) - 18.0))
+            .abs()
+            < 1e-3
+    );
+    let out_vp = render_cartesian_frame(&vert_padded, viewport, &theme, &shaper).unwrap();
+    let expected_tick_x = f64::from(solved_vp.plot_box.x().get()) - 18.0 - tick_gap;
+    for prim in &out_vp.scene.primitives {
+        if let ChartPrimitive::Text(t) = prim
+            && t.tnum
+        {
+            assert!((f64::from(t.position.x.get()) - expected_tick_x).abs() < 1e-3);
+        }
+    }
+
+    // 5. Negative left_pad fails with ChartError::Geometry { field: "left_pad", kind: Negative }.
+    let mut bad_left = base_horiz;
+    bad_left.left_pad = pt(-2.0);
+    assert!(matches!(
+        solve_plot_box(&bad_left, viewport, &theme, &shaper),
+        Err(ChartError::Geometry(GeometryError {
+            field: "left_pad",
+            kind: GeometryErrorKind::Negative,
+            ..
+        }))
+    ));
 }

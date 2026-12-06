@@ -3,6 +3,8 @@
 
 mod cartesian;
 mod grouped_bars;
+mod grouped_horizontal_bars;
+mod horizontal_bars;
 mod marks;
 mod multi_scenario_lines;
 mod stacked_timeline_bars;
@@ -135,6 +137,7 @@ fn base_vertical_spec() -> CartesianFrameSpec {
         legend_ncol: None,
         top_pad: Pt::ZERO,
         right_pad: Pt::ZERO,
+        left_pad: Pt::ZERO,
     }
 }
 

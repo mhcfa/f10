@@ -14,9 +14,9 @@ pub use chart::{
     AxisLimitsSpec, BarSeriesSpec, BridgeStepKind, CalloutMarkSpec, ChartCompactThresholdsSpec,
     ChartLegendLoc, ChartMarkSpec, ChartMarkerShape, ChartMinPlotSizeSpec, ChartNodeSpec,
     ChartSpec, ChartThemeSpec, ChartTypographyScaleSpec, ChartTypographySpec, EndLabelMode,
-    GroupedBarsSpec, LineSeriesSpec, MultiScenarioLinesSpec, ReferenceLineMarkSpec, SeriesMarker,
-    StackedTimelineBarsSpec, TimelineBarsSpec, ValueDomainMode, VarianceBridgeSpec,
-    VarianceBridgeStepSpec,
+    GroupedBarsSpec, GroupedHorizontalBarsSpec, HorizontalBarsSpec, LineSeriesSpec,
+    MultiScenarioLinesSpec, ReferenceLineMarkSpec, SeriesMarker, StackedTimelineBarsSpec,
+    TimelineBarsSpec, ValueDomainMode, VarianceBridgeSpec, VarianceBridgeStepSpec,
 };
 pub use color::{ColorSpec, FillSpec, GradientPointSpec, GradientStopSpec, Rgba};
 pub use id::{AssetKey, ColorId, FontRoleId, PageId, TableStyleId, TextStyleId, ThemeId};
@@ -106,12 +106,13 @@ mod tests {
         ChartTypographyScaleSpec, ChartTypographySpec, ColorId, Direction, DocumentMetadata,
         DocumentSpec, EdgesSpec, EndLabelMode, FillSpec, FlexItemSpec, FontRoleId,
         GradientPointSpec, GradientStopSpec, GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec,
-        GridSpec, GroupedBarsSpec, ImageFit, ImageSpec, InlineSpec, Justify, LayerItemSpec,
-        LayerSpec, LineSeriesSpec, ListItemSpec, ListMarkerSpec, ListSpec, MultiScenarioLinesSpec,
-        NodeSpec, PageEntrySpec, PageId, PageSizeSpec, PageSpec, ReferenceLineMarkSpec, RowSpec,
-        RuleSpec, SeriesMarker, SlotSizeSpec, SpanStyleSpec, StackSpec, StackedTimelineBarsSpec,
-        StrokeSideSpec, StrokeStyle, TextAlign, TextSpec, TextStyleId, TextStyleSpec, ThemeId,
-        ThemeSpec, TimelineBarsSpec, ValueDomainMode, VarianceBridgeSpec, VarianceBridgeStepSpec,
+        GridSpec, GroupedBarsSpec, GroupedHorizontalBarsSpec, HorizontalBarsSpec, ImageFit,
+        ImageSpec, InlineSpec, Justify, LayerItemSpec, LayerSpec, LineSeriesSpec, ListItemSpec,
+        ListMarkerSpec, ListSpec, MultiScenarioLinesSpec, NodeSpec, PageEntrySpec, PageId,
+        PageSizeSpec, PageSpec, ReferenceLineMarkSpec, RowSpec, RuleSpec, SeriesMarker,
+        SlotSizeSpec, SpanStyleSpec, StackSpec, StackedTimelineBarsSpec, StrokeSideSpec,
+        StrokeStyle, TextAlign, TextSpec, TextStyleId, TextStyleSpec, ThemeId, ThemeSpec,
+        TimelineBarsSpec, ValueDomainMode, VarianceBridgeSpec, VarianceBridgeStepSpec,
     };
 
     fn minimal_document_json() -> Value {
@@ -2126,5 +2127,162 @@ mod tests {
             }))
             .is_err()
         );
+    }
+
+    #[test]
+    fn c03_scenario_8_horizontal_bars_and_grouped_horizontal_bars_serde() {
+        let full_hb = json!({
+            "type": "horizontalBars",
+            "categories": ["Alpha", "Beta", "Gamma"],
+            "values": [100.0, -25.5, 60.0],
+            "highlightIndex": 0,
+            "barColor": "#a1a1a1",
+            "highlightColor": "accent",
+            "barLabel": "Peers",
+            "highlightLabel": "Target",
+            "axisLabel": "Revenue ($M)",
+            "valueFmt": "${:,.1f}M",
+            "xLim": { "min": -50.0, "max": 120.0 },
+            "showValues": false,
+            "legendLoc": "bottom",
+            "legendNcol": 2,
+            "marks": [
+                { "type": "referenceLine", "value": 50.0, "label": "Median" },
+                { "type": "callout", "categoryIndex": 0, "value": 100.0, "text": "Leader" }
+            ]
+        });
+        let parsed_hb: ChartSpec = serde_json::from_value(full_hb).unwrap();
+        let ChartSpec::HorizontalBars(hb) = &parsed_hb else {
+            panic!("expected ChartSpec::HorizontalBars");
+        };
+        assert_eq!(hb.highlight_index, Some(0));
+        assert_eq!(
+            hb.x_lim,
+            Some(AxisLimitsSpec {
+                min: -50.0,
+                max: 120.0
+            })
+        );
+        assert!(!hb.show_values);
+        assert_eq!(hb.marks.len(), 2);
+        let ser_hb = serde_json::to_string(&parsed_hb).unwrap();
+        assert!(ser_hb.contains("\"type\":\"horizontalBars\""));
+        assert_eq!(
+            serde_json::from_str::<ChartSpec>(&ser_hb).unwrap(),
+            parsed_hb
+        );
+
+        let min_hb: ChartSpec = serde_json::from_value(json!({
+            "type": "horizontalBars",
+            "categories": ["A"],
+            "values": [10.0]
+        }))
+        .unwrap();
+        let ChartSpec::HorizontalBars(hb_min) = &min_hb else {
+            panic!("expected HorizontalBars");
+        };
+        assert!(hb_min.show_values);
+        assert!(hb_min.marks.is_empty());
+        let min_hb_json = serde_json::to_string(&min_hb).unwrap();
+        assert!(min_hb_json.contains("\"showValues\":true"));
+        for omitted in [
+            "\"highlightIndex\"",
+            "\"barColor\"",
+            "\"highlightColor\"",
+            "\"barLabel\"",
+            "\"highlightLabel\"",
+            "\"axisLabel\"",
+            "\"valueFmt\"",
+            "\"xLim\"",
+            "\"legendLoc\"",
+            "\"legendNcol\"",
+            "\"marks\"",
+        ] {
+            assert!(!min_hb_json.contains(omitted), "expected {omitted} omitted");
+        }
+
+        for bad_hb in [
+            json!({ "categories": ["A"], "values": [1.0], "yLim": { "min": 0.0, "max": 10.0 } }),
+            json!({ "categories": ["A"], "values": [1.0], "forecastStart": 0 }),
+            json!({ "categories": ["A"], "values": [1.0], "extra": true }),
+            json!({ "categories": ["A"], "values": [1.0], "highlightIndex": -1 }),
+            json!({ "categories": ["A"], "values": [1.0], "highlightIndex": 5_000_000_000_u64 }),
+            json!({ "categories": ["A"] }),
+        ] {
+            assert!(
+                serde_json::from_value::<HorizontalBarsSpec>(bad_hb.clone()).is_err(),
+                "expected HorizontalBarsSpec rejection for {bad_hb}"
+            );
+        }
+
+        let full_ghb = json!({
+            "type": "groupedHorizontalBars",
+            "categories": ["Americas", "EMEA"],
+            "series": [
+                { "name": "FY25", "values": [40.0, 30.0], "color": "accent" },
+                { "name": "FY26", "values": [55.0, 42.0] }
+            ],
+            "axisLabel": "Share (%)",
+            "valueFmt": "{:.0f}%",
+            "xLim": { "min": 0.0, "max": 80.0 },
+            "showValues": true,
+            "legendLoc": "top",
+            "legendNcol": 2,
+            "marks": [
+                { "type": "referenceLine", "value": 50.0, "label": "Half" }
+            ]
+        });
+        let parsed_ghb: ChartSpec = serde_json::from_value(full_ghb).unwrap();
+        let ChartSpec::GroupedHorizontalBars(ghb) = &parsed_ghb else {
+            panic!("expected ChartSpec::GroupedHorizontalBars");
+        };
+        assert_eq!(ghb.series.len(), 2);
+        assert_eq!(
+            ghb.x_lim,
+            Some(AxisLimitsSpec {
+                min: 0.0,
+                max: 80.0
+            })
+        );
+        let ser_ghb = serde_json::to_string(&parsed_ghb).unwrap();
+        assert!(ser_ghb.contains("\"type\":\"groupedHorizontalBars\""));
+        assert_eq!(
+            serde_json::from_str::<ChartSpec>(&ser_ghb).unwrap(),
+            parsed_ghb
+        );
+
+        let min_ghb: ChartSpec = serde_json::from_value(json!({
+            "type": "groupedHorizontalBars",
+            "categories": ["A"],
+            "series": [{ "name": "S", "values": [1.0] }]
+        }))
+        .unwrap();
+        let min_ghb_json = serde_json::to_string(&min_ghb).unwrap();
+        assert!(min_ghb_json.contains("\"showValues\":true"));
+        for omitted in [
+            "\"axisLabel\"",
+            "\"valueFmt\"",
+            "\"xLim\"",
+            "\"legendLoc\"",
+            "\"legendNcol\"",
+            "\"marks\"",
+        ] {
+            assert!(
+                !min_ghb_json.contains(omitted),
+                "expected {omitted} omitted"
+            );
+        }
+
+        for bad_ghb in [
+            json!({ "categories": ["A"], "series": [{ "name": "S", "values": [1.0] }], "yLim": { "min": 0.0, "max": 5.0 } }),
+            json!({ "categories": ["A"], "series": [{ "name": "S", "values": [1.0] }], "forecastStart": 0 }),
+            json!({ "categories": ["A"], "series": [{ "name": "S", "values": [1.0] }], "highlightIndex": 0 }),
+            json!({ "categories": ["A"], "series": [{ "name": "S", "values": [1.0] }], "extra": 1 }),
+        ] {
+            assert!(
+                serde_json::from_value::<GroupedHorizontalBarsSpec>(bad_ghb.clone()).is_err(),
+                "expected GroupedHorizontalBarsSpec rejection for {bad_ghb}"
+            );
+        }
     }
 }

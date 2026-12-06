@@ -773,3 +773,144 @@ fn c02_scenario_8_variance_bridge_lexical_theme_scoping_and_new_theme_slots() {
     };
     assert_eq!(d_co.color, Some(rgba(0x22, 0xc5, 0x5e, 0xff)));
 }
+
+#[test]
+fn c03_scenario_8_horizontal_bars_and_grouped_horizontal_bars_lexical_theme_binding() {
+    use std::sync::Arc;
+
+    use crate::charts::{ChartMark, ChartRenderSpec};
+
+    let fonts = default_latin_fonts();
+    let mut doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "root": {
+                "type": "stack",
+                "children": [
+                    {
+                        "node": {
+                            "type": "chart",
+                            "label": "light-hb",
+                            "spec": {
+                                "type": "horizontalBars",
+                                "categories": ["A", "B"],
+                                "values": [40.0, 80.0],
+                                "highlightIndex": 1,
+                                "barColor": "lightOnly",
+                                "highlightColor": "accent",
+                                "barLabel": "Peers",
+                                "highlightLabel": "Focus",
+                                "marks": [
+                                    { "type": "referenceLine", "value": 60.0, "color": "lightOnly" }
+                                ]
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "theme": "dark",
+                            "child": {
+                                "type": "chart",
+                                "label": "dark-ghb",
+                                "spec": {
+                                    "type": "groupedHorizontalBars",
+                                    "categories": ["X", "Y"],
+                                    "series": [
+                                        { "name": "S1", "values": [10.0, 20.0], "color": "darkOnly" },
+                                        { "name": "S2", "values": [30.0, 40.0] }
+                                    ],
+                                    "showValues": false,
+                                    "marks": [
+                                        { "type": "callout", "categoryIndex": 0, "value": 10.0, "text": "Note", "color": "darkOnly" }
+                                    ]
+                                }
+                            }
+                        }
+                    }
+                ]
+            }
+        }
+    ]));
+    let chart_light = json!({
+        "fontRole": "sans",
+        "series": ["accent", "lightOnly"],
+        "actualColor": "accent",
+        "forecastColor": "#93c5fd",
+        "positiveColor": "#166534",
+        "negativeColor": "#991b1b",
+        "mutedBarColor": "#a1a1a1",
+        "axisColor": "border",
+        "gridColor": "border",
+        "labelColor": "ink",
+        "mutedLabelColor": "#64748b",
+        "forecastZoneFill": "#f1f5f9",
+        "legendCardFill": "#ffffff",
+        "legendCardBorder": "border",
+        "calloutFill": "bg",
+        "referenceLineColor": "#64748b",
+        "markerHaloColor": "bg",
+        "compactThresholds": { "narrowWidth": 280.0, "shortHeight": 180.0 },
+        "minPlotSize": { "width": 70.0, "height": 45.0 },
+        "typography": {
+            "regular": { "tickSize": 8.0, "axisLabelSize": 8.5, "valueSize": 8.0, "legendSize": 8.0 },
+            "compact": { "tickSize": 6.5, "axisLabelSize": 7.0, "valueSize": 6.5, "legendSize": 6.5 }
+        }
+    });
+    let mut chart_dark = chart_light.clone();
+    chart_dark["series"] = json!(["darkOnly", "ink"]);
+    chart_dark["actualColor"] = json!("ink");
+    chart_dark["mutedBarColor"] = json!("#525252");
+    doc["themes"]["light"]["chart"] = chart_light;
+    doc["themes"]["dark"]["chart"] = chart_dark;
+
+    let bound = bind_value(&doc, &fonts).unwrap();
+
+    let BoundNode::Chart(light_chart) = &bound.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected light chart at node 1");
+    };
+    assert!(Arc::ptr_eq(
+        &light_chart.theme,
+        bound.themes["light"].chart.as_ref().unwrap()
+    ));
+    assert_eq!(light_chart.theme.actual_color, rgba(0x25, 0x63, 0xeb, 0xff));
+    assert_eq!(
+        light_chart.theme.muted_bar_color,
+        rgba(0xa1, 0xa1, 0xa1, 0xff)
+    );
+    assert_eq!(light_chart.spec.preset_name(), "horizontalBars");
+    let ChartRenderSpec::HorizontalBars(ref hb) = light_chart.spec else {
+        panic!("expected HorizontalBars");
+    };
+    assert_eq!(hb.highlight_index, Some(1));
+    assert_eq!(hb.bar_color, Some(rgba(0xe5, 0xe7, 0xeb, 0xff)));
+    assert_eq!(hb.highlight_color, Some(rgba(0x25, 0x63, 0xeb, 0xff)));
+    assert!(matches!(
+        hb.marks[0],
+        ChartMark::ReferenceLine(ref rl) if rl.color == Some(rgba(0xe5, 0xe7, 0xeb, 0xff))
+    ));
+
+    let BoundNode::Chart(dark_chart) = &bound.node(NodeId::new(3)).unwrap().kind else {
+        panic!("expected dark chart at node 3");
+    };
+    assert!(Arc::ptr_eq(
+        &dark_chart.theme,
+        bound.themes["dark"].chart.as_ref().unwrap()
+    ));
+    assert_eq!(
+        dark_chart.theme.muted_bar_color,
+        rgba(0x52, 0x52, 0x52, 0xff)
+    );
+    assert_eq!(dark_chart.theme.series[0], rgba(0x22, 0xc5, 0x5e, 0xff));
+    assert_eq!(dark_chart.spec.preset_name(), "groupedHorizontalBars");
+    let ChartRenderSpec::GroupedHorizontalBars(ref ghb) = dark_chart.spec else {
+        panic!("expected GroupedHorizontalBars");
+    };
+    assert!(!ghb.show_values);
+    assert_eq!(ghb.series[0].color, Some(rgba(0x22, 0xc5, 0x5e, 0xff)));
+    assert_eq!(ghb.series[1].color, None);
+    assert!(matches!(
+        ghb.marks[0],
+        ChartMark::Callout(ref co) if co.color == Some(rgba(0x22, 0xc5, 0x5e, 0xff))
+    ));
+}

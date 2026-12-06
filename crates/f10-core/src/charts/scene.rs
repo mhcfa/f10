@@ -159,7 +159,7 @@ pub enum ChartCompactMode {
     NarrowAndShort,
 }
 
-/// Explicit `yLim` value-axis clipping state for rendered chart geometry.
+/// Explicit `yLim` / `xLim` value-axis clipping state for rendered chart geometry.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum ChartClipState {
     #[default]

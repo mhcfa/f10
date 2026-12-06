@@ -23,7 +23,8 @@ pub(crate) use self::scoring::{
     score_label_slot,
 };
 
-/// Bound value-axis horizontal reference-line overlay mark.
+/// Bound value-axis reference-line overlay mark (horizontal on vertical charts, vertical on
+/// horizontal charts).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReferenceLineMark {
     pub value: f64,
@@ -32,7 +33,8 @@ pub struct ReferenceLineMark {
     pub line_style: Option<StrokeStyle>,
 }
 
-/// Bound targeted point callout overlay mark anchored at `(category_index, value)`.
+/// Bound targeted point callout overlay mark anchored at `(category_index, value)` on vertical
+/// charts and transposed to `(value, category_index)` on horizontal charts.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CalloutMark {
     pub category_index: usize,

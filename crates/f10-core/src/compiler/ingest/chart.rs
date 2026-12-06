@@ -21,8 +21,9 @@ use crate::format::{FormatError, ValueFormatSpec};
 use crate::spec::{
     AxisLimitsSpec, BarSeriesSpec, BridgeStepKind, ChartLegendLoc, ChartMarkSpec, ChartNodeSpec,
     ChartSpec, ChartThemeSpec, ChartTypographyScaleSpec, ColorId, ColorSpec, EndLabelMode,
-    FontRoleId, GroupedBarsSpec, MultiScenarioLinesSpec, Rgba, SeriesMarker,
-    StackedTimelineBarsSpec, StrokeStyle, ThemeId, TimelineBarsSpec, VarianceBridgeSpec,
+    FontRoleId, GroupedBarsSpec, GroupedHorizontalBarsSpec, HorizontalBarsSpec,
+    MultiScenarioLinesSpec, Rgba, SeriesMarker, StackedTimelineBarsSpec, StrokeStyle, ThemeId,
+    TimelineBarsSpec, VarianceBridgeSpec,
 };
 
 /// Validated Pass 1 chart theme (`ThemeSpec.chart`).
@@ -50,7 +51,8 @@ pub(crate) struct ValidatedChartTheme {
     pub typography: ChartTypography,
 }
 
-/// Validated Pass 1 horizontal reference-line overlay mark.
+/// Validated Pass 1 value-axis reference-line overlay mark (horizontal on vertical charts,
+/// vertical on horizontal charts).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ValidatedReferenceLineMark {
     pub value: f64,
@@ -75,7 +77,8 @@ pub(crate) enum ValidatedChartMark {
     Callout(ValidatedCalloutMark),
 }
 
-/// Validated Pass 1 dense bar series inside `ValidatedStackedTimelineBars` and `ValidatedGroupedBars`.
+/// Validated Pass 1 dense bar series inside `ValidatedStackedTimelineBars`, `ValidatedGroupedBars`,
+/// and `ValidatedGroupedHorizontalBars`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ValidatedBarSeries {
     pub name: String,
@@ -184,6 +187,39 @@ pub(crate) struct ValidatedVarianceBridge {
     pub marks: Vec<ValidatedChartMark>,
 }
 
+/// Validated Pass 1 `horizontalBars` preset specification.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedHorizontalBars {
+    pub categories: Vec<String>,
+    pub values: Vec<f64>,
+    pub highlight_index: Option<usize>,
+    pub bar_color: Option<ColorSpec>,
+    pub highlight_color: Option<ColorSpec>,
+    pub bar_label: Option<String>,
+    pub highlight_label: Option<String>,
+    pub axis_label: Option<String>,
+    pub value_fmt: Option<ValueFormatSpec>,
+    pub x_lim: Option<(f64, f64)>,
+    pub show_values: bool,
+    pub legend_loc: Option<ChartLegendLoc>,
+    pub legend_ncol: Option<NonZeroUsize>,
+    pub marks: Vec<ValidatedChartMark>,
+}
+
+/// Validated Pass 1 `groupedHorizontalBars` preset specification.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedGroupedHorizontalBars {
+    pub categories: Vec<String>,
+    pub series: Vec<ValidatedBarSeries>,
+    pub axis_label: Option<String>,
+    pub value_fmt: Option<ValueFormatSpec>,
+    pub x_lim: Option<(f64, f64)>,
+    pub show_values: bool,
+    pub legend_loc: Option<ChartLegendLoc>,
+    pub legend_ncol: Option<NonZeroUsize>,
+    pub marks: Vec<ValidatedChartMark>,
+}
+
 /// Validated Pass 1 chart preset union.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ValidatedChartSpec {
@@ -192,6 +228,8 @@ pub(crate) enum ValidatedChartSpec {
     GroupedBars(ValidatedGroupedBars),
     MultiScenarioLines(ValidatedMultiScenarioLines),
     VarianceBridge(ValidatedVarianceBridge),
+    HorizontalBars(ValidatedHorizontalBars),
+    GroupedHorizontalBars(ValidatedGroupedHorizontalBars),
 }
 
 /// Validated Pass 1 `chart` leaf node payload.
@@ -431,6 +469,12 @@ pub(super) fn validate_chart(
         ChartSpec::VarianceBridge(vb) => ValidatedChartSpec::VarianceBridge(
             validate_variance_bridge(vb, &spec_path, active_theme)?,
         ),
+        ChartSpec::HorizontalBars(hb) => ValidatedChartSpec::HorizontalBars(
+            validate_horizontal_bars(hb, &spec_path, active_theme)?,
+        ),
+        ChartSpec::GroupedHorizontalBars(ghb) => ValidatedChartSpec::GroupedHorizontalBars(
+            validate_grouped_horizontal_bars(ghb, &spec_path, active_theme)?,
+        ),
     };
 
     Ok((label, ValidatedChart { spec }))
@@ -444,23 +488,19 @@ fn validate_timeline_bars(
     validate_categories_list(&spec.categories, "timelineBars", spec_path)?;
 
     let values_path = format!("{spec_path}.values");
-    if spec.values.len() != spec.categories.len() {
-        return Err(F10Error::InvalidChart {
-            ast_path: values_path,
-            reason: format!(
-                "timelineBars `values` length ({}) must match `categories` length ({})",
-                spec.values.len(),
-                spec.categories.len()
-            ),
-        });
-    }
-    let mut values = Vec::with_capacity(spec.values.len());
-    for (idx, &val) in spec.values.iter().enumerate() {
-        values.push(validate_finite_f64(val, &format!("{values_path}[{idx}]"))?);
-    }
+    let values = validate_single_series_values(
+        &spec.values,
+        spec.categories.len(),
+        "timelineBars",
+        &values_path,
+    )?;
 
-    let forecast_start =
-        validate_forecast_start(spec.forecast_start, spec.categories.len(), spec_path)?;
+    let forecast_start = validate_category_index(
+        spec.forecast_start,
+        spec.categories.len(),
+        "forecastStart",
+        spec_path,
+    )?;
 
     let actual_color = validate_optional_color_spec(
         spec.actual_color.as_deref(),
@@ -491,22 +531,12 @@ fn validate_timeline_bars(
         &format!("{spec_path}.axisLabel"),
     )?;
 
-    let value_fmt = match &spec.value_fmt {
-        Some(raw_fmt) => {
-            let fmt_path = format!("{spec_path}.valueFmt");
-            let parsed = parse_value_format_spec(raw_fmt, &fmt_path)?;
-            for (idx, &val) in values.iter().enumerate() {
-                if let Err(err) = parsed.format(val) {
-                    return Err(F10Error::InvalidChart {
-                        ast_path: format!("{values_path}[{idx}]"),
-                        reason: format!("value cannot be formatted with `valueFmt`: {err}"),
-                    });
-                }
-            }
-            Some(parsed)
-        }
-        None => None,
-    };
+    let value_fmt = validate_single_series_value_fmt(
+        spec.value_fmt.as_deref(),
+        &values,
+        &values_path,
+        spec_path,
+    )?;
 
     let marks = validate_chart_marks(
         &spec.marks,
@@ -524,6 +554,7 @@ fn validate_timeline_bars(
     };
     let y_lim = validate_zero_anchored_bar_limits(
         spec.y_lim,
+        "yLim",
         AutoDomainInputs {
             domain_values: &values,
             mark_values: &mark_values,
@@ -638,8 +669,12 @@ fn validate_stacked_timeline_bars(
     })?;
     let domain_values = stacked.domain_values();
 
-    let forecast_start =
-        validate_forecast_start(spec.forecast_start, spec.categories.len(), spec_path)?;
+    let forecast_start = validate_category_index(
+        spec.forecast_start,
+        spec.categories.len(),
+        "forecastStart",
+        spec_path,
+    )?;
     let axis_label = validate_optional_non_blank_text(
         spec.axis_label.as_deref(),
         "axisLabel",
@@ -681,6 +716,7 @@ fn validate_stacked_timeline_bars(
     };
     let y_lim = validate_zero_anchored_bar_limits(
         spec.y_lim,
+        "yLim",
         AutoDomainInputs {
             domain_values: &domain_values,
             mark_values: &mark_values,
@@ -743,24 +779,12 @@ fn validate_grouped_bars(
         &format!("{spec_path}.axisLabel"),
     )?;
 
-    let value_fmt = match &spec.value_fmt {
-        Some(raw_fmt) => {
-            let fmt_path = format!("{spec_path}.valueFmt");
-            let parsed = parse_value_format_spec(raw_fmt, &fmt_path)?;
-            for (s_idx, s) in validated_series.iter().enumerate() {
-                for (v_idx, &val) in s.values.iter().enumerate() {
-                    if let Err(err) = parsed.format(val) {
-                        return Err(F10Error::InvalidChart {
-                            ast_path: format!("{series_path}[{s_idx}].values[{v_idx}]"),
-                            reason: format!("value cannot be formatted with `valueFmt`: {err}"),
-                        });
-                    }
-                }
-            }
-            Some(parsed)
-        }
-        None => None,
-    };
+    let value_fmt = validate_grouped_bar_values_fmt(
+        spec.value_fmt.as_deref(),
+        &validated_series,
+        &series_path,
+        spec_path,
+    )?;
 
     let marks = validate_chart_marks(
         &spec.marks,
@@ -778,6 +802,7 @@ fn validate_grouped_bars(
     };
     let y_lim = validate_zero_anchored_bar_limits(
         spec.y_lim,
+        "yLim",
         AutoDomainInputs {
             domain_values: &domain_values,
             mark_values: &mark_values,
@@ -871,8 +896,12 @@ fn validate_multi_scenario_lines(
         });
     }
 
-    let forecast_start =
-        validate_forecast_start(spec.forecast_start, spec.categories.len(), spec_path)?;
+    let forecast_start = validate_category_index(
+        spec.forecast_start,
+        spec.categories.len(),
+        "forecastStart",
+        spec_path,
+    )?;
     let axis_label = validate_optional_non_blank_text(
         spec.axis_label.as_deref(),
         "axisLabel",
@@ -911,8 +940,9 @@ fn validate_multi_scenario_lines(
     let effective_domain_mode = spec.domain_mode.unwrap_or(ValueDomainMode::AutoFit);
 
     let y_lim = match spec.y_lim {
-        Some(lim) => Some(validate_explicit_ylim(
+        Some(lim) => Some(validate_explicit_lim(
             lim,
+            "yLim",
             &all_series_values,
             effective_domain_mode,
             value_fmt.as_ref(),
@@ -1063,6 +1093,7 @@ fn validate_variance_bridge(
     };
     let y_lim = validate_zero_anchored_bar_limits(
         spec.y_lim,
+        "yLim",
         AutoDomainInputs {
             domain_values: &domain_values,
             mark_values: &mark_values,
@@ -1094,6 +1125,254 @@ fn validate_variance_bridge(
     })
 }
 
+fn validate_horizontal_bars(
+    spec: &HorizontalBarsSpec,
+    spec_path: &str,
+    active_theme: ActiveTheme<'_>,
+) -> Result<ValidatedHorizontalBars, F10Error> {
+    validate_categories_list(&spec.categories, "horizontalBars", spec_path)?;
+
+    let values_path = format!("{spec_path}.values");
+    let values = validate_single_series_values(
+        &spec.values,
+        spec.categories.len(),
+        "horizontalBars",
+        &values_path,
+    )?;
+
+    let highlight_index = validate_category_index(
+        spec.highlight_index,
+        spec.categories.len(),
+        "highlightIndex",
+        spec_path,
+    )?;
+
+    let bar_color = validate_optional_color_spec(
+        spec.bar_color.as_deref(),
+        active_theme,
+        spec_path,
+        "barColor",
+    )?;
+    let highlight_color = validate_optional_color_spec(
+        spec.highlight_color.as_deref(),
+        active_theme,
+        spec_path,
+        "highlightColor",
+    )?;
+
+    let bar_label = validate_optional_non_blank_text(
+        spec.bar_label.as_deref(),
+        "barLabel",
+        &format!("{spec_path}.barLabel"),
+    )?;
+    let highlight_label = validate_optional_non_blank_text(
+        spec.highlight_label.as_deref(),
+        "highlightLabel",
+        &format!("{spec_path}.highlightLabel"),
+    )?;
+    let axis_label = validate_optional_non_blank_text(
+        spec.axis_label.as_deref(),
+        "axisLabel",
+        &format!("{spec_path}.axisLabel"),
+    )?;
+
+    let value_fmt = validate_single_series_value_fmt(
+        spec.value_fmt.as_deref(),
+        &values,
+        &values_path,
+        spec_path,
+    )?;
+
+    let marks = validate_chart_marks(
+        &spec.marks,
+        spec.categories.len(),
+        "categories",
+        spec_path,
+        active_theme,
+    )?;
+    let mark_values = collect_validated_mark_values(&marks);
+
+    let x_lim = validate_zero_anchored_bar_limits(
+        spec.x_lim,
+        "xLim",
+        AutoDomainInputs {
+            domain_values: &values,
+            mark_values: &mark_values,
+            value_fmt: value_fmt.as_ref(),
+            data_path: &values_path,
+            spec_path,
+        },
+        ValueLabelHeadroom::Disabled,
+        "values",
+    )?;
+
+    let legend_ncol = validate_legend_ncol(spec.legend_ncol, spec_path)?;
+
+    Ok(ValidatedHorizontalBars {
+        categories: spec.categories.clone(),
+        values,
+        highlight_index,
+        bar_color,
+        highlight_color,
+        bar_label,
+        highlight_label,
+        axis_label,
+        value_fmt,
+        x_lim,
+        show_values: spec.show_values,
+        legend_loc: spec.legend_loc,
+        legend_ncol,
+        marks,
+    })
+}
+
+fn validate_grouped_horizontal_bars(
+    spec: &GroupedHorizontalBarsSpec,
+    spec_path: &str,
+    active_theme: ActiveTheme<'_>,
+) -> Result<ValidatedGroupedHorizontalBars, F10Error> {
+    validate_categories_list(&spec.categories, "groupedHorizontalBars", spec_path)?;
+
+    let series_path = format!("{spec_path}.series");
+    let validated_series = validate_bar_series_list(
+        &spec.series,
+        spec.categories.len(),
+        "groupedHorizontalBars",
+        &series_path,
+        active_theme,
+    )?;
+
+    let total_values = spec
+        .categories
+        .len()
+        .checked_mul(validated_series.len())
+        .ok_or_else(|| F10Error::InvalidChart {
+            ast_path: series_path.clone(),
+            reason: "groupedHorizontalBars total series value count overflows platform bounds"
+                .to_owned(),
+        })?;
+    let mut domain_values = Vec::with_capacity(total_values);
+    for s in &validated_series {
+        domain_values.extend_from_slice(&s.values);
+    }
+
+    let axis_label = validate_optional_non_blank_text(
+        spec.axis_label.as_deref(),
+        "axisLabel",
+        &format!("{spec_path}.axisLabel"),
+    )?;
+
+    let value_fmt = validate_grouped_bar_values_fmt(
+        spec.value_fmt.as_deref(),
+        &validated_series,
+        &series_path,
+        spec_path,
+    )?;
+
+    let marks = validate_chart_marks(
+        &spec.marks,
+        spec.categories.len(),
+        "categories",
+        spec_path,
+        active_theme,
+    )?;
+    let mark_values = collect_validated_mark_values(&marks);
+
+    let x_lim = validate_zero_anchored_bar_limits(
+        spec.x_lim,
+        "xLim",
+        AutoDomainInputs {
+            domain_values: &domain_values,
+            mark_values: &mark_values,
+            value_fmt: value_fmt.as_ref(),
+            data_path: &series_path,
+            spec_path,
+        },
+        ValueLabelHeadroom::Disabled,
+        "series",
+    )?;
+
+    let legend_ncol = validate_legend_ncol(spec.legend_ncol, spec_path)?;
+
+    Ok(ValidatedGroupedHorizontalBars {
+        categories: spec.categories.clone(),
+        series: validated_series,
+        axis_label,
+        value_fmt,
+        x_lim,
+        show_values: spec.show_values,
+        legend_loc: spec.legend_loc,
+        legend_ncol,
+        marks,
+    })
+}
+
+fn validate_single_series_values(
+    raw_values: &[f64],
+    category_count: usize,
+    preset_name: &str,
+    values_path: &str,
+) -> Result<Vec<f64>, F10Error> {
+    if raw_values.len() != category_count {
+        return Err(F10Error::InvalidChart {
+            ast_path: values_path.to_owned(),
+            reason: format!(
+                "{preset_name} `values` length ({}) must match `categories` length ({category_count})",
+                raw_values.len(),
+            ),
+        });
+    }
+    let mut values = Vec::with_capacity(raw_values.len());
+    for (idx, &val) in raw_values.iter().enumerate() {
+        values.push(validate_finite_f64(val, &format!("{values_path}[{idx}]"))?);
+    }
+    Ok(values)
+}
+
+fn validate_single_series_value_fmt(
+    raw_fmt: Option<&str>,
+    values: &[f64],
+    values_path: &str,
+    spec_path: &str,
+) -> Result<Option<ValueFormatSpec>, F10Error> {
+    let Some(raw_fmt) = raw_fmt else {
+        return Ok(None);
+    };
+    let parsed = parse_value_format_spec(raw_fmt, &format!("{spec_path}.valueFmt"))?;
+    for (idx, &val) in values.iter().enumerate() {
+        if let Err(err) = parsed.format(val) {
+            return Err(F10Error::InvalidChart {
+                ast_path: format!("{values_path}[{idx}]"),
+                reason: format!("value cannot be formatted with `valueFmt`: {err}"),
+            });
+        }
+    }
+    Ok(Some(parsed))
+}
+
+fn validate_grouped_bar_values_fmt(
+    raw_fmt: Option<&str>,
+    series: &[ValidatedBarSeries],
+    series_path: &str,
+    spec_path: &str,
+) -> Result<Option<ValueFormatSpec>, F10Error> {
+    let Some(raw_fmt) = raw_fmt else {
+        return Ok(None);
+    };
+    let parsed = parse_value_format_spec(raw_fmt, &format!("{spec_path}.valueFmt"))?;
+    for (s_idx, s) in series.iter().enumerate() {
+        for (v_idx, &val) in s.values.iter().enumerate() {
+            if let Err(err) = parsed.format(val) {
+                return Err(F10Error::InvalidChart {
+                    ast_path: format!("{series_path}[{s_idx}].values[{v_idx}]"),
+                    reason: format!("value cannot be formatted with `valueFmt`: {err}"),
+                });
+            }
+        }
+    }
+    Ok(Some(parsed))
+}
+
 fn validate_categories_list(
     categories: &[String],
     preset_name: &str,
@@ -1112,9 +1391,10 @@ fn validate_categories_list(
     Ok(())
 }
 
-fn validate_forecast_start(
+fn validate_category_index(
     raw: Option<u32>,
     category_count: usize,
+    field: &str,
     spec_path: &str,
 ) -> Result<Option<usize>, F10Error> {
     match raw {
@@ -1122,9 +1402,9 @@ fn validate_forecast_start(
             let idx = usize::try_from(val).ok();
             if idx.is_none_or(|i| i >= category_count) {
                 return Err(F10Error::InvalidChart {
-                    ast_path: format!("{spec_path}.forecastStart"),
+                    ast_path: format!("{spec_path}.{field}"),
                     reason: format!(
-                        "`forecastStart` ({val}) must be less than `categories` length ({category_count})"
+                        "`{field}` ({val}) must be less than `categories` length ({category_count})"
                     ),
                 });
             }
@@ -1232,26 +1512,29 @@ fn collect_validated_mark_values(marks: &[ValidatedChartMark]) -> Vec<f64> {
         .collect()
 }
 
-fn validate_explicit_ylim(
+fn validate_explicit_lim(
     lim: AxisLimitsSpec,
+    lim_field: &str,
     domain_values: &[f64],
     domain_mode: ValueDomainMode,
     value_fmt: Option<&ValueFormatSpec>,
     spec_path: &str,
 ) -> Result<(f64, f64), F10Error> {
-    let lim_path = format!("{spec_path}.yLim");
+    let lim_path = format!("{spec_path}.{lim_field}");
     let min = validate_finite_f64(lim.min, &format!("{lim_path}.min"))?;
     let max = validate_finite_f64(lim.max, &format!("{lim_path}.max"))?;
     if min >= max {
         return Err(F10Error::InvalidChart {
             ast_path: lim_path,
-            reason: format!("`yLim.min` ({min}) must be strictly less than `yLim.max` ({max})"),
+            reason: format!(
+                "`{lim_field}.min` ({min}) must be strictly less than `{lim_field}.max` ({max})"
+            ),
         });
     }
     if !(max - min).is_finite() {
         return Err(F10Error::InvalidChart {
             ast_path: lim_path,
-            reason: "`yLim` span overflows finite f64 range".to_owned(),
+            reason: format!("`{lim_field}` span overflows finite f64 range"),
         });
     }
     for max_ticks in CARTESIAN_MAX_TICK_COUNTS {
@@ -1279,13 +1562,15 @@ struct AutoDomainInputs<'a> {
 
 fn validate_zero_anchored_bar_limits(
     explicit_lim: Option<AxisLimitsSpec>,
+    lim_field: &str,
     inputs: AutoDomainInputs<'_>,
     headroom: ValueLabelHeadroom,
     data_field: &'static str,
 ) -> Result<Option<(f64, f64)>, F10Error> {
     match explicit_lim {
-        Some(lim) => Ok(Some(validate_explicit_ylim(
+        Some(lim) => Ok(Some(validate_explicit_lim(
             lim,
+            lim_field,
             inputs.domain_values,
             ValueDomainMode::ZeroAnchored,
             inputs.value_fmt,

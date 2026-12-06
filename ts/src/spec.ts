@@ -412,12 +412,45 @@ export interface VarianceBridgeSpec {
   readonly marks?: readonly ChartMarkSpec[];
 }
 
+export interface HorizontalBarsSpec {
+  readonly type: "horizontalBars";
+  readonly categories: readonly string[];
+  readonly values: readonly number[];
+  readonly highlightIndex?: number;
+  readonly barColor?: string;
+  readonly highlightColor?: string;
+  readonly barLabel?: string;
+  readonly highlightLabel?: string;
+  readonly axisLabel?: string;
+  readonly valueFmt?: string;
+  readonly xLim?: AxisLimitsSpec;
+  readonly showValues?: boolean;
+  readonly legendLoc?: ChartLegendLoc;
+  readonly legendNcol?: number;
+  readonly marks?: readonly ChartMarkSpec[];
+}
+
+export interface GroupedHorizontalBarsSpec {
+  readonly type: "groupedHorizontalBars";
+  readonly categories: readonly string[];
+  readonly series: readonly BarSeriesSpec[];
+  readonly axisLabel?: string;
+  readonly valueFmt?: string;
+  readonly xLim?: AxisLimitsSpec;
+  readonly showValues?: boolean;
+  readonly legendLoc?: ChartLegendLoc;
+  readonly legendNcol?: number;
+  readonly marks?: readonly ChartMarkSpec[];
+}
+
 export type ChartSpec =
   | TimelineBarsSpec
   | StackedTimelineBarsSpec
   | GroupedBarsSpec
   | MultiScenarioLinesSpec
-  | VarianceBridgeSpec;
+  | VarianceBridgeSpec
+  | HorizontalBarsSpec
+  | GroupedHorizontalBarsSpec;
 
 export interface ChartNodeSpec {
   readonly type: "chart";

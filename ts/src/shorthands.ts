@@ -249,7 +249,7 @@ export function normalizeAxisLimitsInput(
     if (input.length !== 2) {
       throw new F10Error(
         "INVALID_VALUE",
-        `invalid yLim tuple at \`${astPath}\`: expected length 2, got ${len}`,
+        `invalid axis limits tuple at \`${astPath}\`: expected length 2, got ${len}`,
         { astPath },
       );
     }

@@ -5,8 +5,8 @@ use std::num::NonZeroUsize;
 use crate::charts::bars::{
     BarSeriesInput, ExplicitYLimTopPad, PremeasureLabelEntry, VALUE_LABEL_WEIGHT,
     ValueLabelHeadroom, VerticalBarLabel, VerticalBarRect, VerticalPlotBounds, box_legend_entries,
-    compute_bar_label_headroom, emit_vertical_bar_label, premeasure_explicit_ylim_labels,
-    prepare_bar_series, resolve_bar_label, value_label_placement,
+    compute_bar_label_headroom, compute_cluster_slot_layout, emit_vertical_bar_label,
+    premeasure_explicit_ylim_labels, prepare_bar_series, resolve_bar_label, value_label_placement,
 };
 use crate::charts::cartesian::{
     CartesianFrameSpec, ChartLegendLoc, ChartOrientation, ValueDomainMode,
@@ -17,9 +17,7 @@ use crate::charts::marks::{
     finalize_overlay_marks_and_collisions, validate_marks,
 };
 use crate::charts::scales::validate_categories;
-use crate::charts::scene::{
-    ChartClipState, ChartError, ChartOutput, ChartViewport, pt_from_f64, pt_non_neg_from_f64,
-};
+use crate::charts::scene::{ChartClipState, ChartError, ChartOutput, ChartViewport};
 use crate::charts::theme::ChartTheme;
 use crate::format::{ValueFormatSpec, format_number};
 use crate::geometry::{Pt, Rect};
@@ -132,6 +130,7 @@ pub fn render_grouped_bars(
         legend_ncol: spec.legend_ncol,
         top_pad,
         right_pad: Pt::ZERO,
+        left_pad: Pt::ZERO,
     };
 
     render_cartesian_frame_with_premeasured(
@@ -149,10 +148,12 @@ pub fn render_grouped_bars(
             let baseline_val = 0.0_f64.clamp(bounds.d_min, bounds.d_max);
 
             let series_count = prepared_series.len();
-            let band_w_f64 = f64::from(ctx.category_scale.band_width().get());
-            let slot_w = band_w_f64 / (series_count as f64);
-            let bar_w = pt_non_neg_from_f64("bar.width", slot_w * GROUPED_BARS_INNER_FILL_RATIO)?;
-            let inner_inset = 0.5 * slot_w * (1.0 - GROUPED_BARS_INNER_FILL_RATIO);
+            let slot_layout = compute_cluster_slot_layout(
+                ctx.category_scale.band_width(),
+                series_count,
+                GROUPED_BARS_INNER_FILL_RATIO,
+                "bar.width",
+            )?;
 
             let family_refs: Vec<&str> =
                 ctx.theme.font_families.iter().map(String::as_str).collect();
@@ -187,14 +188,13 @@ pub fn render_grouped_bars(
                         ctx.clip_state = ChartClipState::Clipped;
                     }
 
-                    let slot_start_f64 = band_start_f64 + (s_idx as f64) * slot_w;
                     if val != 0.0 {
-                        let bar_x = pt_from_f64("bar.x", slot_start_f64 + inner_inset)?;
+                        let bar_x = slot_layout.bar_start(band_start_f64, s_idx, "bar.x")?;
                         bounds.emit_bar_rect(
                             ctx,
                             VerticalBarRect {
                                 x: bar_x,
-                                width: bar_w,
+                                width: slot_layout.bar_size,
                                 lo: val.min(0.0),
                                 hi: val.max(0.0),
                                 color: s.color,
@@ -213,7 +213,8 @@ pub fn render_grouped_bars(
                             ctx,
                             &value_label_style,
                         )?;
-                        let bar_cx = pt_from_f64("value_label.x", slot_start_f64 + 0.5 * slot_w)?;
+                        let bar_cx =
+                            slot_layout.bar_center(band_start_f64, s_idx, "value_label.x")?;
                         emit_vertical_bar_label(
                             ctx,
                             VerticalBarLabel {

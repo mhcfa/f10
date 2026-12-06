@@ -4,10 +4,11 @@ use crate::charts::marks::{
 };
 use crate::charts::scene::{TextBoxMetrics, chart_text_aabb};
 use crate::charts::{
-    CalloutMark, ChartError, ChartLegendLoc, ChartMark, ChartPrimitive, ChartTextAnchor,
-    ChartTextBaseline, ChartViewport, EndLabelMode, LineSeriesInput, MultiScenarioLinesInput,
-    PathCommand, ReferenceLineMark, SeriesMarker, TimelineBarsInput, ValueDomainMode,
-    collect_mark_domain_values, render_multi_scenario_lines, render_timeline_bars,
+    CalloutMark, ChartClipState, ChartError, ChartLegendLoc, ChartMark, ChartPrimitive,
+    ChartTextAnchor, ChartTextBaseline, ChartViewport, EndLabelMode, HorizontalBarsInput,
+    LineSeriesInput, MultiScenarioLinesInput, PathCommand, ReferenceLineMark, SeriesMarker,
+    TimelineBarsInput, ValueDomainMode, collect_mark_domain_values, render_horizontal_bars,
+    render_multi_scenario_lines, render_timeline_bars,
 };
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::ValueFormatSpec;
@@ -1525,5 +1526,589 @@ fn reference_line_stroke_breaks_around_intersecting_bar_value_labels() {
     assert_eq!(
         unbroken_count, 1,
         "unobstructed referenceLine must stay 1 segment"
+    );
+}
+
+#[test]
+fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(460.0), pt(240.0)).unwrap();
+
+    // 1. In-range vertical referenceLine picks TopRight when clear, flips to TopLeft near plot_right,
+    //    and omits out-of-range mark while setting ChartClipState::Clipped under explicit xLim.
+    let ref_mid_color = rgb(220, 38, 38);
+    let ref_edge_color = rgb(16, 185, 129);
+    let hb = HorizontalBarsInput {
+        categories: ["Alpha", "Beta", "Gamma"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        values: vec![30.0, 60.0, 40.0],
+        highlight_index: None,
+        bar_color: None,
+        highlight_color: None,
+        bar_label: None,
+        highlight_label: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        x_lim: Some((0.0, 100.0)),
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![
+            ChartMark::ReferenceLine(ReferenceLineMark {
+                value: 50.0,
+                label: Some("Mid".to_owned()),
+                color: Some(ref_mid_color),
+                line_style: Some(StrokeStyle::Dotted),
+            }),
+            ChartMark::ReferenceLine(ReferenceLineMark {
+                value: 98.0,
+                label: Some("Cap Target".to_owned()),
+                color: Some(ref_edge_color),
+                line_style: Some(StrokeStyle::Dashed),
+            }),
+            ChartMark::ReferenceLine(ReferenceLineMark {
+                value: 140.0,
+                label: Some("OOR".to_owned()),
+                color: Some(rgb(100, 100, 100)),
+                line_style: None,
+            }),
+        ],
+    };
+    let out = render_horizontal_bars(&hb, vp, &theme, &shaper).unwrap();
+    assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
+    assert_eq!(out.scene.clip_state, ChartClipState::Clipped);
+
+    let plot = out.scene.plot_box;
+    let plot_top = f64::from(plot.y().get());
+    let plot_bottom = plot_top + f64::from(plot.height().get());
+    let plot_left = f64::from(plot.x().get());
+    let plot_right = plot_left + f64::from(plot.width().get());
+    let expected_mid_x = plot_left + 0.5 * f64::from(plot.width().get());
+
+    let clipped = clipped_children_for_plot(&out.scene.primitives, plot);
+    let mid_lines: Vec<_> = clipped
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Line { start, end, stroke } if stroke.color == ref_mid_color => {
+                Some((*start, *end, *stroke))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(mid_lines.len(), 1);
+    let (ms, me, mstroke) = mid_lines[0];
+    assert_eq!(mstroke.style, StrokeStyle::Dotted);
+    assert!((f64::from(mstroke.width.get()) - 1.0).abs() < 1e-4);
+    assert!((f64::from(ms.x.get()) - expected_mid_x).abs() < 0.05);
+    assert!((f64::from(me.x.get()) - expected_mid_x).abs() < 0.05);
+    assert!((f64::from(ms.y.get()) - plot_top).abs() < 0.05);
+    assert!((f64::from(me.y.get()) - plot_bottom).abs() < 0.05);
+
+    // Mid label uses TopRight slot (Start anchor, Hanging baseline, y = plot_top + 4.0, x = mid_x + 3.0).
+    let mid_lbl = out
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "Mid" => Some(t),
+            _ => None,
+        })
+        .expect("expected Mid ref label");
+    assert_eq!(mid_lbl.anchor, ChartTextAnchor::Start);
+    assert_eq!(mid_lbl.baseline, ChartTextBaseline::Hanging);
+    assert!((f64::from(mid_lbl.position.x.get()) - (expected_mid_x + 3.0)).abs() < 0.05);
+    assert!((f64::from(mid_lbl.position.y.get()) - (plot_top + 4.0)).abs() < 0.05);
+    // Clear of bars => no callout_fill backdrop pill emitted before Mid.
+    assert!(
+        !out.scene.primitives.iter().any(|p| matches!(
+            p,
+            ChartPrimitive::Rect { fill, radius, .. }
+            if *fill == Some(theme.callout_fill) && (f64::from(radius.get()) - 1.5).abs() < 1e-3
+        )),
+        "clear horizontal referenceLine labels must not emit backdrop pills"
+    );
+
+    // Edge label near plot_right flips to TopLeft (End anchor, Hanging baseline, x = edge_x - 3.0).
+    let expected_edge_x = plot_left + 0.98 * f64::from(plot.width().get());
+    let edge_lbl = out
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "Cap Target" => Some(t),
+            _ => None,
+        })
+        .expect("expected Cap Target ref label");
+    assert_eq!(edge_lbl.anchor, ChartTextAnchor::End);
+    assert_eq!(edge_lbl.baseline, ChartTextBaseline::Hanging);
+    assert!((f64::from(edge_lbl.position.x.get()) - (expected_edge_x - 3.0)).abs() < 0.05);
+    assert!(f64::from(edge_lbl.position.x.get()) < plot_right);
+
+    // Out-of-range mark is completely omitted.
+    assert!(
+        !out.scene
+            .primitives
+            .iter()
+            .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "OOR"))
+    );
+
+    // 2. Vertical line breaks around intersecting bar value label AND prior ref label,
+    //    checking exact 0.5pt horizontal / 1.5pt vertical pads.
+    let break_color = rgb(185, 28, 28);
+    let prior_color = rgb(37, 99, 235);
+    let hb_break = HorizontalBarsInput {
+        categories: ["Top", "Middle", "Bottom"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        values: vec![20.0, 50.0, 20.0],
+        highlight_index: None,
+        bar_color: None,
+        highlight_color: None,
+        bar_label: None,
+        highlight_label: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("${:,.0f}M").unwrap()),
+        x_lim: Some((0.0, 100.0)),
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![
+            // Prior label extends rightward from x(49) into x(54).
+            ChartMark::ReferenceLine(ReferenceLineMark {
+                value: 49.0,
+                label: Some("PriorWideLabel".to_owned()),
+                color: Some(prior_color),
+                line_style: Some(StrokeStyle::Solid),
+            }),
+            // Subsequent line at x(54) crosses both "PriorWideLabel" (near top) and "$50M" (middle bar label).
+            ChartMark::ReferenceLine(ReferenceLineMark {
+                value: 54.0,
+                label: None,
+                color: Some(break_color),
+                line_style: Some(StrokeStyle::Solid),
+            }),
+        ],
+    };
+    let out_break = render_horizontal_bars(&hb_break, vp, &theme, &shaper).unwrap();
+    let break_plot = out_break.scene.plot_box;
+    let break_clipped = clipped_children_for_plot(&out_break.scene.primitives, break_plot);
+    let segs: Vec<(Point, Point)> = break_clipped
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Line { start, end, stroke } if stroke.color == break_color => {
+                Some((*start, *end))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        segs.len() >= 3,
+        "expected vertical ref line at 54 to split around both prior ref label and `$50M`, got {segs:?}"
+    );
+    let lbl_50 = out_break
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "$50M" => Some(t),
+            _ => None,
+        })
+        .expect("expected $50M label");
+    let aabb_50 = Aabb::from_rect(super::measure_chart_text_aabb(
+        &shaper,
+        &theme.font_families,
+        lbl_50,
+    ));
+    let lbl_prior = out_break
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "PriorWideLabel" => Some(t),
+            _ => None,
+        })
+        .expect("expected PriorWideLabel");
+    let aabb_prior = Aabb::from_rect(super::measure_chart_text_aabb(
+        &shaper,
+        &theme.font_families,
+        lbl_prior,
+    ));
+    for (s, e) in &segs {
+        let seg = Segment2D {
+            x1: f64::from(s.x.get()),
+            y1: f64::from(s.y.get()),
+            x2: f64::from(e.x.get()),
+            y2: f64::from(e.y.get()),
+        };
+        assert!(!segment_intersects_aabb(seg, aabb_50));
+        assert!(!segment_intersects_aabb(seg, aabb_prior));
+    }
+    // Check 1.5pt vertical break pad directly around `$50M`.
+    let gap_before = segs
+        .iter()
+        .map(|(_, e)| f64::from(e.y.get()))
+        .filter(|&y| y <= aabb_50.top)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let gap_after = segs
+        .iter()
+        .map(|(s, _)| f64::from(s.y.get()))
+        .filter(|&y| y >= aabb_50.bottom)
+        .fold(f64::INFINITY, f64::min);
+    assert!((aabb_50.top - gap_before - 1.5).abs() < 0.05);
+    assert!((gap_after - aabb_50.bottom - 1.5).abs() < 0.05);
+
+    // 3. When all 4 slots overlap wide bars, emits opaque callout_fill backdrop pill (`radius = 1.5pt`).
+    //    Also covers fallback to BottomRight when top half is occupied by full-width bars.
+    let hb_bottom_clear = HorizontalBarsInput {
+        categories: ["TopFull", "BotShort"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        values: vec![100.0, 10.0],
+        highlight_index: None,
+        bar_color: None,
+        highlight_color: None,
+        bar_label: None,
+        highlight_label: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        x_lim: Some((0.0, 100.0)),
+        show_values: false,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![ChartMark::ReferenceLine(ReferenceLineMark {
+            value: 50.0,
+            label: Some("Avg".to_owned()),
+            color: None,
+            line_style: None,
+        })],
+    };
+    let bot_vp = ChartViewport::new(pt(460.0), pt(105.0)).unwrap();
+    let out_bot = render_horizontal_bars(&hb_bottom_clear, bot_vp, &theme, &shaper).unwrap();
+    let avg_lbl = out_bot
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "Avg" => Some(t),
+            _ => None,
+        })
+        .expect("expected Avg label");
+    assert_eq!(avg_lbl.baseline, ChartTextBaseline::Alphabetic);
+    assert_eq!(avg_lbl.anchor, ChartTextAnchor::Start);
+
+    // All-full dense bars force series_overlap_score > 0 across all 4 slots -> backdrop pill emitted.
+    let tight_vp = ChartViewport::new(pt(420.0), pt(105.0)).unwrap();
+    let hb_all_full = HorizontalBarsInput {
+        categories: ["R1", "R2", "R3", "R4", "R5"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        values: vec![100.0; 5],
+        highlight_index: None,
+        bar_color: None,
+        highlight_color: None,
+        bar_label: None,
+        highlight_label: None,
+        axis_label: None,
+        value_fmt: None,
+        x_lim: Some((0.0, 100.0)),
+        show_values: false,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![ChartMark::ReferenceLine(ReferenceLineMark {
+            value: 50.0,
+            label: Some("OverBar".to_owned()),
+            color: None,
+            line_style: None,
+        })],
+    };
+    let out_full = render_horizontal_bars(&hb_all_full, tight_vp, &theme, &shaper).unwrap();
+    let has_backdrop = out_full.scene.primitives.iter().any(|p| {
+        matches!(
+            p,
+            ChartPrimitive::Rect { fill, radius, stroke, .. }
+            if *fill == Some(theme.callout_fill)
+                && stroke.is_none()
+                && (f64::from(radius.get()) - 1.5).abs() < 1e-3
+        )
+    });
+    assert!(
+        has_backdrop,
+        "occluded horizontal referenceLine label must emit opaque callout_fill backdrop pill"
+    );
+
+    // 4. RefLabelSlot::BottomLeft fallback at regular viewport (ref_gap = 3.0pt):
+    //    referenceLine near plot_right eliminates TopRight & BottomRight (plot_outside_area > 0),
+    //    and a full-width top bar eliminates TopLeft (series_overlap > 0), leaving BottomLeft clear.
+    let reg_bl_vp = ChartViewport::new(pt(460.0), pt(220.0)).unwrap();
+    let hb_bl = HorizontalBarsInput {
+        categories: ["R0", "R1", "R2", "R3", "R4", "R5"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        values: vec![100.0, 40.0, 40.0, 40.0, 40.0, 10.0],
+        highlight_index: None,
+        bar_color: None,
+        highlight_color: None,
+        bar_label: None,
+        highlight_label: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        x_lim: Some((0.0, 100.0)),
+        show_values: false,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![ChartMark::ReferenceLine(ReferenceLineMark {
+            value: 98.0,
+            label: Some("BLTarget".to_owned()),
+            color: None,
+            line_style: None,
+        })],
+    };
+    let out_bl = render_horizontal_bars(&hb_bl, reg_bl_vp, &theme, &shaper).unwrap();
+    assert!(out_bl.diagnostics.is_empty(), "{:?}", out_bl.diagnostics);
+    let bl_plot = out_bl.scene.plot_box;
+    let bl_edge_x = f64::from(bl_plot.x().get()) + 0.98 * f64::from(bl_plot.width().get());
+    let bl_plot_bottom = f64::from(bl_plot.y().get()) + f64::from(bl_plot.height().get());
+    let bl_lbl = out_bl
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "BLTarget" => Some(t),
+            _ => None,
+        })
+        .expect("expected BLTarget label");
+    assert_eq!(bl_lbl.anchor, ChartTextAnchor::End);
+    assert_eq!(bl_lbl.baseline, ChartTextBaseline::Alphabetic);
+    assert!((f64::from(bl_lbl.position.x.get()) - (bl_edge_x - 3.0)).abs() < 0.05);
+    assert!((f64::from(bl_lbl.position.y.get()) - (bl_plot_bottom - 4.0)).abs() < 0.05);
+
+    // 5. Bracket the 0.5pt horizontal (perpendicular) break pad around a bar value label's AABB
+    //    (regular stroke_w = 1.0pt => band_half = 0.5 * 1.0 + 0.5 = 1.0pt).
+    let base_pad = HorizontalBarsInput {
+        categories: ["Top", "Mid", "Bot"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        values: vec![10.0, 40.0, 10.0],
+        highlight_index: None,
+        bar_color: None,
+        highlight_color: None,
+        bar_label: None,
+        highlight_label: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("${:,.0f}M").unwrap()),
+        x_lim: Some((0.0, 100.0)),
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+    let out_pad_base = render_horizontal_bars(&base_pad, reg_bl_vp, &theme, &shaper).unwrap();
+    let pad_plot = out_pad_base.scene.plot_box;
+    let pad_left = f64::from(pad_plot.x().get());
+    let pad_w = f64::from(pad_plot.width().get());
+    let pad_top = f64::from(pad_plot.y().get());
+    let pad_bottom = pad_top + f64::from(pad_plot.height().get());
+    let lbl_40 = out_pad_base
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t)
+                if t.content == "$40M" && t.anchor == ChartTextAnchor::Start =>
+            {
+                Some(t)
+            }
+            _ => None,
+        })
+        .expect("expected $40M bar value label");
+    let aabb_40 = Aabb::from_rect(super::measure_chart_text_aabb(
+        &shaper,
+        &theme.font_families,
+        lbl_40,
+    ));
+    let val_inside = ((aabb_40.right + 0.85 - pad_left) / pad_w) * 100.0;
+    let val_outside = ((aabb_40.right + 1.15 - pad_left) / pad_w) * 100.0;
+    let inside_color = rgb(220, 38, 38);
+    let outside_color = rgb(37, 99, 235);
+    let mut bracket = base_pad;
+    bracket.marks = vec![
+        ChartMark::ReferenceLine(ReferenceLineMark {
+            value: val_inside,
+            label: None,
+            color: Some(inside_color),
+            line_style: Some(StrokeStyle::Solid),
+        }),
+        ChartMark::ReferenceLine(ReferenceLineMark {
+            value: val_outside,
+            label: None,
+            color: Some(outside_color),
+            line_style: Some(StrokeStyle::Solid),
+        }),
+    ];
+    let out_bracket = render_horizontal_bars(&bracket, reg_bl_vp, &theme, &shaper).unwrap();
+    assert_eq!(out_bracket.scene.plot_box, pad_plot);
+    let br_clipped = clipped_children_for_plot(&out_bracket.scene.primitives, pad_plot);
+    let inside_segs: Vec<_> = br_clipped
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Line { start, end, stroke } if stroke.color == inside_color => {
+                Some((*start, *end))
+            }
+            _ => None,
+        })
+        .collect();
+    let outside_segs: Vec<_> = br_clipped
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Line { start, end, stroke } if stroke.color == outside_color => {
+                Some((*start, *end))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        inside_segs.len(),
+        2,
+        "vertical line at label.right + 0.85pt (< 1.0pt band_half) must break into 2 segments"
+    );
+    assert_eq!(
+        outside_segs.len(),
+        1,
+        "vertical line at label.right + 1.15pt (> 1.0pt band_half) must remain 1 contiguous segment"
+    );
+    assert!((f64::from(outside_segs[0].0.y.get()) - pad_top).abs() < 0.05);
+    assert!((f64::from(outside_segs[0].1.y.get()) - pad_bottom).abs() < 0.05);
+}
+
+#[test]
+fn c03_scenario_3_horizontal_callout_transposed_anchor_obstacles_and_clipping() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(480.0), pt(260.0)).unwrap();
+
+    // 1. Transposed anchor (value_scale.map(val), category_scale.center(idx)), obstacle avoidance
+    //    (bars, value labels, corner legend, prior callout), and out-of-range clipping.
+    let accent = rgb(220, 38, 38);
+    let hb = HorizontalBarsInput {
+        categories: ["Row A", "Row B", "Row C", "Row D"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        values: vec![30.0, 45.0, 25.0, 20.0],
+        highlight_index: Some(1),
+        bar_color: None,
+        highlight_color: None,
+        bar_label: Some("Peers".to_owned()),
+        highlight_label: Some("Focus".to_owned()),
+        axis_label: Some("Score".to_owned()),
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        x_lim: Some((0.0, 100.0)),
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::UpperRight),
+        legend_ncol: None,
+        marks: vec![
+            ChartMark::Callout(CalloutMark {
+                category_index: 1,
+                value: 45.0,
+                text: "Peak".to_owned(),
+                color: Some(accent),
+            }),
+            ChartMark::Callout(CalloutMark {
+                category_index: 2,
+                value: 25.0,
+                text: "Secondary".to_owned(),
+                color: None,
+            }),
+            ChartMark::Callout(CalloutMark {
+                category_index: 0,
+                value: 150.0,
+                text: "ClippedOut".to_owned(),
+                color: None,
+            }),
+        ],
+    };
+    let out = render_horizontal_bars(&hb, vp, &theme, &shaper).unwrap();
+    assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
+    assert_eq!(out.scene.clip_state, ChartClipState::Clipped);
+
+    let plot = out.scene.plot_box;
+    let band = crate::charts::BandScale::new(
+        &hb.categories,
+        (plot.y(), plot.bottom().unwrap()),
+        crate::charts::HORIZONTAL_BARS_BAND_PADDING,
+    )
+    .unwrap();
+    let expected_ax = f64::from(plot.x().get()) + 0.45 * f64::from(plot.width().get());
+    let expected_ay = f64::from(band.center(1).unwrap().get());
+
+    let clipped = clipped_children_for_plot(&out.scene.primitives, plot);
+    let dot = clipped
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Circle { center, fill, .. } if *fill == Some(accent) => Some(*center),
+            _ => None,
+        })
+        .expect("expected Peak callout dot");
+    assert!((f64::from(dot.x.get()) - expected_ax).abs() < 0.05);
+    assert!((f64::from(dot.y.get()) - expected_ay).abs() < 0.05);
+
+    let leader_start = clipped
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Line { start, stroke, .. } if stroke.color == accent => Some(*start),
+            _ => None,
+        })
+        .expect("expected Peak leader line");
+    assert_eq!(leader_start, dot);
+
+    // Out-of-range callout is omitted.
+    assert!(
+        !out.scene
+            .primitives
+            .iter()
+            .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "ClippedOut"))
+    );
+
+    // 2. Crowded small horizontal chart forces residual overlap / viewport exit -> CHART_LABEL_COLLISION.
+    let cramped_vp = ChartViewport::new(pt(210.0), pt(120.0)).unwrap();
+    let hb_cramped = HorizontalBarsInput {
+        categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
+        values: vec![95.0, 95.0, 95.0],
+        highlight_index: None,
+        bar_color: None,
+        highlight_color: None,
+        bar_label: None,
+        highlight_label: None,
+        axis_label: None,
+        value_fmt: None,
+        x_lim: Some((0.0, 100.0)),
+        show_values: false,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![ChartMark::Callout(CalloutMark {
+            category_index: 1,
+            value: 50.0,
+            text: "Very Long Unavoidable Callout Card Text".to_owned(),
+            color: None,
+        })],
+    };
+    let out_cramped = render_horizontal_bars(&hb_cramped, cramped_vp, &theme, &shaper).unwrap();
+    assert!(
+        out_cramped.diagnostics.iter().any(|d| {
+            d.code == DiagnosticCode::ChartLabelCollision
+                && d.message.starts_with("chart labels overlap")
+        }),
+        "expected CHART_LABEL_COLLISION on cramped horizontal callout, got {:?}",
+        out_cramped.diagnostics
     );
 }

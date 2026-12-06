@@ -5,6 +5,8 @@
 pub(crate) mod bars;
 pub mod cartesian;
 pub mod grouped_bars;
+pub mod grouped_horizontal_bars;
+pub mod horizontal_bars;
 pub mod marks;
 pub mod multi_scenario_lines;
 pub mod scales;
@@ -28,6 +30,13 @@ pub use cartesian::{
 };
 pub use grouped_bars::{
     GROUPED_BARS_BAND_PADDING, GROUPED_BARS_INNER_FILL_RATIO, GroupedBarsInput, render_grouped_bars,
+};
+pub use grouped_horizontal_bars::{
+    GROUPED_HORIZONTAL_BARS_BAND_PADDING, GROUPED_HORIZONTAL_BARS_INNER_FILL_RATIO,
+    GroupedHorizontalBarsInput, render_grouped_horizontal_bars,
+};
+pub use horizontal_bars::{
+    HORIZONTAL_BARS_BAND_PADDING, HorizontalBarsInput, render_horizontal_bars,
 };
 pub use marks::{CalloutMark, ChartMark, ReferenceLineMark, collect_mark_domain_values};
 pub use multi_scenario_lines::{
@@ -63,6 +72,8 @@ pub enum ChartRenderSpec {
     GroupedBars(GroupedBarsInput),
     MultiScenarioLines(MultiScenarioLinesInput),
     VarianceBridge(VarianceBridgeInput),
+    HorizontalBars(HorizontalBarsInput),
+    GroupedHorizontalBars(GroupedHorizontalBarsInput),
 }
 
 impl ChartRenderSpec {
@@ -74,6 +85,8 @@ impl ChartRenderSpec {
             Self::GroupedBars(_) => "groupedBars",
             Self::MultiScenarioLines(_) => "multiScenarioLines",
             Self::VarianceBridge(_) => "varianceBridge",
+            Self::HorizontalBars(_) => "horizontalBars",
+            Self::GroupedHorizontalBars(_) => "groupedHorizontalBars",
         }
     }
 }
@@ -96,6 +109,12 @@ pub fn render_chart(
         }
         ChartRenderSpec::VarianceBridge(input) => {
             render_variance_bridge(input, viewport, theme, fonts)
+        }
+        ChartRenderSpec::HorizontalBars(input) => {
+            render_horizontal_bars(input, viewport, theme, fonts)
+        }
+        ChartRenderSpec::GroupedHorizontalBars(input) => {
+            render_grouped_horizontal_bars(input, viewport, theme, fonts)
         }
     }
 }

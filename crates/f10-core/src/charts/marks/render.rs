@@ -3,7 +3,7 @@
 use std::cmp::Ordering;
 use std::f64::consts::FRAC_1_SQRT_2;
 
-use crate::charts::cartesian::CartesianPlotContext;
+use crate::charts::cartesian::{CartesianPlotContext, ChartOrientation};
 use crate::charts::marks::geom::{
     Aabb, Segment2D, SeriesObstacles, segment_interior_overlap_length, segment_intersects_aabb,
     segments_intersect,
@@ -25,9 +25,9 @@ use crate::text::TextMeasureStyle;
 
 const REF_LINE_WIDTH_REGULAR_PT: f64 = 1.0;
 const REF_LINE_WIDTH_COMPACT_PT: f64 = 0.75;
-const REF_LINE_LABEL_BREAK_PAD_X_PT: f64 = 1.5;
-const REF_LINE_LABEL_BREAK_PAD_Y_PT: f64 = 0.5;
-const REF_LABEL_X_INSET_PT: f64 = 4.0;
+const REF_LINE_BREAK_PAD_ALONG_PT: f64 = 1.5;
+const REF_LINE_BREAK_PAD_PERP_PT: f64 = 0.5;
+const REF_LABEL_EDGE_INSET_PT: f64 = 4.0;
 const REF_LABEL_GAP_REGULAR_PT: f64 = 3.0;
 const REF_LABEL_GAP_COMPACT_PT: f64 = 2.5;
 const REF_LABEL_WEIGHT: u16 = 500;
@@ -96,46 +96,88 @@ enum RefLabelSlot {
     LeftAbove,
     RightBelow,
     LeftBelow,
+    TopRight,
+    TopLeft,
+    BottomRight,
+    BottomLeft,
 }
 
 impl RefLabelSlot {
-    const ALL: [Self; 4] = [
+    const VERTICAL: [Self; 4] = [
         Self::RightAbove,
         Self::LeftAbove,
         Self::RightBelow,
         Self::LeftBelow,
     ];
 
+    const HORIZONTAL: [Self; 4] = [
+        Self::TopRight,
+        Self::TopLeft,
+        Self::BottomRight,
+        Self::BottomLeft,
+    ];
+
+    const fn for_orientation(orientation: ChartOrientation) -> &'static [Self; 4] {
+        match orientation {
+            ChartOrientation::Vertical => &Self::VERTICAL,
+            ChartOrientation::Horizontal => &Self::HORIZONTAL,
+        }
+    }
+
     fn geometry(
         self,
         plot_aabb: Aabb,
-        y_f64: f64,
+        axis_pos_f64: f64,
         ref_gap: f64,
     ) -> Result<(Point, ChartTextAnchor, ChartTextBaseline), ChartError> {
         let (x, y, anchor, baseline) = match self {
             Self::RightAbove => (
-                plot_aabb.right - REF_LABEL_X_INSET_PT,
-                y_f64 - ref_gap,
+                plot_aabb.right - REF_LABEL_EDGE_INSET_PT,
+                axis_pos_f64 - ref_gap,
                 ChartTextAnchor::End,
                 ChartTextBaseline::Alphabetic,
             ),
             Self::LeftAbove => (
-                plot_aabb.left + REF_LABEL_X_INSET_PT,
-                y_f64 - ref_gap,
+                plot_aabb.left + REF_LABEL_EDGE_INSET_PT,
+                axis_pos_f64 - ref_gap,
                 ChartTextAnchor::Start,
                 ChartTextBaseline::Alphabetic,
             ),
             Self::RightBelow => (
-                plot_aabb.right - REF_LABEL_X_INSET_PT,
-                y_f64 + ref_gap,
+                plot_aabb.right - REF_LABEL_EDGE_INSET_PT,
+                axis_pos_f64 + ref_gap,
                 ChartTextAnchor::End,
                 ChartTextBaseline::Hanging,
             ),
             Self::LeftBelow => (
-                plot_aabb.left + REF_LABEL_X_INSET_PT,
-                y_f64 + ref_gap,
+                plot_aabb.left + REF_LABEL_EDGE_INSET_PT,
+                axis_pos_f64 + ref_gap,
                 ChartTextAnchor::Start,
                 ChartTextBaseline::Hanging,
+            ),
+            Self::TopRight => (
+                axis_pos_f64 + ref_gap,
+                plot_aabb.top + REF_LABEL_EDGE_INSET_PT,
+                ChartTextAnchor::Start,
+                ChartTextBaseline::Hanging,
+            ),
+            Self::TopLeft => (
+                axis_pos_f64 - ref_gap,
+                plot_aabb.top + REF_LABEL_EDGE_INSET_PT,
+                ChartTextAnchor::End,
+                ChartTextBaseline::Hanging,
+            ),
+            Self::BottomRight => (
+                axis_pos_f64 + ref_gap,
+                plot_aabb.bottom - REF_LABEL_EDGE_INSET_PT,
+                ChartTextAnchor::Start,
+                ChartTextBaseline::Alphabetic,
+            ),
+            Self::BottomLeft => (
+                axis_pos_f64 - ref_gap,
+                plot_aabb.bottom - REF_LABEL_EDGE_INSET_PT,
+                ChartTextAnchor::End,
+                ChartTextBaseline::Alphabetic,
             ),
         };
         Ok((
@@ -259,29 +301,43 @@ struct MarkRenderEnv<'a> {
     series_obstacles: &'a SeriesObstacles,
 }
 
-/// Emits horizontal reference-line segments across `[plot_left, plot_right]`, breaking around any
-/// label box whose vertical extent intersects the stroke band.
-fn emit_reference_line_segments<'a>(
-    clipped_primitives: &mut Vec<ChartPrimitive>,
-    plot_aabb: Aabb,
-    y_pt: Pt,
-    y_f64: f64,
-    stroke: ChartStroke,
+fn make_ref_line_point(orientation: ChartOrientation, fixed_pt: Pt, along_pt: Pt) -> Point {
+    match orientation {
+        ChartOrientation::Vertical => Point {
+            x: along_pt,
+            y: fixed_pt,
+        },
+        ChartOrientation::Horizontal => Point {
+            x: fixed_pt,
+            y: along_pt,
+        },
+    }
+}
+
+/// Breaks `[span_start, span_end]` around any label box whose perpendicular extent intersects the
+/// stroke band (`0.5 * stroke_w + 0.5pt`), padded by `1.5pt` along the line axis.
+fn break_reference_line_intervals<'a>(
+    orientation: ChartOrientation,
+    span_start: f64,
+    span_end: f64,
+    axis_pos_f64: f64,
     ref_stroke_w: f64,
     label_boxes: impl Iterator<Item = &'a Rect>,
-) -> Result<(), ChartError> {
-    let band_half = 0.5 * ref_stroke_w + REF_LINE_LABEL_BREAK_PAD_Y_PT;
-    let band_top = y_f64 - band_half;
-    let band_bottom = y_f64 + band_half;
+) -> Result<Vec<(Pt, Pt)>, ChartError> {
+    let band_half = 0.5 * ref_stroke_w + REF_LINE_BREAK_PAD_PERP_PT;
+    let band_lo = axis_pos_f64 - band_half;
+    let band_hi = axis_pos_f64 + band_half;
 
     let mut gaps: Vec<(f64, f64)> = Vec::new();
     for &rect in label_boxes {
         let lb = Aabb::from_rect(rect);
-        if lb.bottom > band_top && lb.top < band_bottom {
-            let start =
-                (lb.left - REF_LINE_LABEL_BREAK_PAD_X_PT).clamp(plot_aabb.left, plot_aabb.right);
-            let end =
-                (lb.right + REF_LINE_LABEL_BREAK_PAD_X_PT).clamp(plot_aabb.left, plot_aabb.right);
+        let (perp_lo, perp_hi, along_lo, along_hi) = match orientation {
+            ChartOrientation::Vertical => (lb.top, lb.bottom, lb.left, lb.right),
+            ChartOrientation::Horizontal => (lb.left, lb.right, lb.top, lb.bottom),
+        };
+        if perp_hi > band_lo && perp_lo < band_hi {
+            let start = (along_lo - REF_LINE_BREAK_PAD_ALONG_PT).clamp(span_start, span_end);
+            let end = (along_hi + REF_LINE_BREAK_PAD_ALONG_PT).clamp(span_start, span_end);
             if end > start {
                 gaps.push((start, end));
             }
@@ -289,57 +345,72 @@ fn emit_reference_line_segments<'a>(
     }
 
     if gaps.is_empty() {
-        clipped_primitives.push(ChartPrimitive::Line {
-            start: Point {
-                x: pt_from_f64("ref_line.left", plot_aabb.left)?,
-                y: y_pt,
-            },
-            end: Point {
-                x: pt_from_f64("ref_line.right", plot_aabb.right)?,
-                y: y_pt,
-            },
-            stroke,
-        });
-        return Ok(());
+        let (start_field, end_field) = match orientation {
+            ChartOrientation::Vertical => ("ref_line.left", "ref_line.right"),
+            ChartOrientation::Horizontal => ("ref_line.top", "ref_line.bottom"),
+        };
+        return Ok(vec![(
+            pt_from_f64(start_field, span_start)?,
+            pt_from_f64(end_field, span_end)?,
+        )]);
     }
 
     gaps.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
-    let mut cursor = plot_aabb.left;
+    let mut segments = Vec::with_capacity(gaps.len() + 1);
+    let mut cursor = span_start;
     for (gap_start, gap_end) in gaps {
         if gap_start > cursor {
-            let start_x = pt_from_f64("ref_line.seg_start", cursor)?;
-            let end_x = pt_from_f64("ref_line.seg_end", gap_start)?;
-            if end_x.get() > start_x.get() {
-                clipped_primitives.push(ChartPrimitive::Line {
-                    start: Point {
-                        x: start_x,
-                        y: y_pt,
-                    },
-                    end: Point { x: end_x, y: y_pt },
-                    stroke,
-                });
+            let seg_start = pt_from_f64("ref_line.seg_start", cursor)?;
+            let seg_end = pt_from_f64("ref_line.seg_end", gap_start)?;
+            if seg_end.get() > seg_start.get() {
+                segments.push((seg_start, seg_end));
             }
         }
         cursor = cursor.max(gap_end);
     }
-    if plot_aabb.right > cursor {
-        let start_x = pt_from_f64("ref_line.seg_start", cursor)?;
-        let end_x = pt_from_f64("ref_line.seg_end", plot_aabb.right)?;
-        if end_x.get() > start_x.get() {
-            clipped_primitives.push(ChartPrimitive::Line {
-                start: Point {
-                    x: start_x,
-                    y: y_pt,
-                },
-                end: Point { x: end_x, y: y_pt },
-                stroke,
-            });
+    if span_end > cursor {
+        let seg_start = pt_from_f64("ref_line.seg_start", cursor)?;
+        let seg_end = pt_from_f64("ref_line.seg_end", span_end)?;
+        if seg_end.get() > seg_start.get() {
+            segments.push((seg_start, seg_end));
         }
+    }
+    Ok(segments)
+}
+
+/// Emits reference-line segments across the plot axis perpendicular to values (horizontal on
+/// `Vertical` charts, vertical on `Horizontal` charts), breaking around intersecting label boxes.
+fn emit_reference_line_segments<'a>(
+    clipped_primitives: &mut Vec<ChartPrimitive>,
+    orientation: ChartOrientation,
+    plot_aabb: Aabb,
+    axis_pos_pt: Pt,
+    stroke: ChartStroke,
+    label_boxes: impl Iterator<Item = &'a Rect>,
+) -> Result<(), ChartError> {
+    let (span_start, span_end) = match orientation {
+        ChartOrientation::Vertical => (plot_aabb.left, plot_aabb.right),
+        ChartOrientation::Horizontal => (plot_aabb.top, plot_aabb.bottom),
+    };
+    let segments = break_reference_line_intervals(
+        orientation,
+        span_start,
+        span_end,
+        f64::from(axis_pos_pt.get()),
+        f64::from(stroke.width.get()),
+        label_boxes,
+    )?;
+    for (seg_start, seg_end) in segments {
+        clipped_primitives.push(ChartPrimitive::Line {
+            start: make_ref_line_point(orientation, axis_pos_pt, seg_start),
+            end: make_ref_line_point(orientation, axis_pos_pt, seg_end),
+            stroke,
+        });
     }
     Ok(())
 }
 
-/// Pass 1: `referenceLine` marks (clipped horizontal line + 4-slot auto-scored unclipped label).
+/// Pass 1: `referenceLine` marks (clipped orientation-aware line + 4-slot auto-scored unclipped label).
 fn render_reference_lines(
     ctx: &mut CartesianPlotContext<'_>,
     ref_lines: &[&ReferenceLineMark],
@@ -369,6 +440,7 @@ fn render_reference_lines(
         letter_spacing: Pt::ZERO,
         tnum: false,
     };
+    let slots = RefLabelSlot::for_orientation(ctx.orientation);
 
     for &rl in ref_lines {
         let val = normalize_f64_zero(rl.value);
@@ -376,8 +448,8 @@ fn render_reference_lines(
             outcome.clip_state = ChartClipState::Clipped;
             continue;
         }
-        let y_pt = ctx.value_scale.map(val)?;
-        let y_f64 = f64::from(y_pt.get());
+        let axis_pos_pt = ctx.value_scale.map(val)?;
+        let axis_pos_f64 = f64::from(axis_pos_pt.get());
         let color = rl.color.unwrap_or(ctx.theme.reference_line_color);
         let style = rl.line_style.unwrap_or(StrokeStyle::Dashed);
 
@@ -388,11 +460,10 @@ fn render_reference_lines(
         };
         emit_reference_line_segments(
             &mut ctx.clipped_primitives,
+            ctx.orientation,
             env.plot_aabb,
-            y_pt,
-            y_f64,
+            axis_pos_pt,
             stroke,
-            ref_stroke_w,
             primary_label_boxes
                 .iter()
                 .chain(outcome.ref_label_boxes.iter()),
@@ -413,8 +484,9 @@ fn render_reference_lines(
                 bool,
                 LabelSlotScore,
             )> = None;
-            for (slot_idx, &slot) in RefLabelSlot::ALL.iter().enumerate() {
-                let (pos, anchor, baseline) = slot.geometry(env.plot_aabb, y_f64, ref_gap)?;
+            for (slot_idx, &slot) in slots.iter().enumerate() {
+                let (pos, anchor, baseline) =
+                    slot.geometry(env.plot_aabb, axis_pos_f64, ref_gap)?;
                 let rect = chart_text_aabb(pos, anchor, baseline, metrics)?;
                 let cand = Aabb::from_rect(rect);
                 let (effective, needs_backdrop, score) = score_label_slot(
@@ -545,7 +617,7 @@ fn render_callouts(
             outcome.clip_state = ChartClipState::Clipped;
             continue;
         }
-        let anchor_x_pt = ctx
+        let cat_pos_pt = ctx
             .category_scale
             .center(co.category_index)
             .ok_or_else(|| ChartError::InvalidInput {
@@ -555,7 +627,11 @@ fn render_callouts(
                     co.category_index
                 ),
             })?;
-        let anchor_y_pt = ctx.value_scale.map(val)?;
+        let val_pos_pt = ctx.value_scale.map(val)?;
+        let (anchor_x_pt, anchor_y_pt) = match ctx.orientation {
+            ChartOrientation::Vertical => (cat_pos_pt, val_pos_pt),
+            ChartOrientation::Horizontal => (val_pos_pt, cat_pos_pt),
+        };
         let ax = f64::from(anchor_x_pt.get());
         let ay = f64::from(anchor_y_pt.get());
 

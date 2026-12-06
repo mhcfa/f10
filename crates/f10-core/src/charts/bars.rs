@@ -1,5 +1,5 @@
-//! Shared internal helpers for bar-family chart presets (`timelineBars`,
-//! `stackedTimelineBars`, `groupedBars`, `varianceBridge`, and future vertical/horizontal bar presets).
+//! Shared internal helpers for bar-family chart presets (`timelineBars`, `stackedTimelineBars`,
+//! `groupedBars`, `varianceBridge`, `horizontalBars`, and `groupedHorizontalBars`).
 
 use crate::charts::cartesian::{CartesianPlotContext, LegendEntry, LegendSwatch};
 use crate::charts::marks::{Aabb, SeriesObstacles};
@@ -50,6 +50,112 @@ pub(crate) fn value_label_placement(val: f64, baseline_val: f64) -> VerticalLabe
     } else {
         VerticalLabelPlacement::Above
     }
+}
+
+/// Side of a horizontal bar endpoint where a direct value label anchors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HorizontalLabelPlacement {
+    Left,
+    Right,
+}
+
+/// Chooses `Left` when `val` lies left of the clamped baseline (or equals a negative baseline), else `Right`.
+pub(crate) fn horizontal_label_placement(val: f64, baseline_val: f64) -> HorizontalLabelPlacement {
+    if val < baseline_val || (val == baseline_val && val < 0.0) {
+        HorizontalLabelPlacement::Left
+    } else {
+        HorizontalLabelPlacement::Right
+    }
+}
+
+/// Validates a single-series dense value vector against `category_count` and finiteness,
+/// normalizing `-0.0` to `+0.0`.
+pub(crate) fn prepare_single_series_values(
+    values: &[f64],
+    category_count: usize,
+) -> Result<Vec<f64>, ChartError> {
+    if values.len() != category_count {
+        return Err(ChartError::InvalidInput {
+            field: "values",
+            message: format!(
+                "values length ({}) must match categories length ({category_count})",
+                values.len(),
+            ),
+        });
+    }
+    let mut normalized = Vec::with_capacity(values.len());
+    for (idx, &val) in values.iter().enumerate() {
+        if !val.is_finite() {
+            return Err(ChartError::InvalidInput {
+                field: "values",
+                message: format!("values[{idx}] must be finite (got {val})"),
+            });
+        }
+        normalized.push(normalize_f64_zero(val));
+    }
+    Ok(normalized)
+}
+
+/// Uniform sub-slot layout dividing one categorical band across `series_count` clustered bars.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ClusterSlotLayout {
+    pub(crate) slot_size: f64,
+    pub(crate) bar_size: Pt,
+    pub(crate) inner_inset: f64,
+}
+
+impl ClusterSlotLayout {
+    pub(crate) fn slot_start(self, band_start_f64: f64, series_idx: usize) -> f64 {
+        band_start_f64 + (series_idx as f64) * self.slot_size
+    }
+
+    pub(crate) fn bar_start(
+        self,
+        band_start_f64: f64,
+        series_idx: usize,
+        field: &'static str,
+    ) -> Result<Pt, ChartError> {
+        pt_from_f64(
+            field,
+            self.slot_start(band_start_f64, series_idx) + self.inner_inset,
+        )
+    }
+
+    pub(crate) fn bar_center(
+        self,
+        band_start_f64: f64,
+        series_idx: usize,
+        field: &'static str,
+    ) -> Result<Pt, ChartError> {
+        pt_from_f64(
+            field,
+            self.slot_start(band_start_f64, series_idx) + 0.5 * self.slot_size,
+        )
+    }
+}
+
+/// Computes uniform sub-slot spacing and un-clamped quantized `bar_size` for clustered bars.
+pub(crate) fn compute_cluster_slot_layout(
+    band_size: Pt,
+    series_count: usize,
+    inner_fill_ratio: f64,
+    size_field: &'static str,
+) -> Result<ClusterSlotLayout, ChartError> {
+    if series_count == 0 {
+        return Err(ChartError::InvalidInput {
+            field: "series",
+            message: "series must contain at least one series".to_owned(),
+        });
+    }
+    let band_f64 = f64::from(band_size.get());
+    let slot_size = band_f64 / (series_count as f64);
+    let bar_size = pt_non_neg_from_f64(size_field, slot_size * inner_fill_ratio)?;
+    let inner_inset = 0.5 * slot_size * (1.0 - inner_fill_ratio);
+    Ok(ClusterSlotLayout {
+        slot_size,
+        bar_size,
+        inner_inset,
+    })
 }
 
 /// Bound, theme-token-free dense bar series shared by multi-series bar presets.
@@ -443,6 +549,266 @@ pub(crate) fn emit_vertical_bar_label(
             position,
             anchor: ChartTextAnchor::Middle,
             baseline,
+            size: ctx.resolved_viewport.typography.value_size,
+            weight: label.weight,
+            italic: false,
+            tnum: true,
+            color: ctx.theme.label_color,
+        }));
+    Ok(())
+}
+
+/// Pre-measurement input describing one horizontal direct bar label's text and side.
+pub(crate) struct PremeasureHorizontalLabelEntry {
+    pub(crate) text: String,
+    pub(crate) placement: HorizontalLabelPlacement,
+}
+
+/// Result of pre-measuring horizontal direct bar labels for `left_pad` and `right_pad` reservation.
+pub(crate) struct HorizontalLabelPads {
+    pub(crate) left_pad: Pt,
+    pub(crate) right_pad: Pt,
+    pub(crate) labels: Vec<PremeasuredLabel>,
+    pub(crate) missing_glyphs: Vec<MissingGlyph>,
+}
+
+impl Default for HorizontalLabelPads {
+    fn default() -> Self {
+        Self {
+            left_pad: Pt::ZERO,
+            right_pad: Pt::ZERO,
+            labels: Vec::new(),
+            missing_glyphs: Vec::new(),
+        }
+    }
+}
+
+/// Pre-measures all horizontal direct bar labels (`'tnum' 1`, `VALUE_LABEL_WEIGHT`) under both
+/// auto-domain (`x_lim == None`, `baseline_val = 0.0`) and valid explicit `x_lim`
+/// (`baseline_val = 0.0.clamp(x_min, x_max)`), preserving every `MissingGlyph` in caller order.
+///
+/// Returns default zero pads when `x_lim` is invalid (`!min.is_finite() || !max.is_finite() || min >= max`)
+/// so `solve_value_domain` returns the canonical `explicit_lim` `ChartError`.
+pub(crate) fn premeasure_horizontal_bar_labels<F, I>(
+    x_lim: Option<(f64, f64)>,
+    capacity: usize,
+    resolved_vp: ResolvedChartViewport,
+    theme: &ChartTheme,
+    fonts: &dyn FontMeasurer,
+    build_entries: F,
+) -> Result<HorizontalLabelPads, ChartError>
+where
+    F: FnOnce(f64) -> I,
+    I: IntoIterator<Item = Result<PremeasureHorizontalLabelEntry, ChartError>>,
+{
+    let baseline_val = match x_lim {
+        Some((raw_min, raw_max)) => {
+            if !raw_min.is_finite() || !raw_max.is_finite() || raw_min >= raw_max {
+                return Ok(HorizontalLabelPads::default());
+            }
+            let x_min = normalize_f64_zero(raw_min);
+            let x_max = normalize_f64_zero(raw_max);
+            normalize_f64_zero(0.0_f64.clamp(x_min, x_max))
+        }
+        None => 0.0,
+    };
+
+    let label_gap = bar_label_gap_pt(resolved_vp);
+    let family_refs: Vec<&str> = theme.font_families.iter().map(String::as_str).collect();
+    let style = TextMeasureStyle {
+        families: &family_refs,
+        size: resolved_vp.typography.value_size,
+        weight: VALUE_LABEL_WEIGHT,
+        italic: false,
+        letter_spacing: Pt::ZERO,
+        tnum: true,
+    };
+
+    let mut cached = Vec::with_capacity(capacity);
+    let mut missing_glyphs = Vec::new();
+    let mut max_left_w = 0.0_f64;
+    let mut max_right_w = 0.0_f64;
+    let mut has_left_label = false;
+    let mut has_right_label = false;
+
+    for raw_entry in build_entries(baseline_val) {
+        let entry = raw_entry?;
+        let measured = fonts.measure_text(&entry.text, &style);
+        missing_glyphs.extend(measured.missing_glyphs.iter().copied());
+        let w = f64::from(measured.width.get());
+        match entry.placement {
+            HorizontalLabelPlacement::Left => {
+                has_left_label = true;
+                max_left_w = max_left_w.max(w);
+            }
+            HorizontalLabelPlacement::Right => {
+                has_right_label = true;
+                max_right_w = max_right_w.max(w);
+            }
+        }
+        cached.push(PremeasuredLabel {
+            text: entry.text,
+            metrics: TextBoxMetrics::from_measured(&measured),
+        });
+    }
+
+    let left_pad = if has_left_label {
+        pt_non_neg_from_f64("left_pad", label_gap + max_left_w)?
+    } else {
+        Pt::ZERO
+    };
+    let right_pad = if has_right_label {
+        pt_non_neg_from_f64("right_pad", label_gap + max_right_w)?
+    } else {
+        Pt::ZERO
+    };
+
+    Ok(HorizontalLabelPads {
+        left_pad,
+        right_pad,
+        labels: cached,
+        missing_glyphs,
+    })
+}
+
+/// Geometry and styling for a single crisp-cornered horizontal bar span `[lo, hi]`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct HorizontalBarRect {
+    pub(crate) y: Pt,
+    pub(crate) height: Pt,
+    pub(crate) lo: f64,
+    pub(crate) hi: f64,
+    pub(crate) color: Rgba,
+}
+
+/// Resolved horizontal plot-box domain and `f64` pixel bounds used for bar clamping and omission.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct HorizontalPlotBounds {
+    pub(crate) d_min: f64,
+    pub(crate) d_max: f64,
+    pub(crate) plot_left: f64,
+    pub(crate) plot_right: f64,
+    pub(crate) clip_pad: f64,
+}
+
+impl HorizontalPlotBounds {
+    pub(crate) fn from_context(ctx: &CartesianPlotContext<'_>) -> Self {
+        let (d_min, d_max) = ctx.value_scale.domain();
+        let plot_left = f64::from(ctx.plot_box.x().get());
+        let plot_w = f64::from(ctx.plot_box.width().get());
+        Self {
+            d_min,
+            d_max,
+            plot_left,
+            plot_right: plot_left + plot_w,
+            clip_pad: plot_w.min(1.0),
+        }
+    }
+
+    fn map_clamped_x(&self, scale: &LinearScale, value: f64) -> Result<f64, ChartError> {
+        if value < self.d_min {
+            Ok(self.plot_left - self.clip_pad)
+        } else if value > self.d_max {
+            Ok(self.plot_right + self.clip_pad)
+        } else {
+            Ok(f64::from(scale.map(value)?.get()).clamp(
+                self.plot_left - self.clip_pad,
+                self.plot_right + self.clip_pad,
+            ))
+        }
+    }
+
+    /// Emits a horizontal `radius = 0pt` unstroked `Rect` and records its visible `Aabb` obstacle,
+    /// omitting zero-span, wholly out-of-range, or quantized zero-size bars.
+    ///
+    /// Returns `true` iff a bar primitive was emitted.
+    pub(crate) fn emit_bar_rect(
+        &self,
+        ctx: &mut CartesianPlotContext<'_>,
+        bar: HorizontalBarRect,
+        obstacles: &mut SeriesObstacles,
+    ) -> Result<bool, ChartError> {
+        if bar.hi <= bar.lo
+            || bar.height <= Pt::ZERO
+            || bar.hi <= self.d_min
+            || bar.lo >= self.d_max
+        {
+            return Ok(false);
+        }
+
+        let x_lo = self.map_clamped_x(ctx.value_scale, bar.lo)?;
+        let x_hi = self.map_clamped_x(ctx.value_scale, bar.hi)?;
+        let left = x_lo.min(x_hi);
+        let right = x_lo.max(x_hi);
+        let x = pt_from_f64("bar.x", left)?;
+        let width = pt_non_neg_from_f64("bar.width", (right - left).max(0.0))?;
+        let vis_left = left.clamp(self.plot_left, self.plot_right);
+        let vis_right = right.clamp(self.plot_left, self.plot_right);
+        if width <= Pt::ZERO || vis_right <= vis_left {
+            return Ok(false);
+        }
+
+        ctx.clipped_primitives.push(ChartPrimitive::Rect {
+            rect: Rect::new(x, bar.y, width, bar.height)?,
+            radius: Pt::ZERO,
+            fill: Some(bar.color),
+            stroke: None,
+        });
+        let y_f64 = f64::from(bar.y.get());
+        let h_f64 = f64::from(bar.height.get());
+        obstacles
+            .rects
+            .push(Aabb::from_ltrb(vis_left, y_f64, vis_right, y_f64 + h_f64));
+        Ok(true)
+    }
+}
+
+/// Parameters for emitting a tabular horizontal bar direct label and registering its AABB.
+pub(crate) struct HorizontalBarLabel {
+    pub(crate) y: Pt,
+    pub(crate) anchor_val: f64,
+    pub(crate) placement: HorizontalLabelPlacement,
+    pub(crate) weight: u16,
+    pub(crate) x_field: &'static str,
+    pub(crate) text: String,
+    pub(crate) metrics: TextBoxMetrics,
+}
+
+/// Emits an unclipped `'tnum' 1` direct horizontal bar label anchored left or right of
+/// `label.anchor_val` (clamped to the active value domain) and appends its measured AABB to
+/// `label_boxes`.
+pub(crate) fn emit_horizontal_bar_label(
+    ctx: &mut CartesianPlotContext<'_>,
+    label: HorizontalBarLabel,
+    label_boxes: &mut Vec<Rect>,
+) -> Result<(), ChartError> {
+    let (d_min, d_max) = ctx.value_scale.domain();
+    let anchor_x = f64::from(
+        ctx.value_scale
+            .map(label.anchor_val.clamp(d_min, d_max))?
+            .get(),
+    );
+    let label_gap = bar_label_gap_pt(ctx.resolved_viewport);
+    let (pos_x_f64, anchor) = match label.placement {
+        HorizontalLabelPlacement::Left => (anchor_x - label_gap, ChartTextAnchor::End),
+        HorizontalLabelPlacement::Right => (anchor_x + label_gap, ChartTextAnchor::Start),
+    };
+    let position = Point {
+        x: pt_from_f64(label.x_field, pos_x_f64)?,
+        y: label.y,
+    };
+    label_boxes.push(chart_text_aabb(
+        position,
+        anchor,
+        ChartTextBaseline::CapCenter,
+        label.metrics,
+    )?);
+    ctx.unclipped_primitives
+        .push(ChartPrimitive::Text(ChartText {
+            content: label.text,
+            position,
+            anchor,
+            baseline: ChartTextBaseline::CapCenter,
             size: ctx.resolved_viewport.typography.value_size,
             weight: label.weight,
             italic: false,

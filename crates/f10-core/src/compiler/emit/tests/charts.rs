@@ -2024,3 +2024,190 @@ fn c02_scenario_8_variance_bridge_scoped_theme_markdown_deterministic_pdf_and_do
         );
     }
 }
+
+#[test]
+fn c03_scenario_9_horizontal_bars_pdf_debug_cjk_and_determinism() {
+    use crate::{MarkdownOptions, MarkdownView};
+
+    let mut fonts = default_latin_fonts();
+    fonts.register(build_synthetic_cjk_font()).unwrap();
+    let images = ImageAssets::new();
+
+    let spec = json!({
+        "metadata": { "title": "C03 Horizontal Bars" },
+        "defaultPageSize": { "width": 520.0, "height": 300.0 },
+        "themes": s20_chart_themes(true),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "light-hb",
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+                    "child": {
+                        "type": "chart",
+                        "label": "hb-light",
+                        "spec": {
+                            "type": "horizontalBars",
+                            "categories": ["Alpha", "Beta", "Gamma"],
+                            "values": [-20.0, 85.0, 45.0],
+                            "highlightIndex": 1,
+                            "barLabel": "Peers",
+                            "highlightLabel": "Focus",
+                            "axisLabel": "Growth ($M)",
+                            "valueFmt": "${:,.0f}M",
+                            "marks": [
+                                { "type": "referenceLine", "value": 50.0, "label": "Target", "lineStyle": "dashed" },
+                                { "type": "callout", "categoryIndex": 2, "value": 45.0, "text": "Note" }
+                            ]
+                        }
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "dark-cjk-ghb",
+                "theme": "dark",
+                "root": {
+                    "type": "box",
+                    "fill": { "type": "solid", "color": "bg" },
+                    "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+                    "child": {
+                        "type": "chart",
+                        "label": "ghb-dark-cjk",
+                        "spec": {
+                            "type": "groupedHorizontalBars",
+                            "categories": ["中文", "测试"],
+                            "series": [
+                                { "name": "FY25", "values": [30.0, 55.0] },
+                                { "name": "FY26", "values": [48.0, 92.0] }
+                            ],
+                            "valueFmt": "{:.0f}",
+                            "xLim": { "min": 0.0, "max": 80.0 }
+                        }
+                    }
+                }
+            }
+        ]
+    });
+
+    let raw = serde_json::to_string(&spec).unwrap();
+    let compiled_a = compile(&raw, &fonts, &images).unwrap();
+    let compiled_b = compile(&raw, &fonts, &images).unwrap();
+    assert!(
+        compiled_a.diagnostics().is_empty(),
+        "unexpected diagnostics: {:?}",
+        compiled_a.diagnostics()
+    );
+
+    let md = compiled_a
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+    assert!(md.contains("| horizontalBars | plotBox: "));
+    assert!(md.contains("| groupedHorizontalBars | plotBox: ") && md.contains("| clipped"));
+
+    let pdf_a = compiled_a.emit_pdf().unwrap();
+    let pdf_b = compiled_b.emit_pdf().unwrap();
+    assert_eq!(pdf_a, pdf_b, "emit_pdf() must be bit-for-bit identical");
+    assert!(pdf_a.starts_with(b"%PDF-1.7"));
+
+    let debug_a = compiled_a
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    let debug_b = compiled_b
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    assert_eq!(
+        debug_a, debug_b,
+        "emit_debug_pdf() must be bit-for-bit identical"
+    );
+    assert!(debug_a.starts_with(b"%PDF-1.7"));
+
+    let parsed = ParsedPdf::parse(&pdf_a);
+    let pages = parsed.page_ids();
+    assert_eq!(pages.len(), 2);
+    let p0_text = parsed.extract_page_text(pages[0]);
+    for expected in [
+        "Alpha", "Beta", "Gamma", "-$20M", "$85M", "$45M", "Focus", "Peers", "Target", "Note",
+    ] {
+        assert!(
+            p0_text.contains(expected),
+            "missing `{expected}` on page 1: {p0_text:?}"
+        );
+    }
+    let p1_text = parsed.extract_page_text(pages[1]);
+    for expected in ["中文", "测试", "FY25", "FY26", "92"] {
+        assert!(
+            p1_text.contains(expected),
+            "missing `{expected}` on page 2: {p1_text:?}"
+        );
+    }
+
+    // Debug PDF includes teal (#0D9488) dashed plotBox overlay rect on BOTH pasteboard pages
+    // (page 2 has no dashed chart mark, preventing false positives from referenceLine strokes).
+    let parsed_dbg = ParsedPdf::parse(&debug_a);
+    let dbg_pages = parsed_dbg.page_ids();
+    assert_eq!(dbg_pages.len(), 2);
+    let (tr, tg, tb) = (13.0_f32 / 255.0, 148.0_f32 / 255.0, 136.0_f32 / 255.0);
+    for (idx, &page_id) in dbg_pages.iter().enumerate() {
+        let tokens = tokenize_content_stream(parsed_dbg.page_content_stream(page_id).as_bytes());
+        let mut teal_active = false;
+        let mut dashed_active = false;
+        let mut pt_count = 0_usize;
+        let mut found_teal_dashed_rect = false;
+        let mut operands: Vec<StreamToken> = Vec::new();
+        for tok in tokens {
+            match tok {
+                StreamToken::Op(op) => {
+                    match op.as_str() {
+                        "RG" if operands.len() >= 3 => {
+                            let b = operands.len() - 3;
+                            if let (
+                                StreamToken::Number(r),
+                                StreamToken::Number(g),
+                                StreamToken::Number(bl),
+                            ) = (&operands[b], &operands[b + 1], &operands[b + 2])
+                            {
+                                teal_active = (*r - tr).abs() < 0.005
+                                    && (*g - tg).abs() < 0.005
+                                    && (*bl - tb).abs() < 0.005;
+                            }
+                        }
+                        "d" if operands.len() >= 2 => {
+                            let has_open_close = operands
+                                .iter()
+                                .any(|t| matches!(t, StreamToken::ArrayStart));
+                            let num_count = operands
+                                .iter()
+                                .filter(|t| matches!(t, StreamToken::Number(_)))
+                                .count();
+                            dashed_active = has_open_close && num_count >= 2;
+                        }
+                        "m" | "l" => pt_count += 1,
+                        "S" | "s" => {
+                            if teal_active && dashed_active && pt_count >= 4 {
+                                found_teal_dashed_rect = true;
+                            }
+                            pt_count = 0;
+                        }
+                        "f" | "f*" | "n" | "B" | "B*" | "q" => pt_count = 0,
+                        "Q" => {
+                            teal_active = false;
+                            dashed_active = false;
+                            pt_count = 0;
+                        }
+                        _ => {}
+                    }
+                    operands.clear();
+                }
+                other => operands.push(other),
+            }
+        }
+        assert!(
+            found_teal_dashed_rect,
+            "expected teal (#0D9488) dashed plotBox overlay rect on debug PDF page {}",
+            idx + 1
+        );
+    }
+}

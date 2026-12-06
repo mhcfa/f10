@@ -21,6 +21,8 @@ import {
   grid,
   gridItem,
   groupedBars,
+  groupedHorizontalBars,
+  horizontalBars,
   isF10Error,
   lineSeries,
   multiScenarioLines,
@@ -1227,5 +1229,164 @@ describe("C02 Scenario 9: varianceBridge WASM E2E, scoped light/dark themes, f64
       "INVALID_VALUE",
       "spec.steps[0]",
     );
+  });
+});
+
+describe("C03 Scenario 10: horizontalBars & groupedHorizontalBars WASM E2E, f64 boundary, unknown keys, and determinism", () => {
+  it("compiles horizontalBars and groupedHorizontalBars (light/dark, highlightIndex, vertical referenceLine, callout, xLim tuple/object, f64 > f32::MAX, CJK) deterministically via Node WASM", () => {
+    const light = makeLightTheme();
+    using cjkFonts = FontSet.withBundledLatin();
+    cjkFonts.register(cjkFontBytes);
+    const lightCjk = appendFallbackFonts(light, { sans: [DEFAULT_SYNTHETIC_CJK_FAMILY] });
+    const darkCjk = makeDarkTheme(lightCjk);
+
+    const doc = document({
+      metadata: { title: "C03 Horizontal Bars WASM E2E" },
+      defaultPageSize: pageSize("16:9"),
+      themes: { light: lightCjk, dark: darkCjk },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "hb-light", fill: "canvas" },
+          box(
+            { padding: 24 },
+            chart(
+              horizontalBars({
+                categories: ["Alpha", "Beta", "Gamma", "Delta"],
+                values: [-25, 100, 62, -0],
+                highlightIndex: 1,
+                barLabel: "Peers",
+                highlightLabel: "Focus",
+                axisLabel: "Net Growth ($M)",
+                valueFmt: "${:,.0f}M",
+                marks: [
+                  false,
+                  referenceLine(50, { label: "Median", lineStyle: "dashed" }),
+                  null,
+                  callout({ categoryIndex: 2, value: 62, text: "Watch" }),
+                ],
+              }),
+              { label: "hb-main" },
+            ),
+          ),
+        ),
+        page(
+          { id: "ghb-dark", theme: "dark", fill: "canvas" },
+          box(
+            { padding: 24 },
+            chart(
+              groupedHorizontalBars({
+                categories: ["中文", "测试"],
+                series: [
+                  barSeries("FY25", [40, 65], { color: "accent" }),
+                  undefined,
+                  barSeries("FY26", [55, 120]),
+                ],
+                valueFmt: "{:.0f}",
+                xLim: [0, 100],
+                marks: [referenceLine(80, { label: "Cap" })],
+              }),
+              { label: "ghb-cjk-clip" },
+            ),
+          ),
+        ),
+        page(
+          { id: "hb-f64", fill: "canvas" },
+          box(
+            { padding: 24 },
+            chart(
+              horizontalBars({
+                categories: ["Huge A", "Huge B"],
+                values: [1e100, 1.5e100],
+                xLim: { min: 0, max: 2e100 },
+                showValues: false,
+                marks: [],
+              }),
+              { label: "hb-huge" },
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using compiledA = compile(doc, { fonts: cjkFonts });
+    using compiledB = compile(doc, { fonts: cjkFonts });
+    expect(compiledA.diagnostics()).toEqual([]);
+    expect(compiledA.summary().canEmitPdf).toBe(true);
+
+    const md = compiledA.toMarkdown("layout");
+    expect(md).toContain("(`hb-main`)");
+    expect(md).toContain("| horizontalBars | plotBox: ");
+    expect(md).toContain("(`ghb-cjk-clip`)");
+    expect(md).toMatch(/\| groupedHorizontalBars \| plotBox: .*\| clipped/);
+
+    const pdfA = compiledA.emitPdf();
+    const pdfB = compiledB.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(pdfA), Buffer.from(pdfB))).toBe(0);
+
+    const dbgA = compiledA.emitDebugPdf();
+    const dbgB = compiledB.emitDebugPdf();
+    expect(pdfHeaderOf(dbgA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(dbgA), Buffer.from(dbgB))).toBe(0);
+  });
+
+  it("rejects unknown yLim/forecastStart via Rust deny_unknown_fields and surfaces Pass 1 astPaths for horizontal presets", () => {
+    const light = makeLightTheme();
+
+    for (const badSpec of [
+      { type: "horizontalBars", categories: ["A"], values: [10], yLim: { min: 0, max: 20 } },
+      { type: "horizontalBars", categories: ["A"], values: [10], forecastStart: 0 },
+      {
+        type: "groupedHorizontalBars",
+        categories: ["A"],
+        series: [{ name: "S", values: [10] }],
+        yLim: { min: 0, max: 20 },
+      },
+    ]) {
+      const badDoc = {
+        defaultPageSize: { width: 480, height: 280 },
+        themes: { light },
+        defaultTheme: "light",
+        pages: [{ type: "page", root: { type: "chart", spec: badSpec } }],
+      };
+      expectF10Error(() => Reflect.apply(compile, undefined, [badDoc]), "INVALID_JSON");
+    }
+
+    const oobHighlight = document({
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "oob" },
+          chart(horizontalBars({ categories: ["A", "B"], values: [10, 20], highlightIndex: 2 })),
+        ),
+      ],
+    });
+    expectF10Error(
+      () => compile(oobHighlight),
+      "INVALID_CHART",
+      "pages[0].root.spec.highlightIndex",
+    );
+
+    const badXLim = document({
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "xlim" },
+          chart(
+            groupedHorizontalBars({
+              categories: ["A"],
+              series: [barSeries("S", [10])],
+              xLim: [50, 10],
+            }),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(() => compile(badXLim), "INVALID_CHART", "pages[0].root.spec.xLim");
   });
 });

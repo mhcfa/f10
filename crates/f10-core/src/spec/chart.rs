@@ -186,7 +186,8 @@ const fn default_show_totals() -> bool {
     true
 }
 
-/// Horizontal reference-line overlay mark on the value axis.
+/// Value-axis reference-line overlay mark (horizontal on vertical charts, vertical on horizontal
+/// charts).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReferenceLineMarkSpec {
@@ -199,7 +200,8 @@ pub struct ReferenceLineMarkSpec {
     pub line_style: Option<StrokeStyle>,
 }
 
-/// Targeted point callout overlay mark anchored at `(categoryIndex, value)`.
+/// Targeted point callout overlay mark anchored at `(categoryIndex, value)` on vertical charts
+/// and transposed to `(value, categoryIndex)` on horizontal charts.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CalloutMarkSpec {
@@ -235,7 +237,8 @@ pub struct VarianceBridgeStepSpec {
     pub value: f64,
 }
 
-/// Single named dense bar series inside `StackedTimelineBarsSpec` and `GroupedBarsSpec`.
+/// Single named dense bar series inside `StackedTimelineBarsSpec`, `GroupedBarsSpec`, and
+/// `GroupedHorizontalBarsSpec`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BarSeriesSpec {
@@ -396,6 +399,60 @@ pub struct VarianceBridgeSpec {
     pub marks: Vec<ChartMarkSpec>,
 }
 
+/// Canonical `horizontalBars` single-series horizontal bar chart preset specification.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HorizontalBarsSpec {
+    pub categories: Vec<String>,
+    pub values: Vec<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub highlight_index: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bar_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub highlight_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bar_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub highlight_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub axis_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_fmt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x_lim: Option<AxisLimitsSpec>,
+    #[serde(default = "default_show_values")]
+    pub show_values: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legend_loc: Option<ChartLegendLoc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legend_ncol: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<ChartMarkSpec>,
+}
+
+/// Canonical `groupedHorizontalBars` clustered horizontal bar chart preset specification.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GroupedHorizontalBarsSpec {
+    pub categories: Vec<String>,
+    pub series: Vec<BarSeriesSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub axis_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_fmt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x_lim: Option<AxisLimitsSpec>,
+    #[serde(default = "default_show_values")]
+    pub show_values: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legend_loc: Option<ChartLegendLoc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legend_ncol: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<ChartMarkSpec>,
+}
+
 /// Tagged chart preset union embedded inside `ChartNodeSpec`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -405,6 +462,8 @@ pub enum ChartSpec {
     GroupedBars(GroupedBarsSpec),
     MultiScenarioLines(MultiScenarioLinesSpec),
     VarianceBridge(VarianceBridgeSpec),
+    HorizontalBars(HorizontalBarsSpec),
+    GroupedHorizontalBars(GroupedHorizontalBarsSpec),
 }
 
 /// Canonical `chart` layout leaf node.

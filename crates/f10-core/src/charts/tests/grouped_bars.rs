@@ -747,6 +747,7 @@ fn grouped_bars_scenario_7_explicit_ylim_clipping_top_pad_missing_glyph_parity_a
             legend_ncol: None,
             top_pad: expected_top_pad,
             right_pad: Pt::ZERO,
+            left_pad: Pt::ZERO,
         },
         vp,
         &theme,

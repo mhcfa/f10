@@ -5,8 +5,8 @@ use std::num::NonZeroUsize;
 use crate::charts::bars::{
     ExplicitYLimTopPad, PremeasureLabelEntry, VALUE_LABEL_WEIGHT, ValueLabelHeadroom,
     VerticalBarLabel, VerticalBarRect, VerticalPlotBounds, compute_bar_label_headroom,
-    emit_vertical_bar_label, premeasure_explicit_ylim_labels, resolve_bar_label,
-    value_label_placement,
+    emit_vertical_bar_label, premeasure_explicit_ylim_labels, prepare_single_series_values,
+    resolve_bar_label, value_label_placement,
 };
 use crate::charts::cartesian::{
     CartesianFrameSpec, ChartLegendLoc, ChartOrientation, LegendEntry, LegendSwatch,
@@ -16,9 +16,7 @@ use crate::charts::marks::{
     AxisLimitKind, ChartMark, SeriesObstacles, collect_mark_domain_values,
     finalize_overlay_marks_and_collisions, validate_marks,
 };
-use crate::charts::scales::{
-    normalize_f64_zero, validate_categories, validate_optional_chart_text,
-};
+use crate::charts::scales::{validate_categories, validate_optional_chart_text};
 use crate::charts::scene::{ChartClipState, ChartError, ChartOutput, ChartViewport};
 use crate::charts::theme::ChartTheme;
 use crate::format::{ValueFormatSpec, format_number};
@@ -59,26 +57,7 @@ pub fn render_timeline_bars(
     fonts: &dyn FontMeasurer,
 ) -> Result<ChartOutput, ChartError> {
     validate_categories(&spec.categories)?;
-    if spec.values.len() != spec.categories.len() {
-        return Err(ChartError::InvalidInput {
-            field: "values",
-            message: format!(
-                "values length ({}) must match categories length ({})",
-                spec.values.len(),
-                spec.categories.len()
-            ),
-        });
-    }
-    let mut normalized_values = Vec::with_capacity(spec.values.len());
-    for (idx, &val) in spec.values.iter().enumerate() {
-        if !val.is_finite() {
-            return Err(ChartError::InvalidInput {
-                field: "values",
-                message: format!("values[{idx}] must be finite (got {val})"),
-            });
-        }
-        normalized_values.push(normalize_f64_zero(val));
-    }
+    let normalized_values = prepare_single_series_values(&spec.values, spec.categories.len())?;
     validate_forecast_start(spec.forecast_start, spec.categories.len())?;
     validate_optional_chart_text("actual_label", spec.actual_label.as_deref())?;
     validate_optional_chart_text("forecast_label", spec.forecast_label.as_deref())?;
@@ -145,6 +124,7 @@ pub fn render_timeline_bars(
         legend_ncol: spec.legend_ncol,
         top_pad,
         right_pad: Pt::ZERO,
+        left_pad: Pt::ZERO,
     };
 
     render_cartesian_frame_with_premeasured(
