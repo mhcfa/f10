@@ -5647,6 +5647,9 @@ fn chart_theme_value() -> Value {
         "series": ["accent", "#10b981"],
         "actualColor": "accent",
         "forecastColor": "#93c5fd",
+        "positiveColor": "#166534",
+        "negativeColor": "#991b1b",
+        "mutedBarColor": "#a1a1a1",
         "axisColor": "border",
         "gridColor": "#e2e8f0",
         "labelColor": "ink",
@@ -6425,6 +6428,84 @@ fn grouped_bars_pass3_unbounded_recovery_and_chart_error_propagation() {
         panic!("expected GroupedBars");
     };
     gb.series[0].values.pop();
+    let err = layout_document(&bound, &fonts).unwrap_err();
+    assert_eq!(err.code(), crate::error::ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.child"));
+}
+
+#[test]
+fn c02_variance_bridge_pass3_unbounded_recovery_and_chart_error_propagation() {
+    let fonts = default_latin_fonts();
+    let images = crate::images::ImageAssets::new();
+
+    let unbounded_doc = chart_base_doc(
+        400.0,
+        300.0,
+        json!([{
+            "type": "page",
+            "root": {
+                "type": "stack",
+                "children": [{
+                    "node": {
+                        "type": "chart",
+                        "label": "unbounded-bridge",
+                        "spec": {
+                            "type": "varianceBridge",
+                            "steps": [
+                                { "label": "FY25", "kind": "total", "value": 100.0 },
+                                { "label": "Delta", "kind": "delta", "value": 20.0 }
+                            ]
+                        }
+                    }
+                }]
+            }
+        }]),
+    );
+    let compiled = crate::compile(
+        &serde_json::to_string(&unbounded_doc).unwrap(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    assert!(
+        compiled
+            .diagnostics()
+            .iter()
+            .any(|d| d.code == DiagnosticCode::UnboundedSize)
+    );
+    assert!(
+        !compiled
+            .diagnostics()
+            .iter()
+            .any(|d| d.code == DiagnosticCode::ChartTooSmall)
+    );
+
+    let bounded_doc = chart_base_doc(
+        400.0,
+        300.0,
+        json!([{
+            "type": "page",
+            "root": {
+                "type": "box",
+                "child": {
+                    "type": "chart",
+                    "label": "broken-bridge",
+                    "spec": {
+                        "type": "varianceBridge",
+                        "steps": [{ "label": "FY25", "kind": "total", "value": 100.0 }]
+                    }
+                }
+            }
+        }]),
+    );
+    let mut bound = bind_value(&bounded_doc, &fonts);
+    let BoundNode::Chart(ref mut bound_chart) = bound.nodes_mut()[1].kind else {
+        panic!("expected BoundNode::Chart");
+    };
+    let crate::charts::ChartRenderSpec::VarianceBridge(ref mut vb) = bound_chart.spec else {
+        panic!("expected VarianceBridge");
+    };
+    vb.steps.clear();
     let err = layout_document(&bound, &fonts).unwrap_err();
     assert_eq!(err.code(), crate::error::ErrorCode::InvalidChart);
     assert_eq!(err.ast_path(), Some("pages[0].root.child"));

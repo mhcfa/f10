@@ -12,13 +12,14 @@ pub mod scene;
 pub mod stacked_timeline_bars;
 pub mod theme;
 pub mod timeline_bars;
+pub mod variance_bridge;
 
 #[cfg(test)]
 mod tests;
 
 use crate::text::FontMeasurer;
 
-pub use crate::spec::{EndLabelMode, SeriesMarker};
+pub use crate::spec::{BridgeStepKind, EndLabelMode, SeriesMarker};
 pub use bars::{BarSeriesInput, VALUE_LABEL_HEADROOM_FRACTION};
 pub use cartesian::{
     CartesianFrameSpec, CartesianPlotContext, ChartLegendLoc, ChartOrientation, LegendEntry,
@@ -49,6 +50,10 @@ pub use theme::{
     ResolvedChartViewport,
 };
 pub use timeline_bars::{TIMELINE_BARS_BAND_PADDING, TimelineBarsInput, render_timeline_bars};
+pub use variance_bridge::{
+    VARIANCE_BRIDGE_BAND_PADDING, VarianceBridgeInput, VarianceBridgeStepInput,
+    render_variance_bridge,
+};
 
 /// Bound chart preset union dispatched by `render_chart`.
 #[derive(Debug, Clone, PartialEq)]
@@ -57,6 +62,7 @@ pub enum ChartRenderSpec {
     StackedTimelineBars(StackedTimelineBarsInput),
     GroupedBars(GroupedBarsInput),
     MultiScenarioLines(MultiScenarioLinesInput),
+    VarianceBridge(VarianceBridgeInput),
 }
 
 impl ChartRenderSpec {
@@ -67,6 +73,7 @@ impl ChartRenderSpec {
             Self::StackedTimelineBars(_) => "stackedTimelineBars",
             Self::GroupedBars(_) => "groupedBars",
             Self::MultiScenarioLines(_) => "multiScenarioLines",
+            Self::VarianceBridge(_) => "varianceBridge",
         }
     }
 }
@@ -86,6 +93,9 @@ pub fn render_chart(
         ChartRenderSpec::GroupedBars(input) => render_grouped_bars(input, viewport, theme, fonts),
         ChartRenderSpec::MultiScenarioLines(input) => {
             render_multi_scenario_lines(input, viewport, theme, fonts)
+        }
+        ChartRenderSpec::VarianceBridge(input) => {
+            render_variance_bridge(input, viewport, theme, fonts)
         }
     }
 }

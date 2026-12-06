@@ -7,6 +7,7 @@ mod marks;
 mod multi_scenario_lines;
 mod stacked_timeline_bars;
 mod timeline_bars;
+mod variance_bridge;
 
 use std::cell::RefCell;
 
@@ -47,6 +48,9 @@ fn sample_theme() -> ChartTheme {
         series: vec![rgb(37, 99, 235), rgb(16, 185, 129), rgb(245, 158, 11)],
         actual_color: rgb(30, 58, 138),
         forecast_color: rgb(147, 197, 253),
+        positive_color: rgb(22, 101, 52),
+        negative_color: rgb(153, 27, 27),
+        muted_bar_color: rgb(161, 161, 161),
         axis_color: rgb(100, 116, 139),
         grid_color: rgb(226, 232, 240),
         label_color: rgb(15, 23, 42),

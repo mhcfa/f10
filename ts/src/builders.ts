@@ -77,6 +77,8 @@ import type {
   ThemeSpec,
   TimelineBarsSpec,
   ValueDomainMode,
+  VarianceBridgeSpec,
+  VarianceBridgeStepSpec,
 } from "./spec.js";
 import {
   defineDataProperty,
@@ -99,6 +101,8 @@ import {
   normalizeTableColumnWidth,
   normalizeThemeSpec,
   normalizeTimelineBarsFields,
+  normalizeVarianceBridgeFields,
+  normalizeVarianceBridgeStep,
 } from "./validate.js";
 
 /** Conditional authoring wrapper; `null`, `undefined`, and `false` entries are omitted. */
@@ -412,6 +416,23 @@ export interface MultiScenarioLinesOptions {
   readonly yLim?: AxisLimitsInput;
   readonly domainMode?: ValueDomainMode;
   readonly endLabels?: EndLabelMode;
+  readonly legendLoc?: ChartLegendLoc;
+  readonly legendNcol?: number;
+  readonly marks?: readonly Maybe<ChartMarkSpec>[];
+}
+
+export interface VarianceBridgeOptions {
+  readonly steps: readonly Maybe<VarianceBridgeStepSpec>[];
+  readonly totalColor?: string;
+  readonly positiveColor?: string;
+  readonly negativeColor?: string;
+  readonly totalLabel?: string;
+  readonly positiveLabel?: string;
+  readonly negativeLabel?: string;
+  readonly axisLabel?: string;
+  readonly valueFmt?: string;
+  readonly yLim?: AxisLimitsInput;
+  readonly showValues?: boolean;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
   readonly marks?: readonly Maybe<ChartMarkSpec>[];
@@ -1501,6 +1522,14 @@ export function callout(options: CalloutOptions): CalloutMarkSpec {
   return out;
 }
 
+export function bridgeTotal(label: string, value: number): VarianceBridgeStepSpec {
+  return normalizeVarianceBridgeStep({ label, kind: "total", value }, "");
+}
+
+export function bridgeDelta(label: string, value: number): VarianceBridgeStepSpec {
+  return normalizeVarianceBridgeStep({ label, kind: "delta", value }, "");
+}
+
 export function barSeries(
   name: string,
   values: readonly number[],
@@ -1626,6 +1655,29 @@ export function multiScenarioLines(options: MultiScenarioLinesOptions): MultiSce
     {
       ...options,
       series: compactedSeries,
+      ...(compactedMarks !== undefined ? { marks: compactedMarks } : { marks: undefined }),
+    },
+    "",
+    new Set(),
+    normalizeAxisLimitsInput,
+  );
+}
+
+export function varianceBridge(options: VarianceBridgeOptions): VarianceBridgeSpec {
+  assertChartArrayInput(options.steps, "steps");
+
+  const compactedSteps = compactMaybe(options.steps);
+
+  let compactedMarks: readonly ChartMarkSpec[] | undefined;
+  if (options.marks !== undefined) {
+    assertChartArrayInput(options.marks, "marks");
+    compactedMarks = compactMaybe(options.marks);
+  }
+
+  return normalizeVarianceBridgeFields(
+    {
+      ...options,
+      steps: compactedSteps,
       ...(compactedMarks !== undefined ? { marks: compactedMarks } : { marks: undefined }),
     },
     "",

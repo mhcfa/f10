@@ -118,6 +118,9 @@ pub struct ChartThemeSpec {
     pub series: Vec<String>,
     pub actual_color: String,
     pub forecast_color: String,
+    pub positive_color: String,
+    pub negative_color: String,
+    pub muted_bar_color: String,
     pub axis_color: String,
     pub grid_color: String,
     pub label_color: String,
@@ -213,6 +216,23 @@ pub struct CalloutMarkSpec {
 pub enum ChartMarkSpec {
     ReferenceLine(ReferenceLineMarkSpec),
     Callout(CalloutMarkSpec),
+}
+
+/// Semantic role of a single step inside `VarianceBridgeSpec`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BridgeStepKind {
+    Total,
+    Delta,
+}
+
+/// Single labeled step inside `VarianceBridgeSpec`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VarianceBridgeStepSpec {
+    pub label: String,
+    pub kind: BridgeStepKind,
+    pub value: f64,
 }
 
 /// Single named dense bar series inside `StackedTimelineBarsSpec` and `GroupedBarsSpec`.
@@ -343,6 +363,39 @@ pub struct MultiScenarioLinesSpec {
     pub marks: Vec<ChartMarkSpec>,
 }
 
+/// Canonical `varianceBridge` vertical waterfall / variance-bridge chart preset specification.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VarianceBridgeSpec {
+    pub steps: Vec<VarianceBridgeStepSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub positive_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub negative_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub positive_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub negative_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub axis_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_fmt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub y_lim: Option<AxisLimitsSpec>,
+    #[serde(default = "default_show_values")]
+    pub show_values: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legend_loc: Option<ChartLegendLoc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legend_ncol: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<ChartMarkSpec>,
+}
+
 /// Tagged chart preset union embedded inside `ChartNodeSpec`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -351,6 +404,7 @@ pub enum ChartSpec {
     StackedTimelineBars(StackedTimelineBarsSpec),
     GroupedBars(GroupedBarsSpec),
     MultiScenarioLines(MultiScenarioLinesSpec),
+    VarianceBridge(VarianceBridgeSpec),
 }
 
 /// Canonical `chart` layout leaf node.

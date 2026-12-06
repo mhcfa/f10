@@ -1,0 +1,533 @@
+//! Pure-Rust `varianceBridge` vertical waterfall / variance-bridge chart preset.
+
+use std::num::NonZeroUsize;
+
+use crate::charts::bars::{
+    ExplicitYLimTopPad, PremeasureLabelEntry, TOTAL_LABEL_WEIGHT, VALUE_LABEL_WEIGHT,
+    ValueLabelHeadroom, VerticalBarLabel, VerticalBarRect, VerticalLabelPlacement,
+    VerticalPlotBounds, compute_bar_label_headroom, emit_vertical_bar_label,
+    premeasure_explicit_ylim_labels, resolve_bar_label, validate_optional_text_label,
+    value_label_placement,
+};
+use crate::charts::cartesian::{
+    CartesianFrameSpec, ChartLegendLoc, ChartOrientation, LegendEntry, LegendSwatch,
+    ValueDomainMode, render_cartesian_frame_with_premeasured,
+};
+use crate::charts::marks::{
+    AxisLimitKind, ChartMark, Segment2D, SeriesObstacles, collect_mark_domain_values,
+    finalize_overlay_marks_and_collisions, validate_marks,
+};
+use crate::charts::scales::normalize_f64_zero;
+use crate::charts::scene::{
+    ChartClipState, ChartError, ChartOutput, ChartPrimitive, ChartStroke, ChartViewport,
+    pt_from_f64, pt_non_neg_from_f64,
+};
+use crate::charts::theme::ChartTheme;
+use crate::format::{ValueFormatSpec, format_number, format_signed_delta};
+use crate::geometry::{Point, Pt, Rect};
+use crate::spec::{BridgeStepKind, Rgba, StrokeStyle};
+use crate::text::{FontMeasurer, TextMeasureStyle};
+
+/// Categorical band padding fraction (`bar_width = step * (1 - 0.34)`).
+pub const VARIANCE_BRIDGE_BAND_PADDING: f64 = 0.34;
+
+const CONNECTOR_WIDTH_PT: f64 = 0.5;
+const DEFAULT_TOTAL_LABEL: &str = "Total";
+const DEFAULT_POSITIVE_LABEL: &str = "Positive";
+const DEFAULT_NEGATIVE_LABEL: &str = "Negative";
+
+/// Single labeled step input inside `VarianceBridgeInput`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VarianceBridgeStepInput {
+    pub label: String,
+    pub kind: BridgeStepKind,
+    pub value: f64,
+}
+
+/// Bound, theme-token-free input for the `varianceBridge` chart preset.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VarianceBridgeInput {
+    pub steps: Vec<VarianceBridgeStepInput>,
+    pub total_color: Option<Rgba>,
+    pub positive_color: Option<Rgba>,
+    pub negative_color: Option<Rgba>,
+    pub total_label: Option<String>,
+    pub positive_label: Option<String>,
+    pub negative_label: Option<String>,
+    pub axis_label: Option<String>,
+    pub value_fmt: Option<ValueFormatSpec>,
+    pub y_lim: Option<(f64, f64)>,
+    pub show_values: bool,
+    pub legend_loc: Option<ChartLegendLoc>,
+    pub legend_ncol: Option<NonZeroUsize>,
+    pub marks: Vec<ChartMark>,
+}
+
+/// Exact `step_idx` attribution when a `Delta` step overflows finite IEEE-754 `f64` accumulation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BridgeOverflowError {
+    pub step_idx: usize,
+}
+
+/// Accumulated floating or total step interval `[start, end]` with ordered bounds `[lo, hi]`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct AccumulatedBridgeStep {
+    pub kind: BridgeStepKind,
+    pub value: f64,
+    pub start: f64,
+    pub end: f64,
+    pub lo: f64,
+    pub hi: f64,
+}
+
+/// Per-step variance bridge accumulation shared by Pass 1 ingest and Pass 3 rendering.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct AccumulatedBridge {
+    pub steps: Vec<AccumulatedBridgeStep>,
+}
+
+impl AccumulatedBridge {
+    /// Returns every step's `start` and `end` (`2 * steps.len()` finite `-0.0`-normalized `f64`s).
+    pub(crate) fn domain_values(&self) -> Vec<f64> {
+        let mut out = Vec::with_capacity(self.steps.len().saturating_mul(2));
+        for step in &self.steps {
+            out.push(step.start);
+            out.push(step.end);
+        }
+        out
+    }
+}
+
+/// Accumulates running variance-bridge intervals from an initial cursor of `0.0`, checking
+/// `cursor + delta` for IEEE-754 `f64` finiteness on every `Delta` step.
+///
+/// Callers must guarantee every input `value` is finite; `-0.0` is normalized to `+0.0`.
+pub(crate) fn accumulate_bridge_steps<I>(steps: I) -> Result<AccumulatedBridge, BridgeOverflowError>
+where
+    I: IntoIterator<Item = (BridgeStepKind, f64)>,
+{
+    let iter = steps.into_iter();
+    let (lower, _) = iter.size_hint();
+    let mut accumulated = Vec::with_capacity(lower);
+    let mut cursor = 0.0_f64;
+
+    for (step_idx, (kind, raw_val)) in iter.enumerate() {
+        let value = normalize_f64_zero(raw_val);
+        let (start, end) = match kind {
+            BridgeStepKind::Total => {
+                cursor = value;
+                (0.0, value)
+            }
+            BridgeStepKind::Delta => {
+                let start = cursor;
+                let next = cursor + value;
+                if !next.is_finite() {
+                    return Err(BridgeOverflowError { step_idx });
+                }
+                let end = normalize_f64_zero(next);
+                cursor = end;
+                (start, end)
+            }
+        };
+        accumulated.push(AccumulatedBridgeStep {
+            kind,
+            value,
+            start,
+            end,
+            lo: start.min(end),
+            hi: start.max(end),
+        });
+    }
+
+    Ok(AccumulatedBridge { steps: accumulated })
+}
+
+const fn step_label_weight(kind: BridgeStepKind) -> u16 {
+    match kind {
+        BridgeStepKind::Total => TOTAL_LABEL_WEIGHT,
+        BridgeStepKind::Delta => VALUE_LABEL_WEIGHT,
+    }
+}
+
+fn format_step_label(
+    kind: BridgeStepKind,
+    value: f64,
+    value_fmt: Option<&ValueFormatSpec>,
+) -> Result<String, ChartError> {
+    match kind {
+        BridgeStepKind::Total => Ok(format_number(value, value_fmt)?),
+        BridgeStepKind::Delta => Ok(format_signed_delta(value, value_fmt)?),
+    }
+}
+
+fn step_label_anchor_and_placement(
+    step: &AccumulatedBridgeStep,
+    baseline_val: f64,
+) -> (f64, VerticalLabelPlacement) {
+    match step.kind {
+        BridgeStepKind::Total => (step.value, value_label_placement(step.value, baseline_val)),
+        BridgeStepKind::Delta => {
+            if step.value > 0.0 {
+                (step.end, VerticalLabelPlacement::Above)
+            } else if step.value < 0.0 {
+                (step.end, VerticalLabelPlacement::Below)
+            } else {
+                (step.start, value_label_placement(step.start, baseline_val))
+            }
+        }
+    }
+}
+
+fn build_legend_entries(
+    spec: &VarianceBridgeInput,
+    steps: &[AccumulatedBridgeStep],
+    total_color: Rgba,
+    positive_color: Rgba,
+    negative_color: Rgba,
+) -> Vec<LegendEntry> {
+    let mut has_total = false;
+    let mut has_positive = false;
+    let mut has_negative = false;
+    for step in steps {
+        match step.kind {
+            BridgeStepKind::Total => has_total = true,
+            BridgeStepKind::Delta => {
+                if step.value > 0.0 {
+                    has_positive = true;
+                } else if step.value < 0.0 {
+                    has_negative = true;
+                }
+            }
+        }
+    }
+
+    let mut entries = Vec::with_capacity(3);
+    if has_total {
+        entries.push(LegendEntry {
+            label: spec
+                .total_label
+                .clone()
+                .unwrap_or_else(|| DEFAULT_TOTAL_LABEL.to_owned()),
+            color: total_color,
+            swatch: LegendSwatch::Box,
+        });
+    }
+    if has_positive {
+        entries.push(LegendEntry {
+            label: spec
+                .positive_label
+                .clone()
+                .unwrap_or_else(|| DEFAULT_POSITIVE_LABEL.to_owned()),
+            color: positive_color,
+            swatch: LegendSwatch::Box,
+        });
+    }
+    if has_negative {
+        entries.push(LegendEntry {
+            label: spec
+                .negative_label
+                .clone()
+                .unwrap_or_else(|| DEFAULT_NEGATIVE_LABEL.to_owned()),
+            color: negative_color,
+            swatch: LegendSwatch::Box,
+        });
+    }
+    entries
+}
+
+/// Renders a vertical zero-anchored `varianceBridge` waterfall chart at the resolved `viewport`.
+pub fn render_variance_bridge(
+    spec: &VarianceBridgeInput,
+    viewport: ChartViewport,
+    theme: &ChartTheme,
+    fonts: &dyn FontMeasurer,
+) -> Result<ChartOutput, ChartError> {
+    if spec.steps.is_empty() {
+        return Err(ChartError::InvalidInput {
+            field: "steps",
+            message: "steps must not be empty".to_owned(),
+        });
+    }
+    let mut categories = Vec::with_capacity(spec.steps.len());
+    for (idx, step) in spec.steps.iter().enumerate() {
+        if let Some(ctrl) = step.label.chars().find(|ch| ch.is_control()) {
+            return Err(ChartError::InvalidInput {
+                field: "steps",
+                message: format!(
+                    "steps[{idx}].label contains forbidden control character U+{:04X}",
+                    u32::from(ctrl)
+                ),
+            });
+        }
+        if step.label.trim().is_empty() {
+            return Err(ChartError::InvalidInput {
+                field: "steps",
+                message: format!("steps[{idx}].label must not be blank"),
+            });
+        }
+        if !step.value.is_finite() {
+            return Err(ChartError::InvalidInput {
+                field: "steps",
+                message: format!("steps[{idx}].value must be finite (got {})", step.value),
+            });
+        }
+        categories.push(step.label.clone());
+    }
+    validate_optional_text_label("total_label", spec.total_label.as_deref())?;
+    validate_optional_text_label("positive_label", spec.positive_label.as_deref())?;
+    validate_optional_text_label("negative_label", spec.negative_label.as_deref())?;
+    validate_marks(&spec.marks, spec.steps.len())?;
+
+    let resolved_vp = theme.resolve_viewport(viewport)?;
+    let accumulated = accumulate_bridge_steps(spec.steps.iter().map(|s| (s.kind, s.value)))
+        .map_err(|err| ChartError::InvalidInput {
+            field: "steps",
+            message: format!(
+                "steps[{}].value causes cumulative sum overflow",
+                err.step_idx
+            ),
+        })?;
+    let domain_values = accumulated.domain_values();
+
+    let extra_domain_values = if spec.y_lim.is_some() {
+        Vec::new()
+    } else {
+        let headroom = if spec.show_values {
+            ValueLabelHeadroom::Enabled
+        } else {
+            ValueLabelHeadroom::Disabled
+        };
+        let mut extra = compute_bar_label_headroom(&domain_values, headroom, "steps")?;
+        extra.extend(collect_mark_domain_values(&spec.marks)?);
+        extra
+    };
+
+    let ExplicitYLimTopPad {
+        top_pad,
+        labels: premeasured_labels,
+        missing_glyphs: premeasured_missing_glyphs,
+    } = if spec.show_values {
+        premeasure_explicit_ylim_labels(
+            spec.y_lim,
+            accumulated.steps.len(),
+            resolved_vp,
+            theme,
+            fonts,
+            |y_min, y_max| {
+                let baseline_val = 0.0_f64.clamp(y_min, y_max);
+                let value_fmt = spec.value_fmt.as_ref();
+                accumulated.steps.iter().map(move |step| {
+                    let (_, placement) = step_label_anchor_and_placement(step, baseline_val);
+                    Ok(PremeasureLabelEntry {
+                        text: format_step_label(step.kind, step.value, value_fmt)?,
+                        placement,
+                        weight: step_label_weight(step.kind),
+                    })
+                })
+            },
+        )?
+    } else {
+        ExplicitYLimTopPad::default()
+    };
+
+    let total_color = spec.total_color.unwrap_or(theme.actual_color);
+    let positive_color = spec.positive_color.unwrap_or(theme.positive_color);
+    let negative_color = spec.negative_color.unwrap_or(theme.negative_color);
+    let effective_legend_loc = spec.legend_loc.unwrap_or(ChartLegendLoc::None);
+    let legend_entries = build_legend_entries(
+        spec,
+        &accumulated.steps,
+        total_color,
+        positive_color,
+        negative_color,
+    );
+
+    let frame_spec = CartesianFrameSpec {
+        orientation: ChartOrientation::Vertical,
+        categories,
+        domain_values,
+        extra_domain_values,
+        domain_mode: ValueDomainMode::ZeroAnchored,
+        explicit_lim: spec.y_lim,
+        band_padding: VARIANCE_BRIDGE_BAND_PADDING,
+        axis_label: spec.axis_label.clone(),
+        value_fmt: spec.value_fmt.clone(),
+        forecast_start: None,
+        legend_entries,
+        legend_loc: Some(effective_legend_loc),
+        legend_ncol: spec.legend_ncol,
+        top_pad,
+        right_pad: Pt::ZERO,
+    };
+
+    render_cartesian_frame_with_premeasured(
+        &frame_spec,
+        viewport,
+        theme,
+        fonts,
+        &premeasured_missing_glyphs,
+        |ctx| {
+            let bounds = VerticalPlotBounds::from_context(ctx);
+            let has_explicit_ylim = spec.y_lim.is_some();
+            if has_explicit_ylim && (0.0 < bounds.d_min || 0.0 > bounds.d_max) {
+                ctx.clip_state = ChartClipState::Clipped;
+            }
+            let baseline_val = 0.0_f64.clamp(bounds.d_min, bounds.d_max);
+            let bar_w = ctx.category_scale.band_width();
+            let bar_w_f64 = f64::from(bar_w.get());
+
+            let mut label_boxes: Vec<Rect> = Vec::new();
+            let mut series_obstacles = SeriesObstacles::default();
+            let mut bar_lefts: Vec<Pt> = Vec::with_capacity(accumulated.steps.len());
+
+            // 1. Emit bar rects inside `ctx.clipped_primitives` and track clip state.
+            for (idx, step) in accumulated.steps.iter().enumerate() {
+                let bar_x =
+                    ctx.category_scale
+                        .start(idx)
+                        .ok_or_else(|| ChartError::InvalidInput {
+                            field: "steps",
+                            message: format!("step index {idx} out of band scale bounds"),
+                        })?;
+                bar_lefts.push(bar_x);
+
+                if has_explicit_ylim && (step.lo < bounds.d_min || step.hi > bounds.d_max) {
+                    ctx.clip_state = ChartClipState::Clipped;
+                }
+
+                if step.value != 0.0 {
+                    let color = match step.kind {
+                        BridgeStepKind::Total => total_color,
+                        BridgeStepKind::Delta if step.value > 0.0 => positive_color,
+                        BridgeStepKind::Delta => negative_color,
+                    };
+                    bounds.emit_bar_rect(
+                        ctx,
+                        VerticalBarRect {
+                            x: bar_x,
+                            width: bar_w,
+                            lo: step.lo,
+                            hi: step.hi,
+                            color,
+                        },
+                        &mut series_obstacles,
+                    )?;
+                }
+            }
+
+            // 2. Emit dotted horizontal step connectors after bar rects inside `ctx.clipped_primitives`.
+            let connector_stroke = ChartStroke {
+                color: ctx.theme.axis_color,
+                width: pt_non_neg_from_f64("connector.width", CONNECTOR_WIDTH_PT)?,
+                style: StrokeStyle::Dotted,
+            };
+            for idx in 0..accumulated.steps.len().saturating_sub(1) {
+                let (Some(step), Some(&bar_x), Some(&next_bar_x)) = (
+                    accumulated.steps.get(idx),
+                    bar_lefts.get(idx),
+                    bar_lefts.get(idx + 1),
+                ) else {
+                    continue;
+                };
+                if step.end < bounds.d_min || step.end > bounds.d_max {
+                    continue;
+                }
+                let start_x = pt_from_f64("connector.x0", f64::from(bar_x.get()) + bar_w_f64)?;
+                let end_x = next_bar_x;
+                if start_x >= end_x {
+                    continue;
+                }
+                let conn_y = ctx.value_scale.map(step.end)?;
+                ctx.clipped_primitives.push(ChartPrimitive::Line {
+                    start: Point {
+                        x: start_x,
+                        y: conn_y,
+                    },
+                    end: Point {
+                        x: end_x,
+                        y: conn_y,
+                    },
+                    stroke: connector_stroke,
+                });
+                let y_f64 = f64::from(conn_y.get());
+                series_obstacles.segments.push(Segment2D {
+                    x1: f64::from(start_x.get()),
+                    y1: y_f64,
+                    x2: f64::from(end_x.get()),
+                    y2: y_f64,
+                });
+            }
+
+            // 3. Emit direct unclipped step labels in exact step order `0..n`.
+            if spec.show_values {
+                let family_refs: Vec<&str> =
+                    ctx.theme.font_families.iter().map(String::as_str).collect();
+                let total_label_style = TextMeasureStyle {
+                    families: &family_refs,
+                    size: ctx.resolved_viewport.typography.value_size,
+                    weight: TOTAL_LABEL_WEIGHT,
+                    italic: false,
+                    letter_spacing: Pt::ZERO,
+                    tnum: true,
+                };
+                let delta_label_style = TextMeasureStyle {
+                    families: &family_refs,
+                    size: ctx.resolved_viewport.typography.value_size,
+                    weight: VALUE_LABEL_WEIGHT,
+                    italic: false,
+                    letter_spacing: Pt::ZERO,
+                    tnum: true,
+                };
+
+                for (idx, step) in accumulated.steps.iter().enumerate() {
+                    let bar_cx =
+                        ctx.category_scale
+                            .center(idx)
+                            .ok_or_else(|| ChartError::InvalidInput {
+                                field: "steps",
+                                message: format!("step index {idx} out of band scale bounds"),
+                            })?;
+                    let style = match step.kind {
+                        BridgeStepKind::Total => &total_label_style,
+                        BridgeStepKind::Delta => &delta_label_style,
+                    };
+                    let (text, metrics) = resolve_bar_label(
+                        premeasured_labels.get(idx),
+                        || format_step_label(step.kind, step.value, spec.value_fmt.as_ref()),
+                        ctx,
+                        style,
+                    )?;
+                    let (anchor_val, placement) =
+                        step_label_anchor_and_placement(step, baseline_val);
+                    emit_vertical_bar_label(
+                        ctx,
+                        VerticalBarLabel {
+                            x: bar_cx,
+                            anchor_val,
+                            placement,
+                            weight: step_label_weight(step.kind),
+                            y_field: "value_label.y",
+                            text,
+                            metrics,
+                        },
+                        &mut label_boxes,
+                    )?;
+                }
+            }
+
+            let collision_prefix = if spec.show_values {
+                "chart value labels overlap"
+            } else {
+                "chart labels overlap"
+            };
+            finalize_overlay_marks_and_collisions(
+                ctx,
+                &spec.marks,
+                AxisLimitKind::from_explicit(spec.y_lim),
+                collision_prefix,
+                &label_boxes,
+                &series_obstacles,
+            )
+        },
+    )
+}

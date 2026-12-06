@@ -1,5 +1,5 @@
 //! Shared internal helpers for bar-family chart presets (`timelineBars`,
-//! `stackedTimelineBars`, `groupedBars`, and future vertical/horizontal bar presets).
+//! `stackedTimelineBars`, `groupedBars`, `varianceBridge`, and future vertical/horizontal bar presets).
 
 use crate::charts::cartesian::{CartesianPlotContext, LegendEntry, LegendSwatch};
 use crate::charts::marks::{Aabb, SeriesObstacles};
@@ -17,6 +17,7 @@ use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
 pub const VALUE_LABEL_HEADROOM_FRACTION: f64 = 0.12;
 
 pub(crate) const VALUE_LABEL_WEIGHT: u16 = 500;
+pub(crate) const TOTAL_LABEL_WEIGHT: u16 = 600;
 const BAR_LABEL_GAP_REGULAR_PT: f64 = 3.5;
 const BAR_LABEL_GAP_COMPACT_PT: f64 = 2.5;
 
@@ -192,6 +193,39 @@ pub(crate) fn compute_bar_label_headroom(
     Ok(extra)
 }
 
+/// Validates an optional text label against control characters (checked first) and blank text.
+pub(crate) fn validate_optional_text_label(
+    field: &'static str,
+    label: Option<&str>,
+) -> Result<(), ChartError> {
+    let Some(text) = label else {
+        return Ok(());
+    };
+    if let Some(ctrl) = text.chars().find(|ch| ch.is_control()) {
+        return Err(ChartError::InvalidInput {
+            field,
+            message: format!(
+                "contains forbidden control character U+{:04X}",
+                u32::from(ctrl)
+            ),
+        });
+    }
+    if text.trim().is_empty() {
+        return Err(ChartError::InvalidInput {
+            field,
+            message: format!("{field} must not be blank"),
+        });
+    }
+    Ok(())
+}
+
+/// Pre-measurement input describing one direct bar label's text, side, and font weight.
+pub(crate) struct PremeasureLabelEntry {
+    pub(crate) text: String,
+    pub(crate) placement: VerticalLabelPlacement,
+    pub(crate) weight: u16,
+}
+
 /// Pre-measured direct bar label retained to avoid duplicate shaping and preserve
 /// `MISSING_GLYPH` parity under `CHART_TOO_SMALL`.
 pub(crate) struct PremeasuredLabel {
@@ -220,7 +254,6 @@ impl Default for ExplicitYLimTopPad {
 /// `Above`-placed labels and preserving every `MissingGlyph` in caller iteration order.
 pub(crate) fn premeasure_explicit_ylim_labels<F, I>(
     y_lim: Option<(f64, f64)>,
-    weight: u16,
     capacity: usize,
     resolved_vp: ResolvedChartViewport,
     theme: &ChartTheme,
@@ -229,7 +262,7 @@ pub(crate) fn premeasure_explicit_ylim_labels<F, I>(
 ) -> Result<ExplicitYLimTopPad, ChartError>
 where
     F: FnOnce(f64, f64) -> I,
-    I: IntoIterator<Item = Result<(String, VerticalLabelPlacement), ChartError>>,
+    I: IntoIterator<Item = Result<PremeasureLabelEntry, ChartError>>,
 {
     let Some((y_min, y_max)) = y_lim else {
         return Ok(ExplicitYLimTopPad::default());
@@ -240,14 +273,6 @@ where
 
     let label_gap = bar_label_gap_pt(resolved_vp);
     let family_refs: Vec<&str> = theme.font_families.iter().map(String::as_str).collect();
-    let style = TextMeasureStyle {
-        families: &family_refs,
-        size: resolved_vp.typography.value_size,
-        weight,
-        italic: false,
-        letter_spacing: Pt::ZERO,
-        tnum: true,
-    };
 
     let iter = build_entries(y_min, y_max).into_iter();
     let mut cached = Vec::with_capacity(capacity);
@@ -255,17 +280,25 @@ where
     let mut max_above_ascent = 0.0_f64;
     let mut has_above_label = false;
 
-    for entry in iter {
-        let (text, placement) = entry?;
-        let measured = fonts.measure_text(&text, &style);
+    for raw_entry in iter {
+        let entry = raw_entry?;
+        let style = TextMeasureStyle {
+            families: &family_refs,
+            size: resolved_vp.typography.value_size,
+            weight: entry.weight,
+            italic: false,
+            letter_spacing: Pt::ZERO,
+            tnum: true,
+        };
+        let measured = fonts.measure_text(&entry.text, &style);
         missing_glyphs.extend(measured.missing_glyphs.iter().copied());
-        if placement == VerticalLabelPlacement::Above {
+        if entry.placement == VerticalLabelPlacement::Above {
             has_above_label = true;
             let asc = f64::from(measured.ascent.get()).max(f64::from(measured.cap_height.get()));
             max_above_ascent = max_above_ascent.max(asc);
         }
         cached.push(PremeasuredLabel {
-            text,
+            text: entry.text,
             metrics: TextBoxMetrics::from_measured(&measured),
         });
     }

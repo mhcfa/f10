@@ -3,9 +3,10 @@
 use std::num::NonZeroUsize;
 
 use crate::charts::bars::{
-    ExplicitYLimTopPad, VALUE_LABEL_WEIGHT, ValueLabelHeadroom, VerticalBarLabel, VerticalBarRect,
-    VerticalPlotBounds, compute_bar_label_headroom, emit_vertical_bar_label,
-    premeasure_explicit_ylim_labels, resolve_bar_label, value_label_placement,
+    ExplicitYLimTopPad, PremeasureLabelEntry, VALUE_LABEL_WEIGHT, ValueLabelHeadroom,
+    VerticalBarLabel, VerticalBarRect, VerticalPlotBounds, compute_bar_label_headroom,
+    emit_vertical_bar_label, premeasure_explicit_ylim_labels, resolve_bar_label,
+    validate_optional_text_label, value_label_placement,
 };
 use crate::charts::cartesian::{
     CartesianFrameSpec, ChartLegendLoc, ChartOrientation, LegendEntry, LegendSwatch,
@@ -102,7 +103,6 @@ pub fn render_timeline_bars(
     } = if spec.show_values {
         premeasure_explicit_ylim_labels(
             spec.y_lim,
-            VALUE_LABEL_WEIGHT,
             normalized_values.len(),
             resolved_vp,
             theme,
@@ -111,10 +111,11 @@ pub fn render_timeline_bars(
                 let baseline_val = 0.0_f64.clamp(y_min, y_max);
                 let value_fmt = spec.value_fmt.as_ref();
                 normalized_values.iter().map(move |&val| {
-                    Ok((
-                        format_number(val, value_fmt)?,
-                        value_label_placement(val, baseline_val),
-                    ))
+                    Ok(PremeasureLabelEntry {
+                        text: format_number(val, value_fmt)?,
+                        placement: value_label_placement(val, baseline_val),
+                        weight: VALUE_LABEL_WEIGHT,
+                    })
                 })
             },
         )?
@@ -251,31 +252,6 @@ pub fn render_timeline_bars(
             )
         },
     )
-}
-
-fn validate_optional_text_label(
-    field: &'static str,
-    label: Option<&str>,
-) -> Result<(), ChartError> {
-    let Some(text) = label else {
-        return Ok(());
-    };
-    if let Some(ctrl) = text.chars().find(|ch| ch.is_control()) {
-        return Err(ChartError::InvalidInput {
-            field,
-            message: format!(
-                "contains forbidden control character U+{:04X}",
-                u32::from(ctrl)
-            ),
-        });
-    }
-    if text.trim().is_empty() {
-        return Err(ChartError::InvalidInput {
-            field,
-            message: format!("{field} must not be blank"),
-        });
-    }
-    Ok(())
 }
 
 fn build_legend_entries(

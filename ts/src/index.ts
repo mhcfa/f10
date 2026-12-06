@@ -16,6 +16,8 @@ export {
   autoTrack,
   barSeries,
   box,
+  bridgeDelta,
+  bridgeTotal,
   callout,
   chart,
   dashedBorder,
@@ -73,6 +75,7 @@ export {
   textRun,
   timelineBars,
   totalPages,
+  varianceBridge,
   vRule,
   vSpacer,
 } from "./builders.js";
@@ -135,6 +138,7 @@ export type {
   TableRowOptions,
   TextOptions,
   TimelineBarsOptions,
+  VarianceBridgeOptions,
 } from "./builders.js";
 
 export { assetBytes, assetFile, builtDocument, isBuiltDocument } from "./built.js";
@@ -183,6 +187,7 @@ export type {
   BarSeriesSpec,
   BoxSpec,
   BoxStrokeSpec,
+  BridgeStepKind,
   CalloutMarkSpec,
   CellFillSpec,
   ChartCompactThresholdsSpec,
@@ -251,6 +256,8 @@ export type {
   ThemeSpec,
   TimelineBarsSpec,
   ValueDomainMode,
+  VarianceBridgeSpec,
+  VarianceBridgeStepSpec,
 } from "./spec.js";
 
 export { appendFallbackFonts, extendTheme, theme } from "./theme.js";

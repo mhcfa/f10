@@ -146,6 +146,17 @@ describe("consulting canonical themes, style tokens, and format profiles (Scenar
         color: "borderLight",
       });
       expect(themeSpec.chart).toBeDefined();
+      expect(themeSpec.chart?.positiveColor).toBe("positive");
+      expect(themeSpec.chart?.negativeColor).toBe("negative");
+      expect(themeSpec.chart?.mutedBarColor).toBe("series5");
+      const chartKeys = Object.keys(themeSpec.chart ?? {});
+      const forecastIdx = chartKeys.indexOf("forecastColor");
+      expect(chartKeys.slice(forecastIdx, forecastIdx + 4)).toStrictEqual([
+        "forecastColor",
+        "positiveColor",
+        "negativeColor",
+        "mutedBarColor",
+      ]);
       expect(themeSpec.chart?.compactThresholds).toStrictEqual(
         format === "16:9"
           ? { narrowWidth: 300, shortHeight: 190 }
@@ -398,6 +409,22 @@ describe("consulting canonical themes, style tokens, and format profiles (Scenar
       "INVALID_VALUE",
       't.tableStyles["bad"].topRule.type',
     );
+    for (const missingSlot of ["positiveColor", "negativeColor", "mutedBarColor"] as const) {
+      const partialChart: Record<string, unknown> = { ...CONSULTING_LIGHT_16X9.chart };
+      Reflect.deleteProperty(partialChart, missingSlot);
+      expectF10Error(
+        () =>
+          parseThemeJson(
+            {
+              ...CONSULTING_LIGHT_16X9,
+              chart: partialChart,
+            },
+            "t",
+          ),
+        "INVALID_VALUE",
+        `t.chart.${missingSlot}`,
+      );
+    }
   });
 
   it("supports optional linearGradient fills, double borders, and omitted chart in parseThemeJson", () => {

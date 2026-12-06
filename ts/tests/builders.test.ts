@@ -9,6 +9,8 @@ import {
   autoTrack,
   barSeries,
   box,
+  bridgeDelta,
+  bridgeTotal,
   callout,
   chart,
   dashedBorder,
@@ -70,6 +72,7 @@ import {
   theme,
   timelineBars,
   totalPages,
+  varianceBridge,
   vRule,
   vSpacer,
 } from "../src/index.js";
@@ -79,6 +82,7 @@ import type {
   BoxSpec,
   BoxStrokeInput,
   BoxWrapperOptions,
+  BridgeStepKind,
   ChartBoxOptions,
   ChartLeafOptions,
   ChartNodeSpec,
@@ -97,6 +101,9 @@ import type {
   ImageOptions,
   ImageSpec,
   StackSpec,
+  VarianceBridgeOptions,
+  VarianceBridgeSpec,
+  VarianceBridgeStepSpec,
 } from "../src/index.js";
 
 function assertNoUndefinedOwnProperties(value: unknown, path = "$"): void {
@@ -1980,6 +1987,127 @@ describe("S22 Scenario 2: exhibit() composition helper", () => {
     expectTypeOf(spec).toEqualTypeOf<GroupedBarsSpec>();
     expectTypeOf<GroupedBarsSpec>().toMatchTypeOf<ChartSpec>();
     expectTypeOf(groupedBars).parameter(0).toEqualTypeOf<GroupedBarsOptions>();
+  });
+
+  it("builds canonical varianceBridge specs via bridgeTotal/bridgeDelta/varianceBridge with Maybe compaction, -0 -> 0, f64 values, tuple yLim, and strict rejections (C02 Scenario 9)", () => {
+    const start = bridgeTotal("FY25", -0);
+    expect(start).toEqual({ label: "FY25", kind: "total", value: 0 });
+    expect(Object.is(start.value, 0)).toBe(true);
+
+    const bigDelta = bridgeDelta("Scale", 1e100);
+    expect(bigDelta).toEqual({ label: "Scale", kind: "delta", value: 1e100 });
+    const negZeroDelta = bridgeDelta("Flat", -0);
+    expect(Object.is(negZeroDelta.value, 0)).toBe(true);
+
+    const spec = varianceBridge({
+      steps: [
+        false,
+        start,
+        null,
+        bigDelta,
+        undefined,
+        bridgeDelta("Drag", -2e99),
+        bridgeTotal("FY26", 8e99),
+      ],
+      totalColor: "accent",
+      positiveColor: "#166534",
+      negativeColor: "#991b1b",
+      totalLabel: "Totals",
+      positiveLabel: "Gains",
+      negativeLabel: "Drags",
+      axisLabel: "Revenue ($M)",
+      valueFmt: "${:,.0f}M",
+      yLim: [-0, 2e100],
+      showValues: true,
+      legendLoc: "top",
+      legendNcol: 3,
+      marks: [
+        null,
+        referenceLine(5e99, { label: "Plan" }),
+        false,
+        callout({ categoryIndex: 1, value: 1e100, text: "Peak" }),
+      ],
+    });
+    assertNoUndefinedOwnProperties(spec);
+    expect(spec.type).toBe("varianceBridge");
+    expect(spec.steps).toEqual([
+      { label: "FY25", kind: "total", value: 0 },
+      { label: "Scale", kind: "delta", value: 1e100 },
+      { label: "Drag", kind: "delta", value: -2e99 },
+      { label: "FY26", kind: "total", value: 8e99 },
+    ]);
+    expect(spec.yLim).toEqual({ min: 0, max: 2e100 });
+    expect(Object.is(spec.yLim?.min, 0)).toBe(true);
+    expect(spec.marks).toHaveLength(2);
+
+    // Empty `marks: []` and all-falsy `marks` omit the `marks` key.
+    const emptyMarks = varianceBridge({ steps: [bridgeTotal("A", 10)], marks: [] });
+    expect(Object.hasOwn(emptyMarks, "marks")).toBe(false);
+    const falsyMarks = varianceBridge({
+      steps: [bridgeTotal("A", 10)],
+      marks: [false, null, undefined],
+    });
+    expect(Object.hasOwn(falsyMarks, "marks")).toBe(false);
+
+    // Non-finite, null, undefined values rejected with exact astPath.
+    expect(expectF10Error(() => bridgeTotal("A", Number.NaN), "INVALID_VALUE").astPath).toBe(
+      "value",
+    );
+    expect(
+      expectF10Error(() => bridgeDelta("B", Number.POSITIVE_INFINITY), "INVALID_VALUE").astPath,
+    ).toBe("value");
+    expect(
+      expectF10Error(() => bridgeDelta("B", Number.NEGATIVE_INFINITY), "INVALID_VALUE").astPath,
+    ).toBe("value");
+    expect(
+      expectF10Error(() => Reflect.apply(bridgeTotal, undefined, ["A", null]), "INVALID_VALUE")
+        .astPath,
+    ).toBe("value");
+    expect(
+      expectF10Error(() => Reflect.apply(bridgeDelta, undefined, ["B", undefined]), "INVALID_VALUE")
+        .astPath,
+    ).toBe("value");
+
+    // Non-array `steps`/`marks`, f32 `legendNcol`, and bad raw step values.
+    expect(
+      expectF10Error(
+        () => Reflect.apply(varianceBridge, undefined, [{ steps: "bad" }]),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("steps");
+    expect(
+      expectF10Error(
+        () =>
+          Reflect.apply(varianceBridge, undefined, [
+            { steps: [bridgeTotal("A", 1)], marks: "bad" },
+          ]),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("marks");
+    expect(
+      expectF10Error(
+        () => varianceBridge({ steps: [bridgeTotal("A", 1)], legendNcol: 1e39 }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("legendNcol");
+    expect(
+      expectF10Error(
+        () =>
+          varianceBridge({
+            steps: [bridgeTotal("A", 1), { label: "B", kind: "delta", value: Number.NaN }],
+          }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("steps[1].value");
+
+    // Type-level parity with ChartSpec union and chart() leaf builder.
+    const leaf = chart(spec, { label: "bridge" });
+    expect(leaf).toEqual({ type: "chart", spec, label: "bridge" });
+    expectTypeOf<BridgeStepKind>().toEqualTypeOf<"total" | "delta">();
+    expectTypeOf(start).toEqualTypeOf<VarianceBridgeStepSpec>();
+    expectTypeOf(spec).toEqualTypeOf<VarianceBridgeSpec>();
+    expectTypeOf<VarianceBridgeSpec>().toMatchTypeOf<ChartSpec>();
+    expectTypeOf(varianceBridge).parameter(0).toEqualTypeOf<VarianceBridgeOptions>();
   });
 });
 

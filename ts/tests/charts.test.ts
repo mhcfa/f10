@@ -10,6 +10,8 @@ import {
   appendFallbackFonts,
   barSeries,
   box,
+  bridgeDelta,
+  bridgeTotal,
   callout,
   chart,
   document,
@@ -30,6 +32,7 @@ import {
   text,
   theme,
   timelineBars,
+  varianceBridge,
 } from "../src/index.js";
 import type { ChartThemeSpec, ErrorCode, ThemeSpec } from "../src/index.js";
 import { compile, initNode, withFallbackFonts } from "../src/node/index.js";
@@ -81,6 +84,9 @@ function makeLightChartTheme(): ChartThemeSpec {
     series: ["accent", "#0F766E", "#D97706", "#7C3AED"],
     actualColor: "accent",
     forecastColor: "#93C5FD",
+    positiveColor: "#166534",
+    negativeColor: "#991B1B",
+    mutedBarColor: "#A1A1A1",
     axisColor: "ink",
     gridColor: "border",
     labelColor: "ink",
@@ -1070,6 +1076,156 @@ describe("Scenario 10: groupedBars WASM E2E, light/dark themes, f64 boundary, un
       () => compile(fmtOverflowDoc),
       "INVALID_CHART",
       "pages[0].root.spec.series[1].values[1]",
+    );
+  });
+});
+
+describe("C02 Scenario 9: varianceBridge WASM E2E, scoped light/dark themes, f64 boundary, unknown keys, and determinism", () => {
+  it("compiles varianceBridge (nominal, opt-in legend, scoped dark theme, f64 > f32::MAX, marks) deterministically via Node WASM", () => {
+    const light = makeLightTheme();
+    const dark = makeDarkTheme(light);
+
+    const doc = document({
+      metadata: { title: "Variance Bridge WASM E2E" },
+      defaultPageSize: pageSize("16:9"),
+      themes: { light, dark },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "ebitda-bridge", fill: "canvas" },
+          box(
+            { padding: 20 },
+            chart(
+              varianceBridge({
+                steps: [
+                  bridgeTotal("FY25", 100),
+                  false,
+                  bridgeDelta("Vol", 30),
+                  null,
+                  bridgeDelta("Mix", -12),
+                  undefined,
+                  bridgeDelta("Flat", -0),
+                  bridgeTotal("FY26", 118),
+                ],
+                axisLabel: "EBITDA ($M)",
+                valueFmt: "${:,.0f}M",
+                legendLoc: "top",
+                marks: [
+                  referenceLine(115, { label: "Plan", lineStyle: "dashed" }),
+                  callout({ categoryIndex: 1, value: 130, text: "Peak" }),
+                ],
+              }),
+              { label: "vb-light" },
+            ),
+          ),
+        ),
+        page(
+          { id: "dark-f64-bridge", fill: "canvas" },
+          box(
+            { theme: "dark", fill: "canvas", padding: 20 },
+            chart(
+              varianceBridge({
+                steps: [
+                  bridgeTotal("Start", 1e100),
+                  bridgeDelta("Gain", 5e99),
+                  bridgeTotal("End", 1.5e100),
+                ],
+                yLim: [0, 2e100],
+                showValues: false,
+                marks: [],
+              }),
+              { label: "vb-dark-f64" },
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using compiledA = compile(doc);
+    using compiledB = compile(doc);
+    expect(compiledA.diagnostics()).toEqual([]);
+    expect(compiledA.summary().canEmitPdf).toBe(true);
+
+    const md = compiledA.toMarkdown("layout");
+    expect(md).toContain("(`vb-light`)");
+    expect(md).toContain("(`vb-dark-f64`)");
+    expect(md.match(/\| varianceBridge \| plotBox: /g)?.length).toBe(2);
+
+    const pdfA = compiledA.emitPdf();
+    const pdfB = compiledB.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(pdfA), Buffer.from(pdfB))).toBe(0);
+  });
+
+  it("rejects unknown keys via Rust deny_unknown_fields and surfaces Pass 1 astPaths for varianceBridge", () => {
+    const light = makeLightTheme();
+    const unknownDoc = {
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "varianceBridge",
+              steps: [{ label: "A", kind: "total", value: 10, color: "ink" }],
+            },
+          },
+        },
+      ],
+    };
+    expectF10Error(() => Reflect.apply(compile, undefined, [unknownDoc]), "INVALID_JSON");
+
+    const overflowDoc = document({
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "ov" },
+          chart(
+            varianceBridge({
+              steps: [bridgeTotal("A", 1e308), bridgeDelta("B", 1e308)],
+            }),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(
+      () => compile(overflowDoc),
+      "INVALID_CHART",
+      "pages[0].root.spec.steps[1].value",
+    );
+
+    const badThemeSlotDoc = {
+      defaultPageSize: { width: 480, height: 280 },
+      themes: {
+        light: {
+          ...light,
+          chart: {
+            ...light.chart,
+            mutedBarColor: "noSuchToken",
+          },
+        },
+      },
+      defaultTheme: "light",
+      pages: [page({ id: "t" }, chart(varianceBridge({ steps: [bridgeTotal("A", 10)] })))],
+    };
+    expectF10Error(
+      () => Reflect.apply(compile, undefined, [badThemeSlotDoc]),
+      "UNKNOWN_COLOR_TOKEN",
+      'themes["light"].chart.mutedBarColor',
+    );
+
+    // Raw chart() rejects sparse array holes with exact astPath.
+    const sparseSteps: unknown[] = [];
+    sparseSteps[1] = bridgeTotal("B", 20);
+    expectF10Error(
+      () => Reflect.apply(chart, undefined, [{ type: "varianceBridge", steps: sparseSteps }]),
+      "INVALID_VALUE",
+      "spec.steps[0]",
     );
   });
 });

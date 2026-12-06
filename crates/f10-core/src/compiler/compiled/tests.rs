@@ -2300,6 +2300,9 @@ fn s20_scenario_7_chart_markdown_layout_plot_box_inline_badges_and_diagnostics()
         "series": ["accent", "#10b981"],
         "actualColor": "accent",
         "forecastColor": "#93c5fd",
+        "positiveColor": "#166534",
+        "negativeColor": "#991b1b",
+        "mutedBarColor": "#a1a1a1",
         "axisColor": "border",
         "gridColor": "#e2e8f0",
         "labelColor": "ink",
@@ -2792,6 +2795,9 @@ fn scenarios_6_and_7_diagnostic_ancestor_label_resolution_and_markdown_precedenc
         "series": ["accent", "#10b981"],
         "actualColor": "accent",
         "forecastColor": "#93c5fd",
+        "positiveColor": "#166534",
+        "negativeColor": "#991b1b",
+        "mutedBarColor": "#a1a1a1",
         "axisColor": "border",
         "gridColor": "#e2e8f0",
         "labelColor": "ink",
@@ -3096,6 +3102,9 @@ fn scenario_8_chart_compact_mode_and_explicit_ylim_clip_state_markdown_cues() {
         "series": ["accent", "#10b981"],
         "actualColor": "accent",
         "forecastColor": "#93c5fd",
+        "positiveColor": "#166534",
+        "negativeColor": "#991b1b",
+        "mutedBarColor": "#a1a1a1",
         "axisColor": "border",
         "gridColor": "#e2e8f0",
         "labelColor": "ink",
@@ -3296,6 +3305,9 @@ fn stacked_timeline_bars_markdown_layout_reports_preset_compact_and_clipped_badg
         "series": ["accent", "#10b981", "#f59e0b"],
         "actualColor": "accent",
         "forecastColor": "#93c5fd",
+        "positiveColor": "#166534",
+        "negativeColor": "#991b1b",
+        "mutedBarColor": "#a1a1a1",
         "axisColor": "border",
         "gridColor": "#e2e8f0",
         "labelColor": "ink",
@@ -3404,6 +3416,9 @@ fn grouped_bars_markdown_layout_reports_preset_plot_box_compact_and_clipped_badg
         "series": ["#2563eb", "#10b981", "#f59e0b"],
         "actualColor": "#1e3a8a",
         "forecastColor": "#93c5fd",
+        "positiveColor": "#166534",
+        "negativeColor": "#991b1b",
+        "mutedBarColor": "#a1a1a1",
         "axisColor": "#64748b",
         "gridColor": "#e2e8f0",
         "labelColor": "#0f172a",
@@ -3497,6 +3512,117 @@ fn grouped_bars_markdown_layout_reports_preset_plot_box_compact_and_clipped_badg
         .expect("expected gb-compact-clip line");
     assert!(
         clip_line.contains("| groupedBars | plotBox: ")
+            && clip_line.contains("| compact(narrow, short) | clipped"),
+        "unexpected compact+clipped line: {clip_line}"
+    );
+}
+
+#[test]
+fn c02_scenario_8_variance_bridge_markdown_layout_reports_preset_plot_box_compact_and_clipped() {
+    let fonts = default_latin_fonts();
+    let images = crate::images::ImageAssets::new();
+    let mut themes = standard_themes();
+    themes["light"]["chart"] = json!({
+        "fontRole": "sans",
+        "series": ["#2563eb", "#10b981"],
+        "actualColor": "#1e3a8a",
+        "forecastColor": "#93c5fd",
+        "positiveColor": "#166534",
+        "negativeColor": "#991b1b",
+        "mutedBarColor": "#a1a1a1",
+        "axisColor": "#64748b",
+        "gridColor": "#e2e8f0",
+        "labelColor": "#0f172a",
+        "mutedLabelColor": "#475569",
+        "forecastZoneFill": "#f1f5f9",
+        "legendCardFill": "#ffffff",
+        "legendCardBorder": "#cbd5e1",
+        "calloutFill": "#f8fafc",
+        "referenceLineColor": "#475569",
+        "markerHaloColor": "#ffffff",
+        "compactThresholds": { "narrowWidth": 280.0, "shortHeight": 180.0 },
+        "minPlotSize": { "width": 80.0, "height": 50.0 },
+        "typography": {
+            "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+            "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+        }
+    });
+
+    let spec = json!({
+        "metadata": { "title": "Variance Bridge Layout Badges" },
+        "defaultPageSize": { "width": 460.0, "height": 280.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "regular-unclipped",
+                "root": {
+                    "type": "chart",
+                    "label": "vb-reg",
+                    "spec": {
+                        "type": "varianceBridge",
+                        "steps": [
+                            { "label": "FY25", "kind": "total", "value": 100.0 },
+                            { "label": "Vol", "kind": "delta", "value": 20.0 },
+                            { "label": "FY26", "kind": "total", "value": 120.0 }
+                        ],
+                        "yLim": { "min": 0.0, "max": 120.0 }
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "compact-clipped",
+                "root": {
+                    "type": "box",
+                    "width": 240.0,
+                    "height": 150.0,
+                    "child": {
+                        "type": "chart",
+                        "label": "vb-compact-clip",
+                        "spec": {
+                            "type": "varianceBridge",
+                            "steps": [
+                                { "label": "FY25", "kind": "total", "value": 100.0 },
+                                { "label": "Vol", "kind": "delta", "value": 40.0 },
+                                { "label": "FY26", "kind": "total", "value": 140.0 }
+                            ],
+                            "yLim": { "min": 0.0, "max": 120.0 }
+                        }
+                    }
+                }
+            }
+        ]
+    });
+
+    let compiled = compile_value(&spec, &fonts, &images);
+    assert!(
+        compiled.diagnostics().is_empty(),
+        "{:?}",
+        compiled.diagnostics()
+    );
+    let md = compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+
+    let reg_line = md
+        .lines()
+        .find(|l| l.contains("(`vb-reg`)"))
+        .expect("expected vb-reg line");
+    assert!(
+        reg_line.contains("| varianceBridge | plotBox: ")
+            && !reg_line.contains("| compact(")
+            && !reg_line.contains("| clipped"),
+        "unexpected regular line: {reg_line}"
+    );
+
+    let clip_line = md
+        .lines()
+        .find(|l| l.contains("(`vb-compact-clip`)"))
+        .expect("expected vb-compact-clip line");
+    assert!(
+        clip_line.contains("| varianceBridge | plotBox: ")
             && clip_line.contains("| compact(narrow, short) | clipped"),
         "unexpected compact+clipped line: {clip_line}"
     );

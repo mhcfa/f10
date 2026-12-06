@@ -7,6 +7,7 @@ use indexmap::IndexMap;
 use crate::charts::bars::{ValueLabelHeadroom, compute_bar_label_headroom};
 use crate::charts::cartesian::CARTESIAN_MAX_TICK_COUNTS;
 use crate::charts::stacked_timeline_bars::accumulate_stacked_columns;
+use crate::charts::variance_bridge::accumulate_bridge_steps;
 use crate::charts::{
     ChartCompactThresholds, ChartMinPlotSize, ChartTypography, ChartTypographyScale,
     ValueDomainMode, format_ticks, solve_value_domain,
@@ -18,10 +19,10 @@ use crate::compiler::ingest::validate::{
 use crate::error::F10Error;
 use crate::format::{FormatError, ValueFormatSpec};
 use crate::spec::{
-    AxisLimitsSpec, BarSeriesSpec, ChartLegendLoc, ChartMarkSpec, ChartNodeSpec, ChartSpec,
-    ChartThemeSpec, ChartTypographyScaleSpec, ColorId, ColorSpec, EndLabelMode, FontRoleId,
-    GroupedBarsSpec, MultiScenarioLinesSpec, Rgba, SeriesMarker, StackedTimelineBarsSpec,
-    StrokeStyle, ThemeId, TimelineBarsSpec,
+    AxisLimitsSpec, BarSeriesSpec, BridgeStepKind, ChartLegendLoc, ChartMarkSpec, ChartNodeSpec,
+    ChartSpec, ChartThemeSpec, ChartTypographyScaleSpec, ColorId, ColorSpec, EndLabelMode,
+    FontRoleId, GroupedBarsSpec, MultiScenarioLinesSpec, Rgba, SeriesMarker,
+    StackedTimelineBarsSpec, StrokeStyle, ThemeId, TimelineBarsSpec, VarianceBridgeSpec,
 };
 
 /// Validated Pass 1 chart theme (`ThemeSpec.chart`).
@@ -31,6 +32,9 @@ pub(crate) struct ValidatedChartTheme {
     pub series: Vec<ColorSpec>,
     pub actual_color: ColorSpec,
     pub forecast_color: ColorSpec,
+    pub positive_color: ColorSpec,
+    pub negative_color: ColorSpec,
+    pub muted_bar_color: ColorSpec,
     pub axis_color: ColorSpec,
     pub grid_color: ColorSpec,
     pub label_color: ColorSpec,
@@ -153,6 +157,33 @@ pub(crate) struct ValidatedMultiScenarioLines {
     pub marks: Vec<ValidatedChartMark>,
 }
 
+/// Validated Pass 1 step inside `ValidatedVarianceBridge`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedVarianceBridgeStep {
+    pub label: String,
+    pub kind: BridgeStepKind,
+    pub value: f64,
+}
+
+/// Validated Pass 1 `varianceBridge` preset specification.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedVarianceBridge {
+    pub steps: Vec<ValidatedVarianceBridgeStep>,
+    pub total_color: Option<ColorSpec>,
+    pub positive_color: Option<ColorSpec>,
+    pub negative_color: Option<ColorSpec>,
+    pub total_label: Option<String>,
+    pub positive_label: Option<String>,
+    pub negative_label: Option<String>,
+    pub axis_label: Option<String>,
+    pub value_fmt: Option<ValueFormatSpec>,
+    pub y_lim: Option<(f64, f64)>,
+    pub show_values: bool,
+    pub legend_loc: Option<ChartLegendLoc>,
+    pub legend_ncol: Option<NonZeroUsize>,
+    pub marks: Vec<ValidatedChartMark>,
+}
+
 /// Validated Pass 1 chart preset union.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ValidatedChartSpec {
@@ -160,6 +191,7 @@ pub(crate) enum ValidatedChartSpec {
     StackedTimelineBars(ValidatedStackedTimelineBars),
     GroupedBars(ValidatedGroupedBars),
     MultiScenarioLines(ValidatedMultiScenarioLines),
+    VarianceBridge(ValidatedVarianceBridge),
 }
 
 /// Validated Pass 1 `chart` leaf node payload.
@@ -215,6 +247,24 @@ pub(super) fn validate_chart_theme(
         theme_id,
         colors,
         &format!("{chart_path}.forecastColor"),
+    )?;
+    let positive_color = validate_color_spec(
+        &spec.positive_color,
+        theme_id,
+        colors,
+        &format!("{chart_path}.positiveColor"),
+    )?;
+    let negative_color = validate_color_spec(
+        &spec.negative_color,
+        theme_id,
+        colors,
+        &format!("{chart_path}.negativeColor"),
+    )?;
+    let muted_bar_color = validate_color_spec(
+        &spec.muted_bar_color,
+        theme_id,
+        colors,
+        &format!("{chart_path}.mutedBarColor"),
     )?;
     let axis_color = validate_color_spec(
         &spec.axis_color,
@@ -315,6 +365,9 @@ pub(super) fn validate_chart_theme(
         series,
         actual_color,
         forecast_color,
+        positive_color,
+        negative_color,
+        muted_bar_color,
         axis_color,
         grid_color,
         label_color,
@@ -374,6 +427,9 @@ pub(super) fn validate_chart(
         }
         ChartSpec::MultiScenarioLines(msl) => ValidatedChartSpec::MultiScenarioLines(
             validate_multi_scenario_lines(msl, &spec_path, active_theme)?,
+        ),
+        ChartSpec::VarianceBridge(vb) => ValidatedChartSpec::VarianceBridge(
+            validate_variance_bridge(vb, &spec_path, active_theme)?,
         ),
     };
 
@@ -452,7 +508,13 @@ fn validate_timeline_bars(
         None => None,
     };
 
-    let marks = validate_chart_marks(&spec.marks, spec.categories.len(), spec_path, active_theme)?;
+    let marks = validate_chart_marks(
+        &spec.marks,
+        spec.categories.len(),
+        "categories",
+        spec_path,
+        active_theme,
+    )?;
     let mark_values = collect_validated_mark_values(&marks);
 
     let y_lim = match spec.y_lim {
@@ -614,7 +676,13 @@ fn validate_stacked_timeline_bars(
         None => None,
     };
 
-    let marks = validate_chart_marks(&spec.marks, spec.categories.len(), spec_path, active_theme)?;
+    let marks = validate_chart_marks(
+        &spec.marks,
+        spec.categories.len(),
+        "categories",
+        spec_path,
+        active_theme,
+    )?;
     let mark_values = collect_validated_mark_values(&marks);
 
     let y_lim = match spec.y_lim {
@@ -716,7 +784,13 @@ fn validate_grouped_bars(
         None => None,
     };
 
-    let marks = validate_chart_marks(&spec.marks, spec.categories.len(), spec_path, active_theme)?;
+    let marks = validate_chart_marks(
+        &spec.marks,
+        spec.categories.len(),
+        "categories",
+        spec_path,
+        active_theme,
+    )?;
     let mark_values = collect_validated_mark_values(&marks);
 
     let y_lim = match spec.y_lim {
@@ -859,7 +933,13 @@ fn validate_multi_scenario_lines(
         None => None,
     };
 
-    let marks = validate_chart_marks(&spec.marks, spec.categories.len(), spec_path, active_theme)?;
+    let marks = validate_chart_marks(
+        &spec.marks,
+        spec.categories.len(),
+        "categories",
+        spec_path,
+        active_theme,
+    )?;
     let mark_values = collect_validated_mark_values(&marks);
     let effective_domain_mode = spec.domain_mode.unwrap_or(ValueDomainMode::AutoFit);
 
@@ -898,6 +978,160 @@ fn validate_multi_scenario_lines(
         y_lim,
         domain_mode: spec.domain_mode,
         end_labels: spec.end_labels,
+        legend_loc: spec.legend_loc,
+        legend_ncol,
+        marks,
+    })
+}
+
+fn validate_variance_bridge(
+    spec: &VarianceBridgeSpec,
+    spec_path: &str,
+    active_theme: ActiveTheme<'_>,
+) -> Result<ValidatedVarianceBridge, F10Error> {
+    let steps_path = format!("{spec_path}.steps");
+    if spec.steps.is_empty() {
+        return Err(F10Error::InvalidChart {
+            ast_path: steps_path,
+            reason: "varianceBridge `steps` must not be empty".to_owned(),
+        });
+    }
+
+    let mut validated_steps = Vec::with_capacity(spec.steps.len());
+    for (idx, step) in spec.steps.iter().enumerate() {
+        let step_path = format!("{steps_path}[{idx}]");
+        validate_non_blank_text(&step.label, "step label", &format!("{step_path}.label"))?;
+        let value = validate_finite_f64(step.value, &format!("{step_path}.value"))?;
+        validated_steps.push(ValidatedVarianceBridgeStep {
+            label: step.label.clone(),
+            kind: step.kind,
+            value,
+        });
+    }
+
+    let accumulated = accumulate_bridge_steps(validated_steps.iter().map(|s| (s.kind, s.value)))
+        .map_err(|err| F10Error::InvalidChart {
+            ast_path: format!("{steps_path}[{}].value", err.step_idx),
+            reason: format!(
+                "varianceBridge cumulative sum at step {} overflows finite f64 range",
+                err.step_idx
+            ),
+        })?;
+    let domain_values = accumulated.domain_values();
+
+    let total_color = validate_optional_color_spec(
+        spec.total_color.as_deref(),
+        active_theme,
+        spec_path,
+        "totalColor",
+    )?;
+    let positive_color = validate_optional_color_spec(
+        spec.positive_color.as_deref(),
+        active_theme,
+        spec_path,
+        "positiveColor",
+    )?;
+    let negative_color = validate_optional_color_spec(
+        spec.negative_color.as_deref(),
+        active_theme,
+        spec_path,
+        "negativeColor",
+    )?;
+
+    let total_label = validate_optional_non_blank_text(
+        spec.total_label.as_deref(),
+        "totalLabel",
+        &format!("{spec_path}.totalLabel"),
+    )?;
+    let positive_label = validate_optional_non_blank_text(
+        spec.positive_label.as_deref(),
+        "positiveLabel",
+        &format!("{spec_path}.positiveLabel"),
+    )?;
+    let negative_label = validate_optional_non_blank_text(
+        spec.negative_label.as_deref(),
+        "negativeLabel",
+        &format!("{spec_path}.negativeLabel"),
+    )?;
+    let axis_label = validate_optional_non_blank_text(
+        spec.axis_label.as_deref(),
+        "axisLabel",
+        &format!("{spec_path}.axisLabel"),
+    )?;
+
+    let value_fmt = match &spec.value_fmt {
+        Some(raw_fmt) => {
+            let fmt_path = format!("{spec_path}.valueFmt");
+            let parsed = parse_value_format_spec(raw_fmt, &fmt_path)?;
+            for (idx, step) in validated_steps.iter().enumerate() {
+                let res = match step.kind {
+                    BridgeStepKind::Total => parsed.format(step.value),
+                    BridgeStepKind::Delta => parsed.format_signed_delta(step.value),
+                };
+                if let Err(err) = res {
+                    return Err(F10Error::InvalidChart {
+                        ast_path: format!("{steps_path}[{idx}].value"),
+                        reason: format!("value cannot be formatted with `valueFmt`: {err}"),
+                    });
+                }
+            }
+            Some(parsed)
+        }
+        None => None,
+    };
+
+    let marks = validate_chart_marks(
+        &spec.marks,
+        validated_steps.len(),
+        "steps",
+        spec_path,
+        active_theme,
+    )?;
+    let mark_values = collect_validated_mark_values(&marks);
+
+    let y_lim = match spec.y_lim {
+        Some(lim) => Some(validate_explicit_ylim(
+            lim,
+            &domain_values,
+            ValueDomainMode::ZeroAnchored,
+            value_fmt.as_ref(),
+            spec_path,
+        )?),
+        None => {
+            let headroom = if spec.show_values {
+                ValueLabelHeadroom::Enabled
+            } else {
+                ValueLabelHeadroom::Disabled
+            };
+            validate_zero_anchored_auto_domain(
+                AutoDomainInputs {
+                    domain_values: &domain_values,
+                    mark_values: &mark_values,
+                    value_fmt: value_fmt.as_ref(),
+                    data_path: &steps_path,
+                    spec_path,
+                },
+                headroom,
+                "steps",
+            )?;
+            None
+        }
+    };
+
+    let legend_ncol = validate_legend_ncol(spec.legend_ncol, spec_path)?;
+
+    Ok(ValidatedVarianceBridge {
+        steps: validated_steps,
+        total_color,
+        positive_color,
+        negative_color,
+        total_label,
+        positive_label,
+        negative_label,
+        axis_label,
+        value_fmt,
+        y_lim,
+        show_values: spec.show_values,
         legend_loc: spec.legend_loc,
         legend_ncol,
         marks,
@@ -970,6 +1204,7 @@ fn validate_legend_ncol(
 fn validate_chart_marks(
     marks: &[ChartMarkSpec],
     category_count: usize,
+    slot_field: &str,
     spec_path: &str,
     active_theme: ActiveTheme<'_>,
 ) -> Result<Vec<ValidatedChartMark>, F10Error> {
@@ -1007,7 +1242,7 @@ fn validate_chart_marks(
                     .ok_or_else(|| F10Error::InvalidChart {
                         ast_path: format!("{mark_path}.categoryIndex"),
                         reason: format!(
-                            "`categoryIndex` ({}) must be less than `categories` length ({category_count})",
+                            "`categoryIndex` ({}) must be less than `{slot_field}` length ({category_count})",
                             co.category_index
                         ),
                     })?;

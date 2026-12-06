@@ -6950,6 +6950,9 @@ fn s20_chart_themes(include_cjk: bool) -> Value {
         "series": ["accent", "#10b981", "#f59e0b"],
         "actualColor": "accent",
         "forecastColor": "#93c5fd",
+        "positiveColor": "#166534",
+        "negativeColor": "#991b1b",
+        "mutedBarColor": "#a1a1a1",
         "axisColor": "border",
         "gridColor": "#e2e8f0",
         "labelColor": "ink",
@@ -7000,6 +7003,9 @@ fn s20_chart_themes(include_cjk: bool) -> Value {
             "series": ["accent", "#34d399"],
             "actualColor": "accent",
             "forecastColor": "#818cf8",
+            "positiveColor": "#4ade80",
+            "negativeColor": "#f87171",
+            "mutedBarColor": "#737373",
             "axisColor": "border",
             "gridColor": "#1e293b",
             "labelColor": "ink",
@@ -8976,4 +8982,147 @@ fn grouped_bars_scenario_9_light_dark_cjk_markdown_deterministic_pdf_and_debug()
         .unwrap();
     assert_eq!(dbg_a, dbg_b);
     assert!(dbg_a.starts_with(b"%PDF-1.7"));
+}
+
+#[test]
+fn c02_scenario_8_variance_bridge_scoped_theme_markdown_deterministic_pdf_and_dotted_connectors() {
+    use crate::{MarkdownOptions, MarkdownView};
+
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    let spec = json!({
+        "metadata": { "title": "Variance Bridge E2E" },
+        "defaultPageSize": { "width": 520.0, "height": 300.0 },
+        "themes": s20_chart_themes(false),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "light-bridge",
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+                    "child": {
+                        "type": "chart",
+                        "label": "vb-light",
+                        "spec": {
+                            "type": "varianceBridge",
+                            "steps": [
+                                { "label": "FY25", "kind": "total", "value": 100.0 },
+                                { "label": "Vol", "kind": "delta", "value": 30.0 },
+                                { "label": "Mix", "kind": "delta", "value": -12.0 },
+                                { "label": "FY26", "kind": "total", "value": 118.0 }
+                            ],
+                            "axisLabel": "EBITDA ($M)",
+                            "valueFmt": "${:,.0f}M",
+                            "legendLoc": "top",
+                            "totalLabel": "Totals",
+                            "positiveLabel": "Gains",
+                            "negativeLabel": "Drags",
+                            "marks": [
+                                { "type": "referenceLine", "value": 110.0, "label": "Plan", "lineStyle": "dashed" }
+                            ]
+                        }
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "scoped-dark-bridge",
+                "root": {
+                    "type": "box",
+                    "theme": "dark",
+                    "fill": { "type": "solid", "color": "bg" },
+                    "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+                    "child": {
+                        "type": "chart",
+                        "label": "vb-dark-scoped",
+                        "spec": {
+                            "type": "varianceBridge",
+                            "steps": [
+                                { "label": "Base", "kind": "total", "value": 80.0 },
+                                { "label": "FX", "kind": "delta", "value": -15.0 },
+                                { "label": "Price", "kind": "delta", "value": 25.0 },
+                                { "label": "End", "kind": "total", "value": 90.0 }
+                            ],
+                            "totalColor": "accent",
+                            "valueFmt": "${:,.0f}M"
+                        }
+                    }
+                }
+            }
+        ]
+    });
+
+    let raw = serde_json::to_string(&spec).unwrap();
+    let compiled_a = compile(&raw, &fonts, &images).unwrap();
+    let compiled_b = compile(&raw, &fonts, &images).unwrap();
+    assert!(
+        compiled_a.diagnostics().is_empty(),
+        "unexpected diagnostics: {:?}",
+        compiled_a.diagnostics()
+    );
+
+    let md = compiled_a
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+    assert_eq!(md.matches("| varianceBridge | plotBox: ").count(), 2);
+
+    let pdf_a = compiled_a.emit_pdf().unwrap();
+    let pdf_b = compiled_b.emit_pdf().unwrap();
+    assert_eq!(pdf_a, pdf_b, "repeated emit_pdf() must be byte-identical");
+    assert!(pdf_a.starts_with(b"%PDF-1.7"));
+
+    let parsed = ParsedPdf::parse(&pdf_a);
+    let pages = parsed.page_ids();
+    assert_eq!(pages.len(), 2);
+
+    let p0_text = parsed.extract_page_text(pages[0]);
+    for expected in [
+        "FY25", "Vol", "Mix", "FY26", "$100M", "+$30M", "-$12M", "$118M", "Totals", "Gains",
+        "Drags", "Plan",
+    ] {
+        assert!(
+            p0_text.contains(expected),
+            "missing `{expected}` in page 1: {p0_text:?}"
+        );
+    }
+
+    // Exactly 3 horizontal dotted 0.5pt connector strokes (`[w 2w] = [0.5, 1.0]`, phase `0.0`) appear on each emitted page.
+    let count_dotted_connectors = |page_id| -> usize {
+        extract_page_stroked_segments(&parsed, page_id)
+            .into_iter()
+            .filter(|s| {
+                (s.y1 - s.y2).abs() < 0.001
+                    && (s.x2 - s.x1).abs() > 1.0
+                    && (s.line_width - 0.5).abs() < 0.001
+                    && s.dash.as_ref().is_some_and(|(arr, phase)| {
+                        arr.len() == 2
+                            && (arr[0] - 0.5).abs() < 0.001
+                            && (arr[1] - 1.0).abs() < 0.001
+                            && phase.abs() < 0.001
+                    })
+            })
+            .count()
+    };
+    assert_eq!(
+        count_dotted_connectors(pages[0]),
+        3,
+        "expected 3 horizontal dotted 0.5pt connector strokes on page 1"
+    );
+    assert_eq!(
+        count_dotted_connectors(pages[1]),
+        3,
+        "expected 3 horizontal dotted 0.5pt connector strokes on page 2"
+    );
+    let p1_text = parsed.extract_page_text(pages[1]);
+    for expected in [
+        "Base", "FX", "Price", "End", "$80M", "-$15M", "+$25M", "$90M",
+    ] {
+        assert!(
+            p1_text.contains(expected),
+            "missing `{expected}` in page 2: {p1_text:?}"
+        );
+    }
 }

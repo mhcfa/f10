@@ -11,11 +11,12 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 pub use chart::{
-    AxisLimitsSpec, BarSeriesSpec, CalloutMarkSpec, ChartCompactThresholdsSpec, ChartLegendLoc,
-    ChartMarkSpec, ChartMarkerShape, ChartMinPlotSizeSpec, ChartNodeSpec, ChartSpec,
-    ChartThemeSpec, ChartTypographyScaleSpec, ChartTypographySpec, EndLabelMode, GroupedBarsSpec,
-    LineSeriesSpec, MultiScenarioLinesSpec, ReferenceLineMarkSpec, SeriesMarker,
-    StackedTimelineBarsSpec, TimelineBarsSpec, ValueDomainMode,
+    AxisLimitsSpec, BarSeriesSpec, BridgeStepKind, CalloutMarkSpec, ChartCompactThresholdsSpec,
+    ChartLegendLoc, ChartMarkSpec, ChartMarkerShape, ChartMinPlotSizeSpec, ChartNodeSpec,
+    ChartSpec, ChartThemeSpec, ChartTypographyScaleSpec, ChartTypographySpec, EndLabelMode,
+    GroupedBarsSpec, LineSeriesSpec, MultiScenarioLinesSpec, ReferenceLineMarkSpec, SeriesMarker,
+    StackedTimelineBarsSpec, TimelineBarsSpec, ValueDomainMode, VarianceBridgeSpec,
+    VarianceBridgeStepSpec,
 };
 pub use color::{ColorSpec, FillSpec, GradientPointSpec, GradientStopSpec, Rgba};
 pub use id::{AssetKey, ColorId, FontRoleId, PageId, TableStyleId, TextStyleId, ThemeId};
@@ -99,18 +100,18 @@ mod tests {
     use serde_json::{Value, json};
 
     use crate::spec::{
-        Align, AssetKey, AxisLimitsSpec, BarSeriesSpec, BoxSpec, BoxStrokeSpec, CalloutMarkSpec,
-        ChartCompactThresholdsSpec, ChartLegendLoc, ChartMarkSpec, ChartMarkerShape,
-        ChartMinPlotSizeSpec, ChartNodeSpec, ChartSpec, ChartThemeSpec, ChartTypographyScaleSpec,
-        ChartTypographySpec, ColorId, Direction, DocumentMetadata, DocumentSpec, EdgesSpec,
-        EndLabelMode, FillSpec, FlexItemSpec, FontRoleId, GradientPointSpec, GradientStopSpec,
-        GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec, GridSpec, GroupedBarsSpec, ImageFit,
-        ImageSpec, InlineSpec, Justify, LayerItemSpec, LayerSpec, LineSeriesSpec, ListItemSpec,
-        ListMarkerSpec, ListSpec, MultiScenarioLinesSpec, NodeSpec, PageEntrySpec, PageId,
-        PageSizeSpec, PageSpec, ReferenceLineMarkSpec, RowSpec, RuleSpec, SeriesMarker,
-        SlotSizeSpec, SpanStyleSpec, StackSpec, StackedTimelineBarsSpec, StrokeSideSpec,
-        StrokeStyle, TextAlign, TextSpec, TextStyleId, TextStyleSpec, ThemeId, ThemeSpec,
-        TimelineBarsSpec, ValueDomainMode,
+        Align, AssetKey, AxisLimitsSpec, BarSeriesSpec, BoxSpec, BoxStrokeSpec, BridgeStepKind,
+        CalloutMarkSpec, ChartCompactThresholdsSpec, ChartLegendLoc, ChartMarkSpec,
+        ChartMarkerShape, ChartMinPlotSizeSpec, ChartNodeSpec, ChartSpec, ChartThemeSpec,
+        ChartTypographyScaleSpec, ChartTypographySpec, ColorId, Direction, DocumentMetadata,
+        DocumentSpec, EdgesSpec, EndLabelMode, FillSpec, FlexItemSpec, FontRoleId,
+        GradientPointSpec, GradientStopSpec, GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec,
+        GridSpec, GroupedBarsSpec, ImageFit, ImageSpec, InlineSpec, Justify, LayerItemSpec,
+        LayerSpec, LineSeriesSpec, ListItemSpec, ListMarkerSpec, ListSpec, MultiScenarioLinesSpec,
+        NodeSpec, PageEntrySpec, PageId, PageSizeSpec, PageSpec, ReferenceLineMarkSpec, RowSpec,
+        RuleSpec, SeriesMarker, SlotSizeSpec, SpanStyleSpec, StackSpec, StackedTimelineBarsSpec,
+        StrokeSideSpec, StrokeStyle, TextAlign, TextSpec, TextStyleId, TextStyleSpec, ThemeId,
+        ThemeSpec, TimelineBarsSpec, ValueDomainMode, VarianceBridgeSpec, VarianceBridgeStepSpec,
     };
 
     fn minimal_document_json() -> Value {
@@ -1279,6 +1280,9 @@ mod tests {
             "series": ["accent", "#10b981", "#f59e0b"],
             "actualColor": "accent",
             "forecastColor": "#93c5fd",
+            "positiveColor": "#166534",
+            "negativeColor": "#991b1b",
+            "mutedBarColor": "#a1a1a1",
             "axisColor": "#64748b",
             "gridColor": "#e2e8f0",
             "labelColor": "ink",
@@ -1961,6 +1965,164 @@ mod tests {
                 "categories": ["Q1"],
                 "series": [{ "name": "A", "values": [1.0] }],
                 "forecastStart": 0
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn c02_chart_theme_rejects_missing_new_slots_and_preserves_field_order() {
+        let base = json!({
+            "fontRole": "sans",
+            "series": ["accent"],
+            "actualColor": "accent",
+            "forecastColor": "#93c5fd",
+            "positiveColor": "#166534",
+            "negativeColor": "#991b1b",
+            "mutedBarColor": "#a1a1a1",
+            "axisColor": "#64748b",
+            "gridColor": "#e2e8f0",
+            "labelColor": "ink",
+            "mutedLabelColor": "#475569",
+            "forecastZoneFill": "#f1f5f9b4",
+            "legendCardFill": "#ffffffeb",
+            "legendCardBorder": "#cbd5e1",
+            "calloutFill": "#ffffff",
+            "referenceLineColor": "#64748b",
+            "markerHaloColor": "#ffffff",
+            "compactThresholds": { "narrowWidth": 300.0, "shortHeight": 190.0 },
+            "minPlotSize": { "width": 80.0, "height": 50.0 },
+            "typography": {
+                "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+                "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+            }
+        });
+        let parsed: ChartThemeSpec = serde_json::from_value(base.clone()).unwrap();
+        let serialized = serde_json::to_string(&parsed).unwrap();
+        let fc_idx = serialized.find("\"forecastColor\"").unwrap();
+        let pos_idx = serialized.find("\"positiveColor\"").unwrap();
+        let neg_idx = serialized.find("\"negativeColor\"").unwrap();
+        let muted_idx = serialized.find("\"mutedBarColor\"").unwrap();
+        let axis_idx = serialized.find("\"axisColor\"").unwrap();
+        assert!(
+            fc_idx < pos_idx && pos_idx < neg_idx && neg_idx < muted_idx && muted_idx < axis_idx
+        );
+
+        for slot in ["positiveColor", "negativeColor", "mutedBarColor"] {
+            let mut missing = base.clone();
+            missing.as_object_mut().unwrap().remove(slot);
+            let err = serde_json::from_value::<ChartThemeSpec>(missing)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains(slot),
+                "expected missing field `{slot}` in error: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn c02_variance_bridge_spec_round_trips_defaults_and_rejects_unknown_fields() {
+        let full_json = json!({
+            "type": "varianceBridge",
+            "steps": [
+                { "label": "FY25", "kind": "total", "value": 100.0 },
+                { "label": "Vol", "kind": "delta", "value": 30.0 },
+                { "label": "Mix", "kind": "delta", "value": -12.0 },
+                { "label": "FY26", "kind": "total", "value": 118.0 }
+            ],
+            "totalColor": "accent",
+            "positiveColor": "#166534",
+            "negativeColor": "#991b1b",
+            "totalLabel": "Totals",
+            "positiveLabel": "Gains",
+            "negativeLabel": "Drags",
+            "axisLabel": "Revenue ($M)",
+            "valueFmt": "${:,.0f}M",
+            "yLim": { "min": 0.0, "max": 150.0 },
+            "showValues": false,
+            "legendLoc": "top",
+            "legendNcol": 3,
+            "marks": [
+                { "type": "referenceLine", "value": 120.0, "label": "Plan" },
+                { "type": "callout", "categoryIndex": 1, "value": 130.0, "text": "Peak" }
+            ]
+        });
+        let parsed: ChartSpec = serde_json::from_value(full_json).unwrap();
+        let ChartSpec::VarianceBridge(vb) = &parsed else {
+            panic!("expected ChartSpec::VarianceBridge");
+        };
+        assert_eq!(vb.steps.len(), 4);
+        assert_eq!(vb.steps[0].kind, BridgeStepKind::Total);
+        assert_eq!(vb.steps[1].kind, BridgeStepKind::Delta);
+        assert_eq!(vb.total_color.as_deref(), Some("accent"));
+        assert_eq!(vb.positive_color.as_deref(), Some("#166534"));
+        assert_eq!(vb.negative_color.as_deref(), Some("#991b1b"));
+        assert_eq!(vb.total_label.as_deref(), Some("Totals"));
+        assert_eq!(vb.positive_label.as_deref(), Some("Gains"));
+        assert_eq!(vb.negative_label.as_deref(), Some("Drags"));
+        assert!(!vb.show_values);
+        assert_eq!(vb.legend_loc, Some(ChartLegendLoc::Top));
+        assert_eq!(vb.legend_ncol, Some(3));
+        assert_eq!(vb.marks.len(), 2);
+
+        let serialized = serde_json::to_string(&parsed).unwrap();
+        assert!(serialized.contains("\"type\":\"varianceBridge\""));
+        let reparsed: ChartSpec = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(reparsed, parsed);
+
+        let minimal_tagged: ChartSpec = serde_json::from_value(json!({
+            "type": "varianceBridge",
+            "steps": [{ "label": "Start", "kind": "total", "value": 50.0 }]
+        }))
+        .unwrap();
+        let ChartSpec::VarianceBridge(minimal) = &minimal_tagged else {
+            panic!("expected ChartSpec::VarianceBridge");
+        };
+        assert!(minimal.show_values);
+        assert!(minimal.marks.is_empty());
+        let minimal_json = serde_json::to_string(&minimal_tagged).unwrap();
+        for omitted in [
+            "\"totalColor\"",
+            "\"positiveColor\"",
+            "\"negativeColor\"",
+            "\"totalLabel\"",
+            "\"positiveLabel\"",
+            "\"negativeLabel\"",
+            "\"axisLabel\"",
+            "\"valueFmt\"",
+            "\"yLim\"",
+            "\"legendLoc\"",
+            "\"legendNcol\"",
+            "\"marks\"",
+        ] {
+            assert!(
+                !minimal_json.contains(omitted),
+                "expected {omitted} omitted from {minimal_json}"
+            );
+        }
+        assert!(minimal_json.contains("\"showValues\":true"));
+
+        for bad in [
+            json!({ "steps": [{ "label": "A", "kind": "total", "value": 1.0 }], "extra": true }),
+            json!({ "steps": [{ "label": "A", "kind": "total", "value": 1.0 }], "forecastStart": 0 }),
+            json!({ "steps": [{ "label": "A", "kind": "total", "value": 1.0, "color": "ink" }] }),
+            json!({ "steps": [{ "label": "A", "kind": "subtotal", "value": 1.0 }] }),
+            json!({ "steps": [{ "label": "A", "kind": "total" }] }),
+            json!({}),
+            json!({ "steps": [{ "label": "A", "kind": "total", "value": 1.0 }], "legendNcol": 5_000_000_000_u64 }),
+        ] {
+            assert!(
+                serde_json::from_value::<VarianceBridgeSpec>(bad.clone()).is_err(),
+                "expected rejection for {bad}"
+            );
+        }
+        assert!(
+            serde_json::from_value::<VarianceBridgeStepSpec>(json!({
+                "label": "A",
+                "kind": "delta",
+                "value": 1.0,
+                "unknown": 1
             }))
             .is_err()
         );

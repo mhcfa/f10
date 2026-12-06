@@ -5,7 +5,7 @@ import type { ChartThemeSpec, ThemeSpec } from "../src/spec.js";
 import type { TableStylePatch } from "../src/theme.js";
 import { appendFallbackFonts, extendTheme, theme } from "../src/theme.js";
 
-function expectInvalidValueAt(fn: () => unknown, expectedAstPath: string): void {
+function expectInvalidValueAt(fn: () => unknown, expectedAstPath: string): F10Error {
   let caught: unknown;
   try {
     fn();
@@ -13,10 +13,12 @@ function expectInvalidValueAt(fn: () => unknown, expectedAstPath: string): void 
     caught = err;
   }
   expect(caught).toBeInstanceOf(F10Error);
-  if (isF10Error(caught)) {
-    expect(caught.code).toBe("INVALID_VALUE");
-    expect(caught.astPath).toBe(expectedAstPath);
+  if (!isF10Error(caught)) {
+    throw new Error(`expected F10Error(INVALID_VALUE), got ${String(caught)}`);
   }
+  expect(caught.code).toBe("INVALID_VALUE");
+  expect(caught.astPath).toBe(expectedAstPath);
+  return caught;
 }
 
 function makeBaseTheme(): ThemeSpec {
@@ -580,6 +582,9 @@ function makeChartTheme(): ChartThemeSpec {
     series: ["accent", "#0f766e", "#d97706"],
     actualColor: "accent",
     forecastColor: "#93c5fd",
+    positiveColor: "#166534",
+    negativeColor: "#991b1b",
+    mutedBarColor: "#a1a1a1",
     axisColor: "ink",
     gridColor: "border",
     labelColor: "ink",
@@ -618,6 +623,9 @@ describe("Scenario 3: ThemeSpec.chart creation, merging, clearing, and preservat
       series: seriesInput,
       actualColor: "accent",
       forecastColor: "#93c5fd",
+      positiveColor: "#166534",
+      negativeColor: "#991b1b",
+      mutedBarColor: "#a1a1a1",
       axisColor: "ink",
       gridColor: "border",
       labelColor: "ink",
@@ -809,6 +817,9 @@ describe("Scenario 3: ThemeSpec.chart creation, merging, clearing, and preservat
       "series",
       "actualColor",
       "forecastColor",
+      "positiveColor",
+      "negativeColor",
+      "mutedBarColor",
       "axisColor",
       "gridColor",
       "labelColor",
@@ -927,5 +938,55 @@ describe("Scenario 3: ThemeSpec.chart creation, merging, clearing, and preservat
         );
       }
     }
+  });
+
+  it("requires positiveColor, negativeColor, and mutedBarColor in theme() and chartless extendTheme() and patches them on existing chart bases (C02 Scenario 1)", () => {
+    const chartless = makeBaseTheme();
+    for (const slot of ["positiveColor", "negativeColor", "mutedBarColor"] as const) {
+      const incomplete: Record<string, unknown> = { ...makeChartTheme() };
+      Reflect.deleteProperty(incomplete, slot);
+
+      const themeErr = expectInvalidValueAt(
+        () =>
+          Reflect.apply(theme, undefined, [
+            {
+              colors: chartless.colors,
+              fonts: chartless.fonts,
+              textStyles: chartless.textStyles,
+              chart: incomplete,
+            },
+          ]),
+        "chart",
+      );
+      expect(themeErr.message).toContain(slot);
+
+      const extendErr = expectInvalidValueAt(
+        () => Reflect.apply(extendTheme, undefined, [chartless, { chart: incomplete }]),
+        "chart",
+      );
+      expect(extendErr.message).toContain(slot);
+    }
+
+    const base = makeBaseThemeWithChart();
+    const chartKeys = Object.keys(base.chart ?? {});
+    const forecastIdx = chartKeys.indexOf("forecastColor");
+    expect(chartKeys.slice(forecastIdx, forecastIdx + 4)).toEqual([
+      "forecastColor",
+      "positiveColor",
+      "negativeColor",
+      "mutedBarColor",
+    ]);
+
+    const patched = extendTheme(base, {
+      chart: {
+        positiveColor: "#22c55e",
+        negativeColor: "#ef4444",
+        mutedBarColor: "#737373",
+      },
+    });
+    expect(patched.chart?.positiveColor).toBe("#22c55e");
+    expect(patched.chart?.negativeColor).toBe("#ef4444");
+    expect(patched.chart?.mutedBarColor).toBe("#737373");
+    expect(base.chart?.positiveColor).toBe("#166534");
   });
 });

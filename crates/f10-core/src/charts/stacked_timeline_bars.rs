@@ -3,10 +3,10 @@
 use std::num::NonZeroUsize;
 
 use crate::charts::bars::{
-    BarSeriesInput, ExplicitYLimTopPad, ValueLabelHeadroom, VerticalBarLabel, VerticalBarRect,
-    VerticalLabelPlacement, VerticalPlotBounds, box_legend_entries, compute_bar_label_headroom,
-    emit_vertical_bar_label, premeasure_explicit_ylim_labels, prepare_bar_series,
-    resolve_bar_label,
+    BarSeriesInput, ExplicitYLimTopPad, PremeasureLabelEntry, TOTAL_LABEL_WEIGHT,
+    ValueLabelHeadroom, VerticalBarLabel, VerticalBarRect, VerticalLabelPlacement,
+    VerticalPlotBounds, box_legend_entries, compute_bar_label_headroom, emit_vertical_bar_label,
+    premeasure_explicit_ylim_labels, prepare_bar_series, resolve_bar_label,
 };
 use crate::charts::cartesian::{
     CartesianFrameSpec, ChartLegendLoc, ChartOrientation, ValueDomainMode,
@@ -30,7 +30,6 @@ use crate::text::{FontMeasurer, TextMeasureStyle};
 /// Categorical band padding fraction (`bar_width = step * (1 - 0.34)`).
 pub const STACKED_TIMELINE_BARS_BAND_PADDING: f64 = 0.34;
 
-const TOTAL_LABEL_WEIGHT: u16 = 600;
 const SEPARATOR_WIDTH_PT: f64 = 0.5;
 
 /// Bound, theme-token-free input for the `stackedTimelineBars` chart preset.
@@ -206,7 +205,6 @@ pub fn render_stacked_timeline_bars(
     } = if spec.show_totals {
         premeasure_explicit_ylim_labels(
             spec.y_lim,
-            TOTAL_LABEL_WEIGHT,
             stacked.net_totals.len(),
             resolved_vp,
             theme,
@@ -219,10 +217,11 @@ pub fn render_stacked_timeline_bars(
                     .zip(&stacked.neg_sums)
                     .zip(&stacked.net_totals)
                     .map(move |((&pos_sum, &neg_sum), &net_total)| {
-                        Ok((
-                            format_number(net_total, value_fmt)?,
-                            total_label_placement(pos_sum, neg_sum),
-                        ))
+                        Ok(PremeasureLabelEntry {
+                            text: format_number(net_total, value_fmt)?,
+                            placement: total_label_placement(pos_sum, neg_sum),
+                            weight: TOTAL_LABEL_WEIGHT,
+                        })
                     })
             },
         )?

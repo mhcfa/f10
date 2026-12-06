@@ -29,6 +29,8 @@ import type {
   ThemeSpec,
   TimelineBarsSpec,
   ValueDomainMode,
+  VarianceBridgeSpec,
+  VarianceBridgeStepSpec,
 } from "./spec.js";
 
 const SIMPLE_IDENTIFIER_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
@@ -47,6 +49,8 @@ type WalkContext =
   | "axisLimitsObj"
   | "chartSeriesArray"
   | "chartSeriesObj"
+  | "chartStepsArray"
+  | "chartStepObj"
   | "chartMarksArray"
   | "chartMarkObj"
   | "f64Array"
@@ -155,6 +159,8 @@ function arrayElementContext(ctx: WalkContext): WalkContext {
       return "childItemObj";
     case "chartSeriesArray":
       return "chartSeriesObj";
+    case "chartStepsArray":
+      return "chartStepObj";
     case "chartMarksArray":
       return "chartMarkObj";
     case "f64Array":
@@ -169,6 +175,7 @@ function arrayElementContext(ctx: WalkContext): WalkContext {
     case "chartSpecObj":
     case "axisLimitsObj":
     case "chartSeriesObj":
+    case "chartStepObj":
     case "chartMarkObj":
     case "f64":
     case "normal":
@@ -259,6 +266,16 @@ function nextWalkStep(
         if (key === "marks") {
           return { astPath: formatPropertyPath(parentPath, key), ctx: "chartMarksArray" };
         }
+      } else if (chartType === "varianceBridge") {
+        if (key === "steps") {
+          return { astPath: formatPropertyPath(parentPath, key), ctx: "chartStepsArray" };
+        }
+        if (key === "yLim") {
+          return { astPath: formatPropertyPath(parentPath, key), ctx: "axisLimitsObj" };
+        }
+        if (key === "marks") {
+          return { astPath: formatPropertyPath(parentPath, key), ctx: "chartMarksArray" };
+        }
       }
       return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
     }
@@ -272,6 +289,11 @@ function nextWalkStep(
         return { astPath: formatPropertyPath(parentPath, key), ctx: "f64Array" };
       }
       return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
+    case "chartStepObj":
+      if (key === "value") {
+        return { astPath: formatPropertyPath(parentPath, key), ctx: "f64" };
+      }
+      return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
     case "chartMarkObj": {
       const markType = getOwnTypeTag(obj);
       if ((markType === "referenceLine" || markType === "callout") && key === "value") {
@@ -282,6 +304,7 @@ function nextWalkStep(
     case "pagesArray":
     case "childItemsArray":
     case "chartSeriesArray":
+    case "chartStepsArray":
     case "chartMarksArray":
     case "f64Array":
     case "f64":
@@ -1236,6 +1259,96 @@ export function normalizeMultiScenarioLinesSpec(
   return normalizeMultiScenarioLinesFields(spec, astPath, seen, normalizeAxisLimitsSpec);
 }
 
+export function normalizeVarianceBridgeStep(
+  step: VarianceBridgeStepSpec,
+  astPath: string,
+  seen: Set<object> = new Set(),
+): VarianceBridgeStepSpec {
+  return withObjectCycleGuard(step, astPath, seen, () => ({
+    label: step.label,
+    kind: step.kind,
+    value: normalizeDenseF64(step.value, joinAstPath(astPath, "value")),
+  }));
+}
+
+export function normalizeVarianceBridgeFields<TLimits>(
+  spec: Omit<VarianceBridgeSpec, "type" | "yLim"> & { readonly yLim?: TLimits },
+  astPath: string,
+  seen: Set<object>,
+  normalizeYLim: AxisLimitsNormalizer<TLimits>,
+): VarianceBridgeSpec {
+  return withObjectCycleGuard(spec, astPath, seen, () => {
+    const stepsPath = joinAstPath(astPath, "steps");
+    assertArrayInput(spec.steps, stepsPath);
+    const steps = withCycleGuard(spec.steps, stepsPath, seen, () =>
+      mapDense(spec.steps, (entry, idx) => {
+        const entryPath = `${stepsPath}[${idx}]`;
+        if (entry === undefined) {
+          throw new F10Error(
+            "INVALID_VALUE",
+            `invalid value at \`${entryPath}\`: expected object`,
+            { astPath: entryPath },
+          );
+        }
+        return normalizeVarianceBridgeStep(entry, entryPath, seen);
+      }),
+    );
+
+    const out: {
+      type: "varianceBridge";
+      steps: readonly VarianceBridgeStepSpec[];
+      totalColor?: string;
+      positiveColor?: string;
+      negativeColor?: string;
+      totalLabel?: string;
+      positiveLabel?: string;
+      negativeLabel?: string;
+      axisLabel?: string;
+      valueFmt?: string;
+      yLim?: AxisLimitsSpec;
+      showValues?: boolean;
+      legendLoc?: ChartLegendLoc;
+      legendNcol?: number;
+      marks?: readonly ChartMarkSpec[];
+    } = {
+      type: "varianceBridge",
+      steps,
+    };
+
+    if (spec.totalColor !== undefined) out.totalColor = spec.totalColor;
+    if (spec.positiveColor !== undefined) out.positiveColor = spec.positiveColor;
+    if (spec.negativeColor !== undefined) out.negativeColor = spec.negativeColor;
+    if (spec.totalLabel !== undefined) out.totalLabel = spec.totalLabel;
+    if (spec.positiveLabel !== undefined) out.positiveLabel = spec.positiveLabel;
+    if (spec.negativeLabel !== undefined) out.negativeLabel = spec.negativeLabel;
+    if (spec.axisLabel !== undefined) out.axisLabel = spec.axisLabel;
+    if (spec.valueFmt !== undefined) out.valueFmt = spec.valueFmt;
+    if (spec.yLim !== undefined) {
+      out.yLim = normalizeYLim(spec.yLim, joinAstPath(astPath, "yLim"), seen);
+    }
+    if (spec.showValues !== undefined) out.showValues = spec.showValues;
+    if (spec.legendLoc !== undefined) out.legendLoc = spec.legendLoc;
+    if (spec.legendNcol !== undefined) {
+      out.legendNcol = normalizeFiniteNumber(spec.legendNcol, joinAstPath(astPath, "legendNcol"));
+    }
+    if (spec.marks !== undefined) {
+      const marks = normalizeChartMarks(spec.marks, joinAstPath(astPath, "marks"), seen);
+      if (marks.length > 0) {
+        out.marks = marks;
+      }
+    }
+    return out;
+  });
+}
+
+export function normalizeVarianceBridgeSpec(
+  spec: Omit<VarianceBridgeSpec, "type">,
+  astPath: string,
+  seen: Set<object> = new Set(),
+): VarianceBridgeSpec {
+  return normalizeVarianceBridgeFields(spec, astPath, seen, normalizeAxisLimitsSpec);
+}
+
 export function normalizeChartSpec(
   spec: ChartSpec,
   astPath: string,
@@ -1251,6 +1364,8 @@ export function normalizeChartSpec(
       return normalizeGroupedBarsSpec(spec, astPath, seen);
     case "multiScenarioLines":
       return normalizeMultiScenarioLinesSpec(spec, astPath, seen);
+    case "varianceBridge":
+      return normalizeVarianceBridgeSpec(spec, astPath, seen);
     default:
       return assertNeverTag(spec, astPath);
   }

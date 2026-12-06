@@ -3,10 +3,10 @@
 use std::num::NonZeroUsize;
 
 use crate::charts::bars::{
-    BarSeriesInput, ExplicitYLimTopPad, VALUE_LABEL_WEIGHT, ValueLabelHeadroom, VerticalBarLabel,
-    VerticalBarRect, VerticalPlotBounds, box_legend_entries, compute_bar_label_headroom,
-    emit_vertical_bar_label, premeasure_explicit_ylim_labels, prepare_bar_series,
-    resolve_bar_label, value_label_placement,
+    BarSeriesInput, ExplicitYLimTopPad, PremeasureLabelEntry, VALUE_LABEL_WEIGHT,
+    ValueLabelHeadroom, VerticalBarLabel, VerticalBarRect, VerticalPlotBounds, box_legend_entries,
+    compute_bar_label_headroom, emit_vertical_bar_label, premeasure_explicit_ylim_labels,
+    prepare_bar_series, resolve_bar_label, value_label_placement,
 };
 use crate::charts::cartesian::{
     CartesianFrameSpec, ChartLegendLoc, ChartOrientation, ValueDomainMode,
@@ -90,7 +90,6 @@ pub fn render_grouped_bars(
     } = if spec.show_values {
         premeasure_explicit_ylim_labels(
             spec.y_lim,
-            VALUE_LABEL_WEIGHT,
             total_values,
             resolved_vp,
             theme,
@@ -103,10 +102,11 @@ pub fn render_grouped_bars(
                     series_ref.iter().filter_map(move |s| {
                         let &val = s.values.get(c_idx)?;
                         Some((|| {
-                            Ok((
-                                format_number(val, value_fmt)?,
-                                value_label_placement(val, baseline_val),
-                            ))
+                            Ok(PremeasureLabelEntry {
+                                text: format_number(val, value_fmt)?,
+                                placement: value_label_placement(val, baseline_val),
+                                weight: VALUE_LABEL_WEIGHT,
+                            })
                         })())
                     })
                 })

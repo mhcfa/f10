@@ -6,7 +6,7 @@ Status: Planning checklist (sequential SDD specs). Execute one draft spec per ro
 
 ## Baseline (shipped)
 
-- Presets (4): `timelineBars`, `stackedTimelineBars`, `groupedBars`, `multiScenarioLines`.
+- Presets (5): `timelineBars`, `stackedTimelineBars`, `groupedBars`, `varianceBridge`, `multiScenarioLines`.
 - Marks (2): `referenceLine` (vertical value-axis, inline label), `callout` (vertical, explicit `categoryIndex` + `value`).
 - Existing reusable primitives:
   - `ChartOrientation::Horizontal` in `crates/f10-core/src/charts/cartesian.rs` (Y band scale, X linear scale, margins, axes, gridlines, forecast zone).
@@ -15,7 +15,7 @@ Status: Planning checklist (sequential SDD specs). Execute one draft spec per ro
   - `format_signed_delta` in `crates/f10-core/src/format.rs`.
   - `PathCommand::CubicTo`, `Polygon`, `Circle`, `ClipRect`, and `Rgba` alpha fills in `crates/f10-core/src/charts/scene.rs` and `crates/f10-core/src/compiler/emit/chart.rs`.
   - Horizontal axis-label placement above plot box (secondary right axis needs no rotated `ChartText`).
-  - Shared internal `charts/bars.rs` helpers (`VerticalPlotBounds::emit_bar_rect`, `premeasure_explicit_ylim_labels`, `compute_bar_label_headroom`, `emit_vertical_bar_label`, `prepare_bar_series`), `finalize_overlay_marks_and_collisions` in `charts/marks.rs`, `validate_zero_anchored_auto_domain` in `compiler/ingest/chart.rs`, and split `charts/tests/*.rs` submodules.
+  - Shared internal `charts/bars.rs` helpers (`VerticalPlotBounds::emit_bar_rect`, `premeasure_explicit_ylim_labels` with per-entry `PremeasureLabelEntry { text, placement, weight }`, `TOTAL_LABEL_WEIGHT`, `validate_optional_text_label`, `compute_bar_label_headroom`, `emit_vertical_bar_label`, `prepare_bar_series`), `finalize_overlay_marks_and_collisions` in `charts/marks.rs`, `validate_zero_anchored_auto_domain` in `compiler/ingest/chart.rs`, `positiveColor`/`negativeColor`/`mutedBarColor` in `ChartThemeSpec`, and split `charts/tests/*.rs` submodules.
   - JSON-string WASM boundary (`f10-wasm` requires rebuild only, no new facade methods).
 
 ## Shared design defaults (recommended)
@@ -24,11 +24,11 @@ Confirm or adjust per spec before implementation.
 
 | Topic | Recommendation | Rationale |
 | :--- | :--- | :--- |
-| `Theme.chart` color slots | Add **required** `positiveColor`, `negativeColor` (in `C02`) and `mutedBarColor` (in `C03`) to `ChartThemeSpec`; keep per-spec `ColorSpec` overrides optional | Preserves strict complete-theme contract (`v0.1.0`, zero hidden Rust defaults); avoids dark-mode highlight inversion (`series3` is brighter than `series1` in `consulting-*-dark.json`). Alternative: optional `Option<String>` slots with fail-fast Pass 1 error when required by a preset. |
+| `Theme.chart` color slots | Shipped **required** `positiveColor`, `negativeColor`, and `mutedBarColor` in `C02` on `ChartThemeSpec`; keep per-spec `ColorSpec` overrides optional | Preserves strict complete-theme contract (`v0.1.0`, zero hidden Rust defaults); avoids dark-mode highlight inversion (`series3` is brighter than `series1` in `consulting-*-dark.json`, so consulting maps `mutedBarColor: "series5"`). |
 | Single vs. grouped horizontal bars | Separate flat `ChartSpec` variants: `horizontalBars` and `groupedHorizontalBars` | Mirrors `timelineBars` + `groupedBars`; eliminates untagged `values` XOR `series` cross-field rules; shares internal horizontal bar helpers. |
 | Category references | Keep canonical `0`-based `u32` indices in Rust IR | Matches `forecastStart` and `categoryIndex`; zero `string \| number` unions in core IR. Optional label-to-index lookup belongs in `ts/src/builders.ts`. |
 | Mark axis modeling | Orientation-neutral typed shapes (`value` vs `category`), no `axis: "auto" \| "x" \| "y"` | Avoids forcing callers to swap `x`/`y` on horizontal charts; keeps `f64` value fields disjoint from `u32` index fields for strict serde and `ts/src/validate.ts`. |
-| Bar geometry & clipping | `radius = 0pt` across all bar presets; omit `0.0` / quantized zero-size bars; clip inside `ClipRect { rect: plot_box }` with exact `ChartClipState::Clipped` | Matches `timelineBars`, `stackedTimelineBars`, and `groupedBars`; preserves crisp print geometry and zero-seam stacking. |
+| Bar geometry & clipping | `radius = 0pt` across all bar presets; omit `0.0` / quantized zero-size bars; clip inside `ClipRect { rect: plot_box }` with exact `ChartClipState::Clipped` | Matches `timelineBars`, `stackedTimelineBars`, `groupedBars`, and `varianceBridge`; preserves crisp print geometry and zero-seam stacking. |
 | Horizontal axis limits | `xLim: AxisLimitsSpec` (`{ min, max }`), TS `[min, max]` shorthand | Mirrors `yLim` on vertical presets. |
 | `lineOverlay` values | Sparse `Vec<Option<f64>>` (`>= 1` finite non-null point) | Matches `LineSeriesSpec`; reuses polyline segmentation and `f64` vertical slab clipping from `multi_scenario_lines.rs`. |
 | Inside-label contrast (`footballField`) | Pick higher relative-luminance contrast between theme `labelColor` and `markerHaloColor` | Light- and dark-theme safe; avoids hardcoded `#FFFFFF`. |
@@ -42,8 +42,8 @@ Confirm or adjust per spec before implementation.
 | ID | Status | Scope | Notes / prerequisites |
 | :--- | :--- | :--- | :--- |
 | **C01** | `done` | `groupedBars` | Vertical clustered multi-series bars (`BarSeriesSpec`, `showValues`, `yLim`, value labels + collision checks). Zero theme or frame changes. |
-| **C02** | `next` | `varianceBridge` | Vertical waterfall (`total \| delta` step kinds, Pass 1 cumulative `f64` overflow check, dotted step connectors using `axisColor`, `format_signed_delta` labels). Adds `positiveColor` and `negativeColor` to `ChartThemeSpec` (optionally bundle `mutedBarColor` here to touch theme JSONs once). Reuses `charts/bars.rs` and `validate_zero_anchored_auto_domain` in `compiler/ingest/chart.rs`. |
-| **C03** | `planned` | Horizontal marks + `horizontalBars` & `groupedHorizontalBars` | Generalize `crates/f10-core/src/charts/marks.rs` (`referenceLine`, `callout`) for `ChartOrientation::Horizontal`. Add `horizontalBars` (single-series, optional `highlightIndex`, `mutedBarColor`) and `groupedHorizontalBars` (`BarSeriesSpec`), `xLim`, and `FontMeasurer`-driven right/left value-label padding. |
+| **C02** | `done` | `varianceBridge` | Vertical waterfall over typed `steps: [{ label, kind: "total" \| "delta", value }]` (`bridgeTotal` / `bridgeDelta`, shared `accumulate_bridge_steps` with Pass 1 cumulative `f64` overflow check attributed to `...steps[i].value`, `0.5pt` dotted `axisColor` step connectors registered in `SeriesObstacles.segments`, `format_number`/`format_signed_delta` labels at weights `600`/`500`, opt-in filtered `[Total, Positive, Negative]` legend defaulting to `none`). Bundled required `positiveColor`, `negativeColor`, and `mutedBarColor` into `ChartThemeSpec`. |
+| **C03** | `next` | Horizontal marks + `horizontalBars` & `groupedHorizontalBars` | Generalize `crates/f10-core/src/charts/marks.rs` (`referenceLine`, `callout`) for `ChartOrientation::Horizontal`. Add `horizontalBars` (single-series, optional `highlightIndex`, reusing `mutedBarColor` shipped in `C02`) and `groupedHorizontalBars` (`BarSeriesSpec`), `xLim`, and `FontMeasurer`-driven right/left value-label padding. |
 | **C04** | `planned` | `footballField` | Horizontal valuation range bars (`lows <= highs`, optional `midpoints` diamond within `[low, high]`, `autoFit` domain, `xLim`, endpoint value labels avoiding vertical `referenceLine`s, theme-contrast inside labels). Depends on `C03` horizontal marks. |
 
 ### Phase 2 — `f12` overlay mark parity

@@ -312,6 +312,14 @@ export interface CalloutMarkSpec {
 
 export type ChartMarkSpec = ReferenceLineMarkSpec | CalloutMarkSpec;
 
+export type BridgeStepKind = "total" | "delta";
+
+export interface VarianceBridgeStepSpec {
+  readonly label: string;
+  readonly kind: BridgeStepKind;
+  readonly value: number;
+}
+
 export interface BarSeriesSpec {
   readonly name: string;
   readonly values: readonly number[];
@@ -386,11 +394,30 @@ export interface MultiScenarioLinesSpec {
   readonly marks?: readonly ChartMarkSpec[];
 }
 
+export interface VarianceBridgeSpec {
+  readonly type: "varianceBridge";
+  readonly steps: readonly VarianceBridgeStepSpec[];
+  readonly totalColor?: string;
+  readonly positiveColor?: string;
+  readonly negativeColor?: string;
+  readonly totalLabel?: string;
+  readonly positiveLabel?: string;
+  readonly negativeLabel?: string;
+  readonly axisLabel?: string;
+  readonly valueFmt?: string;
+  readonly yLim?: AxisLimitsSpec;
+  readonly showValues?: boolean;
+  readonly legendLoc?: ChartLegendLoc;
+  readonly legendNcol?: number;
+  readonly marks?: readonly ChartMarkSpec[];
+}
+
 export type ChartSpec =
   | TimelineBarsSpec
   | StackedTimelineBarsSpec
   | GroupedBarsSpec
-  | MultiScenarioLinesSpec;
+  | MultiScenarioLinesSpec
+  | VarianceBridgeSpec;
 
 export interface ChartNodeSpec {
   readonly type: "chart";
@@ -495,6 +522,9 @@ export interface ChartThemeSpec {
   readonly series: readonly string[];
   readonly actualColor: string;
   readonly forecastColor: string;
+  readonly positiveColor: string;
+  readonly negativeColor: string;
+  readonly mutedBarColor: string;
   readonly axisColor: string;
   readonly gridColor: string;
   readonly labelColor: string;

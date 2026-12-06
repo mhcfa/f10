@@ -4252,6 +4252,9 @@ fn sample_chart_theme_json() -> Value {
         "series": ["accent", "#10b981"],
         "actualColor": "accent",
         "forecastColor": "#93c5fd",
+        "positiveColor": "#166534",
+        "negativeColor": "#991b1b",
+        "mutedBarColor": "#a1a1a1",
         "axisColor": "ink",
         "gridColor": "lightOnly",
         "labelColor": "ink",
@@ -5504,6 +5507,290 @@ fn grouped_bars_pass1_validation_and_exact_ast_paths() {
         "type": "groupedBars",
         "categories": ["Q1", "Q2"],
         "series": [{ "name": "A", "values": [10.0, 20.0] }],
+        "marks": [
+            { "type": "referenceLine", "value": -1.0e308 },
+            { "type": "referenceLine", "value": 1.0e308 }
+        ]
+    });
+    let err = ingest_value(&mark_domain_fail).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.marks"));
+}
+
+#[test]
+fn c02_scenario_1_and_7_theme_slots_and_variance_bridge_pass1_validation() {
+    use crate::compiler::ingest::chart::ValidatedChartSpec;
+    use crate::spec::BridgeStepKind;
+
+    let base = chart_doc_base();
+
+    // Scenario 1: unknown color tokens & invalid hex on positiveColor/negativeColor/mutedBarColor fail eagerly on unused theme.
+    for slot in ["positiveColor", "negativeColor", "mutedBarColor"] {
+        let mut unknown_tok = base.clone();
+        unknown_tok["themes"]["unused"]["chart"][slot] = json!("missingToken");
+        let err = ingest_value(&unknown_tok).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::UnknownColorToken);
+        assert_eq!(
+            err.ast_path(),
+            Some(format!("themes[\"unused\"].chart.{slot}").as_str())
+        );
+
+        let mut bad_hex = base.clone();
+        bad_hex["themes"]["unused"]["chart"][slot] = json!("#12345");
+        let err = ingest_value(&bad_hex).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidColor);
+        assert_eq!(
+            err.ast_path(),
+            Some(format!("themes[\"unused\"].chart.{slot}").as_str())
+        );
+    }
+
+    // Valid varianceBridge baseline normalizes `-0.0` to `+0.0` and retains step kinds.
+    let mut valid_doc = base.clone();
+    valid_doc["pages"][0]["root"]["spec"] = json!({
+        "type": "varianceBridge",
+        "steps": [
+            { "label": "FY25", "kind": "total", "value": 100.0 },
+            { "label": "Flat", "kind": "delta", "value": -0.0 },
+            { "label": "Vol", "kind": "delta", "value": 30.0 },
+            { "label": "FY26", "kind": "total", "value": 130.0 }
+        ],
+        "totalColor": "accent",
+        "positiveColor": "#166534",
+        "negativeColor": "#991b1b",
+        "totalLabel": "Totals",
+        "positiveLabel": "Upside",
+        "negativeLabel": "Downside",
+        "axisLabel": "Revenue ($M)",
+        "valueFmt": "${:,.0f}M",
+        "legendLoc": "top",
+        "legendNcol": 3,
+        "marks": [
+            { "type": "referenceLine", "value": 120.0, "label": "Target" },
+            { "type": "callout", "categoryIndex": 3, "value": 130.0, "text": "Close" }
+        ]
+    });
+    let validated = ingest_value(&valid_doc).unwrap();
+    let ValidatedNode::Chart(ref chart) = validated.node(NodeId::new(0)).unwrap().kind else {
+        panic!("expected ValidatedNode::Chart");
+    };
+    let ValidatedChartSpec::VarianceBridge(ref vb) = chart.spec else {
+        panic!("expected ValidatedChartSpec::VarianceBridge");
+    };
+    assert_eq!(vb.steps.len(), 4);
+    assert_eq!(vb.steps[0].kind, BridgeStepKind::Total);
+    assert_eq!(vb.steps[1].kind, BridgeStepKind::Delta);
+    assert_eq!(vb.steps[1].value, 0.0);
+    assert!(vb.steps[1].value.is_sign_positive());
+    assert!(vb.show_values);
+
+    // 1. Empty `steps` -> InvalidChart at `...steps`.
+    let mut empty = base.clone();
+    empty["pages"][0]["root"]["spec"] = json!({ "type": "varianceBridge", "steps": [] });
+    let err = ingest_value(&empty).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.steps"));
+
+    // 2. Control character checked BEFORE blank on `steps[i].label`.
+    let mut ctrl_label = base.clone();
+    ctrl_label["pages"][0]["root"]["spec"] = json!({
+        "type": "varianceBridge",
+        "steps": [
+            { "label": "FY25", "kind": "total", "value": 10.0 },
+            { "label": "\t", "kind": "delta", "value": 5.0 }
+        ]
+    });
+    let err = ingest_value(&ctrl_label).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::ControlCharacter);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.steps[1].label"));
+
+    let mut blank_label = base.clone();
+    blank_label["pages"][0]["root"]["spec"] = json!({
+        "type": "varianceBridge",
+        "steps": [{ "label": "   ", "kind": "total", "value": 10.0 }]
+    });
+    let err = ingest_value(&blank_label).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidValue);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.steps[0].label"));
+
+    // 3. Non-finite `steps[i].value` via direct `DocumentSpec` ingest -> InvalidValue at `...steps[i].value`.
+    let mut parsed_doc: crate::spec::DocumentSpec =
+        serde_json::from_value(valid_doc.clone()).unwrap();
+    let crate::spec::PageEntrySpec::Page(ref mut page0) = parsed_doc.pages[0];
+    let Some(crate::spec::NodeSpec::Chart(ref mut chart_node)) = page0.root else {
+        panic!("expected Chart node");
+    };
+    let crate::spec::ChartSpec::VarianceBridge(ref mut vb_mut) = chart_node.spec else {
+        panic!("expected VarianceBridge");
+    };
+    vb_mut.steps[2].value = f64::NAN;
+    let err = validate_document(&parsed_doc).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidValue);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.steps[2].value"));
+
+    // 4. Cumulative `cursor + delta` f64 overflow -> InvalidChart at `...steps[1].value`.
+    let mut overflow = base.clone();
+    overflow["pages"][0]["root"]["spec"] = json!({
+        "type": "varianceBridge",
+        "steps": [
+            { "label": "A", "kind": "total", "value": 1.0e308 },
+            { "label": "B", "kind": "delta", "value": 1.0e308 }
+        ]
+    });
+    let err = ingest_value(&overflow).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.steps[1].value"));
+
+    // 5. Invalid `valueFmt` -> InvalidChart at `...valueFmt`; control char -> ControlCharacter.
+    let mut bad_fmt = base.clone();
+    bad_fmt["pages"][0]["root"]["spec"] = json!({
+        "type": "varianceBridge",
+        "steps": [{ "label": "A", "kind": "total", "value": 10.0 }],
+        "valueFmt": "no-braces"
+    });
+    let err = ingest_value(&bad_fmt).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.valueFmt"));
+
+    // 6. Eager `%` overflow even when `showValues: false` -> InvalidChart at `...steps[0].value`.
+    let mut pct_overflow_delta = base.clone();
+    pct_overflow_delta["pages"][0]["root"]["spec"] = json!({
+        "type": "varianceBridge",
+        "steps": [{ "label": "B", "kind": "delta", "value": 1.0e307 }],
+        "valueFmt": "{:.0%}",
+        "showValues": false
+    });
+    let err = ingest_value(&pct_overflow_delta).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.steps[0].value"));
+
+    let mut pct_overflow_total = base.clone();
+    pct_overflow_total["pages"][0]["root"]["spec"] = json!({
+        "type": "varianceBridge",
+        "steps": [{ "label": "A", "kind": "total", "value": 1.0e307 }],
+        "valueFmt": "{:.0%}",
+        "showValues": false
+    });
+    let err = ingest_value(&pct_overflow_total).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.steps[0].value"));
+
+    // 7. Unknown color tokens on optional `totalColor` / `positiveColor` / `negativeColor`.
+    for field in ["totalColor", "positiveColor", "negativeColor"] {
+        let mut bad_color = base.clone();
+        bad_color["pages"][0]["root"]["spec"] = json!({
+            "type": "varianceBridge",
+            "steps": [{ "label": "A", "kind": "total", "value": 10.0 }],
+            field: "darkOnly"
+        });
+        let err = ingest_value(&bad_color).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::UnknownColorToken);
+        assert_eq!(
+            err.ast_path(),
+            Some(format!("pages[0].root.spec.{field}").as_str())
+        );
+    }
+
+    // 8. Eager blank/control-char checks on optional labels even when `legendLoc` is omitted.
+    for field in ["totalLabel", "positiveLabel", "negativeLabel", "axisLabel"] {
+        let mut blank = base.clone();
+        blank["pages"][0]["root"]["spec"] = json!({
+            "type": "varianceBridge",
+            "steps": [{ "label": "A", "kind": "total", "value": 10.0 }],
+            field: "   "
+        });
+        let err = ingest_value(&blank).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidValue);
+        assert_eq!(
+            err.ast_path(),
+            Some(format!("pages[0].root.spec.{field}").as_str())
+        );
+
+        let mut ctrl = base.clone();
+        ctrl["pages"][0]["root"]["spec"] = json!({
+            "type": "varianceBridge",
+            "steps": [{ "label": "A", "kind": "total", "value": 10.0 }],
+            field: "Bad\nLine"
+        });
+        let err = ingest_value(&ctrl).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::ControlCharacter);
+        assert_eq!(
+            err.ast_path(),
+            Some(format!("pages[0].root.spec.{field}").as_str())
+        );
+    }
+
+    // 9. `callout.categoryIndex >= steps.len()` reports `` `steps` length `` (while `timelineBars` keeps `` `categories` length ``).
+    let mut oob_callout = base.clone();
+    oob_callout["pages"][0]["root"]["spec"] = json!({
+        "type": "varianceBridge",
+        "steps": [{ "label": "A", "kind": "total", "value": 10.0 }],
+        "marks": [{ "type": "callout", "categoryIndex": 1, "value": 10.0, "text": "OOB" }]
+    });
+    let err = ingest_value(&oob_callout).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.spec.marks[0].categoryIndex")
+    );
+    assert!(
+        err.to_string().contains("`steps` length (1)"),
+        "expected `steps` length in error: {err}"
+    );
+
+    let mut tb_oob = base.clone();
+    tb_oob["pages"][0]["root"]["spec"]["marks"] = json!([
+        { "type": "callout", "categoryIndex": 3, "value": 10.0, "text": "OOB" }
+    ]);
+    let tb_err = ingest_value(&tb_oob).unwrap_err();
+    assert!(
+        tb_err.to_string().contains("`categories` length (3)"),
+        "existing preset error text must remain `categories` length: {tb_err}"
+    );
+
+    // 10. `yLim.min >= yLim.max` and `legendNcol: 0`.
+    let mut bad_ylim = base.clone();
+    bad_ylim["pages"][0]["root"]["spec"] = json!({
+        "type": "varianceBridge",
+        "steps": [{ "label": "A", "kind": "total", "value": 10.0 }],
+        "yLim": { "min": 20.0, "max": 20.0 }
+    });
+    let err = ingest_value(&bad_ylim).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.yLim"));
+
+    let mut bad_ncol = base.clone();
+    bad_ncol["pages"][0]["root"]["spec"] = json!({
+        "type": "varianceBridge",
+        "steps": [{ "label": "A", "kind": "total", "value": 10.0 }],
+        "legendNcol": 0
+    });
+    let err = ingest_value(&bad_ncol).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidValue);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.legendNcol"));
+
+    // 11. Auto-domain error attribution: step span/headroom -> `...steps`; mark-caused -> `...marks`.
+    let mut step_span_fail = base.clone();
+    step_span_fail["pages"][0]["root"]["spec"] = json!({
+        "type": "varianceBridge",
+        "steps": [
+            { "label": "Hi", "kind": "total", "value": 1.0e308 },
+            { "label": "Lo", "kind": "total", "value": -1.0e308 }
+        ],
+        "showValues": false,
+        "marks": [{ "type": "referenceLine", "value": 0.0 }]
+    });
+    let err = ingest_value(&step_span_fail).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.steps"));
+
+    let mut mark_domain_fail = base;
+    mark_domain_fail["pages"][0]["root"]["spec"] = json!({
+        "type": "varianceBridge",
+        "steps": [
+            { "label": "Start", "kind": "total", "value": 10.0 },
+            { "label": "Delta", "kind": "delta", "value": 5.0 }
+        ],
         "marks": [
             { "type": "referenceLine", "value": -1.0e308 },
             { "type": "referenceLine", "value": 1.0e308 }

@@ -9,7 +9,7 @@ use indexmap::{Equivalent, IndexMap};
 use crate::charts::{
     BarSeriesInput, CalloutMark, ChartMark, ChartRenderSpec, ChartTheme, GroupedBarsInput,
     LineSeriesInput, MultiScenarioLinesInput, ReferenceLineMark, StackedTimelineBarsInput,
-    TimelineBarsInput,
+    TimelineBarsInput, VarianceBridgeInput, VarianceBridgeStepInput,
 };
 use crate::compiler::bind::table::{bind_table, bind_table_style};
 use crate::compiler::bind::{
@@ -746,6 +746,24 @@ fn bind_chart_theme(
             colors,
             chart_path.field("forecastColor"),
         )?,
+        positive_color: resolve_color(
+            &chart.positive_color,
+            theme_id,
+            colors,
+            chart_path.field("positiveColor"),
+        )?,
+        negative_color: resolve_color(
+            &chart.negative_color,
+            theme_id,
+            colors,
+            chart_path.field("negativeColor"),
+        )?,
+        muted_bar_color: resolve_color(
+            &chart.muted_bar_color,
+            theme_id,
+            colors,
+            chart_path.field("mutedBarColor"),
+        )?,
         axis_color: resolve_color(
             &chart.axis_color,
             theme_id,
@@ -951,6 +969,62 @@ fn bind_chart(
                 end_labels: msl.end_labels,
                 legend_loc: msl.legend_loc,
                 legend_ncol: msl.legend_ncol,
+                marks,
+            })
+        }
+        ValidatedChartSpec::VarianceBridge(vb) => {
+            let total_color = match &vb.total_color {
+                Some(color_spec) => Some(resolve_color(
+                    color_spec,
+                    theme_id,
+                    &theme.colors,
+                    spec_path.field("totalColor"),
+                )?),
+                None => None,
+            };
+            let positive_color = match &vb.positive_color {
+                Some(color_spec) => Some(resolve_color(
+                    color_spec,
+                    theme_id,
+                    &theme.colors,
+                    spec_path.field("positiveColor"),
+                )?),
+                None => None,
+            };
+            let negative_color = match &vb.negative_color {
+                Some(color_spec) => Some(resolve_color(
+                    color_spec,
+                    theme_id,
+                    &theme.colors,
+                    spec_path.field("negativeColor"),
+                )?),
+                None => None,
+            };
+            let steps = vb
+                .steps
+                .iter()
+                .map(|step| VarianceBridgeStepInput {
+                    label: step.label.clone(),
+                    kind: step.kind,
+                    value: step.value,
+                })
+                .collect();
+            let marks =
+                bind_chart_marks(&vb.marks, theme_id, &theme.colors, spec_path.field("marks"))?;
+            ChartRenderSpec::VarianceBridge(VarianceBridgeInput {
+                steps,
+                total_color,
+                positive_color,
+                negative_color,
+                total_label: vb.total_label.clone(),
+                positive_label: vb.positive_label.clone(),
+                negative_label: vb.negative_label.clone(),
+                axis_label: vb.axis_label.clone(),
+                value_fmt: vb.value_fmt.clone(),
+                y_lim: vb.y_lim,
+                show_values: vb.show_values,
+                legend_loc: vb.legend_loc,
+                legend_ncol: vb.legend_ncol,
                 marks,
             })
         }

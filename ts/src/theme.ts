@@ -135,6 +135,9 @@ export interface ChartThemePatch {
   readonly series?: readonly string[];
   readonly actualColor?: string;
   readonly forecastColor?: string;
+  readonly positiveColor?: string;
+  readonly negativeColor?: string;
+  readonly mutedBarColor?: string;
   readonly axisColor?: string;
   readonly gridColor?: string;
   readonly labelColor?: string;
@@ -224,6 +227,9 @@ type MutableChartTheme = CheckedDraft<
     series: string[];
     actualColor: string;
     forecastColor: string;
+    positiveColor: string;
+    negativeColor: string;
+    mutedBarColor: string;
     axisColor: string;
     gridColor: string;
     labelColor: string;
@@ -870,6 +876,24 @@ function buildChartTheme(
     "forecastColor",
     astPath,
   );
+  const positiveColor = resolveRequiredField(
+    base?.positiveColor,
+    patch.positiveColor,
+    "positiveColor",
+    astPath,
+  );
+  const negativeColor = resolveRequiredField(
+    base?.negativeColor,
+    patch.negativeColor,
+    "negativeColor",
+    astPath,
+  );
+  const mutedBarColor = resolveRequiredField(
+    base?.mutedBarColor,
+    patch.mutedBarColor,
+    "mutedBarColor",
+    astPath,
+  );
   const axisColor = resolveRequiredField(base?.axisColor, patch.axisColor, "axisColor", astPath);
   const gridColor = resolveRequiredField(base?.gridColor, patch.gridColor, "gridColor", astPath);
   const labelColor = resolveRequiredField(
@@ -986,6 +1010,9 @@ function buildChartTheme(
     if (series === undefined) missing.push("series");
     if (actualColor === undefined) missing.push("actualColor");
     if (forecastColor === undefined) missing.push("forecastColor");
+    if (positiveColor === undefined) missing.push("positiveColor");
+    if (negativeColor === undefined) missing.push("negativeColor");
+    if (mutedBarColor === undefined) missing.push("mutedBarColor");
     if (axisColor === undefined) missing.push("axisColor");
     if (gridColor === undefined) missing.push("gridColor");
     if (labelColor === undefined) missing.push("labelColor");
@@ -1042,6 +1069,9 @@ function buildChartTheme(
     series === undefined ||
     actualColor === undefined ||
     forecastColor === undefined ||
+    positiveColor === undefined ||
+    negativeColor === undefined ||
+    mutedBarColor === undefined ||
     axisColor === undefined ||
     gridColor === undefined ||
     labelColor === undefined ||
@@ -1086,6 +1116,9 @@ function buildChartTheme(
     series: [...series],
     actualColor,
     forecastColor,
+    positiveColor,
+    negativeColor,
+    mutedBarColor,
     axisColor,
     gridColor,
     labelColor,

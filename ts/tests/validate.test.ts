@@ -15,6 +15,8 @@ import {
   normalizeFiniteNumber,
   normalizeGroupedBarsSpec,
   normalizeStackedTimelineBarsSpec,
+  normalizeVarianceBridgeSpec,
+  normalizeVarianceBridgeStep,
   serializeDocumentSpec,
 } from "../src/validate.js";
 
@@ -1080,6 +1082,9 @@ describe("Scenario 4: Field-aware f64 finiteness and chart sub-spec normalizers"
             series: ["ink"],
             actualColor: "ink",
             forecastColor: "ink",
+            positiveColor: "ink",
+            negativeColor: "ink",
+            mutedBarColor: "ink",
             axisColor: "ink",
             gridColor: "ink",
             labelColor: "ink",
@@ -1823,6 +1828,192 @@ describe("Scenario 4: Field-aware f64 finiteness and chart sub-spec normalizers"
     expectInvalidValueAt(
       () => Reflect.apply(normalizeChartSpec, undefined, [cyclic, "spec"]),
       "spec.series[0]",
+    );
+  });
+
+  it("normalizes varianceBridge f64 steps/yLim/marks, rejects non-finite/sparse/null/undefined/non-array/cycles, and preserves unknown keys (C02 Scenario 9)", () => {
+    const doc = baseDoc({
+      type: "box",
+      child: {
+        type: "chart",
+        spec: {
+          type: "varianceBridge",
+          steps: [
+            { label: "Start", kind: "total", value: -0 },
+            { label: "Up", kind: "delta", value: 1e100 },
+            { label: "Down", kind: "delta", value: -5e99 },
+          ],
+          yLim: { min: -0, max: 2e100 },
+          legendNcol: 2,
+          marks: [
+            { type: "referenceLine", value: 1.5e100 },
+            { type: "callout", categoryIndex: 1, value: -0, text: "Zero" },
+          ],
+        },
+      },
+    });
+    const normalized = assertFiniteDocumentSpec(doc);
+    const rootBox = normalized.pages[0]?.root;
+    expect(rootBox?.type).toBe("box");
+    if (
+      rootBox?.type === "box" &&
+      rootBox.child?.type === "chart" &&
+      rootBox.child.spec.type === "varianceBridge"
+    ) {
+      expect(Object.is(rootBox.child.spec.steps[0]?.value, 0)).toBe(true);
+      expect(rootBox.child.spec.steps[1]?.value).toBe(1e100);
+      expect(rootBox.child.spec.steps[2]?.value).toBe(-5e99);
+      expect(rootBox.child.spec.yLim).toEqual({ min: 0, max: 2e100 });
+      expect(Object.is(rootBox.child.spec.yLim?.min, 0)).toBe(true);
+      expect(rootBox.child.spec.marks?.[0]?.value).toBe(1.5e100);
+      expect(Object.is(rootBox.child.spec.marks?.[1]?.value, 0)).toBe(true);
+    }
+
+    // `legendNcol` and unknown numeric keys remain f32-checked.
+    expectInvalidValueAt(
+      () =>
+        serializeDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "varianceBridge",
+              steps: [{ label: "A", kind: "total", value: 10 }],
+              legendNcol: 1e39,
+            },
+          }),
+        ),
+      "pages[0].root.spec.legendNcol",
+    );
+    expectInvalidValueAt(
+      () =>
+        serializeDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "varianceBridge",
+              steps: [{ label: "A", kind: "total", value: Number.NaN }],
+            },
+          }),
+        ),
+      "pages[0].root.spec.steps[0].value",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(serializeDocumentSpec, undefined, [
+          {
+            ...baseDoc(),
+            pages: [
+              {
+                type: "page",
+                root: {
+                  type: "chart",
+                  spec: {
+                    type: "varianceBridge",
+                    steps: [{ label: "A", kind: "total", value: 1e100, extraStepKey: 1e39 }],
+                  },
+                },
+              },
+            ],
+          },
+        ]),
+      "pages[0].root.spec.steps[0].extraStepKey",
+    );
+
+    // Unknown own keys pass through serializeDocumentSpec so Rust deny_unknown_fields catches them.
+    const withUnknown = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "varianceBridge",
+              steps: [{ label: "A", kind: "total", value: 1e100, extraStepKey: 3 }],
+              extraChartKey: "keep",
+            },
+          },
+        },
+      ],
+    };
+    const unknownJson: unknown = Reflect.apply(serializeDocumentSpec, undefined, [withUnknown]);
+    expect(typeof unknownJson).toBe("string");
+    if (typeof unknownJson === "string") {
+      expect(unknownJson).toContain('"extraStepKey":3');
+      expect(unknownJson).toContain('"extraChartKey":"keep"');
+    }
+
+    // Focused normalizers: -0 -> 0, f64, non-array, sparse hole, null/undefined entry, non-object, tuple yLim, empty marks omission, cycles.
+    const normStep = normalizeVarianceBridgeStep(
+      { label: "S", kind: "delta", value: -0 },
+      "steps[0]",
+    );
+    expect(Object.is(normStep.value, 0)).toBe(true);
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeVarianceBridgeStep, undefined, [
+          { label: "S", kind: "total", value: null },
+          "steps[0]",
+        ]),
+      "steps[0].value",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeVarianceBridgeStep, undefined, [
+          { label: "S", kind: "total", value: Number.POSITIVE_INFINITY },
+          "steps[0]",
+        ]),
+      "steps[0].value",
+    );
+    expectInvalidValueAt(
+      () => Reflect.apply(normalizeVarianceBridgeSpec, undefined, [{ steps: "bad" }, "spec"]),
+      "spec.steps",
+    );
+    const sparseSteps: unknown[] = [];
+    sparseSteps[1] = { label: "B", kind: "total", value: 10 };
+    expectInvalidValueAt(
+      () => Reflect.apply(normalizeVarianceBridgeSpec, undefined, [{ steps: sparseSteps }, "spec"]),
+      "spec.steps[0]",
+    );
+    expectInvalidValueAt(
+      () => Reflect.apply(normalizeVarianceBridgeSpec, undefined, [{ steps: [null] }, "spec"]),
+      "spec.steps[0]",
+    );
+    expectInvalidValueAt(
+      () => Reflect.apply(normalizeVarianceBridgeSpec, undefined, [{ steps: [undefined] }, "spec"]),
+      "spec.steps[0]",
+    );
+    expectInvalidValueAt(
+      () => Reflect.apply(normalizeVarianceBridgeSpec, undefined, [{ steps: [42] }, "spec"]),
+      "spec.steps[0]",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeVarianceBridgeSpec, undefined, [
+          { steps: [{ label: "A", kind: "total", value: 1 }], yLim: [0, 10] },
+          "spec",
+        ]),
+      "spec.yLim",
+    );
+
+    const omittedMarks = normalizeChartSpec(
+      {
+        type: "varianceBridge",
+        steps: [{ label: "A", kind: "total", value: 1 }],
+        marks: [],
+      },
+      "spec",
+    );
+    expect(Object.hasOwn(omittedMarks, "marks")).toBe(false);
+
+    const cyclic: { type: "varianceBridge"; steps: unknown[] } = {
+      type: "varianceBridge",
+      steps: [],
+    };
+    cyclic.steps.push(cyclic);
+    expectInvalidValueAt(
+      () => Reflect.apply(normalizeChartSpec, undefined, [cyclic, "spec"]),
+      "spec.steps[0]",
     );
   });
 });
