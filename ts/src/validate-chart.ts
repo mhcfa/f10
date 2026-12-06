@@ -181,6 +181,27 @@ export function normalizeChartMark(
         if (mark.color !== undefined) out.color = mark.color;
         return out;
       });
+    case "growthArrow":
+      return withObjectCycleGuard(mark, astPath, seen, () => {
+        const out: {
+          type: "growthArrow";
+          startIndex: number;
+          endIndex: number;
+          startValue: number;
+          endValue: number;
+          label: string;
+          color?: string;
+        } = {
+          type: "growthArrow",
+          startIndex: normalizeFiniteNumber(mark.startIndex, joinAstPath(astPath, "startIndex")),
+          endIndex: normalizeFiniteNumber(mark.endIndex, joinAstPath(astPath, "endIndex")),
+          startValue: normalizeFiniteF64(mark.startValue, joinAstPath(astPath, "startValue")),
+          endValue: normalizeFiniteF64(mark.endValue, joinAstPath(astPath, "endValue")),
+          label: mark.label,
+        };
+        if (mark.color !== undefined) out.color = mark.color;
+        return out;
+      });
     default:
       return assertNeverTag(mark, astPath);
   }

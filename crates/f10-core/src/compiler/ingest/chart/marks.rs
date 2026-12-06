@@ -6,7 +6,7 @@ use super::common::{
 };
 use super::{
     ValidatedBandMark, ValidatedBandSpan, ValidatedCalloutMark, ValidatedChartMark,
-    ValidatedPointMarkerMark, ValidatedReferenceLineMark,
+    ValidatedGrowthArrowMark, ValidatedPointMarkerMark, ValidatedReferenceLineMark,
 };
 use crate::compiler::ingest::validate::{ActiveTheme, validate_unit_interval};
 use crate::error::F10Error;
@@ -197,6 +197,53 @@ pub(super) fn validate_chart_marks(
                     color,
                 }));
             }
+            ChartMarkSpec::GrowthArrow(ga) => {
+                let start_index = validate_slot_index(
+                    ga.start_index,
+                    category_count,
+                    slot_field,
+                    "startIndex",
+                    &mark_path,
+                )?;
+                let end_index = validate_slot_index(
+                    ga.end_index,
+                    category_count,
+                    slot_field,
+                    "endIndex",
+                    &mark_path,
+                )?;
+                if start_index == end_index {
+                    return Err(F10Error::InvalidChart {
+                        ast_path: mark_path,
+                        reason: format!(
+                            "growthArrow `startIndex` ({start_index}) must differ from `endIndex` ({end_index})"
+                        ),
+                    });
+                }
+                let start_value =
+                    validate_finite_f64(ga.start_value, &format!("{mark_path}.startValue"))?;
+                let end_value =
+                    validate_finite_f64(ga.end_value, &format!("{mark_path}.endValue"))?;
+                validate_non_blank_text(
+                    &ga.label,
+                    "growthArrow label",
+                    &format!("{mark_path}.label"),
+                )?;
+                let color = validate_optional_color_spec(
+                    ga.color.as_deref(),
+                    active_theme,
+                    &mark_path,
+                    "color",
+                )?;
+                out.push(ValidatedChartMark::GrowthArrow(ValidatedGrowthArrowMark {
+                    start_index,
+                    end_index,
+                    start_value,
+                    end_value,
+                    label: ga.label.clone(),
+                    color,
+                }));
+            }
         }
     }
     Ok(out)
@@ -216,6 +263,10 @@ pub(super) fn collect_validated_mark_values(marks: &[ValidatedChartMark]) -> Vec
             },
             ValidatedChartMark::PointMarker(pm) => out.push(pm.value),
             ValidatedChartMark::Callout(co) => out.push(co.value),
+            ValidatedChartMark::GrowthArrow(ga) => {
+                out.push(ga.start_value);
+                out.push(ga.end_value);
+            }
         }
     }
     out

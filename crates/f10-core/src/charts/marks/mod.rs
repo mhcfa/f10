@@ -1,11 +1,12 @@
-//! Pure-Rust Cartesian overlay marks (`referenceLine`, `band`, `pointMarker`, `callout`),
-//! mark legend resolution, and shared collision/geometry engine.
+//! Pure-Rust Cartesian overlay marks (`referenceLine`, `band`, `pointMarker`, `callout`,
+//! `growthArrow`), mark legend resolution, and shared collision/geometry engine.
 
 mod band;
 mod callout;
 mod collision;
 mod common;
 mod geom;
+mod growth_arrow;
 mod point_marker;
 mod reference_line;
 mod render;
@@ -26,6 +27,7 @@ pub(crate) use self::geom::{Aabb, Segment2D, SeriesObstacles};
 pub(crate) use self::geom::{
     segment_interior_overlap_length, segment_intersects_aabb, segments_intersect,
 };
+pub(crate) use self::growth_arrow::apply_growth_arrow_frame_pads;
 pub(crate) use self::reference_line::ref_line_stroke_width_pt;
 use self::render::render_overlay_marks;
 pub(crate) use self::scoring::{
@@ -99,6 +101,18 @@ pub struct CalloutMark {
     pub color: Option<Rgba>,
 }
 
+/// Bound stepped growth/delta bracket overlay mark spanning `(start_index, start_value)` to
+/// `(end_index, end_value)` with an arrowhead terminating at the end anchor and a bordered pill label.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GrowthArrowMark {
+    pub start_index: usize,
+    pub end_index: usize,
+    pub start_value: f64,
+    pub end_value: f64,
+    pub label: String,
+    pub color: Option<Rgba>,
+}
+
 /// Bound Cartesian chart overlay mark.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChartMark {
@@ -106,6 +120,7 @@ pub enum ChartMark {
     Band(BandMark),
     PointMarker(PointMarkerMark),
     Callout(CalloutMark),
+    GrowthArrow(GrowthArrowMark),
 }
 
 /// Overlay mark rendering summary consumed by unified collision diagnostics.
@@ -148,6 +163,26 @@ fn resolve_point_marker_color(color: Option<Rgba>, theme: &ChartTheme) -> Rgba {
 
 fn resolve_callout_color(color: Option<Rgba>, theme: &ChartTheme) -> Rgba {
     color.unwrap_or_else(|| default_mark_accent_color(theme))
+}
+
+fn resolve_growth_arrow_color(
+    color: Option<Rgba>,
+    start_value: f64,
+    end_value: f64,
+    theme: &ChartTheme,
+) -> Rgba {
+    if let Some(explicit) = color {
+        return explicit;
+    }
+    let start = normalize_f64_zero(start_value);
+    let end = normalize_f64_zero(end_value);
+    if end > start {
+        theme.positive_color
+    } else if end < start {
+        theme.negative_color
+    } else {
+        theme.reference_line_color
+    }
 }
 
 fn legend_label(label: Option<&str>, placement: Option<MarkLabelPlacement>) -> Option<&str> {
@@ -206,7 +241,7 @@ pub fn collect_mark_legend_entries(marks: &[ChartMark], theme: &ChartTheme) -> V
                     });
                 }
             }
-            ChartMark::Callout(_) => {}
+            ChartMark::Callout(_) | ChartMark::GrowthArrow(_) => {}
         }
     }
     entries
@@ -283,6 +318,14 @@ pub fn collect_mark_domain_values(marks: &[ChartMark]) -> Result<Vec<f64>, Chart
             }
             ChartMark::Callout(co) => {
                 out.push(validate_mark_finite_f64(idx, "value", co.value)?);
+            }
+            ChartMark::GrowthArrow(ga) => {
+                out.push(validate_mark_finite_f64(
+                    idx,
+                    "start_value",
+                    ga.start_value,
+                )?);
+                out.push(validate_mark_finite_f64(idx, "end_value", ga.end_value)?);
             }
         }
     }
@@ -402,6 +445,22 @@ pub(crate) fn validate_marks(marks: &[ChartMark], category_count: usize) -> Resu
                 validate_mark_slot(idx, "category_index", co.category_index, category_count)?;
                 validate_mark_finite_f64(idx, "value", co.value)?;
                 validate_chart_text("marks", &format!("marks[{idx}].text"), &co.text)?;
+            }
+            ChartMark::GrowthArrow(ga) => {
+                validate_mark_slot(idx, "start_index", ga.start_index, category_count)?;
+                validate_mark_slot(idx, "end_index", ga.end_index, category_count)?;
+                if ga.start_index == ga.end_index {
+                    return Err(ChartError::InvalidInput {
+                        field: "marks",
+                        message: format!(
+                            "marks[{idx}].start_index ({}) must differ from end_index ({})",
+                            ga.start_index, ga.end_index
+                        ),
+                    });
+                }
+                validate_mark_finite_f64(idx, "start_value", ga.start_value)?;
+                validate_mark_finite_f64(idx, "end_value", ga.end_value)?;
+                validate_chart_text("marks", &format!("marks[{idx}].label"), &ga.label)?;
             }
         }
     }

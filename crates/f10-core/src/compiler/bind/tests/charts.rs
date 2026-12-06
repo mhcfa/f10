@@ -1235,3 +1235,116 @@ fn c05_pass2_binds_band_point_marker_and_label_placement_under_scoped_themes() {
         ChartMark::PointMarker(pm) if pm.color == Some(rgba(0x22, 0xc5, 0x5e, 0xff))
     ));
 }
+
+#[test]
+fn c06_scenario_3_growth_arrow_lexical_theme_color_binding() {
+    use crate::charts::{ChartMark, ChartRenderSpec};
+
+    let fonts = default_latin_fonts();
+    let mut doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "root": {
+                "type": "stack",
+                "children": [
+                    {
+                        "node": {
+                            "type": "chart",
+                            "spec": {
+                                "type": "timelineBars",
+                                "categories": ["A", "B", "C"],
+                                "values": [10.0, 20.0, 30.0],
+                                "marks": [
+                                    { "type": "growthArrow", "startIndex": 0, "endIndex": 2, "startValue": 10.0, "endValue": 30.0, "label": "+200%" },
+                                    { "type": "growthArrow", "startIndex": 0, "endIndex": 1, "startValue": 10.0, "endValue": 20.0, "label": "tok", "color": "lightOnly" },
+                                    { "type": "growthArrow", "startIndex": 2, "endIndex": 1, "startValue": 30.0, "endValue": 20.0, "label": "hex", "color": "#112233cc" }
+                                ]
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "theme": "dark",
+                            "child": {
+                                "type": "chart",
+                                "spec": {
+                                    "type": "horizontalBars",
+                                    "categories": ["A", "B"],
+                                    "values": [40.0, 80.0],
+                                    "marks": [
+                                        { "type": "growthArrow", "startIndex": 0, "endIndex": 1, "startValue": 40.0, "endValue": 80.0, "label": "dark-tok", "color": "darkOnly" }
+                                    ]
+                                }
+                            }
+                        }
+                    }
+                ]
+            }
+        }
+    ]));
+    let chart_theme = |actual: &str| {
+        json!({
+            "fontRole": "sans",
+            "series": ["accent"],
+            "actualColor": actual,
+            "forecastColor": "#93c5fd",
+            "positiveColor": "#166534",
+            "negativeColor": "#991b1b",
+            "mutedBarColor": "#a1a1a1",
+            "axisColor": "border",
+            "gridColor": "border",
+            "labelColor": "ink",
+            "mutedLabelColor": "#64748b",
+            "forecastZoneFill": "#f1f5f9",
+            "legendCardFill": "#ffffff",
+            "legendCardBorder": "border",
+            "calloutFill": "bg",
+            "referenceLineColor": "#64748b",
+            "markerHaloColor": "#ffffff",
+            "compactThresholds": { "narrowWidth": 300.0, "shortHeight": 190.0 },
+            "minPlotSize": { "width": 80.0, "height": 50.0 },
+            "typography": {
+                "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+                "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+            }
+        })
+    };
+    doc["themes"]["light"]["chart"] = chart_theme("lightOnly");
+    doc["themes"]["dark"]["chart"] = chart_theme("darkOnly");
+
+    let bound = bind_value(&doc, &fonts).unwrap();
+    let BoundNode::Chart(light_chart) = &bound.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected light chart");
+    };
+    let ChartRenderSpec::TimelineBars(ref ltb) = light_chart.spec else {
+        panic!("expected timelineBars");
+    };
+    assert!(matches!(
+        &ltb.marks[0],
+        ChartMark::GrowthArrow(ga)
+            if ga.start_index == 0 && ga.end_index == 2 && ga.color.is_none() && ga.label == "+200%"
+    ));
+    assert!(matches!(
+        &ltb.marks[1],
+        ChartMark::GrowthArrow(ga) if ga.color == Some(rgba(0xe5, 0xe7, 0xeb, 0xff))
+    ));
+    assert!(matches!(
+        &ltb.marks[2],
+        ChartMark::GrowthArrow(ga)
+            if ga.start_index == 2
+                && ga.end_index == 1
+                && ga.color == Some(rgba(0x11, 0x22, 0x33, 0xcc))
+    ));
+
+    let BoundNode::Chart(dark_chart) = &bound.node(NodeId::new(3)).unwrap().kind else {
+        panic!("expected dark chart");
+    };
+    let ChartRenderSpec::HorizontalBars(ref dhb) = dark_chart.spec else {
+        panic!("expected horizontalBars");
+    };
+    assert!(matches!(
+        &dhb.marks[0],
+        ChartMark::GrowthArrow(ga) if ga.color == Some(rgba(0x22, 0xc5, 0x5e, 0xff))
+    ));
+}

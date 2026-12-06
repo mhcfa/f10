@@ -1851,4 +1851,206 @@ describe("C05 Scenario 9 (validate): band, pointMarker & labelPlacement WalkCont
     );
     expect(err.message).toMatch(/sparse/);
   });
+
+  it("normalizes growthArrow -0 -> 0, preserves f64 precision > f32::MAX, and rejects non-finite/f32-overflowing fields (C06 Scenario 12)", () => {
+    const normalized = normalizeChartMark(
+      {
+        type: "growthArrow",
+        startIndex: -0,
+        endIndex: 3,
+        startValue: -0,
+        endValue: 1.75e120,
+        label: "+175%",
+      },
+      "marks[0]",
+    );
+    expect(normalized).toEqual({
+      type: "growthArrow",
+      startIndex: 0,
+      endIndex: 3,
+      startValue: 0,
+      endValue: 1.75e120,
+      label: "+175%",
+    });
+    expect(Object.hasOwn(normalized, "color")).toBe(false);
+    if (normalized.type === "growthArrow") {
+      expect(Object.is(normalized.startIndex, 0)).toBe(true);
+      expect(Object.is(normalized.startValue, 0)).toBe(true);
+    }
+
+    const withColor = normalizeChartMark(
+      {
+        type: "growthArrow",
+        startIndex: 3,
+        endIndex: 0,
+        startValue: -2.5e100,
+        endValue: -0,
+        label: "Flat",
+        color: "accent",
+      },
+      "marks[1]",
+    );
+    expect(withColor).toEqual({
+      type: "growthArrow",
+      startIndex: 3,
+      endIndex: 0,
+      startValue: -2.5e100,
+      endValue: 0,
+      label: "Flat",
+      color: "accent",
+    });
+
+    // assertFiniteDocumentSpec preserves f64 startValue / endValue (> f32::MAX) even when keys precede `type`.
+    const rawDoc = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "timelineBars",
+              categories: ["A", "B"],
+              values: [1e100, 2e100],
+              marks: [
+                {
+                  startValue: -1e100,
+                  endValue: 2e100,
+                  startIndex: -0,
+                  endIndex: 1,
+                  label: "Big",
+                  type: "growthArrow",
+                },
+              ],
+            },
+          },
+        },
+      ],
+    };
+    const walked: unknown = Reflect.apply(assertFiniteDocumentSpec, undefined, [rawDoc]);
+    expect(walked).toMatchObject({
+      pages: [
+        {
+          root: {
+            spec: {
+              marks: [
+                {
+                  type: "growthArrow",
+                  startIndex: 0,
+                  endIndex: 1,
+                  startValue: -1e100,
+                  endValue: 2e100,
+                  label: "Big",
+                },
+              ],
+            },
+          },
+        },
+      ],
+    });
+
+    // Non-finite startValue/endValue and f32-overflowing startIndex/endIndex fail with exact astPath.
+    expectInvalidValueAt(
+      () =>
+        normalizeChartMark(
+          {
+            type: "growthArrow",
+            startIndex: 1e39,
+            endIndex: 1,
+            startValue: 1,
+            endValue: 2,
+            label: "x",
+          },
+          "marks[0]",
+        ),
+      "marks[0].startIndex",
+    );
+    expectInvalidValueAt(
+      () =>
+        normalizeChartMark(
+          {
+            type: "growthArrow",
+            startIndex: 0,
+            endIndex: Number.NaN,
+            startValue: 1,
+            endValue: 2,
+            label: "x",
+          },
+          "marks[0]",
+        ),
+      "marks[0].endIndex",
+    );
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "timelineBars",
+              categories: ["A", "B"],
+              values: [1, 2],
+              marks: [
+                {
+                  type: "growthArrow",
+                  startIndex: 0,
+                  endIndex: 1,
+                  startValue: Number.NaN,
+                  endValue: 2,
+                  label: "x",
+                },
+              ],
+            },
+          }),
+        ),
+      "pages[0].root.spec.marks[0].startValue",
+    );
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "timelineBars",
+              categories: ["A", "B"],
+              values: [1, 2],
+              marks: [
+                {
+                  type: "growthArrow",
+                  startIndex: 0,
+                  endIndex: 1,
+                  startValue: 1,
+                  endValue: Number.POSITIVE_INFINITY,
+                  label: "x",
+                },
+              ],
+            },
+          }),
+        ),
+      "pages[0].root.spec.marks[0].endValue",
+    );
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "timelineBars",
+              categories: ["A", "B"],
+              values: [1, 2],
+              marks: [
+                {
+                  type: "growthArrow",
+                  startIndex: 1e39,
+                  endIndex: 1,
+                  startValue: 1e100,
+                  endValue: 2e100,
+                  label: "x",
+                },
+              ],
+            },
+          }),
+        ),
+      "pages[0].root.spec.marks[0].startIndex",
+    );
+  });
 });

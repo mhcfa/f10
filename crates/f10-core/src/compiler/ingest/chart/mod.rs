@@ -105,6 +105,17 @@ pub(crate) struct ValidatedCalloutMark {
     pub color: Option<ColorSpec>,
 }
 
+/// Validated Pass 1 stepped `growthArrow` overlay mark.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedGrowthArrowMark {
+    pub start_index: usize,
+    pub end_index: usize,
+    pub start_value: f64,
+    pub end_value: f64,
+    pub label: String,
+    pub color: Option<ColorSpec>,
+}
+
 /// Validated Pass 1 Cartesian overlay mark.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ValidatedChartMark {
@@ -112,6 +123,7 @@ pub(crate) enum ValidatedChartMark {
     Band(ValidatedBandMark),
     PointMarker(ValidatedPointMarkerMark),
     Callout(ValidatedCalloutMark),
+    GrowthArrow(ValidatedGrowthArrowMark),
 }
 
 /// Validated Pass 1 dense bar series inside `ValidatedStackedTimelineBars`, `ValidatedGroupedBars`,

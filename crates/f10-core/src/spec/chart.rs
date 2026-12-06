@@ -272,6 +272,20 @@ pub struct CalloutMarkSpec {
     pub color: Option<String>,
 }
 
+/// Stepped growth/delta bracket overlay mark spanning `(startIndex, startValue)` to
+/// `(endIndex, endValue)` with an arrowhead terminating at the end anchor and a bordered pill label.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GrowthArrowMarkSpec {
+    pub start_index: u32,
+    pub end_index: u32,
+    pub start_value: f64,
+    pub end_value: f64,
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
 /// Tagged Cartesian chart overlay mark union.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -280,6 +294,7 @@ pub enum ChartMarkSpec {
     Band(BandMarkSpec),
     PointMarker(PointMarkerMarkSpec),
     Callout(CalloutMarkSpec),
+    GrowthArrow(GrowthArrowMarkSpec),
 }
 
 /// Semantic role of a single step inside `VarianceBridgeSpec`.

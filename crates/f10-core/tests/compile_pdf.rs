@@ -3915,3 +3915,155 @@ fn s14_scenario_5_and_6_font_fallback_fontless_determinism_repeatability_and_ser
             .any(|t| matches!(t, StreamToken::Op(op) if op == "BT"))
     );
 }
+
+#[test]
+fn c06_growth_arrow_pdf_emit_determinism_and_collision_blocking() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let mut themes = standard_themes();
+    themes["light"]["chart"] = json!({
+        "fontRole": "sans",
+        "series": ["accent", "#10b981"],
+        "actualColor": "#1e3a8a",
+        "forecastColor": "#93c5fd",
+        "positiveColor": "#166534",
+        "negativeColor": "#991b1b",
+        "mutedBarColor": "#a1a1a1",
+        "axisColor": "#64748b",
+        "gridColor": "#e2e8f0",
+        "labelColor": "ink",
+        "mutedLabelColor": "#475569",
+        "forecastZoneFill": "#f1f5f9",
+        "legendCardFill": "#ffffff",
+        "legendCardBorder": "#cbd5e1",
+        "calloutFill": "bg",
+        "referenceLineColor": "#64748b",
+        "markerHaloColor": "bg",
+        "compactThresholds": { "narrowWidth": 280.0, "shortHeight": 180.0 },
+        "minPlotSize": { "width": 70.0, "height": 45.0 },
+        "typography": {
+            "regular": { "tickSize": 8.0, "axisLabelSize": 8.5, "valueSize": 8.0, "legendSize": 8.0 },
+            "compact": { "tickSize": 6.5, "axisLabelSize": 7.0, "valueSize": 6.5, "legendSize": 6.5 }
+        }
+    });
+
+    let doc = json!({
+        "metadata": { "title": "C06 Growth Arrow PDF" },
+        "defaultPageSize": { "width": 540.0, "height": 300.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "vertical",
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 18.0, "right": 18.0, "bottom": 18.0, "left": 18.0 },
+                    "child": {
+                        "type": "chart",
+                        "label": "rev-cagr",
+                        "spec": {
+                            "type": "timelineBars",
+                            "categories": ["FY21", "FY22", "FY23", "FY24", "FY25"],
+                            "values": [100.0, 118.0, 140.0, 165.0, 200.0],
+                            "valueFmt": "${:.0f}M",
+                            "marks": [
+                                {
+                                    "type": "growthArrow",
+                                    "startIndex": 0,
+                                    "endIndex": 4,
+                                    "startValue": 100.0,
+                                    "endValue": 200.0,
+                                    "label": "+18.9% CAGR"
+                                }
+                            ]
+                        }
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "horizontal",
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 18.0, "right": 18.0, "bottom": 18.0, "left": 18.0 },
+                    "child": {
+                        "type": "chart",
+                        "label": "peer-delta",
+                        "spec": {
+                            "type": "horizontalBars",
+                            "categories": ["Alpha", "Beta", "Gamma"],
+                            "values": [90.0, 125.0, 180.0],
+                            "marks": [
+                                {
+                                    "type": "growthArrow",
+                                    "startIndex": 2,
+                                    "endIndex": 0,
+                                    "startValue": 180.0,
+                                    "endValue": 90.0,
+                                    "label": "-50% Delta"
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        ]
+    });
+
+    let raw = to_json(&doc);
+    let c1 = compile(&raw, &fonts, &images).unwrap();
+    let c2 = compile(&raw, &fonts, &images).unwrap();
+    assert!(c1.diagnostics().is_empty(), "{:?}", c1.diagnostics());
+    assert!(c1.summary().can_emit_pdf);
+
+    let pdf1 = c1.emit_pdf().unwrap();
+    let pdf2 = c2.emit_pdf().unwrap();
+    assert!(pdf1.starts_with(b"%PDF-1.7"));
+    assert_eq!(pdf1, pdf2);
+
+    let parsed = ParsedPdf::parse(&pdf1);
+    let page_ids = parsed.page_ids();
+    assert_eq!(page_ids.len(), 2);
+    assert!(
+        parsed
+            .extract_page_text(page_ids[0])
+            .contains("+18.9% CAGR")
+    );
+    assert!(parsed.extract_page_text(page_ids[1]).contains("-50% Delta"));
+
+    // Forced CHART_LABEL_COLLISION blocks strict emit_pdf().
+    let mut blocked_doc = doc;
+    blocked_doc["defaultPageSize"] = json!({ "width": 160.0, "height": 160.0 });
+    blocked_doc["pages"] = json!([{
+        "type": "page",
+        "root": {
+            "type": "chart",
+            "spec": {
+                "type": "timelineBars",
+                "categories": ["A", "B"],
+                "values": [50.0, 80.0],
+                "showValues": false,
+                "marks": [{
+                    "type": "growthArrow",
+                    "startIndex": 0,
+                    "endIndex": 1,
+                    "startValue": 50.0,
+                    "endValue": 80.0,
+                    "label": "EXTREMELY LONG GROWTH ARROW LABEL EXCEEDING VIEWPORT WIDTH"
+                }]
+            }
+        }
+    }]);
+    let blocked = compile(&to_json(&blocked_doc), &fonts, &images).unwrap();
+    assert!(
+        blocked
+            .diagnostics()
+            .iter()
+            .any(|d| d.code == DiagnosticCode::ChartLabelCollision),
+        "{:?}",
+        blocked.diagnostics()
+    );
+    let err = blocked.emit_pdf().unwrap_err();
+    assert_eq!(err.code(), ErrorCode::EmitBlocked);
+}

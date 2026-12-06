@@ -347,11 +347,22 @@ export interface CalloutMarkSpec {
   readonly color?: string;
 }
 
+export interface GrowthArrowMarkSpec {
+  readonly type: "growthArrow";
+  readonly startIndex: number;
+  readonly endIndex: number;
+  readonly startValue: number;
+  readonly endValue: number;
+  readonly label: string;
+  readonly color?: string;
+}
+
 export type ChartMarkSpec =
   | ReferenceLineMarkSpec
   | BandMarkSpec
   | PointMarkerMarkSpec
-  | CalloutMarkSpec;
+  | CalloutMarkSpec
+  | GrowthArrowMarkSpec;
 
 export type BridgeStepKind = "total" | "delta";
 

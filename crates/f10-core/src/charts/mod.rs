@@ -44,7 +44,8 @@ pub use horizontal_bars::{
 };
 pub use marks::{
     BandMark, BandSpan, CalloutMark, ChartMark, DEFAULT_BAND_OPACITY, DEFAULT_POINT_MARKER_SHAPE,
-    PointMarkerMark, ReferenceLineMark, collect_mark_domain_values, collect_mark_legend_entries,
+    GrowthArrowMark, PointMarkerMark, ReferenceLineMark, collect_mark_domain_values,
+    collect_mark_legend_entries,
 };
 pub use multi_scenario_lines::{
     LineSeriesInput, MultiScenarioLinesInput, render_multi_scenario_lines,

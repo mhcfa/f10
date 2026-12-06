@@ -13,6 +13,7 @@ import {
   footballFieldRange,
   groupedBars,
   groupedHorizontalBars,
+  growthArrow,
   horizontalBars,
   lineSeries,
   multiScenarioLines,
@@ -51,6 +52,8 @@ import type {
   GroupedBarsSpec,
   GroupedHorizontalBarsOptions,
   GroupedHorizontalBarsSpec,
+  GrowthArrowMarkSpec,
+  GrowthArrowOptions,
   HorizontalBarsOptions,
   HorizontalBarsSpec,
   ImageBoxOptions,
@@ -1409,6 +1412,7 @@ describe("C05 Scenario 9 (builders): referenceLine, valueBand, categoryBand & po
     const builders: readonly (readonly [string, (...args: never[]) => unknown])[] = [
       ["pointMarker", pointMarker],
       ["callout", callout],
+      ["growthArrow", growthArrow],
       ["timelineBars", timelineBars],
       ["stackedTimelineBars", stackedTimelineBars],
       ["groupedBars", groupedBars],
@@ -1474,5 +1478,103 @@ describe("C05 Scenario 9 (builders): referenceLine, valueBand, categoryBand & po
       expect(err.astPath, `${name}.${limKey}`).toBe(limKey);
       expect(err.message, `${name}.${limKey}`).toMatch(/cyclic reference/);
     }
+  });
+
+  it("constructs growthArrow() specs with -0 normalization, f64 endpoints, optional color omission, and eager validation (C06 Scenario 12)", () => {
+    const minimal = growthArrow({
+      startIndex: -0,
+      endIndex: 4,
+      startValue: -0,
+      endValue: 1.5e100,
+      label: "+16.7% CAGR",
+    });
+    assertNoUndefinedOwnProperties(minimal);
+    expect(minimal).toEqual({
+      type: "growthArrow",
+      startIndex: 0,
+      endIndex: 4,
+      startValue: 0,
+      endValue: 1.5e100,
+      label: "+16.7% CAGR",
+    });
+    expect(Object.hasOwn(minimal, "color")).toBe(false);
+    expect(Object.is(minimal.startIndex, 0)).toBe(true);
+    expect(Object.is(minimal.startValue, 0)).toBe(true);
+
+    const colored = growthArrow({
+      startIndex: 3,
+      endIndex: 0,
+      startValue: 200,
+      endValue: -0,
+      label: "-100%",
+      color: "accent",
+    });
+    expect(colored).toEqual({
+      type: "growthArrow",
+      startIndex: 3,
+      endIndex: 0,
+      startValue: 200,
+      endValue: 0,
+      label: "-100%",
+      color: "accent",
+    });
+    expect(Object.is(colored.endValue, 0)).toBe(true);
+
+    expectTypeOf(minimal).toEqualTypeOf<GrowthArrowMarkSpec>();
+    expectTypeOf<GrowthArrowMarkSpec>().toMatchTypeOf<ChartMarkSpec>();
+    expectTypeOf(growthArrow).parameter(0).toEqualTypeOf<GrowthArrowOptions>();
+
+    expect(
+      expectF10Error(
+        () =>
+          growthArrow({
+            startIndex: 1e39,
+            endIndex: 1,
+            startValue: 10,
+            endValue: 20,
+            label: "+10",
+          }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("startIndex");
+    expect(
+      expectF10Error(
+        () =>
+          growthArrow({
+            startIndex: 0,
+            endIndex: Number.POSITIVE_INFINITY,
+            startValue: 10,
+            endValue: 20,
+            label: "+10",
+          }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("endIndex");
+    expect(
+      expectF10Error(
+        () =>
+          growthArrow({
+            startIndex: 0,
+            endIndex: 1,
+            startValue: Number.NaN,
+            endValue: 20,
+            label: "+10",
+          }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("startValue");
+    expect(
+      expectF10Error(
+        () =>
+          growthArrow({
+            startIndex: 0,
+            endIndex: 1,
+            startValue: 10,
+            endValue: Number.NEGATIVE_INFINITY,
+            label: "+10",
+          }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("endValue");
   });
 });
