@@ -132,11 +132,11 @@ Fonts in all 4 canonical themes: `{ sans: ["Instrument Sans"], serif: ["Newsread
 | Token       | Light     | Dark      | Token          | Light     | Dark      |
 | :---------- | :-------- | :-------- | :------------- | :-------- | :-------- |
 | `canvas`    | `#FFFFFF` | `#171717` | `benchmark`    | `#737373` | `#A1A1A1` |
-| `surface`   | `#F5F5F5` | `#262626` | `actual`       | `#00356B` | `#6BA8E5` |
+| `surface`   | `#F5F5F5` | `#262626` | `actual`       | `#00356B` | `#4B88C9` |
 | `cardFill`  | `#FAFAFA` | `#1F1F1F` | `forecast`     | `#1F7A70` | `#3FB6A8` |
-| `ink`       | `#171717` | `#FAFAFA` | `series1`      | `#00356B` | `#6BA8E5` |
-| `body`      | `#262626` | `#E5E5E5` | `series2`      | `#2984D1` | `#4FB3E8` |
-| `lead`      | `#404040` | `#D4D4D4` | `series3`      | `#9DC3E6` | `#A9CFF0` |
+| `ink`       | `#171717` | `#FAFAFA` | `series1`      | `#00356B` | `#4B88C9` |
+| `body`      | `#262626` | `#E5E5E5` | `series2`      | `#2984D1` | `#95C7F5` |
+| `lead`      | `#404040` | `#D4D4D4` | `series3`      | `#9DC3E6` | `#D2E6FA` |
 | `muted`     | `#737373` | `#A1A1A1` | `series4`      | `#1F7A70` | `#3FB6A8` |
 | `primary`   | `#00356B` | `#6BA8E5` | `series5`      | `#A1A1A1` | `#737373` |
 | `secondary` | `#0F4D92` | `#7CB7EE` | `brandRule`    | `#737373` | `#737373` |

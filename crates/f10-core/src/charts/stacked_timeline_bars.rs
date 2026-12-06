@@ -3,18 +3,18 @@
 use std::num::NonZeroUsize;
 
 use crate::charts::bars::{
-    BarSeriesInput, ExplicitYLimTopPad, PremeasureLabelEntry, TOTAL_LABEL_WEIGHT,
-    ValueLabelHeadroom, VerticalBarLabel, VerticalBarRect, VerticalLabelPlacement,
-    VerticalPlotBounds, box_legend_entries, compute_bar_label_headroom, emit_vertical_bar_label,
-    premeasure_explicit_ylim_labels, prepare_bar_series, resolve_bar_label,
+    BarSeriesInput, PremeasureLabelEntry, TOTAL_LABEL_WEIGHT, ValueLabelHeadroom, VerticalBarLabel,
+    VerticalBarRect, VerticalLabelPads, VerticalLabelPlacement, VerticalPlotBounds,
+    VerticalPremeasureArgs, box_legend_entries, compute_bar_label_headroom,
+    emit_vertical_bar_label, premeasure_vertical_bar_labels, prepare_bar_series, resolve_bar_label,
 };
 use crate::charts::cartesian::{
     CartesianFrameSpec, ChartLegendLoc, ChartOrientation, ValueDomainMode,
     render_cartesian_frame_with_premeasured, validate_forecast_start,
 };
 use crate::charts::marks::{
-    AxisLimitKind, ChartMark, SeriesObstacles, collect_mark_domain_values,
-    finalize_overlay_marks_and_collisions, validate_marks,
+    AxisLimitKind, ChartMark, PresetLegendDefault, SeriesObstacles, collect_mark_domain_values,
+    finalize_overlay_marks_and_collisions, resolve_chart_legend, validate_marks,
 };
 use crate::charts::scales::{normalize_f64_zero, validate_categories};
 use crate::charts::scene::{
@@ -185,8 +185,8 @@ pub fn render_stacked_timeline_bars(
     })?;
     let domain_values = stacked.domain_values();
 
-    let extra_domain_values = if spec.y_lim.is_some() {
-        Vec::new()
+    let (extra_domain_values, mark_domain_values) = if spec.y_lim.is_some() {
+        (Vec::new(), Vec::new())
     } else {
         let headroom = if spec.show_totals {
             ValueLabelHeadroom::Enabled
@@ -194,22 +194,28 @@ pub fn render_stacked_timeline_bars(
             ValueLabelHeadroom::Disabled
         };
         let mut extra = compute_bar_label_headroom(&domain_values, headroom, "series")?;
-        extra.extend(collect_mark_domain_values(&spec.marks)?);
-        extra
+        let mark_vals = collect_mark_domain_values(&spec.marks)?;
+        extra.extend_from_slice(&mark_vals);
+        (extra, mark_vals)
     };
 
-    let ExplicitYLimTopPad {
+    let VerticalLabelPads {
         top_pad,
+        bottom_pad,
         labels: premeasured_labels,
         missing_glyphs: premeasured_missing_glyphs,
     } = if spec.show_totals {
-        premeasure_explicit_ylim_labels(
-            spec.y_lim,
-            stacked.net_totals.len(),
-            resolved_vp,
-            theme,
-            fonts,
-            |_, _| {
+        premeasure_vertical_bar_labels(
+            &VerticalPremeasureArgs {
+                y_lim: spec.y_lim,
+                auto_domain_values: &domain_values,
+                mark_domain_values: &mark_domain_values,
+                capacity: stacked.net_totals.len(),
+                resolved_vp,
+                theme,
+                fonts,
+            },
+            |_| {
                 let value_fmt = spec.value_fmt.as_ref();
                 stacked
                     .pos_sums
@@ -217,17 +223,31 @@ pub fn render_stacked_timeline_bars(
                     .zip(&stacked.neg_sums)
                     .zip(&stacked.net_totals)
                     .map(move |((&pos_sum, &neg_sum), &net_total)| {
+                        let placement = total_label_placement(pos_sum, neg_sum);
+                        let anchor_val = match placement {
+                            VerticalLabelPlacement::Below => neg_sum,
+                            VerticalLabelPlacement::Above => pos_sum,
+                        };
                         Ok(PremeasureLabelEntry {
                             text: format_number(net_total, value_fmt)?,
-                            placement: total_label_placement(pos_sum, neg_sum),
+                            anchor_val,
+                            placement,
                             weight: TOTAL_LABEL_WEIGHT,
                         })
                     })
             },
         )?
     } else {
-        ExplicitYLimTopPad::default()
+        VerticalLabelPads::default()
     };
+
+    let (legend_entries, legend_loc) = resolve_chart_legend(
+        box_legend_entries(&prepared_series),
+        &spec.marks,
+        spec.legend_loc,
+        PresetLegendDefault::ShowWhenNonEmpty,
+        theme,
+    );
 
     let frame_spec = CartesianFrameSpec {
         orientation: ChartOrientation::Vertical,
@@ -240,10 +260,12 @@ pub fn render_stacked_timeline_bars(
         axis_label: spec.axis_label.clone(),
         value_fmt: spec.value_fmt.clone(),
         forecast_start: spec.forecast_start,
-        legend_entries: box_legend_entries(&prepared_series),
-        legend_loc: spec.legend_loc,
+        forecast_tick_color: None,
+        legend_entries,
+        legend_loc,
         legend_ncol: spec.legend_ncol,
         top_pad,
+        bottom_pad,
         right_pad: Pt::ZERO,
         left_pad: Pt::ZERO,
     };
@@ -412,6 +434,7 @@ pub fn render_stacked_timeline_bars(
                             anchor_val,
                             placement,
                             weight: TOTAL_LABEL_WEIGHT,
+                            color: ctx.theme.label_color,
                             y_field: "total_label.y",
                             text,
                             metrics,

@@ -1,0 +1,569 @@
+//! Pass 1 validation for vertical chart presets (`timelineBars`, `stackedTimelineBars`,
+//! `groupedBars`, `varianceBridge`, and `multiScenarioLines`).
+
+use super::common::{
+    AutoDomainInputs, check_formatted_value, validate_auto_domain_with_mark_attribution,
+    validate_bar_series_list, validate_categories_list, validate_category_index,
+    validate_explicit_lim, validate_finite_f64, validate_grouped_bar_prefix, validate_legend_ncol,
+    validate_non_blank_text, validate_optional_color_spec, validate_optional_non_blank_text,
+    validate_optional_value_fmt, validate_single_series_value_fmt, validate_single_series_values,
+    validate_zero_anchored_bar_limits,
+};
+use super::marks::{collect_validated_mark_values, validate_chart_marks};
+use super::{
+    ValidatedGroupedBars, ValidatedLineSeries, ValidatedMultiScenarioLines,
+    ValidatedStackedTimelineBars, ValidatedTimelineBars, ValidatedVarianceBridge,
+    ValidatedVarianceBridgeStep,
+};
+use crate::charts::ValueDomainMode;
+use crate::charts::bars::ValueLabelHeadroom;
+use crate::charts::stacked_timeline_bars::accumulate_stacked_columns;
+use crate::charts::variance_bridge::accumulate_bridge_steps;
+use crate::compiler::ingest::validate::ActiveTheme;
+use crate::error::F10Error;
+use crate::spec::{
+    BridgeStepKind, GroupedBarsSpec, MultiScenarioLinesSpec, StackedTimelineBarsSpec,
+    TimelineBarsSpec, VarianceBridgeSpec,
+};
+
+pub(super) fn validate_timeline_bars(
+    spec: &TimelineBarsSpec,
+    spec_path: &str,
+    active_theme: ActiveTheme<'_>,
+) -> Result<ValidatedTimelineBars, F10Error> {
+    validate_categories_list(&spec.categories, "timelineBars", spec_path)?;
+
+    let values_path = format!("{spec_path}.values");
+    let values = validate_single_series_values(
+        &spec.values,
+        spec.categories.len(),
+        "timelineBars",
+        &values_path,
+    )?;
+
+    let forecast_start = validate_category_index(
+        spec.forecast_start,
+        spec.categories.len(),
+        "forecastStart",
+        spec_path,
+    )?;
+
+    let actual_color = validate_optional_color_spec(
+        spec.actual_color.as_deref(),
+        active_theme,
+        spec_path,
+        "actualColor",
+    )?;
+    let forecast_color = validate_optional_color_spec(
+        spec.forecast_color.as_deref(),
+        active_theme,
+        spec_path,
+        "forecastColor",
+    )?;
+
+    let actual_label = validate_optional_non_blank_text(
+        spec.actual_label.as_deref(),
+        "actualLabel",
+        &format!("{spec_path}.actualLabel"),
+    )?;
+    let forecast_label = validate_optional_non_blank_text(
+        spec.forecast_label.as_deref(),
+        "forecastLabel",
+        &format!("{spec_path}.forecastLabel"),
+    )?;
+    let axis_label = validate_optional_non_blank_text(
+        spec.axis_label.as_deref(),
+        "axisLabel",
+        &format!("{spec_path}.axisLabel"),
+    )?;
+
+    let value_fmt = validate_single_series_value_fmt(
+        spec.value_fmt.as_deref(),
+        &values,
+        &values_path,
+        spec_path,
+    )?;
+
+    let marks = validate_chart_marks(
+        &spec.marks,
+        spec.categories.len(),
+        "categories",
+        spec_path,
+        active_theme,
+    )?;
+    let mark_values = collect_validated_mark_values(&marks);
+
+    let headroom = if spec.show_values {
+        ValueLabelHeadroom::Enabled
+    } else {
+        ValueLabelHeadroom::Disabled
+    };
+    let y_lim = validate_zero_anchored_bar_limits(
+        spec.y_lim,
+        "yLim",
+        AutoDomainInputs {
+            domain_values: &values,
+            mark_values: &mark_values,
+            value_fmt: value_fmt.as_ref(),
+            data_path: &values_path,
+            spec_path,
+        },
+        headroom,
+        "values",
+    )?;
+
+    let legend_ncol = validate_legend_ncol(spec.legend_ncol, spec_path)?;
+
+    Ok(ValidatedTimelineBars {
+        categories: spec.categories.clone(),
+        values,
+        forecast_start,
+        actual_color,
+        forecast_color,
+        actual_label,
+        forecast_label,
+        axis_label,
+        value_fmt,
+        y_lim,
+        show_values: spec.show_values,
+        legend_loc: spec.legend_loc,
+        legend_ncol,
+        marks,
+    })
+}
+
+pub(super) fn validate_stacked_timeline_bars(
+    spec: &StackedTimelineBarsSpec,
+    spec_path: &str,
+    active_theme: ActiveTheme<'_>,
+) -> Result<ValidatedStackedTimelineBars, F10Error> {
+    validate_categories_list(&spec.categories, "stackedTimelineBars", spec_path)?;
+
+    let series_path = format!("{spec_path}.series");
+    let validated_series = validate_bar_series_list(
+        &spec.series,
+        spec.categories.len(),
+        "stackedTimelineBars",
+        &series_path,
+        active_theme,
+    )?;
+
+    let stacked = accumulate_stacked_columns(
+        spec.categories.len(),
+        validated_series.iter().map(|s| s.values.as_slice()),
+    )
+    .map_err(|err| F10Error::InvalidChart {
+        ast_path: format!(
+            "{series_path}[{}].values[{}]",
+            err.series_idx, err.category_idx
+        ),
+        reason: format!(
+            "stackedTimelineBars cumulative {} sum at category {} overflows finite f64 range",
+            err.sign.as_str(),
+            err.category_idx
+        ),
+    })?;
+    let domain_values = stacked.domain_values();
+
+    let forecast_start = validate_category_index(
+        spec.forecast_start,
+        spec.categories.len(),
+        "forecastStart",
+        spec_path,
+    )?;
+    let axis_label = validate_optional_non_blank_text(
+        spec.axis_label.as_deref(),
+        "axisLabel",
+        &format!("{spec_path}.axisLabel"),
+    )?;
+
+    let value_fmt = validate_optional_value_fmt(spec.value_fmt.as_deref(), spec_path, |parsed| {
+        for (c_idx, &total) in stacked.net_totals.iter().enumerate() {
+            if let Err(err) = parsed.format(total) {
+                return Err(F10Error::InvalidChart {
+                    ast_path: series_path.clone(),
+                    reason: format!(
+                        "column {c_idx} net total cannot be formatted with `valueFmt`: {err}"
+                    ),
+                });
+            }
+        }
+        Ok(())
+    })?;
+
+    let marks = validate_chart_marks(
+        &spec.marks,
+        spec.categories.len(),
+        "categories",
+        spec_path,
+        active_theme,
+    )?;
+    let mark_values = collect_validated_mark_values(&marks);
+
+    let headroom = if spec.show_totals {
+        ValueLabelHeadroom::Enabled
+    } else {
+        ValueLabelHeadroom::Disabled
+    };
+    let y_lim = validate_zero_anchored_bar_limits(
+        spec.y_lim,
+        "yLim",
+        AutoDomainInputs {
+            domain_values: &domain_values,
+            mark_values: &mark_values,
+            value_fmt: value_fmt.as_ref(),
+            data_path: &series_path,
+            spec_path,
+        },
+        headroom,
+        "series",
+    )?;
+
+    let legend_ncol = validate_legend_ncol(spec.legend_ncol, spec_path)?;
+
+    Ok(ValidatedStackedTimelineBars {
+        categories: spec.categories.clone(),
+        series: validated_series,
+        forecast_start,
+        axis_label,
+        value_fmt,
+        y_lim,
+        show_totals: spec.show_totals,
+        legend_loc: spec.legend_loc,
+        legend_ncol,
+        marks,
+    })
+}
+
+pub(super) fn validate_grouped_bars(
+    spec: &GroupedBarsSpec,
+    spec_path: &str,
+    active_theme: ActiveTheme<'_>,
+) -> Result<ValidatedGroupedBars, F10Error> {
+    let prefix = validate_grouped_bar_prefix(
+        "groupedBars",
+        &spec.categories,
+        &spec.series,
+        spec.axis_label.as_deref(),
+        spec.value_fmt.as_deref(),
+        spec_path,
+        active_theme,
+    )?;
+    let marks = validate_chart_marks(
+        &spec.marks,
+        spec.categories.len(),
+        "categories",
+        spec_path,
+        active_theme,
+    )?;
+    let mark_values = collect_validated_mark_values(&marks);
+    let headroom = if spec.show_values {
+        ValueLabelHeadroom::Enabled
+    } else {
+        ValueLabelHeadroom::Disabled
+    };
+    let y_lim = validate_zero_anchored_bar_limits(
+        spec.y_lim,
+        "yLim",
+        AutoDomainInputs {
+            domain_values: &prefix.domain_values,
+            mark_values: &mark_values,
+            value_fmt: prefix.value_fmt.as_ref(),
+            data_path: &prefix.series_path,
+            spec_path,
+        },
+        headroom,
+        "series",
+    )?;
+    let legend_ncol = validate_legend_ncol(spec.legend_ncol, spec_path)?;
+
+    Ok(ValidatedGroupedBars {
+        categories: spec.categories.clone(),
+        series: prefix.series,
+        axis_label: prefix.axis_label,
+        value_fmt: prefix.value_fmt,
+        y_lim,
+        show_values: spec.show_values,
+        legend_loc: spec.legend_loc,
+        legend_ncol,
+        marks,
+    })
+}
+
+pub(super) fn validate_multi_scenario_lines(
+    spec: &MultiScenarioLinesSpec,
+    spec_path: &str,
+    active_theme: ActiveTheme<'_>,
+) -> Result<ValidatedMultiScenarioLines, F10Error> {
+    validate_categories_list(&spec.categories, "multiScenarioLines", spec_path)?;
+
+    let series_path = format!("{spec_path}.series");
+    if spec.series.is_empty() {
+        return Err(F10Error::InvalidChart {
+            ast_path: series_path,
+            reason: "multiScenarioLines `series` must not be empty".to_owned(),
+        });
+    }
+
+    let mut validated_series = Vec::with_capacity(spec.series.len());
+    let mut all_series_values = Vec::new();
+    for (s_idx, s) in spec.series.iter().enumerate() {
+        let s_path = format!("{series_path}[{s_idx}]");
+        validate_non_blank_text(&s.name, "series name", &format!("{s_path}.name"))?;
+
+        let s_values_path = format!("{s_path}.values");
+        if s.values.len() != spec.categories.len() {
+            return Err(F10Error::InvalidChart {
+                ast_path: s_values_path,
+                reason: format!(
+                    "multiScenarioLines `series[{s_idx}].values` length ({}) must match `categories` length ({})",
+                    s.values.len(),
+                    spec.categories.len()
+                ),
+            });
+        }
+
+        let mut normalized_vals = Vec::with_capacity(s.values.len());
+        let mut non_null_count = 0_usize;
+        for (v_idx, opt_val) in s.values.iter().enumerate() {
+            match opt_val {
+                Some(raw) => {
+                    let val = validate_finite_f64(*raw, &format!("{s_values_path}[{v_idx}]"))?;
+                    normalized_vals.push(Some(val));
+                    all_series_values.push(val);
+                    non_null_count += 1;
+                }
+                None => normalized_vals.push(None),
+            }
+        }
+        if non_null_count == 0 {
+            return Err(F10Error::InvalidChart {
+                ast_path: s_values_path,
+                reason: format!(
+                    "multiScenarioLines `series[{s_idx}].values` must contain at least one non-null value"
+                ),
+            });
+        }
+
+        let color =
+            validate_optional_color_spec(s.color.as_deref(), active_theme, &s_path, "color")?;
+
+        validated_series.push(ValidatedLineSeries {
+            name: s.name.clone(),
+            values: normalized_vals,
+            color,
+            line_style: s.line_style,
+            marker: s.marker,
+        });
+    }
+
+    let forecast_start = validate_category_index(
+        spec.forecast_start,
+        spec.categories.len(),
+        "forecastStart",
+        spec_path,
+    )?;
+    let axis_label = validate_optional_non_blank_text(
+        spec.axis_label.as_deref(),
+        "axisLabel",
+        &format!("{spec_path}.axisLabel"),
+    )?;
+
+    let value_fmt = validate_optional_value_fmt(spec.value_fmt.as_deref(), spec_path, |parsed| {
+        for (s_idx, s) in validated_series.iter().enumerate() {
+            for (v_idx, opt_val) in s.values.iter().enumerate() {
+                if let Some(val) = opt_val {
+                    check_formatted_value(parsed.format(*val), || {
+                        format!("{series_path}[{s_idx}].values[{v_idx}]")
+                    })?;
+                }
+            }
+        }
+        Ok(())
+    })?;
+
+    let marks = validate_chart_marks(
+        &spec.marks,
+        spec.categories.len(),
+        "categories",
+        spec_path,
+        active_theme,
+    )?;
+    let mark_values = collect_validated_mark_values(&marks);
+    let effective_domain_mode = spec.domain_mode.unwrap_or(ValueDomainMode::AutoFit);
+
+    let y_lim = match spec.y_lim {
+        Some(lim) => Some(validate_explicit_lim(
+            lim,
+            "yLim",
+            &all_series_values,
+            effective_domain_mode,
+            value_fmt.as_ref(),
+            spec_path,
+        )?),
+        None => {
+            validate_auto_domain_with_mark_attribution(
+                AutoDomainInputs {
+                    domain_values: &all_series_values,
+                    mark_values: &mark_values,
+                    value_fmt: value_fmt.as_ref(),
+                    data_path: &series_path,
+                    spec_path,
+                },
+                &[],
+                effective_domain_mode,
+            )?;
+            None
+        }
+    };
+
+    let legend_ncol = validate_legend_ncol(spec.legend_ncol, spec_path)?;
+
+    Ok(ValidatedMultiScenarioLines {
+        categories: spec.categories.clone(),
+        series: validated_series,
+        forecast_start,
+        axis_label,
+        value_fmt,
+        y_lim,
+        domain_mode: spec.domain_mode,
+        end_labels: spec.end_labels,
+        legend_loc: spec.legend_loc,
+        legend_ncol,
+        marks,
+    })
+}
+
+pub(super) fn validate_variance_bridge(
+    spec: &VarianceBridgeSpec,
+    spec_path: &str,
+    active_theme: ActiveTheme<'_>,
+) -> Result<ValidatedVarianceBridge, F10Error> {
+    let steps_path = format!("{spec_path}.steps");
+    if spec.steps.is_empty() {
+        return Err(F10Error::InvalidChart {
+            ast_path: steps_path,
+            reason: "varianceBridge `steps` must not be empty".to_owned(),
+        });
+    }
+
+    let mut validated_steps = Vec::with_capacity(spec.steps.len());
+    for (idx, step) in spec.steps.iter().enumerate() {
+        let step_path = format!("{steps_path}[{idx}]");
+        validate_non_blank_text(&step.label, "step label", &format!("{step_path}.label"))?;
+        let value = validate_finite_f64(step.value, &format!("{step_path}.value"))?;
+        validated_steps.push(ValidatedVarianceBridgeStep {
+            label: step.label.clone(),
+            kind: step.kind,
+            value,
+        });
+    }
+
+    let accumulated = accumulate_bridge_steps(validated_steps.iter().map(|s| (s.kind, s.value)))
+        .map_err(|err| F10Error::InvalidChart {
+            ast_path: format!("{steps_path}[{}].value", err.step_idx),
+            reason: format!(
+                "varianceBridge cumulative sum at step {} overflows finite f64 range",
+                err.step_idx
+            ),
+        })?;
+    let domain_values = accumulated.domain_values();
+
+    let total_color = validate_optional_color_spec(
+        spec.total_color.as_deref(),
+        active_theme,
+        spec_path,
+        "totalColor",
+    )?;
+    let positive_color = validate_optional_color_spec(
+        spec.positive_color.as_deref(),
+        active_theme,
+        spec_path,
+        "positiveColor",
+    )?;
+    let negative_color = validate_optional_color_spec(
+        spec.negative_color.as_deref(),
+        active_theme,
+        spec_path,
+        "negativeColor",
+    )?;
+
+    let total_label = validate_optional_non_blank_text(
+        spec.total_label.as_deref(),
+        "totalLabel",
+        &format!("{spec_path}.totalLabel"),
+    )?;
+    let positive_label = validate_optional_non_blank_text(
+        spec.positive_label.as_deref(),
+        "positiveLabel",
+        &format!("{spec_path}.positiveLabel"),
+    )?;
+    let negative_label = validate_optional_non_blank_text(
+        spec.negative_label.as_deref(),
+        "negativeLabel",
+        &format!("{spec_path}.negativeLabel"),
+    )?;
+    let axis_label = validate_optional_non_blank_text(
+        spec.axis_label.as_deref(),
+        "axisLabel",
+        &format!("{spec_path}.axisLabel"),
+    )?;
+
+    let value_fmt = validate_optional_value_fmt(spec.value_fmt.as_deref(), spec_path, |parsed| {
+        for (idx, step) in validated_steps.iter().enumerate() {
+            let res = match step.kind {
+                BridgeStepKind::Total => parsed.format(step.value),
+                BridgeStepKind::Delta => parsed.format_signed_delta(step.value),
+            };
+            check_formatted_value(res, || format!("{steps_path}[{idx}].value"))?;
+        }
+        Ok(())
+    })?;
+
+    let marks = validate_chart_marks(
+        &spec.marks,
+        validated_steps.len(),
+        "steps",
+        spec_path,
+        active_theme,
+    )?;
+    let mark_values = collect_validated_mark_values(&marks);
+
+    let headroom = if spec.show_values {
+        ValueLabelHeadroom::Enabled
+    } else {
+        ValueLabelHeadroom::Disabled
+    };
+    let y_lim = validate_zero_anchored_bar_limits(
+        spec.y_lim,
+        "yLim",
+        AutoDomainInputs {
+            domain_values: &domain_values,
+            mark_values: &mark_values,
+            value_fmt: value_fmt.as_ref(),
+            data_path: &steps_path,
+            spec_path,
+        },
+        headroom,
+        "steps",
+    )?;
+
+    let legend_ncol = validate_legend_ncol(spec.legend_ncol, spec_path)?;
+
+    Ok(ValidatedVarianceBridge {
+        steps: validated_steps,
+        total_color,
+        positive_color,
+        negative_color,
+        total_label,
+        positive_label,
+        negative_label,
+        axis_label,
+        value_fmt,
+        y_lim,
+        show_values: spec.show_values,
+        legend_loc: spec.legend_loc,
+        legend_ncol,
+        marks,
+    })
+}

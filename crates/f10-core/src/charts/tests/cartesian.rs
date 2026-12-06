@@ -218,6 +218,7 @@ fn scenario_4_vertical_and_horizontal_plot_box_tnum_forecast_cliprect_legends_an
         axis_label: Some("Share (%)".to_owned()),
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}%").unwrap()),
         forecast_start: Some(2),
+        forecast_tick_color: None,
         legend_entries: vec![
             LegendEntry {
                 label: "Region".to_owned(),
@@ -236,6 +237,7 @@ fn scenario_4_vertical_and_horizontal_plot_box_tnum_forecast_cliprect_legends_an
         legend_loc: Some(ChartLegendLoc::Bottom),
         legend_ncol: Some(NonZeroUsize::new(2).unwrap()),
         top_pad: Pt::ZERO,
+        bottom_pad: Pt::ZERO,
         right_pad: pt(12.0),
         left_pad: Pt::ZERO,
     };
@@ -678,14 +680,22 @@ fn corner_legends_zero_crossing_baseline_and_extra_domain_values() {
 
         let out = render_cartesian_frame(&spec, viewport, &theme, &shaper).unwrap();
         assert!(out.diagnostics.is_empty());
-        // Zero-crossing domain emits two axis-colored lines (bottom spine + zero baseline).
-        let axis_line_count = out
+        // Zero-crossing domain emits two solid axis-colored lines (bottom spine + zero baseline)
+        // plus one dashed forecast boundary divider when `forecast_start > 0`.
+        let solid_axis_line_count = out
             .scene
             .primitives
             .iter()
-            .filter(|p| matches!(p, ChartPrimitive::Line { stroke, .. } if stroke.color == theme.axis_color))
+            .filter(|p| matches!(p, ChartPrimitive::Line { stroke, .. } if stroke.color == theme.axis_color && stroke.style == StrokeStyle::Solid))
             .count();
-        assert_eq!(axis_line_count, 2);
+        assert_eq!(solid_axis_line_count, 2);
+        let dashed_divider_count = out
+            .scene
+            .primitives
+            .iter()
+            .filter(|p| matches!(p, ChartPrimitive::Line { stroke, .. } if stroke.color == theme.axis_color && stroke.style == StrokeStyle::Dashed))
+            .count();
+        assert_eq!(dashed_divider_count, 1);
     }
 
     // All four corner card origins are pairwise distinct.
@@ -723,10 +733,12 @@ fn regression_horizontal_left_tick_overhang_keeps_all_x_ticks_on_canvas() {
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("${:,.2f}M").unwrap()),
         forecast_start: None,
+        forecast_tick_color: None,
         legend_entries: Vec::new(),
         legend_loc: None,
         legend_ncol: None,
         top_pad: Pt::ZERO,
+        bottom_pad: Pt::ZERO,
         right_pad: Pt::ZERO,
         left_pad: Pt::ZERO,
     };
@@ -882,10 +894,12 @@ fn c03_scenario_1_left_pad_and_horizontal_margin_right_max() {
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("${:,.2f}M").unwrap()),
         forecast_start: None,
+        forecast_tick_color: None,
         legend_entries: Vec::new(),
         legend_loc: None,
         legend_ncol: None,
         top_pad: Pt::ZERO,
+        bottom_pad: Pt::ZERO,
         right_pad: Pt::ZERO,
         left_pad: Pt::ZERO,
     };
@@ -1125,10 +1139,11 @@ fn c04_legend_swatch_marker_renders_with_box_width_radius_stroke_and_external_bo
     assert_eq!(d_stroke.style, StrokeStyle::Solid);
     let cx = f64::from(diamond.0[0].x.get());
     let cy = f64::from(diamond.0[1].y.get());
-    assert!((f64::from(diamond.0[1].x.get()) - (cx + 3.0)).abs() < 1e-3);
-    assert!((f64::from(diamond.0[3].x.get()) - (cx - 3.0)).abs() < 1e-3);
-    assert!((f64::from(diamond.0[0].y.get()) - (cy - 3.0)).abs() < 1e-3);
-    assert!((f64::from(diamond.0[2].y.get()) - (cy + 3.0)).abs() < 1e-3);
+    let diamond_ext = 3.0 * 1.15;
+    assert!((f64::from(diamond.0[1].x.get()) - (cx + diamond_ext)).abs() < 1e-3);
+    assert!((f64::from(diamond.0[3].x.get()) - (cx - diamond_ext)).abs() < 1e-3);
+    assert!((f64::from(diamond.0[0].y.get()) - (cy - diamond_ext)).abs() < 1e-3);
+    assert!((f64::from(diamond.0[2].y.get()) - (cy + diamond_ext)).abs() < 1e-3);
     let entry_x = f64::from(ext_boxes[0].x().get());
     assert!((cx - (entry_x + 4.0)).abs() < 1e-3);
 
@@ -1166,4 +1181,415 @@ fn c04_legend_swatch_marker_renders_with_box_width_radius_stroke_and_external_bo
     assert_eq!(circle.2, Some(circle_fill));
     assert_eq!(circle.3, None);
     assert!((f64::from(circle.0.x.get()) - (f64::from(ext_boxes[1].x().get()) + 4.0)).abs() < 1e-3);
+}
+
+#[test]
+fn polish_scenario_3_all_negative_zero_baseline_emphasis() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(360.0), pt(220.0)).unwrap();
+
+    for orientation in [ChartOrientation::Vertical, ChartOrientation::Horizontal] {
+        let mut spec = base_vertical_spec();
+        spec.orientation = orientation;
+        spec.categories = vec!["A".to_owned(), "B".to_owned()];
+        spec.domain_values = vec![-30.0, -10.0];
+        spec.explicit_lim = Some((-30.0, 0.0));
+        spec.forecast_start = None;
+        spec.legend_entries.clear();
+        spec.axis_label = None;
+        spec.value_fmt = None;
+
+        let out = render_cartesian_frame(&spec, vp, &theme, &shaper).unwrap();
+        let pb = out.scene.plot_box;
+        let zero_lines: Vec<_> = out
+            .scene
+            .primitives
+            .iter()
+            .filter_map(|p| match p {
+                ChartPrimitive::Line { start, end, stroke } => {
+                    let on_zero = match orientation {
+                        ChartOrientation::Vertical => {
+                            start.y == pb.y() && end.y == pb.y() && start.x != end.x
+                        }
+                        ChartOrientation::Horizontal => {
+                            let right = pb.right().unwrap();
+                            start.x == right && end.x == right && start.y != end.y
+                        }
+                    };
+                    on_zero.then_some(*stroke)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            zero_lines.len(),
+            1,
+            "{orientation:?} expected single zero baseline, got {zero_lines:?}"
+        );
+        assert_eq!(zero_lines[0].color, theme.axis_color);
+        assert_eq!(zero_lines[0].width, pt(0.75));
+        assert_eq!(zero_lines[0].style, StrokeStyle::Solid);
+    }
+}
+
+#[test]
+fn polish_scenario_4_forecast_divider_and_tinted_weight_500_ticks() {
+    use std::cell::RefCell;
+
+    struct RecordingMeasurer<'a> {
+        inner: &'a dyn FontMeasurer,
+        calls: RefCell<Vec<(String, u16)>>,
+    }
+    impl FontMeasurer for RecordingMeasurer<'_> {
+        fn measure_text(&self, text: &str, style: &TextMeasureStyle<'_>) -> MeasuredText {
+            self.calls
+                .borrow_mut()
+                .push((text.to_owned(), style.weight));
+            self.inner.measure_text(text, style)
+        }
+        fn cap_height_pt(&self, style: &TextMeasureStyle<'_>) -> Pt {
+            self.inner.cap_height_pt(style)
+        }
+    }
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let legible_teal = rgb(13, 115, 119);
+    let mut theme = sample_theme();
+    theme.forecast_color = legible_teal;
+    let vp = ChartViewport::new(pt(400.0), pt(240.0)).unwrap();
+
+    for orientation in [ChartOrientation::Vertical, ChartOrientation::Horizontal] {
+        let mut spec = base_vertical_spec();
+        spec.orientation = orientation;
+        spec.categories = vec![
+            "FY22".to_owned(),
+            "FY23".to_owned(),
+            "FY24E".to_owned(),
+            "FY25E".to_owned(),
+        ];
+        spec.domain_values = vec![0.0, 100.0];
+        spec.explicit_lim = Some((0.0, 100.0));
+        spec.forecast_start = Some(2);
+        spec.legend_entries.clear();
+        spec.axis_label = None;
+
+        let spy = RecordingMeasurer {
+            inner: &shaper,
+            calls: RefCell::new(Vec::new()),
+        };
+        let _ = solve_plot_box(&spec, vp, &theme, &spy).unwrap();
+        let calls = spy.calls.borrow();
+        assert!(calls.contains(&("FY22".to_owned(), 400)));
+        assert!(calls.contains(&("FY23".to_owned(), 400)));
+        assert!(calls.contains(&("FY24E".to_owned(), 500)));
+        assert!(calls.contains(&("FY25E".to_owned(), 500)));
+        drop(calls);
+
+        let out = render_cartesian_frame(&spec, vp, &theme, &shaper).unwrap();
+        let pb = out.scene.plot_box;
+        let band_range = match orientation {
+            ChartOrientation::Vertical => (pb.x(), pb.right().unwrap()),
+            ChartOrientation::Horizontal => (pb.y(), pb.bottom().unwrap()),
+        };
+        let expected_slot =
+            crate::charts::BandScale::new(&spec.categories, band_range, spec.band_padding)
+                .unwrap()
+                .slot_start(2)
+                .unwrap();
+        let zone_idx = out
+            .scene
+            .primitives
+            .iter()
+            .position(|p| matches!(p, ChartPrimitive::Rect { fill: Some(c), .. } if *c == theme.forecast_zone_fill))
+            .expect("expected forecast zone rect");
+        let div_idx = out
+            .scene
+            .primitives
+            .iter()
+            .position(|p| {
+                matches!(
+                    p,
+                    ChartPrimitive::Line { stroke, .. }
+                        if stroke.color == theme.axis_color
+                            && stroke.width == pt(0.75)
+                            && stroke.style == StrokeStyle::Dashed
+                )
+            })
+            .expect("expected 0.75pt dashed forecast divider");
+        let first_grid_idx = out
+            .scene
+            .primitives
+            .iter()
+            .position(|p| matches!(p, ChartPrimitive::Line { stroke, .. } if stroke.color == theme.grid_color))
+            .expect("expected gridline");
+        assert!(
+            zone_idx < div_idx && div_idx < first_grid_idx,
+            "{orientation:?} divider must lie after forecast zone ({zone_idx}) and before gridlines ({first_grid_idx}), got {div_idx}"
+        );
+        match &out.scene.primitives[div_idx] {
+            ChartPrimitive::Line { start, end, .. } => match orientation {
+                ChartOrientation::Vertical => {
+                    assert_eq!(start.x, expected_slot);
+                    assert_eq!(end.x, expected_slot);
+                    assert_eq!(start.y, pb.y());
+                    assert_eq!(end.y, pb.bottom().unwrap());
+                }
+                ChartOrientation::Horizontal => {
+                    assert_eq!(start.y, expected_slot);
+                    assert_eq!(end.y, expected_slot);
+                    assert_eq!(start.x, pb.x());
+                    assert_eq!(end.x, pb.right().unwrap());
+                }
+            },
+            _ => unreachable!(),
+        }
+
+        for (cat, exp_weight, exp_color) in [
+            ("FY22", 400, theme.label_color),
+            ("FY24E", 500, legible_teal),
+            ("FY25E", 500, legible_teal),
+        ] {
+            let txt = out
+                .scene
+                .primitives
+                .iter()
+                .find_map(|p| match p {
+                    ChartPrimitive::Text(t) if t.content == cat => Some(t),
+                    _ => None,
+                })
+                .expect("expected category tick");
+            assert_eq!(txt.weight, exp_weight, "{orientation:?} `{cat}` weight");
+            assert_eq!(txt.color, exp_color, "{orientation:?} `{cat}` color");
+        }
+
+        // forecast_start == Some(0) omits dashed divider while tinting all ticks at weight 500.
+        spec.forecast_start = Some(0);
+        let out_zero = render_cartesian_frame(&spec, vp, &theme, &shaper).unwrap();
+        assert!(
+            !out_zero.scene.primitives.iter().any(|p| matches!(
+                p,
+                ChartPrimitive::Line { stroke, .. }
+                    if stroke.color == theme.axis_color && stroke.style == StrokeStyle::Dashed
+            )),
+            "{orientation:?} forecast_start=Some(0) must omit dashed divider"
+        );
+        for cat in ["FY22", "FY23", "FY24E", "FY25E"] {
+            let txt = out_zero
+                .scene
+                .primitives
+                .iter()
+                .find_map(|p| match p {
+                    ChartPrimitive::Text(t) if t.content == cat => Some(t),
+                    _ => None,
+                })
+                .expect("expected category tick for forecast_start=Some(0)");
+            assert_eq!(
+                txt.weight, 500,
+                "{orientation:?} forecast_start=Some(0) `{cat}` weight"
+            );
+            assert_eq!(
+                txt.color, legible_teal,
+                "{orientation:?} forecast_start=Some(0) `{cat}` color"
+            );
+        }
+    }
+
+    // Low-contrast forecast_color falls back to theme.label_color on forecast ticks.
+    let mut low_theme = theme;
+    low_theme.forecast_color = rgb(0xEE, 0xEE, 0xEE);
+    let mut spec = base_vertical_spec();
+    spec.categories = vec!["A".to_owned(), "B".to_owned(), "C".to_owned()];
+    spec.forecast_start = Some(2);
+    spec.legend_entries.clear();
+    let out_low = render_cartesian_frame(&spec, vp, &low_theme, &shaper).unwrap();
+    let tick_c = out_low
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "C" => Some(t),
+            _ => None,
+        })
+        .expect("expected C tick");
+    assert_eq!(tick_c.weight, 500);
+    assert_eq!(tick_c.color, low_theme.label_color);
+}
+
+#[test]
+fn polish_scenario_8_band_legend_swatch_rendering() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(380.0), pt(220.0)).unwrap();
+    let base = rgb(16, 120, 180);
+    let boosted = crate::spec::Rgba {
+        r: 16,
+        g: 120,
+        b: 180,
+        a: 77,
+    };
+    let clear = crate::spec::Rgba {
+        r: 16,
+        g: 120,
+        b: 180,
+        a: 0,
+    };
+
+    let mut spec = base_vertical_spec();
+    spec.legend_loc = Some(ChartLegendLoc::Top);
+    spec.legend_entries = vec![
+        LegendEntry {
+            label: "Filled Band".to_owned(),
+            color: boosted,
+            swatch: LegendSwatch::Band { stroke: Some(base) },
+        },
+        LegendEntry {
+            label: "Transparent Band".to_owned(),
+            color: clear,
+            swatch: LegendSwatch::Band { stroke: Some(base) },
+        },
+        LegendEntry {
+            label: "Unstroked Band".to_owned(),
+            color: boosted,
+            swatch: LegendSwatch::Band { stroke: None },
+        },
+    ];
+    let mut ext_boxes = Vec::new();
+    let out = render_cartesian_frame_with(&spec, vp, &theme, &shaper, |ctx| {
+        ext_boxes.extend_from_slice(ctx.external_legend_boxes);
+        Ok(())
+    })
+    .unwrap();
+    let band_rects: Vec<_> = out
+        .scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Rect {
+                rect,
+                fill,
+                stroke: Some(s),
+                radius,
+            } if s.color == base => Some((*rect, *fill, *s, *radius)),
+            _ => None,
+        })
+        .collect();
+    let unstroked_rect = out
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Rect {
+                rect,
+                fill: Some(c),
+                stroke: None,
+                ..
+            } if *c == boosted => Some(*rect),
+            _ => None,
+        })
+        .expect("expected unstroked band swatch");
+    assert_eq!(band_rects.len(), 2);
+    assert_eq!(band_rects[0].1, Some(boosted));
+    assert_eq!(band_rects[0].2.width, pt(0.7));
+    assert_eq!(band_rects[0].2.style, StrokeStyle::Solid);
+    assert_eq!(band_rects[0].3, pt(1.0));
+    assert_eq!(band_rects[1].1, None);
+    assert_eq!(band_rects[1].2.width, pt(0.7));
+    assert_eq!(band_rects[1].3, pt(1.0));
+    assert_eq!(ext_boxes.len(), 3);
+    assert!(
+        (f64::from(ext_boxes[0].x().get()) - (f64::from(band_rects[0].0.x().get()) - 0.35)).abs()
+            < 1e-3,
+        "stroked Band external legend box left must include 0.35pt half-stroke"
+    );
+    assert!(
+        (f64::from(ext_boxes[2].x().get()) - f64::from(unstroked_rect.x().get())).abs() < 1e-3,
+        "unstroked Band external legend box left must match swatch x"
+    );
+}
+
+#[test]
+fn polish_scenario_2_bottom_pad_validation_and_horizontal_offset() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(420.0), pt(240.0)).unwrap();
+
+    // Negative bottom_pad returns GeometryError { field: "bottom_pad", kind: Negative, .. }.
+    let mut bad = base_vertical_spec();
+    bad.bottom_pad = pt(-2.5);
+    let err = solve_plot_box(&bad, vp, &theme, &shaper).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ChartError::Geometry(crate::geometry::GeometryError {
+                field: "bottom_pad",
+                kind: crate::geometry::GeometryErrorKind::Negative,
+                ..
+            })
+        ),
+        "expected negative bottom_pad GeometryError, got {err:?}"
+    );
+
+    // Positive bottom_pad on Horizontal orientation shifts X ticks & X axis label downward by bottom_pad
+    // relative to `plot_box.bottom()`, shrinking `plot_box.height()` by `bottom_pad`.
+    let mut h_zero = base_vertical_spec();
+    h_zero.orientation = ChartOrientation::Horizontal;
+    h_zero.categories = vec!["A".to_owned(), "B".to_owned()];
+    h_zero.domain_values = vec![0.0, 100.0];
+    h_zero.explicit_lim = Some((0.0, 100.0));
+    h_zero.forecast_start = None;
+    h_zero.legend_entries.clear();
+    h_zero.axis_label = Some("Revenue ($M)".to_owned());
+    h_zero.bottom_pad = Pt::ZERO;
+
+    let pad = 18.0_f32;
+    let mut h_padded = h_zero.clone();
+    h_padded.bottom_pad = pt(pad);
+
+    let out_zero = render_cartesian_frame(&h_zero, vp, &theme, &shaper).unwrap();
+    let out_padded = render_cartesian_frame(&h_padded, vp, &theme, &shaper).unwrap();
+    let pb0 = out_zero.scene.plot_box;
+    let pb1 = out_padded.scene.plot_box;
+    assert!((pb0.height().get() - pb1.height().get() - pad).abs() < 1e-3);
+
+    let find_x_tick_y = |out: &crate::charts::ChartOutput| -> f32 {
+        out.scene
+            .primitives
+            .iter()
+            .find_map(|p| match p {
+                ChartPrimitive::Text(t)
+                    if t.tnum && t.anchor == crate::charts::ChartTextAnchor::Middle =>
+                {
+                    Some(t.position.y.get())
+                }
+                _ => None,
+            })
+            .expect("expected horizontal X value tick")
+    };
+    let find_axis_y = |out: &crate::charts::ChartOutput| -> f32 {
+        out.scene
+            .primitives
+            .iter()
+            .find_map(|p| match p {
+                ChartPrimitive::Text(t) if t.content == "Revenue ($M)" => Some(t.position.y.get()),
+                _ => None,
+            })
+            .expect("expected horizontal X axis label")
+    };
+    let tick_gap_0 = find_x_tick_y(&out_zero) - pb0.bottom().unwrap().get();
+    let tick_gap_1 = find_x_tick_y(&out_padded) - pb1.bottom().unwrap().get();
+    assert!(
+        (tick_gap_1 - tick_gap_0 - pad).abs() < 1e-3,
+        "expected X tick offset by +{pad}pt (got {tick_gap_0} -> {tick_gap_1})"
+    );
+    let axis_gap_0 = find_axis_y(&out_zero) - pb0.bottom().unwrap().get();
+    let axis_gap_1 = find_axis_y(&out_padded) - pb1.bottom().unwrap().get();
+    assert!(
+        (axis_gap_1 - axis_gap_0 - pad).abs() < 1e-3,
+        "expected X axis label offset by +{pad}pt (got {axis_gap_0} -> {axis_gap_1})"
+    );
 }

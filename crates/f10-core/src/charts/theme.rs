@@ -1,8 +1,15 @@
 //! Self-contained bound chart theme and physical viewport compactness resolution.
 
+use std::cmp::Ordering;
+
 use crate::charts::scene::{ChartCompactMode, ChartError, ChartViewport};
 use crate::geometry::Pt;
 use crate::spec::Rgba;
+
+const SRGB_LINEAR_THRESHOLD: f64 = 0.04045;
+
+/// Minimum WCAG 2.1 contrast ratio required to keep a semantically tinted chart label color.
+pub(crate) const MIN_COLORED_LABEL_CONTRAST: f64 = 3.0;
 
 /// Concrete chart font sizes for one viewport density mode (zero outer `title_size`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,6 +175,97 @@ fn validate_positive_pt(prefix: &str, field: &str, value: Pt) -> Result<(), Char
         });
     }
     Ok(())
+}
+
+fn rgba_to_unit_rgb(color: Rgba) -> [f64; 3] {
+    [
+        f64::from(color.r) / 255.0,
+        f64::from(color.g) / 255.0,
+        f64::from(color.b) / 255.0,
+    ]
+}
+
+fn composite_srgb(fg: Rgba, bg: [f64; 3]) -> [f64; 3] {
+    let fr = f64::from(fg.r) / 255.0;
+    let fg_g = f64::from(fg.g) / 255.0;
+    let fb = f64::from(fg.b) / 255.0;
+    if fg.a == 255 {
+        return [fr, fg_g, fb];
+    }
+    let alpha = f64::from(fg.a) / 255.0;
+    let inv = 1.0 - alpha;
+    [
+        fr * alpha + bg[0] * inv,
+        fg_g * alpha + bg[1] * inv,
+        fb * alpha + bg[2] * inv,
+    ]
+}
+
+fn linearize_srgb_channel(channel: f64) -> f64 {
+    if channel <= SRGB_LINEAR_THRESHOLD {
+        channel / 12.92
+    } else {
+        ((channel + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn relative_luminance(rgb: [f64; 3]) -> f64 {
+    0.2126 * linearize_srgb_channel(rgb[0])
+        + 0.7152 * linearize_srgb_channel(rgb[1])
+        + 0.0722 * linearize_srgb_channel(rgb[2])
+}
+
+fn contrast_ratio(l1: f64, l2: f64) -> f64 {
+    let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+/// Computes the WCAG 2.1 contrast ratio of `fg` alpha-composited in sRGB over opaque `bg`.
+pub(crate) fn contrast_ratio_over_bg(fg: Rgba, bg: Rgba) -> f64 {
+    let bg_rgb = rgba_to_unit_rgb(bg);
+    let fg_rgb = composite_srgb(fg, bg_rgb);
+    contrast_ratio(relative_luminance(fg_rgb), relative_luminance(bg_rgb))
+}
+
+/// Selects between `primary` and `alt` by higher WCAG 2.1 sRGB contrast ratio against `bg`
+/// (alpha-compositing `bg` over `canvas`, then compositing candidates over the effective surface),
+/// breaking exact ties deterministically toward `primary`.
+pub(crate) fn choose_contrasting_color(bg: Rgba, canvas: Rgba, primary: Rgba, alt: Rgba) -> Rgba {
+    let effective_bg = composite_srgb(bg, rgba_to_unit_rgb(canvas));
+    let bg_lum = relative_luminance(effective_bg);
+    let primary_contrast = contrast_ratio(
+        relative_luminance(composite_srgb(primary, effective_bg)),
+        bg_lum,
+    );
+    let alt_contrast = contrast_ratio(
+        relative_luminance(composite_srgb(alt, effective_bg)),
+        bg_lum,
+    );
+    if primary_contrast.total_cmp(&alt_contrast) != Ordering::Less {
+        primary
+    } else {
+        alt
+    }
+}
+
+/// Returns `preferred` when its WCAG 2.1 contrast over `background` reaches
+/// `MIN_COLORED_LABEL_CONTRAST` (`3.0:1`) or is at least as high as `fallback`; otherwise returns
+/// `fallback`.
+pub(crate) fn resolve_legible_label_color(
+    preferred: Rgba,
+    background: Rgba,
+    fallback: Rgba,
+) -> Rgba {
+    let preferred_cr = contrast_ratio_over_bg(preferred, background);
+    if preferred_cr >= MIN_COLORED_LABEL_CONTRAST {
+        return preferred;
+    }
+    let fallback_cr = contrast_ratio_over_bg(fallback, background);
+    if preferred_cr.total_cmp(&fallback_cr) != Ordering::Less {
+        preferred
+    } else {
+        fallback
+    }
 }
 
 #[cfg(test)]
@@ -358,5 +456,82 @@ mod tests {
             bad_cmp_typo.validate(),
             Err(ChartError::InvalidTheme { .. })
         ));
+    }
+
+    #[test]
+    fn scenario_5_contrast_helpers_composite_alpha_and_enforce_threshold() {
+        use crate::charts::theme::{
+            MIN_COLORED_LABEL_CONTRAST, choose_contrasting_color, contrast_ratio_over_bg,
+            resolve_legible_label_color,
+        };
+
+        let white = rgb(255, 255, 255);
+        let dark_canvas = rgb(23, 23, 23);
+        let dark_text = rgb(38, 38, 38);
+        let light_s2 = rgb(41, 132, 209); // #2984D1 (~3.95:1 on #FFFFFF)
+        let light_s3 = rgb(157, 195, 230); // #9DC3E6 (~1.84:1 on #FFFFFF)
+        let faint_gray = rgb(238, 238, 238); // #EEEEEE on #FFFFFF
+
+        assert!(contrast_ratio_over_bg(light_s2, white) >= MIN_COLORED_LABEL_CONTRAST);
+        assert!(contrast_ratio_over_bg(light_s3, white) < MIN_COLORED_LABEL_CONTRAST);
+
+        assert_eq!(
+            resolve_legible_label_color(light_s2, white, dark_text),
+            light_s2
+        );
+        assert_eq!(
+            resolve_legible_label_color(light_s3, white, dark_text),
+            dark_text
+        );
+        assert_eq!(
+            resolve_legible_label_color(faint_gray, white, dark_text),
+            dark_text
+        );
+        // When both preferred and fallback are below 3.0:1, keep preferred if it has >= contrast.
+        assert_eq!(
+            resolve_legible_label_color(light_s3, white, faint_gray),
+            light_s3
+        );
+        // Exact tie below 3.0:1 keeps preferred.
+        assert_eq!(
+            resolve_legible_label_color(light_s3, white, light_s3),
+            light_s3
+        );
+        // Translucent foreground alpha-composites over background canvas.
+        let translucent_ink = Rgba {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 25,
+        };
+        assert!(contrast_ratio_over_bg(translucent_ink, white) < MIN_COLORED_LABEL_CONTRAST);
+        assert_eq!(
+            resolve_legible_label_color(translucent_ink, white, dark_text),
+            dark_text
+        );
+        // Dark palette series on #171717 all pass >= 3.0:1.
+        for s in [
+            rgb(75, 136, 201),  // #4B88C9
+            rgb(149, 199, 245), // #95C7F5
+            rgb(210, 230, 250), // #D2E6FA
+            rgb(63, 182, 168),  // #3FB6A8
+            rgb(115, 115, 115), // #737373
+        ] {
+            assert_eq!(
+                resolve_legible_label_color(s, dark_canvas, rgb(229, 229, 229)),
+                s
+            );
+        }
+        // Translucent dark navy surface composited over white canvas picks dark label vs white.
+        let translucent_navy = Rgba {
+            r: 0,
+            g: 53,
+            b: 107,
+            a: 40,
+        };
+        assert_eq!(
+            choose_contrasting_color(translucent_navy, white, dark_text, white),
+            dark_text
+        );
     }
 }

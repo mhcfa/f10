@@ -13,8 +13,9 @@ use crate::charts::cartesian::{
     LegendSwatch, ValueDomainMode, render_cartesian_frame_with_premeasured,
 };
 use crate::charts::marks::{
-    Aabb, AxisLimitKind, ChartMark, Segment2D, SeriesObstacles, collect_mark_domain_values,
-    compute_hard_overlap_area, finalize_overlay_marks_and_collisions, ref_line_stroke_width_pt,
+    Aabb, AxisLimitKind, ChartMark, PresetLegendDefault, Segment2D, SeriesObstacles,
+    collect_hard_obstacles, collect_mark_domain_values, compute_hard_overlap_area,
+    finalize_overlay_marks_and_collisions, ref_line_stroke_width_pt, resolve_chart_legend,
     validate_marks,
 };
 use crate::charts::scales::{
@@ -23,9 +24,9 @@ use crate::charts::scales::{
 use crate::charts::scene::{
     ChartClipState, ChartError, ChartMarkerShape, ChartOutput, ChartPrimitive, ChartStroke,
     ChartText, ChartTextAnchor, ChartTextBaseline, ChartViewport, TextBoxMetrics, chart_text_aabb,
-    marker_primitive, pt_from_f64, pt_non_neg_from_f64,
+    marker_optical_half_extent, marker_primitive, pt_from_f64, pt_non_neg_from_f64,
 };
-use crate::charts::theme::ChartTheme;
+use crate::charts::theme::{ChartTheme, ResolvedChartViewport, choose_contrasting_color};
 use crate::format::{ValueFormatSpec, format_number};
 use crate::geometry::{Point, Pt, Rect};
 use crate::spec::{Rgba, StrokeStyle};
@@ -44,7 +45,11 @@ const POINT_TICK_WIDTH_COMPACT_PT: f64 = 1.25;
 
 const REF_LINE_AVOID_PAD_PT: f64 = 1.5;
 
-const SRGB_LINEAR_THRESHOLD: f64 = 0.04045;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PointTickPolicy {
+    WithoutMidpointOnly,
+    IncludeOmittedMidpoints,
+}
 
 /// Single labeled valuation/sensitivity interval inside `FootballFieldInput`.
 #[derive(Debug, Clone, PartialEq)]
@@ -161,65 +166,6 @@ impl PointLabelScore {
     }
 }
 
-fn composite_srgb(fg: Rgba, bg: [f64; 3]) -> [f64; 3] {
-    let fr = f64::from(fg.r) / 255.0;
-    let fg_g = f64::from(fg.g) / 255.0;
-    let fb = f64::from(fg.b) / 255.0;
-    if fg.a == 255 {
-        return [fr, fg_g, fb];
-    }
-    let alpha = f64::from(fg.a) / 255.0;
-    let inv = 1.0 - alpha;
-    [
-        fr * alpha + bg[0] * inv,
-        fg_g * alpha + bg[1] * inv,
-        fb * alpha + bg[2] * inv,
-    ]
-}
-
-fn linearize_srgb_channel(channel: f64) -> f64 {
-    if channel <= SRGB_LINEAR_THRESHOLD {
-        channel / 12.92
-    } else {
-        ((channel + 0.055) / 1.055).powf(2.4)
-    }
-}
-
-fn relative_luminance(rgb: [f64; 3]) -> f64 {
-    0.2126 * linearize_srgb_channel(rgb[0])
-        + 0.7152 * linearize_srgb_channel(rgb[1])
-        + 0.0722 * linearize_srgb_channel(rgb[2])
-}
-
-fn contrast_ratio(l1: f64, l2: f64) -> f64 {
-    let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
-    (hi + 0.05) / (lo + 0.05)
-}
-
-/// Selects between `label_color` and `halo_color` by higher WCAG 2.1 sRGB contrast ratio against
-/// `surface` (compositing translucent colors in sRGB over `halo_color` canvas), breaking exact ties
-/// deterministically toward `label_color`.
-pub(crate) fn choose_contrasting_color(surface: Rgba, label_color: Rgba, halo_color: Rgba) -> Rgba {
-    let canvas = [
-        f64::from(halo_color.r) / 255.0,
-        f64::from(halo_color.g) / 255.0,
-        f64::from(halo_color.b) / 255.0,
-    ];
-    let effective_surface = composite_srgb(surface, canvas);
-    let surface_lum = relative_luminance(effective_surface);
-
-    let label_rgb = composite_srgb(label_color, effective_surface);
-    let halo_rgb = composite_srgb(halo_color, effective_surface);
-    let label_contrast = contrast_ratio(relative_luminance(label_rgb), surface_lum);
-    let halo_contrast = contrast_ratio(relative_luminance(halo_rgb), surface_lum);
-
-    if label_contrast.total_cmp(&halo_contrast) != Ordering::Less {
-        label_color
-    } else {
-        halo_color
-    }
-}
-
 fn resolve_midpoint_colors(
     explicit_midpoint_color: Option<Rgba>,
     bar_color: Rgba,
@@ -228,10 +174,38 @@ fn resolve_midpoint_colors(
     match explicit_midpoint_color {
         Some(color) => (color, theme.marker_halo_color),
         None => (
-            choose_contrasting_color(bar_color, theme.label_color, theme.marker_halo_color),
+            choose_contrasting_color(
+                bar_color,
+                theme.marker_halo_color,
+                theme.label_color,
+                theme.marker_halo_color,
+            ),
             bar_color,
         ),
     }
+}
+
+fn resolve_midpoint_diamond_radius(
+    resolved_vp: ResolvedChartViewport,
+    bar_h: Pt,
+) -> Result<Pt, ChartError> {
+    let base_r = if resolved_vp.is_compact {
+        MIDPOINT_RADIUS_COMPACT_PT
+    } else {
+        MIDPOINT_RADIUS_REGULAR_PT
+    };
+    let diamond_scale = marker_optical_half_extent(ChartMarkerShape::Diamond, 1.0);
+    let cap_extent = MIDPOINT_MAX_HEIGHT_RATIO * f64::from(bar_h.get());
+    let max_r = ((cap_extent - 0.5 * MIDPOINT_STROKE_WIDTH_PT) / diamond_scale).max(0.0);
+    let mut r_f32 = base_r.min(max_r) as f32;
+    if r_f32 > 0.0
+        && marker_optical_half_extent(ChartMarkerShape::Diamond, f64::from(r_f32))
+            + 0.5 * MIDPOINT_STROKE_WIDTH_PT
+            > cap_extent
+    {
+        r_f32 = f32::from_bits(r_f32.to_bits().saturating_sub(1));
+    }
+    pt_non_neg_from_f64("midpoint.radius", f64::from(r_f32))
 }
 
 fn build_legend_entries(
@@ -491,6 +465,7 @@ fn emit_point_ticks(
     row_geoms: &mut [RowGeometry],
     bounds: HorizontalPlotBounds,
     bar_h: Pt,
+    tick_policy: PointTickPolicy,
     series_obstacles: &mut SeriesObstacles,
 ) -> Result<(), ChartError> {
     if bar_h <= Pt::ZERO {
@@ -506,8 +481,12 @@ fn emit_point_ticks(
     let tick_half_w = 0.5 * tick_w_f64;
 
     for (range, geom) in prepared_ranges.iter().zip(row_geoms.iter_mut()) {
+        let needs_tick = match tick_policy {
+            PointTickPolicy::WithoutMidpointOnly => range.midpoint.is_none(),
+            PointTickPolicy::IncludeOmittedMidpoints => true,
+        };
         if range.low == range.high
-            && range.midpoint.is_none()
+            && needs_tick
             && range.low >= bounds.d_min
             && range.low <= bounds.d_max
         {
@@ -548,19 +527,10 @@ fn emit_midpoint_diamonds(
     prepared_ranges: &[PreparedRange],
     row_geoms: &mut [RowGeometry],
     bounds: HorizontalPlotBounds,
-    bar_h: Pt,
+    diamond_r_pt: Pt,
     explicit_midpoint_color: Option<Rgba>,
     series_obstacles: &mut SeriesObstacles,
 ) -> Result<(), ChartError> {
-    let base_r = if ctx.resolved_viewport.is_compact {
-        MIDPOINT_RADIUS_COMPACT_PT
-    } else {
-        MIDPOINT_RADIUS_REGULAR_PT
-    };
-    let max_r = (MIDPOINT_MAX_HEIGHT_RATIO * f64::from(bar_h.get())
-        - 0.5 * MIDPOINT_STROKE_WIDTH_PT)
-        .max(0.0);
-    let diamond_r_pt = pt_non_neg_from_f64("midpoint.radius", base_r.min(max_r))?;
     if !diamond_r_pt.is_positive() {
         return Ok(());
     }
@@ -568,7 +538,9 @@ fn emit_midpoint_diamonds(
     let plot_top = f64::from(ctx.plot_box.y().get());
     let plot_bottom = plot_top + f64::from(ctx.plot_box.height().get());
     let stroke_w_pt = pt_non_neg_from_f64("midpoint.stroke_width", MIDPOINT_STROKE_WIDTH_PT)?;
-    let half_extent = f64::from(diamond_r_pt.get()) + 0.5 * MIDPOINT_STROKE_WIDTH_PT;
+    let half_extent =
+        marker_optical_half_extent(ChartMarkerShape::Diamond, f64::from(diamond_r_pt.get()))
+            + 0.5 * MIDPOINT_STROKE_WIDTH_PT;
 
     for (range, geom) in prepared_ranges.iter().zip(row_geoms.iter_mut()) {
         let Some(mid) = range.midpoint else {
@@ -578,8 +550,11 @@ fn emit_midpoint_diamonds(
             continue;
         }
         let mx_pt = ctx.value_scale.map(mid)?;
-        let (fill, stroke_color) =
-            resolve_midpoint_colors(explicit_midpoint_color, range.color, ctx.theme);
+        let (fill, stroke_color) = if range.low == range.high && explicit_midpoint_color.is_none() {
+            (range.color, ctx.theme.marker_halo_color)
+        } else {
+            resolve_midpoint_colors(explicit_midpoint_color, range.color, ctx.theme)
+        };
         ctx.clipped_primitives.push(marker_primitive(
             ChartMarkerShape::Diamond,
             Point {
@@ -736,11 +711,14 @@ fn emit_endpoint_labels(
 
     let mut in_range_ref_xs = Vec::new();
     for mark in &spec.marks {
-        if let ChartMark::ReferenceLine(rl) = mark {
-            let val = normalize_f64_zero(rl.value);
-            if val >= bounds.d_min && val <= bounds.d_max {
-                in_range_ref_xs.push(f64::from(ctx.value_scale.map(val)?.get()));
+        match mark {
+            ChartMark::ReferenceLine(rl) => {
+                let val = normalize_f64_zero(rl.value);
+                if val >= bounds.d_min && val <= bounds.d_max {
+                    in_range_ref_xs.push(f64::from(ctx.value_scale.map(val)?.get()));
+                }
             }
+            ChartMark::Band(_) | ChartMark::PointMarker(_) | ChartMark::Callout(_) => {}
         }
     }
     let scoring = EndpointScoringContext {
@@ -751,22 +729,7 @@ fn emit_endpoint_labels(
         label_gap: bar_label_gap_pt(ctx.resolved_viewport),
     };
 
-    let mut hard_obstacles = Vec::with_capacity(
-        usize::from(ctx.legend_card_box.is_some())
-            + ctx.external_legend_boxes.len()
-            + ctx.frame_label_boxes.len()
-            + premeasured_labels.len(),
-    );
-    if let Some(card) = ctx.legend_card_box {
-        hard_obstacles.push(Aabb::from_rect(card));
-    }
-    hard_obstacles.extend(
-        ctx.external_legend_boxes
-            .iter()
-            .copied()
-            .map(Aabb::from_rect),
-    );
-    hard_obstacles.extend(ctx.frame_label_boxes.iter().copied().map(Aabb::from_rect));
+    let mut hard_obstacles = collect_hard_obstacles(ctx, &[], premeasured_labels.len());
 
     let family_refs: Vec<&str> = ctx.theme.font_families.iter().map(String::as_str).collect();
     let value_label_style = TextMeasureStyle {
@@ -837,6 +800,7 @@ fn emit_endpoint_labels(
                 let (low_in, high_in) = if let Some(vis_bar) = geom.vis_bar {
                     let inside_color = choose_contrasting_color(
                         range.color,
+                        ctx.theme.marker_halo_color,
                         ctx.theme.label_color,
                         ctx.theme.marker_halo_color,
                     );
@@ -1001,7 +965,11 @@ pub fn render_football_field(
                             } else {
                                 HorizontalLabelPlacement::Right
                             };
-                            PremeasureHorizontalLabelEntry { text, placement }
+                            PremeasureHorizontalLabelEntry {
+                                text,
+                                placement,
+                                weight: VALUE_LABEL_WEIGHT,
+                            }
                         });
                     let second = if range.low < range.high {
                         Some(
@@ -1010,6 +978,7 @@ pub fn render_football_field(
                                 .map(|text| PremeasureHorizontalLabelEntry {
                                     text,
                                     placement: HorizontalLabelPlacement::Right,
+                                    weight: VALUE_LABEL_WEIGHT,
                                 }),
                         )
                     } else {
@@ -1023,7 +992,14 @@ pub fn render_football_field(
         HorizontalLabelPads::default()
     };
 
-    let legend_entries = build_legend_entries(spec, default_bar_color, theme);
+    let preset_legend_entries = build_legend_entries(spec, default_bar_color, theme);
+    let (legend_entries, legend_loc) = resolve_chart_legend(
+        preset_legend_entries,
+        &spec.marks,
+        spec.legend_loc,
+        PresetLegendDefault::ShowWhenNonEmpty,
+        theme,
+    );
     let domain_mode = spec.domain_mode.unwrap_or(ValueDomainMode::AutoFit);
 
     let frame_spec = CartesianFrameSpec {
@@ -1037,10 +1013,12 @@ pub fn render_football_field(
         axis_label: spec.axis_label.clone(),
         value_fmt: spec.value_fmt.clone(),
         forecast_start: None,
+        forecast_tick_color: None,
         legend_entries,
-        legend_loc: spec.legend_loc,
+        legend_loc,
         legend_ncol: spec.legend_ncol,
         top_pad: Pt::ZERO,
+        bottom_pad: Pt::ZERO,
         right_pad,
         left_pad,
     };
@@ -1064,12 +1042,19 @@ pub fn render_football_field(
                 spec.x_lim,
                 &mut series_obstacles,
             )?;
+            let diamond_r_pt = resolve_midpoint_diamond_radius(ctx.resolved_viewport, bar_h)?;
+            let tick_policy = if diamond_r_pt.is_positive() {
+                PointTickPolicy::WithoutMidpointOnly
+            } else {
+                PointTickPolicy::IncludeOmittedMidpoints
+            };
             emit_point_ticks(
                 ctx,
                 &prepared_ranges,
                 &mut row_geoms,
                 bounds,
                 bar_h,
+                tick_policy,
                 &mut series_obstacles,
             )?;
             emit_midpoint_diamonds(
@@ -1077,7 +1062,7 @@ pub fn render_football_field(
                 &prepared_ranges,
                 &mut row_geoms,
                 bounds,
-                bar_h,
+                diamond_r_pt,
                 spec.midpoint_color,
                 &mut series_obstacles,
             )?;

@@ -487,14 +487,14 @@ fn s20_scenario_5_chart_level_too_small_collisions_missing_glyph_and_errors() {
 }
 
 #[test]
-fn s20_regression_bottom_clamped_value_label_collision_with_category_axis_labels() {
+fn s20_regression_bottom_clamped_value_label_clears_category_axis_labels() {
     let fonts = bundled_latin_fonts();
     let shaper = TextShaper::new(&fonts);
     let theme = sample_theme();
     let vp = ChartViewport::new(pt(420.0), pt(260.0)).unwrap();
 
-    // Negative bar clipped at `yLim.min` anchors downward value label directly over X-axis category label ->
-    // must emit deterministic `CHART_LABEL_COLLISION` (`Severity::Error`) rather than silently overlapping.
+    // Negative bar clipped at `yLim.min` reserves symmetric `bottom_pad`, shifting X-axis category
+    // labels clear below the downward value label with zero collisions.
     let neg_clipped = TimelineBarsInput {
         categories: ["FY22", "FY23"].into_iter().map(str::to_owned).collect(),
         values: vec![-150.0, 50.0],
@@ -512,24 +512,39 @@ fn s20_regression_bottom_clamped_value_label_collision_with_category_axis_labels
         marks: Vec::new(),
     };
     let out_neg = render_timeline_bars(&neg_clipped, vp, &theme, &shaper).unwrap();
-    assert_eq!(
-        out_neg.diagnostics.len(),
-        1,
-        "expected single CHART_LABEL_COLLISION on bottom-clamped negative bar, got {:?}",
+    assert!(
+        out_neg.diagnostics.is_empty(),
+        "expected bottom_pad to clear bottom-clamped negative bar label, got {:?}",
         out_neg.diagnostics
     );
-    assert_eq!(
-        out_neg.diagnostics[0].code,
-        DiagnosticCode::ChartLabelCollision
-    );
-    assert_eq!(out_neg.diagnostics[0].severity, Severity::Error);
+    let val_neg = out_neg
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "-150" => Some(t),
+            _ => None,
+        })
+        .expect("expected -150 value label");
+    let cat_fy22 = out_neg
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "FY22" => Some(t),
+            _ => None,
+        })
+        .expect("expected FY22 category label");
+    let val_neg_box = super::measure_chart_text_aabb(&shaper, &theme.font_families, val_neg);
+    let cat_fy22_box = super::measure_chart_text_aabb(&shaper, &theme.font_families, cat_fy22);
     assert!(
-        out_neg.diagnostics[0].message.contains("axis labels"),
-        "expected axis-label collision detail, got `{}`",
-        out_neg.diagnostics[0].message
+        val_neg_box.bottom().unwrap() < cat_fy22_box.y(),
+        "expected -150 bottom ({}) above FY22 top ({})",
+        val_neg_box.bottom().unwrap().get(),
+        cat_fy22_box.y().get()
     );
 
-    // Same spec with `show_values: false` emits zero diagnostics.
+    // Same spec with `show_values: false` emits zero diagnostics and taller plot_box (no bottom_pad).
     let mut neg_hidden = neg_clipped.clone();
     neg_hidden.show_values = false;
     let out_hidden = render_timeline_bars(&neg_hidden, vp, &theme, &shaper).unwrap();
@@ -538,20 +553,20 @@ fn s20_regression_bottom_clamped_value_label_collision_with_category_axis_labels
         "expected 0 diagnostics with show_values: false, got {:?}",
         out_hidden.diagnostics
     );
+    assert!(out_neg.scene.plot_box.height() < out_hidden.scene.plot_box.height());
 
-    // Bar below a positive `yLim.min` (`50 < 100`) also clamps downward over category label -> `CHART_LABEL_COLLISION`.
+    // Bar below a positive `yLim.min` (`50 < 100`) also clears the category label via `bottom_pad`.
     let below_pos_ylim = TimelineBarsInput {
         values: vec![50.0, 150.0],
         y_lim: Some((100.0, 200.0)),
         ..neg_clipped
     };
     let out_below = render_timeline_bars(&below_pos_ylim, vp, &theme, &shaper).unwrap();
-    assert_eq!(out_below.diagnostics.len(), 1);
-    assert_eq!(
-        out_below.diagnostics[0].code,
-        DiagnosticCode::ChartLabelCollision
+    assert!(
+        out_below.diagnostics.is_empty(),
+        "expected bottom_pad to clear below-yLim.min label, got {:?}",
+        out_below.diagnostics
     );
-    assert_eq!(out_below.diagnostics[0].severity, Severity::Error);
 
     // Extreme out-of-range value overflowing `f32` in `LinearScale::map` (e.g. `1e308` under `yLim: [0, 1]`)
     // must still clip cleanly without triggering `Err(_)` fallback paths.
@@ -865,7 +880,7 @@ fn s20_regression_top_clamped_clearance_external_legend_and_viewport_bounds_coll
         }
     }
 
-    // 7. Bottom external legend collision with bottom-clamped negative value label emits `CHART_LABEL_COLLISION` mentioning `legend`.
+    // 7. Bottom external legend clears bottom-clamped negative value label via symmetric `bottom_pad`.
     let bottom_leg_overlap = TimelineBarsInput {
         categories: ["FY22", "FY23", "FY24E"]
             .into_iter()
@@ -888,20 +903,10 @@ fn s20_regression_top_clamped_clearance_external_legend_and_viewport_bounds_coll
     let vp_bottom = ChartViewport::new(pt(240.0), pt(140.0)).unwrap();
     let out_bottom =
         render_timeline_bars(&bottom_leg_overlap, vp_bottom, &huge_val_theme, &shaper).unwrap();
-    assert_eq!(
-        out_bottom.diagnostics.len(),
-        1,
-        "expected single CHART_LABEL_COLLISION on bottom legend overlap, got {:?}",
-        out_bottom.diagnostics
-    );
-    assert_eq!(
-        out_bottom.diagnostics[0].code,
-        DiagnosticCode::ChartLabelCollision
-    );
     assert!(
-        out_bottom.diagnostics[0].message.contains("legend"),
-        "expected bottom legend collision detail, got `{}`",
-        out_bottom.diagnostics[0].message
+        out_bottom.diagnostics.is_empty(),
+        "expected bottom_pad to clear bottom legend on clamped negative bar, got {:?}",
+        out_bottom.diagnostics
     );
 }
 
@@ -1083,4 +1088,298 @@ fn timeline_bars_explicit_ylim_missing_glyph_parity_under_chart_too_small() {
         out_below.scene.plot_box.y(),
         out_below_hidden.scene.plot_box.y()
     );
+}
+
+#[test]
+fn polish_scenario_2_timeline_bars_zero_boundary_and_explicit_ylim_clearance() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+
+    let all_neg = TimelineBarsInput {
+        categories: vec!["A".to_owned(), "B".to_owned(), "C".to_owned()],
+        values: vec![-100.0, -50.0, 0.0],
+        forecast_start: None,
+        actual_color: None,
+        forecast_color: None,
+        actual_label: None,
+        forecast_label: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: None,
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+    let out_neg = render_timeline_bars(
+        &all_neg,
+        ChartViewport::new(pt(240.0), pt(150.0)).unwrap(),
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert!(
+        out_neg
+            .diagnostics
+            .iter()
+            .all(|d| d.code != DiagnosticCode::ChartLabelCollision),
+        "all-non-positive timelineBars collided: {:?}",
+        out_neg.diagnostics
+    );
+    let neg_y_ticks: Vec<f64> = out_neg
+        .scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Text(t)
+                if t.anchor == ChartTextAnchor::End
+                    && t.baseline == ChartTextBaseline::CapCenter
+                    && t.tnum =>
+            {
+                t.content.replace(',', "").parse::<f64>().ok()
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !neg_y_ticks.is_empty(),
+        "expected Y ticks on [-100, -50, 0]"
+    );
+    assert!(
+        neg_y_ticks.iter().all(|&v| v <= 0.0),
+        "all-non-positive timelineBars fabricated positive Y tick: {neg_y_ticks:?}"
+    );
+
+    let explicit_mixed = TimelineBarsInput {
+        categories: vec!["Low".to_owned(), "High".to_owned()],
+        values: vec![-100.0, 50.0],
+        y_lim: Some((-100.0, 100.0)),
+        ..all_neg.clone()
+    };
+    let out_explicit = render_timeline_bars(
+        &explicit_mixed,
+        ChartViewport::new(pt(400.0), pt(250.0)).unwrap(),
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert!(
+        out_explicit
+            .diagnostics
+            .iter()
+            .all(|d| d.code != DiagnosticCode::ChartLabelCollision),
+        "explicit-yLim timelineBars bottom label collided: {:?}",
+        out_explicit.diagnostics
+    );
+
+    // Normal positive and mixed-sign auto-domain charts keep top_pad = bottom_pad = 0pt.
+    for values in [vec![10.0, 50.0, 80.0], vec![-40.0, 50.0, 80.0]] {
+        let shown = TimelineBarsInput {
+            values,
+            y_lim: None,
+            show_values: true,
+            ..all_neg.clone()
+        };
+        let hidden = TimelineBarsInput {
+            show_values: false,
+            ..shown.clone()
+        };
+        let vp_std = ChartViewport::new(pt(400.0), pt(240.0)).unwrap();
+        let out_shown = render_timeline_bars(&shown, vp_std, &theme, &shaper).unwrap();
+        let out_hidden = render_timeline_bars(&hidden, vp_std, &theme, &shaper).unwrap();
+        assert_eq!(out_shown.scene.plot_box.y(), out_hidden.scene.plot_box.y());
+        assert_eq!(
+            out_shown.scene.plot_box.height(),
+            out_hidden.scene.plot_box.height()
+        );
+    }
+
+    // Auto-domain zero-boundary preserves exact MISSING_GLYPH parity under CHART_TOO_SMALL.
+    struct ZeroBoundaryMissing<'a>(&'a dyn FontMeasurer);
+    impl FontMeasurer for ZeroBoundaryMissing<'_> {
+        fn measure_text(
+            &self,
+            text: &str,
+            style: &crate::text::TextMeasureStyle<'_>,
+        ) -> crate::text::MeasuredText {
+            let mut m = self.0.measure_text(text, style);
+            if style.weight == 500 && style.tnum {
+                let cp = match text {
+                    "-100" => Some('\u{E021}'),
+                    "0" => Some('\u{E022}'),
+                    _ => None,
+                };
+                if let Some(codepoint) = cp {
+                    m.missing_glyphs.push(crate::text::MissingGlyph {
+                        run_index: 0,
+                        byte_offset: 0,
+                        codepoint,
+                    });
+                }
+            }
+            m
+        }
+        fn cap_height_pt(&self, style: &crate::text::TextMeasureStyle<'_>) -> Pt {
+            self.0.cap_height_pt(style)
+        }
+    }
+    let spy = ZeroBoundaryMissing(&shaper);
+    let mg_neg = TimelineBarsInput {
+        categories: vec!["A".to_owned(), "B".to_owned()],
+        values: vec![-100.0, 0.0],
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        ..all_neg
+    };
+    let out_read = render_timeline_bars(
+        &mg_neg,
+        ChartViewport::new(pt(360.0), pt(200.0)).unwrap(),
+        &theme,
+        &spy,
+    )
+    .unwrap();
+    let out_tiny = render_timeline_bars(
+        &mg_neg,
+        ChartViewport::new(pt(80.0), pt(50.0)).unwrap(),
+        &theme,
+        &spy,
+    )
+    .unwrap();
+    assert!(
+        out_tiny
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::ChartTooSmall)
+    );
+    let mg_msg = |out: &crate::charts::ChartOutput| {
+        out.diagnostics
+            .iter()
+            .find(|d| d.code == DiagnosticCode::MissingGlyph)
+            .expect("expected MISSING_GLYPH")
+            .message
+            .clone()
+    };
+    assert_eq!(mg_msg(&out_read), "missing glyphs: U+E021, U+E022");
+    assert_eq!(mg_msg(&out_tiny), mg_msg(&out_read));
+}
+
+#[test]
+fn polish_scenario_5_timeline_bars_forecast_label_tint_and_fallback() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(380.0), pt(220.0)).unwrap();
+
+    let legible_teal = rgb(13, 115, 119);
+    let input = TimelineBarsInput {
+        categories: vec!["FY23".to_owned(), "FY24E".to_owned()],
+        values: vec![100.0, 125.0],
+        forecast_start: Some(1),
+        actual_color: None,
+        forecast_color: Some(legible_teal),
+        actual_label: None,
+        forecast_label: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        y_lim: None,
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+    let out_legible = render_timeline_bars(&input, vp, &theme, &shaper).unwrap();
+    let actual_lbl = out_legible
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "100" && t.weight == 500 => Some(t),
+            _ => None,
+        })
+        .expect("expected actual label");
+    let forecast_lbl = out_legible
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "125" && t.weight == 500 => Some(t),
+            _ => None,
+        })
+        .expect("expected forecast label");
+    assert_eq!(actual_lbl.color, theme.label_color);
+    assert_eq!(forecast_lbl.color, legible_teal);
+    let actual_tick = out_legible
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "FY23" => Some(t),
+            _ => None,
+        })
+        .expect("expected FY23 category tick");
+    let forecast_tick = out_legible
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "FY24E" => Some(t),
+            _ => None,
+        })
+        .expect("expected FY24E category tick");
+    assert_eq!(actual_tick.weight, 400);
+    assert_eq!(actual_tick.color, theme.label_color);
+    assert_eq!(forecast_tick.weight, 500);
+    assert_eq!(forecast_tick.color, legible_teal);
+
+    // Per-chart `forecast_color` overrides even a legible `theme.forecast_color` on forecast ticks.
+    let mut legible_theme = theme.clone();
+    legible_theme.forecast_color = legible_teal;
+    let crimson = rgb(160, 28, 28);
+    let out_override = render_timeline_bars(
+        &TimelineBarsInput {
+            forecast_color: Some(crimson),
+            ..input.clone()
+        },
+        vp,
+        &legible_theme,
+        &shaper,
+    )
+    .unwrap();
+    let override_tick = out_override
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "FY24E" => Some(t),
+            _ => None,
+        })
+        .expect("expected overridden FY24E category tick");
+    assert_eq!(override_tick.color, crimson);
+
+    // Low-contrast `#EEEEEE` on `#FFFFFF` falls back to `theme.label_color` on both label and tick.
+    let faint = TimelineBarsInput {
+        forecast_color: Some(rgb(0xEE, 0xEE, 0xEE)),
+        ..input
+    };
+    let out_faint = render_timeline_bars(&faint, vp, &legible_theme, &shaper).unwrap();
+    let faint_lbl = out_faint
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "125" && t.weight == 500 => Some(t),
+            _ => None,
+        })
+        .expect("expected faint forecast label");
+    let faint_tick = out_faint
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "FY24E" => Some(t),
+            _ => None,
+        })
+        .expect("expected faint FY24E category tick");
+    assert_eq!(faint_lbl.color, legible_theme.label_color);
+    assert_eq!(faint_tick.color, legible_theme.label_color);
 }

@@ -625,6 +625,7 @@ fn stacked_timeline_bars_scenario_5_explicit_ylim_clipping_top_pad_and_missing_g
     mark_clip.marks = vec![ChartMark::ReferenceLine(ReferenceLineMark {
         value: 90.0,
         label: Some("High".to_owned()),
+        label_placement: None,
         color: None,
         line_style: None,
     })];
@@ -787,6 +788,7 @@ fn stacked_timeline_bars_scenario_6_marks_domain_expansion_and_collision_prefixe
             ChartMark::ReferenceLine(ReferenceLineMark {
                 value: 200.0,
                 label: Some("Plan".to_owned()),
+                label_placement: None,
                 color: None,
                 line_style: Some(StrokeStyle::Dashed),
             }),
@@ -824,17 +826,18 @@ fn stacked_timeline_bars_scenario_6_marks_domain_expansion_and_collision_prefixe
         "expected auto-domain expanded to >= 200, got {max_tick}"
     );
 
-    // Callout leader must not intersect the `"60"` total label AABB.
-    let (leader_start, leader_end) =
-        clipped_children_for_plot(&out_marks.scene.primitives, out_marks.scene.plot_box)
-            .iter()
-            .find_map(|p| match p {
-                ChartPrimitive::Line { start, end, stroke } if stroke.color == callout_color => {
-                    Some((*start, *end))
-                }
-                _ => None,
-            })
-            .expect("expected callout leader line");
+    // Callout leader (unclipped) must not intersect the `"60"` total label AABB.
+    let (leader_start, leader_end) = out_marks
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Line { start, end, stroke } if stroke.color == callout_color => {
+                Some((*start, *end))
+            }
+            _ => None,
+        })
+        .expect("expected callout leader line");
     let total_60 = out_marks
         .scene
         .primitives
@@ -908,6 +911,7 @@ fn stacked_timeline_bars_scenario_6_marks_domain_expansion_and_collision_prefixe
         marks: vec![ChartMark::ReferenceLine(ReferenceLineMark {
             value: 50.0,
             label: Some("Midpoint Barrier".to_owned()),
+            label_placement: None,
             color: None,
             line_style: Some(StrokeStyle::Dashed),
         })],
@@ -997,6 +1001,7 @@ fn stacked_timeline_bars_scenario_6_marks_domain_expansion_and_collision_prefixe
                 ChartMark::ReferenceLine(ReferenceLineMark {
                     value: 50.0 + f64::from(i) * 0.1,
                     label: Some(format!("Very Long Overlapping Target {i}")),
+                    label_placement: None,
                     color: None,
                     line_style: None,
                 })
@@ -1322,5 +1327,76 @@ fn stacked_timeline_bars_skips_absorbed_and_quantized_zero_height_segments_witho
             .filter(|p| matches!(p, ChartPrimitive::Line { .. }))
             .count(),
         0
+    );
+}
+
+#[test]
+fn polish_scenario_2_stacked_timeline_bars_zero_boundary_and_normal_parity() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+
+    let all_neg = StackedTimelineBarsInput {
+        categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
+        series: vec![
+            BarSeriesInput {
+                name: "A".to_owned(),
+                values: vec![-60.0, -30.0, 0.0],
+                color: None,
+            },
+            BarSeriesInput {
+                name: "B".to_owned(),
+                values: vec![-40.0, -20.0, 0.0],
+                color: None,
+            },
+        ],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: None,
+        show_totals: true,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+    let out_neg = render_stacked_timeline_bars(
+        &all_neg,
+        ChartViewport::new(pt(240.0), pt(150.0)).unwrap(),
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert!(
+        out_neg
+            .diagnostics
+            .iter()
+            .all(|d| d.code != DiagnosticCode::ChartLabelCollision),
+        "all-non-positive stackedTimelineBars collided: {:?}",
+        out_neg.diagnostics
+    );
+
+    // Normal positive auto-domain preserves exact plot_box parity (top_pad = bottom_pad = 0pt).
+    let pos = StackedTimelineBarsInput {
+        series: vec![BarSeriesInput {
+            name: "A".to_owned(),
+            values: vec![30.0, 60.0, 90.0],
+            color: None,
+        }],
+        ..all_neg
+    };
+    let pos_hidden = StackedTimelineBarsInput {
+        show_totals: false,
+        ..pos.clone()
+    };
+    let vp_std = ChartViewport::new(pt(400.0), pt(240.0)).unwrap();
+    assert_eq!(
+        render_stacked_timeline_bars(&pos, vp_std, &theme, &shaper)
+            .unwrap()
+            .scene
+            .plot_box,
+        render_stacked_timeline_bars(&pos_hidden, vp_std, &theme, &shaper)
+            .unwrap()
+            .scene
+            .plot_box
     );
 }

@@ -1069,3 +1069,169 @@ fn c04_scenario_3_football_field_scoped_theme_binding_and_missing_chart_theme() 
         Some("pages[0].root.children[1].node.child")
     );
 }
+
+#[test]
+fn c05_pass2_binds_band_point_marker_and_label_placement_under_scoped_themes() {
+    use crate::charts::{
+        BandSpan, ChartMark, ChartMarkerShape, ChartRenderSpec, MarkLabelPlacement,
+    };
+    use crate::spec::StrokeStyle;
+
+    let fonts = default_latin_fonts();
+    let mut doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "root": {
+                "type": "stack",
+                "children": [
+                    {
+                        "node": {
+                            "type": "chart",
+                            "spec": {
+                                "type": "timelineBars",
+                                "categories": ["Q1", "Q2", "Q3"],
+                                "values": [10.0, 20.0, 30.0],
+                                "marks": [
+                                    {
+                                        "type": "referenceLine",
+                                        "value": 25.0,
+                                        "label": "Plan",
+                                        "labelPlacement": "legend",
+                                        "color": "lightOnly"
+                                    },
+                                    {
+                                        "type": "band",
+                                        "span": { "type": "value", "start": 10.0, "end": 25.0 },
+                                        "label": "Target",
+                                        "labelPlacement": "inline",
+                                        "color": "lightOnly",
+                                        "opacity": 0.2,
+                                        "edgeStyle": "dashed"
+                                    },
+                                    {
+                                        "type": "pointMarker",
+                                        "categoryIndex": 1,
+                                        "value": 22.0,
+                                        "shape": "square",
+                                        "label": "Actual",
+                                        "labelPlacement": "legend",
+                                        "color": "#11223380"
+                                    }
+                                ]
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "theme": "dark",
+                            "child": {
+                                "type": "chart",
+                                "spec": {
+                                    "type": "timelineBars",
+                                    "categories": ["Q1", "Q2"],
+                                    "values": [10.0, 20.0],
+                                    "marks": [
+                                        {
+                                            "type": "band",
+                                            "span": { "type": "category", "startIndex": 0, "endIndex": 1 },
+                                            "color": "darkOnly"
+                                        },
+                                        {
+                                            "type": "pointMarker",
+                                            "categoryIndex": 0,
+                                            "value": 15.0,
+                                            "color": "darkOnly"
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    }
+                ]
+            }
+        }
+    ]));
+    let chart_theme = |series_tok: &str| {
+        json!({
+            "fontRole": "sans",
+            "series": ["accent", series_tok],
+            "actualColor": "accent",
+            "forecastColor": "#93c5fd",
+            "positiveColor": "#166534",
+            "negativeColor": "#991b1b",
+            "mutedBarColor": "#a1a1a1",
+            "axisColor": "border",
+            "gridColor": "border",
+            "labelColor": "ink",
+            "mutedLabelColor": "#64748b",
+            "forecastZoneFill": "#f1f5f9",
+            "legendCardFill": "#ffffff",
+            "legendCardBorder": "border",
+            "calloutFill": "bg",
+            "referenceLineColor": "#64748b",
+            "markerHaloColor": "#ffffff",
+            "compactThresholds": { "narrowWidth": 300.0, "shortHeight": 190.0 },
+            "minPlotSize": { "width": 80.0, "height": 50.0 },
+            "typography": {
+                "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+                "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+            }
+        })
+    };
+    doc["themes"]["light"]["chart"] = chart_theme("lightOnly");
+    doc["themes"]["dark"]["chart"] = chart_theme("darkOnly");
+
+    let validated =
+        crate::compiler::ingest::ingest_json(&serde_json::to_string(&doc).unwrap()).unwrap();
+    let images = crate::images::ImageAssets::new();
+    let bound = crate::compiler::bind::bind_document(&validated, &fonts, &images).unwrap();
+
+    let BoundNode::Chart(light_chart) = &bound.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected light chart");
+    };
+    let ChartRenderSpec::TimelineBars(ref ltb) = light_chart.spec else {
+        panic!("expected timelineBars");
+    };
+    assert!(matches!(
+        &ltb.marks[0],
+        ChartMark::ReferenceLine(rl)
+            if rl.label_placement == Some(MarkLabelPlacement::Legend)
+                && rl.color == Some(rgba(0xe5, 0xe7, 0xeb, 0xff))
+    ));
+    assert!(matches!(
+        &ltb.marks[1],
+        ChartMark::Band(b)
+            if b.span == BandSpan::Value { start: 10.0, end: 25.0 }
+                && b.label_placement == Some(MarkLabelPlacement::Inline)
+                && b.color == Some(rgba(0xe5, 0xe7, 0xeb, 0xff))
+                && b.opacity == Some(0.2)
+                && b.edge_style == Some(StrokeStyle::Dashed)
+    ));
+    assert!(matches!(
+        &ltb.marks[2],
+        ChartMark::PointMarker(pm)
+            if pm.category_index == 1
+                && pm.value == 22.0
+                && pm.shape == Some(ChartMarkerShape::Square)
+                && pm.label_placement == Some(MarkLabelPlacement::Legend)
+                && pm.color == Some(rgba(0x11, 0x22, 0x33, 0x80))
+    ));
+
+    let BoundNode::Chart(dark_chart) = &bound.node(NodeId::new(3)).unwrap().kind else {
+        panic!("expected dark chart");
+    };
+    let ChartRenderSpec::TimelineBars(ref dtb) = dark_chart.spec else {
+        panic!("expected timelineBars");
+    };
+    assert!(matches!(
+        &dtb.marks[0],
+        ChartMark::Band(b)
+            if b.span == BandSpan::Category { start_index: 0, end_index: 1 }
+                && b.color == Some(rgba(0x22, 0xc5, 0x5e, 0xff))
+    ));
+    assert!(matches!(
+        &dtb.marks[1],
+        ChartMark::PointMarker(pm) if pm.color == Some(rgba(0x22, 0xc5, 0x5e, 0xff))
+    ));
+}

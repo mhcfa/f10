@@ -1,0 +1,327 @@
+//! Pass 1 validation for horizontal chart presets (`horizontalBars`, `groupedHorizontalBars`,
+//! and `footballField`).
+
+use super::common::{
+    AutoDomainInputs, check_formatted_value, validate_auto_domain_with_mark_attribution,
+    validate_categories_list, validate_category_index, validate_explicit_lim, validate_finite_f64,
+    validate_grouped_bar_prefix, validate_legend_ncol, validate_non_blank_text,
+    validate_optional_color_spec, validate_optional_non_blank_text, validate_optional_value_fmt,
+    validate_single_series_value_fmt, validate_single_series_values,
+    validate_zero_anchored_bar_limits,
+};
+use super::marks::{collect_validated_mark_values, validate_chart_marks};
+use super::{
+    ValidatedFootballField, ValidatedFootballFieldRange, ValidatedGroupedHorizontalBars,
+    ValidatedHorizontalBars,
+};
+use crate::charts::ValueDomainMode;
+use crate::charts::bars::ValueLabelHeadroom;
+use crate::compiler::ingest::validate::ActiveTheme;
+use crate::error::F10Error;
+use crate::spec::{FootballFieldSpec, GroupedHorizontalBarsSpec, HorizontalBarsSpec};
+
+pub(super) fn validate_horizontal_bars(
+    spec: &HorizontalBarsSpec,
+    spec_path: &str,
+    active_theme: ActiveTheme<'_>,
+) -> Result<ValidatedHorizontalBars, F10Error> {
+    validate_categories_list(&spec.categories, "horizontalBars", spec_path)?;
+
+    let values_path = format!("{spec_path}.values");
+    let values = validate_single_series_values(
+        &spec.values,
+        spec.categories.len(),
+        "horizontalBars",
+        &values_path,
+    )?;
+
+    let highlight_index = validate_category_index(
+        spec.highlight_index,
+        spec.categories.len(),
+        "highlightIndex",
+        spec_path,
+    )?;
+
+    let bar_color = validate_optional_color_spec(
+        spec.bar_color.as_deref(),
+        active_theme,
+        spec_path,
+        "barColor",
+    )?;
+    let highlight_color = validate_optional_color_spec(
+        spec.highlight_color.as_deref(),
+        active_theme,
+        spec_path,
+        "highlightColor",
+    )?;
+
+    let bar_label = validate_optional_non_blank_text(
+        spec.bar_label.as_deref(),
+        "barLabel",
+        &format!("{spec_path}.barLabel"),
+    )?;
+    let highlight_label = validate_optional_non_blank_text(
+        spec.highlight_label.as_deref(),
+        "highlightLabel",
+        &format!("{spec_path}.highlightLabel"),
+    )?;
+    let axis_label = validate_optional_non_blank_text(
+        spec.axis_label.as_deref(),
+        "axisLabel",
+        &format!("{spec_path}.axisLabel"),
+    )?;
+
+    let value_fmt = validate_single_series_value_fmt(
+        spec.value_fmt.as_deref(),
+        &values,
+        &values_path,
+        spec_path,
+    )?;
+
+    let marks = validate_chart_marks(
+        &spec.marks,
+        spec.categories.len(),
+        "categories",
+        spec_path,
+        active_theme,
+    )?;
+    let mark_values = collect_validated_mark_values(&marks);
+
+    let x_lim = validate_zero_anchored_bar_limits(
+        spec.x_lim,
+        "xLim",
+        AutoDomainInputs {
+            domain_values: &values,
+            mark_values: &mark_values,
+            value_fmt: value_fmt.as_ref(),
+            data_path: &values_path,
+            spec_path,
+        },
+        ValueLabelHeadroom::Disabled,
+        "values",
+    )?;
+
+    let legend_ncol = validate_legend_ncol(spec.legend_ncol, spec_path)?;
+
+    Ok(ValidatedHorizontalBars {
+        categories: spec.categories.clone(),
+        values,
+        highlight_index,
+        bar_color,
+        highlight_color,
+        bar_label,
+        highlight_label,
+        axis_label,
+        value_fmt,
+        x_lim,
+        show_values: spec.show_values,
+        legend_loc: spec.legend_loc,
+        legend_ncol,
+        marks,
+    })
+}
+
+pub(super) fn validate_grouped_horizontal_bars(
+    spec: &GroupedHorizontalBarsSpec,
+    spec_path: &str,
+    active_theme: ActiveTheme<'_>,
+) -> Result<ValidatedGroupedHorizontalBars, F10Error> {
+    let prefix = validate_grouped_bar_prefix(
+        "groupedHorizontalBars",
+        &spec.categories,
+        &spec.series,
+        spec.axis_label.as_deref(),
+        spec.value_fmt.as_deref(),
+        spec_path,
+        active_theme,
+    )?;
+    let marks = validate_chart_marks(
+        &spec.marks,
+        spec.categories.len(),
+        "categories",
+        spec_path,
+        active_theme,
+    )?;
+    let mark_values = collect_validated_mark_values(&marks);
+    let x_lim = validate_zero_anchored_bar_limits(
+        spec.x_lim,
+        "xLim",
+        AutoDomainInputs {
+            domain_values: &prefix.domain_values,
+            mark_values: &mark_values,
+            value_fmt: prefix.value_fmt.as_ref(),
+            data_path: &prefix.series_path,
+            spec_path,
+        },
+        ValueLabelHeadroom::Disabled,
+        "series",
+    )?;
+    let legend_ncol = validate_legend_ncol(spec.legend_ncol, spec_path)?;
+
+    Ok(ValidatedGroupedHorizontalBars {
+        categories: spec.categories.clone(),
+        series: prefix.series,
+        axis_label: prefix.axis_label,
+        value_fmt: prefix.value_fmt,
+        x_lim,
+        show_values: spec.show_values,
+        legend_loc: spec.legend_loc,
+        legend_ncol,
+        marks,
+    })
+}
+
+pub(super) fn validate_football_field(
+    spec: &FootballFieldSpec,
+    spec_path: &str,
+    active_theme: ActiveTheme<'_>,
+) -> Result<ValidatedFootballField, F10Error> {
+    let ranges_path = format!("{spec_path}.ranges");
+    if spec.ranges.is_empty() {
+        return Err(F10Error::InvalidChart {
+            ast_path: ranges_path,
+            reason: "footballField `ranges` must not be empty".to_owned(),
+        });
+    }
+
+    let mut validated_ranges = Vec::with_capacity(spec.ranges.len());
+    let mut domain_values = Vec::with_capacity(spec.ranges.len().saturating_mul(2));
+    for (idx, range) in spec.ranges.iter().enumerate() {
+        let range_path = format!("{ranges_path}[{idx}]");
+        validate_non_blank_text(&range.label, "range label", &format!("{range_path}.label"))?;
+        let low = validate_finite_f64(range.low, &format!("{range_path}.low"))?;
+        let high = validate_finite_f64(range.high, &format!("{range_path}.high"))?;
+        if low > high {
+            return Err(F10Error::InvalidChart {
+                ast_path: range_path,
+                reason: format!(
+                    "footballField `ranges[{idx}].low` ({low}) must be <= `high` ({high})"
+                ),
+            });
+        }
+        let midpoint = match range.midpoint {
+            Some(raw_mid) => {
+                let mid_path = format!("{range_path}.midpoint");
+                let mid = validate_finite_f64(raw_mid, &mid_path)?;
+                if mid < low || mid > high {
+                    return Err(F10Error::InvalidChart {
+                        ast_path: mid_path,
+                        reason: format!(
+                            "footballField `ranges[{idx}].midpoint` ({mid}) must lie within [{low}, {high}]"
+                        ),
+                    });
+                }
+                Some(mid)
+            }
+            None => None,
+        };
+        let color = validate_optional_color_spec(
+            range.color.as_deref(),
+            active_theme,
+            &range_path,
+            "color",
+        )?;
+        domain_values.push(low);
+        domain_values.push(high);
+        validated_ranges.push(ValidatedFootballFieldRange {
+            label: range.label.clone(),
+            low,
+            high,
+            midpoint,
+            color,
+        });
+    }
+
+    let bar_color = validate_optional_color_spec(
+        spec.bar_color.as_deref(),
+        active_theme,
+        spec_path,
+        "barColor",
+    )?;
+    let midpoint_color = validate_optional_color_spec(
+        spec.midpoint_color.as_deref(),
+        active_theme,
+        spec_path,
+        "midpointColor",
+    )?;
+    let range_label = validate_optional_non_blank_text(
+        spec.range_label.as_deref(),
+        "rangeLabel",
+        &format!("{spec_path}.rangeLabel"),
+    )?;
+    let midpoint_label = validate_optional_non_blank_text(
+        spec.midpoint_label.as_deref(),
+        "midpointLabel",
+        &format!("{spec_path}.midpointLabel"),
+    )?;
+    let axis_label = validate_optional_non_blank_text(
+        spec.axis_label.as_deref(),
+        "axisLabel",
+        &format!("{spec_path}.axisLabel"),
+    )?;
+
+    let value_fmt = validate_optional_value_fmt(spec.value_fmt.as_deref(), spec_path, |parsed| {
+        for (idx, range) in validated_ranges.iter().enumerate() {
+            check_formatted_value(parsed.format(range.low), || {
+                format!("{ranges_path}[{idx}].low")
+            })?;
+            check_formatted_value(parsed.format(range.high), || {
+                format!("{ranges_path}[{idx}].high")
+            })?;
+        }
+        Ok(())
+    })?;
+
+    let marks = validate_chart_marks(
+        &spec.marks,
+        validated_ranges.len(),
+        "ranges",
+        spec_path,
+        active_theme,
+    )?;
+    let mark_values = collect_validated_mark_values(&marks);
+    let effective_domain_mode = spec.domain_mode.unwrap_or(ValueDomainMode::AutoFit);
+
+    let x_lim = match spec.x_lim {
+        Some(lim) => Some(validate_explicit_lim(
+            lim,
+            "xLim",
+            &domain_values,
+            effective_domain_mode,
+            value_fmt.as_ref(),
+            spec_path,
+        )?),
+        None => {
+            validate_auto_domain_with_mark_attribution(
+                AutoDomainInputs {
+                    domain_values: &domain_values,
+                    mark_values: &mark_values,
+                    value_fmt: value_fmt.as_ref(),
+                    data_path: &ranges_path,
+                    spec_path,
+                },
+                &[],
+                effective_domain_mode,
+            )?;
+            None
+        }
+    };
+
+    let legend_ncol = validate_legend_ncol(spec.legend_ncol, spec_path)?;
+
+    Ok(ValidatedFootballField {
+        ranges: validated_ranges,
+        bar_color,
+        midpoint_color,
+        range_label,
+        midpoint_label,
+        axis_label,
+        value_fmt,
+        x_lim,
+        domain_mode: spec.domain_mode,
+        show_values: spec.show_values,
+        legend_loc: spec.legend_loc,
+        legend_ncol,
+        marks,
+    })
+}

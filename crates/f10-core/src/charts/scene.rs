@@ -7,8 +7,25 @@ pub use crate::spec::ChartMarkerShape;
 use crate::spec::{Rgba, StrokeStyle};
 use crate::text::MeasuredText;
 
-/// Half-arm thickness ratio relative to radius for `ChartMarkerShape::Plus`.
-const PLUS_HALF_ARM_RATIO: f64 = 1.0 / 3.0;
+/// Half-arm thickness ratio relative to unscaled radius for `ChartMarkerShape::Plus`.
+const PLUS_HALF_ARM_RATIO: f64 = 0.42;
+const SQUARE_OPTICAL_SCALE: f64 = 0.90;
+const POINTED_OPTICAL_SCALE: f64 = 1.15;
+
+/// Maximum optical scale multiplier across all `ChartMarkerShape` variants.
+pub(crate) const MAX_MARKER_OPTICAL_SCALE: f64 = POINTED_OPTICAL_SCALE;
+
+/// Returns the optically area-balanced half-extent for `shape` at nominal `radius`.
+pub(crate) fn marker_optical_half_extent(shape: ChartMarkerShape, radius: f64) -> f64 {
+    match shape {
+        ChartMarkerShape::Circle => radius,
+        ChartMarkerShape::Square => radius * SQUARE_OPTICAL_SCALE,
+        ChartMarkerShape::Diamond
+        | ChartMarkerShape::TriangleUp
+        | ChartMarkerShape::TriangleDown
+        | ChartMarkerShape::Plus => radius * POINTED_OPTICAL_SCALE,
+    }
+}
 
 /// Structured fail-fast error returned on invalid programmatic chart inputs or themes.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -279,6 +296,7 @@ pub fn marker_primitive(
     let cx = f64::from(center.x.get());
     let cy = f64::from(center.y.get());
     let r = f64::from(radius.get());
+    let ext = marker_optical_half_extent(shape, r);
 
     match shape {
         ChartMarkerShape::Circle => Ok(ChartPrimitive::Circle {
@@ -288,10 +306,10 @@ pub fn marker_primitive(
             stroke,
         }),
         ChartMarkerShape::Square => {
-            let side = pt_non_neg_from_f64("marker.side", 2.0 * r)?;
+            let side = pt_non_neg_from_f64("marker.side", 2.0 * ext)?;
             let rect = Rect::new(
-                pt_from_f64("marker.x", cx - r)?,
-                pt_from_f64("marker.y", cy - r)?,
+                pt_from_f64("marker.x", cx - ext)?,
+                pt_from_f64("marker.y", cy - ext)?,
                 side,
                 side,
             )?;
@@ -304,10 +322,10 @@ pub fn marker_primitive(
         }
         ChartMarkerShape::Diamond => {
             let points = vec![
-                point_from_f64("marker", cx, cy - r)?,
-                point_from_f64("marker", cx + r, cy)?,
-                point_from_f64("marker", cx, cy + r)?,
-                point_from_f64("marker", cx - r, cy)?,
+                point_from_f64("marker", cx, cy - ext)?,
+                point_from_f64("marker", cx + ext, cy)?,
+                point_from_f64("marker", cx, cy + ext)?,
+                point_from_f64("marker", cx - ext, cy)?,
             ];
             Ok(ChartPrimitive::Polygon {
                 points,
@@ -316,10 +334,10 @@ pub fn marker_primitive(
             })
         }
         ChartMarkerShape::TriangleUp => {
-            let dx = r * 3.0_f64.sqrt() * 0.5;
-            let dy_base = r * 0.5;
+            let dx = ext * 3.0_f64.sqrt() * 0.5;
+            let dy_base = ext * 0.5;
             let points = vec![
-                point_from_f64("marker", cx, cy - r)?,
+                point_from_f64("marker", cx, cy - ext)?,
                 point_from_f64("marker", cx + dx, cy + dy_base)?,
                 point_from_f64("marker", cx - dx, cy + dy_base)?,
             ];
@@ -330,10 +348,10 @@ pub fn marker_primitive(
             })
         }
         ChartMarkerShape::TriangleDown => {
-            let dx = r * 3.0_f64.sqrt() * 0.5;
-            let dy_base = r * 0.5;
+            let dx = ext * 3.0_f64.sqrt() * 0.5;
+            let dy_base = ext * 0.5;
             let points = vec![
-                point_from_f64("marker", cx, cy + r)?,
+                point_from_f64("marker", cx, cy + ext)?,
                 point_from_f64("marker", cx - dx, cy - dy_base)?,
                 point_from_f64("marker", cx + dx, cy - dy_base)?,
             ];
@@ -346,17 +364,17 @@ pub fn marker_primitive(
         ChartMarkerShape::Plus => {
             let t = r * PLUS_HALF_ARM_RATIO;
             let points = vec![
-                point_from_f64("marker", cx - t, cy - r)?,
-                point_from_f64("marker", cx + t, cy - r)?,
+                point_from_f64("marker", cx - t, cy - ext)?,
+                point_from_f64("marker", cx + t, cy - ext)?,
                 point_from_f64("marker", cx + t, cy - t)?,
-                point_from_f64("marker", cx + r, cy - t)?,
-                point_from_f64("marker", cx + r, cy + t)?,
+                point_from_f64("marker", cx + ext, cy - t)?,
+                point_from_f64("marker", cx + ext, cy + t)?,
                 point_from_f64("marker", cx + t, cy + t)?,
-                point_from_f64("marker", cx + t, cy + r)?,
-                point_from_f64("marker", cx - t, cy + r)?,
+                point_from_f64("marker", cx + t, cy + ext)?,
+                point_from_f64("marker", cx - t, cy + ext)?,
                 point_from_f64("marker", cx - t, cy + t)?,
-                point_from_f64("marker", cx - r, cy + t)?,
-                point_from_f64("marker", cx - r, cy - t)?,
+                point_from_f64("marker", cx - ext, cy + t)?,
+                point_from_f64("marker", cx - ext, cy - t)?,
                 point_from_f64("marker", cx - t, cy - t)?,
             ];
             Ok(ChartPrimitive::Polygon {
@@ -506,6 +524,7 @@ mod tests {
 
         let square =
             marker_primitive(ChartMarkerShape::Square, center, radius, INK, stroke).unwrap();
+        let sq_ext = 4.0_f64 * 0.90;
         assert!(matches!(
             square,
             ChartPrimitive::Rect {
@@ -513,10 +532,10 @@ mod tests {
                 radius: r,
                 fill: Some(INK),
                 stroke: s,
-            } if rect.x() == pt(46.0)
-                && rect.y() == pt(56.0)
-                && rect.width() == pt(8.0)
-                && rect.height() == pt(8.0)
+            } if rect.x() == pt((50.0 - sq_ext) as f32)
+                && rect.y() == pt((60.0 - sq_ext) as f32)
+                && rect.width() == pt((2.0 * sq_ext) as f32)
+                && rect.height() == pt((2.0 * sq_ext) as f32)
                 && r == Pt::ZERO
                 && s == stroke
         ));
@@ -529,8 +548,39 @@ mod tests {
             marker_primitive(ChartMarkerShape::TriangleDown, center, radius, INK, stroke).unwrap();
         let plus = marker_primitive(ChartMarkerShape::Plus, center, radius, INK, stroke).unwrap();
 
+        let pointed_ext = 4.0_f64 * 1.15;
         match &diamond {
-            ChartPrimitive::Polygon { points, .. } => assert_eq!(points.len(), 4),
+            ChartPrimitive::Polygon { points, .. } => {
+                assert_eq!(points.len(), 4);
+                assert_eq!(
+                    points[0],
+                    Point {
+                        x: pt(50.0),
+                        y: pt((60.0 - pointed_ext) as f32)
+                    }
+                );
+                assert_eq!(
+                    points[1],
+                    Point {
+                        x: pt((50.0 + pointed_ext) as f32),
+                        y: pt(60.0)
+                    }
+                );
+                assert_eq!(
+                    points[2],
+                    Point {
+                        x: pt(50.0),
+                        y: pt((60.0 + pointed_ext) as f32)
+                    }
+                );
+                assert_eq!(
+                    points[3],
+                    Point {
+                        x: pt((50.0 - pointed_ext) as f32),
+                        y: pt(60.0)
+                    }
+                );
+            }
             other => panic!("expected Polygon for Diamond, got {other:?}"),
         }
         match &tri_up {
@@ -540,7 +590,7 @@ mod tests {
                     points[0],
                     Point {
                         x: pt(50.0),
-                        y: pt(56.0)
+                        y: pt((60.0 - pointed_ext) as f32)
                     }
                 );
             }
@@ -553,14 +603,31 @@ mod tests {
                     points[0],
                     Point {
                         x: pt(50.0),
-                        y: pt(64.0)
+                        y: pt((60.0 + pointed_ext) as f32)
                     }
                 );
             }
             other => panic!("expected Polygon for TriangleDown, got {other:?}"),
         }
         match &plus {
-            ChartPrimitive::Polygon { points, .. } => assert_eq!(points.len(), 12),
+            ChartPrimitive::Polygon { points, .. } => {
+                assert_eq!(points.len(), 12);
+                let half_arm = 4.0_f64 * 0.42;
+                assert_eq!(
+                    points[0],
+                    Point {
+                        x: pt((50.0 - half_arm) as f32),
+                        y: pt((60.0 - pointed_ext) as f32),
+                    }
+                );
+                assert_eq!(
+                    points[3],
+                    Point {
+                        x: pt((50.0 + pointed_ext) as f32),
+                        y: pt((60.0 - half_arm) as f32),
+                    }
+                );
+            }
             other => panic!("expected Polygon for Plus, got {other:?}"),
         }
 

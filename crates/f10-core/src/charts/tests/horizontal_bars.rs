@@ -151,7 +151,7 @@ fn c03_scenario_4_horizontal_bars_geometry_highlight_colors_and_explicit_legends
             _ => None,
         })
         .expect("expected 60 value label");
-    assert_eq!(hl_val_lbl.weight, 500);
+    assert_eq!(hl_val_lbl.weight, 600);
 
     // 3. Custom barColor / highlightColor override defaults.
     let custom_bar = rgb(120, 130, 140);
@@ -307,10 +307,12 @@ fn c03_scenario_5_horizontal_bars_font_measurer_pads_no_headroom_negatives_and_z
             axis_label: None,
             value_fmt: pos.value_fmt.clone(),
             forecast_start: None,
+            forecast_tick_color: None,
             legend_entries: Vec::new(),
             legend_loc: None,
             legend_ncol: None,
             top_pad: Pt::ZERO,
+            bottom_pad: Pt::ZERO,
             right_pad: expected_right_pad,
             left_pad: Pt::ZERO,
         },
@@ -392,10 +394,12 @@ fn c03_scenario_5_horizontal_bars_font_measurer_pads_no_headroom_negatives_and_z
             axis_label: None,
             value_fmt: all_neg.value_fmt.clone(),
             forecast_start: None,
+            forecast_tick_color: None,
             legend_entries: Vec::new(),
             legend_loc: None,
             legend_ncol: None,
             top_pad: Pt::ZERO,
+            bottom_pad: Pt::ZERO,
             right_pad: Pt::ZERO,
             left_pad: expected_neg_left,
         },
@@ -472,6 +476,7 @@ fn c03_scenario_7_horizontal_bars_xlim_clipping_too_small_glyph_parity_and_error
     exact.marks = vec![ChartMark::ReferenceLine(ReferenceLineMark {
         value: 100.0,
         label: None,
+        label_placement: None,
         color: None,
         line_style: None,
     })];
@@ -733,4 +738,68 @@ fn c03_scenario_7_horizontal_bars_xlim_clipping_too_small_glyph_parity_and_error
         render_horizontal_bars(&bad_mark, vp, &theme, &shaper),
         Err(ChartError::InvalidInput { field: "marks", .. })
     ));
+}
+
+#[test]
+fn polish_scenario_5_highlighted_bar_label_weight_600_measured_and_emitted() {
+    use std::cell::RefCell;
+
+    struct WeightSpy<'a> {
+        inner: &'a dyn FontMeasurer,
+        calls: RefCell<Vec<(String, u16, bool)>>,
+    }
+    impl FontMeasurer for WeightSpy<'_> {
+        fn measure_text(
+            &self,
+            text: &str,
+            style: &TextMeasureStyle<'_>,
+        ) -> crate::text::MeasuredText {
+            self.calls
+                .borrow_mut()
+                .push((text.to_owned(), style.weight, style.tnum));
+            self.inner.measure_text(text, style)
+        }
+        fn cap_height_pt(&self, style: &TextMeasureStyle<'_>) -> Pt {
+            self.inner.cap_height_pt(style)
+        }
+    }
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let mut spec = base_horizontal_bars(&["Peer A", "Focus", "Peer B"], vec![20.0, 85.0, 40.0]);
+    spec.highlight_index = Some(1);
+    spec.value_fmt = Some(ValueFormatSpec::parse("{:.0f}").unwrap());
+
+    let spy = WeightSpy {
+        inner: &shaper,
+        calls: RefCell::new(Vec::new()),
+    };
+    let out = render_horizontal_bars(
+        &spec,
+        ChartViewport::new(pt(400.0), pt(220.0)).unwrap(),
+        &theme,
+        &spy,
+    )
+    .unwrap();
+    assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
+
+    let calls = spy.calls.borrow();
+    assert!(calls.contains(&("20".to_owned(), 500, true)));
+    assert!(calls.contains(&("85".to_owned(), 600, true)));
+    assert!(calls.contains(&("40".to_owned(), 500, true)));
+    assert!(!calls.contains(&("85".to_owned(), 500, true)));
+
+    for (txt, expected_w) in [("20", 500), ("85", 600), ("40", 500)] {
+        let emitted = out
+            .scene
+            .primitives
+            .iter()
+            .find_map(|p| match p {
+                ChartPrimitive::Text(t) if t.content == txt && t.tnum && t.weight >= 500 => Some(t),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing emitted `{txt}` label"));
+        assert_eq!(emitted.weight, expected_w);
+    }
 }

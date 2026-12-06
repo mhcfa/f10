@@ -1,0 +1,218 @@
+//! Shared overlay mark placement helpers (anchor resolution, obstacle collection, and inline label scoring).
+
+use std::cmp::Ordering;
+
+use crate::charts::cartesian::{CartesianPlotContext, ChartOrientation};
+use crate::charts::marks::geom::{Aabb, SeriesObstacles};
+use crate::charts::marks::scoring::{LabelSlotScore, emit_label_backdrop, score_label_slot};
+use crate::charts::marks::{MarkLabelPlacement, OverlayMarksOutcome};
+use crate::charts::scales::normalize_f64_zero;
+use crate::charts::scene::{
+    ChartClipState, ChartError, ChartPrimitive, ChartText, ChartTextAnchor, ChartTextBaseline,
+    TextBoxMetrics, chart_text_aabb,
+};
+use crate::geometry::{Point, Pt, Rect};
+use crate::spec::Rgba;
+use crate::text::TextMeasureStyle;
+
+pub(super) const MARK_LABEL_EDGE_INSET_PT: f64 = 4.0;
+const MARK_LABEL_GAP_REGULAR_PT: f64 = 3.0;
+const MARK_LABEL_GAP_COMPACT_PT: f64 = 2.5;
+const MARK_LABEL_WEIGHT: u16 = 500;
+
+pub(super) const fn mark_label_gap_pt(is_compact: bool) -> f64 {
+    if is_compact {
+        MARK_LABEL_GAP_COMPACT_PT
+    } else {
+        MARK_LABEL_GAP_REGULAR_PT
+    }
+}
+
+pub(super) fn inline_label(
+    label: Option<&str>,
+    placement: Option<MarkLabelPlacement>,
+) -> Option<&str> {
+    let text = label?;
+    match placement.unwrap_or(MarkLabelPlacement::Inline) {
+        MarkLabelPlacement::Inline => Some(text),
+        MarkLabelPlacement::Legend => None,
+    }
+}
+
+/// Collects static hard obstacles (`legend_card_box`, `external_legend_boxes`,
+/// `frame_label_boxes`, and `primary_label_boxes`) in canonical placement order.
+pub(crate) fn collect_hard_obstacles(
+    ctx: &CartesianPlotContext<'_>,
+    primary_label_boxes: &[Rect],
+    extra_capacity: usize,
+) -> Vec<Aabb> {
+    let mut hard_obstacles = Vec::with_capacity(
+        usize::from(ctx.legend_card_box.is_some())
+            + ctx.external_legend_boxes.len()
+            + ctx.frame_label_boxes.len()
+            + primary_label_boxes.len()
+            + extra_capacity,
+    );
+    if let Some(card) = ctx.legend_card_box {
+        hard_obstacles.push(Aabb::from_rect(card));
+    }
+    hard_obstacles.extend(
+        ctx.external_legend_boxes
+            .iter()
+            .copied()
+            .map(Aabb::from_rect),
+    );
+    hard_obstacles.extend(ctx.frame_label_boxes.iter().copied().map(Aabb::from_rect));
+    hard_obstacles.extend(primary_label_boxes.iter().copied().map(Aabb::from_rect));
+    hard_obstacles
+}
+
+/// Resolves an overlay mark's `(x, y)` anchor in plot coordinates, updating `outcome.clip_state`
+/// and returning `Ok(None)` when `raw_value` falls outside the active value-axis domain.
+pub(super) fn resolve_mark_anchor(
+    ctx: &CartesianPlotContext<'_>,
+    mark_kind: &str,
+    category_index: usize,
+    raw_value: f64,
+    outcome: &mut OverlayMarksOutcome,
+) -> Result<Option<(Pt, Pt)>, ChartError> {
+    let (d_min, d_max) = ctx.value_scale.domain();
+    let val = normalize_f64_zero(raw_value);
+    if val < d_min || val > d_max {
+        outcome.clip_state = ChartClipState::Clipped;
+        return Ok(None);
+    }
+    let cat_pos_pt =
+        ctx.category_scale
+            .center(category_index)
+            .ok_or_else(|| ChartError::InvalidInput {
+                field: "marks",
+                message: format!(
+                    "{mark_kind} category_index {category_index} out of band scale bounds"
+                ),
+            })?;
+    let val_pos_pt = ctx.value_scale.map(val)?;
+    let anchor = match ctx.orientation {
+        ChartOrientation::Vertical => (cat_pos_pt, val_pos_pt),
+        ChartOrientation::Horizontal => (val_pos_pt, cat_pos_pt),
+    };
+    Ok(Some(anchor))
+}
+
+pub(super) struct MarkRenderEnv<'a> {
+    pub(super) plot_aabb: Aabb,
+    pub(super) viewport_aabb: Aabb,
+    pub(super) family_refs: &'a [&'a str],
+    pub(super) series_obstacles: &'a SeriesObstacles,
+}
+
+pub(super) struct InlineLabelRequest<'a> {
+    pub(super) text: &'a str,
+    pub(super) color: Rgba,
+    pub(super) backdrop_field: &'static str,
+    pub(super) series_obstacles: &'a SeriesObstacles,
+}
+
+pub(super) fn place_scored_inline_label<I, F>(
+    ctx: &mut CartesianPlotContext<'_>,
+    env: &MarkRenderEnv<'_>,
+    req: InlineLabelRequest<'_>,
+    hard_obstacles: &mut Vec<Aabb>,
+    outcome: &mut OverlayMarksOutcome,
+    build_candidates: F,
+) -> Result<(), ChartError>
+where
+    I: IntoIterator<Item = (Point, ChartTextAnchor, ChartTextBaseline)>,
+    F: FnOnce(TextBoxMetrics) -> Result<I, ChartError>,
+{
+    let is_compact = ctx.resolved_viewport.is_compact;
+    let typo = ctx.resolved_viewport.typography;
+    let label_style = TextMeasureStyle {
+        families: env.family_refs,
+        size: typo.value_size,
+        weight: MARK_LABEL_WEIGHT,
+        italic: false,
+        letter_spacing: Pt::ZERO,
+        tnum: false,
+    };
+    let measured = ctx.fonts.measure_text(req.text, &label_style);
+    ctx.missing_glyphs
+        .extend(measured.missing_glyphs.iter().copied());
+    let metrics = TextBoxMetrics::from_measured(&measured);
+
+    let mut best_slot: Option<(
+        Point,
+        ChartTextAnchor,
+        ChartTextBaseline,
+        Rect,
+        Aabb,
+        bool,
+        LabelSlotScore,
+    )> = None;
+    for (slot_idx, (pos, anchor, baseline)) in build_candidates(metrics)?.into_iter().enumerate() {
+        let rect = chart_text_aabb(pos, anchor, baseline, metrics)?;
+        let cand = Aabb::from_rect(rect);
+        let (effective, needs_backdrop, score) = score_label_slot(
+            cand,
+            env.viewport_aabb,
+            env.plot_aabb,
+            hard_obstacles,
+            req.series_obstacles,
+            is_compact,
+            slot_idx,
+        );
+        let is_better = match best_slot {
+            None => true,
+            Some((_, _, _, _, _, _, best_score)) => score.cmp_lex(&best_score) == Ordering::Less,
+        };
+        if is_better {
+            best_slot = Some((
+                pos,
+                anchor,
+                baseline,
+                rect,
+                effective,
+                needs_backdrop,
+                score,
+            ));
+        }
+    }
+
+    if let Some((
+        chosen_pos,
+        chosen_anchor,
+        chosen_baseline,
+        chosen_rect,
+        effective,
+        needs_backdrop,
+        _,
+    )) = best_slot
+    {
+        let recorded_rect = if needs_backdrop {
+            let pill_rect = effective.to_rect(req.backdrop_field)?;
+            emit_label_backdrop(
+                &mut ctx.unclipped_primitives,
+                pill_rect,
+                ctx.theme.callout_fill,
+            )?;
+            pill_rect
+        } else {
+            chosen_rect
+        };
+        outcome.mark_label_boxes.push(recorded_rect);
+        hard_obstacles.push(Aabb::from_rect(recorded_rect));
+        ctx.unclipped_primitives
+            .push(ChartPrimitive::Text(ChartText {
+                content: req.text.to_owned(),
+                position: chosen_pos,
+                anchor: chosen_anchor,
+                baseline: chosen_baseline,
+                size: typo.value_size,
+                weight: MARK_LABEL_WEIGHT,
+                italic: false,
+                tnum: false,
+                color: req.color,
+            }));
+    }
+    Ok(())
+}

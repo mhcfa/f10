@@ -7,7 +7,7 @@ use crate::charts::scene::ChartDiagnostic;
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::geometry::Rect;
 
-/// Shared collision detector covering primary labels, reference-line labels, legends, axis labels,
+/// Shared collision detector covering primary labels, inline mark labels, legends, axis labels,
 /// viewport bounds, and callout residual overlaps / viewport exits.
 pub(super) fn detect_chart_label_collisions(
     ctx: &CartesianPlotContext<'_>,
@@ -32,7 +32,7 @@ pub(super) fn detect_chart_label_collisions(
 
     let label_aabbs: Vec<Aabb> = primary_label_boxes
         .iter()
-        .chain(marks_outcome.ref_label_boxes.iter())
+        .chain(marks_outcome.mark_label_boxes.iter())
         .copied()
         .map(Aabb::from_rect)
         .collect();
@@ -117,4 +117,75 @@ pub(super) fn detect_chart_label_collisions(
         severity: Severity::Error,
         message: format!("{message_prefix} ({})", reasons.join(", ")),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::detect_chart_label_collisions;
+    use crate::charts::cartesian::{
+        CartesianFrameSpec, ChartOrientation, render_cartesian_frame_with,
+    };
+    use crate::charts::marks::OverlayMarksOutcome;
+    use crate::charts::scene::ChartViewport;
+    use crate::charts::tests::{bundled_latin_fonts, pt, sample_theme};
+    use crate::diagnostic::{DiagnosticCode, Severity};
+    use crate::geometry::Pt;
+    use crate::spec::ValueDomainMode;
+    use crate::text::TextShaper;
+
+    #[test]
+    fn reports_singular_and_plural_axis_label_overlaps() {
+        let fonts = bundled_latin_fonts();
+        let shaper = TextShaper::new(&fonts);
+        let theme = sample_theme();
+        let vp = ChartViewport::new(pt(360.0), pt(220.0)).unwrap();
+        let frame_spec = CartesianFrameSpec {
+            orientation: ChartOrientation::Vertical,
+            categories: vec!["Q1".to_owned(), "Q2".to_owned()],
+            domain_values: vec![0.0, 100.0],
+            extra_domain_values: Vec::new(),
+            domain_mode: ValueDomainMode::ZeroAnchored,
+            explicit_lim: Some((0.0, 100.0)),
+            band_padding: 0.3,
+            axis_label: None,
+            value_fmt: None,
+            forecast_start: None,
+            forecast_tick_color: None,
+            legend_entries: Vec::new(),
+            legend_loc: None,
+            legend_ncol: None,
+            top_pad: Pt::ZERO,
+            bottom_pad: Pt::ZERO,
+            right_pad: Pt::ZERO,
+            left_pad: Pt::ZERO,
+        };
+        let empty = OverlayMarksOutcome::default();
+        render_cartesian_frame_with(&frame_spec, vp, &theme, &shaper, |ctx| {
+            assert!(
+                ctx.frame_label_boxes.len() >= 2,
+                "expected at least 2 frame axis label boxes"
+            );
+            let first = ctx.frame_label_boxes[0];
+            let second = ctx.frame_label_boxes[1];
+            let diag_one =
+                detect_chart_label_collisions(ctx, "bar labels overlap", &[first], &empty)
+                    .expect("expected axis-label overlap diagnostic for 1 label");
+            assert_eq!(diag_one.code, DiagnosticCode::ChartLabelCollision);
+            assert_eq!(diag_one.severity, Severity::Error);
+            assert_eq!(
+                diag_one.message,
+                "bar labels overlap (1 label overlapping axis labels)"
+            );
+
+            let diag_two =
+                detect_chart_label_collisions(ctx, "bar labels overlap", &[first, second], &empty)
+                    .expect("expected axis-label overlap diagnostic for 2 labels");
+            assert_eq!(
+                diag_two.message,
+                "bar labels overlap (2 labels overlapping axis labels)"
+            );
+            Ok(())
+        })
+        .unwrap();
+    }
 }

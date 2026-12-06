@@ -1994,11 +1994,11 @@ fn c02_scenario_8_variance_bridge_scoped_theme_markdown_deterministic_pdf_and_do
             .filter(|s| {
                 (s.y1 - s.y2).abs() < 0.001
                     && (s.x2 - s.x1).abs() > 1.0
-                    && (s.line_width - 0.5).abs() < 0.001
+                    && (s.line_width - 0.75).abs() < 0.001
                     && s.dash.as_ref().is_some_and(|(arr, phase)| {
                         arr.len() == 2
-                            && (arr[0] - 0.5).abs() < 0.001
-                            && (arr[1] - 1.0).abs() < 0.001
+                            && (arr[0] - 0.75).abs() < 0.001
+                            && (arr[1] - 1.5).abs() < 0.001
                             && phase.abs() < 0.001
                     })
             })
@@ -2007,12 +2007,12 @@ fn c02_scenario_8_variance_bridge_scoped_theme_markdown_deterministic_pdf_and_do
     assert_eq!(
         count_dotted_connectors(pages[0]),
         3,
-        "expected 3 horizontal dotted 0.5pt connector strokes on page 1"
+        "expected 3 horizontal dotted 0.75pt connector strokes on page 1"
     );
     assert_eq!(
         count_dotted_connectors(pages[1]),
         3,
-        "expected 3 horizontal dotted 0.5pt connector strokes on page 2"
+        "expected 3 horizontal dotted 0.75pt connector strokes on page 2"
     );
     let p1_text = parsed.extract_page_text(pages[1]);
     for expected in [

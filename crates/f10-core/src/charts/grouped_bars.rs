@@ -3,18 +3,19 @@
 use std::num::NonZeroUsize;
 
 use crate::charts::bars::{
-    BarSeriesInput, ExplicitYLimTopPad, PremeasureLabelEntry, VALUE_LABEL_WEIGHT,
-    ValueLabelHeadroom, VerticalBarLabel, VerticalBarRect, VerticalPlotBounds, box_legend_entries,
-    compute_bar_label_headroom, compute_cluster_slot_layout, emit_vertical_bar_label,
-    premeasure_explicit_ylim_labels, prepare_bar_series, resolve_bar_label, value_label_placement,
+    BarSeriesInput, PremeasureLabelEntry, VALUE_LABEL_WEIGHT, ValueLabelHeadroom, VerticalBarLabel,
+    VerticalBarRect, VerticalLabelPads, VerticalPlotBounds, VerticalPremeasureArgs,
+    box_legend_entries, compute_bar_label_headroom, compute_cluster_slot_layout,
+    emit_vertical_bar_label, premeasure_vertical_bar_labels, prepare_bar_series, resolve_bar_label,
+    value_label_placement,
 };
 use crate::charts::cartesian::{
     CartesianFrameSpec, ChartLegendLoc, ChartOrientation, ValueDomainMode,
     render_cartesian_frame_with_premeasured,
 };
 use crate::charts::marks::{
-    AxisLimitKind, ChartMark, SeriesObstacles, collect_mark_domain_values,
-    finalize_overlay_marks_and_collisions, validate_marks,
+    AxisLimitKind, ChartMark, PresetLegendDefault, SeriesObstacles, collect_mark_domain_values,
+    finalize_overlay_marks_and_collisions, resolve_chart_legend, validate_marks,
 };
 use crate::charts::scales::validate_categories;
 use crate::charts::scene::{ChartClipState, ChartError, ChartOutput, ChartViewport};
@@ -68,8 +69,8 @@ pub fn render_grouped_bars(
         domain_values.extend_from_slice(&s.values);
     }
 
-    let extra_domain_values = if spec.y_lim.is_some() {
-        Vec::new()
+    let (extra_domain_values, mark_domain_values) = if spec.y_lim.is_some() {
+        (Vec::new(), Vec::new())
     } else {
         let headroom = if spec.show_values {
             ValueLabelHeadroom::Enabled
@@ -77,23 +78,28 @@ pub fn render_grouped_bars(
             ValueLabelHeadroom::Disabled
         };
         let mut extra = compute_bar_label_headroom(&domain_values, headroom, "series")?;
-        extra.extend(collect_mark_domain_values(&spec.marks)?);
-        extra
+        let mark_vals = collect_mark_domain_values(&spec.marks)?;
+        extra.extend_from_slice(&mark_vals);
+        (extra, mark_vals)
     };
 
-    let ExplicitYLimTopPad {
+    let VerticalLabelPads {
         top_pad,
+        bottom_pad,
         labels: premeasured_labels,
         missing_glyphs: premeasured_missing_glyphs,
     } = if spec.show_values {
-        premeasure_explicit_ylim_labels(
-            spec.y_lim,
-            total_values,
-            resolved_vp,
-            theme,
-            fonts,
-            |y_min, y_max| {
-                let baseline_val = 0.0_f64.clamp(y_min, y_max);
+        premeasure_vertical_bar_labels(
+            &VerticalPremeasureArgs {
+                y_lim: spec.y_lim,
+                auto_domain_values: &domain_values,
+                mark_domain_values: &mark_domain_values,
+                capacity: total_values,
+                resolved_vp,
+                theme,
+                fonts,
+            },
+            |baseline_val| {
                 let value_fmt = spec.value_fmt.as_ref();
                 let series_ref = prepared_series.as_slice();
                 (0..category_count).flat_map(move |c_idx| {
@@ -102,6 +108,7 @@ pub fn render_grouped_bars(
                         Some((|| {
                             Ok(PremeasureLabelEntry {
                                 text: format_number(val, value_fmt)?,
+                                anchor_val: val,
                                 placement: value_label_placement(val, baseline_val),
                                 weight: VALUE_LABEL_WEIGHT,
                             })
@@ -111,8 +118,16 @@ pub fn render_grouped_bars(
             },
         )?
     } else {
-        ExplicitYLimTopPad::default()
+        VerticalLabelPads::default()
     };
+
+    let (legend_entries, legend_loc) = resolve_chart_legend(
+        box_legend_entries(&prepared_series),
+        &spec.marks,
+        spec.legend_loc,
+        PresetLegendDefault::ShowWhenNonEmpty,
+        theme,
+    );
 
     let frame_spec = CartesianFrameSpec {
         orientation: ChartOrientation::Vertical,
@@ -125,10 +140,12 @@ pub fn render_grouped_bars(
         axis_label: spec.axis_label.clone(),
         value_fmt: spec.value_fmt.clone(),
         forecast_start: None,
-        legend_entries: box_legend_entries(&prepared_series),
-        legend_loc: spec.legend_loc,
+        forecast_tick_color: None,
+        legend_entries,
+        legend_loc,
         legend_ncol: spec.legend_ncol,
         top_pad,
+        bottom_pad,
         right_pad: Pt::ZERO,
         left_pad: Pt::ZERO,
     };
@@ -222,6 +239,7 @@ pub fn render_grouped_bars(
                                 anchor_val: val,
                                 placement: value_label_placement(val, baseline_val),
                                 weight: VALUE_LABEL_WEIGHT,
+                                color: ctx.theme.label_color,
                                 y_field: "value_label.y",
                                 text,
                                 metrics,

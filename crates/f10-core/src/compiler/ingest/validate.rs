@@ -1769,7 +1769,7 @@ pub(super) fn validate_positive_f32(value: f32, ast_path: &str) -> Result<f32, F
     Ok(normalize_zero(value))
 }
 
-fn validate_unit_interval(value: f32, ast_path: &str) -> Result<f32, F10Error> {
+pub(super) fn validate_unit_interval(value: f32, ast_path: &str) -> Result<f32, F10Error> {
     if !value.is_finite() {
         return Err(F10Error::InvalidValue {
             ast_path: ast_path.to_owned(),

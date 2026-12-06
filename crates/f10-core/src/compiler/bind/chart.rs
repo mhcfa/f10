@@ -5,17 +5,19 @@ use std::sync::Arc;
 use indexmap::IndexMap;
 
 use crate::charts::{
-    BarSeriesInput, CalloutMark, ChartMark, ChartRenderSpec, ChartTheme, FootballFieldInput,
-    FootballFieldRangeInput, GroupedBarsInput, GroupedHorizontalBarsInput, HorizontalBarsInput,
-    LineSeriesInput, MultiScenarioLinesInput, ReferenceLineMark, StackedTimelineBarsInput,
-    TimelineBarsInput, VarianceBridgeInput, VarianceBridgeStepInput,
+    BandMark, BandSpan, BarSeriesInput, CalloutMark, ChartMark, ChartRenderSpec, ChartTheme,
+    FootballFieldInput, FootballFieldRangeInput, GroupedBarsInput, GroupedHorizontalBarsInput,
+    HorizontalBarsInput, LineSeriesInput, MultiScenarioLinesInput, PointMarkerMark,
+    ReferenceLineMark, StackedTimelineBarsInput, TimelineBarsInput, VarianceBridgeInput,
+    VarianceBridgeStepInput,
 };
 use crate::compiler::bind::hydrate::{
     FontStackInterner, PathNode, resolve_color, resolve_optional_color,
 };
 use crate::compiler::bind::{BoundChart, BoundTheme, FontStackId};
 use crate::compiler::ingest::chart::{
-    ValidatedBarSeries, ValidatedChart, ValidatedChartMark, ValidatedChartSpec, ValidatedChartTheme,
+    ValidatedBandSpan, ValidatedBarSeries, ValidatedChart, ValidatedChartMark, ValidatedChartSpec,
+    ValidatedChartTheme,
 };
 use crate::error::F10Error;
 use crate::spec::{ColorId, FontRoleId, Rgba, ThemeId};
@@ -492,8 +494,51 @@ fn bind_chart_marks(
                 out.push(ChartMark::ReferenceLine(ReferenceLineMark {
                     value: rl.value,
                     label: rl.label.clone(),
+                    label_placement: rl.label_placement,
                     color,
                     line_style: rl.line_style,
+                }));
+            }
+            ValidatedChartMark::Band(band) => {
+                let color = resolve_optional_color(
+                    band.color.as_ref(),
+                    theme_id,
+                    colors,
+                    mark_path.field("color"),
+                )?;
+                let span = match band.span {
+                    ValidatedBandSpan::Value { start, end } => BandSpan::Value { start, end },
+                    ValidatedBandSpan::Category {
+                        start_index,
+                        end_index,
+                    } => BandSpan::Category {
+                        start_index,
+                        end_index,
+                    },
+                };
+                out.push(ChartMark::Band(BandMark {
+                    span,
+                    label: band.label.clone(),
+                    label_placement: band.label_placement,
+                    color,
+                    opacity: band.opacity,
+                    edge_style: band.edge_style,
+                }));
+            }
+            ValidatedChartMark::PointMarker(pm) => {
+                let color = resolve_optional_color(
+                    pm.color.as_ref(),
+                    theme_id,
+                    colors,
+                    mark_path.field("color"),
+                )?;
+                out.push(ChartMark::PointMarker(PointMarkerMark {
+                    category_index: pm.category_index,
+                    value: pm.value,
+                    shape: pm.shape,
+                    label: pm.label.clone(),
+                    label_placement: pm.label_placement,
+                    color,
                 }));
             }
             ValidatedChartMark::Callout(co) => {

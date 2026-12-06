@@ -742,10 +742,12 @@ fn grouped_bars_scenario_7_explicit_ylim_clipping_top_pad_missing_glyph_parity_a
             axis_label: None,
             value_fmt: pos_shift.value_fmt.clone(),
             forecast_start: None,
+            forecast_tick_color: None,
             legend_entries: Vec::new(),
             legend_loc: Some(ChartLegendLoc::None),
             legend_ncol: None,
             top_pad: expected_top_pad,
+            bottom_pad: Pt::ZERO,
             right_pad: Pt::ZERO,
             left_pad: Pt::ZERO,
         },
@@ -1051,6 +1053,7 @@ fn grouped_bars_scenario_8_overlay_marks_and_cluster_label_collisions() {
             ChartMark::ReferenceLine(ReferenceLineMark {
                 value: 120.0,
                 label: Some("Target".to_owned()),
+                label_placement: None,
                 color: None,
                 line_style: Some(StrokeStyle::Dashed),
             }),
@@ -1114,6 +1117,7 @@ fn grouped_bars_scenario_8_overlay_marks_and_cluster_label_collisions() {
         marks: vec![ChartMark::ReferenceLine(ReferenceLineMark {
             value: 53.0,
             label: None,
+            label_placement: None,
             color: Some(ref_color),
             line_style: Some(StrokeStyle::Dashed),
         })],
@@ -1163,6 +1167,7 @@ fn grouped_bars_scenario_8_overlay_marks_and_cluster_label_collisions() {
             ChartMark::ReferenceLine(ReferenceLineMark {
                 value: 50.0,
                 label: Some("Midpoint Barrier".to_owned()),
+                label_placement: None,
                 color: None,
                 line_style: Some(StrokeStyle::Dashed),
             }),
@@ -1252,30 +1257,35 @@ fn grouped_bars_scenario_8_overlay_marks_and_cluster_label_collisions() {
         ChartMark::ReferenceLine(ReferenceLineMark {
             value: 5000.0,
             label: Some("Line Alpha Long Label".to_owned()),
+            label_placement: None,
             color: None,
             line_style: None,
         }),
         ChartMark::ReferenceLine(ReferenceLineMark {
             value: 5000.0,
             label: Some("Line Beta Long Label".to_owned()),
+            label_placement: None,
             color: None,
             line_style: None,
         }),
         ChartMark::ReferenceLine(ReferenceLineMark {
             value: 5000.0,
             label: Some("Line Gamma Long Label".to_owned()),
+            label_placement: None,
             color: None,
             line_style: None,
         }),
         ChartMark::ReferenceLine(ReferenceLineMark {
             value: 5000.0,
             label: Some("Line Delta Long Label".to_owned()),
+            label_placement: None,
             color: None,
             line_style: None,
         }),
         ChartMark::ReferenceLine(ReferenceLineMark {
             value: 5000.0,
             label: Some("Line Epsilon Long Label".to_owned()),
+            label_placement: None,
             color: None,
             line_style: None,
         }),
@@ -1321,5 +1331,75 @@ fn grouped_bars_scenario_8_overlay_marks_and_cluster_label_collisions() {
         inter_diag.message.starts_with("chart value labels overlap"),
         "unexpected inter-cluster prefix: {}",
         inter_diag.message
+    );
+}
+
+#[test]
+fn polish_scenario_2_grouped_bars_zero_boundary_and_normal_parity() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+
+    let all_neg = GroupedBarsInput {
+        categories: vec!["Q1".to_owned(), "Q2".to_owned()],
+        series: vec![
+            BarSeriesInput {
+                name: "S1".to_owned(),
+                values: vec![-100.0, -50.0],
+                color: None,
+            },
+            BarSeriesInput {
+                name: "S2".to_owned(),
+                values: vec![-80.0, 0.0],
+                color: None,
+            },
+        ],
+        axis_label: None,
+        value_fmt: None,
+        y_lim: None,
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+    let out_neg = render_grouped_bars(
+        &all_neg,
+        ChartViewport::new(pt(240.0), pt(150.0)).unwrap(),
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert!(
+        out_neg
+            .diagnostics
+            .iter()
+            .all(|d| d.code != DiagnosticCode::ChartLabelCollision),
+        "all-non-positive groupedBars collided: {:?}",
+        out_neg.diagnostics
+    );
+
+    // Normal positive auto-domain preserves exact plot_box parity (top_pad = bottom_pad = 0pt).
+    let pos = GroupedBarsInput {
+        series: vec![BarSeriesInput {
+            name: "S1".to_owned(),
+            values: vec![25.0, 75.0],
+            color: None,
+        }],
+        ..all_neg
+    };
+    let pos_hidden = GroupedBarsInput {
+        show_values: false,
+        ..pos.clone()
+    };
+    let vp_std = ChartViewport::new(pt(400.0), pt(240.0)).unwrap();
+    let out_pos = render_grouped_bars(&pos, vp_std, &theme, &shaper).unwrap();
+    let out_pos_hidden = render_grouped_bars(&pos_hidden, vp_std, &theme, &shaper).unwrap();
+    assert_eq!(
+        out_pos.scene.plot_box.y(),
+        out_pos_hidden.scene.plot_box.y()
+    );
+    assert_eq!(
+        out_pos.scene.plot_box.height(),
+        out_pos_hidden.scene.plot_box.height()
     );
 }
