@@ -205,6 +205,22 @@ pub fn solve_plot_box(
     Ok(internal.solved)
 }
 
+/// Validates that an optional `forecast_start` index lies strictly below `category_count`.
+pub(crate) fn validate_forecast_start(
+    forecast_start: Option<usize>,
+    category_count: usize,
+) -> Result<(), ChartError> {
+    if let Some(idx) = forecast_start
+        && idx >= category_count
+    {
+        return Err(ChartError::InvalidInput {
+            field: "forecast_start",
+            message: format!("index {idx} out of range for {category_count} categories"),
+        });
+    }
+    Ok(())
+}
+
 /// Renders a standalone Cartesian frame (axes, gridlines, forecast zone, ticks, axis label, legend).
 pub fn render_cartesian_frame(
     spec: &CartesianFrameSpec,

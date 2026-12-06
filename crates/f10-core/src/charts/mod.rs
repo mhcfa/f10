@@ -2,6 +2,7 @@
 //!
 //! Strictly decoupled from `crate::compiler::*`, `krilla`, `parley`, and `usvg`.
 
+pub(crate) mod bars;
 pub mod cartesian;
 pub mod grouped_bars;
 pub mod marks;
@@ -18,6 +19,7 @@ mod tests;
 use crate::text::FontMeasurer;
 
 pub use crate::spec::{EndLabelMode, SeriesMarker};
+pub use bars::{BarSeriesInput, VALUE_LABEL_HEADROOM_FRACTION};
 pub use cartesian::{
     CartesianFrameSpec, CartesianPlotContext, ChartLegendLoc, ChartOrientation, LegendEntry,
     LegendSwatch, SolvedPlotBox, ValueDomainMode, render_cartesian_frame,
@@ -40,17 +42,13 @@ pub use scene::{
     ChartViewport, PathCommand, marker_primitive, resolve_baseline_y,
 };
 pub use stacked_timeline_bars::{
-    BarSeriesInput, STACKED_TIMELINE_BARS_BAND_PADDING, StackedTimelineBarsInput,
-    render_stacked_timeline_bars,
+    STACKED_TIMELINE_BARS_BAND_PADDING, StackedTimelineBarsInput, render_stacked_timeline_bars,
 };
 pub use theme::{
     ChartCompactThresholds, ChartMinPlotSize, ChartTheme, ChartTypography, ChartTypographyScale,
     ResolvedChartViewport,
 };
-pub use timeline_bars::{
-    TIMELINE_BARS_BAND_PADDING, TimelineBarsInput, VALUE_LABEL_HEADROOM_FRACTION,
-    render_timeline_bars,
-};
+pub use timeline_bars::{TIMELINE_BARS_BAND_PADDING, TimelineBarsInput, render_timeline_bars};
 
 /// Bound chart preset union dispatched by `render_chart`.
 #[derive(Debug, Clone, PartialEq)]

@@ -699,7 +699,7 @@ impl CalloutScore {
 }
 
 /// Renders all overlay marks (`referenceLine` then `callout`) into `ctx`.
-pub(crate) fn render_overlay_marks(
+fn render_overlay_marks(
     ctx: &mut CartesianPlotContext<'_>,
     marks: &[ChartMark],
     primary_label_boxes: &[Rect],
@@ -1137,7 +1137,7 @@ fn count_leader_crossings(
 
 /// Shared collision detector covering primary labels, reference-line labels, legends, axis labels,
 /// viewport bounds, and callout residual overlaps / viewport exits.
-pub(crate) fn detect_chart_label_collisions(
+fn detect_chart_label_collisions(
     ctx: &CartesianPlotContext<'_>,
     message_prefix: &str,
     primary_label_boxes: &[Rect],
@@ -1245,4 +1245,46 @@ pub(crate) fn detect_chart_label_collisions(
         severity: Severity::Error,
         message: format!("{message_prefix} ({})", reasons.join(", ")),
     })
+}
+
+/// Whether the active value axis uses auto-solved or explicit caller bounds (`yLim` / `xLim`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AxisLimitKind {
+    Auto,
+    Explicit,
+}
+
+impl AxisLimitKind {
+    pub(crate) const fn from_explicit(explicit_lim: Option<(f64, f64)>) -> Self {
+        match explicit_lim {
+            Some(_) => Self::Explicit,
+            None => Self::Auto,
+        }
+    }
+}
+
+/// Renders overlay marks, propagates explicit-limit `ChartClipState::Clipped`, and appends any
+/// resulting `CHART_LABEL_COLLISION` diagnostic onto `ctx`.
+pub(crate) fn finalize_overlay_marks_and_collisions(
+    ctx: &mut CartesianPlotContext<'_>,
+    marks: &[ChartMark],
+    limit_kind: AxisLimitKind,
+    collision_prefix: &str,
+    primary_label_boxes: &[Rect],
+    series_obstacles: &SeriesObstacles,
+) -> Result<(), ChartError> {
+    let marks_outcome = render_overlay_marks(ctx, marks, primary_label_boxes, series_obstacles)?;
+    match limit_kind {
+        AxisLimitKind::Explicit => match marks_outcome.clip_state {
+            ChartClipState::Clipped => ctx.clip_state = ChartClipState::Clipped,
+            ChartClipState::Unclipped => {}
+        },
+        AxisLimitKind::Auto => {}
+    }
+    if let Some(collision_diag) =
+        detect_chart_label_collisions(ctx, collision_prefix, primary_label_boxes, &marks_outcome)
+    {
+        ctx.diagnostics.push(collision_diag);
+    }
+    Ok(())
 }

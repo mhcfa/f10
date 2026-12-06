@@ -4,9 +4,9 @@ use std::num::NonZeroUsize;
 
 use indexmap::IndexMap;
 
+use crate::charts::bars::{ValueLabelHeadroom, compute_bar_label_headroom};
 use crate::charts::cartesian::CARTESIAN_MAX_TICK_COUNTS;
 use crate::charts::stacked_timeline_bars::accumulate_stacked_columns;
-use crate::charts::timeline_bars::{ValueLabelHeadroom, compute_timeline_bars_headroom};
 use crate::charts::{
     ChartCompactThresholds, ChartMinPlotSize, ChartTypography, ChartTypographyScale,
     ValueDomainMode, format_ticks, solve_value_domain,
@@ -406,24 +406,18 @@ fn validate_timeline_bars(
     let forecast_start =
         validate_forecast_start(spec.forecast_start, spec.categories.len(), spec_path)?;
 
-    let actual_color = match &spec.actual_color {
-        Some(raw) => Some(validate_color_spec(
-            raw,
-            active_theme.id,
-            &active_theme.theme.colors,
-            &format!("{spec_path}.actualColor"),
-        )?),
-        None => None,
-    };
-    let forecast_color = match &spec.forecast_color {
-        Some(raw) => Some(validate_color_spec(
-            raw,
-            active_theme.id,
-            &active_theme.theme.colors,
-            &format!("{spec_path}.forecastColor"),
-        )?),
-        None => None,
-    };
+    let actual_color = validate_optional_color_spec(
+        spec.actual_color.as_deref(),
+        active_theme,
+        spec_path,
+        "actualColor",
+    )?;
+    let forecast_color = validate_optional_color_spec(
+        spec.forecast_color.as_deref(),
+        active_theme,
+        spec_path,
+        "forecastColor",
+    )?;
 
     let actual_label = validate_optional_non_blank_text(
         spec.actual_label.as_deref(),
@@ -475,42 +469,17 @@ fn validate_timeline_bars(
             } else {
                 ValueLabelHeadroom::Disabled
             };
-            let headroom_extra = compute_timeline_bars_headroom(&values, headroom, "values")
-                .map_err(|err| F10Error::InvalidChart {
-                    ast_path: values_path.clone(),
-                    reason: err.to_string(),
-                })?;
-            let mut combined_extra = headroom_extra.clone();
-            combined_extra.extend(mark_values.iter().copied());
-            if let Err(combined_reason) = check_auto_domain_and_ticks(
-                &values,
-                &combined_extra,
-                ValueDomainMode::ZeroAnchored,
-                value_fmt.as_ref(),
-            ) {
-                if mark_values.is_empty() {
-                    return Err(F10Error::InvalidChart {
-                        ast_path: values_path,
-                        reason: combined_reason,
-                    });
-                }
-                // Check values+headroom alone on the error path to attribute ast_path accurately.
-                if let Err(values_reason) = check_auto_domain_and_ticks(
-                    &values,
-                    &headroom_extra,
-                    ValueDomainMode::ZeroAnchored,
-                    value_fmt.as_ref(),
-                ) {
-                    return Err(F10Error::InvalidChart {
-                        ast_path: values_path,
-                        reason: values_reason,
-                    });
-                }
-                return Err(F10Error::InvalidChart {
-                    ast_path: format!("{spec_path}.marks"),
-                    reason: combined_reason,
-                });
-            }
+            validate_zero_anchored_auto_domain(
+                AutoDomainInputs {
+                    domain_values: &values,
+                    mark_values: &mark_values,
+                    value_fmt: value_fmt.as_ref(),
+                    data_path: &values_path,
+                    spec_path,
+                },
+                headroom,
+                "values",
+            )?;
             None
         }
     };
@@ -573,15 +542,8 @@ fn validate_bar_series_list(
             )?);
         }
 
-        let color = match &s.color {
-            Some(raw) => Some(validate_color_spec(
-                raw,
-                active_theme.id,
-                &active_theme.theme.colors,
-                &format!("{s_path}.color"),
-            )?),
-            None => None,
-        };
+        let color =
+            validate_optional_color_spec(s.color.as_deref(), active_theme, &s_path, "color")?;
 
         validated_series.push(ValidatedBarSeries {
             name: s.name.clone(),
@@ -669,42 +631,17 @@ fn validate_stacked_timeline_bars(
             } else {
                 ValueLabelHeadroom::Disabled
             };
-            let headroom_extra = compute_timeline_bars_headroom(&domain_values, headroom, "series")
-                .map_err(|err| F10Error::InvalidChart {
-                    ast_path: series_path.clone(),
-                    reason: err.to_string(),
-                })?;
-            let mut combined_extra = headroom_extra.clone();
-            combined_extra.extend(mark_values.iter().copied());
-            if let Err(combined_reason) = check_auto_domain_and_ticks(
-                &domain_values,
-                &combined_extra,
-                ValueDomainMode::ZeroAnchored,
-                value_fmt.as_ref(),
-            ) {
-                if mark_values.is_empty() {
-                    return Err(F10Error::InvalidChart {
-                        ast_path: series_path,
-                        reason: combined_reason,
-                    });
-                }
-                // Check stacked series+headroom alone on the error path to attribute ast_path accurately.
-                if let Err(series_reason) = check_auto_domain_and_ticks(
-                    &domain_values,
-                    &headroom_extra,
-                    ValueDomainMode::ZeroAnchored,
-                    value_fmt.as_ref(),
-                ) {
-                    return Err(F10Error::InvalidChart {
-                        ast_path: series_path,
-                        reason: series_reason,
-                    });
-                }
-                return Err(F10Error::InvalidChart {
-                    ast_path: format!("{spec_path}.marks"),
-                    reason: combined_reason,
-                });
-            }
+            validate_zero_anchored_auto_domain(
+                AutoDomainInputs {
+                    domain_values: &domain_values,
+                    mark_values: &mark_values,
+                    value_fmt: value_fmt.as_ref(),
+                    data_path: &series_path,
+                    spec_path,
+                },
+                headroom,
+                "series",
+            )?;
             None
         }
     };
@@ -796,42 +733,17 @@ fn validate_grouped_bars(
             } else {
                 ValueLabelHeadroom::Disabled
             };
-            let headroom_extra = compute_timeline_bars_headroom(&domain_values, headroom, "series")
-                .map_err(|err| F10Error::InvalidChart {
-                    ast_path: series_path.clone(),
-                    reason: err.to_string(),
-                })?;
-            let mut combined_extra = headroom_extra.clone();
-            combined_extra.extend(mark_values.iter().copied());
-            if let Err(combined_reason) = check_auto_domain_and_ticks(
-                &domain_values,
-                &combined_extra,
-                ValueDomainMode::ZeroAnchored,
-                value_fmt.as_ref(),
-            ) {
-                if mark_values.is_empty() {
-                    return Err(F10Error::InvalidChart {
-                        ast_path: series_path,
-                        reason: combined_reason,
-                    });
-                }
-                // Check series+headroom alone on the error path to attribute ast_path accurately.
-                if let Err(series_reason) = check_auto_domain_and_ticks(
-                    &domain_values,
-                    &headroom_extra,
-                    ValueDomainMode::ZeroAnchored,
-                    value_fmt.as_ref(),
-                ) {
-                    return Err(F10Error::InvalidChart {
-                        ast_path: series_path,
-                        reason: series_reason,
-                    });
-                }
-                return Err(F10Error::InvalidChart {
-                    ast_path: format!("{spec_path}.marks"),
-                    reason: combined_reason,
-                });
-            }
+            validate_zero_anchored_auto_domain(
+                AutoDomainInputs {
+                    domain_values: &domain_values,
+                    mark_values: &mark_values,
+                    value_fmt: value_fmt.as_ref(),
+                    data_path: &series_path,
+                    spec_path,
+                },
+                headroom,
+                "series",
+            )?;
             None
         }
     };
@@ -906,15 +818,8 @@ fn validate_multi_scenario_lines(
             });
         }
 
-        let color = match &s.color {
-            Some(raw) => Some(validate_color_spec(
-                raw,
-                active_theme.id,
-                &active_theme.theme.colors,
-                &format!("{s_path}.color"),
-            )?),
-            None => None,
-        };
+        let color =
+            validate_optional_color_spec(s.color.as_deref(), active_theme, &s_path, "color")?;
 
         validated_series.push(ValidatedLineSeries {
             name: s.name.clone(),
@@ -967,35 +872,17 @@ fn validate_multi_scenario_lines(
             spec_path,
         )?),
         None => {
-            if let Err(combined_reason) = check_auto_domain_and_ticks(
-                &all_series_values,
-                &mark_values,
+            validate_auto_domain_with_mark_attribution(
+                AutoDomainInputs {
+                    domain_values: &all_series_values,
+                    mark_values: &mark_values,
+                    value_fmt: value_fmt.as_ref(),
+                    data_path: &series_path,
+                    spec_path,
+                },
+                &[],
                 effective_domain_mode,
-                value_fmt.as_ref(),
-            ) {
-                if mark_values.is_empty() {
-                    return Err(F10Error::InvalidChart {
-                        ast_path: series_path,
-                        reason: combined_reason,
-                    });
-                }
-                // Check series alone on the error path to attribute ast_path accurately.
-                if let Err(series_reason) = check_auto_domain_and_ticks(
-                    &all_series_values,
-                    &[],
-                    effective_domain_mode,
-                    value_fmt.as_ref(),
-                ) {
-                    return Err(F10Error::InvalidChart {
-                        ast_path: series_path,
-                        reason: series_reason,
-                    });
-                }
-                return Err(F10Error::InvalidChart {
-                    ast_path: format!("{spec_path}.marks"),
-                    reason: combined_reason,
-                });
-            }
+            )?;
             None
         }
     };
@@ -1098,15 +985,12 @@ fn validate_chart_marks(
                     "referenceLine label",
                     &format!("{mark_path}.label"),
                 )?;
-                let color = match &rl.color {
-                    Some(raw) => Some(validate_color_spec(
-                        raw,
-                        active_theme.id,
-                        &active_theme.theme.colors,
-                        &format!("{mark_path}.color"),
-                    )?),
-                    None => None,
-                };
+                let color = validate_optional_color_spec(
+                    rl.color.as_deref(),
+                    active_theme,
+                    &mark_path,
+                    "color",
+                )?;
                 out.push(ValidatedChartMark::ReferenceLine(
                     ValidatedReferenceLineMark {
                         value,
@@ -1129,15 +1013,12 @@ fn validate_chart_marks(
                     })?;
                 let value = validate_finite_f64(co.value, &format!("{mark_path}.value"))?;
                 validate_non_blank_text(&co.text, "callout text", &format!("{mark_path}.text"))?;
-                let color = match &co.color {
-                    Some(raw) => Some(validate_color_spec(
-                        raw,
-                        active_theme.id,
-                        &active_theme.theme.colors,
-                        &format!("{mark_path}.color"),
-                    )?),
-                    None => None,
-                };
+                let color = validate_optional_color_spec(
+                    co.color.as_deref(),
+                    active_theme,
+                    &mark_path,
+                    "color",
+                )?;
                 out.push(ValidatedChartMark::Callout(ValidatedCalloutMark {
                     category_index,
                     value,
@@ -1195,6 +1076,89 @@ fn validate_explicit_ylim(
         })?;
     }
     Ok((min, max))
+}
+
+struct AutoDomainInputs<'a> {
+    domain_values: &'a [f64],
+    mark_values: &'a [f64],
+    value_fmt: Option<&'a ValueFormatSpec>,
+    data_path: &'a str,
+    spec_path: &'a str,
+}
+
+fn validate_zero_anchored_auto_domain(
+    inputs: AutoDomainInputs<'_>,
+    headroom: ValueLabelHeadroom,
+    data_field: &'static str,
+) -> Result<(), F10Error> {
+    let headroom_extra = compute_bar_label_headroom(inputs.domain_values, headroom, data_field)
+        .map_err(|err| F10Error::InvalidChart {
+            ast_path: inputs.data_path.to_owned(),
+            reason: err.to_string(),
+        })?;
+    validate_auto_domain_with_mark_attribution(
+        inputs,
+        &headroom_extra,
+        ValueDomainMode::ZeroAnchored,
+    )
+}
+
+fn validate_auto_domain_with_mark_attribution(
+    inputs: AutoDomainInputs<'_>,
+    base_extra: &[f64],
+    domain_mode: ValueDomainMode,
+) -> Result<(), F10Error> {
+    let mut combined_extra = Vec::with_capacity(base_extra.len() + inputs.mark_values.len());
+    combined_extra.extend_from_slice(base_extra);
+    combined_extra.extend_from_slice(inputs.mark_values);
+
+    let Err(combined_reason) = check_auto_domain_and_ticks(
+        inputs.domain_values,
+        &combined_extra,
+        domain_mode,
+        inputs.value_fmt,
+    ) else {
+        return Ok(());
+    };
+    if inputs.mark_values.is_empty() {
+        return Err(F10Error::InvalidChart {
+            ast_path: inputs.data_path.to_owned(),
+            reason: combined_reason,
+        });
+    }
+    // Check data + base_extra alone on the error path to attribute ast_path accurately.
+    if let Err(data_reason) = check_auto_domain_and_ticks(
+        inputs.domain_values,
+        base_extra,
+        domain_mode,
+        inputs.value_fmt,
+    ) {
+        return Err(F10Error::InvalidChart {
+            ast_path: inputs.data_path.to_owned(),
+            reason: data_reason,
+        });
+    }
+    Err(F10Error::InvalidChart {
+        ast_path: format!("{}.marks", inputs.spec_path),
+        reason: combined_reason,
+    })
+}
+
+fn validate_optional_color_spec(
+    raw: Option<&str>,
+    active_theme: ActiveTheme<'_>,
+    parent_path: &str,
+    field: &str,
+) -> Result<Option<ColorSpec>, F10Error> {
+    match raw {
+        Some(color) => Ok(Some(validate_color_spec(
+            color,
+            active_theme.id,
+            &active_theme.theme.colors,
+            &format!("{parent_path}.{field}"),
+        )?)),
+        None => Ok(None),
+    }
 }
 
 fn check_auto_domain_and_ticks(

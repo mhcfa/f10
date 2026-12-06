@@ -2,58 +2,32 @@
 
 use std::num::NonZeroUsize;
 
+use crate::charts::bars::{
+    ExplicitYLimTopPad, VALUE_LABEL_WEIGHT, ValueLabelHeadroom, VerticalBarLabel, VerticalBarRect,
+    VerticalPlotBounds, compute_bar_label_headroom, emit_vertical_bar_label,
+    premeasure_explicit_ylim_labels, resolve_bar_label, value_label_placement,
+};
 use crate::charts::cartesian::{
     CartesianFrameSpec, ChartLegendLoc, ChartOrientation, LegendEntry, LegendSwatch,
-    ValueDomainMode, render_cartesian_frame_with,
+    ValueDomainMode, render_cartesian_frame_with_premeasured, validate_forecast_start,
 };
 use crate::charts::marks::{
-    Aabb, ChartMark, SeriesObstacles, collect_mark_domain_values, detect_chart_label_collisions,
-    render_overlay_marks, validate_marks,
+    AxisLimitKind, ChartMark, SeriesObstacles, collect_mark_domain_values,
+    finalize_overlay_marks_and_collisions, validate_marks,
 };
 use crate::charts::scales::{normalize_f64_zero, validate_categories};
-use crate::charts::scene::{
-    ChartClipState, ChartError, ChartOutput, ChartPrimitive, ChartText, ChartTextAnchor,
-    ChartTextBaseline, ChartViewport, TextBoxMetrics, chart_text_aabb, pt_from_f64,
-    pt_non_neg_from_f64,
-};
-use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
+use crate::charts::scene::{ChartClipState, ChartError, ChartOutput, ChartViewport};
+use crate::charts::theme::ChartTheme;
 use crate::format::{ValueFormatSpec, format_number};
-use crate::geometry::{Point, Pt, Rect};
+use crate::geometry::{Pt, Rect};
 use crate::spec::Rgba;
 use crate::text::{FontMeasurer, TextMeasureStyle};
 
 /// Categorical band padding fraction (`bar_width = step * (1 - 0.34)`).
 pub const TIMELINE_BARS_BAND_PADDING: f64 = 0.34;
 
-/// Fractional auto-domain headroom added above/below bars when `show_values == true` and `y_lim == None`.
-pub const VALUE_LABEL_HEADROOM_FRACTION: f64 = 0.12;
-
-pub(crate) const VALUE_LABEL_WEIGHT: u16 = 500;
-pub(crate) const VALUE_LABEL_GAP_REGULAR_PT: f64 = 3.5;
-pub(crate) const VALUE_LABEL_GAP_COMPACT_PT: f64 = 2.5;
 const DEFAULT_ACTUAL_LABEL: &str = "Actual";
 const DEFAULT_FORECAST_LABEL: &str = "Forecast";
-
-/// Whether auto-domain headroom should be reserved for bar value labels.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ValueLabelHeadroom {
-    Disabled,
-    Enabled,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ValueLabelPlacement {
-    Above,
-    Below,
-}
-
-pub(crate) fn value_label_placement(val: f64, baseline_val: f64) -> ValueLabelPlacement {
-    if val < baseline_val || (val == baseline_val && val < 0.0) {
-        ValueLabelPlacement::Below
-    } else {
-        ValueLabelPlacement::Above
-    }
-}
 
 /// Bound, theme-token-free input for the `timelineBars` chart preset.
 #[derive(Debug, Clone, PartialEq)]
@@ -102,17 +76,7 @@ pub fn render_timeline_bars(
         }
         normalized_values.push(normalize_f64_zero(val));
     }
-    if let Some(forecast_start) = spec.forecast_start
-        && forecast_start >= spec.categories.len()
-    {
-        return Err(ChartError::InvalidInput {
-            field: "forecast_start",
-            message: format!(
-                "index {forecast_start} out of range for {} categories",
-                spec.categories.len()
-            ),
-        });
-    }
+    validate_forecast_start(spec.forecast_start, spec.categories.len())?;
     validate_optional_text_label("actual_label", spec.actual_label.as_deref())?;
     validate_optional_text_label("forecast_label", spec.forecast_label.as_deref())?;
     validate_marks(&spec.marks, spec.categories.len())?;
@@ -125,14 +89,38 @@ pub fn render_timeline_bars(
         } else {
             ValueLabelHeadroom::Disabled
         };
-        let mut extra = compute_timeline_bars_headroom(&normalized_values, headroom, "values")?;
+        let mut extra = compute_bar_label_headroom(&normalized_values, headroom, "values")?;
         extra.extend(collect_mark_domain_values(&spec.marks)?);
         extra
     };
 
     let resolved_vp = theme.resolve_viewport(viewport)?;
-    let top_pad =
-        compute_explicit_ylim_top_pad(&normalized_values, spec, resolved_vp, theme, fonts)?;
+    let ExplicitYLimTopPad {
+        top_pad,
+        labels: premeasured_labels,
+        missing_glyphs: premeasured_missing_glyphs,
+    } = if spec.show_values {
+        premeasure_explicit_ylim_labels(
+            spec.y_lim,
+            VALUE_LABEL_WEIGHT,
+            normalized_values.len(),
+            resolved_vp,
+            theme,
+            fonts,
+            |y_min, y_max| {
+                let baseline_val = 0.0_f64.clamp(y_min, y_max);
+                let value_fmt = spec.value_fmt.as_ref();
+                normalized_values.iter().map(move |&val| {
+                    Ok((
+                        format_number(val, value_fmt)?,
+                        value_label_placement(val, baseline_val),
+                    ))
+                })
+            },
+        )?
+    } else {
+        ExplicitYLimTopPad::default()
+    };
 
     let actual_color = spec.actual_color.unwrap_or(theme.actual_color);
     let forecast_color = spec.forecast_color.unwrap_or(theme.forecast_color);
@@ -156,283 +144,113 @@ pub fn render_timeline_bars(
         right_pad: Pt::ZERO,
     };
 
-    render_cartesian_frame_with(&frame_spec, viewport, theme, fonts, |ctx| {
-        let (d_min, d_max) = ctx.value_scale.domain();
-        let has_explicit_ylim = spec.y_lim.is_some();
-        if has_explicit_ylim && (0.0 < d_min || 0.0 > d_max) {
-            ctx.clip_state = ChartClipState::Clipped;
-        }
-        let baseline_val = 0.0_f64.clamp(d_min, d_max);
-        let y_base_pt = ctx.value_scale.map(baseline_val)?;
-        let y_base_f64 = f64::from(y_base_pt.get());
+    render_cartesian_frame_with_premeasured(
+        &frame_spec,
+        viewport,
+        theme,
+        fonts,
+        &premeasured_missing_glyphs,
+        |ctx| {
+            let bounds = VerticalPlotBounds::from_context(ctx);
+            let has_explicit_ylim = spec.y_lim.is_some();
+            if has_explicit_ylim && (0.0 < bounds.d_min || 0.0 > bounds.d_max) {
+                ctx.clip_state = ChartClipState::Clipped;
+            }
+            let baseline_val = 0.0_f64.clamp(bounds.d_min, bounds.d_max);
+            let bar_w = ctx.category_scale.band_width();
 
-        let plot_top_f64 = f64::from(ctx.plot_box.y().get());
-        let plot_h_f64 = f64::from(ctx.plot_box.height().get());
-        let plot_bottom_f64 = plot_top_f64 + plot_h_f64;
-
-        let bar_w = ctx.category_scale.band_width();
-        let typo = ctx.resolved_viewport.typography;
-        let label_gap = if ctx.resolved_viewport.is_compact {
-            VALUE_LABEL_GAP_COMPACT_PT
-        } else {
-            VALUE_LABEL_GAP_REGULAR_PT
-        };
-
-        let family_refs: Vec<&str> = ctx.theme.font_families.iter().map(String::as_str).collect();
-        let value_label_style = TextMeasureStyle {
-            families: &family_refs,
-            size: typo.value_size,
-            weight: VALUE_LABEL_WEIGHT,
-            italic: false,
-            letter_spacing: Pt::ZERO,
-            tnum: true,
-        };
-
-        let mut label_boxes: Vec<Rect> = Vec::new();
-        let mut series_obstacles = SeriesObstacles::default();
-
-        for (idx, &val) in normalized_values.iter().enumerate() {
-            let bar_x = ctx
-                .category_scale
-                .start(idx)
-                .ok_or_else(|| ChartError::InvalidInput {
-                    field: "categories",
-                    message: format!("category index {idx} out of band scale bounds"),
-                })?;
-            let bar_cx =
-                ctx.category_scale
-                    .center(idx)
-                    .ok_or_else(|| ChartError::InvalidInput {
-                        field: "categories",
-                        message: format!("category index {idx} out of band scale bounds"),
-                    })?;
-
-            let bar_color = if spec.forecast_start.is_some_and(|fs| idx >= fs) {
-                forecast_color
-            } else {
-                actual_color
+            let family_refs: Vec<&str> =
+                ctx.theme.font_families.iter().map(String::as_str).collect();
+            let value_label_style = TextMeasureStyle {
+                families: &family_refs,
+                size: ctx.resolved_viewport.typography.value_size,
+                weight: VALUE_LABEL_WEIGHT,
+                italic: false,
+                letter_spacing: Pt::ZERO,
+                tnum: true,
             };
 
-            let clip_pad = plot_h_f64.min(1.0);
-            let y_val_f64 = if val > d_max {
-                if has_explicit_ylim {
+            let mut label_boxes: Vec<Rect> = Vec::new();
+            let mut series_obstacles = SeriesObstacles::default();
+
+            for (idx, &val) in normalized_values.iter().enumerate() {
+                let bar_x =
+                    ctx.category_scale
+                        .start(idx)
+                        .ok_or_else(|| ChartError::InvalidInput {
+                            field: "categories",
+                            message: format!("category index {idx} out of band scale bounds"),
+                        })?;
+                let bar_cx =
+                    ctx.category_scale
+                        .center(idx)
+                        .ok_or_else(|| ChartError::InvalidInput {
+                            field: "categories",
+                            message: format!("category index {idx} out of band scale bounds"),
+                        })?;
+
+                if has_explicit_ylim && (val < bounds.d_min || val > bounds.d_max) {
                     ctx.clip_state = ChartClipState::Clipped;
                 }
-                plot_top_f64 - clip_pad
-            } else if val < d_min {
-                if has_explicit_ylim {
-                    ctx.clip_state = ChartClipState::Clipped;
+
+                let bar_color = if spec.forecast_start.is_some_and(|fs| idx >= fs) {
+                    forecast_color
+                } else {
+                    actual_color
+                };
+
+                if val != 0.0 {
+                    bounds.emit_bar_rect(
+                        ctx,
+                        VerticalBarRect {
+                            x: bar_x,
+                            width: bar_w,
+                            lo: val.min(0.0),
+                            hi: val.max(0.0),
+                            color: bar_color,
+                        },
+                        &mut series_obstacles,
+                    )?;
                 }
-                plot_bottom_f64 + clip_pad
+
+                if spec.show_values {
+                    let (text, metrics) = resolve_bar_label(
+                        premeasured_labels.get(idx),
+                        || Ok(format_number(val, spec.value_fmt.as_ref())?),
+                        ctx,
+                        &value_label_style,
+                    )?;
+                    emit_vertical_bar_label(
+                        ctx,
+                        VerticalBarLabel {
+                            x: bar_cx,
+                            anchor_val: val,
+                            placement: value_label_placement(val, baseline_val),
+                            weight: VALUE_LABEL_WEIGHT,
+                            y_field: "value_label.y",
+                            text,
+                            metrics,
+                        },
+                        &mut label_boxes,
+                    )?;
+                }
+            }
+
+            let collision_prefix = if spec.show_values {
+                "chart value labels overlap"
             } else {
-                f64::from(ctx.value_scale.map(val)?.get())
-                    .clamp(plot_top_f64 - clip_pad, plot_bottom_f64 + clip_pad)
+                "chart labels overlap"
             };
-
-            let bar_top_f64 = y_base_f64.min(y_val_f64);
-            let bar_bot_f64 = y_base_f64.max(y_val_f64);
-            let bar_h_f64 = (bar_bot_f64 - bar_top_f64).max(0.0);
-
-            let bar_rect = Rect::new(
-                bar_x,
-                pt_from_f64("bar.y", bar_top_f64)?,
-                bar_w,
-                pt_non_neg_from_f64("bar.height", bar_h_f64)?,
-            )?;
-            ctx.clipped_primitives.push(ChartPrimitive::Rect {
-                rect: bar_rect,
-                radius: Pt::ZERO,
-                fill: Some(bar_color),
-                stroke: None,
-            });
-
-            let vis_top = bar_top_f64.clamp(plot_top_f64, plot_bottom_f64);
-            let vis_bot = bar_bot_f64.clamp(plot_top_f64, plot_bottom_f64);
-            let bar_x_f64 = f64::from(bar_x.get());
-            let bar_w_f64 = f64::from(bar_w.get());
-            if vis_bot > vis_top && bar_w_f64 > 0.0 {
-                series_obstacles.rects.push(Aabb::from_ltrb(
-                    bar_x_f64,
-                    vis_top,
-                    bar_x_f64 + bar_w_f64,
-                    vis_bot,
-                ));
-            }
-
-            if spec.show_values {
-                let label_text = format_number(val, spec.value_fmt.as_ref())?;
-                let measured = ctx.fonts.measure_text(&label_text, &value_label_style);
-                ctx.missing_glyphs
-                    .extend(measured.missing_glyphs.iter().copied());
-
-                let clamped_val = val.clamp(d_min, d_max);
-                let clamped_end_y = f64::from(ctx.value_scale.map(clamped_val)?.get());
-                let (pos_y_f64, baseline) = match value_label_placement(val, baseline_val) {
-                    ValueLabelPlacement::Below => {
-                        (clamped_end_y + label_gap, ChartTextBaseline::Hanging)
-                    }
-                    ValueLabelPlacement::Above => {
-                        (clamped_end_y - label_gap, ChartTextBaseline::Alphabetic)
-                    }
-                };
-                let position = Point {
-                    x: bar_cx,
-                    y: pt_from_f64("value_label.y", pos_y_f64)?,
-                };
-                label_boxes.push(chart_text_aabb(
-                    position,
-                    ChartTextAnchor::Middle,
-                    baseline,
-                    TextBoxMetrics::from_measured(&measured),
-                )?);
-
-                ctx.unclipped_primitives
-                    .push(ChartPrimitive::Text(ChartText {
-                        content: label_text,
-                        position,
-                        anchor: ChartTextAnchor::Middle,
-                        baseline,
-                        size: typo.value_size,
-                        weight: VALUE_LABEL_WEIGHT,
-                        italic: false,
-                        tnum: true,
-                        color: ctx.theme.label_color,
-                    }));
-            }
-        }
-
-        let marks_outcome =
-            render_overlay_marks(ctx, &spec.marks, &label_boxes, &series_obstacles)?;
-        if has_explicit_ylim {
-            match marks_outcome.clip_state {
-                ChartClipState::Clipped => ctx.clip_state = ChartClipState::Clipped,
-                ChartClipState::Unclipped => {}
-            }
-        }
-        let collision_prefix = if spec.show_values {
-            "chart value labels overlap"
-        } else {
-            "chart labels overlap"
-        };
-        if let Some(collision_diag) =
-            detect_chart_label_collisions(ctx, collision_prefix, &label_boxes, &marks_outcome)
-        {
-            ctx.diagnostics.push(collision_diag);
-        }
-
-        Ok(())
-    })
-}
-
-fn compute_explicit_ylim_top_pad(
-    values: &[f64],
-    spec: &TimelineBarsInput,
-    resolved_vp: ResolvedChartViewport,
-    theme: &ChartTheme,
-    fonts: &dyn FontMeasurer,
-) -> Result<Pt, ChartError> {
-    if !spec.show_values {
-        return Ok(Pt::ZERO);
-    }
-    let Some((y_min, y_max)) = spec.y_lim else {
-        return Ok(Pt::ZERO);
-    };
-    if !y_min.is_finite() || !y_max.is_finite() || y_min >= y_max {
-        return Ok(Pt::ZERO);
-    }
-
-    let baseline_val = 0.0_f64.clamp(y_min, y_max);
-    let label_gap = if resolved_vp.is_compact {
-        VALUE_LABEL_GAP_COMPACT_PT
-    } else {
-        VALUE_LABEL_GAP_REGULAR_PT
-    };
-    let family_refs: Vec<&str> = theme.font_families.iter().map(String::as_str).collect();
-    let value_label_style = TextMeasureStyle {
-        families: &family_refs,
-        size: resolved_vp.typography.value_size,
-        weight: VALUE_LABEL_WEIGHT,
-        italic: false,
-        letter_spacing: Pt::ZERO,
-        tnum: true,
-    };
-
-    let mut max_above_ascent = 0.0_f64;
-    let mut has_above_label = false;
-    for &val in values {
-        if value_label_placement(val, baseline_val) != ValueLabelPlacement::Above {
-            continue;
-        }
-        has_above_label = true;
-        let label_text = format_number(val, spec.value_fmt.as_ref())?;
-        let measured = fonts.measure_text(&label_text, &value_label_style);
-        let asc = f64::from(measured.ascent.get()).max(f64::from(measured.cap_height.get()));
-        max_above_ascent = max_above_ascent.max(asc);
-    }
-
-    if !has_above_label {
-        return Ok(Pt::ZERO);
-    }
-    pt_non_neg_from_f64("top_pad", label_gap + max_above_ascent)
-}
-
-/// Computes auto-domain positive/negative headroom values when `y_lim` is omitted.
-pub(crate) fn compute_timeline_bars_headroom(
-    values: &[f64],
-    headroom: ValueLabelHeadroom,
-    field: &'static str,
-) -> Result<Vec<f64>, ChartError> {
-    let mut min_v = f64::INFINITY;
-    let mut max_v = f64::NEG_INFINITY;
-    for &v in values {
-        if v < min_v {
-            min_v = v;
-        }
-        if v > max_v {
-            max_v = v;
-        }
-    }
-    let lo = min_v.min(0.0);
-    let hi = max_v.max(0.0);
-    let span = hi - lo;
-    if !span.is_finite() {
-        return Err(ChartError::InvalidInput {
-            field,
-            message: "zero-to-value span overflows finite f64 range".to_owned(),
-        });
-    }
-
-    let mut extra = Vec::new();
-    match headroom {
-        ValueLabelHeadroom::Disabled => {}
-        ValueLabelHeadroom::Enabled if span > 0.0 => {
-            let pad = span * VALUE_LABEL_HEADROOM_FRACTION;
-            if hi > 0.0 {
-                let padded_hi = hi + pad;
-                if !padded_hi.is_finite() {
-                    return Err(ChartError::InvalidInput {
-                        field,
-                        message: "auto-domain positive headroom overflows finite f64 range"
-                            .to_owned(),
-                    });
-                }
-                extra.push(padded_hi);
-            }
-            if lo < 0.0 {
-                let padded_lo = lo - pad;
-                if !padded_lo.is_finite() {
-                    return Err(ChartError::InvalidInput {
-                        field,
-                        message: "auto-domain negative headroom overflows finite f64 range"
-                            .to_owned(),
-                    });
-                }
-                extra.push(padded_lo);
-            }
-        }
-        ValueLabelHeadroom::Enabled => {}
-    }
-    Ok(extra)
+            finalize_overlay_marks_and_collisions(
+                ctx,
+                &spec.marks,
+                AxisLimitKind::from_explicit(spec.y_lim),
+                collision_prefix,
+                &label_boxes,
+                &series_obstacles,
+            )
+        },
+    )
 }
 
 fn validate_optional_text_label(

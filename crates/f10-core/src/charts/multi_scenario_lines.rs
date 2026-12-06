@@ -9,13 +9,14 @@ use std::num::NonZeroUsize;
 use crate::charts::cartesian::{
     CartesianFrameSpec, ChartLegendLoc, ChartOrientation, LegendEntry, LegendSwatch,
     ValueDomainMode, frame_outer_pad_pt, render_cartesian_frame_with_premeasured,
+    validate_forecast_start,
 };
 use crate::charts::marks::{
-    Aabb, ChartMark, LabelSlotScore, Segment2D, SeriesObstacles, collect_mark_domain_values,
-    compute_series_overlap_score, detect_chart_label_collisions, emit_label_backdrop,
-    expand_label_backdrop, render_overlay_marks, score_label_slot, validate_marks,
+    Aabb, AxisLimitKind, ChartMark, LabelSlotScore, Segment2D, SeriesObstacles,
+    collect_mark_domain_values, compute_series_overlap_score, emit_label_backdrop,
+    expand_label_backdrop, finalize_overlay_marks_and_collisions, score_label_slot, validate_marks,
 };
-use crate::charts::scales::{normalize_f64_zero, validate_categories};
+use crate::charts::scales::{normalize_f64_zero, validate_categories, validate_series_name};
 use crate::charts::scene::{
     ChartClipState, ChartError, ChartMarkerShape, ChartOutput, ChartPrimitive, ChartStroke,
     ChartText, ChartTextAnchor, ChartTextBaseline, ChartViewport, PathCommand, TextBoxMetrics,
@@ -113,17 +114,7 @@ pub fn render_multi_scenario_lines(
             message: "series must contain at least one series".to_owned(),
         });
     }
-    if let Some(forecast_start) = spec.forecast_start
-        && forecast_start >= spec.categories.len()
-    {
-        return Err(ChartError::InvalidInput {
-            field: "forecast_start",
-            message: format!(
-                "index {forecast_start} out of range for {} categories",
-                spec.categories.len()
-            ),
-        });
-    }
+    validate_forecast_start(spec.forecast_start, spec.categories.len())?;
     validate_marks(&spec.marks, spec.categories.len())?;
 
     let resolved_vp = theme.resolve_viewport(viewport)?;
@@ -810,24 +801,14 @@ pub fn render_multi_scenario_lines(
             }
 
             // 4. Shared overlay marks (`referenceLine`, `callout`) & unified collision diagnostics.
-            let marks_outcome =
-                render_overlay_marks(ctx, &spec.marks, &primary_label_boxes, &series_obstacles)?;
-            if has_explicit_ylim {
-                match marks_outcome.clip_state {
-                    ChartClipState::Clipped => ctx.clip_state = ChartClipState::Clipped,
-                    ChartClipState::Unclipped => {}
-                }
-            }
-            if let Some(collision_diag) = detect_chart_label_collisions(
+            finalize_overlay_marks_and_collisions(
                 ctx,
+                &spec.marks,
+                AxisLimitKind::from_explicit(spec.y_lim),
                 "chart labels overlap",
                 &primary_label_boxes,
-                &marks_outcome,
-            ) {
-                ctx.diagnostics.push(collision_diag);
-            }
-
-            Ok(())
+                &series_obstacles,
+            )
         },
     )
 }
@@ -1038,23 +1019,4 @@ fn flush_polyline_chain(
         });
     }
     chain.clear();
-}
-
-pub(crate) fn validate_series_name(name: &str, idx: usize) -> Result<(), ChartError> {
-    if let Some(ctrl) = name.chars().find(|ch| ch.is_control()) {
-        return Err(ChartError::InvalidInput {
-            field: "series",
-            message: format!(
-                "series[{idx}].name contains forbidden control character U+{:04X}",
-                u32::from(ctrl)
-            ),
-        });
-    }
-    if name.trim().is_empty() {
-        return Err(ChartError::InvalidInput {
-            field: "series",
-            message: format!("series[{idx}].name must not be blank"),
-        });
-    }
-    Ok(())
 }

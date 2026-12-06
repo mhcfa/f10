@@ -1,0 +1,860 @@
+use std::num::NonZeroUsize;
+
+use super::{RecordingMeasurer, base_vertical_spec, bundled_latin_fonts, pt, rgb, sample_theme};
+use crate::charts::{
+    BandScale, CartesianFrameSpec, ChartDiagnostic, ChartError, ChartLegendLoc, ChartOrientation,
+    ChartPrimitive, ChartViewport, LegendEntry, LegendSwatch, ValueDomainMode,
+    render_cartesian_frame, render_cartesian_frame_with, solve_plot_box, solve_value_domain,
+};
+use crate::diagnostic::{DiagnosticCode, Severity};
+use crate::format::ValueFormatSpec;
+use crate::geometry::{Point, Pt, Rect};
+use crate::spec::StrokeStyle;
+use crate::text::{
+    FontMeasurer, MeasuredText, MissingGlyph, TextMeasureStyle, TextShaper,
+    format_missing_glyphs_message,
+};
+
+#[test]
+fn scenario_4_vertical_and_horizontal_plot_box_tnum_forecast_cliprect_legends_and_determinism() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let recorder = RecordingMeasurer::new(&shaper);
+    let theme = sample_theme();
+    let viewport = ChartViewport::new(pt(420.0), pt(240.0)).unwrap();
+
+    // 1. Vertical spec with Top legend, forecast zone, and callback primitives.
+    let spec = base_vertical_spec();
+    let solved = solve_plot_box(&spec, viewport, &theme, &recorder).unwrap();
+    assert!(!solved.too_small);
+    assert!(!solved.resolved_viewport.is_compact);
+    assert_eq!(solved.legend_loc, ChartLegendLoc::Top);
+    assert_eq!(solved.legend_card_box, None);
+
+    // Every numeric value tick must be measured with `tnum: true`.
+    let queries = recorder.queries.borrow();
+    for tick_label in &solved.formatted_ticks {
+        assert!(
+            queries
+                .iter()
+                .any(|(text, tnum)| text == tick_label && *tnum),
+            "expected tick `{tick_label}` measured with tnum=true"
+        );
+    }
+    drop(queries);
+
+    // Verify exact FontMeasurer tick width drives plot_box.x (pad_outer=6 + max_tick_w + tick_gap=6).
+    let families = ["Instrument Sans"];
+    let tick_style = TextMeasureStyle {
+        families: &families,
+        size: theme.typography.regular.tick_size,
+        weight: 400,
+        italic: false,
+        letter_spacing: Pt::ZERO,
+        tnum: true,
+    };
+    let expected_max_tick_w = solved
+        .formatted_ticks
+        .iter()
+        .map(|t| f64::from(shaper.measure_text(t, &tick_style).width.get()))
+        .fold(0.0_f64, f64::max);
+    assert!(
+        (f64::from(solved.plot_box.x().get()) - (6.0 + expected_max_tick_w + 6.0)).abs() < 1e-4
+    );
+
+    // Increasing `right_pad` shrinks plot_box.width deterministically by exact right_pad.
+    let mut padded_spec = spec.clone();
+    padded_spec.right_pad = pt(36.0);
+    let solved_padded = solve_plot_box(&padded_spec, viewport, &theme, &shaper).unwrap();
+    assert!(
+        ((solved.raw_plot_width - solved_padded.raw_plot_width) - 36.0).abs() < 1e-9,
+        "plot width must shrink by exact right_pad"
+    );
+
+    // Wider formatted ticks shrink plot_box.width deterministically (no 0.26*width cap).
+    let mut wider_ticks_spec = spec.clone();
+    wider_ticks_spec.value_fmt = Some(ValueFormatSpec::parse("USD {:,.2f} Million").unwrap());
+    let solved_wider = solve_plot_box(&wider_ticks_spec, viewport, &theme, &shaper).unwrap();
+    assert!(solved_wider.plot_box.x() > solved.plot_box.x());
+    assert!(solved_wider.plot_box.width() < solved.plot_box.width());
+
+    // Bottom legend also sets legend_card_box = None.
+    let mut bottom_spec = spec.clone();
+    bottom_spec.legend_loc = Some(ChartLegendLoc::Bottom);
+    let solved_bottom = solve_plot_box(&bottom_spec, viewport, &theme, &shaper).unwrap();
+    assert_eq!(solved_bottom.legend_loc, ChartLegendLoc::Bottom);
+    assert_eq!(solved_bottom.legend_card_box, None);
+
+    // Corner legend (UpperRight) populates legend_card_box inside plot_box and leaves top margin larger.
+    let mut corner_spec = spec.clone();
+    corner_spec.legend_loc = Some(ChartLegendLoc::UpperRight);
+    let solved_corner = solve_plot_box(&corner_spec, viewport, &theme, &shaper).unwrap();
+    assert_eq!(solved_corner.legend_loc, ChartLegendLoc::UpperRight);
+    let card = solved_corner
+        .legend_card_box
+        .expect("UpperRight legend must populate legend_card_box");
+    assert!(card.x() >= solved_corner.plot_box.x());
+    assert!(card.y() >= solved_corner.plot_box.y());
+    assert!(solved_corner.plot_box.height() > solved.plot_box.height());
+
+    // Render with callback pushing both clipped and unclipped primitives; verify z-order & ClipRect.
+    let render_once = || {
+        render_cartesian_frame_with(&corner_spec, viewport, &theme, &shaper, |ctx| {
+            assert_eq!(ctx.legend_card_box, Some(card));
+            let bar_x = ctx.category_scale.start(0).unwrap();
+            let bar_w = ctx.category_scale.band_width();
+            let y0 = ctx.value_scale.map(0.0)?;
+            let y1 = ctx.value_scale.map(120.0)?;
+            ctx.clipped_primitives.push(ChartPrimitive::Rect {
+                rect: Rect::new(
+                    bar_x,
+                    y1,
+                    bar_w,
+                    Pt::non_negative("h", y0.get() - y1.get())?,
+                )?,
+                radius: Pt::ZERO,
+                fill: Some(ctx.theme.actual_color),
+                stroke: None,
+            });
+            ctx.unclipped_primitives.push(ChartPrimitive::Circle {
+                center: Point {
+                    x: ctx.category_scale.center(3).unwrap(),
+                    y: ctx.value_scale.map(215.0)?,
+                },
+                radius: pt(3.0),
+                fill: Some(ctx.theme.forecast_color),
+                stroke: None,
+            });
+            Ok(())
+        })
+        .unwrap()
+    };
+
+    let out_a = render_once();
+    let out_b = render_once();
+    assert_eq!(out_a, out_b, "identical inputs must produce == ChartOutput");
+    assert!(out_a.diagnostics.is_empty());
+    assert_eq!(out_a.scene.font_families, theme.font_families);
+
+    // First primitive must be forecast zone starting at exact `category_scale.slot_start(2)`.
+    let expected_band = BandScale::new(
+        &corner_spec.categories,
+        (
+            out_a.scene.plot_box.x(),
+            out_a.scene.plot_box.right().unwrap(),
+        ),
+        corner_spec.band_padding,
+    )
+    .unwrap();
+    let expected_zone_x = expected_band.slot_start(2).unwrap();
+    match &out_a.scene.primitives[0] {
+        ChartPrimitive::Rect { rect, fill, .. } => {
+            assert_eq!(*fill, Some(theme.forecast_zone_fill));
+            assert_eq!(rect.x(), expected_zone_x);
+            assert_eq!(rect.y(), out_a.scene.plot_box.y());
+            assert_eq!(rect.height(), out_a.scene.plot_box.height());
+        }
+        other => panic!("expected forecast zone Rect first, got {other:?}"),
+    }
+
+    // Plot clipped primitives wrapped inside exactly one ClipRect matching plot_box, while axes/ticks/legends stay unclipped.
+    let clip_indices: Vec<usize> = out_a
+        .scene
+        .primitives
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| matches!(p, ChartPrimitive::ClipRect { .. }).then_some(i))
+        .collect();
+    assert_eq!(clip_indices.len(), 1);
+    let clip_idx = clip_indices[0];
+    match &out_a.scene.primitives[clip_idx] {
+        ChartPrimitive::ClipRect { rect, children } => {
+            assert_eq!(*rect, out_a.scene.plot_box);
+            assert_eq!(children.len(), 1);
+            assert!(matches!(children[0], ChartPrimitive::Rect { .. }));
+        }
+        _ => unreachable!(),
+    }
+    // Unclipped plot primitive follows ClipRect, and legend follows after that.
+    assert!(matches!(
+        out_a.scene.primitives[clip_idx + 1],
+        ChartPrimitive::Circle { .. }
+    ));
+    assert!(
+        out_a.scene.primitives[clip_idx + 2..]
+            .iter()
+            .any(|p| matches!(p, ChartPrimitive::Rect { rect, .. } if *rect == card)),
+        "expected corner legend card rendered after plot primitives"
+    );
+    // Numeric tick ChartText primitives outside ClipRect have tnum == true.
+    let tick_texts: Vec<_> = out_a.scene.primitives[..clip_idx]
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Text(t) if t.tnum => Some(t.content.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        tick_texts,
+        solved_corner
+            .formatted_ticks
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+    );
+
+    // 2. Horizontal orientation with explicit limits, forecast zone, and multi-column bottom legend.
+    let horiz_spec = CartesianFrameSpec {
+        orientation: ChartOrientation::Horizontal,
+        categories: ["North America", "Europe", "APAC"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        domain_values: vec![25.0, 55.0, 75.0],
+        extra_domain_values: Vec::new(),
+        domain_mode: ValueDomainMode::AutoFit,
+        explicit_lim: Some((15.0, 85.0)),
+        band_padding: 0.2,
+        axis_label: Some("Share (%)".to_owned()),
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}%").unwrap()),
+        forecast_start: Some(2),
+        legend_entries: vec![
+            LegendEntry {
+                label: "Region".to_owned(),
+                color: rgb(37, 99, 235),
+                swatch: LegendSwatch::Box,
+            },
+            LegendEntry {
+                label: "Target".to_owned(),
+                color: rgb(16, 185, 129),
+                swatch: LegendSwatch::Line {
+                    style: StrokeStyle::Dotted,
+                    marker: None,
+                },
+            },
+        ],
+        legend_loc: Some(ChartLegendLoc::Bottom),
+        legend_ncol: Some(NonZeroUsize::new(2).unwrap()),
+        top_pad: Pt::ZERO,
+        right_pad: pt(12.0),
+    };
+    let horiz_out = render_cartesian_frame(&horiz_spec, viewport, &theme, &shaper).unwrap();
+    assert!(horiz_out.diagnostics.is_empty());
+    let horiz_solved = solve_plot_box(&horiz_spec, viewport, &theme, &shaper).unwrap();
+    assert_eq!(horiz_solved.domain.ticks, vec![20.0, 40.0, 60.0, 80.0]);
+    assert_eq!(
+        horiz_solved.formatted_ticks,
+        vec!["20%", "40%", "60%", "80%"]
+    );
+    let horiz_band = BandScale::new(
+        &horiz_spec.categories,
+        (
+            horiz_out.scene.plot_box.y(),
+            horiz_out.scene.plot_box.bottom().unwrap(),
+        ),
+        horiz_spec.band_padding,
+    )
+    .unwrap();
+    match &horiz_out.scene.primitives[0] {
+        ChartPrimitive::Rect { rect, fill, .. } => {
+            assert_eq!(*fill, Some(theme.forecast_zone_fill));
+            assert_eq!(rect.y(), horiz_band.slot_start(2).unwrap());
+            assert_eq!(rect.x(), horiz_out.scene.plot_box.x());
+            assert_eq!(rect.width(), horiz_out.scene.plot_box.width());
+        }
+        other => panic!("expected horizontal forecast zone Rect, got {other:?}"),
+    }
+}
+
+#[test]
+fn scenario_5_chart_too_small_emits_diagnostic_clamps_plot_box_and_draws_no_primitives() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let spec = base_vertical_spec();
+
+    // 1. Short viewport leaving positive height below min_plot_size.height (50pt).
+    let short_vp = ChartViewport::new(pt(240.0), pt(90.0)).unwrap();
+    let solved_short = solve_plot_box(&spec, short_vp, &theme, &shaper).unwrap();
+    assert!(solved_short.too_small);
+    assert!(solved_short.raw_plot_height < f64::from(theme.min_plot_size.height.get()));
+    let out_short = render_cartesian_frame(&spec, short_vp, &theme, &shaper).unwrap();
+    assert!(out_short.scene.primitives.is_empty());
+    assert_eq!(out_short.diagnostics.len(), 1);
+    assert_eq!(out_short.diagnostics[0].code, DiagnosticCode::ChartTooSmall);
+    assert_eq!(out_short.diagnostics[0].severity, Severity::Error);
+    assert!(
+        out_short.diagnostics[0]
+            .message
+            .contains("below minimum 80x50pt")
+    );
+    assert!(out_short.scene.plot_box.width() >= Pt::ZERO);
+    assert!(out_short.scene.plot_box.height() >= Pt::ZERO);
+
+    // 2. Long formatted tick labels driving raw_plot_width below minimum without 0.26*width clipping,
+    //    and narrower viewport driving raw_plot_width strictly negative.
+    let mut long_tick_spec = spec.clone();
+    long_tick_spec.value_fmt =
+        Some(ValueFormatSpec::parse("Very Long Financial Prefix {:,.2f} Millions USD").unwrap());
+    let squeezed_vp = ChartViewport::new(pt(180.0), pt(240.0)).unwrap();
+    let solved_squeezed = solve_plot_box(&long_tick_spec, squeezed_vp, &theme, &shaper).unwrap();
+    assert!(solved_squeezed.too_small);
+    assert!(
+        solved_squeezed.raw_plot_width > 0.0 && solved_squeezed.raw_plot_width < 40.0,
+        "expected unclipped sub-40pt raw_plot_width (no 40pt floor or 0.26*w cap), got {}",
+        solved_squeezed.raw_plot_width
+    );
+    assert!(
+        f64::from(solved_squeezed.plot_box.x().get()) > 0.26 * 180.0,
+        "left margin must not be capped at 0.26 * width"
+    );
+
+    let neg_width_vp = ChartViewport::new(pt(120.0), pt(240.0)).unwrap();
+    let solved_neg = solve_plot_box(&long_tick_spec, neg_width_vp, &theme, &shaper).unwrap();
+    assert!(solved_neg.too_small);
+    assert!(
+        solved_neg.raw_plot_width < 0.0,
+        "expected unclipped negative raw_plot_width, got {}",
+        solved_neg.raw_plot_width
+    );
+    assert_eq!(solved_neg.plot_box.width(), Pt::ZERO);
+    assert_eq!(solved_neg.legend_card_box, None);
+    let out_neg = render_cartesian_frame(&long_tick_spec, neg_width_vp, &theme, &shaper).unwrap();
+    assert!(out_neg.scene.primitives.is_empty());
+    assert_eq!(out_neg.diagnostics.len(), 1);
+    assert_eq!(out_neg.diagnostics[0].code, DiagnosticCode::ChartTooSmall);
+    assert!(out_neg.diagnostics[0].message.starts_with("plot area 0x"));
+    assert!(
+        out_neg.diagnostics[0]
+            .message
+            .contains("below minimum 80x50pt")
+    );
+
+    // 2b. Horizontal orientation with long category label driving raw_plot_width negative.
+    let mut long_cat_horiz = base_vertical_spec();
+    long_cat_horiz.orientation = ChartOrientation::Horizontal;
+    long_cat_horiz.categories[0] = "Extremely Long Operating Segment Description Label".to_owned();
+    let solved_horiz_neg = solve_plot_box(&long_cat_horiz, neg_width_vp, &theme, &shaper).unwrap();
+    assert!(solved_horiz_neg.too_small);
+    assert!(solved_horiz_neg.raw_plot_width < 0.0);
+    assert_eq!(solved_horiz_neg.plot_box.width(), Pt::ZERO);
+
+    // 3. Zero-sized 0x0 viewport.
+    let zero_vp = ChartViewport::new(Pt::ZERO, Pt::ZERO).unwrap();
+    let solved_zero = solve_plot_box(&spec, zero_vp, &theme, &shaper).unwrap();
+    assert!(solved_zero.too_small);
+    assert!(solved_zero.raw_plot_width < 0.0);
+    assert!(solved_zero.raw_plot_height < 0.0);
+    assert_eq!(
+        solved_zero.plot_box,
+        Rect::new(Pt::ZERO, Pt::ZERO, Pt::ZERO, Pt::ZERO).unwrap()
+    );
+    let out_zero = render_cartesian_frame(&spec, zero_vp, &theme, &shaper).unwrap();
+    assert!(out_zero.scene.primitives.is_empty());
+    assert_eq!(out_zero.diagnostics.len(), 1);
+    assert_eq!(
+        out_zero.diagnostics[0],
+        ChartDiagnostic {
+            code: DiagnosticCode::ChartTooSmall,
+            severity: Severity::Error,
+            message: "plot area 0x0pt below minimum 80x50pt".to_owned(),
+        }
+    );
+
+    // Callback must NOT execute when too_small is true.
+    let mut callback_ran = false;
+    let out_cb = render_cartesian_frame_with(&spec, zero_vp, &theme, &shaper, |_| {
+        callback_ran = true;
+        Ok(())
+    })
+    .unwrap();
+    assert!(!callback_ran);
+    assert!(out_cb.scene.primitives.is_empty());
+}
+
+#[test]
+fn scenario_6_missing_glyph_deduplication_and_truncation_parity_readable_and_too_small() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+
+    // 12 unique CJK codepoints spread across categories, axis_label, and legend_entries, plus duplicates.
+    let mut spec = base_vertical_spec();
+    spec.categories = vec![
+        "营收一二".to_owned(),
+        "二三四".to_owned(),
+        "五六".to_owned(),
+        "FY25".to_owned(),
+    ];
+    spec.axis_label = Some("七八一".to_owned());
+    spec.legend_entries = vec![
+        LegendEntry {
+            label: "九十".to_owned(),
+            color: rgb(30, 58, 138),
+            swatch: LegendSwatch::Box,
+        },
+        LegendEntry {
+            label: "营收".to_owned(),
+            color: rgb(147, 197, 253),
+            swatch: LegendSwatch::Box,
+        },
+    ];
+
+    // Expected canonical first-seen unique codepoints: 营, 收, 一, 二, 三, 四, 五, 六, 七, 八, 九, 十 (12 unique).
+    let expected_chars = [
+        '营', '收', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十',
+    ];
+    let synthetic_missing: Vec<MissingGlyph> = expected_chars
+        .into_iter()
+        .map(|codepoint| MissingGlyph {
+            codepoint,
+            byte_offset: 0,
+            run_index: 0,
+        })
+        .collect();
+    let expected_msg = format_missing_glyphs_message(&synthetic_missing).unwrap();
+    assert!(expected_msg.contains("missing 12 unique glyphs:"));
+    assert!(expected_msg.ends_with("(+4 more)"));
+
+    // Readable viewport: exactly one deduplicated MissingGlyph diagnostic.
+    let readable_vp = ChartViewport::new(pt(420.0), pt(240.0)).unwrap();
+    let out_readable = render_cartesian_frame(&spec, readable_vp, &theme, &shaper).unwrap();
+    assert_eq!(out_readable.diagnostics.len(), 1);
+    assert_eq!(
+        out_readable.diagnostics[0],
+        ChartDiagnostic {
+            code: DiagnosticCode::MissingGlyph,
+            severity: Severity::Error,
+            message: expected_msg.clone(),
+        }
+    );
+
+    // Under CHART_TOO_SMALL: ChartTooSmall first, then exactly one MissingGlyph with identical message.
+    let tiny_vp = ChartViewport::new(pt(40.0), pt(40.0)).unwrap();
+    let out_tiny = render_cartesian_frame(&spec, tiny_vp, &theme, &shaper).unwrap();
+    assert!(out_tiny.scene.primitives.is_empty());
+    assert_eq!(out_tiny.diagnostics.len(), 2);
+    assert_eq!(out_tiny.diagnostics[0].code, DiagnosticCode::ChartTooSmall);
+    assert_eq!(out_tiny.diagnostics[0].severity, Severity::Error);
+    assert_eq!(
+        out_tiny.diagnostics[1],
+        ChartDiagnostic {
+            code: DiagnosticCode::MissingGlyph,
+            severity: Severity::Error,
+            message: expected_msg,
+        }
+    );
+
+    // Callback diagnostics appear before the single deduplicated MissingGlyph diagnostic,
+    // and callback missing_glyphs merge into that same MissingGlyph diagnostic.
+    let mut small_spec = base_vertical_spec();
+    small_spec.categories = vec!["一".to_owned(), "FY23".to_owned()];
+    small_spec.domain_values = vec![10.0, 20.0];
+    small_spec.forecast_start = None;
+    small_spec.legend_entries.clear();
+    let out_with_cb =
+        render_cartesian_frame_with(&small_spec, readable_vp, &theme, &shaper, |ctx| {
+            ctx.diagnostics.push(ChartDiagnostic {
+                code: DiagnosticCode::ChartLabelCollision,
+                severity: Severity::Warning,
+                message: "synthetic collision".to_owned(),
+            });
+            let measured = ctx.fonts.measure_text(
+                "一二",
+                &TextMeasureStyle {
+                    families: &["Instrument Sans"],
+                    size: ctx.resolved_viewport.typography.value_size,
+                    weight: 400,
+                    italic: false,
+                    letter_spacing: Pt::ZERO,
+                    tnum: false,
+                },
+            );
+            ctx.missing_glyphs.extend(measured.missing_glyphs);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(out_with_cb.diagnostics.len(), 2);
+    assert_eq!(
+        out_with_cb.diagnostics[0].code,
+        DiagnosticCode::ChartLabelCollision
+    );
+    assert_eq!(
+        out_with_cb.diagnostics[1].code,
+        DiagnosticCode::MissingGlyph
+    );
+    assert_eq!(
+        out_with_cb.diagnostics[1].message,
+        "missing glyphs: U+4E00, U+4E8C"
+    );
+}
+
+#[test]
+fn scenario_7_cartesian_frame_and_domain_reject_invalid_inputs_without_panicking() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let viewport = ChartViewport::new(pt(420.0), pt(240.0)).unwrap();
+
+    // solve_value_domain invalid cases.
+    assert!(matches!(
+        solve_value_domain(&[], &[], ValueDomainMode::ZeroAnchored, None, 6),
+        Err(ChartError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        solve_value_domain(&[f64::NAN], &[], ValueDomainMode::AutoFit, None, 6),
+        Err(ChartError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        solve_value_domain(&[10.0], &[f64::INFINITY], ValueDomainMode::AutoFit, None, 6),
+        Err(ChartError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        solve_value_domain(
+            &[10.0],
+            &[],
+            ValueDomainMode::AutoFit,
+            Some((20.0, 20.0)),
+            6
+        ),
+        Err(ChartError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        solve_value_domain(&[10.0], &[], ValueDomainMode::AutoFit, None, 1),
+        Err(ChartError::InvalidInput { .. })
+    ));
+
+    // Out-of-range forecast_start.
+    let mut bad_forecast = base_vertical_spec();
+    bad_forecast.forecast_start = Some(bad_forecast.categories.len());
+    assert!(matches!(
+        solve_plot_box(&bad_forecast, viewport, &theme, &shaper),
+        Err(ChartError::InvalidInput {
+            field: "forecast_start",
+            ..
+        })
+    ));
+
+    // Negative right_pad.
+    let mut bad_pad = base_vertical_spec();
+    bad_pad.right_pad = pt(-5.0);
+    assert!(matches!(
+        solve_plot_box(&bad_pad, viewport, &theme, &shaper),
+        Err(ChartError::Geometry(_))
+    ));
+
+    // NaN domain value.
+    let mut nan_domain = base_vertical_spec();
+    nan_domain.domain_values.push(f64::NAN);
+    assert!(matches!(
+        render_cartesian_frame(&nan_domain, viewport, &theme, &shaper),
+        Err(ChartError::InvalidInput {
+            field: "domain_values",
+            ..
+        })
+    ));
+
+    // Empty categories and blank category.
+    let mut empty_cats = base_vertical_spec();
+    empty_cats.categories.clear();
+    empty_cats.forecast_start = None;
+    assert!(matches!(
+        solve_plot_box(&empty_cats, viewport, &theme, &shaper),
+        Err(ChartError::InvalidInput {
+            field: "categories",
+            ..
+        })
+    ));
+
+    let mut blank_cat = base_vertical_spec();
+    blank_cat.categories[1] = "  ".to_owned();
+    assert!(matches!(
+        solve_plot_box(&blank_cat, viewport, &theme, &shaper),
+        Err(ChartError::InvalidInput {
+            field: "categories",
+            ..
+        })
+    ));
+
+    // Invalid band_padding and negative top_pad.
+    let mut bad_band_pad = base_vertical_spec();
+    bad_band_pad.band_padding = 1.0;
+    assert!(matches!(
+        solve_plot_box(&bad_band_pad, viewport, &theme, &shaper),
+        Err(ChartError::InvalidInput {
+            field: "band_padding",
+            ..
+        })
+    ));
+
+    let mut bad_top_pad = base_vertical_spec();
+    bad_top_pad.top_pad = pt(-2.0);
+    assert!(matches!(
+        solve_plot_box(&bad_top_pad, viewport, &theme, &shaper),
+        Err(ChartError::Geometry(err)) if err.field == "top_pad"
+    ));
+
+    // Invalid theme rejected by solve_plot_box and render_cartesian_frame.
+    let mut bad_theme = sample_theme();
+    bad_theme.series.clear();
+    assert!(matches!(
+        render_cartesian_frame(&base_vertical_spec(), viewport, &bad_theme, &shaper),
+        Err(ChartError::InvalidTheme { .. })
+    ));
+
+    // Control characters and blank strings in axis_label / legend_entries.
+    let mut bad_axis_label = base_vertical_spec();
+    bad_axis_label.axis_label = Some("Bad\tLabel".to_owned());
+    assert!(matches!(
+        solve_plot_box(&bad_axis_label, viewport, &theme, &shaper),
+        Err(ChartError::InvalidInput {
+            field: "axis_label",
+            ..
+        })
+    ));
+
+    let mut blank_axis_label = base_vertical_spec();
+    blank_axis_label.axis_label = Some("   ".to_owned());
+    assert!(matches!(
+        solve_plot_box(&blank_axis_label, viewport, &theme, &shaper),
+        Err(ChartError::InvalidInput {
+            field: "axis_label",
+            ..
+        })
+    ));
+
+    let mut bad_legend_label = base_vertical_spec();
+    bad_legend_label.legend_entries[0].label = "Bad\nLegend".to_owned();
+    assert!(matches!(
+        solve_plot_box(&bad_legend_label, viewport, &theme, &shaper),
+        Err(ChartError::InvalidInput {
+            field: "legend_entries",
+            ..
+        })
+    ));
+
+    let mut blank_legend_label = base_vertical_spec();
+    blank_legend_label.legend_entries[0].label = "   ".to_owned();
+    assert!(matches!(
+        solve_plot_box(&blank_legend_label, viewport, &theme, &shaper),
+        Err(ChartError::InvalidInput {
+            field: "legend_entries",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn corner_legends_zero_crossing_baseline_and_extra_domain_values() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let viewport = ChartViewport::new(pt(420.0), pt(240.0)).unwrap();
+
+    // All four corner locations place legend_card_box inside plot_box; ChartLegendLoc::None suppresses it.
+    let mut spec = base_vertical_spec();
+    spec.domain_values = vec![-35.0, 20.0, 45.0, 70.0];
+    spec.extra_domain_values = vec![95.0];
+    spec.domain_mode = ValueDomainMode::AutoFit;
+
+    let mut card_origins = Vec::new();
+    for loc in [
+        ChartLegendLoc::UpperLeft,
+        ChartLegendLoc::UpperRight,
+        ChartLegendLoc::LowerLeft,
+        ChartLegendLoc::LowerRight,
+    ] {
+        spec.legend_loc = Some(loc);
+        let solved = solve_plot_box(&spec, viewport, &theme, &shaper).unwrap();
+        assert!(!solved.too_small);
+        assert!(solved.domain.min <= -35.0 && solved.domain.max >= 95.0);
+        let card = solved
+            .legend_card_box
+            .expect("corner legend must populate legend_card_box");
+        assert!(card.x() >= solved.plot_box.x());
+        assert!(card.y() >= solved.plot_box.y());
+        card_origins.push((card.x(), card.y()));
+
+        let out = render_cartesian_frame(&spec, viewport, &theme, &shaper).unwrap();
+        assert!(out.diagnostics.is_empty());
+        // Zero-crossing domain emits two axis-colored lines (bottom spine + zero baseline).
+        let axis_line_count = out
+            .scene
+            .primitives
+            .iter()
+            .filter(|p| matches!(p, ChartPrimitive::Line { stroke, .. } if stroke.color == theme.axis_color))
+            .count();
+        assert_eq!(axis_line_count, 2);
+    }
+
+    // All four corner card origins are pairwise distinct.
+    for i in 0..card_origins.len() {
+        for j in (i + 1)..card_origins.len() {
+            assert_ne!(card_origins[i], card_origins[j]);
+        }
+    }
+
+    // Explicit ChartLegendLoc::None suppresses legend rendering and missing-glyph collection on hidden labels.
+    spec.legend_entries[0].label = "隐藏图例".to_owned();
+    spec.legend_loc = Some(ChartLegendLoc::None);
+    let out_none = render_cartesian_frame(&spec, viewport, &theme, &shaper).unwrap();
+    assert!(out_none.diagnostics.is_empty());
+    let solved_none = solve_plot_box(&spec, viewport, &theme, &shaper).unwrap();
+    assert_eq!(solved_none.legend_loc, ChartLegendLoc::None);
+    assert_eq!(solved_none.legend_card_box, None);
+}
+
+#[test]
+fn regression_horizontal_left_tick_overhang_keeps_all_x_ticks_on_canvas() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let viewport = ChartViewport::new(pt(420.0), pt(240.0)).unwrap();
+
+    let spec = CartesianFrameSpec {
+        orientation: ChartOrientation::Horizontal,
+        categories: vec!["A".to_owned(), "B".to_owned()],
+        domain_values: vec![-1_234_567.0, 1_234_567.0],
+        extra_domain_values: Vec::new(),
+        domain_mode: ValueDomainMode::AutoFit,
+        explicit_lim: None,
+        band_padding: 0.2,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("${:,.2f}M").unwrap()),
+        forecast_start: None,
+        legend_entries: Vec::new(),
+        legend_loc: None,
+        legend_ncol: None,
+        top_pad: Pt::ZERO,
+        right_pad: Pt::ZERO,
+    };
+
+    let solved = solve_plot_box(&spec, viewport, &theme, &shaper).unwrap();
+    assert!(!solved.too_small);
+    let out = render_cartesian_frame(&spec, viewport, &theme, &shaper).unwrap();
+    assert!(out.diagnostics.is_empty());
+
+    let families = ["Instrument Sans"];
+    let tick_style = TextMeasureStyle {
+        families: &families,
+        size: solved.resolved_viewport.typography.tick_size,
+        weight: 400,
+        italic: false,
+        letter_spacing: Pt::ZERO,
+        tnum: true,
+    };
+    let first_tick_w = f64::from(
+        shaper
+            .measure_text(&solved.formatted_ticks[0], &tick_style)
+            .width
+            .get(),
+    );
+    let pad_outer = 6.0_f64;
+    assert!(
+        f64::from(solved.plot_box.x().get()) + 1e-4 >= pad_outer + 0.5 * first_tick_w,
+        "plot_box.x ({}) must reserve pad_outer + 0.5 * first_tick_w ({})",
+        solved.plot_box.x().get(),
+        pad_outer + 0.5 * first_tick_w
+    );
+
+    // Every emitted X-axis value tick must stay strictly inside [0, viewport.width].
+    let vw = f64::from(viewport.width().get());
+    let mut tick_count = 0_usize;
+    for prim in &out.scene.primitives {
+        if let ChartPrimitive::Text(text) = prim
+            && text.tnum
+        {
+            tick_count += 1;
+            let w = f64::from(shaper.measure_text(&text.content, &tick_style).width.get());
+            let left_edge = f64::from(text.position.x.get()) - 0.5 * w;
+            let right_edge = f64::from(text.position.x.get()) + 0.5 * w;
+            assert!(
+                left_edge >= -1e-4,
+                "X-tick `{}` clipped off left canvas at {left_edge}",
+                text.content
+            );
+            assert!(
+                right_edge <= vw + 1e-4,
+                "X-tick `{}` clipped off right canvas at {right_edge} > {vw}",
+                text.content
+            );
+        }
+    }
+    assert_eq!(tick_count, solved.formatted_ticks.len());
+}
+
+#[test]
+fn regression_chart_too_small_floors_under_minimum_axis_instead_of_rounding_up_to_minimum() {
+    struct FixedWidthMeasurer {
+        char_width: f32,
+    }
+
+    impl FontMeasurer for FixedWidthMeasurer {
+        fn measure_text(&self, text: &str, style: &TextMeasureStyle<'_>) -> MeasuredText {
+            MeasuredText {
+                width: Pt::non_negative("w", (text.chars().count() as f32) * self.char_width)
+                    .unwrap(),
+                ascent: style.size,
+                descent: Pt::ZERO,
+                cap_height: style.size,
+                missing_glyphs: Vec::new(),
+            }
+        }
+
+        fn cap_height_pt(&self, style: &TextMeasureStyle<'_>) -> Pt {
+            style.size
+        }
+    }
+
+    let measurer = FixedWidthMeasurer { char_width: 5.0 };
+    let theme = sample_theme(); // min_plot_size = 80x50pt, compact_thresholds = 300x190pt
+    let mut spec = base_vertical_spec();
+    spec.value_fmt = Some(ValueFormatSpec::parse("{:.0f}").unwrap());
+    spec.axis_label = None;
+    spec.legend_entries.clear();
+    spec.forecast_start = None;
+
+    // Under narrow viewport (< 300pt), compact spacing has pad_outer=4, tick_gap=4.
+    // Widest tick is "250" (3 chars * 5pt = 15pt), so left = 4 + 15 + 4 = 23pt, right = 4pt.
+    // Viewport width = 23 + 4 + 79.96 = 106.96pt -> raw_plot_width = 79.96pt (< 80pt).
+    let vp = ChartViewport::new(pt(106.96), pt(240.0)).unwrap();
+    let solved = solve_plot_box(&spec, vp, &theme, &measurer).unwrap();
+    assert!(solved.too_small);
+    assert!(
+        solved.raw_plot_width > 79.95 && solved.raw_plot_width < 80.0,
+        "expected raw_plot_width in (79.95, 80.0), got {}",
+        solved.raw_plot_width
+    );
+
+    let out = render_cartesian_frame(&spec, vp, &theme, &measurer).unwrap();
+    assert!(out.scene.primitives.is_empty());
+    assert_eq!(out.diagnostics.len(), 1);
+    assert_eq!(out.diagnostics[0].code, DiagnosticCode::ChartTooSmall);
+    assert!(
+        out.diagnostics[0].message.starts_with("plot area 79.9x"),
+        "expected floored under-minimum width 79.9, got `{}`",
+        out.diagnostics[0].message
+    );
+    assert!(out.diagnostics[0].message.contains("below minimum 80x50pt"));
+
+    // Fractional minimum where both floored actual and rounded minimum land on the same tenth
+    // (79.91 vs 79.94 -> min displays as 79.9, actual clamps strictly below to 79.8).
+    let mut frac_theme = sample_theme();
+    frac_theme.min_plot_size.width = pt(79.94);
+    let frac_vp = ChartViewport::new(pt(106.91), pt(240.0)).unwrap();
+    let out_frac = render_cartesian_frame(&spec, frac_vp, &frac_theme, &measurer).unwrap();
+    assert_eq!(out_frac.diagnostics.len(), 1);
+    assert_eq!(out_frac.diagnostics[0].code, DiagnosticCode::ChartTooSmall);
+    assert!(
+        out_frac.diagnostics[0]
+            .message
+            .starts_with("plot area 79.8x"),
+        "expected strictly smaller width 79.8 below fractional min 79.9, got `{}`",
+        out_frac.diagnostics[0].message
+    );
+    assert!(
+        out_frac.diagnostics[0]
+            .message
+            .contains("below minimum 79.9x50pt")
+    );
+}

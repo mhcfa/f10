@@ -363,6 +363,25 @@ pub(crate) fn validate_categories(categories: &[String]) -> Result<(), ChartErro
     Ok(())
 }
 
+pub(crate) fn validate_series_name(name: &str, idx: usize) -> Result<(), ChartError> {
+    if let Some(ctrl) = name.chars().find(|ch| ch.is_control()) {
+        return Err(ChartError::InvalidInput {
+            field: "series",
+            message: format!(
+                "series[{idx}].name contains forbidden control character U+{:04X}",
+                u32::from(ctrl)
+            ),
+        });
+    }
+    if name.trim().is_empty() {
+        return Err(ChartError::InvalidInput {
+            field: "series",
+            message: format!("series[{idx}].name must not be blank"),
+        });
+    }
+    Ok(())
+}
+
 pub(crate) fn normalize_f64_zero(value: f64) -> f64 {
     if value == 0.0 { 0.0 } else { value }
 }
