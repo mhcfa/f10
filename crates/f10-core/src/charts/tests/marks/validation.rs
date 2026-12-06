@@ -1,0 +1,391 @@
+use super::super::{bundled_latin_fonts, pt, sample_theme};
+use crate::charts::{
+    CalloutMark, ChartError, ChartMark, ChartViewport, ReferenceLineMark, TimelineBarsInput,
+    collect_mark_domain_values, render_timeline_bars,
+};
+use crate::text::TextShaper;
+
+#[test]
+fn c05_scenario_2_programmatic_validate_marks_and_domain_values_parity() {
+    use crate::charts::marks::{DEFAULT_BAND_OPACITY, scale_rgba_alpha};
+    use crate::charts::{
+        BandMark, BandSpan, ChartMarkerShape, FootballFieldInput, FootballFieldRangeInput,
+        MarkLabelPlacement, PointMarkerMark, VarianceBridgeInput, VarianceBridgeStepInput,
+        render_football_field, render_variance_bridge,
+    };
+    use crate::spec::{BridgeStepKind, Rgba};
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(360.0), pt(220.0)).unwrap();
+
+    // scale_rgba_alpha check for default opacity & #RRGGBBAA literal.
+    assert_eq!(
+        scale_rgba_alpha(
+            Rgba {
+                r: 10,
+                g: 20,
+                b: 30,
+                a: 255
+            },
+            DEFAULT_BAND_OPACITY
+        )
+        .a,
+        31
+    );
+    assert_eq!(
+        scale_rgba_alpha(
+            Rgba {
+                r: 10,
+                g: 20,
+                b: 30,
+                a: 128
+            },
+            0.5
+        )
+        .a,
+        64
+    );
+    assert_eq!(
+        scale_rgba_alpha(
+            Rgba {
+                r: 10,
+                g: 20,
+                b: 30,
+                a: 200
+            },
+            0.0
+        )
+        .a,
+        0
+    );
+
+    // collect_mark_domain_values: ReferenceLine -> [v], ValueBand -> [s, e], CategoryBand -> [],
+    // PointMarker -> [v], Callout -> [v], with -0.0 normalized to +0.0.
+    let domain_vals = collect_mark_domain_values(&[
+        ChartMark::ReferenceLine(ReferenceLineMark {
+            value: -0.0,
+            label: None,
+            label_placement: None,
+            color: None,
+            line_style: None,
+        }),
+        ChartMark::Band(BandMark {
+            span: BandSpan::Value {
+                start: -0.0,
+                end: 42.0,
+            },
+            label: None,
+            label_placement: None,
+            color: None,
+            opacity: None,
+            edge_style: None,
+        }),
+        ChartMark::Band(BandMark {
+            span: BandSpan::Category {
+                start_index: 0,
+                end_index: 1,
+            },
+            label: None,
+            label_placement: None,
+            color: None,
+            opacity: None,
+            edge_style: None,
+        }),
+        ChartMark::PointMarker(PointMarkerMark {
+            category_index: 0,
+            value: -0.0,
+            shape: Some(ChartMarkerShape::Plus),
+            label: None,
+            label_placement: None,
+            color: None,
+        }),
+        ChartMark::Callout(CalloutMark {
+            category_index: 0,
+            value: 99.0,
+            text: "Note".to_owned(),
+            color: None,
+        }),
+    ])
+    .unwrap();
+    assert_eq!(domain_vals, vec![0.0, 0.0, 42.0, 0.0, 99.0]);
+    for &idx in &[0, 1, 3] {
+        assert_eq!(domain_vals[idx].to_bits(), 0.0_f64.to_bits());
+    }
+
+    // Invalid programmatic marks fail fast with ChartError::InvalidInput { field: "marks", .. }.
+    let invalid_marks = vec![
+        ChartMark::ReferenceLine(ReferenceLineMark {
+            value: 10.0,
+            label: None,
+            label_placement: Some(MarkLabelPlacement::Inline),
+            color: None,
+            line_style: None,
+        }),
+        ChartMark::ReferenceLine(ReferenceLineMark {
+            value: 10.0,
+            label: None,
+            label_placement: Some(MarkLabelPlacement::Legend),
+            color: None,
+            line_style: None,
+        }),
+        ChartMark::Band(BandMark {
+            span: BandSpan::Value {
+                start: 10.0,
+                end: 10.0,
+            },
+            label: None,
+            label_placement: None,
+            color: None,
+            opacity: None,
+            edge_style: None,
+        }),
+        ChartMark::Band(BandMark {
+            span: BandSpan::Value {
+                start: 20.0,
+                end: 10.0,
+            },
+            label: None,
+            label_placement: None,
+            color: None,
+            opacity: None,
+            edge_style: None,
+        }),
+        ChartMark::Band(BandMark {
+            span: BandSpan::Value {
+                start: f64::NAN,
+                end: 10.0,
+            },
+            label: None,
+            label_placement: None,
+            color: None,
+            opacity: None,
+            edge_style: None,
+        }),
+        ChartMark::Band(BandMark {
+            span: BandSpan::Category {
+                start_index: 2,
+                end_index: 0,
+            },
+            label: None,
+            label_placement: None,
+            color: None,
+            opacity: None,
+            edge_style: None,
+        }),
+        ChartMark::Band(BandMark {
+            span: BandSpan::Category {
+                start_index: 0,
+                end_index: 2,
+            },
+            label: None,
+            label_placement: None,
+            color: None,
+            opacity: None,
+            edge_style: None,
+        }),
+        ChartMark::Band(BandMark {
+            span: BandSpan::Category {
+                start_index: 1,
+                end_index: 0,
+            },
+            label: None,
+            label_placement: None,
+            color: None,
+            opacity: None,
+            edge_style: None,
+        }),
+        ChartMark::Band(BandMark {
+            span: BandSpan::Value {
+                start: 0.0,
+                end: 10.0,
+            },
+            label: None,
+            label_placement: Some(MarkLabelPlacement::Legend),
+            color: None,
+            opacity: None,
+            edge_style: None,
+        }),
+        ChartMark::Band(BandMark {
+            span: BandSpan::Value {
+                start: 0.0,
+                end: 10.0,
+            },
+            label: Some("   ".to_owned()),
+            label_placement: None,
+            color: None,
+            opacity: None,
+            edge_style: None,
+        }),
+        ChartMark::Band(BandMark {
+            span: BandSpan::Value {
+                start: 0.0,
+                end: 10.0,
+            },
+            label: Some("A\nB".to_owned()),
+            label_placement: None,
+            color: None,
+            opacity: None,
+            edge_style: None,
+        }),
+        ChartMark::Band(BandMark {
+            span: BandSpan::Value {
+                start: 0.0,
+                end: 10.0,
+            },
+            label: None,
+            label_placement: None,
+            color: None,
+            opacity: Some(-0.01),
+            edge_style: None,
+        }),
+        ChartMark::Band(BandMark {
+            span: BandSpan::Value {
+                start: 0.0,
+                end: 10.0,
+            },
+            label: None,
+            label_placement: None,
+            color: None,
+            opacity: Some(1.01),
+            edge_style: None,
+        }),
+        ChartMark::Band(BandMark {
+            span: BandSpan::Value {
+                start: 0.0,
+                end: 10.0,
+            },
+            label: None,
+            label_placement: None,
+            color: None,
+            opacity: Some(f32::NAN),
+            edge_style: None,
+        }),
+        ChartMark::PointMarker(PointMarkerMark {
+            category_index: 2,
+            value: 5.0,
+            shape: None,
+            label: None,
+            label_placement: None,
+            color: None,
+        }),
+        ChartMark::PointMarker(PointMarkerMark {
+            category_index: 0,
+            value: f64::INFINITY,
+            shape: None,
+            label: None,
+            label_placement: None,
+            color: None,
+        }),
+        ChartMark::PointMarker(PointMarkerMark {
+            category_index: 0,
+            value: 5.0,
+            shape: None,
+            label: None,
+            label_placement: Some(MarkLabelPlacement::Inline),
+            color: None,
+        }),
+        ChartMark::PointMarker(PointMarkerMark {
+            category_index: 0,
+            value: 5.0,
+            shape: None,
+            label: Some("\t".to_owned()),
+            label_placement: None,
+            color: None,
+        }),
+    ];
+
+    for bad_mark in invalid_marks {
+        let tb = TimelineBarsInput {
+            categories: vec!["A".to_owned(), "B".to_owned()],
+            values: vec![10.0, 20.0],
+            forecast_start: None,
+            actual_color: None,
+            forecast_color: None,
+            actual_label: None,
+            forecast_label: None,
+            axis_label: None,
+            value_fmt: None,
+            y_lim: None,
+            show_values: false,
+            legend_loc: None,
+            legend_ncol: None,
+            marks: vec![bad_mark.clone()],
+        };
+        let err = render_timeline_bars(&tb, vp, &theme, &shaper).unwrap_err();
+        assert!(
+            matches!(err, ChartError::InvalidInput { field: "marks", .. }),
+            "expected marks InvalidInput for {bad_mark:?}, got {err:?}"
+        );
+    }
+
+    // Also verify varianceBridge and footballField enforce slot bounds directly.
+    let vb = VarianceBridgeInput {
+        steps: vec![VarianceBridgeStepInput {
+            label: "S0".to_owned(),
+            kind: BridgeStepKind::Total,
+            value: 10.0,
+        }],
+        total_color: None,
+        positive_color: None,
+        negative_color: None,
+        total_label: None,
+        positive_label: None,
+        negative_label: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: None,
+        show_values: false,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: vec![ChartMark::PointMarker(PointMarkerMark {
+            category_index: 1,
+            value: 10.0,
+            shape: None,
+            label: None,
+            label_placement: None,
+            color: None,
+        })],
+    };
+    assert!(matches!(
+        render_variance_bridge(&vb, vp, &theme, &shaper),
+        Err(ChartError::InvalidInput { field: "marks", .. })
+    ));
+
+    let ff = FootballFieldInput {
+        ranges: vec![FootballFieldRangeInput {
+            label: "R0".to_owned(),
+            low: 10.0,
+            high: 20.0,
+            midpoint: None,
+            color: None,
+        }],
+        bar_color: None,
+        midpoint_color: None,
+        range_label: None,
+        midpoint_label: None,
+        axis_label: None,
+        value_fmt: None,
+        x_lim: None,
+        domain_mode: None,
+        show_values: false,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: vec![ChartMark::Band(BandMark {
+            span: BandSpan::Category {
+                start_index: 0,
+                end_index: 1,
+            },
+            label: None,
+            label_placement: None,
+            color: None,
+            opacity: None,
+            edge_style: None,
+        })],
+    };
+    assert!(matches!(
+        render_football_field(&ff, vp, &theme, &shaper),
+        Err(ChartError::InvalidInput { field: "marks", .. })
+    ));
+}

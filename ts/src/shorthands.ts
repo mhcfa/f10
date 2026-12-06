@@ -8,8 +8,8 @@ import type {
   StrokeSideSpec,
   StrokeStyle,
 } from "./spec.js";
+import { normalizeAxisLimitsSpec } from "./validate-chart.js";
 import {
-  normalizeAxisLimitsSpec,
   normalizeCellFillSpec,
   normalizeFillSpec,
   normalizeFiniteF64,
