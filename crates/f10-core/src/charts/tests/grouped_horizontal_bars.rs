@@ -300,6 +300,7 @@ fn c03_scenario_5_and_7_grouped_horizontal_bars_pads_clipping_glyphs_and_errors(
         ChartMark::ReferenceLine(ReferenceLineMark {
             value: 120.0,
             label: Some("Goal".to_owned()),
+            label_placement: None,
             color: Some(ref_color),
             line_style: None,
         }),
@@ -363,6 +364,7 @@ fn c03_scenario_5_and_7_grouped_horizontal_bars_pads_clipping_glyphs_and_errors(
         ChartMark::ReferenceLine(ReferenceLineMark {
             value: 150.0,
             label: Some("OorRef".to_owned()),
+            label_placement: None,
             color: Some(ref_color),
             line_style: None,
         }),

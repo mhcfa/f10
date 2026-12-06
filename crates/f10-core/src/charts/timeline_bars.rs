@@ -13,8 +13,8 @@ use crate::charts::cartesian::{
     ValueDomainMode, render_cartesian_frame_with_premeasured, validate_forecast_start,
 };
 use crate::charts::marks::{
-    AxisLimitKind, ChartMark, SeriesObstacles, collect_mark_domain_values,
-    finalize_overlay_marks_and_collisions, validate_marks,
+    AxisLimitKind, ChartMark, PresetLegendDefault, SeriesObstacles, collect_mark_domain_values,
+    finalize_overlay_marks_and_collisions, resolve_chart_legend, validate_marks,
 };
 use crate::charts::scales::{validate_categories, validate_optional_chart_text};
 use crate::charts::scene::{ChartClipState, ChartError, ChartOutput, ChartViewport};
@@ -106,7 +106,14 @@ pub fn render_timeline_bars(
 
     let actual_color = spec.actual_color.unwrap_or(theme.actual_color);
     let forecast_color = spec.forecast_color.unwrap_or(theme.forecast_color);
-    let legend_entries = build_legend_entries(spec, actual_color, forecast_color);
+    let preset_legend_entries = build_legend_entries(spec, actual_color, forecast_color);
+    let (legend_entries, legend_loc) = resolve_chart_legend(
+        preset_legend_entries,
+        &spec.marks,
+        spec.legend_loc,
+        PresetLegendDefault::ShowWhenNonEmpty,
+        theme,
+    );
 
     let frame_spec = CartesianFrameSpec {
         orientation: ChartOrientation::Vertical,
@@ -120,7 +127,7 @@ pub fn render_timeline_bars(
         value_fmt: spec.value_fmt.clone(),
         forecast_start: spec.forecast_start,
         legend_entries,
-        legend_loc: spec.legend_loc,
+        legend_loc,
         legend_ncol: spec.legend_ncol,
         top_pad,
         right_pad: Pt::ZERO,

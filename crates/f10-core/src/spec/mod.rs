@@ -11,12 +11,13 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 pub use chart::{
-    AxisLimitsSpec, BarSeriesSpec, BridgeStepKind, CalloutMarkSpec, ChartCompactThresholdsSpec,
-    ChartLegendLoc, ChartMarkSpec, ChartMarkerShape, ChartMinPlotSizeSpec, ChartNodeSpec,
-    ChartSpec, ChartThemeSpec, ChartTypographyScaleSpec, ChartTypographySpec, EndLabelMode,
-    FootballFieldRangeSpec, FootballFieldSpec, GroupedBarsSpec, GroupedHorizontalBarsSpec,
-    HorizontalBarsSpec, LineSeriesSpec, MultiScenarioLinesSpec, ReferenceLineMarkSpec,
-    SeriesMarker, StackedTimelineBarsSpec, TimelineBarsSpec, ValueDomainMode, VarianceBridgeSpec,
+    AxisLimitsSpec, BandMarkSpec, BandSpanSpec, BarSeriesSpec, BridgeStepKind, CalloutMarkSpec,
+    ChartCompactThresholdsSpec, ChartLegendLoc, ChartMarkSpec, ChartMarkerShape,
+    ChartMinPlotSizeSpec, ChartNodeSpec, ChartSpec, ChartThemeSpec, ChartTypographyScaleSpec,
+    ChartTypographySpec, EndLabelMode, FootballFieldRangeSpec, FootballFieldSpec, GroupedBarsSpec,
+    GroupedHorizontalBarsSpec, HorizontalBarsSpec, LineSeriesSpec, MarkLabelPlacement,
+    MultiScenarioLinesSpec, PointMarkerMarkSpec, ReferenceLineMarkSpec, SeriesMarker,
+    StackedTimelineBarsSpec, TimelineBarsSpec, ValueDomainMode, VarianceBridgeSpec,
     VarianceBridgeStepSpec,
 };
 pub use color::{ColorSpec, FillSpec, GradientPointSpec, GradientStopSpec, Rgba};
@@ -2386,5 +2387,182 @@ mod tests {
                 "expected FootballFieldRangeSpec rejection for {bad_range}"
             );
         }
+    }
+
+    #[test]
+    fn c05_scenario_1_chart_marks_round_trip_canonical_keys_and_deny_unknown_fields() {
+        use crate::spec::{BandMarkSpec, BandSpanSpec, MarkLabelPlacement, PointMarkerMarkSpec};
+
+        let all_shapes = [
+            ("circle", ChartMarkerShape::Circle),
+            ("triangleUp", ChartMarkerShape::TriangleUp),
+            ("square", ChartMarkerShape::Square),
+            ("diamond", ChartMarkerShape::Diamond),
+            ("triangleDown", ChartMarkerShape::TriangleDown),
+            ("plus", ChartMarkerShape::Plus),
+        ];
+
+        let mut marks_json = vec![
+            json!({
+                "type": "referenceLine",
+                "value": 125.0,
+                "label": "Target",
+                "labelPlacement": "legend",
+                "color": "accent",
+                "lineStyle": "dashed"
+            }),
+            json!({
+                "type": "band",
+                "span": { "type": "value", "start": 100.0, "end": 150.0 },
+                "label": "Target Band",
+                "labelPlacement": "inline",
+                "color": "#2563eb80",
+                "opacity": 0.25,
+                "edgeStyle": "dotted"
+            }),
+            json!({
+                "type": "band",
+                "span": { "type": "category", "startIndex": 1, "endIndex": 3 },
+                "label": "Recession",
+                "labelPlacement": "legend"
+            }),
+        ];
+        for (shape_tag, _) in all_shapes {
+            marks_json.push(json!({
+                "type": "pointMarker",
+                "categoryIndex": 2,
+                "value": 140.0,
+                "shape": shape_tag,
+                "label": format!("Marker {shape_tag}"),
+                "labelPlacement": "inline",
+                "color": "ink"
+            }));
+        }
+
+        let parsed: Vec<ChartMarkSpec> = serde_json::from_value(Value::Array(marks_json)).unwrap();
+        assert_eq!(parsed.len(), 3 + all_shapes.len());
+
+        // Verify exact canonical key order in serialized JSON strings.
+        let ref_ser = serde_json::to_string(&parsed[0]).unwrap();
+        assert_eq!(
+            ref_ser,
+            r#"{"type":"referenceLine","value":125.0,"label":"Target","labelPlacement":"legend","color":"accent","lineStyle":"dashed"}"#
+        );
+
+        let val_band_ser = serde_json::to_string(&parsed[1]).unwrap();
+        assert_eq!(
+            val_band_ser,
+            r##"{"type":"band","span":{"type":"value","start":100.0,"end":150.0},"label":"Target Band","labelPlacement":"inline","color":"#2563eb80","opacity":0.25,"edgeStyle":"dotted"}"##
+        );
+
+        let cat_band_ser = serde_json::to_string(&parsed[2]).unwrap();
+        assert_eq!(
+            cat_band_ser,
+            r#"{"type":"band","span":{"type":"category","startIndex":1,"endIndex":3},"label":"Recession","labelPlacement":"legend"}"#
+        );
+        for omitted in ["\"color\"", "\"opacity\"", "\"edgeStyle\""] {
+            assert!(
+                !cat_band_ser.contains(omitted),
+                "expected {omitted} omitted"
+            );
+        }
+
+        for (i, (shape_tag, expected_shape)) in all_shapes.into_iter().enumerate() {
+            let ChartMarkSpec::PointMarker(pm) = &parsed[3 + i] else {
+                panic!("expected PointMarker at {}", 3 + i);
+            };
+            assert_eq!(pm.shape, Some(expected_shape));
+            assert_eq!(pm.label_placement, Some(MarkLabelPlacement::Inline));
+            let ser = serde_json::to_string(&parsed[3 + i]).unwrap();
+            assert_eq!(
+                ser,
+                format!(
+                    r#"{{"type":"pointMarker","categoryIndex":2,"value":140.0,"shape":"{shape_tag}","label":"Marker {shape_tag}","labelPlacement":"inline","color":"ink"}}"#
+                )
+            );
+        }
+
+        // Round-trip equality across all marks.
+        let full_ser = serde_json::to_string(&parsed).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Vec<ChartMarkSpec>>(&full_ser).unwrap(),
+            parsed
+        );
+
+        // Minimal variants omit every optional field.
+        let min_ref: ChartMarkSpec =
+            serde_json::from_value(json!({ "type": "referenceLine", "value": 10.0 })).unwrap();
+        assert_eq!(
+            serde_json::to_string(&min_ref).unwrap(),
+            r#"{"type":"referenceLine","value":10.0}"#
+        );
+        let min_band: ChartMarkSpec = serde_json::from_value(json!({
+            "type": "band",
+            "span": { "type": "value", "start": 0.0, "end": 5.0 }
+        }))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_string(&min_band).unwrap(),
+            r#"{"type":"band","span":{"type":"value","start":0.0,"end":5.0}}"#
+        );
+        let min_pm: ChartMarkSpec = serde_json::from_value(json!({
+            "type": "pointMarker",
+            "categoryIndex": 0,
+            "value": 12.5
+        }))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_string(&min_pm).unwrap(),
+            r#"{"type":"pointMarker","categoryIndex":0,"value":12.5}"#
+        );
+
+        // Snake-case and unknown fields rejected on BandSpanSpec::Category and all mark structs.
+        for bad_span in [
+            json!({ "type": "category", "start_index": 0, "end_index": 1 }),
+            json!({ "type": "category", "startIndex": 0, "end_index": 1 }),
+            json!({ "type": "category", "startIndex": 0, "endIndex": 1, "extra": 1 }),
+            json!({ "type": "value", "start": 0.0, "end": 1.0, "extra": 1 }),
+            json!({ "type": "value", "startIndex": 0, "endIndex": 1 }),
+            json!({ "type": "category", "start": 0, "end": 1 }),
+        ] {
+            assert!(
+                serde_json::from_value::<BandSpanSpec>(bad_span.clone()).is_err(),
+                "expected BandSpanSpec rejection for {bad_span}"
+            );
+        }
+
+        for bad_mark in [
+            json!({ "type": "referenceLine", "value": 1.0, "label_placement": "inline" }),
+            json!({ "type": "referenceLine", "value": 1.0, "extra": true }),
+            json!({ "type": "band", "span": { "type": "value", "start": 0.0, "end": 1.0 }, "edge_style": "solid" }),
+            json!({ "type": "band", "span": { "type": "value", "start": 0.0, "end": 1.0 }, "extra": 1 }),
+            json!({ "type": "band", "span": { "type": "category", "start_index": 0, "end_index": 1 } }),
+            json!({ "type": "band", "span": { "type": "category", "startIndex": 0, "endIndex": 1, "extra": 1 } }),
+            json!({ "type": "pointMarker", "categoryIndex": 0, "value": 1.0, "extra": 1 }),
+            json!({ "type": "pointMarker", "category_index": 0, "value": 1.0 }),
+            json!({ "type": "pointMarker", "categoryIndex": 0, "value": 1.0, "shape": "star" }),
+            json!({ "type": "referenceLine", "value": 1.0, "label": "A", "labelPlacement": "margin" }),
+        ] {
+            assert!(
+                serde_json::from_value::<ChartMarkSpec>(bad_mark.clone()).is_err(),
+                "expected ChartMarkSpec rejection for {bad_mark}"
+            );
+        }
+
+        assert!(
+            serde_json::from_value::<BandMarkSpec>(json!({
+                "span": { "type": "value", "start": 0.0, "end": 1.0 },
+                "extra": 1
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<PointMarkerMarkSpec>(json!({
+                "categoryIndex": 0,
+                "value": 1.0,
+                "extra": 1
+            }))
+            .is_err()
+        );
     }
 }

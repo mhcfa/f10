@@ -13,9 +13,9 @@ use crate::charts::cartesian::{
     LegendSwatch, ValueDomainMode, render_cartesian_frame_with_premeasured,
 };
 use crate::charts::marks::{
-    Aabb, AxisLimitKind, ChartMark, Segment2D, SeriesObstacles, collect_mark_domain_values,
-    compute_hard_overlap_area, finalize_overlay_marks_and_collisions, ref_line_stroke_width_pt,
-    validate_marks,
+    Aabb, AxisLimitKind, ChartMark, PresetLegendDefault, Segment2D, SeriesObstacles,
+    collect_mark_domain_values, compute_hard_overlap_area, finalize_overlay_marks_and_collisions,
+    ref_line_stroke_width_pt, resolve_chart_legend, validate_marks,
 };
 use crate::charts::scales::{
     normalize_f64_zero, validate_chart_text, validate_optional_chart_text,
@@ -736,11 +736,14 @@ fn emit_endpoint_labels(
 
     let mut in_range_ref_xs = Vec::new();
     for mark in &spec.marks {
-        if let ChartMark::ReferenceLine(rl) = mark {
-            let val = normalize_f64_zero(rl.value);
-            if val >= bounds.d_min && val <= bounds.d_max {
-                in_range_ref_xs.push(f64::from(ctx.value_scale.map(val)?.get()));
+        match mark {
+            ChartMark::ReferenceLine(rl) => {
+                let val = normalize_f64_zero(rl.value);
+                if val >= bounds.d_min && val <= bounds.d_max {
+                    in_range_ref_xs.push(f64::from(ctx.value_scale.map(val)?.get()));
+                }
             }
+            ChartMark::Band(_) | ChartMark::PointMarker(_) | ChartMark::Callout(_) => {}
         }
     }
     let scoring = EndpointScoringContext {
@@ -1023,7 +1026,14 @@ pub fn render_football_field(
         HorizontalLabelPads::default()
     };
 
-    let legend_entries = build_legend_entries(spec, default_bar_color, theme);
+    let preset_legend_entries = build_legend_entries(spec, default_bar_color, theme);
+    let (legend_entries, legend_loc) = resolve_chart_legend(
+        preset_legend_entries,
+        &spec.marks,
+        spec.legend_loc,
+        PresetLegendDefault::ShowWhenNonEmpty,
+        theme,
+    );
     let domain_mode = spec.domain_mode.unwrap_or(ValueDomainMode::AutoFit);
 
     let frame_spec = CartesianFrameSpec {
@@ -1038,7 +1048,7 @@ pub fn render_football_field(
         value_fmt: spec.value_fmt.clone(),
         forecast_start: None,
         legend_entries,
-        legend_loc: spec.legend_loc,
+        legend_loc,
         legend_ncol: spec.legend_ncol,
         top_pad: Pt::ZERO,
         right_pad,

@@ -186,6 +186,14 @@ const fn default_show_totals() -> bool {
     true
 }
 
+/// Where an overlay mark's optional `label` is rendered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MarkLabelPlacement {
+    Inline,
+    Legend,
+}
+
 /// Value-axis reference-line overlay mark (horizontal on vertical charts, vertical on horizontal
 /// charts).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -195,9 +203,61 @@ pub struct ReferenceLineMarkSpec {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub label_placement: Option<MarkLabelPlacement>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line_style: Option<StrokeStyle>,
+}
+
+/// Tagged span covered by a `band` overlay mark along either the value or category axis.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+pub enum BandSpanSpec {
+    Value {
+        start: f64,
+        end: f64,
+    },
+    Category {
+        #[serde(rename = "startIndex")]
+        start_index: u32,
+        #[serde(rename = "endIndex")]
+        end_index: u32,
+    },
+}
+
+/// Shaded target-range or category-period background band overlay mark.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BandMarkSpec {
+    pub span: BandSpanSpec,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label_placement: Option<MarkLabelPlacement>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edge_style: Option<StrokeStyle>,
+}
+
+/// Standalone point marker overlay mark anchored at `(categoryIndex, value)` on vertical charts
+/// and transposed to `(value, categoryIndex)` on horizontal charts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PointMarkerMarkSpec {
+    pub category_index: u32,
+    pub value: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shape: Option<ChartMarkerShape>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label_placement: Option<MarkLabelPlacement>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
 }
 
 /// Targeted point callout overlay mark anchored at `(categoryIndex, value)` on vertical charts
@@ -217,6 +277,8 @@ pub struct CalloutMarkSpec {
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum ChartMarkSpec {
     ReferenceLine(ReferenceLineMarkSpec),
+    Band(BandMarkSpec),
+    PointMarker(PointMarkerMarkSpec),
     Callout(CalloutMarkSpec),
 }
 

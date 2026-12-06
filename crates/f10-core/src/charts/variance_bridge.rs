@@ -13,8 +13,9 @@ use crate::charts::cartesian::{
     ValueDomainMode, render_cartesian_frame_with_premeasured,
 };
 use crate::charts::marks::{
-    AxisLimitKind, ChartMark, Segment2D, SeriesObstacles, collect_mark_domain_values,
-    finalize_overlay_marks_and_collisions, validate_marks,
+    AxisLimitKind, ChartMark, PresetLegendDefault, Segment2D, SeriesObstacles,
+    collect_mark_domain_values, finalize_overlay_marks_and_collisions, resolve_chart_legend,
+    validate_marks,
 };
 use crate::charts::scales::{
     normalize_f64_zero, validate_chart_text, validate_optional_chart_text,
@@ -320,13 +321,19 @@ pub fn render_variance_bridge(
     let total_color = spec.total_color.unwrap_or(theme.actual_color);
     let positive_color = spec.positive_color.unwrap_or(theme.positive_color);
     let negative_color = spec.negative_color.unwrap_or(theme.negative_color);
-    let effective_legend_loc = spec.legend_loc.unwrap_or(ChartLegendLoc::None);
-    let legend_entries = build_legend_entries(
+    let preset_legend_entries = build_legend_entries(
         spec,
         &accumulated.steps,
         total_color,
         positive_color,
         negative_color,
+    );
+    let (legend_entries, legend_loc) = resolve_chart_legend(
+        preset_legend_entries,
+        &spec.marks,
+        spec.legend_loc,
+        PresetLegendDefault::SuppressByDefault,
+        theme,
     );
 
     let frame_spec = CartesianFrameSpec {
@@ -341,7 +348,7 @@ pub fn render_variance_bridge(
         value_fmt: spec.value_fmt.clone(),
         forecast_start: None,
         legend_entries,
-        legend_loc: Some(effective_legend_loc),
+        legend_loc,
         legend_ncol: spec.legend_ncol,
         top_pad,
         right_pad: Pt::ZERO,

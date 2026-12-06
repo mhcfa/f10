@@ -1051,6 +1051,7 @@ fn grouped_bars_scenario_8_overlay_marks_and_cluster_label_collisions() {
             ChartMark::ReferenceLine(ReferenceLineMark {
                 value: 120.0,
                 label: Some("Target".to_owned()),
+                label_placement: None,
                 color: None,
                 line_style: Some(StrokeStyle::Dashed),
             }),
@@ -1114,6 +1115,7 @@ fn grouped_bars_scenario_8_overlay_marks_and_cluster_label_collisions() {
         marks: vec![ChartMark::ReferenceLine(ReferenceLineMark {
             value: 53.0,
             label: None,
+            label_placement: None,
             color: Some(ref_color),
             line_style: Some(StrokeStyle::Dashed),
         })],
@@ -1163,6 +1165,7 @@ fn grouped_bars_scenario_8_overlay_marks_and_cluster_label_collisions() {
             ChartMark::ReferenceLine(ReferenceLineMark {
                 value: 50.0,
                 label: Some("Midpoint Barrier".to_owned()),
+                label_placement: None,
                 color: None,
                 line_style: Some(StrokeStyle::Dashed),
             }),
@@ -1252,30 +1255,35 @@ fn grouped_bars_scenario_8_overlay_marks_and_cluster_label_collisions() {
         ChartMark::ReferenceLine(ReferenceLineMark {
             value: 5000.0,
             label: Some("Line Alpha Long Label".to_owned()),
+            label_placement: None,
             color: None,
             line_style: None,
         }),
         ChartMark::ReferenceLine(ReferenceLineMark {
             value: 5000.0,
             label: Some("Line Beta Long Label".to_owned()),
+            label_placement: None,
             color: None,
             line_style: None,
         }),
         ChartMark::ReferenceLine(ReferenceLineMark {
             value: 5000.0,
             label: Some("Line Gamma Long Label".to_owned()),
+            label_placement: None,
             color: None,
             line_style: None,
         }),
         ChartMark::ReferenceLine(ReferenceLineMark {
             value: 5000.0,
             label: Some("Line Delta Long Label".to_owned()),
+            label_placement: None,
             color: None,
             line_style: None,
         }),
         ChartMark::ReferenceLine(ReferenceLineMark {
             value: 5000.0,
             label: Some("Line Epsilon Long Label".to_owned()),
+            label_placement: None,
             color: None,
             line_style: None,
         }),

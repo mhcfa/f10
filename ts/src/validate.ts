@@ -1,10 +1,12 @@
 import { F10Error } from "./errors.js";
 import type {
   AxisLimitsSpec,
+  BandSpanSpec,
   BarSeriesSpec,
   CellFillSpec,
   ChartLegendLoc,
   ChartMarkSpec,
+  ChartMarkerShape,
   ChartSpec,
   DocumentSpec,
   EndLabelMode,
@@ -22,6 +24,7 @@ import type {
   LinearGradientFillSpec,
   LineSeriesSpec,
   ListMarkerSpec,
+  MarkLabelPlacement,
   MultiScenarioLinesSpec,
   SeriesMarker,
   SlotSizeSpec,
@@ -59,6 +62,7 @@ type WalkContext =
   | "chartRangeObj"
   | "chartMarksArray"
   | "chartMarkObj"
+  | "bandSpanObj"
   | "f64Array"
   | "f64"
   | "normal";
@@ -100,11 +104,21 @@ const CHART_MARK_WALK_FIELDS: Readonly<
   Record<ChartMarkSpec["type"], Readonly<Record<string, WalkContext>>>
 > = {
   referenceLine: { value: "f64" },
+  band: { span: "bandSpanObj" },
+  pointMarker: { value: "f64" },
   callout: { value: "f64" },
+};
+
+const BAND_SPAN_WALK_FIELDS: Readonly<
+  Record<BandSpanSpec["type"], Readonly<Record<string, WalkContext>>>
+> = {
+  value: { start: "f64", end: "f64" },
+  category: {},
 };
 
 const CHART_SPEC_FIELD_MAP = buildTagFieldMap(CHART_SPEC_WALK_FIELDS);
 const CHART_MARK_FIELD_MAP = buildTagFieldMap(CHART_MARK_WALK_FIELDS);
+const BAND_SPAN_FIELD_MAP = buildTagFieldMap(BAND_SPAN_WALK_FIELDS);
 
 function mapDense<T, U>(items: readonly T[], fn: (item: T | undefined, idx: number) => U): U[] {
   const out: U[] = [];
@@ -229,6 +243,7 @@ function arrayElementContext(ctx: WalkContext): WalkContext {
     case "chartStepObj":
     case "chartRangeObj":
     case "chartMarkObj":
+    case "bandSpanObj":
     case "f64":
     case "normal":
       return "normal";
@@ -325,6 +340,14 @@ function nextWalkStep(
       const nextCtx =
         markType !== undefined
           ? (CHART_MARK_FIELD_MAP.get(markType)?.get(key) ?? "normal")
+          : "normal";
+      return { astPath: formatPropertyPath(parentPath, key), ctx: nextCtx };
+    }
+    case "bandSpanObj": {
+      const spanType = getOwnTypeTag(obj);
+      const nextCtx =
+        spanType !== undefined
+          ? (BAND_SPAN_FIELD_MAP.get(spanType)?.get(key) ?? "normal")
           : "normal";
       return { astPath: formatPropertyPath(parentPath, key), ctx: nextCtx };
     }
@@ -857,6 +880,30 @@ export function normalizeAxisLimitsSpec(
   }));
 }
 
+export function normalizeBandSpan(
+  span: BandSpanSpec,
+  astPath: string,
+  seen: Set<object> = new Set(),
+): BandSpanSpec {
+  assertObjectInput(span, astPath);
+  switch (span.type) {
+    case "value":
+      return withObjectCycleGuard(span, astPath, seen, () => ({
+        type: "value",
+        start: normalizeFiniteF64(span.start, joinAstPath(astPath, "start")),
+        end: normalizeFiniteF64(span.end, joinAstPath(astPath, "end")),
+      }));
+    case "category":
+      return withObjectCycleGuard(span, astPath, seen, () => ({
+        type: "category",
+        startIndex: normalizeFiniteNumber(span.startIndex, joinAstPath(astPath, "startIndex")),
+        endIndex: normalizeFiniteNumber(span.endIndex, joinAstPath(astPath, "endIndex")),
+      }));
+    default:
+      return assertNeverTag(span, astPath);
+  }
+}
+
 export function normalizeChartMark(
   mark: ChartMarkSpec,
   astPath: string,
@@ -870,6 +917,7 @@ export function normalizeChartMark(
           type: "referenceLine";
           value: number;
           label?: string;
+          labelPlacement?: MarkLabelPlacement;
           color?: string;
           lineStyle?: StrokeStyle;
         } = {
@@ -877,8 +925,56 @@ export function normalizeChartMark(
           value: normalizeFiniteF64(mark.value, joinAstPath(astPath, "value")),
         };
         if (mark.label !== undefined) out.label = mark.label;
+        if (mark.labelPlacement !== undefined) out.labelPlacement = mark.labelPlacement;
         if (mark.color !== undefined) out.color = mark.color;
         if (mark.lineStyle !== undefined) out.lineStyle = mark.lineStyle;
+        return out;
+      });
+    case "band":
+      return withObjectCycleGuard(mark, astPath, seen, () => {
+        const out: {
+          type: "band";
+          span: BandSpanSpec;
+          label?: string;
+          labelPlacement?: MarkLabelPlacement;
+          color?: string;
+          opacity?: number;
+          edgeStyle?: StrokeStyle;
+        } = {
+          type: "band",
+          span: normalizeBandSpan(mark.span, joinAstPath(astPath, "span"), seen),
+        };
+        if (mark.label !== undefined) out.label = mark.label;
+        if (mark.labelPlacement !== undefined) out.labelPlacement = mark.labelPlacement;
+        if (mark.color !== undefined) out.color = mark.color;
+        if (mark.opacity !== undefined) {
+          out.opacity = normalizeFiniteNumber(mark.opacity, joinAstPath(astPath, "opacity"));
+        }
+        if (mark.edgeStyle !== undefined) out.edgeStyle = mark.edgeStyle;
+        return out;
+      });
+    case "pointMarker":
+      return withObjectCycleGuard(mark, astPath, seen, () => {
+        const out: {
+          type: "pointMarker";
+          categoryIndex: number;
+          value: number;
+          shape?: ChartMarkerShape;
+          label?: string;
+          labelPlacement?: MarkLabelPlacement;
+          color?: string;
+        } = {
+          type: "pointMarker",
+          categoryIndex: normalizeFiniteNumber(
+            mark.categoryIndex,
+            joinAstPath(astPath, "categoryIndex"),
+          ),
+          value: normalizeFiniteF64(mark.value, joinAstPath(astPath, "value")),
+        };
+        if (mark.shape !== undefined) out.shape = mark.shape;
+        if (mark.label !== undefined) out.label = mark.label;
+        if (mark.labelPlacement !== undefined) out.labelPlacement = mark.labelPlacement;
+        if (mark.color !== undefined) out.color = mark.color;
         return out;
       });
     case "callout":

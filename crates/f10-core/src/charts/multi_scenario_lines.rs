@@ -12,9 +12,10 @@ use crate::charts::cartesian::{
     validate_forecast_start,
 };
 use crate::charts::marks::{
-    Aabb, AxisLimitKind, ChartMark, LabelSlotScore, Segment2D, SeriesObstacles,
-    collect_mark_domain_values, compute_series_overlap_score, emit_label_backdrop,
-    expand_label_backdrop, finalize_overlay_marks_and_collisions, score_label_slot, validate_marks,
+    Aabb, AxisLimitKind, ChartMark, LabelSlotScore, PresetLegendDefault, Segment2D,
+    SeriesObstacles, collect_mark_domain_values, compute_series_overlap_score, emit_label_backdrop,
+    expand_label_backdrop, finalize_overlay_marks_and_collisions, resolve_chart_legend,
+    score_label_slot, validate_marks,
 };
 use crate::charts::scales::{normalize_f64_zero, validate_categories, validate_series_name};
 use crate::charts::scene::{
@@ -256,11 +257,11 @@ pub fn render_multi_scenario_lines(
         collect_mark_domain_values(&spec.marks)?
     };
 
-    let effective_legend_loc = spec.legend_loc.unwrap_or(match spec.end_labels {
-        EndLabelMode::NameAndValue | EndLabelMode::Name => ChartLegendLoc::None,
-        EndLabelMode::None => ChartLegendLoc::Top,
-    });
-    let legend_entries: Vec<LegendEntry> = prepared_series
+    let legend_default = match spec.end_labels {
+        EndLabelMode::NameAndValue | EndLabelMode::Name => PresetLegendDefault::SuppressByDefault,
+        EndLabelMode::None => PresetLegendDefault::ShowWhenNonEmpty,
+    };
+    let preset_legend_entries: Vec<LegendEntry> = prepared_series
         .iter()
         .map(|s| LegendEntry {
             label: s.name.clone(),
@@ -271,6 +272,13 @@ pub fn render_multi_scenario_lines(
             },
         })
         .collect();
+    let (legend_entries, legend_loc) = resolve_chart_legend(
+        preset_legend_entries,
+        &spec.marks,
+        spec.legend_loc,
+        legend_default,
+        theme,
+    );
 
     let frame_spec = CartesianFrameSpec {
         orientation: ChartOrientation::Vertical,
@@ -284,7 +292,7 @@ pub fn render_multi_scenario_lines(
         value_fmt: spec.value_fmt.clone(),
         forecast_start: spec.forecast_start,
         legend_entries,
-        legend_loc: Some(effective_legend_loc),
+        legend_loc,
         legend_ncol: spec.legend_ncol,
         top_pad,
         right_pad,

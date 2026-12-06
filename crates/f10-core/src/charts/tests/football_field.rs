@@ -360,6 +360,7 @@ fn c04_scenario_5_midpoint_diamonds_legend_swatch_marker_and_explicit_legend() {
     spec.marks = vec![ChartMark::ReferenceLine(ReferenceLineMark {
         value: 140.0,
         label: None,
+        label_placement: None,
         color: None,
         line_style: Some(StrokeStyle::Dashed),
     })];
@@ -806,6 +807,7 @@ fn c04_scenario_6_degenerate_point_ranges_and_quantized_zero_width_spans() {
         s.marks = vec![ChartMark::ReferenceLine(ReferenceLineMark {
             value: 118.0,
             label: Some("Ref Tick Check".to_owned()),
+            label_placement: None,
             color: None,
             line_style: None,
         })];
@@ -836,6 +838,7 @@ fn c04_scenario_6_degenerate_point_ranges_and_quantized_zero_width_spans() {
     flip_point.marks = vec![ChartMark::ReferenceLine(ReferenceLineMark {
         value: 132.0,
         label: None,
+        label_placement: None,
         color: None,
         line_style: None,
     })];
@@ -1017,12 +1020,14 @@ fn c04_scenario_7_ref_line_avoidance_wcag_contrast_and_collision_diagnostics() {
             ChartMark::ReferenceLine(ReferenceLineMark {
                 value: 118.0,
                 label: None,
+                label_placement: None,
                 color: None,
                 line_style: None,
             }),
             ChartMark::ReferenceLine(ReferenceLineMark {
                 value: 182.0,
                 label: None,
+                label_placement: None,
                 color: None,
                 line_style: None,
             }),
@@ -1096,6 +1101,7 @@ fn c04_scenario_7_ref_line_avoidance_wcag_contrast_and_collision_diagnostics() {
     band_inside.marks = vec![ChartMark::ReferenceLine(ReferenceLineMark {
         value: v_strictly_inside,
         label: None,
+        label_placement: None,
         color: None,
         line_style: None,
     })];
@@ -1120,6 +1126,7 @@ fn c04_scenario_7_ref_line_avoidance_wcag_contrast_and_collision_diagnostics() {
     band_outside.marks = vec![ChartMark::ReferenceLine(ReferenceLineMark {
         value: v_strictly_outside,
         label: None,
+        label_placement: None,
         color: None,
         line_style: None,
     })];
@@ -1151,12 +1158,14 @@ fn c04_scenario_7_ref_line_avoidance_wcag_contrast_and_collision_diagnostics() {
         ChartMark::ReferenceLine(ReferenceLineMark {
             value: 138.0,
             label: None,
+            label_placement: None,
             color: None,
             line_style: Some(StrokeStyle::Dashed),
         }),
         ChartMark::ReferenceLine(ReferenceLineMark {
             value: 152.0,
             label: None,
+            label_placement: None,
             color: None,
             line_style: Some(StrokeStyle::Dashed),
         }),
@@ -1300,6 +1309,7 @@ fn c04_scenario_7_ref_line_avoidance_wcag_contrast_and_collision_diagnostics() {
     narrow.marks = vec![ChartMark::ReferenceLine(ReferenceLineMark {
         value: 155.0,
         label: None,
+        label_placement: None,
         color: None,
         line_style: Some(StrokeStyle::Dashed),
     })];
@@ -1345,6 +1355,7 @@ fn c04_scenario_7_ref_line_avoidance_wcag_contrast_and_collision_diagnostics() {
     diamond_blocked.marks = vec![ChartMark::ReferenceLine(ReferenceLineMark {
         value: 118.0,
         label: None,
+        label_placement: None,
         color: None,
         line_style: None,
     })];
@@ -1373,6 +1384,7 @@ fn c04_scenario_7_ref_line_avoidance_wcag_contrast_and_collision_diagnostics() {
     short_spec.marks = vec![ChartMark::ReferenceLine(ReferenceLineMark {
         value: 118.0,
         label: None,
+        label_placement: None,
         color: None,
         line_style: None,
     })];
@@ -1399,6 +1411,7 @@ fn c04_scenario_7_ref_line_avoidance_wcag_contrast_and_collision_diagnostics() {
     oor_ref.marks = vec![ChartMark::ReferenceLine(ReferenceLineMark {
         value: 98.0,
         label: None,
+        label_placement: None,
         color: None,
         line_style: None,
     })];
@@ -1444,30 +1457,35 @@ fn c04_scenario_7_ref_line_avoidance_wcag_contrast_and_collision_diagnostics() {
         ChartMark::ReferenceLine(ReferenceLineMark {
             value: 150.0,
             label: Some("Very Long Reference Label One".to_owned()),
+            label_placement: None,
             color: None,
             line_style: None,
         }),
         ChartMark::ReferenceLine(ReferenceLineMark {
             value: 150.0,
             label: Some("Very Long Reference Label Two".to_owned()),
+            label_placement: None,
             color: None,
             line_style: None,
         }),
         ChartMark::ReferenceLine(ReferenceLineMark {
             value: 150.0,
             label: Some("Very Long Reference Label Three".to_owned()),
+            label_placement: None,
             color: None,
             line_style: None,
         }),
         ChartMark::ReferenceLine(ReferenceLineMark {
             value: 150.0,
             label: Some("Very Long Reference Label Four".to_owned()),
+            label_placement: None,
             color: None,
             line_style: None,
         }),
         ChartMark::ReferenceLine(ReferenceLineMark {
             value: 150.0,
             label: Some("Very Long Reference Label Five".to_owned()),
+            label_placement: None,
             color: None,
             line_style: None,
         }),
@@ -1502,6 +1520,7 @@ fn c04_scenario_8_xlim_clipping_too_small_missing_glyph_parity_and_errors() {
     exact.marks = vec![ChartMark::ReferenceLine(ReferenceLineMark {
         value: 200.0,
         label: None,
+        label_placement: None,
         color: None,
         line_style: None,
     })];

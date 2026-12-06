@@ -15,15 +15,17 @@ use crate::charts::{
 use crate::compiler::ingest::validate::{
     ActiveTheme, NewlinePolicy, check_control_chars, validate_color_spec,
     validate_non_empty_identifier, validate_optional_label, validate_positive_pt,
+    validate_unit_interval,
 };
 use crate::error::F10Error;
 use crate::format::{FormatError, ValueFormatSpec};
 use crate::spec::{
-    AxisLimitsSpec, BarSeriesSpec, BridgeStepKind, ChartLegendLoc, ChartMarkSpec, ChartNodeSpec,
-    ChartSpec, ChartThemeSpec, ChartTypographyScaleSpec, ColorId, ColorSpec, EndLabelMode,
-    FontRoleId, FootballFieldSpec, GroupedBarsSpec, GroupedHorizontalBarsSpec, HorizontalBarsSpec,
-    MultiScenarioLinesSpec, Rgba, SeriesMarker, StackedTimelineBarsSpec, StrokeStyle, ThemeId,
-    TimelineBarsSpec, VarianceBridgeSpec,
+    AxisLimitsSpec, BandSpanSpec, BarSeriesSpec, BridgeStepKind, ChartLegendLoc, ChartMarkSpec,
+    ChartMarkerShape, ChartNodeSpec, ChartSpec, ChartThemeSpec, ChartTypographyScaleSpec, ColorId,
+    ColorSpec, EndLabelMode, FontRoleId, FootballFieldSpec, GroupedBarsSpec,
+    GroupedHorizontalBarsSpec, HorizontalBarsSpec, MarkLabelPlacement, MultiScenarioLinesSpec,
+    Rgba, SeriesMarker, StackedTimelineBarsSpec, StrokeStyle, ThemeId, TimelineBarsSpec,
+    VarianceBridgeSpec,
 };
 
 /// Validated Pass 1 chart theme (`ThemeSpec.chart`).
@@ -57,8 +59,44 @@ pub(crate) struct ValidatedChartTheme {
 pub(crate) struct ValidatedReferenceLineMark {
     pub value: f64,
     pub label: Option<String>,
+    pub label_placement: Option<MarkLabelPlacement>,
     pub color: Option<ColorSpec>,
     pub line_style: Option<StrokeStyle>,
+}
+
+/// Validated Pass 1 span covered by a `band` overlay mark.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum ValidatedBandSpan {
+    Value {
+        start: f64,
+        end: f64,
+    },
+    Category {
+        start_index: usize,
+        end_index: usize,
+    },
+}
+
+/// Validated Pass 1 shaded `band` overlay mark.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedBandMark {
+    pub span: ValidatedBandSpan,
+    pub label: Option<String>,
+    pub label_placement: Option<MarkLabelPlacement>,
+    pub color: Option<ColorSpec>,
+    pub opacity: Option<f32>,
+    pub edge_style: Option<StrokeStyle>,
+}
+
+/// Validated Pass 1 standalone `pointMarker` overlay mark.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedPointMarkerMark {
+    pub category_index: usize,
+    pub value: f64,
+    pub shape: Option<ChartMarkerShape>,
+    pub label: Option<String>,
+    pub label_placement: Option<MarkLabelPlacement>,
+    pub color: Option<ColorSpec>,
 }
 
 /// Validated Pass 1 targeted point callout overlay mark.
@@ -74,6 +112,8 @@ pub(crate) struct ValidatedCalloutMark {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ValidatedChartMark {
     ReferenceLine(ValidatedReferenceLineMark),
+    Band(ValidatedBandMark),
+    PointMarker(ValidatedPointMarkerMark),
     Callout(ValidatedCalloutMark),
 }
 
@@ -1637,6 +1677,44 @@ fn validate_legend_ncol(
     }
 }
 
+fn validate_mark_slot_index(
+    raw: u32,
+    category_count: usize,
+    slot_field: &str,
+    field_name: &str,
+    ast_path: String,
+) -> Result<usize, F10Error> {
+    usize::try_from(raw)
+        .ok()
+        .filter(|&i| i < category_count)
+        .ok_or_else(|| F10Error::InvalidChart {
+            ast_path,
+            reason: format!(
+                "`{field_name}` ({raw}) must be less than `{slot_field}` length ({category_count})"
+            ),
+        })
+}
+
+fn validate_mark_label_and_placement(
+    raw_label: Option<&str>,
+    raw_placement: Option<MarkLabelPlacement>,
+    mark_kind: &str,
+    mark_path: &str,
+) -> Result<(Option<String>, Option<MarkLabelPlacement>), F10Error> {
+    let label = validate_optional_non_blank_text(
+        raw_label,
+        &format!("{mark_kind} label"),
+        &format!("{mark_path}.label"),
+    )?;
+    if raw_placement.is_some() && label.is_none() {
+        return Err(F10Error::InvalidChart {
+            ast_path: format!("{mark_path}.labelPlacement"),
+            reason: format!("{mark_kind} `labelPlacement` requires `label` to be set"),
+        });
+    }
+    Ok((label, raw_placement))
+}
+
 fn validate_chart_marks(
     marks: &[ChartMarkSpec],
     category_count: usize,
@@ -1651,10 +1729,11 @@ fn validate_chart_marks(
         match mark {
             ChartMarkSpec::ReferenceLine(rl) => {
                 let value = validate_finite_f64(rl.value, &format!("{mark_path}.value"))?;
-                let label = validate_optional_non_blank_text(
+                let (label, label_placement) = validate_mark_label_and_placement(
                     rl.label.as_deref(),
-                    "referenceLine label",
-                    &format!("{mark_path}.label"),
+                    rl.label_placement,
+                    "referenceLine",
+                    &mark_path,
                 )?;
                 let color = validate_optional_color_spec(
                     rl.color.as_deref(),
@@ -1666,22 +1745,126 @@ fn validate_chart_marks(
                     ValidatedReferenceLineMark {
                         value,
                         label,
+                        label_placement,
                         color,
                         line_style: rl.line_style,
                     },
                 ));
             }
+            ChartMarkSpec::Band(band) => {
+                let span_path = format!("{mark_path}.span");
+                let span = match band.span {
+                    BandSpanSpec::Value { start, end } => {
+                        let start = validate_finite_f64(start, &format!("{span_path}.start"))?;
+                        let end = validate_finite_f64(end, &format!("{span_path}.end"))?;
+                        if start >= end {
+                            return Err(F10Error::InvalidChart {
+                                ast_path: span_path,
+                                reason: format!(
+                                    "band `span.start` ({start}) must be strictly less than `span.end` ({end})"
+                                ),
+                            });
+                        }
+                        ValidatedBandSpan::Value { start, end }
+                    }
+                    BandSpanSpec::Category {
+                        start_index,
+                        end_index,
+                    } => {
+                        let start_index = validate_mark_slot_index(
+                            start_index,
+                            category_count,
+                            slot_field,
+                            "startIndex",
+                            format!("{span_path}.startIndex"),
+                        )?;
+                        let end_index = validate_mark_slot_index(
+                            end_index,
+                            category_count,
+                            slot_field,
+                            "endIndex",
+                            format!("{span_path}.endIndex"),
+                        )?;
+                        if start_index > end_index {
+                            return Err(F10Error::InvalidChart {
+                                ast_path: span_path,
+                                reason: format!(
+                                    "band `span.startIndex` ({start_index}) must be <= `span.endIndex` ({end_index})"
+                                ),
+                            });
+                        }
+                        ValidatedBandSpan::Category {
+                            start_index,
+                            end_index,
+                        }
+                    }
+                };
+                let (label, label_placement) = validate_mark_label_and_placement(
+                    band.label.as_deref(),
+                    band.label_placement,
+                    "band",
+                    &mark_path,
+                )?;
+                let color = validate_optional_color_spec(
+                    band.color.as_deref(),
+                    active_theme,
+                    &mark_path,
+                    "color",
+                )?;
+                let opacity = match band.opacity {
+                    Some(val) => Some(validate_unit_interval(
+                        val,
+                        &format!("{mark_path}.opacity"),
+                    )?),
+                    None => None,
+                };
+                out.push(ValidatedChartMark::Band(ValidatedBandMark {
+                    span,
+                    label,
+                    label_placement,
+                    color,
+                    opacity,
+                    edge_style: band.edge_style,
+                }));
+            }
+            ChartMarkSpec::PointMarker(pm) => {
+                let category_index = validate_mark_slot_index(
+                    pm.category_index,
+                    category_count,
+                    slot_field,
+                    "categoryIndex",
+                    format!("{mark_path}.categoryIndex"),
+                )?;
+                let value = validate_finite_f64(pm.value, &format!("{mark_path}.value"))?;
+                let (label, label_placement) = validate_mark_label_and_placement(
+                    pm.label.as_deref(),
+                    pm.label_placement,
+                    "pointMarker",
+                    &mark_path,
+                )?;
+                let color = validate_optional_color_spec(
+                    pm.color.as_deref(),
+                    active_theme,
+                    &mark_path,
+                    "color",
+                )?;
+                out.push(ValidatedChartMark::PointMarker(ValidatedPointMarkerMark {
+                    category_index,
+                    value,
+                    shape: pm.shape,
+                    label,
+                    label_placement,
+                    color,
+                }));
+            }
             ChartMarkSpec::Callout(co) => {
-                let category_index = usize::try_from(co.category_index)
-                    .ok()
-                    .filter(|&i| i < category_count)
-                    .ok_or_else(|| F10Error::InvalidChart {
-                        ast_path: format!("{mark_path}.categoryIndex"),
-                        reason: format!(
-                            "`categoryIndex` ({}) must be less than `{slot_field}` length ({category_count})",
-                            co.category_index
-                        ),
-                    })?;
+                let category_index = validate_mark_slot_index(
+                    co.category_index,
+                    category_count,
+                    slot_field,
+                    "categoryIndex",
+                    format!("{mark_path}.categoryIndex"),
+                )?;
                 let value = validate_finite_f64(co.value, &format!("{mark_path}.value"))?;
                 validate_non_blank_text(&co.text, "callout text", &format!("{mark_path}.text"))?;
                 let color = validate_optional_color_spec(
@@ -1703,13 +1886,22 @@ fn validate_chart_marks(
 }
 
 fn collect_validated_mark_values(marks: &[ValidatedChartMark]) -> Vec<f64> {
-    marks
-        .iter()
-        .map(|mark| match mark {
-            ValidatedChartMark::ReferenceLine(rl) => rl.value,
-            ValidatedChartMark::Callout(co) => co.value,
-        })
-        .collect()
+    let mut out = Vec::with_capacity(marks.len());
+    for mark in marks {
+        match mark {
+            ValidatedChartMark::ReferenceLine(rl) => out.push(rl.value),
+            ValidatedChartMark::Band(band) => match band.span {
+                ValidatedBandSpan::Value { start, end } => {
+                    out.push(start);
+                    out.push(end);
+                }
+                ValidatedBandSpan::Category { .. } => {}
+            },
+            ValidatedChartMark::PointMarker(pm) => out.push(pm.value),
+            ValidatedChartMark::Callout(co) => out.push(co.value),
+        }
+    }
+    out
 }
 
 fn validate_explicit_lim(

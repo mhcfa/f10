@@ -15,6 +15,8 @@ import {
 } from "./shorthands.js";
 import type {
   Align,
+  BandMarkSpec,
+  BandSpanSpec,
   BarSeriesSpec,
   BoxSpec,
   BoxStrokeSpec,
@@ -22,6 +24,7 @@ import type {
   CellFillSpec,
   ChartLegendLoc,
   ChartMarkSpec,
+  ChartMarkerShape,
   ChartNodeSpec,
   ChartSpec,
   Direction,
@@ -53,11 +56,13 @@ import type {
   ListItemSpec,
   ListMarkerSpec,
   ListSpec,
+  MarkLabelPlacement,
   MultiScenarioLinesSpec,
   NodeSpec,
   PageEntrySpec,
   PageSizeSpec,
   PageSpec,
+  PointMarkerMarkSpec,
   ReferenceLineMarkSpec,
   RowSpec,
   RuleSpec,
@@ -87,6 +92,7 @@ import type {
 import {
   defineDataProperty,
   formatMapKey,
+  normalizeBandSpan,
   normalizeBarSeries,
   normalizeChartSpec,
   normalizeFiniteF64,
@@ -352,8 +358,26 @@ export type ChartOptions = { readonly label?: string } & ChartBoxOptions;
 
 export interface ReferenceLineOptions {
   readonly label?: string;
+  readonly labelPlacement?: MarkLabelPlacement;
   readonly color?: string;
   readonly lineStyle?: StrokeStyle;
+}
+
+export interface BandOptions {
+  readonly label?: string;
+  readonly labelPlacement?: MarkLabelPlacement;
+  readonly color?: string;
+  readonly opacity?: number;
+  readonly edgeStyle?: StrokeStyle;
+}
+
+export interface PointMarkerOptions {
+  readonly categoryIndex: number;
+  readonly value: number;
+  readonly shape?: ChartMarkerShape;
+  readonly label?: string;
+  readonly labelPlacement?: MarkLabelPlacement;
+  readonly color?: string;
 }
 
 export interface CalloutOptions {
@@ -1551,6 +1575,7 @@ export function referenceLine(
     type: "referenceLine";
     value: number;
     label?: string;
+    labelPlacement?: MarkLabelPlacement;
     color?: string;
     lineStyle?: StrokeStyle;
   } = {
@@ -1558,8 +1583,65 @@ export function referenceLine(
     value: normalizeFiniteF64(value, "value"),
   };
   if (options?.label !== undefined) out.label = options.label;
+  if (options?.labelPlacement !== undefined) out.labelPlacement = options.labelPlacement;
   if (options?.color !== undefined) out.color = options.color;
   if (options?.lineStyle !== undefined) out.lineStyle = options.lineStyle;
+  return out;
+}
+
+function buildBand(bandSpan: BandSpanSpec, options?: BandOptions): BandMarkSpec {
+  const out: {
+    type: "band";
+    span: BandSpanSpec;
+    label?: string;
+    labelPlacement?: MarkLabelPlacement;
+    color?: string;
+    opacity?: number;
+    edgeStyle?: StrokeStyle;
+  } = {
+    type: "band",
+    span: normalizeBandSpan(bandSpan, "span"),
+  };
+  if (options?.label !== undefined) out.label = options.label;
+  if (options?.labelPlacement !== undefined) out.labelPlacement = options.labelPlacement;
+  if (options?.color !== undefined) out.color = options.color;
+  if (options?.opacity !== undefined) {
+    out.opacity = normalizeFiniteNumber(options.opacity, "opacity");
+  }
+  if (options?.edgeStyle !== undefined) out.edgeStyle = options.edgeStyle;
+  return out;
+}
+
+export function valueBand(start: number, end: number, options?: BandOptions): BandMarkSpec {
+  return buildBand({ type: "value", start, end }, options);
+}
+
+export function categoryBand(
+  startIndex: number,
+  endIndex: number,
+  options?: BandOptions,
+): BandMarkSpec {
+  return buildBand({ type: "category", startIndex, endIndex }, options);
+}
+
+export function pointMarker(options: PointMarkerOptions): PointMarkerMarkSpec {
+  const out: {
+    type: "pointMarker";
+    categoryIndex: number;
+    value: number;
+    shape?: ChartMarkerShape;
+    label?: string;
+    labelPlacement?: MarkLabelPlacement;
+    color?: string;
+  } = {
+    type: "pointMarker",
+    categoryIndex: normalizeFiniteNumber(options.categoryIndex, "categoryIndex"),
+    value: normalizeFiniteF64(options.value, "value"),
+  };
+  if (options.shape !== undefined) out.shape = options.shape;
+  if (options.label !== undefined) out.label = options.label;
+  if (options.labelPlacement !== undefined) out.labelPlacement = options.labelPlacement;
+  if (options.color !== undefined) out.color = options.color;
   return out;
 }
 

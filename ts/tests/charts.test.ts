@@ -13,6 +13,7 @@ import {
   bridgeDelta,
   bridgeTotal,
   callout,
+  categoryBand,
   chart,
   document,
   exhibit,
@@ -30,12 +31,14 @@ import {
   multiScenarioLines,
   page,
   pageSize,
+  pointMarker,
   referenceLine,
   stack,
   stackedTimelineBars,
   text,
   theme,
   timelineBars,
+  valueBand,
   varianceBridge,
 } from "../src/index.js";
 import type { ChartThemeSpec, ErrorCode, ThemeSpec } from "../src/index.js";
@@ -1570,5 +1573,380 @@ describe("C04 Scenario 9: footballField WASM E2E, f64 boundary, unknown keys, an
       "INVALID_CHART",
       "pages[0].root.spec.marks[0].categoryIndex",
     );
+  });
+});
+
+describe("C05 Scenario 9: band, pointMarker & mark legends WASM E2E, diagnostics, and determinism", () => {
+  it("compiles valueBand, categoryBand, pointMarker, and mark legends in light & dark themes with bit-identical PDF and debug PDF bytes", () => {
+    const light = makeLightTheme();
+    const dark = makeDarkTheme(light);
+
+    const doc = document({
+      metadata: { title: "C05 Marks & Mark Legends E2E" },
+      defaultPageSize: pageSize("16:9"),
+      themes: { light, dark },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "tb-light", fill: "canvas" },
+          box(
+            { padding: 24 },
+            chart(
+              timelineBars({
+                categories: ["Q1", "Q2", "Q3", "Q4"],
+                values: [42, 68, 57, 84],
+                showValues: false,
+                marks: [
+                  valueBand(50, 75, {
+                    label: "Target Zone",
+                    labelPlacement: "legend",
+                    color: "accent",
+                    opacity: 0.16,
+                    edgeStyle: "dashed",
+                  }),
+                  categoryBand(2, 3, {
+                    label: "2H Window",
+                    labelPlacement: "legend",
+                    color: "#10b981",
+                    opacity: 0.12,
+                  }),
+                  referenceLine(62, {
+                    label: "Plan",
+                    labelPlacement: "legend",
+                    lineStyle: "dotted",
+                  }),
+                  pointMarker({
+                    categoryIndex: 3,
+                    value: 92,
+                    shape: "diamond",
+                    label: "Guidance",
+                    labelPlacement: "legend",
+                    color: "accent",
+                  }),
+                ],
+              }),
+              { label: "c05-tb-light" },
+            ),
+          ),
+        ),
+        page(
+          { id: "ff-dark-clipped", theme: "dark", fill: "canvas" },
+          box(
+            { padding: 24 },
+            chart(
+              footballField({
+                ranges: [
+                  footballFieldRange("DCF", 110, 160, { midpoint: 135 }),
+                  footballFieldRange("Comps", 105, 145, { midpoint: 125 }),
+                ],
+                xLim: [90, 180],
+                showValues: false,
+                marks: [
+                  valueBand(-1e308, 1e308, {
+                    label: "Extreme Clamped Band",
+                    labelPlacement: "legend",
+                    color: "#38bdf880",
+                    opacity: 0.2,
+                    edgeStyle: "solid",
+                  }),
+                  categoryBand(0, 0, { color: "accent", opacity: 0.15 }),
+                  pointMarker({
+                    categoryIndex: 1,
+                    value: 130,
+                    shape: "triangleUp",
+                    label: "Spot",
+                    labelPlacement: "inline",
+                  }),
+                ],
+              }),
+              { label: "c05-ff-dark" },
+            ),
+          ),
+        ),
+        page(
+          { id: "suppress-defaults", fill: "canvas" },
+          box(
+            { padding: 24 },
+            stack({ gap: 16 }, [
+              flex(
+                1,
+                chart(
+                  multiScenarioLines({
+                    categories: ["Y1", "Y2", "Y3"],
+                    series: [
+                      lineSeries("Bull", [100, 120, 145]),
+                      lineSeries("Base", [100, 112, 128]),
+                    ],
+                    marks: [
+                      referenceLine(130, {
+                        label: "Hurdle",
+                        labelPlacement: "legend",
+                      }),
+                    ],
+                  }),
+                  { label: "c05-msl" },
+                ),
+              ),
+              flex(
+                1,
+                chart(
+                  varianceBridge({
+                    steps: [
+                      bridgeTotal("Start", 100),
+                      bridgeDelta("Growth", 25),
+                      bridgeTotal("End", 125),
+                    ],
+                    showValues: false,
+                    marks: [
+                      pointMarker({
+                        categoryIndex: 2,
+                        value: 132,
+                        shape: "square",
+                        label: "Budget",
+                        labelPlacement: "legend",
+                      }),
+                    ],
+                  }),
+                  { label: "c05-vb" },
+                ),
+              ),
+            ]),
+          ),
+        ),
+      ],
+    });
+
+    using compiledA = compile(doc);
+    using compiledB = compile(doc);
+    expect(compiledA.diagnostics()).toEqual([]);
+    expect(compiledA.summary().canEmitPdf).toBe(true);
+
+    const md = compiledA.toMarkdown("layout");
+    expect(md).toContain("(`c05-tb-light`)");
+    expect(md).toContain("(`c05-ff-dark`)");
+    expect(md).toMatch(/\| footballField \| plotBox: .*\| clipped/);
+    expect(md).toContain("(`c05-msl`)");
+    expect(md).toContain("(`c05-vb`)");
+
+    const pdfA = compiledA.emitPdf();
+    const pdfB = compiledB.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(pdfA), Buffer.from(pdfB))).toBe(0);
+
+    const dbgA = compiledA.emitDebugPdf();
+    const dbgB = compiledB.emitDebugPdf();
+    expect(pdfHeaderOf(dbgA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(dbgA), Buffer.from(dbgB))).toBe(0);
+  });
+
+  it("surfaces Pass 1 errors (deny_unknown_fields, snake_case, labelPlacement, slot_field, opacity, overflow) and Pass 3 diagnostics via WASM", () => {
+    const light = makeLightTheme();
+
+    // Rust deny_unknown_fields + snake_case BandSpanSpec::Category rejection -> INVALID_JSON.
+    for (const badMark of [
+      { type: "band", span: { type: "category", start_index: 0, end_index: 0 } },
+      { type: "band", span: { type: "value", start: 0, end: 1, extra: true } },
+      { type: "band", span: { type: "value", start: 0, end: 1 }, extra: 1 },
+      { type: "pointMarker", categoryIndex: 0, value: 1, extra: 1 },
+      { type: "referenceLine", value: 1, label_placement: "legend" },
+    ]) {
+      const badDoc = {
+        defaultPageSize: { width: 480, height: 280 },
+        themes: { light },
+        defaultTheme: "light",
+        pages: [
+          {
+            type: "page",
+            root: {
+              type: "chart",
+              spec: { type: "timelineBars", categories: ["A"], values: [10], marks: [badMark] },
+            },
+          },
+        ],
+      };
+      expectF10Error(() => Reflect.apply(compile, undefined, [badDoc]), "INVALID_JSON");
+    }
+
+    // labelPlacement without label -> INVALID_CHART at marks[0].labelPlacement.
+    expectF10Error(
+      () =>
+        compile(
+          document({
+            defaultPageSize: { width: 480, height: 280 },
+            themes: { light },
+            defaultTheme: "light",
+            pages: [
+              page(
+                { id: "lp" },
+                chart(
+                  timelineBars({
+                    categories: ["A"],
+                    values: [10],
+                    marks: [valueBand(0, 5, { labelPlacement: "legend" })],
+                  }),
+                ),
+              ),
+            ],
+          }),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.marks[0].labelPlacement",
+    );
+
+    // slot_field attribution on varianceBridge (`steps`) and footballField (`ranges`).
+    const vbErr = expectF10Error(
+      () =>
+        compile(
+          document({
+            defaultPageSize: { width: 480, height: 280 },
+            themes: { light },
+            defaultTheme: "light",
+            pages: [
+              page(
+                { id: "vb-oob" },
+                chart(
+                  varianceBridge({
+                    steps: [bridgeTotal("A", 10)],
+                    marks: [categoryBand(0, 1)],
+                  }),
+                ),
+              ),
+            ],
+          }),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.marks[0].span.endIndex",
+    );
+    expect(vbErr.message).toContain("`steps` length");
+
+    const ffErr = expectF10Error(
+      () =>
+        compile(
+          document({
+            defaultPageSize: { width: 480, height: 280 },
+            themes: { light },
+            defaultTheme: "light",
+            pages: [
+              page(
+                { id: "ff-oob" },
+                chart(
+                  footballField({
+                    ranges: [footballFieldRange("A", 10, 20)],
+                    marks: [pointMarker({ categoryIndex: 1, value: 15 })],
+                  }),
+                ),
+              ),
+            ],
+          }),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.marks[0].categoryIndex",
+    );
+    expect(ffErr.message).toContain("`ranges` length");
+
+    // opacity out of 0..=1 -> INVALID_VALUE at marks[0].opacity.
+    expectF10Error(
+      () =>
+        compile(
+          document({
+            defaultPageSize: { width: 480, height: 280 },
+            themes: { light },
+            defaultTheme: "light",
+            pages: [
+              page(
+                { id: "op" },
+                chart(
+                  timelineBars({
+                    categories: ["A"],
+                    values: [10],
+                    marks: [valueBand(0, 5, { opacity: 1.5 })],
+                  }),
+                ),
+              ),
+            ],
+          }),
+        ),
+      "INVALID_VALUE",
+      "pages[0].root.spec.marks[0].opacity",
+    );
+
+    // Extreme auto-domain overflow attributed to marks.
+    expectF10Error(
+      () =>
+        compile(
+          document({
+            defaultPageSize: { width: 480, height: 280 },
+            themes: { light },
+            defaultTheme: "light",
+            pages: [
+              page(
+                { id: "ovf" },
+                chart(
+                  timelineBars({
+                    categories: ["A"],
+                    values: [10],
+                    marks: [valueBand(-1e308, 1e308)],
+                  }),
+                ),
+              ),
+            ],
+          }),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.marks",
+    );
+
+    // Pass 3: MISSING_GLYPH parity on legend mark label under CHART_TOO_SMALL.
+    using tinyCompiled = compile(
+      document({
+        defaultPageSize: { width: 60, height: 40 },
+        themes: { light },
+        defaultTheme: "light",
+        pages: [
+          page(
+            { id: "tiny" },
+            chart(
+              timelineBars({
+                categories: ["A"],
+                values: [10],
+                showValues: false,
+                marks: [valueBand(0, 5, { label: "测", labelPlacement: "legend" })],
+              }),
+            ),
+          ),
+        ],
+      }),
+    );
+    const codes = tinyCompiled.diagnostics().map((d) => d.code);
+    expect(codes).toContain("CHART_TOO_SMALL");
+    expect(codes).toContain("MISSING_GLYPH");
+
+    // Pass 3: CHART_LABEL_COLLISION from colliding inline band labels blocks emitPdf().
+    using colCompiled = compile(
+      document({
+        defaultPageSize: { width: 210, height: 120 },
+        themes: { light },
+        defaultTheme: "light",
+        pages: [
+          page(
+            { id: "col" },
+            chart(
+              timelineBars({
+                categories: ["A"],
+                values: [10],
+                yLim: [0, 100],
+                showValues: false,
+                marks: [0, 1, 2, 3, 4].map((i) =>
+                  valueBand(40, 42, { label: `Long Overlapping Label ${i}` }),
+                ),
+              }),
+            ),
+          ),
+        ],
+      }),
+    );
+    expect(colCompiled.diagnostics().map((d) => d.code)).toContain("CHART_LABEL_COLLISION");
+    expect(colCompiled.summary().canEmitPdf).toBe(false);
+    expectF10Error(() => colCompiled.emitPdf(), "EMIT_BLOCKED");
   });
 });

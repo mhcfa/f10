@@ -12,6 +12,7 @@ import {
   bridgeDelta,
   bridgeTotal,
   callout,
+  categoryBand,
   chart,
   dashedBorder,
   dashMarker,
@@ -51,6 +52,7 @@ import {
   pageNumber,
   pageRef,
   pageSize,
+  pointMarker,
   pt,
   referenceLine,
   row,
@@ -76,21 +78,33 @@ import {
   theme,
   timelineBars,
   totalPages,
+  valueBand,
   varianceBridge,
   vRule,
   vSpacer,
 } from "../src/index.js";
 import type {
+  BandMarkSpec,
+  BandOptions,
+  BandSpanSpec,
   BarSeriesOptions,
   BarSeriesSpec,
   BoxSpec,
   BoxStrokeInput,
   BoxWrapperOptions,
   BridgeStepKind,
+  CategoryBandSpanSpec,
   ChartBoxOptions,
   ChartLeafOptions,
+  ChartMarkSpec,
   ChartNodeSpec,
   ChartOptions,
+  MarkLabelPlacement,
+  PointMarkerMarkSpec,
+  PointMarkerOptions,
+  ReferenceLineMarkSpec,
+  ReferenceLineOptions,
+  ValueBandSpanSpec,
   FootballFieldOptions,
   FootballFieldRangeOptions,
   FootballFieldRangeSpec,
@@ -1281,7 +1295,10 @@ describe("S22 Scenario 1: Canonical chart preset, mark, and chart() builders", (
     });
     expect(Object.is(barsSpec.values[1], 0)).toBe(true);
     expect(Object.is(barsSpec.yLim?.min, 0)).toBe(true);
-    expect(Object.is(barsSpec.marks?.[0]?.value, 0)).toBe(true);
+    const firstMark = barsSpec.marks?.[0];
+    expect(Object.is(firstMark?.type === "referenceLine" ? firstMark.value : undefined, 0)).toBe(
+      true,
+    );
 
     // Empty / all-falsy marks are omitted cleanly.
     const emptyMarksBars = timelineBars({
@@ -2455,5 +2472,133 @@ describe("Scenario 7: Pure browser-safe ESM boundary", () => {
       expect(content, `${file} must not use CommonJS require()`).not.toMatch(/\brequire\s*\(/);
       expect(content, `${file} must not reference Node Buffer`).not.toMatch(/\bBuffer\b/);
     }
+  });
+});
+
+describe("C05 Scenario 9 (builders): referenceLine, valueBand, categoryBand & pointMarker", () => {
+  it("constructs canonical marks matching Rust DTO key order, normalizes -0, supports f64, and rejects invalid numbers eagerly", () => {
+    const rl = referenceLine(-0, {
+      label: "Target",
+      labelPlacement: "legend",
+      color: "accent",
+      lineStyle: "dashed",
+    });
+    assertNoUndefinedOwnProperties(rl);
+    expect(Object.keys(rl)).toEqual([
+      "type",
+      "value",
+      "label",
+      "labelPlacement",
+      "color",
+      "lineStyle",
+    ]);
+    expect(Object.is(rl.value, 0)).toBe(true);
+
+    const vb = valueBand(-1e308, 1e308, {
+      label: "Range",
+      labelPlacement: "inline",
+      color: "#2563eb80",
+      opacity: -0,
+      edgeStyle: "dotted",
+    });
+    assertNoUndefinedOwnProperties(vb);
+    expect(Object.keys(vb)).toEqual([
+      "type",
+      "span",
+      "label",
+      "labelPlacement",
+      "color",
+      "opacity",
+      "edgeStyle",
+    ]);
+    expect(Object.keys(vb.span)).toEqual(["type", "start", "end"]);
+    expect(Object.is(vb.opacity, 0)).toBe(true);
+
+    const cb = categoryBand(-0, 2, {
+      label: "Forecast",
+      labelPlacement: "legend",
+    });
+    assertNoUndefinedOwnProperties(cb);
+    expect(Object.keys(cb)).toEqual(["type", "span", "label", "labelPlacement"]);
+    expect(Object.keys(cb.span)).toEqual(["type", "startIndex", "endIndex"]);
+    expect(cb.span.type === "category" && Object.is(cb.span.startIndex, 0)).toBe(true);
+    expect(Object.hasOwn(cb, "opacity")).toBe(false);
+    expect(Object.hasOwn(cb, "edgeStyle")).toBe(false);
+
+    const pm = pointMarker({
+      categoryIndex: -0,
+      value: 1e100,
+      shape: "triangleUp",
+      label: "Peak",
+      labelPlacement: "legend",
+      color: "ink",
+    });
+    assertNoUndefinedOwnProperties(pm);
+    expect(Object.keys(pm)).toEqual([
+      "type",
+      "categoryIndex",
+      "value",
+      "shape",
+      "label",
+      "labelPlacement",
+      "color",
+    ]);
+    expect(Object.is(pm.categoryIndex, 0)).toBe(true);
+    expect(pm.value).toBe(1e100);
+
+    // Minimal variants omit optional keys.
+    const minVb = valueBand(10, 20);
+    expect(Object.keys(minVb)).toEqual(["type", "span"]);
+    const minPm = pointMarker({ categoryIndex: 1, value: 42 });
+    expect(Object.keys(minPm)).toEqual(["type", "categoryIndex", "value"]);
+
+    // Maybe compaction inside preset marks.
+    const tb = timelineBars({
+      categories: ["A", "B", "C"],
+      values: [1, 2, 3],
+      marks: [false, rl, null, vb, undefined, cb, pm],
+    });
+    expect(tb.marks).toEqual([rl, vb, cb, pm]);
+
+    // Eager error astPaths.
+    expect(expectF10Error(() => valueBand(Number.NaN, 10), "INVALID_VALUE").astPath).toBe(
+      "span.start",
+    );
+    expect(
+      expectF10Error(() => valueBand(0, Number.POSITIVE_INFINITY), "INVALID_VALUE").astPath,
+    ).toBe("span.end");
+    expect(expectF10Error(() => valueBand(0, 10, { opacity: 1e39 }), "INVALID_VALUE").astPath).toBe(
+      "opacity",
+    );
+    expect(expectF10Error(() => categoryBand(1e39, 1), "INVALID_VALUE").astPath).toBe(
+      "span.startIndex",
+    );
+    expect(expectF10Error(() => categoryBand(0, 1e39), "INVALID_VALUE").astPath).toBe(
+      "span.endIndex",
+    );
+    expect(
+      expectF10Error(() => pointMarker({ categoryIndex: 1e39, value: 1 }), "INVALID_VALUE").astPath,
+    ).toBe("categoryIndex");
+    expect(
+      expectF10Error(
+        () => pointMarker({ categoryIndex: 0, value: Number.NEGATIVE_INFINITY }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("value");
+
+    // Type-level parity with exported SDK types.
+    expectTypeOf(rl).toEqualTypeOf<ReferenceLineMarkSpec>();
+    expectTypeOf(vb).toEqualTypeOf<BandMarkSpec>();
+    expectTypeOf(cb).toEqualTypeOf<BandMarkSpec>();
+    expectTypeOf(pm).toEqualTypeOf<PointMarkerMarkSpec>();
+    expectTypeOf<BandMarkSpec>().toMatchTypeOf<ChartMarkSpec>();
+    expectTypeOf<PointMarkerMarkSpec>().toMatchTypeOf<ChartMarkSpec>();
+    expectTypeOf<ValueBandSpanSpec>().toMatchTypeOf<BandSpanSpec>();
+    expectTypeOf<CategoryBandSpanSpec>().toMatchTypeOf<BandSpanSpec>();
+    expectTypeOf<MarkLabelPlacement>().toEqualTypeOf<"inline" | "legend">();
+    expectTypeOf(referenceLine).parameter(1).toEqualTypeOf<ReferenceLineOptions | undefined>();
+    expectTypeOf(valueBand).parameter(2).toEqualTypeOf<BandOptions | undefined>();
+    expectTypeOf(categoryBand).parameter(2).toEqualTypeOf<BandOptions | undefined>();
+    expectTypeOf(pointMarker).parameter(0).toEqualTypeOf<PointMarkerOptions>();
   });
 });

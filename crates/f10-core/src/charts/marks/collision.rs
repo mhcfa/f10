@@ -7,7 +7,7 @@ use crate::charts::scene::ChartDiagnostic;
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::geometry::Rect;
 
-/// Shared collision detector covering primary labels, reference-line labels, legends, axis labels,
+/// Shared collision detector covering primary labels, inline mark labels, legends, axis labels,
 /// viewport bounds, and callout residual overlaps / viewport exits.
 pub(super) fn detect_chart_label_collisions(
     ctx: &CartesianPlotContext<'_>,
@@ -32,7 +32,7 @@ pub(super) fn detect_chart_label_collisions(
 
     let label_aabbs: Vec<Aabb> = primary_label_boxes
         .iter()
-        .chain(marks_outcome.ref_label_boxes.iter())
+        .chain(marks_outcome.mark_label_boxes.iter())
         .copied()
         .map(Aabb::from_rect)
         .collect();

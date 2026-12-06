@@ -625,6 +625,7 @@ fn stacked_timeline_bars_scenario_5_explicit_ylim_clipping_top_pad_and_missing_g
     mark_clip.marks = vec![ChartMark::ReferenceLine(ReferenceLineMark {
         value: 90.0,
         label: Some("High".to_owned()),
+        label_placement: None,
         color: None,
         line_style: None,
     })];
@@ -787,6 +788,7 @@ fn stacked_timeline_bars_scenario_6_marks_domain_expansion_and_collision_prefixe
             ChartMark::ReferenceLine(ReferenceLineMark {
                 value: 200.0,
                 label: Some("Plan".to_owned()),
+                label_placement: None,
                 color: None,
                 line_style: Some(StrokeStyle::Dashed),
             }),
@@ -908,6 +910,7 @@ fn stacked_timeline_bars_scenario_6_marks_domain_expansion_and_collision_prefixe
         marks: vec![ChartMark::ReferenceLine(ReferenceLineMark {
             value: 50.0,
             label: Some("Midpoint Barrier".to_owned()),
+            label_placement: None,
             color: None,
             line_style: Some(StrokeStyle::Dashed),
         })],
@@ -997,6 +1000,7 @@ fn stacked_timeline_bars_scenario_6_marks_domain_expansion_and_collision_prefixe
                 ChartMark::ReferenceLine(ReferenceLineMark {
                     value: 50.0 + f64::from(i) * 0.1,
                     label: Some(format!("Very Long Overlapping Target {i}")),
+                    label_placement: None,
                     color: None,
                     line_style: None,
                 })

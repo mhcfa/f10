@@ -472,6 +472,7 @@ fn c03_scenario_7_horizontal_bars_xlim_clipping_too_small_glyph_parity_and_error
     exact.marks = vec![ChartMark::ReferenceLine(ReferenceLineMark {
         value: 100.0,
         label: None,
+        label_placement: None,
         color: None,
         line_style: None,
     })];

@@ -14,8 +14,8 @@ use crate::charts::cartesian::{
     render_cartesian_frame_with_premeasured,
 };
 use crate::charts::marks::{
-    AxisLimitKind, ChartMark, SeriesObstacles, collect_mark_domain_values,
-    finalize_overlay_marks_and_collisions, validate_marks,
+    AxisLimitKind, ChartMark, PresetLegendDefault, SeriesObstacles, collect_mark_domain_values,
+    finalize_overlay_marks_and_collisions, resolve_chart_legend, validate_marks,
 };
 use crate::charts::scales::validate_categories;
 use crate::charts::scene::{ChartClipState, ChartError, ChartOutput, ChartViewport};
@@ -110,6 +110,14 @@ pub fn render_grouped_horizontal_bars(
         HorizontalLabelPads::default()
     };
 
+    let (legend_entries, legend_loc) = resolve_chart_legend(
+        box_legend_entries(&prepared_series),
+        &spec.marks,
+        spec.legend_loc,
+        PresetLegendDefault::ShowWhenNonEmpty,
+        theme,
+    );
+
     let frame_spec = CartesianFrameSpec {
         orientation: ChartOrientation::Horizontal,
         categories: spec.categories.clone(),
@@ -121,8 +129,8 @@ pub fn render_grouped_horizontal_bars(
         axis_label: spec.axis_label.clone(),
         value_fmt: spec.value_fmt.clone(),
         forecast_start: None,
-        legend_entries: box_legend_entries(&prepared_series),
-        legend_loc: spec.legend_loc,
+        legend_entries,
+        legend_loc,
         legend_ncol: spec.legend_ncol,
         top_pad: Pt::ZERO,
         right_pad,

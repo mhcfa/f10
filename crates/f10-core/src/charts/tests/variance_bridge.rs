@@ -879,6 +879,7 @@ fn c02_scenario_6_overlay_marks_connector_callout_avoidance_and_collision_prefix
         ChartMark::ReferenceLine(ReferenceLineMark {
             value: 150.0,
             label: Some("Goal".to_owned()),
+            label_placement: None,
             color: None,
             line_style: Some(StrokeStyle::Dashed),
         }),
@@ -1013,6 +1014,7 @@ fn c02_scenario_6_overlay_marks_connector_callout_avoidance_and_collision_prefix
             ChartMark::ReferenceLine(ReferenceLineMark {
                 value: 50.0 + (i as f64) * 0.1,
                 label: Some(format!("Long Reference Line Label {i}")),
+                label_placement: None,
                 color: None,
                 line_style: None,
             })

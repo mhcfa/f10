@@ -294,12 +294,49 @@ export interface AxisLimitsSpec {
   readonly max: number;
 }
 
+export type MarkLabelPlacement = "inline" | "legend";
+
 export interface ReferenceLineMarkSpec {
   readonly type: "referenceLine";
   readonly value: number;
   readonly label?: string;
+  readonly labelPlacement?: MarkLabelPlacement;
   readonly color?: string;
   readonly lineStyle?: StrokeStyle;
+}
+
+export interface ValueBandSpanSpec {
+  readonly type: "value";
+  readonly start: number;
+  readonly end: number;
+}
+
+export interface CategoryBandSpanSpec {
+  readonly type: "category";
+  readonly startIndex: number;
+  readonly endIndex: number;
+}
+
+export type BandSpanSpec = ValueBandSpanSpec | CategoryBandSpanSpec;
+
+export interface BandMarkSpec {
+  readonly type: "band";
+  readonly span: BandSpanSpec;
+  readonly label?: string;
+  readonly labelPlacement?: MarkLabelPlacement;
+  readonly color?: string;
+  readonly opacity?: number;
+  readonly edgeStyle?: StrokeStyle;
+}
+
+export interface PointMarkerMarkSpec {
+  readonly type: "pointMarker";
+  readonly categoryIndex: number;
+  readonly value: number;
+  readonly shape?: ChartMarkerShape;
+  readonly label?: string;
+  readonly labelPlacement?: MarkLabelPlacement;
+  readonly color?: string;
 }
 
 export interface CalloutMarkSpec {
@@ -310,7 +347,11 @@ export interface CalloutMarkSpec {
   readonly color?: string;
 }
 
-export type ChartMarkSpec = ReferenceLineMarkSpec | CalloutMarkSpec;
+export type ChartMarkSpec =
+  | ReferenceLineMarkSpec
+  | BandMarkSpec
+  | PointMarkerMarkSpec
+  | CalloutMarkSpec;
 
 export type BridgeStepKind = "total" | "delta";
 

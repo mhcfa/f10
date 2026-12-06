@@ -22,7 +22,7 @@ mod tests;
 
 use crate::text::FontMeasurer;
 
-pub use crate::spec::{BridgeStepKind, EndLabelMode, SeriesMarker};
+pub use crate::spec::{BridgeStepKind, EndLabelMode, MarkLabelPlacement, SeriesMarker};
 pub use bars::{BarSeriesInput, VALUE_LABEL_HEADROOM_FRACTION};
 pub use cartesian::{
     CartesianFrameSpec, CartesianPlotContext, ChartLegendLoc, ChartOrientation, LegendEntry,
@@ -42,7 +42,10 @@ pub use grouped_horizontal_bars::{
 pub use horizontal_bars::{
     HORIZONTAL_BARS_BAND_PADDING, HorizontalBarsInput, render_horizontal_bars,
 };
-pub use marks::{CalloutMark, ChartMark, ReferenceLineMark, collect_mark_domain_values};
+pub use marks::{
+    BandMark, BandSpan, CalloutMark, ChartMark, DEFAULT_BAND_OPACITY, DEFAULT_POINT_MARKER_SHAPE,
+    PointMarkerMark, ReferenceLineMark, collect_mark_domain_values, collect_mark_legend_entries,
+};
 pub use multi_scenario_lines::{
     LineSeriesInput, MultiScenarioLinesInput, render_multi_scenario_lines,
 };
