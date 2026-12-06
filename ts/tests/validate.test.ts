@@ -2618,4 +2618,32 @@ describe("C05 Scenario 9 (validate): band, pointMarker & labelPlacement WalkCont
     );
     expect(docCycleErr.message).toMatch(/cyclic reference/);
   });
+
+  it("rejects sparse array holes in raw DocumentSpec without silent null coercion (Scenario 15)", () => {
+    const sparseValues: (number | null)[] = [];
+    sparseValues[0] = 1;
+    sparseValues[2] = 3;
+    expect(1 in sparseValues).toBe(false);
+    const rawDoc = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "multiScenarioLines",
+              categories: ["Q1", "Q2", "Q3"],
+              series: [{ name: "Base", values: sparseValues }],
+            },
+          },
+        },
+      ],
+    };
+    const err = expectInvalidValueAt(
+      () => Reflect.apply(serializeDocumentSpec, undefined, [rawDoc]),
+      "pages[0].root.spec.series[0].values[1]",
+    );
+    expect(err.message).toMatch(/sparse/);
+  });
 });

@@ -231,18 +231,25 @@ impl ValueFormatSpec {
             return Err(FormatError::NonFiniteValue);
         }
 
-        let scaled = match self.kind {
-            FormatKind::Percent => {
+        let (digits, is_zero) = match (self.kind, self.decimals) {
+            (FormatKind::Percent, None) => {
+                if !(value * 100.0).is_finite() {
+                    return Err(FormatError::PercentageOverflow);
+                }
+                let shifted = shift_decimal_right_2(&format!("{}", value.abs()));
+                finalize_abs_digits(shifted, self.grouping)
+            }
+            (FormatKind::Percent, Some(prec)) => {
                 let pct = value * 100.0;
                 if !pct.is_finite() {
                     return Err(FormatError::PercentageOverflow);
                 }
-                pct
+                format_abs_digits(pct.abs(), Some(prec), self.grouping)
             }
-            FormatKind::Default | FormatKind::Fixed | FormatKind::Integer => value,
+            (FormatKind::Default | FormatKind::Fixed | FormatKind::Integer, decimals) => {
+                format_abs_digits(value.abs(), decimals, self.grouping)
+            }
         };
-
-        let (digits, is_zero) = format_abs_digits(scaled.abs(), self.decimals, self.grouping);
         let percent_str = match self.kind {
             FormatKind::Percent => "%",
             FormatKind::Default | FormatKind::Fixed | FormatKind::Integer => "",
@@ -264,7 +271,7 @@ impl ValueFormatSpec {
             return Ok(out);
         }
 
-        if scaled < 0.0 {
+        if value < 0.0 {
             match self.sign {
                 SignMode::AccountingParens => {
                     let mut out = String::with_capacity(
@@ -413,6 +420,44 @@ fn format_abs_digits(
         Some(prec) => format!("{abs_val:.prec$}"),
         None => format!("{abs_val}"),
     };
+    finalize_abs_digits(raw, grouping)
+}
+
+fn shift_decimal_right_2(raw: &str) -> String {
+    let (int_part, frac_part) = match raw.split_once('.') {
+        Some((int_p, frac_p)) => (int_p, frac_p),
+        None => (raw, ""),
+    };
+    let mut shifted_int = String::with_capacity(int_part.len() + 2);
+    shifted_int.push_str(int_part);
+    let mut frac_bytes = frac_part.as_bytes();
+    for _ in 0..2 {
+        if let Some((&first, rest)) = frac_bytes.split_first() {
+            shifted_int.push(char::from(first));
+            frac_bytes = rest;
+        } else {
+            shifted_int.push('0');
+        }
+    }
+    let trimmed_int = shifted_int.trim_start_matches('0');
+    let canonical_int = if trimmed_int.is_empty() {
+        "0"
+    } else {
+        trimmed_int
+    };
+    if frac_bytes.is_empty() {
+        canonical_int.to_owned()
+    } else {
+        let rem_frac = &frac_part[frac_part.len() - frac_bytes.len()..];
+        let mut out = String::with_capacity(canonical_int.len() + 1 + rem_frac.len());
+        out.push_str(canonical_int);
+        out.push('.');
+        out.push_str(rem_frac);
+        out
+    }
+}
+
+fn finalize_abs_digits(raw: String, grouping: GroupingMode) -> (String, bool) {
     let is_zero = !raw.bytes().any(|b| b.is_ascii_digit() && b != b'0');
     match grouping {
         GroupingMode::None => return (raw, is_zero),
@@ -749,6 +794,57 @@ mod tests {
         );
         assert_eq!(
             pct.format(-1e308).unwrap_err(),
+            FormatError::PercentageOverflow
+        );
+    }
+
+    #[test]
+    fn scenario_1_percent_without_precision_uses_exact_decimal_shift() {
+        let pct = ValueFormatSpec::parse("{:%}").unwrap();
+        let pct_grouped = ValueFormatSpec::parse("{:,%}").unwrap();
+        let pct_signed = ValueFormatSpec::parse("{:+%}").unwrap();
+
+        for (value, expected) in [
+            (0.29, "29%"),
+            (0.14, "14%"),
+            (0.57, "57%"),
+            (0.07, "7%"),
+            (0.125, "12.5%"),
+            (0.005, "0.5%"),
+            (1.2, "120%"),
+            (12.3456, "1234.56%"),
+            (-0.29, "-29%"),
+            (-0.0, "0%"),
+            (0.0, "0%"),
+        ] {
+            assert_eq!(
+                pct.format(value).unwrap(),
+                expected,
+                "unexpected `{{:%}}` output for {value}"
+            );
+        }
+        assert_eq!(pct_grouped.format(12.3456).unwrap(), "1,234.56%");
+        assert_eq!(pct_grouped.format(0.29).unwrap(), "29%");
+        assert_eq!(pct_signed.format(0.29).unwrap(), "+29%");
+        assert_eq!(pct_signed.format(-0.0).unwrap(), "0%");
+        let pct_parens = ValueFormatSpec::parse("{:(%}").unwrap();
+        assert_eq!(pct_parens.format(-0.29).unwrap(), "(29%)");
+        assert_eq!(pct_parens.format(-0.0).unwrap(), "0%");
+        assert_eq!(pct.format(1e-10).unwrap(), "0.00000001%");
+        assert_eq!(pct.format(1e25).unwrap(), "1000000000000000000000000000%");
+        let min_sub = pct.format(5e-324).unwrap();
+        assert_eq!(min_sub, format!("0.{}5%", "0".repeat(321)));
+        assert_eq!(pct.format_signed_delta(0.14).unwrap(), "+14%");
+        assert_eq!(
+            pct.format(1e308).unwrap_err(),
+            FormatError::PercentageOverflow
+        );
+        assert_eq!(
+            pct.format(-1e308).unwrap_err(),
+            FormatError::PercentageOverflow
+        );
+        assert_eq!(
+            pct_grouped.format(1e308).unwrap_err(),
             FormatError::PercentageOverflow
         );
     }

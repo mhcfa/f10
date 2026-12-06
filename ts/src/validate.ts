@@ -140,7 +140,7 @@ function getOwnTypeTag(obj: object): string | undefined {
   return typeof tag === "string" ? tag : undefined;
 }
 
-function assertObjectInput(value: unknown, astPath: string): asserts value is object {
+export function assertObjectInput(value: unknown, astPath: string): asserts value is object {
   if (!isPlainRecord(value)) {
     throw new F10Error(
       "INVALID_VALUE",
@@ -200,7 +200,12 @@ function withCycleGuard<T>(obj: object, astPath: string, seen: Set<object>, fn: 
   }
 }
 
-function withObjectCycleGuard<T>(obj: object, astPath: string, seen: Set<object>, fn: () => T): T {
+export function withObjectCycleGuard<T>(
+  obj: object,
+  astPath: string,
+  seen: Set<object>,
+  fn: () => T,
+): T {
   assertObjectInput(obj, astPath);
   return withCycleGuard(obj, astPath, seen, fn);
 }
@@ -417,11 +422,21 @@ function walkFiniteValue(
   }
   if (Array.isArray(value)) {
     const itemCtx = arrayElementContext(ctx);
-    return withCycleGuard(value, astPath, seen, () =>
-      value.map((item: unknown, idx: number) =>
-        walkFiniteValue(item, `${astPath}[${idx}]`, itemCtx, seen),
-      ),
-    );
+    return withCycleGuard(value, astPath, seen, () => {
+      const out: unknown[] = [];
+      for (let idx = 0; idx < value.length; idx += 1) {
+        const itemPath = `${astPath}[${idx}]`;
+        if (!Object.hasOwn(value, idx)) {
+          throw new F10Error(
+            "INVALID_VALUE",
+            `invalid value at \`${itemPath}\`: sparse array holes are not allowed`,
+            { astPath: itemPath },
+          );
+        }
+        out.push(walkFiniteValue(value[idx], itemPath, itemCtx, seen));
+      }
+      return out;
+    });
   }
   if (typeof value === "object") {
     return cloneFiniteRecord(value, astPath, ctx, seen);

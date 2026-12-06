@@ -427,29 +427,39 @@ fn s21_scenario_6_callout_obstacle_placement_legend_card_ray_clearance_and_colli
         "multiple callout cards must not overlap each other"
     );
 
-    // Target dots (`2.5pt` regular + halo) and `0.75pt` leader lines must live inside ClipRect!
-    let clipped_ok = clipped_children_for_plot(&out_ok.scene.primitives, out_ok.scene.plot_box);
-    let target_dots = clipped_ok
+    // Target dots (`2.5pt` regular + halo) and `0.75pt` leader lines emit unclipped so leaders
+    // remain unsevered when cards land outside `plot_box`.
+    let target_dots = out_ok
+        .scene
+        .primitives
         .iter()
         .filter(|p| {
             matches!(
                 p,
-                ChartPrimitive::Circle { radius, stroke: Some(st), .. }
-                if (radius.get() - 2.5).abs() < 1e-3 && st.color == theme.marker_halo_color
+                ChartPrimitive::Circle { center, radius, stroke: Some(st), .. }
+                if (radius.get() - 2.5).abs() < 1e-3
+                    && st.color == theme.marker_halo_color
+                    && !(f64::from(center.x.get()) >= legend_aabb.left
+                        && f64::from(center.x.get()) <= legend_aabb.right
+                        && f64::from(center.y.get()) >= legend_aabb.top
+                        && f64::from(center.y.get()) <= legend_aabb.bottom)
             )
         })
         .count();
-    assert_eq!(target_dots, 2, "expected 2 clipped callout target dots");
-    let leaders = clipped_ok
+    assert_eq!(target_dots, 2, "expected 2 unclipped callout target dots");
+    let leaders = out_ok
+        .scene
+        .primitives
         .iter()
         .filter(|p| {
             matches!(
                 p,
-                ChartPrimitive::Line { stroke, .. } if (stroke.width.get() - 0.75).abs() < 1e-3
+                ChartPrimitive::Line { stroke, .. }
+                if (stroke.width.get() - 0.75).abs() < 1e-3 && stroke.color != theme.axis_color
             )
         })
         .count();
-    assert_eq!(leaders, 2, "expected 2 clipped callout leader lines");
+    assert_eq!(leaders, 2, "expected 2 unclipped callout leader lines");
 
     // 2b. Ray-AABB leader clearance: when a series line runs horizontally right above a callout
     // anchor (`value = 100`, line at `value = 112`) so a Tier 1 `N` card itself has zero overlap
@@ -482,7 +492,9 @@ fn s21_scenario_6_callout_obstacle_placement_legend_card_ray_clearance_and_colli
     let out_ray = render_multi_scenario_lines(&ray_test_input, vp, &theme, &shaper).unwrap();
     assert!(out_ray.diagnostics.is_empty());
     let ray_clipped = clipped_children_for_plot(&out_ray.scene.primitives, out_ray.scene.plot_box);
-    let (leader_start, leader_end) = ray_clipped
+    let (leader_start, leader_end) = out_ray
+        .scene
+        .primitives
         .iter()
         .find_map(|p| match p {
             ChartPrimitive::Line { start, end, stroke }
@@ -1118,8 +1130,9 @@ fn callout_leader_avoids_value_label_without_bar_top_graze_penalty() {
         "expected 0 diagnostics, got {:?}",
         out.diagnostics
     );
-    let clipped = clipped_children_for_plot(&out.scene.primitives, out.scene.plot_box);
-    let (start, end) = clipped
+    let (start, end) = out
+        .scene
+        .primitives
         .iter()
         .find_map(|p| match p {
             ChartPrimitive::Line { start, end, stroke } if stroke.color == callout_color => {
@@ -1228,8 +1241,9 @@ fn callout_leader_prefers_crossing_series_segment_over_hard_text_label() {
         ],
     };
     let out = render_multi_scenario_lines(&spec, vp, &theme, &shaper).unwrap();
-    let clipped = clipped_children_for_plot(&out.scene.primitives, out.scene.plot_box);
-    let (start, end) = clipped
+    let (start, end) = out
+        .scene
+        .primitives
         .iter()
         .find_map(|p| match p {
             ChartPrimitive::Line { start, end, stroke } if stroke.color == callout_color => {
@@ -1367,6 +1381,24 @@ fn reference_line_label_emits_callout_fill_backdrop_only_when_overlapping_series
                     && pill.top < txt.top
                     && pill.bottom > txt.bottom,
                 "expected backdrop pill {pill:?} to strictly enclose label {txt:?}"
+            );
+            // Reference line must skip its own backdrop pill when breaking segments (render.rs).
+            let occ_clipped =
+                clipped_children_for_plot(&out_occ.scene.primitives, out_occ.scene.plot_box);
+            let spans_own_pill = occ_clipped.iter().any(|p| match p {
+                ChartPrimitive::Line { start, end, stroke }
+                    if stroke.color == theme.reference_line_color
+                        && stroke.style == StrokeStyle::Dashed =>
+                {
+                    let seg_lo = f64::from(start.x.get()).min(f64::from(end.x.get()));
+                    let seg_hi = f64::from(start.x.get()).max(f64::from(end.x.get()));
+                    seg_lo <= pill.left + 1e-3 && seg_hi >= pill.right - 1e-3
+                }
+                _ => false,
+            });
+            assert!(
+                spans_own_pill,
+                "occluded referenceLine must not gap-break around its own backdrop pill {pill:?}"
             );
         }
         other => panic!(
@@ -2077,8 +2109,9 @@ fn c03_scenario_3_horizontal_callout_transposed_anchor_obstacles_and_clipping() 
     let expected_ax = f64::from(plot.x().get()) + 0.45 * f64::from(plot.width().get());
     let expected_ay = f64::from(band.center(1).unwrap().get());
 
-    let clipped = clipped_children_for_plot(&out.scene.primitives, plot);
-    let dot = clipped
+    let dot = out
+        .scene
+        .primitives
         .iter()
         .find_map(|p| match p {
             ChartPrimitive::Circle { center, fill, .. } if *fill == Some(accent) => Some(*center),
@@ -2088,7 +2121,9 @@ fn c03_scenario_3_horizontal_callout_transposed_anchor_obstacles_and_clipping() 
     assert!((f64::from(dot.x.get()) - expected_ax).abs() < 0.05);
     assert!((f64::from(dot.y.get()) - expected_ay).abs() < 0.05);
 
-    let leader_start = clipped
+    let leader_start = out
+        .scene
+        .primitives
         .iter()
         .find_map(|p| match p {
             ChartPrimitive::Line { start, stroke, .. } if stroke.color == accent => Some(*start),
@@ -2635,7 +2670,7 @@ fn c05_scenario_3_value_band_vertical_and_horizontal_zorder_opacity_edges_and_la
         &clipped[..first_bar_idx]
     );
 
-    let expected_default_fill = scale_rgba_alpha(theme.reference_line_color, DEFAULT_BAND_OPACITY);
+    let expected_default_fill = scale_rgba_alpha(theme.actual_color, DEFAULT_BAND_OPACITY);
     let ChartPrimitive::Rect {
         rect: wide_rect,
         radius,
@@ -2655,7 +2690,7 @@ fn c05_scenario_3_value_band_vertical_and_horizontal_zorder_opacity_edges_and_la
         let ChartPrimitive::Line { stroke, .. } = clipped[edge_idx] else {
             panic!("expected Wide Zone edge line at {edge_idx}");
         };
-        assert_eq!(stroke.color, theme.reference_line_color);
+        assert_eq!(stroke.color, theme.actual_color);
         assert!((f64::from(stroke.width.get()) - 0.75).abs() < 1e-4);
         assert_eq!(stroke.style, StrokeStyle::Dashed);
     }
@@ -2687,7 +2722,7 @@ fn c05_scenario_3_value_band_vertical_and_horizontal_zorder_opacity_edges_and_la
             _ => None,
         })
         .expect("expected Wide Zone inline label");
-    assert_eq!(wide_txt.color, theme.reference_line_color);
+    assert_eq!(wide_txt.color, theme.actual_color);
     assert_eq!(wide_txt.weight, 500);
     let wide_lbl_aabb = Aabb::from_rect(measure_chart_text_aabb(
         &shaper,
@@ -3448,7 +3483,7 @@ fn c05_scenario_6_point_marker_rendering_shapes_obstacles_and_inline_labels() {
     let regular_vp = ChartViewport::new(pt(420.0), pt(250.0)).unwrap();
     let compact_vp = ChartViewport::new(pt(240.0), pt(160.0)).unwrap();
 
-    // 1. Vertical: auto-domain encloses value, default Diamond + theme.series[0], 3.5pt regular /
+    // 1. Vertical: auto-domain encloses value, default Diamond + theme.reference_line_color, 3.5pt regular /
     //    2.75pt compact radius, 0.75pt solid markerHaloColor stroke, strictly after series & refLine.
     let explicit_color = rgb(220, 38, 38);
     let tb = TimelineBarsInput {
@@ -3499,8 +3534,8 @@ fn c05_scenario_6_point_marker_rendering_shapes_obstacles_and_inline_labels() {
         .expect("expected referenceLine");
     let diamond_idx = clipped
         .iter()
-        .position(|p| matches!(p, ChartPrimitive::Polygon { points, fill, .. } if points.len() == 4 && *fill == Some(theme.series[0])))
-        .expect("expected default diamond pointMarker with theme.series[0]");
+        .position(|p| matches!(p, ChartPrimitive::Polygon { points, fill, .. } if points.len() == 4 && *fill == Some(theme.reference_line_color)))
+        .expect("expected default diamond pointMarker with theme.reference_line_color");
     let circle_idx = clipped
         .iter()
         .position(
@@ -3771,12 +3806,12 @@ fn c05_scenario_7_mark_legend_placement_swatches_and_all_eight_preset_defaults()
     use super::measure_chart_text_aabb;
     use crate::charts::marks::scale_rgba_alpha;
     use crate::charts::{
-        BandMark, BandSpan, BarSeriesInput, ChartMarkerShape, DEFAULT_BAND_OPACITY,
-        DEFAULT_POINT_MARKER_SHAPE, FootballFieldInput, FootballFieldRangeInput, GroupedBarsInput,
-        GroupedHorizontalBarsInput, LegendEntry, LegendSwatch, MarkLabelPlacement, PointMarkerMark,
-        StackedTimelineBarsInput, VarianceBridgeInput, VarianceBridgeStepInput,
-        collect_mark_legend_entries, render_football_field, render_grouped_bars,
-        render_grouped_horizontal_bars, render_stacked_timeline_bars, render_variance_bridge,
+        BandMark, BandSpan, BarSeriesInput, ChartMarkerShape, DEFAULT_POINT_MARKER_SHAPE,
+        FootballFieldInput, FootballFieldRangeInput, GroupedBarsInput, GroupedHorizontalBarsInput,
+        LegendEntry, LegendSwatch, MarkLabelPlacement, PointMarkerMark, StackedTimelineBarsInput,
+        VarianceBridgeInput, VarianceBridgeStepInput, collect_mark_legend_entries,
+        render_football_field, render_grouped_bars, render_grouped_horizontal_bars,
+        render_stacked_timeline_bars, render_variance_bridge,
     };
     use crate::spec::BridgeStepKind;
 
@@ -3840,12 +3875,14 @@ fn c05_scenario_7_mark_legend_placement_swatches_and_all_eight_preset_defaults()
             },
             LegendEntry {
                 label: "Band Entry".to_owned(),
-                color: scale_rgba_alpha(rgb(16, 185, 129), DEFAULT_BAND_OPACITY),
-                swatch: LegendSwatch::Band,
+                color: scale_rgba_alpha(rgb(16, 185, 129), 0.30),
+                swatch: LegendSwatch::Band {
+                    stroke: Some(rgb(16, 185, 129)),
+                },
             },
             LegendEntry {
                 label: "Marker Entry".to_owned(),
-                color: theme.series[0],
+                color: theme.reference_line_color,
                 swatch: LegendSwatch::Marker {
                     shape: DEFAULT_POINT_MARKER_SHAPE,
                     stroke: Some(theme.marker_halo_color),
@@ -3854,7 +3891,9 @@ fn c05_scenario_7_mark_legend_placement_swatches_and_all_eight_preset_defaults()
             LegendEntry {
                 label: "Band Entry".to_owned(),
                 color: scale_rgba_alpha(rgb(16, 185, 129), 0.5),
-                swatch: LegendSwatch::Band,
+                swatch: LegendSwatch::Band {
+                    stroke: Some(rgb(16, 185, 129)),
+                },
             },
         ]
     );
@@ -3896,8 +3935,10 @@ fn c05_scenario_7_mark_legend_placement_swatches_and_all_eight_preset_defaults()
             },
             LegendEntry {
                 label: "Default Band".to_owned(),
-                color: scale_rgba_alpha(theme.reference_line_color, DEFAULT_BAND_OPACITY),
-                swatch: LegendSwatch::Band,
+                color: scale_rgba_alpha(theme.actual_color, 0.30),
+                swatch: LegendSwatch::Band {
+                    stroke: Some(theme.actual_color),
+                },
             },
         ]
     );
@@ -4499,5 +4540,1113 @@ fn c05_scenario_8_diagnostics_collision_missing_glyph_under_too_small_and_pdf_de
     assert_eq!(
         pdf1, pdf2,
         "emitted PDF bytes must be bit-for-bit identical"
+    );
+}
+
+#[test]
+fn polish_scenario_8_invisible_band_suppresses_inline_label() {
+    use crate::charts::{BandMark, BandSpan};
+    use crate::spec::Rgba;
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(400.0), pt(220.0)).unwrap();
+    let clear_blue = Rgba {
+        r: 12,
+        g: 95,
+        b: 160,
+        a: 0,
+    };
+
+    let render_with_band = |band: BandMark, y_lim: Option<(f64, f64)>| {
+        let input = TimelineBarsInput {
+            categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
+            values: vec![20.0, 50.0, 80.0],
+            forecast_start: None,
+            actual_color: None,
+            forecast_color: None,
+            actual_label: None,
+            forecast_label: None,
+            axis_label: None,
+            value_fmt: None,
+            y_lim,
+            show_values: false,
+            legend_loc: Some(ChartLegendLoc::None),
+            legend_ncol: None,
+            marks: vec![ChartMark::Band(band)],
+        };
+        render_timeline_bars(&input, vp, &theme, &shaper).unwrap()
+    };
+    let has_label = |out: &crate::charts::ChartOutput, text: &str| {
+        out.scene
+            .primitives
+            .iter()
+            .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == text))
+    };
+
+    // opacity == 0.0, edge_style == None -> suppressed.
+    let ghost = render_with_band(
+        BandMark {
+            span: BandSpan::Value {
+                start: 30.0,
+                end: 60.0,
+            },
+            label: Some("Ghost Band".to_owned()),
+            label_placement: None,
+            color: None,
+            opacity: Some(0.0),
+            edge_style: None,
+        },
+        None,
+    );
+    assert!(
+        !has_label(&ghost, "Ghost Band"),
+        "invisible opacity=0 edgeless band must suppress its inline label"
+    );
+
+    // Positive control: opacity == 0.0 with visible in-domain edge_style -> emitted (`emitted_edge`).
+    let edged_zero_fill = render_with_band(
+        BandMark {
+            span: BandSpan::Value {
+                start: 30.0,
+                end: 60.0,
+            },
+            label: Some("Edged Zero Fill".to_owned()),
+            label_placement: None,
+            color: None,
+            opacity: Some(0.0),
+            edge_style: Some(StrokeStyle::Solid),
+        },
+        None,
+    );
+    assert!(
+        has_label(&edged_zero_fill, "Edged Zero Fill"),
+        "opacity=0 band with visible boundary edges must emit its inline label"
+    );
+
+    // opacity == 0.0, edge_style == Some(Solid), both endpoints clamped outside y_lim -> suppressed.
+    let clamped_edged = render_with_band(
+        BandMark {
+            span: BandSpan::Value {
+                start: 10.0,
+                end: 120.0,
+            },
+            label: Some("Clamped Edged".to_owned()),
+            label_placement: None,
+            color: None,
+            opacity: Some(0.0),
+            edge_style: Some(StrokeStyle::Solid),
+        },
+        Some((20.0, 80.0)),
+    );
+    assert!(
+        !has_label(&clamped_edged, "Clamped Edged"),
+        "opacity=0 band whose edges are both clamped outside y_lim must suppress its inline label"
+    );
+
+    // Quantized zero-height edgeless band -> suppressed.
+    let zero_height = render_with_band(
+        BandMark {
+            span: BandSpan::Value {
+                start: 50.0,
+                end: 50.0 + 1e-12,
+            },
+            label: Some("Zero Height".to_owned()),
+            label_placement: None,
+            color: None,
+            opacity: Some(0.25),
+            edge_style: None,
+        },
+        Some((0.0, 100.0)),
+    );
+    assert!(
+        !has_label(&zero_height, "Zero Height"),
+        "quantized zero-height edgeless band must suppress its inline label"
+    );
+
+    // Transparent base color (#RRGGBB00) edgeless -> suppressed.
+    let clear_edgeless = render_with_band(
+        BandMark {
+            span: BandSpan::Value {
+                start: 30.0,
+                end: 60.0,
+            },
+            label: Some("Clear Edgeless".to_owned()),
+            label_placement: None,
+            color: Some(clear_blue),
+            opacity: Some(0.5),
+            edge_style: None,
+        },
+        None,
+    );
+    assert!(
+        !has_label(&clear_edgeless, "Clear Edgeless"),
+        "transparent base color edgeless band must suppress its inline label"
+    );
+
+    // Transparent base color (#RRGGBB00) with edge_style -> omits edges and suppresses inline label.
+    let clear_edged = render_with_band(
+        BandMark {
+            span: BandSpan::Value {
+                start: 30.0,
+                end: 60.0,
+            },
+            label: Some("Clear Edged".to_owned()),
+            label_placement: None,
+            color: Some(clear_blue),
+            opacity: Some(0.5),
+            edge_style: Some(StrokeStyle::Solid),
+        },
+        None,
+    );
+    assert!(
+        !has_label(&clear_edged, "Clear Edged"),
+        "transparent base color edged band must suppress its inline label"
+    );
+    let clear_clipped =
+        clipped_children_for_plot(&clear_edged.scene.primitives, clear_edged.scene.plot_box);
+    assert!(
+        !clear_clipped.iter().any(
+            |p| matches!(p, ChartPrimitive::Line { stroke, .. } if stroke.color == clear_blue)
+        ),
+        "transparent base color edged band must omit alpha=0 edge lines"
+    );
+}
+
+#[test]
+fn polish_scenario_9_unclipped_callout_leaders_and_diagonal_clearance() {
+    use crate::charts::{ChartMarkerShape, PointMarkerMark};
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let accent = rgb(192, 57, 43);
+
+    // Anchor at top-right (y=100) with a referenceLine at y=95 (~8.6pt below plot_top, outside
+    // diagonal/vertical anchor trim_start and inside E/W card half-height) plus Top legend +
+    // axis_label creating headroom above plot_top so the callout card and its leader exit plot_box
+    // cleanly across plot_top.
+    let input = MultiScenarioLinesInput {
+        categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
+        series: vec![LineSeriesInput {
+            name: "Base".to_owned(),
+            values: vec![Some(5.0), Some(10.0), Some(12.0)],
+            color: Some(rgb(30, 58, 138)),
+            line_style: None,
+            marker: SeriesMarker::None,
+        }],
+        forecast_start: None,
+        axis_label: Some("Index".to_owned()),
+        value_fmt: None,
+        y_lim: Some((0.0, 100.0)),
+        domain_mode: None,
+        end_labels: EndLabelMode::None,
+        legend_loc: Some(ChartLegendLoc::Top),
+        legend_ncol: None,
+        marks: vec![
+            ChartMark::ReferenceLine(ReferenceLineMark {
+                value: 95.0,
+                label: None,
+                label_placement: None,
+                color: Some(rgb(120, 120, 120)),
+                line_style: Some(StrokeStyle::Solid),
+            }),
+            ChartMark::PointMarker(PointMarkerMark {
+                category_index: 2,
+                value: 100.0,
+                shape: Some(ChartMarkerShape::Diamond),
+                label: None,
+                label_placement: None,
+                color: Some(accent),
+            }),
+            ChartMark::Callout(CalloutMark {
+                category_index: 2,
+                value: 100.0,
+                text: "Peak note".to_owned(),
+                color: Some(accent),
+            }),
+        ],
+    };
+    let out = render_multi_scenario_lines(
+        &input,
+        ChartViewport::new(pt(420.0), pt(240.0)).unwrap(),
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    let clipped = clipped_children_for_plot(&out.scene.primitives, out.scene.plot_box);
+    assert!(
+        !clipped
+            .iter()
+            .any(|p| matches!(p, ChartPrimitive::Circle { fill: Some(c), .. } if *c == accent)),
+        "callout anchor dot must be emitted in unclipped primitives, not ClipRect"
+    );
+    assert!(
+        !clipped
+            .iter()
+            .any(|p| matches!(p, ChartPrimitive::Line { stroke, .. } if stroke.color == accent)),
+        "callout leader line must be emitted in unclipped primitives, not ClipRect"
+    );
+    let card_idx = out
+        .scene
+        .primitives
+        .iter()
+        .position(
+            |p| matches!(p, ChartPrimitive::Rect { stroke: Some(s), .. } if s.color == accent),
+        )
+        .expect("expected unclipped callout card");
+    let ChartPrimitive::Rect {
+        rect: card_rect, ..
+    } = out.scene.primitives[card_idx]
+    else {
+        unreachable!();
+    };
+    let plot_aabb = Aabb::from_rect(out.scene.plot_box);
+    assert!(
+        Aabb::from_rect(card_rect).exceeds(plot_aabb),
+        "expected callout card {card_rect:?} to land outside plot_box {:?}",
+        out.scene.plot_box
+    );
+    assert!(
+        out.diagnostics.is_empty(),
+        "expected zero diagnostics on clean out-of-plot callout, got {:?}",
+        out.diagnostics
+    );
+    assert!(
+        card_idx >= 2
+            && card_idx + 1 < out.scene.primitives.len()
+            && matches!(&out.scene.primitives[card_idx - 2], ChartPrimitive::Line { end, stroke, .. } if stroke.color == accent && f64::from(end.y.get()) < plot_aabb.top)
+            && matches!(&out.scene.primitives[card_idx - 1], ChartPrimitive::Circle { fill: Some(c), .. } if *c == accent)
+            && matches!(&out.scene.primitives[card_idx + 1], ChartPrimitive::Text(t) if t.content == "Peak note"),
+        "expected unclipped leader Line exiting plot_top, anchor Circle, card Rect, and callout Text in order"
+    );
+}
+
+#[test]
+fn polish_scenario_10_ref_line_obstacles_and_deferred_gap_breaking() {
+    use crate::charts::{ChartMarkerShape, PointMarkerMark};
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let ref_color = rgb(180, 40, 40);
+    let pm_color = rgb(20, 120, 90);
+
+    // Place a pointMarker anchored at y=50 on a referenceLine at y=50 so its inline label crosses
+    // adjacent reference lines, verifying deferred gap-breaking AND z-order before pointMarker shape.
+    let input = MultiScenarioLinesInput {
+        categories: vec!["A".to_owned(), "B".to_owned(), "C".to_owned()],
+        series: vec![LineSeriesInput {
+            name: "S".to_owned(),
+            values: vec![Some(10.0), Some(15.0), Some(12.0)],
+            color: Some(rgb(30, 58, 138)),
+            line_style: None,
+            marker: SeriesMarker::None,
+        }],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: Some((0.0, 100.0)),
+        domain_mode: None,
+        end_labels: EndLabelMode::None,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![
+            ChartMark::ReferenceLine(ReferenceLineMark {
+                value: 50.0,
+                label: Some("Target".to_owned()),
+                label_placement: None,
+                color: Some(ref_color),
+                line_style: Some(StrokeStyle::Dashed),
+            }),
+            ChartMark::ReferenceLine(ReferenceLineMark {
+                value: 52.0,
+                label: Some("Second".to_owned()),
+                label_placement: None,
+                color: Some(rgb(90, 90, 200)),
+                line_style: Some(StrokeStyle::Solid),
+            }),
+            // Horizontal cluster right on top of y=50 so inline label must either move away from y=50
+            // or break the ref line & emit a backdrop.
+            ChartMark::PointMarker(PointMarkerMark {
+                category_index: 1,
+                value: 50.0,
+                shape: Some(ChartMarkerShape::Diamond),
+                label: Some("Cross".to_owned()),
+                label_placement: None,
+                color: Some(pm_color),
+            }),
+        ],
+    };
+    let out = render_multi_scenario_lines(
+        &input,
+        ChartViewport::new(pt(400.0), pt(220.0)).unwrap(),
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    let clipped = clipped_children_for_plot(&out.scene.primitives, out.scene.plot_box);
+    let series_idx = clipped
+        .iter()
+        .position(|p| matches!(p, ChartPrimitive::Path { .. }))
+        .expect("expected polyline path");
+    let ref_indices: Vec<usize> = clipped
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| {
+            matches!(p, ChartPrimitive::Line { stroke, .. } if stroke.color == ref_color)
+                .then_some(i)
+        })
+        .collect();
+    let pm_idx = clipped
+        .iter()
+        .position(|p| matches!(p, ChartPrimitive::Polygon { fill: Some(c), .. } if *c == pm_color))
+        .expect("expected pointMarker polygon");
+    assert!(!ref_indices.is_empty());
+    assert!(ref_indices.iter().all(|&i| i > series_idx && i < pm_idx));
+
+    // With two dense ref lines at y=50 and y=52, force a label directly across y=50 by placing
+    // vertical chart pointMarker at y=46 with dense bar-free gap and assert either no overlap or broken line.
+    let mut forced = input;
+    forced.marks = vec![
+        ChartMark::ReferenceLine(ReferenceLineMark {
+            value: 56.0,
+            label: None,
+            label_placement: None,
+            color: Some(ref_color),
+            line_style: Some(StrokeStyle::Dashed),
+        }),
+        ChartMark::ReferenceLine(ReferenceLineMark {
+            value: 50.0,
+            label: None,
+            label_placement: None,
+            color: Some(ref_color),
+            line_style: Some(StrokeStyle::Dashed),
+        }),
+        ChartMark::ReferenceLine(ReferenceLineMark {
+            value: 44.0,
+            label: None,
+            label_placement: None,
+            color: Some(ref_color),
+            line_style: Some(StrokeStyle::Dashed),
+        }),
+        ChartMark::PointMarker(PointMarkerMark {
+            category_index: 1,
+            value: 50.0,
+            shape: Some(ChartMarkerShape::Circle),
+            label: Some("ForcedCross".to_owned()),
+            label_placement: None,
+            color: Some(pm_color),
+        }),
+    ];
+    let out_forced = render_multi_scenario_lines(
+        &forced,
+        ChartViewport::new(pt(360.0), pt(160.0)).unwrap(),
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    let pm_label_idx = out_forced
+        .scene
+        .primitives
+        .iter()
+        .position(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "ForcedCross"))
+        .expect("expected ForcedCross label");
+    assert!(
+        pm_label_idx > 0
+            && matches!(
+                &out_forced.scene.primitives[pm_label_idx - 1],
+                ChartPrimitive::Rect { fill: Some(c), stroke: None, .. } if *c == theme.callout_fill
+            ),
+        "pointMarker label crossing referenceLine must emit callout_fill backdrop"
+    );
+    let forced_clipped =
+        clipped_children_for_plot(&out_forced.scene.primitives, out_forced.scene.plot_box);
+    let broken_segs = forced_clipped
+        .iter()
+        .filter(|p| matches!(p, ChartPrimitive::Line { stroke, .. } if stroke.color == ref_color))
+        .count();
+    assert!(
+        broken_segs > 3,
+        "referenceLine strokes must defer gap-breaking around pointMarker inline labels (got {broken_segs} segments for 3 ref lines)"
+    );
+
+    // Band inline label and second referenceLine inline label intersecting prior referenceLines
+    // score against them (emit callout_fill backdrop) and defer-break EACH intersected line individually.
+    let ref_top = rgb(190, 30, 30);
+    let ref_bot = rgb(160, 70, 20);
+    let ref_b = rgb(30, 90, 190);
+    let band_ref_input = MultiScenarioLinesInput {
+        categories: vec!["A".to_owned(), "B".to_owned(), "C".to_owned()],
+        series: vec![LineSeriesInput {
+            name: "S".to_owned(),
+            values: vec![Some(5.0), Some(8.0), Some(6.0)],
+            color: Some(rgb(30, 58, 138)),
+            line_style: None,
+            marker: SeriesMarker::None,
+        }],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: Some((0.0, 100.0)),
+        domain_mode: None,
+        end_labels: EndLabelMode::None,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![
+            // Prior reference lines with distinct colors straddling ref_b (60) and BandMid (50..70).
+            ChartMark::ReferenceLine(ReferenceLineMark {
+                value: 66.0,
+                label: None,
+                label_placement: None,
+                color: Some(ref_top),
+                line_style: Some(StrokeStyle::Solid),
+            }),
+            ChartMark::ReferenceLine(ReferenceLineMark {
+                value: 54.0,
+                label: None,
+                label_placement: None,
+                color: Some(ref_bot),
+                line_style: Some(StrokeStyle::Solid),
+            }),
+            ChartMark::ReferenceLine(ReferenceLineMark {
+                value: 60.0,
+                label: Some("RefB".to_owned()),
+                label_placement: None,
+                color: Some(ref_b),
+                line_style: Some(StrokeStyle::Dashed),
+            }),
+            ChartMark::Band(crate::charts::BandMark {
+                span: crate::charts::BandSpan::Value {
+                    start: 50.0,
+                    end: 70.0,
+                },
+                label: Some("BandMid".to_owned()),
+                label_placement: None,
+                color: Some(rgb(16, 120, 180)),
+                opacity: Some(0.15),
+                edge_style: None,
+            }),
+        ],
+    };
+    let br_vp = ChartViewport::new(pt(360.0), pt(140.0)).unwrap();
+    let out_br = render_multi_scenario_lines(&band_ref_input, br_vp, &theme, &shaper).unwrap();
+    let br_resolved_vp = theme.resolve_viewport(br_vp).unwrap();
+    let br_band_half = 0.5 * crate::charts::marks::ref_line_stroke_width_pt(br_resolved_vp) + 0.5;
+    let br_clipped = clipped_children_for_plot(&out_br.scene.primitives, out_br.scene.plot_box);
+    let mut label_pills: Vec<(&str, Aabb)> = Vec::new();
+    for label_text in ["RefB", "BandMid"] {
+        let idx = out_br
+            .scene
+            .primitives
+            .iter()
+            .position(|p| matches!(p, ChartPrimitive::Text(t) if t.content == label_text))
+            .unwrap_or_else(|| panic!("expected `{label_text}` label"));
+        assert!(
+            idx > 0,
+            "`{label_text}` overlapping prior referenceLine must emit callout_fill backdrop"
+        );
+        let ChartPrimitive::Rect {
+            rect: pill_rect,
+            fill: Some(c),
+            stroke: None,
+            ..
+        } = out_br.scene.primitives[idx - 1]
+        else {
+            panic!("`{label_text}` must be preceded by an unstroked callout_fill backdrop Rect");
+        };
+        assert_eq!(c, theme.callout_fill);
+        label_pills.push((label_text, Aabb::from_rect(pill_rect)));
+    }
+    struct RefLineSegments {
+        name: &'static str,
+        y: f64,
+        spans: Vec<(f64, f64)>,
+    }
+    let ref_line_segs: Vec<RefLineSegments> = [("ref_top", ref_top), ("ref_bot", ref_bot)]
+        .into_iter()
+        .map(|(name, line_color)| {
+            let segs: Vec<(f64, f64, f64)> = br_clipped
+                .iter()
+                .filter_map(|p| match p {
+                    ChartPrimitive::Line { start, end, stroke } if stroke.color == line_color => {
+                        let x0 = f64::from(start.x.get()).min(f64::from(end.x.get()));
+                        let x1 = f64::from(start.x.get()).max(f64::from(end.x.get()));
+                        Some((f64::from(start.y.get()), x0, x1))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert!(!segs.is_empty(), "expected segments for `{name}`");
+            let y = segs[0].0;
+            RefLineSegments {
+                name,
+                y,
+                spans: segs.into_iter().map(|(_, x0, x1)| (x0, x1)).collect(),
+            }
+        })
+        .collect();
+    for &(label_text, pill) in &label_pills {
+        let mut crossed_lines = 0_usize;
+        for line in &ref_line_segs {
+            if pill.bottom > line.y - br_band_half && pill.top < line.y + br_band_half {
+                crossed_lines += 1;
+                for &(x0, x1) in &line.spans {
+                    assert!(
+                        x1 <= pill.left + 1e-3 || x0 >= pill.right - 1e-3,
+                        "`{}` segment [{x0:.2}, {x1:.2}] must break clear of `{label_text}` backdrop [{:.2}, {:.2}]",
+                        line.name,
+                        pill.left,
+                        pill.right
+                    );
+                }
+            }
+        }
+        assert!(
+            crossed_lines >= 1,
+            "expected `{label_text}` backdrop {pill:?} to intersect at least one prior referenceLine band (band_half={br_band_half})"
+        );
+    }
+
+    // Horizontal orientation (`horizontalBars`): vertical referenceLine defers gap-breaking around
+    // a pointMarker inline label and keeps z-order between bar rects and pointMarker shapes.
+    let h_ref_color = rgb(185, 35, 35);
+    let h_pm_color = rgb(20, 120, 90);
+    let h_input = crate::charts::HorizontalBarsInput {
+        categories: vec!["R1".to_owned(), "R2".to_owned(), "R3".to_owned()],
+        values: vec![10.0, 12.0, 8.0],
+        highlight_index: None,
+        bar_color: None,
+        highlight_color: None,
+        bar_label: None,
+        highlight_label: None,
+        axis_label: None,
+        value_fmt: None,
+        x_lim: Some((0.0, 100.0)),
+        show_values: false,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![
+            ChartMark::ReferenceLine(ReferenceLineMark {
+                value: 46.0,
+                label: None,
+                label_placement: None,
+                color: Some(h_ref_color),
+                line_style: Some(StrokeStyle::Dashed),
+            }),
+            ChartMark::ReferenceLine(ReferenceLineMark {
+                value: 50.0,
+                label: None,
+                label_placement: None,
+                color: Some(h_ref_color),
+                line_style: Some(StrokeStyle::Dashed),
+            }),
+            ChartMark::ReferenceLine(ReferenceLineMark {
+                value: 54.0,
+                label: None,
+                label_placement: None,
+                color: Some(h_ref_color),
+                line_style: Some(StrokeStyle::Dashed),
+            }),
+            ChartMark::PointMarker(PointMarkerMark {
+                category_index: 1,
+                value: 50.0,
+                shape: Some(ChartMarkerShape::Diamond),
+                label: Some("HCross".to_owned()),
+                label_placement: None,
+                color: Some(h_pm_color),
+            }),
+        ],
+    };
+    let h_out = crate::charts::render_horizontal_bars(
+        &h_input,
+        ChartViewport::new(pt(320.0), pt(180.0)).unwrap(),
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    let h_lbl_idx = h_out
+        .scene
+        .primitives
+        .iter()
+        .position(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "HCross"))
+        .expect("expected HCross horizontal pointMarker label");
+    assert!(
+        h_lbl_idx > 0
+            && matches!(
+                &h_out.scene.primitives[h_lbl_idx - 1],
+                ChartPrimitive::Rect { fill: Some(c), stroke: None, .. } if *c == theme.callout_fill
+            ),
+        "horizontal pointMarker label crossing vertical referenceLine must emit callout_fill backdrop"
+    );
+    let h_clipped = clipped_children_for_plot(&h_out.scene.primitives, h_out.scene.plot_box);
+    let h_last_bar = h_clipped
+        .iter()
+        .rposition(|p| matches!(p, ChartPrimitive::Rect { .. }))
+        .expect("expected horizontal bar rect");
+    let h_pm_idx = h_clipped
+        .iter()
+        .position(
+            |p| matches!(p, ChartPrimitive::Polygon { fill: Some(c), .. } if *c == h_pm_color),
+        )
+        .expect("expected horizontal pointMarker polygon");
+    let h_ref_entries: Vec<(usize, Point, Point)> = h_clipped
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| match p {
+            ChartPrimitive::Line { start, end, stroke } if stroke.color == h_ref_color => {
+                Some((i, *start, *end))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        h_ref_entries
+            .iter()
+            .all(|(i, _, _)| *i > h_last_bar && *i < h_pm_idx)
+    );
+    assert!(
+        h_ref_entries.len() > 3,
+        "horizontal vertical-stroke referenceLines must defer gap-breaking around pointMarker label (got {} segments for 3 lines)",
+        h_ref_entries.len()
+    );
+
+    // Combined clipped z-order when all three clipped mark layers coexist:
+    // band fill/edges (prepended at 0..0) < series bars < deferred refLine < pointMarker shape.
+    let z_band = rgb(20, 90, 170);
+    let z_bar = rgb(50, 70, 90);
+    let z_ref = rgb(190, 35, 35);
+    let z_pm = rgb(20, 130, 80);
+    let z_out = render_timeline_bars(
+        &TimelineBarsInput {
+            categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
+            values: vec![30.0, 60.0, 45.0],
+            forecast_start: None,
+            actual_color: Some(z_bar),
+            forecast_color: None,
+            actual_label: None,
+            forecast_label: None,
+            axis_label: None,
+            value_fmt: None,
+            y_lim: Some((0.0, 100.0)),
+            show_values: false,
+            legend_loc: Some(ChartLegendLoc::None),
+            legend_ncol: None,
+            marks: vec![
+                ChartMark::PointMarker(PointMarkerMark {
+                    category_index: 1,
+                    value: 60.0,
+                    shape: Some(ChartMarkerShape::Diamond),
+                    label: None,
+                    label_placement: None,
+                    color: Some(z_pm),
+                }),
+                ChartMark::ReferenceLine(ReferenceLineMark {
+                    value: 50.0,
+                    label: None,
+                    label_placement: None,
+                    color: Some(z_ref),
+                    line_style: Some(StrokeStyle::Solid),
+                }),
+                ChartMark::Band(crate::charts::BandMark {
+                    span: crate::charts::BandSpan::Value {
+                        start: 20.0,
+                        end: 80.0,
+                    },
+                    label: None,
+                    label_placement: None,
+                    color: Some(z_band),
+                    opacity: Some(0.2),
+                    edge_style: Some(StrokeStyle::Dashed),
+                }),
+            ],
+        },
+        ChartViewport::new(pt(360.0), pt(220.0)).unwrap(),
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    let z_clipped = clipped_children_for_plot(&z_out.scene.primitives, z_out.scene.plot_box);
+    let last_band_idx = z_clipped
+        .iter()
+        .rposition(|p| {
+            matches!(
+                p,
+                ChartPrimitive::Rect { fill: Some(c), .. }
+                    if c.r == z_band.r && c.g == z_band.g && c.b == z_band.b
+            ) || matches!(p, ChartPrimitive::Line { stroke, .. } if stroke.color == z_band)
+        })
+        .expect("expected band fill/edges");
+    let first_bar_idx = z_clipped
+        .iter()
+        .position(|p| matches!(p, ChartPrimitive::Rect { fill: Some(c), .. } if *c == z_bar))
+        .expect("expected first bar rect");
+    let last_bar_idx = z_clipped
+        .iter()
+        .rposition(|p| matches!(p, ChartPrimitive::Rect { fill: Some(c), .. } if *c == z_bar))
+        .expect("expected last bar rect");
+    let ref_idx = z_clipped
+        .iter()
+        .position(|p| matches!(p, ChartPrimitive::Line { stroke, .. } if stroke.color == z_ref))
+        .expect("expected deferred referenceLine segment");
+    let pm_idx = z_clipped
+        .iter()
+        .position(|p| matches!(p, ChartPrimitive::Polygon { fill: Some(c), .. } if *c == z_pm))
+        .expect("expected pointMarker polygon");
+    assert!(
+        last_band_idx < first_bar_idx && last_bar_idx < ref_idx && ref_idx < pm_idx,
+        "expected band ({last_band_idx}) < bars ({first_bar_idx}..={last_bar_idx}) < refLine ({ref_idx}) < pointMarker ({pm_idx})"
+    );
+}
+
+#[test]
+fn polish_scenario_10_callout_avoids_unlabeled_reference_line() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(420.0), pt(240.0)).unwrap();
+    let accent = rgb(192, 57, 43);
+
+    let make_input = |marks: Vec<ChartMark>| MultiScenarioLinesInput {
+        categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
+        // Keep series far at bottom so NO series obstacle sits near y=50..70.
+        series: vec![LineSeriesInput {
+            name: "Low".to_owned(),
+            values: vec![Some(5.0), Some(5.0), Some(5.0)],
+            color: Some(rgb(30, 58, 138)),
+            line_style: None,
+            marker: SeriesMarker::None,
+        }],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: Some((0.0, 100.0)),
+        domain_mode: None,
+        end_labels: EndLabelMode::None,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks,
+    };
+
+    let co = ChartMark::Callout(CalloutMark {
+        category_index: 1,
+        value: 50.0,
+        text: "Focus".to_owned(),
+        color: Some(accent),
+    });
+
+    // Baseline without referenceLine: callout picks preferred Tier-0 `N` directly above anchor.
+    let out_base =
+        render_multi_scenario_lines(&make_input(vec![co.clone()]), vp, &theme, &shaper).unwrap();
+    let (base_start, base_end) = out_base
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Line { start, end, stroke } if stroke.color == accent => {
+                Some((*start, *end))
+            }
+            _ => None,
+        })
+        .expect("expected baseline callout leader");
+    assert!(
+        (base_end.x.get() - base_start.x.get()).abs() < 1e-2
+            && base_end.y.get() < base_start.y.get() - 10.0,
+        "expected baseline Tier-0 N leader, got {base_start:?} -> {base_end:?}"
+    );
+
+    // Add an UNLABELED referenceLine at y=58 (cutting directly across Tier-0 N ray/card).
+    let ref_color = rgb(100, 116, 139);
+    let out_blocked = render_multi_scenario_lines(
+        &make_input(vec![
+            ChartMark::ReferenceLine(ReferenceLineMark {
+                value: 58.0,
+                label: None,
+                label_placement: None,
+                color: Some(ref_color),
+                line_style: Some(StrokeStyle::Dashed),
+            }),
+            co,
+        ]),
+        vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    let blocked_clipped =
+        clipped_children_for_plot(&out_blocked.scene.primitives, out_blocked.scene.plot_box);
+    let ref_y = blocked_clipped
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Line { start, stroke, .. } if stroke.color == ref_color => {
+                Some(start.y.get())
+            }
+            _ => None,
+        })
+        .expect("expected unlabeled referenceLine segment");
+    let (blk_start, blk_end) = out_blocked
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Line { start, end, stroke } if stroke.color == accent => {
+                Some((*start, *end))
+            }
+            _ => None,
+        })
+        .expect("expected relocated callout leader");
+    assert!(
+        ref_y < blk_start.y.get() && ref_y > base_end.y.get() - 10.0,
+        "sanity: unlabeled ref_y={ref_y} must intersect baseline N zone ({}..{})",
+        base_end.y.get(),
+        blk_start.y.get()
+    );
+    assert!(
+        blk_end.y.get() > ref_y,
+        "callout must relocate below/beside unlabeled referenceLine at y={ref_y} (got {blk_start:?} -> {blk_end:?})"
+    );
+    let card_rect = out_blocked
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Rect {
+                rect,
+                stroke: Some(s),
+                ..
+            } if s.color == accent => Some(*rect),
+            _ => None,
+        })
+        .expect("expected callout card");
+    assert!(
+        card_rect.y().get() > ref_y,
+        "relocated callout card top ({}) must clear unlabeled referenceLine y={ref_y}",
+        card_rect.y().get()
+    );
+}
+
+#[test]
+fn polish_scenario_8_default_mark_colors_and_band_swatch_edge_cases() {
+    use crate::charts::{
+        BandMark, BandSpan, ChartMarkerShape, LegendSwatch, MarkLabelPlacement, PointMarkerMark,
+        collect_mark_legend_entries,
+    };
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let mut theme = sample_theme();
+    theme.actual_color = rgb(10, 80, 140);
+    theme.reference_line_color = rgb(180, 45, 30);
+    theme.series[0] = rgb(40, 130, 70);
+
+    let input = MultiScenarioLinesInput {
+        categories: vec!["A".to_owned(), "B".to_owned(), "C".to_owned()],
+        series: vec![LineSeriesInput {
+            name: "S".to_owned(),
+            values: vec![Some(20.0), Some(40.0), Some(30.0)],
+            color: Some(rgb(90, 90, 90)),
+            line_style: None,
+            marker: SeriesMarker::None,
+        }],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: Some((0.0, 100.0)),
+        domain_mode: None,
+        end_labels: EndLabelMode::None,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![
+            ChartMark::Band(BandMark {
+                span: BandSpan::Value {
+                    start: 10.0,
+                    end: 25.0,
+                },
+                label: Some("BandLbl".to_owned()),
+                label_placement: None,
+                color: None,
+                opacity: None,
+                edge_style: None,
+            }),
+            ChartMark::ReferenceLine(ReferenceLineMark {
+                value: 75.0,
+                label: Some("RefLbl".to_owned()),
+                label_placement: None,
+                color: None,
+                line_style: None,
+            }),
+            ChartMark::PointMarker(PointMarkerMark {
+                category_index: 1,
+                value: 40.0,
+                shape: Some(ChartMarkerShape::Circle),
+                label: None,
+                label_placement: None,
+                color: None,
+            }),
+            ChartMark::Callout(CalloutMark {
+                category_index: 2,
+                value: 30.0,
+                text: "CalloutLbl".to_owned(),
+                color: None,
+            }),
+        ],
+    };
+    let out = render_multi_scenario_lines(
+        &input,
+        ChartViewport::new(pt(420.0), pt(240.0)).unwrap(),
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    let clipped = clipped_children_for_plot(&out.scene.primitives, out.scene.plot_box);
+    assert!(clipped.iter().any(|p| matches!(
+        p,
+        ChartPrimitive::Rect { fill: Some(c), .. }
+            if c.r == theme.actual_color.r && c.g == theme.actual_color.g && c.b == theme.actual_color.b && c.a > 0
+    )));
+    assert!(clipped.iter().any(|p| matches!(
+        p,
+        ChartPrimitive::Line { stroke, .. } if stroke.color == theme.reference_line_color
+    )));
+    assert!(clipped.iter().any(|p| matches!(
+        p,
+        ChartPrimitive::Circle { fill: Some(c), .. } if *c == theme.reference_line_color
+    )));
+    assert!(out.scene.primitives.iter().any(|p| matches!(
+        p,
+        ChartPrimitive::Rect { stroke: Some(s), .. } if s.color == theme.series[0]
+    )));
+
+    // LegendSwatch::Band edge cases: opacity == 0.0 -> a == 0 with base stroke;
+    // transparent base color (#RRGGBB00) with opacity > 0 -> stays a == 0.
+    let base = rgb(12, 95, 160);
+    let transparent_base = crate::spec::Rgba {
+        r: 12,
+        g: 95,
+        b: 160,
+        a: 0,
+    };
+    let entries = collect_mark_legend_entries(
+        &[
+            ChartMark::Band(BandMark {
+                span: BandSpan::Value {
+                    start: 0.0,
+                    end: 10.0,
+                },
+                label: Some("ZeroOpacity".to_owned()),
+                label_placement: Some(MarkLabelPlacement::Legend),
+                color: Some(base),
+                opacity: Some(0.0),
+                edge_style: None,
+            }),
+            ChartMark::Band(BandMark {
+                span: BandSpan::Value {
+                    start: 0.0,
+                    end: 10.0,
+                },
+                label: Some("ClearBase".to_owned()),
+                label_placement: Some(MarkLabelPlacement::Legend),
+                color: Some(transparent_base),
+                opacity: Some(0.5),
+                edge_style: None,
+            }),
+        ],
+        &theme,
+    );
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].color.a, 0);
+    assert_eq!(entries[0].swatch, LegendSwatch::Band { stroke: Some(base) });
+    assert_eq!(entries[1].color.a, 0);
+    assert_eq!(
+        entries[1].swatch,
+        LegendSwatch::Band {
+            stroke: Some(transparent_base)
+        }
+    );
+}
+
+#[test]
+fn polish_scenario_9_diagonal_leader_clears_host_diamond_point_marker() {
+    use crate::charts::{ChartMarkerShape, PointMarkerMark};
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let accent = rgb(192, 57, 43);
+
+    // Block cardinal `N`'s card (directly north of y=50) without obstructing the 45-degree `NE`
+    // ray so diagonal `NE` (2nd in CalloutDirection::ALL) is preferred at Tier 0 (`dist = 14pt`)
+    // with 0 bogus self-crossings against the optically-scaled (1.15x) Diamond pointMarker corner.
+    let input = MultiScenarioLinesInput {
+        categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
+        series: vec![LineSeriesInput {
+            name: "Flat".to_owned(),
+            values: vec![Some(5.0), Some(5.0), Some(5.0)],
+            color: Some(rgb(30, 58, 138)),
+            line_style: None,
+            marker: SeriesMarker::None,
+        }],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: Some((0.0, 100.0)),
+        domain_mode: None,
+        end_labels: EndLabelMode::None,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![
+            ChartMark::PointMarker(PointMarkerMark {
+                category_index: 1,
+                value: 50.0,
+                shape: Some(ChartMarkerShape::Diamond),
+                label: None,
+                label_placement: None,
+                color: Some(accent),
+            }),
+            ChartMark::PointMarker(PointMarkerMark {
+                category_index: 1,
+                value: 60.0,
+                shape: Some(ChartMarkerShape::Circle),
+                label: Some("N".to_owned()),
+                label_placement: None,
+                color: Some(rgb(70, 70, 70)),
+            }),
+            ChartMark::Callout(CalloutMark {
+                category_index: 1,
+                value: 50.0,
+                text: "Diag".to_owned(),
+                color: Some(accent),
+            }),
+        ],
+    };
+    let out = render_multi_scenario_lines(
+        &input,
+        ChartViewport::new(pt(460.0), pt(260.0)).unwrap(),
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    let (start, end) = out
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Line { start, end, stroke } if stroke.color == accent => {
+                Some((*start, *end))
+            }
+            _ => None,
+        })
+        .expect("expected unclipped diagonal callout leader");
+    let dx = f64::from(end.x.get() - start.x.get());
+    let dy = f64::from(end.y.get() - start.y.get());
+    assert!(
+        dx > 5.0 && dy < -5.0,
+        "expected NE diagonal leader (0 self-crossings at Tier 0), got dx={dx}, dy={dy}"
+    );
+    let len = dx.hypot(dy);
+    assert!(
+        (len - 14.0).abs() < 1.0,
+        "expected Tier-0 leader length ~14pt, got {len}"
     );
 }

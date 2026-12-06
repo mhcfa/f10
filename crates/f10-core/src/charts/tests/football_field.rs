@@ -4,8 +4,8 @@ use super::{
     RecordingMeasurer, bundled_latin_fonts, clipped_children_for_plot, extract_clipped_bar_rects,
     measure_chart_text_aabb, pt, rgb, sample_theme,
 };
-use crate::charts::football_field::choose_contrasting_color;
 use crate::charts::marks::Aabb;
+use crate::charts::theme::choose_contrasting_color;
 use crate::charts::{
     BandScale, CalloutMark, CartesianFrameSpec, ChartClipState, ChartCompactMode, ChartError,
     ChartLegendLoc, ChartMark, ChartOrientation, ChartPrimitive, ChartRenderSpec, ChartTextAnchor,
@@ -194,10 +194,12 @@ fn c04_scenario_4_horizontal_range_rendering_domain_modes_and_font_measurer_pads
             axis_label: None,
             value_fmt: spec.value_fmt.clone(),
             forecast_start: None,
+            forecast_tick_color: None,
             legend_entries: Vec::new(),
             legend_loc: None,
             legend_ncol: None,
             top_pad: Pt::ZERO,
+            bottom_pad: Pt::ZERO,
             right_pad: Pt::non_negative("rp", (3.5 + max_right_w) as f32).unwrap(),
             left_pad: Pt::non_negative("lp", (3.5 + max_left_w) as f32).unwrap(),
         },
@@ -280,10 +282,12 @@ fn c04_scenario_4_horizontal_range_rendering_domain_modes_and_font_measurer_pads
             axis_label: None,
             value_fmt: spec.value_fmt.clone(),
             forecast_start: None,
+            forecast_tick_color: None,
             legend_entries: Vec::new(),
             legend_loc: None,
             legend_ncol: None,
             top_pad: Pt::ZERO,
+            bottom_pad: Pt::ZERO,
             right_pad: Pt::ZERO,
             left_pad: Pt::ZERO,
         },
@@ -410,13 +414,13 @@ fn c04_scenario_5_midpoint_diamonds_legend_swatch_marker_and_explicit_legend() {
     assert_eq!(diamonds[0].2.width, pt(0.75));
     assert_eq!(diamonds[0].2.style, StrokeStyle::Solid);
     let d0_cx = f64::from(diamonds[0].0[0].x.get());
-    assert!((f64::from(diamonds[0].0[1].x.get()) - (d0_cx + 3.25)).abs() < 1e-3);
+    assert!((f64::from(diamonds[0].0[1].x.get()) - (d0_cx + 3.25 * 1.15)).abs() < 1e-3);
     // Pale blue bar -> dark label_color diamond fill, pale blue 0.75pt stroke.
     assert_eq!(diamonds[1].1, Some(theme.label_color));
     assert_eq!(diamonds[1].2.color, pale_blue);
     assert_eq!(diamonds[1].2.width, pt(0.75));
 
-    // Compact viewport uses 2.5pt base diamond radius.
+    // Compact viewport uses 2.5pt base diamond radius (optically scaled by 1.15x).
     let compact_vp = ChartViewport::new(pt(280.0), pt(175.0)).unwrap();
     let out_compact = render_football_field(&spec, compact_vp, &theme, &shaper).unwrap();
     let compact_diamond =
@@ -428,7 +432,7 @@ fn c04_scenario_5_midpoint_diamonds_legend_swatch_marker_and_explicit_legend() {
             })
             .unwrap();
     let cdcx = f64::from(compact_diamond[0].x.get());
-    assert!((f64::from(compact_diamond[1].x.get()) - (cdcx + 2.5)).abs() < 1e-3);
+    assert!((f64::from(compact_diamond[1].x.get()) - (cdcx + 2.5 * 1.15)).abs() < 1e-3);
 
     // 2. Explicit midpointColor uses fill = midpointColor, stroke = marker_halo_color.
     let gold = rgb(217, 119, 6);
@@ -486,7 +490,7 @@ fn c04_scenario_5_midpoint_diamonds_legend_swatch_marker_and_explicit_legend() {
     assert_eq!(legend_diamond.2.color, theme.marker_halo_color);
     assert_eq!(legend_diamond.2.width, pt(0.75));
     let lcx = f64::from(legend_diamond.0[0].x.get());
-    assert!((f64::from(legend_diamond.0[1].x.get()) - (lcx + 3.0)).abs() < 1e-3);
+    assert!((f64::from(legend_diamond.0[1].x.get()) - (lcx + 3.0 * 1.15)).abs() < 1e-3);
 
     // Legend diamond without explicit midpointColor derives fill/stroke from default_bar_color.
     let mut auto_legend = explicit_mid.clone();
@@ -606,9 +610,10 @@ fn c04_scenario_5_midpoint_diamonds_legend_swatch_marker_and_explicit_legend() {
             _ => None,
         })
         .unwrap();
-    // Diamond left outer tip is x_115 - (3.25 + 0.375) = x_115 - 3.625; label clears by 3.5pt.
+    // Diamond left outer tip is x_115 - (3.25 * 1.15 + 0.375) = x_115 - 4.1125; label clears by 3.5pt.
+    let diamond_tip = 3.25 * 1.15 + 0.375;
     assert!(
-        (f64::from(lbl_mid_left.position.x.get()) - (x_115 - 3.625 - 3.5)).abs() < 1e-2,
+        (f64::from(lbl_mid_left.position.x.get()) - (x_115 - diamond_tip - 3.5)).abs() < 1e-2,
         "interior boundary low label {} should clear diamond tip",
         lbl_mid_left.position.x.get()
     );
@@ -626,7 +631,7 @@ fn c04_scenario_5_midpoint_diamonds_legend_swatch_marker_and_explicit_legend() {
         })
         .unwrap();
     assert!(
-        (f64::from(lbl_mid_right.position.x.get()) - (x_145 + 3.625 + 3.5)).abs() < 1e-2,
+        (f64::from(lbl_mid_right.position.x.get()) - (x_145 + diamond_tip + 3.5)).abs() < 1e-2,
         "interior boundary high label {} should clear diamond tip",
         lbl_mid_right.position.x.get()
     );
@@ -887,10 +892,12 @@ fn c04_scenario_6_degenerate_point_ranges_and_quantized_zero_width_spans() {
             axis_label: None,
             value_fmt: all_pts.value_fmt.clone(),
             forecast_start: None,
+            forecast_tick_color: None,
             legend_entries: Vec::new(),
             legend_loc: None,
             legend_ncol: None,
             top_pad: Pt::ZERO,
+            bottom_pad: Pt::ZERO,
             right_pad: Pt::non_negative("rp", (3.5 + right_w) as f32).unwrap(),
             left_pad: Pt::ZERO,
         },
@@ -957,49 +964,89 @@ fn c04_scenario_7_ref_line_avoidance_wcag_contrast_and_collision_diagnostics() {
     let transparent = rgba(0x00, 0x00, 0x00, 0x00);
 
     assert_eq!(
-        choose_contrasting_color(dark_navy, light.label_color, light.marker_halo_color),
+        choose_contrasting_color(
+            dark_navy,
+            light.marker_halo_color,
+            light.label_color,
+            light.marker_halo_color
+        ),
         rgb(0xFF, 0xFF, 0xFF)
     );
     assert_eq!(
-        choose_contrasting_color(pale_blue, light.label_color, light.marker_halo_color),
+        choose_contrasting_color(
+            pale_blue,
+            light.marker_halo_color,
+            light.label_color,
+            light.marker_halo_color
+        ),
         rgb(0x26, 0x26, 0x26)
     );
     assert_eq!(
-        choose_contrasting_color(sky_blue, dark.label_color, dark.marker_halo_color),
+        choose_contrasting_color(
+            sky_blue,
+            dark.marker_halo_color,
+            dark.label_color,
+            dark.marker_halo_color
+        ),
         rgb(0x17, 0x17, 0x17)
     );
     assert_eq!(
-        choose_contrasting_color(mid_gray, dark.label_color, dark.marker_halo_color),
+        choose_contrasting_color(
+            mid_gray,
+            dark.marker_halo_color,
+            dark.label_color,
+            dark.marker_halo_color
+        ),
         rgb(0x17, 0x17, 0x17)
     );
     assert_eq!(
-        choose_contrasting_color(charcoal, dark.label_color, dark.marker_halo_color),
+        choose_contrasting_color(
+            charcoal,
+            dark.marker_halo_color,
+            dark.label_color,
+            dark.marker_halo_color
+        ),
         rgb(0xE5, 0xE5, 0xE5)
     );
     assert_eq!(
-        choose_contrasting_color(translucent_navy, light.label_color, light.marker_halo_color),
+        choose_contrasting_color(
+            translucent_navy,
+            light.marker_halo_color,
+            light.label_color,
+            light.marker_halo_color
+        ),
         light.label_color
     );
     assert_eq!(
-        choose_contrasting_color(transparent, light.label_color, light.marker_halo_color),
+        choose_contrasting_color(
+            transparent,
+            light.marker_halo_color,
+            light.label_color,
+            light.marker_halo_color
+        ),
         light.label_color
     );
     assert_eq!(
-        choose_contrasting_color(transparent, dark.label_color, dark.marker_halo_color),
+        choose_contrasting_color(
+            transparent,
+            dark.marker_halo_color,
+            dark.label_color,
+            dark.marker_halo_color
+        ),
         dark.label_color
     );
     // Exact equal-contrast tie with distinct Rgba inputs breaks deterministically toward
-    // `label_color` in both argument orders while also exercising candidate alpha compositing
+    // `primary` in both argument orders while also exercising candidate alpha compositing
     // (both composite to `charcoal`, giving exact 1.0 == 1.0 WCAG contrast).
     let tie_transparent = rgba(0xFF, 0x00, 0x00, 0x00);
     let tie_opaque = charcoal;
     assert_ne!(tie_transparent, tie_opaque);
     assert_eq!(
-        choose_contrasting_color(charcoal, tie_transparent, tie_opaque),
+        choose_contrasting_color(charcoal, tie_opaque, tie_transparent, tie_opaque),
         tie_transparent
     );
     assert_eq!(
-        choose_contrasting_color(charcoal, tie_opaque, tie_transparent),
+        choose_contrasting_color(charcoal, tie_transparent, tie_opaque, tie_transparent),
         tie_opaque
     );
 
@@ -1807,4 +1854,137 @@ fn c04_scenario_8_xlim_clipping_too_small_missing_glyph_parity_and_errors() {
         render_football_field(&bad_mark, vp, &theme, &shaper),
         Err(ChartError::InvalidInput { field: "marks", .. })
     ));
+}
+
+#[test]
+fn polish_scenario_12_point_range_midpoint_fill_and_tiny_bar_fallback() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let custom_color = rgb(14, 116, 144);
+
+    // 1. Normal row height: point-range (`low == high`) with `midpoint: Some(low)` and
+    // `midpoint_color: None` fills diamond with `range.color` and strokes with `marker_halo_color`.
+    let spec = base_football_field(vec![range_row(
+        "Current",
+        50.0,
+        50.0,
+        Some(50.0),
+        Some(custom_color),
+    )]);
+    let out = render_football_field(
+        &spec,
+        ChartViewport::new(pt(400.0), pt(160.0)).unwrap(),
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    let clipped = clipped_children_for_plot(&out.scene.primitives, out.scene.plot_box);
+    let diamond = clipped
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Polygon {
+                points,
+                fill,
+                stroke,
+            } if points.len() == 4 => Some((*fill, *stroke)),
+            _ => None,
+        })
+        .expect("expected midpoint diamond on point-range row");
+    assert_eq!(diamond.0, Some(custom_color));
+    assert_eq!(diamond.1.unwrap().color, theme.marker_halo_color);
+
+    // 2. Tiny row height (`bar_h <= 0.833pt`): falls back to vertical point-range tick line.
+    let many_rows: Vec<_> = (0..80)
+        .map(|i| range_row(&format!("R{i}"), 50.0, 50.0, Some(50.0), Some(custom_color)))
+        .collect();
+    let mut tiny_spec = base_football_field(many_rows);
+    tiny_spec.show_values = false;
+    tiny_spec.axis_label = None;
+    let out_tiny = render_football_field(
+        &tiny_spec,
+        ChartViewport::new(pt(360.0), pt(120.0)).unwrap(),
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    let tiny_band = BandScale::new(
+        &(0..80).map(|i| format!("R{i}")).collect::<Vec<_>>(),
+        (
+            out_tiny.scene.plot_box.y(),
+            out_tiny.scene.plot_box.bottom().unwrap(),
+        ),
+        FOOTBALL_FIELD_BAND_PADDING,
+    )
+    .unwrap()
+    .band_width();
+    assert!(
+        tiny_band.get() <= 0.833,
+        "expected bar_h <= 0.833pt, got {}",
+        tiny_band.get()
+    );
+    let tiny_clipped =
+        clipped_children_for_plot(&out_tiny.scene.primitives, out_tiny.scene.plot_box);
+    let tick_count = tiny_clipped
+        .iter()
+        .filter(|p| matches!(p, ChartPrimitive::Line { start, end, stroke } if start.x == end.x && stroke.color == custom_color))
+        .count();
+    assert_eq!(tick_count, 80, "expected fallback point ticks on tiny rows");
+
+    // 3. Scenario 7 height cap: medium-dense rows where 0.45 * bar_h caps the optically-scaled
+    //    (1.15x) diamond so drawn half-extent + 0.5 * stroke.width <= 0.45 * bar_h.
+    let capped_rows: Vec<_> = (0..18)
+        .map(|i| range_row(&format!("M{i}"), 20.0, 80.0, Some(50.0), Some(custom_color)))
+        .collect();
+    let mut capped_spec = base_football_field(capped_rows);
+    capped_spec.show_values = false;
+    capped_spec.axis_label = None;
+    let out_capped = render_football_field(
+        &capped_spec,
+        ChartViewport::new(pt(360.0), pt(160.0)).unwrap(),
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    let capped_bar_h = f64::from(
+        BandScale::new(
+            &(0..18).map(|i| format!("M{i}")).collect::<Vec<_>>(),
+            (
+                out_capped.scene.plot_box.y(),
+                out_capped.scene.plot_box.bottom().unwrap(),
+            ),
+            FOOTBALL_FIELD_BAND_PADDING,
+        )
+        .unwrap()
+        .band_width()
+        .get(),
+    );
+    assert!(
+        capped_bar_h > 0.833 && 0.45 * capped_bar_h < 3.5 * 1.15,
+        "expected height cap to activate, got bar_h={capped_bar_h}"
+    );
+    let capped_clipped =
+        clipped_children_for_plot(&out_capped.scene.primitives, out_capped.scene.plot_box);
+    let capped_diamonds: Vec<_> = capped_clipped
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Polygon {
+                points,
+                stroke: Some(s),
+                ..
+            } if points.len() == 4 => {
+                let half_h = 0.5 * f64::from(points[2].y.get() - points[0].y.get()).abs();
+                Some(half_h + 0.5 * f64::from(s.width.get()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(capped_diamonds.len(), 18);
+    for total_half_h in capped_diamonds {
+        assert!(
+            total_half_h <= 0.45 * capped_bar_h + 1e-4,
+            "diamond total half height {total_half_h} exceeded 0.45 * bar_h ({})",
+            0.45 * capped_bar_h
+        );
+    }
 }

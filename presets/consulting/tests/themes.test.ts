@@ -44,6 +44,20 @@ function readRawJson(dir: string, filename: string): unknown {
   return JSON.parse(readFileSync(resolve(dir, filename), "utf8"));
 }
 
+function srgbRelativeLuminance(hex: string): number {
+  const channel = (start: number): number => {
+    const s = Number.parseInt(hex.slice(start, start + 2), 16) / 255;
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5);
+}
+
+function hexContrastRatio(a: string, b: string): number {
+  const la = srgbRelativeLuminance(a);
+  const lb = srgbRelativeLuminance(b);
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+}
+
 function expectF10Error(fn: () => unknown, code: ErrorCode, astPath?: string): F10Error {
   let caught: unknown;
   try {
@@ -111,6 +125,22 @@ describe("consulting canonical themes, style tokens, and format profiles (Scenar
     expect(CONSULTING_DARK_COLORS.canvas).toBe("#171717");
     expect(CONSULTING_DARK_COLORS.surface).toBe("#262626");
     expect(CONSULTING_DARK_COLORS.cardFill).toBe("#1F1F1F");
+    expect(CONSULTING_DARK_COLORS.primary).toBe("#6BA8E5");
+    expect(CONSULTING_DARK_COLORS.positive).toBe("#3FB6A8");
+    expect(CONSULTING_DARK_COLORS.forecast).toBe("#3FB6A8");
+    expect(CONSULTING_DARK_COLORS.actual).toBe("#4B88C9");
+    expect(CONSULTING_DARK_COLORS.series1).toBe("#4B88C9");
+    expect(CONSULTING_DARK_COLORS.series2).toBe("#95C7F5");
+    expect(CONSULTING_DARK_COLORS.series3).toBe("#D2E6FA");
+    expect(CONSULTING_DARK_COLORS.series4).toBe("#3FB6A8");
+    expect(CONSULTING_DARK_COLORS.series5).toBe("#737373");
+
+    expect(
+      hexContrastRatio(CONSULTING_DARK_COLORS.series1, CONSULTING_DARK_COLORS.series2),
+    ).toBeGreaterThanOrEqual(2.0);
+    expect(
+      hexContrastRatio(CONSULTING_DARK_COLORS.actual, CONSULTING_DARK_COLORS.forecast),
+    ).toBeGreaterThanOrEqual(1.45);
     expect(CONSULTING_LIGHT_COLORS.canvas).toBe("#FFFFFF");
     expect(CONSULTING_LIGHT_COLORS.primary).toBe("#00356B");
 

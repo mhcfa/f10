@@ -100,6 +100,7 @@ pub fn render_grouped_horizontal_bars(
                             Ok(PremeasureHorizontalLabelEntry {
                                 text: format_number(val, value_fmt)?,
                                 placement: horizontal_label_placement(val, baseline_val),
+                                weight: VALUE_LABEL_WEIGHT,
                             })
                         })())
                     })
@@ -129,10 +130,12 @@ pub fn render_grouped_horizontal_bars(
         axis_label: spec.axis_label.clone(),
         value_fmt: spec.value_fmt.clone(),
         forecast_start: None,
+        forecast_tick_color: None,
         legend_entries,
         legend_loc,
         legend_ncol: spec.legend_ncol,
         top_pad: Pt::ZERO,
+        bottom_pad: Pt::ZERO,
         right_pad,
         left_pad,
     };

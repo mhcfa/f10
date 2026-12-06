@@ -1949,4 +1949,64 @@ describe("C05 Scenario 9: band, pointMarker & mark legends WASM E2E, diagnostics
     expect(colCompiled.summary().canEmitPdf).toBe(false);
     expectF10Error(() => colCompiled.emitPdf(), "EMIT_BLOCKED");
   });
+
+  it("compiles chart quality polish fixtures cleanly via rebuilt WASM and rejects sparse holes in compile()", () => {
+    const light = makeLightTheme();
+    const doc = document({
+      defaultPageSize: { width: 600, height: 400 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "zero-bridge", fill: "canvas" },
+          chart(
+            varianceBridge({
+              steps: [bridgeTotal("Start", 100), bridgeDelta("Drop", -100), bridgeTotal("End", 0)],
+            }),
+          ),
+        ),
+        page(
+          { id: "pct-bars", size: { width: 240, height: 150 }, fill: "canvas" },
+          chart(
+            timelineBars({
+              categories: ["A", "B", "C"],
+              values: [-0.29, -0.14, 0],
+              valueFmt: "{:%}",
+            }),
+          ),
+        ),
+      ],
+    });
+    using compiled = compile(doc);
+    expect(compiled.diagnostics()).toEqual([]);
+    expect(compiled.summary().canEmitPdf).toBe(true);
+    expect(pdfHeaderOf(compiled.emitPdf())).toBe(PDF_HEADER);
+
+    const sparseValues: (number | null)[] = [];
+    sparseValues[0] = 1;
+    sparseValues[2] = 3;
+    const sparseDoc = {
+      defaultPageSize: { width: 400, height: 240 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "multiScenarioLines",
+              categories: ["Q1", "Q2", "Q3"],
+              series: [{ name: "Base", values: sparseValues }],
+            },
+          },
+        },
+      ],
+    };
+    expectF10Error(
+      () => Reflect.apply(compile, undefined, [sparseDoc]),
+      "INVALID_VALUE",
+      "pages[0].root.spec.series[0].values[1]",
+    );
+  });
 });

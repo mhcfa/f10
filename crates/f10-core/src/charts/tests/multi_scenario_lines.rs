@@ -7,8 +7,9 @@ use crate::charts::multi_scenario_lines::{
 };
 use crate::charts::scene::{TextBoxMetrics, chart_text_aabb};
 use crate::charts::{
-    ChartLegendLoc, ChartPrimitive, ChartRenderSpec, ChartViewport, EndLabelMode, LineSeriesInput,
-    MultiScenarioLinesInput, PathCommand, SeriesMarker, render_chart, render_multi_scenario_lines,
+    ChartLegendLoc, ChartPrimitive, ChartRenderSpec, ChartTextAnchor, ChartViewport, EndLabelMode,
+    LineSeriesInput, MultiScenarioLinesInput, PathCommand, SeriesMarker, render_chart,
+    render_multi_scenario_lines,
 };
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::ValueFormatSpec;
@@ -457,7 +458,19 @@ fn s21_scenario_4_right_pad_pav_1d_relaxation_connectors_early_end_and_legend_su
         );
     }
 
-    // Connector lines (`0.6pt` width from `plot_right + 1.5` to `plot_right + 8.0 - 1.5`) must exist for shifted labels.
+    // Connector lines (`0.6pt` width from `center(last_cat_idx) + point_clearance` to `plot_right + 8.0 - 1.5`) must exist for shifted labels.
+    let last_cx = crate::charts::BandScale::new(
+        &clustered_input.categories,
+        (
+            out_clustered.scene.plot_box.x(),
+            out_clustered.scene.plot_box.right().unwrap(),
+        ),
+        0.0,
+    )
+    .unwrap()
+    .center(clustered_input.categories.len() - 1)
+    .unwrap()
+    .get();
     let connectors: Vec<_> = out_clustered
         .scene
         .primitives
@@ -467,7 +480,8 @@ fn s21_scenario_4_right_pad_pav_1d_relaxation_connectors_early_end_and_legend_su
                 p,
                 ChartPrimitive::Line { start, end, stroke }
                 if (stroke.width.get() - 0.6).abs() < 1e-3
-                    && (start.x.get() - (plot_right + 1.5)).abs() < 0.05
+                    && start.x.get() >= last_cx + 1.45
+                    && start.x.get() <= plot_right + 6.55
                     && (end.x.get() - (plot_right + 6.5)).abs() < 0.05
             )
         })
@@ -1005,4 +1019,654 @@ fn early_ending_line_label_avoids_sibling_polylines_and_backs_occluded_labels() 
             ),
         "expected callout_fill backdrop Rect behind trapped early-ending label"
     );
+}
+
+#[test]
+fn polish_scenario_11_right_connector_origin_and_early_ending_group_anchors() {
+    use crate::charts::BandScale;
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(420.0), pt(220.0)).unwrap();
+
+    // 1. Clustered right-edge endpoints trigger PAV shift and connector starts at center(last_idx) + clearance.
+    let clustered = MultiScenarioLinesInput {
+        categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
+        series: vec![
+            LineSeriesInput {
+                name: "Alpha".to_owned(),
+                values: vec![Some(40.0), Some(45.0), Some(50.0)],
+                color: Some(rgb(30, 58, 138)),
+                line_style: None,
+                marker: SeriesMarker::None,
+            },
+            LineSeriesInput {
+                name: "Beta".to_owned(),
+                values: vec![Some(60.0), Some(55.0), Some(50.0)],
+                color: Some(rgb(22, 101, 52)),
+                line_style: None,
+                marker: SeriesMarker::Circle,
+            },
+        ],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: Some((0.0, 100.0)),
+        domain_mode: None,
+        end_labels: EndLabelMode::Name,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+    let out = render_multi_scenario_lines(&clustered, vp, &theme, &shaper).unwrap();
+    let pb = out.scene.plot_box;
+    let band = BandScale::new(&clustered.categories, (pb.x(), pb.right().unwrap()), 0.0).unwrap();
+    let last_cx = f64::from(band.center(2).unwrap().get());
+    let plot_right = f64::from(pb.right().unwrap().get());
+
+    let alpha_conn = out
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Line { start, end, stroke }
+                if stroke.color == rgb(30, 58, 138) && stroke.width == pt(0.6) =>
+            {
+                Some((*start, *end))
+            }
+            _ => None,
+        })
+        .expect("expected Alpha connector line");
+    assert!(
+        (f64::from(alpha_conn.0.x.get()) - (last_cx + 1.5)).abs() < 1e-2,
+        "Alpha connector x0={} expected {} (not plot_right+1.5={})",
+        alpha_conn.0.x.get(),
+        last_cx + 1.5,
+        plot_right + 1.5
+    );
+    let beta_conn = out
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Line { start, end, stroke }
+                if stroke.color == rgb(22, 101, 52) && stroke.width == pt(0.6) =>
+            {
+                Some((*start, *end))
+            }
+            _ => None,
+        })
+        .expect("expected Beta connector line");
+    // Circle regular r=3.0 + 0.5*0.75 halo = 3.375 + 1.5 = 4.875.
+    assert!(
+        (f64::from(beta_conn.0.x.get()) - (last_cx + 4.875)).abs() < 1e-2,
+        "Beta connector x0={} expected {}",
+        beta_conn.0.x.get(),
+        last_cx + 4.875
+    );
+
+    // 2. Multiple series terminating at `last_idx == 0` with an UpperLeft legend card.
+    // Long labels on a narrower viewport make `Middle` overflow the left edge / hit Y ticks,
+    // so `Start` strictly wins while clearing the `UpperLeft` legend card vertically.
+    let early = MultiScenarioLinesInput {
+        categories: vec![
+            "Q1".to_owned(),
+            "Q2".to_owned(),
+            "Q3".to_owned(),
+            "Q4".to_owned(),
+            "Q5".to_owned(),
+            "Q6".to_owned(),
+        ],
+        series: vec![
+            LineSeriesInput {
+                name: "Early Ending Series Alpha (Long)".to_owned(),
+                values: vec![Some(90.0), None, None, None, None, None],
+                color: Some(rgb(30, 58, 138)),
+                line_style: None,
+                marker: SeriesMarker::Auto,
+            },
+            LineSeriesInput {
+                name: "Early Ending Series Beta (Long)".to_owned(),
+                values: vec![Some(85.0), None, None, None, None, None],
+                color: Some(rgb(22, 101, 52)),
+                line_style: None,
+                marker: SeriesMarker::Auto,
+            },
+            LineSeriesInput {
+                name: "Full".to_owned(),
+                values: vec![
+                    Some(10.0),
+                    Some(15.0),
+                    Some(20.0),
+                    Some(25.0),
+                    Some(30.0),
+                    Some(35.0),
+                ],
+                color: Some(rgb(153, 27, 27)),
+                line_style: None,
+                marker: SeriesMarker::None,
+            },
+        ],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: Some((0.0, 100.0)),
+        domain_mode: None,
+        end_labels: EndLabelMode::Name,
+        legend_loc: Some(ChartLegendLoc::UpperLeft),
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+    let narrow_vp = ChartViewport::new(pt(300.0), pt(220.0)).unwrap();
+    let out_early = render_multi_scenario_lines(&early, narrow_vp, &theme, &shaper).unwrap();
+    assert!(
+        out_early
+            .diagnostics
+            .iter()
+            .all(|d| d.code != DiagnosticCode::ChartLabelCollision),
+        "early-ending group at last_idx=0 collided: {:?}",
+        out_early.diagnostics
+    );
+    for name in [
+        "Early Ending Series Alpha (Long)",
+        "Early Ending Series Beta (Long)",
+    ] {
+        let lbl = out_early
+            .scene
+            .primitives
+            .iter()
+            .find_map(|p| match p {
+                ChartPrimitive::Text(t) if t.content == name && t.weight == 500 => Some(t),
+                _ => None,
+            })
+            .expect("expected early-ending label");
+        assert_eq!(
+            lbl.anchor,
+            crate::charts::ChartTextAnchor::Start,
+            "expected Start anchor for `{name}` at last_idx=0"
+        );
+    }
+}
+
+#[test]
+fn polish_scenario_5_and_7_line_label_contrast_and_clamped_marker_obstacles() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let mut theme = sample_theme();
+    theme.marker_halo_color = rgb(0xFF, 0xFF, 0xFF);
+    theme.label_color = rgb(0x26, 0x26, 0x26);
+    let series2_blue = rgb(0x29, 0x84, 0xD1); // ~3.95:1 on #FFFFFF -> kept
+    let series3_pale = rgb(0x9D, 0xC3, 0xE6); // ~1.84:1 on #FFFFFF -> falls back to label_color
+
+    let input = MultiScenarioLinesInput {
+        categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
+        series: vec![
+            LineSeriesInput {
+                name: "S2Right".to_owned(),
+                values: vec![Some(30.0), Some(40.0), Some(50.0)],
+                color: Some(series2_blue),
+                line_style: None,
+                marker: SeriesMarker::None,
+            },
+            LineSeriesInput {
+                name: "S3Right".to_owned(),
+                values: vec![Some(60.0), Some(70.0), Some(80.0)],
+                color: Some(series3_pale),
+                line_style: None,
+                marker: SeriesMarker::None,
+            },
+            LineSeriesInput {
+                name: "S3Early".to_owned(),
+                values: vec![Some(20.0), None, None],
+                color: Some(series3_pale),
+                line_style: None,
+                marker: SeriesMarker::Circle,
+            },
+        ],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: Some((0.0, 100.0)),
+        domain_mode: None,
+        end_labels: EndLabelMode::Name,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+    let out = render_multi_scenario_lines(
+        &input,
+        ChartViewport::new(pt(420.0), pt(220.0)).unwrap(),
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    let find_lbl = |name: &str| {
+        out.scene
+            .primitives
+            .iter()
+            .find_map(|p| match p {
+                ChartPrimitive::Text(t) if t.content == name && t.weight == 500 => Some(t),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing `{name}` label"))
+    };
+    assert_eq!(find_lbl("S2Right").color, series2_blue);
+    assert_eq!(find_lbl("S3Right").color, theme.label_color);
+    assert_eq!(find_lbl("S3Early").color, theme.label_color);
+
+    // Clamped marker obstacle AABB: Diamond marker at y=100 (plot_top) extends optically
+    // 3.45 + 0.375 = 3.825pt above plot_top if unclamped, which would collide with a
+    // referenceLine(100) RightAbove label (offset 3.0pt above plot_top) and trigger a backdrop pill.
+    let clamped_input = MultiScenarioLinesInput {
+        categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
+        series: vec![LineSeriesInput {
+            name: "Top".to_owned(),
+            values: vec![Some(20.0), Some(40.0), Some(100.0)],
+            color: Some(series2_blue),
+            line_style: None,
+            marker: SeriesMarker::Diamond,
+        }],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: Some((0.0, 100.0)),
+        domain_mode: None,
+        end_labels: EndLabelMode::None,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![crate::charts::ChartMark::ReferenceLine(
+            crate::charts::ReferenceLineMark {
+                value: 100.0,
+                label: Some("Ceiling".to_owned()),
+                label_placement: None,
+                color: None,
+                line_style: Some(StrokeStyle::Dashed),
+            },
+        )],
+    };
+    let out_clamped = render_multi_scenario_lines(
+        &clamped_input,
+        ChartViewport::new(pt(420.0), pt(220.0)).unwrap(),
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    let ceil_idx = out_clamped
+        .scene
+        .primitives
+        .iter()
+        .position(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "Ceiling"))
+        .expect("expected Ceiling referenceLine label");
+    let ceil_txt = match &out_clamped.scene.primitives[ceil_idx] {
+        ChartPrimitive::Text(t) => t,
+        _ => unreachable!(),
+    };
+    assert_eq!(ceil_txt.anchor, crate::charts::ChartTextAnchor::End);
+    assert!(
+        ceil_idx == 0
+            || !matches!(
+                &out_clamped.scene.primitives[ceil_idx - 1],
+                ChartPrimitive::Rect { fill: Some(c), stroke: None, .. } if *c == theme.callout_fill
+            ),
+        "clamped top-edge Diamond obstacle must not extend above plot_top to force a backdrop pill"
+    );
+}
+
+#[test]
+fn polish_scenario_11_connector_clamping_oob_endpoint_and_lower_corner_legends() {
+    use crate::charts::BandScale;
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let c_a = rgb(30, 58, 138);
+    let c_b = rgb(22, 101, 52);
+
+    // 1. Connector start clamps to `conn_x1` when `last_cat_x + clearance > conn_x1`
+    //    (compact mode: `conn_x1 = plot_right + 6.0 - 1.5 = plot_right + 4.5`, Diamond clearance
+    //    `= 2.5 * 1.15 + 0.375 + 1.5 = 4.75`, so `0.5 * step < 0.25` triggers `.min(conn_x1)`).
+    let dense_cats: Vec<String> = (0..400).map(|i| format!("D{i}")).collect();
+    let dense_vals_a: Vec<Option<f64>> = (0..400).map(|_| Some(50.0)).collect();
+    let dense_vals_b: Vec<Option<f64>> = (0..400).map(|_| Some(50.0)).collect();
+    let dense = MultiScenarioLinesInput {
+        categories: dense_cats,
+        series: vec![
+            LineSeriesInput {
+                name: "DA".to_owned(),
+                values: dense_vals_a,
+                color: Some(c_a),
+                line_style: None,
+                marker: SeriesMarker::Diamond,
+            },
+            LineSeriesInput {
+                name: "DB".to_owned(),
+                values: dense_vals_b,
+                color: Some(c_b),
+                line_style: None,
+                marker: SeriesMarker::Diamond,
+            },
+        ],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: Some((0.0, 100.0)),
+        domain_mode: None,
+        end_labels: EndLabelMode::Name,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+    let out_dense = render_multi_scenario_lines(
+        &dense,
+        ChartViewport::new(pt(220.0), pt(150.0)).unwrap(),
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    let dense_pb = out_dense.scene.plot_box;
+    let dense_band = BandScale::new(
+        &dense.categories,
+        (dense_pb.x(), dense_pb.right().unwrap()),
+        0.0,
+    )
+    .unwrap();
+    let dense_last_cx = f64::from(dense_band.center(399).unwrap().get());
+    let conn_x1 = f64::from(dense_pb.right().unwrap().get()) + 6.0 - 1.5;
+    let compact_diamond_clearance = 2.5 * 1.15 + 0.375 + 1.5;
+    assert!(
+        dense_last_cx + compact_diamond_clearance > conn_x1,
+        "sanity: expected last_cx + clearance ({}) > conn_x1 ({conn_x1})",
+        dense_last_cx + compact_diamond_clearance
+    );
+    let dense_conn = out_dense
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Line { start, end, stroke } if stroke.color == c_a => {
+                Some((*start, *end))
+            }
+            _ => None,
+        })
+        .expect("expected clamped connector line");
+    assert!(
+        (f64::from(dense_conn.0.x.get()) - conn_x1).abs() < 1e-2
+            && (f64::from(dense_conn.1.x.get()) - conn_x1).abs() < 1e-2,
+        "expected connector clamped to conn_x1={conn_x1}, got {dense_conn:?}"
+    );
+
+    // 2. Out-of-range right-edge endpoint with explicit Circle marker draws NO marker (`drew_marker == None`),
+    //    so connector starts at `last_cat_x + 1.5pt` (not `last_cat_x + 4.875pt`).
+    let oob = MultiScenarioLinesInput {
+        categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
+        series: vec![
+            LineSeriesInput {
+                name: "OverA".to_owned(),
+                values: vec![Some(80.0), Some(90.0), Some(150.0)],
+                color: Some(c_a),
+                line_style: None,
+                marker: SeriesMarker::Circle,
+            },
+            LineSeriesInput {
+                name: "OverB".to_owned(),
+                values: vec![Some(75.0), Some(85.0), Some(140.0)],
+                color: Some(c_b),
+                line_style: None,
+                marker: SeriesMarker::Circle,
+            },
+        ],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: Some((0.0, 100.0)),
+        domain_mode: None,
+        end_labels: EndLabelMode::Name,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+    let out_oob = render_multi_scenario_lines(
+        &oob,
+        ChartViewport::new(pt(420.0), pt(220.0)).unwrap(),
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    let oob_pb = out_oob.scene.plot_box;
+    let oob_last_cx = f64::from(
+        BandScale::new(&oob.categories, (oob_pb.x(), oob_pb.right().unwrap()), 0.0)
+            .unwrap()
+            .center(2)
+            .unwrap()
+            .get(),
+    );
+    let oob_conn = out_oob
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Line { start, end, stroke } if stroke.color == c_b => {
+                Some((*start, *end))
+            }
+            _ => None,
+        })
+        .expect("expected OOB endpoint connector line");
+    assert!(
+        (f64::from(oob_conn.0.x.get()) - (oob_last_cx + 1.5)).abs() < 1e-2,
+        "OOB right endpoint without drawn marker must use 1.5pt clearance (got {}, expected {})",
+        oob_conn.0.x.get(),
+        oob_last_cx + 1.5
+    );
+
+    // 3. LowerLeft & LowerRight corner-legend vertical window clamping keeps early-ending group
+    //    labels strictly above the corner legend card with 0 collisions.
+    for (loc, end_idx) in [
+        (ChartLegendLoc::LowerLeft, 0_usize),
+        (ChartLegendLoc::LowerRight, 4_usize),
+    ] {
+        let mut vals_a = vec![None; 6];
+        let mut vals_b = vec![None; 6];
+        for i in 0..=end_idx {
+            vals_a[i] = Some(10.0);
+            vals_b[i] = Some(14.0);
+        }
+        let lower = MultiScenarioLinesInput {
+            categories: ["Q1", "Q2", "Q3", "Q4", "Q5", "Q6"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            series: vec![
+                LineSeriesInput {
+                    name: "Early Low Alpha".to_owned(),
+                    values: vals_a,
+                    color: Some(c_a),
+                    line_style: None,
+                    marker: SeriesMarker::Circle,
+                },
+                LineSeriesInput {
+                    name: "Early Low Beta".to_owned(),
+                    values: vals_b,
+                    color: Some(c_b),
+                    line_style: None,
+                    marker: SeriesMarker::Circle,
+                },
+                LineSeriesInput {
+                    name: "FullTop".to_owned(),
+                    values: vec![Some(85.0); 6],
+                    color: Some(rgb(153, 27, 27)),
+                    line_style: None,
+                    marker: SeriesMarker::None,
+                },
+            ],
+            forecast_start: None,
+            axis_label: None,
+            value_fmt: None,
+            y_lim: Some((0.0, 100.0)),
+            domain_mode: None,
+            end_labels: EndLabelMode::Name,
+            legend_loc: Some(loc),
+            legend_ncol: None,
+            marks: Vec::new(),
+        };
+        let out_lower = render_multi_scenario_lines(
+            &lower,
+            ChartViewport::new(pt(360.0), pt(220.0)).unwrap(),
+            &theme,
+            &shaper,
+        )
+        .unwrap();
+        assert!(
+            out_lower
+                .diagnostics
+                .iter()
+                .all(|d| d.code != DiagnosticCode::ChartLabelCollision),
+            "{loc:?} early-ending group collided: {:?}",
+            out_lower.diagnostics
+        );
+        let legend_card = out_lower
+            .scene
+            .primitives
+            .iter()
+            .find_map(|p| match p {
+                ChartPrimitive::Rect {
+                    rect,
+                    fill: Some(f),
+                    stroke: Some(s),
+                    ..
+                } if *f == theme.legend_card_fill && s.color == theme.legend_card_border => {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .expect("expected lower corner legend card");
+        for name in ["Early Low Alpha", "Early Low Beta"] {
+            let lbl = out_lower
+                .scene
+                .primitives
+                .iter()
+                .find_map(|p| match p {
+                    ChartPrimitive::Text(t) if t.content == name && t.weight == 500 => Some(t),
+                    _ => None,
+                })
+                .expect("expected early-ending label");
+            let lbl_box = super::measure_chart_text_aabb(&shaper, &theme.font_families, lbl);
+            assert!(
+                lbl_box.bottom().unwrap().get() <= legend_card.y().get() + 1e-2,
+                "{loc:?} `{name}` bottom ({}) must stay above legend card top ({})",
+                lbl_box.bottom().unwrap().get(),
+                legend_card.y().get()
+            );
+        }
+    }
+}
+
+#[test]
+fn early_ending_group_prefers_unshifted_anchor_over_legend_clamped_middle() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(460.0), pt(260.0)).unwrap();
+
+    // Two early-ending series finish near y=92/82 at index 1, just right of the UpperLeft legend
+    // card: `Middle` overlaps the card's x-span (forcing downward PAV clamping), whereas `Start`
+    // clears the card horizontally with ~0 displacement and must win over clamped `Middle`.
+    let input = MultiScenarioLinesInput {
+        categories: ["Q1", "Q2", "Q3", "Q4", "Q5", "Q6"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        series: vec![
+            LineSeriesInput {
+                name: "Early Alpha".to_owned(),
+                values: vec![Some(92.0), Some(92.0), None, None, None, None],
+                color: Some(rgb(30, 58, 138)),
+                line_style: None,
+                marker: SeriesMarker::None,
+            },
+            LineSeriesInput {
+                name: "Early Beta".to_owned(),
+                values: vec![Some(82.0), Some(82.0), None, None, None, None],
+                color: Some(rgb(13, 115, 119)),
+                line_style: None,
+                marker: SeriesMarker::None,
+            },
+            LineSeriesInput {
+                name: "Base".to_owned(),
+                values: vec![
+                    Some(10.0),
+                    Some(10.0),
+                    Some(10.0),
+                    Some(10.0),
+                    Some(10.0),
+                    Some(10.0),
+                ],
+                color: Some(rgb(100, 116, 139)),
+                line_style: None,
+                marker: SeriesMarker::None,
+            },
+        ],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: Some((0.0, 100.0)),
+        domain_mode: None,
+        end_labels: EndLabelMode::Name,
+        legend_loc: Some(ChartLegendLoc::UpperLeft),
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+    let out = render_multi_scenario_lines(&input, vp, &theme, &shaper).unwrap();
+    assert!(
+        out.diagnostics.is_empty(),
+        "expected zero diagnostics, got {:?}",
+        out.diagnostics
+    );
+    let legend_card = out
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Rect {
+                rect,
+                fill: Some(f),
+                stroke: Some(s),
+                ..
+            } if *f == theme.legend_card_fill && s.color == theme.legend_card_border => Some(*rect),
+            _ => None,
+        })
+        .expect("expected UpperLeft legend card");
+    let card_right = legend_card.right().unwrap().get();
+    let card_bottom = legend_card.bottom().unwrap().get();
+
+    for name in ["Early Alpha", "Early Beta"] {
+        let lbl = out
+            .scene
+            .primitives
+            .iter()
+            .find_map(|p| match p {
+                ChartPrimitive::Text(t) if t.content == name && t.weight == 500 => Some(t),
+                _ => None,
+            })
+            .expect("expected early-ending label");
+        let lbl_box = super::measure_chart_text_aabb(&shaper, &theme.font_families, lbl);
+        let anchor_x = lbl.position.x.get();
+        if name == "Early Alpha" {
+            let half_w = 0.5 * lbl_box.width().get();
+            assert!(
+                anchor_x - half_w - 2.5 < card_right && anchor_x - 2.5 > card_right,
+                "fixture must put Middle across card_right ({card_right}) and Start clear right of it (anchor_x={anchor_x}, half_w={half_w})"
+            );
+        }
+        assert_eq!(
+            lbl.anchor,
+            ChartTextAnchor::Start,
+            "`{name}` must prefer unshifted Start over legend-clamped Middle"
+        );
+        assert!(
+            lbl.position.y.get() < card_bottom,
+            "`{name}` must remain beside UpperLeft legend (y={} < card_bottom={card_bottom})",
+            lbl.position.y.get()
+        );
+    }
 }

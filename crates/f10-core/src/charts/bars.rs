@@ -299,9 +299,10 @@ pub(crate) fn compute_bar_label_headroom(
     Ok(extra)
 }
 
-/// Pre-measurement input describing one direct bar label's text, side, and font weight.
+/// Pre-measurement input describing one direct bar label's text, anchor value, side, and weight.
 pub(crate) struct PremeasureLabelEntry {
     pub(crate) text: String,
+    pub(crate) anchor_val: f64,
     pub(crate) placement: VerticalLabelPlacement,
     pub(crate) weight: u16,
 }
@@ -313,69 +314,87 @@ pub(crate) struct PremeasuredLabel {
     pub(crate) metrics: TextBoxMetrics,
 }
 
-/// Result of pre-measuring explicit-`yLim` direct bar labels for `top_pad` reservation.
-pub(crate) struct ExplicitYLimTopPad {
+/// Result of pre-measuring vertical direct bar labels for `top_pad` and `bottom_pad` reservation.
+pub(crate) struct VerticalLabelPads {
     pub(crate) top_pad: Pt,
+    pub(crate) bottom_pad: Pt,
     pub(crate) labels: Vec<PremeasuredLabel>,
     pub(crate) missing_glyphs: Vec<MissingGlyph>,
 }
 
-impl Default for ExplicitYLimTopPad {
+impl Default for VerticalLabelPads {
     fn default() -> Self {
         Self {
             top_pad: Pt::ZERO,
+            bottom_pad: Pt::ZERO,
             labels: Vec::new(),
             missing_glyphs: Vec::new(),
         }
     }
 }
 
-/// Pre-measures all direct bar labels under a valid explicit `y_lim`, computing `top_pad` from
-/// `Above`-placed labels and preserving every `MissingGlyph` in caller iteration order.
-pub(crate) fn premeasure_explicit_ylim_labels<F, I>(
-    y_lim: Option<(f64, f64)>,
+/// Shared inputs for `premeasure_vertical_bar_labels`.
+pub(crate) struct VerticalPremeasureArgs<'a> {
+    pub(crate) y_lim: Option<(f64, f64)>,
+    pub(crate) auto_domain_values: &'a [f64],
+    pub(crate) mark_domain_values: &'a [f64],
+    pub(crate) capacity: usize,
+    pub(crate) resolved_vp: ResolvedChartViewport,
+    pub(crate) theme: &'a ChartTheme,
+    pub(crate) fonts: &'a dyn FontMeasurer,
+}
+
+fn measure_vertical_bar_labels(
+    args: &VerticalPremeasureArgs<'_>,
+    entries: impl IntoIterator<Item = Result<PremeasureLabelEntry, ChartError>>,
     capacity: usize,
-    resolved_vp: ResolvedChartViewport,
-    theme: &ChartTheme,
-    fonts: &dyn FontMeasurer,
-    build_entries: F,
-) -> Result<ExplicitYLimTopPad, ChartError>
-where
-    F: FnOnce(f64, f64) -> I,
-    I: IntoIterator<Item = Result<PremeasureLabelEntry, ChartError>>,
-{
-    let Some((y_min, y_max)) = y_lim else {
-        return Ok(ExplicitYLimTopPad::default());
-    };
-    if !y_min.is_finite() || !y_max.is_finite() || y_min >= y_max {
-        return Ok(ExplicitYLimTopPad::default());
-    }
-
-    let label_gap = bar_label_gap_pt(resolved_vp);
-    let family_refs: Vec<&str> = theme.font_families.iter().map(String::as_str).collect();
-
-    let iter = build_entries(y_min, y_max).into_iter();
+    above_min_anchor: Option<f64>,
+    below_max_anchor: Option<f64>,
+) -> Result<VerticalLabelPads, ChartError> {
+    let label_gap = bar_label_gap_pt(args.resolved_vp);
+    let family_refs: Vec<&str> = args
+        .theme
+        .font_families
+        .iter()
+        .map(String::as_str)
+        .collect();
     let mut cached = Vec::with_capacity(capacity);
     let mut missing_glyphs = Vec::new();
     let mut max_above_ascent = 0.0_f64;
+    let mut max_below_height = 0.0_f64;
     let mut has_above_label = false;
+    let mut has_below_label = false;
 
-    for raw_entry in iter {
+    for raw_entry in entries {
         let entry = raw_entry?;
         let style = TextMeasureStyle {
             families: &family_refs,
-            size: resolved_vp.typography.value_size,
+            size: args.resolved_vp.typography.value_size,
             weight: entry.weight,
             italic: false,
             letter_spacing: Pt::ZERO,
             tnum: true,
         };
-        let measured = fonts.measure_text(&entry.text, &style);
+        let measured = args.fonts.measure_text(&entry.text, &style);
         missing_glyphs.extend(measured.missing_glyphs.iter().copied());
-        if entry.placement == VerticalLabelPlacement::Above {
-            has_above_label = true;
-            let asc = f64::from(measured.ascent.get()).max(f64::from(measured.cap_height.get()));
-            max_above_ascent = max_above_ascent.max(asc);
+        match entry.placement {
+            VerticalLabelPlacement::Above
+                if above_min_anchor.is_some_and(|min_anchor| entry.anchor_val >= min_anchor) =>
+            {
+                has_above_label = true;
+                let asc =
+                    f64::from(measured.ascent.get()).max(f64::from(measured.cap_height.get()));
+                max_above_ascent = max_above_ascent.max(asc);
+            }
+            VerticalLabelPlacement::Below
+                if below_max_anchor.is_some_and(|max_anchor| entry.anchor_val <= max_anchor) =>
+            {
+                has_below_label = true;
+                let below_h =
+                    f64::from(measured.cap_height.get()) + f64::from(measured.descent.get());
+                max_below_height = max_below_height.max(below_h);
+            }
+            VerticalLabelPlacement::Above | VerticalLabelPlacement::Below => {}
         }
         cached.push(PremeasuredLabel {
             text: entry.text,
@@ -388,11 +407,92 @@ where
     } else {
         Pt::ZERO
     };
-    Ok(ExplicitYLimTopPad {
+    let bottom_pad = if has_below_label {
+        pt_non_neg_from_f64("bottom_pad", label_gap + max_below_height)?
+    } else {
+        Pt::ZERO
+    };
+    Ok(VerticalLabelPads {
         top_pad,
+        bottom_pad,
         labels: cached,
         missing_glyphs,
     })
+}
+
+/// Pre-measures vertical direct bar labels under valid explicit `y_lim` (reserving both `top_pad`
+/// and `bottom_pad`) or under auto-domain when a zero-anchored domain boundary carries a label
+/// within `VALUE_LABEL_HEADROOM_FRACTION` (`12%`) of the boundary (`hi == 0` with `Above` label,
+/// or `lo == 0` with `Below` label), preserving exact `MissingGlyph` order under `CHART_TOO_SMALL`.
+pub(crate) fn premeasure_vertical_bar_labels<F, I>(
+    args: &VerticalPremeasureArgs<'_>,
+    build_entries: F,
+) -> Result<VerticalLabelPads, ChartError>
+where
+    F: FnOnce(f64) -> I,
+    I: IntoIterator<Item = Result<PremeasureLabelEntry, ChartError>>,
+{
+    if let Some((y_min, y_max)) = args.y_lim {
+        if !y_min.is_finite() || !y_max.is_finite() || y_min >= y_max {
+            return Ok(VerticalLabelPads::default());
+        }
+        let baseline_val = 0.0_f64.clamp(y_min, y_max);
+        return measure_vertical_bar_labels(
+            args,
+            build_entries(baseline_val),
+            args.capacity,
+            Some(f64::NEG_INFINITY),
+            Some(f64::INFINITY),
+        );
+    }
+
+    let mut lo = 0.0_f64;
+    let mut hi = 0.0_f64;
+    for &v in args
+        .auto_domain_values
+        .iter()
+        .chain(args.mark_domain_values.iter())
+    {
+        if v < lo {
+            lo = v;
+        }
+        if v > hi {
+            hi = v;
+        }
+    }
+    let span = hi - lo;
+    if !span.is_finite() || span <= 0.0 || (hi > 0.0 && lo < 0.0) {
+        return Ok(VerticalLabelPads::default());
+    }
+
+    let mut entries = Vec::with_capacity(args.capacity);
+    for raw_entry in build_entries(0.0) {
+        entries.push(raw_entry?);
+    }
+
+    let threshold = VALUE_LABEL_HEADROOM_FRACTION * span;
+    let above_min_anchor = (hi == 0.0
+        && entries.iter().any(|entry| {
+            entry.placement == VerticalLabelPlacement::Above && entry.anchor_val >= hi - threshold
+        }))
+    .then_some(hi - threshold);
+    let below_max_anchor = (lo == 0.0
+        && entries.iter().any(|entry| {
+            entry.placement == VerticalLabelPlacement::Below && entry.anchor_val <= lo + threshold
+        }))
+    .then_some(lo + threshold);
+    if above_min_anchor.is_none() && below_max_anchor.is_none() {
+        return Ok(VerticalLabelPads::default());
+    }
+
+    let entry_len = entries.len();
+    measure_vertical_bar_labels(
+        args,
+        entries.into_iter().map(Ok),
+        entry_len,
+        above_min_anchor,
+        below_max_anchor,
+    )
 }
 
 /// Returns cached pre-measured label text/metrics when present, otherwise formats, measures,
@@ -509,6 +609,7 @@ pub(crate) struct VerticalBarLabel {
     pub(crate) anchor_val: f64,
     pub(crate) placement: VerticalLabelPlacement,
     pub(crate) weight: u16,
+    pub(crate) color: Rgba,
     pub(crate) y_field: &'static str,
     pub(crate) text: String,
     pub(crate) metrics: TextBoxMetrics,
@@ -552,15 +653,16 @@ pub(crate) fn emit_vertical_bar_label(
             weight: label.weight,
             italic: false,
             tnum: true,
-            color: ctx.theme.label_color,
+            color: label.color,
         }));
     Ok(())
 }
 
-/// Pre-measurement input describing one horizontal direct bar label's text and side.
+/// Pre-measurement input describing one horizontal direct bar label's text, side, and weight.
 pub(crate) struct PremeasureHorizontalLabelEntry {
     pub(crate) text: String,
     pub(crate) placement: HorizontalLabelPlacement,
+    pub(crate) weight: u16,
 }
 
 /// Result of pre-measuring horizontal direct bar labels for `left_pad` and `right_pad` reservation.
@@ -582,7 +684,7 @@ impl Default for HorizontalLabelPads {
     }
 }
 
-/// Pre-measures all horizontal direct bar labels (`'tnum' 1`, `VALUE_LABEL_WEIGHT`) under both
+/// Pre-measures all horizontal direct bar labels (`'tnum' 1`, per-entry `entry.weight`) under both
 /// auto-domain (`x_lim == None`, `baseline_val = 0.0`) and valid explicit `x_lim`
 /// (`baseline_val = 0.0.clamp(x_min, x_max)`), preserving every `MissingGlyph` in caller order.
 ///
@@ -614,14 +716,6 @@ where
 
     let label_gap = bar_label_gap_pt(resolved_vp);
     let family_refs: Vec<&str> = theme.font_families.iter().map(String::as_str).collect();
-    let style = TextMeasureStyle {
-        families: &family_refs,
-        size: resolved_vp.typography.value_size,
-        weight: VALUE_LABEL_WEIGHT,
-        italic: false,
-        letter_spacing: Pt::ZERO,
-        tnum: true,
-    };
 
     let mut cached = Vec::with_capacity(capacity);
     let mut missing_glyphs = Vec::new();
@@ -632,6 +726,14 @@ where
 
     for raw_entry in build_entries(baseline_val) {
         let entry = raw_entry?;
+        let style = TextMeasureStyle {
+            families: &family_refs,
+            size: resolved_vp.typography.value_size,
+            weight: entry.weight,
+            italic: false,
+            letter_spacing: Pt::ZERO,
+            tnum: true,
+        };
         let measured = fonts.measure_text(&entry.text, &style);
         missing_glyphs.extend(measured.missing_glyphs.iter().copied());
         let w = f64::from(measured.width.get());

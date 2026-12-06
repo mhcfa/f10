@@ -4,7 +4,7 @@ use std::num::NonZeroUsize;
 
 use crate::charts::bars::{
     HorizontalBarLabel, HorizontalBarRect, HorizontalLabelPads, HorizontalPlotBounds,
-    PremeasureHorizontalLabelEntry, VALUE_LABEL_WEIGHT, ValueLabelHeadroom,
+    PremeasureHorizontalLabelEntry, TOTAL_LABEL_WEIGHT, VALUE_LABEL_WEIGHT, ValueLabelHeadroom,
     compute_bar_label_headroom, emit_horizontal_bar_label, horizontal_label_placement,
     premeasure_horizontal_bar_labels, prepare_single_series_values, resolve_bar_label,
 };
@@ -88,12 +88,22 @@ pub fn render_horizontal_bars(
             fonts,
             |baseline_val| {
                 let value_fmt = spec.value_fmt.as_ref();
-                normalized_values.iter().map(move |&val| {
-                    Ok(PremeasureHorizontalLabelEntry {
-                        text: format_number(val, value_fmt)?,
-                        placement: horizontal_label_placement(val, baseline_val),
+                let highlight_index = spec.highlight_index;
+                normalized_values
+                    .iter()
+                    .enumerate()
+                    .map(move |(idx, &val)| {
+                        let weight = if highlight_index == Some(idx) {
+                            TOTAL_LABEL_WEIGHT
+                        } else {
+                            VALUE_LABEL_WEIGHT
+                        };
+                        Ok(PremeasureHorizontalLabelEntry {
+                            text: format_number(val, value_fmt)?,
+                            placement: horizontal_label_placement(val, baseline_val),
+                            weight,
+                        })
                     })
-                })
             },
         )?
     } else {
@@ -125,10 +135,12 @@ pub fn render_horizontal_bars(
         axis_label: spec.axis_label.clone(),
         value_fmt: spec.value_fmt.clone(),
         forecast_start: None,
+        forecast_tick_color: None,
         legend_entries,
         legend_loc,
         legend_ncol: spec.legend_ncol,
         top_pad: Pt::ZERO,
+        bottom_pad: Pt::ZERO,
         right_pad,
         left_pad,
     };
@@ -158,6 +170,10 @@ pub fn render_horizontal_bars(
                 letter_spacing: Pt::ZERO,
                 tnum: true,
             };
+            let highlight_label_style = TextMeasureStyle {
+                weight: TOTAL_LABEL_WEIGHT,
+                ..value_label_style
+            };
 
             let mut label_boxes: Vec<Rect> = Vec::new();
             let mut series_obstacles = SeriesObstacles::default();
@@ -182,7 +198,8 @@ pub fn render_horizontal_bars(
                     ctx.clip_state = ChartClipState::Clipped;
                 }
 
-                let color = if spec.highlight_index == Some(idx) {
+                let is_highlighted = spec.highlight_index == Some(idx);
+                let color = if is_highlighted {
                     highlight_color
                 } else {
                     bar_color
@@ -203,11 +220,16 @@ pub fn render_horizontal_bars(
                 }
 
                 if spec.show_values {
+                    let (label_weight, label_style) = if is_highlighted {
+                        (TOTAL_LABEL_WEIGHT, &highlight_label_style)
+                    } else {
+                        (VALUE_LABEL_WEIGHT, &value_label_style)
+                    };
                     let (text, metrics) = resolve_bar_label(
                         premeasured_labels.get(idx),
                         || Ok(format_number(val, spec.value_fmt.as_ref())?),
                         ctx,
-                        &value_label_style,
+                        label_style,
                     )?;
                     emit_horizontal_bar_label(
                         ctx,
@@ -215,7 +237,7 @@ pub fn render_horizontal_bars(
                             y: bar_cy,
                             anchor_val: val,
                             placement: horizontal_label_placement(val, baseline_val),
-                            weight: VALUE_LABEL_WEIGHT,
+                            weight: label_weight,
                             x_field: "value_label.x",
                             text,
                             metrics,

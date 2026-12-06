@@ -3,10 +3,10 @@
 use std::num::NonZeroUsize;
 
 use crate::charts::bars::{
-    ExplicitYLimTopPad, PremeasureLabelEntry, VALUE_LABEL_WEIGHT, ValueLabelHeadroom,
-    VerticalBarLabel, VerticalBarRect, VerticalPlotBounds, compute_bar_label_headroom,
-    emit_vertical_bar_label, premeasure_explicit_ylim_labels, prepare_single_series_values,
-    resolve_bar_label, value_label_placement,
+    PremeasureLabelEntry, VALUE_LABEL_WEIGHT, ValueLabelHeadroom, VerticalBarLabel,
+    VerticalBarRect, VerticalLabelPads, VerticalPlotBounds, VerticalPremeasureArgs,
+    compute_bar_label_headroom, emit_vertical_bar_label, premeasure_vertical_bar_labels,
+    prepare_single_series_values, resolve_bar_label, value_label_placement,
 };
 use crate::charts::cartesian::{
     CartesianFrameSpec, ChartLegendLoc, ChartOrientation, LegendEntry, LegendSwatch,
@@ -18,7 +18,7 @@ use crate::charts::marks::{
 };
 use crate::charts::scales::{validate_categories, validate_optional_chart_text};
 use crate::charts::scene::{ChartClipState, ChartError, ChartOutput, ChartViewport};
-use crate::charts::theme::ChartTheme;
+use crate::charts::theme::{ChartTheme, resolve_legible_label_color};
 use crate::format::{ValueFormatSpec, format_number};
 use crate::geometry::{Pt, Rect};
 use crate::spec::Rgba;
@@ -63,8 +63,8 @@ pub fn render_timeline_bars(
     validate_optional_chart_text("forecast_label", spec.forecast_label.as_deref())?;
     validate_marks(&spec.marks, spec.categories.len())?;
 
-    let extra_domain_values = if spec.y_lim.is_some() {
-        Vec::new()
+    let (extra_domain_values, mark_domain_values) = if spec.y_lim.is_some() {
+        (Vec::new(), Vec::new())
     } else {
         let headroom = if spec.show_values {
             ValueLabelHeadroom::Enabled
@@ -72,28 +72,34 @@ pub fn render_timeline_bars(
             ValueLabelHeadroom::Disabled
         };
         let mut extra = compute_bar_label_headroom(&normalized_values, headroom, "values")?;
-        extra.extend(collect_mark_domain_values(&spec.marks)?);
-        extra
+        let mark_vals = collect_mark_domain_values(&spec.marks)?;
+        extra.extend_from_slice(&mark_vals);
+        (extra, mark_vals)
     };
 
     let resolved_vp = theme.resolve_viewport(viewport)?;
-    let ExplicitYLimTopPad {
+    let VerticalLabelPads {
         top_pad,
+        bottom_pad,
         labels: premeasured_labels,
         missing_glyphs: premeasured_missing_glyphs,
     } = if spec.show_values {
-        premeasure_explicit_ylim_labels(
-            spec.y_lim,
-            normalized_values.len(),
-            resolved_vp,
-            theme,
-            fonts,
-            |y_min, y_max| {
-                let baseline_val = 0.0_f64.clamp(y_min, y_max);
+        premeasure_vertical_bar_labels(
+            &VerticalPremeasureArgs {
+                y_lim: spec.y_lim,
+                auto_domain_values: &normalized_values,
+                mark_domain_values: &mark_domain_values,
+                capacity: normalized_values.len(),
+                resolved_vp,
+                theme,
+                fonts,
+            },
+            |baseline_val| {
                 let value_fmt = spec.value_fmt.as_ref();
                 normalized_values.iter().map(move |&val| {
                     Ok(PremeasureLabelEntry {
                         text: format_number(val, value_fmt)?,
+                        anchor_val: val,
                         placement: value_label_placement(val, baseline_val),
                         weight: VALUE_LABEL_WEIGHT,
                     })
@@ -101,7 +107,7 @@ pub fn render_timeline_bars(
             },
         )?
     } else {
-        ExplicitYLimTopPad::default()
+        VerticalLabelPads::default()
     };
 
     let actual_color = spec.actual_color.unwrap_or(theme.actual_color);
@@ -126,10 +132,12 @@ pub fn render_timeline_bars(
         axis_label: spec.axis_label.clone(),
         value_fmt: spec.value_fmt.clone(),
         forecast_start: spec.forecast_start,
+        forecast_tick_color: spec.forecast_color,
         legend_entries,
         legend_loc,
         legend_ncol: spec.legend_ncol,
         top_pad,
+        bottom_pad,
         right_pad: Pt::ZERO,
         left_pad: Pt::ZERO,
     };
@@ -163,6 +171,12 @@ pub fn render_timeline_bars(
             let mut label_boxes: Vec<Rect> = Vec::new();
             let mut series_obstacles = SeriesObstacles::default();
 
+            let forecast_label_color = resolve_legible_label_color(
+                forecast_color,
+                ctx.theme.marker_halo_color,
+                ctx.theme.label_color,
+            );
+
             for (idx, &val) in normalized_values.iter().enumerate() {
                 let bar_x =
                     ctx.category_scale
@@ -183,7 +197,8 @@ pub fn render_timeline_bars(
                     ctx.clip_state = ChartClipState::Clipped;
                 }
 
-                let bar_color = if spec.forecast_start.is_some_and(|fs| idx >= fs) {
+                let is_forecast = spec.forecast_start.is_some_and(|fs| idx >= fs);
+                let bar_color = if is_forecast {
                     forecast_color
                 } else {
                     actual_color
@@ -210,6 +225,11 @@ pub fn render_timeline_bars(
                         ctx,
                         &value_label_style,
                     )?;
+                    let label_color = if is_forecast {
+                        forecast_label_color
+                    } else {
+                        ctx.theme.label_color
+                    };
                     emit_vertical_bar_label(
                         ctx,
                         VerticalBarLabel {
@@ -217,6 +237,7 @@ pub fn render_timeline_bars(
                             anchor_val: val,
                             placement: value_label_placement(val, baseline_val),
                             weight: VALUE_LABEL_WEIGHT,
+                            color: label_color,
                             y_field: "value_label.y",
                             text,
                             metrics,

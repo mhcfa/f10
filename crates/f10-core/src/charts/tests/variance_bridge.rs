@@ -95,7 +95,7 @@ fn extract_dotted_connectors(
         if let ChartPrimitive::Line { start, end, stroke } = child
             && stroke.style == StrokeStyle::Dotted
             && stroke.color == expected_color
-            && (stroke.width.get() - 0.5).abs() < 1e-4
+            && (stroke.width.get() - 0.75).abs() < 1e-4
         {
             assert!(
                 (start.y.get() - end.y.get()).abs() < 1e-4,
@@ -247,8 +247,9 @@ fn c02_scenario_2_nominal_variance_bridge_geometry_connectors_labels_and_default
         0.05
     ));
 
-    // Verify 3 horizontal dotted 0.5pt connectors at 100, 130, 118 linking bar_right[i]..bar_left[i+1].
-    let connectors = extract_dotted_connectors(&out_a.scene.primitives, plot, theme.axis_color);
+    // Verify 3 horizontal dotted 0.75pt connectors at 100, 130, 118 linking bar_right[i]..bar_left[i+1].
+    let connectors =
+        extract_dotted_connectors(&out_a.scene.primitives, plot, theme.muted_label_color);
     assert_eq!(connectors.len(), 3);
     let expected_levels = [100.0_f32, 130.0, 118.0];
     for (idx, ((start, end), level)) in connectors.iter().zip(expected_levels).enumerate() {
@@ -266,27 +267,33 @@ fn c02_scenario_2_nominal_variance_bridge_geometry_connectors_labels_and_default
             TOTAL_LABEL_WEIGHT,
             ChartTextBaseline::Alphabetic,
             100.0_f32,
+            theme.label_color,
         ),
         (
             "+$30M",
             VALUE_LABEL_WEIGHT,
             ChartTextBaseline::Alphabetic,
             130.0,
+            theme.positive_color,
         ),
         (
             "-$12M",
             VALUE_LABEL_WEIGHT,
             ChartTextBaseline::Hanging,
             118.0,
+            theme.negative_color,
         ),
         (
             "$118M",
             TOTAL_LABEL_WEIGHT,
             ChartTextBaseline::Alphabetic,
             118.0,
+            theme.label_color,
         ),
     ];
-    for (idx, (content, weight, baseline, anchor_val)) in expected_labels.into_iter().enumerate() {
+    for (idx, (content, weight, baseline, anchor_val, expected_color)) in
+        expected_labels.into_iter().enumerate()
+    {
         let matches: Vec<&ChartText> = find_texts(&out_a.scene.primitives, content)
             .into_iter()
             .filter(|t| t.anchor == ChartTextAnchor::Middle)
@@ -297,7 +304,7 @@ fn c02_scenario_2_nominal_variance_bridge_geometry_connectors_labels_and_default
         assert_eq!(t.baseline, baseline, "baseline mismatch for `{content}`");
         assert_eq!(t.anchor, ChartTextAnchor::Middle);
         assert!(t.tnum, "label `{content}` must enable tabular numerals");
-        assert_eq!(t.color, theme.label_color);
+        assert_eq!(t.color, expected_color);
         assert!(approx_eq(
             t.position.x.get(),
             band.center(idx).unwrap().get(),
@@ -356,8 +363,11 @@ fn c02_scenario_3_edge_step_geometries_and_auto_domain_headroom() {
     assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
     let bars = extract_bar_rects(&out.scene.primitives, out.scene.plot_box);
     assert_eq!(bars.len(), 7);
-    let conns =
-        extract_dotted_connectors(&out.scene.primitives, out.scene.plot_box, theme.axis_color);
+    let conns = extract_dotted_connectors(
+        &out.scene.primitives,
+        out.scene.plot_box,
+        theme.muted_label_color,
+    );
     assert_eq!(conns.len(), 6);
     // Negative total `-40` has label Below (`Hanging`) and weight 600.
     let neg_tot_lbl: Vec<&ChartText> = find_texts(&out.scene.primitives, "-40")
@@ -390,7 +400,7 @@ fn c02_scenario_3_edge_step_geometries_and_auto_domain_headroom() {
     let zero_conns = extract_dotted_connectors(
         &zero_out.scene.primitives,
         zero_out.scene.plot_box,
-        theme.axis_color,
+        theme.muted_label_color,
     );
     assert_eq!(zero_conns.len(), 4);
     // Check unsigned zero labels (`$0`, never `+$0` or `-$0`).
@@ -435,7 +445,7 @@ fn c02_scenario_3_edge_step_geometries_and_auto_domain_headroom() {
         extract_dotted_connectors(
             &single_out.scene.primitives,
             single_out.scene.plot_box,
-            theme.axis_color
+            theme.muted_label_color
         )
         .len(),
         0
@@ -605,7 +615,7 @@ fn c02_scenario_5_explicit_ylim_clipping_connector_skipping_weight_top_pad_and_m
     let exact_conns = extract_dotted_connectors(
         &out_exact.scene.primitives,
         out_exact.scene.plot_box,
-        theme.axis_color,
+        theme.muted_label_color,
     );
     assert_eq!(
         exact_conns.len(),
@@ -679,7 +689,7 @@ fn c02_scenario_5_explicit_ylim_clipping_connector_skipping_weight_top_pad_and_m
     let clip_conns = extract_dotted_connectors(
         &out_clipped.scene.primitives,
         out_clipped.scene.plot_box,
-        theme.axis_color,
+        theme.muted_label_color,
     );
     assert_eq!(
         clip_conns.len(),
@@ -963,7 +973,7 @@ fn c02_scenario_6_overlay_marks_connector_callout_avoidance_and_collision_prefix
     let blocked_conns = extract_dotted_connectors(
         &out_blocked.scene.primitives,
         out_blocked.scene.plot_box,
-        theme.axis_color,
+        theme.muted_label_color,
     );
     assert_eq!(blocked_conns.len(), 3);
     assert!(approx_eq(
@@ -1086,4 +1096,182 @@ fn c02_direct_renderer_rejects_invalid_inputs() {
         oob_err,
         ChartError::InvalidInput { field: "marks", .. }
     ));
+}
+
+#[test]
+fn polish_scenario_2_variance_bridge_zero_boundary_label_clearance() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+
+    let cases = [
+        (
+            "drop_to_zero",
+            vec![
+                total_step("Start", 100.0),
+                delta_step("Drop", -100.0),
+                total_step("End", 0.0),
+            ],
+            (600.0_f32, 400.0_f32),
+            false,
+        ),
+        (
+            "near_zero_compact",
+            vec![
+                total_step("Start", 100.0),
+                delta_step("Drop", -95.0),
+                total_step("End", 5.0),
+            ],
+            (240.0_f32, 160.0_f32),
+            false,
+        ),
+        (
+            "rise_to_zero_all_negative",
+            vec![
+                total_step("Start", -100.0),
+                delta_step("Gain", 100.0),
+                total_step("End", 0.0),
+            ],
+            (240.0_f32, 150.0_f32),
+            true,
+        ),
+    ];
+
+    for (name, steps, (w, h), all_non_positive) in cases {
+        let mut input = base_bridge_input(steps);
+        input.value_fmt = None;
+        let out = render_variance_bridge(
+            &input,
+            ChartViewport::new(pt(w), pt(h)).unwrap(),
+            &theme,
+            &shaper,
+        )
+        .unwrap();
+        let collisions: Vec<_> = out
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == DiagnosticCode::ChartLabelCollision)
+            .collect();
+        assert!(
+            collisions.is_empty(),
+            "case `{name}` had label collisions: {collisions:?}"
+        );
+        // Auto-domain stays cleanly zero-anchored (no fabricated opposite-sign Y ticks).
+        let y_ticks: Vec<f64> = out
+            .scene
+            .primitives
+            .iter()
+            .filter_map(|p| match p {
+                ChartPrimitive::Text(t)
+                    if t.anchor == ChartTextAnchor::End
+                        && t.baseline == ChartTextBaseline::CapCenter
+                        && t.tnum =>
+                {
+                    t.content.replace(',', "").parse::<f64>().ok()
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(!y_ticks.is_empty(), "case `{name}` missing Y ticks");
+        if all_non_positive {
+            assert!(
+                y_ticks.iter().all(|&v| v <= 0.0),
+                "case `{name}` fabricated positive tick: {y_ticks:?}"
+            );
+        } else {
+            assert!(
+                y_ticks.iter().all(|&v| v >= 0.0),
+                "case `{name}` fabricated negative tick: {y_ticks:?}"
+            );
+        }
+    }
+
+    // Normal positive auto-domain keeps top_pad = bottom_pad = 0pt.
+    let normal = base_bridge_input(vec![
+        total_step("Start", 100.0),
+        delta_step("Add", 20.0),
+        total_step("End", 120.0),
+    ]);
+    let mut normal_hidden = normal.clone();
+    normal_hidden.show_values = false;
+    let vp_std = ChartViewport::new(pt(400.0), pt(240.0)).unwrap();
+    assert_eq!(
+        render_variance_bridge(&normal, vp_std, &theme, &shaper)
+            .unwrap()
+            .scene
+            .plot_box,
+        render_variance_bridge(&normal_hidden, vp_std, &theme, &shaper)
+            .unwrap()
+            .scene
+            .plot_box
+    );
+}
+
+#[test]
+fn polish_scenario_5_and_6_bridge_label_tints_and_connector_style() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let mut theme = sample_theme();
+    theme.positive_color = rgb(13, 115, 119); // legible on #FFFFFF
+    theme.negative_color = rgb(185, 28, 28); // legible on #FFFFFF
+    let vp = ChartViewport::new(pt(440.0), pt(240.0)).unwrap();
+
+    let mut input = base_bridge_input(vec![
+        total_step("Start", 100.0),
+        delta_step("Gain", 25.0),
+        delta_step("Flat", 0.0),
+        delta_step("Loss", -10.0),
+        total_step("End", 115.0),
+    ]);
+    input.value_fmt = Some(ValueFormatSpec::parse("{:.0f}").unwrap());
+    let out = render_variance_bridge(&input, vp, &theme, &shaper).unwrap();
+    assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
+
+    let find_val = |txt: &str, weight: u16| {
+        out.scene
+            .primitives
+            .iter()
+            .find_map(|p| match p {
+                ChartPrimitive::Text(t) if t.content == txt && t.weight == weight => Some(t),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing `{txt}` (w={weight})"))
+    };
+    assert_eq!(find_val("100", 600).color, theme.label_color);
+    assert_eq!(find_val("+25", 500).color, theme.positive_color);
+    assert_eq!(find_val("0", 500).color, theme.label_color);
+    assert_eq!(find_val("-10", 500).color, theme.negative_color);
+    assert_eq!(find_val("115", 600).color, theme.label_color);
+
+    // Scenario 6: dotted step connectors use 0.75pt and theme.muted_label_color.
+    let clipped = super::clipped_children_for_plot(&out.scene.primitives, out.scene.plot_box);
+    let dotted: Vec<_> = clipped
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Line { stroke, .. } if stroke.style == StrokeStyle::Dotted => {
+                Some(*stroke)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(dotted.len(), 4);
+    for s in dotted {
+        assert_eq!(s.width, pt(0.75));
+        assert_eq!(s.color, theme.muted_label_color);
+    }
+
+    // Low-contrast positive_color falls back to theme.label_color.
+    let mut low = input;
+    low.positive_color = Some(rgb(0xEE, 0xEE, 0xEE));
+    let out_low = render_variance_bridge(&low, vp, &theme, &shaper).unwrap();
+    let gain_low = out_low
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "+25" && t.weight == 500 => Some(t),
+            _ => None,
+        })
+        .expect("expected +25 label");
+    assert_eq!(gain_low.color, theme.label_color);
 }

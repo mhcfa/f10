@@ -29,15 +29,15 @@ use crate::geometry::{Pt, Rect};
 use crate::spec::{Rgba, StrokeStyle};
 use crate::text::{FontMeasurer, MeasuredText, TextMeasureStyle, TextShaper};
 
-fn pt(v: f32) -> Pt {
+pub(in crate::charts) fn pt(v: f32) -> Pt {
     Pt::new("test", v).unwrap()
 }
 
-fn rgb(r: u8, g: u8, b: u8) -> Rgba {
+pub(in crate::charts) fn rgb(r: u8, g: u8, b: u8) -> Rgba {
     Rgba { r, g, b, a: 255 }
 }
 
-fn bundled_latin_fonts() -> FontSet {
+pub(in crate::charts) fn bundled_latin_fonts() -> FontSet {
     let mut fonts = FontSet::new();
     for bundled in DEFAULT_LATIN_FONTS {
         fonts.register(bundled.bytes).unwrap();
@@ -45,7 +45,7 @@ fn bundled_latin_fonts() -> FontSet {
     fonts
 }
 
-fn sample_theme() -> ChartTheme {
+pub(in crate::charts) fn sample_theme() -> ChartTheme {
     ChartTheme {
         font_families: vec!["Instrument Sans".to_owned()],
         series: vec![rgb(37, 99, 235), rgb(16, 185, 129), rgb(245, 158, 11)],
@@ -114,6 +114,7 @@ fn base_vertical_spec() -> CartesianFrameSpec {
         axis_label: Some("Revenue ($M)".to_owned()),
         value_fmt: Some(ValueFormatSpec::parse("${:,.0f}M").unwrap()),
         forecast_start: Some(2),
+        forecast_tick_color: None,
         legend_entries: vec![
             LegendEntry {
                 label: "Actual".to_owned(),
@@ -123,7 +124,7 @@ fn base_vertical_spec() -> CartesianFrameSpec {
             LegendEntry {
                 label: "Forecast".to_owned(),
                 color: rgb(147, 197, 253),
-                swatch: LegendSwatch::Band,
+                swatch: LegendSwatch::Band { stroke: None },
             },
             LegendEntry {
                 label: "Margin".to_owned(),
@@ -137,6 +138,7 @@ fn base_vertical_spec() -> CartesianFrameSpec {
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
         top_pad: Pt::ZERO,
+        bottom_pad: Pt::ZERO,
         right_pad: Pt::ZERO,
         left_pad: Pt::ZERO,
     }

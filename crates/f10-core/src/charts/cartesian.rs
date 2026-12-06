@@ -10,10 +10,10 @@ use crate::charts::scales::{
 use crate::charts::scene::{
     ChartClipState, ChartDiagnostic, ChartError, ChartMarkerShape, ChartOutput, ChartPrimitive,
     ChartScene, ChartStroke, ChartText, ChartTextAnchor, ChartTextBaseline, ChartViewport,
-    TextBoxMetrics, chart_text_aabb, marker_primitive, point_from_f64, pt_from_f64,
-    pt_non_neg_from_f64,
+    TextBoxMetrics, chart_text_aabb, marker_optical_half_extent, marker_primitive, point_from_f64,
+    pt_from_f64, pt_non_neg_from_f64,
 };
-use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
+use crate::charts::theme::{ChartTheme, ResolvedChartViewport, resolve_legible_label_color};
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::ValueFormatSpec;
 use crate::geometry::{
@@ -33,6 +33,7 @@ pub(crate) const CARTESIAN_MAX_TICK_COUNTS: [usize; 2] = [COMPACT_MAX_TICKS, REG
 
 const AXIS_LABEL_WEIGHT: u16 = 500;
 const TICK_WEIGHT: u16 = 400;
+const FORECAST_TICK_WEIGHT: u16 = 500;
 const LEGEND_WEIGHT: u16 = 400;
 
 const GRIDLINE_WIDTH_PT: f64 = 0.5;
@@ -44,6 +45,7 @@ const SWATCH_BOX_SIZE_PT: f64 = 8.0;
 const SWATCH_BOX_RADIUS_PT: f64 = 1.0;
 const SWATCH_BAND_WIDTH_PT: f64 = 12.0;
 const SWATCH_BAND_HEIGHT_PT: f64 = 6.0;
+const SWATCH_BAND_BORDER_WIDTH_PT: f64 = 0.7;
 const SWATCH_LINE_WIDTH_PT: f64 = 16.0;
 const SWATCH_LINE_STROKE_PT: f64 = 1.5;
 const SWATCH_LINE_MARKER_RADIUS_PT: f64 = 2.5;
@@ -63,7 +65,9 @@ pub enum ChartOrientation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LegendSwatch {
     Box,
-    Band,
+    Band {
+        stroke: Option<Rgba>,
+    },
     Line {
         style: StrokeStyle,
         marker: Option<ChartMarkerShape>,
@@ -95,10 +99,12 @@ pub struct CartesianFrameSpec {
     pub axis_label: Option<String>,
     pub value_fmt: Option<ValueFormatSpec>,
     pub forecast_start: Option<usize>,
+    pub forecast_tick_color: Option<Rgba>,
     pub legend_entries: Vec<LegendEntry>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
     pub top_pad: Pt,
+    pub bottom_pad: Pt,
     pub right_pad: Pt,
     pub left_pad: Pt,
 }
@@ -415,7 +421,7 @@ where
 
     let mut primitives = Vec::new();
 
-    // 1. Background forecast zone shading.
+    // 1. Background forecast zone shading and optional dashed boundary divider.
     if let Some(f_start) = spec.forecast_start
         && let Some(zone_rect) =
             forecast_zone_rect(spec.orientation, plot_box, &category_scale, f_start)?
@@ -426,6 +432,42 @@ where
             fill: Some(theme.forecast_zone_fill),
             stroke: None,
         });
+        if f_start > 0
+            && let Some(start_pos) = category_scale.slot_start(f_start)
+        {
+            let divider_stroke = ChartStroke {
+                color: theme.axis_color,
+                width: pt_non_neg_from_f64("forecast_divider.width", AXIS_LINE_WIDTH_PT)?,
+                style: StrokeStyle::Dashed,
+            };
+            let (start, end) = match spec.orientation {
+                ChartOrientation::Vertical => (
+                    Point {
+                        x: start_pos,
+                        y: plot_top,
+                    },
+                    Point {
+                        x: start_pos,
+                        y: plot_bottom,
+                    },
+                ),
+                ChartOrientation::Horizontal => (
+                    Point {
+                        x: plot_left,
+                        y: start_pos,
+                    },
+                    Point {
+                        x: plot_right,
+                        y: start_pos,
+                    },
+                ),
+            };
+            primitives.push(ChartPrimitive::Line {
+                start,
+                end,
+                stroke: divider_stroke,
+            });
+        }
     }
 
     // 2. Gridlines and 3. Axis spines.
@@ -534,6 +576,7 @@ impl FrameSpacing {
 #[derive(Debug, Clone)]
 struct MeasuredFrameMetrics {
     value_tick_h: f64,
+    max_cat_above_cap: f64,
     top_legend_h: f64,
     value_tick_metrics: Vec<TextBoxMetrics>,
     category_metrics: Vec<TextBoxMetrics>,
@@ -665,17 +708,30 @@ fn solve_plot_box_internal(
     }
     let first_value_tick_w = first_value_tick_w.unwrap_or(0.0);
 
-    // 2. Measure category labels.
+    // 2. Measure category labels (measuring forecast ticks at `FORECAST_TICK_WEIGHT`).
+    let forecast_category_tick_style = TextMeasureStyle {
+        weight: FORECAST_TICK_WEIGHT,
+        ..category_tick_style
+    };
     let mut max_cat_w = 0.0_f64;
     let mut cat_h = f64::from(typo.tick_size.get());
+    let mut max_cat_above_cap = 0.0_f64;
     let mut category_metrics = Vec::with_capacity(spec.categories.len());
-    for cat in &spec.categories {
-        let measured = fonts.measure_text(cat, &category_tick_style);
+    for (idx, cat) in spec.categories.iter().enumerate() {
+        let style = if spec.forecast_start.is_some_and(|fs| idx >= fs) {
+            &forecast_category_tick_style
+        } else {
+            &category_tick_style
+        };
+        let measured = fonts.measure_text(cat, style);
         category_metrics.push(TextBoxMetrics::from_measured(&measured));
         let w = f64::from(measured.width.get());
         let h = measured_line_height(&measured, typo.tick_size);
+        let above_cap =
+            (f64::from(measured.ascent.get()) - f64::from(measured.cap_height.get())).max(0.0);
         max_cat_w = max_cat_w.max(w);
         cat_h = cat_h.max(h);
+        max_cat_above_cap = max_cat_above_cap.max(above_cap);
         missing_glyphs.extend(measured.missing_glyphs);
     }
 
@@ -756,6 +812,7 @@ fn solve_plot_box_internal(
     };
 
     let top_pad_f64 = f64::from(spec.top_pad.get());
+    let bottom_pad_f64 = f64::from(spec.bottom_pad.get());
     let right_pad_f64 = f64::from(spec.right_pad.get());
     let left_pad_f64 = f64::from(spec.left_pad.get());
     let (margin_left, margin_right, margin_top, margin_bottom) = match spec.orientation {
@@ -767,7 +824,12 @@ fn solve_plot_box_internal(
             };
             let top_overhang = (0.5 * value_tick_h).max(top_pad_f64);
             let top = spacing.pad_outer + top_legend_h + axis_label_band + top_overhang;
-            let bottom = (spacing.tick_gap + cat_h).max(0.5 * value_tick_h)
+            let cat_bottom_offset = if bottom_pad_f64 > 0.0 {
+                bottom_pad_f64 + max_cat_above_cap
+            } else {
+                0.0
+            };
+            let bottom = (cat_bottom_offset + spacing.tick_gap + cat_h).max(0.5 * value_tick_h)
                 + bottom_legend_h
                 + spacing.pad_outer;
             let left = spacing.pad_outer + max_value_tick_w + spacing.tick_gap + left_pad_f64;
@@ -781,7 +843,8 @@ fn solve_plot_box_internal(
                 0.0
             };
             let top = spacing.pad_outer + top_legend_h + top_pad_f64;
-            let bottom = spacing.tick_gap
+            let bottom = bottom_pad_f64
+                + spacing.tick_gap
                 + value_tick_h
                 + axis_label_band
                 + bottom_legend_h
@@ -833,6 +896,7 @@ fn solve_plot_box_internal(
         missing_glyphs,
         metrics: MeasuredFrameMetrics {
             value_tick_h,
+            max_cat_above_cap,
             top_legend_h,
             value_tick_metrics,
             category_metrics,
@@ -858,6 +922,13 @@ fn validate_frame_spec(spec: &CartesianFrameSpec) -> Result<(), ChartError> {
         return Err(ChartError::Geometry(GeometryError {
             field: "top_pad",
             value: spec.top_pad.get(),
+            kind: GeometryErrorKind::Negative,
+        }));
+    }
+    if !spec.bottom_pad.is_non_negative() {
+        return Err(ChartError::Geometry(GeometryError {
+            field: "bottom_pad",
+            value: spec.bottom_pad.get(),
             kind: GeometryErrorKind::Negative,
         }));
     }
@@ -896,7 +967,7 @@ fn measured_line_height(measured: &MeasuredText, font_size: Pt) -> f64 {
 fn swatch_width(swatch: LegendSwatch) -> f64 {
     match swatch {
         LegendSwatch::Box | LegendSwatch::Marker { .. } => SWATCH_BOX_SIZE_PT,
-        LegendSwatch::Band => SWATCH_BAND_WIDTH_PT,
+        LegendSwatch::Band { .. } => SWATCH_BAND_WIDTH_PT,
         LegendSwatch::Line { .. } => SWATCH_LINE_WIDTH_PT,
     }
 }
@@ -1057,14 +1128,14 @@ fn emit_gridlines_and_axes(
     let py = f64::from(plot_box.y().get());
     let right = px + f64::from(plot_box.width().get());
     let bottom = py + f64::from(plot_box.height().get());
-    let crosses_zero = domain.min < 0.0 && domain.max > 0.0;
+    let has_elevated_zero = domain.min < 0.0 && domain.max >= 0.0;
 
     match orientation {
         ChartOrientation::Vertical => {
             for &tick in &domain.ticks {
                 let y = value_scale.map(tick)?;
                 let is_bottom_edge = tick == domain.min;
-                let is_zero = crosses_zero && tick == 0.0;
+                let is_zero = has_elevated_zero && tick == 0.0;
                 if is_bottom_edge || is_zero {
                     continue;
                 }
@@ -1085,8 +1156,8 @@ fn emit_gridlines_and_axes(
                 stroke: axis_stroke,
             });
 
-            // Zero baseline when domain spans negative and positive values.
-            if crosses_zero {
+            // Zero baseline when domain contains negative values and reaches or crosses `0.0`.
+            if has_elevated_zero {
                 let y_zero = value_scale.map(0.0)?;
                 primitives.push(ChartPrimitive::Line {
                     start: Point {
@@ -1105,7 +1176,7 @@ fn emit_gridlines_and_axes(
             for &tick in &domain.ticks {
                 let x = value_scale.map(tick)?;
                 let is_left_edge = tick == domain.min;
-                let is_zero = crosses_zero && tick == 0.0;
+                let is_zero = has_elevated_zero && tick == 0.0;
                 if is_left_edge || is_zero {
                     continue;
                 }
@@ -1126,8 +1197,8 @@ fn emit_gridlines_and_axes(
                 stroke: axis_stroke,
             });
 
-            // Zero baseline when domain spans negative and positive values.
-            if crosses_zero {
+            // Zero baseline when domain contains negative values and reaches or crosses `0.0`.
+            if has_elevated_zero {
                 let x_zero = value_scale.map(0.0)?;
                 primitives.push(ChartPrimitive::Line {
                     start: Point {
@@ -1186,8 +1257,16 @@ fn emit_axis_labels_and_ticks(
     let py = f64::from(plot_box.y().get());
     let pw = f64::from(plot_box.width().get());
     let bottom = py + f64::from(plot_box.height().get());
+    let bottom_pad_f64 = f64::from(env.spec.bottom_pad.get());
     let left_pad_f64 = f64::from(env.spec.left_pad.get());
     let active_axis_label = env.spec.axis_label.as_deref();
+    let forecast_tick_color = resolve_legible_label_color(
+        env.spec
+            .forecast_tick_color
+            .unwrap_or(env.theme.forecast_color),
+        env.theme.marker_halo_color,
+        env.theme.label_color,
+    );
 
     match env.spec.orientation {
         ChartOrientation::Vertical => {
@@ -1219,9 +1298,23 @@ fn emit_axis_labels_and_ticks(
                 )?;
             }
 
-            let cat_y = pt_from_f64("category.y", bottom + env.spacing.tick_gap)?;
+            let cat_bottom_offset = if bottom_pad_f64 > 0.0 {
+                bottom_pad_f64 + env.metrics.max_cat_above_cap
+            } else {
+                0.0
+            };
+            let cat_y = pt_from_f64(
+                "category.y",
+                bottom + cat_bottom_offset + env.spacing.tick_gap,
+            )?;
             for (idx, cat) in env.spec.categories.iter().enumerate() {
                 if let Some(cx) = env.category_scale.center(idx) {
+                    let is_forecast = env.spec.forecast_start.is_some_and(|fs| idx >= fs);
+                    let (weight, color) = if is_forecast {
+                        (FORECAST_TICK_WEIGHT, forecast_tick_color)
+                    } else {
+                        (TICK_WEIGHT, env.theme.label_color)
+                    };
                     push_frame_text(
                         primitives,
                         label_boxes,
@@ -1231,10 +1324,10 @@ fn emit_axis_labels_and_ticks(
                             anchor: ChartTextAnchor::Middle,
                             baseline: ChartTextBaseline::Hanging,
                             size: typo.tick_size,
-                            weight: TICK_WEIGHT,
+                            weight,
                             italic: false,
                             tnum: false,
-                            color: env.theme.label_color,
+                            color,
                         },
                         env.metrics.category_metrics.get(idx).copied(),
                     )?;
@@ -1265,7 +1358,7 @@ fn emit_axis_labels_and_ticks(
             }
         }
         ChartOrientation::Horizontal => {
-            let tick_y = pt_from_f64("tick.y", bottom + env.spacing.tick_gap)?;
+            let tick_y = pt_from_f64("tick.y", bottom + bottom_pad_f64 + env.spacing.tick_gap)?;
             for (idx, (&tick_val, label)) in env
                 .solved
                 .domain
@@ -1296,6 +1389,12 @@ fn emit_axis_labels_and_ticks(
             let cat_x = pt_from_f64("category.x", px - left_pad_f64 - env.spacing.tick_gap)?;
             for (idx, cat) in env.spec.categories.iter().enumerate() {
                 if let Some(cy) = env.category_scale.center(idx) {
+                    let is_forecast = env.spec.forecast_start.is_some_and(|fs| idx >= fs);
+                    let (weight, color) = if is_forecast {
+                        (FORECAST_TICK_WEIGHT, forecast_tick_color)
+                    } else {
+                        (TICK_WEIGHT, env.theme.label_color)
+                    };
                     push_frame_text(
                         primitives,
                         label_boxes,
@@ -1305,10 +1404,10 @@ fn emit_axis_labels_and_ticks(
                             anchor: ChartTextAnchor::End,
                             baseline: ChartTextBaseline::CapCenter,
                             size: typo.tick_size,
-                            weight: TICK_WEIGHT,
+                            weight,
                             italic: false,
                             tnum: false,
-                            color: env.theme.label_color,
+                            color,
                         },
                         env.metrics.category_metrics.get(idx).copied(),
                     )?;
@@ -1318,6 +1417,7 @@ fn emit_axis_labels_and_ticks(
             if let Some(axis_label) = active_axis_label {
                 let label_x = px + 0.5 * pw;
                 let label_y = bottom
+                    + bottom_pad_f64
                     + env.spacing.tick_gap
                     + env.metrics.value_tick_h
                     + env.spacing.axis_label_gap;
@@ -1505,7 +1605,7 @@ fn emit_legend_swatch(
             });
             Ok([x, center_y - half, x + SWATCH_BOX_SIZE_PT, center_y + half])
         }
-        LegendSwatch::Band => {
+        LegendSwatch::Band { stroke } => {
             let half = 0.5 * SWATCH_BAND_HEIGHT_PT;
             let rect = Rect::new(
                 pt_from_f64("swatch.x", x)?,
@@ -1513,17 +1613,35 @@ fn emit_legend_swatch(
                 pt_non_neg_from_f64("swatch.width", SWATCH_BAND_WIDTH_PT)?,
                 pt_non_neg_from_f64("swatch.height", SWATCH_BAND_HEIGHT_PT)?,
             )?;
+            let chart_stroke = match stroke {
+                Some(color) => Some(ChartStroke {
+                    color,
+                    width: pt_non_neg_from_f64(
+                        "swatch.band_border_width",
+                        SWATCH_BAND_BORDER_WIDTH_PT,
+                    )?,
+                    style: StrokeStyle::Solid,
+                }),
+                None => None,
+            };
+            let fill = (entry.color.a > 0).then_some(entry.color);
             primitives.push(ChartPrimitive::Rect {
                 rect,
-                radius: Pt::ZERO,
-                fill: Some(entry.color),
-                stroke: None,
+                radius: pt_non_neg_from_f64("swatch.radius", SWATCH_BOX_RADIUS_PT)?,
+                fill,
+                stroke: chart_stroke,
             });
+            let half_stroke = if stroke.is_some() {
+                0.5 * SWATCH_BAND_BORDER_WIDTH_PT
+            } else {
+                0.0
+            };
+            let half_h = half + half_stroke;
             Ok([
-                x,
-                center_y - half,
-                x + SWATCH_BAND_WIDTH_PT,
-                center_y + half,
+                x - half_stroke,
+                center_y - half_h,
+                x + SWATCH_BAND_WIDTH_PT + half_stroke,
+                center_y + half_h,
             ])
         }
         LegendSwatch::Line { style, marker } => {
@@ -1549,7 +1667,8 @@ fn emit_legend_swatch(
                     entry.color,
                     Some(halo),
                 )?);
-                (SWATCH_LINE_MARKER_RADIUS_PT + 0.5 * SWATCH_LINE_HALO_STROKE_PT)
+                (marker_optical_half_extent(shape, SWATCH_LINE_MARKER_RADIUS_PT)
+                    + 0.5 * SWATCH_LINE_HALO_STROKE_PT)
                     .max(0.5 * SWATCH_LINE_STROKE_PT)
             } else {
                 0.5 * SWATCH_LINE_STROKE_PT
@@ -1580,7 +1699,7 @@ fn emit_legend_swatch(
                 entry.color,
                 chart_stroke,
             )?);
-            let half_h = SWATCH_MARKER_RADIUS_PT
+            let half_h = marker_optical_half_extent(shape, SWATCH_MARKER_RADIUS_PT)
                 + if stroke.is_some() {
                     0.5 * SWATCH_MARKER_STROKE_PT
                 } else {
@@ -1633,4 +1752,57 @@ fn format_too_small_axis(clamped: Pt, raw: f64, min_pt: Pt) -> String {
         floored_tenths
     };
     format_pt_f64(adjusted_tenths / 10.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::charts::tests::{rgb, sample_theme};
+
+    #[test]
+    fn polish_band_swatch_bounds_include_horizontal_half_stroke() {
+        let theme = sample_theme();
+        let base = rgb(16, 120, 180);
+        let fill = Rgba {
+            r: 16,
+            g: 120,
+            b: 180,
+            a: 77,
+        };
+        let mut prims = Vec::new();
+        let stroked = emit_legend_swatch(
+            &mut prims,
+            &LegendEntry {
+                label: "Stroked".to_owned(),
+                color: fill,
+                swatch: LegendSwatch::Band { stroke: Some(base) },
+            },
+            10.0,
+            20.0,
+            &theme,
+        )
+        .unwrap();
+        let unstroked = emit_legend_swatch(
+            &mut prims,
+            &LegendEntry {
+                label: "Unstroked".to_owned(),
+                color: fill,
+                swatch: LegendSwatch::Band { stroke: None },
+            },
+            10.0,
+            20.0,
+            &theme,
+        )
+        .unwrap();
+        let half_s = 0.5 * SWATCH_BAND_BORDER_WIDTH_PT;
+        let half_h = 0.5 * SWATCH_BAND_HEIGHT_PT;
+        assert!((stroked[0] - (10.0 - half_s)).abs() < 1e-6);
+        assert!((stroked[1] - (20.0 - half_h - half_s)).abs() < 1e-6);
+        assert!((stroked[2] - (10.0 + SWATCH_BAND_WIDTH_PT + half_s)).abs() < 1e-6);
+        assert!((stroked[3] - (20.0 + half_h + half_s)).abs() < 1e-6);
+        assert!((unstroked[0] - 10.0).abs() < 1e-6);
+        assert!((unstroked[1] - (20.0 - half_h)).abs() < 1e-6);
+        assert!((unstroked[2] - (10.0 + SWATCH_BAND_WIDTH_PT)).abs() < 1e-6);
+        assert!((unstroked[3] - (20.0 + half_h)).abs() < 1e-6);
+    }
 }

@@ -2601,4 +2601,75 @@ describe("C05 Scenario 9 (builders): referenceLine, valueBand, categoryBand & po
     expectTypeOf(categoryBand).parameter(2).toEqualTypeOf<BandOptions | undefined>();
     expectTypeOf(pointMarker).parameter(0).toEqualTypeOf<PointMarkerOptions>();
   });
+
+  it("rejects non-object options and self-referential top-level objects on chart builders (Scenario 15)", () => {
+    const builders: readonly (readonly [string, (...args: never[]) => unknown])[] = [
+      ["pointMarker", pointMarker],
+      ["callout", callout],
+      ["timelineBars", timelineBars],
+      ["stackedTimelineBars", stackedTimelineBars],
+      ["groupedBars", groupedBars],
+      ["multiScenarioLines", multiScenarioLines],
+      ["varianceBridge", varianceBridge],
+      ["horizontalBars", horizontalBars],
+      ["groupedHorizontalBars", groupedHorizontalBars],
+      ["footballField", footballField],
+    ];
+    const invalidInputs: readonly unknown[] = [null, undefined, 42, "bad", true, []];
+    for (const [name, fn] of builders) {
+      for (const bad of invalidInputs) {
+        const err = expectF10Error(() => Reflect.apply(fn, undefined, [bad]), "INVALID_VALUE");
+        expect(err.message, `${name}(${String(bad)})`).toMatch(/expected object/);
+      }
+    }
+
+    // Self-referential top-level `options` objects must be caught via original reference in `seen`
+    // even though preset builders spread `{ ...options, ... }` before normalizing.
+    const selfYLimCases: readonly (readonly [
+      string,
+      (...args: never[]) => unknown,
+      Record<string, unknown>,
+      "yLim" | "xLim",
+    ])[] = [
+      ["timelineBars", timelineBars, { categories: ["A"], values: [1] }, "yLim"],
+      [
+        "stackedTimelineBars",
+        stackedTimelineBars,
+        { categories: ["A"], series: [{ name: "S", values: [1] }] },
+        "yLim",
+      ],
+      [
+        "groupedBars",
+        groupedBars,
+        { categories: ["A"], series: [{ name: "S", values: [1] }] },
+        "yLim",
+      ],
+      [
+        "multiScenarioLines",
+        multiScenarioLines,
+        { categories: ["A"], series: [{ name: "S", values: [1] }] },
+        "yLim",
+      ],
+      [
+        "varianceBridge",
+        varianceBridge,
+        { steps: [{ label: "A", kind: "total", value: 1 }] },
+        "yLim",
+      ],
+      ["horizontalBars", horizontalBars, { categories: ["A"], values: [1] }, "xLim"],
+      [
+        "groupedHorizontalBars",
+        groupedHorizontalBars,
+        { categories: ["A"], series: [{ name: "S", values: [1] }] },
+        "xLim",
+      ],
+      ["footballField", footballField, { ranges: [{ label: "A", low: 1, high: 2 }] }, "xLim"],
+    ];
+    for (const [name, fn, opts, limKey] of selfYLimCases) {
+      opts[limKey] = opts;
+      const err = expectF10Error(() => Reflect.apply(fn, undefined, [opts]), "INVALID_VALUE");
+      expect(err.astPath, `${name}.${limKey}`).toBe(limKey);
+      expect(err.message, `${name}.${limKey}`).toMatch(/cyclic reference/);
+    }
+  });
 });

@@ -332,7 +332,7 @@ fn c03_scenario_5_and_7_grouped_horizontal_bars_pads_clipping_glyphs_and_errors(
         ChartPrimitive::Line { start, end, stroke }
             if stroke.color == ref_color && (start.x.get() - end.x.get()).abs() < 1e-3
     )));
-    assert!(m_clipped.iter().any(|p| matches!(
+    assert!(out_marks.scene.primitives.iter().any(|p| matches!(
         p,
         ChartPrimitive::Circle { fill, .. } if *fill == Some(co_color)
     )));

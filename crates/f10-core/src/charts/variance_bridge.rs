@@ -3,10 +3,11 @@
 use std::num::NonZeroUsize;
 
 use crate::charts::bars::{
-    ExplicitYLimTopPad, PremeasureLabelEntry, TOTAL_LABEL_WEIGHT, VALUE_LABEL_WEIGHT,
-    ValueLabelHeadroom, VerticalBarLabel, VerticalBarRect, VerticalLabelPlacement,
-    VerticalPlotBounds, compute_bar_label_headroom, emit_vertical_bar_label,
-    premeasure_explicit_ylim_labels, resolve_bar_label, value_label_placement,
+    PremeasureLabelEntry, TOTAL_LABEL_WEIGHT, VALUE_LABEL_WEIGHT, ValueLabelHeadroom,
+    VerticalBarLabel, VerticalBarRect, VerticalLabelPads, VerticalLabelPlacement,
+    VerticalPlotBounds, VerticalPremeasureArgs, compute_bar_label_headroom,
+    emit_vertical_bar_label, premeasure_vertical_bar_labels, resolve_bar_label,
+    value_label_placement,
 };
 use crate::charts::cartesian::{
     CartesianFrameSpec, ChartLegendLoc, ChartOrientation, LegendEntry, LegendSwatch,
@@ -24,7 +25,7 @@ use crate::charts::scene::{
     ChartClipState, ChartError, ChartOutput, ChartPrimitive, ChartStroke, ChartViewport,
     pt_from_f64, pt_non_neg_from_f64,
 };
-use crate::charts::theme::ChartTheme;
+use crate::charts::theme::{ChartTheme, resolve_legible_label_color};
 use crate::format::{ValueFormatSpec, format_number, format_signed_delta};
 use crate::geometry::{Point, Pt, Rect};
 use crate::spec::{BridgeStepKind, Rgba, StrokeStyle};
@@ -33,7 +34,7 @@ use crate::text::{FontMeasurer, TextMeasureStyle};
 /// Categorical band padding fraction (`bar_width = step * (1 - 0.34)`).
 pub const VARIANCE_BRIDGE_BAND_PADDING: f64 = 0.34;
 
-const CONNECTOR_WIDTH_PT: f64 = 0.5;
+const CONNECTOR_WIDTH_PT: f64 = 0.75;
 const DEFAULT_TOTAL_LABEL: &str = "Total";
 const DEFAULT_POSITIVE_LABEL: &str = "Positive";
 const DEFAULT_NEGATIVE_LABEL: &str = "Negative";
@@ -277,8 +278,8 @@ pub fn render_variance_bridge(
         })?;
     let domain_values = accumulated.domain_values();
 
-    let extra_domain_values = if spec.y_lim.is_some() {
-        Vec::new()
+    let (extra_domain_values, mark_domain_values) = if spec.y_lim.is_some() {
+        (Vec::new(), Vec::new())
     } else {
         let headroom = if spec.show_values {
             ValueLabelHeadroom::Enabled
@@ -286,28 +287,35 @@ pub fn render_variance_bridge(
             ValueLabelHeadroom::Disabled
         };
         let mut extra = compute_bar_label_headroom(&domain_values, headroom, "steps")?;
-        extra.extend(collect_mark_domain_values(&spec.marks)?);
-        extra
+        let mark_vals = collect_mark_domain_values(&spec.marks)?;
+        extra.extend_from_slice(&mark_vals);
+        (extra, mark_vals)
     };
 
-    let ExplicitYLimTopPad {
+    let VerticalLabelPads {
         top_pad,
+        bottom_pad,
         labels: premeasured_labels,
         missing_glyphs: premeasured_missing_glyphs,
     } = if spec.show_values {
-        premeasure_explicit_ylim_labels(
-            spec.y_lim,
-            accumulated.steps.len(),
-            resolved_vp,
-            theme,
-            fonts,
-            |y_min, y_max| {
-                let baseline_val = 0.0_f64.clamp(y_min, y_max);
+        premeasure_vertical_bar_labels(
+            &VerticalPremeasureArgs {
+                y_lim: spec.y_lim,
+                auto_domain_values: &domain_values,
+                mark_domain_values: &mark_domain_values,
+                capacity: accumulated.steps.len(),
+                resolved_vp,
+                theme,
+                fonts,
+            },
+            |baseline_val| {
                 let value_fmt = spec.value_fmt.as_ref();
                 accumulated.steps.iter().map(move |step| {
-                    let (_, placement) = step_label_anchor_and_placement(step, baseline_val);
+                    let (anchor_val, placement) =
+                        step_label_anchor_and_placement(step, baseline_val);
                     Ok(PremeasureLabelEntry {
                         text: format_step_label(step.kind, step.value, value_fmt)?,
+                        anchor_val,
                         placement,
                         weight: step_label_weight(step.kind),
                     })
@@ -315,7 +323,7 @@ pub fn render_variance_bridge(
             },
         )?
     } else {
-        ExplicitYLimTopPad::default()
+        VerticalLabelPads::default()
     };
 
     let total_color = spec.total_color.unwrap_or(theme.actual_color);
@@ -347,10 +355,12 @@ pub fn render_variance_bridge(
         axis_label: spec.axis_label.clone(),
         value_fmt: spec.value_fmt.clone(),
         forecast_start: None,
+        forecast_tick_color: None,
         legend_entries,
         legend_loc,
         legend_ncol: spec.legend_ncol,
         top_pad,
+        bottom_pad,
         right_pad: Pt::ZERO,
         left_pad: Pt::ZERO,
     };
@@ -412,7 +422,7 @@ pub fn render_variance_bridge(
 
             // 2. Emit dotted horizontal step connectors after bar rects inside `ctx.clipped_primitives`.
             let connector_stroke = ChartStroke {
-                color: ctx.theme.axis_color,
+                color: ctx.theme.muted_label_color,
                 width: pt_non_neg_from_f64("connector.width", CONNECTOR_WIDTH_PT)?,
                 style: StrokeStyle::Dotted,
             };
@@ -474,6 +484,17 @@ pub fn render_variance_bridge(
                     tnum: true,
                 };
 
+                let positive_label_color = resolve_legible_label_color(
+                    positive_color,
+                    ctx.theme.marker_halo_color,
+                    ctx.theme.label_color,
+                );
+                let negative_label_color = resolve_legible_label_color(
+                    negative_color,
+                    ctx.theme.marker_halo_color,
+                    ctx.theme.label_color,
+                );
+
                 for (idx, step) in accumulated.steps.iter().enumerate() {
                     let bar_cx =
                         ctx.category_scale
@@ -494,6 +515,12 @@ pub fn render_variance_bridge(
                     )?;
                     let (anchor_val, placement) =
                         step_label_anchor_and_placement(step, baseline_val);
+                    let label_color = match step.kind {
+                        BridgeStepKind::Total => ctx.theme.label_color,
+                        BridgeStepKind::Delta if step.value > 0.0 => positive_label_color,
+                        BridgeStepKind::Delta if step.value < 0.0 => negative_label_color,
+                        BridgeStepKind::Delta => ctx.theme.label_color,
+                    };
                     emit_vertical_bar_label(
                         ctx,
                         VerticalBarLabel {
@@ -501,6 +528,7 @@ pub fn render_variance_bridge(
                             anchor_val,
                             placement,
                             weight: step_label_weight(step.kind),
+                            color: label_color,
                             y_field: "value_label.y",
                             text,
                             metrics,

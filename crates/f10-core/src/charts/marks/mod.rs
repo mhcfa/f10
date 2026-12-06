@@ -1,8 +1,13 @@
 //! Pure-Rust Cartesian overlay marks (`referenceLine`, `band`, `pointMarker`, `callout`),
 //! mark legend resolution, and shared collision/geometry engine.
 
+mod band;
+mod callout;
 mod collision;
+mod common;
 mod geom;
+mod point_marker;
+mod reference_line;
 mod render;
 mod scoring;
 
@@ -15,12 +20,13 @@ pub use crate::spec::MarkLabelPlacement;
 use crate::spec::{Rgba, StrokeStyle};
 
 use self::collision::detect_chart_label_collisions;
+pub(crate) use self::common::collect_hard_obstacles;
 pub(crate) use self::geom::{Aabb, Segment2D, SeriesObstacles};
 #[cfg(test)]
 pub(crate) use self::geom::{
     segment_interior_overlap_length, segment_intersects_aabb, segments_intersect,
 };
-pub(crate) use self::render::ref_line_stroke_width_pt;
+pub(crate) use self::reference_line::ref_line_stroke_width_pt;
 use self::render::render_overlay_marks;
 pub(crate) use self::scoring::{
     LabelSlotScore, compute_hard_overlap_area, compute_series_overlap_score, emit_label_backdrop,
@@ -29,6 +35,9 @@ pub(crate) use self::scoring::{
 
 /// Default fill alpha multiplier for `band` overlay marks when `opacity` is omitted.
 pub const DEFAULT_BAND_OPACITY: f32 = 0.12;
+
+/// Minimum boosted fill opacity for visible (`opacity > 0.0`) band legend swatches.
+const MIN_VISIBLE_BAND_SWATCH_OPACITY: f32 = 0.30;
 
 /// Default marker geometry for `pointMarker` overlay marks when `shape` is omitted.
 pub const DEFAULT_POINT_MARKER_SHAPE: ChartMarkerShape = ChartMarkerShape::Diamond;
@@ -121,8 +130,24 @@ pub(crate) fn scale_rgba_alpha(color: Rgba, opacity: f32) -> Rgba {
     }
 }
 
-pub(super) fn default_mark_accent_color(theme: &ChartTheme) -> Rgba {
+fn default_mark_accent_color(theme: &ChartTheme) -> Rgba {
     theme.series.first().copied().unwrap_or(theme.label_color)
+}
+
+fn resolve_reference_line_color(color: Option<Rgba>, theme: &ChartTheme) -> Rgba {
+    color.unwrap_or(theme.reference_line_color)
+}
+
+fn resolve_band_color(color: Option<Rgba>, theme: &ChartTheme) -> Rgba {
+    color.unwrap_or(theme.actual_color)
+}
+
+fn resolve_point_marker_color(color: Option<Rgba>, theme: &ChartTheme) -> Rgba {
+    color.unwrap_or(theme.reference_line_color)
+}
+
+fn resolve_callout_color(color: Option<Rgba>, theme: &ChartTheme) -> Rgba {
+    color.unwrap_or_else(|| default_mark_accent_color(theme))
 }
 
 fn legend_label(label: Option<&str>, placement: Option<MarkLabelPlacement>) -> Option<&str> {
@@ -143,7 +168,7 @@ pub fn collect_mark_legend_entries(marks: &[ChartMark], theme: &ChartTheme) -> V
                 if let Some(label) = legend_label(rl.label.as_deref(), rl.label_placement) {
                     entries.push(LegendEntry {
                         label: label.to_owned(),
-                        color: rl.color.unwrap_or(theme.reference_line_color),
+                        color: resolve_reference_line_color(rl.color, theme),
                         swatch: LegendSwatch::Line {
                             style: rl.line_style.unwrap_or(StrokeStyle::Dashed),
                             marker: None,
@@ -153,12 +178,19 @@ pub fn collect_mark_legend_entries(marks: &[ChartMark], theme: &ChartTheme) -> V
             }
             ChartMark::Band(band) => {
                 if let Some(label) = legend_label(band.label.as_deref(), band.label_placement) {
-                    let base_color = band.color.unwrap_or(theme.reference_line_color);
+                    let base_color = resolve_band_color(band.color, theme);
                     let opacity = band.opacity.unwrap_or(DEFAULT_BAND_OPACITY);
+                    let swatch_opacity = if opacity > 0.0 {
+                        opacity.max(MIN_VISIBLE_BAND_SWATCH_OPACITY)
+                    } else {
+                        0.0
+                    };
                     entries.push(LegendEntry {
                         label: label.to_owned(),
-                        color: scale_rgba_alpha(base_color, opacity),
-                        swatch: LegendSwatch::Band,
+                        color: scale_rgba_alpha(base_color, swatch_opacity),
+                        swatch: LegendSwatch::Band {
+                            stroke: Some(base_color),
+                        },
                     });
                 }
             }
@@ -166,7 +198,7 @@ pub fn collect_mark_legend_entries(marks: &[ChartMark], theme: &ChartTheme) -> V
                 if let Some(label) = legend_label(pm.label.as_deref(), pm.label_placement) {
                     entries.push(LegendEntry {
                         label: label.to_owned(),
-                        color: pm.color.unwrap_or_else(|| default_mark_accent_color(theme)),
+                        color: resolve_point_marker_color(pm.color, theme),
                         swatch: LegendSwatch::Marker {
                             shape: pm.shape.unwrap_or(DEFAULT_POINT_MARKER_SHAPE),
                             stroke: Some(theme.marker_halo_color),

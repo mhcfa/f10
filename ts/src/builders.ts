@@ -90,6 +90,7 @@ import type {
   VarianceBridgeStepSpec,
 } from "./spec.js";
 import {
+  assertObjectInput,
   defineDataProperty,
   formatMapKey,
   normalizeBandSpan,
@@ -117,6 +118,7 @@ import {
   normalizeTimelineBarsFields,
   normalizeVarianceBridgeFields,
   normalizeVarianceBridgeStep,
+  withObjectCycleGuard,
 } from "./validate.js";
 
 /** Conditional authoring wrapper; `null`, `undefined`, and `false` entries are omitted. */
@@ -1625,6 +1627,7 @@ export function categoryBand(
 }
 
 export function pointMarker(options: PointMarkerOptions): PointMarkerMarkSpec {
+  assertObjectInput(options, "");
   const out: {
     type: "pointMarker";
     categoryIndex: number;
@@ -1646,6 +1649,7 @@ export function pointMarker(options: PointMarkerOptions): PointMarkerMarkSpec {
 }
 
 export function callout(options: CalloutOptions): CalloutMarkSpec {
+  assertObjectInput(options, "");
   const out: {
     type: "callout";
     categoryIndex: number;
@@ -1737,129 +1741,153 @@ function compactOptionalMarks(
 }
 
 export function timelineBars(options: TimelineBarsOptions): TimelineBarsSpec {
-  assertChartArrayInput(options.categories, "categories");
-  assertChartArrayInput(options.values, "values");
+  const seen = new Set<object>();
+  return withObjectCycleGuard(options, "", seen, () => {
+    assertChartArrayInput(options.categories, "categories");
+    assertChartArrayInput(options.values, "values");
 
-  return normalizeTimelineBarsFields(
-    {
-      ...options,
-      marks: compactOptionalMarks(options.marks),
-    },
-    "",
-    new Set(),
-    normalizeAxisLimitsInput,
-  );
+    return normalizeTimelineBarsFields(
+      {
+        ...options,
+        marks: compactOptionalMarks(options.marks),
+      },
+      "",
+      seen,
+      normalizeAxisLimitsInput,
+    );
+  });
 }
 
 export function stackedTimelineBars(options: StackedTimelineBarsOptions): StackedTimelineBarsSpec {
-  assertChartArrayInput(options.categories, "categories");
-  assertChartArrayInput(options.series, "series");
+  const seen = new Set<object>();
+  return withObjectCycleGuard(options, "", seen, () => {
+    assertChartArrayInput(options.categories, "categories");
+    assertChartArrayInput(options.series, "series");
 
-  return normalizeStackedTimelineBarsFields(
-    {
-      ...options,
-      series: compactMaybe(options.series),
-      marks: compactOptionalMarks(options.marks),
-    },
-    "",
-    new Set(),
-    normalizeAxisLimitsInput,
-  );
+    return normalizeStackedTimelineBarsFields(
+      {
+        ...options,
+        series: compactMaybe(options.series),
+        marks: compactOptionalMarks(options.marks),
+      },
+      "",
+      seen,
+      normalizeAxisLimitsInput,
+    );
+  });
 }
 
 export function groupedBars(options: GroupedBarsOptions): GroupedBarsSpec {
-  assertChartArrayInput(options.categories, "categories");
-  assertChartArrayInput(options.series, "series");
+  const seen = new Set<object>();
+  return withObjectCycleGuard(options, "", seen, () => {
+    assertChartArrayInput(options.categories, "categories");
+    assertChartArrayInput(options.series, "series");
 
-  return normalizeGroupedBarsFields(
-    {
-      ...options,
-      series: compactMaybe(options.series),
-      marks: compactOptionalMarks(options.marks),
-    },
-    "",
-    new Set(),
-    normalizeAxisLimitsInput,
-  );
+    return normalizeGroupedBarsFields(
+      {
+        ...options,
+        series: compactMaybe(options.series),
+        marks: compactOptionalMarks(options.marks),
+      },
+      "",
+      seen,
+      normalizeAxisLimitsInput,
+    );
+  });
 }
 
 export function multiScenarioLines(options: MultiScenarioLinesOptions): MultiScenarioLinesSpec {
-  assertChartArrayInput(options.categories, "categories");
-  assertChartArrayInput(options.series, "series");
+  const seen = new Set<object>();
+  return withObjectCycleGuard(options, "", seen, () => {
+    assertChartArrayInput(options.categories, "categories");
+    assertChartArrayInput(options.series, "series");
 
-  return normalizeMultiScenarioLinesFields(
-    {
-      ...options,
-      series: compactMaybe(options.series),
-      marks: compactOptionalMarks(options.marks),
-    },
-    "",
-    new Set(),
-    normalizeAxisLimitsInput,
-  );
+    return normalizeMultiScenarioLinesFields(
+      {
+        ...options,
+        series: compactMaybe(options.series),
+        marks: compactOptionalMarks(options.marks),
+      },
+      "",
+      seen,
+      normalizeAxisLimitsInput,
+    );
+  });
 }
 
 export function varianceBridge(options: VarianceBridgeOptions): VarianceBridgeSpec {
-  assertChartArrayInput(options.steps, "steps");
+  const seen = new Set<object>();
+  return withObjectCycleGuard(options, "", seen, () => {
+    assertChartArrayInput(options.steps, "steps");
 
-  return normalizeVarianceBridgeFields(
-    {
-      ...options,
-      steps: compactMaybe(options.steps),
-      marks: compactOptionalMarks(options.marks),
-    },
-    "",
-    new Set(),
-    normalizeAxisLimitsInput,
-  );
+    return normalizeVarianceBridgeFields(
+      {
+        ...options,
+        steps: compactMaybe(options.steps),
+        marks: compactOptionalMarks(options.marks),
+      },
+      "",
+      seen,
+      normalizeAxisLimitsInput,
+    );
+  });
 }
 
 export function horizontalBars(options: HorizontalBarsOptions): HorizontalBarsSpec {
-  assertChartArrayInput(options.categories, "categories");
-  assertChartArrayInput(options.values, "values");
+  const seen = new Set<object>();
+  return withObjectCycleGuard(options, "", seen, () => {
+    assertChartArrayInput(options.categories, "categories");
+    assertChartArrayInput(options.values, "values");
 
-  return normalizeHorizontalBarsFields(
-    {
-      ...options,
-      marks: compactOptionalMarks(options.marks),
-    },
-    "",
-    new Set(),
-    normalizeAxisLimitsInput,
-  );
+    return normalizeHorizontalBarsFields(
+      {
+        ...options,
+        marks: compactOptionalMarks(options.marks),
+      },
+      "",
+      seen,
+      normalizeAxisLimitsInput,
+    );
+  });
 }
 
 export function groupedHorizontalBars(
   options: GroupedHorizontalBarsOptions,
 ): GroupedHorizontalBarsSpec {
-  assertChartArrayInput(options.categories, "categories");
-  assertChartArrayInput(options.series, "series");
+  const seen = new Set<object>();
+  return withObjectCycleGuard(options, "", seen, () => {
+    assertChartArrayInput(options.categories, "categories");
+    assertChartArrayInput(options.series, "series");
 
-  return normalizeGroupedHorizontalBarsFields(
-    {
-      ...options,
-      series: compactMaybe(options.series),
-      marks: compactOptionalMarks(options.marks),
-    },
-    "",
-    new Set(),
-    normalizeAxisLimitsInput,
-  );
+    return normalizeGroupedHorizontalBarsFields(
+      {
+        ...options,
+        series: compactMaybe(options.series),
+        marks: compactOptionalMarks(options.marks),
+      },
+      "",
+      seen,
+      normalizeAxisLimitsInput,
+    );
+  });
 }
 
 export function footballField(options: FootballFieldOptions): FootballFieldSpec {
-  assertChartArrayInput(options.ranges, "ranges");
+  const seen = new Set<object>();
+  return withObjectCycleGuard(options, "", seen, () => {
+    assertChartArrayInput(options.ranges, "ranges");
 
-  return normalizeFootballFieldFields(
-    {
-      ...options,
-      ranges: compactMaybe(options.ranges),
-      marks: compactOptionalMarks(options.marks),
-    },
-    "",
-    new Set(),
-    normalizeAxisLimitsInput,
-  );
+    return normalizeFootballFieldFields(
+      {
+        ...options,
+        ranges: compactMaybe(options.ranges),
+        marks: compactOptionalMarks(options.marks),
+      },
+      "",
+      seen,
+      normalizeAxisLimitsInput,
+    );
+  });
 }
 
 export function chart(spec: ChartSpec, options?: ChartLeafOptions): ChartNodeSpec;
