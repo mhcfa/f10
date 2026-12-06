@@ -1570,20 +1570,22 @@ function assertChartArrayInput(value: unknown, astPath: string): void {
   }
 }
 
+function compactOptionalMarks(
+  marks: readonly Maybe<ChartMarkSpec>[] | undefined,
+): readonly ChartMarkSpec[] | undefined {
+  if (marks === undefined) return undefined;
+  assertChartArrayInput(marks, "marks");
+  return compactMaybe(marks);
+}
+
 export function timelineBars(options: TimelineBarsOptions): TimelineBarsSpec {
   assertChartArrayInput(options.categories, "categories");
   assertChartArrayInput(options.values, "values");
 
-  let compactedMarks: readonly ChartMarkSpec[] | undefined;
-  if (options.marks !== undefined) {
-    assertChartArrayInput(options.marks, "marks");
-    compactedMarks = compactMaybe(options.marks);
-  }
-
   return normalizeTimelineBarsFields(
     {
       ...options,
-      ...(compactedMarks !== undefined ? { marks: compactedMarks } : { marks: undefined }),
+      marks: compactOptionalMarks(options.marks),
     },
     "",
     new Set(),
@@ -1595,19 +1597,11 @@ export function stackedTimelineBars(options: StackedTimelineBarsOptions): Stacke
   assertChartArrayInput(options.categories, "categories");
   assertChartArrayInput(options.series, "series");
 
-  const compactedSeries = compactMaybe(options.series);
-
-  let compactedMarks: readonly ChartMarkSpec[] | undefined;
-  if (options.marks !== undefined) {
-    assertChartArrayInput(options.marks, "marks");
-    compactedMarks = compactMaybe(options.marks);
-  }
-
   return normalizeStackedTimelineBarsFields(
     {
       ...options,
-      series: compactedSeries,
-      ...(compactedMarks !== undefined ? { marks: compactedMarks } : { marks: undefined }),
+      series: compactMaybe(options.series),
+      marks: compactOptionalMarks(options.marks),
     },
     "",
     new Set(),
@@ -1619,19 +1613,11 @@ export function groupedBars(options: GroupedBarsOptions): GroupedBarsSpec {
   assertChartArrayInput(options.categories, "categories");
   assertChartArrayInput(options.series, "series");
 
-  const compactedSeries = compactMaybe(options.series);
-
-  let compactedMarks: readonly ChartMarkSpec[] | undefined;
-  if (options.marks !== undefined) {
-    assertChartArrayInput(options.marks, "marks");
-    compactedMarks = compactMaybe(options.marks);
-  }
-
   return normalizeGroupedBarsFields(
     {
       ...options,
-      series: compactedSeries,
-      ...(compactedMarks !== undefined ? { marks: compactedMarks } : { marks: undefined }),
+      series: compactMaybe(options.series),
+      marks: compactOptionalMarks(options.marks),
     },
     "",
     new Set(),
@@ -1643,19 +1629,11 @@ export function multiScenarioLines(options: MultiScenarioLinesOptions): MultiSce
   assertChartArrayInput(options.categories, "categories");
   assertChartArrayInput(options.series, "series");
 
-  const compactedSeries = compactMaybe(options.series);
-
-  let compactedMarks: readonly ChartMarkSpec[] | undefined;
-  if (options.marks !== undefined) {
-    assertChartArrayInput(options.marks, "marks");
-    compactedMarks = compactMaybe(options.marks);
-  }
-
   return normalizeMultiScenarioLinesFields(
     {
       ...options,
-      series: compactedSeries,
-      ...(compactedMarks !== undefined ? { marks: compactedMarks } : { marks: undefined }),
+      series: compactMaybe(options.series),
+      marks: compactOptionalMarks(options.marks),
     },
     "",
     new Set(),
@@ -1666,19 +1644,11 @@ export function multiScenarioLines(options: MultiScenarioLinesOptions): MultiSce
 export function varianceBridge(options: VarianceBridgeOptions): VarianceBridgeSpec {
   assertChartArrayInput(options.steps, "steps");
 
-  const compactedSteps = compactMaybe(options.steps);
-
-  let compactedMarks: readonly ChartMarkSpec[] | undefined;
-  if (options.marks !== undefined) {
-    assertChartArrayInput(options.marks, "marks");
-    compactedMarks = compactMaybe(options.marks);
-  }
-
   return normalizeVarianceBridgeFields(
     {
       ...options,
-      steps: compactedSteps,
-      ...(compactedMarks !== undefined ? { marks: compactedMarks } : { marks: undefined }),
+      steps: compactMaybe(options.steps),
+      marks: compactOptionalMarks(options.marks),
     },
     "",
     new Set(),

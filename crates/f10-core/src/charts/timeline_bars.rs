@@ -6,7 +6,7 @@ use crate::charts::bars::{
     ExplicitYLimTopPad, PremeasureLabelEntry, VALUE_LABEL_WEIGHT, ValueLabelHeadroom,
     VerticalBarLabel, VerticalBarRect, VerticalPlotBounds, compute_bar_label_headroom,
     emit_vertical_bar_label, premeasure_explicit_ylim_labels, resolve_bar_label,
-    validate_optional_text_label, value_label_placement,
+    value_label_placement,
 };
 use crate::charts::cartesian::{
     CartesianFrameSpec, ChartLegendLoc, ChartOrientation, LegendEntry, LegendSwatch,
@@ -16,7 +16,9 @@ use crate::charts::marks::{
     AxisLimitKind, ChartMark, SeriesObstacles, collect_mark_domain_values,
     finalize_overlay_marks_and_collisions, validate_marks,
 };
-use crate::charts::scales::{normalize_f64_zero, validate_categories};
+use crate::charts::scales::{
+    normalize_f64_zero, validate_categories, validate_optional_chart_text,
+};
 use crate::charts::scene::{ChartClipState, ChartError, ChartOutput, ChartViewport};
 use crate::charts::theme::ChartTheme;
 use crate::format::{ValueFormatSpec, format_number};
@@ -78,8 +80,8 @@ pub fn render_timeline_bars(
         normalized_values.push(normalize_f64_zero(val));
     }
     validate_forecast_start(spec.forecast_start, spec.categories.len())?;
-    validate_optional_text_label("actual_label", spec.actual_label.as_deref())?;
-    validate_optional_text_label("forecast_label", spec.forecast_label.as_deref())?;
+    validate_optional_chart_text("actual_label", spec.actual_label.as_deref())?;
+    validate_optional_chart_text("forecast_label", spec.forecast_label.as_deref())?;
     validate_marks(&spec.marks, spec.categories.len())?;
 
     let extra_domain_values = if spec.y_lim.is_some() {

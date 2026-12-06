@@ -6,8 +6,7 @@ use crate::charts::bars::{
     ExplicitYLimTopPad, PremeasureLabelEntry, TOTAL_LABEL_WEIGHT, VALUE_LABEL_WEIGHT,
     ValueLabelHeadroom, VerticalBarLabel, VerticalBarRect, VerticalLabelPlacement,
     VerticalPlotBounds, compute_bar_label_headroom, emit_vertical_bar_label,
-    premeasure_explicit_ylim_labels, resolve_bar_label, validate_optional_text_label,
-    value_label_placement,
+    premeasure_explicit_ylim_labels, resolve_bar_label, value_label_placement,
 };
 use crate::charts::cartesian::{
     CartesianFrameSpec, ChartLegendLoc, ChartOrientation, LegendEntry, LegendSwatch,
@@ -17,7 +16,9 @@ use crate::charts::marks::{
     AxisLimitKind, ChartMark, Segment2D, SeriesObstacles, collect_mark_domain_values,
     finalize_overlay_marks_and_collisions, validate_marks,
 };
-use crate::charts::scales::normalize_f64_zero;
+use crate::charts::scales::{
+    normalize_f64_zero, validate_chart_text, validate_optional_chart_text,
+};
 use crate::charts::scene::{
     ChartClipState, ChartError, ChartOutput, ChartPrimitive, ChartStroke, ChartViewport,
     pt_from_f64, pt_non_neg_from_f64,
@@ -250,21 +251,7 @@ pub fn render_variance_bridge(
     }
     let mut categories = Vec::with_capacity(spec.steps.len());
     for (idx, step) in spec.steps.iter().enumerate() {
-        if let Some(ctrl) = step.label.chars().find(|ch| ch.is_control()) {
-            return Err(ChartError::InvalidInput {
-                field: "steps",
-                message: format!(
-                    "steps[{idx}].label contains forbidden control character U+{:04X}",
-                    u32::from(ctrl)
-                ),
-            });
-        }
-        if step.label.trim().is_empty() {
-            return Err(ChartError::InvalidInput {
-                field: "steps",
-                message: format!("steps[{idx}].label must not be blank"),
-            });
-        }
+        validate_chart_text("steps", &format!("steps[{idx}].label"), &step.label)?;
         if !step.value.is_finite() {
             return Err(ChartError::InvalidInput {
                 field: "steps",
@@ -273,9 +260,9 @@ pub fn render_variance_bridge(
         }
         categories.push(step.label.clone());
     }
-    validate_optional_text_label("total_label", spec.total_label.as_deref())?;
-    validate_optional_text_label("positive_label", spec.positive_label.as_deref())?;
-    validate_optional_text_label("negative_label", spec.negative_label.as_deref())?;
+    validate_optional_chart_text("total_label", spec.total_label.as_deref())?;
+    validate_optional_chart_text("positive_label", spec.positive_label.as_deref())?;
+    validate_optional_chart_text("negative_label", spec.negative_label.as_deref())?;
     validate_marks(&spec.marks, spec.steps.len())?;
 
     let resolved_vp = theme.resolve_viewport(viewport)?;

@@ -15,7 +15,7 @@ Status: Planning checklist (sequential SDD specs). Execute one draft spec per ro
   - `format_signed_delta` in `crates/f10-core/src/format.rs`.
   - `PathCommand::CubicTo`, `Polygon`, `Circle`, `ClipRect`, and `Rgba` alpha fills in `crates/f10-core/src/charts/scene.rs` and `crates/f10-core/src/compiler/emit/chart.rs`.
   - Horizontal axis-label placement above plot box (secondary right axis needs no rotated `ChartText`).
-  - Shared internal `charts/bars.rs` helpers (`VerticalPlotBounds::emit_bar_rect`, `premeasure_explicit_ylim_labels` with per-entry `PremeasureLabelEntry { text, placement, weight }`, `TOTAL_LABEL_WEIGHT`, `validate_optional_text_label`, `compute_bar_label_headroom`, `emit_vertical_bar_label`, `prepare_bar_series`), `finalize_overlay_marks_and_collisions` in `charts/marks.rs`, `validate_zero_anchored_auto_domain` in `compiler/ingest/chart.rs`, `positiveColor`/`negativeColor`/`mutedBarColor` in `ChartThemeSpec`, and split `charts/tests/*.rs` submodules.
+  - Shared internal helpers: `charts/bars.rs` (`VerticalPlotBounds::emit_bar_rect`, `premeasure_explicit_ylim_labels` with per-entry `PremeasureLabelEntry { text, placement, weight }`, `TOTAL_LABEL_WEIGHT`, `compute_bar_label_headroom`, `emit_vertical_bar_label`, `prepare_bar_series`), `charts/scales.rs` (`validate_chart_text`, `validate_optional_chart_text`), split `charts/marks/` submodules (`mod.rs`, `geom.rs`, `scoring.rs`, `collision.rs`, `render.rs`; `finalize_overlay_marks_and_collisions`), `validate_zero_anchored_bar_limits` in `compiler/ingest/chart.rs`, dedicated `compiler/bind/chart.rs`, `positiveColor`/`negativeColor`/`mutedBarColor` in `ChartThemeSpec`, shared TS chart normalizers in `ts/src/{validate,builders}.ts`, and split `charts/tests/*.rs` + `compiler/*/tests/charts.rs` submodules.
   - JSON-string WASM boundary (`f10-wasm` requires rebuild only, no new facade methods).
 
 ## Shared design defaults (recommended)
@@ -43,7 +43,7 @@ Confirm or adjust per spec before implementation.
 | :--- | :--- | :--- | :--- |
 | **C01** | `done` | `groupedBars` | Vertical clustered multi-series bars (`BarSeriesSpec`, `showValues`, `yLim`, value labels + collision checks). Zero theme or frame changes. |
 | **C02** | `done` | `varianceBridge` | Vertical waterfall over typed `steps: [{ label, kind: "total" \| "delta", value }]` (`bridgeTotal` / `bridgeDelta`, shared `accumulate_bridge_steps` with Pass 1 cumulative `f64` overflow check attributed to `...steps[i].value`, `0.5pt` dotted `axisColor` step connectors registered in `SeriesObstacles.segments`, `format_number`/`format_signed_delta` labels at weights `600`/`500`, opt-in filtered `[Total, Positive, Negative]` legend defaulting to `none`). Bundled required `positiveColor`, `negativeColor`, and `mutedBarColor` into `ChartThemeSpec`. |
-| **C03** | `next` | Horizontal marks + `horizontalBars` & `groupedHorizontalBars` | Generalize `crates/f10-core/src/charts/marks.rs` (`referenceLine`, `callout`) for `ChartOrientation::Horizontal`. Add `horizontalBars` (single-series, optional `highlightIndex`, reusing `mutedBarColor` shipped in `C02`) and `groupedHorizontalBars` (`BarSeriesSpec`), `xLim`, and `FontMeasurer`-driven right/left value-label padding. |
+| **C03** | `next` | Horizontal marks + `horizontalBars` & `groupedHorizontalBars` | Generalize `crates/f10-core/src/charts/marks/` (`render.rs`: `referenceLine`, `callout`) for `ChartOrientation::Horizontal`. Add `horizontalBars` (single-series, optional `highlightIndex`, reusing `mutedBarColor` shipped in `C02`) and `groupedHorizontalBars` (`BarSeriesSpec`), `xLim`, and `FontMeasurer`-driven right/left value-label padding. |
 | **C04** | `planned` | `footballField` | Horizontal valuation range bars (`lows <= highs`, optional `midpoints` diamond within `[low, high]`, `autoFit` domain, `xLim`, endpoint value labels avoiding vertical `referenceLine`s, theme-contrast inside labels). Depends on `C03` horizontal marks. |
 
 ### Phase 2 — `f12` overlay mark parity
@@ -65,7 +65,7 @@ Unscheduled candidates: `stackedHorizontalBars`, `area` / `stackedArea`, `lollip
 
 ## Standard touchpoints per spec
 
-1. Rust IR & compiler: `crates/f10-core/src/spec/chart.rs`, `spec/mod.rs`, `charts/`, `compiler/ingest/chart.rs`, `compiler/bind/hydrate.rs` (plus `compiled/markdown.rs` only if output format changes).
+1. Rust IR & compiler: `crates/f10-core/src/spec/chart.rs`, `spec/mod.rs`, `charts/`, `compiler/ingest/chart.rs`, `compiler/bind/chart.rs` (plus `compiled/markdown.rs` only if output format changes).
 2. WASM build: rebuild `dist/wasm/` via `pnpm build:wasm` (`crates/f10-wasm` unchanged).
 3. TS SDK: `ts/src/{spec,validate,builders,index}.ts` (plus `ts/src/theme.ts`, `presets/consulting/src/themes.ts` [`CHART_THEME_KEYS` / `parseChartTheme`], `presets/consulting/src/themes/*.json`, and `examples/meridian-grid/tearsheet-letter.ts` when `ChartThemeSpec` changes).
 4. Verification: Rust + TS unit and WASM E2E tests per `AGENTS.md` verification suite.

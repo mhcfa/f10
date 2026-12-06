@@ -1,0 +1,410 @@
+//! Pass 2 chart theme and chart preset binding (resolving color tokens and canonical font stacks).
+
+use std::sync::Arc;
+
+use indexmap::IndexMap;
+
+use crate::charts::{
+    BarSeriesInput, CalloutMark, ChartMark, ChartRenderSpec, ChartTheme, GroupedBarsInput,
+    LineSeriesInput, MultiScenarioLinesInput, ReferenceLineMark, StackedTimelineBarsInput,
+    TimelineBarsInput, VarianceBridgeInput, VarianceBridgeStepInput,
+};
+use crate::compiler::bind::hydrate::{
+    FontStackInterner, PathNode, resolve_color, resolve_optional_color,
+};
+use crate::compiler::bind::{BoundChart, BoundTheme, FontStackId};
+use crate::compiler::ingest::chart::{
+    ValidatedBarSeries, ValidatedChart, ValidatedChartMark, ValidatedChartSpec, ValidatedChartTheme,
+};
+use crate::error::F10Error;
+use crate::spec::{ColorId, FontRoleId, Rgba, ThemeId};
+
+pub(super) fn bind_chart_theme(
+    theme_id: &ThemeId,
+    chart: &ValidatedChartTheme,
+    colors: &IndexMap<ColorId, Rgba>,
+    fonts: &IndexMap<FontRoleId, FontStackId>,
+    interner: &FontStackInterner,
+) -> Result<ChartTheme, F10Error> {
+    let chart_path = PathNode::ChartTheme(theme_id);
+    let font_stack_id =
+        fonts
+            .get(&chart.font_role)
+            .copied()
+            .ok_or_else(|| F10Error::UnknownFontRole {
+                ast_path: chart_path.field("fontRole").to_path_string(),
+                theme: theme_id.as_str().to_owned(),
+                role: chart.font_role.as_str().to_owned(),
+            })?;
+    let font_families = interner
+        .stack(font_stack_id)
+        .ok_or_else(|| F10Error::UnknownFontRole {
+            ast_path: chart_path.field("fontRole").to_path_string(),
+            theme: theme_id.as_str().to_owned(),
+            role: chart.font_role.as_str().to_owned(),
+        })?
+        .families
+        .iter()
+        .map(|f| f.canonical_name.clone())
+        .collect();
+
+    let series_path = chart_path.field("series");
+    let mut series = Vec::with_capacity(chart.series.len());
+    for (idx, color_spec) in chart.series.iter().enumerate() {
+        series.push(resolve_color(
+            color_spec,
+            theme_id,
+            colors,
+            series_path.index(idx),
+        )?);
+    }
+
+    Ok(ChartTheme {
+        font_families,
+        series,
+        actual_color: resolve_color(
+            &chart.actual_color,
+            theme_id,
+            colors,
+            chart_path.field("actualColor"),
+        )?,
+        forecast_color: resolve_color(
+            &chart.forecast_color,
+            theme_id,
+            colors,
+            chart_path.field("forecastColor"),
+        )?,
+        positive_color: resolve_color(
+            &chart.positive_color,
+            theme_id,
+            colors,
+            chart_path.field("positiveColor"),
+        )?,
+        negative_color: resolve_color(
+            &chart.negative_color,
+            theme_id,
+            colors,
+            chart_path.field("negativeColor"),
+        )?,
+        muted_bar_color: resolve_color(
+            &chart.muted_bar_color,
+            theme_id,
+            colors,
+            chart_path.field("mutedBarColor"),
+        )?,
+        axis_color: resolve_color(
+            &chart.axis_color,
+            theme_id,
+            colors,
+            chart_path.field("axisColor"),
+        )?,
+        grid_color: resolve_color(
+            &chart.grid_color,
+            theme_id,
+            colors,
+            chart_path.field("gridColor"),
+        )?,
+        label_color: resolve_color(
+            &chart.label_color,
+            theme_id,
+            colors,
+            chart_path.field("labelColor"),
+        )?,
+        muted_label_color: resolve_color(
+            &chart.muted_label_color,
+            theme_id,
+            colors,
+            chart_path.field("mutedLabelColor"),
+        )?,
+        forecast_zone_fill: resolve_color(
+            &chart.forecast_zone_fill,
+            theme_id,
+            colors,
+            chart_path.field("forecastZoneFill"),
+        )?,
+        legend_card_fill: resolve_color(
+            &chart.legend_card_fill,
+            theme_id,
+            colors,
+            chart_path.field("legendCardFill"),
+        )?,
+        legend_card_border: resolve_color(
+            &chart.legend_card_border,
+            theme_id,
+            colors,
+            chart_path.field("legendCardBorder"),
+        )?,
+        callout_fill: resolve_color(
+            &chart.callout_fill,
+            theme_id,
+            colors,
+            chart_path.field("calloutFill"),
+        )?,
+        reference_line_color: resolve_color(
+            &chart.reference_line_color,
+            theme_id,
+            colors,
+            chart_path.field("referenceLineColor"),
+        )?,
+        marker_halo_color: resolve_color(
+            &chart.marker_halo_color,
+            theme_id,
+            colors,
+            chart_path.field("markerHaloColor"),
+        )?,
+        compact_thresholds: chart.compact_thresholds,
+        min_plot_size: chart.min_plot_size,
+        typography: chart.typography,
+    })
+}
+
+pub(super) fn bind_chart(
+    chart: &ValidatedChart,
+    theme_id: &ThemeId,
+    theme: &BoundTheme,
+    ast_path: PathNode<'_>,
+) -> Result<BoundChart, F10Error> {
+    let Some(chart_theme) = theme.chart.as_ref() else {
+        return Err(F10Error::MissingChartTheme {
+            ast_path: ast_path.to_path_string(),
+            theme: theme_id.as_str().to_owned(),
+        });
+    };
+
+    let spec_path = ast_path.field("spec");
+    let spec = match &chart.spec {
+        ValidatedChartSpec::TimelineBars(tb) => {
+            let actual_color = resolve_optional_color(
+                tb.actual_color.as_ref(),
+                theme_id,
+                &theme.colors,
+                spec_path.field("actualColor"),
+            )?;
+            let forecast_color = resolve_optional_color(
+                tb.forecast_color.as_ref(),
+                theme_id,
+                &theme.colors,
+                spec_path.field("forecastColor"),
+            )?;
+            let marks =
+                bind_chart_marks(&tb.marks, theme_id, &theme.colors, spec_path.field("marks"))?;
+            ChartRenderSpec::TimelineBars(TimelineBarsInput {
+                categories: tb.categories.clone(),
+                values: tb.values.clone(),
+                forecast_start: tb.forecast_start,
+                actual_color,
+                forecast_color,
+                actual_label: tb.actual_label.clone(),
+                forecast_label: tb.forecast_label.clone(),
+                axis_label: tb.axis_label.clone(),
+                value_fmt: tb.value_fmt.clone(),
+                y_lim: tb.y_lim,
+                show_values: tb.show_values,
+                legend_loc: tb.legend_loc,
+                legend_ncol: tb.legend_ncol,
+                marks,
+            })
+        }
+        ValidatedChartSpec::StackedTimelineBars(stb) => {
+            let series = bind_bar_series(
+                &stb.series,
+                theme_id,
+                &theme.colors,
+                spec_path.field("series"),
+            )?;
+            let marks = bind_chart_marks(
+                &stb.marks,
+                theme_id,
+                &theme.colors,
+                spec_path.field("marks"),
+            )?;
+            ChartRenderSpec::StackedTimelineBars(StackedTimelineBarsInput {
+                categories: stb.categories.clone(),
+                series,
+                forecast_start: stb.forecast_start,
+                axis_label: stb.axis_label.clone(),
+                value_fmt: stb.value_fmt.clone(),
+                y_lim: stb.y_lim,
+                show_totals: stb.show_totals,
+                legend_loc: stb.legend_loc,
+                legend_ncol: stb.legend_ncol,
+                marks,
+            })
+        }
+        ValidatedChartSpec::GroupedBars(gb) => {
+            let series = bind_bar_series(
+                &gb.series,
+                theme_id,
+                &theme.colors,
+                spec_path.field("series"),
+            )?;
+            let marks =
+                bind_chart_marks(&gb.marks, theme_id, &theme.colors, spec_path.field("marks"))?;
+            ChartRenderSpec::GroupedBars(GroupedBarsInput {
+                categories: gb.categories.clone(),
+                series,
+                axis_label: gb.axis_label.clone(),
+                value_fmt: gb.value_fmt.clone(),
+                y_lim: gb.y_lim,
+                show_values: gb.show_values,
+                legend_loc: gb.legend_loc,
+                legend_ncol: gb.legend_ncol,
+                marks,
+            })
+        }
+        ValidatedChartSpec::MultiScenarioLines(msl) => {
+            let series_path = spec_path.field("series");
+            let mut series = Vec::with_capacity(msl.series.len());
+            for (idx, s) in msl.series.iter().enumerate() {
+                let s_path = series_path.index(idx);
+                let color = resolve_optional_color(
+                    s.color.as_ref(),
+                    theme_id,
+                    &theme.colors,
+                    s_path.field("color"),
+                )?;
+                series.push(LineSeriesInput {
+                    name: s.name.clone(),
+                    values: s.values.clone(),
+                    color,
+                    line_style: s.line_style,
+                    marker: s.marker,
+                });
+            }
+            let marks = bind_chart_marks(
+                &msl.marks,
+                theme_id,
+                &theme.colors,
+                spec_path.field("marks"),
+            )?;
+            ChartRenderSpec::MultiScenarioLines(MultiScenarioLinesInput {
+                categories: msl.categories.clone(),
+                series,
+                forecast_start: msl.forecast_start,
+                axis_label: msl.axis_label.clone(),
+                value_fmt: msl.value_fmt.clone(),
+                y_lim: msl.y_lim,
+                domain_mode: msl.domain_mode,
+                end_labels: msl.end_labels,
+                legend_loc: msl.legend_loc,
+                legend_ncol: msl.legend_ncol,
+                marks,
+            })
+        }
+        ValidatedChartSpec::VarianceBridge(vb) => {
+            let total_color = resolve_optional_color(
+                vb.total_color.as_ref(),
+                theme_id,
+                &theme.colors,
+                spec_path.field("totalColor"),
+            )?;
+            let positive_color = resolve_optional_color(
+                vb.positive_color.as_ref(),
+                theme_id,
+                &theme.colors,
+                spec_path.field("positiveColor"),
+            )?;
+            let negative_color = resolve_optional_color(
+                vb.negative_color.as_ref(),
+                theme_id,
+                &theme.colors,
+                spec_path.field("negativeColor"),
+            )?;
+            let steps = vb
+                .steps
+                .iter()
+                .map(|step| VarianceBridgeStepInput {
+                    label: step.label.clone(),
+                    kind: step.kind,
+                    value: step.value,
+                })
+                .collect();
+            let marks =
+                bind_chart_marks(&vb.marks, theme_id, &theme.colors, spec_path.field("marks"))?;
+            ChartRenderSpec::VarianceBridge(VarianceBridgeInput {
+                steps,
+                total_color,
+                positive_color,
+                negative_color,
+                total_label: vb.total_label.clone(),
+                positive_label: vb.positive_label.clone(),
+                negative_label: vb.negative_label.clone(),
+                axis_label: vb.axis_label.clone(),
+                value_fmt: vb.value_fmt.clone(),
+                y_lim: vb.y_lim,
+                show_values: vb.show_values,
+                legend_loc: vb.legend_loc,
+                legend_ncol: vb.legend_ncol,
+                marks,
+            })
+        }
+    };
+
+    Ok(BoundChart {
+        theme: Arc::clone(chart_theme),
+        spec,
+    })
+}
+
+fn bind_bar_series(
+    series: &[ValidatedBarSeries],
+    theme_id: &ThemeId,
+    colors: &IndexMap<ColorId, Rgba>,
+    series_path: PathNode<'_>,
+) -> Result<Vec<BarSeriesInput>, F10Error> {
+    let mut out = Vec::with_capacity(series.len());
+    for (idx, s) in series.iter().enumerate() {
+        let s_path = series_path.index(idx);
+        let color =
+            resolve_optional_color(s.color.as_ref(), theme_id, colors, s_path.field("color"))?;
+        out.push(BarSeriesInput {
+            name: s.name.clone(),
+            values: s.values.clone(),
+            color,
+        });
+    }
+    Ok(out)
+}
+
+fn bind_chart_marks(
+    marks: &[ValidatedChartMark],
+    theme_id: &ThemeId,
+    colors: &IndexMap<ColorId, Rgba>,
+    marks_path: PathNode<'_>,
+) -> Result<Vec<ChartMark>, F10Error> {
+    let mut out = Vec::with_capacity(marks.len());
+    for (idx, mark) in marks.iter().enumerate() {
+        let mark_path = marks_path.index(idx);
+        match mark {
+            ValidatedChartMark::ReferenceLine(rl) => {
+                let color = resolve_optional_color(
+                    rl.color.as_ref(),
+                    theme_id,
+                    colors,
+                    mark_path.field("color"),
+                )?;
+                out.push(ChartMark::ReferenceLine(ReferenceLineMark {
+                    value: rl.value,
+                    label: rl.label.clone(),
+                    color,
+                    line_style: rl.line_style,
+                }));
+            }
+            ValidatedChartMark::Callout(co) => {
+                let color = resolve_optional_color(
+                    co.color.as_ref(),
+                    theme_id,
+                    colors,
+                    mark_path.field("color"),
+                )?;
+                out.push(ChartMark::Callout(CalloutMark {
+                    category_index: co.category_index,
+                    value: co.value,
+                    text: co.text.clone(),
+                    color,
+                }));
+            }
+        }
+    }
+    Ok(out)
+}

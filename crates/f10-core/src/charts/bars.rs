@@ -193,32 +193,6 @@ pub(crate) fn compute_bar_label_headroom(
     Ok(extra)
 }
 
-/// Validates an optional text label against control characters (checked first) and blank text.
-pub(crate) fn validate_optional_text_label(
-    field: &'static str,
-    label: Option<&str>,
-) -> Result<(), ChartError> {
-    let Some(text) = label else {
-        return Ok(());
-    };
-    if let Some(ctrl) = text.chars().find(|ch| ch.is_control()) {
-        return Err(ChartError::InvalidInput {
-            field,
-            message: format!(
-                "contains forbidden control character U+{:04X}",
-                u32::from(ctrl)
-            ),
-        });
-    }
-    if text.trim().is_empty() {
-        return Err(ChartError::InvalidInput {
-            field,
-            message: format!("{field} must not be blank"),
-        });
-    }
-    Ok(())
-}
-
 /// Pre-measurement input describing one direct bar label's text, side, and font weight.
 pub(crate) struct PremeasureLabelEntry {
     pub(crate) text: String,

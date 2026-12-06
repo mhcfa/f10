@@ -336,6 +336,56 @@ impl BandScale {
     }
 }
 
+/// Validates a required chart text field against control characters (checked first) and blank text.
+pub(crate) fn validate_chart_text(
+    field: &'static str,
+    subject: &str,
+    text: &str,
+) -> Result<(), ChartError> {
+    if let Some(ctrl) = text.chars().find(|ch| ch.is_control()) {
+        return Err(ChartError::InvalidInput {
+            field,
+            message: format!(
+                "{subject} contains forbidden control character U+{:04X}",
+                u32::from(ctrl)
+            ),
+        });
+    }
+    if text.trim().is_empty() {
+        return Err(ChartError::InvalidInput {
+            field,
+            message: format!("{subject} must not be blank"),
+        });
+    }
+    Ok(())
+}
+
+/// Validates an optional top-level chart text label against control characters (checked first) and blank text.
+pub(crate) fn validate_optional_chart_text(
+    field: &'static str,
+    label: Option<&str>,
+) -> Result<(), ChartError> {
+    let Some(text) = label else {
+        return Ok(());
+    };
+    if let Some(ctrl) = text.chars().find(|ch| ch.is_control()) {
+        return Err(ChartError::InvalidInput {
+            field,
+            message: format!(
+                "contains forbidden control character U+{:04X}",
+                u32::from(ctrl)
+            ),
+        });
+    }
+    if text.trim().is_empty() {
+        return Err(ChartError::InvalidInput {
+            field,
+            message: format!("{field} must not be blank"),
+        });
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_categories(categories: &[String]) -> Result<(), ChartError> {
     if categories.is_empty() {
         return Err(ChartError::InvalidInput {
@@ -344,42 +394,13 @@ pub(crate) fn validate_categories(categories: &[String]) -> Result<(), ChartErro
         });
     }
     for (idx, cat) in categories.iter().enumerate() {
-        if let Some(ctrl) = cat.chars().find(|ch| ch.is_control()) {
-            return Err(ChartError::InvalidInput {
-                field: "categories",
-                message: format!(
-                    "categories[{idx}] contains forbidden control character U+{:04X}",
-                    u32::from(ctrl)
-                ),
-            });
-        }
-        if cat.trim().is_empty() {
-            return Err(ChartError::InvalidInput {
-                field: "categories",
-                message: format!("categories[{idx}] must not be blank"),
-            });
-        }
+        validate_chart_text("categories", &format!("categories[{idx}]"), cat)?;
     }
     Ok(())
 }
 
 pub(crate) fn validate_series_name(name: &str, idx: usize) -> Result<(), ChartError> {
-    if let Some(ctrl) = name.chars().find(|ch| ch.is_control()) {
-        return Err(ChartError::InvalidInput {
-            field: "series",
-            message: format!(
-                "series[{idx}].name contains forbidden control character U+{:04X}",
-                u32::from(ctrl)
-            ),
-        });
-    }
-    if name.trim().is_empty() {
-        return Err(ChartError::InvalidInput {
-            field: "series",
-            message: format!("series[{idx}].name must not be blank"),
-        });
-    }
-    Ok(())
+    validate_chart_text("series", &format!("series[{idx}].name"), name)
 }
 
 pub(crate) fn normalize_f64_zero(value: f64) -> f64 {

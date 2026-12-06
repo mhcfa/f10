@@ -205,12 +205,8 @@ fn extract_clipped_bar_rects(
                     stroke,
                 } = child
                 {
-                    assert_eq!(
-                        *radius,
-                        Pt::ZERO,
-                        "timelineBars bars must be crisp-cornered"
-                    );
-                    assert!(stroke.is_none(), "timelineBars bars must not be stroked");
+                    assert_eq!(*radius, Pt::ZERO, "bar rects must be crisp-cornered");
+                    assert!(stroke.is_none(), "bar rects must not be stroked");
                     out.push((*bar_rect, *fill));
                 }
             }

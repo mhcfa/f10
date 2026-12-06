@@ -1,5 +1,6 @@
 //! Pass 2 bind & hydrate output: theme-free, token-free, font-validated IR.
 
+mod chart;
 mod hydrate;
 pub(crate) mod table;
 

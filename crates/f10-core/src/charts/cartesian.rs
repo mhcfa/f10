@@ -5,6 +5,7 @@ use std::num::NonZeroUsize;
 use crate::charts::scales::{
     BandScale, LinearScale, NiceLinearDomain, compute_explicit_linear_ticks,
     compute_nice_linear_domain, format_ticks, normalize_f64_zero, validate_categories,
+    validate_chart_text, validate_optional_chart_text,
 };
 use crate::charts::scene::{
     ChartClipState, ChartDiagnostic, ChartError, ChartMarkerShape, ChartOutput, ChartPrimitive,
@@ -850,50 +851,14 @@ fn validate_frame_spec(spec: &CartesianFrameSpec) -> Result<(), ChartError> {
             kind: GeometryErrorKind::Negative,
         }));
     }
-    if let Some(forecast_start) = spec.forecast_start
-        && forecast_start >= spec.categories.len()
-    {
-        return Err(ChartError::InvalidInput {
-            field: "forecast_start",
-            message: format!(
-                "index {forecast_start} out of range for {} categories",
-                spec.categories.len()
-            ),
-        });
-    }
-    if let Some(axis_label) = &spec.axis_label {
-        if let Some(ctrl) = axis_label.chars().find(|ch| ch.is_control()) {
-            return Err(ChartError::InvalidInput {
-                field: "axis_label",
-                message: format!(
-                    "contains forbidden control character U+{:04X}",
-                    u32::from(ctrl)
-                ),
-            });
-        }
-        if axis_label.trim().is_empty() {
-            return Err(ChartError::InvalidInput {
-                field: "axis_label",
-                message: "axis_label must not be blank".to_owned(),
-            });
-        }
-    }
+    validate_forecast_start(spec.forecast_start, spec.categories.len())?;
+    validate_optional_chart_text("axis_label", spec.axis_label.as_deref())?;
     for (idx, entry) in spec.legend_entries.iter().enumerate() {
-        if let Some(ctrl) = entry.label.chars().find(|ch| ch.is_control()) {
-            return Err(ChartError::InvalidInput {
-                field: "legend_entries",
-                message: format!(
-                    "legend_entries[{idx}].label contains forbidden control character U+{:04X}",
-                    u32::from(ctrl)
-                ),
-            });
-        }
-        if entry.label.trim().is_empty() {
-            return Err(ChartError::InvalidInput {
-                field: "legend_entries",
-                message: format!("legend_entries[{idx}].label must not be blank"),
-            });
-        }
+        validate_chart_text(
+            "legend_entries",
+            &format!("legend_entries[{idx}].label"),
+            &entry.label,
+        )?;
     }
     Ok(())
 }

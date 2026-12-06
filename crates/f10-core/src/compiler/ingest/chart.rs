@@ -517,34 +517,23 @@ fn validate_timeline_bars(
     )?;
     let mark_values = collect_validated_mark_values(&marks);
 
-    let y_lim = match spec.y_lim {
-        Some(lim) => Some(validate_explicit_ylim(
-            lim,
-            &values,
-            ValueDomainMode::ZeroAnchored,
-            value_fmt.as_ref(),
-            spec_path,
-        )?),
-        None => {
-            let headroom = if spec.show_values {
-                ValueLabelHeadroom::Enabled
-            } else {
-                ValueLabelHeadroom::Disabled
-            };
-            validate_zero_anchored_auto_domain(
-                AutoDomainInputs {
-                    domain_values: &values,
-                    mark_values: &mark_values,
-                    value_fmt: value_fmt.as_ref(),
-                    data_path: &values_path,
-                    spec_path,
-                },
-                headroom,
-                "values",
-            )?;
-            None
-        }
+    let headroom = if spec.show_values {
+        ValueLabelHeadroom::Enabled
+    } else {
+        ValueLabelHeadroom::Disabled
     };
+    let y_lim = validate_zero_anchored_bar_limits(
+        spec.y_lim,
+        AutoDomainInputs {
+            domain_values: &values,
+            mark_values: &mark_values,
+            value_fmt: value_fmt.as_ref(),
+            data_path: &values_path,
+            spec_path,
+        },
+        headroom,
+        "values",
+    )?;
 
     let legend_ncol = validate_legend_ncol(spec.legend_ncol, spec_path)?;
 
@@ -685,34 +674,23 @@ fn validate_stacked_timeline_bars(
     )?;
     let mark_values = collect_validated_mark_values(&marks);
 
-    let y_lim = match spec.y_lim {
-        Some(lim) => Some(validate_explicit_ylim(
-            lim,
-            &domain_values,
-            ValueDomainMode::ZeroAnchored,
-            value_fmt.as_ref(),
-            spec_path,
-        )?),
-        None => {
-            let headroom = if spec.show_totals {
-                ValueLabelHeadroom::Enabled
-            } else {
-                ValueLabelHeadroom::Disabled
-            };
-            validate_zero_anchored_auto_domain(
-                AutoDomainInputs {
-                    domain_values: &domain_values,
-                    mark_values: &mark_values,
-                    value_fmt: value_fmt.as_ref(),
-                    data_path: &series_path,
-                    spec_path,
-                },
-                headroom,
-                "series",
-            )?;
-            None
-        }
+    let headroom = if spec.show_totals {
+        ValueLabelHeadroom::Enabled
+    } else {
+        ValueLabelHeadroom::Disabled
     };
+    let y_lim = validate_zero_anchored_bar_limits(
+        spec.y_lim,
+        AutoDomainInputs {
+            domain_values: &domain_values,
+            mark_values: &mark_values,
+            value_fmt: value_fmt.as_ref(),
+            data_path: &series_path,
+            spec_path,
+        },
+        headroom,
+        "series",
+    )?;
 
     let legend_ncol = validate_legend_ncol(spec.legend_ncol, spec_path)?;
 
@@ -793,34 +771,23 @@ fn validate_grouped_bars(
     )?;
     let mark_values = collect_validated_mark_values(&marks);
 
-    let y_lim = match spec.y_lim {
-        Some(lim) => Some(validate_explicit_ylim(
-            lim,
-            &domain_values,
-            ValueDomainMode::ZeroAnchored,
-            value_fmt.as_ref(),
-            spec_path,
-        )?),
-        None => {
-            let headroom = if spec.show_values {
-                ValueLabelHeadroom::Enabled
-            } else {
-                ValueLabelHeadroom::Disabled
-            };
-            validate_zero_anchored_auto_domain(
-                AutoDomainInputs {
-                    domain_values: &domain_values,
-                    mark_values: &mark_values,
-                    value_fmt: value_fmt.as_ref(),
-                    data_path: &series_path,
-                    spec_path,
-                },
-                headroom,
-                "series",
-            )?;
-            None
-        }
+    let headroom = if spec.show_values {
+        ValueLabelHeadroom::Enabled
+    } else {
+        ValueLabelHeadroom::Disabled
     };
+    let y_lim = validate_zero_anchored_bar_limits(
+        spec.y_lim,
+        AutoDomainInputs {
+            domain_values: &domain_values,
+            mark_values: &mark_values,
+            value_fmt: value_fmt.as_ref(),
+            data_path: &series_path,
+            spec_path,
+        },
+        headroom,
+        "series",
+    )?;
 
     let legend_ncol = validate_legend_ncol(spec.legend_ncol, spec_path)?;
 
@@ -1089,34 +1056,23 @@ fn validate_variance_bridge(
     )?;
     let mark_values = collect_validated_mark_values(&marks);
 
-    let y_lim = match spec.y_lim {
-        Some(lim) => Some(validate_explicit_ylim(
-            lim,
-            &domain_values,
-            ValueDomainMode::ZeroAnchored,
-            value_fmt.as_ref(),
-            spec_path,
-        )?),
-        None => {
-            let headroom = if spec.show_values {
-                ValueLabelHeadroom::Enabled
-            } else {
-                ValueLabelHeadroom::Disabled
-            };
-            validate_zero_anchored_auto_domain(
-                AutoDomainInputs {
-                    domain_values: &domain_values,
-                    mark_values: &mark_values,
-                    value_fmt: value_fmt.as_ref(),
-                    data_path: &steps_path,
-                    spec_path,
-                },
-                headroom,
-                "steps",
-            )?;
-            None
-        }
+    let headroom = if spec.show_values {
+        ValueLabelHeadroom::Enabled
+    } else {
+        ValueLabelHeadroom::Disabled
     };
+    let y_lim = validate_zero_anchored_bar_limits(
+        spec.y_lim,
+        AutoDomainInputs {
+            domain_values: &domain_values,
+            mark_values: &mark_values,
+            value_fmt: value_fmt.as_ref(),
+            data_path: &steps_path,
+            spec_path,
+        },
+        headroom,
+        "steps",
+    )?;
 
     let legend_ncol = validate_legend_ncol(spec.legend_ncol, spec_path)?;
 
@@ -1321,21 +1277,36 @@ struct AutoDomainInputs<'a> {
     spec_path: &'a str,
 }
 
-fn validate_zero_anchored_auto_domain(
+fn validate_zero_anchored_bar_limits(
+    explicit_lim: Option<AxisLimitsSpec>,
     inputs: AutoDomainInputs<'_>,
     headroom: ValueLabelHeadroom,
     data_field: &'static str,
-) -> Result<(), F10Error> {
-    let headroom_extra = compute_bar_label_headroom(inputs.domain_values, headroom, data_field)
-        .map_err(|err| F10Error::InvalidChart {
-            ast_path: inputs.data_path.to_owned(),
-            reason: err.to_string(),
-        })?;
-    validate_auto_domain_with_mark_attribution(
-        inputs,
-        &headroom_extra,
-        ValueDomainMode::ZeroAnchored,
-    )
+) -> Result<Option<(f64, f64)>, F10Error> {
+    match explicit_lim {
+        Some(lim) => Ok(Some(validate_explicit_ylim(
+            lim,
+            inputs.domain_values,
+            ValueDomainMode::ZeroAnchored,
+            inputs.value_fmt,
+            inputs.spec_path,
+        )?)),
+        None => {
+            let headroom_extra =
+                compute_bar_label_headroom(inputs.domain_values, headroom, data_field).map_err(
+                    |err| F10Error::InvalidChart {
+                        ast_path: inputs.data_path.to_owned(),
+                        reason: err.to_string(),
+                    },
+                )?;
+            validate_auto_domain_with_mark_attribution(
+                inputs,
+                &headroom_extra,
+                ValueDomainMode::ZeroAnchored,
+            )?;
+            Ok(None)
+        }
+    }
 }
 
 fn validate_auto_domain_with_mark_attribution(

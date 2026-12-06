@@ -932,23 +932,83 @@ export function normalizeLineSeries(
   });
 }
 
-function normalizeChartMarks(
-  marks: readonly ChartMarkSpec[],
-  marksPath: string,
+function normalizeDenseObjectArray<T>(
+  items: readonly T[],
+  arrayPath: string,
   seen: Set<object>,
-): readonly ChartMarkSpec[] {
-  assertArrayInput(marks, marksPath);
-  return withCycleGuard(marks, marksPath, seen, () =>
-    mapDense(marks, (mark, idx) => {
-      const markPath = `${marksPath}[${idx}]`;
-      if (mark === undefined) {
-        throw new F10Error("INVALID_VALUE", `invalid value at \`${markPath}\`: expected object`, {
-          astPath: markPath,
+  normalizeItem: (item: T, itemPath: string, seen: Set<object>) => T,
+): readonly T[] {
+  assertArrayInput(items, arrayPath);
+  return withCycleGuard(items, arrayPath, seen, () =>
+    mapDense(items, (entry, idx) => {
+      const entryPath = `${arrayPath}[${idx}]`;
+      if (entry === undefined) {
+        throw new F10Error("INVALID_VALUE", `invalid value at \`${entryPath}\`: expected object`, {
+          astPath: entryPath,
         });
       }
-      return normalizeChartMark(mark, markPath, seen);
+      return normalizeItem(entry, entryPath, seen);
     }),
   );
+}
+
+function normalizeCategoriesArray(
+  categories: readonly string[],
+  astPath: string,
+  seen: Set<object>,
+): readonly string[] {
+  const categoriesPath = joinAstPath(astPath, "categories");
+  assertArrayInput(categories, categoriesPath);
+  return withCycleGuard(categories, categoriesPath, seen, () => [...categories]);
+}
+
+function assignChartAxisAndYLim<TLimits>(
+  out: { axisLabel?: string; valueFmt?: string; yLim?: AxisLimitsSpec },
+  spec: {
+    readonly axisLabel?: string;
+    readonly valueFmt?: string;
+    readonly yLim?: TLimits;
+  },
+  astPath: string,
+  seen: Set<object>,
+  normalizeYLim: AxisLimitsNormalizer<TLimits>,
+): void {
+  if (spec.axisLabel !== undefined) out.axisLabel = spec.axisLabel;
+  if (spec.valueFmt !== undefined) out.valueFmt = spec.valueFmt;
+  if (spec.yLim !== undefined) {
+    out.yLim = normalizeYLim(spec.yLim, joinAstPath(astPath, "yLim"), seen);
+  }
+}
+
+function assignChartLegendAndMarks(
+  out: {
+    legendLoc?: ChartLegendLoc;
+    legendNcol?: number;
+    marks?: readonly ChartMarkSpec[];
+  },
+  spec: {
+    readonly legendLoc?: ChartLegendLoc;
+    readonly legendNcol?: number;
+    readonly marks?: readonly ChartMarkSpec[];
+  },
+  astPath: string,
+  seen: Set<object>,
+): void {
+  if (spec.legendLoc !== undefined) out.legendLoc = spec.legendLoc;
+  if (spec.legendNcol !== undefined) {
+    out.legendNcol = normalizeFiniteNumber(spec.legendNcol, joinAstPath(astPath, "legendNcol"));
+  }
+  if (spec.marks !== undefined) {
+    const marks = normalizeDenseObjectArray(
+      spec.marks,
+      joinAstPath(astPath, "marks"),
+      seen,
+      normalizeChartMark,
+    );
+    if (marks.length > 0) {
+      out.marks = marks;
+    }
+  }
 }
 
 export function normalizeTimelineBarsFields<TLimits>(
@@ -958,11 +1018,7 @@ export function normalizeTimelineBarsFields<TLimits>(
   normalizeYLim: AxisLimitsNormalizer<TLimits>,
 ): TimelineBarsSpec {
   return withObjectCycleGuard(spec, astPath, seen, () => {
-    const categoriesPath = joinAstPath(astPath, "categories");
-    assertArrayInput(spec.categories, categoriesPath);
-    const categories = withCycleGuard(spec.categories, categoriesPath, seen, () => [
-      ...spec.categories,
-    ]);
+    const categories = normalizeCategoriesArray(spec.categories, astPath, seen);
 
     const valuesPath = joinAstPath(astPath, "values");
     assertArrayInput(spec.values, valuesPath);
@@ -1002,22 +1058,9 @@ export function normalizeTimelineBarsFields<TLimits>(
     if (spec.forecastColor !== undefined) out.forecastColor = spec.forecastColor;
     if (spec.actualLabel !== undefined) out.actualLabel = spec.actualLabel;
     if (spec.forecastLabel !== undefined) out.forecastLabel = spec.forecastLabel;
-    if (spec.axisLabel !== undefined) out.axisLabel = spec.axisLabel;
-    if (spec.valueFmt !== undefined) out.valueFmt = spec.valueFmt;
-    if (spec.yLim !== undefined) {
-      out.yLim = normalizeYLim(spec.yLim, joinAstPath(astPath, "yLim"), seen);
-    }
+    assignChartAxisAndYLim(out, spec, astPath, seen, normalizeYLim);
     if (spec.showValues !== undefined) out.showValues = spec.showValues;
-    if (spec.legendLoc !== undefined) out.legendLoc = spec.legendLoc;
-    if (spec.legendNcol !== undefined) {
-      out.legendNcol = normalizeFiniteNumber(spec.legendNcol, joinAstPath(astPath, "legendNcol"));
-    }
-    if (spec.marks !== undefined) {
-      const marks = normalizeChartMarks(spec.marks, joinAstPath(astPath, "marks"), seen);
-      if (marks.length > 0) {
-        out.marks = marks;
-      }
-    }
+    assignChartLegendAndMarks(out, spec, astPath, seen);
     return out;
   });
 }
@@ -1030,25 +1073,6 @@ export function normalizeTimelineBarsSpec(
   return normalizeTimelineBarsFields(spec, astPath, seen, normalizeAxisLimitsSpec);
 }
 
-function normalizeBarSeriesArray(
-  series: readonly BarSeriesSpec[],
-  seriesPath: string,
-  seen: Set<object>,
-): readonly BarSeriesSpec[] {
-  assertArrayInput(series, seriesPath);
-  return withCycleGuard(series, seriesPath, seen, () =>
-    mapDense(series, (entry, idx) => {
-      const entryPath = `${seriesPath}[${idx}]`;
-      if (entry === undefined) {
-        throw new F10Error("INVALID_VALUE", `invalid value at \`${entryPath}\`: expected object`, {
-          astPath: entryPath,
-        });
-      }
-      return normalizeBarSeries(entry, entryPath, seen);
-    }),
-  );
-}
-
 export function normalizeStackedTimelineBarsFields<TLimits>(
   spec: Omit<StackedTimelineBarsSpec, "type" | "yLim"> & { readonly yLim?: TLimits },
   astPath: string,
@@ -1056,13 +1080,13 @@ export function normalizeStackedTimelineBarsFields<TLimits>(
   normalizeYLim: AxisLimitsNormalizer<TLimits>,
 ): StackedTimelineBarsSpec {
   return withObjectCycleGuard(spec, astPath, seen, () => {
-    const categoriesPath = joinAstPath(astPath, "categories");
-    assertArrayInput(spec.categories, categoriesPath);
-    const categories = withCycleGuard(spec.categories, categoriesPath, seen, () => [
-      ...spec.categories,
-    ]);
-
-    const series = normalizeBarSeriesArray(spec.series, joinAstPath(astPath, "series"), seen);
+    const categories = normalizeCategoriesArray(spec.categories, astPath, seen);
+    const series = normalizeDenseObjectArray(
+      spec.series,
+      joinAstPath(astPath, "series"),
+      seen,
+      normalizeBarSeries,
+    );
 
     const out: {
       type: "stackedTimelineBars";
@@ -1088,22 +1112,9 @@ export function normalizeStackedTimelineBarsFields<TLimits>(
         joinAstPath(astPath, "forecastStart"),
       );
     }
-    if (spec.axisLabel !== undefined) out.axisLabel = spec.axisLabel;
-    if (spec.valueFmt !== undefined) out.valueFmt = spec.valueFmt;
-    if (spec.yLim !== undefined) {
-      out.yLim = normalizeYLim(spec.yLim, joinAstPath(astPath, "yLim"), seen);
-    }
+    assignChartAxisAndYLim(out, spec, astPath, seen, normalizeYLim);
     if (spec.showTotals !== undefined) out.showTotals = spec.showTotals;
-    if (spec.legendLoc !== undefined) out.legendLoc = spec.legendLoc;
-    if (spec.legendNcol !== undefined) {
-      out.legendNcol = normalizeFiniteNumber(spec.legendNcol, joinAstPath(astPath, "legendNcol"));
-    }
-    if (spec.marks !== undefined) {
-      const marks = normalizeChartMarks(spec.marks, joinAstPath(astPath, "marks"), seen);
-      if (marks.length > 0) {
-        out.marks = marks;
-      }
-    }
+    assignChartLegendAndMarks(out, spec, astPath, seen);
     return out;
   });
 }
@@ -1123,13 +1134,13 @@ export function normalizeGroupedBarsFields<TLimits>(
   normalizeYLim: AxisLimitsNormalizer<TLimits>,
 ): GroupedBarsSpec {
   return withObjectCycleGuard(spec, astPath, seen, () => {
-    const categoriesPath = joinAstPath(astPath, "categories");
-    assertArrayInput(spec.categories, categoriesPath);
-    const categories = withCycleGuard(spec.categories, categoriesPath, seen, () => [
-      ...spec.categories,
-    ]);
-
-    const series = normalizeBarSeriesArray(spec.series, joinAstPath(astPath, "series"), seen);
+    const categories = normalizeCategoriesArray(spec.categories, astPath, seen);
+    const series = normalizeDenseObjectArray(
+      spec.series,
+      joinAstPath(astPath, "series"),
+      seen,
+      normalizeBarSeries,
+    );
 
     const out: {
       type: "groupedBars";
@@ -1148,22 +1159,9 @@ export function normalizeGroupedBarsFields<TLimits>(
       series,
     };
 
-    if (spec.axisLabel !== undefined) out.axisLabel = spec.axisLabel;
-    if (spec.valueFmt !== undefined) out.valueFmt = spec.valueFmt;
-    if (spec.yLim !== undefined) {
-      out.yLim = normalizeYLim(spec.yLim, joinAstPath(astPath, "yLim"), seen);
-    }
+    assignChartAxisAndYLim(out, spec, astPath, seen, normalizeYLim);
     if (spec.showValues !== undefined) out.showValues = spec.showValues;
-    if (spec.legendLoc !== undefined) out.legendLoc = spec.legendLoc;
-    if (spec.legendNcol !== undefined) {
-      out.legendNcol = normalizeFiniteNumber(spec.legendNcol, joinAstPath(astPath, "legendNcol"));
-    }
-    if (spec.marks !== undefined) {
-      const marks = normalizeChartMarks(spec.marks, joinAstPath(astPath, "marks"), seen);
-      if (marks.length > 0) {
-        out.marks = marks;
-      }
-    }
+    assignChartLegendAndMarks(out, spec, astPath, seen);
     return out;
   });
 }
@@ -1183,26 +1181,12 @@ export function normalizeMultiScenarioLinesFields<TLimits>(
   normalizeYLim: AxisLimitsNormalizer<TLimits>,
 ): MultiScenarioLinesSpec {
   return withObjectCycleGuard(spec, astPath, seen, () => {
-    const categoriesPath = joinAstPath(astPath, "categories");
-    assertArrayInput(spec.categories, categoriesPath);
-    const categories = withCycleGuard(spec.categories, categoriesPath, seen, () => [
-      ...spec.categories,
-    ]);
-
-    const seriesPath = joinAstPath(astPath, "series");
-    assertArrayInput(spec.series, seriesPath);
-    const series = withCycleGuard(spec.series, seriesPath, seen, () =>
-      mapDense(spec.series, (entry, idx) => {
-        const entryPath = `${seriesPath}[${idx}]`;
-        if (entry === undefined) {
-          throw new F10Error(
-            "INVALID_VALUE",
-            `invalid value at \`${entryPath}\`: expected object`,
-            { astPath: entryPath },
-          );
-        }
-        return normalizeLineSeries(entry, entryPath, seen);
-      }),
+    const categories = normalizeCategoriesArray(spec.categories, astPath, seen);
+    const series = normalizeDenseObjectArray(
+      spec.series,
+      joinAstPath(astPath, "series"),
+      seen,
+      normalizeLineSeries,
     );
 
     const out: {
@@ -1230,23 +1214,10 @@ export function normalizeMultiScenarioLinesFields<TLimits>(
         joinAstPath(astPath, "forecastStart"),
       );
     }
-    if (spec.axisLabel !== undefined) out.axisLabel = spec.axisLabel;
-    if (spec.valueFmt !== undefined) out.valueFmt = spec.valueFmt;
-    if (spec.yLim !== undefined) {
-      out.yLim = normalizeYLim(spec.yLim, joinAstPath(astPath, "yLim"), seen);
-    }
+    assignChartAxisAndYLim(out, spec, astPath, seen, normalizeYLim);
     if (spec.domainMode !== undefined) out.domainMode = spec.domainMode;
     if (spec.endLabels !== undefined) out.endLabels = spec.endLabels;
-    if (spec.legendLoc !== undefined) out.legendLoc = spec.legendLoc;
-    if (spec.legendNcol !== undefined) {
-      out.legendNcol = normalizeFiniteNumber(spec.legendNcol, joinAstPath(astPath, "legendNcol"));
-    }
-    if (spec.marks !== undefined) {
-      const marks = normalizeChartMarks(spec.marks, joinAstPath(astPath, "marks"), seen);
-      if (marks.length > 0) {
-        out.marks = marks;
-      }
-    }
+    assignChartLegendAndMarks(out, spec, astPath, seen);
     return out;
   });
 }
@@ -1278,20 +1249,11 @@ export function normalizeVarianceBridgeFields<TLimits>(
   normalizeYLim: AxisLimitsNormalizer<TLimits>,
 ): VarianceBridgeSpec {
   return withObjectCycleGuard(spec, astPath, seen, () => {
-    const stepsPath = joinAstPath(astPath, "steps");
-    assertArrayInput(spec.steps, stepsPath);
-    const steps = withCycleGuard(spec.steps, stepsPath, seen, () =>
-      mapDense(spec.steps, (entry, idx) => {
-        const entryPath = `${stepsPath}[${idx}]`;
-        if (entry === undefined) {
-          throw new F10Error(
-            "INVALID_VALUE",
-            `invalid value at \`${entryPath}\`: expected object`,
-            { astPath: entryPath },
-          );
-        }
-        return normalizeVarianceBridgeStep(entry, entryPath, seen);
-      }),
+    const steps = normalizeDenseObjectArray(
+      spec.steps,
+      joinAstPath(astPath, "steps"),
+      seen,
+      normalizeVarianceBridgeStep,
     );
 
     const out: {
@@ -1321,22 +1283,9 @@ export function normalizeVarianceBridgeFields<TLimits>(
     if (spec.totalLabel !== undefined) out.totalLabel = spec.totalLabel;
     if (spec.positiveLabel !== undefined) out.positiveLabel = spec.positiveLabel;
     if (spec.negativeLabel !== undefined) out.negativeLabel = spec.negativeLabel;
-    if (spec.axisLabel !== undefined) out.axisLabel = spec.axisLabel;
-    if (spec.valueFmt !== undefined) out.valueFmt = spec.valueFmt;
-    if (spec.yLim !== undefined) {
-      out.yLim = normalizeYLim(spec.yLim, joinAstPath(astPath, "yLim"), seen);
-    }
+    assignChartAxisAndYLim(out, spec, astPath, seen, normalizeYLim);
     if (spec.showValues !== undefined) out.showValues = spec.showValues;
-    if (spec.legendLoc !== undefined) out.legendLoc = spec.legendLoc;
-    if (spec.legendNcol !== undefined) {
-      out.legendNcol = normalizeFiniteNumber(spec.legendNcol, joinAstPath(astPath, "legendNcol"));
-    }
-    if (spec.marks !== undefined) {
-      const marks = normalizeChartMarks(spec.marks, joinAstPath(astPath, "marks"), seen);
-      if (marks.length > 0) {
-        out.marks = marks;
-      }
-    }
+    assignChartLegendAndMarks(out, spec, astPath, seen);
     return out;
   });
 }
