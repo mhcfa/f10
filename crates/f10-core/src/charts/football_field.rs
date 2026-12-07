@@ -14,9 +14,9 @@ use crate::charts::cartesian::{
 };
 use crate::charts::marks::{
     Aabb, AxisLimitKind, ChartMark, PresetLegendDefault, Segment2D, SeriesObstacles,
-    collect_hard_obstacles, collect_mark_domain_values, compute_hard_overlap_area,
-    finalize_overlay_marks_and_collisions, ref_line_stroke_width_pt, resolve_chart_legend,
-    validate_marks,
+    apply_growth_arrow_frame_pads, collect_hard_obstacles, collect_mark_domain_values,
+    compute_hard_overlap_area, finalize_overlay_marks_and_collisions, ref_line_stroke_width_pt,
+    resolve_chart_legend, validate_marks,
 };
 use crate::charts::scales::{
     normalize_f64_zero, validate_chart_text, validate_optional_chart_text,
@@ -718,7 +718,10 @@ fn emit_endpoint_labels(
                     in_range_ref_xs.push(f64::from(ctx.value_scale.map(val)?.get()));
                 }
             }
-            ChartMark::Band(_) | ChartMark::PointMarker(_) | ChartMark::Callout(_) => {}
+            ChartMark::Band(_)
+            | ChartMark::PointMarker(_)
+            | ChartMark::Callout(_)
+            | ChartMark::GrowthArrow(_) => {}
         }
     }
     let scoring = EndpointScoringContext {
@@ -945,7 +948,7 @@ pub fn render_football_field(
         left_pad,
         right_pad,
         labels: premeasured_labels,
-        missing_glyphs: premeasured_missing_glyphs,
+        missing_glyphs: mut premeasured_missing_glyphs,
     } = if spec.show_values {
         premeasure_horizontal_bar_labels(
             spec.x_lim,
@@ -1002,7 +1005,7 @@ pub fn render_football_field(
     );
     let domain_mode = spec.domain_mode.unwrap_or(ValueDomainMode::AutoFit);
 
-    let frame_spec = CartesianFrameSpec {
+    let mut frame_spec = CartesianFrameSpec {
         orientation: ChartOrientation::Horizontal,
         categories,
         domain_values,
@@ -1022,6 +1025,14 @@ pub fn render_football_field(
         right_pad,
         left_pad,
     };
+    apply_growth_arrow_frame_pads(
+        &mut frame_spec,
+        &spec.marks,
+        resolved_vp,
+        theme,
+        fonts,
+        &mut premeasured_missing_glyphs,
+    )?;
 
     render_cartesian_frame_with_premeasured(
         &frame_spec,

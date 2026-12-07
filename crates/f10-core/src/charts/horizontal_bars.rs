@@ -13,8 +13,9 @@ use crate::charts::cartesian::{
     ValueDomainMode, render_cartesian_frame_with_premeasured, validate_optional_category_index,
 };
 use crate::charts::marks::{
-    AxisLimitKind, ChartMark, PresetLegendDefault, SeriesObstacles, collect_mark_domain_values,
-    finalize_overlay_marks_and_collisions, resolve_chart_legend, validate_marks,
+    AxisLimitKind, ChartMark, PresetLegendDefault, SeriesObstacles, apply_growth_arrow_frame_pads,
+    collect_mark_domain_values, finalize_overlay_marks_and_collisions, resolve_chart_legend,
+    validate_marks,
 };
 use crate::charts::scales::{validate_categories, validate_optional_chart_text};
 use crate::charts::scene::{ChartClipState, ChartError, ChartOutput, ChartViewport};
@@ -78,7 +79,7 @@ pub fn render_horizontal_bars(
         left_pad,
         right_pad,
         labels: premeasured_labels,
-        missing_glyphs: premeasured_missing_glyphs,
+        missing_glyphs: mut premeasured_missing_glyphs,
     } = if spec.show_values {
         premeasure_horizontal_bar_labels(
             spec.x_lim,
@@ -124,7 +125,7 @@ pub fn render_horizontal_bars(
         theme,
     );
 
-    let frame_spec = CartesianFrameSpec {
+    let mut frame_spec = CartesianFrameSpec {
         orientation: ChartOrientation::Horizontal,
         categories: spec.categories.clone(),
         domain_values: normalized_values.clone(),
@@ -144,6 +145,14 @@ pub fn render_horizontal_bars(
         right_pad,
         left_pad,
     };
+    apply_growth_arrow_frame_pads(
+        &mut frame_spec,
+        &spec.marks,
+        resolved_vp,
+        theme,
+        fonts,
+        &mut premeasured_missing_glyphs,
+    )?;
 
     render_cartesian_frame_with_premeasured(
         &frame_spec,

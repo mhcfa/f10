@@ -15,9 +15,9 @@ pub use chart::{
     ChartCompactThresholdsSpec, ChartLegendLoc, ChartMarkSpec, ChartMarkerShape,
     ChartMinPlotSizeSpec, ChartNodeSpec, ChartSpec, ChartThemeSpec, ChartTypographyScaleSpec,
     ChartTypographySpec, EndLabelMode, FootballFieldRangeSpec, FootballFieldSpec, GroupedBarsSpec,
-    GroupedHorizontalBarsSpec, HorizontalBarsSpec, LineSeriesSpec, MarkLabelPlacement,
-    MultiScenarioLinesSpec, PointMarkerMarkSpec, ReferenceLineMarkSpec, SeriesMarker,
-    StackedTimelineBarsSpec, TimelineBarsSpec, ValueDomainMode, VarianceBridgeSpec,
+    GroupedHorizontalBarsSpec, GrowthArrowMarkSpec, HorizontalBarsSpec, LineSeriesSpec,
+    MarkLabelPlacement, MultiScenarioLinesSpec, PointMarkerMarkSpec, ReferenceLineMarkSpec,
+    SeriesMarker, StackedTimelineBarsSpec, TimelineBarsSpec, ValueDomainMode, VarianceBridgeSpec,
     VarianceBridgeStepSpec,
 };
 pub use color::{ColorSpec, FillSpec, GradientPointSpec, GradientStopSpec, Rgba};
@@ -2561,6 +2561,77 @@ mod tests {
                 "categoryIndex": 0,
                 "value": 1.0,
                 "extra": 1
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn c06_scenario_1_growth_arrow_mark_serde_roundtrip_and_strict_fields() {
+        use super::GrowthArrowMarkSpec;
+
+        let with_color = json!({
+            "type": "growthArrow",
+            "startIndex": 0,
+            "endIndex": 4,
+            "startValue": 100.0,
+            "endValue": 185.5,
+            "label": "+16.7% CAGR",
+            "color": "accent"
+        });
+        let parsed: ChartMarkSpec = serde_json::from_value(with_color.clone()).unwrap();
+        assert_eq!(
+            parsed,
+            ChartMarkSpec::GrowthArrow(GrowthArrowMarkSpec {
+                start_index: 0,
+                end_index: 4,
+                start_value: 100.0,
+                end_value: 185.5,
+                label: "+16.7% CAGR".to_owned(),
+                color: Some("accent".to_owned()),
+            })
+        );
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), with_color);
+
+        let min_arrow: ChartMarkSpec = serde_json::from_value(json!({
+            "type": "growthArrow",
+            "startIndex": 3,
+            "endIndex": 0,
+            "startValue": 50.0,
+            "endValue": 25.0,
+            "label": "-50%"
+        }))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_string(&min_arrow).unwrap(),
+            r#"{"type":"growthArrow","startIndex":3,"endIndex":0,"startValue":50.0,"endValue":25.0,"label":"-50%"}"#
+        );
+
+        for bad in [
+            json!({ "type": "growthArrow", "start_index": 0, "endIndex": 1, "startValue": 1.0, "endValue": 2.0, "label": "+100%" }),
+            json!({ "type": "growthArrow", "startIndex": 0, "end_index": 1, "startValue": 1.0, "endValue": 2.0, "label": "+100%" }),
+            json!({ "type": "growthArrow", "startIndex": 0, "endIndex": 1, "start_value": 1.0, "endValue": 2.0, "label": "+100%" }),
+            json!({ "type": "growthArrow", "startIndex": 0, "endIndex": 1, "startValue": 1.0, "end_value": 2.0, "label": "+100%" }),
+            json!({ "type": "growthArrow", "startIndex": 0, "endIndex": 1, "startValue": 1.0, "endValue": 2.0, "label": "+100%", "labelPlacement": "legend" }),
+            json!({ "type": "growthArrow", "startIndex": 0, "endIndex": 1, "startValue": 1.0, "endValue": 2.0, "label": "+100%", "lineStyle": "dashed" }),
+            json!({ "type": "growthArrow", "startIndex": 0, "endIndex": 1, "startValue": 1.0, "endValue": 2.0, "label": "+100%", "extra": true }),
+            json!({ "type": "growthArrow", "startIndex": -1, "endIndex": 1, "startValue": 1.0, "endValue": 2.0, "label": "+100%" }),
+            json!({ "type": "growthArrow", "startIndex": 0, "endIndex": 1, "startValue": 1.0, "endValue": 2.0 }),
+        ] {
+            assert!(
+                serde_json::from_value::<ChartMarkSpec>(bad.clone()).is_err(),
+                "expected ChartMarkSpec::GrowthArrow rejection for {bad}"
+            );
+        }
+
+        assert!(
+            serde_json::from_value::<GrowthArrowMarkSpec>(json!({
+                "startIndex": 0,
+                "endIndex": 1,
+                "startValue": 1.0,
+                "endValue": 2.0,
+                "label": "+1",
+                "unknown": 1
             }))
             .is_err()
         );

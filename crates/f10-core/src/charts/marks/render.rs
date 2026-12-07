@@ -5,6 +5,7 @@ use crate::charts::marks::band::{render_band_inline_labels, render_bands_backgro
 use crate::charts::marks::callout::render_callouts;
 use crate::charts::marks::common::{MarkRenderEnv, collect_hard_obstacles};
 use crate::charts::marks::geom::{Aabb, SeriesObstacles};
+use crate::charts::marks::growth_arrow::render_growth_arrows;
 use crate::charts::marks::point_marker::render_point_markers;
 use crate::charts::marks::reference_line::{emit_reference_line_segments, render_reference_lines};
 use crate::charts::marks::{ChartMark, OverlayMarksOutcome};
@@ -12,7 +13,7 @@ use crate::charts::scene::ChartError;
 use crate::geometry::Rect;
 
 /// Renders all overlay marks (`band` background behind series, `referenceLine`, `band` inline
-/// labels, `pointMarker`, then `callout`) into `ctx`.
+/// labels, `pointMarker`, `growthArrow`, deferred `referenceLine` segments, then `callout`) into `ctx`.
 pub(super) fn render_overlay_marks(
     ctx: &mut CartesianPlotContext<'_>,
     marks: &[ChartMark],
@@ -30,22 +31,25 @@ pub(super) fn render_overlay_marks(
     let mut bands = Vec::new();
     let mut ref_lines = Vec::new();
     let mut point_markers = Vec::new();
+    let mut growth_arrows = Vec::new();
     let mut callouts = Vec::new();
     for mark in marks {
         match mark {
             ChartMark::ReferenceLine(rl) => ref_lines.push(rl),
             ChartMark::Band(band) => bands.push(band),
             ChartMark::PointMarker(pm) => point_markers.push(pm),
+            ChartMark::GrowthArrow(ga) => growth_arrows.push(ga),
             ChartMark::Callout(co) => callouts.push(co),
         }
     }
 
-    // Shared hard obstacles across referenceLine, band, pointMarker, and callout placement:
-    // extended incrementally with placed inline mark label boxes and callout cards.
+    // Shared hard obstacles across referenceLine, band, pointMarker, growthArrow, and callout
+    // placement: extended incrementally with placed inline mark label boxes, growthArrow pills,
+    // and callout cards.
     let mut hard_obstacles = collect_hard_obstacles(
         ctx,
         primary_label_boxes,
-        ref_lines.len() + bands.len() + point_markers.len() + callouts.len(),
+        ref_lines.len() + bands.len() + point_markers.len() + growth_arrows.len() + callouts.len(),
     );
 
     let mut outcome = OverlayMarksOutcome::default();
@@ -94,8 +98,22 @@ pub(super) fn render_overlay_marks(
         &mut outcome,
     )?;
 
-    // Deferred step 3 emission: splice gap-broken `referenceLine` segments strictly after preset
-    // series and before `pointMarker` shapes once all inline mark label boxes are finalized.
+    // 6. `growthArrow` unclipped stepped brackets, triangular arrowheads, and bordered pill labels
+    //    (pills pushed to `outcome.mark_label_boxes` & `hard_obstacles`; bracket segments and
+    //    arrowhead AABBs appended to `active_obstacles`).
+    render_growth_arrows(
+        ctx,
+        &growth_arrows,
+        primary_label_boxes,
+        &env,
+        &mut active_obstacles,
+        &mut hard_obstacles,
+        &mut outcome,
+    )?;
+
+    // 7. Deferred step 3 emission: splice gap-broken `referenceLine` segments strictly after preset
+    //    series and before `pointMarker` shapes once all inline mark label boxes and `growthArrow`
+    //    pills are finalized.
     if !pending_ref_lines.is_empty() {
         let mut ref_line_prims = Vec::with_capacity(pending_ref_lines.len());
         for pending in pending_ref_lines {
@@ -117,8 +135,9 @@ pub(super) fn render_overlay_marks(
             .splice(ref_line_insert_idx..ref_line_insert_idx, ref_line_prims);
     }
 
-    // 6. `callout` unclipped leaders + anchor dots + cards + text avoiding `referenceLine`
-    //    segments, `pointMarker` shapes, and prior inline mark labels.
+    // 8. `callout` unclipped leaders + anchor dots + cards + text avoiding `referenceLine`
+    //    segments, `pointMarker` shapes, `growthArrow` brackets/arrowheads/pills, and prior inline
+    //    mark labels.
     render_callouts(
         ctx,
         &callouts,

@@ -25,6 +25,7 @@ import {
   gridItem,
   groupedBars,
   groupedHorizontalBars,
+  growthArrow,
   horizontalBars,
   isF10Error,
   lineSeries,
@@ -2008,5 +2009,217 @@ describe("C05 Scenario 9: band, pointMarker & mark legends WASM E2E, diagnostics
       "INVALID_VALUE",
       "pages[0].root.spec.series[0].values[1]",
     );
+  });
+
+  it("compiles growthArrow across vertical/horizontal presets with f64 precision, deterministic PDF bytes, and Pass 1-3 error surfacing via WASM (C06 Scenario 12)", () => {
+    const light = makeLightTheme();
+    const doc = document({
+      metadata: { title: "C06 GrowthArrow WASM E2E" },
+      defaultPageSize: { width: 540, height: 300 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "vertical-bars", fill: "canvas" },
+          box(
+            { padding: 18 },
+            chart(
+              timelineBars({
+                categories: ["FY21", "FY22", "FY23", "FY24", "FY25"],
+                values: [100, 120, 145, 175, 210],
+                valueFmt: "${:.0f}M",
+                marks: [
+                  growthArrow({
+                    startIndex: -0,
+                    endIndex: 4,
+                    startValue: 100,
+                    endValue: 210,
+                    label: "+20.4% CAGR",
+                  }),
+                ],
+              }),
+              { label: "rev-growth" },
+            ),
+          ),
+        ),
+        page(
+          { id: "horizontal-reverse", fill: "canvas" },
+          box(
+            { padding: 18 },
+            chart(
+              horizontalBars({
+                categories: ["Alpha", "Beta", "Gamma"],
+                values: [90, 130, 180],
+                marks: [
+                  growthArrow({
+                    startIndex: 2,
+                    endIndex: 0,
+                    startValue: 180,
+                    endValue: 90,
+                    label: "-50%",
+                  }),
+                ],
+              }),
+              { label: "peer-gap" },
+            ),
+          ),
+        ),
+        page(
+          { id: "f64-scale", fill: "canvas" },
+          box(
+            { padding: 18 },
+            chart(
+              timelineBars({
+                categories: ["T0", "T1"],
+                values: [1e45, 2e45],
+                showValues: false,
+                marks: [
+                  growthArrow({
+                    startIndex: 0,
+                    endIndex: 1,
+                    startValue: 1e45,
+                    endValue: 2e45,
+                    label: "+100%",
+                  }),
+                ],
+              }),
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using compiledA = compile(doc);
+    using compiledB = compile(doc);
+    expect(compiledA.diagnostics()).toEqual([]);
+    expect(compiledA.summary().canEmitPdf).toBe(true);
+
+    const pdfA = compiledA.emitPdf();
+    const pdfB = compiledB.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(pdfA), Buffer.from(pdfB))).toBe(0);
+
+    // Unknown field rejected by Rust deny_unknown_fields -> INVALID_JSON.
+    const unknownKeyDoc = {
+      defaultPageSize: { width: 420, height: 240 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "timelineBars",
+              categories: ["A", "B"],
+              values: [10, 20],
+              marks: [
+                {
+                  type: "growthArrow",
+                  startIndex: 0,
+                  endIndex: 1,
+                  startValue: 10,
+                  endValue: 20,
+                  label: "+10",
+                  lineStyle: "dashed",
+                },
+              ],
+            },
+          },
+        },
+      ],
+    };
+    expectF10Error(() => Reflect.apply(compile, undefined, [unknownKeyDoc]), "INVALID_JSON");
+
+    // Pass 1 equal indices -> INVALID_CHART at `...marks[0]`.
+    const equalIdxDoc = document({
+      defaultPageSize: { width: 420, height: 240 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          {},
+          chart(
+            timelineBars({
+              categories: ["A", "B"],
+              values: [10, 20],
+              marks: [
+                growthArrow({
+                  startIndex: 1,
+                  endIndex: 1,
+                  startValue: 10,
+                  endValue: 20,
+                  label: "0%",
+                }),
+              ],
+            }),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(() => compile(equalIdxDoc), "INVALID_CHART", "pages[0].root.spec.marks[0]");
+
+    // Pass 1 unknown color token -> UNKNOWN_COLOR_TOKEN at `...marks[0].color`.
+    const badColorDoc = document({
+      defaultPageSize: { width: 420, height: 240 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          {},
+          chart(
+            timelineBars({
+              categories: ["A", "B"],
+              values: [10, 20],
+              marks: [
+                growthArrow({
+                  startIndex: 0,
+                  endIndex: 1,
+                  startValue: 10,
+                  endValue: 20,
+                  label: "+100%",
+                  color: "noSuchToken",
+                }),
+              ],
+            }),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(
+      () => compile(badColorDoc),
+      "UNKNOWN_COLOR_TOKEN",
+      "pages[0].root.spec.marks[0].color",
+    );
+
+    // Pass 3 MISSING_GLYPH surfaced cleanly and blocks strict emitPdf().
+    const mgDoc = document({
+      defaultPageSize: { width: 420, height: 240 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          {},
+          chart(
+            timelineBars({
+              categories: ["A", "B"],
+              values: [10, 20],
+              marks: [
+                growthArrow({
+                  startIndex: 0,
+                  endIndex: 1,
+                  startValue: 10,
+                  endValue: 20,
+                  label: "+\u4E2D",
+                }),
+              ],
+            }),
+          ),
+        ),
+      ],
+    });
+    using mgCompiled = compile(mgDoc);
+    expect(mgCompiled.diagnostics().some((d) => d.code === "MISSING_GLYPH")).toBe(true);
+    expectF10Error(() => mgCompiled.emitPdf(), "EMIT_BLOCKED");
   });
 });

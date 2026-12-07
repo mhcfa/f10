@@ -389,3 +389,123 @@ fn c05_scenario_2_programmatic_validate_marks_and_domain_values_parity() {
         Err(ChartError::InvalidInput { field: "marks", .. })
     ));
 }
+
+#[test]
+fn c06_scenario_2_growth_arrow_programmatic_validation_and_domain_values() {
+    use crate::charts::{GrowthArrowMark, collect_mark_domain_values, collect_mark_legend_entries};
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(360.0), pt(220.0)).unwrap();
+
+    // -0.0 normalization in collect_mark_domain_values & legend exclusion.
+    let valid_marks = vec![ChartMark::GrowthArrow(GrowthArrowMark {
+        start_index: 0,
+        end_index: 1,
+        start_value: -0.0,
+        end_value: 25.0,
+        label: "+25".to_owned(),
+        color: None,
+    })];
+    let domain_vals = collect_mark_domain_values(&valid_marks).unwrap();
+    assert_eq!(domain_vals.len(), 2);
+    assert_eq!(domain_vals[0].to_bits(), 0.0_f64.to_bits());
+    assert_eq!(domain_vals[1], 25.0);
+    assert!(collect_mark_legend_entries(&valid_marks, &theme).is_empty());
+
+    let bad_arrows = [
+        GrowthArrowMark {
+            start_index: 2,
+            end_index: 0,
+            start_value: 10.0,
+            end_value: 20.0,
+            label: "+10".to_owned(),
+            color: None,
+        },
+        GrowthArrowMark {
+            start_index: 0,
+            end_index: 2,
+            start_value: 10.0,
+            end_value: 20.0,
+            label: "+10".to_owned(),
+            color: None,
+        },
+        GrowthArrowMark {
+            start_index: 1,
+            end_index: 1,
+            start_value: 10.0,
+            end_value: 20.0,
+            label: "0".to_owned(),
+            color: None,
+        },
+        GrowthArrowMark {
+            start_index: 0,
+            end_index: 1,
+            start_value: f64::NAN,
+            end_value: 20.0,
+            label: "+10".to_owned(),
+            color: None,
+        },
+        GrowthArrowMark {
+            start_index: 0,
+            end_index: 1,
+            start_value: 10.0,
+            end_value: f64::INFINITY,
+            label: "+10".to_owned(),
+            color: None,
+        },
+        GrowthArrowMark {
+            start_index: 0,
+            end_index: 1,
+            start_value: 10.0,
+            end_value: 20.0,
+            label: "   ".to_owned(),
+            color: None,
+        },
+        GrowthArrowMark {
+            start_index: 0,
+            end_index: 1,
+            start_value: 10.0,
+            end_value: 20.0,
+            label: "bad\nlabel".to_owned(),
+            color: None,
+        },
+    ];
+
+    for bad in bad_arrows {
+        let tb = TimelineBarsInput {
+            categories: vec!["A".to_owned(), "B".to_owned()],
+            values: vec![10.0, 20.0],
+            forecast_start: None,
+            actual_color: None,
+            forecast_color: None,
+            actual_label: None,
+            forecast_label: None,
+            axis_label: None,
+            value_fmt: None,
+            y_lim: None,
+            show_values: false,
+            legend_loc: None,
+            legend_ncol: None,
+            marks: vec![ChartMark::GrowthArrow(bad)],
+        };
+        assert!(matches!(
+            render_timeline_bars(&tb, vp, &theme, &shaper),
+            Err(ChartError::InvalidInput { field: "marks", .. })
+        ));
+    }
+
+    // Non-finite start/end rejected by collect_mark_domain_values directly.
+    assert!(matches!(
+        collect_mark_domain_values(&[ChartMark::GrowthArrow(GrowthArrowMark {
+            start_index: 0,
+            end_index: 1,
+            start_value: f64::NEG_INFINITY,
+            end_value: 1.0,
+            label: "x".to_owned(),
+            color: None,
+        })]),
+        Err(ChartError::InvalidInput { field: "marks", .. })
+    ));
+}

@@ -7,9 +7,9 @@ use indexmap::IndexMap;
 use crate::charts::{
     BandMark, BandSpan, BarSeriesInput, CalloutMark, ChartMark, ChartRenderSpec, ChartTheme,
     FootballFieldInput, FootballFieldRangeInput, GroupedBarsInput, GroupedHorizontalBarsInput,
-    HorizontalBarsInput, LineSeriesInput, MultiScenarioLinesInput, PointMarkerMark,
-    ReferenceLineMark, StackedTimelineBarsInput, TimelineBarsInput, VarianceBridgeInput,
-    VarianceBridgeStepInput,
+    GrowthArrowMark, HorizontalBarsInput, LineSeriesInput, MultiScenarioLinesInput,
+    PointMarkerMark, ReferenceLineMark, StackedTimelineBarsInput, TimelineBarsInput,
+    VarianceBridgeInput, VarianceBridgeStepInput,
 };
 use crate::compiler::bind::hydrate::{
     FontStackInterner, PathNode, resolve_color, resolve_optional_color,
@@ -552,6 +552,22 @@ fn bind_chart_marks(
                     category_index: co.category_index,
                     value: co.value,
                     text: co.text.clone(),
+                    color,
+                }));
+            }
+            ValidatedChartMark::GrowthArrow(ga) => {
+                let color = resolve_optional_color(
+                    ga.color.as_ref(),
+                    theme_id,
+                    colors,
+                    mark_path.field("color"),
+                )?;
+                out.push(ChartMark::GrowthArrow(GrowthArrowMark {
+                    start_index: ga.start_index,
+                    end_index: ga.end_index,
+                    start_value: ga.start_value,
+                    end_value: ga.end_value,
+                    label: ga.label.clone(),
                     color,
                 }));
             }

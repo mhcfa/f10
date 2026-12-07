@@ -13,9 +13,10 @@ use crate::charts::cartesian::{
 };
 use crate::charts::marks::{
     Aabb, AxisLimitKind, ChartMark, LabelSlotScore, PresetLegendDefault, Segment2D,
-    SeriesObstacles, collect_hard_obstacles, collect_mark_domain_values, compute_hard_overlap_area,
-    compute_series_overlap_score, emit_label_backdrop, expand_label_backdrop,
-    finalize_overlay_marks_and_collisions, resolve_chart_legend, score_label_slot, validate_marks,
+    SeriesObstacles, apply_growth_arrow_frame_pads, collect_hard_obstacles,
+    collect_mark_domain_values, compute_hard_overlap_area, compute_series_overlap_score,
+    emit_label_backdrop, expand_label_backdrop, finalize_overlay_marks_and_collisions,
+    resolve_chart_legend, score_label_slot, validate_marks,
 };
 use crate::charts::scales::{normalize_f64_zero, validate_categories, validate_series_name};
 use crate::charts::scene::{
@@ -178,7 +179,7 @@ pub fn render_multi_scenario_lines(
         EndLabelMode::Name | EndLabelMode::None => false,
     };
     let last_cat_idx = spec.categories.len() - 1;
-    let prepared = prepare_line_series(spec, resolved_vp, theme, fonts)?;
+    let mut prepared = prepare_line_series(spec, resolved_vp, theme, fonts)?;
 
     let extra_domain_values = if spec.y_lim.is_some() {
         Vec::new()
@@ -210,7 +211,7 @@ pub fn render_multi_scenario_lines(
         theme,
     );
 
-    let frame_spec = CartesianFrameSpec {
+    let mut frame_spec = CartesianFrameSpec {
         orientation: ChartOrientation::Vertical,
         categories: spec.categories.clone(),
         domain_values: prepared.domain_values,
@@ -230,6 +231,14 @@ pub fn render_multi_scenario_lines(
         right_pad: prepared.right_pad,
         left_pad: Pt::ZERO,
     };
+    apply_growth_arrow_frame_pads(
+        &mut frame_spec,
+        &spec.marks,
+        resolved_vp,
+        theme,
+        fonts,
+        &mut prepared.premeasured_missing_glyphs,
+    )?;
 
     let marker_radius_f64 = if is_compact {
         MARKER_RADIUS_COMPACT_PT

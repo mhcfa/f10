@@ -13,8 +13,9 @@ use crate::charts::cartesian::{
     render_cartesian_frame_with_premeasured, validate_forecast_start,
 };
 use crate::charts::marks::{
-    AxisLimitKind, ChartMark, PresetLegendDefault, SeriesObstacles, collect_mark_domain_values,
-    finalize_overlay_marks_and_collisions, resolve_chart_legend, validate_marks,
+    AxisLimitKind, ChartMark, PresetLegendDefault, SeriesObstacles, apply_growth_arrow_frame_pads,
+    collect_mark_domain_values, finalize_overlay_marks_and_collisions, resolve_chart_legend,
+    validate_marks,
 };
 use crate::charts::scales::{normalize_f64_zero, validate_categories};
 use crate::charts::scene::{
@@ -203,7 +204,7 @@ pub fn render_stacked_timeline_bars(
         top_pad,
         bottom_pad,
         labels: premeasured_labels,
-        missing_glyphs: premeasured_missing_glyphs,
+        missing_glyphs: mut premeasured_missing_glyphs,
     } = if spec.show_totals {
         premeasure_vertical_bar_labels(
             &VerticalPremeasureArgs {
@@ -249,7 +250,7 @@ pub fn render_stacked_timeline_bars(
         theme,
     );
 
-    let frame_spec = CartesianFrameSpec {
+    let mut frame_spec = CartesianFrameSpec {
         orientation: ChartOrientation::Vertical,
         categories: spec.categories.clone(),
         domain_values,
@@ -269,6 +270,14 @@ pub fn render_stacked_timeline_bars(
         right_pad: Pt::ZERO,
         left_pad: Pt::ZERO,
     };
+    apply_growth_arrow_frame_pads(
+        &mut frame_spec,
+        &spec.marks,
+        resolved_vp,
+        theme,
+        fonts,
+        &mut premeasured_missing_glyphs,
+    )?;
 
     render_cartesian_frame_with_premeasured(
         &frame_spec,

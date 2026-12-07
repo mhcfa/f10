@@ -27,6 +27,7 @@ import type {
   FootballFieldSpec,
   GroupedBarsSpec,
   GroupedHorizontalBarsSpec,
+  GrowthArrowMarkSpec,
   HorizontalBarsSpec,
   LineSeriesSpec,
   MarkLabelPlacement,
@@ -105,6 +106,15 @@ export interface CalloutOptions {
   readonly categoryIndex: number;
   readonly value: number;
   readonly text: string;
+  readonly color?: string;
+}
+
+export interface GrowthArrowOptions {
+  readonly startIndex: number;
+  readonly endIndex: number;
+  readonly startValue: number;
+  readonly endValue: number;
+  readonly label: string;
   readonly color?: string;
 }
 
@@ -354,6 +364,28 @@ export function callout(options: CalloutOptions): CalloutMarkSpec {
     categoryIndex: normalizeFiniteNumber(options.categoryIndex, "categoryIndex"),
     value: normalizeFiniteF64(options.value, "value"),
     text: options.text,
+  };
+  if (options.color !== undefined) out.color = options.color;
+  return out;
+}
+
+export function growthArrow(options: GrowthArrowOptions): GrowthArrowMarkSpec {
+  assertObjectInput(options, "");
+  const out: {
+    type: "growthArrow";
+    startIndex: number;
+    endIndex: number;
+    startValue: number;
+    endValue: number;
+    label: string;
+    color?: string;
+  } = {
+    type: "growthArrow",
+    startIndex: normalizeFiniteNumber(options.startIndex, "startIndex"),
+    endIndex: normalizeFiniteNumber(options.endIndex, "endIndex"),
+    startValue: normalizeFiniteF64(options.startValue, "startValue"),
+    endValue: normalizeFiniteF64(options.endValue, "endValue"),
+    label: options.label,
   };
   if (options.color !== undefined) out.color = options.color;
   return out;

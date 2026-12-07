@@ -87,6 +87,7 @@ const CHART_MARK_WALK_FIELDS: Readonly<
   band: { span: "bandSpanObj" },
   pointMarker: { value: "f64" },
   callout: { value: "f64" },
+  growthArrow: { startValue: "f64", endValue: "f64" },
 };
 
 const BAND_SPAN_WALK_FIELDS: Readonly<
