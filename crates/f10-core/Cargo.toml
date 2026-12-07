@@ -16,6 +16,7 @@ parley.workspace = true
 png.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+skrifa.workspace = true
 thiserror.workspace = true
 usvg = { workspace = true, optional = true }
 zune-jpeg.workspace = true

@@ -13,6 +13,7 @@ use std::ops::Range;
 
 use indexmap::IndexSet;
 
+use crate::fonts::FontVariationCoord;
 use crate::geometry::{Pt, Rect};
 use crate::id::FontBlobId;
 use crate::spec::TextAlign;
@@ -188,7 +189,7 @@ pub(crate) struct ShapedLine {
     pub link_spans: Vec<ShapedLinkSpan>,
 }
 
-/// Contiguous visual run of glyphs sharing font face, size, baseline, and caller `run_index`.
+/// Contiguous visual run of glyphs sharing font face, size, baseline, variations, and caller `run_index`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ShapedGlyphRun {
     pub run_index: u32,
@@ -200,6 +201,7 @@ pub(crate) struct ShapedGlyphRun {
     pub advance: Pt,
     pub underline_offset: Pt,
     pub underline_thickness: Pt,
+    pub variations: Vec<FontVariationCoord>,
     pub glyphs: Vec<ShapedGlyph>,
 }
 

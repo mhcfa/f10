@@ -21,9 +21,9 @@ use crate::compiler::bind::{
     BoundDocument, BoundIndexedNode, BoundNode, BoundPage, BoundStrokeSide,
 };
 use crate::compiler::emit::pdf::{
-    GlyphRunDrawArgs, PageBodyEmitArgs, PreparedPdfDocument, SharedTextShaper, draw_line_segment,
-    draw_shaped_glyph_run, make_stroke, paint_page_body, prepare_pdf_document, rounded_rect_path,
-    solid_fill,
+    GlyphRunDrawArgs, PageBodyEmitArgs, PreparedPdfDocument, SharedTextShaper, VariableFontCache,
+    draw_line_segment, draw_shaped_glyph_run, make_stroke, paint_page_body, prepare_pdf_document,
+    rounded_rect_path, solid_fill,
 };
 use crate::compiler::ingest::{ValidatedGridItems, ValidatedSlotSize};
 use crate::compiler::inspect::{
@@ -38,7 +38,7 @@ use crate::compiler::layout::{
 };
 use crate::diagnostic::{Diagnostic, DiagnosticCode, Severity};
 use crate::error::F10Error;
-use crate::fonts::{FontSet, FontSlant};
+use crate::fonts::{FontFaceInfo, FontSet, FontSlant};
 use crate::geometry::{Pt, format_pt, format_pt_f64};
 use crate::id::NodeId;
 use crate::spec::{Rgba, StrokeStyle, TextAlign};
@@ -411,7 +411,7 @@ pub(super) fn select_debug_font_stack<'a>(
         if let Some(face_ids) = fonts.family_faces(family) {
             for &face_id in face_ids {
                 if let Some(face) = fonts.face(face_id) {
-                    let diff = face.weight.abs_diff(400);
+                    let diff = face_weight_diff_from_400(face);
                     min_any_weight_diff = min_any_weight_diff.min(diff);
                     match face.slant {
                         FontSlant::Normal => {
@@ -453,6 +453,25 @@ pub(super) fn select_debug_font_stack<'a>(
         }
     }
     Some(stack)
+}
+
+fn face_weight_diff_from_400(face: &FontFaceInfo) -> u16 {
+    const TARGET: f32 = 400.0;
+    if let Some(wght) = face.axes.iter().find(|axis| axis.tag == "wght") {
+        if wght.min <= TARGET && TARGET <= wght.max {
+            return 0;
+        }
+        let nearest = if TARGET < wght.min {
+            wght.min
+        } else {
+            wght.max
+        };
+        return (nearest - TARGET)
+            .abs()
+            .round()
+            .clamp(0.0, f32::from(u16::MAX)) as u16;
+    }
+    face.weight.abs_diff(400)
 }
 
 fn family_covers_ascii(shaper: &TextShaper<'_>, family: &str, ascii_probe: &str, size: Pt) -> bool {
@@ -569,6 +588,7 @@ pub(super) fn emit_debug_pdf(
     let node_diag_codes = collect_node_diag_codes(doc, diagnostics);
     let page_diag_summaries = collect_page_diag_summaries(doc.pages.len(), diagnostics);
 
+    let mut variable_fonts = VariableFontCache::new();
     #[cfg(feature = "svg")]
     let mut svg_graphics: IndexMap<ImageAssetId, Option<Graphic>> =
         IndexMap::with_capacity(doc.images().len());
@@ -670,6 +690,7 @@ pub(super) fn emit_debug_pdf(
                 laid_out_page,
                 surface: &mut surface,
                 links: &mut page_links,
+                variable_fonts: &mut variable_fonts,
                 #[cfg(feature = "svg")]
                 svg_graphics: &mut svg_graphics,
                 offset_x: PASTEBOARD_LEFT,
@@ -712,12 +733,13 @@ pub(super) fn emit_debug_pdf(
                 surface.push_clip_path(&clip_path, &FillRule::NonZero);
                 let paint_res = paint_overlays(
                     &mut surface,
-                    &OverlayPaintContext {
+                    OverlayPaintContext {
                         fonts,
                         shaper: &shaper,
                         font_stack: debug_font_stack.as_deref(),
                         overlays: &overlays,
                         content_bounds,
+                        variable_fonts: &mut variable_fonts,
                     },
                     &mut glyph_buf,
                 );
@@ -730,7 +752,7 @@ pub(super) fn emit_debug_pdf(
             // 5. Top status bar [0, 0, debug_w, 22].
             paint_status_header(
                 &mut surface,
-                &HeaderPaintArgs {
+                HeaderPaintArgs {
                     fonts,
                     shaper: &shaper,
                     font_stack: debug_font_stack.as_deref(),
@@ -738,6 +760,7 @@ pub(super) fn emit_debug_pdf(
                     bound_page,
                     summary: page_summary,
                     debug_w,
+                    variable_fonts: &mut variable_fonts,
                 },
                 &mut glyph_buf,
             )?;
@@ -846,19 +869,20 @@ fn format_status_header(
     out
 }
 
-struct HeaderPaintArgs<'a> {
-    fonts: &'a FontSet,
-    shaper: &'a TextShaper<'a>,
-    font_stack: Option<&'a [&'a str]>,
+struct HeaderPaintArgs<'f, 'a> {
+    fonts: &'f FontSet,
+    shaper: &'a TextShaper<'f>,
+    font_stack: Option<&'a [&'f str]>,
     orig_page_idx: usize,
     bound_page: &'a BoundPage,
     summary: Option<&'a PageDiagSummary>,
     debug_w: f32,
+    variable_fonts: &'a mut VariableFontCache,
 }
 
 fn paint_status_header(
     surface: &mut Surface<'_>,
-    args: &HeaderPaintArgs<'_>,
+    args: HeaderPaintArgs<'_, '_>,
     glyph_buf: &mut Vec<KrillaGlyph>,
 ) -> Result<(), F10Error> {
     let error_count = args.summary.map_or(0, |s| s.error_count);
@@ -897,6 +921,7 @@ fn paint_status_header(
             offset: (0.0, 0.0),
             color: COLOR_WHITE,
         },
+        args.variable_fonts,
         glyph_buf,
     );
     surface.pop();
@@ -1874,17 +1899,18 @@ fn truncate_chars(raw: &str, max_chars: usize) -> String {
     out
 }
 
-struct OverlayPaintContext<'a> {
-    fonts: &'a FontSet,
-    shaper: &'a TextShaper<'a>,
-    font_stack: Option<&'a [&'a str]>,
+struct OverlayPaintContext<'f, 'a> {
+    fonts: &'f FontSet,
+    shaper: &'a TextShaper<'f>,
+    font_stack: Option<&'a [&'f str]>,
     overlays: &'a PageOverlays,
     content_bounds: F32Rect,
+    variable_fonts: &'a mut VariableFontCache,
 }
 
 fn paint_overlays(
     surface: &mut Surface<'_>,
-    ctx: &OverlayPaintContext<'_>,
+    ctx: OverlayPaintContext<'_, '_>,
     glyph_buf: &mut Vec<KrillaGlyph>,
 ) -> Result<(), F10Error> {
     let OverlayPaintContext {
@@ -1893,7 +1919,8 @@ fn paint_overlays(
         font_stack,
         overlays,
         content_bounds,
-    } = *ctx;
+        variable_fonts,
+    } = ctx;
 
     // Layer 1: Slack fills + 45-degree hatches.
     for &rect in &overlays.slack_rects {
@@ -2002,7 +2029,15 @@ fn paint_overlays(
             &placed_pills,
         );
         placed_pills.push(placed);
-        paint_pill(surface, fonts, &shaped, placed, spec.bg, glyph_buf)?;
+        paint_pill(
+            surface,
+            fonts,
+            &shaped,
+            placed,
+            spec.bg,
+            variable_fonts,
+            glyph_buf,
+        )?;
     }
 
     for spec in &overlays.slack_pills {
@@ -2033,6 +2068,7 @@ fn paint_overlays(
             &shaped,
             final_rect,
             COLOR_PILL_SLACK,
+            variable_fonts,
             glyph_buf,
         )?;
     }
@@ -2113,6 +2149,7 @@ fn paint_pill(
     shaped: &ShapedParagraph,
     rect: F32Rect,
     bg: Rgba,
+    variable_fonts: &mut VariableFontCache,
     glyph_buf: &mut Vec<KrillaGlyph>,
 ) -> Result<(), F10Error> {
     let Some(bg_path) = rounded_rect_path(rect.x, rect.y, rect.w, rect.h, PILL_RADIUS_PT) else {
@@ -2141,6 +2178,7 @@ fn paint_pill(
             offset: (PASTEBOARD_LEFT, PASTEBOARD_TOP),
             color: COLOR_WHITE,
         },
+        variable_fonts,
         glyph_buf,
     );
     surface.pop();
@@ -2321,6 +2359,7 @@ struct DebugParagraphDrawArgs<'a> {
 fn draw_debug_paragraph(
     surface: &mut Surface<'_>,
     args: DebugParagraphDrawArgs<'_>,
+    variable_fonts: &mut VariableFontCache,
     glyph_buf: &mut Vec<KrillaGlyph>,
 ) -> Result<(), F10Error> {
     for line in &args.paragraph.lines {
@@ -2337,6 +2376,7 @@ fn draw_debug_paragraph(
                     offset_y: args.offset.1,
                     color: args.color,
                 },
+                variable_fonts,
                 glyph_buf,
             )?;
         }

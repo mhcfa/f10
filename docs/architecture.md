@@ -45,7 +45,7 @@ flowchart TD
 | :--- | :--- | :--- | :--- | :--- |
 | **1. Ingest & validate** | `compiler/ingest/` | UTF-8 JSON -> `ValidatedDocument` | `Err(F10Error)` with 0-based `astPath` | Strict `camelCase` tagged unions (`#[serde(tag = "type", rename_all = "camelCase")]`, `deny_unknown_fields`); pre-order `NodeId` arena; finite `-0.0`-normalized numbers; control-character hygiene; color, token, URL/`#pageId`, structural, table, format, and eager chart validation. |
 | **2. Bind & hydrate** | `compiler/bind/` | `ValidatedDocument` + `FontSet` + `ImageAssets` -> `BoundDocument` | `Err(F10Error)` with 0-based `astPath` | Theme-free lowering; eager font-family checks across all `Document.themes`; lexical `ColorSpec -> Rgba` scoping; static one-pass `pageNumber`/`totalPages`/`pageRef(Page.id)`; WYSIWYG inline run flattening (no core text transforms); table style resolution; deterministic AST-order image sniffing/decoding (`PNG`, `JPEG` + EXIF `1..=8`, `WebP`, feature-gated vector-only `SVG`/`SVGZ` rejecting applied `<filter>`). |
-| **3. Shape, layout & charts** | `compiler/layout/` | `BoundDocument` -> `LaidOutDocument` + sorted `Diagnostic[]` | Collected Pass 3 diagnostics (`ChartError` still fails fast) | Per-page `measure` -> `place` constraint solver in top-left PostScript points (`1pt = 1/72in`); `parley` shaping (`'tnum' 1`, ligatures, LTR/RTL, CJK `.ttc`); closed-form `Pt -> Auto -> Fr` table column sizing; `ChartScene` emission at solved bounds; error-recovery traversal so every `NodeId` resolves for audit/debug while blocking `emit_pdf()`. |
+| **3. Shape, layout & charts** | `compiler/layout/` | `BoundDocument` -> `LaidOutDocument` + sorted `Diagnostic[]` | Collected Pass 3 diagnostics (`ChartError` still fails fast) | Per-page `measure` -> `place` constraint solver in top-left PostScript points (`1pt = 1/72in`); `parley` shaping (`'tnum' 1`, ligatures, LTR/RTL, CJK `.ttc`, variable-font `wght`/`wdth`/`ital`/`slnt` + `MVAR` `cpht`); closed-form `Pt -> Auto -> Fr` table column sizing; `ChartScene` emission at solved bounds; error-recovery traversal so every `NodeId` resolves for audit/debug while blocking `emit_pdf()`. |
 | **4. Audit & emit** | `compiler/{inspect,emit,compiled}/` | `CompiledDocument` -> text / JSON / PDF bytes | `Err(F10Error)` (`InvalidPageSelector`, `EmitBlocked`, `PdfEmitFailed`) | In-memory layout audit (`diagnostics`, `to_markdown`, `summary`), strict `krilla` PDF 1.7 emission (`emit_pdf`), and permissive pasteboard X-ray PDF (`emit_debug_pdf`). |
 
 - **Internal state:** `CompiledDocument` retains the validated AST alongside a `NodeId`-linked `LaidOutDocument` geometry tree without duplicating semantic payloads.
@@ -92,7 +92,7 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 ## 4. Diagnostics, audit facade & CLI
 
 - **Pass 3 diagnostics (`DiagnosticCode`, closed 7-variant enum):** `OVERFLOW`, `UNBOUNDED_SIZE`, `GRID_COLLISION`, `GRID_OUT_OF_BOUNDS`, `MISSING_GLYPH`, `CHART_TOO_SMALL`, `CHART_LABEL_COLLISION`. Flat 9-field `Diagnostic` (`code`, `severity`, `page`, `pageId`, `nodeId`, `astPath`, `label`, `ancestorLabel` [mutually exclusive with `label` on compiler diagnostics], `message`), sorted deterministically by `sort_diagnostics`. No heuristic contrast or ink-density linters in core.
-- **Fail-fast errors (`ErrorCode`):** Unified flat enum at crate root (`f10_core::ErrorCode`, 34 variants), mirrored 1:1 in `f10-wasm` and TS `CORE_ERROR_CODES`. TS unions `CORE_ERROR_CODES` (34) + `RUNTIME_ERROR_CODES` (4 host lifecycle codes: `NOT_INITIALIZED`, `INIT_IN_PROGRESS`, `INIT_FAILED`, `HANDLE_DISPOSED`) into `ERROR_CODES` (38) on flat `F10Error` (`name = "F10Error"`, `code`, `message`, optional own `astPath`).
+- **Fail-fast errors (`ErrorCode`):** Unified flat enum at crate root (`f10_core::ErrorCode`, 33 variants), mirrored 1:1 in `f10-wasm` and TS `CORE_ERROR_CODES`. TS unions `CORE_ERROR_CODES` (33) + `RUNTIME_ERROR_CODES` (4 host lifecycle codes: `NOT_INITIALIZED`, `INIT_IN_PROGRESS`, `INIT_FAILED`, `HANDLE_DISPOSED`) into `ERROR_CODES` (37) on flat `F10Error` (`name = "F10Error"`, `code`, `message`, optional own `astPath`).
 - **`CompiledDocument` facade (5 methods):**
   - `diagnostics()` — sorted Pass 3 diagnostics.
   - `summary()` — `DocumentSummary` with 1-based `PageSummary` entries, `canEmitPdf`, and `diagnosticsByCode`.
@@ -115,10 +115,10 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 | Concern | Crates | Notes |
 | :--- | :--- | :--- |
 | **Schema & errors** | `serde`, `serde_json`, `thiserror`, `indexmap` | Strict JSON parsing, deterministic ordering, structured errors |
-| **Text shaping** | `parley` (`default-features = false, features = ["std"]`) | Hermetic in-memory shaping (`system_fonts: false`) |
+| **Text shaping** | `parley` (`default-features = false, features = ["std"]`), `skrifa` | Hermetic in-memory shaping (`system_fonts: false`), `fvar` validation, and `MVAR`-aware `cap_height_pt` |
 | **Layout & charts** | Internal `compiler/layout/` & `charts/` | Custom `measure` -> `place` solver + backend-neutral `ChartScene` |
 | **Default fonts** | `f10-fonts` (optional `bundled-fonts` feature) | 12 static Latin `.ttf` faces (`Instrument Sans`, `IBM Plex Mono`, `Newsreader 16pt`, ~1.3 MB); `f10-core` stays font-free |
-| **Images & PDF** | `krilla` (`raster-images`), `png`, `zune-jpeg`, `image-webp`, optional `krilla-svg` + `usvg` (`text`) | Pure in-memory PDF 1.7 + eager raster validation; `svg` feature enabled by default |
+| **Images & PDF** | `krilla` (`raster-images`), `png`, `zune-jpeg`, `image-webp`, optional `krilla-svg` + `usvg` (`text`) | Pure in-memory PDF 1.7 with static/variable font subsetting (`glyf`/`gvar`, `CFF2` -> static `CIDFontType2`) + eager raster validation; `svg` feature enabled by default |
 | **WASM bridge** | `wasm-bindgen`, `js-sys` | `--target web` pure ESM, zero `fs` imports |
 
 ### WASM & package boundaries
@@ -148,7 +148,7 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 │   │   ├── error.rs                # Unified fail-fast F10Error + ErrorCode
 │   │   ├── diagnostic.rs           # Unified Pass 3 Diagnostic + DiagnosticCode + Severity
 │   │   ├── format.rs               # ValueFormatSpec numeric formatter
-│   │   ├── fonts.rs                # Hermetic FontSet + FontBytes
+│   │   ├── fonts.rs                # Hermetic FontSet + FontBytes (static & variable fonts)
 │   │   ├── images/                 # Raster/EXIF/SVG decoding & vector-only SVG validation
 │   │   ├── spec/                   # Canonical DocumentSpec AST, theme, color, table, chart DTOs
 │   │   ├── text/                   # Hermetic parley shaper & FontMeasurer
@@ -178,7 +178,7 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 
 - **Unidirectional dependencies:** `text/` and `charts/` depend only on foundational top-level modules (`geometry`, `id`, `diagnostic`, `format`, `fonts`, and pure value enums/types in `spec`) and never import `compiler/`. Inside `compiler/`, passes consume strictly upstream outputs (`ingest` -> `bind` -> `layout` -> `inspect` -> `emit` -> `compiled`).
 - **Decoupled shaping interface:** `text/` accepts borrowed shaping runs and opaque caller tags rather than `Bound*` compiler IR; `compiler/layout` adapts across the boundary.
-- **Narrow crate facade:** `compiler/` stays `pub(crate)`; `parley`, `krilla`, and `LaidOutDocument` never leak through `crates/f10-core/src/lib.rs`.
+- **Narrow crate facade:** `compiler/` stays `pub(crate)`; `parley`, `krilla`, `skrifa`, and `LaidOutDocument` never leak through `crates/f10-core/src/lib.rs`.
 - **Flat error contracts:** Keep `error.rs` and `diagnostic.rs` unified at crate root rather than per-pass enums.
 
 ---

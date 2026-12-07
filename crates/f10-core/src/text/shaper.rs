@@ -13,12 +13,12 @@ use parley::{
     TextStyle, TextWrapMode, VerticalAlign, WhiteSpaceCollapse,
 };
 
-use crate::fonts::FontSet;
+use crate::fonts::{FontSet, FontVariationCoord, canonicalize_variations};
 use crate::geometry::{Pt, Rect};
 use crate::id::FontBlobId;
 use crate::spec::TextAlign;
 use crate::text::metrics::{
-    cap_height_pt, fallback_cap_height_pt, pt_from_f32_or_zero, pt_non_negative_or_zero,
+    cap_height_pt_at, fallback_cap_height_pt, pt_from_f32_or_zero, pt_non_negative_or_zero,
 };
 use crate::text::{
     ContentWidths, FontMeasurer, MeasuredText, MissingGlyph, ParagraphSpec,
@@ -386,7 +386,38 @@ fn resolve_cap_height_with_context(
     let Some(blob_id) = fonts.blob_id_for_parley_blob(font.blob.id()) else {
         return fallback;
     };
-    cap_height_pt(fonts, blob_id, font.index, style.size)
+    let variations = canonicalize_fontique_variations(fonts, blob_id, font.index, font.synthesis);
+    cap_height_pt_at(fonts, blob_id, font.index, style.size, &variations)
+}
+
+fn canonicalize_fontique_variations(
+    fonts: &FontSet,
+    blob_id: FontBlobId,
+    face_index: u32,
+    synthesis: fontique::Synthesis,
+) -> Vec<FontVariationCoord> {
+    let settings = synthesis.variation_settings();
+    if settings.is_empty() {
+        return Vec::new();
+    }
+    let face_axes = fonts.face_axes(blob_id, face_index);
+    if face_axes.is_empty() {
+        return Vec::new();
+    }
+    // `fontique::Synthesis` yields at most 4 variation coordinates (`wdth`/`wght`/`ital`/`slnt`);
+    // convert on the stack to avoid per-run heap allocation, falling back to `Vec` if expanded.
+    let mut stack_buf = [([0_u8; 4], 0.0_f32); 4];
+    if settings.len() <= stack_buf.len() {
+        for (dst, &(tag, value)) in stack_buf.iter_mut().zip(settings.iter()) {
+            *dst = (tag.to_be_bytes(), value);
+        }
+        return canonicalize_variations(face_axes, &stack_buf[..settings.len()]);
+    }
+    let raw: Vec<([u8; 4], f32)> = settings
+        .iter()
+        .map(|&(tag, value)| (tag.to_be_bytes(), value))
+        .collect();
+    canonicalize_variations(face_axes, &raw)
 }
 
 fn root_ascent_descent(layout: &Layout<RunBrush>, base_size: Pt) -> (f32, f32) {
@@ -410,12 +441,13 @@ struct ActiveLinkSpan {
 }
 
 #[derive(Clone, Copy)]
-struct RunFaceMetrics {
+struct RunFaceMetrics<'a> {
     blob_id: FontBlobId,
     face_index: u32,
     font_size: Pt,
     underline_offset: Pt,
     underline_thickness: Pt,
+    variations: &'a [FontVariationCoord],
 }
 
 struct LineContext {
@@ -443,7 +475,7 @@ impl LineContext {
         }
     }
 
-    fn flush_glyph_run(&mut self, finished: ActiveGlyphRun, face: RunFaceMetrics) {
+    fn flush_glyph_run(&mut self, finished: ActiveGlyphRun, face: RunFaceMetrics<'_>) {
         let run_end_x = finished.x_f32 + finished.advance_f32;
         let baseline_y = if finished.brush.superscript {
             pt_from_f32_or_zero(
@@ -465,6 +497,7 @@ impl LineContext {
             advance: pt_non_negative_or_zero("glyph_run_advance", finished.advance_f32),
             underline_offset: face.underline_offset,
             underline_thickness: face.underline_thickness,
+            variations: face.variations.to_vec(),
             glyphs: finished.glyphs,
         });
 
@@ -606,6 +639,12 @@ fn extract_shaped_paragraph(
                 continue;
             };
             let font_metrics = run.font_metrics();
+            let variations = canonicalize_fontique_variations(
+                fonts,
+                blob_id,
+                parley_font.index,
+                run.synthesis(),
+            );
             let face = RunFaceMetrics {
                 blob_id,
                 face_index: parley_font.index,
@@ -618,6 +657,7 @@ fn extract_shaped_paragraph(
                     "underline_thickness",
                     font_metrics.underline_size,
                 ),
+                variations: &variations,
             };
 
             let is_rtl = run.is_rtl();

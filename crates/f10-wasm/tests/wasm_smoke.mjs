@@ -425,12 +425,6 @@ describe("f10-wasm S15 acceptance scenarios", () => {
       );
       assertUnchanged();
 
-      assertF10Error(
-        () => manual.register(readOracleBytes("fonts", "variable_wght.ttf")),
-        "UNSUPPORTED_VARIABLE_FONT",
-      );
-      assertUnchanged();
-
       for (const badArg of makeInvalidByteInputs()) {
         assertF10Error(() => manual.register(badArg), "INVALID_VALUE");
         assertUnchanged();
@@ -465,8 +459,85 @@ describe("f10-wasm S15 acceptance scenarios", () => {
         assert.strictEqual(manual.blobCount(), expectedBlobs);
         assert.strictEqual(manual.faceCount(), expectedFaces);
       }
+
+      // Variable font (`variable_wght.ttf`) registers atomically with `axes` metadata while
+      // static faces continue to omit `axes`.
+      const variableAdded = JSON.parse(
+        manual.register(readOracleBytes("fonts", "variable_wght.ttf")),
+      );
+      assert.deepStrictEqual(variableAdded, [
+        {
+          id: expectedFaces,
+          blobId: expectedBlobs,
+          faceIndex: 0,
+          family: "IBM Plex Mono",
+          weight: 400,
+          slant: "normal",
+          axes: [{ tag: "wght", min: 100, default: 400, max: 900 }],
+        },
+      ]);
+      const allManualFaces = JSON.parse(manual.faces());
+      assert.strictEqual(Object.hasOwn(allManualFaces[0], "axes"), false);
+      assert.deepStrictEqual(allManualFaces[allManualFaces.length - 1].axes, [
+        { tag: "wght", min: 100, default: 400, max: 900 },
+      ]);
     } finally {
       manual.free();
+    }
+
+    // End-to-end WASM compile + emitPdf with variable font only.
+    const varOnly = new defaultMod.FontSet();
+    const emptyImages = new defaultMod.ImageAssets();
+    try {
+      const varFaces = JSON.parse(
+        varOnly.register(readOracleBytes("fonts", "variable_wght.ttf")),
+      );
+      assert.strictEqual(varFaces.length, 1);
+      assert.deepStrictEqual(varFaces[0].axes, [
+        { tag: "wght", min: 100, default: 400, max: 900 },
+      ]);
+      const varSpec = buildMinimalThemeSpec(
+        {
+          type: "text",
+          textStyle: "body",
+          runs: [
+            { type: "text", text: "Var 400 " },
+            { type: "strong", runs: [{ type: "text", text: "Var 700" }] },
+          ],
+        },
+        {
+          themes: {
+            light: {
+              colors: { ink: "#111827" },
+              fonts: { mono: ["IBM Plex Mono"] },
+              textStyles: {
+                body: {
+                  fontRole: "mono",
+                  size: 11,
+                  weight: 400,
+                  leading: 15,
+                  color: "ink",
+                },
+              },
+              tableStyles: {},
+            },
+          },
+        },
+      );
+      const varDoc = defaultMod.compile(varSpec, varOnly, emptyImages);
+      try {
+        assert.strictEqual(varDoc.diagnostics(), "[]");
+        const varPdf = varDoc.emitPdf();
+        assert.strictEqual(
+          new TextDecoder().decode(varPdf.subarray(0, 8)),
+          "%PDF-1.7",
+        );
+      } finally {
+        varDoc.free();
+      }
+    } finally {
+      emptyImages.free();
+      varOnly.free();
     }
   });
 

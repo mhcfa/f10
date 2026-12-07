@@ -255,7 +255,7 @@ export function withFallbackFonts(
   }
 
   // When loading multiple unique files, validate all blobs in a disposable staging FontSet so
-  // corrupt/variable font bytes in a later file cannot partially mutate the caller's FontSet.
+  // corrupt font bytes in a later file cannot partially mutate the caller's FontSet.
   if (uniqueBytes.size > 1) {
     const staging = new FontSet();
     try {

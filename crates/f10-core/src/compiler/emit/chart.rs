@@ -11,8 +11,8 @@ use crate::charts::{
 };
 use crate::compiler::bind::BoundStrokeSide;
 use crate::compiler::emit::pdf::{
-    GlyphRunDrawArgs, circle_path, draw_shaped_glyph_run, make_stroke, offset_ltrb_rect,
-    rounded_rect_path, solid_fill, union_page_bbox,
+    GlyphRunDrawArgs, VariableFontCache, circle_path, draw_shaped_glyph_run, make_stroke,
+    offset_ltrb_rect, rounded_rect_path, solid_fill, union_page_bbox,
 };
 use crate::error::F10Error;
 use crate::fonts::FontSet;
@@ -28,6 +28,7 @@ pub(super) struct ChartDrawContext<'f, 'a, 's> {
     pub surface: &'a mut Surface<'s>,
     pub fonts: &'f FontSet,
     pub shaper: &'a TextShaper<'f>,
+    pub variable_fonts: &'a mut VariableFontCache,
     pub page_bbox: &'a mut KrillaRect,
     pub page_flip: Transform,
     pub offset_x: f32,
@@ -50,6 +51,7 @@ struct ChartPaintState<'f, 'a, 's> {
     surface: &'a mut Surface<'s>,
     fonts: &'f FontSet,
     shaper: &'a TextShaper<'f>,
+    variable_fonts: &'a mut VariableFontCache,
     page_bbox: &'a mut KrillaRect,
     active_clip: Option<KrillaRect>,
     page_flip: Transform,
@@ -90,6 +92,7 @@ pub(super) fn paint_chart_scene(
         surface: ctx.surface,
         fonts: ctx.fonts,
         shaper: ctx.shaper,
+        variable_fonts: ctx.variable_fonts,
         page_bbox: ctx.page_bbox,
         active_clip: None,
         page_flip: ctx.page_flip,
@@ -611,6 +614,7 @@ fn paint_chart_text(
                     offset_y: ctx.offset_y,
                     color: chart_text.color,
                 },
+                ctx.variable_fonts,
                 glyph_buf,
             )?;
         }
@@ -793,6 +797,7 @@ mod tests {
         ChartTextAnchor, ChartTextBaseline, ChartViewport, PathCommand,
     };
     use crate::compiler::emit::chart::{ChartDrawContext, paint_chart_scene};
+    use crate::compiler::emit::pdf::VariableFontCache;
     use crate::error::ErrorCode;
     use crate::fonts::FontSet;
     use crate::geometry::{Point, Pt, Rect};
@@ -827,12 +832,14 @@ mod tests {
         let mut pdf = KrillaDocument::new();
         let mut page = pdf.start_page_with(PageSettings::from_wh(page_w, page_h).unwrap());
         let mut page_bbox = KrillaRect::from_xywh(0.0, 0.0, page_w, page_h).unwrap();
+        let mut variable_fonts = VariableFontCache::new();
         let res = {
             let mut surface = page.surface();
             let mut ctx = ChartDrawContext {
                 surface: &mut surface,
                 fonts,
                 shaper: &shaper,
+                variable_fonts: &mut variable_fonts,
                 page_bbox: &mut page_bbox,
                 page_flip: Transform::from_row(1.0, 0.0, 0.0, -1.0, 0.0, page_h),
                 offset_x: 0.0,
@@ -1026,5 +1033,104 @@ mod tests {
         .unwrap();
         assert!(bbox_text.right() > 250.0, "clipped text must not be culled");
         assert_ne!(bytes_text, bytes_empty_clip);
+    }
+
+    #[test]
+    fn chart_text_instances_variable_font_at_non_default_weight() {
+        let var_ttf = crate::test_support::font_fixtures::build_variable_ttf(
+            &crate::test_support::font_fixtures::VariableTtfSpec {
+                base_bytes: DEFAULT_LATIN_FONTS[0].bytes,
+                family: "Var Chart",
+                postscript: "VarChart-Regular",
+                os2_weight: Some(400),
+                axes: &[crate::test_support::font_fixtures::VariableAxisSpec {
+                    tag: *b"wght",
+                    min: 100.0,
+                    default: 400.0,
+                    max: 900.0,
+                }],
+                wght_advance_delta: 200,
+                wght_outline_dx: 90,
+                slant_shear_dx: 0,
+                mvar_cpht_delta: None,
+            },
+        );
+        let mut fonts = FontSet::new();
+        fonts.register(var_ttf).unwrap();
+
+        let shaper = TextShaper::new(&fonts);
+        let page_w = 240.0_f32;
+        let page_h = 120.0_f32;
+        let ink = Rgba {
+            r: 17,
+            g: 24,
+            b: 39,
+            a: 255,
+        };
+        let scene = ChartScene {
+            viewport: ChartViewport::new(pt(page_w), pt(page_h)).unwrap(),
+            plot_box: Rect::new(pt(10.0), pt(10.0), pt(220.0), pt(100.0)).unwrap(),
+            font_families: vec!["Var Chart".to_owned()],
+            primitives: vec![
+                ChartPrimitive::Text(ChartText {
+                    content: "REG".to_owned(),
+                    position: p(20.0, 40.0),
+                    size: pt(12.0),
+                    weight: 400,
+                    italic: false,
+                    color: ink,
+                    anchor: ChartTextAnchor::Start,
+                    baseline: ChartTextBaseline::Alphabetic,
+                    tnum: false,
+                }),
+                ChartPrimitive::Text(ChartText {
+                    content: "BOLD".to_owned(),
+                    position: p(20.0, 80.0),
+                    size: pt(12.0),
+                    weight: 700,
+                    italic: false,
+                    color: ink,
+                    anchor: ChartTextAnchor::Start,
+                    baseline: ChartTextBaseline::Alphabetic,
+                    tnum: false,
+                }),
+            ],
+            compact_mode: ChartCompactMode::Regular,
+            clip_state: ChartClipState::Unclipped,
+        };
+
+        let mut pdf = KrillaDocument::new();
+        let mut page = pdf.start_page_with(PageSettings::from_wh(page_w, page_h).unwrap());
+        let mut page_bbox = KrillaRect::from_xywh(0.0, 0.0, page_w, page_h).unwrap();
+        let mut variable_fonts = VariableFontCache::new();
+        {
+            let mut surface = page.surface();
+            let mut ctx = ChartDrawContext {
+                surface: &mut surface,
+                fonts: &fonts,
+                shaper: &shaper,
+                variable_fonts: &mut variable_fonts,
+                page_bbox: &mut page_bbox,
+                page_flip: Transform::from_row(1.0, 0.0, 0.0, -1.0, 0.0, page_h),
+                offset_x: 0.0,
+                offset_y: 0.0,
+            };
+            paint_chart_scene(&mut ctx, NodeId::new(0), 0.0, 0.0, &scene).unwrap();
+            surface.finish();
+        }
+        page.finish();
+        assert_eq!(
+            variable_fonts.len(),
+            1,
+            "default weight 400 reuses FontSet cache; weight 700 caches 1 variable instance"
+        );
+        let bytes = pdf.finish().unwrap();
+        let parsed = crate::test_support::pdf_inspector::ParsedPdf::parse(&bytes);
+        let cids = parsed.cid_font_streams();
+        assert_eq!(cids.len(), 2, "expected 2 distinct CIDFonts (400 and 700)");
+        assert_ne!(cids[0].2, cids[1].2);
+        let text = parsed.extract_page_text(parsed.page_ids()[0]);
+        assert!(text.contains("REG"));
+        assert!(text.contains("BOLD"));
     }
 }

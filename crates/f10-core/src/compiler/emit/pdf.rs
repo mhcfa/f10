@@ -2,7 +2,7 @@
 
 use std::f32::consts::SQRT_2;
 
-use indexmap::IndexMap;
+use indexmap::{Equivalent, IndexMap};
 use krilla::action::LinkAction;
 use krilla::annotation::{LinkAnnotation, Target};
 use krilla::color::rgb;
@@ -18,7 +18,7 @@ use krilla::paint::{
     Fill, FillRule, LineCap, LineJoin, LinearGradient, SpreadMethod, Stop, Stroke, StrokeDash,
 };
 use krilla::surface::Surface;
-use krilla::text::{GlyphId, KrillaGlyph};
+use krilla::text::{Font as KrillaFont, GlyphId, KrillaGlyph, Tag as KrillaTag};
 use krilla::{Document, SerializeSettings};
 
 #[cfg(feature = "svg")]
@@ -37,9 +37,9 @@ use crate::compiler::layout::{
     LaidOutDocument, LaidOutList, LaidOutListMarker, LaidOutNodeKind, LaidOutPage,
 };
 use crate::error::F10Error;
-use crate::fonts::FontSet;
+use crate::fonts::{FontSet, FontVariationCoord};
 use crate::geometry::Rect;
-use crate::id::NodeId;
+use crate::id::{FontBlobId, NodeId};
 use crate::images::{DecodedImagePayload, ExifOrientation};
 use crate::spec::{Direction, ImageFit, PageId, Rgba, StrokeStyle};
 use crate::text::{ShapedGlyphRun, ShapedParagraph, TextShaper};
@@ -129,6 +129,19 @@ struct TableBorderBand {
     border: BoundTableBorder,
 }
 
+/// Per-emit cache of non-default variable `krilla::text::Font` instances keyed by canonical coordinates.
+pub(super) type VariableFontCache =
+    IndexMap<(FontBlobId, u32, Vec<FontVariationCoord>), KrillaFont>;
+
+#[derive(Hash)]
+struct VariableFontLookupKey<'a>(FontBlobId, u32, &'a [FontVariationCoord]);
+
+impl Equivalent<(FontBlobId, u32, Vec<FontVariationCoord>)> for VariableFontLookupKey<'_> {
+    fn equivalent(&self, key: &(FontBlobId, u32, Vec<FontVariationCoord>)) -> bool {
+        self.0 == key.0 && self.1 == key.1 && self.2 == key.2.as_slice()
+    }
+}
+
 pub(super) struct PreparedPdfDocument {
     pub pdf_doc: Document,
     pub page_index_map: IndexMap<usize, usize>,
@@ -158,6 +171,7 @@ pub(super) struct PageBodyEmitArgs<'f, 'a, 'b, 's> {
     pub laid_out_page: &'a LaidOutPage,
     pub surface: &'a mut Surface<'s>,
     pub links: &'a mut Vec<LinkAnnotation>,
+    pub variable_fonts: &'a mut VariableFontCache,
     #[cfg(feature = "svg")]
     pub svg_graphics: &'a mut IndexMap<ImageAssetId, Option<Graphic>>,
     pub offset_x: f32,
@@ -174,6 +188,7 @@ struct EmitContext<'f, 'a, 'b, 's> {
     shaper: SharedTextShaper<'f, 'b>,
     surface: &'a mut Surface<'s>,
     links: &'a mut Vec<LinkAnnotation>,
+    variable_fonts: &'a mut VariableFontCache,
     #[cfg(feature = "svg")]
     svg_graphics: &'a mut IndexMap<ImageAssetId, Option<Graphic>>,
     page_bbox: KrillaRect,
@@ -266,6 +281,7 @@ pub(super) fn paint_page_body(args: PageBodyEmitArgs<'_, '_, '_, '_>) -> Result<
         laid_out_page,
         surface,
         links,
+        variable_fonts,
         #[cfg(feature = "svg")]
         svg_graphics,
         offset_x,
@@ -294,6 +310,7 @@ pub(super) fn paint_page_body(args: PageBodyEmitArgs<'_, '_, '_, '_>) -> Result<
                 shaper,
                 surface,
                 links,
+                variable_fonts,
                 #[cfg(feature = "svg")]
                 svg_graphics,
                 page_bbox: initial_page_bbox,
@@ -340,6 +357,7 @@ pub(super) fn emit_pdf(
         has_custom_page_labels,
     } = prepare_pdf_document(doc, &all_pages)?;
 
+    let mut variable_fonts = VariableFontCache::new();
     #[cfg(feature = "svg")]
     let mut svg_graphics: IndexMap<ImageAssetId, Option<Graphic>> =
         IndexMap::with_capacity(doc.images().len());
@@ -384,6 +402,7 @@ pub(super) fn emit_pdf(
                 laid_out_page,
                 surface: &mut surface,
                 links: &mut page_links,
+                variable_fonts: &mut variable_fonts,
                 #[cfg(feature = "svg")]
                 svg_graphics: &mut svg_graphics,
                 offset_x: 0.0,
@@ -565,6 +584,7 @@ impl EmitContext<'_, '_, '_, '_> {
                         surface: self.surface,
                         fonts: self.fonts,
                         shaper,
+                        variable_fonts: self.variable_fonts,
                         page_bbox: &mut self.page_bbox,
                         page_flip,
                         offset_x: self.offset_x,
@@ -1135,6 +1155,7 @@ impl EmitContext<'_, '_, '_, '_> {
                         offset_y: self.offset_y,
                         color: run_style.color,
                     },
+                    self.variable_fonts,
                     &mut glyph_buf,
                 )?;
 
@@ -1367,6 +1388,7 @@ pub(super) struct GlyphRunDrawArgs<'a> {
 pub(super) fn draw_shaped_glyph_run(
     surface: &mut Surface<'_>,
     args: GlyphRunDrawArgs<'_>,
+    variable_fonts: &mut VariableFontCache,
     glyph_buf: &mut Vec<KrillaGlyph>,
 ) -> Result<(), F10Error> {
     let GlyphRunDrawArgs {
@@ -1384,14 +1406,13 @@ pub(super) fn draw_shaped_glyph_run(
         return Ok(());
     }
 
-    let Some(font) = fonts.krilla_font(glyph_run.blob_id, glyph_run.face_index) else {
-        return Err(F10Error::PdfEmitFailed {
-            reason: format!(
-                "missing cached PDF font for blob {} face {}",
-                glyph_run.blob_id, glyph_run.face_index
-            ),
-        });
-    };
+    let font = resolve_krilla_font(
+        fonts,
+        variable_fonts,
+        glyph_run.blob_id,
+        glyph_run.face_index,
+        &glyph_run.variations,
+    )?;
 
     if !origin_x.is_finite()
         || !origin_y.is_finite()
@@ -1470,12 +1491,59 @@ pub(super) fn draw_shaped_glyph_run(
     surface.draw_glyphs(
         Point::from_xy(origin_x, origin_y),
         glyph_buf,
-        font.clone(),
+        font,
         paragraph_text,
         font_size,
         false,
     );
     Ok(())
+}
+
+fn resolve_krilla_font(
+    fonts: &FontSet,
+    variable_fonts: &mut VariableFontCache,
+    blob_id: FontBlobId,
+    face_index: u32,
+    variations: &[FontVariationCoord],
+) -> Result<KrillaFont, F10Error> {
+    if variations.is_empty() {
+        return fonts
+            .krilla_font(blob_id, face_index)
+            .cloned()
+            .ok_or_else(|| F10Error::PdfEmitFailed {
+                reason: format!("missing cached PDF font for blob {blob_id} face {face_index}"),
+            });
+    }
+
+    let lookup = VariableFontLookupKey(blob_id, face_index, variations);
+    if let Some(cached) = variable_fonts.get(&lookup) {
+        return Ok(cached.clone());
+    }
+
+    let Some(shared) = fonts.shared_blob(blob_id) else {
+        return Err(F10Error::PdfEmitFailed {
+            reason: format!(
+                "missing font blob {blob_id} while instancing variable face {face_index}"
+            ),
+        });
+    };
+    let krilla_coords: Vec<(KrillaTag, f32)> = variations
+        .iter()
+        .map(|coord| (KrillaTag::new(&coord.tag), coord.value()))
+        .collect();
+    let krilla_data = krilla::Data::from(shared);
+    let Some(instanced) = KrillaFont::new_variable(krilla_data, face_index, &krilla_coords) else {
+        return Err(F10Error::PdfEmitFailed {
+            reason: format!(
+                "failed to instantiate variable PDF font for blob {blob_id} face {face_index}"
+            ),
+        });
+    };
+    variable_fonts.insert(
+        (blob_id, face_index, variations.to_vec()),
+        instanced.clone(),
+    );
+    Ok(instanced)
 }
 
 fn offset_krilla_rect(x: f32, y: f32, w: f32, h: f32, ox: f32, oy: f32) -> Option<KrillaRect> {
@@ -2152,4 +2220,59 @@ fn normalized_f32(value: f32) -> NormalizedF32 {
 
 fn alpha_to_normalized(alpha: u8) -> NormalizedF32 {
     normalized_f32(f32::from(alpha) / 255.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use f10_fonts::DEFAULT_LATIN_FONTS;
+
+    use crate::compiler::emit::pdf::{
+        VariableFontCache, VariableFontLookupKey, resolve_krilla_font,
+    };
+    use crate::fonts::{FontSet, FontVariationCoord};
+    use crate::test_support::font_fixtures::{
+        VariableAxisSpec, VariableTtfSpec, build_variable_ttf,
+    };
+
+    #[test]
+    fn variable_font_cache_borrowed_lookup_hits_without_duplicating_entries() {
+        let var_ttf = build_variable_ttf(&VariableTtfSpec {
+            base_bytes: DEFAULT_LATIN_FONTS[0].bytes,
+            family: "Cache Test",
+            postscript: "CacheTest-Regular",
+            os2_weight: Some(400),
+            axes: &[VariableAxisSpec {
+                tag: *b"wght",
+                min: 100.0,
+                default: 400.0,
+                max: 900.0,
+            }],
+            wght_advance_delta: 120,
+            wght_outline_dx: 40,
+            slant_shear_dx: 0,
+            mvar_cpht_delta: None,
+        });
+        let mut fonts = FontSet::new();
+        let added = fonts.register(var_ttf).unwrap();
+        let blob_id = added[0].blob_id;
+        let coords = [FontVariationCoord::from_canonical(*b"wght", 700.0)];
+
+        let mut cache = VariableFontCache::new();
+        let first = resolve_krilla_font(&fonts, &mut cache, blob_id, 0, &coords).unwrap();
+        assert_eq!(cache.len(), 1);
+        assert!(
+            cache
+                .get(&VariableFontLookupKey(blob_id, 0, &coords))
+                .is_some()
+        );
+
+        let second = resolve_krilla_font(&fonts, &mut cache, blob_id, 0, &coords).unwrap();
+        assert_eq!(cache.len(), 1);
+        assert_eq!(first, second);
+
+        // Default location (empty variations) bypasses VariableFontCache entirely.
+        let default_font = resolve_krilla_font(&fonts, &mut cache, blob_id, 0, &[]).unwrap();
+        assert_eq!(cache.len(), 1);
+        assert_ne!(first, default_font);
+    }
 }

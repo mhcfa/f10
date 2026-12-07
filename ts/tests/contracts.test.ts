@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type {
   DebugPdfOptions,
   DocumentSummary,
+  FontAxisInfo,
   FontFaceInfo,
   MarkdownOptions,
   PageSummary,
@@ -49,14 +50,13 @@ function minimalSpec(): DocumentSpec {
 }
 
 describe("errors contract", () => {
-  it("enumerates all 34 f10-core ErrorCode variants plus 4 runtime lifecycle codes in exact order", () => {
-    expect(CORE_ERROR_CODES).toHaveLength(34);
-    expect(new Set(CORE_ERROR_CODES).size).toBe(34);
+  it("enumerates all 33 f10-core ErrorCode variants plus 4 runtime lifecycle codes in exact order", () => {
+    expect(CORE_ERROR_CODES).toHaveLength(33);
+    expect(new Set(CORE_ERROR_CODES).size).toBe(33);
     expect(CORE_ERROR_CODES).toEqual([
       "INVALID_GEOMETRY",
       "EMPTY_FONT_DATA",
       "INVALID_FONT",
-      "UNSUPPORTED_VARIABLE_FONT",
       "FONT_REGISTRY_CAPACITY_EXCEEDED",
       "INVALID_JSON",
       "EMPTY_DOCUMENT",
@@ -96,8 +96,8 @@ describe("errors contract", () => {
       "HANDLE_DISPOSED",
     ]);
 
-    expect(ERROR_CODES).toHaveLength(38);
-    expect(new Set(ERROR_CODES).size).toBe(38);
+    expect(ERROR_CODES).toHaveLength(37);
+    expect(new Set(ERROR_CODES).size).toBe(37);
     expect(ERROR_CODES).toEqual([...CORE_ERROR_CODES, ...RUNTIME_ERROR_CODES]);
 
     for (const code of CORE_ERROR_CODES) {
@@ -110,7 +110,14 @@ describe("errors contract", () => {
       expect(isRuntimeErrorCode(code)).toBe(true);
       expect(isErrorCode(code)).toBe(true);
     }
-    for (const invalid of ["UNKNOWN_CUSTOM_CODE", "", 42, null, undefined]) {
+    for (const invalid of [
+      "UNSUPPORTED_VARIABLE_FONT",
+      "UNKNOWN_CUSTOM_CODE",
+      "",
+      42,
+      null,
+      undefined,
+    ]) {
       expect(isCoreErrorCode(invalid)).toBe(false);
       expect(isRuntimeErrorCode(invalid)).toBe(false);
       expect(isErrorCode(invalid)).toBe(false);
@@ -192,6 +199,16 @@ describe("diagnostics & audit wire contracts", () => {
       weight: 400,
       slant: "normal",
     };
+    const wghtAxis: FontAxisInfo = { tag: "wght", min: 100, default: 400, max: 900 };
+    const variableFace: FontFaceInfo = {
+      id: 1,
+      blobId: 1,
+      faceIndex: 0,
+      family: "Variable Sans",
+      weight: 400,
+      slant: "normal",
+      axes: [wghtAxis],
+    };
     const mdOpts: MarkdownOptions = { pages: [1, "summary"], wrappers: "collapsed" };
     const debugOpts: DebugPdfOptions = { pages: [1], wrappers: "expanded" };
     const pageSummary: PageSummary = {
@@ -217,6 +234,8 @@ describe("diagnostics & audit wire contracts", () => {
     };
 
     expect(face.family).toBe("Instrument Sans");
+    expect(face.axes).toBeUndefined();
+    expect(variableFace.axes).toEqual([{ tag: "wght", min: 100, default: 400, max: 900 }]);
     expect(mdOpts.wrappers).toBe("collapsed");
     expect(debugOpts.wrappers).toBe("expanded");
     expect(docSummary.canEmitPdf).toBe(true);

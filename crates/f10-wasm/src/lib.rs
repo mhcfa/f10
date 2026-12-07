@@ -160,7 +160,7 @@ impl FontSet {
         }
     }
 
-    /// Validates and atomically registers all static faces contained in `bytes`.
+    /// Validates and atomically registers all static and variable faces contained in `bytes`.
     /// Returns JSON-serialized `FontFaceInfo[]` for newly registered faces.
     pub fn register(&mut self, bytes: &Uint8Array) -> Result<String, JsValue> {
         let raw = copy_uint8_array(bytes, "bytes").map_err(WasmErrorPayload::into_js_error)?;

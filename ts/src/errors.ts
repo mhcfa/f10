@@ -5,7 +5,6 @@ export const CORE_ERROR_CODES = [
   "INVALID_GEOMETRY",
   "EMPTY_FONT_DATA",
   "INVALID_FONT",
-  "UNSUPPORTED_VARIABLE_FONT",
   "FONT_REGISTRY_CAPACITY_EXCEEDED",
   "INVALID_JSON",
   "EMPTY_DOCUMENT",
@@ -49,7 +48,7 @@ export const RUNTIME_ERROR_CODES = [
 ] as const;
 
 /**
- * Unified list of all `f10` core (34) and host runtime (4) fail-fast error codes.
+ * Unified list of all `f10` core (33) and host runtime (4) fail-fast error codes.
  */
 export const ERROR_CODES = [...CORE_ERROR_CODES, ...RUNTIME_ERROR_CODES] as const;
 

@@ -68,6 +68,10 @@ import {
   DEFAULT_SYNTHETIC_CJK_FAMILY,
   buildSyntheticCjkFont,
 } from "./helpers/synthetic-cjk-font.js";
+import {
+  DEFAULT_SYNTHETIC_VARIABLE_FAMILY,
+  buildSyntheticVariableFont,
+} from "./helpers/synthetic-variable-font.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const DIST_INDEX_URL = pathToFileURL(resolve(REPO_ROOT, "dist/index.js")).href;
@@ -560,15 +564,15 @@ describe("Unit: CLI argument parsing, page selectors, version, and formatters", 
         "expanded",
         "--font",
         "a.ttf",
-        "--font",
-        "b.ttf",
-        "--no-bundled-fonts",
-        "--base-dir",
         "--font-dir",
         "fonts-a",
+        "--font",
+        "b.ttf",
+        "--font-dir=fonts-b",
+        "--no-bundled-fonts",
+        "--base-dir",
         "assets",
       ]),
-        "--font-dir=fonts-b",
     ).toEqual({
       kind: "check",
       input: "-",
@@ -591,7 +595,7 @@ describe("Unit: CLI argument parsing, page selectors, version, and formatters", 
       kind: "check",
       input: "doc.json",
       output: { format: "summary" },
-      fontSources: [{ kind: "dir", path: "custom-fonts" }],
+      fontSources: [],
       bundledFonts: true,
     });
 
@@ -629,7 +633,7 @@ describe("Unit: CLI argument parsing, page selectors, version, and formatters", 
       input: "doc.json",
       output: "-",
       mode: { kind: "debug", pages: ["cover"] },
-      fontSources: [],
+      fontSources: [{ kind: "dir", path: "custom-fonts" }],
       bundledFonts: true,
     });
 
@@ -1276,10 +1280,6 @@ describe("Scenario 6: Host font flags (--font, --no-bundled-fonts)", () => {
     expect(missingFont.stdout).toBe("");
     expect(missingFont.stderr).toContain("error[INVALID_FONT]:");
   });
-});
-
-describe("Scenario 7: Strict render writes deterministic PDFs and refuses hard diagnostics without touching disk", () => {
-  it("emits bit-for-bit identical %PDF-1.7 files and pure binary stdout on -o -", async () => {
 
   it("loads top-level font files deterministically via repeatable --font-dir on check and render", async () => {
     const dirA = mkdtempSync(join(fixtureDir, "font-dir-a-"));
@@ -1430,6 +1430,10 @@ describe("Scenario 7: Strict render writes deterministic PDFs and refuses hard d
       (await captureCli(["guide", "--font-dir", relative(fixtureDir, emptyDir)])).exitCode,
     ).toBe(2);
   });
+});
+
+describe("Scenario 7: Strict render writes deterministic PDFs and refuses hard diagnostics without touching disk", () => {
+  it("emits bit-for-bit identical %PDF-1.7 files and pure binary stdout on -o -", async () => {
     const out1 = join(fixtureDir, "strict-1.pdf");
     const out2 = join(fixtureDir, "strict-2.pdf");
 
@@ -3177,6 +3181,86 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
       expect(pdfHeaderOf(new Uint8Array(renderedBytes))).toBe(PDF_HEADER);
       expect(Buffer.compare(renderedBytes, expectedRun.stdout)).toBe(0);
       expect(Buffer.compare(renderedBytes, differentRun.stdout)).not.toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("Scenario 9: compiles and renders a variable font end-to-end via CLI --font and --font-dir", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "f10-cli-variable-font-"));
+    try {
+      const fontDir = join(dir, "var-fonts");
+      mkdirSync(fontDir, { recursive: true });
+      const varFontPath = join(fontDir, "TestVariableSans.ttf");
+      writeFileSync(varFontPath, buildSyntheticVariableFont());
+
+      const varSpec = document({
+        metadata: { title: "Variable CLI Report" },
+        defaultPageSize: { width: 420, height: 220 },
+        themes: {
+          light: theme({
+            colors: { canvas: "#FFFFFF", ink: "#0F172A" },
+            fonts: { sans: [DEFAULT_SYNTHETIC_VARIABLE_FAMILY] },
+            textStyles: {
+              body: { fontRole: "sans", size: 11, weight: 400, leading: 15, color: "ink" },
+              bold: { fontRole: "sans", size: 14, weight: 700, leading: 18, color: "ink" },
+            },
+          }),
+        },
+        defaultTheme: "light",
+        pages: [
+          page(
+            { id: "p1", fill: "canvas" },
+            box(
+              { padding: 16 },
+              stack({ gap: 8 }, [
+                text("bold", "Variable Heading 700"),
+                text("body", "Variable Body 400"),
+              ]),
+            ),
+          ),
+        ],
+      });
+      const specPath = join(dir, "variable.json");
+      writeFileSync(specPath, JSON.stringify(varSpec, null, 2), "utf8");
+
+      // 1. `--font` + `--no-bundled-fonts` via `f10 check` and `f10 render`.
+      const checkFile = await captureCli(
+        ["check", specPath, "--no-bundled-fonts", "--font", varFontPath],
+        { cwd: dir },
+      );
+      expect(checkFile.exitCode).toBe(0);
+      expect(checkFile.stderr).toBe("");
+      expect(checkFile.stdout).toContain("Emit PDF: ok");
+
+      const outByFile = join(dir, "out-file.pdf");
+      const renderFile = await captureCli(
+        ["render", specPath, "--no-bundled-fonts", "--font", varFontPath, "-o", outByFile],
+        { cwd: dir },
+      );
+      expect(renderFile.exitCode).toBe(0);
+      expect(renderFile.stderr).toBe("");
+      const pdfByFile = new Uint8Array(readFileSync(outByFile));
+      expect(pdfHeaderOf(pdfByFile)).toBe(PDF_HEADER);
+
+      // 2. `--font-dir` + `--no-bundled-fonts` via `f10 check` and `f10 render` (real bin subprocess).
+      const checkDir = spawnBin(["check", specPath, "--no-bundled-fonts", "--font-dir", fontDir], {
+        cwd: dir,
+      });
+      expect(checkDir.status).toBe(0);
+      expect(checkDir.stderr).toBe("");
+      expect(checkDir.stdout.toString("utf8")).toContain("Emit PDF: ok");
+
+      const outByDir = join(dir, "out-dir.pdf");
+      const renderDir = spawnBin(
+        ["render", specPath, "--no-bundled-fonts", "--font-dir", fontDir, "-o", outByDir],
+        { cwd: dir },
+      );
+      expect(renderDir.status).toBe(0);
+      expect(renderDir.stderr).toBe("");
+      const pdfByDir = new Uint8Array(readFileSync(outByDir));
+      expect(pdfHeaderOf(pdfByDir)).toBe(PDF_HEADER);
+      expect(Buffer.compare(Buffer.from(pdfByFile), Buffer.from(pdfByDir))).toBe(0);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

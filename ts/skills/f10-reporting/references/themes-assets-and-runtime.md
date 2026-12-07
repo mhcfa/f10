@@ -45,7 +45,7 @@ Default WASM builds include 3 bundled Latin families (12 static `.ttf` faces, `1
 - `Newsreader 16pt`: Regular (`400`), Italic (`400`), Bold (`700`), BoldItalic (`700`). Works unquoted in `DocumentSpec` JSON; quote as `font-family="'Newsreader 16pt'"` in embedded SVG `<text>` (`16pt` starts with a digit, so `usvg` silently ignores unquoted CSS/SVG identifiers).
 - Bundled glyph coverage: Latin prose, numerals, and standard punctuation only; decorative/symbol glyphs such as `★` (`U+2605`) and `☆` (`U+2606`) are unmapped and emit `MISSING_GLYPH` unless a fallback font covering them is registered (or replaced with supported text / vector boxes).
 
-Variable fonts are rejected during `FontSet.register()` with `UNSUPPORTED_VARIABLE_FONT`. Multi-face `.ttc` collections (for example CJK fonts) are supported; register static `.ttf`/`.otf`/`.ttc` bytes. `register()` is atomic and returns only the newly registered faces (throws `EMPTY_FONT_DATA`, `INVALID_FONT`, `UNSUPPORTED_VARIABLE_FONT`, `INVALID_VALUE`, or `FONT_REGISTRY_CAPACITY_EXCEEDED`).
+Both static and variable fonts (TrueType `glyf`/`gvar` and OpenType `CFF2`) in single-face `.ttf`/`.otf` and multi-face `.ttc`/`.otc` collections (for example CJK fonts) are supported. Core runs resolve `wght`/`wdth`/`ital`/`slnt` axes (leaving `opsz` at the font's declared default) and embed flattened, static subsetted PDF CIDFonts (`CFF2` converts to static TrueType `CIDFontType2`). `register()` is atomic, rejects malformed `fvar` tables with `INVALID_FONT`, and returns only the newly registered faces (throws `EMPTY_FONT_DATA`, `INVALID_FONT`, `INVALID_VALUE`, or `FONT_REGISTRY_CAPACITY_EXCEEDED`).
 
 ```ts
 class FontSet implements Disposable {
@@ -63,7 +63,7 @@ class FontSet implements Disposable {
 }
 ```
 
-`FontFaceInfo`: `{ id: number, blobId: number, faceIndex: number, family: string, weight: number, slant: "normal" | "italic" | "oblique" }`.
+`FontFaceInfo`: `{ id: number, blobId: number, faceIndex: number, family: string, weight: number, slant: "normal" | "italic" | "oblique", axes?: readonly FontAxisInfo[] }` (`axes` is omitted on static faces; `FontAxisInfo`: `{ tag: string, min: number, default: number, max: number }`).
 
 `CompiledDocument` snapshots `FontSet` and retains decoded referenced image assets (not the `ImageAssets` handle or unused entries) at compile time, so mutating or disposing either handle afterward does not affect `emitPdf()` or `emitDebugPdf()`.
 

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::thread;
 
-use f10_core::{ErrorCode, F10Error, FontBytes, FontFaceInfo, FontSet, FontSlant};
+use f10_core::{ErrorCode, F10Error, FontAxisInfo, FontBytes, FontFaceInfo, FontSet, FontSlant};
 use f10_fonts::DEFAULT_LATIN_FONTS;
 
 fn sfnt_checksum(data: &[u8]) -> u32 {
@@ -90,8 +90,37 @@ fn pack_ttc(faces: &[&[u8]]) -> Vec<u8> {
     out
 }
 
-/// Rebuilds an SFNT font buffer with an additional OpenType `fvar` table declaring a `wght` axis.
-fn inject_fvar_wght(font_bytes: &[u8]) -> Vec<u8> {
+/// Encodes a signed `f32` as OpenType `Fixed` 16.16 big-endian bytes.
+fn fixed_16_16(value: f32) -> [u8; 4] {
+    let raw = (f64::from(value) * 65536.0).round() as i32;
+    raw.to_be_bytes()
+}
+
+/// Builds a raw OpenType `fvar` v1.0 table with the given `(tag, min, default, max)` axis records.
+fn build_fvar_table(axes: &[([u8; 4], f32, f32, f32)]) -> Vec<u8> {
+    let axis_count = u16::try_from(axes.len()).unwrap_or_else(|_| panic!("too many axes"));
+    let mut fvar = Vec::with_capacity(16 + axes.len() * 20);
+    fvar.extend_from_slice(&1_u16.to_be_bytes()); // majorVersion
+    fvar.extend_from_slice(&0_u16.to_be_bytes()); // minorVersion
+    fvar.extend_from_slice(&16_u16.to_be_bytes()); // axesArrayOffset
+    fvar.extend_from_slice(&2_u16.to_be_bytes()); // reserved
+    fvar.extend_from_slice(&axis_count.to_be_bytes()); // axisCount
+    fvar.extend_from_slice(&20_u16.to_be_bytes()); // axisSize
+    fvar.extend_from_slice(&0_u16.to_be_bytes()); // instanceCount
+    fvar.extend_from_slice(&(axis_count * 4 + 4).to_be_bytes()); // instanceSize
+    for &(tag, min, default, max) in axes {
+        fvar.extend_from_slice(&tag);
+        fvar.extend_from_slice(&fixed_16_16(min));
+        fvar.extend_from_slice(&fixed_16_16(default));
+        fvar.extend_from_slice(&fixed_16_16(max));
+        fvar.extend_from_slice(&0_u16.to_be_bytes()); // flags
+        fvar.extend_from_slice(&256_u16.to_be_bytes()); // axisNameID
+    }
+    fvar
+}
+
+/// Rebuilds an SFNT font buffer with an additional raw `fvar` table.
+fn inject_raw_fvar(font_bytes: &[u8], fvar: Vec<u8>) -> Vec<u8> {
     let sfnt_version = read_tag(font_bytes, 0);
     let num_tables = usize::from(read_be_u16(font_bytes, 4));
 
@@ -101,25 +130,10 @@ fn inject_fvar_wght(font_bytes: &[u8]) -> Vec<u8> {
         let tag = read_tag(font_bytes, rec);
         let offset = to_usize(read_be_u32(font_bytes, rec + 8));
         let length = to_usize(read_be_u32(font_bytes, rec + 12));
-        tables.push((tag, font_bytes[offset..offset + length].to_vec()));
+        if tag != *b"fvar" {
+            tables.push((tag, font_bytes[offset..offset + length].to_vec()));
+        }
     }
-
-    // OpenType `fvar` v1.0 header (16 bytes) + 1 `VariationAxisRecord` (20 bytes).
-    let mut fvar = Vec::with_capacity(36);
-    fvar.extend_from_slice(&1_u16.to_be_bytes()); // majorVersion
-    fvar.extend_from_slice(&0_u16.to_be_bytes()); // minorVersion
-    fvar.extend_from_slice(&16_u16.to_be_bytes()); // axesArrayOffset
-    fvar.extend_from_slice(&2_u16.to_be_bytes()); // reserved
-    fvar.extend_from_slice(&1_u16.to_be_bytes()); // axisCount
-    fvar.extend_from_slice(&20_u16.to_be_bytes()); // axisSize
-    fvar.extend_from_slice(&0_u16.to_be_bytes()); // instanceCount
-    fvar.extend_from_slice(&8_u16.to_be_bytes()); // instanceSize
-    fvar.extend_from_slice(b"wght"); // axisTag
-    fvar.extend_from_slice(&(100_u32 << 16).to_be_bytes()); // minValue (Fixed 16.16)
-    fvar.extend_from_slice(&(400_u32 << 16).to_be_bytes()); // defaultValue (Fixed 16.16)
-    fvar.extend_from_slice(&(900_u32 << 16).to_be_bytes()); // maxValue (Fixed 16.16)
-    fvar.extend_from_slice(&0_u16.to_be_bytes()); // flags
-    fvar.extend_from_slice(&256_u16.to_be_bytes()); // axisNameID
 
     tables.push((*b"fvar", fvar));
     tables.sort_by_key(|(tag, _)| *tag);
@@ -160,6 +174,14 @@ fn inject_fvar_wght(font_bytes: &[u8]) -> Vec<u8> {
     }
 
     out
+}
+
+/// Rebuilds an SFNT font buffer with an additional OpenType `fvar` table declaring a `wght` axis.
+fn inject_fvar_wght(font_bytes: &[u8]) -> Vec<u8> {
+    inject_raw_fvar(
+        font_bytes,
+        build_fvar_table(&[(*b"wght", 100.0, 400.0, 900.0)]),
+    )
 }
 
 /// Replaces ASCII `needle` with equal-length `replacement` inside the `name` table's UTF-16BE
@@ -434,7 +456,7 @@ fn scenario_6_deterministic_registration_including_ttc_and_canonical_casing() {
 }
 
 #[test]
-fn scenario_7_fail_fast_atomic_rejection_of_invalid_and_variable_fonts() {
+fn scenario_7_fail_fast_atomic_rejection_of_invalid_and_corrupt_fvar_fonts() {
     let mut font_set = FontSet::new();
     font_set.register(DEFAULT_LATIN_FONTS[0].bytes).unwrap();
 
@@ -494,37 +516,202 @@ fn scenario_7_fail_fast_atomic_rejection_of_invalid_and_variable_fonts() {
     assert!(matches!(err, F10Error::InvalidFont { .. }));
     assert_unchanged(&font_set);
 
-    // 6. Static font patched with a valid OpenType `fvar` table (`wght` axis).
-    let variable_font = inject_fvar_wght(DEFAULT_LATIN_FONTS[6].bytes);
-    let err = font_set.register(variable_font.clone()).unwrap_err();
-    assert_eq!(err.code(), ErrorCode::UnsupportedVariableFont);
-    let F10Error::UnsupportedVariableFont {
-        family,
-        face_index,
-        axes,
-    } = err
-    else {
-        panic!("expected UnsupportedVariableFont, got {err:?}");
-    };
-    assert_eq!(family, "IBM Plex Mono");
-    assert_eq!(face_index, 0);
-    assert_eq!(axes, vec!["wght".to_owned()]);
-    assert_unchanged(&font_set);
+    // 6. Corrupt `fvar` header variants: truncated header, unsupported version, bad axisSize,
+    //    truncated axis array (axisCount=1 with 0 bytes of axis records), out-of-bounds offset.
+    let base = DEFAULT_LATIN_FONTS[6].bytes;
+    let truncated_fvar_header = inject_raw_fvar(base, vec![0x00, 0x01, 0x00, 0x00, 0x00, 0x10]);
 
-    // 7. 2-face `.ttc` where face 0 is static and face 1 has `fvar` (`wght` axis).
-    let mixed_ttc = pack_ttc(&[DEFAULT_LATIN_FONTS[0].bytes, &variable_font]);
-    let err = font_set.register(mixed_ttc).unwrap_err();
-    assert_eq!(err.code(), ErrorCode::UnsupportedVariableFont);
-    let F10Error::UnsupportedVariableFont {
-        family,
-        face_index,
-        axes,
-    } = err
-    else {
-        panic!("expected UnsupportedVariableFont on face 1, got {err:?}");
-    };
-    assert_eq!(family, "IBM Plex Mono");
-    assert_eq!(face_index, 1);
-    assert_eq!(axes, vec!["wght".to_owned()]);
-    assert_unchanged(&font_set);
+    let mut bad_version_fvar = build_fvar_table(&[(*b"wght", 100.0, 400.0, 900.0)]);
+    bad_version_fvar[0..2].copy_from_slice(&2_u16.to_be_bytes());
+    let bad_version_font = inject_raw_fvar(base, bad_version_fvar);
+
+    let mut bad_axis_size_fvar = build_fvar_table(&[(*b"wght", 100.0, 400.0, 900.0)]);
+    bad_axis_size_fvar[10..12].copy_from_slice(&16_u16.to_be_bytes());
+    let bad_axis_size_font = inject_raw_fvar(base, bad_axis_size_fvar);
+
+    let mut bad_zero_axis_size_fvar = build_fvar_table(&[]);
+    bad_zero_axis_size_fvar[10..12].copy_from_slice(&0_u16.to_be_bytes());
+    let bad_zero_axis_size_font = inject_raw_fvar(base, bad_zero_axis_size_fvar);
+
+    let mut bad_zero_axis_offset_fvar = build_fvar_table(&[]);
+    bad_zero_axis_offset_fvar[4..6].copy_from_slice(&0_u16.to_be_bytes());
+    let bad_zero_axis_offset_font = inject_raw_fvar(base, bad_zero_axis_offset_fvar);
+
+    let mut truncated_axes_fvar = build_fvar_table(&[(*b"wght", 100.0, 400.0, 900.0)]);
+    truncated_axes_fvar.truncate(16); // header claims axisCount=1, body missing
+    let truncated_axes_font = inject_raw_fvar(base, truncated_axes_fvar);
+
+    // Invalid axis bounds: min > max, default < min, default > max.
+    let min_gt_max = inject_raw_fvar(base, build_fvar_table(&[(*b"wght", 900.0, 500.0, 100.0)]));
+    let default_lt_min =
+        inject_raw_fvar(base, build_fvar_table(&[(*b"wght", 300.0, 200.0, 900.0)]));
+    let default_gt_max =
+        inject_raw_fvar(base, build_fvar_table(&[(*b"wght", 100.0, 950.0, 900.0)]));
+
+    // Duplicate axis tags.
+    let duplicate_tags = inject_raw_fvar(
+        base,
+        build_fvar_table(&[
+            (*b"wght", 100.0, 400.0, 900.0),
+            (*b"wght", 200.0, 400.0, 800.0),
+        ]),
+    );
+
+    // Non-ASCII and control-char axis tags.
+    let non_ascii_tag = inject_raw_fvar(
+        base,
+        build_fvar_table(&[([0x80, b'g', b'h', b't'], 100.0, 400.0, 900.0)]),
+    );
+    let control_char_tag = inject_raw_fvar(
+        base,
+        build_fvar_table(&[([0x00, b'g', b'h', b't'], 100.0, 400.0, 900.0)]),
+    );
+
+    // Corrupt `fvar` table record pointing past EOF.
+    let mut oob_fvar_font = inject_fvar_wght(base);
+    let num_tables = usize::from(read_be_u16(&oob_fvar_font, 4));
+    for idx in 0..num_tables {
+        let rec = 12 + idx * 16;
+        if &oob_fvar_font[rec..rec + 4] == b"fvar" {
+            let bad_offset = to_u32(oob_fvar_font.len() + 64);
+            oob_fvar_font[rec + 8..rec + 12].copy_from_slice(&bad_offset.to_be_bytes());
+            break;
+        }
+    }
+
+    // 2-face `.ttc` where face 0 is valid static and face 1 has corrupt `fvar`.
+    let corrupt_mixed_ttc = pack_ttc(&[DEFAULT_LATIN_FONTS[0].bytes, &duplicate_tags]);
+
+    let invalid_cases: [(&str, Vec<u8>); 14] = [
+        ("truncated fvar header", truncated_fvar_header),
+        ("unsupported fvar version", bad_version_font),
+        ("invalid fvar axisSize", bad_axis_size_font),
+        (
+            "invalid fvar axisSize with axisCount=0",
+            bad_zero_axis_size_font,
+        ),
+        (
+            "invalid fvar axesArrayOffset with axisCount=0",
+            bad_zero_axis_offset_font,
+        ),
+        ("truncated fvar axes array", truncated_axes_font),
+        ("min > max", min_gt_max),
+        ("default < min", default_lt_min),
+        ("default > max", default_gt_max),
+        ("duplicate axis tags", duplicate_tags),
+        ("non-ASCII axis tag", non_ascii_tag),
+        ("control-char axis tag", control_char_tag),
+        ("out-of-bounds fvar record", oob_fvar_font),
+        ("mixed ttc with corrupt fvar face", corrupt_mixed_ttc),
+    ];
+
+    for (label, bytes) in invalid_cases {
+        let err = font_set
+            .register(bytes)
+            .expect_err(&format!("expected InvalidFont for {label}"));
+        assert_eq!(err.code(), ErrorCode::InvalidFont, "case: {label}");
+        assert!(
+            matches!(err, F10Error::InvalidFont { .. }),
+            "case: {label}, got {err:?}"
+        );
+        assert_unchanged(&font_set);
+    }
+}
+
+#[test]
+fn scenario_8_variable_font_registration_axes_metadata_and_mixed_ttc() {
+    let variable_wght = inject_fvar_wght(DEFAULT_LATIN_FONTS[6].bytes);
+    let multi_axis = inject_raw_fvar(
+        DEFAULT_LATIN_FONTS[0].bytes,
+        build_fvar_table(&[
+            (*b"opsz", 8.0, 14.0, 72.0),
+            (*b"wght", 100.0, 400.0, 900.0),
+            (*b"slnt", -10.0, 0.0, 0.0),
+        ]),
+    );
+    let zero_axis = inject_raw_fvar(DEFAULT_LATIN_FONTS[6].bytes, build_fvar_table(&[]));
+
+    // Single variable `.ttf`: registers atomically and reports `axes`.
+    let mut single_set = FontSet::new();
+    let added = single_set.register(variable_wght.clone()).unwrap();
+    assert_eq!(added.len(), 1);
+    assert_eq!(added[0].family, "IBM Plex Mono");
+    assert_eq!(added[0].weight, 400);
+    assert_eq!(added[0].slant, FontSlant::Normal);
+    assert_eq!(
+        added[0].axes,
+        vec![FontAxisInfo {
+            tag: "wght".to_owned(),
+            min: 100.0,
+            default: 400.0,
+            max: 900.0,
+        }]
+    );
+    let single_json = serde_json::to_value(added).unwrap();
+    assert_eq!(
+        single_json[0]["axes"],
+        serde_json::json!([{ "tag": "wght", "min": 100.0, "default": 400.0, "max": 900.0 }])
+    );
+
+    // Multi-axis variable `.ttf` preserves `fvar` index order (not re-sorted alphabetically).
+    let added_multi = single_set.register(multi_axis).unwrap();
+    assert_eq!(added_multi.len(), 1);
+    assert_eq!(
+        added_multi[0].axes,
+        vec![
+            FontAxisInfo {
+                tag: "opsz".to_owned(),
+                min: 8.0,
+                default: 14.0,
+                max: 72.0,
+            },
+            FontAxisInfo {
+                tag: "wght".to_owned(),
+                min: 100.0,
+                default: 400.0,
+                max: 900.0,
+            },
+            FontAxisInfo {
+                tag: "slnt".to_owned(),
+                min: -10.0,
+                default: 0.0,
+                max: 0.0,
+            },
+        ]
+    );
+
+    // Valid `fvar` with `axis_count == 0` is treated as non-variable (`axes: []`, omitted in JSON).
+    let added_zero = single_set.register(zero_axis).unwrap();
+    assert_eq!(added_zero.len(), 1);
+    assert!(added_zero[0].axes.is_empty());
+    let zero_json = serde_json::to_value(added_zero).unwrap();
+    assert!(zero_json[0].get("axes").is_none());
+
+    // 2-face `.ttc` mixing static face 0 + variable face 1 registers atomically.
+    let mixed_ttc = pack_ttc(&[DEFAULT_LATIN_FONTS[0].bytes, &variable_wght]);
+    let mut ttc_set = FontSet::new();
+    let ttc_faces = ttc_set.register(mixed_ttc).unwrap();
+    assert_eq!(ttc_faces.len(), 2);
+    assert_eq!(ttc_faces[0].face_index, 0);
+    assert_eq!(ttc_faces[0].family, "Instrument Sans");
+    assert!(ttc_faces[0].axes.is_empty());
+    assert_eq!(ttc_faces[1].face_index, 1);
+    assert_eq!(ttc_faces[1].family, "IBM Plex Mono");
+    assert_eq!(
+        ttc_faces[1].axes,
+        vec![FontAxisInfo {
+            tag: "wght".to_owned(),
+            min: 100.0,
+            default: 400.0,
+            max: 900.0,
+        }]
+    );
+
+    // Static face omits `axes` from serialized JSON; variable face includes `axes`.
+    let ttc_json = serde_json::to_value(ttc_faces).unwrap();
+    assert!(ttc_json[0].get("axes").is_none());
+    assert_eq!(
+        ttc_json[1]["axes"],
+        serde_json::json!([{ "tag": "wght", "min": 100.0, "default": 400.0, "max": 900.0 }])
+    );
 }

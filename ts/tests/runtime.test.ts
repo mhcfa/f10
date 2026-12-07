@@ -26,6 +26,8 @@ import {
   isF10Error,
   isInitialized,
   page,
+  stack,
+  strong,
   table,
   tableCell,
   tableColumn,
@@ -34,7 +36,11 @@ import {
   theme,
 } from "../src/index.js";
 import type { DocumentSpec, ErrorCode, WasmResponseLike } from "../src/index.js";
-import { decodeDiagnosticList } from "../src/runtime.js";
+import { decodeDiagnosticList, decodeFontFaceInfoList } from "../src/runtime.js";
+import {
+  DEFAULT_SYNTHETIC_VARIABLE_FAMILY,
+  buildSyntheticVariableFont,
+} from "./helpers/synthetic-variable-font.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const WASM_PATH = resolve(REPO_ROOT, "dist/wasm/f10_wasm_bg.wasm");
@@ -1146,5 +1152,165 @@ describe("WASM numeric formatters (formatNumber / formatSignedDelta)", () => {
         expectF10Error(() => Reflect.apply(fn, undefined, args), "INVALID_VALUE");
       }
     }
+  });
+});
+
+describe("Variable fonts: decodeFontFaceInfoList and FontSet.register()", () => {
+  it("decodes static and variable FontFaceInfo payloads (deeply frozen) and rejects malformed axes with INVALID_JSON", () => {
+    const decoded = decodeFontFaceInfoList(
+      JSON.stringify([
+        {
+          id: 0,
+          blobId: 0,
+          faceIndex: 0,
+          family: "Instrument Sans",
+          weight: 400,
+          slant: "normal",
+        },
+        {
+          id: 1,
+          blobId: 1,
+          faceIndex: 0,
+          family: "Var Sans",
+          weight: 400,
+          slant: "normal",
+          axes: [
+            { tag: "wght", min: 100, default: 400, max: 900 },
+            { tag: "slnt", min: -10, default: 0, max: 0 },
+          ],
+        },
+      ]),
+    );
+
+    expect(decoded).toHaveLength(2);
+    expect(Object.isFrozen(decoded)).toBe(true);
+    const staticFace = decoded[0];
+    const varFace = decoded[1];
+    expect(staticFace).toBeDefined();
+    expect(varFace).toBeDefined();
+    if (staticFace !== undefined) {
+      expect(Object.isFrozen(staticFace)).toBe(true);
+      expect(Object.hasOwn(staticFace, "axes")).toBe(false);
+    }
+    if (varFace !== undefined) {
+      expect(Object.isFrozen(varFace)).toBe(true);
+      expect(varFace.axes).toEqual([
+        { tag: "wght", min: 100, default: 400, max: 900 },
+        { tag: "slnt", min: -10, default: 0, max: 0 },
+      ]);
+      expect(Object.isFrozen(varFace.axes)).toBe(true);
+      expect(Object.isFrozen(varFace.axes?.[0])).toBe(true);
+      expect(Object.isFrozen(varFace.axes?.[1])).toBe(true);
+    }
+
+    const baseFace = {
+      id: 0,
+      blobId: 0,
+      faceIndex: 0,
+      family: "Bad Var",
+      weight: 400,
+      slant: "normal",
+    };
+
+    const malformedAxesCases: readonly unknown[] = [
+      null,
+      "wght",
+      42,
+      {},
+      [],
+      [null],
+      ["wght"],
+      [{ tag: "wgh", min: 100, default: 400, max: 900 }],
+      [{ tag: "wghtx", min: 100, default: 400, max: 900 }],
+      [{ tag: "\u0000ght", min: 100, default: 400, max: 900 }],
+      [{ tag: "\u0080ght", min: 100, default: 400, max: 900 }],
+      [{ tag: 1234, min: 100, default: 400, max: 900 }],
+      [{ tag: "wght", min: "100", default: 400, max: 900 }],
+      [{ tag: "wght", min: 100, default: null, max: 900 }],
+      [{ tag: "wght", min: 100, default: 400 }],
+      [{ tag: "wght", min: 900, default: 400, max: 100 }],
+      [{ tag: "wght", min: 300, default: 200, max: 900 }],
+      [{ tag: "wght", min: 100, default: 950, max: 900 }],
+      [
+        { tag: "wght", min: 100, default: 400, max: 900 },
+        { tag: "wght", min: 200, default: 400, max: 800 },
+      ],
+    ];
+
+    for (const badAxes of malformedAxesCases) {
+      const payload = JSON.stringify([{ ...baseFace, axes: badAxes }]);
+      expectF10Error(() => decodeFontFaceInfoList(payload), "INVALID_JSON");
+    }
+  });
+
+  it("registers a variable font via FontSet.register() with deeply frozen axes and emits multi-weight PDF", () => {
+    initSync(readWasmBytes());
+    const varBytes = buildSyntheticVariableFont();
+    const staticBytes = new Uint8Array(readFileSync(INSTRUMENT_SANS_REGULAR_PATH));
+
+    using fonts = new FontSet();
+    const staticAdded = fonts.register(staticBytes);
+    expect(staticAdded).toHaveLength(1);
+    expect(Object.hasOwn(staticAdded[0] ?? {}, "axes")).toBe(false);
+
+    const varAdded = fonts.register(varBytes);
+    expect(varAdded).toHaveLength(1);
+    const varFace = varAdded[0];
+    expect(varFace).toEqual({
+      id: 1,
+      blobId: 1,
+      faceIndex: 0,
+      family: DEFAULT_SYNTHETIC_VARIABLE_FAMILY,
+      weight: 400,
+      slant: "normal",
+      axes: [{ tag: "wght", min: 100, default: 400, max: 900 }],
+    });
+    expect(Object.isFrozen(varFace)).toBe(true);
+    expect(Object.isFrozen(varFace?.axes)).toBe(true);
+    expect(Object.isFrozen(varFace?.axes?.[0])).toBe(true);
+
+    const varSpec = document({
+      defaultPageSize: { width: 400, height: 200 },
+      themes: {
+        light: theme({
+          colors: { ink: "#111827" },
+          fonts: { sans: [DEFAULT_SYNTHETIC_VARIABLE_FAMILY] },
+          textStyles: {
+            body: { fontRole: "sans", size: 12, weight: 400, leading: 16, color: "ink" },
+            bold: { fontRole: "sans", size: 12, weight: 700, leading: 16, color: "ink" },
+          },
+        }),
+      },
+      defaultTheme: "light",
+      pages: [
+        page(
+          {},
+          stack({ gap: 8 }, [
+            text("body", "HELLO", { label: "w400" }),
+            text("bold", "HELLO", { label: "w700" }),
+            text("body", ["Regular ", strong("Bold")]),
+          ]),
+        ),
+      ],
+    });
+
+    using compiled = compile(varSpec, { fonts });
+    expect(compiled.diagnostics()).toEqual([]);
+    const layoutMd = compiled.toMarkdown("layout");
+    expect(layoutMd).toContain("`w400`");
+    expect(layoutMd).toContain("`w700`");
+
+    // Extract widths from layout Markdown to confirm weight 700 is genuinely wider via HVAR.
+    const widthOf = (label: string): number => {
+      const line = layoutMd.split("\n").find((l) => l.includes(`(\`${label}\`)`));
+      expect(line).toBeDefined();
+      const match = /\[[\d.]+,[\d.]+\s+([\d.]+)x[\d.]+pt\]/.exec(line ?? "");
+      expect(match?.[1]).toBeDefined();
+      return Number(match?.[1]);
+    };
+    expect(widthOf("w700")).toBeGreaterThan(widthOf("w400"));
+
+    const pdf = compiled.emitPdf();
+    expect(pdfHeaderOf(pdf)).toBe(PDF_HEADER);
   });
 });

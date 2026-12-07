@@ -1,6 +1,7 @@
 export type {
   DebugPdfOptions,
   DocumentSummary,
+  FontAxisInfo,
   FontFaceInfo,
   FontSlant,
   MarkdownOptions,

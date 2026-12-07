@@ -1898,6 +1898,7 @@ fn scenario_6_degenerate_geometry_and_pdf_emit_failed_paths() {
                     advance: Pt::ZERO,
                     underline_offset: Pt::ZERO,
                     underline_thickness: Pt::ZERO,
+                    variations: Vec::new(),
                     glyphs: vec![ShapedGlyph {
                         id: 1,
                         x_offset: Pt::ZERO,
@@ -1916,6 +1917,7 @@ fn scenario_6_degenerate_geometry_and_pdf_emit_failed_paths() {
                     advance: Pt::ZERO,
                     underline_offset: Pt::ZERO,
                     underline_thickness: Pt::ZERO,
+                    variations: Vec::new(),
                     glyphs: Vec::new(),
                 },
             ],
@@ -5407,6 +5409,142 @@ fn s14_metric_font_selection_uses_glyph_advances_and_deterministic_ranking() {
             "Test CJK",
         ]
     );
+
+    // Variable font whose `OS/2` weight and `wght` default are 100 (`wght` 100..=900)
+    // has weight distance 0 to 400, beating static weight 700 (diff 300) and static 500 (diff 100).
+    let var_thin_default = crate::test_support::font_fixtures::build_variable_ttf(
+        &crate::test_support::font_fixtures::VariableTtfSpec {
+            base_bytes: DEFAULT_LATIN_FONTS[0].bytes,
+            family: "VarThinSpan",
+            postscript: "VarThinSpan-Thin",
+            os2_weight: Some(100),
+            axes: &[crate::test_support::font_fixtures::VariableAxisSpec {
+                tag: *b"wght",
+                min: 100.0,
+                default: 100.0,
+                max: 900.0,
+            }],
+            wght_advance_delta: 200,
+            wght_outline_dx: 80,
+            slant_shear_dx: 0,
+            mvar_cpht_delta: None,
+        },
+    );
+    let var_heavy_only = crate::test_support::font_fixtures::build_variable_ttf(
+        &crate::test_support::font_fixtures::VariableTtfSpec {
+            base_bytes: DEFAULT_LATIN_FONTS[0].bytes,
+            family: "VarHeavyOnly",
+            postscript: "VarHeavyOnly-Medium",
+            os2_weight: Some(500),
+            axes: &[crate::test_support::font_fixtures::VariableAxisSpec {
+                tag: *b"wght",
+                min: 500.0,
+                default: 500.0,
+                max: 900.0,
+            }],
+            wght_advance_delta: 0,
+            wght_outline_dx: 0,
+            slant_shear_dx: 0,
+            mvar_cpht_delta: None,
+        },
+    );
+    let mut var_ranking = FontSet::new();
+    var_ranking
+        .register(build_renamed_face(
+            DEFAULT_LATIN_FONTS[4].bytes, // static 700 (diff 300)
+            "StaticBold",
+            "Bold",
+            "StaticBold-Bold",
+        ))
+        .unwrap();
+    var_ranking.register(var_heavy_only).unwrap(); // wght 500..=900 (diff 100)
+    var_ranking.register(var_thin_default.clone()).unwrap(); // wght 100..=900 (diff 0)
+    let var_stack = select_debug_font_stack(&var_ranking, &TextShaper::new(&var_ranking)).unwrap();
+    assert_eq!(var_stack[0], "VarThinSpan");
+
+    // Without VarThinSpan, VarHeavyOnly (wght 500..=900 -> diff 100) beats StaticBold (diff 300).
+    let mut partial_var_ranking = FontSet::new();
+    partial_var_ranking
+        .register(build_renamed_face(
+            DEFAULT_LATIN_FONTS[4].bytes,
+            "StaticBold",
+            "Bold",
+            "StaticBold-Bold",
+        ))
+        .unwrap();
+    partial_var_ranking
+        .register(crate::test_support::font_fixtures::build_variable_ttf(
+            &crate::test_support::font_fixtures::VariableTtfSpec {
+                base_bytes: DEFAULT_LATIN_FONTS[0].bytes,
+                family: "VarHeavyOnly",
+                postscript: "VarHeavyOnly-Medium",
+                os2_weight: Some(500),
+                axes: &[crate::test_support::font_fixtures::VariableAxisSpec {
+                    tag: *b"wght",
+                    min: 500.0,
+                    default: 500.0,
+                    max: 900.0,
+                }],
+                wght_advance_delta: 0,
+                wght_outline_dx: 0,
+                slant_shear_dx: 0,
+                mvar_cpht_delta: None,
+            },
+        ))
+        .unwrap();
+    let partial_stack =
+        select_debug_font_stack(&partial_var_ranking, &TextShaper::new(&partial_var_ranking))
+            .unwrap();
+    assert_eq!(partial_stack[0], "VarHeavyOnly");
+
+    // Verify `emit_debug_pdf()` with ONLY `VarThinSpan` (OS/2=100, wght default=100) instances
+    // weight 400 cleanly for debug header/pills (distinct CIDFont stream from weight 100 body).
+    let mut thin_only = FontSet::new();
+    thin_only.register(var_thin_default).unwrap();
+    let thin_spec = json!({
+        "defaultPageSize": { "width": 320.0, "height": 180.0 },
+        "themes": {
+            "light": {
+                "colors": { "ink": "#111827" },
+                "fonts": { "sans": ["VarThinSpan"] },
+                "textStyles": {
+                    "thin": { "fontRole": "sans", "size": 12.0, "weight": 100, "leading": 16.0, "color": "ink" }
+                },
+                "tableStyles": {}
+            }
+        },
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "p1",
+            "root": {
+                "type": "text",
+                "textStyle": "thin",
+                "label": "thin-body",
+                "runs": [{ "type": "text", "text": "Thin Default" }]
+            }
+        }]
+    });
+    let compiled_thin = compile(
+        &serde_json::to_string(&thin_spec).unwrap(),
+        &thin_only,
+        &ImageAssets::new(),
+    )
+    .unwrap();
+    let debug_pdf = compiled_thin
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    let parsed_debug = ParsedPdf::parse(&debug_pdf);
+    let cid_streams = parsed_debug.cid_font_streams();
+    assert_eq!(
+        cid_streams.len(),
+        2,
+        "expected distinct CIDFonts for weight-100 body and instanced weight-400 debug labels"
+    );
+    let page_text = parsed_debug.extract_page_text(parsed_debug.page_ids()[0]);
+    assert!(page_text.contains("Thin Default"));
+    assert!(page_text.contains("Page 1"));
+    assert!(page_text.contains("thin-body"));
 }
 
 #[test]

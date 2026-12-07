@@ -2,10 +2,13 @@
 
 use f10_fonts::DEFAULT_LATIN_FONTS;
 
-use crate::fonts::FontSet;
+use crate::fonts::{FontSet, FontVariationCoord};
 use crate::geometry::Pt;
 use crate::id::FontBlobId;
 use crate::spec::TextAlign;
+use crate::test_support::font_fixtures::{
+    VariableAxisSpec, VariableTtfSpec, build_variable_cff2_otf, build_variable_ttf,
+};
 use crate::text::{
     CAP_HEIGHT_FALLBACK_RATIO, ContentWidths, FontMeasurer, MAX_INLINE_MISSING_GLYPHS,
     MissingGlyph, ParagraphSpec, SUPERSCRIPT_BASELINE_SHIFT_RATIO, SUPERSCRIPT_SIZE_SCALE,
@@ -2330,4 +2333,329 @@ fn shared_format_missing_glyphs_message_deduplicates_and_truncates_after_limit()
                 .to_owned()
         )
     );
+}
+
+#[test]
+fn variable_font_shaping_propagates_canonical_wght_ital_slnt_and_clamps() {
+    // 1. Variable font with `wght` 100..=900 (default 400) + `ital` 0..=1 (default 0) + HVAR/gvar.
+    let wght_ital_ttf = build_variable_ttf(&VariableTtfSpec {
+        base_bytes: DEFAULT_LATIN_FONTS[0].bytes,
+        family: "Var Ital",
+        postscript: "VarItal-Regular",
+        os2_weight: Some(400),
+        axes: &[
+            VariableAxisSpec {
+                tag: *b"wght",
+                min: 100.0,
+                default: 400.0,
+                max: 900.0,
+            },
+            VariableAxisSpec {
+                tag: *b"ital",
+                min: 0.0,
+                default: 0.0,
+                max: 1.0,
+            },
+        ],
+        wght_advance_delta: 200,
+        wght_outline_dx: 80,
+        slant_shear_dx: 160,
+        mvar_cpht_delta: None,
+    });
+
+    // 2. Variable font with `wght` + `slnt` (-10..=0, narrower than parley's -14 italic synthesis).
+    let wght_slnt_clamped_ttf = build_variable_ttf(&VariableTtfSpec {
+        base_bytes: DEFAULT_LATIN_FONTS[0].bytes,
+        family: "Var Slnt Clamp",
+        postscript: "VarSlntClamp-Regular",
+        os2_weight: Some(400),
+        axes: &[
+            VariableAxisSpec {
+                tag: *b"wght",
+                min: 100.0,
+                default: 400.0,
+                max: 900.0,
+            },
+            VariableAxisSpec {
+                tag: *b"slnt",
+                min: -10.0,
+                default: 0.0,
+                max: 0.0,
+            },
+        ],
+        wght_advance_delta: 160,
+        wght_outline_dx: 60,
+        slant_shear_dx: 150,
+        mvar_cpht_delta: None,
+    });
+
+    // 3. Variable font with `slnt` (-14..=0) matching parley's -14 default italic angle.
+    let wght_slnt_full_ttf = build_variable_ttf(&VariableTtfSpec {
+        base_bytes: DEFAULT_LATIN_FONTS[0].bytes,
+        family: "Var Slnt Full",
+        postscript: "VarSlntFull-Regular",
+        os2_weight: Some(400),
+        axes: &[VariableAxisSpec {
+            tag: *b"slnt",
+            min: -14.0,
+            default: 0.0,
+            max: 0.0,
+        }],
+        wght_advance_delta: 0,
+        wght_outline_dx: 0,
+        slant_shear_dx: 150,
+        mvar_cpht_delta: None,
+    });
+
+    // 4. CFF2 variable `.otf` with `wght` 100..=900 (default 400) + HVAR.
+    let cff2_otf = build_variable_cff2_otf("Var CFF2", "VarCFF2-Regular");
+
+    let mut fonts = FontSet::new();
+    fonts.register(wght_ital_ttf).unwrap();
+    fonts.register(wght_slnt_clamped_ttf).unwrap();
+    fonts.register(wght_slnt_full_ttf).unwrap();
+    fonts.register(cff2_otf).unwrap();
+    let shaper = TextShaper::new(&fonts);
+
+    let shape_one = |family: &str, text: &str, weight: u16, italic: bool| {
+        let families = [family];
+        let mut style = sans_run_style(&families, 12.0);
+        style.weight = weight;
+        style.italic = italic;
+        let (runs, base_style, leading, align) =
+            single_run_spec(text, style, 16.0, TextAlign::Start);
+        shaper.shape_paragraph(
+            &ParagraphSpec {
+                base_style,
+                leading,
+                align,
+                runs: &runs,
+            },
+            TextWidthConstraint::Unbounded,
+        )
+    };
+
+    // Default location (400, upright) strips variations to empty Vec.
+    let w400 = shape_one("Var Ital", "HELLO", 400, false);
+    assert!(w400.missing_glyphs.is_empty());
+    assert!(w400.lines[0].glyph_runs[0].variations.is_empty());
+
+    // Weight 700 records canonical wght=700 and genuinely widens shaped advance via HVAR/gvar.
+    let w700 = shape_one("Var Ital", "HELLO", 700, false);
+    assert_eq!(
+        w700.lines[0].glyph_runs[0].variations,
+        vec![FontVariationCoord::from_canonical(*b"wght", 700.0)]
+    );
+    assert!(
+        w700.width > w400.width,
+        "expected w700 width ({:?}) > w400 width ({:?})",
+        w700.width,
+        w400.width
+    );
+
+    // Weight 900 and 950 both clamp to wght=900 with identical canonical variations and widths.
+    let w900 = shape_one("Var Ital", "HELLO", 900, false);
+    let w950 = shape_one("Var Ital", "HELLO", 950, false);
+    assert_eq!(
+        w900.lines[0].glyph_runs[0].variations,
+        vec![FontVariationCoord::from_canonical(*b"wght", 900.0)]
+    );
+    assert_eq!(
+        w950.lines[0].glyph_runs[0].variations,
+        w900.lines[0].glyph_runs[0].variations
+    );
+    assert_eq!(w950.width, w900.width);
+    assert!(w900.width > w700.width);
+
+    // `ital` axis at weight 700 + italic records sorted `[ital=1.0, wght=700.0]`.
+    let ital_bold = shape_one("Var Ital", "HELLO", 700, true);
+    assert_eq!(
+        ital_bold.lines[0].glyph_runs[0].variations,
+        vec![
+            FontVariationCoord::from_canonical(*b"ital", 1.0),
+            FontVariationCoord::from_canonical(*b"wght", 700.0),
+        ]
+    );
+
+    // `slnt` (-10..=0) clamps parley's -14 italic synthesis to -10.0.
+    let slnt_clamped = shape_one("Var Slnt Clamp", "HELLO", 400, true);
+    assert_eq!(
+        slnt_clamped.lines[0].glyph_runs[0].variations,
+        vec![FontVariationCoord::from_canonical(*b"slnt", -10.0)]
+    );
+
+    // `slnt` (-14..=0) preserves -14.0.
+    let slnt_full = shape_one("Var Slnt Full", "HELLO", 400, true);
+    assert_eq!(
+        slnt_full.lines[0].glyph_runs[0].variations,
+        vec![FontVariationCoord::from_canonical(*b"slnt", -14.0)]
+    );
+
+    // CFF2 variable font shapes at 400 vs 700 with wider advance at 700.
+    let cff2_400 = shape_one("Var CFF2", "AB BA", 400, false);
+    let cff2_700 = shape_one("Var CFF2", "AB BA", 700, false);
+    assert!(cff2_400.missing_glyphs.is_empty());
+    assert!(cff2_400.lines[0].glyph_runs[0].variations.is_empty());
+    assert_eq!(
+        cff2_700.lines[0].glyph_runs[0].variations,
+        vec![FontVariationCoord::from_canonical(*b"wght", 700.0)]
+    );
+    assert!(
+        cff2_700.width > cff2_400.width,
+        "expected CFF2 w700 width ({:?}) > w400 width ({:?})",
+        cff2_700.width,
+        cff2_400.width
+    );
+}
+
+#[test]
+fn mvar_cpht_cap_height_matches_parley_bit_for_bit_and_guards_zero_upem_and_non_positive() {
+    // Variable font with MVAR `cpht` delta (+100 font units at wght=900, so +60 at wght=700).
+    let mvar_ttf = build_variable_ttf(&VariableTtfSpec {
+        base_bytes: DEFAULT_LATIN_FONTS[0].bytes,
+        family: "Var MVAR",
+        postscript: "VarMVAR-Regular",
+        os2_weight: Some(400),
+        axes: &[VariableAxisSpec {
+            tag: *b"wght",
+            min: 100.0,
+            default: 400.0,
+            max: 900.0,
+        }],
+        wght_advance_delta: 0,
+        wght_outline_dx: 0,
+        slant_shear_dx: 0,
+        mvar_cpht_delta: Some(100),
+    });
+
+    // Font with negative OS/2 sCapHeight (-50) must fall back to CAP_HEIGHT_FALLBACK_RATIO.
+    let neg_cap_ttf = {
+        let (version, mut tables) = read_sfnt_tables(DEFAULT_LATIN_FONTS[0].bytes);
+        tables.retain(|(tag, _)| tag != b"name");
+        for (tag, data) in &mut tables {
+            if tag == b"OS/2" {
+                data[88..90].copy_from_slice(&(-50_i16).to_be_bytes());
+            }
+        }
+        tables.push((
+            *b"name",
+            build_utf16_name_table("Neg Cap", "Regular", "NegCap-Regular"),
+        ));
+        build_sfnt(version, tables)
+    };
+
+    let mut fonts = FontSet::new();
+    let mvar_faces = fonts.register(mvar_ttf).unwrap();
+    let mvar_blob = mvar_faces[0].blob_id;
+    let neg_faces = fonts.register(neg_cap_ttf).unwrap();
+    let neg_blob = neg_faces[0].blob_id;
+    let shaper = TextShaper::new(&fonts);
+
+    let families = ["Var MVAR"];
+    let size = pt(20.0);
+
+    // Compare FontMeasurer::cap_height_pt and measure_text against parley::FontMetrics.cap_height bit-for-bit.
+    let mut font_cx = fonts.to_parley_font_context();
+    let mut layout_cx: parley::LayoutContext<[u8; 4]> = parley::LayoutContext::new();
+
+    let mut caps = Vec::new();
+    for weight in [400_u16, 700, 900] {
+        let style = TextMeasureStyle {
+            families: &families,
+            size,
+            weight,
+            italic: false,
+            letter_spacing: Pt::ZERO,
+            tnum: false,
+        };
+        let cap_direct = shaper.cap_height_pt(&style);
+        let measured = shaper.measure_text("H", &style);
+        assert_eq!(cap_direct, measured.cap_height);
+
+        // Query parley directly at the same weight and size.
+        let mut builder = layout_cx.ranged_builder(&mut font_cx, "H", 1.0, false);
+        builder.push_default(parley::StyleProperty::FontFamily(
+            parley::FontFamily::Single(parley::FontFamilyName::named("Var MVAR")),
+        ));
+        builder.push_default(parley::StyleProperty::FontSize(size.get()));
+        builder.push_default(parley::StyleProperty::FontWeight(parley::FontWeight::new(
+            f32::from(weight),
+        )));
+        let mut layout: parley::Layout<[u8; 4]> = builder.build("H");
+        layout.break_all_lines(None);
+        let parley_cap = layout
+            .lines()
+            .next()
+            .unwrap()
+            .runs()
+            .next()
+            .unwrap()
+            .font_metrics()
+            .cap_height
+            .unwrap();
+
+        assert_eq!(
+            cap_direct.get().to_bits(),
+            parley_cap.to_bits(),
+            "weight {weight}: FontMeasurer cap_height ({}) must match parley ({parley_cap}) bit-for-bit",
+            cap_direct.get()
+        );
+        caps.push(cap_direct);
+    }
+
+    // Default cap_height_pt() matches weight 400; MVAR delta strictly increases cap_height at 700 and 900.
+    assert_eq!(cap_height_pt(&fonts, mvar_blob, 0, size), caps[0]);
+    assert!(
+        caps[1] > caps[0],
+        "expected MVAR cap_height at 700 ({:?}) > 400 ({:?})",
+        caps[1],
+        caps[0]
+    );
+    assert!(
+        caps[2] > caps[1],
+        "expected MVAR cap_height at 900 ({:?}) > 700 ({:?})",
+        caps[2],
+        caps[1]
+    );
+
+    // Negative sCapHeight falls back to size * CAP_HEIGHT_FALLBACK_RATIO.
+    let expected_fallback = pt(size.get() * CAP_HEIGHT_FALLBACK_RATIO);
+    assert_eq!(cap_height_pt(&fonts, neg_blob, 0, size), expected_fallback);
+
+    // `head.unitsPerEm == 0` guard: construct a blob with unitsPerEm=0 via raw FontSet?
+    // krilla rejects unitsPerEm=0 during FontSet::register (so test metrics.rs directly if unregistrable,
+    // or register if accepted).
+    let zero_upem_ttf = {
+        let (version, mut tables) = read_sfnt_tables(DEFAULT_LATIN_FONTS[0].bytes);
+        tables.retain(|(tag, _)| tag != b"name");
+        for (tag, data) in &mut tables {
+            if tag == b"head" {
+                data[18..20].copy_from_slice(&0_u16.to_be_bytes());
+            }
+        }
+        tables.push((
+            *b"name",
+            build_utf16_name_table("Zero Upem", "Regular", "ZeroUpem-Regular"),
+        ));
+        build_sfnt(version, tables)
+    };
+    let mut upem_fonts = FontSet::new();
+    let registered_zero_upem = upem_fonts
+        .register(zero_upem_ttf.clone())
+        .map(|a| a[0].blob_id);
+    match registered_zero_upem {
+        Ok(blob_id) => {
+            assert_eq!(
+                cap_height_pt(&upem_fonts, blob_id, 0, size),
+                expected_fallback
+            );
+        }
+        Err(_) => {
+            // Even if krilla rejects unitsPerEm=0 at registration, verify metrics helper guard directly.
+            assert_eq!(
+                crate::text::metrics::cap_height_from_bytes(&zero_upem_ttf, 0, size, &[]),
+                expected_fallback
+            );
+        }
+    }
 }

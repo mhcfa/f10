@@ -11,6 +11,7 @@ import type {
 import type {
   DebugPdfOptions,
   DocumentSummary,
+  FontAxisInfo,
   FontFaceInfo,
   FontSlant,
   MarkdownOptions,
@@ -224,7 +225,77 @@ function serializeOptionsJson(options: unknown, context: string): string {
   }
 }
 
-function decodeFontFaceInfoList(raw: string): readonly FontFaceInfo[] {
+function isPrintableAsciiTag(value: unknown): value is string {
+  if (typeof value !== "string" || value.length !== 4) {
+    return false;
+  }
+  for (let i = 0; i < 4; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code > 0x7e) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function normalizeZero(value: number): number {
+  return value === 0 ? 0 : value;
+}
+
+function decodeFontAxisInfoList(rawAxes: unknown, faceIdx: number): readonly FontAxisInfo[] {
+  if (!Array.isArray(rawAxes) || rawAxes.length === 0) {
+    throw new F10Error("INVALID_JSON", `malformed FontFaceInfo.axes at index ${faceIdx}`);
+  }
+  const seenTags = new Set<string>();
+  const axes: FontAxisInfo[] = [];
+  for (let axisIdx = 0; axisIdx < rawAxes.length; axisIdx += 1) {
+    const rawAxis: unknown = rawAxes[axisIdx];
+    if (!isPlainRecord(rawAxis)) {
+      throw new F10Error(
+        "INVALID_JSON",
+        `expected object at font faces[${faceIdx}].axes[${axisIdx}]`,
+      );
+    }
+    const tag: unknown = Reflect.get(rawAxis, "tag");
+    const min: unknown = Reflect.get(rawAxis, "min");
+    const defaultVal: unknown = Reflect.get(rawAxis, "default");
+    const max: unknown = Reflect.get(rawAxis, "max");
+    if (
+      !isPrintableAsciiTag(tag) ||
+      seenTags.has(tag) ||
+      typeof min !== "number" ||
+      !Number.isFinite(min) ||
+      typeof defaultVal !== "number" ||
+      !Number.isFinite(defaultVal) ||
+      typeof max !== "number" ||
+      !Number.isFinite(max) ||
+      min > defaultVal ||
+      defaultVal > max
+    ) {
+      throw new F10Error(
+        "INVALID_JSON",
+        `malformed FontAxisInfo at font faces[${faceIdx}].axes[${axisIdx}]`,
+      );
+    }
+    seenTags.add(tag);
+    axes.push(
+      Object.freeze({
+        tag,
+        min: normalizeZero(min),
+        default: normalizeZero(defaultVal),
+        max: normalizeZero(max),
+      }),
+    );
+  }
+  return Object.freeze(axes);
+}
+
+/**
+ * Internal helper decoding serialized `FontFaceInfo[]` JSON from WASM.
+ *
+ * @internal
+ */
+export function decodeFontFaceInfoList(raw: string): readonly FontFaceInfo[] {
   const parsed = parseJson(raw, "font faces");
   if (!Array.isArray(parsed)) {
     throw new F10Error("INVALID_JSON", "expected font faces JSON array");
@@ -253,7 +324,23 @@ function decodeFontFaceInfoList(raw: string): readonly FontFaceInfo[] {
     ) {
       throw new F10Error("INVALID_JSON", `malformed FontFaceInfo at index ${idx}`);
     }
-    out.push(Object.freeze({ id, blobId, faceIndex, family, weight, slant }));
+
+    const face: {
+      id: number;
+      blobId: number;
+      faceIndex: number;
+      family: string;
+      weight: number;
+      slant: FontSlant;
+      axes?: readonly FontAxisInfo[];
+    } = { id, blobId, faceIndex, family, weight, slant };
+
+    const rawAxes: unknown = Reflect.get(item, "axes");
+    if (rawAxes !== undefined) {
+      face.axes = decodeFontAxisInfoList(rawAxes, idx);
+    }
+
+    out.push(Object.freeze(face));
   }
   return Object.freeze(out);
 }

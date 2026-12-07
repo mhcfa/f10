@@ -109,7 +109,6 @@ pub(crate) const fn error_code_str(code: ErrorCode) -> &'static str {
         ErrorCode::InvalidGeometry => "INVALID_GEOMETRY",
         ErrorCode::EmptyFontData => "EMPTY_FONT_DATA",
         ErrorCode::InvalidFont => "INVALID_FONT",
-        ErrorCode::UnsupportedVariableFont => "UNSUPPORTED_VARIABLE_FONT",
         ErrorCode::FontRegistryCapacityExceeded => "FONT_REGISTRY_CAPACITY_EXCEEDED",
         ErrorCode::InvalidJson => "INVALID_JSON",
         ErrorCode::EmptyDocument => "EMPTY_DOCUMENT",
@@ -157,7 +156,6 @@ mod tests {
             ErrorCode::InvalidGeometry,
             ErrorCode::EmptyFontData,
             ErrorCode::InvalidFont,
-            ErrorCode::UnsupportedVariableFont,
             ErrorCode::FontRegistryCapacityExceeded,
             ErrorCode::InvalidJson,
             ErrorCode::EmptyDocument,
@@ -190,7 +188,7 @@ mod tests {
             ErrorCode::InvalidChart,
         ];
 
-        assert_eq!(all_codes.len(), 34);
+        assert_eq!(all_codes.len(), 33);
 
         for code in all_codes {
             let expected = match serde_json::to_value(code) {
