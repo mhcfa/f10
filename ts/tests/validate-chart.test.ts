@@ -1,0 +1,2691 @@
+import { describe, expect, it } from "vitest";
+
+import { F10Error, isF10Error } from "../src/errors.js";
+import { normalizeAxisLimitsInput } from "../src/shorthands.js";
+import type { DocumentSpec, NodeSpec } from "../src/spec.js";
+import {
+  normalizeAxisLimitsSpec,
+  normalizeBandSpan,
+  normalizeBarSeries,
+  normalizeBubblePoint,
+  normalizeBubbleSeries,
+  normalizeBubbleSpec,
+  normalizeChartMark,
+  normalizeChartSpec,
+  normalizeFootballFieldRange,
+  normalizeFootballFieldSpec,
+  normalizeGroupedBarsSpec,
+  normalizeGroupedHorizontalBarsSpec,
+  normalizeHorizontalBarsSpec,
+  normalizeLineOverlayAxis,
+  normalizeScatterPoint,
+  normalizeScatterSeries,
+  normalizeScatterSpec,
+  normalizeSparseValuesArray,
+  normalizeStackedTimelineBarsSpec,
+  normalizeVarianceBridgeSpec,
+  normalizeVarianceBridgeStep,
+  normalizeXyBandSpan,
+  normalizeXyChartMark,
+} from "../src/validate-chart.js";
+import {
+  assertFiniteDocumentSpec,
+  normalizeFiniteF64,
+  serializeDocumentSpec,
+} from "../src/validate.js";
+import { baseDoc, expectInvalidValueAt } from "./helpers/assertions.js";
+
+describe("Scenario 4: Field-aware f64 finiteness and chart sub-spec normalizers", () => {
+  it("normalizes finite f64 values including > f32::MAX and -0, and rejects NaN/±Infinity", () => {
+    const zero = normalizeFiniteF64(-0, "spec.values[0]");
+    expect(Object.is(zero, 0)).toBe(true);
+    expect(Object.is(zero, -0)).toBe(false);
+    expect(normalizeFiniteF64(1e39, "v")).toBe(1e39);
+    expect(normalizeFiniteF64(1e100, "v")).toBe(1e100);
+    expect(normalizeFiniteF64(-1e100, "v")).toBe(-1e100);
+    expect(normalizeFiniteF64(Number.MAX_VALUE, "v")).toBe(Number.MAX_VALUE);
+    expect(normalizeFiniteF64(-Number.MAX_VALUE, "v")).toBe(-Number.MAX_VALUE);
+
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      expectInvalidValueAt(() => normalizeFiniteF64(bad, "spec.values[2]"), "spec.values[2]");
+    }
+
+    let caughtNoPath: unknown;
+    try {
+      normalizeFiniteF64(Number.POSITIVE_INFINITY);
+    } catch (err) {
+      caughtNoPath = err;
+    }
+    expect(caughtNoPath).toBeInstanceOf(F10Error);
+    if (isF10Error(caughtNoPath)) {
+      expect(caughtNoPath.code).toBe("INVALID_VALUE");
+      expect(Object.hasOwn(caughtNoPath, "astPath")).toBe(false);
+    }
+  });
+
+  it("accepts f64 values > f32::MAX, normalizes -0, and preserves null on canonical chart fields across root and all 5 containers", () => {
+    const barsChart: NodeSpec = {
+      type: "chart",
+      spec: {
+        type: "timelineBars",
+        categories: ["A", "B", "C"],
+        values: [-1e100, -0, 1e100],
+        yLim: { min: -2e100, max: 2e100 },
+        marks: [
+          { type: "referenceLine", value: 1.5e100, label: "Cap" },
+          { type: "callout", categoryIndex: 2, value: -0, text: "Zero" },
+        ],
+      },
+    };
+
+    const linesChart: NodeSpec = {
+      type: "chart",
+      spec: {
+        type: "multiScenarioLines",
+        categories: ["Q1", "Q2", "Q3"],
+        series: [
+          { name: "Base", values: [1e100, null, -0] },
+          { name: "Downside", values: [null, -1e100, 5e99] },
+        ],
+        yLim: { min: -1.5e100, max: 1.5e100 },
+        marks: [
+          { type: "referenceLine", value: -0 },
+          { type: "callout", categoryIndex: 1, value: -1e100, text: "Trough" },
+        ],
+      },
+    };
+
+    const doc: DocumentSpec = {
+      ...baseDoc(),
+      pages: [
+        // 1. Page root
+        { type: "page", root: barsChart },
+        // 2. Nested inside box -> stack -> row -> grid -> layer
+        {
+          type: "page",
+          root: {
+            type: "box",
+            child: {
+              type: "stack",
+              children: [
+                {
+                  node: {
+                    type: "row",
+                    children: [
+                      {
+                        node: {
+                          type: "grid",
+                          columns: [{ type: "fr", weight: 1 }],
+                          children: [
+                            {
+                              node: {
+                                type: "layer",
+                                children: [{ node: linesChart }, { node: barsChart }],
+                              },
+                            },
+                          ],
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          },
+        },
+      ],
+    };
+
+    const normalized = assertFiniteDocumentSpec(doc);
+    const parsed: unknown = JSON.parse(serializeDocumentSpec(doc));
+    expect(parsed).toEqual(normalized);
+
+    const rootChart = normalized.pages[0]?.root;
+    expect(rootChart?.type).toBe("chart");
+    if (rootChart?.type === "chart" && rootChart.spec.type === "timelineBars") {
+      expect(rootChart.spec.values).toEqual([-1e100, 0, 1e100]);
+      expect(Object.is(rootChart.spec.values[1], 0)).toBe(true);
+      expect(rootChart.spec.yLim).toEqual({ min: -2e100, max: 2e100 });
+      const m0 = rootChart.spec.marks?.[0];
+      const m1 = rootChart.spec.marks?.[1];
+      expect(m0?.type === "referenceLine" ? m0.value : undefined).toBe(1.5e100);
+      expect(Object.is(m1?.type === "callout" ? m1.value : undefined, 0)).toBe(true);
+    }
+
+    // Check deeply nested multiScenarioLines preserves sparse null and normalizes -0 -> +0.
+    const page2Root = normalized.pages[1]?.root;
+    expect(page2Root?.type).toBe("box");
+    if (
+      page2Root?.type === "box" &&
+      page2Root.child?.type === "stack" &&
+      page2Root.child.children[0]?.node.type === "row" &&
+      page2Root.child.children[0].node.children[0]?.node.type === "grid" &&
+      page2Root.child.children[0].node.children[0].node.children[0]?.node.type === "layer"
+    ) {
+      const nestedLines =
+        page2Root.child.children[0].node.children[0].node.children[0].node.children[0]?.node;
+      expect(nestedLines?.type).toBe("chart");
+      if (nestedLines?.type === "chart" && nestedLines.spec.type === "multiScenarioLines") {
+        expect(nestedLines.spec.series[0]?.values).toEqual([1e100, null, 0]);
+        expect(Object.is(nestedLines.spec.series[0]?.values[2], 0)).toBe(true);
+        expect(nestedLines.spec.series[1]?.values).toEqual([null, -1e100, 5e99]);
+        const lm0 = nestedLines.spec.marks?.[0];
+        const lm1 = nestedLines.spec.marks?.[1];
+        expect(Object.is(lm0?.type === "referenceLine" ? lm0.value : undefined, 0)).toBe(true);
+        expect(lm1?.type === "callout" ? lm1.value : undefined).toBe(-1e100);
+      }
+    }
+
+    // Order-independence: `values` appearing before `type` on ChartSpec still uses f64.
+    const valuesFirstChart = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              values: [1e100],
+              categories: ["A"],
+              type: "timelineBars",
+            },
+          },
+        },
+      ],
+    };
+    const serializedOrderIndependent: unknown = Reflect.apply(serializeDocumentSpec, undefined, [
+      valuesFirstChart,
+    ]);
+    expect(typeof serializedOrderIndependent).toBe("string");
+    if (typeof serializedOrderIndependent === "string") {
+      expect(JSON.parse(serializedOrderIndependent)).toMatchObject({
+        pages: [{ root: { spec: { values: [1e100] } } }],
+      });
+    }
+  });
+
+  it("rejects NaN/±Infinity on chart f64 fields with exact 0-based astPath", () => {
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "timelineBars",
+              categories: ["A", "B"],
+              values: [1, Number.NaN],
+            },
+          }),
+        ),
+      "pages[0].root.spec.values[1]",
+    );
+
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "box",
+            child: {
+              type: "chart",
+              spec: {
+                type: "multiScenarioLines",
+                categories: ["A", "B"],
+                series: [{ name: "S", values: [null, Number.POSITIVE_INFINITY] }],
+              },
+            },
+          }),
+        ),
+      "pages[0].root.child.spec.series[0].values[1]",
+    );
+
+    expectInvalidValueAt(
+      () =>
+        serializeDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "timelineBars",
+              categories: ["A"],
+              values: [1],
+              yLim: { min: 0, max: Number.NEGATIVE_INFINITY },
+            },
+          }),
+        ),
+      "pages[0].root.spec.yLim.max",
+    );
+
+    expectInvalidValueAt(
+      () =>
+        serializeDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "timelineBars",
+              categories: ["A"],
+              values: [1],
+              marks: [{ type: "referenceLine", value: Number.NaN }],
+            },
+          }),
+        ),
+      "pages[0].root.spec.marks[0].value",
+    );
+
+    expectInvalidValueAt(
+      () =>
+        serializeDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "multiScenarioLines",
+              categories: ["A"],
+              series: [{ name: "S", values: [1] }],
+              marks: [
+                { type: "callout", categoryIndex: 0, value: Number.POSITIVE_INFINITY, text: "x" },
+              ],
+            },
+          }),
+        ),
+      "pages[0].root.spec.marks[0].value",
+    );
+  });
+
+  it("still enforces f32 range on Theme.chart, integer chart metadata, unknown marks, and non-chart fields named values/yLim/value", () => {
+    // Theme.chart numeric field -> f32
+    const badChartThemeDoc: DocumentSpec = {
+      ...baseDoc(),
+      themes: {
+        light: {
+          colors: { ink: "#111827", bg: "#ffffff" },
+          fonts: { sans: ["Instrument Sans"] },
+          textStyles: {
+            body: { fontRole: "sans", size: 10, weight: 400, leading: 14, color: "ink" },
+          },
+          tableStyles: {},
+          chart: {
+            fontRole: "sans",
+            series: ["ink"],
+            actualColor: "ink",
+            forecastColor: "ink",
+            positiveColor: "ink",
+            negativeColor: "ink",
+            mutedBarColor: "ink",
+            axisColor: "ink",
+            gridColor: "ink",
+            labelColor: "ink",
+            mutedLabelColor: "ink",
+            forecastZoneFill: "bg",
+            legendCardFill: "bg",
+            legendCardBorder: "ink",
+            calloutFill: "bg",
+            referenceLineColor: "ink",
+            markerHaloColor: "bg",
+            compactThresholds: { narrowWidth: 260, shortHeight: 150 },
+            minPlotSize: { width: 1e39, height: 50 },
+            typography: {
+              regular: { tickSize: 8, axisLabelSize: 8, valueSize: 8, legendSize: 8 },
+              compact: { tickSize: 7, axisLabelSize: 7, valueSize: 7, legendSize: 7 },
+            },
+          },
+        },
+      },
+    };
+    expectInvalidValueAt(
+      () => assertFiniteDocumentSpec(badChartThemeDoc),
+      'themes["light"].chart.minPlotSize.width',
+    );
+
+    // Chart integer metadata fields (`forecastStart`, `legendNcol`, `categoryIndex`) -> f32
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "timelineBars",
+              categories: ["A"],
+              values: [1],
+              forecastStart: 1e39,
+            },
+          }),
+        ),
+      "pages[0].root.spec.forecastStart",
+    );
+
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "multiScenarioLines",
+              categories: ["A"],
+              series: [{ name: "S", values: [1] }],
+              legendNcol: 1e39,
+            },
+          }),
+        ),
+      "pages[0].root.spec.legendNcol",
+    );
+
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "timelineBars",
+              categories: ["A"],
+              values: [1],
+              marks: [{ type: "callout", categoryIndex: 1e39, value: 1e100, text: "hi" }],
+            },
+          }),
+        ),
+      "pages[0].root.spec.marks[0].categoryIndex",
+    );
+
+    // Unknown mark type `value` -> f32
+    const unknownMarkDoc = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "timelineBars",
+              categories: ["A"],
+              values: [1],
+              marks: [{ type: "band", value: 1e39 }],
+            },
+          },
+        },
+      ],
+    };
+    expectInvalidValueAt(
+      () => Reflect.apply(assertFiniteDocumentSpec, undefined, [unknownMarkDoc]),
+      "pages[0].root.spec.marks[0].value",
+    );
+
+    // Non-chart objects with `values`, `yLim`, or `value` remain f32-checked.
+    const boxWithValues = {
+      ...baseDoc(),
+      pages: [{ type: "page", root: { type: "box", values: [1e39] } }],
+    };
+    expectInvalidValueAt(
+      () => Reflect.apply(assertFiniteDocumentSpec, undefined, [boxWithValues]),
+      "pages[0].root.values[0]",
+    );
+
+    const boxWithYLim = {
+      ...baseDoc(),
+      pages: [{ type: "page", root: { type: "box", yLim: { min: 1e39, max: 2e39 } } }],
+    };
+    expectInvalidValueAt(
+      () => Reflect.apply(assertFiniteDocumentSpec, undefined, [boxWithYLim]),
+      "pages[0].root.yLim.min",
+    );
+
+    const boxWithValue = {
+      ...baseDoc(),
+      pages: [{ type: "page", root: { type: "box", value: 1e39 } }],
+    };
+    expectInvalidValueAt(
+      () => Reflect.apply(assertFiniteDocumentSpec, undefined, [boxWithValue]),
+      "pages[0].root.value",
+    );
+
+    const gridPtTrack = baseDoc({
+      type: "grid",
+      columns: [{ type: "pt", value: 1e39 }],
+      children: [],
+    });
+    expectInvalidValueAt(
+      () => assertFiniteDocumentSpec(gridPtTrack),
+      "pages[0].root.columns[0].value",
+    );
+
+    // Direct `values` directly on ChartNodeSpec (outside `spec`) stays f32-checked.
+    const chartDirectValues = {
+      ...baseDoc(),
+      pages: [{ type: "page", root: { type: "chart", values: [1e39] } }],
+    };
+    expectInvalidValueAt(
+      () => Reflect.apply(assertFiniteDocumentSpec, undefined, [chartDirectValues]),
+      "pages[0].root.values[0]",
+    );
+  });
+
+  it("preserves unknown own properties and __proto__ keys inside chart specs without prototype mutation", () => {
+    const rawJson = JSON.stringify({
+      defaultPageSize: { width: 960, height: 540 },
+      themes: {
+        light: {
+          colors: { ink: "#111827" },
+          fonts: { sans: ["Instrument Sans"] },
+          textStyles: {
+            body: { fontRole: "sans", size: 10, weight: 400, leading: 14, color: "ink" },
+          },
+          tableStyles: {},
+        },
+      },
+      defaultTheme: "light",
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "timelineBars",
+              categories: ["FY24"],
+              values: [1e100],
+              extraChartField: true,
+              marks: [{ type: "referenceLine", value: -1e100, extraMarkField: 1 }],
+            },
+          },
+        },
+      ],
+    }).replace('"extraChartField":true', '"extraChartField":true,"__proto__":{"chartProto":true}');
+
+    const parsedDoc: unknown = JSON.parse(rawJson);
+    const normalized: unknown = Reflect.apply(assertFiniteDocumentSpec, undefined, [parsedDoc]);
+    const serialized: unknown = Reflect.apply(serializeDocumentSpec, undefined, [parsedDoc]);
+    expect(typeof serialized).toBe("string");
+    if (typeof serialized === "string") {
+      expect(serialized).toContain('"extraChartField":true');
+      expect(serialized).toContain('"__proto__":{"chartProto":true}');
+      expect(serialized).toContain('"extraMarkField":1');
+    }
+
+    if (typeof normalized === "object" && normalized !== null) {
+      const pages: unknown = Reflect.get(normalized, "pages");
+      if (Array.isArray(pages) && typeof pages[0] === "object" && pages[0] !== null) {
+        const root: unknown = Reflect.get(pages[0], "root");
+        if (typeof root === "object" && root !== null) {
+          const specObj: unknown = Reflect.get(root, "spec");
+          if (typeof specObj === "object" && specObj !== null) {
+            expect(Object.getPrototypeOf(specObj)).toBe(Object.prototype);
+            expect(Object.hasOwn(specObj, "__proto__")).toBe(true);
+          }
+        }
+      }
+    }
+  });
+
+  it("validates focused chart normalizers for tuples, canonical yLim, tags, cycles, sparse holes, and empty marks omission", () => {
+    expect(normalizeAxisLimitsInput([-0, 1e100], "yLim")).toEqual({ min: 0, max: 1e100 });
+    expect(Object.is(normalizeAxisLimitsInput([-0, 10], "yLim").min, 0)).toBe(true);
+    expectInvalidValueAt(
+      () => Reflect.apply(normalizeAxisLimitsInput, undefined, [[0], "yLim"]),
+      "yLim",
+    );
+    expectInvalidValueAt(() => normalizeAxisLimitsInput([Number.NaN, 10], "yLim"), "yLim.min");
+
+    // Canonical normalizers reject raw tuple shorthand.
+    expectInvalidValueAt(
+      () => Reflect.apply(normalizeAxisLimitsSpec, undefined, [[0, 10], "yLim"]),
+      "yLim",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeChartSpec, undefined, [
+          { type: "timelineBars", categories: ["A"], values: [1], yLim: [0, 10] },
+          "spec",
+        ]),
+      "spec.yLim",
+    );
+
+    expect(
+      normalizeChartMark({ type: "referenceLine", value: -0, label: "Target" }, "marks[0]"),
+    ).toEqual({ type: "referenceLine", value: 0, label: "Target" });
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeChartMark, undefined, [{ type: "sparkline", value: 1 }, "marks[0]"]),
+      "marks[0].type",
+    );
+    expectInvalidValueAt(
+      () => Reflect.apply(normalizeChartMark, undefined, [{ type: "band", value: 1 }, "marks[0]"]),
+      "marks[0].span",
+    );
+
+    const normalizedBars = normalizeChartSpec(
+      {
+        type: "timelineBars",
+        categories: ["A"],
+        values: [1e100],
+        marks: [],
+      },
+      "spec",
+    );
+    expect(Object.hasOwn(normalizedBars, "marks")).toBe(false);
+
+    expectInvalidValueAt(
+      () => Reflect.apply(normalizeChartSpec, undefined, [{ type: "pie" }, "spec"]),
+      "spec.type",
+    );
+
+    // Genuine self-referential cycles trigger the `seen` cycle guard directly.
+    const cyclicLines: {
+      type: "multiScenarioLines";
+      categories: string[];
+      series: unknown[];
+    } = {
+      type: "multiScenarioLines",
+      categories: ["A"],
+      series: [],
+    };
+    cyclicLines.series.push(cyclicLines);
+    const seriesCycleErr = expectInvalidValueAt(
+      () => Reflect.apply(normalizeChartSpec, undefined, [cyclicLines, "spec"]),
+      "spec.series[0]",
+    );
+    expect(seriesCycleErr.message).toMatch(/cyclic reference/);
+
+    const cyclicBars: {
+      type: "timelineBars";
+      categories: string[];
+      values: number[];
+      yLim?: unknown;
+    } = {
+      type: "timelineBars",
+      categories: ["A"],
+      values: [1],
+    };
+    cyclicBars.yLim = cyclicBars;
+    const yLimCycleErr = expectInvalidValueAt(
+      () => Reflect.apply(normalizeChartSpec, undefined, [cyclicBars, "spec"]),
+      "spec.yLim",
+    );
+    expect(yLimCycleErr.message).toMatch(/cyclic reference/);
+
+    // Sparse-array holes are rejected instead of skipped or coerced to `null`.
+    const sparseNums: number[] = [];
+    sparseNums[0] = 10;
+    sparseNums[2] = 30;
+    expectInvalidValueAt(
+      () =>
+        normalizeChartSpec(
+          { type: "timelineBars", categories: ["A", "B", "C"], values: sparseNums },
+          "spec",
+        ),
+      "spec.values[1]",
+    );
+    expectInvalidValueAt(
+      () =>
+        normalizeChartSpec(
+          {
+            type: "multiScenarioLines",
+            categories: ["A", "B", "C"],
+            series: [{ name: "S", values: sparseNums }],
+          },
+          "spec",
+        ),
+      "spec.series[0].values[1]",
+    );
+
+    const sparseMarks: unknown[] = [];
+    sparseMarks[0] = { type: "referenceLine", value: 10 };
+    sparseMarks[2] = { type: "referenceLine", value: 20 };
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeChartSpec, undefined, [
+          { type: "timelineBars", categories: ["A"], values: [1], marks: sparseMarks },
+          "spec",
+        ]),
+      "spec.marks[1]",
+    );
+
+    const sparseSeries: unknown[] = [];
+    sparseSeries[0] = { name: "S", values: [1] };
+    sparseSeries[2] = { name: "T", values: [2] };
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeChartSpec, undefined, [
+          { type: "multiScenarioLines", categories: ["A"], series: sparseSeries },
+          "spec",
+        ]),
+      "spec.series[1]",
+    );
+  });
+
+  it("snapshots getter-defined type properties once in cloneFiniteRecord instead of re-invoking per key", () => {
+    let nodeTypeReads = 0;
+    let specTypeReads = 0;
+    let markTypeReads = 0;
+
+    const markWithGetter = {
+      get type(): "referenceLine" {
+        markTypeReads += 1;
+        return "referenceLine";
+      },
+      value: 1e100,
+      label: "Cap",
+    };
+
+    const specWithGetter = {
+      get type(): "timelineBars" {
+        specTypeReads += 1;
+        return "timelineBars";
+      },
+      categories: ["FY24"],
+      values: [2e100],
+      yLim: { min: 0, max: 3e100 },
+      marks: [markWithGetter],
+    };
+
+    const chartWithGetter: NodeSpec = {
+      get type(): "chart" {
+        nodeTypeReads += 1;
+        return "chart";
+      },
+      label: "getter-chart",
+      spec: specWithGetter,
+    };
+
+    const normalized = assertFiniteDocumentSpec(baseDoc(chartWithGetter));
+    expect(nodeTypeReads).toBe(1);
+    expect(specTypeReads).toBe(1);
+    expect(markTypeReads).toBe(1);
+
+    const root = normalized.pages[0]?.root;
+    expect(root?.type).toBe("chart");
+    if (root?.type === "chart" && root.spec.type === "timelineBars") {
+      expect(root.spec.values).toEqual([2e100]);
+      expect(root.spec.yLim).toEqual({ min: 0, max: 3e100 });
+      const m0 = root.spec.marks?.[0];
+      expect(m0?.type === "referenceLine" ? m0.value : undefined).toBe(1e100);
+    }
+  });
+
+  it("normalizes stackedTimelineBars f64 series/yLim/marks, rejects non-finite/sparse/null, and preserves unknown keys", () => {
+    const doc = baseDoc({
+      type: "box",
+      child: {
+        type: "chart",
+        spec: {
+          type: "stackedTimelineBars",
+          categories: ["Q1", "Q2"],
+          series: [
+            { name: "A", values: [1e100, -0], color: "ink" },
+            { name: "B", values: [-2e100, 3e100] },
+          ],
+          yLim: { min: -3e100, max: 4e100 },
+          marks: [
+            { type: "referenceLine", value: -0 },
+            { type: "callout", categoryIndex: 1, value: 3e100, text: "Hi" },
+          ],
+        },
+      },
+    });
+    const normalized = assertFiniteDocumentSpec(doc);
+    expect(JSON.parse(serializeDocumentSpec(doc))).toEqual(normalized);
+    const root = normalized.pages[0]?.root;
+    if (
+      root?.type === "box" &&
+      root.child?.type === "chart" &&
+      root.child.spec.type === "stackedTimelineBars"
+    ) {
+      expect(root.child.spec.series[0]?.values).toEqual([1e100, 0]);
+      expect(Object.is(root.child.spec.series[0]?.values[1], 0)).toBe(true);
+      const m0 = root.child.spec.marks?.[0];
+      expect(Object.is(m0?.type === "referenceLine" ? m0.value : undefined, 0)).toBe(true);
+    } else {
+      expect.unreachable("expected box > chart > stackedTimelineBars");
+    }
+
+    // Order-independent `series` before `type` still walks values as f64.
+    const seriesFirst = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              series: [{ name: "A", values: [1e100] }],
+              categories: ["Q1"],
+              type: "stackedTimelineBars",
+            },
+          },
+        },
+      ],
+    };
+    const serialized: unknown = Reflect.apply(serializeDocumentSpec, undefined, [seriesFirst]);
+    expect(typeof serialized).toBe("string");
+    if (typeof serialized === "string") {
+      expect(serialized).toContain("1e+100");
+    }
+
+    // Non-finite f64 series value and f32 overflow on integer metadata.
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "stackedTimelineBars",
+              categories: ["Q1", "Q2"],
+              series: [{ name: "A", values: [1, Number.NaN] }],
+            },
+          }),
+        ),
+      "pages[0].root.spec.series[0].values[1]",
+    );
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "stackedTimelineBars",
+              categories: ["Q1"],
+              series: [{ name: "A", values: [1] }],
+              legendNcol: 1e39,
+            },
+          }),
+        ),
+      "pages[0].root.spec.legendNcol",
+    );
+
+    // Unknown own properties pass through serializeDocumentSpec for Rust deny_unknown_fields.
+    const withUnknown = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "stackedTimelineBars",
+              categories: ["Q1"],
+              series: [{ name: "A", values: [1e100], extraSeriesKey: 7 }],
+              extraChartKey: "keep",
+            },
+          },
+        },
+      ],
+    };
+    const unknownJson: unknown = Reflect.apply(serializeDocumentSpec, undefined, [withUnknown]);
+    expect(typeof unknownJson).toBe("string");
+    if (typeof unknownJson === "string") {
+      expect(unknownJson).toContain('"extraSeriesKey":7');
+      expect(unknownJson).toContain('"extraChartKey":"keep"');
+    }
+
+    // Focused normalizers: dense null, sparse holes, tuple yLim rejection, empty marks omission, cycles.
+    expect(normalizeBarSeries({ name: "S", values: [-0, 1e100] }, "series[0]")).toEqual({
+      name: "S",
+      values: [0, 1e100],
+    });
+    expectInvalidValueAt(
+      () => Reflect.apply(normalizeBarSeries, undefined, [{ name: "S", values: [null] }, "s"]),
+      "s.values[0]",
+    );
+    const sparse: number[] = [];
+    sparse[0] = 1;
+    sparse[2] = 3;
+    expectInvalidValueAt(
+      () => normalizeBarSeries({ name: "S", values: sparse }, "s"),
+      "s.values[1]",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeStackedTimelineBarsSpec, undefined, [
+          { categories: ["Q1"], series: [{ name: "S", values: [1] }], yLim: [0, 10] },
+          "spec",
+        ]),
+      "spec.yLim",
+    );
+    const omittedMarks = normalizeChartSpec(
+      {
+        type: "stackedTimelineBars",
+        categories: ["Q1"],
+        series: [{ name: "S", values: [1] }],
+        marks: [],
+      },
+      "spec",
+    );
+    expect(Object.hasOwn(omittedMarks, "marks")).toBe(false);
+
+    const cyclic: {
+      type: "stackedTimelineBars";
+      categories: string[];
+      series: unknown[];
+    } = { type: "stackedTimelineBars", categories: ["Q1"], series: [] };
+    cyclic.series.push(cyclic);
+    expectInvalidValueAt(
+      () => Reflect.apply(normalizeChartSpec, undefined, [cyclic, "spec"]),
+      "spec.series[0]",
+    );
+  });
+
+  it("normalizes groupedBars f64 series/yLim/marks, rejects non-finite/sparse/null/undefined/non-array/cycles, and preserves unknown keys", () => {
+    const doc = baseDoc({
+      type: "box",
+      child: {
+        type: "chart",
+        spec: {
+          type: "groupedBars",
+          categories: ["Q1", "Q2"],
+          series: [
+            { name: "A", values: [1e100, -0], color: "ink" },
+            { name: "B", values: [-2e100, 3e100] },
+          ],
+          yLim: { min: -3e100, max: 4e100 },
+          marks: [
+            { type: "referenceLine", value: -0 },
+            { type: "callout", categoryIndex: 1, value: 3e100, text: "Hi" },
+          ],
+        },
+      },
+    });
+    const normalized = assertFiniteDocumentSpec(doc);
+    expect(JSON.parse(serializeDocumentSpec(doc))).toEqual(normalized);
+    const root = normalized.pages[0]?.root;
+    if (
+      root?.type === "box" &&
+      root.child?.type === "chart" &&
+      root.child.spec.type === "groupedBars"
+    ) {
+      expect(root.child.spec.series[0]?.values).toEqual([1e100, 0]);
+      expect(Object.is(root.child.spec.series[0]?.values[1], 0)).toBe(true);
+      const m0 = root.child.spec.marks?.[0];
+      expect(Object.is(m0?.type === "referenceLine" ? m0.value : undefined, 0)).toBe(true);
+    } else {
+      expect.unreachable("expected box > chart > groupedBars");
+    }
+
+    // Order-independent `series` before `type` still walks values as f64.
+    const seriesFirst = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              series: [{ name: "A", values: [1e100] }],
+              categories: ["Q1"],
+              type: "groupedBars",
+            },
+          },
+        },
+      ],
+    };
+    const serialized: unknown = Reflect.apply(serializeDocumentSpec, undefined, [seriesFirst]);
+    expect(typeof serialized).toBe("string");
+    if (typeof serialized === "string") {
+      expect(serialized).toContain("1e+100");
+    }
+
+    // Non-finite f64 series values (NaN, ±Infinity) and f32 overflow on legendNcol.
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "groupedBars",
+              categories: ["Q1", "Q2"],
+              series: [{ name: "A", values: [1, Number.NaN] }],
+            },
+          }),
+        ),
+      "pages[0].root.spec.series[0].values[1]",
+    );
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "groupedBars",
+              categories: ["Q1"],
+              series: [{ name: "A", values: [Number.POSITIVE_INFINITY] }],
+            },
+          }),
+        ),
+      "pages[0].root.spec.series[0].values[0]",
+    );
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "groupedBars",
+              categories: ["Q1"],
+              series: [{ name: "A", values: [1] }],
+              legendNcol: 1e39,
+            },
+          }),
+        ),
+      "pages[0].root.spec.legendNcol",
+    );
+
+    // Unknown own properties (including `forecastStart`) pass through serializeDocumentSpec for Rust deny_unknown_fields.
+    const withUnknown = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "groupedBars",
+              categories: ["Q1"],
+              series: [{ name: "A", values: [1e100], extraSeriesKey: 7 }],
+              forecastStart: 0,
+              extraChartKey: "keep",
+            },
+          },
+        },
+      ],
+    };
+    const unknownJson: unknown = Reflect.apply(serializeDocumentSpec, undefined, [withUnknown]);
+    expect(typeof unknownJson).toBe("string");
+    if (typeof unknownJson === "string") {
+      expect(unknownJson).toContain('"extraSeriesKey":7');
+      expect(unknownJson).toContain('"forecastStart":0');
+      expect(unknownJson).toContain('"extraChartKey":"keep"');
+    }
+
+    // Focused normalizer: non-array, sparse series hole, null/undefined entry, tuple yLim, empty marks omission, cycles.
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeGroupedBarsSpec, undefined, [
+          { categories: "bad", series: [] },
+          "spec",
+        ]),
+      "spec.categories",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeGroupedBarsSpec, undefined, [
+          { categories: ["Q1"], series: "bad" },
+          "spec",
+        ]),
+      "spec.series",
+    );
+    const sparseSeries: unknown[] = [];
+    sparseSeries[1] = { name: "S", values: [1] };
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeGroupedBarsSpec, undefined, [
+          { categories: ["Q1"], series: sparseSeries },
+          "spec",
+        ]),
+      "spec.series[0]",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeGroupedBarsSpec, undefined, [
+          { categories: ["Q1"], series: [null] },
+          "spec",
+        ]),
+      "spec.series[0]",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeGroupedBarsSpec, undefined, [
+          { categories: ["Q1"], series: [undefined] },
+          "spec",
+        ]),
+      "spec.series[0]",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeGroupedBarsSpec, undefined, [
+          { categories: ["Q1"], series: [{ name: "S", values: [1] }], yLim: [0, 10] },
+          "spec",
+        ]),
+      "spec.yLim",
+    );
+    const omittedMarks = normalizeChartSpec(
+      {
+        type: "groupedBars",
+        categories: ["Q1"],
+        series: [{ name: "S", values: [1] }],
+        marks: [],
+      },
+      "spec",
+    );
+    expect(Object.hasOwn(omittedMarks, "marks")).toBe(false);
+
+    const cyclic: {
+      type: "groupedBars";
+      categories: string[];
+      series: unknown[];
+    } = { type: "groupedBars", categories: ["Q1"], series: [] };
+    cyclic.series.push(cyclic);
+    expectInvalidValueAt(
+      () => Reflect.apply(normalizeChartSpec, undefined, [cyclic, "spec"]),
+      "spec.series[0]",
+    );
+  });
+
+  it("normalizes varianceBridge f64 steps/yLim/marks, rejects non-finite/sparse/null/undefined/non-array/cycles, and preserves unknown keys (C02 Scenario 9)", () => {
+    const doc = baseDoc({
+      type: "box",
+      child: {
+        type: "chart",
+        spec: {
+          type: "varianceBridge",
+          steps: [
+            { label: "Start", kind: "total", value: -0 },
+            { label: "Up", kind: "delta", value: 1e100 },
+            { label: "Down", kind: "delta", value: -5e99 },
+          ],
+          yLim: { min: -0, max: 2e100 },
+          legendNcol: 2,
+          marks: [
+            { type: "referenceLine", value: 1.5e100 },
+            { type: "callout", categoryIndex: 1, value: -0, text: "Zero" },
+          ],
+        },
+      },
+    });
+    const normalized = assertFiniteDocumentSpec(doc);
+    const rootBox = normalized.pages[0]?.root;
+    expect(rootBox?.type).toBe("box");
+    if (
+      rootBox?.type === "box" &&
+      rootBox.child?.type === "chart" &&
+      rootBox.child.spec.type === "varianceBridge"
+    ) {
+      expect(Object.is(rootBox.child.spec.steps[0]?.value, 0)).toBe(true);
+      expect(rootBox.child.spec.steps[1]?.value).toBe(1e100);
+      expect(rootBox.child.spec.steps[2]?.value).toBe(-5e99);
+      expect(rootBox.child.spec.yLim).toEqual({ min: 0, max: 2e100 });
+      expect(Object.is(rootBox.child.spec.yLim?.min, 0)).toBe(true);
+      const m0 = rootBox.child.spec.marks?.[0];
+      const m1 = rootBox.child.spec.marks?.[1];
+      expect(m0?.type === "referenceLine" ? m0.value : undefined).toBe(1.5e100);
+      expect(Object.is(m1?.type === "callout" ? m1.value : undefined, 0)).toBe(true);
+    }
+
+    // `legendNcol` and unknown numeric keys remain f32-checked.
+    expectInvalidValueAt(
+      () =>
+        serializeDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "varianceBridge",
+              steps: [{ label: "A", kind: "total", value: 10 }],
+              legendNcol: 1e39,
+            },
+          }),
+        ),
+      "pages[0].root.spec.legendNcol",
+    );
+    expectInvalidValueAt(
+      () =>
+        serializeDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "varianceBridge",
+              steps: [{ label: "A", kind: "total", value: Number.NaN }],
+            },
+          }),
+        ),
+      "pages[0].root.spec.steps[0].value",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(serializeDocumentSpec, undefined, [
+          {
+            ...baseDoc(),
+            pages: [
+              {
+                type: "page",
+                root: {
+                  type: "chart",
+                  spec: {
+                    type: "varianceBridge",
+                    steps: [{ label: "A", kind: "total", value: 1e100, extraStepKey: 1e39 }],
+                  },
+                },
+              },
+            ],
+          },
+        ]),
+      "pages[0].root.spec.steps[0].extraStepKey",
+    );
+
+    // Unknown own keys pass through serializeDocumentSpec so Rust deny_unknown_fields catches them.
+    const withUnknown = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "varianceBridge",
+              steps: [{ label: "A", kind: "total", value: 1e100, extraStepKey: 3 }],
+              extraChartKey: "keep",
+            },
+          },
+        },
+      ],
+    };
+    const unknownJson: unknown = Reflect.apply(serializeDocumentSpec, undefined, [withUnknown]);
+    expect(typeof unknownJson).toBe("string");
+    if (typeof unknownJson === "string") {
+      expect(unknownJson).toContain('"extraStepKey":3');
+      expect(unknownJson).toContain('"extraChartKey":"keep"');
+    }
+
+    // Focused normalizers: -0 -> 0, f64, non-array, sparse hole, null/undefined entry, non-object, tuple yLim, empty marks omission, cycles.
+    const normStep = normalizeVarianceBridgeStep(
+      { label: "S", kind: "delta", value: -0 },
+      "steps[0]",
+    );
+    expect(Object.is(normStep.value, 0)).toBe(true);
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeVarianceBridgeStep, undefined, [
+          { label: "S", kind: "total", value: null },
+          "steps[0]",
+        ]),
+      "steps[0].value",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeVarianceBridgeStep, undefined, [
+          { label: "S", kind: "total", value: Number.POSITIVE_INFINITY },
+          "steps[0]",
+        ]),
+      "steps[0].value",
+    );
+    expectInvalidValueAt(
+      () => Reflect.apply(normalizeVarianceBridgeSpec, undefined, [{ steps: "bad" }, "spec"]),
+      "spec.steps",
+    );
+    const sparseSteps: unknown[] = [];
+    sparseSteps[1] = { label: "B", kind: "total", value: 10 };
+    expectInvalidValueAt(
+      () => Reflect.apply(normalizeVarianceBridgeSpec, undefined, [{ steps: sparseSteps }, "spec"]),
+      "spec.steps[0]",
+    );
+    expectInvalidValueAt(
+      () => Reflect.apply(normalizeVarianceBridgeSpec, undefined, [{ steps: [null] }, "spec"]),
+      "spec.steps[0]",
+    );
+    expectInvalidValueAt(
+      () => Reflect.apply(normalizeVarianceBridgeSpec, undefined, [{ steps: [undefined] }, "spec"]),
+      "spec.steps[0]",
+    );
+    expectInvalidValueAt(
+      () => Reflect.apply(normalizeVarianceBridgeSpec, undefined, [{ steps: [42] }, "spec"]),
+      "spec.steps[0]",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeVarianceBridgeSpec, undefined, [
+          { steps: [{ label: "A", kind: "total", value: 1 }], yLim: [0, 10] },
+          "spec",
+        ]),
+      "spec.yLim",
+    );
+
+    const omittedMarks = normalizeChartSpec(
+      {
+        type: "varianceBridge",
+        steps: [{ label: "A", kind: "total", value: 1 }],
+        marks: [],
+      },
+      "spec",
+    );
+    expect(Object.hasOwn(omittedMarks, "marks")).toBe(false);
+
+    const cyclic: { type: "varianceBridge"; steps: unknown[] } = {
+      type: "varianceBridge",
+      steps: [],
+    };
+    cyclic.steps.push(cyclic);
+    expectInvalidValueAt(
+      () => Reflect.apply(normalizeChartSpec, undefined, [cyclic, "spec"]),
+      "spec.steps[0]",
+    );
+  });
+});
+
+describe("C03 Scenario 10 (validate): horizontalBars & groupedHorizontalBars WalkContext f64 boundary", () => {
+  it("allows f64 > f32::MAX strictly on values/series[*].values/xLim/marks[*].value and enforces f32 on highlightIndex and unknown yLim", () => {
+    const doc: DocumentSpec = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "horizontalBars",
+              categories: ["A", "B"],
+              values: [-1e100, -0],
+              highlightIndex: 0,
+              xLim: { min: -2e100, max: 2e100 },
+              marks: [
+                { type: "referenceLine", value: 1.5e100 },
+                { type: "callout", categoryIndex: 1, value: -1e100, text: "Low" },
+              ],
+            },
+          },
+        },
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "groupedHorizontalBars",
+              categories: ["A", "B"],
+              series: [{ name: "S", values: [1e100, -0] }],
+              xLim: { min: -0, max: 2e100 },
+              marks: [{ type: "referenceLine", value: 5e99 }],
+            },
+          },
+        },
+      ],
+    };
+
+    const normalized = assertFiniteDocumentSpec(doc);
+    expect(JSON.parse(serializeDocumentSpec(doc))).toEqual(normalized);
+    const hbRoot = normalized.pages[0]?.root;
+    if (hbRoot?.type === "chart" && hbRoot.spec.type === "horizontalBars") {
+      expect(Object.is(hbRoot.spec.values[1], 0)).toBe(true);
+    }
+    const ghbRoot = normalized.pages[1]?.root;
+    if (ghbRoot?.type === "chart" && ghbRoot.spec.type === "groupedHorizontalBars") {
+      expect(Object.is(ghbRoot.spec.series[0]?.values[1], 0)).toBe(true);
+      expect(Object.is(ghbRoot.spec.xLim?.min, 0)).toBe(true);
+    }
+
+    // Strict f32 on highlightIndex.
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "horizontalBars",
+              categories: ["A"],
+              values: [1],
+              highlightIndex: 1e39,
+            },
+          }),
+        ),
+      "pages[0].root.spec.highlightIndex",
+    );
+
+    // Unknown yLim on horizontalBars and groupedHorizontalBars stays f32-checked (NOT f64).
+    for (const chartType of ["horizontalBars", "groupedHorizontalBars"] as const) {
+      const unknownYLimDoc = {
+        ...baseDoc(),
+        pages: [
+          {
+            type: "page",
+            root: {
+              type: "chart",
+              spec:
+                chartType === "horizontalBars"
+                  ? { type: chartType, categories: ["A"], values: [1], yLim: { min: 0, max: 1e39 } }
+                  : {
+                      type: chartType,
+                      categories: ["A"],
+                      series: [{ name: "S", values: [1] }],
+                      yLim: { min: 1e39, max: 2e39 },
+                    },
+            },
+          },
+        ],
+      };
+      expectInvalidValueAt(
+        () => Reflect.apply(assertFiniteDocumentSpec, undefined, [unknownYLimDoc]),
+        chartType === "horizontalBars"
+          ? "pages[0].root.spec.yLim.max"
+          : "pages[0].root.spec.yLim.min",
+      );
+    }
+
+    // Sparse holes & cycles in focused normalizers.
+    const sparseNums: number[] = [];
+    sparseNums[1] = 10;
+    expectInvalidValueAt(
+      () => normalizeHorizontalBarsSpec({ categories: ["A", "B"], values: sparseNums }, "spec"),
+      "spec.values[0]",
+    );
+    const sparseSeries: unknown[] = [];
+    sparseSeries[1] = { name: "S", values: [1] };
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeGroupedHorizontalBarsSpec, undefined, [
+          { categories: ["A"], series: sparseSeries },
+          "spec",
+        ]),
+      "spec.series[0]",
+    );
+    const cyclicHb: {
+      type: "horizontalBars";
+      categories: string[];
+      values: number[];
+      xLim?: unknown;
+    } = {
+      type: "horizontalBars",
+      categories: ["A"],
+      values: [1],
+    };
+    cyclicHb.xLim = cyclicHb;
+    expectInvalidValueAt(
+      () => Reflect.apply(normalizeChartSpec, undefined, [cyclicHb, "spec"]),
+      "spec.xLim",
+    );
+    const cyclicGhb: { type: "groupedHorizontalBars"; categories: string[]; series: unknown[] } = {
+      type: "groupedHorizontalBars",
+      categories: ["A"],
+      series: [],
+    };
+    cyclicGhb.series.push(cyclicGhb);
+    expectInvalidValueAt(
+      () => Reflect.apply(normalizeChartSpec, undefined, [cyclicGhb, "spec"]),
+      "spec.series[0]",
+    );
+  });
+
+  it("walks footballField ranges/xLim/marks as f64, keeps legendNcol and unknown yLim f32, rejects cycles/sparse/non-array/null midpoint, and preserves unknown keys (C04 Scenario 9)", () => {
+    const doc: DocumentSpec = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "box",
+            child: {
+              type: "chart",
+              spec: {
+                type: "footballField",
+                ranges: [
+                  { label: "DCF", low: -1e100, high: 2e100, midpoint: -0, color: "ink" },
+                  { label: "Huge", low: 1e100, high: 3e100, midpoint: 2e100 },
+                  { label: "Spot", low: -0, high: -0 },
+                ],
+                xLim: { min: -2e100, max: 4e100 },
+                marks: [
+                  { type: "referenceLine", value: 1.5e100, label: "Mid" },
+                  { type: "callout", categoryIndex: 0, value: -1e100, text: "Low" },
+                ],
+              },
+            },
+          },
+        },
+      ],
+    };
+
+    const normalized = assertFiniteDocumentSpec(doc);
+    expect(JSON.parse(serializeDocumentSpec(doc))).toEqual(normalized);
+    const root = normalized.pages[0]?.root;
+    if (
+      root?.type === "box" &&
+      root.child?.type === "chart" &&
+      root.child.spec.type === "footballField"
+    ) {
+      expect(Object.is(root.child.spec.ranges[0]?.midpoint, 0)).toBe(true);
+      expect(root.child.spec.ranges[1]?.midpoint).toBe(2e100);
+      expect(Object.is(root.child.spec.ranges[2]?.low, 0)).toBe(true);
+      expect(Object.is(root.child.spec.ranges[2]?.high, 0)).toBe(true);
+      expect(root.child.spec.xLim).toEqual({ min: -2e100, max: 4e100 });
+    } else {
+      expect.unreachable("expected box > chart > footballField");
+    }
+
+    // Order-independence: `ranges` appearing before `type` still uses f64.
+    const rangesFirst = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              ranges: [{ label: "A", low: 1e100, high: 2e100, midpoint: 1.5e100 }],
+              type: "footballField",
+              extraUnknown: 42,
+            },
+          },
+        },
+      ],
+    };
+    const serialized: unknown = Reflect.apply(serializeDocumentSpec, undefined, [rangesFirst]);
+    expect(typeof serialized).toBe("string");
+    if (typeof serialized === "string") {
+      expect(serialized).toContain("1.5e+100");
+      expect(serialized).toContain('"extraUnknown":42');
+    }
+
+    // Strict f32 on legendNcol and unknown yLim (NOT f64).
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "footballField",
+              ranges: [{ label: "A", low: 1, high: 2 }],
+              legendNcol: 1e39,
+            },
+          }),
+        ),
+      "pages[0].root.spec.legendNcol",
+    );
+    const unknownYLim = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "footballField",
+              ranges: [{ label: "A", low: 1, high: 2 }],
+              yLim: { min: 0, max: 1e39 },
+            },
+          },
+        },
+      ],
+    };
+    expectInvalidValueAt(
+      () => Reflect.apply(assertFiniteDocumentSpec, undefined, [unknownYLim]),
+      "pages[0].root.spec.yLim.max",
+    );
+
+    // Non-finite low/high/midpoint rejected with exact astPath.
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "footballField",
+              ranges: [{ label: "A", low: 1, high: 2, midpoint: Number.NaN }],
+            },
+          }),
+        ),
+      "pages[0].root.spec.ranges[0].midpoint",
+    );
+
+    // Focused normalizers: null midpoint, sparse holes, non-array, cycles, empty marks omission.
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeFootballFieldRange, undefined, [
+          { label: "A", low: 10, high: 20, midpoint: null },
+          "spec.ranges[0]",
+        ]),
+      "spec.ranges[0].midpoint",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeFootballFieldSpec, undefined, [{ ranges: "not-an-array" }, "spec"]),
+      "spec.ranges",
+    );
+    const sparseRanges: unknown[] = [];
+    sparseRanges[1] = { label: "B", low: 10, high: 20 };
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeFootballFieldSpec, undefined, [{ ranges: sparseRanges }, "spec"]),
+      "spec.ranges[0]",
+    );
+    const cyclicFf: { type: "footballField"; ranges: unknown[] } = {
+      type: "footballField",
+      ranges: [],
+    };
+    cyclicFf.ranges.push(cyclicFf);
+    const cycleErr = expectInvalidValueAt(
+      () => Reflect.apply(normalizeChartSpec, undefined, [cyclicFf, "spec"]),
+      "spec.ranges[0]",
+    );
+    expect(cycleErr.message).toMatch(/cyclic reference/);
+
+    const noMarks = normalizeFootballFieldSpec(
+      { ranges: [{ label: "A", low: -0, high: 1e100 }], marks: [] },
+      "spec",
+    );
+    expect(Object.hasOwn(noMarks, "marks")).toBe(false);
+    expect(Object.is(noMarks.ranges[0]?.low, 0)).toBe(true);
+  });
+});
+
+describe("C05 Scenario 9 (validate): band, pointMarker & labelPlacement WalkContext and normalizers", () => {
+  it("allows f64 > f32::MAX on band.span.{start,end} and pointMarker.value, keeps opacity and indices f32, normalizes -0, and rejects cycles/invalid tags", () => {
+    const doc = baseDoc({
+      type: "chart",
+      spec: {
+        type: "timelineBars",
+        categories: ["Q1", "Q2", "Q3"],
+        values: [10, 20, 30],
+        yLim: { min: 0, max: 100 },
+        marks: [
+          {
+            type: "referenceLine",
+            value: -0,
+            label: "Zero",
+            labelPlacement: "legend",
+            color: "ink",
+            lineStyle: "dashed",
+          },
+          {
+            type: "band",
+            span: { type: "value", start: -1e308, end: 1e308 },
+            label: "Extreme",
+            labelPlacement: "inline",
+            color: "#2563eb80",
+            opacity: -0,
+            edgeStyle: "dotted",
+          },
+          {
+            type: "band",
+            span: { type: "category", startIndex: -0, endIndex: 2 },
+            label: "Period",
+            labelPlacement: "legend",
+          },
+          {
+            type: "pointMarker",
+            categoryIndex: -0,
+            value: 1e100,
+            shape: "diamond",
+            label: "Peak",
+            labelPlacement: "legend",
+            color: "ink",
+          },
+        ],
+      },
+    });
+
+    const normalized = assertFiniteDocumentSpec(doc);
+    expect(JSON.parse(serializeDocumentSpec(doc))).toEqual(normalized);
+    const root = normalized.pages[0]?.root;
+    if (root?.type === "chart" && root.spec.type === "timelineBars") {
+      const [m0, m1, m2, m3] = root.spec.marks ?? [];
+      expect(m0?.type === "referenceLine" && Object.is(m0.value, 0)).toBe(true);
+      expect(m1?.type === "band" && Object.is(m1.opacity, 0)).toBe(true);
+      expect(
+        m1?.type === "band" &&
+          m1.span.type === "value" &&
+          m1.span.start === -1e308 &&
+          m1.span.end === 1e308,
+      ).toBe(true);
+      expect(
+        m2?.type === "band" && m2.span.type === "category" && Object.is(m2.span.startIndex, 0),
+      ).toBe(true);
+      expect(
+        m3?.type === "pointMarker" && Object.is(m3.categoryIndex, 0) && m3.value === 1e100,
+      ).toBe(true);
+    } else {
+      expect.unreachable("expected chart > timelineBars");
+    }
+
+    // Order-independent span/start before type still walks value span fields as f64.
+    const unorderedBand = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              marks: [
+                {
+                  span: { start: -1e200, end: 1e200, type: "value" },
+                  type: "band",
+                },
+                {
+                  value: 2e200,
+                  categoryIndex: 0,
+                  type: "pointMarker",
+                },
+              ],
+              values: [1],
+              categories: ["A"],
+              type: "timelineBars",
+            },
+          },
+        },
+      ],
+    };
+    const serialized: unknown = Reflect.apply(serializeDocumentSpec, undefined, [unorderedBand]);
+    expect(typeof serialized).toBe("string");
+    if (typeof serialized === "string") {
+      expect(serialized).toContain("-1e+200");
+      expect(serialized).toContain("2e+200");
+    }
+
+    // Strict f32 on band.opacity, category span indices, and pointMarker.categoryIndex.
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "timelineBars",
+              categories: ["A"],
+              values: [1],
+              marks: [{ type: "band", span: { type: "value", start: 0, end: 1 }, opacity: 1e39 }],
+            },
+          }),
+        ),
+      "pages[0].root.spec.marks[0].opacity",
+    );
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "timelineBars",
+              categories: ["A"],
+              values: [1],
+              marks: [{ type: "band", span: { type: "category", startIndex: 1e39, endIndex: 1 } }],
+            },
+          }),
+        ),
+      "pages[0].root.spec.marks[0].span.startIndex",
+    );
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "timelineBars",
+              categories: ["A"],
+              values: [1],
+              marks: [{ type: "pointMarker", categoryIndex: 1e39, value: 1e100 }],
+            },
+          }),
+        ),
+      "pages[0].root.spec.marks[0].categoryIndex",
+    );
+
+    // Non-finite f64 values rejected with exact astPaths.
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "timelineBars",
+              categories: ["A"],
+              values: [1],
+              marks: [{ type: "band", span: { type: "value", start: Number.NaN, end: 1 } }],
+            },
+          }),
+        ),
+      "pages[0].root.spec.marks[0].span.start",
+    );
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "timelineBars",
+              categories: ["A"],
+              values: [1],
+              marks: [{ type: "pointMarker", categoryIndex: 0, value: Number.POSITIVE_INFINITY }],
+            },
+          }),
+        ),
+      "pages[0].root.spec.marks[0].value",
+    );
+
+    // Focused normalizers: canonical key order, invalid tags, non-objects, and cycles.
+    const normBand = normalizeChartMark(
+      {
+        edgeStyle: "dashed",
+        opacity: -0,
+        color: "ink",
+        labelPlacement: "legend",
+        label: "Band",
+        span: { end: 1e200, start: -0, type: "value" },
+        type: "band",
+      },
+      "marks[0]",
+    );
+    expect(Object.keys(normBand)).toEqual([
+      "type",
+      "span",
+      "label",
+      "labelPlacement",
+      "color",
+      "opacity",
+      "edgeStyle",
+    ]);
+    if (normBand.type === "band") {
+      expect(Object.keys(normBand.span)).toEqual(["type", "start", "end"]);
+      expect(Object.is(normBand.opacity, 0)).toBe(true);
+    }
+
+    const normPm = normalizeChartMark(
+      {
+        color: "ink",
+        labelPlacement: "inline",
+        label: "Pt",
+        shape: "plus",
+        value: -0,
+        categoryIndex: -0,
+        type: "pointMarker",
+      },
+      "marks[1]",
+    );
+    expect(Object.keys(normPm)).toEqual([
+      "type",
+      "categoryIndex",
+      "value",
+      "shape",
+      "label",
+      "labelPlacement",
+      "color",
+    ]);
+
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeBandSpan, undefined, [
+          { type: "time", start: 0, end: 1 },
+          "marks[0].span",
+        ]),
+      "marks[0].span.type",
+    );
+    expectInvalidValueAt(
+      () => Reflect.apply(normalizeBandSpan, undefined, [null, "marks[0].span"]),
+      "marks[0].span",
+    );
+
+    const cyclicBand: { type: "band"; span: unknown } = { type: "band", span: null };
+    cyclicBand.span = cyclicBand;
+    const cycleErr = expectInvalidValueAt(
+      () => Reflect.apply(normalizeChartMark, undefined, [cyclicBand, "marks[0]"]),
+      "marks[0].span.type",
+    );
+    expect(cycleErr.code).toBe("INVALID_VALUE");
+
+    const cyclicSpan: { type: "band"; span: { type: "value"; start: number; end: number } } = {
+      type: "band",
+      span: { type: "value", start: 0, end: 1 },
+    };
+    const seen = new Set<object>([cyclicSpan.span]);
+    expectInvalidValueAt(() => normalizeChartMark(cyclicSpan, "marks[0]", seen), "marks[0].span");
+
+    const cyclicDoc = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: { type: "timelineBars", categories: ["A"], values: [1], marks: [cyclicBand] },
+          },
+        },
+      ],
+    };
+    const docCycleErr = expectInvalidValueAt(
+      () => Reflect.apply(assertFiniteDocumentSpec, undefined, [cyclicDoc]),
+      "pages[0].root.spec.marks[0].span",
+    );
+    expect(docCycleErr.message).toMatch(/cyclic reference/);
+  });
+
+  it("rejects sparse array holes in raw DocumentSpec without silent null coercion (Scenario 15)", () => {
+    const sparseValues: (number | null)[] = [];
+    sparseValues[0] = 1;
+    sparseValues[2] = 3;
+    expect(1 in sparseValues).toBe(false);
+    const rawDoc = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "multiScenarioLines",
+              categories: ["Q1", "Q2", "Q3"],
+              series: [{ name: "Base", values: sparseValues }],
+            },
+          },
+        },
+      ],
+    };
+    const err = expectInvalidValueAt(
+      () => Reflect.apply(serializeDocumentSpec, undefined, [rawDoc]),
+      "pages[0].root.spec.series[0].values[1]",
+    );
+    expect(err.message).toMatch(/sparse/);
+  });
+
+  it("normalizes growthArrow -0 -> 0, preserves f64 precision > f32::MAX, and rejects non-finite/f32-overflowing fields (C06 Scenario 12)", () => {
+    const normalized = normalizeChartMark(
+      {
+        type: "growthArrow",
+        startIndex: -0,
+        endIndex: 3,
+        startValue: -0,
+        endValue: 1.75e120,
+        label: "+175%",
+      },
+      "marks[0]",
+    );
+    expect(normalized).toEqual({
+      type: "growthArrow",
+      startIndex: 0,
+      endIndex: 3,
+      startValue: 0,
+      endValue: 1.75e120,
+      label: "+175%",
+    });
+    expect(Object.hasOwn(normalized, "color")).toBe(false);
+    if (normalized.type === "growthArrow") {
+      expect(Object.is(normalized.startIndex, 0)).toBe(true);
+      expect(Object.is(normalized.startValue, 0)).toBe(true);
+    }
+
+    const withColor = normalizeChartMark(
+      {
+        type: "growthArrow",
+        startIndex: 3,
+        endIndex: 0,
+        startValue: -2.5e100,
+        endValue: -0,
+        label: "Flat",
+        color: "accent",
+      },
+      "marks[1]",
+    );
+    expect(withColor).toEqual({
+      type: "growthArrow",
+      startIndex: 3,
+      endIndex: 0,
+      startValue: -2.5e100,
+      endValue: 0,
+      label: "Flat",
+      color: "accent",
+    });
+
+    // assertFiniteDocumentSpec preserves f64 startValue / endValue (> f32::MAX) even when keys precede `type`.
+    const rawDoc = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "timelineBars",
+              categories: ["A", "B"],
+              values: [1e100, 2e100],
+              marks: [
+                {
+                  startValue: -1e100,
+                  endValue: 2e100,
+                  startIndex: -0,
+                  endIndex: 1,
+                  label: "Big",
+                  type: "growthArrow",
+                },
+              ],
+            },
+          },
+        },
+      ],
+    };
+    const walked: unknown = Reflect.apply(assertFiniteDocumentSpec, undefined, [rawDoc]);
+    expect(walked).toMatchObject({
+      pages: [
+        {
+          root: {
+            spec: {
+              marks: [
+                {
+                  type: "growthArrow",
+                  startIndex: 0,
+                  endIndex: 1,
+                  startValue: -1e100,
+                  endValue: 2e100,
+                  label: "Big",
+                },
+              ],
+            },
+          },
+        },
+      ],
+    });
+
+    // Non-finite startValue/endValue and f32-overflowing startIndex/endIndex fail with exact astPath.
+    expectInvalidValueAt(
+      () =>
+        normalizeChartMark(
+          {
+            type: "growthArrow",
+            startIndex: 1e39,
+            endIndex: 1,
+            startValue: 1,
+            endValue: 2,
+            label: "x",
+          },
+          "marks[0]",
+        ),
+      "marks[0].startIndex",
+    );
+    expectInvalidValueAt(
+      () =>
+        normalizeChartMark(
+          {
+            type: "growthArrow",
+            startIndex: 0,
+            endIndex: Number.NaN,
+            startValue: 1,
+            endValue: 2,
+            label: "x",
+          },
+          "marks[0]",
+        ),
+      "marks[0].endIndex",
+    );
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "timelineBars",
+              categories: ["A", "B"],
+              values: [1, 2],
+              marks: [
+                {
+                  type: "growthArrow",
+                  startIndex: 0,
+                  endIndex: 1,
+                  startValue: Number.NaN,
+                  endValue: 2,
+                  label: "x",
+                },
+              ],
+            },
+          }),
+        ),
+      "pages[0].root.spec.marks[0].startValue",
+    );
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "timelineBars",
+              categories: ["A", "B"],
+              values: [1, 2],
+              marks: [
+                {
+                  type: "growthArrow",
+                  startIndex: 0,
+                  endIndex: 1,
+                  startValue: 1,
+                  endValue: Number.POSITIVE_INFINITY,
+                  label: "x",
+                },
+              ],
+            },
+          }),
+        ),
+      "pages[0].root.spec.marks[0].endValue",
+    );
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "timelineBars",
+              categories: ["A", "B"],
+              values: [1, 2],
+              marks: [
+                {
+                  type: "growthArrow",
+                  startIndex: 1e39,
+                  endIndex: 1,
+                  startValue: 1e100,
+                  endValue: 2e100,
+                  label: "x",
+                },
+              ],
+            },
+          }),
+        ),
+      "pages[0].root.spec.marks[0].startIndex",
+    );
+  });
+});
+
+describe("C07 Scenario 11 (validate): lineOverlay WalkContext f64 boundary and normalizers", () => {
+  it("normalizes primary & secondary lineOverlay with -0 -> 0, f64 precision, canonical key order, and strict rejections", () => {
+    const primary = normalizeChartMark(
+      {
+        type: "lineOverlay",
+        values: [-0, null, 1e100],
+        axis: { type: "primary" },
+      },
+      "marks[0]",
+    );
+    expect(Object.keys(primary)).toEqual(["type", "values", "axis"]);
+    expect(primary).toEqual({
+      type: "lineOverlay",
+      values: [0, null, 1e100],
+      axis: { type: "primary" },
+    });
+    if (primary.type === "lineOverlay") {
+      expect(Object.is(primary.values[0], 0)).toBe(true);
+    }
+
+    const secondary = normalizeChartMark(
+      {
+        showValues: true,
+        marker: "diamond",
+        lineStyle: "dashed",
+        color: "accent",
+        label: "Margin",
+        axis: {
+          domainMode: "zeroAnchored",
+          yLim: { min: -0, max: 2e100 },
+          valueFmt: "{:.0%}",
+          axisLabel: "Margin (%)",
+          type: "secondary",
+        },
+        values: [0.22, null, -0, 1e100],
+        type: "lineOverlay",
+      },
+      "marks[1]",
+    );
+    expect(Object.keys(secondary)).toEqual([
+      "type",
+      "values",
+      "axis",
+      "label",
+      "color",
+      "lineStyle",
+      "marker",
+      "showValues",
+    ]);
+    if (secondary.type === "lineOverlay") {
+      expect(Object.keys(secondary.axis)).toEqual([
+        "type",
+        "axisLabel",
+        "valueFmt",
+        "yLim",
+        "domainMode",
+      ]);
+      expect(Object.is(secondary.values[2], 0)).toBe(true);
+      if (secondary.axis.type === "secondary") {
+        expect(secondary.axis.yLim).toEqual({ min: 0, max: 2e100 });
+        expect(Object.is(secondary.axis.yLim?.min, 0)).toBe(true);
+      }
+    }
+
+    // Tuple yLim accepted via normalizeAxisLimitsInput on generic normalizeLineOverlayAxis,
+    // rejected on canonical normalizeChartMark.
+    const tupleAxis = normalizeLineOverlayAxis(
+      { type: "secondary", yLim: [-0, 1] },
+      "axis",
+      new Set(),
+      normalizeAxisLimitsInput,
+    );
+    expect(tupleAxis).toEqual({ type: "secondary", yLim: { min: 0, max: 1 } });
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeChartMark, undefined, [
+          { type: "lineOverlay", values: [0.2], axis: { type: "secondary", yLim: [0, 1] } },
+          "marks[0]",
+        ]),
+      "marks[0].axis.yLim",
+    );
+
+    // Sparse array holes, undefined, NaN, ±Infinity, non-objects, unknown axis.type, cycles.
+    const sparse: (number | null)[] = [];
+    sparse[0] = 1;
+    sparse[2] = null;
+    expectInvalidValueAt(
+      () => normalizeSparseValuesArray(sparse, "marks[0]", new Set()),
+      "marks[0].values[1]",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeChartMark, undefined, [
+          { type: "lineOverlay", values: [1, undefined], axis: { type: "primary" } },
+          "marks[0]",
+        ]),
+      "marks[0].values[1]",
+    );
+    expectInvalidValueAt(
+      () =>
+        normalizeChartMark(
+          { type: "lineOverlay", values: [Number.NaN], axis: { type: "primary" } },
+          "marks[0]",
+        ),
+      "marks[0].values[0]",
+    );
+    expectInvalidValueAt(
+      () =>
+        normalizeChartMark(
+          {
+            type: "lineOverlay",
+            values: [Number.POSITIVE_INFINITY],
+            axis: { type: "primary" },
+          },
+          "marks[0]",
+        ),
+      "marks[0].values[0]",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeChartMark, undefined, [
+          { type: "lineOverlay", values: "bad", axis: { type: "primary" } },
+          "marks[0]",
+        ]),
+      "marks[0].values",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeChartMark, undefined, [
+          { type: "lineOverlay", values: [1], axis: "primary" },
+          "marks[0]",
+        ]),
+      "marks[0].axis",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeChartMark, undefined, [
+          { type: "lineOverlay", values: [1], axis: { type: "tertiary" } },
+          "marks[0]",
+        ]),
+      "marks[0].axis.type",
+    );
+
+    const cyclicMark: { type: "lineOverlay"; values: number[]; axis?: unknown } = {
+      type: "lineOverlay",
+      values: [1],
+    };
+    cyclicMark.axis = cyclicMark;
+    const cycleErr = expectInvalidValueAt(
+      () => Reflect.apply(normalizeChartMark, undefined, [cyclicMark, "marks[0]"]),
+      "marks[0].axis",
+    );
+    expect(cycleErr.message).toMatch(/cyclic reference/);
+
+    const cyclicAxis: { type: "secondary"; yLim?: unknown } = { type: "secondary" };
+    cyclicAxis.yLim = cyclicAxis;
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeChartMark, undefined, [
+          { type: "lineOverlay", values: [1], axis: cyclicAxis },
+          "marks[0]",
+        ]),
+      "marks[0].axis.yLim",
+    );
+
+    // Document-level WalkContext allows f64 (> f32::MAX) on lineOverlay values & secondary axis.yLim,
+    // while keeping unknown yLim on primary axis f32-checked and rejecting sparse holes / NaN.
+    const doc = baseDoc({
+      type: "chart",
+      spec: {
+        type: "timelineBars",
+        categories: ["Q1", "Q2"],
+        values: [10, 20],
+        marks: [
+          {
+            type: "lineOverlay",
+            values: [-1e100, -0],
+            axis: { type: "primary" },
+          },
+          {
+            type: "lineOverlay",
+            values: [null, 2e100],
+            axis: {
+              type: "secondary",
+              yLim: { min: -0, max: 3e100 },
+            },
+          },
+        ],
+      },
+    });
+    const walked = assertFiniteDocumentSpec(doc);
+    expect(JSON.parse(serializeDocumentSpec(doc))).toEqual(walked);
+    const root = walked.pages[0]?.root;
+    if (root?.type === "chart" && root.spec.type === "timelineBars") {
+      const m0 = root.spec.marks?.[0];
+      const m1 = root.spec.marks?.[1];
+      if (m0?.type === "lineOverlay" && m1?.type === "lineOverlay") {
+        expect(Object.is(m0.values[1], 0)).toBe(true);
+        expect(m0.values[0]).toBe(-1e100);
+        expect(m1.values).toEqual([null, 2e100]);
+        if (m1.axis.type === "secondary") {
+          expect(Object.is(m1.axis.yLim?.min, 0)).toBe(true);
+          expect(m1.axis.yLim?.max).toBe(3e100);
+        }
+      }
+    }
+
+    const unknownPrimaryYLim = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "timelineBars",
+              categories: ["Q1"],
+              values: [10],
+              marks: [
+                {
+                  type: "lineOverlay",
+                  values: [10],
+                  axis: { type: "primary", yLim: { min: 0, max: 1e39 } },
+                },
+              ],
+            },
+          },
+        },
+      ],
+    };
+    expectInvalidValueAt(
+      () => Reflect.apply(assertFiniteDocumentSpec, undefined, [unknownPrimaryYLim]),
+      "pages[0].root.spec.marks[0].axis.yLim.max",
+    );
+
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "timelineBars",
+              categories: ["Q1", "Q2", "Q3"],
+              values: [1, 2, 3],
+              marks: [{ type: "lineOverlay", values: sparse, axis: { type: "primary" } }],
+            },
+          }),
+        ),
+      "pages[0].root.spec.marks[0].values[1]",
+    );
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "timelineBars",
+              categories: ["Q1"],
+              values: [1],
+              marks: [
+                {
+                  type: "lineOverlay",
+                  values: [1],
+                  axis: { type: "secondary", yLim: { min: 0, max: Number.POSITIVE_INFINITY } },
+                },
+              ],
+            },
+          }),
+        ),
+      "pages[0].root.spec.marks[0].axis.yLim.max",
+    );
+  });
+
+  it("normalizes optional growthArrow startSeriesIndex / endSeriesIndex and rejects non-finite values", () => {
+    const omitted = normalizeChartMark(
+      {
+        type: "growthArrow",
+        startIndex: 0,
+        endIndex: 1,
+        startValue: 10,
+        endValue: 20,
+        label: "+10",
+      },
+      "marks[0]",
+    );
+    expect(Object.hasOwn(omitted, "startSeriesIndex")).toBe(false);
+    expect(Object.hasOwn(omitted, "endSeriesIndex")).toBe(false);
+
+    const normalized = normalizeChartMark(
+      {
+        type: "growthArrow",
+        startIndex: 0,
+        endIndex: 0,
+        startSeriesIndex: -0,
+        endSeriesIndex: 1,
+        startValue: 10,
+        endValue: 25,
+        label: "+15",
+      },
+      "marks[2]",
+    );
+    expect(normalized).toEqual({
+      type: "growthArrow",
+      startIndex: 0,
+      endIndex: 0,
+      startSeriesIndex: 0,
+      endSeriesIndex: 1,
+      startValue: 10,
+      endValue: 25,
+      label: "+15",
+    });
+    if (normalized.type === "growthArrow") {
+      expect(Object.is(normalized.startSeriesIndex, 0)).toBe(true);
+    }
+
+    expectInvalidValueAt(
+      () =>
+        normalizeChartMark(
+          {
+            type: "growthArrow",
+            startIndex: 0,
+            endIndex: 1,
+            startSeriesIndex: Number.NaN,
+            startValue: 10,
+            endValue: 20,
+            label: "+10",
+          },
+          "marks[2]",
+        ),
+      "marks[2].startSeriesIndex",
+    );
+    expectInvalidValueAt(
+      () =>
+        normalizeChartMark(
+          {
+            type: "growthArrow",
+            startIndex: 0,
+            endIndex: 1,
+            endSeriesIndex: Number.NEGATIVE_INFINITY,
+            startValue: 10,
+            endValue: 20,
+            label: "+10",
+          },
+          "marks[2]",
+        ),
+      "marks[2].endSeriesIndex",
+    );
+  });
+});
+
+describe("C08 Scenario 12 (normalizers): scatter, bubble & XY mark f64 finiteness, cycles, sparse arrays & tag guards", () => {
+  it("walks scatter and bubble f64 fields (> f32::MAX, -0 -> 0), keeps f32 fields bounded, preserves unknown keys, and rejects invalid inputs with exact astPath", () => {
+    const scatterDoc = baseDoc({
+      type: "box",
+      child: {
+        type: "chart",
+        spec: {
+          type: "scatter",
+          series: [
+            {
+              name: "A",
+              points: [
+                { x: -1e100, y: -0, label: "P1" },
+                { x: 1e308, y: 2e100 },
+              ],
+              shape: "square",
+            },
+          ],
+          xLim: { min: -2e100, max: 1e308 },
+          yLim: { min: -0, max: 3e100 },
+          legendNcol: 2,
+          marks: [
+            { type: "referenceLine", axis: "x", value: -0 },
+            { type: "band", span: { type: "x", start: -1e100, end: 1e100 }, opacity: -0 },
+            { type: "band", span: { type: "y", start: -0, end: 2e100 } },
+            { type: "pointMarker", x: 1e100, y: -0 },
+            { type: "callout", x: -0, y: 1e100, text: "Note" },
+          ],
+        },
+      },
+    });
+    const normScatter = assertFiniteDocumentSpec(scatterDoc);
+    expect(JSON.parse(serializeDocumentSpec(scatterDoc))).toEqual(normScatter);
+    const scRoot = normScatter.pages[0]?.root;
+    if (
+      scRoot?.type === "box" &&
+      scRoot.child?.type === "chart" &&
+      scRoot.child.spec.type === "scatter"
+    ) {
+      expect(scRoot.child.spec.series[0]?.points[0]?.x).toBe(-1e100);
+      expect(Object.is(scRoot.child.spec.series[0]?.points[0]?.y, 0)).toBe(true);
+      expect(scRoot.child.spec.series[0]?.points[1]?.x).toBe(1e308);
+      expect(Object.is(scRoot.child.spec.yLim?.min, 0)).toBe(true);
+    } else {
+      expect.unreachable("expected scatter spec");
+    }
+
+    const bubbleDoc = baseDoc({
+      type: "chart",
+      spec: {
+        type: "bubble",
+        series: [{ name: "B", points: [{ x: -0, y: 1e100, size: 1e308 }] }],
+        sizeMax: 1.5e308,
+        fillOpacity: -0,
+        xLim: { min: -1e100, max: 1e100 },
+        yLim: { min: 0, max: 2e100 },
+        marks: [{ type: "referenceLine", axis: "y", value: 1e100 }],
+      },
+    });
+    const normBubble = assertFiniteDocumentSpec(bubbleDoc);
+    const bbRoot = normBubble.pages[0]?.root;
+    if (bbRoot?.type === "chart" && bbRoot.spec.type === "bubble") {
+      expect(Object.is(bbRoot.spec.series[0]?.points[0]?.x, 0)).toBe(true);
+      expect(bbRoot.spec.series[0]?.points[0]?.size).toBe(1e308);
+      expect(bbRoot.spec.sizeMax).toBe(1.5e308);
+      expect(Object.is(bbRoot.spec.fillOpacity, 0)).toBe(true);
+    } else {
+      expect.unreachable("expected bubble spec");
+    }
+
+    // Order-independent key walking (`series` and `marks` before `type`).
+    const reordered = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              series: [{ name: "B", points: [{ x: 1e100, y: 2e100, size: 3e100 }] }],
+              sizeMax: 4e100,
+              marks: [{ value: 1e100, axis: "x", type: "referenceLine" }],
+              type: "bubble",
+            },
+          },
+        },
+      ],
+    };
+    const reorderedJson: unknown = Reflect.apply(serializeDocumentSpec, undefined, [reordered]);
+    expect(typeof reorderedJson).toBe("string");
+    if (typeof reorderedJson === "string") {
+      expect(reorderedJson).toContain("3e+100");
+      expect(reorderedJson).toContain("4e+100");
+    }
+
+    // f32-checked fields reject 1e39 with exact astPath.
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "bubble",
+              series: [{ name: "B", points: [{ x: 1, y: 2, size: 3 }] }],
+              fillOpacity: 1e39,
+            },
+          }),
+        ),
+      "pages[0].root.spec.fillOpacity",
+    );
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "scatter",
+              series: [{ name: "A", points: [{ x: 1, y: 2 }] }],
+              marks: [{ type: "band", span: { type: "x", start: 0, end: 1 }, opacity: 1e39 }],
+            },
+          }),
+        ),
+      "pages[0].root.spec.marks[0].opacity",
+    );
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "scatter",
+              series: [{ name: "A", points: [{ x: 1, y: 2 }] }],
+              legendNcol: 1e39,
+            },
+          }),
+        ),
+      "pages[0].root.spec.legendNcol",
+    );
+    // Scatter points do not treat unknown `size` as f64.
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(serializeDocumentSpec, undefined, [
+          {
+            ...baseDoc(),
+            pages: [
+              {
+                type: "page",
+                root: {
+                  type: "chart",
+                  spec: {
+                    type: "scatter",
+                    series: [{ name: "A", points: [{ x: 1e100, y: 2, size: 1e39 }] }],
+                  },
+                },
+              },
+            ],
+          },
+        ]),
+      "pages[0].root.spec.series[0].points[0].size",
+    );
+
+    // Unknown own keys pass through serializeDocumentSpec for Rust deny_unknown_fields.
+    const withUnknown = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "scatter",
+              series: [{ name: "A", points: [{ x: 1, y: 2, extraPt: 7 }], extraSeries: true }],
+              extraChart: "keep",
+            },
+          },
+        },
+      ],
+    };
+    const unknownJson: unknown = Reflect.apply(serializeDocumentSpec, undefined, [withUnknown]);
+    expect(typeof unknownJson).toBe("string");
+    if (typeof unknownJson === "string") {
+      expect(unknownJson).toContain('"extraPt":7');
+      expect(unknownJson).toContain('"extraSeries":true');
+      expect(unknownJson).toContain('"extraChart":"keep"');
+    }
+
+    // Focused normalizers: tags, categorical mark rejection, sparse holes, null/undefined, cycles, empty marks omission.
+    expect(normalizeScatterPoint({ x: -0, y: 1e100 }, "p")).toEqual({ x: 0, y: 1e100 });
+    expect(normalizeBubblePoint({ x: -0, y: 1, size: 1e100 }, "p")).toEqual({
+      x: 0,
+      y: 1,
+      size: 1e100,
+    });
+    expect(normalizeScatterSeries({ name: "S", points: [{ x: 1, y: 2 }] }, "s")).toEqual({
+      name: "S",
+      points: [{ x: 1, y: 2 }],
+    });
+    expect(normalizeBubbleSeries({ name: "B", points: [{ x: 1, y: 2, size: 3 }] }, "s")).toEqual({
+      name: "B",
+      points: [{ x: 1, y: 2, size: 3 }],
+    });
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeXyBandSpan, undefined, [
+          { type: "category", startIndex: 0, endIndex: 1 },
+          "span",
+        ]),
+      "span.type",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeXyBandSpan, undefined, [
+          { type: "value", start: 0, end: 1 },
+          "span",
+        ]),
+      "span.type",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeXyChartMark, undefined, [
+          {
+            type: "growthArrow",
+            startIndex: 0,
+            endIndex: 1,
+            startValue: 1,
+            endValue: 2,
+            label: "x",
+          },
+          "marks[0]",
+        ]),
+      "marks[0].type",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeXyChartMark, undefined, [
+          { type: "lineOverlay", values: [1], axis: { type: "primary" } },
+          "marks[1]",
+        ]),
+      "marks[1].type",
+    );
+    expectInvalidValueAt(
+      () => Reflect.apply(normalizeChartSpec, undefined, [{ type: "unknownChart" }, "spec"]),
+      "spec.type",
+    );
+
+    const sparseSeries: unknown[] = [];
+    sparseSeries[1] = { name: "S", points: [{ x: 1, y: 2 }] };
+    expectInvalidValueAt(
+      () => Reflect.apply(normalizeScatterSpec, undefined, [{ series: sparseSeries }, "spec"]),
+      "spec.series[0]",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeBubbleSpec, undefined, [
+          { series: [{ name: "B", points: [null] }] },
+          "spec",
+        ]),
+      "spec.series[0].points[0]",
+    );
+
+    const emptyMarks = normalizeChartSpec(
+      { type: "bubble", series: [{ name: "B", points: [{ x: 1, y: 2, size: 3 }] }], marks: [] },
+      "spec",
+    );
+    expect(Object.hasOwn(emptyMarks, "marks")).toBe(false);
+
+    const cyclic: { type: "bubble"; series: unknown[] } = { type: "bubble", series: [] };
+    cyclic.series.push(cyclic);
+    expectInvalidValueAt(
+      () => Reflect.apply(normalizeChartSpec, undefined, [cyclic, "spec"]),
+      "spec.series[0]",
+    );
+  });
+});

@@ -88,6 +88,8 @@ pub(crate) struct ValidatedTableColumn {
     pub width: ValidatedTableColumnWidth,
     pub align: TextAlign,
     pub fill: Option<ValidatedFill>,
+    pub color: Option<ColorSpec>,
+    pub text_style: Option<TextStyleId>,
 }
 
 /// Validated explicit cell fill override (`Clear` corresponds to `CellFillSpec::None {}`).
@@ -353,10 +355,22 @@ pub(crate) fn validate_table(
         };
         let fill =
             validate_optional_fill(col.fill.as_ref(), active_theme, &format!("{col_path}.fill"))?;
+        let color = validate_optional_color_spec(
+            col.color.as_deref(),
+            active_theme,
+            &format!("{col_path}.color"),
+        )?;
+        let text_style = validate_optional_text_style_ref(
+            col.text_style.as_deref(),
+            active_theme,
+            &format!("{col_path}.textStyle"),
+        )?;
         columns.push(ValidatedTableColumn {
             width,
             align: col.align,
             fill,
+            color,
+            text_style,
         });
     }
 
@@ -481,15 +495,11 @@ fn validate_row_cells(
                 Some(ValidatedCellFill::Fill(validated_fill))
             }
         };
-        let color = match &cell.color {
-            Some(raw) => Some(validate_color_spec(
-                raw,
-                active_theme.id,
-                &active_theme.theme.colors,
-                &format!("{cell_path}.color"),
-            )?),
-            None => None,
-        };
+        let color = validate_optional_color_spec(
+            cell.color.as_deref(),
+            active_theme,
+            &format!("{cell_path}.color"),
+        )?;
         let text_style = validate_optional_text_style_ref(
             cell.text_style.as_deref(),
             active_theme,
@@ -526,6 +536,22 @@ fn validate_row_cells(
     }
 
     Ok(validated)
+}
+
+fn validate_optional_color_spec(
+    raw: Option<&str>,
+    active_theme: ActiveTheme<'_>,
+    ast_path: &str,
+) -> Result<Option<ColorSpec>, F10Error> {
+    match raw {
+        Some(color) => Ok(Some(validate_color_spec(
+            color,
+            active_theme.id,
+            &active_theme.theme.colors,
+            ast_path,
+        )?)),
+        None => Ok(None),
+    }
 }
 
 fn validate_optional_text_style_ref(
@@ -1347,5 +1373,126 @@ mod tests {
         let err = validate_table(&huge_span, path, &theme_id, &theme, &pages).unwrap_err();
         assert_eq!(err.code(), ErrorCode::InvalidTable);
         assert_eq!(err.ast_path(), Some("pages[0].root.rows[0].cells"));
+    }
+
+    #[test]
+    fn validate_table_eagerly_validates_column_color_and_text_style_even_when_unused() {
+        let (theme_id, theme) = sample_theme();
+        let pages = sample_pages();
+        let path = "pages[0].root";
+
+        // Valid token color, hex literal color, and textStyle; zero conflict with `row.fill`.
+        let valid_spec: TableSpec = serde_json::from_value(json!({
+            "tableStyle": "financial",
+            "columns": [
+                { "width": { "type": "auto" }, "color": "navy", "textStyle": "subtotal" },
+                { "width": { "type": "fr", "weight": 1.0 }, "color": "#112233" }
+            ],
+            "rows": [
+                {
+                    "fill": { "type": "solid", "color": "tint" },
+                    "cells": [{ "runs": [] }, { "runs": [] }]
+                }
+            ]
+        }))
+        .unwrap();
+        let (_, validated) = validate_table(&valid_spec, path, &theme_id, &theme, &pages).unwrap();
+        assert_eq!(
+            validated.columns[0].color,
+            Some(ColorSpec::Token(ColorId::new_unchecked("navy".to_owned())))
+        );
+        assert_eq!(
+            validated.columns[0].text_style,
+            Some(TextStyleId::new_unchecked("subtotal".to_owned()))
+        );
+        assert_eq!(
+            validated.columns[1].color,
+            Some(ColorSpec::Literal(Rgba {
+                r: 0x11,
+                g: 0x22,
+                b: 0x33,
+                a: 0xff,
+            }))
+        );
+        assert_eq!(validated.columns[1].text_style, None);
+
+        // Header-only table rejects invalid `columns[i].color` eagerly.
+        for (bad_color, expected_code) in [
+            ("bad\ncolor", ErrorCode::ControlCharacter),
+            ("#xyz", ErrorCode::InvalidColor),
+            ("   ", ErrorCode::InvalidIdentifier),
+            ("ghost", ErrorCode::UnknownColorToken),
+        ] {
+            let spec: TableSpec = serde_json::from_value(json!({
+                "tableStyle": "financial",
+                "columns": [
+                    { "width": { "type": "auto" } },
+                    { "width": { "type": "auto" }, "color": bad_color }
+                ],
+                "headers": [{ "cells": [{ "runs": [] }, { "runs": [] }] }]
+            }))
+            .unwrap();
+            let err = validate_table(&spec, path, &theme_id, &theme, &pages).unwrap_err();
+            assert_eq!(err.code(), expected_code, "color={bad_color:?}");
+            assert_eq!(err.ast_path(), Some("pages[0].root.columns[1].color"));
+        }
+
+        // Header-only table rejects invalid `columns[i].textStyle` eagerly.
+        for (bad_style, expected_code) in [
+            ("bad\tstyle", ErrorCode::ControlCharacter),
+            ("   ", ErrorCode::InvalidIdentifier),
+            ("ghost", ErrorCode::UnknownTextStyle),
+        ] {
+            let spec: TableSpec = serde_json::from_value(json!({
+                "tableStyle": "financial",
+                "columns": [
+                    { "width": { "type": "auto" } },
+                    { "width": { "type": "auto" }, "textStyle": bad_style }
+                ],
+                "headers": [{ "cells": [{ "runs": [] }, { "runs": [] }] }]
+            }))
+            .unwrap();
+            let err = validate_table(&spec, path, &theme_id, &theme, &pages).unwrap_err();
+            assert_eq!(err.code(), expected_code, "textStyle={bad_style:?}");
+            assert_eq!(err.ast_path(), Some("pages[0].root.columns[1].textStyle"));
+        }
+
+        // Body table where every cell overrides both `color` and `textStyle` still fails eagerly.
+        let overridden_bad_color: TableSpec = serde_json::from_value(json!({
+            "tableStyle": "financial",
+            "columns": [{ "width": { "type": "auto" }, "color": "ghost", "textStyle": "body" }],
+            "rows": [{ "cells": [{ "color": "ink", "textStyle": "body", "runs": [] }] }]
+        }))
+        .unwrap();
+        let err =
+            validate_table(&overridden_bad_color, path, &theme_id, &theme, &pages).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::UnknownColorToken);
+        assert_eq!(err.ast_path(), Some("pages[0].root.columns[0].color"));
+
+        let overridden_bad_style: TableSpec = serde_json::from_value(json!({
+            "tableStyle": "financial",
+            "columns": [{ "width": { "type": "auto" }, "color": "navy", "textStyle": "ghost" }],
+            "rows": [{ "cells": [{ "color": "ink", "textStyle": "body", "runs": [] }] }]
+        }))
+        .unwrap();
+        let err =
+            validate_table(&overridden_bad_style, path, &theme_id, &theme, &pages).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::UnknownTextStyle);
+        assert_eq!(err.ast_path(), Some("pages[0].root.columns[0].textStyle"));
+
+        // Column order validation: `color` is validated right after `fill` and before `textStyle`.
+        let order_spec: TableSpec = serde_json::from_value(json!({
+            "tableStyle": "financial",
+            "columns": [{
+                "width": { "type": "auto" },
+                "color": "ghostColor",
+                "textStyle": "ghostStyle"
+            }],
+            "headers": [{ "cells": [{ "runs": [] }] }]
+        }))
+        .unwrap();
+        let err = validate_table(&order_spec, path, &theme_id, &theme, &pages).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::UnknownColorToken);
+        assert_eq!(err.ast_path(), Some("pages[0].root.columns[0].color"));
     }
 }

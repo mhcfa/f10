@@ -1,0 +1,871 @@
+//! Pure-Rust Cartesian overlay marks (`referenceLine`, `band`, `pointMarker`, `callout`,
+//! `growthArrow`), mark legend resolution, and shared collision/geometry engine.
+
+mod band;
+mod callout;
+mod collision;
+mod common;
+mod geom;
+mod growth_arrow;
+mod line_overlay;
+mod point_marker;
+mod reference_line;
+mod render;
+mod scoring;
+mod xy;
+
+use crate::charts::bars::{ClusterSlotLayout, VerticalLabelPlacement};
+use crate::charts::cartesian::{
+    CartesianPlotContext, ChartLegendLoc, ChartOrientation, LegendEntry, LegendSwatch,
+};
+use crate::charts::scales::{normalize_f64_zero, validate_chart_text};
+use crate::charts::scene::{ChartClipState, ChartError, ChartMarkerShape, TextBoxMetrics};
+use crate::charts::theme::ChartTheme;
+use crate::format::{ValueFormatSpec, format_number};
+use crate::geometry::{Pt, Rect};
+pub use crate::spec::MarkLabelPlacement;
+use crate::spec::{Rgba, SeriesMarker, StrokeStyle, ValueDomainMode};
+
+use self::collision::detect_chart_label_collisions;
+use self::common::PlotCanvas;
+pub(crate) use self::common::{
+    collect_hard_obstacles, collect_xy_hard_obstacles, mark_label_gap_pt,
+};
+pub(crate) use self::geom::{Aabb, Segment2D, SeriesObstacles};
+#[cfg(test)]
+pub(crate) use self::geom::{
+    segment_interior_overlap_length, segment_intersects_aabb, segments_intersect,
+};
+pub(crate) use self::growth_arrow::{
+    GrowthArrowPadOptions, GrowthArrowPrimaryLabels, apply_growth_arrow_frame_pads,
+};
+pub use self::line_overlay::extract_secondary_axis_spec;
+pub(crate) use self::line_overlay::has_secondary_line_overlay;
+use self::line_overlay::resolve_line_overlay_style;
+pub(crate) use self::point_marker::{
+    POINT_MARKER_HALO_STROKE_PT, POINT_MARKER_RADIUS_COMPACT_PT, POINT_MARKER_RADIUS_REGULAR_PT,
+    point_marker_label_candidates,
+};
+pub(crate) use self::reference_line::ref_line_stroke_width_pt;
+use self::render::render_overlay_marks;
+pub(crate) use self::scoring::{
+    LabelSlotScore, compute_hard_overlap_area, compute_series_overlap_score, emit_label_backdrop,
+    expand_label_backdrop, score_label_slot,
+};
+pub(crate) use self::xy::{
+    XyAxisLimitKinds, finalize_xy_overlay_marks_and_collisions, resolve_xy_chart_legend,
+    validate_xy_marks,
+};
+pub use self::xy::{
+    XyBandMark, XyBandSpan, XyCalloutMark, XyChartMark, XyPointMarkerMark, XyReferenceLineMark,
+    collect_xy_mark_domain_values, collect_xy_mark_legend_entries,
+};
+
+/// Default fill alpha multiplier for `band` overlay marks when `opacity` is omitted.
+pub const DEFAULT_BAND_OPACITY: f32 = 0.12;
+
+/// Minimum boosted fill opacity for visible (`opacity > 0.0`) band and bubble legend swatches.
+pub(crate) const MIN_VISIBLE_BAND_SWATCH_OPACITY: f32 = 0.30;
+
+/// Default marker geometry for `pointMarker` overlay marks when `shape` is omitted.
+pub const DEFAULT_POINT_MARKER_SHAPE: ChartMarkerShape = ChartMarkerShape::Diamond;
+
+/// Bound span covered by a `band` overlay mark along either the value or category axis.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum BandSpan {
+    Value {
+        start: f64,
+        end: f64,
+    },
+    Category {
+        start_index: usize,
+        end_index: usize,
+    },
+}
+
+/// Bound value-axis reference-line overlay mark (horizontal on vertical charts, vertical on
+/// horizontal charts).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReferenceLineMark {
+    pub value: f64,
+    pub label: Option<String>,
+    pub label_placement: Option<MarkLabelPlacement>,
+    pub color: Option<Rgba>,
+    pub line_style: Option<StrokeStyle>,
+}
+
+/// Bound shaded target-range or category-period background band overlay mark.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BandMark {
+    pub span: BandSpan,
+    pub label: Option<String>,
+    pub label_placement: Option<MarkLabelPlacement>,
+    pub color: Option<Rgba>,
+    pub opacity: Option<f32>,
+    pub edge_style: Option<StrokeStyle>,
+}
+
+/// Bound standalone point marker overlay mark anchored at `(category_index, value)` on vertical
+/// charts and transposed to `(value, category_index)` on horizontal charts.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PointMarkerMark {
+    pub category_index: usize,
+    pub value: f64,
+    pub shape: Option<ChartMarkerShape>,
+    pub label: Option<String>,
+    pub label_placement: Option<MarkLabelPlacement>,
+    pub color: Option<Rgba>,
+}
+
+/// Bound targeted point callout overlay mark anchored at `(category_index, value)` on vertical
+/// charts and transposed to `(value, category_index)` on horizontal charts.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CalloutMark {
+    pub category_index: usize,
+    pub value: f64,
+    pub text: String,
+    pub color: Option<Rgba>,
+}
+
+/// Bound stepped growth/delta bracket overlay mark spanning `(start_index, start_value)` to
+/// `(end_index, end_value)` with an arrowhead terminating at the end anchor and a bordered pill label.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GrowthArrowMark {
+    pub start_index: usize,
+    pub end_index: usize,
+    pub start_series_index: Option<usize>,
+    pub end_series_index: Option<usize>,
+    pub start_value: f64,
+    pub end_value: f64,
+    pub label: String,
+    pub color: Option<Rgba>,
+}
+
+/// Bound axis binding for a `lineOverlay` mark (`Primary` or `Secondary` right-hand Y-axis).
+#[derive(Debug, Clone, PartialEq)]
+pub enum LineOverlayAxis {
+    Primary,
+    Secondary {
+        axis_label: Option<String>,
+        value_fmt: Option<ValueFormatSpec>,
+        y_lim: Option<(f64, f64)>,
+        domain_mode: Option<ValueDomainMode>,
+    },
+}
+
+/// Bound sparse trend/ratio `lineOverlay` mark (vertical Cartesian charts only).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LineOverlayMark {
+    pub values: Vec<Option<f64>>,
+    pub axis: LineOverlayAxis,
+    pub label: Option<String>,
+    pub color: Option<Rgba>,
+    pub line_style: Option<StrokeStyle>,
+    pub marker: SeriesMarker,
+    pub show_values: bool,
+}
+
+/// Bound Cartesian chart overlay mark.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ChartMark {
+    ReferenceLine(ReferenceLineMark),
+    Band(BandMark),
+    PointMarker(PointMarkerMark),
+    Callout(CalloutMark),
+    GrowthArrow(GrowthArrowMark),
+    LineOverlay(LineOverlayMark),
+}
+
+/// Per-label host geometry for relocating vertical bar value/total labels off `lineOverlay` markers.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct VerticalBarLabelHost {
+    pub(crate) bar_rect: Option<Aabb>,
+    pub(crate) bar_color: Rgba,
+    pub(crate) placement: VerticalLabelPlacement,
+    pub(crate) metrics: TextBoxMetrics,
+    pub(crate) x: Pt,
+    pub(crate) color: Rgba,
+}
+
+/// Optional preset metadata threaded into overlay mark rendering.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct PrimaryOverlayContext<'a> {
+    pub(crate) vertical_bar_hosts: Option<&'a [VerticalBarLabelHost]>,
+    pub(crate) cluster_layout: Option<ClusterSlotLayout>,
+    pub(crate) series_marker_rects: &'a [Aabb],
+}
+
+/// Overlay mark rendering summary consumed by unified collision diagnostics.
+#[derive(Debug, Clone, Default)]
+pub(super) struct OverlayMarksOutcome {
+    pub mark_label_boxes: Vec<Rect>,
+    pub primary_overlay_marker_overlap_count: usize,
+    pub callout_overlap_count: usize,
+    pub callout_out_of_bounds_count: usize,
+    pub clip_state: ChartClipState,
+    pub secondary_clip_state: ChartClipState,
+}
+
+/// Multiplies `color.a` by `opacity` (`0.0..=1.0`), rounding and clamping to `0..=255`.
+pub(crate) fn scale_rgba_alpha(color: Rgba, opacity: f32) -> Rgba {
+    let scaled = (f64::from(color.a) * f64::from(opacity))
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    Rgba {
+        r: color.r,
+        g: color.g,
+        b: color.b,
+        a: scaled,
+    }
+}
+
+fn default_mark_accent_color(theme: &ChartTheme) -> Rgba {
+    theme.series.first().copied().unwrap_or(theme.label_color)
+}
+
+fn resolve_reference_line_color(color: Option<Rgba>, theme: &ChartTheme) -> Rgba {
+    color.unwrap_or(theme.reference_line_color)
+}
+
+fn resolve_band_color(color: Option<Rgba>, theme: &ChartTheme) -> Rgba {
+    color.unwrap_or(theme.actual_color)
+}
+
+fn resolve_point_marker_color(color: Option<Rgba>, theme: &ChartTheme) -> Rgba {
+    color.unwrap_or(theme.reference_line_color)
+}
+
+fn resolve_callout_color(color: Option<Rgba>, theme: &ChartTheme) -> Rgba {
+    color.unwrap_or_else(|| default_mark_accent_color(theme))
+}
+
+fn resolve_growth_arrow_color(
+    color: Option<Rgba>,
+    start_value: f64,
+    end_value: f64,
+    theme: &ChartTheme,
+) -> Rgba {
+    if let Some(explicit) = color {
+        return explicit;
+    }
+    let start = normalize_f64_zero(start_value);
+    let end = normalize_f64_zero(end_value);
+    if end > start {
+        theme.positive_color
+    } else if end < start {
+        theme.negative_color
+    } else {
+        theme.reference_line_color
+    }
+}
+
+fn legend_label(label: Option<&str>, placement: Option<MarkLabelPlacement>) -> Option<&str> {
+    let text = label?;
+    match placement {
+        Some(MarkLabelPlacement::Legend) => Some(text),
+        Some(MarkLabelPlacement::Inline) | None => None,
+    }
+}
+
+pub(super) fn reference_line_legend_entry(
+    label: Option<&str>,
+    label_placement: Option<MarkLabelPlacement>,
+    color: Option<Rgba>,
+    line_style: Option<StrokeStyle>,
+    theme: &ChartTheme,
+) -> Option<LegendEntry> {
+    let text = legend_label(label, label_placement)?;
+    Some(LegendEntry {
+        label: text.to_owned(),
+        color: resolve_reference_line_color(color, theme),
+        swatch: LegendSwatch::Line {
+            style: line_style.unwrap_or(StrokeStyle::Dashed),
+            marker: None,
+        },
+    })
+}
+
+pub(super) fn band_legend_entry(
+    label: Option<&str>,
+    label_placement: Option<MarkLabelPlacement>,
+    color: Option<Rgba>,
+    opacity: Option<f32>,
+    theme: &ChartTheme,
+) -> Option<LegendEntry> {
+    let text = legend_label(label, label_placement)?;
+    let base_color = resolve_band_color(color, theme);
+    let opacity = opacity.unwrap_or(DEFAULT_BAND_OPACITY);
+    let swatch_opacity = if opacity > 0.0 {
+        opacity.max(MIN_VISIBLE_BAND_SWATCH_OPACITY)
+    } else {
+        0.0
+    };
+    Some(LegendEntry {
+        label: text.to_owned(),
+        color: scale_rgba_alpha(base_color, swatch_opacity),
+        swatch: LegendSwatch::Band {
+            stroke: Some(base_color),
+        },
+    })
+}
+
+pub(super) fn point_marker_legend_entry(
+    label: Option<&str>,
+    label_placement: Option<MarkLabelPlacement>,
+    color: Option<Rgba>,
+    shape: Option<ChartMarkerShape>,
+    theme: &ChartTheme,
+) -> Option<LegendEntry> {
+    let text = legend_label(label, label_placement)?;
+    Some(LegendEntry {
+        label: text.to_owned(),
+        color: resolve_point_marker_color(color, theme),
+        swatch: LegendSwatch::Marker {
+            shape: shape.unwrap_or(DEFAULT_POINT_MARKER_SHAPE),
+            stroke: Some(theme.marker_halo_color),
+        },
+    })
+}
+
+/// Collects legend entries contributed by marks (`label_placement == Some(Legend)` on
+/// `referenceLine`/`band`/`pointMarker`, plus `lineOverlay` marks with `label: Some(_)`) in
+/// declaration order, without deduplication and independent of value-axis clipping.
+pub fn collect_mark_legend_entries(marks: &[ChartMark], theme: &ChartTheme) -> Vec<LegendEntry> {
+    let mut entries = Vec::new();
+    let mut line_overlay_idx = 0_usize;
+    for mark in marks {
+        match mark {
+            ChartMark::ReferenceLine(rl) => {
+                if let Some(entry) = reference_line_legend_entry(
+                    rl.label.as_deref(),
+                    rl.label_placement,
+                    rl.color,
+                    rl.line_style,
+                    theme,
+                ) {
+                    entries.push(entry);
+                }
+            }
+            ChartMark::Band(band) => {
+                if let Some(entry) = band_legend_entry(
+                    band.label.as_deref(),
+                    band.label_placement,
+                    band.color,
+                    band.opacity,
+                    theme,
+                ) {
+                    entries.push(entry);
+                }
+            }
+            ChartMark::PointMarker(pm) => {
+                if let Some(entry) = point_marker_legend_entry(
+                    pm.label.as_deref(),
+                    pm.label_placement,
+                    pm.color,
+                    pm.shape,
+                    theme,
+                ) {
+                    entries.push(entry);
+                }
+            }
+            ChartMark::LineOverlay(lo) => {
+                let overlay_idx = line_overlay_idx;
+                line_overlay_idx += 1;
+                if let Some(label) = lo.label.as_deref() {
+                    let style = resolve_line_overlay_style(lo, overlay_idx, theme);
+                    entries.push(LegendEntry {
+                        label: label.to_owned(),
+                        color: style.color,
+                        swatch: LegendSwatch::Line {
+                            style: style.line_style,
+                            marker: style.marker,
+                        },
+                    });
+                }
+            }
+            ChartMark::Callout(_) | ChartMark::GrowthArrow(_) => {}
+        }
+    }
+    entries
+}
+
+/// Preset legend default behavior when caller omits `legend_loc` (`None`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PresetLegendDefault {
+    /// Emit `[preset_entries..., mark_entries...]` at `Top` whenever non-empty.
+    ShowWhenNonEmpty,
+    /// Hide preset legend entries when `legend_loc` is omitted; auto-show marks-only `Top` legend
+    /// when `mark_entries` is non-empty.
+    SuppressByDefault,
+}
+
+pub(super) fn resolve_legend_with_entries(
+    mut preset_entries: Vec<LegendEntry>,
+    mark_entries: Vec<LegendEntry>,
+    requested_loc: Option<ChartLegendLoc>,
+    default_policy: PresetLegendDefault,
+) -> (Vec<LegendEntry>, Option<ChartLegendLoc>) {
+    match requested_loc {
+        Some(ChartLegendLoc::None) => {
+            preset_entries.extend(mark_entries);
+            (preset_entries, Some(ChartLegendLoc::None))
+        }
+        Some(
+            loc @ (ChartLegendLoc::Top
+            | ChartLegendLoc::Bottom
+            | ChartLegendLoc::UpperLeft
+            | ChartLegendLoc::UpperRight
+            | ChartLegendLoc::LowerLeft
+            | ChartLegendLoc::LowerRight),
+        ) => {
+            preset_entries.extend(mark_entries);
+            (preset_entries, Some(loc))
+        }
+        None => match default_policy {
+            PresetLegendDefault::ShowWhenNonEmpty => {
+                preset_entries.extend(mark_entries);
+                (preset_entries, None)
+            }
+            PresetLegendDefault::SuppressByDefault => {
+                if mark_entries.is_empty() {
+                    (preset_entries, Some(ChartLegendLoc::None))
+                } else {
+                    (mark_entries, Some(ChartLegendLoc::Top))
+                }
+            }
+        },
+    }
+}
+
+/// Resolves combined `(legend_entries, legend_loc)` for `CartesianFrameSpec` across all presets.
+pub(crate) fn resolve_chart_legend(
+    preset_entries: Vec<LegendEntry>,
+    marks: &[ChartMark],
+    requested_loc: Option<ChartLegendLoc>,
+    default_policy: PresetLegendDefault,
+    theme: &ChartTheme,
+) -> (Vec<LegendEntry>, Option<ChartLegendLoc>) {
+    let mark_entries = collect_mark_legend_entries(marks, theme);
+    resolve_legend_with_entries(preset_entries, mark_entries, requested_loc, default_policy)
+}
+
+/// Collects normalized finite value-axis domain values from all overlay marks.
+pub fn collect_mark_domain_values(marks: &[ChartMark]) -> Result<Vec<f64>, ChartError> {
+    let mut out = Vec::with_capacity(marks.len());
+    for (idx, mark) in marks.iter().enumerate() {
+        match mark {
+            ChartMark::ReferenceLine(rl) => {
+                out.push(validate_mark_finite_f64(idx, "value", rl.value)?);
+            }
+            ChartMark::Band(band) => match band.span {
+                BandSpan::Value { start, end } => {
+                    out.push(validate_mark_finite_f64(idx, "span.start", start)?);
+                    out.push(validate_mark_finite_f64(idx, "span.end", end)?);
+                }
+                BandSpan::Category { .. } => {}
+            },
+            ChartMark::PointMarker(pm) => {
+                out.push(validate_mark_finite_f64(idx, "value", pm.value)?);
+            }
+            ChartMark::Callout(co) => {
+                out.push(validate_mark_finite_f64(idx, "value", co.value)?);
+            }
+            ChartMark::GrowthArrow(ga) => {
+                out.push(validate_mark_finite_f64(
+                    idx,
+                    "start_value",
+                    ga.start_value,
+                )?);
+                out.push(validate_mark_finite_f64(idx, "end_value", ga.end_value)?);
+            }
+            ChartMark::LineOverlay(lo) => match lo.axis {
+                LineOverlayAxis::Primary => {
+                    for (v_idx, opt_val) in lo.values.iter().enumerate() {
+                        if let Some(raw) = opt_val {
+                            out.push(validate_mark_finite_f64(
+                                idx,
+                                &format!("values[{v_idx}]"),
+                                *raw,
+                            )?);
+                        }
+                    }
+                }
+                LineOverlayAxis::Secondary { .. } => {}
+            },
+        }
+    }
+    Ok(out)
+}
+
+pub(super) fn validate_mark_finite_f64(
+    idx: usize,
+    field: &str,
+    val: f64,
+) -> Result<f64, ChartError> {
+    if !val.is_finite() {
+        return Err(ChartError::InvalidInput {
+            field: "marks",
+            message: format!("marks[{idx}].{field} must be finite (got {val})"),
+        });
+    }
+    Ok(normalize_f64_zero(val))
+}
+
+fn validate_mark_slot(
+    idx: usize,
+    field: &str,
+    slot_idx: usize,
+    category_count: usize,
+) -> Result<(), ChartError> {
+    if slot_idx >= category_count {
+        return Err(ChartError::InvalidInput {
+            field: "marks",
+            message: format!(
+                "marks[{idx}].{field} ({slot_idx}) out of range for {category_count} categories"
+            ),
+        });
+    }
+    Ok(())
+}
+
+pub(super) fn validate_mark_label_and_placement(
+    idx: usize,
+    label: Option<&str>,
+    label_placement: Option<MarkLabelPlacement>,
+) -> Result<(), ChartError> {
+    if let Some(text) = label {
+        validate_chart_text("marks", &format!("marks[{idx}].label"), text)?;
+    }
+    if label_placement.is_some() && label.is_none() {
+        return Err(ChartError::InvalidInput {
+            field: "marks",
+            message: format!("marks[{idx}].label_placement requires label to be set"),
+        });
+    }
+    Ok(())
+}
+
+pub(super) fn validate_numeric_band_span(
+    idx: usize,
+    start: f64,
+    end: f64,
+) -> Result<(), ChartError> {
+    let start = validate_mark_finite_f64(idx, "span.start", start)?;
+    let end = validate_mark_finite_f64(idx, "span.end", end)?;
+    if start >= end {
+        return Err(ChartError::InvalidInput {
+            field: "marks",
+            message: format!(
+                "marks[{idx}].span.start ({start}) must be strictly less than span.end ({end})"
+            ),
+        });
+    }
+    Ok(())
+}
+
+pub(super) fn validate_band_opacity(idx: usize, opacity: Option<f32>) -> Result<(), ChartError> {
+    if let Some(opacity) = opacity {
+        if !opacity.is_finite() {
+            return Err(ChartError::InvalidInput {
+                field: "marks",
+                message: format!("marks[{idx}].opacity must be finite (got {opacity})"),
+            });
+        }
+        if !(0.0..=1.0).contains(&opacity) {
+            return Err(ChartError::InvalidInput {
+                field: "marks",
+                message: format!("marks[{idx}].opacity ({opacity}) must be within 0.0..=1.0"),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn validate_mark_series_index(
+    idx: usize,
+    field: &str,
+    series_idx: Option<usize>,
+    clustered_series_count: Option<usize>,
+) -> Result<(), ChartError> {
+    let Some(s_idx) = series_idx else {
+        return Ok(());
+    };
+    let Some(series_count) = clustered_series_count else {
+        return Err(ChartError::InvalidInput {
+            field: "marks",
+            message: format!(
+                "marks[{idx}].{field} is only supported on groupedBars and groupedHorizontalBars"
+            ),
+        });
+    };
+    if s_idx >= series_count {
+        return Err(ChartError::InvalidInput {
+            field: "marks",
+            message: format!(
+                "marks[{idx}].{field} ({s_idx}) out of range for {series_count} series"
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// Validates programmatic `ChartMark` entries against `category_count`, `orientation`,
+/// optional `clustered_series_count`, and text hygiene rules.
+pub(crate) fn validate_marks(
+    marks: &[ChartMark],
+    category_count: usize,
+    orientation: ChartOrientation,
+    clustered_series_count: Option<usize>,
+) -> Result<(), ChartError> {
+    let mut has_secondary_line_overlay = false;
+    for (idx, mark) in marks.iter().enumerate() {
+        match mark {
+            ChartMark::ReferenceLine(rl) => {
+                validate_mark_finite_f64(idx, "value", rl.value)?;
+                validate_mark_label_and_placement(idx, rl.label.as_deref(), rl.label_placement)?;
+            }
+            ChartMark::Band(band) => {
+                match band.span {
+                    BandSpan::Value { start, end } => {
+                        validate_numeric_band_span(idx, start, end)?;
+                    }
+                    BandSpan::Category {
+                        start_index,
+                        end_index,
+                    } => {
+                        validate_mark_slot(idx, "span.start_index", start_index, category_count)?;
+                        validate_mark_slot(idx, "span.end_index", end_index, category_count)?;
+                        if start_index > end_index {
+                            return Err(ChartError::InvalidInput {
+                                field: "marks",
+                                message: format!(
+                                    "marks[{idx}].span.start_index ({start_index}) must be <= span.end_index ({end_index})"
+                                ),
+                            });
+                        }
+                    }
+                }
+                validate_mark_label_and_placement(
+                    idx,
+                    band.label.as_deref(),
+                    band.label_placement,
+                )?;
+                validate_band_opacity(idx, band.opacity)?;
+            }
+            ChartMark::PointMarker(pm) => {
+                validate_mark_slot(idx, "category_index", pm.category_index, category_count)?;
+                validate_mark_finite_f64(idx, "value", pm.value)?;
+                validate_mark_label_and_placement(idx, pm.label.as_deref(), pm.label_placement)?;
+            }
+            ChartMark::Callout(co) => {
+                validate_mark_slot(idx, "category_index", co.category_index, category_count)?;
+                validate_mark_finite_f64(idx, "value", co.value)?;
+                validate_chart_text("marks", &format!("marks[{idx}].text"), &co.text)?;
+            }
+            ChartMark::GrowthArrow(ga) => {
+                validate_mark_slot(idx, "start_index", ga.start_index, category_count)?;
+                validate_mark_slot(idx, "end_index", ga.end_index, category_count)?;
+                validate_mark_series_index(
+                    idx,
+                    "start_series_index",
+                    ga.start_series_index,
+                    clustered_series_count,
+                )?;
+                validate_mark_series_index(
+                    idx,
+                    "end_series_index",
+                    ga.end_series_index,
+                    clustered_series_count,
+                )?;
+                if ga.start_index == ga.end_index {
+                    match (ga.start_series_index, ga.end_series_index) {
+                        (Some(a), Some(b)) if a != b => {}
+                        (None, None) => {
+                            return Err(ChartError::InvalidInput {
+                                field: "marks",
+                                message: format!(
+                                    "marks[{idx}].start_index ({}) must differ from end_index ({})",
+                                    ga.start_index, ga.end_index
+                                ),
+                            });
+                        }
+                        (Some(a), Some(b)) => {
+                            return Err(ChartError::InvalidInput {
+                                field: "marks",
+                                message: format!(
+                                    "marks[{idx}].start_series_index ({a}) must differ from end_series_index ({b}) when start_index equals end_index ({})",
+                                    ga.start_index
+                                ),
+                            });
+                        }
+                        (Some(_), None) | (None, Some(_)) => {
+                            return Err(ChartError::InvalidInput {
+                                field: "marks",
+                                message: format!(
+                                    "marks[{idx}] with equal start_index and end_index ({}) requires both start_series_index and end_series_index with distinct values",
+                                    ga.start_index
+                                ),
+                            });
+                        }
+                    }
+                }
+                validate_mark_finite_f64(idx, "start_value", ga.start_value)?;
+                validate_mark_finite_f64(idx, "end_value", ga.end_value)?;
+                validate_chart_text("marks", &format!("marks[{idx}].label"), &ga.label)?;
+            }
+            ChartMark::LineOverlay(lo) => {
+                match orientation {
+                    ChartOrientation::Vertical => {}
+                    ChartOrientation::Horizontal => {
+                        return Err(ChartError::InvalidInput {
+                            field: "marks",
+                            message: format!(
+                                "marks[{idx}] lineOverlay is only supported on vertical charts"
+                            ),
+                        });
+                    }
+                }
+                if lo.values.len() != category_count {
+                    return Err(ChartError::InvalidInput {
+                        field: "marks",
+                        message: format!(
+                            "marks[{idx}].values length ({}) must match categories length ({category_count})",
+                            lo.values.len()
+                        ),
+                    });
+                }
+                let mut non_null_values = Vec::new();
+                for (v_idx, opt_val) in lo.values.iter().enumerate() {
+                    if let Some(raw) = opt_val {
+                        non_null_values.push(validate_mark_finite_f64(
+                            idx,
+                            &format!("values[{v_idx}]"),
+                            *raw,
+                        )?);
+                    }
+                }
+                if non_null_values.is_empty() {
+                    return Err(ChartError::InvalidInput {
+                        field: "marks",
+                        message: format!(
+                            "marks[{idx}].values must contain at least one non-null value"
+                        ),
+                    });
+                }
+                match &lo.axis {
+                    LineOverlayAxis::Primary => {}
+                    LineOverlayAxis::Secondary {
+                        axis_label,
+                        value_fmt,
+                        y_lim,
+                        domain_mode: _,
+                    } => {
+                        if has_secondary_line_overlay {
+                            return Err(ChartError::InvalidInput {
+                                field: "marks",
+                                message: format!(
+                                    "marks[{idx}].axis at most one secondary lineOverlay is allowed per chart"
+                                ),
+                            });
+                        }
+                        has_secondary_line_overlay = true;
+                        if let Some(text) = axis_label.as_deref() {
+                            validate_chart_text(
+                                "marks",
+                                &format!("marks[{idx}].axis.axis_label"),
+                                text,
+                            )?;
+                        }
+                        if let Some(fmt) = value_fmt.as_ref() {
+                            for &val in &non_null_values {
+                                format_number(val, Some(fmt))?;
+                            }
+                        }
+                        if let Some((raw_min, raw_max)) = *y_lim {
+                            let min = validate_mark_finite_f64(idx, "axis.y_lim.min", raw_min)?;
+                            let max = validate_mark_finite_f64(idx, "axis.y_lim.max", raw_max)?;
+                            if min >= max {
+                                return Err(ChartError::InvalidInput {
+                                    field: "marks",
+                                    message: format!(
+                                        "marks[{idx}].axis.y_lim.min ({min}) must be strictly less than max ({max})"
+                                    ),
+                                });
+                            }
+                            if !(max - min).is_finite() {
+                                return Err(ChartError::InvalidInput {
+                                    field: "marks",
+                                    message: format!(
+                                        "marks[{idx}].axis.y_lim span overflows finite f64 range"
+                                    ),
+                                });
+                            }
+                        }
+                    }
+                }
+                if let Some(text) = lo.label.as_deref() {
+                    validate_chart_text("marks", &format!("marks[{idx}].label"), text)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether the active value axis uses auto-solved or explicit caller bounds (`yLim` / `xLim`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AxisLimitKind {
+    Auto,
+    Explicit,
+}
+
+impl AxisLimitKind {
+    pub(crate) const fn from_explicit(explicit_lim: Option<(f64, f64)>) -> Self {
+        match explicit_lim {
+            Some(_) => Self::Explicit,
+            None => Self::Auto,
+        }
+    }
+}
+
+/// Renders overlay marks, propagates explicit-limit `ChartClipState::Clipped`, and appends any
+/// resulting `CHART_LABEL_COLLISION` diagnostic onto `ctx`.
+pub(crate) fn finalize_overlay_marks_and_collisions(
+    ctx: &mut CartesianPlotContext<'_>,
+    marks: &[ChartMark],
+    limit_kind: AxisLimitKind,
+    collision_prefix: &str,
+    primary_label_boxes: &mut [Rect],
+    series_obstacles: &SeriesObstacles,
+    overlay_ctx: PrimaryOverlayContext<'_>,
+) -> Result<(), ChartError> {
+    let marks_outcome = render_overlay_marks(
+        ctx,
+        marks,
+        limit_kind,
+        primary_label_boxes,
+        series_obstacles,
+        overlay_ctx,
+    )?;
+    match limit_kind {
+        AxisLimitKind::Explicit => match marks_outcome.clip_state {
+            ChartClipState::Clipped => ctx.clip_state = ChartClipState::Clipped,
+            ChartClipState::Unclipped => {}
+        },
+        AxisLimitKind::Auto => {}
+    }
+    match marks_outcome.secondary_clip_state {
+        ChartClipState::Clipped => ctx.clip_state = ChartClipState::Clipped,
+        ChartClipState::Unclipped => {}
+    }
+    let canvas = PlotCanvas::from_cartesian(ctx);
+    if let Some(collision_diag) = detect_chart_label_collisions(
+        &canvas,
+        collision_prefix,
+        primary_label_boxes,
+        &marks_outcome,
+    ) {
+        canvas.diagnostics.push(collision_diag);
+    }
+    Ok(())
+}

@@ -24,6 +24,7 @@ import {
   isInlineSpecCandidate,
   isNodeSpecCandidate,
   replaceInlineSpacesWithNbsp,
+  uppercaseFinancialInlines,
 } from "../src/text.js";
 
 const WJ = "\u2060";
@@ -292,7 +293,7 @@ describe("financial text rules, uppercasing, inline/node discriminators, and NBS
       { type: "text", text: "hybrid", textStyle: "body", runs: [] },
       { type: "branding", title: "Acme" },
       { type: "tracker", text: "01" },
-      { type: "sticker", text: "draft" },
+      { type: "sticker", runs: [] },
       { type: "footer" },
       { type: "disclaimer", runs: [] },
       { type: "source", cite: [] },
@@ -352,6 +353,41 @@ describe("financial text rules, uppercasing, inline/node discriminators, and NBS
       { type: "pageNumber" },
       { type: "totalPages" },
       { type: "pageRef", targetId: "sec 1" },
+    ]);
+  });
+
+  it("uppercases text runs before applyFinancialTextRules recursively while preserving href, style, and targetId", () => {
+    const href = "https://example.com/aBc?foo=Bar";
+    const style = { color: "secondary", tnum: true } as const;
+    const input = [
+      textRun("fy 2026e +$12m/sh"),
+      strong("q4 2026"),
+      emph(["cy 2025 ", sup("note a")]),
+      span(style, "outperform"),
+      link(href, "read more"),
+      pageNumber(),
+      totalPages(),
+      pageRef("AppendixPage"),
+    ];
+    expect(uppercaseFinancialInlines(input)).toStrictEqual([
+      { type: "text", text: `FY${NBSP}2026E +${WJ}$12M/SH` },
+      { type: "strong", runs: [{ type: "text", text: `Q4${NBSP}2026` }] },
+      {
+        type: "emph",
+        runs: [
+          { type: "text", text: `CY${NBSP}2025 ` },
+          { type: "sup", runs: [{ type: "text", text: "NOTE A" }] },
+        ],
+      },
+      { type: "span", style, runs: [{ type: "text", text: "OUTPERFORM" }] },
+      { type: "link", href, runs: [{ type: "text", text: "READ MORE" }] },
+      { type: "pageNumber" },
+      { type: "totalPages" },
+      { type: "pageRef", targetId: "AppendixPage" },
+    ]);
+    // Verify per-share unit rule also fires when uppercasing `$42/sh`.
+    expect(uppercaseFinancialInlines([textRun("$42/sh")])).toStrictEqual([
+      { type: "text", text: `$42${WJ}/${WJ}SH` },
     ]);
   });
 });

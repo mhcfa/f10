@@ -334,6 +334,72 @@ impl BandScale {
         let pos = r0 + (index as f64) * self.step_f64;
         pt_from_f64("band.slot_start", pos).ok()
     }
+
+    /// Returns the unpadded slot boundary where category `index` ends, or `None` if out of bounds.
+    ///
+    /// Matches `slot_start(index + 1)` bit-for-bit on interior boundaries and returns `range.1`
+    /// exactly on the final slot.
+    pub fn slot_end(&self, index: usize) -> Option<Pt> {
+        if index >= self.categories.len() {
+            return None;
+        }
+        if index + 1 == self.categories.len() {
+            return Some(self.range.1);
+        }
+        let r0 = f64::from(self.range.0.get());
+        let pos = r0 + ((index + 1) as f64) * self.step_f64;
+        pt_from_f64("band.slot_end", pos).ok()
+    }
+}
+
+/// Validates a required chart text field against control characters (checked first) and blank text.
+pub(crate) fn validate_chart_text(
+    field: &'static str,
+    subject: &str,
+    text: &str,
+) -> Result<(), ChartError> {
+    if let Some(ctrl) = text.chars().find(|ch| ch.is_control()) {
+        return Err(ChartError::InvalidInput {
+            field,
+            message: format!(
+                "{subject} contains forbidden control character U+{:04X}",
+                u32::from(ctrl)
+            ),
+        });
+    }
+    if text.trim().is_empty() {
+        return Err(ChartError::InvalidInput {
+            field,
+            message: format!("{subject} must not be blank"),
+        });
+    }
+    Ok(())
+}
+
+/// Validates an optional top-level chart text label against control characters (checked first) and blank text.
+pub(crate) fn validate_optional_chart_text(
+    field: &'static str,
+    label: Option<&str>,
+) -> Result<(), ChartError> {
+    let Some(text) = label else {
+        return Ok(());
+    };
+    if let Some(ctrl) = text.chars().find(|ch| ch.is_control()) {
+        return Err(ChartError::InvalidInput {
+            field,
+            message: format!(
+                "contains forbidden control character U+{:04X}",
+                u32::from(ctrl)
+            ),
+        });
+    }
+    if text.trim().is_empty() {
+        return Err(ChartError::InvalidInput {
+            field,
+            message: format!("{field} must not be blank"),
+        });
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_categories(categories: &[String]) -> Result<(), ChartError> {
@@ -344,23 +410,13 @@ pub(crate) fn validate_categories(categories: &[String]) -> Result<(), ChartErro
         });
     }
     for (idx, cat) in categories.iter().enumerate() {
-        if let Some(ctrl) = cat.chars().find(|ch| ch.is_control()) {
-            return Err(ChartError::InvalidInput {
-                field: "categories",
-                message: format!(
-                    "categories[{idx}] contains forbidden control character U+{:04X}",
-                    u32::from(ctrl)
-                ),
-            });
-        }
-        if cat.trim().is_empty() {
-            return Err(ChartError::InvalidInput {
-                field: "categories",
-                message: format!("categories[{idx}] must not be blank"),
-            });
-        }
+        validate_chart_text("categories", &format!("categories[{idx}]"), cat)?;
     }
     Ok(())
+}
+
+pub(crate) fn validate_series_name(name: &str, idx: usize) -> Result<(), ChartError> {
+    validate_chart_text("series", &format!("series[{idx}].name"), name)
 }
 
 pub(crate) fn normalize_f64_zero(value: f64) -> f64 {
@@ -1082,5 +1138,33 @@ mod tests {
             explicit.ticks,
             vec![100_000.0, 100_000.2, 100_000.4, 100_000.6, 100_000.8]
         );
+    }
+
+    #[test]
+    fn band_scale_slot_end_matches_next_slot_start_and_exact_final_edge() {
+        for count in [1_usize, 2, 3, 4, 7, 11] {
+            let cats: Vec<String> = (0..count).map(|i| format!("C{i}")).collect();
+            let r0 = crate::geometry::Pt::new("r0", 37.3).unwrap();
+            let r1 = crate::geometry::Pt::new("r1", 412.7).unwrap();
+            let scale = BandScale::new(&cats, (r0, r1), 0.34).unwrap();
+
+            assert_eq!(scale.slot_start(0), Some(r0));
+            for i in 0..count - 1 {
+                let end_i = scale.slot_end(i).unwrap();
+                let start_next = scale.slot_start(i + 1).unwrap();
+                assert_eq!(
+                    end_i.get().to_bits(),
+                    start_next.get().to_bits(),
+                    "seam mismatch at count={count}, i={i}: {end_i:?} != {start_next:?}"
+                );
+            }
+            assert_eq!(
+                scale.slot_end(count - 1).unwrap().get().to_bits(),
+                r1.get().to_bits(),
+                "final slot end must equal exact range.1 for count={count}"
+            );
+            assert_eq!(scale.slot_end(count), None);
+            assert_eq!(scale.slot_end(usize::MAX), None);
+        }
     }
 }

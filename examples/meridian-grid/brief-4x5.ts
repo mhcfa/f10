@@ -1,6 +1,8 @@
 import {
   assetFile,
   box,
+  bridgeDelta,
+  bridgeTotal,
   builtDocument,
   callout,
   chart,
@@ -8,6 +10,8 @@ import {
   doubleBorder,
   extendTheme,
   flex,
+  footballField,
+  footballFieldRange,
   fr,
   grid,
   hRule,
@@ -19,6 +23,7 @@ import {
   link,
   multiScenarioLines,
   page,
+  pageNumber,
   pt,
   referenceLine,
   row,
@@ -32,18 +37,24 @@ import {
   tableRow,
   text,
   timelineBars,
+  totalPages,
+  valueBand,
+  varianceBridge,
 } from "f10";
 import type { BuiltDocument, TableRowSpec } from "f10";
-import { applyFinancialTextRules, createConsulting } from "f10/presets/consulting";
+import { createConsulting } from "f10/presets/consulting";
 import {
   ANNUAL,
   COMPANY,
   DISCLAIMER_TEXT,
+  FY26E_TAX_AND_WC_M,
   PEER_COMPS,
   PEER_MEDIAN,
   SCENARIOS,
+  SCHEDULE_LINES,
   SEGMENTS,
   THESIS_PILLARS,
+  VALUATION_RANGES,
 } from "./data.ts";
 
 const c = createConsulting("4:5");
@@ -75,6 +86,9 @@ const fcfMarginFy28Pct = (fcfFy28 / revFy28) * 100;
 const gmFy26Pct = (ANNUAL.grossProfit[idxFy26] / revFy26) * 100;
 const ebitdaMarginFy26Pct = (ANNUAL.ebitda[idxFy26] / revFy26) * 100;
 const recShareFy26Pct = (ANNUAL.recurringSubtotal[idxFy26] / revFy26) * 100;
+const cogsFy26M = SCHEDULE_LINES[1].fy26e;
+const opexFy26M = SCHEDULE_LINES[4].fy26e + SCHEDULE_LINES[5].fy26e;
+const capexFy26M = SCHEDULE_LINES[8].fy26e;
 
 const subjectPeer = PEER_COMPS.find((p) => p.isSubject === true) ?? PEER_COMPS[0];
 const bullFy28 = SCENARIOS.series[0].values[idxFy28];
@@ -165,12 +179,11 @@ const darkTheme = extendTheme(c.themes.dark, {
       tnum: true,
     },
     coverMemo: {
-      fontRole: "mono",
-      size: 8,
+      extends: "coverPill",
       weight: 400,
-      leading: 10,
       color: "#CBD9E8",
       letterSpacing: 0.6,
+      tnum: null,
     },
     linkBar: {
       fontRole: "sans",
@@ -192,24 +205,17 @@ const darkTheme = extendTheme(c.themes.dark, {
       strongWeight: 600,
     },
     tblBriefHeader: {
-      fontRole: "sans",
+      extends: "tblBrief",
       size: 8.2,
       weight: 600,
       leading: 10.5,
       color: "primary",
-      tnum: true,
+      strongWeight: null,
     },
     tblBriefSub: {
-      fontRole: "sans",
-      size: 8.8,
+      extends: "tblBrief",
       weight: 600,
-      leading: 11.2,
-      color: "ink",
-      tnum: true,
-    },
-    disclaimer: {
-      size: 7.4,
-      leading: 9.2,
+      strongWeight: null,
     },
   },
   tableStyles: {
@@ -304,7 +310,7 @@ const coverPage = page(
           author: COMPANY.author,
           date: COMPANY.date,
         },
-        note: `Swipe / page through: KPIs · Dual Trajectory Charts · Scenario Valuation & Peers.`,
+        note: `Swipe / page through: KPIs · Trajectory Charts · P&L Bridge & Range · Scenarios & Peers.`,
         label: "brief-cover-hero",
       }),
     ),
@@ -314,7 +320,7 @@ const coverPage = page(
         hRule({ weight: 0.6, color: "#7CB7EE55" }),
         row({ justify: "space-between", valign: "center" }, [
           text("coverMemo", COMPANY.sector.toUpperCase()),
-          text("coverMemo", `${COMPANY.memoId}  ·  1 / 4`),
+          text("coverMemo", [`${COMPANY.memoId}  ·  `, pageNumber(), " / ", totalPages()]),
         ]),
       ]),
     ),
@@ -421,7 +427,7 @@ const thesisPage = c.page(
         c.bullets(
           THESIS_PILLARS.map((pillar) => ({
             lead: `${pillar.code}  ${pillar.lead}`,
-            body: applyFinancialTextRules(pillar.body),
+            body: pillar.body,
             children: "sub" in pillar ? pillar.sub.slice(0, 1) : undefined,
           })),
           { marker: "square", itemGap: 6.5, label: "brief-thesis-bullets" },
@@ -555,7 +561,125 @@ const chartsPage = c.page(
   ]),
 );
 
-// ── Page 4: Scenario Valuation + Peer Multiples Snapshot + Disclosures link ──
+// ── Page 4: FY26E P&L-to-FCF Waterfall + Light Football Field (compact 4:5) ─
+const RANGE_TONE_COLOR: Readonly<Record<(typeof VALUATION_RANGES)[number]["tone"], string>> = {
+  muted: "series5",
+  primary: "series1",
+  forecast: "forecast",
+  target: "positive",
+};
+
+const bridgeRangePage = c.page(
+  {
+    id: "bridge-range",
+    bookmark: "Bridge & Valuation Range",
+    top: {
+      left: c.tracker("03  |  Conversion & Range"),
+      right: c.sticker(COMPANY.ticker),
+    },
+    bottom: c.footer({
+      source: c.source({
+        note: "4:5 portrait exhibits: compact mid-bridge subtotal waterfall (marks-only auto legend) & light-theme football field.",
+        cite: `${COMPANY.author} estimates`,
+      }),
+      pageNumber: "pageOfTotal",
+    }),
+    eyebrow: "03  |  P&L Conversion & Valuation",
+    title: "Revenue-to-FCF Walk & Fair Value Range",
+    lead: `FY 2026E converts ${fmtDollarM(revFy26)} revenue into ${fmtDollarM(fcfFy26)} FCF (${fmtPct(fcfMarginFy26Pct)}); triangulation centers around ${fmtPrice(COMPANY.targetPrice12m, 0)}/sh.`,
+    titleBand: "auto",
+  },
+  stack({ gap: 11, align: "stretch", label: "brief-bridge-range-stack" }, [
+    flex(
+      1,
+      c.exhibitFrame({
+        tag: "Exhibit 3  |  FY26E Revenue to FCF Walk ($M)",
+        title: "Full P&L-to-Cash Conversion Waterfall",
+        body: chart(
+          varianceBridge({
+            axisLabel: "$M",
+            valueFmt: "${:,.0f}",
+            showValues: true,
+            steps: [
+              bridgeTotal("Rev", revFy26),
+              bridgeDelta("COGS", cogsFy26M),
+              bridgeTotal("GP", ANNUAL.grossProfit[idxFy26]),
+              bridgeDelta("OpEx", opexFy26M),
+              bridgeTotal("EBITDA", ANNUAL.ebitda[idxFy26]),
+              bridgeDelta("Capex", capexFy26M),
+              bridgeDelta("Tax/WC", FY26E_TAX_AND_WC_M),
+              bridgeTotal("FCF", fcfFy26),
+            ],
+            marks: [
+              referenceLine(100, {
+                label: "$100M FCF floor",
+                labelPlacement: "legend",
+                color: "positive",
+                lineStyle: "dashed",
+              }),
+            ],
+          }),
+          { label: "brief-chart-bridge" },
+        ),
+        fill: "cardFill",
+        stroke: { weight: 0.55, color: "borderLight" },
+        padding: [8, 10],
+        radius: 4,
+        label: "brief-exhibit-bridge",
+      }),
+    ),
+    flex(
+      1.15,
+      c.exhibitFrame({
+        tag: "Exhibit 4  |  Valuation Football Field ($/sh)",
+        title: "Implied Share Price Range (Light Theme)",
+        body: chart(
+          footballField({
+            axisLabel: "$/sh",
+            valueFmt: "${:,.0f}",
+            rangeLabel: "Range",
+            midpointLabel: "Midpoint",
+            showValues: true,
+            legendLoc: "top",
+            ranges: VALUATION_RANGES.slice(0, 7).map((r) =>
+              footballFieldRange(r.shortLabel, r.low, r.high, {
+                midpoint: r.midpoint,
+                color: RANGE_TONE_COLOR[r.tone],
+              }),
+            ),
+            marks: [
+              valueBand(104, 132, {
+                label: "Core zone",
+                labelPlacement: "legend",
+                color: "positive",
+                opacity: 0.12,
+                edgeStyle: "dotted",
+              }),
+              referenceLine(COMPANY.spotPrice, {
+                label: `Spot ${fmtPrice(COMPANY.spotPrice)}`,
+                color: "warning",
+                lineStyle: "dashed",
+              }),
+              referenceLine(COMPANY.targetPrice12m, {
+                label: `PT ${fmtPrice(COMPANY.targetPrice12m, 0)}`,
+                color: "positive",
+                lineStyle: "solid",
+              }),
+            ],
+          }),
+          { label: "brief-chart-football" },
+        ),
+        fill: "cardFill",
+        stroke: { weight: 0.55, color: "borderLight" },
+        padding: [8, 10],
+        radius: 4,
+        label: "brief-exhibit-football",
+      }),
+    ),
+  ]),
+);
+
+// ── Page 5: Scenario Valuation + Peer Multiples Snapshot + Disclosures link ──
 const peerBriefRows: TableRowSpec[] = [
   ...PEER_COMPS.map((p) =>
     tableRow(
@@ -593,11 +717,11 @@ const valuationPage = c.page(
     theme: "dark",
     bookmark: "Scenarios & Peers",
     top: {
-      left: c.tracker("03  |  Valuation & Comps"),
-      right: c.sticker(`${COMPANY.rating} · 4 / 4`),
+      left: c.tracker("04  |  Valuation & Comps"),
+      right: c.sticker([`${COMPANY.rating} · `, pageNumber(), " / ", totalPages()]),
     },
     bottom: c.disclaimer(DISCLAIMER_TEXT),
-    eyebrow: "03  |  Scenario Valuation & Peers",
+    eyebrow: "04  |  Scenario Valuation & Peers",
     title: `Risk / Reward Skews Positive (${fmtPrice(bearFy28, 0)}–${fmtPrice(bullFy28, 0)})`,
     lead: `Base FY 2028E (${fmtPrice(baseFy28, 0)}) and Bull (${fmtPrice(bullFy28, 0)}) reflect re-rating toward software-enabled peer multiples.`,
     titleBand: "auto",
@@ -606,14 +730,13 @@ const valuationPage = c.page(
     flex(
       1,
       c.exhibitFrame({
-        tag: "Exhibit 3  |  Five-Scenario Paths (USD / sh)",
+        tag: "Exhibit 5  |  Five-Scenario Paths (USD / sh)",
         title: "Implied Share Price Trajectories (FY24–FY28E)",
         body: chart(
           multiScenarioLines({
             categories: SCENARIOS.categories,
             forecastStart: SCENARIOS.forecastStart,
             valueFmt: "${:,.0f}",
-            yLim: [45, 205],
             endLabels: "nameAndValue",
             legendLoc: "none",
             series: [
@@ -709,7 +832,7 @@ const spec = c.document({
     dark: darkTheme,
   },
   defaultTheme: "light",
-  pages: [coverPage, thesisPage, chartsPage, valuationPage],
+  pages: [coverPage, thesisPage, chartsPage, bridgeRangePage, valuationPage],
 });
 
 const doc: BuiltDocument = builtDocument({

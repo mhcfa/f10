@@ -8,25 +8,50 @@ import {
   F10Error,
   FontSet,
   appendFallbackFonts,
+  barSeries,
   box,
+  bridgeDelta,
+  bridgeTotal,
+  bubble,
+  bubbleSeries,
   callout,
+  categoryBand,
   chart,
   document,
   exhibit,
   extendTheme,
   flex,
+  footballField,
+  footballFieldRange,
   grid,
   gridItem,
+  groupedBars,
+  groupedHorizontalBars,
+  growthArrow,
+  horizontalBars,
   isF10Error,
+  lineOverlay,
   lineSeries,
   multiScenarioLines,
   page,
   pageSize,
+  pointMarker,
   referenceLine,
+  scatter,
+  scatterSeries,
   stack,
+  stackedTimelineBars,
   text,
   theme,
   timelineBars,
+  valueBand,
+  varianceBridge,
+  xBand,
+  xReferenceLine,
+  xyCallout,
+  xyPointMarker,
+  yBand,
+  yReferenceLine,
 } from "../src/index.js";
 import type { ChartThemeSpec, ErrorCode, ThemeSpec } from "../src/index.js";
 import { compile, initNode, withFallbackFonts } from "../src/node/index.js";
@@ -78,6 +103,9 @@ function makeLightChartTheme(): ChartThemeSpec {
     series: ["accent", "#0F766E", "#D97706", "#7C3AED"],
     actualColor: "accent",
     forecastColor: "#93C5FD",
+    positiveColor: "#166534",
+    negativeColor: "#991B1B",
+    mutedBarColor: "#A1A1A1",
     axisColor: "ink",
     gridColor: "border",
     labelColor: "ink",
@@ -749,5 +777,2026 @@ describe("Scenario 7: Chart error/diagnostic lifecycle & debug X-ray PDF", () =>
     const unboundedDebug2 = unboundedCompiled.emitDebugPdf();
     expect(pdfHeaderOf(unboundedDebug1)).toBe(PDF_HEADER);
     expect(Buffer.compare(Buffer.from(unboundedDebug1), Buffer.from(unboundedDebug2))).toBe(0);
+  });
+});
+
+describe("Scenario 9: stackedTimelineBars WASM E2E, f64 boundary, unknown keys, and determinism", () => {
+  it("compiles stackedTimelineBars (diverging, forecastStart, marks, f64 > f32::MAX, CJK) deterministically via Node WASM", () => {
+    const light = makeLightTheme();
+    using cjkFonts = FontSet.withBundledLatin();
+    cjkFonts.register(cjkFontBytes);
+    const lightCjk = appendFallbackFonts(light, { sans: [DEFAULT_SYNTHETIC_CJK_FAMILY] });
+
+    const doc = document({
+      metadata: { title: "Stacked Bars WASM E2E" },
+      defaultPageSize: pageSize("16:9"),
+      themes: { light: lightCjk },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "mix", fill: "canvas" },
+          box(
+            { padding: 24 },
+            chart(
+              stackedTimelineBars({
+                categories: ["FY22", "FY23", "FY24E", "FY25E"],
+                series: [
+                  barSeries("Core", [40, 50, 60, 75], { color: "accent" }),
+                  false,
+                  null,
+                  barSeries("Cloud", [20, 30, 45, 60]),
+                  barSeries("Rebates", [-5, -0, 0, -10]),
+                ],
+                forecastStart: 2,
+                axisLabel: "Revenue ($M)",
+                valueFmt: "${:.0f}M",
+                yLim: [-20, 160],
+                marks: [
+                  undefined,
+                  referenceLine(120, { label: "Plan", lineStyle: "dashed" }),
+                  callout({ categoryIndex: 3, value: 135, text: "Peak" }),
+                ],
+              }),
+              { label: "rev-mix" },
+            ),
+          ),
+        ),
+        page(
+          { id: "f64-scale", fill: "canvas" },
+          box(
+            { padding: 24 },
+            chart(
+              stackedTimelineBars({
+                categories: ["中文", "测试"],
+                series: [barSeries("中文", [1e45, 2e45]), barSeries("测试", [5e44, 1e45])],
+                yLim: [0, 4e45],
+                showTotals: false,
+              }),
+              { label: "huge-mix" },
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using compiledA = compile(doc, { fonts: cjkFonts });
+    using compiledB = compile(doc, { fonts: cjkFonts });
+    expect(compiledA.diagnostics()).toEqual([]);
+    expect(compiledA.summary().canEmitPdf).toBe(true);
+
+    const md = compiledA.toMarkdown("layout");
+    expect(md).toContain("(`rev-mix`)");
+    expect(md).toContain("(`huge-mix`)");
+    expect(md.match(/\| stackedTimelineBars \| plotBox:/g)?.length).toBe(2);
+
+    const pdfA = compiledA.emitPdf();
+    const pdfB = compiledB.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(pdfA), Buffer.from(pdfB))).toBe(0);
+
+    const dbgA = compiledA.emitDebugPdf();
+    const dbgB = compiledB.emitDebugPdf();
+    expect(pdfHeaderOf(dbgA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(dbgA), Buffer.from(dbgB))).toBe(0);
+  });
+
+  it("passes unknown own keys through serializeDocumentSpec to Rust deny_unknown_fields and surfaces Pass 1 astPaths", () => {
+    const light = makeLightTheme();
+
+    const unknownSpecDoc = {
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "stackedTimelineBars",
+              categories: ["Q1"],
+              series: [{ name: "A", values: [10] }],
+              showValues: true,
+            },
+          },
+        },
+      ],
+    };
+    expectF10Error(() => Reflect.apply(compile, undefined, [unknownSpecDoc]), "INVALID_JSON");
+
+    const unknownSeriesDoc = {
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "stackedTimelineBars",
+              categories: ["Q1"],
+              series: [{ name: "A", values: [10], unknownKey: 1 }],
+            },
+          },
+        },
+      ],
+    };
+    expectF10Error(() => Reflect.apply(compile, undefined, [unknownSeriesDoc]), "INVALID_JSON");
+
+    const overflowDoc = document({
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "ov" },
+          chart(
+            stackedTimelineBars({
+              categories: ["Q1", "Q2"],
+              series: [barSeries("A", [10, 1e308]), barSeries("B", [10, 1e308])],
+            }),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(
+      () => compile(overflowDoc),
+      "INVALID_CHART",
+      "pages[0].root.spec.series[1].values[1]",
+    );
+  });
+});
+
+describe("Scenario 10: groupedBars WASM E2E, light/dark themes, f64 boundary, unknown keys, and determinism", () => {
+  it("compiles groupedBars across light and dark themes (mixed-sign, marks, f64 > f32::MAX, CJK) deterministically via Node WASM", () => {
+    const light = makeLightTheme();
+    using cjkFonts = FontSet.withBundledLatin();
+    cjkFonts.register(cjkFontBytes);
+    const lightCjk = appendFallbackFonts(light, { sans: [DEFAULT_SYNTHETIC_CJK_FAMILY] });
+    const darkCjk = extendTheme(lightCjk, {
+      colors: {
+        canvas: "#0f172a",
+        ink: "#f8fafc",
+        accent: "#38bdf8",
+      },
+      chart: {
+        series: ["#38bdf8", "#34d399", "#fbbf24"],
+        labelColor: "ink",
+        markerHaloColor: "canvas",
+        calloutFill: "canvas",
+        legendCardFill: "#1e293b",
+      },
+    });
+
+    const doc = document({
+      metadata: { title: "Grouped Bars WASM E2E" },
+      defaultPageSize: pageSize("16:9"),
+      themes: { light: lightCjk, dark: darkCjk },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "light-cluster", fill: "canvas" },
+          box(
+            { padding: 24 },
+            chart(
+              groupedBars({
+                categories: ["North", "South", "EMEA", "APAC"],
+                series: [
+                  barSeries("FY23", [40, 50, 62, 35], { color: "accent" }),
+                  false,
+                  null,
+                  barSeries("FY24", [48, -12, 78, 0]),
+                  barSeries("FY25", [55, 22, -0, 46]),
+                ],
+                axisLabel: "Revenue ($M)",
+                valueFmt: "${:.0f}M",
+                yLim: [-25, 95],
+                marks: [
+                  undefined,
+                  referenceLine(70, { label: "Plan", lineStyle: "dashed" }),
+                  callout({ categoryIndex: 2, value: 78, text: "Peak" }),
+                ],
+              }),
+              { label: "rev-cluster" },
+            ),
+          ),
+        ),
+        page(
+          { id: "dark-f64", theme: "dark", fill: "canvas" },
+          box(
+            { padding: 24 },
+            chart(
+              groupedBars({
+                categories: ["中文", "测试"],
+                series: [barSeries("中文", [1e100, 2e100]), barSeries("测试", [1e100, 1.5e100])],
+                yLim: [0, 3e100],
+                showValues: false,
+                marks: [referenceLine(1.5e100)],
+              }),
+              { label: "huge-cluster" },
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using compiledA = compile(doc, { fonts: cjkFonts });
+    using compiledB = compile(doc, { fonts: cjkFonts });
+    expect(compiledA.diagnostics()).toEqual([]);
+    expect(compiledA.summary().canEmitPdf).toBe(true);
+
+    const md = compiledA.toMarkdown("layout");
+    expect(md).toContain("(`rev-cluster`)");
+    expect(md).toContain("(`huge-cluster`)");
+    expect(md.match(/\| groupedBars \| plotBox:/g)?.length).toBe(2);
+
+    const pdfA = compiledA.emitPdf();
+    const pdfB = compiledB.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(pdfA), Buffer.from(pdfB))).toBe(0);
+
+    const dbgA = compiledA.emitDebugPdf();
+    const dbgB = compiledB.emitDebugPdf();
+    expect(pdfHeaderOf(dbgA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(dbgA), Buffer.from(dbgB))).toBe(0);
+  });
+
+  it("passes unknown own keys through serializeDocumentSpec to Rust deny_unknown_fields and surfaces Pass 1 astPaths", () => {
+    const light = makeLightTheme();
+
+    for (const extra of [{ forecastStart: 0 }, { showTotals: true }, { groups: [] }]) {
+      const unknownSpecDoc = {
+        defaultPageSize: { width: 480, height: 280 },
+        themes: { light },
+        defaultTheme: "light",
+        pages: [
+          {
+            type: "page",
+            root: {
+              type: "chart",
+              spec: {
+                type: "groupedBars",
+                categories: ["Q1"],
+                series: [{ name: "A", values: [10] }],
+                ...extra,
+              },
+            },
+          },
+        ],
+      };
+      expectF10Error(() => Reflect.apply(compile, undefined, [unknownSpecDoc]), "INVALID_JSON");
+    }
+
+    // Two series holding 1e308 at same category pass Pass 1 (no cumulative stacking sum overflow).
+    // Wide page accommodates 309-digit unformatted fixed tick labels without CHART_TOO_SMALL.
+    const noStackOverflowDoc = document({
+      defaultPageSize: { width: 2400, height: 280 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "ok" },
+          chart(
+            groupedBars({
+              categories: ["Q1"],
+              series: [barSeries("A", [1e308]), barSeries("B", [1e308])],
+              yLim: [0, 1.5e308],
+              showValues: false,
+            }),
+          ),
+        ),
+      ],
+    });
+    using compiledOk = compile(noStackOverflowDoc);
+    expect(compiledOk.diagnostics()).toEqual([]);
+    expect(compiledOk.summary().canEmitPdf).toBe(true);
+
+    // Per-element valueFmt overflow surfaces exact series[s].values[v] astPath.
+    const fmtOverflowDoc = document({
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "fmt-ov" },
+          chart(
+            groupedBars({
+              categories: ["Q1", "Q2"],
+              series: [barSeries("A", [1, 2]), barSeries("B", [3, 1e307])],
+              valueFmt: "{:.0%}",
+              yLim: [0, 100],
+            }),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(
+      () => compile(fmtOverflowDoc),
+      "INVALID_CHART",
+      "pages[0].root.spec.series[1].values[1]",
+    );
+  });
+});
+
+describe("C02 Scenario 9: varianceBridge WASM E2E, scoped light/dark themes, f64 boundary, unknown keys, and determinism", () => {
+  it("compiles varianceBridge (nominal, opt-in legend, scoped dark theme, f64 > f32::MAX, marks) deterministically via Node WASM", () => {
+    const light = makeLightTheme();
+    const dark = makeDarkTheme(light);
+
+    const doc = document({
+      metadata: { title: "Variance Bridge WASM E2E" },
+      defaultPageSize: pageSize("16:9"),
+      themes: { light, dark },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "ebitda-bridge", fill: "canvas" },
+          box(
+            { padding: 20 },
+            chart(
+              varianceBridge({
+                steps: [
+                  bridgeTotal("FY25", 100),
+                  false,
+                  bridgeDelta("Vol", 30),
+                  null,
+                  bridgeDelta("Mix", -12),
+                  undefined,
+                  bridgeDelta("Flat", -0),
+                  bridgeTotal("FY26", 118),
+                ],
+                axisLabel: "EBITDA ($M)",
+                valueFmt: "${:,.0f}M",
+                legendLoc: "top",
+                marks: [
+                  referenceLine(115, { label: "Plan", lineStyle: "dashed" }),
+                  callout({ categoryIndex: 1, value: 130, text: "Peak" }),
+                ],
+              }),
+              { label: "vb-light" },
+            ),
+          ),
+        ),
+        page(
+          { id: "dark-f64-bridge", fill: "canvas" },
+          box(
+            { theme: "dark", fill: "canvas", padding: 20 },
+            chart(
+              varianceBridge({
+                steps: [
+                  bridgeTotal("Start", 1e100),
+                  bridgeDelta("Gain", 5e99),
+                  bridgeTotal("End", 1.5e100),
+                ],
+                yLim: [0, 2e100],
+                showValues: false,
+                marks: [],
+              }),
+              { label: "vb-dark-f64" },
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using compiledA = compile(doc);
+    using compiledB = compile(doc);
+    expect(compiledA.diagnostics()).toEqual([]);
+    expect(compiledA.summary().canEmitPdf).toBe(true);
+
+    const md = compiledA.toMarkdown("layout");
+    expect(md).toContain("(`vb-light`)");
+    expect(md).toContain("(`vb-dark-f64`)");
+    expect(md.match(/\| varianceBridge \| plotBox: /g)?.length).toBe(2);
+
+    const pdfA = compiledA.emitPdf();
+    const pdfB = compiledB.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(pdfA), Buffer.from(pdfB))).toBe(0);
+  });
+
+  it("rejects unknown keys via Rust deny_unknown_fields and surfaces Pass 1 astPaths for varianceBridge", () => {
+    const light = makeLightTheme();
+    const unknownDoc = {
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "varianceBridge",
+              steps: [{ label: "A", kind: "total", value: 10, color: "ink" }],
+            },
+          },
+        },
+      ],
+    };
+    expectF10Error(() => Reflect.apply(compile, undefined, [unknownDoc]), "INVALID_JSON");
+
+    const overflowDoc = document({
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "ov" },
+          chart(
+            varianceBridge({
+              steps: [bridgeTotal("A", 1e308), bridgeDelta("B", 1e308)],
+            }),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(
+      () => compile(overflowDoc),
+      "INVALID_CHART",
+      "pages[0].root.spec.steps[1].value",
+    );
+
+    const badThemeSlotDoc = {
+      defaultPageSize: { width: 480, height: 280 },
+      themes: {
+        light: {
+          ...light,
+          chart: {
+            ...light.chart,
+            mutedBarColor: "noSuchToken",
+          },
+        },
+      },
+      defaultTheme: "light",
+      pages: [page({ id: "t" }, chart(varianceBridge({ steps: [bridgeTotal("A", 10)] })))],
+    };
+    expectF10Error(
+      () => Reflect.apply(compile, undefined, [badThemeSlotDoc]),
+      "UNKNOWN_COLOR_TOKEN",
+      'themes["light"].chart.mutedBarColor',
+    );
+
+    // Raw chart() rejects sparse array holes with exact astPath.
+    const sparseSteps: unknown[] = [];
+    sparseSteps[1] = bridgeTotal("B", 20);
+    expectF10Error(
+      () => Reflect.apply(chart, undefined, [{ type: "varianceBridge", steps: sparseSteps }]),
+      "INVALID_VALUE",
+      "spec.steps[0]",
+    );
+  });
+});
+
+describe("C03 Scenario 10: horizontalBars & groupedHorizontalBars WASM E2E, f64 boundary, unknown keys, and determinism", () => {
+  it("compiles horizontalBars and groupedHorizontalBars (light/dark, highlightIndex, vertical referenceLine, callout, xLim tuple/object, f64 > f32::MAX, CJK) deterministically via Node WASM", () => {
+    const light = makeLightTheme();
+    using cjkFonts = FontSet.withBundledLatin();
+    cjkFonts.register(cjkFontBytes);
+    const lightCjk = appendFallbackFonts(light, { sans: [DEFAULT_SYNTHETIC_CJK_FAMILY] });
+    const darkCjk = makeDarkTheme(lightCjk);
+
+    const doc = document({
+      metadata: { title: "C03 Horizontal Bars WASM E2E" },
+      defaultPageSize: pageSize("16:9"),
+      themes: { light: lightCjk, dark: darkCjk },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "hb-light", fill: "canvas" },
+          box(
+            { padding: 24 },
+            chart(
+              horizontalBars({
+                categories: ["Alpha", "Beta", "Gamma", "Delta"],
+                values: [-25, 100, 62, -0],
+                highlightIndex: 1,
+                barLabel: "Peers",
+                highlightLabel: "Focus",
+                axisLabel: "Net Growth ($M)",
+                valueFmt: "${:,.0f}M",
+                marks: [
+                  false,
+                  referenceLine(50, { label: "Median", lineStyle: "dashed" }),
+                  null,
+                  callout({ categoryIndex: 2, value: 62, text: "Watch" }),
+                ],
+              }),
+              { label: "hb-main" },
+            ),
+          ),
+        ),
+        page(
+          { id: "ghb-dark", theme: "dark", fill: "canvas" },
+          box(
+            { padding: 24 },
+            chart(
+              groupedHorizontalBars({
+                categories: ["中文", "测试"],
+                series: [
+                  barSeries("FY25", [40, 65], { color: "accent" }),
+                  undefined,
+                  barSeries("FY26", [55, 120]),
+                ],
+                valueFmt: "{:.0f}",
+                xLim: [0, 100],
+                marks: [referenceLine(80, { label: "Cap" })],
+              }),
+              { label: "ghb-cjk-clip" },
+            ),
+          ),
+        ),
+        page(
+          { id: "hb-f64", fill: "canvas" },
+          box(
+            { padding: 24 },
+            chart(
+              horizontalBars({
+                categories: ["Huge A", "Huge B"],
+                values: [1e100, 1.5e100],
+                xLim: { min: 0, max: 2e100 },
+                showValues: false,
+                marks: [],
+              }),
+              { label: "hb-huge" },
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using compiledA = compile(doc, { fonts: cjkFonts });
+    using compiledB = compile(doc, { fonts: cjkFonts });
+    expect(compiledA.diagnostics()).toEqual([]);
+    expect(compiledA.summary().canEmitPdf).toBe(true);
+
+    const md = compiledA.toMarkdown("layout");
+    expect(md).toContain("(`hb-main`)");
+    expect(md).toContain("| horizontalBars | plotBox: ");
+    expect(md).toContain("(`ghb-cjk-clip`)");
+    expect(md).toMatch(/\| groupedHorizontalBars \| plotBox: .*\| clipped/);
+
+    const pdfA = compiledA.emitPdf();
+    const pdfB = compiledB.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(pdfA), Buffer.from(pdfB))).toBe(0);
+
+    const dbgA = compiledA.emitDebugPdf();
+    const dbgB = compiledB.emitDebugPdf();
+    expect(pdfHeaderOf(dbgA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(dbgA), Buffer.from(dbgB))).toBe(0);
+  });
+
+  it("rejects unknown yLim/forecastStart via Rust deny_unknown_fields and surfaces Pass 1 astPaths for horizontal presets", () => {
+    const light = makeLightTheme();
+
+    for (const badSpec of [
+      { type: "horizontalBars", categories: ["A"], values: [10], yLim: { min: 0, max: 20 } },
+      { type: "horizontalBars", categories: ["A"], values: [10], forecastStart: 0 },
+      {
+        type: "groupedHorizontalBars",
+        categories: ["A"],
+        series: [{ name: "S", values: [10] }],
+        yLim: { min: 0, max: 20 },
+      },
+    ]) {
+      const badDoc = {
+        defaultPageSize: { width: 480, height: 280 },
+        themes: { light },
+        defaultTheme: "light",
+        pages: [{ type: "page", root: { type: "chart", spec: badSpec } }],
+      };
+      expectF10Error(() => Reflect.apply(compile, undefined, [badDoc]), "INVALID_JSON");
+    }
+
+    const oobHighlight = document({
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "oob" },
+          chart(horizontalBars({ categories: ["A", "B"], values: [10, 20], highlightIndex: 2 })),
+        ),
+      ],
+    });
+    expectF10Error(
+      () => compile(oobHighlight),
+      "INVALID_CHART",
+      "pages[0].root.spec.highlightIndex",
+    );
+
+    const badXLim = document({
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "xlim" },
+          chart(
+            groupedHorizontalBars({
+              categories: ["A"],
+              series: [barSeries("S", [10])],
+              xLim: [50, 10],
+            }),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(() => compile(badXLim), "INVALID_CHART", "pages[0].root.spec.xLim");
+  });
+});
+
+describe("C04 Scenario 9: footballField WASM E2E, f64 boundary, unknown keys, and determinism", () => {
+  it("compiles footballField (light/dark, midpoints, point range, referenceLine avoidance, CJK, f64 > f32::MAX) deterministically via Node WASM", () => {
+    const light = makeLightTheme();
+    using cjkFonts = FontSet.withBundledLatin();
+    cjkFonts.register(cjkFontBytes);
+    const lightCjk = appendFallbackFonts(light, { sans: [DEFAULT_SYNTHETIC_CJK_FAMILY] });
+    const darkCjk = makeDarkTheme(lightCjk);
+
+    const doc = document({
+      metadata: { title: "C04 Football Field WASM E2E" },
+      defaultPageSize: pageSize("16:9"),
+      themes: { light: lightCjk, dark: darkCjk },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "ff-light", fill: "canvas" },
+          box(
+            { padding: 24 },
+            chart(
+              footballField({
+                ranges: [
+                  footballFieldRange("DCF (Perpetuity)", 110, 168, {
+                    midpoint: 138,
+                    color: "#00356b",
+                  }),
+                  false,
+                  null,
+                  footballFieldRange("Trading Comps", 102, 148, {
+                    midpoint: 124,
+                    color: "#9dc3e6",
+                  }),
+                  undefined,
+                  footballFieldRange("52-Week Spot", 128, 128),
+                ],
+                rangeLabel: "Valuation Range",
+                midpointLabel: "Midpoint",
+                axisLabel: "Implied Share Price ($)",
+                valueFmt: "${:,.0f}",
+                marks: [
+                  false,
+                  referenceLine(108, { label: "Current $108", lineStyle: "dashed" }),
+                  callout({ categoryIndex: 0, value: 168, text: "Upside" }),
+                ],
+              }),
+              { label: "ff-main" },
+            ),
+          ),
+        ),
+        page(
+          { id: "ff-dark-cjk", theme: "dark", fill: "canvas" },
+          box(
+            { padding: 24 },
+            chart(
+              footballField({
+                ranges: [
+                  footballFieldRange("中文", 80, 165, { midpoint: 120, color: "#6ba8e5" }),
+                  footballFieldRange("测试", 100, 195, { color: "#404040" }),
+                ],
+                rangeLabel: "中文",
+                midpointLabel: "测试",
+                valueFmt: "{:.0f}",
+                xLim: [90, 175],
+              }),
+              { label: "ff-cjk-clip" },
+            ),
+          ),
+        ),
+        page(
+          { id: "ff-f64", fill: "canvas" },
+          box(
+            { padding: 24 },
+            chart(
+              footballField({
+                ranges: [
+                  footballFieldRange("Huge", 1e100, 2e100, { midpoint: 1.5e100 }),
+                  footballFieldRange("Point", -0, -0),
+                ],
+                xLim: { min: 0, max: 2.5e100 },
+                domainMode: "zeroAnchored",
+                showValues: false,
+                marks: [],
+              }),
+              { label: "ff-huge" },
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using compiledA = compile(doc, { fonts: cjkFonts });
+    using compiledB = compile(doc, { fonts: cjkFonts });
+    expect(compiledA.diagnostics()).toEqual([]);
+    expect(compiledA.summary().canEmitPdf).toBe(true);
+
+    const md = compiledA.toMarkdown("layout");
+    expect(md).toContain("(`ff-main`)");
+    expect(md).toContain("| footballField | plotBox: ");
+    expect(md).toContain("(`ff-cjk-clip`)");
+    expect(md).toMatch(/\| footballField \| plotBox: .*\| clipped/);
+
+    const pdfA = compiledA.emitPdf();
+    const pdfB = compiledB.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(pdfA), Buffer.from(pdfB))).toBe(0);
+
+    const dbgA = compiledA.emitDebugPdf();
+    const dbgB = compiledB.emitDebugPdf();
+    expect(pdfHeaderOf(dbgA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(dbgA), Buffer.from(dbgB))).toBe(0);
+  });
+
+  it("rejects unknown keys via Rust deny_unknown_fields and surfaces Pass 1 astPaths for footballField", () => {
+    const light = makeLightTheme();
+
+    for (const badSpec of [
+      {
+        type: "footballField",
+        ranges: [{ label: "A", low: 10, high: 20 }],
+        yLim: { min: 0, max: 30 },
+      },
+      { type: "footballField", ranges: [{ label: "A", low: 10, high: 20 }], forecastStart: 0 },
+      { type: "footballField", ranges: [{ label: "A", low: 10, high: 20 }], categories: ["A"] },
+      { type: "footballField", ranges: [{ label: "A", low: 10, high: 20, extra: true }] },
+    ]) {
+      const badDoc = {
+        defaultPageSize: { width: 480, height: 280 },
+        themes: { light },
+        defaultTheme: "light",
+        pages: [{ type: "page", root: { type: "chart", spec: badSpec } }],
+      };
+      expectF10Error(() => Reflect.apply(compile, undefined, [badDoc]), "INVALID_JSON");
+    }
+
+    const flipped = document({
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page({ id: "flip" }, chart(footballField({ ranges: [footballFieldRange("A", 30, 10)] }))),
+      ],
+    });
+    expectF10Error(() => compile(flipped), "INVALID_CHART", "pages[0].root.spec.ranges[0]");
+
+    const badMid = document({
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "mid" },
+          chart(footballField({ ranges: [footballFieldRange("A", 10, 20, { midpoint: 25 })] })),
+        ),
+      ],
+    });
+    expectF10Error(() => compile(badMid), "INVALID_CHART", "pages[0].root.spec.ranges[0].midpoint");
+
+    const badCallout = document({
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "co" },
+          chart(
+            footballField({
+              ranges: [footballFieldRange("A", 10, 20)],
+              marks: [callout({ categoryIndex: 1, value: 15, text: "OOB" })],
+            }),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(
+      () => compile(badCallout),
+      "INVALID_CHART",
+      "pages[0].root.spec.marks[0].categoryIndex",
+    );
+  });
+});
+
+describe("C05 Scenario 9: band, pointMarker & mark legends WASM E2E, diagnostics, and determinism", () => {
+  it("compiles valueBand, categoryBand, pointMarker, and mark legends in light & dark themes with bit-identical PDF and debug PDF bytes", () => {
+    const light = makeLightTheme();
+    const dark = makeDarkTheme(light);
+
+    const doc = document({
+      metadata: { title: "C05 Marks & Mark Legends E2E" },
+      defaultPageSize: pageSize("16:9"),
+      themes: { light, dark },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "tb-light", fill: "canvas" },
+          box(
+            { padding: 24 },
+            chart(
+              timelineBars({
+                categories: ["Q1", "Q2", "Q3", "Q4"],
+                values: [42, 68, 57, 84],
+                showValues: false,
+                marks: [
+                  valueBand(50, 75, {
+                    label: "Target Zone",
+                    labelPlacement: "legend",
+                    color: "accent",
+                    opacity: 0.16,
+                    edgeStyle: "dashed",
+                  }),
+                  categoryBand(2, 3, {
+                    label: "2H Window",
+                    labelPlacement: "legend",
+                    color: "#10b981",
+                    opacity: 0.12,
+                  }),
+                  referenceLine(62, {
+                    label: "Plan",
+                    labelPlacement: "legend",
+                    lineStyle: "dotted",
+                  }),
+                  pointMarker({
+                    categoryIndex: 3,
+                    value: 92,
+                    shape: "diamond",
+                    label: "Guidance",
+                    labelPlacement: "legend",
+                    color: "accent",
+                  }),
+                ],
+              }),
+              { label: "c05-tb-light" },
+            ),
+          ),
+        ),
+        page(
+          { id: "ff-dark-clipped", theme: "dark", fill: "canvas" },
+          box(
+            { padding: 24 },
+            chart(
+              footballField({
+                ranges: [
+                  footballFieldRange("DCF", 110, 160, { midpoint: 135 }),
+                  footballFieldRange("Comps", 105, 145, { midpoint: 125 }),
+                ],
+                xLim: [90, 180],
+                showValues: false,
+                marks: [
+                  valueBand(-1e308, 1e308, {
+                    label: "Extreme Clamped Band",
+                    labelPlacement: "legend",
+                    color: "#38bdf880",
+                    opacity: 0.2,
+                    edgeStyle: "solid",
+                  }),
+                  categoryBand(0, 0, { color: "accent", opacity: 0.15 }),
+                  pointMarker({
+                    categoryIndex: 1,
+                    value: 130,
+                    shape: "triangleUp",
+                    label: "Spot",
+                    labelPlacement: "inline",
+                  }),
+                ],
+              }),
+              { label: "c05-ff-dark" },
+            ),
+          ),
+        ),
+        page(
+          { id: "suppress-defaults", fill: "canvas" },
+          box(
+            { padding: 24 },
+            stack({ gap: 16 }, [
+              flex(
+                1,
+                chart(
+                  multiScenarioLines({
+                    categories: ["Y1", "Y2", "Y3"],
+                    series: [
+                      lineSeries("Bull", [100, 120, 145]),
+                      lineSeries("Base", [100, 112, 128]),
+                    ],
+                    marks: [
+                      referenceLine(130, {
+                        label: "Hurdle",
+                        labelPlacement: "legend",
+                      }),
+                    ],
+                  }),
+                  { label: "c05-msl" },
+                ),
+              ),
+              flex(
+                1,
+                chart(
+                  varianceBridge({
+                    steps: [
+                      bridgeTotal("Start", 100),
+                      bridgeDelta("Growth", 25),
+                      bridgeTotal("End", 125),
+                    ],
+                    showValues: false,
+                    marks: [
+                      pointMarker({
+                        categoryIndex: 2,
+                        value: 132,
+                        shape: "square",
+                        label: "Budget",
+                        labelPlacement: "legend",
+                      }),
+                    ],
+                  }),
+                  { label: "c05-vb" },
+                ),
+              ),
+            ]),
+          ),
+        ),
+      ],
+    });
+
+    using compiledA = compile(doc);
+    using compiledB = compile(doc);
+    expect(compiledA.diagnostics()).toEqual([]);
+    expect(compiledA.summary().canEmitPdf).toBe(true);
+
+    const md = compiledA.toMarkdown("layout");
+    expect(md).toContain("(`c05-tb-light`)");
+    expect(md).toContain("(`c05-ff-dark`)");
+    expect(md).toMatch(/\| footballField \| plotBox: .*\| clipped/);
+    expect(md).toContain("(`c05-msl`)");
+    expect(md).toContain("(`c05-vb`)");
+
+    const pdfA = compiledA.emitPdf();
+    const pdfB = compiledB.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(pdfA), Buffer.from(pdfB))).toBe(0);
+
+    const dbgA = compiledA.emitDebugPdf();
+    const dbgB = compiledB.emitDebugPdf();
+    expect(pdfHeaderOf(dbgA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(dbgA), Buffer.from(dbgB))).toBe(0);
+  });
+
+  it("surfaces Pass 1 errors (deny_unknown_fields, snake_case, labelPlacement, slot_field, opacity, overflow) and Pass 3 diagnostics via WASM", () => {
+    const light = makeLightTheme();
+
+    // Rust deny_unknown_fields + snake_case BandSpanSpec::Category rejection -> INVALID_JSON.
+    for (const badMark of [
+      { type: "band", span: { type: "category", start_index: 0, end_index: 0 } },
+      { type: "band", span: { type: "value", start: 0, end: 1, extra: true } },
+      { type: "band", span: { type: "value", start: 0, end: 1 }, extra: 1 },
+      { type: "pointMarker", categoryIndex: 0, value: 1, extra: 1 },
+      { type: "referenceLine", value: 1, label_placement: "legend" },
+    ]) {
+      const badDoc = {
+        defaultPageSize: { width: 480, height: 280 },
+        themes: { light },
+        defaultTheme: "light",
+        pages: [
+          {
+            type: "page",
+            root: {
+              type: "chart",
+              spec: { type: "timelineBars", categories: ["A"], values: [10], marks: [badMark] },
+            },
+          },
+        ],
+      };
+      expectF10Error(() => Reflect.apply(compile, undefined, [badDoc]), "INVALID_JSON");
+    }
+
+    // labelPlacement without label -> INVALID_CHART at marks[0].labelPlacement.
+    expectF10Error(
+      () =>
+        compile(
+          document({
+            defaultPageSize: { width: 480, height: 280 },
+            themes: { light },
+            defaultTheme: "light",
+            pages: [
+              page(
+                { id: "lp" },
+                chart(
+                  timelineBars({
+                    categories: ["A"],
+                    values: [10],
+                    marks: [valueBand(0, 5, { labelPlacement: "legend" })],
+                  }),
+                ),
+              ),
+            ],
+          }),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.marks[0].labelPlacement",
+    );
+
+    // slot_field attribution on varianceBridge (`steps`) and footballField (`ranges`).
+    const vbErr = expectF10Error(
+      () =>
+        compile(
+          document({
+            defaultPageSize: { width: 480, height: 280 },
+            themes: { light },
+            defaultTheme: "light",
+            pages: [
+              page(
+                { id: "vb-oob" },
+                chart(
+                  varianceBridge({
+                    steps: [bridgeTotal("A", 10)],
+                    marks: [categoryBand(0, 1)],
+                  }),
+                ),
+              ),
+            ],
+          }),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.marks[0].span.endIndex",
+    );
+    expect(vbErr.message).toContain("`steps` length");
+
+    const ffErr = expectF10Error(
+      () =>
+        compile(
+          document({
+            defaultPageSize: { width: 480, height: 280 },
+            themes: { light },
+            defaultTheme: "light",
+            pages: [
+              page(
+                { id: "ff-oob" },
+                chart(
+                  footballField({
+                    ranges: [footballFieldRange("A", 10, 20)],
+                    marks: [pointMarker({ categoryIndex: 1, value: 15 })],
+                  }),
+                ),
+              ),
+            ],
+          }),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.marks[0].categoryIndex",
+    );
+    expect(ffErr.message).toContain("`ranges` length");
+
+    // opacity out of 0..=1 -> INVALID_VALUE at marks[0].opacity.
+    expectF10Error(
+      () =>
+        compile(
+          document({
+            defaultPageSize: { width: 480, height: 280 },
+            themes: { light },
+            defaultTheme: "light",
+            pages: [
+              page(
+                { id: "op" },
+                chart(
+                  timelineBars({
+                    categories: ["A"],
+                    values: [10],
+                    marks: [valueBand(0, 5, { opacity: 1.5 })],
+                  }),
+                ),
+              ),
+            ],
+          }),
+        ),
+      "INVALID_VALUE",
+      "pages[0].root.spec.marks[0].opacity",
+    );
+
+    // Extreme auto-domain overflow attributed to marks.
+    expectF10Error(
+      () =>
+        compile(
+          document({
+            defaultPageSize: { width: 480, height: 280 },
+            themes: { light },
+            defaultTheme: "light",
+            pages: [
+              page(
+                { id: "ovf" },
+                chart(
+                  timelineBars({
+                    categories: ["A"],
+                    values: [10],
+                    marks: [valueBand(-1e308, 1e308)],
+                  }),
+                ),
+              ),
+            ],
+          }),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.marks",
+    );
+
+    // Pass 3: MISSING_GLYPH parity on legend mark label under CHART_TOO_SMALL.
+    using tinyCompiled = compile(
+      document({
+        defaultPageSize: { width: 60, height: 40 },
+        themes: { light },
+        defaultTheme: "light",
+        pages: [
+          page(
+            { id: "tiny" },
+            chart(
+              timelineBars({
+                categories: ["A"],
+                values: [10],
+                showValues: false,
+                marks: [valueBand(0, 5, { label: "测", labelPlacement: "legend" })],
+              }),
+            ),
+          ),
+        ],
+      }),
+    );
+    const codes = tinyCompiled.diagnostics().map((d) => d.code);
+    expect(codes).toContain("CHART_TOO_SMALL");
+    expect(codes).toContain("MISSING_GLYPH");
+
+    // Pass 3: CHART_LABEL_COLLISION from colliding inline band labels blocks emitPdf().
+    using colCompiled = compile(
+      document({
+        defaultPageSize: { width: 210, height: 120 },
+        themes: { light },
+        defaultTheme: "light",
+        pages: [
+          page(
+            { id: "col" },
+            chart(
+              timelineBars({
+                categories: ["A"],
+                values: [10],
+                yLim: [0, 100],
+                showValues: false,
+                marks: [0, 1, 2, 3, 4].map((i) =>
+                  valueBand(40, 42, { label: `Long Overlapping Label ${i}` }),
+                ),
+              }),
+            ),
+          ),
+        ],
+      }),
+    );
+    expect(colCompiled.diagnostics().map((d) => d.code)).toContain("CHART_LABEL_COLLISION");
+    expect(colCompiled.summary().canEmitPdf).toBe(false);
+    expectF10Error(() => colCompiled.emitPdf(), "EMIT_BLOCKED");
+  });
+
+  it("compiles chart quality polish fixtures cleanly via rebuilt WASM and rejects sparse holes in compile()", () => {
+    const light = makeLightTheme();
+    const doc = document({
+      defaultPageSize: { width: 600, height: 400 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "zero-bridge", fill: "canvas" },
+          chart(
+            varianceBridge({
+              steps: [bridgeTotal("Start", 100), bridgeDelta("Drop", -100), bridgeTotal("End", 0)],
+            }),
+          ),
+        ),
+        page(
+          { id: "pct-bars", size: { width: 240, height: 150 }, fill: "canvas" },
+          chart(
+            timelineBars({
+              categories: ["A", "B", "C"],
+              values: [-0.29, -0.14, 0],
+              valueFmt: "{:%}",
+            }),
+          ),
+        ),
+      ],
+    });
+    using compiled = compile(doc);
+    expect(compiled.diagnostics()).toEqual([]);
+    expect(compiled.summary().canEmitPdf).toBe(true);
+    expect(pdfHeaderOf(compiled.emitPdf())).toBe(PDF_HEADER);
+
+    const sparseValues: (number | null)[] = [];
+    sparseValues[0] = 1;
+    sparseValues[2] = 3;
+    const sparseDoc = {
+      defaultPageSize: { width: 400, height: 240 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "multiScenarioLines",
+              categories: ["Q1", "Q2", "Q3"],
+              series: [{ name: "Base", values: sparseValues }],
+            },
+          },
+        },
+      ],
+    };
+    expectF10Error(
+      () => Reflect.apply(compile, undefined, [sparseDoc]),
+      "INVALID_VALUE",
+      "pages[0].root.spec.series[0].values[1]",
+    );
+  });
+
+  it("compiles growthArrow across vertical/horizontal presets with f64 precision, deterministic PDF bytes, and Pass 1-3 error surfacing via WASM (C06 Scenario 12)", () => {
+    const light = makeLightTheme();
+    const doc = document({
+      metadata: { title: "C06 GrowthArrow WASM E2E" },
+      defaultPageSize: { width: 540, height: 300 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "vertical-bars", fill: "canvas" },
+          box(
+            { padding: 18 },
+            chart(
+              timelineBars({
+                categories: ["FY21", "FY22", "FY23", "FY24", "FY25"],
+                values: [100, 120, 145, 175, 210],
+                valueFmt: "${:.0f}M",
+                marks: [
+                  growthArrow({
+                    startIndex: -0,
+                    endIndex: 4,
+                    startValue: 100,
+                    endValue: 210,
+                    label: "+20.4% CAGR",
+                  }),
+                ],
+              }),
+              { label: "rev-growth" },
+            ),
+          ),
+        ),
+        page(
+          { id: "horizontal-reverse", fill: "canvas" },
+          box(
+            { padding: 18 },
+            chart(
+              horizontalBars({
+                categories: ["Alpha", "Beta", "Gamma"],
+                values: [90, 130, 180],
+                marks: [
+                  growthArrow({
+                    startIndex: 2,
+                    endIndex: 0,
+                    startValue: 180,
+                    endValue: 90,
+                    label: "-50%",
+                  }),
+                ],
+              }),
+              { label: "peer-gap" },
+            ),
+          ),
+        ),
+        page(
+          { id: "f64-scale", fill: "canvas" },
+          box(
+            { padding: 18 },
+            chart(
+              timelineBars({
+                categories: ["T0", "T1"],
+                values: [1e45, 2e45],
+                showValues: false,
+                marks: [
+                  growthArrow({
+                    startIndex: 0,
+                    endIndex: 1,
+                    startValue: 1e45,
+                    endValue: 2e45,
+                    label: "+100%",
+                  }),
+                ],
+              }),
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using compiledA = compile(doc);
+    using compiledB = compile(doc);
+    expect(compiledA.diagnostics()).toEqual([]);
+    expect(compiledA.summary().canEmitPdf).toBe(true);
+
+    const pdfA = compiledA.emitPdf();
+    const pdfB = compiledB.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(pdfA), Buffer.from(pdfB))).toBe(0);
+
+    // Unknown field rejected by Rust deny_unknown_fields -> INVALID_JSON.
+    const unknownKeyDoc = {
+      defaultPageSize: { width: 420, height: 240 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "timelineBars",
+              categories: ["A", "B"],
+              values: [10, 20],
+              marks: [
+                {
+                  type: "growthArrow",
+                  startIndex: 0,
+                  endIndex: 1,
+                  startValue: 10,
+                  endValue: 20,
+                  label: "+10",
+                  lineStyle: "dashed",
+                },
+              ],
+            },
+          },
+        },
+      ],
+    };
+    expectF10Error(() => Reflect.apply(compile, undefined, [unknownKeyDoc]), "INVALID_JSON");
+
+    // Pass 1 equal indices -> INVALID_CHART at `...marks[0]`.
+    const equalIdxDoc = document({
+      defaultPageSize: { width: 420, height: 240 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          {},
+          chart(
+            timelineBars({
+              categories: ["A", "B"],
+              values: [10, 20],
+              marks: [
+                growthArrow({
+                  startIndex: 1,
+                  endIndex: 1,
+                  startValue: 10,
+                  endValue: 20,
+                  label: "0%",
+                }),
+              ],
+            }),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(() => compile(equalIdxDoc), "INVALID_CHART", "pages[0].root.spec.marks[0]");
+
+    // Pass 1 unknown color token -> UNKNOWN_COLOR_TOKEN at `...marks[0].color`.
+    const badColorDoc = document({
+      defaultPageSize: { width: 420, height: 240 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          {},
+          chart(
+            timelineBars({
+              categories: ["A", "B"],
+              values: [10, 20],
+              marks: [
+                growthArrow({
+                  startIndex: 0,
+                  endIndex: 1,
+                  startValue: 10,
+                  endValue: 20,
+                  label: "+100%",
+                  color: "noSuchToken",
+                }),
+              ],
+            }),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(
+      () => compile(badColorDoc),
+      "UNKNOWN_COLOR_TOKEN",
+      "pages[0].root.spec.marks[0].color",
+    );
+
+    // Pass 3 MISSING_GLYPH surfaced cleanly and blocks strict emitPdf().
+    const mgDoc = document({
+      defaultPageSize: { width: 420, height: 240 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          {},
+          chart(
+            timelineBars({
+              categories: ["A", "B"],
+              values: [10, 20],
+              marks: [
+                growthArrow({
+                  startIndex: 0,
+                  endIndex: 1,
+                  startValue: 10,
+                  endValue: 20,
+                  label: "+\u4E2D",
+                }),
+              ],
+            }),
+          ),
+        ),
+      ],
+    });
+    using mgCompiled = compile(mgDoc);
+    expect(mgCompiled.diagnostics().some((d) => d.code === "MISSING_GLYPH")).toBe(true);
+    expectF10Error(() => mgCompiled.emitPdf(), "EMIT_BLOCKED");
+  });
+});
+
+describe("C07 Scenario 11: lineOverlay WASM E2E, secondary right axis, deterministic PDF, and Pass 1 errors", () => {
+  it("compiles vertical combo charts across light & dark themes deterministically via WASM and enforces Pass 1 rejections", () => {
+    const light = makeLightTheme();
+    const dark = makeDarkTheme(light);
+
+    const comboDoc = document({
+      metadata: { title: "C07 LineOverlay WASM E2E" },
+      defaultPageSize: pageSize("16:9"),
+      themes: { light, dark },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "light-combo", fill: "canvas" },
+          box(
+            { padding: 24 },
+            chart(
+              timelineBars({
+                categories: ["FY22", "FY23", "FY24E", "FY25E"],
+                values: [120, 145, 180, 215],
+                forecastStart: 2,
+                axisLabel: "Revenue ($M)",
+                valueFmt: "${:.0f}M",
+                showValues: false,
+                marks: [
+                  lineOverlay({
+                    values: [110, null, 172, 204],
+                    axis: { type: "primary" },
+                    label: "Prior Plan",
+                    color: "ink",
+                    lineStyle: "dashed",
+                  }),
+                  lineOverlay({
+                    values: [0.22, 0.25, 0.29, 0.32],
+                    axis: {
+                      type: "secondary",
+                      axisLabel: "EBITDA Margin (%)",
+                      valueFmt: "{:.0%}",
+                      yLim: [-0, 0.45],
+                    },
+                    label: "EBITDA Margin",
+                    color: "#b45309",
+                    showValues: true,
+                  }),
+                ],
+              }),
+              { label: "combo-light" },
+            ),
+          ),
+        ),
+        page(
+          { id: "dark-msl", theme: "dark", fill: "canvas" },
+          box(
+            { padding: 24 },
+            chart(
+              multiScenarioLines({
+                categories: ["Q1", "Q2", "Q3", "Q4"],
+                series: [lineSeries("Base", [100, 118, 134, 150])],
+                axisLabel: "Revenue ($M)",
+                valueFmt: "${:.0f}M",
+                endLabels: "none",
+                marks: [
+                  lineOverlay({
+                    values: [0.18, 0.21, 0.24, 0.27],
+                    axis: {
+                      type: "secondary",
+                      axisLabel: "Margin (%)",
+                      valueFmt: "{:.0%}",
+                      yLim: [0, 0.4],
+                    },
+                    label: "Margin",
+                    showValues: true,
+                  }),
+                ],
+              }),
+              { label: "msl-secondary-dark" },
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using compiledA = compile(comboDoc);
+    using compiledB = compile(comboDoc);
+    expect(compiledA.diagnostics()).toEqual([]);
+    expect(compiledA.summary().canEmitPdf).toBe(true);
+    const pdfA = compiledA.emitPdf();
+    const pdfB = compiledB.emitPdf();
+    expect(pdfA.byteLength).toBeGreaterThan(0);
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(pdfA), Buffer.from(pdfB))).toBe(0);
+    const dbg = compiledA.emitDebugPdf();
+    expect(pdfHeaderOf(dbg)).toBe(PDF_HEADER);
+
+    // Invalid horizontal preset -> INVALID_CHART at `...marks[0]`.
+    const horizDoc = document({
+      defaultPageSize: { width: 420, height: 240 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          {},
+          chart(
+            horizontalBars({
+              categories: ["A", "B"],
+              values: [10, 20],
+              marks: [lineOverlay({ values: [12, 18], axis: { type: "primary" } })],
+            }),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(() => compile(horizDoc), "INVALID_CHART", "pages[0].root.spec.marks[0]");
+
+    // Duplicate secondary lineOverlay -> INVALID_CHART at `...marks[1].axis`.
+    const dupSecDoc = document({
+      defaultPageSize: { width: 420, height: 240 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          {},
+          chart(
+            timelineBars({
+              categories: ["A", "B"],
+              values: [10, 20],
+              marks: [
+                lineOverlay({ values: [0.2, 0.3], axis: { type: "secondary" } }),
+                lineOverlay({ values: [0.4, 0.5], axis: { type: "secondary" } }),
+              ],
+            }),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(() => compile(dupSecDoc), "INVALID_CHART", "pages[0].root.spec.marks[1].axis");
+
+    // multiScenarioLines with default endLabels + secondary lineOverlay -> INVALID_CHART at `...spec.endLabels`.
+    const mslEndLabelsDoc = document({
+      defaultPageSize: { width: 420, height: 240 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          {},
+          chart(
+            multiScenarioLines({
+              categories: ["A", "B"],
+              series: [lineSeries("Base", [10, 20])],
+              marks: [lineOverlay({ values: [0.2, 0.3], axis: { type: "secondary" } })],
+            }),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(() => compile(mslEndLabelsDoc), "INVALID_CHART", "pages[0].root.spec.endLabels");
+
+    // Extra field on primary axis passes through serializeDocumentSpec and is rejected by Rust deny_unknown_fields.
+    const extraPrimaryFieldDoc = {
+      defaultPageSize: { width: 420, height: 240 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "timelineBars",
+              categories: ["A", "B"],
+              values: [10, 20],
+              marks: [
+                {
+                  type: "lineOverlay",
+                  values: [10, 20],
+                  axis: { type: "primary", yLim: { min: 0, max: 30 } },
+                },
+              ],
+            },
+          },
+        },
+      ],
+    };
+    expectF10Error(() => Reflect.apply(compile, undefined, [extraPrimaryFieldDoc]), "INVALID_JSON");
+  });
+
+  it("compiles growthArrow series anchors on grouped presets deterministically and rejects invalid anchors via WASM", () => {
+    const light = makeLightTheme();
+    const doc = document({
+      metadata: { title: "GrowthArrow Series Anchors WASM E2E" },
+      defaultPageSize: { width: 540, height: 300 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "grouped-v", fill: "canvas" },
+          box(
+            { padding: 18 },
+            chart(
+              groupedBars({
+                categories: ["FY24", "FY25", "FY26"],
+                series: [barSeries("GP", [100, 140, 180]), barSeries("EBITDA", [60, 85, 120])],
+                marks: [
+                  growthArrow({
+                    startIndex: 0,
+                    endIndex: 2,
+                    startSeriesIndex: 0,
+                    endSeriesIndex: 0,
+                    startValue: 100,
+                    endValue: 180,
+                    label: "+80 GP",
+                  }),
+                  growthArrow({
+                    startIndex: 1,
+                    endIndex: 1,
+                    startSeriesIndex: 0,
+                    endSeriesIndex: 1,
+                    startValue: 140,
+                    endValue: 85,
+                    label: "-55",
+                  }),
+                ],
+              }),
+            ),
+          ),
+        ),
+        page(
+          { id: "grouped-h", fill: "canvas" },
+          box(
+            { padding: 18 },
+            chart(
+              groupedHorizontalBars({
+                categories: ["FY24", "FY25", "FY26"],
+                series: [barSeries("GP", [100, 140, 180]), barSeries("EBITDA", [60, 85, 120])],
+                marks: [
+                  growthArrow({
+                    startIndex: 0,
+                    endIndex: 2,
+                    startSeriesIndex: 0,
+                    startValue: 100,
+                    endValue: 150,
+                    label: "Mix",
+                  }),
+                ],
+              }),
+            ),
+          ),
+        ),
+      ],
+    });
+    using a = compile(doc);
+    using b = compile(doc);
+    expect(a.diagnostics()).toEqual([]);
+    expect(Buffer.compare(Buffer.from(a.emitPdf()), Buffer.from(b.emitPdf()))).toBe(0);
+
+    const nonGroupedDoc = document({
+      defaultPageSize: { width: 420, height: 240 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          {},
+          chart(
+            timelineBars({
+              categories: ["A", "B"],
+              values: [10, 20],
+              marks: [
+                growthArrow({
+                  startIndex: 0,
+                  endIndex: 1,
+                  startSeriesIndex: 0,
+                  startValue: 10,
+                  endValue: 20,
+                  label: "+10",
+                }),
+              ],
+            }),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(
+      () => compile(nonGroupedDoc),
+      "INVALID_CHART",
+      "pages[0].root.spec.marks[0].startSeriesIndex",
+    );
+
+    const oobDoc = document({
+      defaultPageSize: { width: 420, height: 240 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          {},
+          chart(
+            groupedBars({
+              categories: ["A", "B"],
+              series: [barSeries("S0", [10, 20])],
+              marks: [
+                growthArrow({
+                  startIndex: 0,
+                  endIndex: 1,
+                  endSeriesIndex: 1,
+                  startValue: 10,
+                  endValue: 20,
+                  label: "+10",
+                }),
+              ],
+            }),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(
+      () => compile(oobDoc),
+      "INVALID_CHART",
+      "pages[0].root.spec.marks[0].endSeriesIndex",
+    );
+  });
+});
+
+describe("C08 Scenario 12 (WASM E2E): scatter & bubble compile, layout audit, determinism & strict errors", () => {
+  it("compiles scatter and bubble across light and dark themes with XY marks, tuple limits, hollow opacity, size legends, and f64 > f32::MAX deterministically", () => {
+    const light = makeLightTheme();
+    using cjkFonts = FontSet.withBundledLatin();
+    cjkFonts.register(cjkFontBytes);
+    const lightCjk = appendFallbackFonts(light, { sans: [DEFAULT_SYNTHETIC_CJK_FAMILY] });
+    const darkCjk = extendTheme(lightCjk, {
+      colors: {
+        canvas: "#0f172a",
+        ink: "#f8fafc",
+        accent: "#38bdf8",
+      },
+      chart: {
+        series: ["#38bdf8", "#34d399", "#fbbf24"],
+        labelColor: "ink",
+        markerHaloColor: "canvas",
+        calloutFill: "canvas",
+        legendCardFill: "#1e293b",
+      },
+    });
+
+    const doc = document({
+      metadata: { title: "C08 Scatter & Bubble WASM E2E" },
+      defaultPageSize: pageSize("16:9"),
+      themes: { light: lightCjk, dark: darkCjk },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "scatter-light", fill: "canvas" },
+          box(
+            { padding: 24 },
+            chart(
+              scatter({
+                series: [
+                  scatterSeries(
+                    "Core",
+                    [
+                      { x: -10, y: 12, label: "Alpha" },
+                      { x: -0, y: 28, label: "Beta" },
+                      { x: 25, y: 42 },
+                    ],
+                    { color: "accent", shape: "diamond" },
+                  ),
+                  false,
+                  null,
+                  scatterSeries("Peers", [
+                    { x: 5, y: -6 },
+                    { x: 18, y: 20, label: "中文" },
+                  ]),
+                ],
+                xAxisLabel: "Revenue Growth (%)",
+                yAxisLabel: "Operating Margin (%)",
+                xValueFmt: "{:.0f}%",
+                yValueFmt: "{:.0f}%",
+                xLim: [-20, 40],
+                yLim: [-20, 55],
+                marks: [
+                  undefined,
+                  xReferenceLine(10, { label: "Median X", lineStyle: "dashed" }),
+                  yReferenceLine(25, {
+                    label: "Target Y",
+                    labelPlacement: "legend",
+                    lineStyle: "dotted",
+                  }),
+                  xBand(15, 35, { label: "High Growth", labelPlacement: "legend", opacity: 0.12 }),
+                  yBand(30, 50, { edgeStyle: "dashed", opacity: 0.08 }),
+                  xyPointMarker({ x: 30, y: 46, shape: "plus", label: "Benchmark" }),
+                  xyCallout({ x: -10, y: 12, text: "Turnaround" }),
+                ],
+              }),
+              { label: "sc-main" },
+            ),
+          ),
+        ),
+        page(
+          { id: "bubble-dark", theme: "dark", fill: "canvas" },
+          box(
+            { padding: 24 },
+            chart(
+              bubble({
+                series: [
+                  bubbleSeries(
+                    "EMEA",
+                    [
+                      { x: 12, y: 24, size: 25, label: "E1" },
+                      { x: 68, y: 62, size: 100, label: "E2" },
+                    ],
+                    { color: "accent" },
+                  ),
+                  bubbleSeries("APAC", [{ x: 38, y: 45, size: 50 }]),
+                ],
+                xAxisLabel: "Growth",
+                yAxisLabel: "ROIC",
+                xLim: [0, 100],
+                yLim: [0, 100],
+                sizeLabel: "EV ($B)",
+                sizeFmt: "${:,.0f}B",
+                sizeMax: 120,
+                sizeLegendLoc: "top",
+                fillOpacity: 0,
+                marks: [yReferenceLine(50, { label: "Hurdle", lineStyle: "dashed" })],
+              }),
+              { label: "bb-dark" },
+            ),
+          ),
+        ),
+        page(
+          { id: "bubble-f64", fill: "canvas" },
+          box(
+            { padding: 24 },
+            chart(
+              bubble({
+                series: [
+                  bubbleSeries("Scale", [
+                    { x: 1e45, y: 2e45, size: 1e45 },
+                    { x: 3e45, y: 4e45, size: 4e45 },
+                  ]),
+                ],
+                xLim: [0, 5e45],
+                yLim: [0, 5e45],
+                sizeLegendLoc: "none",
+              }),
+              { label: "bb-huge" },
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using compiledA = compile(doc, { fonts: cjkFonts });
+    using compiledB = compile(doc, { fonts: cjkFonts });
+    expect(compiledA.diagnostics()).toEqual([]);
+    expect(compiledA.summary().canEmitPdf).toBe(true);
+
+    const md = compiledA.toMarkdown("layout");
+    expect(md).toContain("(`sc-main`)");
+    expect(md).toContain("(`bb-dark`)");
+    expect(md).toContain("(`bb-huge`)");
+    expect(md.match(/\| scatter \| plotBox:/g)?.length).toBe(1);
+    expect(md.match(/\| bubble \| plotBox:/g)?.length).toBe(2);
+
+    const pdfA = compiledA.emitPdf();
+    const pdfB = compiledB.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(pdfA), Buffer.from(pdfB))).toBe(0);
+
+    const dbgA = compiledA.emitDebugPdf();
+    const dbgB = compiledB.emitDebugPdf();
+    expect(pdfHeaderOf(dbgA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(dbgA), Buffer.from(dbgB))).toBe(0);
+  });
+
+  it("rejects unknown keys, categorical marks in XY charts, and surfaces Pass 1 astPaths via WASM", () => {
+    const light = makeLightTheme();
+
+    const unknownFieldDoc = {
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "scatter",
+              series: [{ name: "S", points: [{ x: 1, y: 2 }] }],
+              showValues: true,
+            },
+          },
+        },
+      ],
+    };
+    expectF10Error(() => Reflect.apply(compile, undefined, [unknownFieldDoc]), "INVALID_JSON");
+
+    const categoricalMarkDoc = {
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "bubble",
+              series: [{ name: "B", points: [{ x: 1, y: 2, size: 10 }] }],
+              marks: [
+                {
+                  type: "growthArrow",
+                  startIndex: 0,
+                  endIndex: 1,
+                  startValue: 1,
+                  endValue: 2,
+                  label: "+1",
+                },
+              ],
+            },
+          },
+        },
+      ],
+    };
+    expectF10Error(() => Reflect.apply(compile, undefined, [categoricalMarkDoc]), "INVALID_JSON");
+
+    const nonPositiveSize = document({
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [page({}, chart(bubble({ series: [bubbleSeries("B", [{ x: 1, y: 2, size: 0 }])] })))],
+    });
+    expectF10Error(
+      () => compile(nonPositiveSize),
+      "INVALID_CHART",
+      "pages[0].root.spec.series[0].points[0].size",
+    );
+
+    const smallSizeMax = document({
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          {},
+          chart(bubble({ series: [bubbleSeries("B", [{ x: 1, y: 2, size: 50 }])], sizeMax: 40 })),
+        ),
+      ],
+    });
+    expectF10Error(() => compile(smallSizeMax), "INVALID_CHART", "pages[0].root.spec.sizeMax");
+
+    const badOpacity = document({
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          {},
+          chart(
+            bubble({ series: [bubbleSeries("B", [{ x: 1, y: 2, size: 10 }])], fillOpacity: 1.5 }),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(() => compile(badOpacity), "INVALID_VALUE", "pages[0].root.spec.fillOpacity");
   });
 });

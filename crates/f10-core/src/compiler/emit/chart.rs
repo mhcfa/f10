@@ -41,6 +41,22 @@ struct ChartOrigin {
     oy: f64,
 }
 
+enum VectorClipCheck {
+    Visible(KrillaRect),
+    OutsideClip,
+}
+
+struct ChartPaintState<'f, 'a, 's> {
+    surface: &'a mut Surface<'s>,
+    fonts: &'f FontSet,
+    shaper: &'a TextShaper<'f>,
+    page_bbox: &'a mut KrillaRect,
+    active_clip: Option<KrillaRect>,
+    page_flip: Transform,
+    offset_x: f32,
+    offset_y: f32,
+}
+
 /// Paints a laid-out `ChartScene` translated to page-local `(origin_x, origin_y)`.
 pub(super) fn paint_chart_scene(
     ctx: &mut ChartDrawContext<'_, '_, '_>,
@@ -70,12 +86,28 @@ pub(super) fn paint_chart_scene(
     };
     let families: Vec<&str> = scene.font_families.iter().map(String::as_str).collect();
     let mut glyph_buf = Vec::new();
+    let mut state = ChartPaintState {
+        surface: ctx.surface,
+        fonts: ctx.fonts,
+        shaper: ctx.shaper,
+        page_bbox: ctx.page_bbox,
+        active_clip: None,
+        page_flip: ctx.page_flip,
+        offset_x: ctx.offset_x,
+        offset_y: ctx.offset_y,
+    };
 
-    paint_primitives(ctx, origin, &families, &scene.primitives, &mut glyph_buf)
+    paint_primitives(
+        &mut state,
+        origin,
+        &families,
+        &scene.primitives,
+        &mut glyph_buf,
+    )
 }
 
 fn paint_primitives(
-    ctx: &mut ChartDrawContext<'_, '_, '_>,
+    ctx: &mut ChartPaintState<'_, '_, '_>,
     origin: ChartOrigin,
     families: &[&str],
     primitives: &[ChartPrimitive],
@@ -128,7 +160,7 @@ fn paint_primitives(
 }
 
 fn paint_chart_rect(
-    ctx: &mut ChartDrawContext<'_, '_, '_>,
+    ctx: &mut ChartPaintState<'_, '_, '_>,
     origin: ChartOrigin,
     rect: Rect,
     radius: Pt,
@@ -153,12 +185,21 @@ fn paint_chart_rect(
     }
 
     let krilla_stroke = make_optional_chart_stroke(stroke)?;
-    let pad = stroke.map_or(0.0, |s| s.width.get() * 0.5);
-    check_and_union_ltrb(
+    let pad = stroke.map_or(0.0, |s| f64::from(s.width.get()) * 0.5);
+    let label = format!("chart rect (node {})", origin.node_id);
+    let VectorClipCheck::Visible(bbox_rect) = check_vector_ltrb(
         ctx,
-        [x - pad, y - pad, x + w + pad, y + h + pad],
-        &format!("chart rect (node {})", origin.node_id),
-    )?;
+        [
+            f64::from(x) - pad,
+            f64::from(y) - pad,
+            f64::from(x) + f64::from(w) + pad,
+            f64::from(y) + f64::from(h) + pad,
+        ],
+        &label,
+    )?
+    else {
+        return Ok(());
+    };
 
     let Some(path) = rounded_rect_path(x, y, w, h, r) else {
         return Err(F10Error::PdfEmitFailed {
@@ -168,12 +209,13 @@ fn paint_chart_rect(
             ),
         });
     };
+    commit_page_bbox(ctx, bbox_rect, &label)?;
     draw_filled_and_stroked_path(ctx.surface, &path, fill, krilla_stroke);
     Ok(())
 }
 
 fn paint_chart_line(
-    ctx: &mut ChartDrawContext<'_, '_, '_>,
+    ctx: &mut ChartPaintState<'_, '_, '_>,
     origin: ChartOrigin,
     start: Point,
     end: Point,
@@ -183,21 +225,23 @@ fn paint_chart_line(
     let (x1, y1) = translate_point(origin, start, &label)?;
     let (x2, y2) = translate_point(origin, end, &label)?;
     let krilla_stroke = make_chart_stroke(stroke)?;
-    let half_w = stroke.width.get() * 0.5;
-    check_and_union_ltrb(
-        ctx,
-        [
-            x1.min(x2) - half_w,
-            y1.min(y2) - half_w,
-            x1.max(x2) + half_w,
-            y1.max(y2) + half_w,
-        ],
-        &label,
-    )?;
-
     if x1 == x2 && y1 == y2 {
         return Ok(());
     }
+    let half_w = f64::from(stroke.width.get()) * 0.5;
+    let VectorClipCheck::Visible(bbox_rect) = check_vector_ltrb(
+        ctx,
+        [
+            f64::from(x1.min(x2)) - half_w,
+            f64::from(y1.min(y2)) - half_w,
+            f64::from(x1.max(x2)) + half_w,
+            f64::from(y1.max(y2)) + half_w,
+        ],
+        &label,
+    )?
+    else {
+        return Ok(());
+    };
     let mut pb = PathBuilder::new();
     pb.move_to(x1, y1);
     pb.line_to(x2, y2);
@@ -209,6 +253,7 @@ fn paint_chart_line(
             ),
         });
     };
+    commit_page_bbox(ctx, bbox_rect, &label)?;
     ctx.surface.set_fill(None);
     ctx.surface.set_stroke(Some(krilla_stroke));
     ctx.surface.draw_path(&path);
@@ -216,7 +261,7 @@ fn paint_chart_line(
 }
 
 fn paint_chart_path(
-    ctx: &mut ChartDrawContext<'_, '_, '_>,
+    ctx: &mut ChartPaintState<'_, '_, '_>,
     origin: ChartOrigin,
     commands: &[PathCommand],
     fill: Option<Rgba>,
@@ -228,7 +273,7 @@ fn paint_chart_path(
 
     let label = format!("chart path (node {})", origin.node_id);
     let krilla_stroke = make_optional_chart_stroke(stroke)?;
-    let half_w = stroke.map_or(0.0, |s| s.width.get() * 0.5);
+    let half_w = stroke.map_or(0.0, |s| f64::from(s.width.get()) * 0.5);
 
     let mut pb = PathBuilder::new();
     let mut bounds = PointBounds::new();
@@ -267,22 +312,33 @@ fn paint_chart_path(
         }
     }
 
-    if let Some([l, t, r, b]) = bounds.finish() {
-        check_and_union_ltrb(
-            ctx,
-            [l - half_w, t - half_w, r + half_w, b + half_w],
-            &label,
-        )?;
-    }
+    let Some([l, t, r, b]) = bounds.finish() else {
+        return Ok(());
+    };
+    let VectorClipCheck::Visible(bbox_rect) = check_vector_ltrb(
+        ctx,
+        [
+            f64::from(l) - half_w,
+            f64::from(t) - half_w,
+            f64::from(r) + half_w,
+            f64::from(b) + half_w,
+        ],
+        &label,
+    )?
+    else {
+        return Ok(());
+    };
 
-    if let Some(path) = pb.finish() {
-        draw_filled_and_stroked_path(ctx.surface, &path, fill, krilla_stroke);
-    }
+    let Some(path) = pb.finish() else {
+        return Ok(());
+    };
+    commit_page_bbox(ctx, bbox_rect, &label)?;
+    draw_filled_and_stroked_path(ctx.surface, &path, fill, krilla_stroke);
     Ok(())
 }
 
 fn paint_chart_polygon(
-    ctx: &mut ChartDrawContext<'_, '_, '_>,
+    ctx: &mut ChartPaintState<'_, '_, '_>,
     origin: ChartOrigin,
     points: &[Point],
     fill: Option<Rgba>,
@@ -294,7 +350,7 @@ fn paint_chart_polygon(
 
     let label = format!("chart polygon (node {})", origin.node_id);
     let krilla_stroke = make_optional_chart_stroke(stroke)?;
-    let half_w = stroke.map_or(0.0, |s| s.width.get() * 0.5);
+    let half_w = stroke.map_or(0.0, |s| f64::from(s.width.get()) * 0.5);
 
     let mut pb = PathBuilder::new();
     let mut bounds = PointBounds::new();
@@ -307,27 +363,37 @@ fn paint_chart_polygon(
             pb.line_to(x, y);
         }
     }
-    if let Some([l, t, r, b]) = bounds.finish() {
-        check_and_union_ltrb(
-            ctx,
-            [l - half_w, t - half_w, r + half_w, b + half_w],
-            &label,
-        )?;
-    }
-
     if points.len() < 3 {
         return Ok(());
     }
+    let Some([l, t, r, b]) = bounds.finish() else {
+        return Ok(());
+    };
+    let VectorClipCheck::Visible(bbox_rect) = check_vector_ltrb(
+        ctx,
+        [
+            f64::from(l) - half_w,
+            f64::from(t) - half_w,
+            f64::from(r) + half_w,
+            f64::from(b) + half_w,
+        ],
+        &label,
+    )?
+    else {
+        return Ok(());
+    };
 
     pb.close();
-    if let Some(path) = pb.finish() {
-        draw_filled_and_stroked_path(ctx.surface, &path, fill, krilla_stroke);
-    }
+    let Some(path) = pb.finish() else {
+        return Ok(());
+    };
+    commit_page_bbox(ctx, bbox_rect, &label)?;
+    draw_filled_and_stroked_path(ctx.surface, &path, fill, krilla_stroke);
     Ok(())
 }
 
 fn paint_chart_circle(
-    ctx: &mut ChartDrawContext<'_, '_, '_>,
+    ctx: &mut ChartPaintState<'_, '_, '_>,
     origin: ChartOrigin,
     center: Point,
     radius: Pt,
@@ -350,8 +416,20 @@ fn paint_chart_circle(
     }
 
     let krilla_stroke = make_optional_chart_stroke(stroke)?;
-    let pad = r + stroke.map_or(0.0, |s| s.width.get() * 0.5);
-    check_and_union_ltrb(ctx, [cx - pad, cy - pad, cx + pad, cy + pad], &label)?;
+    let pad = f64::from(r) + stroke.map_or(0.0, |s| f64::from(s.width.get()) * 0.5);
+    let VectorClipCheck::Visible(bbox_rect) = check_vector_ltrb(
+        ctx,
+        [
+            f64::from(cx) - pad,
+            f64::from(cy) - pad,
+            f64::from(cx) + pad,
+            f64::from(cy) + pad,
+        ],
+        &label,
+    )?
+    else {
+        return Ok(());
+    };
 
     let Some(path) = circle_path(cx, cy, r) else {
         return Err(F10Error::PdfEmitFailed {
@@ -361,12 +439,13 @@ fn paint_chart_circle(
             ),
         });
     };
+    commit_page_bbox(ctx, bbox_rect, &label)?;
     draw_filled_and_stroked_path(ctx.surface, &path, fill, krilla_stroke);
     Ok(())
 }
 
 fn paint_chart_clip_rect(
-    ctx: &mut ChartDrawContext<'_, '_, '_>,
+    ctx: &mut ChartPaintState<'_, '_, '_>,
     origin: ChartOrigin,
     rect: Rect,
     families: &[&str],
@@ -398,7 +477,19 @@ fn paint_chart_clip_rect(
             reason: format!("{label} ({x}, {y}, {w} x {h}) overflows PDF coordinate space"),
         });
     };
-    let _ = union_page_bbox(*ctx.page_bbox, clip_bbox, ctx.page_flip, &label)?;
+    let effective_clip = match ctx.active_clip {
+        None => {
+            let _ = union_page_bbox(*ctx.page_bbox, clip_bbox, ctx.page_flip, &label)?;
+            clip_bbox
+        }
+        Some(outer) => {
+            let _ = union_page_bbox(outer, clip_bbox, ctx.page_flip, &label)?;
+            let Some(inter) = intersect_krilla_rects(outer, clip_bbox) else {
+                return Ok(());
+            };
+            inter
+        }
+    };
     let Some(clip_path) = rounded_rect_path(x, y, w, h, 0.0) else {
         return Err(F10Error::PdfEmitFailed {
             reason: format!(
@@ -408,13 +499,16 @@ fn paint_chart_clip_rect(
         });
     };
     ctx.surface.push_clip_path(&clip_path, &FillRule::NonZero);
+    let prev_clip = ctx.active_clip;
+    ctx.active_clip = Some(effective_clip);
     let result = paint_primitives(ctx, origin, families, children, glyph_buf);
+    ctx.active_clip = prev_clip;
     ctx.surface.pop();
     result
 }
 
 fn paint_chart_text(
-    ctx: &mut ChartDrawContext<'_, '_, '_>,
+    ctx: &mut ChartPaintState<'_, '_, '_>,
     origin: ChartOrigin,
     families: &[&str],
     chart_text: &ChartText,
@@ -489,13 +583,21 @@ fn paint_chart_text(
                     ),
                 });
             }
-            let run_w = glyph_run.advance.get().max(1.0);
-            let run_h = glyph_run.font_size.get().max(1.0);
-            check_and_union_ltrb(
+            let run_w = f64::from(glyph_run.advance.get().max(1.0));
+            let run_h = f64::from(glyph_run.font_size.get().max(1.0));
+            // Never cull glyph runs inside `ClipRect` on approximate metrics so deep descenders
+            // or negative left sidebearings near the clip edge rely on the PDF clip path.
+            let bbox_rect = validate_ltrb_rect(
                 ctx,
-                [run_x, run_y - run_h, run_x + run_w, run_y + run_h * 0.25],
+                [
+                    f64::from(run_x),
+                    f64::from(run_y) - run_h,
+                    f64::from(run_x) + run_w,
+                    f64::from(run_y) + run_h * 0.25,
+                ],
                 &label,
             )?;
+            commit_page_bbox(ctx, bbox_rect, &label)?;
 
             draw_shaped_glyph_run(
                 ctx.surface,
@@ -561,12 +663,39 @@ fn translate_point(origin: ChartOrigin, point: Point, label: &str) -> Result<(f3
     Ok((x, y))
 }
 
-fn check_and_union_ltrb(
-    ctx: &mut ChartDrawContext<'_, '_, '_>,
-    ltrb: [f32; 4],
+fn intersect_krilla_rects(a: KrillaRect, b: KrillaRect) -> Option<KrillaRect> {
+    let left = a.left().max(b.left());
+    let top = a.top().max(b.top());
+    let right = a.right().min(b.right());
+    let bottom = a.bottom().min(b.bottom());
+    if right <= left || bottom <= top {
+        return None;
+    }
+    KrillaRect::from_ltrb(left, top, right, bottom)
+}
+
+fn validate_ltrb_rect(
+    ctx: &ChartPaintState<'_, '_, '_>,
+    ltrb: [f64; 4],
     label: &str,
-) -> Result<(), F10Error> {
-    let [left, top, right, bottom] = ltrb;
+) -> Result<KrillaRect, F10Error> {
+    let [left_f64, top_f64, right_f64, bottom_f64] = ltrb;
+    if !left_f64.is_finite()
+        || !top_f64.is_finite()
+        || !right_f64.is_finite()
+        || !bottom_f64.is_finite()
+    {
+        return Err(F10Error::PdfEmitFailed {
+            reason: format!(
+                "{label} bounds ({left_f64}, {top_f64}, {right_f64}, {bottom_f64}) overflow PDF coordinate space"
+            ),
+        });
+    }
+
+    let left = left_f64 as f32;
+    let top = top_f64 as f32;
+    let right = right_f64 as f32;
+    let bottom = bottom_f64 as f32;
     if !left.is_finite() || !top.is_finite() || !right.is_finite() || !bottom.is_finite() {
         return Err(F10Error::PdfEmitFailed {
             reason: format!(
@@ -583,16 +712,35 @@ fn check_and_union_ltrb(
             ),
         });
     }
-    let Some(bbox_rect) =
-        offset_ltrb_rect(left, top, adj_right, adj_bottom, ctx.offset_x, ctx.offset_y)
-            .filter(|r| r.transform(ctx.page_flip).is_some())
-    else {
-        return Err(F10Error::PdfEmitFailed {
+    offset_ltrb_rect(left, top, adj_right, adj_bottom, ctx.offset_x, ctx.offset_y)
+        .filter(|r| r.transform(ctx.page_flip).is_some())
+        .ok_or_else(|| F10Error::PdfEmitFailed {
             reason: format!(
                 "{label} bounds ({left}, {top}, {adj_right}, {adj_bottom}) overflow PDF coordinate space"
             ),
-        });
-    };
+        })
+}
+
+fn check_vector_ltrb(
+    ctx: &ChartPaintState<'_, '_, '_>,
+    ltrb: [f64; 4],
+    label: &str,
+) -> Result<VectorClipCheck, F10Error> {
+    let bbox_rect = validate_ltrb_rect(ctx, ltrb, label)?;
+    if let Some(clip_bbox) = ctx.active_clip {
+        let _ = union_page_bbox(clip_bbox, bbox_rect, ctx.page_flip, label)?;
+        if intersect_krilla_rects(clip_bbox, bbox_rect).is_none() {
+            return Ok(VectorClipCheck::OutsideClip);
+        }
+    }
+    Ok(VectorClipCheck::Visible(bbox_rect))
+}
+
+fn commit_page_bbox(
+    ctx: &mut ChartPaintState<'_, '_, '_>,
+    bbox_rect: KrillaRect,
+    label: &str,
+) -> Result<(), F10Error> {
     *ctx.page_bbox = union_page_bbox(*ctx.page_bbox, bbox_rect, ctx.page_flip, label)?;
     Ok(())
 }
@@ -630,5 +778,253 @@ impl PointBounds {
         } else {
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use f10_fonts::DEFAULT_LATIN_FONTS;
+    use krilla::Document as KrillaDocument;
+    use krilla::geom::{Rect as KrillaRect, Transform};
+    use krilla::page::PageSettings;
+
+    use crate::charts::{
+        ChartClipState, ChartCompactMode, ChartPrimitive, ChartScene, ChartStroke, ChartText,
+        ChartTextAnchor, ChartTextBaseline, ChartViewport, PathCommand,
+    };
+    use crate::compiler::emit::chart::{ChartDrawContext, paint_chart_scene};
+    use crate::error::ErrorCode;
+    use crate::fonts::FontSet;
+    use crate::geometry::{Point, Pt, Rect};
+    use crate::id::NodeId;
+    use crate::spec::{Rgba, StrokeStyle};
+    use crate::text::TextShaper;
+
+    fn pt(v: f32) -> Pt {
+        Pt::new("test", v).unwrap()
+    }
+
+    fn p(x: f32, y: f32) -> Point {
+        Point { x: pt(x), y: pt(y) }
+    }
+
+    fn run_scene(
+        fonts: &FontSet,
+        primitives: Vec<ChartPrimitive>,
+    ) -> Result<(KrillaRect, Vec<u8>), crate::error::F10Error> {
+        let shaper = TextShaper::new(fonts);
+        let page_w = 200.0_f32;
+        let page_h = 150.0_f32;
+        let clip_rect = Rect::new(pt(20.0), pt(20.0), pt(160.0), pt(100.0)).unwrap();
+        let scene = ChartScene {
+            viewport: ChartViewport::new(pt(page_w), pt(page_h)).unwrap(),
+            plot_box: clip_rect,
+            font_families: vec!["Instrument Sans".to_owned()],
+            primitives,
+            compact_mode: ChartCompactMode::Regular,
+            clip_state: ChartClipState::Clipped,
+        };
+        let mut pdf = KrillaDocument::new();
+        let mut page = pdf.start_page_with(PageSettings::from_wh(page_w, page_h).unwrap());
+        let mut page_bbox = KrillaRect::from_xywh(0.0, 0.0, page_w, page_h).unwrap();
+        let res = {
+            let mut surface = page.surface();
+            let mut ctx = ChartDrawContext {
+                surface: &mut surface,
+                fonts,
+                shaper: &shaper,
+                page_bbox: &mut page_bbox,
+                page_flip: Transform::from_row(1.0, 0.0, 0.0, -1.0, 0.0, page_h),
+                offset_x: 0.0,
+                offset_y: 0.0,
+            };
+            let paint_res = paint_chart_scene(&mut ctx, NodeId::new(0), 0.0, 0.0, &scene);
+            surface.finish();
+            paint_res
+        };
+        res?;
+        page.finish();
+        let bytes = pdf
+            .finish()
+            .map_err(|err| crate::error::F10Error::PdfEmitFailed {
+                reason: err.to_string(),
+            })?;
+        Ok((page_bbox, bytes))
+    }
+
+    #[test]
+    fn polish_scenario_13_clipped_child_does_not_inflate_page_bbox() {
+        let fonts = FontSet::new();
+        let blue = Rgba {
+            r: 30,
+            g: 58,
+            b: 138,
+            a: 255,
+        };
+        let red = Rgba {
+            r: 180,
+            g: 40,
+            b: 40,
+            a: 255,
+        };
+        let clip_rect = Rect::new(pt(20.0), pt(20.0), pt(160.0), pt(100.0)).unwrap();
+
+        // (a) Strictly disjoint extreme clipped vector primitives (both signs) + empty nested clip
+        //     leave `*page_bbox` unchanged and skip drawing cleanly.
+        let (bbox_disjoint, bytes_disjoint) = run_scene(
+            &fonts,
+            vec![ChartPrimitive::ClipRect {
+                rect: clip_rect,
+                children: vec![
+                    ChartPrimitive::Rect {
+                        rect: Rect::new(pt(2.0e38), pt(20.0), pt(1.0e38), pt(50.0)).unwrap(),
+                        radius: Pt::ZERO,
+                        fill: Some(red),
+                        stroke: None,
+                    },
+                    ChartPrimitive::Rect {
+                        rect: Rect::new(pt(-2.0e38), pt(20.0), pt(1.0e38), pt(50.0)).unwrap(),
+                        radius: Pt::ZERO,
+                        fill: Some(blue),
+                        stroke: None,
+                    },
+                    ChartPrimitive::ClipRect {
+                        rect: Rect::new(pt(300.0), pt(20.0), pt(50.0), pt(50.0)).unwrap(),
+                        children: vec![ChartPrimitive::Rect {
+                            rect: Rect::new(pt(305.0), pt(25.0), pt(40.0), pt(40.0)).unwrap(),
+                            radius: Pt::ZERO,
+                            fill: Some(red),
+                            stroke: None,
+                        }],
+                    },
+                ],
+            }],
+        )
+        .unwrap();
+        let (bbox_empty_clip, bytes_empty_clip) = run_scene(
+            &fonts,
+            vec![ChartPrimitive::ClipRect {
+                rect: clip_rect,
+                children: Vec::new(),
+            }],
+        )
+        .unwrap();
+        assert_eq!(
+            bbox_disjoint,
+            KrillaRect::from_xywh(0.0, 0.0, 200.0, 150.0).unwrap()
+        );
+        assert_eq!(bbox_disjoint, bbox_empty_clip);
+        assert_eq!(
+            bytes_disjoint, bytes_empty_clip,
+            "disjoint clipped vectors must skip drawing identically to empty ClipRect"
+        );
+
+        // (b) Empty/degenerate primitives (zero-length Line, Polygon < 3 pts, MoveTo-only Path)
+        //     leave `*page_bbox` unchanged.
+        let (bbox_degen, _) = run_scene(
+            &fonts,
+            vec![
+                ChartPrimitive::Line {
+                    start: p(5_000.0, 5_000.0),
+                    end: p(5_000.0, 5_000.0),
+                    stroke: ChartStroke {
+                        color: blue,
+                        width: pt(1.0),
+                        style: StrokeStyle::Solid,
+                    },
+                },
+                ChartPrimitive::Polygon {
+                    points: vec![p(5_000.0, 5_000.0), p(6_000.0, 6_000.0)],
+                    fill: Some(blue),
+                    stroke: None,
+                },
+                ChartPrimitive::Path {
+                    commands: vec![PathCommand::MoveTo(p(5_000.0, 5_000.0))],
+                    fill: Some(blue),
+                    stroke: None,
+                },
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            bbox_degen,
+            KrillaRect::from_xywh(0.0, 0.0, 200.0, 150.0).unwrap()
+        );
+
+        // (c) Two opposite-signed extreme *visible* clipped rects return Err(PdfEmitFailed) cleanly
+        //     with balanced surface.pop() instead of triggering a krilla double-panic SIGABRT.
+        let err_clipped_pair = run_scene(
+            &fonts,
+            vec![ChartPrimitive::ClipRect {
+                rect: clip_rect,
+                children: vec![
+                    ChartPrimitive::Rect {
+                        rect: Rect::new(pt(-2.0e38), pt(20.0), pt(2.1e38), pt(50.0)).unwrap(),
+                        radius: Pt::ZERO,
+                        fill: Some(blue),
+                        stroke: None,
+                    },
+                    ChartPrimitive::Rect {
+                        rect: Rect::new(pt(50.0), pt(20.0), pt(2.0e38), pt(50.0)).unwrap(),
+                        radius: Pt::ZERO,
+                        fill: Some(red),
+                        stroke: None,
+                    },
+                ],
+            }],
+        )
+        .unwrap_err();
+        assert_eq!(err_clipped_pair.code(), ErrorCode::PdfEmitFailed);
+
+        // (d) One visible extreme clipped rect + one opposite-signed unclipped sibling rect
+        //     return Err(PdfEmitFailed) cleanly with zero panic/abort.
+        let err_mixed_pair = run_scene(
+            &fonts,
+            vec![
+                ChartPrimitive::ClipRect {
+                    rect: clip_rect,
+                    children: vec![ChartPrimitive::Rect {
+                        rect: Rect::new(pt(-2.0e38), pt(20.0), pt(2.1e38), pt(50.0)).unwrap(),
+                        radius: Pt::ZERO,
+                        fill: Some(blue),
+                        stroke: None,
+                    }],
+                },
+                ChartPrimitive::Rect {
+                    rect: Rect::new(pt(50.0), pt(20.0), pt(2.0e38), pt(50.0)).unwrap(),
+                    radius: Pt::ZERO,
+                    fill: Some(red),
+                    stroke: None,
+                },
+            ],
+        )
+        .unwrap_err();
+        assert_eq!(err_mixed_pair.code(), ErrorCode::PdfEmitFailed);
+
+        // (e) Text inside ClipRect is NOT culled on approximate metric box (relying on PDF clip path).
+        let mut latin_fonts = FontSet::new();
+        for bundled in DEFAULT_LATIN_FONTS {
+            latin_fonts.register(bundled.bytes).unwrap();
+        }
+        let (bbox_text, bytes_text) = run_scene(
+            &latin_fonts,
+            vec![ChartPrimitive::ClipRect {
+                rect: Rect::new(pt(20.0), pt(20.0), pt(50.0), pt(50.0)).unwrap(),
+                children: vec![ChartPrimitive::Text(ChartText {
+                    content: "gj".to_owned(),
+                    position: p(250.0, 40.0),
+                    size: pt(10.0),
+                    weight: 400,
+                    italic: false,
+                    color: blue,
+                    anchor: ChartTextAnchor::Start,
+                    baseline: ChartTextBaseline::Alphabetic,
+                    tnum: false,
+                })],
+            }],
+        )
+        .unwrap();
+        assert!(bbox_text.right() > 250.0, "clipped text must not be culled");
+        assert_ne!(bytes_text, bytes_empty_clip);
     }
 }

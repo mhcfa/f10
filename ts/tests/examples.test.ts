@@ -43,7 +43,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 describe("examples/meridian-grid E2E showcase", () => {
-  it("checks and deterministically renders deck-16x9.ts (10 pages incl. Letter A-1)", () => {
+  it("checks and deterministically renders deck-16x9.ts (14 pages incl. Letter A-1)", () => {
     const input = resolve(EXAMPLE_DIR, "deck-16x9.ts");
     const check = runCli(["check", input, "-f", "json"]);
     expect(check.status, check.stderr).toBe(0);
@@ -53,9 +53,24 @@ describe("examples/meridian-grid E2E showcase", () => {
     if (!isRecord(parsed) || !isRecord(parsed.summary)) {
       return;
     }
-    expect(parsed.summary.pageCount).toBe(10);
+    expect(parsed.summary.pageCount).toBe(14);
     expect(parsed.summary.errorCount).toBe(0);
     expect(parsed.summary.canEmitPdf).toBe(true);
+
+    const layout = runCli(["check", input, "-f", "layout"]);
+    expect(layout.status, layout.stderr).toBe(0);
+    for (const preset of [
+      "timelineBars",
+      "stackedTimelineBars",
+      "groupedBars",
+      "varianceBridge",
+      "multiScenarioLines",
+      "horizontalBars",
+      "groupedHorizontalBars",
+      "footballField",
+    ]) {
+      expect(layout.stdout).toContain(`| ${preset} | plotBox:`);
+    }
 
     const outDir = makeTempDir();
     const pdfA = join(outDir, "deck-a.pdf");
@@ -71,13 +86,13 @@ describe("examples/meridian-grid E2E showcase", () => {
     expect(bytesA.equals(bytesB)).toBe(true);
   });
 
-  it("renders brief-4x5.ts (4 pages) and raw-f10 tearsheet-letter.ts (2 pages, zero preset imports)", () => {
+  it("renders brief-4x5.ts (5 pages) and raw-f10 tearsheet-letter.ts (2 pages, zero preset imports)", () => {
     const tearsheetSrc = readFileSync(resolve(EXAMPLE_DIR, "tearsheet-letter.ts"), "utf8");
     expect(tearsheetSrc).not.toContain("f10/presets/");
 
     const outDir = makeTempDir();
     for (const entry of [
-      { file: "brief-4x5.ts", pages: 4 },
+      { file: "brief-4x5.ts", pages: 5 },
       { file: "tearsheet-letter.ts", pages: 2 },
     ]) {
       const input = resolve(EXAMPLE_DIR, entry.file);

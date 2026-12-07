@@ -1,0 +1,472 @@
+//! Shared Pass 1 validation helpers for chart series, indices, limits, and `valueFmt`.
+
+use std::num::NonZeroUsize;
+
+use super::ValidatedBarSeries;
+use crate::charts::bars::{ValueLabelHeadroom, compute_bar_label_headroom};
+use crate::charts::cartesian::CARTESIAN_MAX_TICK_COUNTS;
+use crate::charts::{ValueDomainMode, format_ticks, solve_value_domain};
+use crate::compiler::ingest::validate::{
+    ActiveTheme, NewlinePolicy, check_control_chars, validate_color_spec,
+};
+use crate::error::F10Error;
+use crate::format::{FormatError, ValueFormatSpec};
+use crate::spec::{AxisLimitsSpec, BarSeriesSpec, ColorSpec};
+
+pub(super) struct AutoDomainInputs<'a> {
+    pub(super) domain_values: &'a [f64],
+    pub(super) mark_values: &'a [f64],
+    pub(super) value_fmt: Option<&'a ValueFormatSpec>,
+    pub(super) data_path: &'a str,
+    pub(super) spec_path: &'a str,
+}
+
+pub(super) struct ValidatedGroupedBarPrefix {
+    pub(super) series: Vec<ValidatedBarSeries>,
+    pub(super) series_path: String,
+    pub(super) domain_values: Vec<f64>,
+    pub(super) axis_label: Option<String>,
+    pub(super) value_fmt: Option<ValueFormatSpec>,
+}
+
+pub(super) fn validate_grouped_bar_prefix(
+    preset_name: &'static str,
+    categories: &[String],
+    series: &[BarSeriesSpec],
+    axis_label: Option<&str>,
+    value_fmt: Option<&str>,
+    spec_path: &str,
+    active_theme: ActiveTheme<'_>,
+) -> Result<ValidatedGroupedBarPrefix, F10Error> {
+    validate_categories_list(categories, preset_name, spec_path)?;
+
+    let series_path = format!("{spec_path}.series");
+    let validated_series = validate_bar_series_list(
+        series,
+        categories.len(),
+        preset_name,
+        &series_path,
+        active_theme,
+    )?;
+
+    let total_values = categories
+        .len()
+        .checked_mul(validated_series.len())
+        .ok_or_else(|| F10Error::InvalidChart {
+            ast_path: series_path.clone(),
+            reason: format!("{preset_name} total series value count overflows platform bounds"),
+        })?;
+    let mut domain_values = Vec::with_capacity(total_values);
+    for s in &validated_series {
+        domain_values.extend_from_slice(&s.values);
+    }
+
+    let axis_label = validate_optional_non_blank_text(
+        axis_label,
+        "axisLabel",
+        &format!("{spec_path}.axisLabel"),
+    )?;
+
+    let value_fmt = validate_optional_value_fmt(value_fmt, "valueFmt", spec_path, |parsed| {
+        for (s_idx, s) in validated_series.iter().enumerate() {
+            for (v_idx, &val) in s.values.iter().enumerate() {
+                check_formatted_value(parsed.format(val), "valueFmt", || {
+                    format!("{series_path}[{s_idx}].values[{v_idx}]")
+                })?;
+            }
+        }
+        Ok(())
+    })?;
+
+    Ok(ValidatedGroupedBarPrefix {
+        series: validated_series,
+        series_path,
+        domain_values,
+        axis_label,
+        value_fmt,
+    })
+}
+
+pub(super) fn validate_bar_series_list(
+    series: &[BarSeriesSpec],
+    category_count: usize,
+    preset_name: &str,
+    series_path: &str,
+    active_theme: ActiveTheme<'_>,
+) -> Result<Vec<ValidatedBarSeries>, F10Error> {
+    if series.is_empty() {
+        return Err(F10Error::InvalidChart {
+            ast_path: series_path.to_owned(),
+            reason: format!("{preset_name} `series` must not be empty"),
+        });
+    }
+
+    let mut validated_series = Vec::with_capacity(series.len());
+    for (s_idx, s) in series.iter().enumerate() {
+        let s_path = format!("{series_path}[{s_idx}]");
+        validate_non_blank_text(&s.name, "series name", &format!("{s_path}.name"))?;
+
+        let s_values_path = format!("{s_path}.values");
+        if s.values.len() != category_count {
+            return Err(F10Error::InvalidChart {
+                ast_path: s_values_path,
+                reason: format!(
+                    "{preset_name} `series[{s_idx}].values` length ({}) must match `categories` length ({category_count})",
+                    s.values.len(),
+                ),
+            });
+        }
+
+        let mut normalized_vals = Vec::with_capacity(s.values.len());
+        for (v_idx, &raw) in s.values.iter().enumerate() {
+            normalized_vals.push(validate_finite_f64(
+                raw,
+                &format!("{s_values_path}[{v_idx}]"),
+            )?);
+        }
+
+        let color =
+            validate_optional_color_spec(s.color.as_deref(), active_theme, &s_path, "color")?;
+
+        validated_series.push(ValidatedBarSeries {
+            name: s.name.clone(),
+            values: normalized_vals,
+            color,
+        });
+    }
+    Ok(validated_series)
+}
+
+pub(super) fn validate_single_series_values(
+    raw_values: &[f64],
+    category_count: usize,
+    preset_name: &str,
+    values_path: &str,
+) -> Result<Vec<f64>, F10Error> {
+    if raw_values.len() != category_count {
+        return Err(F10Error::InvalidChart {
+            ast_path: values_path.to_owned(),
+            reason: format!(
+                "{preset_name} `values` length ({}) must match `categories` length ({category_count})",
+                raw_values.len(),
+            ),
+        });
+    }
+    let mut values = Vec::with_capacity(raw_values.len());
+    for (idx, &val) in raw_values.iter().enumerate() {
+        values.push(validate_finite_f64(val, &format!("{values_path}[{idx}]"))?);
+    }
+    Ok(values)
+}
+
+pub(super) fn validate_optional_value_fmt(
+    raw_fmt: Option<&str>,
+    field_name: &str,
+    spec_path: &str,
+    check_values: impl FnOnce(&ValueFormatSpec) -> Result<(), F10Error>,
+) -> Result<Option<ValueFormatSpec>, F10Error> {
+    let Some(raw_fmt) = raw_fmt else {
+        return Ok(None);
+    };
+    let parsed = parse_value_format_spec(raw_fmt, &format!("{spec_path}.{field_name}"))?;
+    check_values(&parsed)?;
+    Ok(Some(parsed))
+}
+
+pub(super) fn check_formatted_value(
+    res: Result<String, FormatError>,
+    field_name: &str,
+    make_ast_path: impl FnOnce() -> String,
+) -> Result<(), F10Error> {
+    res.map(|_| ()).map_err(|err| F10Error::InvalidChart {
+        ast_path: make_ast_path(),
+        reason: format!("value cannot be formatted with `{field_name}`: {err}"),
+    })
+}
+
+pub(super) fn validate_single_series_value_fmt(
+    raw_fmt: Option<&str>,
+    values: &[f64],
+    values_path: &str,
+    spec_path: &str,
+) -> Result<Option<ValueFormatSpec>, F10Error> {
+    validate_optional_value_fmt(raw_fmt, "valueFmt", spec_path, |parsed| {
+        for (idx, &val) in values.iter().enumerate() {
+            check_formatted_value(parsed.format(val), "valueFmt", || {
+                format!("{values_path}[{idx}]")
+            })?;
+        }
+        Ok(())
+    })
+}
+
+pub(super) fn validate_categories_list(
+    categories: &[String],
+    preset_name: &str,
+    spec_path: &str,
+) -> Result<(), F10Error> {
+    let categories_path = format!("{spec_path}.categories");
+    if categories.is_empty() {
+        return Err(F10Error::InvalidChart {
+            ast_path: categories_path,
+            reason: format!("{preset_name} `categories` must not be empty"),
+        });
+    }
+    for (idx, cat) in categories.iter().enumerate() {
+        validate_non_blank_text(cat, "chart category", &format!("{categories_path}[{idx}]"))?;
+    }
+    Ok(())
+}
+
+pub(super) fn validate_slot_index(
+    raw: u32,
+    slot_count: usize,
+    slot_field: &str,
+    field_name: &str,
+    parent_path: &str,
+) -> Result<usize, F10Error> {
+    usize::try_from(raw)
+        .ok()
+        .filter(|&i| i < slot_count)
+        .ok_or_else(|| F10Error::InvalidChart {
+            ast_path: format!("{parent_path}.{field_name}"),
+            reason: format!(
+                "`{field_name}` ({raw}) must be less than `{slot_field}` length ({slot_count})"
+            ),
+        })
+}
+
+pub(super) fn validate_category_index(
+    raw: Option<u32>,
+    category_count: usize,
+    field: &str,
+    spec_path: &str,
+) -> Result<Option<usize>, F10Error> {
+    raw.map(|val| validate_slot_index(val, category_count, "categories", field, spec_path))
+        .transpose()
+}
+
+pub(super) fn validate_legend_ncol(
+    raw: Option<u32>,
+    spec_path: &str,
+) -> Result<Option<NonZeroUsize>, F10Error> {
+    match raw {
+        Some(0) => Err(F10Error::InvalidValue {
+            ast_path: format!("{spec_path}.legendNcol"),
+            reason: "chart `legendNcol` must be >= 1".to_owned(),
+        }),
+        Some(val) => {
+            let ncol = usize::try_from(val)
+                .ok()
+                .and_then(NonZeroUsize::new)
+                .ok_or_else(|| F10Error::InvalidValue {
+                    ast_path: format!("{spec_path}.legendNcol"),
+                    reason: format!("chart `legendNcol` ({val}) exceeds platform bounds"),
+                })?;
+            Ok(Some(ncol))
+        }
+        None => Ok(None),
+    }
+}
+
+pub(super) fn validate_explicit_lim(
+    lim: AxisLimitsSpec,
+    lim_field: &str,
+    domain_values: &[f64],
+    domain_mode: ValueDomainMode,
+    value_fmt: Option<&ValueFormatSpec>,
+    spec_path: &str,
+) -> Result<(f64, f64), F10Error> {
+    let lim_path = format!("{spec_path}.{lim_field}");
+    let min = validate_finite_f64(lim.min, &format!("{lim_path}.min"))?;
+    let max = validate_finite_f64(lim.max, &format!("{lim_path}.max"))?;
+    if min >= max {
+        return Err(F10Error::InvalidChart {
+            ast_path: lim_path,
+            reason: format!(
+                "`{lim_field}.min` ({min}) must be strictly less than `{lim_field}.max` ({max})"
+            ),
+        });
+    }
+    if !(max - min).is_finite() {
+        return Err(F10Error::InvalidChart {
+            ast_path: lim_path,
+            reason: format!("`{lim_field}` span overflows finite f64 range"),
+        });
+    }
+    for max_ticks in CARTESIAN_MAX_TICK_COUNTS {
+        let domain =
+            solve_value_domain(domain_values, &[], domain_mode, Some((min, max)), max_ticks)
+                .map_err(|err| F10Error::InvalidChart {
+                    ast_path: lim_path.clone(),
+                    reason: err.to_string(),
+                })?;
+        format_ticks(&domain, value_fmt).map_err(|err| F10Error::InvalidChart {
+            ast_path: lim_path.clone(),
+            reason: err.to_string(),
+        })?;
+    }
+    Ok((min, max))
+}
+
+pub(super) fn validate_zero_anchored_bar_limits(
+    explicit_lim: Option<AxisLimitsSpec>,
+    lim_field: &str,
+    inputs: AutoDomainInputs<'_>,
+    headroom: ValueLabelHeadroom,
+    data_field: &'static str,
+) -> Result<Option<(f64, f64)>, F10Error> {
+    match explicit_lim {
+        Some(lim) => Ok(Some(validate_explicit_lim(
+            lim,
+            lim_field,
+            inputs.domain_values,
+            ValueDomainMode::ZeroAnchored,
+            inputs.value_fmt,
+            inputs.spec_path,
+        )?)),
+        None => {
+            let headroom_extra =
+                compute_bar_label_headroom(inputs.domain_values, headroom, data_field).map_err(
+                    |err| F10Error::InvalidChart {
+                        ast_path: inputs.data_path.to_owned(),
+                        reason: err.to_string(),
+                    },
+                )?;
+            validate_auto_domain_with_mark_attribution(
+                inputs,
+                &headroom_extra,
+                ValueDomainMode::ZeroAnchored,
+            )?;
+            Ok(None)
+        }
+    }
+}
+
+pub(super) fn validate_auto_domain_with_mark_attribution(
+    inputs: AutoDomainInputs<'_>,
+    base_extra: &[f64],
+    domain_mode: ValueDomainMode,
+) -> Result<(), F10Error> {
+    let mut combined_extra = Vec::with_capacity(base_extra.len() + inputs.mark_values.len());
+    combined_extra.extend_from_slice(base_extra);
+    combined_extra.extend_from_slice(inputs.mark_values);
+
+    let Err(combined_reason) = check_auto_domain_and_ticks(
+        inputs.domain_values,
+        &combined_extra,
+        domain_mode,
+        inputs.value_fmt,
+    ) else {
+        return Ok(());
+    };
+    if inputs.mark_values.is_empty() {
+        return Err(F10Error::InvalidChart {
+            ast_path: inputs.data_path.to_owned(),
+            reason: combined_reason,
+        });
+    }
+    // Check data + base_extra alone on the error path to attribute ast_path accurately.
+    if let Err(data_reason) = check_auto_domain_and_ticks(
+        inputs.domain_values,
+        base_extra,
+        domain_mode,
+        inputs.value_fmt,
+    ) {
+        return Err(F10Error::InvalidChart {
+            ast_path: inputs.data_path.to_owned(),
+            reason: data_reason,
+        });
+    }
+    Err(F10Error::InvalidChart {
+        ast_path: format!("{}.marks", inputs.spec_path),
+        reason: combined_reason,
+    })
+}
+
+pub(super) fn validate_optional_color_spec(
+    raw: Option<&str>,
+    active_theme: ActiveTheme<'_>,
+    parent_path: &str,
+    field: &str,
+) -> Result<Option<ColorSpec>, F10Error> {
+    match raw {
+        Some(color) => Ok(Some(validate_color_spec(
+            color,
+            active_theme.id,
+            &active_theme.theme.colors,
+            &format!("{parent_path}.{field}"),
+        )?)),
+        None => Ok(None),
+    }
+}
+
+pub(super) fn check_auto_domain_and_ticks(
+    domain_values: &[f64],
+    extra_values: &[f64],
+    domain_mode: ValueDomainMode,
+    value_fmt: Option<&ValueFormatSpec>,
+) -> Result<(), String> {
+    for max_ticks in CARTESIAN_MAX_TICK_COUNTS {
+        let domain = solve_value_domain(domain_values, extra_values, domain_mode, None, max_ticks)
+            .map_err(|err| err.to_string())?;
+        format_ticks(&domain, value_fmt).map_err(|err| err.to_string())?;
+    }
+    Ok(())
+}
+
+fn parse_value_format_spec(raw: &str, ast_path: &str) -> Result<ValueFormatSpec, F10Error> {
+    ValueFormatSpec::parse(raw).map_err(|err| match err {
+        FormatError::ControlCharacter { code_point } => F10Error::ControlCharacter {
+            ast_path: ast_path.to_owned(),
+            code_point,
+        },
+        FormatError::InvalidSyntax { .. }
+        | FormatError::PrecisionOnInteger { .. }
+        | FormatError::PrecisionOutOfRange { .. }
+        | FormatError::NonFiniteValue
+        | FormatError::PercentageOverflow => F10Error::InvalidChart {
+            ast_path: ast_path.to_owned(),
+            reason: err.to_string(),
+        },
+    })
+}
+
+pub(super) fn validate_non_blank_text(
+    raw: &str,
+    label: &str,
+    ast_path: &str,
+) -> Result<(), F10Error> {
+    check_control_chars(raw, NewlinePolicy::Forbid, ast_path)?;
+    if raw.trim().is_empty() {
+        return Err(F10Error::InvalidValue {
+            ast_path: ast_path.to_owned(),
+            reason: format!("{label} must not be empty or whitespace-only"),
+        });
+    }
+    Ok(())
+}
+
+pub(super) fn validate_optional_non_blank_text(
+    raw: Option<&str>,
+    label: &str,
+    ast_path: &str,
+) -> Result<Option<String>, F10Error> {
+    match raw {
+        Some(text) => {
+            validate_non_blank_text(text, label, ast_path)?;
+            Ok(Some(text.to_owned()))
+        }
+        None => Ok(None),
+    }
+}
+
+pub(super) fn validate_finite_f64(value: f64, ast_path: &str) -> Result<f64, F10Error> {
+    if !value.is_finite() {
+        return Err(F10Error::InvalidValue {
+            ast_path: ast_path.to_owned(),
+            reason: format!("value ({value}) must be finite"),
+        });
+    }
+    Ok(if value == 0.0 { 0.0 } else { value })
+}

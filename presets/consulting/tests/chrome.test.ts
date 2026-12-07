@@ -8,11 +8,15 @@ import {
   image,
   isF10Error,
   linearGradient,
+  link,
+  pageNumber,
+  pageRef,
   row,
   stack,
   strong,
   text,
   textRun,
+  totalPages,
 } from "f10";
 import type { BoxSpec, NodeSpec, RowSpec, StackSpec, TextSpec } from "f10";
 import { compile } from "f10/node";
@@ -151,7 +155,12 @@ describe("document, page, page-owned headers, and typed chrome (Scenarios 1, 4-7
     });
 
     expect(c.tracker("01 · overview")).toStrictEqual({ type: "tracker", text: "01 · overview" });
-    expect(c.sticker("confidential")).toStrictEqual({ type: "sticker", text: "confidential" });
+    const st = c.sticker("confidential");
+    expect(st).toStrictEqual({
+      type: "sticker",
+      runs: [{ type: "text", text: "confidential" }],
+    });
+    expect(Object.isFrozen(st)).toBe(true);
 
     const s1 = c.source("Company filings FY 2026E");
     expect(s1.type).toBe("source");
@@ -586,7 +595,7 @@ describe("document, page, page-owned headers, and typed chrome (Scenarios 1, 4-7
     expectInvalidValue(() => c.branding("   "), "branding.title");
     expectInvalidValue(() => c.branding("Acme", "  "), "branding.subtitle");
     expectInvalidValue(() => c.tracker(" "), "tracker.text");
-    expectInvalidValue(() => c.sticker(""), "sticker.text");
+    expectInvalidValue(() => c.sticker(""), "sticker.runs");
     expectInvalidValue(() => c.source("  "), "source.cite");
     expectInvalidValue(() => c.source({ cite: "" }), "source.cite");
     expectInvalidValue(() => c.source({ note: "  ", cite: "Filings" }), "source.note");
@@ -701,5 +710,302 @@ describe("document, page, page-owned headers, and typed chrome (Scenarios 1, 4-7
     if (typeof parsedDoc === "object" && parsedDoc !== null) {
       expect(Reflect.get(parsedDoc, "defaultTheme")).toBe("light");
     }
+  });
+
+  it("labels active chrome boxes deterministically and leaves omitted spacer bands unlabeled (Scenario 5)", () => {
+    const barePage = c.page({}, text("body", "Unchromed"));
+    const bareStack = expectStack(expectBox(barePage.root).child);
+    expect(expectBox(bareStack.children[0]?.node).label).toBeUndefined();
+    expect(expectBox(bareStack.children[2]?.node).label).toBeUndefined();
+
+    const fullFooterPage = c.page(
+      {
+        top: { left: c.tracker("01 · top") },
+        title: "Fixed Header",
+        bottom: c.footer({ pageNumber: "page" }),
+      },
+      text("body", "Body"),
+    );
+    const fullStack = expectStack(expectBox(fullFooterPage.root).child);
+    expect(expectBox(fullStack.children[0]?.node).label).toBe("chrome-top");
+    expect(expectBox(fullStack.children[1]?.node).label).toBe("chrome-header");
+    expect(expectBox(fullStack.children[3]?.node).label).toBe("chrome-footer");
+
+    const autoDiscPage = c.page(
+      {
+        title: "Auto Header",
+        titleBand: "auto",
+        bottom: c.disclaimer("Legal copy."),
+      },
+      text("body", "Body"),
+    );
+    const autoStack = expectStack(expectBox(autoDiscPage.root).child);
+    expect(expectBox(autoStack.children[0]?.node).label).toBeUndefined();
+    expect(expectBox(autoStack.children[1]?.node).label).toBe("chrome-header");
+    expect(expectBox(autoStack.children[4]?.node).label).toBe("chrome-disclaimer");
+
+    // Compile failing children inside each active chrome band and verify `ancestorLabel`.
+    const topOverflowPage = c.page({
+      top: { left: box({ width: 100, height: 60, fill: "surface" }) },
+    });
+    const topLabeledTextPage = c.page({
+      top: { right: text("tracker", "\u4E2D", { label: "custom-badge" }) },
+    });
+    const fixedHeaderOverflowPage = c.page({
+      title: "Very tall fixed header ".repeat(25),
+    });
+    const autoHeaderMissingGlyphPage = c.page({
+      title: "Auto header \u4E2D\u6587",
+      titleBand: "auto",
+    });
+    const autoHeaderHorizOverflowPage = c.page({
+      title: "UnbreakableToken".repeat(12),
+      titleBand: "auto",
+    });
+    const footerOverflowPage = c.page({
+      bottom: c.footer({
+        source: c.source("Long source citation ".repeat(60)),
+      }),
+    });
+    const disclaimerOverflowPage = c.page({
+      bottom: c.disclaimer("Long legal disclaimer text ".repeat(80)),
+    });
+
+    const compiled = compile(
+      c.document({
+        pages: [
+          topOverflowPage,
+          topLabeledTextPage,
+          fixedHeaderOverflowPage,
+          autoHeaderMissingGlyphPage,
+          autoHeaderHorizOverflowPage,
+          footerOverflowPage,
+          disclaimerOverflowPage,
+        ],
+      }),
+    );
+    try {
+      const diags = compiled.diagnostics();
+      const byPage = (pageNum: number) => diags.filter((d) => d.page === pageNum);
+
+      // Page 1: chrome-top vertical overflow (emitted on chrome-top itself via `label` or child via `ancestorLabel`)
+      expect(
+        byPage(1).some(
+          (d) =>
+            d.code === "OVERFLOW" && (d.label === "chrome-top" || d.ancestorLabel === "chrome-top"),
+        ),
+      ).toBe(true);
+
+      // Page 2: caller-supplied child label takes precedence over chrome-top ancestorLabel.
+      const badgeDiag = byPage(2).find((d) => d.code === "MISSING_GLYPH");
+      expect(badgeDiag?.label).toBe("custom-badge");
+      expect(badgeDiag?.ancestorLabel).toBeUndefined();
+
+      // Page 3: fixed header vertical overflow attributed to chrome-header
+      expect(
+        byPage(3).some(
+          (d) =>
+            d.code === "OVERFLOW" &&
+            (d.label === "chrome-header" || d.ancestorLabel === "chrome-header"),
+        ),
+      ).toBe(true);
+
+      // Page 4: auto header MISSING_GLYPH gets ancestorLabel "chrome-header"
+      expect(
+        byPage(4).some((d) => d.code === "MISSING_GLYPH" && d.ancestorLabel === "chrome-header"),
+      ).toBe(true);
+
+      // Page 5: auto header horizontal OVERFLOW gets ancestorLabel "chrome-header"
+      expect(
+        byPage(5).some((d) => d.code === "OVERFLOW" && d.ancestorLabel === "chrome-header"),
+      ).toBe(true);
+
+      // Page 6: footer overflow attributed to chrome-footer
+      expect(
+        byPage(6).some(
+          (d) =>
+            d.code === "OVERFLOW" &&
+            (d.label === "chrome-footer" || d.ancestorLabel === "chrome-footer"),
+        ),
+      ).toBe(true);
+
+      // Page 7: disclaimer overflow attributed to chrome-disclaimer
+      expect(
+        byPage(7).some(
+          (d) =>
+            d.code === "OVERFLOW" &&
+            (d.label === "chrome-disclaimer" || d.ancestorLabel === "chrome-disclaimer"),
+        ),
+      ).toBe(true);
+    } finally {
+      compiled.dispose();
+    }
+
+    // Failing descendant inside each active band reports exact `ancestorLabel` (not `label`).
+    const childDiagCompiled = compile(
+      c.document({
+        pages: [
+          c.page({
+            top: { left: c.tracker("top \u4E2D") },
+            title: "Fixed \u4E2D",
+            bottom: c.footer({ source: c.source("Footer \u4E2D") }),
+          }),
+          c.page({
+            bottom: c.disclaimer("Disclaimer \u4E2D"),
+          }),
+        ],
+      }),
+    );
+    try {
+      const missingGlyphAncestors = childDiagCompiled
+        .diagnostics()
+        .filter((d) => d.code === "MISSING_GLYPH")
+        .map((d) => d.ancestorLabel);
+      expect(missingGlyphAncestors).toStrictEqual([
+        "chrome-top",
+        "chrome-header",
+        "chrome-footer",
+        "chrome-disclaimer",
+      ]);
+    } finally {
+      childDiagCompiled.dispose();
+    }
+  });
+
+  it("fits 3-line standard legal copy and 4-line disclaimer in stock 4:5 light and dark themes without OVERFLOW (Scenario 6)", () => {
+    const standardLegalCopy =
+      "For institutional investment committee review only. Fictional illustrative data created exclusively to demonstrate the f10 document compiler. Does not constitute an offer to sell, solicitation of an offer to buy, or investment recommendation regarding any security. Past performance does not guarantee future results.";
+    const fourLineCopy =
+      "Line one of legal disclosure for institutional review.\nLine two covering illustrative assumptions and model inputs.\nLine three noting no offer or solicitation regarding securities.\nLine four noting past performance does not guarantee future results.";
+    const fiveLineCopy = `${fourLineCopy}\nLine five intentionally exceeding the 42pt net bottom band.`;
+
+    expect(c45.profile.botBand).toBe(48);
+    expect(c45.profile.containerHeight).toBe(591);
+    expect(CONSULTING_LIGHT_4X5.textStyles["disclaimer"]?.size).toBe(8.5);
+    expect(CONSULTING_LIGHT_4X5.textStyles["disclaimer"]?.leading).toBe(10.25);
+
+    const okDoc = c45.document({
+      pages: [
+        c45.page({ theme: "light", bottom: c45.disclaimer(standardLegalCopy) }, c45.p("Light 3L")),
+        c45.page({ theme: "dark", bottom: c45.disclaimer(standardLegalCopy) }, c45.p("Dark 3L")),
+        c45.page({ theme: "light", bottom: c45.disclaimer(fourLineCopy) }, c45.p("Light 4L")),
+        c45.page({ theme: "dark", bottom: c45.disclaimer(fourLineCopy) }, c45.p("Dark 4L")),
+      ],
+    });
+    const compiledOk = compile(okDoc);
+    try {
+      expect(compiledOk.diagnostics()).toStrictEqual([]);
+      expect(compiledOk.summary().canEmitPdf).toBe(true);
+    } finally {
+      compiledOk.dispose();
+    }
+
+    // Falsifiable boundary: 5 lines (51.25pt > 42pt net) overflows inside `chrome-disclaimer`.
+    const overflowCompiled = compile(
+      c45.document({
+        pages: [c45.page({ bottom: c45.disclaimer(fiveLineCopy) }, c45.p("Too tall"))],
+      }),
+    );
+    try {
+      const diags = overflowCompiled.diagnostics();
+      expect(
+        diags.some(
+          (d) =>
+            d.code === "OVERFLOW" &&
+            (d.label === "chrome-disclaimer" || d.ancestorLabel === "chrome-disclaimer"),
+        ),
+      ).toBe(true);
+    } finally {
+      overflowCompiled.dispose();
+    }
+  });
+
+  it("supports InlinesInput in c.sticker() with uppercasing, dynamic page numbers, raw descriptors, and strict validation (Scenario 7)", () => {
+    const plain = c.sticker("fy 2026e");
+    expect(plain).toStrictEqual({ type: "sticker", runs: [{ type: "text", text: "fy 2026e" }] });
+    expect(Object.isFrozen(plain)).toBe(true);
+
+    const dynamic = c.sticker(["Outperform · ", pageNumber(), " / ", totalPages()]);
+    expect(Object.isFrozen(dynamic)).toBe(true);
+
+    const linked = c.sticker([link("https://example.com/aBc", "read more")]);
+    const refOnly = c.sticker([pageRef("targetPage")]);
+    const pageNumOnly = c.sticker([pageNumber()]);
+    const rawSticker = { type: "sticker" as const, runs: [textRun("fy 2026e")] };
+
+    const p1 = c.page({ top: { right: plain } }, c.p("p1"));
+    const p2 = c.page({ top: { right: dynamic } }, c.p("p2"));
+    const p3 = c.page({ top: { right: linked } }, c.p("p3"));
+    const p4 = c.page({ top: { right: refOnly } }, c.p("p4"));
+    const p5 = c.page(
+      { id: "targetPage", pageNumber: "A-1", top: { right: pageNumOnly } },
+      c.p("p5"),
+    );
+    const p6 = c.page({ top: { right: rawSticker } }, c.p("p6"));
+    const pages = [p1, p2, p3, p4, p5, p6] as const;
+
+    const getRightText = (pageSpec: typeof p1): TextSpec => {
+      const topBox = expectBox(expectStack(expectBox(pageSpec.root).child).children[0]?.node);
+      const topRow = expectRow(topBox.child);
+      return expectText(topRow.children[1]?.node);
+    };
+
+    expect(getRightText(p1).runs).toStrictEqual([{ type: "text", text: "FY\u00A02026E" }]);
+    expect(getRightText(p2).runs).toStrictEqual([
+      { type: "text", text: "OUTPERFORM · " },
+      { type: "pageNumber" },
+      { type: "text", text: " / " },
+      { type: "totalPages" },
+    ]);
+    expect(getRightText(p3).runs).toStrictEqual([
+      {
+        type: "link",
+        href: "https://example.com/aBc",
+        runs: [{ type: "text", text: "READ MORE" }],
+      },
+    ]);
+    expect(getRightText(p4).runs).toStrictEqual([{ type: "pageRef", targetId: "targetPage" }]);
+    expect(getRightText(p5).runs).toStrictEqual([{ type: "pageNumber" }]);
+    // Raw `{ type: "sticker", runs }` renders identically to `c.sticker(...)`.
+    expect(getRightText(p6).runs).toStrictEqual(getRightText(p1).runs);
+
+    const compiled = compile(c.document({ pages }));
+    try {
+      expect(compiled.diagnostics()).toStrictEqual([]);
+      const md2 = compiled.toMarkdown("layout", { pages: [2], wrappers: "expanded" });
+      expect(md2).toContain("OUTPERFORM · 2 / 6");
+      const md4 = compiled.toMarkdown("layout", { pages: [4], wrappers: "expanded" });
+      expect(md4).toContain("A-1");
+      const md5 = compiled.toMarkdown("layout", { pages: [5], wrappers: "expanded" });
+      expect(md5).toContain("A-1");
+    } finally {
+      compiled.dispose();
+    }
+
+    // Fail-fast validation on empty, whitespace-only, non-array, and legacy `{ text }` shapes.
+    expectInvalidValue(() => c.sticker("   "), "sticker.runs");
+    expectInvalidValue(() => c.sticker([]), "sticker.runs");
+    expectInvalidValue(() => c.sticker([null, false, "  "]), "sticker.runs");
+    expectInvalidValue(
+      () =>
+        Reflect.apply(c.page, undefined, [{ top: { right: { type: "sticker", text: "old" } } }]),
+      "top.right.runs",
+    );
+    expectInvalidValue(
+      () =>
+        Reflect.apply(c.page, undefined, [{ top: { right: { type: "sticker", runs: "nope" } } }]),
+      "top.right.runs",
+    );
+    expectInvalidValue(
+      () => Reflect.apply(c.page, undefined, [{ top: { right: { type: "sticker", runs: [] } } }]),
+      "top.right.runs",
+    );
+    expectInvalidValue(
+      () =>
+        Reflect.apply(c.page, undefined, [
+          { top: { right: { type: "sticker", runs: [textRun("   ")] } } },
+        ]),
+      "top.right.runs",
+    );
   });
 });

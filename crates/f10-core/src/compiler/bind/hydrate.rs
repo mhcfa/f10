@@ -6,22 +6,16 @@ use std::sync::Arc;
 
 use indexmap::{Equivalent, IndexMap};
 
-use crate::charts::{
-    CalloutMark, ChartMark, ChartRenderSpec, ChartTheme, LineSeriesInput, MultiScenarioLinesInput,
-    ReferenceLineMark, TimelineBarsInput,
-};
+use crate::compiler::bind::chart::{bind_chart, bind_chart_theme};
 use crate::compiler::bind::table::{bind_table, bind_table_style};
 use crate::compiler::bind::{
-    BoundBox, BoundBoxStroke, BoundBoxStrokeSides, BoundChart, BoundDocument, BoundFill,
-    BoundFontFamily, BoundFontStack, BoundGradientStop, BoundImage, BoundImageAsset,
-    BoundIndexedNode, BoundList, BoundListItem, BoundListMarker, BoundNode, BoundPage, BoundRule,
-    BoundRunStyle, BoundStrokeSide, BoundText, BoundTextRun, BoundTextStyle, BoundTheme,
-    FontStackId, ImageAssetId,
+    BoundBox, BoundBoxStroke, BoundBoxStrokeSides, BoundDocument, BoundFill, BoundFontFamily,
+    BoundFontStack, BoundGradientStop, BoundImage, BoundImageAsset, BoundIndexedNode, BoundList,
+    BoundListItem, BoundListMarker, BoundNode, BoundPage, BoundRule, BoundRunStyle,
+    BoundStrokeSide, BoundText, BoundTextRun, BoundTextStyle, BoundTheme, FontStackId,
+    ImageAssetId,
 };
 use crate::compiler::format_map_key;
-use crate::compiler::ingest::chart::{
-    ValidatedChart, ValidatedChartMark, ValidatedChartSpec, ValidatedChartTheme,
-};
 use crate::compiler::ingest::{
     IndexedNode, ValidatedBox, ValidatedBoxStroke, ValidatedDocument, ValidatedFill,
     ValidatedGridItems, ValidatedInline, ValidatedLinkTarget, ValidatedList, ValidatedListItem,
@@ -116,7 +110,7 @@ impl Equivalent<Vec<String>> for StackKeyRef<'_> {
     }
 }
 
-struct FontStackInterner {
+pub(super) struct FontStackInterner {
     stacks: Vec<BoundFontStack>,
     by_canonical_names: IndexMap<Vec<String>, FontStackId>,
 }
@@ -148,7 +142,7 @@ impl FontStackInterner {
         id
     }
 
-    fn stack(&self, id: FontStackId) -> Option<&BoundFontStack> {
+    pub(super) fn stack(&self, id: FontStackId) -> Option<&BoundFontStack> {
         self.stacks.get(id.as_usize())
     }
 
@@ -408,12 +402,12 @@ pub(super) fn bind_document(
                     fit: validated_image.fit,
                 })
             }
-            ValidatedNode::Chart(validated_chart) => BoundNode::Chart(bind_chart(
+            ValidatedNode::Chart(validated_chart) => BoundNode::Chart(Box::new(bind_chart(
                 validated_chart,
                 active_theme_id,
                 active_theme,
                 node_path,
-            )?),
+            )?)),
             ValidatedNode::Rule(validated_rule) => BoundNode::Rule(bind_rule(
                 validated_rule,
                 active_theme_id,
@@ -596,24 +590,18 @@ fn bind_text_style(
             role: font_role.as_str().to_owned(),
         })?;
     let color = resolve_color(color, theme_id, colors, style_path.field("color"))?;
-    let strong_color = match strong_color {
-        Some(spec) => Some(resolve_color(
-            spec,
-            theme_id,
-            colors,
-            style_path.field("strongColor"),
-        )?),
-        None => None,
-    };
-    let link_color = match link_color {
-        Some(spec) => Some(resolve_color(
-            spec,
-            theme_id,
-            colors,
-            style_path.field("linkColor"),
-        )?),
-        None => None,
-    };
+    let strong_color = resolve_optional_color(
+        strong_color.as_ref(),
+        theme_id,
+        colors,
+        style_path.field("strongColor"),
+    )?;
+    let link_color = resolve_optional_color(
+        link_color.as_ref(),
+        theme_id,
+        colors,
+        style_path.field("linkColor"),
+    )?;
 
     Ok(BoundTextStyle {
         font_stack,
@@ -688,279 +676,6 @@ fn bind_box(
         valign: *valign,
         child: *child,
     })
-}
-
-fn bind_chart_theme(
-    theme_id: &ThemeId,
-    chart: &ValidatedChartTheme,
-    colors: &IndexMap<ColorId, Rgba>,
-    fonts: &IndexMap<FontRoleId, FontStackId>,
-    interner: &FontStackInterner,
-) -> Result<ChartTheme, F10Error> {
-    let chart_path = PathNode::ChartTheme(theme_id);
-    let font_stack_id =
-        fonts
-            .get(&chart.font_role)
-            .copied()
-            .ok_or_else(|| F10Error::UnknownFontRole {
-                ast_path: chart_path.field("fontRole").to_path_string(),
-                theme: theme_id.as_str().to_owned(),
-                role: chart.font_role.as_str().to_owned(),
-            })?;
-    let font_families = interner
-        .stack(font_stack_id)
-        .ok_or_else(|| F10Error::UnknownFontRole {
-            ast_path: chart_path.field("fontRole").to_path_string(),
-            theme: theme_id.as_str().to_owned(),
-            role: chart.font_role.as_str().to_owned(),
-        })?
-        .families
-        .iter()
-        .map(|f| f.canonical_name.clone())
-        .collect();
-
-    let series_path = chart_path.field("series");
-    let mut series = Vec::with_capacity(chart.series.len());
-    for (idx, color_spec) in chart.series.iter().enumerate() {
-        series.push(resolve_color(
-            color_spec,
-            theme_id,
-            colors,
-            series_path.index(idx),
-        )?);
-    }
-
-    Ok(ChartTheme {
-        font_families,
-        series,
-        actual_color: resolve_color(
-            &chart.actual_color,
-            theme_id,
-            colors,
-            chart_path.field("actualColor"),
-        )?,
-        forecast_color: resolve_color(
-            &chart.forecast_color,
-            theme_id,
-            colors,
-            chart_path.field("forecastColor"),
-        )?,
-        axis_color: resolve_color(
-            &chart.axis_color,
-            theme_id,
-            colors,
-            chart_path.field("axisColor"),
-        )?,
-        grid_color: resolve_color(
-            &chart.grid_color,
-            theme_id,
-            colors,
-            chart_path.field("gridColor"),
-        )?,
-        label_color: resolve_color(
-            &chart.label_color,
-            theme_id,
-            colors,
-            chart_path.field("labelColor"),
-        )?,
-        muted_label_color: resolve_color(
-            &chart.muted_label_color,
-            theme_id,
-            colors,
-            chart_path.field("mutedLabelColor"),
-        )?,
-        forecast_zone_fill: resolve_color(
-            &chart.forecast_zone_fill,
-            theme_id,
-            colors,
-            chart_path.field("forecastZoneFill"),
-        )?,
-        legend_card_fill: resolve_color(
-            &chart.legend_card_fill,
-            theme_id,
-            colors,
-            chart_path.field("legendCardFill"),
-        )?,
-        legend_card_border: resolve_color(
-            &chart.legend_card_border,
-            theme_id,
-            colors,
-            chart_path.field("legendCardBorder"),
-        )?,
-        callout_fill: resolve_color(
-            &chart.callout_fill,
-            theme_id,
-            colors,
-            chart_path.field("calloutFill"),
-        )?,
-        reference_line_color: resolve_color(
-            &chart.reference_line_color,
-            theme_id,
-            colors,
-            chart_path.field("referenceLineColor"),
-        )?,
-        marker_halo_color: resolve_color(
-            &chart.marker_halo_color,
-            theme_id,
-            colors,
-            chart_path.field("markerHaloColor"),
-        )?,
-        compact_thresholds: chart.compact_thresholds,
-        min_plot_size: chart.min_plot_size,
-        typography: chart.typography,
-    })
-}
-
-fn bind_chart(
-    chart: &ValidatedChart,
-    theme_id: &ThemeId,
-    theme: &BoundTheme,
-    ast_path: PathNode<'_>,
-) -> Result<BoundChart, F10Error> {
-    let Some(chart_theme) = theme.chart.as_ref() else {
-        return Err(F10Error::MissingChartTheme {
-            ast_path: ast_path.to_path_string(),
-            theme: theme_id.as_str().to_owned(),
-        });
-    };
-
-    let spec_path = ast_path.field("spec");
-    let spec = match &chart.spec {
-        ValidatedChartSpec::TimelineBars(tb) => {
-            let actual_color = match &tb.actual_color {
-                Some(color_spec) => Some(resolve_color(
-                    color_spec,
-                    theme_id,
-                    &theme.colors,
-                    spec_path.field("actualColor"),
-                )?),
-                None => None,
-            };
-            let forecast_color = match &tb.forecast_color {
-                Some(color_spec) => Some(resolve_color(
-                    color_spec,
-                    theme_id,
-                    &theme.colors,
-                    spec_path.field("forecastColor"),
-                )?),
-                None => None,
-            };
-            let marks =
-                bind_chart_marks(&tb.marks, theme_id, &theme.colors, spec_path.field("marks"))?;
-            ChartRenderSpec::TimelineBars(TimelineBarsInput {
-                categories: tb.categories.clone(),
-                values: tb.values.clone(),
-                forecast_start: tb.forecast_start,
-                actual_color,
-                forecast_color,
-                actual_label: tb.actual_label.clone(),
-                forecast_label: tb.forecast_label.clone(),
-                axis_label: tb.axis_label.clone(),
-                value_fmt: tb.value_fmt.clone(),
-                y_lim: tb.y_lim,
-                show_values: tb.show_values,
-                legend_loc: tb.legend_loc,
-                legend_ncol: tb.legend_ncol,
-                marks,
-            })
-        }
-        ValidatedChartSpec::MultiScenarioLines(msl) => {
-            let series_path = spec_path.field("series");
-            let mut series = Vec::with_capacity(msl.series.len());
-            for (idx, s) in msl.series.iter().enumerate() {
-                let s_path = series_path.index(idx);
-                let color = match &s.color {
-                    Some(color_spec) => Some(resolve_color(
-                        color_spec,
-                        theme_id,
-                        &theme.colors,
-                        s_path.field("color"),
-                    )?),
-                    None => None,
-                };
-                series.push(LineSeriesInput {
-                    name: s.name.clone(),
-                    values: s.values.clone(),
-                    color,
-                    line_style: s.line_style,
-                    marker: s.marker,
-                });
-            }
-            let marks = bind_chart_marks(
-                &msl.marks,
-                theme_id,
-                &theme.colors,
-                spec_path.field("marks"),
-            )?;
-            ChartRenderSpec::MultiScenarioLines(MultiScenarioLinesInput {
-                categories: msl.categories.clone(),
-                series,
-                forecast_start: msl.forecast_start,
-                axis_label: msl.axis_label.clone(),
-                value_fmt: msl.value_fmt.clone(),
-                y_lim: msl.y_lim,
-                domain_mode: msl.domain_mode,
-                end_labels: msl.end_labels,
-                legend_loc: msl.legend_loc,
-                legend_ncol: msl.legend_ncol,
-                marks,
-            })
-        }
-    };
-
-    Ok(BoundChart {
-        theme: Arc::clone(chart_theme),
-        spec,
-    })
-}
-
-fn bind_chart_marks(
-    marks: &[ValidatedChartMark],
-    theme_id: &ThemeId,
-    colors: &IndexMap<ColorId, Rgba>,
-    marks_path: PathNode<'_>,
-) -> Result<Vec<ChartMark>, F10Error> {
-    let mut out = Vec::with_capacity(marks.len());
-    for (idx, mark) in marks.iter().enumerate() {
-        let mark_path = marks_path.index(idx);
-        match mark {
-            ValidatedChartMark::ReferenceLine(rl) => {
-                let color = match &rl.color {
-                    Some(color_spec) => Some(resolve_color(
-                        color_spec,
-                        theme_id,
-                        colors,
-                        mark_path.field("color"),
-                    )?),
-                    None => None,
-                };
-                out.push(ChartMark::ReferenceLine(ReferenceLineMark {
-                    value: rl.value,
-                    label: rl.label.clone(),
-                    color,
-                    line_style: rl.line_style,
-                }));
-            }
-            ValidatedChartMark::Callout(co) => {
-                let color = match &co.color {
-                    Some(color_spec) => Some(resolve_color(
-                        color_spec,
-                        theme_id,
-                        colors,
-                        mark_path.field("color"),
-                    )?),
-                    None => None,
-                };
-                out.push(ChartMark::Callout(CalloutMark {
-                    category_index: co.category_index,
-                    value: co.value,
-                    text: co.text.clone(),
-                    color,
-                }));
-            }
-        }
-    }
-    Ok(out)
 }
 
 fn bind_rule(
@@ -1522,6 +1237,16 @@ fn lookup_theme<'a>(
         ast_path: ast_path.to_path_string(),
         theme: theme_id.as_str().to_owned(),
     })
+}
+
+pub(super) fn resolve_optional_color(
+    spec: Option<&ColorSpec>,
+    theme_id: &ThemeId,
+    colors: &IndexMap<ColorId, Rgba>,
+    ast_path: PathNode<'_>,
+) -> Result<Option<Rgba>, F10Error> {
+    spec.map(|color_spec| resolve_color(color_spec, theme_id, colors, ast_path))
+        .transpose()
 }
 
 pub(super) fn resolve_color(

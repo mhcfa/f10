@@ -1,0 +1,5954 @@
+//! Exhaustive Pass 3 layout solver tests covering Scenarios 2–7.
+
+use std::collections::BTreeMap;
+use std::num::NonZeroU32;
+
+use f10_fonts::DEFAULT_LATIN_FONTS;
+use serde_json::{Value, json};
+
+use crate::compiler::bind::{BoundDocument, BoundNode, bind_document};
+use crate::compiler::ingest::{ValidatedGridItems, ingest_json};
+use crate::compiler::layout::{
+    AxisConstraint, LaidOutGridItemPlacement, LaidOutGridRows, LaidOutListMarker, LaidOutNode,
+    LaidOutNodeKind, LayoutOutput, layout_document,
+};
+use crate::diagnostic::{Diagnostic, DiagnosticCode, Severity, sort_diagnostics};
+use crate::fonts::FontSet;
+use crate::geometry::{Pt, Rect, Size};
+use crate::id::NodeId;
+use crate::text::{FontMeasurer, TextMeasureStyle, TextShaper};
+
+fn default_latin_fonts() -> FontSet {
+    let mut font_set = FontSet::new();
+    for bundled in DEFAULT_LATIN_FONTS {
+        font_set.register(bundled.bytes).unwrap();
+    }
+    font_set
+}
+
+fn pt(value: f32) -> Pt {
+    Pt::new("test", value).unwrap()
+}
+
+fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect::new(pt(x), pt(y), pt(w), pt(h)).unwrap()
+}
+
+fn size(w: f32, h: f32) -> Size {
+    Size::new(pt(w), pt(h)).unwrap()
+}
+
+fn base_doc(default_w: f32, default_h: f32, pages: Value) -> Value {
+    json!({
+        "defaultPageSize": { "width": default_w, "height": default_h },
+        "themes": {
+            "light": {
+                "colors": {
+                    "bg": "#ffffff",
+                    "ink": "#111827",
+                    "accent": "#2563eb",
+                    "border": "#d1d5db"
+                },
+                "fonts": {
+                    "sans": ["Instrument Sans"],
+                    "mono": ["IBM Plex Mono"]
+                },
+                "textStyles": {
+                    "body": {
+                        "fontRole": "sans",
+                        "size": 10.0,
+                        "weight": 400,
+                        "leading": 14.0,
+                        "color": "ink"
+                    },
+                    "mono": {
+                        "fontRole": "mono",
+                        "size": 10.0,
+                        "weight": 400,
+                        "leading": 12.0,
+                        "color": "ink"
+                    }
+                },
+                "tableStyles": {}
+            }
+        },
+        "defaultTheme": "light",
+        "pages": pages
+    })
+}
+
+fn bind_value(value: &Value, fonts: &FontSet) -> BoundDocument {
+    bind_value_with_images(value, fonts, &crate::images::ImageAssets::new())
+}
+
+fn bind_value_with_images(
+    value: &Value,
+    fonts: &FontSet,
+    images: &crate::images::ImageAssets,
+) -> BoundDocument {
+    let raw = serde_json::to_string(value).unwrap();
+    let validated = ingest_json(&raw).unwrap();
+    bind_document(&validated, fonts, images).unwrap()
+}
+
+fn layout_value(value: &Value, fonts: &FontSet) -> (BoundDocument, LayoutOutput) {
+    let bound = bind_value(value, fonts);
+    let output = layout_document(&bound, fonts).unwrap();
+    assert_arena_invariants(&bound, &output);
+    (bound, output)
+}
+
+fn layout_value_with_images(
+    value: &Value,
+    fonts: &FontSet,
+    images: &crate::images::ImageAssets,
+) -> (BoundDocument, LayoutOutput) {
+    let bound = bind_value_with_images(value, fonts, images);
+    let output = layout_document(&bound, fonts).unwrap();
+    assert_arena_invariants(&bound, &output);
+    (bound, output)
+}
+
+fn node_by_label<'a>(
+    bound: &BoundDocument,
+    output: &'a LayoutOutput,
+    label: &str,
+) -> &'a LaidOutNode {
+    let id = node_id_by_label(bound, label);
+    output
+        .layout
+        .node(id)
+        .unwrap_or_else(|| panic!("missing laid out node for label {label:?}"))
+}
+
+fn node_id_by_label(bound: &BoundDocument, label: &str) -> NodeId {
+    bound
+        .nodes()
+        .iter()
+        .find(|n| n.label.as_deref() == Some(label))
+        .unwrap_or_else(|| panic!("missing node with label {label:?}"))
+        .id
+}
+
+fn inner_rect_of(node: &LaidOutNode) -> Rect {
+    match &node.kind {
+        LaidOutNodeKind::Box { inner_rect } => *inner_rect,
+        other => panic!("expected Box node {}, got {other:?}", node.id),
+    }
+}
+
+fn assert_no_neg_zero_pt(val: Pt) {
+    assert!(val.get().is_finite());
+    assert_ne!(val.get().to_bits(), (-0.0_f32).to_bits());
+}
+
+fn assert_arena_invariants(bound: &BoundDocument, output: &LayoutOutput) {
+    assert_eq!(output.layout.pages.len(), bound.pages.len());
+    assert_eq!(output.layout.node_count(), bound.node_count());
+    assert_eq!(output.layout.nodes().len(), bound.node_count());
+
+    for (idx, bound_node) in bound.nodes().iter().enumerate() {
+        let id = NodeId::new(u32::try_from(idx).unwrap());
+        let laid_out = output.layout.node(id).unwrap();
+        assert_eq!(laid_out.id, bound_node.id);
+        assert_no_neg_zero_pt(laid_out.rect.x());
+        assert_no_neg_zero_pt(laid_out.rect.y());
+        assert_no_neg_zero_pt(laid_out.rect.width());
+        assert_no_neg_zero_pt(laid_out.rect.height());
+        assert_no_neg_zero_pt(laid_out.content_size.width());
+        assert_no_neg_zero_pt(laid_out.content_size.height());
+        match &bound_node.kind {
+            BoundNode::Box(_) => {
+                let LaidOutNodeKind::Box { inner_rect } = laid_out.kind else {
+                    panic!(
+                        "node {} kind mismatch: expected Box, got {:?}",
+                        bound_node.id, laid_out.kind
+                    );
+                };
+                assert_no_neg_zero_pt(inner_rect.x());
+                assert_no_neg_zero_pt(inner_rect.y());
+                assert_no_neg_zero_pt(inner_rect.width());
+                assert_no_neg_zero_pt(inner_rect.height());
+            }
+            BoundNode::Stack(_) => assert!(
+                matches!(laid_out.kind, LaidOutNodeKind::Stack),
+                "node {} kind mismatch: expected Stack, got {:?}",
+                bound_node.id,
+                laid_out.kind
+            ),
+            BoundNode::Row(_) => assert!(
+                matches!(laid_out.kind, LaidOutNodeKind::Row),
+                "node {} kind mismatch: expected Row, got {:?}",
+                bound_node.id,
+                laid_out.kind
+            ),
+            BoundNode::Grid(grid) => {
+                let LaidOutNodeKind::Grid(ref laid_out_grid) = laid_out.kind else {
+                    panic!(
+                        "node {} kind mismatch: expected Grid, got {:?}",
+                        bound_node.id, laid_out.kind
+                    );
+                };
+                assert_eq!(laid_out_grid.col_widths.len(), grid.columns.len());
+                let expected_item_count = match &grid.items {
+                    ValidatedGridItems::Pinned(items) => items.len(),
+                    ValidatedGridItems::Auto(items) => items.len(),
+                };
+                assert_eq!(laid_out_grid.item_placements.len(), expected_item_count);
+                for &w in &laid_out_grid.col_widths {
+                    assert_no_neg_zero_pt(w);
+                }
+                match &laid_out_grid.rows {
+                    LaidOutGridRows::Explicit(heights) => {
+                        assert_eq!(
+                            Some(heights.len()),
+                            grid.rows.as_ref().map(Vec::len),
+                            "explicit grid row count mismatch on node {}",
+                            bound_node.id
+                        );
+                        for &h in heights {
+                            assert_no_neg_zero_pt(h);
+                        }
+                    }
+                    LaidOutGridRows::Implicit(map) => {
+                        assert!(
+                            grid.rows.is_none(),
+                            "implicit LaidOutGridRows on explicit grid node {}",
+                            bound_node.id
+                        );
+                        for &h in map.values() {
+                            assert_no_neg_zero_pt(h);
+                        }
+                    }
+                }
+                for placement in &laid_out_grid.item_placements {
+                    match placement {
+                        LaidOutGridItemPlacement::Placed { cell_size, .. } => {
+                            assert_no_neg_zero_pt(cell_size.width());
+                            assert_no_neg_zero_pt(cell_size.height());
+                        }
+                        LaidOutGridItemPlacement::OutOfBounds => {}
+                    }
+                }
+            }
+            BoundNode::Layer(_) => assert!(
+                matches!(laid_out.kind, LaidOutNodeKind::Layer),
+                "node {} kind mismatch: expected Layer, got {:?}",
+                bound_node.id,
+                laid_out.kind
+            ),
+            BoundNode::Text(_) => assert!(
+                matches!(laid_out.kind, LaidOutNodeKind::Text(_)),
+                "node {} kind mismatch: expected Text, got {:?}",
+                bound_node.id,
+                laid_out.kind
+            ),
+            BoundNode::List(_) => assert!(
+                matches!(laid_out.kind, LaidOutNodeKind::List(_)),
+                "node {} kind mismatch: expected List, got {:?}",
+                bound_node.id,
+                laid_out.kind
+            ),
+            BoundNode::Table(_) => assert!(
+                matches!(laid_out.kind, LaidOutNodeKind::Table(_)),
+                "node {} kind mismatch: expected Table, got {:?}",
+                bound_node.id,
+                laid_out.kind
+            ),
+            BoundNode::Image(_) => {
+                let LaidOutNodeKind::Image { draw_rect } = laid_out.kind else {
+                    panic!(
+                        "node {} kind mismatch: expected Image, got {:?}",
+                        bound_node.id, laid_out.kind
+                    );
+                };
+                assert_no_neg_zero_pt(draw_rect.x());
+                assert_no_neg_zero_pt(draw_rect.y());
+                assert_no_neg_zero_pt(draw_rect.width());
+                assert_no_neg_zero_pt(draw_rect.height());
+            }
+            BoundNode::Chart(_) => {
+                let LaidOutNodeKind::Chart(ref scene) = laid_out.kind else {
+                    panic!(
+                        "node {} kind mismatch: expected Chart, got {:?}",
+                        bound_node.id, laid_out.kind
+                    );
+                };
+                assert_no_neg_zero_pt(scene.plot_box.x());
+                assert_no_neg_zero_pt(scene.plot_box.y());
+                assert_no_neg_zero_pt(scene.plot_box.width());
+                assert_no_neg_zero_pt(scene.plot_box.height());
+            }
+            BoundNode::Rule(_) => assert!(
+                matches!(laid_out.kind, LaidOutNodeKind::Rule),
+                "node {} kind mismatch: expected Rule, got {:?}",
+                bound_node.id,
+                laid_out.kind
+            ),
+        }
+    }
+
+    let mut resorted = output.diagnostics.clone();
+    sort_diagnostics(&mut resorted);
+    assert_eq!(output.diagnostics, resorted);
+}
+
+fn assert_rect_approx(actual: Rect, expected: Rect) {
+    let eps = 1e-4;
+    assert!(
+        (actual.x().get() - expected.x().get()).abs() < eps
+            && (actual.y().get() - expected.y().get()).abs() < eps
+            && (actual.width().get() - expected.width().get()).abs() < eps
+            && (actual.height().get() - expected.height().get()).abs() < eps,
+        "rect mismatch:\n  actual:   {actual:?}\n  expected: {expected:?}"
+    );
+}
+
+#[test]
+fn axis_constraint_helpers_preserve_core_law_3_semantics() {
+    assert_eq!(
+        AxisConstraint::Tight(pt(100.0)).max_bound(),
+        Some(pt(100.0))
+    );
+    assert_eq!(
+        AxisConstraint::Loose(pt(100.0)).max_bound(),
+        Some(pt(100.0))
+    );
+    assert_eq!(AxisConstraint::Unbounded.max_bound(), None);
+
+    assert_eq!(
+        AxisConstraint::Tight(pt(200.0)).cap_max(pt(120.0)),
+        AxisConstraint::Tight(pt(120.0))
+    );
+    assert_eq!(
+        AxisConstraint::Tight(pt(80.0)).cap_max(pt(120.0)),
+        AxisConstraint::Tight(pt(80.0))
+    );
+    assert_eq!(
+        AxisConstraint::Loose(pt(200.0)).cap_max(pt(120.0)),
+        AxisConstraint::Loose(pt(120.0))
+    );
+    assert_eq!(
+        AxisConstraint::Unbounded.cap_max(pt(120.0)),
+        AxisConstraint::Loose(pt(120.0))
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 2: Page root layout, empty pages, and multi-page spatial isolation
+// ---------------------------------------------------------------------------
+
+#[test]
+fn scenario_2_page_root_empty_pages_determinism_and_spatial_isolation() {
+    let fonts = default_latin_fonts();
+
+    let make_doc = |page4_height: f32| {
+        base_doc(
+            792.0,
+            612.0,
+            json!([
+                {
+                    "type": "page",
+                    "id": "p-empty"
+                },
+                {
+                    "type": "page",
+                    "id": "p-full-bleed",
+                    "root": {
+                        "type": "box",
+                        "label": "full-bleed-root",
+                        "padding": { "top": 20.0, "right": 30.0, "bottom": 40.0, "left": 50.0 },
+                        "align": "stretch",
+                        "valign": "start",
+                        "child": {
+                            "type": "text",
+                            "label": "p2-title",
+                            "textStyle": "body",
+                            "runs": [{ "type": "text", "text": "Full bleed page" }]
+                        }
+                    }
+                },
+                {
+                    "type": "page",
+                    "id": "p-explicit",
+                    "size": { "width": 612.0, "height": 792.0 },
+                    "root": {
+                        "type": "box",
+                        "label": "explicit-root",
+                        "width": 400.0,
+                        "height": 300.0
+                    }
+                },
+                {
+                    "type": "page",
+                    "id": "p-overflow",
+                    "root": {
+                        "type": "box",
+                        "label": "overflow-root",
+                        "width": 200.0,
+                        "height": page4_height
+                    }
+                }
+            ]),
+        )
+    };
+
+    let bound_a = bind_value(&make_doc(700.0), &fonts);
+    let out_a1 = layout_document(&bound_a, &fonts).unwrap();
+    let out_a2 = layout_document(&bound_a, &fonts).unwrap();
+    assert_arena_invariants(&bound_a, &out_a1);
+
+    // Bit-for-bit determinism across repeated runs.
+    assert_eq!(out_a1, out_a2);
+
+    // 1:1 LaidOutPage entries.
+    assert_eq!(out_a1.layout.pages.len(), 4);
+    assert_eq!(out_a1.layout.pages[0].page_index, 0);
+    assert_eq!(out_a1.layout.pages[0].size, size(792.0, 612.0));
+    assert_eq!(out_a1.layout.pages[0].root, None);
+
+    assert_eq!(out_a1.layout.pages[1].page_index, 1);
+    assert_eq!(out_a1.layout.pages[1].size, size(792.0, 612.0));
+    assert!(out_a1.layout.pages[1].root.is_some());
+
+    assert_eq!(out_a1.layout.pages[2].page_index, 2);
+    assert_eq!(out_a1.layout.pages[2].size, size(612.0, 792.0));
+    assert!(out_a1.layout.pages[2].root.is_some());
+
+    // Page 2: full-bleed box fills 792x612, inner_rect inset by padding, stretched text gets inner width 712.
+    let p2_root = node_by_label(&bound_a, &out_a1, "full-bleed-root");
+    assert_eq!(p2_root.rect, rect(0.0, 0.0, 792.0, 612.0));
+    assert_eq!(inner_rect_of(p2_root), rect(50.0, 20.0, 712.0, 552.0));
+    let p2_title = node_by_label(&bound_a, &out_a1, "p2-title");
+    assert_eq!(p2_title.rect, rect(50.0, 20.0, 712.0, 14.0));
+
+    // Page 3: explicit 400x300 box stays 400x300 at (0, 0) on 612x792 page.
+    let p3_root = node_by_label(&bound_a, &out_a1, "explicit-root");
+    assert_eq!(p3_root.rect, rect(0.0, 0.0, 400.0, 300.0));
+    assert_eq!(inner_rect_of(p3_root), rect(0.0, 0.0, 400.0, 300.0));
+    assert_eq!(p3_root.content_size, size(400.0, 300.0));
+
+    // Page 4: height 700 overflows 612 by +88.0pt.
+    assert_eq!(out_a1.diagnostics.len(), 1);
+    let p4_diag = &out_a1.diagnostics[0];
+    assert_eq!(p4_diag.code, DiagnosticCode::Overflow);
+    assert_eq!(p4_diag.severity, Severity::Error);
+    assert_eq!(p4_diag.page, NonZeroU32::new(4));
+    assert_eq!(p4_diag.page_id.as_deref(), Some("p-overflow"));
+    assert_eq!(p4_diag.label.as_deref(), Some("overflow-root"));
+    assert_eq!(p4_diag.message, "vertical overflow by +88pt");
+
+    // Mutate page 4 to 800pt (changing its overflow to +188.0pt): pages 1–3 must be bit-for-bit identical.
+    let (bound_b, out_b) = layout_value(&make_doc(800.0), &fonts);
+    assert_eq!(out_b.diagnostics.len(), 1);
+    assert_eq!(out_b.diagnostics[0].message, "vertical overflow by +188pt");
+
+    for page_idx in 0..3 {
+        assert_eq!(out_a1.layout.pages[page_idx], out_b.layout.pages[page_idx]);
+    }
+    for label in ["full-bleed-root", "p2-title", "explicit-root"] {
+        assert_eq!(
+            node_by_label(&bound_a, &out_a1, label),
+            node_by_label(&bound_b, &out_b, label)
+        );
+    }
+    let p1_to_3_diags_a: Vec<&Diagnostic> = out_a1
+        .diagnostics
+        .iter()
+        .filter(|d| d.page.is_some_and(|p| p.get() <= 3))
+        .collect();
+    let p1_to_3_diags_b: Vec<&Diagnostic> = out_b
+        .diagnostics
+        .iter()
+        .filter(|d| d.page.is_some_and(|p| p.get() <= 3))
+        .collect();
+    assert_eq!(p1_to_3_diags_a, p1_to_3_diags_b);
+    assert!(p1_to_3_diags_a.is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 3: box border-box sizing, insets, maxWidth, align/valign, aspect
+// ---------------------------------------------------------------------------
+
+#[test]
+fn scenario_3_box_border_box_insets_max_width_align_and_aspect() {
+    let fonts = default_latin_fonts();
+
+    // (a) Uniform + PerSide strokes combined with padding; (b) insets > width & height;
+    // (c) maxWidth capping Tight, Loose, and Unbounded; (d) align/valign inside inner_rect.
+    let doc = base_doc(
+        500.0,
+        500.0,
+        json!([
+            {
+                "type": "page",
+                "id": "p-box-core",
+                "root": {
+                    "type": "stack",
+                    "align": "start",
+                    "children": [
+                        {
+                            "node": {
+                                "type": "box",
+                                "label": "uniform-stroke-box",
+                                "width": 120.0,
+                                "height": 80.0,
+                                "padding": { "top": 5.0, "right": 6.0, "bottom": 7.0, "left": 8.0 },
+                                "stroke": {
+                                    "top": { "weight": 2.0, "color": "border" },
+                                    "right": { "weight": 2.0, "color": "border" },
+                                    "bottom": { "weight": 2.0, "color": "border" },
+                                    "left": { "weight": 2.0, "color": "border" }
+                                },
+                                "align": "center",
+                                "valign": "end",
+                                "child": {
+                                    "type": "box",
+                                    "label": "uniform-child",
+                                    "width": 40.0,
+                                    "height": 20.0
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "label": "perside-stroke-box",
+                                "width": 100.0,
+                                "height": 60.0,
+                                "padding": { "top": 4.0, "right": 5.0, "bottom": 6.0, "left": 7.0 },
+                                "stroke": {
+                                    "top": { "weight": 3.0, "color": "border" },
+                                    "left": { "weight": 1.0, "color": "border" }
+                                },
+                                "align": "stretch",
+                                "valign": "stretch",
+                                "child": {
+                                    "type": "box",
+                                    "label": "perside-stretched-child"
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "label": "insets-overflow-box",
+                                "width": 20.0,
+                                "height": 15.0,
+                                "padding": { "top": 10.0, "right": 12.0, "bottom": 10.0, "left": 12.0 },
+                                "stroke": {
+                                    "left": { "weight": 2.0, "color": "border" },
+                                    "right": { "weight": 2.0, "color": "border" }
+                                },
+                                "child": {
+                                    "type": "box",
+                                    "label": "insets-overflow-child"
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "label": "loose-shrink-stretch-box",
+                                "padding": { "top": 4.0, "right": 4.0, "bottom": 4.0, "left": 4.0 },
+                                "align": "stretch",
+                                "valign": "stretch",
+                                "child": {
+                                    "type": "box",
+                                    "label": "loose-shrink-child",
+                                    "width": 30.0,
+                                    "height": 10.0
+                                }
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "p-maxwidth",
+                "root": {
+                    "type": "stack",
+                    "align": "stretch",
+                    "children": [
+                        {
+                            "node": {
+                                "type": "box",
+                                "label": "mw-tight-capped",
+                                "maxWidth": 150.0,
+                                "height": 20.0
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "label": "mw-tight-uncapped",
+                                "maxWidth": 800.0,
+                                "height": 20.0
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "label": "mw-loose-parent",
+                                "align": "center",
+                                "height": 40.0,
+                                "child": {
+                                    "type": "box",
+                                    "label": "mw-loose-capped",
+                                    "maxWidth": 100.0,
+                                    "child": {
+                                        "type": "box",
+                                        "label": "mw-loose-inner",
+                                        "width": 60.0,
+                                        "height": 20.0
+                                    }
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "row",
+                                "children": [
+                                    {
+                                        "node": {
+                                            "type": "box",
+                                            "label": "mw-unbounded-capped",
+                                            "maxWidth": 40.0,
+                                            "child": {
+                                                "type": "text",
+                                                "label": "mw-unbounded-text",
+                                                "textStyle": "mono",
+                                                "runs": [{ "type": "text", "text": "alpha beta gamma" }]
+                                            }
+                                        }
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "p-aspect",
+                "root": {
+                    "type": "stack",
+                    "align": "start",
+                    "children": [
+                        {
+                            "node": {
+                                "type": "box",
+                                "label": "aspect-from-width",
+                                "width": 160.0,
+                                "aspect": 2.0
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "label": "aspect-from-height",
+                                "height": 50.0,
+                                "aspect": 2.0,
+                                "maxWidth": 80.0
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "label": "aspect-inscribed-parent-w",
+                                "width": 200.0,
+                                "height": 120.0,
+                                "align": "center",
+                                "valign": "center",
+                                "child": {
+                                    "type": "box",
+                                    "label": "aspect-inscribed-wide",
+                                    "aspect": 2.0
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "label": "aspect-inscribed-parent-h",
+                                "width": 200.0,
+                                "height": 60.0,
+                                "align": "end",
+                                "valign": "center",
+                                "child": {
+                                    "type": "box",
+                                    "label": "aspect-inscribed-tall",
+                                    "aspect": 2.0
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "label": "aspect-one-axis-w",
+                                "width": 120.0,
+                                "child": {
+                                    "type": "box",
+                                    "label": "aspect-derived-h-from-bound",
+                                    "aspect": 3.0
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "row",
+                                "children": [
+                                    {
+                                        "node": {
+                                            "type": "box",
+                                            "label": "aspect-one-axis-h",
+                                            "height": 40.0,
+                                            "child": {
+                                                "type": "box",
+                                                "label": "aspect-derived-w-from-bound",
+                                                "aspect": 2.5
+                                            }
+                                        }
+                                    },
+                                    {
+                                        "node": {
+                                            "type": "box",
+                                            "label": "aspect-unbounded-both",
+                                            "aspect": 2.0,
+                                            "child": {
+                                                "type": "box",
+                                                "label": "aspect-unbounded-child",
+                                                "width": 30.0,
+                                                "height": 15.0
+                                            }
+                                        }
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                }
+            }
+        ]),
+    );
+
+    let (bound, out) = layout_value(&doc, &fonts);
+
+    // (a) Uniform stroke: insets L=10, R=8, T=7, B=9 -> inner_w=102, inner_h=64.
+    // Child 40x20 centered horizontally (+31) and bottom-aligned vertically (+44).
+    let uniform = node_by_label(&bound, &out, "uniform-stroke-box");
+    assert_eq!(uniform.rect, rect(0.0, 0.0, 120.0, 80.0));
+    assert_eq!(inner_rect_of(uniform), rect(10.0, 7.0, 102.0, 64.0));
+    let uniform_child = node_by_label(&bound, &out, "uniform-child");
+    assert_eq!(uniform_child.rect, rect(41.0, 51.0, 40.0, 20.0));
+
+    // PerSide stroke: insets L=8, R=5, T=7, B=6 -> inner_w=87, inner_h=47.
+    let perside = node_by_label(&bound, &out, "perside-stroke-box");
+    assert_eq!(perside.rect, rect(0.0, 80.0, 100.0, 60.0));
+    assert_eq!(inner_rect_of(perside), rect(8.0, 87.0, 87.0, 47.0));
+    let perside_child = node_by_label(&bound, &out, "perside-stretched-child");
+    assert_eq!(perside_child.rect, rect(8.0, 87.0, 87.0, 47.0));
+
+    // (b) Insets > width (28 > 20, +8.0pt) and > height (20 > 15, +5.0pt): inner clamped to 0x0.
+    let inset_ov = node_by_label(&bound, &out, "insets-overflow-box");
+    assert_eq!(inset_ov.rect, rect(0.0, 140.0, 20.0, 15.0));
+    assert_eq!(inner_rect_of(inset_ov), rect(14.0, 150.0, 0.0, 0.0));
+    assert_eq!(inset_ov.content_size, size(28.0, 20.0));
+    let inset_child = node_by_label(&bound, &out, "insets-overflow-child");
+    assert_eq!(inset_child.rect, rect(14.0, 150.0, 0.0, 0.0));
+
+    // Shrink-wrapping box with align/valign: stretch under Loose does NOT expand to parent 500pt.
+    let loose_shrink = node_by_label(&bound, &out, "loose-shrink-stretch-box");
+    assert_eq!(loose_shrink.rect, rect(0.0, 155.0, 38.0, 18.0));
+    assert_eq!(inner_rect_of(loose_shrink), rect(4.0, 159.0, 30.0, 10.0));
+
+    // (c) maxWidth capping Tight(500), Loose(500), and Unbounded.
+    assert_eq!(
+        node_by_label(&bound, &out, "mw-tight-capped").rect,
+        rect(0.0, 0.0, 150.0, 20.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "mw-tight-uncapped").rect,
+        rect(0.0, 20.0, 500.0, 20.0)
+    );
+    // Centered inside 500pt parent: child shrink-wraps to 60pt (< maxWidth 100), centered at x=220.
+    assert_eq!(
+        node_by_label(&bound, &out, "mw-loose-capped").rect,
+        rect(220.0, 40.0, 60.0, 20.0)
+    );
+    // Unbounded parent capped to Loose(40): mono text wraps within 40pt across multiple lines.
+    let mw_unbounded = node_by_label(&bound, &out, "mw-unbounded-capped");
+    assert!(mw_unbounded.rect.width() <= pt(40.0));
+    assert!(mw_unbounded.rect.height() >= pt(24.0));
+
+    // (e) Aspect ratios:
+    // explicit width 160, aspect 2.0 -> 160x80.
+    assert_eq!(
+        node_by_label(&bound, &out, "aspect-from-width").rect,
+        rect(0.0, 0.0, 160.0, 80.0)
+    );
+    // explicit height 50, aspect 2.0 -> derived width 100 > maxWidth 80 (emits +20.0pt horizontal OVERFLOW).
+    assert_eq!(
+        node_by_label(&bound, &out, "aspect-from-height").rect,
+        rect(0.0, 80.0, 100.0, 50.0)
+    );
+    // Inscribed inside 200x120 (width-limited: 200/2 = 100 <= 120), centered vertically -> y offset +10.
+    assert_eq!(
+        node_by_label(&bound, &out, "aspect-inscribed-wide").rect,
+        rect(0.0, 140.0, 200.0, 100.0)
+    );
+    // Inscribed inside 200x60 (height-limited: 60*2 = 120 <= 200), right-aligned -> x offset +80.
+    assert_eq!(
+        node_by_label(&bound, &out, "aspect-inscribed-tall").rect,
+        rect(80.0, 250.0, 120.0, 60.0)
+    );
+    // One axis bounded (width=120, height=Unbounded) -> 120x40.
+    assert_eq!(
+        node_by_label(&bound, &out, "aspect-derived-h-from-bound").rect,
+        rect(0.0, 310.0, 120.0, 40.0)
+    );
+    // One axis bounded (width=Unbounded, height=40) -> 100x40.
+    assert_eq!(
+        node_by_label(&bound, &out, "aspect-derived-w-from-bound").rect,
+        rect(0.0, 350.0, 100.0, 40.0)
+    );
+    // Both axes unbounded -> UNBOUNDED_SIZE and recovers by shrink-wrapping child 30x15.
+    assert_eq!(
+        node_by_label(&bound, &out, "aspect-unbounded-both").rect,
+        rect(100.0, 350.0, 30.0, 15.0)
+    );
+
+    // Exact diagnostics check across all 3 pages.
+    let messages: Vec<(Option<&str>, DiagnosticCode, &str)> = out
+        .diagnostics
+        .iter()
+        .map(|d| (d.label.as_deref(), d.code, d.message.as_str()))
+        .collect();
+    assert_eq!(
+        messages,
+        vec![
+            (
+                Some("insets-overflow-box"),
+                DiagnosticCode::Overflow,
+                "horizontal overflow by +8pt"
+            ),
+            (
+                Some("insets-overflow-box"),
+                DiagnosticCode::Overflow,
+                "vertical overflow by +5pt"
+            ),
+            (
+                Some("aspect-from-height"),
+                DiagnosticCode::Overflow,
+                "horizontal overflow by +20pt"
+            ),
+            (
+                Some("aspect-unbounded-both"),
+                DiagnosticCode::UnboundedSize,
+                "unbounded both axis on box: aspect requires at least one bounded axis"
+            ),
+        ]
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 4: stack & row auto/flex, gap, justify, Core Law 4 stretch
+// ---------------------------------------------------------------------------
+
+#[test]
+fn scenario_4_stack_and_row_auto_flex_gap_justify_and_core_law_4_stretch() {
+    let fonts = default_latin_fonts();
+
+    let doc = base_doc(
+        400.0,
+        300.0,
+        json!([
+            {
+                "type": "page",
+                "id": "p-flex-and-stretch",
+                "root": {
+                    "type": "stack",
+                    "label": "main-stack",
+                    "gap": 10.0,
+                    "align": "stretch",
+                    "children": [
+                        {
+                            "size": { "type": "auto" },
+                            "node": {
+                                "type": "box",
+                                "label": "auto-header",
+                                "height": 40.0
+                            }
+                        },
+                        {
+                            "size": { "type": "flex", "weight": 1.0 },
+                            "node": {
+                                "type": "row",
+                                "label": "flex-row",
+                                "gap": 10.0,
+                                "valign": "stretch",
+                                "children": [
+                                    {
+                                        "size": { "type": "auto" },
+                                        "node": {
+                                            "type": "box",
+                                            "label": "row-auto",
+                                            "width": 50.0
+                                        }
+                                    },
+                                    {
+                                        "size": { "type": "flex", "weight": 1.0 },
+                                        "node": {
+                                            "type": "box",
+                                            "label": "row-flex-1"
+                                        }
+                                    },
+                                    {
+                                        "size": { "type": "flex", "weight": 2.0 },
+                                        "node": {
+                                            "type": "box",
+                                            "label": "row-flex-2",
+                                            "height": 30.0
+                                        }
+                                    }
+                                ]
+                            }
+                        },
+                        {
+                            "size": { "type": "flex", "weight": 2.0 },
+                            "node": {
+                                "type": "box",
+                                "label": "explicit-in-stretch",
+                                "width": 120.0
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "p-justify",
+                "root": {
+                    "type": "stack",
+                    "align": "stretch",
+                    "children": [
+                        {
+                            "node": {
+                                "type": "row",
+                                "label": "row-center",
+                                "justify": "center",
+                                "gap": 10.0,
+                                "children": [
+                                    { "node": { "type": "box", "label": "rc-0", "width": 50.0, "height": 20.0 } },
+                                    { "node": { "type": "box", "label": "rc-1", "width": 50.0, "height": 20.0 } }
+                                ]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "row",
+                                "label": "row-end",
+                                "justify": "end",
+                                "children": [
+                                    { "node": { "type": "box", "label": "re-0", "width": 80.0, "height": 20.0 } }
+                                ]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "row",
+                                "label": "row-sb-0",
+                                "justify": "space-between",
+                                "children": []
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "row",
+                                "label": "row-sb-1",
+                                "justify": "space-between",
+                                "children": [
+                                    { "node": { "type": "box", "label": "sb1-0", "width": 60.0, "height": 20.0 } }
+                                ]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "row",
+                                "label": "row-sb-3",
+                                "justify": "space-between",
+                                "gap": 10.0,
+                                "children": [
+                                    { "node": { "type": "box", "label": "sb3-0", "width": 40.0, "height": 20.0 } },
+                                    { "node": { "type": "box", "label": "sb3-1", "width": 60.0, "height": 20.0 } },
+                                    { "node": { "type": "box", "label": "sb3-2", "width": 40.0, "height": 20.0 } }
+                                ]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 200.0,
+                                "height": 40.0,
+                                "child": {
+                                    "type": "row",
+                                    "label": "loose-justify-end",
+                                    "justify": "end",
+                                    "children": [
+                                        { "node": { "type": "box", "label": "lje-0", "width": 50.0, "height": 20.0 } }
+                                    ]
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 200.0,
+                                "height": 40.0,
+                                "child": {
+                                    "type": "row",
+                                    "label": "loose-justify-start",
+                                    "justify": "start",
+                                    "children": [
+                                        { "node": { "type": "box", "label": "ljs-0", "width": 50.0, "height": 20.0 } }
+                                    ]
+                                }
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "p-row-overflow-and-explicit-ov",
+                "size": { "width": 100.0, "height": 200.0 },
+                "root": {
+                    "type": "stack",
+                    "align": "stretch",
+                    "children": [
+                        {
+                            "node": {
+                                "type": "row",
+                                "label": "row-auto-text-ov",
+                                "children": [
+                                    {
+                                        "node": {
+                                            "type": "text",
+                                            "label": "unwrapped-auto-text",
+                                            "textStyle": "mono",
+                                            "runs": [{ "type": "text", "text": "01234567890123456789" }]
+                                        }
+                                    }
+                                ]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "label": "explicit-wider-than-stretch",
+                                "width": 140.0,
+                                "height": 20.0
+                            }
+                        }
+                    ]
+                }
+            }
+        ]),
+    );
+
+    let (bound, out) = layout_value(&doc, &fonts);
+
+    // Page 1: height 300, auto=40, total_gap=20 -> remaining=240 -> flex(1)=80, flex(2)=160.
+    assert_eq!(
+        node_by_label(&bound, &out, "auto-header").rect,
+        rect(0.0, 0.0, 400.0, 40.0)
+    );
+    // flex-row: y=50, h=80, width=400, auto=50, total_gap=20 -> remaining=330 -> flex(1)=110, flex(2)=220.
+    assert_eq!(
+        node_by_label(&bound, &out, "flex-row").rect,
+        rect(0.0, 50.0, 400.0, 80.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "row-auto").rect,
+        rect(0.0, 50.0, 50.0, 80.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "row-flex-1").rect,
+        rect(60.0, 50.0, 110.0, 80.0)
+    );
+    // Core Law 4: explicit height 30 inside 80pt stretched row stays 30pt tall!
+    assert_eq!(
+        node_by_label(&bound, &out, "row-flex-2").rect,
+        rect(180.0, 50.0, 220.0, 30.0)
+    );
+    // Core Law 4: explicit width 120 inside 400pt stretched stack stays 120pt wide, fills flex height 160pt.
+    assert_eq!(
+        node_by_label(&bound, &out, "explicit-in-stretch").rect,
+        rect(0.0, 140.0, 120.0, 160.0)
+    );
+
+    // Page 2: justify checks across 400pt width.
+    // Center: 2x50 + 10 = 110 -> start = (400-110)/2 = 145.
+    assert_eq!(
+        node_by_label(&bound, &out, "rc-0").rect,
+        rect(145.0, 0.0, 50.0, 20.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "rc-1").rect,
+        rect(205.0, 0.0, 50.0, 20.0)
+    );
+    // End: 80 -> start = 320.
+    assert_eq!(
+        node_by_label(&bound, &out, "re-0").rect,
+        rect(320.0, 20.0, 80.0, 20.0)
+    );
+    // SpaceBetween 0 children: 400x0, zero panic/division.
+    assert_eq!(
+        node_by_label(&bound, &out, "row-sb-0").rect,
+        rect(0.0, 40.0, 400.0, 0.0)
+    );
+    // SpaceBetween 1 child: anchored at x=0.
+    assert_eq!(
+        node_by_label(&bound, &out, "sb1-0").rect,
+        rect(0.0, 40.0, 60.0, 20.0)
+    );
+    // SpaceBetween 3 children: 40 + 60 + 40 = 140, total_gap = 20 -> free = 240 -> extra_gap = 120 -> step = 130.
+    // x0=0..40, x1=170..230, x2=360..400.
+    assert_eq!(
+        node_by_label(&bound, &out, "sb3-0").rect,
+        rect(0.0, 60.0, 40.0, 20.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "sb3-1").rect,
+        rect(170.0, 60.0, 60.0, 20.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "sb3-2").rect,
+        rect(360.0, 60.0, 40.0, 20.0)
+    );
+    // Loose(200) expands when justify != start, shrink-wraps when justify == start.
+    assert_eq!(
+        node_by_label(&bound, &out, "loose-justify-end").rect,
+        rect(0.0, 80.0, 200.0, 20.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "lje-0").rect,
+        rect(150.0, 80.0, 50.0, 20.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "loose-justify-start").rect,
+        rect(0.0, 120.0, 50.0, 20.0)
+    );
+
+    // Page 3: row auto text (20 mono chars @ 6pt = 120pt) stays unwrapped on 1 line,
+    // overflowing 100pt row by +20.0pt; explicit 140pt box keeps width 140 and overflows by +40.0pt.
+    let unwrapped_text = node_by_label(&bound, &out, "unwrapped-auto-text");
+    assert_eq!(unwrapped_text.rect, rect(0.0, 0.0, 120.0, 12.0));
+    assert_eq!(unwrapped_text.content_size, size(120.0, 12.0));
+    let row_ov = node_by_label(&bound, &out, "row-auto-text-ov");
+    assert_eq!(row_ov.rect, rect(0.0, 0.0, 100.0, 12.0));
+    assert_eq!(row_ov.content_size, size(120.0, 12.0));
+
+    let explicit_ov = node_by_label(&bound, &out, "explicit-wider-than-stretch");
+    assert_eq!(explicit_ov.rect, rect(0.0, 12.0, 140.0, 20.0));
+    assert_eq!(explicit_ov.content_size, size(140.0, 20.0));
+
+    let diags: Vec<(Option<&str>, DiagnosticCode, &str)> = out
+        .diagnostics
+        .iter()
+        .map(|d| (d.label.as_deref(), d.code, d.message.as_str()))
+        .collect();
+    assert_eq!(
+        diags,
+        vec![
+            (
+                Some("row-auto-text-ov"),
+                DiagnosticCode::Overflow,
+                "horizontal overflow by +20pt"
+            ),
+            (
+                Some("explicit-wider-than-stretch"),
+                DiagnosticCode::Overflow,
+                "horizontal overflow by +40pt"
+            ),
+        ]
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 5: Single-pass auto-row valign: stretch & auto-width stack align: stretch
+// ---------------------------------------------------------------------------
+
+#[test]
+fn scenario_5_single_pass_auto_cross_stretch_in_row_and_stack() {
+    let fonts = default_latin_fonts();
+
+    let doc = base_doc(
+        500.0,
+        400.0,
+        json!([
+            {
+                "type": "page",
+                "id": "p-auto-row",
+                "root": {
+                    "type": "stack",
+                    "align": "stretch",
+                    "children": [
+                        {
+                            "node": {
+                                "type": "row",
+                                "label": "auto-stretch-row",
+                                "valign": "stretch",
+                                "children": [
+                                    {
+                                        "node": {
+                                            "type": "box",
+                                            "label": "tall-sibling",
+                                            "width": 50.0,
+                                            "height": 100.0
+                                        }
+                                    },
+                                    {
+                                        "node": {
+                                            "type": "box",
+                                            "label": "center-card",
+                                            "width": 80.0,
+                                            "padding": { "top": 5.0, "right": 5.0, "bottom": 5.0, "left": 5.0 },
+                                            "valign": "center",
+                                            "child": {
+                                                "type": "box",
+                                                "label": "center-card-child",
+                                                "width": 20.0,
+                                                "height": 10.0
+                                            }
+                                        }
+                                    },
+                                    {
+                                        "node": {
+                                            "type": "box",
+                                            "label": "end-card",
+                                            "width": 80.0,
+                                            "padding": { "top": 5.0, "right": 5.0, "bottom": 5.0, "left": 5.0 },
+                                            "valign": "end",
+                                            "child": {
+                                                "type": "box",
+                                                "label": "end-card-child",
+                                                "width": 20.0,
+                                                "height": 10.0
+                                            }
+                                        }
+                                    },
+                                    {
+                                        "node": {
+                                            "type": "box",
+                                            "label": "explicit-height-card",
+                                            "width": 40.0,
+                                            "height": 20.0
+                                        }
+                                    },
+                                    {
+                                        "node": {
+                                            "type": "rule",
+                                            "label": "stretched-vrule",
+                                            "direction": "vertical",
+                                            "weight": 2.0,
+                                            "color": "border"
+                                        }
+                                    },
+                                    {
+                                        "node": {
+                                            "type": "box",
+                                            "label": "card-with-internal-flex",
+                                            "width": 60.0,
+                                            "child": {
+                                                "type": "stack",
+                                                "label": "internal-vflex-stack",
+                                                "children": [
+                                                    {
+                                                        "size": { "type": "flex", "weight": 1.0 },
+                                                        "node": {
+                                                            "type": "box",
+                                                            "label": "internal-flex-child",
+                                                            "height": 12.0
+                                                        }
+                                                    }
+                                                ]
+                                            }
+                                        }
+                                    }
+                                ]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "label": "loose-row-wrapper",
+                                "width": 200.0,
+                                "height": 200.0,
+                                "valign": "start",
+                                "child": {
+                                    "type": "row",
+                                    "label": "loose-auto-stretch-row",
+                                    "valign": "stretch",
+                                    "children": [
+                                        {
+                                            "node": {
+                                                "type": "box",
+                                                "label": "loose-tall",
+                                                "width": 40.0,
+                                                "height": 60.0
+                                            }
+                                        },
+                                        {
+                                            "node": {
+                                                "type": "rule",
+                                                "label": "loose-vrule",
+                                                "direction": "vertical",
+                                                "weight": 1.0,
+                                                "color": "border"
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "p-auto-stack",
+                "root": {
+                    "type": "row",
+                    "valign": "stretch",
+                    "children": [
+                        {
+                            "node": {
+                                "type": "stack",
+                                "label": "auto-width-stretch-stack",
+                                "align": "stretch",
+                                "children": [
+                                    {
+                                        "node": {
+                                            "type": "box",
+                                            "label": "wide-sibling",
+                                            "width": 200.0,
+                                            "height": 20.0
+                                        }
+                                    },
+                                    {
+                                        "node": {
+                                            "type": "box",
+                                            "label": "stack-center-card",
+                                            "height": 30.0,
+                                            "padding": { "top": 0.0, "right": 10.0, "bottom": 0.0, "left": 10.0 },
+                                            "align": "center",
+                                            "child": {
+                                                "type": "box",
+                                                "label": "stack-center-child",
+                                                "width": 40.0,
+                                                "height": 10.0
+                                            }
+                                        }
+                                    },
+                                    {
+                                        "node": {
+                                            "type": "box",
+                                            "label": "stack-maxw-card",
+                                            "maxWidth": 120.0,
+                                            "height": 30.0,
+                                            "padding": { "top": 0.0, "right": 10.0, "bottom": 0.0, "left": 10.0 },
+                                            "align": "end",
+                                            "child": {
+                                                "type": "box",
+                                                "label": "stack-maxw-child",
+                                                "width": 40.0,
+                                                "height": 10.0
+                                            }
+                                        }
+                                    },
+                                    {
+                                        "node": {
+                                            "type": "box",
+                                            "label": "stack-explicit-w",
+                                            "width": 60.0,
+                                            "height": 15.0
+                                        }
+                                    },
+                                    {
+                                        "node": {
+                                            "type": "rule",
+                                            "label": "stretched-hrule",
+                                            "direction": "horizontal",
+                                            "weight": 1.5,
+                                            "color": "border"
+                                        }
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                }
+            }
+        ]),
+    );
+
+    let (bound, out) = layout_value(&doc, &fonts);
+
+    // Page 1: auto-height row stretches unsized boxes + vertical rule to 100pt in one pass.
+    assert_eq!(
+        node_by_label(&bound, &out, "auto-stretch-row").rect,
+        rect(0.0, 0.0, 500.0, 100.0)
+    );
+    let center_card = node_by_label(&bound, &out, "center-card");
+    assert_eq!(center_card.rect, rect(50.0, 0.0, 80.0, 100.0));
+    assert_eq!(inner_rect_of(center_card), rect(55.0, 5.0, 70.0, 90.0));
+    // Centered vertically in 90pt inner_h: y = 5 + (90 - 10)/2 = 45.
+    assert_eq!(
+        node_by_label(&bound, &out, "center-card-child").rect,
+        rect(55.0, 45.0, 20.0, 10.0)
+    );
+
+    let end_card = node_by_label(&bound, &out, "end-card");
+    assert_eq!(end_card.rect, rect(130.0, 0.0, 80.0, 100.0));
+    assert_eq!(inner_rect_of(end_card), rect(135.0, 5.0, 70.0, 90.0));
+    // End-aligned vertically in 90pt inner_h: y = 5 + (90 - 10) = 85.
+    assert_eq!(
+        node_by_label(&bound, &out, "end-card-child").rect,
+        rect(135.0, 85.0, 20.0, 10.0)
+    );
+
+    // Explicit-height card stays 20pt tall.
+    assert_eq!(
+        node_by_label(&bound, &out, "explicit-height-card").rect,
+        rect(210.0, 0.0, 40.0, 20.0)
+    );
+    // Vertical rule stretches to 100pt with zero UNBOUNDED_SIZE.
+    assert_eq!(
+        node_by_label(&bound, &out, "stretched-vrule").rect,
+        rect(250.0, 0.0, 2.0, 100.0)
+    );
+    // Outer card with internal vertical flex still stretches to 100pt, while internal flex emits UNBOUNDED_SIZE.
+    assert_eq!(
+        node_by_label(&bound, &out, "card-with-internal-flex").rect,
+        rect(252.0, 0.0, 60.0, 100.0)
+    );
+
+    // Loose(200)-cross auto-stretch row: vertical rule matches sibling (60pt), NOT 200pt!
+    assert_eq!(
+        node_by_label(&bound, &out, "loose-auto-stretch-row").rect,
+        rect(0.0, 100.0, 41.0, 60.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "loose-vrule").rect,
+        rect(40.0, 100.0, 1.0, 60.0)
+    );
+
+    // Page 2: symmetric auto-width stack(align: stretch).
+    assert_eq!(
+        node_by_label(&bound, &out, "auto-width-stretch-stack").rect,
+        rect(0.0, 0.0, 200.0, 400.0)
+    );
+    let stack_center = node_by_label(&bound, &out, "stack-center-card");
+    assert_eq!(stack_center.rect, rect(0.0, 20.0, 200.0, 30.0));
+    assert_eq!(inner_rect_of(stack_center), rect(10.0, 20.0, 180.0, 30.0));
+    // Child width 40 centered inside 180: x = 10 + (180 - 40)/2 = 80.
+    assert_eq!(
+        node_by_label(&bound, &out, "stack-center-child").rect,
+        rect(80.0, 20.0, 40.0, 10.0)
+    );
+    // maxWidth 120 caps stretch from 200 to 120; child end-aligned inside 100: x = 10 + 60 = 70.
+    let stack_maxw = node_by_label(&bound, &out, "stack-maxw-card");
+    assert_eq!(stack_maxw.rect, rect(0.0, 50.0, 120.0, 30.0));
+    assert_eq!(inner_rect_of(stack_maxw), rect(10.0, 50.0, 100.0, 30.0));
+    assert_eq!(
+        node_by_label(&bound, &out, "stack-maxw-child").rect,
+        rect(70.0, 50.0, 40.0, 10.0)
+    );
+    // Explicit width stays 60pt.
+    assert_eq!(
+        node_by_label(&bound, &out, "stack-explicit-w").rect,
+        rect(0.0, 80.0, 60.0, 15.0)
+    );
+    // Horizontal rule stretches to 200pt with zero UNBOUNDED_SIZE.
+    assert_eq!(
+        node_by_label(&bound, &out, "stretched-hrule").rect,
+        rect(0.0, 95.0, 200.0, 1.5)
+    );
+
+    // Strictly ONE diagnostic: internal-vflex-stack UNBOUNDED_SIZE!
+    assert_eq!(out.diagnostics.len(), 1);
+    let d = &out.diagnostics[0];
+    assert_eq!(d.code, DiagnosticCode::UnboundedSize);
+    assert_eq!(d.severity, Severity::Error);
+    assert_eq!(d.label.as_deref(), Some("internal-vflex-stack"));
+    assert_eq!(
+        d.message,
+        "unbounded vertical axis on stack: flex children require a bounded main axis"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 6: rule boundedness and sizing
+// ---------------------------------------------------------------------------
+
+#[test]
+fn scenario_6_rule_boundedness_and_sizing() {
+    let fonts = default_latin_fonts();
+
+    let doc = base_doc(
+        300.0,
+        200.0,
+        json!([
+            {
+                "type": "page",
+                "id": "p-rules",
+                "root": {
+                    "type": "stack",
+                    "align": "stretch",
+                    "children": [
+                        {
+                            "node": {
+                                "type": "rule",
+                                "label": "tight-hrule",
+                                "direction": "horizontal",
+                                "weight": 2.0,
+                                "color": "border"
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 150.0,
+                                "height": 10.0,
+                                "align": "start",
+                                "valign": "center",
+                                "child": {
+                                    "type": "rule",
+                                    "label": "loose-hrule",
+                                    "direction": "horizontal",
+                                    "weight": 1.5,
+                                    "color": "border"
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 100.0,
+                                "height": 40.0,
+                                "align": "center",
+                                "valign": "start",
+                                "child": {
+                                    "type": "rule",
+                                    "label": "loose-vrule",
+                                    "direction": "vertical",
+                                    "weight": 3.0,
+                                    "color": "border"
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 80.0,
+                                "height": 2.0,
+                                "child": {
+                                    "type": "rule",
+                                    "label": "thick-hrule-ov",
+                                    "direction": "horizontal",
+                                    "weight": 5.0,
+                                    "color": "border"
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 2.0,
+                                "height": 20.0,
+                                "child": {
+                                    "type": "rule",
+                                    "label": "thick-vrule-ov",
+                                    "direction": "vertical",
+                                    "weight": 6.0,
+                                    "color": "border"
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "row",
+                                "valign": "start",
+                                "children": [
+                                    {
+                                        "node": {
+                                            "type": "rule",
+                                            "label": "unbounded-hrule",
+                                            "direction": "horizontal",
+                                            "weight": 1.0,
+                                            "color": "border"
+                                        }
+                                    },
+                                    {
+                                        "node": {
+                                            "type": "rule",
+                                            "label": "unbounded-vrule",
+                                            "direction": "vertical",
+                                            "weight": 1.0,
+                                            "color": "border"
+                                        }
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                }
+            }
+        ]),
+    );
+
+    let (bound, out) = layout_value(&doc, &fonts);
+
+    assert_eq!(
+        node_by_label(&bound, &out, "tight-hrule").rect,
+        rect(0.0, 0.0, 300.0, 2.0)
+    );
+    // Loose 150x10, valign: center -> y = 2 + (10 - 1.5)/2 = 6.25.
+    assert_rect_approx(
+        node_by_label(&bound, &out, "loose-hrule").rect,
+        rect(0.0, 6.25, 150.0, 1.5),
+    );
+    // Loose 100x40, align: center -> x = (100 - 3)/2 = 48.5.
+    assert_rect_approx(
+        node_by_label(&bound, &out, "loose-vrule").rect,
+        rect(48.5, 12.0, 3.0, 40.0),
+    );
+    // Cross-axis weight > max: resolves to (slot, weight) and emits OVERFLOW.
+    assert_eq!(
+        node_by_label(&bound, &out, "thick-hrule-ov").rect,
+        rect(0.0, 52.0, 80.0, 5.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "thick-vrule-ov").rect,
+        rect(0.0, 54.0, 6.0, 20.0)
+    );
+    // Unbounded rules resolve to 0pt on main axis and emit UNBOUNDED_SIZE.
+    assert_eq!(
+        node_by_label(&bound, &out, "unbounded-hrule").rect,
+        rect(0.0, 74.0, 0.0, 1.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "unbounded-vrule").rect,
+        rect(0.0, 74.0, 1.0, 0.0)
+    );
+
+    let diags: Vec<(Option<&str>, DiagnosticCode, &str)> = out
+        .diagnostics
+        .iter()
+        .map(|d| (d.label.as_deref(), d.code, d.message.as_str()))
+        .collect();
+    assert_eq!(
+        diags,
+        vec![
+            (
+                Some("thick-hrule-ov"),
+                DiagnosticCode::Overflow,
+                "vertical overflow by +3pt"
+            ),
+            (
+                Some("thick-vrule-ov"),
+                DiagnosticCode::Overflow,
+                "horizontal overflow by +4pt"
+            ),
+            (
+                Some("unbounded-hrule"),
+                DiagnosticCode::UnboundedSize,
+                "unbounded horizontal axis on rule: rule requires a bounded main axis"
+            ),
+            (
+                Some("unbounded-vrule"),
+                DiagnosticCode::UnboundedSize,
+                "unbounded vertical axis on rule: rule requires a bounded main axis"
+            ),
+        ]
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 7: Single-point OVERFLOW, UNBOUNDED_SIZE, MISSING_GLYPH & sorting
+// ---------------------------------------------------------------------------
+
+#[test]
+fn scenario_7_single_point_overflow_unbounded_recovery_missing_glyph_and_sorting() {
+    let fonts = default_latin_fonts();
+
+    let doc = base_doc(
+        300.0,
+        200.0,
+        json!([
+            {
+                "type": "page",
+                "id": "p-diags-2",
+                "root": {
+                    "type": "stack",
+                    "align": "start",
+                    "children": [
+                        {
+                            "node": {
+                                "type": "box",
+                                "label": "text-ov-box-plural",
+                                "width": 200.0,
+                                "height": 40.0,
+                                "child": {
+                                    "type": "text",
+                                    "label": "text-ov-plural",
+                                    "textStyle": "body",
+                                    "runs": [{ "type": "text", "text": "L1\nL2\nL3\nL4\nL5" }]
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "label": "text-ov-box-singular",
+                                "width": 200.0,
+                                "height": 20.0,
+                                "child": {
+                                    "type": "text",
+                                    "label": "text-ov-singular",
+                                    "textStyle": "body",
+                                    "runs": [{ "type": "text", "text": "L1\nL2" }]
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "label": "stack-ov-wrapper",
+                                "width": 100.0,
+                                "height": 50.0,
+                                "child": {
+                                    "type": "stack",
+                                    "label": "overflowing-stack",
+                                    "gap": 10.0,
+                                    "children": [
+                                        { "node": { "type": "box", "height": 30.0 } },
+                                        { "node": { "type": "box", "height": 30.0 } }
+                                    ]
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "label": "row-ov-wrapper",
+                                "width": 60.0,
+                                "height": 20.0,
+                                "child": {
+                                    "type": "row",
+                                    "label": "overflowing-row",
+                                    "gap": 5.0,
+                                    "children": [
+                                        { "node": { "type": "box", "width": 40.0, "height": 10.0 } },
+                                        { "node": { "type": "box", "width": 40.0, "height": 10.0 } }
+                                    ]
+                                }
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "p-recovery-and-glyphs",
+                "root": {
+                    "type": "stack",
+                    "align": "start",
+                    "children": [
+                        {
+                            "node": {
+                                "type": "stack",
+                                "label": "unbounded-stack-both",
+                                "justify": "space-between",
+                                "children": [
+                                    {
+                                        "size": { "type": "flex", "weight": 1.0 },
+                                        "node": {
+                                            "type": "text",
+                                            "label": "missing-single-in-recovery",
+                                            "textStyle": "body",
+                                            "runs": [{ "type": "text", "text": "Hi 世世" }]
+                                        }
+                                    }
+                                ]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "row",
+                                "children": [
+                                    {
+                                        "node": {
+                                            "type": "row",
+                                            "label": "unbounded-row-justify",
+                                            "justify": "center",
+                                            "children": [
+                                                {
+                                                    "node": {
+                                                        "type": "text",
+                                                        "label": "missing-two-dedup",
+                                                        "textStyle": "body",
+                                                        "runs": [{ "type": "text", "text": "世界世!" }]
+                                                    }
+                                                }
+                                            ]
+                                        }
+                                    }
+                                ]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "text",
+                                "label": "missing-ten-unique",
+                                "textStyle": "body",
+                                "runs": [{
+                                    "type": "text",
+                                    "text": "一二三四五六七八九十一"
+                                }]
+                            }
+                        }
+                    ]
+                }
+            }
+        ]),
+    );
+
+    let (bound, out) = layout_value(&doc, &fonts);
+
+    // Every single NodeId in 0..doc.node_count() is populated even after UNBOUNDED_SIZE recovery.
+    assert_eq!(out.layout.node_count(), bound.node_count());
+    assert!(out.layout.node_count() > 10);
+
+    // Text overflow rect vs content_size check.
+    let text_ov_plural = node_by_label(&bound, &out, "text-ov-plural");
+    assert_eq!(text_ov_plural.rect.height(), pt(40.0));
+    assert_eq!(text_ov_plural.content_size.height(), pt(70.0));
+
+    // Overflowing stack & row clamp rect to parent max while preserving unclipped content_size.
+    let ov_stack = node_by_label(&bound, &out, "overflowing-stack");
+    assert_eq!(ov_stack.rect.height(), pt(50.0));
+    assert_eq!(ov_stack.content_size.height(), pt(70.0));
+    let ov_row = node_by_label(&bound, &out, "overflowing-row");
+    assert_eq!(ov_row.rect.width(), pt(60.0));
+    assert_eq!(ov_row.content_size.width(), pt(85.0));
+
+    // Zero duplicate ancestor OVERFLOWs on wrappers!
+    for wrapper in [
+        "text-ov-box-plural",
+        "text-ov-box-singular",
+        "stack-ov-wrapper",
+        "row-ov-wrapper",
+    ] {
+        assert!(
+            out.diagnostics
+                .iter()
+                .all(|d| d.label.as_deref() != Some(wrapper)),
+            "unexpected duplicate diagnostic on wrapper {wrapper}"
+        );
+    }
+
+    // Verify every diagnostic field (1-based page, page_id, node_id, 0-based ast_path, label, severity, message).
+    for d in &out.diagnostics {
+        assert_eq!(d.severity, Severity::Error);
+        assert!(d.page.is_some());
+        assert!(d.page_id.is_some());
+        assert!(d.node_id.is_some());
+        assert!(d.ast_path.is_some());
+    }
+
+    let summary: Vec<(u32, &str, &str, &str, DiagnosticCode, &str)> = out
+        .diagnostics
+        .iter()
+        .map(|d| {
+            (
+                d.page.unwrap().get(),
+                d.page_id.as_deref().unwrap(),
+                d.ast_path.as_deref().unwrap(),
+                d.label.as_deref().unwrap(),
+                d.code,
+                d.message.as_str(),
+            )
+        })
+        .collect();
+
+    assert_eq!(
+        summary,
+        vec![
+            (
+                1,
+                "p-diags-2",
+                "pages[0].root.children[0].node.child",
+                "text-ov-plural",
+                DiagnosticCode::Overflow,
+                "vertical overflow by +30pt (~3 lines)"
+            ),
+            (
+                1,
+                "p-diags-2",
+                "pages[0].root.children[1].node.child",
+                "text-ov-singular",
+                DiagnosticCode::Overflow,
+                "vertical overflow by +8pt (~1 line)"
+            ),
+            (
+                1,
+                "p-diags-2",
+                "pages[0].root.children[2].node.child",
+                "overflowing-stack",
+                DiagnosticCode::Overflow,
+                "vertical overflow by +20pt"
+            ),
+            (
+                1,
+                "p-diags-2",
+                "pages[0].root.children[3].node.child",
+                "overflowing-row",
+                DiagnosticCode::Overflow,
+                "horizontal overflow by +25pt"
+            ),
+            (
+                2,
+                "p-recovery-and-glyphs",
+                "pages[1].root.children[0].node",
+                "unbounded-stack-both",
+                DiagnosticCode::UnboundedSize,
+                "unbounded vertical axis on stack: flex children and non-start justify require a bounded main axis"
+            ),
+            (
+                2,
+                "p-recovery-and-glyphs",
+                "pages[1].root.children[0].node.children[0].node",
+                "missing-single-in-recovery",
+                DiagnosticCode::MissingGlyph,
+                "missing glyph: U+4E16"
+            ),
+            (
+                2,
+                "p-recovery-and-glyphs",
+                "pages[1].root.children[1].node.children[0].node",
+                "unbounded-row-justify",
+                DiagnosticCode::UnboundedSize,
+                "unbounded horizontal axis on row: non-start justify requires a bounded main axis"
+            ),
+            (
+                2,
+                "p-recovery-and-glyphs",
+                "pages[1].root.children[1].node.children[0].node.children[0].node",
+                "missing-two-dedup",
+                DiagnosticCode::MissingGlyph,
+                "missing glyphs: U+4E16, U+754C"
+            ),
+            (
+                2,
+                "p-recovery-and-glyphs",
+                "pages[1].root.children[2].node",
+                "missing-ten-unique",
+                DiagnosticCode::MissingGlyph,
+                "missing 10 unique glyphs: U+4E00, U+4E8C, U+4E09, U+56DB, U+4E94, U+516D, U+4E03, U+516B (+2 more)"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn overflow_anchoring_flex_zero_budget_text_alignment_and_horizontal_text_overflow() {
+    let fonts = default_latin_fonts();
+
+    let doc = base_doc(
+        200.0,
+        240.0,
+        json!([
+            {
+                "type": "page",
+                "id": "p-edge",
+                "root": {
+                    "type": "stack",
+                    "align": "center",
+                    "children": [
+                        {
+                            "node": {
+                                "type": "box",
+                                "label": "centered-ov-child",
+                                "width": 240.0,
+                                "height": 20.0
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "label": "aspect-h-ov-parent",
+                                "width": 200.0,
+                                "height": 40.0,
+                                "align": "end",
+                                "child": {
+                                    "type": "box",
+                                    "label": "aspect-h-ov-child",
+                                    "width": 160.0,
+                                    "aspect": 2.0
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "row",
+                                "label": "row-auto-starves-flex",
+                                "gap": 10.0,
+                                "children": [
+                                    {
+                                        "size": { "type": "auto" },
+                                        "node": {
+                                            "type": "box",
+                                            "label": "starve-auto",
+                                            "width": 220.0,
+                                            "height": 20.0
+                                        }
+                                    },
+                                    {
+                                        "size": { "type": "flex", "weight": 1.0 },
+                                        "node": {
+                                            "type": "box",
+                                            "label": "starved-flex"
+                                        }
+                                    }
+                                ]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "label": "narrow-text-wrap",
+                                "width": 30.0,
+                                "height": 40.0,
+                                "child": {
+                                    "type": "text",
+                                    "label": "horiz-text-ov",
+                                    "textStyle": "mono",
+                                    "runs": [{ "type": "text", "text": "ABCDEFGHIJ" }]
+                                }
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "p-text-align-integration",
+                "root": {
+                    "type": "stack",
+                    "align": "end",
+                    "children": [
+                        {
+                            "node": {
+                                "type": "text",
+                                "label": "loose-end-text",
+                                "textStyle": "mono",
+                                "align": "end",
+                                "runs": [{ "type": "text", "text": "Hi\nLonger" }]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 200.0,
+                                "align": "stretch",
+                                "child": {
+                                    "type": "text",
+                                    "label": "tight-center-text",
+                                    "textStyle": "mono",
+                                    "align": "center",
+                                    "runs": [{ "type": "text", "text": "Hi\nLonger" }]
+                                }
+                            }
+                        }
+                    ]
+                }
+            }
+        ]),
+    );
+
+    let (bound, out) = layout_value(&doc, &fonts);
+
+    // Overflowing child in stack(align: center) anchors at x=0 (not -20).
+    assert_eq!(
+        node_by_label(&bound, &out, "centered-ov-child").rect,
+        rect(0.0, 0.0, 240.0, 20.0)
+    );
+    // width=160, aspect=2.0 -> height=80 > parent 40 (+40.0pt vertical OVERFLOW); aligned at end x=40.
+    assert_eq!(
+        node_by_label(&bound, &out, "aspect-h-ov-child").rect,
+        rect(40.0, 20.0, 160.0, 80.0)
+    );
+    // Row auto (220) + gap (10) = 230 > 200 (+30.0pt horizontal OVERFLOW); flex slot receives 0pt.
+    assert_eq!(
+        node_by_label(&bound, &out, "row-auto-starves-flex").rect,
+        rect(0.0, 60.0, 200.0, 20.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "starved-flex").rect,
+        rect(230.0, 60.0, 0.0, 0.0)
+    );
+    // Horizontal text overflow (10 mono chars = 60pt > 30pt -> +30.0pt, NO line hint).
+    let horiz_text = node_by_label(&bound, &out, "horiz-text-ov");
+    assert_eq!(horiz_text.rect.width(), pt(30.0));
+    assert_eq!(horiz_text.content_size.width(), pt(60.0));
+
+    // Page 2: Loose(200) end-aligned text shrink-wraps to 36pt (6 chars * 6pt) positioned at x=164;
+    // line 0 ("Hi", 12pt) has offset_x = 24pt (36 - 12), line 1 ("Longer", 36pt) has offset_x = 0pt!
+    let loose_end = node_by_label(&bound, &out, "loose-end-text");
+    assert_eq!(loose_end.rect, rect(164.0, 0.0, 36.0, 24.0));
+    let LaidOutNodeKind::Text(loose_shaped) = &loose_end.kind else {
+        panic!("expected Text node");
+    };
+    assert_eq!(loose_shaped.lines[0].offset_x, pt(24.0));
+    assert_eq!(loose_shaped.lines[1].offset_x, Pt::ZERO);
+
+    // Tight(200) center-aligned text fills 200pt width; line 0 (12pt) at 94pt, line 1 (36pt) at 82pt.
+    let tight_center = node_by_label(&bound, &out, "tight-center-text");
+    assert_eq!(tight_center.rect, rect(0.0, 24.0, 200.0, 24.0));
+    let LaidOutNodeKind::Text(tight_shaped) = &tight_center.kind else {
+        panic!("expected Text node");
+    };
+    assert_eq!(tight_shaped.lines[0].offset_x, pt(94.0));
+    assert_eq!(tight_shaped.lines[1].offset_x, pt(82.0));
+
+    let diags: Vec<(Option<&str>, DiagnosticCode, &str)> = out
+        .diagnostics
+        .iter()
+        .map(|d| (d.label.as_deref(), d.code, d.message.as_str()))
+        .collect();
+    assert_eq!(
+        diags,
+        vec![
+            (
+                Some("centered-ov-child"),
+                DiagnosticCode::Overflow,
+                "horizontal overflow by +40pt"
+            ),
+            (
+                Some("aspect-h-ov-child"),
+                DiagnosticCode::Overflow,
+                "vertical overflow by +40pt"
+            ),
+            (
+                Some("row-auto-starves-flex"),
+                DiagnosticCode::Overflow,
+                "horizontal overflow by +30pt"
+            ),
+            (
+                Some("horiz-text-ov"),
+                DiagnosticCode::Overflow,
+                "horizontal overflow by +30pt"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn extreme_f32_overflow_saturates_without_dropping_diagnostics() {
+    let fonts = default_latin_fonts();
+    let max_pt = Pt::non_negative("max", f32::MAX).unwrap();
+
+    let doc = base_doc(
+        100.0,
+        100.0,
+        json!([
+            {
+                "type": "page",
+                "id": "p-extreme-stack",
+                "root": {
+                    "type": "stack",
+                    "label": "huge-stack",
+                    "children": [
+                        { "node": { "type": "box", "height": 2.0e38 } },
+                        { "node": { "type": "box", "height": 2.0e38 } }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "p-extreme-flex-stack",
+                "root": {
+                    "type": "stack",
+                    "label": "huge-flex-stack",
+                    "children": [
+                        { "size": { "type": "auto" }, "node": { "type": "box", "height": 2.0e38 } },
+                        { "size": { "type": "auto" }, "node": { "type": "box", "height": 2.0e38 } },
+                        { "size": { "type": "flex", "weight": 1.0 }, "node": { "type": "box", "label": "starved-huge-flex" } }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "p-extreme-aspect",
+                "root": {
+                    "type": "box",
+                    "label": "huge-aspect-box",
+                    "width": 100.0,
+                    "aspect": 1.0e-37
+                }
+            },
+            {
+                "type": "page",
+                "id": "p-extreme-insets",
+                "size": { "width": 3.0e38, "height": 100.0 },
+                "root": {
+                    "type": "box",
+                    "label": "huge-insets-box",
+                    "width": 3.0e38,
+                    "height": 50.0,
+                    "padding": { "top": 0.0, "right": 2.0e38, "bottom": 0.0, "left": 2.0e38 }
+                }
+            },
+            {
+                "type": "page",
+                "id": "p-extreme-insets-max",
+                "size": { "width": f32::MAX, "height": 100.0 },
+                "root": {
+                    "type": "box",
+                    "label": "max-width-insets-box",
+                    "width": f32::MAX,
+                    "height": 50.0,
+                    "padding": { "top": 0.0, "right": f32::MAX, "bottom": 0.0, "left": f32::MAX }
+                }
+            },
+            {
+                "type": "page",
+                "id": "p-extreme-unbounded-sum",
+                "root": {
+                    "type": "stack",
+                    "children": [
+                        {
+                            "node": {
+                                "type": "stack",
+                                "label": "unbounded-huge-inner",
+                                "children": [
+                                    { "node": { "type": "box", "height": 2.0e38 } },
+                                    { "node": { "type": "box", "height": 2.0e38 } }
+                                ]
+                            }
+                        }
+                    ]
+                }
+            }
+        ]),
+    );
+
+    let (bound, out) = layout_value(&doc, &fonts);
+
+    // Extreme aspect saturates height to f32::MAX (never collapses to 0pt).
+    let aspect_box = node_by_label(&bound, &out, "huge-aspect-box");
+    assert_eq!(aspect_box.rect.width(), pt(100.0));
+    assert_eq!(aspect_box.rect.height(), max_pt);
+
+    // Extreme padding sum (4e38 > 3e38 and 2*f32::MAX > f32::MAX) clamps inner width to 0pt.
+    let insets_box = node_by_label(&bound, &out, "huge-insets-box");
+    assert_eq!(inner_rect_of(insets_box).width(), Pt::ZERO);
+    let max_insets_box = node_by_label(&bound, &out, "max-width-insets-box");
+    assert_eq!(inner_rect_of(max_insets_box).width(), Pt::ZERO);
+
+    // Unbounded inner stack saturates to f32::MAX (never collapses to 0pt).
+    let unbounded_inner = node_by_label(&bound, &out, "unbounded-huge-inner");
+    assert_eq!(unbounded_inner.rect.height(), max_pt);
+    assert_eq!(unbounded_inner.content_size.height(), max_pt);
+
+    // All 5 bounded overflow sources + the parent of unbounded-huge-inner emit OVERFLOW.
+    let ov_labels: Vec<(Option<&str>, DiagnosticCode)> = out
+        .diagnostics
+        .iter()
+        .map(|d| (d.label.as_deref(), d.code))
+        .collect();
+    assert_eq!(
+        ov_labels,
+        vec![
+            (Some("huge-stack"), DiagnosticCode::Overflow),
+            (Some("huge-flex-stack"), DiagnosticCode::Overflow),
+            (Some("huge-aspect-box"), DiagnosticCode::Overflow),
+            (Some("huge-insets-box"), DiagnosticCode::Overflow),
+            (Some("max-width-insets-box"), DiagnosticCode::Overflow),
+            (None, DiagnosticCode::Overflow),
+        ]
+    );
+    for d in &out.diagnostics {
+        assert_eq!(d.severity, Severity::Error);
+    }
+}
+
+// -----------------------------------------------------------------------------
+// S07 Scenario 3: Closed-form tracks, spans, Core Law 4 alignment & 12x6 seams
+// -----------------------------------------------------------------------------
+
+#[test]
+fn s07_scenario_3_closed_form_tracks_spans_alignment_and_exact_12x6_seams() {
+    let fonts = default_latin_fonts();
+
+    // Page 0: Mixed pt(0) + pt + unequal fr columns, mixed pt + auto + unequal fr rows,
+    // pinned single-cell & multi-cell spans, and Core Law 4 stretch vs explicit box sizing.
+    // Width = 510pt, colGap = 10pt (3 gaps = 30pt), pt = 0 + 80 = 80pt -> fr budget = 400pt -> 100pt, 300pt.
+    // Col edges: [0..0], [10..90], [100..200], [210..510].
+    // Height = 240pt, rowGap = 10pt (3 gaps = 30pt), pt = 30pt, auto row 1 = 30pt -> fr budget = 150pt -> 50pt, 100pt.
+    // Row edges: [0..30], [40..70], [80..130], [140..240].
+    let page_mixed = json!({
+        "type": "page",
+        "id": "mixed",
+        "size": { "width": 510.0, "height": 240.0 },
+        "root": {
+            "type": "grid",
+            "label": "mixed-grid",
+            "columns": [
+                { "type": "pt", "value": 0.0 },
+                { "type": "pt", "value": 80.0 },
+                { "type": "fr", "weight": 1.0 },
+                { "type": "fr", "weight": 3.0 }
+            ],
+            "rows": [
+                { "type": "pt", "value": 30.0 },
+                { "type": "auto" },
+                { "type": "fr", "weight": 1.0 },
+                { "type": "fr", "weight": 2.0 }
+            ],
+            "colGap": 10.0,
+            "rowGap": 10.0,
+            "align": "stretch",
+            "valign": "stretch",
+            "children": [
+                {
+                    "col": 0,
+                    "row": 0,
+                    "node": { "type": "box", "label": "zero-col-box" }
+                },
+                {
+                    "col": 1,
+                    "row": 0,
+                    "colSpan": 2,
+                    "node": { "type": "box", "label": "col-span-stretched" }
+                },
+                {
+                    "col": 1,
+                    "row": 1,
+                    "node": { "type": "box", "label": "auto-row-driver", "height": 30.0 }
+                },
+                {
+                    "col": 2,
+                    "row": 2,
+                    "node": { "type": "box", "label": "explicit-in-stretch", "width": 40.0, "height": 20.0 }
+                },
+                {
+                    "col": 3,
+                    "row": 2,
+                    "rowSpan": 2,
+                    "node": { "type": "box", "label": "row-span-stretched" }
+                }
+            ]
+        }
+    });
+
+    // Page 1: Alignments (start, center, end) + Loose constraint shrink-to-fit on pt-only vs fr expansion.
+    let page_align = json!({
+        "type": "page",
+        "id": "align-and-loose",
+        "size": { "width": 400.0, "height": 300.0 },
+        "root": {
+            "type": "box",
+            "align": "start",
+            "valign": "start",
+            "child": {
+                "type": "stack",
+                "gap": 10.0,
+                "children": [
+                    {
+                        "node": {
+                            "type": "grid",
+                            "label": "center-grid",
+                            "columns": [
+                                { "type": "pt", "value": 100.0 },
+                                { "type": "pt", "value": 100.0 }
+                            ],
+                            "rows": [{ "type": "pt", "value": 60.0 }],
+                            "colGap": 20.0,
+                            "align": "center",
+                            "valign": "end",
+                            "children": [
+                                {
+                                    "col": 0,
+                                    "row": 0,
+                                    "node": { "type": "box", "label": "c0", "width": 40.0, "height": 20.0 }
+                                },
+                                {
+                                    "col": 1,
+                                    "row": 0,
+                                    "node": { "type": "box", "label": "c1", "width": 60.0, "height": 10.0 }
+                                }
+                            ]
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "grid",
+                            "label": "end-grid",
+                            "columns": [
+                                { "type": "fr", "weight": 1.0 },
+                                { "type": "fr", "weight": 1.0 }
+                            ],
+                            "rows": [{ "type": "pt", "value": 40.0 }],
+                            "align": "end",
+                            "valign": "center",
+                            "children": [
+                                {
+                                    "col": 0,
+                                    "row": 0,
+                                    "node": { "type": "box", "label": "e0", "width": 50.0, "height": 10.0 }
+                                }
+                            ]
+                        }
+                    }
+                ]
+            }
+        }
+    });
+
+    // Page 2: 12x6 1fr gap: 0 consulting hairline grid on non-divisible A4 dimensions (595 x 842).
+    let mut cells_12x6 = Vec::with_capacity(72);
+    for r in 0..6_u32 {
+        for c in 0..12_u32 {
+            cells_12x6.push(json!({
+                "col": c,
+                "row": r,
+                "node": {
+                    "type": "box",
+                    "label": format!("cell-{r}-{c}")
+                }
+            }));
+        }
+    }
+    let page_12x6 = json!({
+        "type": "page",
+        "id": "hairline-12x6",
+        "size": { "width": 595.0, "height": 842.0 },
+        "root": {
+            "type": "grid",
+            "label": "grid-12x6",
+            "columns": vec![json!({ "type": "fr", "weight": 1.0 }); 12],
+            "rows": vec![json!({ "type": "fr", "weight": 1.0 }); 6],
+            "align": "stretch",
+            "valign": "stretch",
+            "children": cells_12x6
+        }
+    });
+
+    let doc = base_doc(510.0, 240.0, json!([page_mixed, page_align, page_12x6]));
+    let (bound, out) = layout_value(&doc, &fonts);
+    assert!(out.diagnostics.is_empty(), "diags: {:?}", out.diagnostics);
+
+    // Page 0 checks.
+    assert_eq!(
+        node_by_label(&bound, &out, "mixed-grid").rect,
+        rect(0.0, 0.0, 510.0, 240.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "zero-col-box").rect,
+        rect(0.0, 0.0, 0.0, 30.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "col-span-stretched").rect,
+        rect(10.0, 0.0, 190.0, 30.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "auto-row-driver").rect,
+        rect(10.0, 40.0, 80.0, 30.0)
+    );
+    // Core Law 4: explicit box inside stretch cell keeps 40x20 and aligns at slot start (100, 80).
+    assert_eq!(
+        node_by_label(&bound, &out, "explicit-in-stretch").rect,
+        rect(100.0, 80.0, 40.0, 20.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "row-span-stretched").rect,
+        rect(210.0, 80.0, 300.0, 160.0)
+    );
+
+    // Page 1 checks: pt-only grid shrinks to 220pt under Loose(400); fr grid expands to 400pt under Loose(400).
+    assert_eq!(
+        node_by_label(&bound, &out, "center-grid").rect,
+        rect(0.0, 0.0, 220.0, 60.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "c0").rect,
+        rect(30.0, 40.0, 40.0, 20.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "c1").rect,
+        rect(140.0, 50.0, 60.0, 10.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "end-grid").rect,
+        rect(0.0, 70.0, 400.0, 40.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "e0").rect,
+        rect(150.0, 85.0, 50.0, 10.0)
+    );
+
+    // Page 2 checks: exact bit-for-bit edge-to-edge seams on 12x6 1fr gap: 0 hairline grid.
+    let grid_12x6 = node_by_label(&bound, &out, "grid-12x6");
+    assert_eq!(grid_12x6.rect, rect(0.0, 0.0, 595.0, 842.0));
+    for r in 0..6_u32 {
+        let first_col = node_by_label(&bound, &out, &format!("cell-{r}-0")).rect;
+        assert_eq!(first_col.x(), Pt::ZERO);
+        for c in 0..11_u32 {
+            let left = node_by_label(&bound, &out, &format!("cell-{r}-{c}")).rect;
+            let right = node_by_label(&bound, &out, &format!("cell-{r}-{}", c + 1)).rect;
+            assert_eq!(
+                left.right(),
+                Some(right.x()),
+                "horizontal seam mismatch between ({r},{c}) and ({r},{})",
+                c + 1
+            );
+        }
+        let last_col = node_by_label(&bound, &out, &format!("cell-{r}-11")).rect;
+        assert_eq!(last_col.right(), Some(pt(595.0)));
+    }
+    for c in 0..12_u32 {
+        let first_row = node_by_label(&bound, &out, &format!("cell-0-{c}")).rect;
+        assert_eq!(first_row.y(), Pt::ZERO);
+        for r in 0..5_u32 {
+            let top = node_by_label(&bound, &out, &format!("cell-{r}-{c}")).rect;
+            let bottom = node_by_label(&bound, &out, &format!("cell-{}-{c}", r + 1)).rect;
+            assert_eq!(
+                top.bottom(),
+                Some(bottom.y()),
+                "vertical seam mismatch between ({r},{c}) and ({},{c})",
+                r + 1
+            );
+        }
+        let last_row = node_by_label(&bound, &out, &format!("cell-5-{c}")).rect;
+        assert_eq!(last_row.bottom(), Some(pt(842.0)));
+    }
+}
+
+// -----------------------------------------------------------------------------
+// S07 Scenario 4: All-auto wrapping & single-pass auto-row valign: stretch
+// -----------------------------------------------------------------------------
+
+#[test]
+fn s07_scenario_4_auto_wrapping_no_phantom_row_and_auto_row_valign_stretch() {
+    let fonts = default_latin_fonts();
+
+    // Page 0: All-auto row-major wrapping with exact last-column fill (no phantom trailing row)
+    // and colSpan wrapping onto a second row.
+    let page_wrap = json!({
+        "type": "page",
+        "id": "auto-wrap",
+        "size": { "width": 320.0, "height": 300.0 },
+        "root": {
+            "type": "stack",
+            "gap": 10.0,
+            "children": [
+                {
+                    "node": {
+                        "type": "grid",
+                        "label": "exact-fill-grid",
+                        "columns": [
+                            { "type": "fr", "weight": 1.0 },
+                            { "type": "fr", "weight": 1.0 },
+                            { "type": "fr", "weight": 1.0 }
+                        ],
+                        "colGap": 10.0,
+                        "rowGap": 20.0,
+                        "align": "stretch",
+                        "children": [
+                            { "colSpan": 2, "node": { "type": "box", "label": "ef-0", "height": 25.0 } },
+                            { "colSpan": 1, "node": { "type": "box", "label": "ef-1", "height": 15.0 } }
+                        ]
+                    }
+                },
+                {
+                    "node": {
+                        "type": "grid",
+                        "label": "wrap-grid",
+                        "columns": [
+                            { "type": "pt", "value": 100.0 },
+                            { "type": "pt", "value": 100.0 },
+                            { "type": "pt", "value": 100.0 }
+                        ],
+                        "rows": [
+                            { "type": "auto" },
+                            { "type": "auto" }
+                        ],
+                        "colGap": 10.0,
+                        "rowGap": 12.0,
+                        "align": "stretch",
+                        "children": [
+                            { "colSpan": 2, "node": { "type": "box", "label": "w-0", "height": 20.0 } },
+                            { "colSpan": 2, "node": { "type": "box", "label": "w-1", "height": 30.0 } },
+                            { "colSpan": 1, "node": { "type": "box", "label": "w-2", "height": 18.0 } }
+                        ]
+                    }
+                }
+            ]
+        }
+    });
+
+    // Page 1: Auto-row `valign: stretch` on implicit (`rows: None`) and explicit (`rows: [auto]`) rows:
+    // - unsized box with `box.valign: end` stretches to tallest sibling (80pt) and aligns its child at bottom;
+    // - explicit-height box stays unstretched (24pt);
+    // - direct vertical rule stretches to 80pt without emitting UNBOUNDED_SIZE.
+    let page_stretch = json!({
+        "type": "page",
+        "id": "auto-stretch",
+        "size": { "width": 400.0, "height": 300.0 },
+        "root": {
+            "type": "stack",
+            "gap": 10.0,
+            "children": [
+                {
+                    "node": {
+                        "type": "grid",
+                        "label": "stretch-grid",
+                        "columns": [
+                            { "type": "pt", "value": 100.0 },
+                            { "type": "pt", "value": 100.0 },
+                            { "type": "pt", "value": 100.0 },
+                            { "type": "pt", "value": 100.0 }
+                        ],
+                        "align": "stretch",
+                        "valign": "stretch",
+                        "children": [
+                            {
+                                "node": {
+                                    "type": "box",
+                                    "label": "stretched-card",
+                                    "padding": { "top": 4.0, "right": 4.0, "bottom": 6.0, "left": 4.0 },
+                                    "align": "stretch",
+                                    "valign": "end",
+                                    "child": {
+                                        "type": "box",
+                                        "label": "card-inner",
+                                        "height": 16.0
+                                    }
+                                }
+                            },
+                            {
+                                "node": {
+                                    "type": "box",
+                                    "label": "explicit-short-box",
+                                    "height": 24.0
+                                }
+                            },
+                            {
+                                "node": {
+                                    "type": "box",
+                                    "label": "tall-sibling",
+                                    "height": 80.0
+                                }
+                            },
+                            {
+                                "node": {
+                                    "type": "rule",
+                                    "label": "stretched-vrule",
+                                    "direction": "vertical",
+                                    "weight": 2.0,
+                                    "color": "ink"
+                                }
+                            }
+                        ]
+                    }
+                },
+                {
+                    "node": {
+                        "type": "grid",
+                        "label": "explicit-auto-stretch-grid",
+                        "columns": [
+                            { "type": "pt", "value": 100.0 },
+                            { "type": "pt", "value": 100.0 },
+                            { "type": "pt", "value": 100.0 }
+                        ],
+                        "rows": [
+                            { "type": "auto" },
+                            { "type": "pt", "value": 30.0 }
+                        ],
+                        "align": "stretch",
+                        "valign": "stretch",
+                        "children": [
+                            {
+                                "node": {
+                                    "type": "box",
+                                    "label": "exp-stretched-card",
+                                    "align": "stretch",
+                                    "valign": "center",
+                                    "child": {
+                                        "type": "box",
+                                        "label": "exp-card-inner",
+                                        "height": 20.0
+                                    }
+                                }
+                            },
+                            {
+                                "node": {
+                                    "type": "box",
+                                    "label": "exp-tall-sibling",
+                                    "height": 60.0
+                                }
+                            },
+                            {
+                                "node": {
+                                    "type": "rule",
+                                    "label": "exp-stretched-vrule",
+                                    "direction": "vertical",
+                                    "weight": 1.5,
+                                    "color": "ink"
+                                }
+                            }
+                        ]
+                    }
+                }
+            ]
+        }
+    });
+
+    // Page 2: Internal vertical flex stack inside an auto row emits UNBOUNDED_SIZE (zero 2-pass re-layout).
+    let page_unbounded_inner = json!({
+        "type": "page",
+        "id": "auto-row-inner-flex",
+        "size": { "width": 300.0, "height": 200.0 },
+        "root": {
+            "type": "grid",
+            "columns": [
+                { "type": "fr", "weight": 1.0 },
+                { "type": "fr", "weight": 1.0 }
+            ],
+            "rows": [{ "type": "auto" }],
+            "align": "stretch",
+            "valign": "stretch",
+            "children": [
+                {
+                    "node": {
+                        "type": "box",
+                        "height": 60.0
+                    }
+                },
+                {
+                    "node": {
+                        "type": "box",
+                        "child": {
+                            "type": "stack",
+                            "label": "inner-flex-stack",
+                            "children": [
+                                {
+                                    "size": { "type": "flex", "weight": 1.0 },
+                                    "node": { "type": "box", "height": 10.0 }
+                                }
+                            ]
+                        }
+                    }
+                }
+            ]
+        }
+    });
+
+    let doc = base_doc(
+        400.0,
+        300.0,
+        json!([page_wrap, page_stretch, page_unbounded_inner]),
+    );
+    let (bound, out) = layout_value(&doc, &fonts);
+
+    // Page 0: No phantom trailing row when final item fills last column.
+    let ef_grid = node_by_label(&bound, &out, "exact-fill-grid");
+    assert_eq!(ef_grid.rect, rect(0.0, 0.0, 320.0, 25.0));
+    assert_eq!(ef_grid.content_size, size(320.0, 25.0));
+    assert_eq!(
+        node_by_label(&bound, &out, "ef-0").rect,
+        rect(0.0, 0.0, 210.0, 25.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "ef-1").rect,
+        rect(220.0, 0.0, 100.0, 15.0)
+    );
+
+    // Wrap grid: w-0 at (0,0) span 2, w-1 wraps to (1,0) span 2, w-2 at (1,2) span 1.
+    let w_grid = node_by_label(&bound, &out, "wrap-grid");
+    assert_eq!(w_grid.rect, rect(0.0, 35.0, 320.0, 62.0));
+    assert_eq!(
+        node_by_label(&bound, &out, "w-0").rect,
+        rect(0.0, 35.0, 210.0, 20.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "w-1").rect,
+        rect(0.0, 67.0, 210.0, 30.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "w-2").rect,
+        rect(220.0, 67.0, 100.0, 18.0)
+    );
+
+    // Page 1: O(1) post-measure stretch on auto row.
+    let stretched_card = node_by_label(&bound, &out, "stretched-card");
+    assert_eq!(stretched_card.rect, rect(0.0, 0.0, 100.0, 80.0));
+    assert_eq!(inner_rect_of(stretched_card), rect(4.0, 4.0, 92.0, 70.0));
+    // box.valign: end -> inner_y (4) + (70 - 16) = 58pt.
+    assert_eq!(
+        node_by_label(&bound, &out, "card-inner").rect,
+        rect(4.0, 58.0, 92.0, 16.0)
+    );
+    // Explicit-height box stays unstretched.
+    assert_eq!(
+        node_by_label(&bound, &out, "explicit-short-box").rect,
+        rect(100.0, 0.0, 100.0, 24.0)
+    );
+    // Direct vertical rule stretches to 80pt height.
+    assert_eq!(
+        node_by_label(&bound, &out, "stretched-vrule").rect,
+        rect(300.0, 0.0, 2.0, 80.0)
+    );
+
+    // Explicit `rows: [auto, pt(30)]` auto-row stretch (starts at y = 80 + 10 = 90pt).
+    assert_eq!(
+        node_by_label(&bound, &out, "explicit-auto-stretch-grid").rect,
+        rect(0.0, 90.0, 300.0, 90.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "exp-stretched-card").rect,
+        rect(0.0, 90.0, 100.0, 60.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "exp-card-inner").rect,
+        rect(0.0, 110.0, 100.0, 20.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "exp-stretched-vrule").rect,
+        rect(200.0, 90.0, 1.5, 60.0)
+    );
+
+    // Page 2: Only one diagnostic across all 3 pages — UNBOUNDED_SIZE on inner-flex-stack.
+    assert_eq!(out.diagnostics.len(), 1, "diags: {:?}", out.diagnostics);
+    let diag = &out.diagnostics[0];
+    assert_eq!(diag.code, DiagnosticCode::UnboundedSize);
+    assert_eq!(diag.severity, Severity::Error);
+    assert_eq!(diag.page, Some(NonZeroU32::new(3).unwrap()));
+    assert_eq!(diag.label.as_deref(), Some("inner-flex-stack"));
+}
+
+// -----------------------------------------------------------------------------
+// S07 Scenario 5: Grid diagnostics (OOB, collision, unbounded, overflow) & recovery
+// -----------------------------------------------------------------------------
+
+#[test]
+fn s07_scenario_5_grid_diagnostics_recovery_and_sparse_rows() {
+    let fonts = default_latin_fonts();
+
+    // Page 0: Pinned OOB (col OOB, row OOB, u32::MAX overflow-safe OOB, OOB does not claim cells)
+    // and multi-cell + transitive GRID_COLLISION.
+    let page_pinned_errors = json!({
+        "type": "page",
+        "id": "pinned-errs",
+        "size": { "width": 300.0, "height": 200.0 },
+        "root": {
+            "type": "grid",
+            "label": "pinned-err-grid",
+            "columns": [
+                { "type": "pt", "value": 100.0 },
+                { "type": "pt", "value": 100.0 },
+                { "type": "pt", "value": 100.0 }
+            ],
+            "rows": [
+                { "type": "pt", "value": 50.0 },
+                { "type": "pt", "value": 50.0 }
+            ],
+            "align": "stretch",
+            "valign": "stretch",
+            "children": [
+                // 0: col-only OOB spanning col 0..5 -> must NOT claim (0, 0).
+                {
+                    "col": 0,
+                    "row": 0,
+                    "colSpan": 5,
+                    "node": { "type": "box", "label": "oob-wide", "width": 12.0, "height": 12.0 }
+                },
+                // 1: row-only OOB (in-bounds col 0, row 1 + rowSpan 2 = 3 > 2) -> must NOT claim (1, 0).
+                {
+                    "col": 0,
+                    "row": 1,
+                    "rowSpan": 2,
+                    "node": { "type": "box", "label": "oob-row-only", "width": 18.0, "height": 14.0 }
+                },
+                // 2: u32::MAX overflow-safe col & row OOB.
+                {
+                    "col": u32::MAX,
+                    "row": u32::MAX,
+                    "colSpan": 2,
+                    "rowSpan": 2,
+                    "node": { "type": "box", "label": "oob-u32max", "width": 15.0, "height": 15.0 }
+                },
+                // 3: valid owner occupying (0,0), (0,1), (1,0), (1,1).
+                {
+                    "col": 0,
+                    "row": 0,
+                    "colSpan": 2,
+                    "rowSpan": 2,
+                    "node": { "type": "box", "label": "owner-0" }
+                },
+                // 4: collides at (col=1, row=0) AND (col=1, row=1) with children[3], and claims (col=2, row=0), (col=2, row=1).
+                // Must emit ONLY ONE GRID_COLLISION citing (col=1, row=0) and children[3].
+                {
+                    "col": 1,
+                    "row": 0,
+                    "colSpan": 2,
+                    "rowSpan": 2,
+                    "node": { "type": "box", "label": "collider-1" }
+                },
+                // 5: transitive collision at (col=2, row=1) with children[4].
+                {
+                    "col": 2,
+                    "row": 1,
+                    "node": { "type": "box", "label": "collider-2" }
+                }
+            ]
+        }
+    });
+
+    // Page 1: Auto mode OOB (`colSpan > cols` without advancing cursor, and explicit row overflow).
+    let page_auto_oob = json!({
+        "type": "page",
+        "id": "auto-oob",
+        "size": { "width": 200.0, "height": 100.0 },
+        "root": {
+            "type": "grid",
+            "label": "auto-oob-grid",
+            "columns": [
+                { "type": "pt", "value": 100.0 },
+                { "type": "pt", "value": 100.0 }
+            ],
+            "rows": [{ "type": "pt", "value": 40.0 }],
+            "align": "stretch",
+            "valign": "stretch",
+            "children": [
+                { "colSpan": 1, "node": { "type": "box", "label": "auto-ok-0" } },
+                // colSpan > 2 -> OOB, cursor stays at (0, 1).
+                { "colSpan": 3, "node": { "type": "box", "label": "auto-too-wide", "width": 25.0, "height": 10.0 } },
+                // Places at (0, 1), proving cursor did NOT advance on auto-too-wide.
+                { "colSpan": 1, "node": { "type": "box", "label": "auto-ok-1" } },
+                // Wraps to row 1 >= 1 -> OOB.
+                { "colSpan": 1, "node": { "type": "box", "label": "auto-row-overflow", "width": 30.0, "height": 10.0 } }
+            ]
+        }
+    });
+
+    // Page 2: Unbounded `fr` columns and `fr` rows (both inside an auto-sized row inside a stack).
+    let page_unbounded = json!({
+        "type": "page",
+        "id": "unbounded-fr",
+        "size": { "width": 400.0, "height": 300.0 },
+        "root": {
+            "type": "stack",
+            "children": [
+                {
+                    "node": {
+                        "type": "row",
+                        "children": [
+                            {
+                                "node": {
+                                    "type": "grid",
+                                    "label": "both-fr-unbounded",
+                                    "columns": [
+                                        { "type": "pt", "value": 40.0 },
+                                        { "type": "fr", "weight": 1.0 }
+                                    ],
+                                    "rows": [
+                                        { "type": "pt", "value": 20.0 },
+                                        { "type": "fr", "weight": 2.0 }
+                                    ],
+                                    "align": "stretch",
+                                    "valign": "stretch",
+                                    "children": [
+                                        { "col": 1, "row": 1, "node": { "type": "box", "label": "zeroed-fr-cell" } }
+                                    ]
+                                }
+                            }
+                        ]
+                    }
+                }
+            ]
+        }
+    });
+
+    // Page 3: Fixed tracks + gaps overflow (clamping fr to 0pt) & auto rows overflow under rows: None.
+    let page_overflow = json!({
+        "type": "page",
+        "id": "track-overflow",
+        "size": { "width": 120.0, "height": 100.0 },
+        "root": {
+            "type": "grid",
+            "label": "overflow-grid",
+            "columns": [
+                { "type": "pt", "value": 100.0 },
+                { "type": "pt", "value": 30.0 },
+                { "type": "fr", "weight": 1.0 }
+            ],
+            "rows": [
+                { "type": "pt", "value": 60.0 },
+                { "type": "auto" },
+                { "type": "fr", "weight": 1.0 }
+            ],
+            "colGap": 10.0,
+            "rowGap": 10.0,
+            "align": "stretch",
+            "valign": "stretch",
+            "children": [
+                { "col": 2, "row": 0, "node": { "type": "box", "label": "clamped-col-fr" } },
+                { "col": 0, "row": 1, "node": { "type": "box", "label": "auto-tall", "height": 50.0 } },
+                { "col": 0, "row": 2, "node": { "type": "box", "label": "clamped-row-fr" } }
+            ]
+        }
+    });
+
+    // Page 4: Sparse pinned row under rows: None (`row = 1_000_000` with rowGap: 10.0 -> no OOM, exact OVERFLOW).
+    let page_sparse = json!({
+        "type": "page",
+        "id": "sparse-pinned",
+        "size": { "width": 200.0, "height": 500.0 },
+        "root": {
+            "type": "grid",
+            "label": "sparse-grid",
+            "columns": [{ "type": "pt", "value": 100.0 }],
+            "rowGap": 10.0,
+            "children": [
+                { "col": 0, "row": 0, "node": { "type": "box", "label": "sparse-top", "height": 20.0 } },
+                { "col": 0, "row": 1_000_000, "node": { "type": "box", "label": "sparse-far", "height": 30.0 } }
+            ]
+        }
+    });
+
+    // Page 5: Sparse pinned row under rows: None with rowGap: 0.0 -> zero vertical overflow.
+    let page_sparse_zero_gap = json!({
+        "type": "page",
+        "id": "sparse-zero-gap",
+        "size": { "width": 200.0, "height": 500.0 },
+        "root": {
+            "type": "grid",
+            "label": "sparse-zero-gap-grid",
+            "columns": [{ "type": "pt", "value": 100.0 }],
+            "rowGap": 0.0,
+            "children": [
+                { "col": 0, "row": 0, "node": { "type": "box", "label": "sz-top", "height": 20.0 } },
+                { "col": 0, "row": 1_000_000, "node": { "type": "box", "label": "sz-far", "height": 30.0 } }
+            ]
+        }
+    });
+
+    // Page 6: Loose parent with `rows: None` and all children OOB (`outer_h == 0pt`).
+    // OOB fallback uses parent `Loose(max_bound)` (200x100), emitting ONLY GRID_OUT_OF_BOUNDS
+    // with zero spurious secondary OVERFLOW on the 40x30 OOB child.
+    let page_loose_all_oob = json!({
+        "type": "page",
+        "id": "loose-all-oob",
+        "size": { "width": 200.0, "height": 100.0 },
+        "root": {
+            "type": "box",
+            "align": "start",
+            "valign": "start",
+            "child": {
+                "type": "grid",
+                "label": "loose-all-oob-grid",
+                "columns": [{ "type": "pt", "value": 100.0 }],
+                "children": [
+                    {
+                        "col": 2,
+                        "row": 0,
+                        "node": { "type": "box", "label": "loose-oob-child", "width": 40.0, "height": 30.0 }
+                    }
+                ]
+            }
+        }
+    });
+
+    let doc = base_doc(
+        300.0,
+        200.0,
+        json!([
+            page_pinned_errors,
+            page_auto_oob,
+            page_unbounded,
+            page_overflow,
+            page_sparse,
+            page_sparse_zero_gap,
+            page_loose_all_oob
+        ]),
+    );
+    let (bound, out) = layout_value(&doc, &fonts);
+
+    // Page 0 geometry & recovery checks.
+    assert_eq!(
+        node_by_label(&bound, &out, "oob-wide").rect,
+        rect(0.0, 0.0, 12.0, 12.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "oob-row-only").rect,
+        rect(0.0, 0.0, 18.0, 14.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "oob-u32max").rect,
+        rect(0.0, 0.0, 15.0, 15.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "owner-0").rect,
+        rect(0.0, 0.0, 200.0, 100.0)
+    );
+    // Colliding items still place at their declared in-bounds cell rects.
+    assert_eq!(
+        node_by_label(&bound, &out, "collider-1").rect,
+        rect(100.0, 0.0, 200.0, 100.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "collider-2").rect,
+        rect(200.0, 50.0, 100.0, 50.0)
+    );
+
+    // Page 1 geometry & recovery checks.
+    assert_eq!(
+        node_by_label(&bound, &out, "auto-ok-0").rect,
+        rect(0.0, 0.0, 100.0, 40.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "auto-too-wide").rect,
+        rect(0.0, 0.0, 25.0, 10.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "auto-ok-1").rect,
+        rect(100.0, 0.0, 100.0, 40.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "auto-row-overflow").rect,
+        rect(0.0, 0.0, 30.0, 10.0)
+    );
+
+    // Page 2: unbounded fr tracks resolve to 0pt while pt tracks remain intact.
+    assert_eq!(
+        node_by_label(&bound, &out, "both-fr-unbounded").rect,
+        rect(0.0, 0.0, 40.0, 20.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "zeroed-fr-cell").rect,
+        rect(40.0, 20.0, 0.0, 0.0)
+    );
+
+    // Page 3: overflow clamps fr tracks to 0pt; content_size reflects full tracks_total.
+    let ov_grid = node_by_label(&bound, &out, "overflow-grid");
+    assert_eq!(ov_grid.rect, rect(0.0, 0.0, 120.0, 100.0));
+    assert_eq!(ov_grid.content_size, size(150.0, 130.0));
+    assert_eq!(
+        node_by_label(&bound, &out, "clamped-col-fr").rect,
+        rect(150.0, 0.0, 0.0, 60.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "clamped-row-fr").rect,
+        rect(0.0, 130.0, 100.0, 0.0)
+    );
+
+    // Page 4 & 5: sparse pinned rows preserve exact `row_gap * row` spacing without OOM.
+    assert_eq!(
+        node_by_label(&bound, &out, "sparse-top").rect,
+        rect(0.0, 0.0, 0.0, 20.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "sparse-far").rect,
+        rect(0.0, 10_000_020.0, 0.0, 30.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "sz-top").rect,
+        rect(0.0, 0.0, 0.0, 20.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "sz-far").rect,
+        rect(0.0, 20.0, 0.0, 30.0)
+    );
+
+    // Page 6: Loose parent with outer_h == 0pt recovers OOB child without spurious OVERFLOW.
+    assert_eq!(
+        node_by_label(&bound, &out, "loose-all-oob-grid").rect,
+        rect(0.0, 0.0, 100.0, 0.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "loose-oob-child").rect,
+        rect(0.0, 0.0, 40.0, 30.0)
+    );
+
+    // Verify exact collected diagnostics across pages 1–7 (zero on page 6; only GRID_OUT_OF_BOUNDS on page 7).
+    let summary: Vec<_> = out
+        .diagnostics
+        .iter()
+        .map(|d| {
+            assert_eq!(d.severity, Severity::Error);
+            (
+                d.page.unwrap().get(),
+                d.code,
+                d.node_id,
+                d.ast_path.as_deref(),
+                d.label.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            (
+                1,
+                DiagnosticCode::GridOutOfBounds,
+                Some(node_id_by_label(&bound, "oob-wide")),
+                Some("pages[0].root.children[0].node"),
+                Some("oob-wide"),
+            ),
+            (
+                1,
+                DiagnosticCode::GridOutOfBounds,
+                Some(node_id_by_label(&bound, "oob-row-only")),
+                Some("pages[0].root.children[1].node"),
+                Some("oob-row-only"),
+            ),
+            (
+                1,
+                DiagnosticCode::GridOutOfBounds,
+                Some(node_id_by_label(&bound, "oob-u32max")),
+                Some("pages[0].root.children[2].node"),
+                Some("oob-u32max"),
+            ),
+            (
+                1,
+                DiagnosticCode::GridCollision,
+                Some(node_id_by_label(&bound, "collider-1")),
+                Some("pages[0].root.children[4].node"),
+                Some("collider-1"),
+            ),
+            (
+                1,
+                DiagnosticCode::GridCollision,
+                Some(node_id_by_label(&bound, "collider-2")),
+                Some("pages[0].root.children[5].node"),
+                Some("collider-2"),
+            ),
+            (
+                2,
+                DiagnosticCode::GridOutOfBounds,
+                Some(node_id_by_label(&bound, "auto-too-wide")),
+                Some("pages[1].root.children[1].node"),
+                Some("auto-too-wide"),
+            ),
+            (
+                2,
+                DiagnosticCode::GridOutOfBounds,
+                Some(node_id_by_label(&bound, "auto-row-overflow")),
+                Some("pages[1].root.children[3].node"),
+                Some("auto-row-overflow"),
+            ),
+            (
+                3,
+                DiagnosticCode::UnboundedSize,
+                Some(node_id_by_label(&bound, "both-fr-unbounded")),
+                Some("pages[2].root.children[0].node.children[0].node"),
+                Some("both-fr-unbounded"),
+            ),
+            (
+                3,
+                DiagnosticCode::UnboundedSize,
+                Some(node_id_by_label(&bound, "both-fr-unbounded")),
+                Some("pages[2].root.children[0].node.children[0].node"),
+                Some("both-fr-unbounded"),
+            ),
+            (
+                4,
+                DiagnosticCode::Overflow,
+                Some(node_id_by_label(&bound, "overflow-grid")),
+                Some("pages[3].root"),
+                Some("overflow-grid"),
+            ),
+            (
+                4,
+                DiagnosticCode::Overflow,
+                Some(node_id_by_label(&bound, "overflow-grid")),
+                Some("pages[3].root"),
+                Some("overflow-grid"),
+            ),
+            (
+                5,
+                DiagnosticCode::Overflow,
+                Some(node_id_by_label(&bound, "sparse-grid")),
+                Some("pages[4].root"),
+                Some("sparse-grid"),
+            ),
+            (
+                7,
+                DiagnosticCode::GridOutOfBounds,
+                Some(node_id_by_label(&bound, "loose-oob-child")),
+                Some("pages[6].root.child.children[0].node"),
+                Some("loose-oob-child"),
+            ),
+        ]
+    );
+
+    // Check specific diagnostic messages for OOB variants, collisions, unbounded axes, and overflow excess.
+    assert!(out.diagnostics[0].message.contains("col 0"));
+    assert!(out.diagnostics[0].message.contains("colSpan 5"));
+    assert!(out.diagnostics[0].message.contains("3 columns"));
+    assert!(!out.diagnostics[0].message.contains("rows"));
+
+    assert!(out.diagnostics[1].message.contains("row 1"));
+    assert!(out.diagnostics[1].message.contains("rowSpan 2"));
+    assert!(out.diagnostics[1].message.contains("2 rows"));
+    assert!(!out.diagnostics[1].message.contains("columns"));
+
+    let u32_max_str = u32::MAX.to_string();
+    assert!(out.diagnostics[2].message.contains(&u32_max_str));
+    assert!(out.diagnostics[2].message.contains("2 rows"));
+    assert!(out.diagnostics[2].message.contains("3 columns"));
+
+    assert_eq!(
+        out.diagnostics[3].message,
+        "grid item collides at cell (col=1, row=0) with children[3]"
+    );
+    assert_eq!(
+        out.diagnostics[4].message,
+        "grid item collides at cell (col=2, row=1) with children[4]"
+    );
+
+    assert!(out.diagnostics[7].message.contains("horizontal"));
+    assert!(out.diagnostics[7].message.contains("grid"));
+    assert!(out.diagnostics[8].message.contains("vertical"));
+    assert!(out.diagnostics[8].message.contains("grid"));
+
+    assert_eq!(out.diagnostics[9].message, "horizontal overflow by +30pt");
+    assert_eq!(out.diagnostics[10].message, "vertical overflow by +30pt");
+    assert!(
+        out.diagnostics[11]
+            .message
+            .contains("vertical overflow by +9999550pt"),
+        "actual message: {}",
+        out.diagnostics[11].message
+    );
+}
+
+// -----------------------------------------------------------------------------
+// S08 Scenario 3: `layer` bounded positioning, alignment, inset, Core Law 4 & overflow
+// -----------------------------------------------------------------------------
+
+#[test]
+fn s08_scenario_3_layer_bounded_positioning_alignment_insets_core_law_4_and_overflow() {
+    let fonts = default_latin_fonts();
+
+    // Page 0: Tight page root (400 x 300) exercising full-bleed scrim, width-stretched bottom stack,
+    // corner badge, centered item, Core Law 4 explicit width/height & aspect boxes, and horizontal/vertical rules.
+    let page_tight = json!({
+        "type": "page",
+        "id": "layer-tight",
+        "size": { "width": 400.0, "height": 300.0 },
+        "root": {
+            "type": "layer",
+            "label": "tight-layer",
+            "children": [
+                {
+                    "align": "stretch",
+                    "valign": "stretch",
+                    "node": { "type": "box", "label": "scrim" }
+                },
+                {
+                    "align": "stretch",
+                    "valign": "end",
+                    "inset": { "top": 20.0, "right": 30.0, "bottom": 25.0, "left": 15.0 },
+                    "node": {
+                        "type": "stack",
+                        "label": "bottom-stack",
+                        "gap": 6.0,
+                        "align": "stretch",
+                        "children": [
+                            {
+                                "node": {
+                                    "type": "text",
+                                    "label": "bottom-copy",
+                                    "textStyle": "body",
+                                    "runs": [{ "type": "text", "text": "Cover Headline" }]
+                                }
+                            },
+                            {
+                                "node": { "type": "box", "label": "bottom-bar", "height": 10.0 }
+                            }
+                        ]
+                    }
+                },
+                {
+                    "align": "end",
+                    "valign": "start",
+                    "inset": { "top": 10.0, "right": 12.0, "bottom": 0.0, "left": 0.0 },
+                    "node": { "type": "box", "label": "corner-badge", "width": 60.0, "height": 24.0 }
+                },
+                {
+                    "align": "center",
+                    "valign": "center",
+                    "inset": { "top": 10.0, "right": 20.0, "bottom": 30.0, "left": 40.0 },
+                    "node": { "type": "box", "label": "centered-mark", "width": 100.0, "height": 40.0 }
+                },
+                {
+                    "align": "stretch",
+                    "valign": "stretch",
+                    "inset": { "top": 15.0, "right": 10.0, "bottom": 10.0, "left": 20.0 },
+                    "node": { "type": "box", "label": "explicit-in-stretch", "width": 80.0, "height": 30.0 }
+                },
+                {
+                    "align": "stretch",
+                    "valign": "stretch",
+                    "inset": { "top": 50.0, "right": 50.0, "bottom": 50.0, "left": 50.0 },
+                    "node": { "type": "box", "label": "aspect-in-stretch", "aspect": 2.0 }
+                },
+                {
+                    "align": "stretch",
+                    "valign": "end",
+                    "inset": { "top": 0.0, "right": 20.0, "bottom": 8.0, "left": 20.0 },
+                    "node": {
+                        "type": "rule",
+                        "label": "bottom-hrule",
+                        "direction": "horizontal",
+                        "weight": 2.0,
+                        "color": "ink"
+                    }
+                },
+                {
+                    "align": "center",
+                    "valign": "stretch",
+                    "inset": { "top": 10.0, "right": 0.0, "bottom": 10.0, "left": 0.0 },
+                    "node": {
+                        "type": "rule",
+                        "label": "center-vrule",
+                        "direction": "vertical",
+                        "weight": 1.5,
+                        "color": "ink"
+                    }
+                }
+            ]
+        }
+    });
+
+    // Page 1: Loose bounded parent box (`align: start, valign: start`, padding 20) + empty layer.
+    let page_loose = json!({
+        "type": "page",
+        "id": "layer-loose",
+        "size": { "width": 300.0, "height": 200.0 },
+        "root": {
+            "type": "box",
+            "width": 240.0,
+            "height": 160.0,
+            "padding": { "top": 20.0, "right": 20.0, "bottom": 20.0, "left": 20.0 },
+            "align": "start",
+            "valign": "start",
+            "child": {
+                "type": "layer",
+                "label": "loose-layer",
+                "children": [
+                    {
+                        "align": "end",
+                        "valign": "end",
+                        "inset": { "top": 5.0, "right": 10.0, "bottom": 15.0, "left": 5.0 },
+                        "node": {
+                            "type": "box",
+                            "label": "empty-holder",
+                            "width": 80.0,
+                            "height": 50.0,
+                            "align": "start",
+                            "valign": "start",
+                            "child": {
+                                "type": "layer",
+                                "label": "empty-layer",
+                                "children": []
+                            }
+                        }
+                    }
+                ]
+            }
+        }
+    });
+
+    // Page 2: Child overflow inside inset slot vs. oversized inset sum on layer.
+    let page_overflow = json!({
+        "type": "page",
+        "id": "layer-overflow",
+        "size": { "width": 200.0, "height": 100.0 },
+        "root": {
+            "type": "layer",
+            "label": "overflow-layer",
+            "children": [
+                {
+                    "align": "start",
+                    "valign": "start",
+                    "inset": { "top": 10.0, "right": 20.0, "bottom": 10.0, "left": 20.0 },
+                    "node": {
+                        "type": "box",
+                        "label": "oversized-child",
+                        "width": 190.0,
+                        "height": 95.0
+                    }
+                },
+                {
+                    "align": "stretch",
+                    "valign": "stretch",
+                    "inset": { "top": 60.0, "right": 150.0, "bottom": 65.0, "left": 90.0 },
+                    "node": {
+                        "type": "box",
+                        "label": "clamped-inset-child"
+                    }
+                }
+            ]
+        }
+    });
+
+    let doc = base_doc(400.0, 300.0, json!([page_tight, page_loose, page_overflow]));
+    let (bound, out) = layout_value(&doc, &fonts);
+
+    // Page 0 geometry assertions.
+    let tight_layer = node_by_label(&bound, &out, "tight-layer");
+    assert_eq!(tight_layer.rect, rect(0.0, 0.0, 400.0, 300.0));
+    assert_eq!(
+        node_by_label(&bound, &out, "scrim").rect,
+        rect(0.0, 0.0, 400.0, 300.0)
+    );
+
+    let bottom_copy = node_by_label(&bound, &out, "bottom-copy");
+    let expected_stack_h = bottom_copy.rect.height().get() + 6.0 + 10.0;
+    let bottom_stack = node_by_label(&bound, &out, "bottom-stack");
+    assert_eq!(
+        bottom_stack.rect,
+        rect(
+            15.0,
+            300.0 - 25.0 - expected_stack_h,
+            355.0,
+            expected_stack_h
+        )
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "bottom-bar").rect.width(),
+        pt(355.0)
+    );
+
+    assert_eq!(
+        node_by_label(&bound, &out, "corner-badge").rect,
+        rect(328.0, 10.0, 60.0, 24.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "centered-mark").rect,
+        rect(160.0, 120.0, 100.0, 40.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "explicit-in-stretch").rect,
+        rect(20.0, 15.0, 80.0, 30.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "aspect-in-stretch").rect,
+        rect(50.0, 50.0, 300.0, 150.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "bottom-hrule").rect,
+        rect(20.0, 290.0, 360.0, 2.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "center-vrule").rect,
+        rect(199.25, 10.0, 1.5, 280.0)
+    );
+
+    // Page 1 geometry assertions: Loose parent box -> layer fills inner (200x120); empty layer fills (80x50) with 0 content.
+    let loose_layer = node_by_label(&bound, &out, "loose-layer");
+    assert_eq!(loose_layer.rect, rect(20.0, 20.0, 200.0, 120.0));
+    // Child at align: end, valign: end inside inset {5, 10, 15, 5} -> slot (185x100) at (25, 25):
+    // dx = 25 + (185 - 80) = 130, dy = 25 + (100 - 50) = 75.
+    assert_eq!(
+        node_by_label(&bound, &out, "empty-holder").rect,
+        rect(130.0, 75.0, 80.0, 50.0)
+    );
+    let empty_layer = node_by_label(&bound, &out, "empty-layer");
+    assert_eq!(empty_layer.rect, rect(130.0, 75.0, 80.0, 50.0));
+    assert_eq!(empty_layer.content_size, size(0.0, 0.0));
+
+    // Page 2 geometry & diagnostic assertions.
+    let ov_layer = node_by_label(&bound, &out, "overflow-layer");
+    assert_eq!(ov_layer.rect, rect(0.0, 0.0, 200.0, 100.0));
+    // Child 0: inset_w (40) + content_w (190) = 230, inset_h (20) + content_h (95) = 115.
+    // Child 1: inset_w (240) + content_w (0) = 240, inset_h (125) + content_h (0) = 125 (strictly dominates Child 0).
+    assert_eq!(ov_layer.content_size, size(240.0, 125.0));
+    assert_eq!(
+        node_by_label(&bound, &out, "oversized-child").rect,
+        rect(20.0, 10.0, 190.0, 95.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "clamped-inset-child").rect,
+        rect(90.0, 60.0, 0.0, 0.0)
+    );
+
+    // Zero diagnostics on Pages 0 and 1; exactly 4 diagnostics on Page 2 (2 on layer for children[1].inset, 2 on oversized-child).
+    let actual: Vec<(u32, DiagnosticCode, Option<&str>, &str)> = out
+        .diagnostics
+        .iter()
+        .map(|d| {
+            (
+                d.page.map_or(0, NonZeroU32::get),
+                d.code,
+                d.label.as_deref(),
+                d.message.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        actual,
+        vec![
+            (
+                3,
+                DiagnosticCode::Overflow,
+                Some("overflow-layer"),
+                "horizontal overflow by +40pt (children[1].inset)",
+            ),
+            (
+                3,
+                DiagnosticCode::Overflow,
+                Some("overflow-layer"),
+                "vertical overflow by +25pt (children[1].inset)",
+            ),
+            (
+                3,
+                DiagnosticCode::Overflow,
+                Some("oversized-child"),
+                "horizontal overflow by +30pt",
+            ),
+            (
+                3,
+                DiagnosticCode::Overflow,
+                Some("oversized-child"),
+                "vertical overflow by +15pt",
+            ),
+        ]
+    );
+}
+
+// -----------------------------------------------------------------------------
+// S08 Scenario 4: `layer` unbounded axis rejection, child recovery & EmitBlocked
+// -----------------------------------------------------------------------------
+
+#[test]
+fn s08_scenario_4_layer_unbounded_rejection_recovery_and_emit_blocked() {
+    let fonts = default_latin_fonts();
+
+    // Page 0: Horizontal unbounded (`auto` child of `row` on bounded page -> W=Unbounded, H=Tight(200)).
+    let page_unbounded_h = json!({
+        "type": "page",
+        "id": "unbounded-h",
+        "size": { "width": 300.0, "height": 200.0 },
+        "root": {
+            "type": "row",
+            "valign": "stretch",
+            "children": [{
+                "node": {
+                    "type": "layer",
+                    "label": "layer-unbounded-h",
+                    "children": [
+                        {
+                            "inset": { "top": 10.0, "right": 15.0, "bottom": 10.0, "left": 12.0 },
+                            "node": { "type": "box", "label": "h-desc-box", "width": 80.0, "height": 40.0 }
+                        },
+                        {
+                            "node": {
+                                "type": "text",
+                                "label": "h-desc-text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "Miss:中" }]
+                            }
+                        }
+                    ]
+                }
+            }]
+        }
+    });
+
+    // Page 1: Vertical unbounded (`auto` child of `stack` on bounded page -> W=Tight(300), H=Unbounded).
+    let page_unbounded_v = json!({
+        "type": "page",
+        "id": "unbounded-v",
+        "size": { "width": 300.0, "height": 200.0 },
+        "root": {
+            "type": "stack",
+            "align": "stretch",
+            "children": [{
+                "node": {
+                    "type": "layer",
+                    "label": "layer-unbounded-v",
+                    "children": [
+                        {
+                            "inset": { "top": 8.0, "right": 10.0, "bottom": 8.0, "left": 10.0 },
+                            "node": { "type": "box", "label": "v-desc-box", "width": 50.0, "height": 60.0 }
+                        },
+                        {
+                            "node": {
+                                "type": "text",
+                                "label": "v-desc-text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "Miss:日" }]
+                            }
+                        }
+                    ]
+                }
+            }]
+        }
+    });
+
+    // Page 2: Both axes unbounded (`auto` child of `row` inside `auto` child of `stack`).
+    let page_unbounded_both = json!({
+        "type": "page",
+        "id": "unbounded-both",
+        "size": { "width": 300.0, "height": 200.0 },
+        "root": {
+            "type": "stack",
+            "children": [{
+                "node": {
+                    "type": "row",
+                    "children": [{
+                        "node": {
+                            "type": "layer",
+                            "label": "layer-unbounded-both",
+                            "children": [
+                                {
+                                    "inset": { "top": 6.0, "right": 5.0, "bottom": 6.0, "left": 4.0 },
+                                    "node": { "type": "box", "label": "both-desc-box", "width": 45.0, "height": 35.0 }
+                                },
+                                {
+                                    "node": {
+                                        "type": "text",
+                                        "label": "both-desc-text",
+                                        "textStyle": "body",
+                                        "runs": [{ "type": "text", "text": "Miss:文" }]
+                                    }
+                                }
+                            ]
+                        }
+                    }]
+                }
+            }]
+        }
+    });
+
+    let doc = base_doc(
+        300.0,
+        200.0,
+        json!([page_unbounded_h, page_unbounded_v, page_unbounded_both]),
+    );
+    let (bound, out) = layout_value(&doc, &fonts);
+
+    // Unbounded outer axes recover to 0pt while bounded axes keep their bound.
+    assert_eq!(
+        node_by_label(&bound, &out, "layer-unbounded-h").rect,
+        rect(0.0, 0.0, 0.0, 200.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "h-desc-box").rect,
+        rect(12.0, 10.0, 80.0, 40.0)
+    );
+
+    assert_eq!(
+        node_by_label(&bound, &out, "layer-unbounded-v").rect,
+        rect(0.0, 0.0, 300.0, 0.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "v-desc-box").rect,
+        rect(10.0, 8.0, 50.0, 60.0)
+    );
+
+    assert_eq!(
+        node_by_label(&bound, &out, "layer-unbounded-both").rect,
+        rect(0.0, 0.0, 0.0, 0.0)
+    );
+    assert_eq!(
+        node_by_label(&bound, &out, "both-desc-box").rect,
+        rect(4.0, 6.0, 45.0, 35.0)
+    );
+
+    // Every descendant NodeId resolved, zero spurious 0pt OVERFLOW, and all 3 UNBOUNDED_SIZE + 3 MISSING_GLYPH collected.
+    assert_eq!(out.diagnostics.len(), 6, "diags: {:?}", out.diagnostics);
+    assert!(
+        out.diagnostics
+            .iter()
+            .all(|d| d.severity == Severity::Error)
+    );
+    assert!(
+        !out.diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::Overflow),
+        "unbounded layer recovery must not trigger spurious 0pt child OVERFLOW: {:?}",
+        out.diagnostics
+    );
+
+    let summary: Vec<(u32, DiagnosticCode, Option<&str>)> = out
+        .diagnostics
+        .iter()
+        .map(|d| {
+            (
+                d.page.map_or(0, NonZeroU32::get),
+                d.code,
+                d.label.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            (1, DiagnosticCode::UnboundedSize, Some("layer-unbounded-h")),
+            (1, DiagnosticCode::MissingGlyph, Some("h-desc-text")),
+            (2, DiagnosticCode::UnboundedSize, Some("layer-unbounded-v")),
+            (2, DiagnosticCode::MissingGlyph, Some("v-desc-text")),
+            (
+                3,
+                DiagnosticCode::UnboundedSize,
+                Some("layer-unbounded-both"),
+            ),
+            (3, DiagnosticCode::MissingGlyph, Some("both-desc-text")),
+        ]
+    );
+    assert!(out.diagnostics[0].message.contains("horizontal"));
+    assert!(out.diagnostics[0].message.contains("layer"));
+    assert!(out.diagnostics[2].message.contains("vertical"));
+    assert!(out.diagnostics[2].message.contains("layer"));
+    assert!(out.diagnostics[4].message.contains("both"));
+    assert!(out.diagnostics[4].message.contains("layer"));
+
+    // CompiledDocument::emit_pdf() must refuse emission with EmitBlocked.
+    let compiled = crate::compile(
+        &serde_json::to_string(&doc).unwrap(),
+        &fonts,
+        &crate::images::ImageAssets::new(),
+    )
+    .unwrap();
+    assert!(compiled.has_errors());
+    let err = compiled.emit_pdf().unwrap_err();
+    assert!(matches!(
+        err,
+        crate::error::F10Error::EmitBlocked { error_count } if error_count.get() == 6
+    ));
+}
+
+// -----------------------------------------------------------------------------
+// S09 Scenario 3: `list` optical alignment, hanging/sub-indent, empty & unbounded
+// -----------------------------------------------------------------------------
+
+#[test]
+fn s09_scenario_3_list_optical_alignment_nesting_empty_and_unbounded() {
+    let fonts = default_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let body_families = ["Instrument Sans"];
+    let base_cap_height = shaper.cap_height_pt(&TextMeasureStyle {
+        families: &body_families,
+        size: pt(10.0),
+        weight: 400,
+        italic: false,
+        letter_spacing: Pt::ZERO,
+        tnum: false,
+    });
+    assert!(base_cap_height.is_positive());
+
+    // Page 0: disc (with strong/sup/empty-run siblings + 3-level nesting + multi-line wrapping),
+    //         square, dash, and number (default + larger markerTextStyle + smaller markerTextStyle + u32::MAX start).
+    let disc_nested = json!({
+        "type": "box",
+        "width": 160.0,
+        "child": {
+            "type": "list",
+            "label": "disc-nested",
+            "textStyle": "body",
+            "marker": { "type": "disc", "size": 4.0 },
+            "indent": 12.0,
+            "subIndent": 16.0,
+            "itemGap": 4.0,
+            "items": [
+                {
+                    "runs": [{ "type": "text", "text": "Plain wrapped body item that clearly spans two lines" }],
+                    "children": [
+                        {
+                            "runs": [
+                                { "type": "strong", "runs": [{ "type": "text", "text": "Bold start" }] }
+                            ],
+                            "children": [
+                                {
+                                    "runs": [
+                                        { "type": "sup", "runs": [{ "type": "text", "text": "1" }] },
+                                        { "type": "text", "text": " Deep leaf" }
+                                    ]
+                                }
+                            ]
+                        }
+                    ]
+                },
+                { "runs": [] },
+                { "runs": [{ "type": "text", "text": "" }] }
+            ]
+        }
+    });
+    let square_list = json!({
+        "type": "list",
+        "label": "square-list",
+        "textStyle": "body",
+        "marker": { "type": "square", "size": 3.0 },
+        "indent": 10.0,
+        "subIndent": 14.0,
+        "items": [{ "runs": [{ "type": "text", "text": "Square item" }] }]
+    });
+    let dash_list = json!({
+        "type": "list",
+        "label": "dash-list",
+        "textStyle": "body",
+        "marker": { "type": "dash", "width": 6.0, "thickness": 1.5 },
+        "indent": 12.0,
+        "subIndent": 14.0,
+        "items": [{ "runs": [{ "type": "text", "text": "Dash item" }] }]
+    });
+    let num_large_marker = json!({
+        "type": "list",
+        "label": "num-large-marker",
+        "textStyle": "body",
+        "marker": { "type": "number", "start": 2, "suffix": ")" },
+        "markerTextStyle": "largeMarker",
+        "indent": 32.0,
+        "subIndent": 16.0,
+        "itemGap": 2.0,
+        "items": [
+            {
+                "runs": [{ "type": "text", "text": "Parent A" }],
+                "children": [
+                    { "runs": [{ "type": "text", "text": "Child A1" }] },
+                    { "runs": [{ "type": "text", "text": "Child A2" }] }
+                ]
+            },
+            { "runs": [{ "type": "text", "text": "Parent B" }] }
+        ]
+    });
+    let num_small_marker = json!({
+        "type": "list",
+        "label": "num-small-marker",
+        "textStyle": "body",
+        "marker": { "type": "number", "start": 4294967295_u64, "suffix": "." },
+        "markerTextStyle": "smallMarker",
+        "indent": 80.0,
+        "subIndent": 16.0,
+        "items": [
+            { "runs": [{ "type": "text", "text": "At u32::MAX" }] },
+            { "runs": [{ "type": "text", "text": "Past u32::MAX" }] }
+        ]
+    });
+    let empty_loose = json!({
+        "type": "list",
+        "label": "empty-loose",
+        "textStyle": "body",
+        "marker": { "type": "disc", "size": 10.0 },
+        "indent": 2.0,
+        "subIndent": 8.0,
+        "items": []
+    });
+    let empty_tight = json!({
+        "type": "box",
+        "width": 120.0,
+        "height": 30.0,
+        "align": "stretch",
+        "valign": "stretch",
+        "child": {
+            "type": "list",
+            "label": "empty-tight",
+            "textStyle": "body",
+            "marker": { "type": "disc", "size": 4.0 },
+            "indent": 10.0,
+            "subIndent": 10.0,
+            "items": []
+        }
+    });
+    let unbounded_row = json!({
+        "type": "row",
+        "children": [
+            {
+                "node": {
+                    "type": "list",
+                    "label": "unbounded-list",
+                    "textStyle": "body",
+                    "marker": { "type": "disc", "size": 4.0 },
+                    "indent": 12.0,
+                    "subIndent": 14.0,
+                    "items": [
+                        { "runs": [{ "type": "text", "text": "Unwrapped line inside auto row" }] }
+                    ]
+                }
+            }
+        ]
+    });
+
+    let mut doc = base_doc(
+        500.0,
+        900.0,
+        json!([
+            {
+                "type": "page",
+                "id": "lists-p1",
+                "root": {
+                    "type": "stack",
+                    "gap": 10.0,
+                    "children": [
+                        { "node": disc_nested },
+                        { "node": square_list },
+                        { "node": dash_list },
+                        { "node": num_large_marker },
+                        { "node": num_small_marker },
+                        { "node": empty_loose },
+                        { "node": empty_tight },
+                        { "node": unbounded_row }
+                    ]
+                }
+            }
+        ]),
+    );
+
+    doc["themes"]["light"]["textStyles"]["largeMarker"] = json!({
+        "fontRole": "sans",
+        "size": 16.0,
+        "weight": 700,
+        "leading": 22.0,
+        "color": "accent",
+        "tnum": true
+    });
+    doc["themes"]["light"]["textStyles"]["smallMarker"] = json!({
+        "fontRole": "mono",
+        "size": 7.0,
+        "weight": 400,
+        "leading": 9.0,
+        "color": "ink",
+        "tnum": true
+    });
+
+    let (bound, out) = layout_value(&doc, &fonts);
+    assert!(
+        out.diagnostics.is_empty(),
+        "expected zero diagnostics in Scenario 3, got {:?}",
+        out.diagnostics
+    );
+
+    // 1. Disc nested list: DFS pre-order (5 flattened items), hanging indent, subIndent, itemGap,
+    //    multi-line wrap, strong/sup optical center invariance, and empty-run root-strut baseline.
+    let disc_node = node_by_label(&bound, &out, "disc-nested");
+    let LaidOutNodeKind::List(disc_list) = &disc_node.kind else {
+        panic!("expected LaidOutNodeKind::List for disc-nested");
+    };
+    assert_eq!(disc_list.items.len(), 5);
+    assert_eq!(disc_list.items[0].depth, 0);
+    assert_eq!(disc_list.items[1].depth, 1);
+    assert_eq!(disc_list.items[2].depth, 2);
+    assert_eq!(disc_list.items[3].depth, 0);
+    assert_eq!(disc_list.items[4].depth, 0);
+
+    // Item 0 wraps inside 160 - 12 = 148pt -> >= 2 lines, height = lines * 14pt.
+    assert!(
+        disc_list.items[0].paragraph.lines.len() >= 2,
+        "expected item 0 to wrap inside 148pt, got {} lines",
+        disc_list.items[0].paragraph.lines.len()
+    );
+    let item0_h = disc_list.items[0].paragraph.height.get();
+    let item0_bl = disc_list.items[0].paragraph.first_baseline().unwrap().get();
+    let expected_center_offset = item0_bl - base_cap_height.get() * 0.5;
+
+    // Verify exact x, y, and optical disc center for all 5 items (including strong, sup, empty runs).
+    let expected_depths = [0_u32, 1, 2, 0, 0];
+    let mut expected_y = 0.0_f32;
+    for (idx, item) in disc_list.items.iter().enumerate() {
+        let depth = expected_depths[idx];
+        let expected_marker_x = (depth as f32) * 16.0;
+        let expected_text_x = expected_marker_x + 12.0;
+        assert_eq!(item.text_origin.x, pt(expected_text_x));
+        assert!((item.text_origin.y.get() - expected_y).abs() < 1e-4);
+
+        let LaidOutListMarker::Disc { center, diameter } = item.marker else {
+            panic!("expected Disc marker on item {idx}");
+        };
+        assert_eq!(diameter, pt(4.0));
+        assert!((center.x.get() - (expected_marker_x + 2.0)).abs() < 1e-4);
+        assert!(
+            (center.y.get() - (expected_y + expected_center_offset)).abs() < 1e-4,
+            "item {idx} disc center.y={} must equal row_y + first_baseline - base_cap_height/2 ({})",
+            center.y.get(),
+            expected_y + expected_center_offset
+        );
+
+        let row_h = if item.paragraph.lines.is_empty() {
+            14.0
+        } else {
+            item.paragraph.height.get()
+        };
+        expected_y += row_h;
+        if idx + 1 < disc_list.items.len() {
+            expected_y += 4.0; // itemGap
+        }
+    }
+    // Empty-run items 3 and 4 have 0 lines and occupy exactly 14pt leading each.
+    assert!(disc_list.items[3].paragraph.lines.is_empty());
+    assert!(disc_list.items[4].paragraph.lines.is_empty());
+    let expected_total_h = item0_h + 4.0 + 14.0 + 4.0 + 14.0 + 4.0 + 14.0 + 4.0 + 14.0;
+    assert!((disc_node.content_size.height().get() - expected_total_h).abs() < 1e-4);
+
+    // 2. Square marker: flush-left at x = 0, vertically centered at first_baseline - cap_height / 2.
+    let sq_node = node_by_label(&bound, &out, "square-list");
+    let LaidOutNodeKind::List(sq_list) = &sq_node.kind else {
+        panic!("expected square-list");
+    };
+    let sq_bl = sq_list.items[0].paragraph.first_baseline().unwrap().get();
+    let LaidOutListMarker::Square { rect: sq_rect } = sq_list.items[0].marker else {
+        panic!("expected Square marker");
+    };
+    assert_eq!(sq_rect.x(), Pt::ZERO);
+    assert_eq!(sq_rect.width(), pt(3.0));
+    assert_eq!(sq_rect.height(), pt(3.0));
+    assert!(
+        ((sq_rect.y().get() + 1.5) - (sq_bl - base_cap_height.get() * 0.5)).abs() < 1e-4,
+        "square marker must center on cap midpoint"
+    );
+
+    // 3. Dash marker: flush-left at x = 0, vertically centered at first_baseline - cap_height / 2.
+    let dash_node = node_by_label(&bound, &out, "dash-list");
+    let LaidOutNodeKind::List(dash_list) = &dash_node.kind else {
+        panic!("expected dash-list");
+    };
+    let dash_bl = dash_list.items[0].paragraph.first_baseline().unwrap().get();
+    let LaidOutListMarker::Dash { rect: dash_rect } = dash_list.items[0].marker else {
+        panic!("expected Dash marker");
+    };
+    assert_eq!(dash_rect.x(), Pt::ZERO);
+    assert_eq!(dash_rect.width(), pt(6.0));
+    assert_eq!(dash_rect.height(), pt(1.5));
+    assert!(
+        ((dash_rect.y().get() + 0.75) - (dash_bl - base_cap_height.get() * 0.5)).abs() < 1e-4,
+        "dash marker must center on cap midpoint"
+    );
+
+    // 4. Number list with larger markerTextStyle (16pt / leading 22pt vs body 10pt / leading 14pt):
+    //    restarts at start=2 per sibling group ("2)", "2)", "3)", "3)"), baseline matches body first_baseline.
+    let num_large = node_by_label(&bound, &out, "num-large-marker");
+    let LaidOutNodeKind::List(large_list) = &num_large.kind else {
+        panic!("expected num-large-marker");
+    };
+    let expected_large_markers = [("2)", 0_u32), ("2)", 1), ("3)", 1), ("3)", 0)];
+    assert_eq!(large_list.items.len(), expected_large_markers.len());
+    for (idx, (item, (expected_text, expected_depth))) in large_list
+        .items
+        .iter()
+        .zip(expected_large_markers)
+        .enumerate()
+    {
+        assert_eq!(item.depth, expected_depth);
+        let LaidOutListMarker::Number { origin, paragraph } = &item.marker else {
+            panic!("expected Number marker on item {idx}");
+        };
+        assert_eq!(paragraph.text, expected_text);
+        assert_eq!(origin.x, pt((expected_depth as f32) * 16.0));
+        let marker_bl = origin.y.get() + paragraph.first_baseline().unwrap().get();
+        let body_bl = item.text_origin.y.get() + item.paragraph.first_baseline().unwrap().get();
+        assert!(
+            (marker_bl - body_bl).abs() < 1e-4,
+            "large number marker baseline ({marker_bl}) must equal body first_baseline ({body_bl})"
+        );
+        // Item 0 has markerTextStyle leading 22 > body leading 14, so origin.y < 0 on row 0!
+        if idx == 0 {
+            assert!(
+                origin.y.get() < 0.0,
+                "expected negative list-local marker origin.y for taller markerTextStyle on row 0, got {}",
+                origin.y.get()
+            );
+        }
+    }
+    // `largeMarker` enables `tnum: true` on proportional `Instrument Sans`, so "2)" and "3)" have equal widths.
+    let (
+        LaidOutListMarker::Number { paragraph: m2, .. },
+        LaidOutListMarker::Number { paragraph: m3, .. },
+    ) = (&large_list.items[0].marker, &large_list.items[2].marker)
+    else {
+        panic!("expected Number markers");
+    };
+    assert_eq!(m2.width, m3.width);
+
+    // 5. Number list with smaller markerTextStyle and start = u32::MAX (u64 arithmetic, no overflow).
+    let num_small = node_by_label(&bound, &out, "num-small-marker");
+    let LaidOutNodeKind::List(small_list) = &num_small.kind else {
+        panic!("expected num-small-marker");
+    };
+    assert_eq!(small_list.items.len(), 2);
+    let expected_u64_markers = ["4294967295.", "4294967296."];
+    for (item, expected_text) in small_list.items.iter().zip(expected_u64_markers) {
+        let LaidOutListMarker::Number { origin, paragraph } = &item.marker else {
+            panic!("expected Number marker");
+        };
+        assert_eq!(paragraph.text, expected_text);
+        let marker_bl = origin.y.get() + paragraph.first_baseline().unwrap().get();
+        let body_bl = item.text_origin.y.get() + item.paragraph.first_baseline().unwrap().get();
+        assert!(
+            (marker_bl - body_bl).abs() < 1e-4,
+            "small number marker baseline ({marker_bl}) must equal body first_baseline ({body_bl})"
+        );
+    }
+
+    // 6. Empty lists: loose -> 0x0, tight -> 120x30 with content_size 0x0.
+    let empty_loose = node_by_label(&bound, &out, "empty-loose");
+    assert_eq!(empty_loose.rect.size(), size(0.0, 0.0));
+    assert_eq!(empty_loose.content_size, size(0.0, 0.0));
+
+    let empty_tight = node_by_label(&bound, &out, "empty-tight");
+    assert_eq!(empty_tight.rect.size(), size(120.0, 30.0));
+    assert_eq!(empty_tight.content_size, size(0.0, 0.0));
+
+    // 7. Unbounded list inside auto row slot measures unwrapped natural width & height cleanly.
+    let unbounded = node_by_label(&bound, &out, "unbounded-list");
+    let LaidOutNodeKind::List(unbounded_list) = &unbounded.kind else {
+        panic!("expected unbounded-list");
+    };
+    assert_eq!(unbounded_list.items[0].paragraph.lines.len(), 1);
+    assert_eq!(
+        unbounded.rect.width(),
+        pt(12.0 + unbounded_list.items[0].paragraph.width.get())
+    );
+    assert_eq!(unbounded.rect.height(), pt(14.0));
+}
+
+// -----------------------------------------------------------------------------
+// S09 Scenario 4: `list` overflow & deduplicated `MISSING_GLYPH` diagnostics
+// -----------------------------------------------------------------------------
+
+#[test]
+fn s09_scenario_4_list_overflow_and_deduplicated_missing_glyphs() {
+    let fonts = default_latin_fonts();
+
+    // Page 0:
+    //  - Unbounded row auto slot holding a `number` list whose 10th item marker exceeds indent (marker gutter overflow even unbounded!).
+    //  - Vector `dash` marker wider than indent (width 14 > indent 8 -> +6.0pt).
+    // Page 1:
+    //  - Bounded box (80 x 35) with deep nesting + unbreakable long word -> outer horizontal overflow + outer vertical overflow (no `(~N lines)` suffix!).
+    // Page 2:
+    //  - `number` list with missing glyph in suffix AND > 8 unique missing glyphs across nested items + duplicates -> ONE deduplicated MISSING_GLYPH in DFS marker-then-body order truncated after 8.
+    let doc = base_doc(
+        400.0,
+        300.0,
+        json!([
+            {
+                "type": "page",
+                "id": "p-gutter",
+                "root": {
+                    "type": "stack",
+                    "children": [
+                        {
+                            "node": {
+                                "type": "row",
+                                "children": [
+                                    {
+                                        "node": {
+                                            "type": "list",
+                                            "label": "unbounded-gutter",
+                                            "textStyle": "body",
+                                            "marker": { "type": "number", "start": 9, "suffix": "." },
+                                            "indent": 8.0,
+                                            "subIndent": 12.0,
+                                            "items": [
+                                                { "runs": [{ "type": "text", "text": "Nine" }] },
+                                                { "runs": [{ "type": "text", "text": "Ten" }] },
+                                                { "runs": [{ "type": "text", "text": "Eleven" }] }
+                                            ]
+                                        }
+                                    }
+                                ]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "list",
+                                "label": "dash-gutter",
+                                "textStyle": "body",
+                                "marker": { "type": "dash", "width": 14.0, "thickness": 1.0 },
+                                "indent": 8.0,
+                                "subIndent": 12.0,
+                                "items": [
+                                    { "runs": [{ "type": "text", "text": "Item A" }] },
+                                    { "runs": [{ "type": "text", "text": "Item B" }] }
+                                ]
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "p-outer-overflow",
+                "root": {
+                    "type": "box",
+                    "width": 80.0,
+                    "height": 35.0,
+                    "child": {
+                        "type": "list",
+                        "label": "bounded-overflow",
+                        "textStyle": "body",
+                        "marker": { "type": "disc", "size": 4.0 },
+                        "indent": 12.0,
+                        "subIndent": 30.0,
+                        "itemGap": 4.0,
+                        "items": [
+                            {
+                                "runs": [{ "type": "text", "text": "Top" }],
+                                "children": [
+                                    {
+                                        "runs": [{ "type": "text", "text": "Supercalifragilistic" }],
+                                        "children": [
+                                            { "runs": [{ "type": "text", "text": "Deep" }] }
+                                        ]
+                                    }
+                                ]
+                            }
+                        ]
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "p-missing-glyph",
+                "root": {
+                    "type": "list",
+                    "label": "missing-glyph-list",
+                    "textStyle": "body",
+                    "marker": { "type": "number", "start": 1, "suffix": "中" },
+                    "indent": 40.0,
+                    "subIndent": 16.0,
+                    "items": [
+                        {
+                            "runs": [{ "type": "text", "text": "A文中字" }],
+                            "children": [
+                                { "runs": [{ "type": "text", "text": "B测中试一二" }] },
+                                { "runs": [{ "type": "text", "text": "C三四五六" }] }
+                            ]
+                        }
+                    ]
+                }
+            }
+        ]),
+    );
+
+    let (bound, out) = layout_value(&doc, &fonts);
+
+    // Every diagnostic must be Severity::Error and zero UNBOUNDED_SIZE.
+    assert!(
+        out.diagnostics
+            .iter()
+            .all(|d| d.severity == Severity::Error)
+    );
+    assert!(
+        !out.diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::UnboundedSize),
+        "list must never emit UNBOUNDED_SIZE: {:?}",
+        out.diagnostics
+    );
+
+    // Page 1 (index 0): two gutter overflows (one per list, even for the unbounded-width number list!).
+    let p1_diags: Vec<&Diagnostic> = out
+        .diagnostics
+        .iter()
+        .filter(|d| d.page == NonZeroU32::new(1))
+        .collect();
+    assert_eq!(
+        p1_diags.len(),
+        2,
+        "expected 2 gutter overflows: {p1_diags:?}"
+    );
+
+    assert_eq!(p1_diags[0].code, DiagnosticCode::Overflow);
+    assert_eq!(p1_diags[0].label.as_deref(), Some("unbounded-gutter"));
+    assert_eq!(
+        p1_diags[0].node_id,
+        Some(node_id_by_label(&bound, "unbounded-gutter"))
+    );
+    assert_eq!(
+        p1_diags[0].ast_path.as_deref(),
+        Some("pages[0].root.children[0].node.children[0].node")
+    );
+    let unbounded_gutter_node = node_by_label(&bound, &out, "unbounded-gutter");
+    let LaidOutNodeKind::List(unbounded_gutter_list) = &unbounded_gutter_node.kind else {
+        panic!("expected LaidOutNodeKind::List for unbounded-gutter");
+    };
+    let marker_width_of = |idx: usize, expected_text: &str| -> f32 {
+        let LaidOutListMarker::Number { paragraph, .. } = &unbounded_gutter_list.items[idx].marker
+        else {
+            panic!("expected Number marker on item {idx}");
+        };
+        assert_eq!(paragraph.text, expected_text);
+        paragraph.width.get()
+    };
+    let w_9 = marker_width_of(0, "9.");
+    let w_10 = marker_width_of(1, "10.");
+    let w_11 = marker_width_of(2, "11.");
+    // Proportional Instrument Sans renders "10." strictly wider than the trailing "11.",
+    // falsifying any implementation that overwrites max gutter excess with the last item.
+    assert!(
+        w_10 > w_11 && w_11 > 8.0 && w_10 > w_9,
+        "expected width(\"10.\")={w_10} > width(\"11.\")={w_11} > 8.0 and > width(\"9.\")={w_9}"
+    );
+    let expected_gutter_excess = f64::from(w_10) - 8.0;
+    let last_item_excess = f64::from(w_11) - 8.0;
+    assert_ne!(
+        crate::geometry::format_pt_f64(expected_gutter_excess),
+        crate::geometry::format_pt_f64(last_item_excess),
+        "formatted 10. excess must differ from 11. excess to falsify last-item overwrite"
+    );
+    assert_eq!(
+        p1_diags[0].message,
+        format!(
+            "horizontal overflow by +{}pt (marker exceeds indent)",
+            crate::geometry::format_pt_f64(expected_gutter_excess)
+        )
+    );
+
+    assert_eq!(p1_diags[1].code, DiagnosticCode::Overflow);
+    assert_eq!(p1_diags[1].label.as_deref(), Some("dash-gutter"));
+    assert_eq!(
+        p1_diags[1].message,
+        "horizontal overflow by +6pt (marker exceeds indent)"
+    );
+
+    // Page 2 (index 1): outer horizontal overflow AND outer vertical overflow (NO `(~N lines)` suffix!).
+    let p2_diags: Vec<&Diagnostic> = out
+        .diagnostics
+        .iter()
+        .filter(|d| d.page == NonZeroU32::new(2))
+        .collect();
+    assert_eq!(p2_diags.len(), 2, "expected H + V overflow: {p2_diags:?}");
+    assert_eq!(p2_diags[0].code, DiagnosticCode::Overflow);
+    assert_eq!(p2_diags[0].label.as_deref(), Some("bounded-overflow"));
+    assert_eq!(
+        p2_diags[0].node_id,
+        Some(node_id_by_label(&bound, "bounded-overflow"))
+    );
+    assert_eq!(p2_diags[0].ast_path.as_deref(), Some("pages[1].root.child"));
+    let bounded_node = node_by_label(&bound, &out, "bounded-overflow");
+    let expected_outer_h_excess = f64::from(bounded_node.content_size.width().get()) - 80.0;
+    assert!(
+        expected_outer_h_excess > 0.0,
+        "expected positive outer horizontal excess, got {expected_outer_h_excess}"
+    );
+    assert_eq!(
+        p2_diags[0].message,
+        format!(
+            "horizontal overflow by +{}pt",
+            crate::geometry::format_pt_f64(expected_outer_h_excess)
+        )
+    );
+
+    assert_eq!(p2_diags[1].code, DiagnosticCode::Overflow);
+    assert_eq!(p2_diags[1].label.as_deref(), Some("bounded-overflow"));
+    // Height = 14 + 4 + 14 + 4 + 14 = 50pt > 35pt -> +15.0pt, NO `(~N lines)` suffix!
+    assert_eq!(p2_diags[1].message, "vertical overflow by +15pt");
+
+    // Page 3 (index 2): ONE deduplicated MISSING_GLYPH in DFS marker-then-body order truncated after 8.
+    // Unique CJK codepoints in DFS marker-then-body order:
+    //   1. '中' (U+4E2D) from item 0 marker suffix (duplicated in item 0 body, child 0 marker/body, child 1 marker)
+    //   2. '文' (U+6587) from item 0 body
+    //   3. '字' (U+5B57) from item 0 body
+    //   4. '测' (U+6D4B) from child 0 body
+    //   5. '试' (U+8BD5) from child 0 body
+    //   6. '一' (U+4E00) from child 0 body
+    //   7. '二' (U+4E8C) from child 0 body
+    //   8. '三' (U+4E09) from child 1 body
+    //   9. '四' (U+56DB) from child 1 body
+    //  10. '五' (U+4E94) from child 1 body
+    //  11. '六' (U+516D) from child 1 body
+    // Total 11 unique -> first 8 + `(+3 more)`.
+    let p3_diags: Vec<&Diagnostic> = out
+        .diagnostics
+        .iter()
+        .filter(|d| d.page == NonZeroU32::new(3))
+        .collect();
+    assert_eq!(p3_diags.len(), 1, "expected 1 MISSING_GLYPH: {p3_diags:?}");
+    assert_eq!(p3_diags[0].code, DiagnosticCode::MissingGlyph);
+    assert_eq!(p3_diags[0].label.as_deref(), Some("missing-glyph-list"));
+    assert_eq!(
+        p3_diags[0].node_id,
+        Some(node_id_by_label(&bound, "missing-glyph-list"))
+    );
+    assert_eq!(p3_diags[0].ast_path.as_deref(), Some("pages[2].root"));
+    assert_eq!(
+        p3_diags[0].message,
+        "missing 11 unique glyphs: U+4E2D, U+6587, U+5B57, U+6D4B, U+8BD5, U+4E00, U+4E8C, U+4E09 (+3 more)"
+    );
+
+    // CompiledDocument::emit_pdf() fails with EmitBlocked reporting all 5 errors.
+    let compiled = crate::compile(
+        &serde_json::to_string(&doc).unwrap(),
+        &fonts,
+        &crate::images::ImageAssets::new(),
+    )
+    .unwrap();
+    assert!(compiled.has_errors());
+    let err = compiled.emit_pdf().unwrap_err();
+    assert!(matches!(
+        err,
+        crate::error::F10Error::EmitBlocked { error_count } if error_count.get() == 5
+    ));
+}
+
+#[test]
+fn s09_extreme_f32_list_overflow_preserves_f64_excess_and_diagnostics() {
+    let fonts = default_latin_fonts();
+    let max_f32 = f32::MAX;
+    let bound_3e38 = 3.0e38_f32;
+    let step_2e38 = 2.0e38_f32;
+
+    let doc = base_doc(
+        max_f32,
+        max_f32,
+        json!([
+            {
+                "type": "page",
+                "id": "p-f32-max-list",
+                "size": { "width": max_f32, "height": max_f32 },
+                "root": {
+                    "type": "list",
+                    "label": "max-bound-list",
+                    "textStyle": "body",
+                    "marker": { "type": "disc", "size": 4.0 },
+                    "indent": max_f32,
+                    "subIndent": max_f32,
+                    "itemGap": max_f32,
+                    "items": [
+                        {
+                            "runs": [{ "type": "text", "text": "Parent" }],
+                            "children": [
+                                { "runs": [{ "type": "text", "text": "Child 1" }] },
+                                { "runs": [{ "type": "text", "text": "Child 2" }] }
+                            ]
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "p-non-truncated-excess",
+                "size": { "width": bound_3e38, "height": bound_3e38 },
+                "root": {
+                    "type": "list",
+                    "label": "non-truncated-excess-list",
+                    "textStyle": "body",
+                    "marker": { "type": "disc", "size": 4.0 },
+                    "indent": step_2e38,
+                    "subIndent": step_2e38,
+                    "itemGap": step_2e38,
+                    "items": [
+                        {
+                            "runs": [{ "type": "text", "text": "Parent" }],
+                            "children": [
+                                { "runs": [{ "type": "text", "text": "Child 1" }] },
+                                { "runs": [{ "type": "text", "text": "Child 2" }] }
+                            ]
+                        }
+                    ]
+                }
+            }
+        ]),
+    );
+
+    let (bound, out) = layout_value(&doc, &fonts);
+
+    // Page 1: f32::MAX bounds with 2 * f32::MAX list extents MUST still emit both H and V OVERFLOW.
+    let p1_diags: Vec<&Diagnostic> = out
+        .diagnostics
+        .iter()
+        .filter(|d| d.page == NonZeroU32::new(1))
+        .collect();
+    assert_eq!(
+        p1_diags.len(),
+        2,
+        "expected both H and V overflow at f32::MAX bounds, got {p1_diags:?}"
+    );
+    assert_eq!(p1_diags[0].code, DiagnosticCode::Overflow);
+    assert_eq!(p1_diags[0].label.as_deref(), Some("max-bound-list"));
+    assert_eq!(
+        p1_diags[0].node_id,
+        Some(node_id_by_label(&bound, "max-bound-list"))
+    );
+    assert_eq!(
+        p1_diags[0].message,
+        format!(
+            "horizontal overflow by +{}pt",
+            crate::geometry::format_pt_f64(f64::from(max_f32))
+        )
+    );
+    assert_eq!(p1_diags[1].code, DiagnosticCode::Overflow);
+    assert_eq!(
+        p1_diags[1].message,
+        format!(
+            "vertical overflow by +{}pt",
+            crate::geometry::format_pt_f64(f64::from(max_f32))
+        )
+    );
+
+    // Page 2: 3.0e38 bounds with 4.0e38 list extents MUST report exact 1.0e38 excess (not f32::MAX - 3.0e38).
+    let expected_1e38_f64 = f64::from(step_2e38) * 2.0 - f64::from(bound_3e38);
+    let p2_diags: Vec<&Diagnostic> = out
+        .diagnostics
+        .iter()
+        .filter(|d| d.page == NonZeroU32::new(2))
+        .collect();
+    assert_eq!(
+        p2_diags.len(),
+        2,
+        "expected both H and V overflow at 3.0e38 bounds, got {p2_diags:?}"
+    );
+    assert_eq!(p2_diags[0].code, DiagnosticCode::Overflow);
+    assert_eq!(
+        p2_diags[0].label.as_deref(),
+        Some("non-truncated-excess-list")
+    );
+    assert_eq!(
+        p2_diags[0].message,
+        format!(
+            "horizontal overflow by +{}pt",
+            crate::geometry::format_pt_f64(expected_1e38_f64)
+        )
+    );
+    assert_eq!(p2_diags[1].code, DiagnosticCode::Overflow);
+    assert_eq!(
+        p2_diags[1].message,
+        format!(
+            "vertical overflow by +{}pt",
+            crate::geometry::format_pt_f64(expected_1e38_f64)
+        )
+    );
+}
+
+// -----------------------------------------------------------------------------
+// S10 Scenario 7 & Scenario 4: Pass 3 `image` constraint classes, fit draw_rect,
+// EXIF natural aspect, container composition, zero-area & UNBOUNDED_SIZE
+// -----------------------------------------------------------------------------
+
+fn image_draw_rect_of(node: &LaidOutNode) -> Rect {
+    match &node.kind {
+        LaidOutNodeKind::Image { draw_rect } => *draw_rect,
+        other => panic!("expected Image node {}, got {other:?}", node.id),
+    }
+}
+
+#[test]
+fn s10_scenario_7_image_all_constraint_classes_fit_modes_and_unbounded() {
+    use crate::images::ImageAssets;
+    use crate::test_support::image_fixtures::make_png_rgb;
+
+    let fonts = default_latin_fonts();
+    let mut images = ImageAssets::new();
+    // 2:1 natural aspect ratio (200 x 100 px)
+    images.insert("wide", make_png_rgb(200, 100));
+
+    // Page 1: (Tight(200), Tight(200)) for contain, cover, fill via stretched boxes inside stack.
+    // Page 2: (Tight(200), Loose(300)), (Tight(200), Loose(50)), (Loose(300), Tight(100)), (Loose(100), Tight(100)).
+    // Page 3: (Loose(200), Loose(300)), (Loose(300), Loose(100)), (Loose(200), Unbounded),
+    //         (Tight(200), Unbounded), (Unbounded, Loose(100)), (Unbounded, Tight(100)).
+    // Page 4: (Unbounded, Unbounded) -> UNBOUNDED_SIZE + 0x0 recovery.
+    let doc = base_doc(
+        700.0,
+        300.0,
+        json!([
+            {
+                "type": "page",
+                "size": { "width": 700.0, "height": 300.0 },
+                "root": {
+                    "type": "row",
+                    "gap": 20.0,
+                    "children": [
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 200.0,
+                                "height": 200.0,
+                                "align": "stretch",
+                                "valign": "stretch",
+                                "child": { "type": "image", "key": "wide", "fit": "contain", "label": "tt-contain" }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 200.0,
+                                "height": 200.0,
+                                "align": "stretch",
+                                "valign": "stretch",
+                                "child": { "type": "image", "key": "wide", "fit": "cover", "label": "tt-cover" }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 200.0,
+                                "height": 200.0,
+                                "align": "stretch",
+                                "valign": "stretch",
+                                "child": { "type": "image", "key": "wide", "fit": "fill", "label": "tt-fill" }
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "size": { "width": 900.0, "height": 400.0 },
+                "root": {
+                    "type": "row",
+                    "gap": 10.0,
+                    "children": [
+                        // (Tight(200), Loose(300)) -> (200, 100)
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 200.0,
+                                "height": 300.0,
+                                "align": "stretch",
+                                "valign": "start",
+                                "child": { "type": "image", "key": "wide", "fit": "contain", "label": "tl-300" }
+                            }
+                        },
+                        // (Tight(200), Loose(50)) -> clamps to (200, 50) with no OVERFLOW; contain centers 100x50
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 200.0,
+                                "height": 50.0,
+                                "align": "stretch",
+                                "valign": "start",
+                                "child": { "type": "image", "key": "wide", "fit": "contain", "label": "tl-50" }
+                            }
+                        },
+                        // (Loose(300), Tight(100)) -> (200, 100)
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 300.0,
+                                "height": 100.0,
+                                "align": "start",
+                                "valign": "stretch",
+                                "child": { "type": "image", "key": "wide", "fit": "contain", "label": "lt-300" }
+                            }
+                        },
+                        // (Loose(100), Tight(100)) -> clamps to (100, 100) with no OVERFLOW
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 100.0,
+                                "height": 100.0,
+                                "align": "start",
+                                "valign": "stretch",
+                                "child": { "type": "image", "key": "wide", "fit": "cover", "label": "lt-100" }
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "size": { "width": 900.0, "height": 800.0 },
+                "root": {
+                    "type": "stack",
+                    "gap": 10.0,
+                    "children": [
+                        // (Loose(200), Loose(300)) -> (200, 100) [width-limited]
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 200.0,
+                                "height": 300.0,
+                                "child": { "type": "image", "key": "wide", "label": "ll-200x300" }
+                            }
+                        },
+                        // (Loose(300), Loose(100)) -> (200, 100) [height-limited]
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 300.0,
+                                "height": 100.0,
+                                "child": { "type": "image", "key": "wide", "label": "ll-300x100" }
+                            }
+                        },
+                        // (Loose(200), Unbounded) via auto stack child box(width=200)
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 200.0,
+                                "child": { "type": "image", "key": "wide", "label": "lu-200" }
+                            }
+                        },
+                        // (Tight(200), Unbounded) via auto stack child box(width=200, align=stretch)
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 200.0,
+                                "align": "stretch",
+                                "child": { "type": "image", "key": "wide", "label": "tu-200" }
+                            }
+                        },
+                        // (Unbounded, Loose(100)) and (Unbounded, Tight(100)) inside auto row children
+                        {
+                            "node": {
+                                "type": "row",
+                                "gap": 10.0,
+                                "children": [
+                                    {
+                                        "node": {
+                                            "type": "box",
+                                            "height": 100.0,
+                                            "child": { "type": "image", "key": "wide", "label": "ul-100" }
+                                        }
+                                    },
+                                    {
+                                        "node": {
+                                            "type": "box",
+                                            "height": 100.0,
+                                            "valign": "stretch",
+                                            "child": { "type": "image", "key": "wide", "label": "ut-100" }
+                                        }
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                }
+            }
+        ]),
+    );
+
+    let (bound, out) = layout_value_with_images(&doc, &fonts, &images);
+    assert!(
+        out.diagnostics.is_empty(),
+        "expected zero diagnostics on bounded image cases, got {:?}",
+        out.diagnostics
+    );
+
+    // Page 1: Tight(200) x Tight(200)
+    let tt_contain = node_by_label(&bound, &out, "tt-contain");
+    assert_rect_approx(tt_contain.rect, rect(0.0, 0.0, 200.0, 200.0));
+    assert_eq!(tt_contain.content_size, tt_contain.rect.size());
+    assert_rect_approx(
+        image_draw_rect_of(tt_contain),
+        rect(0.0, 50.0, 200.0, 100.0),
+    );
+
+    let tt_cover = node_by_label(&bound, &out, "tt-cover");
+    assert_rect_approx(tt_cover.rect, rect(220.0, 0.0, 200.0, 200.0));
+    assert_eq!(tt_cover.content_size, tt_cover.rect.size());
+    assert_rect_approx(image_draw_rect_of(tt_cover), rect(120.0, 0.0, 400.0, 200.0));
+
+    let tt_fill = node_by_label(&bound, &out, "tt-fill");
+    assert_rect_approx(tt_fill.rect, rect(440.0, 0.0, 200.0, 200.0));
+    assert_eq!(tt_fill.content_size, tt_fill.rect.size());
+    assert_rect_approx(image_draw_rect_of(tt_fill), rect(440.0, 0.0, 200.0, 200.0));
+
+    // Page 2: Tight/Loose combinations
+    let tl_300 = node_by_label(&bound, &out, "tl-300");
+    assert_rect_approx(tl_300.rect, rect(0.0, 0.0, 200.0, 100.0));
+    assert_rect_approx(image_draw_rect_of(tl_300), rect(0.0, 0.0, 200.0, 100.0));
+
+    let tl_50 = node_by_label(&bound, &out, "tl-50");
+    assert_rect_approx(tl_50.rect, rect(210.0, 0.0, 200.0, 50.0));
+    assert_rect_approx(image_draw_rect_of(tl_50), rect(260.0, 0.0, 100.0, 50.0));
+
+    let lt_300 = node_by_label(&bound, &out, "lt-300");
+    assert_rect_approx(lt_300.rect, rect(420.0, 0.0, 200.0, 100.0));
+    assert_rect_approx(image_draw_rect_of(lt_300), rect(420.0, 0.0, 200.0, 100.0));
+
+    let lt_100 = node_by_label(&bound, &out, "lt-100");
+    assert_rect_approx(lt_100.rect, rect(730.0, 0.0, 100.0, 100.0));
+    assert_rect_approx(image_draw_rect_of(lt_100), rect(680.0, 0.0, 200.0, 100.0));
+
+    // Page 3: Loose/Loose (both width-limited & height-limited) and single-bounded axes
+    for label in [
+        "ll-200x300",
+        "ll-300x100",
+        "lu-200",
+        "tu-200",
+        "ul-100",
+        "ut-100",
+    ] {
+        let node = node_by_label(&bound, &out, label);
+        assert_eq!(
+            node.rect.size(),
+            size(200.0, 100.0),
+            "size mismatch for {label}"
+        );
+        assert_rect_approx(image_draw_rect_of(node), node.rect);
+    }
+
+    // (Unbounded, Unbounded) inside auto row inside auto stack -> UNBOUNDED_SIZE + 0x0 + EmitBlocked.
+    let unbounded_doc = base_doc(
+        500.0,
+        500.0,
+        json!([{
+            "type": "page",
+            "size": { "width": 500.0, "height": 500.0 },
+            "root": {
+                "type": "stack",
+                "children": [{
+                    "node": {
+                        "type": "row",
+                        "children": [{
+                            "node": { "type": "image", "key": "wide", "label": "unbounded-img" }
+                        }]
+                    }
+                }]
+            }
+        }]),
+    );
+    let (u_bound, u_out) = layout_value_with_images(&unbounded_doc, &fonts, &images);
+    let u_node = node_by_label(&u_bound, &u_out, "unbounded-img");
+    assert_eq!(u_node.rect.size(), Size::ZERO);
+    assert_eq!(u_node.content_size, Size::ZERO);
+    assert_eq!(image_draw_rect_of(u_node).size(), Size::ZERO);
+    assert_eq!(u_out.diagnostics.len(), 1);
+    assert_eq!(u_out.diagnostics[0].code, DiagnosticCode::UnboundedSize);
+    assert_eq!(
+        u_out.diagnostics[0].message,
+        "unbounded both axis on image: image requires at least one bounded axis"
+    );
+
+    let compiled = crate::compile(
+        &serde_json::to_string(&unbounded_doc).unwrap(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    assert!(compiled.has_errors());
+    assert!(matches!(
+        compiled.emit_pdf().unwrap_err(),
+        crate::error::F10Error::EmitBlocked { error_count } if error_count.get() == 1
+    ));
+}
+
+#[test]
+fn s10_image_exif_swapped_aspect_containers_and_zero_area_slot() {
+    use crate::images::ImageAssets;
+    use crate::test_support::image_fixtures::{TiffByteOrder, make_jpeg_with_orientation};
+
+    let fonts = default_latin_fonts();
+    let mut images = ImageAssets::new();
+    // Raw 4x2: Normal stays 4x2 (2:1); Rotate90Cw swaps to 2x4 (1:2).
+    images.insert(
+        "normal",
+        make_jpeg_with_orientation(4, 2, TiffByteOrder::Little, 1),
+    );
+    images.insert(
+        "rot90",
+        make_jpeg_with_orientation(4, 2, TiffByteOrder::Big, 6),
+    );
+
+    let doc = base_doc(
+        600.0,
+        500.0,
+        json!([{
+            "type": "page",
+            "size": { "width": 600.0, "height": 500.0 },
+            "root": {
+                "type": "layer",
+                "children": [
+                    // Full-bleed stretched background image in layer (Tight x Tight)
+                    {
+                        "align": "stretch",
+                        "valign": "stretch",
+                        "node": { "type": "image", "key": "normal", "fit": "cover", "label": "bg-layer" }
+                    },
+                    // Corner logo in layer (Loose x Loose inside box width=80)
+                    {
+                        "align": "end",
+                        "valign": "start",
+                        "inset": { "top": 12.0, "right": 16.0, "bottom": 0.0, "left": 0.0 },
+                        "node": {
+                            "type": "box",
+                            "width": 80.0,
+                            "child": { "type": "image", "key": "normal", "label": "corner-logo" }
+                        }
+                    },
+                    // Grid with EXIF-rotated vs normal images in auto row + zero-area slot
+                    {
+                        "align": "start",
+                        "valign": "end",
+                        "inset": { "top": 0.0, "right": 0.0, "bottom": 10.0, "left": 10.0 },
+                        "node": {
+                            "type": "grid",
+                            "columns": [
+                                { "type": "pt", "value": 100.0 },
+                                { "type": "pt", "value": 100.0 },
+                                { "type": "pt", "value": 0.0 }
+                            ],
+                            "children": [
+                                { "node": { "type": "image", "key": "normal", "label": "grid-normal" } },
+                                { "node": { "type": "image", "key": "rot90", "label": "grid-rot90" } },
+                                { "node": { "type": "image", "key": "normal", "fit": "fill", "label": "grid-zero" } }
+                            ]
+                        }
+                    }
+                ]
+            }
+        }]),
+    );
+
+    let (bound, out) = layout_value_with_images(&doc, &fonts, &images);
+    assert!(out.diagnostics.is_empty(), "got {:?}", out.diagnostics);
+
+    // Full-bleed 600x500 with 2:1 cover -> draw_rect 1000x500 centered at x = -200
+    let bg = node_by_label(&bound, &out, "bg-layer");
+    assert_rect_approx(bg.rect, rect(0.0, 0.0, 600.0, 500.0));
+    assert_rect_approx(image_draw_rect_of(bg), rect(-200.0, 0.0, 1000.0, 500.0));
+
+    // Corner logo: 80x40 positioned at top-right (600 - 16 - 80 = 504, y = 12)
+    let corner = node_by_label(&bound, &out, "corner-logo");
+    assert_rect_approx(corner.rect, rect(504.0, 12.0, 80.0, 40.0));
+
+    // Grid auto row: normal 4x2 at width 100 -> 100x50; rot90 (swapped 2x4) at width 100 -> 100x200!
+    let grid_normal = node_by_label(&bound, &out, "grid-normal");
+    assert_eq!(grid_normal.rect.size(), size(100.0, 50.0));
+    let grid_rot90 = node_by_label(&bound, &out, "grid-rot90");
+    assert_eq!(grid_rot90.rect.size(), size(100.0, 200.0));
+
+    // Zero-area slot produces zero-sized draw_rect.
+    let grid_zero = node_by_label(&bound, &out, "grid-zero");
+    assert_eq!(grid_zero.rect.size(), Size::ZERO);
+    assert_eq!(image_draw_rect_of(grid_zero).size(), Size::ZERO);
+}
+
+#[test]
+fn s12_scenario_3_table_layout_in_page_box_stack_row_grid_and_stretch() {
+    let fonts = default_latin_fonts();
+    let table_styles = json!({
+        "fin": {
+            "cellPadding": { "top": 4.0, "right": 6.0, "bottom": 4.0, "left": 6.0 },
+            "textStyle": "body",
+            "topRule": { "type": "solid", "weight": 1.0, "color": "ink" },
+            "headerBottom": { "type": "solid", "weight": 0.75, "color": "ink" },
+            "bottomRule": { "type": "double", "weight": 0.5, "gap": 1.0, "color": "ink" },
+            "colRule": { "type": "solid", "weight": 0.5, "color": "border" }
+        }
+    });
+
+    let mut doc = base_doc(
+        400.0,
+        300.0,
+        json!([
+            {
+                "type": "page",
+                "id": "root-tbl",
+                "size": { "width": 400.0, "height": 200.0 },
+                "root": {
+                    "type": "table",
+                    "tableStyle": "fin",
+                    "label": "page-root-table",
+                    "columns": [
+                        { "width": { "type": "pt", "value": 100.0 } },
+                        { "width": { "type": "fr", "weight": 1.0 }, "align": "end" }
+                    ],
+                    "headers": [{
+                        "cells": [
+                            { "runs": [{ "type": "text", "text": "Metric" }] },
+                            { "runs": [{ "type": "text", "text": "FY25" }] }
+                        ]
+                    }],
+                    "rows": [{
+                        "cells": [
+                            { "runs": [{ "type": "text", "text": "Revenue" }] },
+                            { "runs": [{ "type": "text", "text": "1,250" }] }
+                        ]
+                    }]
+                }
+            },
+            {
+                "type": "page",
+                "id": "containers",
+                "root": {
+                    "type": "stack",
+                    "gap": 10.0,
+                    "align": "stretch",
+                    "children": [
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 240.0,
+                                "padding": { "top": 10.0, "right": 12.0, "bottom": 10.0, "left": 12.0 },
+                                "clip": true,
+                                "align": "stretch",
+                                "child": {
+                                    "type": "table",
+                                    "tableStyle": "fin",
+                                    "label": "box-stretched-tbl",
+                                    "columns": [
+                                        { "width": { "type": "auto" } },
+                                        { "width": { "type": "fr", "weight": 1.0 }, "align": "end" }
+                                    ],
+                                    "rows": [{
+                                        "cells": [
+                                            { "runs": [{ "type": "text", "text": "A" }] },
+                                            { "runs": [{ "type": "text", "text": "10" }] }
+                                        ]
+                                    }]
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 240.0,
+                                "align": "start",
+                                "child": {
+                                    "type": "table",
+                                    "tableStyle": "fin",
+                                    "label": "box-loose-auto-tbl",
+                                    "columns": [
+                                        { "width": { "type": "auto" } },
+                                        { "width": { "type": "pt", "value": 40.0 } }
+                                    ],
+                                    "rows": [{
+                                        "cells": [
+                                            { "runs": [{ "type": "text", "text": "Hi" }] },
+                                            { "runs": [{ "type": "text", "text": "1" }] }
+                                        ]
+                                    }]
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "row",
+                                "gap": 10.0,
+                                "valign": "start",
+                                "children": [
+                                    {
+                                        "size": { "type": "auto" },
+                                        "node": {
+                                            "type": "table",
+                                            "tableStyle": "fin",
+                                            "label": "row-unbounded-auto-tbl",
+                                            "columns": [
+                                                { "width": { "type": "pt", "value": 50.0 } },
+                                                { "width": { "type": "auto" } }
+                                            ],
+                                            "rows": [{
+                                                "cells": [
+                                                    { "runs": [{ "type": "text", "text": "K" }] },
+                                                    { "runs": [{ "type": "text", "text": "Val" }] }
+                                                ]
+                                            }]
+                                        }
+                                    },
+                                    {
+                                        "size": { "type": "flex", "weight": 1.0 },
+                                        "node": {
+                                            "type": "table",
+                                            "tableStyle": "fin",
+                                            "label": "row-flex-fr-tbl",
+                                            "columns": [
+                                                { "width": { "type": "fr", "weight": 1.0 } },
+                                                { "width": { "type": "fr", "weight": 1.0 } }
+                                            ],
+                                            "rows": [{
+                                                "cells": [
+                                                    { "runs": [{ "type": "text", "text": "L" }] },
+                                                    { "runs": [{ "type": "text", "text": "R" }] }
+                                                ]
+                                            }]
+                                        }
+                                    }
+                                ]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "grid",
+                                "columns": [
+                                    { "type": "fr", "weight": 1.0 },
+                                    { "type": "fr", "weight": 1.0 }
+                                ],
+                                "colGap": 12.0,
+                                "align": "stretch",
+                                "children": [
+                                    {
+                                        "node": {
+                                            "type": "table",
+                                            "tableStyle": "fin",
+                                            "label": "grid-stretched-tbl",
+                                            "columns": [
+                                                { "width": { "type": "fr", "weight": 1.0 } },
+                                                { "width": { "type": "fr", "weight": 2.0 } }
+                                            ],
+                                            "rows": [{
+                                                "cells": [
+                                                    { "runs": [{ "type": "text", "text": "G1" }] },
+                                                    { "runs": [{ "type": "text", "text": "G2" }] }
+                                                ]
+                                            }]
+                                        }
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                }
+            }
+        ]),
+    );
+    doc["themes"]["light"]["tableStyles"] = table_styles;
+
+    let (bound, out) = layout_value(&doc, &fonts);
+    assert!(out.diagnostics.is_empty(), "got {:?}", out.diagnostics);
+
+    // 1. Page root table acts as unsized (`is_explicitly_sized == false`) under page Tight stretch.
+    let root_tbl = node_by_label(&bound, &out, "page-root-table");
+    assert_eq!(root_tbl.rect, rect(0.0, 0.0, 400.0, 200.0));
+    let LaidOutNodeKind::Table(root_lo) = &root_tbl.kind else {
+        panic!("expected LaidOutNodeKind::Table for page-root-table");
+    };
+    assert_eq!(root_lo.tracks_total_width, pt(400.0));
+    assert_eq!(root_lo.col_starts, vec![pt(0.0), pt(100.5)]);
+    assert_eq!(root_lo.col_ends, vec![pt(100.0), pt(400.0)]);
+    assert_eq!(root_lo.rows.len(), 2);
+    assert_eq!(root_lo.horizontal_rules.len(), 3);
+    assert_eq!(root_lo.vertical_rules.len(), 1);
+    // Content height: 1.0 (top) + 22 (hdr) + 0.75 (headerBottom) + 22 (row) + 2.0 (double bottom) = 47.75pt
+    assert_eq!(root_tbl.content_size, size(400.0, 47.75));
+
+    // 2. Box-stretched table receives Tight(240 - 24 = 216) and places at (12, 10).
+    let box_stretched = node_by_label(&bound, &out, "box-stretched-tbl");
+    assert_eq!(box_stretched.rect.x(), pt(12.0));
+    assert_eq!(box_stretched.rect.y(), pt(10.0));
+    assert_eq!(box_stretched.rect.width(), pt(216.0));
+    let LaidOutNodeKind::Table(box_lo) = &box_stretched.kind else {
+        panic!("expected LaidOutNodeKind::Table");
+    };
+    assert_eq!(box_lo.tracks_total_width, pt(216.0));
+
+    // 3. Loose auto-only table shrink-wraps narrower than parent box width 240.
+    let box_loose = node_by_label(&bound, &out, "box-loose-auto-tbl");
+    assert!(box_loose.rect.width().get() < 240.0);
+    assert_eq!(box_loose.rect.width(), box_loose.content_size.width());
+
+    // 4. Row auto slot passes Unbounded width -> pt+auto table works without UNBOUNDED_SIZE;
+    //    row flex(1) slot stretches fr table to remaining row width.
+    let row_auto = node_by_label(&bound, &out, "row-unbounded-auto-tbl");
+    let row_flex = node_by_label(&bound, &out, "row-flex-fr-tbl");
+    assert!(
+        ((row_auto.rect.width().get() + 10.0 + row_flex.rect.width().get()) - 400.0).abs() < 0.02
+    );
+    assert!((row_flex.rect.x().get() - (row_auto.rect.width().get() + 10.0)).abs() < 0.02);
+
+    // 5. Grid stretched table fills first fr column (`(400 - 12) / 2 = 194pt`).
+    let grid_tbl = node_by_label(&bound, &out, "grid-stretched-tbl");
+    assert_eq!(grid_tbl.rect.width(), pt(194.0));
+    let LaidOutNodeKind::Table(grid_lo) = &grid_tbl.kind else {
+        panic!("expected LaidOutNodeKind::Table");
+    };
+    assert_eq!(grid_lo.tracks_total_width, pt(194.0));
+}
+
+#[test]
+fn s12_scenario_3_table_diagnostics_unbounded_overflow_missing_glyph_and_spatial_isolation() {
+    let fonts = default_latin_fonts();
+    let table_styles = json!({
+        "fin": {
+            "cellPadding": { "top": 4.0, "right": 6.0, "bottom": 4.0, "left": 6.0 },
+            "textStyle": "body",
+            "topRule": { "type": "solid", "weight": 1.0, "color": "ink" },
+            "bottomRule": { "type": "solid", "weight": 1.0, "color": "ink" }
+        }
+    });
+
+    let build_doc = |extra_rows: usize| {
+        let mut overflow_rows = vec![
+            json!({
+                "cells": [{ "runs": [{ "type": "text", "text": "Supercalifragilistic \u{4E2D}" }] }]
+            }),
+            json!({
+                "cells": [{ "runs": [{ "type": "text", "text": "Second row" }] }]
+            }),
+        ];
+        for i in 0..extra_rows {
+            overflow_rows.push(json!({
+                "cells": [{ "runs": [{ "type": "text", "text": format!("Extra {i}") }] }]
+            }));
+        }
+
+        let mut d = base_doc(
+            300.0,
+            200.0,
+            json!([
+                {
+                    "type": "page",
+                    "id": "failing-tables",
+                    "root": {
+                        "type": "stack",
+                        "gap": 8.0,
+                        "children": [
+                            {
+                                "node": {
+                                    "type": "row",
+                                    "children": [{
+                                        "size": { "type": "auto" },
+                                        "node": {
+                                            "type": "table",
+                                            "tableStyle": "fin",
+                                            "label": "unbounded-fr-tbl",
+                                            "columns": [{ "width": { "type": "fr", "weight": 1.0 } }],
+                                            "rows": [{ "cells": [{ "runs": [{ "type": "text", "text": "X" }] }] }]
+                                        }
+                                    }]
+                                }
+                            },
+                            {
+                                "node": {
+                                    "type": "box",
+                                    "width": 40.0,
+                                    "height": 20.0,
+                                    "child": {
+                                        "type": "table",
+                                        "tableStyle": "fin",
+                                        "label": "overflow-glyph-tbl",
+                                        "columns": [{ "width": { "type": "pt", "value": 60.0 } }],
+                                        "rows": overflow_rows
+                                    }
+                                }
+                            }
+                        ]
+                    }
+                },
+                {
+                    "type": "page",
+                    "id": "clean-sibling",
+                    "root": {
+                        "type": "box",
+                        "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+                        "align": "stretch",
+                        "child": {
+                            "type": "table",
+                            "tableStyle": "fin",
+                            "label": "sibling-tbl",
+                            "columns": [
+                                { "width": { "type": "auto" } },
+                                { "width": { "type": "fr", "weight": 1.0 }, "align": "end" }
+                            ],
+                            "rows": [{
+                                "cells": [
+                                    { "runs": [{ "type": "text", "text": "Isolated" }] },
+                                    { "runs": [{ "type": "text", "text": "42" }] }
+                                ]
+                            }]
+                        }
+                    }
+                }
+            ]),
+        );
+        d["themes"]["light"]["tableStyles"] = table_styles.clone();
+        d
+    };
+
+    let (bound_a, out_a) = layout_value(&build_doc(0), &fonts);
+
+    let unbounded_id = node_id_by_label(&bound_a, "unbounded-fr-tbl");
+    let overflow_id = node_id_by_label(&bound_a, "overflow-glyph-tbl");
+
+    // Verify UNBOUNDED_SIZE diagnostic on `unbounded-fr-tbl`.
+    let unbounded_diag = out_a
+        .diagnostics
+        .iter()
+        .find(|d| d.code == DiagnosticCode::UnboundedSize)
+        .expect("expected UNBOUNDED_SIZE diagnostic");
+    assert_eq!(unbounded_diag.severity, Severity::Error);
+    assert_eq!(unbounded_diag.page, Some(NonZeroU32::new(1).unwrap()));
+    assert_eq!(unbounded_diag.page_id.as_deref(), Some("failing-tables"));
+    assert_eq!(unbounded_diag.node_id, Some(unbounded_id));
+    assert_eq!(
+        unbounded_diag.ast_path.as_deref(),
+        Some("pages[0].root.children[0].node.children[0].node")
+    );
+    assert_eq!(unbounded_diag.label.as_deref(), Some("unbounded-fr-tbl"));
+    assert!(
+        unbounded_diag
+            .message
+            .contains("unbounded horizontal axis on table")
+    );
+
+    // Verify horizontal OVERFLOW, vertical OVERFLOW, and MISSING_GLYPH on `overflow-glyph-tbl`.
+    let tbl_diags: Vec<_> = out_a
+        .diagnostics
+        .iter()
+        .filter(|d| d.node_id == Some(overflow_id))
+        .collect();
+    assert!(
+        tbl_diags.iter().any(|d| d.code == DiagnosticCode::Overflow
+            && d.message.starts_with("horizontal overflow by +")),
+        "expected horizontal OVERFLOW on overflow-glyph-tbl, got {tbl_diags:?}"
+    );
+    assert!(
+        tbl_diags.iter().any(|d| d.code == DiagnosticCode::Overflow
+            && d.message.starts_with("vertical overflow by +")),
+        "expected vertical OVERFLOW on overflow-glyph-tbl, got {tbl_diags:?}"
+    );
+    let mg_diag = tbl_diags
+        .iter()
+        .find(|d| d.code == DiagnosticCode::MissingGlyph)
+        .expect("expected MISSING_GLYPH on overflow-glyph-tbl");
+    assert_eq!(mg_diag.severity, Severity::Error);
+    assert_eq!(mg_diag.page, Some(NonZeroU32::new(1).unwrap()));
+    assert_eq!(mg_diag.page_id.as_deref(), Some("failing-tables"));
+    assert_eq!(
+        mg_diag.ast_path.as_deref(),
+        Some("pages[0].root.children[1].node.child")
+    );
+    assert_eq!(mg_diag.label.as_deref(), Some("overflow-glyph-tbl"));
+    assert!(mg_diag.message.contains("U+4E2D"));
+
+    // Zero diagnostics on sibling page 2.
+    assert!(
+        out_a
+            .diagnostics
+            .iter()
+            .all(|d| d.page == Some(NonZeroU32::new(1).unwrap()))
+    );
+
+    // Spatial isolation: adding heavy extra overflow rows to page 0 never changes a single coordinate on page 1.
+    let (bound_b, out_b) = layout_value(&build_doc(6), &fonts);
+    let sibling_a = node_by_label(&bound_a, &out_a, "sibling-tbl");
+    let sibling_b = node_by_label(&bound_b, &out_b, "sibling-tbl");
+    assert_eq!(sibling_a.rect, sibling_b.rect);
+    assert_eq!(sibling_a.content_size, sibling_b.content_size);
+    assert_eq!(sibling_a.kind, sibling_b.kind);
+}
+
+#[test]
+fn grid_layout_metadata_records_tracks_and_auto_pinned_oob_sparse_placements() {
+    let fonts = default_latin_fonts();
+    let doc = base_doc(
+        500.0,
+        400.0,
+        json!([
+            {
+                "type": "page",
+                "id": "pinned-explicit",
+                "root": {
+                    "type": "grid",
+                    "label": "explicit-grid",
+                    "columns": [
+                        { "type": "pt", "value": 100.0 },
+                        { "type": "fr", "weight": 1.0 },
+                        { "type": "fr", "weight": 2.0 }
+                    ],
+                    "rows": [
+                        { "type": "auto" },
+                        { "type": "pt", "value": 50.0 },
+                        { "type": "fr", "weight": 1.0 }
+                    ],
+                    "colGap": 10.0,
+                    "rowGap": 20.0,
+                    "align": "stretch",
+                    "valign": "stretch",
+                    "children": [
+                        {
+                            "col": 0,
+                            "row": 0,
+                            "colSpan": 3,
+                            "rowSpan": 1,
+                            "node": { "type": "box", "height": 30.0 }
+                        },
+                        {
+                            "col": 1,
+                            "row": 1,
+                            "colSpan": 2,
+                            "rowSpan": 2,
+                            "node": { "type": "box" }
+                        },
+                        {
+                            "col": 3,
+                            "row": 0,
+                            "colSpan": 1,
+                            "rowSpan": 1,
+                            "node": { "type": "box", "width": 10.0, "height": 10.0 }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "auto-wrapped",
+                "root": {
+                    "type": "grid",
+                    "label": "auto-grid",
+                    "columns": [
+                        { "type": "fr", "weight": 1.0 },
+                        { "type": "fr", "weight": 1.0 }
+                    ],
+                    "rows": [
+                        { "type": "pt", "value": 40.0 },
+                        { "type": "pt", "value": 60.0 }
+                    ],
+                    "children": [
+                        { "colSpan": 1, "node": { "type": "box", "height": 20.0 } },
+                        { "colSpan": 2, "node": { "type": "box", "height": 20.0 } },
+                        { "colSpan": 1, "node": { "type": "box", "height": 20.0 } }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "sparse-implicit",
+                "root": {
+                    "type": "grid",
+                    "label": "sparse-grid",
+                    "columns": [
+                        { "type": "pt", "value": 120.0 },
+                        { "type": "pt", "value": 180.0 }
+                    ],
+                    "children": [
+                        {
+                            "col": 0,
+                            "row": 0,
+                            "node": { "type": "box", "height": 25.0 }
+                        },
+                        {
+                            "col": 1,
+                            "row": 1000,
+                            "node": { "type": "box", "height": 42.0 }
+                        },
+                        {
+                            "col": 2,
+                            "row": 5,
+                            "node": { "type": "box", "height": 10.0 }
+                        }
+                    ]
+                }
+            }
+        ]),
+    );
+
+    let (bound, out) = layout_value(&doc, &fonts);
+
+    // 1. Explicit grid: col widths [100, 126.6667, 253.3333] (remaining = 500 - 100 - 20 = 380 -> 1/3 & 2/3),
+    // row heights [30, 50, 280] (remaining = 400 - 30 - 50 - 40 = 280).
+    let explicit_node = node_by_label(&bound, &out, "explicit-grid");
+    let LaidOutNodeKind::Grid(ref explicit) = explicit_node.kind else {
+        panic!("expected Grid");
+    };
+    assert_eq!(explicit.col_widths.len(), 3);
+    assert_eq!(explicit.col_widths[0], pt(100.0));
+    assert!((explicit.col_widths[1].get() - (380.0 / 3.0)).abs() < 0.01);
+    assert!((explicit.col_widths[2].get() - (760.0 / 3.0)).abs() < 0.01);
+    assert_eq!(
+        explicit.rows,
+        LaidOutGridRows::Explicit(vec![pt(30.0), pt(50.0), pt(280.0)])
+    );
+    assert_eq!(explicit.item_placements.len(), 3);
+    assert_eq!(
+        explicit.item_placements[0],
+        LaidOutGridItemPlacement::Placed {
+            col: 0,
+            row: 0,
+            col_span: 3,
+            row_span: 1,
+            cell_size: size(500.0, 30.0),
+        }
+    );
+    match explicit.item_placements[1] {
+        LaidOutGridItemPlacement::Placed {
+            col,
+            row,
+            col_span,
+            row_span,
+            cell_size,
+        } => {
+            assert_eq!((col, row, col_span, row_span), (1, 1, 2, 2));
+            // Spans col 1 + gap(10) + col 2 = 390pt; row 1 (50) + gap(20) + row 2 (280) = 350pt.
+            assert!((cell_size.width().get() - 390.0).abs() < 0.01);
+            assert_eq!(cell_size.height(), pt(350.0));
+        }
+        LaidOutGridItemPlacement::OutOfBounds => panic!("expected Placed for item 1"),
+    }
+    assert_eq!(
+        explicit.item_placements[2],
+        LaidOutGridItemPlacement::OutOfBounds
+    );
+
+    // 2. Auto-placed grid: item 0 at (0,0 1x1), item 1 wraps to (0,1 2x1), item 2 wraps to row 2 -> OutOfBounds.
+    let auto_node = node_by_label(&bound, &out, "auto-grid");
+    let LaidOutNodeKind::Grid(ref auto_grid) = auto_node.kind else {
+        panic!("expected Grid");
+    };
+    assert_eq!(auto_grid.col_widths, vec![pt(250.0), pt(250.0)]);
+    assert_eq!(
+        auto_grid.rows,
+        LaidOutGridRows::Explicit(vec![pt(40.0), pt(60.0)])
+    );
+    assert_eq!(
+        auto_grid.item_placements,
+        vec![
+            LaidOutGridItemPlacement::Placed {
+                col: 0,
+                row: 0,
+                col_span: 1,
+                row_span: 1,
+                cell_size: size(250.0, 40.0),
+            },
+            LaidOutGridItemPlacement::Placed {
+                col: 0,
+                row: 1,
+                col_span: 2,
+                row_span: 1,
+                cell_size: size(500.0, 60.0),
+            },
+            LaidOutGridItemPlacement::OutOfBounds,
+        ]
+    );
+
+    // 3. Sparse pinned implicit grid: only populated rows {0: 25, 1000: 42} stored (no dense allocation).
+    let sparse_node = node_by_label(&bound, &out, "sparse-grid");
+    let LaidOutNodeKind::Grid(ref sparse) = sparse_node.kind else {
+        panic!("expected Grid");
+    };
+    assert_eq!(sparse.col_widths, vec![pt(120.0), pt(180.0)]);
+    let mut expected_rows = BTreeMap::new();
+    expected_rows.insert(0, pt(25.0));
+    expected_rows.insert(1000, pt(42.0));
+    assert_eq!(sparse.rows, LaidOutGridRows::Implicit(expected_rows));
+    assert_eq!(
+        sparse.item_placements,
+        vec![
+            LaidOutGridItemPlacement::Placed {
+                col: 0,
+                row: 0,
+                col_span: 1,
+                row_span: 1,
+                cell_size: size(120.0, 25.0),
+            },
+            LaidOutGridItemPlacement::Placed {
+                col: 1,
+                row: 1000,
+                col_span: 1,
+                row_span: 1,
+                cell_size: size(180.0, 42.0),
+            },
+            LaidOutGridItemPlacement::OutOfBounds,
+        ]
+    );
+}
+
+#[test]
+fn overflow_f64_rounding_parity_integer_and_sub_tenth_delta() {
+    let fonts = default_latin_fonts();
+    let images = crate::images::ImageAssets::new();
+    let doc = json!({
+        "defaultPageSize": { "width": 300.0, "height": 200.0 },
+        "themes": {
+            "light": {
+                "colors": { "ink": "#111111", "bg": "#ffffff" },
+                "fonts": { "sans": ["Instrument Sans"] },
+                "textStyles": {
+                    "tight": {
+                        "fontRole": "sans",
+                        "size": 10.0,
+                        "weight": 400,
+                        "leading": 14.75,
+                        "color": "ink"
+                    },
+                    "body": {
+                        "fontRole": "sans",
+                        "size": 10.0,
+                        "weight": 400,
+                        "leading": 12.0,
+                        "color": "ink"
+                    }
+                },
+                "tableStyles": {
+                    "basic": {
+                        "cellPadding": { "top": 0.0, "right": 2.0, "bottom": 0.0, "left": 2.0 },
+                        "textStyle": "body"
+                    }
+                }
+            }
+        },
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "p-parity",
+                "root": {
+                    "type": "stack",
+                    "children": [
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 200.0,
+                                "height": 32.8,
+                                "child": {
+                                    "type": "text",
+                                    "label": "err-text-v-overflow",
+                                    "textStyle": "tight",
+                                    "runs": [{ "type": "text", "text": "L1\nL2\nL3\nL4\nL5\nL6\nL7" }]
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 100.0,
+                                "height": 20.0,
+                                "child": {
+                                    "type": "box",
+                                    "label": "int-overflow",
+                                    "width": 100.0,
+                                    "height": 35.0
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 100.0,
+                                "height": 10.0,
+                                "child": {
+                                    "type": "box",
+                                    "label": "tiny-overflow",
+                                    "width": 100.0,
+                                    "height": 10.02
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 100.0,
+                                "height": 100.0,
+                                "child": {
+                                    "type": "stack",
+                                    "label": "sub-ulp-overflow",
+                                    "children": [
+                                        { "node": { "type": "box", "height": 100.0 } },
+                                        { "node": { "type": "box", "height": 0.000001 } }
+                                    ]
+                                }
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "p-primitives",
+                "root": {
+                    "type": "stack",
+                    "children": [
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 50.0,
+                                "height": 20.0,
+                                "child": {
+                                    "type": "layer",
+                                    "label": "tiny-layer",
+                                    "children": [
+                                        {
+                                            "inset": { "top": 0.0, "right": 25.02, "bottom": 0.0, "left": 25.0 },
+                                            "node": { "type": "box" }
+                                        }
+                                    ]
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 200.0,
+                                "height": 20.0,
+                                "child": {
+                                    "type": "list",
+                                    "label": "tiny-list-gutter",
+                                    "textStyle": "body",
+                                    "marker": { "type": "square", "size": 4.02 },
+                                    "indent": 4.0,
+                                    "subIndent": 0.0,
+                                    "items": [{ "runs": [{ "type": "text", "text": "A" }] }]
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 200.0,
+                                "height": 11.98,
+                                "child": {
+                                    "type": "list",
+                                    "label": "tiny-list-outer",
+                                    "textStyle": "body",
+                                    "marker": { "type": "square", "size": 3.0 },
+                                    "indent": 6.0,
+                                    "subIndent": 0.0,
+                                    "items": [{ "runs": [{ "type": "text", "text": "A" }] }]
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 100.0,
+                                "height": 20.0,
+                                "child": {
+                                    "type": "table",
+                                    "label": "tiny-track-table",
+                                    "tableStyle": "basic",
+                                    "columns": [
+                                        { "width": { "type": "pt", "value": 50.0 } },
+                                        { "width": { "type": "pt", "value": 50.02 } }
+                                    ],
+                                    "rows": [
+                                        {
+                                            "kind": "data",
+                                            "cells": [
+                                                { "runs": [{ "type": "text", "text": "A" }] },
+                                                { "runs": [{ "type": "text", "text": "B" }] }
+                                            ]
+                                        }
+                                    ]
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 100.0,
+                                "height": 20.0,
+                                "child": {
+                                    "type": "grid",
+                                    "label": "half-tenth-grid",
+                                    "columns": [
+                                        { "type": "pt", "value": 103.25 }
+                                    ],
+                                    "rows": [
+                                        { "type": "pt", "value": 20.02 }
+                                    ],
+                                    "children": []
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 100.0,
+                                "height": 20.0,
+                                "child": {
+                                    "type": "rule",
+                                    "label": "tiny-rule",
+                                    "direction": "horizontal",
+                                    "weight": 20.02,
+                                    "color": "ink"
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 205.0,
+                                "height": 11.98,
+                                "child": {
+                                    "type": "table",
+                                    "label": "narrow-col-table",
+                                    "tableStyle": "basic",
+                                    "columns": [
+                                        { "width": { "type": "pt", "value": 10.0 } },
+                                        { "width": { "type": "pt", "value": 200.0 } }
+                                    ],
+                                    "rows": [
+                                        {
+                                            "kind": "data",
+                                            "cells": [
+                                                { "runs": [], "indent": 16.25 },
+                                                { "runs": [{ "type": "text", "text": "ok" }] }
+                                            ]
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    ]
+                }
+            }
+        ]
+    });
+
+    let compiled = crate::compile(&serde_json::to_string(&doc).unwrap(), &fonts, &images).unwrap();
+    let msg_of = |label: &str| -> Vec<&str> {
+        compiled
+            .diagnostics()
+            .iter()
+            .filter(|d| d.label.as_deref() == Some(label))
+            .map(|d| d.message.as_str())
+            .collect()
+    };
+
+    // Scenario 1: 103.25 - 32.8 in f64 rounds half-away-from-zero to +70.5pt (not f32 +70.4pt).
+    assert_eq!(
+        msg_of("err-text-v-overflow"),
+        vec!["vertical overflow by +70.5pt (~5 lines)"]
+    );
+    let md = compiled
+        .to_markdown(
+            crate::MarkdownView::Layout,
+            &crate::MarkdownOptions::default(),
+        )
+        .unwrap();
+    assert!(
+        md.contains("`err-text-v-overflow`") && md.contains("| overflow: +70.5pt v"),
+        "expected +70.5pt parity in layout markdown:\n{md}"
+    );
+    assert_eq!(msg_of("int-overflow"), vec!["vertical overflow by +15pt"]);
+    assert_eq!(msg_of("tiny-overflow"), vec!["vertical overflow by <0.1pt"]);
+    assert_eq!(
+        msg_of("sub-ulp-overflow"),
+        vec!["vertical overflow by <0.1pt"]
+    );
+
+    // Scenario 2: uniform format across layer, list, grid, rule, and narrow-col table.
+    assert_eq!(
+        msg_of("tiny-layer"),
+        vec!["horizontal overflow by <0.1pt (children[0].inset)"]
+    );
+    assert_eq!(
+        msg_of("tiny-list-gutter"),
+        vec!["horizontal overflow by <0.1pt (marker exceeds indent)"]
+    );
+    assert_eq!(
+        msg_of("tiny-list-outer"),
+        vec!["vertical overflow by <0.1pt"]
+    );
+    assert_eq!(
+        msg_of("tiny-track-table"),
+        vec!["horizontal overflow by <0.1pt"]
+    );
+    assert_eq!(
+        msg_of("half-tenth-grid"),
+        vec![
+            "horizontal overflow by +3.3pt",
+            "vertical overflow by <0.1pt",
+        ]
+    );
+    assert_eq!(msg_of("tiny-rule"), vec!["vertical overflow by <0.1pt"]);
+    // `0 < table_excess (5.0pt) < worst_cell_excess (20.25 - 10.0 = 10.25pt)`:
+    // falsifies both outer_w masking (+5pt) and banker's rounding (+10.2pt).
+    assert_eq!(
+        msg_of("narrow-col-table"),
+        vec![
+            "horizontal overflow by +10.3pt",
+            "vertical overflow by <0.1pt",
+        ]
+    );
+}
+
+mod charts;

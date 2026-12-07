@@ -8,8 +8,6 @@ import {
   autoSlot,
   autoTrack,
   box,
-  callout,
-  chart,
   dashedBorder,
   dashMarker,
   discMarker,
@@ -18,8 +16,6 @@ import {
   doubleBorder,
   edges,
   emph,
-  exhibit,
-  F10Error,
   flex,
   fr,
   grid,
@@ -27,24 +23,20 @@ import {
   hRule,
   hSpacer,
   image,
-  isF10Error,
   layer,
   layerItem,
   linearGradient,
-  lineSeries,
   link,
   list,
   listItem,
-  multiScenarioLines,
   noFill,
   numberMarker,
-  PAGE_SIZES,
   page,
+  PAGE_SIZES,
   pageNumber,
   pageRef,
   pageSize,
   pt,
-  referenceLine,
   row,
   rule,
   serializeDocumentSpec,
@@ -65,7 +57,6 @@ import {
   text,
   textRun,
   theme,
-  timelineBars,
   totalPages,
   vRule,
   vSpacer,
@@ -73,66 +64,14 @@ import {
 import type {
   BoxSpec,
   BoxStrokeInput,
-  BoxWrapperOptions,
-  ChartBoxOptions,
-  ChartLeafOptions,
-  ChartNodeSpec,
-  ChartOptions,
-  ChartSpec,
-  ErrorCode,
-  ExhibitBoxOptions,
-  ExhibitOptions,
-  ExhibitStackOptions,
-  ImageBoxOptions,
   ImageLeafOptions,
   ImageOptions,
   ImageSpec,
-  StackSpec,
 } from "../src/index.js";
-
-function assertNoUndefinedOwnProperties(value: unknown, path = "$"): void {
-  if (Array.isArray(value)) {
-    for (let i = 0; i < value.length; i += 1) {
-      assertNoUndefinedOwnProperties(value[i], `${path}[${i}]`);
-    }
-    return;
-  }
-  if (typeof value === "object" && value !== null) {
-    for (const [key, entry] of Object.entries(value)) {
-      expect(entry, `unexpected undefined property at ${path}.${key}`).not.toBeUndefined();
-      assertNoUndefinedOwnProperties(entry, `${path}.${key}`);
-    }
-  }
-}
-
-function expectF10Error(fn: () => unknown, expectedCode: ErrorCode): F10Error {
-  let caught: unknown;
-  try {
-    fn();
-  } catch (err) {
-    caught = err;
-  }
-  expect(caught).toBeInstanceOf(Error);
-  expect(caught).toBeInstanceOf(F10Error);
-  if (!isF10Error(caught)) {
-    throw new Error("expected F10Error");
-  }
-  expect(caught.name).toBe("F10Error");
-  expect(caught.code).toBe(expectedCode);
-  expect(caught.message.length).toBeGreaterThan(0);
-  return caught;
-}
+import { assertNoUndefinedOwnProperties, expectF10Error } from "./helpers/assertions.js";
 
 function forwardPhoto(key: string, options?: ImageOptions) {
   return image(key, options);
-}
-
-function forwardChart(spec: ChartSpec, options?: ChartOptions) {
-  return chart(spec, options);
-}
-
-function forwardExhibit(options: ExhibitOptions) {
-  return exhibit(options);
 }
 
 describe("Scenario 1: Canonical full-surface document authoring", () => {
@@ -1195,520 +1134,45 @@ describe("Scenario 5 (builders): Eager finite-number rejection and -0 normalizat
     expect(Object.is(b.opacity, 0)).toBe(true);
     expect(Object.is(pt(-0).value, 0)).toBe(true);
   });
-});
 
-describe("S22 Scenario 1: Canonical chart preset, mark, and chart() builders", () => {
-  it("constructs timelineBars, multiScenarioLines, lineSeries, referenceLine, callout, and chart() matching canonical JSON 1:1", () => {
-    const includeOptional = false;
-    const rawCategories = ["FY22", "FY23", "FY24E", "FY25E"];
-    const rawValues = [120, -0, 1e100, 185];
+  it("emits optional `color` and `textStyle` on `tableColumn` and raw `TableColumnInput` objects", () => {
+    const plain = tableColumn(autoTrack(), { align: "start" });
+    expect(plain).toEqual({ width: { type: "auto" }, align: "start" });
+    expect(Object.hasOwn(plain, "color")).toBe(false);
+    expect(Object.hasOwn(plain, "textStyle")).toBe(false);
 
-    const barsSpec = timelineBars({
-      categories: rawCategories,
-      values: rawValues,
-      forecastStart: 2,
-      actualColor: "accent",
-      forecastColor: "#93c5fd",
-      actualLabel: "Actual",
-      forecastLabel: "Estimate",
-      axisLabel: "USD M",
-      valueFmt: "${:,.0f}M",
-      yLim: [-0, 2e100],
-      showValues: true,
-      legendLoc: "top",
-      legendNcol: 2,
-      marks: [
-        includeOptional && referenceLine(50),
-        referenceLine(-0, { label: "Floor", color: "ink", lineStyle: "dashed" }),
-        null,
-        callout({ categoryIndex: 3, value: 185, text: "Peak", color: "accent" }),
-        undefined,
-      ],
-    });
-
-    // Mutating caller arrays after construction must not affect returned spec.
-    rawCategories.push("FY26E");
-    rawValues.push(999);
-
-    assertNoUndefinedOwnProperties(barsSpec);
-    expect(barsSpec).toEqual({
-      type: "timelineBars",
-      categories: ["FY22", "FY23", "FY24E", "FY25E"],
-      values: [120, 0, 1e100, 185],
-      forecastStart: 2,
-      actualColor: "accent",
-      forecastColor: "#93c5fd",
-      actualLabel: "Actual",
-      forecastLabel: "Estimate",
-      axisLabel: "USD M",
-      valueFmt: "${:,.0f}M",
-      yLim: { min: 0, max: 2e100 },
-      showValues: true,
-      legendLoc: "top",
-      legendNcol: 2,
-      marks: [
-        { type: "referenceLine", value: 0, label: "Floor", color: "ink", lineStyle: "dashed" },
-        { type: "callout", categoryIndex: 3, value: 185, text: "Peak", color: "accent" },
-      ],
-    });
-    expect(Object.is(barsSpec.values[1], 0)).toBe(true);
-    expect(Object.is(barsSpec.yLim?.min, 0)).toBe(true);
-    expect(Object.is(barsSpec.marks?.[0]?.value, 0)).toBe(true);
-
-    // Empty / all-falsy marks are omitted cleanly.
-    const emptyMarksBars = timelineBars({
-      categories: ["A"],
-      values: [1],
-      marks: [false, null, undefined],
-    });
-    expect(Object.hasOwn(emptyMarksBars, "marks")).toBe(false);
-    const explicitEmptyMarks = timelineBars({ categories: ["A"], values: [1], marks: [] });
-    expect(Object.hasOwn(explicitEmptyMarks, "marks")).toBe(false);
-
-    // multiScenarioLines with sparse nulls, Maybe series/marks, yLim object, and -0 normalization
-    const rawLineVals: (number | null)[] = [10, null, -0, 1e100];
-    const baseSeries = lineSeries("Base", rawLineVals, {
-      color: "accent",
-      lineStyle: "solid",
-      marker: "circle",
-    });
-    rawLineVals.push(999);
-    expect(baseSeries.values).toEqual([10, null, 0, 1e100]);
-    expect(Object.is(baseSeries.values[2], 0)).toBe(true);
-
-    const linesSpec = multiScenarioLines({
-      categories: ["Q1", "Q2", "Q3", "Q4"],
-      series: [
-        baseSeries,
-        includeOptional && lineSeries("Ignored", [1, 2, 3, 4]),
-        lineSeries("Upside", [null, 15, 22, 30], { lineStyle: "dashed", marker: "auto" }),
-        null,
-        undefined,
-      ],
-      forecastStart: 2,
-      axisLabel: "Margin %",
-      valueFmt: "{:.1f}%",
-      yLim: { min: -0, max: 1.2e100 },
-      domainMode: "autoFit",
-      endLabels: "nameAndValue",
-      legendLoc: "none",
-      legendNcol: 1,
-      marks: [referenceLine(1e100), false],
-    });
-    assertNoUndefinedOwnProperties(linesSpec);
-    expect(linesSpec).toEqual({
-      type: "multiScenarioLines",
-      categories: ["Q1", "Q2", "Q3", "Q4"],
-      series: [
-        {
-          name: "Base",
-          values: [10, null, 0, 1e100],
-          color: "accent",
-          lineStyle: "solid",
-          marker: "circle",
-        },
-        {
-          name: "Upside",
-          values: [null, 15, 22, 30],
-          lineStyle: "dashed",
-          marker: "auto",
-        },
-      ],
-      forecastStart: 2,
-      axisLabel: "Margin %",
-      valueFmt: "{:.1f}%",
-      yLim: { min: 0, max: 1.2e100 },
-      domainMode: "autoFit",
-      endLabels: "nameAndValue",
-      legendLoc: "none",
-      legendNcol: 1,
-      marks: [{ type: "referenceLine", value: 1e100 }],
-    });
-
-    const linesNoMarks = multiScenarioLines({
-      categories: ["Q1"],
-      series: [lineSeries("Only", [1])],
-      marks: [],
-    });
-    expect(Object.hasOwn(linesNoMarks, "marks")).toBe(false);
-
-    // chart(...) bare leaf vs BoxSpec wrapper with hoisted label and explicit clip
-    const bareChart = chart(barsSpec);
-    const labeledChart = chart(barsSpec, { label: "rev-bars" });
-    const boxedChart = chart(barsSpec, { height: 220, radius: 6, label: "rev-card" });
-    const clippedChart = chart(barsSpec, { height: 220, radius: 6, clip: true, fill: "surface" });
-
-    assertNoUndefinedOwnProperties(bareChart);
-    assertNoUndefinedOwnProperties(labeledChart);
-    assertNoUndefinedOwnProperties(boxedChart);
-    assertNoUndefinedOwnProperties(clippedChart);
-
-    expect(bareChart).toEqual({ type: "chart", spec: barsSpec });
-    expect(bareChart.spec).not.toBe(barsSpec);
-    expect(labeledChart).toEqual({ type: "chart", spec: barsSpec, label: "rev-bars" });
-    expect(boxedChart).toEqual({
-      type: "box",
-      height: 220,
-      radius: 6,
-      label: "rev-card",
-      child: { type: "chart", spec: barsSpec },
-    });
-    expect(Object.hasOwn(boxedChart, "clip")).toBe(false);
-    if (boxedChart.type === "box" && boxedChart.child?.type === "chart") {
-      expect(Object.hasOwn(boxedChart.child, "label")).toBe(false);
-    }
-    expect(clippedChart).toEqual({
-      type: "box",
-      height: 220,
-      fill: { type: "solid", color: "surface" },
-      radius: 6,
-      clip: true,
-      child: { type: "chart", spec: barsSpec },
-    });
-
-    // Type-level overload soundness & shared BoxWrapperOptions aliases
-    const typedChartOpts: ChartOptions = { height: 180, label: "typed" };
-    const fromTypedChart = chart(barsSpec, typedChartOpts);
-    const forwardedChart = forwardChart(barsSpec, { width: 320 });
-
-    expectTypeOf(bareChart).toEqualTypeOf<ChartNodeSpec>();
-    expectTypeOf(labeledChart).toEqualTypeOf<ChartNodeSpec>();
-    expectTypeOf(fromTypedChart).toEqualTypeOf<ChartNodeSpec | BoxSpec>();
-    expectTypeOf(forwardChart).returns.toEqualTypeOf<ChartNodeSpec | BoxSpec>();
-    expectTypeOf<ChartOptions>().not.toMatchTypeOf<ChartLeafOptions>();
-    expectTypeOf<ImageBoxOptions>().toEqualTypeOf<BoxWrapperOptions>();
-    expectTypeOf<ChartBoxOptions>().toEqualTypeOf<BoxWrapperOptions>();
-    expectTypeOf<ExhibitBoxOptions>().toEqualTypeOf<BoxWrapperOptions>();
-
-    expect(fromTypedChart.type).toBe("box");
-    expect(forwardedChart.type).toBe("box");
-  });
-
-  it("rejects non-finite f64/f32 values, invalid tags, and cycles eagerly in chart builders with relative astPaths", () => {
-    expect(expectF10Error(() => referenceLine(Number.NaN), "INVALID_VALUE").astPath).toBe("value");
-    expect(
-      expectF10Error(() => referenceLine(Number.POSITIVE_INFINITY), "INVALID_VALUE").astPath,
-    ).toBe("value");
-    expect(
-      expectF10Error(() => callout({ categoryIndex: 1e39, value: 10, text: "x" }), "INVALID_VALUE")
-        .astPath,
-    ).toBe("categoryIndex");
-    expect(
-      expectF10Error(
-        () => callout({ categoryIndex: 0, value: Number.NEGATIVE_INFINITY, text: "x" }),
-        "INVALID_VALUE",
-      ).astPath,
-    ).toBe("value");
-    expect(expectF10Error(() => lineSeries("S", [1, Number.NaN]), "INVALID_VALUE").astPath).toBe(
-      "values[1]",
-    );
-    expect(
-      expectF10Error(
-        () => timelineBars({ categories: ["A"], values: [Number.NaN] }),
-        "INVALID_VALUE",
-      ).astPath,
-    ).toBe("values[0]");
-    expect(
-      expectF10Error(
-        () => timelineBars({ categories: ["A"], values: [1], forecastStart: 1e39 }),
-        "INVALID_VALUE",
-      ).astPath,
-    ).toBe("forecastStart");
-    expect(
-      expectF10Error(
-        () => timelineBars({ categories: ["A"], values: [1], legendNcol: 1e39 }),
-        "INVALID_VALUE",
-      ).astPath,
-    ).toBe("legendNcol");
-    expect(
-      expectF10Error(
-        () => timelineBars({ categories: ["A"], values: [1], yLim: [0, Number.POSITIVE_INFINITY] }),
-        "INVALID_VALUE",
-      ).astPath,
-    ).toBe("yLim.max");
-    expect(
-      expectF10Error(
-        () =>
-          multiScenarioLines({
-            categories: ["A"],
-            series: [{ name: "S", values: [Number.NEGATIVE_INFINITY] }],
-          }),
-        "INVALID_VALUE",
-      ).astPath,
-    ).toBe("series[0].values[0]");
-    expect(
-      expectF10Error(() => Reflect.apply(chart, undefined, [{ type: "pie" }]), "INVALID_VALUE")
-        .astPath,
-    ).toBe("spec.type");
-    expect(
-      expectF10Error(
-        () =>
-          chart({
-            type: "timelineBars",
-            categories: ["A"],
-            values: [Number.NaN],
-          }),
-        "INVALID_VALUE",
-      ).astPath,
-    ).toBe("spec.values[0]");
-
-    // chart() accepts strictly canonical ChartSpec and rejects tuple yLim shorthand.
-    expect(
-      expectF10Error(
-        () =>
-          Reflect.apply(chart, undefined, [
-            { type: "timelineBars", categories: ["A"], values: [1], yLim: [0, 10] },
-          ]),
-        "INVALID_VALUE",
-      ).astPath,
-    ).toBe("spec.yLim");
-
-    // Genuine self-referential cycles fail eagerly in chart() with cyclic reference message.
-    const cyclicLines: {
-      type: "multiScenarioLines";
-      categories: string[];
-      series: unknown[];
-    } = {
-      type: "multiScenarioLines",
-      categories: ["A"],
-      series: [],
-    };
-    cyclicLines.series.push(cyclicLines);
-    const cycleErr = expectF10Error(
-      () => Reflect.apply(chart, undefined, [cyclicLines]),
-      "INVALID_VALUE",
-    );
-    expect(cycleErr.astPath).toBe("spec.series[0]");
-    expect(cycleErr.message).toMatch(/cyclic reference/);
-
-    // Sparse-array holes fail fast in chart builders instead of coercing to null.
-    const sparseValues: number[] = [];
-    sparseValues[0] = 10;
-    sparseValues[2] = 30;
-    expect(
-      expectF10Error(
-        () => timelineBars({ categories: ["A", "B", "C"], values: sparseValues }),
-        "INVALID_VALUE",
-      ).astPath,
-    ).toBe("values[1]");
-    expect(expectF10Error(() => lineSeries("S", sparseValues), "INVALID_VALUE").astPath).toBe(
-      "values[1]",
-    );
-  });
-});
-
-describe("S22 Scenario 2: exhibit() composition helper", () => {
-  it("lowers title, subtitle, body, source, gap, headerGap, bodySize, label, and box wrapper options cleanly", () => {
-    const titleNode = text("body", "Revenue growth");
-    const subtitleNode = text("body", "USD millions, FY22–FY25E");
-    const bodyNode = chart(timelineBars({ categories: ["FY22", "FY23"], values: [100, 140] }), {
-      label: "rev-chart",
-    });
-    const sourceNode = text("body", "Source: Company filings");
-
-    // 1. Minimal exhibit: align="stretch", omitted gap, body in flex(1)
-    const minimal = exhibit({ body: bodyNode });
-    assertNoUndefinedOwnProperties(minimal);
-    expect(minimal).toEqual({
-      type: "stack",
-      align: "stretch",
-      children: [{ size: { type: "flex", weight: 1 }, node: bodyNode }],
-    });
-    expect(Object.hasOwn(minimal, "gap")).toBe(false);
-    expect(Object.hasOwn(minimal, "label")).toBe(false);
-
-    // 2. Full exhibit with headerGap grouping [title, subtitle] in inner align="stretch" stack
-    const full = exhibit({
-      title: titleNode,
-      subtitle: subtitleNode,
-      body: bodyNode,
-      source: sourceNode,
-      gap: 8,
-      headerGap: 2,
-      label: "exhibit-1",
-    });
-    assertNoUndefinedOwnProperties(full);
-    expect(full).toEqual({
-      type: "stack",
-      gap: 8,
-      align: "stretch",
-      label: "exhibit-1",
-      children: [
-        {
-          size: { type: "auto" },
-          node: {
-            type: "stack",
-            gap: 2,
-            align: "stretch",
-            children: [
-              { size: { type: "auto" }, node: titleNode },
-              { size: { type: "auto" }, node: subtitleNode },
-            ],
-          },
-        },
-        { size: { type: "flex", weight: 1 }, node: bodyNode },
-        { size: { type: "auto" }, node: sourceNode },
-      ],
-    });
-
-    // headerGap: -0 still groups when both title and subtitle are present and normalizes -0 -> +0.
-    const zeroHeaderGap = exhibit({
-      title: titleNode,
-      subtitle: subtitleNode,
-      body: bodyNode,
-      headerGap: -0,
-    });
-    expect(zeroHeaderGap.children[0]?.node.type).toBe("stack");
-    if (zeroHeaderGap.children[0]?.node.type === "stack") {
-      expect(Object.is(zeroHeaderGap.children[0].node.gap, 0)).toBe(true);
-    }
-
-    // 3. Both title and subtitle without headerGap -> placed directly in outer stack (no inner header stack)
-    const flatHeader = exhibit({
-      title: titleNode,
-      subtitle: subtitleNode,
-      body: bodyNode,
-      gap: 6,
-    });
-    expect(flatHeader.children).toEqual([
-      { size: { type: "auto" }, node: titleNode },
-      { size: { type: "auto" }, node: subtitleNode },
-      { size: { type: "flex", weight: 1 }, node: bodyNode },
-    ]);
-
-    // 4. headerGap with only one of title/subtitle (other falsy) -> direct child, no inner stack
-    const titleOnlyWithHeaderGap = exhibit({
-      title: titleNode,
-      subtitle: false,
-      body: bodyNode,
-      source: null,
-      headerGap: 2,
-    });
-    expect(titleOnlyWithHeaderGap.children).toEqual([
-      { size: { type: "auto" }, node: titleNode },
-      { size: { type: "flex", weight: 1 }, node: bodyNode },
-    ]);
-
-    const subtitleOnlyWithHeaderGap = exhibit({
-      title: undefined,
-      subtitle: subtitleNode,
-      body: bodyNode,
-      headerGap: 4,
-    });
-    expect(subtitleOnlyWithHeaderGap.children).toEqual([
-      { size: { type: "auto" }, node: subtitleNode },
-      { size: { type: "flex", weight: 1 }, node: bodyNode },
-    ]);
-
-    // 5. Custom bodySize overrides default flex(1)
-    const autoBody = exhibit({ body: bodyNode, bodySize: { type: "auto" } });
-    expect(autoBody.children).toEqual([{ size: { type: "auto" }, node: bodyNode }]);
-
-    const weightedBody = exhibit({ body: bodyNode, bodySize: { type: "flex", weight: 2.5 } });
-    expect(weightedBody.children).toEqual([
-      { size: { type: "flex", weight: 2.5 }, node: bodyNode },
-    ]);
-
-    // 6. Box wrapper options wrap StackSpec in BoxSpec with hoisted label, explicit clip, and default align="stretch"
-    const boxedExhibit = exhibit({
-      title: titleNode,
-      body: bodyNode,
-      source: sourceNode,
-      gap: 6,
-      padding: 12,
+    const styled = tableColumn(pt(72), {
+      align: "end",
       fill: "surface",
-      radius: 6,
-      label: "exhibit-card",
+      color: "primary",
+      textStyle: "tblLabel",
     });
-    assertNoUndefinedOwnProperties(boxedExhibit);
-    expect(boxedExhibit).toEqual({
-      type: "box",
-      padding: { top: 12, right: 12, bottom: 12, left: 12 },
+    expect(styled).toEqual({
+      width: { type: "pt", value: 72 },
+      align: "end",
       fill: { type: "solid", color: "surface" },
-      radius: 6,
-      align: "stretch",
-      label: "exhibit-card",
-      child: {
-        type: "stack",
-        gap: 6,
-        align: "stretch",
-        children: [
-          { size: { type: "auto" }, node: titleNode },
-          { size: { type: "flex", weight: 1 }, node: bodyNode },
-          { size: { type: "auto" }, node: sourceNode },
-        ],
-      },
+      color: "primary",
+      textStyle: "tblLabel",
     });
-    expect(Object.hasOwn(boxedExhibit, "clip")).toBe(false);
-    expect(Object.hasOwn(boxedExhibit, "valign")).toBe(false);
-    if (boxedExhibit.type === "box" && boxedExhibit.child?.type === "stack") {
-      expect(Object.hasOwn(boxedExhibit.child, "label")).toBe(false);
-    }
 
-    const customAlignExhibit = exhibit({
-      body: bodyNode,
-      padding: 8,
-      align: "center",
+    const tbl = table({
+      tableStyle: "financial",
+      columns: [
+        styled,
+        { width: fr(1), color: "#112233", textStyle: "mono" },
+        { width: autoTrack(), color: undefined, textStyle: undefined },
+      ],
+      rows: [["a", "b", "c"]],
     });
-    expect(customAlignExhibit.type).toBe("box");
-    if (customAlignExhibit.type === "box") {
-      expect(customAlignExhibit.align).toBe("center");
-    }
-
-    const clippedExhibit = exhibit({ body: bodyNode, radius: 6, clip: true });
-    expect(clippedExhibit.type).toBe("box");
-    if (clippedExhibit.type === "box") {
-      expect(clippedExhibit.clip).toBe(true);
-      expect(clippedExhibit.align).toBe("stretch");
-    }
-
-    // Type-level overload soundness
-    const typedExhibitOpts: ExhibitOptions = { body: bodyNode, height: 240 };
-    const fromTypedExhibit = exhibit(typedExhibitOpts);
-    const forwarded = forwardExhibit({ body: bodyNode, padding: 8 });
-    expectTypeOf(minimal).toEqualTypeOf<StackSpec>();
-    expectTypeOf(full).toEqualTypeOf<StackSpec>();
-    expectTypeOf(fromTypedExhibit).toEqualTypeOf<StackSpec | BoxSpec>();
-    expectTypeOf(forwardExhibit).returns.toEqualTypeOf<StackSpec | BoxSpec>();
-    expectTypeOf<ExhibitOptions>().not.toMatchTypeOf<ExhibitStackOptions>();
-    expect(fromTypedExhibit.type).toBe("box");
-    expect(forwarded.type).toBe("box");
-  });
-
-  it("rejects non-finite gap, headerGap (even when title/subtitle absent), bodySize, and box options with INVALID_VALUE", () => {
-    const bodyNode = box();
-
-    expect(
-      expectF10Error(() => exhibit({ body: bodyNode, gap: Number.NaN }), "INVALID_VALUE").astPath,
-    ).toBe("gap");
-    expect(
-      expectF10Error(() => exhibit({ body: bodyNode, gap: 1e39 }), "INVALID_VALUE").astPath,
-    ).toBe("gap");
-    expect(
-      expectF10Error(
-        () => exhibit({ body: bodyNode, headerGap: Number.POSITIVE_INFINITY }),
-        "INVALID_VALUE",
-      ).astPath,
-    ).toBe("headerGap");
-    expect(
-      expectF10Error(
-        () => exhibit({ body: bodyNode, bodySize: { type: "flex", weight: Number.NaN } }),
-        "INVALID_VALUE",
-      ).astPath,
-    ).toBe("bodySize.weight");
-    expect(
-      expectF10Error(
-        () =>
-          Reflect.apply(exhibit, undefined, [
-            { body: bodyNode, bodySize: { type: "pt", value: 10 } },
-          ]),
-        "INVALID_VALUE",
-      ).astPath,
-    ).toBe("bodySize.type");
-    expect(
-      expectF10Error(() => exhibit({ body: bodyNode, height: Number.NaN }), "INVALID_VALUE")
-        .astPath,
-    ).toBe("height");
+    expect(tbl.columns[0]).toEqual(styled);
+    expect(tbl.columns[1]).toEqual({
+      width: { type: "fr", weight: 1 },
+      color: "#112233",
+      textStyle: "mono",
+    });
+    expect(tbl.columns[2]).toEqual({ width: { type: "auto" } });
+    expect(Object.hasOwn(tbl.columns[2] ?? {}, "color")).toBe(false);
+    expect(Object.hasOwn(tbl.columns[2] ?? {}, "textStyle")).toBe(false);
   });
 });
 

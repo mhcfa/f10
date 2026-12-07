@@ -44,6 +44,7 @@ import {
   isPlainRecord,
   normalizeMaybe,
   upper,
+  uppercaseFinancialInlines,
 } from "./text.js";
 import { consultingThemes } from "./themes.js";
 import type { ConsultingFormatProfile, PageNumberDisplay, TitleBandMode } from "./tokens.js";
@@ -74,7 +75,7 @@ export interface TrackerChrome {
 
 export interface StickerChrome {
   readonly type: "sticker";
-  readonly text: string;
+  readonly runs: readonly InlineSpec[];
 }
 
 export type TopLeftChrome = BrandingChrome | TrackerChrome | NodeSpec;
@@ -253,10 +254,10 @@ export function tracker(label: string): TrackerChrome {
   });
 }
 
-export function sticker(label: string): StickerChrome {
+export function sticker(runs: InlinesInput): StickerChrome {
   return Object.freeze({
     type: "sticker" as const,
-    text: assertNonEmptyString(label, "sticker.text"),
+    runs: assertNonEmptyInlines(runs, "sticker.runs"),
   });
 }
 
@@ -330,6 +331,22 @@ export function disclaimer(runs: InlinesInput): DisclaimerChrome {
   });
 }
 
+function validateInlineChromeRuns(
+  obj: object,
+  astPath: string,
+  label: string,
+): readonly InlineSpec[] {
+  const rawRuns = getOwnProp(obj, "runs");
+  if (!Array.isArray(rawRuns)) {
+    throw new F10Error(
+      "INVALID_VALUE",
+      `invalid ${label} at \`${astPath}\`: expected inline runs array`,
+      { astPath },
+    );
+  }
+  return assertNonEmptyInlines(rawRuns, astPath);
+}
+
 function validateTopChrome(raw: unknown): TopChromeOptions {
   const obj = assertPlainRecord(raw, "top");
   const rawLeft = getOwnProp(obj, "left");
@@ -367,7 +384,7 @@ function validateTopChrome(raw: unknown): TopChromeOptions {
     if (rightType === "sticker") {
       right = Object.freeze({
         type: "sticker" as const,
-        text: assertNonEmptyString(getOwnProp(rightObj, "text"), "top.right.text"),
+        runs: validateInlineChromeRuns(rightObj, "top.right.runs", "top.right sticker runs"),
       });
     } else if (isNodeSpecCandidate(rightObj)) {
       right = rightObj;
@@ -392,18 +409,10 @@ function validateBottomChrome(raw: unknown): BottomChrome {
     return validateFooter(obj, "bottom");
   }
   if (tag === "disclaimer") {
-    const rawRuns = getOwnProp(obj, "runs");
-    if (!Array.isArray(rawRuns)) {
-      throw new F10Error(
-        "INVALID_VALUE",
-        "invalid bottom disclaimer runs at `bottom.runs`: expected inline runs array",
-        { astPath: "bottom.runs" },
-      );
-    }
-    return {
-      type: "disclaimer",
-      runs: assertNonEmptyInlines(rawRuns, "bottom.runs"),
-    };
+    return Object.freeze({
+      type: "disclaimer" as const,
+      runs: validateInlineChromeRuns(obj, "bottom.runs", "bottom disclaimer runs"),
+    });
   }
   throw new F10Error(
     "INVALID_VALUE",
@@ -455,7 +464,7 @@ function renderTopLeft(left: TopLeftChrome, profile: ConsultingFormatProfile): N
 function renderTopRight(right: TopRightChrome): NodeSpec {
   switch (right.type) {
     case "sticker":
-      return text("tracker", applyFinancialTextRules(upper(right.text)), {
+      return text("tracker", uppercaseFinancialInlines(right.runs), {
         align: "end",
       });
     case "box":
@@ -498,6 +507,7 @@ function renderTopChromeBand(
       stroke: { bottom: { weight: profile.chromeRuleWeight, color: "borderStrong" } },
       align: "stretch",
       valign: "end",
+      label: "chrome-top",
     },
     row({ gap: profile.gaps.footerCol, valign: "end" }, items),
   );
@@ -565,6 +575,7 @@ function renderBottomChromeBand(
           stroke: { top: { weight: profile.chromeRuleWeight, color: "borderStrong" } },
           align: "stretch",
           valign: "start",
+          label: "chrome-footer",
         },
         child,
       );
@@ -576,6 +587,7 @@ function renderBottomChromeBand(
           padding: { top: profile.insets.disclaimerTop, right: 0, bottom: 0, left: 0 },
           align: "center",
           valign: "start",
+          label: "chrome-disclaimer",
         },
         box(
           { maxWidth: profile.maxWidths.disclaimer, align: "center" },
@@ -625,6 +637,7 @@ function buildPageHeader(
             padding: headerPadding,
             align: "stretch",
             valign: "start",
+            label: "chrome-header",
           },
           headerContent,
         ),
@@ -636,6 +649,7 @@ function buildPageHeader(
             padding: headerPadding,
             align: "stretch",
             valign: "start",
+            label: "chrome-header",
           },
           headerContent,
         ),

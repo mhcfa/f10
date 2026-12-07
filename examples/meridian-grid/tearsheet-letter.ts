@@ -1,6 +1,8 @@
 import {
   assetFile,
   box,
+  bridgeDelta,
+  bridgeTotal,
   builtDocument,
   callout,
   chart,
@@ -13,9 +15,11 @@ import {
   flex,
   fr,
   grid,
+  growthArrow,
   hRule,
   image,
   linearGradient,
+  lineOverlay,
   lineSeries,
   link,
   list,
@@ -43,6 +47,7 @@ import {
   theme,
   timelineBars,
   totalPages,
+  varianceBridge,
   vRule,
   vSpacer,
 } from "f10";
@@ -59,6 +64,7 @@ import {
   SCHEDULE_LINES,
   SEGMENTS,
   THESIS_PILLARS,
+  formatScheduleCell,
 } from "./data.ts";
 
 // ── Derived metrics from data.ts ──────────────────────────────────────────────
@@ -84,14 +90,18 @@ const fcfFy25 = ANNUAL.fcf[idxFy25];
 const fcfFy26 = ANNUAL.fcf[idxFy26];
 const fcfFy28 = ANNUAL.fcf[idxFy28];
 const fcfYoyFy26Pct = ((fcfFy26 - fcfFy25) / fcfFy25) * 100;
-const fcfMarginFy26Pct = (fcfFy26 / revFy26) * 100;
-const fcfMarginFy28Pct = (fcfFy28 / revFy28) * 100;
 
 const gmFy25Pct = (ANNUAL.grossProfit[idxFy25] / revFy25) * 100;
 const gmFy26Pct = (ANNUAL.grossProfit[idxFy26] / revFy26) * 100;
 const gmFy28Pct = (ANNUAL.grossProfit[idxFy28] / revFy28) * 100;
+const ebitdaFy25 = ANNUAL.ebitda[idxFy25];
 const ebitdaFy26 = ANNUAL.ebitda[idxFy26];
 const ebitdaFy28 = ANNUAL.ebitda[idxFy28];
+const grossMarginRatioAnnual = ANNUAL.revenue.map((rev, i) => (ANNUAL.grossProfit[i] ?? 0) / rev);
+const revDeltaFy26M = revFy26 - revFy25;
+const cogsDeltaFy26M = SCHEDULE_LINES[1].fy26e - SCHEDULE_LINES[1].fy25;
+const rdDeltaFy26M = SCHEDULE_LINES[4].fy26e - SCHEDULE_LINES[4].fy25;
+const sgaDeltaFy26M = SCHEDULE_LINES[5].fy26e - SCHEDULE_LINES[5].fy25;
 const ebitdaMarginFy25Pct = (ANNUAL.ebitda[idxFy25] / revFy25) * 100;
 const ebitdaMarginFy26Pct = (ebitdaFy26 / revFy26) * 100;
 const ebitdaMarginFy28Pct = (ebitdaFy28 / revFy28) * 100;
@@ -457,6 +467,9 @@ const editorialTheme = theme({
     series: ["teal", "slateBlue", "navy", "skyBlue", "oxblood"],
     actualColor: "navy",
     forecastColor: "teal",
+    positiveColor: "teal",
+    negativeColor: "oxblood",
+    mutedBarColor: "ruleMid",
     axisColor: "ruleMid",
     gridColor: "ruleLight",
     labelColor: "ink",
@@ -516,18 +529,17 @@ const pnlRows: TableRowSpec[] = [
     return tableRow(
       [
         tableCell(kind === "data" ? shortLabel : strong(shortLabel), {
-          textStyle: "tblLabel",
           indent,
           color: kind !== "data" ? "navy" : undefined,
         }),
-        line.fy24,
-        line.fy25,
-        tableCell(line.fy26e, {
+        formatScheduleCell(line.fy24, line.format),
+        formatScheduleCell(line.fy25, line.format),
+        tableCell(formatScheduleCell(line.fy26e, line.format), {
           fill: shortLabel === "Adj. EBITDA" ? gradHighlight : undefined,
           color: kind !== "data" ? "navy" : undefined,
         }),
-        line.fy27e,
-        line.fy28e,
+        formatScheduleCell(line.fy27e, line.format),
+        formatScheduleCell(line.fy28e, line.format),
       ],
       { kind },
     );
@@ -549,18 +561,17 @@ const pnlRows: TableRowSpec[] = [
     return tableRow(
       [
         tableCell(kind === "data" ? shortLabel : strong(shortLabel), {
-          textStyle: "tblLabel",
           indent,
           color: kind !== "data" ? "navy" : undefined,
         }),
-        line.fy24,
-        line.fy25,
-        tableCell(line.fy26e, {
+        formatScheduleCell(line.fy24, line.format),
+        formatScheduleCell(line.fy25, line.format),
+        tableCell(formatScheduleCell(line.fy26e, line.format), {
           fill: kind === "total" ? gradHighlight : undefined,
           color: kind !== "data" ? "navy" : undefined,
         }),
-        line.fy27e,
-        line.fy28e,
+        formatScheduleCell(line.fy27e, line.format),
+        formatScheduleCell(line.fy28e, line.format),
       ],
       { kind },
     );
@@ -775,12 +786,12 @@ const page1 = page(
             stack({ gap: 7, align: "stretch", label: "p1-right-col" }, [
               exhibit({
                 title: stack({ gap: 1 }, [
-                  text("kickerNavy", "EXHIBIT 1  ·  TOP-LINE SCALE"),
-                  text("exhibitTitle", "Total Annual Revenue ($M, FY22–FY28E)"),
+                  text("kickerNavy", "EXHIBIT 1  ·  TOP-LINE SCALE & MARGIN"),
+                  text("exhibitTitle", "Annual Revenue ($M) vs. Gross Margin (%)"),
                 ]),
                 subtitle: text(
                   "exhibitSub",
-                  `6-year CAGR ${fmtPct(revCagr22to28Pct)} | Surpasses $1,000M in FY\u00A02026E (${fmtSignedPct(revYoyFy26Pct)} YoY).`,
+                  `6-yr CAGR ${fmtPct(revCagr22to28Pct)} | Surpasses $1B in FY\u00A02026E (${fmtSignedPct(revYoyFy26Pct)}); right axis: GM %.`,
                 ),
                 body: chart(
                   timelineBars({
@@ -795,8 +806,29 @@ const page1 = page(
                     legendLoc: "top",
                     marks: [
                       referenceLine(1000, {
-                        label: "$1,000M",
+                        label: "$1B",
+                        labelPlacement: "legend",
                         lineStyle: "dashed",
+                      }),
+                      growthArrow({
+                        startIndex: idxFy22,
+                        endIndex: idxFy28,
+                        startValue: revFy22,
+                        endValue: revFy28,
+                        label: `+${fmtPct(revCagr22to28Pct)} CAGR`,
+                      }),
+                      lineOverlay({
+                        values: grossMarginRatioAnnual,
+                        axis: {
+                          type: "secondary",
+                          axisLabel: "GM %",
+                          valueFmt: "{:.0%}",
+                          domainMode: "zeroAnchored",
+                        },
+                        label: "Gross Mgn",
+                        color: "ochre",
+                        lineStyle: "solid",
+                        marker: "circle",
                       }),
                     ],
                   }),
@@ -826,7 +858,7 @@ const page1 = page(
                   tableStyle: "pnlCompact",
                   label: "p1-pnl-table",
                   columns: [
-                    tableColumn(fr(2.1), { align: "start" }),
+                    tableColumn(fr(2.1), { align: "start", textStyle: "tblLabel" }),
                     tableColumn(pt(32), { align: "end" }),
                     tableColumn(pt(32), { align: "end" }),
                     tableColumn(pt(35), { align: "end", fill: "forecastTint" }),
@@ -918,7 +950,6 @@ const peerEditorialRows: TableRowSpec[] = [
           color: p.isSubject ? "navy" : undefined,
         }),
         tableCell(p.isSubject ? strong(p.company) : p.company, {
-          textStyle: "tblPeerName",
           color: p.isSubject ? "navy" : undefined,
         }),
         `$${p.marketCapB.toFixed(1)}B`,
@@ -936,7 +967,7 @@ const peerEditorialRows: TableRowSpec[] = [
   tableRow(
     [
       "MED",
-      tableCell(strong("Peer Group Median (excl. MGS)"), { textStyle: "tblPeerName" }),
+      strong("Peer Group Median (excl. MGS)"),
       `$${PEER_MEDIAN.marketCapB.toFixed(1)}B`,
       `${PEER_MEDIAN.evRevFy26e.toFixed(1)}x`,
       `${PEER_MEDIAN.evEbitdaFy26e.toFixed(1)}x`,
@@ -952,7 +983,7 @@ const segRowsCompact: TableRowSpec[] = [
   tableRow([tableCell("HARDWARE SYSTEMS", { colSpan: 5 })], { kind: "section" }),
   ...hardwareSegs.map((s) =>
     tableRow([
-      tableCell(s.name, { textStyle: "tblLabel", indent: 5 }),
+      tableCell(s.name, { indent: 5 }),
       fmtInt(s.fy24),
       tableCell(fmtInt(s.fy26e), { color: "navy" }),
       fmtInt(s.fy28e),
@@ -961,7 +992,7 @@ const segRowsCompact: TableRowSpec[] = [
   ),
   tableRow(
     [
-      tableCell(strong("Hardware Subtotal"), { textStyle: "tblLabel" }),
+      strong("Hardware Subtotal"),
       `$${fmtInt(ANNUAL.hardwareSubtotal[idxFy24])}`,
       `$${fmtInt(ANNUAL.hardwareSubtotal[idxFy26])}`,
       `$${fmtInt(ANNUAL.hardwareSubtotal[idxFy28])}`,
@@ -972,7 +1003,7 @@ const segRowsCompact: TableRowSpec[] = [
   tableRow([tableCell("RECURRING SOFTWARE & O&M", { colSpan: 5 })], { kind: "section" }),
   ...recurringSegs.map((s) =>
     tableRow([
-      tableCell(s.name, { textStyle: "tblLabel", indent: 5 }),
+      tableCell(s.name, { indent: 5 }),
       fmtInt(s.fy24),
       tableCell(fmtInt(s.fy26e), {
         fill: s.name.startsWith("GridOS") ? gradHighlight : undefined,
@@ -986,7 +1017,7 @@ const segRowsCompact: TableRowSpec[] = [
   ),
   tableRow(
     [
-      tableCell(strong("Recurring Subtotal"), { textStyle: "tblLabel" }),
+      strong("Recurring Subtotal"),
       `$${fmtInt(ANNUAL.recurringSubtotal[idxFy24])}`,
       `$${fmtInt(ANNUAL.recurringSubtotal[idxFy26])}`,
       `$${fmtInt(ANNUAL.recurringSubtotal[idxFy28])}`,
@@ -996,7 +1027,7 @@ const segRowsCompact: TableRowSpec[] = [
   ),
   tableRow(
     [
-      tableCell(strong("Total Revenue ($M)"), { textStyle: "tblLabel", color: "navy" }),
+      tableCell(strong("Total Revenue ($M)"), { color: "navy" }),
       `$${fmtInt(revFy24)}`,
       tableCell(`$${fmtInt(revFy26)}`, { fill: gradHighlight, color: "navy" }),
       `$${fmtInt(revFy28)}`,
@@ -1009,7 +1040,7 @@ const segRowsCompact: TableRowSpec[] = [
 const regionalRowsCompact: TableRowSpec[] = [
   ...REGIONAL_MIX_FY26E.map((r) =>
     tableRow([
-      tableCell(r.region, { textStyle: "tblLabel" }),
+      r.region,
       `$${fmtInt(r.revM)}`,
       fmtPct(r.sharePct, 0),
       r.backlogGwh.toFixed(1),
@@ -1018,7 +1049,7 @@ const regionalRowsCompact: TableRowSpec[] = [
   ),
   tableRow(
     [
-      tableCell(strong("Total FY 2026E"), { textStyle: "tblLabel", color: "navy" }),
+      tableCell(strong("Total FY 2026E"), { color: "navy" }),
       `$${fmtInt(totalRegRevM)}`,
       "100%",
       totalRegGwh.toFixed(1),
@@ -1076,7 +1107,6 @@ const page2 = page(
                   forecastStart: SCENARIOS.forecastStart,
                   axisLabel: "$/sh",
                   valueFmt: "${:,.0f}",
-                  yLim: [45, 212],
                   endLabels: "nameAndValue",
                   legendLoc: "none",
                   series: [
@@ -1134,38 +1164,34 @@ const page2 = page(
                 1,
                 exhibit({
                   title: stack({ gap: 1 }, [
-                    text("kickerNavy", "EXHIBIT 3  ·  CASH FLOW INFLECTION"),
-                    text("exhibitTitle", "Free Cash Flow ($M, FY22–FY28E)"),
+                    text("kickerNavy", "EXHIBIT 3  ·  EARNINGS BRIDGE ($M)"),
+                    text("exhibitTitle", "FY25 → FY26E Adj. EBITDA Walk"),
                   ]),
                   subtitle: text(
                     "exhibitSub",
-                    `FY26E margin ${fmtPct(fcfMarginFy26Pct)} → FY28E ${fmtPct(fcfMarginFy28Pct)}.`,
+                    `+$${fmtInt(ebitdaFy26 - ebitdaFy25)}M YoY (+${ebitdaLiftBps} bps margin expansion).`,
                   ),
                   body: chart(
-                    timelineBars({
-                      categories: ANNUAL.categories,
-                      values: ANNUAL.fcf,
-                      forecastStart: ANNUAL.forecastStart,
+                    varianceBridge({
                       valueFmt: "${:,.0f}",
                       showValues: true,
-                      legendLoc: "top",
-                      marks: [
-                        callout({
-                          categoryIndex: idxFy26,
-                          value: fcfFy26,
-                          text: `$${fmtInt(fcfFy26)}M`,
-                          color: "teal",
-                        }),
+                      steps: [
+                        bridgeTotal("FY25", ebitdaFy25),
+                        bridgeDelta("Rev", revDeltaFy26M),
+                        bridgeDelta("COGS", cogsDeltaFy26M),
+                        bridgeDelta("R&D", rdDeltaFy26M),
+                        bridgeDelta("SG&A", sgaDeltaFy26M),
+                        bridgeTotal("FY26E", ebitdaFy26),
                       ],
                     }),
-                    { label: "p2-chart-fcf" },
+                    { label: "p2-chart-ebitda-bridge" },
                   ),
                   gap: 3.5,
                   headerGap: 1.5,
                   fill: "white",
                   stroke: { weight: 0.5, color: "ruleLight" },
                   padding: [6, 8],
-                  label: "p2-exhibit-fcf",
+                  label: "p2-exhibit-ebitda-bridge",
                 }),
               ),
               text("proseCompact", [
@@ -1196,7 +1222,7 @@ const page2 = page(
           label: "p2-peer-table",
           columns: [
             tableColumn(pt(42), { align: "start" }),
-            tableColumn(fr(2.2), { align: "start" }),
+            tableColumn(fr(2.2), { align: "start", textStyle: "tblPeerName" }),
             tableColumn(pt(54), { align: "end" }),
             tableColumn(pt(54), { align: "end" }),
             tableColumn(pt(62), { align: "end" }),
@@ -1240,7 +1266,7 @@ const page2 = page(
                   tableStyle: "pnlCompact",
                   label: "p2-segment-table",
                   columns: [
-                    tableColumn(fr(2.3), { align: "start" }),
+                    tableColumn(fr(2.3), { align: "start", textStyle: "tblLabel" }),
                     tableColumn(pt(34), { align: "end" }),
                     tableColumn(pt(36), { align: "end", fill: "forecastTint" }),
                     tableColumn(pt(36), { align: "end" }),
@@ -1264,7 +1290,7 @@ const page2 = page(
                   tableStyle: "pnlCompact",
                   label: "p2-regional-table",
                   columns: [
-                    tableColumn(fr(2.4), { align: "start" }),
+                    tableColumn(fr(2.4), { align: "start", textStyle: "tblLabel" }),
                     tableColumn(pt(35), { align: "end" }),
                     tableColumn(pt(30), { align: "end" }),
                     tableColumn(pt(30), { align: "end" }),

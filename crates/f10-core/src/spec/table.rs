@@ -110,6 +110,10 @@ pub struct TableColumnSpec {
     pub align: TextAlign,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fill: Option<FillSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_style: Option<String>,
 }
 
 /// Explicit per-cell fill override (`none` clears inherited fills).
@@ -319,7 +323,9 @@ mod tests {
                 {
                     "width": { "type": "fr", "weight": 1.5 },
                     "align": "center",
-                    "fill": { "type": "solid", "color": "tint" }
+                    "fill": { "type": "solid", "color": "tint" },
+                    "color": "navy",
+                    "textStyle": "mono"
                 }
             ],
             "headers": [
@@ -399,6 +405,8 @@ mod tests {
         assert_eq!(parsed_table.columns[0].width, TableColumnWidthSpec::Auto {});
         assert_eq!(parsed_table.columns[0].align, TextAlign::Start);
         assert_eq!(parsed_table.columns[0].fill, None);
+        assert_eq!(parsed_table.columns[0].color, None);
+        assert_eq!(parsed_table.columns[0].text_style, None);
         assert_eq!(
             parsed_table.columns[1].width,
             TableColumnWidthSpec::Pt { value: 80.0 }
@@ -413,6 +421,8 @@ mod tests {
                 color: "tint".to_owned(),
             })
         );
+        assert_eq!(parsed_table.columns[2].color.as_deref(), Some("navy"));
+        assert_eq!(parsed_table.columns[2].text_style.as_deref(), Some("mono"));
         assert_eq!(parsed_table.headers[0].cells[0].col_span, 1);
         assert_eq!(parsed_table.headers[0].cells[0].indent, 0.0);
         assert_eq!(parsed_table.headers[0].cells[1].col_span, 2);
@@ -466,6 +476,8 @@ mod tests {
         let header_only_str = serde_json::to_string(&header_only).unwrap();
         assert!(!header_only_str.contains("\"rows\""));
         assert!(!header_only_str.contains("\"label\""));
+        assert!(!header_only_str.contains("\"color\""));
+        assert!(!header_only_str.contains("\"textStyle\""));
         assert_eq!(
             serde_json::from_str::<TableSpec>(&header_only_str).unwrap(),
             header_only

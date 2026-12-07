@@ -247,6 +247,8 @@ export interface TableColumnSpec {
   readonly width: TableColumnWidthSpec;
   readonly align?: TextAlign;
   readonly fill?: FillSpec;
+  readonly color?: string;
+  readonly textStyle?: string;
 }
 
 export type CellFillSpec = { readonly type: "none" } | SolidFillSpec | LinearGradientFillSpec;
@@ -294,12 +296,49 @@ export interface AxisLimitsSpec {
   readonly max: number;
 }
 
+export type MarkLabelPlacement = "inline" | "legend";
+
 export interface ReferenceLineMarkSpec {
   readonly type: "referenceLine";
   readonly value: number;
   readonly label?: string;
+  readonly labelPlacement?: MarkLabelPlacement;
   readonly color?: string;
   readonly lineStyle?: StrokeStyle;
+}
+
+export interface ValueBandSpanSpec {
+  readonly type: "value";
+  readonly start: number;
+  readonly end: number;
+}
+
+export interface CategoryBandSpanSpec {
+  readonly type: "category";
+  readonly startIndex: number;
+  readonly endIndex: number;
+}
+
+export type BandSpanSpec = ValueBandSpanSpec | CategoryBandSpanSpec;
+
+export interface BandMarkSpec {
+  readonly type: "band";
+  readonly span: BandSpanSpec;
+  readonly label?: string;
+  readonly labelPlacement?: MarkLabelPlacement;
+  readonly color?: string;
+  readonly opacity?: number;
+  readonly edgeStyle?: StrokeStyle;
+}
+
+export interface PointMarkerMarkSpec {
+  readonly type: "pointMarker";
+  readonly categoryIndex: number;
+  readonly value: number;
+  readonly shape?: ChartMarkerShape;
+  readonly label?: string;
+  readonly labelPlacement?: MarkLabelPlacement;
+  readonly color?: string;
 }
 
 export interface CalloutMarkSpec {
@@ -310,7 +349,64 @@ export interface CalloutMarkSpec {
   readonly color?: string;
 }
 
-export type ChartMarkSpec = ReferenceLineMarkSpec | CalloutMarkSpec;
+export interface GrowthArrowMarkSpec {
+  readonly type: "growthArrow";
+  readonly startIndex: number;
+  readonly endIndex: number;
+  readonly startSeriesIndex?: number;
+  readonly endSeriesIndex?: number;
+  readonly startValue: number;
+  readonly endValue: number;
+  readonly label: string;
+  readonly color?: string;
+}
+
+export interface PrimaryLineOverlayAxisSpec {
+  readonly type: "primary";
+}
+
+export interface SecondaryLineOverlayAxisSpec {
+  readonly type: "secondary";
+  readonly axisLabel?: string;
+  readonly valueFmt?: string;
+  readonly yLim?: AxisLimitsSpec;
+  readonly domainMode?: ValueDomainMode;
+}
+
+export type LineOverlayAxisSpec = PrimaryLineOverlayAxisSpec | SecondaryLineOverlayAxisSpec;
+
+export interface LineOverlayMarkSpec {
+  readonly type: "lineOverlay";
+  readonly values: readonly (number | null)[];
+  readonly axis: LineOverlayAxisSpec;
+  readonly label?: string;
+  readonly color?: string;
+  readonly lineStyle?: StrokeStyle;
+  readonly marker?: SeriesMarker;
+  readonly showValues?: boolean;
+}
+
+export type ChartMarkSpec =
+  | ReferenceLineMarkSpec
+  | BandMarkSpec
+  | PointMarkerMarkSpec
+  | CalloutMarkSpec
+  | GrowthArrowMarkSpec
+  | LineOverlayMarkSpec;
+
+export type BridgeStepKind = "total" | "delta";
+
+export interface VarianceBridgeStepSpec {
+  readonly label: string;
+  readonly kind: BridgeStepKind;
+  readonly value: number;
+}
+
+export interface BarSeriesSpec {
+  readonly name: string;
+  readonly values: readonly number[];
+  readonly color?: string;
+}
 
 export interface LineSeriesSpec {
   readonly name: string;
@@ -338,6 +434,33 @@ export interface TimelineBarsSpec {
   readonly marks?: readonly ChartMarkSpec[];
 }
 
+export interface StackedTimelineBarsSpec {
+  readonly type: "stackedTimelineBars";
+  readonly categories: readonly string[];
+  readonly series: readonly BarSeriesSpec[];
+  readonly forecastStart?: number;
+  readonly axisLabel?: string;
+  readonly valueFmt?: string;
+  readonly yLim?: AxisLimitsSpec;
+  readonly showTotals?: boolean;
+  readonly legendLoc?: ChartLegendLoc;
+  readonly legendNcol?: number;
+  readonly marks?: readonly ChartMarkSpec[];
+}
+
+export interface GroupedBarsSpec {
+  readonly type: "groupedBars";
+  readonly categories: readonly string[];
+  readonly series: readonly BarSeriesSpec[];
+  readonly axisLabel?: string;
+  readonly valueFmt?: string;
+  readonly yLim?: AxisLimitsSpec;
+  readonly showValues?: boolean;
+  readonly legendLoc?: ChartLegendLoc;
+  readonly legendNcol?: number;
+  readonly marks?: readonly ChartMarkSpec[];
+}
+
 export interface MultiScenarioLinesSpec {
   readonly type: "multiScenarioLines";
   readonly categories: readonly string[];
@@ -353,7 +476,216 @@ export interface MultiScenarioLinesSpec {
   readonly marks?: readonly ChartMarkSpec[];
 }
 
-export type ChartSpec = TimelineBarsSpec | MultiScenarioLinesSpec;
+export interface VarianceBridgeSpec {
+  readonly type: "varianceBridge";
+  readonly steps: readonly VarianceBridgeStepSpec[];
+  readonly totalColor?: string;
+  readonly positiveColor?: string;
+  readonly negativeColor?: string;
+  readonly totalLabel?: string;
+  readonly positiveLabel?: string;
+  readonly negativeLabel?: string;
+  readonly axisLabel?: string;
+  readonly valueFmt?: string;
+  readonly yLim?: AxisLimitsSpec;
+  readonly showValues?: boolean;
+  readonly legendLoc?: ChartLegendLoc;
+  readonly legendNcol?: number;
+  readonly marks?: readonly ChartMarkSpec[];
+}
+
+export interface HorizontalBarsSpec {
+  readonly type: "horizontalBars";
+  readonly categories: readonly string[];
+  readonly values: readonly number[];
+  readonly highlightIndex?: number;
+  readonly barColor?: string;
+  readonly highlightColor?: string;
+  readonly barLabel?: string;
+  readonly highlightLabel?: string;
+  readonly axisLabel?: string;
+  readonly valueFmt?: string;
+  readonly xLim?: AxisLimitsSpec;
+  readonly showValues?: boolean;
+  readonly legendLoc?: ChartLegendLoc;
+  readonly legendNcol?: number;
+  readonly marks?: readonly ChartMarkSpec[];
+}
+
+export interface GroupedHorizontalBarsSpec {
+  readonly type: "groupedHorizontalBars";
+  readonly categories: readonly string[];
+  readonly series: readonly BarSeriesSpec[];
+  readonly axisLabel?: string;
+  readonly valueFmt?: string;
+  readonly xLim?: AxisLimitsSpec;
+  readonly showValues?: boolean;
+  readonly legendLoc?: ChartLegendLoc;
+  readonly legendNcol?: number;
+  readonly marks?: readonly ChartMarkSpec[];
+}
+
+export interface FootballFieldRangeSpec {
+  readonly label: string;
+  readonly low: number;
+  readonly high: number;
+  readonly midpoint?: number;
+  readonly color?: string;
+}
+
+export interface FootballFieldSpec {
+  readonly type: "footballField";
+  readonly ranges: readonly FootballFieldRangeSpec[];
+  readonly barColor?: string;
+  readonly midpointColor?: string;
+  readonly rangeLabel?: string;
+  readonly midpointLabel?: string;
+  readonly axisLabel?: string;
+  readonly valueFmt?: string;
+  readonly xLim?: AxisLimitsSpec;
+  readonly domainMode?: ValueDomainMode;
+  readonly showValues?: boolean;
+  readonly legendLoc?: ChartLegendLoc;
+  readonly legendNcol?: number;
+  readonly marks?: readonly ChartMarkSpec[];
+}
+
+export type XyAxis = "x" | "y";
+
+export interface XBandSpanSpec {
+  readonly type: "x";
+  readonly start: number;
+  readonly end: number;
+}
+
+export interface YBandSpanSpec {
+  readonly type: "y";
+  readonly start: number;
+  readonly end: number;
+}
+
+export type XyBandSpanSpec = XBandSpanSpec | YBandSpanSpec;
+
+export interface XyReferenceLineMarkSpec {
+  readonly type: "referenceLine";
+  readonly axis: XyAxis;
+  readonly value: number;
+  readonly label?: string;
+  readonly labelPlacement?: MarkLabelPlacement;
+  readonly color?: string;
+  readonly lineStyle?: StrokeStyle;
+}
+
+export interface XyBandMarkSpec {
+  readonly type: "band";
+  readonly span: XyBandSpanSpec;
+  readonly label?: string;
+  readonly labelPlacement?: MarkLabelPlacement;
+  readonly color?: string;
+  readonly opacity?: number;
+  readonly edgeStyle?: StrokeStyle;
+}
+
+export interface XyPointMarkerMarkSpec {
+  readonly type: "pointMarker";
+  readonly x: number;
+  readonly y: number;
+  readonly shape?: ChartMarkerShape;
+  readonly label?: string;
+  readonly labelPlacement?: MarkLabelPlacement;
+  readonly color?: string;
+}
+
+export interface XyCalloutMarkSpec {
+  readonly type: "callout";
+  readonly x: number;
+  readonly y: number;
+  readonly text: string;
+  readonly color?: string;
+}
+
+export type XyChartMarkSpec =
+  | XyReferenceLineMarkSpec
+  | XyBandMarkSpec
+  | XyPointMarkerMarkSpec
+  | XyCalloutMarkSpec;
+
+export type BubbleSizeLegendLoc = "bottom" | "top" | "none";
+
+export interface ScatterPointSpec {
+  readonly x: number;
+  readonly y: number;
+  readonly label?: string;
+}
+
+export interface ScatterSeriesSpec {
+  readonly name: string;
+  readonly points: readonly ScatterPointSpec[];
+  readonly color?: string;
+  readonly shape?: ChartMarkerShape;
+}
+
+export interface ScatterSpec {
+  readonly type: "scatter";
+  readonly series: readonly ScatterSeriesSpec[];
+  readonly xAxisLabel?: string;
+  readonly yAxisLabel?: string;
+  readonly xValueFmt?: string;
+  readonly yValueFmt?: string;
+  readonly xLim?: AxisLimitsSpec;
+  readonly yLim?: AxisLimitsSpec;
+  readonly xDomainMode?: ValueDomainMode;
+  readonly yDomainMode?: ValueDomainMode;
+  readonly legendLoc?: ChartLegendLoc;
+  readonly legendNcol?: number;
+  readonly marks?: readonly XyChartMarkSpec[];
+}
+
+export interface BubblePointSpec {
+  readonly x: number;
+  readonly y: number;
+  readonly size: number;
+  readonly label?: string;
+}
+
+export interface BubbleSeriesSpec {
+  readonly name: string;
+  readonly points: readonly BubblePointSpec[];
+  readonly color?: string;
+}
+
+export interface BubbleSpec {
+  readonly type: "bubble";
+  readonly series: readonly BubbleSeriesSpec[];
+  readonly xAxisLabel?: string;
+  readonly yAxisLabel?: string;
+  readonly xValueFmt?: string;
+  readonly yValueFmt?: string;
+  readonly xLim?: AxisLimitsSpec;
+  readonly yLim?: AxisLimitsSpec;
+  readonly xDomainMode?: ValueDomainMode;
+  readonly yDomainMode?: ValueDomainMode;
+  readonly sizeLabel?: string;
+  readonly sizeFmt?: string;
+  readonly sizeMax?: number;
+  readonly sizeLegendLoc?: BubbleSizeLegendLoc;
+  readonly fillOpacity?: number;
+  readonly legendLoc?: ChartLegendLoc;
+  readonly legendNcol?: number;
+  readonly marks?: readonly XyChartMarkSpec[];
+}
+
+export type ChartSpec =
+  | TimelineBarsSpec
+  | StackedTimelineBarsSpec
+  | GroupedBarsSpec
+  | MultiScenarioLinesSpec
+  | VarianceBridgeSpec
+  | HorizontalBarsSpec
+  | GroupedHorizontalBarsSpec
+  | FootballFieldSpec
+  | ScatterSpec
+  | BubbleSpec;
 
 export interface ChartNodeSpec {
   readonly type: "chart";
@@ -458,6 +790,9 @@ export interface ChartThemeSpec {
   readonly series: readonly string[];
   readonly actualColor: string;
   readonly forecastColor: string;
+  readonly positiveColor: string;
+  readonly negativeColor: string;
+  readonly mutedBarColor: string;
   readonly axisColor: string;
   readonly gridColor: string;
   readonly labelColor: string;

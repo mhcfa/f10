@@ -320,11 +320,14 @@ pub(crate) fn bind_table(
                 style: table.table_style.as_str().to_owned(),
             })?;
 
-    // Eagerly bind column fills once in deterministic column order.
+    // Eagerly bind column fills, colors, and text styles once in deterministic column order.
     let columns_path = table_path.field("columns");
     let mut column_widths = Vec::with_capacity(table.columns.len());
     let mut column_aligns = Vec::with_capacity(table.columns.len());
     let mut column_fills = Vec::with_capacity(table.columns.len());
+    let mut column_colors = Vec::with_capacity(table.columns.len());
+    let mut column_text_styles: Vec<Option<&BoundTextStyle>> =
+        Vec::with_capacity(table.columns.len());
     for (col_idx, col) in table.columns.iter().enumerate() {
         let col_path = columns_path.index(col_idx);
         let fill = bind_optional_fill(
@@ -333,14 +336,35 @@ pub(crate) fn bind_table(
             &theme.colors,
             col_path.field("fill"),
         )?;
+        let color = match &col.color {
+            Some(spec) => Some(resolve_color(
+                spec,
+                theme_id,
+                &theme.colors,
+                col_path.field("color"),
+            )?),
+            None => None,
+        };
+        let text_style = match &col.text_style {
+            Some(style_id) => Some(lookup_text_style(
+                theme,
+                theme_id,
+                style_id,
+                col_path.field("textStyle"),
+            )?),
+            None => None,
+        };
         column_widths.push(col.width);
         column_aligns.push(col.align);
         column_fills.push(fill);
+        column_colors.push(color);
+        column_text_styles.push(text_style);
     }
 
     let mut rows = Vec::with_capacity(table.headers.len() + table.rows.len());
 
-    // Bind header rows (`0..table.headers.len()`). `column.fill` never applies to headers.
+    // Bind header rows (`0..table.headers.len()`). `column.fill`, `column.color`, and
+    // `column.textStyle` never apply to headers.
     let headers_path = table_path.field("headers");
     let header_valign = style.header_valign.unwrap_or(style.valign);
     let header_text_style = style
@@ -378,6 +402,8 @@ pub(crate) fn bind_table(
                 cell,
                 CellBindInput {
                     column_aligns: &column_aligns,
+                    column_color: None,
+                    column_text_style: None,
                     row_default_valign: header_valign,
                     row_default_text_style: header_text_style,
                     padding: style.header_padding,
@@ -488,10 +514,21 @@ pub(crate) fn bind_table(
                 }
             };
 
+            let (column_color, column_text_style) = if cell.col_span.get() == 1 {
+                (
+                    column_colors.get(cell.col_start).copied().flatten(),
+                    column_text_styles.get(cell.col_start).copied().flatten(),
+                )
+            } else {
+                (None, None)
+            };
+
             bound_cells.push(bind_table_cell(
                 cell,
                 CellBindInput {
                     column_aligns: &column_aligns,
+                    column_color,
+                    column_text_style,
                     row_default_valign,
                     row_default_text_style,
                     padding: style.cell_padding,
@@ -520,6 +557,8 @@ pub(crate) fn bind_table(
 
 struct CellBindInput<'a> {
     column_aligns: &'a [TextAlign],
+    column_color: Option<Rgba>,
+    column_text_style: Option<&'a BoundTextStyle>,
     row_default_valign: TextAlign,
     row_default_text_style: &'a BoundTextStyle,
     padding: ValidatedEdges,
@@ -554,7 +593,9 @@ fn bind_table_cell(
             style_id,
             input.cell_path.field("textStyle"),
         )?,
-        None => input.row_default_text_style,
+        None => input
+            .column_text_style
+            .unwrap_or(input.row_default_text_style),
     };
 
     let base_color = match &cell.color {
@@ -564,7 +605,13 @@ fn bind_table_cell(
             &input.theme.colors,
             input.cell_path.field("color"),
         )?,
-        None => effective_text_style.color,
+        None => {
+            if cell.text_style.is_some() {
+                effective_text_style.color
+            } else {
+                input.column_color.unwrap_or(effective_text_style.color)
+            }
+        }
     };
 
     let base_style = run_style_from_text_style(effective_text_style, base_color);
@@ -1521,5 +1568,384 @@ mod tests {
             err.ast_path(),
             Some("themes[\"dark\\\"1\"].tableStyles[\"fin\\\\a\"].textStyle")
         );
+    }
+
+    #[test]
+    fn bind_table_column_text_style_and_color_lattices_apply_only_to_single_col_body_cells() {
+        let mut fx = build_fixture();
+
+        // Add a column-specific textStyle with distinct strongWeight, strongColor, linkColor,
+        // linkUnderline, leading, and tnum, plus a distinct cell override textStyle.
+        let col_color_rgba = rgba(12, 100, 80);
+        let strong_color_rgba = rgba(180, 20, 40);
+        let cell_style_rgba = rgba(120, 40, 160);
+        let explicit_cell_rgba = rgba(200, 90, 10);
+        fx.validated_theme
+            .colors
+            .insert(ColorId::new_unchecked("colInk".to_owned()), col_color_rgba);
+        fx.bound_theme
+            .colors
+            .insert(ColorId::new_unchecked("colInk".to_owned()), col_color_rgba);
+        fx.validated_theme.colors.insert(
+            ColorId::new_unchecked("strongRed".to_owned()),
+            strong_color_rgba,
+        );
+        fx.bound_theme.colors.insert(
+            ColorId::new_unchecked("strongRed".to_owned()),
+            strong_color_rgba,
+        );
+        fx.validated_theme.colors.insert(
+            ColorId::new_unchecked("cellStyleInk".to_owned()),
+            cell_style_rgba,
+        );
+        fx.bound_theme.colors.insert(
+            ColorId::new_unchecked("cellStyleInk".to_owned()),
+            cell_style_rgba,
+        );
+        fx.validated_theme.colors.insert(
+            ColorId::new_unchecked("explicitCell".to_owned()),
+            explicit_cell_rgba,
+        );
+        fx.bound_theme.colors.insert(
+            ColorId::new_unchecked("explicitCell".to_owned()),
+            explicit_cell_rgba,
+        );
+
+        let col_style_id = TextStyleId::new_unchecked("colStyle".to_owned());
+        fx.validated_theme.text_styles.insert(
+            col_style_id.clone(),
+            ValidatedTextStyle {
+                font_role: FontRoleId::new_unchecked("mono".to_owned()),
+                size: Pt::positive("s", 8.5).unwrap(),
+                weight: 500,
+                italic: false,
+                leading: Pt::positive("l", 11.5).unwrap(),
+                letter_spacing: Pt::ZERO,
+                color: ColorSpec::Token(ColorId::new_unchecked("accent".to_owned())),
+                strong_weight: Some(800),
+                strong_color: Some(ColorSpec::Token(ColorId::new_unchecked(
+                    "strongRed".to_owned(),
+                ))),
+                link_color: Some(ColorSpec::Token(ColorId::new_unchecked(
+                    "colInk".to_owned(),
+                ))),
+                link_underline: false,
+                tnum: true,
+            },
+        );
+        fx.bound_theme.text_styles.insert(
+            col_style_id,
+            BoundTextStyle {
+                font_stack: FontStackId::new(1),
+                size: Pt::positive("s", 8.5).unwrap(),
+                weight: 500,
+                italic: false,
+                leading: Pt::positive("l", 11.5).unwrap(),
+                letter_spacing: Pt::ZERO,
+                color: fx.bound_theme.colors["accent"],
+                strong_weight: Some(800),
+                strong_color: Some(strong_color_rgba),
+                link_color: Some(col_color_rgba),
+                link_underline: false,
+                tnum: true,
+            },
+        );
+
+        let cell_style_id = TextStyleId::new_unchecked("cellStyle".to_owned());
+        fx.validated_theme.text_styles.insert(
+            cell_style_id.clone(),
+            ValidatedTextStyle {
+                font_role: FontRoleId::new_unchecked("sans".to_owned()),
+                size: Pt::positive("s", 11.0).unwrap(),
+                weight: 600,
+                italic: true,
+                leading: Pt::positive("l", 16.0).unwrap(),
+                letter_spacing: Pt::ZERO,
+                color: ColorSpec::Token(ColorId::new_unchecked("cellStyleInk".to_owned())),
+                strong_weight: Some(900),
+                strong_color: None,
+                link_color: None,
+                link_underline: false,
+                tnum: false,
+            },
+        );
+        fx.bound_theme.text_styles.insert(
+            cell_style_id,
+            BoundTextStyle {
+                font_stack: FontStackId::new(0),
+                size: Pt::positive("s", 11.0).unwrap(),
+                weight: 600,
+                italic: true,
+                leading: Pt::positive("l", 16.0).unwrap(),
+                letter_spacing: Pt::ZERO,
+                color: cell_style_rgba,
+                strong_weight: Some(900),
+                strong_color: None,
+                link_color: None,
+                link_underline: false,
+                tnum: false,
+            },
+        );
+
+        let style_id = TableStyleId::new_unchecked("fin".to_owned());
+        let style_spec: TableStyleSpec = serde_json::from_value(json!({
+            "cellPadding": { "top": 2.0, "right": 4.0, "bottom": 2.0, "left": 4.0 },
+            "textStyle": "body",
+            "headerTextStyle": "header",
+            "sectionTextStyle": "section",
+            "subtotalTextStyle": "subtotal",
+            "totalTextStyle": "total"
+        }))
+        .unwrap();
+        let v_style = validate_table_style(
+            &style_spec,
+            &fx.theme_id,
+            &fx.validated_theme,
+            "themes[\"light\"].tableStyles[\"fin\"]",
+        )
+        .unwrap();
+        let b_style = bind_table_style(&v_style, &fx.theme_id, &fx.bound_theme, &style_id).unwrap();
+        fx.validated_theme
+            .table_styles
+            .insert(style_id.clone(), v_style);
+        fx.bound_theme.table_styles.insert(style_id, b_style);
+
+        // Columns:
+        // 0: textStyle only ("colStyle", whose color is "accent")
+        // 1: color only ("colInk")
+        // 2: both textStyle ("colStyle") and color ("colInk")
+        // 3: plain (neither)
+        let table_spec: TableSpec = serde_json::from_value(json!({
+            "tableStyle": "fin",
+            "columns": [
+                { "width": { "type": "auto" }, "textStyle": "colStyle" },
+                { "width": { "type": "auto" }, "color": "colInk" },
+                { "width": { "type": "auto" }, "color": "colInk", "textStyle": "colStyle" },
+                { "width": { "type": "auto" } }
+            ],
+            "headers": [
+                {
+                    "cells": [
+                        { "runs": [{ "type": "text", "text": "H0" }] },
+                        { "runs": [{ "type": "text", "text": "H1" }] },
+                        { "runs": [{ "type": "text", "text": "H2" }] },
+                        { "runs": [{ "type": "text", "text": "H3" }] }
+                    ]
+                }
+            ],
+            "rows": [
+                // row 0: data row inheriting column defaults (including strong & link axes)
+                {
+                    "kind": "data",
+                    "cells": [
+                        {
+                            "runs": [
+                                { "type": "text", "text": "D0 " },
+                                { "type": "strong", "runs": [{ "type": "text", "text": "B" }] },
+                                { "type": "link", "href": "https://a.example", "runs": [{ "type": "text", "text": "L" }] }
+                            ]
+                        },
+                        { "runs": [{ "type": "text", "text": "D1" }] },
+                        { "runs": [{ "type": "text", "text": "D2" }] },
+                        { "runs": [{ "type": "text", "text": "D3" }] }
+                    ]
+                },
+                // row 1: data row testing inner-entity-wins cell overrides
+                {
+                    "kind": "data",
+                    "cells": [
+                        // cell.textStyle beats column.textStyle
+                        { "textStyle": "cellStyle", "runs": [{ "type": "text", "text": "O0" }] },
+                        // cell.textStyle without cell.color beats column.color!
+                        { "textStyle": "cellStyle", "runs": [{ "type": "text", "text": "O1" }] },
+                        // cell.textStyle + cell.color: cell.color wins over all
+                        { "textStyle": "cellStyle", "color": "explicitCell", "runs": [{ "type": "text", "text": "O2" }] },
+                        // col 3 plain with explicit cell.color
+                        { "color": "explicitCell", "runs": [{ "type": "text", "text": "O3" }] }
+                    ]
+                },
+                // row 2: section row with colSpan > 1 skipping column textStyle/color, plus colSpan == 1
+                {
+                    "kind": "section",
+                    "cells": [
+                        { "colSpan": 2, "runs": [{ "type": "text", "text": "S01" }] },
+                        { "runs": [{ "type": "text", "text": "S2" }] },
+                        { "runs": [{ "type": "text", "text": "S3" }] }
+                    ]
+                },
+                // row 3: subtotal row (`column.textStyle` beats `subtotalTextStyle`; `column.color` keeps `subtotal` weight)
+                {
+                    "kind": "subtotal",
+                    "cells": [
+                        { "runs": [{ "type": "text", "text": "Sub0" }] },
+                        { "runs": [{ "type": "text", "text": "Sub1" }] },
+                        { "colSpan": 2, "runs": [{ "type": "text", "text": "Sub23" }] }
+                    ]
+                },
+                // row 4: total row (`column.textStyle` beats `totalTextStyle`; `column.color` keeps `total` weight)
+                {
+                    "kind": "total",
+                    "cells": [
+                        { "runs": [{ "type": "text", "text": "Tot0" }] },
+                        { "runs": [{ "type": "text", "text": "Tot1" }] },
+                        { "color": "explicitCell", "runs": [{ "type": "text", "text": "Tot2" }] },
+                        { "runs": [{ "type": "text", "text": "Tot3" }] }
+                    ]
+                }
+            ]
+        }))
+        .unwrap();
+
+        let (_, v_table) = validate_table(
+            &table_spec,
+            "pages[0].root",
+            &fx.theme_id,
+            &fx.validated_theme,
+            &fx.page_index_by_id,
+        )
+        .unwrap();
+        let page_ctx = PageNumberContext {
+            page_number: "1",
+            total_pages: "2",
+            pages: &fx.pages,
+        };
+        let bound = bind_table(
+            &v_table,
+            &fx.theme_id,
+            &fx.bound_theme,
+            PathNode::Root("pages[0].root"),
+            &page_ctx,
+        )
+        .unwrap();
+
+        let ink = fx.bound_theme.colors["ink"];
+        let white = fx.bound_theme.colors["white"];
+        let header_color = fx.bound_theme.colors["header"];
+        let accent = fx.bound_theme.colors["accent"];
+
+        // Headers ignore both `column.textStyle` and `column.color`.
+        for h_cell in &bound.rows[0].cells {
+            assert_eq!(h_cell.base_style.font_stack, FontStackId::new(0));
+            assert_eq!(h_cell.base_style.weight, 700);
+            assert_eq!(h_cell.base_style.color, white);
+            assert_eq!(h_cell.leading, Pt::positive("l", 12.0).unwrap());
+        }
+
+        // Data row 0 (bound.rows[1]):
+        let d0 = &bound.rows[1].cells[0];
+        assert_eq!(d0.base_style.font_stack, FontStackId::new(1));
+        assert_eq!(d0.base_style.size, Pt::positive("s", 8.5).unwrap());
+        assert_eq!(d0.base_style.weight, 500);
+        assert_eq!(d0.base_style.color, accent);
+        assert!(d0.base_style.tnum);
+        assert_eq!(d0.leading, Pt::positive("l", 11.5).unwrap());
+        // Inherited `strongWeight`, `strongColor`, `linkColor`, `linkUnderline` from `colStyle`:
+        assert_eq!(d0.runs[1].style.weight, 800);
+        assert_eq!(d0.runs[1].style.color, strong_color_rgba);
+        assert_eq!(d0.runs[2].style.color, col_color_rgba);
+        assert!(!d0.runs[2].style.underline);
+
+        let d1 = &bound.rows[1].cells[1];
+        assert_eq!(d1.base_style.font_stack, FontStackId::new(0));
+        assert_eq!(d1.base_style.weight, 400);
+        assert_eq!(d1.base_style.color, col_color_rgba);
+        assert!(!d1.base_style.tnum);
+
+        // Col 2 has both `column.color` and `column.textStyle`: `column.color` beats `column.textStyle.color`.
+        let d2 = &bound.rows[1].cells[2];
+        assert_eq!(d2.base_style.font_stack, FontStackId::new(1));
+        assert_eq!(d2.base_style.weight, 500);
+        assert_eq!(d2.base_style.color, col_color_rgba);
+        assert!(d2.base_style.tnum);
+        assert_eq!(d2.leading, Pt::positive("l", 11.5).unwrap());
+
+        let d3 = &bound.rows[1].cells[3];
+        assert_eq!(d3.base_style.color, ink);
+        assert_eq!(d3.base_style.weight, 400);
+
+        // Data row 1 (bound.rows[2]): inner-entity-wins cell overrides.
+        let o0 = &bound.rows[2].cells[0];
+        assert_eq!(o0.base_style.font_stack, FontStackId::new(0));
+        assert_eq!(o0.base_style.color, cell_style_rgba);
+        assert_eq!(o0.leading, Pt::positive("l", 16.0).unwrap());
+
+        // Crucial inner-entity-wins assertion: explicit `cell.textStyle` (no `cell.color`) beats `column.color`.
+        let o1 = &bound.rows[2].cells[1];
+        assert_eq!(o1.base_style.color, cell_style_rgba);
+        assert_eq!(o1.base_style.weight, 600);
+        assert!(o1.base_style.italic);
+
+        // Explicit `cell.color` beats `cell.textStyle.color`, `column.color`, and `column.textStyle.color`.
+        let o2 = &bound.rows[2].cells[2];
+        assert_eq!(o2.base_style.color, explicit_cell_rgba);
+        assert_eq!(o2.base_style.weight, 600);
+
+        let o3 = &bound.rows[2].cells[3];
+        assert_eq!(o3.base_style.color, explicit_cell_rgba);
+
+        // Section row (bound.rows[3]): colSpan=2 skips col 0 `textStyle` & col 1 `color`; col 2 single applies.
+        let s01 = &bound.rows[3].cells[0];
+        assert_eq!(s01.base_style.font_stack, FontStackId::new(0));
+        assert_eq!(s01.base_style.weight, 600);
+        assert_eq!(s01.base_style.color, header_color);
+        let s2 = &bound.rows[3].cells[1];
+        assert_eq!(s2.base_style.font_stack, FontStackId::new(1));
+        assert_eq!(s2.base_style.color, col_color_rgba);
+
+        // Subtotal row (bound.rows[4]):
+        let sub0 = &bound.rows[4].cells[0];
+        assert_eq!(sub0.base_style.weight, 500); // `column.textStyle` overrides `subtotalTextStyle`
+        assert_eq!(sub0.base_style.color, accent);
+        let sub1 = &bound.rows[4].cells[1];
+        assert_eq!(sub1.base_style.weight, 600); // keeps `subtotalTextStyle` weight
+        assert_eq!(sub1.base_style.color, col_color_rgba); // `column.color` overrides `subtotalTextStyle.color`
+        let sub23 = &bound.rows[4].cells[2];
+        assert_eq!(sub23.base_style.weight, 600); // `colSpan=2` skips `column.textStyle` & `column.color`
+        assert_eq!(sub23.base_style.color, ink);
+
+        // Total row (bound.rows[5]):
+        let tot0 = &bound.rows[5].cells[0];
+        assert_eq!(tot0.base_style.weight, 500);
+        assert_eq!(tot0.base_style.color, accent);
+        let tot1 = &bound.rows[5].cells[1];
+        assert_eq!(tot1.base_style.weight, 700);
+        assert_eq!(tot1.base_style.color, col_color_rgba);
+        let tot2 = &bound.rows[5].cells[2];
+        assert_eq!(tot2.base_style.weight, 500); // inherits `colStyle` typography
+        assert_eq!(tot2.base_style.color, explicit_cell_rgba); // `cell.color` beats `column.color`
+        let tot3 = &bound.rows[5].cells[3];
+        assert_eq!(tot3.base_style.weight, 700);
+        assert_eq!(tot3.base_style.color, ink);
+
+        // Defensive Pass 2 eager binding failures even on header-only tables.
+        let mut bad_col_color = v_table.clone();
+        bad_col_color.rows.clear();
+        bad_col_color.columns[1].color = Some(ColorSpec::Token(ColorId::new_unchecked(
+            "ghostColor".to_owned(),
+        )));
+        let err = bind_table(
+            &bad_col_color,
+            &fx.theme_id,
+            &fx.bound_theme,
+            PathNode::Root("pages[0].root"),
+            &page_ctx,
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::UnknownColorToken);
+        assert_eq!(err.ast_path(), Some("pages[0].root.columns[1].color"));
+
+        let mut bad_col_style = v_table;
+        bad_col_style.rows.clear();
+        bad_col_style.columns[0].text_style = Some(TextStyleId::new_unchecked("ghost".to_owned()));
+        let err = bind_table(
+            &bad_col_style,
+            &fx.theme_id,
+            &fx.bound_theme,
+            PathNode::Root("pages[0].root"),
+            &page_ctx,
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::UnknownTextStyle);
+        assert_eq!(err.ast_path(), Some("pages[0].root.columns[0].textStyle"));
     }
 }

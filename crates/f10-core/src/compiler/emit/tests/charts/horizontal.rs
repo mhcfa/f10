@@ -1,0 +1,401 @@
+use super::*;
+
+#[test]
+fn c03_scenario_9_horizontal_bars_pdf_debug_cjk_and_determinism() {
+    use crate::{MarkdownOptions, MarkdownView};
+
+    let mut fonts = default_latin_fonts();
+    fonts.register(build_synthetic_cjk_font()).unwrap();
+    let images = ImageAssets::new();
+
+    let spec = json!({
+        "metadata": { "title": "C03 Horizontal Bars" },
+        "defaultPageSize": { "width": 520.0, "height": 300.0 },
+        "themes": s20_chart_themes(true),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "light-hb",
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+                    "child": {
+                        "type": "chart",
+                        "label": "hb-light",
+                        "spec": {
+                            "type": "horizontalBars",
+                            "categories": ["Alpha", "Beta", "Gamma"],
+                            "values": [-20.0, 85.0, 45.0],
+                            "highlightIndex": 1,
+                            "barLabel": "Peers",
+                            "highlightLabel": "Focus",
+                            "axisLabel": "Growth ($M)",
+                            "valueFmt": "${:,.0f}M",
+                            "marks": [
+                                { "type": "referenceLine", "value": 50.0, "label": "Target", "lineStyle": "dashed" },
+                                { "type": "callout", "categoryIndex": 2, "value": 45.0, "text": "Note" }
+                            ]
+                        }
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "dark-cjk-ghb",
+                "theme": "dark",
+                "root": {
+                    "type": "box",
+                    "fill": { "type": "solid", "color": "bg" },
+                    "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+                    "child": {
+                        "type": "chart",
+                        "label": "ghb-dark-cjk",
+                        "spec": {
+                            "type": "groupedHorizontalBars",
+                            "categories": ["中文", "测试"],
+                            "series": [
+                                { "name": "FY25", "values": [30.0, 55.0] },
+                                { "name": "FY26", "values": [48.0, 92.0] }
+                            ],
+                            "valueFmt": "{:.0f}",
+                            "xLim": { "min": 0.0, "max": 80.0 }
+                        }
+                    }
+                }
+            }
+        ]
+    });
+
+    let raw = serde_json::to_string(&spec).unwrap();
+    let compiled_a = compile(&raw, &fonts, &images).unwrap();
+    let compiled_b = compile(&raw, &fonts, &images).unwrap();
+    assert!(
+        compiled_a.diagnostics().is_empty(),
+        "unexpected diagnostics: {:?}",
+        compiled_a.diagnostics()
+    );
+
+    let md = compiled_a
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+    assert!(md.contains("| horizontalBars | plotBox: "));
+    assert!(md.contains("| groupedHorizontalBars | plotBox: ") && md.contains("| clipped"));
+
+    let pdf_a = compiled_a.emit_pdf().unwrap();
+    let pdf_b = compiled_b.emit_pdf().unwrap();
+    assert_eq!(pdf_a, pdf_b, "emit_pdf() must be bit-for-bit identical");
+    assert!(pdf_a.starts_with(b"%PDF-1.7"));
+
+    let debug_a = compiled_a
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    let debug_b = compiled_b
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    assert_eq!(
+        debug_a, debug_b,
+        "emit_debug_pdf() must be bit-for-bit identical"
+    );
+    assert!(debug_a.starts_with(b"%PDF-1.7"));
+
+    let parsed = ParsedPdf::parse(&pdf_a);
+    let pages = parsed.page_ids();
+    assert_eq!(pages.len(), 2);
+    let p0_text = parsed.extract_page_text(pages[0]);
+    for expected in [
+        "Alpha", "Beta", "Gamma", "-$20M", "$85M", "$45M", "Focus", "Peers", "Target", "Note",
+    ] {
+        assert!(
+            p0_text.contains(expected),
+            "missing `{expected}` on page 1: {p0_text:?}"
+        );
+    }
+    let p1_text = parsed.extract_page_text(pages[1]);
+    for expected in ["中文", "测试", "FY25", "FY26", "92"] {
+        assert!(
+            p1_text.contains(expected),
+            "missing `{expected}` on page 2: {p1_text:?}"
+        );
+    }
+
+    // Debug PDF includes teal (#0D9488) dashed plotBox overlay rect on BOTH pasteboard pages
+    // (page 2 has no dashed chart mark, preventing false positives from referenceLine strokes).
+    let parsed_dbg = ParsedPdf::parse(&debug_a);
+    let dbg_pages = parsed_dbg.page_ids();
+    assert_eq!(dbg_pages.len(), 2);
+    let (tr, tg, tb) = (13.0_f32 / 255.0, 148.0_f32 / 255.0, 136.0_f32 / 255.0);
+    for (idx, &page_id) in dbg_pages.iter().enumerate() {
+        let tokens = tokenize_content_stream(parsed_dbg.page_content_stream(page_id).as_bytes());
+        let mut teal_active = false;
+        let mut dashed_active = false;
+        let mut pt_count = 0_usize;
+        let mut found_teal_dashed_rect = false;
+        let mut operands: Vec<StreamToken> = Vec::new();
+        for tok in tokens {
+            match tok {
+                StreamToken::Op(op) => {
+                    match op.as_str() {
+                        "RG" if operands.len() >= 3 => {
+                            let b = operands.len() - 3;
+                            if let (
+                                StreamToken::Number(r),
+                                StreamToken::Number(g),
+                                StreamToken::Number(bl),
+                            ) = (&operands[b], &operands[b + 1], &operands[b + 2])
+                            {
+                                teal_active = (*r - tr).abs() < 0.005
+                                    && (*g - tg).abs() < 0.005
+                                    && (*bl - tb).abs() < 0.005;
+                            }
+                        }
+                        "d" if operands.len() >= 2 => {
+                            let has_open_close = operands
+                                .iter()
+                                .any(|t| matches!(t, StreamToken::ArrayStart));
+                            let num_count = operands
+                                .iter()
+                                .filter(|t| matches!(t, StreamToken::Number(_)))
+                                .count();
+                            dashed_active = has_open_close && num_count >= 2;
+                        }
+                        "m" | "l" => pt_count += 1,
+                        "S" | "s" => {
+                            if teal_active && dashed_active && pt_count >= 4 {
+                                found_teal_dashed_rect = true;
+                            }
+                            pt_count = 0;
+                        }
+                        "f" | "f*" | "n" | "B" | "B*" | "q" => pt_count = 0,
+                        "Q" => {
+                            teal_active = false;
+                            dashed_active = false;
+                            pt_count = 0;
+                        }
+                        _ => {}
+                    }
+                    operands.clear();
+                }
+                other => operands.push(other),
+            }
+        }
+        assert!(
+            found_teal_dashed_rect,
+            "expected teal (#0D9488) dashed plotBox overlay rect on debug PDF page {}",
+            idx + 1
+        );
+    }
+}
+
+#[test]
+fn c04_scenario_8_football_field_pdf_debug_cjk_and_determinism() {
+    use crate::{MarkdownOptions, MarkdownView};
+
+    let mut fonts = default_latin_fonts();
+    fonts.register(build_synthetic_cjk_font()).unwrap();
+    let images = ImageAssets::new();
+
+    let spec = json!({
+        "metadata": { "title": "C04 Football Field" },
+        "defaultPageSize": { "width": 520.0, "height": 300.0 },
+        "themes": s20_chart_themes(true),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "light-ff",
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 20.0, "right": 16.0, "bottom": 12.0, "left": 24.0 },
+                    "child": {
+                        "type": "chart",
+                        "label": "ff-light",
+                        "spec": {
+                            "type": "footballField",
+                            "ranges": [
+                                { "label": "DCF", "low": 110.0, "high": 165.0, "midpoint": 138.0, "color": "#00356b" },
+                                { "label": "Comps", "low": 100.0, "high": 145.0, "midpoint": 122.0, "color": "#9dc3e6" },
+                                { "label": "Spot", "low": 128.0, "high": 128.0 }
+                            ],
+                            "rangeLabel": "Valuation Range",
+                            "midpointLabel": "Midpoint",
+                            "axisLabel": "Share Price ($)",
+                            "valueFmt": "${:.0f}",
+                            "marks": [
+                                { "type": "referenceLine", "value": 108.0, "label": "Current" }
+                            ]
+                        }
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "dark-cjk-ff",
+                "theme": "dark",
+                "root": {
+                    "type": "box",
+                    "fill": { "type": "solid", "color": "bg" },
+                    "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+                    "child": {
+                        "type": "chart",
+                        "label": "ff-dark-cjk",
+                        "spec": {
+                            "type": "footballField",
+                            "ranges": [
+                                { "label": "中文", "low": 80.0, "high": 160.0, "midpoint": 120.0, "color": "#6ba8e5" },
+                                { "label": "测试", "low": 95.0, "high": 190.0, "color": "#404040" }
+                            ],
+                            "rangeLabel": "中文",
+                            "midpointLabel": "测试",
+                            "valueFmt": "{:.0f}",
+                            "xLim": { "min": 90.0, "max": 170.0 }
+                        }
+                    }
+                }
+            }
+        ]
+    });
+
+    let raw = serde_json::to_string(&spec).unwrap();
+    let compiled_a = compile(&raw, &fonts, &images).unwrap();
+    let compiled_b = compile(&raw, &fonts, &images).unwrap();
+    assert!(
+        compiled_a.diagnostics().is_empty(),
+        "unexpected diagnostics: {:?}",
+        compiled_a.diagnostics()
+    );
+
+    let md = compiled_a
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+    assert!(md.contains("| footballField | plotBox: "));
+    assert!(md.contains("| clipped"));
+
+    let pdf_a = compiled_a.emit_pdf().unwrap();
+    let pdf_b = compiled_b.emit_pdf().unwrap();
+    assert_eq!(pdf_a, pdf_b, "emit_pdf() must be byte-identical");
+    assert!(pdf_a.starts_with(b"%PDF-1.7"));
+
+    let parsed = ParsedPdf::parse(&pdf_a);
+    let pages = parsed.page_ids();
+    assert_eq!(pages.len(), 2);
+    let p0_text = parsed.extract_page_text(pages[0]);
+    for expected in [
+        "DCF",
+        "Comps",
+        "Spot",
+        "$110",
+        "$165",
+        "$128",
+        "Valuation Range",
+        "Midpoint",
+        "Current",
+    ] {
+        assert!(
+            p0_text.contains(expected),
+            "missing `{expected}` on page 1: {p0_text:?}"
+        );
+    }
+    let p1_text = parsed.extract_page_text(pages[1]);
+    for expected in ["中文", "测试", "80", "190"] {
+        assert!(
+            p1_text.contains(expected),
+            "missing `{expected}` on page 2: {p1_text:?}"
+        );
+    }
+
+    // Verify debug PDF determinism and exact translated teal (#0D9488) dashed plotBox overlay on page 1.
+    let validated = ingest_json(&raw).unwrap();
+    let bound = bind_document(&validated, &fonts, &images).unwrap();
+    let laid_out = layout_document(&bound, &fonts).unwrap();
+    let chart_node = laid_out.layout.node(NodeId::new(1)).unwrap();
+    let LaidOutNodeKind::Chart(ref chart_scene) = chart_node.kind else {
+        panic!("expected LaidOutNodeKind::Chart at node 1");
+    };
+    let expected_px = chart_node.rect.x().get() + chart_scene.plot_box.x().get();
+    let expected_py = chart_node.rect.y().get() + chart_scene.plot_box.y().get();
+    let expected_pw = chart_scene.plot_box.width().get();
+    let expected_ph = chart_scene.plot_box.height().get();
+    assert!(expected_px > 24.0 && expected_py > 20.0);
+
+    let dbg_a = compiled_a
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    let dbg_b = compiled_b
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    assert_eq!(dbg_a, dbg_b, "emit_debug_pdf() must be byte-identical");
+
+    let parsed_dbg = ParsedPdf::parse(&dbg_a);
+    let dbg_pages = parsed_dbg.page_ids();
+    assert_eq!(dbg_pages.len(), 2);
+    let (tr, tg, tb) = (13.0_f32 / 255.0, 148.0_f32 / 255.0, 136.0_f32 / 255.0);
+    let tokens = tokenize_content_stream(parsed_dbg.page_content_stream(dbg_pages[0]).as_bytes());
+    let mut teal_active = false;
+    let mut path_pts: Vec<(f32, f32)> = Vec::new();
+    let mut found_translated_plot_box = false;
+    let mut operands: Vec<StreamToken> = Vec::new();
+    for tok in tokens {
+        match tok {
+            StreamToken::Op(op) => {
+                match op.as_str() {
+                    "RG" if operands.len() >= 3 => {
+                        let b = operands.len() - 3;
+                        if let (
+                            StreamToken::Number(r),
+                            StreamToken::Number(g),
+                            StreamToken::Number(bl),
+                        ) = (&operands[b], &operands[b + 1], &operands[b + 2])
+                        {
+                            teal_active = (*r - tr).abs() < 0.005
+                                && (*g - tg).abs() < 0.005
+                                && (*bl - tb).abs() < 0.005;
+                        }
+                    }
+                    "m" | "l" if operands.len() >= 2 => {
+                        let b = operands.len() - 2;
+                        if let (StreamToken::Number(x), StreamToken::Number(y)) =
+                            (&operands[b], &operands[b + 1])
+                        {
+                            path_pts.push((*x, *y));
+                        }
+                    }
+                    "S" | "s" => {
+                        if teal_active && path_pts.len() >= 4 {
+                            let min_x = path_pts.iter().map(|p| p.0).fold(f32::INFINITY, f32::min);
+                            let min_y = path_pts.iter().map(|p| p.1).fold(f32::INFINITY, f32::min);
+                            let max_x = path_pts
+                                .iter()
+                                .map(|p| p.0)
+                                .fold(f32::NEG_INFINITY, f32::max);
+                            let max_y = path_pts
+                                .iter()
+                                .map(|p| p.1)
+                                .fold(f32::NEG_INFINITY, f32::max);
+                            if (min_x - expected_px).abs() < 0.1
+                                && (min_y - expected_py).abs() < 0.1
+                                && ((max_x - min_x) - expected_pw).abs() < 0.1
+                                && ((max_y - min_y) - expected_ph).abs() < 0.1
+                            {
+                                found_translated_plot_box = true;
+                            }
+                        }
+                        path_pts.clear();
+                    }
+                    "f" | "f*" | "n" | "B" | "B*" | "q" => path_pts.clear(),
+                    "Q" => {
+                        teal_active = false;
+                        path_pts.clear();
+                    }
+                    _ => {}
+                }
+                operands.clear();
+            }
+            other => operands.push(other),
+        }
+    }
+    assert!(
+        found_translated_plot_box,
+        "expected teal (#0D9488) translated plotBox rect ({expected_px}, {expected_py}, {expected_pw}x{expected_ph})"
+    );
+}

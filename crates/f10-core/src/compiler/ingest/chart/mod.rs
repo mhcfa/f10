@@ -1,0 +1,534 @@
+//! Pass 1 validation and lowering for `ChartThemeSpec` and `ChartNodeSpec`.
+
+mod common;
+mod horizontal;
+mod marks;
+mod theme;
+mod vertical;
+mod xy;
+
+use std::num::NonZeroUsize;
+
+use self::horizontal::{
+    validate_football_field, validate_grouped_horizontal_bars, validate_horizontal_bars,
+};
+pub(super) use self::theme::validate_chart_theme;
+use self::vertical::{
+    validate_grouped_bars, validate_multi_scenario_lines, validate_stacked_timeline_bars,
+    validate_timeline_bars, validate_variance_bridge,
+};
+use self::xy::{validate_bubble, validate_scatter};
+use crate::charts::{ChartCompactThresholds, ChartMinPlotSize, ChartTypography, ValueDomainMode};
+use crate::compiler::ingest::validate::{ActiveTheme, validate_optional_label};
+use crate::error::F10Error;
+use crate::format::ValueFormatSpec;
+use crate::spec::{
+    BridgeStepKind, BubbleSizeLegendLoc, ChartLegendLoc, ChartMarkerShape, ChartNodeSpec,
+    ChartSpec, ColorSpec, EndLabelMode, FontRoleId, MarkLabelPlacement, SeriesMarker, StrokeStyle,
+    XyAxis,
+};
+
+/// Validated Pass 1 chart theme (`ThemeSpec.chart`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ValidatedChartTheme {
+    pub font_role: FontRoleId,
+    pub series: Vec<ColorSpec>,
+    pub actual_color: ColorSpec,
+    pub forecast_color: ColorSpec,
+    pub positive_color: ColorSpec,
+    pub negative_color: ColorSpec,
+    pub muted_bar_color: ColorSpec,
+    pub axis_color: ColorSpec,
+    pub grid_color: ColorSpec,
+    pub label_color: ColorSpec,
+    pub muted_label_color: ColorSpec,
+    pub forecast_zone_fill: ColorSpec,
+    pub legend_card_fill: ColorSpec,
+    pub legend_card_border: ColorSpec,
+    pub callout_fill: ColorSpec,
+    pub reference_line_color: ColorSpec,
+    pub marker_halo_color: ColorSpec,
+    pub compact_thresholds: ChartCompactThresholds,
+    pub min_plot_size: ChartMinPlotSize,
+    pub typography: ChartTypography,
+}
+
+/// Validated Pass 1 value-axis reference-line overlay mark (horizontal on vertical charts,
+/// vertical on horizontal charts).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedReferenceLineMark {
+    pub value: f64,
+    pub label: Option<String>,
+    pub label_placement: Option<MarkLabelPlacement>,
+    pub color: Option<ColorSpec>,
+    pub line_style: Option<StrokeStyle>,
+}
+
+/// Validated Pass 1 span covered by a `band` overlay mark.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum ValidatedBandSpan {
+    Value {
+        start: f64,
+        end: f64,
+    },
+    Category {
+        start_index: usize,
+        end_index: usize,
+    },
+}
+
+/// Validated Pass 1 shaded `band` overlay mark.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedBandMark {
+    pub span: ValidatedBandSpan,
+    pub label: Option<String>,
+    pub label_placement: Option<MarkLabelPlacement>,
+    pub color: Option<ColorSpec>,
+    pub opacity: Option<f32>,
+    pub edge_style: Option<StrokeStyle>,
+}
+
+/// Validated Pass 1 standalone `pointMarker` overlay mark.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedPointMarkerMark {
+    pub category_index: usize,
+    pub value: f64,
+    pub shape: Option<ChartMarkerShape>,
+    pub label: Option<String>,
+    pub label_placement: Option<MarkLabelPlacement>,
+    pub color: Option<ColorSpec>,
+}
+
+/// Validated Pass 1 targeted point callout overlay mark.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedCalloutMark {
+    pub category_index: usize,
+    pub value: f64,
+    pub text: String,
+    pub color: Option<ColorSpec>,
+}
+
+/// Validated Pass 1 stepped `growthArrow` overlay mark.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedGrowthArrowMark {
+    pub start_index: usize,
+    pub end_index: usize,
+    pub start_series_index: Option<usize>,
+    pub end_series_index: Option<usize>,
+    pub start_value: f64,
+    pub end_value: f64,
+    pub label: String,
+    pub color: Option<ColorSpec>,
+}
+
+/// Validated Pass 1 axis binding for a `lineOverlay` mark.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ValidatedLineOverlayAxis {
+    Primary,
+    Secondary {
+        axis_label: Option<String>,
+        value_fmt: Option<ValueFormatSpec>,
+        y_lim: Option<(f64, f64)>,
+        domain_mode: Option<ValueDomainMode>,
+    },
+}
+
+/// Validated Pass 1 sparse `lineOverlay` mark.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedLineOverlayMark {
+    pub values: Vec<Option<f64>>,
+    pub axis: ValidatedLineOverlayAxis,
+    pub label: Option<String>,
+    pub color: Option<ColorSpec>,
+    pub line_style: Option<StrokeStyle>,
+    pub marker: SeriesMarker,
+    pub show_values: bool,
+}
+
+/// Validated Pass 1 Cartesian overlay mark.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ValidatedChartMark {
+    ReferenceLine(ValidatedReferenceLineMark),
+    Band(ValidatedBandMark),
+    PointMarker(ValidatedPointMarkerMark),
+    Callout(ValidatedCalloutMark),
+    GrowthArrow(ValidatedGrowthArrowMark),
+    LineOverlay(ValidatedLineOverlayMark),
+}
+
+/// Validated Pass 1 dense bar series inside `ValidatedStackedTimelineBars`, `ValidatedGroupedBars`,
+/// and `ValidatedGroupedHorizontalBars`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedBarSeries {
+    pub name: String,
+    pub values: Vec<f64>,
+    pub color: Option<ColorSpec>,
+}
+
+/// Validated Pass 1 sparse line series inside `ValidatedMultiScenarioLines`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedLineSeries {
+    pub name: String,
+    pub values: Vec<Option<f64>>,
+    pub color: Option<ColorSpec>,
+    pub line_style: Option<StrokeStyle>,
+    pub marker: SeriesMarker,
+}
+
+/// Validated Pass 1 `timelineBars` preset specification.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedTimelineBars {
+    pub categories: Vec<String>,
+    pub values: Vec<f64>,
+    pub forecast_start: Option<usize>,
+    pub actual_color: Option<ColorSpec>,
+    pub forecast_color: Option<ColorSpec>,
+    pub actual_label: Option<String>,
+    pub forecast_label: Option<String>,
+    pub axis_label: Option<String>,
+    pub value_fmt: Option<ValueFormatSpec>,
+    pub y_lim: Option<(f64, f64)>,
+    pub show_values: bool,
+    pub legend_loc: Option<ChartLegendLoc>,
+    pub legend_ncol: Option<NonZeroUsize>,
+    pub marks: Vec<ValidatedChartMark>,
+}
+
+/// Validated Pass 1 `stackedTimelineBars` preset specification.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedStackedTimelineBars {
+    pub categories: Vec<String>,
+    pub series: Vec<ValidatedBarSeries>,
+    pub forecast_start: Option<usize>,
+    pub axis_label: Option<String>,
+    pub value_fmt: Option<ValueFormatSpec>,
+    pub y_lim: Option<(f64, f64)>,
+    pub show_totals: bool,
+    pub legend_loc: Option<ChartLegendLoc>,
+    pub legend_ncol: Option<NonZeroUsize>,
+    pub marks: Vec<ValidatedChartMark>,
+}
+
+/// Validated Pass 1 `groupedBars` preset specification.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedGroupedBars {
+    pub categories: Vec<String>,
+    pub series: Vec<ValidatedBarSeries>,
+    pub axis_label: Option<String>,
+    pub value_fmt: Option<ValueFormatSpec>,
+    pub y_lim: Option<(f64, f64)>,
+    pub show_values: bool,
+    pub legend_loc: Option<ChartLegendLoc>,
+    pub legend_ncol: Option<NonZeroUsize>,
+    pub marks: Vec<ValidatedChartMark>,
+}
+
+/// Validated Pass 1 `multiScenarioLines` preset specification.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedMultiScenarioLines {
+    pub categories: Vec<String>,
+    pub series: Vec<ValidatedLineSeries>,
+    pub forecast_start: Option<usize>,
+    pub axis_label: Option<String>,
+    pub value_fmt: Option<ValueFormatSpec>,
+    pub y_lim: Option<(f64, f64)>,
+    pub domain_mode: Option<ValueDomainMode>,
+    pub end_labels: EndLabelMode,
+    pub legend_loc: Option<ChartLegendLoc>,
+    pub legend_ncol: Option<NonZeroUsize>,
+    pub marks: Vec<ValidatedChartMark>,
+}
+
+/// Validated Pass 1 step inside `ValidatedVarianceBridge`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedVarianceBridgeStep {
+    pub label: String,
+    pub kind: BridgeStepKind,
+    pub value: f64,
+}
+
+/// Validated Pass 1 `varianceBridge` preset specification.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedVarianceBridge {
+    pub steps: Vec<ValidatedVarianceBridgeStep>,
+    pub total_color: Option<ColorSpec>,
+    pub positive_color: Option<ColorSpec>,
+    pub negative_color: Option<ColorSpec>,
+    pub total_label: Option<String>,
+    pub positive_label: Option<String>,
+    pub negative_label: Option<String>,
+    pub axis_label: Option<String>,
+    pub value_fmt: Option<ValueFormatSpec>,
+    pub y_lim: Option<(f64, f64)>,
+    pub show_values: bool,
+    pub legend_loc: Option<ChartLegendLoc>,
+    pub legend_ncol: Option<NonZeroUsize>,
+    pub marks: Vec<ValidatedChartMark>,
+}
+
+/// Validated Pass 1 `horizontalBars` preset specification.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedHorizontalBars {
+    pub categories: Vec<String>,
+    pub values: Vec<f64>,
+    pub highlight_index: Option<usize>,
+    pub bar_color: Option<ColorSpec>,
+    pub highlight_color: Option<ColorSpec>,
+    pub bar_label: Option<String>,
+    pub highlight_label: Option<String>,
+    pub axis_label: Option<String>,
+    pub value_fmt: Option<ValueFormatSpec>,
+    pub x_lim: Option<(f64, f64)>,
+    pub show_values: bool,
+    pub legend_loc: Option<ChartLegendLoc>,
+    pub legend_ncol: Option<NonZeroUsize>,
+    pub marks: Vec<ValidatedChartMark>,
+}
+
+/// Validated Pass 1 `groupedHorizontalBars` preset specification.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedGroupedHorizontalBars {
+    pub categories: Vec<String>,
+    pub series: Vec<ValidatedBarSeries>,
+    pub axis_label: Option<String>,
+    pub value_fmt: Option<ValueFormatSpec>,
+    pub x_lim: Option<(f64, f64)>,
+    pub show_values: bool,
+    pub legend_loc: Option<ChartLegendLoc>,
+    pub legend_ncol: Option<NonZeroUsize>,
+    pub marks: Vec<ValidatedChartMark>,
+}
+
+/// Validated Pass 1 range row inside `ValidatedFootballField`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedFootballFieldRange {
+    pub label: String,
+    pub low: f64,
+    pub high: f64,
+    pub midpoint: Option<f64>,
+    pub color: Option<ColorSpec>,
+}
+
+/// Validated Pass 1 `footballField` preset specification.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedFootballField {
+    pub ranges: Vec<ValidatedFootballFieldRange>,
+    pub bar_color: Option<ColorSpec>,
+    pub midpoint_color: Option<ColorSpec>,
+    pub range_label: Option<String>,
+    pub midpoint_label: Option<String>,
+    pub axis_label: Option<String>,
+    pub value_fmt: Option<ValueFormatSpec>,
+    pub x_lim: Option<(f64, f64)>,
+    pub domain_mode: Option<ValueDomainMode>,
+    pub show_values: bool,
+    pub legend_loc: Option<ChartLegendLoc>,
+    pub legend_ncol: Option<NonZeroUsize>,
+    pub marks: Vec<ValidatedChartMark>,
+}
+
+/// Validated Pass 1 span covered by an XY `band` overlay mark.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum ValidatedXyBandSpan {
+    X { start: f64, end: f64 },
+    Y { start: f64, end: f64 },
+}
+
+/// Validated Pass 1 numeric-axis XY `referenceLine` overlay mark.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedXyReferenceLineMark {
+    pub axis: XyAxis,
+    pub value: f64,
+    pub label: Option<String>,
+    pub label_placement: Option<MarkLabelPlacement>,
+    pub color: Option<ColorSpec>,
+    pub line_style: Option<StrokeStyle>,
+}
+
+/// Validated Pass 1 shaded XY `band` overlay mark.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedXyBandMark {
+    pub span: ValidatedXyBandSpan,
+    pub label: Option<String>,
+    pub label_placement: Option<MarkLabelPlacement>,
+    pub color: Option<ColorSpec>,
+    pub opacity: Option<f32>,
+    pub edge_style: Option<StrokeStyle>,
+}
+
+/// Validated Pass 1 XY `pointMarker` overlay mark.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedXyPointMarkerMark {
+    pub x: f64,
+    pub y: f64,
+    pub shape: Option<ChartMarkerShape>,
+    pub label: Option<String>,
+    pub label_placement: Option<MarkLabelPlacement>,
+    pub color: Option<ColorSpec>,
+}
+
+/// Validated Pass 1 XY `callout` overlay mark.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedXyCalloutMark {
+    pub x: f64,
+    pub y: f64,
+    pub text: String,
+    pub color: Option<ColorSpec>,
+}
+
+/// Validated Pass 1 dual-linear XY overlay mark union.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ValidatedXyChartMark {
+    ReferenceLine(ValidatedXyReferenceLineMark),
+    Band(ValidatedXyBandMark),
+    PointMarker(ValidatedXyPointMarkerMark),
+    Callout(ValidatedXyCalloutMark),
+}
+
+/// Validated Pass 1 `(x, y)` datum inside `ValidatedScatterSeries`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedScatterPoint {
+    pub x: f64,
+    pub y: f64,
+    pub label: Option<String>,
+}
+
+/// Validated Pass 1 series inside `ValidatedScatter`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedScatterSeries {
+    pub name: String,
+    pub points: Vec<ValidatedScatterPoint>,
+    pub color: Option<ColorSpec>,
+    pub shape: Option<ChartMarkerShape>,
+}
+
+/// Validated Pass 1 `scatter` preset specification.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedScatter {
+    pub series: Vec<ValidatedScatterSeries>,
+    pub x_axis_label: Option<String>,
+    pub y_axis_label: Option<String>,
+    pub x_value_fmt: Option<ValueFormatSpec>,
+    pub y_value_fmt: Option<ValueFormatSpec>,
+    pub x_lim: Option<(f64, f64)>,
+    pub y_lim: Option<(f64, f64)>,
+    pub x_domain_mode: Option<ValueDomainMode>,
+    pub y_domain_mode: Option<ValueDomainMode>,
+    pub legend_loc: Option<ChartLegendLoc>,
+    pub legend_ncol: Option<NonZeroUsize>,
+    pub marks: Vec<ValidatedXyChartMark>,
+}
+
+/// Validated Pass 1 `(x, y, size)` datum inside `ValidatedBubbleSeries`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedBubblePoint {
+    pub x: f64,
+    pub y: f64,
+    pub size: f64,
+    pub label: Option<String>,
+}
+
+/// Validated Pass 1 series inside `ValidatedBubble`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedBubbleSeries {
+    pub name: String,
+    pub points: Vec<ValidatedBubblePoint>,
+    pub color: Option<ColorSpec>,
+}
+
+/// Validated Pass 1 `bubble` preset specification.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedBubble {
+    pub series: Vec<ValidatedBubbleSeries>,
+    pub x_axis_label: Option<String>,
+    pub y_axis_label: Option<String>,
+    pub x_value_fmt: Option<ValueFormatSpec>,
+    pub y_value_fmt: Option<ValueFormatSpec>,
+    pub x_lim: Option<(f64, f64)>,
+    pub y_lim: Option<(f64, f64)>,
+    pub x_domain_mode: Option<ValueDomainMode>,
+    pub y_domain_mode: Option<ValueDomainMode>,
+    pub size_label: Option<String>,
+    pub size_fmt: Option<ValueFormatSpec>,
+    pub size_max: Option<f64>,
+    pub size_legend_loc: Option<BubbleSizeLegendLoc>,
+    pub fill_opacity: Option<f32>,
+    pub legend_loc: Option<ChartLegendLoc>,
+    pub legend_ncol: Option<NonZeroUsize>,
+    pub marks: Vec<ValidatedXyChartMark>,
+}
+
+/// Validated Pass 1 chart preset union.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ValidatedChartSpec {
+    TimelineBars(ValidatedTimelineBars),
+    StackedTimelineBars(ValidatedStackedTimelineBars),
+    GroupedBars(ValidatedGroupedBars),
+    MultiScenarioLines(ValidatedMultiScenarioLines),
+    VarianceBridge(ValidatedVarianceBridge),
+    HorizontalBars(ValidatedHorizontalBars),
+    GroupedHorizontalBars(ValidatedGroupedHorizontalBars),
+    FootballField(ValidatedFootballField),
+    Scatter(ValidatedScatter),
+    Bubble(ValidatedBubble),
+}
+
+/// Validated Pass 1 `chart` leaf node payload.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedChart {
+    pub spec: ValidatedChartSpec,
+}
+
+/// Validates a canonical `ChartNodeSpec` under its lexical `active_theme`.
+pub(super) fn validate_chart(
+    node: &ChartNodeSpec,
+    ast_path: &str,
+    active_theme: ActiveTheme<'_>,
+) -> Result<(Option<String>, ValidatedChart), F10Error> {
+    let label = validate_optional_label(node.label.as_deref(), ast_path)?;
+
+    if active_theme.theme.chart.is_none() {
+        return Err(F10Error::MissingChartTheme {
+            ast_path: ast_path.to_owned(),
+            theme: active_theme.id.as_str().to_owned(),
+        });
+    }
+
+    let spec_path = format!("{ast_path}.spec");
+    let spec = match &node.spec {
+        ChartSpec::TimelineBars(tb) => {
+            ValidatedChartSpec::TimelineBars(validate_timeline_bars(tb, &spec_path, active_theme)?)
+        }
+        ChartSpec::StackedTimelineBars(stb) => ValidatedChartSpec::StackedTimelineBars(
+            validate_stacked_timeline_bars(stb, &spec_path, active_theme)?,
+        ),
+        ChartSpec::GroupedBars(gb) => {
+            ValidatedChartSpec::GroupedBars(validate_grouped_bars(gb, &spec_path, active_theme)?)
+        }
+        ChartSpec::MultiScenarioLines(msl) => ValidatedChartSpec::MultiScenarioLines(
+            validate_multi_scenario_lines(msl, &spec_path, active_theme)?,
+        ),
+        ChartSpec::VarianceBridge(vb) => ValidatedChartSpec::VarianceBridge(
+            validate_variance_bridge(vb, &spec_path, active_theme)?,
+        ),
+        ChartSpec::HorizontalBars(hb) => ValidatedChartSpec::HorizontalBars(
+            validate_horizontal_bars(hb, &spec_path, active_theme)?,
+        ),
+        ChartSpec::GroupedHorizontalBars(ghb) => ValidatedChartSpec::GroupedHorizontalBars(
+            validate_grouped_horizontal_bars(ghb, &spec_path, active_theme)?,
+        ),
+        ChartSpec::FootballField(ff) => ValidatedChartSpec::FootballField(validate_football_field(
+            ff,
+            &spec_path,
+            active_theme,
+        )?),
+        ChartSpec::Scatter(sc) => {
+            ValidatedChartSpec::Scatter(validate_scatter(sc, &spec_path, active_theme)?)
+        }
+        ChartSpec::Bubble(bb) => {
+            ValidatedChartSpec::Bubble(validate_bubble(bb, &spec_path, active_theme)?)
+        }
+    };
+
+    Ok((label, ValidatedChart { spec }))
+}

@@ -149,7 +149,7 @@ export interface ConsultingKit {
     (options: BrandingOptions): BrandingChrome;
   };
   readonly tracker: (label: string) => TrackerChrome;
-  readonly sticker: (label: string) => StickerChrome;
+  readonly sticker: (runs: InlinesInput) => StickerChrome;
   readonly source: {
     (cite: InlinesInput): SourceSpec;
     (options: SourceOptions): SourceSpec;

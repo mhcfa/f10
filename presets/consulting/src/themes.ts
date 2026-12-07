@@ -97,6 +97,9 @@ const CHART_THEME_KEYS: ReadonlySet<string> = new Set([
   "series",
   "actualColor",
   "forecastColor",
+  "positiveColor",
+  "negativeColor",
+  "mutedBarColor",
   "axisColor",
   "gridColor",
   "labelColor",
@@ -575,6 +578,18 @@ function parseChartTheme(raw: unknown, astPath: string): ChartThemeSpec {
     forecastColor: expectString(
       getOwnProp(obj, "forecastColor"),
       joinPath(astPath, "forecastColor"),
+    ),
+    positiveColor: expectString(
+      getOwnProp(obj, "positiveColor"),
+      joinPath(astPath, "positiveColor"),
+    ),
+    negativeColor: expectString(
+      getOwnProp(obj, "negativeColor"),
+      joinPath(astPath, "negativeColor"),
+    ),
+    mutedBarColor: expectString(
+      getOwnProp(obj, "mutedBarColor"),
+      joinPath(astPath, "mutedBarColor"),
     ),
     axisColor: expectString(getOwnProp(obj, "axisColor"), joinPath(astPath, "axisColor")),
     gridColor: expectString(getOwnProp(obj, "gridColor"), joinPath(astPath, "gridColor")),

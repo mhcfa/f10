@@ -44,6 +44,20 @@ function readRawJson(dir: string, filename: string): unknown {
   return JSON.parse(readFileSync(resolve(dir, filename), "utf8"));
 }
 
+function srgbRelativeLuminance(hex: string): number {
+  const channel = (start: number): number => {
+    const s = Number.parseInt(hex.slice(start, start + 2), 16) / 255;
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5);
+}
+
+function hexContrastRatio(a: string, b: string): number {
+  const la = srgbRelativeLuminance(a);
+  const lb = srgbRelativeLuminance(b);
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+}
+
 function expectF10Error(fn: () => unknown, code: ErrorCode, astPath?: string): F10Error {
   let caught: unknown;
   try {
@@ -111,6 +125,22 @@ describe("consulting canonical themes, style tokens, and format profiles (Scenar
     expect(CONSULTING_DARK_COLORS.canvas).toBe("#171717");
     expect(CONSULTING_DARK_COLORS.surface).toBe("#262626");
     expect(CONSULTING_DARK_COLORS.cardFill).toBe("#1F1F1F");
+    expect(CONSULTING_DARK_COLORS.primary).toBe("#6BA8E5");
+    expect(CONSULTING_DARK_COLORS.positive).toBe("#3FB6A8");
+    expect(CONSULTING_DARK_COLORS.forecast).toBe("#3FB6A8");
+    expect(CONSULTING_DARK_COLORS.actual).toBe("#4B88C9");
+    expect(CONSULTING_DARK_COLORS.series1).toBe("#4B88C9");
+    expect(CONSULTING_DARK_COLORS.series2).toBe("#95C7F5");
+    expect(CONSULTING_DARK_COLORS.series3).toBe("#D2E6FA");
+    expect(CONSULTING_DARK_COLORS.series4).toBe("#3FB6A8");
+    expect(CONSULTING_DARK_COLORS.series5).toBe("#737373");
+
+    expect(
+      hexContrastRatio(CONSULTING_DARK_COLORS.series1, CONSULTING_DARK_COLORS.series2),
+    ).toBeGreaterThanOrEqual(2.0);
+    expect(
+      hexContrastRatio(CONSULTING_DARK_COLORS.actual, CONSULTING_DARK_COLORS.forecast),
+    ).toBeGreaterThanOrEqual(1.45);
     expect(CONSULTING_LIGHT_COLORS.canvas).toBe("#FFFFFF");
     expect(CONSULTING_LIGHT_COLORS.primary).toBe("#00356B");
 
@@ -130,6 +160,8 @@ describe("consulting canonical themes, style tokens, and format profiles (Scenar
           ? { fontRole: "sans", size: 9, weight: 600, leading: 12, color: "muted", tnum: true }
           : { fontRole: "sans", size: 13, weight: 600, leading: 17, color: "muted", tnum: true },
       );
+      expect(themeSpec.textStyles["disclaimer"]?.size).toBe(format === "16:9" ? 8 : 8.5);
+      expect(themeSpec.textStyles["disclaimer"]?.leading).toBe(format === "16:9" ? 9.5 : 10.25);
       expect(themeSpec.textStyles["tableRegularSubtotal"]?.weight).toBe(600);
       expect(themeSpec.textStyles["tableScheduleSubtotal"]?.weight).toBe(600);
       expect(Object.keys(themeSpec.tableStyles)).toStrictEqual([...CONSULTING_TABLE_STYLES]);
@@ -146,6 +178,17 @@ describe("consulting canonical themes, style tokens, and format profiles (Scenar
         color: "borderLight",
       });
       expect(themeSpec.chart).toBeDefined();
+      expect(themeSpec.chart?.positiveColor).toBe("positive");
+      expect(themeSpec.chart?.negativeColor).toBe("negative");
+      expect(themeSpec.chart?.mutedBarColor).toBe("series5");
+      const chartKeys = Object.keys(themeSpec.chart ?? {});
+      const forecastIdx = chartKeys.indexOf("forecastColor");
+      expect(chartKeys.slice(forecastIdx, forecastIdx + 4)).toStrictEqual([
+        "forecastColor",
+        "positiveColor",
+        "negativeColor",
+        "mutedBarColor",
+      ]);
       expect(themeSpec.chart?.compactThresholds).toStrictEqual(
         format === "16:9"
           ? { narrowWidth: 300, shortHeight: 190 }
@@ -240,6 +283,7 @@ describe("consulting canonical themes, style tokens, and format profiles (Scenar
     const wide = resolveFormatProfile("16:9");
     expect(Object.hasOwn(wide, "kpiDeltaSize")).toBe(false);
     expect(wide.gaps.eyebrowToTitle).toBe(3);
+    expect(wide.gaps.tocColumns).toBe(18);
     expect(wide.pageWidth).toBe(960);
     expect(wide.pageHeight).toBe(540);
     expect(wide.pageWidth - 2 * wide.padX).toBe(wide.bodyWidth);
@@ -259,6 +303,7 @@ describe("consulting canonical themes, style tokens, and format profiles (Scenar
     const portrait = resolveFormatProfile("4:5");
     expect(Object.hasOwn(portrait, "kpiDeltaSize")).toBe(false);
     expect(portrait.gaps.eyebrowToTitle).toBe(4);
+    expect(portrait.gaps.tocColumns).toBe(18);
     expect(portrait.pageWidth).toBe(540);
     expect(portrait.pageHeight).toBe(675);
     expect(portrait.pageWidth - 2 * portrait.padX).toBe(portrait.bodyWidth);
@@ -398,6 +443,22 @@ describe("consulting canonical themes, style tokens, and format profiles (Scenar
       "INVALID_VALUE",
       't.tableStyles["bad"].topRule.type',
     );
+    for (const missingSlot of ["positiveColor", "negativeColor", "mutedBarColor"] as const) {
+      const partialChart: Record<string, unknown> = { ...CONSULTING_LIGHT_16X9.chart };
+      Reflect.deleteProperty(partialChart, missingSlot);
+      expectF10Error(
+        () =>
+          parseThemeJson(
+            {
+              ...CONSULTING_LIGHT_16X9,
+              chart: partialChart,
+            },
+            "t",
+          ),
+        "INVALID_VALUE",
+        `t.chart.${missingSlot}`,
+      );
+    }
   });
 
   it("supports optional linearGradient fills, double borders, and omitted chart in parseThemeJson", () => {

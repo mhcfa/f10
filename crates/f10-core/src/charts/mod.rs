@@ -2,26 +2,58 @@
 //!
 //! Strictly decoupled from `crate::compiler::*`, `krilla`, `parley`, and `usvg`.
 
+pub(crate) mod bars;
 pub mod cartesian;
+pub mod football_field;
+pub mod grouped_bars;
+pub mod grouped_horizontal_bars;
+pub mod horizontal_bars;
 pub mod marks;
 pub mod multi_scenario_lines;
 pub mod scales;
 pub mod scene;
+pub mod stacked_timeline_bars;
 pub mod theme;
 pub mod timeline_bars;
+pub mod variance_bridge;
+pub mod xy;
 
 #[cfg(test)]
 mod tests;
 
 use crate::text::FontMeasurer;
 
-pub use crate::spec::{EndLabelMode, SeriesMarker};
-pub use cartesian::{
-    CartesianFrameSpec, CartesianPlotContext, ChartLegendLoc, ChartOrientation, LegendEntry,
-    LegendSwatch, SolvedPlotBox, ValueDomainMode, render_cartesian_frame,
-    render_cartesian_frame_with, solve_plot_box, solve_value_domain,
+pub use crate::spec::{
+    BridgeStepKind, BubbleSizeLegendLoc, EndLabelMode, MarkLabelPlacement, SeriesMarker, XyAxis,
 };
-pub use marks::{CalloutMark, ChartMark, ReferenceLineMark, collect_mark_domain_values};
+pub use bars::{BarSeriesInput, VALUE_LABEL_HEADROOM_FRACTION};
+pub use cartesian::{
+    BubbleSizeLegendSample, BubbleSizeLegendSpec, CartesianFrameSpec, CartesianPlotContext,
+    ChartLegendLoc, ChartOrientation, LegendEntry, LegendSwatch, SecondaryValueAxisSpec,
+    SolvedPlotBox, SolvedXyPlotBox, ValueDomainMode, XyCartesianFrameSpec, XyPlotContext,
+    render_cartesian_frame, render_cartesian_frame_with, render_xy_cartesian_frame,
+    render_xy_cartesian_frame_with, solve_plot_box, solve_value_domain, solve_xy_plot_box,
+};
+pub use football_field::{
+    FOOTBALL_FIELD_BAND_PADDING, FootballFieldInput, FootballFieldRangeInput, render_football_field,
+};
+pub use grouped_bars::{
+    GROUPED_BARS_BAND_PADDING, GROUPED_BARS_INNER_FILL_RATIO, GroupedBarsInput, render_grouped_bars,
+};
+pub use grouped_horizontal_bars::{
+    GROUPED_HORIZONTAL_BARS_BAND_PADDING, GROUPED_HORIZONTAL_BARS_INNER_FILL_RATIO,
+    GroupedHorizontalBarsInput, render_grouped_horizontal_bars,
+};
+pub use horizontal_bars::{
+    HORIZONTAL_BARS_BAND_PADDING, HorizontalBarsInput, render_horizontal_bars,
+};
+pub use marks::{
+    BandMark, BandSpan, CalloutMark, ChartMark, DEFAULT_BAND_OPACITY, DEFAULT_POINT_MARKER_SHAPE,
+    GrowthArrowMark, LineOverlayAxis, LineOverlayMark, PointMarkerMark, ReferenceLineMark,
+    XyBandMark, XyBandSpan, XyCalloutMark, XyChartMark, XyPointMarkerMark, XyReferenceLineMark,
+    collect_mark_domain_values, collect_mark_legend_entries, collect_xy_mark_domain_values,
+    collect_xy_mark_legend_entries, extract_secondary_axis_spec,
+};
 pub use multi_scenario_lines::{
     LineSeriesInput, MultiScenarioLinesInput, render_multi_scenario_lines,
 };
@@ -34,20 +66,36 @@ pub use scene::{
     ChartPrimitive, ChartScene, ChartStroke, ChartText, ChartTextAnchor, ChartTextBaseline,
     ChartViewport, PathCommand, marker_primitive, resolve_baseline_y,
 };
+pub use stacked_timeline_bars::{
+    STACKED_TIMELINE_BARS_BAND_PADDING, StackedTimelineBarsInput, render_stacked_timeline_bars,
+};
 pub use theme::{
     ChartCompactThresholds, ChartMinPlotSize, ChartTheme, ChartTypography, ChartTypographyScale,
     ResolvedChartViewport,
 };
-pub use timeline_bars::{
-    TIMELINE_BARS_BAND_PADDING, TimelineBarsInput, VALUE_LABEL_HEADROOM_FRACTION,
-    render_timeline_bars,
+pub use timeline_bars::{TIMELINE_BARS_BAND_PADDING, TimelineBarsInput, render_timeline_bars};
+pub use variance_bridge::{
+    VARIANCE_BRIDGE_BAND_PADDING, VarianceBridgeInput, VarianceBridgeStepInput,
+    render_variance_bridge,
 };
+pub use xy::bubble::{
+    BubbleInput, BubblePointInput, BubbleSeriesInput, DEFAULT_BUBBLE_FILL_OPACITY, render_bubble,
+};
+pub use xy::scatter::{ScatterInput, ScatterPointInput, ScatterSeriesInput, render_scatter};
 
 /// Bound chart preset union dispatched by `render_chart`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChartRenderSpec {
     TimelineBars(TimelineBarsInput),
+    StackedTimelineBars(StackedTimelineBarsInput),
+    GroupedBars(GroupedBarsInput),
     MultiScenarioLines(MultiScenarioLinesInput),
+    VarianceBridge(VarianceBridgeInput),
+    HorizontalBars(HorizontalBarsInput),
+    GroupedHorizontalBars(GroupedHorizontalBarsInput),
+    FootballField(FootballFieldInput),
+    Scatter(ScatterInput),
+    Bubble(BubbleInput),
 }
 
 impl ChartRenderSpec {
@@ -55,7 +103,15 @@ impl ChartRenderSpec {
     pub const fn preset_name(&self) -> &'static str {
         match self {
             Self::TimelineBars(_) => "timelineBars",
+            Self::StackedTimelineBars(_) => "stackedTimelineBars",
+            Self::GroupedBars(_) => "groupedBars",
             Self::MultiScenarioLines(_) => "multiScenarioLines",
+            Self::VarianceBridge(_) => "varianceBridge",
+            Self::HorizontalBars(_) => "horizontalBars",
+            Self::GroupedHorizontalBars(_) => "groupedHorizontalBars",
+            Self::FootballField(_) => "footballField",
+            Self::Scatter(_) => "scatter",
+            Self::Bubble(_) => "bubble",
         }
     }
 }
@@ -69,8 +125,26 @@ pub fn render_chart(
 ) -> Result<ChartOutput, ChartError> {
     match spec {
         ChartRenderSpec::TimelineBars(input) => render_timeline_bars(input, viewport, theme, fonts),
+        ChartRenderSpec::StackedTimelineBars(input) => {
+            render_stacked_timeline_bars(input, viewport, theme, fonts)
+        }
+        ChartRenderSpec::GroupedBars(input) => render_grouped_bars(input, viewport, theme, fonts),
         ChartRenderSpec::MultiScenarioLines(input) => {
             render_multi_scenario_lines(input, viewport, theme, fonts)
         }
+        ChartRenderSpec::VarianceBridge(input) => {
+            render_variance_bridge(input, viewport, theme, fonts)
+        }
+        ChartRenderSpec::HorizontalBars(input) => {
+            render_horizontal_bars(input, viewport, theme, fonts)
+        }
+        ChartRenderSpec::GroupedHorizontalBars(input) => {
+            render_grouped_horizontal_bars(input, viewport, theme, fonts)
+        }
+        ChartRenderSpec::FootballField(input) => {
+            render_football_field(input, viewport, theme, fonts)
+        }
+        ChartRenderSpec::Scatter(input) => render_scatter(input, viewport, theme, fonts),
+        ChartRenderSpec::Bubble(input) => render_bubble(input, viewport, theme, fonts),
     }
 }

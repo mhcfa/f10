@@ -1,5 +1,6 @@
 //! Pass 2 bind & hydrate output: theme-free, token-free, font-validated IR.
 
+mod chart;
 mod hydrate;
 pub(crate) mod table;
 
@@ -269,7 +270,7 @@ pub(crate) enum BoundNode {
     List(BoundList),
     Table(BoundTable),
     Image(BoundImage),
-    Chart(BoundChart),
+    Chart(Box<BoundChart>),
     Rule(BoundRule),
 }
 

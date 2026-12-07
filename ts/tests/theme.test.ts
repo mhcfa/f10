@@ -5,7 +5,7 @@ import type { ChartThemeSpec, ThemeSpec } from "../src/spec.js";
 import type { TableStylePatch } from "../src/theme.js";
 import { appendFallbackFonts, extendTheme, theme } from "../src/theme.js";
 
-function expectInvalidValueAt(fn: () => unknown, expectedAstPath: string): void {
+function expectInvalidValueAt(fn: () => unknown, expectedAstPath: string): F10Error {
   let caught: unknown;
   try {
     fn();
@@ -13,10 +13,12 @@ function expectInvalidValueAt(fn: () => unknown, expectedAstPath: string): void 
     caught = err;
   }
   expect(caught).toBeInstanceOf(F10Error);
-  if (isF10Error(caught)) {
-    expect(caught.code).toBe("INVALID_VALUE");
-    expect(caught.astPath).toBe(expectedAstPath);
+  if (!isF10Error(caught)) {
+    throw new Error(`expected F10Error(INVALID_VALUE), got ${String(caught)}`);
   }
+  expect(caught.code).toBe("INVALID_VALUE");
+  expect(caught.astPath).toBe(expectedAstPath);
+  return caught;
 }
 
 function makeBaseTheme(): ThemeSpec {
@@ -580,6 +582,9 @@ function makeChartTheme(): ChartThemeSpec {
     series: ["accent", "#0f766e", "#d97706"],
     actualColor: "accent",
     forecastColor: "#93c5fd",
+    positiveColor: "#166534",
+    negativeColor: "#991b1b",
+    mutedBarColor: "#a1a1a1",
     axisColor: "ink",
     gridColor: "border",
     labelColor: "ink",
@@ -618,6 +623,9 @@ describe("Scenario 3: ThemeSpec.chart creation, merging, clearing, and preservat
       series: seriesInput,
       actualColor: "accent",
       forecastColor: "#93c5fd",
+      positiveColor: "#166534",
+      negativeColor: "#991b1b",
+      mutedBarColor: "#a1a1a1",
       axisColor: "ink",
       gridColor: "border",
       labelColor: "ink",
@@ -809,6 +817,9 @@ describe("Scenario 3: ThemeSpec.chart creation, merging, clearing, and preservat
       "series",
       "actualColor",
       "forecastColor",
+      "positiveColor",
+      "negativeColor",
+      "mutedBarColor",
       "axisColor",
       "gridColor",
       "labelColor",
@@ -927,5 +938,424 @@ describe("Scenario 3: ThemeSpec.chart creation, merging, clearing, and preservat
         );
       }
     }
+  });
+
+  it("requires positiveColor, negativeColor, and mutedBarColor in theme() and chartless extendTheme() and patches them on existing chart bases (C02 Scenario 1)", () => {
+    const chartless = makeBaseTheme();
+    for (const slot of ["positiveColor", "negativeColor", "mutedBarColor"] as const) {
+      const incomplete: Record<string, unknown> = { ...makeChartTheme() };
+      Reflect.deleteProperty(incomplete, slot);
+
+      const themeErr = expectInvalidValueAt(
+        () =>
+          Reflect.apply(theme, undefined, [
+            {
+              colors: chartless.colors,
+              fonts: chartless.fonts,
+              textStyles: chartless.textStyles,
+              chart: incomplete,
+            },
+          ]),
+        "chart",
+      );
+      expect(themeErr.message).toContain(slot);
+
+      const extendErr = expectInvalidValueAt(
+        () => Reflect.apply(extendTheme, undefined, [chartless, { chart: incomplete }]),
+        "chart",
+      );
+      expect(extendErr.message).toContain(slot);
+    }
+
+    const base = makeBaseThemeWithChart();
+    const chartKeys = Object.keys(base.chart ?? {});
+    const forecastIdx = chartKeys.indexOf("forecastColor");
+    expect(chartKeys.slice(forecastIdx, forecastIdx + 4)).toEqual([
+      "forecastColor",
+      "positiveColor",
+      "negativeColor",
+      "mutedBarColor",
+    ]);
+
+    const patched = extendTheme(base, {
+      chart: {
+        positiveColor: "#22c55e",
+        negativeColor: "#ef4444",
+        mutedBarColor: "#737373",
+      },
+    });
+    expect(patched.chart?.positiveColor).toBe("#22c55e");
+    expect(patched.chart?.negativeColor).toBe("#ef4444");
+    expect(patched.chart?.mutedBarColor).toBe("#737373");
+    expect(base.chart?.positiveColor).toBe("#166534");
+  });
+});
+
+function expectF10ErrorAt(
+  fn: () => unknown,
+  expectedCode: F10Error["code"],
+  expectedAstPath: string,
+): F10Error {
+  let caught: unknown;
+  try {
+    fn();
+  } catch (err) {
+    caught = err;
+  }
+  expect(caught).toBeInstanceOf(F10Error);
+  if (!isF10Error(caught)) {
+    throw new Error(`expected F10Error(${expectedCode}), got ${String(caught)}`);
+  }
+  expect(caught.code).toBe(expectedCode);
+  expect(caught.astPath).toBe(expectedAstPath);
+  return caught;
+}
+
+describe("extendTheme style cloning/inheritance (`extends`)", () => {
+  it("clones base, forward-chained siblings, patched parents, and rebases existing keys while preserving key order and deep-clone isolation (Scenario 3)", () => {
+    const base = extendTheme(makeBaseTheme(), {
+      tableStyles: {
+        financial: {
+          totalFill: {
+            type: "linearGradient",
+            start: { x: 0, y: 0 },
+            end: { x: 1, y: 0 },
+            stops: [
+              { offset: 0, color: "bg" },
+              { offset: 1, color: "surface" },
+            ],
+          },
+        },
+      },
+    });
+    const baseSnapshot = structuredClone(base);
+
+    let extendsGetterReads = 0;
+    const getterChild = {
+      get extends(): string {
+        extendsGetterReads += 1;
+        return "mid";
+      },
+      italic: true,
+    };
+
+    const extended = extendTheme(base, {
+      textStyles: {
+        // Forward-reference chain: zeta -> mid -> body (which is also patched later in the object)
+        zeta: getterChild,
+        mid: { extends: "body", size: 8.5, strongColor: null },
+        // Explicit rebase of existing base key `tableHeader` onto post-patch `body`
+        tableHeader: { extends: "body", color: "accent", linkUnderline: null },
+        // Modify base `body` after dependents appear in key order
+        body: { leading: 15, strongWeight: null },
+        // Undefined sibling falls back to base key (no error)
+        cloneFromExplicitUndefined: { extends: "body", tnum: true },
+        // Explicit `extends: undefined` behaves as omitted on new/existing entries
+        fresh: {
+          extends: undefined,
+          fontRole: "mono",
+          size: 8,
+          weight: 500,
+          leading: 10,
+          color: "ink",
+        },
+      },
+      tableStyles: {
+        compactChild: {
+          extends: "compactMid",
+          rowRule: null,
+        },
+        compactMid: {
+          extends: "financial",
+          cellPadding: [2, 4],
+          stripeFill: null,
+        },
+        financial: {
+          headerPadding: [3, 5],
+        },
+      },
+    });
+
+    expect(extendsGetterReads).toBe(1);
+    expect(base).toEqual(baseSnapshot);
+
+    // Deterministic key order: base keys updated in place, new patch keys in Object.keys(patch) order.
+    expect(Object.keys(extended.textStyles)).toEqual([
+      "body",
+      "tableHeader",
+      "zeta",
+      "mid",
+      "cloneFromExplicitUndefined",
+      "fresh",
+    ]);
+    expect(Object.keys(extended.tableStyles)).toEqual(["financial", "compactChild", "compactMid"]);
+
+    // `extends` is never emitted on canonical output styles.
+    for (const style of Object.values(extended.textStyles)) {
+      expect(Object.hasOwn(style, "extends")).toBe(false);
+    }
+    for (const style of Object.values(extended.tableStyles)) {
+      expect(Object.hasOwn(style, "extends")).toBe(false);
+    }
+
+    // Post-patch `body` cleared `strongWeight` and raised `leading` to 15.
+    expect(extended.textStyles.body).toEqual({
+      fontRole: "sans",
+      size: 10,
+      weight: 400,
+      leading: 15,
+      color: "ink",
+      strongColor: "accent",
+      linkColor: "accent",
+      linkUnderline: true,
+      tnum: false,
+    });
+    // `mid` inherited post-patch `body` (leading 15, no strongWeight), overrode size, cleared strongColor.
+    expect(extended.textStyles.mid).toEqual({
+      fontRole: "sans",
+      size: 8.5,
+      weight: 400,
+      leading: 15,
+      color: "ink",
+      linkColor: "accent",
+      linkUnderline: true,
+      tnum: false,
+    });
+    // `zeta` inherited post-patch `mid` + italic: true.
+    expect(extended.textStyles.zeta).toEqual({
+      fontRole: "sans",
+      size: 8.5,
+      weight: 400,
+      italic: true,
+      leading: 15,
+      color: "ink",
+      linkColor: "accent",
+      linkUnderline: true,
+      tnum: false,
+    });
+    // `tableHeader` rebased onto post-patch `body` rather than keeping base.tableHeader's 9/12/600.
+    expect(extended.textStyles.tableHeader).toEqual({
+      fontRole: "sans",
+      size: 10,
+      weight: 400,
+      leading: 15,
+      color: "accent",
+      strongColor: "accent",
+      linkColor: "accent",
+      tnum: false,
+    });
+
+    // `tableStyles` inherited patched `financial.headerPadding`, overrides, and `null` clears.
+    const fin = extended.tableStyles.financial;
+    const midTbl = extended.tableStyles.compactMid;
+    const childTbl = extended.tableStyles.compactChild;
+    expect(midTbl?.headerPadding).toEqual({ top: 3, right: 5, bottom: 3, left: 5 });
+    expect(midTbl?.cellPadding).toEqual({ top: 2, right: 4, bottom: 2, left: 4 });
+    expect(Object.hasOwn(midTbl ?? {}, "stripeFill")).toBe(false);
+    expect(midTbl?.rowRule).toEqual({ type: "dotted", weight: 0.5, color: "border" });
+    expect(childTbl?.headerPadding).toEqual({ top: 3, right: 5, bottom: 3, left: 5 });
+    expect(childTbl?.cellPadding).toEqual({ top: 2, right: 4, bottom: 2, left: 4 });
+    expect(Object.hasOwn(childTbl ?? {}, "stripeFill")).toBe(false);
+    expect(Object.hasOwn(childTbl ?? {}, "rowRule")).toBe(false);
+    expect(childTbl?.totalBottom).toEqual({ type: "double", weight: 0.75, gap: 1.5, color: "ink" });
+
+    // Deep-clone isolation: nested edges, borders, and linearGradient fills/stops do not alias.
+    expect(childTbl?.cellPadding).not.toBe(midTbl?.cellPadding);
+    expect(childTbl?.headerPadding).not.toBe(midTbl?.headerPadding);
+    expect(midTbl?.headerPadding).not.toBe(fin?.headerPadding);
+    expect(childTbl?.headerBottom).not.toBe(midTbl?.headerBottom);
+    expect(childTbl?.totalBottom).not.toBe(base.tableStyles.financial?.totalBottom);
+    expect(childTbl?.totalFill).not.toBe(midTbl?.totalFill);
+    expect(midTbl?.totalFill).not.toBe(base.tableStyles.financial?.totalFill);
+    if (
+      childTbl?.totalFill?.type === "linearGradient" &&
+      midTbl?.totalFill?.type === "linearGradient"
+    ) {
+      expect(childTbl.totalFill.stops).not.toBe(midTbl.totalFill.stops);
+      expect(childTbl.totalFill.stops[0]).not.toBe(midTbl.totalFill.stops[0]);
+    } else {
+      expect.unreachable("expected linearGradient totalFill");
+    }
+
+    // Sibling explicitly set to `undefined` falls back to `base` key instead of blocking resolution.
+    const withUndefinedParent: unknown = Reflect.apply(extendTheme, undefined, [
+      base,
+      {
+        textStyles: {
+          derived: { extends: "body", size: 11 },
+          body: undefined,
+        },
+      },
+    ]);
+    expect(typeof withUndefinedParent === "object" && withUndefinedParent !== null).toBe(true);
+    if (typeof withUndefinedParent === "object" && withUndefinedParent !== null) {
+      const styles: unknown = Reflect.get(withUndefinedParent, "textStyles");
+      expect(typeof styles === "object" && styles !== null).toBe(true);
+      if (typeof styles === "object" && styles !== null) {
+        const derived: unknown = Reflect.get(styles, "derived");
+        expect(derived).toMatchObject({ size: 11, leading: 14 });
+      }
+    }
+  });
+
+  it("handles own `__proto__` style key safely without polluting Object.prototype", () => {
+    const base = makeBaseTheme();
+    const patchTextStyles: Record<string, unknown> = {};
+    Object.defineProperty(patchTextStyles, "__proto__", {
+      value: { extends: "body", size: 9 },
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+    patchTextStyles["child"] = { extends: "__proto__", italic: true };
+
+    const out: unknown = Reflect.apply(extendTheme, undefined, [
+      base,
+      { textStyles: patchTextStyles },
+    ]);
+    expect(typeof out === "object" && out !== null).toBe(true);
+    if (typeof out === "object" && out !== null) {
+      const styles: unknown = Reflect.get(out, "textStyles");
+      expect(typeof styles === "object" && styles !== null).toBe(true);
+      if (typeof styles === "object" && styles !== null) {
+        expect(Object.getPrototypeOf(styles)).toBe(Object.prototype);
+        expect(Object.hasOwn(styles, "__proto__")).toBe(true);
+        expect(Reflect.get(styles, "child")).toMatchObject({ size: 9, italic: true });
+      }
+    }
+  });
+
+  it("rejects missing targets (including prototype names), cycles, malformed `extends`, and non-record style entries (Scenario 4)", () => {
+    const base = makeBaseTheme();
+
+    // Missing targets (including Object.prototype property names)
+    for (const target of ["ghost", "toString", "constructor", "__proto__"]) {
+      expectF10ErrorAt(
+        () => extendTheme(base, { textStyles: { derived: { extends: target } } }),
+        "UNKNOWN_TEXT_STYLE",
+        'textStyles["derived"].extends',
+      );
+      expectF10ErrorAt(
+        () => extendTheme(base, { tableStyles: { derived: { extends: target } } }),
+        "UNKNOWN_TABLE_STYLE",
+        'tableStyles["derived"].extends',
+      );
+    }
+
+    // Self-cycles (both new key and existing base key)
+    expectInvalidValueAt(
+      () => extendTheme(base, { textStyles: { a: { extends: "a" } } }),
+      'textStyles["a"].extends',
+    );
+    expectInvalidValueAt(
+      () => extendTheme(base, { textStyles: { body: { extends: "body", size: 12 } } }),
+      'textStyles["body"].extends',
+    );
+    expectInvalidValueAt(
+      () => extendTheme(base, { tableStyles: { t: { extends: "t" } } }),
+      'tableStyles["t"].extends',
+    );
+    expectInvalidValueAt(
+      () => extendTheme(base, { tableStyles: { financial: { extends: "financial" } } }),
+      'tableStyles["financial"].extends',
+    );
+
+    // Multi-hop cycles report back-edge entry closing the cycle.
+    expectInvalidValueAt(
+      () =>
+        extendTheme(base, {
+          textStyles: {
+            a: { extends: "b" },
+            b: { extends: "a" },
+          },
+        }),
+      'textStyles["b"].extends',
+    );
+    expectInvalidValueAt(
+      () =>
+        extendTheme(base, {
+          textStyles: {
+            a: { extends: "b" },
+            b: { extends: "c" },
+            c: { extends: "a" },
+          },
+        }),
+      'textStyles["c"].extends',
+    );
+    expectInvalidValueAt(
+      () =>
+        extendTheme(base, {
+          tableStyles: {
+            a: { extends: "b" },
+            b: { extends: "a" },
+          },
+        }),
+      'tableStyles["b"].extends',
+    );
+
+    // Malformed `extends` values (null, empty, whitespace, non-strings)
+    for (const badExtends of [null, "", "   ", "\t\n", 42, true, {}, []]) {
+      expectInvalidValueAt(
+        () =>
+          Reflect.apply(extendTheme, undefined, [
+            base,
+            { textStyles: { x: { extends: badExtends } } },
+          ]),
+        'textStyles["x"].extends',
+      );
+      expectInvalidValueAt(
+        () =>
+          Reflect.apply(extendTheme, undefined, [
+            base,
+            { tableStyles: { x: { extends: badExtends } } },
+          ]),
+        'tableStyles["x"].extends',
+      );
+    }
+
+    // Non-record style entries rejected symmetrically in both theme() and extendTheme().
+    for (const badEntry of [null, 123, "body", true, []]) {
+      expectInvalidValueAt(
+        () =>
+          Reflect.apply(theme, undefined, [
+            {
+              colors: base.colors,
+              fonts: base.fonts,
+              textStyles: { bad: badEntry },
+            },
+          ]),
+        'textStyles["bad"]',
+      );
+      expectInvalidValueAt(
+        () =>
+          Reflect.apply(theme, undefined, [
+            {
+              colors: base.colors,
+              fonts: base.fonts,
+              textStyles: base.textStyles,
+              tableStyles: { bad: badEntry },
+            },
+          ]),
+        'tableStyles["bad"]',
+      );
+      expectInvalidValueAt(
+        () => Reflect.apply(extendTheme, undefined, [base, { textStyles: { bad: badEntry } }]),
+        'textStyles["bad"]',
+      );
+      expectInvalidValueAt(
+        () => Reflect.apply(extendTheme, undefined, [base, { tableStyles: { bad: badEntry } }]),
+        'tableStyles["bad"]',
+      );
+    }
+
+    // Extending a non-record sibling fails at the sibling entry's path.
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(extendTheme, undefined, [
+          base,
+          { textStyles: { child: { extends: "parent" }, parent: null } },
+        ]),
+      'textStyles["parent"]',
+    );
   });
 });

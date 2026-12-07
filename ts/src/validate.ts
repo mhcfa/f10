@@ -1,12 +1,10 @@
 import { F10Error } from "./errors.js";
 import type {
-  AxisLimitsSpec,
+  BandSpanSpec,
   CellFillSpec,
-  ChartLegendLoc,
   ChartMarkSpec,
   ChartSpec,
   DocumentSpec,
-  EndLabelMode,
   FillSpec,
   GradientPointSpec,
   GradientStopSpec,
@@ -14,18 +12,15 @@ import type {
   GridRowTrackSpec,
   InlineSpec,
   LinearGradientFillSpec,
-  LineSeriesSpec,
+  LineOverlayAxisSpec,
   ListMarkerSpec,
-  MultiScenarioLinesSpec,
-  SeriesMarker,
   SlotSizeSpec,
   SpanStyleSpec,
-  StrokeStyle,
   TableBorderSpec,
   TableColumnWidthSpec,
   ThemeSpec,
-  TimelineBarsSpec,
-  ValueDomainMode,
+  XyBandSpanSpec,
+  XyChartMarkSpec,
 } from "./spec.js";
 
 const SIMPLE_IDENTIFIER_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
@@ -42,15 +37,129 @@ type WalkContext =
   | "childItemObj"
   | "chartSpecObj"
   | "axisLimitsObj"
-  | "lineSeriesArray"
-  | "lineSeriesObj"
+  | "chartSeriesArray"
+  | "chartSeriesObj"
+  | "chartStepsArray"
+  | "chartStepObj"
+  | "chartRangesArray"
+  | "chartRangeObj"
+  | "scatterSeriesArray"
+  | "scatterSeriesObj"
+  | "scatterPointsArray"
+  | "scatterPointObj"
+  | "bubbleSeriesArray"
+  | "bubbleSeriesObj"
+  | "bubblePointsArray"
+  | "bubblePointObj"
   | "chartMarksArray"
   | "chartMarkObj"
+  | "bandSpanObj"
+  | "xyChartMarksArray"
+  | "xyChartMarkObj"
+  | "xyBandSpanObj"
+  | "lineOverlayAxisObj"
   | "f64Array"
   | "f64"
   | "normal";
 
-function mapDense<T, U>(items: readonly T[], fn: (item: T | undefined, idx: number) => U): U[] {
+function buildTagFieldMap(
+  table: Readonly<Record<string, Readonly<Record<string, WalkContext>>>>,
+): ReadonlyMap<string, ReadonlyMap<string, WalkContext>> {
+  return new Map(
+    Object.entries(table).map(([tag, fields]) => [tag, new Map(Object.entries(fields))]),
+  );
+}
+
+const CHART_SPEC_WALK_FIELDS: Readonly<
+  Record<ChartSpec["type"], Readonly<Record<string, WalkContext>>>
+> = {
+  timelineBars: { values: "f64Array", yLim: "axisLimitsObj", marks: "chartMarksArray" },
+  stackedTimelineBars: {
+    series: "chartSeriesArray",
+    yLim: "axisLimitsObj",
+    marks: "chartMarksArray",
+  },
+  groupedBars: { series: "chartSeriesArray", yLim: "axisLimitsObj", marks: "chartMarksArray" },
+  multiScenarioLines: {
+    series: "chartSeriesArray",
+    yLim: "axisLimitsObj",
+    marks: "chartMarksArray",
+  },
+  varianceBridge: { steps: "chartStepsArray", yLim: "axisLimitsObj", marks: "chartMarksArray" },
+  horizontalBars: { values: "f64Array", xLim: "axisLimitsObj", marks: "chartMarksArray" },
+  groupedHorizontalBars: {
+    series: "chartSeriesArray",
+    xLim: "axisLimitsObj",
+    marks: "chartMarksArray",
+  },
+  footballField: { ranges: "chartRangesArray", xLim: "axisLimitsObj", marks: "chartMarksArray" },
+  scatter: {
+    series: "scatterSeriesArray",
+    xLim: "axisLimitsObj",
+    yLim: "axisLimitsObj",
+    marks: "xyChartMarksArray",
+  },
+  bubble: {
+    series: "bubbleSeriesArray",
+    xLim: "axisLimitsObj",
+    yLim: "axisLimitsObj",
+    sizeMax: "f64",
+    marks: "xyChartMarksArray",
+  },
+};
+
+const CHART_MARK_WALK_FIELDS: Readonly<
+  Record<ChartMarkSpec["type"], Readonly<Record<string, WalkContext>>>
+> = {
+  referenceLine: { value: "f64" },
+  band: { span: "bandSpanObj" },
+  pointMarker: { value: "f64" },
+  callout: { value: "f64" },
+  growthArrow: { startValue: "f64", endValue: "f64" },
+  lineOverlay: { values: "f64Array", axis: "lineOverlayAxisObj" },
+};
+
+const BAND_SPAN_WALK_FIELDS: Readonly<
+  Record<BandSpanSpec["type"], Readonly<Record<string, WalkContext>>>
+> = {
+  value: { start: "f64", end: "f64" },
+  category: {},
+};
+
+const LINE_OVERLAY_AXIS_WALK_FIELDS: Readonly<
+  Record<LineOverlayAxisSpec["type"], Readonly<Record<string, WalkContext>>>
+> = {
+  primary: {},
+  secondary: { yLim: "axisLimitsObj" },
+};
+
+const XY_CHART_MARK_WALK_FIELDS: Readonly<
+  Record<XyChartMarkSpec["type"], Readonly<Record<string, WalkContext>>>
+> = {
+  referenceLine: { value: "f64" },
+  band: { span: "xyBandSpanObj" },
+  pointMarker: { x: "f64", y: "f64" },
+  callout: { x: "f64", y: "f64" },
+};
+
+const XY_BAND_SPAN_WALK_FIELDS: Readonly<
+  Record<XyBandSpanSpec["type"], Readonly<Record<string, WalkContext>>>
+> = {
+  x: { start: "f64", end: "f64" },
+  y: { start: "f64", end: "f64" },
+};
+
+const CHART_SPEC_FIELD_MAP = buildTagFieldMap(CHART_SPEC_WALK_FIELDS);
+const CHART_MARK_FIELD_MAP = buildTagFieldMap(CHART_MARK_WALK_FIELDS);
+const BAND_SPAN_FIELD_MAP = buildTagFieldMap(BAND_SPAN_WALK_FIELDS);
+const XY_CHART_MARK_FIELD_MAP = buildTagFieldMap(XY_CHART_MARK_WALK_FIELDS);
+const XY_BAND_SPAN_FIELD_MAP = buildTagFieldMap(XY_BAND_SPAN_WALK_FIELDS);
+const LINE_OVERLAY_AXIS_FIELD_MAP = buildTagFieldMap(LINE_OVERLAY_AXIS_WALK_FIELDS);
+
+export function mapDense<T, U>(
+  items: readonly T[],
+  fn: (item: T | undefined, idx: number) => U,
+): U[] {
   const out: U[] = [];
   for (let idx = 0; idx < items.length; idx += 1) {
     out.push(fn(items[idx], idx));
@@ -70,7 +179,7 @@ function getOwnTypeTag(obj: object): string | undefined {
   return typeof tag === "string" ? tag : undefined;
 }
 
-function assertObjectInput(value: unknown, astPath: string): asserts value is object {
+export function assertObjectInput(value: unknown, astPath: string): asserts value is object {
   if (!isPlainRecord(value)) {
     throw new F10Error(
       "INVALID_VALUE",
@@ -82,7 +191,10 @@ function assertObjectInput(value: unknown, astPath: string): asserts value is ob
   }
 }
 
-function assertArrayInput(value: unknown, astPath: string): asserts value is readonly unknown[] {
+export function assertArrayInput(
+  value: unknown,
+  astPath: string,
+): asserts value is readonly unknown[] {
   if (!Array.isArray(value)) {
     throw new F10Error("INVALID_VALUE", `invalid value at \`${astPath}\`: expected array`, {
       astPath,
@@ -90,7 +202,7 @@ function assertArrayInput(value: unknown, astPath: string): asserts value is rea
   }
 }
 
-function assertNeverTag(variant: never, astPath: string): never {
+export function assertNeverTag(variant: never, astPath: string): never {
   const rawTag: unknown =
     typeof variant === "object" && variant !== null ? Reflect.get(variant, "type") : variant;
   const typePath = joinAstPath(astPath, "type");
@@ -121,7 +233,7 @@ function enterObject(obj: object, astPath: string, seen: Set<object>): void {
   seen.add(obj);
 }
 
-function withCycleGuard<T>(obj: object, astPath: string, seen: Set<object>, fn: () => T): T {
+export function withCycleGuard<T>(obj: object, astPath: string, seen: Set<object>, fn: () => T): T {
   enterObject(obj, astPath, seen);
   try {
     return fn();
@@ -130,7 +242,12 @@ function withCycleGuard<T>(obj: object, astPath: string, seen: Set<object>, fn: 
   }
 }
 
-function withObjectCycleGuard<T>(obj: object, astPath: string, seen: Set<object>, fn: () => T): T {
+export function withObjectCycleGuard<T>(
+  obj: object,
+  astPath: string,
+  seen: Set<object>,
+  fn: () => T,
+): T {
   assertObjectInput(obj, astPath);
   return withCycleGuard(obj, astPath, seen, fn);
 }
@@ -150,10 +267,24 @@ function arrayElementContext(ctx: WalkContext): WalkContext {
       return "pageObj";
     case "childItemsArray":
       return "childItemObj";
-    case "lineSeriesArray":
-      return "lineSeriesObj";
+    case "chartSeriesArray":
+      return "chartSeriesObj";
+    case "chartStepsArray":
+      return "chartStepObj";
+    case "chartRangesArray":
+      return "chartRangeObj";
+    case "scatterSeriesArray":
+      return "scatterSeriesObj";
+    case "scatterPointsArray":
+      return "scatterPointObj";
+    case "bubbleSeriesArray":
+      return "bubbleSeriesObj";
+    case "bubblePointsArray":
+      return "bubblePointObj";
     case "chartMarksArray":
       return "chartMarkObj";
+    case "xyChartMarksArray":
+      return "xyChartMarkObj";
     case "f64Array":
       return "f64";
     case "root":
@@ -165,8 +296,18 @@ function arrayElementContext(ctx: WalkContext): WalkContext {
     case "childItemObj":
     case "chartSpecObj":
     case "axisLimitsObj":
-    case "lineSeriesObj":
+    case "chartSeriesObj":
+    case "chartStepObj":
+    case "chartRangeObj":
+    case "scatterSeriesObj":
+    case "scatterPointObj":
+    case "bubbleSeriesObj":
+    case "bubblePointObj":
     case "chartMarkObj":
+    case "bandSpanObj":
+    case "xyChartMarkObj":
+    case "xyBandSpanObj":
+    case "lineOverlayAxisObj":
     case "f64":
     case "normal":
       return "normal";
@@ -232,50 +373,103 @@ function nextWalkStep(
       return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
     case "chartSpecObj": {
       const chartType = getOwnTypeTag(obj);
-      if (chartType === "timelineBars") {
-        if (key === "values") {
-          return { astPath: formatPropertyPath(parentPath, key), ctx: "f64Array" };
-        }
-        if (key === "yLim") {
-          return { astPath: formatPropertyPath(parentPath, key), ctx: "axisLimitsObj" };
-        }
-        if (key === "marks") {
-          return { astPath: formatPropertyPath(parentPath, key), ctx: "chartMarksArray" };
-        }
-      } else if (chartType === "multiScenarioLines") {
-        if (key === "series") {
-          return { astPath: formatPropertyPath(parentPath, key), ctx: "lineSeriesArray" };
-        }
-        if (key === "yLim") {
-          return { astPath: formatPropertyPath(parentPath, key), ctx: "axisLimitsObj" };
-        }
-        if (key === "marks") {
-          return { astPath: formatPropertyPath(parentPath, key), ctx: "chartMarksArray" };
-        }
-      }
-      return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
+      const nextCtx =
+        chartType !== undefined
+          ? (CHART_SPEC_FIELD_MAP.get(chartType)?.get(key) ?? "normal")
+          : "normal";
+      return { astPath: formatPropertyPath(parentPath, key), ctx: nextCtx };
     }
     case "axisLimitsObj":
       if (key === "min" || key === "max") {
         return { astPath: formatPropertyPath(parentPath, key), ctx: "f64" };
       }
       return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
-    case "lineSeriesObj":
+    case "chartSeriesObj":
       if (key === "values") {
         return { astPath: formatPropertyPath(parentPath, key), ctx: "f64Array" };
       }
       return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
-    case "chartMarkObj": {
-      const markType = getOwnTypeTag(obj);
-      if ((markType === "referenceLine" || markType === "callout") && key === "value") {
+    case "chartStepObj":
+      if (key === "value") {
         return { astPath: formatPropertyPath(parentPath, key), ctx: "f64" };
       }
       return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
+    case "chartRangeObj":
+      if (key === "low" || key === "high" || key === "midpoint") {
+        return { astPath: formatPropertyPath(parentPath, key), ctx: "f64" };
+      }
+      return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
+    case "scatterSeriesObj":
+      if (key === "points") {
+        return { astPath: formatPropertyPath(parentPath, key), ctx: "scatterPointsArray" };
+      }
+      return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
+    case "scatterPointObj":
+      if (key === "x" || key === "y") {
+        return { astPath: formatPropertyPath(parentPath, key), ctx: "f64" };
+      }
+      return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
+    case "bubbleSeriesObj":
+      if (key === "points") {
+        return { astPath: formatPropertyPath(parentPath, key), ctx: "bubblePointsArray" };
+      }
+      return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
+    case "bubblePointObj":
+      if (key === "x" || key === "y" || key === "size") {
+        return { astPath: formatPropertyPath(parentPath, key), ctx: "f64" };
+      }
+      return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
+    case "chartMarkObj": {
+      const markType = getOwnTypeTag(obj);
+      const nextCtx =
+        markType !== undefined
+          ? (CHART_MARK_FIELD_MAP.get(markType)?.get(key) ?? "normal")
+          : "normal";
+      return { astPath: formatPropertyPath(parentPath, key), ctx: nextCtx };
+    }
+    case "bandSpanObj": {
+      const spanType = getOwnTypeTag(obj);
+      const nextCtx =
+        spanType !== undefined
+          ? (BAND_SPAN_FIELD_MAP.get(spanType)?.get(key) ?? "normal")
+          : "normal";
+      return { astPath: formatPropertyPath(parentPath, key), ctx: nextCtx };
+    }
+    case "xyChartMarkObj": {
+      const markType = getOwnTypeTag(obj);
+      const nextCtx =
+        markType !== undefined
+          ? (XY_CHART_MARK_FIELD_MAP.get(markType)?.get(key) ?? "normal")
+          : "normal";
+      return { astPath: formatPropertyPath(parentPath, key), ctx: nextCtx };
+    }
+    case "xyBandSpanObj": {
+      const spanType = getOwnTypeTag(obj);
+      const nextCtx =
+        spanType !== undefined
+          ? (XY_BAND_SPAN_FIELD_MAP.get(spanType)?.get(key) ?? "normal")
+          : "normal";
+      return { astPath: formatPropertyPath(parentPath, key), ctx: nextCtx };
+    }
+    case "lineOverlayAxisObj": {
+      const axisType = getOwnTypeTag(obj);
+      const nextCtx =
+        axisType !== undefined
+          ? (LINE_OVERLAY_AXIS_FIELD_MAP.get(axisType)?.get(key) ?? "normal")
+          : "normal";
+      return { astPath: formatPropertyPath(parentPath, key), ctx: nextCtx };
     }
     case "pagesArray":
     case "childItemsArray":
-    case "lineSeriesArray":
+    case "chartSeriesArray":
+    case "chartStepsArray":
+    case "chartRangesArray":
+    case "scatterSeriesArray":
+    case "scatterPointsArray":
+    case "bubbleSeriesArray":
+    case "bubblePointsArray":
     case "chartMarksArray":
+    case "xyChartMarksArray":
     case "f64Array":
     case "f64":
     case "normal":
@@ -336,11 +530,21 @@ function walkFiniteValue(
   }
   if (Array.isArray(value)) {
     const itemCtx = arrayElementContext(ctx);
-    return withCycleGuard(value, astPath, seen, () =>
-      value.map((item: unknown, idx: number) =>
-        walkFiniteValue(item, `${astPath}[${idx}]`, itemCtx, seen),
-      ),
-    );
+    return withCycleGuard(value, astPath, seen, () => {
+      const out: unknown[] = [];
+      for (let idx = 0; idx < value.length; idx += 1) {
+        const itemPath = `${astPath}[${idx}]`;
+        if (!Object.hasOwn(value, idx)) {
+          throw new F10Error(
+            "INVALID_VALUE",
+            `invalid value at \`${itemPath}\`: sparse array holes are not allowed`,
+            { astPath: itemPath },
+          );
+        }
+        out.push(walkFiniteValue(value[idx], itemPath, itemCtx, seen));
+      }
+      return out;
+    });
   }
   if (typeof value === "object") {
     return cloneFiniteRecord(value, astPath, ctx, seen);
@@ -433,7 +637,7 @@ export function normalizeFiniteF64(value: number, astPath?: string): number {
 // Focused sub-spec union normalizers used by builders, shorthands, and theme
 // ---------------------------------------------------------------------------
 
-function joinAstPath(parent: string, segment: string): string {
+export function joinAstPath(parent: string, segment: string): string {
   return parent.length === 0 ? segment : `${parent}.${segment}`;
 }
 
@@ -768,310 +972,6 @@ export function normalizeTableColumnWidth(
       }));
     default:
       return assertNeverTag(width, astPath);
-  }
-}
-
-type AxisLimitsNormalizer<TLimits> = (
-  limits: TLimits,
-  astPath: string,
-  seen: Set<object>,
-) => AxisLimitsSpec;
-
-function normalizeDenseF64(value: number | undefined, astPath: string): number {
-  if (value === undefined) {
-    throw new F10Error(
-      "INVALID_VALUE",
-      `invalid value at \`${astPath}\`: expected finite f64 number, got undefined`,
-      { astPath },
-    );
-  }
-  return normalizeFiniteF64(value, astPath);
-}
-
-export function normalizeAxisLimitsSpec(
-  limits: AxisLimitsSpec,
-  astPath: string,
-  seen: Set<object> = new Set(),
-): AxisLimitsSpec {
-  return withObjectCycleGuard(limits, astPath, seen, () => ({
-    min: normalizeFiniteF64(limits.min, joinAstPath(astPath, "min")),
-    max: normalizeFiniteF64(limits.max, joinAstPath(astPath, "max")),
-  }));
-}
-
-export function normalizeChartMark(
-  mark: ChartMarkSpec,
-  astPath: string,
-  seen: Set<object> = new Set(),
-): ChartMarkSpec {
-  assertObjectInput(mark, astPath);
-  switch (mark.type) {
-    case "referenceLine":
-      return withObjectCycleGuard(mark, astPath, seen, () => {
-        const out: {
-          type: "referenceLine";
-          value: number;
-          label?: string;
-          color?: string;
-          lineStyle?: StrokeStyle;
-        } = {
-          type: "referenceLine",
-          value: normalizeFiniteF64(mark.value, joinAstPath(astPath, "value")),
-        };
-        if (mark.label !== undefined) out.label = mark.label;
-        if (mark.color !== undefined) out.color = mark.color;
-        if (mark.lineStyle !== undefined) out.lineStyle = mark.lineStyle;
-        return out;
-      });
-    case "callout":
-      return withObjectCycleGuard(mark, astPath, seen, () => {
-        const out: {
-          type: "callout";
-          categoryIndex: number;
-          value: number;
-          text: string;
-          color?: string;
-        } = {
-          type: "callout",
-          categoryIndex: normalizeFiniteNumber(
-            mark.categoryIndex,
-            joinAstPath(astPath, "categoryIndex"),
-          ),
-          value: normalizeFiniteF64(mark.value, joinAstPath(astPath, "value")),
-          text: mark.text,
-        };
-        if (mark.color !== undefined) out.color = mark.color;
-        return out;
-      });
-    default:
-      return assertNeverTag(mark, astPath);
-  }
-}
-
-export function normalizeLineSeries(
-  series: LineSeriesSpec,
-  astPath: string,
-  seen: Set<object> = new Set(),
-): LineSeriesSpec {
-  return withObjectCycleGuard(series, astPath, seen, () => {
-    const valuesPath = joinAstPath(astPath, "values");
-    assertArrayInput(series.values, valuesPath);
-    const values = withCycleGuard(series.values, valuesPath, seen, () =>
-      mapDense(series.values, (val, idx) =>
-        val === null ? null : normalizeDenseF64(val, `${valuesPath}[${idx}]`),
-      ),
-    );
-    const out: {
-      name: string;
-      values: readonly (number | null)[];
-      color?: string;
-      lineStyle?: StrokeStyle;
-      marker?: SeriesMarker;
-    } = {
-      name: series.name,
-      values,
-    };
-    if (series.color !== undefined) out.color = series.color;
-    if (series.lineStyle !== undefined) out.lineStyle = series.lineStyle;
-    if (series.marker !== undefined) out.marker = series.marker;
-    return out;
-  });
-}
-
-function normalizeChartMarks(
-  marks: readonly ChartMarkSpec[],
-  marksPath: string,
-  seen: Set<object>,
-): readonly ChartMarkSpec[] {
-  assertArrayInput(marks, marksPath);
-  return withCycleGuard(marks, marksPath, seen, () =>
-    mapDense(marks, (mark, idx) => {
-      const markPath = `${marksPath}[${idx}]`;
-      if (mark === undefined) {
-        throw new F10Error("INVALID_VALUE", `invalid value at \`${markPath}\`: expected object`, {
-          astPath: markPath,
-        });
-      }
-      return normalizeChartMark(mark, markPath, seen);
-    }),
-  );
-}
-
-export function normalizeTimelineBarsFields<TLimits>(
-  spec: Omit<TimelineBarsSpec, "type" | "yLim"> & { readonly yLim?: TLimits },
-  astPath: string,
-  seen: Set<object>,
-  normalizeYLim: AxisLimitsNormalizer<TLimits>,
-): TimelineBarsSpec {
-  return withObjectCycleGuard(spec, astPath, seen, () => {
-    const categoriesPath = joinAstPath(astPath, "categories");
-    assertArrayInput(spec.categories, categoriesPath);
-    const categories = withCycleGuard(spec.categories, categoriesPath, seen, () => [
-      ...spec.categories,
-    ]);
-
-    const valuesPath = joinAstPath(astPath, "values");
-    assertArrayInput(spec.values, valuesPath);
-    const values = withCycleGuard(spec.values, valuesPath, seen, () =>
-      mapDense(spec.values, (val, idx) => normalizeDenseF64(val, `${valuesPath}[${idx}]`)),
-    );
-
-    const out: {
-      type: "timelineBars";
-      categories: readonly string[];
-      values: readonly number[];
-      forecastStart?: number;
-      actualColor?: string;
-      forecastColor?: string;
-      actualLabel?: string;
-      forecastLabel?: string;
-      axisLabel?: string;
-      valueFmt?: string;
-      yLim?: AxisLimitsSpec;
-      showValues?: boolean;
-      legendLoc?: ChartLegendLoc;
-      legendNcol?: number;
-      marks?: readonly ChartMarkSpec[];
-    } = {
-      type: "timelineBars",
-      categories,
-      values,
-    };
-
-    if (spec.forecastStart !== undefined) {
-      out.forecastStart = normalizeFiniteNumber(
-        spec.forecastStart,
-        joinAstPath(astPath, "forecastStart"),
-      );
-    }
-    if (spec.actualColor !== undefined) out.actualColor = spec.actualColor;
-    if (spec.forecastColor !== undefined) out.forecastColor = spec.forecastColor;
-    if (spec.actualLabel !== undefined) out.actualLabel = spec.actualLabel;
-    if (spec.forecastLabel !== undefined) out.forecastLabel = spec.forecastLabel;
-    if (spec.axisLabel !== undefined) out.axisLabel = spec.axisLabel;
-    if (spec.valueFmt !== undefined) out.valueFmt = spec.valueFmt;
-    if (spec.yLim !== undefined) {
-      out.yLim = normalizeYLim(spec.yLim, joinAstPath(astPath, "yLim"), seen);
-    }
-    if (spec.showValues !== undefined) out.showValues = spec.showValues;
-    if (spec.legendLoc !== undefined) out.legendLoc = spec.legendLoc;
-    if (spec.legendNcol !== undefined) {
-      out.legendNcol = normalizeFiniteNumber(spec.legendNcol, joinAstPath(astPath, "legendNcol"));
-    }
-    if (spec.marks !== undefined) {
-      const marks = normalizeChartMarks(spec.marks, joinAstPath(astPath, "marks"), seen);
-      if (marks.length > 0) {
-        out.marks = marks;
-      }
-    }
-    return out;
-  });
-}
-
-export function normalizeTimelineBarsSpec(
-  spec: Omit<TimelineBarsSpec, "type">,
-  astPath: string,
-  seen: Set<object> = new Set(),
-): TimelineBarsSpec {
-  return normalizeTimelineBarsFields(spec, astPath, seen, normalizeAxisLimitsSpec);
-}
-
-export function normalizeMultiScenarioLinesFields<TLimits>(
-  spec: Omit<MultiScenarioLinesSpec, "type" | "yLim"> & { readonly yLim?: TLimits },
-  astPath: string,
-  seen: Set<object>,
-  normalizeYLim: AxisLimitsNormalizer<TLimits>,
-): MultiScenarioLinesSpec {
-  return withObjectCycleGuard(spec, astPath, seen, () => {
-    const categoriesPath = joinAstPath(astPath, "categories");
-    assertArrayInput(spec.categories, categoriesPath);
-    const categories = withCycleGuard(spec.categories, categoriesPath, seen, () => [
-      ...spec.categories,
-    ]);
-
-    const seriesPath = joinAstPath(astPath, "series");
-    assertArrayInput(spec.series, seriesPath);
-    const series = withCycleGuard(spec.series, seriesPath, seen, () =>
-      mapDense(spec.series, (entry, idx) => {
-        const entryPath = `${seriesPath}[${idx}]`;
-        if (entry === undefined) {
-          throw new F10Error(
-            "INVALID_VALUE",
-            `invalid value at \`${entryPath}\`: expected object`,
-            { astPath: entryPath },
-          );
-        }
-        return normalizeLineSeries(entry, entryPath, seen);
-      }),
-    );
-
-    const out: {
-      type: "multiScenarioLines";
-      categories: readonly string[];
-      series: readonly LineSeriesSpec[];
-      forecastStart?: number;
-      axisLabel?: string;
-      valueFmt?: string;
-      yLim?: AxisLimitsSpec;
-      domainMode?: ValueDomainMode;
-      endLabels?: EndLabelMode;
-      legendLoc?: ChartLegendLoc;
-      legendNcol?: number;
-      marks?: readonly ChartMarkSpec[];
-    } = {
-      type: "multiScenarioLines",
-      categories,
-      series,
-    };
-
-    if (spec.forecastStart !== undefined) {
-      out.forecastStart = normalizeFiniteNumber(
-        spec.forecastStart,
-        joinAstPath(astPath, "forecastStart"),
-      );
-    }
-    if (spec.axisLabel !== undefined) out.axisLabel = spec.axisLabel;
-    if (spec.valueFmt !== undefined) out.valueFmt = spec.valueFmt;
-    if (spec.yLim !== undefined) {
-      out.yLim = normalizeYLim(spec.yLim, joinAstPath(astPath, "yLim"), seen);
-    }
-    if (spec.domainMode !== undefined) out.domainMode = spec.domainMode;
-    if (spec.endLabels !== undefined) out.endLabels = spec.endLabels;
-    if (spec.legendLoc !== undefined) out.legendLoc = spec.legendLoc;
-    if (spec.legendNcol !== undefined) {
-      out.legendNcol = normalizeFiniteNumber(spec.legendNcol, joinAstPath(astPath, "legendNcol"));
-    }
-    if (spec.marks !== undefined) {
-      const marks = normalizeChartMarks(spec.marks, joinAstPath(astPath, "marks"), seen);
-      if (marks.length > 0) {
-        out.marks = marks;
-      }
-    }
-    return out;
-  });
-}
-
-export function normalizeMultiScenarioLinesSpec(
-  spec: Omit<MultiScenarioLinesSpec, "type">,
-  astPath: string,
-  seen: Set<object> = new Set(),
-): MultiScenarioLinesSpec {
-  return normalizeMultiScenarioLinesFields(spec, astPath, seen, normalizeAxisLimitsSpec);
-}
-
-export function normalizeChartSpec(
-  spec: ChartSpec,
-  astPath: string,
-  seen: Set<object> = new Set(),
-): ChartSpec {
-  assertObjectInput(spec, astPath);
-  switch (spec.type) {
-    case "timelineBars":
-      return normalizeTimelineBarsSpec(spec, astPath, seen);
-    case "multiScenarioLines":
-      return normalizeMultiScenarioLinesSpec(spec, astPath, seen);
-    default:
-      return assertNeverTag(spec, astPath);
   }
 }
 

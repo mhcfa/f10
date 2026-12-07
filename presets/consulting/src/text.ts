@@ -136,6 +136,44 @@ export function assertNever(value: never, context: string, astPath?: string): ne
   );
 }
 
+export function parsePositiveInt(value: unknown, astPath: string, label: string): number {
+  if (typeof value !== "number") {
+    throw new F10Error(
+      "INVALID_VALUE",
+      `invalid ${label} at \`${astPath}\`: expected positive integer`,
+      { astPath },
+    );
+  }
+  const finite = normalizeFiniteNumber(value, astPath);
+  if (!Number.isSafeInteger(finite) || finite < 1) {
+    throw new F10Error(
+      "INVALID_VALUE",
+      `invalid ${label} (${String(finite)}) at \`${astPath}\`: expected safe integer >= 1`,
+      { astPath },
+    );
+  }
+  return finite;
+}
+
+export function parseNonNegativeNumber(raw: unknown, astPath: string, label: string): number {
+  if (typeof raw !== "number") {
+    throw new F10Error(
+      "INVALID_VALUE",
+      `invalid ${label} at \`${astPath}\`: expected number >= 0`,
+      { astPath },
+    );
+  }
+  const value = normalizeFiniteNumber(raw, astPath);
+  if (value < 0) {
+    throw new F10Error(
+      "INVALID_VALUE",
+      `invalid ${label} (${String(value)}) at \`${astPath}\`: must be >= 0`,
+      { astPath },
+    );
+  }
+  return value;
+}
+
 export function assertNonEmptyString(value: unknown, astPath: string): string {
   if (typeof value !== "string" || value.trim().length === 0) {
     throw new F10Error(
@@ -491,20 +529,20 @@ export function applyFinancialInlines(input: InlinesInput): readonly InlineSpec[
   return normalizeFinancialInlines(input, "runs");
 }
 
-function replaceInlineRunSpacesWithNbsp(run: InlineSpec): InlineSpec {
+function mapInlineRunText(run: InlineSpec, fn: (value: string) => string): InlineSpec {
   switch (run.type) {
     case "text":
-      return textRun(run.text.replaceAll(" ", "\u00A0"));
+      return textRun(fn(run.text));
     case "strong":
-      return strong(replaceInlineSpacesWithNbsp(run.runs));
+      return strong(mapInlineText(run.runs, fn));
     case "emph":
-      return emph(replaceInlineSpacesWithNbsp(run.runs));
+      return emph(mapInlineText(run.runs, fn));
     case "sup":
-      return sup(replaceInlineSpacesWithNbsp(run.runs));
+      return sup(mapInlineText(run.runs, fn));
     case "link":
-      return link(run.href, replaceInlineSpacesWithNbsp(run.runs));
+      return link(run.href, mapInlineText(run.runs, fn));
     case "span":
-      return span(run.style, replaceInlineSpacesWithNbsp(run.runs));
+      return span(run.style, mapInlineText(run.runs, fn));
     case "pageNumber":
     case "totalPages":
     case "pageRef":
@@ -514,8 +552,19 @@ function replaceInlineRunSpacesWithNbsp(run: InlineSpec): InlineSpec {
   }
 }
 
+function mapInlineText(
+  runs: readonly InlineSpec[],
+  fn: (value: string) => string,
+): readonly InlineSpec[] {
+  return runs.map((run) => mapInlineRunText(run, fn));
+}
+
 export function replaceInlineSpacesWithNbsp(runs: readonly InlineSpec[]): readonly InlineSpec[] {
-  return runs.map(replaceInlineRunSpacesWithNbsp);
+  return mapInlineText(runs, (value) => value.replaceAll(" ", "\u00A0"));
+}
+
+export function uppercaseFinancialInlines(runs: readonly InlineSpec[]): readonly InlineSpec[] {
+  return mapInlineText(runs, (value) => applyFinancialTextRules(upper(value)));
 }
 
 export function inlineHasContent(run: InlineSpec): boolean {

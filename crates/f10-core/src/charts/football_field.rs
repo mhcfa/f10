@@ -1,0 +1,1118 @@
+//! Pure-Rust `footballField` horizontal valuation range-bar chart preset.
+
+use std::cmp::Ordering;
+use std::num::NonZeroUsize;
+
+use crate::charts::bars::{
+    HorizontalBarRect, HorizontalLabelPads, HorizontalLabelPlacement, HorizontalPlotBounds,
+    PremeasureHorizontalLabelEntry, PremeasuredLabel, VALUE_LABEL_WEIGHT, bar_label_gap_pt,
+    premeasure_horizontal_bar_labels, resolve_bar_label,
+};
+use crate::charts::cartesian::{
+    CartesianFrameSpec, CartesianPlotContext, ChartLegendLoc, ChartOrientation, LegendEntry,
+    LegendSwatch, ValueDomainMode, render_cartesian_frame_with_premeasured,
+};
+use crate::charts::marks::{
+    Aabb, AxisLimitKind, ChartMark, GrowthArrowPadOptions, GrowthArrowPrimaryLabels,
+    PresetLegendDefault, PrimaryOverlayContext, Segment2D, SeriesObstacles,
+    apply_growth_arrow_frame_pads, collect_hard_obstacles, collect_mark_domain_values,
+    compute_hard_overlap_area, finalize_overlay_marks_and_collisions, ref_line_stroke_width_pt,
+    resolve_chart_legend, validate_marks,
+};
+use crate::charts::scales::{
+    normalize_f64_zero, validate_chart_text, validate_optional_chart_text,
+};
+use crate::charts::scene::{
+    ChartClipState, ChartError, ChartMarkerShape, ChartOutput, ChartPrimitive, ChartStroke,
+    ChartText, ChartTextAnchor, ChartTextBaseline, ChartViewport, TextBoxMetrics, chart_text_aabb,
+    marker_optical_half_extent, marker_primitive, pt_from_f64, pt_non_neg_from_f64,
+};
+use crate::charts::theme::{ChartTheme, ResolvedChartViewport, choose_contrasting_color};
+use crate::format::{ValueFormatSpec, format_number};
+use crate::geometry::{Point, Pt, Rect};
+use crate::spec::{Rgba, StrokeStyle};
+use crate::text::{FontMeasurer, TextMeasureStyle};
+
+/// Categorical band padding fraction (`bar_height = step * (1 - 0.34)`).
+pub const FOOTBALL_FIELD_BAND_PADDING: f64 = 0.34;
+
+const MIDPOINT_RADIUS_REGULAR_PT: f64 = 3.25;
+const MIDPOINT_RADIUS_COMPACT_PT: f64 = 2.5;
+const MIDPOINT_STROKE_WIDTH_PT: f64 = 0.75;
+const MIDPOINT_MAX_HEIGHT_RATIO: f64 = 0.45;
+
+const POINT_TICK_WIDTH_REGULAR_PT: f64 = 1.5;
+const POINT_TICK_WIDTH_COMPACT_PT: f64 = 1.25;
+
+const REF_LINE_AVOID_PAD_PT: f64 = 1.5;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PointTickPolicy {
+    WithoutMidpointOnly,
+    IncludeOmittedMidpoints,
+}
+
+/// Single labeled valuation/sensitivity interval inside `FootballFieldInput`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FootballFieldRangeInput {
+    pub label: String,
+    pub low: f64,
+    pub high: f64,
+    pub midpoint: Option<f64>,
+    pub color: Option<Rgba>,
+}
+
+/// Bound, theme-token-free input for the `footballField` chart preset.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FootballFieldInput {
+    pub ranges: Vec<FootballFieldRangeInput>,
+    pub bar_color: Option<Rgba>,
+    pub midpoint_color: Option<Rgba>,
+    pub range_label: Option<String>,
+    pub midpoint_label: Option<String>,
+    pub axis_label: Option<String>,
+    pub value_fmt: Option<ValueFormatSpec>,
+    pub x_lim: Option<(f64, f64)>,
+    pub domain_mode: Option<ValueDomainMode>,
+    pub show_values: bool,
+    pub legend_loc: Option<ChartLegendLoc>,
+    pub legend_ncol: Option<NonZeroUsize>,
+    pub marks: Vec<ChartMark>,
+}
+
+struct PreparedRange {
+    low: f64,
+    high: f64,
+    midpoint: Option<f64>,
+    color: Rgba,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum RowLabelSlot {
+    Point { low_idx: usize },
+    Range { low_idx: usize, high_idx: usize },
+}
+
+#[derive(Debug, Clone, Copy)]
+struct RowGeometry {
+    bar_y: Pt,
+    bar_cy: Pt,
+    vis_bar: Option<Aabb>,
+    tick_vis_x: Option<(f64, f64)>,
+    diamond_vis_x: Option<(f64, f64)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EndpointSide {
+    Low,
+    High,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EndpointPlacement {
+    Out,
+    In,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct LabelCandidate {
+    position: Point,
+    anchor: ChartTextAnchor,
+    color: Rgba,
+    rect: Rect,
+    aabb: Aabb,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct RangeLabelComboScore {
+    viewport_overflow_area: f64,
+    hard_obstacle_overlap_area: f64,
+    ref_line_crossings: usize,
+    inside_count: usize,
+    combo_idx: usize,
+}
+
+impl RangeLabelComboScore {
+    fn cmp_lex(&self, other: &Self) -> Ordering {
+        normalize_f64_zero(self.viewport_overflow_area)
+            .total_cmp(&normalize_f64_zero(other.viewport_overflow_area))
+            .then_with(|| {
+                normalize_f64_zero(self.hard_obstacle_overlap_area)
+                    .total_cmp(&normalize_f64_zero(other.hard_obstacle_overlap_area))
+            })
+            .then_with(|| self.ref_line_crossings.cmp(&other.ref_line_crossings))
+            .then_with(|| self.inside_count.cmp(&other.inside_count))
+            .then_with(|| self.combo_idx.cmp(&other.combo_idx))
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PointLabelScore {
+    viewport_overflow_area: f64,
+    hard_obstacle_overlap_area: f64,
+    ref_line_crossings: usize,
+    side_idx: usize,
+}
+
+impl PointLabelScore {
+    fn cmp_lex(&self, other: &Self) -> Ordering {
+        normalize_f64_zero(self.viewport_overflow_area)
+            .total_cmp(&normalize_f64_zero(other.viewport_overflow_area))
+            .then_with(|| {
+                normalize_f64_zero(self.hard_obstacle_overlap_area)
+                    .total_cmp(&normalize_f64_zero(other.hard_obstacle_overlap_area))
+            })
+            .then_with(|| self.ref_line_crossings.cmp(&other.ref_line_crossings))
+            .then_with(|| self.side_idx.cmp(&other.side_idx))
+    }
+}
+
+fn resolve_midpoint_colors(
+    explicit_midpoint_color: Option<Rgba>,
+    bar_color: Rgba,
+    theme: &ChartTheme,
+) -> (Rgba, Rgba) {
+    match explicit_midpoint_color {
+        Some(color) => (color, theme.marker_halo_color),
+        None => (
+            choose_contrasting_color(
+                bar_color,
+                theme.marker_halo_color,
+                theme.label_color,
+                theme.marker_halo_color,
+            ),
+            bar_color,
+        ),
+    }
+}
+
+fn resolve_midpoint_diamond_radius(
+    resolved_vp: ResolvedChartViewport,
+    bar_h: Pt,
+) -> Result<Pt, ChartError> {
+    let base_r = if resolved_vp.is_compact {
+        MIDPOINT_RADIUS_COMPACT_PT
+    } else {
+        MIDPOINT_RADIUS_REGULAR_PT
+    };
+    let diamond_scale = marker_optical_half_extent(ChartMarkerShape::Diamond, 1.0);
+    let cap_extent = MIDPOINT_MAX_HEIGHT_RATIO * f64::from(bar_h.get());
+    let max_r = ((cap_extent - 0.5 * MIDPOINT_STROKE_WIDTH_PT) / diamond_scale).max(0.0);
+    let mut r_f32 = base_r.min(max_r) as f32;
+    if r_f32 > 0.0
+        && marker_optical_half_extent(ChartMarkerShape::Diamond, f64::from(r_f32))
+            + 0.5 * MIDPOINT_STROKE_WIDTH_PT
+            > cap_extent
+    {
+        r_f32 = f32::from_bits(r_f32.to_bits().saturating_sub(1));
+    }
+    pt_non_neg_from_f64("midpoint.radius", f64::from(r_f32))
+}
+
+fn build_legend_entries(
+    spec: &FootballFieldInput,
+    default_bar_color: Rgba,
+    theme: &ChartTheme,
+) -> Vec<LegendEntry> {
+    let has_any_midpoint = spec.ranges.iter().any(|r| r.midpoint.is_some());
+    let mut entries = Vec::with_capacity(2);
+    if let Some(range_label) = &spec.range_label {
+        entries.push(LegendEntry {
+            label: range_label.clone(),
+            color: default_bar_color,
+            swatch: LegendSwatch::Box,
+        });
+    }
+    if has_any_midpoint && let Some(midpoint_label) = &spec.midpoint_label {
+        let (fill, stroke) = resolve_midpoint_colors(spec.midpoint_color, default_bar_color, theme);
+        entries.push(LegendEntry {
+            label: midpoint_label.clone(),
+            color: fill,
+            swatch: LegendSwatch::Marker {
+                shape: ChartMarkerShape::Diamond,
+                stroke: Some(stroke),
+            },
+        });
+    }
+    entries
+}
+
+fn make_label_candidate(
+    x_f64: f64,
+    y: Pt,
+    anchor: ChartTextAnchor,
+    color: Rgba,
+    metrics: TextBoxMetrics,
+) -> Result<LabelCandidate, ChartError> {
+    let position = Point {
+        x: pt_from_f64("value_label.x", x_f64)?,
+        y,
+    };
+    let rect = chart_text_aabb(position, anchor, ChartTextBaseline::CapCenter, metrics)?;
+    Ok(LabelCandidate {
+        position,
+        anchor,
+        color,
+        rect,
+        aabb: Aabb::from_rect(rect),
+    })
+}
+
+fn is_inside_label_feasible(
+    aabb: Aabb,
+    vis_bar: Aabb,
+    side: EndpointSide,
+    inside_pad_x: f64,
+    diamond_vis_x: Option<(f64, f64)>,
+) -> bool {
+    if aabb.top < vis_bar.top || aabb.bottom > vis_bar.bottom {
+        return false;
+    }
+    let horiz_fits = match side {
+        EndpointSide::Low => {
+            aabb.left >= vis_bar.left && aabb.right + inside_pad_x <= vis_bar.right
+        }
+        EndpointSide::High => {
+            aabb.left >= vis_bar.left + inside_pad_x && aabb.right <= vis_bar.right
+        }
+    };
+    if !horiz_fits {
+        return false;
+    }
+    if let Some((d_left, d_right)) = diamond_vis_x {
+        let clears_left = aabb.right + inside_pad_x <= d_left;
+        let clears_right = aabb.left >= d_right + inside_pad_x;
+        if !clears_left && !clears_right {
+            return false;
+        }
+    }
+    true
+}
+
+fn count_ref_line_crossings(aabb: Aabb, ref_xs: &[f64], half_band: f64) -> usize {
+    ref_xs
+        .iter()
+        .filter(|&&ref_x| aabb.right > ref_x - half_band && aabb.left < ref_x + half_band)
+        .count()
+}
+
+fn push_endpoint_text(
+    ctx: &mut CartesianPlotContext<'_>,
+    content: String,
+    cand: LabelCandidate,
+    label_boxes: &mut Vec<Rect>,
+    hard_obstacles: &mut Vec<Aabb>,
+) {
+    label_boxes.push(cand.rect);
+    hard_obstacles.push(cand.aabb);
+    ctx.unclipped_primitives
+        .push(ChartPrimitive::Text(ChartText {
+            content,
+            position: cand.position,
+            anchor: cand.anchor,
+            baseline: ChartTextBaseline::CapCenter,
+            size: ctx.resolved_viewport.typography.value_size,
+            weight: VALUE_LABEL_WEIGHT,
+            italic: false,
+            tnum: true,
+            color: cand.color,
+        }));
+}
+
+struct PreparedFootballFieldRanges {
+    categories: Vec<String>,
+    ranges: Vec<PreparedRange>,
+    domain_values: Vec<f64>,
+}
+
+fn prepare_ranges(
+    ranges: &[FootballFieldRangeInput],
+    default_bar_color: Rgba,
+) -> Result<PreparedFootballFieldRanges, ChartError> {
+    if ranges.is_empty() {
+        return Err(ChartError::InvalidInput {
+            field: "ranges",
+            message: "ranges must not be empty".to_owned(),
+        });
+    }
+
+    let mut categories = Vec::with_capacity(ranges.len());
+    let mut prepared = Vec::with_capacity(ranges.len());
+    let mut domain_values = Vec::with_capacity(ranges.len().saturating_mul(2));
+
+    for (idx, range) in ranges.iter().enumerate() {
+        validate_chart_text("ranges", &format!("ranges[{idx}].label"), &range.label)?;
+        if !range.low.is_finite() {
+            return Err(ChartError::InvalidInput {
+                field: "ranges",
+                message: format!("ranges[{idx}].low must be finite (got {})", range.low),
+            });
+        }
+        if !range.high.is_finite() {
+            return Err(ChartError::InvalidInput {
+                field: "ranges",
+                message: format!("ranges[{idx}].high must be finite (got {})", range.high),
+            });
+        }
+        let low = normalize_f64_zero(range.low);
+        let high = normalize_f64_zero(range.high);
+        if low > high {
+            return Err(ChartError::InvalidInput {
+                field: "ranges",
+                message: format!("ranges[{idx}].low ({low}) must be <= high ({high})"),
+            });
+        }
+        let midpoint = match range.midpoint {
+            Some(raw_mid) => {
+                if !raw_mid.is_finite() {
+                    return Err(ChartError::InvalidInput {
+                        field: "ranges",
+                        message: format!("ranges[{idx}].midpoint must be finite (got {raw_mid})"),
+                    });
+                }
+                let mid = normalize_f64_zero(raw_mid);
+                if mid < low || mid > high {
+                    return Err(ChartError::InvalidInput {
+                        field: "ranges",
+                        message: format!(
+                            "ranges[{idx}].midpoint ({mid}) must lie within [{low}, {high}]"
+                        ),
+                    });
+                }
+                Some(mid)
+            }
+            None => None,
+        };
+        categories.push(range.label.clone());
+        domain_values.push(low);
+        domain_values.push(high);
+        prepared.push(PreparedRange {
+            low,
+            high,
+            midpoint,
+            color: range.color.unwrap_or(default_bar_color),
+        });
+    }
+
+    Ok(PreparedFootballFieldRanges {
+        categories,
+        ranges: prepared,
+        domain_values,
+    })
+}
+
+fn emit_range_bars(
+    ctx: &mut CartesianPlotContext<'_>,
+    prepared_ranges: &[PreparedRange],
+    bounds: HorizontalPlotBounds,
+    bar_h: Pt,
+    explicit_xlim: Option<(f64, f64)>,
+    series_obstacles: &mut SeriesObstacles,
+) -> Result<Vec<RowGeometry>, ChartError> {
+    let has_explicit_xlim = explicit_xlim.is_some();
+    let mut row_geoms = Vec::with_capacity(prepared_ranges.len());
+
+    for (idx, range) in prepared_ranges.iter().enumerate() {
+        let bar_y = ctx
+            .category_scale
+            .start(idx)
+            .ok_or_else(|| ChartError::InvalidInput {
+                field: "ranges",
+                message: format!("range index {idx} out of band scale bounds"),
+            })?;
+        let bar_cy = ctx
+            .category_scale
+            .center(idx)
+            .ok_or_else(|| ChartError::InvalidInput {
+                field: "ranges",
+                message: format!("range index {idx} out of band scale bounds"),
+            })?;
+
+        if has_explicit_xlim && (range.low < bounds.d_min || range.high > bounds.d_max) {
+            ctx.clip_state = ChartClipState::Clipped;
+        }
+
+        let vis_bar = if range.low < range.high {
+            bounds.emit_bar_rect(
+                ctx,
+                HorizontalBarRect {
+                    y: bar_y,
+                    height: bar_h,
+                    lo: range.low,
+                    hi: range.high,
+                    color: range.color,
+                },
+                series_obstacles,
+            )?
+        } else {
+            None
+        };
+
+        row_geoms.push(RowGeometry {
+            bar_y,
+            bar_cy,
+            vis_bar,
+            tick_vis_x: None,
+            diamond_vis_x: None,
+        });
+    }
+
+    Ok(row_geoms)
+}
+
+fn emit_point_ticks(
+    ctx: &mut CartesianPlotContext<'_>,
+    prepared_ranges: &[PreparedRange],
+    row_geoms: &mut [RowGeometry],
+    bounds: HorizontalPlotBounds,
+    bar_h: Pt,
+    tick_policy: PointTickPolicy,
+    series_obstacles: &mut SeriesObstacles,
+) -> Result<(), ChartError> {
+    if bar_h <= Pt::ZERO {
+        return Ok(());
+    }
+    let bar_h_f64 = f64::from(bar_h.get());
+    let tick_w_f64 = if ctx.resolved_viewport.is_compact {
+        POINT_TICK_WIDTH_COMPACT_PT
+    } else {
+        POINT_TICK_WIDTH_REGULAR_PT
+    };
+    let tick_w_pt = pt_non_neg_from_f64("point_tick.width", tick_w_f64)?;
+    let tick_half_w = 0.5 * tick_w_f64;
+
+    for (range, geom) in prepared_ranges.iter().zip(row_geoms.iter_mut()) {
+        let needs_tick = match tick_policy {
+            PointTickPolicy::WithoutMidpointOnly => range.midpoint.is_none(),
+            PointTickPolicy::IncludeOmittedMidpoints => true,
+        };
+        if range.low == range.high
+            && needs_tick
+            && range.low >= bounds.d_min
+            && range.low <= bounds.d_max
+        {
+            let x_pt = ctx.value_scale.map(range.low)?;
+            let bar_y_f64 = f64::from(geom.bar_y.get());
+            let end_y = pt_from_f64("point_tick.y1", bar_y_f64 + bar_h_f64)?;
+            ctx.clipped_primitives.push(ChartPrimitive::Line {
+                start: Point {
+                    x: x_pt,
+                    y: geom.bar_y,
+                },
+                end: Point { x: x_pt, y: end_y },
+                stroke: ChartStroke {
+                    color: range.color,
+                    width: tick_w_pt,
+                    style: StrokeStyle::Solid,
+                },
+            });
+            let tx = f64::from(x_pt.get());
+            series_obstacles.segments.push(Segment2D {
+                x1: tx,
+                y1: bar_y_f64,
+                x2: tx,
+                y2: f64::from(end_y.get()),
+            });
+            geom.tick_vis_x = Some((
+                (tx - tick_half_w).clamp(bounds.plot_left, bounds.plot_right),
+                (tx + tick_half_w).clamp(bounds.plot_left, bounds.plot_right),
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+fn emit_midpoint_diamonds(
+    ctx: &mut CartesianPlotContext<'_>,
+    prepared_ranges: &[PreparedRange],
+    row_geoms: &mut [RowGeometry],
+    bounds: HorizontalPlotBounds,
+    diamond_r_pt: Pt,
+    explicit_midpoint_color: Option<Rgba>,
+    series_obstacles: &mut SeriesObstacles,
+) -> Result<(), ChartError> {
+    if !diamond_r_pt.is_positive() {
+        return Ok(());
+    }
+
+    let plot_top = f64::from(ctx.plot_box.y().get());
+    let plot_bottom = plot_top + f64::from(ctx.plot_box.height().get());
+    let stroke_w_pt = pt_non_neg_from_f64("midpoint.stroke_width", MIDPOINT_STROKE_WIDTH_PT)?;
+    let half_extent =
+        marker_optical_half_extent(ChartMarkerShape::Diamond, f64::from(diamond_r_pt.get()))
+            + 0.5 * MIDPOINT_STROKE_WIDTH_PT;
+
+    for (range, geom) in prepared_ranges.iter().zip(row_geoms.iter_mut()) {
+        let Some(mid) = range.midpoint else {
+            continue;
+        };
+        if mid < bounds.d_min || mid > bounds.d_max {
+            continue;
+        }
+        let mx_pt = ctx.value_scale.map(mid)?;
+        let (fill, stroke_color) = if range.low == range.high && explicit_midpoint_color.is_none() {
+            (range.color, ctx.theme.marker_halo_color)
+        } else {
+            resolve_midpoint_colors(explicit_midpoint_color, range.color, ctx.theme)
+        };
+        ctx.clipped_primitives.push(marker_primitive(
+            ChartMarkerShape::Diamond,
+            Point {
+                x: mx_pt,
+                y: geom.bar_cy,
+            },
+            diamond_r_pt,
+            fill,
+            Some(ChartStroke {
+                color: stroke_color,
+                width: stroke_w_pt,
+                style: StrokeStyle::Solid,
+            }),
+        )?);
+        let mx = f64::from(mx_pt.get());
+        let my = f64::from(geom.bar_cy.get());
+        let vis_l = (mx - half_extent).clamp(bounds.plot_left, bounds.plot_right);
+        let vis_r = (mx + half_extent).clamp(bounds.plot_left, bounds.plot_right);
+        let vis_t = (my - half_extent).clamp(plot_top, plot_bottom);
+        let vis_b = (my + half_extent).clamp(plot_top, plot_bottom);
+        if vis_r > vis_l && vis_b > vis_t {
+            series_obstacles
+                .rects
+                .push(Aabb::from_ltrb(vis_l, vis_t, vis_r, vis_b));
+        }
+        geom.diamond_vis_x = Some((vis_l, vis_r));
+    }
+
+    Ok(())
+}
+
+struct EndpointScoringContext<'a> {
+    viewport_aabb: Aabb,
+    in_range_ref_xs: &'a [f64],
+    ref_half_band: f64,
+    label_gap: f64,
+}
+
+fn choose_range_label_pair(
+    low_out: LabelCandidate,
+    high_out: LabelCandidate,
+    low_in: Option<LabelCandidate>,
+    high_in: Option<LabelCandidate>,
+    scoring: &EndpointScoringContext<'_>,
+    hard_obstacles: &[Aabb],
+) -> (LabelCandidate, LabelCandidate) {
+    const COMBOS: [(EndpointPlacement, EndpointPlacement); 4] = [
+        (EndpointPlacement::Out, EndpointPlacement::Out),
+        (EndpointPlacement::In, EndpointPlacement::Out),
+        (EndpointPlacement::Out, EndpointPlacement::In),
+        (EndpointPlacement::In, EndpointPlacement::In),
+    ];
+
+    let mut best: Option<(LabelCandidate, LabelCandidate, RangeLabelComboScore)> = None;
+    for (combo_idx, (lp, hp)) in COMBOS.into_iter().enumerate() {
+        let lc = match lp {
+            EndpointPlacement::Out => low_out,
+            EndpointPlacement::In => {
+                let Some(cand) = low_in else { continue };
+                cand
+            }
+        };
+        let hc = match hp {
+            EndpointPlacement::Out => high_out,
+            EndpointPlacement::In => {
+                let Some(cand) = high_in else { continue };
+                cand
+            }
+        };
+        if lp == EndpointPlacement::In
+            && hp == EndpointPlacement::In
+            && lc.aabb.right + scoring.label_gap > hc.aabb.left
+        {
+            continue;
+        }
+        let inside_count =
+            usize::from(lp == EndpointPlacement::In) + usize::from(hp == EndpointPlacement::In);
+        let score = RangeLabelComboScore {
+            viewport_overflow_area: lc.aabb.outside_area(scoring.viewport_aabb)
+                + hc.aabb.outside_area(scoring.viewport_aabb),
+            hard_obstacle_overlap_area: compute_hard_overlap_area(lc.aabb, hard_obstacles)
+                + compute_hard_overlap_area(hc.aabb, hard_obstacles),
+            ref_line_crossings: count_ref_line_crossings(
+                lc.aabb,
+                scoring.in_range_ref_xs,
+                scoring.ref_half_band,
+            ) + count_ref_line_crossings(
+                hc.aabb,
+                scoring.in_range_ref_xs,
+                scoring.ref_half_band,
+            ),
+            inside_count,
+            combo_idx,
+        };
+        if best
+            .as_ref()
+            .is_none_or(|(_, _, b)| score.cmp_lex(b) == Ordering::Less)
+        {
+            best = Some((lc, hc, score));
+        }
+    }
+
+    match best {
+        Some((lc, hc, _)) => (lc, hc),
+        None => (low_out, high_out),
+    }
+}
+
+fn choose_point_label(
+    right_cand: LabelCandidate,
+    left_cand: LabelCandidate,
+    scoring: &EndpointScoringContext<'_>,
+    hard_obstacles: &[Aabb],
+) -> LabelCandidate {
+    let candidates = [right_cand, left_cand];
+    let mut best: Option<(LabelCandidate, PointLabelScore)> = None;
+    for (side_idx, cand) in candidates.into_iter().enumerate() {
+        let score = PointLabelScore {
+            viewport_overflow_area: cand.aabb.outside_area(scoring.viewport_aabb),
+            hard_obstacle_overlap_area: compute_hard_overlap_area(cand.aabb, hard_obstacles),
+            ref_line_crossings: count_ref_line_crossings(
+                cand.aabb,
+                scoring.in_range_ref_xs,
+                scoring.ref_half_band,
+            ),
+            side_idx,
+        };
+        if best
+            .as_ref()
+            .is_none_or(|(_, b)| score.cmp_lex(b) == Ordering::Less)
+        {
+            best = Some((cand, score));
+        }
+    }
+    match best {
+        Some((cand, _)) => cand,
+        None => right_cand,
+    }
+}
+
+fn emit_endpoint_labels(
+    ctx: &mut CartesianPlotContext<'_>,
+    spec: &FootballFieldInput,
+    prepared_ranges: &[PreparedRange],
+    row_geoms: &[RowGeometry],
+    label_slots: &[RowLabelSlot],
+    premeasured_labels: &[PremeasuredLabel],
+    bounds: HorizontalPlotBounds,
+) -> Result<Vec<Rect>, ChartError> {
+    let mut label_boxes: Vec<Rect> = Vec::with_capacity(premeasured_labels.len());
+    if !spec.show_values {
+        return Ok(label_boxes);
+    }
+
+    let mut in_range_ref_xs = Vec::new();
+    for mark in &spec.marks {
+        match mark {
+            ChartMark::ReferenceLine(rl) => {
+                let val = normalize_f64_zero(rl.value);
+                if val >= bounds.d_min && val <= bounds.d_max {
+                    in_range_ref_xs.push(f64::from(ctx.value_scale.map(val)?.get()));
+                }
+            }
+            ChartMark::Band(_)
+            | ChartMark::PointMarker(_)
+            | ChartMark::Callout(_)
+            | ChartMark::GrowthArrow(_)
+            | ChartMark::LineOverlay(_) => {}
+        }
+    }
+    let scoring = EndpointScoringContext {
+        viewport_aabb: Aabb::from_viewport(ctx.resolved_viewport.viewport),
+        in_range_ref_xs: &in_range_ref_xs,
+        ref_half_band: ref_line_stroke_width_pt(ctx.resolved_viewport) * 0.5
+            + REF_LINE_AVOID_PAD_PT,
+        label_gap: bar_label_gap_pt(ctx.resolved_viewport),
+    };
+
+    let mut hard_obstacles = collect_hard_obstacles(ctx, &[], premeasured_labels.len());
+
+    let family_refs: Vec<&str> = ctx.theme.font_families.iter().map(String::as_str).collect();
+    let value_label_style = TextMeasureStyle {
+        families: &family_refs,
+        size: ctx.resolved_viewport.typography.value_size,
+        weight: VALUE_LABEL_WEIGHT,
+        italic: false,
+        letter_spacing: Pt::ZERO,
+        tnum: true,
+    };
+
+    for ((range, geom), &slot) in prepared_ranges
+        .iter()
+        .zip(row_geoms.iter())
+        .zip(label_slots.iter())
+    {
+        let mut out_left = f64::from(
+            ctx.value_scale
+                .map(range.low.clamp(bounds.d_min, bounds.d_max))?
+                .get(),
+        );
+        let mut out_right = f64::from(
+            ctx.value_scale
+                .map(range.high.clamp(bounds.d_min, bounds.d_max))?
+                .get(),
+        );
+        if let Some((tl, tr)) = geom.tick_vis_x {
+            out_left = out_left.min(tl);
+            out_right = out_right.max(tr);
+        }
+        if let Some((dl, dr)) = geom.diamond_vis_x {
+            out_left = out_left.min(dl);
+            out_right = out_right.max(dr);
+        }
+        out_left = out_left.clamp(bounds.plot_left, bounds.plot_right);
+        out_right = out_right.clamp(bounds.plot_left, bounds.plot_right);
+
+        match slot {
+            RowLabelSlot::Range { low_idx, high_idx } => {
+                let (low_text, low_metrics) = resolve_bar_label(
+                    premeasured_labels.get(low_idx),
+                    || Ok(format_number(range.low, spec.value_fmt.as_ref())?),
+                    ctx,
+                    &value_label_style,
+                )?;
+                let (high_text, high_metrics) = resolve_bar_label(
+                    premeasured_labels.get(high_idx),
+                    || Ok(format_number(range.high, spec.value_fmt.as_ref())?),
+                    ctx,
+                    &value_label_style,
+                )?;
+
+                let low_out = make_label_candidate(
+                    out_left - scoring.label_gap,
+                    geom.bar_cy,
+                    ChartTextAnchor::End,
+                    ctx.theme.label_color,
+                    low_metrics,
+                )?;
+                let high_out = make_label_candidate(
+                    out_right + scoring.label_gap,
+                    geom.bar_cy,
+                    ChartTextAnchor::Start,
+                    ctx.theme.label_color,
+                    high_metrics,
+                )?;
+
+                let (low_in, high_in) = if let Some(vis_bar) = geom.vis_bar {
+                    let inside_color = choose_contrasting_color(
+                        range.color,
+                        ctx.theme.marker_halo_color,
+                        ctx.theme.label_color,
+                        ctx.theme.marker_halo_color,
+                    );
+                    let li = make_label_candidate(
+                        vis_bar.left + scoring.label_gap,
+                        geom.bar_cy,
+                        ChartTextAnchor::Start,
+                        inside_color,
+                        low_metrics,
+                    )?;
+                    let hi = make_label_candidate(
+                        vis_bar.right - scoring.label_gap,
+                        geom.bar_cy,
+                        ChartTextAnchor::End,
+                        inside_color,
+                        high_metrics,
+                    )?;
+                    (
+                        is_inside_label_feasible(
+                            li.aabb,
+                            vis_bar,
+                            EndpointSide::Low,
+                            scoring.label_gap,
+                            geom.diamond_vis_x,
+                        )
+                        .then_some(li),
+                        is_inside_label_feasible(
+                            hi.aabb,
+                            vis_bar,
+                            EndpointSide::High,
+                            scoring.label_gap,
+                            geom.diamond_vis_x,
+                        )
+                        .then_some(hi),
+                    )
+                } else {
+                    (None, None)
+                };
+
+                let (chosen_low, chosen_high) = choose_range_label_pair(
+                    low_out,
+                    high_out,
+                    low_in,
+                    high_in,
+                    &scoring,
+                    &hard_obstacles,
+                );
+                push_endpoint_text(
+                    ctx,
+                    low_text,
+                    chosen_low,
+                    &mut label_boxes,
+                    &mut hard_obstacles,
+                );
+                push_endpoint_text(
+                    ctx,
+                    high_text,
+                    chosen_high,
+                    &mut label_boxes,
+                    &mut hard_obstacles,
+                );
+            }
+            RowLabelSlot::Point { low_idx } => {
+                let (text, metrics) = resolve_bar_label(
+                    premeasured_labels.get(low_idx),
+                    || Ok(format_number(range.low, spec.value_fmt.as_ref())?),
+                    ctx,
+                    &value_label_style,
+                )?;
+                let right_cand = make_label_candidate(
+                    out_right + scoring.label_gap,
+                    geom.bar_cy,
+                    ChartTextAnchor::Start,
+                    ctx.theme.label_color,
+                    metrics,
+                )?;
+                let left_cand = make_label_candidate(
+                    out_left - scoring.label_gap,
+                    geom.bar_cy,
+                    ChartTextAnchor::End,
+                    ctx.theme.label_color,
+                    metrics,
+                )?;
+                let chosen = choose_point_label(right_cand, left_cand, &scoring, &hard_obstacles);
+                push_endpoint_text(ctx, text, chosen, &mut label_boxes, &mut hard_obstacles);
+            }
+        }
+    }
+
+    Ok(label_boxes)
+}
+
+/// Renders a horizontal `footballField` valuation range-bar chart at the resolved `viewport`.
+pub fn render_football_field(
+    spec: &FootballFieldInput,
+    viewport: ChartViewport,
+    theme: &ChartTheme,
+    fonts: &dyn FontMeasurer,
+) -> Result<ChartOutput, ChartError> {
+    let default_bar_color = spec.bar_color.unwrap_or(theme.actual_color);
+    let PreparedFootballFieldRanges {
+        categories,
+        ranges: prepared_ranges,
+        domain_values,
+    } = prepare_ranges(&spec.ranges, default_bar_color)?;
+    validate_optional_chart_text("range_label", spec.range_label.as_deref())?;
+    validate_optional_chart_text("midpoint_label", spec.midpoint_label.as_deref())?;
+    validate_marks(
+        &spec.marks,
+        prepared_ranges.len(),
+        ChartOrientation::Horizontal,
+        None,
+    )?;
+
+    let extra_domain_values = if spec.x_lim.is_some() {
+        Vec::new()
+    } else {
+        collect_mark_domain_values(&spec.marks)?
+    };
+
+    let resolved_vp = theme.resolve_viewport(viewport)?;
+
+    let mut label_slots = Vec::with_capacity(if spec.show_values {
+        prepared_ranges.len()
+    } else {
+        0
+    });
+    let mut total_labels = 0_usize;
+    if spec.show_values {
+        for range in &prepared_ranges {
+            if range.low < range.high {
+                label_slots.push(RowLabelSlot::Range {
+                    low_idx: total_labels,
+                    high_idx: total_labels + 1,
+                });
+                total_labels += 2;
+            } else {
+                label_slots.push(RowLabelSlot::Point {
+                    low_idx: total_labels,
+                });
+                total_labels += 1;
+            }
+        }
+    }
+
+    let HorizontalLabelPads {
+        left_pad,
+        right_pad,
+        labels: premeasured_labels,
+        missing_glyphs: mut premeasured_missing_glyphs,
+    } = if spec.show_values {
+        premeasure_horizontal_bar_labels(
+            spec.x_lim,
+            total_labels,
+            resolved_vp,
+            theme,
+            fonts,
+            |_| {
+                let value_fmt = spec.value_fmt.as_ref();
+                let ranges_ref = prepared_ranges.as_slice();
+                ranges_ref.iter().flat_map(move |range| {
+                    let first = format_number(range.low, value_fmt)
+                        .map_err(ChartError::from)
+                        .map(|text| {
+                            let placement = if range.low < range.high {
+                                HorizontalLabelPlacement::Left
+                            } else {
+                                HorizontalLabelPlacement::Right
+                            };
+                            PremeasureHorizontalLabelEntry {
+                                text,
+                                placement,
+                                weight: VALUE_LABEL_WEIGHT,
+                            }
+                        });
+                    let second = if range.low < range.high {
+                        Some(
+                            format_number(range.high, value_fmt)
+                                .map_err(ChartError::from)
+                                .map(|text| PremeasureHorizontalLabelEntry {
+                                    text,
+                                    placement: HorizontalLabelPlacement::Right,
+                                    weight: VALUE_LABEL_WEIGHT,
+                                }),
+                        )
+                    } else {
+                        None
+                    };
+                    std::iter::once(first).chain(second)
+                })
+            },
+        )?
+    } else {
+        HorizontalLabelPads::default()
+    };
+
+    let preset_legend_entries = build_legend_entries(spec, default_bar_color, theme);
+    let (legend_entries, legend_loc) = resolve_chart_legend(
+        preset_legend_entries,
+        &spec.marks,
+        spec.legend_loc,
+        PresetLegendDefault::ShowWhenNonEmpty,
+        theme,
+    );
+    let domain_mode = spec.domain_mode.unwrap_or(ValueDomainMode::AutoFit);
+
+    let mut frame_spec = CartesianFrameSpec {
+        orientation: ChartOrientation::Horizontal,
+        categories,
+        domain_values,
+        extra_domain_values,
+        domain_mode,
+        explicit_lim: spec.x_lim,
+        band_padding: FOOTBALL_FIELD_BAND_PADDING,
+        axis_label: spec.axis_label.clone(),
+        value_fmt: spec.value_fmt.clone(),
+        secondary_axis: None,
+        forecast_start: None,
+        forecast_tick_color: None,
+        legend_entries,
+        legend_loc,
+        legend_ncol: spec.legend_ncol,
+        top_pad: Pt::ZERO,
+        bottom_pad: Pt::ZERO,
+        right_pad,
+        left_pad,
+    };
+    apply_growth_arrow_frame_pads(
+        &mut frame_spec,
+        &spec.marks,
+        GrowthArrowPadOptions {
+            primary_labels: GrowthArrowPrimaryLabels::ReservedOrAbsent,
+            clustered_series_count: None,
+        },
+        resolved_vp,
+        theme,
+        fonts,
+        &mut premeasured_missing_glyphs,
+    )?;
+
+    render_cartesian_frame_with_premeasured(
+        &frame_spec,
+        viewport,
+        theme,
+        fonts,
+        &premeasured_missing_glyphs,
+        |ctx| {
+            let bounds = HorizontalPlotBounds::from_context(ctx);
+            let bar_h = ctx.category_scale.band_width();
+            let mut series_obstacles = SeriesObstacles::default();
+
+            let mut row_geoms = emit_range_bars(
+                ctx,
+                &prepared_ranges,
+                bounds,
+                bar_h,
+                spec.x_lim,
+                &mut series_obstacles,
+            )?;
+            let diamond_r_pt = resolve_midpoint_diamond_radius(ctx.resolved_viewport, bar_h)?;
+            let tick_policy = if diamond_r_pt.is_positive() {
+                PointTickPolicy::WithoutMidpointOnly
+            } else {
+                PointTickPolicy::IncludeOmittedMidpoints
+            };
+            emit_point_ticks(
+                ctx,
+                &prepared_ranges,
+                &mut row_geoms,
+                bounds,
+                bar_h,
+                tick_policy,
+                &mut series_obstacles,
+            )?;
+            emit_midpoint_diamonds(
+                ctx,
+                &prepared_ranges,
+                &mut row_geoms,
+                bounds,
+                diamond_r_pt,
+                spec.midpoint_color,
+                &mut series_obstacles,
+            )?;
+            let mut label_boxes = emit_endpoint_labels(
+                ctx,
+                spec,
+                &prepared_ranges,
+                &row_geoms,
+                &label_slots,
+                &premeasured_labels,
+                bounds,
+            )?;
+
+            let collision_prefix = if spec.show_values {
+                "chart value labels overlap"
+            } else {
+                "chart labels overlap"
+            };
+            finalize_overlay_marks_and_collisions(
+                ctx,
+                &spec.marks,
+                AxisLimitKind::from_explicit(spec.x_lim),
+                collision_prefix,
+                &mut label_boxes,
+                &series_obstacles,
+                PrimaryOverlayContext::default(),
+            )
+        },
+    )
+}

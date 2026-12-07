@@ -1,0 +1,785 @@
+//! Pass 2 chart theme and chart preset binding (resolving color tokens and canonical font stacks).
+
+use std::sync::Arc;
+
+use indexmap::IndexMap;
+
+use crate::charts::{
+    BandMark, BandSpan, BarSeriesInput, BubbleInput, BubblePointInput, BubbleSeriesInput,
+    CalloutMark, ChartMark, ChartRenderSpec, ChartTheme, FootballFieldInput,
+    FootballFieldRangeInput, GroupedBarsInput, GroupedHorizontalBarsInput, GrowthArrowMark,
+    HorizontalBarsInput, LineOverlayAxis, LineOverlayMark, LineSeriesInput,
+    MultiScenarioLinesInput, PointMarkerMark, ReferenceLineMark, ScatterInput, ScatterPointInput,
+    ScatterSeriesInput, StackedTimelineBarsInput, TimelineBarsInput, VarianceBridgeInput,
+    VarianceBridgeStepInput, XyBandMark, XyBandSpan, XyCalloutMark, XyChartMark, XyPointMarkerMark,
+    XyReferenceLineMark,
+};
+use crate::compiler::bind::hydrate::{
+    FontStackInterner, PathNode, resolve_color, resolve_optional_color,
+};
+use crate::compiler::bind::{BoundChart, BoundTheme, FontStackId};
+use crate::compiler::ingest::chart::{
+    ValidatedBandSpan, ValidatedBarSeries, ValidatedChart, ValidatedChartMark, ValidatedChartSpec,
+    ValidatedChartTheme, ValidatedLineOverlayAxis, ValidatedXyBandSpan, ValidatedXyChartMark,
+};
+use crate::error::F10Error;
+use crate::spec::{ColorId, FontRoleId, Rgba, ThemeId};
+
+pub(super) fn bind_chart_theme(
+    theme_id: &ThemeId,
+    chart: &ValidatedChartTheme,
+    colors: &IndexMap<ColorId, Rgba>,
+    fonts: &IndexMap<FontRoleId, FontStackId>,
+    interner: &FontStackInterner,
+) -> Result<ChartTheme, F10Error> {
+    let chart_path = PathNode::ChartTheme(theme_id);
+    let font_stack_id =
+        fonts
+            .get(&chart.font_role)
+            .copied()
+            .ok_or_else(|| F10Error::UnknownFontRole {
+                ast_path: chart_path.field("fontRole").to_path_string(),
+                theme: theme_id.as_str().to_owned(),
+                role: chart.font_role.as_str().to_owned(),
+            })?;
+    let font_families = interner
+        .stack(font_stack_id)
+        .ok_or_else(|| F10Error::UnknownFontRole {
+            ast_path: chart_path.field("fontRole").to_path_string(),
+            theme: theme_id.as_str().to_owned(),
+            role: chart.font_role.as_str().to_owned(),
+        })?
+        .families
+        .iter()
+        .map(|f| f.canonical_name.clone())
+        .collect();
+
+    let series_path = chart_path.field("series");
+    let mut series = Vec::with_capacity(chart.series.len());
+    for (idx, color_spec) in chart.series.iter().enumerate() {
+        series.push(resolve_color(
+            color_spec,
+            theme_id,
+            colors,
+            series_path.index(idx),
+        )?);
+    }
+
+    Ok(ChartTheme {
+        font_families,
+        series,
+        actual_color: resolve_color(
+            &chart.actual_color,
+            theme_id,
+            colors,
+            chart_path.field("actualColor"),
+        )?,
+        forecast_color: resolve_color(
+            &chart.forecast_color,
+            theme_id,
+            colors,
+            chart_path.field("forecastColor"),
+        )?,
+        positive_color: resolve_color(
+            &chart.positive_color,
+            theme_id,
+            colors,
+            chart_path.field("positiveColor"),
+        )?,
+        negative_color: resolve_color(
+            &chart.negative_color,
+            theme_id,
+            colors,
+            chart_path.field("negativeColor"),
+        )?,
+        muted_bar_color: resolve_color(
+            &chart.muted_bar_color,
+            theme_id,
+            colors,
+            chart_path.field("mutedBarColor"),
+        )?,
+        axis_color: resolve_color(
+            &chart.axis_color,
+            theme_id,
+            colors,
+            chart_path.field("axisColor"),
+        )?,
+        grid_color: resolve_color(
+            &chart.grid_color,
+            theme_id,
+            colors,
+            chart_path.field("gridColor"),
+        )?,
+        label_color: resolve_color(
+            &chart.label_color,
+            theme_id,
+            colors,
+            chart_path.field("labelColor"),
+        )?,
+        muted_label_color: resolve_color(
+            &chart.muted_label_color,
+            theme_id,
+            colors,
+            chart_path.field("mutedLabelColor"),
+        )?,
+        forecast_zone_fill: resolve_color(
+            &chart.forecast_zone_fill,
+            theme_id,
+            colors,
+            chart_path.field("forecastZoneFill"),
+        )?,
+        legend_card_fill: resolve_color(
+            &chart.legend_card_fill,
+            theme_id,
+            colors,
+            chart_path.field("legendCardFill"),
+        )?,
+        legend_card_border: resolve_color(
+            &chart.legend_card_border,
+            theme_id,
+            colors,
+            chart_path.field("legendCardBorder"),
+        )?,
+        callout_fill: resolve_color(
+            &chart.callout_fill,
+            theme_id,
+            colors,
+            chart_path.field("calloutFill"),
+        )?,
+        reference_line_color: resolve_color(
+            &chart.reference_line_color,
+            theme_id,
+            colors,
+            chart_path.field("referenceLineColor"),
+        )?,
+        marker_halo_color: resolve_color(
+            &chart.marker_halo_color,
+            theme_id,
+            colors,
+            chart_path.field("markerHaloColor"),
+        )?,
+        compact_thresholds: chart.compact_thresholds,
+        min_plot_size: chart.min_plot_size,
+        typography: chart.typography,
+    })
+}
+
+pub(super) fn bind_chart(
+    chart: &ValidatedChart,
+    theme_id: &ThemeId,
+    theme: &BoundTheme,
+    ast_path: PathNode<'_>,
+) -> Result<BoundChart, F10Error> {
+    let Some(chart_theme) = theme.chart.as_ref() else {
+        return Err(F10Error::MissingChartTheme {
+            ast_path: ast_path.to_path_string(),
+            theme: theme_id.as_str().to_owned(),
+        });
+    };
+
+    let spec_path = ast_path.field("spec");
+    let spec = match &chart.spec {
+        ValidatedChartSpec::TimelineBars(tb) => {
+            let actual_color = resolve_optional_color(
+                tb.actual_color.as_ref(),
+                theme_id,
+                &theme.colors,
+                spec_path.field("actualColor"),
+            )?;
+            let forecast_color = resolve_optional_color(
+                tb.forecast_color.as_ref(),
+                theme_id,
+                &theme.colors,
+                spec_path.field("forecastColor"),
+            )?;
+            let marks =
+                bind_chart_marks(&tb.marks, theme_id, &theme.colors, spec_path.field("marks"))?;
+            ChartRenderSpec::TimelineBars(TimelineBarsInput {
+                categories: tb.categories.clone(),
+                values: tb.values.clone(),
+                forecast_start: tb.forecast_start,
+                actual_color,
+                forecast_color,
+                actual_label: tb.actual_label.clone(),
+                forecast_label: tb.forecast_label.clone(),
+                axis_label: tb.axis_label.clone(),
+                value_fmt: tb.value_fmt.clone(),
+                y_lim: tb.y_lim,
+                show_values: tb.show_values,
+                legend_loc: tb.legend_loc,
+                legend_ncol: tb.legend_ncol,
+                marks,
+            })
+        }
+        ValidatedChartSpec::StackedTimelineBars(stb) => {
+            let series = bind_bar_series(
+                &stb.series,
+                theme_id,
+                &theme.colors,
+                spec_path.field("series"),
+            )?;
+            let marks = bind_chart_marks(
+                &stb.marks,
+                theme_id,
+                &theme.colors,
+                spec_path.field("marks"),
+            )?;
+            ChartRenderSpec::StackedTimelineBars(StackedTimelineBarsInput {
+                categories: stb.categories.clone(),
+                series,
+                forecast_start: stb.forecast_start,
+                axis_label: stb.axis_label.clone(),
+                value_fmt: stb.value_fmt.clone(),
+                y_lim: stb.y_lim,
+                show_totals: stb.show_totals,
+                legend_loc: stb.legend_loc,
+                legend_ncol: stb.legend_ncol,
+                marks,
+            })
+        }
+        ValidatedChartSpec::GroupedBars(gb) => {
+            let series = bind_bar_series(
+                &gb.series,
+                theme_id,
+                &theme.colors,
+                spec_path.field("series"),
+            )?;
+            let marks =
+                bind_chart_marks(&gb.marks, theme_id, &theme.colors, spec_path.field("marks"))?;
+            ChartRenderSpec::GroupedBars(GroupedBarsInput {
+                categories: gb.categories.clone(),
+                series,
+                axis_label: gb.axis_label.clone(),
+                value_fmt: gb.value_fmt.clone(),
+                y_lim: gb.y_lim,
+                show_values: gb.show_values,
+                legend_loc: gb.legend_loc,
+                legend_ncol: gb.legend_ncol,
+                marks,
+            })
+        }
+        ValidatedChartSpec::MultiScenarioLines(msl) => {
+            let series_path = spec_path.field("series");
+            let mut series = Vec::with_capacity(msl.series.len());
+            for (idx, s) in msl.series.iter().enumerate() {
+                let s_path = series_path.index(idx);
+                let color = resolve_optional_color(
+                    s.color.as_ref(),
+                    theme_id,
+                    &theme.colors,
+                    s_path.field("color"),
+                )?;
+                series.push(LineSeriesInput {
+                    name: s.name.clone(),
+                    values: s.values.clone(),
+                    color,
+                    line_style: s.line_style,
+                    marker: s.marker,
+                });
+            }
+            let marks = bind_chart_marks(
+                &msl.marks,
+                theme_id,
+                &theme.colors,
+                spec_path.field("marks"),
+            )?;
+            ChartRenderSpec::MultiScenarioLines(MultiScenarioLinesInput {
+                categories: msl.categories.clone(),
+                series,
+                forecast_start: msl.forecast_start,
+                axis_label: msl.axis_label.clone(),
+                value_fmt: msl.value_fmt.clone(),
+                y_lim: msl.y_lim,
+                domain_mode: msl.domain_mode,
+                end_labels: msl.end_labels,
+                legend_loc: msl.legend_loc,
+                legend_ncol: msl.legend_ncol,
+                marks,
+            })
+        }
+        ValidatedChartSpec::VarianceBridge(vb) => {
+            let total_color = resolve_optional_color(
+                vb.total_color.as_ref(),
+                theme_id,
+                &theme.colors,
+                spec_path.field("totalColor"),
+            )?;
+            let positive_color = resolve_optional_color(
+                vb.positive_color.as_ref(),
+                theme_id,
+                &theme.colors,
+                spec_path.field("positiveColor"),
+            )?;
+            let negative_color = resolve_optional_color(
+                vb.negative_color.as_ref(),
+                theme_id,
+                &theme.colors,
+                spec_path.field("negativeColor"),
+            )?;
+            let steps = vb
+                .steps
+                .iter()
+                .map(|step| VarianceBridgeStepInput {
+                    label: step.label.clone(),
+                    kind: step.kind,
+                    value: step.value,
+                })
+                .collect();
+            let marks =
+                bind_chart_marks(&vb.marks, theme_id, &theme.colors, spec_path.field("marks"))?;
+            ChartRenderSpec::VarianceBridge(VarianceBridgeInput {
+                steps,
+                total_color,
+                positive_color,
+                negative_color,
+                total_label: vb.total_label.clone(),
+                positive_label: vb.positive_label.clone(),
+                negative_label: vb.negative_label.clone(),
+                axis_label: vb.axis_label.clone(),
+                value_fmt: vb.value_fmt.clone(),
+                y_lim: vb.y_lim,
+                show_values: vb.show_values,
+                legend_loc: vb.legend_loc,
+                legend_ncol: vb.legend_ncol,
+                marks,
+            })
+        }
+        ValidatedChartSpec::HorizontalBars(hb) => {
+            let bar_color = resolve_optional_color(
+                hb.bar_color.as_ref(),
+                theme_id,
+                &theme.colors,
+                spec_path.field("barColor"),
+            )?;
+            let highlight_color = resolve_optional_color(
+                hb.highlight_color.as_ref(),
+                theme_id,
+                &theme.colors,
+                spec_path.field("highlightColor"),
+            )?;
+            let marks =
+                bind_chart_marks(&hb.marks, theme_id, &theme.colors, spec_path.field("marks"))?;
+            ChartRenderSpec::HorizontalBars(HorizontalBarsInput {
+                categories: hb.categories.clone(),
+                values: hb.values.clone(),
+                highlight_index: hb.highlight_index,
+                bar_color,
+                highlight_color,
+                bar_label: hb.bar_label.clone(),
+                highlight_label: hb.highlight_label.clone(),
+                axis_label: hb.axis_label.clone(),
+                value_fmt: hb.value_fmt.clone(),
+                x_lim: hb.x_lim,
+                show_values: hb.show_values,
+                legend_loc: hb.legend_loc,
+                legend_ncol: hb.legend_ncol,
+                marks,
+            })
+        }
+        ValidatedChartSpec::GroupedHorizontalBars(ghb) => {
+            let series = bind_bar_series(
+                &ghb.series,
+                theme_id,
+                &theme.colors,
+                spec_path.field("series"),
+            )?;
+            let marks = bind_chart_marks(
+                &ghb.marks,
+                theme_id,
+                &theme.colors,
+                spec_path.field("marks"),
+            )?;
+            ChartRenderSpec::GroupedHorizontalBars(GroupedHorizontalBarsInput {
+                categories: ghb.categories.clone(),
+                series,
+                axis_label: ghb.axis_label.clone(),
+                value_fmt: ghb.value_fmt.clone(),
+                x_lim: ghb.x_lim,
+                show_values: ghb.show_values,
+                legend_loc: ghb.legend_loc,
+                legend_ncol: ghb.legend_ncol,
+                marks,
+            })
+        }
+        ValidatedChartSpec::FootballField(ff) => {
+            let ranges_path = spec_path.field("ranges");
+            let mut ranges = Vec::with_capacity(ff.ranges.len());
+            for (idx, range) in ff.ranges.iter().enumerate() {
+                let color = resolve_optional_color(
+                    range.color.as_ref(),
+                    theme_id,
+                    &theme.colors,
+                    ranges_path.index(idx).field("color"),
+                )?;
+                ranges.push(FootballFieldRangeInput {
+                    label: range.label.clone(),
+                    low: range.low,
+                    high: range.high,
+                    midpoint: range.midpoint,
+                    color,
+                });
+            }
+            let bar_color = resolve_optional_color(
+                ff.bar_color.as_ref(),
+                theme_id,
+                &theme.colors,
+                spec_path.field("barColor"),
+            )?;
+            let midpoint_color = resolve_optional_color(
+                ff.midpoint_color.as_ref(),
+                theme_id,
+                &theme.colors,
+                spec_path.field("midpointColor"),
+            )?;
+            let marks =
+                bind_chart_marks(&ff.marks, theme_id, &theme.colors, spec_path.field("marks"))?;
+            ChartRenderSpec::FootballField(FootballFieldInput {
+                ranges,
+                bar_color,
+                midpoint_color,
+                range_label: ff.range_label.clone(),
+                midpoint_label: ff.midpoint_label.clone(),
+                axis_label: ff.axis_label.clone(),
+                value_fmt: ff.value_fmt.clone(),
+                x_lim: ff.x_lim,
+                domain_mode: ff.domain_mode,
+                show_values: ff.show_values,
+                legend_loc: ff.legend_loc,
+                legend_ncol: ff.legend_ncol,
+                marks,
+            })
+        }
+        ValidatedChartSpec::Scatter(sc) => {
+            let series_path = spec_path.field("series");
+            let mut series = Vec::with_capacity(sc.series.len());
+            for (idx, s) in sc.series.iter().enumerate() {
+                let color = resolve_optional_color(
+                    s.color.as_ref(),
+                    theme_id,
+                    &theme.colors,
+                    series_path.index(idx).field("color"),
+                )?;
+                let points = s
+                    .points
+                    .iter()
+                    .map(|pt| ScatterPointInput {
+                        x: pt.x,
+                        y: pt.y,
+                        label: pt.label.clone(),
+                    })
+                    .collect();
+                series.push(ScatterSeriesInput {
+                    name: s.name.clone(),
+                    points,
+                    color,
+                    shape: s.shape,
+                });
+            }
+            let marks =
+                bind_xy_chart_marks(&sc.marks, theme_id, &theme.colors, spec_path.field("marks"))?;
+            ChartRenderSpec::Scatter(ScatterInput {
+                series,
+                x_axis_label: sc.x_axis_label.clone(),
+                y_axis_label: sc.y_axis_label.clone(),
+                x_value_fmt: sc.x_value_fmt.clone(),
+                y_value_fmt: sc.y_value_fmt.clone(),
+                x_lim: sc.x_lim,
+                y_lim: sc.y_lim,
+                x_domain_mode: sc.x_domain_mode,
+                y_domain_mode: sc.y_domain_mode,
+                legend_loc: sc.legend_loc,
+                legend_ncol: sc.legend_ncol,
+                marks,
+            })
+        }
+        ValidatedChartSpec::Bubble(bb) => {
+            let series_path = spec_path.field("series");
+            let mut series = Vec::with_capacity(bb.series.len());
+            for (idx, s) in bb.series.iter().enumerate() {
+                let color = resolve_optional_color(
+                    s.color.as_ref(),
+                    theme_id,
+                    &theme.colors,
+                    series_path.index(idx).field("color"),
+                )?;
+                let points = s
+                    .points
+                    .iter()
+                    .map(|pt| BubblePointInput {
+                        x: pt.x,
+                        y: pt.y,
+                        size: pt.size,
+                        label: pt.label.clone(),
+                    })
+                    .collect();
+                series.push(BubbleSeriesInput {
+                    name: s.name.clone(),
+                    points,
+                    color,
+                });
+            }
+            let marks =
+                bind_xy_chart_marks(&bb.marks, theme_id, &theme.colors, spec_path.field("marks"))?;
+            ChartRenderSpec::Bubble(BubbleInput {
+                series,
+                x_axis_label: bb.x_axis_label.clone(),
+                y_axis_label: bb.y_axis_label.clone(),
+                x_value_fmt: bb.x_value_fmt.clone(),
+                y_value_fmt: bb.y_value_fmt.clone(),
+                x_lim: bb.x_lim,
+                y_lim: bb.y_lim,
+                x_domain_mode: bb.x_domain_mode,
+                y_domain_mode: bb.y_domain_mode,
+                size_label: bb.size_label.clone(),
+                size_fmt: bb.size_fmt.clone(),
+                size_max: bb.size_max,
+                size_legend_loc: bb.size_legend_loc,
+                fill_opacity: bb.fill_opacity,
+                legend_loc: bb.legend_loc,
+                legend_ncol: bb.legend_ncol,
+                marks,
+            })
+        }
+    };
+
+    Ok(BoundChart {
+        theme: Arc::clone(chart_theme),
+        spec,
+    })
+}
+
+fn bind_bar_series(
+    series: &[ValidatedBarSeries],
+    theme_id: &ThemeId,
+    colors: &IndexMap<ColorId, Rgba>,
+    series_path: PathNode<'_>,
+) -> Result<Vec<BarSeriesInput>, F10Error> {
+    let mut out = Vec::with_capacity(series.len());
+    for (idx, s) in series.iter().enumerate() {
+        let s_path = series_path.index(idx);
+        let color =
+            resolve_optional_color(s.color.as_ref(), theme_id, colors, s_path.field("color"))?;
+        out.push(BarSeriesInput {
+            name: s.name.clone(),
+            values: s.values.clone(),
+            color,
+        });
+    }
+    Ok(out)
+}
+
+fn bind_chart_marks(
+    marks: &[ValidatedChartMark],
+    theme_id: &ThemeId,
+    colors: &IndexMap<ColorId, Rgba>,
+    marks_path: PathNode<'_>,
+) -> Result<Vec<ChartMark>, F10Error> {
+    let mut out = Vec::with_capacity(marks.len());
+    for (idx, mark) in marks.iter().enumerate() {
+        let mark_path = marks_path.index(idx);
+        match mark {
+            ValidatedChartMark::ReferenceLine(rl) => {
+                let color = resolve_optional_color(
+                    rl.color.as_ref(),
+                    theme_id,
+                    colors,
+                    mark_path.field("color"),
+                )?;
+                out.push(ChartMark::ReferenceLine(ReferenceLineMark {
+                    value: rl.value,
+                    label: rl.label.clone(),
+                    label_placement: rl.label_placement,
+                    color,
+                    line_style: rl.line_style,
+                }));
+            }
+            ValidatedChartMark::Band(band) => {
+                let color = resolve_optional_color(
+                    band.color.as_ref(),
+                    theme_id,
+                    colors,
+                    mark_path.field("color"),
+                )?;
+                let span = match band.span {
+                    ValidatedBandSpan::Value { start, end } => BandSpan::Value { start, end },
+                    ValidatedBandSpan::Category {
+                        start_index,
+                        end_index,
+                    } => BandSpan::Category {
+                        start_index,
+                        end_index,
+                    },
+                };
+                out.push(ChartMark::Band(BandMark {
+                    span,
+                    label: band.label.clone(),
+                    label_placement: band.label_placement,
+                    color,
+                    opacity: band.opacity,
+                    edge_style: band.edge_style,
+                }));
+            }
+            ValidatedChartMark::PointMarker(pm) => {
+                let color = resolve_optional_color(
+                    pm.color.as_ref(),
+                    theme_id,
+                    colors,
+                    mark_path.field("color"),
+                )?;
+                out.push(ChartMark::PointMarker(PointMarkerMark {
+                    category_index: pm.category_index,
+                    value: pm.value,
+                    shape: pm.shape,
+                    label: pm.label.clone(),
+                    label_placement: pm.label_placement,
+                    color,
+                }));
+            }
+            ValidatedChartMark::Callout(co) => {
+                let color = resolve_optional_color(
+                    co.color.as_ref(),
+                    theme_id,
+                    colors,
+                    mark_path.field("color"),
+                )?;
+                out.push(ChartMark::Callout(CalloutMark {
+                    category_index: co.category_index,
+                    value: co.value,
+                    text: co.text.clone(),
+                    color,
+                }));
+            }
+            ValidatedChartMark::GrowthArrow(ga) => {
+                let color = resolve_optional_color(
+                    ga.color.as_ref(),
+                    theme_id,
+                    colors,
+                    mark_path.field("color"),
+                )?;
+                out.push(ChartMark::GrowthArrow(GrowthArrowMark {
+                    start_index: ga.start_index,
+                    end_index: ga.end_index,
+                    start_series_index: ga.start_series_index,
+                    end_series_index: ga.end_series_index,
+                    start_value: ga.start_value,
+                    end_value: ga.end_value,
+                    label: ga.label.clone(),
+                    color,
+                }));
+            }
+            ValidatedChartMark::LineOverlay(lo) => {
+                let color = resolve_optional_color(
+                    lo.color.as_ref(),
+                    theme_id,
+                    colors,
+                    mark_path.field("color"),
+                )?;
+                let axis = match &lo.axis {
+                    ValidatedLineOverlayAxis::Primary => LineOverlayAxis::Primary,
+                    ValidatedLineOverlayAxis::Secondary {
+                        axis_label,
+                        value_fmt,
+                        y_lim,
+                        domain_mode,
+                    } => LineOverlayAxis::Secondary {
+                        axis_label: axis_label.clone(),
+                        value_fmt: value_fmt.clone(),
+                        y_lim: *y_lim,
+                        domain_mode: *domain_mode,
+                    },
+                };
+                out.push(ChartMark::LineOverlay(LineOverlayMark {
+                    values: lo.values.clone(),
+                    axis,
+                    label: lo.label.clone(),
+                    color,
+                    line_style: lo.line_style,
+                    marker: lo.marker,
+                    show_values: lo.show_values,
+                }));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn bind_xy_chart_marks(
+    marks: &[ValidatedXyChartMark],
+    theme_id: &ThemeId,
+    colors: &IndexMap<ColorId, Rgba>,
+    marks_path: PathNode<'_>,
+) -> Result<Vec<XyChartMark>, F10Error> {
+    let mut out = Vec::with_capacity(marks.len());
+    for (idx, mark) in marks.iter().enumerate() {
+        let mark_path = marks_path.index(idx);
+        match mark {
+            ValidatedXyChartMark::ReferenceLine(rl) => {
+                let color = resolve_optional_color(
+                    rl.color.as_ref(),
+                    theme_id,
+                    colors,
+                    mark_path.field("color"),
+                )?;
+                out.push(XyChartMark::ReferenceLine(XyReferenceLineMark {
+                    axis: rl.axis,
+                    value: rl.value,
+                    label: rl.label.clone(),
+                    label_placement: rl.label_placement,
+                    color,
+                    line_style: rl.line_style,
+                }));
+            }
+            ValidatedXyChartMark::Band(band) => {
+                let color = resolve_optional_color(
+                    band.color.as_ref(),
+                    theme_id,
+                    colors,
+                    mark_path.field("color"),
+                )?;
+                let span = match band.span {
+                    ValidatedXyBandSpan::X { start, end } => XyBandSpan::X { start, end },
+                    ValidatedXyBandSpan::Y { start, end } => XyBandSpan::Y { start, end },
+                };
+                out.push(XyChartMark::Band(XyBandMark {
+                    span,
+                    label: band.label.clone(),
+                    label_placement: band.label_placement,
+                    color,
+                    opacity: band.opacity,
+                    edge_style: band.edge_style,
+                }));
+            }
+            ValidatedXyChartMark::PointMarker(pm) => {
+                let color = resolve_optional_color(
+                    pm.color.as_ref(),
+                    theme_id,
+                    colors,
+                    mark_path.field("color"),
+                )?;
+                out.push(XyChartMark::PointMarker(XyPointMarkerMark {
+                    x: pm.x,
+                    y: pm.y,
+                    shape: pm.shape,
+                    label: pm.label.clone(),
+                    label_placement: pm.label_placement,
+                    color,
+                }));
+            }
+            ValidatedXyChartMark::Callout(co) => {
+                let color = resolve_optional_color(
+                    co.color.as_ref(),
+                    theme_id,
+                    colors,
+                    mark_path.field("color"),
+                )?;
+                out.push(XyChartMark::Callout(XyCalloutMark {
+                    x: co.x,
+                    y: co.y,
+                    text: co.text.clone(),
+                    color,
+                }));
+            }
+        }
+    }
+    Ok(out)
+}
