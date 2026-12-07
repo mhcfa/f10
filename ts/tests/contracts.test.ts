@@ -11,7 +11,17 @@ import { assetBytes, assetFile, builtDocument, isBuiltDocument } from "../src/bu
 import type { DocumentInput } from "../src/built.js";
 import { DIAGNOSTIC_CODES, isDiagnosticCode } from "../src/diagnostics.js";
 import type { Diagnostic } from "../src/diagnostics.js";
-import { ERROR_CODES, F10Error, isErrorCode, isF10Error } from "../src/errors.js";
+import {
+  CORE_ERROR_CODES,
+  ERROR_CODES,
+  F10Error,
+  RUNTIME_ERROR_CODES,
+  isCoreErrorCode,
+  isErrorCode,
+  isF10Error,
+  isRuntimeErrorCode,
+  rehydrateF10Error,
+} from "../src/errors.js";
 import type { DocumentSpec } from "../src/spec.js";
 
 function minimalSpec(): DocumentSpec {
@@ -39,10 +49,10 @@ function minimalSpec(): DocumentSpec {
 }
 
 describe("errors contract", () => {
-  it("enumerates all 34 f10-core ErrorCode variants in exact order", () => {
-    expect(ERROR_CODES).toHaveLength(34);
-    expect(new Set(ERROR_CODES).size).toBe(34);
-    expect(ERROR_CODES).toEqual([
+  it("enumerates all 34 f10-core ErrorCode variants plus 4 runtime lifecycle codes in exact order", () => {
+    expect(CORE_ERROR_CODES).toHaveLength(34);
+    expect(new Set(CORE_ERROR_CODES).size).toBe(34);
+    expect(CORE_ERROR_CODES).toEqual([
       "INVALID_GEOMETRY",
       "EMPTY_FONT_DATA",
       "INVALID_FONT",
@@ -79,11 +89,41 @@ describe("errors contract", () => {
       "INVALID_CHART",
     ]);
 
-    for (const code of ERROR_CODES) {
+    expect(RUNTIME_ERROR_CODES).toEqual([
+      "NOT_INITIALIZED",
+      "INIT_IN_PROGRESS",
+      "INIT_FAILED",
+      "HANDLE_DISPOSED",
+    ]);
+
+    expect(ERROR_CODES).toHaveLength(38);
+    expect(new Set(ERROR_CODES).size).toBe(38);
+    expect(ERROR_CODES).toEqual([...CORE_ERROR_CODES, ...RUNTIME_ERROR_CODES]);
+
+    for (const code of CORE_ERROR_CODES) {
+      expect(isCoreErrorCode(code)).toBe(true);
+      expect(isRuntimeErrorCode(code)).toBe(false);
       expect(isErrorCode(code)).toBe(true);
     }
-    expect(isErrorCode("UNKNOWN_CUSTOM_CODE")).toBe(false);
-    expect(isErrorCode(42)).toBe(false);
+    for (const code of RUNTIME_ERROR_CODES) {
+      expect(isCoreErrorCode(code)).toBe(false);
+      expect(isRuntimeErrorCode(code)).toBe(true);
+      expect(isErrorCode(code)).toBe(true);
+    }
+    for (const invalid of ["UNKNOWN_CUSTOM_CODE", "", 42, null, undefined]) {
+      expect(isCoreErrorCode(invalid)).toBe(false);
+      expect(isRuntimeErrorCode(invalid)).toBe(false);
+      expect(isErrorCode(invalid)).toBe(false);
+    }
+
+    const rehydrated = rehydrateF10Error({
+      name: "F10Error",
+      code: "HANDLE_DISPOSED",
+      message: "handle disposed across realms",
+    });
+    expect(rehydrated).toBeInstanceOf(F10Error);
+    expect(rehydrated?.code).toBe("HANDLE_DISPOSED");
+    expect(rehydrated !== undefined && Object.hasOwn(rehydrated, "astPath")).toBe(false);
   });
 
   it("sets F10Error astPath as own property iff options.astPath is defined", () => {

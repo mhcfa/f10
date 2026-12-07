@@ -92,7 +92,7 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 ## 4. Diagnostics, audit facade & CLI
 
 - **Pass 3 diagnostics (`DiagnosticCode`, closed 7-variant enum):** `OVERFLOW`, `UNBOUNDED_SIZE`, `GRID_COLLISION`, `GRID_OUT_OF_BOUNDS`, `MISSING_GLYPH`, `CHART_TOO_SMALL`, `CHART_LABEL_COLLISION`. Flat 9-field `Diagnostic` (`code`, `severity`, `page`, `pageId`, `nodeId`, `astPath`, `label`, `ancestorLabel` [mutually exclusive with `label` on compiler diagnostics], `message`), sorted deterministically by `sort_diagnostics`. No heuristic contrast or ink-density linters in core.
-- **Fail-fast errors (`ErrorCode`):** Unified flat enum at crate root, mirrored 1:1 across `f10-core`, `f10-wasm`, and `ts/` (`F10Error` with `name = "F10Error"`, `code`, `message`, optional own `astPath`).
+- **Fail-fast errors (`ErrorCode`):** Unified flat enum at crate root (`f10_core::ErrorCode`, 34 variants), mirrored 1:1 in `f10-wasm` and TS `CORE_ERROR_CODES`. TS unions `CORE_ERROR_CODES` (34) + `RUNTIME_ERROR_CODES` (4 host lifecycle codes: `NOT_INITIALIZED`, `INIT_IN_PROGRESS`, `INIT_FAILED`, `HANDLE_DISPOSED`) into `ERROR_CODES` (38) on flat `F10Error` (`name = "F10Error"`, `code`, `message`, optional own `astPath`).
 - **`CompiledDocument` facade (5 methods):**
   - `diagnostics()` — sorted Pass 3 diagnostics.
   - `summary()` — `DocumentSummary` with 1-based `PageSummary` entries, `canEmitPdf`, and `diagnosticsByCode`.
@@ -101,8 +101,10 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
   - `emit_debug_pdf(options)` — permissive pasteboard X-ray PDF (`PageSelector` + `WrapperDisplay` parity with `to_markdown`) highlighting slack, bounds, overflows, collisions, missing glyphs, and chart plot boxes.
 - **CLI (`f10` -> `dist/node/bin.js`):** Zero-dependency Node CLI (`node:util` `parseArgs`) accepting `.json`, `-` (UTF-8 JSON stdin), and native Node ESM/CJS/TS modules exporting a `DocumentSpec`/`BuiltDocument` or zero-arg sync/async factory.
   - `f10 check` — `--format layout|summary|json`, `-p`/`--page`, `--wrappers collapsed|expanded`, `--font <path>`, `--no-bundled-fonts`, `--base-dir <dir>`.
-  - `f10 render -o <path|->` — buffers strict PDF fully in memory before write; `--debug` emits permissive X-ray PDF.
-  - **Exit codes:** `0` clean (or `render --debug` written), `1` Pass 3 hard diagnostics on `check` or `EMIT_BLOCKED` on `render`, `2` fail-fast Pass 1–2, selector, usage, input, or I/O error.
+  - `f10 render -o <path|->` — buffers strict PDF fully in memory before creating missing parent directories and writing; `--debug` emits permissive X-ray PDF.
+  - `f10 guide [--list] [--all] [topic]` — streams packaged `dist/skills/f10-reporting` docs (`layout`, `charts`, `themes`, `diagnostics`, `consulting`, `all`).
+  - `f10 agent init [--dest <dir>] [-f|--force]` — scaffolds `dist/skills/f10-reporting` into `<dest>/.agents/skills/f10-reporting` with `realpathSync.native` nearest-ancestor self-copy protection and clean replace under `--force`.
+  - **Exit codes:** `0` clean (`check`, `render` including `--debug`, `guide`, `agent init`, help/version), `1` Pass 3 hard diagnostics on `check` or `EMIT_BLOCKED` on `render`, `2` fail-fast Pass 1–2, lifecycle, selector, usage, input, skill, or I/O error.
 
 ---
 
@@ -124,10 +126,10 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 - **WASM transport (`crates/f10-wasm`, default features `bundled-fonts`, `svg`):**
   - Specs, options, and structured audit outputs cross strictly as UTF-8 JSON strings into/from `serde_json` (no `serde-wasm-bindgen`, no `any` in `ts/src/wasm-contract.d.ts`).
   - Font and image bytes cross strictly as validated `Uint8Array` views (`FontSet` long-lived, `ImageAssets` per-compile).
-  - Handles expose deterministic `free()` / `[Symbol.dispose]()` (`dispose()` on TS wrappers). Module probes: `hasBundledFonts()`, `hasSvgSupport()`.
+  - Handles expose deterministic `free()` / `[Symbol.dispose]()` (`dispose()` on TS wrappers). Module probes and stateless numeric formatters: `hasBundledFonts()`, `hasSvgSupport()`, `formatNumber(value, format?)`, `formatSignedDelta(value, format?)`.
 - **Root `f10` package (pure ESM, zero runtime deps, `node >= 22.18.0`):**
-  - `.` (`dist/index.js`): browser-safe core SDK (`"types": []`, no `node:*` imports).
-  - `./node` (`dist/node/index.js`): Node auto-init WASM loader, sync font/image disk loaders, `assetFile` manifest hydration.
+  - `.` (conditional exports sharing `"types": "./dist/index.d.ts"`): `"node"` (`dist/node/root.js`, registers lazy `initNode` auto-init hook on first runtime call and routes no-arg `await init()` to `initNode()`), `"browser"` / `"default"` (`dist/index.js`, browser-safe core SDK with `"types": []` and zero `node:*` imports). Root `compile()` rejects `assetFile` uniformly across browser and Node.
+  - `./node` (`dist/node/index.js`): `initNode()`, sync font/image disk loaders, `assetFile` manifest hydration, `compile()`, and `savePdf()` / `saveDebugPdf()` file writers.
   - `./presets/consulting` + 4 theme JSON subpaths (`consulting-{16x9,4x5}-{light,dark}.json`): isolated browser-safe preset (`createConsulting(format?)`, `"types": []`).
   - Packaged TS agent skill: `ts/skills/f10-reporting/` (copied to `dist/skills/` on build).
 

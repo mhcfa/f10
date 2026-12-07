@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -59,6 +59,8 @@ import {
   loadFontFile,
   loadFonts,
   loadImageFile,
+  saveDebugPdf,
+  savePdf,
   withFallbackFonts,
 } from "../src/node/index.js";
 
@@ -617,9 +619,10 @@ describe("Scenario 6: Node auto-init, disk font/image loaders, and atomic withFa
 
     const disposedSet = new FontSet();
     disposedSet.dispose();
-    expect(() =>
-      loadFontFile(disposedSet, "InstrumentSans-Regular.ttf", { baseDir: FONTS_DIR }),
-    ).toThrow(/disposed/i);
+    expectF10Error(
+      () => loadFontFile(disposedSet, "InstrumentSans-Regular.ttf", { baseDir: FONTS_DIR }),
+      "HANDLE_DISPOSED",
+    );
   });
 
   it("executes withFallbackFonts deduplicating resolved paths and aborting atomically on errors", () => {
@@ -747,17 +750,19 @@ describe("Scenario 6: Node auto-init, disk font/image loaders, and atomic withFa
     expect(fontSet.blobCount()).toBe(blobsBeforeGhost);
     expect(fontSet.faceCount()).toBe(facesBeforeGhost);
 
-    // Disposed FontSet throws Error before touching disk.
+    // Disposed FontSet throws F10Error("HANDLE_DISPOSED") before touching disk.
     const disposed = new FontSet();
     disposed.dispose();
-    expect(() =>
-      withFallbackFonts(
-        base,
-        disposed,
-        { sans: "InstrumentSans-Regular.ttf" },
-        { baseDir: FONTS_DIR },
-      ),
-    ).toThrow(/disposed/i);
+    expectF10Error(
+      () =>
+        withFallbackFonts(
+          base,
+          disposed,
+          { sans: "InstrumentSans-Regular.ttf" },
+          { baseDir: FONTS_DIR },
+        ),
+      "HANDLE_DISPOSED",
+    );
 
     // Forged non-FontSet handle fails identity check immediately (even with empty fallbacks).
     expect(() => {
@@ -828,11 +833,12 @@ describe("Scenario 6: Node auto-init, disk font/image loaders, and atomic withFa
       "INVALID_IMAGE_ASSET",
     );
 
-    // Disposed ImageAssets throws Error before disk I/O; forged handle fails identity check before disk I/O.
+    // Disposed ImageAssets throws F10Error("HANDLE_DISPOSED") before disk I/O; forged handle fails identity check before disk I/O.
     const disposedImgs = new ImageAssets();
     disposedImgs.dispose();
-    expect(() => loadImageFile(disposedImgs, "k", "hero.png", { baseDir: fixtureDir })).toThrow(
-      /disposed/i,
+    expectF10Error(
+      () => loadImageFile(disposedImgs, "k", "hero.png", { baseDir: fixtureDir }),
+      "HANDLE_DISPOSED",
     );
     expect(() => {
       Reflect.apply(loadImageFile, undefined, [
@@ -854,8 +860,9 @@ describe("Scenario 6: Node auto-init, disk font/image loaders, and atomic withFa
     });
 
     // Disposed options.images takes precedence over BuiltDocument.assets mutual-exclusivity check.
-    expect(() => compile(builtWithFile, { baseDir: fixtureDir, images: disposedImgs })).toThrow(
-      /disposed/i,
+    expectF10Error(
+      () => compile(builtWithFile, { baseDir: fixtureDir, images: disposedImgs }),
+      "HANDLE_DISPOSED",
     );
 
     // Mutual exclusivity in Node compile()
@@ -1067,6 +1074,8 @@ describe("Scenario 7: end-to-end non-chart spreads and compiled dist/ verificati
         "isInitialized",
         "hasBundledFonts",
         "hasSvgSupport",
+        "formatNumber",
+        "formatSignedDelta",
         "FontSet",
         "ImageAssets",
         "CompiledDocument",
@@ -1136,6 +1145,194 @@ describe("Scenario 7: end-to-end non-chart spreads and compiled dist/ verificati
           }
         }
       }
+    }
+  });
+
+  it("writes deterministic PDFs via savePdf and saveDebugPdf, strips baseDir, and enforces validation order without premature mkdir", () => {
+    const outRoot = mkdtempSync(join(tmpdir(), "f10-save-pdf-"));
+    try {
+      const cleanSpec = document({
+        metadata: { title: "Save Helper Clean" },
+        defaultPageSize: { width: 320, height: 180 },
+        themes: { light: makeLightTheme() },
+        defaultTheme: "light",
+        pages: [page({ id: "p1" }, box({ padding: 12 }, text("body", "Clean PDF output")))],
+      });
+      const overflowSpec = document({
+        metadata: { title: "Save Helper Overflow" },
+        defaultPageSize: { width: 200, height: 60 },
+        themes: { light: makeLightTheme() },
+        defaultTheme: "light",
+        pages: [
+          page(
+            { id: "p1" },
+            box(
+              { padding: 10, height: 24, label: "tight" },
+              text("body", "Overflowing line 1 line 2 line 3 line 4 line 5 line 6 line 7 line 8"),
+            ),
+          ),
+          page({ id: "p2" }, box({ padding: 10 }, text("body", "Page two"))),
+        ],
+      });
+
+      const cleanDoc = compile(cleanSpec);
+      const overflowDoc = compile(overflowSpec);
+      try {
+        const expectedClean = cleanDoc.emitPdf();
+        savePdf(cleanDoc, "nested/dir/doc.pdf", { baseDir: outRoot });
+        const writtenClean = new Uint8Array(readFileSync(join(outRoot, "nested/dir/doc.pdf")));
+        expect(writtenClean).toEqual(expectedClean);
+
+        // saveDebugPdf strips baseDir before forwarding DebugPdfOptions to WASM.
+        const expectedFilteredDebug = overflowDoc.emitDebugPdf({
+          pages: [1],
+          wrappers: "expanded",
+        });
+        saveDebugPdf(overflowDoc, "nested/dir/debug.pdf", {
+          baseDir: outRoot,
+          pages: [1],
+          wrappers: "expanded",
+        });
+        const writtenFilteredDebug = new Uint8Array(
+          readFileSync(join(outRoot, "nested/dir/debug.pdf")),
+        );
+        expect(writtenFilteredDebug).toEqual(expectedFilteredDebug);
+
+        // baseDir-only options strip cleanly to default debug options.
+        const expectedDefaultDebug = overflowDoc.emitDebugPdf();
+        saveDebugPdf(overflowDoc, "nested/default-debug.pdf", { baseDir: outRoot });
+        expect(new Uint8Array(readFileSync(join(outRoot, "nested/default-debug.pdf")))).toEqual(
+          expectedDefaultDebug,
+        );
+
+        // Omitted baseDir resolves relative to process.cwd().
+        const cwdRelClean = relative(process.cwd(), join(outRoot, "cwd-rel/clean.pdf"));
+        const cwdRelDebug = relative(process.cwd(), join(outRoot, "cwd-rel/debug.pdf"));
+        savePdf(cleanDoc, cwdRelClean);
+        saveDebugPdf(overflowDoc, cwdRelDebug);
+        expect(new Uint8Array(readFileSync(join(outRoot, "cwd-rel/clean.pdf")))).toEqual(
+          expectedClean,
+        );
+        expect(new Uint8Array(readFileSync(join(outRoot, "cwd-rel/debug.pdf")))).toEqual(
+          expectedDefaultDebug,
+        );
+
+        // Forged non-CompiledDocument fails private-field brand check with TypeError before mkdir.
+        const forgedDir = join(outRoot, "forged-dir");
+        expect(() => {
+          Reflect.apply(savePdf, undefined, [
+            { emitPdf: () => expectedClean },
+            "forged-dir/out.pdf",
+            { baseDir: outRoot },
+          ]);
+        }).toThrow(TypeError);
+        expect(() => {
+          Reflect.apply(saveDebugPdf, undefined, [
+            { emitDebugPdf: () => expectedDefaultDebug },
+            "forged-dir/out.pdf",
+            { baseDir: outRoot },
+          ]);
+        }).toThrow(TypeError);
+        expect(existsSync(forgedDir)).toBe(false);
+
+        // Empty, whitespace, and non-string outputPath fail with INVALID_VALUE before emission/mkdir.
+        for (const badPath of ["", "   ", "\t\n", 123, null, undefined]) {
+          expectF10Error(
+            () => Reflect.apply(savePdf, undefined, [overflowDoc, badPath, { baseDir: outRoot }]),
+            "INVALID_VALUE",
+          );
+          expectF10Error(
+            () =>
+              Reflect.apply(saveDebugPdf, undefined, [overflowDoc, badPath, { baseDir: outRoot }]),
+            "INVALID_VALUE",
+          );
+        }
+
+        // Non-object options or non-string baseDir fail with INVALID_VALUE before mkdir.
+        expectF10Error(
+          () => Reflect.apply(savePdf, undefined, [cleanDoc, "bad-opt/out.pdf", "not-obj"]),
+          "INVALID_VALUE",
+        );
+        expectF10Error(
+          () => Reflect.apply(saveDebugPdf, undefined, [cleanDoc, "bad-opt/out.pdf", 42]),
+          "INVALID_VALUE",
+        );
+        expectF10Error(
+          () => Reflect.apply(savePdf, undefined, [cleanDoc, "bad-opt/out.pdf", { baseDir: 123 }]),
+          "INVALID_VALUE",
+        );
+        expect(existsSync(join(outRoot, "bad-opt"))).toBe(false);
+
+        // Extra unknown debug options alongside baseDir remain rejected by WASM deny_unknown_fields.
+        expectF10Error(
+          () =>
+            Reflect.apply(saveDebugPdf, undefined, [
+              overflowDoc,
+              "unknown-opt/out.pdf",
+              { baseDir: outRoot, unknownField: true },
+            ]),
+          "INVALID_JSON",
+          undefined,
+          { expectCause: true },
+        );
+        expect(existsSync(join(outRoot, "unknown-opt"))).toBe(false);
+
+        // Overflowing document passed to savePdf throws EMIT_BLOCKED without creating parent dirs.
+        const blockedDir = join(outRoot, "blocked-dir");
+        expectF10Error(
+          () => savePdf(overflowDoc, "blocked-dir/out.pdf", { baseDir: outRoot }),
+          "EMIT_BLOCKED",
+          undefined,
+          { expectCause: true },
+        );
+        expect(existsSync(blockedDir)).toBe(false);
+
+        // Unwritable paths (regular file as parent, existing directory as target) throw PDF_EMIT_FAILED with cause.
+        const regularFile = join(outRoot, "blocker.txt");
+        writeFileSync(regularFile, "not a directory", "utf8");
+        expectF10Error(
+          () => savePdf(cleanDoc, "blocker.txt/out.pdf", { baseDir: outRoot }),
+          "PDF_EMIT_FAILED",
+          undefined,
+          { expectCause: true },
+        );
+        expectF10Error(
+          () => saveDebugPdf(overflowDoc, "blocker.txt/out.pdf", { baseDir: outRoot }),
+          "PDF_EMIT_FAILED",
+          undefined,
+          { expectCause: true },
+        );
+        expectF10Error(
+          () => savePdf(cleanDoc, ".", { baseDir: outRoot }),
+          "PDF_EMIT_FAILED",
+          undefined,
+          { expectCause: true },
+        );
+        expectF10Error(
+          () => saveDebugPdf(overflowDoc, ".", { baseDir: outRoot }),
+          "PDF_EMIT_FAILED",
+          undefined,
+          { expectCause: true },
+        );
+
+        // Disposed CompiledDocument throws HANDLE_DISPOSED without creating parent dirs.
+        cleanDoc.dispose();
+        const disposedDir = join(outRoot, "disposed-dir");
+        expectF10Error(
+          () => savePdf(cleanDoc, "disposed-dir/out.pdf", { baseDir: outRoot }),
+          "HANDLE_DISPOSED",
+        );
+        expectF10Error(
+          () => saveDebugPdf(cleanDoc, "disposed-dir/out.pdf", { baseDir: outRoot }),
+          "HANDLE_DISPOSED",
+        );
+        expect(existsSync(disposedDir)).toBe(false);
+      } finally {
+        cleanDoc.dispose();
+        overflowDoc.dispose();
+      }
+    } finally {
+      rmSync(outRoot, { recursive: true, force: true });
     }
   });
 });

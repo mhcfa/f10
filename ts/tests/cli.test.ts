@@ -1,11 +1,16 @@
 import { spawn, spawnSync } from "node:child_process";
 import {
   copyFileSync,
+  cpSync,
   existsSync,
+  lstatSync,
+  mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -38,6 +43,7 @@ import { compile, loadFonts } from "../src/node/index.js";
 import * as nodeBarrel from "../src/node/index.js";
 import {
   CliUsageError,
+  findPackageRoot,
   formatHelp,
   parseCliArgs,
   parsePageSelector,
@@ -56,6 +62,7 @@ import type { CheckJsonOutput } from "../src/node/cli/format.js";
 import { runCli } from "../src/node/cli/index.js";
 import type { CliIo } from "../src/node/cli/index.js";
 import { CliInputError, loadDocumentInput } from "../src/node/cli/input.js";
+import { GUIDE_REFERENCE_TOPICS, GUIDE_TOPICS } from "../src/node/cli/skills.js";
 import {
   DEFAULT_SYNTHETIC_CJK_FAMILY,
   buildSyntheticCjkFont,
@@ -257,7 +264,11 @@ function makeImageBuiltSpec(): DocumentSpec {
 
 async function captureCli(
   argv: readonly string[],
-  options?: { readonly cwd?: string; readonly stdin?: string },
+  options?: {
+    readonly cwd?: string;
+    readonly stdin?: string;
+    readonly packageRoot?: string;
+  },
 ): Promise<CapturedRun> {
   const stdoutChunks: string[] = [];
   const stdoutByteChunks: Uint8Array[] = [];
@@ -265,6 +276,7 @@ async function captureCli(
 
   const io: CliIo = {
     cwd: options?.cwd ?? fixtureDir,
+    ...(options?.packageRoot !== undefined ? { packageRoot: options.packageRoot } : {}),
     readStdin: (): Promise<string> => Promise.resolve(options?.stdin ?? ""),
     writeStdout: (textChunk: string): void => {
       stdoutChunks.push(textChunk);
@@ -518,7 +530,9 @@ describe("Unit: CLI argument parsing, page selectors, version, and formatters", 
     }
   });
 
-  it("reads package version dynamically from package.json from both source and dist locations", () => {
+  it("locates package root and reads package version dynamically from both source and dist locations", () => {
+    expect(findPackageRoot()).toBe(REPO_ROOT);
+    expect(findPackageRoot(pathToFileURL(DIST_BIN_PATH).href)).toBe(REPO_ROOT);
     expect(readPackageVersion()).toBe(PACKAGE_JSON.version);
     expect(readPackageVersion(pathToFileURL(DIST_BIN_PATH).href)).toBe(PACKAGE_JSON.version);
   });
@@ -598,6 +612,41 @@ describe("Unit: CLI argument parsing, page selectors, version, and formatters", 
       bundledFonts: true,
     });
 
+    expect(parseCliArgs(["guide"])).toEqual({ kind: "guide", mode: { kind: "overview" } });
+    expect(parseCliArgs(["guide", "--list"])).toEqual({ kind: "guide", mode: { kind: "list" } });
+    expect(parseCliArgs(["guide", "--all"])).toEqual({ kind: "guide", mode: { kind: "all" } });
+    expect(parseCliArgs(["guide", "all"])).toEqual({
+      kind: "guide",
+      mode: { kind: "topic", topic: "all" },
+    });
+    expect(parseCliArgs(["guide", "charts"])).toEqual({
+      kind: "guide",
+      mode: { kind: "topic", topic: "charts" },
+    });
+    expect(parseCliArgs(["guide", "--help"])).toEqual({ kind: "help", topic: "guide" });
+    expect(parseCliArgs(["--help", "guide"])).toEqual({ kind: "help", topic: "guide" });
+    expect(parseCliArgs(["agent"])).toEqual({ kind: "help", topic: "agent" });
+    expect(parseCliArgs(["agent", "--help"])).toEqual({ kind: "help", topic: "agent" });
+    expect(parseCliArgs(["--help", "agent"])).toEqual({ kind: "help", topic: "agent" });
+    expect(parseCliArgs(["agent", "init", "--help"])).toEqual({
+      kind: "help",
+      topic: "agent-init",
+    });
+    expect(parseCliArgs(["agent", "--help", "init"])).toEqual({
+      kind: "help",
+      topic: "agent-init",
+    });
+    expect(parseCliArgs(["agent", "init"])).toEqual({ kind: "agent-init", overwrite: "error" });
+    expect(parseCliArgs(["agent", "init", "--dest", "proj", "-f"])).toEqual({
+      kind: "agent-init",
+      dest: "proj",
+      overwrite: "replace",
+    });
+    expect(parseCliArgs(["agent", "init", "--force"])).toEqual({
+      kind: "agent-init",
+      overwrite: "replace",
+    });
+
     const badInvocations: readonly (readonly string[])[] = [
       ["unknown"],
       ["-v"],
@@ -623,6 +672,22 @@ describe("Unit: CLI argument parsing, page selectors, version, and formatters", 
       ["render", "a.json", "-o", "out.pdf", "--wrappers", "collapsed"],
       ["render", "a.json", "-o", "out.pdf", "--debug", "--wrappers", "bogus"],
       ["render", "a.json", "-o", "out.pdf", "--format", "json"],
+      ["guide", "unknown-topic"],
+      ["guide", "layout", "charts"],
+      ["guide", "--bogus"],
+      ["guide", "--list", "--all"],
+      ["guide", "--list", "layout"],
+      ["guide", "--all", "layout"],
+      ["guide", "LAYOUT"],
+      ["agent", "unknown"],
+      ["agent", "--bogus"],
+      ["agent", "--"],
+      ["agent", "-h", "unknown"],
+      ["agent", "-h", "init", "extra"],
+      ["agent", "init", "extra-pos"],
+      ["agent", "init", "--bogus"],
+      ["agent", "init", "--dest", ""],
+      ["agent", "init", "--dest", "   "],
     ];
 
     for (const args of badInvocations) {
@@ -1354,7 +1419,7 @@ describe("Scenario 9: Fail-fast exit 2 on malformed inputs, bad exports, Pass 1â
       ["check", "no-default.mjs"],
       ["check", "throwing-factory.mjs"],
       ["check", "bad-factory-return.mjs"],
-      ["render", "clean.json", "-o", "nonexistent-subdir/out.pdf"],
+      ["render", "clean.json", "-o", "clean.json/out.pdf"],
       ["render", "clean.json", "-o", "."],
     ];
 
@@ -2242,6 +2307,705 @@ export default document({
         expect(summaryOut).toContain(`${line}\n`);
         expect(renderErr).toContain(`${line}\n`);
       }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+function walkDirFiles(rootDir: string): readonly string[] {
+  const files: string[] = [];
+  const visit = (absDir: string, prefix: string): void => {
+    for (const name of readdirSync(absDir)) {
+      const absPath = join(absDir, name);
+      const relPath = prefix === "" ? name : `${prefix}/${name}`;
+      const stat = lstatSync(absPath);
+      if (stat.isDirectory()) {
+        visit(absPath, relPath);
+      } else if (stat.isFile()) {
+        files.push(relPath);
+      }
+    }
+  };
+  visit(rootDir, "");
+  return files.toSorted((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+function makeTopLevelFormatterReportSource(headlineExpr: string, deltaExpr: string): string {
+  return [
+    `import { box, document, formatNumber, formatSignedDelta, page, stack, text, theme } from "f10";`,
+    `const formattedRevenue: string = ${headlineExpr};`,
+    `const formattedDelta: string = ${deltaExpr};`,
+    `const t = theme({`,
+    `  colors: { ink: "#111827", canvas: "#FFFFFF" },`,
+    `  fonts: { sans: ["Instrument Sans"] },`,
+    `  textStyles: {`,
+    `    body: { fontRole: "sans", size: 12, weight: 400, leading: 16, color: "ink" },`,
+    `  },`,
+    `});`,
+    `export default document({`,
+    `  metadata: { title: "Top-Level Formatter Report" },`,
+    `  defaultPageSize: { width: 400, height: 200 },`,
+    `  themes: { light: t },`,
+    `  defaultTheme: "light",`,
+    `  pages: [`,
+    `    page(`,
+    `      { id: "p1", fill: "canvas" },`,
+    `      box({ padding: 16 }, stack({ gap: 6 }, [text("body", formattedRevenue), text("body", formattedDelta)])),`,
+    `    ),`,
+    `  ],`,
+    `});`,
+  ].join("\n");
+}
+
+describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
+  it("Scenario 4: auto-creates nested parent directories on render -o, skips mkdir on EMIT_BLOCKED, and exits 2 when parent is a regular file", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "f10-cli-mkdir-"));
+    try {
+      const cleanSpec = makeCleanSpec();
+      writeFileSync(join(dir, "clean.json"), JSON.stringify(cleanSpec), "utf8");
+      writeFileSync(
+        join(dir, "overflow.json"),
+        JSON.stringify(makeOverflowMultiPageSpec()),
+        "utf8",
+      );
+
+      using compiled = compile(cleanSpec);
+      const expectedBytes = compiled.emitPdf();
+
+      // Nested non-existent parent dirs are created and bytes match emitPdf().
+      const nestedOk = await captureCli(["render", "clean.json", "-o", "nested/sub/out.pdf"], {
+        cwd: dir,
+      });
+      expect(nestedOk.exitCode).toBe(0);
+      expect(nestedOk.stderr).toBe("");
+      const written = new Uint8Array(readFileSync(join(dir, "nested/sub/out.pdf")));
+      expect(pdfHeaderOf(written)).toBe(PDF_HEADER);
+      expect(written).toEqual(expectedBytes);
+
+      // Strict render EMIT_BLOCKED returns exit 1 without creating parent directory.
+      const blocked = await captureCli(["render", "overflow.json", "-o", "blocked-dir/out.pdf"], {
+        cwd: dir,
+      });
+      expect(blocked.exitCode).toBe(1);
+      expect(blocked.stdout).toBe("");
+      expect(blocked.stderr).toContain("error[EMIT_BLOCKED]:");
+      expect(existsSync(join(dir, "blocked-dir"))).toBe(false);
+
+      // Regular file as parent exits 2 with failed-to-write error on stderr.
+      const fileParent = await captureCli(["render", "clean.json", "-o", "clean.json/out.pdf"], {
+        cwd: dir,
+      });
+      expect(fileParent.exitCode).toBe(2);
+      expect(fileParent.stdout).toBe("");
+      expect(fileParent.stderr).toMatch(/^error: failed to write output file /);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("Scenario 6: f10 guide prints SKILL.md, topic list, exact references, concatenated --all/all, help, and exits 2 on invalid args or missing resources", async () => {
+    const distSkillDir = resolve(REPO_ROOT, "dist/skills/f10-reporting");
+    const skillOverview = readFileSync(join(distSkillDir, "SKILL.md"), "utf8");
+
+    const overview = await captureCli(["guide"]);
+    expect(overview.exitCode).toBe(0);
+    expect(overview.stderr).toBe("");
+    expect(overview.stdout.endsWith("\n")).toBe(true);
+    expect(overview.stdout).toBe(skillOverview);
+
+    const list1 = await captureCli(["guide", "--list"]);
+    const list2 = await captureCli(["guide", "--list"]);
+    expect(list1.exitCode).toBe(0);
+    expect(list1.stderr).toBe("");
+    expect(list1.stdout).toBe(list2.stdout);
+    let lastIndex = -1;
+    for (const entry of GUIDE_TOPICS) {
+      const idx = list1.stdout.indexOf(entry.name);
+      expect(idx, `missing topic ${entry.name}`).toBeGreaterThan(lastIndex);
+      expect(list1.stdout).toContain(entry.summary);
+      lastIndex = idx;
+    }
+
+    const expectedParts: string[] = [skillOverview.replace(/(?:\r?\n)+$/, "")];
+    for (const entry of GUIDE_REFERENCE_TOPICS) {
+      const expectedRef = readFileSync(join(distSkillDir, entry.relativePath), "utf8");
+      expectedParts.push(expectedRef.replace(/(?:\r?\n)+$/, ""));
+
+      const refRun = await captureCli(["guide", entry.name]);
+      expect(refRun.exitCode, `topic ${entry.name}`).toBe(0);
+      expect(refRun.stderr).toBe("");
+      expect(refRun.stdout.endsWith("\n")).toBe(true);
+      expect(refRun.stdout).toBe(expectedRef);
+    }
+
+    const expectedAll = `${expectedParts.join("\n\n---\n\n")}\n`;
+    const allFlagRun = await captureCli(["guide", "--all"]);
+    const allTopicRun = await captureCli(["guide", "all"]);
+    expect(allFlagRun.exitCode).toBe(0);
+    expect(allFlagRun.stderr).toBe("");
+    expect(allFlagRun.stdout).toBe(expectedAll);
+    expect(allTopicRun.exitCode).toBe(0);
+    expect(allTopicRun.stderr).toBe("");
+    expect(allTopicRun.stdout).toBe(allFlagRun.stdout);
+
+    for (const args of [
+      ["guide", "--help"],
+      ["guide", "-h"],
+      ["--help", "guide"],
+      ["-h", "guide"],
+    ]) {
+      const helpRun = await captureCli(args);
+      expect(helpRun.exitCode).toBe(0);
+      expect(helpRun.stderr).toBe("");
+      expect(helpRun.stdout).toBe(formatHelp("guide"));
+    }
+
+    for (const badArgs of [
+      ["guide", "bogus"],
+      ["guide", "layout", "charts"],
+      ["guide", "--unknown"],
+      ["guide", "--list", "--all"],
+      ["guide", "--list", "layout"],
+      ["guide", "--all", "layout"],
+    ]) {
+      const badRun = await captureCli(badArgs);
+      expect(badRun.exitCode, badArgs.join(" ")).toBe(2);
+      expect(badRun.stdout).toBe("");
+      expect(badRun.stderr).toMatch(/^error: /);
+    }
+
+    // Isolated missing skill directory and missing reference file return exit 2 with error: on stderr.
+    const emptyPkgRoot = mkdtempSync(join(tmpdir(), "f10-missing-skill-"));
+    try {
+      const missingDirRun = await captureCli(["guide"], { packageRoot: emptyPkgRoot });
+      expect(missingDirRun.exitCode).toBe(2);
+      expect(missingDirRun.stdout).toBe("");
+      expect(missingDirRun.stderr).toMatch(/^error: /);
+
+      const partialSkillDir = join(emptyPkgRoot, "dist/skills/f10-reporting/references");
+      mkdirSync(partialSkillDir, { recursive: true });
+      writeFileSync(join(emptyPkgRoot, "dist/skills/f10-reporting/SKILL.md"), "# Only overview\n");
+
+      const partialOverview = await captureCli(["guide"], { packageRoot: emptyPkgRoot });
+      expect(partialOverview.exitCode).toBe(0);
+      expect(partialOverview.stdout).toBe("# Only overview\n");
+
+      const missingRef = await captureCli(["guide", "layout"], { packageRoot: emptyPkgRoot });
+      expect(missingRef.exitCode).toBe(2);
+      expect(missingRef.stdout).toBe("");
+      expect(missingRef.stderr).toMatch(/^error: /);
+
+      const missingAll = await captureCli(["guide", "--all"], { packageRoot: emptyPkgRoot });
+      expect(missingAll.exitCode).toBe(2);
+      expect(missingAll.stdout).toBe("");
+      expect(missingAll.stderr).toMatch(/^error: /);
+    } finally {
+      rmSync(emptyPkgRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("Scenario 7: f10 agent init copies skill bytes, respects empty/non-empty/file/symlink overwrite policy, refuses self-copy, and serves help", async () => {
+    const distSkillDir = resolve(REPO_ROOT, "dist/skills/f10-reporting");
+    const expectedFiles = walkDirFiles(distSkillDir);
+
+    const assertMatchesDistSkill = (targetDir: string): void => {
+      expect(walkDirFiles(targetDir)).toEqual(expectedFiles);
+      for (const relPath of expectedFiles) {
+        const srcBytes = readFileSync(join(distSkillDir, relPath));
+        const dstBytes = readFileSync(join(targetDir, relPath));
+        expect(dstBytes.equals(srcBytes), `mismatch in ${relPath}`).toBe(true);
+      }
+    };
+
+    for (const args of [
+      ["agent"],
+      ["agent", "--help"],
+      ["agent", "-h"],
+      ["--help", "agent"],
+      ["-h", "agent"],
+    ]) {
+      const res = await captureCli(args);
+      expect(res.exitCode).toBe(0);
+      expect(res.stderr).toBe("");
+      expect(res.stdout).toBe(formatHelp("agent"));
+    }
+
+    for (const args of [
+      ["agent", "init", "--help"],
+      ["agent", "init", "-h"],
+      ["agent", "--help", "init"],
+    ]) {
+      const res = await captureCli(args);
+      expect(res.exitCode).toBe(0);
+      expect(res.stderr).toBe("");
+      expect(res.stdout).toBe(formatHelp("agent-init"));
+    }
+
+    for (const badArgs of [
+      ["agent", "bogus"],
+      ["agent", "init", "unexpected"],
+      ["agent", "init", "--unknown"],
+      ["agent", "init", "--dest", ""],
+      ["agent", "init", "--dest", "   "],
+    ]) {
+      const res = await captureCli(badArgs);
+      expect(res.exitCode, badArgs.join(" ")).toBe(2);
+      expect(res.stdout).toBe("");
+      expect(res.stderr).toMatch(/^error: /);
+    }
+
+    const workRoot = mkdtempSync(join(tmpdir(), "f10-agent-init-"));
+    try {
+      // 1. Default cwd target
+      const cwdProj = join(workRoot, "cwd-proj");
+      mkdirSync(cwdProj);
+      const cwdTarget = join(cwdProj, ".agents/skills/f10-reporting");
+      const initCwd = await captureCli(["agent", "init"], { cwd: cwdProj });
+      expect(initCwd.exitCode).toBe(0);
+      expect(initCwd.stderr).toBe("");
+      expect(initCwd.stdout).toBe(`Initialized f10-reporting skill in ${cwdTarget}\n`);
+      assertMatchesDistSkill(cwdTarget);
+
+      // 2. Non-empty target refused without --force (existing sentinel preserved)
+      const sentinelPath = join(cwdTarget, "stale-extra.md");
+      writeFileSync(sentinelPath, "keep me", "utf8");
+      const refuseExisting = await captureCli(["agent", "init"], { cwd: cwdProj });
+      expect(refuseExisting.exitCode).toBe(2);
+      expect(refuseExisting.stdout).toBe("");
+      expect(refuseExisting.stderr).toMatch(/^error: /);
+      expect(readFileSync(sentinelPath, "utf8")).toBe("keep me");
+
+      // 3. --force and -f remove stale files and write fresh skill tree
+      const forceLong = await captureCli(["agent", "init", "--force"], { cwd: cwdProj });
+      expect(forceLong.exitCode).toBe(0);
+      expect(existsSync(sentinelPath)).toBe(false);
+      assertMatchesDistSkill(cwdTarget);
+
+      writeFileSync(sentinelPath, "stale again", "utf8");
+      const forceShort = await captureCli(["agent", "init", "-f"], { cwd: cwdProj });
+      expect(forceShort.exitCode).toBe(0);
+      expect(existsSync(sentinelPath)).toBe(false);
+      assertMatchesDistSkill(cwdTarget);
+
+      // 4. --dest creates missing nested destination directory
+      const customDest = join(workRoot, "new-proj/nested");
+      const customTarget = join(customDest, ".agents/skills/f10-reporting");
+      const initDest = await captureCli(["agent", "init", "--dest", customDest], { cwd: workRoot });
+      expect(initDest.exitCode).toBe(0);
+      expect(initDest.stdout).toBe(`Initialized f10-reporting skill in ${customTarget}\n`);
+      assertMatchesDistSkill(customTarget);
+
+      // 5. Existing empty target directory succeeds without --force
+      const emptyTargetProj = join(workRoot, "empty-target-proj");
+      const emptyTargetDir = join(emptyTargetProj, ".agents/skills/f10-reporting");
+      mkdirSync(emptyTargetDir, { recursive: true });
+      const initEmpty = await captureCli(["agent", "init", "--dest", emptyTargetProj], {
+        cwd: workRoot,
+      });
+      expect(initEmpty.exitCode).toBe(0);
+      assertMatchesDistSkill(emptyTargetDir);
+
+      // 6. Existing regular file at target path -> exit 2 without --force, replaced with --force
+      const fileTargetProj = join(workRoot, "file-target-proj");
+      const fileTargetPath = join(fileTargetProj, ".agents/skills/f10-reporting");
+      mkdirSync(dirname(fileTargetPath), { recursive: true });
+      writeFileSync(fileTargetPath, "blocking-file", "utf8");
+      const fileRefused = await captureCli(["agent", "init", "--dest", fileTargetProj], {
+        cwd: workRoot,
+      });
+      expect(fileRefused.exitCode).toBe(2);
+      expect(readFileSync(fileTargetPath, "utf8")).toBe("blocking-file");
+
+      const fileReplaced = await captureCli(
+        ["agent", "init", "--dest", fileTargetProj, "--force"],
+        { cwd: workRoot },
+      );
+      expect(fileReplaced.exitCode).toBe(0);
+      expect(lstatSync(fileTargetPath).isDirectory()).toBe(true);
+      assertMatchesDistSkill(fileTargetPath);
+
+      // 7. Existing symlink at target path -> exit 2 without --force, unlinked (not dereferenced) with --force
+      const externalDir = join(workRoot, "external-keep");
+      mkdirSync(externalDir);
+      const externalFile = join(externalDir, "preserve.txt");
+      writeFileSync(externalFile, "untouched", "utf8");
+      const symlinkProj = join(workRoot, "symlink-target-proj");
+      const symlinkTargetPath = join(symlinkProj, ".agents/skills/f10-reporting");
+      mkdirSync(dirname(symlinkTargetPath), { recursive: true });
+      symlinkSync(externalDir, symlinkTargetPath, "dir");
+
+      const symlinkRefused = await captureCli(["agent", "init", "--dest", symlinkProj], {
+        cwd: workRoot,
+      });
+      expect(symlinkRefused.exitCode).toBe(2);
+      expect(lstatSync(symlinkTargetPath).isSymbolicLink()).toBe(true);
+
+      const symlinkReplaced = await captureCli(
+        ["agent", "init", "--dest", symlinkProj, "--force"],
+        { cwd: workRoot },
+      );
+      expect(symlinkReplaced.exitCode).toBe(0);
+      expect(lstatSync(symlinkTargetPath).isSymbolicLink()).toBe(false);
+      expect(lstatSync(symlinkTargetPath).isDirectory()).toBe(true);
+      assertMatchesDistSkill(symlinkTargetPath);
+      expect(readFileSync(externalFile, "utf8")).toBe("untouched");
+
+      // 8. Destination path that is a regular file exits 2
+      const fileDest = join(workRoot, "not-a-dir");
+      writeFileSync(fileDest, "plain", "utf8");
+      const fileDestRun = await captureCli(["agent", "init", "--dest", fileDest], {
+        cwd: workRoot,
+      });
+      expect(fileDestRun.exitCode).toBe(2);
+      expect(fileDestRun.stderr).toMatch(/^error: /);
+
+      // 9. Self-copy protection (even with --force) across direct, nested, missing child, and symlink paths
+      const linkToRepo = join(workRoot, "repo-link");
+      symlinkSync(REPO_ROOT, linkToRepo, "dir");
+      const targetSymlinkIntoRepoProj = join(workRoot, "target-into-repo");
+      const targetSymlinkIntoRepo = join(targetSymlinkIntoRepoProj, ".agents/skills/f10-reporting");
+      mkdirSync(dirname(targetSymlinkIntoRepo), { recursive: true });
+      symlinkSync(distSkillDir, targetSymlinkIntoRepo, "dir");
+
+      const selfCopyDests = [
+        REPO_ROOT,
+        resolve(REPO_ROOT, "dist"),
+        distSkillDir,
+        resolve(REPO_ROOT, "nonexistent-self-child"),
+        linkToRepo,
+        join(linkToRepo, "nonexistent-via-link"),
+        targetSymlinkIntoRepoProj,
+      ];
+      for (const badDest of selfCopyDests) {
+        for (const extra of [[], ["--force"]] as const) {
+          const res = await captureCli(["agent", "init", "--dest", badDest, ...extra], {
+            cwd: workRoot,
+          });
+          expect(res.exitCode, `expected self-copy refusal for ${badDest} ${extra.join(" ")}`).toBe(
+            2,
+          );
+          expect(res.stdout).toBe("");
+          expect(res.stderr).toMatch(/^error: refusing to initialize f10-reporting skill/);
+          expect(res.stderr).toContain("overlaps");
+        }
+      }
+      expect(existsSync(resolve(REPO_ROOT, "nonexistent-self-child"))).toBe(false);
+      expect(existsSync(resolve(REPO_ROOT, ".agents/skills/f10-reporting"))).toBe(false);
+      expect(lstatSync(targetSymlinkIntoRepo).isSymbolicLink()).toBe(true);
+
+      // 10. Refuse when skillResourceDir itself falls inside targetDir
+      const enclosingDest = join(workRoot, "enclosing");
+      const nestedPkgRoot = join(enclosingDest, ".agents/skills/f10-reporting/pkg");
+      mkdirSync(join(nestedPkgRoot, "dist/skills"), { recursive: true });
+      cpSync(distSkillDir, join(nestedPkgRoot, "dist/skills/f10-reporting"), { recursive: true });
+      const enclosingRun = await captureCli(["agent", "init", "--dest", enclosingDest, "--force"], {
+        cwd: workRoot,
+        packageRoot: nestedPkgRoot,
+      });
+      expect(enclosingRun.exitCode).toBe(2);
+      expect(enclosingRun.stderr).toMatch(/^error: /);
+      expect(existsSync(join(nestedPkgRoot, "dist/skills/f10-reporting/SKILL.md"))).toBe(true);
+
+      // 11. Missing packaged skill directory fails cleanly with exit 2 and creates no target
+      const missingPkgRoot = join(workRoot, "missing-pkg");
+      mkdirSync(missingPkgRoot);
+      const cleanDest = join(workRoot, "untouched-dest");
+      mkdirSync(cleanDest);
+      const missingSkillRun = await captureCli(["agent", "init", "--dest", cleanDest], {
+        cwd: workRoot,
+        packageRoot: missingPkgRoot,
+      });
+      expect(missingSkillRun.exitCode).toBe(2);
+      expect(missingSkillRun.stderr).toMatch(/^error: /);
+      expect(existsSync(join(cleanDest, ".agents"))).toBe(false);
+    } finally {
+      rmSync(workRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("Scenario 7 regressions: enforces realpathSync.native overlap checks, symlink entry protection, cpSync dereference, dangling symlink semantics, and ELOOP cycles", async () => {
+    const distSkillDir = resolve(REPO_ROOT, "dist/skills/f10-reporting");
+    const expectedFiles = walkDirFiles(distSkillDir);
+    const workRoot = mkdtempSync(join(tmpdir(), "f10-agent-init-regressions-"));
+    try {
+      // 1. Existing <symlink>/.. chains caught by realpathSync.native (relative and absolute targets)
+      const fakePkgChain = join(workRoot, "pkg-chain");
+      const deepSub = join(fakePkgChain, "deep/sub");
+      mkdirSync(join(fakePkgChain, "dist/skills"), { recursive: true });
+      cpSync(distSkillDir, join(fakePkgChain, "dist/skills/f10-reporting"), { recursive: true });
+      mkdirSync(deepSub, { recursive: true });
+
+      const outChain = join(workRoot, "out-chain");
+      mkdirSync(outChain, { recursive: true });
+      const toPkg = join(outChain, "to-pkg");
+      symlinkSync(deepSub, toPkg, "dir");
+      const relLinkIntoPkg = join(outChain, "link-into-pkg");
+      symlinkSync("to-pkg/..", relLinkIntoPkg, "dir");
+      const absLinkIntoPkg = join(outChain, "link-into-pkg-abs");
+      symlinkSync(`${outChain}/to-pkg/..`, absLinkIntoPkg, "dir");
+
+      for (const chainDest of [relLinkIntoPkg, absLinkIntoPkg]) {
+        for (const extra of [[], ["--force"]] as const) {
+          const res = await captureCli(["agent", "init", "--dest", chainDest, ...extra], {
+            cwd: workRoot,
+            packageRoot: fakePkgChain,
+          });
+          expect(res.exitCode, `${chainDest} ${extra.join(" ")}`).toBe(2);
+          expect(res.stdout).toBe("");
+          expect(res.stderr).toMatch(/^error: refusing to initialize f10-reporting skill/);
+          expect(res.stderr).toContain("overlaps");
+        }
+      }
+      expect(existsSync(join(fakePkgChain, "deep/.agents"))).toBe(false);
+      expect(existsSync(join(fakePkgChain, ".agents"))).toBe(false);
+
+      // 2. <out>/.agents/to-skill -> <pkg>/dist/skills/f10-reporting and <out>/.agents/skills -> to-skill/..
+      const outSkillParent = join(workRoot, "out-skill-parent");
+      mkdirSync(join(outSkillParent, ".agents"), { recursive: true });
+      symlinkSync(
+        join(fakePkgChain, "dist/skills/f10-reporting"),
+        join(outSkillParent, ".agents/to-skill"),
+        "dir",
+      );
+      symlinkSync("to-skill/..", join(outSkillParent, ".agents/skills"), "dir");
+      const origSkillMd = readFileSync(
+        join(fakePkgChain, "dist/skills/f10-reporting/SKILL.md"),
+        "utf8",
+      );
+
+      const chainParentRun = await captureCli(
+        ["agent", "init", "--dest", outSkillParent, "--force"],
+        { cwd: workRoot, packageRoot: fakePkgChain },
+      );
+      expect(chainParentRun.exitCode).toBe(2);
+      expect(chainParentRun.stdout).toBe("");
+      expect(chainParentRun.stderr).toMatch(/^error: refusing to initialize f10-reporting skill/);
+      expect(chainParentRun.stderr).toContain("overlaps");
+      expect(readFileSync(join(fakePkgChain, "dist/skills/f10-reporting/SKILL.md"), "utf8")).toBe(
+        origSkillMd,
+      );
+
+      // 3. <dest>/.agents/skills -> <fakePkg>/sub, and <fakePkg>/sub/f10-reporting -> <outsideDir>
+      const fakePkgA = join(workRoot, "pkg-a");
+      const fakePkgASub = join(fakePkgA, "sub");
+      const outsideA = join(workRoot, "outside-a");
+      mkdirSync(join(fakePkgA, "dist/skills"), { recursive: true });
+      cpSync(distSkillDir, join(fakePkgA, "dist/skills/f10-reporting"), { recursive: true });
+      mkdirSync(fakePkgASub, { recursive: true });
+      mkdirSync(outsideA, { recursive: true });
+      const pkgEntryLink = join(fakePkgASub, "f10-reporting");
+      symlinkSync(outsideA, pkgEntryLink, "dir");
+
+      const destA = join(workRoot, "dest-a");
+      mkdirSync(join(destA, ".agents"), { recursive: true });
+      symlinkSync(fakePkgASub, join(destA, ".agents/skills"), "dir");
+
+      const run1A = await captureCli(["agent", "init", "--dest", destA, "--force"], {
+        cwd: workRoot,
+        packageRoot: fakePkgA,
+      });
+      expect(run1A.exitCode).toBe(2);
+      expect(run1A.stdout).toBe("");
+      expect(run1A.stderr).toMatch(/^error: refusing to initialize f10-reporting skill/);
+      expect(run1A.stderr).toContain("overlaps");
+      expect(lstatSync(pkgEntryLink).isSymbolicLink()).toBe(true);
+      expect(existsSync(join(outsideA, "SKILL.md"))).toBe(false);
+
+      // 4. packageRoot sits inside targetDir while its dist/skills/f10-reporting is symlinked outside
+      const externalSkill = join(workRoot, "external-skill-src");
+      cpSync(distSkillDir, externalSkill, { recursive: true });
+      const destB = join(workRoot, "dest-b");
+      const fakePkgB = join(destB, ".agents/skills/f10-reporting/pkg-b");
+      const pkgBSentinel = join(fakePkgB, "sentinel.txt");
+      mkdirSync(join(fakePkgB, "dist/skills"), { recursive: true });
+      writeFileSync(pkgBSentinel, "do-not-delete", "utf8");
+      symlinkSync(externalSkill, join(fakePkgB, "dist/skills/f10-reporting"), "dir");
+
+      const run1B = await captureCli(["agent", "init", "--dest", destB, "--force"], {
+        cwd: workRoot,
+        packageRoot: fakePkgB,
+      });
+      expect(run1B.exitCode).toBe(2);
+      expect(run1B.stdout).toBe("");
+      expect(run1B.stderr).toMatch(/^error: refusing to initialize f10-reporting skill/);
+      expect(run1B.stderr).toContain("overlaps");
+      expect(readFileSync(pkgBSentinel, "utf8")).toBe("do-not-delete");
+
+      // 5. protectedRoots includes non-dereferenced packageRoot symlink entry inside targetDir
+      const destPkgLink = join(workRoot, "dest-pkg-link");
+      const pkgLinkPath = join(destPkgLink, ".agents/skills/f10-reporting/pkg-link");
+      mkdirSync(dirname(pkgLinkPath), { recursive: true });
+      symlinkSync(fakePkgA, pkgLinkPath, "dir");
+
+      const pkgLinkRun = await captureCli(["agent", "init", "--dest", destPkgLink, "--force"], {
+        cwd: workRoot,
+        packageRoot: pkgLinkPath,
+      });
+      expect(pkgLinkRun.exitCode).toBe(2);
+      expect(pkgLinkRun.stdout).toBe("");
+      expect(pkgLinkRun.stderr).toMatch(/^error: refusing to initialize f10-reporting skill/);
+      expect(pkgLinkRun.stderr).toContain("overlaps");
+      expect(lstatSync(pkgLinkPath).isSymbolicLink()).toBe(true);
+
+      // 6. cpSync dereference: true copies real directory and files when skillResourceDir is a symlink
+      const derefPkg = join(workRoot, "pkg-deref");
+      mkdirSync(join(derefPkg, "dist/skills"), { recursive: true });
+      symlinkSync(externalSkill, join(derefPkg, "dist/skills/f10-reporting"), "dir");
+
+      const freshDerefDest = join(workRoot, "deref-fresh");
+      const freshDerefTarget = join(freshDerefDest, ".agents/skills/f10-reporting");
+      const freshDerefRun = await captureCli(["agent", "init", "--dest", freshDerefDest], {
+        cwd: workRoot,
+        packageRoot: derefPkg,
+      });
+      expect(freshDerefRun.exitCode).toBe(0);
+      expect(lstatSync(freshDerefTarget).isSymbolicLink()).toBe(false);
+      expect(lstatSync(freshDerefTarget).isDirectory()).toBe(true);
+      expect(walkDirFiles(freshDerefTarget)).toEqual(expectedFiles);
+      for (const relPath of expectedFiles) {
+        const dstPath = join(freshDerefTarget, relPath);
+        expect(lstatSync(dstPath).isFile()).toBe(true);
+        expect(readFileSync(dstPath).equals(readFileSync(join(distSkillDir, relPath)))).toBe(true);
+      }
+
+      const emptyDerefDest = join(workRoot, "deref-empty");
+      const emptyDerefTarget = join(emptyDerefDest, ".agents/skills/f10-reporting");
+      mkdirSync(emptyDerefTarget, { recursive: true });
+      const emptyDerefRun = await captureCli(["agent", "init", "--dest", emptyDerefDest], {
+        cwd: workRoot,
+        packageRoot: derefPkg,
+      });
+      expect(emptyDerefRun.exitCode).toBe(0);
+      expect(lstatSync(emptyDerefTarget).isSymbolicLink()).toBe(false);
+      expect(lstatSync(emptyDerefTarget).isDirectory()).toBe(true);
+      expect(walkDirFiles(emptyDerefTarget)).toEqual(expectedFiles);
+
+      // 7. Dangling --dest pointing into <pkg>/missing exits 2 (mkdirSync fails) without creating inside <pkg>
+      const danglingDest = join(workRoot, "dangling-dest");
+      symlinkSync(join(fakePkgA, "missing"), danglingDest, "dir");
+      for (const extra of [[], ["--force"]] as const) {
+        const danglingDestRun = await captureCli(
+          ["agent", "init", "--dest", danglingDest, ...extra],
+          { cwd: workRoot, packageRoot: fakePkgA },
+        );
+        expect(danglingDestRun.exitCode).toBe(2);
+        expect(danglingDestRun.stdout).toBe("");
+        expect(danglingDestRun.stderr).toMatch(/^error: /);
+      }
+      expect(existsSync(join(fakePkgA, "missing"))).toBe(false);
+
+      // 8. External dangling target symlink -> <pkg>/missing: refused without --force; --force unlinks only external symlink
+      const extDanglingDest = join(workRoot, "ext-dangling-dest");
+      const extDanglingTarget = join(extDanglingDest, ".agents/skills/f10-reporting");
+      mkdirSync(dirname(extDanglingTarget), { recursive: true });
+      symlinkSync(join(fakePkgA, "missing-target"), extDanglingTarget, "dir");
+
+      const extDanglingRefused = await captureCli(["agent", "init", "--dest", extDanglingDest], {
+        cwd: workRoot,
+        packageRoot: fakePkgA,
+      });
+      expect(extDanglingRefused.exitCode).toBe(2);
+      expect(extDanglingRefused.stdout).toBe("");
+      expect(extDanglingRefused.stderr).toMatch(/^error: /);
+      expect(lstatSync(extDanglingTarget).isSymbolicLink()).toBe(true);
+      expect(existsSync(join(fakePkgA, "missing-target"))).toBe(false);
+
+      const extDanglingReplaced = await captureCli(
+        ["agent", "init", "--dest", extDanglingDest, "--force"],
+        { cwd: workRoot, packageRoot: fakePkgA },
+      );
+      expect(extDanglingReplaced.exitCode).toBe(0);
+      expect(lstatSync(extDanglingTarget).isSymbolicLink()).toBe(false);
+      expect(lstatSync(extDanglingTarget).isDirectory()).toBe(true);
+      expect(walkDirFiles(extDanglingTarget)).toEqual(expectedFiles);
+      expect(existsSync(join(fakePkgA, "missing-target"))).toBe(false);
+
+      // 9. Symlinked <out>/.agents/skills -> <pkg>/sub with dangling f10-reporting -> ../nonexistent still refuses via canonicalTargetParent
+      const fakePkg2B = join(workRoot, "pkg-2b");
+      const fakePkg2BSub = join(fakePkg2B, "sub");
+      mkdirSync(join(fakePkg2B, "dist/skills"), { recursive: true });
+      cpSync(distSkillDir, join(fakePkg2B, "dist/skills/f10-reporting"), { recursive: true });
+      mkdirSync(fakePkg2BSub, { recursive: true });
+      const danglingEntryLink = join(fakePkg2BSub, "f10-reporting");
+      symlinkSync("../nonexistent", danglingEntryLink, "dir");
+      const dest2B = join(workRoot, "dest-2b");
+      mkdirSync(join(dest2B, ".agents"), { recursive: true });
+      symlinkSync(fakePkg2BSub, join(dest2B, ".agents/skills"), "dir");
+
+      const run2B = await captureCli(["agent", "init", "--dest", dest2B, "--force"], {
+        cwd: workRoot,
+        packageRoot: fakePkg2B,
+      });
+      expect(run2B.exitCode).toBe(2);
+      expect(run2B.stdout).toBe("");
+      expect(run2B.stderr).toMatch(/^error: refusing to initialize f10-reporting skill/);
+      expect(run2B.stderr).toContain("overlaps");
+      expect(lstatSync(danglingEntryLink).isSymbolicLink()).toBe(true);
+      expect(existsSync(join(fakePkg2B, "nonexistent"))).toBe(false);
+
+      // 10. Mutual symlink cycle (ELOOP) exits 2 cleanly via CliSkillError
+      const cycleDir = join(workRoot, "cycle");
+      mkdirSync(cycleDir, { recursive: true });
+      symlinkSync("./b", join(cycleDir, "a"), "dir");
+      symlinkSync("./a", join(cycleDir, "b"), "dir");
+      const cycleRun = await captureCli(
+        ["agent", "init", "--dest", join(cycleDir, "a/nested-child")],
+        { cwd: workRoot, packageRoot: fakePkgA },
+      );
+      expect(cycleRun.exitCode).toBe(2);
+      expect(cycleRun.stdout).toBe("");
+      expect(cycleRun.stderr).toMatch(/^error: failed to resolve path /);
+    } finally {
+      rmSync(workRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("Scenario 8: runs f10 check and f10 render -o on a .ts module evaluating formatNumber at top level via 'f10'", () => {
+    const dir = mkdtempSync(join(tmpdir(), "f10-cli-top-level-fmt-"));
+    try {
+      mkdirSync(join(dir, "node_modules"), { recursive: true });
+      symlinkSync(REPO_ROOT, join(dir, "node_modules/f10"), "dir");
+
+      writeFileSync(
+        join(dir, "report.ts"),
+        makeTopLevelFormatterReportSource(
+          `formatNumber(1234.56, "\${:,.1f}M")`,
+          `formatSignedDelta(38, "\${:(,.0f}M")`,
+        ),
+        "utf8",
+      );
+      writeFileSync(
+        join(dir, "expected-literal.ts"),
+        makeTopLevelFormatterReportSource(`"$1,234.6M"`, `"+$38M"`),
+        "utf8",
+      );
+      writeFileSync(
+        join(dir, "different-literal.ts"),
+        makeTopLevelFormatterReportSource(`"$0.0M"`, `"$0M"`),
+        "utf8",
+      );
+
+      const checkRun = spawnBin(["check", "report.ts"], { cwd: dir });
+      expect(checkRun.stderr).toBe("");
+      expect(checkRun.status).toBe(0);
+      expect(checkRun.stdout.toString("utf8")).toContain("Emit PDF: ok");
+
+      const renderRun = spawnBin(["render", "report.ts", "-o", "out/report.pdf"], { cwd: dir });
+      expect(renderRun.stderr).toBe("");
+      expect(renderRun.status).toBe(0);
+
+      const expectedRun = spawnBin(["render", "expected-literal.ts", "-o", "-"], { cwd: dir });
+      expect(expectedRun.stderr).toContain("Wrote stdout");
+      expect(expectedRun.status).toBe(0);
+
+      const differentRun = spawnBin(["render", "different-literal.ts", "-o", "-"], { cwd: dir });
+      expect(differentRun.status).toBe(0);
+
+      const renderedBytes = readFileSync(join(dir, "out/report.pdf"));
+      expect(pdfHeaderOf(new Uint8Array(renderedBytes))).toBe(PDF_HEADER);
+      expect(Buffer.compare(renderedBytes, expectedRun.stdout)).toBe(0);
+      expect(Buffer.compare(renderedBytes, differentRun.stdout)).not.toBe(0);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

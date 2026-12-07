@@ -8,6 +8,8 @@ export { initNode } from "./wasm.js";
 export { loadFontFile, loadFonts, withFallbackFonts } from "./fonts.js";
 export type { BaseDirOptions, FallbackFontPaths, LoadFontsOptions } from "./fonts.js";
 export { hydrateAssetManifest, loadImageFile } from "./images.js";
+export { saveDebugPdf, savePdf } from "./pdf.js";
+export type { SaveDebugPdfOptions } from "./pdf.js";
 
 export interface NodeCompileOptions extends CompileOptions {
   readonly baseDir?: string;

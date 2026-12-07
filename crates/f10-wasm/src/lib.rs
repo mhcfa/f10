@@ -8,7 +8,8 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::{JsValue, wasm_bindgen};
 
 use crate::bridge::{
-    parse_debug_pdf_options, parse_markdown_options, parse_markdown_view, serialize_json,
+    format_number_value, format_signed_delta_value, parse_debug_pdf_options,
+    parse_markdown_options, parse_markdown_view, serialize_json,
 };
 use crate::error::WasmErrorPayload;
 
@@ -123,6 +124,18 @@ pub fn has_bundled_fonts() -> bool {
 #[wasm_bindgen(js_name = hasSvgSupport)]
 pub fn has_svg_support() -> bool {
     cfg!(feature = "svg")
+}
+
+/// Formats a finite `f64` using `f10-core`'s canonical `ValueFormatSpec` syntax.
+#[wasm_bindgen(js_name = formatNumber)]
+pub fn format_number(value: f64, format: Option<String>) -> Result<String, JsValue> {
+    format_number_value(value, format.as_deref()).map_err(WasmErrorPayload::into_js_error)
+}
+
+/// Formats a finite `f64` as a signed delta using `f10-core`'s canonical `ValueFormatSpec` syntax.
+#[wasm_bindgen(js_name = formatSignedDelta)]
+pub fn format_signed_delta(value: f64, format: Option<String>) -> Result<String, JsValue> {
+    format_signed_delta_value(value, format.as_deref()).map_err(WasmErrorPayload::into_js_error)
 }
 
 /// Reusable, hermetic in-memory font registry with zero host OS font discovery.

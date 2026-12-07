@@ -15,6 +15,8 @@ import {
   builtDocument,
   compile,
   document,
+  formatNumber,
+  formatSignedDelta,
   fr,
   hasBundledFonts,
   hasSvgSupport,
@@ -169,6 +171,8 @@ describe("Scenario 1: uninitialized guard, idempotent init, and capability probe
     const calls: readonly (() => unknown)[] = [
       () => hasBundledFonts(),
       () => hasSvgSupport(),
+      () => formatNumber(42),
+      () => formatSignedDelta(42),
       () => new FontSet(),
       () => FontSet.withBundledLatin(),
       () => new ImageAssets(),
@@ -176,7 +180,8 @@ describe("Scenario 1: uninitialized guard, idempotent init, and capability probe
     ];
 
     for (const call of calls) {
-      expect(call).toThrow(/not initialized/i);
+      const err = expectF10Error(call, "NOT_INITIALIZED");
+      expect(err.message).toMatch(/not initialized/i);
     }
 
     const failedResponse: WasmResponseLike = {
@@ -186,7 +191,40 @@ describe("Scenario 1: uninitialized guard, idempotent init, and capability probe
       url: "https://example.invalid/f10_wasm_bg.wasm",
       arrayBuffer: () => Promise.resolve(new ArrayBuffer(0)),
     };
-    await expect(init(failedResponse)).rejects.toThrow(/404/);
+    let failedRespErr: unknown;
+    try {
+      await init(failedResponse);
+    } catch (err: unknown) {
+      failedRespErr = err;
+    }
+    expect(isF10Error(failedRespErr)).toBe(true);
+    if (isF10Error(failedRespErr)) {
+      expect(failedRespErr.code).toBe("INIT_FAILED");
+      expect(failedRespErr.message).toContain("404");
+      expect(Object.hasOwn(failedRespErr, "astPath")).toBe(false);
+    }
+    expect(isInitialized()).toBe(false);
+
+    // Corrupt WASM bytes throw/reject F10Error("INIT_FAILED") with cause and stay uninitialized.
+    const corruptBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0xff, 0xff]);
+    const syncCorruptErr = expectF10Error(() => initSync(corruptBytes), "INIT_FAILED", undefined, {
+      expectCause: true,
+    });
+    expect(syncCorruptErr.cause).toBeDefined();
+    expect(isInitialized()).toBe(false);
+
+    let asyncCorruptErr: unknown;
+    try {
+      await init(corruptBytes);
+    } catch (err: unknown) {
+      asyncCorruptErr = err;
+    }
+    expect(isF10Error(asyncCorruptErr)).toBe(true);
+    if (isF10Error(asyncCorruptErr)) {
+      expect(asyncCorruptErr.code).toBe("INIT_FAILED");
+      expect(asyncCorruptErr.cause).toBeInstanceOf(Error);
+      expect(Object.hasOwn(asyncCorruptErr, "astPath")).toBe(false);
+    }
     expect(isInitialized()).toBe(false);
   });
 
@@ -265,7 +303,32 @@ describe("Scenario 1: uninitialized guard, idempotent init, and capability probe
     });
 
     const pendingInit = freshMod.init(delayedResponse);
-    expect(() => freshMod.initSync(wasmBytes)).toThrow(/in progress/i);
+    const freshErrors = await import("../src/errors.js");
+    const spec = makeSimpleSpec();
+    const concurrentCalls: readonly (() => unknown)[] = [
+      () => freshMod.initSync(wasmBytes),
+      () => freshMod.hasBundledFonts(),
+      () => freshMod.hasSvgSupport(),
+      () => freshMod.formatNumber(12),
+      () => freshMod.formatSignedDelta(12),
+      () => new freshMod.FontSet(),
+      () => freshMod.FontSet.withBundledLatin(),
+      () => new freshMod.ImageAssets(),
+      () => freshMod.compile(spec),
+    ];
+    for (const call of concurrentCalls) {
+      let caught: unknown;
+      try {
+        call();
+      } catch (err: unknown) {
+        caught = err;
+      }
+      expect(freshErrors.isF10Error(caught)).toBe(true);
+      if (freshErrors.isF10Error(caught)) {
+        expect(caught.code).toBe("INIT_IN_PROGRESS");
+        expect(Object.hasOwn(caught, "astPath")).toBe(false);
+      }
+    }
     expect(freshMod.isInitialized()).toBe(false);
 
     // Concurrent init() shares the in-flight promise.
@@ -295,7 +358,42 @@ describe("Scenario 1: uninitialized guard, idempotent init, and capability probe
       url: "https://example.invalid/f10_wasm_bg.wasm",
       arrayBuffer: () => Promise.resolve(new ArrayBuffer(0)),
     };
-    await expect(freshMod.init(failedResponse)).rejects.toThrow(/500/);
+    const freshErrors = await import("../src/errors.js");
+    let rejected: unknown;
+    try {
+      await freshMod.init(failedResponse);
+    } catch (err: unknown) {
+      rejected = err;
+    }
+    expect(freshErrors.isF10Error(rejected)).toBe(true);
+    if (freshErrors.isF10Error(rejected)) {
+      expect(rejected.code).toBe("INIT_FAILED");
+      expect(rejected.message).toContain("500");
+      expect(Object.hasOwn(rejected, "astPath")).toBe(false);
+    }
+    expect(freshMod.isInitialized()).toBe(false);
+
+    // Rejecting arrayBuffer() wraps underlying error as cause on F10Error("INIT_FAILED").
+    const rootCause = new Error("socket closed");
+    const rejectingResponse: WasmResponseLike = {
+      ok: true,
+      status: 200,
+      statusText: "OK",
+      url: "https://example.invalid/f10_wasm_bg.wasm",
+      arrayBuffer: () => Promise.reject(rootCause),
+    };
+    let readRejected: unknown;
+    try {
+      await freshMod.init(rejectingResponse);
+    } catch (err: unknown) {
+      readRejected = err;
+    }
+    expect(freshErrors.isF10Error(readRejected)).toBe(true);
+    if (freshErrors.isF10Error(readRejected)) {
+      expect(readRejected.code).toBe("INIT_FAILED");
+      expect(readRejected.cause).toBe(rootCause);
+      expect(Object.hasOwn(readRejected, "astPath")).toBe(false);
+    }
     expect(freshMod.isInitialized()).toBe(false);
 
     freshMod.initSync(wasmBytes);
@@ -326,8 +424,12 @@ describe("Scenario 2: reusable handles and deterministic disposal", () => {
     emptyFonts.dispose();
     expect(emptyFonts.disposed).toBe(true);
     emptyFonts.dispose(); // idempotent no-op
-    expect(() => emptyFonts.blobCount()).toThrow(/disposed/i);
-    expect(() => emptyFonts.register(ttfBytes)).toThrow(/disposed/i);
+    expectF10Error(() => emptyFonts.blobCount(), "HANDLE_DISPOSED");
+    expectF10Error(() => emptyFonts.faceCount(), "HANDLE_DISPOSED");
+    expectF10Error(() => emptyFonts.hasFamily("Instrument Sans"), "HANDLE_DISPOSED");
+    expectF10Error(() => emptyFonts.familyNames(), "HANDLE_DISPOSED");
+    expectF10Error(() => emptyFonts.faces(), "HANDLE_DISPOSED");
+    expectF10Error(() => emptyFonts.register(ttfBytes), "HANDLE_DISPOSED");
 
     const fonts = FontSet.withBundledLatin();
     expect(fonts.blobCount()).toBe(12);
@@ -368,9 +470,13 @@ describe("Scenario 2: reusable handles and deterministic disposal", () => {
     images.dispose();
     expect(fonts.disposed).toBe(true);
     expect(images.disposed).toBe(true);
-    expect(() => images.len()).toThrow(/disposed/i);
-    expect(() => compile(makeSimpleSpec(), { fonts })).toThrow(/disposed/i);
-    expect(() => compile(makeSimpleSpec(), { images })).toThrow(/disposed/i);
+    expectF10Error(() => images.insert("after", VALID_PNG_1X1), "HANDLE_DISPOSED");
+    expectF10Error(() => images.len(), "HANDLE_DISPOSED");
+    expectF10Error(() => images.isEmpty(), "HANDLE_DISPOSED");
+    expectF10Error(() => images.containsKey("hero"), "HANDLE_DISPOSED");
+    expectF10Error(() => images.keys(), "HANDLE_DISPOSED");
+    expectF10Error(() => compile(makeSimpleSpec(), { fonts }), "HANDLE_DISPOSED");
+    expectF10Error(() => compile(makeSimpleSpec(), { images }), "HANDLE_DISPOSED");
 
     const pdf1 = doc1.emitPdf();
     const pdf2 = doc2.emitPdf();
@@ -381,12 +487,12 @@ describe("Scenario 2: reusable handles and deterministic disposal", () => {
     doc1.dispose();
     doc2.dispose();
     expect(doc1.disposed).toBe(true);
-    expect(() => doc1.diagnostics()).toThrow(/disposed/i);
-    expect(() => doc1.hasErrors()).toThrow(/disposed/i);
-    expect(() => doc1.summary()).toThrow(/disposed/i);
-    expect(() => doc1.toMarkdown()).toThrow(/disposed/i);
-    expect(() => doc1.emitPdf()).toThrow(/disposed/i);
-    expect(() => doc1.emitDebugPdf()).toThrow(/disposed/i);
+    expectF10Error(() => doc1.diagnostics(), "HANDLE_DISPOSED");
+    expectF10Error(() => doc1.hasErrors(), "HANDLE_DISPOSED");
+    expectF10Error(() => doc1.summary(), "HANDLE_DISPOSED");
+    expectF10Error(() => doc1.toMarkdown(), "HANDLE_DISPOSED");
+    expectF10Error(() => doc1.emitPdf(), "HANDLE_DISPOSED");
+    expectF10Error(() => doc1.emitDebugPdf(), "HANDLE_DISPOSED");
 
     // Explicit `using` scope auto-disposal.
     let scopedFonts: FontSet;
@@ -926,6 +1032,119 @@ describe("Scenario 5: Pass 3 audit facade, toMarkdown(), and strict emitPdf() ga
     } finally {
       images.dispose();
       fonts.dispose();
+    }
+  });
+});
+
+describe("WASM numeric formatters (formatNumber / formatSignedDelta)", () => {
+  it("matches f10_core::format across defaults, currency, accounting, percent, integer, rounding, and large values", () => {
+    // Omitted default format (grouped minimal decimals)
+    expect(formatNumber(45.25)).toBe("45.25");
+    expect(formatNumber(45.25, undefined)).toBe("45.25");
+    expect(formatNumber(-0.0)).toBe("0");
+    expect(formatNumber(-1234.5)).toBe("-1,234.5");
+    expect(formatNumber(1e22)).toBe("10,000,000,000,000,000,000,000");
+
+    expect(formatSignedDelta(38)).toBe("+38");
+    expect(formatSignedDelta(-14.5)).toBe("-14.5");
+    expect(formatSignedDelta(0)).toBe("0");
+    expect(formatSignedDelta(-0.0)).toBe("0");
+
+    // Currency, multi-letter currency codes, Unicode Sc symbols, accounting, percent, integer
+    expect(formatNumber(1234.56, "${:,.1f}M")).toBe("$1,234.6M");
+    expect(formatNumber(-45, "${:,.1f}M")).toBe("-$45.0M");
+    expect(formatNumber(0, "${:,.1f}M")).toBe("$0.0M");
+    expect(formatNumber(45, "${:+.0f}M")).toBe("+$45M");
+    expect(formatNumber(-0.001, "${:+.0f}M")).toBe("$0M");
+    expect(formatNumber(-45, "{:(,.1f}")).toBe("(45.0)");
+    expect(formatNumber(-0.001, "{:(,.1f}")).toBe("0.0");
+    expect(formatNumber(-45, "${:(,.0f}M")).toBe("($45M)");
+    expect(formatNumber(-45, "Rev: US${:(,.0f}M")).toBe("Rev: (US$45M)");
+    expect(formatNumber(45, "Rev: US${:(,.0f}M")).toBe("Rev: US$45M");
+    expect(formatNumber(-45, "Rev: US${:,.0f}M")).toBe("Rev: -US$45M");
+    expect(formatNumber(-50, "HK${:,.0f}")).toBe("-HK$50");
+    expect(formatNumber(-50, "CAD${:(,.0f}")).toBe("(CAD$50)");
+    expect(formatNumber(-45, "ABCD${:,.0f}")).toBe("ABCD-$45");
+    expect(formatNumber(-45, "fooUS${:,.0f}")).toBe("fooUS-$45");
+    expect(formatNumber(-1234.5, "€{:,.2f}")).toBe("-€1,234.50");
+    expect(formatNumber(1234.5, "€{:,.2f}")).toBe("€1,234.50");
+    expect(formatNumber(-12.5, "£{:,.2f}")).toBe("-£12.50");
+    expect(formatNumber(-5000, "¥{:,.0f}")).toBe("-¥5,000");
+    expect(formatNumber(-250, "₹{:,.0f}")).toBe("-₹250");
+    expect(formatNumber(0.342, "{:.1%}")).toBe("34.2%");
+    expect(formatNumber(-0.342, "{:.1%}")).toBe("-34.2%");
+    expect(formatNumber(-0.0001, "{:.1%}")).toBe("0.0%");
+    expect(formatNumber(0.125, "{:%}")).toBe("12.5%");
+    expect(formatNumber(12345.6, "{:,d}")).toBe("12,346");
+    expect(formatNumber(-12345.4, "{:,d}")).toBe("-12,345");
+    expect(formatNumber(-0.1, "{:,d}")).toBe("0");
+    expect(formatNumber(1234.5, "{:}")).toBe("1234.5");
+    expect(formatNumber(-0.0, "{:}")).toBe("0");
+    expect(formatNumber(1234.5, "{:,}")).toBe("1,234.5");
+
+    // Negative zero, post-rounding zero, half-to-even rounding, 100-decimal boundary, large values
+    expect(formatNumber(-0.001, "{:.1f}")).toBe("0.0");
+    expect(formatNumber(-0.0, "{:.1f}")).toBe("0.0");
+    expect(formatNumber(2.5, "{:.0f}")).toBe("2");
+    expect(formatNumber(3.5, "{:.0f}")).toBe("4");
+    expect(formatNumber(1, "{:.100f}")).toBe(`1.${"0".repeat(100)}`);
+    expect(formatNumber(1e22, "{:,.0f}")).toBe("10,000,000,000,000,000,000,000");
+    expect(formatNumber(-1e22, "{:,.0f}")).toBe("-10,000,000,000,000,000,000,000");
+
+    // Signed deltas on accounting specs
+    expect(formatSignedDelta(38, "${:(,.0f}M")).toBe("+$38M");
+    expect(formatSignedDelta(-14, "${:(,.0f}M")).toBe("($14M)");
+    expect(formatSignedDelta(0, "${:(,.0f}M")).toBe("$0M");
+    expect(formatSignedDelta(-0.001, "${:(,.0f}M")).toBe("$0M");
+    expect(formatSignedDelta(45, "Rev: US${:(,.0f}M")).toBe("Rev: +US$45M");
+    expect(formatSignedDelta(-45, "Rev: US${:(,.0f}M")).toBe("Rev: (US$45M)");
+  });
+
+  it("rejects control characters, invalid specs, non-finite numbers, percentage overflow, and wrong JS types without astPath", () => {
+    const fns = [formatNumber, formatSignedDelta] as const;
+
+    for (const fn of fns) {
+      for (const ctrlFmt of ["\n{:}", "\r{:}", "\t{:}", "\u0007{:}", "${:}\u0000"]) {
+        expectF10Error(() => fn(1, ctrlFmt), "CONTROL_CHARACTER", undefined, { expectCause: true });
+      }
+
+      const invalidWasmCases: readonly (readonly [number, string | undefined])[] = [
+        [1, ""],
+        [1, "plain"],
+        [1, "{}"],
+        [1, "{:x}"],
+        [1, "{:.f}"],
+        [1, "{:}{:}"],
+        [1, "{:.1d}"],
+        [1, "{:.0d}"],
+        [1, "{:.101f}"],
+        [1, "{:.999%}"],
+        [Number.NaN, undefined],
+        [Number.NaN, "{:.1f}"],
+        [Number.POSITIVE_INFINITY, undefined],
+        [Number.NEGATIVE_INFINITY, "{:.1f}"],
+        [1e308, "{:.1%}"],
+        [1e308, "{:%}"],
+      ];
+      for (const [val, fmt] of invalidWasmCases) {
+        expectF10Error(() => fn(val, fmt), "INVALID_VALUE", undefined, { expectCause: true });
+      }
+
+      // Wrong JS runtime types must not be coerced by wasm-bindgen.
+      const wrongTypeCalls: readonly (readonly unknown[])[] = [
+        ["42"],
+        ["42", "{:.1f}"],
+        [null],
+        [undefined],
+        [{}],
+        [42, null],
+        [42, 123],
+        [42, true],
+        [42, {}],
+      ];
+      for (const args of wrongTypeCalls) {
+        expectF10Error(() => Reflect.apply(fn, undefined, args), "INVALID_VALUE");
+      }
     }
   });
 });

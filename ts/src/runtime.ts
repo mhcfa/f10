@@ -50,13 +50,88 @@ const MAX_U32 = 0xffff_ffff;
 
 let initialized = false;
 let initPromise: Promise<void> | null = null;
+let autoInitHook: (() => void) | null = null;
 
-function assertInitialized(): void {
+function describeInitFailure(err: unknown): string {
+  try {
+    if (err instanceof Error && err.message.length > 0) {
+      return err.message;
+    }
+    return String(err);
+  } catch {
+    return "unknown error";
+  }
+}
+
+function wrapInitFailure(err: unknown): F10Error {
+  if (isF10Error(err) && (err.code === "INIT_FAILED" || err.code === "INIT_IN_PROGRESS")) {
+    return err;
+  }
+  const rehydrated = rehydrateF10Error(err);
+  if (
+    rehydrated !== undefined &&
+    (rehydrated.code === "INIT_FAILED" || rehydrated.code === "INIT_IN_PROGRESS")
+  ) {
+    return rehydrated;
+  }
+  return new F10Error(
+    "INIT_FAILED",
+    `failed to initialize f10 WASM runtime: ${describeInitFailure(err)}`,
+    { cause: err },
+  );
+}
+
+/**
+ * Internal hook allowing host entrypoints (e.g. Node conditional root export) to register lazy
+ * synchronous WASM auto-initialization without pulling host imports into the browser bundle.
+ *
+ * @internal
+ */
+export function registerAutoInit(hook: () => void): void {
+  autoInitHook = hook;
+}
+
+/**
+ * Internal query returning `true` while an asynchronous `init()` call is currently in flight.
+ *
+ * @internal
+ */
+export function isInitPending(): boolean {
+  return initPromise !== null;
+}
+
+function invokeAutoInit(hook: () => void): void {
+  try {
+    hook();
+  } catch (err: unknown) {
+    throw wrapInitFailure(err);
+  }
   if (!initialized) {
-    throw new Error(
-      'f10 WASM runtime is not initialized; call init() or initSync() first (or use "f10/node" in Node.js)',
+    throw new F10Error(
+      "INIT_FAILED",
+      "f10 WASM runtime auto-initialization hook completed without initializing runtime",
     );
   }
+}
+
+function assertInitialized(): void {
+  if (initialized) {
+    return;
+  }
+  if (initPromise !== null) {
+    throw new F10Error(
+      "INIT_IN_PROGRESS",
+      "f10 WASM runtime initialization is in progress; await init() before calling runtime APIs",
+    );
+  }
+  if (autoInitHook !== null) {
+    invokeAutoInit(autoInitHook);
+    return;
+  }
+  throw new F10Error(
+    "NOT_INITIALIZED",
+    'f10 WASM runtime is not initialized; call init() or initSync() first (or use "f10/node" in Node.js)',
+  );
 }
 
 function isNonNegativeInt(value: unknown): value is number {
@@ -413,7 +488,8 @@ async function runAsyncInit(source?: WasmInitInput): Promise<void> {
       resolved = source;
     } else {
       if (!source.ok) {
-        throw new Error(
+        throw new F10Error(
+          "INIT_FAILED",
           `failed to fetch Wasm: ${source.status} ${source.statusText} fetching '${source.url}'`,
         );
       }
@@ -438,6 +514,14 @@ export function init(source?: WasmInitInput): Promise<void> {
   if (initPromise !== null) {
     return initPromise;
   }
+  if (source === undefined && autoInitHook !== null) {
+    try {
+      invokeAutoInit(autoInitHook);
+    } catch (err: unknown) {
+      return Promise.reject(wrapInitFailure(err));
+    }
+    return Promise.resolve();
+  }
   const pending = Promise.resolve()
     .then(() => runAsyncInit(source))
     .then(
@@ -447,7 +531,7 @@ export function init(source?: WasmInitInput): Promise<void> {
       },
       (err: unknown) => {
         initPromise = null;
-        rethrowWasmError(err);
+        throw wrapInitFailure(err);
       },
     );
   initPromise = pending;
@@ -456,20 +540,23 @@ export function init(source?: WasmInitInput): Promise<void> {
 
 /**
  * Synchronously initializes the `f10` WASM runtime from raw `.wasm` bytes. Safe to call repeatedly.
- * Throws if an asynchronous `init()` call is currently in progress.
+ * Throws `F10Error("INIT_IN_PROGRESS")` if an asynchronous `init()` call is currently in progress.
  */
 export function initSync(source: WasmSyncInitInput): void {
   if (initialized) {
     return;
   }
   if (initPromise !== null) {
-    throw new Error(
+    throw new F10Error(
+      "INIT_IN_PROGRESS",
       "cannot call initSync() while async init() is in progress; await init() or initialize synchronously before calling init()",
     );
   }
-  callWasm(() => {
+  try {
     wasm.initSync({ module: source });
-  });
+  } catch (err: unknown) {
+    throw wrapInitFailure(err);
+  }
   initialized = true;
 }
 
@@ -494,6 +581,35 @@ export function hasBundledFonts(): boolean {
 export function hasSvgSupport(): boolean {
   assertInitialized();
   return callWasm(() => wasm.hasSvgSupport());
+}
+
+function validateFormatArgs(value: unknown, format: unknown): void {
+  if (typeof value !== "number") {
+    throw new F10Error("INVALID_VALUE", "format value must be a number");
+  }
+  if (format !== undefined && typeof format !== "string") {
+    throw new F10Error("INVALID_VALUE", "format specifier must be a string when provided");
+  }
+}
+
+/**
+ * Formats a finite number using `f10-core`'s canonical `ValueFormatSpec` syntax.
+ * When `format` is omitted, defaults to grouped minimal decimals.
+ */
+export function formatNumber(value: number, format?: string): string {
+  assertInitialized();
+  validateFormatArgs(value, format);
+  return callWasm(() => wasm.formatNumber(value, format));
+}
+
+/**
+ * Formats a finite number as a signed delta (`+` on positive, spec sign on negative, unsigned zero)
+ * using `f10-core`'s canonical `ValueFormatSpec` syntax.
+ */
+export function formatSignedDelta(value: number, format?: string): string {
+  assertInitialized();
+  validateFormatArgs(value, format);
+  return callWasm(() => wasm.formatSignedDelta(value, format));
 }
 
 let unwrapFontSet = (_fonts: FontSet): WasmFontSet => {
@@ -561,7 +677,7 @@ export class FontSet implements Disposable {
 
   #requireRaw(): WasmFontSet {
     if (this.#raw === null) {
-      throw new Error("FontSet handle has been disposed");
+      throw new F10Error("HANDLE_DISPOSED", "FontSet handle has been disposed");
     }
     return this.#raw;
   }
@@ -637,7 +753,7 @@ export class ImageAssets implements Disposable {
 
   #requireRaw(): WasmImageAssets {
     if (this.#raw === null) {
-      throw new Error("ImageAssets handle has been disposed");
+      throw new F10Error("HANDLE_DISPOSED", "ImageAssets handle has been disposed");
     }
     return this.#raw;
   }
@@ -674,6 +790,10 @@ let makeCompiledDocument = (_raw: WasmCompiledDocument): CompiledDocument => {
   throw new Error("CompiledDocument factory not initialized");
 };
 
+let unwrapCompiledDocument = (_doc: CompiledDocument): WasmCompiledDocument => {
+  throw new Error("CompiledDocument unwrapper not initialized");
+};
+
 /**
  * Opaque compiled document handle exposing Pass 3 layout/glyph/chart diagnostics, audit summaries,
  * Markdown layout maps, strict `emitPdf()`, and permissive `emitDebugPdf()`.
@@ -686,6 +806,7 @@ export class CompiledDocument implements Disposable {
   static {
     makeCompiledDocument = (raw: WasmCompiledDocument): CompiledDocument =>
       new CompiledDocument(raw);
+    unwrapCompiledDocument = (doc: CompiledDocument): WasmCompiledDocument => doc.#requireRaw();
   }
 
   private constructor(raw: WasmCompiledDocument) {
@@ -713,7 +834,7 @@ export class CompiledDocument implements Disposable {
 
   #requireRaw(): WasmCompiledDocument {
     if (this.#raw === null) {
-      throw new Error("CompiledDocument handle has been disposed");
+      throw new F10Error("HANDLE_DISPOSED", "CompiledDocument handle has been disposed");
     }
     return this.#raw;
   }
@@ -768,6 +889,11 @@ export function assertLiveFontSet(fonts: FontSet): void {
 /** Internal liveness and identity check for `f10/node` host loaders before disk I/O. */
 export function assertLiveImageAssets(images: ImageAssets): void {
   unwrapImageAssets(images);
+}
+
+/** Internal liveness and identity check for `f10/node` PDF save helpers before disk I/O. */
+export function assertLiveCompiledDocument(compiled: CompiledDocument): void {
+  unwrapCompiledDocument(compiled);
 }
 
 export type FileAssetResolver = (key: string, filePath: string) => Uint8Array;
