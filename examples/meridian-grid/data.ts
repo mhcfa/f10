@@ -369,5 +369,109 @@ export const REGIONAL_MIX_FY26E = [
   },
 ] as const;
 
+export interface ValuationRange {
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly basis: string;
+  readonly low: number;
+  readonly high: number;
+  readonly midpoint?: number;
+  readonly tone: "muted" | "primary" | "forecast" | "target";
+}
+
+export interface AnnualCashFlowSplit {
+  readonly operatingCashFlow: readonly number[];
+  readonly capex: readonly number[];
+}
+
+export const ANNUAL_CASH_FLOW: AnnualCashFlowSplit = {
+  // Sums strictly to ANNUAL.fcf: [-84, -42, 18, 68, 126, 205, 308]
+  operatingCashFlow: [-14, 24, 67, 126, 195, 283, 392],
+  capex: [-70, -66, -49, -58, -69, -78, -84],
+} as const;
+
+const round1 = (n: number): number => Math.round(n * 10) / 10;
+const impliedSharePrice = (evM: number): number =>
+  round1((evM + COMPANY.netCashM) / COMPANY.dilutedSharesM);
+
+export const FY26E_TAX_AND_WC_M = -25; // Reconciles FY26E EBITDA ($220M) - OCF ($195M)
+
+export const VALUATION_RANGES: readonly ValuationRange[] = [
+  {
+    label: "52-Week Trading",
+    shortLabel: "52W Range",
+    basis: "LTM spot range",
+    low: 52.0,
+    high: 91.0,
+    midpoint: 74.0,
+    tone: "muted",
+  },
+  {
+    label: "Street Targets",
+    shortLabel: "Street PT",
+    basis: "Consensus (FY27E $115)",
+    low: 95.0,
+    high: 130.0,
+    midpoint: 115.0,
+    tone: "primary",
+  },
+  {
+    label: "EV / FY26E Rev",
+    shortLabel: "EV/Rev 26E",
+    basis: "2.8x–4.1x (mid 3.5x)",
+    low: impliedSharePrice(ANNUAL.revenue[4] * 2.8),
+    high: impliedSharePrice(ANNUAL.revenue[4] * 4.1),
+    midpoint: impliedSharePrice(ANNUAL.revenue[4] * 3.5),
+    tone: "primary",
+  },
+  {
+    label: "EV / FY26E EBITDA",
+    shortLabel: "EBITDA 26E",
+    basis: "16.0x–22.0x (med 19.4x)",
+    low: impliedSharePrice(ANNUAL.ebitda[4] * 16.0),
+    high: impliedSharePrice(ANNUAL.ebitda[4] * 22.0),
+    midpoint: impliedSharePrice(ANNUAL.ebitda[4] * PEER_MEDIAN.evEbitdaFy26e),
+    tone: "primary",
+  },
+  {
+    label: "EV / FY27E EBITDA",
+    shortLabel: "EBITDA 27E",
+    basis: "14.0x–19.0x (mid 16.5x)",
+    low: impliedSharePrice(ANNUAL.ebitda[5] * 14.0),
+    high: impliedSharePrice(ANNUAL.ebitda[5] * 19.0),
+    midpoint: impliedSharePrice(ANNUAL.ebitda[5] * 16.5),
+    tone: "primary",
+  },
+  {
+    label: "DCF (10Y Unlev.)",
+    shortLabel: "DCF (10Y)",
+    basis: "9.5–11.0% WACC, 3.0% g",
+    low: 98.0,
+    high: 142.0,
+    midpoint: 119.0,
+    tone: "forecast",
+  },
+  {
+    label: "Sum-of-the-Parts",
+    shortLabel: "SOTP",
+    basis: "HW 2.2–3.0x + Rec 11–15x",
+    low: impliedSharePrice(ANNUAL.hardwareSubtotal[4] * 2.2 + ANNUAL.recurringSubtotal[4] * 11.0),
+    high: impliedSharePrice(ANNUAL.hardwareSubtotal[4] * 3.0 + ANNUAL.recurringSubtotal[4] * 15.0),
+    midpoint: impliedSharePrice(
+      ANNUAL.hardwareSubtotal[4] * 2.6 + ANNUAL.recurringSubtotal[4] * 13.0,
+    ),
+    tone: "forecast",
+  },
+  {
+    label: "12M Target Price",
+    shortLabel: "12M Target",
+    basis: "Northbridge underwriting",
+    low: COMPANY.targetPrice12m,
+    high: COMPANY.targetPrice12m,
+    midpoint: COMPANY.targetPrice12m,
+    tone: "target",
+  },
+] as const;
+
 export const DISCLAIMER_TEXT =
   "For institutional investment committee review only. Fictional illustrative data created exclusively to demonstrate the f10 document compiler. Does not constitute an offer to sell, solicitation of an offer to buy, or investment recommendation regarding any security. Past performance does not guarantee future results.";

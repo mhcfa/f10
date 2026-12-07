@@ -1,6 +1,8 @@
 import {
   assetFile,
   box,
+  bridgeDelta,
+  bridgeTotal,
   builtDocument,
   callout,
   chart,
@@ -13,9 +15,11 @@ import {
   flex,
   fr,
   grid,
+  growthArrow,
   hRule,
   image,
   linearGradient,
+  lineOverlay,
   lineSeries,
   link,
   list,
@@ -43,6 +47,7 @@ import {
   theme,
   timelineBars,
   totalPages,
+  varianceBridge,
   vRule,
   vSpacer,
 } from "f10";
@@ -84,14 +89,25 @@ const fcfFy25 = ANNUAL.fcf[idxFy25];
 const fcfFy26 = ANNUAL.fcf[idxFy26];
 const fcfFy28 = ANNUAL.fcf[idxFy28];
 const fcfYoyFy26Pct = ((fcfFy26 - fcfFy25) / fcfFy25) * 100;
-const fcfMarginFy26Pct = (fcfFy26 / revFy26) * 100;
-const fcfMarginFy28Pct = (fcfFy28 / revFy28) * 100;
 
 const gmFy25Pct = (ANNUAL.grossProfit[idxFy25] / revFy25) * 100;
 const gmFy26Pct = (ANNUAL.grossProfit[idxFy26] / revFy26) * 100;
 const gmFy28Pct = (ANNUAL.grossProfit[idxFy28] / revFy28) * 100;
+const ebitdaFy25 = ANNUAL.ebitda[idxFy25];
 const ebitdaFy26 = ANNUAL.ebitda[idxFy26];
 const ebitdaFy28 = ANNUAL.ebitda[idxFy28];
+const grossMarginRatioAnnual = ANNUAL.revenue.map((rev, i) => (ANNUAL.grossProfit[i] ?? 0) / rev);
+const parseParensNum = (raw: string): number => Number(raw.replace(/[$,()]/g, ""));
+const revDeltaFy26M = revFy26 - revFy25;
+const cogsDeltaFy26M = -(
+  parseParensNum(SCHEDULE_LINES[1].fy26e) - parseParensNum(SCHEDULE_LINES[1].fy25)
+);
+const rdDeltaFy26M = -(
+  parseParensNum(SCHEDULE_LINES[4].fy26e) - parseParensNum(SCHEDULE_LINES[4].fy25)
+);
+const sgaDeltaFy26M = -(
+  parseParensNum(SCHEDULE_LINES[5].fy26e) - parseParensNum(SCHEDULE_LINES[5].fy25)
+);
 const ebitdaMarginFy25Pct = (ANNUAL.ebitda[idxFy25] / revFy25) * 100;
 const ebitdaMarginFy26Pct = (ebitdaFy26 / revFy26) * 100;
 const ebitdaMarginFy28Pct = (ebitdaFy28 / revFy28) * 100;
@@ -778,12 +794,12 @@ const page1 = page(
             stack({ gap: 7, align: "stretch", label: "p1-right-col" }, [
               exhibit({
                 title: stack({ gap: 1 }, [
-                  text("kickerNavy", "EXHIBIT 1  ·  TOP-LINE SCALE"),
-                  text("exhibitTitle", "Total Annual Revenue ($M, FY22–FY28E)"),
+                  text("kickerNavy", "EXHIBIT 1  ·  TOP-LINE SCALE & MARGIN"),
+                  text("exhibitTitle", "Annual Revenue ($M) vs. Gross Margin (%)"),
                 ]),
                 subtitle: text(
                   "exhibitSub",
-                  `6-year CAGR ${fmtPct(revCagr22to28Pct)} | Surpasses $1,000M in FY\u00A02026E (${fmtSignedPct(revYoyFy26Pct)} YoY).`,
+                  `6-yr CAGR ${fmtPct(revCagr22to28Pct)} | Surpasses $1B in FY\u00A02026E (${fmtSignedPct(revYoyFy26Pct)}); right axis: GM %.`,
                 ),
                 body: chart(
                   timelineBars({
@@ -794,12 +810,34 @@ const page1 = page(
                     forecastLabel: "Forecast",
                     axisLabel: "$M",
                     valueFmt: "${:,.0f}",
+                    yLim: [0, 2200],
                     showValues: true,
                     legendLoc: "top",
                     marks: [
                       referenceLine(1000, {
-                        label: "$1,000M",
+                        label: "$1B",
+                        labelPlacement: "legend",
                         lineStyle: "dashed",
+                      }),
+                      growthArrow({
+                        startIndex: idxFy22,
+                        endIndex: idxFy28,
+                        startValue: revFy22,
+                        endValue: revFy28,
+                        label: `+${fmtPct(revCagr22to28Pct)} CAGR`,
+                      }),
+                      lineOverlay({
+                        values: grossMarginRatioAnnual,
+                        axis: {
+                          type: "secondary",
+                          axisLabel: "GM %",
+                          valueFmt: "{:.0%}",
+                          yLim: [0.0, 0.45],
+                        },
+                        label: "Gross Mgn",
+                        color: "ochre",
+                        lineStyle: "solid",
+                        marker: "circle",
                       }),
                     ],
                   }),
@@ -1137,38 +1175,34 @@ const page2 = page(
                 1,
                 exhibit({
                   title: stack({ gap: 1 }, [
-                    text("kickerNavy", "EXHIBIT 3  ·  CASH FLOW INFLECTION"),
-                    text("exhibitTitle", "Free Cash Flow ($M, FY22–FY28E)"),
+                    text("kickerNavy", "EXHIBIT 3  ·  EARNINGS BRIDGE ($M)"),
+                    text("exhibitTitle", "FY25 → FY26E Adj. EBITDA Walk"),
                   ]),
                   subtitle: text(
                     "exhibitSub",
-                    `FY26E margin ${fmtPct(fcfMarginFy26Pct)} → FY28E ${fmtPct(fcfMarginFy28Pct)}.`,
+                    `+$${fmtInt(ebitdaFy26 - ebitdaFy25)}M YoY (+${ebitdaLiftBps} bps margin expansion).`,
                   ),
                   body: chart(
-                    timelineBars({
-                      categories: ANNUAL.categories,
-                      values: ANNUAL.fcf,
-                      forecastStart: ANNUAL.forecastStart,
+                    varianceBridge({
                       valueFmt: "${:,.0f}",
                       showValues: true,
-                      legendLoc: "top",
-                      marks: [
-                        callout({
-                          categoryIndex: idxFy26,
-                          value: fcfFy26,
-                          text: `$${fmtInt(fcfFy26)}M`,
-                          color: "teal",
-                        }),
+                      steps: [
+                        bridgeTotal("FY25", ebitdaFy25),
+                        bridgeDelta("Rev", revDeltaFy26M),
+                        bridgeDelta("COGS", cogsDeltaFy26M),
+                        bridgeDelta("R&D", rdDeltaFy26M),
+                        bridgeDelta("SG&A", sgaDeltaFy26M),
+                        bridgeTotal("FY26E", ebitdaFy26),
                       ],
                     }),
-                    { label: "p2-chart-fcf" },
+                    { label: "p2-chart-ebitda-bridge" },
                   ),
                   gap: 3.5,
                   headerGap: 1.5,
                   fill: "white",
                   stroke: { weight: 0.5, color: "ruleLight" },
                   padding: [6, 8],
-                  label: "p2-exhibit-fcf",
+                  label: "p2-exhibit-ebitda-bridge",
                 }),
               ),
               text("proseCompact", [
