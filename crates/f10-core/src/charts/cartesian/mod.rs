@@ -3,8 +3,15 @@
 mod axis;
 mod layout;
 mod legend;
+mod xy;
 
 use std::num::NonZeroUsize;
+
+pub(crate) use self::xy::render_xy_cartesian_frame_with_premeasured;
+pub use self::xy::{
+    BubbleSizeLegendSample, BubbleSizeLegendSpec, SolvedXyPlotBox, XyCartesianFrameSpec,
+    XyPlotContext, render_xy_cartesian_frame, render_xy_cartesian_frame_with, solve_xy_plot_box,
+};
 
 use crate::charts::scales::{
     BandScale, LinearScale, NiceLinearDomain, compute_explicit_linear_ticks,
@@ -414,6 +421,7 @@ where
                 plot_box,
                 viewport,
                 card_box: solved.legend_card_box,
+                bottom_offset_y: 0.0,
                 legend_size: solved.resolved_viewport.typography.legend_size,
                 spacing,
                 theme,
@@ -610,7 +618,7 @@ impl FrameSpacing {
     }
 }
 
-fn format_chart_too_small_message(
+pub(super) fn format_chart_too_small_message(
     plot_box: Rect,
     raw_plot_width: f64,
     raw_plot_height: f64,

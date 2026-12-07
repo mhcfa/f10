@@ -940,3 +940,110 @@ fn c04_scenario_8_football_field_layout_markdown_badges() {
         "unexpected ff clipped line: {clip_line}"
     );
 }
+
+#[test]
+fn c08_scenario_11_scatter_and_bubble_layout_markdown_badges() {
+    let fonts = default_latin_fonts();
+    let images = crate::images::ImageAssets::new();
+    let mut themes = standard_themes();
+    themes["light"]["chart"] = json!({
+        "fontRole": "sans",
+        "series": ["#2563eb", "#10b981"],
+        "actualColor": "#00356b",
+        "forecastColor": "#93c5fd",
+        "positiveColor": "#166534",
+        "negativeColor": "#991b1b",
+        "mutedBarColor": "#a1a1a1",
+        "axisColor": "#64748b",
+        "gridColor": "#e2e8f0",
+        "labelColor": "#262626",
+        "mutedLabelColor": "#475569",
+        "forecastZoneFill": "#f1f5f9",
+        "legendCardFill": "#ffffff",
+        "legendCardBorder": "#cbd5e1",
+        "calloutFill": "#f8fafc",
+        "referenceLineColor": "#475569",
+        "markerHaloColor": "#ffffff",
+        "compactThresholds": { "narrowWidth": 280.0, "shortHeight": 180.0 },
+        "minPlotSize": { "width": 80.0, "height": 50.0 },
+        "typography": {
+            "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+            "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+        }
+    });
+
+    let spec = json!({
+        "metadata": { "title": "XY Layout Badges" },
+        "defaultPageSize": { "width": 460.0, "height": 280.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "sc-regular",
+                "root": {
+                    "type": "chart",
+                    "label": "sc-reg",
+                    "spec": {
+                        "type": "scatter",
+                        "series": [{ "name": "Alpha", "points": [{ "x": 10.0, "y": 20.0 }, { "x": 40.0, "y": 50.0 }] }]
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "bb-compact-clipped",
+                "root": {
+                    "type": "box",
+                    "width": 240.0,
+                    "height": 220.0,
+                    "child": {
+                        "type": "chart",
+                        "label": "bb-narrow-clip",
+                        "spec": {
+                            "type": "bubble",
+                            "series": [{
+                                "name": "EMEA",
+                                "points": [
+                                    { "x": 20.0, "y": 30.0, "size": 25.0 },
+                                    { "x": 140.0, "y": 50.0, "size": 100.0 }
+                                ]
+                            }],
+                            "xLim": { "min": 0.0, "max": 100.0 }
+                        }
+                    }
+                }
+            }
+        ]
+    });
+
+    let compiled = compile_value(&spec, &fonts, &images);
+    assert!(
+        compiled.diagnostics().is_empty(),
+        "{:?}",
+        compiled.diagnostics()
+    );
+    let md = compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+
+    let sc_line = md
+        .lines()
+        .find(|l| l.contains("(`sc-reg`)"))
+        .expect("expected sc-reg line");
+    assert!(
+        sc_line.contains("| scatter | plotBox: ")
+            && !sc_line.contains("| compact(")
+            && !sc_line.contains("| clipped"),
+        "unexpected scatter line: {sc_line}"
+    );
+
+    let bb_line = md
+        .lines()
+        .find(|l| l.contains("(`bb-narrow-clip`)"))
+        .expect("expected bb-narrow-clip line");
+    assert!(
+        bb_line.contains("| bubble | plotBox: ") && bb_line.contains("| compact(narrow) | clipped"),
+        "unexpected bubble line: {bb_line}"
+    );
+}

@@ -270,17 +270,18 @@ pub(super) fn validate_football_field(
         &format!("{spec_path}.axisLabel"),
     )?;
 
-    let value_fmt = validate_optional_value_fmt(spec.value_fmt.as_deref(), spec_path, |parsed| {
-        for (idx, range) in validated_ranges.iter().enumerate() {
-            check_formatted_value(parsed.format(range.low), || {
-                format!("{ranges_path}[{idx}].low")
-            })?;
-            check_formatted_value(parsed.format(range.high), || {
-                format!("{ranges_path}[{idx}].high")
-            })?;
-        }
-        Ok(())
-    })?;
+    let value_fmt =
+        validate_optional_value_fmt(spec.value_fmt.as_deref(), "valueFmt", spec_path, |parsed| {
+            for (idx, range) in validated_ranges.iter().enumerate() {
+                check_formatted_value(parsed.format(range.low), "valueFmt", || {
+                    format!("{ranges_path}[{idx}].low")
+                })?;
+                check_formatted_value(parsed.format(range.high), "valueFmt", || {
+                    format!("{ranges_path}[{idx}].high")
+                })?;
+            }
+            Ok(())
+        })?;
 
     let marks = validate_chart_marks(
         &spec.marks,

@@ -5,7 +5,7 @@ use std::num::NonZeroUsize;
 use crate::charts::scene::{
     ChartError, ChartPrimitive, ChartStroke, ChartText, ChartTextAnchor, ChartTextBaseline,
     ChartViewport, TextBoxMetrics, chart_text_aabb, marker_optical_half_extent, marker_primitive,
-    point_from_f64, pt_from_f64, pt_non_neg_from_f64,
+    marker_primitive_opt_fill, point_from_f64, pt_from_f64, pt_non_neg_from_f64,
 };
 use crate::charts::theme::ChartTheme;
 use crate::geometry::{Pt, Rect};
@@ -149,6 +149,7 @@ pub(super) struct LegendRenderEnv<'a> {
     pub(super) plot_box: Rect,
     pub(super) viewport: ChartViewport,
     pub(super) card_box: Option<Rect>,
+    pub(super) bottom_offset_y: f64,
     pub(super) legend_size: Pt,
     pub(super) spacing: FrameSpacing,
     pub(super) theme: &'a ChartTheme,
@@ -171,7 +172,8 @@ pub(super) fn emit_legend(
         ChartLegendLoc::Bottom => {
             let x = external_legend_origin_x(env.grid, env.plot_box, env.spacing);
             let vh = f64::from(env.viewport.height().get());
-            let y = (vh - env.spacing.pad_outer - env.grid.total_height).max(0.0);
+            let y =
+                (vh - env.spacing.pad_outer - env.bottom_offset_y - env.grid.total_height).max(0.0);
             (x, y, true)
         }
         ChartLegendLoc::UpperLeft
@@ -268,14 +270,22 @@ pub(super) fn emit_legend(
     Ok(())
 }
 
-fn external_legend_origin_x(grid: &LegendGridLayout, plot_box: Rect, spacing: FrameSpacing) -> f64 {
+pub(super) fn external_legend_origin_x_for_width(
+    total_width: f64,
+    plot_box: Rect,
+    spacing: FrameSpacing,
+) -> f64 {
     let px = f64::from(plot_box.x().get());
     let pw = f64::from(plot_box.width().get());
-    if grid.total_width <= pw {
+    if total_width <= pw {
         px
     } else {
         spacing.pad_outer
     }
+}
+
+fn external_legend_origin_x(grid: &LegendGridLayout, plot_box: Rect, spacing: FrameSpacing) -> f64 {
+    external_legend_origin_x_for_width(grid.total_width, plot_box, spacing)
 }
 
 fn emit_legend_swatch(
@@ -389,11 +399,12 @@ fn emit_legend_swatch(
                 }),
                 None => None,
             };
-            primitives.push(marker_primitive(
+            let fill = (entry.color.a > 0).then_some(entry.color);
+            primitives.push(marker_primitive_opt_fill(
                 shape,
                 point_from_f64("swatch.marker", x + 0.5 * SWATCH_BOX_SIZE_PT, center_y)?,
                 pt_non_neg_from_f64("swatch.marker_radius", SWATCH_MARKER_RADIUS_PT)?,
-                entry.color,
+                fill,
                 chart_stroke,
             )?);
             let half_h = marker_optical_half_extent(shape, SWATCH_MARKER_RADIUS_PT)

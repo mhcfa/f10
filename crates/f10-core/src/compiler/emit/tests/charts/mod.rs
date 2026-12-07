@@ -6,6 +6,7 @@ mod debug;
 mod horizontal;
 mod primitives;
 mod vertical;
+mod xy;
 
 fn s20_chart_themes(include_cjk: bool) -> Value {
     let mut themes = base_themes();

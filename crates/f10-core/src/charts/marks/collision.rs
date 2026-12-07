@@ -1,7 +1,7 @@
 //! Unified chart label and callout collision diagnostic reporting.
 
-use crate::charts::cartesian::CartesianPlotContext;
 use crate::charts::marks::OverlayMarksOutcome;
+use crate::charts::marks::common::PlotCanvas;
 use crate::charts::marks::geom::Aabb;
 use crate::charts::scene::ChartDiagnostic;
 use crate::diagnostic::{DiagnosticCode, Severity};
@@ -10,20 +10,20 @@ use crate::geometry::Rect;
 /// Shared collision detector covering primary labels, inline mark labels, legends, axis labels,
 /// viewport bounds, and callout residual overlaps / viewport exits.
 pub(super) fn detect_chart_label_collisions(
-    ctx: &CartesianPlotContext<'_>,
+    canvas: &PlotCanvas<'_>,
     message_prefix: &str,
     primary_label_boxes: &[Rect],
     marks_outcome: &OverlayMarksOutcome,
 ) -> Option<ChartDiagnostic> {
-    let viewport_aabb = Aabb::from_viewport(ctx.resolved_viewport.viewport);
-    let legend_card_aabb = ctx.legend_card_box.map(Aabb::from_rect);
-    let ext_aabbs: Vec<Aabb> = ctx
+    let viewport_aabb = Aabb::from_viewport(canvas.resolved_viewport.viewport);
+    let legend_card_aabb = canvas.legend_card_box.map(Aabb::from_rect);
+    let ext_aabbs: Vec<Aabb> = canvas
         .external_legend_boxes
         .iter()
         .copied()
         .map(Aabb::from_rect)
         .collect();
-    let frame_aabbs: Vec<Aabb> = ctx
+    let frame_aabbs: Vec<Aabb> = canvas
         .frame_label_boxes
         .iter()
         .copied()
@@ -112,9 +112,10 @@ pub(super) fn detect_chart_label_collisions(
         let unit = if n == 1 { "callout" } else { "callouts" };
         reasons.push(format!("{n} {unit} outside chart bounds"));
     }
-    if let (Some(primary_box), Some(secondary_box)) =
-        (ctx.primary_axis_label_box, ctx.secondary_axis_label_box)
-        && Aabb::from_rect(primary_box).overlaps(Aabb::from_rect(secondary_box))
+    if let (Some(primary_box), Some(secondary_box)) = (
+        canvas.primary_axis_label_box,
+        canvas.secondary_axis_label_box,
+    ) && Aabb::from_rect(primary_box).overlaps(Aabb::from_rect(secondary_box))
     {
         reasons.push("primary and secondary axis labels overlap".to_owned());
     }
@@ -179,8 +180,9 @@ mod tests {
             );
             let first = ctx.frame_label_boxes[0];
             let second = ctx.frame_label_boxes[1];
+            let canvas = super::PlotCanvas::from_cartesian(ctx);
             let diag_one =
-                detect_chart_label_collisions(ctx, "bar labels overlap", &[first], &empty)
+                detect_chart_label_collisions(&canvas, "bar labels overlap", &[first], &empty)
                     .expect("expected axis-label overlap diagnostic for 1 label");
             assert_eq!(diag_one.code, DiagnosticCode::ChartLabelCollision);
             assert_eq!(diag_one.severity, Severity::Error);
@@ -189,9 +191,13 @@ mod tests {
                 "bar labels overlap (1 label overlapping axis labels)"
             );
 
-            let diag_two =
-                detect_chart_label_collisions(ctx, "bar labels overlap", &[first, second], &empty)
-                    .expect("expected axis-label overlap diagnostic for 2 labels");
+            let diag_two = detect_chart_label_collisions(
+                &canvas,
+                "bar labels overlap",
+                &[first, second],
+                &empty,
+            )
+            .expect("expected axis-label overlap diagnostic for 2 labels");
             assert_eq!(
                 diag_two.message,
                 "bar labels overlap (2 labels overlapping axis labels)"

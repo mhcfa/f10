@@ -753,3 +753,134 @@ fn c04_scenario_8_football_field_unbounded_recovery_and_chart_error_propagation(
     assert_eq!(err.code(), crate::error::ErrorCode::InvalidChart);
     assert_eq!(err.ast_path(), Some("pages[0].root.child"));
 }
+
+#[test]
+fn c08_scenario_9_scatter_and_bubble_unbounded_too_small_emit_blocked_and_error_propagation() {
+    let fonts = default_latin_fonts();
+    let images = crate::images::ImageAssets::new();
+
+    for (label, spec_json) in [
+        (
+            "unbounded-sc",
+            json!({
+                "type": "scatter",
+                "series": [{ "name": "S", "points": [{ "x": 1.0, "y": 2.0 }] }]
+            }),
+        ),
+        (
+            "unbounded-bb",
+            json!({
+                "type": "bubble",
+                "series": [{ "name": "B", "points": [{ "x": 1.0, "y": 2.0, "size": 10.0 }] }]
+            }),
+        ),
+    ] {
+        let unbounded_doc = chart_base_doc(
+            400.0,
+            300.0,
+            json!([{
+                "type": "page",
+                "root": {
+                    "type": "stack",
+                    "children": [{
+                        "node": { "type": "chart", "label": label, "spec": spec_json }
+                    }]
+                }
+            }]),
+        );
+        let compiled = crate::compile(
+            &serde_json::to_string(&unbounded_doc).unwrap(),
+            &fonts,
+            &images,
+        )
+        .unwrap();
+        assert!(
+            compiled
+                .diagnostics()
+                .iter()
+                .any(|d| d.code == DiagnosticCode::UnboundedSize),
+            "{label}: expected UNBOUNDED_SIZE"
+        );
+        assert!(
+            !compiled
+                .diagnostics()
+                .iter()
+                .any(|d| d.code == DiagnosticCode::ChartTooSmall),
+            "{label}: must not cascade CHART_TOO_SMALL"
+        );
+    }
+
+    // End-to-end Scenario 9: undersized bubble with missing glyphs emits both diagnostics and blocks PDF emit.
+    let tiny_doc = chart_base_doc(
+        400.0,
+        300.0,
+        json!([{
+            "type": "page",
+            "root": {
+                "type": "box",
+                "width": 60.0,
+                "height": 40.0,
+                "child": {
+                    "type": "chart",
+                    "label": "tiny-bubble",
+                    "spec": {
+                        "type": "bubble",
+                        "series": [{
+                            "name": "S \u{4E2D}",
+                            "points": [{ "x": 1.0, "y": 2.0, "size": 10.0, "label": "P \u{6587}" }]
+                        }],
+                        "sizeLabel": "Sz \u{5B57}"
+                    }
+                }
+            }
+        }]),
+    );
+    let compiled =
+        crate::compile(&serde_json::to_string(&tiny_doc).unwrap(), &fonts, &images).unwrap();
+    assert!(
+        compiled
+            .diagnostics()
+            .iter()
+            .any(|d| d.code == DiagnosticCode::ChartTooSmall)
+    );
+    assert!(
+        compiled
+            .diagnostics()
+            .iter()
+            .any(|d| d.code == DiagnosticCode::MissingGlyph)
+    );
+    assert_eq!(
+        compiled.emit_pdf().unwrap_err().code(),
+        crate::error::ErrorCode::EmitBlocked
+    );
+
+    // Mutated invalid BoundChart propagates InvalidChart.
+    let bb_doc = chart_base_doc(
+        400.0,
+        300.0,
+        json!([{
+            "type": "page",
+            "root": {
+                "type": "box",
+                "child": {
+                    "type": "chart",
+                    "spec": {
+                        "type": "bubble",
+                        "series": [{ "name": "B", "points": [{ "x": 1.0, "y": 2.0, "size": 10.0 }] }]
+                    }
+                }
+            }
+        }]),
+    );
+    let mut bb_bound = bind_value(&bb_doc, &fonts);
+    let BoundNode::Chart(ref mut bc) = bb_bound.nodes_mut()[1].kind else {
+        panic!("expected Chart");
+    };
+    let crate::charts::ChartRenderSpec::Bubble(ref mut bb) = bc.spec else {
+        panic!("expected Bubble");
+    };
+    bb.series[0].points[0].size = 0.0;
+    let err = layout_document(&bb_bound, &fonts).unwrap_err();
+    assert_eq!(err.code(), crate::error::ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.child"));
+}

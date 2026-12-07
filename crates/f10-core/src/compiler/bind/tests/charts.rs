@@ -1502,3 +1502,134 @@ fn c07_pass2_line_overlay_lexical_theme_color_and_axis_binding() {
                 && lo.color == Some(rgba(0x22, 0xc5, 0x5e, 0xff))
     ));
 }
+
+#[test]
+fn c08_scenario_10_scatter_and_bubble_lexical_theme_binding() {
+    use crate::charts::{
+        BubbleSizeLegendLoc, ChartMarkerShape, ChartRenderSpec, MarkLabelPlacement, XyAxis,
+        XyBandSpan, XyChartMark,
+    };
+
+    let fonts = default_latin_fonts();
+    let mut doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "root": {
+                "type": "stack",
+                "children": [
+                    {
+                        "node": {
+                            "type": "chart",
+                            "spec": {
+                                "type": "scatter",
+                                "series": [{
+                                    "name": "Light",
+                                    "points": [{ "x": 1.0, "y": 2.0, "label": "L1" }],
+                                    "color": "lightOnly",
+                                    "shape": "plus"
+                                }],
+                                "marks": [
+                                    { "type": "referenceLine", "axis": "x", "value": 0.0, "color": "accent" },
+                                    { "type": "band", "span": { "type": "y", "start": 0.0, "end": 5.0 }, "color": "ink", "label": "Zone", "labelPlacement": "legend" },
+                                    { "type": "pointMarker", "x": 1.0, "y": 2.0, "color": "#112233aa" },
+                                    { "type": "callout", "x": 1.0, "y": 2.0, "text": "Hi", "color": "lightOnly" }
+                                ]
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "theme": "dark",
+                            "child": {
+                                "type": "chart",
+                                "spec": {
+                                    "type": "bubble",
+                                    "series": [{
+                                        "name": "Dark",
+                                        "points": [{ "x": 3.0, "y": 4.0, "size": 25.0 }],
+                                        "color": "darkOnly"
+                                    }],
+                                    "sizeLegendLoc": "top",
+                                    "fillOpacity": 0.5,
+                                    "marks": [
+                                        { "type": "band", "span": { "type": "x", "start": 1.0, "end": 5.0 }, "color": "accent" }
+                                    ]
+                                }
+                            }
+                        }
+                    }
+                ]
+            }
+        }
+    ]));
+    let chart_theme = |grid_token: &str| {
+        json!({
+            "fontRole": "sans",
+            "series": ["accent", "#10b981"],
+            "actualColor": "accent",
+            "forecastColor": "#93c5fd",
+            "positiveColor": "#166534",
+            "negativeColor": "#991b1b",
+            "mutedBarColor": "#a1a1a1",
+            "axisColor": "ink",
+            "gridColor": grid_token,
+            "labelColor": "ink",
+            "mutedLabelColor": "#475569",
+            "forecastZoneFill": "#f1f5f9b4",
+            "legendCardFill": "#ffffffeb",
+            "legendCardBorder": "#cbd5e1",
+            "calloutFill": "bg",
+            "referenceLineColor": "ink",
+            "markerHaloColor": "bg",
+            "compactThresholds": { "narrowWidth": 300.0, "shortHeight": 190.0 },
+            "minPlotSize": { "width": 80.0, "height": 50.0 },
+            "typography": {
+                "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+                "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+            }
+        })
+    };
+    doc["themes"]["light"]["chart"] = chart_theme("lightOnly");
+    doc["themes"]["dark"]["chart"] = chart_theme("darkOnly");
+
+    let bound = bind_value(&doc, &fonts).unwrap();
+    let BoundNode::Chart(light_chart) = &bound.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected light scatter chart");
+    };
+    let ChartRenderSpec::Scatter(ref sc) = light_chart.spec else {
+        panic!("expected ChartRenderSpec::Scatter");
+    };
+    assert_eq!(sc.series[0].color, Some(rgba(0xe5, 0xe7, 0xeb, 0xff)));
+    assert_eq!(sc.series[0].shape, Some(ChartMarkerShape::Plus));
+    assert!(matches!(
+        &sc.marks[0],
+        XyChartMark::ReferenceLine(rl) if rl.axis == XyAxis::X && rl.color == Some(rgba(0x25, 0x63, 0xeb, 0xff))
+    ));
+    assert!(matches!(
+        &sc.marks[1],
+        XyChartMark::Band(b) if b.span == XyBandSpan::Y { start: 0.0, end: 5.0 } && b.label_placement == Some(MarkLabelPlacement::Legend)
+    ));
+    assert!(matches!(
+        &sc.marks[2],
+        XyChartMark::PointMarker(pm) if pm.color == Some(rgba(0x11, 0x22, 0x33, 0xaa))
+    ));
+    assert!(matches!(
+        &sc.marks[3],
+        XyChartMark::Callout(co) if co.color == Some(rgba(0xe5, 0xe7, 0xeb, 0xff))
+    ));
+
+    let BoundNode::Chart(dark_chart) = &bound.node(NodeId::new(3)).unwrap().kind else {
+        panic!("expected dark bubble chart");
+    };
+    let ChartRenderSpec::Bubble(ref bb) = dark_chart.spec else {
+        panic!("expected ChartRenderSpec::Bubble");
+    };
+    assert_eq!(bb.series[0].color, Some(rgba(0x22, 0xc5, 0x5e, 0xff)));
+    assert_eq!(bb.size_legend_loc, Some(BubbleSizeLegendLoc::Top));
+    assert_eq!(bb.fill_opacity, Some(0.5));
+    assert!(matches!(
+        &bb.marks[0],
+        XyChartMark::Band(b) if b.span == XyBandSpan::X { start: 1.0, end: 5.0 } && b.color == Some(rgba(0x38, 0xbd, 0xf8, 0xff))
+    ));
+}

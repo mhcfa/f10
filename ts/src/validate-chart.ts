@@ -3,6 +3,10 @@ import type {
   AxisLimitsSpec,
   BandSpanSpec,
   BarSeriesSpec,
+  BubblePointSpec,
+  BubbleSeriesSpec,
+  BubbleSizeLegendLoc,
+  BubbleSpec,
   ChartLegendLoc,
   ChartMarkSpec,
   ChartMarkerShape,
@@ -19,6 +23,9 @@ import type {
   MarkLabelPlacement,
   MultiScenarioLinesSpec,
   PrimaryLineOverlayAxisSpec,
+  ScatterPointSpec,
+  ScatterSeriesSpec,
+  ScatterSpec,
   SecondaryLineOverlayAxisSpec,
   SeriesMarker,
   StackedTimelineBarsSpec,
@@ -27,6 +34,9 @@ import type {
   ValueDomainMode,
   VarianceBridgeSpec,
   VarianceBridgeStepSpec,
+  XyAxis,
+  XyBandSpanSpec,
+  XyChartMarkSpec,
 } from "./spec.js";
 import {
   assertArrayInput,
@@ -89,6 +99,124 @@ export function normalizeBandSpan(
       }));
     default:
       return assertNeverTag(span, astPath);
+  }
+}
+
+export function normalizeXyBandSpan(
+  span: XyBandSpanSpec,
+  astPath: string,
+  seen: Set<object> = new Set(),
+): XyBandSpanSpec {
+  assertObjectInput(span, astPath);
+  switch (span.type) {
+    case "x":
+      return withObjectCycleGuard(span, astPath, seen, () => ({
+        type: "x",
+        start: normalizeFiniteF64(span.start, joinAstPath(astPath, "start")),
+        end: normalizeFiniteF64(span.end, joinAstPath(astPath, "end")),
+      }));
+    case "y":
+      return withObjectCycleGuard(span, astPath, seen, () => ({
+        type: "y",
+        start: normalizeFiniteF64(span.start, joinAstPath(astPath, "start")),
+        end: normalizeFiniteF64(span.end, joinAstPath(astPath, "end")),
+      }));
+    default:
+      return assertNeverTag(span, astPath);
+  }
+}
+
+export function normalizeXyChartMark(
+  mark: XyChartMarkSpec,
+  astPath: string,
+  seen: Set<object> = new Set(),
+): XyChartMarkSpec {
+  assertObjectInput(mark, astPath);
+  switch (mark.type) {
+    case "referenceLine":
+      return withObjectCycleGuard(mark, astPath, seen, () => {
+        const out: {
+          type: "referenceLine";
+          axis: XyAxis;
+          value: number;
+          label?: string;
+          labelPlacement?: MarkLabelPlacement;
+          color?: string;
+          lineStyle?: StrokeStyle;
+        } = {
+          type: "referenceLine",
+          axis: mark.axis,
+          value: normalizeFiniteF64(mark.value, joinAstPath(astPath, "value")),
+        };
+        if (mark.label !== undefined) out.label = mark.label;
+        if (mark.labelPlacement !== undefined) out.labelPlacement = mark.labelPlacement;
+        if (mark.color !== undefined) out.color = mark.color;
+        if (mark.lineStyle !== undefined) out.lineStyle = mark.lineStyle;
+        return out;
+      });
+    case "band":
+      return withObjectCycleGuard(mark, astPath, seen, () => {
+        const out: {
+          type: "band";
+          span: XyBandSpanSpec;
+          label?: string;
+          labelPlacement?: MarkLabelPlacement;
+          color?: string;
+          opacity?: number;
+          edgeStyle?: StrokeStyle;
+        } = {
+          type: "band",
+          span: normalizeXyBandSpan(mark.span, joinAstPath(astPath, "span"), seen),
+        };
+        if (mark.label !== undefined) out.label = mark.label;
+        if (mark.labelPlacement !== undefined) out.labelPlacement = mark.labelPlacement;
+        if (mark.color !== undefined) out.color = mark.color;
+        if (mark.opacity !== undefined) {
+          out.opacity = normalizeFiniteNumber(mark.opacity, joinAstPath(astPath, "opacity"));
+        }
+        if (mark.edgeStyle !== undefined) out.edgeStyle = mark.edgeStyle;
+        return out;
+      });
+    case "pointMarker":
+      return withObjectCycleGuard(mark, astPath, seen, () => {
+        const out: {
+          type: "pointMarker";
+          x: number;
+          y: number;
+          shape?: ChartMarkerShape;
+          label?: string;
+          labelPlacement?: MarkLabelPlacement;
+          color?: string;
+        } = {
+          type: "pointMarker",
+          x: normalizeFiniteF64(mark.x, joinAstPath(astPath, "x")),
+          y: normalizeFiniteF64(mark.y, joinAstPath(astPath, "y")),
+        };
+        if (mark.shape !== undefined) out.shape = mark.shape;
+        if (mark.label !== undefined) out.label = mark.label;
+        if (mark.labelPlacement !== undefined) out.labelPlacement = mark.labelPlacement;
+        if (mark.color !== undefined) out.color = mark.color;
+        return out;
+      });
+    case "callout":
+      return withObjectCycleGuard(mark, astPath, seen, () => {
+        const out: {
+          type: "callout";
+          x: number;
+          y: number;
+          text: string;
+          color?: string;
+        } = {
+          type: "callout",
+          x: normalizeFiniteF64(mark.x, joinAstPath(astPath, "x")),
+          y: normalizeFiniteF64(mark.y, joinAstPath(astPath, "y")),
+          text: mark.text,
+        };
+        if (mark.color !== undefined) out.color = mark.color;
+        return out;
+      });
+    default:
+      return assertNeverTag(mark, astPath);
   }
 }
 
@@ -436,6 +564,38 @@ function assignChartAxisAndXLim<TLimits>(
   }
 }
 
+function assignLegendAndMarks<TMark>(
+  out: {
+    legendLoc?: ChartLegendLoc;
+    legendNcol?: number;
+    marks?: readonly TMark[];
+  },
+  spec: {
+    readonly legendLoc?: ChartLegendLoc;
+    readonly legendNcol?: number;
+    readonly marks?: readonly TMark[];
+  },
+  astPath: string,
+  seen: Set<object>,
+  normalizeMark: (mark: TMark, markPath: string, seen: Set<object>) => TMark,
+): void {
+  if (spec.legendLoc !== undefined) out.legendLoc = spec.legendLoc;
+  if (spec.legendNcol !== undefined) {
+    out.legendNcol = normalizeFiniteNumber(spec.legendNcol, joinAstPath(astPath, "legendNcol"));
+  }
+  if (spec.marks !== undefined) {
+    const marks = normalizeDenseObjectArray(
+      spec.marks,
+      joinAstPath(astPath, "marks"),
+      seen,
+      normalizeMark,
+    );
+    if (marks.length > 0) {
+      out.marks = marks;
+    }
+  }
+}
+
 function assignChartLegendAndMarks(
   out: {
     legendLoc?: ChartLegendLoc;
@@ -450,21 +610,46 @@ function assignChartLegendAndMarks(
   astPath: string,
   seen: Set<object>,
 ): void {
-  if (spec.legendLoc !== undefined) out.legendLoc = spec.legendLoc;
-  if (spec.legendNcol !== undefined) {
-    out.legendNcol = normalizeFiniteNumber(spec.legendNcol, joinAstPath(astPath, "legendNcol"));
+  assignLegendAndMarks(out, spec, astPath, seen, normalizeChartMark);
+}
+
+function assignXyChartAxes<TLimits>(
+  out: {
+    xAxisLabel?: string;
+    yAxisLabel?: string;
+    xValueFmt?: string;
+    yValueFmt?: string;
+    xLim?: AxisLimitsSpec;
+    yLim?: AxisLimitsSpec;
+    xDomainMode?: ValueDomainMode;
+    yDomainMode?: ValueDomainMode;
+  },
+  spec: {
+    readonly xAxisLabel?: string;
+    readonly yAxisLabel?: string;
+    readonly xValueFmt?: string;
+    readonly yValueFmt?: string;
+    readonly xLim?: TLimits;
+    readonly yLim?: TLimits;
+    readonly xDomainMode?: ValueDomainMode;
+    readonly yDomainMode?: ValueDomainMode;
+  },
+  astPath: string,
+  seen: Set<object>,
+  normalizeLimits: AxisLimitsNormalizer<TLimits>,
+): void {
+  if (spec.xAxisLabel !== undefined) out.xAxisLabel = spec.xAxisLabel;
+  if (spec.yAxisLabel !== undefined) out.yAxisLabel = spec.yAxisLabel;
+  if (spec.xValueFmt !== undefined) out.xValueFmt = spec.xValueFmt;
+  if (spec.yValueFmt !== undefined) out.yValueFmt = spec.yValueFmt;
+  if (spec.xLim !== undefined) {
+    out.xLim = normalizeLimits(spec.xLim, joinAstPath(astPath, "xLim"), seen);
   }
-  if (spec.marks !== undefined) {
-    const marks = normalizeDenseObjectArray(
-      spec.marks,
-      joinAstPath(astPath, "marks"),
-      seen,
-      normalizeChartMark,
-    );
-    if (marks.length > 0) {
-      out.marks = marks;
-    }
+  if (spec.yLim !== undefined) {
+    out.yLim = normalizeLimits(spec.yLim, joinAstPath(astPath, "yLim"), seen);
   }
+  if (spec.xDomainMode !== undefined) out.xDomainMode = spec.xDomainMode;
+  if (spec.yDomainMode !== undefined) out.yDomainMode = spec.yDomainMode;
 }
 
 export function normalizeTimelineBarsFields<TLimits>(
@@ -932,6 +1117,213 @@ export function normalizeFootballFieldSpec(
   return normalizeFootballFieldFields(spec, astPath, seen, normalizeAxisLimitsSpec);
 }
 
+export function normalizeScatterPoint(
+  point: ScatterPointSpec,
+  astPath: string,
+  seen: Set<object> = new Set(),
+): ScatterPointSpec {
+  return withObjectCycleGuard(point, astPath, seen, () => {
+    const out: {
+      x: number;
+      y: number;
+      label?: string;
+    } = {
+      x: normalizeDenseF64(point.x, joinAstPath(astPath, "x")),
+      y: normalizeDenseF64(point.y, joinAstPath(astPath, "y")),
+    };
+    if (point.label !== undefined) out.label = point.label;
+    return out;
+  });
+}
+
+export function normalizeScatterSeries(
+  series: ScatterSeriesSpec,
+  astPath: string,
+  seen: Set<object> = new Set(),
+): ScatterSeriesSpec {
+  return withObjectCycleGuard(series, astPath, seen, () => {
+    const points = normalizeDenseObjectArray(
+      series.points,
+      joinAstPath(astPath, "points"),
+      seen,
+      normalizeScatterPoint,
+    );
+    const out: {
+      name: string;
+      points: readonly ScatterPointSpec[];
+      color?: string;
+      shape?: ChartMarkerShape;
+    } = {
+      name: series.name,
+      points,
+    };
+    if (series.color !== undefined) out.color = series.color;
+    if (series.shape !== undefined) out.shape = series.shape;
+    return out;
+  });
+}
+
+export function normalizeScatterFields<TLimits>(
+  spec: Omit<ScatterSpec, "type" | "xLim" | "yLim"> & {
+    readonly xLim?: TLimits;
+    readonly yLim?: TLimits;
+  },
+  astPath: string,
+  seen: Set<object>,
+  normalizeLimits: AxisLimitsNormalizer<TLimits>,
+): ScatterSpec {
+  return withObjectCycleGuard(spec, astPath, seen, () => {
+    const series = normalizeDenseObjectArray(
+      spec.series,
+      joinAstPath(astPath, "series"),
+      seen,
+      normalizeScatterSeries,
+    );
+    const out: {
+      type: "scatter";
+      series: readonly ScatterSeriesSpec[];
+      xAxisLabel?: string;
+      yAxisLabel?: string;
+      xValueFmt?: string;
+      yValueFmt?: string;
+      xLim?: AxisLimitsSpec;
+      yLim?: AxisLimitsSpec;
+      xDomainMode?: ValueDomainMode;
+      yDomainMode?: ValueDomainMode;
+      legendLoc?: ChartLegendLoc;
+      legendNcol?: number;
+      marks?: readonly XyChartMarkSpec[];
+    } = {
+      type: "scatter",
+      series,
+    };
+
+    assignXyChartAxes(out, spec, astPath, seen, normalizeLimits);
+    assignLegendAndMarks(out, spec, astPath, seen, normalizeXyChartMark);
+    return out;
+  });
+}
+
+export function normalizeScatterSpec(
+  spec: Omit<ScatterSpec, "type">,
+  astPath: string,
+  seen: Set<object> = new Set(),
+): ScatterSpec {
+  return normalizeScatterFields(spec, astPath, seen, normalizeAxisLimitsSpec);
+}
+
+export function normalizeBubblePoint(
+  point: BubblePointSpec,
+  astPath: string,
+  seen: Set<object> = new Set(),
+): BubblePointSpec {
+  return withObjectCycleGuard(point, astPath, seen, () => {
+    const out: {
+      x: number;
+      y: number;
+      size: number;
+      label?: string;
+    } = {
+      x: normalizeDenseF64(point.x, joinAstPath(astPath, "x")),
+      y: normalizeDenseF64(point.y, joinAstPath(astPath, "y")),
+      size: normalizeDenseF64(point.size, joinAstPath(astPath, "size")),
+    };
+    if (point.label !== undefined) out.label = point.label;
+    return out;
+  });
+}
+
+export function normalizeBubbleSeries(
+  series: BubbleSeriesSpec,
+  astPath: string,
+  seen: Set<object> = new Set(),
+): BubbleSeriesSpec {
+  return withObjectCycleGuard(series, astPath, seen, () => {
+    const points = normalizeDenseObjectArray(
+      series.points,
+      joinAstPath(astPath, "points"),
+      seen,
+      normalizeBubblePoint,
+    );
+    const out: {
+      name: string;
+      points: readonly BubblePointSpec[];
+      color?: string;
+    } = {
+      name: series.name,
+      points,
+    };
+    if (series.color !== undefined) out.color = series.color;
+    return out;
+  });
+}
+
+export function normalizeBubbleFields<TLimits>(
+  spec: Omit<BubbleSpec, "type" | "xLim" | "yLim"> & {
+    readonly xLim?: TLimits;
+    readonly yLim?: TLimits;
+  },
+  astPath: string,
+  seen: Set<object>,
+  normalizeLimits: AxisLimitsNormalizer<TLimits>,
+): BubbleSpec {
+  return withObjectCycleGuard(spec, astPath, seen, () => {
+    const series = normalizeDenseObjectArray(
+      spec.series,
+      joinAstPath(astPath, "series"),
+      seen,
+      normalizeBubbleSeries,
+    );
+    const out: {
+      type: "bubble";
+      series: readonly BubbleSeriesSpec[];
+      xAxisLabel?: string;
+      yAxisLabel?: string;
+      xValueFmt?: string;
+      yValueFmt?: string;
+      xLim?: AxisLimitsSpec;
+      yLim?: AxisLimitsSpec;
+      xDomainMode?: ValueDomainMode;
+      yDomainMode?: ValueDomainMode;
+      sizeLabel?: string;
+      sizeFmt?: string;
+      sizeMax?: number;
+      sizeLegendLoc?: BubbleSizeLegendLoc;
+      fillOpacity?: number;
+      legendLoc?: ChartLegendLoc;
+      legendNcol?: number;
+      marks?: readonly XyChartMarkSpec[];
+    } = {
+      type: "bubble",
+      series,
+    };
+
+    assignXyChartAxes(out, spec, astPath, seen, normalizeLimits);
+    if (spec.sizeLabel !== undefined) out.sizeLabel = spec.sizeLabel;
+    if (spec.sizeFmt !== undefined) out.sizeFmt = spec.sizeFmt;
+    if (spec.sizeMax !== undefined) {
+      out.sizeMax = normalizeFiniteF64(spec.sizeMax, joinAstPath(astPath, "sizeMax"));
+    }
+    if (spec.sizeLegendLoc !== undefined) out.sizeLegendLoc = spec.sizeLegendLoc;
+    if (spec.fillOpacity !== undefined) {
+      out.fillOpacity = normalizeFiniteNumber(
+        spec.fillOpacity,
+        joinAstPath(astPath, "fillOpacity"),
+      );
+    }
+    assignLegendAndMarks(out, spec, astPath, seen, normalizeXyChartMark);
+    return out;
+  });
+}
+
+export function normalizeBubbleSpec(
+  spec: Omit<BubbleSpec, "type">,
+  astPath: string,
+  seen: Set<object> = new Set(),
+): BubbleSpec {
+  return normalizeBubbleFields(spec, astPath, seen, normalizeAxisLimitsSpec);
+}
+
 export function normalizeChartSpec(
   spec: ChartSpec,
   astPath: string,
@@ -955,6 +1347,10 @@ export function normalizeChartSpec(
       return normalizeGroupedHorizontalBarsSpec(spec, astPath, seen);
     case "footballField":
       return normalizeFootballFieldSpec(spec, astPath, seen);
+    case "scatter":
+      return normalizeScatterSpec(spec, astPath, seen);
+    case "bubble":
+      return normalizeBubbleSpec(spec, astPath, seen);
     default:
       return assertNeverTag(spec, astPath);
   }

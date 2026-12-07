@@ -402,12 +402,12 @@ pub(super) fn bind_document(
                     fit: validated_image.fit,
                 })
             }
-            ValidatedNode::Chart(validated_chart) => BoundNode::Chart(bind_chart(
+            ValidatedNode::Chart(validated_chart) => BoundNode::Chart(Box::new(bind_chart(
                 validated_chart,
                 active_theme_id,
                 active_theme,
                 node_path,
-            )?),
+            )?)),
             ValidatedNode::Rule(validated_rule) => BoundNode::Rule(bind_rule(
                 validated_rule,
                 active_theme_id,

@@ -4,23 +4,31 @@ use std::f64::consts::FRAC_1_SQRT_2;
 
 use crate::charts::cartesian::CartesianPlotContext;
 use crate::charts::marks::common::{
-    InlineLabelColor, InlineLabelRequest, MarkRenderEnv, inline_label, mark_label_gap_pt,
-    place_scored_inline_label, resolve_mark_anchor,
+    CanvasMarkEnv, InlineLabelColor, InlineLabelRequest, MarkRenderEnv, PlotCanvas, inline_label,
+    mark_label_gap_pt, place_scored_inline_label, resolve_mark_anchor,
 };
 use crate::charts::marks::geom::{Aabb, SeriesObstacles};
 use crate::charts::marks::{
     DEFAULT_POINT_MARKER_SHAPE, OverlayMarksOutcome, PointMarkerMark, resolve_point_marker_color,
 };
 use crate::charts::scene::{
-    ChartError, ChartStroke, ChartTextAnchor, ChartTextBaseline, marker_optical_half_extent,
-    marker_primitive, point_from_f64, pt_non_neg_from_f64,
+    ChartError, ChartMarkerShape, ChartStroke, ChartTextAnchor, ChartTextBaseline,
+    marker_optical_half_extent, marker_primitive, point_from_f64, pt_non_neg_from_f64,
 };
-use crate::geometry::Point;
+use crate::geometry::{Point, Pt};
 use crate::spec::{Rgba, StrokeStyle};
 
-pub(super) const POINT_MARKER_RADIUS_REGULAR_PT: f64 = 3.5;
-pub(super) const POINT_MARKER_RADIUS_COMPACT_PT: f64 = 2.75;
-pub(super) const POINT_MARKER_HALO_STROKE_PT: f64 = 0.75;
+pub(crate) const POINT_MARKER_RADIUS_REGULAR_PT: f64 = 3.5;
+pub(crate) const POINT_MARKER_RADIUS_COMPACT_PT: f64 = 2.75;
+pub(crate) const POINT_MARKER_HALO_STROKE_PT: f64 = 0.75;
+
+pub(super) struct ResolvedPointMarker<'a> {
+    pub(super) anchor_x_pt: Pt,
+    pub(super) anchor_y_pt: Pt,
+    pub(super) shape: ChartMarkerShape,
+    pub(super) color: Rgba,
+    pub(super) inline_label: Option<&'a str>,
+}
 
 struct PendingPointMarkerLabel<'a> {
     text: &'a str,
@@ -30,7 +38,7 @@ struct PendingPointMarkerLabel<'a> {
     label_offset: f64,
 }
 
-fn point_marker_label_candidates(
+pub(crate) fn point_marker_label_candidates(
     ax: f64,
     ay: f64,
     offset: f64,
@@ -131,21 +139,20 @@ fn point_marker_label_candidates(
     ])
 }
 
-/// Step 6: `pointMarker` clipped shapes (added to `active_obstacles`, clamped to `plot_box`) +
-/// 8-slot inline labels avoiding all placed `pointMarker` shapes, `lineOverlay`, and `referenceLine` geometry.
-pub(super) fn render_point_markers(
-    ctx: &mut CartesianPlotContext<'_>,
-    point_markers: &[&PointMarkerMark],
-    env: &MarkRenderEnv<'_>,
+/// Shared clipped marker shape emission, obstacle clamping, and 8-slot inline label placement.
+pub(super) fn render_resolved_point_markers(
+    canvas: &mut PlotCanvas<'_>,
+    resolved: &[ResolvedPointMarker<'_>],
+    env: CanvasMarkEnv<'_>,
     active_obstacles: &mut Option<SeriesObstacles>,
     hard_obstacles: &mut Vec<Aabb>,
     outcome: &mut OverlayMarksOutcome,
 ) -> Result<Vec<Aabb>, ChartError> {
-    if point_markers.is_empty() {
+    if resolved.is_empty() {
         return Ok(Vec::new());
     }
 
-    let is_compact = ctx.resolved_viewport.is_compact;
+    let is_compact = canvas.resolved_viewport.is_compact;
     let radius_f64 = if is_compact {
         POINT_MARKER_RADIUS_COMPACT_PT
     } else {
@@ -153,38 +160,31 @@ pub(super) fn render_point_markers(
     };
     let radius_pt = pt_non_neg_from_f64("point_marker.radius", radius_f64)?;
     let halo_stroke = ChartStroke {
-        color: ctx.theme.marker_halo_color,
+        color: canvas.theme.marker_halo_color,
         width: pt_non_neg_from_f64("point_marker.halo_width", POINT_MARKER_HALO_STROKE_PT)?,
         style: StrokeStyle::Solid,
     };
     let label_gap = mark_label_gap_pt(is_compact);
 
-    let mut marker_aabbs = Vec::with_capacity(point_markers.len());
+    let mut marker_aabbs = Vec::with_capacity(resolved.len());
     let mut pending_labels = Vec::new();
 
-    for &pm in point_markers {
-        let Some((anchor_x_pt, anchor_y_pt)) =
-            resolve_mark_anchor(ctx, "pointMarker", pm.category_index, pm.value, outcome)?
-        else {
-            continue;
-        };
-        let color = resolve_point_marker_color(pm.color, ctx.theme);
-        let shape = pm.shape.unwrap_or(DEFAULT_POINT_MARKER_SHAPE);
-        ctx.clipped_primitives.push(marker_primitive(
-            shape,
+    for pm in resolved {
+        canvas.clipped_primitives.push(marker_primitive(
+            pm.shape,
             Point {
-                x: anchor_x_pt,
-                y: anchor_y_pt,
+                x: pm.anchor_x_pt,
+                y: pm.anchor_y_pt,
             },
             radius_pt,
-            color,
+            pm.color,
             Some(halo_stroke),
         )?);
 
         let obstacle_r =
-            marker_optical_half_extent(shape, radius_f64) + 0.5 * POINT_MARKER_HALO_STROKE_PT;
-        let ax = f64::from(anchor_x_pt.get());
-        let ay = f64::from(anchor_y_pt.get());
+            marker_optical_half_extent(pm.shape, radius_f64) + 0.5 * POINT_MARKER_HALO_STROKE_PT;
+        let ax = f64::from(pm.anchor_x_pt.get());
+        let ay = f64::from(pm.anchor_y_pt.get());
         let vis_l = (ax - obstacle_r).clamp(env.plot_aabb.left, env.plot_aabb.right);
         let vis_r = (ax + obstacle_r).clamp(env.plot_aabb.left, env.plot_aabb.right);
         let vis_t = (ay - obstacle_r).clamp(env.plot_aabb.top, env.plot_aabb.bottom);
@@ -193,10 +193,10 @@ pub(super) fn render_point_markers(
             marker_aabbs.push(Aabb::from_ltrb(vis_l, vis_t, vis_r, vis_b));
         }
 
-        if let Some(text) = inline_label(pm.label.as_deref(), pm.label_placement) {
+        if let Some(text) = pm.inline_label {
             pending_labels.push(PendingPointMarkerLabel {
                 text,
-                color,
+                color: pm.color,
                 ax,
                 ay,
                 label_offset: obstacle_r + label_gap,
@@ -214,7 +214,7 @@ pub(super) fn render_point_markers(
     let obstacles = active_obstacles.as_ref().unwrap_or(env.series_obstacles);
     for pending in &pending_labels {
         place_scored_inline_label(
-            ctx,
+            canvas,
             env,
             InlineLabelRequest {
                 text: pending.text,
@@ -230,6 +230,44 @@ pub(super) fn render_point_markers(
     }
 
     Ok(marker_aabbs)
+}
+
+/// Step 6: categorical `pointMarker` marks delegating to `render_resolved_point_markers`.
+pub(super) fn render_point_markers(
+    ctx: &mut CartesianPlotContext<'_>,
+    point_markers: &[&PointMarkerMark],
+    env: &MarkRenderEnv<'_>,
+    active_obstacles: &mut Option<SeriesObstacles>,
+    hard_obstacles: &mut Vec<Aabb>,
+    outcome: &mut OverlayMarksOutcome,
+) -> Result<Vec<Aabb>, ChartError> {
+    if point_markers.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut resolved = Vec::with_capacity(point_markers.len());
+    for &pm in point_markers {
+        let Some((anchor_x_pt, anchor_y_pt)) =
+            resolve_mark_anchor(ctx, "pointMarker", pm.category_index, pm.value, outcome)?
+        else {
+            continue;
+        };
+        resolved.push(ResolvedPointMarker {
+            anchor_x_pt,
+            anchor_y_pt,
+            shape: pm.shape.unwrap_or(DEFAULT_POINT_MARKER_SHAPE),
+            color: resolve_point_marker_color(pm.color, ctx.theme),
+            inline_label: inline_label(pm.label.as_deref(), pm.label_placement),
+        });
+    }
+    render_resolved_point_markers(
+        &mut PlotCanvas::from_cartesian(ctx),
+        &resolved,
+        env.as_canvas_env(),
+        active_obstacles,
+        hard_obstacles,
+        outcome,
+    )
 }
 
 #[cfg(test)]

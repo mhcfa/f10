@@ -67,10 +67,10 @@ pub(super) fn validate_grouped_bar_prefix(
         &format!("{spec_path}.axisLabel"),
     )?;
 
-    let value_fmt = validate_optional_value_fmt(value_fmt, spec_path, |parsed| {
+    let value_fmt = validate_optional_value_fmt(value_fmt, "valueFmt", spec_path, |parsed| {
         for (s_idx, s) in validated_series.iter().enumerate() {
             for (v_idx, &val) in s.values.iter().enumerate() {
-                check_formatted_value(parsed.format(val), || {
+                check_formatted_value(parsed.format(val), "valueFmt", || {
                     format!("{series_path}[{s_idx}].values[{v_idx}]")
                 })?;
             }
@@ -161,24 +161,26 @@ pub(super) fn validate_single_series_values(
 
 pub(super) fn validate_optional_value_fmt(
     raw_fmt: Option<&str>,
+    field_name: &str,
     spec_path: &str,
     check_values: impl FnOnce(&ValueFormatSpec) -> Result<(), F10Error>,
 ) -> Result<Option<ValueFormatSpec>, F10Error> {
     let Some(raw_fmt) = raw_fmt else {
         return Ok(None);
     };
-    let parsed = parse_value_format_spec(raw_fmt, &format!("{spec_path}.valueFmt"))?;
+    let parsed = parse_value_format_spec(raw_fmt, &format!("{spec_path}.{field_name}"))?;
     check_values(&parsed)?;
     Ok(Some(parsed))
 }
 
 pub(super) fn check_formatted_value(
     res: Result<String, FormatError>,
+    field_name: &str,
     make_ast_path: impl FnOnce() -> String,
 ) -> Result<(), F10Error> {
     res.map(|_| ()).map_err(|err| F10Error::InvalidChart {
         ast_path: make_ast_path(),
-        reason: format!("value cannot be formatted with `valueFmt`: {err}"),
+        reason: format!("value cannot be formatted with `{field_name}`: {err}"),
     })
 }
 
@@ -188,9 +190,11 @@ pub(super) fn validate_single_series_value_fmt(
     values_path: &str,
     spec_path: &str,
 ) -> Result<Option<ValueFormatSpec>, F10Error> {
-    validate_optional_value_fmt(raw_fmt, spec_path, |parsed| {
+    validate_optional_value_fmt(raw_fmt, "valueFmt", spec_path, |parsed| {
         for (idx, &val) in values.iter().enumerate() {
-            check_formatted_value(parsed.format(val), || format!("{values_path}[{idx}]"))?;
+            check_formatted_value(parsed.format(val), "valueFmt", || {
+                format!("{values_path}[{idx}]")
+            })?;
         }
         Ok(())
     })

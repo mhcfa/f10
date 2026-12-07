@@ -80,8 +80,8 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 | **Containers (5)** | `box`, `stack`, `row`, `grid`, `layer` |
 | **Leaves (6)** | `text`, `list`, `table`, `image`, `chart`, `rule` |
 | **Inline runs** | `text`, `strong`, `emph`, `sup` (non-nested), `link` (non-nested; `http:`/`https:`/`mailto:` or `#pageId`), `span`, `pageNumber`, `totalPages`, `pageRef` |
-| **Chart presets (8)** | `timelineBars`, `stackedTimelineBars`, `groupedBars`, `varianceBridge`, `multiScenarioLines`, `horizontalBars`, `groupedHorizontalBars`, `footballField` |
-| **Chart marks (6)** | `referenceLine`, `band`, `pointMarker`, `growthArrow`, `callout`, `lineOverlay` (vertical presets only; `primary` + at most one `secondary` right Y-axis) |
+| **Chart presets (10)** | `timelineBars`, `stackedTimelineBars`, `groupedBars`, `varianceBridge`, `multiScenarioLines`, `horizontalBars`, `groupedHorizontalBars`, `footballField`, `scatter`, `bubble` |
+| **Chart marks (6 + 4 XY)** | Categorical (`ChartMarkSpec`): `referenceLine`, `band`, `pointMarker`, `growthArrow`, `callout`, `lineOverlay` (vertical presets only; `primary` + at most one `secondary` right Y-axis). Dual-numeric (`XyChartMarkSpec`, `scatter`/`bubble` only): `referenceLine` (`axis: "x" \| "y"`), `band` (`span.type: "x" \| "y"`), `pointMarker` (`x`, `y`), `callout` (`x`, `y`) |
 
 - **Outer chart chrome:** `ChartSpec` carries no `title`/`subtitle`/`source`; compose chrome with `text` / `exhibit` nodes outside the chart slot.
 - **Themes & color:** Named complete themes in `Document.themes` (`colors`, `fonts`, `textStyles`, `tableStyles`, optional `chart`—required when rendering a `chart` under that theme via `MISSING_CHART_THEME`). `Theme.colors` accepts literal `#RRGGBB`/`#RRGGBBAA` hex only (no token aliases); `ColorSpec` disjointly parses `#...` as literal and non-`#` as token. Bidirectional theme switching works on `Page` and `box` (`sRGB` + alpha; `solid` and `linearGradient` fills).
@@ -150,7 +150,7 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 │   │   ├── images/                 # Raster/EXIF/SVG decoding & vector-only SVG validation
 │   │   ├── spec/                   # Canonical DocumentSpec AST, theme, color, table, chart DTOs
 │   │   ├── text/                   # Hermetic parley shaper & FontMeasurer
-│   │   ├── charts/                 # Grid-decoupled ChartScene engine (cartesian/, marks/, presets)
+│   │   ├── charts/                 # Grid-decoupled ChartScene engine (cartesian/, marks/, xy/, presets)
 │   │   └── compiler/               # pub(crate) 4-pass pipeline
 │   │       ├── mod.rs              # compile() orchestrator
 │   │       ├── ingest/             # Pass 1 JSON ingest, validation & NodeId indexing
@@ -186,7 +186,7 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 ### Deferred (unblocked by architecture)
 
 - Python SDK & PyO3 native bindings (`crates/f10-python`, `python/`).
-- Remaining chart presets/marks: `categoryLine`, `scatter`/`bubble`, `pie`/`donut` (`docs/chart-roadmap.md`).
+- Remaining chart presets/marks: `categoryLine`, `pie`/`donut` (`docs/chart-roadmap.md`).
 - Additional preset packages (e.g., `presentation`, `research-report`).
 - Automatic multi-page pagination (`FlowSection`) via additive tagged page entries.
 - Read-only React / web viewer consuming `DocumentSpec` directly and reusing `f10-wasm` `ChartScene`.

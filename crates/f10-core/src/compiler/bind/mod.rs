@@ -270,7 +270,7 @@ pub(crate) enum BoundNode {
     List(BoundList),
     Table(BoundTable),
     Image(BoundImage),
-    Chart(BoundChart),
+    Chart(Box<BoundChart>),
     Rule(BoundRule),
 }
 

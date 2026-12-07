@@ -6,6 +6,7 @@ mod horizontal;
 mod lines;
 mod marks;
 mod vertical_bars;
+mod xy;
 
 fn sample_chart_theme_json() -> Value {
     json!({

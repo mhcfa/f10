@@ -15,7 +15,7 @@ use super::{
     FORECAST_TICK_WEIGHT, FrameSpacing, SolvedPlotBox, TICK_WEIGHT,
 };
 
-const GRIDLINE_WIDTH_PT: f64 = 0.5;
+pub(super) const GRIDLINE_WIDTH_PT: f64 = 0.5;
 
 pub(super) fn forecast_zone_rect(
     orientation: ChartOrientation,
@@ -61,6 +61,145 @@ pub(super) fn forecast_zone_rect(
     }
 }
 
+pub(super) fn emit_horizontal_value_gridlines(
+    primitives: &mut Vec<ChartPrimitive>,
+    plot_box: Rect,
+    domain: &NiceLinearDomain,
+    y_scale: &LinearScale,
+    grid_stroke: ChartStroke,
+) -> Result<(), ChartError> {
+    let right = f64::from(plot_box.x().get()) + f64::from(plot_box.width().get());
+    let has_elevated_zero = domain.min < 0.0 && domain.max >= 0.0;
+    for &tick in &domain.ticks {
+        let y = y_scale.map(tick)?;
+        let is_bottom_edge = tick == domain.min;
+        let is_zero = has_elevated_zero && tick == 0.0;
+        if is_bottom_edge || is_zero {
+            continue;
+        }
+        primitives.push(ChartPrimitive::Line {
+            start: Point { x: plot_box.x(), y },
+            end: Point {
+                x: pt_from_f64("grid.right", right)?,
+                y,
+            },
+            stroke: grid_stroke,
+        });
+    }
+    Ok(())
+}
+
+pub(super) fn emit_vertical_value_gridlines(
+    primitives: &mut Vec<ChartPrimitive>,
+    plot_box: Rect,
+    domain: &NiceLinearDomain,
+    x_scale: &LinearScale,
+    grid_stroke: ChartStroke,
+) -> Result<(), ChartError> {
+    let bottom = f64::from(plot_box.y().get()) + f64::from(plot_box.height().get());
+    let has_elevated_zero = domain.min < 0.0 && domain.max >= 0.0;
+    for &tick in &domain.ticks {
+        let x = x_scale.map(tick)?;
+        let is_left_edge = tick == domain.min;
+        let is_zero = has_elevated_zero && tick == 0.0;
+        if is_left_edge || is_zero {
+            continue;
+        }
+        primitives.push(ChartPrimitive::Line {
+            start: Point { x, y: plot_box.y() },
+            end: Point {
+                x,
+                y: pt_from_f64("grid.bottom", bottom)?,
+            },
+            stroke: grid_stroke,
+        });
+    }
+    Ok(())
+}
+
+pub(super) fn emit_bottom_spine(
+    primitives: &mut Vec<ChartPrimitive>,
+    plot_box: Rect,
+    axis_stroke: ChartStroke,
+) -> Result<(), ChartError> {
+    let px = f64::from(plot_box.x().get());
+    let py = f64::from(plot_box.y().get());
+    let right = px + f64::from(plot_box.width().get());
+    let bottom = py + f64::from(plot_box.height().get());
+    primitives.push(ChartPrimitive::Line {
+        start: point_from_f64("axis.start", px, bottom)?,
+        end: point_from_f64("axis.end", right, bottom)?,
+        stroke: axis_stroke,
+    });
+    Ok(())
+}
+
+pub(super) fn emit_left_spine(
+    primitives: &mut Vec<ChartPrimitive>,
+    plot_box: Rect,
+    axis_stroke: ChartStroke,
+) -> Result<(), ChartError> {
+    let px = f64::from(plot_box.x().get());
+    let py = f64::from(plot_box.y().get());
+    let bottom = py + f64::from(plot_box.height().get());
+    primitives.push(ChartPrimitive::Line {
+        start: point_from_f64("axis.start", px, py)?,
+        end: point_from_f64("axis.end", px, bottom)?,
+        stroke: axis_stroke,
+    });
+    Ok(())
+}
+
+pub(super) fn emit_horizontal_zero_baseline(
+    primitives: &mut Vec<ChartPrimitive>,
+    plot_box: Rect,
+    domain: &NiceLinearDomain,
+    y_scale: &LinearScale,
+    axis_stroke: ChartStroke,
+) -> Result<(), ChartError> {
+    if domain.min < 0.0 && domain.max >= 0.0 {
+        let right = f64::from(plot_box.x().get()) + f64::from(plot_box.width().get());
+        let y_zero = y_scale.map(0.0)?;
+        primitives.push(ChartPrimitive::Line {
+            start: Point {
+                x: plot_box.x(),
+                y: y_zero,
+            },
+            end: Point {
+                x: pt_from_f64("zero.right", right)?,
+                y: y_zero,
+            },
+            stroke: axis_stroke,
+        });
+    }
+    Ok(())
+}
+
+pub(super) fn emit_vertical_zero_baseline(
+    primitives: &mut Vec<ChartPrimitive>,
+    plot_box: Rect,
+    domain: &NiceLinearDomain,
+    x_scale: &LinearScale,
+    axis_stroke: ChartStroke,
+) -> Result<(), ChartError> {
+    if domain.min < 0.0 && domain.max >= 0.0 {
+        let bottom = f64::from(plot_box.y().get()) + f64::from(plot_box.height().get());
+        let x_zero = x_scale.map(0.0)?;
+        primitives.push(ChartPrimitive::Line {
+            start: Point {
+                x: x_zero,
+                y: plot_box.y(),
+            },
+            end: Point {
+                x: x_zero,
+                y: pt_from_f64("zero.bottom", bottom)?,
+            },
+            stroke: axis_stroke,
+        });
+    }
+    Ok(())
+}
+
 pub(super) fn emit_gridlines_and_axes(
     primitives: &mut Vec<ChartPrimitive>,
     orientation: ChartOrientation,
@@ -80,94 +219,22 @@ pub(super) fn emit_gridlines_and_axes(
         style: StrokeStyle::Solid,
     };
 
-    let px = f64::from(plot_box.x().get());
-    let py = f64::from(plot_box.y().get());
-    let right = px + f64::from(plot_box.width().get());
-    let bottom = py + f64::from(plot_box.height().get());
-    let has_elevated_zero = domain.min < 0.0 && domain.max >= 0.0;
-
     match orientation {
         ChartOrientation::Vertical => {
-            for &tick in &domain.ticks {
-                let y = value_scale.map(tick)?;
-                let is_bottom_edge = tick == domain.min;
-                let is_zero = has_elevated_zero && tick == 0.0;
-                if is_bottom_edge || is_zero {
-                    continue;
-                }
-                primitives.push(ChartPrimitive::Line {
-                    start: Point { x: plot_box.x(), y },
-                    end: Point {
-                        x: pt_from_f64("grid.right", right)?,
-                        y,
-                    },
-                    stroke: grid_stroke,
-                });
-            }
-
-            // Bottom category axis spine.
-            primitives.push(ChartPrimitive::Line {
-                start: point_from_f64("axis.start", px, bottom)?,
-                end: point_from_f64("axis.end", right, bottom)?,
-                stroke: axis_stroke,
-            });
-
-            // Zero baseline when domain contains negative values and reaches or crosses `0.0`.
-            if has_elevated_zero {
-                let y_zero = value_scale.map(0.0)?;
-                primitives.push(ChartPrimitive::Line {
-                    start: Point {
-                        x: plot_box.x(),
-                        y: y_zero,
-                    },
-                    end: Point {
-                        x: pt_from_f64("zero.right", right)?,
-                        y: y_zero,
-                    },
-                    stroke: axis_stroke,
-                });
-            }
+            emit_horizontal_value_gridlines(
+                primitives,
+                plot_box,
+                domain,
+                value_scale,
+                grid_stroke,
+            )?;
+            emit_bottom_spine(primitives, plot_box, axis_stroke)?;
+            emit_horizontal_zero_baseline(primitives, plot_box, domain, value_scale, axis_stroke)?;
         }
         ChartOrientation::Horizontal => {
-            for &tick in &domain.ticks {
-                let x = value_scale.map(tick)?;
-                let is_left_edge = tick == domain.min;
-                let is_zero = has_elevated_zero && tick == 0.0;
-                if is_left_edge || is_zero {
-                    continue;
-                }
-                primitives.push(ChartPrimitive::Line {
-                    start: Point { x, y: plot_box.y() },
-                    end: Point {
-                        x,
-                        y: pt_from_f64("grid.bottom", bottom)?,
-                    },
-                    stroke: grid_stroke,
-                });
-            }
-
-            // Left category axis spine.
-            primitives.push(ChartPrimitive::Line {
-                start: point_from_f64("axis.start", px, py)?,
-                end: point_from_f64("axis.end", px, bottom)?,
-                stroke: axis_stroke,
-            });
-
-            // Zero baseline when domain contains negative values and reaches or crosses `0.0`.
-            if has_elevated_zero {
-                let x_zero = value_scale.map(0.0)?;
-                primitives.push(ChartPrimitive::Line {
-                    start: Point {
-                        x: x_zero,
-                        y: plot_box.y(),
-                    },
-                    end: Point {
-                        x: x_zero,
-                        y: pt_from_f64("zero.bottom", bottom)?,
-                    },
-                    stroke: axis_stroke,
-                });
-            }
+            emit_vertical_value_gridlines(primitives, plot_box, domain, value_scale, grid_stroke)?;
+            emit_left_spine(primitives, plot_box, axis_stroke)?;
+            emit_vertical_zero_baseline(primitives, plot_box, domain, value_scale, axis_stroke)?;
         }
     }
 
@@ -191,7 +258,7 @@ pub(super) struct EmittedAxisLabelBoxes {
     pub(super) secondary: Option<Rect>,
 }
 
-fn push_frame_text(
+pub(super) fn push_frame_text(
     primitives: &mut Vec<ChartPrimitive>,
     label_boxes: &mut Vec<Rect>,
     text: ChartText,

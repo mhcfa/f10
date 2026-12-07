@@ -276,6 +276,17 @@ pub fn marker_primitive(
     fill: Rgba,
     stroke: Option<ChartStroke>,
 ) -> Result<ChartPrimitive, ChartError> {
+    marker_primitive_opt_fill(shape, center, radius, Some(fill), stroke)
+}
+
+/// Lowers a `ChartMarkerShape` with optional `fill` (supporting hollow stroked legend swatches).
+pub(crate) fn marker_primitive_opt_fill(
+    shape: ChartMarkerShape,
+    center: Point,
+    radius: Pt,
+    fill: Option<Rgba>,
+    stroke: Option<ChartStroke>,
+) -> Result<ChartPrimitive, ChartError> {
     if !radius.is_positive() {
         return Err(ChartError::Geometry(GeometryError {
             field: "radius",
@@ -302,7 +313,7 @@ pub fn marker_primitive(
         ChartMarkerShape::Circle => Ok(ChartPrimitive::Circle {
             center,
             radius,
-            fill: Some(fill),
+            fill,
             stroke,
         }),
         ChartMarkerShape::Square => {
@@ -316,7 +327,7 @@ pub fn marker_primitive(
             Ok(ChartPrimitive::Rect {
                 rect,
                 radius: Pt::ZERO,
-                fill: Some(fill),
+                fill,
                 stroke,
             })
         }
@@ -329,7 +340,7 @@ pub fn marker_primitive(
             ];
             Ok(ChartPrimitive::Polygon {
                 points,
-                fill: Some(fill),
+                fill,
                 stroke,
             })
         }
@@ -343,7 +354,7 @@ pub fn marker_primitive(
             ];
             Ok(ChartPrimitive::Polygon {
                 points,
-                fill: Some(fill),
+                fill,
                 stroke,
             })
         }
@@ -357,7 +368,7 @@ pub fn marker_primitive(
             ];
             Ok(ChartPrimitive::Polygon {
                 points,
-                fill: Some(fill),
+                fill,
                 stroke,
             })
         }
@@ -379,7 +390,7 @@ pub fn marker_primitive(
             ];
             Ok(ChartPrimitive::Polygon {
                 points,
-                fill: Some(fill),
+                fill,
                 stroke,
             })
         }

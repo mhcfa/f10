@@ -19,6 +19,8 @@ import type {
   TableBorderSpec,
   TableColumnWidthSpec,
   ThemeSpec,
+  XyBandSpanSpec,
+  XyChartMarkSpec,
 } from "./spec.js";
 
 const SIMPLE_IDENTIFIER_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
@@ -41,9 +43,20 @@ type WalkContext =
   | "chartStepObj"
   | "chartRangesArray"
   | "chartRangeObj"
+  | "scatterSeriesArray"
+  | "scatterSeriesObj"
+  | "scatterPointsArray"
+  | "scatterPointObj"
+  | "bubbleSeriesArray"
+  | "bubbleSeriesObj"
+  | "bubblePointsArray"
+  | "bubblePointObj"
   | "chartMarksArray"
   | "chartMarkObj"
   | "bandSpanObj"
+  | "xyChartMarksArray"
+  | "xyChartMarkObj"
+  | "xyBandSpanObj"
   | "lineOverlayAxisObj"
   | "f64Array"
   | "f64"
@@ -80,6 +93,19 @@ const CHART_SPEC_WALK_FIELDS: Readonly<
     marks: "chartMarksArray",
   },
   footballField: { ranges: "chartRangesArray", xLim: "axisLimitsObj", marks: "chartMarksArray" },
+  scatter: {
+    series: "scatterSeriesArray",
+    xLim: "axisLimitsObj",
+    yLim: "axisLimitsObj",
+    marks: "xyChartMarksArray",
+  },
+  bubble: {
+    series: "bubbleSeriesArray",
+    xLim: "axisLimitsObj",
+    yLim: "axisLimitsObj",
+    sizeMax: "f64",
+    marks: "xyChartMarksArray",
+  },
 };
 
 const CHART_MARK_WALK_FIELDS: Readonly<
@@ -107,9 +133,27 @@ const LINE_OVERLAY_AXIS_WALK_FIELDS: Readonly<
   secondary: { yLim: "axisLimitsObj" },
 };
 
+const XY_CHART_MARK_WALK_FIELDS: Readonly<
+  Record<XyChartMarkSpec["type"], Readonly<Record<string, WalkContext>>>
+> = {
+  referenceLine: { value: "f64" },
+  band: { span: "xyBandSpanObj" },
+  pointMarker: { x: "f64", y: "f64" },
+  callout: { x: "f64", y: "f64" },
+};
+
+const XY_BAND_SPAN_WALK_FIELDS: Readonly<
+  Record<XyBandSpanSpec["type"], Readonly<Record<string, WalkContext>>>
+> = {
+  x: { start: "f64", end: "f64" },
+  y: { start: "f64", end: "f64" },
+};
+
 const CHART_SPEC_FIELD_MAP = buildTagFieldMap(CHART_SPEC_WALK_FIELDS);
 const CHART_MARK_FIELD_MAP = buildTagFieldMap(CHART_MARK_WALK_FIELDS);
 const BAND_SPAN_FIELD_MAP = buildTagFieldMap(BAND_SPAN_WALK_FIELDS);
+const XY_CHART_MARK_FIELD_MAP = buildTagFieldMap(XY_CHART_MARK_WALK_FIELDS);
+const XY_BAND_SPAN_FIELD_MAP = buildTagFieldMap(XY_BAND_SPAN_WALK_FIELDS);
 const LINE_OVERLAY_AXIS_FIELD_MAP = buildTagFieldMap(LINE_OVERLAY_AXIS_WALK_FIELDS);
 
 export function mapDense<T, U>(
@@ -229,8 +273,18 @@ function arrayElementContext(ctx: WalkContext): WalkContext {
       return "chartStepObj";
     case "chartRangesArray":
       return "chartRangeObj";
+    case "scatterSeriesArray":
+      return "scatterSeriesObj";
+    case "scatterPointsArray":
+      return "scatterPointObj";
+    case "bubbleSeriesArray":
+      return "bubbleSeriesObj";
+    case "bubblePointsArray":
+      return "bubblePointObj";
     case "chartMarksArray":
       return "chartMarkObj";
+    case "xyChartMarksArray":
+      return "xyChartMarkObj";
     case "f64Array":
       return "f64";
     case "root":
@@ -245,8 +299,14 @@ function arrayElementContext(ctx: WalkContext): WalkContext {
     case "chartSeriesObj":
     case "chartStepObj":
     case "chartRangeObj":
+    case "scatterSeriesObj":
+    case "scatterPointObj":
+    case "bubbleSeriesObj":
+    case "bubblePointObj":
     case "chartMarkObj":
     case "bandSpanObj":
+    case "xyChartMarkObj":
+    case "xyBandSpanObj":
     case "lineOverlayAxisObj":
     case "f64":
     case "normal":
@@ -339,6 +399,26 @@ function nextWalkStep(
         return { astPath: formatPropertyPath(parentPath, key), ctx: "f64" };
       }
       return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
+    case "scatterSeriesObj":
+      if (key === "points") {
+        return { astPath: formatPropertyPath(parentPath, key), ctx: "scatterPointsArray" };
+      }
+      return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
+    case "scatterPointObj":
+      if (key === "x" || key === "y") {
+        return { astPath: formatPropertyPath(parentPath, key), ctx: "f64" };
+      }
+      return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
+    case "bubbleSeriesObj":
+      if (key === "points") {
+        return { astPath: formatPropertyPath(parentPath, key), ctx: "bubblePointsArray" };
+      }
+      return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
+    case "bubblePointObj":
+      if (key === "x" || key === "y" || key === "size") {
+        return { astPath: formatPropertyPath(parentPath, key), ctx: "f64" };
+      }
+      return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
     case "chartMarkObj": {
       const markType = getOwnTypeTag(obj);
       const nextCtx =
@@ -355,6 +435,22 @@ function nextWalkStep(
           : "normal";
       return { astPath: formatPropertyPath(parentPath, key), ctx: nextCtx };
     }
+    case "xyChartMarkObj": {
+      const markType = getOwnTypeTag(obj);
+      const nextCtx =
+        markType !== undefined
+          ? (XY_CHART_MARK_FIELD_MAP.get(markType)?.get(key) ?? "normal")
+          : "normal";
+      return { astPath: formatPropertyPath(parentPath, key), ctx: nextCtx };
+    }
+    case "xyBandSpanObj": {
+      const spanType = getOwnTypeTag(obj);
+      const nextCtx =
+        spanType !== undefined
+          ? (XY_BAND_SPAN_FIELD_MAP.get(spanType)?.get(key) ?? "normal")
+          : "normal";
+      return { astPath: formatPropertyPath(parentPath, key), ctx: nextCtx };
+    }
     case "lineOverlayAxisObj": {
       const axisType = getOwnTypeTag(obj);
       const nextCtx =
@@ -368,7 +464,12 @@ function nextWalkStep(
     case "chartSeriesArray":
     case "chartStepsArray":
     case "chartRangesArray":
+    case "scatterSeriesArray":
+    case "scatterPointsArray":
+    case "bubbleSeriesArray":
+    case "bubblePointsArray":
     case "chartMarksArray":
+    case "xyChartMarksArray":
     case "f64Array":
     case "f64":
     case "normal":

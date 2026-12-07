@@ -2,8 +2,8 @@
 
 use crate::charts::cartesian::{CartesianPlotContext, ChartOrientation};
 use crate::charts::marks::common::{
-    InlineLabelColor, InlineLabelRequest, MARK_LABEL_EDGE_INSET_PT, MarkRenderEnv, inline_label,
-    mark_label_gap_pt, place_scored_inline_label,
+    CanvasMarkEnv, InlineLabelColor, InlineLabelRequest, MARK_LABEL_EDGE_INSET_PT, MarkRenderEnv,
+    PlotCanvas, inline_label, mark_label_gap_pt, place_scored_inline_label,
 };
 use crate::charts::marks::geom::{
     Aabb, AxisSpanOrientation, SeriesObstacles, break_axis_aligned_intervals,
@@ -18,7 +18,7 @@ use crate::charts::scene::{
     TextBoxMetrics, point_from_f64, pt_non_neg_from_f64,
 };
 use crate::geometry::{Point, Pt, Rect};
-use crate::spec::Rgba;
+use crate::spec::{Rgba, StrokeStyle};
 
 const BAND_EDGE_WIDTH_REGULAR_PT: f64 = 0.75;
 const BAND_EDGE_WIDTH_COMPACT_PT: f64 = 0.5;
@@ -111,8 +111,170 @@ pub(super) fn emit_band_edge_segments<'a>(
     Ok(())
 }
 
-/// Pass 1: Prepend `band` background fills to `ctx.clipped_primitives` and defer boundary edges
-/// for post-label gap breaking while preserving per-band `[fill_k, edges_k...]` z-order.
+pub(super) struct ResolvedBand<'a> {
+    pub(super) band_idx: usize,
+    pub(super) strip_orientation: BandStripOrientation,
+    pub(super) start_pt: Pt,
+    pub(super) end_pt: Pt,
+    pub(super) emit_start: bool,
+    pub(super) emit_end: bool,
+    pub(super) base_color: Rgba,
+    pub(super) opacity: f32,
+    pub(super) edge_style: Option<StrokeStyle>,
+    pub(super) inline_label: Option<&'a str>,
+}
+
+/// Splices deferred gap-broken `band` boundary edges into `clipped_primitives` in reverse
+/// `insert_idx` order preserving `[fill_0, edges_0..., fill_1, edges_1..., series...]` z-order.
+pub(super) fn splice_band_edge_segments(
+    clipped_primitives: &mut Vec<ChartPrimitive>,
+    pending_band_edges: &[PendingBandEdge],
+    band_own_labels: &[Option<usize>],
+    plot_aabb: Aabb,
+    primary_label_boxes: &[Rect],
+    mark_label_boxes: &[Rect],
+) -> Result<(), ChartError> {
+    if pending_band_edges.is_empty() {
+        return Ok(());
+    }
+    let mut edge_prims = Vec::new();
+    for edge in pending_band_edges.iter().rev() {
+        edge_prims.clear();
+        let own_idx = band_own_labels.get(edge.band_idx).copied().flatten();
+        let other_mark_labels = mark_label_boxes
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, rect)| (own_idx != Some(idx)).then_some(rect));
+        emit_band_edge_segments(
+            &mut edge_prims,
+            edge,
+            plot_aabb,
+            primary_label_boxes.iter().chain(other_mark_labels),
+        )?;
+        if !edge_prims.is_empty() {
+            clipped_primitives.splice(edge.insert_idx..edge.insert_idx, edge_prims.drain(..));
+        }
+    }
+    Ok(())
+}
+
+/// Shared background fill prepend and deferred boundary edge recording for resolved `band` marks.
+pub(super) fn emit_resolved_bands_background<'a>(
+    canvas: &mut PlotCanvas<'_>,
+    resolved: &[ResolvedBand<'a>],
+    plot_aabb: Aabb,
+) -> Result<(Vec<PendingBandLabel<'a>>, Vec<PendingBandEdge>), ChartError> {
+    if resolved.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+
+    let edge_width_pt = pt_non_neg_from_f64(
+        "band.edge_width",
+        if canvas.resolved_viewport.is_compact {
+            BAND_EDGE_WIDTH_COMPACT_PT
+        } else {
+            BAND_EDGE_WIDTH_REGULAR_PT
+        },
+    )?;
+    let plot_left = canvas.plot_box.x();
+    let plot_top = canvas.plot_box.y();
+
+    let mut band_fills = Vec::new();
+    let mut pending_labels = Vec::new();
+    let mut pending_edges = Vec::new();
+
+    for band in resolved {
+        let lo_pt = band.start_pt.min(band.end_pt);
+        let hi_pt = band.start_pt.max(band.end_pt);
+        let lo_f64 = f64::from(lo_pt.get());
+        let hi_f64 = f64::from(hi_pt.get());
+        let span_size_f64 = (hi_f64 - lo_f64).max(0.0);
+
+        let (fill_rect, band_aabb) = match band.strip_orientation {
+            BandStripOrientation::HorizontalStrip => (
+                Rect::new(
+                    plot_left,
+                    lo_pt,
+                    canvas.plot_box.width(),
+                    pt_non_neg_from_f64("band.height", span_size_f64)?,
+                )?,
+                Aabb::from_ltrb(plot_aabb.left, lo_f64, plot_aabb.right, hi_f64),
+            ),
+            BandStripOrientation::VerticalStrip => (
+                Rect::new(
+                    lo_pt,
+                    plot_top,
+                    pt_non_neg_from_f64("band.width", span_size_f64)?,
+                    canvas.plot_box.height(),
+                )?,
+                Aabb::from_ltrb(lo_f64, plot_aabb.top, hi_f64, plot_aabb.bottom),
+            ),
+        };
+
+        let fill_color = scale_rgba_alpha(band.base_color, band.opacity);
+        let mut emitted_fill = false;
+        if fill_color.a > 0 && fill_rect.width().is_positive() && fill_rect.height().is_positive() {
+            band_fills.push(ChartPrimitive::Rect {
+                rect: fill_rect,
+                radius: Pt::ZERO,
+                fill: Some(fill_color),
+                stroke: None,
+            });
+            emitted_fill = true;
+        }
+
+        let mut has_in_domain_edge = false;
+        if let Some(edge_style) = band.edge_style
+            && band.base_color.a > 0
+        {
+            let stroke = ChartStroke {
+                color: band.base_color,
+                width: edge_width_pt,
+                style: edge_style,
+            };
+            let insert_idx = band_fills.len();
+            if band.emit_start {
+                pending_edges.push(PendingBandEdge {
+                    insert_idx,
+                    strip_orientation: band.strip_orientation,
+                    edge_pt: band.start_pt,
+                    stroke,
+                    band_idx: band.band_idx,
+                });
+                has_in_domain_edge = true;
+            }
+            if band.emit_end && (!band.emit_start || band.end_pt != band.start_pt) {
+                pending_edges.push(PendingBandEdge {
+                    insert_idx,
+                    strip_orientation: band.strip_orientation,
+                    edge_pt: band.end_pt,
+                    stroke,
+                    band_idx: band.band_idx,
+                });
+                has_in_domain_edge = true;
+            }
+        }
+
+        if (emitted_fill || has_in_domain_edge)
+            && let Some(text) = band.inline_label
+        {
+            pending_labels.push(PendingBandLabel {
+                band_idx: band.band_idx,
+                text,
+                color: band.base_color,
+                strip_orientation: band.strip_orientation,
+                band_aabb,
+            });
+        }
+    }
+
+    if !band_fills.is_empty() {
+        canvas.clipped_primitives.splice(0..0, band_fills);
+    }
+    Ok((pending_labels, pending_edges))
+}
+
+/// Pass 1: Prepend categorical `band` background fills behind series via `emit_resolved_bands_background`.
 pub(super) fn render_bands_background<'a>(
     ctx: &mut CartesianPlotContext<'_>,
     bands: &[&'a BandMark],
@@ -124,20 +286,7 @@ pub(super) fn render_bands_background<'a>(
     }
 
     let (d_min, d_max) = ctx.value_scale.domain();
-    let edge_width_pt = pt_non_neg_from_f64(
-        "band.edge_width",
-        if ctx.resolved_viewport.is_compact {
-            BAND_EDGE_WIDTH_COMPACT_PT
-        } else {
-            BAND_EDGE_WIDTH_REGULAR_PT
-        },
-    )?;
-    let plot_left = ctx.plot_box.x();
-    let plot_top = ctx.plot_box.y();
-
-    let mut band_fills = Vec::new();
-    let mut pending_labels = Vec::new();
-    let mut pending_edges = Vec::new();
+    let mut resolved = Vec::with_capacity(bands.len());
 
     for (band_idx, &band) in bands.iter().enumerate() {
         let strip_orientation = BandStripOrientation::resolve(ctx.orientation, band.span);
@@ -184,97 +333,25 @@ pub(super) fn render_bands_background<'a>(
                 (start_pt, end_pt, true, true)
             }
         };
-
-        let lo_pt = start_pt.min(end_pt);
-        let hi_pt = start_pt.max(end_pt);
-        let lo_f64 = f64::from(lo_pt.get());
-        let hi_f64 = f64::from(hi_pt.get());
-        let span_size_f64 = (hi_f64 - lo_f64).max(0.0);
-
-        let (fill_rect, band_aabb) = match strip_orientation {
-            BandStripOrientation::HorizontalStrip => (
-                Rect::new(
-                    plot_left,
-                    lo_pt,
-                    ctx.plot_box.width(),
-                    pt_non_neg_from_f64("band.height", span_size_f64)?,
-                )?,
-                Aabb::from_ltrb(env.plot_aabb.left, lo_f64, env.plot_aabb.right, hi_f64),
-            ),
-            BandStripOrientation::VerticalStrip => (
-                Rect::new(
-                    lo_pt,
-                    plot_top,
-                    pt_non_neg_from_f64("band.width", span_size_f64)?,
-                    ctx.plot_box.height(),
-                )?,
-                Aabb::from_ltrb(lo_f64, env.plot_aabb.top, hi_f64, env.plot_aabb.bottom),
-            ),
-        };
-
-        let base_color = resolve_band_color(band.color, ctx.theme);
-        let opacity = band.opacity.unwrap_or(DEFAULT_BAND_OPACITY);
-        let fill_color = scale_rgba_alpha(base_color, opacity);
-        let mut emitted_fill = false;
-        if fill_color.a > 0 && fill_rect.width().is_positive() && fill_rect.height().is_positive() {
-            band_fills.push(ChartPrimitive::Rect {
-                rect: fill_rect,
-                radius: Pt::ZERO,
-                fill: Some(fill_color),
-                stroke: None,
-            });
-            emitted_fill = true;
-        }
-
-        let mut has_in_domain_edge = false;
-        if let Some(edge_style) = band.edge_style
-            && base_color.a > 0
-        {
-            let stroke = ChartStroke {
-                color: base_color,
-                width: edge_width_pt,
-                style: edge_style,
-            };
-            let insert_idx = band_fills.len();
-            if emit_start {
-                pending_edges.push(PendingBandEdge {
-                    insert_idx,
-                    strip_orientation,
-                    edge_pt: start_pt,
-                    stroke,
-                    band_idx,
-                });
-                has_in_domain_edge = true;
-            }
-            if emit_end && (!emit_start || end_pt != start_pt) {
-                pending_edges.push(PendingBandEdge {
-                    insert_idx,
-                    strip_orientation,
-                    edge_pt: end_pt,
-                    stroke,
-                    band_idx,
-                });
-                has_in_domain_edge = true;
-            }
-        }
-
-        if (emitted_fill || has_in_domain_edge)
-            && let Some(text) = inline_label(band.label.as_deref(), band.label_placement)
-        {
-            pending_labels.push(PendingBandLabel {
-                band_idx,
-                text,
-                color: base_color,
-                strip_orientation,
-                band_aabb,
-            });
-        }
+        resolved.push(ResolvedBand {
+            band_idx,
+            strip_orientation,
+            start_pt,
+            end_pt,
+            emit_start,
+            emit_end,
+            base_color: resolve_band_color(band.color, ctx.theme),
+            opacity: band.opacity.unwrap_or(DEFAULT_BAND_OPACITY),
+            edge_style: band.edge_style,
+            inline_label: inline_label(band.label.as_deref(), band.label_placement),
+        });
     }
 
-    if !band_fills.is_empty() {
-        ctx.clipped_primitives.splice(0..0, band_fills);
-    }
-    Ok((pending_labels, pending_edges))
+    emit_resolved_bands_background(
+        &mut PlotCanvas::from_cartesian(ctx),
+        &resolved,
+        env.plot_aabb,
+    )
 }
 
 fn band_label_candidates(
@@ -448,20 +525,20 @@ fn band_label_candidates(
 /// Step 5: `band` inline labels placed inside wide strips or outside-adjacent on thin strips.
 /// Returns `own_label_idx` (index into `outcome.mark_label_boxes`) per `band_idx`.
 pub(super) fn render_band_inline_labels(
-    ctx: &mut CartesianPlotContext<'_>,
+    canvas: &mut PlotCanvas<'_>,
     pending_labels: &[PendingBandLabel<'_>],
     band_count: usize,
-    env: &MarkRenderEnv<'_>,
+    env: CanvasMarkEnv<'_>,
     series_obstacles: &SeriesObstacles,
     hard_obstacles: &mut Vec<Aabb>,
     outcome: &mut OverlayMarksOutcome,
 ) -> Result<Vec<Option<usize>>, ChartError> {
-    let gap = mark_label_gap_pt(ctx.resolved_viewport.is_compact);
+    let gap = mark_label_gap_pt(canvas.resolved_viewport.is_compact);
     let mut own_labels = vec![None; band_count];
     for pending in pending_labels {
         let before_len = outcome.mark_label_boxes.len();
         place_scored_inline_label(
-            ctx,
+            canvas,
             env,
             InlineLabelRequest {
                 text: pending.text,

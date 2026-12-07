@@ -15,6 +15,10 @@ import type {
   BandSpanSpec,
   BarSeriesSpec,
   BoxSpec,
+  BubblePointSpec,
+  BubbleSeriesSpec,
+  BubbleSizeLegendLoc,
+  BubbleSpec,
   CalloutMarkSpec,
   ChartLegendLoc,
   ChartMarkSpec,
@@ -37,6 +41,9 @@ import type {
   PointMarkerMarkSpec,
   PrimaryLineOverlayAxisSpec,
   ReferenceLineMarkSpec,
+  ScatterPointSpec,
+  ScatterSeriesSpec,
+  ScatterSpec,
   SeriesMarker,
   SlotSizeSpec,
   StackedTimelineBarsSpec,
@@ -46,10 +53,19 @@ import type {
   ValueDomainMode,
   VarianceBridgeSpec,
   VarianceBridgeStepSpec,
+  XyAxis,
+  XyBandMarkSpec,
+  XyBandSpanSpec,
+  XyCalloutMarkSpec,
+  XyChartMarkSpec,
+  XyPointMarkerMarkSpec,
+  XyReferenceLineMarkSpec,
 } from "./spec.js";
 import {
   normalizeBandSpan,
   normalizeBarSeries,
+  normalizeBubbleFields,
+  normalizeBubbleSeries,
   normalizeChartSpec,
   normalizeFootballFieldFields,
   normalizeFootballFieldRange,
@@ -59,10 +75,13 @@ import {
   normalizeLineOverlayFields,
   normalizeLineSeries,
   normalizeMultiScenarioLinesFields,
+  normalizeScatterFields,
+  normalizeScatterSeries,
   normalizeStackedTimelineBarsFields,
   normalizeTimelineBarsFields,
   normalizeVarianceBridgeFields,
   normalizeVarianceBridgeStep,
+  normalizeXyBandSpan,
 } from "./validate-chart.js";
 import {
   assertObjectInput,
@@ -276,6 +295,66 @@ export interface FootballFieldOptions {
   readonly marks?: readonly Maybe<ChartMarkSpec>[];
 }
 
+export interface XyPointMarkerOptions {
+  readonly x: number;
+  readonly y: number;
+  readonly shape?: ChartMarkerShape;
+  readonly label?: string;
+  readonly labelPlacement?: MarkLabelPlacement;
+  readonly color?: string;
+}
+
+export interface XyCalloutOptions {
+  readonly x: number;
+  readonly y: number;
+  readonly text: string;
+  readonly color?: string;
+}
+
+export interface ScatterSeriesOptions {
+  readonly color?: string;
+  readonly shape?: ChartMarkerShape;
+}
+
+export interface BubbleSeriesOptions {
+  readonly color?: string;
+}
+
+export interface ScatterOptions {
+  readonly series: readonly Maybe<ScatterSeriesSpec>[];
+  readonly xAxisLabel?: string;
+  readonly yAxisLabel?: string;
+  readonly xValueFmt?: string;
+  readonly yValueFmt?: string;
+  readonly xLim?: AxisLimitsInput;
+  readonly yLim?: AxisLimitsInput;
+  readonly xDomainMode?: ValueDomainMode;
+  readonly yDomainMode?: ValueDomainMode;
+  readonly legendLoc?: ChartLegendLoc;
+  readonly legendNcol?: number;
+  readonly marks?: readonly Maybe<XyChartMarkSpec>[];
+}
+
+export interface BubbleOptions {
+  readonly series: readonly Maybe<BubbleSeriesSpec>[];
+  readonly xAxisLabel?: string;
+  readonly yAxisLabel?: string;
+  readonly xValueFmt?: string;
+  readonly yValueFmt?: string;
+  readonly xLim?: AxisLimitsInput;
+  readonly yLim?: AxisLimitsInput;
+  readonly xDomainMode?: ValueDomainMode;
+  readonly yDomainMode?: ValueDomainMode;
+  readonly sizeLabel?: string;
+  readonly sizeFmt?: string;
+  readonly sizeMax?: number;
+  readonly sizeLegendLoc?: BubbleSizeLegendLoc;
+  readonly fillOpacity?: number;
+  readonly legendLoc?: ChartLegendLoc;
+  readonly legendNcol?: number;
+  readonly marks?: readonly Maybe<XyChartMarkSpec>[];
+}
+
 export interface ExhibitStackBaseOptions {
   readonly title?: Maybe<NodeSpec>;
   readonly subtitle?: Maybe<NodeSpec>;
@@ -428,6 +507,116 @@ export function lineOverlay(options: LineOverlayOptions): LineOverlayMarkSpec {
   return normalizeLineOverlayFields(options, "", new Set(), normalizeAxisLimitsInput);
 }
 
+function buildXyReferenceLine(
+  axis: XyAxis,
+  value: number,
+  options?: ReferenceLineOptions,
+): XyReferenceLineMarkSpec {
+  const out: {
+    type: "referenceLine";
+    axis: XyAxis;
+    value: number;
+    label?: string;
+    labelPlacement?: MarkLabelPlacement;
+    color?: string;
+    lineStyle?: StrokeStyle;
+  } = {
+    type: "referenceLine",
+    axis,
+    value: normalizeFiniteF64(value, "value"),
+  };
+  if (options?.label !== undefined) out.label = options.label;
+  if (options?.labelPlacement !== undefined) out.labelPlacement = options.labelPlacement;
+  if (options?.color !== undefined) out.color = options.color;
+  if (options?.lineStyle !== undefined) out.lineStyle = options.lineStyle;
+  return out;
+}
+
+export function xReferenceLine(
+  value: number,
+  options?: ReferenceLineOptions,
+): XyReferenceLineMarkSpec {
+  return buildXyReferenceLine("x", value, options);
+}
+
+export function yReferenceLine(
+  value: number,
+  options?: ReferenceLineOptions,
+): XyReferenceLineMarkSpec {
+  return buildXyReferenceLine("y", value, options);
+}
+
+function buildXyBand(bandSpan: XyBandSpanSpec, options?: BandOptions): XyBandMarkSpec {
+  const out: {
+    type: "band";
+    span: XyBandSpanSpec;
+    label?: string;
+    labelPlacement?: MarkLabelPlacement;
+    color?: string;
+    opacity?: number;
+    edgeStyle?: StrokeStyle;
+  } = {
+    type: "band",
+    span: normalizeXyBandSpan(bandSpan, "span"),
+  };
+  if (options?.label !== undefined) out.label = options.label;
+  if (options?.labelPlacement !== undefined) out.labelPlacement = options.labelPlacement;
+  if (options?.color !== undefined) out.color = options.color;
+  if (options?.opacity !== undefined) {
+    out.opacity = normalizeFiniteNumber(options.opacity, "opacity");
+  }
+  if (options?.edgeStyle !== undefined) out.edgeStyle = options.edgeStyle;
+  return out;
+}
+
+export function xBand(start: number, end: number, options?: BandOptions): XyBandMarkSpec {
+  return buildXyBand({ type: "x", start, end }, options);
+}
+
+export function yBand(start: number, end: number, options?: BandOptions): XyBandMarkSpec {
+  return buildXyBand({ type: "y", start, end }, options);
+}
+
+export function xyPointMarker(options: XyPointMarkerOptions): XyPointMarkerMarkSpec {
+  assertObjectInput(options, "");
+  const out: {
+    type: "pointMarker";
+    x: number;
+    y: number;
+    shape?: ChartMarkerShape;
+    label?: string;
+    labelPlacement?: MarkLabelPlacement;
+    color?: string;
+  } = {
+    type: "pointMarker",
+    x: normalizeFiniteF64(options.x, "x"),
+    y: normalizeFiniteF64(options.y, "y"),
+  };
+  if (options.shape !== undefined) out.shape = options.shape;
+  if (options.label !== undefined) out.label = options.label;
+  if (options.labelPlacement !== undefined) out.labelPlacement = options.labelPlacement;
+  if (options.color !== undefined) out.color = options.color;
+  return out;
+}
+
+export function xyCallout(options: XyCalloutOptions): XyCalloutMarkSpec {
+  assertObjectInput(options, "");
+  const out: {
+    type: "callout";
+    x: number;
+    y: number;
+    text: string;
+    color?: string;
+  } = {
+    type: "callout",
+    x: normalizeFiniteF64(options.x, "x"),
+    y: normalizeFiniteF64(options.y, "y"),
+    text: options.text,
+  };
+  if (options.color !== undefined) out.color = options.color;
+  return out;
+}
+
 export function bridgeTotal(label: string, value: number): VarianceBridgeStepSpec {
   return normalizeVarianceBridgeStep({ label, kind: "total", value }, "");
 }
@@ -486,6 +675,37 @@ export function lineSeries(
   );
 }
 
+export function scatterSeries(
+  name: string,
+  points: readonly ScatterPointSpec[],
+  options?: ScatterSeriesOptions,
+): ScatterSeriesSpec {
+  return normalizeScatterSeries(
+    {
+      name,
+      points,
+      ...(options?.color !== undefined ? { color: options.color } : {}),
+      ...(options?.shape !== undefined ? { shape: options.shape } : {}),
+    },
+    "",
+  );
+}
+
+export function bubbleSeries(
+  name: string,
+  points: readonly BubblePointSpec[],
+  options?: BubbleSeriesOptions,
+): BubbleSeriesSpec {
+  return normalizeBubbleSeries(
+    {
+      name,
+      points,
+      ...(options?.color !== undefined ? { color: options.color } : {}),
+    },
+    "",
+  );
+}
+
 function assertChartArrayInput(value: unknown, astPath: string): void {
   if (!isReadonlyArray(value)) {
     throw new F10Error("INVALID_VALUE", `invalid value at \`${astPath}\`: expected array`, {
@@ -494,9 +714,9 @@ function assertChartArrayInput(value: unknown, astPath: string): void {
   }
 }
 
-function compactOptionalMarks(
-  marks: readonly Maybe<ChartMarkSpec>[] | undefined,
-): readonly ChartMarkSpec[] | undefined {
+function compactOptionalMarks<TMark>(
+  marks: readonly Maybe<TMark>[] | undefined,
+): readonly TMark[] | undefined {
   if (marks === undefined) return undefined;
   assertChartArrayInput(marks, "marks");
   return compactMaybe(marks);
@@ -643,6 +863,42 @@ export function footballField(options: FootballFieldOptions): FootballFieldSpec 
       {
         ...options,
         ranges: compactMaybe(options.ranges),
+        marks: compactOptionalMarks(options.marks),
+      },
+      "",
+      seen,
+      normalizeAxisLimitsInput,
+    );
+  });
+}
+
+export function scatter(options: ScatterOptions): ScatterSpec {
+  const seen = new Set<object>();
+  return withObjectCycleGuard(options, "", seen, () => {
+    assertChartArrayInput(options.series, "series");
+
+    return normalizeScatterFields(
+      {
+        ...options,
+        series: compactMaybe(options.series),
+        marks: compactOptionalMarks(options.marks),
+      },
+      "",
+      seen,
+      normalizeAxisLimitsInput,
+    );
+  });
+}
+
+export function bubble(options: BubbleOptions): BubbleSpec {
+  const seen = new Set<object>();
+  return withObjectCycleGuard(options, "", seen, () => {
+    assertChartArrayInput(options.series, "series");
+
+    return normalizeBubbleFields(
+      {
+        ...options,
+        series: compactMaybe(options.series),
         marks: compactOptionalMarks(options.marks),
       },
       "",

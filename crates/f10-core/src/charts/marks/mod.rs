@@ -12,6 +12,7 @@ mod point_marker;
 mod reference_line;
 mod render;
 mod scoring;
+mod xy;
 
 use crate::charts::bars::{ClusterSlotLayout, VerticalLabelPlacement};
 use crate::charts::cartesian::{
@@ -26,7 +27,10 @@ pub use crate::spec::MarkLabelPlacement;
 use crate::spec::{Rgba, SeriesMarker, StrokeStyle, ValueDomainMode};
 
 use self::collision::detect_chart_label_collisions;
-pub(crate) use self::common::collect_hard_obstacles;
+use self::common::PlotCanvas;
+pub(crate) use self::common::{
+    collect_hard_obstacles, collect_xy_hard_obstacles, mark_label_gap_pt,
+};
 pub(crate) use self::geom::{Aabb, Segment2D, SeriesObstacles};
 #[cfg(test)]
 pub(crate) use self::geom::{
@@ -38,18 +42,30 @@ pub(crate) use self::growth_arrow::{
 pub use self::line_overlay::extract_secondary_axis_spec;
 pub(crate) use self::line_overlay::has_secondary_line_overlay;
 use self::line_overlay::resolve_line_overlay_style;
+pub(crate) use self::point_marker::{
+    POINT_MARKER_HALO_STROKE_PT, POINT_MARKER_RADIUS_COMPACT_PT, POINT_MARKER_RADIUS_REGULAR_PT,
+    point_marker_label_candidates,
+};
 pub(crate) use self::reference_line::ref_line_stroke_width_pt;
 use self::render::render_overlay_marks;
 pub(crate) use self::scoring::{
     LabelSlotScore, compute_hard_overlap_area, compute_series_overlap_score, emit_label_backdrop,
     expand_label_backdrop, score_label_slot,
 };
+pub(crate) use self::xy::{
+    XyAxisLimitKinds, finalize_xy_overlay_marks_and_collisions, resolve_xy_chart_legend,
+    validate_xy_marks,
+};
+pub use self::xy::{
+    XyBandMark, XyBandSpan, XyCalloutMark, XyChartMark, XyPointMarkerMark, XyReferenceLineMark,
+    collect_xy_mark_domain_values, collect_xy_mark_legend_entries,
+};
 
 /// Default fill alpha multiplier for `band` overlay marks when `opacity` is omitted.
 pub const DEFAULT_BAND_OPACITY: f32 = 0.12;
 
-/// Minimum boosted fill opacity for visible (`opacity > 0.0`) band legend swatches.
-const MIN_VISIBLE_BAND_SWATCH_OPACITY: f32 = 0.30;
+/// Minimum boosted fill opacity for visible (`opacity > 0.0`) band and bubble legend swatches.
+pub(crate) const MIN_VISIBLE_BAND_SWATCH_OPACITY: f32 = 0.30;
 
 /// Default marker geometry for `pointMarker` overlay marks when `shape` is omitted.
 pub const DEFAULT_POINT_MARKER_SHAPE: ChartMarkerShape = ChartMarkerShape::Diamond;
@@ -251,6 +267,66 @@ fn legend_label(label: Option<&str>, placement: Option<MarkLabelPlacement>) -> O
     }
 }
 
+pub(super) fn reference_line_legend_entry(
+    label: Option<&str>,
+    label_placement: Option<MarkLabelPlacement>,
+    color: Option<Rgba>,
+    line_style: Option<StrokeStyle>,
+    theme: &ChartTheme,
+) -> Option<LegendEntry> {
+    let text = legend_label(label, label_placement)?;
+    Some(LegendEntry {
+        label: text.to_owned(),
+        color: resolve_reference_line_color(color, theme),
+        swatch: LegendSwatch::Line {
+            style: line_style.unwrap_or(StrokeStyle::Dashed),
+            marker: None,
+        },
+    })
+}
+
+pub(super) fn band_legend_entry(
+    label: Option<&str>,
+    label_placement: Option<MarkLabelPlacement>,
+    color: Option<Rgba>,
+    opacity: Option<f32>,
+    theme: &ChartTheme,
+) -> Option<LegendEntry> {
+    let text = legend_label(label, label_placement)?;
+    let base_color = resolve_band_color(color, theme);
+    let opacity = opacity.unwrap_or(DEFAULT_BAND_OPACITY);
+    let swatch_opacity = if opacity > 0.0 {
+        opacity.max(MIN_VISIBLE_BAND_SWATCH_OPACITY)
+    } else {
+        0.0
+    };
+    Some(LegendEntry {
+        label: text.to_owned(),
+        color: scale_rgba_alpha(base_color, swatch_opacity),
+        swatch: LegendSwatch::Band {
+            stroke: Some(base_color),
+        },
+    })
+}
+
+pub(super) fn point_marker_legend_entry(
+    label: Option<&str>,
+    label_placement: Option<MarkLabelPlacement>,
+    color: Option<Rgba>,
+    shape: Option<ChartMarkerShape>,
+    theme: &ChartTheme,
+) -> Option<LegendEntry> {
+    let text = legend_label(label, label_placement)?;
+    Some(LegendEntry {
+        label: text.to_owned(),
+        color: resolve_point_marker_color(color, theme),
+        swatch: LegendSwatch::Marker {
+            shape: shape.unwrap_or(DEFAULT_POINT_MARKER_SHAPE),
+            stroke: Some(theme.marker_halo_color),
+        },
+    })
+}
+
 /// Collects legend entries contributed by marks (`label_placement == Some(Legend)` on
 /// `referenceLine`/`band`/`pointMarker`, plus `lineOverlay` marks with `label: Some(_)`) in
 /// declaration order, without deduplication and independent of value-axis clipping.
@@ -260,45 +336,36 @@ pub fn collect_mark_legend_entries(marks: &[ChartMark], theme: &ChartTheme) -> V
     for mark in marks {
         match mark {
             ChartMark::ReferenceLine(rl) => {
-                if let Some(label) = legend_label(rl.label.as_deref(), rl.label_placement) {
-                    entries.push(LegendEntry {
-                        label: label.to_owned(),
-                        color: resolve_reference_line_color(rl.color, theme),
-                        swatch: LegendSwatch::Line {
-                            style: rl.line_style.unwrap_or(StrokeStyle::Dashed),
-                            marker: None,
-                        },
-                    });
+                if let Some(entry) = reference_line_legend_entry(
+                    rl.label.as_deref(),
+                    rl.label_placement,
+                    rl.color,
+                    rl.line_style,
+                    theme,
+                ) {
+                    entries.push(entry);
                 }
             }
             ChartMark::Band(band) => {
-                if let Some(label) = legend_label(band.label.as_deref(), band.label_placement) {
-                    let base_color = resolve_band_color(band.color, theme);
-                    let opacity = band.opacity.unwrap_or(DEFAULT_BAND_OPACITY);
-                    let swatch_opacity = if opacity > 0.0 {
-                        opacity.max(MIN_VISIBLE_BAND_SWATCH_OPACITY)
-                    } else {
-                        0.0
-                    };
-                    entries.push(LegendEntry {
-                        label: label.to_owned(),
-                        color: scale_rgba_alpha(base_color, swatch_opacity),
-                        swatch: LegendSwatch::Band {
-                            stroke: Some(base_color),
-                        },
-                    });
+                if let Some(entry) = band_legend_entry(
+                    band.label.as_deref(),
+                    band.label_placement,
+                    band.color,
+                    band.opacity,
+                    theme,
+                ) {
+                    entries.push(entry);
                 }
             }
             ChartMark::PointMarker(pm) => {
-                if let Some(label) = legend_label(pm.label.as_deref(), pm.label_placement) {
-                    entries.push(LegendEntry {
-                        label: label.to_owned(),
-                        color: resolve_point_marker_color(pm.color, theme),
-                        swatch: LegendSwatch::Marker {
-                            shape: pm.shape.unwrap_or(DEFAULT_POINT_MARKER_SHAPE),
-                            stroke: Some(theme.marker_halo_color),
-                        },
-                    });
+                if let Some(entry) = point_marker_legend_entry(
+                    pm.label.as_deref(),
+                    pm.label_placement,
+                    pm.color,
+                    pm.shape,
+                    theme,
+                ) {
+                    entries.push(entry);
                 }
             }
             ChartMark::LineOverlay(lo) => {
@@ -332,15 +399,12 @@ pub(crate) enum PresetLegendDefault {
     SuppressByDefault,
 }
 
-/// Resolves combined `(legend_entries, legend_loc)` for `CartesianFrameSpec` across all presets.
-pub(crate) fn resolve_chart_legend(
+pub(super) fn resolve_legend_with_entries(
     mut preset_entries: Vec<LegendEntry>,
-    marks: &[ChartMark],
+    mark_entries: Vec<LegendEntry>,
     requested_loc: Option<ChartLegendLoc>,
     default_policy: PresetLegendDefault,
-    theme: &ChartTheme,
 ) -> (Vec<LegendEntry>, Option<ChartLegendLoc>) {
-    let mark_entries = collect_mark_legend_entries(marks, theme);
     match requested_loc {
         Some(ChartLegendLoc::None) => {
             preset_entries.extend(mark_entries);
@@ -371,6 +435,18 @@ pub(crate) fn resolve_chart_legend(
             }
         },
     }
+}
+
+/// Resolves combined `(legend_entries, legend_loc)` for `CartesianFrameSpec` across all presets.
+pub(crate) fn resolve_chart_legend(
+    preset_entries: Vec<LegendEntry>,
+    marks: &[ChartMark],
+    requested_loc: Option<ChartLegendLoc>,
+    default_policy: PresetLegendDefault,
+    theme: &ChartTheme,
+) -> (Vec<LegendEntry>, Option<ChartLegendLoc>) {
+    let mark_entries = collect_mark_legend_entries(marks, theme);
+    resolve_legend_with_entries(preset_entries, mark_entries, requested_loc, default_policy)
 }
 
 /// Collects normalized finite value-axis domain values from all overlay marks.
@@ -452,7 +528,7 @@ fn validate_mark_slot(
     Ok(())
 }
 
-fn validate_mark_label_and_placement(
+pub(super) fn validate_mark_label_and_placement(
     idx: usize,
     label: Option<&str>,
     label_placement: Option<MarkLabelPlacement>,
@@ -465,6 +541,42 @@ fn validate_mark_label_and_placement(
             field: "marks",
             message: format!("marks[{idx}].label_placement requires label to be set"),
         });
+    }
+    Ok(())
+}
+
+pub(super) fn validate_numeric_band_span(
+    idx: usize,
+    start: f64,
+    end: f64,
+) -> Result<(), ChartError> {
+    let start = validate_mark_finite_f64(idx, "span.start", start)?;
+    let end = validate_mark_finite_f64(idx, "span.end", end)?;
+    if start >= end {
+        return Err(ChartError::InvalidInput {
+            field: "marks",
+            message: format!(
+                "marks[{idx}].span.start ({start}) must be strictly less than span.end ({end})"
+            ),
+        });
+    }
+    Ok(())
+}
+
+pub(super) fn validate_band_opacity(idx: usize, opacity: Option<f32>) -> Result<(), ChartError> {
+    if let Some(opacity) = opacity {
+        if !opacity.is_finite() {
+            return Err(ChartError::InvalidInput {
+                field: "marks",
+                message: format!("marks[{idx}].opacity must be finite (got {opacity})"),
+            });
+        }
+        if !(0.0..=1.0).contains(&opacity) {
+            return Err(ChartError::InvalidInput {
+                field: "marks",
+                message: format!("marks[{idx}].opacity ({opacity}) must be within 0.0..=1.0"),
+            });
+        }
     }
     Ok(())
 }
@@ -515,16 +627,7 @@ pub(crate) fn validate_marks(
             ChartMark::Band(band) => {
                 match band.span {
                     BandSpan::Value { start, end } => {
-                        let start = validate_mark_finite_f64(idx, "span.start", start)?;
-                        let end = validate_mark_finite_f64(idx, "span.end", end)?;
-                        if start >= end {
-                            return Err(ChartError::InvalidInput {
-                                field: "marks",
-                                message: format!(
-                                    "marks[{idx}].span.start ({start}) must be strictly less than span.end ({end})"
-                                ),
-                            });
-                        }
+                        validate_numeric_band_span(idx, start, end)?;
                     }
                     BandSpan::Category {
                         start_index,
@@ -547,22 +650,7 @@ pub(crate) fn validate_marks(
                     band.label.as_deref(),
                     band.label_placement,
                 )?;
-                if let Some(opacity) = band.opacity {
-                    if !opacity.is_finite() {
-                        return Err(ChartError::InvalidInput {
-                            field: "marks",
-                            message: format!("marks[{idx}].opacity must be finite (got {opacity})"),
-                        });
-                    }
-                    if !(0.0..=1.0).contains(&opacity) {
-                        return Err(ChartError::InvalidInput {
-                            field: "marks",
-                            message: format!(
-                                "marks[{idx}].opacity ({opacity}) must be within 0.0..=1.0"
-                            ),
-                        });
-                    }
-                }
+                validate_band_opacity(idx, band.opacity)?;
             }
             ChartMark::PointMarker(pm) => {
                 validate_mark_slot(idx, "category_index", pm.category_index, category_count)?;
@@ -770,10 +858,14 @@ pub(crate) fn finalize_overlay_marks_and_collisions(
         ChartClipState::Clipped => ctx.clip_state = ChartClipState::Clipped,
         ChartClipState::Unclipped => {}
     }
-    if let Some(collision_diag) =
-        detect_chart_label_collisions(ctx, collision_prefix, primary_label_boxes, &marks_outcome)
-    {
-        ctx.diagnostics.push(collision_diag);
+    let canvas = PlotCanvas::from_cartesian(ctx);
+    if let Some(collision_diag) = detect_chart_label_collisions(
+        &canvas,
+        collision_prefix,
+        primary_label_boxes,
+        &marks_outcome,
+    ) {
+        canvas.diagnostics.push(collision_diag);
     }
     Ok(())
 }

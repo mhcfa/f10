@@ -5,11 +5,14 @@ use std::sync::Arc;
 use indexmap::IndexMap;
 
 use crate::charts::{
-    BandMark, BandSpan, BarSeriesInput, CalloutMark, ChartMark, ChartRenderSpec, ChartTheme,
-    FootballFieldInput, FootballFieldRangeInput, GroupedBarsInput, GroupedHorizontalBarsInput,
-    GrowthArrowMark, HorizontalBarsInput, LineOverlayAxis, LineOverlayMark, LineSeriesInput,
-    MultiScenarioLinesInput, PointMarkerMark, ReferenceLineMark, StackedTimelineBarsInput,
-    TimelineBarsInput, VarianceBridgeInput, VarianceBridgeStepInput,
+    BandMark, BandSpan, BarSeriesInput, BubbleInput, BubblePointInput, BubbleSeriesInput,
+    CalloutMark, ChartMark, ChartRenderSpec, ChartTheme, FootballFieldInput,
+    FootballFieldRangeInput, GroupedBarsInput, GroupedHorizontalBarsInput, GrowthArrowMark,
+    HorizontalBarsInput, LineOverlayAxis, LineOverlayMark, LineSeriesInput,
+    MultiScenarioLinesInput, PointMarkerMark, ReferenceLineMark, ScatterInput, ScatterPointInput,
+    ScatterSeriesInput, StackedTimelineBarsInput, TimelineBarsInput, VarianceBridgeInput,
+    VarianceBridgeStepInput, XyBandMark, XyBandSpan, XyCalloutMark, XyChartMark, XyPointMarkerMark,
+    XyReferenceLineMark,
 };
 use crate::compiler::bind::hydrate::{
     FontStackInterner, PathNode, resolve_color, resolve_optional_color,
@@ -17,7 +20,7 @@ use crate::compiler::bind::hydrate::{
 use crate::compiler::bind::{BoundChart, BoundTheme, FontStackId};
 use crate::compiler::ingest::chart::{
     ValidatedBandSpan, ValidatedBarSeries, ValidatedChart, ValidatedChartMark, ValidatedChartSpec,
-    ValidatedChartTheme, ValidatedLineOverlayAxis,
+    ValidatedChartTheme, ValidatedLineOverlayAxis, ValidatedXyBandSpan, ValidatedXyChartMark,
 };
 use crate::error::F10Error;
 use crate::spec::{ColorId, FontRoleId, Rgba, ThemeId};
@@ -446,6 +449,97 @@ pub(super) fn bind_chart(
                 marks,
             })
         }
+        ValidatedChartSpec::Scatter(sc) => {
+            let series_path = spec_path.field("series");
+            let mut series = Vec::with_capacity(sc.series.len());
+            for (idx, s) in sc.series.iter().enumerate() {
+                let color = resolve_optional_color(
+                    s.color.as_ref(),
+                    theme_id,
+                    &theme.colors,
+                    series_path.index(idx).field("color"),
+                )?;
+                let points = s
+                    .points
+                    .iter()
+                    .map(|pt| ScatterPointInput {
+                        x: pt.x,
+                        y: pt.y,
+                        label: pt.label.clone(),
+                    })
+                    .collect();
+                series.push(ScatterSeriesInput {
+                    name: s.name.clone(),
+                    points,
+                    color,
+                    shape: s.shape,
+                });
+            }
+            let marks =
+                bind_xy_chart_marks(&sc.marks, theme_id, &theme.colors, spec_path.field("marks"))?;
+            ChartRenderSpec::Scatter(ScatterInput {
+                series,
+                x_axis_label: sc.x_axis_label.clone(),
+                y_axis_label: sc.y_axis_label.clone(),
+                x_value_fmt: sc.x_value_fmt.clone(),
+                y_value_fmt: sc.y_value_fmt.clone(),
+                x_lim: sc.x_lim,
+                y_lim: sc.y_lim,
+                x_domain_mode: sc.x_domain_mode,
+                y_domain_mode: sc.y_domain_mode,
+                legend_loc: sc.legend_loc,
+                legend_ncol: sc.legend_ncol,
+                marks,
+            })
+        }
+        ValidatedChartSpec::Bubble(bb) => {
+            let series_path = spec_path.field("series");
+            let mut series = Vec::with_capacity(bb.series.len());
+            for (idx, s) in bb.series.iter().enumerate() {
+                let color = resolve_optional_color(
+                    s.color.as_ref(),
+                    theme_id,
+                    &theme.colors,
+                    series_path.index(idx).field("color"),
+                )?;
+                let points = s
+                    .points
+                    .iter()
+                    .map(|pt| BubblePointInput {
+                        x: pt.x,
+                        y: pt.y,
+                        size: pt.size,
+                        label: pt.label.clone(),
+                    })
+                    .collect();
+                series.push(BubbleSeriesInput {
+                    name: s.name.clone(),
+                    points,
+                    color,
+                });
+            }
+            let marks =
+                bind_xy_chart_marks(&bb.marks, theme_id, &theme.colors, spec_path.field("marks"))?;
+            ChartRenderSpec::Bubble(BubbleInput {
+                series,
+                x_axis_label: bb.x_axis_label.clone(),
+                y_axis_label: bb.y_axis_label.clone(),
+                x_value_fmt: bb.x_value_fmt.clone(),
+                y_value_fmt: bb.y_value_fmt.clone(),
+                x_lim: bb.x_lim,
+                y_lim: bb.y_lim,
+                x_domain_mode: bb.x_domain_mode,
+                y_domain_mode: bb.y_domain_mode,
+                size_label: bb.size_label.clone(),
+                size_fmt: bb.size_fmt.clone(),
+                size_max: bb.size_max,
+                size_legend_loc: bb.size_legend_loc,
+                fill_opacity: bb.fill_opacity,
+                legend_loc: bb.legend_loc,
+                legend_ncol: bb.legend_ncol,
+                marks,
+            })
+        }
     };
 
     Ok(BoundChart {
@@ -602,6 +696,87 @@ fn bind_chart_marks(
                     line_style: lo.line_style,
                     marker: lo.marker,
                     show_values: lo.show_values,
+                }));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn bind_xy_chart_marks(
+    marks: &[ValidatedXyChartMark],
+    theme_id: &ThemeId,
+    colors: &IndexMap<ColorId, Rgba>,
+    marks_path: PathNode<'_>,
+) -> Result<Vec<XyChartMark>, F10Error> {
+    let mut out = Vec::with_capacity(marks.len());
+    for (idx, mark) in marks.iter().enumerate() {
+        let mark_path = marks_path.index(idx);
+        match mark {
+            ValidatedXyChartMark::ReferenceLine(rl) => {
+                let color = resolve_optional_color(
+                    rl.color.as_ref(),
+                    theme_id,
+                    colors,
+                    mark_path.field("color"),
+                )?;
+                out.push(XyChartMark::ReferenceLine(XyReferenceLineMark {
+                    axis: rl.axis,
+                    value: rl.value,
+                    label: rl.label.clone(),
+                    label_placement: rl.label_placement,
+                    color,
+                    line_style: rl.line_style,
+                }));
+            }
+            ValidatedXyChartMark::Band(band) => {
+                let color = resolve_optional_color(
+                    band.color.as_ref(),
+                    theme_id,
+                    colors,
+                    mark_path.field("color"),
+                )?;
+                let span = match band.span {
+                    ValidatedXyBandSpan::X { start, end } => XyBandSpan::X { start, end },
+                    ValidatedXyBandSpan::Y { start, end } => XyBandSpan::Y { start, end },
+                };
+                out.push(XyChartMark::Band(XyBandMark {
+                    span,
+                    label: band.label.clone(),
+                    label_placement: band.label_placement,
+                    color,
+                    opacity: band.opacity,
+                    edge_style: band.edge_style,
+                }));
+            }
+            ValidatedXyChartMark::PointMarker(pm) => {
+                let color = resolve_optional_color(
+                    pm.color.as_ref(),
+                    theme_id,
+                    colors,
+                    mark_path.field("color"),
+                )?;
+                out.push(XyChartMark::PointMarker(XyPointMarkerMark {
+                    x: pm.x,
+                    y: pm.y,
+                    shape: pm.shape,
+                    label: pm.label.clone(),
+                    label_placement: pm.label_placement,
+                    color,
+                }));
+            }
+            ValidatedXyChartMark::Callout(co) => {
+                let color = resolve_optional_color(
+                    co.color.as_ref(),
+                    theme_id,
+                    colors,
+                    mark_path.field("color"),
+                )?;
+                out.push(XyChartMark::Callout(XyCalloutMark {
+                    x: co.x,
+                    y: co.y,
+                    text: co.text.clone(),
+                    color,
                 }));
             }
         }

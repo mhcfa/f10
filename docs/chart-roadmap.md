@@ -4,9 +4,9 @@ Track remaining incremental chart presets and overlay marks for `f10`. Execute o
 
 ## Shipped baseline
 
-- **Presets (8):** `timelineBars`, `stackedTimelineBars`, `groupedBars`, `varianceBridge`, `multiScenarioLines`, `horizontalBars`, `groupedHorizontalBars`, `footballField`.
-- **Marks (6):** `referenceLine`, `band`, `pointMarker`, `growthArrow`, `callout`, `lineOverlay` (vertical presets only; `primary` + `0..=1` `secondary` right Y-axis).
-- **Reusable core pieces:** vertical/horizontal Cartesian frame + optional right-hand `SecondaryValueAxisSpec` (`crates/f10-core/src/charts/cartesian/`), overlay mark pipeline (`charts/marks/`), 6 optically balanced `ChartMarkerShape` variants, `ValueFormatSpec` (`format.rs`), and `PathCommand::CubicTo` / `Polygon` / `Circle` / `ClipRect` primitives (`charts/scene.rs`).
+- **Presets (10):** `timelineBars`, `stackedTimelineBars`, `groupedBars`, `varianceBridge`, `multiScenarioLines`, `horizontalBars`, `groupedHorizontalBars`, `footballField`, `scatter`, `bubble`.
+- **Marks (6 categorical + 4 XY):** categorical `ChartMarkSpec` (`referenceLine`, `band`, `pointMarker`, `growthArrow`, `callout`, vertical-only `lineOverlay` with `primary` + `0..=1` `secondary` right Y-axis) and dual-numeric `XyChartMarkSpec` (`referenceLine` `x`/`y`, `band` `x`/`y`, `pointMarker`, `callout`).
+- **Reusable core pieces:** vertical/horizontal and dual-linear XY Cartesian frames + optional right-hand `SecondaryValueAxisSpec` + 1:1 inline bubble size legend (`crates/f10-core/src/charts/cartesian/`), shared `PlotCanvas` overlay mark pipeline (`charts/marks/`), 6 optically balanced `ChartMarkerShape` variants (`MARKER_SHAPE_CYCLE`), `ValueFormatSpec` (`format.rs`), and `PathCommand::CubicTo` / `Polygon` / `Circle` / `ClipRect` primitives (`charts/scene.rs`).
 
 ## Shared design defaults
 
@@ -27,23 +27,23 @@ Confirm or adjust per spec before implementation.
 
 ## Status & backlog
 
-### Completed (`f12` parity)
+### Completed
 
 | ID | Status | Scope |
 | :--- | :--- | :--- |
-| **C01** | `done` | `groupedBars` |
-| **C02** | `done` | `varianceBridge` (+ `positiveColor`, `negativeColor`, `mutedBarColor` theme slots) |
-| **C03** | `done` | Horizontal marks, `horizontalBars` & `groupedHorizontalBars` |
-| **C04** | `done` | `footballField` |
-| **C05** | `done` | `band`, `pointMarker` & `referenceLine` legend support (`categoryLine` deferred) |
-| **C06** | `done` | `growthArrow` |
-| **C07** | `done` | `lineOverlay` & secondary right Y-axis |
+| **C01** | `done` | `groupedBars` (`f12` parity) |
+| **C02** | `done` | `varianceBridge` (+ `positiveColor`, `negativeColor`, `mutedBarColor` theme slots; `f12` parity) |
+| **C03** | `done` | Horizontal marks, `horizontalBars` & `groupedHorizontalBars` (`f12` parity) |
+| **C04** | `done` | `footballField` (`f12` parity) |
+| **C05** | `done` | `band`, `pointMarker` & `referenceLine` legend support (`categoryLine` deferred; `f12` parity) |
+| **C06** | `done` | `growthArrow` (`f12` parity) |
+| **C07** | `done` | `lineOverlay` & secondary right Y-axis (`f12` parity) |
+| **C08** | `done` | `scatter` & `bubble` (dual-`LinearScale` XY frame, `XyChartMarkSpec`, zero-anchored sqrt area scaling + 1:1 inline size legend) |
 
 ### Planned (beyond `f12`, scoped when reached)
 
 | ID | Status | Scope | Notes / prerequisites |
 | :--- | :--- | :--- | :--- |
-| **C08** | `backlog` | `scatter` & `bubble` | Dual-`LinearScale` numeric-X / numeric-Y Cartesian frame; numeric `(x, y)` mark anchors; optional `size` channel + bubble scale legend. |
 | **C09** | `backlog` | `pie` & `donut` | Polar/non-Cartesian layout using `PathCommand::CubicTo` arcs, optional `innerRadiusRatio`, `minPlotSize` `CHART_TOO_SMALL`, direct/callout slice labels with `CHART_LABEL_COLLISION`, legend. |
 
 Deferred mark: `categoryLine`. Unscheduled candidates: `stackedHorizontalBars`, `area` / `stackedArea`, `lollipop` / `dumbbell`, `bullet`.

@@ -29,6 +29,21 @@ pub enum ChartMarkerShape {
     Plus,
 }
 
+/// Canonical deterministic 6-shape marker cycle shared across line and scatter presets.
+pub const MARKER_SHAPE_CYCLE: [ChartMarkerShape; 6] = [
+    ChartMarkerShape::Circle,
+    ChartMarkerShape::TriangleUp,
+    ChartMarkerShape::Square,
+    ChartMarkerShape::Diamond,
+    ChartMarkerShape::TriangleDown,
+    ChartMarkerShape::Plus,
+];
+
+/// Resolves the canonical `ChartMarkerShape` for a 0-based `series_index`.
+pub const fn resolve_marker_cycle(series_index: usize) -> ChartMarkerShape {
+    MARKER_SHAPE_CYCLE[series_index % MARKER_SHAPE_CYCLE.len()]
+}
+
 /// Series marker configuration (`auto` cycles shapes by series index, `none` omits markers).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -61,16 +76,8 @@ impl SeriesMarker {
 
     /// Resolves this marker selection for a 0-based `series_index`.
     pub const fn resolve(self, series_index: usize) -> Option<ChartMarkerShape> {
-        const CYCLE: [ChartMarkerShape; 6] = [
-            ChartMarkerShape::Circle,
-            ChartMarkerShape::TriangleUp,
-            ChartMarkerShape::Square,
-            ChartMarkerShape::Diamond,
-            ChartMarkerShape::TriangleDown,
-            ChartMarkerShape::Plus,
-        ];
         match self {
-            Self::Auto => Some(CYCLE[series_index % CYCLE.len()]),
+            Self::Auto => Some(resolve_marker_cycle(series_index)),
             Self::None => None,
             Self::Circle => Some(ChartMarkerShape::Circle),
             Self::TriangleUp => Some(ChartMarkerShape::TriangleUp),
@@ -619,6 +626,212 @@ pub struct FootballFieldSpec {
     pub marks: Vec<ChartMarkSpec>,
 }
 
+/// Target axis for dual-linear XY overlay marks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum XyAxis {
+    X,
+    Y,
+}
+
+/// Tagged span covered by a dual-linear XY `band` overlay mark along either `x` or `y`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+pub enum XyBandSpanSpec {
+    X { start: f64, end: f64 },
+    Y { start: f64, end: f64 },
+}
+
+/// Numeric-axis reference-line overlay mark for dual-linear XY charts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct XyReferenceLineMarkSpec {
+    pub axis: XyAxis,
+    pub value: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label_placement: Option<MarkLabelPlacement>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line_style: Option<StrokeStyle>,
+}
+
+/// Shaded background band overlay mark for dual-linear XY charts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct XyBandMarkSpec {
+    pub span: XyBandSpanSpec,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label_placement: Option<MarkLabelPlacement>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edge_style: Option<StrokeStyle>,
+}
+
+/// Standalone point marker overlay mark anchored at `(x, y)` on dual-linear XY charts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct XyPointMarkerMarkSpec {
+    pub x: f64,
+    pub y: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shape: Option<ChartMarkerShape>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label_placement: Option<MarkLabelPlacement>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
+/// Targeted point callout overlay mark anchored at `(x, y)` on dual-linear XY charts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct XyCalloutMarkSpec {
+    pub x: f64,
+    pub y: f64,
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
+/// Tagged dual-linear XY chart overlay mark union.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum XyChartMarkSpec {
+    ReferenceLine(XyReferenceLineMarkSpec),
+    Band(XyBandMarkSpec),
+    PointMarker(XyPointMarkerMarkSpec),
+    Callout(XyCalloutMarkSpec),
+}
+
+/// Placement of the inline 1:1 bubble size legend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BubbleSizeLegendLoc {
+    Bottom,
+    Top,
+    None,
+}
+
+/// Single `(x, y)` datum inside `ScatterSeriesSpec`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScatterPointSpec {
+    pub x: f64,
+    pub y: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+/// Single named point series inside `ScatterSpec`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScatterSeriesSpec {
+    pub name: String,
+    pub points: Vec<ScatterPointSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shape: Option<ChartMarkerShape>,
+}
+
+/// Canonical `scatter` dual-linear XY chart preset specification.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScatterSpec {
+    pub series: Vec<ScatterSeriesSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x_axis_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub y_axis_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x_value_fmt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub y_value_fmt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x_lim: Option<AxisLimitsSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub y_lim: Option<AxisLimitsSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x_domain_mode: Option<ValueDomainMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub y_domain_mode: Option<ValueDomainMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legend_loc: Option<ChartLegendLoc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legend_ncol: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<XyChartMarkSpec>,
+}
+
+/// Single `(x, y, size)` datum inside `BubbleSeriesSpec`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BubblePointSpec {
+    pub x: f64,
+    pub y: f64,
+    pub size: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+/// Single named weighted bubble series inside `BubbleSpec`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BubbleSeriesSpec {
+    pub name: String,
+    pub points: Vec<BubblePointSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
+/// Canonical `bubble` dual-linear XY weighted-area chart preset specification.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BubbleSpec {
+    pub series: Vec<BubbleSeriesSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x_axis_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub y_axis_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x_value_fmt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub y_value_fmt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x_lim: Option<AxisLimitsSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub y_lim: Option<AxisLimitsSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x_domain_mode: Option<ValueDomainMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub y_domain_mode: Option<ValueDomainMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size_fmt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size_max: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size_legend_loc: Option<BubbleSizeLegendLoc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fill_opacity: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legend_loc: Option<ChartLegendLoc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legend_ncol: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<XyChartMarkSpec>,
+}
+
 /// Tagged chart preset union embedded inside `ChartNodeSpec`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -631,6 +844,8 @@ pub enum ChartSpec {
     HorizontalBars(HorizontalBarsSpec),
     GroupedHorizontalBars(GroupedHorizontalBarsSpec),
     FootballField(FootballFieldSpec),
+    Scatter(ScatterSpec),
+    Bubble(BubbleSpec),
 }
 
 /// Canonical `chart` layout leaf node.

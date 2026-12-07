@@ -16,18 +16,23 @@ pub mod stacked_timeline_bars;
 pub mod theme;
 pub mod timeline_bars;
 pub mod variance_bridge;
+pub mod xy;
 
 #[cfg(test)]
 mod tests;
 
 use crate::text::FontMeasurer;
 
-pub use crate::spec::{BridgeStepKind, EndLabelMode, MarkLabelPlacement, SeriesMarker};
+pub use crate::spec::{
+    BridgeStepKind, BubbleSizeLegendLoc, EndLabelMode, MarkLabelPlacement, SeriesMarker, XyAxis,
+};
 pub use bars::{BarSeriesInput, VALUE_LABEL_HEADROOM_FRACTION};
 pub use cartesian::{
-    CartesianFrameSpec, CartesianPlotContext, ChartLegendLoc, ChartOrientation, LegendEntry,
-    LegendSwatch, SecondaryValueAxisSpec, SolvedPlotBox, ValueDomainMode, render_cartesian_frame,
-    render_cartesian_frame_with, solve_plot_box, solve_value_domain,
+    BubbleSizeLegendSample, BubbleSizeLegendSpec, CartesianFrameSpec, CartesianPlotContext,
+    ChartLegendLoc, ChartOrientation, LegendEntry, LegendSwatch, SecondaryValueAxisSpec,
+    SolvedPlotBox, SolvedXyPlotBox, ValueDomainMode, XyCartesianFrameSpec, XyPlotContext,
+    render_cartesian_frame, render_cartesian_frame_with, render_xy_cartesian_frame,
+    render_xy_cartesian_frame_with, solve_plot_box, solve_value_domain, solve_xy_plot_box,
 };
 pub use football_field::{
     FOOTBALL_FIELD_BAND_PADDING, FootballFieldInput, FootballFieldRangeInput, render_football_field,
@@ -45,7 +50,9 @@ pub use horizontal_bars::{
 pub use marks::{
     BandMark, BandSpan, CalloutMark, ChartMark, DEFAULT_BAND_OPACITY, DEFAULT_POINT_MARKER_SHAPE,
     GrowthArrowMark, LineOverlayAxis, LineOverlayMark, PointMarkerMark, ReferenceLineMark,
-    collect_mark_domain_values, collect_mark_legend_entries, extract_secondary_axis_spec,
+    XyBandMark, XyBandSpan, XyCalloutMark, XyChartMark, XyPointMarkerMark, XyReferenceLineMark,
+    collect_mark_domain_values, collect_mark_legend_entries, collect_xy_mark_domain_values,
+    collect_xy_mark_legend_entries, extract_secondary_axis_spec,
 };
 pub use multi_scenario_lines::{
     LineSeriesInput, MultiScenarioLinesInput, render_multi_scenario_lines,
@@ -71,6 +78,10 @@ pub use variance_bridge::{
     VARIANCE_BRIDGE_BAND_PADDING, VarianceBridgeInput, VarianceBridgeStepInput,
     render_variance_bridge,
 };
+pub use xy::bubble::{
+    BubbleInput, BubblePointInput, BubbleSeriesInput, DEFAULT_BUBBLE_FILL_OPACITY, render_bubble,
+};
+pub use xy::scatter::{ScatterInput, ScatterPointInput, ScatterSeriesInput, render_scatter};
 
 /// Bound chart preset union dispatched by `render_chart`.
 #[derive(Debug, Clone, PartialEq)]
@@ -83,6 +94,8 @@ pub enum ChartRenderSpec {
     HorizontalBars(HorizontalBarsInput),
     GroupedHorizontalBars(GroupedHorizontalBarsInput),
     FootballField(FootballFieldInput),
+    Scatter(ScatterInput),
+    Bubble(BubbleInput),
 }
 
 impl ChartRenderSpec {
@@ -97,6 +110,8 @@ impl ChartRenderSpec {
             Self::HorizontalBars(_) => "horizontalBars",
             Self::GroupedHorizontalBars(_) => "groupedHorizontalBars",
             Self::FootballField(_) => "footballField",
+            Self::Scatter(_) => "scatter",
+            Self::Bubble(_) => "bubble",
         }
     }
 }
@@ -129,5 +144,7 @@ pub fn render_chart(
         ChartRenderSpec::FootballField(input) => {
             render_football_field(input, viewport, theme, fonts)
         }
+        ChartRenderSpec::Scatter(input) => render_scatter(input, viewport, theme, fonts),
+        ChartRenderSpec::Bubble(input) => render_bubble(input, viewport, theme, fonts),
     }
 }

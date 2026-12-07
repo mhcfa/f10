@@ -16,7 +16,7 @@ use crate::error::F10Error;
 use crate::format::ValueFormatSpec;
 use crate::spec::{BandSpanSpec, ChartMarkSpec, LineOverlayAxisSpec, MarkLabelPlacement};
 
-fn validate_mark_label_and_placement(
+pub(super) fn validate_mark_label_and_placement(
     raw_label: Option<&str>,
     raw_placement: Option<MarkLabelPlacement>,
     mark_kind: &str,
@@ -369,7 +369,7 @@ pub(super) fn validate_chart_marks(
                         if let Some(parsed) = primary_value_fmt {
                             for (v_idx, opt_val) in normalized_values.iter().enumerate() {
                                 if let Some(val) = opt_val {
-                                    check_formatted_value(parsed.format(*val), || {
+                                    check_formatted_value(parsed.format(*val), "valueFmt", || {
                                         format!("{values_path}[{v_idx}]")
                                     })?;
                                 }
@@ -399,13 +399,16 @@ pub(super) fn validate_chart_marks(
                         )?;
                         let validated_value_fmt = validate_optional_value_fmt(
                             value_fmt.as_deref(),
+                            "valueFmt",
                             &axis_path,
                             |parsed| {
                                 for (v_idx, opt_val) in normalized_values.iter().enumerate() {
                                     if let Some(val) = opt_val {
-                                        check_formatted_value(parsed.format(*val), || {
-                                            format!("{values_path}[{v_idx}]")
-                                        })?;
+                                        check_formatted_value(
+                                            parsed.format(*val),
+                                            "valueFmt",
+                                            || format!("{values_path}[{v_idx}]"),
+                                        )?;
                                     }
                                 }
                                 Ok(())

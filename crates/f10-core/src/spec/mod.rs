@@ -11,14 +11,17 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 pub use chart::{
-    AxisLimitsSpec, BandMarkSpec, BandSpanSpec, BarSeriesSpec, BridgeStepKind, CalloutMarkSpec,
-    ChartCompactThresholdsSpec, ChartLegendLoc, ChartMarkSpec, ChartMarkerShape,
-    ChartMinPlotSizeSpec, ChartNodeSpec, ChartSpec, ChartThemeSpec, ChartTypographyScaleSpec,
-    ChartTypographySpec, EndLabelMode, FootballFieldRangeSpec, FootballFieldSpec, GroupedBarsSpec,
-    GroupedHorizontalBarsSpec, GrowthArrowMarkSpec, HorizontalBarsSpec, LineOverlayAxisSpec,
-    LineOverlayMarkSpec, LineSeriesSpec, MarkLabelPlacement, MultiScenarioLinesSpec,
-    PointMarkerMarkSpec, ReferenceLineMarkSpec, SeriesMarker, StackedTimelineBarsSpec,
-    TimelineBarsSpec, ValueDomainMode, VarianceBridgeSpec, VarianceBridgeStepSpec,
+    AxisLimitsSpec, BandMarkSpec, BandSpanSpec, BarSeriesSpec, BridgeStepKind, BubblePointSpec,
+    BubbleSeriesSpec, BubbleSizeLegendLoc, BubbleSpec, CalloutMarkSpec, ChartCompactThresholdsSpec,
+    ChartLegendLoc, ChartMarkSpec, ChartMarkerShape, ChartMinPlotSizeSpec, ChartNodeSpec,
+    ChartSpec, ChartThemeSpec, ChartTypographyScaleSpec, ChartTypographySpec, EndLabelMode,
+    FootballFieldRangeSpec, FootballFieldSpec, GroupedBarsSpec, GroupedHorizontalBarsSpec,
+    GrowthArrowMarkSpec, HorizontalBarsSpec, LineOverlayAxisSpec, LineOverlayMarkSpec,
+    LineSeriesSpec, MARKER_SHAPE_CYCLE, MarkLabelPlacement, MultiScenarioLinesSpec,
+    PointMarkerMarkSpec, ReferenceLineMarkSpec, ScatterPointSpec, ScatterSeriesSpec, ScatterSpec,
+    SeriesMarker, StackedTimelineBarsSpec, TimelineBarsSpec, ValueDomainMode, VarianceBridgeSpec,
+    VarianceBridgeStepSpec, XyAxis, XyBandMarkSpec, XyBandSpanSpec, XyCalloutMarkSpec,
+    XyChartMarkSpec, XyPointMarkerMarkSpec, XyReferenceLineMarkSpec, resolve_marker_cycle,
 };
 pub use color::{ColorSpec, FillSpec, GradientPointSpec, GradientStopSpec, Rgba};
 pub use id::{AssetKey, ColorId, FontRoleId, PageId, TableStyleId, TextStyleId, ThemeId};
@@ -2807,5 +2810,350 @@ mod tests {
             }))
             .is_err()
         );
+    }
+
+    #[test]
+    fn c08_scenario_1_scatter_bubble_and_xy_marks_round_trip_and_reject_invalid_schema() {
+        use crate::spec::{
+            BubblePointSpec, BubbleSeriesSpec, BubbleSizeLegendLoc, BubbleSpec, MARKER_SHAPE_CYCLE,
+            MarkLabelPlacement, ScatterPointSpec, ScatterSeriesSpec, ScatterSpec, XyAxis,
+            XyBandMarkSpec, XyBandSpanSpec, XyCalloutMarkSpec, XyChartMarkSpec,
+            XyPointMarkerMarkSpec, XyReferenceLineMarkSpec, resolve_marker_cycle,
+        };
+
+        // Shared 6-shape cycle parity with SeriesMarker::Auto.
+        assert_eq!(MARKER_SHAPE_CYCLE.len(), 6);
+        for idx in 0..12 {
+            assert_eq!(
+                SeriesMarker::Auto.resolve(idx),
+                Some(resolve_marker_cycle(idx))
+            );
+        }
+
+        let full_scatter_json = json!({
+            "type": "scatter",
+            "series": [
+                {
+                    "name": "Alpha",
+                    "points": [
+                        { "x": -10.5, "y": 20.0, "label": "A1" },
+                        { "x": 15.0, "y": 42.5 }
+                    ],
+                    "color": "accent",
+                    "shape": "diamond"
+                }
+            ],
+            "xAxisLabel": "Risk (%)",
+            "yAxisLabel": "Return (%)",
+            "xValueFmt": "{:.1f}%",
+            "yValueFmt": "{:.1f}%",
+            "xLim": { "min": -20.0, "max": 30.0 },
+            "yLim": { "min": 0.0, "max": 50.0 },
+            "xDomainMode": "autoFit",
+            "yDomainMode": "zeroAnchored",
+            "legendLoc": "bottom",
+            "legendNcol": 2,
+            "marks": [
+                {
+                    "type": "referenceLine",
+                    "axis": "x",
+                    "value": 0.0,
+                    "label": "Zero X",
+                    "labelPlacement": "inline",
+                    "color": "ink",
+                    "lineStyle": "dashed"
+                },
+                {
+                    "type": "band",
+                    "span": { "type": "y", "start": 10.0, "end": 30.0 },
+                    "label": "Target Zone",
+                    "labelPlacement": "legend",
+                    "color": "#2563eb",
+                    "opacity": 0.15,
+                    "edgeStyle": "dotted"
+                },
+                {
+                    "type": "pointMarker",
+                    "x": 5.0,
+                    "y": 25.0,
+                    "shape": "triangleUp",
+                    "label": "Benchmark",
+                    "labelPlacement": "inline",
+                    "color": "accent"
+                },
+                {
+                    "type": "callout",
+                    "x": 15.0,
+                    "y": 42.5,
+                    "text": "Outlier",
+                    "color": "ink"
+                }
+            ]
+        });
+        let parsed_scatter: ChartSpec = serde_json::from_value(full_scatter_json).unwrap();
+        let ChartSpec::Scatter(ref sc) = parsed_scatter else {
+            panic!("expected ChartSpec::Scatter");
+        };
+        assert_eq!(
+            sc,
+            &ScatterSpec {
+                series: vec![ScatterSeriesSpec {
+                    name: "Alpha".to_owned(),
+                    points: vec![
+                        ScatterPointSpec {
+                            x: -10.5,
+                            y: 20.0,
+                            label: Some("A1".to_owned()),
+                        },
+                        ScatterPointSpec {
+                            x: 15.0,
+                            y: 42.5,
+                            label: None,
+                        },
+                    ],
+                    color: Some("accent".to_owned()),
+                    shape: Some(ChartMarkerShape::Diamond),
+                }],
+                x_axis_label: Some("Risk (%)".to_owned()),
+                y_axis_label: Some("Return (%)".to_owned()),
+                x_value_fmt: Some("{:.1f}%".to_owned()),
+                y_value_fmt: Some("{:.1f}%".to_owned()),
+                x_lim: Some(AxisLimitsSpec {
+                    min: -20.0,
+                    max: 30.0,
+                }),
+                y_lim: Some(AxisLimitsSpec {
+                    min: 0.0,
+                    max: 50.0,
+                }),
+                x_domain_mode: Some(ValueDomainMode::AutoFit),
+                y_domain_mode: Some(ValueDomainMode::ZeroAnchored),
+                legend_loc: Some(ChartLegendLoc::Bottom),
+                legend_ncol: Some(2),
+                marks: vec![
+                    XyChartMarkSpec::ReferenceLine(XyReferenceLineMarkSpec {
+                        axis: XyAxis::X,
+                        value: 0.0,
+                        label: Some("Zero X".to_owned()),
+                        label_placement: Some(MarkLabelPlacement::Inline),
+                        color: Some("ink".to_owned()),
+                        line_style: Some(StrokeStyle::Dashed),
+                    }),
+                    XyChartMarkSpec::Band(XyBandMarkSpec {
+                        span: XyBandSpanSpec::Y {
+                            start: 10.0,
+                            end: 30.0,
+                        },
+                        label: Some("Target Zone".to_owned()),
+                        label_placement: Some(MarkLabelPlacement::Legend),
+                        color: Some("#2563eb".to_owned()),
+                        opacity: Some(0.15),
+                        edge_style: Some(StrokeStyle::Dotted),
+                    }),
+                    XyChartMarkSpec::PointMarker(XyPointMarkerMarkSpec {
+                        x: 5.0,
+                        y: 25.0,
+                        shape: Some(ChartMarkerShape::TriangleUp),
+                        label: Some("Benchmark".to_owned()),
+                        label_placement: Some(MarkLabelPlacement::Inline),
+                        color: Some("accent".to_owned()),
+                    }),
+                    XyChartMarkSpec::Callout(XyCalloutMarkSpec {
+                        x: 15.0,
+                        y: 42.5,
+                        text: "Outlier".to_owned(),
+                        color: Some("ink".to_owned()),
+                    }),
+                ],
+            }
+        );
+        let ser_scatter = serde_json::to_string(&parsed_scatter).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ChartSpec>(&ser_scatter).unwrap(),
+            parsed_scatter
+        );
+
+        let min_scatter: ChartSpec = serde_json::from_value(json!({
+            "type": "scatter",
+            "series": [{ "name": "S", "points": [{ "x": 1.0, "y": 2.0 }] }]
+        }))
+        .unwrap();
+        let ser_min_scatter = serde_json::to_string(&min_scatter).unwrap();
+        assert_eq!(
+            ser_min_scatter,
+            r#"{"type":"scatter","series":[{"name":"S","points":[{"x":1.0,"y":2.0}]}]}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<ChartSpec>(&ser_min_scatter).unwrap(),
+            min_scatter
+        );
+
+        let full_bubble_json = json!({
+            "type": "bubble",
+            "series": [
+                {
+                    "name": "EMEA",
+                    "points": [
+                        { "x": 12.0, "y": 18.0, "size": 100.0, "label": "DE" },
+                        { "x": 8.0, "y": 11.0, "size": 25.0 }
+                    ],
+                    "color": "#10b981"
+                }
+            ],
+            "xAxisLabel": "Growth",
+            "yAxisLabel": "Margin",
+            "xValueFmt": "{:.0%}",
+            "yValueFmt": "{:.0%}",
+            "xLim": { "min": 0.0, "max": 20.0 },
+            "yLim": { "min": 0.0, "max": 25.0 },
+            "xDomainMode": "zeroAnchored",
+            "yDomainMode": "autoFit",
+            "sizeLabel": "Revenue",
+            "sizeFmt": "${:,.0f}M",
+            "sizeMax": 200.0,
+            "sizeLegendLoc": "top",
+            "fillOpacity": 0.65,
+            "legendLoc": "upperRight",
+            "legendNcol": 1,
+            "marks": [
+                { "type": "referenceLine", "axis": "y", "value": 15.0 },
+                { "type": "band", "span": { "type": "x", "start": 5.0, "end": 15.0 } }
+            ]
+        });
+        let parsed_bubble: ChartSpec = serde_json::from_value(full_bubble_json).unwrap();
+        let ChartSpec::Bubble(ref bb) = parsed_bubble else {
+            panic!("expected ChartSpec::Bubble");
+        };
+        assert_eq!(
+            bb,
+            &BubbleSpec {
+                series: vec![BubbleSeriesSpec {
+                    name: "EMEA".to_owned(),
+                    points: vec![
+                        BubblePointSpec {
+                            x: 12.0,
+                            y: 18.0,
+                            size: 100.0,
+                            label: Some("DE".to_owned()),
+                        },
+                        BubblePointSpec {
+                            x: 8.0,
+                            y: 11.0,
+                            size: 25.0,
+                            label: None,
+                        },
+                    ],
+                    color: Some("#10b981".to_owned()),
+                }],
+                x_axis_label: Some("Growth".to_owned()),
+                y_axis_label: Some("Margin".to_owned()),
+                x_value_fmt: Some("{:.0%}".to_owned()),
+                y_value_fmt: Some("{:.0%}".to_owned()),
+                x_lim: Some(AxisLimitsSpec {
+                    min: 0.0,
+                    max: 20.0,
+                }),
+                y_lim: Some(AxisLimitsSpec {
+                    min: 0.0,
+                    max: 25.0,
+                }),
+                x_domain_mode: Some(ValueDomainMode::ZeroAnchored),
+                y_domain_mode: Some(ValueDomainMode::AutoFit),
+                size_label: Some("Revenue".to_owned()),
+                size_fmt: Some("${:,.0f}M".to_owned()),
+                size_max: Some(200.0),
+                size_legend_loc: Some(BubbleSizeLegendLoc::Top),
+                fill_opacity: Some(0.65),
+                legend_loc: Some(ChartLegendLoc::UpperRight),
+                legend_ncol: Some(1),
+                marks: vec![
+                    XyChartMarkSpec::ReferenceLine(XyReferenceLineMarkSpec {
+                        axis: XyAxis::Y,
+                        value: 15.0,
+                        label: None,
+                        label_placement: None,
+                        color: None,
+                        line_style: None,
+                    }),
+                    XyChartMarkSpec::Band(XyBandMarkSpec {
+                        span: XyBandSpanSpec::X {
+                            start: 5.0,
+                            end: 15.0,
+                        },
+                        label: None,
+                        label_placement: None,
+                        color: None,
+                        opacity: None,
+                        edge_style: None,
+                    }),
+                ],
+            }
+        );
+        let ser_bubble = serde_json::to_string(&parsed_bubble).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ChartSpec>(&ser_bubble).unwrap(),
+            parsed_bubble
+        );
+
+        let min_bubble: ChartSpec = serde_json::from_value(json!({
+            "type": "bubble",
+            "series": [{ "name": "B", "points": [{ "x": 1.0, "y": 2.0, "size": 3.0 }] }]
+        }))
+        .unwrap();
+        let ser_min_bubble = serde_json::to_string(&min_bubble).unwrap();
+        assert_eq!(
+            ser_min_bubble,
+            r#"{"type":"bubble","series":[{"name":"B","points":[{"x":1.0,"y":2.0,"size":3.0}]}]}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<ChartSpec>(&ser_min_bubble).unwrap(),
+            min_bubble
+        );
+
+        // Strict rejection: unknown fields, cross-preset fields, shape "none", snake_case, and
+        // categorical marks/fields inside XY specs.
+        for bad_chart in [
+            json!({ "type": "scatter", "series": [], "extra": 1 }),
+            json!({ "type": "scatter", "series": [], "sizeMax": 100.0 }),
+            json!({ "type": "scatter", "series": [], "sizeFmt": "{:.0f}" }),
+            json!({ "type": "scatter", "series": [], "fillOpacity": 0.5 }),
+            json!({ "type": "scatter", "series": [{ "name": "S", "points": [{ "x": 1.0, "y": 2.0, "size": 3.0 }] }] }),
+            json!({ "type": "scatter", "series": [{ "name": "S", "points": [], "shape": "none" }] }),
+            json!({ "type": "scatter", "series": [{ "name": "S", "points": [], "shape": "auto" }] }),
+            json!({ "type": "scatter", "series": [{ "name": "S", "points": [], "extra": true }] }),
+            json!({ "type": "scatter", "series": [], "x_axis_label": "X" }),
+            json!({ "type": "bubble", "series": [], "extra": 1 }),
+            json!({ "type": "bubble", "series": [{ "name": "B", "points": [], "shape": "diamond" }] }),
+            json!({ "type": "bubble", "series": [{ "name": "B", "points": [{ "x": 1.0, "y": 2.0 }] }] }),
+            json!({ "type": "bubble", "series": [{ "name": "B", "points": [{ "x": 1.0, "y": 2.0, "size": 3.0, "extra": 1 }] }] }),
+            json!({ "type": "bubble", "series": [], "sizeLegendLoc": "right" }),
+            json!({ "type": "bubble", "series": [], "size_max": 10.0 }),
+        ] {
+            assert!(
+                serde_json::from_value::<ChartSpec>(bad_chart.clone()).is_err(),
+                "expected ChartSpec rejection for {bad_chart}"
+            );
+        }
+
+        for bad_mark in [
+            json!({ "type": "referenceLine", "value": 10.0 }),
+            json!({ "type": "referenceLine", "axis": "z", "value": 10.0 }),
+            json!({ "type": "referenceLine", "axis": "x", "value": 10.0, "extra": 1 }),
+            json!({ "type": "band", "span": { "type": "category", "startIndex": 0, "endIndex": 1 } }),
+            json!({ "type": "band", "span": { "type": "value", "start": 0.0, "end": 1.0 } }),
+            json!({ "type": "band", "span": { "type": "x", "start": 0.0, "end": 1.0, "extra": 1 } }),
+            json!({ "type": "band", "span": { "type": "y", "start": 0.0, "end": 1.0 }, "extra": 1 }),
+            json!({ "type": "pointMarker", "categoryIndex": 0, "value": 10.0 }),
+            json!({ "type": "pointMarker", "x": 1.0, "y": 2.0, "extra": 1 }),
+            json!({ "type": "callout", "categoryIndex": 0, "value": 10.0, "text": "hi" }),
+            json!({ "type": "callout", "x": 1.0, "y": 2.0, "text": "hi", "extra": 1 }),
+            json!({ "type": "growthArrow", "startIndex": 0, "endIndex": 1, "startValue": 1.0, "endValue": 2.0, "label": "+1" }),
+            json!({ "type": "lineOverlay", "values": [1.0], "axis": { "type": "primary" } }),
+        ] {
+            assert!(
+                serde_json::from_value::<XyChartMarkSpec>(bad_mark.clone()).is_err(),
+                "expected XyChartMarkSpec rejection for {bad_mark}"
+            );
+        }
     }
 }

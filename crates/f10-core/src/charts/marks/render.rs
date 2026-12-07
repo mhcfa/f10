@@ -2,15 +2,17 @@
 
 use crate::charts::cartesian::CartesianPlotContext;
 use crate::charts::marks::band::{
-    emit_band_edge_segments, render_band_inline_labels, render_bands_background,
+    render_band_inline_labels, render_bands_background, splice_band_edge_segments,
 };
 use crate::charts::marks::callout::render_callouts;
-use crate::charts::marks::common::{MarkRenderEnv, collect_hard_obstacles};
+use crate::charts::marks::common::{MarkRenderEnv, PlotCanvas, collect_hard_obstacles};
 use crate::charts::marks::geom::{Aabb, SeriesObstacles};
 use crate::charts::marks::growth_arrow::{GrowthArrowRenderInputs, render_growth_arrows};
 use crate::charts::marks::line_overlay::render_line_overlays;
 use crate::charts::marks::point_marker::render_point_markers;
-use crate::charts::marks::reference_line::{emit_reference_line_segments, render_reference_lines};
+use crate::charts::marks::reference_line::{
+    render_reference_lines, splice_reference_line_segments,
+};
 use crate::charts::marks::{AxisLimitKind, ChartMark, OverlayMarksOutcome, PrimaryOverlayContext};
 use crate::charts::scene::ChartError;
 use crate::geometry::Rect;
@@ -116,10 +118,10 @@ pub(super) fn render_overlay_marks(
     // 5. `band` inline labels (unclipped; band geometry stays excluded from `series_obstacles`,
     //    while prior `lineOverlay` and `referenceLine` geometry are avoided).
     let band_own_labels = render_band_inline_labels(
-        ctx,
+        &mut PlotCanvas::from_cartesian(ctx),
         &pending_band_labels,
         bands.len(),
-        &env,
+        env.as_canvas_env(),
         active_obstacles.as_ref().unwrap_or(env.series_obstacles),
         &mut hard_obstacles,
         &mut outcome,
@@ -166,48 +168,22 @@ pub(super) fn render_overlay_marks(
     //    (a) splice `referenceLine` segments at `ref_line_insert_idx` first (higher index), then
     //    (b) splice `band` boundary edges in reverse `insert_idx` order preserving exact
     //        `[fill_0, edges_0..., fill_1, edges_1..., series...]` z-order behind series.
-    if !pending_ref_lines.is_empty() {
-        let mut ref_line_prims = Vec::with_capacity(pending_ref_lines.len());
-        for pending in pending_ref_lines {
-            let other_mark_labels = outcome
-                .mark_label_boxes
-                .iter()
-                .enumerate()
-                .filter_map(|(idx, rect)| (pending.own_label_idx != Some(idx)).then_some(rect));
-            emit_reference_line_segments(
-                &mut ref_line_prims,
-                ctx.orientation,
-                env.plot_aabb,
-                pending.axis_pos_pt,
-                pending.stroke,
-                primary_label_boxes.iter().chain(other_mark_labels),
-            )?;
-        }
-        ctx.clipped_primitives
-            .splice(ref_line_insert_idx..ref_line_insert_idx, ref_line_prims);
-    }
-    if !pending_band_edges.is_empty() {
-        let mut edge_prims = Vec::new();
-        for edge in pending_band_edges.iter().rev() {
-            edge_prims.clear();
-            let own_idx = band_own_labels.get(edge.band_idx).copied().flatten();
-            let other_mark_labels = outcome
-                .mark_label_boxes
-                .iter()
-                .enumerate()
-                .filter_map(|(idx, rect)| (own_idx != Some(idx)).then_some(rect));
-            emit_band_edge_segments(
-                &mut edge_prims,
-                edge,
-                env.plot_aabb,
-                primary_label_boxes.iter().chain(other_mark_labels),
-            )?;
-            if !edge_prims.is_empty() {
-                ctx.clipped_primitives
-                    .splice(edge.insert_idx..edge.insert_idx, edge_prims.drain(..));
-            }
-        }
-    }
+    splice_reference_line_segments(
+        &mut ctx.clipped_primitives,
+        ref_line_insert_idx,
+        pending_ref_lines,
+        env.plot_aabb,
+        primary_label_boxes,
+        &outcome.mark_label_boxes,
+    )?;
+    splice_band_edge_segments(
+        &mut ctx.clipped_primitives,
+        &pending_band_edges,
+        &band_own_labels,
+        env.plot_aabb,
+        primary_label_boxes,
+        &outcome.mark_label_boxes,
+    )?;
 
     // 9. `callout` unclipped leaders + anchor dots + cards + text avoiding `lineOverlay`
     //    polylines/markers/labels, `referenceLine` segments, `pointMarker` shapes, `growthArrow`

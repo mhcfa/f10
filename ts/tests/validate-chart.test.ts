@@ -7,6 +7,9 @@ import {
   normalizeAxisLimitsSpec,
   normalizeBandSpan,
   normalizeBarSeries,
+  normalizeBubblePoint,
+  normalizeBubbleSeries,
+  normalizeBubbleSpec,
   normalizeChartMark,
   normalizeChartSpec,
   normalizeFootballFieldRange,
@@ -15,10 +18,15 @@ import {
   normalizeGroupedHorizontalBarsSpec,
   normalizeHorizontalBarsSpec,
   normalizeLineOverlayAxis,
+  normalizeScatterPoint,
+  normalizeScatterSeries,
+  normalizeScatterSpec,
   normalizeSparseValuesArray,
   normalizeStackedTimelineBarsSpec,
   normalizeVarianceBridgeSpec,
   normalizeVarianceBridgeStep,
+  normalizeXyBandSpan,
+  normalizeXyChartMark,
 } from "../src/validate-chart.js";
 import {
   assertFiniteDocumentSpec,
@@ -2403,6 +2411,281 @@ describe("C07 Scenario 11 (validate): lineOverlay WalkContext f64 boundary and n
           "marks[2]",
         ),
       "marks[2].endSeriesIndex",
+    );
+  });
+});
+
+describe("C08 Scenario 12 (normalizers): scatter, bubble & XY mark f64 finiteness, cycles, sparse arrays & tag guards", () => {
+  it("walks scatter and bubble f64 fields (> f32::MAX, -0 -> 0), keeps f32 fields bounded, preserves unknown keys, and rejects invalid inputs with exact astPath", () => {
+    const scatterDoc = baseDoc({
+      type: "box",
+      child: {
+        type: "chart",
+        spec: {
+          type: "scatter",
+          series: [
+            {
+              name: "A",
+              points: [
+                { x: -1e100, y: -0, label: "P1" },
+                { x: 1e308, y: 2e100 },
+              ],
+              shape: "square",
+            },
+          ],
+          xLim: { min: -2e100, max: 1e308 },
+          yLim: { min: -0, max: 3e100 },
+          legendNcol: 2,
+          marks: [
+            { type: "referenceLine", axis: "x", value: -0 },
+            { type: "band", span: { type: "x", start: -1e100, end: 1e100 }, opacity: -0 },
+            { type: "band", span: { type: "y", start: -0, end: 2e100 } },
+            { type: "pointMarker", x: 1e100, y: -0 },
+            { type: "callout", x: -0, y: 1e100, text: "Note" },
+          ],
+        },
+      },
+    });
+    const normScatter = assertFiniteDocumentSpec(scatterDoc);
+    expect(JSON.parse(serializeDocumentSpec(scatterDoc))).toEqual(normScatter);
+    const scRoot = normScatter.pages[0]?.root;
+    if (
+      scRoot?.type === "box" &&
+      scRoot.child?.type === "chart" &&
+      scRoot.child.spec.type === "scatter"
+    ) {
+      expect(scRoot.child.spec.series[0]?.points[0]?.x).toBe(-1e100);
+      expect(Object.is(scRoot.child.spec.series[0]?.points[0]?.y, 0)).toBe(true);
+      expect(scRoot.child.spec.series[0]?.points[1]?.x).toBe(1e308);
+      expect(Object.is(scRoot.child.spec.yLim?.min, 0)).toBe(true);
+    } else {
+      expect.unreachable("expected scatter spec");
+    }
+
+    const bubbleDoc = baseDoc({
+      type: "chart",
+      spec: {
+        type: "bubble",
+        series: [{ name: "B", points: [{ x: -0, y: 1e100, size: 1e308 }] }],
+        sizeMax: 1.5e308,
+        fillOpacity: -0,
+        xLim: { min: -1e100, max: 1e100 },
+        yLim: { min: 0, max: 2e100 },
+        marks: [{ type: "referenceLine", axis: "y", value: 1e100 }],
+      },
+    });
+    const normBubble = assertFiniteDocumentSpec(bubbleDoc);
+    const bbRoot = normBubble.pages[0]?.root;
+    if (bbRoot?.type === "chart" && bbRoot.spec.type === "bubble") {
+      expect(Object.is(bbRoot.spec.series[0]?.points[0]?.x, 0)).toBe(true);
+      expect(bbRoot.spec.series[0]?.points[0]?.size).toBe(1e308);
+      expect(bbRoot.spec.sizeMax).toBe(1.5e308);
+      expect(Object.is(bbRoot.spec.fillOpacity, 0)).toBe(true);
+    } else {
+      expect.unreachable("expected bubble spec");
+    }
+
+    // Order-independent key walking (`series` and `marks` before `type`).
+    const reordered = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              series: [{ name: "B", points: [{ x: 1e100, y: 2e100, size: 3e100 }] }],
+              sizeMax: 4e100,
+              marks: [{ value: 1e100, axis: "x", type: "referenceLine" }],
+              type: "bubble",
+            },
+          },
+        },
+      ],
+    };
+    const reorderedJson: unknown = Reflect.apply(serializeDocumentSpec, undefined, [reordered]);
+    expect(typeof reorderedJson).toBe("string");
+    if (typeof reorderedJson === "string") {
+      expect(reorderedJson).toContain("3e+100");
+      expect(reorderedJson).toContain("4e+100");
+    }
+
+    // f32-checked fields reject 1e39 with exact astPath.
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "bubble",
+              series: [{ name: "B", points: [{ x: 1, y: 2, size: 3 }] }],
+              fillOpacity: 1e39,
+            },
+          }),
+        ),
+      "pages[0].root.spec.fillOpacity",
+    );
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "scatter",
+              series: [{ name: "A", points: [{ x: 1, y: 2 }] }],
+              marks: [{ type: "band", span: { type: "x", start: 0, end: 1 }, opacity: 1e39 }],
+            },
+          }),
+        ),
+      "pages[0].root.spec.marks[0].opacity",
+    );
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "scatter",
+              series: [{ name: "A", points: [{ x: 1, y: 2 }] }],
+              legendNcol: 1e39,
+            },
+          }),
+        ),
+      "pages[0].root.spec.legendNcol",
+    );
+    // Scatter points do not treat unknown `size` as f64.
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(serializeDocumentSpec, undefined, [
+          {
+            ...baseDoc(),
+            pages: [
+              {
+                type: "page",
+                root: {
+                  type: "chart",
+                  spec: {
+                    type: "scatter",
+                    series: [{ name: "A", points: [{ x: 1e100, y: 2, size: 1e39 }] }],
+                  },
+                },
+              },
+            ],
+          },
+        ]),
+      "pages[0].root.spec.series[0].points[0].size",
+    );
+
+    // Unknown own keys pass through serializeDocumentSpec for Rust deny_unknown_fields.
+    const withUnknown = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "scatter",
+              series: [{ name: "A", points: [{ x: 1, y: 2, extraPt: 7 }], extraSeries: true }],
+              extraChart: "keep",
+            },
+          },
+        },
+      ],
+    };
+    const unknownJson: unknown = Reflect.apply(serializeDocumentSpec, undefined, [withUnknown]);
+    expect(typeof unknownJson).toBe("string");
+    if (typeof unknownJson === "string") {
+      expect(unknownJson).toContain('"extraPt":7');
+      expect(unknownJson).toContain('"extraSeries":true');
+      expect(unknownJson).toContain('"extraChart":"keep"');
+    }
+
+    // Focused normalizers: tags, categorical mark rejection, sparse holes, null/undefined, cycles, empty marks omission.
+    expect(normalizeScatterPoint({ x: -0, y: 1e100 }, "p")).toEqual({ x: 0, y: 1e100 });
+    expect(normalizeBubblePoint({ x: -0, y: 1, size: 1e100 }, "p")).toEqual({
+      x: 0,
+      y: 1,
+      size: 1e100,
+    });
+    expect(normalizeScatterSeries({ name: "S", points: [{ x: 1, y: 2 }] }, "s")).toEqual({
+      name: "S",
+      points: [{ x: 1, y: 2 }],
+    });
+    expect(normalizeBubbleSeries({ name: "B", points: [{ x: 1, y: 2, size: 3 }] }, "s")).toEqual({
+      name: "B",
+      points: [{ x: 1, y: 2, size: 3 }],
+    });
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeXyBandSpan, undefined, [
+          { type: "category", startIndex: 0, endIndex: 1 },
+          "span",
+        ]),
+      "span.type",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeXyBandSpan, undefined, [
+          { type: "value", start: 0, end: 1 },
+          "span",
+        ]),
+      "span.type",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeXyChartMark, undefined, [
+          {
+            type: "growthArrow",
+            startIndex: 0,
+            endIndex: 1,
+            startValue: 1,
+            endValue: 2,
+            label: "x",
+          },
+          "marks[0]",
+        ]),
+      "marks[0].type",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeXyChartMark, undefined, [
+          { type: "lineOverlay", values: [1], axis: { type: "primary" } },
+          "marks[1]",
+        ]),
+      "marks[1].type",
+    );
+    expectInvalidValueAt(
+      () => Reflect.apply(normalizeChartSpec, undefined, [{ type: "unknownChart" }, "spec"]),
+      "spec.type",
+    );
+
+    const sparseSeries: unknown[] = [];
+    sparseSeries[1] = { name: "S", points: [{ x: 1, y: 2 }] };
+    expectInvalidValueAt(
+      () => Reflect.apply(normalizeScatterSpec, undefined, [{ series: sparseSeries }, "spec"]),
+      "spec.series[0]",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeBubbleSpec, undefined, [
+          { series: [{ name: "B", points: [null] }] },
+          "spec",
+        ]),
+      "spec.series[0].points[0]",
+    );
+
+    const emptyMarks = normalizeChartSpec(
+      { type: "bubble", series: [{ name: "B", points: [{ x: 1, y: 2, size: 3 }] }], marks: [] },
+      "spec",
+    );
+    expect(Object.hasOwn(emptyMarks, "marks")).toBe(false);
+
+    const cyclic: { type: "bubble"; series: unknown[] } = { type: "bubble", series: [] };
+    cyclic.series.push(cyclic);
+    expectInvalidValueAt(
+      () => Reflect.apply(normalizeChartSpec, undefined, [cyclic, "spec"]),
+      "spec.series[0]",
     );
   });
 });

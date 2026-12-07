@@ -550,6 +550,131 @@ export interface FootballFieldSpec {
   readonly marks?: readonly ChartMarkSpec[];
 }
 
+export type XyAxis = "x" | "y";
+
+export interface XBandSpanSpec {
+  readonly type: "x";
+  readonly start: number;
+  readonly end: number;
+}
+
+export interface YBandSpanSpec {
+  readonly type: "y";
+  readonly start: number;
+  readonly end: number;
+}
+
+export type XyBandSpanSpec = XBandSpanSpec | YBandSpanSpec;
+
+export interface XyReferenceLineMarkSpec {
+  readonly type: "referenceLine";
+  readonly axis: XyAxis;
+  readonly value: number;
+  readonly label?: string;
+  readonly labelPlacement?: MarkLabelPlacement;
+  readonly color?: string;
+  readonly lineStyle?: StrokeStyle;
+}
+
+export interface XyBandMarkSpec {
+  readonly type: "band";
+  readonly span: XyBandSpanSpec;
+  readonly label?: string;
+  readonly labelPlacement?: MarkLabelPlacement;
+  readonly color?: string;
+  readonly opacity?: number;
+  readonly edgeStyle?: StrokeStyle;
+}
+
+export interface XyPointMarkerMarkSpec {
+  readonly type: "pointMarker";
+  readonly x: number;
+  readonly y: number;
+  readonly shape?: ChartMarkerShape;
+  readonly label?: string;
+  readonly labelPlacement?: MarkLabelPlacement;
+  readonly color?: string;
+}
+
+export interface XyCalloutMarkSpec {
+  readonly type: "callout";
+  readonly x: number;
+  readonly y: number;
+  readonly text: string;
+  readonly color?: string;
+}
+
+export type XyChartMarkSpec =
+  | XyReferenceLineMarkSpec
+  | XyBandMarkSpec
+  | XyPointMarkerMarkSpec
+  | XyCalloutMarkSpec;
+
+export type BubbleSizeLegendLoc = "bottom" | "top" | "none";
+
+export interface ScatterPointSpec {
+  readonly x: number;
+  readonly y: number;
+  readonly label?: string;
+}
+
+export interface ScatterSeriesSpec {
+  readonly name: string;
+  readonly points: readonly ScatterPointSpec[];
+  readonly color?: string;
+  readonly shape?: ChartMarkerShape;
+}
+
+export interface ScatterSpec {
+  readonly type: "scatter";
+  readonly series: readonly ScatterSeriesSpec[];
+  readonly xAxisLabel?: string;
+  readonly yAxisLabel?: string;
+  readonly xValueFmt?: string;
+  readonly yValueFmt?: string;
+  readonly xLim?: AxisLimitsSpec;
+  readonly yLim?: AxisLimitsSpec;
+  readonly xDomainMode?: ValueDomainMode;
+  readonly yDomainMode?: ValueDomainMode;
+  readonly legendLoc?: ChartLegendLoc;
+  readonly legendNcol?: number;
+  readonly marks?: readonly XyChartMarkSpec[];
+}
+
+export interface BubblePointSpec {
+  readonly x: number;
+  readonly y: number;
+  readonly size: number;
+  readonly label?: string;
+}
+
+export interface BubbleSeriesSpec {
+  readonly name: string;
+  readonly points: readonly BubblePointSpec[];
+  readonly color?: string;
+}
+
+export interface BubbleSpec {
+  readonly type: "bubble";
+  readonly series: readonly BubbleSeriesSpec[];
+  readonly xAxisLabel?: string;
+  readonly yAxisLabel?: string;
+  readonly xValueFmt?: string;
+  readonly yValueFmt?: string;
+  readonly xLim?: AxisLimitsSpec;
+  readonly yLim?: AxisLimitsSpec;
+  readonly xDomainMode?: ValueDomainMode;
+  readonly yDomainMode?: ValueDomainMode;
+  readonly sizeLabel?: string;
+  readonly sizeFmt?: string;
+  readonly sizeMax?: number;
+  readonly sizeLegendLoc?: BubbleSizeLegendLoc;
+  readonly fillOpacity?: number;
+  readonly legendLoc?: ChartLegendLoc;
+  readonly legendNcol?: number;
+  readonly marks?: readonly XyChartMarkSpec[];
+}
+
 export type ChartSpec =
   | TimelineBarsSpec
   | StackedTimelineBarsSpec
@@ -558,7 +683,9 @@ export type ChartSpec =
   | VarianceBridgeSpec
   | HorizontalBarsSpec
   | GroupedHorizontalBarsSpec
-  | FootballFieldSpec;
+  | FootballFieldSpec
+  | ScatterSpec
+  | BubbleSpec;
 
 export interface ChartNodeSpec {
   readonly type: "chart";

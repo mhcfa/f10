@@ -11,6 +11,7 @@ mod multi_scenario_lines;
 mod stacked_timeline_bars;
 mod timeline_bars;
 mod variance_bridge;
+mod xy;
 
 use std::cell::RefCell;
 

@@ -179,7 +179,7 @@ pub(crate) enum ValidatedNode {
     List(ValidatedList),
     Table(ValidatedTable),
     Image(ValidatedImage),
-    Chart(ValidatedChart),
+    Chart(Box<ValidatedChart>),
     Rule(ValidatedRule),
 }
 

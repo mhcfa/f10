@@ -5,6 +5,8 @@ import {
   box,
   bridgeDelta,
   bridgeTotal,
+  bubble,
+  bubbleSeries,
   callout,
   categoryBand,
   chart,
@@ -20,11 +22,19 @@ import {
   multiScenarioLines,
   pointMarker,
   referenceLine,
+  scatter,
+  scatterSeries,
   stackedTimelineBars,
   text,
   timelineBars,
   valueBand,
   varianceBridge,
+  xBand,
+  xReferenceLine,
+  xyCallout,
+  xyPointMarker,
+  yBand,
+  yReferenceLine,
 } from "../src/index.js";
 import type {
   BandMarkSpec,
@@ -35,6 +45,12 @@ import type {
   BoxSpec,
   BoxWrapperOptions,
   BridgeStepKind,
+  BubbleOptions,
+  BubblePointSpec,
+  BubbleSeriesOptions,
+  BubbleSeriesSpec,
+  BubbleSizeLegendLoc,
+  BubbleSpec,
   CategoryBandSpanSpec,
   ChartBoxOptions,
   ChartLeafOptions,
@@ -68,6 +84,11 @@ import type {
   PrimaryLineOverlayAxisSpec,
   ReferenceLineMarkSpec,
   ReferenceLineOptions,
+  ScatterOptions,
+  ScatterPointSpec,
+  ScatterSeriesOptions,
+  ScatterSeriesSpec,
+  ScatterSpec,
   SecondaryLineOverlayAxisInput,
   SecondaryLineOverlayAxisSpec,
   StackedTimelineBarsOptions,
@@ -77,6 +98,17 @@ import type {
   VarianceBridgeOptions,
   VarianceBridgeSpec,
   VarianceBridgeStepSpec,
+  XBandSpanSpec,
+  XyAxis,
+  XyBandMarkSpec,
+  XyBandSpanSpec,
+  XyCalloutMarkSpec,
+  XyCalloutOptions,
+  XyChartMarkSpec,
+  XyPointMarkerMarkSpec,
+  XyPointMarkerOptions,
+  XyReferenceLineMarkSpec,
+  YBandSpanSpec,
 } from "../src/index.js";
 import { assertNoUndefinedOwnProperties, expectF10Error } from "./helpers/assertions.js";
 
@@ -1767,5 +1799,299 @@ describe("C07 Scenario 11 (builders): lineOverlay builder", () => {
     expectTypeOf<SecondaryLineOverlayAxisSpec>().toMatchTypeOf<LineOverlayAxisSpec>();
     expectTypeOf<SecondaryLineOverlayAxisInput>().toMatchTypeOf<LineOverlayAxisInput>();
     expectTypeOf(lineOverlay).parameter(0).toEqualTypeOf<LineOverlayOptions>();
+  });
+});
+
+describe("C08 Scenario 12 (builders): scatter, bubble, series & XY overlay mark builders", () => {
+  it("constructs canonical scatter, bubble, series & XY marks in exact Rust DTO key order with -0 -> 0, f64 values, tuple limits, Maybe compaction, and strict rejections", () => {
+    const rawScatterPts: ScatterPointSpec[] = [
+      { x: -0, y: 1e100, label: "Origin" },
+      { x: -2e100, y: -0 },
+    ];
+    const ss0 = scatterSeries("Growth", rawScatterPts, { color: "accent", shape: "diamond" });
+    const ss1 = scatterSeries("Value", [{ x: 10, y: 20 }]);
+    rawScatterPts.push({ x: 999, y: 999 });
+    expect(ss0.points).toHaveLength(2);
+    assertNoUndefinedOwnProperties(ss0);
+    assertNoUndefinedOwnProperties(ss1);
+    expect(Object.keys(ss0)).toEqual(["name", "points", "color", "shape"]);
+    expect(Object.keys(ss1)).toEqual(["name", "points"]);
+    expect(Object.keys(ss0.points[0] ?? {})).toEqual(["x", "y", "label"]);
+    expect(Object.keys(ss0.points[1] ?? {})).toEqual(["x", "y"]);
+    expect(Object.is(ss0.points[0]?.x, 0)).toBe(true);
+    expect(Object.is(ss0.points[1]?.y, 0)).toBe(true);
+
+    const xrl = xReferenceLine(-0, {
+      label: "Zero X",
+      labelPlacement: "inline",
+      color: "ink",
+      lineStyle: "dashed",
+    });
+    const yrl = yReferenceLine(1.5e100, { label: "Target Y", labelPlacement: "legend" });
+    const xb = xBand(-1e308, 1e308, {
+      label: "Band X",
+      labelPlacement: "inline",
+      color: "accent",
+      opacity: -0,
+      edgeStyle: "dotted",
+    });
+    const yb = yBand(-0, 50);
+    const pm = xyPointMarker({
+      x: -0,
+      y: 1e100,
+      shape: "plus",
+      label: "Peer",
+      labelPlacement: "legend",
+      color: "#112233",
+    });
+    const co = xyCallout({ x: 1e100, y: -0, text: "Leader", color: "accent" });
+
+    for (const mark of [xrl, yrl, xb, yb, pm, co]) {
+      assertNoUndefinedOwnProperties(mark);
+    }
+    expect(Object.keys(xrl)).toEqual([
+      "type",
+      "axis",
+      "value",
+      "label",
+      "labelPlacement",
+      "color",
+      "lineStyle",
+    ]);
+    expect(Object.keys(yrl)).toEqual(["type", "axis", "value", "label", "labelPlacement"]);
+    expect(xrl.axis).toBe("x");
+    expect(yrl.axis).toBe("y");
+    expect(Object.is(xrl.value, 0)).toBe(true);
+    expect(Object.keys(xb)).toEqual([
+      "type",
+      "span",
+      "label",
+      "labelPlacement",
+      "color",
+      "opacity",
+      "edgeStyle",
+    ]);
+    expect(Object.keys(xb.span)).toEqual(["type", "start", "end"]);
+    expect(xb.span.type).toBe("x");
+    expect(Object.is(xb.opacity, 0)).toBe(true);
+    expect(Object.keys(yb)).toEqual(["type", "span"]);
+    expect(yb.span.type).toBe("y");
+    expect(Object.is(yb.span.start, 0)).toBe(true);
+    expect(Object.keys(pm)).toEqual([
+      "type",
+      "x",
+      "y",
+      "shape",
+      "label",
+      "labelPlacement",
+      "color",
+    ]);
+    expect(Object.is(pm.x, 0)).toBe(true);
+    expect(Object.keys(co)).toEqual(["type", "x", "y", "text", "color"]);
+    expect(Object.is(co.y, 0)).toBe(true);
+
+    // Out-of-order scatter options yield canonical Rust DTO key order.
+    const sc = scatter({
+      marks: [false, xrl, null, yrl, undefined, xb, yb, pm, co],
+      legendNcol: 3,
+      legendLoc: "top",
+      yDomainMode: "zeroAnchored",
+      xDomainMode: "autoFit",
+      yLim: [-0, 2e100],
+      xLim: [-3e100, -0],
+      yValueFmt: "{:.1%}",
+      xValueFmt: "{:.0f}x",
+      yAxisLabel: "EBITDA Margin",
+      xAxisLabel: "EV / Sales",
+      series: [false, ss0, null, undefined, ss1],
+    });
+    assertNoUndefinedOwnProperties(sc);
+    expect(Object.keys(sc)).toEqual([
+      "type",
+      "series",
+      "xAxisLabel",
+      "yAxisLabel",
+      "xValueFmt",
+      "yValueFmt",
+      "xLim",
+      "yLim",
+      "xDomainMode",
+      "yDomainMode",
+      "legendLoc",
+      "legendNcol",
+      "marks",
+    ]);
+    expect(sc.xLim).toEqual({ min: -3e100, max: 0 });
+    expect(sc.yLim).toEqual({ min: 0, max: 2e100 });
+    expect(Object.is(sc.xLim?.max, 0)).toBe(true);
+    expect(Object.is(sc.yLim?.min, 0)).toBe(true);
+    expect(sc.series).toEqual([ss0, ss1]);
+    expect(sc.marks).toEqual([xrl, yrl, xb, yb, pm, co]);
+
+    // Bubble series & out-of-order bubble options yield canonical Rust DTO key order.
+    const rawBubblePts: BubblePointSpec[] = [
+      { x: -0, y: 20, size: 1e100, label: "Mega" },
+      { x: 12, y: -0, size: 25 },
+    ];
+    const bs0 = bubbleSeries("Core", rawBubblePts, { color: "accent" });
+    const bs1 = bubbleSeries("Other", [{ x: 4, y: 8, size: 10 }]);
+    rawBubblePts.pop();
+    expect(bs0.points).toHaveLength(2);
+    assertNoUndefinedOwnProperties(bs0);
+    assertNoUndefinedOwnProperties(bs1);
+    expect(Object.keys(bs0)).toEqual(["name", "points", "color"]);
+    expect(Object.keys(bs1)).toEqual(["name", "points"]);
+    expect(Object.keys(bs0.points[0] ?? {})).toEqual(["x", "y", "size", "label"]);
+    expect(Object.keys(bs0.points[1] ?? {})).toEqual(["x", "y", "size"]);
+
+    const bb = bubble({
+      marks: [undefined, yrl, false],
+      legendNcol: 2,
+      legendLoc: "bottom",
+      fillOpacity: -0,
+      sizeLegendLoc: "top",
+      sizeMax: 2e100,
+      sizeFmt: "${:,.0f}M",
+      sizeLabel: "Revenue",
+      yDomainMode: "autoFit",
+      xDomainMode: "zeroAnchored",
+      yLim: [-10, 100],
+      xLim: [-0, 50],
+      yValueFmt: "{:.0f}%",
+      xValueFmt: "{:.1f}%",
+      yAxisLabel: "ROIC",
+      xAxisLabel: "CAGR",
+      series: [bs0, null, false, bs1, undefined],
+    });
+    assertNoUndefinedOwnProperties(bb);
+    expect(Object.keys(bb)).toEqual([
+      "type",
+      "series",
+      "xAxisLabel",
+      "yAxisLabel",
+      "xValueFmt",
+      "yValueFmt",
+      "xLim",
+      "yLim",
+      "xDomainMode",
+      "yDomainMode",
+      "sizeLabel",
+      "sizeFmt",
+      "sizeMax",
+      "sizeLegendLoc",
+      "fillOpacity",
+      "legendLoc",
+      "legendNcol",
+      "marks",
+    ]);
+    expect(Object.is(bb.fillOpacity, 0)).toBe(true);
+    expect(bb.sizeMax).toBe(2e100);
+    expect(bb.xLim).toEqual({ min: 0, max: 50 });
+    expect(Object.is(bb.xLim?.min, 0)).toBe(true);
+
+    // Empty / all-falsy marks omitted.
+    expect(Object.hasOwn(scatter({ series: [ss1], marks: [] }), "marks")).toBe(false);
+    expect(Object.hasOwn(bubble({ series: [bs1], marks: [false, null, undefined] }), "marks")).toBe(
+      false,
+    );
+
+    // Eager error astPaths.
+    expect(expectF10Error(() => xReferenceLine(Number.NaN), "INVALID_VALUE").astPath).toBe("value");
+    expect(
+      expectF10Error(() => yReferenceLine(Number.POSITIVE_INFINITY), "INVALID_VALUE").astPath,
+    ).toBe("value");
+    expect(expectF10Error(() => xBand(Number.NaN, 10), "INVALID_VALUE").astPath).toBe("span.start");
+    expect(expectF10Error(() => yBand(0, Number.NEGATIVE_INFINITY), "INVALID_VALUE").astPath).toBe(
+      "span.end",
+    );
+    expect(expectF10Error(() => xBand(0, 10, { opacity: 1e39 }), "INVALID_VALUE").astPath).toBe(
+      "opacity",
+    );
+    expect(
+      expectF10Error(() => xyPointMarker({ x: Number.NaN, y: 1 }), "INVALID_VALUE").astPath,
+    ).toBe("x");
+    expect(
+      expectF10Error(
+        () => xyCallout({ x: 1, y: Number.POSITIVE_INFINITY, text: "A" }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("y");
+    expect(
+      expectF10Error(() => scatter({ series: [ss1], xLim: [0, Number.NaN] }), "INVALID_VALUE")
+        .astPath,
+    ).toBe("xLim.max");
+    expect(
+      expectF10Error(
+        () => bubble({ series: [bs1], yLim: [Number.NEGATIVE_INFINITY, 10] }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("yLim.min");
+    expect(
+      expectF10Error(() => bubble({ series: [bs1], sizeMax: Number.NaN }), "INVALID_VALUE").astPath,
+    ).toBe("sizeMax");
+    expect(
+      expectF10Error(() => bubble({ series: [bs1], fillOpacity: 1e39 }), "INVALID_VALUE").astPath,
+    ).toBe("fillOpacity");
+    expect(
+      expectF10Error(() => scatter({ series: [ss1], legendNcol: 1e39 }), "INVALID_VALUE").astPath,
+    ).toBe("legendNcol");
+
+    const sparsePts: ScatterPointSpec[] = [];
+    sparsePts[1] = { x: 1, y: 2 };
+    expect(expectF10Error(() => scatterSeries("S", sparsePts), "INVALID_VALUE").astPath).toBe(
+      "points[0]",
+    );
+
+    const sparseBubblePts: BubblePointSpec[] = [];
+    sparseBubblePts[0] = { x: 1, y: 2, size: 3 };
+    sparseBubblePts[2] = { x: 4, y: 5, size: 6 };
+    expect(expectF10Error(() => bubbleSeries("B", sparseBubblePts), "INVALID_VALUE").astPath).toBe(
+      "points[1]",
+    );
+
+    expect(
+      expectF10Error(
+        () => Reflect.apply(chart, undefined, [{ type: "scatter", series: [ss1], xLim: [0, 10] }]),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("spec.xLim");
+    expect(
+      expectF10Error(
+        () => Reflect.apply(chart, undefined, [{ type: "bubble", series: [bs1], yLim: [0, 10] }]),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("spec.yLim");
+
+    const cyclicScatter: { series: unknown[] } = { series: [] };
+    cyclicScatter.series.push(cyclicScatter);
+    expect(
+      expectF10Error(() => Reflect.apply(scatter, undefined, [cyclicScatter]), "INVALID_VALUE")
+        .astPath,
+    ).toBe("series[0]");
+
+    expect(chart(sc, { label: "sc" })).toEqual({ type: "chart", spec: sc, label: "sc" });
+    expect(chart(bb, { label: "bb" })).toEqual({ type: "chart", spec: bb, label: "bb" });
+
+    // Type-level parity checks.
+    expectTypeOf(ss0).toEqualTypeOf<ScatterSeriesSpec>();
+    expectTypeOf(bs0).toEqualTypeOf<BubbleSeriesSpec>();
+    expectTypeOf(sc).toEqualTypeOf<ScatterSpec>();
+    expectTypeOf(bb).toEqualTypeOf<BubbleSpec>();
+    expectTypeOf<ScatterSpec>().toMatchTypeOf<ChartSpec>();
+    expectTypeOf<BubbleSpec>().toMatchTypeOf<ChartSpec>();
+    expectTypeOf<XyAxis>().toEqualTypeOf<"x" | "y">();
+    expectTypeOf<BubbleSizeLegendLoc>().toEqualTypeOf<"bottom" | "top" | "none">();
+    expectTypeOf<XBandSpanSpec>().toMatchTypeOf<XyBandSpanSpec>();
+    expectTypeOf<YBandSpanSpec>().toMatchTypeOf<XyBandSpanSpec>();
+    expectTypeOf<XyReferenceLineMarkSpec>().toMatchTypeOf<XyChartMarkSpec>();
+    expectTypeOf<XyBandMarkSpec>().toMatchTypeOf<XyChartMarkSpec>();
+    expectTypeOf<XyPointMarkerMarkSpec>().toMatchTypeOf<XyChartMarkSpec>();
+    expectTypeOf<XyCalloutMarkSpec>().toMatchTypeOf<XyChartMarkSpec>();
+    expectTypeOf(scatter).parameter(0).toEqualTypeOf<ScatterOptions>();
+    expectTypeOf(bubble).parameter(0).toEqualTypeOf<BubbleOptions>();
+    expectTypeOf(scatterSeries).parameter(2).toEqualTypeOf<ScatterSeriesOptions | undefined>();
+    expectTypeOf(bubbleSeries).parameter(2).toEqualTypeOf<BubbleSeriesOptions | undefined>();
+    expectTypeOf(xyPointMarker).parameter(0).toEqualTypeOf<XyPointMarkerOptions>();
+    expectTypeOf(xyCallout).parameter(0).toEqualTypeOf<XyCalloutOptions>();
   });
 });

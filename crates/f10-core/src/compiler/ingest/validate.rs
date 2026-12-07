@@ -316,7 +316,7 @@ impl<'a> IngestBuilder<'a> {
                 (
                     label,
                     parent_theme.id.clone(),
-                    ValidatedNode::Chart(validated_chart),
+                    ValidatedNode::Chart(Box::new(validated_chart)),
                 )
             }
             NodeSpec::Rule(rule_spec) => {

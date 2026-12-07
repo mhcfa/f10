@@ -12,6 +12,8 @@ import {
   box,
   bridgeDelta,
   bridgeTotal,
+  bubble,
+  bubbleSeries,
   callout,
   categoryBand,
   chart,
@@ -35,6 +37,8 @@ import {
   pageSize,
   pointMarker,
   referenceLine,
+  scatter,
+  scatterSeries,
   stack,
   stackedTimelineBars,
   text,
@@ -42,6 +46,12 @@ import {
   timelineBars,
   valueBand,
   varianceBridge,
+  xBand,
+  xReferenceLine,
+  xyCallout,
+  xyPointMarker,
+  yBand,
+  yReferenceLine,
 } from "../src/index.js";
 import type { ChartThemeSpec, ErrorCode, ThemeSpec } from "../src/index.js";
 import { compile, initNode, withFallbackFonts } from "../src/node/index.js";
@@ -2542,5 +2552,251 @@ describe("C07 Scenario 11: lineOverlay WASM E2E, secondary right axis, determini
       "INVALID_CHART",
       "pages[0].root.spec.marks[0].endSeriesIndex",
     );
+  });
+});
+
+describe("C08 Scenario 12 (WASM E2E): scatter & bubble compile, layout audit, determinism & strict errors", () => {
+  it("compiles scatter and bubble across light and dark themes with XY marks, tuple limits, hollow opacity, size legends, and f64 > f32::MAX deterministically", () => {
+    const light = makeLightTheme();
+    using cjkFonts = FontSet.withBundledLatin();
+    cjkFonts.register(cjkFontBytes);
+    const lightCjk = appendFallbackFonts(light, { sans: [DEFAULT_SYNTHETIC_CJK_FAMILY] });
+    const darkCjk = extendTheme(lightCjk, {
+      colors: {
+        canvas: "#0f172a",
+        ink: "#f8fafc",
+        accent: "#38bdf8",
+      },
+      chart: {
+        series: ["#38bdf8", "#34d399", "#fbbf24"],
+        labelColor: "ink",
+        markerHaloColor: "canvas",
+        calloutFill: "canvas",
+        legendCardFill: "#1e293b",
+      },
+    });
+
+    const doc = document({
+      metadata: { title: "C08 Scatter & Bubble WASM E2E" },
+      defaultPageSize: pageSize("16:9"),
+      themes: { light: lightCjk, dark: darkCjk },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "scatter-light", fill: "canvas" },
+          box(
+            { padding: 24 },
+            chart(
+              scatter({
+                series: [
+                  scatterSeries(
+                    "Core",
+                    [
+                      { x: -10, y: 12, label: "Alpha" },
+                      { x: -0, y: 28, label: "Beta" },
+                      { x: 25, y: 42 },
+                    ],
+                    { color: "accent", shape: "diamond" },
+                  ),
+                  false,
+                  null,
+                  scatterSeries("Peers", [
+                    { x: 5, y: -6 },
+                    { x: 18, y: 20, label: "中文" },
+                  ]),
+                ],
+                xAxisLabel: "Revenue Growth (%)",
+                yAxisLabel: "Operating Margin (%)",
+                xValueFmt: "{:.0f}%",
+                yValueFmt: "{:.0f}%",
+                xLim: [-20, 40],
+                yLim: [-20, 55],
+                marks: [
+                  undefined,
+                  xReferenceLine(10, { label: "Median X", lineStyle: "dashed" }),
+                  yReferenceLine(25, {
+                    label: "Target Y",
+                    labelPlacement: "legend",
+                    lineStyle: "dotted",
+                  }),
+                  xBand(15, 35, { label: "High Growth", labelPlacement: "legend", opacity: 0.12 }),
+                  yBand(30, 50, { edgeStyle: "dashed", opacity: 0.08 }),
+                  xyPointMarker({ x: 30, y: 46, shape: "plus", label: "Benchmark" }),
+                  xyCallout({ x: -10, y: 12, text: "Turnaround" }),
+                ],
+              }),
+              { label: "sc-main" },
+            ),
+          ),
+        ),
+        page(
+          { id: "bubble-dark", theme: "dark", fill: "canvas" },
+          box(
+            { padding: 24 },
+            chart(
+              bubble({
+                series: [
+                  bubbleSeries(
+                    "EMEA",
+                    [
+                      { x: 12, y: 24, size: 25, label: "E1" },
+                      { x: 68, y: 62, size: 100, label: "E2" },
+                    ],
+                    { color: "accent" },
+                  ),
+                  bubbleSeries("APAC", [{ x: 38, y: 45, size: 50 }]),
+                ],
+                xAxisLabel: "Growth",
+                yAxisLabel: "ROIC",
+                xLim: [0, 100],
+                yLim: [0, 100],
+                sizeLabel: "EV ($B)",
+                sizeFmt: "${:,.0f}B",
+                sizeMax: 120,
+                sizeLegendLoc: "top",
+                fillOpacity: 0,
+                marks: [yReferenceLine(50, { label: "Hurdle", lineStyle: "dashed" })],
+              }),
+              { label: "bb-dark" },
+            ),
+          ),
+        ),
+        page(
+          { id: "bubble-f64", fill: "canvas" },
+          box(
+            { padding: 24 },
+            chart(
+              bubble({
+                series: [
+                  bubbleSeries("Scale", [
+                    { x: 1e45, y: 2e45, size: 1e45 },
+                    { x: 3e45, y: 4e45, size: 4e45 },
+                  ]),
+                ],
+                xLim: [0, 5e45],
+                yLim: [0, 5e45],
+                sizeLegendLoc: "none",
+              }),
+              { label: "bb-huge" },
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using compiledA = compile(doc, { fonts: cjkFonts });
+    using compiledB = compile(doc, { fonts: cjkFonts });
+    expect(compiledA.diagnostics()).toEqual([]);
+    expect(compiledA.summary().canEmitPdf).toBe(true);
+
+    const md = compiledA.toMarkdown("layout");
+    expect(md).toContain("(`sc-main`)");
+    expect(md).toContain("(`bb-dark`)");
+    expect(md).toContain("(`bb-huge`)");
+    expect(md.match(/\| scatter \| plotBox:/g)?.length).toBe(1);
+    expect(md.match(/\| bubble \| plotBox:/g)?.length).toBe(2);
+
+    const pdfA = compiledA.emitPdf();
+    const pdfB = compiledB.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(pdfA), Buffer.from(pdfB))).toBe(0);
+
+    const dbgA = compiledA.emitDebugPdf();
+    const dbgB = compiledB.emitDebugPdf();
+    expect(pdfHeaderOf(dbgA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(dbgA), Buffer.from(dbgB))).toBe(0);
+  });
+
+  it("rejects unknown keys, categorical marks in XY charts, and surfaces Pass 1 astPaths via WASM", () => {
+    const light = makeLightTheme();
+
+    const unknownFieldDoc = {
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "scatter",
+              series: [{ name: "S", points: [{ x: 1, y: 2 }] }],
+              showValues: true,
+            },
+          },
+        },
+      ],
+    };
+    expectF10Error(() => Reflect.apply(compile, undefined, [unknownFieldDoc]), "INVALID_JSON");
+
+    const categoricalMarkDoc = {
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "bubble",
+              series: [{ name: "B", points: [{ x: 1, y: 2, size: 10 }] }],
+              marks: [
+                {
+                  type: "growthArrow",
+                  startIndex: 0,
+                  endIndex: 1,
+                  startValue: 1,
+                  endValue: 2,
+                  label: "+1",
+                },
+              ],
+            },
+          },
+        },
+      ],
+    };
+    expectF10Error(() => Reflect.apply(compile, undefined, [categoricalMarkDoc]), "INVALID_JSON");
+
+    const nonPositiveSize = document({
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [page({}, chart(bubble({ series: [bubbleSeries("B", [{ x: 1, y: 2, size: 0 }])] })))],
+    });
+    expectF10Error(
+      () => compile(nonPositiveSize),
+      "INVALID_CHART",
+      "pages[0].root.spec.series[0].points[0].size",
+    );
+
+    const smallSizeMax = document({
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          {},
+          chart(bubble({ series: [bubbleSeries("B", [{ x: 1, y: 2, size: 50 }])], sizeMax: 40 })),
+        ),
+      ],
+    });
+    expectF10Error(() => compile(smallSizeMax), "INVALID_CHART", "pages[0].root.spec.sizeMax");
+
+    const badOpacity = document({
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          {},
+          chart(
+            bubble({ series: [bubbleSeries("B", [{ x: 1, y: 2, size: 10 }])], fillOpacity: 1.5 }),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(() => compile(badOpacity), "INVALID_VALUE", "pages[0].root.spec.fillOpacity");
   });
 });

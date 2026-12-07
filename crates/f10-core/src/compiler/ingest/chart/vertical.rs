@@ -185,19 +185,20 @@ pub(super) fn validate_stacked_timeline_bars(
         &format!("{spec_path}.axisLabel"),
     )?;
 
-    let value_fmt = validate_optional_value_fmt(spec.value_fmt.as_deref(), spec_path, |parsed| {
-        for (c_idx, &total) in stacked.net_totals.iter().enumerate() {
-            if let Err(err) = parsed.format(total) {
-                return Err(F10Error::InvalidChart {
-                    ast_path: series_path.clone(),
-                    reason: format!(
-                        "column {c_idx} net total cannot be formatted with `valueFmt`: {err}"
-                    ),
-                });
+    let value_fmt =
+        validate_optional_value_fmt(spec.value_fmt.as_deref(), "valueFmt", spec_path, |parsed| {
+            for (c_idx, &total) in stacked.net_totals.iter().enumerate() {
+                if let Err(err) = parsed.format(total) {
+                    return Err(F10Error::InvalidChart {
+                        ast_path: series_path.clone(),
+                        reason: format!(
+                            "column {c_idx} net total cannot be formatted with `valueFmt`: {err}"
+                        ),
+                    });
+                }
             }
-        }
-        Ok(())
-    })?;
+            Ok(())
+        })?;
 
     let marks = validate_chart_marks(
         &spec.marks,
@@ -387,18 +388,19 @@ pub(super) fn validate_multi_scenario_lines(
         &format!("{spec_path}.axisLabel"),
     )?;
 
-    let value_fmt = validate_optional_value_fmt(spec.value_fmt.as_deref(), spec_path, |parsed| {
-        for (s_idx, s) in validated_series.iter().enumerate() {
-            for (v_idx, opt_val) in s.values.iter().enumerate() {
-                if let Some(val) = opt_val {
-                    check_formatted_value(parsed.format(*val), || {
-                        format!("{series_path}[{s_idx}].values[{v_idx}]")
-                    })?;
+    let value_fmt =
+        validate_optional_value_fmt(spec.value_fmt.as_deref(), "valueFmt", spec_path, |parsed| {
+            for (s_idx, s) in validated_series.iter().enumerate() {
+                for (v_idx, opt_val) in s.values.iter().enumerate() {
+                    if let Some(val) = opt_val {
+                        check_formatted_value(parsed.format(*val), "valueFmt", || {
+                            format!("{series_path}[{s_idx}].values[{v_idx}]")
+                        })?;
+                    }
                 }
             }
-        }
-        Ok(())
-    })?;
+            Ok(())
+        })?;
 
     let marks = validate_chart_marks(
         &spec.marks,
@@ -538,16 +540,17 @@ pub(super) fn validate_variance_bridge(
         &format!("{spec_path}.axisLabel"),
     )?;
 
-    let value_fmt = validate_optional_value_fmt(spec.value_fmt.as_deref(), spec_path, |parsed| {
-        for (idx, step) in validated_steps.iter().enumerate() {
-            let res = match step.kind {
-                BridgeStepKind::Total => parsed.format(step.value),
-                BridgeStepKind::Delta => parsed.format_signed_delta(step.value),
-            };
-            check_formatted_value(res, || format!("{steps_path}[{idx}].value"))?;
-        }
-        Ok(())
-    })?;
+    let value_fmt =
+        validate_optional_value_fmt(spec.value_fmt.as_deref(), "valueFmt", spec_path, |parsed| {
+            for (idx, step) in validated_steps.iter().enumerate() {
+                let res = match step.kind {
+                    BridgeStepKind::Total => parsed.format(step.value),
+                    BridgeStepKind::Delta => parsed.format_signed_delta(step.value),
+                };
+                check_formatted_value(res, "valueFmt", || format!("{steps_path}[{idx}].value"))?;
+            }
+            Ok(())
+        })?;
 
     let marks = validate_chart_marks(
         &spec.marks,

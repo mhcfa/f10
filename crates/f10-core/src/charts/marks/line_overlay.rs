@@ -6,7 +6,7 @@ use std::f64::consts::FRAC_1_SQRT_2;
 use crate::charts::bars::VerticalLabelPlacement;
 use crate::charts::cartesian::{CartesianPlotContext, ChartOrientation, SecondaryValueAxisSpec};
 use crate::charts::marks::common::{
-    InlineLabelColor, InlineLabelRequest, MarkRenderEnv, mark_label_gap_pt,
+    InlineLabelColor, InlineLabelRequest, MarkRenderEnv, PlotCanvas, mark_label_gap_pt,
     place_scored_inline_label,
 };
 use crate::charts::marks::geom::{Aabb, SeriesObstacles, segment_interior_overlap_length};
@@ -774,8 +774,8 @@ pub(super) fn render_line_overlays(
             let ax = f64::from(category_center(ctx, cat_idx)?.get());
             let ay = f64::from(scale.map(val)?.get());
             place_scored_inline_label(
-                ctx,
-                env,
+                &mut PlotCanvas::from_cartesian(ctx),
+                env.as_canvas_env(),
                 InlineLabelRequest {
                     text: &formatted,
                     color: InlineLabelColor::SurfaceContrastGated(style.color),
