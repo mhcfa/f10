@@ -2409,7 +2409,7 @@ const architecturePage = c.page(
             ),
             text(
               "monoSmall",
-              "纯矢量 SVG 中文标签封闭绑定至 FontSet 注册的 Noto Sans CJK SC 静态子集字体（零系统字体发现）。",
+              "纯矢量 SVG 中文标签封闭绑定至 FontSet 注册的 Noto Sans CJK SC 可变子集字体（零系统字体发现）。",
             ),
           ]),
         ),

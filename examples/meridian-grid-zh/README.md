@@ -1,6 +1,6 @@
 # 子午电网系统 (`f10` 自包含中文示例集)
 
-虚构发行人（`NYSE: MGS` / 子午电网系统股份有限公司）的三份简体中文交付物，共享 `data.ts` 单一数据源、本地 `assets/` 图文素材以及 `fonts/` 静态子集化中文字体（SIL OFL 1.1），零系统字体依赖即可复现编译。
+虚构发行人（`NYSE: MGS` / 子午电网系统股份有限公司）的三份简体中文交付物，共享 `data.ts` 单一数据源、本地 `assets/` 图文素材以及 `fonts/` 可变子集化中文字体（SIL OFL 1.1），零系统字体依赖即可复现编译。
 
 ## 交付物清单
 
@@ -12,13 +12,13 @@
 
 ## 字体来源与子集化
 
-`fonts/` 包含 7 个单区域简体中文静态 `.otf` 子集（提取自系统 `noto-fonts-cjk` 20240730，许可证见 `fonts/OFL-NotoCJK.txt`）：
+`fonts/` 包含 3 个单区域简体中文可变 `.ttf` 子集（源自上游 `notofonts/noto-cjk` `f8d157532fbf` `Variable/TTF`，许可证见 `fonts/OFL-NotoCJK.txt`）：
 
-- `NotoSansCJKsc-{Regular,Medium,Bold}.otf` — `Noto Sans CJK SC` (`400`, `500`, `700`)
-- `NotoSansMonoCJKsc-{Regular,Bold}.otf` — `Noto Sans Mono CJK SC` (`400`, `700`)
-- `NotoSerifCJKsc-{Regular,Bold}.otf` — `Noto Serif CJK SC` (`400`, `700`)
+- `NotoSansCJKsc-VF.ttf` — `Noto Sans CJK SC`（`wght` `100..=900`，默认 `400`）
+- `NotoSansMonoCJKsc-VF.ttf` — `Noto Sans Mono CJK SC`（`wght` `400..=700`，默认 `400`）
+- `NotoSerifCJKsc-VF.ttf` — `Noto Serif CJK SC`（`wght` `200..=900`，默认 `400`）
 
-仅保留示例 `.ts` / `.svg` 中出现的全部 Unicode 码位与基础可打印 ASCII (`U+0020–U+007E`)；若修改中文文案并出现 `MISSING_GLYPH`，请使用 `pyftsubset` 针对新增字符重新生成对应 `.otf` 子集。
+仅保留示例 `.ts` / `.svg` 中出现的全部 Unicode 码位、基础可打印 ASCII (`U+0020–U+007E`) 与常用标点（`U+00A0`、`‘’“”…`）；其中 `NotoSansCJKsc-VF.ttf` 与 `NotoSerifCJKsc-VF.ttf` 在子集化后通过 `fontTools.varLib.instancer` 将 `wght` 默认轴原点重设为 `400`（`updateFontNames=True`），使未显式指定 `font-weight` 的 SVG `<text>` 在 `usvg` 下按常规字重渲染。若修改中文文案并出现 `MISSING_GLYPH`，请使用 `fontTools` 重新生成对应 `.ttf` 子集。
 
 ## 命令
 

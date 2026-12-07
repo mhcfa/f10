@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { afterAll, describe, expect, it } from "vitest";
@@ -251,6 +251,44 @@ describe("examples/meridian-grid E2E showcase", () => {
 });
 
 describe("examples/meridian-grid-zh E2E showcase", () => {
+  it("registers the 3 subsetted Noto CJK SC variable TTF faces with default wght=400", () => {
+    const fontFiles = listFontDirFiles(EXAMPLE_ZH_FONTS_DIR, REPO_ROOT);
+    expect(fontFiles.map((filePath) => basename(filePath))).toStrictEqual([
+      "NotoSansCJKsc-VF.ttf",
+      "NotoSansMonoCJKsc-VF.ttf",
+      "NotoSerifCJKsc-VF.ttf",
+    ]);
+
+    using fonts = loadFonts(fontFiles, { baseDir: REPO_ROOT, bundledLatin: false });
+    expect(
+      fonts.faces().map((face) => ({
+        family: face.family,
+        weight: face.weight,
+        slant: face.slant,
+        axes: face.axes,
+      })),
+    ).toStrictEqual([
+      {
+        family: "Noto Sans CJK SC",
+        weight: 400,
+        slant: "normal",
+        axes: [{ tag: "wght", min: 100, default: 400, max: 900 }],
+      },
+      {
+        family: "Noto Sans Mono CJK SC",
+        weight: 400,
+        slant: "normal",
+        axes: [{ tag: "wght", min: 400, default: 400, max: 700 }],
+      },
+      {
+        family: "Noto Serif CJK SC",
+        weight: 400,
+        slant: "normal",
+        axes: [{ tag: "wght", min: 200, default: 400, max: 900 }],
+      },
+    ]);
+  });
+
   it("checks deck-16x9.ts, brief-4x5.ts, and raw-f10 tearsheet-letter.ts cleanly via --font-dir", () => {
     const tearsheetSrc = readFileSync(resolve(EXAMPLE_ZH_DIR, "tearsheet-letter.ts"), "utf8");
     expect(tearsheetSrc).not.toContain("f10/presets/");
@@ -285,7 +323,14 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
 
       if (entry.file === "tearsheet-letter.ts") {
         const { descriptors, cidFonts } = extractPdfFontNames(bytesA);
-        for (const expectedFamily of ["Newsreader", "InstrumentSans", "JetBrainsMono"]) {
+        for (const expectedFamily of [
+          "Newsreader",
+          "InstrumentSans",
+          "JetBrainsMono",
+          "NotoSansCJK",
+          "NotoSerifCJK",
+          "NotoSansMonoCJK",
+        ]) {
           expect(descriptors.some((name) => name.includes(expectedFamily))).toBe(true);
           expect(cidFonts.some((name) => name.includes(expectedFamily))).toBe(true);
         }
@@ -302,18 +347,23 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
         EXAMPLE_ZH_FONTS_DIR,
       );
       const { descriptors, cidFonts } = extractPdfFontNames(pdfBytes);
-      expect(
-        descriptors.some((name) => name.includes("JetBrainsMono")),
-        `zh/${fileName}: expected FontDescriptor for JetBrainsMono, got ${JSON.stringify(descriptors)}`,
-      ).toBe(true);
-      expect(
-        cidFonts.some((name) => name.includes("JetBrainsMono")),
-        `zh/${fileName}: expected CIDFontType2 BaseFont for JetBrainsMono, got ${JSON.stringify(cidFonts)}`,
-      ).toBe(true);
-      expect(
-        descriptors.some((name) => name.includes("NotoSansCJK")),
-        `zh/${fileName}: expected FontDescriptor for NotoSansCJK, got ${JSON.stringify(descriptors)}`,
-      ).toBe(true);
+      for (const expectedFamily of ["JetBrainsMono", "NotoSansCJK"]) {
+        expect(
+          descriptors.some((name) => name.includes(expectedFamily)),
+          `zh/${fileName}: expected FontDescriptor for ${expectedFamily}, got ${JSON.stringify(descriptors)}`,
+        ).toBe(true);
+        expect(
+          cidFonts.some((name) => name.includes(expectedFamily)),
+          `zh/${fileName}: expected CIDFontType2 BaseFont for ${expectedFamily}, got ${JSON.stringify(cidFonts)}`,
+        ).toBe(true);
+      }
+      if (fileName === "grid-architecture.svg") {
+        const notoSansSubsets = new Set(descriptors.filter((name) => name.includes("NotoSansCJK")));
+        expect(
+          notoSansSubsets.size,
+          `zh/${fileName}: expected distinct regular and bold variable instances, got ${JSON.stringify([...notoSansSubsets])}`,
+        ).toBeGreaterThanOrEqual(2);
+      }
     }
   }, 30_000);
 });
