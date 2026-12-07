@@ -2,7 +2,8 @@ import { resolve } from "node:path";
 
 import type { DebugPdfOptions, DocumentSummary, MarkdownOptions } from "../../audit.js";
 import { isF10Error } from "../../errors.js";
-import { loadFonts } from "../fonts.js";
+import type { FontSet } from "../../runtime.js";
+import { listFontDirFiles, loadFonts } from "../fonts.js";
 import { compile } from "../index.js";
 import { writePdfBytesToFile } from "../pdf.js";
 import { findPackageRoot, formatHelp, parseCliArgs, readPackageVersion } from "./args.js";
@@ -11,6 +12,7 @@ import type {
   CheckCommand,
   CheckCommandOutput,
   CheckFormat,
+  CliFontSource,
   GuideCommand,
   RenderCommand,
 } from "./args.js";
@@ -213,12 +215,35 @@ function buildDebugPdfOptions(
   };
 }
 
+function loadCliFonts(
+  sources: readonly CliFontSource[],
+  bundledFonts: boolean,
+  cwd: string,
+): FontSet {
+  const paths: string[] = [];
+  for (const source of sources) {
+    switch (source.kind) {
+      case "file":
+        paths.push(source.path);
+        break;
+      case "dir":
+        paths.push(...listFontDirFiles(source.path, cwd));
+        break;
+      default: {
+        const unreachable: never = source;
+        throw new Error(`unexpected font source: ${String(unreachable)}`);
+      }
+    }
+  }
+  return loadFonts(paths, { bundledLatin: bundledFonts, baseDir: cwd });
+}
+
 async function runCheck(cmd: CheckCommand, io: CliIo): Promise<number> {
   const loaded = await loadDocumentInput(cmd.input, cmd.baseDir, io);
   let output: string;
   let hasErrors: boolean;
 
-  const fonts = loadFonts(cmd.fonts, { bundledLatin: cmd.bundledFonts, baseDir: io.cwd });
+  const fonts = loadCliFonts(cmd.fontSources, cmd.bundledFonts, io.cwd);
   try {
     const compiled = compile(loaded.document, { fonts, baseDir: loaded.baseDir });
     try {
@@ -254,7 +279,7 @@ async function runRender(cmd: RenderCommand, io: CliIo): Promise<number> {
   let pdfBytes: Uint8Array;
   let summary: DocumentSummary;
 
-  const fonts = loadFonts(cmd.fonts, { bundledLatin: cmd.bundledFonts, baseDir: io.cwd });
+  const fonts = loadCliFonts(cmd.fontSources, cmd.bundledFonts, io.cwd);
   try {
     const compiled = compile(loaded.document, { fonts, baseDir: loaded.baseDir });
     try {

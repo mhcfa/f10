@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { extname, join, resolve } from "node:path";
 
 import type { FontFaceInfo } from "../audit.js";
 import { F10Error } from "../errors.js";
@@ -21,6 +21,12 @@ export interface LoadFontsOptions {
 
 export type FallbackFontPaths = Readonly<Record<string, string | readonly string[]>>;
 
+const FONT_FILE_EXTENSIONS: ReadonlySet<string> = new Set([".ttf", ".otf", ".ttc", ".otc"]);
+
+function compareCodeUnits(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 function resolveFontFilePath(filePath: string, baseDir?: string): string {
   if (typeof filePath !== "string") {
     throw new F10Error("INVALID_VALUE", "font file path must be a string");
@@ -29,6 +35,86 @@ function resolveFontFilePath(filePath: string, baseDir?: string): string {
     throw new F10Error("INVALID_FONT", "font file path must not be empty or whitespace-only");
   }
   return resolve(baseDir ?? process.cwd(), filePath);
+}
+
+/**
+ * Lists top-level `.ttf`, `.otf`, `.ttc`, and `.otc` regular files (following symlinks, ignoring
+ * non-font files and subdirectories) inside `dirPath` in deterministic UTF-16 code-unit order.
+ */
+export function listFontDirFiles(dirPath: string, baseDir?: string): readonly string[] {
+  if (typeof dirPath !== "string") {
+    throw new F10Error("INVALID_VALUE", "font directory path must be a string");
+  }
+  if (dirPath.trim().length === 0) {
+    throw new F10Error("INVALID_FONT", "font directory path must not be empty or whitespace-only");
+  }
+  const resolvedDir = resolve(baseDir ?? process.cwd(), dirPath);
+
+  let dirStats: ReturnType<typeof statSync>;
+  try {
+    dirStats = statSync(resolvedDir);
+  } catch (err: unknown) {
+    throw new F10Error(
+      "INVALID_FONT",
+      `failed to read font directory "${dirPath}" (resolved: "${resolvedDir}")`,
+      { cause: err },
+    );
+  }
+  if (!dirStats.isDirectory()) {
+    throw new F10Error(
+      "INVALID_FONT",
+      `font directory path "${dirPath}" (resolved: "${resolvedDir}") is not a directory`,
+    );
+  }
+
+  let entries: string[];
+  try {
+    entries = readdirSync(resolvedDir);
+  } catch (err: unknown) {
+    throw new F10Error(
+      "INVALID_FONT",
+      `failed to read font directory "${dirPath}" (resolved: "${resolvedDir}")`,
+      { cause: err },
+    );
+  }
+  entries.sort(compareCodeUnits);
+
+  const fontPaths: string[] = [];
+  for (const name of entries) {
+    if (!FONT_FILE_EXTENSIONS.has(extname(name).toLowerCase())) {
+      continue;
+    }
+    const displayPath = join(dirPath, name);
+    const resolvedEntry = join(resolvedDir, name);
+    let entryStats: ReturnType<typeof statSync>;
+    try {
+      entryStats = statSync(resolvedEntry);
+    } catch (err: unknown) {
+      throw new F10Error(
+        "INVALID_FONT",
+        `failed to read font file "${displayPath}" (resolved: "${resolvedEntry}")`,
+        { cause: err },
+      );
+    }
+    if (entryStats.isDirectory()) {
+      continue;
+    }
+    if (!entryStats.isFile()) {
+      throw new F10Error(
+        "INVALID_FONT",
+        `font file "${displayPath}" (resolved: "${resolvedEntry}") is not a regular file`,
+      );
+    }
+    fontPaths.push(displayPath);
+  }
+
+  if (fontPaths.length === 0) {
+    throw new F10Error(
+      "INVALID_FONT",
+      `font directory "${dirPath}" (resolved: "${resolvedDir}") contains no font files (.ttf, .otf, .ttc, .otc)`,
+    );
+  }
+  return fontPaths;
 }
 
 function readFontFileBytes(filePath: string, resolvedPath: string): Uint8Array {

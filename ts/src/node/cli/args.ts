@@ -24,11 +24,15 @@ export type CheckCommandOutput =
   | { readonly format: "summary" }
   | { readonly format: "json" };
 
+export type CliFontSource =
+  | { readonly kind: "file"; readonly path: string }
+  | { readonly kind: "dir"; readonly path: string };
+
 export interface CheckCommand {
   readonly kind: "check";
   readonly input: string;
   readonly output: CheckCommandOutput;
-  readonly fonts: readonly string[];
+  readonly fontSources: readonly CliFontSource[];
   readonly bundledFonts: boolean;
   readonly baseDir?: string;
 }
@@ -46,7 +50,7 @@ export interface RenderCommand {
   readonly input: string;
   readonly output: string;
   readonly mode: RenderCommandMode;
-  readonly fonts: readonly string[];
+  readonly fontSources: readonly CliFontSource[];
   readonly bundledFonts: boolean;
   readonly baseDir?: string;
 }
@@ -109,6 +113,7 @@ Options:
   -p, --page <selector>                Filter page (repeatable; layout only; 1-based number, Page.id, or #<id>)
       --wrappers <collapsed|expanded>  Wrapper box display (layout only; default: collapsed)
       --font <path>                    Register extra font file (repeatable; resolved from cwd)
+      --font-dir <dir>                 Register .ttf/.otf/.ttc/.otc files in dir (repeatable; non-recursive; resolved from cwd)
       --no-bundled-fonts               Disable preloaded bundled Latin fonts
       --base-dir <dir>                 Base directory for BuiltDocument assetFile paths
   -h, --help                           Show check help
@@ -126,6 +131,7 @@ Options:
   -p, --page <selector>                Filter page (repeatable; --debug only)
       --wrappers <collapsed|expanded>  Wrapper box display (--debug only; default: collapsed)
       --font <path>                    Register extra font file (repeatable; resolved from cwd)
+      --font-dir <dir>                 Register .ttf/.otf/.ttc/.otc files in dir (repeatable; non-recursive; resolved from cwd)
       --no-bundled-fonts               Disable preloaded bundled Latin fonts
       --base-dir <dir>                 Base directory for BuiltDocument assetFile paths
   -h, --help                           Show render help
@@ -311,6 +317,26 @@ function wrapParseArgsError(err: unknown): never {
   throw new CliUsageError(describeError(err), { cause: err });
 }
 
+type ParseArgsToken =
+  | { readonly kind: "option"; readonly name: string; readonly value?: string }
+  | { readonly kind: "positional" }
+  | { readonly kind: "option-terminator" };
+
+function extractFontSources(tokens: readonly ParseArgsToken[]): CliFontSource[] {
+  const sources: CliFontSource[] = [];
+  for (const token of tokens) {
+    if (token.kind !== "option" || token.value === undefined) {
+      continue;
+    }
+    if (token.name === "font") {
+      sources.push({ kind: "file", path: token.value });
+    } else if (token.name === "font-dir") {
+      sources.push({ kind: "dir", path: token.value });
+    }
+  }
+  return sources;
+}
+
 function runCheckParseArgs(args: readonly string[]) {
   try {
     return parseArgs({
@@ -320,12 +346,14 @@ function runCheckParseArgs(args: readonly string[]) {
         page: { type: "string", short: "p", multiple: true },
         wrappers: { type: "string" },
         font: { type: "string", multiple: true },
+        "font-dir": { type: "string", multiple: true },
         "no-bundled-fonts": { type: "boolean" },
         "base-dir": { type: "string" },
         help: { type: "boolean", short: "h" },
       },
       allowPositionals: true,
       strict: true,
+      tokens: true,
     });
   } catch (err: unknown) {
     return wrapParseArgsError(err);
@@ -365,7 +393,7 @@ function parseCheckArgs(args: readonly string[]): ParsedCliCommand {
     output = { format };
   }
 
-  const fonts = parsed.values.font ?? [];
+  const fontSources = extractFontSources(parsed.tokens);
   const bundledFonts = parsed.values["no-bundled-fonts"] !== true;
   const baseDir = validateOptionalBaseDir(parsed.values["base-dir"]);
 
@@ -373,7 +401,7 @@ function parseCheckArgs(args: readonly string[]): ParsedCliCommand {
     kind: "check",
     input,
     output,
-    fonts,
+    fontSources,
     bundledFonts,
     ...(baseDir !== undefined ? { baseDir } : {}),
   };
@@ -389,12 +417,14 @@ function runRenderParseArgs(args: readonly string[]) {
         page: { type: "string", short: "p", multiple: true },
         wrappers: { type: "string" },
         font: { type: "string", multiple: true },
+        "font-dir": { type: "string", multiple: true },
         "no-bundled-fonts": { type: "boolean" },
         "base-dir": { type: "string" },
         help: { type: "boolean", short: "h" },
       },
       allowPositionals: true,
       strict: true,
+      tokens: true,
     });
   } catch (err: unknown) {
     return wrapParseArgsError(err);
@@ -440,7 +470,7 @@ function parseRenderArgs(args: readonly string[]): ParsedCliCommand {
     mode = { kind: "strict" };
   }
 
-  const fonts = parsed.values.font ?? [];
+  const fontSources = extractFontSources(parsed.tokens);
   const bundledFonts = parsed.values["no-bundled-fonts"] !== true;
   const baseDir = validateOptionalBaseDir(parsed.values["base-dir"]);
 
@@ -449,7 +479,7 @@ function parseRenderArgs(args: readonly string[]): ParsedCliCommand {
     input,
     output: rawOutput,
     mode,
-    fonts,
+    fontSources,
     bundledFonts,
     ...(baseDir !== undefined ? { baseDir } : {}),
   };

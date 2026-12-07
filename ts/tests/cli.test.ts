@@ -39,6 +39,7 @@ import {
 import type { DocumentInput, DocumentSpec, ThemeSpec } from "../src/index.js";
 import * as browserBarrel from "../src/index.js";
 import { rehydrateF10Error } from "../src/errors.js";
+import { listFontDirFiles } from "../src/node/fonts.js";
 import { compile, loadFonts } from "../src/node/index.js";
 import * as nodeBarrel from "../src/node/index.js";
 import {
@@ -563,8 +564,11 @@ describe("Unit: CLI argument parsing, page selectors, version, and formatters", 
         "b.ttf",
         "--no-bundled-fonts",
         "--base-dir",
+        "--font-dir",
+        "fonts-a",
         "assets",
       ]),
+        "--font-dir=fonts-b",
     ).toEqual({
       kind: "check",
       input: "-",
@@ -573,7 +577,12 @@ describe("Unit: CLI argument parsing, page selectors, version, and formatters", 
         pages: [1, "2"],
         wrappers: "expanded",
       },
-      fonts: ["a.ttf", "b.ttf"],
+      fontSources: [
+        { kind: "file", path: "a.ttf" },
+        { kind: "dir", path: "fonts-a" },
+        { kind: "file", path: "b.ttf" },
+        { kind: "dir", path: "fonts-b" },
+      ],
       bundledFonts: false,
       baseDir: "assets",
     });
@@ -582,7 +591,7 @@ describe("Unit: CLI argument parsing, page selectors, version, and formatters", 
       kind: "check",
       input: "doc.json",
       output: { format: "summary" },
-      fonts: [],
+      fontSources: [{ kind: "dir", path: "custom-fonts" }],
       bundledFonts: true,
     });
 
@@ -590,7 +599,7 @@ describe("Unit: CLI argument parsing, page selectors, version, and formatters", 
       kind: "check",
       input: "doc.json",
       output: { format: "json" },
-      fonts: [],
+      fontSources: [],
       bundledFonts: true,
     });
 
@@ -599,16 +608,28 @@ describe("Unit: CLI argument parsing, page selectors, version, and formatters", 
       input: "doc.json",
       output: "out.pdf",
       mode: { kind: "strict" },
-      fonts: [],
+      fontSources: [],
       bundledFonts: true,
     });
 
-    expect(parseCliArgs(["render", "doc.json", "-o", "-", "--debug", "-p", "cover"])).toEqual({
+    expect(
+      parseCliArgs([
+        "render",
+        "doc.json",
+        "-o",
+        "-",
+        "--debug",
+        "-p",
+        "cover",
+        "--font-dir",
+        "custom-fonts",
+      ]),
+    ).toEqual({
       kind: "render",
       input: "doc.json",
       output: "-",
       mode: { kind: "debug", pages: ["cover"] },
-      fonts: [],
+      fontSources: [],
       bundledFonts: true,
     });
 
@@ -1259,6 +1280,156 @@ describe("Scenario 6: Host font flags (--font, --no-bundled-fonts)", () => {
 
 describe("Scenario 7: Strict render writes deterministic PDFs and refuses hard diagnostics without touching disk", () => {
   it("emits bit-for-bit identical %PDF-1.7 files and pure binary stdout on -o -", async () => {
+
+  it("loads top-level font files deterministically via repeatable --font-dir on check and render", async () => {
+    const dirA = mkdtempSync(join(fixtureDir, "font-dir-a-"));
+    const dirB = mkdtempSync(join(fixtureDir, "font-dir-b-"));
+    const dirARel = relative(fixtureDir, dirA);
+    const dirBRel = relative(fixtureDir, dirB);
+
+    // Include uppercase extension, non-font license file, font-extension subdirectory, and nested font file (ignored).
+    copyFileSync(
+      join(FONTS_DIR, "InstrumentSans-Regular.ttf"),
+      join(dirA, "InstrumentSans-Regular.TTF"),
+    );
+    symlinkSync(join(FONTS_DIR, "InstrumentSans-Bold.ttf"), join(dirA, "InstrumentSans-Bold.ttf"));
+    writeFileSync(join(dirA, "OFL.txt"), "license text\n", "utf8");
+    symlinkSync(join(dirA, "does-not-exist.txt"), join(dirA, "broken-readme.txt"));
+    mkdirSync(join(dirA, "ignored-dir.ttf"));
+    mkdirSync(join(dirA, "nested"));
+    copyFileSync(
+      join(FONTS_DIR, "IBMPlexMono-Regular.ttf"),
+      join(dirA, "nested", "IBMPlexMono-Regular.ttf"),
+    );
+
+    // Non-recursive: IBMPlexMono in nested/ must NOT be loaded when only dirA is supplied.
+    const withoutMono = await captureCli([
+      "check",
+      "clean.json",
+      "--no-bundled-fonts",
+      "--font-dir",
+      dirARel,
+    ]);
+    expect(withoutMono.exitCode).toBe(2);
+    expect(withoutMono.stderr).toContain("error[UNKNOWN_FONT_FAMILY]");
+
+    // Deterministic UTF-16 code-unit sort order ("Z.otf" precedes "a.ttf", unlike localeCompare).
+    const sortDir = mkdtempSync(join(fixtureDir, "font-dir-sort-"));
+    writeFileSync(join(sortDir, "a.ttf"), "");
+    writeFileSync(join(sortDir, "Z.otf"), "");
+    writeFileSync(join(sortDir, "m.TTC"), "");
+    writeFileSync(join(sortDir, "b.otc"), "");
+    writeFileSync(join(sortDir, "ignore.woff2"), "");
+    expect(listFontDirFiles(relative(fixtureDir, sortDir), fixtureDir)).toEqual([
+      join(relative(fixtureDir, sortDir), "Z.otf"),
+      join(relative(fixtureDir, sortDir), "a.ttf"),
+      join(relative(fixtureDir, sortDir), "b.otc"),
+      join(relative(fixtureDir, sortDir), "m.TTC"),
+    ]);
+
+    // Put mono in dirB; verify --font-dir resolves relative to io.cwd even with nested input + --base-dir.
+    copyFileSync(join(FONTS_DIR, "IBMPlexMono-Regular.ttf"), join(dirB, "IBMPlexMono-Regular.ttf"));
+    const nestedInputRel = join(relative(fixtureDir, nestedDir), "override-base.ts");
+    const sharedBaseRel = relative(fixtureDir, sharedAssetsDir);
+    const dirFlags = [
+      "--no-bundled-fonts",
+      "--font-dir",
+      dirARel,
+      "--font-dir",
+      dirBRel,
+      "--base-dir",
+      sharedBaseRel,
+    ];
+
+    const checkRes = await captureCli(["check", nestedInputRel, ...dirFlags]);
+    expect(checkRes.exitCode, checkRes.stderr).toBe(0);
+    expect(checkRes.stderr).toBe("");
+    expect(checkRes.stdout).toContain("Emit PDF: ok");
+
+    const renderDir = await captureCli(["render", nestedInputRel, "-o", "-", ...dirFlags]);
+    expect(renderDir.exitCode, renderDir.stderr).toBe(0);
+    expect(pdfHeaderOf(renderDir.stdoutBytes)).toBe(PDF_HEADER);
+
+    // Byte-for-byte parity with explicit sorted --font arguments.
+    const renderExplicit = await captureCli([
+      "render",
+      nestedInputRel,
+      "-o",
+      "-",
+      "--no-bundled-fonts",
+      "--font",
+      join(dirARel, "InstrumentSans-Bold.ttf"),
+      "--font",
+      join(dirARel, "InstrumentSans-Regular.TTF"),
+      "--font",
+      join(dirBRel, "IBMPlexMono-Regular.ttf"),
+      "--base-dir",
+      sharedBaseRel,
+    ]);
+    expect(renderExplicit.exitCode, renderExplicit.stderr).toBe(0);
+    expect(Buffer.from(renderDir.stdoutBytes).equals(Buffer.from(renderExplicit.stdoutBytes))).toBe(
+      true,
+    );
+
+    // Interleaving --font-dir and --font works cleanly.
+    const mixed = await captureCli([
+      "check",
+      "clean.json",
+      "--no-bundled-fonts",
+      "--font-dir",
+      dirARel,
+      "--font",
+      join(dirBRel, "IBMPlexMono-Regular.ttf"),
+    ]);
+    expect(mixed.exitCode, mixed.stderr).toBe(0);
+
+    // Help text documents --font-dir on both check and render.
+    expect(formatHelp("check")).toContain("--font-dir <dir>");
+    expect(formatHelp("render")).toContain("--font-dir <dir>");
+  });
+
+  it("rejects blank, missing, non-directory, empty, broken-symlink, and corrupt --font-dir inputs with exit 2", async () => {
+    const emptyDir = mkdtempSync(join(fixtureDir, "font-dir-empty-"));
+    writeFileSync(join(emptyDir, "README.txt"), "no fonts here\n", "utf8");
+    mkdirSync(join(emptyDir, "sub"));
+    copyFileSync(
+      join(FONTS_DIR, "InstrumentSans-Regular.ttf"),
+      join(emptyDir, "sub", "InstrumentSans-Regular.ttf"),
+    );
+
+    const brokenLinkDir = mkdtempSync(join(fixtureDir, "font-dir-broken-"));
+    symlinkSync(join(brokenLinkDir, "missing.otf"), join(brokenLinkDir, "broken.otf"));
+
+    const corruptDir = mkdtempSync(join(fixtureDir, "font-dir-corrupt-"));
+    copyFileSync(
+      join(FONTS_DIR, "InstrumentSans-Regular.ttf"),
+      join(corruptDir, "InstrumentSans-Regular.ttf"),
+    );
+    writeFileSync(join(corruptDir, "bad.ttf"), "not-a-font", "utf8");
+
+    const filePath = relative(fixtureDir, join(FONTS_DIR, "InstrumentSans-Regular.ttf"));
+
+    for (const badDir of [
+      "",
+      "   ",
+      "no-such-font-dir",
+      filePath,
+      relative(fixtureDir, emptyDir),
+      relative(fixtureDir, brokenLinkDir),
+      relative(fixtureDir, corruptDir),
+    ]) {
+      const res = await captureCli(["check", "clean.json", "--font-dir", badDir]);
+      expect(res.exitCode, `expected exit 2 for --font-dir ${JSON.stringify(badDir)}`).toBe(2);
+      expect(res.stdout).toBe("");
+      expect(res.stderr).toContain("error[INVALID_FONT]:");
+    }
+
+    // Missing value / unsupported subcommand fail CLI arg parsing with exit 2.
+    expect((await captureCli(["check", "clean.json", "--font-dir"])).exitCode).toBe(2);
+    expect(
+      (await captureCli(["guide", "--font-dir", relative(fixtureDir, emptyDir)])).exitCode,
+    ).toBe(2);
+  });
     const out1 = join(fixtureDir, "strict-1.pdf");
     const out2 = join(fixtureDir, "strict-2.pdf");
 

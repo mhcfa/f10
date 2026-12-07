@@ -34,8 +34,8 @@ Deterministic in-memory document compiler, WebAssembly layout engine, and TypeSc
 
 CLI (`f10` or `npx f10`; accepts `.json`, `-` stdin JSON, or `.js`/`.mjs`/`.cjs`/`.ts`/`.mts` default export / zero-arg factory):
 
-- `f10 check <input> [-f layout|summary|json] [-p <sel>...] [--wrappers collapsed|expanded] [--font <path>...] [--no-bundled-fonts] [--base-dir <dir>]` (`-p`/`--wrappers` require `-f layout`)
-- `f10 render <input> -o <path|-> [--debug [-p <sel>...] [--wrappers collapsed|expanded]] [--font <path>...] [--no-bundled-fonts] [--base-dir <dir>]` (auto-creates missing parent directories after PDF emission succeeds)
+- `f10 check <input> [-f layout|summary|json] [-p <sel>...] [--wrappers collapsed|expanded] [--font <path>...] [--font-dir <dir>...] [--no-bundled-fonts] [--base-dir <dir>]` (`-p`/`--wrappers` require `-f layout`)
+- `f10 render <input> -o <path|-> [--debug [-p <sel>...] [--wrappers collapsed|expanded]] [--font <path>...] [--font-dir <dir>...] [--no-bundled-fonts] [--base-dir <dir>]` (auto-creates missing parent directories after PDF emission succeeds)
 - `f10 guide [--list] [--all] [topic]` (`layout`, `charts`, `themes`, `diagnostics`, `consulting`, `all`)
 - `f10 agent init [--dest <dir>] [-f|--force]` (scaffolds `.agents/skills/f10-reporting`)
 - Exit codes: `0` help/version, `guide`, `agent init`, clean `check`, or `render` written (including `--debug` with errors), `1` Pass 3 hard diagnostics (`check` even with `-p`, or strict `render` `EMIT_BLOCKED`), `2` fail-fast / lifecycle / selector / usage / input / skill / I/O error.

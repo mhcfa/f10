@@ -100,7 +100,7 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
   - `emit_pdf()` — strict PDF 1.7 bytes; rejects documents with `Error`-severity diagnostics (`EMIT_BLOCKED`).
   - `emit_debug_pdf(options)` — permissive pasteboard X-ray PDF (`PageSelector` + `WrapperDisplay` parity with `to_markdown`) highlighting slack, bounds, overflows, collisions, missing glyphs, and chart plot boxes.
 - **CLI (`f10` -> `dist/node/bin.js`):** Zero-dependency Node CLI (`node:util` `parseArgs`) accepting `.json`, `-` (UTF-8 JSON stdin), and native Node ESM/CJS/TS modules exporting a `DocumentSpec`/`BuiltDocument` or zero-arg sync/async factory.
-  - `f10 check` — `--format layout|summary|json`, `-p`/`--page`, `--wrappers collapsed|expanded`, `--font <path>`, `--no-bundled-fonts`, `--base-dir <dir>`.
+  - `f10 check` — `--format layout|summary|json`, `-p`/`--page`, `--wrappers collapsed|expanded`, `--font <path>`, `--font-dir <dir>`, `--no-bundled-fonts`, `--base-dir <dir>`.
   - `f10 render -o <path|->` — buffers strict PDF fully in memory before creating missing parent directories and writing; `--debug` emits permissive X-ray PDF.
   - `f10 guide [--list] [--all] [topic]` — streams packaged `dist/skills/f10-reporting` docs (`layout`, `charts`, `themes`, `diagnostics`, `consulting`, `all`).
   - `f10 agent init [--dest <dir>] [-f|--force]` — scaffolds `dist/skills/f10-reporting` into `<dest>/.agents/skills/f10-reporting` with `realpathSync.native` nearest-ancestor self-copy protection and clean replace under `--force`.
