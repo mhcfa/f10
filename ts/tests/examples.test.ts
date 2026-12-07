@@ -11,6 +11,8 @@ import { DIAGNOSTIC_CODES } from "../src/index.js";
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const DIST_BIN_PATH = resolve(REPO_ROOT, "dist/node/bin.js");
 const EXAMPLE_DIR = resolve(REPO_ROOT, "examples/meridian-grid");
+const EXAMPLE_ZH_DIR = resolve(REPO_ROOT, "examples/meridian-grid-zh");
+const EXAMPLE_ZH_FONTS_DIR = resolve(EXAMPLE_ZH_DIR, "fonts");
 
 const tempDirs: string[] = [];
 
@@ -144,4 +146,31 @@ describe("examples/meridian-grid E2E showcase", () => {
     expect(debug.status, debug.stderr).toBe(0);
     expect(readFileSync(debugPath).subarray(0, 8).toString("ascii")).toBe("%PDF-1.7");
   });
+});
+
+describe("examples/meridian-grid-zh E2E showcase", () => {
+  it("checks deck-16x9.ts, brief-4x5.ts, and raw-f10 tearsheet-letter.ts cleanly via --font-dir", () => {
+    const tearsheetSrc = readFileSync(resolve(EXAMPLE_ZH_DIR, "tearsheet-letter.ts"), "utf8");
+    expect(tearsheetSrc).not.toContain("f10/presets/");
+
+    for (const entry of [
+      { file: "deck-16x9.ts", pages: 14 },
+      { file: "brief-4x5.ts", pages: 5 },
+      { file: "tearsheet-letter.ts", pages: 2 },
+    ]) {
+      const input = resolve(EXAMPLE_ZH_DIR, entry.file);
+      const check = runCli(["check", input, "--font-dir", EXAMPLE_ZH_FONTS_DIR, "-f", "json"]);
+      expect(check.status, `${entry.file}: ${check.stderr}`).toBe(0);
+
+      const parsed: unknown = JSON.parse(check.stdout);
+      expect(isRecord(parsed)).toBe(true);
+      if (!isRecord(parsed) || !isRecord(parsed.summary)) {
+        return;
+      }
+      expect(parsed.summary.pageCount).toBe(entry.pages);
+      expect(parsed.summary.errorCount).toBe(0);
+      expect(parsed.summary.warningCount).toBe(0);
+      expect(parsed.summary.canEmitPdf).toBe(true);
+    }
+  }, 30_000);
 });

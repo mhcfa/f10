@@ -168,7 +168,9 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 │   ├── skills/f10-reporting/       # Packaged TypeScript authoring skill + references
 │   └── tests/                      # Vitest suites
 ├── presets/consulting/             # `f10/presets/consulting` subpath preset, JSON themes, tests
-├── examples/meridian-grid/         # Showcase spreads (16:9 deck, 4:5 brief, Letter tearsheet, X-ray)
+├── examples/
+│   ├── meridian-grid/              # Showcase spreads (16:9 deck, 4:5 brief, Letter tearsheet, X-ray)
+│   └── meridian-grid-zh/           # Self-contained Simplified Chinese showcase with local CJK subsets
 └── docs/
     ├── architecture.md
     └── chart-roadmap.md
