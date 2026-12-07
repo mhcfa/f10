@@ -116,107 +116,155 @@ export const SEGMENTS = [
   },
 ] as const satisfies readonly SegmentRow[];
 
+export type ScheduleLineFormat = "currency" | "currencyTotal" | "percent" | "eps";
+
+export interface ScheduleLine {
+  readonly label: string;
+  readonly fy24: number;
+  readonly fy25: number;
+  readonly fy26e: number;
+  readonly fy27e: number;
+  readonly fy28e: number;
+  readonly format: ScheduleLineFormat;
+  readonly kind?: "section_total" | "subtotal" | "total";
+  readonly indent?: number;
+}
+
+export function formatScheduleCell(value: number, format: ScheduleLineFormat): string {
+  switch (format) {
+    case "currency": {
+      const formatted = Math.round(Math.abs(value)).toLocaleString("en-US");
+      return value < 0 ? `(${formatted})` : formatted;
+    }
+    case "currencyTotal": {
+      const formatted = Math.round(Math.abs(value)).toLocaleString("en-US");
+      return value < 0 ? `($${formatted})` : `$${formatted}`;
+    }
+    case "percent":
+      return `${value.toFixed(1)}%`;
+    case "eps": {
+      const formatted = Math.abs(value).toFixed(2);
+      return value < 0 ? `($${formatted})` : `$${formatted}`;
+    }
+    default: {
+      const exhaustive: never = format;
+      throw new Error(`unexpected ScheduleLineFormat: ${String(exhaustive)}`);
+    }
+  }
+}
+
 export const SCHEDULE_LINES = [
   {
     label: "Total Revenue ($M)",
-    fy24: "$636",
-    fy25: "$864",
-    fy26e: "$1,130",
-    fy27e: "$1,425",
-    fy28e: "$1,750",
-    kind: "section_total" as const,
+    fy24: 636,
+    fy25: 864,
+    fy26e: 1130,
+    fy27e: 1425,
+    fy28e: 1750,
+    format: "currencyTotal",
+    kind: "section_total",
   },
   {
     label: "Cost of Goods Sold",
-    fy24: "(432)",
-    fy25: "(558)",
-    fy26e: "(698)",
-    fy27e: "(849)",
-    fy28e: "(1,008)",
+    fy24: -432,
+    fy25: -558,
+    fy26e: -698,
+    fy27e: -849,
+    fy28e: -1008,
+    format: "currency",
     indent: 8,
   },
   {
     label: "Gross Profit",
-    fy24: "$204",
-    fy25: "$306",
-    fy26e: "$432",
-    fy27e: "$576",
-    fy28e: "$742",
-    kind: "subtotal" as const,
+    fy24: 204,
+    fy25: 306,
+    fy26e: 432,
+    fy27e: 576,
+    fy28e: 742,
+    format: "currencyTotal",
+    kind: "subtotal",
   },
   {
     label: "Gross Margin (%)",
-    fy24: "32.1%",
-    fy25: "35.4%",
-    fy26e: "38.2%",
-    fy27e: "40.4%",
-    fy28e: "42.4%",
+    fy24: 32.1,
+    fy25: 35.4,
+    fy26e: 38.2,
+    fy27e: 40.4,
+    fy28e: 42.4,
+    format: "percent",
     indent: 8,
   },
   {
     label: "R&D Engineering",
-    fy24: "(68)",
-    fy25: "(86)",
-    fy26e: "(112)",
-    fy27e: "(136)",
-    fy28e: "(164)",
+    fy24: -68,
+    fy25: -86,
+    fy26e: -112,
+    fy27e: -136,
+    fy28e: -164,
+    format: "currency",
     indent: 8,
   },
   {
     label: "SG&A & Field Ops",
-    fy24: "(62)",
-    fy25: "(78)",
-    fy26e: "(100)",
-    fy27e: "(126)",
-    fy28e: "(158)",
+    fy24: -62,
+    fy25: -78,
+    fy26e: -100,
+    fy27e: -126,
+    fy28e: -158,
+    format: "currency",
     indent: 8,
   },
   {
     label: "Adjusted EBITDA",
-    fy24: "$74",
-    fy25: "$142",
-    fy26e: "$220",
-    fy27e: "$314",
-    fy28e: "$420",
-    kind: "subtotal" as const,
+    fy24: 74,
+    fy25: 142,
+    fy26e: 220,
+    fy27e: 314,
+    fy28e: 420,
+    format: "currencyTotal",
+    kind: "subtotal",
   },
   {
     label: "EBITDA Margin (%)",
-    fy24: "11.6%",
-    fy25: "16.4%",
-    fy26e: "19.5%",
-    fy27e: "22.0%",
-    fy28e: "24.0%",
+    fy24: 11.6,
+    fy25: 16.4,
+    fy26e: 19.5,
+    fy27e: 22.0,
+    fy28e: 24.0,
+    format: "percent",
     indent: 8,
   },
   {
     label: "Capital Expenditures",
-    fy24: "(49)",
-    fy25: "(58)",
-    fy26e: "(69)",
-    fy27e: "(78)",
-    fy28e: "(84)",
+    fy24: -49,
+    fy25: -58,
+    fy26e: -69,
+    fy27e: -78,
+    fy28e: -84,
+    format: "currency",
     indent: 8,
   },
   {
     label: "Free Cash Flow",
-    fy24: "$18",
-    fy25: "$68",
-    fy26e: "$126",
-    fy27e: "$205",
-    fy28e: "$308",
-    kind: "subtotal" as const,
+    fy24: 18,
+    fy25: 68,
+    fy26e: 126,
+    fy27e: 205,
+    fy28e: 308,
+    format: "currencyTotal",
+    kind: "subtotal",
   },
   {
     label: "Non-GAAP EPS ($/sh)",
-    fy24: "$0.82",
-    fy25: "$1.94",
-    fy26e: "$3.15",
-    fy27e: "$4.62",
-    fy28e: "$6.38",
-    kind: "total" as const,
+    fy24: 0.82,
+    fy25: 1.94,
+    fy26e: 3.15,
+    fy27e: 4.62,
+    fy28e: 6.38,
+    format: "eps",
+    kind: "total",
   },
-] as const;
+] as const satisfies readonly ScheduleLine[];
 
 export const SCENARIOS = {
   categories: ["FY24", "Q2 25", "FY25", "Q2 26", "FY26E", "FY27E", "FY28E"],

@@ -155,6 +155,7 @@ export interface ConsultingGapsProfile {
   readonly brandRule: number;
   readonly footerCol: number;
   readonly tocCol: number;
+  readonly tocColumns: number;
   readonly exhibitHeader: number;
   readonly exhibitBody: number;
 }
@@ -277,6 +278,7 @@ const PROFILE_16X9: ConsultingFormatProfile = Object.freeze({
     brandRule: 7.5,
     footerCol: 12,
     tocCol: 10.5,
+    tocColumns: 18,
     exhibitHeader: 2,
     exhibitBody: 7.5,
   }),
@@ -366,6 +368,7 @@ const PROFILE_4X5: ConsultingFormatProfile = Object.freeze({
     brandRule: 7.5,
     footerCol: 12,
     tocCol: 10.5,
+    tocColumns: 18,
     exhibitHeader: 2.5,
     exhibitBody: 9,
   }),

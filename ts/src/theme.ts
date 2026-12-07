@@ -26,6 +26,7 @@ import {
 export type TextStyleInput = TextStyleSpec;
 
 export interface TextStylePatch {
+  readonly extends?: string;
   readonly fontRole?: string;
   readonly size?: number;
   readonly weight?: number;
@@ -74,6 +75,7 @@ export interface TableStyleInput {
 }
 
 export interface TableStylePatch {
+  readonly extends?: string;
   readonly cellPadding?: EdgesInput;
   readonly headerPadding?: EdgesInput | null;
   readonly valign?: TextAlign | null;
@@ -344,6 +346,14 @@ function mergeOptionalValue<T>(
   return baseValue;
 }
 
+function assertPlainStyleRecord(value: unknown, astPath: string): void {
+  if (!isPlainRecord(value)) {
+    throw new F10Error("INVALID_VALUE", `invalid value at \`${astPath}\`: expected object`, {
+      astPath,
+    });
+  }
+}
+
 function buildTextStyle(
   base: TextStyleSpec | undefined,
   patch: TextStylePatch,
@@ -351,6 +361,8 @@ function buildTextStyle(
   astPath: string,
   nullPolicy: NullFieldPolicy,
 ): TextStyleSpec {
+  assertPlainStyleRecord(patch, astPath);
+
   const fontRole = resolveRequiredField(base?.fontRole, patch.fontRole, "fontRole", astPath);
   const size = resolveRequiredField(base?.size, patch.size, "size", astPath);
   const weight = resolveRequiredField(base?.weight, patch.weight, "weight", astPath);
@@ -518,6 +530,8 @@ function buildTableStyle(
   astPath: string,
   nullPolicy: NullFieldPolicy,
 ): TableStyleSpec {
+  assertPlainStyleRecord(patch, astPath);
+
   const cellPaddingInput = resolveRequiredField<EdgesInput>(
     base?.cellPadding,
     patch.cellPadding,
@@ -1192,13 +1206,114 @@ export function theme(input: ThemeInput): ThemeSpec {
   return buildMutableTheme(input);
 }
 
+function applyStylePatches<TSpec extends object, TPatch extends { readonly extends?: string }>(
+  nextMap: Record<string, TSpec>,
+  patchMap: Readonly<Record<string, TPatch>>,
+  mapName: "textStyles" | "tableStyles",
+  kindLabel: "textStyle" | "tableStyle",
+  unknownCode: "UNKNOWN_TEXT_STYLE" | "UNKNOWN_TABLE_STYLE",
+  buildStyle: (
+    base: TSpec | undefined,
+    patch: TPatch,
+    styleKey: string,
+    astPath: string,
+    nullPolicy: NullFieldPolicy,
+  ) => TSpec,
+): void {
+  const patchKeys = Object.keys(patchMap);
+  const patchEntries = new Map<string, TPatch>();
+  for (const key of patchKeys) {
+    const entry = patchMap[key];
+    if (entry === undefined) continue;
+    patchEntries.set(key, entry);
+  }
+
+  const visiting = new Set<string>();
+  const resolved = new Map<string, TSpec>();
+
+  const resolve = (key: string): TSpec => {
+    const cached = resolved.get(key);
+    if (cached !== undefined) {
+      return cached;
+    }
+
+    const stylePatch = patchEntries.get(key);
+    const astPath = formatMapKey(mapName, key);
+    if (stylePatch === undefined) {
+      throw new F10Error(unknownCode, `unknown ${kindLabel} \`${key}\` at \`${astPath}\``, {
+        astPath,
+      });
+    }
+    assertPlainStyleRecord(stylePatch, astPath);
+
+    const rawExtends: unknown = Object.hasOwn(stylePatch, "extends")
+      ? Reflect.get(stylePatch, "extends")
+      : undefined;
+
+    let baseStyle: TSpec | undefined;
+    if (rawExtends !== undefined) {
+      const extendsPath = `${astPath}.extends`;
+      if (typeof rawExtends !== "string" || rawExtends.trim().length === 0) {
+        throw new F10Error(
+          "INVALID_VALUE",
+          `invalid value at \`${extendsPath}\`: expected non-empty string`,
+          { astPath: extendsPath },
+        );
+      }
+
+      if (rawExtends === key || visiting.has(rawExtends)) {
+        throw new F10Error(
+          "INVALID_VALUE",
+          `cyclic ${kindLabel} inheritance at \`${extendsPath}\`: \`${key}\` cannot extend \`${rawExtends}\``,
+          { astPath: extendsPath },
+        );
+      }
+
+      visiting.add(key);
+      try {
+        if (patchEntries.has(rawExtends)) {
+          baseStyle = resolve(rawExtends);
+        } else if (Object.hasOwn(nextMap, rawExtends)) {
+          baseStyle = nextMap[rawExtends];
+        } else {
+          throw new F10Error(
+            unknownCode,
+            `unknown ${kindLabel} \`${rawExtends}\` at \`${extendsPath}\``,
+            { astPath: extendsPath },
+          );
+        }
+      } finally {
+        visiting.delete(key);
+      }
+    } else {
+      baseStyle = Object.hasOwn(nextMap, key) ? nextMap[key] : undefined;
+    }
+
+    const built = buildStyle(baseStyle, stylePatch, key, astPath, "clear");
+    resolved.set(key, built);
+    return built;
+  };
+
+  for (const key of patchEntries.keys()) {
+    resolve(key);
+  }
+
+  for (const key of patchEntries.keys()) {
+    const built = resolved.get(key);
+    if (built !== undefined) {
+      defineDataProperty(nextMap, key, built);
+    }
+  }
+}
+
 /**
  * Immutably derives a new `ThemeSpec` by merging `patch` onto `base`.
  *
  * Existing `textStyles` / `tableStyles` entries merge shallowly and strip optional properties
- * patched to `null`; newly added entries must provide all required fields. `chart` deep-merges
- * onto an existing `base.chart`, clears when patched to `null`, or requires all fields when
- * adding `chart` to a chartless base.
+ * patched to `null`; entries specifying `extends` clone and rebase onto the named post-patch
+ * style (stripping `extends` from the canonical output); newly added entries without `extends`
+ * must provide all required fields. `chart` deep-merges onto an existing `base.chart`, clears
+ * when patched to `null`, or requires all fields when adding `chart` to a chartless base.
  */
 export function extendTheme(base: ThemeSpec, patch: ThemePatch): ThemeSpec {
   const next = buildMutableTheme(base);
@@ -1218,27 +1333,25 @@ export function extendTheme(base: ThemeSpec, patch: ThemePatch): ThemeSpec {
   }
 
   if (patch.textStyles !== undefined) {
-    for (const [key, stylePatch] of Object.entries(patch.textStyles)) {
-      if (stylePatch === undefined) continue;
-      const existing = Object.hasOwn(next.textStyles, key) ? next.textStyles[key] : undefined;
-      defineDataProperty(
-        next.textStyles,
-        key,
-        buildTextStyle(existing, stylePatch, key, formatMapKey("textStyles", key), "clear"),
-      );
-    }
+    applyStylePatches(
+      next.textStyles,
+      patch.textStyles,
+      "textStyles",
+      "textStyle",
+      "UNKNOWN_TEXT_STYLE",
+      buildTextStyle,
+    );
   }
 
   if (patch.tableStyles !== undefined) {
-    for (const [key, stylePatch] of Object.entries(patch.tableStyles)) {
-      if (stylePatch === undefined) continue;
-      const existing = Object.hasOwn(next.tableStyles, key) ? next.tableStyles[key] : undefined;
-      defineDataProperty(
-        next.tableStyles,
-        key,
-        buildTableStyle(existing, stylePatch, key, formatMapKey("tableStyles", key), "clear"),
-      );
-    }
+    applyStylePatches(
+      next.tableStyles,
+      patch.tableStyles,
+      "tableStyles",
+      "tableStyle",
+      "UNKNOWN_TABLE_STYLE",
+      buildTableStyle,
+    );
   }
 
   if (patch.chart === null) {

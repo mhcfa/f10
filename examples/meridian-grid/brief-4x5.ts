@@ -23,6 +23,7 @@ import {
   link,
   multiScenarioLines,
   page,
+  pageNumber,
   pt,
   referenceLine,
   row,
@@ -36,11 +37,12 @@ import {
   tableRow,
   text,
   timelineBars,
+  totalPages,
   valueBand,
   varianceBridge,
 } from "f10";
 import type { BuiltDocument, TableRowSpec } from "f10";
-import { applyFinancialTextRules, createConsulting } from "f10/presets/consulting";
+import { createConsulting } from "f10/presets/consulting";
 import {
   ANNUAL,
   COMPANY,
@@ -49,6 +51,7 @@ import {
   PEER_COMPS,
   PEER_MEDIAN,
   SCENARIOS,
+  SCHEDULE_LINES,
   SEGMENTS,
   THESIS_PILLARS,
   VALUATION_RANGES,
@@ -83,6 +86,9 @@ const fcfMarginFy28Pct = (fcfFy28 / revFy28) * 100;
 const gmFy26Pct = (ANNUAL.grossProfit[idxFy26] / revFy26) * 100;
 const ebitdaMarginFy26Pct = (ANNUAL.ebitda[idxFy26] / revFy26) * 100;
 const recShareFy26Pct = (ANNUAL.recurringSubtotal[idxFy26] / revFy26) * 100;
+const cogsFy26M = SCHEDULE_LINES[1].fy26e;
+const opexFy26M = SCHEDULE_LINES[4].fy26e + SCHEDULE_LINES[5].fy26e;
+const capexFy26M = SCHEDULE_LINES[8].fy26e;
 
 const subjectPeer = PEER_COMPS.find((p) => p.isSubject === true) ?? PEER_COMPS[0];
 const bullFy28 = SCENARIOS.series[0].values[idxFy28];
@@ -173,12 +179,11 @@ const darkTheme = extendTheme(c.themes.dark, {
       tnum: true,
     },
     coverMemo: {
-      fontRole: "mono",
-      size: 8,
+      extends: "coverPill",
       weight: 400,
-      leading: 10,
       color: "#CBD9E8",
       letterSpacing: 0.6,
+      tnum: null,
     },
     linkBar: {
       fontRole: "sans",
@@ -200,24 +205,17 @@ const darkTheme = extendTheme(c.themes.dark, {
       strongWeight: 600,
     },
     tblBriefHeader: {
-      fontRole: "sans",
+      extends: "tblBrief",
       size: 8.2,
       weight: 600,
       leading: 10.5,
       color: "primary",
-      tnum: true,
+      strongWeight: null,
     },
     tblBriefSub: {
-      fontRole: "sans",
-      size: 8.8,
+      extends: "tblBrief",
       weight: 600,
-      leading: 11.2,
-      color: "ink",
-      tnum: true,
-    },
-    disclaimer: {
-      size: 7.4,
-      leading: 9.2,
+      strongWeight: null,
     },
   },
   tableStyles: {
@@ -322,7 +320,7 @@ const coverPage = page(
         hRule({ weight: 0.6, color: "#7CB7EE55" }),
         row({ justify: "space-between", valign: "center" }, [
           text("coverMemo", COMPANY.sector.toUpperCase()),
-          text("coverMemo", `${COMPANY.memoId}  ·  1 / 5`),
+          text("coverMemo", [`${COMPANY.memoId}  ·  `, pageNumber(), " / ", totalPages()]),
         ]),
       ]),
     ),
@@ -429,7 +427,7 @@ const thesisPage = c.page(
         c.bullets(
           THESIS_PILLARS.map((pillar) => ({
             lead: `${pillar.code}  ${pillar.lead}`,
-            body: applyFinancialTextRules(pillar.body),
+            body: pillar.body,
             children: "sub" in pillar ? pillar.sub.slice(0, 1) : undefined,
           })),
           { marker: "square", itemGap: 6.5, label: "brief-thesis-bullets" },
@@ -604,11 +602,11 @@ const bridgeRangePage = c.page(
             showValues: true,
             steps: [
               bridgeTotal("Rev", revFy26),
-              bridgeDelta("COGS", -698),
+              bridgeDelta("COGS", cogsFy26M),
               bridgeTotal("GP", ANNUAL.grossProfit[idxFy26]),
-              bridgeDelta("OpEx", -212),
+              bridgeDelta("OpEx", opexFy26M),
               bridgeTotal("EBITDA", ANNUAL.ebitda[idxFy26]),
-              bridgeDelta("Capex", -69),
+              bridgeDelta("Capex", capexFy26M),
               bridgeDelta("Tax/WC", FY26E_TAX_AND_WC_M),
               bridgeTotal("FCF", fcfFy26),
             ],
@@ -720,7 +718,7 @@ const valuationPage = c.page(
     bookmark: "Scenarios & Peers",
     top: {
       left: c.tracker("04  |  Valuation & Comps"),
-      right: c.sticker(`${COMPANY.rating} · 5 / 5`),
+      right: c.sticker([`${COMPANY.rating} · `, pageNumber(), " / ", totalPages()]),
     },
     bottom: c.disclaimer(DISCLAIMER_TEXT),
     eyebrow: "04  |  Scenario Valuation & Peers",

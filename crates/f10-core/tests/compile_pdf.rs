@@ -4067,3 +4067,103 @@ fn c06_growth_arrow_pdf_emit_determinism_and_collision_blocking() {
     let err = blocked.emit_pdf().unwrap_err();
     assert_eq!(err.code(), ErrorCode::EmitBlocked);
 }
+
+#[test]
+fn table_column_color_and_text_style_match_explicit_single_col_body_cells_in_pdf() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let mut themes = standard_themes();
+    themes["light"]["textStyles"]["colMono"] = json!({
+        "fontRole": "mono",
+        "size": 9.0,
+        "weight": 400,
+        "leading": 12.0,
+        "color": "ink",
+        "tnum": true
+    });
+    themes["light"]["tableStyles"]["basic"] = json!({
+        "cellPadding": { "top": 4.0, "right": 6.0, "bottom": 4.0, "left": 6.0 },
+        "textStyle": "body",
+        "headerTextStyle": "heading"
+    });
+
+    let via_column = json!({
+        "defaultPageSize": { "width": 400.0, "height": 240.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "table",
+                "tableStyle": "basic",
+                "columns": [
+                    { "width": { "type": "fr", "weight": 1.0 }, "color": "accent", "textStyle": "colMono" },
+                    { "width": { "type": "fr", "weight": 1.0 } }
+                ],
+                "headers": [{ "cells": [
+                    { "runs": [{ "type": "text", "text": "Col A" }] },
+                    { "runs": [{ "type": "text", "text": "Col B" }] }
+                ]}],
+                "rows": [
+                    { "cells": [
+                        { "runs": [{ "type": "text", "text": "123.4" }] },
+                        { "runs": [{ "type": "text", "text": "plain" }] }
+                    ]},
+                    { "cells": [
+                        { "colSpan": 2, "runs": [{ "type": "text", "text": "spanned" }] }
+                    ]},
+                    { "cells": [
+                        { "textStyle": "heading", "runs": [{ "type": "text", "text": "override" }] },
+                        { "runs": [{ "type": "text", "text": "plain2" }] }
+                    ]}
+                ]
+            }
+        }]
+    });
+
+    // Equivalent document repeating `color`/`textStyle` only on the single-column body cell
+    // without an explicit `cell.textStyle` must emit bit-for-bit identical PDF bytes.
+    let via_cells = json!({
+        "defaultPageSize": { "width": 400.0, "height": 240.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "table",
+                "tableStyle": "basic",
+                "columns": [
+                    { "width": { "type": "fr", "weight": 1.0 } },
+                    { "width": { "type": "fr", "weight": 1.0 } }
+                ],
+                "headers": [{ "cells": [
+                    { "runs": [{ "type": "text", "text": "Col A" }] },
+                    { "runs": [{ "type": "text", "text": "Col B" }] }
+                ]}],
+                "rows": [
+                    { "cells": [
+                        { "color": "accent", "textStyle": "colMono", "runs": [{ "type": "text", "text": "123.4" }] },
+                        { "runs": [{ "type": "text", "text": "plain" }] }
+                    ]},
+                    { "cells": [
+                        { "colSpan": 2, "runs": [{ "type": "text", "text": "spanned" }] }
+                    ]},
+                    { "cells": [
+                        { "textStyle": "heading", "runs": [{ "type": "text", "text": "override" }] },
+                        { "runs": [{ "type": "text", "text": "plain2" }] }
+                    ]}
+                ]
+            }
+        }]
+    });
+
+    let pdf_col = compile(&to_json(&via_column), &fonts, &images)
+        .unwrap()
+        .emit_pdf()
+        .unwrap();
+    let pdf_cell = compile(&to_json(&via_cells), &fonts, &images)
+        .unwrap()
+        .emit_pdf()
+        .unwrap();
+    assert_eq!(pdf_col, pdf_cell);
+}

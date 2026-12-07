@@ -15,13 +15,13 @@ table({
   label?: string,
 }): TableSpec
 
-tableColumn(width: TableColumnWidthSpec, { align?, fill? }?): TableColumnSpec
+tableColumn(width: TableColumnWidthSpec, { align?, fill?, color?, textStyle? }?): TableColumnSpec
 tableHeaderRow(cells: readonly Maybe<TableCellInput>[], { fill? }?): TableHeaderRowSpec
 tableRow(cells: readonly Maybe<TableCellInput>[], { kind?, fill? }?): TableRowSpec
 tableCell(runs: InlinesInput, { colSpan?, align?, valign?, indent?, fill?, color?, textStyle? }?): TableCellSpec
 ```
 
-- Shorthand inputs: `TableColumnInput` requires an object `{ width, align?, fill? }` (no bare track shorthand). `TableHeaderRowInput` and `TableRowInput` accept a bare cell array or object; `TableCellInput` accepts `string | InlineSpec | readonly Maybe<InlineInput>[] | TableCellObjectInput`.
+- Shorthand inputs: `TableColumnInput` (`extends TableColumnOptions`) requires an object `{ width, align?, fill?, color?, textStyle? }` (no bare track shorthand). `TableHeaderRowInput` and `TableRowInput` accept a bare cell array or object; `TableCellInput` accepts `string | InlineSpec | readonly Maybe<InlineInput>[] | TableCellObjectInput`.
 - Fill asymmetry & canonical JSON: In TS builders, `column.fill`, `headerRow.fill`, and `row.fill` accept `FillInput` (`string | FillSpec`) only (`null`, `noFill()`, and `{ type: "none" }` throw `INVALID_VALUE`), while `cell.fill` accepts `CellFillInput` (`null | string | CellFillSpec`, normalizing `null` -> `{ type: "none" }`). Raw canonical JSON requires explicit discriminators (`type: "table"`, border `type`, etc.) and rejects bare shorthands and bare color strings; `"fill": null` on any of those four fields is **not** parse-rejected — it silently deserializes as omitted (`inherit`, not a `{ type: "none" }` clear; see below).
 - `TableColumnWidthSpec`: `autoTrack()` | `pt(value)` (`>= 0`) | `fr(weight)` (`> 0`). `align` and `valign` use `TextAlign` (`"start" | "center" | "end"`, rejecting `"stretch"`).
 - `TableRowKind`: `"data"` (default) | `"section"` | `"subtotal"` | `"total"`.
@@ -30,7 +30,7 @@ tableCell(runs: InlinesInput, { colSpan?, align?, valign?, indent?, fill?, color
   - `dashedBorder(weight, color)`
   - `dottedBorder(weight, color)`
   - `doubleBorder(weight, gap, color)`
-- Pass 1 invariants: `columns.length >= 1`, `headers.length + rows.length >= 1`, `colSpan` is `u32 >= 1` (`0` -> `INVALID_VALUE`; negative/fractional -> `INVALID_JSON`), `sum(colSpan) == columns.length` on every header and body row (`INVALID_TABLE`), non-negative `indent`/`cellPadding`/`headerPadding`. Empty/whitespace `tableStyle` fails with `INVALID_IDENTIFIER` (not `UNKNOWN_TABLE_STYLE`). Cells do not support `rowSpan` or nested block containers (`grid` supports both).
+- Pass 1 invariants: `columns.length >= 1`, `headers.length + rows.length >= 1`, eager validation of `columns[i].fill`, `columns[i].color` (`CONTROL_CHARACTER` / `INVALID_COLOR` / `INVALID_IDENTIFIER` / `UNKNOWN_COLOR_TOKEN`), and `columns[i].textStyle` (`CONTROL_CHARACTER` / `INVALID_IDENTIFIER` / `UNKNOWN_TEXT_STYLE`) in column order even on header-only tables or when every cell overrides them, `colSpan` is `u32 >= 1` (`0` -> `INVALID_VALUE`; negative/fractional -> `INVALID_JSON`), `sum(colSpan) == columns.length` on every header and body row (`INVALID_TABLE`), non-negative `indent`/`cellPadding`/`headerPadding`. Empty/whitespace `tableStyle` fails with `INVALID_IDENTIFIER` (not `UNKNOWN_TABLE_STYLE`). Cells do not support `rowSpan` or nested block containers (`grid` supports both).
 
 ### Style Resolution Lattices
 
@@ -44,8 +44,11 @@ Styling comes from `ThemeSpec.tableStyles[tableStyle]` (`UNKNOWN_TABLE_STYLE` if
   - Cell `linearGradient` fills always use cell-local `[0, 1] x [0, 1]` coordinates, even when inherited.
 - **Alignment & `colSpan > 1`:**
   - `colSpan == 1` (both header and body rows): `cell.align > column.align > "start"`.
-  - `colSpan > 1`: Skips the column tier (`column.align` and `column.fill` ignored; alignment defaults to `"start"` unless `cell.align` is set).
-- **Typography & `valign`:** `cell` > row-kind (`header` / `section` / `subtotal` / `total`) > base `tableStyle` (`valign` defaults to `"start"`; `cell.color` overrides resolved `textStyle.color`). Each `textStyle` keeps its own explicit `tnum` flag.
+  - `colSpan > 1`: Skips the column tier (`column.align`, `column.fill`, `column.color`, and `column.textStyle` ignored; alignment defaults to `"start"` unless `cell.align` is set).
+- **Typography, color & `valign`:**
+  - Body rows with `colSpan == 1`: `textStyle` resolves `cell.textStyle > column.textStyle > row-kind` (`section` / `subtotal` / `total`) `> tableStyle.textStyle` (so `column.textStyle` overrides `subtotalTextStyle`/`totalTextStyle` axes on single-column cells unless the cell overrides `textStyle` or wraps runs in `strong(...)`, mirroring `column.fill`). Color resolves inner-entity-wins: `cell.color > cell.textStyle.color > column.color > column.textStyle.color > row-kind.color > tableStyle.textStyle.color` (explicit `cell.textStyle` rebases color over `column.color`, matching `list` and `span`).
+  - Header rows & `colSpan > 1`: skip `column.textStyle` and `column.color` (`cell.textStyle > row-kind > tableStyle.textStyle`; `cell.color > effective_text_style.color`).
+  - `valign`: `cell > row-kind > tableStyle.valign` (defaults to `"start"`). Each `textStyle` keeps its own explicit `tnum` flag. Zero `TABLE_FILL_CONFLICT`-style conflict for `color`/`textStyle` (rows carry neither).
 - **Padding:** Header rows use `headerPadding ?? cellPadding`; body rows use `cellPadding`. `cell.indent` adds to the cell's left inset.
 
 ### Border Collapse & Paint Order

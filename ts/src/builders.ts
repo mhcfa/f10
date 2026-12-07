@@ -112,12 +112,12 @@ export type ListItemInput =
 export interface TableColumnOptions {
   readonly align?: TextAlign;
   readonly fill?: FillInput;
+  readonly color?: string;
+  readonly textStyle?: string;
 }
 
-export interface TableColumnInput {
+export interface TableColumnInput extends TableColumnOptions {
   readonly width: TableColumnWidthSpec;
-  readonly align?: TextAlign;
-  readonly fill?: FillInput;
 }
 
 export interface TableCellOptions {
@@ -1055,11 +1055,15 @@ function normalizeTableColumnInput(col: TableColumnInput, astPath: string): Tabl
     width: TableColumnWidthSpec;
     align?: TextAlign;
     fill?: FillSpec;
+    color?: string;
+    textStyle?: string;
   } = {
     width: normalizeTableColumnWidth(col.width, `${astPath}.width`),
   };
   if (col.align !== undefined) out.align = col.align;
   if (col.fill !== undefined) out.fill = normalizeFillInput(col.fill, `${astPath}.fill`);
+  if (col.color !== undefined) out.color = col.color;
+  if (col.textStyle !== undefined) out.textStyle = col.textStyle;
   return out;
 }
 
@@ -1072,6 +1076,8 @@ export function tableColumn(
       width,
       ...(options?.align !== undefined ? { align: options.align } : {}),
       ...(options?.fill !== undefined ? { fill: options.fill } : {}),
+      ...(options?.color !== undefined ? { color: options.color } : {}),
+      ...(options?.textStyle !== undefined ? { textStyle: options.textStyle } : {}),
     },
     "column",
   );

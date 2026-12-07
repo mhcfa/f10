@@ -28,6 +28,49 @@ import { createConsulting } from "../src/index.js";
 const c = createConsulting();
 const c45 = createConsulting("4:5");
 
+function makeTocEntries(count: number) {
+  return Array.from({ length: count }, (_, idx) => ({
+    title: `Section ${String(idx + 1)}`,
+    target: `sec-${String(idx + 1)}`,
+  }));
+}
+
+function extractTocColumnStacks(node: NodeSpec) {
+  expect(node.type).toBe("box");
+  if (node.type !== "box" || node.child?.type !== "row") {
+    throw new Error("expected box -> row for multi-column toc");
+  }
+  return {
+    rowGap: node.child.gap,
+    valign: node.child.valign,
+    columns: node.child.children.map((slot) => {
+      expect(slot.size).toStrictEqual({ type: "flex", weight: 1 });
+      expect(slot.node.type).toBe("stack");
+      if (slot.node.type !== "stack") {
+        throw new Error("expected stack column");
+      }
+      return slot.node;
+    }),
+  };
+}
+
+function tocColumnEntryNumbers(colStack: {
+  readonly children: readonly { readonly node: NodeSpec }[];
+}) {
+  return colStack.children.slice(1).map((item) => {
+    const rowBox = item.node;
+    if (rowBox.type !== "box" || rowBox.child?.type !== "row") {
+      throw new Error("expected entry row box");
+    }
+    const numBox = rowBox.child.children[0]?.node;
+    if (numBox?.type !== "box" || numBox.child?.type !== "text") {
+      throw new Error("expected tocNum text");
+    }
+    const firstRun = numBox.child.runs[0];
+    return firstRun?.type === "text" ? firstRun.text : "";
+  });
+}
+
 function expectF10Error(fn: () => unknown, code: ErrorCode, astPath?: string): void {
   let caught: unknown;
   try {
@@ -351,6 +394,158 @@ describe("hero and clickable toc bodies (Scenarios 4 & 9)", () => {
       "CONTROL_CHARACTER",
       "entries[0].target",
     );
+
+    // Scenario 9: invalid `cols` and `colGap` (including eager `colGap` validation at `cols: 1` / omitted).
+    const singleEntry = [{ title: "Overview", target: "p1" }];
+    for (const badCols of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, "2", null, true]) {
+      expectInvalidValue(
+        () => Reflect.apply(c.toc, undefined, [{ cols: badCols }, singleEntry]),
+        "cols",
+      );
+    }
+    for (const badGap of [-1, -0.01, Number.NaN, Number.POSITIVE_INFINITY, "12", null, true]) {
+      expectInvalidValue(
+        () => Reflect.apply(c.toc, undefined, [{ colGap: badGap }, singleEntry]),
+        "colGap",
+      );
+      expectInvalidValue(
+        () => Reflect.apply(c.toc, undefined, [{ cols: 1, colGap: badGap }, singleEntry]),
+        "colGap",
+      );
+      // Even when `cols` clamps to 1 (single entry), `colGap` is validated eagerly.
+      expectInvalidValue(
+        () => Reflect.apply(c.toc, undefined, [{ cols: 3, colGap: badGap }, singleEntry]),
+        "colGap",
+      );
+    }
+  });
+
+  it("balances multi-column toc entries column-first with distinct headers, clamping, and single-column parity (Scenario 8)", () => {
+    // 1. Omitted `cols` and `cols: 1` emit identical `box -> stack` (no superfluous 1-child `row`).
+    const fourEntries = makeTocEntries(4);
+    const defaultToc = c.toc({ label: "toc-1" }, fourEntries);
+    const explicitOneToc = c.toc({ cols: 1, label: "toc-1" }, fourEntries);
+    expect(explicitOneToc).toStrictEqual(defaultToc);
+    expect(defaultToc.type).toBe("box");
+    if (defaultToc.type === "box") {
+      expect(defaultToc.child?.type).toBe("stack");
+    }
+
+    // 2. `cols: 3` with 7 entries splits balanced column-first: 3, 2, 2 with global 01..07 numbering.
+    const sevenToc = c.toc({ cols: 3 }, makeTocEntries(7));
+    const sevenCols = extractTocColumnStacks(sevenToc);
+    expect(sevenCols.rowGap).toBe(18);
+    expect(sevenCols.valign).toBe("start");
+    expect(sevenCols.columns).toHaveLength(3);
+    expect(sevenCols.columns.map(tocColumnEntryNumbers)).toStrictEqual([
+      ["01", "02", "03"],
+      ["04", "05"],
+      ["06", "07"],
+    ]);
+
+    // Each column gets a distinct `headerRow` object reference (1.5pt primary bottom stroke)
+    // and terminates its final row with a 1.2pt primary bottom rule (0.5pt borderLight interior).
+    const h0 = sevenCols.columns[0]?.children[0]?.node;
+    const h1 = sevenCols.columns[1]?.children[0]?.node;
+    const h2 = sevenCols.columns[2]?.children[0]?.node;
+    expect(h0).not.toBe(h1);
+    expect(h1).not.toBe(h2);
+    expect(h0).toStrictEqual(h1);
+    for (const colStack of sevenCols.columns) {
+      const hdr = colStack.children[0]?.node;
+      expect(hdr?.type === "box" ? hdr.stroke?.bottom : undefined).toStrictEqual({
+        weight: 1.5,
+        color: "primary",
+      });
+      const entryBoxes = colStack.children.slice(1);
+      for (let i = 0; i < entryBoxes.length; i += 1) {
+        const entryNode = entryBoxes[i]?.node;
+        const expectedRule =
+          i === entryBoxes.length - 1
+            ? { weight: 1.2, color: "primary" }
+            : { weight: 0.5, color: "borderLight" };
+        expect(entryNode?.type === "box" ? entryNode.stroke?.bottom : undefined).toStrictEqual(
+          expectedRule,
+        );
+      }
+    }
+
+    // 3. `cols > entries.length` clamps to `entries.length` (no empty header-only column; safe for MAX_SAFE_INTEGER).
+    const clampedTwo = extractTocColumnStacks(c.toc({ cols: 4, colGap: -0 }, makeTocEntries(2)));
+    expect(Object.is(clampedTwo.rowGap, 0)).toBe(true);
+    expect(clampedTwo.columns).toHaveLength(2);
+    expect(clampedTwo.columns.map(tocColumnEntryNumbers)).toStrictEqual([["01"], ["02"]]);
+
+    const hugeClamped = extractTocColumnStacks(
+      c.toc({ cols: Number.MAX_SAFE_INTEGER }, makeTocEntries(2)),
+    );
+    expect(hugeClamped.columns).toHaveLength(2);
+
+    const singleClamped = c.toc({ cols: 5 }, makeTocEntries(1));
+    expect(singleClamped.type === "box" ? singleClamped.child?.type : undefined).toBe("stack");
+
+    // 4. Prototype-inherited `cols`/`colGap` are ignored.
+    const inheritedOpts: unknown = Object.create({ cols: 99, colGap: -5 });
+    const inheritedToc: unknown = Reflect.apply(c.toc, undefined, [
+      inheritedOpts,
+      makeTocEntries(3),
+    ]);
+    expect(typeof inheritedToc === "object" && inheritedToc !== null).toBe(true);
+    if (typeof inheritedToc === "object" && inheritedToc !== null) {
+      const child: unknown = Reflect.get(inheritedToc, "child");
+      expect(
+        typeof child === "object" && child !== null ? Reflect.get(child, "type") : undefined,
+      ).toBe("stack");
+    }
+
+    // 5. 12 entries with `cols: 2, colGap: 18` fit inside an 8x6 16:9 module with zero OVERFLOW
+    // and clickable `#target` / `pageRef(target)` resolution.
+    const twelveEntries = makeTocEntries(12);
+    const twelveToc = c.toc(
+      {
+        cols: 2,
+        colGap: 18,
+        columns: { number: "SEC.", section: "SECTION", page: "PG" },
+        label: "main-toc",
+      },
+      twelveEntries,
+    );
+    const twelveCols = extractTocColumnStacks(twelveToc);
+    expect(twelveCols.columns.map(tocColumnEntryNumbers)).toStrictEqual([
+      ["01", "02", "03", "04", "05", "06"],
+      ["07", "08", "09", "10", "11", "12"],
+    ]);
+
+    const targetPages = twelveEntries.map((entry, idx) =>
+      c.page(
+        { id: entry.target, pageNumber: idx === 10 ? "A-1" : String(idx + 2) },
+        c.p(entry.title),
+      ),
+    );
+    const compiled = compile(
+      c.document({
+        pages: [
+          c.page(
+            { title: "Contents", lead: "Twelve sections balanced across two columns." },
+            c.slideGrid([
+              c.module({ span: "8x6" }, twelveToc),
+              c.module({ span: "4x6" }, c.p("Sidebar")),
+            ]),
+          ),
+          ...targetPages,
+        ],
+      }),
+    );
+    try {
+      expect(compiled.diagnostics()).toStrictEqual([]);
+      expect(compiled.summary().canEmitPdf).toBe(true);
+      const md = compiled.toMarkdown("layout", { pages: [1], wrappers: "expanded" });
+      expect(md).toContain("A-1");
+      const pdf = compiled.emitPdf();
+      expect(new TextDecoder().decode(pdf.subarray(0, 8))).toBe("%PDF-1.7");
+    } finally {
+      compiled.dispose();
+    }
   });
 });
 

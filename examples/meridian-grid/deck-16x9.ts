@@ -31,6 +31,7 @@ import {
   link,
   multiScenarioLines,
   page,
+  pageNumber,
   pageSize,
   pointMarker,
   pt,
@@ -55,7 +56,7 @@ import {
   vRule,
   vSpacer,
 } from "f10";
-import type { BuiltDocument, NodeSpec, TableRowSpec } from "f10";
+import type { BuiltDocument, NodeSpec, TableRowSpec, TextStylePatch } from "f10";
 import { applyFinancialTextRules, createConsulting } from "f10/presets/consulting";
 import {
   ANNUAL,
@@ -72,6 +73,7 @@ import {
   SEGMENTS,
   THESIS_PILLARS,
   VALUATION_RANGES,
+  formatScheduleCell,
 } from "./data.ts";
 
 const c = createConsulting("16:9");
@@ -147,13 +149,12 @@ const policyFy28 = policySeries.values[idxFy28];
 const baseFy28 = baseSeries.values[idxFy28];
 const bearFy28 = SCENARIOS.series[4].values[idxFy28];
 
-const parseParensNum = (raw: string): number => Number(raw.replace(/[$,()]/g, ""));
 const cogsLine = SCHEDULE_LINES[1];
 const rdLine = SCHEDULE_LINES[4];
 const sgaLine = SCHEDULE_LINES[5];
 const capexLine = SCHEDULE_LINES[8];
-const capexFy24M = parseParensNum(capexLine.fy24);
-const capexFy28M = parseParensNum(capexLine.fy28e);
+const capexFy24M = Math.abs(capexLine.fy24);
+const capexFy28M = Math.abs(capexLine.fy28e);
 const capexRevFy24Pct = (capexFy24M / revFy24) * 100;
 const capexRevFy28Pct = (capexFy28M / revFy28) * 100;
 const ebitdaMarginLiftBps = Math.round((ebitdaMarginFy26Pct - ebitdaMarginFy25Pct) * 100);
@@ -166,9 +167,9 @@ const ebitdaMarginRatioFy24to28 = [idxFy24, idxFy25, idxFy26, idxFy27, idxFy28].
 );
 const ebitdaDeltaFy26M = ebitdaFy26 - ebitdaFy25;
 const ebitdaDeltaFy26Pct = (ebitdaDeltaFy26M / ebitdaFy25) * 100;
-const cogsDeltaFy26M = -(parseParensNum(cogsLine.fy26e) - parseParensNum(cogsLine.fy25));
-const rdDeltaFy26M = -(parseParensNum(rdLine.fy26e) - parseParensNum(rdLine.fy25));
-const sgaDeltaFy26M = -(parseParensNum(sgaLine.fy26e) - parseParensNum(sgaLine.fy25));
+const cogsDeltaFy26M = cogsLine.fy26e - cogsLine.fy25;
+const rdDeltaFy26M = rdLine.fy26e - rdLine.fy25;
+const sgaDeltaFy26M = sgaLine.fy26e - sgaLine.fy25;
 const revDeltaFy26M = revFy26 - revFy25;
 
 const peersByEvEbitda = [...PEER_COMPS].toSorted((a, b) => b.evEbitdaFy26e - a.evEbitdaFy26e);
@@ -190,6 +191,42 @@ const fmtSignedPct = (n: number, decimals = 1): string =>
   `${n >= 0 ? "+" : ""}${n.toFixed(decimals)}%`;
 
 // ── Themes (extended from consulting 16:9 light & dark) ──────────────────────
+const sharedCardTextStyles: Readonly<Record<string, TextStylePatch>> = {
+  monoSmall: {
+    fontRole: "mono",
+    size: 7.5,
+    weight: 400,
+    leading: 10.5,
+    color: "muted",
+    tnum: true,
+  },
+  cardKicker: {
+    fontRole: "sans",
+    size: 7.5,
+    weight: 600,
+    leading: 9.5,
+    color: "secondary",
+    letterSpacing: 0.8,
+  },
+  cardMetric: {
+    fontRole: "sans",
+    size: 14,
+    weight: 600,
+    leading: 17,
+    color: "primary",
+    tnum: true,
+  },
+  cardBody: {
+    fontRole: "sans",
+    size: 8.5,
+    weight: 400,
+    leading: 12,
+    color: "body",
+    tnum: true,
+    strongWeight: 600,
+  },
+};
+
 const lightTheme = extendTheme(c.themes.light, {
   colors: {
     accentTint: "#EBF2F8",
@@ -215,204 +252,123 @@ const lightTheme = extendTheme(c.themes.light, {
       strongWeight: 700,
     },
     coverSerifSubtitle: {
-      fontRole: "serif",
+      extends: "coverSerifTitle",
       size: 14.5,
-      weight: 400,
       leading: 20.5,
       color: "#DCE7F3",
+      letterSpacing: null,
+      strongWeight: null,
       italic: true,
     },
     coverKicker: {
-      fontRole: "sans",
+      extends: "cardKicker",
       size: 8.5,
-      weight: 600,
       leading: 11,
       color: "#7CB7EE",
       letterSpacing: 1.5,
     },
     coverBadge: {
-      fontRole: "mono",
-      size: 7.5,
+      extends: "monoSmall",
       weight: 700,
       leading: 10,
       color: "#061422",
       letterSpacing: 0.7,
-      tnum: true,
     },
     coverMetaLabel: {
-      fontRole: "mono",
+      extends: "monoSmall",
       size: 7.2,
-      weight: 400,
       leading: 9.5,
       color: "#9EB7D0",
       letterSpacing: 0.7,
+      tnum: null,
     },
     coverMetaValue: {
-      fontRole: "sans",
+      extends: "cardMetric",
       size: 10,
-      weight: 600,
       leading: 13,
       color: "#FFFFFF",
-      tnum: true,
     },
-    monoSmall: {
-      fontRole: "mono",
-      size: 7.5,
-      weight: 400,
-      leading: 10.5,
-      color: "muted",
-      tnum: true,
-    },
-    cardKicker: {
-      fontRole: "sans",
-      size: 7.5,
-      weight: 600,
-      leading: 9.5,
-      color: "secondary",
-      letterSpacing: 0.8,
-    },
-    cardMetric: {
-      fontRole: "sans",
-      size: 14,
-      weight: 600,
-      leading: 17,
-      color: "primary",
-      tnum: true,
-    },
-    cardBody: {
-      fontRole: "sans",
-      size: 8.5,
-      weight: 400,
-      leading: 12,
-      color: "body",
-      tnum: true,
-      strongWeight: 600,
-    },
+    ...sharedCardTextStyles,
     captionBadge: {
-      fontRole: "mono",
+      extends: "coverBadge",
       size: 7.2,
-      weight: 700,
       leading: 9.5,
       color: "#FFFFFF",
       letterSpacing: 0.5,
-      tnum: true,
     },
     tblSeg: {
-      fontRole: "sans",
+      extends: "cardBody",
       size: 8.3,
-      weight: 400,
       leading: 11.2,
       color: "ink",
-      tnum: true,
-      strongWeight: 600,
     },
     tblSegHeader: {
-      fontRole: "sans",
+      extends: "tblSeg",
       size: 8,
       weight: 600,
       leading: 10.5,
       color: "primary",
-      tnum: true,
+      strongWeight: null,
     },
     tblSegSection: {
-      fontRole: "sans",
-      size: 8,
-      weight: 600,
-      leading: 10.5,
-      color: "primary",
+      extends: "tblSegHeader",
       letterSpacing: 0.3,
-      tnum: true,
     },
     tblSegSub: {
-      fontRole: "sans",
-      size: 8.3,
+      extends: "tblSeg",
       weight: 600,
-      leading: 11.2,
-      color: "ink",
-      tnum: true,
+      strongWeight: null,
     },
     tblSegTotal: {
-      fontRole: "sans",
+      extends: "tblSegSub",
       size: 8.5,
       weight: 700,
       leading: 11.5,
-      color: "ink",
-      tnum: true,
     },
     tblSched: {
-      fontRole: "sans",
+      extends: "tblSeg",
       size: 7.9,
-      weight: 400,
       leading: 10.2,
-      color: "ink",
-      tnum: true,
-      strongWeight: 600,
     },
     tblSchedHeader: {
-      fontRole: "sans",
+      extends: "tblSegHeader",
       size: 7.8,
-      weight: 600,
       leading: 10,
-      color: "primary",
-      tnum: true,
     },
     tblSchedSection: {
-      fontRole: "sans",
+      extends: "tblSchedHeader",
       size: 7.6,
-      weight: 600,
       leading: 9.8,
-      color: "primary",
       letterSpacing: 0.4,
-      tnum: true,
     },
     tblSchedSub: {
-      fontRole: "sans",
-      size: 7.9,
+      extends: "tblSched",
       weight: 600,
-      leading: 10.2,
-      color: "ink",
-      tnum: true,
+      strongWeight: null,
     },
     tblSchedTotal: {
-      fontRole: "sans",
+      extends: "tblSchedSub",
       size: 8.1,
       weight: 700,
       leading: 10.5,
-      color: "ink",
-      tnum: true,
     },
     tblPeer: {
-      fontRole: "sans",
+      extends: "tblSeg",
       size: 8.6,
-      weight: 400,
       leading: 11.5,
-      color: "ink",
-      tnum: true,
-      strongWeight: 600,
     },
     tblPeerHeader: {
-      fontRole: "sans",
-      size: 8,
-      weight: 600,
-      leading: 10.5,
-      color: "primary",
-      tnum: true,
+      extends: "tblSegHeader",
     },
     tblPeerSub: {
-      fontRole: "sans",
-      size: 8.6,
+      extends: "tblPeer",
       weight: 600,
-      leading: 11.5,
-      color: "ink",
-      tnum: true,
+      strongWeight: null,
     },
     tblPeerTotal: {
-      fontRole: "sans",
-      size: 8.6,
+      extends: "tblPeerSub",
       weight: 700,
-      leading: 11.5,
       color: "primary",
-      tnum: true,
     },
   },
   tableStyles: {
@@ -443,6 +399,7 @@ const lightTheme = extendTheme(c.themes.light, {
       colRule: solidBorder(0.35, "borderLight"),
     },
     schedule: {
+      extends: "regular",
       cellPadding: [3.2, 4.5],
       headerPadding: [3.8, 4.5],
       textStyle: "tblSched",
@@ -450,25 +407,14 @@ const lightTheme = extendTheme(c.themes.light, {
       sectionTextStyle: "tblSchedSection",
       subtotalTextStyle: "tblSchedSub",
       totalTextStyle: "tblSchedTotal",
-      valign: "center",
-      headerFill: "surface",
-      stripeFill: "cardFill",
-      sectionFill: "accentTint",
-      subtotalFill: "surface",
-      totalFill: "accentTint",
-      topRule: solidBorder(1.1, "primary"),
-      bottomRule: doubleBorder(0.7, 1.5, "primary"),
-      headerRowRule: dashedBorder(0.5, "borderStrong"),
-      headerBottom: solidBorder(0.75, "primary"),
       rowRule: solidBorder(0.3, "borderLight"),
-      sectionTop: solidBorder(0.55, "borderStrong"),
       sectionBottom: solidBorder(0.4, "borderStrong"),
       subtotalTop: dashedBorder(0.55, "borderStrong"),
       subtotalBottom: solidBorder(0.4, "borderLight"),
       totalTop: solidBorder(0.75, "primary"),
-      colRule: solidBorder(0.35, "borderLight"),
     },
     appendixRegular: {
+      extends: "regular",
       cellPadding: [4.2, 5],
       headerPadding: [4, 5],
       textStyle: "tblPeer",
@@ -476,36 +422,29 @@ const lightTheme = extendTheme(c.themes.light, {
       sectionTextStyle: "tblPeerHeader",
       subtotalTextStyle: "tblPeerSub",
       totalTextStyle: "tblPeerTotal",
-      valign: "center",
-      headerFill: "surface",
-      stripeFill: "cardFill",
-      subtotalFill: "surface",
-      totalFill: "accentTint",
-      topRule: solidBorder(1.1, "primary"),
-      bottomRule: doubleBorder(0.7, 1.5, "primary"),
-      headerRowRule: dashedBorder(0.5, "borderStrong"),
-      headerBottom: solidBorder(0.75, "primary"),
-      rowRule: solidBorder(0.35, "borderLight"),
+      sectionFill: null,
+      sectionTop: null,
+      sectionBottom: null,
       subtotalTop: dashedBorder(0.65, "secondary"),
       subtotalBottom: doubleBorder(0.7, 1.5, "primary"),
       totalTop: solidBorder(0.75, "primary"),
-      colRule: solidBorder(0.35, "borderLight"),
     },
     regionalCompact: {
+      extends: "regular",
       cellPadding: [3.6, 5],
       headerPadding: [3.5, 5],
-      textStyle: "tblSeg",
-      headerTextStyle: "tblSegHeader",
-      subtotalTextStyle: "tblSegSub",
-      totalTextStyle: "tblSegTotal",
-      valign: "center",
-      headerFill: "surface",
-      stripeFill: "cardFill",
-      totalFill: "accentTint",
+      sectionTextStyle: null,
+      sectionFill: null,
+      subtotalFill: null,
       topRule: solidBorder(0.9, "primary"),
       bottomRule: doubleBorder(0.6, 1.2, "primary"),
+      headerRowRule: null,
       headerBottom: solidBorder(0.6, "primary"),
       rowRule: solidBorder(0.3, "borderLight"),
+      sectionTop: null,
+      sectionBottom: null,
+      subtotalTop: null,
+      subtotalBottom: null,
       totalTop: dashedBorder(0.55, "secondary"),
       colRule: solidBorder(0.3, "borderLight"),
     },
@@ -521,72 +460,31 @@ const darkTheme = extendTheme(c.themes.dark, {
     gradEnd: "#193A36",
   },
   textStyles: {
-    monoSmall: {
-      fontRole: "mono",
-      size: 7.5,
-      weight: 400,
-      leading: 10.5,
-      color: "muted",
-      tnum: true,
-    },
-    cardKicker: {
-      fontRole: "sans",
-      size: 7.5,
-      weight: 600,
-      leading: 9.5,
-      color: "secondary",
-      letterSpacing: 0.8,
-    },
-    cardMetric: {
-      fontRole: "sans",
-      size: 14,
-      weight: 600,
-      leading: 17,
-      color: "primary",
-      tnum: true,
-    },
-    cardBody: {
-      fontRole: "sans",
-      size: 8.4,
-      weight: 400,
-      leading: 11.8,
-      color: "body",
-      tnum: true,
-      strongWeight: 600,
-    },
+    ...sharedCardTextStyles,
     darkListTiny: {
-      fontRole: "sans",
+      extends: "cardBody",
       size: 7.8,
-      weight: 400,
       leading: 10.5,
       color: "lead",
-      tnum: true,
-      strongWeight: 600,
     },
     tblDark: {
-      fontRole: "sans",
+      extends: "cardBody",
       size: 7.9,
-      weight: 400,
       leading: 10.5,
       color: "ink",
-      tnum: true,
-      strongWeight: 600,
     },
     tblDarkHeader: {
-      fontRole: "sans",
+      extends: "tblDark",
       size: 7.4,
       weight: 600,
       leading: 9.5,
       color: "primary",
-      tnum: true,
+      strongWeight: null,
     },
     tblDarkSub: {
-      fontRole: "sans",
-      size: 7.9,
+      extends: "tblDark",
       weight: 600,
-      leading: 10.5,
-      color: "ink",
-      tnum: true,
+      strongWeight: null,
     },
   },
   tableStyles: {
@@ -788,42 +686,27 @@ const tocPage = c.page(
         ],
         label: "toc-list-module",
       },
-      row({ gap: 18, valign: "start", label: "main-toc-columns" }, [
-        flex(
-          1,
-          c.toc(
-            {
-              columns: { number: "SEC.", section: "THESIS & FINANCIALS", page: "PG" },
-              label: "main-toc-left",
-            },
-            [
-              { number: "01", title: "Investment Thesis Divider", target: "sec-exec" },
-              { number: "02", title: "Executive Summary & KPIs", target: "exec-summary" },
-              { number: "03", title: "Segment Mix & P&L Tables", target: "sec-financials" },
-              { number: "04", title: "Revenue & FCF Trajectory", target: "sec-trajectory" },
-              { number: "05", title: "Stacked Mix & Profit Pools", target: "sec-mix-margins" },
-              { number: "06", title: "EBITDA & Cash Flow Bridges", target: "sec-bridges" },
-            ],
-          ),
-        ),
-        flex(
-          1,
-          c.toc(
-            {
-              columns: { number: "SEC.", section: "VALUATION & APPENDIX", page: "PG" },
-              label: "main-toc-right",
-            },
-            [
-              { number: "07", title: "5-Case Scenario Paths (Dark)", target: "sec-scenarios" },
-              { number: "08", title: "Peer Multiples & Ops Profile", target: "sec-peers" },
-              { number: "09", title: "Football Field Range (Dark)", target: "sec-valuation-range" },
-              { number: "10", title: "Platform Architecture & Ops", target: "sec-architecture" },
-              { number: "A", title: "Appendix A — Comps (Letter)", target: "appendix-comps" },
-              { number: "11", title: "Closing & Disclosures", target: "closing" },
-            ],
-          ),
-        ),
-      ]),
+      c.toc(
+        {
+          cols: 2,
+          columns: { number: "SEC.", section: "SECTION", page: "PG" },
+          label: "main-toc",
+        },
+        [
+          { number: "01", title: "Investment Thesis Divider", target: "sec-exec" },
+          { number: "01", title: "Executive Summary & KPIs", target: "exec-summary" },
+          { number: "02", title: "Segment Mix & P&L Tables", target: "sec-financials" },
+          { number: "03", title: "Revenue & FCF Trajectory", target: "sec-trajectory" },
+          { number: "04", title: "Stacked Mix & Profit Pools", target: "sec-mix-margins" },
+          { number: "05", title: "EBITDA & Cash Flow Bridges", target: "sec-bridges" },
+          { number: "06", title: "5-Case Scenario Paths (Dark)", target: "sec-scenarios" },
+          { number: "07", title: "Peer Multiples & Ops Profile", target: "sec-peers" },
+          { number: "08", title: "Football Field Range (Dark)", target: "sec-valuation-range" },
+          { number: "09", title: "Platform Architecture & Ops", target: "sec-architecture" },
+          { number: "A", title: "Appendix A — Comps (Letter)", target: "appendix-comps" },
+          { number: "—", title: "Closing & Disclosures", target: "closing" },
+        ],
+      ),
     ),
     c.module(
       {
@@ -1039,22 +922,17 @@ const execSummaryPage = c.page(
             [
               {
                 lead: `${THESIS_PILLARS[0].code}  ${THESIS_PILLARS[0].lead}`,
-                body: [
-                  applyFinancialTextRules(THESIS_PILLARS[0].body),
-                  sup("1"),
-                  " ",
-                  emph("(sticky)."),
-                ],
-                children: THESIS_PILLARS[0].sub.map((s) => applyFinancialTextRules(s)),
+                body: [THESIS_PILLARS[0].body, sup("1"), " ", emph("(sticky).")],
+                children: THESIS_PILLARS[0].sub,
               },
               {
                 lead: `${THESIS_PILLARS[1].code}  ${THESIS_PILLARS[1].lead}`,
-                body: [applyFinancialTextRules(THESIS_PILLARS[1].body), sup("2")],
-                children: THESIS_PILLARS[1].sub.map((s) => applyFinancialTextRules(s)),
+                body: [THESIS_PILLARS[1].body, sup("2")],
+                children: THESIS_PILLARS[1].sub,
               },
               {
                 lead: `${THESIS_PILLARS[2].code}  ${THESIS_PILLARS[2].lead}`,
-                body: [applyFinancialTextRules(THESIS_PILLARS[2].body)],
+                body: THESIS_PILLARS[2].body,
               },
             ],
             { marker: "square", itemGap: 2.5, label: "thesis-bullets" },
@@ -1076,7 +954,7 @@ const execSummaryPage = c.page(
             c.bullets(
               KEY_RISKS.map((r) => ({
                 lead: r.lead,
-                body: [applyFinancialTextRules(r.body)],
+                body: r.body,
               })),
               { marker: "dash", itemGap: 1.2, markerColor: "accent", label: "risk-bullets" },
             ),
@@ -1181,7 +1059,7 @@ const segmentTableRows: TableRowSpec[] = [
       tableCell(s.name, { indent: 6 }),
       fmtDollarMCell(s.fy24),
       fmtDollarMCell(s.fy25),
-      tableCell(fmtDollarMCell(s.fy26e), { color: "primary" }),
+      fmtDollarMCell(s.fy26e),
       fmtDollarMCell(s.fy27e),
       fmtDollarMCell(s.fy28e),
       fmtPct(s.grossMarginFy26e),
@@ -1192,7 +1070,7 @@ const segmentTableRows: TableRowSpec[] = [
       "Hardware Subtotal",
       fmtDollarMCell(ANNUAL.hardwareSubtotal[idxFy24], true),
       fmtDollarMCell(ANNUAL.hardwareSubtotal[idxFy25], true),
-      tableCell(fmtDollarMCell(ANNUAL.hardwareSubtotal[idxFy26], true), { color: "primary" }),
+      fmtDollarMCell(ANNUAL.hardwareSubtotal[idxFy26], true),
       fmtDollarMCell(ANNUAL.hardwareSubtotal[idxFy27], true),
       fmtDollarMCell(ANNUAL.hardwareSubtotal[idxFy28], true),
       fmtPct(hwGmFy26Pct),
@@ -1207,7 +1085,6 @@ const segmentTableRows: TableRowSpec[] = [
       fmtDollarMCell(s.fy25),
       tableCell(fmtDollarMCell(s.fy26e), {
         fill: s.name.startsWith("GridOS") ? highlightGradient : undefined,
-        color: "primary",
       }),
       fmtDollarMCell(s.fy27e),
       fmtDollarMCell(s.fy28e),
@@ -1221,7 +1098,7 @@ const segmentTableRows: TableRowSpec[] = [
       "Recurring Subtotal",
       fmtDollarMCell(ANNUAL.recurringSubtotal[idxFy24], true),
       fmtDollarMCell(ANNUAL.recurringSubtotal[idxFy25], true),
-      tableCell(fmtDollarMCell(ANNUAL.recurringSubtotal[idxFy26], true), { color: "primary" }),
+      fmtDollarMCell(ANNUAL.recurringSubtotal[idxFy26], true),
       fmtDollarMCell(ANNUAL.recurringSubtotal[idxFy27], true),
       fmtDollarMCell(ANNUAL.recurringSubtotal[idxFy28], true),
       fmtPct(recGmFy26Pct),
@@ -1233,7 +1110,7 @@ const segmentTableRows: TableRowSpec[] = [
       "Total Revenue ($M)",
       fmtDollarMCell(revFy24, true),
       fmtDollarMCell(revFy25, true),
-      tableCell(fmtDollarMCell(revFy26, true), { fill: highlightGradient, color: "primary" }),
+      tableCell(fmtDollarMCell(revFy26, true), { fill: highlightGradient }),
       fmtDollarMCell(revFy27, true),
       fmtDollarMCell(revFy28, true),
       fmtPct(gmFy26Pct),
@@ -1250,14 +1127,14 @@ const scheduleTableRows: TableRowSpec[] = [
     return tableRow(
       [
         tableCell(line.label, { indent }),
-        line.fy24,
-        line.fy25,
-        tableCell(line.fy26e, {
+        formatScheduleCell(line.fy24, line.format),
+        formatScheduleCell(line.fy25, line.format),
+        tableCell(formatScheduleCell(line.fy26e, line.format), {
           fill: line.label.startsWith("Gross Profit") ? highlightGradient : undefined,
           color: kind !== "data" ? "primary" : undefined,
         }),
-        line.fy27e,
-        line.fy28e,
+        formatScheduleCell(line.fy27e, line.format),
+        formatScheduleCell(line.fy28e, line.format),
       ],
       { kind },
     );
@@ -1269,14 +1146,14 @@ const scheduleTableRows: TableRowSpec[] = [
     return tableRow(
       [
         tableCell(line.label, { indent }),
-        line.fy24,
-        line.fy25,
-        tableCell(line.fy26e, {
+        formatScheduleCell(line.fy24, line.format),
+        formatScheduleCell(line.fy25, line.format),
+        tableCell(formatScheduleCell(line.fy26e, line.format), {
           fill: line.label.startsWith("Adjusted EBITDA") ? highlightGradient : undefined,
           color: kind !== "data" ? "primary" : undefined,
         }),
-        line.fy27e,
-        line.fy28e,
+        formatScheduleCell(line.fy27e, line.format),
+        formatScheduleCell(line.fy28e, line.format),
       ],
       { kind },
     );
@@ -1295,14 +1172,14 @@ const scheduleTableRows: TableRowSpec[] = [
     return tableRow(
       [
         tableCell(line.label, { indent }),
-        line.fy24,
-        line.fy25,
-        tableCell(line.fy26e, {
+        formatScheduleCell(line.fy24, line.format),
+        formatScheduleCell(line.fy25, line.format),
+        tableCell(formatScheduleCell(line.fy26e, line.format), {
           fill: kind === "total" ? highlightGradient : undefined,
           color: kind !== "data" ? "primary" : undefined,
         }),
-        line.fy27e,
-        line.fy28e,
+        formatScheduleCell(line.fy27e, line.format),
+        formatScheduleCell(line.fy28e, line.format),
       ],
       { kind },
     );
@@ -1343,7 +1220,7 @@ const financialsPage = c.page(
             tableColumn(fr(2.6), { align: "start" }),
             tableColumn(pt(40), { align: "end" }),
             tableColumn(pt(40), { align: "end" }),
-            tableColumn(pt(44), { align: "end", fill: "forecastTint" }),
+            tableColumn(pt(44), { align: "end", fill: "forecastTint", color: "primary" }),
             tableColumn(pt(42), { align: "end" }),
             tableColumn(pt(42), { align: "end" }),
             tableColumn(pt(44), { align: "end" }),
@@ -1897,7 +1774,7 @@ const bridgesPage = c.page(
   ]),
 );
 
-// ── Page 7: multiScenarioLines Exhibit (dark theme) ──────────────────────────
+// ── Page 9: multiScenarioLines Exhibit (dark theme) ──────────────────────────
 const scenarioDrivers: Readonly<Record<string, string>> = {
   Bull: "96% GridOS attach; ITC extended",
   "Policy+": "Domestic content bonus sustained",
@@ -2373,7 +2250,7 @@ const valuationRangePage = c.page(
         footer: `Full peer multiples schedule in Appendix A-1.`,
         label: "football-summary-mod",
       },
-      stack({ gap: 4.5, align: "stretch" }, [
+      stack({ gap: 4, align: "stretch" }, [
         table({
           tableStyle: "scenarioTable",
           label: "football-summary-table",
@@ -2647,14 +2524,19 @@ const architecturePage = c.page(
                       valign: "stretch",
                     },
                     row({ valign: "stretch" }, [
-                      flex(
-                        r.sharePct,
-                        box({
-                          fill:
-                            r.sharePct > 50 ? "primary" : r.sharePct > 20 ? "forecast" : "series2",
-                        }),
-                      ),
-                      flex(100 - r.sharePct, box({})),
+                      r.sharePct > 0 &&
+                        flex(
+                          r.sharePct,
+                          box({
+                            fill:
+                              r.sharePct > 50
+                                ? "primary"
+                                : r.sharePct > 20
+                                  ? "forecast"
+                                  : "series2",
+                          }),
+                        ),
+                      r.sharePct < 100 && flex(100 - r.sharePct, box({})),
                     ]),
                   ),
                   row({ justify: "space-between" }, [
@@ -2681,7 +2563,7 @@ const architecturePage = c.page(
   ]),
 );
 
-// ── Page 9: Appendix — Peer Comps (Portrait US Letter 612x792pt insert!) ────
+// ── Page 13: Appendix — Peer Comps (Portrait US Letter 612x792pt insert!) ───
 const peerRows: TableRowSpec[] = [
   ...PEER_COMPS.map((p) => {
     const rowFill = p.isSubject ? "subjectTint" : undefined;
@@ -2747,7 +2629,7 @@ const appendixCompsPage = c.page(
     bookmark: "Appendix A: Peer Comps",
     top: {
       left: c.branding(COMPANY.name, "Appendix A  |  Portrait US Letter Insert (612x792pt)"),
-      right: c.sticker("Page A-1"),
+      right: c.sticker(["Page ", pageNumber()]),
     },
     bottom: c.footer({
       source: c.source({
@@ -2965,7 +2847,7 @@ const appendixCompsPage = c.page(
   ]),
 );
 
-// ── Page 10: Closing & Disclosures ───────────────────────────────────────────
+// ── Page 14: Closing & Disclosures ──────────────────────────────────────────
 const closingPage = c.page(
   {
     id: "closing",

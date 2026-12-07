@@ -247,6 +247,8 @@ export interface TableColumnSpec {
   readonly width: TableColumnWidthSpec;
   readonly align?: TextAlign;
   readonly fill?: FillSpec;
+  readonly color?: string;
+  readonly textStyle?: string;
 }
 
 export type CellFillSpec = { readonly type: "none" } | SolidFillSpec | LinearGradientFillSpec;

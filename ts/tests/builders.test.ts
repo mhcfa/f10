@@ -1134,6 +1134,46 @@ describe("Scenario 5 (builders): Eager finite-number rejection and -0 normalizat
     expect(Object.is(b.opacity, 0)).toBe(true);
     expect(Object.is(pt(-0).value, 0)).toBe(true);
   });
+
+  it("emits optional `color` and `textStyle` on `tableColumn` and raw `TableColumnInput` objects", () => {
+    const plain = tableColumn(autoTrack(), { align: "start" });
+    expect(plain).toEqual({ width: { type: "auto" }, align: "start" });
+    expect(Object.hasOwn(plain, "color")).toBe(false);
+    expect(Object.hasOwn(plain, "textStyle")).toBe(false);
+
+    const styled = tableColumn(pt(72), {
+      align: "end",
+      fill: "surface",
+      color: "primary",
+      textStyle: "tblLabel",
+    });
+    expect(styled).toEqual({
+      width: { type: "pt", value: 72 },
+      align: "end",
+      fill: { type: "solid", color: "surface" },
+      color: "primary",
+      textStyle: "tblLabel",
+    });
+
+    const tbl = table({
+      tableStyle: "financial",
+      columns: [
+        styled,
+        { width: fr(1), color: "#112233", textStyle: "mono" },
+        { width: autoTrack(), color: undefined, textStyle: undefined },
+      ],
+      rows: [["a", "b", "c"]],
+    });
+    expect(tbl.columns[0]).toEqual(styled);
+    expect(tbl.columns[1]).toEqual({
+      width: { type: "fr", weight: 1 },
+      color: "#112233",
+      textStyle: "mono",
+    });
+    expect(tbl.columns[2]).toEqual({ width: { type: "auto" } });
+    expect(Object.hasOwn(tbl.columns[2] ?? {}, "color")).toBe(false);
+    expect(Object.hasOwn(tbl.columns[2] ?? {}, "textStyle")).toBe(false);
+  });
 });
 
 describe("Scenario 7: Pure browser-safe ESM boundary", () => {

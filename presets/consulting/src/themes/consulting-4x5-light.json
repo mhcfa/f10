@@ -297,9 +297,9 @@
     },
     "disclaimer": {
       "fontRole": "sans",
-      "size": 10,
+      "size": 8.5,
       "weight": 400,
-      "leading": 11.75,
+      "leading": 10.25,
       "color": "muted",
       "strongWeight": 600,
       "linkColor": "secondary",

@@ -64,6 +64,7 @@ import {
   SCHEDULE_LINES,
   SEGMENTS,
   THESIS_PILLARS,
+  formatScheduleCell,
 } from "./data.ts";
 
 // ── Derived metrics from data.ts ──────────────────────────────────────────────
@@ -97,17 +98,10 @@ const ebitdaFy25 = ANNUAL.ebitda[idxFy25];
 const ebitdaFy26 = ANNUAL.ebitda[idxFy26];
 const ebitdaFy28 = ANNUAL.ebitda[idxFy28];
 const grossMarginRatioAnnual = ANNUAL.revenue.map((rev, i) => (ANNUAL.grossProfit[i] ?? 0) / rev);
-const parseParensNum = (raw: string): number => Number(raw.replace(/[$,()]/g, ""));
 const revDeltaFy26M = revFy26 - revFy25;
-const cogsDeltaFy26M = -(
-  parseParensNum(SCHEDULE_LINES[1].fy26e) - parseParensNum(SCHEDULE_LINES[1].fy25)
-);
-const rdDeltaFy26M = -(
-  parseParensNum(SCHEDULE_LINES[4].fy26e) - parseParensNum(SCHEDULE_LINES[4].fy25)
-);
-const sgaDeltaFy26M = -(
-  parseParensNum(SCHEDULE_LINES[5].fy26e) - parseParensNum(SCHEDULE_LINES[5].fy25)
-);
+const cogsDeltaFy26M = SCHEDULE_LINES[1].fy26e - SCHEDULE_LINES[1].fy25;
+const rdDeltaFy26M = SCHEDULE_LINES[4].fy26e - SCHEDULE_LINES[4].fy25;
+const sgaDeltaFy26M = SCHEDULE_LINES[5].fy26e - SCHEDULE_LINES[5].fy25;
 const ebitdaMarginFy25Pct = (ANNUAL.ebitda[idxFy25] / revFy25) * 100;
 const ebitdaMarginFy26Pct = (ebitdaFy26 / revFy26) * 100;
 const ebitdaMarginFy28Pct = (ebitdaFy28 / revFy28) * 100;
@@ -535,18 +529,17 @@ const pnlRows: TableRowSpec[] = [
     return tableRow(
       [
         tableCell(kind === "data" ? shortLabel : strong(shortLabel), {
-          textStyle: "tblLabel",
           indent,
           color: kind !== "data" ? "navy" : undefined,
         }),
-        line.fy24,
-        line.fy25,
-        tableCell(line.fy26e, {
+        formatScheduleCell(line.fy24, line.format),
+        formatScheduleCell(line.fy25, line.format),
+        tableCell(formatScheduleCell(line.fy26e, line.format), {
           fill: shortLabel === "Adj. EBITDA" ? gradHighlight : undefined,
           color: kind !== "data" ? "navy" : undefined,
         }),
-        line.fy27e,
-        line.fy28e,
+        formatScheduleCell(line.fy27e, line.format),
+        formatScheduleCell(line.fy28e, line.format),
       ],
       { kind },
     );
@@ -568,18 +561,17 @@ const pnlRows: TableRowSpec[] = [
     return tableRow(
       [
         tableCell(kind === "data" ? shortLabel : strong(shortLabel), {
-          textStyle: "tblLabel",
           indent,
           color: kind !== "data" ? "navy" : undefined,
         }),
-        line.fy24,
-        line.fy25,
-        tableCell(line.fy26e, {
+        formatScheduleCell(line.fy24, line.format),
+        formatScheduleCell(line.fy25, line.format),
+        tableCell(formatScheduleCell(line.fy26e, line.format), {
           fill: kind === "total" ? gradHighlight : undefined,
           color: kind !== "data" ? "navy" : undefined,
         }),
-        line.fy27e,
-        line.fy28e,
+        formatScheduleCell(line.fy27e, line.format),
+        formatScheduleCell(line.fy28e, line.format),
       ],
       { kind },
     );
@@ -866,7 +858,7 @@ const page1 = page(
                   tableStyle: "pnlCompact",
                   label: "p1-pnl-table",
                   columns: [
-                    tableColumn(fr(2.1), { align: "start" }),
+                    tableColumn(fr(2.1), { align: "start", textStyle: "tblLabel" }),
                     tableColumn(pt(32), { align: "end" }),
                     tableColumn(pt(32), { align: "end" }),
                     tableColumn(pt(35), { align: "end", fill: "forecastTint" }),
@@ -958,7 +950,6 @@ const peerEditorialRows: TableRowSpec[] = [
           color: p.isSubject ? "navy" : undefined,
         }),
         tableCell(p.isSubject ? strong(p.company) : p.company, {
-          textStyle: "tblPeerName",
           color: p.isSubject ? "navy" : undefined,
         }),
         `$${p.marketCapB.toFixed(1)}B`,
@@ -976,7 +967,7 @@ const peerEditorialRows: TableRowSpec[] = [
   tableRow(
     [
       "MED",
-      tableCell(strong("Peer Group Median (excl. MGS)"), { textStyle: "tblPeerName" }),
+      strong("Peer Group Median (excl. MGS)"),
       `$${PEER_MEDIAN.marketCapB.toFixed(1)}B`,
       `${PEER_MEDIAN.evRevFy26e.toFixed(1)}x`,
       `${PEER_MEDIAN.evEbitdaFy26e.toFixed(1)}x`,
@@ -992,7 +983,7 @@ const segRowsCompact: TableRowSpec[] = [
   tableRow([tableCell("HARDWARE SYSTEMS", { colSpan: 5 })], { kind: "section" }),
   ...hardwareSegs.map((s) =>
     tableRow([
-      tableCell(s.name, { textStyle: "tblLabel", indent: 5 }),
+      tableCell(s.name, { indent: 5 }),
       fmtInt(s.fy24),
       tableCell(fmtInt(s.fy26e), { color: "navy" }),
       fmtInt(s.fy28e),
@@ -1001,7 +992,7 @@ const segRowsCompact: TableRowSpec[] = [
   ),
   tableRow(
     [
-      tableCell(strong("Hardware Subtotal"), { textStyle: "tblLabel" }),
+      strong("Hardware Subtotal"),
       `$${fmtInt(ANNUAL.hardwareSubtotal[idxFy24])}`,
       `$${fmtInt(ANNUAL.hardwareSubtotal[idxFy26])}`,
       `$${fmtInt(ANNUAL.hardwareSubtotal[idxFy28])}`,
@@ -1012,7 +1003,7 @@ const segRowsCompact: TableRowSpec[] = [
   tableRow([tableCell("RECURRING SOFTWARE & O&M", { colSpan: 5 })], { kind: "section" }),
   ...recurringSegs.map((s) =>
     tableRow([
-      tableCell(s.name, { textStyle: "tblLabel", indent: 5 }),
+      tableCell(s.name, { indent: 5 }),
       fmtInt(s.fy24),
       tableCell(fmtInt(s.fy26e), {
         fill: s.name.startsWith("GridOS") ? gradHighlight : undefined,
@@ -1026,7 +1017,7 @@ const segRowsCompact: TableRowSpec[] = [
   ),
   tableRow(
     [
-      tableCell(strong("Recurring Subtotal"), { textStyle: "tblLabel" }),
+      strong("Recurring Subtotal"),
       `$${fmtInt(ANNUAL.recurringSubtotal[idxFy24])}`,
       `$${fmtInt(ANNUAL.recurringSubtotal[idxFy26])}`,
       `$${fmtInt(ANNUAL.recurringSubtotal[idxFy28])}`,
@@ -1036,7 +1027,7 @@ const segRowsCompact: TableRowSpec[] = [
   ),
   tableRow(
     [
-      tableCell(strong("Total Revenue ($M)"), { textStyle: "tblLabel", color: "navy" }),
+      tableCell(strong("Total Revenue ($M)"), { color: "navy" }),
       `$${fmtInt(revFy24)}`,
       tableCell(`$${fmtInt(revFy26)}`, { fill: gradHighlight, color: "navy" }),
       `$${fmtInt(revFy28)}`,
@@ -1049,7 +1040,7 @@ const segRowsCompact: TableRowSpec[] = [
 const regionalRowsCompact: TableRowSpec[] = [
   ...REGIONAL_MIX_FY26E.map((r) =>
     tableRow([
-      tableCell(r.region, { textStyle: "tblLabel" }),
+      r.region,
       `$${fmtInt(r.revM)}`,
       fmtPct(r.sharePct, 0),
       r.backlogGwh.toFixed(1),
@@ -1058,7 +1049,7 @@ const regionalRowsCompact: TableRowSpec[] = [
   ),
   tableRow(
     [
-      tableCell(strong("Total FY 2026E"), { textStyle: "tblLabel", color: "navy" }),
+      tableCell(strong("Total FY 2026E"), { color: "navy" }),
       `$${fmtInt(totalRegRevM)}`,
       "100%",
       totalRegGwh.toFixed(1),
@@ -1231,7 +1222,7 @@ const page2 = page(
           label: "p2-peer-table",
           columns: [
             tableColumn(pt(42), { align: "start" }),
-            tableColumn(fr(2.2), { align: "start" }),
+            tableColumn(fr(2.2), { align: "start", textStyle: "tblPeerName" }),
             tableColumn(pt(54), { align: "end" }),
             tableColumn(pt(54), { align: "end" }),
             tableColumn(pt(62), { align: "end" }),
@@ -1275,7 +1266,7 @@ const page2 = page(
                   tableStyle: "pnlCompact",
                   label: "p2-segment-table",
                   columns: [
-                    tableColumn(fr(2.3), { align: "start" }),
+                    tableColumn(fr(2.3), { align: "start", textStyle: "tblLabel" }),
                     tableColumn(pt(34), { align: "end" }),
                     tableColumn(pt(36), { align: "end", fill: "forecastTint" }),
                     tableColumn(pt(36), { align: "end" }),
@@ -1299,7 +1290,7 @@ const page2 = page(
                   tableStyle: "pnlCompact",
                   label: "p2-regional-table",
                   columns: [
-                    tableColumn(fr(2.4), { align: "start" }),
+                    tableColumn(fr(2.4), { align: "start", textStyle: "tblLabel" }),
                     tableColumn(pt(35), { align: "end" }),
                     tableColumn(pt(30), { align: "end" }),
                     tableColumn(pt(30), { align: "end" }),

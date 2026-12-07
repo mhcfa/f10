@@ -42,6 +42,8 @@ import {
   isNodeSpecCandidate,
   isPlainRecord,
   isReadonlyArray,
+  parseNonNegativeNumber,
+  parsePositiveInt,
   upper,
 } from "./text.js";
 import { resolveScopedSurfaceFill } from "./tokens.js";
@@ -111,25 +113,6 @@ interface PlacedModule {
   readonly row: number;
   readonly colSpan: number;
   readonly rowSpan: number;
-}
-
-function parsePositiveInt(value: unknown, astPath: string, label: string): number {
-  if (typeof value !== "number") {
-    throw new F10Error(
-      "INVALID_VALUE",
-      `invalid ${label} at \`${astPath}\`: expected positive integer`,
-      { astPath },
-    );
-  }
-  const finite = normalizeFiniteNumber(value, astPath);
-  if (!Number.isSafeInteger(finite) || finite < 1) {
-    throw new F10Error(
-      "INVALID_VALUE",
-      `invalid ${label} (${String(finite)}) at \`${astPath}\`: expected safe integer >= 1`,
-      { astPath },
-    );
-  }
-  return finite;
 }
 
 function parseGridDimension(value: unknown, astPath: string, name: string): number {
@@ -281,27 +264,6 @@ function resolveHairlineSide(
   return { weight, color };
 }
 
-function parseModuleGap(raw: unknown, astPath: string): number {
-  if (typeof raw !== "number") {
-    throw new F10Error(
-      "INVALID_VALUE",
-      `invalid module gap at \`${astPath}\`: expected number >= 0`,
-      {
-        astPath,
-      },
-    );
-  }
-  const gap = normalizeFiniteNumber(raw, astPath);
-  if (gap < 0) {
-    throw new F10Error(
-      "INVALID_VALUE",
-      `invalid module gap (${String(gap)}) at \`${astPath}\`: must be >= 0`,
-      { astPath },
-    );
-  }
-  return gap;
-}
-
 function isFlexItemSpec(item: FlexChildInput): item is FlexItemSpec {
   return Object.hasOwn(item, "node");
 }
@@ -442,7 +404,8 @@ export function module(
   const subtitle =
     rawSubtitle !== undefined ? assertNonEmptyInlines(rawSubtitle, "subtitle") : undefined;
   const footer = rawFooter !== undefined ? validateModuleFooter(rawFooter, "footer") : undefined;
-  const gap = rawGap !== undefined ? parseModuleGap(rawGap, "gap") : undefined;
+  const gap =
+    rawGap !== undefined ? parseNonNegativeNumber(rawGap, "gap", "module gap") : undefined;
 
   const fill = getOwnOption(options, "fill");
   const theme = getOwnOption(options, "theme");
@@ -815,7 +778,10 @@ export function slideGrid(
     const row =
       rawRow !== undefined ? parseNonNegativeInt(rawRow, `${modPath}.row`, "row") : undefined;
     const rawGap = getOwnProp(mod, "gap");
-    const gap = rawGap !== undefined ? parseModuleGap(rawGap, `${modPath}.gap`) : undefined;
+    const gap =
+      rawGap !== undefined
+        ? parseNonNegativeNumber(rawGap, `${modPath}.gap`, "module gap")
+        : undefined;
     const rawTag = getOwnProp(mod, "tag");
     const modTag =
       rawTag !== undefined ? assertNonEmptyString(rawTag, `${modPath}.tag`) : undefined;

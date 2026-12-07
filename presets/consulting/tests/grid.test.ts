@@ -443,7 +443,7 @@ describe("slideGrid validation failures", () => {
       "footer[0]",
     );
     expectF10Error(
-      () => Reflect.apply(c.module, undefined, [{ footer: { type: "sticker", text: "bad" } }]),
+      () => Reflect.apply(c.module, undefined, [{ footer: { type: "sticker", runs: [] } }]),
       "INVALID_VALUE",
       "footer.type",
     );

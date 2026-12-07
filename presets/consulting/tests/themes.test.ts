@@ -160,6 +160,8 @@ describe("consulting canonical themes, style tokens, and format profiles (Scenar
           ? { fontRole: "sans", size: 9, weight: 600, leading: 12, color: "muted", tnum: true }
           : { fontRole: "sans", size: 13, weight: 600, leading: 17, color: "muted", tnum: true },
       );
+      expect(themeSpec.textStyles["disclaimer"]?.size).toBe(format === "16:9" ? 8 : 8.5);
+      expect(themeSpec.textStyles["disclaimer"]?.leading).toBe(format === "16:9" ? 9.5 : 10.25);
       expect(themeSpec.textStyles["tableRegularSubtotal"]?.weight).toBe(600);
       expect(themeSpec.textStyles["tableScheduleSubtotal"]?.weight).toBe(600);
       expect(Object.keys(themeSpec.tableStyles)).toStrictEqual([...CONSULTING_TABLE_STYLES]);
@@ -281,6 +283,7 @@ describe("consulting canonical themes, style tokens, and format profiles (Scenar
     const wide = resolveFormatProfile("16:9");
     expect(Object.hasOwn(wide, "kpiDeltaSize")).toBe(false);
     expect(wide.gaps.eyebrowToTitle).toBe(3);
+    expect(wide.gaps.tocColumns).toBe(18);
     expect(wide.pageWidth).toBe(960);
     expect(wide.pageHeight).toBe(540);
     expect(wide.pageWidth - 2 * wide.padX).toBe(wide.bodyWidth);
@@ -300,6 +303,7 @@ describe("consulting canonical themes, style tokens, and format profiles (Scenar
     const portrait = resolveFormatProfile("4:5");
     expect(Object.hasOwn(portrait, "kpiDeltaSize")).toBe(false);
     expect(portrait.gaps.eyebrowToTitle).toBe(4);
+    expect(portrait.gaps.tocColumns).toBe(18);
     expect(portrait.pageWidth).toBe(540);
     expect(portrait.pageHeight).toBe(675);
     expect(portrait.pageWidth - 2 * portrait.padX).toBe(portrait.bodyWidth);

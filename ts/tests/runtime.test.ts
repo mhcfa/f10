@@ -15,6 +15,7 @@ import {
   builtDocument,
   compile,
   document,
+  fr,
   hasBundledFonts,
   hasSvgSupport,
   image,
@@ -23,6 +24,10 @@ import {
   isF10Error,
   isInitialized,
   page,
+  table,
+  tableCell,
+  tableColumn,
+  tableHeaderRow,
   text,
   theme,
 } from "../src/index.js";
@@ -776,6 +781,151 @@ describe("Scenario 5: Pass 3 audit facade, toMarkdown(), and strict emitPdf() ga
           expect(err.message).toContain("ancestorLabel");
         }
       }
+    }
+  });
+
+  it("compiles `tableColumn` `color`/`textStyle` identically to per-cell single-column overrides and fails fast on header-only invalid refs", () => {
+    initSync(readFileSync(WASM_PATH));
+    const fonts = new FontSet();
+    fonts.register(readFileSync(INSTRUMENT_SANS_REGULAR_PATH));
+    const images = new ImageAssets();
+
+    const colTheme = theme({
+      colors: { ink: "#111827", accent: "#2563eb" },
+      fonts: { sans: ["Instrument Sans"] },
+      textStyles: {
+        body: { fontRole: "sans", size: 10, weight: 400, leading: 14, color: "ink" },
+        colLabel: { fontRole: "sans", size: 9, weight: 400, leading: 12, color: "ink", tnum: true },
+        override: { fontRole: "sans", size: 11, weight: 400, leading: 15, color: "ink" },
+      },
+      tableStyles: {
+        basic: { cellPadding: [4, 6], textStyle: "body" },
+      },
+    });
+
+    try {
+      const viaColumn = document({
+        defaultPageSize: { width: 400, height: 220 },
+        themes: { light: colTheme },
+        defaultTheme: "light",
+        pages: [
+          page(
+            {},
+            table({
+              tableStyle: "basic",
+              columns: [
+                tableColumn(fr(1), { color: "accent", textStyle: "colLabel" }),
+                tableColumn(fr(1)),
+              ],
+              headers: [tableHeaderRow(["A", "B"])],
+              rows: [
+                ["100", "200"],
+                [tableCell("span", { colSpan: 2 })],
+                [tableCell("ovr", { textStyle: "override" }), "300"],
+              ],
+            }),
+          ),
+        ],
+      });
+      const viaCells = document({
+        defaultPageSize: { width: 400, height: 220 },
+        themes: { light: colTheme },
+        defaultTheme: "light",
+        pages: [
+          page(
+            {},
+            table({
+              tableStyle: "basic",
+              columns: [tableColumn(fr(1)), tableColumn(fr(1))],
+              headers: [tableHeaderRow(["A", "B"])],
+              rows: [
+                [tableCell("100", { color: "accent", textStyle: "colLabel" }), "200"],
+                [tableCell("span", { colSpan: 2 })],
+                [tableCell("ovr", { textStyle: "override" }), "300"],
+              ],
+            }),
+          ),
+        ],
+      });
+
+      const c1 = compile(viaColumn, { fonts, images });
+      const c2 = compile(viaCells, { fonts, images });
+      try {
+        expect(c1.diagnostics()).toEqual([]);
+        expect(c1.emitPdf()).toEqual(c2.emitPdf());
+      } finally {
+        c1.dispose();
+        c2.dispose();
+      }
+
+      const invalidCases: readonly (readonly [
+        ReturnType<typeof tableColumn>,
+        ErrorCode,
+        string,
+      ])[] = [
+        [
+          tableColumn(fr(1), { textStyle: "missing" }),
+          "UNKNOWN_TEXT_STYLE",
+          "pages[0].root.columns[0].textStyle",
+        ],
+        [
+          tableColumn(fr(1), { textStyle: "   " }),
+          "INVALID_IDENTIFIER",
+          "pages[0].root.columns[0].textStyle",
+        ],
+        [
+          tableColumn(fr(1), { textStyle: "bad\tref" }),
+          "CONTROL_CHARACTER",
+          "pages[0].root.columns[0].textStyle",
+        ],
+        [
+          tableColumn(fr(1), { color: "missing" }),
+          "UNKNOWN_COLOR_TOKEN",
+          "pages[0].root.columns[0].color",
+        ],
+        [tableColumn(fr(1), { color: "#12" }), "INVALID_COLOR", "pages[0].root.columns[0].color"],
+        [
+          tableColumn(fr(1), { color: "   " }),
+          "INVALID_IDENTIFIER",
+          "pages[0].root.columns[0].color",
+        ],
+        [
+          tableColumn(fr(1), { color: "bad\ncolor" }),
+          "CONTROL_CHARACTER",
+          "pages[0].root.columns[0].color",
+        ],
+      ];
+
+      for (const [col, expectedCode, expectedPath] of invalidCases) {
+        const badDoc = document({
+          defaultPageSize: { width: 300, height: 150 },
+          themes: { light: colTheme },
+          defaultTheme: "light",
+          pages: [
+            page(
+              {},
+              table({
+                tableStyle: "basic",
+                columns: [col],
+                headers: [tableHeaderRow(["Header"])],
+              }),
+            ),
+          ],
+        });
+        try {
+          compile(badDoc, { fonts, images });
+          expect.unreachable(`expected ${expectedCode} at ${expectedPath}`);
+        } catch (err: unknown) {
+          expect(isF10Error(err)).toBe(true);
+          if (isF10Error(err)) {
+            expect(err.code).toBe(expectedCode);
+            expect(err.astPath).toBe(expectedPath);
+          }
+        }
+      }
+    } finally {
+      images.dispose();
+      fonts.dispose();
     }
   });
 });
