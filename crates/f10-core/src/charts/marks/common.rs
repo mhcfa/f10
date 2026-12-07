@@ -104,6 +104,8 @@ pub(super) struct MarkRenderEnv<'a> {
     pub(super) plot_aabb: Aabb,
     pub(super) viewport_aabb: Aabb,
     pub(super) family_refs: &'a [&'a str],
+    pub(super) primary_label_boxes: &'a [Rect],
+    pub(super) primary_obs_start: usize,
     pub(super) series_obstacles: &'a SeriesObstacles,
 }
 

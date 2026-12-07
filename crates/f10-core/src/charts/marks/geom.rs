@@ -1,9 +1,19 @@
 //! 2D AABB and segment intersection primitives used by chart mark placement and collisions.
 
 use crate::charts::scene::{ChartError, ChartViewport, pt_from_f64, pt_non_neg_from_f64};
-use crate::geometry::Rect;
+use crate::geometry::{Pt, Rect};
 
 const COLLINEAR_EPS: f64 = 1e-9;
+
+pub(super) const SEGMENT_BREAK_PAD_ALONG_PT: f64 = 1.5;
+pub(super) const SEGMENT_BREAK_PAD_PERP_PT: f64 = 0.5;
+
+/// Axis along which a 1D axis-aligned segment spans when computing label gap breaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AxisSpanOrientation {
+    Horizontal,
+    Vertical,
+}
 
 /// Axis-aligned bounding box in `f64` viewport-local top-left `pt` coordinates.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -222,4 +232,218 @@ pub(crate) fn segments_intersect(a: Segment2D, b: Segment2D) -> bool {
         || (o2.abs() <= COLLINEAR_EPS && on_seg(b.x2, b.y2, a))
         || (o3.abs() <= COLLINEAR_EPS && on_seg(a.x1, a.y1, b))
         || (o4.abs() <= COLLINEAR_EPS && on_seg(a.x2, a.y2, b))
+}
+
+/// Breaks an axis-aligned 1D span between `span_start` and `span_end` (normalized to ascending
+/// `(lo, hi)` so reversed spans never panic) around any box whose perpendicular extent intersects
+/// the stroke band (`0.5 * stroke_w + SEGMENT_BREAK_PAD_PERP_PT`), padded by
+/// `SEGMENT_BREAK_PAD_ALONG_PT` along the span axis.
+///
+/// Always returns ascending `(Pt, Pt)` intervals; callers traversing descending spans reverse the
+/// returned slice and swap `(a, b) -> (b, a)`. Zero intersecting boxes yields a single unbroken
+/// `(lo, hi)` interval.
+pub(super) fn break_axis_aligned_intervals(
+    span_orientation: AxisSpanOrientation,
+    span_start: f64,
+    span_end: f64,
+    fixed_coord: f64,
+    stroke_w: f64,
+    label_boxes: impl Iterator<Item = Aabb>,
+) -> Result<Vec<(Pt, Pt)>, ChartError> {
+    let (lo, hi) = if span_start <= span_end {
+        (span_start, span_end)
+    } else {
+        (span_end, span_start)
+    };
+    let lo_pt = pt_from_f64("segment.start", lo)?;
+    let hi_pt = pt_from_f64("segment.end", hi)?;
+    let band_half = 0.5 * stroke_w + SEGMENT_BREAK_PAD_PERP_PT;
+    let band_lo = fixed_coord - band_half;
+    let band_hi = fixed_coord + band_half;
+
+    let mut gaps: Vec<(f64, f64)> = Vec::new();
+    for lb in label_boxes {
+        let (perp_lo, perp_hi, along_lo, along_hi) = match span_orientation {
+            AxisSpanOrientation::Horizontal => (lb.top, lb.bottom, lb.left, lb.right),
+            AxisSpanOrientation::Vertical => (lb.left, lb.right, lb.top, lb.bottom),
+        };
+        if perp_hi > band_lo && perp_lo < band_hi {
+            let start = (along_lo - SEGMENT_BREAK_PAD_ALONG_PT).clamp(lo, hi);
+            let end = (along_hi + SEGMENT_BREAK_PAD_ALONG_PT).clamp(lo, hi);
+            if end > start {
+                gaps.push((start, end));
+            }
+        }
+    }
+
+    if gaps.is_empty() {
+        return Ok(vec![(lo_pt, hi_pt)]);
+    }
+
+    gaps.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+    let mut segments = Vec::with_capacity(gaps.len() + 1);
+    let mut cursor = lo;
+    for (gap_start, gap_end) in gaps {
+        if gap_start > cursor {
+            let seg_start = pt_from_f64("segment.start", cursor)?;
+            let seg_end = pt_from_f64("segment.end", gap_start)?;
+            if seg_end.get() > seg_start.get() {
+                segments.push((seg_start, seg_end));
+            }
+        }
+        cursor = cursor.max(gap_end);
+    }
+    if hi > cursor {
+        let seg_start = pt_from_f64("segment.start", cursor)?;
+        let seg_end = pt_from_f64("segment.end", hi)?;
+        if seg_end.get() > seg_start.get() {
+            segments.push((seg_start, seg_end));
+        }
+    }
+    Ok(segments)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Aabb, AxisSpanOrientation, break_axis_aligned_intervals};
+    use crate::geometry::Pt;
+
+    fn pt(v: f32) -> Pt {
+        Pt::new("test", v).unwrap()
+    }
+
+    #[test]
+    fn break_intervals_unoccluded_preserves_single_span() {
+        // Horizontal line at y = 50, box strictly above band (band_lo = 50 - 0.5 - 0.5 = 49).
+        let boxes = [Aabb::from_ltrb(20.0, 30.0, 40.0, 49.0)];
+        let res = break_axis_aligned_intervals(
+            AxisSpanOrientation::Horizontal,
+            10.0,
+            100.0,
+            50.0,
+            1.0,
+            boxes.into_iter(),
+        )
+        .unwrap();
+        assert_eq!(res, vec![(pt(10.0), pt(100.0))]);
+
+        // Vertical line at x = 50, empty obstacles.
+        let v_res = break_axis_aligned_intervals(
+            AxisSpanOrientation::Vertical,
+            15.0,
+            85.0,
+            50.0,
+            0.75,
+            std::iter::empty(),
+        )
+        .unwrap();
+        assert_eq!(v_res, vec![(pt(15.0), pt(85.0))]);
+    }
+
+    #[test]
+    fn break_intervals_merges_overlapping_and_adjacent_horizontal_gaps_and_clamps() {
+        // Overlapping padded gaps: [30-1.5, 40+1.5] = [28.5, 41.5] and [42-1.5, 50+1.5] = [40.5, 51.5]
+        // plus a box extending past span_start (clamped to 10) and past span_end (clamped to 100).
+        let boxes = [
+            Aabb::from_ltrb(42.0, 48.0, 50.0, 52.0),
+            Aabb::from_ltrb(30.0, 49.5, 40.0, 50.5),
+            Aabb::from_ltrb(5.0, 49.5, 14.0, 50.5),
+            Aabb::from_ltrb(96.0, 49.5, 110.0, 50.5),
+        ];
+        let res = break_axis_aligned_intervals(
+            AxisSpanOrientation::Horizontal,
+            10.0,
+            100.0,
+            50.0,
+            1.0,
+            boxes.into_iter(),
+        )
+        .unwrap();
+        assert_eq!(res, vec![(pt(15.5), pt(28.5)), (pt(51.5), pt(94.5))]);
+
+        // Strictly adjacent padded gaps: [30-1.5, 40+1.5] = [28.5, 41.5] and [43-1.5, 50+1.5] = [41.5, 51.5].
+        let adjacent = [
+            Aabb::from_ltrb(30.0, 49.5, 40.0, 50.5),
+            Aabb::from_ltrb(43.0, 49.5, 50.0, 50.5),
+        ];
+        let adj_res = break_axis_aligned_intervals(
+            AxisSpanOrientation::Horizontal,
+            10.0,
+            100.0,
+            50.0,
+            1.0,
+            adjacent.into_iter(),
+        )
+        .unwrap();
+        assert_eq!(adj_res, vec![(pt(10.0), pt(28.5)), (pt(51.5), pt(100.0))]);
+
+        // Non-finite and > f32::MAX endpoints fail even when completely consumed by an obstacle.
+        let cover_all = [Aabb::from_ltrb(-1e50, 40.0, 1e50, 60.0)];
+        for (s, e) in [
+            (f64::NAN, 10.0),
+            (10.0, f64::INFINITY),
+            (f64::NEG_INFINITY, 10.0),
+            (0.0, 1e40),
+        ] {
+            assert!(
+                break_axis_aligned_intervals(
+                    AxisSpanOrientation::Horizontal,
+                    s,
+                    e,
+                    50.0,
+                    1.0,
+                    cover_all.iter().copied(),
+                )
+                .is_err(),
+                "expected invalid span ({s}, {e}) to fail"
+            );
+        }
+    }
+
+    #[test]
+    fn break_intervals_handles_vertical_and_reversed_spans_without_panic() {
+        let boxes = [
+            Aabb::from_ltrb(45.0, 30.0, 55.0, 40.0),
+            Aabb::from_ltrb(45.0, 60.0, 55.0, 70.0),
+        ];
+        let asc = break_axis_aligned_intervals(
+            AxisSpanOrientation::Vertical,
+            10.0,
+            90.0,
+            50.0,
+            1.0,
+            boxes.into_iter(),
+        )
+        .unwrap();
+        let rev = break_axis_aligned_intervals(
+            AxisSpanOrientation::Vertical,
+            90.0,
+            10.0,
+            50.0,
+            1.0,
+            boxes.into_iter(),
+        )
+        .unwrap();
+        assert_eq!(
+            asc,
+            vec![
+                (pt(10.0), pt(28.5)),
+                (pt(41.5), pt(58.5)),
+                (pt(71.5), pt(90.0)),
+            ]
+        );
+        assert_eq!(rev, asc);
+
+        // Fully consumed reversed span yields empty vec.
+        let full = break_axis_aligned_intervals(
+            AxisSpanOrientation::Vertical,
+            60.0,
+            20.0,
+            50.0,
+            1.0,
+            std::iter::once(Aabb::from_ltrb(40.0, 21.0, 60.0, 59.0)),
+        )
+        .unwrap();
+        assert!(full.is_empty());
+    }
 }

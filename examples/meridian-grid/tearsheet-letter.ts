@@ -810,7 +810,7 @@ const page1 = page(
                     forecastLabel: "Forecast",
                     axisLabel: "$M",
                     valueFmt: "${:,.0f}",
-                    yLim: [0, 2200],
+                    yLim: [0, 3000],
                     showValues: true,
                     legendLoc: "top",
                     marks: [

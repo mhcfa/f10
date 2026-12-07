@@ -67,12 +67,15 @@ pub(super) fn render_overlay_marks(
             + growth_arrows.len()
             + callouts.len(),
     );
+    let primary_obs_start = hard_obstacles.len() - primary_label_boxes.len();
 
     let mut outcome = OverlayMarksOutcome::default();
     let env = MarkRenderEnv {
         plot_aabb,
         viewport_aabb,
         family_refs: &family_refs,
+        primary_label_boxes,
+        primary_obs_start,
         series_obstacles,
     };
 
@@ -81,8 +84,8 @@ pub(super) fn render_overlay_marks(
     let mut active_obstacles: Option<SeriesObstacles> = None;
 
     // 3. `lineOverlay` clipped polylines, clipped haloed markers (registering obstacles), capture
-    //    `ref_line_insert_idx` right after `lineOverlay` markers, then emit optional `showValues`
-    //    unclipped labels.
+    //    `ref_line_insert_idx` right after `lineOverlay` markers, prepend conditional primary-label
+    //    backdrops / count marker overlaps, then emit optional `showValues` unclipped labels.
     let ref_line_insert_idx = render_line_overlays(
         ctx,
         &line_overlays,
@@ -132,7 +135,6 @@ pub(super) fn render_overlay_marks(
     render_growth_arrows(
         ctx,
         &growth_arrows,
-        primary_label_boxes,
         &env,
         &mut active_obstacles,
         &mut hard_obstacles,

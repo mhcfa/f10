@@ -224,6 +224,18 @@ pub fn solve_plot_box(
     Ok(internal.solved)
 }
 
+/// Solves Cartesian `plotBox` alongside `max_cat_above_cap` for closed-form `growthArrow` deficit
+/// pad reservation without altering the public `SolvedPlotBox` contract.
+pub(crate) fn solve_plot_box_for_growth_arrows(
+    spec: &CartesianFrameSpec,
+    viewport: ChartViewport,
+    theme: &ChartTheme,
+    fonts: &dyn FontMeasurer,
+) -> Result<(SolvedPlotBox, f64), ChartError> {
+    let internal = solve_plot_box_internal(spec, viewport, theme, fonts)?;
+    Ok((internal.solved, internal.metrics.max_cat_above_cap))
+}
+
 /// Validates that an optional 0-based category index lies strictly below `category_count`.
 pub(crate) fn validate_optional_category_index(
     field: &'static str,

@@ -13,10 +13,10 @@ use crate::charts::cartesian::{
     LegendSwatch, ValueDomainMode, render_cartesian_frame_with_premeasured,
 };
 use crate::charts::marks::{
-    Aabb, AxisLimitKind, ChartMark, PresetLegendDefault, Segment2D, SeriesObstacles,
-    apply_growth_arrow_frame_pads, collect_hard_obstacles, collect_mark_domain_values,
-    compute_hard_overlap_area, finalize_overlay_marks_and_collisions, ref_line_stroke_width_pt,
-    resolve_chart_legend, validate_marks,
+    Aabb, AxisLimitKind, ChartMark, GrowthArrowPrimaryLabels, PresetLegendDefault, Segment2D,
+    SeriesObstacles, apply_growth_arrow_frame_pads, collect_hard_obstacles,
+    collect_mark_domain_values, compute_hard_overlap_area, finalize_overlay_marks_and_collisions,
+    ref_line_stroke_width_pt, resolve_chart_legend, validate_marks,
 };
 use crate::charts::scales::{
     normalize_f64_zero, validate_chart_text, validate_optional_chart_text,
@@ -1034,6 +1034,7 @@ pub fn render_football_field(
     apply_growth_arrow_frame_pads(
         &mut frame_spec,
         &spec.marks,
+        GrowthArrowPrimaryLabels::ReservedOrAbsent,
         resolved_vp,
         theme,
         fonts,

@@ -4,27 +4,31 @@ use std::cmp::Ordering;
 
 use crate::charts::bars::bar_label_gap_pt;
 use crate::charts::cartesian::{
-    CartesianFrameSpec, CartesianPlotContext, ChartOrientation, frame_outer_pad_pt,
+    CartesianFrameSpec, CartesianPlotContext, ChartLegendLoc, ChartOrientation, frame_outer_pad_pt,
+    solve_plot_box_for_growth_arrows,
 };
 use crate::charts::marks::common::{MARK_LABEL_EDGE_INSET_PT, MarkRenderEnv, resolve_mark_anchor};
 use crate::charts::marks::geom::{
-    Aabb, Segment2D, SeriesObstacles, segment_interior_overlap_length, segment_intersects_aabb,
-    segments_intersect,
+    Aabb, AxisSpanOrientation, Segment2D, SeriesObstacles, break_axis_aligned_intervals,
+    segment_interior_overlap_length, segment_intersects_aabb, segments_intersect,
+};
+use crate::charts::marks::line_overlay::{
+    line_overlay_label_offset_pt, resolve_line_overlay_style,
 };
 use crate::charts::marks::point_marker::{
     POINT_MARKER_HALO_STROKE_PT, POINT_MARKER_RADIUS_COMPACT_PT, POINT_MARKER_RADIUS_REGULAR_PT,
 };
 use crate::charts::marks::scoring::{compute_hard_overlap_area, compute_series_overlap_score};
 use crate::charts::marks::{
-    ChartMark, GrowthArrowMark, OverlayMarksOutcome, resolve_growth_arrow_color,
+    ChartMark, GrowthArrowMark, LineOverlayAxis, OverlayMarksOutcome, resolve_growth_arrow_color,
 };
 use crate::charts::scales::normalize_f64_zero;
 use crate::charts::scene::{
     ChartError, ChartPrimitive, ChartStroke, ChartText, ChartTextAnchor, ChartTextBaseline,
-    MAX_MARKER_OPTICAL_SCALE, PathCommand, point_from_f64, pt_non_neg_from_f64,
+    MAX_MARKER_OPTICAL_SCALE, PathCommand, point_from_f64, pt_from_f64, pt_non_neg_from_f64,
 };
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport, resolve_legible_label_color};
-use crate::geometry::{Pt, Rect};
+use crate::geometry::{Point, Pt, Rect};
 use crate::spec::StrokeStyle;
 use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
 
@@ -257,16 +261,63 @@ fn add_side_pad(pad: &mut Pt, added: f64, field: &'static str) -> Result<(), Cha
     Ok(())
 }
 
-/// Reserves `FontMeasurer`-exact outer margin pads on `frame_spec` for all in-domain
+/// Whether preset primary value/end labels consume unreserved in-plot headroom during closed-form
+/// `growthArrow` deficit pad computation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GrowthArrowPrimaryLabels {
+    Unreserved,
+    ReservedOrAbsent,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct OverlayLabelDemand {
+    f_hi: f64,
+    f_lo: f64,
+    overlay_ext: f64,
+}
+
+fn update_domain_extrema(val: f64, d_min: f64, d_max: f64, f_hi: &mut f64, f_lo: &mut f64) {
+    if !val.is_finite() {
+        return;
+    }
+    let span = d_max - d_min;
+    if span <= 0.0 || !span.is_finite() {
+        return;
+    }
+    let clamped = normalize_f64_zero(val).clamp(d_min, d_max);
+    let hi = ((clamped - d_min) / span).clamp(0.0, 1.0);
+    let lo = ((d_max - clamped) / span).clamp(0.0, 1.0);
+    *f_hi = f_hi.max(hi);
+    *f_lo = f_lo.max(lo);
+}
+
+fn side_deficit(f: f64, demand: f64, full_pad: f64, h_eff: f64) -> f64 {
+    if full_pad <= 0.0 {
+        return 0.0;
+    }
+    let avail = (1.0 - f) * h_eff;
+    if avail >= demand {
+        0.0
+    } else if f > 0.0 {
+        ((demand - avail) / f).clamp(0.0, full_pad)
+    } else {
+        full_pad
+    }
+}
+
+/// Reserves single-pass closed-form deficit outer margin pads on `frame_spec` for all in-domain
 /// `growthArrow` marks using optimal interval-graph lane packing, recording their
 /// `MissingGlyph`s into `premeasured_missing_glyphs` for `CHART_TOO_SMALL` parity.
 ///
 /// Leaves `frame_spec` and `premeasured_missing_glyphs` untouched when no in-domain
 /// `growthArrow` exists or when `frame_spec.explicit_lim` is invalid (`!min.is_finite() ||
-/// !max.is_finite() || min >= max || !(max - min).is_finite()`).
+/// !max.is_finite() || min >= max || !(max - min).is_finite()`). If the unpadded plot-box probe
+/// fails, leaves `frame_spec` pads unchanged so `render_cartesian_frame_with_premeasured` surfaces
+/// the exact upstream `ChartError`.
 pub(crate) fn apply_growth_arrow_frame_pads(
     frame_spec: &mut CartesianFrameSpec,
     marks: &[ChartMark],
+    primary_labels: GrowthArrowPrimaryLabels,
     resolved_vp: ResolvedChartViewport,
     theme: &ChartTheme,
     fonts: &dyn FontMeasurer,
@@ -295,6 +346,7 @@ pub(crate) fn apply_growth_arrow_frame_pads(
     let family_refs: Vec<&str> = theme.font_families.iter().map(String::as_str).collect();
     let mut high_intervals: Vec<LaneInterval> = Vec::new();
     let mut low_intervals: Vec<LaneInterval> = Vec::new();
+    let mut max_pill_text_h = 0.0_f64;
 
     for (idx, mark) in marks.iter().enumerate() {
         let ga = match mark {
@@ -320,6 +372,7 @@ pub(crate) fn apply_growth_arrow_frame_pads(
             fonts,
             premeasured_missing_glyphs,
         );
+        max_pill_text_h = max_pill_text_h.max((pill.pill_h - 2.0 * metrics.pad_y).max(0.0));
         let extent = match frame_spec.orientation {
             ChartOrientation::Vertical => pill.pill_h,
             ChartOrientation::Horizontal => pill.pill_w,
@@ -338,8 +391,186 @@ pub(crate) fn apply_growth_arrow_frame_pads(
 
     let (high_extents, _) = pack_lanes(&mut high_intervals);
     let (low_extents, _) = pack_lanes(&mut low_intervals);
-    let high_pad = compute_side_pad(&high_extents, metrics);
-    let low_pad = compute_side_pad(&low_extents, metrics);
+    let high_pad_full = compute_side_pad(&high_extents, metrics);
+    let low_pad_full = compute_side_pad(&low_extents, metrics);
+    if high_pad_full == 0.0 && low_pad_full == 0.0 {
+        return Ok(());
+    }
+
+    let (solved, max_cat_above_cap) =
+        match solve_plot_box_for_growth_arrows(frame_spec, resolved_vp.viewport, theme, fonts) {
+            Ok(pair) => pair,
+            Err(_) => return Ok(()),
+        };
+
+    let d_min = solved.domain.min;
+    let d_max = solved.domain.max;
+    let mut f_hi = 0.0_f64;
+    let mut f_lo = 0.0_f64;
+    for &v in &frame_spec.domain_values {
+        update_domain_extrema(v, d_min, d_max, &mut f_hi, &mut f_lo);
+    }
+
+    let mut overlay_demands: Vec<OverlayLabelDemand> = Vec::new();
+    let mut overlay_idx = 0_usize;
+    for mark in marks {
+        match mark {
+            ChartMark::GrowthArrow(ga) => {
+                let s = normalize_f64_zero(ga.start_value);
+                let e = normalize_f64_zero(ga.end_value);
+                if s.is_finite()
+                    && e.is_finite()
+                    && s >= d_min
+                    && s <= d_max
+                    && e >= d_min
+                    && e <= d_max
+                {
+                    update_domain_extrema(s, d_min, d_max, &mut f_hi, &mut f_lo);
+                    update_domain_extrema(e, d_min, d_max, &mut f_hi, &mut f_lo);
+                }
+            }
+            ChartMark::PointMarker(pm) => {
+                let v = normalize_f64_zero(pm.value);
+                if v.is_finite() && v >= d_min && v <= d_max {
+                    update_domain_extrema(v, d_min, d_max, &mut f_hi, &mut f_lo);
+                }
+            }
+            ChartMark::Callout(co) => {
+                let v = normalize_f64_zero(co.value);
+                if v.is_finite() && v >= d_min && v <= d_max {
+                    update_domain_extrema(v, d_min, d_max, &mut f_hi, &mut f_lo);
+                }
+            }
+            ChartMark::LineOverlay(lo) => {
+                let cur_idx = overlay_idx;
+                overlay_idx += 1;
+                let domain_pair = match lo.axis {
+                    LineOverlayAxis::Primary => Some((d_min, d_max)),
+                    LineOverlayAxis::Secondary { .. } => match frame_spec.orientation {
+                        ChartOrientation::Vertical => {
+                            solved.secondary_domain.as_ref().map(|d| (d.min, d.max))
+                        }
+                        ChartOrientation::Horizontal => None,
+                    },
+                };
+                if let Some((ov_min, ov_max)) = domain_pair {
+                    let mut f_hi_ov = 0.0_f64;
+                    let mut f_lo_ov = 0.0_f64;
+                    let mut has_in_domain = false;
+                    for raw in lo.values.iter().flatten() {
+                        let v = normalize_f64_zero(*raw);
+                        if v.is_finite() && v >= ov_min && v <= ov_max {
+                            update_domain_extrema(v, ov_min, ov_max, &mut f_hi, &mut f_lo);
+                            update_domain_extrema(v, ov_min, ov_max, &mut f_hi_ov, &mut f_lo_ov);
+                            has_in_domain = true;
+                        }
+                    }
+                    if has_in_domain
+                        && lo.show_values
+                        && frame_spec.orientation == ChartOrientation::Vertical
+                    {
+                        let style = resolve_line_overlay_style(lo, cur_idx, theme);
+                        let overlay_ext =
+                            line_overlay_label_offset_pt(style.marker, resolved_vp.is_compact)
+                                + max_pill_text_h;
+                        overlay_demands.push(OverlayLabelDemand {
+                            f_hi: f_hi_ov,
+                            f_lo: f_lo_ov,
+                            overlay_ext,
+                        });
+                    }
+                }
+            }
+            ChartMark::ReferenceLine(_) | ChartMark::Band(_) => {}
+        }
+    }
+
+    let bar_label_ext = match primary_labels {
+        GrowthArrowPrimaryLabels::Unreserved => bar_label_gap_pt(resolved_vp) + max_pill_text_h,
+        GrowthArrowPrimaryLabels::ReservedOrAbsent => 0.0,
+    };
+    let (h0, existing_high_pad, existing_low_pad) = match frame_spec.orientation {
+        ChartOrientation::Vertical => (
+            solved.raw_plot_height,
+            f64::from(frame_spec.top_pad.get()),
+            f64::from(frame_spec.bottom_pad.get()),
+        ),
+        ChartOrientation::Horizontal => (
+            solved.raw_plot_width,
+            f64::from(frame_spec.right_pad.get()),
+            f64::from(frame_spec.left_pad.get()),
+        ),
+    };
+    let unreserved_high_bar_ext = (bar_label_ext - existing_high_pad).max(0.0);
+    let unreserved_low_bar_ext = (bar_label_ext - existing_low_pad).max(0.0);
+
+    let (high_corner_legend, low_corner_legend) = match (frame_spec.orientation, solved.legend_loc)
+    {
+        (ChartOrientation::Vertical, ChartLegendLoc::UpperLeft | ChartLegendLoc::UpperRight) => {
+            (true, false)
+        }
+        (ChartOrientation::Vertical, ChartLegendLoc::LowerLeft | ChartLegendLoc::LowerRight) => {
+            (false, true)
+        }
+        (ChartOrientation::Horizontal, ChartLegendLoc::UpperRight | ChartLegendLoc::LowerRight) => {
+            (true, false)
+        }
+        (ChartOrientation::Horizontal, ChartLegendLoc::UpperLeft | ChartLegendLoc::LowerLeft) => {
+            (false, true)
+        }
+        (
+            ChartOrientation::Vertical | ChartOrientation::Horizontal,
+            ChartLegendLoc::None | ChartLegendLoc::Top | ChartLegendLoc::Bottom,
+        ) => (false, false),
+    };
+
+    let bottom_cap_jump = match frame_spec.orientation {
+        ChartOrientation::Vertical if existing_low_pad == 0.0 && low_pad_full > 0.0 => {
+            max_cat_above_cap
+        }
+        ChartOrientation::Vertical | ChartOrientation::Horizontal => 0.0,
+    };
+    let h_eff_high = (h0 - low_pad_full - bottom_cap_jump).max(0.0);
+    let h_eff_low = (h0 - high_pad_full).max(0.0);
+
+    let high_pad = if high_corner_legend {
+        high_pad_full
+    } else {
+        let mut added = side_deficit(
+            f_hi,
+            high_pad_full + unreserved_high_bar_ext,
+            high_pad_full,
+            h_eff_high,
+        );
+        for ov in &overlay_demands {
+            added = added.max(side_deficit(
+                ov.f_hi,
+                high_pad_full + ov.overlay_ext,
+                high_pad_full,
+                h_eff_high,
+            ));
+        }
+        added
+    };
+    let low_pad = if low_corner_legend {
+        low_pad_full
+    } else {
+        let mut added = side_deficit(
+            f_lo,
+            low_pad_full + unreserved_low_bar_ext,
+            low_pad_full,
+            h_eff_low,
+        );
+        for ov in &overlay_demands {
+            added = added.max(side_deficit(
+                ov.f_lo,
+                low_pad_full + ov.overlay_ext,
+                low_pad_full,
+                h_eff_low,
+            ));
+        }
+        added
+    };
 
     match frame_spec.orientation {
         ChartOrientation::Vertical => {
@@ -355,28 +586,39 @@ pub(crate) fn apply_growth_arrow_frame_pads(
 }
 
 #[derive(Debug, Clone, Copy)]
-struct BracketSegments {
-    items: [Segment2D; 4],
-    len: usize,
+enum BracketSegments {
+    Continuous([Segment2D; 3]),
+    Straddle([Segment2D; 4]),
 }
 
 impl BracketSegments {
     fn from_three(a: Segment2D, b: Segment2D, c: Segment2D) -> Self {
-        Self {
-            items: [a, b, c, c],
-            len: 3,
-        }
+        Self::Continuous([a, b, c])
     }
 
     fn from_four(a: Segment2D, b: Segment2D, c: Segment2D, d: Segment2D) -> Self {
-        Self {
-            items: [a, b, c, d],
-            len: 4,
-        }
+        Self::Straddle([a, b, c, d])
     }
 
     fn as_slice(&self) -> &[Segment2D] {
-        &self.items[..self.len]
+        match self {
+            Self::Continuous(segs) => segs.as_slice(),
+            Self::Straddle(segs) => segs.as_slice(),
+        }
+    }
+
+    fn stems(&self) -> [Segment2D; 2] {
+        match *self {
+            Self::Continuous([start, _, end]) => [start, end],
+            Self::Straddle([start, _, _, end]) => [start, end],
+        }
+    }
+
+    fn bridges(&self) -> &[Segment2D] {
+        match self {
+            Self::Continuous(segs) => &segs[1..2],
+            Self::Straddle(segs) => &segs[1..3],
+        }
     }
 }
 
@@ -384,10 +626,12 @@ impl BracketSegments {
 struct GrowthArrowScore {
     viewport_overflow_area: f64,
     pill_hard_overlap_area: f64,
-    bracket_hard_crossings: usize,
     pill_series_overlap_score: f64,
+    bridge_hard_crossings: usize,
+    bridge_series_rect_crossings: usize,
     side_rank: usize,
-    bracket_series_crossings: usize,
+    stem_hard_crossings: usize,
+    other_series_crossings: usize,
     outside_plot_area: f64,
     bridge_distance: f64,
     cand_idx: usize,
@@ -402,17 +646,19 @@ impl GrowthArrowScore {
                     .total_cmp(&normalize_f64_zero(other.pill_hard_overlap_area))
             })
             .then_with(|| {
-                self.bracket_hard_crossings
-                    .cmp(&other.bracket_hard_crossings)
-            })
-            .then_with(|| {
                 normalize_f64_zero(self.pill_series_overlap_score)
                     .total_cmp(&normalize_f64_zero(other.pill_series_overlap_score))
             })
-            .then_with(|| self.side_rank.cmp(&other.side_rank))
+            .then_with(|| self.bridge_hard_crossings.cmp(&other.bridge_hard_crossings))
             .then_with(|| {
-                self.bracket_series_crossings
-                    .cmp(&other.bracket_series_crossings)
+                self.bridge_series_rect_crossings
+                    .cmp(&other.bridge_series_rect_crossings)
+            })
+            .then_with(|| self.side_rank.cmp(&other.side_rank))
+            .then_with(|| self.stem_hard_crossings.cmp(&other.stem_hard_crossings))
+            .then_with(|| {
+                self.other_series_crossings
+                    .cmp(&other.other_series_crossings)
             })
             .then_with(|| {
                 normalize_f64_zero(self.outside_plot_area)
@@ -972,27 +1218,40 @@ fn evaluate_candidate(
         );
     }
 
-    let bracket_hard_crossings = cand_ctx
+    let stems = segments.stems();
+    let bridges = segments.bridges();
+    let bridge_hard_crossings = cand_ctx
         .hard_obstacles
         .iter()
-        .filter(|&&obs| {
-            seg_slice
-                .iter()
-                .any(|&seg| segment_intersects_aabb(seg, obs))
-        })
+        .filter(|&&obs| bridges.iter().any(|&seg| segment_intersects_aabb(seg, obs)))
+        .count();
+    let stem_hard_crossings = cand_ctx
+        .hard_obstacles
+        .iter()
+        .filter(|&&obs| stems.iter().any(|&seg| segment_intersects_aabb(seg, obs)))
         .count();
 
-    let rect_crossings = cand_ctx
+    let bridge_series_rect_crossings = cand_ctx
         .series_obstacles
         .rects
         .iter()
         .filter(|&&rect| {
-            seg_slice
+            bridges
                 .iter()
                 .any(|&seg| segment_interior_overlap_length(seg, rect) > 0.0)
         })
         .count();
-    let seg_crossings = cand_ctx
+    let stem_series_rect_crossings = cand_ctx
+        .series_obstacles
+        .rects
+        .iter()
+        .filter(|&&rect| {
+            stems
+                .iter()
+                .any(|&seg| segment_interior_overlap_length(seg, rect) > 0.0)
+        })
+        .count();
+    let total_series_segment_crossings = cand_ctx
         .series_obstacles
         .segments
         .iter()
@@ -1006,13 +1265,15 @@ fn evaluate_candidate(
     let score = GrowthArrowScore {
         viewport_overflow_area: combined.outside_area(cand_ctx.env.viewport_aabb),
         pill_hard_overlap_area: compute_hard_overlap_area(pill_aabb, cand_ctx.hard_obstacles),
-        bracket_hard_crossings,
         pill_series_overlap_score: compute_series_overlap_score(
             pill_aabb,
             cand_ctx.series_obstacles,
         ),
+        bridge_hard_crossings,
+        bridge_series_rect_crossings,
         side_rank: query.side_rank,
-        bracket_series_crossings: rect_crossings + seg_crossings,
+        stem_hard_crossings,
+        other_series_crossings: stem_series_rect_crossings + total_series_segment_crossings,
         outside_plot_area: pill_aabb.outside_area(cand_ctx.env.plot_aabb),
         bridge_distance: (bridge - side_geom.base_bridge).abs(),
         cand_idx: query.cand_idx,
@@ -1039,12 +1300,121 @@ fn lane_bridge_offset(lane_extents: &[f64], lane_idx: usize, metrics: GrowthArro
     offset
 }
 
+#[derive(Debug, Clone, Copy)]
+struct AxisAlignedSpan {
+    orientation: AxisSpanOrientation,
+    fixed: f64,
+    start: f64,
+    end: f64,
+}
+
+fn make_axis_point(orientation: AxisSpanOrientation, fixed_pt: Pt, along_pt: Pt) -> Point {
+    match orientation {
+        AxisSpanOrientation::Horizontal => Point {
+            x: along_pt,
+            y: fixed_pt,
+        },
+        AxisSpanOrientation::Vertical => Point {
+            x: fixed_pt,
+            y: along_pt,
+        },
+    }
+}
+
+fn push_axis_piece(
+    commands: &mut Vec<PathCommand>,
+    cur_end: &mut Option<Point>,
+    orientation: AxisSpanOrientation,
+    fixed_pt: Pt,
+    p0: Pt,
+    p1: Pt,
+) {
+    let piece_start = make_axis_point(orientation, fixed_pt, p0);
+    let piece_end = make_axis_point(orientation, fixed_pt, p1);
+    if *cur_end == Some(piece_start) {
+        commands.push(PathCommand::LineTo(piece_end));
+    } else {
+        commands.push(PathCommand::MoveTo(piece_start));
+        commands.push(PathCommand::LineTo(piece_end));
+    }
+    *cur_end = Some(piece_end);
+}
+
+fn emit_broken_bracket_arm(
+    primitives: &mut Vec<ChartPrimitive>,
+    spans: &[AxisAlignedSpan],
+    stroke: ChartStroke,
+    hard_obstacles: &[Aabb],
+    own_hard_obs_idx: usize,
+) -> Result<(), ChartError> {
+    let stroke_w = f64::from(stroke.width.get());
+    let mut commands = Vec::with_capacity(spans.len() + 1);
+    let mut cur_end: Option<Point> = None;
+
+    for &span in spans {
+        let fixed_pt = pt_from_f64("growth_arrow.coord", span.fixed)?;
+        let obstacles = hard_obstacles
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, &aabb)| (idx != own_hard_obs_idx).then_some(aabb));
+        let intervals = break_axis_aligned_intervals(
+            span.orientation,
+            span.start,
+            span.end,
+            f64::from(fixed_pt.get()),
+            stroke_w,
+            obstacles,
+        )?;
+        if span.start <= span.end {
+            for (a, b) in intervals {
+                push_axis_piece(
+                    &mut commands,
+                    &mut cur_end,
+                    span.orientation,
+                    fixed_pt,
+                    a,
+                    b,
+                );
+            }
+        } else {
+            for (a, b) in intervals.into_iter().rev() {
+                push_axis_piece(
+                    &mut commands,
+                    &mut cur_end,
+                    span.orientation,
+                    fixed_pt,
+                    b,
+                    a,
+                );
+            }
+        }
+    }
+
+    if !commands.is_empty() {
+        primitives.push(ChartPrimitive::Path {
+            commands,
+            fill: None,
+            stroke: Some(stroke),
+        });
+    }
+    Ok(())
+}
+
+struct PlacedGrowthArrow<'a> {
+    arrow: &'a ResolvedArrow<'a>,
+    chosen: EvaluatedCandidate,
+    pill_rect: Rect,
+    own_hard_obs_idx: usize,
+}
+
 fn emit_growth_arrow(
     ctx: &mut CartesianPlotContext<'_>,
-    arrow: &ResolvedArrow<'_>,
-    chosen: &EvaluatedCandidate,
+    placed: &PlacedGrowthArrow<'_>,
+    hard_obstacles: &[Aabb],
     metrics: GrowthArrowMetrics,
-) -> Result<Rect, ChartError> {
+) -> Result<(), ChartError> {
+    let arrow = placed.arrow;
+    let chosen = &placed.chosen;
     let accent = resolve_growth_arrow_color(
         arrow.mark.color,
         arrow.mark.start_value,
@@ -1059,7 +1429,7 @@ fn emit_growth_arrow(
     let sc = arrow.start_cat;
     let ec = arrow.end_cat;
 
-    // 1. Mitered stepped bracket `Path`(s).
+    // 1. Mitered stepped bracket `Path`(s), gap-broken against finalized hard obstacles minus self.
     match (ctx.orientation, chosen.kind) {
         (
             ChartOrientation::Vertical,
@@ -1068,107 +1438,105 @@ fn emit_growth_arrow(
                 end_pill_x,
             },
         ) => {
-            ctx.unclipped_primitives.push(ChartPrimitive::Path {
-                commands: vec![
-                    PathCommand::MoveTo(point_from_f64(
-                        "growth_arrow.start_tip",
-                        sc,
-                        chosen.start_tip,
-                    )?),
-                    PathCommand::LineTo(point_from_f64(
-                        "growth_arrow.start_corner",
-                        sc,
-                        chosen.bridge,
-                    )?),
-                    PathCommand::LineTo(point_from_f64(
-                        "growth_arrow.start_pill",
-                        start_pill_x,
-                        chosen.bridge,
-                    )?),
+            emit_broken_bracket_arm(
+                &mut ctx.unclipped_primitives,
+                &[
+                    AxisAlignedSpan {
+                        orientation: AxisSpanOrientation::Vertical,
+                        fixed: sc,
+                        start: chosen.start_tip,
+                        end: chosen.bridge,
+                    },
+                    AxisAlignedSpan {
+                        orientation: AxisSpanOrientation::Horizontal,
+                        fixed: chosen.bridge,
+                        start: sc,
+                        end: start_pill_x,
+                    },
                 ],
-                fill: None,
-                stroke: Some(bracket_stroke),
-            });
-            ctx.unclipped_primitives.push(ChartPrimitive::Path {
-                commands: vec![
-                    PathCommand::MoveTo(point_from_f64(
-                        "growth_arrow.end_pill",
-                        end_pill_x,
-                        chosen.bridge,
-                    )?),
-                    PathCommand::LineTo(point_from_f64(
-                        "growth_arrow.end_corner",
-                        ec,
-                        chosen.bridge,
-                    )?),
-                    PathCommand::LineTo(point_from_f64(
-                        "growth_arrow.arrow_base",
-                        ec,
-                        chosen.arrow_base,
-                    )?),
+                bracket_stroke,
+                hard_obstacles,
+                placed.own_hard_obs_idx,
+            )?;
+            emit_broken_bracket_arm(
+                &mut ctx.unclipped_primitives,
+                &[
+                    AxisAlignedSpan {
+                        orientation: AxisSpanOrientation::Horizontal,
+                        fixed: chosen.bridge,
+                        start: end_pill_x,
+                        end: ec,
+                    },
+                    AxisAlignedSpan {
+                        orientation: AxisSpanOrientation::Vertical,
+                        fixed: ec,
+                        start: chosen.bridge,
+                        end: chosen.arrow_base,
+                    },
                 ],
-                fill: None,
-                stroke: Some(bracket_stroke),
-            });
+                bracket_stroke,
+                hard_obstacles,
+                placed.own_hard_obs_idx,
+            )?;
         }
         (ChartOrientation::Vertical, CandidateKind::Continuous) => {
-            ctx.unclipped_primitives.push(ChartPrimitive::Path {
-                commands: vec![
-                    PathCommand::MoveTo(point_from_f64(
-                        "growth_arrow.start_tip",
-                        sc,
-                        chosen.start_tip,
-                    )?),
-                    PathCommand::LineTo(point_from_f64(
-                        "growth_arrow.start_corner",
-                        sc,
-                        chosen.bridge,
-                    )?),
-                    PathCommand::LineTo(point_from_f64(
-                        "growth_arrow.end_corner",
-                        ec,
-                        chosen.bridge,
-                    )?),
-                    PathCommand::LineTo(point_from_f64(
-                        "growth_arrow.arrow_base",
-                        ec,
-                        chosen.arrow_base,
-                    )?),
+            emit_broken_bracket_arm(
+                &mut ctx.unclipped_primitives,
+                &[
+                    AxisAlignedSpan {
+                        orientation: AxisSpanOrientation::Vertical,
+                        fixed: sc,
+                        start: chosen.start_tip,
+                        end: chosen.bridge,
+                    },
+                    AxisAlignedSpan {
+                        orientation: AxisSpanOrientation::Horizontal,
+                        fixed: chosen.bridge,
+                        start: sc,
+                        end: ec,
+                    },
+                    AxisAlignedSpan {
+                        orientation: AxisSpanOrientation::Vertical,
+                        fixed: ec,
+                        start: chosen.bridge,
+                        end: chosen.arrow_base,
+                    },
                 ],
-                fill: None,
-                stroke: Some(bracket_stroke),
-            });
+                bracket_stroke,
+                hard_obstacles,
+                placed.own_hard_obs_idx,
+            )?;
         }
         (
             ChartOrientation::Horizontal,
             CandidateKind::Continuous | CandidateKind::VerticalStraddle { .. },
         ) => {
-            ctx.unclipped_primitives.push(ChartPrimitive::Path {
-                commands: vec![
-                    PathCommand::MoveTo(point_from_f64(
-                        "growth_arrow.start_tip",
-                        chosen.start_tip,
-                        sc,
-                    )?),
-                    PathCommand::LineTo(point_from_f64(
-                        "growth_arrow.start_corner",
-                        chosen.bridge,
-                        sc,
-                    )?),
-                    PathCommand::LineTo(point_from_f64(
-                        "growth_arrow.end_corner",
-                        chosen.bridge,
-                        ec,
-                    )?),
-                    PathCommand::LineTo(point_from_f64(
-                        "growth_arrow.arrow_base",
-                        chosen.arrow_base,
-                        ec,
-                    )?),
+            emit_broken_bracket_arm(
+                &mut ctx.unclipped_primitives,
+                &[
+                    AxisAlignedSpan {
+                        orientation: AxisSpanOrientation::Horizontal,
+                        fixed: sc,
+                        start: chosen.start_tip,
+                        end: chosen.bridge,
+                    },
+                    AxisAlignedSpan {
+                        orientation: AxisSpanOrientation::Vertical,
+                        fixed: chosen.bridge,
+                        start: sc,
+                        end: ec,
+                    },
+                    AxisAlignedSpan {
+                        orientation: AxisSpanOrientation::Horizontal,
+                        fixed: ec,
+                        start: chosen.bridge,
+                        end: chosen.arrow_base,
+                    },
                 ],
-                fill: None,
-                stroke: Some(bracket_stroke),
-            });
+                bracket_stroke,
+                hard_obstacles,
+                placed.own_hard_obs_idx,
+            )?;
         }
     }
 
@@ -1185,9 +1553,8 @@ fn emit_growth_arrow(
     });
 
     // 3. Opaque bordered pill `Rect`.
-    let pill_rect = chosen.pill_aabb.to_rect("growth_arrow.pill")?;
     ctx.unclipped_primitives.push(ChartPrimitive::Rect {
-        rect: pill_rect,
+        rect: placed.pill_rect,
         radius: pt_non_neg_from_f64("growth_arrow.pill_radius", PILL_RADIUS_PT)?,
         fill: Some(ctx.theme.callout_fill),
         stroke: Some(ChartStroke {
@@ -1215,7 +1582,7 @@ fn emit_growth_arrow(
             color: text_color,
         }));
 
-    Ok(pill_rect)
+    Ok(())
 }
 
 /// Step 6: `growthArrow` unclipped stepped brackets, triangular arrowheads, and opaque bordered
@@ -1223,7 +1590,6 @@ fn emit_growth_arrow(
 pub(super) fn render_growth_arrows(
     ctx: &mut CartesianPlotContext<'_>,
     growth_arrows: &[&GrowthArrowMark],
-    primary_label_boxes: &[Rect],
     env: &MarkRenderEnv<'_>,
     active_obstacles: &mut Option<SeriesObstacles>,
     hard_obstacles: &mut Vec<Aabb>,
@@ -1310,6 +1676,7 @@ pub(super) fn render_growth_arrows(
         }
     }
 
+    let mut placed_arrows = Vec::with_capacity(resolved.len());
     for arrow in &resolved {
         let layout = match ctx.orientation {
             ChartOrientation::Vertical
@@ -1366,7 +1733,7 @@ pub(super) fn render_growth_arrows(
                 side,
                 arrow.start_cat,
                 arrow.start_val,
-                primary_label_boxes,
+                env.primary_label_boxes,
                 ctx.resolved_viewport,
                 metrics,
             );
@@ -1375,7 +1742,7 @@ pub(super) fn render_growth_arrows(
                 side,
                 arrow.end_cat,
                 arrow.end_val,
-                primary_label_boxes,
+                env.primary_label_boxes,
                 ctx.resolved_viewport,
                 metrics,
             );
@@ -1421,13 +1788,24 @@ pub(super) fn render_growth_arrows(
         }
 
         if let Some(chosen) = best {
-            let pill_rect = emit_growth_arrow(ctx, arrow, &chosen, metrics)?;
+            let pill_rect = chosen.pill_aabb.to_rect("growth_arrow.pill")?;
+            let own_hard_obs_idx = hard_obstacles.len();
             outcome.mark_label_boxes.push(pill_rect);
             hard_obstacles.push(Aabb::from_rect(pill_rect));
             let obs = active_obstacles.get_or_insert_with(|| env.series_obstacles.clone());
             obs.segments.extend_from_slice(chosen.segments.as_slice());
             obs.rects.push(chosen.arrowhead_aabb);
+            placed_arrows.push(PlacedGrowthArrow {
+                arrow,
+                chosen,
+                pill_rect,
+                own_hard_obs_idx,
+            });
         }
+    }
+
+    for placed in &placed_arrows {
+        emit_growth_arrow(ctx, placed, hard_obstacles, metrics)?;
     }
 
     Ok(())

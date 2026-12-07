@@ -8,7 +8,8 @@ use crate::charts::marks::common::{
     InlineLabelColor, InlineLabelRequest, MarkRenderEnv, mark_label_gap_pt,
     place_scored_inline_label,
 };
-use crate::charts::marks::geom::{Aabb, SeriesObstacles};
+use crate::charts::marks::geom::{Aabb, SeriesObstacles, segment_interior_overlap_length};
+use crate::charts::marks::scoring::{emit_label_backdrop, expand_label_backdrop};
 use crate::charts::marks::{
     AxisLimitKind, ChartMark, LineOverlayAxis, LineOverlayMark, OverlayMarksOutcome,
     validate_mark_finite_f64,
@@ -20,12 +21,12 @@ use crate::charts::multi_scenario_lines::series::{
 };
 use crate::charts::scales::normalize_f64_zero;
 use crate::charts::scene::{
-    ChartClipState, ChartError, ChartMarkerShape, ChartStroke, ChartTextAnchor, ChartTextBaseline,
-    point_from_f64, pt_non_neg_from_f64,
+    ChartClipState, ChartError, ChartMarkerShape, ChartPrimitive, ChartStroke, ChartTextAnchor,
+    ChartTextBaseline, point_from_f64, pt_non_neg_from_f64,
 };
-use crate::charts::theme::ChartTheme;
+use crate::charts::theme::{ChartTheme, resolve_legible_label_color};
 use crate::format::format_number;
-use crate::geometry::Point;
+use crate::geometry::{Point, Rect};
 use crate::spec::{Rgba, StrokeStyle, ValueDomainMode};
 
 /// Resolved stroke and marker styling shared across secondary-axis tinting, legend entries,
@@ -248,11 +249,105 @@ fn line_overlay_label_candidates(
     ])
 }
 
+/// Anchor-to-label offset (`marker_or_stroke_offset + mark_label_gap_pt`) shared by
+/// `lineOverlay` `showValues` label placement and `growthArrow` deficit pad reservation.
+pub(super) fn line_overlay_label_offset_pt(
+    marker: Option<ChartMarkerShape>,
+    is_compact: bool,
+) -> f64 {
+    let label_gap = mark_label_gap_pt(is_compact);
+    match marker {
+        Some(shape) => marker_obstacle_extent(shape, line_marker_radius_pt(is_compact)) + label_gap,
+        None => 0.5 * line_stroke_width_pt(is_compact) + label_gap,
+    }
+}
+
+/// Checks preset primary labels strictly against `lineOverlay` polylines and optical markers:
+/// counts marker overlaps without backing, and prepends `calloutFill` backdrops (with contrast
+/// re-gating and `hard_obstacles` upgrade, without double-expanding already-backed early-ending
+/// `multiScenarioLines` labels) for segment-only intersections.
+fn protect_primary_labels_over_overlays(
+    ctx: &mut CartesianPlotContext<'_>,
+    primary_label_boxes: &[Rect],
+    primary_obs_start: usize,
+    overlay_obstacles: &SeriesObstacles,
+    hard_obstacles: &mut [Aabb],
+    outcome: &mut OverlayMarksOutcome,
+) -> Result<(), ChartError> {
+    if primary_label_boxes.is_empty()
+        || (overlay_obstacles.segments.is_empty() && overlay_obstacles.rects.is_empty())
+    {
+        return Ok(());
+    }
+
+    let is_compact = ctx.resolved_viewport.is_compact;
+    let initial_unclipped_len = ctx.unclipped_primitives.len();
+    let primary_text_indices: Vec<usize> = ctx.unclipped_primitives[..initial_unclipped_len]
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, prim)| matches!(prim, ChartPrimitive::Text(_)).then_some(idx))
+        .collect();
+
+    let mut queued_backdrops: Vec<ChartPrimitive> = Vec::new();
+    for (i, &raw_rect) in primary_label_boxes.iter().enumerate() {
+        let cand = Aabb::from_rect(raw_rect);
+        let hits_marker = overlay_obstacles.rects.iter().any(|&m| cand.overlaps(m));
+        if hits_marker {
+            outcome.primary_overlay_marker_overlap_count += 1;
+            continue;
+        }
+        let hits_segment = overlay_obstacles
+            .segments
+            .iter()
+            .any(|&seg| segment_interior_overlap_length(seg, cand) > 0.0);
+        if !hits_segment {
+            continue;
+        }
+
+        let text_prim_idx = primary_text_indices.get(i).copied();
+        let already_backed = text_prim_idx.is_some_and(|t_idx| {
+            t_idx > 0
+                && matches!(
+                    ctx.unclipped_primitives.get(t_idx - 1),
+                    Some(ChartPrimitive::Rect {
+                        rect,
+                        fill: Some(_),
+                        stroke: None,
+                        ..
+                    }) if *rect == raw_rect
+                )
+        });
+        if !already_backed {
+            let expanded = expand_label_backdrop(cand, is_compact);
+            let pill_rect = expanded.to_rect("primary_label.backdrop")?;
+            emit_label_backdrop(&mut queued_backdrops, pill_rect, ctx.theme.callout_fill)?;
+            if let Some(obs_slot) = hard_obstacles.get_mut(primary_obs_start + i) {
+                *obs_slot = Aabb::from_rect(pill_rect);
+            }
+        }
+        if let Some(t_idx) = text_prim_idx
+            && let Some(ChartPrimitive::Text(text)) = ctx.unclipped_primitives.get_mut(t_idx)
+        {
+            text.color = resolve_legible_label_color(
+                text.color,
+                ctx.theme.callout_fill,
+                ctx.theme.label_color,
+            );
+        }
+    }
+
+    if !queued_backdrops.is_empty() {
+        ctx.unclipped_primitives.splice(0..0, queued_backdrops);
+    }
+    Ok(())
+}
+
 /// Step 3 of overlay z-order: emit all clipped `lineOverlay` polylines (declaration order), then
-/// all clipped haloed markers (declaration order), augment `active_obstacles`, and return the
-/// index in `ctx.clipped_primitives` right after `lineOverlay` markers before emitting optional
-/// unclipped `showValues` labels (`[N, S, NE, NW, SE, SW, E, W]`, `tnum: true`, surface-aware
-/// contrast-gated tinting).
+/// all clipped haloed markers (declaration order), protect preset primary labels against
+/// `lineOverlay`-only geometry, augment `active_obstacles`, and return the index in
+/// `ctx.clipped_primitives` right after `lineOverlay` markers before emitting optional unclipped
+/// `showValues` labels (`[N, S, NE, NW, SE, SW, E, W]`, `tnum: true`, surface-aware contrast-gated
+/// tinting).
 pub(super) fn render_line_overlays(
     ctx: &mut CartesianPlotContext<'_>,
     line_overlays: &[&LineOverlayMark],
@@ -364,6 +459,15 @@ pub(super) fn render_line_overlays(
     // Capture deferred `referenceLine` splice index strictly after `lineOverlay` markers.
     let ref_line_insert_idx = ctx.clipped_primitives.len();
 
+    protect_primary_labels_over_overlays(
+        ctx,
+        env.primary_label_boxes,
+        env.primary_obs_start,
+        &overlay_obstacles,
+        hard_obstacles,
+        outcome,
+    )?;
+
     if !overlay_obstacles.segments.is_empty() || !overlay_obstacles.rects.is_empty() {
         let merged = active_obstacles.get_or_insert_with(|| env.series_obstacles.clone());
         merged.segments.extend(overlay_obstacles.segments);
@@ -371,17 +475,13 @@ pub(super) fn render_line_overlays(
     }
 
     // 3c. Optional unclipped `showValues` labels in declaration & category order.
-    let label_gap = mark_label_gap_pt(is_compact);
     let obstacles = active_obstacles.as_ref().unwrap_or(env.series_obstacles);
     for &(lo, style, scale, _, value_fmt) in &prepared {
         if !lo.show_values {
             continue;
         }
         let (d_min, d_max) = scale.domain();
-        let offset = match style.marker {
-            Some(shape) => marker_obstacle_extent(shape, marker_radius_f64) + label_gap,
-            None => 0.5 * line_stroke_w + label_gap,
-        };
+        let offset = line_overlay_label_offset_pt(style.marker, is_compact);
         for (cat_idx, opt_val) in lo.values.iter().enumerate() {
             let Some(raw_val) = opt_val else {
                 continue;

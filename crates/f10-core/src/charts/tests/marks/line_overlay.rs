@@ -2,7 +2,7 @@ use super::super::{bundled_latin_fonts, measure_chart_text_aabb, pt, rgb, sample
 use crate::charts::marks::{
     Aabb, AxisLimitKind, SeriesObstacles, finalize_overlay_marks_and_collisions, validate_marks,
 };
-use crate::charts::theme::resolve_legible_label_color;
+use crate::charts::theme::{contrast_ratio_over_bg, resolve_legible_label_color};
 use crate::charts::{
     BandMark, BandSpan, BarSeriesInput, CalloutMark, CartesianFrameSpec, ChartClipState,
     ChartError, ChartLegendLoc, ChartMark, ChartMarkerShape, ChartOrientation, ChartPrimitive,
@@ -1726,4 +1726,449 @@ fn c07_scenario_10_noop_parity_without_line_overlay() {
     // Right margin without secondary axis equals exact `pad_outer` (6.0pt regular).
     let right_margin = 420.0 - f64::from(a.scene.plot_box.right().unwrap().get());
     assert!((right_margin - 6.0).abs() < 1e-4);
+}
+
+#[test]
+fn overlay_polish_scenario_5_primary_label_polyline_backdrop_and_contrast_gating() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    // Custom theme where callout_fill is dark while marker_halo_color is light so a dark-tinted
+    // forecast label passes over marker_halo_color but must re-gate over callout_fill.
+    let mut theme = sample_theme();
+    theme.marker_halo_color = rgb(255, 255, 255);
+    theme.callout_fill = rgb(24, 32, 48);
+    theme.label_color = rgb(248, 250, 252);
+    theme.forecast_color = rgb(20, 40, 90);
+    let vp = ChartViewport::new(pt(420.0), pt(240.0)).unwrap();
+
+    // (a) Bar 1's label sits right above value 50 (~51.5..55.5 in data space); a markerless primary
+    // overlay running horizontally at 53.0 passes straight through bar 1's label interior.
+    let mut ov = primary_overlay(vec![Some(53.0), Some(53.0), Some(53.0)]);
+    ov.marker = SeriesMarker::None;
+    let spec = TimelineBarsInput {
+        categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
+        values: vec![20.0, 50.0, 20.0],
+        forecast_start: Some(1),
+        actual_color: None,
+        forecast_color: None,
+        actual_label: None,
+        forecast_label: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: Some((0.0, 100.0)),
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![ChartMark::LineOverlay(ov)],
+    };
+    let out = render_timeline_bars(&spec, vp, &theme, &shaper).unwrap();
+    assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
+
+    let clip_idx = out
+        .scene
+        .primitives
+        .iter()
+        .position(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
+        .unwrap();
+    let unclipped = &out.scene.primitives[clip_idx + 1..];
+    let first_text_idx = unclipped
+        .iter()
+        .position(|p| matches!(p, ChartPrimitive::Text(_)))
+        .unwrap();
+    let backdrops: Vec<_> = unclipped[..first_text_idx]
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Rect {
+                rect,
+                radius,
+                fill,
+                stroke,
+            } => Some((*rect, *radius, *fill, *stroke)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        backdrops.len(),
+        1,
+        "expected exactly 1 calloutFill backdrop prepended before all primary texts, got {backdrops:?}"
+    );
+    let (bd_rect, bd_radius, bd_fill, bd_stroke) = backdrops[0];
+    assert_eq!(bd_radius, pt(1.5));
+    assert_eq!(bd_fill, Some(theme.callout_fill));
+    assert!(bd_stroke.is_none());
+
+    let text_50 = unclipped
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "50" => Some(t),
+            _ => None,
+        })
+        .unwrap();
+    let raw_50 = measure_chart_text_aabb(&shaper, &theme.font_families, text_50);
+    let expected_bd = crate::charts::marks::expand_label_backdrop(Aabb::from_rect(raw_50), false)
+        .to_rect("expected")
+        .unwrap();
+    assert_eq!(bd_rect, expected_bd);
+    assert!(
+        contrast_ratio_over_bg(text_50.color, theme.callout_fill) >= 3.0,
+        "backed primary label color {:?} must meet WCAG >= 3.0 over callout_fill {:?}",
+        text_50.color,
+        theme.callout_fill
+    );
+    assert_eq!(text_50.color, theme.label_color);
+
+    // (b) Adjacent primary bar labels whose expanded backdrops touch/overlap (raw text bounds clear)
+    // do not trigger false `label_pairs` collisions, and all backdrops sit strictly before all Texts.
+    let mut adj_ov = primary_overlay(vec![Some(53.0), Some(53.0), Some(53.0), Some(53.0)]);
+    adj_ov.marker = SeriesMarker::None;
+    let adj_spec = TimelineBarsInput {
+        categories: ["A", "B", "C", "D"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        values: vec![20.0, 50000.0 / 1000.0, 50000.0 / 1000.0, 20.0],
+        forecast_start: None,
+        actual_color: None,
+        forecast_color: None,
+        actual_label: None,
+        forecast_label: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("${:,.2f}M").unwrap()),
+        y_lim: Some((0.0, 100.0)),
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![ChartMark::LineOverlay(adj_ov)],
+    };
+    let tight_vp = ChartViewport::new(pt(170.0), pt(240.0)).unwrap();
+    let adj_out = render_timeline_bars(&adj_spec, tight_vp, &theme, &shaper).unwrap();
+    assert!(
+        adj_out.diagnostics.is_empty(),
+        "touching expanded primary backdrops must not cause false label_pairs collision: {:?}",
+        adj_out.diagnostics
+    );
+    let adj_clip_idx = adj_out
+        .scene
+        .primitives
+        .iter()
+        .position(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
+        .unwrap();
+    let adj_unclipped = &adj_out.scene.primitives[adj_clip_idx + 1..];
+    let adj_first_text = adj_unclipped
+        .iter()
+        .position(|p| matches!(p, ChartPrimitive::Text(_)))
+        .unwrap();
+    let adj_bds: Vec<Aabb> = adj_unclipped[..adj_first_text]
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Rect { rect, .. } => Some(Aabb::from_rect(*rect)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(adj_bds.len(), 2, "expected 2 adjacent primary backdrops");
+    assert!(
+        adj_bds[0].overlaps(adj_bds[1]),
+        "expected expanded backdrops to overlap so label_pairs immunity is falsifiably exercised: {adj_bds:?}"
+    );
+
+    // (c) `growthArrow` stem gap-breaking uses the upgraded expanded primary backdrop in `hard_obstacles`
+    // (`pad_y = 0.75pt` + `SEGMENT_BREAK_PAD_ALONG_PT = 1.5pt` = `2.25pt` beyond raw text bounds).
+    let mut ga_ov = primary_overlay(vec![Some(53.0), Some(53.0), Some(53.0)]);
+    ga_ov.marker = SeriesMarker::None;
+    let ga_spec = TimelineBarsInput {
+        categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
+        values: vec![20.0, 50.0, 90.0],
+        forecast_start: None,
+        actual_color: None,
+        forecast_color: None,
+        actual_label: None,
+        forecast_label: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: Some((0.0, 100.0)),
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![
+            ChartMark::LineOverlay(ga_ov),
+            ChartMark::GrowthArrow(GrowthArrowMark {
+                start_index: 1,
+                end_index: 2,
+                start_value: 20.0,
+                end_value: 90.0,
+                label: "+70".to_owned(),
+                color: None,
+            }),
+        ],
+    };
+    let ga_out = render_timeline_bars(&ga_spec, vp, &theme, &shaper).unwrap();
+    assert!(ga_out.diagnostics.is_empty(), "{:?}", ga_out.diagnostics);
+    let ga_clip_idx = ga_out
+        .scene
+        .primitives
+        .iter()
+        .position(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
+        .unwrap();
+    let ga_unclipped = &ga_out.scene.primitives[ga_clip_idx + 1..];
+    let ChartPrimitive::Rect { rect: pill_50, .. } = ga_unclipped[0] else {
+        panic!("expected primary label backdrop at unclipped[0]");
+    };
+    let pill_50_aabb = Aabb::from_rect(pill_50);
+    let ga_path = ga_unclipped
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Path { commands, .. } => Some(commands.as_slice()),
+            _ => None,
+        })
+        .expect("expected growthArrow Path");
+    let mut prev: Option<(f64, f64)> = None;
+    let mut stem_pieces = Vec::new();
+    for cmd in ga_path {
+        match *cmd {
+            PathCommand::MoveTo(p) => prev = Some((f64::from(p.x.get()), f64::from(p.y.get()))),
+            PathCommand::LineTo(p) => {
+                let cur = (f64::from(p.x.get()), f64::from(p.y.get()));
+                if let Some(a) = prev
+                    && (a.0 - cur.0).abs() < 1e-4
+                    && a.0 > pill_50_aabb.left
+                    && a.0 < pill_50_aabb.right
+                {
+                    stem_pieces.push((a.1.min(cur.1), a.1.max(cur.1)));
+                }
+                prev = Some(cur);
+            }
+            PathCommand::QuadTo { .. } | PathCommand::CubicTo { .. } | PathCommand::Close => {}
+        }
+    }
+    assert!(
+        stem_pieces.len() >= 2,
+        "expected growthArrow stem to break around expanded primary backdrop: {stem_pieces:?}"
+    );
+    for (top, bot) in stem_pieces {
+        assert!(
+            bot <= pill_50_aabb.top - 1.5 + 0.05 || top >= pill_50_aabb.bottom + 1.5 - 0.05,
+            "stem piece ({top}, {bot}) must respect expanded backdrop {pill_50_aabb:?} + 1.5pt"
+        );
+    }
+
+    // (d) Already-backed `multiScenarioLines` early-ending label intersected by a primary
+    // `lineOverlay` segment emits NO duplicate/double-expanded backdrop and re-gates text color.
+    let mut msl_theme = sample_theme();
+    msl_theme.marker_halo_color = rgb(255, 255, 255);
+    msl_theme.callout_fill = rgb(24, 32, 48);
+    msl_theme.label_color = rgb(248, 250, 252);
+    // Series 0 ends early at slot 1 (`val = 50`) while dense crossing series force its early label
+    // to emit an opaque backdrop `Rect` in `emit_early_label_with_backdrop`.
+    let make_msl = |marks: Vec<ChartMark>| MultiScenarioLinesInput {
+        categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
+        series: vec![
+            LineSeriesInput {
+                name: "Early".to_owned(),
+                values: vec![Some(50.0), Some(50.0), None],
+                color: Some(rgb(20, 40, 90)),
+                line_style: None,
+                marker: SeriesMarker::None,
+            },
+            LineSeriesInput {
+                name: "CrossHi".to_owned(),
+                values: vec![Some(53.0), Some(53.0), Some(53.0)],
+                color: Some(rgb(120, 120, 120)),
+                line_style: None,
+                marker: SeriesMarker::None,
+            },
+            LineSeriesInput {
+                name: "CrossLo".to_owned(),
+                values: vec![Some(47.0), Some(47.0), Some(47.0)],
+                color: Some(rgb(120, 120, 120)),
+                line_style: None,
+                marker: SeriesMarker::None,
+            },
+            LineSeriesInput {
+                name: "CrossMid".to_owned(),
+                values: vec![Some(50.0), Some(50.0), Some(50.0)],
+                color: Some(rgb(120, 120, 120)),
+                line_style: None,
+                marker: SeriesMarker::None,
+            },
+        ],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: Some((0.0, 100.0)),
+        domain_mode: None,
+        end_labels: EndLabelMode::Name,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks,
+    };
+    let msl_base = render_multi_scenario_lines(&make_msl(vec![]), vp, &msl_theme, &shaper).unwrap();
+    let base_clip = msl_base
+        .scene
+        .primitives
+        .iter()
+        .position(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
+        .unwrap();
+    let base_rects: Vec<_> = msl_base.scene.primitives[base_clip + 1..]
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Rect { rect, .. } => Some(*rect),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        base_rects.len(),
+        1,
+        "precondition: early-ending label must already have 1 backdrop before lineOverlay"
+    );
+    let early_rect = base_rects[0];
+    let plot = msl_base.scene.plot_box;
+    let mid_y = f64::from(early_rect.y().get()) + 0.5 * f64::from(early_rect.height().get());
+    let frac = (f64::from(plot.bottom().unwrap().get()) - mid_y) / f64::from(plot.height().get());
+    let ov_val = (frac * 100.0).clamp(1.0, 99.0);
+    let mut msl_ov = primary_overlay(vec![Some(ov_val), Some(ov_val), Some(ov_val)]);
+    msl_ov.marker = SeriesMarker::None;
+    let msl_with = render_multi_scenario_lines(
+        &make_msl(vec![ChartMark::LineOverlay(msl_ov)]),
+        vp,
+        &msl_theme,
+        &shaper,
+    )
+    .unwrap();
+    assert!(
+        msl_with.diagnostics.is_empty(),
+        "{:?}",
+        msl_with.diagnostics
+    );
+    let with_clip = msl_with
+        .scene
+        .primitives
+        .iter()
+        .position(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
+        .unwrap();
+    let with_rects: Vec<_> = msl_with.scene.primitives[with_clip + 1..]
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Rect { rect, .. } => Some(*rect),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        with_rects, base_rects,
+        "already-backed early-ending label must not get a duplicate or double-expanded backdrop"
+    );
+    let early_text = msl_with.scene.primitives[with_clip + 1..]
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "Early" => Some(t),
+            _ => None,
+        })
+        .unwrap();
+    assert!(
+        contrast_ratio_over_bg(early_text.color, msl_theme.callout_fill) >= 3.0,
+        "already-backed early-ending label color {:?} must be re-gated against callout_fill {:?}",
+        early_text.color,
+        msl_theme.callout_fill
+    );
+    assert_eq!(early_text.color, msl_theme.label_color);
+
+    // (e) Unoccluded lineOverlay leaves zero backdrop Rects in unclipped primitives.
+    let mut clear_ov = primary_overlay(vec![Some(90.0), Some(90.0), Some(90.0)]);
+    clear_ov.marker = SeriesMarker::None;
+    let clear_spec = TimelineBarsInput {
+        marks: vec![ChartMark::LineOverlay(clear_ov)],
+        ..spec
+    };
+    let clear_out = render_timeline_bars(&clear_spec, vp, &theme, &shaper).unwrap();
+    assert!(clear_out.diagnostics.is_empty());
+    let clear_clip = clear_out
+        .scene
+        .primitives
+        .iter()
+        .position(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
+        .unwrap();
+    assert!(
+        !clear_out.scene.primitives[clear_clip + 1..]
+            .iter()
+            .any(|p| matches!(p, ChartPrimitive::Rect { .. }))
+    );
+}
+
+#[test]
+fn overlay_polish_scenario_6_primary_label_marker_overlap_emits_diagnostic_singular_and_plural() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(420.0), pt(240.0)).unwrap();
+
+    // Singular: slot 1 bar label sits right above value 50; place overlay circle marker at 55.
+    let mut ov_one = primary_overlay(vec![Some(90.0), Some(55.0), Some(90.0)]);
+    ov_one.marker = SeriesMarker::Circle;
+    let spec_one = TimelineBarsInput {
+        categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
+        values: vec![20.0, 50.0, 20.0],
+        forecast_start: None,
+        actual_color: None,
+        forecast_color: None,
+        actual_label: None,
+        forecast_label: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: Some((0.0, 100.0)),
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![ChartMark::LineOverlay(ov_one)],
+    };
+    let out_one = render_timeline_bars(&spec_one, vp, &theme, &shaper).unwrap();
+    let diag_one = out_one
+        .diagnostics
+        .iter()
+        .find(|d| d.code == DiagnosticCode::ChartLabelCollision)
+        .expect("expected ChartLabelCollision for 1 primary label overlapping lineOverlay marker");
+    assert_eq!(diag_one.severity, Severity::Error);
+    assert!(
+        diag_one
+            .message
+            .contains("1 label overlapping lineOverlay markers"),
+        "unexpected message: {}",
+        diag_one.message
+    );
+    // Marker-occluded primary label must NOT receive a backdrop pill.
+    let clip_idx = out_one
+        .scene
+        .primitives
+        .iter()
+        .position(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
+        .unwrap();
+    let has_backdrop = out_one.scene.primitives[clip_idx + 1..]
+        .iter()
+        .any(|p| matches!(p, ChartPrimitive::Rect { .. }));
+    assert!(
+        !has_backdrop,
+        "marker-occluded primary label must not emit a backdrop pill"
+    );
+
+    // Plural: both slot 0 and slot 2 bar labels overlap markers.
+    let mut ov_two = primary_overlay(vec![Some(55.0), Some(90.0), Some(55.0)]);
+    ov_two.marker = SeriesMarker::Circle;
+    let spec_two = TimelineBarsInput {
+        values: vec![50.0, 20.0, 50.0],
+        marks: vec![ChartMark::LineOverlay(ov_two)],
+        ..spec_one
+    };
+    let out_two = render_timeline_bars(&spec_two, vp, &theme, &shaper).unwrap();
+    let diag_two = out_two
+        .diagnostics
+        .iter()
+        .find(|d| d.code == DiagnosticCode::ChartLabelCollision)
+        .expect(
+            "expected ChartLabelCollision for 2 primary labels overlapping lineOverlay markers",
+        );
+    assert!(
+        diag_two
+            .message
+            .contains("2 labels overlapping lineOverlay markers"),
+        "unexpected message: {}",
+        diag_two.message
+    );
 }

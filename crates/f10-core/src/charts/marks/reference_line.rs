@@ -5,7 +5,9 @@ use crate::charts::marks::common::{
     InlineLabelColor, InlineLabelRequest, MARK_LABEL_EDGE_INSET_PT, MarkRenderEnv, inline_label,
     mark_label_gap_pt, place_scored_inline_label,
 };
-use crate::charts::marks::geom::{Aabb, Segment2D, SeriesObstacles};
+use crate::charts::marks::geom::{
+    Aabb, AxisSpanOrientation, Segment2D, SeriesObstacles, break_axis_aligned_intervals,
+};
 use crate::charts::marks::{OverlayMarksOutcome, ReferenceLineMark, resolve_reference_line_color};
 use crate::charts::scales::normalize_f64_zero;
 use crate::charts::scene::{
@@ -18,8 +20,6 @@ use crate::spec::StrokeStyle;
 
 const REF_LINE_WIDTH_REGULAR_PT: f64 = 1.0;
 const REF_LINE_WIDTH_COMPACT_PT: f64 = 0.75;
-const REF_LINE_BREAK_PAD_ALONG_PT: f64 = 1.5;
-const REF_LINE_BREAK_PAD_PERP_PT: f64 = 0.5;
 
 pub(crate) const fn ref_line_stroke_width_pt(resolved_vp: ResolvedChartViewport) -> f64 {
     if resolved_vp.is_compact {
@@ -149,70 +149,6 @@ fn make_ref_line_point(orientation: ChartOrientation, fixed_pt: Pt, along_pt: Pt
     }
 }
 
-/// Breaks `[span_start, span_end]` around any label box whose perpendicular extent intersects the
-/// stroke band (`0.5 * stroke_w + 0.5pt`), padded by `1.5pt` along the line axis.
-fn break_reference_line_intervals<'a>(
-    orientation: ChartOrientation,
-    span_start: f64,
-    span_end: f64,
-    axis_pos_f64: f64,
-    ref_stroke_w: f64,
-    label_boxes: impl Iterator<Item = &'a Rect>,
-) -> Result<Vec<(Pt, Pt)>, ChartError> {
-    let band_half = 0.5 * ref_stroke_w + REF_LINE_BREAK_PAD_PERP_PT;
-    let band_lo = axis_pos_f64 - band_half;
-    let band_hi = axis_pos_f64 + band_half;
-
-    let mut gaps: Vec<(f64, f64)> = Vec::new();
-    for &rect in label_boxes {
-        let lb = Aabb::from_rect(rect);
-        let (perp_lo, perp_hi, along_lo, along_hi) = match orientation {
-            ChartOrientation::Vertical => (lb.top, lb.bottom, lb.left, lb.right),
-            ChartOrientation::Horizontal => (lb.left, lb.right, lb.top, lb.bottom),
-        };
-        if perp_hi > band_lo && perp_lo < band_hi {
-            let start = (along_lo - REF_LINE_BREAK_PAD_ALONG_PT).clamp(span_start, span_end);
-            let end = (along_hi + REF_LINE_BREAK_PAD_ALONG_PT).clamp(span_start, span_end);
-            if end > start {
-                gaps.push((start, end));
-            }
-        }
-    }
-
-    if gaps.is_empty() {
-        let (start_field, end_field) = match orientation {
-            ChartOrientation::Vertical => ("ref_line.left", "ref_line.right"),
-            ChartOrientation::Horizontal => ("ref_line.top", "ref_line.bottom"),
-        };
-        return Ok(vec![(
-            pt_from_f64(start_field, span_start)?,
-            pt_from_f64(end_field, span_end)?,
-        )]);
-    }
-
-    gaps.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
-    let mut segments = Vec::with_capacity(gaps.len() + 1);
-    let mut cursor = span_start;
-    for (gap_start, gap_end) in gaps {
-        if gap_start > cursor {
-            let seg_start = pt_from_f64("ref_line.seg_start", cursor)?;
-            let seg_end = pt_from_f64("ref_line.seg_end", gap_start)?;
-            if seg_end.get() > seg_start.get() {
-                segments.push((seg_start, seg_end));
-            }
-        }
-        cursor = cursor.max(gap_end);
-    }
-    if span_end > cursor {
-        let seg_start = pt_from_f64("ref_line.seg_start", cursor)?;
-        let seg_end = pt_from_f64("ref_line.seg_end", span_end)?;
-        if seg_end.get() > seg_start.get() {
-            segments.push((seg_start, seg_end));
-        }
-    }
-    Ok(segments)
-}
-
 /// Emits reference-line segments across the plot axis perpendicular to values (horizontal on
 /// `Vertical` charts, vertical on `Horizontal` charts), breaking around intersecting label boxes.
 pub(super) fn emit_reference_line_segments<'a>(
@@ -223,17 +159,25 @@ pub(super) fn emit_reference_line_segments<'a>(
     stroke: ChartStroke,
     label_boxes: impl Iterator<Item = &'a Rect>,
 ) -> Result<(), ChartError> {
-    let (span_start, span_end) = match orientation {
-        ChartOrientation::Vertical => (plot_aabb.left, plot_aabb.right),
-        ChartOrientation::Horizontal => (plot_aabb.top, plot_aabb.bottom),
+    let (span_orientation, span_start, span_end) = match orientation {
+        ChartOrientation::Vertical => (
+            AxisSpanOrientation::Horizontal,
+            plot_aabb.left,
+            plot_aabb.right,
+        ),
+        ChartOrientation::Horizontal => (
+            AxisSpanOrientation::Vertical,
+            plot_aabb.top,
+            plot_aabb.bottom,
+        ),
     };
-    let segments = break_reference_line_intervals(
-        orientation,
+    let segments = break_axis_aligned_intervals(
+        span_orientation,
         span_start,
         span_end,
         f64::from(axis_pos_pt.get()),
         f64::from(stroke.width.get()),
-        label_boxes,
+        label_boxes.copied().map(Aabb::from_rect),
     )?;
     for (seg_start, seg_end) in segments {
         clipped_primitives.push(ChartPrimitive::Line {

@@ -31,7 +31,7 @@ pub(crate) use self::geom::{Aabb, Segment2D, SeriesObstacles};
 pub(crate) use self::geom::{
     segment_interior_overlap_length, segment_intersects_aabb, segments_intersect,
 };
-pub(crate) use self::growth_arrow::apply_growth_arrow_frame_pads;
+pub(crate) use self::growth_arrow::{GrowthArrowPrimaryLabels, apply_growth_arrow_frame_pads};
 pub use self::line_overlay::extract_secondary_axis_spec;
 pub(crate) use self::line_overlay::has_secondary_line_overlay;
 use self::line_overlay::resolve_line_overlay_style;
@@ -159,6 +159,7 @@ pub enum ChartMark {
 #[derive(Debug, Clone, Default)]
 pub(super) struct OverlayMarksOutcome {
     pub mark_label_boxes: Vec<Rect>,
+    pub primary_overlay_marker_overlap_count: usize,
     pub callout_overlap_count: usize,
     pub callout_out_of_bounds_count: usize,
     pub clip_state: ChartClipState,

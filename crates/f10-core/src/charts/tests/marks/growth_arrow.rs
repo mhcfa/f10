@@ -1,9 +1,10 @@
 //! Comprehensive unit tests for the `growthArrow` overlay mark (Scenarios 3–11).
 
 use crate::charts::marks::{
-    Aabb, BandMark, BandSpan, CalloutMark, ChartMark, GrowthArrowMark, PointMarkerMark,
-    ReferenceLineMark, Segment2D, apply_growth_arrow_frame_pads, collect_mark_legend_entries,
-    segment_interior_overlap_length, segments_intersect,
+    Aabb, BandMark, BandSpan, CalloutMark, ChartMark, GrowthArrowMark, GrowthArrowPrimaryLabels,
+    LineOverlayAxis, LineOverlayMark, PointMarkerMark, ReferenceLineMark, Segment2D,
+    apply_growth_arrow_frame_pads, collect_mark_legend_entries, segment_interior_overlap_length,
+    segments_intersect,
 };
 use crate::charts::scene::{
     ChartClipState, ChartError, ChartOutput, ChartPrimitive, ChartText, ChartViewport, PathCommand,
@@ -820,9 +821,30 @@ fn c06_scenario_6_all_negative_preferred_low_side() {
     assert_eq!(
         vw_out.scene.plot_box.y(),
         vb_out.scene.plot_box.y(),
-        "vertical Low arrow must reserve bottom_pad without shifting plot_box.y"
+        "vertical Low arrow must never shift plot_box.y"
     );
-    assert!(vw_out.scene.plot_box.height() < vb_out.scene.plot_box.height());
+    // Auto-domain `[-200, 0]` provides 25% in-plot headroom below `-150`, so closed-form deficit
+    // reservation reclaims unused `bottom_pad` cleanly while explicit `y_lim = (-150, 0)` shrinks.
+    assert!(vw_out.scene.plot_box.height() <= vb_out.scene.plot_box.height());
+    let v_tight_base = timeline_spec(
+        &["Q1", "Q2", "Q3"],
+        vec![-100.0, -120.0, -150.0],
+        true,
+        Some((-150.0, 0.0)),
+        vec![],
+    );
+    let v_tight_with = timeline_spec(
+        &["Q1", "Q2", "Q3"],
+        vec![-100.0, -120.0, -150.0],
+        true,
+        Some((-150.0, 0.0)),
+        vec![arrow(0, 2, -100.0, -150.0, "-50%", None)],
+    );
+    let vtb_out = render_timeline_bars(&v_tight_base, vp, &theme, &shaper).unwrap();
+    let vtw_out = render_timeline_bars(&v_tight_with, vp, &theme, &shaper).unwrap();
+    assert!(vtw_out.diagnostics.is_empty(), "{:?}", vtw_out.diagnostics);
+    assert_eq!(vtw_out.scene.plot_box.y(), vtb_out.scene.plot_box.y());
+    assert!(vtw_out.scene.plot_box.height() < vtb_out.scene.plot_box.height());
     let vw_unclipped = unclipped_after_clip_rect(&vw_out.scene.primitives);
     let (v_idx, v_pill, _, _) = find_pill_and_text(vw_unclipped, "-50%");
     let ChartPrimitive::Polygon { points: v_pts, .. } = &vw_unclipped[v_idx - 2] else {
@@ -1018,17 +1040,41 @@ fn c06_scenario_7_obstacle_scored_in_plot_tall_middle_and_lane_packing() {
             arrow(0, 4, 100.0, 180.0, "+80%", None),
         ],
     );
+    let nested_two_lanes_same_domain = timeline_spec(
+        &["A", "B", "C", "D", "E"],
+        vec![100.0, 120.0, 140.0, 160.0, 180.0],
+        false,
+        None,
+        vec![
+            arrow(0, 2, 100.0, 140.0, "+40%", None),
+            arrow(0, 4, 100.0, 180.0, "+80%", None),
+        ],
+    );
     let r_one = render_timeline_bars(&one_lane, vp, &theme, &shaper).unwrap();
     let r_seq = render_timeline_bars(&seq_two_lanes, vp, &theme, &shaper).unwrap();
+    let r_nest_same =
+        render_timeline_bars(&nested_two_lanes_same_domain, vp, &theme, &shaper).unwrap();
     let r_nest = render_timeline_bars(&nested_two_lanes, vp, &theme, &shaper).unwrap();
     assert!(r_one.diagnostics.is_empty(), "{:?}", r_one.diagnostics);
     assert!(r_seq.diagnostics.is_empty(), "{:?}", r_seq.diagnostics);
+    assert!(
+        r_nest_same.diagnostics.is_empty(),
+        "{:?}",
+        r_nest_same.diagnostics
+    );
     assert!(r_nest.diagnostics.is_empty(), "{:?}", r_nest.diagnostics);
     assert!(
         r_seq.scene.plot_box.y() > r_one.scene.plot_box.y(),
         "shared endpoint 0..=2 and 2..=4 must occupy 2 lanes"
     );
-    assert_eq!(r_seq.scene.plot_box.y(), r_nest.scene.plot_box.y());
+    assert_eq!(
+        r_seq.scene.plot_box.y(),
+        r_nest_same.scene.plot_box.y(),
+        "identical domain + 2-lane pack must yield identical deficit top_pad"
+    );
+    // `nested_two_lanes` has `show_values: true` (12% headroom rounds domain to [0, 250]), so
+    // deficit reservation reclaims part of the second lane's top_pad cleanly.
+    assert!(r_nest.scene.plot_box.y() < r_seq.scene.plot_box.y());
 
     // Both nested arrows stay stacked on High side (arrowheads point down) with zero pill overlap.
     let nest_unclipped = unclipped_after_clip_rect(&r_nest.scene.primitives);
@@ -1664,6 +1710,7 @@ fn c06_scenario_10_chart_too_small_missing_glyph_parity_invalid_lim_and_collisio
         apply_growth_arrow_frame_pads(
             &mut frame,
             &mg_spec.marks,
+            GrowthArrowPrimaryLabels::ReservedOrAbsent,
             resolved_vp,
             &theme,
             &shaper,
@@ -2000,6 +2047,7 @@ fn c06_scenario_11_all_eight_cartesian_presets_and_arrow_free_regression() {
             color: None,
             line_style: None,
         })],
+        GrowthArrowPrimaryLabels::ReservedOrAbsent,
         resolved_vp,
         &theme,
         &shaper,
@@ -2008,4 +2056,955 @@ fn c06_scenario_11_all_eight_cartesian_presets_and_arrow_free_regression() {
     .unwrap();
     assert_eq!(frame, before);
     assert!(mg.is_empty());
+}
+
+#[test]
+fn overlay_polish_scenario_1_vertical_stem_breaks_around_inline_line_overlay_label() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(433.0), pt(271.8)).unwrap();
+
+    // Positive bars where start slot 0's secondary lineOverlay `show_values` label sits directly
+    // on slot 0's upward growthArrow stem.
+    let spec = TimelineBarsInput {
+        categories: ["FY22", "FY23", "FY24", "FY25", "FY26E", "FY27E", "FY28E"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        values: vec![150.0, 200.0, 250.0, 300.0, 350.0, 400.0, 750.0],
+        forecast_start: Some(4),
+        actual_color: None,
+        forecast_color: None,
+        actual_label: Some("Actual".to_owned()),
+        forecast_label: Some("Forecast".to_owned()),
+        axis_label: Some("USD Millions".to_owned()),
+        value_fmt: Some(crate::format::ValueFormatSpec::parse("${:,.0f}").unwrap()),
+        y_lim: None,
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::Top),
+        legend_ncol: None,
+        marks: vec![
+            arrow(0, 6, 150.0, 750.0, "+30.8% CAGR", None),
+            ChartMark::LineOverlay(LineOverlayMark {
+                values: vec![
+                    Some(0.32),
+                    Some(0.34),
+                    Some(0.36),
+                    Some(0.40),
+                    Some(0.45),
+                    Some(0.50),
+                    Some(0.55),
+                ],
+                axis: LineOverlayAxis::Secondary {
+                    axis_label: Some("Gross Margin".to_owned()),
+                    value_fmt: Some(crate::format::ValueFormatSpec::parse("{:.0%}").unwrap()),
+                    y_lim: Some((0.0, 0.80)),
+                    domain_mode: None,
+                },
+                label: Some("Gross Margin %".to_owned()),
+                color: None,
+                line_style: Some(StrokeStyle::Solid),
+                marker: SeriesMarker::Circle,
+                show_values: true,
+            }),
+        ],
+    };
+
+    let out = render_timeline_bars(&spec, vp, &theme, &shaper).unwrap();
+    assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
+
+    let unclipped = unclipped_after_clip_rect(&out.scene.primitives);
+    let (pill_idx, pill_rect, _, _) = find_pill_and_text(unclipped, "+30.8% CAGR");
+    let ChartPrimitive::Polygon { points, .. } = &unclipped[pill_idx - 2] else {
+        panic!("expected arrowhead Polygon");
+    };
+    assert!(
+        points[0].y > points[1].y,
+        "vertical growthArrow must stay on preferred High side (arrowhead pointing DOWN)"
+    );
+
+    let clipped = out
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::ClipRect { children, .. } => Some(children.as_slice()),
+            _ => None,
+        })
+        .unwrap();
+    let bar_rects: Vec<Aabb> = clipped
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Rect { rect, .. } => Some(Aabb::from_rect(*rect)),
+            _ => None,
+        })
+        .collect();
+    let min_bar_top = bar_rects
+        .iter()
+        .map(|b| b.top)
+        .fold(f64::INFINITY, f64::min);
+    assert!(
+        f64::from(pill_rect.bottom().unwrap().get()) < min_bar_top,
+        "pill must stay above all bars"
+    );
+
+    let resolved_vp = theme.resolve_viewport(vp).unwrap();
+    let label_32_box =
+        measure_value_label_aabb(unclipped, "32%", 500, resolved_vp, &theme, &shaper);
+    // Locate the bracket Path(s) right before the arrowhead Polygon.
+    let mut bracket_paths: Vec<&[PathCommand]> = Vec::new();
+    let mut k = pill_idx - 2;
+    while k > 0 {
+        k -= 1;
+        if let ChartPrimitive::Path { commands, .. } = &unclipped[k] {
+            bracket_paths.push(commands.as_slice());
+        } else {
+            break;
+        }
+    }
+    bracket_paths.reverse();
+    assert!(!bracket_paths.is_empty(), "expected bracket Path(s)");
+
+    // Confirm the horizontal bridge stays clear of bars and left stem breaks cleanly around "32%".
+    let left_cmds = bracket_paths[0];
+    let left_segs = path_segments(left_cmds);
+    let stem_x = left_segs[0].x1;
+    let vertical_stem_pieces: Vec<Segment2D> = left_segs
+        .iter()
+        .copied()
+        .filter(|s| (s.x1 - stem_x).abs() < 1e-4 && (s.x2 - stem_x).abs() < 1e-4)
+        .collect();
+    assert!(
+        vertical_stem_pieces.len() >= 2,
+        "expected left stem at x={stem_x} to break around inline '32%' label {label_32_box:?}, got {vertical_stem_pieces:?}"
+    );
+    for seg in &vertical_stem_pieces {
+        let seg_top = seg.y1.min(seg.y2);
+        let seg_bot = seg.y1.max(seg.y2);
+        assert!(
+            seg_bot <= label_32_box.top - 1.5 + CLEARANCE_EPS_PT
+                || seg_top >= label_32_box.bottom + 1.5 - CLEARANCE_EPS_PT,
+            "left stem piece {seg:?} violated >= 1.5pt clearance around '32%' box {label_32_box:?}"
+        );
+    }
+    // Mitered elbow join preserved: last vertical stem LineTo followed directly by horizontal LineTo.
+    let has_mitered_elbow = left_cmds.windows(2).any(|w| {
+        matches!(
+            w,
+            [PathCommand::LineTo(corner), PathCommand::LineTo(next)]
+                if (f64::from(corner.x.get()) - stem_x).abs() < 1e-4
+                    && (f64::from(next.y.get()) - f64::from(corner.y.get())).abs() < 1e-4
+                    && (f64::from(next.x.get()) - f64::from(corner.x.get())).abs() > 1.0
+        )
+    });
+    assert!(
+        has_mitered_elbow,
+        "expected mitered elbow LineTo->LineTo in left bracket arm: {left_cmds:?}"
+    );
+
+    // Bridge segments must have zero interior overlap with any bar rect.
+    for cmds in &bracket_paths {
+        for seg in path_segments(cmds) {
+            if (seg.y1 - seg.y2).abs() < 1e-4 {
+                for &bar in &bar_rects {
+                    assert_eq!(
+                        segment_interior_overlap_length(seg, bar),
+                        0.0,
+                        "horizontal bridge {seg:?} crossed bar {bar:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn overlay_polish_scenario_2_horizontal_football_field_inner_anchor_stays_high_and_breaks_stem() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(583.0), pt(310.0)).unwrap();
+
+    let spec = FootballFieldInput {
+        ranges: vec![
+            FootballFieldRangeInput {
+                label: "52-Week Trading".to_owned(),
+                low: 52.0,
+                high: 91.0,
+                midpoint: Some(84.5),
+                color: None,
+            },
+            FootballFieldRangeInput {
+                label: "DCF (Perpetuity)".to_owned(),
+                low: 98.0,
+                high: 134.0,
+                midpoint: Some(116.0),
+                color: None,
+            },
+            FootballFieldRangeInput {
+                label: "EV / EBITDA Comps".to_owned(),
+                low: 90.0,
+                high: 126.0,
+                midpoint: Some(108.0),
+                color: None,
+            },
+            FootballFieldRangeInput {
+                label: "Street Target".to_owned(),
+                low: 102.0,
+                high: 132.0,
+                midpoint: Some(118.0),
+                color: None,
+            },
+        ],
+        bar_color: None,
+        midpoint_color: None,
+        range_label: Some("Implied Range".to_owned()),
+        midpoint_label: Some("Midpoint".to_owned()),
+        axis_label: Some("USD per Share".to_owned()),
+        value_fmt: Some(crate::format::ValueFormatSpec::parse("${:,.0f}").unwrap()),
+        x_lim: None,
+        domain_mode: None,
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::Top),
+        legend_ncol: None,
+        marks: vec![arrow(0, 3, 84.5, 118.0, "+$33.50 (+39.6%)", None)],
+    };
+
+    let out = render_football_field(&spec, vp, &theme, &shaper).unwrap();
+    assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
+
+    let unclipped = unclipped_after_clip_rect(&out.scene.primitives);
+    let (pill_idx, pill_rect, _, _) = find_pill_and_text(unclipped, "+$33.50 (+39.6%)");
+    let ChartPrimitive::Polygon { points, .. } = &unclipped[pill_idx - 2] else {
+        panic!("expected arrowhead Polygon");
+    };
+    assert!(
+        points[0].x < points[1].x,
+        "horizontal growthArrow must stay on High (right) side (arrowhead pointing LEFT)"
+    );
+    let ChartPrimitive::Path { commands, .. } = &unclipped[pill_idx - 3] else {
+        panic!("expected bracket Path");
+    };
+    let segs = path_segments(commands);
+    let bridge_seg = segs
+        .iter()
+        .copied()
+        .find(|s| (s.x1 - s.x2).abs() < 1e-4 && (s.y2 - s.y1).abs() > 1.0)
+        .expect("expected vertical bridge segment");
+    assert!(
+        f64::from(pill_rect.x().get()) > bridge_seg.x1,
+        "pill must sit to the right of the vertical bridge"
+    );
+
+    let clipped = out
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::ClipRect { children, .. } => Some(children.as_slice()),
+            _ => None,
+        })
+        .unwrap();
+    let bar_rects: Vec<Aabb> = clipped
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Rect { rect, .. } => Some(Aabb::from_rect(*rect)),
+            _ => None,
+        })
+        .collect();
+    for &bar in &bar_rects {
+        assert_eq!(
+            segment_interior_overlap_length(bridge_seg, bar),
+            0.0,
+            "vertical bridge {bridge_seg:?} cut intermediate bar {bar:?}"
+        );
+    }
+
+    let resolved_vp = theme.resolve_viewport(vp).unwrap();
+    let label_91_box =
+        measure_value_label_aabb(unclipped, "$91", 500, resolved_vp, &theme, &shaper);
+    let row0_y = segs[0].y1;
+    let row0_pieces: Vec<Segment2D> = segs
+        .iter()
+        .copied()
+        .filter(|s| (s.y1 - row0_y).abs() < 1e-4 && (s.y2 - row0_y).abs() < 1e-4)
+        .collect();
+    assert!(
+        row0_pieces.len() >= 2,
+        "expected row 0 rightward stem to break around '$91' box {label_91_box:?}, got {row0_pieces:?}"
+    );
+    for seg in &row0_pieces {
+        let seg_l = seg.x1.min(seg.x2);
+        let seg_r = seg.x1.max(seg.x2);
+        assert!(
+            seg_r <= label_91_box.left - 1.5 + CLEARANCE_EPS_PT
+                || seg_l >= label_91_box.right + 1.5 - CLEARANCE_EPS_PT,
+            "row 0 stem piece {seg:?} violated >= 1.5pt clearance around '$91' {label_91_box:?}"
+        );
+    }
+}
+
+#[test]
+fn overlay_polish_scenario_3_opposite_side_fallback_when_preferred_overflows_viewport() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(420.0), pt(220.0)).unwrap();
+
+    // Unpadded top (`top_pad: ZERO`) with anchors pinned near `y_max = 100.0`: `High` overflows
+    // top of viewport (`viewport_overflow_area > 0`), while `Low` fits cleanly inside `plot_box`.
+    let frame = CartesianFrameSpec {
+        orientation: ChartOrientation::Vertical,
+        categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
+        domain_values: vec![0.0, 100.0],
+        extra_domain_values: Vec::new(),
+        domain_mode: ValueDomainMode::ZeroAnchored,
+        explicit_lim: Some((0.0, 100.0)),
+        band_padding: 0.34,
+        axis_label: None,
+        value_fmt: None,
+        secondary_axis: None,
+        forecast_start: None,
+        forecast_tick_color: None,
+        legend_entries: Vec::new(),
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        top_pad: Pt::ZERO,
+        bottom_pad: Pt::ZERO,
+        right_pad: Pt::ZERO,
+        left_pad: Pt::ZERO,
+    };
+    let marks = vec![arrow(0, 2, 98.0, 99.0, "+1%", None)];
+    let out = crate::charts::render_cartesian_frame_with(&frame, vp, &theme, &shaper, |ctx| {
+        crate::charts::marks::finalize_overlay_marks_and_collisions(
+            ctx,
+            &marks,
+            crate::charts::marks::AxisLimitKind::Explicit,
+            "chart labels overlap",
+            &[],
+            &crate::charts::marks::SeriesObstacles::default(),
+        )
+    })
+    .unwrap();
+    assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
+
+    let (pill_idx, _, _, _) = find_pill_and_text(&out.scene.primitives, "+1%");
+    let ChartPrimitive::Polygon { points, .. } = &out.scene.primitives[pill_idx - 2] else {
+        panic!("expected arrowhead Polygon");
+    };
+    assert!(
+        points[0].y < points[1].y,
+        "bracket must fall back to Low side (arrowhead pointing UP) when High overflows viewport"
+    );
+}
+
+#[test]
+fn overlay_polish_scenario_4_deferred_mutual_gap_break_and_unoccluded_parity() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(460.0), pt(260.0)).unwrap();
+
+    // (a1) Unoccluded VerticalStraddle emits two 3-command [MoveTo, LineTo, LineTo] arms flush to pill.
+    let wide = timeline_spec(
+        &["A", "B", "C", "D", "E"],
+        vec![80.0, 90.0, 100.0, 110.0, 120.0],
+        false,
+        Some((0.0, 200.0)),
+        vec![arrow(0, 4, 80.0, 120.0, "+50%", None)],
+    );
+    let wide_out = render_timeline_bars(&wide, vp, &theme, &shaper).unwrap();
+    assert!(
+        wide_out.diagnostics.is_empty(),
+        "{:?}",
+        wide_out.diagnostics
+    );
+    let wu = unclipped_after_clip_rect(&wide_out.scene.primitives);
+    let (wp_idx, wp_rect, _, _) = find_pill_and_text(wu, "+50%");
+    let ChartPrimitive::Path {
+        commands: left_arm, ..
+    } = &wu[wp_idx - 4]
+    else {
+        panic!("expected left straddle Path");
+    };
+    let ChartPrimitive::Path {
+        commands: right_arm,
+        ..
+    } = &wu[wp_idx - 3]
+    else {
+        panic!("expected right straddle Path");
+    };
+    assert_eq!(left_arm.len(), 3);
+    assert_eq!(right_arm.len(), 3);
+    let [
+        PathCommand::MoveTo(_),
+        PathCommand::LineTo(_),
+        PathCommand::LineTo(lp),
+    ] = left_arm.as_slice()
+    else {
+        panic!("unexpected left straddle commands: {left_arm:?}");
+    };
+    let [
+        PathCommand::MoveTo(rp),
+        PathCommand::LineTo(_),
+        PathCommand::LineTo(_),
+    ] = right_arm.as_slice()
+    else {
+        panic!("unexpected right straddle commands: {right_arm:?}");
+    };
+    assert!((f64::from(lp.x.get()) - f64::from(wp_rect.x().get())).abs() < 1e-4);
+    assert!((f64::from(rp.x.get()) - f64::from(wp_rect.right().unwrap().get())).abs() < 1e-4);
+
+    // (a2) Unoccluded Continuous emits one 4-command [MoveTo, LineTo, LineTo, LineTo] path.
+    let narrow = timeline_spec(
+        &["A", "B", "C", "D", "E"],
+        vec![80.0, 120.0, 90.0, 90.0, 90.0],
+        false,
+        Some((0.0, 200.0)),
+        vec![arrow(0, 1, 80.0, 120.0, "+50.0% YoY expansion", None)],
+    );
+    let narrow_out = render_timeline_bars(&narrow, vp, &theme, &shaper).unwrap();
+    assert!(
+        narrow_out.diagnostics.is_empty(),
+        "{:?}",
+        narrow_out.diagnostics
+    );
+    let nu = unclipped_after_clip_rect(&narrow_out.scene.primitives);
+    let (np_idx, _, _, _) = find_pill_and_text(nu, "+50.0% YoY expansion");
+    let ChartPrimitive::Path { commands: cont, .. } = &nu[np_idx - 3] else {
+        panic!("expected Continuous Path");
+    };
+    assert!(matches!(
+        cont.as_slice(),
+        [
+            PathCommand::MoveTo(_),
+            PathCommand::LineTo(_),
+            PathCommand::LineTo(_),
+            PathCommand::LineTo(_)
+        ]
+    ));
+
+    // (b) Two arrows where the SECOND arrow's placed pill straddles across the FIRST arrow's left stem:
+    // Arrow 1's bridge sits right near the top viewport edge (`top_pad = 30pt`, `end_value = 195`)
+    // leaving no room above it, so Arrow 2 (`0 -> 2, 50 -> 50`) stays inside the plot and its pill
+    // straddles directly across Arrow 1's vertical stem at slot 1.
+    let mutual_frame = CartesianFrameSpec {
+        orientation: ChartOrientation::Vertical,
+        categories: ["A", "B", "C", "D"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        domain_values: vec![0.0, 200.0],
+        extra_domain_values: Vec::new(),
+        domain_mode: ValueDomainMode::ZeroAnchored,
+        explicit_lim: Some((0.0, 200.0)),
+        band_padding: 0.34,
+        axis_label: None,
+        value_fmt: None,
+        secondary_axis: None,
+        forecast_start: None,
+        forecast_tick_color: None,
+        legend_entries: Vec::new(),
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        top_pad: pt(18.0),
+        bottom_pad: Pt::ZERO,
+        right_pad: Pt::ZERO,
+        left_pad: Pt::ZERO,
+    };
+    let mutual_marks = vec![
+        arrow(1, 3, 0.0, 200.0, "+200", None),
+        arrow(0, 2, 100.0, 100.0, "FLAT", None),
+    ];
+    let m_out =
+        crate::charts::render_cartesian_frame_with(&mutual_frame, vp, &theme, &shaper, |ctx| {
+            let block_low = crate::charts::marks::SeriesObstacles {
+                rects: vec![Aabb::from_ltrb(0.0, 215.0, 460.0, 260.0)],
+                segments: Vec::new(),
+            };
+            crate::charts::marks::finalize_overlay_marks_and_collisions(
+                ctx,
+                &mutual_marks,
+                crate::charts::marks::AxisLimitKind::Explicit,
+                "overlap",
+                &[],
+                &block_low,
+            )
+        })
+        .unwrap();
+    assert!(m_out.diagnostics.is_empty(), "{:?}", m_out.diagnostics);
+    let mu = &m_out.scene.primitives;
+    for p in mu {
+        if let ChartPrimitive::Path { commands, .. } = p {
+            assert!(!commands.is_empty(), "must never emit empty Path");
+        }
+    }
+    let (p1_idx, _, _, _) = find_pill_and_text(mu, "+200");
+    let (_, p2_rect, _, _) = find_pill_and_text(mu, "FLAT");
+    let p2_aabb = Aabb::from_rect(p2_rect);
+    let mut a1_paths = Vec::new();
+    let mut k = p1_idx - 2;
+    while k > 0 {
+        k -= 1;
+        if let ChartPrimitive::Path { commands, .. } = &mu[k] {
+            a1_paths.push(commands.as_slice());
+        } else {
+            break;
+        }
+    }
+    a1_paths.reverse();
+    let a1_left_segs = path_segments(a1_paths[0]);
+    let stem_x = a1_left_segs[0].x1;
+    assert!(
+        stem_x > p2_aabb.left && stem_x < p2_aabb.right,
+        "expected arrow 2 pill {p2_aabb:?} to straddle arrow 1 stem x={stem_x}"
+    );
+    let stem_pieces: Vec<Segment2D> = a1_left_segs
+        .iter()
+        .copied()
+        .filter(|s| (s.x1 - stem_x).abs() < 1e-4 && (s.x2 - stem_x).abs() < 1e-4)
+        .collect();
+    assert!(
+        stem_pieces.len() >= 2,
+        "arrow 1 stem must defer-break around arrow 2 pill {p2_aabb:?}, got {stem_pieces:?}"
+    );
+    for seg in stem_pieces {
+        let top = seg.y1.min(seg.y2);
+        let bot = seg.y1.max(seg.y2);
+        assert!(
+            bot <= p2_aabb.top - 1.5 + CLEARANCE_EPS_PT
+                || top >= p2_aabb.bottom + 1.5 - CLEARANCE_EPS_PT,
+            "arrow 1 stem piece {seg:?} violated >= 1.5pt clearance around arrow 2 pill {p2_aabb:?}"
+        );
+    }
+
+    // (c) Direct API: a giant hard obstacle consuming an entire bracket emits zero empty Paths.
+    let frame = CartesianFrameSpec {
+        orientation: ChartOrientation::Vertical,
+        categories: ["A", "B"].into_iter().map(str::to_owned).collect(),
+        domain_values: vec![0.0, 100.0],
+        extra_domain_values: Vec::new(),
+        domain_mode: ValueDomainMode::ZeroAnchored,
+        explicit_lim: Some((0.0, 100.0)),
+        band_padding: 0.34,
+        axis_label: None,
+        value_fmt: None,
+        secondary_axis: None,
+        forecast_start: None,
+        forecast_tick_color: None,
+        legend_entries: Vec::new(),
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        top_pad: pt(40.0),
+        bottom_pad: Pt::ZERO,
+        right_pad: Pt::ZERO,
+        left_pad: Pt::ZERO,
+    };
+    let giant = Rect::new(pt(0.0), pt(0.0), pt(460.0), pt(260.0)).unwrap();
+    let marks = vec![arrow(0, 1, 50.0, 50.0, "0%", None)];
+    let g_out = crate::charts::render_cartesian_frame_with(&frame, vp, &theme, &shaper, |ctx| {
+        crate::charts::marks::finalize_overlay_marks_and_collisions(
+            ctx,
+            &marks,
+            crate::charts::marks::AxisLimitKind::Explicit,
+            "overlap",
+            &[giant],
+            &crate::charts::marks::SeriesObstacles::default(),
+        )
+    })
+    .unwrap();
+    let path_count = g_out
+        .scene
+        .primitives
+        .iter()
+        .filter(|p| matches!(p, ChartPrimitive::Path { .. }))
+        .count();
+    assert_eq!(
+        path_count, 0,
+        "fully occluded bracket arm must be omitted instead of emitting an empty Path"
+    );
+}
+
+#[test]
+fn overlay_polish_scenario_7_closed_form_deficit_pad_reservation() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(433.0), pt(271.8)).unwrap();
+
+    // (a) Generous tick-rounded headroom `[204, 306, 432, 576, 742]` (auto domain [0, 1000]) -> top_pad == 0pt.
+    let base_a = timeline_spec(
+        &["Y1", "Y2", "Y3", "Y4", "Y5"],
+        vec![204.0, 306.0, 432.0, 576.0, 742.0],
+        true,
+        None,
+        vec![],
+    );
+    let arrow_a = timeline_spec(
+        &["Y1", "Y2", "Y3", "Y4", "Y5"],
+        vec![204.0, 306.0, 432.0, 576.0, 742.0],
+        true,
+        None,
+        vec![arrow(0, 4, 204.0, 742.0, "+38% CAGR", None)],
+    );
+    let out_base_a = render_timeline_bars(&base_a, vp, &theme, &shaper).unwrap();
+    let out_arrow_a = render_timeline_bars(&arrow_a, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_arrow_a.diagnostics.is_empty(),
+        "{:?}",
+        out_arrow_a.diagnostics
+    );
+    assert_eq!(
+        out_arrow_a.scene.plot_box.height(),
+        out_base_a.scene.plot_box.height(),
+        "ample in-plot headroom must reclaim full top_pad"
+    );
+    assert_eq!(
+        out_arrow_a.scene.plot_box.y(),
+        out_base_a.scene.plot_box.y()
+    );
+
+    // (b) Tight values near domain.max reserve strictly positive partial/full pad with zero collisions.
+    let base_b = timeline_spec(
+        &["A", "B", "C"],
+        vec![100.0, 140.0, 180.0],
+        false,
+        None,
+        vec![],
+    );
+    let arrow_b = timeline_spec(
+        &["A", "B", "C"],
+        vec![100.0, 140.0, 180.0],
+        false,
+        None,
+        vec![arrow(0, 2, 100.0, 180.0, "+80%", None)],
+    );
+    let ob_base = render_timeline_bars(&base_b, vp, &theme, &shaper).unwrap();
+    let ob_arrow = render_timeline_bars(&arrow_b, vp, &theme, &shaper).unwrap();
+    assert!(
+        ob_arrow.diagnostics.is_empty(),
+        "{:?}",
+        ob_arrow.diagnostics
+    );
+    assert!(
+        ob_arrow.scene.plot_box.y() > ob_base.scene.plot_box.y(),
+        "near-peak 180/200 bars must reserve positive top_pad"
+    );
+
+    let explicit_b_base = timeline_spec(
+        &["A", "B", "C"],
+        vec![100.0, 150.0, 200.0],
+        true,
+        Some((0.0, 200.0)),
+        vec![],
+    );
+    let explicit_b_arrow = timeline_spec(
+        &["A", "B", "C"],
+        vec![100.0, 150.0, 200.0],
+        true,
+        Some((0.0, 200.0)),
+        vec![arrow(0, 2, 100.0, 200.0, "+100%", None)],
+    );
+    let oeb_base = render_timeline_bars(&explicit_b_base, vp, &theme, &shaper).unwrap();
+    let oeb_arrow = render_timeline_bars(&explicit_b_arrow, vp, &theme, &shaper).unwrap();
+    assert!(
+        oeb_arrow.diagnostics.is_empty(),
+        "{:?}",
+        oeb_arrow.diagnostics
+    );
+    assert!(oeb_arrow.scene.plot_box.y() > oeb_base.scene.plot_box.y());
+
+    // (c) Matching corner legend (`UpperRight` for vertical `High`) preserves `full_pad`.
+    let mut corner_spec = arrow_a.clone();
+    corner_spec.forecast_start = Some(3);
+    corner_spec.actual_label = Some("Actual".to_owned());
+    corner_spec.forecast_label = Some("Forecast".to_owned());
+    corner_spec.legend_loc = Some(ChartLegendLoc::UpperRight);
+    let out_corner = render_timeline_bars(&corner_spec, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_corner.diagnostics.is_empty(),
+        "{:?}",
+        out_corner.diagnostics
+    );
+    assert!(
+        out_corner.scene.plot_box.y() > out_arrow_a.scene.plot_box.y(),
+        "UpperRight corner legend must keep full top_pad even with generous headroom"
+    );
+
+    // (d) Simultaneous High and Low arrows starting with `bottom_pad == 0` (`max_cat_above_cap` engages).
+    let dual = timeline_spec(
+        &["Q1", "Q2", "Q3", "Q4"],
+        vec![-180.0, 180.0, -190.0, 190.0],
+        false,
+        Some((-200.0, 200.0)),
+        vec![
+            arrow(1, 3, 180.0, 190.0, "+10", None),
+            arrow(0, 2, -180.0, -190.0, "-10", None),
+        ],
+    );
+    let dual_base = timeline_spec(
+        &["Q1", "Q2", "Q3", "Q4"],
+        vec![-180.0, 180.0, -190.0, 190.0],
+        false,
+        Some((-200.0, 200.0)),
+        vec![],
+    );
+    let out_dual_base = render_timeline_bars(&dual_base, vp, &theme, &shaper).unwrap();
+    let out_dual = render_timeline_bars(&dual, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_dual.diagnostics.is_empty(),
+        "{:?}",
+        out_dual.diagnostics
+    );
+    assert!(out_dual.scene.plot_box.y() > out_dual_base.scene.plot_box.y());
+    assert!(
+        out_dual.scene.plot_box.bottom().unwrap() < out_dual_base.scene.plot_box.bottom().unwrap()
+    );
+
+    // (e) Extreme finite span `[-5e307, 5e307]` avoids overflow/NaN and computes valid deficit.
+    let extreme_vp = ChartViewport::new(pt(4000.0), pt(271.8)).unwrap();
+    let extreme_base = timeline_spec(
+        &["A", "B", "C"],
+        vec![-3e307, 1e307, 4.5e307],
+        false,
+        Some((-5e307, 5e307)),
+        vec![],
+    );
+    let extreme = timeline_spec(
+        &["A", "B", "C"],
+        vec![-3e307, 1e307, 4.5e307],
+        false,
+        Some((-5e307, 5e307)),
+        vec![arrow(1, 2, 1e307, 4.5e307, "+3.5x", None)],
+    );
+    let out_extreme_base =
+        render_timeline_bars(&extreme_base, extreme_vp, &theme, &shaper).unwrap();
+    let out_extreme = render_timeline_bars(&extreme, extreme_vp, &theme, &shaper).unwrap();
+    assert!(
+        out_extreme.diagnostics.is_empty(),
+        "{:?}",
+        out_extreme.diagnostics
+    );
+    assert!(out_extreme.scene.plot_box.y() > out_extreme_base.scene.plot_box.y());
+    assert!(out_extreme.scene.plot_box.height() < out_extreme_base.scene.plot_box.height());
+
+    // (f) Primary and Secondary `lineOverlay` with `show_values: true` near peak.
+    let make_ov_chart = |axis: LineOverlayAxis, ov_vals: Vec<Option<f64>>, show_ov: bool| {
+        timeline_spec(
+            &["A", "B", "C", "D"],
+            vec![200.0, 220.0, 240.0, 260.0],
+            false,
+            Some((0.0, 1000.0)),
+            vec![
+                arrow(0, 3, 200.0, 260.0, "+30%", None),
+                ChartMark::LineOverlay(LineOverlayMark {
+                    values: ov_vals,
+                    axis,
+                    label: None,
+                    color: None,
+                    line_style: Some(StrokeStyle::Solid),
+                    marker: SeriesMarker::Circle,
+                    show_values: show_ov,
+                }),
+            ],
+        )
+    };
+    let prim_no = render_timeline_bars(
+        &make_ov_chart(
+            LineOverlayAxis::Primary,
+            vec![Some(820.0), Some(850.0), Some(830.0), Some(840.0)],
+            false,
+        ),
+        vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    let prim_yes = render_timeline_bars(
+        &make_ov_chart(
+            LineOverlayAxis::Primary,
+            vec![Some(820.0), Some(850.0), Some(830.0), Some(840.0)],
+            true,
+        ),
+        vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert!(
+        prim_yes.diagnostics.is_empty(),
+        "{:?}",
+        prim_yes.diagnostics
+    );
+    assert!(
+        prim_yes.scene.plot_box.y() > prim_no.scene.plot_box.y(),
+        "primary lineOverlay show_values near peak must account for overlay label clearance"
+    );
+
+    let sec_axis = LineOverlayAxis::Secondary {
+        axis_label: Some("Ratio".to_owned()),
+        value_fmt: Some(crate::format::ValueFormatSpec::parse("{:.0%}").unwrap()),
+        y_lim: Some((0.0, 1.0)),
+        domain_mode: None,
+    };
+    let sec_no = render_timeline_bars(
+        &make_ov_chart(
+            sec_axis.clone(),
+            vec![Some(0.82), Some(0.85), Some(0.83), Some(0.84)],
+            false,
+        ),
+        vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    let sec_yes = render_timeline_bars(
+        &make_ov_chart(
+            sec_axis,
+            vec![Some(0.82), Some(0.85), Some(0.83), Some(0.84)],
+            true,
+        ),
+        vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert!(sec_yes.diagnostics.is_empty(), "{:?}", sec_yes.diagnostics);
+    assert!(
+        sec_yes.scene.plot_box.y() > sec_no.scene.plot_box.y(),
+        "secondary lineOverlay show_values near peak must account for overlay label clearance"
+    );
+
+    // (g) `multiScenarioLines` with an early-ending series near peak + High growthArrow.
+    let msl = MultiScenarioLinesInput {
+        categories: ["Y1", "Y2", "Y3", "Y4"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        series: vec![
+            LineSeriesInput {
+                name: "Early".to_owned(),
+                values: vec![Some(70.0), Some(84.0), None, None],
+                color: None,
+                line_style: None,
+                marker: SeriesMarker::Auto,
+            },
+            LineSeriesInput {
+                name: "Full".to_owned(),
+                values: vec![Some(40.0), Some(50.0), Some(60.0), Some(72.0)],
+                color: None,
+                line_style: None,
+                marker: SeriesMarker::Auto,
+            },
+        ],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: Some((0.0, 100.0)),
+        domain_mode: None,
+        end_labels: EndLabelMode::NameAndValue,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: vec![arrow(0, 3, 40.0, 72.0, "+80%", None)],
+    };
+    let msl_no_labels = MultiScenarioLinesInput {
+        end_labels: EndLabelMode::None,
+        legend_loc: Some(ChartLegendLoc::None),
+        ..msl.clone()
+    };
+    let out_msl = render_multi_scenario_lines(&msl, vp, &theme, &shaper).unwrap();
+    let out_msl_none = render_multi_scenario_lines(&msl_no_labels, vp, &theme, &shaper).unwrap();
+    assert!(out_msl.diagnostics.is_empty(), "{:?}", out_msl.diagnostics);
+    assert!(
+        out_msl.scene.plot_box.y() > out_msl_none.scene.plot_box.y(),
+        "multiScenarioLines early-ending label near peak must use Unreserved primary label clearance"
+    );
+}
+
+#[test]
+fn overlay_polish_scenario_8_invalid_lim_probe_err_and_too_small_missing_glyph_parity() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(420.0), pt(240.0)).unwrap();
+    let resolved_vp = theme.resolve_viewport(vp).unwrap();
+
+    // Overflowing `(-1e308, 1e308)` leaves frame pads untouched and surfaces upstream ChartError.
+    let overflow_spec = timeline_spec(
+        &["A", "B", "C"],
+        vec![10.0, 20.0, 30.0],
+        false,
+        Some((-1e308, 1e308)),
+        vec![arrow(0, 2, 10.0, 30.0, "+20", None)],
+    );
+    assert!(matches!(
+        render_timeline_bars(&overflow_spec, vp, &theme, &shaper),
+        Err(ChartError::InvalidInput { .. })
+    ));
+
+    // Probe `Err(_)` (empty `domain_values` with `explicit_lim: None`) leaves pads unchanged.
+    let mut broken_frame = CartesianFrameSpec {
+        orientation: ChartOrientation::Vertical,
+        categories: ["A", "B"].into_iter().map(str::to_owned).collect(),
+        domain_values: Vec::new(),
+        extra_domain_values: Vec::new(),
+        domain_mode: ValueDomainMode::ZeroAnchored,
+        explicit_lim: None,
+        band_padding: 0.34,
+        axis_label: None,
+        value_fmt: None,
+        secondary_axis: None,
+        forecast_start: None,
+        forecast_tick_color: None,
+        legend_entries: Vec::new(),
+        legend_loc: None,
+        legend_ncol: None,
+        top_pad: pt(5.0),
+        bottom_pad: pt(4.0),
+        right_pad: pt(3.0),
+        left_pad: pt(2.0),
+    };
+    let mut mg = Vec::new();
+    apply_growth_arrow_frame_pads(
+        &mut broken_frame,
+        &[arrow(0, 1, 10.0, 20.0, "+10", None)],
+        GrowthArrowPrimaryLabels::ReservedOrAbsent,
+        resolved_vp,
+        &theme,
+        &shaper,
+        &mut mg,
+    )
+    .unwrap();
+    assert_eq!(broken_frame.top_pad, pt(5.0));
+    assert_eq!(broken_frame.bottom_pad, pt(4.0));
+    assert_eq!(broken_frame.right_pad, pt(3.0));
+    assert_eq!(broken_frame.left_pad, pt(2.0));
+
+    // Undersized viewport with unmapped glyph in `growthArrow.label` preserves MissingGlyph parity.
+    let tiny_vp = ChartViewport::new(pt(40.0), pt(30.0)).unwrap();
+    let tiny_spec = timeline_spec(
+        &["A", "B"],
+        vec![10.0, 20.0],
+        false,
+        None,
+        vec![arrow(0, 1, 10.0, 20.0, "+\u{E000}%", None)],
+    );
+    let tiny_out = render_timeline_bars(&tiny_spec, tiny_vp, &theme, &shaper).unwrap();
+    assert!(
+        tiny_out
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::ChartTooSmall),
+        "expected ChartTooSmall: {:?}",
+        tiny_out.diagnostics
+    );
+    assert!(
+        tiny_out
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::MissingGlyph && d.message.contains("U+E000")),
+        "expected MissingGlyph for U+E000 under CHART_TOO_SMALL: {:?}",
+        tiny_out.diagnostics
+    );
 }

@@ -13,9 +13,10 @@ use crate::charts::cartesian::{
     validate_forecast_start,
 };
 use crate::charts::marks::{
-    AxisLimitKind, ChartMark, PresetLegendDefault, apply_growth_arrow_frame_pads,
-    collect_mark_domain_values, extract_secondary_axis_spec, finalize_overlay_marks_and_collisions,
-    has_secondary_line_overlay, resolve_chart_legend, validate_marks,
+    AxisLimitKind, ChartMark, GrowthArrowPrimaryLabels, PresetLegendDefault,
+    apply_growth_arrow_frame_pads, collect_mark_domain_values, extract_secondary_axis_spec,
+    finalize_overlay_marks_and_collisions, has_secondary_line_overlay, resolve_chart_legend,
+    validate_marks,
 };
 use crate::charts::scales::{normalize_f64_zero, validate_categories, validate_series_name};
 use crate::charts::scene::{
@@ -187,9 +188,17 @@ pub fn render_multi_scenario_lines(
         right_pad: prepared.right_pad,
         left_pad: Pt::ZERO,
     };
+    let has_early_end_labels = spec.end_labels != EndLabelMode::None
+        && prepared.series.iter().any(|s| s.last_idx < last_cat_idx);
+    let primary_labels = if has_early_end_labels {
+        GrowthArrowPrimaryLabels::Unreserved
+    } else {
+        GrowthArrowPrimaryLabels::ReservedOrAbsent
+    };
     apply_growth_arrow_frame_pads(
         &mut frame_spec,
         &spec.marks,
+        primary_labels,
         resolved_vp,
         theme,
         fonts,

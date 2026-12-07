@@ -14,9 +14,9 @@ use crate::charts::cartesian::{
     render_cartesian_frame_with_premeasured,
 };
 use crate::charts::marks::{
-    AxisLimitKind, ChartMark, PresetLegendDefault, SeriesObstacles, apply_growth_arrow_frame_pads,
-    collect_mark_domain_values, finalize_overlay_marks_and_collisions, resolve_chart_legend,
-    validate_marks,
+    AxisLimitKind, ChartMark, GrowthArrowPrimaryLabels, PresetLegendDefault, SeriesObstacles,
+    apply_growth_arrow_frame_pads, collect_mark_domain_values,
+    finalize_overlay_marks_and_collisions, resolve_chart_legend, validate_marks,
 };
 use crate::charts::scales::validate_categories;
 use crate::charts::scene::{ChartClipState, ChartError, ChartOutput, ChartViewport};
@@ -148,6 +148,7 @@ pub fn render_grouped_horizontal_bars(
     apply_growth_arrow_frame_pads(
         &mut frame_spec,
         &spec.marks,
+        GrowthArrowPrimaryLabels::ReservedOrAbsent,
         resolved_vp,
         theme,
         fonts,
