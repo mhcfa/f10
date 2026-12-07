@@ -5,16 +5,17 @@ use std::num::NonZeroUsize;
 use crate::charts::bars::{
     PremeasureLabelEntry, VALUE_LABEL_WEIGHT, ValueLabelHeadroom, VerticalBarLabel,
     VerticalBarRect, VerticalLabelPads, VerticalPlotBounds, VerticalPremeasureArgs,
-    compute_bar_label_headroom, emit_vertical_bar_label, premeasure_vertical_bar_labels,
-    prepare_single_series_values, resolve_bar_label, value_label_placement,
+    apply_vertical_bar_frame_pads, compute_bar_label_headroom, emit_vertical_bar_label,
+    premeasure_vertical_bar_labels, prepare_single_series_values, resolve_bar_label,
+    value_label_placement,
 };
 use crate::charts::cartesian::{
     CartesianFrameSpec, ChartLegendLoc, ChartOrientation, LegendEntry, LegendSwatch,
     ValueDomainMode, render_cartesian_frame_with_premeasured, validate_forecast_start,
 };
 use crate::charts::marks::{
-    AxisLimitKind, ChartMark, GrowthArrowPrimaryLabels, PresetLegendDefault, SeriesObstacles,
-    apply_growth_arrow_frame_pads, collect_mark_domain_values, extract_secondary_axis_spec,
+    AxisLimitKind, ChartMark, PresetLegendDefault, PrimaryOverlayContext, SeriesObstacles,
+    VerticalBarLabelHost, collect_mark_domain_values, extract_secondary_axis_spec,
     finalize_overlay_marks_and_collisions, resolve_chart_legend, validate_marks,
 };
 use crate::charts::scales::{validate_categories, validate_optional_chart_text};
@@ -66,6 +67,7 @@ pub fn render_timeline_bars(
         &spec.marks,
         spec.categories.len(),
         ChartOrientation::Vertical,
+        None,
     )?;
 
     let (extra_domain_values, mark_domain_values) = if spec.y_lim.is_some() {
@@ -83,12 +85,7 @@ pub fn render_timeline_bars(
     };
 
     let resolved_vp = theme.resolve_viewport(viewport)?;
-    let VerticalLabelPads {
-        top_pad,
-        bottom_pad,
-        labels: premeasured_labels,
-        missing_glyphs: mut premeasured_missing_glyphs,
-    } = if spec.show_values {
+    let mut label_pads = if spec.show_values {
         premeasure_vertical_bar_labels(
             &VerticalPremeasureArgs {
                 y_lim: spec.y_lim,
@@ -143,25 +140,22 @@ pub fn render_timeline_bars(
         legend_entries,
         legend_loc,
         legend_ncol: spec.legend_ncol,
-        top_pad,
-        bottom_pad,
+        top_pad: label_pads.top_pad,
+        bottom_pad: label_pads.bottom_pad,
         right_pad: Pt::ZERO,
         left_pad: Pt::ZERO,
     };
-    let primary_labels = if spec.show_values && spec.y_lim.is_none() {
-        GrowthArrowPrimaryLabels::Unreserved
-    } else {
-        GrowthArrowPrimaryLabels::ReservedOrAbsent
-    };
-    apply_growth_arrow_frame_pads(
+    apply_vertical_bar_frame_pads(
         &mut frame_spec,
+        &mut label_pads,
         &spec.marks,
-        primary_labels,
+        None,
         resolved_vp,
         theme,
         fonts,
-        &mut premeasured_missing_glyphs,
     )?;
+    let premeasured_labels = label_pads.labels;
+    let premeasured_missing_glyphs = label_pads.missing_glyphs;
 
     render_cartesian_frame_with_premeasured(
         &frame_spec,
@@ -190,6 +184,7 @@ pub fn render_timeline_bars(
             };
 
             let mut label_boxes: Vec<Rect> = Vec::new();
+            let mut label_hosts: Vec<VerticalBarLabelHost> = Vec::new();
             let mut series_obstacles = SeriesObstacles::default();
 
             let forecast_label_color = resolve_legible_label_color(
@@ -225,7 +220,7 @@ pub fn render_timeline_bars(
                     actual_color
                 };
 
-                if val != 0.0 {
+                let drawn_bar = if val != 0.0 {
                     bounds.emit_bar_rect(
                         ctx,
                         VerticalBarRect {
@@ -236,8 +231,10 @@ pub fn render_timeline_bars(
                             color: bar_color,
                         },
                         &mut series_obstacles,
-                    )?;
-                }
+                    )?
+                } else {
+                    None
+                };
 
                 if spec.show_values {
                     let (text, metrics) = resolve_bar_label(
@@ -251,12 +248,21 @@ pub fn render_timeline_bars(
                     } else {
                         ctx.theme.label_color
                     };
+                    let placement = value_label_placement(val, baseline_val);
+                    label_hosts.push(VerticalBarLabelHost {
+                        bar_rect: drawn_bar,
+                        bar_color,
+                        placement,
+                        metrics,
+                        x: bar_cx,
+                        color: label_color,
+                    });
                     emit_vertical_bar_label(
                         ctx,
                         VerticalBarLabel {
                             x: bar_cx,
                             anchor_val: val,
-                            placement: value_label_placement(val, baseline_val),
+                            placement,
                             weight: VALUE_LABEL_WEIGHT,
                             color: label_color,
                             y_field: "value_label.y",
@@ -278,8 +284,12 @@ pub fn render_timeline_bars(
                 &spec.marks,
                 AxisLimitKind::from_explicit(spec.y_lim),
                 collision_prefix,
-                &label_boxes,
+                &mut label_boxes,
                 &series_obstacles,
+                PrimaryOverlayContext {
+                    vertical_bar_hosts: spec.show_values.then_some(label_hosts.as_slice()),
+                    ..PrimaryOverlayContext::default()
+                },
             )
         },
     )

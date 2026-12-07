@@ -1,8 +1,13 @@
 //! Shared internal helpers for bar-family chart presets (`timelineBars`, `stackedTimelineBars`,
 //! `groupedBars`, `varianceBridge`, `horizontalBars`, `groupedHorizontalBars`, and `footballField`).
 
-use crate::charts::cartesian::{CartesianPlotContext, LegendEntry, LegendSwatch};
-use crate::charts::marks::{Aabb, SeriesObstacles};
+use crate::charts::cartesian::{
+    CartesianFrameSpec, CartesianPlotContext, LegendEntry, LegendSwatch,
+};
+use crate::charts::marks::{
+    Aabb, ChartMark, GrowthArrowPadOptions, GrowthArrowPrimaryLabels, SeriesObstacles,
+    apply_growth_arrow_frame_pads,
+};
 use crate::charts::scales::{LinearScale, normalize_f64_zero, validate_series_name};
 use crate::charts::scene::{
     ChartError, ChartPrimitive, ChartText, ChartTextAnchor, ChartTextBaseline, TextBoxMetrics,
@@ -104,6 +109,20 @@ pub(crate) struct ClusterSlotLayout {
     pub(crate) inner_inset: f64,
 }
 
+/// Computes the quantized center coordinate for clustered sub-slot `series_idx` using the shared
+/// `(band_start + series_idx * slot_size) + 0.5 * slot_size` evaluation order for probe & render.
+pub(crate) fn cluster_slot_center(
+    band_start_f64: f64,
+    slot_size: f64,
+    series_idx: usize,
+    field: &'static str,
+) -> Result<Pt, ChartError> {
+    pt_from_f64(
+        field,
+        (band_start_f64 + (series_idx as f64) * slot_size) + 0.5 * slot_size,
+    )
+}
+
 impl ClusterSlotLayout {
     pub(crate) fn slot_start(self, band_start_f64: f64, series_idx: usize) -> f64 {
         band_start_f64 + (series_idx as f64) * self.slot_size
@@ -127,10 +146,7 @@ impl ClusterSlotLayout {
         series_idx: usize,
         field: &'static str,
     ) -> Result<Pt, ChartError> {
-        pt_from_f64(
-            field,
-            self.slot_start(band_start_f64, series_idx) + 0.5 * self.slot_size,
-        )
+        cluster_slot_center(band_start_f64, self.slot_size, series_idx, field)
     }
 }
 
@@ -314,12 +330,30 @@ pub(crate) struct PremeasuredLabel {
     pub(crate) metrics: TextBoxMetrics,
 }
 
+/// Per-label clearance demand recorded under explicit `y_lim` for unified closed-form pad solving.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct VerticalLabelDemand {
+    pub(crate) anchor_val: f64,
+    pub(crate) placement: VerticalLabelPlacement,
+    pub(crate) extent: f64,
+}
+
+/// Primary label visibility and demand accounting carried on `VerticalLabelPads`.
+#[derive(Debug, Default)]
+enum VerticalLabelDemandState {
+    #[default]
+    Hidden,
+    Unreserved,
+    Explicit(Vec<VerticalLabelDemand>),
+}
+
 /// Result of pre-measuring vertical direct bar labels for `top_pad` and `bottom_pad` reservation.
 pub(crate) struct VerticalLabelPads {
     pub(crate) top_pad: Pt,
     pub(crate) bottom_pad: Pt,
     pub(crate) labels: Vec<PremeasuredLabel>,
     pub(crate) missing_glyphs: Vec<MissingGlyph>,
+    demand_state: VerticalLabelDemandState,
 }
 
 impl Default for VerticalLabelPads {
@@ -329,6 +363,16 @@ impl Default for VerticalLabelPads {
             bottom_pad: Pt::ZERO,
             labels: Vec::new(),
             missing_glyphs: Vec::new(),
+            demand_state: VerticalLabelDemandState::Hidden,
+        }
+    }
+}
+
+impl VerticalLabelPads {
+    fn unreserved() -> Self {
+        Self {
+            demand_state: VerticalLabelDemandState::Unreserved,
+            ..Self::default()
         }
     }
 }
@@ -344,12 +388,19 @@ pub(crate) struct VerticalPremeasureArgs<'a> {
     pub(crate) fonts: &'a dyn FontMeasurer,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExplicitDemandMode {
+    Record,
+    Skip,
+}
+
 fn measure_vertical_bar_labels(
     args: &VerticalPremeasureArgs<'_>,
     entries: impl IntoIterator<Item = Result<PremeasureLabelEntry, ChartError>>,
     capacity: usize,
     above_min_anchor: Option<f64>,
     below_max_anchor: Option<f64>,
+    explicit_demand_mode: ExplicitDemandMode,
 ) -> Result<VerticalLabelPads, ChartError> {
     let label_gap = bar_label_gap_pt(args.resolved_vp);
     let family_refs: Vec<&str> = args
@@ -360,6 +411,10 @@ fn measure_vertical_bar_labels(
         .collect();
     let mut cached = Vec::with_capacity(capacity);
     let mut missing_glyphs = Vec::new();
+    let mut explicit_demands = match explicit_demand_mode {
+        ExplicitDemandMode::Record => Vec::with_capacity(capacity),
+        ExplicitDemandMode::Skip => Vec::new(),
+    };
     let mut max_above_ascent = 0.0_f64;
     let mut max_below_height = 0.0_f64;
     let mut has_above_label = false;
@@ -377,21 +432,33 @@ fn measure_vertical_bar_labels(
         };
         let measured = args.fonts.measure_text(&entry.text, &style);
         missing_glyphs.extend(measured.missing_glyphs.iter().copied());
+        let asc = f64::from(measured.ascent.get()).max(f64::from(measured.cap_height.get()));
+        let below_h = f64::from(measured.cap_height.get()) + f64::from(measured.descent.get());
+        match explicit_demand_mode {
+            ExplicitDemandMode::Record => {
+                let extent = match entry.placement {
+                    VerticalLabelPlacement::Above => label_gap + asc,
+                    VerticalLabelPlacement::Below => label_gap + below_h,
+                };
+                explicit_demands.push(VerticalLabelDemand {
+                    anchor_val: entry.anchor_val,
+                    placement: entry.placement,
+                    extent,
+                });
+            }
+            ExplicitDemandMode::Skip => {}
+        }
         match entry.placement {
             VerticalLabelPlacement::Above
                 if above_min_anchor.is_some_and(|min_anchor| entry.anchor_val >= min_anchor) =>
             {
                 has_above_label = true;
-                let asc =
-                    f64::from(measured.ascent.get()).max(f64::from(measured.cap_height.get()));
                 max_above_ascent = max_above_ascent.max(asc);
             }
             VerticalLabelPlacement::Below
                 if below_max_anchor.is_some_and(|max_anchor| entry.anchor_val <= max_anchor) =>
             {
                 has_below_label = true;
-                let below_h =
-                    f64::from(measured.cap_height.get()) + f64::from(measured.descent.get());
                 max_below_height = max_below_height.max(below_h);
             }
             VerticalLabelPlacement::Above | VerticalLabelPlacement::Below => {}
@@ -412,11 +479,16 @@ fn measure_vertical_bar_labels(
     } else {
         Pt::ZERO
     };
+    let demand_state = match explicit_demand_mode {
+        ExplicitDemandMode::Record => VerticalLabelDemandState::Explicit(explicit_demands),
+        ExplicitDemandMode::Skip => VerticalLabelDemandState::Unreserved,
+    };
     Ok(VerticalLabelPads {
         top_pad,
         bottom_pad,
         labels: cached,
         missing_glyphs,
+        demand_state,
     })
 }
 
@@ -434,7 +506,7 @@ where
 {
     if let Some((y_min, y_max)) = args.y_lim {
         if !y_min.is_finite() || !y_max.is_finite() || y_min >= y_max {
-            return Ok(VerticalLabelPads::default());
+            return Ok(VerticalLabelPads::unreserved());
         }
         let baseline_val = 0.0_f64.clamp(y_min, y_max);
         return measure_vertical_bar_labels(
@@ -443,6 +515,7 @@ where
             args.capacity,
             Some(f64::NEG_INFINITY),
             Some(f64::INFINITY),
+            ExplicitDemandMode::Record,
         );
     }
 
@@ -462,7 +535,7 @@ where
     }
     let span = hi - lo;
     if !span.is_finite() || span <= 0.0 || (hi > 0.0 && lo < 0.0) {
-        return Ok(VerticalLabelPads::default());
+        return Ok(VerticalLabelPads::unreserved());
     }
 
     let mut entries = Vec::with_capacity(args.capacity);
@@ -482,7 +555,7 @@ where
         }))
     .then_some(lo + threshold);
     if above_min_anchor.is_none() && below_max_anchor.is_none() {
-        return Ok(VerticalLabelPads::default());
+        return Ok(VerticalLabelPads::unreserved());
     }
 
     let entry_len = entries.len();
@@ -492,6 +565,39 @@ where
         entry_len,
         above_min_anchor,
         below_max_anchor,
+        ExplicitDemandMode::Skip,
+    )
+}
+
+/// Solves vertical bar explicit-`y_lim` label pads and in-domain `growthArrow` pads jointly in one
+/// closed-form single-probe pass, appending arrow missing glyphs to `label_pads.missing_glyphs`.
+pub(crate) fn apply_vertical_bar_frame_pads(
+    frame_spec: &mut CartesianFrameSpec,
+    label_pads: &mut VerticalLabelPads,
+    marks: &[ChartMark],
+    clustered_series_count: Option<usize>,
+    resolved_vp: ResolvedChartViewport,
+    theme: &ChartTheme,
+    fonts: &dyn FontMeasurer,
+) -> Result<(), ChartError> {
+    let primary_labels = match &label_pads.demand_state {
+        VerticalLabelDemandState::Hidden => GrowthArrowPrimaryLabels::ReservedOrAbsent,
+        VerticalLabelDemandState::Unreserved => GrowthArrowPrimaryLabels::Unreserved,
+        VerticalLabelDemandState::Explicit(demands) => {
+            GrowthArrowPrimaryLabels::ExplicitVerticalBarDemands(demands)
+        }
+    };
+    apply_growth_arrow_frame_pads(
+        frame_spec,
+        marks,
+        GrowthArrowPadOptions {
+            primary_labels,
+            clustered_series_count,
+        },
+        resolved_vp,
+        theme,
+        fonts,
+        &mut label_pads.missing_glyphs,
     )
 }
 
@@ -615,6 +721,31 @@ pub(crate) struct VerticalBarLabel {
     pub(crate) metrics: TextBoxMetrics,
 }
 
+/// Computes quantized baseline position, baseline kind, and tight AABB for a centered vertical bar
+/// label anchored above or below `anchor_val` (clamped to the active value domain).
+pub(crate) fn compute_vertical_bar_label_geometry(
+    ctx: &CartesianPlotContext<'_>,
+    x: Pt,
+    anchor_val: f64,
+    placement: VerticalLabelPlacement,
+    metrics: TextBoxMetrics,
+    y_field: &'static str,
+) -> Result<(Point, ChartTextBaseline, Rect), ChartError> {
+    let (d_min, d_max) = ctx.value_scale.domain();
+    let anchor_y = f64::from(ctx.value_scale.map(anchor_val.clamp(d_min, d_max))?.get());
+    let label_gap = bar_label_gap_pt(ctx.resolved_viewport);
+    let (pos_y_f64, baseline) = match placement {
+        VerticalLabelPlacement::Below => (anchor_y + label_gap, ChartTextBaseline::Hanging),
+        VerticalLabelPlacement::Above => (anchor_y - label_gap, ChartTextBaseline::Alphabetic),
+    };
+    let position = Point {
+        x,
+        y: pt_from_f64(y_field, pos_y_f64)?,
+    };
+    let rect = chart_text_aabb(position, ChartTextAnchor::Middle, baseline, metrics)?;
+    Ok((position, baseline, rect))
+}
+
 /// Emits an unclipped `'tnum' 1` direct bar label anchored above or below `label.anchor_val`
 /// (clamped to the active value domain) and appends its measured AABB to `label_boxes`.
 pub(crate) fn emit_vertical_bar_label(
@@ -622,27 +753,15 @@ pub(crate) fn emit_vertical_bar_label(
     label: VerticalBarLabel,
     label_boxes: &mut Vec<Rect>,
 ) -> Result<(), ChartError> {
-    let (d_min, d_max) = ctx.value_scale.domain();
-    let anchor_y = f64::from(
-        ctx.value_scale
-            .map(label.anchor_val.clamp(d_min, d_max))?
-            .get(),
-    );
-    let label_gap = bar_label_gap_pt(ctx.resolved_viewport);
-    let (pos_y_f64, baseline) = match label.placement {
-        VerticalLabelPlacement::Below => (anchor_y + label_gap, ChartTextBaseline::Hanging),
-        VerticalLabelPlacement::Above => (anchor_y - label_gap, ChartTextBaseline::Alphabetic),
-    };
-    let position = Point {
-        x: label.x,
-        y: pt_from_f64(label.y_field, pos_y_f64)?,
-    };
-    label_boxes.push(chart_text_aabb(
-        position,
-        ChartTextAnchor::Middle,
-        baseline,
+    let (position, baseline, rect) = compute_vertical_bar_label_geometry(
+        ctx,
+        label.x,
+        label.anchor_val,
+        label.placement,
         label.metrics,
-    )?);
+        label.y_field,
+    )?;
+    label_boxes.push(rect);
     ctx.unclipped_primitives
         .push(ChartPrimitive::Text(ChartText {
             content: label.text,

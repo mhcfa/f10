@@ -140,9 +140,9 @@ pub(super) fn render_point_markers(
     active_obstacles: &mut Option<SeriesObstacles>,
     hard_obstacles: &mut Vec<Aabb>,
     outcome: &mut OverlayMarksOutcome,
-) -> Result<(), ChartError> {
+) -> Result<Vec<Aabb>, ChartError> {
     if point_markers.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
 
     let is_compact = ctx.resolved_viewport.is_compact;
@@ -208,7 +208,7 @@ pub(super) fn render_point_markers(
         active_obstacles
             .get_or_insert_with(|| env.series_obstacles.clone())
             .rects
-            .extend(marker_aabbs);
+            .extend(marker_aabbs.iter().copied());
     }
 
     let obstacles = active_obstacles.as_ref().unwrap_or(env.series_obstacles);
@@ -229,7 +229,7 @@ pub(super) fn render_point_markers(
         )?;
     }
 
-    Ok(())
+    Ok(marker_aabbs)
 }
 
 #[cfg(test)]
@@ -301,14 +301,15 @@ mod tests {
                     plot_aabb,
                     viewport_aabb: Aabb::from_ltrb(0.0, 0.0, 420.0, 240.0),
                     family_refs: &family_refs,
-                    primary_label_boxes: &[],
+                    primary_limit_kind: crate::charts::marks::AxisLimitKind::Explicit,
                     primary_obs_start: 0,
                     series_obstacles: &empty_obstacles,
+                    overlay_ctx: crate::charts::marks::PrimaryOverlayContext::default(),
                 };
                 let mut active: Option<SeriesObstacles> = None;
                 let mut hard = Vec::new();
                 let mut outcome = OverlayMarksOutcome::default();
-                render_point_markers(
+                let returned = render_point_markers(
                     ctx,
                     &[&hi_pm, &lo_pm],
                     &env,
@@ -317,6 +318,7 @@ mod tests {
                     &mut outcome,
                 )?;
                 let rects = &active.expect("expected active obstacles").rects;
+                assert_eq!(&returned, rects);
                 assert_eq!(rects.len(), 2);
                 match orientation {
                     ChartOrientation::Vertical => {

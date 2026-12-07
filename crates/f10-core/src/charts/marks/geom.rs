@@ -234,6 +234,85 @@ pub(crate) fn segments_intersect(a: Segment2D, b: Segment2D) -> bool {
         || (o4.abs() <= COLLINEAR_EPS && on_seg(a.x2, a.y2, b))
 }
 
+/// Single-pass closed-form outer frame padding deficit given normalized anchor fraction `f` in
+/// `[0.0, 1.0]`, required clearance `demand`, fallback `full_pad`, and effective unpadded span
+/// `h_eff`.
+fn closed_form_side_deficit(f: f64, demand: f64, full_pad: f64, h_eff: f64) -> f64 {
+    if full_pad <= 0.0 {
+        return 0.0;
+    }
+    let avail = (1.0 - f) * h_eff;
+    if avail >= demand {
+        0.0
+    } else if f > 0.0 {
+        ((demand - avail) / f).clamp(0.0, full_pad)
+    } else {
+        full_pad
+    }
+}
+
+/// One clearance demand along the Cartesian value axis requiring
+/// `pad + (1.0 - f) * h >= demand`, capped at `cap`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct AxisPadDemand {
+    pub(super) f: f64,
+    pub(super) demand: f64,
+    pub(super) cap: f64,
+}
+
+/// Inputs for solving coupled `(high_pad, low_pad)` margins in one closed-form pass.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct CoupledAxisPadInput<'a> {
+    pub(super) raw_span: f64,
+    pub(super) high_floor: f64,
+    pub(super) low_floor: f64,
+    pub(super) low_nonzero_jump: f64,
+    pub(super) high_demands: &'a [AxisPadDemand],
+    pub(super) low_demands: &'a [AxisPadDemand],
+}
+
+/// Solves coupled `(high_pad, low_pad)` simultaneously in one closed-form pass (zero fixpoint
+/// loops), upper-bounding each side's shrinkage by the opposite side's worst-case cap (including
+/// `low_nonzero_jump` when `low_cap > 0.0`).
+pub(super) fn solve_coupled_axis_pads(input: CoupledAxisPadInput<'_>) -> (f64, f64) {
+    let high_cap = input
+        .high_demands
+        .iter()
+        .fold(input.high_floor.max(0.0), |acc, d| acc.max(d.cap.max(0.0)));
+    let low_cap = input
+        .low_demands
+        .iter()
+        .fold(input.low_floor.max(0.0), |acc, d| acc.max(d.cap.max(0.0)));
+    let low_jump_cap = if low_cap > 0.0 {
+        input.low_nonzero_jump.max(0.0)
+    } else {
+        0.0
+    };
+
+    let h_eff_high = (input.raw_span - low_cap - low_jump_cap).max(0.0);
+    let h_eff_low = (input.raw_span - high_cap).max(0.0);
+
+    let eval = |demands: &[AxisPadDemand], floor: f64, h_eff: f64| -> f64 {
+        let mut pad = floor.max(0.0);
+        for d in demands {
+            pad = pad.max(closed_form_side_deficit(d.f, d.demand, d.cap, h_eff));
+        }
+        pad
+    };
+
+    let high_pad = eval(input.high_demands, input.high_floor, h_eff_high);
+    let mut low_pad = eval(input.low_demands, input.low_floor, h_eff_low);
+    if low_pad > 0.0 && low_jump_cap > 0.0 {
+        // Transitioning `bottom_pad` from `0` to `> 0` adds `max_cat_above_cap` to `margin_bottom`.
+        low_pad = eval(
+            input.low_demands,
+            input.low_floor,
+            (h_eff_low - low_jump_cap).max(0.0),
+        );
+    }
+    (high_pad, low_pad)
+}
+
 /// Breaks an axis-aligned 1D span between `span_start` and `span_end` (normalized to ascending
 /// `(lo, hi)` so reversed spans never panic) around any box whose perpendicular extent intersects
 /// the stroke band (`0.5 * stroke_w + SEGMENT_BREAK_PAD_PERP_PT`), padded by
@@ -445,5 +524,79 @@ mod tests {
         )
         .unwrap();
         assert!(full.is_empty());
+    }
+
+    #[test]
+    fn solve_coupled_axis_pads_satisfies_every_demand_across_sweep() {
+        use super::{AxisPadDemand, CoupledAxisPadInput, solve_coupled_axis_pads};
+
+        let eps = 1e-9_f64;
+        for &raw_span in &[-10.0_f64, 0.0, 40.0, 90.0, 125.0, 180.0, 260.0] {
+            for &jump in &[0.0_f64, 2.5, 6.0] {
+                for &(hf, lf) in &[(0.0_f64, 0.0_f64), (20.0, 0.0), (0.0, 20.0), (15.0, 15.0)] {
+                    for &fh in &[0.0_f64, 0.5, 0.82, 0.91, 0.975, 1.0] {
+                        for &fl in &[0.0_f64, 0.5, 0.82, 0.91, 0.975, 1.0] {
+                            for &(dh, dl) in &[
+                                (0.0_f64, 0.0_f64),
+                                (58.5, 8.5),
+                                (8.5, 58.5),
+                                (32.0, 32.0),
+                                (12.0, 0.0),
+                                (0.0, 12.0),
+                            ] {
+                                let high = if dh > 0.0 {
+                                    vec![AxisPadDemand {
+                                        f: fh,
+                                        demand: dh,
+                                        cap: dh,
+                                    }]
+                                } else {
+                                    Vec::new()
+                                };
+                                let low = if dl > 0.0 {
+                                    vec![AxisPadDemand {
+                                        f: fl,
+                                        demand: dl,
+                                        cap: dl,
+                                    }]
+                                } else {
+                                    Vec::new()
+                                };
+                                let (t, b) = solve_coupled_axis_pads(CoupledAxisPadInput {
+                                    raw_span,
+                                    high_floor: hf,
+                                    low_floor: lf,
+                                    low_nonzero_jump: jump,
+                                    high_demands: &high,
+                                    low_demands: &low,
+                                });
+                                assert!(t >= hf - eps && t <= dh.max(hf) + eps);
+                                assert!(b >= lf - eps && b <= dl.max(lf) + eps);
+                                if high.is_empty() && hf == 0.0 {
+                                    assert_eq!(t, 0.0);
+                                }
+                                if low.is_empty() && lf == 0.0 {
+                                    assert_eq!(b, 0.0);
+                                }
+                                let actual_jump = if b > 0.0 { jump } else { 0.0 };
+                                let h_final = (raw_span - t - b - actual_jump).max(0.0);
+                                for d in &high {
+                                    assert!(
+                                        t + (1.0 - d.f) * h_final + eps >= d.demand,
+                                        "high violated: span={raw_span} jump={jump} hf={hf} lf={lf} d={d:?} t={t} b={b} h={h_final}"
+                                    );
+                                }
+                                for d in &low {
+                                    assert!(
+                                        b + (1.0 - d.f) * h_final + eps >= d.demand,
+                                        "low violated: span={raw_span} jump={jump} hf={hf} lf={lf} d={d:?} t={t} b={b} h={h_final}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

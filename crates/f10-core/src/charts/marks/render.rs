@@ -1,27 +1,31 @@
-//! Overlay mark placement orchestrator (z-order and deferred `referenceLine` gap breaking).
+//! Overlay mark placement orchestrator (z-order and deferred `referenceLine` / `band` edge gap breaking).
 
 use crate::charts::cartesian::CartesianPlotContext;
-use crate::charts::marks::band::{render_band_inline_labels, render_bands_background};
+use crate::charts::marks::band::{
+    emit_band_edge_segments, render_band_inline_labels, render_bands_background,
+};
 use crate::charts::marks::callout::render_callouts;
 use crate::charts::marks::common::{MarkRenderEnv, collect_hard_obstacles};
 use crate::charts::marks::geom::{Aabb, SeriesObstacles};
-use crate::charts::marks::growth_arrow::render_growth_arrows;
+use crate::charts::marks::growth_arrow::{GrowthArrowRenderInputs, render_growth_arrows};
 use crate::charts::marks::line_overlay::render_line_overlays;
 use crate::charts::marks::point_marker::render_point_markers;
 use crate::charts::marks::reference_line::{emit_reference_line_segments, render_reference_lines};
-use crate::charts::marks::{AxisLimitKind, ChartMark, OverlayMarksOutcome};
+use crate::charts::marks::{AxisLimitKind, ChartMark, OverlayMarksOutcome, PrimaryOverlayContext};
 use crate::charts::scene::ChartError;
 use crate::geometry::Rect;
 
-/// Renders all overlay marks (`band` background behind series, `lineOverlay` polylines/markers/
-/// value labels, `referenceLine`, `band` inline labels, `pointMarker`, `growthArrow`, deferred
-/// `referenceLine` segments, then `callout`) into `ctx`.
+/// Renders all overlay marks (`band` background fills behind series, `lineOverlay` polylines/
+/// markers/value labels, `referenceLine`, `band` inline labels, `pointMarker`, `growthArrow`,
+/// deferred gap-broken `referenceLine` segments and `band` boundary edges, then `callout`) into
+/// `ctx`.
 pub(super) fn render_overlay_marks(
     ctx: &mut CartesianPlotContext<'_>,
     marks: &[ChartMark],
     primary_limit_kind: AxisLimitKind,
-    primary_label_boxes: &[Rect],
+    primary_label_boxes: &mut [Rect],
     series_obstacles: &SeriesObstacles,
+    overlay_ctx: PrimaryOverlayContext<'_>,
 ) -> Result<OverlayMarksOutcome, ChartError> {
     if marks.is_empty() {
         return Ok(OverlayMarksOutcome::default());
@@ -74,23 +78,25 @@ pub(super) fn render_overlay_marks(
         plot_aabb,
         viewport_aabb,
         family_refs: &family_refs,
-        primary_label_boxes,
+        primary_limit_kind,
         primary_obs_start,
         series_obstacles,
+        overlay_ctx,
     };
 
-    // 1. Prepend `band` fills and optional boundary edge strokes strictly behind preset series.
-    let pending_band_labels = render_bands_background(ctx, &bands, &env, &mut outcome)?;
+    // 1. Prepend `band` fills strictly behind preset series and record deferred boundary edges.
+    let (pending_band_labels, pending_band_edges) =
+        render_bands_background(ctx, &bands, &env, &mut outcome)?;
     let mut active_obstacles: Option<SeriesObstacles> = None;
 
     // 3. `lineOverlay` clipped polylines, clipped haloed markers (registering obstacles), capture
-    //    `ref_line_insert_idx` right after `lineOverlay` markers, prepend conditional primary-label
-    //    backdrops / count marker overlaps, then emit optional `showValues` unclipped labels.
-    let ref_line_insert_idx = render_line_overlays(
+    //    `ref_line_insert_idx` right after `lineOverlay` markers, relocate/protect primary labels,
+    //    then emit optional `showValues` unclipped labels.
+    let (ref_line_insert_idx, line_overlay_markers) = render_line_overlays(
         ctx,
         &line_overlays,
-        primary_limit_kind,
         &env,
+        primary_label_boxes,
         &mut active_obstacles,
         &mut hard_obstacles,
         &mut outcome,
@@ -109,9 +115,10 @@ pub(super) fn render_overlay_marks(
 
     // 5. `band` inline labels (unclipped; band geometry stays excluded from `series_obstacles`,
     //    while prior `lineOverlay` and `referenceLine` geometry are avoided).
-    render_band_inline_labels(
+    let band_own_labels = render_band_inline_labels(
         ctx,
         &pending_band_labels,
+        bands.len(),
         &env,
         active_obstacles.as_ref().unwrap_or(env.series_obstacles),
         &mut hard_obstacles,
@@ -120,7 +127,7 @@ pub(super) fn render_overlay_marks(
 
     // 6. `pointMarker` clipped shapes (clamped in-range AABBs added to `active_obstacles`)
     //    followed by `pointMarker` inline labels.
-    render_point_markers(
+    let point_marker_aabbs = render_point_markers(
         ctx,
         &point_markers,
         &env,
@@ -129,21 +136,36 @@ pub(super) fn render_overlay_marks(
         &mut outcome,
     )?;
 
+    let mut marker_obstacles = Vec::with_capacity(
+        overlay_ctx.series_marker_rects.len()
+            + line_overlay_markers.len()
+            + point_marker_aabbs.len(),
+    );
+    marker_obstacles.extend_from_slice(overlay_ctx.series_marker_rects);
+    marker_obstacles.extend(line_overlay_markers);
+    marker_obstacles.extend(point_marker_aabbs);
+
     // 7. `growthArrow` unclipped stepped brackets, triangular arrowheads, and bordered pill labels
-    //    (pills pushed to `outcome.mark_label_boxes` & `hard_obstacles`; bracket segments and
-    //    arrowhead AABBs appended to `active_obstacles`).
+    //    (pills pushed to `outcome.mark_label_boxes` & `hard_obstacles`; bracket segments break
+    //    around hard obstacles minus self plus point-like marker AABBs, never bar rects).
     render_growth_arrows(
         ctx,
         &growth_arrows,
         &env,
+        GrowthArrowRenderInputs {
+            primary_label_boxes,
+            marker_obstacles: &marker_obstacles,
+        },
         &mut active_obstacles,
         &mut hard_obstacles,
         &mut outcome,
     )?;
 
-    // 8. Deferred step 4 emission: splice gap-broken `referenceLine` segments strictly after
-    //    `lineOverlay` markers and before `pointMarker` shapes once all `lineOverlay` value
-    //    labels, inline mark label boxes, and `growthArrow` pills are finalized.
+    // 8. Deferred gap-broken stroke emission once all `lineOverlay` value labels, inline mark
+    //    label boxes, and `growthArrow` pills are finalized:
+    //    (a) splice `referenceLine` segments at `ref_line_insert_idx` first (higher index), then
+    //    (b) splice `band` boundary edges in reverse `insert_idx` order preserving exact
+    //        `[fill_0, edges_0..., fill_1, edges_1..., series...]` z-order behind series.
     if !pending_ref_lines.is_empty() {
         let mut ref_line_prims = Vec::with_capacity(pending_ref_lines.len());
         for pending in pending_ref_lines {
@@ -163,6 +185,28 @@ pub(super) fn render_overlay_marks(
         }
         ctx.clipped_primitives
             .splice(ref_line_insert_idx..ref_line_insert_idx, ref_line_prims);
+    }
+    if !pending_band_edges.is_empty() {
+        let mut edge_prims = Vec::new();
+        for edge in pending_band_edges.iter().rev() {
+            edge_prims.clear();
+            let own_idx = band_own_labels.get(edge.band_idx).copied().flatten();
+            let other_mark_labels = outcome
+                .mark_label_boxes
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, rect)| (own_idx != Some(idx)).then_some(rect));
+            emit_band_edge_segments(
+                &mut edge_prims,
+                edge,
+                env.plot_aabb,
+                primary_label_boxes.iter().chain(other_mark_labels),
+            )?;
+            if !edge_prims.is_empty() {
+                ctx.clipped_primitives
+                    .splice(edge.insert_idx..edge.insert_idx, edge_prims.drain(..));
+            }
+        }
     }
 
     // 9. `callout` unclipped leaders + anchor dots + cards + text avoiding `lineOverlay`

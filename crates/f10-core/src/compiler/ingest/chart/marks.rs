@@ -36,15 +36,49 @@ fn validate_mark_label_and_placement(
     Ok((label, raw_placement))
 }
 
+fn validate_growth_arrow_series_index(
+    raw: Option<u32>,
+    clustered_series_count: Option<usize>,
+    field_name: &str,
+    mark_path: &str,
+) -> Result<Option<usize>, F10Error> {
+    let Some(raw_idx) = raw else {
+        return Ok(None);
+    };
+    let Some(series_count) = clustered_series_count else {
+        return Err(F10Error::InvalidChart {
+            ast_path: format!("{mark_path}.{field_name}"),
+            reason: format!(
+                "growthArrow `{field_name}` is only supported on `groupedBars` and `groupedHorizontalBars`"
+            ),
+        });
+    };
+    validate_slot_index(raw_idx, series_count, "series", field_name, mark_path).map(Some)
+}
+
+pub(super) struct ChartMarksContext<'a> {
+    pub(super) category_count: usize,
+    pub(super) slot_field: &'a str,
+    pub(super) orientation: ChartOrientation,
+    pub(super) clustered_series_count: Option<usize>,
+    pub(super) primary_value_fmt: Option<&'a ValueFormatSpec>,
+    pub(super) spec_path: &'a str,
+    pub(super) active_theme: ActiveTheme<'a>,
+}
+
 pub(super) fn validate_chart_marks(
     marks: &[ChartMarkSpec],
-    category_count: usize,
-    slot_field: &str,
-    orientation: ChartOrientation,
-    primary_value_fmt: Option<&ValueFormatSpec>,
-    spec_path: &str,
-    active_theme: ActiveTheme<'_>,
+    ctx: ChartMarksContext<'_>,
 ) -> Result<Vec<ValidatedChartMark>, F10Error> {
+    let ChartMarksContext {
+        category_count,
+        slot_field,
+        orientation,
+        clustered_series_count,
+        primary_value_fmt,
+        spec_path,
+        active_theme,
+    } = ctx;
     let marks_path = format!("{spec_path}.marks");
     let mut out = Vec::with_capacity(marks.len());
     let mut has_secondary_line_overlay = false;
@@ -219,13 +253,46 @@ pub(super) fn validate_chart_marks(
                     "endIndex",
                     &mark_path,
                 )?;
+                let start_series_index = validate_growth_arrow_series_index(
+                    ga.start_series_index,
+                    clustered_series_count,
+                    "startSeriesIndex",
+                    &mark_path,
+                )?;
+                let end_series_index = validate_growth_arrow_series_index(
+                    ga.end_series_index,
+                    clustered_series_count,
+                    "endSeriesIndex",
+                    &mark_path,
+                )?;
                 if start_index == end_index {
-                    return Err(F10Error::InvalidChart {
-                        ast_path: mark_path,
-                        reason: format!(
-                            "growthArrow `startIndex` ({start_index}) must differ from `endIndex` ({end_index})"
-                        ),
-                    });
+                    match (start_series_index, end_series_index) {
+                        (Some(a), Some(b)) if a != b => {}
+                        (None, None) => {
+                            return Err(F10Error::InvalidChart {
+                                ast_path: mark_path,
+                                reason: format!(
+                                    "growthArrow `startIndex` ({start_index}) must differ from `endIndex` ({end_index})"
+                                ),
+                            });
+                        }
+                        (Some(a), Some(b)) => {
+                            return Err(F10Error::InvalidChart {
+                                ast_path: mark_path,
+                                reason: format!(
+                                    "growthArrow `startSeriesIndex` ({a}) must differ from `endSeriesIndex` ({b}) when `startIndex` equals `endIndex` ({start_index})"
+                                ),
+                            });
+                        }
+                        (Some(_), None) | (None, Some(_)) => {
+                            return Err(F10Error::InvalidChart {
+                                ast_path: mark_path,
+                                reason: format!(
+                                    "growthArrow with equal `startIndex` and `endIndex` ({start_index}) requires both `startSeriesIndex` and `endSeriesIndex` with distinct values"
+                                ),
+                            });
+                        }
+                    }
                 }
                 let start_value =
                     validate_finite_f64(ga.start_value, &format!("{mark_path}.startValue"))?;
@@ -245,6 +312,8 @@ pub(super) fn validate_chart_marks(
                 out.push(ValidatedChartMark::GrowthArrow(ValidatedGrowthArrowMark {
                     start_index,
                     end_index,
+                    start_series_index,
+                    end_series_index,
                     start_value,
                     end_value,
                     label: ga.label.clone(),

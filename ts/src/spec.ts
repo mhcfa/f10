@@ -351,6 +351,8 @@ export interface GrowthArrowMarkSpec {
   readonly type: "growthArrow";
   readonly startIndex: number;
   readonly endIndex: number;
+  readonly startSeriesIndex?: number;
+  readonly endSeriesIndex?: number;
   readonly startValue: number;
   readonly endValue: number;
   readonly label: string;

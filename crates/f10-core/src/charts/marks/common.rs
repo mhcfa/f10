@@ -5,7 +5,9 @@ use std::cmp::Ordering;
 use crate::charts::cartesian::{CartesianPlotContext, ChartOrientation};
 use crate::charts::marks::geom::{Aabb, SeriesObstacles};
 use crate::charts::marks::scoring::{LabelSlotScore, emit_label_backdrop, score_label_slot};
-use crate::charts::marks::{MarkLabelPlacement, OverlayMarksOutcome};
+use crate::charts::marks::{
+    AxisLimitKind, MarkLabelPlacement, OverlayMarksOutcome, PrimaryOverlayContext,
+};
 use crate::charts::scales::normalize_f64_zero;
 use crate::charts::scene::{
     ChartClipState, ChartError, ChartPrimitive, ChartText, ChartTextAnchor, ChartTextBaseline,
@@ -104,9 +106,10 @@ pub(super) struct MarkRenderEnv<'a> {
     pub(super) plot_aabb: Aabb,
     pub(super) viewport_aabb: Aabb,
     pub(super) family_refs: &'a [&'a str],
-    pub(super) primary_label_boxes: &'a [Rect],
+    pub(super) primary_limit_kind: AxisLimitKind,
     pub(super) primary_obs_start: usize,
     pub(super) series_obstacles: &'a SeriesObstacles,
+    pub(super) overlay_ctx: PrimaryOverlayContext<'a>,
 }
 
 /// Text color policy for scored inline mark labels.

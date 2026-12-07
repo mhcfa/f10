@@ -1089,3 +1089,377 @@ fn polish_scenario_8_invisible_band_suppresses_inline_label() {
         "transparent base color edged band must omit alpha=0 edge lines"
     );
 }
+
+#[test]
+fn scenario_7_deferred_band_edge_gap_breaking_and_z_order() {
+    use crate::charts::{
+        BandMark, BandSpan, HorizontalBarsInput, PointMarkerMark, render_horizontal_bars,
+    };
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(440.0), pt(260.0)).unwrap();
+    let edge_color = rgb(16, 120, 90);
+    let edge_color_2 = rgb(180, 60, 20);
+
+    // 1. Vertical timelineBars: compute exact value passing through slot 1's bar value label ("50").
+    let base_tb = TimelineBarsInput {
+        categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
+        values: vec![20.0, 50.0, 20.0],
+        forecast_start: None,
+        actual_color: None,
+        forecast_color: None,
+        actual_label: None,
+        forecast_label: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: Some((0.0, 100.0)),
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+    let base_out = render_timeline_bars(&base_tb, vp, &theme, &shaper).unwrap();
+    let clip_idx = base_out
+        .scene
+        .primitives
+        .iter()
+        .position(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
+        .unwrap();
+    let lbl_50 = base_out.scene.primitives[clip_idx + 1..]
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "50" => Some(t),
+            _ => None,
+        })
+        .expect("expected label 50");
+    let pb = base_out.scene.plot_box;
+    let lbl_mid_y = f64::from(lbl_50.position.y.get()) - 2.5;
+    let hit_val =
+        100.0 * (f64::from(pb.bottom().unwrap().get()) - lbl_mid_y) / f64::from(pb.height().get());
+
+    for style in [StrokeStyle::Dotted, StrokeStyle::Dashed, StrokeStyle::Solid] {
+        let tb = TimelineBarsInput {
+            marks: vec![
+                ChartMark::Band(BandMark {
+                    span: BandSpan::Value {
+                        start: hit_val - 20.0,
+                        end: hit_val,
+                    },
+                    label: Some("Zone A".to_owned()),
+                    label_placement: None,
+                    color: Some(edge_color),
+                    opacity: Some(0.15),
+                    edge_style: Some(style),
+                }),
+                ChartMark::Band(BandMark {
+                    span: BandSpan::Value {
+                        start: 75.0,
+                        end: 90.0,
+                    },
+                    label: None,
+                    label_placement: None,
+                    color: Some(edge_color_2),
+                    opacity: Some(0.15),
+                    edge_style: Some(StrokeStyle::Solid),
+                }),
+            ],
+            ..base_tb.clone()
+        };
+        let out = render_timeline_bars(&tb, vp, &theme, &shaper).unwrap();
+        assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
+        let clipped = clipped_children_for_plot(&out.scene.primitives, out.scene.plot_box);
+
+        // Top edge of band 0 at `hit_val` must split around "50" (>= 2 Line segments at that y).
+        let hit_y_pt = clipped
+            .iter()
+            .filter_map(|p| match p {
+                ChartPrimitive::Line { start, stroke, .. }
+                    if stroke.color == edge_color
+                        && (f64::from(start.y.get()) - lbl_mid_y).abs() < 1.0 =>
+                {
+                    Some(start.y)
+                }
+                _ => None,
+            })
+            .next()
+            .expect("expected band 0 top edge near hit_val");
+        let split_count = clipped
+            .iter()
+            .filter(|p| {
+                matches!(
+                    p,
+                    ChartPrimitive::Line { start, stroke, .. }
+                        if stroke.color == edge_color && start.y == hit_y_pt
+                )
+            })
+            .count();
+        assert!(
+            split_count >= 2,
+            "band edge ({style:?}) crossing primary bar label must split into >= 2 segments (got {split_count})"
+        );
+
+        // Exact z-order: [fill_0, edges_0..., fill_1, edges_1..., bar rects...].
+        let fill_0_idx = clipped
+            .iter()
+            .position(|p| matches!(p, ChartPrimitive::Rect { fill: Some(c), .. } if c.r == 16 && c.g == 120 && c.b == 90))
+            .unwrap();
+        let fill_1_idx = clipped
+            .iter()
+            .position(|p| matches!(p, ChartPrimitive::Rect { fill: Some(c), .. } if c.r == 180 && c.g == 60 && c.b == 20))
+            .unwrap();
+        let first_bar_idx = clipped
+            .iter()
+            .position(|p| matches!(p, ChartPrimitive::Rect { fill: Some(c), .. } if *c == theme.actual_color))
+            .unwrap();
+        assert_eq!(fill_0_idx, 0);
+        assert!(fill_0_idx < fill_1_idx && fill_1_idx < first_bar_idx);
+        for (idx, prim) in clipped.iter().enumerate() {
+            if let ChartPrimitive::Line { stroke, .. } = prim {
+                if stroke.color == edge_color {
+                    assert!(
+                        idx > fill_0_idx && idx < fill_1_idx,
+                        "band 0 edge at {idx} must lie strictly between fill_0 ({fill_0_idx}) and fill_1 ({fill_1_idx})"
+                    );
+                } else if stroke.color == edge_color_2 {
+                    assert!(
+                        idx > fill_1_idx && idx < first_bar_idx,
+                        "band 1 edge at {idx} must lie strictly between fill_1 ({fill_1_idx}) and first bar ({first_bar_idx})"
+                    );
+                }
+            }
+        }
+    }
+
+    // 2. Band edge skips its own inline label (even when descender + backdrop enters stroke break
+    //    band) while breaking around another mark's inline label.
+    let probe_pm = TimelineBarsInput {
+        values: vec![20.0, 20.0, 60.0],
+        show_values: false,
+        marks: vec![ChartMark::PointMarker(PointMarkerMark {
+            category_index: 1,
+            value: 35.0,
+            shape: None,
+            label: Some("OtherMark".to_owned()),
+            label_placement: None,
+            color: Some(edge_color_2),
+        })],
+        ..base_tb.clone()
+    };
+    let probe_pm_out = render_timeline_bars(&probe_pm, vp, &theme, &shaper).unwrap();
+    let probe_ci = probe_pm_out
+        .scene
+        .primitives
+        .iter()
+        .position(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
+        .unwrap();
+    let other_lbl = probe_pm_out.scene.primitives[probe_ci + 1..]
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "OtherMark" => Some(t),
+            _ => None,
+        })
+        .expect("expected OtherMark label");
+    let other_mid_y = f64::from(other_lbl.position.y.get()) - 2.5;
+    let probe_pb = probe_pm_out.scene.plot_box;
+    let other_hit_val = 100.0 * (f64::from(probe_pb.bottom().unwrap().get()) - other_mid_y)
+        / f64::from(probe_pb.height().get());
+
+    let thin_band = TimelineBarsInput {
+        values: vec![80.0, 20.0, 80.0],
+        show_values: false,
+        marks: vec![
+            ChartMark::Band(BandMark {
+                span: BandSpan::Value {
+                    start: other_hit_val - 2.0,
+                    end: other_hit_val,
+                },
+                label: Some("OwnLabel pgyq".to_owned()),
+                label_placement: None,
+                color: Some(edge_color),
+                opacity: Some(0.15),
+                edge_style: Some(StrokeStyle::Solid),
+            }),
+            ChartMark::PointMarker(PointMarkerMark {
+                category_index: 1,
+                value: 35.0,
+                shape: None,
+                label: Some("OtherMark".to_owned()),
+                label_placement: None,
+                color: Some(edge_color_2),
+            }),
+        ],
+        ..base_tb.clone()
+    };
+    let out_thin = render_timeline_bars(&thin_band, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_thin.diagnostics.is_empty(),
+        "{:?}",
+        out_thin.diagnostics
+    );
+    let thin_ci = out_thin
+        .scene
+        .primitives
+        .iter()
+        .position(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
+        .unwrap();
+    let thin_unclipped = &out_thin.scene.primitives[thin_ci + 1..];
+    let own_text_idx = thin_unclipped
+        .iter()
+        .position(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "OwnLabel pgyq"))
+        .expect("expected OwnLabel pgyq text");
+    // Confirm OwnLabel pgyq was backed with a calloutFill pill over bar 2 whose bottom enters the
+    // stroke break band (`0.5 * 0.75 + 0.5 = 0.875pt`), making own_label_idx skipping falsifiable.
+    let ChartPrimitive::Rect {
+        rect: own_pill,
+        fill: Some(pill_fill),
+        ..
+    } = &thin_unclipped[own_text_idx - 1]
+    else {
+        panic!("expected OwnLabel pgyq backdrop pill before text");
+    };
+    assert_eq!(*pill_fill, theme.callout_fill);
+    let thin_clipped =
+        clipped_children_for_plot(&out_thin.scene.primitives, out_thin.scene.plot_box);
+    let thin_pb = out_thin.scene.plot_box;
+    let top_edge_y = thin_clipped
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Line { start, stroke, .. }
+                if stroke.color == edge_color
+                    && (f64::from(start.y.get()) - other_mid_y).abs() < 1.0 =>
+            {
+                Some(f64::from(start.y.get()))
+            }
+            _ => None,
+        })
+        .expect("expected top band edge");
+    let own_pill_bottom = f64::from(own_pill.bottom().unwrap().get());
+    assert!(
+        (top_edge_y - own_pill_bottom) <= 0.5 * 0.75 + 0.5,
+        "OwnLabel pgyq pill bottom ({own_pill_bottom}) must enter top band edge break band at {top_edge_y}"
+    );
+    let top_edge_segs: Vec<(f32, f32)> = thin_clipped
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Line { start, end, stroke }
+                if stroke.color == edge_color
+                    && (f64::from(start.y.get()) - other_mid_y).abs() < 1.0 =>
+            {
+                Some((start.x.get(), end.x.get()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        top_edge_segs.len(),
+        2,
+        "band edge must split around OtherMark (2 segments) and NOT around OwnLabel pgyq (got {top_edge_segs:?})"
+    );
+    // Rightmost segment reaches all the way to plot_box.right (unbroken under OwnLabel pgyq).
+    let last_end = top_edge_segs.last().expect("two segments").1;
+    assert!(
+        (last_end - thin_pb.right().unwrap().get()).abs() < 0.1,
+        "band edge must stay unbroken at right edge under own inline label: last_end={last_end}, plot_right={}",
+        thin_pb.right().unwrap().get()
+    );
+    // Unoccluded band parity: start edge emitted before end edge (single Line each).
+    let unocc = TimelineBarsInput {
+        show_values: false,
+        marks: vec![ChartMark::Band(BandMark {
+            span: BandSpan::Value {
+                start: 30.0,
+                end: 70.0,
+            },
+            label: None,
+            label_placement: None,
+            color: Some(edge_color),
+            opacity: Some(0.15),
+            edge_style: Some(StrokeStyle::Dashed),
+        })],
+        ..base_tb
+    };
+    let out_unocc = render_timeline_bars(&unocc, vp, &theme, &shaper).unwrap();
+    let unocc_clipped =
+        clipped_children_for_plot(&out_unocc.scene.primitives, out_unocc.scene.plot_box);
+    let edge_ys: Vec<f32> = unocc_clipped
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Line { start, stroke, .. } if stroke.color == edge_color => {
+                Some(start.y.get())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(edge_ys.len(), 2);
+    // On vertical chart, start=30 has larger y than end=70; start edge precedes end edge.
+    assert!(edge_ys[0] > edge_ys[1]);
+
+    // 3. Horizontal chart: vertical value-band edge splits around horizontal bar value label ("50").
+    let hb_base = HorizontalBarsInput {
+        categories: vec!["A".to_owned(), "B".to_owned(), "C".to_owned()],
+        values: vec![20.0, 50.0, 20.0],
+        highlight_index: None,
+        bar_color: None,
+        highlight_color: None,
+        bar_label: None,
+        highlight_label: None,
+        axis_label: None,
+        value_fmt: None,
+        x_lim: Some((0.0, 100.0)),
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+    let hb_base_out = render_horizontal_bars(&hb_base, vp, &theme, &shaper).unwrap();
+    let hci = hb_base_out
+        .scene
+        .primitives
+        .iter()
+        .position(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
+        .unwrap();
+    let h_lbl_50 = hb_base_out.scene.primitives[hci + 1..]
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "50" => Some(t),
+            _ => None,
+        })
+        .expect("expected horizontal label 50");
+    let hpb = hb_base_out.scene.plot_box;
+    let h_mid_x = f64::from(h_lbl_50.position.x.get()) + 4.0;
+    let h_hit_val = 100.0 * (h_mid_x - f64::from(hpb.x().get())) / f64::from(hpb.width().get());
+    let hb = HorizontalBarsInput {
+        marks: vec![ChartMark::Band(BandMark {
+            span: BandSpan::Value {
+                start: h_hit_val,
+                end: h_hit_val + 20.0,
+            },
+            label: None,
+            label_placement: None,
+            color: Some(edge_color),
+            opacity: Some(0.15),
+            edge_style: Some(StrokeStyle::Dotted),
+        })],
+        ..hb_base
+    };
+    let hb_out = render_horizontal_bars(&hb, vp, &theme, &shaper).unwrap();
+    assert!(hb_out.diagnostics.is_empty(), "{:?}", hb_out.diagnostics);
+    let hb_clipped = clipped_children_for_plot(&hb_out.scene.primitives, hb_out.scene.plot_box);
+    let h_split = hb_clipped
+        .iter()
+        .filter(|p| {
+            matches!(
+                p,
+                ChartPrimitive::Line { start, stroke, .. }
+                    if stroke.color == edge_color
+                        && (f64::from(start.x.get()) - h_mid_x).abs() < 1.0
+            )
+        })
+        .count();
+    assert!(
+        h_split >= 2,
+        "horizontal chart band edge crossing bar label must split into >= 2 vertical segments (got {h_split})"
+    );
+}

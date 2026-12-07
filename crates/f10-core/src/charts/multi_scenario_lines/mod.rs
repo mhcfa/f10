@@ -13,10 +13,10 @@ use crate::charts::cartesian::{
     validate_forecast_start,
 };
 use crate::charts::marks::{
-    AxisLimitKind, ChartMark, GrowthArrowPrimaryLabels, PresetLegendDefault,
-    apply_growth_arrow_frame_pads, collect_mark_domain_values, extract_secondary_axis_spec,
-    finalize_overlay_marks_and_collisions, has_secondary_line_overlay, resolve_chart_legend,
-    validate_marks,
+    AxisLimitKind, ChartMark, GrowthArrowPadOptions, GrowthArrowPrimaryLabels, PresetLegendDefault,
+    PrimaryOverlayContext, apply_growth_arrow_frame_pads, collect_mark_domain_values,
+    extract_secondary_axis_spec, finalize_overlay_marks_and_collisions, has_secondary_line_overlay,
+    resolve_chart_legend, validate_marks,
 };
 use crate::charts::scales::{normalize_f64_zero, validate_categories, validate_series_name};
 use crate::charts::scene::{
@@ -119,6 +119,7 @@ pub fn render_multi_scenario_lines(
         &spec.marks,
         spec.categories.len(),
         ChartOrientation::Vertical,
+        None,
     )?;
     if spec.end_labels != EndLabelMode::None && has_secondary_line_overlay(&spec.marks) {
         return Err(ChartError::InvalidInput {
@@ -198,7 +199,10 @@ pub fn render_multi_scenario_lines(
     apply_growth_arrow_frame_pads(
         &mut frame_spec,
         &spec.marks,
-        primary_labels,
+        GrowthArrowPadOptions {
+            primary_labels,
+            clustered_series_count: None,
+        },
         resolved_vp,
         theme,
         fonts,
@@ -260,8 +264,12 @@ pub fn render_multi_scenario_lines(
                 &spec.marks,
                 limit_kind,
                 "chart labels overlap",
-                &primary_label_boxes,
+                &mut primary_label_boxes,
                 &series_obstacles,
+                PrimaryOverlayContext {
+                    series_marker_rects: &series_obstacles.rects,
+                    ..PrimaryOverlayContext::default()
+                },
             )
         },
     )

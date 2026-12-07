@@ -5,16 +5,17 @@ use std::num::NonZeroUsize;
 use crate::charts::bars::{
     BarSeriesInput, PremeasureLabelEntry, TOTAL_LABEL_WEIGHT, ValueLabelHeadroom, VerticalBarLabel,
     VerticalBarRect, VerticalLabelPads, VerticalLabelPlacement, VerticalPlotBounds,
-    VerticalPremeasureArgs, box_legend_entries, compute_bar_label_headroom,
-    emit_vertical_bar_label, premeasure_vertical_bar_labels, prepare_bar_series, resolve_bar_label,
+    VerticalPremeasureArgs, apply_vertical_bar_frame_pads, box_legend_entries,
+    compute_bar_label_headroom, emit_vertical_bar_label, premeasure_vertical_bar_labels,
+    prepare_bar_series, resolve_bar_label,
 };
 use crate::charts::cartesian::{
     CartesianFrameSpec, ChartLegendLoc, ChartOrientation, ValueDomainMode,
     render_cartesian_frame_with_premeasured, validate_forecast_start,
 };
 use crate::charts::marks::{
-    AxisLimitKind, ChartMark, GrowthArrowPrimaryLabels, PresetLegendDefault, SeriesObstacles,
-    apply_growth_arrow_frame_pads, collect_mark_domain_values, extract_secondary_axis_spec,
+    Aabb, AxisLimitKind, ChartMark, PresetLegendDefault, PrimaryOverlayContext, SeriesObstacles,
+    VerticalBarLabelHost, collect_mark_domain_values, extract_secondary_axis_spec,
     finalize_overlay_marks_and_collisions, resolve_chart_legend, validate_marks,
 };
 use crate::charts::scales::{normalize_f64_zero, validate_categories};
@@ -25,7 +26,7 @@ use crate::charts::scene::{
 use crate::charts::theme::ChartTheme;
 use crate::format::{ValueFormatSpec, format_number};
 use crate::geometry::{Point, Pt, Rect};
-use crate::spec::StrokeStyle;
+use crate::spec::{Rgba, StrokeStyle};
 use crate::text::{FontMeasurer, TextMeasureStyle};
 
 /// Categorical band padding fraction (`bar_width = step * (1 - 0.34)`).
@@ -169,6 +170,7 @@ pub fn render_stacked_timeline_bars(
         &spec.marks,
         spec.categories.len(),
         ChartOrientation::Vertical,
+        None,
     )?;
 
     let resolved_vp = theme.resolve_viewport(viewport)?;
@@ -204,12 +206,7 @@ pub fn render_stacked_timeline_bars(
         (extra, mark_vals)
     };
 
-    let VerticalLabelPads {
-        top_pad,
-        bottom_pad,
-        labels: premeasured_labels,
-        missing_glyphs: mut premeasured_missing_glyphs,
-    } = if spec.show_totals {
+    let mut label_pads = if spec.show_totals {
         premeasure_vertical_bar_labels(
             &VerticalPremeasureArgs {
                 y_lim: spec.y_lim,
@@ -271,25 +268,22 @@ pub fn render_stacked_timeline_bars(
         legend_entries,
         legend_loc,
         legend_ncol: spec.legend_ncol,
-        top_pad,
-        bottom_pad,
+        top_pad: label_pads.top_pad,
+        bottom_pad: label_pads.bottom_pad,
         right_pad: Pt::ZERO,
         left_pad: Pt::ZERO,
     };
-    let primary_labels = if spec.show_totals && spec.y_lim.is_none() {
-        GrowthArrowPrimaryLabels::Unreserved
-    } else {
-        GrowthArrowPrimaryLabels::ReservedOrAbsent
-    };
-    apply_growth_arrow_frame_pads(
+    apply_vertical_bar_frame_pads(
         &mut frame_spec,
+        &mut label_pads,
         &spec.marks,
-        primary_labels,
+        None,
         resolved_vp,
         theme,
         fonts,
-        &mut premeasured_missing_glyphs,
     )?;
+    let premeasured_labels = label_pads.labels;
+    let premeasured_missing_glyphs = label_pads.missing_glyphs;
 
     render_cartesian_frame_with_premeasured(
         &frame_spec,
@@ -324,6 +318,7 @@ pub fn render_stacked_timeline_bars(
             };
 
             let mut label_boxes: Vec<Rect> = Vec::new();
+            let mut label_hosts: Vec<VerticalBarLabelHost> = Vec::new();
             let mut series_obstacles = SeriesObstacles::default();
 
             for (c_idx, ((&pos_sum, &neg_sum), &net_total)) in stacked
@@ -353,6 +348,8 @@ pub fn render_stacked_timeline_bars(
                 let mut neg_cursor = 0.0_f64;
                 let mut prev_pos_drawn_hi: Option<f64> = None;
                 let mut prev_neg_drawn_lo: Option<f64> = None;
+                let mut outermost_pos_drawn: Option<(Aabb, Rgba)> = None;
+                let mut outermost_neg_drawn: Option<(Aabb, Rgba)> = None;
                 let mut separator_values: Vec<f64> = Vec::new();
 
                 for s in &prepared_series {
@@ -378,7 +375,7 @@ pub fn render_stacked_timeline_bars(
                     if has_explicit_ylim && (seg_lo < bounds.d_min || seg_hi > bounds.d_max) {
                         ctx.clip_state = ChartClipState::Clipped;
                     }
-                    let drawn = bounds.emit_bar_rect(
+                    let Some(drawn_rect) = bounds.emit_bar_rect(
                         ctx,
                         VerticalBarRect {
                             x: bar_x,
@@ -388,10 +385,10 @@ pub fn render_stacked_timeline_bars(
                             color: s.color,
                         },
                         &mut series_obstacles,
-                    )?;
-                    if drawn.is_none() {
+                    )?
+                    else {
                         continue;
-                    }
+                    };
 
                     match sign {
                         StackSign::Positive => {
@@ -402,6 +399,7 @@ pub fn render_stacked_timeline_bars(
                                 separator_values.push(prev_hi);
                             }
                             prev_pos_drawn_hi = Some(seg_hi);
+                            outermost_pos_drawn = Some((drawn_rect, s.color));
                         }
                         StackSign::Negative => {
                             if let Some(prev_lo) = prev_neg_drawn_lo
@@ -411,6 +409,7 @@ pub fn render_stacked_timeline_bars(
                                 separator_values.push(prev_lo);
                             }
                             prev_neg_drawn_lo = Some(seg_lo);
+                            outermost_neg_drawn = Some((drawn_rect, s.color));
                         }
                     }
                 }
@@ -444,10 +443,22 @@ pub fn render_stacked_timeline_bars(
                         &total_label_style,
                     )?;
                     let placement = total_label_placement(pos_sum, neg_sum);
-                    let anchor_val = match placement {
-                        VerticalLabelPlacement::Below => neg_sum,
-                        VerticalLabelPlacement::Above => pos_sum,
+                    let (anchor_val, outer_seg) = match placement {
+                        VerticalLabelPlacement::Below => (neg_sum, outermost_neg_drawn),
+                        VerticalLabelPlacement::Above => (pos_sum, outermost_pos_drawn),
                     };
+                    let (bar_rect, bar_color) = match outer_seg {
+                        Some((rect, color)) => (Some(rect), color),
+                        None => (None, ctx.theme.actual_color),
+                    };
+                    label_hosts.push(VerticalBarLabelHost {
+                        bar_rect,
+                        bar_color,
+                        placement,
+                        metrics,
+                        x: bar_cx,
+                        color: ctx.theme.label_color,
+                    });
                     emit_vertical_bar_label(
                         ctx,
                         VerticalBarLabel {
@@ -475,8 +486,12 @@ pub fn render_stacked_timeline_bars(
                 &spec.marks,
                 AxisLimitKind::from_explicit(spec.y_lim),
                 collision_prefix,
-                &label_boxes,
+                &mut label_boxes,
                 &series_obstacles,
+                PrimaryOverlayContext {
+                    vertical_bar_hosts: spec.show_totals.then_some(label_hosts.as_slice()),
+                    ..PrimaryOverlayContext::default()
+                },
             )
         },
     )

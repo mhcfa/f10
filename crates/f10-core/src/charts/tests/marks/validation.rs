@@ -403,6 +403,8 @@ fn c06_scenario_2_growth_arrow_programmatic_validation_and_domain_values() {
     let valid_marks = vec![ChartMark::GrowthArrow(GrowthArrowMark {
         start_index: 0,
         end_index: 1,
+        start_series_index: None,
+        end_series_index: None,
         start_value: -0.0,
         end_value: 25.0,
         label: "+25".to_owned(),
@@ -418,6 +420,8 @@ fn c06_scenario_2_growth_arrow_programmatic_validation_and_domain_values() {
         GrowthArrowMark {
             start_index: 2,
             end_index: 0,
+            start_series_index: None,
+            end_series_index: None,
             start_value: 10.0,
             end_value: 20.0,
             label: "+10".to_owned(),
@@ -426,6 +430,8 @@ fn c06_scenario_2_growth_arrow_programmatic_validation_and_domain_values() {
         GrowthArrowMark {
             start_index: 0,
             end_index: 2,
+            start_series_index: None,
+            end_series_index: None,
             start_value: 10.0,
             end_value: 20.0,
             label: "+10".to_owned(),
@@ -434,6 +440,8 @@ fn c06_scenario_2_growth_arrow_programmatic_validation_and_domain_values() {
         GrowthArrowMark {
             start_index: 1,
             end_index: 1,
+            start_series_index: None,
+            end_series_index: None,
             start_value: 10.0,
             end_value: 20.0,
             label: "0".to_owned(),
@@ -442,6 +450,8 @@ fn c06_scenario_2_growth_arrow_programmatic_validation_and_domain_values() {
         GrowthArrowMark {
             start_index: 0,
             end_index: 1,
+            start_series_index: None,
+            end_series_index: None,
             start_value: f64::NAN,
             end_value: 20.0,
             label: "+10".to_owned(),
@@ -450,6 +460,8 @@ fn c06_scenario_2_growth_arrow_programmatic_validation_and_domain_values() {
         GrowthArrowMark {
             start_index: 0,
             end_index: 1,
+            start_series_index: None,
+            end_series_index: None,
             start_value: 10.0,
             end_value: f64::INFINITY,
             label: "+10".to_owned(),
@@ -458,6 +470,8 @@ fn c06_scenario_2_growth_arrow_programmatic_validation_and_domain_values() {
         GrowthArrowMark {
             start_index: 0,
             end_index: 1,
+            start_series_index: None,
+            end_series_index: None,
             start_value: 10.0,
             end_value: 20.0,
             label: "   ".to_owned(),
@@ -466,6 +480,8 @@ fn c06_scenario_2_growth_arrow_programmatic_validation_and_domain_values() {
         GrowthArrowMark {
             start_index: 0,
             end_index: 1,
+            start_series_index: None,
+            end_series_index: None,
             start_value: 10.0,
             end_value: 20.0,
             label: "bad\nlabel".to_owned(),
@@ -501,6 +517,8 @@ fn c06_scenario_2_growth_arrow_programmatic_validation_and_domain_values() {
         collect_mark_domain_values(&[ChartMark::GrowthArrow(GrowthArrowMark {
             start_index: 0,
             end_index: 1,
+            start_series_index: None,
+            end_series_index: None,
             start_value: f64::NEG_INFINITY,
             end_value: 1.0,
             label: "x".to_owned(),

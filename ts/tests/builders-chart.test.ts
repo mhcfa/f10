@@ -1585,6 +1585,74 @@ describe("C05 Scenario 9 (builders): referenceLine, valueBand, categoryBand & po
         "INVALID_VALUE",
       ).astPath,
     ).toBe("endValue");
+
+    // Optional startSeriesIndex / endSeriesIndex omission, -0 -> 0 normalization, and finite checks.
+    expect(Object.hasOwn(minimal, "startSeriesIndex")).toBe(false);
+    expect(Object.hasOwn(minimal, "endSeriesIndex")).toBe(false);
+    const anchored = growthArrow({
+      startIndex: 1,
+      endIndex: 1,
+      startSeriesIndex: -0,
+      endSeriesIndex: 2,
+      startValue: 100,
+      endValue: 140,
+      label: "+40",
+    });
+    assertNoUndefinedOwnProperties(anchored);
+    expect(anchored).toEqual({
+      type: "growthArrow",
+      startIndex: 1,
+      endIndex: 1,
+      startSeriesIndex: 0,
+      endSeriesIndex: 2,
+      startValue: 100,
+      endValue: 140,
+      label: "+40",
+    });
+    expect(Object.is(anchored.startSeriesIndex, 0)).toBe(true);
+
+    expect(
+      expectF10Error(
+        () =>
+          growthArrow({
+            startIndex: 0,
+            endIndex: 1,
+            startSeriesIndex: Number.NaN,
+            startValue: 10,
+            endValue: 20,
+            label: "+10",
+          }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("startSeriesIndex");
+    expect(
+      expectF10Error(
+        () =>
+          growthArrow({
+            startIndex: 0,
+            endIndex: 1,
+            endSeriesIndex: Number.POSITIVE_INFINITY,
+            startValue: 10,
+            endValue: 20,
+            label: "+10",
+          }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("endSeriesIndex");
+    expect(
+      expectF10Error(
+        () =>
+          growthArrow({
+            startIndex: 0,
+            endIndex: 1,
+            startSeriesIndex: 1e39,
+            startValue: 10,
+            endValue: 20,
+            label: "+10",
+          }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("startSeriesIndex");
   });
 });
 

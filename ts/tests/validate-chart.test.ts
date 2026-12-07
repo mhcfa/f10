@@ -2329,4 +2329,80 @@ describe("C07 Scenario 11 (validate): lineOverlay WalkContext f64 boundary and n
       "pages[0].root.spec.marks[0].axis.yLim.max",
     );
   });
+
+  it("normalizes optional growthArrow startSeriesIndex / endSeriesIndex and rejects non-finite values", () => {
+    const omitted = normalizeChartMark(
+      {
+        type: "growthArrow",
+        startIndex: 0,
+        endIndex: 1,
+        startValue: 10,
+        endValue: 20,
+        label: "+10",
+      },
+      "marks[0]",
+    );
+    expect(Object.hasOwn(omitted, "startSeriesIndex")).toBe(false);
+    expect(Object.hasOwn(omitted, "endSeriesIndex")).toBe(false);
+
+    const normalized = normalizeChartMark(
+      {
+        type: "growthArrow",
+        startIndex: 0,
+        endIndex: 0,
+        startSeriesIndex: -0,
+        endSeriesIndex: 1,
+        startValue: 10,
+        endValue: 25,
+        label: "+15",
+      },
+      "marks[2]",
+    );
+    expect(normalized).toEqual({
+      type: "growthArrow",
+      startIndex: 0,
+      endIndex: 0,
+      startSeriesIndex: 0,
+      endSeriesIndex: 1,
+      startValue: 10,
+      endValue: 25,
+      label: "+15",
+    });
+    if (normalized.type === "growthArrow") {
+      expect(Object.is(normalized.startSeriesIndex, 0)).toBe(true);
+    }
+
+    expectInvalidValueAt(
+      () =>
+        normalizeChartMark(
+          {
+            type: "growthArrow",
+            startIndex: 0,
+            endIndex: 1,
+            startSeriesIndex: Number.NaN,
+            startValue: 10,
+            endValue: 20,
+            label: "+10",
+          },
+          "marks[2]",
+        ),
+      "marks[2].startSeriesIndex",
+    );
+    expectInvalidValueAt(
+      () =>
+        normalizeChartMark(
+          {
+            type: "growthArrow",
+            startIndex: 0,
+            endIndex: 1,
+            endSeriesIndex: Number.NEGATIVE_INFINITY,
+            startValue: 10,
+            endValue: 20,
+            label: "+10",
+          },
+          "marks[2]",
+        ),
+      "marks[2].endSeriesIndex",
+    );
+  });
 });

@@ -115,6 +115,8 @@ export interface CalloutOptions {
 export interface GrowthArrowOptions {
   readonly startIndex: number;
   readonly endIndex: number;
+  readonly startSeriesIndex?: number;
+  readonly endSeriesIndex?: number;
   readonly startValue: number;
   readonly endValue: number;
   readonly label: string;
@@ -398,6 +400,8 @@ export function growthArrow(options: GrowthArrowOptions): GrowthArrowMarkSpec {
     type: "growthArrow";
     startIndex: number;
     endIndex: number;
+    startSeriesIndex?: number;
+    endSeriesIndex?: number;
     startValue: number;
     endValue: number;
     label: string;
@@ -410,6 +414,12 @@ export function growthArrow(options: GrowthArrowOptions): GrowthArrowMarkSpec {
     endValue: normalizeFiniteF64(options.endValue, "endValue"),
     label: options.label,
   };
+  if (options.startSeriesIndex !== undefined) {
+    out.startSeriesIndex = normalizeFiniteNumber(options.startSeriesIndex, "startSeriesIndex");
+  }
+  if (options.endSeriesIndex !== undefined) {
+    out.endSeriesIndex = normalizeFiniteNumber(options.endSeriesIndex, "endSeriesIndex");
+  }
   if (options.color !== undefined) out.color = options.color;
   return out;
 }

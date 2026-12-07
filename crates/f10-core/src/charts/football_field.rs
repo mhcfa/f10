@@ -13,10 +13,11 @@ use crate::charts::cartesian::{
     LegendSwatch, ValueDomainMode, render_cartesian_frame_with_premeasured,
 };
 use crate::charts::marks::{
-    Aabb, AxisLimitKind, ChartMark, GrowthArrowPrimaryLabels, PresetLegendDefault, Segment2D,
-    SeriesObstacles, apply_growth_arrow_frame_pads, collect_hard_obstacles,
-    collect_mark_domain_values, compute_hard_overlap_area, finalize_overlay_marks_and_collisions,
-    ref_line_stroke_width_pt, resolve_chart_legend, validate_marks,
+    Aabb, AxisLimitKind, ChartMark, GrowthArrowPadOptions, GrowthArrowPrimaryLabels,
+    PresetLegendDefault, PrimaryOverlayContext, Segment2D, SeriesObstacles,
+    apply_growth_arrow_frame_pads, collect_hard_obstacles, collect_mark_domain_values,
+    compute_hard_overlap_area, finalize_overlay_marks_and_collisions, ref_line_stroke_width_pt,
+    resolve_chart_legend, validate_marks,
 };
 use crate::charts::scales::{
     normalize_f64_zero, validate_chart_text, validate_optional_chart_text,
@@ -916,6 +917,7 @@ pub fn render_football_field(
         &spec.marks,
         prepared_ranges.len(),
         ChartOrientation::Horizontal,
+        None,
     )?;
 
     let extra_domain_values = if spec.x_lim.is_some() {
@@ -1034,7 +1036,10 @@ pub fn render_football_field(
     apply_growth_arrow_frame_pads(
         &mut frame_spec,
         &spec.marks,
-        GrowthArrowPrimaryLabels::ReservedOrAbsent,
+        GrowthArrowPadOptions {
+            primary_labels: GrowthArrowPrimaryLabels::ReservedOrAbsent,
+            clustered_series_count: None,
+        },
         resolved_vp,
         theme,
         fonts,
@@ -1084,7 +1089,7 @@ pub fn render_football_field(
                 spec.midpoint_color,
                 &mut series_obstacles,
             )?;
-            let label_boxes = emit_endpoint_labels(
+            let mut label_boxes = emit_endpoint_labels(
                 ctx,
                 spec,
                 &prepared_ranges,
@@ -1104,8 +1109,9 @@ pub fn render_football_field(
                 &spec.marks,
                 AxisLimitKind::from_explicit(spec.x_lim),
                 collision_prefix,
-                &label_boxes,
+                &mut label_boxes,
                 &series_obstacles,
+                PrimaryOverlayContext::default(),
             )
         },
     )

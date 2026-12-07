@@ -739,7 +739,6 @@ const valuationPage = c.page(
             categories: SCENARIOS.categories,
             forecastStart: SCENARIOS.forecastStart,
             valueFmt: "${:,.0f}",
-            yLim: [45, 205],
             endLabels: "nameAndValue",
             legendLoc: "none",
             series: [

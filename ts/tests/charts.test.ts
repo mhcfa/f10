@@ -2409,4 +2409,138 @@ describe("C07 Scenario 11: lineOverlay WASM E2E, secondary right axis, determini
     };
     expectF10Error(() => Reflect.apply(compile, undefined, [extraPrimaryFieldDoc]), "INVALID_JSON");
   });
+
+  it("compiles growthArrow series anchors on grouped presets deterministically and rejects invalid anchors via WASM", () => {
+    const light = makeLightTheme();
+    const doc = document({
+      metadata: { title: "GrowthArrow Series Anchors WASM E2E" },
+      defaultPageSize: { width: 540, height: 300 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "grouped-v", fill: "canvas" },
+          box(
+            { padding: 18 },
+            chart(
+              groupedBars({
+                categories: ["FY24", "FY25", "FY26"],
+                series: [barSeries("GP", [100, 140, 180]), barSeries("EBITDA", [60, 85, 120])],
+                marks: [
+                  growthArrow({
+                    startIndex: 0,
+                    endIndex: 2,
+                    startSeriesIndex: 0,
+                    endSeriesIndex: 0,
+                    startValue: 100,
+                    endValue: 180,
+                    label: "+80 GP",
+                  }),
+                  growthArrow({
+                    startIndex: 1,
+                    endIndex: 1,
+                    startSeriesIndex: 0,
+                    endSeriesIndex: 1,
+                    startValue: 140,
+                    endValue: 85,
+                    label: "-55",
+                  }),
+                ],
+              }),
+            ),
+          ),
+        ),
+        page(
+          { id: "grouped-h", fill: "canvas" },
+          box(
+            { padding: 18 },
+            chart(
+              groupedHorizontalBars({
+                categories: ["FY24", "FY25", "FY26"],
+                series: [barSeries("GP", [100, 140, 180]), barSeries("EBITDA", [60, 85, 120])],
+                marks: [
+                  growthArrow({
+                    startIndex: 0,
+                    endIndex: 2,
+                    startSeriesIndex: 0,
+                    startValue: 100,
+                    endValue: 150,
+                    label: "Mix",
+                  }),
+                ],
+              }),
+            ),
+          ),
+        ),
+      ],
+    });
+    using a = compile(doc);
+    using b = compile(doc);
+    expect(a.diagnostics()).toEqual([]);
+    expect(Buffer.compare(Buffer.from(a.emitPdf()), Buffer.from(b.emitPdf()))).toBe(0);
+
+    const nonGroupedDoc = document({
+      defaultPageSize: { width: 420, height: 240 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          {},
+          chart(
+            timelineBars({
+              categories: ["A", "B"],
+              values: [10, 20],
+              marks: [
+                growthArrow({
+                  startIndex: 0,
+                  endIndex: 1,
+                  startSeriesIndex: 0,
+                  startValue: 10,
+                  endValue: 20,
+                  label: "+10",
+                }),
+              ],
+            }),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(
+      () => compile(nonGroupedDoc),
+      "INVALID_CHART",
+      "pages[0].root.spec.marks[0].startSeriesIndex",
+    );
+
+    const oobDoc = document({
+      defaultPageSize: { width: 420, height: 240 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          {},
+          chart(
+            groupedBars({
+              categories: ["A", "B"],
+              series: [barSeries("S0", [10, 20])],
+              marks: [
+                growthArrow({
+                  startIndex: 0,
+                  endIndex: 1,
+                  endSeriesIndex: 1,
+                  startValue: 10,
+                  endValue: 20,
+                  label: "+10",
+                }),
+              ],
+            }),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(
+      () => compile(oobDoc),
+      "INVALID_CHART",
+      "pages[0].root.spec.marks[0].endSeriesIndex",
+    );
+  });
 });

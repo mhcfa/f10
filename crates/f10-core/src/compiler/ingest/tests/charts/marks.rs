@@ -498,6 +498,8 @@ fn c06_scenario_2_growth_arrow_pass1_validation_normalization_and_attribution() 
         tb_mut.marks = vec![ChartMarkSpec::GrowthArrow(GrowthArrowMarkSpec {
             start_index: 0,
             end_index: 1,
+            start_series_index: None,
+            end_series_index: None,
             start_value: bad_start,
             end_value: bad_end,
             label: "+1".to_owned(),
@@ -1054,4 +1056,301 @@ fn c07_scenario_2_and_3_pass1_line_overlay_validation_and_multi_scenario_end_lab
         }]
     });
     assert!(ingest_value(&msl_prim).is_ok());
+}
+
+#[test]
+fn growth_arrow_series_anchors_validation_scenarios_5_and_6() {
+    use crate::compiler::ingest::chart::{ValidatedChartMark, ValidatedChartSpec};
+
+    let base = chart_doc_base();
+
+    // Scenario 5: valid cross-category same-series, intra-category cross-series, and mixed Some/None
+    // on both `groupedBars` and `groupedHorizontalBars`.
+    for chart_type in ["groupedBars", "groupedHorizontalBars"] {
+        let mut doc = base.clone();
+        doc["pages"][0]["root"]["spec"] = json!({
+            "type": chart_type,
+            "categories": ["FY24", "FY25", "FY26"],
+            "series": [
+                { "name": "GP", "values": [100.0, 130.0, 160.0] },
+                { "name": "EBITDA", "values": [50.0, 70.0, 95.0] }
+            ],
+            "marks": [
+                {
+                    "type": "growthArrow",
+                    "startIndex": 0,
+                    "endIndex": 2,
+                    "startSeriesIndex": 0,
+                    "endSeriesIndex": 0,
+                    "startValue": 100.0,
+                    "endValue": 160.0,
+                    "label": "+60 GP"
+                },
+                {
+                    "type": "growthArrow",
+                    "startIndex": 1,
+                    "endIndex": 1,
+                    "startSeriesIndex": 0,
+                    "endSeriesIndex": 1,
+                    "startValue": 130.0,
+                    "endValue": 70.0,
+                    "label": "-60"
+                },
+                {
+                    "type": "growthArrow",
+                    "startIndex": 0,
+                    "endIndex": 2,
+                    "startSeriesIndex": 1,
+                    "startValue": 50.0,
+                    "endValue": 120.0,
+                    "label": "Mixed S"
+                },
+                {
+                    "type": "growthArrow",
+                    "startIndex": 0,
+                    "endIndex": 2,
+                    "endSeriesIndex": 1,
+                    "startValue": 80.0,
+                    "endValue": 95.0,
+                    "label": "Mixed E"
+                }
+            ]
+        });
+        let validated = ingest_value(&doc).unwrap();
+        let ValidatedNode::Chart(chart) = &validated.node(NodeId::new(0)).unwrap().kind else {
+            panic!("expected chart");
+        };
+        let marks = match &chart.spec {
+            ValidatedChartSpec::GroupedBars(gb) => &gb.marks,
+            ValidatedChartSpec::GroupedHorizontalBars(ghb) => &ghb.marks,
+            other => panic!("unexpected spec: {other:?}"),
+        };
+        let pairs: Vec<(Option<usize>, Option<usize>)> = marks
+            .iter()
+            .map(|m| match m {
+                ValidatedChartMark::GrowthArrow(ga) => (ga.start_series_index, ga.end_series_index),
+                other => panic!("unexpected mark: {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![
+                (Some(0), Some(0)),
+                (Some(0), Some(1)),
+                (Some(1), None),
+                (None, Some(1))
+            ]
+        );
+    }
+
+    // Scenario 6(a): all 6 non-grouped presets reject startSeriesIndex (checked first) and endSeriesIndex.
+    let non_grouped_specs = [
+        json!({ "type": "timelineBars", "categories": ["A", "B"], "values": [10.0, 20.0] }),
+        json!({
+            "type": "stackedTimelineBars",
+            "categories": ["A", "B"],
+            "series": [{ "name": "S1", "values": [10.0, 20.0] }]
+        }),
+        json!({
+            "type": "multiScenarioLines",
+            "categories": ["A", "B"],
+            "series": [{ "name": "S1", "values": [10.0, 20.0] }]
+        }),
+        json!({
+            "type": "varianceBridge",
+            "steps": [
+                { "label": "Start", "kind": "total", "value": 10.0 },
+                { "label": "End", "kind": "delta", "value": 5.0 }
+            ]
+        }),
+        json!({ "type": "horizontalBars", "categories": ["A", "B"], "values": [10.0, 20.0] }),
+        json!({
+            "type": "footballField",
+            "ranges": [
+                { "label": "R1", "low": 10.0, "high": 20.0 },
+                { "label": "R2", "low": 15.0, "high": 25.0 }
+            ]
+        }),
+    ];
+    for template in non_grouped_specs {
+        for (mark, expected_suffix) in [
+            (
+                json!({
+                    "type": "growthArrow",
+                    "startIndex": 0,
+                    "endIndex": 1,
+                    "startSeriesIndex": 0,
+                    "endSeriesIndex": 0,
+                    "startValue": 10.0,
+                    "endValue": 20.0,
+                    "label": "+10"
+                }),
+                "startSeriesIndex",
+            ),
+            (
+                json!({
+                    "type": "growthArrow",
+                    "startIndex": 0,
+                    "endIndex": 1,
+                    "endSeriesIndex": 0,
+                    "startValue": 10.0,
+                    "endValue": 20.0,
+                    "label": "+10"
+                }),
+                "endSeriesIndex",
+            ),
+        ] {
+            let mut doc = base.clone();
+            let mut spec = template.clone();
+            spec["marks"] = json!([mark]);
+            doc["pages"][0]["root"]["spec"] = spec;
+            let err = ingest_value(&doc).unwrap_err();
+            assert_eq!(err.code(), ErrorCode::InvalidChart);
+            assert_eq!(
+                err.ast_path(),
+                Some(format!("pages[0].root.spec.marks[0].{expected_suffix}").as_str())
+            );
+        }
+    }
+
+    // Scenario 6(b) & 6(c): out-of-range series indices and degenerate equal-category endpoints.
+    for chart_type in ["groupedBars", "groupedHorizontalBars"] {
+        for (mark, expected_path) in [
+            (
+                json!({
+                    "type": "growthArrow",
+                    "startIndex": 0,
+                    "endIndex": 1,
+                    "startSeriesIndex": 2,
+                    "endSeriesIndex": 3,
+                    "startValue": 10.0,
+                    "endValue": 20.0,
+                    "label": "oob-start"
+                }),
+                "pages[0].root.spec.marks[0].startSeriesIndex",
+            ),
+            (
+                json!({
+                    "type": "growthArrow",
+                    "startIndex": 0,
+                    "endIndex": 1,
+                    "startSeriesIndex": 0,
+                    "endSeriesIndex": 2,
+                    "startValue": 10.0,
+                    "endValue": 20.0,
+                    "label": "oob-end"
+                }),
+                "pages[0].root.spec.marks[0].endSeriesIndex",
+            ),
+            (
+                json!({
+                    "type": "growthArrow",
+                    "startIndex": 1,
+                    "endIndex": 1,
+                    "startSeriesIndex": 1,
+                    "endSeriesIndex": 1,
+                    "startValue": 10.0,
+                    "endValue": 20.0,
+                    "label": "same-series"
+                }),
+                "pages[0].root.spec.marks[0]",
+            ),
+            (
+                json!({
+                    "type": "growthArrow",
+                    "startIndex": 1,
+                    "endIndex": 1,
+                    "startSeriesIndex": 0,
+                    "startValue": 10.0,
+                    "endValue": 20.0,
+                    "label": "only-start"
+                }),
+                "pages[0].root.spec.marks[0]",
+            ),
+            (
+                json!({
+                    "type": "growthArrow",
+                    "startIndex": 1,
+                    "endIndex": 1,
+                    "endSeriesIndex": 1,
+                    "startValue": 10.0,
+                    "endValue": 20.0,
+                    "label": "only-end"
+                }),
+                "pages[0].root.spec.marks[0]",
+            ),
+            (
+                json!({
+                    "type": "growthArrow",
+                    "startIndex": 1,
+                    "endIndex": 1,
+                    "startValue": 10.0,
+                    "endValue": 20.0,
+                    "label": "neither"
+                }),
+                "pages[0].root.spec.marks[0]",
+            ),
+        ] {
+            let mut doc = base.clone();
+            doc["pages"][0]["root"]["spec"] = json!({
+                "type": chart_type,
+                "categories": ["A", "B"],
+                "series": [
+                    { "name": "S0", "values": [10.0, 20.0] },
+                    { "name": "S1", "values": [15.0, 25.0] }
+                ],
+                "marks": [mark]
+            });
+            let err = ingest_value(&doc).unwrap_err();
+            assert_eq!(err.code(), ErrorCode::InvalidChart);
+            assert_eq!(err.ast_path(), Some(expected_path));
+        }
+    }
+
+    // Odd series count (3): `Some(1)` vs `None` on equal startIndex/endIndex is rejected (zero-span).
+    let mut odd_doc = base.clone();
+    odd_doc["pages"][0]["root"]["spec"] = json!({
+        "type": "groupedBars",
+        "categories": ["A", "B"],
+        "series": [
+            { "name": "S0", "values": [10.0, 20.0] },
+            { "name": "S1", "values": [15.0, 25.0] },
+            { "name": "S2", "values": [18.0, 28.0] }
+        ],
+        "marks": [{
+            "type": "growthArrow",
+            "startIndex": 0,
+            "endIndex": 0,
+            "startSeriesIndex": 1,
+            "startValue": 15.0,
+            "endValue": 25.0,
+            "label": "zero-span"
+        }]
+    });
+    let odd_err = ingest_value(&odd_doc).unwrap_err();
+    assert_eq!(odd_err.code(), ErrorCode::InvalidChart);
+    assert_eq!(odd_err.ast_path(), Some("pages[0].root.spec.marks[0]"));
+
+    // Existing error message preserved when both series indices are None and startIndex == endIndex.
+    let mut eq_none = base;
+    eq_none["pages"][0]["root"]["spec"] = json!({
+        "type": "groupedBars",
+        "categories": ["A", "B"],
+        "series": [{ "name": "S0", "values": [10.0, 20.0] }],
+        "marks": [{
+            "type": "growthArrow",
+            "startIndex": 0,
+            "endIndex": 0,
+            "startValue": 10.0,
+            "endValue": 20.0,
+            "label": "eq"
+        }]
+    });
+    let eq_err = ingest_value(&eq_none).unwrap_err();
+    assert!(
+        eq_err
+            .to_string()
+            .contains("growthArrow `startIndex` (0) must differ from `endIndex` (0)"),
+        "{eq_err}"
+    );
 }

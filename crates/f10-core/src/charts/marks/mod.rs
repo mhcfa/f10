@@ -13,14 +13,15 @@ mod reference_line;
 mod render;
 mod scoring;
 
+use crate::charts::bars::{ClusterSlotLayout, VerticalLabelPlacement};
 use crate::charts::cartesian::{
     CartesianPlotContext, ChartLegendLoc, ChartOrientation, LegendEntry, LegendSwatch,
 };
 use crate::charts::scales::{normalize_f64_zero, validate_chart_text};
-use crate::charts::scene::{ChartClipState, ChartError, ChartMarkerShape};
+use crate::charts::scene::{ChartClipState, ChartError, ChartMarkerShape, TextBoxMetrics};
 use crate::charts::theme::ChartTheme;
 use crate::format::{ValueFormatSpec, format_number};
-use crate::geometry::Rect;
+use crate::geometry::{Pt, Rect};
 pub use crate::spec::MarkLabelPlacement;
 use crate::spec::{Rgba, SeriesMarker, StrokeStyle, ValueDomainMode};
 
@@ -31,7 +32,9 @@ pub(crate) use self::geom::{Aabb, Segment2D, SeriesObstacles};
 pub(crate) use self::geom::{
     segment_interior_overlap_length, segment_intersects_aabb, segments_intersect,
 };
-pub(crate) use self::growth_arrow::{GrowthArrowPrimaryLabels, apply_growth_arrow_frame_pads};
+pub(crate) use self::growth_arrow::{
+    GrowthArrowPadOptions, GrowthArrowPrimaryLabels, apply_growth_arrow_frame_pads,
+};
 pub use self::line_overlay::extract_secondary_axis_spec;
 pub(crate) use self::line_overlay::has_secondary_line_overlay;
 use self::line_overlay::resolve_line_overlay_style;
@@ -114,6 +117,8 @@ pub struct CalloutMark {
 pub struct GrowthArrowMark {
     pub start_index: usize,
     pub end_index: usize,
+    pub start_series_index: Option<usize>,
+    pub end_series_index: Option<usize>,
     pub start_value: f64,
     pub end_value: f64,
     pub label: String,
@@ -153,6 +158,25 @@ pub enum ChartMark {
     Callout(CalloutMark),
     GrowthArrow(GrowthArrowMark),
     LineOverlay(LineOverlayMark),
+}
+
+/// Per-label host geometry for relocating vertical bar value/total labels off `lineOverlay` markers.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct VerticalBarLabelHost {
+    pub(crate) bar_rect: Option<Aabb>,
+    pub(crate) bar_color: Rgba,
+    pub(crate) placement: VerticalLabelPlacement,
+    pub(crate) metrics: TextBoxMetrics,
+    pub(crate) x: Pt,
+    pub(crate) color: Rgba,
+}
+
+/// Optional preset metadata threaded into overlay mark rendering.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct PrimaryOverlayContext<'a> {
+    pub(crate) vertical_bar_hosts: Option<&'a [VerticalBarLabelHost]>,
+    pub(crate) cluster_layout: Option<ClusterSlotLayout>,
+    pub(crate) series_marker_rects: &'a [Aabb],
 }
 
 /// Overlay mark rendering summary consumed by unified collision diagnostics.
@@ -445,12 +469,41 @@ fn validate_mark_label_and_placement(
     Ok(())
 }
 
-/// Validates programmatic `ChartMark` entries against `category_count`, `orientation`, and text
-/// hygiene rules.
+fn validate_mark_series_index(
+    idx: usize,
+    field: &str,
+    series_idx: Option<usize>,
+    clustered_series_count: Option<usize>,
+) -> Result<(), ChartError> {
+    let Some(s_idx) = series_idx else {
+        return Ok(());
+    };
+    let Some(series_count) = clustered_series_count else {
+        return Err(ChartError::InvalidInput {
+            field: "marks",
+            message: format!(
+                "marks[{idx}].{field} is only supported on groupedBars and groupedHorizontalBars"
+            ),
+        });
+    };
+    if s_idx >= series_count {
+        return Err(ChartError::InvalidInput {
+            field: "marks",
+            message: format!(
+                "marks[{idx}].{field} ({s_idx}) out of range for {series_count} series"
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// Validates programmatic `ChartMark` entries against `category_count`, `orientation`,
+/// optional `clustered_series_count`, and text hygiene rules.
 pub(crate) fn validate_marks(
     marks: &[ChartMark],
     category_count: usize,
     orientation: ChartOrientation,
+    clustered_series_count: Option<usize>,
 ) -> Result<(), ChartError> {
     let mut has_secondary_line_overlay = false;
     for (idx, mark) in marks.iter().enumerate() {
@@ -524,14 +577,49 @@ pub(crate) fn validate_marks(
             ChartMark::GrowthArrow(ga) => {
                 validate_mark_slot(idx, "start_index", ga.start_index, category_count)?;
                 validate_mark_slot(idx, "end_index", ga.end_index, category_count)?;
+                validate_mark_series_index(
+                    idx,
+                    "start_series_index",
+                    ga.start_series_index,
+                    clustered_series_count,
+                )?;
+                validate_mark_series_index(
+                    idx,
+                    "end_series_index",
+                    ga.end_series_index,
+                    clustered_series_count,
+                )?;
                 if ga.start_index == ga.end_index {
-                    return Err(ChartError::InvalidInput {
-                        field: "marks",
-                        message: format!(
-                            "marks[{idx}].start_index ({}) must differ from end_index ({})",
-                            ga.start_index, ga.end_index
-                        ),
-                    });
+                    match (ga.start_series_index, ga.end_series_index) {
+                        (Some(a), Some(b)) if a != b => {}
+                        (None, None) => {
+                            return Err(ChartError::InvalidInput {
+                                field: "marks",
+                                message: format!(
+                                    "marks[{idx}].start_index ({}) must differ from end_index ({})",
+                                    ga.start_index, ga.end_index
+                                ),
+                            });
+                        }
+                        (Some(a), Some(b)) => {
+                            return Err(ChartError::InvalidInput {
+                                field: "marks",
+                                message: format!(
+                                    "marks[{idx}].start_series_index ({a}) must differ from end_series_index ({b}) when start_index equals end_index ({})",
+                                    ga.start_index
+                                ),
+                            });
+                        }
+                        (Some(_), None) | (None, Some(_)) => {
+                            return Err(ChartError::InvalidInput {
+                                field: "marks",
+                                message: format!(
+                                    "marks[{idx}] with equal start_index and end_index ({}) requires both start_series_index and end_series_index with distinct values",
+                                    ga.start_index
+                                ),
+                            });
+                        }
+                    }
                 }
                 validate_mark_finite_f64(idx, "start_value", ga.start_value)?;
                 validate_mark_finite_f64(idx, "end_value", ga.end_value)?;
@@ -659,8 +747,9 @@ pub(crate) fn finalize_overlay_marks_and_collisions(
     marks: &[ChartMark],
     limit_kind: AxisLimitKind,
     collision_prefix: &str,
-    primary_label_boxes: &[Rect],
+    primary_label_boxes: &mut [Rect],
     series_obstacles: &SeriesObstacles,
+    overlay_ctx: PrimaryOverlayContext<'_>,
 ) -> Result<(), ChartError> {
     let marks_outcome = render_overlay_marks(
         ctx,
@@ -668,6 +757,7 @@ pub(crate) fn finalize_overlay_marks_and_collisions(
         limit_kind,
         primary_label_boxes,
         series_obstacles,
+        overlay_ctx,
     )?;
     match limit_kind {
         AxisLimitKind::Explicit => match marks_outcome.clip_state {

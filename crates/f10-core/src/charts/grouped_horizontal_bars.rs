@@ -14,9 +14,10 @@ use crate::charts::cartesian::{
     render_cartesian_frame_with_premeasured,
 };
 use crate::charts::marks::{
-    AxisLimitKind, ChartMark, GrowthArrowPrimaryLabels, PresetLegendDefault, SeriesObstacles,
-    apply_growth_arrow_frame_pads, collect_mark_domain_values,
-    finalize_overlay_marks_and_collisions, resolve_chart_legend, validate_marks,
+    AxisLimitKind, ChartMark, GrowthArrowPadOptions, GrowthArrowPrimaryLabels, PresetLegendDefault,
+    PrimaryOverlayContext, SeriesObstacles, apply_growth_arrow_frame_pads,
+    collect_mark_domain_values, finalize_overlay_marks_and_collisions, resolve_chart_legend,
+    validate_marks,
 };
 use crate::charts::scales::validate_categories;
 use crate::charts::scene::{ChartClipState, ChartError, ChartOutput, ChartViewport};
@@ -57,6 +58,7 @@ pub fn render_grouped_horizontal_bars(
         &spec.marks,
         spec.categories.len(),
         ChartOrientation::Horizontal,
+        Some(spec.series.len()),
     )?;
 
     let resolved_vp = theme.resolve_viewport(viewport)?;
@@ -148,7 +150,10 @@ pub fn render_grouped_horizontal_bars(
     apply_growth_arrow_frame_pads(
         &mut frame_spec,
         &spec.marks,
-        GrowthArrowPrimaryLabels::ReservedOrAbsent,
+        GrowthArrowPadOptions {
+            primary_labels: GrowthArrowPrimaryLabels::ReservedOrAbsent,
+            clustered_series_count: Some(prepared_series.len()),
+        },
         resolved_vp,
         theme,
         fonts,
@@ -264,8 +269,12 @@ pub fn render_grouped_horizontal_bars(
                 &spec.marks,
                 AxisLimitKind::from_explicit(spec.x_lim),
                 collision_prefix,
-                &label_boxes,
+                &mut label_boxes,
                 &series_obstacles,
+                PrimaryOverlayContext {
+                    cluster_layout: Some(slot_layout),
+                    ..PrimaryOverlayContext::default()
+                },
             )
         },
     )

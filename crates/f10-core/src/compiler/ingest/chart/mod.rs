@@ -110,6 +110,8 @@ pub(crate) struct ValidatedCalloutMark {
 pub(crate) struct ValidatedGrowthArrowMark {
     pub start_index: usize,
     pub end_index: usize,
+    pub start_series_index: Option<usize>,
+    pub end_series_index: Option<usize>,
     pub start_value: f64,
     pub end_value: f64,
     pub label: String,

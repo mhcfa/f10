@@ -2585,6 +2585,8 @@ mod tests {
             ChartMarkSpec::GrowthArrow(GrowthArrowMarkSpec {
                 start_index: 0,
                 end_index: 4,
+                start_series_index: None,
+                end_series_index: None,
                 start_value: 100.0,
                 end_value: 185.5,
                 label: "+16.7% CAGR".to_owned(),
@@ -2607,9 +2609,39 @@ mod tests {
             r#"{"type":"growthArrow","startIndex":3,"endIndex":0,"startValue":50.0,"endValue":25.0,"label":"-50%"}"#
         );
 
+        let with_series = json!({
+            "type": "growthArrow",
+            "startIndex": 1,
+            "endIndex": 1,
+            "startSeriesIndex": 0,
+            "endSeriesIndex": 2,
+            "startValue": 40.0,
+            "endValue": 90.0,
+            "label": "+50"
+        });
+        let parsed_series: ChartMarkSpec = serde_json::from_value(with_series.clone()).unwrap();
+        assert_eq!(
+            parsed_series,
+            ChartMarkSpec::GrowthArrow(GrowthArrowMarkSpec {
+                start_index: 1,
+                end_index: 1,
+                start_series_index: Some(0),
+                end_series_index: Some(2),
+                start_value: 40.0,
+                end_value: 90.0,
+                label: "+50".to_owned(),
+                color: None,
+            })
+        );
+        assert_eq!(serde_json::to_value(&parsed_series).unwrap(), with_series);
+
         for bad in [
             json!({ "type": "growthArrow", "start_index": 0, "endIndex": 1, "startValue": 1.0, "endValue": 2.0, "label": "+100%" }),
             json!({ "type": "growthArrow", "startIndex": 0, "end_index": 1, "startValue": 1.0, "endValue": 2.0, "label": "+100%" }),
+            json!({ "type": "growthArrow", "startIndex": 0, "endIndex": 1, "start_series_index": 0, "startValue": 1.0, "endValue": 2.0, "label": "+100%" }),
+            json!({ "type": "growthArrow", "startIndex": 0, "endIndex": 1, "end_series_index": 0, "startValue": 1.0, "endValue": 2.0, "label": "+100%" }),
+            json!({ "type": "growthArrow", "startIndex": 0, "endIndex": 1, "startSeriesIndex": -1, "startValue": 1.0, "endValue": 2.0, "label": "+100%" }),
+            json!({ "type": "growthArrow", "startIndex": 0, "endIndex": 1, "seriesIndex": 0, "startValue": 1.0, "endValue": 2.0, "label": "+100%" }),
             json!({ "type": "growthArrow", "startIndex": 0, "endIndex": 1, "start_value": 1.0, "endValue": 2.0, "label": "+100%" }),
             json!({ "type": "growthArrow", "startIndex": 0, "endIndex": 1, "startValue": 1.0, "end_value": 2.0, "label": "+100%" }),
             json!({ "type": "growthArrow", "startIndex": 0, "endIndex": 1, "startValue": 1.0, "endValue": 2.0, "label": "+100%", "labelPlacement": "legend" }),

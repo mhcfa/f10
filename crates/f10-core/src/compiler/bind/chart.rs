@@ -565,6 +565,8 @@ fn bind_chart_marks(
                 out.push(ChartMark::GrowthArrow(GrowthArrowMark {
                     start_index: ga.start_index,
                     end_index: ga.end_index,
+                    start_series_index: ga.start_series_index,
+                    end_series_index: ga.end_series_index,
                     start_value: ga.start_value,
                     end_value: ga.end_value,
                     label: ga.label.clone(),

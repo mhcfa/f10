@@ -5,26 +5,25 @@ use std::num::NonZeroUsize;
 use crate::charts::bars::{
     PremeasureLabelEntry, TOTAL_LABEL_WEIGHT, VALUE_LABEL_WEIGHT, ValueLabelHeadroom,
     VerticalBarLabel, VerticalBarRect, VerticalLabelPads, VerticalLabelPlacement,
-    VerticalPlotBounds, VerticalPremeasureArgs, compute_bar_label_headroom,
-    emit_vertical_bar_label, premeasure_vertical_bar_labels, resolve_bar_label,
-    value_label_placement,
+    VerticalPlotBounds, VerticalPremeasureArgs, apply_vertical_bar_frame_pads,
+    compute_bar_label_headroom, compute_vertical_bar_label_geometry, emit_vertical_bar_label,
+    premeasure_vertical_bar_labels, resolve_bar_label, value_label_placement,
 };
 use crate::charts::cartesian::{
-    CartesianFrameSpec, ChartLegendLoc, ChartOrientation, LegendEntry, LegendSwatch,
-    ValueDomainMode, render_cartesian_frame_with_premeasured,
+    AXIS_LINE_WIDTH_PT, CartesianFrameSpec, ChartLegendLoc, ChartOrientation, LegendEntry,
+    LegendSwatch, ValueDomainMode, render_cartesian_frame_with_premeasured,
 };
 use crate::charts::marks::{
-    AxisLimitKind, ChartMark, GrowthArrowPrimaryLabels, PresetLegendDefault, Segment2D,
-    SeriesObstacles, apply_growth_arrow_frame_pads, collect_mark_domain_values,
-    extract_secondary_axis_spec, finalize_overlay_marks_and_collisions, resolve_chart_legend,
-    validate_marks,
+    Aabb, AxisLimitKind, ChartMark, PresetLegendDefault, PrimaryOverlayContext, Segment2D,
+    SeriesObstacles, VerticalBarLabelHost, collect_mark_domain_values, extract_secondary_axis_spec,
+    finalize_overlay_marks_and_collisions, resolve_chart_legend, validate_marks,
 };
 use crate::charts::scales::{
     normalize_f64_zero, validate_chart_text, validate_optional_chart_text,
 };
 use crate::charts::scene::{
     ChartClipState, ChartError, ChartOutput, ChartPrimitive, ChartStroke, ChartViewport,
-    pt_from_f64, pt_non_neg_from_f64,
+    TextBoxMetrics, pt_from_f64, pt_non_neg_from_f64,
 };
 use crate::charts::theme::{ChartTheme, resolve_legible_label_color};
 use crate::format::{ValueFormatSpec, format_number, format_signed_delta};
@@ -36,6 +35,7 @@ use crate::text::{FontMeasurer, TextMeasureStyle};
 pub const VARIANCE_BRIDGE_BAND_PADDING: f64 = 0.34;
 
 const CONNECTOR_WIDTH_PT: f64 = 0.75;
+const ZERO_SPINE_CLEARANCE_PT: f64 = 1.0;
 const DEFAULT_TOTAL_LABEL: &str = "Total";
 const DEFAULT_POSITIVE_LABEL: &str = "Positive";
 const DEFAULT_NEGATIVE_LABEL: &str = "Negative";
@@ -266,7 +266,12 @@ pub fn render_variance_bridge(
     validate_optional_chart_text("total_label", spec.total_label.as_deref())?;
     validate_optional_chart_text("positive_label", spec.positive_label.as_deref())?;
     validate_optional_chart_text("negative_label", spec.negative_label.as_deref())?;
-    validate_marks(&spec.marks, spec.steps.len(), ChartOrientation::Vertical)?;
+    validate_marks(
+        &spec.marks,
+        spec.steps.len(),
+        ChartOrientation::Vertical,
+        None,
+    )?;
 
     let resolved_vp = theme.resolve_viewport(viewport)?;
     let accumulated = accumulate_bridge_steps(spec.steps.iter().map(|s| (s.kind, s.value)))
@@ -293,12 +298,7 @@ pub fn render_variance_bridge(
         (extra, mark_vals)
     };
 
-    let VerticalLabelPads {
-        top_pad,
-        bottom_pad,
-        labels: premeasured_labels,
-        missing_glyphs: mut premeasured_missing_glyphs,
-    } = if spec.show_values {
+    let mut label_pads = if spec.show_values {
         premeasure_vertical_bar_labels(
             &VerticalPremeasureArgs {
                 y_lim: spec.y_lim,
@@ -362,25 +362,22 @@ pub fn render_variance_bridge(
         legend_entries,
         legend_loc,
         legend_ncol: spec.legend_ncol,
-        top_pad,
-        bottom_pad,
+        top_pad: label_pads.top_pad,
+        bottom_pad: label_pads.bottom_pad,
         right_pad: Pt::ZERO,
         left_pad: Pt::ZERO,
     };
-    let primary_labels = if spec.show_values && spec.y_lim.is_none() {
-        GrowthArrowPrimaryLabels::Unreserved
-    } else {
-        GrowthArrowPrimaryLabels::ReservedOrAbsent
-    };
-    apply_growth_arrow_frame_pads(
+    apply_vertical_bar_frame_pads(
         &mut frame_spec,
+        &mut label_pads,
         &spec.marks,
-        primary_labels,
+        None,
         resolved_vp,
         theme,
         fonts,
-        &mut premeasured_missing_glyphs,
     )?;
+    let premeasured_labels = label_pads.labels;
+    let premeasured_missing_glyphs = label_pads.missing_glyphs;
 
     render_cartesian_frame_with_premeasured(
         &frame_spec,
@@ -399,8 +396,11 @@ pub fn render_variance_bridge(
             let bar_w_f64 = f64::from(bar_w.get());
 
             let mut label_boxes: Vec<Rect> = Vec::new();
+            let mut label_hosts: Vec<VerticalBarLabelHost> = Vec::new();
             let mut series_obstacles = SeriesObstacles::default();
             let mut bar_lefts: Vec<Pt> = Vec::with_capacity(accumulated.steps.len());
+            let mut drawn_bars: Vec<Option<(Aabb, Rgba)>> =
+                Vec::with_capacity(accumulated.steps.len());
 
             // 1. Emit bar rects inside `ctx.clipped_primitives` and track clip state.
             for (idx, step) in accumulated.steps.iter().enumerate() {
@@ -417,24 +417,29 @@ pub fn render_variance_bridge(
                     ctx.clip_state = ChartClipState::Clipped;
                 }
 
-                if step.value != 0.0 {
+                let drawn = if step.value != 0.0 {
                     let color = match step.kind {
                         BridgeStepKind::Total => total_color,
                         BridgeStepKind::Delta if step.value > 0.0 => positive_color,
                         BridgeStepKind::Delta => negative_color,
                     };
-                    bounds.emit_bar_rect(
-                        ctx,
-                        VerticalBarRect {
-                            x: bar_x,
-                            width: bar_w,
-                            lo: step.lo,
-                            hi: step.hi,
-                            color,
-                        },
-                        &mut series_obstacles,
-                    )?;
-                }
+                    bounds
+                        .emit_bar_rect(
+                            ctx,
+                            VerticalBarRect {
+                                x: bar_x,
+                                width: bar_w,
+                                lo: step.lo,
+                                hi: step.hi,
+                                color,
+                            },
+                            &mut series_obstacles,
+                        )?
+                        .map(|rect| (rect, color))
+                } else {
+                    None
+                };
+                drawn_bars.push(drawn);
             }
 
             // 2. Emit dotted horizontal step connectors after bar rects inside `ctx.clipped_primitives`.
@@ -512,6 +517,20 @@ pub fn render_variance_bridge(
                     ctx.theme.label_color,
                 );
 
+                struct PreparedStepLabel {
+                    x: Pt,
+                    anchor_val: f64,
+                    placement: VerticalLabelPlacement,
+                    weight: u16,
+                    color: Rgba,
+                    text: String,
+                    metrics: TextBoxMetrics,
+                    aabb: Aabb,
+                    bar_rect: Option<Aabb>,
+                    bar_color: Rgba,
+                }
+
+                let mut prepared_labels = Vec::with_capacity(accumulated.steps.len());
                 for (idx, step) in accumulated.steps.iter().enumerate() {
                     let bar_cx =
                         ctx.category_scale
@@ -532,23 +551,124 @@ pub fn render_variance_bridge(
                     )?;
                     let (anchor_val, placement) =
                         step_label_anchor_and_placement(step, baseline_val);
+                    let (_, _, default_rect) = compute_vertical_bar_label_geometry(
+                        ctx,
+                        bar_cx,
+                        anchor_val,
+                        placement,
+                        metrics,
+                        "value_label.y",
+                    )?;
                     let label_color = match step.kind {
                         BridgeStepKind::Total => ctx.theme.label_color,
                         BridgeStepKind::Delta if step.value > 0.0 => positive_label_color,
                         BridgeStepKind::Delta if step.value < 0.0 => negative_label_color,
                         BridgeStepKind::Delta => ctx.theme.label_color,
                     };
+                    let (bar_rect, bar_color) = match drawn_bars.get(idx).copied().flatten() {
+                        Some((rect, color)) => (Some(rect), color),
+                        None => (None, total_color),
+                    };
+                    prepared_labels.push(PreparedStepLabel {
+                        x: bar_cx,
+                        anchor_val,
+                        placement,
+                        weight: step_label_weight(step.kind),
+                        color: label_color,
+                        text,
+                        metrics,
+                        aabb: Aabb::from_rect(default_rect),
+                        bar_rect,
+                        bar_color,
+                    });
+                }
+
+                if 0.0 >= bounds.d_min && 0.0 <= bounds.d_max {
+                    let y_zero = f64::from(ctx.value_scale.map(0.0)?.get());
+                    let spine_half = 0.5 * AXIS_LINE_WIDTH_PT + ZERO_SPINE_CLEARANCE_PT;
+                    let plot_aabb = Aabb::from_rect(ctx.plot_box);
+                    let viewport_aabb = Aabb::from_viewport(ctx.resolved_viewport.viewport);
+                    let legend_card_aabb = ctx.legend_card_box.map(Aabb::from_rect);
+
+                    for (idx, step) in accumulated.steps.iter().enumerate() {
+                        match step.kind {
+                            BridgeStepKind::Total => continue,
+                            BridgeStepKind::Delta => {}
+                        }
+                        let Some(entry) = prepared_labels.get(idx) else {
+                            continue;
+                        };
+                        let flipped_placement = if step.value < 0.0
+                            && step.end >= 0.0
+                            && entry.aabb.bottom >= y_zero - spine_half
+                        {
+                            Some(VerticalLabelPlacement::Above)
+                        } else if step.value > 0.0
+                            && step.end <= 0.0
+                            && entry.aabb.top <= y_zero + spine_half
+                        {
+                            Some(VerticalLabelPlacement::Below)
+                        } else {
+                            None
+                        };
+                        let Some(flipped) = flipped_placement else {
+                            continue;
+                        };
+                        let (_, _, cand_rect) = compute_vertical_bar_label_geometry(
+                            ctx,
+                            entry.x,
+                            step.start,
+                            flipped,
+                            entry.metrics,
+                            "value_label.y",
+                        )?;
+                        let cand = Aabb::from_rect(cand_rect);
+                        let clear_of_frame = !cand.exceeds(plot_aabb)
+                            && !cand.exceeds(viewport_aabb)
+                            && legend_card_aabb.is_none_or(|b| !cand.overlaps(b))
+                            && !ctx
+                                .external_legend_boxes
+                                .iter()
+                                .any(|&r| cand.overlaps(Aabb::from_rect(r)))
+                            && !ctx
+                                .frame_label_boxes
+                                .iter()
+                                .any(|&r| cand.overlaps(Aabb::from_rect(r)));
+                        let clear_of_siblings = !prepared_labels
+                            .iter()
+                            .enumerate()
+                            .any(|(j, other)| j != idx && cand.overlaps(other.aabb));
+                        if clear_of_frame
+                            && clear_of_siblings
+                            && let Some(slot) = prepared_labels.get_mut(idx)
+                        {
+                            slot.anchor_val = step.start;
+                            slot.placement = flipped;
+                            slot.aabb = cand;
+                        }
+                    }
+                }
+
+                for entry in prepared_labels {
+                    label_hosts.push(VerticalBarLabelHost {
+                        bar_rect: entry.bar_rect,
+                        bar_color: entry.bar_color,
+                        placement: entry.placement,
+                        metrics: entry.metrics,
+                        x: entry.x,
+                        color: entry.color,
+                    });
                     emit_vertical_bar_label(
                         ctx,
                         VerticalBarLabel {
-                            x: bar_cx,
-                            anchor_val,
-                            placement,
-                            weight: step_label_weight(step.kind),
-                            color: label_color,
+                            x: entry.x,
+                            anchor_val: entry.anchor_val,
+                            placement: entry.placement,
+                            weight: entry.weight,
+                            color: entry.color,
                             y_field: "value_label.y",
-                            text,
-                            metrics,
+                            text: entry.text,
+                            metrics: entry.metrics,
                         },
                         &mut label_boxes,
                     )?;
@@ -565,8 +685,12 @@ pub fn render_variance_bridge(
                 &spec.marks,
                 AxisLimitKind::from_explicit(spec.y_lim),
                 collision_prefix,
-                &label_boxes,
+                &mut label_boxes,
                 &series_obstacles,
+                PrimaryOverlayContext {
+                    vertical_bar_hosts: spec.show_values.then_some(label_hosts.as_slice()),
+                    ..PrimaryOverlayContext::default()
+                },
             )
         },
     )

@@ -810,7 +810,6 @@ const page1 = page(
                     forecastLabel: "Forecast",
                     axisLabel: "$M",
                     valueFmt: "${:,.0f}",
-                    yLim: [0, 3000],
                     showValues: true,
                     legendLoc: "top",
                     marks: [
@@ -832,7 +831,7 @@ const page1 = page(
                           type: "secondary",
                           axisLabel: "GM %",
                           valueFmt: "{:.0%}",
-                          yLim: [0.0, 0.45],
+                          domainMode: "zeroAnchored",
                         },
                         label: "Gross Mgn",
                         color: "ochre",
@@ -1117,7 +1116,6 @@ const page2 = page(
                   forecastStart: SCENARIOS.forecastStart,
                   axisLabel: "$/sh",
                   valueFmt: "${:,.0f}",
-                  yLim: [45, 212],
                   endLabels: "nameAndValue",
                   legendLoc: "none",
                   series: [

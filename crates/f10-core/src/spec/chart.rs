@@ -283,6 +283,10 @@ pub struct CalloutMarkSpec {
 pub struct GrowthArrowMarkSpec {
     pub start_index: u32,
     pub end_index: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_series_index: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_series_index: Option<u32>,
     pub start_value: f64,
     pub end_value: f64,
     pub label: String,

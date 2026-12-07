@@ -750,12 +750,14 @@ fn c02_scenario_5_explicit_ylim_clipping_connector_skipping_weight_top_pad_and_m
             self.inner.cap_height_pt(style)
         }
     }
+    // Anchor both Start (weight 600, val 50) and Up (weight 500, end 70) at/above explicit y_max
+    // so closed-form explicit-yLim deficit equals full `label_gap + ascent` verbatim.
     let mut weight_spec = base_bridge_input(vec![
         total_step("Start", 50.0), // Above, weight 600
-        delta_step("Up", 20.0),    // Above, weight 500
+        delta_step("Up", 20.0),    // Above, weight 500 (end = 70 >= 50)
         delta_step("Down", -10.0), // Below, weight 500
     ]);
-    weight_spec.y_lim = Some((0.0, 100.0));
+    weight_spec.y_lim = Some((0.0, 50.0));
     let tall_total = WeightAscentMeasurer {
         inner: &shaper,
         ascent_600: 18.0,
@@ -780,7 +782,7 @@ fn c02_scenario_5_explicit_ylim_clipping_connector_skipping_weight_top_pad_and_m
             12.0,
             0.05
         ),
-        "weight 600 Total Above label must drive top_pad delta"
+        "weight 600 Total Above label must drive top_pad delta when anchor >= y_max"
     );
     assert!(
         approx_eq(
@@ -788,7 +790,22 @@ fn c02_scenario_5_explicit_ylim_clipping_connector_skipping_weight_top_pad_and_m
             10.0,
             0.05
         ),
-        "weight 500 Delta Above label must drive top_pad delta"
+        "weight 500 Delta Above label must drive top_pad delta when anchor >= y_max"
+    );
+
+    // With generous explicit yLim headroom (50/70 inside [0, 100]), closed-form deficit reclaims top_pad to 0pt.
+    weight_spec.y_lim = Some((0.0, 100.0));
+    assert_eq!(
+        render_variance_bridge(&weight_spec, vp, &theme, &tall_total)
+            .unwrap()
+            .scene
+            .plot_box
+            .y(),
+        render_variance_bridge(&weight_spec, vp, &theme, &flat_both)
+            .unwrap()
+            .scene
+            .plot_box
+            .y()
     );
 
     // Negative total (`Below`, weight 600) must NOT inflate `top_pad`.
@@ -1274,4 +1291,188 @@ fn polish_scenario_5_and_6_bridge_label_tints_and_connector_style() {
         })
         .expect("expected +25 label");
     assert_eq!(gain_low.color, theme.label_color);
+}
+
+#[test]
+fn scenario_8_variance_bridge_symmetric_zero_spine_clearance() {
+    use crate::charts::{LineOverlayAxis, LineOverlayMark};
+    use crate::spec::SeriesMarker;
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(420.0), pt(220.0)).unwrap();
+
+    let find_unclipped = |out: &crate::charts::ChartOutput, txt: &str| {
+        let ci = out
+            .scene
+            .primitives
+            .iter()
+            .position(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
+            .unwrap();
+        out.scene.primitives[ci + 1..]
+            .iter()
+            .find_map(|p| match p {
+                ChartPrimitive::Text(t) if t.content == txt => Some(t.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing unclipped text `{txt}`"))
+    };
+
+    // (a) Negative delta staying non-negative (`delta < 0, end >= 0`) near $0 flips Above `step.start`.
+    let mut neg_near_zero = base_bridge_input(vec![
+        total_step("Start", 100.0),
+        delta_step("BigDrop", -60.0), // end=40, well clear of 0 -> stays Below
+        delta_step("NearZero", -36.0), // start=40, end=4 -> default Below crosses y(0) -> flips Above 40
+        total_step("End", 4.0),
+    ]);
+    neg_near_zero.y_lim = Some((0.0, 120.0));
+    let out_a = render_variance_bridge(&neg_near_zero, vp, &theme, &shaper).unwrap();
+    assert!(out_a.diagnostics.is_empty(), "{:?}", out_a.diagnostics);
+    let big_drop = find_unclipped(&out_a, "-60");
+    let near_zero = find_unclipped(&out_a, "-36");
+    let bars_a = extract_bar_rects(&out_a.scene.primitives, out_a.scene.plot_box);
+    // `-60` stays Below bar 1.
+    assert_eq!(big_drop.baseline, ChartTextBaseline::Hanging);
+    assert!(big_drop.position.y > bars_a[1].0.bottom().unwrap());
+    // `-36` flips Above bar 2 (`step.start = 40`).
+    assert_eq!(near_zero.baseline, ChartTextBaseline::Alphabetic);
+    assert!(
+        near_zero.position.y < bars_a[2].0.y(),
+        "expected `-36` to flip Above bar top ({}), got {}",
+        bars_a[2].0.y().get(),
+        near_zero.position.y.get()
+    );
+    // `Total` step "4" remains Above as normal.
+    let end_tot = find_unclipped(&out_a, "4");
+    assert_eq!(end_tot.baseline, ChartTextBaseline::Alphabetic);
+
+    // (b) Symmetric positive delta staying non-positive (`delta > 0, end <= 0`) near elevated y(0.0)
+    //     flips Below `step.start`.
+    let mut pos_near_zero = base_bridge_input(vec![
+        total_step("Start", -100.0),
+        delta_step("BigGain", 60.0), // end=-40, well clear of 0 -> stays Above
+        delta_step("NearZero", 36.0), // start=-40, end=-4 -> default Above crosses y(0) -> flips Below -40
+        total_step("End", -4.0),
+    ]);
+    pos_near_zero.y_lim = Some((-120.0, 0.0));
+    let out_b = render_variance_bridge(&pos_near_zero, vp, &theme, &shaper).unwrap();
+    assert!(out_b.diagnostics.is_empty(), "{:?}", out_b.diagnostics);
+    let big_gain = find_unclipped(&out_b, "+60");
+    let pos_nz = find_unclipped(&out_b, "+36");
+    let bars_b = extract_bar_rects(&out_b.scene.primitives, out_b.scene.plot_box);
+    assert_eq!(big_gain.baseline, ChartTextBaseline::Alphabetic);
+    assert!(big_gain.position.y < bars_b[1].0.y());
+    assert_eq!(pos_nz.baseline, ChartTextBaseline::Hanging);
+    assert!(
+        pos_nz.position.y > bars_b[2].0.bottom().unwrap(),
+        "expected `+36` to flip Below bar bottom ({}), got {}",
+        bars_b[2].0.bottom().unwrap().get(),
+        pos_nz.position.y.get()
+    );
+
+    // (c) Sign-crossing delta (`start > 0 && end < 0`) MUST NOT flip.
+    let mut sign_cross = base_bridge_input(vec![
+        total_step("Start", 20.0),
+        delta_step("Cross", -25.0), // end = -5 < 0 -> stays Below
+        total_step("End", -5.0),
+    ]);
+    sign_cross.y_lim = Some((-40.0, 40.0));
+    let out_cross = render_variance_bridge(&sign_cross, vp, &theme, &shaper).unwrap();
+    let cross_lbl = find_unclipped(&out_cross, "-25");
+    assert_eq!(cross_lbl.baseline, ChartTextBaseline::Hanging);
+
+    // (d) Flip rejected when flipped candidate would exceed `plot_box` (`step.start == y_max`).
+    let mut blocked_top = base_bridge_input(vec![
+        total_step("Start", 100.0),
+        delta_step("DropAll", -98.0), // start=100 == y_max -> Above exceeds plot_box.top!
+        total_step("End", 2.0),
+    ]);
+    blocked_top.y_lim = Some((0.0, 100.0));
+    let out_blocked = render_variance_bridge(&blocked_top, vp, &theme, &shaper).unwrap();
+    let drop_all = find_unclipped(&out_blocked, "-98");
+    assert_eq!(
+        drop_all.baseline,
+        ChartTextBaseline::Hanging,
+        "flip exceeding plot_box.top must be rejected"
+    );
+
+    // (e) Flip rejected when flipped candidate would overlap a sibling step label, including
+    //     sequential step-order update where an accepted prior flip blocks the next step's flip.
+    let mut sibling_block = base_bridge_input(vec![
+        total_step("S0", 40.0),
+        delta_step("S1", -38.0), // start=40 -> Above 40 hits S0's wide "$40.0000M" label
+        total_step("S2", 2.0),
+        total_step("S3", 2.0),
+        total_step("S4", 2.0),
+    ]);
+    sibling_block.y_lim = Some((0.0, 120.0));
+    sibling_block.value_fmt = Some(ValueFormatSpec::parse("${:,.4f}M").unwrap());
+    let narrow_vp = ChartViewport::new(pt(210.0), pt(180.0)).unwrap();
+    let out_sib = render_variance_bridge(&sibling_block, narrow_vp, &theme, &shaper).unwrap();
+    let sib_lbl = find_unclipped(&out_sib, "-$38.0000M");
+    assert_eq!(
+        sib_lbl.baseline,
+        ChartTextBaseline::Hanging,
+        "flip colliding with sibling step 0 label at y=40 must be rejected"
+    );
+
+    // Prior accepted flip (S2 flipping Above 12) blocks adjacent S3 from flipping Above 7.
+    let mut seq_flip = base_bridge_input(vec![
+        total_step("S0", 100.0),
+        delta_step("S1", -88.0), // end=12 (clear of y=0) -> stays Below 12
+        delta_step("S2", -5.0),  // 12->7 (crosses y=0) -> flips Above 12 (vertically clear of S1)
+        delta_step("S3", -3.0),  // 7->4 (crosses y=0) -> Above 7 overlaps S2's flipped Above 12!
+        total_step("S4", 80.0),  // far above so only S2's prior accepted flip blocks S3
+    ]);
+    seq_flip.y_lim = Some((0.0, 120.0));
+    seq_flip.value_fmt = Some(ValueFormatSpec::parse("${:,.4f}M").unwrap());
+    let seq_vp = ChartViewport::new(pt(210.0), pt(165.0)).unwrap();
+    let out_seq = render_variance_bridge(&seq_flip, seq_vp, &theme, &shaper).unwrap();
+    assert_eq!(
+        find_unclipped(&out_seq, "-$88.0000M").baseline,
+        ChartTextBaseline::Hanging,
+        "S1 (end=12) should stay Below clear of y=0"
+    );
+    assert_eq!(
+        find_unclipped(&out_seq, "-$5.0000M").baseline,
+        ChartTextBaseline::Alphabetic,
+        "S2 should flip Above 12 first"
+    );
+    assert_eq!(
+        find_unclipped(&out_seq, "-$3.0000M").baseline,
+        ChartTextBaseline::Hanging,
+        "S3 flip Above 7 must be rejected due to S2's previously accepted flip Above 12"
+    );
+
+    // (f) Flipped delta label + `lineOverlay` marker hitting the flipped `Above` label relocates
+    //     using the updated `Above` host placement (inside top crown -> `Hanging`, below bar.top).
+    let pb_a = out_a.scene.plot_box;
+    let flipped_mid_y = f64::from(near_zero.position.y.get()) - 2.5;
+    let marker_val = 120.0 * (f64::from(pb_a.bottom().unwrap().get()) - flipped_mid_y)
+        / f64::from(pb_a.height().get());
+    let mut with_overlay = neg_near_zero;
+    with_overlay.marks = vec![ChartMark::LineOverlay(LineOverlayMark {
+        values: vec![Some(10.0), Some(10.0), Some(marker_val), Some(10.0)],
+        axis: LineOverlayAxis::Primary,
+        label: None,
+        color: None,
+        line_style: Some(StrokeStyle::Solid),
+        marker: SeriesMarker::Circle,
+        show_values: false,
+    })];
+    let out_ov = render_variance_bridge(&with_overlay, vp, &theme, &shaper).unwrap();
+    assert!(out_ov.diagnostics.is_empty(), "{:?}", out_ov.diagnostics);
+    let relocated_nz = find_unclipped(&out_ov, "-36");
+    let bars_ov = extract_bar_rects(&out_ov.scene.primitives, out_ov.scene.plot_box);
+    // Tall enough bar (40 -> 4): Candidate A puts `Above` label inside top crown (`Hanging`, y > bar.top).
+    assert_eq!(relocated_nz.baseline, ChartTextBaseline::Hanging);
+    assert!(
+        relocated_nz.position.y > bars_ov[2].0.y()
+            && relocated_nz.position.y < bars_ov[2].0.bottom().unwrap(),
+        "flipped label hit by lineOverlay marker must relocate inside top bar crown using updated Above host placement (y={}, bar=[{}, {}])",
+        relocated_nz.position.y.get(),
+        bars_ov[2].0.y().get(),
+        bars_ov[2].0.bottom().unwrap().get()
+    );
 }

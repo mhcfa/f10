@@ -1913,8 +1913,9 @@ fn c07_scenarios_4_5_and_9_secondary_right_axis_geometry_tinting_guard_and_diagn
                 &[],
                 AxisLimitKind::Auto,
                 "chart labels overlap",
-                &[],
+                &mut [],
                 &SeriesObstacles::default(),
+                crate::charts::marks::PrimaryOverlayContext::default(),
             )
         })
         .unwrap();

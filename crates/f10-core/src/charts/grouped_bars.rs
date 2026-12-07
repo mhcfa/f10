@@ -5,17 +5,17 @@ use std::num::NonZeroUsize;
 use crate::charts::bars::{
     BarSeriesInput, PremeasureLabelEntry, VALUE_LABEL_WEIGHT, ValueLabelHeadroom, VerticalBarLabel,
     VerticalBarRect, VerticalLabelPads, VerticalPlotBounds, VerticalPremeasureArgs,
-    box_legend_entries, compute_bar_label_headroom, compute_cluster_slot_layout,
-    emit_vertical_bar_label, premeasure_vertical_bar_labels, prepare_bar_series, resolve_bar_label,
-    value_label_placement,
+    apply_vertical_bar_frame_pads, box_legend_entries, compute_bar_label_headroom,
+    compute_cluster_slot_layout, emit_vertical_bar_label, premeasure_vertical_bar_labels,
+    prepare_bar_series, resolve_bar_label, value_label_placement,
 };
 use crate::charts::cartesian::{
     CartesianFrameSpec, ChartLegendLoc, ChartOrientation, ValueDomainMode,
     render_cartesian_frame_with_premeasured,
 };
 use crate::charts::marks::{
-    AxisLimitKind, ChartMark, GrowthArrowPrimaryLabels, PresetLegendDefault, SeriesObstacles,
-    apply_growth_arrow_frame_pads, collect_mark_domain_values, extract_secondary_axis_spec,
+    AxisLimitKind, ChartMark, PresetLegendDefault, PrimaryOverlayContext, SeriesObstacles,
+    VerticalBarLabelHost, collect_mark_domain_values, extract_secondary_axis_spec,
     finalize_overlay_marks_and_collisions, resolve_chart_legend, validate_marks,
 };
 use crate::charts::scales::validate_categories;
@@ -57,6 +57,7 @@ pub fn render_grouped_bars(
         &spec.marks,
         spec.categories.len(),
         ChartOrientation::Vertical,
+        Some(spec.series.len()),
     )?;
 
     let resolved_vp = theme.resolve_viewport(viewport)?;
@@ -88,12 +89,7 @@ pub fn render_grouped_bars(
         (extra, mark_vals)
     };
 
-    let VerticalLabelPads {
-        top_pad,
-        bottom_pad,
-        labels: premeasured_labels,
-        missing_glyphs: mut premeasured_missing_glyphs,
-    } = if spec.show_values {
+    let mut label_pads = if spec.show_values {
         premeasure_vertical_bar_labels(
             &VerticalPremeasureArgs {
                 y_lim: spec.y_lim,
@@ -151,25 +147,22 @@ pub fn render_grouped_bars(
         legend_entries,
         legend_loc,
         legend_ncol: spec.legend_ncol,
-        top_pad,
-        bottom_pad,
+        top_pad: label_pads.top_pad,
+        bottom_pad: label_pads.bottom_pad,
         right_pad: Pt::ZERO,
         left_pad: Pt::ZERO,
     };
-    let primary_labels = if spec.show_values && spec.y_lim.is_none() {
-        GrowthArrowPrimaryLabels::Unreserved
-    } else {
-        GrowthArrowPrimaryLabels::ReservedOrAbsent
-    };
-    apply_growth_arrow_frame_pads(
+    apply_vertical_bar_frame_pads(
         &mut frame_spec,
+        &mut label_pads,
         &spec.marks,
-        primary_labels,
+        Some(prepared_series.len()),
         resolved_vp,
         theme,
         fonts,
-        &mut premeasured_missing_glyphs,
     )?;
+    let premeasured_labels = label_pads.labels;
+    let premeasured_missing_glyphs = label_pads.missing_glyphs;
 
     render_cartesian_frame_with_premeasured(
         &frame_spec,
@@ -205,6 +198,7 @@ pub fn render_grouped_bars(
             };
 
             let mut label_boxes: Vec<Rect> = Vec::new();
+            let mut label_hosts: Vec<VerticalBarLabelHost> = Vec::new();
             let mut series_obstacles = SeriesObstacles::default();
 
             for c_idx in 0..category_count {
@@ -226,7 +220,7 @@ pub fn render_grouped_bars(
                         ctx.clip_state = ChartClipState::Clipped;
                     }
 
-                    if val != 0.0 {
+                    let drawn_bar = if val != 0.0 {
                         let bar_x = slot_layout.bar_start(band_start_f64, s_idx, "bar.x")?;
                         bounds.emit_bar_rect(
                             ctx,
@@ -238,8 +232,10 @@ pub fn render_grouped_bars(
                                 color: s.color,
                             },
                             &mut series_obstacles,
-                        )?;
-                    }
+                        )?
+                    } else {
+                        None
+                    };
 
                     if spec.show_values {
                         let cache_idx = c_idx
@@ -253,12 +249,21 @@ pub fn render_grouped_bars(
                         )?;
                         let bar_cx =
                             slot_layout.bar_center(band_start_f64, s_idx, "value_label.x")?;
+                        let placement = value_label_placement(val, baseline_val);
+                        label_hosts.push(VerticalBarLabelHost {
+                            bar_rect: drawn_bar,
+                            bar_color: s.color,
+                            placement,
+                            metrics,
+                            x: bar_cx,
+                            color: ctx.theme.label_color,
+                        });
                         emit_vertical_bar_label(
                             ctx,
                             VerticalBarLabel {
                                 x: bar_cx,
                                 anchor_val: val,
-                                placement: value_label_placement(val, baseline_val),
+                                placement,
                                 weight: VALUE_LABEL_WEIGHT,
                                 color: ctx.theme.label_color,
                                 y_field: "value_label.y",
@@ -281,8 +286,13 @@ pub fn render_grouped_bars(
                 &spec.marks,
                 AxisLimitKind::from_explicit(spec.y_lim),
                 collision_prefix,
-                &label_boxes,
+                &mut label_boxes,
                 &series_obstacles,
+                PrimaryOverlayContext {
+                    vertical_bar_hosts: spec.show_values.then_some(label_hosts.as_slice()),
+                    cluster_layout: Some(slot_layout),
+                    ..PrimaryOverlayContext::default()
+                },
             )
         },
     )

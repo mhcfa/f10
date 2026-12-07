@@ -39,7 +39,7 @@ pub(super) const TICK_WEIGHT: u16 = 400;
 pub(super) const FORECAST_TICK_WEIGHT: u16 = 500;
 pub(super) const LEGEND_WEIGHT: u16 = 400;
 
-pub(super) const AXIS_LINE_WIDTH_PT: f64 = 0.75;
+pub(crate) const AXIS_LINE_WIDTH_PT: f64 = 0.75;
 
 /// Orientation of a Cartesian chart frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

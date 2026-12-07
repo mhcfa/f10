@@ -1515,7 +1515,7 @@ const trajectoryPage = c.page(
                         type: "secondary",
                         axisLabel: "Gross Margin",
                         valueFmt: "{:.0%}",
-                        yLim: [0.0, 0.5],
+                        domainMode: "zeroAnchored",
                       },
                       label: "Gross Margin %",
                       color: "warning",
@@ -1684,7 +1684,7 @@ const mixMarginsPage = c.page(
                         type: "secondary",
                         axisLabel: "EBITDA Margin",
                         valueFmt: "{:.1%}",
-                        yLim: [0.0, 0.25],
+                        domainMode: "zeroAnchored",
                       },
                       label: "EBITDA Mgn %",
                       color: "accent",
@@ -1741,6 +1741,8 @@ const mixMarginsPage = c.page(
                     growthArrow({
                       startIndex: 0,
                       endIndex: 4,
+                      startSeriesIndex: 0,
+                      endSeriesIndex: 0,
                       startValue: ANNUAL.grossProfit[idxFy24],
                       endValue: ANNUAL.grossProfit[idxFy28],
                       label: `+$${fmtInt(ANNUAL.grossProfit[idxFy28] - ANNUAL.grossProfit[idxFy24])}M GP`,
@@ -1962,7 +1964,6 @@ const scenariosPage = c.page(
               forecastStart: SCENARIOS.forecastStart,
               axisLabel: "USD per Share",
               valueFmt: "${:,.0f}",
-              yLim: [45, 212],
               endLabels: "nameAndValue",
               series: [
                 lineSeries(SCENARIOS.series[0].name, SCENARIOS.series[0].values, {

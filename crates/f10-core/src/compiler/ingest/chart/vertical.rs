@@ -10,7 +10,8 @@ use super::common::{
     validate_zero_anchored_bar_limits,
 };
 use super::marks::{
-    collect_validated_mark_values, has_validated_secondary_line_overlay, validate_chart_marks,
+    ChartMarksContext, collect_validated_mark_values, has_validated_secondary_line_overlay,
+    validate_chart_marks,
 };
 use super::{
     ValidatedGroupedBars, ValidatedLineSeries, ValidatedMultiScenarioLines,
@@ -88,12 +89,15 @@ pub(super) fn validate_timeline_bars(
 
     let marks = validate_chart_marks(
         &spec.marks,
-        spec.categories.len(),
-        "categories",
-        ChartOrientation::Vertical,
-        value_fmt.as_ref(),
-        spec_path,
-        active_theme,
+        ChartMarksContext {
+            category_count: spec.categories.len(),
+            slot_field: "categories",
+            orientation: ChartOrientation::Vertical,
+            clustered_series_count: None,
+            primary_value_fmt: value_fmt.as_ref(),
+            spec_path,
+            active_theme,
+        },
     )?;
     let mark_values = collect_validated_mark_values(&marks);
 
@@ -197,12 +201,15 @@ pub(super) fn validate_stacked_timeline_bars(
 
     let marks = validate_chart_marks(
         &spec.marks,
-        spec.categories.len(),
-        "categories",
-        ChartOrientation::Vertical,
-        value_fmt.as_ref(),
-        spec_path,
-        active_theme,
+        ChartMarksContext {
+            category_count: spec.categories.len(),
+            slot_field: "categories",
+            orientation: ChartOrientation::Vertical,
+            clustered_series_count: None,
+            primary_value_fmt: value_fmt.as_ref(),
+            spec_path,
+            active_theme,
+        },
     )?;
     let mark_values = collect_validated_mark_values(&marks);
 
@@ -257,12 +264,15 @@ pub(super) fn validate_grouped_bars(
     )?;
     let marks = validate_chart_marks(
         &spec.marks,
-        spec.categories.len(),
-        "categories",
-        ChartOrientation::Vertical,
-        prefix.value_fmt.as_ref(),
-        spec_path,
-        active_theme,
+        ChartMarksContext {
+            category_count: spec.categories.len(),
+            slot_field: "categories",
+            orientation: ChartOrientation::Vertical,
+            clustered_series_count: Some(prefix.series.len()),
+            primary_value_fmt: prefix.value_fmt.as_ref(),
+            spec_path,
+            active_theme,
+        },
     )?;
     let mark_values = collect_validated_mark_values(&marks);
     let headroom = if spec.show_values {
@@ -392,12 +402,15 @@ pub(super) fn validate_multi_scenario_lines(
 
     let marks = validate_chart_marks(
         &spec.marks,
-        spec.categories.len(),
-        "categories",
-        ChartOrientation::Vertical,
-        value_fmt.as_ref(),
-        spec_path,
-        active_theme,
+        ChartMarksContext {
+            category_count: spec.categories.len(),
+            slot_field: "categories",
+            orientation: ChartOrientation::Vertical,
+            clustered_series_count: None,
+            primary_value_fmt: value_fmt.as_ref(),
+            spec_path,
+            active_theme,
+        },
     )?;
     if spec.end_labels != EndLabelMode::None && has_validated_secondary_line_overlay(&marks) {
         return Err(F10Error::InvalidChart {
@@ -538,12 +551,15 @@ pub(super) fn validate_variance_bridge(
 
     let marks = validate_chart_marks(
         &spec.marks,
-        validated_steps.len(),
-        "steps",
-        ChartOrientation::Vertical,
-        value_fmt.as_ref(),
-        spec_path,
-        active_theme,
+        ChartMarksContext {
+            category_count: validated_steps.len(),
+            slot_field: "steps",
+            orientation: ChartOrientation::Vertical,
+            clustered_series_count: None,
+            primary_value_fmt: value_fmt.as_ref(),
+            spec_path,
+            active_theme,
+        },
     )?;
     let mark_values = collect_validated_mark_values(&marks);
 

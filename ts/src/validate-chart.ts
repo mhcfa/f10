@@ -278,6 +278,8 @@ export function normalizeChartMark(
           type: "growthArrow";
           startIndex: number;
           endIndex: number;
+          startSeriesIndex?: number;
+          endSeriesIndex?: number;
           startValue: number;
           endValue: number;
           label: string;
@@ -290,6 +292,18 @@ export function normalizeChartMark(
           endValue: normalizeFiniteF64(mark.endValue, joinAstPath(astPath, "endValue")),
           label: mark.label,
         };
+        if (mark.startSeriesIndex !== undefined) {
+          out.startSeriesIndex = normalizeFiniteNumber(
+            mark.startSeriesIndex,
+            joinAstPath(astPath, "startSeriesIndex"),
+          );
+        }
+        if (mark.endSeriesIndex !== undefined) {
+          out.endSeriesIndex = normalizeFiniteNumber(
+            mark.endSeriesIndex,
+            joinAstPath(astPath, "endSeriesIndex"),
+          );
+        }
         if (mark.color !== undefined) out.color = mark.color;
         return out;
       });

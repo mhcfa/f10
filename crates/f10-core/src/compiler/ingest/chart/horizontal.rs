@@ -9,7 +9,7 @@ use super::common::{
     validate_single_series_value_fmt, validate_single_series_values,
     validate_zero_anchored_bar_limits,
 };
-use super::marks::{collect_validated_mark_values, validate_chart_marks};
+use super::marks::{ChartMarksContext, collect_validated_mark_values, validate_chart_marks};
 use super::{
     ValidatedFootballField, ValidatedFootballFieldRange, ValidatedGroupedHorizontalBars,
     ValidatedHorizontalBars,
@@ -80,12 +80,15 @@ pub(super) fn validate_horizontal_bars(
 
     let marks = validate_chart_marks(
         &spec.marks,
-        spec.categories.len(),
-        "categories",
-        ChartOrientation::Horizontal,
-        value_fmt.as_ref(),
-        spec_path,
-        active_theme,
+        ChartMarksContext {
+            category_count: spec.categories.len(),
+            slot_field: "categories",
+            orientation: ChartOrientation::Horizontal,
+            clustered_series_count: None,
+            primary_value_fmt: value_fmt.as_ref(),
+            spec_path,
+            active_theme,
+        },
     )?;
     let mark_values = collect_validated_mark_values(&marks);
 
@@ -139,12 +142,15 @@ pub(super) fn validate_grouped_horizontal_bars(
     )?;
     let marks = validate_chart_marks(
         &spec.marks,
-        spec.categories.len(),
-        "categories",
-        ChartOrientation::Horizontal,
-        prefix.value_fmt.as_ref(),
-        spec_path,
-        active_theme,
+        ChartMarksContext {
+            category_count: spec.categories.len(),
+            slot_field: "categories",
+            orientation: ChartOrientation::Horizontal,
+            clustered_series_count: Some(prefix.series.len()),
+            primary_value_fmt: prefix.value_fmt.as_ref(),
+            spec_path,
+            active_theme,
+        },
     )?;
     let mark_values = collect_validated_mark_values(&marks);
     let x_lim = validate_zero_anchored_bar_limits(
@@ -278,12 +284,15 @@ pub(super) fn validate_football_field(
 
     let marks = validate_chart_marks(
         &spec.marks,
-        validated_ranges.len(),
-        "ranges",
-        ChartOrientation::Horizontal,
-        value_fmt.as_ref(),
-        spec_path,
-        active_theme,
+        ChartMarksContext {
+            category_count: validated_ranges.len(),
+            slot_field: "ranges",
+            orientation: ChartOrientation::Horizontal,
+            clustered_series_count: None,
+            primary_value_fmt: value_fmt.as_ref(),
+            spec_path,
+            active_theme,
+        },
     )?;
     let mark_values = collect_validated_mark_values(&marks);
     let effective_domain_mode = spec.domain_mode.unwrap_or(ValueDomainMode::AutoFit);
