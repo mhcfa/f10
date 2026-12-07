@@ -1,0 +1,401 @@
+//! Cartesian forecast-zone shading, gridlines, axis spines, ticks, and axis labels.
+
+use crate::charts::scales::{BandScale, LinearScale, NiceLinearDomain};
+use crate::charts::scene::{
+    ChartError, ChartPrimitive, ChartStroke, ChartText, ChartTextAnchor, ChartTextBaseline,
+    TextBoxMetrics, chart_text_aabb, point_from_f64, pt_from_f64, pt_non_neg_from_f64,
+};
+use crate::charts::theme::{ChartTheme, resolve_legible_label_color};
+use crate::geometry::{Point, Rect};
+use crate::spec::StrokeStyle;
+
+use super::layout::MeasuredFrameMetrics;
+use super::{
+    AXIS_LABEL_WEIGHT, AXIS_LINE_WIDTH_PT, CartesianFrameSpec, ChartOrientation,
+    FORECAST_TICK_WEIGHT, FrameSpacing, SolvedPlotBox, TICK_WEIGHT,
+};
+
+const GRIDLINE_WIDTH_PT: f64 = 0.5;
+
+pub(super) fn forecast_zone_rect(
+    orientation: ChartOrientation,
+    plot_box: Rect,
+    category_scale: &BandScale,
+    forecast_start: usize,
+) -> Result<Option<Rect>, ChartError> {
+    let Some(start_pos) = category_scale.slot_start(forecast_start) else {
+        return Ok(None);
+    };
+    let px = f64::from(plot_box.x().get());
+    let py = f64::from(plot_box.y().get());
+    let pw = f64::from(plot_box.width().get());
+    let ph = f64::from(plot_box.height().get());
+
+    match orientation {
+        ChartOrientation::Vertical => {
+            let x0 = f64::from(start_pos.get());
+            let w = (px + pw - x0).max(0.0);
+            if w <= 0.0 || ph <= 0.0 {
+                return Ok(None);
+            }
+            Ok(Some(Rect::new(
+                start_pos,
+                plot_box.y(),
+                pt_non_neg_from_f64("forecast_zone.width", w)?,
+                plot_box.height(),
+            )?))
+        }
+        ChartOrientation::Horizontal => {
+            let y0 = f64::from(start_pos.get());
+            let h = (py + ph - y0).max(0.0);
+            if pw <= 0.0 || h <= 0.0 {
+                return Ok(None);
+            }
+            Ok(Some(Rect::new(
+                plot_box.x(),
+                start_pos,
+                plot_box.width(),
+                pt_non_neg_from_f64("forecast_zone.height", h)?,
+            )?))
+        }
+    }
+}
+
+pub(super) fn emit_gridlines_and_axes(
+    primitives: &mut Vec<ChartPrimitive>,
+    orientation: ChartOrientation,
+    plot_box: Rect,
+    domain: &NiceLinearDomain,
+    value_scale: &LinearScale,
+    theme: &ChartTheme,
+) -> Result<(), ChartError> {
+    let grid_stroke = ChartStroke {
+        color: theme.grid_color,
+        width: pt_non_neg_from_f64("grid.width", GRIDLINE_WIDTH_PT)?,
+        style: StrokeStyle::Solid,
+    };
+    let axis_stroke = ChartStroke {
+        color: theme.axis_color,
+        width: pt_non_neg_from_f64("axis.width", AXIS_LINE_WIDTH_PT)?,
+        style: StrokeStyle::Solid,
+    };
+
+    let px = f64::from(plot_box.x().get());
+    let py = f64::from(plot_box.y().get());
+    let right = px + f64::from(plot_box.width().get());
+    let bottom = py + f64::from(plot_box.height().get());
+    let has_elevated_zero = domain.min < 0.0 && domain.max >= 0.0;
+
+    match orientation {
+        ChartOrientation::Vertical => {
+            for &tick in &domain.ticks {
+                let y = value_scale.map(tick)?;
+                let is_bottom_edge = tick == domain.min;
+                let is_zero = has_elevated_zero && tick == 0.0;
+                if is_bottom_edge || is_zero {
+                    continue;
+                }
+                primitives.push(ChartPrimitive::Line {
+                    start: Point { x: plot_box.x(), y },
+                    end: Point {
+                        x: pt_from_f64("grid.right", right)?,
+                        y,
+                    },
+                    stroke: grid_stroke,
+                });
+            }
+
+            // Bottom category axis spine.
+            primitives.push(ChartPrimitive::Line {
+                start: point_from_f64("axis.start", px, bottom)?,
+                end: point_from_f64("axis.end", right, bottom)?,
+                stroke: axis_stroke,
+            });
+
+            // Zero baseline when domain contains negative values and reaches or crosses `0.0`.
+            if has_elevated_zero {
+                let y_zero = value_scale.map(0.0)?;
+                primitives.push(ChartPrimitive::Line {
+                    start: Point {
+                        x: plot_box.x(),
+                        y: y_zero,
+                    },
+                    end: Point {
+                        x: pt_from_f64("zero.right", right)?,
+                        y: y_zero,
+                    },
+                    stroke: axis_stroke,
+                });
+            }
+        }
+        ChartOrientation::Horizontal => {
+            for &tick in &domain.ticks {
+                let x = value_scale.map(tick)?;
+                let is_left_edge = tick == domain.min;
+                let is_zero = has_elevated_zero && tick == 0.0;
+                if is_left_edge || is_zero {
+                    continue;
+                }
+                primitives.push(ChartPrimitive::Line {
+                    start: Point { x, y: plot_box.y() },
+                    end: Point {
+                        x,
+                        y: pt_from_f64("grid.bottom", bottom)?,
+                    },
+                    stroke: grid_stroke,
+                });
+            }
+
+            // Left category axis spine.
+            primitives.push(ChartPrimitive::Line {
+                start: point_from_f64("axis.start", px, py)?,
+                end: point_from_f64("axis.end", px, bottom)?,
+                stroke: axis_stroke,
+            });
+
+            // Zero baseline when domain contains negative values and reaches or crosses `0.0`.
+            if has_elevated_zero {
+                let x_zero = value_scale.map(0.0)?;
+                primitives.push(ChartPrimitive::Line {
+                    start: Point {
+                        x: x_zero,
+                        y: plot_box.y(),
+                    },
+                    end: Point {
+                        x: x_zero,
+                        y: pt_from_f64("zero.bottom", bottom)?,
+                    },
+                    stroke: axis_stroke,
+                });
+            }
+        }
+    }
+
+    Ok(())
+}
+
+pub(super) struct AxisRenderEnv<'a> {
+    pub(super) spec: &'a CartesianFrameSpec,
+    pub(super) solved: &'a SolvedPlotBox,
+    pub(super) category_scale: &'a BandScale,
+    pub(super) value_scale: &'a LinearScale,
+    pub(super) metrics: &'a MeasuredFrameMetrics,
+    pub(super) spacing: FrameSpacing,
+    pub(super) theme: &'a ChartTheme,
+}
+
+fn push_frame_text(
+    primitives: &mut Vec<ChartPrimitive>,
+    label_boxes: &mut Vec<Rect>,
+    text: ChartText,
+    metrics: Option<TextBoxMetrics>,
+) -> Result<(), ChartError> {
+    if let Some(m) = metrics {
+        label_boxes.push(chart_text_aabb(
+            text.position,
+            text.anchor,
+            text.baseline,
+            m,
+        )?);
+    }
+    primitives.push(ChartPrimitive::Text(text));
+    Ok(())
+}
+
+pub(super) fn emit_axis_labels_and_ticks(
+    primitives: &mut Vec<ChartPrimitive>,
+    label_boxes: &mut Vec<Rect>,
+    env: &AxisRenderEnv<'_>,
+) -> Result<(), ChartError> {
+    let plot_box = env.solved.plot_box;
+    let typo = env.solved.resolved_viewport.typography;
+    let px = f64::from(plot_box.x().get());
+    let py = f64::from(plot_box.y().get());
+    let pw = f64::from(plot_box.width().get());
+    let bottom = py + f64::from(plot_box.height().get());
+    let bottom_pad_f64 = f64::from(env.spec.bottom_pad.get());
+    let left_pad_f64 = f64::from(env.spec.left_pad.get());
+    let active_axis_label = env.spec.axis_label.as_deref();
+    let forecast_tick_color = resolve_legible_label_color(
+        env.spec
+            .forecast_tick_color
+            .unwrap_or(env.theme.forecast_color),
+        env.theme.marker_halo_color,
+        env.theme.label_color,
+    );
+
+    match env.spec.orientation {
+        ChartOrientation::Vertical => {
+            let tick_x = pt_from_f64("tick.x", px - left_pad_f64 - env.spacing.tick_gap)?;
+            for (idx, (&tick_val, label)) in env
+                .solved
+                .domain
+                .ticks
+                .iter()
+                .zip(env.solved.formatted_ticks.iter())
+                .enumerate()
+            {
+                let y = env.value_scale.map(tick_val)?;
+                push_frame_text(
+                    primitives,
+                    label_boxes,
+                    ChartText {
+                        content: label.clone(),
+                        position: Point { x: tick_x, y },
+                        anchor: ChartTextAnchor::End,
+                        baseline: ChartTextBaseline::CapCenter,
+                        size: typo.tick_size,
+                        weight: TICK_WEIGHT,
+                        italic: false,
+                        tnum: true,
+                        color: env.theme.muted_label_color,
+                    },
+                    env.metrics.value_tick_metrics.get(idx).copied(),
+                )?;
+            }
+
+            let cat_bottom_offset = if bottom_pad_f64 > 0.0 {
+                bottom_pad_f64 + env.metrics.max_cat_above_cap
+            } else {
+                0.0
+            };
+            let cat_y = pt_from_f64(
+                "category.y",
+                bottom + cat_bottom_offset + env.spacing.tick_gap,
+            )?;
+            for (idx, cat) in env.spec.categories.iter().enumerate() {
+                if let Some(cx) = env.category_scale.center(idx) {
+                    let is_forecast = env.spec.forecast_start.is_some_and(|fs| idx >= fs);
+                    let (weight, color) = if is_forecast {
+                        (FORECAST_TICK_WEIGHT, forecast_tick_color)
+                    } else {
+                        (TICK_WEIGHT, env.theme.label_color)
+                    };
+                    push_frame_text(
+                        primitives,
+                        label_boxes,
+                        ChartText {
+                            content: cat.clone(),
+                            position: Point { x: cx, y: cat_y },
+                            anchor: ChartTextAnchor::Middle,
+                            baseline: ChartTextBaseline::Hanging,
+                            size: typo.tick_size,
+                            weight,
+                            italic: false,
+                            tnum: false,
+                            color,
+                        },
+                        env.metrics.category_metrics.get(idx).copied(),
+                    )?;
+                }
+            }
+
+            if let Some(axis_label) = active_axis_label {
+                let label_y = env.spacing.pad_outer + env.metrics.top_legend_h;
+                push_frame_text(
+                    primitives,
+                    label_boxes,
+                    ChartText {
+                        content: axis_label.to_owned(),
+                        position: Point {
+                            x: plot_box.x(),
+                            y: pt_from_f64("axis_label.y", label_y)?,
+                        },
+                        anchor: ChartTextAnchor::Start,
+                        baseline: ChartTextBaseline::Hanging,
+                        size: typo.axis_label_size,
+                        weight: AXIS_LABEL_WEIGHT,
+                        italic: false,
+                        tnum: false,
+                        color: env.theme.muted_label_color,
+                    },
+                    env.metrics.axis_label_metric,
+                )?;
+            }
+        }
+        ChartOrientation::Horizontal => {
+            let tick_y = pt_from_f64("tick.y", bottom + bottom_pad_f64 + env.spacing.tick_gap)?;
+            for (idx, (&tick_val, label)) in env
+                .solved
+                .domain
+                .ticks
+                .iter()
+                .zip(env.solved.formatted_ticks.iter())
+                .enumerate()
+            {
+                let x = env.value_scale.map(tick_val)?;
+                push_frame_text(
+                    primitives,
+                    label_boxes,
+                    ChartText {
+                        content: label.clone(),
+                        position: Point { x, y: tick_y },
+                        anchor: ChartTextAnchor::Middle,
+                        baseline: ChartTextBaseline::Hanging,
+                        size: typo.tick_size,
+                        weight: TICK_WEIGHT,
+                        italic: false,
+                        tnum: true,
+                        color: env.theme.muted_label_color,
+                    },
+                    env.metrics.value_tick_metrics.get(idx).copied(),
+                )?;
+            }
+
+            let cat_x = pt_from_f64("category.x", px - left_pad_f64 - env.spacing.tick_gap)?;
+            for (idx, cat) in env.spec.categories.iter().enumerate() {
+                if let Some(cy) = env.category_scale.center(idx) {
+                    let is_forecast = env.spec.forecast_start.is_some_and(|fs| idx >= fs);
+                    let (weight, color) = if is_forecast {
+                        (FORECAST_TICK_WEIGHT, forecast_tick_color)
+                    } else {
+                        (TICK_WEIGHT, env.theme.label_color)
+                    };
+                    push_frame_text(
+                        primitives,
+                        label_boxes,
+                        ChartText {
+                            content: cat.clone(),
+                            position: Point { x: cat_x, y: cy },
+                            anchor: ChartTextAnchor::End,
+                            baseline: ChartTextBaseline::CapCenter,
+                            size: typo.tick_size,
+                            weight,
+                            italic: false,
+                            tnum: false,
+                            color,
+                        },
+                        env.metrics.category_metrics.get(idx).copied(),
+                    )?;
+                }
+            }
+
+            if let Some(axis_label) = active_axis_label {
+                let label_x = px + 0.5 * pw;
+                let label_y = bottom
+                    + bottom_pad_f64
+                    + env.spacing.tick_gap
+                    + env.metrics.value_tick_h
+                    + env.spacing.axis_label_gap;
+                push_frame_text(
+                    primitives,
+                    label_boxes,
+                    ChartText {
+                        content: axis_label.to_owned(),
+                        position: point_from_f64("axis_label", label_x, label_y)?,
+                        anchor: ChartTextAnchor::Middle,
+                        baseline: ChartTextBaseline::Hanging,
+                        size: typo.axis_label_size,
+                        weight: AXIS_LABEL_WEIGHT,
+                        italic: false,
+                        tnum: false,
+                        color: env.theme.muted_label_color,
+                    },
+                    env.metrics.axis_label_metric,
+                )?;
+            }
+        }
+    }
+
+    Ok(())
+}

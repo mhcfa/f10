@@ -283,7 +283,7 @@ crates/f10-core/src/
 ├── images/                     # S10: ImageAssets, ImageBytes (raster/EXIF/SVG decoding & intrinsic SVG validation)
 ├── spec/                       # S02+, S20-S21: Canonical DocumentSpec AST, Theme, ColorSpec, table & chart specs (`chart.rs` owns `ChartLegendLoc`, `ChartMarkerShape`, `SeriesMarker`, `ValueDomainMode`, `EndLabelMode`, `BridgeStepKind`, `MarkLabelPlacement`, `BandSpanSpec`, `ChartMarkSpec`)
 ├── text/                       # S04, S19: Hermetic parley shaper, FontMeasurer, cap_height_pt, shared format_missing_glyphs_message
-├── charts/                     # S19-S21+: Grid-decoupled ChartScene engine (`mod.rs` owns `ChartRenderSpec`/`render_chart`; `scene`, `theme`, `scales`, `cartesian`, `marks/`, `bars`, `timeline_bars`, `stacked_timeline_bars`, `grouped_bars`, `variance_bridge`, `multi_scenario_lines`, `horizontal_bars`, `grouped_horizontal_bars`, `football_field`)
+├── charts/                     # S19-S21+: Grid-decoupled ChartScene engine (`mod.rs` owns `ChartRenderSpec`/`render_chart`; `scene`, `theme`, `scales`, `cartesian/{mod,layout,axis,legend}.rs`, `marks/`, `bars`, `timeline_bars`, `stacked_timeline_bars`, `grouped_bars`, `variance_bridge`, `multi_scenario_lines/{mod,series,labels}.rs`, `horizontal_bars`, `grouped_horizontal_bars`, `football_field`)
 └── compiler/                   # Linear 4-pass pipeline (pub(crate) internals)
     ├── mod.rs                  # compile() orchestrator
     ├── ingest/                 # S02+, S20-S21: Pass 1 JSON ingest, validation & NodeId indexing (incl. `table.rs`, `chart/{mod,theme,marks,common,vertical,horizontal}.rs`)

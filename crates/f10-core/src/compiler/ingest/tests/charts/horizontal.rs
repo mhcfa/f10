@@ -1,0 +1,594 @@
+use super::*;
+
+#[test]
+fn c03_scenario_8_horizontal_bars_and_grouped_horizontal_bars_pass1_validation() {
+    use crate::compiler::ingest::chart::{ValidatedChartMark, ValidatedChartSpec};
+
+    let base = chart_doc_base();
+
+    // 1. Valid horizontalBars baseline normalizes `-0.0` to `+0.0`.
+    let mut hb_valid = base.clone();
+    hb_valid["pages"][0]["root"]["spec"] = json!({
+        "type": "horizontalBars",
+        "categories": ["Alpha", "Beta", "Gamma"],
+        "values": [100.0, -0.0, -25.0],
+        "highlightIndex": 0,
+        "barColor": "#a1a1a1",
+        "highlightColor": "accent",
+        "barLabel": "Peers",
+        "highlightLabel": "Focus",
+        "axisLabel": "Revenue ($M)",
+        "valueFmt": "${:,.0f}M",
+        "legendLoc": "top",
+        "legendNcol": 2,
+        "marks": [
+            { "type": "referenceLine", "value": -0.0, "label": "Zero", "color": "ink" },
+            { "type": "callout", "categoryIndex": 2, "value": -25.0, "text": "Low" }
+        ]
+    });
+    let validated = ingest_value(&hb_valid).unwrap();
+    let ValidatedNode::Chart(ref chart) = validated.node(NodeId::new(0)).unwrap().kind else {
+        panic!("expected Chart node");
+    };
+    let ValidatedChartSpec::HorizontalBars(ref hb) = chart.spec else {
+        panic!("expected ValidatedChartSpec::HorizontalBars");
+    };
+    assert_eq!(hb.highlight_index, Some(0));
+    assert_eq!(hb.values[1].to_bits(), 0.0_f64.to_bits());
+    assert!(matches!(
+        hb.marks[0],
+        ValidatedChartMark::ReferenceLine(ref rl) if rl.value.to_bits() == 0.0_f64.to_bits()
+    ));
+
+    // 2. Zero 12% auto-domain headroom in Pass 1: 1.45e308 succeeds (snaps to [0, 1.5e308]),
+    //    whereas 12% headroom (1.624e308 -> 2.0e308) would overflow finite f64.
+    let mut no_headroom_ok = base.clone();
+    no_headroom_ok["pages"][0]["root"]["spec"] = json!({
+        "type": "horizontalBars",
+        "categories": ["Max"],
+        "values": [1.45e308],
+        "showValues": true
+    });
+    assert!(ingest_value(&no_headroom_ok).is_ok());
+
+    // 3. Unknown fields (`yLim`, `forecastStart`) rejected at serde boundary.
+    for extra_key in ["yLim", "forecastStart"] {
+        let mut bad = base.clone();
+        bad["pages"][0]["root"]["spec"] = json!({
+            "type": "horizontalBars",
+            "categories": ["A"],
+            "values": [10.0],
+            extra_key: if extra_key == "yLim" { json!({ "min": 0.0, "max": 20.0 }) } else { json!(0) }
+        });
+        assert!(
+            ingest_value(&bad).is_err(),
+            "expected rejection for {extra_key}"
+        );
+    }
+
+    // 4. highlightIndex >= categories.len() -> INVALID_CHART at `...highlightIndex`.
+    let mut bad_hl = base.clone();
+    bad_hl["pages"][0]["root"]["spec"] = json!({
+        "type": "horizontalBars",
+        "categories": ["A", "B"],
+        "values": [10.0, 20.0],
+        "highlightIndex": 2
+    });
+    let err = ingest_value(&bad_hl).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.highlightIndex"));
+
+    // 5. Unused invalid highlightColor / highlightLabel eagerly validated even when highlightIndex == None.
+    let mut bad_unused_color = base.clone();
+    bad_unused_color["pages"][0]["root"]["spec"] = json!({
+        "type": "horizontalBars",
+        "categories": ["A"],
+        "values": [10.0],
+        "highlightColor": "missingToken"
+    });
+    let err = ingest_value(&bad_unused_color).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::UnknownColorToken);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.highlightColor"));
+
+    let mut bad_unused_label = base.clone();
+    bad_unused_label["pages"][0]["root"]["spec"] = json!({
+        "type": "horizontalBars",
+        "categories": ["A"],
+        "values": [10.0],
+        "highlightLabel": "   "
+    });
+    let err = ingest_value(&bad_unused_label).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidValue);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.highlightLabel"));
+
+    // 6. Control char checked BEFORE blank / format rules (`CONTROL_CHARACTER`).
+    let mut ctrl_label = base.clone();
+    ctrl_label["pages"][0]["root"]["spec"] = json!({
+        "type": "horizontalBars",
+        "categories": ["A"],
+        "values": [10.0],
+        "barLabel": " \t "
+    });
+    let err = ingest_value(&ctrl_label).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::ControlCharacter);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.barLabel"));
+
+    // 7. Eager valueFmt `%` overflow attributed to `...values[i]` even when `showValues: false`.
+    let mut pct_overflow = base.clone();
+    pct_overflow["pages"][0]["root"]["spec"] = json!({
+        "type": "horizontalBars",
+        "categories": ["Ok", "Huge"],
+        "values": [0.5, 1.0e307],
+        "valueFmt": "{:.0%}",
+        "showValues": false
+    });
+    let err = ingest_value(&pct_overflow).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.values[1]"));
+
+    // 8. Invalid xLim (`min >= max` and span overflow) attributed to `...xLim`.
+    let mut bad_xlim = base.clone();
+    bad_xlim["pages"][0]["root"]["spec"] = json!({
+        "type": "horizontalBars",
+        "categories": ["A"],
+        "values": [10.0],
+        "xLim": { "min": 50.0, "max": 50.0 }
+    });
+    let err = ingest_value(&bad_xlim).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.xLim"));
+    assert!(err.to_string().contains("xLim"));
+
+    let mut span_xlim = base.clone();
+    span_xlim["pages"][0]["root"]["spec"] = json!({
+        "type": "horizontalBars",
+        "categories": ["A"],
+        "values": [10.0],
+        "xLim": { "min": -1.0e308, "max": 1.0e308 }
+    });
+    let err = ingest_value(&span_xlim).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.xLim"));
+
+    // 9. Auto-domain overflow attribution: values vs marks.
+    let mut data_overflow = base.clone();
+    data_overflow["pages"][0]["root"]["spec"] = json!({
+        "type": "horizontalBars",
+        "categories": ["Lo", "Hi"],
+        "values": [-1.0e308, 1.0e308],
+        "marks": [{ "type": "referenceLine", "value": 0.0 }]
+    });
+    let err = ingest_value(&data_overflow).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.values"));
+
+    let mut mark_overflow = base.clone();
+    mark_overflow["pages"][0]["root"]["spec"] = json!({
+        "type": "horizontalBars",
+        "categories": ["A"],
+        "values": [10.0],
+        "marks": [
+            { "type": "referenceLine", "value": -1.0e308 },
+            { "type": "referenceLine", "value": 1.0e308 }
+        ]
+    });
+    let err = ingest_value(&mark_overflow).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.marks"));
+
+    let mut bad_ncol = base.clone();
+    bad_ncol["pages"][0]["root"]["spec"] = json!({
+        "type": "horizontalBars",
+        "categories": ["A"],
+        "values": [100.0],
+        "legendNcol": 0
+    });
+    let err = ingest_value(&bad_ncol).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidValue);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.legendNcol"));
+
+    // 10. groupedHorizontalBars valid baseline, zero headroom, `%` overflow -> `...series[s].values[v]`,
+    //     invalid xLim, data-vs-mark overflow, legendNcol == 0, yLim rejection.
+    let mut ghb_valid = base.clone();
+    ghb_valid["pages"][0]["root"]["spec"] = json!({
+        "type": "groupedHorizontalBars",
+        "categories": ["Americas", "EMEA"],
+        "series": [
+            { "name": "FY25", "values": [40.0, -0.0], "color": "accent" },
+            { "name": "FY26", "values": [60.0, 25.0] }
+        ],
+        "xLim": { "min": 0.0, "max": 80.0 },
+        "legendNcol": 2
+    });
+    let ghb_val = ingest_value(&ghb_valid).unwrap();
+    let ValidatedNode::Chart(ref gchart) = ghb_val.node(NodeId::new(0)).unwrap().kind else {
+        panic!("expected Chart node");
+    };
+    let ValidatedChartSpec::GroupedHorizontalBars(ref ghb) = gchart.spec else {
+        panic!("expected GroupedHorizontalBars");
+    };
+    assert_eq!(ghb.series[0].values[1].to_bits(), 0.0_f64.to_bits());
+
+    let mut ghb_no_headroom = base.clone();
+    ghb_no_headroom["pages"][0]["root"]["spec"] = json!({
+        "type": "groupedHorizontalBars",
+        "categories": ["Max"],
+        "series": [{ "name": "S0", "values": [1.45e308] }],
+        "showValues": true
+    });
+    assert!(ingest_value(&ghb_no_headroom).is_ok());
+
+    let mut ghb_pct = base.clone();
+    ghb_pct["pages"][0]["root"]["spec"] = json!({
+        "type": "groupedHorizontalBars",
+        "categories": ["R1", "R2"],
+        "series": [
+            { "name": "S0", "values": [0.1, 0.2] },
+            { "name": "S1", "values": [0.3, 1.0e307] }
+        ],
+        "valueFmt": "{:.1%}",
+        "showValues": false
+    });
+    let err = ingest_value(&ghb_pct).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.spec.series[1].values[1]")
+    );
+
+    let mut ghb_bad_xlim = base.clone();
+    ghb_bad_xlim["pages"][0]["root"]["spec"] = json!({
+        "type": "groupedHorizontalBars",
+        "categories": ["R1"],
+        "series": [{ "name": "S0", "values": [10.0] }],
+        "xLim": { "min": 20.0, "max": 10.0 }
+    });
+    let err = ingest_value(&ghb_bad_xlim).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.xLim"));
+
+    let mut ghb_data_ovf = base.clone();
+    ghb_data_ovf["pages"][0]["root"]["spec"] = json!({
+        "type": "groupedHorizontalBars",
+        "categories": ["R1", "R2"],
+        "series": [{ "name": "S0", "values": [-1.0e308, 1.0e308] }],
+        "marks": [{ "type": "referenceLine", "value": 0.0 }]
+    });
+    let err = ingest_value(&ghb_data_ovf).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.series"));
+
+    let mut ghb_mark_ovf = base.clone();
+    ghb_mark_ovf["pages"][0]["root"]["spec"] = json!({
+        "type": "groupedHorizontalBars",
+        "categories": ["R1"],
+        "series": [{ "name": "S0", "values": [10.0] }],
+        "marks": [
+            { "type": "referenceLine", "value": -1.0e308 },
+            { "type": "referenceLine", "value": 1.0e308 }
+        ]
+    });
+    let err = ingest_value(&ghb_mark_ovf).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.marks"));
+
+    let mut ghb_ylim = base.clone();
+    ghb_ylim["pages"][0]["root"]["spec"] = json!({
+        "type": "groupedHorizontalBars",
+        "categories": ["R1"],
+        "series": [{ "name": "S0", "values": [10.0] }],
+        "yLim": { "min": 0.0, "max": 20.0 }
+    });
+    assert!(ingest_value(&ghb_ylim).is_err());
+
+    let mut ghb_ncol = base;
+    ghb_ncol["pages"][0]["root"]["spec"] = json!({
+        "type": "groupedHorizontalBars",
+        "categories": ["R1"],
+        "series": [{ "name": "S0", "values": [10.0] }],
+        "legendNcol": 0
+    });
+    let err = ingest_value(&ghb_ncol).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidValue);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.legendNcol"));
+}
+
+#[test]
+fn c04_scenario_2_football_field_pass1_validation_and_ast_paths() {
+    use crate::compiler::ingest::chart::{ValidatedChartMark, ValidatedChartSpec};
+    use crate::spec::{ChartSpec, DocumentSpec, NodeSpec, PageEntrySpec};
+
+    let base = chart_doc_base();
+
+    // 1. Valid baseline normalizes `-0.0` to `+0.0` on low/high/midpoint/marks.
+    let mut valid = base.clone();
+    valid["pages"][0]["root"]["spec"] = json!({
+        "type": "footballField",
+        "ranges": [
+            { "label": "DCF", "low": -0.0, "high": 160.0, "midpoint": -0.0, "color": "accent" },
+            { "label": "Spot", "low": -0.0, "high": -0.0 }
+        ],
+        "barColor": "#00356b",
+        "midpointColor": "ink",
+        "rangeLabel": "Valuation Range",
+        "midpointLabel": "Midpoint",
+        "axisLabel": "Share Price ($)",
+        "valueFmt": "${:,.0f}",
+        "domainMode": "autoFit",
+        "legendLoc": "top",
+        "legendNcol": 2,
+        "marks": [
+            { "type": "referenceLine", "value": -0.0, "label": "Zero", "color": "ink" },
+            { "type": "callout", "categoryIndex": 1, "value": 0.0, "text": "Spot" }
+        ]
+    });
+    let validated = ingest_value(&valid).unwrap();
+    let ValidatedNode::Chart(ref chart) = validated.node(NodeId::new(0)).unwrap().kind else {
+        panic!("expected Chart node");
+    };
+    let ValidatedChartSpec::FootballField(ref ff) = chart.spec else {
+        panic!("expected ValidatedChartSpec::FootballField");
+    };
+    assert_eq!(ff.ranges[0].low.to_bits(), 0.0_f64.to_bits());
+    assert_eq!(ff.ranges[0].midpoint.unwrap().to_bits(), 0.0_f64.to_bits());
+    assert_eq!(ff.ranges[1].low.to_bits(), 0.0_f64.to_bits());
+    assert_eq!(ff.ranges[1].high.to_bits(), 0.0_f64.to_bits());
+    assert!(matches!(
+        ff.marks[0],
+        ValidatedChartMark::ReferenceLine(ref rl) if rl.value.to_bits() == 0.0_f64.to_bits()
+    ));
+
+    // Zero 12% headroom & AutoFit domain succeeds near f64 upper bound.
+    let mut no_headroom = base.clone();
+    no_headroom["pages"][0]["root"]["spec"] = json!({
+        "type": "footballField",
+        "ranges": [{ "label": "Max", "low": 1.0e308, "high": 1.45e308 }],
+        "showValues": true
+    });
+    assert!(ingest_value(&no_headroom).is_ok());
+
+    // 2. Empty ranges -> INVALID_CHART at `...ranges`.
+    let mut empty = base.clone();
+    empty["pages"][0]["root"]["spec"] = json!({
+        "type": "footballField",
+        "ranges": []
+    });
+    let err = ingest_value(&empty).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.ranges"));
+
+    // 3. Control chars checked before blank on ranges[i].label, rangeLabel, midpointLabel (eager when unused), axisLabel.
+    for (label_field, spec_obj, expected_path) in [
+        (
+            "ranges[0].label",
+            json!({ "type": "footballField", "ranges": [{ "label": " \n ", "low": 1.0, "high": 2.0 }] }),
+            "pages[0].root.spec.ranges[0].label",
+        ),
+        (
+            "rangeLabel",
+            json!({ "type": "footballField", "ranges": [{ "label": "A", "low": 1.0, "high": 2.0 }], "rangeLabel": " \t " }),
+            "pages[0].root.spec.rangeLabel",
+        ),
+        (
+            "midpointLabel",
+            json!({ "type": "footballField", "ranges": [{ "label": "A", "low": 1.0, "high": 2.0 }], "midpointLabel": " \r " }),
+            "pages[0].root.spec.midpointLabel",
+        ),
+        (
+            "axisLabel",
+            json!({ "type": "footballField", "ranges": [{ "label": "A", "low": 1.0, "high": 2.0 }], "axisLabel": " \x00 " }),
+            "pages[0].root.spec.axisLabel",
+        ),
+    ] {
+        let mut doc = base.clone();
+        doc["pages"][0]["root"]["spec"] = spec_obj;
+        let err = ingest_value(&doc).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::ControlCharacter, "{label_field}");
+        assert_eq!(err.ast_path(), Some(expected_path), "{label_field}");
+    }
+    for (spec_obj, expected_path) in [
+        (
+            json!({ "type": "footballField", "ranges": [{ "label": "   ", "low": 1.0, "high": 2.0 }] }),
+            "pages[0].root.spec.ranges[0].label",
+        ),
+        (
+            json!({ "type": "footballField", "ranges": [{ "label": "A", "low": 1.0, "high": 2.0 }], "rangeLabel": "  " }),
+            "pages[0].root.spec.rangeLabel",
+        ),
+        (
+            json!({ "type": "footballField", "ranges": [{ "label": "A", "low": 1.0, "high": 2.0 }], "midpointLabel": "  " }),
+            "pages[0].root.spec.midpointLabel",
+        ),
+        (
+            json!({ "type": "footballField", "ranges": [{ "label": "A", "low": 1.0, "high": 2.0 }], "axisLabel": "" }),
+            "pages[0].root.spec.axisLabel",
+        ),
+    ] {
+        let mut doc = base.clone();
+        doc["pages"][0]["root"]["spec"] = spec_obj;
+        let err = ingest_value(&doc).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidValue);
+        assert_eq!(err.ast_path(), Some(expected_path));
+    }
+
+    // 4. Non-finite low / high / midpoint -> INVALID_VALUE via validate_document.
+    for (field, mutator, expected_path) in [
+        (
+            "low",
+            (|r: &mut crate::spec::FootballFieldRangeSpec| r.low = f64::NAN)
+                as fn(&mut crate::spec::FootballFieldRangeSpec),
+            "pages[0].root.spec.ranges[0].low",
+        ),
+        (
+            "high",
+            |r| r.high = f64::INFINITY,
+            "pages[0].root.spec.ranges[0].high",
+        ),
+        (
+            "midpoint",
+            |r| r.midpoint = Some(f64::NEG_INFINITY),
+            "pages[0].root.spec.ranges[0].midpoint",
+        ),
+    ] {
+        let mut parsed: DocumentSpec = serde_json::from_value(valid.clone()).unwrap();
+        let PageEntrySpec::Page(page) = &mut parsed.pages[0];
+        let Some(NodeSpec::Chart(node)) = &mut page.root else {
+            panic!("expected chart");
+        };
+        let ChartSpec::FootballField(ff_mut) = &mut node.spec else {
+            panic!("expected footballField");
+        };
+        mutator(&mut ff_mut.ranges[0]);
+        let err = validate_document(&parsed).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidValue, "{field}");
+        assert_eq!(err.ast_path(), Some(expected_path), "{field}");
+    }
+
+    // 5. low > high -> INVALID_CHART at `...ranges[i]`.
+    let mut bad_order = base.clone();
+    bad_order["pages"][0]["root"]["spec"] = json!({
+        "type": "footballField",
+        "ranges": [
+            { "label": "Ok", "low": 10.0, "high": 20.0 },
+            { "label": "Flipped", "low": 30.0, "high": 25.0 }
+        ]
+    });
+    let err = ingest_value(&bad_order).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.ranges[1]"));
+
+    // 6. midpoint < low || midpoint > high -> INVALID_CHART at `...ranges[i].midpoint`.
+    for bad_mid in [9.9, 20.1] {
+        let mut doc = base.clone();
+        doc["pages"][0]["root"]["spec"] = json!({
+            "type": "footballField",
+            "ranges": [{ "label": "A", "low": 10.0, "high": 20.0, "midpoint": bad_mid }]
+        });
+        let err = ingest_value(&doc).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidChart);
+        assert_eq!(
+            err.ast_path(),
+            Some("pages[0].root.spec.ranges[0].midpoint")
+        );
+    }
+
+    // 7. Invalid / unknown color tokens (eager when unused: barColor when all rows override, midpointColor when no midpoints).
+    for (spec_obj, expected_code, expected_path) in [
+        (
+            json!({ "type": "footballField", "ranges": [{ "label": "A", "low": 1.0, "high": 2.0, "color": "nope" }] }),
+            ErrorCode::UnknownColorToken,
+            "pages[0].root.spec.ranges[0].color",
+        ),
+        (
+            json!({ "type": "footballField", "ranges": [{ "label": "A", "low": 1.0, "high": 2.0, "color": "#112233" }], "barColor": "missingBar" }),
+            ErrorCode::UnknownColorToken,
+            "pages[0].root.spec.barColor",
+        ),
+        (
+            json!({ "type": "footballField", "ranges": [{ "label": "A", "low": 1.0, "high": 2.0 }], "midpointColor": "#zzzzzz" }),
+            ErrorCode::InvalidColor,
+            "pages[0].root.spec.midpointColor",
+        ),
+    ] {
+        let mut doc = base.clone();
+        doc["pages"][0]["root"]["spec"] = spec_obj;
+        let err = ingest_value(&doc).unwrap_err();
+        assert_eq!(err.code(), expected_code);
+        assert_eq!(err.ast_path(), Some(expected_path));
+    }
+
+    // 8. Eager valueFmt `%` overflow attributed to `...ranges[i].low` and `...ranges[i].high` even with showValues: false.
+    let mut low_pct = base.clone();
+    low_pct["pages"][0]["root"]["spec"] = json!({
+        "type": "footballField",
+        "ranges": [
+            { "label": "Ok", "low": 0.1, "high": 0.5 },
+            { "label": "HugeLow", "low": 1.0e307, "high": 1.1e307 }
+        ],
+        "valueFmt": "{:.0%}",
+        "showValues": false
+    });
+    let err = ingest_value(&low_pct).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.ranges[1].low"));
+
+    let mut high_pct = base.clone();
+    high_pct["pages"][0]["root"]["spec"] = json!({
+        "type": "footballField",
+        "ranges": [
+            { "label": "Ok", "low": 0.1, "high": 0.5 },
+            { "label": "HugeHigh", "low": 0.2, "high": 1.0e307 }
+        ],
+        "valueFmt": "{:.0%}",
+        "showValues": false
+    });
+    let err = ingest_value(&high_pct).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.ranges[1].high"));
+
+    // 9. Out-of-range callout.categoryIndex cites `` `ranges` length ``.
+    let mut bad_co = base.clone();
+    bad_co["pages"][0]["root"]["spec"] = json!({
+        "type": "footballField",
+        "ranges": [{ "label": "A", "low": 10.0, "high": 20.0 }],
+        "marks": [{ "type": "callout", "categoryIndex": 1, "value": 15.0, "text": "OOB" }]
+    });
+    let err = ingest_value(&bad_co).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.spec.marks[0].categoryIndex")
+    );
+    assert!(err.to_string().contains("`ranges` length"), "got `{}`", err);
+
+    // 10. Invalid xLim (min >= max and finite-span overflow) -> INVALID_CHART at `...xLim`.
+    for bad_lim in [
+        json!({ "min": 50.0, "max": 50.0 }),
+        json!({ "min": -1.0e308, "max": 1.0e308 }),
+    ] {
+        let mut doc = base.clone();
+        doc["pages"][0]["root"]["spec"] = json!({
+            "type": "footballField",
+            "ranges": [{ "label": "A", "low": 10.0, "high": 20.0 }],
+            "xLim": bad_lim
+        });
+        let err = ingest_value(&doc).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidChart);
+        assert_eq!(err.ast_path(), Some("pages[0].root.spec.xLim"));
+    }
+
+    // 11. Auto-domain overflow attribution: `...ranges` vs `...marks`.
+    let mut range_ovf = base.clone();
+    range_ovf["pages"][0]["root"]["spec"] = json!({
+        "type": "footballField",
+        "ranges": [{ "label": "Wide", "low": -1.0e308, "high": 1.0e308 }],
+        "marks": [{ "type": "referenceLine", "value": 0.0 }]
+    });
+    let err = ingest_value(&range_ovf).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.ranges"));
+
+    let mut mark_ovf = base.clone();
+    mark_ovf["pages"][0]["root"]["spec"] = json!({
+        "type": "footballField",
+        "ranges": [{ "label": "Ok", "low": 10.0, "high": 20.0 }],
+        "marks": [
+            { "type": "referenceLine", "value": -1.0e308 },
+            { "type": "referenceLine", "value": 1.0e308 }
+        ]
+    });
+    let err = ingest_value(&mark_ovf).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.marks"));
+
+    // 12. legendNcol == 0 -> INVALID_VALUE at `...legendNcol`.
+    let mut bad_ncol = base;
+    bad_ncol["pages"][0]["root"]["spec"] = json!({
+        "type": "footballField",
+        "ranges": [{ "label": "A", "low": 10.0, "high": 20.0 }],
+        "legendNcol": 0
+    });
+    let err = ingest_value(&bad_ncol).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidValue);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.legendNcol"));
+}
