@@ -6,7 +6,17 @@ import { fileURLToPath } from "node:url";
 
 import { afterAll, describe, expect, it } from "vitest";
 
-import { DIAGNOSTIC_CODES } from "../src/index.js";
+import {
+  DIAGNOSTIC_CODES,
+  assetBytes,
+  builtDocument,
+  document,
+  image,
+  page,
+  theme,
+} from "../src/index.js";
+import { listFontDirFiles } from "../src/node/fonts.js";
+import { compile, loadFonts } from "../src/node/index.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const DIST_BIN_PATH = resolve(REPO_ROOT, "dist/node/bin.js");
@@ -44,20 +54,75 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function expectRecord(value: unknown, label: string): Record<string, unknown> {
+  if (!isRecord(value)) {
+    throw new Error(`expected ${label} to be an object record`);
+  }
+  return value;
+}
+
+function extractPdfFontNames(pdfBytes: Uint8Array): {
+  readonly descriptors: readonly string[];
+  readonly cidFonts: readonly string[];
+} {
+  const latin1 = Buffer.from(pdfBytes).toString("latin1");
+  const descriptors: string[] = [];
+  for (const match of latin1.matchAll(
+    /\/Type\s*\/FontDescriptor\b[^>]*\/FontName\s*\/([^\s/<>[\]()]+)/g,
+  )) {
+    if (match[1] !== undefined) {
+      descriptors.push(match[1]);
+    }
+  }
+  const cidFonts: string[] = [];
+  for (const match of latin1.matchAll(
+    /\/Subtype\s*\/CIDFontType2\b[^>]*\/BaseFont\s*\/([^\s/<>[\]()]+)/g,
+  )) {
+    if (match[1] !== undefined) {
+      cidFonts.push(match[1]);
+    }
+  }
+  return { descriptors, cidFonts };
+}
+
+function compileStandaloneSvgPdf(svgPath: string, extraFontDir?: string): Uint8Array {
+  const svgBytes = new Uint8Array(readFileSync(svgPath));
+  const extraPaths = extraFontDir === undefined ? [] : listFontDirFiles(extraFontDir, REPO_ROOT);
+  using fonts = loadFonts(extraPaths, { baseDir: REPO_ROOT });
+  const doc = builtDocument({
+    spec: document({
+      defaultPageSize: { width: 560, height: 240 },
+      themes: {
+        light: theme({
+          colors: { ink: "#111827" },
+          fonts: { sans: ["Instrument Sans"] },
+          textStyles: {
+            body: { fontRole: "sans", size: 10, weight: 400, leading: 14, color: "ink" },
+          },
+        }),
+      },
+      defaultTheme: "light",
+      pages: [page({}, image("svg", { fit: "contain" }))],
+    }),
+    assets: { svg: assetBytes(svgBytes) },
+  });
+  using compiled = compile(doc, { fonts });
+  expect(compiled.diagnostics()).toEqual([]);
+  return compiled.emitPdf();
+}
+
 describe("examples/meridian-grid E2E showcase", () => {
   it("checks and deterministically renders deck-16x9.ts (14 pages incl. Letter A-1)", () => {
     const input = resolve(EXAMPLE_DIR, "deck-16x9.ts");
     const check = runCli(["check", input, "-f", "json"]);
     expect(check.status, check.stderr).toBe(0);
 
-    const parsed: unknown = JSON.parse(check.stdout);
-    expect(isRecord(parsed)).toBe(true);
-    if (!isRecord(parsed) || !isRecord(parsed.summary)) {
-      return;
-    }
-    expect(parsed.summary.pageCount).toBe(14);
-    expect(parsed.summary.errorCount).toBe(0);
-    expect(parsed.summary.canEmitPdf).toBe(true);
+    const parsed = expectRecord(JSON.parse(check.stdout), "deck-16x9 check JSON");
+    const summary = expectRecord(parsed.summary, "deck-16x9 summary");
+    expect(summary.pageCount).toBe(14);
+    expect(summary.errorCount).toBe(0);
+    expect(summary.warningCount).toBe(0);
+    expect(summary.canEmitPdf).toBe(true);
 
     const layout = runCli(["check", input, "-f", "layout"]);
     expect(layout.status, layout.stderr).toBe(0);
@@ -86,6 +151,33 @@ describe("examples/meridian-grid E2E showcase", () => {
     const bytesB = readFileSync(pdfB);
     expect(bytesA.subarray(0, 8).toString("ascii")).toBe("%PDF-1.7");
     expect(bytesA.equals(bytesB)).toBe(true);
+
+    const deckFonts = extractPdfFontNames(bytesA);
+    expect(deckFonts.descriptors.some((name) => name.includes("InstrumentSans"))).toBe(true);
+    expect(deckFonts.descriptors.some((name) => name.includes("JetBrainsMono"))).toBe(true);
+    expect(deckFonts.cidFonts.some((name) => name.includes("InstrumentSans"))).toBe(true);
+    expect(deckFonts.cidFonts.some((name) => name.includes("JetBrainsMono"))).toBe(true);
+  }, 30_000);
+
+  it("embeds Instrument Sans and JetBrains Mono CIDFont subsets for showcase SVG assets", () => {
+    for (const fileName of [
+      "grid-architecture.svg",
+      "meridian-mark-light.svg",
+      "meridian-mark-dark.svg",
+    ]) {
+      const pdfBytes = compileStandaloneSvgPdf(resolve(EXAMPLE_DIR, "assets", fileName));
+      const { descriptors, cidFonts } = extractPdfFontNames(pdfBytes);
+      for (const expectedFamily of ["InstrumentSans", "JetBrainsMono"]) {
+        expect(
+          descriptors.some((name) => name.includes(expectedFamily)),
+          `${fileName}: expected FontDescriptor for ${expectedFamily}, got ${JSON.stringify(descriptors)}`,
+        ).toBe(true);
+        expect(
+          cidFonts.some((name) => name.includes(expectedFamily)),
+          `${fileName}: expected CIDFontType2 BaseFont for ${expectedFamily}, got ${JSON.stringify(cidFonts)}`,
+        ).toBe(true);
+      }
+    }
   });
 
   it("renders brief-4x5.ts (5 pages) and raw-f10 tearsheet-letter.ts (2 pages, zero preset imports)", () => {
@@ -100,37 +192,47 @@ describe("examples/meridian-grid E2E showcase", () => {
       const input = resolve(EXAMPLE_DIR, entry.file);
       const check = runCli(["check", input, "-f", "json"]);
       expect(check.status, check.stderr).toBe(0);
-      const parsed: unknown = JSON.parse(check.stdout);
-      expect(isRecord(parsed)).toBe(true);
-      if (isRecord(parsed) && isRecord(parsed.summary)) {
-        expect(parsed.summary.pageCount).toBe(entry.pages);
-        expect(parsed.summary.errorCount).toBe(0);
-        expect(parsed.summary.canEmitPdf).toBe(true);
-      }
+      const parsed = expectRecord(JSON.parse(check.stdout), `${entry.file} check JSON`);
+      const summary = expectRecord(parsed.summary, `${entry.file} summary`);
+      expect(summary.pageCount).toBe(entry.pages);
+      expect(summary.errorCount).toBe(0);
+      expect(summary.warningCount).toBe(0);
+      expect(summary.canEmitPdf).toBe(true);
 
-      const outPath = join(outDir, `${entry.file}.pdf`);
-      const render = runCli(["render", input, "-o", outPath]);
-      expect(render.status, render.stderr).toBe(0);
-      expect(readFileSync(outPath).subarray(0, 8).toString("ascii")).toBe("%PDF-1.7");
+      const pdfA = join(outDir, `${entry.file}.a.pdf`);
+      const pdfB = join(outDir, `${entry.file}.b.pdf`);
+      const renderA = runCli(["render", input, "-o", pdfA]);
+      const renderB = runCli(["render", input, "-o", pdfB]);
+      expect(renderA.status, renderA.stderr).toBe(0);
+      expect(renderB.status, renderB.stderr).toBe(0);
+      const bytesA = readFileSync(pdfA);
+      const bytesB = readFileSync(pdfB);
+      expect(bytesA.subarray(0, 8).toString("ascii")).toBe("%PDF-1.7");
+      expect(bytesA.equals(bytesB)).toBe(true);
+      if (entry.file === "tearsheet-letter.ts") {
+        const { descriptors, cidFonts } = extractPdfFontNames(bytesA);
+        for (const expectedFamily of ["Newsreader", "InstrumentSans", "JetBrainsMono"]) {
+          expect(descriptors.some((name) => name.includes(expectedFamily))).toBe(true);
+          expect(cidFonts.some((name) => name.includes(expectedFamily))).toBe(true);
+        }
+      }
     }
-  });
+  }, 30_000);
 
   it("triggers all 7 DiagnosticCodes on broken-xray.ts, blocks strict render, and emits debug X-ray PDF", () => {
     const input = resolve(EXAMPLE_DIR, "broken-xray.ts");
     const check = runCli(["check", input, "-f", "json"]);
     expect(check.status, check.stderr).toBe(1);
 
-    const parsed: unknown = JSON.parse(check.stdout);
-    expect(isRecord(parsed)).toBe(true);
-    if (
-      !isRecord(parsed) ||
-      !isRecord(parsed.summary) ||
-      !isRecord(parsed.summary.diagnosticsByCode)
-    ) {
-      return;
-    }
-    expect(parsed.summary.canEmitPdf).toBe(false);
-    expect(Object.keys(parsed.summary.diagnosticsByCode).toSorted()).toStrictEqual(
+    const parsed = expectRecord(JSON.parse(check.stdout), "broken-xray check JSON");
+    const summary = expectRecord(parsed.summary, "broken-xray summary");
+    const diagnosticsByCode = expectRecord(
+      summary.diagnosticsByCode,
+      "broken-xray diagnosticsByCode",
+    );
+    expect(summary.canEmitPdf).toBe(false);
+    expect(summary.errorCount).toBe(13);
+    expect(Object.keys(diagnosticsByCode).toSorted()).toStrictEqual(
       [...DIAGNOSTIC_CODES].toSorted(),
     );
 
@@ -153,6 +255,7 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
     const tearsheetSrc = readFileSync(resolve(EXAMPLE_ZH_DIR, "tearsheet-letter.ts"), "utf8");
     expect(tearsheetSrc).not.toContain("f10/presets/");
 
+    const outDir = makeTempDir();
     for (const entry of [
       { file: "deck-16x9.ts", pages: 14 },
       { file: "brief-4x5.ts", pages: 5 },
@@ -162,15 +265,55 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
       const check = runCli(["check", input, "--font-dir", EXAMPLE_ZH_FONTS_DIR, "-f", "json"]);
       expect(check.status, `${entry.file}: ${check.stderr}`).toBe(0);
 
-      const parsed: unknown = JSON.parse(check.stdout);
-      expect(isRecord(parsed)).toBe(true);
-      if (!isRecord(parsed) || !isRecord(parsed.summary)) {
-        return;
+      const parsed = expectRecord(JSON.parse(check.stdout), `zh/${entry.file} check JSON`);
+      const summary = expectRecord(parsed.summary, `zh/${entry.file} summary`);
+      expect(summary.pageCount).toBe(entry.pages);
+      expect(summary.errorCount).toBe(0);
+      expect(summary.warningCount).toBe(0);
+      expect(summary.canEmitPdf).toBe(true);
+
+      const pdfA = join(outDir, `${entry.file}.a.pdf`);
+      const pdfB = join(outDir, `${entry.file}.b.pdf`);
+      const renderA = runCli(["render", input, "--font-dir", EXAMPLE_ZH_FONTS_DIR, "-o", pdfA]);
+      const renderB = runCli(["render", input, "--font-dir", EXAMPLE_ZH_FONTS_DIR, "-o", pdfB]);
+      expect(renderA.status, `${entry.file} render A: ${renderA.stderr}`).toBe(0);
+      expect(renderB.status, `${entry.file} render B: ${renderB.stderr}`).toBe(0);
+      const bytesA = readFileSync(pdfA);
+      const bytesB = readFileSync(pdfB);
+      expect(bytesA.subarray(0, 8).toString("ascii")).toBe("%PDF-1.7");
+      expect(bytesA.equals(bytesB)).toBe(true);
+
+      if (entry.file === "tearsheet-letter.ts") {
+        const { descriptors, cidFonts } = extractPdfFontNames(bytesA);
+        for (const expectedFamily of ["Newsreader", "InstrumentSans", "JetBrainsMono"]) {
+          expect(descriptors.some((name) => name.includes(expectedFamily))).toBe(true);
+          expect(cidFonts.some((name) => name.includes(expectedFamily))).toBe(true);
+        }
       }
-      expect(parsed.summary.pageCount).toBe(entry.pages);
-      expect(parsed.summary.errorCount).toBe(0);
-      expect(parsed.summary.warningCount).toBe(0);
-      expect(parsed.summary.canEmitPdf).toBe(true);
+    }
+
+    for (const fileName of [
+      "grid-architecture.svg",
+      "meridian-mark-light.svg",
+      "meridian-mark-dark.svg",
+    ]) {
+      const pdfBytes = compileStandaloneSvgPdf(
+        resolve(EXAMPLE_ZH_DIR, "assets", fileName),
+        EXAMPLE_ZH_FONTS_DIR,
+      );
+      const { descriptors, cidFonts } = extractPdfFontNames(pdfBytes);
+      expect(
+        descriptors.some((name) => name.includes("JetBrainsMono")),
+        `zh/${fileName}: expected FontDescriptor for JetBrainsMono, got ${JSON.stringify(descriptors)}`,
+      ).toBe(true);
+      expect(
+        cidFonts.some((name) => name.includes("JetBrainsMono")),
+        `zh/${fileName}: expected CIDFontType2 BaseFont for JetBrainsMono, got ${JSON.stringify(cidFonts)}`,
+      ).toBe(true);
+      expect(
+        descriptors.some((name) => name.includes("NotoSansCJK")),
+        `zh/${fileName}: expected FontDescriptor for NotoSansCJK, got ${JSON.stringify(descriptors)}`,
+      ).toBe(true);
     }
   }, 30_000);
 });

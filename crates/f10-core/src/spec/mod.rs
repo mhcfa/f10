@@ -164,7 +164,7 @@ mod tests {
                     },
                     "fonts": {
                         "sans": ["Instrument Sans"],
-                        "mono": ["IBM Plex Mono"]
+                        "mono": ["JetBrains Mono"]
                     },
                     "textStyles": {
                         "body": {

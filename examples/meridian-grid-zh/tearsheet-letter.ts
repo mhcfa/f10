@@ -164,12 +164,12 @@ const editorialTheme = theme({
     gradEnd: "#E6F3F0",
   },
   fonts: {
-    serif: ["Newsreader 16pt", ...ZH_FONT_FALLBACKS.serif],
+    serif: ["Newsreader", ...ZH_FONT_FALLBACKS.serif],
     sans: ["Instrument Sans", ...ZH_FONT_FALLBACKS.sans],
-    mono: ["IBM Plex Mono", ...ZH_FONT_FALLBACKS.mono],
+    mono: ["JetBrains Mono", ...ZH_FONT_FALLBACKS.mono],
   },
   textStyles: {
-    // 衬线体排版（Newsreader 16pt + Noto Serif CJK SC，字重 400 / 700）
+    // 衬线体排版（Newsreader + Noto Serif CJK SC，字重 400 / 700）
     displayHeadline: {
       fontRole: "serif",
       size: 17.5,
@@ -290,7 +290,7 @@ const editorialTheme = theme({
       color: "navy",
       tnum: true,
     },
-    // 等宽体元信息、代码与脚注（IBM Plex Mono + Noto Sans Mono CJK SC）
+    // 等宽体元信息、代码与脚注（JetBrains Mono + Noto Sans Mono CJK SC）
     monoMeta: {
       fontRole: "mono",
       size: 6.6,

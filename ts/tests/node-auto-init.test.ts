@@ -191,7 +191,7 @@ describe("Scenario 3: Root 'f10' conditional Node auto-init, export parity, and 
       ],
       [
         "withBundledLatin",
-        `const fs = f10.FontSet.withBundledLatin(); assert.strictEqual(fs.blobCount(), 12); fs.dispose();`,
+        `const fs = f10.FontSet.withBundledLatin(); assert.strictEqual(fs.blobCount(), 6); fs.dispose();`,
       ],
       [
         "newImageAssets",

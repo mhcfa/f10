@@ -131,7 +131,7 @@ function makeLightTheme(): ThemeSpec {
     },
     fonts: {
       sans: ["Instrument Sans"],
-      mono: ["IBM Plex Mono"],
+      mono: ["JetBrains Mono"],
     },
     textStyles: {
       kicker: {
@@ -561,7 +561,7 @@ describe("Scenario 6: Node auto-init, disk font/image loaders, and atomic withFa
     expect(isInitialized()).toBe(false);
 
     // First Node helper call auto-initializes WASM from dist/wasm/f10_wasm_bg.wasm.
-    using customOnly = loadFonts(["InstrumentSans-Regular.ttf", "IBMPlexMono-Regular.ttf"], {
+    using customOnly = loadFonts(["InstrumentSans-Variable.ttf", "JetBrainsMono-Variable.ttf"], {
       baseDir: FONTS_DIR,
       bundledLatin: false,
     });
@@ -569,7 +569,7 @@ describe("Scenario 6: Node auto-init, disk font/image loaders, and atomic withFa
     expect(customOnly.blobCount()).toBe(2);
     expect(customOnly.faceCount()).toBe(2);
     expect(customOnly.hasFamily("Instrument Sans")).toBe(true);
-    expect(customOnly.hasFamily("IBM Plex Mono")).toBe(true);
+    expect(customOnly.hasFamily("JetBrains Mono")).toBe(true);
 
     // Idempotent initNode()
     initNode();
@@ -577,18 +577,17 @@ describe("Scenario 6: Node auto-init, disk font/image loaders, and atomic withFa
 
     // Default loadFonts() includes bundled Latin fonts
     using withBundled = loadFonts([], { baseDir: FONTS_DIR });
-    expect(withBundled.blobCount()).toBe(12);
-    expect(withBundled.familyNames()).toEqual([
-      "Instrument Sans",
-      "IBM Plex Mono",
-      "Newsreader 16pt",
-    ]);
+    expect(withBundled.blobCount()).toBe(6);
+    expect(withBundled.familyNames()).toEqual(["Instrument Sans", "JetBrains Mono", "Newsreader"]);
 
     // loadFontFile registers into existing FontSet and rejects missing/disposed cleanly
-    const added = loadFontFile(customOnly, "InstrumentSans-Bold.ttf", { baseDir: FONTS_DIR });
+    const added = loadFontFile(customOnly, "InstrumentSans-Italic-Variable.ttf", {
+      baseDir: FONTS_DIR,
+    });
     expect(added).toHaveLength(1);
     expect(added[0]?.family).toBe("Instrument Sans");
-    expect(added[0]?.weight).toBe(700);
+    expect(added[0]?.weight).toBe(400);
+    expect(added[0]?.slant).toBe("italic");
     expect(customOnly.blobCount()).toBe(3);
 
     expectF10Error(
@@ -601,7 +600,7 @@ describe("Scenario 6: Node auto-init, disk font/image loaders, and atomic withFa
     // Failed loadFonts frees its temporary handle cleanly and reports INVALID_FONT
     expectF10Error(
       () =>
-        loadFonts(["InstrumentSans-Regular.ttf", join(fixtureDir, "corrupt.ttf")], {
+        loadFonts(["InstrumentSans-Variable.ttf", join(fixtureDir, "corrupt.ttf")], {
           baseDir: FONTS_DIR,
           bundledLatin: false,
         }),
@@ -620,7 +619,7 @@ describe("Scenario 6: Node auto-init, disk font/image loaders, and atomic withFa
     const disposedSet = new FontSet();
     disposedSet.dispose();
     expectF10Error(
-      () => loadFontFile(disposedSet, "InstrumentSans-Regular.ttf", { baseDir: FONTS_DIR }),
+      () => loadFontFile(disposedSet, "InstrumentSans-Variable.ttf", { baseDir: FONTS_DIR }),
       "HANDLE_DISPOSED",
     );
   });
@@ -630,7 +629,7 @@ describe("Scenario 6: Node auto-init, disk font/image loaders, and atomic withFa
     const baseSnapshot = JSON.stringify(base);
 
     using fontSet = new FontSet();
-    loadFontFile(fontSet, "InstrumentSans-Regular.ttf", { baseDir: FONTS_DIR });
+    loadFontFile(fontSet, "InstrumentSans-Variable.ttf", { baseDir: FONTS_DIR });
     expect(fontSet.blobCount()).toBe(1);
 
     // Deduplicates repeated resolved path across roles; appends family once without duplicating in mono.
@@ -638,15 +637,15 @@ describe("Scenario 6: Node auto-init, disk font/image loaders, and atomic withFa
       base,
       fontSet,
       {
-        sans: ["IBMPlexMono-Regular.ttf", "./IBMPlexMono-Regular.ttf"],
-        mono: "IBMPlexMono-Regular.ttf",
+        sans: ["JetBrainsMono-Variable.ttf", "./JetBrainsMono-Variable.ttf"],
+        mono: "JetBrainsMono-Variable.ttf",
       },
       { baseDir: FONTS_DIR },
     );
 
     expect(fontSet.blobCount()).toBe(2); // loaded ONCE despite 3 references
-    expect(extended.fonts.sans).toEqual(["Instrument Sans", "IBM Plex Mono"]);
-    expect(extended.fonts.mono).toEqual(["IBM Plex Mono"]);
+    expect(extended.fonts.sans).toEqual(["Instrument Sans", "JetBrains Mono"]);
+    expect(extended.fonts.mono).toEqual(["JetBrains Mono"]);
     expect(JSON.stringify(base)).toBe(baseSnapshot); // base never mutated
 
     // Invalid role fails with UNKNOWN_FONT_ROLE + astPath and leaves fontSet untouched.
@@ -655,7 +654,7 @@ describe("Scenario 6: Node auto-init, disk font/image loaders, and atomic withFa
         withFallbackFonts(
           base,
           fontSet,
-          { serif: "InstrumentSans-Bold.ttf" },
+          { serif: "InstrumentSans-Italic-Variable.ttf" },
           { baseDir: FONTS_DIR },
         ),
       "UNKNOWN_FONT_ROLE",
@@ -669,7 +668,7 @@ describe("Scenario 6: Node auto-init, disk font/image loaders, and atomic withFa
         withFallbackFonts(
           base,
           fontSet,
-          { sans: ["InstrumentSans-Bold.ttf", "nonexistent-fallback.ttf"] },
+          { sans: ["InstrumentSans-Italic-Variable.ttf", "nonexistent-fallback.ttf"] },
           { baseDir: FONTS_DIR },
         ),
       "INVALID_FONT",
@@ -684,7 +683,7 @@ describe("Scenario 6: Node auto-init, disk font/image loaders, and atomic withFa
         withFallbackFonts(
           base,
           fontSet,
-          { sans: ["InstrumentSans-Bold.ttf", join(fixtureDir, "corrupt.ttf")] },
+          { sans: ["InstrumentSans-Italic-Variable.ttf", join(fixtureDir, "corrupt.ttf")] },
           { baseDir: FONTS_DIR },
         ),
       "INVALID_FONT",
@@ -712,7 +711,7 @@ describe("Scenario 6: Node auto-init, disk font/image loaders, and atomic withFa
         withFallbackFonts(
           invalidBase,
           fontSet,
-          { sans: "InstrumentSans-Bold.ttf" },
+          { sans: "InstrumentSans-Italic-Variable.ttf" },
           { baseDir: FONTS_DIR },
         ),
       "INVALID_VALUE",
@@ -741,7 +740,7 @@ describe("Scenario 6: Node auto-init, disk font/image loaders, and atomic withFa
         withFallbackFonts(
           baseWithUndefinedRole,
           fontSet,
-          { ghost: "InstrumentSans-Bold.ttf" },
+          { ghost: "InstrumentSans-Italic-Variable.ttf" },
           { baseDir: FONTS_DIR },
         ),
       "UNKNOWN_FONT_ROLE",
@@ -758,7 +757,7 @@ describe("Scenario 6: Node auto-init, disk font/image loaders, and atomic withFa
         withFallbackFonts(
           base,
           disposed,
-          { sans: "InstrumentSans-Regular.ttf" },
+          { sans: "InstrumentSans-Variable.ttf" },
           { baseDir: FONTS_DIR },
         ),
       "HANDLE_DISPOSED",
@@ -923,10 +922,13 @@ describe("Scenario 6: Node auto-init, disk font/image loaders, and atomic withFa
   it("resolves disk font and image paths relative to process.cwd() when options.baseDir is omitted", () => {
     const cwdRelativeRegular = relative(
       process.cwd(),
-      join(FONTS_DIR, "InstrumentSans-Regular.ttf"),
+      join(FONTS_DIR, "InstrumentSans-Variable.ttf"),
     );
-    const cwdRelativeMono = relative(process.cwd(), join(FONTS_DIR, "IBMPlexMono-Regular.ttf"));
-    const cwdRelativeMonoBold = relative(process.cwd(), join(FONTS_DIR, "IBMPlexMono-Bold.ttf"));
+    const cwdRelativeMono = relative(process.cwd(), join(FONTS_DIR, "JetBrainsMono-Variable.ttf"));
+    const cwdRelativeMonoItalic = relative(
+      process.cwd(),
+      join(FONTS_DIR, "JetBrainsMono-Italic-Variable.ttf"),
+    );
     const cwdRelativeHero = relative(process.cwd(), join(fixtureDir, "hero.png"));
     const cwdRelativeLogo = relative(process.cwd(), join(fixtureDir, "logo.svg"));
 
@@ -939,10 +941,10 @@ describe("Scenario 6: Node auto-init, disk font/image loaders, and atomic withFa
     expect(fonts.blobCount()).toBe(2);
 
     const updatedTheme = withFallbackFonts(makeLightTheme(), fonts, {
-      sans: cwdRelativeMonoBold,
+      sans: cwdRelativeMonoItalic,
     });
     expect(fonts.blobCount()).toBe(3);
-    expect(updatedTheme.fonts.sans).toEqual(["Instrument Sans", "IBM Plex Mono"]);
+    expect(updatedTheme.fonts.sans).toEqual(["Instrument Sans", "JetBrains Mono"]);
 
     using images = hydrateAssetManifest({
       hero: assetFile(cwdRelativeHero),

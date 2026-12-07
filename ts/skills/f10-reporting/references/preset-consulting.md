@@ -127,7 +127,7 @@ Automatic builder transforms (unlike core `"f10"`, which is verbatim):
 
 ## 5. Theme Token Catalogs
 
-Fonts in all 4 canonical themes: `{ sans: ["Instrument Sans"], serif: ["Newsreader 16pt"], mono: ["IBM Plex Mono"] }`. Light and dark themes within each format are structurally identical outside `colors`. Because `Newsreader 16pt` ships only weights `400`/`700`, overriding styles with `strongWeight: 500` (`body`, `lead`, `heroByline`, `tableRegular`, `tableSchedule`) to `serif` requires `strongWeight: 700` (or `null` via `extendTheme()`) for `strong()` to render bold. With `--no-bundled-fonts` or custom `FontSet`s, Pass 2 validates every role eagerly — also register `Newsreader 16pt` or override `fonts.serif` via `extendTheme()`.
+Fonts in all 4 canonical themes: `{ sans: ["Instrument Sans"], serif: ["Newsreader"], mono: ["JetBrains Mono"] }`. Light and dark themes within each format are structurally identical outside `colors`. All 3 bundled families ship continuous variable `wght` axes (Roman + Italic), so `strongWeight: 500`/`600`/`700` works natively across `sans`, `serif`, and `mono`. With `--no-bundled-fonts` or custom `FontSet`s, Pass 2 validates every role eagerly — register all 3 families or override unused roles (`fonts.serif`, `fonts.mono`) via `extendTheme()`.
 
 ### Color Tokens (`26`)
 

@@ -750,9 +750,9 @@ mod tests {
         let mut mapped_blobs = BTreeSet::new();
 
         for (family_name, expected_faces) in [
-            ("Instrument Sans", 6_usize),
-            ("IBM Plex Mono", 2),
-            ("Newsreader 16pt", 4),
+            ("Instrument Sans", 2_usize),
+            ("JetBrains Mono", 2),
+            ("Newsreader", 2),
         ] {
             let family = font_cx.collection.family_by_name(family_name).unwrap();
             assert_eq!(family.fonts().len(), expected_faces);
@@ -763,47 +763,74 @@ mod tests {
                 mapped_blobs.insert(blob_id);
             }
         }
-        assert_eq!(mapped_blobs.len(), 12);
+        assert_eq!(mapped_blobs.len(), 6);
 
         // End-to-end shaping bridge: shaped glyph runs map back to exact FontBlobId and krilla_font,
-        // resolving real static faces with zero faux bold/italic synthesis.
+        // resolving variable faces with zero faux bold/italic synthesis and expected wght settings.
         let mut layout_cx: LayoutContext<[u8; 4]> = LayoutContext::new();
-        for (family, weight, style, expected_blob_id) in [
+        for (family, weight, style, expected_blob_id, expected_wght) in [
             (
                 "Instrument Sans",
                 FontWeight::NORMAL,
                 FontStyle::Normal,
                 FontBlobId::new(0),
+                None,
             ),
             (
                 "Instrument Sans",
                 FontWeight::NORMAL,
                 FontStyle::Italic,
                 FontBlobId::new(1),
+                None,
             ),
             (
-                "Newsreader 16pt",
-                FontWeight::NORMAL,
-                FontStyle::Normal,
-                FontBlobId::new(8),
-            ),
-            (
-                "Newsreader 16pt",
-                FontWeight::NORMAL,
-                FontStyle::Italic,
-                FontBlobId::new(9),
-            ),
-            (
-                "Newsreader 16pt",
+                "Instrument Sans",
                 FontWeight::BOLD,
                 FontStyle::Normal,
-                FontBlobId::new(10),
+                FontBlobId::new(0),
+                Some(700.0_f32),
             ),
             (
-                "Newsreader 16pt",
+                "JetBrains Mono",
+                FontWeight::NORMAL,
+                FontStyle::Normal,
+                FontBlobId::new(2),
+                None,
+            ),
+            (
+                "JetBrains Mono",
                 FontWeight::BOLD,
                 FontStyle::Italic,
-                FontBlobId::new(11),
+                FontBlobId::new(3),
+                Some(700.0_f32),
+            ),
+            (
+                "Newsreader",
+                FontWeight::NORMAL,
+                FontStyle::Normal,
+                FontBlobId::new(4),
+                None,
+            ),
+            (
+                "Newsreader",
+                FontWeight::NORMAL,
+                FontStyle::Italic,
+                FontBlobId::new(5),
+                None,
+            ),
+            (
+                "Newsreader",
+                FontWeight::BOLD,
+                FontStyle::Normal,
+                FontBlobId::new(4),
+                Some(700.0_f32),
+            ),
+            (
+                "Newsreader",
+                FontWeight::BOLD,
+                FontStyle::Italic,
+                FontBlobId::new(5),
+                Some(700.0_f32),
             ),
         ] {
             let mut builder = layout_cx.ranged_builder(&mut font_cx, "Hello 123", 1.0, false);
@@ -824,7 +851,23 @@ mod tests {
                         let font = run.font();
                         let blob_id = font_set.blob_id_for_parley_blob(font.data.id()).unwrap();
                         assert_eq!(blob_id, expected_blob_id);
-                        assert!(!run.synthesis().any());
+                        let synth = run.synthesis();
+                        assert!(
+                            !synth.embolden() && synth.skew().is_none(),
+                            "unexpected faux synthesis for {family} ({weight:?}, {style:?}): {synth:?}"
+                        );
+                        let vars: Vec<([u8; 4], f32)> = synth
+                            .variation_settings()
+                            .iter()
+                            .map(|&(tag, value)| (tag.to_be_bytes(), value))
+                            .collect();
+                        match expected_wght {
+                            Some(target) => assert_eq!(vars, vec![(*b"wght", target)]),
+                            None => assert!(
+                                vars.is_empty(),
+                                "expected empty variations at default weight for {family}, got {vars:?}"
+                            ),
+                        }
                         assert!(font_set.krilla_font(blob_id, font.index).is_some());
                         shaped_runs += 1;
                     }
@@ -838,7 +881,7 @@ mod tests {
     fn independent_font_sets_have_distinct_parley_blob_ids_and_ttc_bridges() {
         let ttc = Arc::<[u8]>::from(pack_ttc(&[
             DEFAULT_LATIN_FONTS[0].bytes,
-            DEFAULT_LATIN_FONTS[6].bytes,
+            DEFAULT_LATIN_FONTS[2].bytes,
         ]));
 
         let mut set_a = FontSet::new();
@@ -978,15 +1021,15 @@ mod tests {
 
     #[test]
     fn family_lookup_matches_fontique_case_folding() {
-        let greek_upper = "IBM Plex Mon\u{03A3}";
-        let greek_medial = "ibm plex mon\u{03C3}";
-        let greek_final = "ibm plex mon\u{03C2}";
+        let greek_upper = "JetBrains Mon\u{03A3}";
+        let greek_medial = "jetbrains mon\u{03C3}";
+        let greek_final = "jetbrains mon\u{03C2}";
         assert_eq!(greek_upper.to_lowercase(), greek_final);
 
         let font_upper =
-            patch_utf16_name_table(DEFAULT_LATIN_FONTS[6].bytes, "IBM Plex Mono", greek_upper);
+            patch_utf16_name_table(DEFAULT_LATIN_FONTS[2].bytes, "JetBrains Mono", greek_upper);
         let font_final =
-            patch_utf16_name_table(DEFAULT_LATIN_FONTS[7].bytes, "IBM Plex Mono", greek_final);
+            patch_utf16_name_table(DEFAULT_LATIN_FONTS[3].bytes, "JetBrains Mono", greek_final);
 
         let mut font_set = FontSet::new();
         let added = font_set.register(font_upper).unwrap();
@@ -1030,7 +1073,7 @@ mod tests {
         }
 
         let expected_sans = font_set.family_faces("Instrument Sans").unwrap();
-        assert_eq!(expected_sans.len(), 6);
+        assert_eq!(expected_sans.len(), 2);
         for query in ["Instrument Sans", "instrument sans", "INSTRUMENT SANS"] {
             assert_eq!(
                 font_set.resolve_family(query),
@@ -1039,18 +1082,18 @@ mod tests {
             );
         }
 
-        let expected_mono = font_set.family_faces("IBM Plex Mono").unwrap();
+        let expected_mono = font_set.family_faces("JetBrains Mono").unwrap();
         assert_eq!(expected_mono.len(), 2);
         assert_eq!(
-            font_set.resolve_family("ibm plex mono"),
-            Some(("IBM Plex Mono", expected_mono))
+            font_set.resolve_family("jetbrains mono"),
+            Some(("JetBrains Mono", expected_mono))
         );
 
-        let expected_serif = font_set.family_faces("Newsreader 16pt").unwrap();
-        assert_eq!(expected_serif.len(), 4);
+        let expected_serif = font_set.family_faces("Newsreader").unwrap();
+        assert_eq!(expected_serif.len(), 2);
         assert_eq!(
-            font_set.resolve_family("newsreader 16pt"),
-            Some(("Newsreader 16pt", expected_serif))
+            font_set.resolve_family("newsreader"),
+            Some(("Newsreader", expected_serif))
         );
 
         assert_eq!(font_set.resolve_family("Missing Family"), None);
@@ -1059,7 +1102,7 @@ mod tests {
 
     #[test]
     fn krilla_rejected_font_rolls_back_atomically() {
-        let no_head_font = strip_sfnt_table(DEFAULT_LATIN_FONTS[6].bytes, b"head");
+        let no_head_font = strip_sfnt_table(DEFAULT_LATIN_FONTS[2].bytes, b"head");
 
         // Confirm `fontique` accepts the stripped face so `FontSet::register` genuinely exercises
         // the `krilla::text::Font::new == None` rejection path.
@@ -1186,7 +1229,7 @@ mod tests {
         assert!(
             after_first
                 .query(&usvg::fontdb::Query {
-                    families: &[usvg::fontdb::Family::Name("IBM Plex Mono")],
+                    families: &[usvg::fontdb::Family::Name("JetBrains Mono")],
                     ..usvg::fontdb::Query::default()
                 })
                 .is_none()
@@ -1200,14 +1243,14 @@ mod tests {
         let snapshot = font_set.clone();
         assert!(Arc::ptr_eq(&after_first, &snapshot.svg_fontdb()));
 
-        font_set.register(DEFAULT_LATIN_FONTS[6].bytes).unwrap();
+        font_set.register(DEFAULT_LATIN_FONTS[2].bytes).unwrap();
         let after_second = font_set.svg_fontdb();
         assert!(!Arc::ptr_eq(&after_first, &after_second));
         assert_eq!(after_second.len(), 2);
         assert!(
             after_second
                 .query(&usvg::fontdb::Query {
-                    families: &[usvg::fontdb::Family::Name("IBM Plex Mono")],
+                    families: &[usvg::fontdb::Family::Name("JetBrains Mono")],
                     ..usvg::fontdb::Query::default()
                 })
                 .is_some()
@@ -1240,7 +1283,7 @@ mod tests {
                 id: FontFaceId::new(2),
                 blob_id: FontBlobId::new(2),
                 face_index: 1,
-                family: "IBM Plex Mono".to_owned(),
+                family: "JetBrains Mono".to_owned(),
                 weight: 700,
                 slant: FontSlant::Oblique,
                 axes: vec![FontAxisInfo {
@@ -1275,7 +1318,7 @@ mod tests {
                     "id": 2,
                     "blobId": 2,
                     "faceIndex": 1,
-                    "family": "IBM Plex Mono",
+                    "family": "JetBrains Mono",
                     "weight": 700,
                     "slant": "oblique",
                     "axes": [

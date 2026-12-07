@@ -119,23 +119,15 @@ fn build_fvar_table(axes: &[([u8; 4], f32, f32, f32)]) -> Vec<u8> {
     fvar
 }
 
-/// Rebuilds an SFNT font buffer with an additional raw `fvar` table.
-fn inject_raw_fvar(font_bytes: &[u8], fvar: Vec<u8>) -> Vec<u8> {
-    let sfnt_version = read_tag(font_bytes, 0);
-    let num_tables = usize::from(read_be_u16(font_bytes, 4));
+type SfntTable = ([u8; 4], Vec<u8>);
 
-    let mut tables: Vec<([u8; 4], Vec<u8>)> = Vec::with_capacity(num_tables + 1);
-    for idx in 0..num_tables {
-        let rec = 12 + idx * 16;
-        let tag = read_tag(font_bytes, rec);
-        let offset = to_usize(read_be_u32(font_bytes, rec + 8));
-        let length = to_usize(read_be_u32(font_bytes, rec + 12));
-        if tag != *b"fvar" {
-            tables.push((tag, font_bytes[offset..offset + length].to_vec()));
-        }
-    }
+const VARIATION_TABLE_TAGS: &[[u8; 4]] = &[
+    *b"fvar", *b"gvar", *b"HVAR", *b"MVAR", *b"VVAR", *b"avar", *b"STAT", *b"cvar",
+];
 
-    tables.push((*b"fvar", fvar));
+/// Rebuilds an SFNT font buffer from a sorted table list with recomputed table checksums and
+/// `head.checkSumAdjustment`.
+fn rebuild_sfnt(sfnt_version: [u8; 4], mut tables: Vec<SfntTable>) -> Vec<u8> {
     tables.sort_by_key(|(tag, _)| *tag);
 
     let Ok(new_num_tables) = u16::try_from(tables.len()) else {
@@ -157,9 +149,14 @@ fn inject_raw_fvar(font_bytes: &[u8], fvar: Vec<u8>) -> Vec<u8> {
     let dir_start = out.len();
     out.resize(dir_start + tables.len() * 16, 0);
 
-    for (idx, (tag, data)) in tables.iter().enumerate() {
+    let mut head_offset = None;
+    for (idx, (tag, data)) in tables.iter_mut().enumerate() {
         while !out.len().is_multiple_of(4) {
             out.push(0);
+        }
+        if tag == b"head" && data.len() >= 12 {
+            data[8..12].fill(0);
+            head_offset = Some(out.len());
         }
         let offset = to_u32(out.len());
         let length = to_u32(data.len());
@@ -173,7 +170,44 @@ fn inject_raw_fvar(font_bytes: &[u8], fvar: Vec<u8>) -> Vec<u8> {
         out[rec + 12..rec + 16].copy_from_slice(&length.to_be_bytes());
     }
 
+    if let Some(head_off) = head_offset {
+        let adjustment = 0xB1B0_AFBA_u32.wrapping_sub(sfnt_checksum(&out));
+        out[head_off + 8..head_off + 12].copy_from_slice(&adjustment.to_be_bytes());
+    }
+
     out
+}
+
+/// Reads an SFNT font's tables while stripping all OpenType variation tables (`fvar`, `gvar`,
+/// `HVAR`, `MVAR`, `VVAR`, `avar`, `STAT`, `cvar`).
+fn read_static_tables(font_bytes: &[u8]) -> ([u8; 4], Vec<SfntTable>) {
+    let sfnt_version = read_tag(font_bytes, 0);
+    let num_tables = usize::from(read_be_u16(font_bytes, 4));
+    let mut tables: Vec<SfntTable> = Vec::with_capacity(num_tables);
+    for idx in 0..num_tables {
+        let rec = 12 + idx * 16;
+        let tag = read_tag(font_bytes, rec);
+        let offset = to_usize(read_be_u32(font_bytes, rec + 8));
+        let length = to_usize(read_be_u32(font_bytes, rec + 12));
+        if !VARIATION_TABLE_TAGS.contains(&tag) {
+            tables.push((tag, font_bytes[offset..offset + length].to_vec()));
+        }
+    }
+    (sfnt_version, tables)
+}
+
+/// Strips all OpenType variation tables (`fvar`, `gvar`, `HVAR`, `MVAR`, `VVAR`, `avar`, `STAT`,
+/// `cvar`) to produce a clean static SFNT font.
+fn strip_to_static_ttf(font_bytes: &[u8]) -> Vec<u8> {
+    let (sfnt_version, tables) = read_static_tables(font_bytes);
+    rebuild_sfnt(sfnt_version, tables)
+}
+
+/// Strips existing variation tables and rebuilds an SFNT font buffer with a raw `fvar` table.
+fn inject_raw_fvar(font_bytes: &[u8], fvar: Vec<u8>) -> Vec<u8> {
+    let (sfnt_version, mut tables) = read_static_tables(font_bytes);
+    tables.push((*b"fvar", fvar));
+    rebuild_sfnt(sfnt_version, tables)
 }
 
 /// Rebuilds an SFNT font buffer with an additional OpenType `fvar` table declaring a `wght` axis.
@@ -264,82 +298,107 @@ fn scenario_4_bundled_latin_fonts_registration_and_typographic_families() {
         assert_eq!(added[0].family, bundled.family);
     }
 
-    assert_eq!(font_set.blob_count(), 12);
-    assert_eq!(font_set.face_count(), 12);
+    assert_eq!(font_set.blob_count(), 6);
+    assert_eq!(font_set.face_count(), 6);
 
     let families: Vec<&str> = font_set.family_names().collect();
     assert_eq!(
         families,
-        vec!["Instrument Sans", "IBM Plex Mono", "Newsreader 16pt"]
+        vec!["Instrument Sans", "JetBrains Mono", "Newsreader"]
     );
 
     assert!(font_set.has_family("Instrument Sans"));
     assert!(font_set.has_family("instrument sans"));
     assert!(font_set.has_family("INSTRUMENT SANS"));
-    assert!(font_set.has_family("IBM Plex Mono"));
-    assert!(font_set.has_family("ibm plex mono"));
-    assert!(font_set.has_family("Newsreader 16pt"));
-    assert!(font_set.has_family("newsreader 16pt"));
+    assert!(font_set.has_family("JetBrains Mono"));
+    assert!(font_set.has_family("jetbrains mono"));
+    assert!(font_set.has_family("Newsreader"));
+    assert!(font_set.has_family("newsreader"));
     assert!(!font_set.has_family("Nonexistent Family"));
 
+    let expected_instrument_axes = vec![
+        FontAxisInfo {
+            tag: "wdth".to_owned(),
+            min: 75.0,
+            default: 100.0,
+            max: 100.0,
+        },
+        FontAxisInfo {
+            tag: "wght".to_owned(),
+            min: 400.0,
+            default: 400.0,
+            max: 700.0,
+        },
+    ];
     let instrument_ids = font_set.family_faces("instrument sans").unwrap();
-    assert_eq!(instrument_ids.len(), 6);
+    assert_eq!(instrument_ids.len(), 2);
     let instrument_styles: Vec<(u16, FontSlant)> = instrument_ids
         .iter()
         .map(|id| {
             let info = font_set.face(*id).unwrap();
             assert_eq!(info.family, "Instrument Sans");
             assert_eq!(info.face_index, 0);
+            assert_eq!(info.axes, expected_instrument_axes);
             (info.weight, info.slant)
         })
         .collect();
     assert_eq!(
         instrument_styles,
-        vec![
-            (400, FontSlant::Normal),
-            (400, FontSlant::Italic),
-            (500, FontSlant::Normal),
-            (600, FontSlant::Normal),
-            (700, FontSlant::Normal),
-            (700, FontSlant::Italic),
-        ]
+        vec![(400, FontSlant::Normal), (400, FontSlant::Italic)]
     );
 
-    let plex_ids = font_set.family_faces("IBM PLEX MONO").unwrap();
-    assert_eq!(plex_ids.len(), 2);
-    let plex_styles: Vec<(u16, FontSlant)> = plex_ids
+    let expected_mono_axes = vec![FontAxisInfo {
+        tag: "wght".to_owned(),
+        min: 100.0,
+        default: 400.0,
+        max: 800.0,
+    }];
+    let mono_ids = font_set.family_faces("JETBRAINS MONO").unwrap();
+    assert_eq!(mono_ids.len(), 2);
+    let mono_styles: Vec<(u16, FontSlant)> = mono_ids
         .iter()
         .map(|id| {
             let info = font_set.face(*id).unwrap();
-            assert_eq!(info.family, "IBM Plex Mono");
+            assert_eq!(info.family, "JetBrains Mono");
             assert_eq!(info.face_index, 0);
+            assert_eq!(info.axes, expected_mono_axes);
             (info.weight, info.slant)
         })
         .collect();
     assert_eq!(
-        plex_styles,
-        vec![(400, FontSlant::Normal), (700, FontSlant::Normal)]
+        mono_styles,
+        vec![(400, FontSlant::Normal), (400, FontSlant::Italic)]
     );
 
-    let newsreader_ids = font_set.family_faces("NEWSREADER 16PT").unwrap();
-    assert_eq!(newsreader_ids.len(), 4);
+    let expected_newsreader_axes = vec![
+        FontAxisInfo {
+            tag: "wght".to_owned(),
+            min: 200.0,
+            default: 400.0,
+            max: 800.0,
+        },
+        FontAxisInfo {
+            tag: "opsz".to_owned(),
+            min: 6.0,
+            default: 18.0,
+            max: 72.0,
+        },
+    ];
+    let newsreader_ids = font_set.family_faces("NEWSREADER").unwrap();
+    assert_eq!(newsreader_ids.len(), 2);
     let newsreader_styles: Vec<(u16, FontSlant)> = newsreader_ids
         .iter()
         .map(|id| {
             let info = font_set.face(*id).unwrap();
-            assert_eq!(info.family, "Newsreader 16pt");
+            assert_eq!(info.family, "Newsreader");
             assert_eq!(info.face_index, 0);
+            assert_eq!(info.axes, expected_newsreader_axes);
             (info.weight, info.slant)
         })
         .collect();
     assert_eq!(
         newsreader_styles,
-        vec![
-            (400, FontSlant::Normal),
-            (400, FontSlant::Italic),
-            (700, FontSlant::Normal),
-            (700, FontSlant::Italic),
-        ]
+        vec![(400, FontSlant::Normal), (400, FontSlant::Italic)]
     );
 
     for (idx, bundled) in DEFAULT_LATIN_FONTS.iter().enumerate() {
@@ -388,23 +447,23 @@ fn scenario_5_zero_copy_arc_sharing_and_send_sync() {
     // Also verify Vec<u8> registration and manual Debug output.
     let mut vec_set = FontSet::new();
     vec_set
-        .register(DEFAULT_LATIN_FONTS[6].bytes.to_vec())
+        .register(DEFAULT_LATIN_FONTS[2].bytes.to_vec())
         .unwrap();
     let debug_str = format!("{vec_set:?}");
-    assert!(debug_str.contains("IBM Plex Mono"));
+    assert!(debug_str.contains("JetBrains Mono"));
 }
 
 #[test]
 fn scenario_6_deterministic_registration_including_ttc_and_canonical_casing() {
-    let ttc = pack_ttc(&[DEFAULT_LATIN_FONTS[0].bytes, DEFAULT_LATIN_FONTS[6].bytes]);
-    let uppercased_bold = replace_ascii_in_name_table(
-        DEFAULT_LATIN_FONTS[4].bytes,
+    let ttc = pack_ttc(&[DEFAULT_LATIN_FONTS[0].bytes, DEFAULT_LATIN_FONTS[2].bytes]);
+    let uppercased_italic = replace_ascii_in_name_table(
+        DEFAULT_LATIN_FONTS[1].bytes,
         "Instrument Sans",
         "INSTRUMENT SANS",
     );
     // Confirm the patched fixture genuinely carries uppercase family metadata on its own.
     let mut probe_set = FontSet::new();
-    let probe_faces = probe_set.register(uppercased_bold.clone()).unwrap();
+    let probe_faces = probe_set.register(uppercased_italic.clone()).unwrap();
     assert_eq!(probe_faces.len(), 1);
     assert_eq!(probe_faces[0].family, "INSTRUMENT SANS");
     let probe_families: Vec<&str> = probe_set.family_names().collect();
@@ -419,9 +478,9 @@ fn scenario_6_deterministic_registration_including_ttc_and_canonical_casing() {
         assert_eq!(ttc_faces[0].face_index, 0);
         assert_eq!(ttc_faces[1].face_index, 1);
         assert_eq!(ttc_faces[0].family, "Instrument Sans");
-        assert_eq!(ttc_faces[1].family, "IBM Plex Mono");
+        assert_eq!(ttc_faces[1].family, "JetBrains Mono");
 
-        let extra_faces = set.register(uppercased_bold.clone()).unwrap();
+        let extra_faces = set.register(uppercased_italic.clone()).unwrap();
         assert_eq!(extra_faces.len(), 1);
         // Preserves first-registered canonical display casing in FontFaceInfo.family.
         assert_eq!(extra_faces[0].family, "Instrument Sans");
@@ -442,7 +501,7 @@ fn scenario_6_deterministic_registration_including_ttc_and_canonical_casing() {
 
     let families_a: Vec<&str> = set_a.family_names().collect();
     let families_b: Vec<&str> = set_b.family_names().collect();
-    assert_eq!(families_a, vec!["Instrument Sans", "IBM Plex Mono"]);
+    assert_eq!(families_a, vec!["Instrument Sans", "JetBrains Mono"]);
     assert_eq!(families_a, families_b);
 
     assert_eq!(
@@ -450,8 +509,8 @@ fn scenario_6_deterministic_registration_including_ttc_and_canonical_casing() {
         set_b.family_faces("Instrument Sans")
     );
     assert_eq!(
-        set_a.family_faces("IBM Plex Mono"),
-        set_b.family_faces("IBM Plex Mono")
+        set_a.family_faces("JetBrains Mono"),
+        set_b.family_faces("JetBrains Mono")
     );
 }
 
@@ -507,7 +566,7 @@ fn scenario_7_fail_fast_atomic_rejection_of_invalid_and_corrupt_fvar_fonts() {
     assert_unchanged(&font_set);
 
     // 5. Partial / corrupt 2-face `.ttc` (face 0 valid, face 1 corrupt).
-    let mut partial_ttc = pack_ttc(&[DEFAULT_LATIN_FONTS[0].bytes, DEFAULT_LATIN_FONTS[6].bytes]);
+    let mut partial_ttc = pack_ttc(&[DEFAULT_LATIN_FONTS[0].bytes, DEFAULT_LATIN_FONTS[2].bytes]);
     let face1_offset =
         usize::try_from(u32::from_be_bytes(partial_ttc[16..20].try_into().unwrap())).unwrap();
     partial_ttc[face1_offset..face1_offset + 12].fill(0xFF);
@@ -518,7 +577,7 @@ fn scenario_7_fail_fast_atomic_rejection_of_invalid_and_corrupt_fvar_fonts() {
 
     // 6. Corrupt `fvar` header variants: truncated header, unsupported version, bad axisSize,
     //    truncated axis array (axisCount=1 with 0 bytes of axis records), out-of-bounds offset.
-    let base = DEFAULT_LATIN_FONTS[6].bytes;
+    let base = DEFAULT_LATIN_FONTS[2].bytes;
     let truncated_fvar_header = inject_raw_fvar(base, vec![0x00, 0x01, 0x00, 0x00, 0x00, 0x10]);
 
     let mut bad_version_fvar = build_fvar_table(&[(*b"wght", 100.0, 400.0, 900.0)]);
@@ -580,7 +639,8 @@ fn scenario_7_fail_fast_atomic_rejection_of_invalid_and_corrupt_fvar_fonts() {
     }
 
     // 2-face `.ttc` where face 0 is valid static and face 1 has corrupt `fvar`.
-    let corrupt_mixed_ttc = pack_ttc(&[DEFAULT_LATIN_FONTS[0].bytes, &duplicate_tags]);
+    let static_face0 = strip_to_static_ttf(DEFAULT_LATIN_FONTS[0].bytes);
+    let corrupt_mixed_ttc = pack_ttc(&[&static_face0, &duplicate_tags]);
 
     let invalid_cases: [(&str, Vec<u8>); 14] = [
         ("truncated fvar header", truncated_fvar_header),
@@ -620,7 +680,8 @@ fn scenario_7_fail_fast_atomic_rejection_of_invalid_and_corrupt_fvar_fonts() {
 
 #[test]
 fn scenario_8_variable_font_registration_axes_metadata_and_mixed_ttc() {
-    let variable_wght = inject_fvar_wght(DEFAULT_LATIN_FONTS[6].bytes);
+    let static_sans = strip_to_static_ttf(DEFAULT_LATIN_FONTS[0].bytes);
+    let variable_wght = inject_fvar_wght(DEFAULT_LATIN_FONTS[2].bytes);
     let multi_axis = inject_raw_fvar(
         DEFAULT_LATIN_FONTS[0].bytes,
         build_fvar_table(&[
@@ -629,13 +690,22 @@ fn scenario_8_variable_font_registration_axes_metadata_and_mixed_ttc() {
             (*b"slnt", -10.0, 0.0, 0.0),
         ]),
     );
-    let zero_axis = inject_raw_fvar(DEFAULT_LATIN_FONTS[6].bytes, build_fvar_table(&[]));
+    let zero_axis = inject_raw_fvar(DEFAULT_LATIN_FONTS[2].bytes, build_fvar_table(&[]));
+
+    // Stripped static `.ttf`: registers cleanly with empty `axes` and omits `axes` from JSON.
+    let mut static_set = FontSet::new();
+    let static_added = static_set.register(static_sans.clone()).unwrap();
+    assert_eq!(static_added.len(), 1);
+    assert_eq!(static_added[0].family, "Instrument Sans");
+    assert!(static_added[0].axes.is_empty());
+    let static_json = serde_json::to_value(static_added).unwrap();
+    assert!(static_json[0].get("axes").is_none());
 
     // Single variable `.ttf`: registers atomically and reports `axes`.
     let mut single_set = FontSet::new();
     let added = single_set.register(variable_wght.clone()).unwrap();
     assert_eq!(added.len(), 1);
-    assert_eq!(added[0].family, "IBM Plex Mono");
+    assert_eq!(added[0].family, "JetBrains Mono");
     assert_eq!(added[0].weight, 400);
     assert_eq!(added[0].slant, FontSlant::Normal);
     assert_eq!(
@@ -688,7 +758,7 @@ fn scenario_8_variable_font_registration_axes_metadata_and_mixed_ttc() {
     assert!(zero_json[0].get("axes").is_none());
 
     // 2-face `.ttc` mixing static face 0 + variable face 1 registers atomically.
-    let mixed_ttc = pack_ttc(&[DEFAULT_LATIN_FONTS[0].bytes, &variable_wght]);
+    let mixed_ttc = pack_ttc(&[&static_sans, &variable_wght]);
     let mut ttc_set = FontSet::new();
     let ttc_faces = ttc_set.register(mixed_ttc).unwrap();
     assert_eq!(ttc_faces.len(), 2);
@@ -696,7 +766,7 @@ fn scenario_8_variable_font_registration_axes_metadata_and_mixed_ttc() {
     assert_eq!(ttc_faces[0].family, "Instrument Sans");
     assert!(ttc_faces[0].axes.is_empty());
     assert_eq!(ttc_faces[1].face_index, 1);
-    assert_eq!(ttc_faces[1].family, "IBM Plex Mono");
+    assert_eq!(ttc_faces[1].family, "JetBrains Mono");
     assert_eq!(
         ttc_faces[1].axes,
         vec![FontAxisInfo {

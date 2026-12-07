@@ -147,7 +147,7 @@ function makeTestTheme(): ThemeSpec {
     },
     fonts: {
       sans: ["Instrument Sans"],
-      mono: ["IBM Plex Mono"],
+      mono: ["JetBrains Mono"],
     },
     textStyles: {
       title: {
@@ -1209,9 +1209,12 @@ describe("Scenario 6: Host font flags (--font, --no-bundled-fonts)", () => {
     expect(withoutFonts.stdout).toBe("");
     expect(withoutFonts.stderr).toContain("error[UNKNOWN_FONT_FAMILY]");
 
-    const relSans = relative(fixtureDir, join(FONTS_DIR, "InstrumentSans-Regular.ttf"));
-    const relSansBold = relative(fixtureDir, join(FONTS_DIR, "InstrumentSans-Bold.ttf"));
-    const relMono = relative(fixtureDir, join(FONTS_DIR, "IBMPlexMono-Regular.ttf"));
+    const relSans = relative(fixtureDir, join(FONTS_DIR, "InstrumentSans-Variable.ttf"));
+    const relSansItalic = relative(
+      fixtureDir,
+      join(FONTS_DIR, "InstrumentSans-Italic-Variable.ttf"),
+    );
+    const relMono = relative(fixtureDir, join(FONTS_DIR, "JetBrainsMono-Variable.ttf"));
 
     const withExplicitFonts = await captureCli([
       "check",
@@ -1220,7 +1223,7 @@ describe("Scenario 6: Host font flags (--font, --no-bundled-fonts)", () => {
       "--font",
       relSans,
       "--font",
-      relSansBold,
+      relSansItalic,
       "--font",
       relMono,
     ]);
@@ -1232,16 +1235,16 @@ describe("Scenario 6: Host font flags (--font, --no-bundled-fonts)", () => {
     const cwdFontsDir = mkdtempSync(join(fixtureDir, "cwd-fonts-"));
     const cwdFontsRel = relative(fixtureDir, cwdFontsDir);
     copyFileSync(
-      join(FONTS_DIR, "InstrumentSans-Regular.ttf"),
-      join(cwdFontsDir, "InstrumentSans-Regular.ttf"),
+      join(FONTS_DIR, "InstrumentSans-Variable.ttf"),
+      join(cwdFontsDir, "InstrumentSans-Variable.ttf"),
     );
     copyFileSync(
-      join(FONTS_DIR, "InstrumentSans-Bold.ttf"),
-      join(cwdFontsDir, "InstrumentSans-Bold.ttf"),
+      join(FONTS_DIR, "InstrumentSans-Italic-Variable.ttf"),
+      join(cwdFontsDir, "InstrumentSans-Italic-Variable.ttf"),
     );
     copyFileSync(
-      join(FONTS_DIR, "IBMPlexMono-Regular.ttf"),
-      join(cwdFontsDir, "IBMPlexMono-Regular.ttf"),
+      join(FONTS_DIR, "JetBrainsMono-Variable.ttf"),
+      join(cwdFontsDir, "JetBrainsMono-Variable.ttf"),
     );
 
     const nestedInputRel = join(relative(fixtureDir, nestedDir), "override-base.ts");
@@ -1249,11 +1252,11 @@ describe("Scenario 6: Host font flags (--font, --no-bundled-fonts)", () => {
     const cwdFontFlags = [
       "--no-bundled-fonts",
       "--font",
-      join(cwdFontsRel, "InstrumentSans-Regular.ttf"),
+      join(cwdFontsRel, "InstrumentSans-Variable.ttf"),
       "--font",
-      join(cwdFontsRel, "InstrumentSans-Bold.ttf"),
+      join(cwdFontsRel, "InstrumentSans-Italic-Variable.ttf"),
       "--font",
-      join(cwdFontsRel, "IBMPlexMono-Regular.ttf"),
+      join(cwdFontsRel, "JetBrainsMono-Variable.ttf"),
       "--base-dir",
       sharedBaseRel,
     ];
@@ -1289,20 +1292,23 @@ describe("Scenario 6: Host font flags (--font, --no-bundled-fonts)", () => {
 
     // Include uppercase extension, non-font license file, font-extension subdirectory, and nested font file (ignored).
     copyFileSync(
-      join(FONTS_DIR, "InstrumentSans-Regular.ttf"),
-      join(dirA, "InstrumentSans-Regular.TTF"),
+      join(FONTS_DIR, "InstrumentSans-Variable.ttf"),
+      join(dirA, "InstrumentSans-Variable.TTF"),
     );
-    symlinkSync(join(FONTS_DIR, "InstrumentSans-Bold.ttf"), join(dirA, "InstrumentSans-Bold.ttf"));
+    symlinkSync(
+      join(FONTS_DIR, "InstrumentSans-Italic-Variable.ttf"),
+      join(dirA, "InstrumentSans-Italic-Variable.ttf"),
+    );
     writeFileSync(join(dirA, "OFL.txt"), "license text\n", "utf8");
     symlinkSync(join(dirA, "does-not-exist.txt"), join(dirA, "broken-readme.txt"));
     mkdirSync(join(dirA, "ignored-dir.ttf"));
     mkdirSync(join(dirA, "nested"));
     copyFileSync(
-      join(FONTS_DIR, "IBMPlexMono-Regular.ttf"),
-      join(dirA, "nested", "IBMPlexMono-Regular.ttf"),
+      join(FONTS_DIR, "JetBrainsMono-Variable.ttf"),
+      join(dirA, "nested", "JetBrainsMono-Variable.ttf"),
     );
 
-    // Non-recursive: IBMPlexMono in nested/ must NOT be loaded when only dirA is supplied.
+    // Non-recursive: JetBrainsMono in nested/ must NOT be loaded when only dirA is supplied.
     const withoutMono = await captureCli([
       "check",
       "clean.json",
@@ -1328,7 +1334,10 @@ describe("Scenario 6: Host font flags (--font, --no-bundled-fonts)", () => {
     ]);
 
     // Put mono in dirB; verify --font-dir resolves relative to io.cwd even with nested input + --base-dir.
-    copyFileSync(join(FONTS_DIR, "IBMPlexMono-Regular.ttf"), join(dirB, "IBMPlexMono-Regular.ttf"));
+    copyFileSync(
+      join(FONTS_DIR, "JetBrainsMono-Variable.ttf"),
+      join(dirB, "JetBrainsMono-Variable.ttf"),
+    );
     const nestedInputRel = join(relative(fixtureDir, nestedDir), "override-base.ts");
     const sharedBaseRel = relative(fixtureDir, sharedAssetsDir);
     const dirFlags = [
@@ -1358,11 +1367,11 @@ describe("Scenario 6: Host font flags (--font, --no-bundled-fonts)", () => {
       "-",
       "--no-bundled-fonts",
       "--font",
-      join(dirARel, "InstrumentSans-Bold.ttf"),
+      join(dirARel, "InstrumentSans-Italic-Variable.ttf"),
       "--font",
-      join(dirARel, "InstrumentSans-Regular.TTF"),
+      join(dirARel, "InstrumentSans-Variable.TTF"),
       "--font",
-      join(dirBRel, "IBMPlexMono-Regular.ttf"),
+      join(dirBRel, "JetBrainsMono-Variable.ttf"),
       "--base-dir",
       sharedBaseRel,
     ]);
@@ -1379,7 +1388,7 @@ describe("Scenario 6: Host font flags (--font, --no-bundled-fonts)", () => {
       "--font-dir",
       dirARel,
       "--font",
-      join(dirBRel, "IBMPlexMono-Regular.ttf"),
+      join(dirBRel, "JetBrainsMono-Variable.ttf"),
     ]);
     expect(mixed.exitCode, mixed.stderr).toBe(0);
 
@@ -1393,8 +1402,8 @@ describe("Scenario 6: Host font flags (--font, --no-bundled-fonts)", () => {
     writeFileSync(join(emptyDir, "README.txt"), "no fonts here\n", "utf8");
     mkdirSync(join(emptyDir, "sub"));
     copyFileSync(
-      join(FONTS_DIR, "InstrumentSans-Regular.ttf"),
-      join(emptyDir, "sub", "InstrumentSans-Regular.ttf"),
+      join(FONTS_DIR, "InstrumentSans-Variable.ttf"),
+      join(emptyDir, "sub", "InstrumentSans-Variable.ttf"),
     );
 
     const brokenLinkDir = mkdtempSync(join(fixtureDir, "font-dir-broken-"));
@@ -1402,12 +1411,12 @@ describe("Scenario 6: Host font flags (--font, --no-bundled-fonts)", () => {
 
     const corruptDir = mkdtempSync(join(fixtureDir, "font-dir-corrupt-"));
     copyFileSync(
-      join(FONTS_DIR, "InstrumentSans-Regular.ttf"),
-      join(corruptDir, "InstrumentSans-Regular.ttf"),
+      join(FONTS_DIR, "InstrumentSans-Variable.ttf"),
+      join(corruptDir, "InstrumentSans-Variable.ttf"),
     );
     writeFileSync(join(corruptDir, "bad.ttf"), "not-a-font", "utf8");
 
-    const filePath = relative(fixtureDir, join(FONTS_DIR, "InstrumentSans-Regular.ttf"));
+    const filePath = relative(fixtureDir, join(FONTS_DIR, "InstrumentSans-Variable.ttf"));
 
     for (const badDir of [
       "",
@@ -1824,12 +1833,15 @@ describe("Scenario 10: End-to-end Node subprocess verification of compiled dist/
   });
 
   it("compiles a document via external --font with --no-bundled-fonts in a subprocess", () => {
-    const relSans = relative(fixtureDir, join(FONTS_DIR, "InstrumentSans-Regular.ttf"));
-    const relSansBold = relative(fixtureDir, join(FONTS_DIR, "InstrumentSans-Bold.ttf"));
-    const relMono = relative(fixtureDir, join(FONTS_DIR, "IBMPlexMono-Regular.ttf"));
+    const relSans = relative(fixtureDir, join(FONTS_DIR, "InstrumentSans-Variable.ttf"));
+    const relSansItalic = relative(
+      fixtureDir,
+      join(FONTS_DIR, "InstrumentSans-Italic-Variable.ttf"),
+    );
+    const relMono = relative(fixtureDir, join(FONTS_DIR, "JetBrainsMono-Variable.ttf"));
 
     // Verify helper matches direct compile() using loadFonts()
-    using customFonts = loadFonts([relSans, relSansBold, relMono], {
+    using customFonts = loadFonts([relSans, relSansItalic, relMono], {
       bundledLatin: false,
       baseDir: fixtureDir,
     });
@@ -1846,7 +1858,7 @@ describe("Scenario 10: End-to-end Node subprocess verification of compiled dist/
       "--font",
       relSans,
       "--font",
-      relSansBold,
+      relSansItalic,
       "--font",
       relMono,
     ]);
@@ -1982,7 +1994,7 @@ const light = theme({
   },
   fonts: {
     sans: ["Instrument Sans"],
-    mono: ["IBM Plex Mono"],
+    mono: ["JetBrains Mono"],
   },
   textStyles: {
     title: { fontRole: "sans", size: 13, weight: 600, leading: 17, color: "ink" },

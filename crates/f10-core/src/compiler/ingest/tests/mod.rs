@@ -35,7 +35,7 @@ fn base_doc() -> Value {
                 },
                 "fonts": {
                     "sans": ["Instrument Sans"],
-                    "mono": ["IBM Plex Mono"]
+                    "mono": ["JetBrains Mono"]
                 },
                 "textStyles": {
                     "body": {
@@ -63,7 +63,7 @@ fn base_doc() -> Value {
                 },
                 "fonts": {
                     "sans": ["Instrument Sans"],
-                    "mono": ["IBM Plex Mono"]
+                    "mono": ["JetBrains Mono"]
                 },
                 "textStyles": {
                     "body": {
@@ -232,7 +232,7 @@ fn scenario_1_canonical_multipage_ingest_is_deterministic_and_preorder_indexed()
                 },
                 "fonts": {
                     "sans": ["Instrument Sans"],
-                    "mono": ["IBM Plex Mono"]
+                    "mono": ["JetBrains Mono"]
                 },
                 "textStyles": {
                     "body": {
@@ -260,7 +260,7 @@ fn scenario_1_canonical_multipage_ingest_is_deterministic_and_preorder_indexed()
                 },
                 "fonts": {
                     "sans": ["Instrument Sans"],
-                    "mono": ["IBM Plex Mono"]
+                    "mono": ["JetBrains Mono"]
                 },
                 "textStyles": {
                     "body": {

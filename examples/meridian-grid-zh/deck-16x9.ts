@@ -2356,7 +2356,7 @@ const architecturePage = c.page(
     top: deckTop("09 平台架构  |  硬件与 GridOS 技术栈"),
     bottom: deckFooter(
       `${COMPANY.name}技术简报；${COMPANY.author}区域结构预测`,
-      "系统架构图以纯矢量 SVG 嵌入，文字封闭绑定至子集化 Noto Sans CJK SC 与内置 IBM Plex Mono。",
+      "系统架构图以纯矢量 SVG 嵌入，文字封闭绑定至子集化 Noto Sans CJK SC 与内置 JetBrains Mono。",
     ),
     eyebrow: "09  |  平台架构",
     title: "垂直整合技术栈夯实高毛利软件护城河",

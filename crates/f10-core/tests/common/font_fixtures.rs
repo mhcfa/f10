@@ -246,8 +246,69 @@ pub fn build_format4_cmap(mappings: &[(u16, u16)]) -> Vec<u8> {
     cmap
 }
 
+pub const VARIATION_TABLE_TAGS: &[[u8; 4]] = &[
+    *b"fvar", *b"gvar", *b"HVAR", *b"MVAR", *b"VVAR", *b"avar", *b"STAT", *b"cvar",
+];
+
+/// Strips all OpenType variation tables (`fvar`, `gvar`, `HVAR`, `MVAR`, `VVAR`, `avar`, `STAT`,
+/// `cvar`) so derived static or synthetic variable fixtures carry no stale multi-axis tables.
+pub fn strip_variation_tables(tables: &mut Vec<SfntTable>) {
+    tables.retain(|(tag, _)| !VARIATION_TABLE_TAGS.contains(tag));
+}
+
+pub struct StaticTtfSpec<'a> {
+    pub base_bytes: &'a [u8],
+    /// Optional `(family, subfamily, postscript)` replacement for the `name` table.
+    pub rename: Option<(&'a str, &'a str, &'a str)>,
+    /// Optional `OS/2.usWeightClass` override (also synchronizes `OS/2.fsSelection` and
+    /// `head.macStyle` bold/regular flags).
+    pub os2_weight: Option<u16>,
+}
+
+/// Builds a hermetic static TrueType font by stripping all variation tables, optionally renaming
+/// the `name` table, and optionally overriding `OS/2.usWeightClass`.
+pub fn build_static_ttf(spec: &StaticTtfSpec<'_>) -> Vec<u8> {
+    let (version, mut tables) = read_sfnt_tables(spec.base_bytes);
+    strip_variation_tables(&mut tables);
+
+    if let Some((family, subfamily, postscript)) = spec.rename {
+        tables.retain(|(tag, _)| tag != b"name");
+        tables.push((
+            *b"name",
+            build_utf16_name_table(family, subfamily, postscript),
+        ));
+    }
+
+    if let Some(weight) = spec.os2_weight {
+        for (tag, data) in &mut tables {
+            if tag == b"OS/2" && data.len() >= 64 {
+                data[4..6].copy_from_slice(&weight.to_be_bytes());
+                let mut fs_selection = read_be_u16(data, 62);
+                fs_selection &= !(0x0020 | 0x0040); // clear BOLD and REGULAR
+                if weight >= 700 {
+                    fs_selection |= 0x0020;
+                } else if fs_selection & 0x0001 == 0 {
+                    fs_selection |= 0x0040;
+                }
+                data[62..64].copy_from_slice(&fs_selection.to_be_bytes());
+            } else if tag == b"head" && data.len() >= 46 {
+                let mut mac_style = read_be_u16(data, 44);
+                if weight >= 700 {
+                    mac_style |= 0x0001;
+                } else {
+                    mac_style &= !0x0001;
+                }
+                data[44..46].copy_from_slice(&mac_style.to_be_bytes());
+            }
+        }
+    }
+
+    build_sfnt(version, tables)
+}
+
 pub fn build_synthetic_cjk_font() -> Vec<u8> {
-    let (version, mut tables) = read_sfnt_tables(DEFAULT_LATIN_FONTS[6].bytes);
+    let (version, mut tables) = read_sfnt_tables(DEFAULT_LATIN_FONTS[2].bytes);
+    strip_variation_tables(&mut tables);
     tables.retain(|(tag, _)| tag != b"name" && tag != b"cmap");
     tables.push((
         *b"name",
@@ -266,13 +327,11 @@ pub fn build_synthetic_cjk_font() -> Vec<u8> {
 }
 
 pub fn build_renamed_font(family: &str, postscript: &str) -> Vec<u8> {
-    let (version, mut tables) = read_sfnt_tables(DEFAULT_LATIN_FONTS[6].bytes);
-    tables.retain(|(tag, _)| tag != b"name");
-    tables.push((
-        *b"name",
-        build_utf16_name_table(family, "Regular", postscript),
-    ));
-    build_sfnt(version, tables)
+    build_static_ttf(&StaticTtfSpec {
+        base_bytes: DEFAULT_LATIN_FONTS[2].bytes,
+        rename: Some((family, "Regular", postscript)),
+        os2_weight: None,
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -583,7 +642,8 @@ fn build_gvar_table(spec: &VariableTtfSpec<'_>) -> Vec<u8> {
 /// Builds a hermetic TrueType variable font (`fvar` + `gvar` + `HVAR` + optional `MVAR`).
 pub fn build_variable_ttf(spec: &VariableTtfSpec<'_>) -> Vec<u8> {
     let (version, mut tables) = read_sfnt_tables(spec.base_bytes);
-    tables.retain(|(tag, _)| !matches!(tag, b"name" | b"fvar" | b"gvar" | b"HVAR" | b"MVAR"));
+    strip_variation_tables(&mut tables);
+    tables.retain(|(tag, _)| tag != b"name");
 
     if let Some(weight) = spec.os2_weight {
         for (tag, data) in &mut tables {
@@ -683,7 +743,7 @@ fn build_cff2_variable_rect_cs(x: i32, y: i32, w: i32, w_delta: i32, h: i32) -> 
 /// Builds a valid OpenType `CFF2` variable `.otf` (`OTTO`) with `wght` `100..=900` (default `400`),
 /// varying both CFF2 outlines (via `blend`) and horizontal advances (`HVAR`).
 pub fn build_variable_cff2_otf(family: &str, postscript: &str) -> Vec<u8> {
-    let (_, base_tables) = read_sfnt_tables(DEFAULT_LATIN_FONTS[6].bytes);
+    let (_, base_tables) = read_sfnt_tables(DEFAULT_LATIN_FONTS[2].bytes);
     let mut tables: Vec<SfntTable> = Vec::new();
 
     // Keep base `head`, `hhea`, `OS/2`, adjusting `hhea.numberOfHMetrics` for 4 glyphs.

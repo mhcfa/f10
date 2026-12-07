@@ -8,6 +8,7 @@ use crate::id::FontBlobId;
 use crate::spec::TextAlign;
 use crate::test_support::font_fixtures::{
     VariableAxisSpec, VariableTtfSpec, build_variable_cff2_otf, build_variable_ttf,
+    strip_variation_tables,
 };
 use crate::text::{
     CAP_HEIGHT_FALLBACK_RATIO, ContentWidths, FontMeasurer, MAX_INLINE_MISSING_GLYPHS,
@@ -281,7 +282,8 @@ fn build_format4_cmap(mappings: &[(u16, u16)]) -> Vec<u8> {
 }
 
 fn build_synthetic_cjk_font() -> Vec<u8> {
-    let (version, mut tables) = read_sfnt_tables(DEFAULT_LATIN_FONTS[6].bytes);
+    let (version, mut tables) = read_sfnt_tables(DEFAULT_LATIN_FONTS[2].bytes);
+    strip_variation_tables(&mut tables);
     tables.retain(|(tag, _)| tag != b"name" && tag != b"cmap");
     tables.push((
         *b"name",
@@ -300,7 +302,8 @@ fn build_synthetic_cjk_font() -> Vec<u8> {
 }
 
 fn build_synthetic_arabic_font() -> Vec<u8> {
-    let (version, mut tables) = read_sfnt_tables(DEFAULT_LATIN_FONTS[6].bytes);
+    let (version, mut tables) = read_sfnt_tables(DEFAULT_LATIN_FONTS[2].bytes);
+    strip_variation_tables(&mut tables);
     tables.retain(|(tag, _)| tag != b"name" && tag != b"cmap");
     tables.push((
         *b"name",
@@ -320,6 +323,7 @@ fn build_synthetic_arabic_font() -> Vec<u8> {
 
 fn patch_font_without_os2(font_bytes: &[u8], family: &str) -> Vec<u8> {
     let (version, mut tables) = read_sfnt_tables(font_bytes);
+    strip_variation_tables(&mut tables);
     tables.retain(|(tag, _)| tag != b"OS/2" && tag != b"name");
     tables.push((
         *b"name",
@@ -330,6 +334,7 @@ fn patch_font_without_os2(font_bytes: &[u8], family: &str) -> Vec<u8> {
 
 fn patch_font_os2_v1(font_bytes: &[u8], family: &str) -> Vec<u8> {
     let (version, mut tables) = read_sfnt_tables(font_bytes);
+    strip_variation_tables(&mut tables);
     tables.retain(|(tag, _)| tag != b"name");
     for (tag, data) in &mut tables {
         if tag == b"OS/2" {
@@ -346,6 +351,7 @@ fn patch_font_os2_v1(font_bytes: &[u8], family: &str) -> Vec<u8> {
 
 fn patch_font_os2_zero_cap_height(font_bytes: &[u8], family: &str) -> Vec<u8> {
     let (version, mut tables) = read_sfnt_tables(font_bytes);
+    strip_variation_tables(&mut tables);
     tables.retain(|(tag, _)| tag != b"name");
     for (tag, data) in &mut tables {
         if tag == b"OS/2" {
@@ -386,7 +392,7 @@ fn scenario_1_hermetic_shaping_and_bit_for_bit_determinism() {
     assert!(first.missing_glyphs.is_empty());
 
     // Interleave a different style/width on the reused shaper to verify zero stale scratch state.
-    let mono_families = ["IBM Plex Mono"];
+    let mono_families = ["JetBrains Mono"];
     let mono_style = sans_run_style(&mono_families, 8.0);
     let (mono_runs, mono_base, mono_leading, mono_align) =
         single_run_spec("0123456789\nABC", mono_style, 10.0, TextAlign::Center);
@@ -770,7 +776,7 @@ fn scenario_4_rich_runs_ligatures_kerning_and_superscript_leading_invariance() {
     let fonts = default_latin_font_set();
     let shaper = TextShaper::new(&fonts);
     let sans = ["Instrument Sans"];
-    let mono = ["IBM Plex Mono"];
+    let mono = ["JetBrains Mono"];
 
     let regular = sans_run_style(&sans, 10.0);
     let mut bold = regular;
@@ -819,7 +825,9 @@ fn scenario_4_rich_runs_ligatures_kerning_and_superscript_leading_invariance() {
     let gr = &rich.lines[0].glyph_runs;
     assert_eq!(gr.len(), 4);
     // Registration order in DEFAULT_LATIN_FONTS:
-    // 0: Regular, 1: Italic, 2: Medium, 3: SemiBold, 4: Bold, 5: BoldItalic, 6: Mono Regular, 7: Mono Bold
+    // 0: Instrument Sans Variable, 1: Instrument Sans Italic Variable,
+    // 2: JetBrains Mono Variable, 3: JetBrains Mono Italic Variable,
+    // 4: Newsreader Variable, 5: Newsreader Italic Variable
     assert_eq!(
         (
             gr[0].run_index,
@@ -829,6 +837,7 @@ fn scenario_4_rich_runs_ligatures_kerning_and_superscript_leading_invariance() {
         ),
         (10, FontBlobId::new(0), 0, pt(10.0))
     );
+    assert!(gr[0].variations.is_empty());
     assert_eq!(
         (
             gr[1].run_index,
@@ -836,7 +845,11 @@ fn scenario_4_rich_runs_ligatures_kerning_and_superscript_leading_invariance() {
             gr[1].face_index,
             gr[1].font_size
         ),
-        (20, FontBlobId::new(4), 0, pt(10.0))
+        (20, FontBlobId::new(0), 0, pt(10.0))
+    );
+    assert_eq!(
+        gr[1].variations,
+        vec![FontVariationCoord::from_canonical(*b"wght", 700.0)]
     );
     assert_eq!(
         (
@@ -847,6 +860,7 @@ fn scenario_4_rich_runs_ligatures_kerning_and_superscript_leading_invariance() {
         ),
         (30, FontBlobId::new(1), 0, pt(10.0))
     );
+    assert!(gr[2].variations.is_empty());
     assert_eq!(
         (
             gr[3].run_index,
@@ -854,8 +868,9 @@ fn scenario_4_rich_runs_ligatures_kerning_and_superscript_leading_invariance() {
             gr[3].face_index,
             gr[3].font_size
         ),
-        (40, FontBlobId::new(6), 0, pt(8.0))
+        (40, FontBlobId::new(2), 0, pt(8.0))
     );
+    assert!(gr[3].variations.is_empty());
     for run in gr {
         assert!(run.underline_offset.is_positive());
         assert!(run.underline_thickness.is_positive());
@@ -1299,7 +1314,7 @@ fn scenario_5_per_line_inline_link_span_tracking() {
     let rtl_shaper = TextShaper::new(&rtl_fonts);
     let arabic_families = ["Test Arabic"];
     let arabic_style = sans_run_style(&arabic_families, 10.0);
-    // Two 3-letter Arabic words ("ابت ابت"): each glyph + space is 6.0pt wide (IBM Plex Mono metrics).
+    // Two 3-letter Arabic words ("ابت ابت"): each glyph + space is 6.0pt wide (JetBrains Mono metrics).
     // At max_width = 30pt: line 0 is "ابت " (advance 24pt, visible 18pt, hanging 6pt on the left).
     let rtl_text = "\u{0627}\u{0628}\u{062A} \u{0627}\u{0628}\u{062A}";
     let rtl_runs = [ShapingRun {
@@ -1603,32 +1618,45 @@ fn scenario_8_shared_cap_height_and_font_measurer() {
     let shaper = TextShaper::new(&fonts);
     let size = pt(10.0);
 
-    // Direct `cap_height_pt` and `FontMeasurer` on bundled Instrument Sans (720/1000) and IBM Plex Mono (698/1000).
-    let expected_sans = pt(7.2);
-    let expected_mono = pt(6.98);
+    // Direct `cap_height_pt` and `FontMeasurer` on bundled Instrument Sans (720/1000),
+    // JetBrains Mono (730/1000), and Newsreader (1340/2000).
+    let expected_sans = pt(720.0 * (10.0_f32 / 1000.0_f32));
+    let expected_mono = pt(730.0 * (10.0_f32 / 1000.0_f32));
+    let expected_serif = pt(1340.0 * (10.0_f32 / 2000.0_f32));
 
     assert_eq!(
         cap_height_pt(&fonts, FontBlobId::new(0), 0, size),
         expected_sans
     );
     assert_eq!(
-        cap_height_pt(&fonts, FontBlobId::new(6), 0, size),
+        cap_height_pt(&fonts, FontBlobId::new(2), 0, size),
         expected_mono
+    );
+    assert_eq!(
+        cap_height_pt(&fonts, FontBlobId::new(4), 0, size),
+        expected_serif
     );
 
     let sans_ms = measure_style(&["Instrument Sans"], 10.0);
-    let mono_ms = measure_style(&["IBM Plex Mono"], 10.0);
+    let mono_ms = measure_style(&["JetBrains Mono"], 10.0);
+    let serif_ms = measure_style(&["Newsreader"], 10.0);
     assert_eq!(shaper.cap_height_pt(&sans_ms), expected_sans);
     assert_eq!(shaper.measure_text("H", &sans_ms).cap_height, expected_sans);
     assert_eq!(shaper.cap_height_pt(&mono_ms), expected_mono);
     assert_eq!(shaper.measure_text("H", &mono_ms).cap_height, expected_mono);
+    assert_eq!(shaper.cap_height_pt(&serif_ms), expected_serif);
+    assert_eq!(
+        shaper.measure_text("H", &serif_ms).cap_height,
+        expected_serif
+    );
 
-    // Bit-for-bit parity with `parley::FontMetrics.cap_height`.
+    // Bit-for-bit parity with `parley::FontMetrics.cap_height` across all 3 bundled variable families.
     let mut font_cx = fonts.to_parley_font_context();
     let mut layout_cx: parley::LayoutContext<()> = parley::LayoutContext::new();
     for (family_name, blob_id) in [
         ("Instrument Sans", FontBlobId::new(0)),
-        ("IBM Plex Mono", FontBlobId::new(6)),
+        ("JetBrains Mono", FontBlobId::new(2)),
+        ("Newsreader", FontBlobId::new(4)),
     ] {
         let mut builder = layout_cx.ranged_builder(&mut font_cx, "H", 1.0, false);
         builder.push_default(parley::StyleProperty::FontFamily(
@@ -1655,8 +1683,8 @@ fn scenario_8_shared_cap_height_and_font_measurer() {
         );
     }
 
-    // Multi-face `.ttc` containing both faces (`7.2pt` on face 0, `6.98pt` on face 1).
-    let ttc = pack_ttc(&[DEFAULT_LATIN_FONTS[0].bytes, DEFAULT_LATIN_FONTS[6].bytes]);
+    // Multi-face `.ttc` containing both faces (`7.2pt` on face 0, `7.3pt` on face 1).
+    let ttc = pack_ttc(&[DEFAULT_LATIN_FONTS[0].bytes, DEFAULT_LATIN_FONTS[2].bytes]);
     let mut ttc_fonts = FontSet::new();
     ttc_fonts.register(ttc).unwrap();
     let ttc_shaper = TextShaper::new(&ttc_fonts);
@@ -1684,9 +1712,9 @@ fn scenario_8_shared_cap_height_and_font_measurer() {
     assert_eq!(cap_height_pt(&fonts, FontBlobId::new(0), 1, size), fallback);
 
     // Three OS/2 fallback fixtures: OS/2 stripped, OS/2 version downgraded to 1, and sCapHeight = 0.
-    let no_os2 = patch_font_without_os2(DEFAULT_LATIN_FONTS[6].bytes, "No OS2 Font");
-    let v1_os2 = patch_font_os2_v1(DEFAULT_LATIN_FONTS[6].bytes, "OS2 V1 Font");
-    let zero_cap = patch_font_os2_zero_cap_height(DEFAULT_LATIN_FONTS[6].bytes, "Zero Cap Font");
+    let no_os2 = patch_font_without_os2(DEFAULT_LATIN_FONTS[2].bytes, "No OS2 Font");
+    let v1_os2 = patch_font_os2_v1(DEFAULT_LATIN_FONTS[2].bytes, "OS2 V1 Font");
+    let zero_cap = patch_font_os2_zero_cap_height(DEFAULT_LATIN_FONTS[2].bytes, "Zero Cap Font");
 
     let mut fallback_fonts = FontSet::new();
     let no_os2_blob = fallback_fonts.register(no_os2).unwrap()[0].blob_id;
@@ -2531,6 +2559,7 @@ fn mvar_cpht_cap_height_matches_parley_bit_for_bit_and_guards_zero_upem_and_non_
     // Font with negative OS/2 sCapHeight (-50) must fall back to CAP_HEIGHT_FALLBACK_RATIO.
     let neg_cap_ttf = {
         let (version, mut tables) = read_sfnt_tables(DEFAULT_LATIN_FONTS[0].bytes);
+        strip_variation_tables(&mut tables);
         tables.retain(|(tag, _)| tag != b"name");
         for (tag, data) in &mut tables {
             if tag == b"OS/2" {
@@ -2627,6 +2656,7 @@ fn mvar_cpht_cap_height_matches_parley_bit_for_bit_and_guards_zero_upem_and_non_
     // or register if accepted).
     let zero_upem_ttf = {
         let (version, mut tables) = read_sfnt_tables(DEFAULT_LATIN_FONTS[0].bytes);
+        strip_variation_tables(&mut tables);
         tables.retain(|(tag, _)| tag != b"name");
         for (tag, data) in &mut tables {
             if tag == b"head" {
@@ -2656,6 +2686,123 @@ fn mvar_cpht_cap_height_matches_parley_bit_for_bit_and_guards_zero_upem_and_non_
                 crate::text::metrics::cap_height_from_bytes(&zero_upem_ttf, 0, size, &[]),
                 expected_fallback
             );
+        }
+    }
+}
+
+#[test]
+fn bundled_variable_fonts_shape_continuous_weights_italics_and_match_parley_cap_height() {
+    let fonts = default_latin_font_set();
+    let shaper = TextShaper::new(&fonts);
+    let mut font_cx = fonts.to_parley_font_context();
+    let mut layout_cx: parley::LayoutContext<[u8; 4]> = parley::LayoutContext::new();
+    let size = pt(12.0);
+
+    let matrix: [(&str, &[u16], FontBlobId, FontBlobId); 3] = [
+        (
+            "Instrument Sans",
+            &[400, 500, 600, 700],
+            FontBlobId::new(0),
+            FontBlobId::new(1),
+        ),
+        (
+            "JetBrains Mono",
+            &[300, 400, 500, 700, 800],
+            FontBlobId::new(2),
+            FontBlobId::new(3),
+        ),
+        (
+            "Newsreader",
+            &[300, 400, 600, 700],
+            FontBlobId::new(4),
+            FontBlobId::new(5),
+        ),
+    ];
+
+    for (family, weights, upright_blob, italic_blob) in matrix {
+        let families = [family];
+        for &italic in &[false, true] {
+            let expected_blob = if italic { italic_blob } else { upright_blob };
+            for &weight in weights {
+                let mut style = sans_run_style(&families, size.get());
+                style.weight = weight;
+                style.italic = italic;
+                let (runs, base_style, leading, align) =
+                    single_run_spec("Hello 123", style, 16.0, TextAlign::Start);
+                let shaped = shaper.shape_paragraph(
+                    &ParagraphSpec {
+                        base_style,
+                        leading,
+                        align,
+                        runs: &runs,
+                    },
+                    TextWidthConstraint::Unbounded,
+                );
+                assert!(shaped.missing_glyphs.is_empty());
+                assert_eq!(shaped.lines.len(), 1);
+                let run = &shaped.lines[0].glyph_runs[0];
+                assert_eq!(run.blob_id, expected_blob);
+                assert_eq!(run.face_index, 0);
+                if weight == 400 {
+                    assert!(
+                        run.variations.is_empty(),
+                        "expected empty canonical variations at default weight for {family} italic={italic}"
+                    );
+                } else {
+                    assert_eq!(
+                        run.variations,
+                        vec![FontVariationCoord::from_canonical(
+                            *b"wght",
+                            f32::from(weight)
+                        )],
+                        "expected canonical wght={weight} for {family} italic={italic}"
+                    );
+                }
+
+                // Bit-for-bit `cap_height_pt` parity with `parley::FontMetrics.cap_height`.
+                let measure_style = TextMeasureStyle {
+                    families: &families,
+                    size,
+                    weight,
+                    italic,
+                    letter_spacing: Pt::ZERO,
+                    tnum: false,
+                };
+                let our_cap = shaper.cap_height_pt(&measure_style);
+                let measured = shaper.measure_text("H", &measure_style);
+                assert_eq!(our_cap, measured.cap_height);
+
+                let mut builder = layout_cx.ranged_builder(&mut font_cx, "H", 1.0, false);
+                builder.push_default(parley::StyleProperty::FontFamily(
+                    parley::FontFamily::Single(parley::FontFamilyName::named(family)),
+                ));
+                builder.push_default(parley::StyleProperty::FontSize(size.get()));
+                builder.push_default(parley::StyleProperty::FontWeight(parley::FontWeight::new(
+                    f32::from(weight),
+                )));
+                builder.push_default(parley::StyleProperty::FontStyle(if italic {
+                    parley::FontStyle::Italic
+                } else {
+                    parley::FontStyle::Normal
+                }));
+                let mut layout: parley::Layout<[u8; 4]> = builder.build("H");
+                layout.break_all_lines(None);
+                let parley_cap = layout
+                    .lines()
+                    .next()
+                    .unwrap()
+                    .runs()
+                    .next()
+                    .unwrap()
+                    .font_metrics()
+                    .cap_height
+                    .unwrap();
+                assert_eq!(
+                    our_cap.get().to_bits(),
+                    parley_cap.to_bits(),
+                    "cap_height_pt diverged from parley for {family} weight={weight} italic={italic}"
+                );
+            }
         }
     }
 }

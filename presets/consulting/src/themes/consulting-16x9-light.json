@@ -29,8 +29,8 @@
   },
   "fonts": {
     "sans": ["Instrument Sans"],
-    "serif": ["Newsreader 16pt"],
-    "mono": ["IBM Plex Mono"]
+    "serif": ["Newsreader"],
+    "mono": ["JetBrains Mono"]
   },
   "textStyles": {
     "brandTitle": {

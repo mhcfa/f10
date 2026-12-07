@@ -117,7 +117,7 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 | **Schema & errors** | `serde`, `serde_json`, `thiserror`, `indexmap` | Strict JSON parsing, deterministic ordering, structured errors |
 | **Text shaping** | `parley` (`default-features = false, features = ["std"]`), `skrifa` | Hermetic in-memory shaping (`system_fonts: false`), `fvar` validation, and `MVAR`-aware `cap_height_pt` |
 | **Layout & charts** | Internal `compiler/layout/` & `charts/` | Custom `measure` -> `place` solver + backend-neutral `ChartScene` |
-| **Default fonts** | `f10-fonts` (optional `bundled-fonts` feature) | 12 static Latin `.ttf` faces (`Instrument Sans`, `IBM Plex Mono`, `Newsreader 16pt`, ~1.3 MB); `f10-core` stays font-free |
+| **Default fonts** | `f10-fonts` (optional `bundled-fonts` feature) | 6 variable Latin `.ttf` faces (`Instrument Sans`, `JetBrains Mono`, `Newsreader`, ~1.68 MiB); `f10-core` stays font-free |
 | **Images & PDF** | `krilla` (`raster-images`), `png`, `zune-jpeg`, `image-webp`, optional `krilla-svg` + `usvg` (`text`) | Pure in-memory PDF 1.7 with static/variable font subsetting (`glyf`/`gvar`, `CFF2` -> static `CIDFontType2`) + eager raster validation; `svg` feature enabled by default |
 | **WASM bridge** | `wasm-bindgen`, `js-sys` | `--target web` pure ESM, zero `fs` imports |
 

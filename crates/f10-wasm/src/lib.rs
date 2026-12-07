@@ -200,7 +200,7 @@ impl FontSet {
 #[cfg(feature = "bundled-fonts")]
 #[wasm_bindgen]
 impl FontSet {
-    /// Creates a `FontSet` preloaded with the bundled Latin faces (`Instrument Sans`, `IBM Plex Mono`, `Newsreader 16pt`).
+    /// Creates a `FontSet` preloaded with the bundled Latin variable faces (`Instrument Sans`, `JetBrains Mono`, `Newsreader`).
     #[wasm_bindgen(js_name = withBundledLatin)]
     pub fn with_bundled_latin() -> Result<FontSet, JsValue> {
         let inner = bridge::load_bundled_latin_fonts().map_err(WasmErrorPayload::into_js_error)?;
@@ -365,19 +365,19 @@ mod tests {
         let Ok(fonts) = FontSet::with_bundled_latin() else {
             panic!("bundled Latin fonts should load");
         };
-        assert_eq!(fonts.blob_count(), 12);
-        assert_eq!(fonts.face_count(), 12);
+        assert_eq!(fonts.blob_count(), 6);
+        assert_eq!(fonts.face_count(), 6);
         assert!(fonts.has_family("Instrument Sans"));
         assert!(fonts.has_family("instrument sans"));
-        assert!(fonts.has_family("IBM Plex Mono"));
-        assert!(fonts.has_family("Newsreader 16pt"));
-        assert!(fonts.has_family("newsreader 16pt"));
+        assert!(fonts.has_family("JetBrains Mono"));
+        assert!(fonts.has_family("Newsreader"));
+        assert!(fonts.has_family("newsreader"));
         assert_eq!(
             fonts.family_names(),
             vec![
                 "Instrument Sans".to_owned(),
-                "IBM Plex Mono".to_owned(),
-                "Newsreader 16pt".to_owned(),
+                "JetBrains Mono".to_owned(),
+                "Newsreader".to_owned(),
             ]
         );
 
@@ -387,7 +387,7 @@ mod tests {
         let Ok(faces_val) = serde_json::from_str::<serde_json::Value>(&faces_json) else {
             panic!("faces JSON should parse");
         };
-        assert_eq!(faces_val.as_array().map(Vec::len), Some(12));
+        assert_eq!(faces_val.as_array().map(Vec::len), Some(6));
 
         let spec_json = serde_json::json!({
             "defaultPageSize": { "width": 400.0, "height": 200.0 },

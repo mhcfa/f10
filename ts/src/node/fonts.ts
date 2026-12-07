@@ -14,7 +14,7 @@ export interface BaseDirOptions {
 }
 
 export interface LoadFontsOptions {
-  /** Whether to preload the bundled Latin fonts (`Instrument Sans`, `IBM Plex Mono`, `Newsreader 16pt`). Defaults to `true`. */
+  /** Whether to preload the bundled Latin variable fonts (`Instrument Sans`, `JetBrains Mono`, `Newsreader`). Defaults to `true`. */
   readonly bundledLatin?: boolean;
   readonly baseDir?: string;
 }

@@ -107,7 +107,7 @@ Binary entrypoint: `f10` (`dist/node/bin.js`, Node `>=22.18.0`, zero runtime dep
 - `--wrappers <collapsed|expanded>`: `layout` only (default `collapsed`; rejected even when explicitly set to `collapsed` with `summary`/`json`).
 - `--font <path>`: Repeatable extra font file path, resolved from `cwd` (interleaved order with `--font-dir` is preserved).
 - `--font-dir <dir>`: Repeatable directory path, resolved from `cwd`; non-recursively registers all top-level `.ttf`, `.otf`, `.ttc`, and `.otc` regular files (case-insensitive extension, follows symlinks, ignores non-font files and subdirectories) in deterministic UTF-16 code-unit order. Fails with `INVALID_FONT` (exit `2`) if blank, missing, not a directory, contains zero matching font files, has a broken font symlink, or contains an invalid font file.
-- `--no-bundled-fonts`: Disable preloaded `Instrument Sans` / `IBM Plex Mono` / `Newsreader 16pt`.
+- `--no-bundled-fonts`: Disable preloaded `Instrument Sans` / `JetBrains Mono` / `Newsreader`.
 - `--base-dir <dir>`: Override base directory for `BuiltDocument` `assetFile` entries (resolved from `cwd`).
 
 ### `f10 render <input> -o <path> [options]`

@@ -164,12 +164,12 @@ const editorialTheme = theme({
     gradEnd: "#E6F3F0",
   },
   fonts: {
-    serif: ["Newsreader 16pt"],
+    serif: ["Newsreader"],
     sans: ["Instrument Sans"],
-    mono: ["IBM Plex Mono"],
+    mono: ["JetBrains Mono"],
   },
   textStyles: {
-    // Editorial serif styles (Newsreader 16pt ships weights 400 & 700 only)
+    // Editorial serif styles (Newsreader variable wght 200..=800)
     displayHeadline: {
       fontRole: "serif",
       size: 19.2,
@@ -292,7 +292,7 @@ const editorialTheme = theme({
       color: "navy",
       tnum: true,
     },
-    // Monospace metadata, tickers, footnotes (IBM Plex Mono: 400 & 700 only)
+    // Monospace metadata, tickers, footnotes (JetBrains Mono variable wght 100..=800)
     monoMeta: {
       fontRole: "mono",
       size: 6.8,

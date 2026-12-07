@@ -70,5 +70,5 @@
   <!-- 底层：公用事业并网互联 -->
   <rect x="18" y="175" width="484" height="24" rx="2.5" fill="#F0F4F8" stroke="#9DC3E6" stroke-width="1"/>
   <text x="32" y="190" font-family="Noto Sans CJK SC" font-size="8.4" font-weight="700" fill="#00356B">345 kV 升压变电站与输电母线</text>
-  <text x="488" y="190" text-anchor="end" font-family="IBM Plex Mono" font-size="7" fill="#1F7A70">ERCOT · CAISO · PJM · ENTSO-E</text>
+  <text x="488" y="190" text-anchor="end" font-family="JetBrains Mono" font-size="7" fill="#1F7A70">ERCOT · CAISO · PJM · ENTSO-E</text>
 </svg>

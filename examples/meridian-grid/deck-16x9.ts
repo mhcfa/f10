@@ -2339,7 +2339,7 @@ const architecturePage = c.page(
     top: deckTop("09 Platform Architecture  |  Hardware & GridOS Stack"),
     bottom: deckFooter(
       `${COMPANY.name} technical briefings; ${COMPANY.author} regional mix estimates`,
-      "Diagram embedded as pure vector SVG referencing bundled Instrument Sans & IBM Plex Mono.",
+      "Diagram embedded as pure vector SVG referencing bundled Instrument Sans & JetBrains Mono.",
     ),
     eyebrow: "09  |  Platform Architecture",
     title: "Vertically Integrated Stack Anchors High-Margin Software",
@@ -2393,7 +2393,7 @@ const architecturePage = c.page(
             ),
             text(
               "monoSmall",
-              "Pure-vector SVG labels bound hermetically to bundled Instrument Sans & IBM Plex Mono.",
+              "Pure-vector SVG labels bound hermetically to bundled Instrument Sans & JetBrains Mono.",
             ),
           ]),
         ),

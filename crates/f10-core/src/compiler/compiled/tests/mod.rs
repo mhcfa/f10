@@ -40,7 +40,7 @@ fn standard_themes() -> Value {
             },
             "fonts": {
                 "sans": ["Instrument Sans"],
-                "mono": ["IBM Plex Mono"]
+                "mono": ["JetBrains Mono"]
             },
             "textStyles": {
                 "body": {
@@ -87,7 +87,7 @@ fn standard_themes() -> Value {
             },
             "fonts": {
                 "sans": ["Instrument Sans"],
-                "mono": ["IBM Plex Mono"]
+                "mono": ["JetBrains Mono"]
             },
             "textStyles": {
                 "body": {

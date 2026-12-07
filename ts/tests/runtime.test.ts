@@ -39,14 +39,15 @@ import type { DocumentSpec, ErrorCode, WasmResponseLike } from "../src/index.js"
 import { decodeDiagnosticList, decodeFontFaceInfoList } from "../src/runtime.js";
 import {
   DEFAULT_SYNTHETIC_VARIABLE_FAMILY,
+  buildSyntheticStaticFont,
   buildSyntheticVariableFont,
 } from "./helpers/synthetic-variable-font.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const WASM_PATH = resolve(REPO_ROOT, "dist/wasm/f10_wasm_bg.wasm");
-const INSTRUMENT_SANS_REGULAR_PATH = resolve(
+const INSTRUMENT_SANS_VARIABLE_PATH = resolve(
   REPO_ROOT,
-  "crates/f10-fonts/fonts/InstrumentSans-Regular.ttf",
+  "crates/f10-fonts/fonts/InstrumentSans-Variable.ttf",
 );
 
 const VALID_PNG_1X1 = new Uint8Array([
@@ -78,7 +79,7 @@ function baseTheme() {
     },
     fonts: {
       sans: ["Instrument Sans"],
-      mono: ["IBM Plex Mono"],
+      mono: ["JetBrains Mono"],
     },
     textStyles: {
       body: {
@@ -346,8 +347,8 @@ describe("Scenario 1: uninitialized guard, idempotent init, and capability probe
 
     expect(freshMod.isInitialized()).toBe(true);
     using fonts = freshMod.FontSet.withBundledLatin();
-    expect(fonts.blobCount()).toBe(12);
-    expect(fonts.familyNames()).toEqual(["Instrument Sans", "IBM Plex Mono", "Newsreader 16pt"]);
+    expect(fonts.blobCount()).toBe(6);
+    expect(fonts.familyNames()).toEqual(["Instrument Sans", "JetBrains Mono", "Newsreader"]);
     vi.resetModules();
   });
 
@@ -411,7 +412,7 @@ describe("Scenario 1: uninitialized guard, idempotent init, and capability probe
 
 describe("Scenario 2: reusable handles and deterministic disposal", () => {
   it("supports reusable FontSet/ImageAssets, idempotent dispose(), using blocks, and post-dispose guards", () => {
-    const ttfBytes = new Uint8Array(readFileSync(INSTRUMENT_SANS_REGULAR_PATH));
+    const ttfBytes = new Uint8Array(readFileSync(INSTRUMENT_SANS_VARIABLE_PATH));
 
     const emptyFonts = new FontSet();
     expect(emptyFonts.disposed).toBe(false);
@@ -438,13 +439,86 @@ describe("Scenario 2: reusable handles and deterministic disposal", () => {
     expectF10Error(() => emptyFonts.register(ttfBytes), "HANDLE_DISPOSED");
 
     const fonts = FontSet.withBundledLatin();
-    expect(fonts.blobCount()).toBe(12);
-    expect(fonts.faceCount()).toBe(12);
+    expect(fonts.blobCount()).toBe(6);
+    expect(fonts.faceCount()).toBe(6);
     expect(fonts.hasFamily("Instrument Sans")).toBe(true);
-    expect(fonts.hasFamily("IBM Plex Mono")).toBe(true);
-    expect(fonts.hasFamily("Newsreader 16pt")).toBe(true);
-    expect(fonts.familyNames()).toEqual(["Instrument Sans", "IBM Plex Mono", "Newsreader 16pt"]);
-    expect(fonts.faces()).toHaveLength(12);
+    expect(fonts.hasFamily("JetBrains Mono")).toBe(true);
+    expect(fonts.hasFamily("Newsreader")).toBe(true);
+    expect(fonts.familyNames()).toEqual(["Instrument Sans", "JetBrains Mono", "Newsreader"]);
+    const bundledFaces = fonts.faces();
+    expect(bundledFaces).toHaveLength(6);
+    const instrumentAxes = [
+      { tag: "wdth", min: 75, default: 100, max: 100 },
+      { tag: "wght", min: 400, default: 400, max: 700 },
+    ];
+    const monoAxes = [{ tag: "wght", min: 100, default: 400, max: 800 }];
+    const serifAxes = [
+      { tag: "wght", min: 200, default: 400, max: 800 },
+      { tag: "opsz", min: 6, default: 18, max: 72 },
+    ];
+    expect(bundledFaces).toEqual([
+      {
+        id: 0,
+        blobId: 0,
+        faceIndex: 0,
+        family: "Instrument Sans",
+        weight: 400,
+        slant: "normal",
+        axes: instrumentAxes,
+      },
+      {
+        id: 1,
+        blobId: 1,
+        faceIndex: 0,
+        family: "Instrument Sans",
+        weight: 400,
+        slant: "italic",
+        axes: instrumentAxes,
+      },
+      {
+        id: 2,
+        blobId: 2,
+        faceIndex: 0,
+        family: "JetBrains Mono",
+        weight: 400,
+        slant: "normal",
+        axes: monoAxes,
+      },
+      {
+        id: 3,
+        blobId: 3,
+        faceIndex: 0,
+        family: "JetBrains Mono",
+        weight: 400,
+        slant: "italic",
+        axes: monoAxes,
+      },
+      {
+        id: 4,
+        blobId: 4,
+        faceIndex: 0,
+        family: "Newsreader",
+        weight: 400,
+        slant: "normal",
+        axes: serifAxes,
+      },
+      {
+        id: 5,
+        blobId: 5,
+        faceIndex: 0,
+        family: "Newsreader",
+        weight: 400,
+        slant: "italic",
+        axes: serifAxes,
+      },
+    ]);
+    for (const face of bundledFaces) {
+      expect(Object.isFrozen(face)).toBe(true);
+      expect(Object.isFrozen(face.axes)).toBe(true);
+      for (const axis of face.axes ?? []) {
+        expect(Object.isFrozen(axis)).toBe(true);
+      }
+    }
 
     const images = new ImageAssets();
     expect(images.len()).toBe(0);
@@ -899,7 +973,7 @@ describe("Scenario 5: Pass 3 audit facade, toMarkdown(), and strict emitPdf() ga
   it("compiles `tableColumn` `color`/`textStyle` identically to per-cell single-column overrides and fails fast on header-only invalid refs", () => {
     initSync(readFileSync(WASM_PATH));
     const fonts = new FontSet();
-    fonts.register(readFileSync(INSTRUMENT_SANS_REGULAR_PATH));
+    fonts.register(readFileSync(INSTRUMENT_SANS_VARIABLE_PATH));
     const images = new ImageAssets();
 
     const colTheme = theme({
@@ -1246,7 +1320,7 @@ describe("Variable fonts: decodeFontFaceInfoList and FontSet.register()", () => 
   it("registers a variable font via FontSet.register() with deeply frozen axes and emits multi-weight PDF", () => {
     initSync(readWasmBytes());
     const varBytes = buildSyntheticVariableFont();
-    const staticBytes = new Uint8Array(readFileSync(INSTRUMENT_SANS_REGULAR_PATH));
+    const staticBytes = buildSyntheticStaticFont();
 
     using fonts = new FontSet();
     const staticAdded = fonts.register(staticBytes);

@@ -15,8 +15,9 @@ use f10_fonts::DEFAULT_LATIN_FONTS;
 use serde_json::{Value, json};
 
 use common::font_fixtures::{
-    VariableAxisSpec, VariableTtfSpec, build_renamed_font, build_synthetic_cjk_font,
-    build_variable_cff2_otf, build_variable_ttf, pack_ttc,
+    StaticTtfSpec, VARIATION_TABLE_TAGS, VariableAxisSpec, VariableTtfSpec, build_renamed_font,
+    build_static_ttf, build_synthetic_cjk_font, build_variable_cff2_otf, build_variable_ttf,
+    pack_ttc,
 };
 use common::image_fixtures::{
     TiffByteOrder, make_gif89a_bytes, make_jpeg, make_jpeg_with_app1_exif,
@@ -54,7 +55,7 @@ fn standard_themes() -> Value {
             },
             "fonts": {
                 "sans": ["Instrument Sans"],
-                "mono": ["IBM Plex Mono"]
+                "mono": ["JetBrains Mono"]
             },
             "textStyles": {
                 "body": {
@@ -318,7 +319,7 @@ fn rich_text_ligatures_superscripts_and_multiface_ttc_extraction() {
                 "colors": { "ink": "#111827", "accent": "#2563eb" },
                 "fonts": {
                     "sans": ["Instrument Sans", "Test CJK"],
-                    "mono": ["IBM Plex Mono"]
+                    "mono": ["JetBrains Mono"]
                 },
                 "textStyles": {
                     "body": {
@@ -1745,7 +1746,7 @@ fn image_assets_raster_exif_svg_dedup_determinism_and_error_contracts_end_to_end
         assert!(parsed.extract_page_text(pages[1]).contains("SVG Report"));
 
         // Verify FontSet::register invalidates cached svg_fontdb end-to-end:
-        // compile an SVG referencing `IBM Plex Mono` before vs after registering it on the same FontSet.
+        // compile an SVG referencing `JetBrains Mono` before vs after registering it on the same FontSet.
         let mut growing_fonts = FontSet::new();
         growing_fonts
             .register(DEFAULT_LATIN_FONTS[0].bytes)
@@ -1754,7 +1755,7 @@ fn image_assets_raster_exif_svg_dedup_determinism_and_error_contracts_end_to_end
         mono_assets.insert(
             "mono_svg",
             br##"<svg xmlns="http://www.w3.org/2000/svg" width="140" height="30">
-                <text x="4" y="20" font-family="IBM Plex Mono" font-size="12" fill="#111827">MONO42</text>
+                <text x="4" y="20" font-family="JetBrains Mono" font-size="12" fill="#111827">MONO42</text>
             </svg>"##
                 .as_slice(),
         );
@@ -1782,12 +1783,12 @@ fn image_assets_raster_exif_svg_dedup_determinism_and_error_contracts_end_to_end
             before_parsed
                 .extract_page_text(before_parsed.page_ids()[0])
                 .is_empty(),
-            "IBM Plex Mono is not registered yet; SVG must not resolve host OS fonts"
+            "JetBrains Mono is not registered yet; SVG must not resolve host OS fonts"
         );
 
         growing_fonts
-            .register(DEFAULT_LATIN_FONTS[6].bytes)
-            .unwrap(); // IBM Plex Mono Regular
+            .register(DEFAULT_LATIN_FONTS[2].bytes)
+            .unwrap(); // JetBrains Mono Variable
         let after_pdf = compile(&to_json(&mono_spec), &growing_fonts, &mono_assets)
             .unwrap()
             .emit_pdf()
@@ -1797,7 +1798,7 @@ fn image_assets_raster_exif_svg_dedup_determinism_and_error_contracts_end_to_end
             after_parsed
                 .extract_page_text(after_parsed.page_ids()[0])
                 .contains("MONO42"),
-            "registering IBM Plex Mono must invalidate cached svg_fontdb so subsequent SVG compiles resolve it"
+            "registering JetBrains Mono must invalidate cached svg_fontdb so subsequent SVG compiles resolve it"
         );
 
         // Embedded data:image/png with truncated IDAT inside SVG must fail fast in compile().
@@ -2056,7 +2057,7 @@ fn s12_scenario_5_consulting_12x6_hairline_slide_with_table_list_callout_and_foo
             },
             "fonts": {
                 "sans": ["Instrument Sans"],
-                "mono": ["IBM Plex Mono"]
+                "mono": ["JetBrains Mono"]
             },
             "textStyles": {
                 "actionTitle": {
@@ -2151,7 +2152,7 @@ fn s12_scenario_5_consulting_12x6_hairline_slide_with_table_list_callout_and_foo
             },
             "fonts": {
                 "sans": ["Instrument Sans"],
-                "mono": ["IBM Plex Mono"]
+                "mono": ["JetBrains Mono"]
             },
             "textStyles": {
                 "calloutTitle": {
@@ -2804,7 +2805,7 @@ fn s12_scenario_6_dark_photo_scrim_cover_stress_fixture() {
             },
             "fonts": {
                 "sans": ["Instrument Sans"],
-                "mono": ["IBM Plex Mono"]
+                "mono": ["JetBrains Mono"]
             },
             "textStyles": {
                 "coverTitle": {
@@ -3078,7 +3079,7 @@ fn audit_facade_end_to_end_summary_layout_markdown_filtering_and_determinism() {
     });
     themes["dark"] = json!({
         "colors": { "bg": "#0f172a", "ink": "#f8fafc", "accent": "#38bdf8" },
-        "fonts": { "sans": ["Instrument Sans"], "mono": ["IBM Plex Mono"] },
+        "fonts": { "sans": ["Instrument Sans"], "mono": ["JetBrains Mono"] },
         "textStyles": {
             "body": { "fontRole": "sans", "size": 10.0, "weight": 400, "leading": 14.0, "color": "ink" },
             "heading": { "fontRole": "sans", "size": 16.0, "weight": 700, "leading": 20.0, "color": "ink" }
@@ -4186,7 +4187,7 @@ fn inspect_embedded_static_ttf_stream(stream_bytes: &[u8]) -> Vec<(u16, i16, i16
 
     let font_ref = FontRef::from_index(stream_bytes, 0)
         .unwrap_or_else(|err| panic!("embedded /FontFile2 must be a valid static SFNT: {err}"));
-    for forbidden in [b"fvar", b"gvar", b"CFF2", b"HVAR", b"MVAR"] {
+    for forbidden in VARIATION_TABLE_TAGS.iter().chain(std::iter::once(b"CFF2")) {
         assert!(
             font_ref.data_for_tag(Tag::new(forbidden)).is_none(),
             "embedded PDF font stream must not retain raw variable table {:?}",
@@ -4637,8 +4638,13 @@ fn variable_font_scenario_5_cff2_conversion_and_mixed_static_variable_ttc() {
     assert!(cff2_text.contains("AB"));
 
     // Part B: 2-face `.ttc` mixing static face 0 + variable face 1.
+    let static_face = build_static_ttf(&StaticTtfSpec {
+        base_bytes: DEFAULT_LATIN_FONTS[0].bytes,
+        rename: None,
+        os2_weight: None,
+    });
     let var_face = build_variable_ttf(&VariableTtfSpec {
-        base_bytes: DEFAULT_LATIN_FONTS[6].bytes,
+        base_bytes: DEFAULT_LATIN_FONTS[2].bytes,
         family: "TTC Var Face",
         postscript: "TTCVarFace-Regular",
         os2_weight: Some(400),
@@ -4653,7 +4659,7 @@ fn variable_font_scenario_5_cff2_conversion_and_mixed_static_variable_ttc() {
         slant_shear_dx: 0,
         mvar_cpht_delta: None,
     });
-    let mixed_ttc = pack_ttc(&[DEFAULT_LATIN_FONTS[0].bytes, &var_face]);
+    let mixed_ttc = pack_ttc(&[&static_face, &var_face]);
     let mut ttc_fonts = FontSet::new();
     let ttc_faces = ttc_fonts.register(mixed_ttc).unwrap();
     assert_eq!(ttc_faces.len(), 2);
@@ -4820,7 +4826,7 @@ fn variable_font_scenario_7_bit_for_bit_determinism_with_tables_charts_and_svg_t
                 },
                 "fonts": {
                     "var": ["Var Determinism"],
-                    "mono": ["IBM Plex Mono"]
+                    "mono": ["JetBrains Mono"]
                 },
                 "textStyles": {
                     "body": { "fontRole": "var", "size": 11.0, "weight": 400, "leading": 15.0, "color": "ink" },
@@ -4881,9 +4887,14 @@ fn variable_font_scenario_7_bit_for_bit_determinism_with_tables_charts_and_svg_t
     });
     let spec_json = to_json(&spec);
 
+    let static_mono = build_static_ttf(&StaticTtfSpec {
+        base_bytes: DEFAULT_LATIN_FONTS[2].bytes,
+        rename: None,
+        os2_weight: None,
+    });
     let run_once = || {
         let mut fonts = FontSet::new();
-        fonts.register(DEFAULT_LATIN_FONTS[6].bytes).unwrap(); // IBM Plex Mono static
+        fonts.register(static_mono.clone()).unwrap(); // JetBrains Mono static
         fonts.register(var_ttf.clone()).unwrap();
         #[cfg(feature = "svg")]
         let images = {
@@ -4946,5 +4957,202 @@ fn variable_font_scenario_7_bit_for_bit_determinism_with_tables_charts_and_svg_t
     for (_, subtype, stream) in parsed.cid_font_streams() {
         assert_eq!(subtype, "CIDFontType2");
         let _ = inspect_embedded_static_ttf_stream(&stream);
+    }
+}
+
+#[test]
+fn bundled_variable_fonts_emit_distinct_static_cid_subsets_across_weights_and_italics() {
+    let fonts = default_latin_fonts();
+    let cases: [(&str, &str, u16, bool); 26] = [
+        ("is_400", "sans", 400, false),
+        ("is_400i", "sans", 400, true),
+        ("is_500", "sans", 500, false),
+        ("is_500i", "sans", 500, true),
+        ("is_600", "sans", 600, false),
+        ("is_600i", "sans", 600, true),
+        ("is_700", "sans", 700, false),
+        ("is_700i", "sans", 700, true),
+        ("jb_300", "mono", 300, false),
+        ("jb_300i", "mono", 300, true),
+        ("jb_400", "mono", 400, false),
+        ("jb_400i", "mono", 400, true),
+        ("jb_500", "mono", 500, false),
+        ("jb_500i", "mono", 500, true),
+        ("jb_700", "mono", 700, false),
+        ("jb_700i", "mono", 700, true),
+        ("jb_800", "mono", 800, false),
+        ("jb_800i", "mono", 800, true),
+        ("nr_300", "serif", 300, false),
+        ("nr_300i", "serif", 300, true),
+        ("nr_400", "serif", 400, false),
+        ("nr_400i", "serif", 400, true),
+        ("nr_600", "serif", 600, false),
+        ("nr_600i", "serif", 600, true),
+        ("nr_700", "serif", 700, false),
+        ("nr_700i", "serif", 700, true),
+    ];
+
+    let mut text_styles = serde_json::Map::new();
+    let mut children = Vec::with_capacity(cases.len());
+    for (name, role, weight, italic) in cases {
+        text_styles.insert(
+            name.to_owned(),
+            json!({
+                "fontRole": role,
+                "size": 10.0,
+                "weight": weight,
+                "italic": italic,
+                "leading": 13.0,
+                "color": "ink"
+            }),
+        );
+        children.push(json!({
+            "node": {
+                "type": "text",
+                "textStyle": name,
+                "runs": [{ "type": "text", "text": format!("Sample {name} 0123") }]
+            }
+        }));
+    }
+
+    let spec = json!({
+        "defaultPageSize": { "width": 400.0, "height": 500.0 },
+        "themes": {
+            "light": {
+                "colors": { "ink": "#111827" },
+                "fonts": {
+                    "sans": ["Instrument Sans"],
+                    "mono": ["JetBrains Mono"],
+                    "serif": ["Newsreader"]
+                },
+                "textStyles": Value::Object(text_styles),
+                "tableStyles": {}
+            }
+        },
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "box",
+                "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+                "child": {
+                    "type": "stack",
+                    "gap": 2.0,
+                    "children": children
+                }
+            }
+        }]
+    });
+    let spec_json = to_json(&spec);
+
+    let compiled_a = compile(&spec_json, &fonts, &ImageAssets::new()).unwrap();
+    assert!(
+        compiled_a.diagnostics().is_empty(),
+        "unexpected diagnostics: {:?}",
+        compiled_a.diagnostics()
+    );
+    let pdf_a = compiled_a.emit_pdf().unwrap();
+    let pdf_b = compile(&spec_json, &fonts, &ImageAssets::new())
+        .unwrap()
+        .emit_pdf()
+        .unwrap();
+    assert_eq!(
+        pdf_a, pdf_b,
+        "bundled variable font PDF must be bit-for-bit deterministic"
+    );
+
+    let parsed = ParsedPdf::parse(&pdf_a);
+    let cids = parsed.cid_font_streams();
+    assert_eq!(
+        cids.len(),
+        cases.len(),
+        "expected {} distinct static CIDFontType2 subsets (one per family/slant/weight), got {}",
+        cases.len(),
+        cids.len()
+    );
+    for (_, subtype, stream) in &cids {
+        assert_eq!(*subtype, "CIDFontType2");
+        let stats = inspect_embedded_static_ttf_stream(stream);
+        assert!(
+            !stats.is_empty(),
+            "embedded subset must contain valid glyphs"
+        );
+    }
+    let extracted = parsed.extract_page_text(parsed.page_ids()[0]);
+    for (name, _, _, _) in cases {
+        assert!(
+            extracted.contains(&format!("Sample {name} 0123")),
+            "missing text for {name} in extracted PDF text"
+        );
+    }
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn svg_embeds_bundled_variable_fonts_with_expected_pdf_font_descriptors() {
+    let fonts = default_latin_fonts();
+    let mut images = ImageAssets::new();
+    images.insert(
+        "multi-family",
+        br##"<svg xmlns="http://www.w3.org/2000/svg" width="320" height="80" viewBox="0 0 320 80">
+  <text x="10" y="20" font-family="Instrument Sans" font-size="12" font-weight="600" fill="#111827">SANS-600</text>
+  <text x="10" y="42" font-family="JetBrains Mono" font-size="11" font-weight="700" fill="#111827">MONO-700</text>
+  <text x="10" y="64" font-family="Newsreader" font-size="13" font-weight="600" fill="#111827">SERIF-600</text>
+</svg>"##
+            .as_slice(),
+    );
+
+    let spec = json!({
+        "defaultPageSize": { "width": 360.0, "height": 120.0 },
+        "themes": {
+            "light": {
+                "colors": { "ink": "#111827" },
+                "fonts": { "sans": ["Instrument Sans"] },
+                "textStyles": {
+                    "body": { "fontRole": "sans", "size": 10.0, "weight": 400, "leading": 14.0, "color": "ink" }
+                },
+                "tableStyles": {}
+            }
+        },
+        "defaultTheme": "light",
+        "pages": [{ "type": "page", "root": { "type": "image", "key": "multi-family" } }]
+    });
+
+    let compiled = compile(&to_json(&spec), &fonts, &images).unwrap();
+    assert!(compiled.diagnostics().is_empty());
+    let pdf = compiled.emit_pdf().unwrap();
+    let parsed = ParsedPdf::parse(&pdf);
+
+    let extracted = parsed.extract_page_text(parsed.page_ids()[0]);
+    for expected in ["SANS-600", "MONO-700", "SERIF-600"] {
+        assert!(
+            extracted.contains(expected),
+            "expected SVG label `{expected}` in PDF text: {extracted:?}"
+        );
+    }
+
+    let font_descriptor_names: Vec<&str> = parsed
+        .objects
+        .values()
+        .filter(|obj| extract_name_value(&obj.dict, "Type") == Some("FontDescriptor"))
+        .filter_map(|obj| extract_name_value(&obj.dict, "FontName"))
+        .collect();
+    for descriptor_prefix in ["InstrumentSans", "JetBrainsMono", "Newsreader"] {
+        assert!(
+            font_descriptor_names
+                .iter()
+                .any(|name| name.contains(descriptor_prefix)),
+            "expected PDF FontDescriptor containing `{descriptor_prefix}` for SVG variable font, got {font_descriptor_names:?}"
+        );
+    }
+
+    let cids = parsed.cid_font_streams();
+    assert!(
+        cids.len() >= 3,
+        "expected >= 3 CIDFontType2 subsets for 3 SVG families"
+    );
+    for (_, subtype, stream) in &cids {
+        assert_eq!(*subtype, "CIDFontType2");
+        assert!(!inspect_embedded_static_ttf_stream(stream).is_empty());
     }
 }
