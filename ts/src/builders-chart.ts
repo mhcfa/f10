@@ -29,11 +29,13 @@ import type {
   GroupedHorizontalBarsSpec,
   GrowthArrowMarkSpec,
   HorizontalBarsSpec,
+  LineOverlayMarkSpec,
   LineSeriesSpec,
   MarkLabelPlacement,
   MultiScenarioLinesSpec,
   NodeSpec,
   PointMarkerMarkSpec,
+  PrimaryLineOverlayAxisSpec,
   ReferenceLineMarkSpec,
   SeriesMarker,
   SlotSizeSpec,
@@ -54,6 +56,7 @@ import {
   normalizeGroupedBarsFields,
   normalizeGroupedHorizontalBarsFields,
   normalizeHorizontalBarsFields,
+  normalizeLineOverlayFields,
   normalizeLineSeries,
   normalizeMultiScenarioLinesFields,
   normalizeStackedTimelineBarsFields,
@@ -116,6 +119,26 @@ export interface GrowthArrowOptions {
   readonly endValue: number;
   readonly label: string;
   readonly color?: string;
+}
+
+export interface SecondaryLineOverlayAxisInput {
+  readonly type: "secondary";
+  readonly axisLabel?: string;
+  readonly valueFmt?: string;
+  readonly yLim?: AxisLimitsInput;
+  readonly domainMode?: ValueDomainMode;
+}
+
+export type LineOverlayAxisInput = PrimaryLineOverlayAxisSpec | SecondaryLineOverlayAxisInput;
+
+export interface LineOverlayOptions {
+  readonly values: readonly (number | null)[];
+  readonly axis: LineOverlayAxisInput;
+  readonly label?: string;
+  readonly color?: string;
+  readonly lineStyle?: StrokeStyle;
+  readonly marker?: SeriesMarker;
+  readonly showValues?: boolean;
 }
 
 export interface BarSeriesOptions {
@@ -389,6 +412,10 @@ export function growthArrow(options: GrowthArrowOptions): GrowthArrowMarkSpec {
   };
   if (options.color !== undefined) out.color = options.color;
   return out;
+}
+
+export function lineOverlay(options: LineOverlayOptions): LineOverlayMarkSpec {
+  return normalizeLineOverlayFields(options, "", new Set(), normalizeAxisLimitsInput);
 }
 
 export function bridgeTotal(label: string, value: number): VarianceBridgeStepSpec {

@@ -113,6 +113,7 @@ fn base_vertical_spec() -> CartesianFrameSpec {
         band_padding: 0.25,
         axis_label: Some("Revenue ($M)".to_owned()),
         value_fmt: Some(ValueFormatSpec::parse("${:,.0f}M").unwrap()),
+        secondary_axis: None,
         forecast_start: Some(2),
         forecast_tick_color: None,
         legend_entries: vec![

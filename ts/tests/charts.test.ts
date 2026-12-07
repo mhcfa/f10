@@ -28,6 +28,7 @@ import {
   growthArrow,
   horizontalBars,
   isF10Error,
+  lineOverlay,
   lineSeries,
   multiScenarioLines,
   page,
@@ -2221,5 +2222,191 @@ describe("C05 Scenario 9: band, pointMarker & mark legends WASM E2E, diagnostics
     using mgCompiled = compile(mgDoc);
     expect(mgCompiled.diagnostics().some((d) => d.code === "MISSING_GLYPH")).toBe(true);
     expectF10Error(() => mgCompiled.emitPdf(), "EMIT_BLOCKED");
+  });
+});
+
+describe("C07 Scenario 11: lineOverlay WASM E2E, secondary right axis, deterministic PDF, and Pass 1 errors", () => {
+  it("compiles vertical combo charts across light & dark themes deterministically via WASM and enforces Pass 1 rejections", () => {
+    const light = makeLightTheme();
+    const dark = makeDarkTheme(light);
+
+    const comboDoc = document({
+      metadata: { title: "C07 LineOverlay WASM E2E" },
+      defaultPageSize: pageSize("16:9"),
+      themes: { light, dark },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "light-combo", fill: "canvas" },
+          box(
+            { padding: 24 },
+            chart(
+              timelineBars({
+                categories: ["FY22", "FY23", "FY24E", "FY25E"],
+                values: [120, 145, 180, 215],
+                forecastStart: 2,
+                axisLabel: "Revenue ($M)",
+                valueFmt: "${:.0f}M",
+                showValues: false,
+                marks: [
+                  lineOverlay({
+                    values: [110, null, 172, 204],
+                    axis: { type: "primary" },
+                    label: "Prior Plan",
+                    color: "ink",
+                    lineStyle: "dashed",
+                  }),
+                  lineOverlay({
+                    values: [0.22, 0.25, 0.29, 0.32],
+                    axis: {
+                      type: "secondary",
+                      axisLabel: "EBITDA Margin (%)",
+                      valueFmt: "{:.0%}",
+                      yLim: [-0, 0.45],
+                    },
+                    label: "EBITDA Margin",
+                    color: "#b45309",
+                    showValues: true,
+                  }),
+                ],
+              }),
+              { label: "combo-light" },
+            ),
+          ),
+        ),
+        page(
+          { id: "dark-msl", theme: "dark", fill: "canvas" },
+          box(
+            { padding: 24 },
+            chart(
+              multiScenarioLines({
+                categories: ["Q1", "Q2", "Q3", "Q4"],
+                series: [lineSeries("Base", [100, 118, 134, 150])],
+                axisLabel: "Revenue ($M)",
+                valueFmt: "${:.0f}M",
+                endLabels: "none",
+                marks: [
+                  lineOverlay({
+                    values: [0.18, 0.21, 0.24, 0.27],
+                    axis: {
+                      type: "secondary",
+                      axisLabel: "Margin (%)",
+                      valueFmt: "{:.0%}",
+                      yLim: [0, 0.4],
+                    },
+                    label: "Margin",
+                    showValues: true,
+                  }),
+                ],
+              }),
+              { label: "msl-secondary-dark" },
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using compiledA = compile(comboDoc);
+    using compiledB = compile(comboDoc);
+    expect(compiledA.diagnostics()).toEqual([]);
+    expect(compiledA.summary().canEmitPdf).toBe(true);
+    const pdfA = compiledA.emitPdf();
+    const pdfB = compiledB.emitPdf();
+    expect(pdfA.byteLength).toBeGreaterThan(0);
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(pdfA), Buffer.from(pdfB))).toBe(0);
+    const dbg = compiledA.emitDebugPdf();
+    expect(pdfHeaderOf(dbg)).toBe(PDF_HEADER);
+
+    // Invalid horizontal preset -> INVALID_CHART at `...marks[0]`.
+    const horizDoc = document({
+      defaultPageSize: { width: 420, height: 240 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          {},
+          chart(
+            horizontalBars({
+              categories: ["A", "B"],
+              values: [10, 20],
+              marks: [lineOverlay({ values: [12, 18], axis: { type: "primary" } })],
+            }),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(() => compile(horizDoc), "INVALID_CHART", "pages[0].root.spec.marks[0]");
+
+    // Duplicate secondary lineOverlay -> INVALID_CHART at `...marks[1].axis`.
+    const dupSecDoc = document({
+      defaultPageSize: { width: 420, height: 240 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          {},
+          chart(
+            timelineBars({
+              categories: ["A", "B"],
+              values: [10, 20],
+              marks: [
+                lineOverlay({ values: [0.2, 0.3], axis: { type: "secondary" } }),
+                lineOverlay({ values: [0.4, 0.5], axis: { type: "secondary" } }),
+              ],
+            }),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(() => compile(dupSecDoc), "INVALID_CHART", "pages[0].root.spec.marks[1].axis");
+
+    // multiScenarioLines with default endLabels + secondary lineOverlay -> INVALID_CHART at `...spec.endLabels`.
+    const mslEndLabelsDoc = document({
+      defaultPageSize: { width: 420, height: 240 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          {},
+          chart(
+            multiScenarioLines({
+              categories: ["A", "B"],
+              series: [lineSeries("Base", [10, 20])],
+              marks: [lineOverlay({ values: [0.2, 0.3], axis: { type: "secondary" } })],
+            }),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(() => compile(mslEndLabelsDoc), "INVALID_CHART", "pages[0].root.spec.endLabels");
+
+    // Extra field on primary axis passes through serializeDocumentSpec and is rejected by Rust deny_unknown_fields.
+    const extraPrimaryFieldDoc = {
+      defaultPageSize: { width: 420, height: 240 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "timelineBars",
+              categories: ["A", "B"],
+              values: [10, 20],
+              marks: [
+                {
+                  type: "lineOverlay",
+                  values: [10, 20],
+                  axis: { type: "primary", yLim: { min: 0, max: 30 } },
+                },
+              ],
+            },
+          },
+        },
+      ],
+    };
+    expectF10Error(() => Reflect.apply(compile, undefined, [extraPrimaryFieldDoc]), "INVALID_JSON");
   });
 });

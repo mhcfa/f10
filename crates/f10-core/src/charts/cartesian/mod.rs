@@ -73,6 +73,17 @@ pub struct LegendEntry {
     pub swatch: LegendSwatch,
 }
 
+/// Secondary right-hand linear value-axis specification (vertical Cartesian frames only).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SecondaryValueAxisSpec {
+    pub domain_values: Vec<f64>,
+    pub domain_mode: ValueDomainMode,
+    pub explicit_lim: Option<(f64, f64)>,
+    pub axis_label: Option<String>,
+    pub value_fmt: Option<ValueFormatSpec>,
+    pub color: Rgba,
+}
+
 /// Declarative Cartesian frame geometry, domain, axis, forecast zone, and legend inputs.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CartesianFrameSpec {
@@ -85,6 +96,7 @@ pub struct CartesianFrameSpec {
     pub band_padding: f64,
     pub axis_label: Option<String>,
     pub value_fmt: Option<ValueFormatSpec>,
+    pub secondary_axis: Option<SecondaryValueAxisSpec>,
     pub forecast_start: Option<usize>,
     pub forecast_tick_color: Option<Rgba>,
     pub legend_entries: Vec<LegendEntry>,
@@ -106,6 +118,8 @@ pub struct SolvedPlotBox {
     pub too_small: bool,
     pub domain: NiceLinearDomain,
     pub formatted_ticks: Vec<String>,
+    pub secondary_domain: Option<NiceLinearDomain>,
+    pub secondary_formatted_ticks: Option<Vec<String>>,
     pub legend_loc: ChartLegendLoc,
     pub legend_card_box: Option<Rect>,
 }
@@ -118,6 +132,10 @@ pub struct CartesianPlotContext<'a> {
     pub categories: &'a [String],
     pub category_scale: &'a BandScale,
     pub value_scale: &'a LinearScale,
+    pub value_fmt: Option<&'a ValueFormatSpec>,
+    pub secondary_value_scale: Option<&'a LinearScale>,
+    pub primary_axis_label_box: Option<Rect>,
+    pub secondary_axis_label_box: Option<Rect>,
     pub forecast_start: Option<usize>,
     pub legend_card_box: Option<Rect>,
     pub external_legend_boxes: &'a [Rect],
@@ -335,12 +353,27 @@ where
         ),
     };
 
+    let secondary_value_scale = match (spec.orientation, solved.secondary_domain.as_ref()) {
+        (ChartOrientation::Vertical, Some(sec_domain)) => Some(LinearScale::new(
+            (sec_domain.min, sec_domain.max),
+            (plot_bottom, plot_top),
+        )?),
+        (ChartOrientation::Vertical, None) | (ChartOrientation::Horizontal, None) => None,
+        (ChartOrientation::Horizontal, Some(_)) => {
+            return Err(ChartError::InvalidInput {
+                field: "secondary_axis",
+                message: "secondary_axis is only supported for vertical Cartesian orientation"
+                    .to_owned(),
+            });
+        }
+    };
+
     let spacing =
         FrameSpacing::for_density(ViewportDensity::from_resolved(solved.resolved_viewport));
 
     let mut axis_primitives = Vec::new();
     let mut frame_label_boxes = Vec::new();
-    emit_axis_labels_and_ticks(
+    let axis_label_boxes = emit_axis_labels_and_ticks(
         &mut axis_primitives,
         &mut frame_label_boxes,
         &AxisRenderEnv {
@@ -348,6 +381,7 @@ where
             solved: &solved,
             category_scale: &category_scale,
             value_scale: &value_scale,
+            secondary_value_scale: secondary_value_scale.as_ref(),
             metrics: &internal.metrics,
             spacing,
             theme,
@@ -382,6 +416,10 @@ where
         categories: &spec.categories,
         category_scale: &category_scale,
         value_scale: &value_scale,
+        value_fmt: spec.value_fmt.as_ref(),
+        secondary_value_scale: secondary_value_scale.as_ref(),
+        primary_axis_label_box: axis_label_boxes.primary,
+        secondary_axis_label_box: axis_label_boxes.secondary,
         forecast_start: spec.forecast_start,
         legend_card_box: solved.legend_card_box,
         external_legend_boxes: &external_legend_boxes,

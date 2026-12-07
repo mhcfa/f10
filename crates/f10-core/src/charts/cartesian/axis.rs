@@ -179,9 +179,16 @@ pub(super) struct AxisRenderEnv<'a> {
     pub(super) solved: &'a SolvedPlotBox,
     pub(super) category_scale: &'a BandScale,
     pub(super) value_scale: &'a LinearScale,
+    pub(super) secondary_value_scale: Option<&'a LinearScale>,
     pub(super) metrics: &'a MeasuredFrameMetrics,
     pub(super) spacing: FrameSpacing,
     pub(super) theme: &'a ChartTheme,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct EmittedAxisLabelBoxes {
+    pub(super) primary: Option<Rect>,
+    pub(super) secondary: Option<Rect>,
 }
 
 fn push_frame_text(
@@ -189,24 +196,23 @@ fn push_frame_text(
     label_boxes: &mut Vec<Rect>,
     text: ChartText,
     metrics: Option<TextBoxMetrics>,
-) -> Result<(), ChartError> {
-    if let Some(m) = metrics {
-        label_boxes.push(chart_text_aabb(
-            text.position,
-            text.anchor,
-            text.baseline,
-            m,
-        )?);
-    }
+) -> Result<Option<Rect>, ChartError> {
+    let emitted_box = if let Some(m) = metrics {
+        let rect = chart_text_aabb(text.position, text.anchor, text.baseline, m)?;
+        label_boxes.push(rect);
+        Some(rect)
+    } else {
+        None
+    };
     primitives.push(ChartPrimitive::Text(text));
-    Ok(())
+    Ok(emitted_box)
 }
 
 pub(super) fn emit_axis_labels_and_ticks(
     primitives: &mut Vec<ChartPrimitive>,
     label_boxes: &mut Vec<Rect>,
     env: &AxisRenderEnv<'_>,
-) -> Result<(), ChartError> {
+) -> Result<EmittedAxisLabelBoxes, ChartError> {
     let plot_box = env.solved.plot_box;
     let typo = env.solved.resolved_viewport.typography;
     let px = f64::from(plot_box.x().get());
@@ -214,6 +220,7 @@ pub(super) fn emit_axis_labels_and_ticks(
     let pw = f64::from(plot_box.width().get());
     let bottom = py + f64::from(plot_box.height().get());
     let bottom_pad_f64 = f64::from(env.spec.bottom_pad.get());
+    let right_pad_f64 = f64::from(env.spec.right_pad.get());
     let left_pad_f64 = f64::from(env.spec.left_pad.get());
     let active_axis_label = env.spec.axis_label.as_deref();
     let forecast_tick_color = resolve_legible_label_color(
@@ -223,6 +230,7 @@ pub(super) fn emit_axis_labels_and_ticks(
         env.theme.marker_halo_color,
         env.theme.label_color,
     );
+    let mut emitted_axis_labels = EmittedAxisLabelBoxes::default();
 
     match env.spec.orientation {
         ChartOrientation::Vertical => {
@@ -292,7 +300,7 @@ pub(super) fn emit_axis_labels_and_ticks(
 
             if let Some(axis_label) = active_axis_label {
                 let label_y = env.spacing.pad_outer + env.metrics.top_legend_h;
-                push_frame_text(
+                emitted_axis_labels.primary = push_frame_text(
                     primitives,
                     label_boxes,
                     ChartText {
@@ -311,6 +319,71 @@ pub(super) fn emit_axis_labels_and_ticks(
                     },
                     env.metrics.axis_label_metric,
                 )?;
+            }
+
+            if let (Some(secondary), Some(sec_domain), Some(sec_ticks), Some(sec_scale)) = (
+                env.spec.secondary_axis.as_ref(),
+                env.solved.secondary_domain.as_ref(),
+                env.solved.secondary_formatted_ticks.as_ref(),
+                env.secondary_value_scale,
+            ) {
+                let sec_color = resolve_legible_label_color(
+                    secondary.color,
+                    env.theme.marker_halo_color,
+                    env.theme.label_color,
+                );
+                let sec_tick_x = pt_from_f64(
+                    "secondary_tick.x",
+                    px + pw + right_pad_f64 + env.spacing.tick_gap,
+                )?;
+                for (idx, (&tick_val, label)) in
+                    sec_domain.ticks.iter().zip(sec_ticks.iter()).enumerate()
+                {
+                    let y = sec_scale.map(tick_val)?;
+                    push_frame_text(
+                        primitives,
+                        label_boxes,
+                        ChartText {
+                            content: label.clone(),
+                            position: Point { x: sec_tick_x, y },
+                            anchor: ChartTextAnchor::Start,
+                            baseline: ChartTextBaseline::CapCenter,
+                            size: typo.tick_size,
+                            weight: TICK_WEIGHT,
+                            italic: false,
+                            tnum: true,
+                            color: sec_color,
+                        },
+                        env.metrics.secondary_value_tick_metrics.get(idx).copied(),
+                    )?;
+                }
+
+                if let Some(sec_axis_label) = secondary.axis_label.as_deref() {
+                    let plot_right = plot_box.right().ok_or_else(|| ChartError::InvalidInput {
+                        field: "plot_box",
+                        message: "plot_box right edge overflowed f32".to_owned(),
+                    })?;
+                    let label_y = env.spacing.pad_outer + env.metrics.top_legend_h;
+                    emitted_axis_labels.secondary = push_frame_text(
+                        primitives,
+                        label_boxes,
+                        ChartText {
+                            content: sec_axis_label.to_owned(),
+                            position: Point {
+                                x: plot_right,
+                                y: pt_from_f64("secondary_axis_label.y", label_y)?,
+                            },
+                            anchor: ChartTextAnchor::End,
+                            baseline: ChartTextBaseline::Hanging,
+                            size: typo.axis_label_size,
+                            weight: AXIS_LABEL_WEIGHT,
+                            italic: false,
+                            tnum: false,
+                            color: sec_color,
+                        },
+                        env.metrics.secondary_axis_label_metric,
+                    )?;
+                }
             }
         }
         ChartOrientation::Horizontal => {
@@ -377,7 +450,7 @@ pub(super) fn emit_axis_labels_and_ticks(
                     + env.spacing.tick_gap
                     + env.metrics.value_tick_h
                     + env.spacing.axis_label_gap;
-                push_frame_text(
+                emitted_axis_labels.primary = push_frame_text(
                     primitives,
                     label_boxes,
                     ChartText {
@@ -397,5 +470,5 @@ pub(super) fn emit_axis_labels_and_ticks(
         }
     }
 
-    Ok(())
+    Ok(emitted_axis_labels)
 }

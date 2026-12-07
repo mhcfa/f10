@@ -571,3 +571,487 @@ fn c06_scenario_2_growth_arrow_pass1_validation_normalization_and_attribution() 
     assert_eq!(err.code(), ErrorCode::InvalidChart);
     assert_eq!(err.ast_path(), Some("pages[0].root.spec.marks[0]"));
 }
+
+#[test]
+fn c07_scenario_2_and_3_pass1_line_overlay_validation_and_multi_scenario_end_labels() {
+    use crate::compiler::ingest::chart::{
+        ValidatedChartMark, ValidatedChartSpec, ValidatedLineOverlayAxis,
+    };
+    use crate::spec::{
+        AxisLimitsSpec, ChartMarkSpec, ChartSpec, LineOverlayAxisSpec, LineOverlayMarkSpec,
+        SeriesMarker, ValueDomainMode,
+    };
+
+    let base = chart_doc_base();
+
+    // 1. Valid primary + secondary marks with `-0.0` normalized to `+0.0` in values and axis.yLim.
+    let mut valid_doc = base.clone();
+    valid_doc["pages"][0]["root"]["spec"] = json!({
+        "type": "timelineBars",
+        "categories": ["FY23", "FY24", "FY25"],
+        "values": [100.0, 120.0, 145.0],
+        "valueFmt": "${:.0f}M",
+        "marks": [
+            {
+                "type": "lineOverlay",
+                "values": [-0.0, null, 130.0],
+                "axis": { "type": "primary" },
+                "label": "Prior Plan",
+                "color": "accent"
+            },
+            {
+                "type": "lineOverlay",
+                "values": [0.22, -0.0, 0.28],
+                "axis": {
+                    "type": "secondary",
+                    "axisLabel": "Margin (%)",
+                    "valueFmt": "{:.0%}",
+                    "yLim": { "min": -0.0, "max": 0.5 },
+                    "domainMode": "zeroAnchored"
+                },
+                "label": "EBITDA Margin",
+                "showValues": true
+            }
+        ]
+    });
+    let validated = ingest_value(&valid_doc).unwrap();
+    let ValidatedNode::Chart(chart) = &validated.nodes()[0].kind else {
+        panic!("expected chart");
+    };
+    let ValidatedChartSpec::TimelineBars(ref tb) = chart.spec else {
+        panic!("expected timelineBars");
+    };
+    assert_eq!(tb.marks.len(), 2);
+    let ValidatedChartMark::LineOverlay(ref primary_lo) = tb.marks[0] else {
+        panic!("expected primary lineOverlay");
+    };
+    assert_eq!(primary_lo.values[0].unwrap().to_bits(), 0.0_f64.to_bits());
+    assert_eq!(primary_lo.values[1], None);
+    assert_eq!(primary_lo.axis, ValidatedLineOverlayAxis::Primary);
+
+    let ValidatedChartMark::LineOverlay(ref sec_lo) = tb.marks[1] else {
+        panic!("expected secondary lineOverlay");
+    };
+    assert_eq!(sec_lo.values[1].unwrap().to_bits(), 0.0_f64.to_bits());
+    match &sec_lo.axis {
+        ValidatedLineOverlayAxis::Secondary {
+            axis_label,
+            value_fmt,
+            y_lim,
+            domain_mode,
+        } => {
+            assert_eq!(axis_label.as_deref(), Some("Margin (%)"));
+            assert!(value_fmt.is_some());
+            let (lo_lim, hi_lim) = y_lim.expect("expected y_lim");
+            assert_eq!(lo_lim.to_bits(), 0.0_f64.to_bits());
+            assert_eq!(hi_lim, 0.5);
+            assert_eq!(*domain_mode, Some(ValueDomainMode::ZeroAnchored));
+        }
+        ValidatedLineOverlayAxis::Primary => panic!("expected secondary axis"),
+    }
+
+    // 2. Horizontal presets reject both `primary` and `secondary` lineOverlay at `...marks[0]`
+    //    (even when values length is wrong, proving orientation check runs first).
+    for axis_json in [json!({ "type": "primary" }), json!({ "type": "secondary" })] {
+        for horiz_spec in [
+            json!({
+                "type": "horizontalBars",
+                "categories": ["A", "B"],
+                "values": [10.0, 20.0],
+                "marks": [{ "type": "lineOverlay", "values": [1.0], "axis": axis_json }]
+            }),
+            json!({
+                "type": "groupedHorizontalBars",
+                "categories": ["A", "B"],
+                "series": [{ "name": "S1", "values": [10.0, 20.0] }],
+                "marks": [{ "type": "lineOverlay", "values": [1.0, 2.0], "axis": axis_json }]
+            }),
+            json!({
+                "type": "footballField",
+                "ranges": [{ "label": "DCF", "low": 10.0, "high": 20.0 }],
+                "marks": [{ "type": "lineOverlay", "values": [15.0], "axis": axis_json }]
+            }),
+        ] {
+            let mut doc = base.clone();
+            doc["pages"][0]["root"]["spec"] = horiz_spec;
+            let err = ingest_value(&doc).unwrap_err();
+            assert_eq!(err.code(), ErrorCode::InvalidChart);
+            assert_eq!(err.ast_path(), Some("pages[0].root.spec.marks[0]"));
+        }
+    }
+
+    // 3. Mismatched `values` length cites `categories` on timelineBars and `steps` on varianceBridge.
+    for (spec_json, expected_slot_word) in [
+        (
+            json!({
+                "type": "timelineBars",
+                "categories": ["Q1", "Q2"],
+                "values": [10.0, 20.0],
+                "marks": [{ "type": "lineOverlay", "values": [10.0], "axis": { "type": "primary" } }]
+            }),
+            "`categories`",
+        ),
+        (
+            json!({
+                "type": "varianceBridge",
+                "steps": [
+                    { "label": "Start", "kind": "total", "value": 100.0 },
+                    { "label": "Delta", "kind": "delta", "value": 20.0 }
+                ],
+                "marks": [{ "type": "lineOverlay", "values": [10.0, 20.0, 30.0], "axis": { "type": "primary" } }]
+            }),
+            "`steps`",
+        ),
+    ] {
+        let mut doc = base.clone();
+        doc["pages"][0]["root"]["spec"] = spec_json;
+        let err = ingest_value(&doc).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidChart);
+        assert_eq!(err.ast_path(), Some("pages[0].root.spec.marks[0].values"));
+        assert!(
+            err.to_string().contains(expected_slot_word),
+            "expected {expected_slot_word} in {err}"
+        );
+    }
+
+    // 4. All-null `values` rejected at `...marks[0].values`.
+    let mut all_null = base.clone();
+    all_null["pages"][0]["root"]["spec"] = json!({
+        "type": "timelineBars",
+        "categories": ["Q1", "Q2"],
+        "values": [10.0, 20.0],
+        "marks": [{ "type": "lineOverlay", "values": [null, null], "axis": { "type": "primary" } }]
+    });
+    let err = ingest_value(&all_null).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.marks[0].values"));
+
+    // 5. Non-finite `Some(v)` rejected via validate_document at `...marks[0].values[v]`.
+    let base_parsed: DocumentSpec = serde_json::from_value(valid_doc.clone()).unwrap();
+    for bad_val in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let mut parsed = base_parsed.clone();
+        let PageEntrySpec::Page(page) = &mut parsed.pages[0];
+        let Some(NodeSpec::Chart(node)) = &mut page.root else {
+            panic!();
+        };
+        let ChartSpec::TimelineBars(tb_mut) = &mut node.spec else {
+            panic!();
+        };
+        tb_mut.marks = vec![ChartMarkSpec::LineOverlay(LineOverlayMarkSpec {
+            values: vec![Some(10.0), None, Some(bad_val)],
+            axis: LineOverlayAxisSpec::Primary {},
+            label: None,
+            color: None,
+            line_style: None,
+            marker: SeriesMarker::Auto,
+            show_values: false,
+        })];
+        let err = validate_document(&parsed).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidValue);
+        assert_eq!(
+            err.ast_path(),
+            Some("pages[0].root.spec.marks[0].values[2]")
+        );
+    }
+
+    // 6. Second `secondary` lineOverlay rejected at `...marks[2].axis` (multiple `primary` allowed).
+    let mut dup_sec = base.clone();
+    dup_sec["pages"][0]["root"]["spec"] = json!({
+        "type": "timelineBars",
+        "categories": ["Q1", "Q2"],
+        "values": [10.0, 20.0],
+        "marks": [
+            { "type": "lineOverlay", "values": [12.0, 18.0], "axis": { "type": "primary" } },
+            { "type": "lineOverlay", "values": [0.2, 0.3], "axis": { "type": "secondary" } },
+            { "type": "lineOverlay", "values": [0.4, 0.5], "axis": { "type": "secondary" } }
+        ]
+    });
+    let err = ingest_value(&dup_sec).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.marks[2].axis"));
+
+    // 7. Control char checked before blank on `axis.axisLabel` and `label`.
+    for (bad_text, expected_code) in [
+        ("\t", ErrorCode::ControlCharacter),
+        (" \n ", ErrorCode::ControlCharacter),
+        ("", ErrorCode::InvalidValue),
+        ("   ", ErrorCode::InvalidValue),
+    ] {
+        let mut doc_axis = base.clone();
+        doc_axis["pages"][0]["root"]["spec"] = json!({
+            "type": "timelineBars",
+            "categories": ["Q1", "Q2"],
+            "values": [10.0, 20.0],
+            "marks": [{
+                "type": "lineOverlay",
+                "values": [0.2, 0.3],
+                "axis": { "type": "secondary", "axisLabel": bad_text }
+            }]
+        });
+        let err = ingest_value(&doc_axis).unwrap_err();
+        assert_eq!(err.code(), expected_code);
+        assert_eq!(
+            err.ast_path(),
+            Some("pages[0].root.spec.marks[0].axis.axisLabel")
+        );
+
+        let mut doc_lbl = base.clone();
+        doc_lbl["pages"][0]["root"]["spec"] = json!({
+            "type": "timelineBars",
+            "categories": ["Q1", "Q2"],
+            "values": [10.0, 20.0],
+            "marks": [{
+                "type": "lineOverlay",
+                "values": [10.0, 20.0],
+                "axis": { "type": "primary" },
+                "label": bad_text
+            }]
+        });
+        let err = ingest_value(&doc_lbl).unwrap_err();
+        assert_eq!(err.code(), expected_code);
+        assert_eq!(err.ast_path(), Some("pages[0].root.spec.marks[0].label"));
+    }
+
+    // 8. Invalid & control-char `axis.valueFmt` syntax at `...marks[0].axis.valueFmt`.
+    for (bad_fmt, expected_code) in [
+        ("{:.0%}\t", ErrorCode::ControlCharacter),
+        ("{:bad}", ErrorCode::InvalidChart),
+    ] {
+        let mut doc = base.clone();
+        doc["pages"][0]["root"]["spec"] = json!({
+            "type": "timelineBars",
+            "categories": ["Q1", "Q2"],
+            "values": [10.0, 20.0],
+            "marks": [{
+                "type": "lineOverlay",
+                "values": [0.2, 0.3],
+                "axis": { "type": "secondary", "valueFmt": bad_fmt }
+            }]
+        });
+        let err = ingest_value(&doc).unwrap_err();
+        assert_eq!(err.code(), expected_code);
+        assert_eq!(
+            err.ast_path(),
+            Some("pages[0].root.spec.marks[0].axis.valueFmt")
+        );
+    }
+
+    // 9. Eager `PercentageOverflow` check (even with `showValues: false`) on both primary (preset
+    //    `valueFmt`) and secondary (`axis.valueFmt`) attributed to `...marks[0].values[1]`.
+    let mut pct_primary = base.clone();
+    pct_primary["pages"][0]["root"]["spec"] = json!({
+        "type": "timelineBars",
+        "categories": ["Q1", "Q2"],
+        "values": [0.1, 0.2],
+        "valueFmt": "{:.0%}",
+        "yLim": { "min": 0.0, "max": 1.0 },
+        "marks": [{
+            "type": "lineOverlay",
+            "values": [0.1, 1.0e307],
+            "axis": { "type": "primary" },
+            "showValues": false
+        }]
+    });
+    let err = ingest_value(&pct_primary).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.spec.marks[0].values[1]")
+    );
+
+    let mut pct_sec = base.clone();
+    pct_sec["pages"][0]["root"]["spec"] = json!({
+        "type": "timelineBars",
+        "categories": ["Q1", "Q2"],
+        "values": [10.0, 20.0],
+        "marks": [{
+            "type": "lineOverlay",
+            "values": [0.1, 1.0e307],
+            "axis": {
+                "type": "secondary",
+                "valueFmt": "{:.0%}",
+                "yLim": { "min": 0.0, "max": 1.0 }
+            },
+            "showValues": false
+        }]
+    });
+    let err = ingest_value(&pct_sec).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.spec.marks[0].values[1]")
+    );
+
+    // 10. Inverted, overflowing, and non-finite `axis.yLim`.
+    for bad_lim in [
+        json!({ "min": 0.5, "max": 0.5 }),
+        json!({ "min": 0.8, "max": 0.2 }),
+        json!({ "min": -1.0e308, "max": 1.0e308 }),
+    ] {
+        let mut doc = base.clone();
+        doc["pages"][0]["root"]["spec"] = json!({
+            "type": "timelineBars",
+            "categories": ["Q1", "Q2"],
+            "values": [10.0, 20.0],
+            "marks": [{
+                "type": "lineOverlay",
+                "values": [0.2, 0.4],
+                "axis": { "type": "secondary", "yLim": bad_lim }
+            }]
+        });
+        let err = ingest_value(&doc).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidChart);
+        assert_eq!(
+            err.ast_path(),
+            Some("pages[0].root.spec.marks[0].axis.yLim")
+        );
+    }
+
+    for (min, max, expected_path) in [
+        (f64::NAN, 1.0, "pages[0].root.spec.marks[0].axis.yLim.min"),
+        (
+            0.0,
+            f64::INFINITY,
+            "pages[0].root.spec.marks[0].axis.yLim.max",
+        ),
+    ] {
+        let mut parsed = base_parsed.clone();
+        let PageEntrySpec::Page(page) = &mut parsed.pages[0];
+        let Some(NodeSpec::Chart(node)) = &mut page.root else {
+            panic!();
+        };
+        let ChartSpec::TimelineBars(tb_mut) = &mut node.spec else {
+            panic!();
+        };
+        tb_mut.marks = vec![ChartMarkSpec::LineOverlay(LineOverlayMarkSpec {
+            values: vec![Some(0.2), Some(0.3), Some(0.4)],
+            axis: LineOverlayAxisSpec::Secondary {
+                axis_label: None,
+                value_fmt: None,
+                y_lim: Some(AxisLimitsSpec { min, max }),
+                domain_mode: None,
+            },
+            label: None,
+            color: None,
+            line_style: None,
+            marker: SeriesMarker::Auto,
+            show_values: false,
+        })];
+        let err = validate_document(&parsed).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidValue);
+        assert_eq!(err.ast_path(), Some(expected_path));
+    }
+
+    // 11. Auto-domain overflow: secondary attributes to `...marks[0].values`; primary attributes
+    //     to `...spec.marks` (and both succeed under their respective explicit `yLim`).
+    let mut ovf_sec = base.clone();
+    ovf_sec["pages"][0]["root"]["spec"] = json!({
+        "type": "timelineBars",
+        "categories": ["Q1", "Q2"],
+        "values": [10.0, 20.0],
+        "marks": [{
+            "type": "lineOverlay",
+            "values": [-1.0e308, 1.0e308],
+            "axis": { "type": "secondary" }
+        }]
+    });
+    let err = ingest_value(&ovf_sec).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.marks[0].values"));
+    ovf_sec["pages"][0]["root"]["spec"]["marks"][0]["axis"]["yLim"] =
+        json!({ "min": 0.0, "max": 1.0 });
+    assert!(ingest_value(&ovf_sec).is_ok());
+
+    let mut ovf_prim = base.clone();
+    ovf_prim["pages"][0]["root"]["spec"] = json!({
+        "type": "timelineBars",
+        "categories": ["Q1", "Q2"],
+        "values": [10.0, 20.0],
+        "marks": [{
+            "type": "lineOverlay",
+            "values": [-1.0e308, 1.0e308],
+            "axis": { "type": "primary" }
+        }]
+    });
+    let err = ingest_value(&ovf_prim).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.marks"));
+    ovf_prim["pages"][0]["root"]["spec"]["yLim"] = json!({ "min": 0.0, "max": 30.0 });
+    assert!(ingest_value(&ovf_prim).is_ok());
+
+    // 12. Unknown / invalid color token attribution at `...marks[0].color`.
+    for (bad_color, expected_code) in [
+        ("missingToken", ErrorCode::UnknownColorToken),
+        ("#badhex", ErrorCode::InvalidColor),
+    ] {
+        let mut doc = base.clone();
+        doc["pages"][0]["root"]["spec"] = json!({
+            "type": "timelineBars",
+            "categories": ["Q1", "Q2"],
+            "values": [10.0, 20.0],
+            "marks": [{
+                "type": "lineOverlay",
+                "values": [10.0, 20.0],
+                "axis": { "type": "primary" },
+                "color": bad_color
+            }]
+        });
+        let err = ingest_value(&doc).unwrap_err();
+        assert_eq!(err.code(), expected_code);
+        assert_eq!(err.ast_path(), Some("pages[0].root.spec.marks[0].color"));
+    }
+
+    // 13. Scenario 3: `multiScenarioLines` rejects secondary `lineOverlay` when `endLabels` is
+    //     default (`nameAndValue`) or explicit (`name`), accepts `endLabels: "none"`, and accepts
+    //     `primary` `lineOverlay` with default `endLabels`.
+    for end_labels_opt in [None, Some("nameAndValue"), Some("name")] {
+        let mut doc = base.clone();
+        let mut msl_spec = json!({
+            "type": "multiScenarioLines",
+            "categories": ["Q1", "Q2"],
+            "series": [{ "name": "Base", "values": [100.0, 120.0] }],
+            "marks": [{
+                "type": "lineOverlay",
+                "values": [0.2, 0.25],
+                "axis": { "type": "secondary" },
+                "label": "Margin"
+            }]
+        });
+        if let Some(mode) = end_labels_opt {
+            msl_spec["endLabels"] = json!(mode);
+        }
+        doc["pages"][0]["root"]["spec"] = msl_spec;
+        let err = ingest_value(&doc).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidChart);
+        assert_eq!(err.ast_path(), Some("pages[0].root.spec.endLabels"));
+    }
+
+    let mut msl_none = base.clone();
+    msl_none["pages"][0]["root"]["spec"] = json!({
+        "type": "multiScenarioLines",
+        "categories": ["Q1", "Q2"],
+        "series": [{ "name": "Base", "values": [100.0, 120.0] }],
+        "endLabels": "none",
+        "marks": [{
+            "type": "lineOverlay",
+            "values": [0.2, 0.25],
+            "axis": { "type": "secondary", "valueFmt": "{:.0%}" },
+            "label": "Margin"
+        }]
+    });
+    assert!(ingest_value(&msl_none).is_ok());
+
+    let mut msl_prim = base;
+    msl_prim["pages"][0]["root"]["spec"] = json!({
+        "type": "multiScenarioLines",
+        "categories": ["Q1", "Q2"],
+        "series": [{ "name": "Base", "values": [100.0, 120.0] }],
+        "marks": [{
+            "type": "lineOverlay",
+            "values": [105.0, 118.0],
+            "axis": { "type": "primary" },
+            "label": "Consensus"
+        }]
+    });
+    assert!(ingest_value(&msl_prim).is_ok());
+}

@@ -6,6 +6,7 @@ mod callout;
 mod diagnostics;
 mod growth_arrow;
 mod legend;
+mod line_overlay;
 mod point_marker;
 mod reference_line;
 mod validation;

@@ -9,20 +9,22 @@ use super::common::{
     validate_optional_value_fmt, validate_single_series_value_fmt, validate_single_series_values,
     validate_zero_anchored_bar_limits,
 };
-use super::marks::{collect_validated_mark_values, validate_chart_marks};
+use super::marks::{
+    collect_validated_mark_values, has_validated_secondary_line_overlay, validate_chart_marks,
+};
 use super::{
     ValidatedGroupedBars, ValidatedLineSeries, ValidatedMultiScenarioLines,
     ValidatedStackedTimelineBars, ValidatedTimelineBars, ValidatedVarianceBridge,
     ValidatedVarianceBridgeStep,
 };
-use crate::charts::ValueDomainMode;
 use crate::charts::bars::ValueLabelHeadroom;
 use crate::charts::stacked_timeline_bars::accumulate_stacked_columns;
 use crate::charts::variance_bridge::accumulate_bridge_steps;
+use crate::charts::{ChartOrientation, ValueDomainMode};
 use crate::compiler::ingest::validate::ActiveTheme;
 use crate::error::F10Error;
 use crate::spec::{
-    BridgeStepKind, GroupedBarsSpec, MultiScenarioLinesSpec, StackedTimelineBarsSpec,
+    BridgeStepKind, EndLabelMode, GroupedBarsSpec, MultiScenarioLinesSpec, StackedTimelineBarsSpec,
     TimelineBarsSpec, VarianceBridgeSpec,
 };
 
@@ -88,6 +90,8 @@ pub(super) fn validate_timeline_bars(
         &spec.marks,
         spec.categories.len(),
         "categories",
+        ChartOrientation::Vertical,
+        value_fmt.as_ref(),
         spec_path,
         active_theme,
     )?;
@@ -195,6 +199,8 @@ pub(super) fn validate_stacked_timeline_bars(
         &spec.marks,
         spec.categories.len(),
         "categories",
+        ChartOrientation::Vertical,
+        value_fmt.as_ref(),
         spec_path,
         active_theme,
     )?;
@@ -253,6 +259,8 @@ pub(super) fn validate_grouped_bars(
         &spec.marks,
         spec.categories.len(),
         "categories",
+        ChartOrientation::Vertical,
+        prefix.value_fmt.as_ref(),
         spec_path,
         active_theme,
     )?;
@@ -386,9 +394,17 @@ pub(super) fn validate_multi_scenario_lines(
         &spec.marks,
         spec.categories.len(),
         "categories",
+        ChartOrientation::Vertical,
+        value_fmt.as_ref(),
         spec_path,
         active_theme,
     )?;
+    if spec.end_labels != EndLabelMode::None && has_validated_secondary_line_overlay(&marks) {
+        return Err(F10Error::InvalidChart {
+            ast_path: format!("{spec_path}.endLabels"),
+            reason: "multiScenarioLines cannot combine a secondary `lineOverlay` with `endLabels` other than `\"none\"`".to_owned(),
+        });
+    }
     let mark_values = collect_validated_mark_values(&marks);
     let effective_domain_mode = spec.domain_mode.unwrap_or(ValueDomainMode::AutoFit);
 
@@ -524,6 +540,8 @@ pub(super) fn validate_variance_bridge(
         &spec.marks,
         validated_steps.len(),
         "steps",
+        ChartOrientation::Vertical,
+        value_fmt.as_ref(),
         spec_path,
         active_theme,
     )?;

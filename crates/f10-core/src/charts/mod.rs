@@ -26,7 +26,7 @@ pub use crate::spec::{BridgeStepKind, EndLabelMode, MarkLabelPlacement, SeriesMa
 pub use bars::{BarSeriesInput, VALUE_LABEL_HEADROOM_FRACTION};
 pub use cartesian::{
     CartesianFrameSpec, CartesianPlotContext, ChartLegendLoc, ChartOrientation, LegendEntry,
-    LegendSwatch, SolvedPlotBox, ValueDomainMode, render_cartesian_frame,
+    LegendSwatch, SecondaryValueAxisSpec, SolvedPlotBox, ValueDomainMode, render_cartesian_frame,
     render_cartesian_frame_with, solve_plot_box, solve_value_domain,
 };
 pub use football_field::{
@@ -44,8 +44,8 @@ pub use horizontal_bars::{
 };
 pub use marks::{
     BandMark, BandSpan, CalloutMark, ChartMark, DEFAULT_BAND_OPACITY, DEFAULT_POINT_MARKER_SHAPE,
-    GrowthArrowMark, PointMarkerMark, ReferenceLineMark, collect_mark_domain_values,
-    collect_mark_legend_entries,
+    GrowthArrowMark, LineOverlayAxis, LineOverlayMark, PointMarkerMark, ReferenceLineMark,
+    collect_mark_domain_values, collect_mark_legend_entries, extract_secondary_axis_spec,
 };
 pub use multi_scenario_lines::{
     LineSeriesInput, MultiScenarioLinesInput, render_multi_scenario_lines,

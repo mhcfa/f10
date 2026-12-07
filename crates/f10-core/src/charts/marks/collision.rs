@@ -107,6 +107,12 @@ pub(super) fn detect_chart_label_collisions(
         let unit = if n == 1 { "callout" } else { "callouts" };
         reasons.push(format!("{n} {unit} outside chart bounds"));
     }
+    if let (Some(primary_box), Some(secondary_box)) =
+        (ctx.primary_axis_label_box, ctx.secondary_axis_label_box)
+        && Aabb::from_rect(primary_box).overlaps(Aabb::from_rect(secondary_box))
+    {
+        reasons.push("primary and secondary axis labels overlap".to_owned());
+    }
 
     if reasons.is_empty() {
         return None;
@@ -149,6 +155,7 @@ mod tests {
             band_padding: 0.3,
             axis_label: None,
             value_fmt: None,
+            secondary_axis: None,
             forecast_start: None,
             forecast_tick_color: None,
             legend_entries: Vec::new(),

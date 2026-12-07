@@ -63,7 +63,11 @@ pub fn render_horizontal_bars(
     )?;
     validate_optional_chart_text("bar_label", spec.bar_label.as_deref())?;
     validate_optional_chart_text("highlight_label", spec.highlight_label.as_deref())?;
-    validate_marks(&spec.marks, spec.categories.len())?;
+    validate_marks(
+        &spec.marks,
+        spec.categories.len(),
+        ChartOrientation::Horizontal,
+    )?;
 
     let extra_domain_values = if spec.x_lim.is_some() {
         Vec::new()
@@ -135,6 +139,7 @@ pub fn render_horizontal_bars(
         band_padding: HORIZONTAL_BARS_BAND_PADDING,
         axis_label: spec.axis_label.clone(),
         value_fmt: spec.value_fmt.clone(),
+        secondary_axis: None,
         forecast_start: None,
         forecast_tick_color: None,
         legend_entries,

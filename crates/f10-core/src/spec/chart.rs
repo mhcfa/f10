@@ -186,6 +186,10 @@ const fn default_show_totals() -> bool {
     true
 }
 
+const fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// Where an overlay mark's optional `label` is rendered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -286,6 +290,42 @@ pub struct GrowthArrowMarkSpec {
     pub color: Option<String>,
 }
 
+/// Tagged axis binding for a `lineOverlay` mark (`primary` or `secondary` right-hand Y-axis).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+pub enum LineOverlayAxisSpec {
+    Primary {},
+    Secondary {
+        #[serde(rename = "axisLabel", skip_serializing_if = "Option::is_none")]
+        axis_label: Option<String>,
+        #[serde(rename = "valueFmt", skip_serializing_if = "Option::is_none")]
+        value_fmt: Option<String>,
+        #[serde(rename = "yLim", skip_serializing_if = "Option::is_none")]
+        y_lim: Option<AxisLimitsSpec>,
+        #[serde(rename = "domainMode", skip_serializing_if = "Option::is_none")]
+        domain_mode: Option<ValueDomainMode>,
+    },
+}
+
+/// Sparse trend/ratio line overlay mark plotted on either the primary or secondary right Y-axis
+/// (vertical Cartesian presets only).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LineOverlayMarkSpec {
+    pub values: Vec<Option<f64>>,
+    pub axis: LineOverlayAxisSpec,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line_style: Option<StrokeStyle>,
+    #[serde(default, skip_serializing_if = "SeriesMarker::is_auto")]
+    pub marker: SeriesMarker,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub show_values: bool,
+}
+
 /// Tagged Cartesian chart overlay mark union.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -295,6 +335,7 @@ pub enum ChartMarkSpec {
     PointMarker(PointMarkerMarkSpec),
     Callout(CalloutMarkSpec),
     GrowthArrow(GrowthArrowMarkSpec),
+    LineOverlay(LineOverlayMarkSpec),
 }
 
 /// Semantic role of a single step inside `VarianceBridgeSpec`.

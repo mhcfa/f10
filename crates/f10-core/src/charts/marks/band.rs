@@ -2,8 +2,8 @@
 
 use crate::charts::cartesian::{CartesianPlotContext, ChartOrientation};
 use crate::charts::marks::common::{
-    InlineLabelRequest, MARK_LABEL_EDGE_INSET_PT, MarkRenderEnv, inline_label, mark_label_gap_pt,
-    place_scored_inline_label,
+    InlineLabelColor, InlineLabelRequest, MARK_LABEL_EDGE_INSET_PT, MarkRenderEnv, inline_label,
+    mark_label_gap_pt, place_scored_inline_label,
 };
 use crate::charts::marks::geom::{Aabb, SeriesObstacles};
 use crate::charts::marks::{
@@ -428,7 +428,7 @@ fn band_label_candidates(
     ])
 }
 
-/// Pass 4: `band` inline labels placed inside wide strips or outside-adjacent on thin strips.
+/// Step 5: `band` inline labels placed inside wide strips or outside-adjacent on thin strips.
 pub(super) fn render_band_inline_labels(
     ctx: &mut CartesianPlotContext<'_>,
     pending_labels: &[PendingBandLabel<'_>],
@@ -444,7 +444,8 @@ pub(super) fn render_band_inline_labels(
             env,
             InlineLabelRequest {
                 text: pending.text,
-                color: pending.color,
+                color: InlineLabelColor::Fixed(pending.color),
+                tnum: false,
                 backdrop_field: "band_label.backdrop",
                 series_obstacles,
             },

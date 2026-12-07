@@ -357,12 +357,38 @@ export interface GrowthArrowMarkSpec {
   readonly color?: string;
 }
 
+export interface PrimaryLineOverlayAxisSpec {
+  readonly type: "primary";
+}
+
+export interface SecondaryLineOverlayAxisSpec {
+  readonly type: "secondary";
+  readonly axisLabel?: string;
+  readonly valueFmt?: string;
+  readonly yLim?: AxisLimitsSpec;
+  readonly domainMode?: ValueDomainMode;
+}
+
+export type LineOverlayAxisSpec = PrimaryLineOverlayAxisSpec | SecondaryLineOverlayAxisSpec;
+
+export interface LineOverlayMarkSpec {
+  readonly type: "lineOverlay";
+  readonly values: readonly (number | null)[];
+  readonly axis: LineOverlayAxisSpec;
+  readonly label?: string;
+  readonly color?: string;
+  readonly lineStyle?: StrokeStyle;
+  readonly marker?: SeriesMarker;
+  readonly showValues?: boolean;
+}
+
 export type ChartMarkSpec =
   | ReferenceLineMarkSpec
   | BandMarkSpec
   | PointMarkerMarkSpec
   | CalloutMarkSpec
-  | GrowthArrowMarkSpec;
+  | GrowthArrowMarkSpec
+  | LineOverlayMarkSpec;
 
 export type BridgeStepKind = "total" | "delta";
 

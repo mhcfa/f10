@@ -1,16 +1,20 @@
 //! Pass 1 validation for chart overlay marks (`ChartMarkSpec`).
 
 use super::common::{
-    validate_finite_f64, validate_non_blank_text, validate_optional_color_spec,
-    validate_optional_non_blank_text, validate_slot_index,
+    check_auto_domain_and_ticks, check_formatted_value, validate_explicit_lim, validate_finite_f64,
+    validate_non_blank_text, validate_optional_color_spec, validate_optional_non_blank_text,
+    validate_optional_value_fmt, validate_slot_index,
 };
 use super::{
     ValidatedBandMark, ValidatedBandSpan, ValidatedCalloutMark, ValidatedChartMark,
-    ValidatedGrowthArrowMark, ValidatedPointMarkerMark, ValidatedReferenceLineMark,
+    ValidatedGrowthArrowMark, ValidatedLineOverlayAxis, ValidatedLineOverlayMark,
+    ValidatedPointMarkerMark, ValidatedReferenceLineMark,
 };
+use crate::charts::{ChartOrientation, ValueDomainMode};
 use crate::compiler::ingest::validate::{ActiveTheme, validate_unit_interval};
 use crate::error::F10Error;
-use crate::spec::{BandSpanSpec, ChartMarkSpec, MarkLabelPlacement};
+use crate::format::ValueFormatSpec;
+use crate::spec::{BandSpanSpec, ChartMarkSpec, LineOverlayAxisSpec, MarkLabelPlacement};
 
 fn validate_mark_label_and_placement(
     raw_label: Option<&str>,
@@ -36,11 +40,14 @@ pub(super) fn validate_chart_marks(
     marks: &[ChartMarkSpec],
     category_count: usize,
     slot_field: &str,
+    orientation: ChartOrientation,
+    primary_value_fmt: Option<&ValueFormatSpec>,
     spec_path: &str,
     active_theme: ActiveTheme<'_>,
 ) -> Result<Vec<ValidatedChartMark>, F10Error> {
     let marks_path = format!("{spec_path}.marks");
     let mut out = Vec::with_capacity(marks.len());
+    let mut has_secondary_line_overlay = false;
     for (idx, mark) in marks.iter().enumerate() {
         let mark_path = format!("{marks_path}[{idx}]");
         match mark {
@@ -244,9 +251,170 @@ pub(super) fn validate_chart_marks(
                     color,
                 }));
             }
+            ChartMarkSpec::LineOverlay(lo) => {
+                match orientation {
+                    ChartOrientation::Vertical => {}
+                    ChartOrientation::Horizontal => {
+                        return Err(F10Error::InvalidChart {
+                            ast_path: mark_path,
+                            reason:
+                                "lineOverlay marks are only supported on vertical chart presets"
+                                    .to_owned(),
+                        });
+                    }
+                }
+                let values_path = format!("{mark_path}.values");
+                if lo.values.len() != category_count {
+                    return Err(F10Error::InvalidChart {
+                        ast_path: values_path,
+                        reason: format!(
+                            "lineOverlay `values` length ({}) must match `{slot_field}` length ({category_count})",
+                            lo.values.len(),
+                        ),
+                    });
+                }
+                let mut normalized_values = Vec::with_capacity(lo.values.len());
+                let mut non_null_values = Vec::new();
+                for (v_idx, opt_val) in lo.values.iter().enumerate() {
+                    match opt_val {
+                        Some(raw) => {
+                            let val =
+                                validate_finite_f64(*raw, &format!("{values_path}[{v_idx}]"))?;
+                            normalized_values.push(Some(val));
+                            non_null_values.push(val);
+                        }
+                        None => normalized_values.push(None),
+                    }
+                }
+                if non_null_values.is_empty() {
+                    return Err(F10Error::InvalidChart {
+                        ast_path: values_path,
+                        reason: "lineOverlay `values` must contain at least one non-null value"
+                            .to_owned(),
+                    });
+                }
+
+                let axis_path = format!("{mark_path}.axis");
+                let axis = match &lo.axis {
+                    LineOverlayAxisSpec::Primary {} => {
+                        if let Some(parsed) = primary_value_fmt {
+                            for (v_idx, opt_val) in normalized_values.iter().enumerate() {
+                                if let Some(val) = opt_val {
+                                    check_formatted_value(parsed.format(*val), || {
+                                        format!("{values_path}[{v_idx}]")
+                                    })?;
+                                }
+                            }
+                        }
+                        ValidatedLineOverlayAxis::Primary
+                    }
+                    LineOverlayAxisSpec::Secondary {
+                        axis_label,
+                        value_fmt,
+                        y_lim,
+                        domain_mode,
+                    } => {
+                        if has_secondary_line_overlay {
+                            return Err(F10Error::InvalidChart {
+                                ast_path: axis_path,
+                                reason:
+                                    "at most one secondary `lineOverlay` mark is allowed per chart"
+                                        .to_owned(),
+                            });
+                        }
+                        has_secondary_line_overlay = true;
+                        let validated_axis_label = validate_optional_non_blank_text(
+                            axis_label.as_deref(),
+                            "lineOverlay axisLabel",
+                            &format!("{axis_path}.axisLabel"),
+                        )?;
+                        let validated_value_fmt = validate_optional_value_fmt(
+                            value_fmt.as_deref(),
+                            &axis_path,
+                            |parsed| {
+                                for (v_idx, opt_val) in normalized_values.iter().enumerate() {
+                                    if let Some(val) = opt_val {
+                                        check_formatted_value(parsed.format(*val), || {
+                                            format!("{values_path}[{v_idx}]")
+                                        })?;
+                                    }
+                                }
+                                Ok(())
+                            },
+                        )?;
+                        let effective_domain_mode = domain_mode.unwrap_or(ValueDomainMode::AutoFit);
+                        let validated_y_lim = match *y_lim {
+                            Some(lim) => Some(validate_explicit_lim(
+                                lim,
+                                "yLim",
+                                &non_null_values,
+                                effective_domain_mode,
+                                validated_value_fmt.as_ref(),
+                                &axis_path,
+                            )?),
+                            None => {
+                                check_auto_domain_and_ticks(
+                                    &non_null_values,
+                                    &[],
+                                    effective_domain_mode,
+                                    validated_value_fmt.as_ref(),
+                                )
+                                .map_err(|reason| {
+                                    F10Error::InvalidChart {
+                                        ast_path: values_path.clone(),
+                                        reason,
+                                    }
+                                })?;
+                                None
+                            }
+                        };
+                        ValidatedLineOverlayAxis::Secondary {
+                            axis_label: validated_axis_label,
+                            value_fmt: validated_value_fmt,
+                            y_lim: validated_y_lim,
+                            domain_mode: *domain_mode,
+                        }
+                    }
+                };
+
+                let label = validate_optional_non_blank_text(
+                    lo.label.as_deref(),
+                    "lineOverlay label",
+                    &format!("{mark_path}.label"),
+                )?;
+                let color = validate_optional_color_spec(
+                    lo.color.as_deref(),
+                    active_theme,
+                    &mark_path,
+                    "color",
+                )?;
+                out.push(ValidatedChartMark::LineOverlay(ValidatedLineOverlayMark {
+                    values: normalized_values,
+                    axis,
+                    label,
+                    color,
+                    line_style: lo.line_style,
+                    marker: lo.marker,
+                    show_values: lo.show_values,
+                }));
+            }
         }
     }
     Ok(out)
+}
+
+pub(super) fn has_validated_secondary_line_overlay(marks: &[ValidatedChartMark]) -> bool {
+    marks.iter().any(|mark| match mark {
+        ValidatedChartMark::LineOverlay(lo) => match lo.axis {
+            ValidatedLineOverlayAxis::Primary => false,
+            ValidatedLineOverlayAxis::Secondary { .. } => true,
+        },
+        ValidatedChartMark::ReferenceLine(_)
+        | ValidatedChartMark::Band(_)
+        | ValidatedChartMark::PointMarker(_)
+        | ValidatedChartMark::Callout(_)
+        | ValidatedChartMark::GrowthArrow(_) => false,
+    })
 }
 
 pub(super) fn collect_validated_mark_values(marks: &[ValidatedChartMark]) -> Vec<f64> {
@@ -267,6 +435,12 @@ pub(super) fn collect_validated_mark_values(marks: &[ValidatedChartMark]) -> Vec
                 out.push(ga.start_value);
                 out.push(ga.end_value);
             }
+            ValidatedChartMark::LineOverlay(lo) => match lo.axis {
+                ValidatedLineOverlayAxis::Primary => {
+                    out.extend(lo.values.iter().flatten().copied());
+                }
+                ValidatedLineOverlayAxis::Secondary { .. } => {}
+            },
         }
     }
     out

@@ -741,6 +741,7 @@ fn grouped_bars_scenario_7_explicit_ylim_clipping_top_pad_missing_glyph_parity_a
             band_padding: GROUPED_BARS_BAND_PADDING,
             axis_label: None,
             value_fmt: pos_shift.value_fmt.clone(),
+            secondary_axis: None,
             forecast_start: None,
             forecast_tick_color: None,
             legend_entries: Vec::new(),

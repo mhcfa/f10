@@ -14,8 +14,8 @@ use super::{
     ValidatedFootballField, ValidatedFootballFieldRange, ValidatedGroupedHorizontalBars,
     ValidatedHorizontalBars,
 };
-use crate::charts::ValueDomainMode;
 use crate::charts::bars::ValueLabelHeadroom;
+use crate::charts::{ChartOrientation, ValueDomainMode};
 use crate::compiler::ingest::validate::ActiveTheme;
 use crate::error::F10Error;
 use crate::spec::{FootballFieldSpec, GroupedHorizontalBarsSpec, HorizontalBarsSpec};
@@ -82,6 +82,8 @@ pub(super) fn validate_horizontal_bars(
         &spec.marks,
         spec.categories.len(),
         "categories",
+        ChartOrientation::Horizontal,
+        value_fmt.as_ref(),
         spec_path,
         active_theme,
     )?;
@@ -139,6 +141,8 @@ pub(super) fn validate_grouped_horizontal_bars(
         &spec.marks,
         spec.categories.len(),
         "categories",
+        ChartOrientation::Horizontal,
+        prefix.value_fmt.as_ref(),
         spec_path,
         active_theme,
     )?;
@@ -276,6 +280,8 @@ pub(super) fn validate_football_field(
         &spec.marks,
         validated_ranges.len(),
         "ranges",
+        ChartOrientation::Horizontal,
+        value_fmt.as_ref(),
         spec_path,
         active_theme,
     )?;

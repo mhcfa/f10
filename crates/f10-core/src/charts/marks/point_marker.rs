@@ -4,8 +4,8 @@ use std::f64::consts::FRAC_1_SQRT_2;
 
 use crate::charts::cartesian::CartesianPlotContext;
 use crate::charts::marks::common::{
-    InlineLabelRequest, MarkRenderEnv, inline_label, mark_label_gap_pt, place_scored_inline_label,
-    resolve_mark_anchor,
+    InlineLabelColor, InlineLabelRequest, MarkRenderEnv, inline_label, mark_label_gap_pt,
+    place_scored_inline_label, resolve_mark_anchor,
 };
 use crate::charts::marks::geom::{Aabb, SeriesObstacles};
 use crate::charts::marks::{
@@ -131,8 +131,8 @@ fn point_marker_label_candidates(
     ])
 }
 
-/// Pass 5: `pointMarker` clipped shapes (added to `active_obstacles`, clamped to `plot_box`) +
-/// 8-slot inline labels avoiding all placed `pointMarker` shapes and prior `referenceLine`s.
+/// Step 6: `pointMarker` clipped shapes (added to `active_obstacles`, clamped to `plot_box`) +
+/// 8-slot inline labels avoiding all placed `pointMarker` shapes, `lineOverlay`, and `referenceLine` geometry.
 pub(super) fn render_point_markers(
     ctx: &mut CartesianPlotContext<'_>,
     point_markers: &[&PointMarkerMark],
@@ -218,7 +218,8 @@ pub(super) fn render_point_markers(
             env,
             InlineLabelRequest {
                 text: pending.text,
-                color: pending.color,
+                color: InlineLabelColor::Fixed(pending.color),
+                tnum: false,
                 backdrop_field: "point_marker_label.backdrop",
                 series_obstacles: obstacles,
             },
@@ -264,6 +265,7 @@ mod tests {
                 band_padding: 0.2,
                 axis_label: None,
                 value_fmt: None,
+                secondary_axis: None,
                 forecast_start: None,
                 forecast_tick_color: None,
                 legend_entries: Vec::new(),

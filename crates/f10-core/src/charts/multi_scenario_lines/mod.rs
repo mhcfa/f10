@@ -3,7 +3,7 @@
 //! endpoint padding, exact box-constrained 1D PAV relaxation, and shared overlay marks.
 
 mod labels;
-mod series;
+pub(crate) mod series;
 
 use std::num::NonZeroUsize;
 
@@ -14,8 +14,8 @@ use crate::charts::cartesian::{
 };
 use crate::charts::marks::{
     AxisLimitKind, ChartMark, PresetLegendDefault, apply_growth_arrow_frame_pads,
-    collect_mark_domain_values, finalize_overlay_marks_and_collisions, resolve_chart_legend,
-    validate_marks,
+    collect_mark_domain_values, extract_secondary_axis_spec, finalize_overlay_marks_and_collisions,
+    has_secondary_line_overlay, resolve_chart_legend, validate_marks,
 };
 use crate::charts::scales::{normalize_f64_zero, validate_categories, validate_series_name};
 use crate::charts::scene::{
@@ -35,10 +35,7 @@ use self::labels::{
 pub(crate) use self::labels::{PavLabelInput, solve_pav_1d};
 #[cfg(test)]
 pub(crate) use self::series::clip_segment_to_value_slab;
-use self::series::emit_polylines_and_markers;
-
-const MARKER_RADIUS_REGULAR_PT: f64 = 3.0;
-const MARKER_RADIUS_COMPACT_PT: f64 = 2.5;
+use self::series::{emit_polylines_and_markers, line_marker_radius_pt};
 
 pub(super) const END_LABEL_WEIGHT: u16 = 500;
 const END_LABEL_GAP_REGULAR_PT: f64 = 8.0;
@@ -117,7 +114,17 @@ pub fn render_multi_scenario_lines(
         });
     }
     validate_forecast_start(spec.forecast_start, spec.categories.len())?;
-    validate_marks(&spec.marks, spec.categories.len())?;
+    validate_marks(
+        &spec.marks,
+        spec.categories.len(),
+        ChartOrientation::Vertical,
+    )?;
+    if spec.end_labels != EndLabelMode::None && has_secondary_line_overlay(&spec.marks) {
+        return Err(ChartError::InvalidInput {
+            field: "end_labels",
+            message: "secondary lineOverlay requires end_labels to be None".to_owned(),
+        });
+    }
 
     let resolved_vp = theme.resolve_viewport(viewport)?;
     let is_compact = resolved_vp.is_compact;
@@ -158,6 +165,7 @@ pub fn render_multi_scenario_lines(
         theme,
     );
 
+    let secondary_axis = extract_secondary_axis_spec(&spec.marks, theme)?;
     let mut frame_spec = CartesianFrameSpec {
         orientation: ChartOrientation::Vertical,
         categories: spec.categories.clone(),
@@ -168,6 +176,7 @@ pub fn render_multi_scenario_lines(
         band_padding: 0.0,
         axis_label: spec.axis_label.clone(),
         value_fmt: spec.value_fmt.clone(),
+        secondary_axis,
         forecast_start: spec.forecast_start,
         forecast_tick_color: None,
         legend_entries,
@@ -187,11 +196,7 @@ pub fn render_multi_scenario_lines(
         &mut prepared.premeasured_missing_glyphs,
     )?;
 
-    let marker_radius_f64 = if is_compact {
-        MARKER_RADIUS_COMPACT_PT
-    } else {
-        MARKER_RADIUS_REGULAR_PT
-    };
+    let marker_radius_f64 = line_marker_radius_pt(is_compact);
     let min_gap = if is_compact {
         END_LABEL_MIN_GAP_COMPACT_PT
     } else {
@@ -239,8 +244,8 @@ pub fn render_multi_scenario_lines(
                 &mut primary_label_boxes,
             )?;
 
-            // 4. Shared overlay marks (`band`, `referenceLine`, `pointMarker`, `callout`) &
-            //    unified collision diagnostics.
+            // 4. Shared overlay marks (`band`, `lineOverlay`, `referenceLine`, `pointMarker`,
+            //    `growthArrow`, `callout`) & unified collision diagnostics.
             finalize_overlay_marks_and_collisions(
                 ctx,
                 &spec.marks,
@@ -401,7 +406,7 @@ fn prepare_line_series(
     })
 }
 
-pub(super) fn category_center(
+pub(crate) fn category_center(
     ctx: &CartesianPlotContext<'_>,
     idx: usize,
 ) -> Result<Pt, ChartError> {

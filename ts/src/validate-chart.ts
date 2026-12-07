@@ -13,9 +13,13 @@ import type {
   GroupedBarsSpec,
   GroupedHorizontalBarsSpec,
   HorizontalBarsSpec,
+  LineOverlayAxisSpec,
+  LineOverlayMarkSpec,
   LineSeriesSpec,
   MarkLabelPlacement,
   MultiScenarioLinesSpec,
+  PrimaryLineOverlayAxisSpec,
+  SecondaryLineOverlayAxisSpec,
   SeriesMarker,
   StackedTimelineBarsSpec,
   StrokeStyle,
@@ -86,6 +90,93 @@ export function normalizeBandSpan(
     default:
       return assertNeverTag(span, astPath);
   }
+}
+
+export function normalizeSparseValuesArray(
+  rawValues: readonly (number | null)[],
+  astPath: string,
+  seen: Set<object>,
+): readonly (number | null)[] {
+  const valuesPath = joinAstPath(astPath, "values");
+  assertArrayInput(rawValues, valuesPath);
+  return withCycleGuard(rawValues, valuesPath, seen, () =>
+    mapDense(rawValues, (val, idx) =>
+      val === null ? null : normalizeDenseF64(val, `${valuesPath}[${idx}]`),
+    ),
+  );
+}
+
+export function normalizeLineOverlayAxis<TLimits>(
+  axis:
+    | PrimaryLineOverlayAxisSpec
+    | (Omit<SecondaryLineOverlayAxisSpec, "yLim"> & { readonly yLim?: TLimits }),
+  astPath: string,
+  seen: Set<object>,
+  normalizeYLim: AxisLimitsNormalizer<TLimits>,
+): LineOverlayAxisSpec {
+  return withObjectCycleGuard(axis, astPath, seen, () => {
+    switch (axis.type) {
+      case "primary":
+        return { type: "primary" };
+      case "secondary": {
+        const out: {
+          type: "secondary";
+          axisLabel?: string;
+          valueFmt?: string;
+          yLim?: AxisLimitsSpec;
+          domainMode?: ValueDomainMode;
+        } = {
+          type: "secondary",
+        };
+        assignChartAxisAndYLim(out, axis, astPath, seen, normalizeYLim);
+        if (axis.domainMode !== undefined) out.domainMode = axis.domainMode;
+        return out;
+      }
+      default:
+        return assertNeverTag(axis, astPath);
+    }
+  });
+}
+
+export function normalizeLineOverlayFields<TLimits>(
+  mark: Omit<LineOverlayMarkSpec, "type" | "axis"> & {
+    readonly axis:
+      | PrimaryLineOverlayAxisSpec
+      | (Omit<SecondaryLineOverlayAxisSpec, "yLim"> & { readonly yLim?: TLimits });
+  },
+  astPath: string,
+  seen: Set<object>,
+  normalizeYLim: AxisLimitsNormalizer<TLimits>,
+): LineOverlayMarkSpec {
+  return withObjectCycleGuard(mark, astPath, seen, () => {
+    const values = normalizeSparseValuesArray(mark.values, astPath, seen);
+    const axis = normalizeLineOverlayAxis(
+      mark.axis,
+      joinAstPath(astPath, "axis"),
+      seen,
+      normalizeYLim,
+    );
+    const out: {
+      type: "lineOverlay";
+      values: readonly (number | null)[];
+      axis: LineOverlayAxisSpec;
+      label?: string;
+      color?: string;
+      lineStyle?: StrokeStyle;
+      marker?: SeriesMarker;
+      showValues?: boolean;
+    } = {
+      type: "lineOverlay",
+      values,
+      axis,
+    };
+    if (mark.label !== undefined) out.label = mark.label;
+    if (mark.color !== undefined) out.color = mark.color;
+    if (mark.lineStyle !== undefined) out.lineStyle = mark.lineStyle;
+    if (mark.marker !== undefined) out.marker = mark.marker;
+    if (mark.showValues !== undefined) out.showValues = mark.showValues;
+    return out;
+  });
 }
 
 export function normalizeChartMark(
@@ -202,6 +293,8 @@ export function normalizeChartMark(
         if (mark.color !== undefined) out.color = mark.color;
         return out;
       });
+    case "lineOverlay":
+      return normalizeLineOverlayFields(mark, astPath, seen, normalizeAxisLimitsSpec);
     default:
       return assertNeverTag(mark, astPath);
   }
@@ -245,13 +338,7 @@ export function normalizeLineSeries(
   seen: Set<object> = new Set(),
 ): LineSeriesSpec {
   return withObjectCycleGuard(series, astPath, seen, () => {
-    const valuesPath = joinAstPath(astPath, "values");
-    assertArrayInput(series.values, valuesPath);
-    const values = withCycleGuard(series.values, valuesPath, seen, () =>
-      mapDense(series.values, (val, idx) =>
-        val === null ? null : normalizeDenseF64(val, `${valuesPath}[${idx}]`),
-      ),
-    );
+    const values = normalizeSparseValuesArray(series.values, astPath, seen);
     const out: {
       name: string;
       values: readonly (number | null)[];

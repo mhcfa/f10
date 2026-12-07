@@ -25,8 +25,10 @@ pub(super) struct MeasuredFrameMetrics {
     pub(super) max_cat_above_cap: f64,
     pub(super) top_legend_h: f64,
     pub(super) value_tick_metrics: Vec<TextBoxMetrics>,
+    pub(super) secondary_value_tick_metrics: Vec<TextBoxMetrics>,
     pub(super) category_metrics: Vec<TextBoxMetrics>,
     pub(super) axis_label_metric: Option<TextBoxMetrics>,
+    pub(super) secondary_axis_label_metric: Option<TextBoxMetrics>,
     pub(super) legend_label_metrics: Vec<TextBoxMetrics>,
 }
 
@@ -72,12 +74,31 @@ pub(super) fn solve_plot_box_internal(
     )?;
     let formatted_ticks = format_ticks(&domain, spec.value_fmt.as_ref())?;
 
+    let (secondary_domain, secondary_formatted_ticks) =
+        if let Some(secondary) = &spec.secondary_axis {
+            let sec_domain = solve_value_domain(
+                &secondary.domain_values,
+                &[],
+                secondary.domain_mode,
+                secondary.explicit_lim,
+                max_ticks,
+            )?;
+            let sec_ticks = format_ticks(&sec_domain, secondary.value_fmt.as_ref())?;
+            (Some(sec_domain), Some(sec_ticks))
+        } else {
+            (None, None)
+        };
+
     let legend_loc = if spec.legend_entries.is_empty() {
         ChartLegendLoc::None
     } else {
         spec.legend_loc.unwrap_or(ChartLegendLoc::Top)
     };
     let active_axis_label = spec.axis_label.as_deref();
+    let active_secondary_axis_label = spec
+        .secondary_axis
+        .as_ref()
+        .and_then(|sec| sec.axis_label.as_deref());
 
     let family_refs: Vec<&str> = theme.font_families.iter().map(String::as_str).collect();
     let typo = resolved_viewport.typography;
@@ -139,6 +160,24 @@ pub(super) fn solve_plot_box_internal(
     }
     let first_value_tick_w = first_value_tick_w.unwrap_or(0.0);
 
+    // 1b. Measure optional secondary right-hand value ticks (`tnum: true`) before `too_small`.
+    let mut max_secondary_tick_w = 0.0_f64;
+    let mut secondary_value_tick_h = 0.0_f64;
+    let mut secondary_value_tick_metrics = Vec::new();
+    if let Some(sec_ticks) = &secondary_formatted_ticks {
+        secondary_value_tick_metrics.reserve(sec_ticks.len());
+        secondary_value_tick_h = f64::from(typo.tick_size.get());
+        for label in sec_ticks {
+            let measured = fonts.measure_text(label, &value_tick_style);
+            secondary_value_tick_metrics.push(TextBoxMetrics::from_measured(&measured));
+            let w = f64::from(measured.width.get());
+            let h = measured_line_height(&measured, typo.tick_size);
+            max_secondary_tick_w = max_secondary_tick_w.max(w);
+            secondary_value_tick_h = secondary_value_tick_h.max(h);
+            missing_glyphs.extend(measured.missing_glyphs);
+        }
+    }
+
     // 2. Measure category labels (measuring forecast ticks at `FORECAST_TICK_WEIGHT`).
     let forecast_category_tick_style = TextMeasureStyle {
         weight: FORECAST_TICK_WEIGHT,
@@ -166,7 +205,7 @@ pub(super) fn solve_plot_box_internal(
         missing_glyphs.extend(measured.missing_glyphs);
     }
 
-    // 3. Measure optional axis label.
+    // 3. Measure optional primary and secondary axis labels before `too_small`.
     let (axis_label_h, axis_label_metric) = if let Some(label) = active_axis_label {
         let measured = fonts.measure_text(label, &axis_label_style);
         let box_metric = TextBoxMetrics::from_measured(&measured);
@@ -176,6 +215,16 @@ pub(super) fn solve_plot_box_internal(
     } else {
         (0.0, None)
     };
+    let (secondary_axis_label_h, secondary_axis_label_metric) =
+        if let Some(label) = active_secondary_axis_label {
+            let measured = fonts.measure_text(label, &axis_label_style);
+            let box_metric = TextBoxMetrics::from_measured(&measured);
+            let h = measured_line_height(&measured, typo.axis_label_size);
+            missing_glyphs.extend(measured.missing_glyphs);
+            (h, Some(box_metric))
+        } else {
+            (0.0, None)
+        };
 
     // 4. Measure rendered legend entries.
     let vw = f64::from(viewport.width().get());
@@ -248,23 +297,31 @@ pub(super) fn solve_plot_box_internal(
     let left_pad_f64 = f64::from(spec.left_pad.get());
     let (margin_left, margin_right, margin_top, margin_bottom) = match spec.orientation {
         ChartOrientation::Vertical => {
-            let axis_label_band = if active_axis_label.is_some() {
-                axis_label_h + spacing.axis_label_gap
+            let has_any_axis_label =
+                active_axis_label.is_some() || active_secondary_axis_label.is_some();
+            let combined_axis_label_h = axis_label_h.max(secondary_axis_label_h);
+            let axis_label_band = if has_any_axis_label {
+                combined_axis_label_h + spacing.axis_label_gap
             } else {
                 0.0
             };
-            let top_overhang = (0.5 * value_tick_h).max(top_pad_f64);
+            let effective_tick_h = value_tick_h.max(secondary_value_tick_h);
+            let top_overhang = (0.5 * effective_tick_h).max(top_pad_f64);
             let top = spacing.pad_outer + top_legend_h + axis_label_band + top_overhang;
             let cat_bottom_offset = if bottom_pad_f64 > 0.0 {
                 bottom_pad_f64 + max_cat_above_cap
             } else {
                 0.0
             };
-            let bottom = (cat_bottom_offset + spacing.tick_gap + cat_h).max(0.5 * value_tick_h)
+            let bottom = (cat_bottom_offset + spacing.tick_gap + cat_h).max(0.5 * effective_tick_h)
                 + bottom_legend_h
                 + spacing.pad_outer;
             let left = spacing.pad_outer + max_value_tick_w + spacing.tick_gap + left_pad_f64;
-            let right = spacing.pad_outer + right_pad_f64;
+            let right = if spec.secondary_axis.is_some() {
+                spacing.pad_outer + right_pad_f64 + spacing.tick_gap + max_secondary_tick_w
+            } else {
+                spacing.pad_outer + right_pad_f64
+            };
             (left, right, top, bottom)
         }
         ChartOrientation::Horizontal => {
@@ -321,6 +378,8 @@ pub(super) fn solve_plot_box_internal(
             too_small,
             domain,
             formatted_ticks,
+            secondary_domain,
+            secondary_formatted_ticks,
             legend_loc,
             legend_card_box,
         },
@@ -330,8 +389,10 @@ pub(super) fn solve_plot_box_internal(
             max_cat_above_cap,
             top_legend_h,
             value_tick_metrics,
+            secondary_value_tick_metrics,
             category_metrics,
             axis_label_metric,
+            secondary_axis_label_metric,
             legend_label_metrics,
         },
         legend_grid,
@@ -379,6 +440,19 @@ fn validate_frame_spec(spec: &CartesianFrameSpec) -> Result<(), ChartError> {
     }
     validate_forecast_start(spec.forecast_start, spec.categories.len())?;
     validate_optional_chart_text("axis_label", spec.axis_label.as_deref())?;
+    if let Some(secondary) = &spec.secondary_axis {
+        match spec.orientation {
+            ChartOrientation::Vertical => {}
+            ChartOrientation::Horizontal => {
+                return Err(ChartError::InvalidInput {
+                    field: "secondary_axis",
+                    message: "secondary_axis is only supported for vertical Cartesian orientation"
+                        .to_owned(),
+                });
+            }
+        }
+        validate_optional_chart_text("secondary_axis.axis_label", secondary.axis_label.as_deref())?;
+    }
     for (idx, entry) in spec.legend_entries.iter().enumerate() {
         validate_chart_text(
             "legend_entries",

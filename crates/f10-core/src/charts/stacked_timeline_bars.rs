@@ -14,8 +14,8 @@ use crate::charts::cartesian::{
 };
 use crate::charts::marks::{
     AxisLimitKind, ChartMark, PresetLegendDefault, SeriesObstacles, apply_growth_arrow_frame_pads,
-    collect_mark_domain_values, finalize_overlay_marks_and_collisions, resolve_chart_legend,
-    validate_marks,
+    collect_mark_domain_values, extract_secondary_axis_spec, finalize_overlay_marks_and_collisions,
+    resolve_chart_legend, validate_marks,
 };
 use crate::charts::scales::{normalize_f64_zero, validate_categories};
 use crate::charts::scene::{
@@ -165,7 +165,11 @@ pub fn render_stacked_timeline_bars(
 ) -> Result<ChartOutput, ChartError> {
     validate_categories(&spec.categories)?;
     validate_forecast_start(spec.forecast_start, spec.categories.len())?;
-    validate_marks(&spec.marks, spec.categories.len())?;
+    validate_marks(
+        &spec.marks,
+        spec.categories.len(),
+        ChartOrientation::Vertical,
+    )?;
 
     let resolved_vp = theme.resolve_viewport(viewport)?;
     let prepared_series = prepare_bar_series(&spec.series, spec.categories.len(), theme)?;
@@ -250,6 +254,7 @@ pub fn render_stacked_timeline_bars(
         theme,
     );
 
+    let secondary_axis = extract_secondary_axis_spec(&spec.marks, theme)?;
     let mut frame_spec = CartesianFrameSpec {
         orientation: ChartOrientation::Vertical,
         categories: spec.categories.clone(),
@@ -260,6 +265,7 @@ pub fn render_stacked_timeline_bars(
         band_padding: STACKED_TIMELINE_BARS_BAND_PADDING,
         axis_label: spec.axis_label.clone(),
         value_fmt: spec.value_fmt.clone(),
+        secondary_axis,
         forecast_start: spec.forecast_start,
         forecast_tick_color: None,
         legend_entries,

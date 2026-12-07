@@ -7,9 +7,9 @@ use indexmap::IndexMap;
 use crate::charts::{
     BandMark, BandSpan, BarSeriesInput, CalloutMark, ChartMark, ChartRenderSpec, ChartTheme,
     FootballFieldInput, FootballFieldRangeInput, GroupedBarsInput, GroupedHorizontalBarsInput,
-    GrowthArrowMark, HorizontalBarsInput, LineSeriesInput, MultiScenarioLinesInput,
-    PointMarkerMark, ReferenceLineMark, StackedTimelineBarsInput, TimelineBarsInput,
-    VarianceBridgeInput, VarianceBridgeStepInput,
+    GrowthArrowMark, HorizontalBarsInput, LineOverlayAxis, LineOverlayMark, LineSeriesInput,
+    MultiScenarioLinesInput, PointMarkerMark, ReferenceLineMark, StackedTimelineBarsInput,
+    TimelineBarsInput, VarianceBridgeInput, VarianceBridgeStepInput,
 };
 use crate::compiler::bind::hydrate::{
     FontStackInterner, PathNode, resolve_color, resolve_optional_color,
@@ -17,7 +17,7 @@ use crate::compiler::bind::hydrate::{
 use crate::compiler::bind::{BoundChart, BoundTheme, FontStackId};
 use crate::compiler::ingest::chart::{
     ValidatedBandSpan, ValidatedBarSeries, ValidatedChart, ValidatedChartMark, ValidatedChartSpec,
-    ValidatedChartTheme,
+    ValidatedChartTheme, ValidatedLineOverlayAxis,
 };
 use crate::error::F10Error;
 use crate::spec::{ColorId, FontRoleId, Rgba, ThemeId};
@@ -569,6 +569,37 @@ fn bind_chart_marks(
                     end_value: ga.end_value,
                     label: ga.label.clone(),
                     color,
+                }));
+            }
+            ValidatedChartMark::LineOverlay(lo) => {
+                let color = resolve_optional_color(
+                    lo.color.as_ref(),
+                    theme_id,
+                    colors,
+                    mark_path.field("color"),
+                )?;
+                let axis = match &lo.axis {
+                    ValidatedLineOverlayAxis::Primary => LineOverlayAxis::Primary,
+                    ValidatedLineOverlayAxis::Secondary {
+                        axis_label,
+                        value_fmt,
+                        y_lim,
+                        domain_mode,
+                    } => LineOverlayAxis::Secondary {
+                        axis_label: axis_label.clone(),
+                        value_fmt: value_fmt.clone(),
+                        y_lim: *y_lim,
+                        domain_mode: *domain_mode,
+                    },
+                };
+                out.push(ChartMark::LineOverlay(LineOverlayMark {
+                    values: lo.values.clone(),
+                    axis,
+                    label: lo.label.clone(),
+                    color,
+                    line_style: lo.line_style,
+                    marker: lo.marker,
+                    show_values: lo.show_values,
                 }));
             }
         }

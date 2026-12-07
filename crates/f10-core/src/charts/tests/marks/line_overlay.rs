@@ -1,0 +1,1729 @@
+use super::super::{bundled_latin_fonts, measure_chart_text_aabb, pt, rgb, sample_theme};
+use crate::charts::marks::{
+    Aabb, AxisLimitKind, SeriesObstacles, finalize_overlay_marks_and_collisions, validate_marks,
+};
+use crate::charts::theme::resolve_legible_label_color;
+use crate::charts::{
+    BandMark, BandSpan, BarSeriesInput, CalloutMark, CartesianFrameSpec, ChartClipState,
+    ChartError, ChartLegendLoc, ChartMark, ChartMarkerShape, ChartOrientation, ChartPrimitive,
+    ChartTextAnchor, ChartTextBaseline, ChartViewport, EndLabelMode, FootballFieldInput,
+    FootballFieldRangeInput, GroupedBarsInput, GroupedHorizontalBarsInput, GrowthArrowMark,
+    HorizontalBarsInput, LegendSwatch, LineOverlayAxis, LineOverlayMark, LineSeriesInput,
+    MultiScenarioLinesInput, PathCommand, PointMarkerMark, ReferenceLineMark,
+    SecondaryValueAxisSpec, SeriesMarker, StackedTimelineBarsInput, TimelineBarsInput,
+    ValueDomainMode, VarianceBridgeInput, VarianceBridgeStepInput, collect_mark_domain_values,
+    collect_mark_legend_entries, extract_secondary_axis_spec, render_cartesian_frame_with,
+    render_football_field, render_grouped_bars, render_grouped_horizontal_bars,
+    render_horizontal_bars, render_multi_scenario_lines, render_stacked_timeline_bars,
+    render_timeline_bars, render_variance_bridge,
+};
+use crate::diagnostic::{DiagnosticCode, Severity};
+use crate::format::ValueFormatSpec;
+use crate::geometry::Pt;
+use crate::spec::{BridgeStepKind, StrokeStyle};
+use crate::text::TextShaper;
+
+fn primary_overlay(values: Vec<Option<f64>>) -> LineOverlayMark {
+    LineOverlayMark {
+        values,
+        axis: LineOverlayAxis::Primary,
+        label: None,
+        color: None,
+        line_style: None,
+        marker: SeriesMarker::Auto,
+        show_values: false,
+    }
+}
+
+fn secondary_overlay(
+    values: Vec<Option<f64>>,
+    axis_label: Option<&str>,
+    value_fmt: Option<&str>,
+    y_lim: Option<(f64, f64)>,
+) -> LineOverlayMark {
+    LineOverlayMark {
+        values,
+        axis: LineOverlayAxis::Secondary {
+            axis_label: axis_label.map(str::to_owned),
+            value_fmt: value_fmt.map(|f| ValueFormatSpec::parse(f).unwrap()),
+            y_lim,
+            domain_mode: None,
+        },
+        label: None,
+        color: None,
+        line_style: None,
+        marker: SeriesMarker::Auto,
+        show_values: false,
+    }
+}
+
+fn clipped_children(primitives: &[ChartPrimitive]) -> &[ChartPrimitive] {
+    primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::ClipRect { children, .. } => Some(children.as_slice()),
+            _ => None,
+        })
+        .expect("expected ClipRect in ChartScene primitives")
+}
+
+#[test]
+fn c07_scenario_3_direct_api_multi_scenario_lines_end_labels_and_legends() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(460.0), pt(260.0)).unwrap();
+
+    let mut sec = secondary_overlay(
+        vec![Some(0.20), Some(0.24), Some(0.29)],
+        Some("Margin (%)"),
+        Some("{:.0%}"),
+        None,
+    );
+    sec.label = Some("EBITDA Margin".to_owned());
+
+    // Direct API rejects secondary lineOverlay when end_labels != None.
+    for mode in [EndLabelMode::NameAndValue, EndLabelMode::Name] {
+        let input = MultiScenarioLinesInput {
+            categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
+            series: vec![LineSeriesInput {
+                name: "Base".to_owned(),
+                values: vec![Some(100.0), Some(115.0), Some(130.0)],
+                color: None,
+                line_style: None,
+                marker: SeriesMarker::Auto,
+            }],
+            forecast_start: None,
+            axis_label: Some("Revenue ($M)".to_owned()),
+            value_fmt: Some(ValueFormatSpec::parse("${:.0f}M").unwrap()),
+            y_lim: None,
+            domain_mode: None,
+            end_labels: mode,
+            legend_loc: None,
+            legend_ncol: None,
+            marks: vec![ChartMark::LineOverlay(sec.clone())],
+        };
+        assert!(matches!(
+            render_multi_scenario_lines(&input, vp, &theme, &shaper),
+            Err(ChartError::InvalidInput {
+                field: "end_labels",
+                ..
+            })
+        ));
+    }
+
+    // With end_labels == None, compiles cleanly with left+right axes and top legend [Base, EBITDA Margin].
+    let valid_sec = MultiScenarioLinesInput {
+        categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
+        series: vec![LineSeriesInput {
+            name: "Base".to_owned(),
+            values: vec![Some(100.0), Some(115.0), Some(130.0)],
+            color: None,
+            line_style: None,
+            marker: SeriesMarker::Auto,
+        }],
+        forecast_start: None,
+        axis_label: Some("Revenue ($M)".to_owned()),
+        value_fmt: Some(ValueFormatSpec::parse("${:.0f}M").unwrap()),
+        y_lim: None,
+        domain_mode: None,
+        end_labels: EndLabelMode::None,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: vec![ChartMark::LineOverlay(sec)],
+    };
+    let out_sec = render_multi_scenario_lines(&valid_sec, vp, &theme, &shaper).unwrap();
+    assert!(out_sec.diagnostics.is_empty(), "{:?}", out_sec.diagnostics);
+    let legend_texts: Vec<&str> = out_sec
+        .scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Text(t)
+                if t.position.y < out_sec.scene.plot_box.y()
+                    && (t.content == "Base" || t.content == "EBITDA Margin") =>
+            {
+                Some(t.content.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(legend_texts, vec!["Base", "EBITDA Margin"]);
+    assert!(
+        out_sec
+            .scene
+            .primitives
+            .iter()
+            .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "Margin (%)"))
+    );
+
+    // Primary lineOverlay with default end_labels succeeds with right-edge end label + marks-only Top legend.
+    let mut prim = primary_overlay(vec![Some(95.0), Some(110.0), Some(125.0)]);
+    prim.label = Some("Consensus".to_owned());
+    let valid_prim = MultiScenarioLinesInput {
+        categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
+        series: vec![LineSeriesInput {
+            name: "Base".to_owned(),
+            values: vec![Some(100.0), Some(115.0), Some(130.0)],
+            color: None,
+            line_style: None,
+            marker: SeriesMarker::Auto,
+        }],
+        forecast_start: None,
+        axis_label: Some("Revenue ($M)".to_owned()),
+        value_fmt: Some(ValueFormatSpec::parse("${:.0f}M").unwrap()),
+        y_lim: None,
+        domain_mode: None,
+        end_labels: EndLabelMode::NameAndValue,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: vec![ChartMark::LineOverlay(prim)],
+    };
+    let out_prim = render_multi_scenario_lines(&valid_prim, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_prim.diagnostics.is_empty(),
+        "{:?}",
+        out_prim.diagnostics
+    );
+    assert!(
+        out_prim
+            .scene
+            .primitives
+            .iter()
+            .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "Base $130M"))
+    );
+    let top_texts: Vec<&str> = out_prim
+        .scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Text(t)
+                if t.position.y < out_prim.scene.plot_box.y()
+                    && (t.content == "Base" || t.content == "Consensus") =>
+            {
+                Some(t.content.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(top_texts, vec!["Consensus"]);
+}
+
+#[test]
+fn c07_scenario_5_direct_api_horizontal_rejection_and_missing_secondary_scale_guard() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(400.0), pt(240.0)).unwrap();
+
+    for mark in [
+        ChartMark::LineOverlay(primary_overlay(vec![Some(10.0), Some(20.0)])),
+        ChartMark::LineOverlay(secondary_overlay(
+            vec![Some(0.2), Some(0.3)],
+            None,
+            None,
+            None,
+        )),
+    ] {
+        assert!(matches!(
+            validate_marks(std::slice::from_ref(&mark), 2, ChartOrientation::Horizontal),
+            Err(ChartError::InvalidInput { field: "marks", .. })
+        ));
+
+        let hb = HorizontalBarsInput {
+            categories: vec!["A".to_owned(), "B".to_owned()],
+            values: vec![10.0, 20.0],
+            highlight_index: None,
+            bar_color: None,
+            highlight_color: None,
+            bar_label: None,
+            highlight_label: None,
+            axis_label: None,
+            value_fmt: None,
+            x_lim: None,
+            show_values: true,
+            legend_loc: None,
+            legend_ncol: None,
+            marks: vec![mark.clone()],
+        };
+        assert!(matches!(
+            render_horizontal_bars(&hb, vp, &theme, &shaper),
+            Err(ChartError::InvalidInput { field: "marks", .. })
+        ));
+
+        let ghb = GroupedHorizontalBarsInput {
+            categories: vec!["A".to_owned(), "B".to_owned()],
+            series: vec![BarSeriesInput {
+                name: "S1".to_owned(),
+                values: vec![10.0, 20.0],
+                color: None,
+            }],
+            axis_label: None,
+            value_fmt: None,
+            x_lim: None,
+            show_values: true,
+            legend_loc: None,
+            legend_ncol: None,
+            marks: vec![mark.clone()],
+        };
+        assert!(matches!(
+            render_grouped_horizontal_bars(&ghb, vp, &theme, &shaper),
+            Err(ChartError::InvalidInput { field: "marks", .. })
+        ));
+
+        let ff = FootballFieldInput {
+            ranges: vec![
+                FootballFieldRangeInput {
+                    label: "DCF".to_owned(),
+                    low: 10.0,
+                    high: 20.0,
+                    midpoint: None,
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "Comps".to_owned(),
+                    low: 12.0,
+                    high: 22.0,
+                    midpoint: None,
+                    color: None,
+                },
+            ],
+            bar_color: None,
+            midpoint_color: None,
+            range_label: None,
+            midpoint_label: None,
+            axis_label: None,
+            value_fmt: None,
+            x_lim: None,
+            domain_mode: None,
+            show_values: true,
+            legend_loc: None,
+            legend_ncol: None,
+            marks: vec![mark],
+        };
+        assert!(matches!(
+            render_football_field(&ff, vp, &theme, &shaper),
+            Err(ChartError::InvalidInput { field: "marks", .. })
+        ));
+    }
+
+    // extract_secondary_axis_spec rejects duplicate secondary overlays and defaults to AutoFit + reference_line_color.
+    let dup = vec![
+        ChartMark::LineOverlay(secondary_overlay(vec![Some(0.1)], None, None, None)),
+        ChartMark::LineOverlay(secondary_overlay(vec![Some(0.2)], None, None, None)),
+    ];
+    assert!(matches!(
+        extract_secondary_axis_spec(&dup, &theme),
+        Err(ChartError::InvalidInput { field: "marks", .. })
+    ));
+    let single = vec![ChartMark::LineOverlay(secondary_overlay(
+        vec![Some(-0.0), None, Some(0.4)],
+        Some("Rate"),
+        None,
+        None,
+    ))];
+    let extracted = extract_secondary_axis_spec(&single, &theme)
+        .unwrap()
+        .expect("expected extracted spec");
+    assert_eq!(extracted.domain_values, vec![0.0, 0.4]);
+    assert_eq!(extracted.domain_values[0].to_bits(), 0.0_f64.to_bits());
+    assert_eq!(extracted.domain_mode, ValueDomainMode::AutoFit);
+    assert_eq!(extracted.color, theme.reference_line_color);
+
+    // Rendering a secondary lineOverlay against a CartesianPlotContext without secondary_value_scale fails cleanly.
+    let frame_without_sec = CartesianFrameSpec {
+        orientation: ChartOrientation::Vertical,
+        categories: vec!["A".to_owned(), "B".to_owned()],
+        domain_values: vec![0.0, 100.0],
+        extra_domain_values: Vec::new(),
+        domain_mode: ValueDomainMode::ZeroAnchored,
+        explicit_lim: Some((0.0, 100.0)),
+        band_padding: 0.34,
+        axis_label: None,
+        value_fmt: None,
+        secondary_axis: None,
+        forecast_start: None,
+        forecast_tick_color: None,
+        legend_entries: Vec::new(),
+        legend_loc: None,
+        legend_ncol: None,
+        top_pad: Pt::ZERO,
+        bottom_pad: Pt::ZERO,
+        right_pad: Pt::ZERO,
+        left_pad: Pt::ZERO,
+    };
+    let sec_mark = [ChartMark::LineOverlay(secondary_overlay(
+        vec![Some(0.2), Some(0.3)],
+        None,
+        None,
+        None,
+    ))];
+    let err = render_cartesian_frame_with(&frame_without_sec, vp, &theme, &shaper, |ctx| {
+        finalize_overlay_marks_and_collisions(
+            ctx,
+            &sec_mark,
+            AxisLimitKind::Explicit,
+            "chart labels overlap",
+            &[],
+            &SeriesObstacles::default(),
+        )
+    })
+    .unwrap_err();
+    assert!(matches!(
+        err,
+        ChartError::InvalidInput {
+            field: "secondary_value_scale",
+            ..
+        }
+    ));
+}
+
+#[test]
+fn c07_scenario_6_multiple_primary_and_single_secondary_across_all_five_vertical_presets() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(480.0), pt(280.0)).unwrap();
+
+    // Overlay 0 (primary, Circle via Auto): sparse gap in middle + expands primary auto-domain to 260.
+    let mut ov0 = primary_overlay(vec![Some(110.0), Some(140.0), None, Some(260.0)]);
+    ov0.label = Some("Plan A".to_owned());
+    ov0.color = Some(rgb(20, 90, 160));
+    // Overlay 1 (primary, TriangleUp via Auto): isolated single non-null point -> 0 degenerate Path, 1 marker + 1 value label.
+    let mut ov1 = primary_overlay(vec![None, Some(190.0), None, None]);
+    ov1.label = Some("Isolated".to_owned());
+    ov1.color = Some(rgb(180, 90, 20));
+    ov1.show_values = true;
+    // Overlay 2 (secondary, Square via Auto): huge secondary value 5000 does NOT feed primary auto-domain.
+    let mut ov2 = secondary_overlay(
+        vec![Some(1000.0), Some(2500.0), Some(4000.0), Some(5000.0)],
+        Some("Units"),
+        Some("{:,.0f}"),
+        None,
+    );
+    ov2.label = Some("Volume".to_owned());
+    ov2.color = Some(rgb(15, 118, 110));
+
+    let marks = vec![
+        ChartMark::LineOverlay(ov0),
+        ChartMark::LineOverlay(ov1),
+        ChartMark::LineOverlay(ov2),
+    ];
+
+    // Primary domain collection includes ov0 & ov1 only, excluding ov2 (secondary).
+    let mark_vals = collect_mark_domain_values(&marks).unwrap();
+    assert_eq!(mark_vals, vec![110.0, 140.0, 260.0, 190.0]);
+
+    // Legend entries cycle Auto markers: Circle, TriangleUp, Square.
+    let legend = collect_mark_legend_entries(&marks, &theme);
+    assert_eq!(legend.len(), 3);
+    assert_eq!(
+        legend[0].swatch,
+        LegendSwatch::Line {
+            style: StrokeStyle::Solid,
+            marker: Some(ChartMarkerShape::Circle)
+        }
+    );
+    assert_eq!(
+        legend[1].swatch,
+        LegendSwatch::Line {
+            style: StrokeStyle::Solid,
+            marker: Some(ChartMarkerShape::TriangleUp)
+        }
+    );
+    assert_eq!(
+        legend[2].swatch,
+        LegendSwatch::Line {
+            style: StrokeStyle::Solid,
+            marker: Some(ChartMarkerShape::Square)
+        }
+    );
+
+    // Unlabeled first lineOverlay still consumes Auto marker slot 0 (Circle), so a labeled second
+    // lineOverlay with SeriesMarker::Auto receives slot 1 (TriangleUp).
+    let unlabeled_first = vec![
+        ChartMark::LineOverlay(primary_overlay(vec![
+            Some(10.0),
+            Some(20.0),
+            Some(30.0),
+            Some(40.0),
+        ])),
+        ChartMark::LineOverlay(LineOverlayMark {
+            label: Some("Second Only".to_owned()),
+            ..primary_overlay(vec![Some(20.0), Some(30.0), Some(40.0), Some(50.0)])
+        }),
+    ];
+    let unlabeled_legend = collect_mark_legend_entries(&unlabeled_first, &theme);
+    assert_eq!(unlabeled_legend.len(), 1);
+    assert_eq!(unlabeled_legend[0].label, "Second Only");
+    assert_eq!(
+        unlabeled_legend[0].swatch,
+        LegendSwatch::Line {
+            style: StrokeStyle::Solid,
+            marker: Some(ChartMarkerShape::TriangleUp),
+        }
+    );
+
+    // 1. timelineBars: inspect exact clipped polyline-before-marker ordering, no degenerate Path
+    //    for isolated point, isolated value label present, and primary domain expanded to >= 260 (not 5000).
+    let tb = TimelineBarsInput {
+        categories: ["Q1", "Q2", "Q3", "Q4"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        values: vec![80.0, 95.0, 105.0, 120.0],
+        forecast_start: None,
+        actual_color: None,
+        forecast_color: None,
+        actual_label: None,
+        forecast_label: None,
+        axis_label: Some("Rev ($M)".to_owned()),
+        value_fmt: Some(ValueFormatSpec::parse("${:.0f}M").unwrap()),
+        y_lim: None,
+        show_values: false,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: marks.clone(),
+    };
+    let out_tb = render_timeline_bars(&tb, vp, &theme, &shaper).unwrap();
+    assert!(out_tb.diagnostics.is_empty(), "{:?}", out_tb.diagnostics);
+    let children = clipped_children(&out_tb.scene.primitives);
+    let mut path_indices = Vec::new();
+    let mut marker_indices = Vec::new();
+    for (idx, prim) in children.iter().enumerate() {
+        match prim {
+            ChartPrimitive::Path { commands, .. } => {
+                assert!(
+                    commands.len() >= 2,
+                    "degenerate polyline path with {} commands",
+                    commands.len()
+                );
+                path_indices.push(idx);
+            }
+            ChartPrimitive::Circle { .. } | ChartPrimitive::Polygon { .. } => {
+                marker_indices.push(idx);
+            }
+            ChartPrimitive::Rect {
+                stroke: Some(_), ..
+            } => {
+                // Square markers carry marker_halo_color stroke, bar rects have stroke: None.
+                marker_indices.push(idx);
+            }
+            _ => {}
+        }
+    }
+    // Exactly 2 polylines: ov0 has [0->1] (index 3 is isolated after gap -> no path), ov1 is isolated -> no path, ov2 has [0->1->2->3].
+    assert_eq!(path_indices.len(), 2);
+    // Markers: ov0 (3 Circles) + ov1 (1 TriangleUp Polygon) + ov2 (4 stroked Square Rects) = 8.
+    assert_eq!(marker_indices.len(), 8);
+    assert!(
+        path_indices.iter().max().unwrap() < marker_indices.iter().min().unwrap(),
+        "all lineOverlay polylines must emit before all haloed markers"
+    );
+    assert!(
+        out_tb
+            .scene
+            .primitives
+            .iter()
+            .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "$190M" && t.tnum))
+    );
+    // Left Y ticks stay around [0..300], never scaled to 5000.
+    let left_tick_texts: Vec<&str> = out_tb
+        .scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Text(t)
+                if t.anchor == ChartTextAnchor::End
+                    && t.baseline == ChartTextBaseline::CapCenter
+                    && t.tnum =>
+            {
+                Some(t.content.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !left_tick_texts
+            .iter()
+            .any(|t| t.contains("5000") || t.contains("5,000")),
+        "secondary values leaked into primary domain: {left_tick_texts:?}"
+    );
+    assert!(
+        left_tick_texts
+            .iter()
+            .any(|t| *t == "$300M" || *t == "$260M" || *t == "$280M"),
+        "expected primary overlay (260) to expand primary domain: {left_tick_texts:?}"
+    );
+
+    // 2. stackedTimelineBars
+    let stb = StackedTimelineBarsInput {
+        categories: ["Q1", "Q2", "Q3", "Q4"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        series: vec![
+            BarSeriesInput {
+                name: "Core".to_owned(),
+                values: vec![40.0, 50.0, 55.0, 60.0],
+                color: None,
+            },
+            BarSeriesInput {
+                name: "Cloud".to_owned(),
+                values: vec![20.0, 25.0, 30.0, 35.0],
+                color: None,
+            },
+        ],
+        forecast_start: None,
+        axis_label: Some("Rev".to_owned()),
+        value_fmt: None,
+        y_lim: None,
+        show_totals: false,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: marks.clone(),
+    };
+    let out_stb = render_stacked_timeline_bars(&stb, vp, &theme, &shaper).unwrap();
+    assert!(out_stb.diagnostics.is_empty(), "{:?}", out_stb.diagnostics);
+
+    // 3. groupedBars
+    let gb = GroupedBarsInput {
+        categories: ["Q1", "Q2", "Q3", "Q4"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        series: vec![
+            BarSeriesInput {
+                name: "FY24".to_owned(),
+                values: vec![60.0, 70.0, 80.0, 90.0],
+                color: None,
+            },
+            BarSeriesInput {
+                name: "FY25".to_owned(),
+                values: vec![75.0, 85.0, 95.0, 110.0],
+                color: None,
+            },
+        ],
+        axis_label: Some("Rev".to_owned()),
+        value_fmt: None,
+        y_lim: None,
+        show_values: false,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: marks.clone(),
+    };
+    let out_gb = render_grouped_bars(&gb, vp, &theme, &shaper).unwrap();
+    assert!(out_gb.diagnostics.is_empty(), "{:?}", out_gb.diagnostics);
+
+    // 4. varianceBridge: omitted legend_loc auto-shows a marks-only Top legend (omitting Total/Positive/Negative).
+    let vb = VarianceBridgeInput {
+        steps: vec![
+            VarianceBridgeStepInput {
+                label: "Start".to_owned(),
+                kind: BridgeStepKind::Total,
+                value: 80.0,
+            },
+            VarianceBridgeStepInput {
+                label: "Vol".to_owned(),
+                kind: BridgeStepKind::Delta,
+                value: 25.0,
+            },
+            VarianceBridgeStepInput {
+                label: "Mix".to_owned(),
+                kind: BridgeStepKind::Delta,
+                value: -10.0,
+            },
+            VarianceBridgeStepInput {
+                label: "End".to_owned(),
+                kind: BridgeStepKind::Total,
+                value: 95.0,
+            },
+        ],
+        total_color: None,
+        positive_color: None,
+        negative_color: None,
+        total_label: None,
+        positive_label: None,
+        negative_label: None,
+        axis_label: Some("EBITDA".to_owned()),
+        value_fmt: None,
+        y_lim: None,
+        show_values: false,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: marks.clone(),
+    };
+    let out_vb = render_variance_bridge(&vb, vp, &theme, &shaper).unwrap();
+    assert!(out_vb.diagnostics.is_empty(), "{:?}", out_vb.diagnostics);
+    let vb_legend_texts: Vec<&str> = out_vb
+        .scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Text(t)
+                if t.position.y < out_vb.scene.plot_box.y()
+                    && matches!(
+                        t.content.as_str(),
+                        "Total" | "Positive" | "Negative" | "Plan A" | "Isolated" | "Volume"
+                    ) =>
+            {
+                Some(t.content.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(vb_legend_texts, vec!["Plan A", "Isolated", "Volume"]);
+
+    // Explicit legend_loc: None hides all legend entries.
+    let mut vb_no_legend = vb;
+    vb_no_legend.legend_loc = Some(ChartLegendLoc::None);
+    let out_vb_none = render_variance_bridge(&vb_no_legend, vp, &theme, &shaper).unwrap();
+    assert!(!out_vb_none.scene.primitives.iter().any(|p| matches!(
+        p,
+        ChartPrimitive::Text(t) if matches!(t.content.as_str(), "Plan A" | "Isolated" | "Volume")
+    )));
+
+    // 5. multiScenarioLines (with end_labels: None because marks includes a secondary overlay).
+    let msl = MultiScenarioLinesInput {
+        categories: ["Q1", "Q2", "Q3", "Q4"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        series: vec![LineSeriesInput {
+            name: "Base".to_owned(),
+            values: vec![Some(80.0), Some(90.0), Some(100.0), Some(110.0)],
+            color: None,
+            line_style: None,
+            marker: SeriesMarker::Auto,
+        }],
+        forecast_start: None,
+        axis_label: Some("Rev".to_owned()),
+        value_fmt: None,
+        y_lim: None,
+        domain_mode: None,
+        end_labels: EndLabelMode::None,
+        legend_loc: None,
+        legend_ncol: None,
+        marks,
+    };
+    let out_msl = render_multi_scenario_lines(&msl, vp, &theme, &shaper).unwrap();
+    assert!(out_msl.diagnostics.is_empty(), "{:?}", out_msl.diagnostics);
+}
+
+#[test]
+fn c07_scenario_7_independent_per_axis_clipping_and_extreme_f64_slab_stability() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(420.0), pt(240.0)).unwrap();
+
+    // 7a. Primary Auto (y_lim: None) + Secondary Explicit (0.0, 0.5) with out-of-range 0.8 -> Clipped!
+    let mut sec_oob = secondary_overlay(
+        vec![Some(0.2), Some(0.8), Some(0.4)],
+        None,
+        Some("{:.0%}"),
+        Some((0.0, 0.5)),
+    );
+    sec_oob.show_values = true;
+    let tb_sec_clipped = TimelineBarsInput {
+        categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
+        values: vec![50.0, 60.0, 70.0],
+        forecast_start: None,
+        actual_color: None,
+        forecast_color: None,
+        actual_label: None,
+        forecast_label: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: None,
+        show_values: false,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: vec![ChartMark::LineOverlay(sec_oob)],
+    };
+    let out_sec = render_timeline_bars(&tb_sec_clipped, vp, &theme, &shaper).unwrap();
+    assert_eq!(out_sec.scene.clip_state, ChartClipState::Clipped);
+    // Clipped point (0.8 -> "80%") omits both its Circle marker (only 2 markers drawn) and value label.
+    let circles = clipped_children(&out_sec.scene.primitives)
+        .iter()
+        .filter(|p| matches!(p, ChartPrimitive::Circle { .. }))
+        .count();
+    assert_eq!(circles, 2);
+    assert!(
+        !out_sec
+            .scene
+            .primitives
+            .iter()
+            .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "80%"))
+    );
+    assert!(
+        out_sec
+            .scene
+            .primitives
+            .iter()
+            .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "20%"))
+    );
+    assert!(
+        out_sec
+            .scene
+            .primitives
+            .iter()
+            .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "40%"))
+    );
+
+    // 7b. Primary Explicit (0.0, 100.0) with primary overlay out-of-range 150.0 + Secondary Auto -> Clipped!
+    let mut prim_oob = primary_overlay(vec![Some(40.0), Some(150.0), Some(60.0)]);
+    prim_oob.show_values = true;
+    let sec_auto = secondary_overlay(vec![Some(0.2), Some(0.3), Some(0.4)], None, None, None);
+    let tb_prim_clipped = TimelineBarsInput {
+        categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
+        values: vec![40.0, 50.0, 60.0],
+        forecast_start: None,
+        actual_color: None,
+        forecast_color: None,
+        actual_label: None,
+        forecast_label: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        y_lim: Some((0.0, 100.0)),
+        show_values: false,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: vec![
+            ChartMark::LineOverlay(prim_oob),
+            ChartMark::LineOverlay(sec_auto),
+        ],
+    };
+    let out_prim = render_timeline_bars(&tb_prim_clipped, vp, &theme, &shaper).unwrap();
+    assert_eq!(out_prim.scene.clip_state, ChartClipState::Clipped);
+    assert!(
+        !out_prim
+            .scene
+            .primitives
+            .iter()
+            .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "150"))
+    );
+
+    // 7c. Extreme f64 crossing segment [-1e308, 1e308] across explicit secondary [0.0, 1.0]:
+    //     clips accurately without overflow/NaN, marks Clipped, and emits 0 markers & 0 value labels.
+    let mut extreme_sec = secondary_overlay(
+        vec![Some(-1.0e308), Some(1.0e308)],
+        None,
+        Some("{:.2f}"),
+        Some((0.0, 1.0)),
+    );
+    extreme_sec.show_values = true;
+    let tb_extreme = TimelineBarsInput {
+        categories: vec!["A".to_owned(), "B".to_owned()],
+        values: vec![10.0, 20.0],
+        forecast_start: None,
+        actual_color: None,
+        forecast_color: None,
+        actual_label: None,
+        forecast_label: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: None,
+        show_values: false,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: vec![ChartMark::LineOverlay(extreme_sec)],
+    };
+    let out_ext = render_timeline_bars(&tb_extreme, vp, &theme, &shaper).unwrap();
+    assert_eq!(out_ext.scene.clip_state, ChartClipState::Clipped);
+    let children = clipped_children(&out_ext.scene.primitives);
+    let path = children
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Path { commands, .. } => Some(commands.as_slice()),
+            _ => None,
+        })
+        .expect("expected clipped crossing segment Path");
+    assert_eq!(path.len(), 2);
+    let (PathCommand::MoveTo(p0), PathCommand::LineTo(p1)) = (path[0], path[1]) else {
+        panic!("expected MoveTo + LineTo");
+    };
+    assert!(p0.x.get().is_finite() && p0.y.get().is_finite());
+    assert!(p1.x.get().is_finite() && p1.y.get().is_finite());
+    // Symmetric [-1e308, 1e308] crosses [0.0, 1.0] near midpoint x and spans bottom -> top of plot_box.
+    let pb = out_ext.scene.plot_box;
+    let mid_x = f64::from(pb.x().get()) + 0.5 * f64::from(pb.width().get());
+    assert!((f64::from(p0.x.get()) - mid_x).abs() < 1e-2);
+    assert!((f64::from(p1.x.get()) - mid_x).abs() < 1e-2);
+    assert!((p0.y.get() - pb.bottom().unwrap().get()).abs() < 1e-2);
+    assert!((p1.y.get() - pb.y().get()).abs() < 1e-2);
+    assert_eq!(
+        children
+            .iter()
+            .filter(|p| matches!(p, ChartPrimitive::Circle { .. }))
+            .count(),
+        0
+    );
+
+    // 7d. Negative Unclipped parity: primary Auto + secondary Explicit with all points in bounds.
+    let sec_in_bounds = secondary_overlay(
+        vec![Some(0.2), Some(0.5), Some(0.8)],
+        None,
+        Some("{:.0%}"),
+        Some((0.0, 1.0)),
+    );
+    let tb_in_bounds = TimelineBarsInput {
+        categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
+        values: vec![50.0, 60.0, 70.0],
+        forecast_start: None,
+        actual_color: None,
+        forecast_color: None,
+        actual_label: None,
+        forecast_label: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: None,
+        show_values: false,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: vec![ChartMark::LineOverlay(sec_in_bounds)],
+    };
+    let out_in_bounds = render_timeline_bars(&tb_in_bounds, vp, &theme, &shaper).unwrap();
+    assert_eq!(out_in_bounds.scene.clip_state, ChartClipState::Unclipped);
+
+    // 7e. Negative Unclipped parity: primary Auto + secondary Auto.
+    let sec_both_auto = secondary_overlay(
+        vec![Some(0.2), Some(0.5), Some(0.8)],
+        None,
+        Some("{:.0%}"),
+        None,
+    );
+    let tb_both_auto = TimelineBarsInput {
+        marks: vec![ChartMark::LineOverlay(sec_both_auto)],
+        ..tb_in_bounds
+    };
+    let out_both_auto = render_timeline_bars(&tb_both_auto, vp, &theme, &shaper).unwrap();
+    assert_eq!(out_both_auto.scene.clip_state, ChartClipState::Unclipped);
+
+    // 7f. Direct frame case: secondary overlay with y_lim: None against a narrower
+    //     secondary_value_scale stays Unclipped even when primary_limit_kind is Explicit,
+    //     pinning AxisLimitKind::from_explicit(*y_lim) on secondary lineOverlay.
+    let frame_narrow_sec = CartesianFrameSpec {
+        orientation: ChartOrientation::Vertical,
+        categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
+        domain_values: vec![0.0, 100.0],
+        extra_domain_values: Vec::new(),
+        domain_mode: ValueDomainMode::ZeroAnchored,
+        explicit_lim: Some((0.0, 100.0)),
+        band_padding: 0.34,
+        axis_label: None,
+        value_fmt: None,
+        secondary_axis: Some(SecondaryValueAxisSpec {
+            domain_values: vec![0.0, 0.5],
+            domain_mode: ValueDomainMode::AutoFit,
+            explicit_lim: Some((0.0, 0.5)),
+            axis_label: None,
+            value_fmt: None,
+            color: theme.reference_line_color,
+        }),
+        forecast_start: None,
+        forecast_tick_color: None,
+        legend_entries: Vec::new(),
+        legend_loc: None,
+        legend_ncol: None,
+        top_pad: Pt::ZERO,
+        bottom_pad: Pt::ZERO,
+        right_pad: Pt::ZERO,
+        left_pad: Pt::ZERO,
+    };
+    let sec_auto_oob = [ChartMark::LineOverlay(secondary_overlay(
+        vec![Some(0.2), Some(0.9), Some(0.4)],
+        None,
+        None,
+        None,
+    ))];
+    let out_direct_auto =
+        render_cartesian_frame_with(&frame_narrow_sec, vp, &theme, &shaper, |ctx| {
+            finalize_overlay_marks_and_collisions(
+                ctx,
+                &sec_auto_oob,
+                AxisLimitKind::Explicit,
+                "chart labels overlap",
+                &[],
+                &SeriesObstacles::default(),
+            )
+        })
+        .unwrap();
+    assert_eq!(out_direct_auto.scene.clip_state, ChartClipState::Unclipped);
+    // Flipping only `y_lim` to Some((0.0, 0.5)) switches the same render to Clipped.
+    let sec_explicit_oob = [ChartMark::LineOverlay(secondary_overlay(
+        vec![Some(0.2), Some(0.9), Some(0.4)],
+        None,
+        None,
+        Some((0.0, 0.5)),
+    ))];
+    let out_direct_explicit =
+        render_cartesian_frame_with(&frame_narrow_sec, vp, &theme, &shaper, |ctx| {
+            finalize_overlay_marks_and_collisions(
+                ctx,
+                &sec_explicit_oob,
+                AxisLimitKind::Auto,
+                "chart labels overlap",
+                &[],
+                &SeriesObstacles::default(),
+            )
+        })
+        .unwrap();
+    assert_eq!(
+        out_direct_explicit.scene.clip_state,
+        ChartClipState::Clipped
+    );
+}
+
+#[test]
+fn c07_scenario_8_show_values_z_order_surface_contrast_and_ref_line_gap_breaking() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(520.0), pt(300.0)).unwrap();
+
+    // Combo chart containing all 6 overlay mark kinds.
+    let band_color = rgb(100, 149, 237);
+    let ref_color = rgb(190, 24, 93);
+    let pm_color = rgb(14, 116, 144);
+    let lo_color = rgb(220, 38, 38);
+
+    let mut sec = secondary_overlay(
+        vec![Some(0.25), Some(0.30), Some(0.35), Some(0.32)],
+        Some("Margin (%)"),
+        Some("{:.0%}"),
+        Some((0.0, 0.5)),
+    );
+    sec.label = Some("Margin".to_owned());
+    sec.color = Some(lo_color);
+    sec.show_values = true;
+
+    let tb = TimelineBarsInput {
+        categories: ["FY22", "FY23", "FY24", "FY25"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        values: vec![40.0, 55.0, 60.0, 50.0],
+        forecast_start: None,
+        actual_color: Some(rgb(30, 58, 138)),
+        forecast_color: None,
+        actual_label: Some("Revenue".to_owned()),
+        forecast_label: None,
+        axis_label: Some("Revenue ($M)".to_owned()),
+        value_fmt: Some(ValueFormatSpec::parse("${:.0f}M").unwrap()),
+        y_lim: Some((0.0, 120.0)),
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::Top),
+        legend_ncol: None,
+        marks: vec![
+            ChartMark::Band(BandMark {
+                span: BandSpan::Value {
+                    start: 20.0,
+                    end: 45.0,
+                },
+                label: Some("Target Band".to_owned()),
+                label_placement: None,
+                color: Some(band_color),
+                opacity: Some(0.15),
+                edge_style: None,
+            }),
+            ChartMark::LineOverlay(sec),
+            ChartMark::ReferenceLine(ReferenceLineMark {
+                value: 80.0,
+                label: Some("Goal".to_owned()),
+                label_placement: None,
+                color: Some(ref_color),
+                line_style: Some(StrokeStyle::Dashed),
+            }),
+            ChartMark::PointMarker(PointMarkerMark {
+                category_index: 0,
+                value: 95.0,
+                shape: Some(ChartMarkerShape::Diamond),
+                label: Some("Milestone".to_owned()),
+                label_placement: None,
+                color: Some(pm_color),
+            }),
+            ChartMark::GrowthArrow(GrowthArrowMark {
+                start_index: 0,
+                end_index: 3,
+                start_value: 40.0,
+                end_value: 50.0,
+                label: "+25%".to_owned(),
+                color: None,
+            }),
+            ChartMark::Callout(CalloutMark {
+                category_index: 3,
+                value: 105.0,
+                text: "Note".to_owned(),
+                color: None,
+            }),
+        ],
+    };
+    let out = render_timeline_bars(&tb, vp, &theme, &shaper).unwrap();
+    assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
+    let children = clipped_children(&out.scene.primitives);
+
+    let band_idx = children
+        .iter()
+        .position(|p| matches!(p, ChartPrimitive::Rect { fill: Some(c), .. } if c.r == band_color.r && c.g == band_color.g && c.b == band_color.b))
+        .expect("expected band rect");
+    let last_bar_idx = children
+        .iter()
+        .rposition(|p| matches!(p, ChartPrimitive::Rect { fill: Some(c), stroke: None, .. } if *c == rgb(30, 58, 138)))
+        .expect("expected bar rects");
+    let lo_path_idx = children
+        .iter()
+        .position(
+            |p| matches!(p, ChartPrimitive::Path { stroke: Some(s), .. } if s.color == lo_color),
+        )
+        .expect("expected lineOverlay polyline");
+    let last_lo_marker_idx = children
+        .iter()
+        .rposition(|p| matches!(p, ChartPrimitive::Circle { fill: Some(c), .. } if *c == lo_color))
+        .expect("expected lineOverlay markers");
+    let first_ref_line_idx = children
+        .iter()
+        .position(|p| matches!(p, ChartPrimitive::Line { stroke, .. } if stroke.color == ref_color))
+        .expect("expected referenceLine segment");
+    let pm_idx = children
+        .iter()
+        .position(|p| matches!(p, ChartPrimitive::Polygon { fill: Some(c), .. } if *c == pm_color))
+        .expect("expected pointMarker diamond");
+
+    assert!(band_idx < last_bar_idx, "band must precede bars");
+    assert!(
+        last_bar_idx < lo_path_idx,
+        "bars must precede lineOverlay polylines"
+    );
+    assert!(
+        lo_path_idx < last_lo_marker_idx,
+        "lineOverlay polylines must precede lineOverlay markers"
+    );
+    assert!(
+        last_lo_marker_idx < first_ref_line_idx,
+        "lineOverlay markers must precede deferred referenceLine"
+    );
+    assert!(
+        first_ref_line_idx < pm_idx,
+        "deferred referenceLine must precede pointMarker"
+    );
+
+    // Secondary overlay without explicit `valueFmt` does NOT inherit primary `${:.0f}M` format.
+    let mut sec_no_fmt = secondary_overlay(vec![Some(0.25), Some(0.5)], None, None, None);
+    sec_no_fmt.show_values = true;
+    let tb_no_inherit = TimelineBarsInput {
+        categories: vec!["Q1".to_owned(), "Q2".to_owned()],
+        values: vec![10.0, 20.0],
+        forecast_start: None,
+        actual_color: None,
+        forecast_color: None,
+        actual_label: None,
+        forecast_label: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("${:.0f}M").unwrap()),
+        y_lim: None,
+        show_values: false,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: vec![ChartMark::LineOverlay(sec_no_fmt)],
+    };
+    let out_ni = render_timeline_bars(&tb_no_inherit, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_ni
+            .scene
+            .primitives
+            .iter()
+            .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "0.25" && t.tnum))
+    );
+    assert!(
+        !out_ni
+            .scene
+            .primitives
+            .iter()
+            .any(|p| matches!(p, ChartPrimitive::Text(t) if t.weight == 500 && t.content == "$0M"))
+    );
+    assert!(out_ni.scene.primitives.iter().any(
+        |p| matches!(p, ChartPrimitive::Text(t) if t.weight == 500 && t.content == "0.5" && t.tnum)
+    ));
+
+    // Backdrop pill emitted iff series_overlap_score > 0 + surface-aware contrast-gated text color:
+    // Use a custom theme where callout_fill is dark (so a light color passes contrast on backdrop)
+    // and marker_halo_color is white (so the same light color falls back to dark label_color without backdrop).
+    let mut surface_theme = sample_theme();
+    surface_theme.marker_halo_color = rgb(255, 255, 255);
+    surface_theme.callout_fill = rgb(20, 20, 30);
+    surface_theme.label_color = rgb(17, 24, 39);
+    let mid_light = rgb(210, 225, 255);
+    assert_eq!(
+        resolve_legible_label_color(
+            mid_light,
+            surface_theme.marker_halo_color,
+            surface_theme.label_color
+        ),
+        surface_theme.label_color
+    );
+    assert_eq!(
+        resolve_legible_label_color(
+            mid_light,
+            surface_theme.callout_fill,
+            surface_theme.label_color
+        ),
+        mid_light
+    );
+
+    // Bar fills full plot height (100) so point at y=50 sits completely inside the wide bar ->
+    // every 8-slot candidate overlaps the bar rect -> backdrop pill MUST emit and text uses mid_light!
+    let mut occluded = primary_overlay(vec![Some(50.0)]);
+    occluded.color = Some(mid_light);
+    occluded.show_values = true;
+    let tb_occluded = TimelineBarsInput {
+        categories: vec!["Only".to_owned()],
+        values: vec![100.0],
+        forecast_start: None,
+        actual_color: Some(rgb(30, 58, 138)),
+        forecast_color: None,
+        actual_label: None,
+        forecast_label: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        y_lim: Some((0.0, 100.0)),
+        show_values: false,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: vec![ChartMark::LineOverlay(occluded)],
+    };
+    let out_occ = render_timeline_bars(&tb_occluded, vp, &surface_theme, &shaper).unwrap();
+    let has_backdrop = out_occ.scene.primitives.iter().any(|p| {
+        matches!(
+            p,
+            ChartPrimitive::Rect {
+                fill: Some(c),
+                radius,
+                ..
+            } if *c == surface_theme.callout_fill && radius.is_positive()
+        )
+    });
+    assert!(
+        has_backdrop,
+        "expected calloutFill backdrop pill when label overlaps bar rect"
+    );
+    let occ_lbl = out_occ
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "50" && t.weight == 500 && t.tnum => Some(t),
+            _ => None,
+        })
+        .expect("expected occluded lineOverlay value label");
+    assert_eq!(
+        occ_lbl.color, mid_light,
+        "text on dark calloutFill backdrop must contrast-gate against calloutFill"
+    );
+
+    // Clear point at y=85 well above short bar (10) -> NO backdrop pill, N slot chosen, text falls
+    // back to surface_theme.label_color against white marker_halo_color.
+    let mut clear_ov = primary_overlay(vec![Some(85.0)]);
+    clear_ov.color = Some(mid_light);
+    clear_ov.show_values = true;
+    let tb_clear = TimelineBarsInput {
+        categories: vec!["Only".to_owned()],
+        values: vec![10.0],
+        forecast_start: None,
+        actual_color: Some(rgb(30, 58, 138)),
+        forecast_color: None,
+        actual_label: None,
+        forecast_label: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        y_lim: Some((0.0, 100.0)),
+        show_values: false,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: vec![ChartMark::LineOverlay(clear_ov)],
+    };
+    let out_clear = render_timeline_bars(&tb_clear, vp, &surface_theme, &shaper).unwrap();
+    assert!(!out_clear.scene.primitives.iter().any(|p| {
+        matches!(
+            p,
+            ChartPrimitive::Rect {
+                fill: Some(c),
+                radius,
+                ..
+            } if *c == surface_theme.callout_fill && radius.is_positive()
+        )
+    }));
+    let clear_lbl = out_clear
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "85" && t.weight == 500 && t.tnum => Some(t),
+            _ => None,
+        })
+        .expect("expected clear lineOverlay value label");
+    assert_eq!(clear_lbl.anchor, ChartTextAnchor::Middle);
+    assert_eq!(clear_lbl.baseline, ChartTextBaseline::Alphabetic); // N slot preferred first!
+    assert_eq!(clear_lbl.color, surface_theme.label_color);
+
+    // Reference line breaks around lineOverlay value label at its exact vertical band!
+    let clear_lbl_aabb = Aabb::from_rect(measure_chart_text_aabb(
+        &shaper,
+        &theme.font_families,
+        clear_lbl,
+    ));
+    let mid_lbl_y = 0.5 * (clear_lbl_aabb.top + clear_lbl_aabb.bottom);
+    let pb = out_clear.scene.plot_box;
+    let ref_val_through_lbl =
+        100.0 * (f64::from(pb.bottom().unwrap().get()) - mid_lbl_y) / f64::from(pb.height().get());
+    let mut tb_break = tb_clear;
+    tb_break
+        .marks
+        .push(ChartMark::ReferenceLine(ReferenceLineMark {
+            value: ref_val_through_lbl,
+            label: None,
+            label_placement: None,
+            color: Some(ref_color),
+            line_style: Some(StrokeStyle::Solid),
+        }));
+    let out_break = render_timeline_bars(&tb_break, vp, &surface_theme, &shaper).unwrap();
+    let ref_segs: Vec<_> = clipped_children(&out_break.scene.primitives)
+        .iter()
+        .filter(|p| matches!(p, ChartPrimitive::Line { stroke, .. } if stroke.color == ref_color))
+        .collect();
+    assert_eq!(
+        ref_segs.len(),
+        2,
+        "referenceLine passing through lineOverlay value label must split into 2 segments"
+    );
+
+    // When marker is None, label offset uses 0.5 * line_stroke_w + mark_label_gap_pt (smaller than Circle marker offset).
+    let mut unmarked = primary_overlay(vec![Some(85.0)]);
+    unmarked.marker = SeriesMarker::None;
+    unmarked.show_values = true;
+    let mut tb_unmarked = TimelineBarsInput {
+        categories: vec!["Only".to_owned()],
+        values: vec![10.0],
+        forecast_start: None,
+        actual_color: None,
+        forecast_color: None,
+        actual_label: None,
+        forecast_label: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        y_lim: Some((0.0, 100.0)),
+        show_values: false,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: vec![ChartMark::LineOverlay(unmarked)],
+    };
+    let out_unmarked = render_timeline_bars(&tb_unmarked, vp, &theme, &shaper).unwrap();
+    let unmarked_y = out_unmarked
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "85" && t.weight == 500 => {
+                Some(t.position.y.get())
+            }
+            _ => None,
+        })
+        .unwrap();
+    tb_unmarked.marks = vec![ChartMark::LineOverlay(LineOverlayMark {
+        marker: SeriesMarker::Circle,
+        show_values: true,
+        ..primary_overlay(vec![Some(85.0)])
+    })];
+    let out_marked = render_timeline_bars(&tb_unmarked, vp, &theme, &shaper).unwrap();
+    let marked_y = out_marked
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "85" && t.weight == 500 => {
+                Some(t.position.y.get())
+            }
+            _ => None,
+        })
+        .unwrap();
+    // N slot sits at ay - offset, so unmarked label y is closer to anchor (larger y) by (3.0 + 0.375) - 0.875 = 2.5pt.
+    assert!(
+        ((unmarked_y - marked_y) - 2.5).abs() < 1e-3,
+        "expected 2.5pt offset delta between marked and unmarked N label, got {}",
+        unmarked_y - marked_y
+    );
+
+    // Boundary point at y_max (100.0) flips inward to S slot (Hanging) to stay inside plot_box.
+    let mut top_pt = primary_overlay(vec![Some(100.0)]);
+    top_pt.show_values = true;
+    let tb_top = TimelineBarsInput {
+        categories: vec!["Only".to_owned()],
+        values: vec![10.0],
+        forecast_start: None,
+        actual_color: None,
+        forecast_color: None,
+        actual_label: None,
+        forecast_label: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        y_lim: Some((0.0, 100.0)),
+        show_values: false,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: vec![ChartMark::LineOverlay(top_pt)],
+    };
+    let out_top = render_timeline_bars(&tb_top, vp, &theme, &shaper).unwrap();
+    let top_lbl = out_top
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "100" && t.weight == 500 && t.tnum => Some(t),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(top_lbl.anchor, ChartTextAnchor::Middle);
+    assert_eq!(top_lbl.baseline, ChartTextBaseline::Hanging);
+
+    // Colocated downstream marks (referenceLine, band, pointMarker, growthArrow, callout)
+    // avoid placed lineOverlay showValues labels cleanly with zero CHART_LABEL_COLLISION.
+    let mut coloc_lo = primary_overlay(vec![Some(60.0), Some(60.0), Some(60.0), Some(60.0)]);
+    coloc_lo.color = Some(lo_color);
+    coloc_lo.show_values = true;
+    let tb_coloc = TimelineBarsInput {
+        categories: ["Q1", "Q2", "Q3", "Q4"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        values: vec![5.0, 5.0, 5.0, 5.0],
+        forecast_start: None,
+        actual_color: Some(rgb(30, 58, 138)),
+        forecast_color: None,
+        actual_label: None,
+        forecast_label: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        y_lim: Some((0.0, 100.0)),
+        show_values: false,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: vec![
+            ChartMark::LineOverlay(coloc_lo),
+            ChartMark::ReferenceLine(ReferenceLineMark {
+                value: 60.0,
+                label: Some("Ref".to_owned()),
+                label_placement: None,
+                color: Some(ref_color),
+                line_style: Some(StrokeStyle::Dashed),
+            }),
+            ChartMark::Band(BandMark {
+                span: BandSpan::Value {
+                    start: 56.0,
+                    end: 72.0,
+                },
+                label: Some("Band".to_owned()),
+                label_placement: None,
+                color: Some(band_color),
+                opacity: Some(0.15),
+                edge_style: None,
+            }),
+            ChartMark::PointMarker(PointMarkerMark {
+                category_index: 1,
+                value: 60.0,
+                shape: Some(ChartMarkerShape::Diamond),
+                label: Some("PM".to_owned()),
+                label_placement: None,
+                color: Some(pm_color),
+            }),
+            ChartMark::GrowthArrow(GrowthArrowMark {
+                start_index: 0,
+                end_index: 2,
+                start_value: 60.0,
+                end_value: 60.0,
+                label: "+0%".to_owned(),
+                color: None,
+            }),
+            ChartMark::Callout(CalloutMark {
+                category_index: 2,
+                value: 60.0,
+                text: "Note".to_owned(),
+                color: None,
+            }),
+        ],
+    };
+    let out_coloc = render_timeline_bars(&tb_coloc, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_coloc.diagnostics.is_empty(),
+        "expected colocated downstream marks to avoid lineOverlay showValues labels: {:?}",
+        out_coloc.diagnostics
+    );
+    let lo_label_boxes: Vec<Aabb> = out_coloc
+        .scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "60" && t.weight == 500 && t.tnum => Some(
+                Aabb::from_rect(measure_chart_text_aabb(&shaper, &theme.font_families, t)),
+            ),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lo_label_boxes.len(), 4);
+    for downstream_text in ["Ref", "Band", "PM", "+0%", "Note"] {
+        let lbl = out_coloc
+            .scene
+            .primitives
+            .iter()
+            .find_map(|p| match p {
+                ChartPrimitive::Text(t) if t.content == downstream_text => Some(t),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("expected downstream mark label `{downstream_text}`"));
+        let lbl_box = Aabb::from_rect(measure_chart_text_aabb(&shaper, &theme.font_families, lbl));
+        for (idx, lo_box) in lo_label_boxes.iter().enumerate() {
+            assert!(
+                !lbl_box.overlaps(*lo_box),
+                "downstream `{downstream_text}` label overlapped lineOverlay label {idx}: {lbl_box:?} vs {lo_box:?}"
+            );
+        }
+    }
+    // Colocated pointMarker at (Q2, 60) must vacate its default N slot (occupied by lineOverlay's "60").
+    let pm_lbl = out_coloc
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "PM" => Some(t),
+            _ => None,
+        })
+        .expect("expected PM label");
+    assert_ne!(pm_lbl.baseline, ChartTextBaseline::Alphabetic);
+}
+
+#[test]
+fn c07_scenario_8_active_obstacles_merges_line_overlay_segments_and_marker_rects() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(420.0), pt(240.0)).unwrap();
+
+    // Direct frame with EMPTY primary SeriesObstacles (zero bar rects).
+    let frame = CartesianFrameSpec {
+        orientation: ChartOrientation::Vertical,
+        categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
+        domain_values: vec![0.0, 100.0],
+        extra_domain_values: Vec::new(),
+        domain_mode: ValueDomainMode::ZeroAnchored,
+        explicit_lim: Some((0.0, 100.0)),
+        band_padding: 0.34,
+        axis_label: None,
+        value_fmt: None,
+        secondary_axis: None,
+        forecast_start: None,
+        forecast_tick_color: None,
+        legend_entries: Vec::new(),
+        legend_loc: None,
+        legend_ncol: None,
+        top_pad: Pt::ZERO,
+        bottom_pad: Pt::ZERO,
+        right_pad: Pt::ZERO,
+        left_pad: Pt::ZERO,
+    };
+    let pm_mark = |label: &str| {
+        ChartMark::PointMarker(PointMarkerMark {
+            category_index: 1,
+            value: 50.0,
+            shape: Some(ChartMarkerShape::Diamond),
+            label: Some(label.to_owned()),
+            label_placement: None,
+            color: Some(rgb(14, 116, 144)),
+        })
+    };
+
+    // Baseline without any lineOverlay: downstream pointMarker picks preferred N slot (Alphabetic).
+    let base_marks = [pm_mark("Probe")];
+    let base_out = render_cartesian_frame_with(&frame, vp, &theme, &shaper, |ctx| {
+        finalize_overlay_marks_and_collisions(
+            ctx,
+            &base_marks,
+            AxisLimitKind::Explicit,
+            "chart labels overlap",
+            &[],
+            &SeriesObstacles::default(),
+        )
+    })
+    .unwrap();
+    let base_lbl = base_out
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "Probe" => Some(t),
+            _ => None,
+        })
+        .expect("expected baseline Probe label");
+    assert_eq!(base_lbl.anchor, ChartTextAnchor::Middle);
+    assert_eq!(base_lbl.baseline, ChartTextBaseline::Alphabetic);
+    let base_aabb = Aabb::from_rect(measure_chart_text_aabb(
+        &shaper,
+        &theme.font_families,
+        base_lbl,
+    ));
+    let n_slot_mid_y = 0.5 * (base_aabb.top + base_aabb.bottom);
+    let pb = base_out.scene.plot_box;
+    let n_slot_val = 100.0 * (f64::from(pb.bottom().unwrap().get()) - n_slot_mid_y)
+        / f64::from(pb.height().get());
+
+    // Case A (segments.extend): unmarked horizontal lineOverlay (marker: None => 0 marker rects)
+    // runs straight through the preferred N slot -> downstream label shifts off N to E (Start/CapCenter).
+    let mut seg_only_overlay =
+        primary_overlay(vec![Some(n_slot_val), Some(n_slot_val), Some(n_slot_val)]);
+    seg_only_overlay.marker = SeriesMarker::None;
+    let seg_marks = [ChartMark::LineOverlay(seg_only_overlay), pm_mark("HitSeg")];
+    let seg_out = render_cartesian_frame_with(&frame, vp, &theme, &shaper, |ctx| {
+        finalize_overlay_marks_and_collisions(
+            ctx,
+            &seg_marks,
+            AxisLimitKind::Explicit,
+            "chart labels overlap",
+            &[],
+            &SeriesObstacles::default(),
+        )
+    })
+    .unwrap();
+    assert!(seg_out.diagnostics.is_empty(), "{:?}", seg_out.diagnostics);
+    let seg_lbl = seg_out
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "HitSeg" => Some(t),
+            _ => None,
+        })
+        .expect("expected HitSeg label");
+    assert_eq!(
+        (seg_lbl.anchor, seg_lbl.baseline),
+        (ChartTextAnchor::Start, ChartTextBaseline::CapCenter),
+        "downstream label must avoid merged lineOverlay polyline segment by shifting from N to E"
+    );
+    assert!(seg_lbl.position.x.get() > base_lbl.position.x.get());
+    assert!(seg_lbl.position.y.get() > base_lbl.position.y.get());
+
+    // Case B (rects.extend): isolated single-point lineOverlay (0 polyline segments, 1 Square marker rect)
+    // sits directly inside the preferred N slot -> downstream label shifts off N to E (Start/CapCenter).
+    let mut rect_only_overlay = primary_overlay(vec![None, Some(n_slot_val), None]);
+    rect_only_overlay.marker = SeriesMarker::Square;
+    let rect_marks = [ChartMark::LineOverlay(rect_only_overlay), pm_mark("HitMkr")];
+    let rect_out = render_cartesian_frame_with(&frame, vp, &theme, &shaper, |ctx| {
+        finalize_overlay_marks_and_collisions(
+            ctx,
+            &rect_marks,
+            AxisLimitKind::Explicit,
+            "chart labels overlap",
+            &[],
+            &SeriesObstacles::default(),
+        )
+    })
+    .unwrap();
+    assert!(
+        rect_out.diagnostics.is_empty(),
+        "{:?}",
+        rect_out.diagnostics
+    );
+    assert!(
+        !clipped_children(&rect_out.scene.primitives)
+            .iter()
+            .any(|p| matches!(p, ChartPrimitive::Path { .. })),
+        "isolated point must emit zero polyline Path segments"
+    );
+    let rect_lbl = rect_out
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "HitMkr" => Some(t),
+            _ => None,
+        })
+        .expect("expected HitMkr label");
+    assert_eq!(
+        (rect_lbl.anchor, rect_lbl.baseline),
+        (ChartTextAnchor::Start, ChartTextBaseline::CapCenter),
+        "downstream label must avoid merged lineOverlay marker rect by shifting from N to E"
+    );
+    assert!(rect_lbl.position.x.get() > base_lbl.position.x.get());
+    assert!(rect_lbl.position.y.get() > base_lbl.position.y.get());
+}
+
+#[test]
+fn c07_scenario_9c_crowded_line_overlay_value_labels_emit_chart_label_collision() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(180.0), pt(120.0)).unwrap();
+
+    // Stack 4 identical primary overlays with long formatted showValues labels at the exact same point.
+    let mut marks = Vec::new();
+    for _ in 0..4 {
+        let mut lo = primary_overlay(vec![Some(50.0), Some(50.0), Some(50.0)]);
+        lo.show_values = true;
+        marks.push(ChartMark::LineOverlay(lo));
+    }
+    let tb = TimelineBarsInput {
+        categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
+        values: vec![10.0, 10.0, 10.0],
+        forecast_start: None,
+        actual_color: None,
+        forecast_color: None,
+        actual_label: None,
+        forecast_label: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("${:,.2f}M").unwrap()),
+        y_lim: Some((0.0, 100.0)),
+        show_values: false,
+        legend_loc: None,
+        legend_ncol: None,
+        marks,
+    };
+    let out = render_timeline_bars(&tb, vp, &theme, &shaper).unwrap();
+    let coll = out
+        .diagnostics
+        .iter()
+        .find(|d| d.code == DiagnosticCode::ChartLabelCollision)
+        .expect("expected CHART_LABEL_COLLISION on crowded lineOverlay value labels");
+    assert_eq!(coll.severity, Severity::Error);
+}
+
+#[test]
+fn c07_scenario_10_noop_parity_without_line_overlay() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(420.0), pt(240.0)).unwrap();
+
+    let tb = TimelineBarsInput {
+        categories: ["FY22", "FY23", "FY24E"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        values: vec![100.0, 130.0, 165.0],
+        forecast_start: Some(2),
+        actual_color: None,
+        forecast_color: None,
+        actual_label: None,
+        forecast_label: None,
+        axis_label: Some("Revenue ($M)".to_owned()),
+        value_fmt: Some(ValueFormatSpec::parse("${:.0f}M").unwrap()),
+        y_lim: None,
+        show_values: true,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+    let a = render_timeline_bars(&tb, vp, &theme, &shaper).unwrap();
+    let b = render_timeline_bars(&tb, vp, &theme, &shaper).unwrap();
+    assert_eq!(a.scene, b.scene);
+    assert_eq!(a.diagnostics, b.diagnostics);
+    // Right margin without secondary axis equals exact `pad_outer` (6.0pt regular).
+    let right_margin = 420.0 - f64::from(a.scene.plot_box.right().unwrap().get());
+    assert!((right_margin - 6.0).abs() < 1e-4);
+}

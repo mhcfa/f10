@@ -217,6 +217,7 @@ fn scenario_4_vertical_and_horizontal_plot_box_tnum_forecast_cliprect_legends_an
         band_padding: 0.2,
         axis_label: Some("Share (%)".to_owned()),
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}%").unwrap()),
+        secondary_axis: None,
         forecast_start: Some(2),
         forecast_tick_color: None,
         legend_entries: vec![
@@ -732,6 +733,7 @@ fn regression_horizontal_left_tick_overhang_keeps_all_x_ticks_on_canvas() {
         band_padding: 0.2,
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("${:,.2f}M").unwrap()),
+        secondary_axis: None,
         forecast_start: None,
         forecast_tick_color: None,
         legend_entries: Vec::new(),
@@ -893,6 +895,7 @@ fn c03_scenario_1_left_pad_and_horizontal_margin_right_max() {
         band_padding: 0.34,
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("${:,.2f}M").unwrap()),
+        secondary_axis: None,
         forecast_start: None,
         forecast_tick_color: None,
         legend_entries: Vec::new(),
@@ -1591,5 +1594,340 @@ fn polish_scenario_2_bottom_pad_validation_and_horizontal_offset() {
     assert!(
         (axis_gap_1 - axis_gap_0 - pad).abs() < 1e-3,
         "expected X axis label offset by +{pad}pt (got {axis_gap_0} -> {axis_gap_1})"
+    );
+}
+
+#[test]
+fn c07_scenarios_4_5_and_9_secondary_right_axis_geometry_tinting_guard_and_diagnostics() {
+    use crate::charts::marks::{
+        AxisLimitKind, SeriesObstacles, finalize_overlay_marks_and_collisions,
+    };
+    use crate::charts::theme::resolve_legible_label_color;
+    use crate::charts::{ChartTextAnchor, ChartTextBaseline, SecondaryValueAxisSpec};
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(420.0), pt(240.0)).unwrap();
+
+    // Scenario 4a: Secondary right-axis geometry, spineless styling, zero secondary gridlines,
+    // and contrast-gated tinting (high-contrast vs low-contrast < 3.0 custom colors).
+    let base = base_vertical_spec();
+    let solved_base = solve_plot_box(&base, vp, &theme, &shaper).unwrap();
+    assert_eq!(solved_base.secondary_domain, None);
+    assert_eq!(solved_base.secondary_formatted_ticks, None);
+    let out_base = render_cartesian_frame(&base, vp, &theme, &shaper).unwrap();
+    let base_line_count = out_base
+        .scene
+        .primitives
+        .iter()
+        .filter(|p| matches!(p, ChartPrimitive::Line { .. }))
+        .count();
+
+    let high_contrast = rgb(180, 30, 30);
+    let low_contrast = rgb(235, 235, 235);
+    assert_eq!(
+        resolve_legible_label_color(high_contrast, theme.marker_halo_color, theme.label_color),
+        high_contrast
+    );
+    assert_eq!(
+        resolve_legible_label_color(low_contrast, theme.marker_halo_color, theme.label_color),
+        theme.label_color
+    );
+
+    for color in [high_contrast, low_contrast] {
+        let mut spec = base.clone();
+        spec.secondary_axis = Some(SecondaryValueAxisSpec {
+            domain_values: vec![-0.1, 0.35],
+            domain_mode: ValueDomainMode::AutoFit,
+            explicit_lim: None,
+            axis_label: Some("EBITDA Margin (%)".to_owned()),
+            value_fmt: Some(ValueFormatSpec::parse("{:.0%}").unwrap()),
+            color,
+        });
+        let solved = solve_plot_box(&spec, vp, &theme, &shaper).unwrap();
+        let sec_domain = solved
+            .secondary_domain
+            .as_ref()
+            .expect("expected secondary_domain");
+        let sec_ticks = solved
+            .secondary_formatted_ticks
+            .as_ref()
+            .expect("expected secondary_formatted_ticks");
+        assert_eq!(sec_domain.ticks.len(), sec_ticks.len());
+        assert!(sec_domain.ticks.len() >= 2);
+
+        let families = ["Instrument Sans"];
+        let tick_style = TextMeasureStyle {
+            families: &families,
+            size: solved.resolved_viewport.typography.tick_size,
+            weight: 400,
+            italic: false,
+            letter_spacing: Pt::ZERO,
+            tnum: true,
+        };
+        let max_sec_tick_w = sec_ticks
+            .iter()
+            .map(|t| f64::from(shaper.measure_text(t, &tick_style).width.get()))
+            .fold(0.0_f64, f64::max);
+        let expected_right = 6.0 + 0.0 + 6.0 + max_sec_tick_w;
+        let actual_right = 420.0 - f64::from(solved.plot_box.right().unwrap().get());
+        assert!(
+            (actual_right - expected_right).abs() < 1e-3,
+            "margin_right mismatch: got {actual_right}, expected {expected_right}"
+        );
+
+        let out = render_cartesian_frame(&spec, vp, &theme, &shaper).unwrap();
+        assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
+
+        // Zero extra Line primitives: no secondary gridlines, no secondary elevated zero line,
+        // and no right vertical spine.
+        let line_count = out
+            .scene
+            .primitives
+            .iter()
+            .filter(|p| matches!(p, ChartPrimitive::Line { .. }))
+            .count();
+        assert_eq!(line_count, base_line_count);
+
+        let expected_color =
+            resolve_legible_label_color(color, theme.marker_halo_color, theme.label_color);
+        let expected_tick_x = f64::from(out.scene.plot_box.right().unwrap().get()) + 6.0;
+        let right_ticks: Vec<_> = out
+            .scene
+            .primitives
+            .iter()
+            .filter_map(|p| match p {
+                ChartPrimitive::Text(t)
+                    if t.anchor == ChartTextAnchor::Start
+                        && t.baseline == ChartTextBaseline::CapCenter
+                        && t.tnum
+                        && t.weight == 400 =>
+                {
+                    Some(t)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(right_ticks.len(), sec_ticks.len());
+        for (tick_prim, expected_txt) in right_ticks.iter().zip(sec_ticks.iter()) {
+            assert_eq!(&tick_prim.content, expected_txt);
+            assert_eq!(tick_prim.color, expected_color);
+            assert!((f64::from(tick_prim.position.x.get()) - expected_tick_x).abs() < 1e-3);
+        }
+
+        // Non-zero right_pad increases margin_right by +12.0pt and offsets secondary right ticks
+        // by +12.0pt from plot_box.right() (px + pw + right_pad + tick_gap).
+        let mut padded_spec = spec.clone();
+        padded_spec.right_pad = pt(12.0);
+        let padded_solved = solve_plot_box(&padded_spec, vp, &theme, &shaper).unwrap();
+        let padded_right = 420.0 - f64::from(padded_solved.plot_box.right().unwrap().get());
+        assert!(
+            ((padded_right - actual_right) - 12.0).abs() < 1e-3,
+            "margin_right must grow by +12.0pt with right_pad: base={actual_right}, padded={padded_right}"
+        );
+        let padded_out = render_cartesian_frame(&padded_spec, vp, &theme, &shaper).unwrap();
+        assert!(
+            padded_out.diagnostics.is_empty(),
+            "{:?}",
+            padded_out.diagnostics
+        );
+        let padded_plot_right = f64::from(padded_out.scene.plot_box.right().unwrap().get());
+        let expected_padded_tick_x = padded_plot_right + 12.0 + 6.0;
+        let padded_right_ticks: Vec<_> = padded_out
+            .scene
+            .primitives
+            .iter()
+            .filter_map(|p| match p {
+                ChartPrimitive::Text(t)
+                    if t.anchor == ChartTextAnchor::Start
+                        && t.baseline == ChartTextBaseline::CapCenter
+                        && t.tnum
+                        && t.weight == 400 =>
+                {
+                    Some(t)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(padded_right_ticks.len(), sec_ticks.len());
+        for tick_prim in padded_right_ticks {
+            let tick_x = f64::from(tick_prim.position.x.get());
+            assert!(
+                (tick_x - expected_padded_tick_x).abs() < 1e-3,
+                "secondary right tick x must sit at plot_box.right() + right_pad + tick_gap: got {tick_x}, expected {expected_padded_tick_x}"
+            );
+            assert!(
+                ((tick_x - padded_plot_right) - (6.0 + 12.0)).abs() < 1e-3,
+                "secondary right tick offset from plot_box.right() must shift by +12.0pt"
+            );
+        }
+
+        let primary_lbl = out
+            .scene
+            .primitives
+            .iter()
+            .find_map(|p| match p {
+                ChartPrimitive::Text(t) if t.content == "Revenue ($M)" => Some(t),
+                _ => None,
+            })
+            .expect("expected primary axis label");
+        let sec_lbl = out
+            .scene
+            .primitives
+            .iter()
+            .find_map(|p| match p {
+                ChartPrimitive::Text(t) if t.content == "EBITDA Margin (%)" => Some(t),
+                _ => None,
+            })
+            .expect("expected secondary axis label");
+        assert_eq!(sec_lbl.anchor, ChartTextAnchor::End);
+        assert_eq!(sec_lbl.baseline, ChartTextBaseline::Hanging);
+        assert_eq!(sec_lbl.weight, 500);
+        assert!(!sec_lbl.tnum);
+        assert_eq!(sec_lbl.color, expected_color);
+        assert_eq!(sec_lbl.position.x, out.scene.plot_box.right().unwrap());
+        assert_eq!(sec_lbl.position.y, primary_lbl.position.y);
+    }
+
+    // Scenario 4b: When primary axis_label is None and only secondary axis_label is set,
+    // `axis_label_band` is still reserved identically to having a primary axis_label.
+    let mut no_lbl = base.clone();
+    no_lbl.axis_label = None;
+    let solved_no_lbl = solve_plot_box(&no_lbl, vp, &theme, &shaper).unwrap();
+    let mut sec_only_lbl = no_lbl.clone();
+    sec_only_lbl.secondary_axis = Some(SecondaryValueAxisSpec {
+        domain_values: vec![0.1, 0.3],
+        domain_mode: ValueDomainMode::AutoFit,
+        explicit_lim: None,
+        axis_label: Some("Margin (%)".to_owned()),
+        value_fmt: Some(ValueFormatSpec::parse("{:.0%}").unwrap()),
+        color: high_contrast,
+    });
+    let solved_sec_only = solve_plot_box(&sec_only_lbl, vp, &theme, &shaper).unwrap();
+    assert!(
+        solved_sec_only.plot_box.y() > solved_no_lbl.plot_box.y(),
+        "secondary-only axisLabel must reserve axis_label_band"
+    );
+    assert!(
+        (solved_sec_only.plot_box.y().get() - solved_base.plot_box.y().get()).abs() < 1e-3,
+        "secondary-only axisLabel top must match primary axisLabel top"
+    );
+
+    // Scenario 5 (frame guard): Horizontal orientation rejects `secondary_axis: Some(...)`.
+    let mut bad_horiz = base.clone();
+    bad_horiz.orientation = ChartOrientation::Horizontal;
+    bad_horiz.secondary_axis = sec_only_lbl.secondary_axis.clone();
+    assert!(matches!(
+        solve_plot_box(&bad_horiz, vp, &theme, &shaper),
+        Err(ChartError::InvalidInput {
+            field: "secondary_axis",
+            ..
+        })
+    ));
+
+    // Scenario 9(a): Viewport becomes `CHART_TOO_SMALL` once secondary right-axis ticks reserve
+    // margin, while still emitting `MISSING_GLYPH` for unmapped codepoints in secondary axisLabel,
+    // secondary valueFmt, and legend label.
+    let mut no_sec_narrow = base.clone();
+    no_sec_narrow.axis_label = None;
+    no_sec_narrow.legend_entries = vec![LegendEntry {
+        label: "率".to_owned(),
+        color: high_contrast,
+        swatch: LegendSwatch::Line {
+            style: StrokeStyle::Solid,
+            marker: Some(ChartMarkerShape::Circle),
+        },
+    }];
+    let with_sec_narrow_spec = {
+        let mut s = no_sec_narrow.clone();
+        s.secondary_axis = Some(SecondaryValueAxisSpec {
+            domain_values: vec![100.0, 200.0],
+            domain_mode: ValueDomainMode::AutoFit,
+            explicit_lim: Some((100.0, 200.0)),
+            axis_label: Some("軸".to_owned()),
+            value_fmt: Some(ValueFormatSpec::parse("値{:.0f}").unwrap()),
+            color: high_contrast,
+        });
+        s
+    };
+    let compact_probe_vp = ChartViewport::new(pt(240.0), pt(220.0)).unwrap();
+    let probe_without = solve_plot_box(&no_sec_narrow, compact_probe_vp, &theme, &shaper).unwrap();
+    let probe_with =
+        solve_plot_box(&with_sec_narrow_spec, compact_probe_vp, &theme, &shaper).unwrap();
+    assert!(probe_without.resolved_viewport.is_compact);
+    let sec_margin_added = probe_without.raw_plot_width - probe_with.raw_plot_width;
+    assert!(sec_margin_added > 10.0);
+    let tight_w = 240.0 - probe_without.raw_plot_width
+        + f64::from(theme.min_plot_size.width.get())
+        + 0.5 * sec_margin_added;
+    let tight_vp = ChartViewport::new(pt(tight_w as f32), pt(220.0)).unwrap();
+    assert!(
+        !solve_plot_box(&no_sec_narrow, tight_vp, &theme, &shaper)
+            .unwrap()
+            .too_small
+    );
+    let out_small =
+        render_cartesian_frame(&with_sec_narrow_spec, tight_vp, &theme, &shaper).unwrap();
+    assert!(
+        out_small
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::ChartTooSmall),
+        "expected CHART_TOO_SMALL, got {:?}",
+        out_small.diagnostics
+    );
+    let mg = out_small
+        .diagnostics
+        .iter()
+        .find(|d| d.code == DiagnosticCode::MissingGlyph)
+        .expect("expected MISSING_GLYPH under CHART_TOO_SMALL");
+    for codepoint in ["U+5024", "U+8EF8", "U+7387"] {
+        assert!(
+            mg.message.contains(codepoint),
+            "expected {codepoint} in MISSING_GLYPH message: {}",
+            mg.message
+        );
+    }
+
+    // Scenario 9(b): Primary and secondary axis labels overlap on a narrow readable viewport ->
+    // `CHART_LABEL_COLLISION` mentioning "primary and secondary axis labels overlap".
+    let mut overlap_spec = base.clone();
+    overlap_spec.legend_entries.clear();
+    overlap_spec.axis_label = Some("Total Consolidated Revenue ($ Millions)".to_owned());
+    overlap_spec.secondary_axis = Some(SecondaryValueAxisSpec {
+        domain_values: vec![0.1, 0.4],
+        domain_mode: ValueDomainMode::AutoFit,
+        explicit_lim: Some((0.0, 0.5)),
+        axis_label: Some("Adjusted EBITDA Operating Margin (%)".to_owned()),
+        value_fmt: Some(ValueFormatSpec::parse("{:.0%}").unwrap()),
+        color: high_contrast,
+    });
+    let narrow_readable = ChartViewport::new(pt(210.0), pt(200.0)).unwrap();
+    let out_overlap =
+        render_cartesian_frame_with(&overlap_spec, narrow_readable, &theme, &shaper, |ctx| {
+            assert!(ctx.primary_axis_label_box.is_some());
+            assert!(ctx.secondary_axis_label_box.is_some());
+            finalize_overlay_marks_and_collisions(
+                ctx,
+                &[],
+                AxisLimitKind::Auto,
+                "chart labels overlap",
+                &[],
+                &SeriesObstacles::default(),
+            )
+        })
+        .unwrap();
+    let coll = out_overlap
+        .diagnostics
+        .iter()
+        .find(|d| d.code == DiagnosticCode::ChartLabelCollision)
+        .expect("expected CHART_LABEL_COLLISION for overlapping primary/secondary axis labels");
+    assert_eq!(coll.severity, Severity::Error);
+    assert!(
+        coll.message
+            .contains("primary and secondary axis labels overlap"),
+        "unexpected message: {}",
+        coll.message
     );
 }

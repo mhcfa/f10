@@ -2,19 +2,176 @@
 
 use crate::charts::cartesian::CartesianPlotContext;
 use crate::charts::marks::{Aabb, AxisLimitKind, Segment2D, SeriesObstacles};
-use crate::charts::scales::normalize_f64_zero;
+use crate::charts::scales::{LinearScale, normalize_f64_zero};
 use crate::charts::scene::{
     ChartClipState, ChartError, ChartMarkerShape, ChartPrimitive, ChartStroke, PathCommand,
     marker_optical_half_extent, marker_primitive, pt_from_f64, pt_non_neg_from_f64,
 };
-use crate::geometry::Point;
-use crate::spec::StrokeStyle;
+use crate::geometry::{Point, Pt};
+use crate::spec::{Rgba, StrokeStyle};
 
 use super::{PreparedSeries, category_center};
 
 const LINE_STROKE_REGULAR_PT: f64 = 1.75;
 const LINE_STROKE_COMPACT_PT: f64 = 1.4;
-const MARKER_HALO_STROKE_PT: f64 = 0.75;
+const LINE_MARKER_RADIUS_REGULAR_PT: f64 = 3.0;
+const LINE_MARKER_RADIUS_COMPACT_PT: f64 = 2.5;
+pub(crate) const MARKER_HALO_STROKE_PT: f64 = 0.75;
+
+pub(crate) const fn line_stroke_width_pt(is_compact: bool) -> f64 {
+    if is_compact {
+        LINE_STROKE_COMPACT_PT
+    } else {
+        LINE_STROKE_REGULAR_PT
+    }
+}
+
+pub(crate) const fn line_marker_radius_pt(is_compact: bool) -> f64 {
+    if is_compact {
+        LINE_MARKER_RADIUS_COMPACT_PT
+    } else {
+        LINE_MARKER_RADIUS_REGULAR_PT
+    }
+}
+
+/// Borrowed view over a sparse vertical line series shared by `multiScenarioLines` and
+/// `lineOverlay`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SparseLineSeriesView<'a> {
+    pub values: &'a [Option<f64>],
+    pub color: Rgba,
+    pub line_style: StrokeStyle,
+    pub marker: Option<ChartMarkerShape>,
+}
+
+/// Emits one sparse vertical polyline clipped in overflow-safe `f64` against `value_scale`'s
+/// domain, recording drawn segments into `obstacles` and returning `ChartClipState::Clipped` iff
+/// `limit_kind == AxisLimitKind::Explicit` and any non-null point lies outside `[d_min, d_max]`.
+pub(crate) fn emit_sparse_polyline(
+    ctx: &mut CartesianPlotContext<'_>,
+    series: SparseLineSeriesView<'_>,
+    value_scale: &LinearScale,
+    limit_kind: AxisLimitKind,
+    line_width_pt: Pt,
+    obstacles: &mut SeriesObstacles,
+) -> Result<ChartClipState, ChartError> {
+    let (d_min, d_max) = value_scale.domain();
+    let stroke = ChartStroke {
+        color: series.color,
+        width: line_width_pt,
+        style: series.line_style,
+    };
+    let mut chain: Vec<Point> = Vec::new();
+    let mut prev_point: Option<(f64, f64)> = None;
+    let mut clip_state = ChartClipState::Unclipped;
+
+    for (idx, opt_val) in series.values.iter().enumerate() {
+        match opt_val {
+            Some(raw_val) => {
+                let val = normalize_f64_zero(*raw_val);
+                if limit_kind == AxisLimitKind::Explicit && (val < d_min || val > d_max) {
+                    clip_state = ChartClipState::Clipped;
+                }
+                let x_f64 = f64::from(category_center(ctx, idx)?.get());
+                if let Some((prev_x, prev_val)) = prev_point {
+                    if let Some(((cx0, cv0), (cx1, cv1))) =
+                        clip_segment_to_value_slab(prev_x, prev_val, x_f64, val, d_min, d_max)
+                    {
+                        let p0 = Point {
+                            x: pt_from_f64("line.x", cx0)?,
+                            y: value_scale.map(cv0)?,
+                        };
+                        let p1 = Point {
+                            x: pt_from_f64("line.x", cx1)?,
+                            y: value_scale.map(cv1)?,
+                        };
+                        if p1 != p0 {
+                            obstacles.segments.push(Segment2D {
+                                x1: f64::from(p0.x.get()),
+                                y1: f64::from(p0.y.get()),
+                                x2: f64::from(p1.x.get()),
+                                y2: f64::from(p1.y.get()),
+                            });
+                        }
+                        if chain.last().copied() == Some(p0) {
+                            if p1 != p0 {
+                                chain.push(p1);
+                            }
+                        } else {
+                            flush_polyline_chain(&mut ctx.clipped_primitives, &mut chain, stroke);
+                            chain.push(p0);
+                            if p1 != p0 {
+                                chain.push(p1);
+                            }
+                        }
+                    } else {
+                        flush_polyline_chain(&mut ctx.clipped_primitives, &mut chain, stroke);
+                    }
+                }
+                prev_point = Some((x_f64, val));
+            }
+            None => {
+                flush_polyline_chain(&mut ctx.clipped_primitives, &mut chain, stroke);
+                prev_point = None;
+            }
+        }
+    }
+    flush_polyline_chain(&mut ctx.clipped_primitives, &mut chain, stroke);
+    Ok(clip_state)
+}
+
+/// Emits optically balanced haloed markers for all in-domain non-null points of `series`,
+/// registering `plot_box`-clamped optical marker `Aabb`s into `obstacles`.
+pub(crate) fn emit_sparse_markers(
+    ctx: &mut CartesianPlotContext<'_>,
+    series: SparseLineSeriesView<'_>,
+    value_scale: &LinearScale,
+    marker_radius_f64: f64,
+    marker_radius_pt: Pt,
+    marker_halo_stroke: ChartStroke,
+    obstacles: &mut SeriesObstacles,
+) -> Result<(), ChartError> {
+    let Some(shape) = series.marker else {
+        return Ok(());
+    };
+    let (d_min, d_max) = value_scale.domain();
+    let plot_left_f64 = f64::from(ctx.plot_box.x().get());
+    let plot_top_f64 = f64::from(ctx.plot_box.y().get());
+    let plot_right_f64 = plot_left_f64 + f64::from(ctx.plot_box.width().get());
+    let plot_bottom_f64 = plot_top_f64 + f64::from(ctx.plot_box.height().get());
+    let obs_r = marker_obstacle_extent(shape, marker_radius_f64);
+
+    for (idx, opt_val) in series.values.iter().enumerate() {
+        let Some(raw_val) = opt_val else {
+            continue;
+        };
+        let val = normalize_f64_zero(*raw_val);
+        if val < d_min || val > d_max {
+            continue;
+        }
+        let cx = category_center(ctx, idx)?;
+        let cy = value_scale.map(val)?;
+        ctx.clipped_primitives.push(marker_primitive(
+            shape,
+            Point { x: cx, y: cy },
+            marker_radius_pt,
+            series.color,
+            Some(marker_halo_stroke),
+        )?);
+        let cx_f64 = f64::from(cx.get());
+        let cy_f64 = f64::from(cy.get());
+        let vis_l = (cx_f64 - obs_r).clamp(plot_left_f64, plot_right_f64);
+        let vis_r = (cx_f64 + obs_r).clamp(plot_left_f64, plot_right_f64);
+        let vis_t = (cy_f64 - obs_r).clamp(plot_top_f64, plot_bottom_f64);
+        let vis_b = (cy_f64 + obs_r).clamp(plot_top_f64, plot_bottom_f64);
+        if vis_r > vis_l && vis_b > vis_t {
+            obstacles
+                .rects
+                .push(Aabb::from_ltrb(vis_l, vis_t, vis_r, vis_b));
+        }
+    }
+    Ok(())
+}
 
 pub(super) fn emit_polylines_and_markers(
     ctx: &mut CartesianPlotContext<'_>,
@@ -22,19 +179,10 @@ pub(super) fn emit_polylines_and_markers(
     limit_kind: AxisLimitKind,
     marker_radius_f64: f64,
 ) -> Result<SeriesObstacles, ChartError> {
-    let (d_min, d_max) = ctx.value_scale.domain();
-    let plot_left_f64 = f64::from(ctx.plot_box.x().get());
-    let plot_top_f64 = f64::from(ctx.plot_box.y().get());
-    let plot_right_f64 = plot_left_f64 + f64::from(ctx.plot_box.width().get());
-    let plot_bottom_f64 = plot_top_f64 + f64::from(ctx.plot_box.height().get());
-
+    let value_scale = ctx.value_scale;
     let line_width_pt = pt_non_neg_from_f64(
         "line.width",
-        if ctx.resolved_viewport.is_compact {
-            LINE_STROKE_COMPACT_PT
-        } else {
-            LINE_STROKE_REGULAR_PT
-        },
+        line_stroke_width_pt(ctx.resolved_viewport.is_compact),
     )?;
     let marker_radius_pt = pt_non_neg_from_f64("marker.radius", marker_radius_f64)?;
     let marker_halo_stroke = ChartStroke {
@@ -47,105 +195,42 @@ pub(super) fn emit_polylines_and_markers(
 
     // 1. Emit sparse polylines with exact f64 vertical slab clipping.
     for s in prepared_series {
-        let stroke = ChartStroke {
+        let view = SparseLineSeriesView {
+            values: &s.values,
             color: s.color,
-            width: line_width_pt,
-            style: s.line_style,
+            line_style: s.line_style,
+            marker: s.marker,
         };
-        let mut chain: Vec<Point> = Vec::new();
-        let mut prev_point: Option<(f64, f64)> = None;
-
-        for (idx, opt_val) in s.values.iter().enumerate() {
-            match opt_val {
-                Some(val) => {
-                    if limit_kind == AxisLimitKind::Explicit && (*val < d_min || *val > d_max) {
-                        ctx.clip_state = ChartClipState::Clipped;
-                    }
-                    let x_f64 = f64::from(category_center(ctx, idx)?.get());
-                    if let Some((prev_x, prev_val)) = prev_point {
-                        if let Some(((cx0, cv0), (cx1, cv1))) =
-                            clip_segment_to_value_slab(prev_x, prev_val, x_f64, *val, d_min, d_max)
-                        {
-                            let p0 = Point {
-                                x: pt_from_f64("line.x", cx0)?,
-                                y: ctx.value_scale.map(cv0)?,
-                            };
-                            let p1 = Point {
-                                x: pt_from_f64("line.x", cx1)?,
-                                y: ctx.value_scale.map(cv1)?,
-                            };
-                            if p1 != p0 {
-                                series_obstacles.segments.push(Segment2D {
-                                    x1: f64::from(p0.x.get()),
-                                    y1: f64::from(p0.y.get()),
-                                    x2: f64::from(p1.x.get()),
-                                    y2: f64::from(p1.y.get()),
-                                });
-                            }
-                            if chain.last().copied() == Some(p0) {
-                                if p1 != p0 {
-                                    chain.push(p1);
-                                }
-                            } else {
-                                flush_polyline_chain(
-                                    &mut ctx.clipped_primitives,
-                                    &mut chain,
-                                    stroke,
-                                );
-                                chain.push(p0);
-                                if p1 != p0 {
-                                    chain.push(p1);
-                                }
-                            }
-                        } else {
-                            flush_polyline_chain(&mut ctx.clipped_primitives, &mut chain, stroke);
-                        }
-                    }
-                    prev_point = Some((x_f64, *val));
-                }
-                None => {
-                    flush_polyline_chain(&mut ctx.clipped_primitives, &mut chain, stroke);
-                    prev_point = None;
-                }
-            }
+        match emit_sparse_polyline(
+            ctx,
+            view,
+            value_scale,
+            limit_kind,
+            line_width_pt,
+            &mut series_obstacles,
+        )? {
+            ChartClipState::Clipped => ctx.clip_state = ChartClipState::Clipped,
+            ChartClipState::Unclipped => {}
         }
-        flush_polyline_chain(&mut ctx.clipped_primitives, &mut chain, stroke);
     }
 
     // 2. Emit typed point markers with theme.marker_halo_color stroke on top of polylines.
     for s in prepared_series {
-        let Some(shape) = s.marker else {
-            continue;
+        let view = SparseLineSeriesView {
+            values: &s.values,
+            color: s.color,
+            line_style: s.line_style,
+            marker: s.marker,
         };
-        for (idx, opt_val) in s.values.iter().enumerate() {
-            let Some(val) = opt_val else {
-                continue;
-            };
-            if *val < d_min || *val > d_max {
-                continue;
-            }
-            let cx = category_center(ctx, idx)?;
-            let cy = ctx.value_scale.map(*val)?;
-            ctx.clipped_primitives.push(marker_primitive(
-                shape,
-                Point { x: cx, y: cy },
-                marker_radius_pt,
-                s.color,
-                Some(marker_halo_stroke),
-            )?);
-            let obs_r = marker_obstacle_extent(shape, marker_radius_f64);
-            let cx_f64 = f64::from(cx.get());
-            let cy_f64 = f64::from(cy.get());
-            let vis_l = (cx_f64 - obs_r).clamp(plot_left_f64, plot_right_f64);
-            let vis_r = (cx_f64 + obs_r).clamp(plot_left_f64, plot_right_f64);
-            let vis_t = (cy_f64 - obs_r).clamp(plot_top_f64, plot_bottom_f64);
-            let vis_b = (cy_f64 + obs_r).clamp(plot_top_f64, plot_bottom_f64);
-            if vis_r > vis_l && vis_b > vis_t {
-                series_obstacles
-                    .rects
-                    .push(Aabb::from_ltrb(vis_l, vis_t, vis_r, vis_b));
-            }
-        }
+        emit_sparse_markers(
+            ctx,
+            view,
+            value_scale,
+            marker_radius_f64,
+            marker_radius_pt,
+            marker_halo_stroke,
+            &mut series_obstacles,
+        )?;
     }
 
     Ok(series_obstacles)
@@ -203,7 +288,7 @@ pub(crate) fn clip_segment_to_value_slab(
     ))
 }
 
-pub(super) fn marker_obstacle_extent(shape: ChartMarkerShape, radius_f64: f64) -> f64 {
+pub(crate) fn marker_obstacle_extent(shape: ChartMarkerShape, radius_f64: f64) -> f64 {
     marker_optical_half_extent(shape, radius_f64) + 0.5 * MARKER_HALO_STROKE_PT
 }
 

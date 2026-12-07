@@ -15,10 +15,10 @@ pub use chart::{
     ChartCompactThresholdsSpec, ChartLegendLoc, ChartMarkSpec, ChartMarkerShape,
     ChartMinPlotSizeSpec, ChartNodeSpec, ChartSpec, ChartThemeSpec, ChartTypographyScaleSpec,
     ChartTypographySpec, EndLabelMode, FootballFieldRangeSpec, FootballFieldSpec, GroupedBarsSpec,
-    GroupedHorizontalBarsSpec, GrowthArrowMarkSpec, HorizontalBarsSpec, LineSeriesSpec,
-    MarkLabelPlacement, MultiScenarioLinesSpec, PointMarkerMarkSpec, ReferenceLineMarkSpec,
-    SeriesMarker, StackedTimelineBarsSpec, TimelineBarsSpec, ValueDomainMode, VarianceBridgeSpec,
-    VarianceBridgeStepSpec,
+    GroupedHorizontalBarsSpec, GrowthArrowMarkSpec, HorizontalBarsSpec, LineOverlayAxisSpec,
+    LineOverlayMarkSpec, LineSeriesSpec, MarkLabelPlacement, MultiScenarioLinesSpec,
+    PointMarkerMarkSpec, ReferenceLineMarkSpec, SeriesMarker, StackedTimelineBarsSpec,
+    TimelineBarsSpec, ValueDomainMode, VarianceBridgeSpec, VarianceBridgeStepSpec,
 };
 pub use color::{ColorSpec, FillSpec, GradientPointSpec, GradientStopSpec, Rgba};
 pub use id::{AssetKey, ColorId, FontRoleId, PageId, TableStyleId, TextStyleId, ThemeId};
@@ -2631,6 +2631,146 @@ mod tests {
                 "startValue": 1.0,
                 "endValue": 2.0,
                 "label": "+1",
+                "unknown": 1
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn c07_scenario_1_line_overlay_mark_serde_roundtrip_and_strict_fields() {
+        use super::{LineOverlayAxisSpec, LineOverlayMarkSpec};
+
+        // Full secondary variant round-trips with canonical camelCase keys.
+        let full_secondary = json!({
+            "type": "lineOverlay",
+            "values": [0.22, null, 0.28, 0.31],
+            "axis": {
+                "type": "secondary",
+                "axisLabel": "EBITDA Margin (%)",
+                "valueFmt": "{:.0%}",
+                "yLim": { "min": 0.0, "max": 0.5 },
+                "domainMode": "zeroAnchored"
+            },
+            "label": "EBITDA Margin",
+            "color": "accent",
+            "lineStyle": "dashed",
+            "marker": "diamond",
+            "showValues": true
+        });
+        let parsed_sec: ChartMarkSpec = serde_json::from_value(full_secondary.clone()).unwrap();
+        assert_eq!(
+            parsed_sec,
+            ChartMarkSpec::LineOverlay(LineOverlayMarkSpec {
+                values: vec![Some(0.22), None, Some(0.28), Some(0.31)],
+                axis: LineOverlayAxisSpec::Secondary {
+                    axis_label: Some("EBITDA Margin (%)".to_owned()),
+                    value_fmt: Some("{:.0%}".to_owned()),
+                    y_lim: Some(AxisLimitsSpec { min: 0.0, max: 0.5 }),
+                    domain_mode: Some(ValueDomainMode::ZeroAnchored),
+                },
+                label: Some("EBITDA Margin".to_owned()),
+                color: Some("accent".to_owned()),
+                line_style: Some(StrokeStyle::Dashed),
+                marker: SeriesMarker::Diamond,
+                show_values: true,
+            })
+        );
+        assert_eq!(serde_json::to_value(&parsed_sec).unwrap(), full_secondary);
+
+        // Minimal primary variant omits default `marker: auto`, `showValues: false`, and None fields.
+        let min_primary: ChartMarkSpec = serde_json::from_value(json!({
+            "type": "lineOverlay",
+            "values": [10.0, null, 30.0],
+            "axis": { "type": "primary" }
+        }))
+        .unwrap();
+        assert_eq!(
+            min_primary,
+            ChartMarkSpec::LineOverlay(LineOverlayMarkSpec {
+                values: vec![Some(10.0), None, Some(30.0)],
+                axis: LineOverlayAxisSpec::Primary {},
+                label: None,
+                color: None,
+                line_style: None,
+                marker: SeriesMarker::Auto,
+                show_values: false,
+            })
+        );
+        let ser_primary = serde_json::to_string(&min_primary).unwrap();
+        assert_eq!(
+            ser_primary,
+            r#"{"type":"lineOverlay","values":[10.0,null,30.0],"axis":{"type":"primary"}}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<ChartMarkSpec>(&ser_primary).unwrap(),
+            min_primary
+        );
+
+        // Minimal secondary variant omits optional fields cleanly.
+        let min_sec: ChartMarkSpec = serde_json::from_value(json!({
+            "type": "lineOverlay",
+            "values": [0.2],
+            "axis": { "type": "secondary" }
+        }))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_string(&min_sec).unwrap(),
+            r#"{"type":"lineOverlay","values":[0.2],"axis":{"type":"secondary"}}"#
+        );
+
+        // Explicit defaults `marker: "auto"` and `showValues: false` omit cleanly on serialize.
+        let explicit_defaults: ChartMarkSpec = serde_json::from_value(json!({
+            "type": "lineOverlay",
+            "values": [1.0],
+            "axis": { "type": "primary" },
+            "marker": "auto",
+            "showValues": false
+        }))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_string(&explicit_defaults).unwrap(),
+            r#"{"type":"lineOverlay","values":[1.0],"axis":{"type":"primary"}}"#
+        );
+
+        // Strict rejections: extra keys on primary/secondary/mark, snake_case fields, missing axis,
+        // forbidden labelPlacement, unknown axis type.
+        for bad in [
+            json!({ "type": "lineOverlay", "values": [1.0] }),
+            json!({ "type": "lineOverlay", "axis": { "type": "primary" } }),
+            json!({ "type": "lineOverlay", "values": [1.0], "axis": "primary" }),
+            json!({ "type": "lineOverlay", "values": [1.0], "axis": { "type": "tertiary" } }),
+            json!({ "type": "lineOverlay", "values": [1.0], "axis": { "type": "primary", "yLim": { "min": 0.0, "max": 1.0 } } }),
+            json!({ "type": "lineOverlay", "values": [1.0], "axis": { "type": "primary", "axisLabel": "X" } }),
+            json!({ "type": "lineOverlay", "values": [1.0], "axis": { "type": "primary", "valueFmt": "{:.0%}" } }),
+            json!({ "type": "lineOverlay", "values": [1.0], "axis": { "type": "primary", "domainMode": "autoFit" } }),
+            json!({ "type": "lineOverlay", "values": [1.0], "axis": { "type": "secondary", "axis_label": "X" } }),
+            json!({ "type": "lineOverlay", "values": [1.0], "axis": { "type": "secondary", "value_fmt": "{:.0%}" } }),
+            json!({ "type": "lineOverlay", "values": [1.0], "axis": { "type": "secondary", "y_lim": { "min": 0.0, "max": 1.0 } } }),
+            json!({ "type": "lineOverlay", "values": [1.0], "axis": { "type": "secondary", "domain_mode": "autoFit" } }),
+            json!({ "type": "lineOverlay", "values": [1.0], "axis": { "type": "secondary", "extra": 1 } }),
+            json!({ "type": "lineOverlay", "values": [1.0], "axis": { "type": "primary" }, "show_values": true }),
+            json!({ "type": "lineOverlay", "values": [1.0], "axis": { "type": "primary" }, "line_style": "dashed" }),
+            json!({ "type": "lineOverlay", "values": [1.0], "axis": { "type": "primary" }, "labelPlacement": "legend" }),
+            json!({ "type": "lineOverlay", "values": [1.0], "axis": { "type": "primary" }, "extra": true }),
+        ] {
+            assert!(
+                serde_json::from_value::<ChartMarkSpec>(bad.clone()).is_err(),
+                "expected ChartMarkSpec::LineOverlay rejection for {bad}"
+            );
+        }
+
+        assert!(
+            serde_json::from_value::<LineOverlayMarkSpec>(json!({
+                "values": [1.0],
+                "axis": { "type": "primary" },
+                "unknown": 1
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<LineOverlayAxisSpec>(json!({
+                "type": "primary",
                 "unknown": 1
             }))
             .is_err()

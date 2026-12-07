@@ -11,6 +11,7 @@ use crate::charts::scene::{
     ChartClipState, ChartError, ChartPrimitive, ChartText, ChartTextAnchor, ChartTextBaseline,
     TextBoxMetrics, chart_text_aabb,
 };
+use crate::charts::theme::resolve_legible_label_color;
 use crate::geometry::{Point, Pt, Rect};
 use crate::spec::Rgba;
 use crate::text::TextMeasureStyle;
@@ -106,9 +107,19 @@ pub(super) struct MarkRenderEnv<'a> {
     pub(super) series_obstacles: &'a SeriesObstacles,
 }
 
+/// Text color policy for scored inline mark labels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum InlineLabelColor {
+    /// Emit `color` directly without surface contrast gating.
+    Fixed(Rgba),
+    /// Contrast-gate `color` against `callout_fill` when backed by a pill, else `marker_halo_color`.
+    SurfaceContrastGated(Rgba),
+}
+
 pub(super) struct InlineLabelRequest<'a> {
     pub(super) text: &'a str,
-    pub(super) color: Rgba,
+    pub(super) color: InlineLabelColor,
+    pub(super) tnum: bool,
     pub(super) backdrop_field: &'static str,
     pub(super) series_obstacles: &'a SeriesObstacles,
 }
@@ -133,7 +144,7 @@ where
         weight: MARK_LABEL_WEIGHT,
         italic: false,
         letter_spacing: Pt::ZERO,
-        tnum: false,
+        tnum: req.tnum,
     };
     let measured = ctx.fonts.measure_text(req.text, &label_style);
     ctx.missing_glyphs
@@ -199,6 +210,17 @@ where
         } else {
             chosen_rect
         };
+        let resolved_color = match req.color {
+            InlineLabelColor::Fixed(color) => color,
+            InlineLabelColor::SurfaceContrastGated(base_color) => {
+                let bg = if needs_backdrop {
+                    ctx.theme.callout_fill
+                } else {
+                    ctx.theme.marker_halo_color
+                };
+                resolve_legible_label_color(base_color, bg, ctx.theme.label_color)
+            }
+        };
         outcome.mark_label_boxes.push(recorded_rect);
         hard_obstacles.push(Aabb::from_rect(recorded_rect));
         ctx.unclipped_primitives
@@ -210,8 +232,8 @@ where
                 size: typo.value_size,
                 weight: MARK_LABEL_WEIGHT,
                 italic: false,
-                tnum: false,
-                color: req.color,
+                tnum: req.tnum,
+                color: resolved_color,
             }));
     }
     Ok(())

@@ -2,8 +2,8 @@
 
 use crate::charts::cartesian::{CartesianPlotContext, ChartOrientation};
 use crate::charts::marks::common::{
-    InlineLabelRequest, MARK_LABEL_EDGE_INSET_PT, MarkRenderEnv, inline_label, mark_label_gap_pt,
-    place_scored_inline_label,
+    InlineLabelColor, InlineLabelRequest, MARK_LABEL_EDGE_INSET_PT, MarkRenderEnv, inline_label,
+    mark_label_gap_pt, place_scored_inline_label,
 };
 use crate::charts::marks::geom::{Aabb, Segment2D, SeriesObstacles};
 use crate::charts::marks::{OverlayMarksOutcome, ReferenceLineMark, resolve_reference_line_color};
@@ -284,7 +284,8 @@ pub(super) fn render_reference_lines(
                 env,
                 InlineLabelRequest {
                     text: label_text,
-                    color,
+                    color: InlineLabelColor::Fixed(color),
+                    tnum: false,
                     backdrop_field: "ref_label.backdrop",
                     series_obstacles: active_obstacles.as_ref().unwrap_or(env.series_obstacles),
                 },

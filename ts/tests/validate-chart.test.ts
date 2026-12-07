@@ -14,6 +14,8 @@ import {
   normalizeGroupedBarsSpec,
   normalizeGroupedHorizontalBarsSpec,
   normalizeHorizontalBarsSpec,
+  normalizeLineOverlayAxis,
+  normalizeSparseValuesArray,
   normalizeStackedTimelineBarsSpec,
   normalizeVarianceBridgeSpec,
   normalizeVarianceBridgeStep,
@@ -2051,6 +2053,280 @@ describe("C05 Scenario 9 (validate): band, pointMarker & labelPlacement WalkCont
           }),
         ),
       "pages[0].root.spec.marks[0].startIndex",
+    );
+  });
+});
+
+describe("C07 Scenario 11 (validate): lineOverlay WalkContext f64 boundary and normalizers", () => {
+  it("normalizes primary & secondary lineOverlay with -0 -> 0, f64 precision, canonical key order, and strict rejections", () => {
+    const primary = normalizeChartMark(
+      {
+        type: "lineOverlay",
+        values: [-0, null, 1e100],
+        axis: { type: "primary" },
+      },
+      "marks[0]",
+    );
+    expect(Object.keys(primary)).toEqual(["type", "values", "axis"]);
+    expect(primary).toEqual({
+      type: "lineOverlay",
+      values: [0, null, 1e100],
+      axis: { type: "primary" },
+    });
+    if (primary.type === "lineOverlay") {
+      expect(Object.is(primary.values[0], 0)).toBe(true);
+    }
+
+    const secondary = normalizeChartMark(
+      {
+        showValues: true,
+        marker: "diamond",
+        lineStyle: "dashed",
+        color: "accent",
+        label: "Margin",
+        axis: {
+          domainMode: "zeroAnchored",
+          yLim: { min: -0, max: 2e100 },
+          valueFmt: "{:.0%}",
+          axisLabel: "Margin (%)",
+          type: "secondary",
+        },
+        values: [0.22, null, -0, 1e100],
+        type: "lineOverlay",
+      },
+      "marks[1]",
+    );
+    expect(Object.keys(secondary)).toEqual([
+      "type",
+      "values",
+      "axis",
+      "label",
+      "color",
+      "lineStyle",
+      "marker",
+      "showValues",
+    ]);
+    if (secondary.type === "lineOverlay") {
+      expect(Object.keys(secondary.axis)).toEqual([
+        "type",
+        "axisLabel",
+        "valueFmt",
+        "yLim",
+        "domainMode",
+      ]);
+      expect(Object.is(secondary.values[2], 0)).toBe(true);
+      if (secondary.axis.type === "secondary") {
+        expect(secondary.axis.yLim).toEqual({ min: 0, max: 2e100 });
+        expect(Object.is(secondary.axis.yLim?.min, 0)).toBe(true);
+      }
+    }
+
+    // Tuple yLim accepted via normalizeAxisLimitsInput on generic normalizeLineOverlayAxis,
+    // rejected on canonical normalizeChartMark.
+    const tupleAxis = normalizeLineOverlayAxis(
+      { type: "secondary", yLim: [-0, 1] },
+      "axis",
+      new Set(),
+      normalizeAxisLimitsInput,
+    );
+    expect(tupleAxis).toEqual({ type: "secondary", yLim: { min: 0, max: 1 } });
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeChartMark, undefined, [
+          { type: "lineOverlay", values: [0.2], axis: { type: "secondary", yLim: [0, 1] } },
+          "marks[0]",
+        ]),
+      "marks[0].axis.yLim",
+    );
+
+    // Sparse array holes, undefined, NaN, ±Infinity, non-objects, unknown axis.type, cycles.
+    const sparse: (number | null)[] = [];
+    sparse[0] = 1;
+    sparse[2] = null;
+    expectInvalidValueAt(
+      () => normalizeSparseValuesArray(sparse, "marks[0]", new Set()),
+      "marks[0].values[1]",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeChartMark, undefined, [
+          { type: "lineOverlay", values: [1, undefined], axis: { type: "primary" } },
+          "marks[0]",
+        ]),
+      "marks[0].values[1]",
+    );
+    expectInvalidValueAt(
+      () =>
+        normalizeChartMark(
+          { type: "lineOverlay", values: [Number.NaN], axis: { type: "primary" } },
+          "marks[0]",
+        ),
+      "marks[0].values[0]",
+    );
+    expectInvalidValueAt(
+      () =>
+        normalizeChartMark(
+          {
+            type: "lineOverlay",
+            values: [Number.POSITIVE_INFINITY],
+            axis: { type: "primary" },
+          },
+          "marks[0]",
+        ),
+      "marks[0].values[0]",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeChartMark, undefined, [
+          { type: "lineOverlay", values: "bad", axis: { type: "primary" } },
+          "marks[0]",
+        ]),
+      "marks[0].values",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeChartMark, undefined, [
+          { type: "lineOverlay", values: [1], axis: "primary" },
+          "marks[0]",
+        ]),
+      "marks[0].axis",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeChartMark, undefined, [
+          { type: "lineOverlay", values: [1], axis: { type: "tertiary" } },
+          "marks[0]",
+        ]),
+      "marks[0].axis.type",
+    );
+
+    const cyclicMark: { type: "lineOverlay"; values: number[]; axis?: unknown } = {
+      type: "lineOverlay",
+      values: [1],
+    };
+    cyclicMark.axis = cyclicMark;
+    const cycleErr = expectInvalidValueAt(
+      () => Reflect.apply(normalizeChartMark, undefined, [cyclicMark, "marks[0]"]),
+      "marks[0].axis",
+    );
+    expect(cycleErr.message).toMatch(/cyclic reference/);
+
+    const cyclicAxis: { type: "secondary"; yLim?: unknown } = { type: "secondary" };
+    cyclicAxis.yLim = cyclicAxis;
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeChartMark, undefined, [
+          { type: "lineOverlay", values: [1], axis: cyclicAxis },
+          "marks[0]",
+        ]),
+      "marks[0].axis.yLim",
+    );
+
+    // Document-level WalkContext allows f64 (> f32::MAX) on lineOverlay values & secondary axis.yLim,
+    // while keeping unknown yLim on primary axis f32-checked and rejecting sparse holes / NaN.
+    const doc = baseDoc({
+      type: "chart",
+      spec: {
+        type: "timelineBars",
+        categories: ["Q1", "Q2"],
+        values: [10, 20],
+        marks: [
+          {
+            type: "lineOverlay",
+            values: [-1e100, -0],
+            axis: { type: "primary" },
+          },
+          {
+            type: "lineOverlay",
+            values: [null, 2e100],
+            axis: {
+              type: "secondary",
+              yLim: { min: -0, max: 3e100 },
+            },
+          },
+        ],
+      },
+    });
+    const walked = assertFiniteDocumentSpec(doc);
+    expect(JSON.parse(serializeDocumentSpec(doc))).toEqual(walked);
+    const root = walked.pages[0]?.root;
+    if (root?.type === "chart" && root.spec.type === "timelineBars") {
+      const m0 = root.spec.marks?.[0];
+      const m1 = root.spec.marks?.[1];
+      if (m0?.type === "lineOverlay" && m1?.type === "lineOverlay") {
+        expect(Object.is(m0.values[1], 0)).toBe(true);
+        expect(m0.values[0]).toBe(-1e100);
+        expect(m1.values).toEqual([null, 2e100]);
+        if (m1.axis.type === "secondary") {
+          expect(Object.is(m1.axis.yLim?.min, 0)).toBe(true);
+          expect(m1.axis.yLim?.max).toBe(3e100);
+        }
+      }
+    }
+
+    const unknownPrimaryYLim = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "timelineBars",
+              categories: ["Q1"],
+              values: [10],
+              marks: [
+                {
+                  type: "lineOverlay",
+                  values: [10],
+                  axis: { type: "primary", yLim: { min: 0, max: 1e39 } },
+                },
+              ],
+            },
+          },
+        },
+      ],
+    };
+    expectInvalidValueAt(
+      () => Reflect.apply(assertFiniteDocumentSpec, undefined, [unknownPrimaryYLim]),
+      "pages[0].root.spec.marks[0].axis.yLim.max",
+    );
+
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "timelineBars",
+              categories: ["Q1", "Q2", "Q3"],
+              values: [1, 2, 3],
+              marks: [{ type: "lineOverlay", values: sparse, axis: { type: "primary" } }],
+            },
+          }),
+        ),
+      "pages[0].root.spec.marks[0].values[1]",
+    );
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "timelineBars",
+              categories: ["Q1"],
+              values: [1],
+              marks: [
+                {
+                  type: "lineOverlay",
+                  values: [1],
+                  axis: { type: "secondary", yLim: { min: 0, max: Number.POSITIVE_INFINITY } },
+                },
+              ],
+            },
+          }),
+        ),
+      "pages[0].root.spec.marks[0].axis.yLim.max",
     );
   });
 });

@@ -12,6 +12,7 @@ import type {
   GridRowTrackSpec,
   InlineSpec,
   LinearGradientFillSpec,
+  LineOverlayAxisSpec,
   ListMarkerSpec,
   SlotSizeSpec,
   SpanStyleSpec,
@@ -43,6 +44,7 @@ type WalkContext =
   | "chartMarksArray"
   | "chartMarkObj"
   | "bandSpanObj"
+  | "lineOverlayAxisObj"
   | "f64Array"
   | "f64"
   | "normal";
@@ -88,6 +90,7 @@ const CHART_MARK_WALK_FIELDS: Readonly<
   pointMarker: { value: "f64" },
   callout: { value: "f64" },
   growthArrow: { startValue: "f64", endValue: "f64" },
+  lineOverlay: { values: "f64Array", axis: "lineOverlayAxisObj" },
 };
 
 const BAND_SPAN_WALK_FIELDS: Readonly<
@@ -97,9 +100,17 @@ const BAND_SPAN_WALK_FIELDS: Readonly<
   category: {},
 };
 
+const LINE_OVERLAY_AXIS_WALK_FIELDS: Readonly<
+  Record<LineOverlayAxisSpec["type"], Readonly<Record<string, WalkContext>>>
+> = {
+  primary: {},
+  secondary: { yLim: "axisLimitsObj" },
+};
+
 const CHART_SPEC_FIELD_MAP = buildTagFieldMap(CHART_SPEC_WALK_FIELDS);
 const CHART_MARK_FIELD_MAP = buildTagFieldMap(CHART_MARK_WALK_FIELDS);
 const BAND_SPAN_FIELD_MAP = buildTagFieldMap(BAND_SPAN_WALK_FIELDS);
+const LINE_OVERLAY_AXIS_FIELD_MAP = buildTagFieldMap(LINE_OVERLAY_AXIS_WALK_FIELDS);
 
 export function mapDense<T, U>(
   items: readonly T[],
@@ -236,6 +247,7 @@ function arrayElementContext(ctx: WalkContext): WalkContext {
     case "chartRangeObj":
     case "chartMarkObj":
     case "bandSpanObj":
+    case "lineOverlayAxisObj":
     case "f64":
     case "normal":
       return "normal";
@@ -340,6 +352,14 @@ function nextWalkStep(
       const nextCtx =
         spanType !== undefined
           ? (BAND_SPAN_FIELD_MAP.get(spanType)?.get(key) ?? "normal")
+          : "normal";
+      return { astPath: formatPropertyPath(parentPath, key), ctx: nextCtx };
+    }
+    case "lineOverlayAxisObj": {
+      const axisType = getOwnTypeTag(obj);
+      const nextCtx =
+        axisType !== undefined
+          ? (LINE_OVERLAY_AXIS_FIELD_MAP.get(axisType)?.get(key) ?? "normal")
           : "normal";
       return { astPath: formatPropertyPath(parentPath, key), ctx: nextCtx };
     }

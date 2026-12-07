@@ -116,6 +116,30 @@ pub(crate) struct ValidatedGrowthArrowMark {
     pub color: Option<ColorSpec>,
 }
 
+/// Validated Pass 1 axis binding for a `lineOverlay` mark.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ValidatedLineOverlayAxis {
+    Primary,
+    Secondary {
+        axis_label: Option<String>,
+        value_fmt: Option<ValueFormatSpec>,
+        y_lim: Option<(f64, f64)>,
+        domain_mode: Option<ValueDomainMode>,
+    },
+}
+
+/// Validated Pass 1 sparse `lineOverlay` mark.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedLineOverlayMark {
+    pub values: Vec<Option<f64>>,
+    pub axis: ValidatedLineOverlayAxis,
+    pub label: Option<String>,
+    pub color: Option<ColorSpec>,
+    pub line_style: Option<StrokeStyle>,
+    pub marker: SeriesMarker,
+    pub show_values: bool,
+}
+
 /// Validated Pass 1 Cartesian overlay mark.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ValidatedChartMark {
@@ -124,6 +148,7 @@ pub(crate) enum ValidatedChartMark {
     PointMarker(ValidatedPointMarkerMark),
     Callout(ValidatedCalloutMark),
     GrowthArrow(ValidatedGrowthArrowMark),
+    LineOverlay(ValidatedLineOverlayMark),
 }
 
 /// Validated Pass 1 dense bar series inside `ValidatedStackedTimelineBars`, `ValidatedGroupedBars`,

@@ -842,3 +842,161 @@ fn c02_scenario_8_variance_bridge_scoped_theme_markdown_deterministic_pdf_and_do
         );
     }
 }
+
+#[test]
+fn c07_scenario_10_combo_chart_light_dark_deterministic_pdf_and_debug() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    let spec = json!({
+        "metadata": { "title": "C07 Line Overlay Combo E2E" },
+        "defaultPageSize": { "width": 540.0, "height": 320.0 },
+        "themes": s20_chart_themes(false),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "light-combo",
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+                    "child": {
+                        "type": "chart",
+                        "label": "rev-margin-light",
+                        "spec": {
+                            "type": "timelineBars",
+                            "categories": ["FY22", "FY23", "FY24E", "FY25E"],
+                            "values": [120.0, 145.0, 180.0, 215.0],
+                            "forecastStart": 2,
+                            "axisLabel": "Revenue ($M)",
+                            "valueFmt": "${:.0f}M",
+                            "showValues": false,
+                            "marks": [
+                                {
+                                    "type": "lineOverlay",
+                                    "values": [110.0, null, 175.0, 200.0],
+                                    "axis": { "type": "primary" },
+                                    "label": "Prior Plan",
+                                    "color": "ink",
+                                    "lineStyle": "dashed"
+                                },
+                                {
+                                    "type": "lineOverlay",
+                                    "values": [0.22, 0.25, 0.29, 0.32],
+                                    "axis": {
+                                        "type": "secondary",
+                                        "axisLabel": "EBITDA Margin (%)",
+                                        "valueFmt": "{:.0%}",
+                                        "yLim": { "min": 0.0, "max": 0.45 }
+                                    },
+                                    "label": "EBITDA Margin",
+                                    "color": "#b45309",
+                                    "showValues": true
+                                }
+                            ]
+                        }
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "dark-combo",
+                "theme": "dark",
+                "root": {
+                    "type": "box",
+                    "fill": { "type": "solid", "color": "bg" },
+                    "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+                    "child": {
+                        "type": "chart",
+                        "label": "rev-margin-dark",
+                        "spec": {
+                            "type": "groupedBars",
+                            "categories": ["Q1", "Q2", "Q3", "Q4"],
+                            "series": [
+                                { "name": "FY24", "values": [40.0, 48.0, 52.0, 60.0], "color": "accent" },
+                                { "name": "FY25", "values": [46.0, 55.0, 63.0, 74.0] }
+                            ],
+                            "axisLabel": "Revenue ($M)",
+                            "valueFmt": "${:.0f}M",
+                            "showValues": false,
+                            "marks": [
+                                {
+                                    "type": "lineOverlay",
+                                    "values": [0.18, 0.21, 0.24, 0.27],
+                                    "axis": {
+                                        "type": "secondary",
+                                        "axisLabel": "Margin (%)",
+                                        "valueFmt": "{:.0%}",
+                                        "yLim": { "min": 0.0, "max": 0.4 }
+                                    },
+                                    "label": "Margin",
+                                    "showValues": true
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        ]
+    });
+
+    let raw = serde_json::to_string(&spec).unwrap();
+    let compiled_a = compile(&raw, &fonts, &images).unwrap();
+    let compiled_b = compile(&raw, &fonts, &images).unwrap();
+    assert!(
+        compiled_a.diagnostics().is_empty(),
+        "unexpected diagnostics on combo doc: {:?}",
+        compiled_a.diagnostics()
+    );
+
+    let pdf_a = compiled_a.emit_pdf().unwrap();
+    let pdf_b = compiled_b.emit_pdf().unwrap();
+    assert_eq!(pdf_a, pdf_b, "combo chart emit_pdf() must be deterministic");
+    assert!(pdf_a.starts_with(b"%PDF-1.7"));
+
+    let dbg_a = compiled_a
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    let dbg_b = compiled_b
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    assert_eq!(dbg_a, dbg_b, "combo chart debug PDF must be deterministic");
+    assert!(dbg_a.starts_with(b"%PDF-1.7"));
+
+    let parsed = ParsedPdf::parse(&pdf_a);
+    let pages = parsed.page_ids();
+    assert_eq!(pages.len(), 2);
+
+    let p0_text = parsed.extract_page_text(pages[0]);
+    for expected in [
+        "Revenue ($M)",
+        "EBITDA Margin (%)",
+        "Prior Plan",
+        "EBITDA Margin",
+        "22%",
+        "25%",
+        "29%",
+        "32%",
+    ] {
+        assert!(
+            p0_text.contains(expected),
+            "missing `{expected}` on light combo page: {p0_text:?}"
+        );
+    }
+
+    let p1_text = parsed.extract_page_text(pages[1]);
+    for expected in [
+        "Revenue ($M)",
+        "Margin (%)",
+        "FY24",
+        "FY25",
+        "Margin",
+        "18%",
+        "27%",
+    ] {
+        assert!(
+            p1_text.contains(expected),
+            "missing `{expected}` on dark combo page: {p1_text:?}"
+        );
+    }
+}

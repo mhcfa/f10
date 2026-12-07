@@ -53,7 +53,11 @@ pub fn render_grouped_horizontal_bars(
     fonts: &dyn FontMeasurer,
 ) -> Result<ChartOutput, ChartError> {
     validate_categories(&spec.categories)?;
-    validate_marks(&spec.marks, spec.categories.len())?;
+    validate_marks(
+        &spec.marks,
+        spec.categories.len(),
+        ChartOrientation::Horizontal,
+    )?;
 
     let resolved_vp = theme.resolve_viewport(viewport)?;
     let prepared_series = prepare_bar_series(&spec.series, spec.categories.len(), theme)?;
@@ -130,6 +134,7 @@ pub fn render_grouped_horizontal_bars(
         band_padding: GROUPED_HORIZONTAL_BARS_BAND_PADDING,
         axis_label: spec.axis_label.clone(),
         value_fmt: spec.value_fmt.clone(),
+        secondary_axis: None,
         forecast_start: None,
         forecast_tick_color: None,
         legend_entries,

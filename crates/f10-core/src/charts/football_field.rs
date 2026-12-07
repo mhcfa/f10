@@ -721,7 +721,8 @@ fn emit_endpoint_labels(
             ChartMark::Band(_)
             | ChartMark::PointMarker(_)
             | ChartMark::Callout(_)
-            | ChartMark::GrowthArrow(_) => {}
+            | ChartMark::GrowthArrow(_)
+            | ChartMark::LineOverlay(_) => {}
         }
     }
     let scoring = EndpointScoringContext {
@@ -911,7 +912,11 @@ pub fn render_football_field(
     } = prepare_ranges(&spec.ranges, default_bar_color)?;
     validate_optional_chart_text("range_label", spec.range_label.as_deref())?;
     validate_optional_chart_text("midpoint_label", spec.midpoint_label.as_deref())?;
-    validate_marks(&spec.marks, prepared_ranges.len())?;
+    validate_marks(
+        &spec.marks,
+        prepared_ranges.len(),
+        ChartOrientation::Horizontal,
+    )?;
 
     let extra_domain_values = if spec.x_lim.is_some() {
         Vec::new()
@@ -1015,6 +1020,7 @@ pub fn render_football_field(
         band_padding: FOOTBALL_FIELD_BAND_PADDING,
         axis_label: spec.axis_label.clone(),
         value_fmt: spec.value_fmt.clone(),
+        secondary_axis: None,
         forecast_start: None,
         forecast_tick_color: None,
         legend_entries,

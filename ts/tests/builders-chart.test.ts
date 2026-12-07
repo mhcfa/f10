@@ -15,6 +15,7 @@ import {
   groupedHorizontalBars,
   growthArrow,
   horizontalBars,
+  lineOverlay,
   lineSeries,
   multiScenarioLines,
   pointMarker,
@@ -57,11 +58,18 @@ import type {
   HorizontalBarsOptions,
   HorizontalBarsSpec,
   ImageBoxOptions,
+  LineOverlayAxisInput,
+  LineOverlayAxisSpec,
+  LineOverlayMarkSpec,
+  LineOverlayOptions,
   MarkLabelPlacement,
   PointMarkerMarkSpec,
   PointMarkerOptions,
+  PrimaryLineOverlayAxisSpec,
   ReferenceLineMarkSpec,
   ReferenceLineOptions,
+  SecondaryLineOverlayAxisInput,
+  SecondaryLineOverlayAxisSpec,
   StackedTimelineBarsOptions,
   StackedTimelineBarsSpec,
   StackSpec,
@@ -1413,6 +1421,7 @@ describe("C05 Scenario 9 (builders): referenceLine, valueBand, categoryBand & po
       ["pointMarker", pointMarker],
       ["callout", callout],
       ["growthArrow", growthArrow],
+      ["lineOverlay", lineOverlay],
       ["timelineBars", timelineBars],
       ["stackedTimelineBars", stackedTimelineBars],
       ["groupedBars", groupedBars],
@@ -1576,5 +1585,119 @@ describe("C05 Scenario 9 (builders): referenceLine, valueBand, categoryBand & po
         "INVALID_VALUE",
       ).astPath,
     ).toBe("endValue");
+  });
+});
+
+describe("C07 Scenario 11 (builders): lineOverlay builder", () => {
+  it("constructs canonical primary and secondary lineOverlay specs with tuple yLim, -0 -> 0, key order, and eager validation", () => {
+    const rawVals: (number | null)[] = [-0, null, 1e100];
+    const prim = lineOverlay({
+      values: rawVals,
+      axis: { type: "primary" },
+    });
+    rawVals.push(999);
+    assertNoUndefinedOwnProperties(prim);
+    expect(Object.keys(prim)).toEqual(["type", "values", "axis"]);
+    expect(prim).toEqual({
+      type: "lineOverlay",
+      values: [0, null, 1e100],
+      axis: { type: "primary" },
+    });
+    expect(Object.is(prim.values[0], 0)).toBe(true);
+
+    const sec = lineOverlay({
+      showValues: true,
+      marker: "triangleUp",
+      lineStyle: "dashed",
+      color: "accent",
+      label: "EBITDA Margin",
+      axis: {
+        domainMode: "zeroAnchored",
+        yLim: [-0, 1],
+        valueFmt: "{:.0%}",
+        axisLabel: "Margin (%)",
+        type: "secondary",
+      },
+      values: [0.22, null, -0, 0.31],
+    });
+    assertNoUndefinedOwnProperties(sec);
+    expect(Object.keys(sec)).toEqual([
+      "type",
+      "values",
+      "axis",
+      "label",
+      "color",
+      "lineStyle",
+      "marker",
+      "showValues",
+    ]);
+    expect(Object.keys(sec.axis)).toEqual(["type", "axisLabel", "valueFmt", "yLim", "domainMode"]);
+    expect(sec).toEqual({
+      type: "lineOverlay",
+      values: [0.22, null, 0, 0.31],
+      axis: {
+        type: "secondary",
+        axisLabel: "Margin (%)",
+        valueFmt: "{:.0%}",
+        yLim: { min: 0, max: 1 },
+        domainMode: "zeroAnchored",
+      },
+      label: "EBITDA Margin",
+      color: "accent",
+      lineStyle: "dashed",
+      marker: "triangleUp",
+      showValues: true,
+    });
+    expect(Object.is(sec.values[2], 0)).toBe(true);
+    if (sec.axis.type === "secondary") {
+      expect(Object.is(sec.axis.yLim?.min, 0)).toBe(true);
+    }
+
+    // Strict validation & exact astPaths.
+    const sparse: (number | null)[] = [];
+    sparse[0] = 0.2;
+    sparse[2] = 0.4;
+    expect(
+      expectF10Error(
+        () => lineOverlay({ values: sparse, axis: { type: "primary" } }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("values[1]");
+    expect(
+      expectF10Error(
+        () => lineOverlay({ values: [Number.NaN], axis: { type: "primary" } }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("values[0]");
+    expect(
+      expectF10Error(
+        () =>
+          lineOverlay({
+            values: [0.2],
+            axis: { type: "secondary", yLim: [0, Number.POSITIVE_INFINITY] },
+          }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("axis.yLim.max");
+    expect(
+      expectF10Error(
+        () => Reflect.apply(lineOverlay, undefined, [{ values: [0.2], axis: { type: "bad" } }]),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("axis.type");
+    const selfRef: { values: number[]; axis?: unknown } = { values: [1] };
+    selfRef.axis = selfRef;
+    expect(
+      expectF10Error(() => Reflect.apply(lineOverlay, undefined, [selfRef]), "INVALID_VALUE")
+        .astPath,
+    ).toBe("axis");
+
+    // Type-level parity checks.
+    expectTypeOf(prim).toEqualTypeOf<LineOverlayMarkSpec>();
+    expectTypeOf<LineOverlayMarkSpec>().toMatchTypeOf<ChartMarkSpec>();
+    expectTypeOf<PrimaryLineOverlayAxisSpec>().toMatchTypeOf<LineOverlayAxisSpec>();
+    expectTypeOf<SecondaryLineOverlayAxisSpec>().toMatchTypeOf<LineOverlayAxisSpec>();
+    expectTypeOf<SecondaryLineOverlayAxisInput>().toMatchTypeOf<LineOverlayAxisInput>();
+    expectTypeOf(lineOverlay).parameter(0).toEqualTypeOf<LineOverlayOptions>();
   });
 });

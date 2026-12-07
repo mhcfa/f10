@@ -397,7 +397,7 @@ pub(super) fn validate_optional_color_spec(
     }
 }
 
-fn check_auto_domain_and_ticks(
+pub(super) fn check_auto_domain_and_ticks(
     domain_values: &[f64],
     extra_values: &[f64],
     domain_mode: ValueDomainMode,

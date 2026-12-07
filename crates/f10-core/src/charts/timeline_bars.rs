@@ -14,8 +14,8 @@ use crate::charts::cartesian::{
 };
 use crate::charts::marks::{
     AxisLimitKind, ChartMark, PresetLegendDefault, SeriesObstacles, apply_growth_arrow_frame_pads,
-    collect_mark_domain_values, finalize_overlay_marks_and_collisions, resolve_chart_legend,
-    validate_marks,
+    collect_mark_domain_values, extract_secondary_axis_spec, finalize_overlay_marks_and_collisions,
+    resolve_chart_legend, validate_marks,
 };
 use crate::charts::scales::{validate_categories, validate_optional_chart_text};
 use crate::charts::scene::{ChartClipState, ChartError, ChartOutput, ChartViewport};
@@ -62,7 +62,11 @@ pub fn render_timeline_bars(
     validate_forecast_start(spec.forecast_start, spec.categories.len())?;
     validate_optional_chart_text("actual_label", spec.actual_label.as_deref())?;
     validate_optional_chart_text("forecast_label", spec.forecast_label.as_deref())?;
-    validate_marks(&spec.marks, spec.categories.len())?;
+    validate_marks(
+        &spec.marks,
+        spec.categories.len(),
+        ChartOrientation::Vertical,
+    )?;
 
     let (extra_domain_values, mark_domain_values) = if spec.y_lim.is_some() {
         (Vec::new(), Vec::new())
@@ -122,6 +126,7 @@ pub fn render_timeline_bars(
         theme,
     );
 
+    let secondary_axis = extract_secondary_axis_spec(&spec.marks, theme)?;
     let mut frame_spec = CartesianFrameSpec {
         orientation: ChartOrientation::Vertical,
         categories: spec.categories.clone(),
@@ -132,6 +137,7 @@ pub fn render_timeline_bars(
         band_padding: TIMELINE_BARS_BAND_PADDING,
         axis_label: spec.axis_label.clone(),
         value_fmt: spec.value_fmt.clone(),
+        secondary_axis,
         forecast_start: spec.forecast_start,
         forecast_tick_color: spec.forecast_color,
         legend_entries,

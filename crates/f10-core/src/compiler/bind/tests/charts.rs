@@ -1348,3 +1348,157 @@ fn c06_scenario_3_growth_arrow_lexical_theme_color_binding() {
         ChartMark::GrowthArrow(ga) if ga.color == Some(rgba(0x22, 0xc5, 0x5e, 0xff))
     ));
 }
+
+#[test]
+fn c07_pass2_line_overlay_lexical_theme_color_and_axis_binding() {
+    use crate::charts::{ChartMark, ChartRenderSpec, LineOverlayAxis, SeriesMarker};
+    use crate::spec::{StrokeStyle, ValueDomainMode};
+
+    let fonts = default_latin_fonts();
+    let mut doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "root": {
+                "type": "stack",
+                "children": [
+                    {
+                        "node": {
+                            "type": "chart",
+                            "spec": {
+                                "type": "timelineBars",
+                                "categories": ["FY23", "FY24", "FY25"],
+                                "values": [100.0, 120.0, 140.0],
+                                "marks": [
+                                    {
+                                        "type": "lineOverlay",
+                                        "values": [95.0, null, 138.0],
+                                        "axis": { "type": "primary" },
+                                        "label": "Budget",
+                                        "color": "lightOnly",
+                                        "lineStyle": "dotted",
+                                        "marker": "square"
+                                    },
+                                    {
+                                        "type": "lineOverlay",
+                                        "values": [0.20, 0.24, 0.27],
+                                        "axis": {
+                                            "type": "secondary",
+                                            "axisLabel": "Margin (%)",
+                                            "valueFmt": "{:.1%}",
+                                            "yLim": { "min": 0.0, "max": 0.4 },
+                                            "domainMode": "zeroAnchored"
+                                        },
+                                        "label": "Margin",
+                                        "color": "#112233aa",
+                                        "showValues": true
+                                    }
+                                ]
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "theme": "dark",
+                            "child": {
+                                "type": "chart",
+                                "spec": {
+                                    "type": "varianceBridge",
+                                    "steps": [
+                                        { "label": "Start", "kind": "total", "value": 80.0 },
+                                        { "label": "End", "kind": "total", "value": 100.0 }
+                                    ],
+                                    "marks": [
+                                        {
+                                            "type": "lineOverlay",
+                                            "values": [0.15, 0.22],
+                                            "axis": { "type": "secondary" },
+                                            "color": "darkOnly"
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    }
+                ]
+            }
+        }
+    ]));
+    let chart_theme = |actual: &str| {
+        json!({
+            "fontRole": "sans",
+            "series": ["accent"],
+            "actualColor": actual,
+            "forecastColor": "#93c5fd",
+            "positiveColor": "#166534",
+            "negativeColor": "#991b1b",
+            "mutedBarColor": "#a1a1a1",
+            "axisColor": "border",
+            "gridColor": "border",
+            "labelColor": "ink",
+            "mutedLabelColor": "#64748b",
+            "forecastZoneFill": "#f1f5f9",
+            "legendCardFill": "#ffffff",
+            "legendCardBorder": "border",
+            "calloutFill": "bg",
+            "referenceLineColor": "#64748b",
+            "markerHaloColor": "#ffffff",
+            "compactThresholds": { "narrowWidth": 300.0, "shortHeight": 190.0 },
+            "minPlotSize": { "width": 80.0, "height": 50.0 },
+            "typography": {
+                "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+                "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+            }
+        })
+    };
+    doc["themes"]["light"]["chart"] = chart_theme("lightOnly");
+    doc["themes"]["dark"]["chart"] = chart_theme("darkOnly");
+
+    let bound = bind_value(&doc, &fonts).unwrap();
+    let BoundNode::Chart(light_chart) = &bound.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected light chart");
+    };
+    let ChartRenderSpec::TimelineBars(ref ltb) = light_chart.spec else {
+        panic!("expected timelineBars");
+    };
+    assert!(matches!(
+        &ltb.marks[0],
+        ChartMark::LineOverlay(lo)
+            if lo.values == vec![Some(95.0), None, Some(138.0)]
+                && lo.axis == LineOverlayAxis::Primary
+                && lo.label.as_deref() == Some("Budget")
+                && lo.color == Some(rgba(0xe5, 0xe7, 0xeb, 0xff))
+                && lo.line_style == Some(StrokeStyle::Dotted)
+                && lo.marker == SeriesMarker::Square
+                && !lo.show_values
+    ));
+    assert!(matches!(
+        &ltb.marks[1],
+        ChartMark::LineOverlay(lo)
+            if matches!(
+                &lo.axis,
+                LineOverlayAxis::Secondary {
+                    axis_label: Some(lbl),
+                    value_fmt: Some(_),
+                    y_lim: Some((0.0, 0.4)),
+                    domain_mode: Some(ValueDomainMode::ZeroAnchored),
+                } if lbl == "Margin (%)"
+            )
+            && lo.color == Some(rgba(0x11, 0x22, 0x33, 0xaa))
+            && lo.marker == SeriesMarker::Auto
+            && lo.show_values
+    ));
+
+    let BoundNode::Chart(dark_chart) = &bound.node(NodeId::new(3)).unwrap().kind else {
+        panic!("expected dark chart");
+    };
+    let ChartRenderSpec::VarianceBridge(ref dvb) = dark_chart.spec else {
+        panic!("expected varianceBridge");
+    };
+    assert!(matches!(
+        &dvb.marks[0],
+        ChartMark::LineOverlay(lo)
+            if matches!(lo.axis, LineOverlayAxis::Secondary { axis_label: None, value_fmt: None, y_lim: None, domain_mode: None })
+                && lo.color == Some(rgba(0x22, 0xc5, 0x5e, 0xff))
+    ));
+}

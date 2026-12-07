@@ -302,7 +302,8 @@ pub(crate) fn apply_growth_arrow_frame_pads(
             ChartMark::ReferenceLine(_)
             | ChartMark::Band(_)
             | ChartMark::PointMarker(_)
-            | ChartMark::Callout(_) => continue,
+            | ChartMark::Callout(_)
+            | ChartMark::LineOverlay(_) => continue,
         };
         let s = normalize_f64_zero(ga.start_value);
         let e = normalize_f64_zero(ga.end_value);
