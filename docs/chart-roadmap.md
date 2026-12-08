@@ -31,16 +31,16 @@ Confirm or adjust per spec before implementation.
 
 | ID | Status | Scope |
 | :--- | :--- | :--- |
-| **C01** | `done` | `groupedBars` (`f12` parity) |
-| **C02** | `done` | `varianceBridge` (+ `positiveColor`, `negativeColor`, `mutedBarColor` theme slots; `f12` parity) |
-| **C03** | `done` | Horizontal marks, `horizontalBars` & `groupedHorizontalBars` (`f12` parity) |
-| **C04** | `done` | `footballField` (`f12` parity) |
-| **C05** | `done` | `band`, `pointMarker` & `referenceLine` legend support (`categoryLine` deferred; `f12` parity) |
-| **C06** | `done` | `growthArrow` (`f12` parity) |
-| **C07** | `done` | `lineOverlay` & secondary right Y-axis (`f12` parity) |
+| **C01** | `done` | `groupedBars` |
+| **C02** | `done` | `varianceBridge` (+ `positiveColor`, `negativeColor`, `mutedBarColor` theme slots) |
+| **C03** | `done` | Horizontal marks, `horizontalBars` & `groupedHorizontalBars` |
+| **C04** | `done` | `footballField` |
+| **C05** | `done` | `band`, `pointMarker` & `referenceLine` legend support (`categoryLine` deferred) |
+| **C06** | `done` | `growthArrow` |
+| **C07** | `done` | `lineOverlay` & secondary right Y-axis |
 | **C08** | `done` | `scatter` & `bubble` (dual-`LinearScale` XY frame, `XyChartMarkSpec`, zero-anchored sqrt area scaling + 1:1 inline size legend) |
 
-### Planned (beyond `f12`, scoped when reached)
+### Planned (scoped when reached)
 
 | ID | Status | Scope | Notes / prerequisites |
 | :--- | :--- | :--- | :--- |
