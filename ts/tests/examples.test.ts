@@ -112,14 +112,14 @@ function compileStandaloneSvgPdf(svgPath: string, extraFontDir?: string): Uint8A
 }
 
 describe("examples/meridian-grid E2E showcase", () => {
-  it("checks and deterministically renders deck-16x9.ts (14 pages incl. Letter A-1)", () => {
+  it("checks and deterministically renders deck-16x9.ts (15 pages incl. Letter A-1)", () => {
     const input = resolve(EXAMPLE_DIR, "deck-16x9.ts");
     const check = runCli(["check", input, "-f", "json"]);
     expect(check.status, check.stderr).toBe(0);
 
     const parsed = expectRecord(JSON.parse(check.stdout), "deck-16x9 check JSON");
     const summary = expectRecord(parsed.summary, "deck-16x9 summary");
-    expect(summary.pageCount).toBe(14);
+    expect(summary.pageCount).toBe(15);
     expect(summary.errorCount).toBe(0);
     expect(summary.warningCount).toBe(0);
     expect(summary.canEmitPdf).toBe(true);
@@ -134,6 +134,8 @@ describe("examples/meridian-grid E2E showcase", () => {
       "multiScenarioLines",
       "horizontalBars",
       "groupedHorizontalBars",
+      "scatter",
+      "bubble",
       "footballField",
     ]) {
       expect(layout.stdout).toContain(`| ${preset} | plotBox:`);
@@ -295,7 +297,7 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
 
     const outDir = makeTempDir();
     for (const entry of [
-      { file: "deck-16x9.ts", pages: 14 },
+      { file: "deck-16x9.ts", pages: 15 },
       { file: "brief-4x5.ts", pages: 5 },
       { file: "tearsheet-letter.ts", pages: 2 },
     ]) {
@@ -309,6 +311,14 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
       expect(summary.errorCount).toBe(0);
       expect(summary.warningCount).toBe(0);
       expect(summary.canEmitPdf).toBe(true);
+
+      if (entry.file === "deck-16x9.ts") {
+        const layout = runCli(["check", input, "--font-dir", EXAMPLE_ZH_FONTS_DIR, "-f", "layout"]);
+        expect(layout.status, `zh/deck-16x9 layout: ${layout.stderr}`).toBe(0);
+        for (const preset of ["scatter", "bubble"]) {
+          expect(layout.stdout).toContain(`| ${preset} | plotBox:`);
+        }
+      }
 
       const pdfA = join(outDir, `${entry.file}.a.pdf`);
       const pdfB = join(outDir, `${entry.file}.b.pdf`);

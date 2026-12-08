@@ -4,6 +4,8 @@ import {
   box,
   bridgeDelta,
   bridgeTotal,
+  bubble,
+  bubbleSeries,
   builtDocument,
   callout,
   categoryBand,
@@ -37,6 +39,8 @@ import {
   pt,
   referenceLine,
   row,
+  scatter,
+  scatterSeries,
   solidBorder,
   span,
   spring,
@@ -55,6 +59,12 @@ import {
   varianceBridge,
   vRule,
   vSpacer,
+  xBand,
+  xReferenceLine,
+  xyCallout,
+  xyPointMarker,
+  yBand,
+  yReferenceLine,
 } from "f10";
 import type { BuiltDocument, NodeSpec, TableRowSpec, TextStylePatch } from "f10";
 import { applyFinancialTextRules, createConsulting } from "f10/presets/consulting";
@@ -178,6 +188,12 @@ const medianPeerEvIdx = peersByEvEbitda.findIndex((p) => p.ticker === "FLNC");
 
 const peersByRevGrowth = [...PEER_COMPS].toSorted((a, b) => b.revGrowthFy26e - a.revGrowthFy26e);
 const mgsRevGrowthIdx = peersByRevGrowth.findIndex((p) => p.isSubject === true);
+const softwareLedPeers = PEER_COMPS.filter(
+  (p) => p.isSubject !== true && p.recurringSharePct >= 18,
+);
+const hardwarePeers = PEER_COMPS.filter((p) => p.isSubject !== true && p.recurringSharePct < 18);
+const impliedEvAtPtM = COMPANY.targetPrice12m * COMPANY.dilutedSharesM - COMPANY.netCashM;
+const impliedEvEbitdaAtPt = impliedEvAtPtM / ebitdaFy26;
 const shortPeerLabel = (p: (typeof PEER_COMPS)[number]): string =>
   `${p.company.split(" ")[0] ?? p.ticker} (${p.ticker})`;
 
@@ -701,8 +717,9 @@ const tocPage = c.page(
           { number: "05", title: "EBITDA & Cash Flow Bridges", target: "sec-bridges" },
           { number: "06", title: "5-Case Scenario Paths (Dark)", target: "sec-scenarios" },
           { number: "07", title: "Peer Multiples & Ops Profile", target: "sec-peers" },
-          { number: "08", title: "Football Field Range (Dark)", target: "sec-valuation-range" },
-          { number: "09", title: "Platform Architecture & Ops", target: "sec-architecture" },
+          { number: "08", title: "Peer Positioning & Scale Matrix", target: "sec-peer-matrix" },
+          { number: "09", title: "Football Field Range (Dark)", target: "sec-valuation-range" },
+          { number: "10", title: "Platform Architecture & Ops", target: "sec-architecture" },
           { number: "A", title: "Appendix A — Comps (Letter)", target: "appendix-comps" },
           { number: "—", title: "Closing & Disclosures", target: "closing" },
         ],
@@ -2134,7 +2151,220 @@ const peersPage = c.page(
   ]),
 );
 
-// ── Page 11: footballField Valuation Summary (dark theme) ────────────────────
+// ── Page 11: scatter + bubble Peer Positioning Matrix ──────────────────────────
+const peerMatrixPage = c.page(
+  {
+    id: "sec-peer-matrix",
+    bookmark: "08 Peer Positioning",
+    top: deckTop("08 Peer Positioning  |  Valuation Dispersion & Quality Matrix"),
+    bottom: deckFooter(
+      `${COMPANY.author}; calendarized FY 2026E consensus multiples & market caps`,
+      "Dual-linear XY exhibits with direct point labels, quadrant reference lines, bands, target marker, and 1:1 bubble size legend.",
+    ),
+    eyebrow: "08  |  Peer Positioning Matrix",
+    title: `Outlier Growth & Margin Profile Warrants Software-Led Re-Rating`,
+    lead: `MGS occupies the top-right operating quadrant (${fmtPct(subjectPeer.revGrowthFy26e)} growth, ${fmtPct(subjectPeer.ebitdaMarginFy26e)} EBITDA margin) while trading below the peer median multiple; our ${fmtPrice(COMPANY.targetPrice12m, 0)} PT implies ${impliedEvEbitdaAtPt.toFixed(1)}x.`,
+  },
+  stack({ gap: 9, align: "stretch", label: "peer-matrix-stack" }, [
+    flex(
+      1,
+      c.slideGrid({ label: "peer-matrix-grid" }, [
+        c.module(
+          {
+            col: 0,
+            row: 0,
+            span: "6x6",
+            label: "peer-scatter-mod",
+          },
+          flex(
+            1,
+            c.exhibitFrame({
+              tag: "Exhibit 11  |  Valuation vs. Growth (Scatter)",
+              title: "EV / FY 2026E EBITDA (x) vs. Revenue Growth (%)",
+              subtitle:
+                "Peer cohorts by recurring mix with median crosshairs, re-rating band & $118 PT marker.",
+              body: chart(
+                scatter({
+                  xAxisLabel: "FY 2026E Revenue Growth (%)",
+                  yAxisLabel: "EV / FY26E EBITDA (x)",
+                  xValueFmt: "{:.0f}%",
+                  yValueFmt: "{:.1f}x",
+                  legendLoc: "top",
+                  series: [
+                    scatterSeries(
+                      "Meridian (MGS)",
+                      [
+                        {
+                          x: subjectPeer.revGrowthFy26e,
+                          y: subjectPeer.evEbitdaFy26e,
+                          label: subjectPeer.ticker,
+                        },
+                      ],
+                      { color: "primary", shape: "diamond" },
+                    ),
+                    scatterSeries(
+                      "Software-Led",
+                      softwareLedPeers.map((p) => ({
+                        x: p.revGrowthFy26e,
+                        y: p.evEbitdaFy26e,
+                        label: p.ticker,
+                      })),
+                      { color: "forecast", shape: "triangleUp" },
+                    ),
+                    scatterSeries(
+                      "Hardware Peers",
+                      hardwarePeers.map((p) => ({
+                        x: p.revGrowthFy26e,
+                        y: p.evEbitdaFy26e,
+                        label: p.ticker,
+                      })),
+                      { color: "series5", shape: "circle" },
+                    ),
+                  ],
+                  marks: [
+                    yBand(PEER_MEDIAN.evEbitdaFy26e, 23.0, {
+                      label: "Re-rating zone",
+                      labelPlacement: "legend",
+                      color: "forecast",
+                      opacity: 0.1,
+                      edgeStyle: "dotted",
+                    }),
+                    xReferenceLine(PEER_MEDIAN.revGrowthFy26e, {
+                      label: `Med. ${fmtPct(PEER_MEDIAN.revGrowthFy26e)}`,
+                      color: "accent",
+                      lineStyle: "dashed",
+                    }),
+                    yReferenceLine(PEER_MEDIAN.evEbitdaFy26e, {
+                      label: `Med. ${PEER_MEDIAN.evEbitdaFy26e.toFixed(1)}x`,
+                      color: "accent",
+                      lineStyle: "dashed",
+                    }),
+                    xyPointMarker({
+                      x: subjectPeer.revGrowthFy26e,
+                      y: impliedEvEbitdaAtPt,
+                      shape: "plus",
+                      label: `MGS @ $118 PT (${impliedEvEbitdaAtPt.toFixed(1)}x)`,
+                      color: "positive",
+                    }),
+                    xyCallout({
+                      x: subjectPeer.revGrowthFy26e,
+                      y: subjectPeer.evEbitdaFy26e,
+                      text: `Spot ${subjectPeer.evEbitdaFy26e.toFixed(1)}x (-${(PEER_MEDIAN.evEbitdaFy26e - subjectPeer.evEbitdaFy26e).toFixed(1)}x)`,
+                      color: "primary",
+                    }),
+                  ],
+                }),
+                { label: "chart-peer-scatter" },
+              ),
+              source: `Software-Led peers have >=18% recurring mix (STEMX, HELI). MGS @ $118 PT implies ${impliedEvEbitdaAtPt.toFixed(1)}x FY26E EBITDA.`,
+              label: "exhibit-peer-scatter",
+            }),
+          ),
+        ),
+        c.module(
+          {
+            col: 6,
+            row: 0,
+            span: "6x6",
+            label: "peer-bubble-mod",
+          },
+          flex(
+            1,
+            c.exhibitFrame({
+              tag: "Exhibit 12  |  Quality & Scale Matrix (Bubble)",
+              title: "FY 2026E EBITDA Margin (%) vs. Revenue Growth (%)",
+              subtitle:
+                "Bubble area scaled to market cap ($B) with 20%+ growth zone & Rule-of-40 callout.",
+              body: chart(
+                bubble({
+                  xAxisLabel: "FY 2026E Revenue Growth (%)",
+                  yAxisLabel: "FY 2026E EBITDA Margin (%)",
+                  xValueFmt: "{:.0f}%",
+                  yValueFmt: "{:.0f}%",
+                  sizeLabel: "Market Cap",
+                  sizeFmt: "${:.1f}B",
+                  sizeLegendLoc: "bottom",
+                  legendLoc: "top",
+                  series: [
+                    bubbleSeries(
+                      "Meridian (MGS)",
+                      [
+                        {
+                          x: subjectPeer.revGrowthFy26e,
+                          y: subjectPeer.ebitdaMarginFy26e,
+                          size: subjectPeer.marketCapB,
+                          label: subjectPeer.ticker,
+                        },
+                      ],
+                      { color: "primary" },
+                    ),
+                    bubbleSeries(
+                      "Software-Led",
+                      softwareLedPeers.map((p) => ({
+                        x: p.revGrowthFy26e,
+                        y: p.ebitdaMarginFy26e,
+                        size: p.marketCapB,
+                        label: p.ticker,
+                      })),
+                      { color: "forecast" },
+                    ),
+                    bubbleSeries(
+                      "Hardware Peers",
+                      hardwarePeers.map((p) => ({
+                        x: p.revGrowthFy26e,
+                        y: p.ebitdaMarginFy26e,
+                        size: p.marketCapB,
+                        label: p.ticker,
+                      })),
+                      { color: "series5" },
+                    ),
+                  ],
+                  marks: [
+                    xBand(20.0, 35.0, {
+                      label: "20%+ growth",
+                      labelPlacement: "legend",
+                      color: "positive",
+                      opacity: 0.1,
+                      edgeStyle: "dotted",
+                    }),
+                    xReferenceLine(PEER_MEDIAN.revGrowthFy26e, {
+                      label: `Med. ${fmtPct(PEER_MEDIAN.revGrowthFy26e)}`,
+                      color: "accent",
+                      lineStyle: "dashed",
+                    }),
+                    yReferenceLine(PEER_MEDIAN.ebitdaMarginFy26e, {
+                      label: `Med. ${fmtPct(PEER_MEDIAN.ebitdaMarginFy26e)}`,
+                      color: "accent",
+                      lineStyle: "dashed",
+                    }),
+                    xyCallout({
+                      x: subjectPeer.revGrowthFy26e,
+                      y: subjectPeer.ebitdaMarginFy26e,
+                      text: `Rule-of-40: ${(subjectPeer.revGrowthFy26e + subjectPeer.ebitdaMarginFy26e).toFixed(1)}%`,
+                      color: "primary",
+                    }),
+                  ],
+                }),
+                { label: "chart-peer-bubble" },
+              ),
+              source: `Bubble area proportional to equity market cap ($2.4B–$9.1B; MGS $${subjectPeer.marketCapB.toFixed(1)}B vs peer median $${PEER_MEDIAN.marketCapB.toFixed(1)}B).`,
+              label: "exhibit-peer-bubble",
+            }),
+          ),
+        ),
+      ]),
+    ),
+    c.takeaway(
+      [
+        strong("Valuation gap in two dimensions: "),
+        `MGS leads the sector on Rule-of-40 (${(subjectPeer.revGrowthFy26e + subjectPeer.ebitdaMarginFy26e).toFixed(1)}%) at half Helion's market cap ($${subjectPeer.marketCapB.toFixed(1)}B vs $9.1B); closing the multiple gap to ${impliedEvEbitdaAtPt.toFixed(1)}x drives our ${fmtPrice(COMPANY.targetPrice12m, 0)} target.`,
+      ],
+      { tone: "primary", label: "peer-matrix-takeaway" },
+    ),
+  ]),
+);
+
+// ── Page 12: footballField Valuation Summary (dark theme) ────────────────────
 const RANGE_TONE_COLOR: Readonly<Record<(typeof VALUATION_RANGES)[number]["tone"], string>> = {
   muted: "series5",
   primary: "series1",
@@ -2165,13 +2395,13 @@ const valuationRangePage = c.page(
   {
     id: "sec-valuation-range",
     theme: "dark",
-    bookmark: "08 Valuation Summary",
-    top: deckTop("08 Valuation Summary  |  Football Field Triangulation"),
+    bookmark: "09 Valuation Summary",
+    top: deckTop("09 Valuation Summary  |  Football Field Triangulation"),
     bottom: deckFooter(
       `${COMPANY.author} valuation model; ${COMPANY.dilutedSharesM.toFixed(1)}M diluted shares, ${fmtDollarM(COMPANY.netCashM)} net cash`,
       "Final row renders a degenerate point range (low == high == $118). Labels near vertical rules flip inside bar automatically.",
     ),
-    eyebrow: "08  |  Valuation Triangulation",
+    eyebrow: "09  |  Valuation Triangulation",
     title: `Multi-Method Valuation Supports ${fmtPrice(COMPANY.targetPrice12m, 0)} Target (${fmtSignedPct(COMPANY.targetUpsidePct)})`,
     lead: `Six independent methodologies center on $104–$132/sh vs ${fmtPrice(COMPANY.spotPrice)} current spot, anchoring our ${fmtPrice(COMPANY.targetPrice12m)} 12-month underwriting price target.`,
   },
@@ -2186,7 +2416,7 @@ const valuationRangePage = c.page(
       flex(
         1,
         c.exhibitFrame({
-          tag: "Exhibit 11  |  Valuation Football Field (USD / Diluted Share)",
+          tag: "Exhibit 13  |  Valuation Football Field (USD / Diluted Share)",
           title: "Implied Share Price Across Valuation Methodologies",
           subtitle:
             "Auto-fit floating interval bars with midpoint diamonds, vertical Spot / Target lines & core value band.",
@@ -2300,7 +2530,7 @@ const valuationRangePage = c.page(
   ]),
 );
 
-// ── Page 12: Hybrid Operating Model & Hardware (raw f10 cards + SVG + photo) ──
+// ── Page 13: Hybrid Operating Model & Hardware (raw f10 cards + SVG + photo) ──
 const tierCard = (
   kicker: string,
   titleStr: string,
@@ -2335,13 +2565,13 @@ const tierCard = (
 const architecturePage = c.page(
   {
     id: "sec-architecture",
-    bookmark: "09 Platform Architecture",
-    top: deckTop("09 Platform Architecture  |  Hardware & GridOS Stack"),
+    bookmark: "10 Platform Architecture",
+    top: deckTop("10 Platform Architecture  |  Hardware & GridOS Stack"),
     bottom: deckFooter(
       `${COMPANY.name} technical briefings; ${COMPANY.author} regional mix estimates`,
       "Diagram embedded as pure vector SVG referencing bundled Instrument Sans & JetBrains Mono.",
     ),
-    eyebrow: "09  |  Platform Architecture",
+    eyebrow: "10  |  Platform Architecture",
     title: "Vertically Integrated Stack Anchors High-Margin Software",
     lead: `${COMPANY.deployedSites} commissioned utility sites operate at ${fmtPct(COMPANY.availabilityPct)} fleet availability across three core power markets.`,
   },
@@ -2563,7 +2793,7 @@ const architecturePage = c.page(
   ]),
 );
 
-// ── Page 13: Appendix — Peer Comps (Portrait US Letter 612x792pt insert!) ───
+// ── Page 14: Appendix — Peer Comps (Portrait US Letter 612x792pt insert!) ───
 const peerRows: TableRowSpec[] = [
   ...PEER_COMPS.map((p) => {
     const rowFill = p.isSubject ? "subjectTint" : undefined;
@@ -2847,7 +3077,7 @@ const appendixCompsPage = c.page(
   ]),
 );
 
-// ── Page 14: Closing & Disclosures ──────────────────────────────────────────
+// ── Page 15: Closing & Disclosures ──────────────────────────────────────────
 const closingPage = c.page(
   {
     id: "closing",
@@ -2928,6 +3158,7 @@ const spec = c.document({
     bridgesPage,
     scenariosPage,
     peersPage,
+    peerMatrixPage,
     valuationRangePage,
     architecturePage,
     appendixCompsPage,

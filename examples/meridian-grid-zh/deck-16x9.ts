@@ -5,6 +5,8 @@ import {
   box,
   bridgeDelta,
   bridgeTotal,
+  bubble,
+  bubbleSeries,
   builtDocument,
   callout,
   categoryBand,
@@ -38,6 +40,8 @@ import {
   pt,
   referenceLine,
   row,
+  scatter,
+  scatterSeries,
   solidBorder,
   span,
   spring,
@@ -56,6 +60,12 @@ import {
   varianceBridge,
   vRule,
   vSpacer,
+  xBand,
+  xReferenceLine,
+  xyCallout,
+  xyPointMarker,
+  yBand,
+  yReferenceLine,
 } from "f10";
 import type { BuiltDocument, NodeSpec, TableRowSpec, TextStylePatch } from "f10";
 import { applyFinancialTextRules, createConsulting } from "f10/presets/consulting";
@@ -180,6 +190,12 @@ const medianPeerEvIdx = peersByEvEbitda.findIndex((p) => p.ticker === "FLNC");
 
 const peersByRevGrowth = [...PEER_COMPS].toSorted((a, b) => b.revGrowthFy26e - a.revGrowthFy26e);
 const mgsRevGrowthIdx = peersByRevGrowth.findIndex((p) => p.isSubject === true);
+const softwareLedPeers = PEER_COMPS.filter(
+  (p) => p.isSubject !== true && p.recurringSharePct >= 18,
+);
+const hardwarePeers = PEER_COMPS.filter((p) => p.isSubject !== true && p.recurringSharePct < 18);
+const impliedEvAtPtM = COMPANY.targetPrice12m * COMPANY.dilutedSharesM - COMPANY.netCashM;
+const impliedEvEbitdaAtPt = impliedEvAtPtM / ebitdaFy26;
 const shortPeerLabel = (p: (typeof PEER_COMPS)[number]): string =>
   `${p.company.split(" ")[0] ?? p.ticker} (${p.ticker})`;
 
@@ -728,8 +744,9 @@ const tocPage = c.page(
           { number: "05", title: "EBITDA 与现金流桥梁", target: "sec-bridges" },
           { number: "06", title: "五情景估值路径（深色）", target: "sec-scenarios" },
           { number: "07", title: "同业倍数与经营画像", target: "sec-peers" },
-          { number: "08", title: "足球场估值区间（深色）", target: "sec-valuation-range" },
-          { number: "09", title: "平台架构与区域运营", target: "sec-architecture" },
+          { number: "08", title: "同业定位与市值矩阵", target: "sec-peer-matrix" },
+          { number: "09", title: "足球场估值区间（深色）", target: "sec-valuation-range" },
+          { number: "10", title: "平台架构与区域运营", target: "sec-architecture" },
           { number: "A", title: "附录 A — 同业对比 (Letter)", target: "appendix-comps" },
           { number: "—", title: "结语与重要信息披露", target: "closing" },
         ],
@@ -2151,7 +2168,218 @@ const peersPage = c.page(
   ]),
 );
 
-// ── 第 11 页：footballField 估值汇总（深色主题） ─────────────────────────────
+// ── 第 11 页：scatter + bubble 同业定位矩阵 ──────────────────────────────────
+const peerMatrixPage = c.page(
+  {
+    id: "sec-peer-matrix",
+    bookmark: "08 同业定位矩阵",
+    top: deckTop("08 同业定位  |  估值分布与盈利质量矩阵"),
+    bottom: deckFooter(
+      `${COMPANY.author}；日历化 FY26E 市场一致预期倍数与市值`,
+      "双数值轴散点与市值缩放分布图，叠加十字中位线、区间带、目标价标记与 1:1 市值图例。",
+    ),
+    eyebrow: "08  |  同业定位矩阵",
+    title: "领先增速与盈利质量支撑软件重估空间",
+    lead: `MGS 位于高增速、高利润率领先位置（营收增速 ${fmtPct(subjectPeer.revGrowthFy26e)}、EBITDA 率 ${fmtPct(subjectPeer.ebitdaMarginFy26e)}），而估值低于同业中位数；${fmtPrice(COMPANY.targetPrice12m, 0)} 目标价隐含 ${impliedEvEbitdaAtPt.toFixed(1)}x。`,
+  },
+  stack({ gap: 9, align: "stretch", label: "peer-matrix-stack" }, [
+    flex(
+      1,
+      c.slideGrid({ label: "peer-matrix-grid" }, [
+        c.module(
+          {
+            col: 0,
+            row: 0,
+            span: "6x6",
+            label: "peer-scatter-mod",
+          },
+          flex(
+            1,
+            c.exhibitFrame({
+              tag: "图表 11  |  估值与增速分布（散点）",
+              title: "EV / FY26E EBITDA (x) vs. 营收增速 (%)",
+              subtitle: "按经常性收入占比划分同业，叠加中位数参考线、重估带与 $118 目标价标记。",
+              body: chart(
+                scatter({
+                  xAxisLabel: "FY26E 营收增速 (%)",
+                  yAxisLabel: "EV / FY26E EBITDA (x)",
+                  xValueFmt: "{:.0f}%",
+                  yValueFmt: "{:.1f}x",
+                  legendLoc: "top",
+                  series: [
+                    scatterSeries(
+                      "子午电网 (MGS)",
+                      [
+                        {
+                          x: subjectPeer.revGrowthFy26e,
+                          y: subjectPeer.evEbitdaFy26e,
+                          label: subjectPeer.ticker,
+                        },
+                      ],
+                      { color: "primary", shape: "diamond" },
+                    ),
+                    scatterSeries(
+                      "软件驱动",
+                      softwareLedPeers.map((p) => ({
+                        x: p.revGrowthFy26e,
+                        y: p.evEbitdaFy26e,
+                        label: p.ticker,
+                      })),
+                      { color: "forecast", shape: "triangleUp" },
+                    ),
+                    scatterSeries(
+                      "硬件同业",
+                      hardwarePeers.map((p) => ({
+                        x: p.revGrowthFy26e,
+                        y: p.evEbitdaFy26e,
+                        label: p.ticker,
+                      })),
+                      { color: "series5", shape: "circle" },
+                    ),
+                  ],
+                  marks: [
+                    yBand(PEER_MEDIAN.evEbitdaFy26e, 23.0, {
+                      label: "重估区间",
+                      labelPlacement: "legend",
+                      color: "forecast",
+                      opacity: 0.1,
+                      edgeStyle: "dotted",
+                    }),
+                    xReferenceLine(PEER_MEDIAN.revGrowthFy26e, {
+                      label: `中位 ${fmtPct(PEER_MEDIAN.revGrowthFy26e)}`,
+                      color: "accent",
+                      lineStyle: "dashed",
+                    }),
+                    yReferenceLine(PEER_MEDIAN.evEbitdaFy26e, {
+                      label: `中位 ${PEER_MEDIAN.evEbitdaFy26e.toFixed(1)}x`,
+                      color: "accent",
+                      lineStyle: "dashed",
+                    }),
+                    xyPointMarker({
+                      x: subjectPeer.revGrowthFy26e,
+                      y: impliedEvEbitdaAtPt,
+                      shape: "plus",
+                      label: `MGS $118 目标价 (${impliedEvEbitdaAtPt.toFixed(1)}x)`,
+                      color: "positive",
+                    }),
+                    xyCallout({
+                      x: subjectPeer.revGrowthFy26e,
+                      y: subjectPeer.evEbitdaFy26e,
+                      text: `现价 ${subjectPeer.evEbitdaFy26e.toFixed(1)}x (-${(PEER_MEDIAN.evEbitdaFy26e - subjectPeer.evEbitdaFy26e).toFixed(1)}x)`,
+                      color: "primary",
+                    }),
+                  ],
+                }),
+                { label: "chart-peer-scatter" },
+              ),
+              source: `软件驱动同业为经常性收入占比 >=18% 的企业（STEMX、HELI）；MGS $118 目标价隐含 ${impliedEvEbitdaAtPt.toFixed(1)}x FY26E EBITDA。`,
+              label: "exhibit-peer-scatter",
+            }),
+          ),
+        ),
+        c.module(
+          {
+            col: 6,
+            row: 0,
+            span: "6x6",
+            label: "peer-bubble-mod",
+          },
+          flex(
+            1,
+            c.exhibitFrame({
+              tag: "图表 12  |  质量与规模矩阵（市值缩放）",
+              title: "FY26E EBITDA 利润率 (%) vs. 营收增速 (%)",
+              subtitle: "图形按总市值 ($B) 比例缩放，叠加 20%+ 高增速带与 Rule-of-40 标注。",
+              body: chart(
+                bubble({
+                  xAxisLabel: "FY26E 营收增速 (%)",
+                  yAxisLabel: "FY26E EBITDA 利润率 (%)",
+                  xValueFmt: "{:.0f}%",
+                  yValueFmt: "{:.0f}%",
+                  sizeLabel: "总市值",
+                  sizeFmt: "${:.1f}B",
+                  sizeLegendLoc: "bottom",
+                  legendLoc: "top",
+                  series: [
+                    bubbleSeries(
+                      "子午电网 (MGS)",
+                      [
+                        {
+                          x: subjectPeer.revGrowthFy26e,
+                          y: subjectPeer.ebitdaMarginFy26e,
+                          size: subjectPeer.marketCapB,
+                          label: subjectPeer.ticker,
+                        },
+                      ],
+                      { color: "primary" },
+                    ),
+                    bubbleSeries(
+                      "软件驱动",
+                      softwareLedPeers.map((p) => ({
+                        x: p.revGrowthFy26e,
+                        y: p.ebitdaMarginFy26e,
+                        size: p.marketCapB,
+                        label: p.ticker,
+                      })),
+                      { color: "forecast" },
+                    ),
+                    bubbleSeries(
+                      "硬件同业",
+                      hardwarePeers.map((p) => ({
+                        x: p.revGrowthFy26e,
+                        y: p.ebitdaMarginFy26e,
+                        size: p.marketCapB,
+                        label: p.ticker,
+                      })),
+                      { color: "series5" },
+                    ),
+                  ],
+                  marks: [
+                    xBand(20.0, 35.0, {
+                      label: "20%+ 高增速",
+                      labelPlacement: "legend",
+                      color: "positive",
+                      opacity: 0.1,
+                      edgeStyle: "dotted",
+                    }),
+                    xReferenceLine(PEER_MEDIAN.revGrowthFy26e, {
+                      label: `中位 ${fmtPct(PEER_MEDIAN.revGrowthFy26e)}`,
+                      color: "accent",
+                      lineStyle: "dashed",
+                    }),
+                    yReferenceLine(PEER_MEDIAN.ebitdaMarginFy26e, {
+                      label: `中位 ${fmtPct(PEER_MEDIAN.ebitdaMarginFy26e)}`,
+                      color: "accent",
+                      lineStyle: "dashed",
+                    }),
+                    xyCallout({
+                      x: subjectPeer.revGrowthFy26e,
+                      y: subjectPeer.ebitdaMarginFy26e,
+                      text: `Rule-of-40: ${(subjectPeer.revGrowthFy26e + subjectPeer.ebitdaMarginFy26e).toFixed(1)}%`,
+                      color: "primary",
+                    }),
+                  ],
+                }),
+                { label: "chart-peer-bubble" },
+              ),
+              source: `大小按股权总市值缩放（$2.4B–$9.1B；MGS $${subjectPeer.marketCapB.toFixed(1)}B 对比同业中位 $${PEER_MEDIAN.marketCapB.toFixed(1)}B）。`,
+              label: "exhibit-peer-bubble",
+            }),
+          ),
+        ),
+      ]),
+    ),
+    c.takeaway(
+      [
+        strong("双维度估值空间："),
+        `MGS 以行业第一的 Rule-of-40（${(subjectPeer.revGrowthFy26e + subjectPeer.ebitdaMarginFy26e).toFixed(1)}%）交易于远低于 Helion 的市值体量（$${subjectPeer.marketCapB.toFixed(1)}B 对比 $9.1B）；估值向 ${impliedEvEbitdaAtPt.toFixed(1)}x 重估即对应 ${fmtPrice(COMPANY.targetPrice12m, 0)} 目标价。`,
+      ],
+      { tone: "primary", label: "peer-matrix-takeaway" },
+    ),
+  ]),
+);
+
+// ── 第 12 页：footballField 估值汇总（深色主题） ─────────────────────────────
 const RANGE_TONE_COLOR: Readonly<Record<(typeof VALUATION_RANGES)[number]["tone"], string>> = {
   muted: "series5",
   primary: "series1",
@@ -2182,13 +2410,13 @@ const valuationRangePage = c.page(
   {
     id: "sec-valuation-range",
     theme: "dark",
-    bookmark: "08 估值汇总",
-    top: deckTop("08 估值汇总  |  足球场交叉验证"),
+    bookmark: "09 估值汇总",
+    top: deckTop("09 估值汇总  |  足球场交叉验证"),
     bottom: deckFooter(
       `${COMPANY.author}估值模型；摊薄股本 ${COMPANY.dilutedSharesM.toFixed(1)}M 股，净现金 ${fmtDollarM(COMPANY.netCashM)}`,
       "末行展示退化单点区间（下限 == 上限 == $118）；紧邻竖线的数值标签自动内翻避让。",
     ),
-    eyebrow: "08  |  估值交叉验证",
+    eyebrow: "09  |  估值交叉验证",
     title: `多方法估值锚定 ${fmtPrice(COMPANY.targetPrice12m, 0)} 目标价（${fmtSignedPct(COMPANY.targetUpsidePct)}）`,
     lead: `六种独立估值方法集中于 $104–$132/股（现价 ${fmtPrice(COMPANY.spotPrice)}），共同支撑 ${fmtPrice(COMPANY.targetPrice12m)} 的 12 个月承销目标价。`,
   },
@@ -2203,7 +2431,7 @@ const valuationRangePage = c.page(
       flex(
         1,
         c.exhibitFrame({
-          tag: "图表 11  |  足球场估值图（美元 / 摊薄股）",
+          tag: "图表 13  |  足球场估值图（美元 / 摊薄股）",
           title: "各估值方法隐含每股价值区间",
           subtitle: "自适应浮动区间条、中值菱形标记、现价/目标价参考竖线与核心价值带。",
           body: chart(
@@ -2316,7 +2544,7 @@ const valuationRangePage = c.page(
   ]),
 );
 
-// ── 第 12 页：混合运营模式与硬件栈（原生 f10 卡片 + SVG 架构图 + 实景照片） ──
+// ── 第 13 页：混合运营模式与硬件栈（原生 f10 卡片 + SVG 架构图 + 实景照片） ──
 const tierCard = (
   slug: string,
   kicker: string,
@@ -2352,13 +2580,13 @@ const tierCard = (
 const architecturePage = c.page(
   {
     id: "sec-architecture",
-    bookmark: "09 平台架构",
-    top: deckTop("09 平台架构  |  硬件与 GridOS 技术栈"),
+    bookmark: "10 平台架构",
+    top: deckTop("10 平台架构  |  硬件与 GridOS 技术栈"),
     bottom: deckFooter(
       `${COMPANY.name}技术简报；${COMPANY.author}区域结构预测`,
       "系统架构图以纯矢量 SVG 嵌入，文字封闭绑定至子集化 Noto Sans CJK SC 与内置 JetBrains Mono。",
     ),
-    eyebrow: "09  |  平台架构",
+    eyebrow: "10  |  平台架构",
     title: "垂直整合技术栈夯实高毛利软件护城河",
     lead: `已投运 ${COMPANY.deployedSites} 座公用事业级场站横跨三大核心电力市场，平均可用率达 ${fmtPct(COMPANY.availabilityPct)}。`,
   },
@@ -2581,7 +2809,7 @@ const architecturePage = c.page(
   ]),
 );
 
-// ── 第 13 页：附录 — 可比公司明细（竖版 US Letter 612x792pt 混排插页） ───────
+// ── 第 14 页：附录 — 可比公司明细（竖版 US Letter 612x792pt 混排插页） ───────
 const peerRows: TableRowSpec[] = [
   ...PEER_COMPS.map((p) => {
     const rowFill = p.isSubject ? "subjectTint" : undefined;
@@ -2861,7 +3089,7 @@ const appendixCompsPage = c.page(
   ]),
 );
 
-// ── 第 14 页：结语与重要信息披露 ─────────────────────────────────────────────
+// ── 第 15 页：结语与重要信息披露 ─────────────────────────────────────────────
 const closingPage = c.page(
   {
     id: "closing",
@@ -2942,6 +3170,7 @@ const spec = c.document({
     bridgesPage,
     scenariosPage,
     peersPage,
+    peerMatrixPage,
     valuationRangePage,
     architecturePage,
     appendixCompsPage,
