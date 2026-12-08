@@ -18,9 +18,9 @@ import {
   strong,
   text,
   timelineBars,
-} from "f10";
-import type { ErrorCode, Maybe, NodeSpec, TextSpec } from "f10";
-import { compile } from "f10/node";
+} from "f10-engine";
+import type { ErrorCode, Maybe, NodeSpec, TextSpec } from "f10-engine";
+import { compile } from "f10-engine/node";
 
 import type { BulletItemInput } from "../src/index.js";
 import { createConsulting } from "../src/index.js";

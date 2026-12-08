@@ -131,7 +131,7 @@ function assertInitialized(): void {
   }
   throw new F10Error(
     "NOT_INITIALIZED",
-    'f10 WASM runtime is not initialized; call init() or initSync() first (or use "f10/node" in Node.js)',
+    'f10 WASM runtime is not initialized; call init() or initSync() first (or use "f10-engine/node" in Node.js)',
   );
 }
 
@@ -968,17 +968,17 @@ export class CompiledDocument implements Disposable {
   }
 }
 
-/** Internal liveness and identity check for `f10/node` host loaders before disk I/O. */
+/** Internal liveness and identity check for `f10-engine/node` host loaders before disk I/O. */
 export function assertLiveFontSet(fonts: FontSet): void {
   unwrapFontSet(fonts);
 }
 
-/** Internal liveness and identity check for `f10/node` host loaders before disk I/O. */
+/** Internal liveness and identity check for `f10-engine/node` host loaders before disk I/O. */
 export function assertLiveImageAssets(images: ImageAssets): void {
   unwrapImageAssets(images);
 }
 
-/** Internal liveness and identity check for `f10/node` PDF save helpers before disk I/O. */
+/** Internal liveness and identity check for `f10-engine/node` PDF save helpers before disk I/O. */
 export function assertLiveCompiledDocument(compiled: CompiledDocument): void {
   unwrapCompiledDocument(compiled);
 }
@@ -988,13 +988,13 @@ export type FileAssetResolver = (key: string, filePath: string) => Uint8Array;
 function rejectBrowserFileAsset(key: string, filePath: string): never {
   throw new F10Error(
     "INVALID_VALUE",
-    `asset "${key}" uses file source (${filePath}), which is unsupported in browser-safe f10 compile(); use assetBytes() or "f10/node" compile()`,
+    `asset "${key}" uses file source (${filePath}), which is unsupported in browser-safe f10-engine compile(); use assetBytes() or "f10-engine/node" compile()`,
   );
 }
 
 /**
  * Internal canonical `AssetManifest` validator/resolver shared across browser-safe `compile()`,
- * `f10/node` `compile()`, and `hydrateAssetManifest()`.
+ * `f10-engine/node` `compile()`, and `hydrateAssetManifest()`.
  */
 export function resolveAssetManifestEntries(
   manifest: unknown,
@@ -1038,7 +1038,7 @@ export function resolveAssetManifestEntries(
 }
 
 /**
- * Internal unified compile pipeline shared by browser-safe `f10` and Node `f10/node`.
+ * Internal unified compile pipeline shared by browser-safe `f10-engine` and Node `f10-engine/node`.
  */
 export function compileWithFileResolver(
   input: DocumentInput,

@@ -19,8 +19,8 @@ import {
   text,
   theme,
   vRule,
-} from "f10";
-import type { BuiltDocument, FillInput, NodeSpec } from "f10";
+} from "f10-engine";
+import type { BuiltDocument, FillInput, NodeSpec } from "f10-engine";
 
 // ── Physical Print Trim Sizes ────────────────────────────────────────────────
 // Standard IATA ATB2 boarding pass: 8.0" x 3.25" = 576 x 234pt

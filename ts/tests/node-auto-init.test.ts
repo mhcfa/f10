@@ -97,7 +97,7 @@ beforeAll(() => {
   consumerDir = mkdtempSync(join(tmpdir(), "f10-node-auto-init-"));
   const nodeModulesDir = join(consumerDir, "node_modules");
   mkdirSync(nodeModulesDir, { recursive: true });
-  symlinkSync(REPO_ROOT, join(nodeModulesDir, "f10"), "dir");
+  symlinkSync(REPO_ROOT, join(nodeModulesDir, "f10-engine"), "dir");
 });
 
 afterAll(() => {
@@ -106,14 +106,14 @@ afterAll(() => {
   }
 });
 
-describe("Scenario 3: Root 'f10' conditional Node auto-init, export parity, and browser isolation", () => {
+describe("Scenario 3: Root 'f10-engine' conditional Node auto-init, export parity, and browser isolation", () => {
   it("matches runtime export keys and exact object/class references between dist/node/root.js and dist/index.js without leaking internal seam helpers", async () => {
     const result = await runNodeScript(
       "export-parity.mjs",
       [
         `import assert from "node:assert/strict";`,
-        `import * as pkgRoot from "f10";`,
-        `import * as pkgNode from "f10/node";`,
+        `import * as pkgRoot from "f10-engine";`,
+        `import * as pkgNode from "f10-engine/node";`,
         `import * as distBrowser from ${JSON.stringify(DIST_INDEX_URL)};`,
         `import * as distNodeRoot from ${JSON.stringify(DIST_NODE_ROOT_URL)};`,
         `import * as distNodeIndex from ${JSON.stringify(DIST_NODE_INDEX_URL)};`,
@@ -156,7 +156,7 @@ describe("Scenario 3: Root 'f10' conditional Node auto-init, export parity, and 
         `} finally {`,
         `  compiled.dispose();`,
         `}`,
-        `// Root "f10" compile() continues rejecting assetFile() even in Node.`,
+        `// Root "f10-engine" compile() continues rejecting assetFile() even in Node.`,
         `const withFile = pkgRoot.builtDocument({ spec, assets: { hero: pkgRoot.assetFile("hero.png") } });`,
         `let caught = null;`,
         `try {`,
@@ -176,7 +176,7 @@ describe("Scenario 3: Root 'f10' conditional Node auto-init, export parity, and 
     expect(result.stdout.trim()).toBe("ok");
   });
 
-  it("lazily auto-initializes every runtime entrypoint in its own fresh Node subprocess via 'f10'", async () => {
+  it("lazily auto-initializes every runtime entrypoint in its own fresh Node subprocess via 'f10-engine'", async () => {
     const entrypoints: readonly (readonly [string, string])[] = [
       ["hasBundledFonts", `assert.strictEqual(f10.hasBundledFonts(), true);`],
       ["hasSvgSupport", `assert.strictEqual(f10.hasSvgSupport(), true);`],
@@ -224,7 +224,7 @@ describe("Scenario 3: Root 'f10' conditional Node auto-init, export parity, and 
           `lazy-${name}.mjs`,
           [
             `import assert from "node:assert/strict";`,
-            `import * as f10 from "f10";`,
+            `import * as f10 from "f10-engine";`,
             `assert.strictEqual(f10.isInitialized(), false);`,
             `assert.strictEqual(f10.isInitialized(), false);`,
             body,
@@ -247,7 +247,7 @@ describe("Scenario 3: Root 'f10' conditional Node auto-init, export parity, and 
       "no-arg-init.mjs",
       [
         `import assert from "node:assert/strict";`,
-        `import { hasBundledFonts, init, isInitialized } from "f10";`,
+        `import { hasBundledFonts, init, isInitialized } from "f10-engine";`,
         `assert.strictEqual(isInitialized(), false);`,
         `globalThis.fetch = () => { throw new Error("fetch must not be called in Node"); };`,
         `await init();`,
@@ -265,8 +265,8 @@ describe("Scenario 3: Root 'f10' conditional Node auto-init, export parity, and 
       [
         `import assert from "node:assert/strict";`,
         `import { readFileSync } from "node:fs";`,
-        `import * as f10 from "f10";`,
-        `import { initNode } from "f10/node";`,
+        `import * as f10 from "f10-engine";`,
+        `import { initNode } from "f10-engine/node";`,
         `const wasmBytes = new Uint8Array(readFileSync(${JSON.stringify(WASM_PATH)}));`,
         `let release;`,
         `const gate = new Promise((r) => { release = r; });`,
@@ -331,7 +331,7 @@ describe("Scenario 3: Root 'f10' conditional Node auto-init, export parity, and 
       [
         `import assert from "node:assert/strict";`,
         `import { readFileSync } from "node:fs";`,
-        `import { formatNumber, initSync, isInitialized } from "f10";`,
+        `import { formatNumber, initSync, isInitialized } from "f10-engine";`,
         `assert.strictEqual(isInitialized(), false);`,
         `initSync(new Uint8Array(readFileSync(${JSON.stringify(WASM_PATH)})));`,
         `assert.strictEqual(isInitialized(), true);`,
@@ -382,15 +382,15 @@ describe("Scenario 3: Root 'f10' conditional Node auto-init, export parity, and 
       expect(source, `unexpected process reference in ${file}`).not.toMatch(/\bprocess\b/);
     }
 
-    // Selecting the "browser" condition resolves "f10" to dist/index.js without lazy auto-init.
+    // Selecting the "browser" condition resolves "f10-engine" to dist/index.js without lazy auto-init.
     const browserCondRun = await runNodeScript(
       "browser-condition-pkg.mjs",
       [
         `import assert from "node:assert/strict";`,
         `import { realpathSync } from "node:fs";`,
         `import { fileURLToPath } from "node:url";`,
-        `import { F10Error, hasBundledFonts, isInitialized } from "f10";`,
-        `assert.strictEqual(realpathSync(fileURLToPath(import.meta.resolve("f10"))), realpathSync(fileURLToPath(${JSON.stringify(DIST_INDEX_URL)})));`,
+        `import { F10Error, hasBundledFonts, isInitialized } from "f10-engine";`,
+        `assert.strictEqual(realpathSync(fileURLToPath(import.meta.resolve("f10-engine"))), realpathSync(fileURLToPath(${JSON.stringify(DIST_INDEX_URL)})));`,
         `assert.strictEqual(isInitialized(), false);`,
         `let caught = null;`,
         `try { hasBundledFonts(); } catch (err) { caught = err; }`,
@@ -429,7 +429,7 @@ describe("Scenario 3: Root 'f10' conditional Node auto-init, export parity, and 
   it("wraps missing dist/wasm/f10_wasm_bg.wasm into F10Error('INIT_FAILED') with cause across initNode(), lazy formatNumber(), and no-arg init()", async () => {
     const isolatedRoot = mkdtempSync(join(tmpdir(), "f10-missing-wasm-"));
     try {
-      const brokenPkg = join(isolatedRoot, "node_modules/f10");
+      const brokenPkg = join(isolatedRoot, "node_modules/f10-engine");
       mkdirSync(brokenPkg, { recursive: true });
       copyFileSync(resolve(REPO_ROOT, "package.json"), join(brokenPkg, "package.json"));
       cpSync(DIST_DIR, join(brokenPkg, "dist"), { recursive: true });
@@ -439,8 +439,8 @@ describe("Scenario 3: Root 'f10' conditional Node auto-init, export parity, and 
         "missing-wasm.mjs",
         [
           `import assert from "node:assert/strict";`,
-          `import { F10Error, formatNumber, init, isInitialized } from "f10";`,
-          `import { initNode } from "f10/node";`,
+          `import { F10Error, formatNumber, init, isInitialized } from "f10-engine";`,
+          `import { initNode } from "f10-engine/node";`,
           `function assertInitFailed(err, label) {`,
           `  assert.strictEqual(err instanceof F10Error, true, \`\${label}: expected F10Error\`);`,
           `  assert.strictEqual(err.code, "INIT_FAILED", \`\${label}: expected INIT_FAILED\`);`,

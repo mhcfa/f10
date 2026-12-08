@@ -10,9 +10,9 @@ import {
   text,
   textRun,
   timelineBars,
-} from "f10";
-import type { BoxSpec, ErrorCode, GridSpec, NodeSpec, StackSpec, TextSpec } from "f10";
-import { compile } from "f10/node";
+} from "f10-engine";
+import type { BoxSpec, ErrorCode, GridSpec, NodeSpec, StackSpec, TextSpec } from "f10-engine";
+import { compile } from "f10-engine/node";
 
 import { createConsulting } from "../src/index.js";
 

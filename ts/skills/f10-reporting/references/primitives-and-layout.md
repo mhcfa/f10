@@ -1,6 +1,6 @@
 # Primitives and Layout Reference
 
-Canonical `DocumentSpec` AST, `"f10"` functional builders, shorthands, `BoxConstraints` boundedness rules, and Pass 1–4 contracts. All coordinates and lengths use top-left PostScript points (`1pt = 1/72in`).
+Canonical `DocumentSpec` AST, `"f10-engine"` functional builders, shorthands, `BoxConstraints` boundedness rules, and Pass 1–4 contracts. All coordinates and lengths use top-left PostScript points (`1pt = 1/72in`).
 
 ## 1. Authoring Conventions & Shorthands
 

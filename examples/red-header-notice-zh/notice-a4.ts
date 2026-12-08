@@ -18,8 +18,8 @@ import {
   text,
   theme,
   vSpacer,
-} from "f10";
-import type { BuiltDocument } from "f10";
+} from "f10-engine";
+import type { BuiltDocument } from "f10-engine";
 
 // ── GB/T 9704-2012 红头文件 Theme ─────────────────────────────────────────────
 const redHeaderTheme = theme({

@@ -1,16 +1,16 @@
-# Consulting Subpath Preset Reference (`f10/presets/consulting`)
+# Consulting Subpath Preset Reference (`f10-engine/presets/consulting`)
 
-Browser-safe subpath preset layered on public `"f10"` exports. Document, page, grid, structural-body (`hero`, `toc`), and atom builders emit plain `DocumentSpec` / `PageSpec` / `NodeSpec` IR (chrome constructors and `module` return frozen descriptors lowered by `page` / `slideGrid`), allowing raw `"f10"` primitives in page bodies, `page.top`, module bodies/footers, and `exhibitFrame.body` (`page.bottom` accepts only `footer(...)` or `disclaimer(...)` descriptors).
+Browser-safe subpath preset layered on public `"f10-engine"` exports. Document, page, grid, structural-body (`hero`, `toc`), and atom builders emit plain `DocumentSpec` / `PageSpec` / `NodeSpec` IR (chrome constructors and `module` return frozen descriptors lowered by `page` / `slideGrid`), allowing raw `"f10-engine"` primitives in page bodies, `page.top`, module bodies/footers, and `exhibitFrame.body` (`page.bottom` accepts only `footer(...)` or `disclaimer(...)` descriptors).
 
 ## 1. Subpath Exports & Top-Level Symbols
 
 Package subpath exports:
 
-- `f10/presets/consulting` — main ESM barrel (not re-exported from `"f10"` or `"f10/node"`; loads canonical theme JSON via `with { type: "json" }` import attributes).
-- `f10/presets/consulting/themes/consulting-16x9-light.json`
-- `f10/presets/consulting/themes/consulting-16x9-dark.json`
-- `f10/presets/consulting/themes/consulting-4x5-light.json`
-- `f10/presets/consulting/themes/consulting-4x5-dark.json`
+- `f10-engine/presets/consulting` — main ESM barrel (not re-exported from `"f10-engine"` or `"f10-engine/node"`; loads canonical theme JSON via `with { type: "json" }` import attributes).
+- `f10-engine/presets/consulting/themes/consulting-16x9-light.json`
+- `f10-engine/presets/consulting/themes/consulting-16x9-dark.json`
+- `f10-engine/presets/consulting/themes/consulting-4x5-light.json`
+- `f10-engine/presets/consulting/themes/consulting-4x5-dark.json`
 
 Top-level runtime exports (`16`):
 
@@ -119,7 +119,7 @@ c.module(options: ModuleOptions, body?: Maybe<FlexChildInput> | readonly Maybe<F
   - `\u00A0` replacing a single ASCII space between uppercase `FY`/`CY`/`Q1`–`Q4` and a 4-digit year (`19xx`/`20xx`, optional single ASCII letter `[A-Za-z]?`, bounded by `\b`).
 - `applyFinancialInlines(input: InlinesInput): readonly InlineSpec[]` — cycle-guarded traversal applying `applyFinancialTextRules` only to text runs (never alters `link.href` or `pageRef.targetId`; strips `Maybe` entries).
 
-Automatic builder transforms (unlike core `"f10"`, which is verbatim):
+Automatic builder transforms (unlike core `"f10-engine"`, which is verbatim):
 
 - **`upper()` then `applyFinancialTextRules()`** (`"fy 2026"` -> `"FY\u00A02026"`): `branding.subtitle`, `tracker`, `sticker` (recursively on text content runs only; leaves `link.href`, `pageNumber`, `totalPages`, `pageRef.targetId`, and `span.style` untouched), `page.eyebrow`, `module.tag`, `hero.eyebrow`, `hero.meta[].label`, `toc.columns.{number,section,page}`, `exhibitFrame.tag`.
 - **`applyFinancialTextRules()` / `applyFinancialInlines()` only**: `branding.title`, `source` (`noteLabel`/`sourceLabel`/`note`/`cite`), `disclaimer`, `page.{title,lead}`, `module.{title,subtitle}` & inline `footer`, `hero.{title,subtitle,byline,meta[].value,note}`, `toc.entries[].title`, `exhibitFrame.{title,subtitle,source}`, `p`, `bullets` (all item forms & nested `children`), `kpi.{label,value,delta,note}` (`kpi.delta` additionally replaces ASCII `" "` with `\u00A0` under `deltaLayout: "inline"`), `takeaway`.

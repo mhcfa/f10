@@ -6,7 +6,7 @@ import type {
   NodeSpec,
   PageSpec,
   ThemeSpec,
-} from "f10";
+} from "f10-engine";
 
 import {
   bullets as bulletsImpl,

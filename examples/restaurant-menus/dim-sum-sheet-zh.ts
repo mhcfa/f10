@@ -25,8 +25,8 @@ import {
   tableRow,
   text,
   theme,
-} from "f10";
-import type { BuiltDocument, NodeSpec } from "f10";
+} from "f10-engine";
+import type { BuiltDocument, NodeSpec } from "f10-engine";
 
 // ── Heritage Cantonese Letterpress Theme (Two-Color Jade & Vermilion) ────────
 

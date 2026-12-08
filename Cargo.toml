@@ -5,6 +5,10 @@ members = ["crates/f10-core", "crates/f10-fonts", "crates/f10-wasm"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+description = "Programmatic document compiler with deterministic in-memory layout verification and print-grade PDF emission"
+authors = ["Michael (Chencheng) Hu, CFA"]
+license = "Apache-2.0"
+repository = "https://github.com/mhcfa/f10"
 
 [workspace.dependencies]
 f10-core = { path = "crates/f10-core", default-features = false }
@@ -34,3 +38,9 @@ todo = "deny"
 unimplemented = "deny"
 dbg_macro = "deny"
 wildcard_imports = "deny"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"

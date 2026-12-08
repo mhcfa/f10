@@ -2520,7 +2520,7 @@ function walkDirFiles(rootDir: string): readonly string[] {
 
 function makeTopLevelFormatterReportSource(headlineExpr: string, deltaExpr: string): string {
   return [
-    `import { box, document, formatNumber, formatSignedDelta, page, stack, text, theme } from "f10";`,
+    `import { box, document, formatNumber, formatSignedDelta, page, stack, text, theme } from "f10-engine";`,
     `const formattedRevenue: string = ${headlineExpr};`,
     `const formattedDelta: string = ${deltaExpr};`,
     `const t = theme({`,
@@ -3148,11 +3148,11 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
     }
   });
 
-  it("Scenario 8: runs f10 check and f10 render -o on a .ts module evaluating formatNumber at top level via 'f10'", () => {
+  it("Scenario 8: runs f10 check and f10 render -o on a .ts module evaluating formatNumber at top level via 'f10-engine'", () => {
     const dir = mkdtempSync(join(tmpdir(), "f10-cli-top-level-fmt-"));
     try {
       mkdirSync(join(dir, "node_modules"), { recursive: true });
-      symlinkSync(REPO_ROOT, join(dir, "node_modules/f10"), "dir");
+      symlinkSync(REPO_ROOT, join(dir, "node_modules/f10-engine"), "dir");
 
       writeFileSync(
         join(dir, "report.ts"),

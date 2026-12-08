@@ -41,9 +41,9 @@ import {
   totalPages,
   valueBand,
   varianceBridge,
-} from "f10";
-import type { BuiltDocument, TableRowSpec } from "f10";
-import { createConsulting } from "f10/presets/consulting";
+} from "f10-engine";
+import type { BuiltDocument, TableRowSpec } from "f10-engine";
+import { createConsulting } from "f10-engine/presets/consulting";
 import {
   ANNUAL,
   COMPANY,

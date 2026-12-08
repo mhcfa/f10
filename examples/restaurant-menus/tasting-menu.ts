@@ -16,8 +16,8 @@ import {
   theme,
   vRule,
   vSpacer,
-} from "f10";
-import type { BuiltDocument, NodeSpec } from "f10";
+} from "f10-engine";
+import type { BuiltDocument, NodeSpec } from "f10-engine";
 
 // ── Theme: Warm Archival Linen ───────────────────────────────────────────────
 

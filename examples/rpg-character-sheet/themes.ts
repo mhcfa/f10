@@ -1,4 +1,4 @@
-import { solidBorder, theme } from "f10";
+import { solidBorder, theme } from "f10-engine";
 
 const LEDGER_FONTS = {
   serif: ["Newsreader"],

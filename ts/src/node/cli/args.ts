@@ -202,7 +202,7 @@ export function formatHelp(topic: HelpTopic): string {
 
 /**
  * Walks up from `startUrl` (defaulting to `import.meta.url`) to locate the nearest directory
- * containing a `package.json` with `name === "f10"`.
+ * containing a `package.json` with `name === "f10-engine"`.
  */
 export function findPackageRoot(startUrl: string = import.meta.url): string {
   let dir = dirname(fileURLToPath(startUrl));
@@ -213,7 +213,7 @@ export function findPackageRoot(startUrl: string = import.meta.url): string {
     if (stats?.isFile() === true) {
       const raw = readFileSync(candidate, "utf8");
       const parsed: unknown = JSON.parse(raw);
-      if (isPlainRecord(parsed) && Reflect.get(parsed, "name") === "f10") {
+      if (isPlainRecord(parsed) && Reflect.get(parsed, "name") === "f10-engine") {
         return dir;
       }
     }
@@ -225,11 +225,11 @@ export function findPackageRoot(startUrl: string = import.meta.url): string {
     dir = parent;
   }
 
-  throw new Error('unable to locate package.json for "f10"');
+  throw new Error('unable to locate package.json for "f10-engine"');
 }
 
 /**
- * Reads `version` from the nearest `package.json` with `name === "f10"` resolved via
+ * Reads `version` from the nearest `package.json` with `name === "f10-engine"` resolved via
  * `findPackageRoot(startUrl)`.
  */
 export function readPackageVersion(startUrl: string = import.meta.url): string {
@@ -242,7 +242,7 @@ export function readPackageVersion(startUrl: string = import.meta.url): string {
       return version;
     }
   }
-  throw new Error('unable to read version from package.json for "f10"');
+  throw new Error('unable to read version from package.json for "f10-engine"');
 }
 
 /**

@@ -42,9 +42,9 @@ import {
   tableRow,
   text,
   timelineBars,
-} from "f10";
-import type { DocumentSpec } from "f10";
-import { compile } from "f10/node";
+} from "f10-engine";
+import type { DocumentSpec } from "f10-engine";
+import { compile } from "f10-engine/node";
 
 import { createConsulting } from "../src/index.js";
 
@@ -165,7 +165,7 @@ function buildHybrid16x9Deck(): DocumentSpec {
           text("heroTitleDisplay", "Acme Global Holdings", { color: "#FFFFFF" }),
           text(
             "heroSubtitle",
-            "Full-bleed raw f10 cover seamlessly mixed with f10/presets/consulting spreads.",
+            "Full-bleed raw f10 cover seamlessly mixed with f10-engine/presets/consulting spreads.",
             {
               color: "#E5E5E5",
             },
@@ -686,7 +686,7 @@ describe("createConsulting factory, barrel surface, and browser-safe boundary (S
       }
 
       for (const spec of specifiers) {
-        if (spec === "f10") {
+        if (spec === "f10-engine") {
           continue;
         }
         expect(spec.startsWith("node:"), `node:* import in ${file}: ${spec}`).toBe(false);
@@ -701,11 +701,11 @@ describe("createConsulting factory, barrel surface, and browser-safe boundary (S
     }
   });
 
-  it("loads f10/presets/consulting with exact 16 runtime exports, zero standalone builders, and zero root barrel leaks", () => {
+  it("loads f10-engine/presets/consulting with exact 16 runtime exports, zero standalone builders, and zero root barrel leaks", () => {
     const script = [
-      'const rootMod = await import("f10");',
-      'const nodeMod = await import("f10/node");',
-      'const mod = await import("f10/presets/consulting");',
+      'const rootMod = await import("f10-engine");',
+      'const nodeMod = await import("f10-engine/node");',
+      'const mod = await import("f10-engine/presets/consulting");',
       "const presetKeys = Object.keys(mod).toSorted();",
       `const expected = ${JSON.stringify(EXPECTED_RUNTIME_EXPORTS)};`,
       `const removed = ${JSON.stringify(REMOVED_STANDALONE_EXPORTS)};`,
@@ -719,14 +719,14 @@ describe("createConsulting factory, barrel surface, and browser-safe boundary (S
       "}",
       "for (const key of presetKeys) {",
       "  if (key in rootMod) {",
-      "    throw new Error(`consulting export ${key} leaked into root f10 barrel`);",
+      "    throw new Error(`consulting export ${key} leaked into root f10-engine barrel`);",
       "  }",
       "  if (key in nodeMod) {",
-      "    throw new Error(`consulting export ${key} leaked into f10/node barrel`);",
+      "    throw new Error(`consulting export ${key} leaked into f10-engine/node barrel`);",
       "  }",
       "}",
       'if (typeof mod.createConsulting !== "function") {',
-      '  throw new Error("missing createConsulting export from f10/presets/consulting");',
+      '  throw new Error("missing createConsulting export from f10-engine/presets/consulting");',
       "}",
       "const themeFiles = [",
       '  "consulting-16x9-light.json",',
@@ -735,7 +735,7 @@ describe("createConsulting factory, barrel surface, and browser-safe boundary (S
       '  "consulting-4x5-dark.json",',
       "];",
       "for (const file of themeFiles) {",
-      '  const themeMod = await import(`f10/presets/consulting/themes/${file}`, { with: { type: "json" } });',
+      '  const themeMod = await import(`f10-engine/presets/consulting/themes/${file}`, { with: { type: "json" } });',
       '  if (typeof themeMod.default !== "object" || themeMod.default === null) {',
       "    throw new Error(`missing default object for ${file}`);",
       "  }",
@@ -838,10 +838,10 @@ describe("end-to-end hybrid deck, 4:5, mixed-format, determinism, debug PDF, and
     });
     expect(portraitCheck.status, portraitCheck.stderr).toBe(0);
 
-    // Link root f10 into temp consumer dir so CLI exercises bare `f10` and `f10/presets/consulting` imports.
+    // Link root f10-engine into temp consumer dir so CLI exercises bare `f10-engine` and `f10-engine/presets/consulting` imports.
     const nodeModulesDir = join(dir, "node_modules");
     mkdirSync(nodeModulesDir);
-    symlinkSync(REPO_ROOT, join(nodeModulesDir, "f10"), "dir");
+    symlinkSync(REPO_ROOT, join(nodeModulesDir, "f10-engine"), "dir");
 
     // Hybrid 16:9 BuiltDocument module referencing PNG via assetFile.
     const wideSpecJson = serializeDocumentSpec(buildHybrid16x9Deck());
@@ -852,14 +852,14 @@ describe("end-to-end hybrid deck, 4:5, mixed-format, determinism, debug PDF, and
       wideModulePath,
       [
         'import { readFileSync } from "node:fs";',
-        'import { assetFile, builtDocument } from "f10";',
-        'import { createConsulting } from "f10/presets/consulting";',
+        'import { assetFile, builtDocument } from "f10-engine";',
+        'import { createConsulting } from "f10-engine/presets/consulting";',
         "const c = createConsulting();",
         "const smokeSpec = c.document({",
         '  pages: [c.page({ title: "CLI smoke" }, c.slideGrid([c.module({}, c.p("ok"))]))],',
         "});",
         "if (smokeSpec.pages.length !== 1) {",
-        '  throw new Error("unexpected createConsulting().document output from f10/presets/consulting");',
+        '  throw new Error("unexpected createConsulting().document output from f10-engine/presets/consulting");',
         "}",
         `const spec = JSON.parse(readFileSync(${JSON.stringify(wideSpecPath)}, "utf8"));`,
         `export default builtDocument({ spec, assets: { "hero-photo": assetFile(${JSON.stringify(pngPath)}) } });`,

@@ -60,7 +60,7 @@ export const GUIDE_REFERENCE_TOPICS: readonly GuideReferenceTopicEntry[] = [
   {
     name: "consulting",
     relativePath: "references/preset-consulting.md",
-    summary: "Consulting subpath preset (f10/presets/consulting)",
+    summary: "Consulting subpath preset (f10-engine/presets/consulting)",
   },
 ];
 

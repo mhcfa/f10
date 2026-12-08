@@ -1,4 +1,4 @@
-// Node conditional entrypoint for "f10": registers lazy WASM auto-init and mirrors all runtime
+// Node conditional entrypoint for "f10-engine": registers lazy WASM auto-init and mirrors all runtime
 // value exports from ../index.js (all "." export conditions point "types" to ./dist/index.d.ts).
 import { registerAutoInit } from "../runtime.js";
 import { initNode } from "./wasm.js";

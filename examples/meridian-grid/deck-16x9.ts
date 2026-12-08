@@ -65,9 +65,9 @@ import {
   xyPointMarker,
   yBand,
   yReferenceLine,
-} from "f10";
-import type { BuiltDocument, NodeSpec, TableRowSpec, TextStylePatch } from "f10";
-import { applyFinancialTextRules, createConsulting } from "f10/presets/consulting";
+} from "f10-engine";
+import type { BuiltDocument, NodeSpec, TableRowSpec, TextStylePatch } from "f10-engine";
+import { applyFinancialTextRules, createConsulting } from "f10-engine/presets/consulting";
 import {
   ANNUAL,
   ANNUAL_CASH_FLOW,

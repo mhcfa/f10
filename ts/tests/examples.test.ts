@@ -184,7 +184,7 @@ describe("examples/meridian-grid E2E showcase", () => {
 
   it("renders brief-4x5.ts (5 pages) and raw-f10 tearsheet-letter.ts (2 pages, zero preset imports)", () => {
     const tearsheetSrc = readFileSync(resolve(EXAMPLE_DIR, "tearsheet-letter.ts"), "utf8");
-    expect(tearsheetSrc).not.toContain("f10/presets/");
+    expect(tearsheetSrc).not.toContain("f10-engine/presets/");
 
     const outDir = makeTempDir();
     for (const entry of [
@@ -293,7 +293,7 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
 
   it("checks deck-16x9.ts, brief-4x5.ts, and raw-f10 tearsheet-letter.ts cleanly via --font-dir", () => {
     const tearsheetSrc = readFileSync(resolve(EXAMPLE_ZH_DIR, "tearsheet-letter.ts"), "utf8");
-    expect(tearsheetSrc).not.toContain("f10/presets/");
+    expect(tearsheetSrc).not.toContain("f10-engine/presets/");
 
     const outDir = makeTempDir();
     for (const entry of [

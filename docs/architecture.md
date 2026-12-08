@@ -85,7 +85,7 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 
 - **Outer chart chrome:** `ChartSpec` carries no `title`/`subtitle`/`source`; compose chrome with `text` / `exhibit` nodes outside the chart slot.
 - **Themes & color:** Named complete themes in `Document.themes` (`colors`, `fonts`, `textStyles`, `tableStyles`, optional `chart`—required when rendering a `chart` under that theme via `MISSING_CHART_THEME`). `Theme.colors` accepts literal `#RRGGBB`/`#RRGGBBAA` hex only (no token aliases); `ColorSpec` disjointly parses `#...` as literal and non-`#` as token. Bidirectional theme switching works on `Page` and `box` (`sRGB` + alpha; `solid` and `linearGradient` fills).
-- **Zero-framework preset boundary:** Presets live outside `f10-core`, import only public `"f10"` exports, and emit canonical `DocumentSpec` / `BuiltDocument` IR—no runtime plugin registries, lifecycle hooks, or core AST extensions. No built-in spreadsheet/`f8` adapter; external data composes in caller code.
+- **Zero-framework preset boundary:** Presets live outside `f10-core`, import only public `"f10-engine"` exports, and emit canonical `DocumentSpec` / `BuiltDocument` IR—no runtime plugin registries, lifecycle hooks, or core AST extensions. No built-in spreadsheet/`f8` adapter; external data composes in caller code.
 
 ---
 
@@ -127,7 +127,7 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
   - Specs, options, and structured audit outputs cross strictly as UTF-8 JSON strings into/from `serde_json` (no `serde-wasm-bindgen`, no `any` in `ts/src/wasm-contract.d.ts`).
   - Font and image bytes cross strictly as validated `Uint8Array` views (`FontSet` long-lived, `ImageAssets` per-compile).
   - Handles expose deterministic `free()` / `[Symbol.dispose]()` (`dispose()` on TS wrappers). Module probes and stateless numeric formatters: `hasBundledFonts()`, `hasSvgSupport()`, `formatNumber(value, format?)`, `formatSignedDelta(value, format?)`.
-- **Root `f10` package (pure ESM, zero runtime deps, `node >= 22.18.0`):**
+- **Root `f10-engine` package (pure ESM, zero runtime deps, `node >= 22.18.0`):**
   - `.` (conditional exports sharing `"types": "./dist/index.d.ts"`): `"node"` (`dist/node/root.js`, registers lazy `initNode` auto-init hook on first runtime call and routes no-arg `await init()` to `initNode()`), `"browser"` / `"default"` (`dist/index.js`, browser-safe core SDK with `"types": []` and zero `node:*` imports). Root `compile()` rejects `assetFile` uniformly across browser and Node.
   - `./node` (`dist/node/index.js`): `initNode()`, sync font/image disk loaders, `assetFile` manifest hydration, `compile()`, and `savePdf()` / `saveDebugPdf()` file writers.
   - `./presets/consulting` + 4 theme JSON subpaths (`consulting-{16x9,4x5}-{light,dark}.json`): isolated browser-safe preset (`createConsulting(format?)`, `"types": []`).
@@ -167,7 +167,7 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 │   ├── src/                        # Browser-safe SDK + `node/` host loaders & `node/cli/`
 │   ├── skills/f10-reporting/       # Packaged TypeScript authoring skill + references
 │   └── tests/                      # Vitest suites
-├── presets/consulting/             # `f10/presets/consulting` subpath preset, JSON themes, tests
+├── presets/consulting/             # `f10-engine/presets/consulting` subpath preset, JSON themes, tests
 ├── examples/
 │   ├── meridian-grid/              # Showcase spreads (16:9 deck, 4:5 brief, Letter tearsheet, X-ray)
 │   └── meridian-grid-zh/           # Self-contained Simplified Chinese showcase with local CJK subsets

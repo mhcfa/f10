@@ -18,9 +18,9 @@ import {
   text,
   timelineBars,
   vRule,
-} from "f10";
-import type { BuiltDocument, NodeSpec } from "f10";
-import { createConsulting } from "f10/presets/consulting";
+} from "f10-engine";
+import type { BuiltDocument, NodeSpec } from "f10-engine";
+import { createConsulting } from "f10-engine/presets/consulting";
 import { ANNUAL, COMPANY, DISCLAIMER_TEXT, SCENARIOS, THESIS_PILLARS } from "./data.ts";
 
 const c = createConsulting("16:9");

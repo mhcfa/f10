@@ -13,7 +13,7 @@ import {
   strong,
   text,
   textRun,
-} from "f10";
+} from "f10-engine";
 import type {
   BoxStrokeInput,
   EdgesInput,
@@ -29,7 +29,7 @@ import type {
   NodeSpec,
   SlotSizeSpec,
   TextAlign,
-} from "f10";
+} from "f10-engine";
 
 import {
   applyFinancialTextRules,

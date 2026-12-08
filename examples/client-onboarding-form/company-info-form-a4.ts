@@ -29,8 +29,8 @@ import {
   theme,
   totalPages,
   vRule,
-} from "f10";
-import type { BuiltDocument, FlexChildInput, InlineSpec, NodeSpec } from "f10";
+} from "f10-engine";
+import type { BuiltDocument, FlexChildInput, InlineSpec, NodeSpec } from "f10-engine";
 
 // ── Form Theme (pure raw `f10`, bundled Latin fonts only) ─────────────────────
 const formTheme = theme({

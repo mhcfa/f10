@@ -1,14 +1,38 @@
 {
-  "name": "f10",
+  "name": "f10-engine",
   "version": "0.1.0",
-  "description": "Programmatic document compiler SDK for f10",
+  "description": "Programmatic document compiler with deterministic in-memory layout verification and print-grade PDF emission",
+  "keywords": [
+    "charts",
+    "compiler",
+    "document",
+    "layout",
+    "pdf",
+    "reports",
+    "slides",
+    "typescript",
+    "wasm"
+  ],
+  "homepage": "https://github.com/mhcfa/f10",
+  "bugs": {
+    "url": "https://github.com/mhcfa/f10/issues"
+  },
+  "license": "Apache-2.0",
+  "author": "Michael (Chencheng) Hu, CFA",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mhcfa/f10.git"
+  },
   "bin": {
     "f10": "./dist/node/bin.js"
   },
   "files": [
     "dist",
     "!dist/**/*.d.ts.map",
-    "ts/src/wasm-contract.d.ts"
+    "ts/src/wasm-contract.d.ts",
+    "crates/f10-fonts/OFL-*.txt",
+    "README.md",
+    "LICENSE"
   ],
   "type": "module",
   "main": "./dist/index.js",
@@ -73,5 +97,6 @@
   },
   "engines": {
     "node": ">=22.18.0"
-  }
+  },
+  "packageManager": "pnpm@12.21.0"
 }
