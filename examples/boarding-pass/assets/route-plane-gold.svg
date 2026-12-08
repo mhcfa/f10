@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="124" height="24" viewBox="0 0 124 24">
+  <!-- Origin ring -->
+  <circle cx="5" cy="12" r="2.6" fill="none" stroke="#D8B572" stroke-width="1.2"/>
+  <circle cx="5" cy="12" r="0.9" fill="#D8B572"/>
+  <!-- Left dashed flight track -->
+  <line x1="11" y1="12" x2="46" y2="12" stroke="#D8B572" stroke-width="0.9" stroke-dasharray="2.4 2.4" opacity="0.65"/>
+  <!-- Sleek commercial aircraft silhouette pointing right -->
+  <path d="M51 11.1 L59.4 11.1 L55.4 3.4 L57.9 3.4 L64.2 11.1 L70.2 11.1 C71.6 11.1 72.7 11.5 72.7 12 C72.7 12.5 71.6 12.9 70.2 12.9 L64.2 12.9 L57.9 20.6 L55.4 20.6 L59.4 12.9 L51 12.9 L49.1 15.5 L47.6 15.5 L48.7 12 L47.6 8.5 L49.1 8.5 Z" fill="#D8B572"/>
+  <!-- Right dashed flight track -->
+  <line x1="77" y1="12" x2="115" y2="12" stroke="#D8B572" stroke-width="0.9" stroke-dasharray="2.4 2.4" opacity="0.65"/>
+  <!-- Destination chevron -->
+  <polyline points="114,8.6 118.4,12 114,15.4" fill="none" stroke="#D8B572" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

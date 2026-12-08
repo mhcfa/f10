@@ -51,7 +51,7 @@
     "./presets/consulting/themes/consulting-4x5-dark.json": "./dist/presets/consulting/themes/consulting-4x5-dark.json"
   },
   "scripts": {
-    "typecheck": "tsc -b tsconfig.build.node.json presets/consulting/tsconfig.build.json && pnpm run chmod:bin && tsc --noEmit && tsc -p presets/consulting/tsconfig.json --noEmit && tsc -p examples/meridian-grid/tsconfig.json --noEmit && tsc -p examples/meridian-grid-zh/tsconfig.json --noEmit && tsc -p examples/client-onboarding-form/tsconfig.json --noEmit && tsc -p examples/red-header-notice-zh/tsconfig.json --noEmit && tsc -p examples/restaurant-menus/tsconfig.json --noEmit",
+    "typecheck": "tsc -b tsconfig.build.node.json presets/consulting/tsconfig.build.json && pnpm run chmod:bin && tsc --noEmit && tsc -p presets/consulting/tsconfig.json --noEmit && tsc -p examples/meridian-grid/tsconfig.json --noEmit && tsc -p examples/meridian-grid-zh/tsconfig.json --noEmit && tsc -p examples/client-onboarding-form/tsconfig.json --noEmit && tsc -p examples/red-header-notice-zh/tsconfig.json --noEmit && tsc -p examples/restaurant-menus/tsconfig.json --noEmit && tsc -p examples/boarding-pass/tsconfig.json --noEmit && tsc -p examples/rpg-character-sheet/tsconfig.json --noEmit",
     "lint": "oxlint --type-aware",
     "format": "oxfmt --write .",
     "format:check": "oxfmt --check .",

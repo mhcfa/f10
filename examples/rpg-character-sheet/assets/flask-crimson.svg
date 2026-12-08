@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="44" viewBox="0 0 36 44">
+  <defs>
+    <linearGradient id="crimGlass" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#E85A5A"/>
+      <stop offset="50%" stop-color="#B62828"/>
+      <stop offset="100%" stop-color="#5E1111"/>
+    </linearGradient>
+    <linearGradient id="goldNeck" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#8A6932"/>
+      <stop offset="50%" stop-color="#F2DBA4"/>
+      <stop offset="100%" stop-color="#8A6932"/>
+    </linearGradient>
+  </defs>
+  <!-- Stopper & ornate gold neck -->
+  <rect x="14.5" y="2.5" width="7" height="3.5" rx="1" fill="url(#goldNeck)"/>
+  <rect x="12.5" y="6.2" width="11" height="2.4" rx="0.8" fill="#D4AF62"/>
+  <path d="M 14.5 8.6 L 14.5 14 L 7.5 23.5 C 5.6 26.2 6.0 30.8 8.6 34.4 C 11.2 38.0 14.6 40.5 18 41.2 C 21.4 40.5 24.8 38.0 27.4 34.4 C 30.0 30.8 30.4 26.2 28.5 23.5 L 21.5 14 L 21.5 8.6 Z" fill="#1C1414" stroke="#D4AF62" stroke-width="1.35"/>
+  <!-- Liquid fill -->
+  <path d="M 9.6 25.0 L 26.4 25.0 C 28.4 27.4 28.2 31.2 26.0 34.0 C 23.6 37.0 20.8 39.0 18 39.6 C 15.2 39.0 12.4 37.0 10.0 34.0 C 7.8 31.2 7.6 27.4 9.6 25.0 Z" fill="url(#crimGlass)"/>
+  <!-- Specular glass sheen & filigree ring -->
+  <path d="M 11.6 27.0 C 10.8 29.8 11.4 33.0 13.4 35.4" fill="none" stroke="#F8B4B4" stroke-width="1.1" stroke-linecap="round" stroke-opacity="0.7"/>
+  <path d="M 12.2 14.2 L 23.8 14.2" stroke="#E8CA82" stroke-width="1.2"/>
+  <polygon points="18,16.5 20.5,19.8 18,23.1 15.5,19.8" fill="none" stroke="#DFBE76" stroke-width="0.9"/>
+</svg>

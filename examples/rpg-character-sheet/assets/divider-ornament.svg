@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="520" height="10" viewBox="0 0 520 10">
+  <defs>
+    <linearGradient id="divLeft" gradientUnits="userSpaceOnUse" x1="2" y1="5" x2="244" y2="5">
+      <stop offset="0%" stop-color="#8C6F38" stop-opacity="0.06"/>
+      <stop offset="50%" stop-color="#C8A257" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#F0D89C" stop-opacity="1"/>
+    </linearGradient>
+    <linearGradient id="divRight" gradientUnits="userSpaceOnUse" x1="276" y1="5" x2="518" y2="5">
+      <stop offset="0%" stop-color="#F0D89C" stop-opacity="1"/>
+      <stop offset="50%" stop-color="#C8A257" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#8C6F38" stop-opacity="0.06"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="4.55" width="242" height="0.9" fill="url(#divLeft)"/>
+  <rect x="276" y="4.55" width="242" height="0.9" fill="url(#divRight)"/>
+  <polygon points="234,5 238,2.8 242,5 238,7.2" fill="#B59148"/>
+  <polygon points="278,5 282,2.8 286,5 282,7.2" fill="#B59148"/>
+  <polygon points="260,0.8 272,5 260,9.2 248,5" fill="#141210" stroke="#DFBE76" stroke-width="0.95"/>
+  <polygon points="260,2.8 265,5 260,7.2 255,5" fill="#F0D89C"/>
+</svg>
