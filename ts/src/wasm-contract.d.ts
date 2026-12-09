@@ -63,6 +63,10 @@ export class ImageAssets implements Disposable {
 
 export function compile(specJson: string, fonts: FontSet, images: ImageAssets): CompiledDocument;
 
+export function formatNumber(value: number, format?: string | null): string;
+
+export function formatSignedDelta(value: number, format?: string | null): string;
+
 export function hasBundledFonts(): boolean;
 
 export function hasSvgSupport(): boolean;

@@ -17,9 +17,9 @@ import {
   text,
   textRun,
   totalPages,
-} from "f10";
-import type { BoxSpec, NodeSpec, RowSpec, StackSpec, TextSpec } from "f10";
-import { compile } from "f10/node";
+} from "f10-engine";
+import type { BoxSpec, NodeSpec, RowSpec, StackSpec, TextSpec } from "f10-engine";
+import { compile } from "f10-engine/node";
 
 import {
   CONSULTING_DARK_16X9,

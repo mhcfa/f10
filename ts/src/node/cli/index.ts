@@ -1,12 +1,21 @@
-import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import type { DebugPdfOptions, DocumentSummary, MarkdownOptions } from "../../audit.js";
 import { isF10Error } from "../../errors.js";
-import { loadFonts } from "../fonts.js";
+import type { FontSet } from "../../runtime.js";
+import { listFontDirFiles, loadFonts } from "../fonts.js";
 import { compile } from "../index.js";
-import { formatHelp, parseCliArgs, readPackageVersion } from "./args.js";
-import type { CheckCommand, CheckCommandOutput, CheckFormat, RenderCommand } from "./args.js";
+import { writePdfBytesToFile } from "../pdf.js";
+import { findPackageRoot, formatHelp, parseCliArgs, readPackageVersion } from "./args.js";
+import type {
+  AgentInitCommand,
+  CheckCommand,
+  CheckCommandOutput,
+  CheckFormat,
+  CliFontSource,
+  GuideCommand,
+  RenderCommand,
+} from "./args.js";
 import {
   describeError,
   formatCheckJson,
@@ -17,11 +26,13 @@ import {
 } from "./format.js";
 import type { CheckJsonOutput } from "./format.js";
 import { loadDocumentInput } from "./input.js";
+import { initAgentSkill, renderGuide } from "./skills.js";
 
 export type { CheckFormat, CheckJsonOutput };
 
 export interface CliIo {
   readonly cwd: string;
+  readonly packageRoot?: string;
   readonly readStdin: () => Promise<string>;
   readonly writeStdout: (text: string) => void | Promise<void>;
   readonly writeStdoutBytes: (bytes: Uint8Array) => void | Promise<void>;
@@ -204,12 +215,35 @@ function buildDebugPdfOptions(
   };
 }
 
+function loadCliFonts(
+  sources: readonly CliFontSource[],
+  bundledFonts: boolean,
+  cwd: string,
+): FontSet {
+  const paths: string[] = [];
+  for (const source of sources) {
+    switch (source.kind) {
+      case "file":
+        paths.push(source.path);
+        break;
+      case "dir":
+        paths.push(...listFontDirFiles(source.path, cwd));
+        break;
+      default: {
+        const unreachable: never = source;
+        throw new Error(`unexpected font source: ${String(unreachable)}`);
+      }
+    }
+  }
+  return loadFonts(paths, { bundledLatin: bundledFonts, baseDir: cwd });
+}
+
 async function runCheck(cmd: CheckCommand, io: CliIo): Promise<number> {
   const loaded = await loadDocumentInput(cmd.input, cmd.baseDir, io);
   let output: string;
   let hasErrors: boolean;
 
-  const fonts = loadFonts(cmd.fonts, { bundledLatin: cmd.bundledFonts, baseDir: io.cwd });
+  const fonts = loadCliFonts(cmd.fontSources, cmd.bundledFonts, io.cwd);
   try {
     const compiled = compile(loaded.document, { fonts, baseDir: loaded.baseDir });
     try {
@@ -245,7 +279,7 @@ async function runRender(cmd: RenderCommand, io: CliIo): Promise<number> {
   let pdfBytes: Uint8Array;
   let summary: DocumentSummary;
 
-  const fonts = loadFonts(cmd.fonts, { bundledLatin: cmd.bundledFonts, baseDir: io.cwd });
+  const fonts = loadCliFonts(cmd.fontSources, cmd.bundledFonts, io.cwd);
   try {
     const compiled = compile(loaded.document, { fonts, baseDir: loaded.baseDir });
     try {
@@ -287,7 +321,7 @@ async function runRender(cmd: RenderCommand, io: CliIo): Promise<number> {
 
   const resolvedOutputPath = resolve(io.cwd, cmd.output);
   try {
-    writeFileSync(resolvedOutputPath, pdfBytes);
+    writePdfBytesToFile(resolvedOutputPath, pdfBytes);
   } catch (err: unknown) {
     throw new CliIoError(
       `failed to write output file "${cmd.output}" (resolved: "${resolvedOutputPath}"): ${describeError(err)}`,
@@ -296,6 +330,25 @@ async function runRender(cmd: RenderCommand, io: CliIo): Promise<number> {
   }
 
   await io.writeStdout(statusLine);
+  return 0;
+}
+
+async function runGuide(cmd: GuideCommand, io: CliIo): Promise<number> {
+  const packageRoot = io.packageRoot ?? findPackageRoot();
+  const output = renderGuide(cmd.mode, packageRoot);
+  await io.writeStdout(output);
+  return 0;
+}
+
+async function runAgentInit(cmd: AgentInitCommand, io: CliIo): Promise<number> {
+  const packageRoot = io.packageRoot ?? findPackageRoot();
+  const targetDir = initAgentSkill({
+    cwd: io.cwd,
+    packageRoot,
+    ...(cmd.dest !== undefined ? { dest: cmd.dest } : {}),
+    overwrite: cmd.overwrite,
+  });
+  await io.writeStdout(`Initialized f10-reporting skill in ${targetDir}\n`);
   return 0;
 }
 
@@ -319,6 +372,10 @@ export async function runCli(argv: readonly string[], io?: CliIo): Promise<numbe
         return await runCheck(cmd, activeIo);
       case "render":
         return await runRender(cmd, activeIo);
+      case "guide":
+        return await runGuide(cmd, activeIo);
+      case "agent-init":
+        return await runAgentInit(cmd, activeIo);
       default: {
         const unreachable: never = cmd;
         throw new Error(`unexpected parsed command: ${String(unreachable)}`);

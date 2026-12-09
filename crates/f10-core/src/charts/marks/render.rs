@@ -1,26 +1,28 @@
-//! Overlay mark placement orchestrator (z-order and deferred `referenceLine` / `band` edge gap breaking).
+//! Overlay mark placement orchestrator (z-order and deferred `growthArrow`, primary-label
+//! backdrop, `referenceLine`, and `band` edge emission).
 
 use crate::charts::cartesian::CartesianPlotContext;
 use crate::charts::marks::band::{
     render_band_inline_labels, render_bands_background, splice_band_edge_segments,
 };
-use crate::charts::marks::callout::render_callouts;
+use crate::charts::marks::bar_label::PrimaryLabelTable;
+use crate::charts::marks::callout::{CategoricalCalloutContext, render_callouts};
 use crate::charts::marks::common::{MarkRenderEnv, PlotCanvas, collect_hard_obstacles};
 use crate::charts::marks::geom::{Aabb, SeriesObstacles};
-use crate::charts::marks::growth_arrow::{GrowthArrowRenderInputs, render_growth_arrows};
-use crate::charts::marks::line_overlay::render_line_overlays;
+use crate::charts::marks::growth_arrow::{render_growth_arrows, splice_growth_arrows};
+use crate::charts::marks::line_overlay::{LineOverlayRenderOutput, render_line_overlays};
 use crate::charts::marks::point_marker::render_point_markers;
 use crate::charts::marks::reference_line::{
     render_reference_lines, splice_reference_line_segments,
 };
 use crate::charts::marks::{AxisLimitKind, ChartMark, OverlayMarksOutcome, PrimaryOverlayContext};
-use crate::charts::scene::ChartError;
+use crate::charts::scene::{ChartError, ChartPrimitive};
 use crate::geometry::Rect;
 
 /// Renders all overlay marks (`band` background fills behind series, `lineOverlay` polylines/
-/// markers/value labels, `referenceLine`, `band` inline labels, `pointMarker`, `growthArrow`,
-/// deferred gap-broken `referenceLine` segments and `band` boundary edges, then `callout`) into
-/// `ctx`.
+/// markers/value labels, `referenceLine`, `band` inline labels, `pointMarker`, `growthArrow`
+/// placement, `callout`, then deferred gap-broken `growthArrow` brackets/pills, primary-label
+/// backdrops, gap-broken `referenceLine` segments, and `band` boundary edges) into `ctx`.
 pub(super) fn render_overlay_marks(
     ctx: &mut CartesianPlotContext<'_>,
     marks: &[ChartMark],
@@ -81,10 +83,16 @@ pub(super) fn render_overlay_marks(
         viewport_aabb,
         family_refs: &family_refs,
         primary_limit_kind,
-        primary_obs_start,
         series_obstacles,
         overlay_ctx,
     };
+
+    let mut primary_labels = PrimaryLabelTable::new(
+        primary_label_boxes,
+        &ctx.unclipped_primitives,
+        overlay_ctx.bar_label_hosts,
+        primary_obs_start,
+    );
 
     // 1. Prepend `band` fills strictly behind preset series and record deferred boundary edges.
     let (pending_band_labels, pending_band_edges) =
@@ -94,11 +102,15 @@ pub(super) fn render_overlay_marks(
     // 3. `lineOverlay` clipped polylines, clipped haloed markers (registering obstacles), capture
     //    `ref_line_insert_idx` right after `lineOverlay` markers, relocate/protect primary labels,
     //    then emit optional `showValues` unclipped labels.
-    let (ref_line_insert_idx, line_overlay_markers) = render_line_overlays(
+    let LineOverlayRenderOutput {
+        ref_line_insert_idx,
+        marker_aabbs: line_overlay_markers,
+        segments: line_overlay_segments,
+    } = render_line_overlays(
         ctx,
         &line_overlays,
         &env,
-        primary_label_boxes,
+        &mut primary_labels,
         &mut active_obstacles,
         &mut hard_obstacles,
         &mut outcome,
@@ -141,39 +153,80 @@ pub(super) fn render_overlay_marks(
     let mut marker_obstacles = Vec::with_capacity(
         overlay_ctx.series_marker_rects.len()
             + line_overlay_markers.len()
-            + point_marker_aabbs.len(),
+            + point_marker_aabbs.len()
+            + growth_arrows.len(),
     );
     marker_obstacles.extend_from_slice(overlay_ctx.series_marker_rects);
     marker_obstacles.extend(line_overlay_markers);
     marker_obstacles.extend(point_marker_aabbs);
+    let pre_arrow_marker_len = marker_obstacles.len();
 
-    // 7. `growthArrow` unclipped stepped brackets, triangular arrowheads, and bordered pill labels
-    //    (pills pushed to `outcome.mark_label_boxes` & `hard_obstacles`; bracket segments break
-    //    around hard obstacles minus self plus point-like marker AABBs, never bar rects).
-    render_growth_arrows(
+    // 7. `growthArrow` placement (pills pushed to `outcome.mark_label_boxes` & `hard_obstacles`,
+    //    bracket segments & arrowheads pushed to `active_obstacles`); primitive emission is
+    //    deferred to Step 9 so bracket arms break around finalized post-callout bar labels.
+    let pending_growth_arrows = render_growth_arrows(
         ctx,
         &growth_arrows,
         &env,
-        GrowthArrowRenderInputs {
-            primary_label_boxes,
-            marker_obstacles: &marker_obstacles,
-        },
+        primary_labels.boxes,
         &mut active_obstacles,
         &mut hard_obstacles,
         &mut outcome,
     )?;
+    marker_obstacles.extend_from_slice(&pending_growth_arrows.arrowhead_aabbs);
+    let callout_obs_start = hard_obstacles.len();
 
-    // 8. Deferred gap-broken stroke emission once all `lineOverlay` value labels, inline mark
-    //    label boxes, and `growthArrow` pills are finalized:
-    //    (a) splice `referenceLine` segments at `ref_line_insert_idx` first (higher index), then
-    //    (b) splice `band` boundary edges in reverse `insert_idx` order preserving exact
+    // 8. `callout` unclipped leaders + anchor dots + cards + text avoiding `lineOverlay`
+    //    polylines/markers/labels, `referenceLine` segments, `pointMarker` shapes, `growthArrow`
+    //    brackets/arrowheads/pills, and prior inline mark labels (with 3-stage bar-label routing
+    //    and post-hoc Pass 3 collision audit against finalized `hard_obstacles`).
+    render_callouts(
+        ctx,
+        &callouts,
+        &env,
+        CategoricalCalloutContext {
+            primary_labels: &mut primary_labels,
+            marker_obstacles: &marker_obstacles,
+            line_overlay_segments: &line_overlay_segments,
+        },
+        active_obstacles.as_ref().unwrap_or(env.series_obstacles),
+        &mut hard_obstacles,
+        &mut outcome,
+    )?;
+
+    // 9. Deferred emission once all primary-label relocations (`lineOverlay` and `callout`),
+    //    inline mark label boxes, and `growthArrow` pills are finalized:
+    //    (a) splice gap-broken `growthArrow` primitives into `ctx.unclipped_primitives` strictly
+    //        before `callout` primitives (breaking against finalized pre-callout `hard_obstacles`
+    //        and pre-arrow point-like `marker_obstacles`),
+    //    (b) prepend primary-label backdrop pills at `0..0` of `ctx.unclipped_primitives`,
+    //    (c) splice `referenceLine` segments at `ref_line_insert_idx` first (higher index), then
+    //    (d) splice `band` boundary edges in reverse `insert_idx` order preserving exact
     //        `[fill_0, edges_0..., fill_1, edges_1..., series...]` z-order behind series.
+    let growth_arrow_hard = hard_obstacles
+        .get(..callout_obs_start)
+        .unwrap_or(&hard_obstacles);
+    let growth_arrow_markers = marker_obstacles
+        .get(..pre_arrow_marker_len)
+        .unwrap_or(&marker_obstacles);
+    splice_growth_arrows(
+        ctx,
+        pending_growth_arrows,
+        growth_arrow_hard,
+        growth_arrow_markers,
+    )?;
+
+    let mut queued_backdrops: Vec<ChartPrimitive> = Vec::new();
+    primary_labels.emit_backdrops(&mut queued_backdrops, ctx.theme.callout_fill)?;
+    if !queued_backdrops.is_empty() {
+        ctx.unclipped_primitives.splice(0..0, queued_backdrops);
+    }
     splice_reference_line_segments(
         &mut ctx.clipped_primitives,
         ref_line_insert_idx,
         pending_ref_lines,
         env.plot_aabb,
-        primary_label_boxes,
+        primary_labels.boxes,
         &outcome.mark_label_boxes,
     )?;
     splice_band_edge_segments(
@@ -181,20 +234,8 @@ pub(super) fn render_overlay_marks(
         &pending_band_edges,
         &band_own_labels,
         env.plot_aabb,
-        primary_label_boxes,
+        primary_labels.boxes,
         &outcome.mark_label_boxes,
-    )?;
-
-    // 9. `callout` unclipped leaders + anchor dots + cards + text avoiding `lineOverlay`
-    //    polylines/markers/labels, `referenceLine` segments, `pointMarker` shapes, `growthArrow`
-    //    brackets/arrowheads/pills, and prior inline mark labels.
-    render_callouts(
-        ctx,
-        &callouts,
-        &env,
-        active_obstacles.as_ref().unwrap_or(env.series_obstacles),
-        &mut hard_obstacles,
-        &mut outcome,
     )?;
 
     Ok(outcome)

@@ -11,6 +11,7 @@ import type {
 import type {
   DebugPdfOptions,
   DocumentSummary,
+  FontAxisInfo,
   FontFaceInfo,
   FontSlant,
   MarkdownOptions,
@@ -50,13 +51,88 @@ const MAX_U32 = 0xffff_ffff;
 
 let initialized = false;
 let initPromise: Promise<void> | null = null;
+let autoInitHook: (() => void) | null = null;
 
-function assertInitialized(): void {
+function describeInitFailure(err: unknown): string {
+  try {
+    if (err instanceof Error && err.message.length > 0) {
+      return err.message;
+    }
+    return String(err);
+  } catch {
+    return "unknown error";
+  }
+}
+
+function wrapInitFailure(err: unknown): F10Error {
+  if (isF10Error(err) && (err.code === "INIT_FAILED" || err.code === "INIT_IN_PROGRESS")) {
+    return err;
+  }
+  const rehydrated = rehydrateF10Error(err);
+  if (
+    rehydrated !== undefined &&
+    (rehydrated.code === "INIT_FAILED" || rehydrated.code === "INIT_IN_PROGRESS")
+  ) {
+    return rehydrated;
+  }
+  return new F10Error(
+    "INIT_FAILED",
+    `failed to initialize f10 WASM runtime: ${describeInitFailure(err)}`,
+    { cause: err },
+  );
+}
+
+/**
+ * Internal hook allowing host entrypoints (e.g. Node conditional root export) to register lazy
+ * synchronous WASM auto-initialization without pulling host imports into the browser bundle.
+ *
+ * @internal
+ */
+export function registerAutoInit(hook: () => void): void {
+  autoInitHook = hook;
+}
+
+/**
+ * Internal query returning `true` while an asynchronous `init()` call is currently in flight.
+ *
+ * @internal
+ */
+export function isInitPending(): boolean {
+  return initPromise !== null;
+}
+
+function invokeAutoInit(hook: () => void): void {
+  try {
+    hook();
+  } catch (err: unknown) {
+    throw wrapInitFailure(err);
+  }
   if (!initialized) {
-    throw new Error(
-      'f10 WASM runtime is not initialized; call init() or initSync() first (or use "f10/node" in Node.js)',
+    throw new F10Error(
+      "INIT_FAILED",
+      "f10 WASM runtime auto-initialization hook completed without initializing runtime",
     );
   }
+}
+
+function assertInitialized(): void {
+  if (initialized) {
+    return;
+  }
+  if (initPromise !== null) {
+    throw new F10Error(
+      "INIT_IN_PROGRESS",
+      "f10 WASM runtime initialization is in progress; await init() before calling runtime APIs",
+    );
+  }
+  if (autoInitHook !== null) {
+    invokeAutoInit(autoInitHook);
+    return;
+  }
+  throw new F10Error(
+    "NOT_INITIALIZED",
+    'f10 WASM runtime is not initialized; call init() or initSync() first (or use "f10-engine/node" in Node.js)',
+  );
 }
 
 function isNonNegativeInt(value: unknown): value is number {
@@ -149,7 +225,77 @@ function serializeOptionsJson(options: unknown, context: string): string {
   }
 }
 
-function decodeFontFaceInfoList(raw: string): readonly FontFaceInfo[] {
+function isPrintableAsciiTag(value: unknown): value is string {
+  if (typeof value !== "string" || value.length !== 4) {
+    return false;
+  }
+  for (let i = 0; i < 4; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code > 0x7e) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function normalizeZero(value: number): number {
+  return value === 0 ? 0 : value;
+}
+
+function decodeFontAxisInfoList(rawAxes: unknown, faceIdx: number): readonly FontAxisInfo[] {
+  if (!Array.isArray(rawAxes) || rawAxes.length === 0) {
+    throw new F10Error("INVALID_JSON", `malformed FontFaceInfo.axes at index ${faceIdx}`);
+  }
+  const seenTags = new Set<string>();
+  const axes: FontAxisInfo[] = [];
+  for (let axisIdx = 0; axisIdx < rawAxes.length; axisIdx += 1) {
+    const rawAxis: unknown = rawAxes[axisIdx];
+    if (!isPlainRecord(rawAxis)) {
+      throw new F10Error(
+        "INVALID_JSON",
+        `expected object at font faces[${faceIdx}].axes[${axisIdx}]`,
+      );
+    }
+    const tag: unknown = Reflect.get(rawAxis, "tag");
+    const min: unknown = Reflect.get(rawAxis, "min");
+    const defaultVal: unknown = Reflect.get(rawAxis, "default");
+    const max: unknown = Reflect.get(rawAxis, "max");
+    if (
+      !isPrintableAsciiTag(tag) ||
+      seenTags.has(tag) ||
+      typeof min !== "number" ||
+      !Number.isFinite(min) ||
+      typeof defaultVal !== "number" ||
+      !Number.isFinite(defaultVal) ||
+      typeof max !== "number" ||
+      !Number.isFinite(max) ||
+      min > defaultVal ||
+      defaultVal > max
+    ) {
+      throw new F10Error(
+        "INVALID_JSON",
+        `malformed FontAxisInfo at font faces[${faceIdx}].axes[${axisIdx}]`,
+      );
+    }
+    seenTags.add(tag);
+    axes.push(
+      Object.freeze({
+        tag,
+        min: normalizeZero(min),
+        default: normalizeZero(defaultVal),
+        max: normalizeZero(max),
+      }),
+    );
+  }
+  return Object.freeze(axes);
+}
+
+/**
+ * Internal helper decoding serialized `FontFaceInfo[]` JSON from WASM.
+ *
+ * @internal
+ */
+export function decodeFontFaceInfoList(raw: string): readonly FontFaceInfo[] {
   const parsed = parseJson(raw, "font faces");
   if (!Array.isArray(parsed)) {
     throw new F10Error("INVALID_JSON", "expected font faces JSON array");
@@ -178,7 +324,23 @@ function decodeFontFaceInfoList(raw: string): readonly FontFaceInfo[] {
     ) {
       throw new F10Error("INVALID_JSON", `malformed FontFaceInfo at index ${idx}`);
     }
-    out.push(Object.freeze({ id, blobId, faceIndex, family, weight, slant }));
+
+    const face: {
+      id: number;
+      blobId: number;
+      faceIndex: number;
+      family: string;
+      weight: number;
+      slant: FontSlant;
+      axes?: readonly FontAxisInfo[];
+    } = { id, blobId, faceIndex, family, weight, slant };
+
+    const rawAxes: unknown = Reflect.get(item, "axes");
+    if (rawAxes !== undefined) {
+      face.axes = decodeFontAxisInfoList(rawAxes, idx);
+    }
+
+    out.push(Object.freeze(face));
   }
   return Object.freeze(out);
 }
@@ -413,7 +575,8 @@ async function runAsyncInit(source?: WasmInitInput): Promise<void> {
       resolved = source;
     } else {
       if (!source.ok) {
-        throw new Error(
+        throw new F10Error(
+          "INIT_FAILED",
           `failed to fetch Wasm: ${source.status} ${source.statusText} fetching '${source.url}'`,
         );
       }
@@ -438,6 +601,14 @@ export function init(source?: WasmInitInput): Promise<void> {
   if (initPromise !== null) {
     return initPromise;
   }
+  if (source === undefined && autoInitHook !== null) {
+    try {
+      invokeAutoInit(autoInitHook);
+    } catch (err: unknown) {
+      return Promise.reject(wrapInitFailure(err));
+    }
+    return Promise.resolve();
+  }
   const pending = Promise.resolve()
     .then(() => runAsyncInit(source))
     .then(
@@ -447,7 +618,7 @@ export function init(source?: WasmInitInput): Promise<void> {
       },
       (err: unknown) => {
         initPromise = null;
-        rethrowWasmError(err);
+        throw wrapInitFailure(err);
       },
     );
   initPromise = pending;
@@ -456,20 +627,23 @@ export function init(source?: WasmInitInput): Promise<void> {
 
 /**
  * Synchronously initializes the `f10` WASM runtime from raw `.wasm` bytes. Safe to call repeatedly.
- * Throws if an asynchronous `init()` call is currently in progress.
+ * Throws `F10Error("INIT_IN_PROGRESS")` if an asynchronous `init()` call is currently in progress.
  */
 export function initSync(source: WasmSyncInitInput): void {
   if (initialized) {
     return;
   }
   if (initPromise !== null) {
-    throw new Error(
+    throw new F10Error(
+      "INIT_IN_PROGRESS",
       "cannot call initSync() while async init() is in progress; await init() or initialize synchronously before calling init()",
     );
   }
-  callWasm(() => {
+  try {
     wasm.initSync({ module: source });
-  });
+  } catch (err: unknown) {
+    throw wrapInitFailure(err);
+  }
   initialized = true;
 }
 
@@ -494,6 +668,35 @@ export function hasBundledFonts(): boolean {
 export function hasSvgSupport(): boolean {
   assertInitialized();
   return callWasm(() => wasm.hasSvgSupport());
+}
+
+function validateFormatArgs(value: unknown, format: unknown): void {
+  if (typeof value !== "number") {
+    throw new F10Error("INVALID_VALUE", "format value must be a number");
+  }
+  if (format !== undefined && typeof format !== "string") {
+    throw new F10Error("INVALID_VALUE", "format specifier must be a string when provided");
+  }
+}
+
+/**
+ * Formats a finite number using `f10-core`'s canonical `ValueFormatSpec` syntax.
+ * When `format` is omitted, defaults to grouped minimal decimals.
+ */
+export function formatNumber(value: number, format?: string): string {
+  assertInitialized();
+  validateFormatArgs(value, format);
+  return callWasm(() => wasm.formatNumber(value, format));
+}
+
+/**
+ * Formats a finite number as a signed delta (`+` on positive, spec sign on negative, unsigned zero)
+ * using `f10-core`'s canonical `ValueFormatSpec` syntax.
+ */
+export function formatSignedDelta(value: number, format?: string): string {
+  assertInitialized();
+  validateFormatArgs(value, format);
+  return callWasm(() => wasm.formatSignedDelta(value, format));
 }
 
 let unwrapFontSet = (_fonts: FontSet): WasmFontSet => {
@@ -561,7 +764,7 @@ export class FontSet implements Disposable {
 
   #requireRaw(): WasmFontSet {
     if (this.#raw === null) {
-      throw new Error("FontSet handle has been disposed");
+      throw new F10Error("HANDLE_DISPOSED", "FontSet handle has been disposed");
     }
     return this.#raw;
   }
@@ -637,7 +840,7 @@ export class ImageAssets implements Disposable {
 
   #requireRaw(): WasmImageAssets {
     if (this.#raw === null) {
-      throw new Error("ImageAssets handle has been disposed");
+      throw new F10Error("HANDLE_DISPOSED", "ImageAssets handle has been disposed");
     }
     return this.#raw;
   }
@@ -674,6 +877,10 @@ let makeCompiledDocument = (_raw: WasmCompiledDocument): CompiledDocument => {
   throw new Error("CompiledDocument factory not initialized");
 };
 
+let unwrapCompiledDocument = (_doc: CompiledDocument): WasmCompiledDocument => {
+  throw new Error("CompiledDocument unwrapper not initialized");
+};
+
 /**
  * Opaque compiled document handle exposing Pass 3 layout/glyph/chart diagnostics, audit summaries,
  * Markdown layout maps, strict `emitPdf()`, and permissive `emitDebugPdf()`.
@@ -686,6 +893,7 @@ export class CompiledDocument implements Disposable {
   static {
     makeCompiledDocument = (raw: WasmCompiledDocument): CompiledDocument =>
       new CompiledDocument(raw);
+    unwrapCompiledDocument = (doc: CompiledDocument): WasmCompiledDocument => doc.#requireRaw();
   }
 
   private constructor(raw: WasmCompiledDocument) {
@@ -713,7 +921,7 @@ export class CompiledDocument implements Disposable {
 
   #requireRaw(): WasmCompiledDocument {
     if (this.#raw === null) {
-      throw new Error("CompiledDocument handle has been disposed");
+      throw new F10Error("HANDLE_DISPOSED", "CompiledDocument handle has been disposed");
     }
     return this.#raw;
   }
@@ -760,14 +968,19 @@ export class CompiledDocument implements Disposable {
   }
 }
 
-/** Internal liveness and identity check for `f10/node` host loaders before disk I/O. */
+/** Internal liveness and identity check for `f10-engine/node` host loaders before disk I/O. */
 export function assertLiveFontSet(fonts: FontSet): void {
   unwrapFontSet(fonts);
 }
 
-/** Internal liveness and identity check for `f10/node` host loaders before disk I/O. */
+/** Internal liveness and identity check for `f10-engine/node` host loaders before disk I/O. */
 export function assertLiveImageAssets(images: ImageAssets): void {
   unwrapImageAssets(images);
+}
+
+/** Internal liveness and identity check for `f10-engine/node` PDF save helpers before disk I/O. */
+export function assertLiveCompiledDocument(compiled: CompiledDocument): void {
+  unwrapCompiledDocument(compiled);
 }
 
 export type FileAssetResolver = (key: string, filePath: string) => Uint8Array;
@@ -775,13 +988,13 @@ export type FileAssetResolver = (key: string, filePath: string) => Uint8Array;
 function rejectBrowserFileAsset(key: string, filePath: string): never {
   throw new F10Error(
     "INVALID_VALUE",
-    `asset "${key}" uses file source (${filePath}), which is unsupported in browser-safe f10 compile(); use assetBytes() or "f10/node" compile()`,
+    `asset "${key}" uses file source (${filePath}), which is unsupported in browser-safe f10-engine compile(); use assetBytes() or "f10-engine/node" compile()`,
   );
 }
 
 /**
  * Internal canonical `AssetManifest` validator/resolver shared across browser-safe `compile()`,
- * `f10/node` `compile()`, and `hydrateAssetManifest()`.
+ * `f10-engine/node` `compile()`, and `hydrateAssetManifest()`.
  */
 export function resolveAssetManifestEntries(
   manifest: unknown,
@@ -825,7 +1038,7 @@ export function resolveAssetManifestEntries(
 }
 
 /**
- * Internal unified compile pipeline shared by browser-safe `f10` and Node `f10/node`.
+ * Internal unified compile pipeline shared by browser-safe `f10-engine` and Node `f10-engine/node`.
  */
 export function compileWithFileResolver(
   input: DocumentInput,

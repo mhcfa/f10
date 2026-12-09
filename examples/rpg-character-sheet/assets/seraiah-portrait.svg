@@ -1,0 +1,219 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="400" viewBox="0 0 300 400">
+  <defs>
+    <!-- Deep volcanic obsidian backdrop with solar eclipse warmth -->
+    <radialGradient id="bgGlow" cx="50%" cy="35%" r="58%">
+      <stop offset="0%" stop-color="#5E3E18" stop-opacity="0.72"/>
+      <stop offset="28%" stop-color="#302011" stop-opacity="0.58"/>
+      <stop offset="62%" stop-color="#14110E" stop-opacity="0.96"/>
+      <stop offset="100%" stop-color="#0B0A09" stop-opacity="1"/>
+    </radialGradient>
+    <radialGradient id="eclipseCore" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#F7DF9C" stop-opacity="0.40"/>
+      <stop offset="45%" stop-color="#C98A32" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#0B0A09" stop-opacity="0"/>
+    </radialGradient>
+    <!-- Metallic armor & gilded brass gradients -->
+    <linearGradient id="steelMain" x1="15%" y1="0%" x2="88%" y2="100%">
+      <stop offset="0%" stop-color="#534D46"/>
+      <stop offset="26%" stop-color="#2D2A27"/>
+      <stop offset="68%" stop-color="#181615"/>
+      <stop offset="100%" stop-color="#0E0D0C"/>
+    </linearGradient>
+    <linearGradient id="steelHighlight" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#8F7E66"/>
+      <stop offset="45%" stop-color="#3F3A34"/>
+      <stop offset="100%" stop-color="#161413"/>
+    </linearGradient>
+    <linearGradient id="goldLeaf" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FBF0C7"/>
+      <stop offset="35%" stop-color="#DFBC70"/>
+      <stop offset="72%" stop-color="#A8823B"/>
+      <stop offset="100%" stop-color="#694E20"/>
+    </linearGradient>
+    <linearGradient id="goldRim" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFF2C6"/>
+      <stop offset="50%" stop-color="#D7AF5F"/>
+      <stop offset="100%" stop-color="#765726"/>
+    </linearGradient>
+    <linearGradient id="crimsonCloak" x1="10%" y1="0%" x2="90%" y2="100%">
+      <stop offset="0%" stop-color="#962A26"/>
+      <stop offset="42%" stop-color="#621716"/>
+      <stop offset="82%" stop-color="#310B0C"/>
+      <stop offset="100%" stop-color="#150607"/>
+    </linearGradient>
+    <linearGradient id="halberdBlade" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#D7C7AE"/>
+      <stop offset="38%" stop-color="#6E655A"/>
+      <stop offset="100%" stop-color="#24201D"/>
+    </linearGradient>
+    <linearGradient id="bottomFade" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#0C0B0A" stop-opacity="0"/>
+      <stop offset="68%" stop-color="#0C0B0A" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#0C0B0A" stop-opacity="0.98"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Base obsidian sky & warm glow -->
+  <rect x="0" y="0" width="300" height="400" fill="#0B0A09"/>
+  <rect x="0" y="0" width="300" height="400" fill="url(#bgGlow)"/>
+
+  <!-- Subtle Gothic Cathedral Lancet Arch Tracery -->
+  <path d="M 22 390 L 22 146 Q 22 48 150 18 Q 278 48 278 146 L 278 390" fill="none" stroke="#3B2F21" stroke-width="1.2" opacity="0.65"/>
+  <path d="M 32 390 L 32 152 Q 32 62 150 32 Q 268 62 268 152 L 268 390" fill="none" stroke="#5A462B" stroke-width="0.7" opacity="0.5"/>
+  <path d="M 74 96 Q 150 42 226 96" fill="none" stroke="#4D3B24" stroke-width="0.7" opacity="0.45"/>
+
+  <!-- Sundered Solar Halo behind Knight's Crown -->
+  <circle cx="150" cy="134" r="98" fill="url(#eclipseCore)"/>
+  <circle cx="150" cy="134" r="88" fill="none" stroke="#9B7A3E" stroke-width="0.85" stroke-opacity="0.55"/>
+  <circle cx="150" cy="134" r="81" fill="none" stroke="url(#goldLeaf)" stroke-width="1.35" stroke-opacity="0.75"/>
+  <circle cx="150" cy="134" r="75" fill="none" stroke="#7E612F" stroke-width="0.65" stroke-dasharray="3 4.5" stroke-opacity="0.7"/>
+
+  <!-- Radiant Sunburst Rays (Byzantine/Soulsborne Saint Aura) -->
+  <g stroke="url(#goldRim)" stroke-opacity="0.52">
+    <line x1="150" y1="22" x2="150" y2="54" stroke-width="1.4"/>
+    <line x1="115" y1="30" x2="127" y2="60" stroke-width="0.9"/>
+    <line x1="185" y1="30" x2="173" y2="60" stroke-width="0.9"/>
+    <line x1="82" y1="48" x2="104" y2="74" stroke-width="1.05"/>
+    <line x1="218" y1="48" x2="196" y2="74" stroke-width="1.05"/>
+    <line x1="56" y1="78" x2="86" y2="96" stroke-width="0.85"/>
+    <line x1="244" y1="78" x2="214" y2="96" stroke-width="0.85"/>
+    <line x1="42" y1="114" x2="74" y2="120" stroke-width="1.0"/>
+    <line x1="258" y1="114" x2="226" y2="120" stroke-width="1.0"/>
+    <line x1="44" y1="152" x2="76" y2="146" stroke-width="0.8"/>
+    <line x1="256" y1="152" x2="224" y2="146" stroke-width="0.8"/>
+  </g>
+  <!-- Halo cardinal diamonds -->
+  <polygon points="150,43 153.5,50 150,55 146.5,50" fill="#F2DA9C"/>
+  <polygon points="62,134 69,130.5 74,134 69,137.5" fill="#D9B66B"/>
+  <polygon points="238,134 231,130.5 226,134 231,137.5" fill="#D9B66B"/>
+
+  <!-- Sun-Split Halberd rising diagonally behind right shoulder -->
+  <g>
+    <!-- Shaft -->
+    <polygon points="220,24 227,26 168,392 160,390" fill="#2A221B" stroke="#7A5F32" stroke-width="0.8"/>
+    <!-- Brass collar rings -->
+    <polygon points="212,76 221,78 219,88 210,86" fill="url(#goldLeaf)"/>
+    <!-- Top spear spike -->
+    <polygon points="229,12 232,48 221,76 213,74 218,46" fill="url(#halberdBlade)" stroke="#E5C882" stroke-width="0.8"/>
+    <!-- Crescent sun-split axe blade -->
+    <path d="M 218 76 C 244 74 266 86 272 114 C 266 144 242 162 212 158 C 228 144 236 128 235 112 C 234 98 227 86 218 76 Z" fill="url(#halberdBlade)" stroke="#DFBE74" stroke-width="1.0"/>
+    <path d="M 224 85 C 243 86 258 97 262 115 C 258 134 244 146 226 148" fill="none" stroke="#F4DFAA" stroke-width="0.8" opacity="0.65"/>
+    <!-- Back fluke beak -->
+    <path d="M 212 94 L 194 98 L 210 112 Z" fill="#463F38" stroke="#A68544" stroke-width="0.7"/>
+  </g>
+
+  <!-- Flowing Tattered Crimson Cloak (Back Layer) -->
+  <path d="M 74 220 C 42 248 20 314 14 398 L 286 398 C 280 318 258 252 224 222 Z" fill="#260A0B"/>
+
+  <!-- Broad Armored Shoulders & Fluted Cuirass -->
+  <!-- Left Pauldron (viewer's left, sunlit rim) -->
+  <path d="M 110 210 C 76 214 48 232 34 266 C 24 294 26 322 36 346 L 98 332 L 114 232 Z" fill="url(#steelMain)" stroke="#D4B26A" stroke-width="1.2"/>
+  <path d="M 41 268 C 58 256 80 250 105 248" fill="none" stroke="url(#goldLeaf)" stroke-width="1.15"/>
+  <path d="M 32 294 C 54 282 78 276 102 274" fill="none" stroke="#9B7C40" stroke-width="0.95"/>
+  <path d="M 32 318 C 54 307 78 302 100 300" fill="none" stroke="#7A6031" stroke-width="0.85"/>
+  <!-- Left shoulder rim sheen -->
+  <path d="M 106 212 C 74 217 48 235 36 266" fill="none" stroke="#F8E4AF" stroke-width="1.4" opacity="0.85"/>
+
+  <!-- Right Pauldron (viewer's right, deeper shadow) -->
+  <path d="M 190 210 C 224 214 252 232 266 266 C 276 294 274 322 264 346 L 202 332 L 186 232 Z" fill="url(#steelMain)" stroke="#8F713A" stroke-width="1.05"/>
+  <path d="M 259 268 C 242 256 220 250 195 248" fill="none" stroke="#A68443" stroke-width="0.95"/>
+  <path d="M 268 294 C 246 282 222 276 198 274" fill="none" stroke="#785E2F" stroke-width="0.85"/>
+  <path d="M 268 318 C 246 307 222 302 200 300" fill="none" stroke="#5C4824" stroke-width="0.75"/>
+
+  <!-- Central Fluted Chestplate / Cuirass -->
+  <path d="M 102 216 L 150 236 L 198 216 L 214 398 L 86 398 Z" fill="url(#steelHighlight)" stroke="#9C7C3F" stroke-width="1.0"/>
+  <!-- Cuirass center ridge & gothic fluting -->
+  <line x1="150" y1="236" x2="150" y2="394" stroke="url(#goldLeaf)" stroke-width="1.35"/>
+  <path d="M 116 246 L 136 372" stroke="#6E5A36" stroke-width="0.85" opacity="0.7"/>
+  <path d="M 184 246 L 164 372" stroke="#4D3E25" stroke-width="0.85" opacity="0.7"/>
+  <path d="M 128 242 L 143 358" stroke="#9B7C40" stroke-width="0.75" opacity="0.65"/>
+  <path d="M 172 242 L 157 358" stroke="#5A4728" stroke-width="0.75" opacity="0.65"/>
+  <!-- Engraved Sun Cross on Breastplate -->
+  <circle cx="150" cy="296" r="22" fill="none" stroke="url(#goldLeaf)" stroke-width="1.15" opacity="0.85"/>
+  <polygon points="150,264 154,292 178,296 154,300 150,332 146,300 122,296 146,292" fill="url(#goldLeaf)" opacity="0.78"/>
+  <circle cx="150" cy="296" r="4" fill="#181512" stroke="#F4DFAA" stroke-width="1"/>
+
+  <!-- Draped Crimson Surcoat / Cloak Mantle over Left Shoulder & Chest -->
+  <path d="M 96 206 C 68 218 46 254 34 316 L 20 398 L 116 398 C 110 342 118 282 138 238 L 112 206 Z" fill="url(#crimsonCloak)" stroke="#75211D" stroke-width="0.9"/>
+  <!-- Cloak fold lines & gilded trim hem -->
+  <path d="M 88 228 C 72 276 62 332 54 396" fill="none" stroke="#360A0B" stroke-width="2.2" opacity="0.75"/>
+  <path d="M 106 238 C 94 286 88 338 86 396" fill="none" stroke="#B63932" stroke-width="1.0" opacity="0.5"/>
+  <path d="M 136 240 C 116 286 108 340 113 396" fill="none" stroke="url(#goldLeaf)" stroke-width="1.5"/>
+
+  <!-- Articulated Steel Gorget & Collar -->
+  <path d="M 110 194 C 122 214 136 224 150 226 C 164 224 178 214 190 194 L 198 218 C 180 236 165 244 150 245 C 135 244 120 236 102 218 Z" fill="url(#steelMain)" stroke="url(#goldLeaf)" stroke-width="1.15"/>
+  <path d="M 112 208 C 128 225 140 232 150 233 C 160 232 172 225 188 208" fill="none" stroke="#8F713A" stroke-width="0.8"/>
+
+  <!-- Solar Brooch Clasp on Left Clavicle -->
+  <circle cx="110" cy="224" r="10.5" fill="#181410" stroke="url(#goldLeaf)" stroke-width="1.4"/>
+  <polygon points="110,215 113,221 119,224 113,227 110,233 107,227 101,224 107,221" fill="#F4DFAA"/>
+  <circle cx="110" cy="224" r="2.4" fill="#B8332B"/>
+
+  <!-- Knight's Helmet: Fluted Blackened-Steel Sallet / Great-Helm -->
+  <!-- Neck mail / dark under-coif -->
+  <path d="M 122 176 L 178 176 L 182 206 L 118 206 Z" fill="#12100F"/>
+  <!-- Helm Cranium & Cheekplates -->
+  <path d="M 150 76 C 122 77 104 98 103 130 C 103 152 110 172 122 188 L 150 206 L 178 188 C 190 172 197 152 197 130 C 196 98 178 77 150 76 Z" fill="url(#steelMain)" stroke="url(#goldLeaf)" stroke-width="1.35"/>
+  <!-- Lit left helm bevel -->
+  <path d="M 149 78 C 124 80 107 100 106 130 C 106 150 112 169 124 185 L 149 202 Z" fill="url(#steelHighlight)" opacity="0.58"/>
+  <!-- Center Gothic Crest Ridge -->
+  <path d="M 150 72 L 154 116 L 150 205 L 146 116 Z" fill="url(#goldLeaf)" opacity="0.88"/>
+  <!-- Sculpted Brow Visor Plate -->
+  <path d="M 104 128 C 122 120 138 118 150 123 C 162 118 178 120 196 128 L 194 140 C 176 133 162 132 150 137 C 138 132 124 133 106 140 Z" fill="#1D1A18" stroke="url(#goldLeaf)" stroke-width="1.05"/>
+
+  <!-- Recessed Shadowed Eye-Slit & Faint Golden-Ember Gaze -->
+  <path d="M 112 135 C 126 131 138 132 147 137 L 146 145 C 136 141 124 141 114 144 Z" fill="#070606"/>
+  <path d="M 188 135 C 174 131 162 132 153 137 L 154 145 C 164 141 176 141 186 144 Z" fill="#070606"/>
+  <!-- Subtle ember glint inside dark visor -->
+  <ellipse cx="133" cy="139" rx="4.5" ry="1.6" fill="#F5C96B" opacity="0.88"/>
+  <ellipse cx="167" cy="139" rx="4.5" ry="1.6" fill="#E39D42" opacity="0.72"/>
+  <circle cx="133" cy="139" r="1.4" fill="#FFF7DC"/>
+  <circle cx="167" cy="139" r="1.2" fill="#FFE8AD"/>
+
+  <!-- Bevor / Cheek Fluting & Breather Slits -->
+  <path d="M 116 154 L 142 162 L 142 166 L 118 159 Z" fill="#0A0908" stroke="#6E5730" stroke-width="0.4"/>
+  <path d="M 121 166 L 142 173 L 142 177 L 123 171 Z" fill="#0A0908" stroke="#6E5730" stroke-width="0.4"/>
+  <path d="M 127 178 L 142 183 L 142 187 L 129 182 Z" fill="#0A0908" stroke="#6E5730" stroke-width="0.4"/>
+  <path d="M 184 154 L 158 162 L 158 166 L 182 159 Z" fill="#0A0908" stroke="#574426" stroke-width="0.4"/>
+  <path d="M 179 166 L 158 173 L 158 177 L 177 171 Z" fill="#0A0908" stroke="#574426" stroke-width="0.4"/>
+  <path d="M 173 178 L 158 183 L 158 187 L 171 182 Z" fill="#0A0908" stroke="#574426" stroke-width="0.4"/>
+  <!-- Chin gold filigree trim -->
+  <path d="M 122 188 L 150 206 L 178 188" fill="none" stroke="url(#goldLeaf)" stroke-width="1.35"/>
+
+  <!-- Forged 7-Spike Sun-Cinder Crown mounted onto the Helm -->
+  <g>
+    <!-- Crown base circlet -->
+    <path d="M 101 112 C 122 103 178 103 199 112 L 197 121 C 176 113 124 113 103 121 Z" fill="url(#goldLeaf)" stroke="#5A411B" stroke-width="0.8"/>
+    <!-- 7 Radiating Forged Sun Spikes -->
+    <polygon points="150,48 156,106 144,106" fill="url(#goldLeaf)" stroke="#5A411B" stroke-width="0.6"/>
+    <polygon points="131,62 141,107 131,108" fill="url(#goldLeaf)" stroke="#5A411B" stroke-width="0.5"/>
+    <polygon points="169,62 169,108 159,107" fill="url(#goldLeaf)" stroke="#5A411B" stroke-width="0.5"/>
+    <polygon points="111,76 127,108 117,111" fill="url(#goldLeaf)" stroke="#5A411B" stroke-width="0.5"/>
+    <polygon points="189,76 183,111 173,108" fill="url(#goldLeaf)" stroke="#5A411B" stroke-width="0.5"/>
+    <polygon points="94,94 114,111 105,115" fill="url(#goldRim)" stroke="#5A411B" stroke-width="0.5"/>
+    <polygon points="206,94 195,115 186,111" fill="url(#goldRim)" stroke="#5A411B" stroke-width="0.5"/>
+    <!-- Central ruby/ember cabochon on crown band -->
+    <polygon points="150,104 154.5,111 150,118 145.5,111" fill="#C43830" stroke="#FFF1C2" stroke-width="0.85"/>
+  </g>
+
+  <!-- Bottom Obsidian Vignette Scrim -->
+  <rect x="0" y="280" width="300" height="120" fill="url(#bottomFade)"/>
+
+  <!-- Drifting Golden Cinders & Embers -->
+  <g>
+    <polygon points="54,234 57,238 54,242 51,238" fill="#F8D27C" opacity="0.9"/>
+    <polygon points="244,214 247,218 244,222 241,218" fill="#E89A42" opacity="0.85"/>
+    <polygon points="68,166 70.5,169 68,172 65.5,169" fill="#FBE5A4" opacity="0.8"/>
+    <polygon points="228,284 231,288 228,292 225,288" fill="#F4C166" opacity="0.75"/>
+    <circle cx="84" cy="276" r="1.8" fill="#F5B454" opacity="0.8"/>
+    <circle cx="212" cy="186" r="1.6" fill="#FCE29C" opacity="0.75"/>
+    <circle cx="42" cy="196" r="1.4" fill="#D97D38" opacity="0.7"/>
+    <circle cx="256" cy="252" r="1.5" fill="#F6CA70" opacity="0.72"/>
+    <circle cx="96" cy="316" r="1.3" fill="#E88B3A" opacity="0.65"/>
+    <circle cx="192" cy="328" r="1.6" fill="#F9D988" opacity="0.7"/>
+    <circle cx="122" cy="64" r="1.2" fill="#FFF0BE" opacity="0.7"/>
+    <circle cx="182" cy="56" r="1.1" fill="#F0B85B" opacity="0.65"/>
+    <line x1="60" y1="296" x2="66" y2="282" stroke="#F4B75A" stroke-width="0.9" stroke-linecap="round" opacity="0.55"/>
+    <line x1="234" y1="248" x2="241" y2="232" stroke="#E08B3C" stroke-width="0.9" stroke-linecap="round" opacity="0.5"/>
+  </g>
+</svg>

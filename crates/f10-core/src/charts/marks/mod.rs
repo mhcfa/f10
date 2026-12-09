@@ -2,6 +2,7 @@
 //! `growthArrow`), mark legend resolution, and shared collision/geometry engine.
 
 mod band;
+mod bar_label;
 mod callout;
 mod collision;
 mod common;
@@ -14,18 +15,20 @@ mod render;
 mod scoring;
 mod xy;
 
-use crate::charts::bars::{ClusterSlotLayout, VerticalLabelPlacement};
+use crate::charts::bars::ClusterSlotLayout;
 use crate::charts::cartesian::{
     CartesianPlotContext, ChartLegendLoc, ChartOrientation, LegendEntry, LegendSwatch,
 };
 use crate::charts::scales::{normalize_f64_zero, validate_chart_text};
-use crate::charts::scene::{ChartClipState, ChartError, ChartMarkerShape, TextBoxMetrics};
+use crate::charts::scene::{ChartClipState, ChartError, ChartMarkerShape};
 use crate::charts::theme::ChartTheme;
 use crate::format::{ValueFormatSpec, format_number};
-use crate::geometry::{Pt, Rect};
+use crate::geometry::Rect;
 pub use crate::spec::MarkLabelPlacement;
 use crate::spec::{Rgba, SeriesMarker, StrokeStyle, ValueDomainMode};
 
+pub(crate) use self::bar_label::{BarLabelHost, BarLabelPlacement};
+pub(crate) use self::callout::callout_dot_outer_radius_pt;
 use self::collision::detect_chart_label_collisions;
 use self::common::PlotCanvas;
 pub(crate) use self::common::{
@@ -176,21 +179,10 @@ pub enum ChartMark {
     LineOverlay(LineOverlayMark),
 }
 
-/// Per-label host geometry for relocating vertical bar value/total labels off `lineOverlay` markers.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct VerticalBarLabelHost {
-    pub(crate) bar_rect: Option<Aabb>,
-    pub(crate) bar_color: Rgba,
-    pub(crate) placement: VerticalLabelPlacement,
-    pub(crate) metrics: TextBoxMetrics,
-    pub(crate) x: Pt,
-    pub(crate) color: Rgba,
-}
-
 /// Optional preset metadata threaded into overlay mark rendering.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct PrimaryOverlayContext<'a> {
-    pub(crate) vertical_bar_hosts: Option<&'a [VerticalBarLabelHost]>,
+    pub(crate) bar_label_hosts: Option<&'a [Option<BarLabelHost>]>,
     pub(crate) cluster_layout: Option<ClusterSlotLayout>,
     pub(crate) series_marker_rects: &'a [Aabb],
 }
@@ -202,6 +194,7 @@ pub(super) struct OverlayMarksOutcome {
     pub primary_overlay_marker_overlap_count: usize,
     pub callout_overlap_count: usize,
     pub callout_out_of_bounds_count: usize,
+    pub callout_leader_or_anchor_overlap_count: usize,
     pub clip_state: ChartClipState,
     pub secondary_clip_state: ChartClipState,
 }

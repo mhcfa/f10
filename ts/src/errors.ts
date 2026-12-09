@@ -1,11 +1,10 @@
 /**
- * Stable machine-readable fail-fast error codes mirroring `f10_core::ErrorCode` 1:1.
+ * Stable machine-readable fail-fast error codes mirroring `f10_core::ErrorCode` 1:1 in order.
  */
-export const ERROR_CODES = [
+export const CORE_ERROR_CODES = [
   "INVALID_GEOMETRY",
   "EMPTY_FONT_DATA",
   "INVALID_FONT",
-  "UNSUPPORTED_VARIABLE_FONT",
   "FONT_REGISTRY_CAPACITY_EXCEEDED",
   "INVALID_JSON",
   "EMPTY_DOCUMENT",
@@ -38,8 +37,27 @@ export const ERROR_CODES = [
   "INVALID_CHART",
 ] as const;
 
+/**
+ * Stable machine-readable host WASM runtime lifecycle and handle disposal error codes.
+ */
+export const RUNTIME_ERROR_CODES = [
+  "NOT_INITIALIZED",
+  "INIT_IN_PROGRESS",
+  "INIT_FAILED",
+  "HANDLE_DISPOSED",
+] as const;
+
+/**
+ * Unified list of all `f10` core (33) and host runtime (4) fail-fast error codes.
+ */
+export const ERROR_CODES = [...CORE_ERROR_CODES, ...RUNTIME_ERROR_CODES] as const;
+
+export type CoreErrorCode = (typeof CORE_ERROR_CODES)[number];
+export type RuntimeErrorCode = (typeof RUNTIME_ERROR_CODES)[number];
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
+const CORE_ERROR_CODE_SET: ReadonlySet<string> = new Set(CORE_ERROR_CODES);
+const RUNTIME_ERROR_CODE_SET: ReadonlySet<string> = new Set(RUNTIME_ERROR_CODES);
 const ERROR_CODE_SET: ReadonlySet<string> = new Set(ERROR_CODES);
 
 export interface F10ErrorOptions {
@@ -64,6 +82,14 @@ export class F10Error extends Error {
       this.astPath = options.astPath;
     }
   }
+}
+
+export function isCoreErrorCode(value: unknown): value is CoreErrorCode {
+  return typeof value === "string" && CORE_ERROR_CODE_SET.has(value);
+}
+
+export function isRuntimeErrorCode(value: unknown): value is RuntimeErrorCode {
+  return typeof value === "string" && RUNTIME_ERROR_CODE_SET.has(value);
 }
 
 export function isErrorCode(value: unknown): value is ErrorCode {

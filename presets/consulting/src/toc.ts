@@ -1,5 +1,5 @@
-import { F10Error, box, flex, link, pageRef, row, stack, text } from "f10";
-import type { InlineSpec, InlinesInput, Maybe, NodeSpec } from "f10";
+import { F10Error, box, flex, link, pageRef, row, stack, text } from "f10-engine";
+import type { InlineSpec, InlinesInput, Maybe, NodeSpec } from "f10-engine";
 
 import {
   applyFinancialTextRules,

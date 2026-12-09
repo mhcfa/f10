@@ -22,8 +22,9 @@ use crate::id::{FontBlobId, NodeId};
 use crate::images::ImageAssets;
 use crate::spec::PageId;
 use crate::test_support::font_fixtures::{
-    build_format4_cmap, build_renamed_font, build_sfnt, build_synthetic_cjk_font,
-    build_utf16_name_table, pack_ttc, read_sfnt_tables,
+    StaticTtfSpec, build_format4_cmap, build_renamed_font, build_sfnt, build_static_ttf,
+    build_synthetic_cjk_font, build_utf16_name_table, pack_ttc, read_sfnt_tables,
+    strip_variation_tables,
 };
 use crate::test_support::pdf_inspector::{
     ParsedLinkAnnot, ParsedLinkTarget, ParsedNamedDest, ParsedOutlineItem, ParsedPdf,
@@ -45,7 +46,8 @@ fn default_latin_fonts() -> FontSet {
 }
 
 fn build_synthetic_arabic_font() -> Vec<u8> {
-    let (version, mut tables) = read_sfnt_tables(DEFAULT_LATIN_FONTS[6].bytes);
+    let (version, mut tables) = read_sfnt_tables(DEFAULT_LATIN_FONTS[2].bytes);
+    strip_variation_tables(&mut tables);
     tables.retain(|(tag, _)| tag != b"name" && tag != b"cmap");
     tables.push((
         *b"name",
@@ -242,7 +244,7 @@ fn base_themes() -> Value {
             },
             "fonts": {
                 "sans": ["Instrument Sans"],
-                "mono": ["IBM Plex Mono"]
+                "mono": ["JetBrains Mono"]
             },
             "textStyles": {
                 "body": {
@@ -527,8 +529,8 @@ fn scenario_2_rich_text_ligatures_superscripts_tokens_ttc_and_y_offset_normaliza
     let ttc_bytes = pack_ttc(&[DEFAULT_LATIN_FONTS[0].bytes, &synthetic_cjk]);
 
     let mut fonts = FontSet::new();
-    // Register multi-face TTC first (face 0 = Instrument Sans Regular, face 1 = Test CJK),
-    // then remaining Latin weights/styles + IBM Plex Mono.
+    // Register multi-face TTC first (face 0 = Instrument Sans Variable, face 1 = Test CJK),
+    // then remaining bundled Latin variable faces.
     fonts.register(ttc_bytes).unwrap();
     for bundled in &DEFAULT_LATIN_FONTS[1..] {
         fonts.register(bundled.bytes).unwrap();
@@ -544,7 +546,7 @@ fn scenario_2_rich_text_ligatures_superscripts_tokens_ttc_and_y_offset_normaliza
                 },
                 "fonts": {
                     "sans": ["Instrument Sans", "Test CJK"],
-                    "mono": ["IBM Plex Mono"]
+                    "mono": ["JetBrains Mono"]
                 },
                 "textStyles": {
                     "body": {
@@ -1898,6 +1900,7 @@ fn scenario_6_degenerate_geometry_and_pdf_emit_failed_paths() {
                     advance: Pt::ZERO,
                     underline_offset: Pt::ZERO,
                     underline_thickness: Pt::ZERO,
+                    variations: Vec::new(),
                     glyphs: vec![ShapedGlyph {
                         id: 1,
                         x_offset: Pt::ZERO,
@@ -1916,6 +1919,7 @@ fn scenario_6_degenerate_geometry_and_pdf_emit_failed_paths() {
                     advance: Pt::ZERO,
                     underline_offset: Pt::ZERO,
                     underline_thickness: Pt::ZERO,
+                    variations: Vec::new(),
                     glyphs: Vec::new(),
                 },
             ],
@@ -5203,14 +5207,18 @@ fn s12_scenario_4_synthetic_table_emit_guards() {
 // S14: Debug X-Ray PDF (`emit_debug_pdf`) unit tests
 // ---------------------------------------------------------------------------
 
-fn build_renamed_face(source: &[u8], family: &str, subfamily: &str, postscript: &str) -> Vec<u8> {
-    let (version, mut tables) = read_sfnt_tables(source);
-    tables.retain(|(tag, _)| tag != b"name");
-    tables.push((
-        *b"name",
-        build_utf16_name_table(family, subfamily, postscript),
-    ));
-    build_sfnt(version, tables)
+fn build_static_face(
+    source: &[u8],
+    family: &str,
+    subfamily: &str,
+    postscript: &str,
+    os2_weight: Option<u16>,
+) -> Vec<u8> {
+    build_static_ttf(&StaticTtfSpec {
+        base_bytes: source,
+        rename: Some((family, subfamily, postscript)),
+        os2_weight,
+    })
 }
 
 fn stream_has_rgb_op(tokens: &[StreamToken], r_u8: u8, g_u8: u8, b_u8: u8, op_name: &str) -> bool {
@@ -5275,7 +5283,7 @@ fn s14_themes() -> Value {
             },
             "fonts": {
                 "sans": ["Instrument Sans"],
-                "mono": ["IBM Plex Mono"]
+                "mono": ["JetBrains Mono"]
             },
             "textStyles": {
                 "body": {
@@ -5327,72 +5335,78 @@ fn s14_metric_font_selection_uses_glyph_advances_and_deterministic_ranking() {
         None
     );
 
-    // Bundled Latin fonts -> picks IBM Plex Mono first, remaining bundled families as fallbacks.
+    // Bundled Latin fonts -> picks JetBrains Mono first, remaining bundled families as fallbacks.
     let bundled = default_latin_fonts();
     let stack = select_debug_font_stack(&bundled, &TextShaper::new(&bundled)).unwrap();
     assert_eq!(
         stack,
-        vec!["IBM Plex Mono", "Instrument Sans", "Newsreader 16pt"]
+        vec!["JetBrains Mono", "Instrument Sans", "Newsreader"]
     );
 
     // Anti-string-heuristic falsification:
     // Register proportional Instrument Sans renamed to "Acme Mono" FIRST,
-    // and monospace IBM Plex Mono renamed to "Zebra Proportional" SECOND.
+    // and monospace JetBrains Mono renamed to "Zebra Proportional" SECOND.
     // Metric probe MUST pick "Zebra Proportional" because its glyph advances are uniform!
     let mut renamed = FontSet::new();
     renamed
-        .register(build_renamed_face(
+        .register(build_static_face(
             DEFAULT_LATIN_FONTS[0].bytes,
             "Acme Mono",
             "Regular",
             "AcmeMono-Regular",
+            None,
         ))
         .unwrap();
     renamed
-        .register(build_renamed_face(
-            DEFAULT_LATIN_FONTS[6].bytes,
+        .register(build_static_face(
+            DEFAULT_LATIN_FONTS[2].bytes,
             "Zebra Proportional",
             "Regular",
             "ZebraProportional-Regular",
+            None,
         ))
         .unwrap();
     let stack = select_debug_font_stack(&renamed, &TextShaper::new(&renamed)).unwrap();
     assert_eq!(stack, vec!["Zebra Proportional", "Acme Mono"]);
 
-    // Tie-breakers when no monospace is present:
+    // Static tie-breakers when no monospace is present:
     // Normal slant beats Italic-only; weight closer to 400 beats farther from 400;
     // registration order breaks exact ties.
     let mut ranking = FontSet::new();
     ranking
-        .register(build_renamed_face(
-            DEFAULT_LATIN_FONTS[1].bytes, // 400 Italic
+        .register(build_static_face(
+            DEFAULT_LATIN_FONTS[1].bytes, // static 400 Italic
             "ItalicOnly",
             "Italic",
             "ItalicOnly-Italic",
+            None,
         ))
         .unwrap();
     ranking
-        .register(build_renamed_face(
-            DEFAULT_LATIN_FONTS[4].bytes, // 700 Normal (diff 300)
+        .register(build_static_face(
+            DEFAULT_LATIN_FONTS[0].bytes, // static 700 Normal (diff 300)
             "BoldNormal",
             "Bold",
             "BoldNormal-Bold",
+            Some(700),
         ))
         .unwrap();
     ranking
-        .register(build_renamed_face(
-            DEFAULT_LATIN_FONTS[2].bytes, // 500 Normal (diff 100)
+        .register(build_static_face(
+            DEFAULT_LATIN_FONTS[0].bytes, // static 500 Normal (diff 100)
             "MediumNormal",
             "Medium",
             "MediumNormal-Medium",
+            Some(500),
         ))
         .unwrap();
     ranking
-        .register(build_renamed_face(
-            DEFAULT_LATIN_FONTS[2].bytes, // 500 Normal (same metrics, later registration)
+        .register(build_static_face(
+            DEFAULT_LATIN_FONTS[0].bytes, // static 500 Normal (same metrics, later registration)
             "MediumLater",
             "Medium",
             "MediumLater-Medium",
+            Some(500),
         ))
         .unwrap();
     ranking.register(build_synthetic_cjk_font()).unwrap();
@@ -5407,6 +5421,144 @@ fn s14_metric_font_selection_uses_glyph_advances_and_deterministic_ranking() {
             "Test CJK",
         ]
     );
+
+    // Variable font whose `OS/2` weight and `wght` default are 100 (`wght` 100..=900)
+    // has weight distance 0 to 400, beating static weight 700 (diff 300) and static 500 (diff 100).
+    let var_thin_default = crate::test_support::font_fixtures::build_variable_ttf(
+        &crate::test_support::font_fixtures::VariableTtfSpec {
+            base_bytes: DEFAULT_LATIN_FONTS[0].bytes,
+            family: "VarThinSpan",
+            postscript: "VarThinSpan-Thin",
+            os2_weight: Some(100),
+            axes: &[crate::test_support::font_fixtures::VariableAxisSpec {
+                tag: *b"wght",
+                min: 100.0,
+                default: 100.0,
+                max: 900.0,
+            }],
+            wght_advance_delta: 200,
+            wght_outline_dx: 80,
+            slant_shear_dx: 0,
+            mvar_cpht_delta: None,
+        },
+    );
+    let var_heavy_only = crate::test_support::font_fixtures::build_variable_ttf(
+        &crate::test_support::font_fixtures::VariableTtfSpec {
+            base_bytes: DEFAULT_LATIN_FONTS[0].bytes,
+            family: "VarHeavyOnly",
+            postscript: "VarHeavyOnly-Medium",
+            os2_weight: Some(500),
+            axes: &[crate::test_support::font_fixtures::VariableAxisSpec {
+                tag: *b"wght",
+                min: 500.0,
+                default: 500.0,
+                max: 900.0,
+            }],
+            wght_advance_delta: 0,
+            wght_outline_dx: 0,
+            slant_shear_dx: 0,
+            mvar_cpht_delta: None,
+        },
+    );
+    let mut var_ranking = FontSet::new();
+    var_ranking
+        .register(build_static_face(
+            DEFAULT_LATIN_FONTS[0].bytes, // static 700 (diff 300)
+            "StaticBold",
+            "Bold",
+            "StaticBold-Bold",
+            Some(700),
+        ))
+        .unwrap();
+    var_ranking.register(var_heavy_only).unwrap(); // wght 500..=900 (diff 100)
+    var_ranking.register(var_thin_default.clone()).unwrap(); // wght 100..=900 (diff 0)
+    let var_stack = select_debug_font_stack(&var_ranking, &TextShaper::new(&var_ranking)).unwrap();
+    assert_eq!(var_stack[0], "VarThinSpan");
+
+    // Without VarThinSpan, VarHeavyOnly (wght 500..=900 -> diff 100) beats StaticBold (diff 300).
+    let mut partial_var_ranking = FontSet::new();
+    partial_var_ranking
+        .register(build_static_face(
+            DEFAULT_LATIN_FONTS[0].bytes,
+            "StaticBold",
+            "Bold",
+            "StaticBold-Bold",
+            Some(700),
+        ))
+        .unwrap();
+    partial_var_ranking
+        .register(crate::test_support::font_fixtures::build_variable_ttf(
+            &crate::test_support::font_fixtures::VariableTtfSpec {
+                base_bytes: DEFAULT_LATIN_FONTS[0].bytes,
+                family: "VarHeavyOnly",
+                postscript: "VarHeavyOnly-Medium",
+                os2_weight: Some(500),
+                axes: &[crate::test_support::font_fixtures::VariableAxisSpec {
+                    tag: *b"wght",
+                    min: 500.0,
+                    default: 500.0,
+                    max: 900.0,
+                }],
+                wght_advance_delta: 0,
+                wght_outline_dx: 0,
+                slant_shear_dx: 0,
+                mvar_cpht_delta: None,
+            },
+        ))
+        .unwrap();
+    let partial_stack =
+        select_debug_font_stack(&partial_var_ranking, &TextShaper::new(&partial_var_ranking))
+            .unwrap();
+    assert_eq!(partial_stack[0], "VarHeavyOnly");
+
+    // Verify `emit_debug_pdf()` with ONLY `VarThinSpan` (OS/2=100, wght default=100) instances
+    // weight 400 cleanly for debug header/pills (distinct CIDFont stream from weight 100 body).
+    let mut thin_only = FontSet::new();
+    thin_only.register(var_thin_default).unwrap();
+    let thin_spec = json!({
+        "defaultPageSize": { "width": 320.0, "height": 180.0 },
+        "themes": {
+            "light": {
+                "colors": { "ink": "#111827" },
+                "fonts": { "sans": ["VarThinSpan"] },
+                "textStyles": {
+                    "thin": { "fontRole": "sans", "size": 12.0, "weight": 100, "leading": 16.0, "color": "ink" }
+                },
+                "tableStyles": {}
+            }
+        },
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "p1",
+            "root": {
+                "type": "text",
+                "textStyle": "thin",
+                "label": "thin-body",
+                "runs": [{ "type": "text", "text": "Thin Default" }]
+            }
+        }]
+    });
+    let compiled_thin = compile(
+        &serde_json::to_string(&thin_spec).unwrap(),
+        &thin_only,
+        &ImageAssets::new(),
+    )
+    .unwrap();
+    let debug_pdf = compiled_thin
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    let parsed_debug = ParsedPdf::parse(&debug_pdf);
+    let cid_streams = parsed_debug.cid_font_streams();
+    assert_eq!(
+        cid_streams.len(),
+        2,
+        "expected distinct CIDFonts for weight-100 body and instanced weight-400 debug labels"
+    );
+    let page_text = parsed_debug.extract_page_text(parsed_debug.page_ids()[0]);
+    assert!(page_text.contains("Thin Default"));
+    assert!(page_text.contains("Page 1"));
+    assert!(page_text.contains("thin-body"));
 }
 
 #[test]
@@ -6462,7 +6614,7 @@ fn s14_pill_nudging_non_overlapping_slack_and_mono_font_embedding() {
 
     // Document with two colliding labeled boxes at identical (0, 0) in a layer (forcing pill nudging)
     // plus a slide with header + flex(1) spacer + footer using ONLY Instrument Sans in slide content
-    // so IBM Plex Mono appears in the debug PDF strictly via metric-based debug font selection.
+    // so JetBrains Mono appears in the debug PDF strictly via metric-based debug font selection.
     let spec = json!({
         "defaultPageSize": { "width": 400.0, "height": 300.0 },
         "themes": s14_themes(),
@@ -6519,14 +6671,14 @@ fn s14_pill_nudging_non_overlapping_slack_and_mono_font_embedding() {
     let parsed = ParsedPdf::parse(&bytes);
     let pages = parsed.page_ids();
 
-    // Verify IBM Plex Mono is actually embedded in PDF FontDescriptor (metric selection, not Instrument Sans).
-    let has_plex_mono = parsed
+    // Verify JetBrains Mono is actually embedded in PDF FontDescriptor (metric selection, not Instrument Sans).
+    let has_jetbrains_mono = parsed
         .objects
         .values()
-        .any(|obj| obj.dict.contains("IBMPlexMono"));
+        .any(|obj| obj.dict.contains("JetBrainsMono"));
     assert!(
-        has_plex_mono,
-        "expected IBM Plex Mono FontDescriptor in debug PDF"
+        has_jetbrains_mono,
+        "expected JetBrains Mono FontDescriptor in debug PDF"
     );
 
     // Page 1: both overlapping cards extract cleanly and their pill text matrices have distinct Y positions.
@@ -6946,7 +7098,7 @@ fn debug_pdf_overflow_f64_parity_and_painted_childless_box_slack_pill() {
         "themes": {
             "light": {
                 "colors": { "ink": "#111111", "bg": "#ffffff", "accent": "#2563eb" },
-                "fonts": { "sans": ["Instrument Sans"], "mono": ["IBM Plex Mono"] },
+                "fonts": { "sans": ["Instrument Sans"], "mono": ["JetBrains Mono"] },
                 "textStyles": {
                     "tight": {
                         "fontRole": "sans",
@@ -7048,7 +7200,7 @@ fn debug_pdf_does_not_duplicate_ancestor_label_pill_on_unlabeled_overflowing_chi
         "themes": {
             "light": {
                 "colors": { "ink": "#111111", "bg": "#ffffff", "border": "#cccccc" },
-                "fonts": { "sans": ["Instrument Sans"], "mono": ["IBM Plex Mono"] },
+                "fonts": { "sans": ["Instrument Sans"], "mono": ["JetBrains Mono"] },
                 "textStyles": {
                     "body": {
                         "fontRole": "sans",

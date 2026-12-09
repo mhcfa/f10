@@ -10,8 +10,15 @@ import {
   sup,
   textRun,
   totalPages,
-} from "f10";
-import type { InlineSpec, InlinesInput, Maybe, NodeSpec, SpanStyleSpec, TextAlign } from "f10";
+} from "f10-engine";
+import type {
+  InlineSpec,
+  InlinesInput,
+  Maybe,
+  NodeSpec,
+  SpanStyleSpec,
+  TextAlign,
+} from "f10-engine";
 
 import type { TitleBandMode } from "./tokens.js";
 import { formatUnknown } from "./tokens.js";

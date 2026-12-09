@@ -13,10 +13,10 @@ use crate::charts::cartesian::{
     ValueDomainMode, render_cartesian_frame_with_premeasured, validate_optional_category_index,
 };
 use crate::charts::marks::{
-    AxisLimitKind, ChartMark, GrowthArrowPadOptions, GrowthArrowPrimaryLabels, PresetLegendDefault,
-    PrimaryOverlayContext, SeriesObstacles, apply_growth_arrow_frame_pads,
-    collect_mark_domain_values, finalize_overlay_marks_and_collisions, resolve_chart_legend,
-    validate_marks,
+    AxisLimitKind, BarLabelHost, BarLabelPlacement, ChartMark, GrowthArrowPadOptions,
+    GrowthArrowPrimaryLabels, PresetLegendDefault, PrimaryOverlayContext, SeriesObstacles,
+    apply_growth_arrow_frame_pads, collect_mark_domain_values,
+    finalize_overlay_marks_and_collisions, resolve_chart_legend, validate_marks,
 };
 use crate::charts::scales::{validate_categories, validate_optional_chart_text};
 use crate::charts::scene::{ChartClipState, ChartError, ChartOutput, ChartViewport};
@@ -196,6 +196,7 @@ pub fn render_horizontal_bars(
             };
 
             let mut label_boxes: Vec<Rect> = Vec::new();
+            let mut label_hosts: Vec<Option<BarLabelHost>> = Vec::new();
             let mut series_obstacles = SeriesObstacles::default();
 
             for (idx, &val) in normalized_values.iter().enumerate() {
@@ -225,7 +226,7 @@ pub fn render_horizontal_bars(
                     bar_color
                 };
 
-                if val != 0.0 {
+                let drawn_bar = if val != 0.0 {
                     bounds.emit_bar_rect(
                         ctx,
                         HorizontalBarRect {
@@ -236,8 +237,10 @@ pub fn render_horizontal_bars(
                             color,
                         },
                         &mut series_obstacles,
-                    )?;
-                }
+                    )?
+                } else {
+                    None
+                };
 
                 if spec.show_values {
                     let (label_weight, label_style) = if is_highlighted {
@@ -251,12 +254,24 @@ pub fn render_horizontal_bars(
                         ctx,
                         label_style,
                     )?;
+                    let placement = horizontal_label_placement(val, baseline_val);
+                    label_hosts.push(Some(BarLabelHost {
+                        bar_rect: drawn_bar,
+                        bar_color: color,
+                        placement: BarLabelPlacement::Horizontal {
+                            placement,
+                            y: bar_cy,
+                            inner_obstacle_x: None,
+                        },
+                        metrics,
+                        color: ctx.theme.label_color,
+                    }));
                     emit_horizontal_bar_label(
                         ctx,
                         HorizontalBarLabel {
                             y: bar_cy,
                             anchor_val: val,
-                            placement: horizontal_label_placement(val, baseline_val),
+                            placement,
                             weight: label_weight,
                             x_field: "value_label.x",
                             text,
@@ -279,7 +294,10 @@ pub fn render_horizontal_bars(
                 collision_prefix,
                 &mut label_boxes,
                 &series_obstacles,
-                PrimaryOverlayContext::default(),
+                PrimaryOverlayContext {
+                    bar_label_hosts: spec.show_values.then_some(label_hosts.as_slice()),
+                    ..PrimaryOverlayContext::default()
+                },
             )
         },
     )

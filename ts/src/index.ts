@@ -1,6 +1,7 @@
 export type {
   DebugPdfOptions,
   DocumentSummary,
+  FontAxisInfo,
   FontFaceInfo,
   FontSlant,
   MarkdownOptions,
@@ -190,15 +191,26 @@ export { DIAGNOSTIC_CODES, isDiagnosticCode } from "./diagnostics.js";
 
 export type { Diagnostic, DiagnosticCode, Severity } from "./diagnostics.js";
 
-export { ERROR_CODES, F10Error, isErrorCode, isF10Error } from "./errors.js";
+export {
+  CORE_ERROR_CODES,
+  ERROR_CODES,
+  F10Error,
+  RUNTIME_ERROR_CODES,
+  isCoreErrorCode,
+  isErrorCode,
+  isF10Error,
+  isRuntimeErrorCode,
+} from "./errors.js";
 
-export type { ErrorCode, F10ErrorOptions } from "./errors.js";
+export type { CoreErrorCode, ErrorCode, F10ErrorOptions, RuntimeErrorCode } from "./errors.js";
 
 export {
   CompiledDocument,
   FontSet,
   ImageAssets,
   compile,
+  formatNumber,
+  formatSignedDelta,
   hasBundledFonts,
   hasSvgSupport,
   init,

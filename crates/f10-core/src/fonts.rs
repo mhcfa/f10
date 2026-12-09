@@ -5,12 +5,19 @@ use std::sync::Arc;
 #[cfg(feature = "svg")]
 use std::sync::OnceLock;
 
-use indexmap::IndexMap;
+use indexmap::{IndexMap, IndexSet};
 use parley::fontique;
 use serde::{Deserialize, Serialize};
+use skrifa::raw::TableProvider as _;
+use skrifa::raw::types::MajorMinor;
+use skrifa::{FontRef, Tag as SkrifaTag};
 
 use crate::error::{F10Error, FontRegistryResource};
 use crate::id::{FontBlobId, FontFaceId};
+
+const FVAR_TAG: SkrifaTag = SkrifaTag::new(b"fvar");
+const FVAR_HEADER_LEN: u32 = 16;
+const FVAR_AXIS_RECORD_SIZE: u16 = 20;
 
 const _: fn() = || {
     fn assert_send_sync<T: Send + Sync>() {}
@@ -65,8 +72,18 @@ impl From<Arc<[u8]>> for FontBytes {
     }
 }
 
+/// Single OpenType `fvar` variation axis with normalized finite user-space bounds (`-0.0 -> 0.0`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FontAxisInfo {
+    pub tag: String,
+    pub min: f32,
+    pub default: f32,
+    pub max: f32,
+}
+
 /// Deterministic metadata for a single registered font face.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FontFaceInfo {
     pub id: FontFaceId,
@@ -75,6 +92,79 @@ pub struct FontFaceInfo {
     pub family: String,
     pub weight: u16,
     pub slant: FontSlant,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub axes: Vec<FontAxisInfo>,
+}
+
+/// Canonicalized user-space variation coordinate (`Eq`/`Hash` safe via normalized `f32::to_bits`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct FontVariationCoord {
+    pub tag: [u8; 4],
+    value_bits: u32,
+}
+
+impl FontVariationCoord {
+    pub(crate) fn from_canonical(tag: [u8; 4], value: f32) -> Self {
+        Self {
+            tag,
+            value_bits: normalize_f32_zero(value).to_bits(),
+        }
+    }
+
+    pub(crate) fn value(self) -> f32 {
+        f32::from_bits(self.value_bits)
+    }
+}
+
+/// Canonicalizes raw `(tag, value)` user-space variation coordinates against a face's `fvar` axes.
+///
+/// Order of operations:
+/// 1. Discard entries with non-finite values or tags absent from `face_axes`.
+/// 2. Deduplicate repeated tags (last valid finite value wins).
+/// 3. Clamp each value to `axis.min..=axis.max`.
+/// 4. Normalize `-0.0` to `0.0`.
+/// 5. Drop entries equal to `axis.default` (default location yields empty `Vec`).
+/// 6. Sort ascending by 4-byte OpenType tag (`[u8; 4]`).
+pub(crate) fn canonicalize_variations(
+    face_axes: &[FontAxisInfo],
+    raw: &[([u8; 4], f32)],
+) -> Vec<FontVariationCoord> {
+    if face_axes.is_empty() || raw.is_empty() {
+        return Vec::new();
+    }
+
+    let mut chosen: Vec<Option<f32>> = vec![None; face_axes.len()];
+    for &(tag, value) in raw {
+        if !value.is_finite() {
+            continue;
+        }
+        if let Some(axis_idx) = face_axes
+            .iter()
+            .position(|axis| axis.tag.as_bytes() == tag.as_slice())
+            && let Some(slot) = chosen.get_mut(axis_idx)
+        {
+            *slot = Some(value);
+        }
+    }
+
+    let mut out = Vec::new();
+    for (axis, maybe_value) in face_axes.iter().zip(chosen) {
+        let Some(raw_value) = maybe_value else {
+            continue;
+        };
+        let Ok(tag_bytes) = <[u8; 4]>::try_from(axis.tag.as_bytes()) else {
+            continue;
+        };
+        let clamped = normalize_f32_zero(raw_value.clamp(axis.min, axis.max));
+        let default = normalize_f32_zero(axis.default);
+        if clamped == default {
+            continue;
+        }
+        out.push(FontVariationCoord::from_canonical(tag_bytes, clamped));
+    }
+
+    out.sort_unstable_by_key(|coord| coord.tag);
+    out
 }
 
 #[derive(Debug, Clone)]
@@ -88,7 +178,7 @@ struct ProbedFace {
     raw_family: String,
     weight: u16,
     slant: FontSlant,
-    axes: Vec<String>,
+    axes: Vec<FontAxisInfo>,
 }
 
 /// Reusable, hermetic font registry with zero host OS font discovery.
@@ -97,6 +187,7 @@ pub struct FontSet {
     collection: fontique::Collection,
     blobs: Vec<Arc<dyn AsRef<[u8]> + Send + Sync>>,
     faces: Vec<FontFaceInfo>,
+    face_lookup: IndexMap<(FontBlobId, u32), FontFaceId>,
     parley_blob_ids: IndexMap<u64, FontBlobId>,
     families: IndexMap<String, FamilyEntry>,
     krilla_fonts: IndexMap<(FontBlobId, u32), krilla::text::Font>,
@@ -128,6 +219,7 @@ impl FontSet {
             collection: new_hermetic_collection(),
             blobs: Vec::new(),
             faces: Vec::new(),
+            face_lookup: IndexMap::new(),
             parley_blob_ids: IndexMap::new(),
             families: IndexMap::new(),
             krilla_fonts: IndexMap::new(),
@@ -136,7 +228,7 @@ impl FontSet {
         }
     }
 
-    /// Validates and atomically registers all static faces contained in `data`.
+    /// Validates and atomically registers all static and variable faces contained in `data`.
     pub fn register(&mut self, data: impl Into<FontBytes>) -> Result<&[FontFaceInfo], F10Error> {
         let shared = data.into().0;
         let bytes = (*shared).as_ref();
@@ -162,17 +254,12 @@ impl FontSet {
             };
             let raw_family = family_name.to_owned();
             for info in font_infos {
-                let axes = info
-                    .axes()
-                    .iter()
-                    .map(|axis| axis.tag.to_string())
-                    .collect();
                 probed_faces.push(ProbedFace {
                     face_index: info.index(),
                     raw_family: raw_family.clone(),
                     weight: convert_weight(info.weight()),
                     slant: convert_slant(info.style()),
-                    axes,
+                    axes: Vec::new(),
                 });
             }
         }
@@ -201,21 +288,16 @@ impl FontSet {
         let first_face_raw = check_face_capacity(self.faces.len(), probed_faces.len())?;
 
         let mut validated_krilla_fonts = Vec::with_capacity(probed_faces.len());
-        for face in &probed_faces {
-            if !face.axes.is_empty() {
-                let display_family = self
-                    .families
-                    .get(&normalize_family_key(&face.raw_family))
-                    .map_or_else(
-                        || face.raw_family.clone(),
-                        |entry| entry.canonical_name.clone(),
-                    );
-                return Err(F10Error::UnsupportedVariableFont {
-                    family: display_family,
-                    face_index: face.face_index,
-                    axes: face.axes.clone(),
-                });
-            }
+        for face in &mut probed_faces {
+            let font_ref = FontRef::from_index(bytes, face.face_index).map_err(|err| {
+                F10Error::InvalidFont {
+                    reason: format!(
+                        "font face {} (`{}`) could not be parsed: {err}",
+                        face.face_index, face.raw_family
+                    ),
+                }
+            })?;
+            face.axes = validate_face_axes(&font_ref, face.face_index, &face.raw_family)?;
 
             let krilla_data = krilla::Data::from(Arc::clone(&shared));
             let Some(krilla_font) = krilla::text::Font::new(krilla_data, face.face_index) else {
@@ -260,6 +342,7 @@ impl FontSet {
             let canonical_family = entry.canonical_name.clone();
             entry.face_ids.push(face_id);
 
+            self.face_lookup.insert((blob_id, face.face_index), face_id);
             self.faces.push(FontFaceInfo {
                 id: face_id,
                 blob_id,
@@ -267,6 +350,7 @@ impl FontSet {
                 family: canonical_family,
                 weight: face.weight,
                 slant: face.slant,
+                axes: face.axes,
             });
         }
 
@@ -316,9 +400,16 @@ impl FontSet {
             .map(|entry| (entry.canonical_name.as_str(), entry.face_ids.as_slice()))
     }
 
-    #[cfg(test)]
     pub(crate) fn shared_blob(&self, id: FontBlobId) -> Option<Arc<dyn AsRef<[u8]> + Send + Sync>> {
         self.blobs.get(id.as_usize()).map(Arc::clone)
+    }
+
+    /// Returns validated `fvar` variation axes for `(blob_id, face_index)` in `O(1)`.
+    pub(crate) fn face_axes(&self, blob_id: FontBlobId, face_index: u32) -> &[FontAxisInfo] {
+        self.face_lookup
+            .get(&(blob_id, face_index))
+            .and_then(|&face_id| self.face(face_id))
+            .map_or(&[], |face| face.axes.as_slice())
     }
 
     /// Lazily constructs a hermetic `usvg::fontdb::Database` backed strictly by registered `FontSet` blobs.
@@ -435,6 +526,127 @@ fn convert_slant(style: fontique::FontStyle) -> FontSlant {
     }
 }
 
+fn normalize_f32_zero(value: f32) -> f32 {
+    if value == 0.0 { 0.0 } else { value }
+}
+
+fn validate_face_axes(
+    font_ref: &FontRef<'_>,
+    face_index: u32,
+    raw_family: &str,
+) -> Result<Vec<FontAxisInfo>, F10Error> {
+    let has_fvar = font_ref
+        .table_directory
+        .table_records()
+        .iter()
+        .any(|rec| rec.tag.get() == FVAR_TAG)
+        || font_ref.data_for_tag(FVAR_TAG).is_some();
+    if !has_fvar {
+        return Ok(Vec::new());
+    }
+
+    let fvar = font_ref.fvar().map_err(|err| F10Error::InvalidFont {
+        reason: format!("font face {face_index} (`{raw_family}`) has corrupt `fvar` table: {err}"),
+    })?;
+    if fvar.version() != MajorMinor::VERSION_1_0 {
+        return Err(F10Error::InvalidFont {
+            reason: format!(
+                "font face {face_index} (`{raw_family}`) has unsupported `fvar` version {}.{}",
+                fvar.version().major,
+                fvar.version().minor
+            ),
+        });
+    }
+
+    let axis_count = fvar.axis_count();
+    if fvar.axis_size() != FVAR_AXIS_RECORD_SIZE {
+        return Err(F10Error::InvalidFont {
+            reason: format!(
+                "font face {face_index} (`{raw_family}`) has invalid `fvar` axisSize {} (expected {FVAR_AXIS_RECORD_SIZE})",
+                fvar.axis_size()
+            ),
+        });
+    }
+    if fvar.axis_instance_arrays_offset().to_u32() < FVAR_HEADER_LEN {
+        return Err(F10Error::InvalidFont {
+            reason: format!(
+                "font face {face_index} (`{raw_family}`) has invalid `fvar` axesArrayOffset {}",
+                fvar.axis_instance_arrays_offset().to_u32()
+            ),
+        });
+    }
+
+    let raw_axes = fvar.axes().map_err(|err| F10Error::InvalidFont {
+        reason: format!(
+            "font face {face_index} (`{raw_family}`) has corrupt `fvar` axes array: {err}"
+        ),
+    })?;
+    if raw_axes.len() != usize::from(axis_count) {
+        return Err(F10Error::InvalidFont {
+            reason: format!(
+                "font face {face_index} (`{raw_family}`) `fvar` declares {axis_count} axes, but only {} were readable",
+                raw_axes.len()
+            ),
+        });
+    }
+
+    if raw_axes.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut seen_tags = IndexSet::with_capacity(raw_axes.len());
+    let mut axes = Vec::with_capacity(raw_axes.len());
+    for (axis_idx, record) in raw_axes.iter().enumerate() {
+        let tag_bytes = record.axis_tag().to_be_bytes();
+        if !tag_bytes.iter().all(|&b| (0x20..=0x7E).contains(&b)) {
+            return Err(F10Error::InvalidFont {
+                reason: format!(
+                    "font face {face_index} (`{raw_family}`) has non-ASCII `fvar` axis tag at index {axis_idx}: {tag_bytes:02X?}"
+                ),
+            });
+        }
+        let Ok(tag) = String::from_utf8(tag_bytes.to_vec()) else {
+            return Err(F10Error::InvalidFont {
+                reason: format!(
+                    "font face {face_index} (`{raw_family}`) has invalid UTF-8 `fvar` axis tag at index {axis_idx}"
+                ),
+            });
+        };
+        if !seen_tags.insert(tag_bytes) {
+            return Err(F10Error::InvalidFont {
+                reason: format!(
+                    "font face {face_index} (`{raw_family}`) has duplicate `fvar` axis tag `{tag}`"
+                ),
+            });
+        }
+
+        let min = normalize_f32_zero(record.min_value().to_f32());
+        let default = normalize_f32_zero(record.default_value().to_f32());
+        let max = normalize_f32_zero(record.max_value().to_f32());
+        if !min.is_finite()
+            || !default.is_finite()
+            || !max.is_finite()
+            || min > default
+            || default > max
+        {
+            return Err(F10Error::InvalidFont {
+                reason: format!(
+                    "font face {face_index} (`{raw_family}`) has invalid `fvar` bounds for `{tag}`: min={min}, default={default}, max={max}"
+                ),
+            });
+        }
+
+        axes.push(FontAxisInfo {
+            tag,
+            min,
+            default,
+            max,
+        });
+    }
+
+    Ok(axes)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -448,8 +660,8 @@ mod tests {
 
     use crate::error::{ErrorCode, F10Error, FontRegistryResource};
     use crate::fonts::{
-        FontFaceInfo, FontSet, FontSlant, check_face_capacity, new_hermetic_collection,
-        next_blob_id,
+        FontAxisInfo, FontFaceInfo, FontSet, FontSlant, FontVariationCoord,
+        canonicalize_variations, check_face_capacity, new_hermetic_collection, next_blob_id,
     };
     use crate::id::{FontBlobId, FontFaceId};
 
@@ -538,9 +750,9 @@ mod tests {
         let mut mapped_blobs = BTreeSet::new();
 
         for (family_name, expected_faces) in [
-            ("Instrument Sans", 6_usize),
-            ("IBM Plex Mono", 2),
-            ("Newsreader 16pt", 4),
+            ("Instrument Sans", 2_usize),
+            ("JetBrains Mono", 2),
+            ("Newsreader", 2),
         ] {
             let family = font_cx.collection.family_by_name(family_name).unwrap();
             assert_eq!(family.fonts().len(), expected_faces);
@@ -551,47 +763,74 @@ mod tests {
                 mapped_blobs.insert(blob_id);
             }
         }
-        assert_eq!(mapped_blobs.len(), 12);
+        assert_eq!(mapped_blobs.len(), 6);
 
         // End-to-end shaping bridge: shaped glyph runs map back to exact FontBlobId and krilla_font,
-        // resolving real static faces with zero faux bold/italic synthesis.
+        // resolving variable faces with zero faux bold/italic synthesis and expected wght settings.
         let mut layout_cx: LayoutContext<[u8; 4]> = LayoutContext::new();
-        for (family, weight, style, expected_blob_id) in [
+        for (family, weight, style, expected_blob_id, expected_wght) in [
             (
                 "Instrument Sans",
                 FontWeight::NORMAL,
                 FontStyle::Normal,
                 FontBlobId::new(0),
+                None,
             ),
             (
                 "Instrument Sans",
                 FontWeight::NORMAL,
                 FontStyle::Italic,
                 FontBlobId::new(1),
+                None,
             ),
             (
-                "Newsreader 16pt",
-                FontWeight::NORMAL,
-                FontStyle::Normal,
-                FontBlobId::new(8),
-            ),
-            (
-                "Newsreader 16pt",
-                FontWeight::NORMAL,
-                FontStyle::Italic,
-                FontBlobId::new(9),
-            ),
-            (
-                "Newsreader 16pt",
+                "Instrument Sans",
                 FontWeight::BOLD,
                 FontStyle::Normal,
-                FontBlobId::new(10),
+                FontBlobId::new(0),
+                Some(700.0_f32),
             ),
             (
-                "Newsreader 16pt",
+                "JetBrains Mono",
+                FontWeight::NORMAL,
+                FontStyle::Normal,
+                FontBlobId::new(2),
+                None,
+            ),
+            (
+                "JetBrains Mono",
                 FontWeight::BOLD,
                 FontStyle::Italic,
-                FontBlobId::new(11),
+                FontBlobId::new(3),
+                Some(700.0_f32),
+            ),
+            (
+                "Newsreader",
+                FontWeight::NORMAL,
+                FontStyle::Normal,
+                FontBlobId::new(4),
+                None,
+            ),
+            (
+                "Newsreader",
+                FontWeight::NORMAL,
+                FontStyle::Italic,
+                FontBlobId::new(5),
+                None,
+            ),
+            (
+                "Newsreader",
+                FontWeight::BOLD,
+                FontStyle::Normal,
+                FontBlobId::new(4),
+                Some(700.0_f32),
+            ),
+            (
+                "Newsreader",
+                FontWeight::BOLD,
+                FontStyle::Italic,
+                FontBlobId::new(5),
+                Some(700.0_f32),
             ),
         ] {
             let mut builder = layout_cx.ranged_builder(&mut font_cx, "Hello 123", 1.0, false);
@@ -612,7 +851,23 @@ mod tests {
                         let font = run.font();
                         let blob_id = font_set.blob_id_for_parley_blob(font.data.id()).unwrap();
                         assert_eq!(blob_id, expected_blob_id);
-                        assert!(!run.synthesis().any());
+                        let synth = run.synthesis();
+                        assert!(
+                            !synth.embolden() && synth.skew().is_none(),
+                            "unexpected faux synthesis for {family} ({weight:?}, {style:?}): {synth:?}"
+                        );
+                        let vars: Vec<([u8; 4], f32)> = synth
+                            .variation_settings()
+                            .iter()
+                            .map(|&(tag, value)| (tag.to_be_bytes(), value))
+                            .collect();
+                        match expected_wght {
+                            Some(target) => assert_eq!(vars, vec![(*b"wght", target)]),
+                            None => assert!(
+                                vars.is_empty(),
+                                "expected empty variations at default weight for {family}, got {vars:?}"
+                            ),
+                        }
                         assert!(font_set.krilla_font(blob_id, font.index).is_some());
                         shaped_runs += 1;
                     }
@@ -626,7 +881,7 @@ mod tests {
     fn independent_font_sets_have_distinct_parley_blob_ids_and_ttc_bridges() {
         let ttc = Arc::<[u8]>::from(pack_ttc(&[
             DEFAULT_LATIN_FONTS[0].bytes,
-            DEFAULT_LATIN_FONTS[6].bytes,
+            DEFAULT_LATIN_FONTS[2].bytes,
         ]));
 
         let mut set_a = FontSet::new();
@@ -766,15 +1021,15 @@ mod tests {
 
     #[test]
     fn family_lookup_matches_fontique_case_folding() {
-        let greek_upper = "IBM Plex Mon\u{03A3}";
-        let greek_medial = "ibm plex mon\u{03C3}";
-        let greek_final = "ibm plex mon\u{03C2}";
+        let greek_upper = "JetBrains Mon\u{03A3}";
+        let greek_medial = "jetbrains mon\u{03C3}";
+        let greek_final = "jetbrains mon\u{03C2}";
         assert_eq!(greek_upper.to_lowercase(), greek_final);
 
         let font_upper =
-            patch_utf16_name_table(DEFAULT_LATIN_FONTS[6].bytes, "IBM Plex Mono", greek_upper);
+            patch_utf16_name_table(DEFAULT_LATIN_FONTS[2].bytes, "JetBrains Mono", greek_upper);
         let font_final =
-            patch_utf16_name_table(DEFAULT_LATIN_FONTS[7].bytes, "IBM Plex Mono", greek_final);
+            patch_utf16_name_table(DEFAULT_LATIN_FONTS[3].bytes, "JetBrains Mono", greek_final);
 
         let mut font_set = FontSet::new();
         let added = font_set.register(font_upper).unwrap();
@@ -818,7 +1073,7 @@ mod tests {
         }
 
         let expected_sans = font_set.family_faces("Instrument Sans").unwrap();
-        assert_eq!(expected_sans.len(), 6);
+        assert_eq!(expected_sans.len(), 2);
         for query in ["Instrument Sans", "instrument sans", "INSTRUMENT SANS"] {
             assert_eq!(
                 font_set.resolve_family(query),
@@ -827,18 +1082,18 @@ mod tests {
             );
         }
 
-        let expected_mono = font_set.family_faces("IBM Plex Mono").unwrap();
+        let expected_mono = font_set.family_faces("JetBrains Mono").unwrap();
         assert_eq!(expected_mono.len(), 2);
         assert_eq!(
-            font_set.resolve_family("ibm plex mono"),
-            Some(("IBM Plex Mono", expected_mono))
+            font_set.resolve_family("jetbrains mono"),
+            Some(("JetBrains Mono", expected_mono))
         );
 
-        let expected_serif = font_set.family_faces("Newsreader 16pt").unwrap();
-        assert_eq!(expected_serif.len(), 4);
+        let expected_serif = font_set.family_faces("Newsreader").unwrap();
+        assert_eq!(expected_serif.len(), 2);
         assert_eq!(
-            font_set.resolve_family("newsreader 16pt"),
-            Some(("Newsreader 16pt", expected_serif))
+            font_set.resolve_family("newsreader"),
+            Some(("Newsreader", expected_serif))
         );
 
         assert_eq!(font_set.resolve_family("Missing Family"), None);
@@ -847,7 +1102,7 @@ mod tests {
 
     #[test]
     fn krilla_rejected_font_rolls_back_atomically() {
-        let no_head_font = strip_sfnt_table(DEFAULT_LATIN_FONTS[6].bytes, b"head");
+        let no_head_font = strip_sfnt_table(DEFAULT_LATIN_FONTS[2].bytes, b"head");
 
         // Confirm `fontique` accepts the stripped face so `FontSet::register` genuinely exercises
         // the `krilla::text::Font::new == None` rejection path.
@@ -974,7 +1229,7 @@ mod tests {
         assert!(
             after_first
                 .query(&usvg::fontdb::Query {
-                    families: &[usvg::fontdb::Family::Name("IBM Plex Mono")],
+                    families: &[usvg::fontdb::Family::Name("JetBrains Mono")],
                     ..usvg::fontdb::Query::default()
                 })
                 .is_none()
@@ -988,14 +1243,14 @@ mod tests {
         let snapshot = font_set.clone();
         assert!(Arc::ptr_eq(&after_first, &snapshot.svg_fontdb()));
 
-        font_set.register(DEFAULT_LATIN_FONTS[6].bytes).unwrap();
+        font_set.register(DEFAULT_LATIN_FONTS[2].bytes).unwrap();
         let after_second = font_set.svg_fontdb();
         assert!(!Arc::ptr_eq(&after_first, &after_second));
         assert_eq!(after_second.len(), 2);
         assert!(
             after_second
                 .query(&usvg::fontdb::Query {
-                    families: &[usvg::fontdb::Family::Name("IBM Plex Mono")],
+                    families: &[usvg::fontdb::Family::Name("JetBrains Mono")],
                     ..usvg::fontdb::Query::default()
                 })
                 .is_some()
@@ -1013,6 +1268,7 @@ mod tests {
                 family: "Instrument Sans".to_owned(),
                 weight: 400,
                 slant: FontSlant::Normal,
+                axes: Vec::new(),
             },
             FontFaceInfo {
                 id: FontFaceId::new(1),
@@ -1021,14 +1277,21 @@ mod tests {
                 family: "Instrument Sans".to_owned(),
                 weight: 400,
                 slant: FontSlant::Italic,
+                axes: Vec::new(),
             },
             FontFaceInfo {
                 id: FontFaceId::new(2),
                 blob_id: FontBlobId::new(2),
                 face_index: 1,
-                family: "IBM Plex Mono".to_owned(),
+                family: "JetBrains Mono".to_owned(),
                 weight: 700,
                 slant: FontSlant::Oblique,
+                axes: vec![FontAxisInfo {
+                    tag: "wght".to_owned(),
+                    min: 100.0,
+                    default: 400.0,
+                    max: 900.0,
+                }],
             },
         ];
 
@@ -1055,11 +1318,115 @@ mod tests {
                     "id": 2,
                     "blobId": 2,
                     "faceIndex": 1,
-                    "family": "IBM Plex Mono",
+                    "family": "JetBrains Mono",
                     "weight": 700,
-                    "slant": "oblique"
+                    "slant": "oblique",
+                    "axes": [
+                        {
+                            "tag": "wght",
+                            "min": 100.0,
+                            "default": 400.0,
+                            "max": 900.0
+                        }
+                    ]
                 }
             ])
         );
+    }
+
+    #[test]
+    fn canonicalize_variations_filters_dedups_clamps_normalizes_and_sorts() {
+        let axes = vec![
+            FontAxisInfo {
+                tag: "wght".to_owned(),
+                min: 100.0,
+                default: 400.0,
+                max: 900.0,
+            },
+            FontAxisInfo {
+                tag: "slnt".to_owned(),
+                min: -10.0,
+                default: 0.0,
+                max: 0.0,
+            },
+            FontAxisInfo {
+                tag: "ital".to_owned(),
+                min: 0.0,
+                default: 0.0,
+                max: 1.0,
+            },
+        ];
+
+        // Empty raw or empty axes returns empty.
+        assert!(canonicalize_variations(&[], &[(*b"wght", 700.0)]).is_empty());
+        assert!(canonicalize_variations(&axes, &[]).is_empty());
+
+        // Default values (including -0.0 -> 0.0) and unknown tags are dropped.
+        assert!(
+            canonicalize_variations(
+                &axes,
+                &[
+                    (*b"wght", 400.0),
+                    (*b"slnt", -0.0),
+                    (*b"ital", -0.0),
+                    (*b"opsz", 16.0),
+                ]
+            )
+            .is_empty()
+        );
+
+        // Non-finite values are discarded BEFORE deduplication (so 700.0 survives NaN/Inf).
+        let filtered = canonicalize_variations(
+            &axes,
+            &[
+                (*b"wght", 700.0),
+                (*b"wght", f32::NAN),
+                (*b"wght", f32::INFINITY),
+                (*b"wght", f32::NEG_INFINITY),
+                (*b"slnt", -14.0),
+                (*b"ital", 1.0),
+            ],
+        );
+        // Sorted ascending by 4-byte tag: "ital" < "slnt" < "wght".
+        assert_eq!(
+            filtered,
+            vec![
+                FontVariationCoord::from_canonical(*b"ital", 1.0),
+                FontVariationCoord::from_canonical(*b"slnt", -10.0),
+                FontVariationCoord::from_canonical(*b"wght", 700.0),
+            ]
+        );
+        assert_eq!(filtered[0].value(), 1.0);
+        assert_eq!(filtered[1].value(), -10.0);
+        assert_eq!(filtered[2].value(), 700.0);
+
+        // Last valid finite value wins (overriding earlier non-default with default drops the entry).
+        let last_wins_default = canonicalize_variations(
+            &axes,
+            &[(*b"wght", 700.0), (*b"wght", 400.0), (*b"wght", f32::NAN)],
+        );
+        assert!(last_wins_default.is_empty());
+
+        // Clamping above max and below min deduplicates identically.
+        assert_eq!(
+            canonicalize_variations(&axes, &[(*b"wght", 950.0)]),
+            canonicalize_variations(&axes, &[(*b"wght", 900.0)]),
+        );
+        assert_eq!(
+            canonicalize_variations(&axes, &[(*b"wght", 50.0)]),
+            canonicalize_variations(&axes, &[(*b"wght", 100.0)]),
+        );
+
+        // Negative zero normalizes to positive zero bits.
+        let neg_zero_axis = vec![FontAxisInfo {
+            tag: "slnt".to_owned(),
+            min: -10.0,
+            default: -5.0,
+            max: 0.0,
+        }];
+        let neg_zero = canonicalize_variations(&neg_zero_axis, &[(*b"slnt", -0.0)]);
+        let pos_zero = canonicalize_variations(&neg_zero_axis, &[(*b"slnt", 0.0)]);
+        assert_eq!(neg_zero, pos_zero);
+        assert_eq!(neg_zero[0].value().to_bits(), 0.0_f32.to_bits());
     }
 }

@@ -137,7 +137,7 @@ function makeLightTheme(): ThemeSpec {
     },
     fonts: {
       sans: ["Instrument Sans"],
-      mono: ["IBM Plex Mono"],
+      mono: ["JetBrains Mono"],
     },
     textStyles: {
       title: {
@@ -2798,5 +2798,153 @@ describe("C08 Scenario 12 (WASM E2E): scatter & bubble compile, layout audit, de
       ],
     });
     expectF10Error(() => compile(badOpacity), "INVALID_VALUE", "pages[0].root.spec.fillOpacity");
+  });
+});
+
+describe("callout bar-label routing and leader/anchor collision diagnostics", () => {
+  it("routes flanked timelineBars callouts and large labeled bubble xyCallout cleanly with deterministic PDFs", () => {
+    const light = makeLightTheme();
+    const flankedBars = timelineBars({
+      categories: ["2026", "2027", "2028", "2029", "2030"],
+      values: [7950, 5274, 6100, 4800, 6200],
+      valueFmt: "${:,.0f}M",
+      showValues: true,
+      legendLoc: "none",
+      marks: [callout({ categoryIndex: 1, value: 5274, text: "$14.9B due 2026-2028" })],
+    });
+
+    const doc = document({
+      defaultPageSize: { width: 460, height: 260 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "flanked-regular", fill: "canvas" },
+          box({ padding: 20 }, chart(flankedBars, { label: "maturity-regular" })),
+        ),
+        page(
+          { id: "flanked-compact", size: { width: 310, height: 180 }, fill: "canvas" },
+          box({ padding: 10 }, chart(flankedBars, { label: "maturity-compact" })),
+        ),
+        page(
+          { id: "bubble-callout", fill: "canvas" },
+          box(
+            { padding: 20 },
+            chart(
+              bubble({
+                series: [
+                  bubbleSeries("Cohort", [
+                    { x: 50, y: 50, size: 100, label: "A" },
+                    { x: 20, y: 25, size: 20 },
+                  ]),
+                ],
+                xLim: [0, 100],
+                yLim: [0, 100],
+                sizeLegendLoc: "none",
+                legendLoc: "none",
+                marks: [xyCallout({ x: 50, y: 50, text: "Core asset" })],
+              }),
+              { label: "large-bubble-callout" },
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using compiledA = compile(doc);
+    using compiledB = compile(doc);
+    expect(compiledA.diagnostics()).toEqual([]);
+    expect(compiledA.summary().canEmitPdf).toBe(true);
+
+    const pdfA = compiledA.emitPdf();
+    const pdfB = compiledB.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(pdfA), Buffer.from(pdfB))).toBe(0);
+  });
+
+  it("emits CHART_LABEL_COLLISION and blocks emitPdf when callout leader or anchor overlaps labels", () => {
+    const light = makeLightTheme();
+
+    const categoricalBlocked = document({
+      defaultPageSize: { width: 460, height: 260 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "cat-blocked", fill: "canvas" },
+          box(
+            { padding: 20 },
+            chart(
+              multiScenarioLines({
+                categories: ["Q1", "Q2", "Q3", "Q4"],
+                series: [
+                  lineSeries("Primary Revenue Series", [10, 15, 20, 25]),
+                  lineSeries("Secondary Margin Series", [8, 12, 14, 18]),
+                ],
+                yLim: [0, 100],
+                endLabels: "none",
+                legendLoc: "upperLeft",
+                legendNcol: 1,
+                marks: [callout({ categoryIndex: 0, value: 92, text: "Blocked note" })],
+              }),
+              { label: "msl-blocked" },
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using catCompiled = compile(categoricalBlocked);
+    const catDiags = catCompiled.diagnostics();
+    expect(catDiags.length).toBeGreaterThan(0);
+    expect(
+      catDiags.some(
+        (d) =>
+          d.code === "CHART_LABEL_COLLISION" &&
+          d.message.includes("1 callout with leader or anchor overlapping labels"),
+      ),
+    ).toBe(true);
+    expect(catCompiled.summary().canEmitPdf).toBe(false);
+    expectF10Error(() => catCompiled.emitPdf(), "EMIT_BLOCKED");
+
+    const xyBlocked = document({
+      defaultPageSize: { width: 460, height: 260 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "xy-blocked", fill: "canvas" },
+          box(
+            { padding: 20 },
+            chart(
+              scatter({
+                series: [
+                  scatterSeries("Enterprise Growth", [{ x: 80, y: 25 }]),
+                  scatterSeries("Mid-Market Core", [{ x: 70, y: 35 }]),
+                ],
+                xLim: [0, 100],
+                yLim: [0, 100],
+                legendLoc: "upperLeft",
+                legendNcol: 1,
+                marks: [xyCallout({ x: 8, y: 92, text: "Blocked XY" })],
+              }),
+              { label: "scatter-blocked" },
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using xyCompiled = compile(xyBlocked);
+    const xyDiags = xyCompiled.diagnostics();
+    expect(
+      xyDiags.some(
+        (d) =>
+          d.code === "CHART_LABEL_COLLISION" &&
+          d.message.includes("1 callout with leader or anchor overlapping labels"),
+      ),
+    ).toBe(true);
+    expect(xyCompiled.summary().canEmitPdf).toBe(false);
+    expectF10Error(() => xyCompiled.emitPdf(), "EMIT_BLOCKED");
   });
 });

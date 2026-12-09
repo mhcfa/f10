@@ -32,7 +32,7 @@ function makeBaseTheme(): ThemeSpec {
     },
     fonts: {
       sans: ["Instrument Sans"],
-      mono: ["IBM Plex Mono"],
+      mono: ["JetBrains Mono"],
     },
     textStyles: {
       body: {
@@ -278,7 +278,7 @@ describe("extendTheme", () => {
     // Fonts replaced per-role while keeping untouched roles.
     expect(dark.fonts).toEqual({
       sans: ["Instrument Sans", "Noto Sans SC"],
-      mono: ["IBM Plex Mono"],
+      mono: ["JetBrains Mono"],
     });
     expect(dark.fonts.mono).not.toBe(base.fonts.mono);
 
@@ -449,7 +449,7 @@ describe("appendFallbackFonts", () => {
 
     expect(base).toEqual(baseSnapshot);
     expect(withCjk.fonts.sans).toEqual(["Instrument Sans", "Noto Sans SC"]);
-    expect(withCjk.fonts.mono).toEqual(["IBM Plex Mono"]);
+    expect(withCjk.fonts.mono).toEqual(["JetBrains Mono"]);
     expect(withCjk.fonts.mono).not.toBe(base.fonts.mono);
 
     let caught: unknown;
@@ -489,7 +489,7 @@ describe("appendFallbackFonts", () => {
       }
 
       const parsedPatch: unknown = JSON.parse(
-        '{"colors":{"__proto__":"#000000"},"fonts":{"__proto__":["IBM Plex Mono"]},"textStyles":{"__proto__":{"size":12}},"tableStyles":{"__proto__":{"cellPadding":[2,4]}}}',
+        '{"colors":{"__proto__":"#000000"},"fonts":{"__proto__":["JetBrains Mono"]},"textStyles":{"__proto__":{"size":12}},"tableStyles":{"__proto__":{"cellPadding":[2,4]}}}',
       );
       const extended: unknown = Reflect.apply(extendTheme, undefined, [created, parsedPatch]);
       expect(JSON.stringify(extended)).toContain('"colors":{"__proto__":"#000000"}');
@@ -570,7 +570,7 @@ describe("appendFallbackFonts", () => {
       ...baseSnapshot,
       fonts: {
         sans: ["Instrument Sans"],
-        mono: ["IBM Plex Mono", "Noto Sans Mono"],
+        mono: ["JetBrains Mono", "Noto Sans Mono"],
       },
     });
   });

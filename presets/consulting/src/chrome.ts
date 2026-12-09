@@ -13,7 +13,7 @@ import {
   textRun,
   totalPages,
   vSpacer,
-} from "f10";
+} from "f10-engine";
 import type {
   DocumentMetadata,
   DocumentSpec,
@@ -27,7 +27,7 @@ import type {
   PageSizeSpec,
   PageSpec,
   ThemeSpec,
-} from "f10";
+} from "f10-engine";
 
 import {
   applyFinancialTextRules,

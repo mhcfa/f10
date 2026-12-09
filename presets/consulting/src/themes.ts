@@ -1,4 +1,4 @@
-import { F10Error, formatMapKey, normalizeFiniteNumber } from "f10";
+import { F10Error, formatMapKey, normalizeFiniteNumber } from "f10-engine";
 import type {
   ChartCompactThresholdsSpec,
   ChartMinPlotSizeSpec,
@@ -14,7 +14,7 @@ import type {
   TextAlign,
   TextStyleSpec,
   ThemeSpec,
-} from "f10";
+} from "f10-engine";
 
 import { defineDataProperty, getOwnProp, isPlainRecord } from "./text.js";
 import dark16x9Raw from "./themes/consulting-16x9-dark.json" with { type: "json" };

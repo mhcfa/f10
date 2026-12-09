@@ -2714,7 +2714,7 @@ fn bar_label_relocation_scenarios_1_2_and_3() {
         "Below label on short negative bar must shift downward past marker"
     );
 
-    // Scenario 3: multiScenarioLines (`vertical_bar_hosts == None`) early-ending label overlapping
+    // Scenario 3: multiScenarioLines (`bar_label_hosts == None`) early-ending label overlapping
     // a lineOverlay marker stays unmoved and emits CHART_LABEL_COLLISION.
     let msl_base = MultiScenarioLinesInput {
         categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
@@ -2787,7 +2787,7 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
     use crate::charts::bars::VerticalLabelPlacement;
     use crate::charts::cartesian::{CartesianFrameSpec, render_cartesian_frame_with};
     use crate::charts::marks::{
-        AxisLimitKind, PrimaryOverlayContext, SeriesObstacles, VerticalBarLabelHost,
+        AxisLimitKind, BarLabelHost, BarLabelPlacement, PrimaryOverlayContext, SeriesObstacles,
         finalize_overlay_marks_and_collisions,
     };
     use crate::charts::scene::{ChartTextAnchor, TextBoxMetrics, chart_text_aabb};
@@ -2901,22 +2901,26 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
                 }));
         }
         let hosts = [
-            VerticalBarLabelHost {
+            Some(BarLabelHost {
                 bar_rect: None, // force Candidate B
                 bar_color: theme.actual_color,
-                placement: VerticalLabelPlacement::Above,
+                placement: BarLabelPlacement::Vertical {
+                    placement: VerticalLabelPlacement::Above,
+                    x: x0,
+                },
                 metrics: m0,
-                x: x0,
                 color: theme.label_color,
-            },
-            VerticalBarLabelHost {
+            }),
+            Some(BarLabelHost {
                 bar_rect: None,
                 bar_color: theme.actual_color,
-                placement: VerticalLabelPlacement::Above,
+                placement: BarLabelPlacement::Vertical {
+                    placement: VerticalLabelPlacement::Above,
+                    x: x0,
+                },
                 metrics: m1,
-                x: x0,
                 color: theme.label_color,
-            },
+            }),
         ];
         let mut boxes = [rect0, rect1];
         finalize_overlay_marks_and_collisions(
@@ -2930,7 +2934,7 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
             &mut boxes,
             &SeriesObstacles::default(),
             PrimaryOverlayContext {
-                vertical_bar_hosts: Some(&hosts),
+                bar_label_hosts: Some(&hosts),
                 ..PrimaryOverlayContext::default()
             },
         )
@@ -2997,14 +3001,16 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
                 tnum: true,
                 color: theme.label_color,
             }));
-        let hosts = [VerticalBarLabelHost {
+        let hosts = [Some(BarLabelHost {
             bar_rect: None,
             bar_color: theme.actual_color,
-            placement: VerticalLabelPlacement::Above,
+            placement: BarLabelPlacement::Vertical {
+                placement: VerticalLabelPlacement::Above,
+                x: x0,
+            },
             metrics: m0,
-            x: x0,
             color: theme.label_color,
-        }];
+        })];
         let mut boxes = [rect0];
         finalize_overlay_marks_and_collisions(
             ctx,
@@ -3017,7 +3023,7 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
             &mut boxes,
             &SeriesObstacles::default(),
             PrimaryOverlayContext {
-                vertical_bar_hosts: Some(&hosts),
+                bar_label_hosts: Some(&hosts),
                 ..PrimaryOverlayContext::default()
             },
         )?;

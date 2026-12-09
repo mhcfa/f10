@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <g transform="translate(32, 0) scale(-1, 1)">
+    <path d="M 1 30 L 1 1 L 30 1" fill="none" stroke="#C9A65E" stroke-width="1.4"/>
+    <path d="M 5 24 L 5 5 L 24 5" fill="none" stroke="#8C703A" stroke-width="0.8"/>
+    <path d="M 1 11 L 11 1" fill="none" stroke="#C9A65E" stroke-width="0.9"/>
+    <polygon points="8.5,8.5 11.2,8.5 8.5,11.2" fill="#E6C987"/>
+    <circle cx="5" cy="5" r="1.4" fill="#F0D89C"/>
+  </g>
+</svg>

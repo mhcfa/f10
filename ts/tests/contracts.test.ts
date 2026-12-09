@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type {
   DebugPdfOptions,
   DocumentSummary,
+  FontAxisInfo,
   FontFaceInfo,
   MarkdownOptions,
   PageSummary,
@@ -11,7 +12,17 @@ import { assetBytes, assetFile, builtDocument, isBuiltDocument } from "../src/bu
 import type { DocumentInput } from "../src/built.js";
 import { DIAGNOSTIC_CODES, isDiagnosticCode } from "../src/diagnostics.js";
 import type { Diagnostic } from "../src/diagnostics.js";
-import { ERROR_CODES, F10Error, isErrorCode, isF10Error } from "../src/errors.js";
+import {
+  CORE_ERROR_CODES,
+  ERROR_CODES,
+  F10Error,
+  RUNTIME_ERROR_CODES,
+  isCoreErrorCode,
+  isErrorCode,
+  isF10Error,
+  isRuntimeErrorCode,
+  rehydrateF10Error,
+} from "../src/errors.js";
 import type { DocumentSpec } from "../src/spec.js";
 
 function minimalSpec(): DocumentSpec {
@@ -39,14 +50,13 @@ function minimalSpec(): DocumentSpec {
 }
 
 describe("errors contract", () => {
-  it("enumerates all 34 f10-core ErrorCode variants in exact order", () => {
-    expect(ERROR_CODES).toHaveLength(34);
-    expect(new Set(ERROR_CODES).size).toBe(34);
-    expect(ERROR_CODES).toEqual([
+  it("enumerates all 33 f10-core ErrorCode variants plus 4 runtime lifecycle codes in exact order", () => {
+    expect(CORE_ERROR_CODES).toHaveLength(33);
+    expect(new Set(CORE_ERROR_CODES).size).toBe(33);
+    expect(CORE_ERROR_CODES).toEqual([
       "INVALID_GEOMETRY",
       "EMPTY_FONT_DATA",
       "INVALID_FONT",
-      "UNSUPPORTED_VARIABLE_FONT",
       "FONT_REGISTRY_CAPACITY_EXCEEDED",
       "INVALID_JSON",
       "EMPTY_DOCUMENT",
@@ -79,11 +89,48 @@ describe("errors contract", () => {
       "INVALID_CHART",
     ]);
 
-    for (const code of ERROR_CODES) {
+    expect(RUNTIME_ERROR_CODES).toEqual([
+      "NOT_INITIALIZED",
+      "INIT_IN_PROGRESS",
+      "INIT_FAILED",
+      "HANDLE_DISPOSED",
+    ]);
+
+    expect(ERROR_CODES).toHaveLength(37);
+    expect(new Set(ERROR_CODES).size).toBe(37);
+    expect(ERROR_CODES).toEqual([...CORE_ERROR_CODES, ...RUNTIME_ERROR_CODES]);
+
+    for (const code of CORE_ERROR_CODES) {
+      expect(isCoreErrorCode(code)).toBe(true);
+      expect(isRuntimeErrorCode(code)).toBe(false);
       expect(isErrorCode(code)).toBe(true);
     }
-    expect(isErrorCode("UNKNOWN_CUSTOM_CODE")).toBe(false);
-    expect(isErrorCode(42)).toBe(false);
+    for (const code of RUNTIME_ERROR_CODES) {
+      expect(isCoreErrorCode(code)).toBe(false);
+      expect(isRuntimeErrorCode(code)).toBe(true);
+      expect(isErrorCode(code)).toBe(true);
+    }
+    for (const invalid of [
+      "UNSUPPORTED_VARIABLE_FONT",
+      "UNKNOWN_CUSTOM_CODE",
+      "",
+      42,
+      null,
+      undefined,
+    ]) {
+      expect(isCoreErrorCode(invalid)).toBe(false);
+      expect(isRuntimeErrorCode(invalid)).toBe(false);
+      expect(isErrorCode(invalid)).toBe(false);
+    }
+
+    const rehydrated = rehydrateF10Error({
+      name: "F10Error",
+      code: "HANDLE_DISPOSED",
+      message: "handle disposed across realms",
+    });
+    expect(rehydrated).toBeInstanceOf(F10Error);
+    expect(rehydrated?.code).toBe("HANDLE_DISPOSED");
+    expect(rehydrated !== undefined && Object.hasOwn(rehydrated, "astPath")).toBe(false);
   });
 
   it("sets F10Error astPath as own property iff options.astPath is defined", () => {
@@ -152,6 +199,16 @@ describe("diagnostics & audit wire contracts", () => {
       weight: 400,
       slant: "normal",
     };
+    const wghtAxis: FontAxisInfo = { tag: "wght", min: 100, default: 400, max: 900 };
+    const variableFace: FontFaceInfo = {
+      id: 1,
+      blobId: 1,
+      faceIndex: 0,
+      family: "Variable Sans",
+      weight: 400,
+      slant: "normal",
+      axes: [wghtAxis],
+    };
     const mdOpts: MarkdownOptions = { pages: [1, "summary"], wrappers: "collapsed" };
     const debugOpts: DebugPdfOptions = { pages: [1], wrappers: "expanded" };
     const pageSummary: PageSummary = {
@@ -177,6 +234,8 @@ describe("diagnostics & audit wire contracts", () => {
     };
 
     expect(face.family).toBe("Instrument Sans");
+    expect(face.axes).toBeUndefined();
+    expect(variableFace.axes).toEqual([{ tag: "wght", min: 100, default: 400, max: 900 }]);
     expect(mdOpts.wrappers).toBe("collapsed");
     expect(debugOpts.wrappers).toBe("expanded");
     expect(docSummary.canEmitPdf).toBe(true);

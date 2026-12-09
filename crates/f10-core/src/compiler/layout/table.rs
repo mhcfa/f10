@@ -2438,7 +2438,7 @@ mod tests {
     fn solver_zero_initial_colspan_double_colrule_irrational_fr_and_full_three_pass_pipeline() {
         let fonts = latin_fonts();
         let shaper = TextShaper::new(&fonts);
-        let stacks = vec![vec!["Instrument Sans"], vec!["IBM Plex Mono"]];
+        let stacks = vec![vec!["Instrument Sans"], vec!["JetBrains Mono"]];
         let zero_pad = edges(0.0, 0.0, 0.0, 0.0);
 
         // 1. Zero-initial Auto columns split colSpan deficit equally, accounting for Double colRule (`2*0.5 + 2.0 = 3.0pt`).

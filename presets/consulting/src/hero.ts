@@ -1,5 +1,12 @@
-import { F10Error, box, row, spring, stack, strong, text, textRun, vSpacer } from "f10";
-import type { Align, FlexChildInput, InlineSpec, InlinesInput, NodeSpec, TextAlign } from "f10";
+import { F10Error, box, row, spring, stack, strong, text, textRun, vSpacer } from "f10-engine";
+import type {
+  Align,
+  FlexChildInput,
+  InlineSpec,
+  InlinesInput,
+  NodeSpec,
+  TextAlign,
+} from "f10-engine";
 
 import {
   applyFinancialTextRules,

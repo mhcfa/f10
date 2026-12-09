@@ -44,11 +44,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         serde_json::to_string(&manifest)?,
     )?;
 
-    let variable_font = inject_fvar_wght(DEFAULT_LATIN_FONTS[6].bytes)?;
+    let static_mono = build_static_ttf(DEFAULT_LATIN_FONTS[2].bytes)?;
+    fs::write(fonts_dir.join("static_mono.ttf"), &static_mono)?;
+
+    let variable_font = inject_fvar_wght(DEFAULT_LATIN_FONTS[2].bytes)?;
     fs::write(fonts_dir.join("variable_wght.ttf"), &variable_font)?;
 
     let late_added_font =
-        build_renamed_font(DEFAULT_LATIN_FONTS[6].bytes, "Late Added", "LateAdded")?;
+        build_renamed_font(DEFAULT_LATIN_FONTS[2].bytes, "Late Added", "LateAdded")?;
     fs::write(fonts_dir.join("late_added.ttf"), &late_added_font)?;
 
     let photo_png = make_png_rgb(16, 12)?;
@@ -289,7 +292,7 @@ fn standard_themes() -> Value {
             },
             "fonts": {
                 "sans": ["Instrument Sans"],
-                "mono": ["IBM Plex Mono"]
+                "mono": ["JetBrains Mono"]
             },
             "textStyles": {
                 "heading": {
@@ -340,7 +343,7 @@ fn standard_themes() -> Value {
             },
             "fonts": {
                 "sans": ["Instrument Sans"],
-                "mono": ["IBM Plex Mono"]
+                "mono": ["JetBrains Mono"]
             },
             "textStyles": {
                 "heading": {
@@ -1096,8 +1099,23 @@ fn build_sfnt(
     Ok(out)
 }
 
+const VARIATION_TABLE_TAGS: &[[u8; 4]] = &[
+    *b"fvar", *b"gvar", *b"HVAR", *b"MVAR", *b"VVAR", *b"avar", *b"STAT", *b"cvar",
+];
+
+fn strip_variation_tables(tables: &mut Vec<SfntTable>) {
+    tables.retain(|(tag, _)| !VARIATION_TABLE_TAGS.contains(tag));
+}
+
+fn build_static_ttf(font_bytes: &[u8]) -> Result<Vec<u8>, Box<dyn Error>> {
+    let (version, mut tables) = read_sfnt_tables(font_bytes)?;
+    strip_variation_tables(&mut tables);
+    build_sfnt(version, tables)
+}
+
 fn inject_fvar_wght(font_bytes: &[u8]) -> Result<Vec<u8>, Box<dyn Error>> {
     let (version, mut tables) = read_sfnt_tables(font_bytes)?;
+    strip_variation_tables(&mut tables);
 
     let mut fvar = Vec::with_capacity(36);
     fvar.extend_from_slice(&1_u16.to_be_bytes());
@@ -1125,6 +1143,7 @@ fn build_renamed_font(
     postscript: &str,
 ) -> Result<Vec<u8>, Box<dyn Error>> {
     let (version, mut tables) = read_sfnt_tables(font_bytes)?;
+    strip_variation_tables(&mut tables);
     tables.retain(|(tag, _)| tag != b"name");
 
     let full = format!("{family} Regular");

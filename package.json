@@ -1,14 +1,38 @@
 {
-  "name": "f10",
+  "name": "f10-engine",
   "version": "0.1.0",
-  "description": "Programmatic document compiler SDK for f10",
+  "description": "Programmatic document compiler with deterministic in-memory layout verification and print-grade PDF emission",
+  "keywords": [
+    "charts",
+    "compiler",
+    "document",
+    "layout",
+    "pdf",
+    "reports",
+    "slides",
+    "typescript",
+    "wasm"
+  ],
+  "homepage": "https://github.com/mhcfa/f10",
+  "bugs": {
+    "url": "https://github.com/mhcfa/f10/issues"
+  },
+  "license": "Apache-2.0",
+  "author": "Michael (Chencheng) Hu, CFA",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mhcfa/f10.git"
+  },
   "bin": {
     "f10": "./dist/node/bin.js"
   },
   "files": [
     "dist",
     "!dist/**/*.d.ts.map",
-    "ts/src/wasm-contract.d.ts"
+    "ts/src/wasm-contract.d.ts",
+    "crates/f10-fonts/OFL-*.txt",
+    "README.md",
+    "LICENSE"
   ],
   "type": "module",
   "main": "./dist/index.js",
@@ -21,8 +45,21 @@
   },
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "browser": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js",
+        "default": "./dist/index.js"
+      },
+      "node": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/node/root.js",
+        "default": "./dist/node/root.js"
+      },
+      "default": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js",
+        "default": "./dist/index.js"
+      }
     },
     "./node": {
       "types": "./dist/node/index.d.ts",
@@ -38,7 +75,7 @@
     "./presets/consulting/themes/consulting-4x5-dark.json": "./dist/presets/consulting/themes/consulting-4x5-dark.json"
   },
   "scripts": {
-    "typecheck": "tsc -b tsconfig.build.node.json presets/consulting/tsconfig.build.json && pnpm run chmod:bin && tsc --noEmit && tsc -p presets/consulting/tsconfig.json --noEmit && tsc -p examples/meridian-grid/tsconfig.json --noEmit",
+    "typecheck": "tsc -b tsconfig.build.node.json presets/consulting/tsconfig.build.json && pnpm run chmod:bin && tsc --noEmit && tsc -p presets/consulting/tsconfig.json --noEmit && tsc -p examples/meridian-grid/tsconfig.json --noEmit && tsc -p examples/meridian-grid-zh/tsconfig.json --noEmit && tsc -p examples/client-onboarding-form/tsconfig.json --noEmit && tsc -p examples/red-header-notice-zh/tsconfig.json --noEmit && tsc -p examples/restaurant-menus/tsconfig.json --noEmit && tsc -p examples/boarding-pass/tsconfig.json --noEmit && tsc -p examples/rpg-character-sheet/tsconfig.json --noEmit",
     "lint": "oxlint --type-aware",
     "format": "oxfmt --write .",
     "format:check": "oxfmt --check .",
@@ -60,5 +97,6 @@
   },
   "engines": {
     "node": ">=22.18.0"
-  }
+  },
+  "packageManager": "pnpm@12.21.0"
 }

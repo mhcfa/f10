@@ -298,22 +298,32 @@ describe("f10-wasm S15 acceptance scenarios", () => {
 
     const bundled = defaultMod.FontSet.withBundledLatin();
     try {
-      assert.strictEqual(bundled.blobCount(), 12);
-      assert.strictEqual(bundled.faceCount(), 12);
+      assert.strictEqual(bundled.blobCount(), 6);
+      assert.strictEqual(bundled.faceCount(), 6);
       assert.deepStrictEqual(bundled.familyNames(), [
         "Instrument Sans",
-        "IBM Plex Mono",
-        "Newsreader 16pt",
+        "JetBrains Mono",
+        "Newsreader",
       ]);
       assert.strictEqual(bundled.hasFamily("Instrument Sans"), true);
       assert.strictEqual(bundled.hasFamily("instrument sans"), true);
-      assert.strictEqual(bundled.hasFamily("IBM Plex Mono"), true);
-      assert.strictEqual(bundled.hasFamily("Newsreader 16pt"), true);
-      assert.strictEqual(bundled.hasFamily("newsreader 16pt"), true);
+      assert.strictEqual(bundled.hasFamily("JetBrains Mono"), true);
+      assert.strictEqual(bundled.hasFamily("Newsreader"), true);
+      assert.strictEqual(bundled.hasFamily("newsreader"), true);
       assert.strictEqual(bundled.hasFamily("Arial"), false);
 
+      const instrumentAxes = [
+        { tag: "wdth", min: 75, default: 100, max: 100 },
+        { tag: "wght", min: 400, default: 400, max: 700 },
+      ];
+      const jetBrainsAxes = [{ tag: "wght", min: 100, default: 400, max: 800 }];
+      const newsreaderAxes = [
+        { tag: "wght", min: 200, default: 400, max: 800 },
+        { tag: "opsz", min: 6, default: 18, max: 72 },
+      ];
+
       const bundledFaces = JSON.parse(bundled.faces());
-      assert.strictEqual(bundledFaces.length, 12);
+      assert.strictEqual(bundledFaces.length, 6);
       assert.deepStrictEqual(Object.keys(bundledFaces[0]), [
         "id",
         "blobId",
@@ -321,15 +331,64 @@ describe("f10-wasm S15 acceptance scenarios", () => {
         "family",
         "weight",
         "slant",
+        "axes",
       ]);
-      assert.strictEqual(bundledFaces[0].family, "Instrument Sans");
-      assert.strictEqual(bundledFaces[1].slant, "italic");
-      assert.strictEqual(bundledFaces[6].family, "IBM Plex Mono");
-      assert.strictEqual(bundledFaces[8].family, "Newsreader 16pt");
-      assert.strictEqual(bundledFaces[9].slant, "italic");
-      assert.strictEqual(bundledFaces[10].weight, 700);
-      assert.strictEqual(bundledFaces[11].weight, 700);
-      assert.strictEqual(bundledFaces[11].slant, "italic");
+      assert.deepStrictEqual(bundledFaces, [
+        {
+          id: 0,
+          blobId: 0,
+          faceIndex: 0,
+          family: "Instrument Sans",
+          weight: 400,
+          slant: "normal",
+          axes: instrumentAxes,
+        },
+        {
+          id: 1,
+          blobId: 1,
+          faceIndex: 0,
+          family: "Instrument Sans",
+          weight: 400,
+          slant: "italic",
+          axes: instrumentAxes,
+        },
+        {
+          id: 2,
+          blobId: 2,
+          faceIndex: 0,
+          family: "JetBrains Mono",
+          weight: 400,
+          slant: "normal",
+          axes: jetBrainsAxes,
+        },
+        {
+          id: 3,
+          blobId: 3,
+          faceIndex: 0,
+          family: "JetBrains Mono",
+          weight: 400,
+          slant: "italic",
+          axes: jetBrainsAxes,
+        },
+        {
+          id: 4,
+          blobId: 4,
+          faceIndex: 0,
+          family: "Newsreader",
+          weight: 400,
+          slant: "normal",
+          axes: newsreaderAxes,
+        },
+        {
+          id: 5,
+          blobId: 5,
+          faceIndex: 0,
+          family: "Newsreader",
+          weight: 400,
+          slant: "italic",
+          axes: newsreaderAxes,
+        },
+      ]);
     } finally {
       bundled.free();
     }
@@ -344,7 +403,7 @@ describe("f10-wasm S15 acceptance scenarios", () => {
       // Exercise a non-zero byteOffset subarray view to prove exact slice copy semantics.
       const regularBytes = readOracleBytes(
         "fonts",
-        "InstrumentSans-Regular.ttf",
+        "InstrumentSans-Variable.ttf",
       );
       const padded = new Uint8Array(regularBytes.byteLength + 16);
       padded.set(regularBytes, 8);
@@ -359,25 +418,30 @@ describe("f10-wasm S15 acceptance scenarios", () => {
           family: "Instrument Sans",
           weight: 400,
           slant: "normal",
+          axes: [
+            { tag: "wdth", min: 75, default: 100, max: 100 },
+            { tag: "wght", min: 400, default: 400, max: 700 },
+          ],
         },
       ]);
       assert.deepStrictEqual(JSON.parse(manual.faces()), addedFirst);
 
-      // Exercise Node Buffer (Uint8Array subclass).
-      const monoBuffer = Buffer.from(
-        readOracleBytes("fonts", "IBMPlexMono-Regular.ttf"),
+      // Exercise Node Buffer (Uint8Array subclass) with stripped static fixture omitting `axes`.
+      const staticMonoBuffer = Buffer.from(
+        readOracleBytes("fonts", "static_mono.ttf"),
       );
-      const addedSecond = JSON.parse(manual.register(monoBuffer));
+      const addedSecond = JSON.parse(manual.register(staticMonoBuffer));
       assert.deepStrictEqual(addedSecond, [
         {
           id: 1,
           blobId: 1,
           faceIndex: 0,
-          family: "IBM Plex Mono",
+          family: "JetBrains Mono",
           weight: 400,
           slant: "normal",
         },
       ]);
+      assert.strictEqual(Object.hasOwn(addedSecond[0], "axes"), false);
       assert.deepStrictEqual(JSON.parse(manual.faces()), [
         ...addedFirst,
         ...addedSecond,
@@ -425,12 +489,6 @@ describe("f10-wasm S15 acceptance scenarios", () => {
       );
       assertUnchanged();
 
-      assertF10Error(
-        () => manual.register(readOracleBytes("fonts", "variable_wght.ttf")),
-        "UNSUPPORTED_VARIABLE_FONT",
-      );
-      assertUnchanged();
-
       for (const badArg of makeInvalidByteInputs()) {
         assertF10Error(() => manual.register(badArg), "INVALID_VALUE");
         assertUnchanged();
@@ -444,29 +502,116 @@ describe("f10-wasm S15 acceptance scenarios", () => {
       assertUnchanged();
 
       // Confirm FontSet RefCell borrow was not poisoned and exotic valid Uint8Array views copy exact bytes.
-      const boldBytes = readOracleBytes("fonts", "IBMPlexMono-Bold.ttf");
+      const monoItalicBytes = readOracleBytes(
+        "fonts",
+        "JetBrainsMono-Italic-Variable.ttf",
+      );
       const exoticValidFonts = [
-        makeWithOverriddenLength(boldBytes, 1),
-        makeWithOverriddenLength(boldBytes, boldBytes.byteLength + 32),
-        makeWithThrowingLengthGetter(boldBytes),
-        new ThrowingLengthUint8Array(boldBytes),
-        copyIntoSharedArrayBufferSubarray(boldBytes),
-        copyIntoCrossRealmUint8Array(boldBytes),
+        makeWithOverriddenLength(monoItalicBytes, 1),
+        makeWithOverriddenLength(
+          monoItalicBytes,
+          monoItalicBytes.byteLength + 32,
+        ),
+        makeWithThrowingLengthGetter(monoItalicBytes),
+        new ThrowingLengthUint8Array(monoItalicBytes),
+        copyIntoSharedArrayBufferSubarray(monoItalicBytes),
+        copyIntoCrossRealmUint8Array(monoItalicBytes),
       ];
       let expectedBlobs = snapshotBlobs;
       let expectedFaces = snapshotFacesCount;
       for (const exoticBytes of exoticValidFonts) {
         const added = JSON.parse(manual.register(exoticBytes));
         assert.strictEqual(added.length, 1);
-        assert.strictEqual(added[0].family, "IBM Plex Mono");
-        assert.strictEqual(added[0].weight, 700);
+        assert.strictEqual(added[0].family, "JetBrains Mono");
+        assert.strictEqual(added[0].weight, 400);
+        assert.strictEqual(added[0].slant, "italic");
+        assert.deepStrictEqual(added[0].axes, [
+          { tag: "wght", min: 100, default: 400, max: 800 },
+        ]);
         expectedBlobs += 1;
         expectedFaces += 1;
         assert.strictEqual(manual.blobCount(), expectedBlobs);
         assert.strictEqual(manual.faceCount(), expectedFaces);
       }
+
+      // Variable font (`variable_wght.ttf`) registers atomically with `axes` metadata while
+      // static faces (`static_mono.ttf` at index 1) continue to omit `axes`.
+      const variableAdded = JSON.parse(
+        manual.register(readOracleBytes("fonts", "variable_wght.ttf")),
+      );
+      assert.deepStrictEqual(variableAdded, [
+        {
+          id: expectedFaces,
+          blobId: expectedBlobs,
+          faceIndex: 0,
+          family: "JetBrains Mono",
+          weight: 400,
+          slant: "normal",
+          axes: [{ tag: "wght", min: 100, default: 400, max: 900 }],
+        },
+      ]);
+      const allManualFaces = JSON.parse(manual.faces());
+      assert.strictEqual(Object.hasOwn(allManualFaces[1], "axes"), false);
+      assert.deepStrictEqual(allManualFaces[allManualFaces.length - 1].axes, [
+        { tag: "wght", min: 100, default: 400, max: 900 },
+      ]);
     } finally {
       manual.free();
+    }
+
+    // End-to-end WASM compile + emitPdf with variable font only.
+    const varOnly = new defaultMod.FontSet();
+    const emptyImages = new defaultMod.ImageAssets();
+    try {
+      const varFaces = JSON.parse(
+        varOnly.register(readOracleBytes("fonts", "variable_wght.ttf")),
+      );
+      assert.strictEqual(varFaces.length, 1);
+      assert.deepStrictEqual(varFaces[0].axes, [
+        { tag: "wght", min: 100, default: 400, max: 900 },
+      ]);
+      const varSpec = buildMinimalThemeSpec(
+        {
+          type: "text",
+          textStyle: "body",
+          runs: [
+            { type: "text", text: "Var 400 " },
+            { type: "strong", runs: [{ type: "text", text: "Var 700" }] },
+          ],
+        },
+        {
+          themes: {
+            light: {
+              colors: { ink: "#111827" },
+              fonts: { mono: ["JetBrains Mono"] },
+              textStyles: {
+                body: {
+                  fontRole: "mono",
+                  size: 11,
+                  weight: 400,
+                  leading: 15,
+                  color: "ink",
+                },
+              },
+              tableStyles: {},
+            },
+          },
+        },
+      );
+      const varDoc = defaultMod.compile(varSpec, varOnly, emptyImages);
+      try {
+        assert.strictEqual(varDoc.diagnostics(), "[]");
+        const varPdf = varDoc.emitPdf();
+        assert.strictEqual(
+          new TextDecoder().decode(varPdf.subarray(0, 8)),
+          "%PDF-1.7",
+        );
+      } finally {
+        varDoc.free();
+      }
+    } finally {
+      emptyImages.free();
+      varOnly.free();
     }
   });
 
@@ -690,7 +835,7 @@ describe("f10-wasm S15 acceptance scenarios", () => {
 
     // Mutate FontSet and ImageAssets after compile; doc1 snapshot remains isolated.
     fonts.register(readOracleBytes("fonts", "late_added.ttf"));
-    assert.strictEqual(fonts.blobCount(), 13);
+    assert.strictEqual(fonts.blobCount(), 7);
     images.insert("photo_png", new Uint8Array([9, 9, 9]));
     assertBytesEqual(
       doc1.emitPdf(),
@@ -973,8 +1118,8 @@ describe("f10-wasm S15 acceptance scenarios", () => {
       for (const fileName of manifest) {
         fonts.register(readOracleBytes("fonts", fileName));
       }
-      assert.strictEqual(fonts.blobCount(), 12);
-      assert.strictEqual(fonts.faceCount(), 12);
+      assert.strictEqual(fonts.blobCount(), 6);
+      assert.strictEqual(fonts.faceCount(), 6);
 
       const rasterSpec = readOracleUtf8("fixtures", "raster", "spec.json");
       const doc = minimalMod.compile(rasterSpec, fonts, images);

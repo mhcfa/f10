@@ -74,7 +74,7 @@ fn two_theme_base_doc(pages: Value) -> Value {
                 },
                 "fonts": {
                     "sans": ["Instrument Sans"],
-                    "mono": ["IBM Plex Mono"]
+                    "mono": ["JetBrains Mono"]
                 },
                 "textStyles": {
                     "body": {
@@ -126,8 +126,8 @@ fn two_theme_base_doc(pages: Value) -> Value {
                     "darkOnly": "#22c55e"
                 },
                 "fonts": {
-                    "sans": ["IBM Plex Mono", "Instrument Sans"],
-                    "mono": ["IBM Plex Mono"]
+                    "sans": ["JetBrains Mono", "Instrument Sans"],
+                    "mono": ["JetBrains Mono"]
                 },
                 "textStyles": {
                     "body": {
@@ -1224,7 +1224,7 @@ fn scenario_4_hermetic_font_stack_case_folding_and_deterministic_interning() {
                 "colors": { "ink": "#111827" },
                 "fonts": {
                     "sans": ["instrument sans"],
-                    "mixed": ["Instrument Sans", "ibm plex mono"]
+                    "mixed": ["Instrument Sans", "jetbrains mono"]
                 },
                 "textStyles": {
                     "body": {
@@ -1241,8 +1241,8 @@ fn scenario_4_hermetic_font_stack_case_folding_and_deterministic_interning() {
                 "colors": { "ink": "#f8fafc" },
                 "fonts": {
                     "sans": ["INSTRUMENT SANS"],
-                    "mixed": ["instrument sans", "IBM PLEX MONO"],
-                    "reversed": ["IBM Plex Mono", "Instrument Sans"]
+                    "mixed": ["instrument sans", "JETBRAINS MONO"],
+                    "reversed": ["JetBrains Mono", "Instrument Sans"]
                 },
                 "textStyles": {
                     "body": {
@@ -1277,14 +1277,14 @@ fn scenario_4_hermetic_font_stack_case_folding_and_deterministic_interning() {
     assert_eq!(bound_a, bound_b);
 
     let expected_sans_faces = fonts.family_faces("Instrument Sans").unwrap().to_vec();
-    let expected_mono_faces = fonts.family_faces("IBM Plex Mono").unwrap().to_vec();
-    assert_eq!(expected_sans_faces.len(), 6);
+    let expected_mono_faces = fonts.family_faces("JetBrains Mono").unwrap().to_vec();
+    assert_eq!(expected_sans_faces.len(), 2);
     assert_eq!(expected_mono_faces.len(), 2);
 
     // First-seen deterministic interning:
     // 0: ["Instrument Sans"] (shared by light.sans and dark.sans)
-    // 1: ["Instrument Sans", "IBM Plex Mono"] (shared by light.mixed and dark.mixed)
-    // 2: ["IBM Plex Mono", "Instrument Sans"] (dark.reversed)
+    // 1: ["Instrument Sans", "JetBrains Mono"] (shared by light.mixed and dark.mixed)
+    // 2: ["JetBrains Mono", "Instrument Sans"] (dark.reversed)
     assert_eq!(bound_a.font_stacks().len(), 3);
     assert_eq!(bound_a.themes["light"].fonts["sans"], FontStackId::new(0));
     assert_eq!(bound_a.themes["dark"].fonts["sans"], FontStackId::new(0));
@@ -1315,7 +1315,7 @@ fn scenario_4_hermetic_font_stack_case_folding_and_deterministic_interning() {
                     face_ids: expected_sans_faces.clone(),
                 },
                 BoundFontFamily {
-                    canonical_name: "IBM Plex Mono".to_owned(),
+                    canonical_name: "JetBrains Mono".to_owned(),
                     face_ids: expected_mono_faces.clone(),
                 },
             ],
@@ -1326,7 +1326,7 @@ fn scenario_4_hermetic_font_stack_case_folding_and_deterministic_interning() {
         Some(&BoundFontStack {
             families: vec![
                 BoundFontFamily {
-                    canonical_name: "IBM Plex Mono".to_owned(),
+                    canonical_name: "JetBrains Mono".to_owned(),
                     face_ids: expected_mono_faces,
                 },
                 BoundFontFamily {

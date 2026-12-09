@@ -1,5 +1,6 @@
 //! Native-testable pure-Rust bridge helpers for JSON options, view parsing, and bundled font loading.
 
+use f10_core::format::ValueFormatSpec;
 use f10_core::{DebugPdfOptions, MarkdownOptions, MarkdownView};
 use serde::Serialize;
 
@@ -38,6 +39,22 @@ pub(crate) fn serialize_json<T: Serialize + ?Sized>(
         .map_err(|err| WasmErrorPayload::json_serialization_failed(context, &err))
 }
 
+pub(crate) fn format_number_value(
+    value: f64,
+    format: Option<&str>,
+) -> Result<String, WasmErrorPayload> {
+    let spec = format.map(ValueFormatSpec::parse).transpose()?;
+    Ok(f10_core::format::format_number(value, spec.as_ref())?)
+}
+
+pub(crate) fn format_signed_delta_value(
+    value: f64,
+    format: Option<&str>,
+) -> Result<String, WasmErrorPayload> {
+    let spec = format.map(ValueFormatSpec::parse).transpose()?;
+    Ok(f10_core::format::format_signed_delta(value, spec.as_ref())?)
+}
+
 #[cfg(feature = "bundled-fonts")]
 pub(crate) fn load_bundled_latin_fonts() -> Result<f10_core::FontSet, WasmErrorPayload> {
     let mut fonts = f10_core::FontSet::new();
@@ -56,7 +73,8 @@ mod tests {
     };
 
     use crate::bridge::{
-        parse_debug_pdf_options, parse_markdown_options, parse_markdown_view, serialize_json,
+        format_number_value, format_signed_delta_value, parse_debug_pdf_options,
+        parse_markdown_options, parse_markdown_view, serialize_json,
     };
 
     #[test]
@@ -176,16 +194,86 @@ mod tests {
 
     #[cfg(feature = "bundled-fonts")]
     #[test]
-    fn load_bundled_latin_fonts_registers_twelve_faces_across_three_families() {
+    fn load_bundled_latin_fonts_registers_six_variable_faces_across_three_families() {
         let Ok(fonts) = crate::bridge::load_bundled_latin_fonts() else {
             panic!("bundled Latin fonts should load cleanly");
         };
-        assert_eq!(fonts.blob_count(), 12);
-        assert_eq!(fonts.face_count(), 12);
+        assert_eq!(fonts.blob_count(), 6);
+        assert_eq!(fonts.face_count(), 6);
         let families: Vec<&str> = fonts.family_names().collect();
         assert_eq!(
             families,
-            vec!["Instrument Sans", "IBM Plex Mono", "Newsreader 16pt"]
+            vec!["Instrument Sans", "JetBrains Mono", "Newsreader"]
         );
+        assert!(fonts.faces().iter().all(|face| !face.axes.is_empty()));
+    }
+
+    #[test]
+    fn format_helpers_match_core_outputs_and_map_errors() {
+        assert_eq!(format_number_value(1234.5, None).as_deref(), Ok("1,234.5"));
+        assert_eq!(format_number_value(-0.0, None).as_deref(), Ok("0"));
+        assert_eq!(
+            format_number_value(1e22, None).as_deref(),
+            Ok("10,000,000,000,000,000,000,000")
+        );
+        assert_eq!(
+            format_number_value(-45.0, Some("Rev: US${:(,.0f}M")).as_deref(),
+            Ok("Rev: (US$45M)")
+        );
+        assert_eq!(
+            format_number_value(-1234.5, Some("€{:,.2f}")).as_deref(),
+            Ok("-€1,234.50")
+        );
+        assert_eq!(
+            format_number_value(-0.001, Some("{:.1f}")).as_deref(),
+            Ok("0.0")
+        );
+        assert_eq!(
+            format_number_value(0.342, Some("{:.1%}")).as_deref(),
+            Ok("34.2%")
+        );
+        assert_eq!(
+            format_number_value(12345.6, Some("{:,d}")).as_deref(),
+            Ok("12,346")
+        );
+
+        assert_eq!(format_signed_delta_value(38.0, None).as_deref(), Ok("+38"));
+        assert_eq!(
+            format_signed_delta_value(38.0, Some("${:(,.0f}M")).as_deref(),
+            Ok("+$38M")
+        );
+        assert_eq!(
+            format_signed_delta_value(-14.0, Some("${:(,.0f}M")).as_deref(),
+            Ok("($14M)")
+        );
+        assert_eq!(
+            format_signed_delta_value(-0.001, Some("${:(,.0f}M")).as_deref(),
+            Ok("$0M")
+        );
+
+        let error_cases = [
+            (1.0, Some("\n{:}"), ErrorCode::ControlCharacter),
+            (1.0, Some("no-braces"), ErrorCode::InvalidValue),
+            (1.0, Some("{:.1d}"), ErrorCode::InvalidValue),
+            (1.0, Some("{:.101f}"), ErrorCode::InvalidValue),
+            (f64::NAN, None, ErrorCode::InvalidValue),
+            (f64::INFINITY, Some("{:.1f}"), ErrorCode::InvalidValue),
+            (f64::NEG_INFINITY, Some("{:.1f}"), ErrorCode::InvalidValue),
+            (1e308, Some("{:.1%}"), ErrorCode::InvalidValue),
+        ];
+
+        for (value, fmt, expected_code) in error_cases {
+            let Err(num_err) = format_number_value(value, fmt) else {
+                panic!("expected format_number_value error for ({value:?}, {fmt:?})");
+            };
+            assert_eq!(num_err.code, expected_code);
+            assert_eq!(num_err.ast_path, None);
+
+            let Err(delta_err) = format_signed_delta_value(value, fmt) else {
+                panic!("expected format_signed_delta_value error for ({value:?}, {fmt:?})");
+            };
+            assert_eq!(delta_err.code, expected_code);
+            assert_eq!(delta_err.ast_path, None);
+        }
     }
 }

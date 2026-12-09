@@ -1,5 +1,6 @@
 //! Exhaustive `f10-core` error-code mapping and JS `F10Error` construction.
 
+use f10_core::format::FormatError;
 use f10_core::{ErrorCode, F10Error};
 use wasm_bindgen::prelude::JsValue;
 
@@ -84,13 +85,30 @@ impl From<F10Error> for WasmErrorPayload {
     }
 }
 
+impl From<FormatError> for WasmErrorPayload {
+    fn from(err: FormatError) -> Self {
+        let code = match err {
+            FormatError::ControlCharacter { .. } => ErrorCode::ControlCharacter,
+            FormatError::InvalidSyntax { .. }
+            | FormatError::PrecisionOnInteger { .. }
+            | FormatError::PrecisionOutOfRange { .. }
+            | FormatError::NonFiniteValue
+            | FormatError::PercentageOverflow => ErrorCode::InvalidValue,
+        };
+        Self {
+            code,
+            ast_path: None,
+            message: err.to_string(),
+        }
+    }
+}
+
 /// Exhaustively maps every `f10_core::ErrorCode` variant to its canonical `SCREAMING_SNAKE_CASE` string.
 pub(crate) const fn error_code_str(code: ErrorCode) -> &'static str {
     match code {
         ErrorCode::InvalidGeometry => "INVALID_GEOMETRY",
         ErrorCode::EmptyFontData => "EMPTY_FONT_DATA",
         ErrorCode::InvalidFont => "INVALID_FONT",
-        ErrorCode::UnsupportedVariableFont => "UNSUPPORTED_VARIABLE_FONT",
         ErrorCode::FontRegistryCapacityExceeded => "FONT_REGISTRY_CAPACITY_EXCEEDED",
         ErrorCode::InvalidJson => "INVALID_JSON",
         ErrorCode::EmptyDocument => "EMPTY_DOCUMENT",
@@ -138,7 +156,6 @@ mod tests {
             ErrorCode::InvalidGeometry,
             ErrorCode::EmptyFontData,
             ErrorCode::InvalidFont,
-            ErrorCode::UnsupportedVariableFont,
             ErrorCode::FontRegistryCapacityExceeded,
             ErrorCode::InvalidJson,
             ErrorCode::EmptyDocument,
@@ -171,7 +188,7 @@ mod tests {
             ErrorCode::InvalidChart,
         ];
 
-        assert_eq!(all_codes.len(), 34);
+        assert_eq!(all_codes.len(), 33);
 
         for code in all_codes {
             let expected = match serde_json::to_value(code) {
@@ -217,5 +234,44 @@ mod tests {
         assert_eq!(bytes_err.code, ErrorCode::InvalidValue);
         assert_eq!(bytes_err.ast_path, None);
         assert!(bytes_err.message.contains("Uint8Array"));
+    }
+
+    #[test]
+    fn format_error_payload_maps_every_variant_without_ast_path() {
+        use f10_core::format::FormatError;
+
+        let cases = [
+            (
+                FormatError::ControlCharacter { code_point: 0x0A },
+                ErrorCode::ControlCharacter,
+            ),
+            (
+                FormatError::InvalidSyntax {
+                    input: "bad".to_owned(),
+                },
+                ErrorCode::InvalidValue,
+            ),
+            (
+                FormatError::PrecisionOnInteger {
+                    input: "{:.1d}".to_owned(),
+                },
+                ErrorCode::InvalidValue,
+            ),
+            (
+                FormatError::PrecisionOutOfRange { decimals: 101 },
+                ErrorCode::InvalidValue,
+            ),
+            (FormatError::NonFiniteValue, ErrorCode::InvalidValue),
+            (FormatError::PercentageOverflow, ErrorCode::InvalidValue),
+        ];
+
+        for (err, expected_code) in cases {
+            let expected_msg = err.to_string();
+            let payload = WasmErrorPayload::from(err);
+            assert_eq!(payload.code, expected_code);
+            assert_eq!(payload.ast_path, None);
+            assert_eq!(payload.message, expected_msg);
+            assert!(!payload.message.is_empty());
+        }
     }
 }

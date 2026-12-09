@@ -1,5 +1,5 @@
-import { F10Error } from "f10";
-import type { FillInput } from "f10";
+import { F10Error } from "f10-engine";
+import type { FillInput } from "f10-engine";
 
 export type ConsultingFormat = "16:9" | "4:5";
 
@@ -253,7 +253,7 @@ const PROFILE_16X9: ConsultingFormatProfile = Object.freeze({
     takeawayY: 7.5,
   }),
   // Inter-block gaps calibrated by subtracting Instrument Sans line-box half-leadings
-  // from f12 Typst block/item spacings so vertical rhythm matches without spurious overflow.
+  // so vertical rhythm stays tight without spurious overflow.
   gaps: Object.freeze({
     eyebrowToTitle: 3,
     titleToLead: 7.5,

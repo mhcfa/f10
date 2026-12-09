@@ -87,7 +87,7 @@ describe("Scenario 1: Canonical full-surface document authoring", () => {
       },
       fonts: {
         sans: ["Instrument Sans"],
-        mono: ["IBM Plex Mono"],
+        mono: ["JetBrains Mono"],
       },
       textStyles: {
         body: {
@@ -321,7 +321,7 @@ describe("Scenario 1: Canonical full-surface document authoring", () => {
           },
           fonts: {
             sans: ["Instrument Sans"],
-            mono: ["IBM Plex Mono"],
+            mono: ["JetBrains Mono"],
           },
           textStyles: {
             body: {

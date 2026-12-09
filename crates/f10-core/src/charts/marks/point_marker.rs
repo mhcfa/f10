@@ -340,7 +340,6 @@ mod tests {
                     viewport_aabb: Aabb::from_ltrb(0.0, 0.0, 420.0, 240.0),
                     family_refs: &family_refs,
                     primary_limit_kind: crate::charts::marks::AxisLimitKind::Explicit,
-                    primary_obs_start: 0,
                     series_obstacles: &empty_obstacles,
                     overlay_ctx: crate::charts::marks::PrimaryOverlayContext::default(),
                 };

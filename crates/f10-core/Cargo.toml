@@ -2,6 +2,11 @@
 name = "f10-core"
 version.workspace = true
 edition.workspace = true
+description.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
 
 [features]
 default = ["svg"]
@@ -16,6 +21,7 @@ parley.workspace = true
 png.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+skrifa.workspace = true
 thiserror.workspace = true
 usvg = { workspace = true, optional = true }
 zune-jpeg.workspace = true

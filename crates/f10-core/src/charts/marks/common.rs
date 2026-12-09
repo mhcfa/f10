@@ -214,7 +214,6 @@ pub(super) struct MarkRenderEnv<'a> {
     pub(super) viewport_aabb: Aabb,
     pub(super) family_refs: &'a [&'a str],
     pub(super) primary_limit_kind: AxisLimitKind,
-    pub(super) primary_obs_start: usize,
     pub(super) series_obstacles: &'a SeriesObstacles,
     pub(super) overlay_ctx: PrimaryOverlayContext<'a>,
 }

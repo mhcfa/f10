@@ -11,7 +11,7 @@ import {
   stack,
   text,
   vSpacer,
-} from "f10";
+} from "f10-engine";
 import type {
   BoxStrokeSpec,
   EdgesInput,
@@ -26,7 +26,7 @@ import type {
   NodeSpec,
   StrokeSideSpec,
   StrokeStyle,
-} from "f10";
+} from "f10-engine";
 
 import {
   applyFinancialTextRules,

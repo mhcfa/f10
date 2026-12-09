@@ -17,7 +17,7 @@ import {
   text,
   textRun,
   totalPages,
-} from "f10";
+} from "f10-engine";
 
 import { applyFinancialInlines, applyFinancialTextRules, upper } from "../src/index.js";
 import {

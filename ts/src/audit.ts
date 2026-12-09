@@ -6,6 +6,13 @@ import type { DiagnosticCode } from "./diagnostics.js";
 
 export type FontSlant = "normal" | "italic" | "oblique";
 
+export interface FontAxisInfo {
+  readonly tag: string;
+  readonly min: number;
+  readonly default: number;
+  readonly max: number;
+}
+
 export interface FontFaceInfo {
   readonly id: number;
   readonly blobId: number;
@@ -13,6 +20,7 @@ export interface FontFaceInfo {
   readonly family: string;
   readonly weight: number;
   readonly slant: FontSlant;
+  readonly axes?: readonly FontAxisInfo[];
 }
 
 export type MarkdownView = "layout";

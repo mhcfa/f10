@@ -1,21 +1,19 @@
 //! Bundled default Latin fonts for `f10` (SIL OFL 1.1).
 //!
-//! Pure zero-dependency crate exposing static font byte slices via `include_bytes!`.
+//! Pure zero-dependency crate exposing unmodified upstream variable font byte slices via
+//! `include_bytes!`.
 //!
 //! Provenance:
-//! - `Instrument Sans` (6 static `.ttf` faces): `Instrument/instrument-sans@7fa22308`
-//!   (`OFL-InstrumentSans.txt`, no Reserved Font Name).
-//!   - Origin metadata fix on `InstrumentSans-Italic.ttf`: upstream sets
-//!     `OS/2.fsSelection = 0x00c0` (`REGULAR`, `ITALIC = false`) and `head.macStyle = 0x0000`
-//!     despite `name.17 = "Italic"` and `post.italicAngle = -13.0`; patched in place to
-//!     `OS/2.fsSelection = 0x0081` (`ITALIC | USE_TYPO_METRICS`), `head.macStyle = 0x0002`
-//!     (`ITALIC`), with recomputed `OS/2`, `head`, and `head.checkSumAdjustment` checksums.
-//! - `IBM Plex Mono` (2 static `.ttf` faces): `google/fonts` `ofl/ibmplexmono`
-//!   (`OFL-IBMPlexMono.txt`).
-//! - `Newsreader 16pt` (4 static `.ttf` faces): `ProductionType/Newsreader@cfcb4f7a`
-//!   (`OFL-Newsreader.txt`, no Reserved Font Name; optical size `16pt` kept verbatim).
+//! - `Instrument Sans` (2 variable `.ttf` faces; `wdth` `75..=100`, `wght` `400..=700`):
+//!   `google/fonts@830874326c27` `ofl/instrumentsans` (`OFL-InstrumentSans.txt`, no Reserved Font
+//!   Name).
+//! - `JetBrains Mono` (2 variable `.ttf` faces; `wght` `100..=800`):
+//!   `google/fonts@5b2a790a0441` `ofl/jetbrainsmono` (`OFL-JetBrainsMono.txt`, no Reserved Font
+//!   Name).
+//! - `Newsreader` (2 variable `.ttf` faces; `wght` `200..=800`, `opsz` `6..=72`):
+//!   `google/fonts@8f0bd9221b93` `ofl/newsreader` (`OFL-Newsreader.txt`, no Reserved Font Name).
 
-/// A bundled static font face with its source filename, family name, and raw bytes.
+/// A bundled font face with its source filename, family name, and raw bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BundledFont {
     pub file_name: &'static str,
@@ -23,70 +21,40 @@ pub struct BundledFont {
     pub bytes: &'static [u8],
 }
 
-/// 12 static OFL-1.1 Latin faces (~1,306 KiB total):
-/// - Instrument Sans: Regular, Italic, Medium, SemiBold, Bold, BoldItalic
-/// - IBM Plex Mono: Regular, Bold
-/// - Newsreader 16pt: Regular, Italic, Bold, BoldItalic
+/// 6 variable OFL-1.1 Latin faces (~1,682 KiB total):
+/// - Instrument Sans: Variable (`wdth`, `wght`), Italic Variable (`wdth`, `wght`)
+/// - JetBrains Mono: Variable (`wght`), Italic Variable (`wght`)
+/// - Newsreader: Variable (`wght`, `opsz`), Italic Variable (`wght`, `opsz`)
 pub const DEFAULT_LATIN_FONTS: &[BundledFont] = &[
     BundledFont {
-        file_name: "InstrumentSans-Regular.ttf",
+        file_name: "InstrumentSans-Variable.ttf",
         family: "Instrument Sans",
-        bytes: include_bytes!("../fonts/InstrumentSans-Regular.ttf"),
+        bytes: include_bytes!("../fonts/InstrumentSans-Variable.ttf"),
     },
     BundledFont {
-        file_name: "InstrumentSans-Italic.ttf",
+        file_name: "InstrumentSans-Italic-Variable.ttf",
         family: "Instrument Sans",
-        bytes: include_bytes!("../fonts/InstrumentSans-Italic.ttf"),
+        bytes: include_bytes!("../fonts/InstrumentSans-Italic-Variable.ttf"),
     },
     BundledFont {
-        file_name: "InstrumentSans-Medium.ttf",
-        family: "Instrument Sans",
-        bytes: include_bytes!("../fonts/InstrumentSans-Medium.ttf"),
+        file_name: "JetBrainsMono-Variable.ttf",
+        family: "JetBrains Mono",
+        bytes: include_bytes!("../fonts/JetBrainsMono-Variable.ttf"),
     },
     BundledFont {
-        file_name: "InstrumentSans-SemiBold.ttf",
-        family: "Instrument Sans",
-        bytes: include_bytes!("../fonts/InstrumentSans-SemiBold.ttf"),
+        file_name: "JetBrainsMono-Italic-Variable.ttf",
+        family: "JetBrains Mono",
+        bytes: include_bytes!("../fonts/JetBrainsMono-Italic-Variable.ttf"),
     },
     BundledFont {
-        file_name: "InstrumentSans-Bold.ttf",
-        family: "Instrument Sans",
-        bytes: include_bytes!("../fonts/InstrumentSans-Bold.ttf"),
+        file_name: "Newsreader-Variable.ttf",
+        family: "Newsreader",
+        bytes: include_bytes!("../fonts/Newsreader-Variable.ttf"),
     },
     BundledFont {
-        file_name: "InstrumentSans-BoldItalic.ttf",
-        family: "Instrument Sans",
-        bytes: include_bytes!("../fonts/InstrumentSans-BoldItalic.ttf"),
-    },
-    BundledFont {
-        file_name: "IBMPlexMono-Regular.ttf",
-        family: "IBM Plex Mono",
-        bytes: include_bytes!("../fonts/IBMPlexMono-Regular.ttf"),
-    },
-    BundledFont {
-        file_name: "IBMPlexMono-Bold.ttf",
-        family: "IBM Plex Mono",
-        bytes: include_bytes!("../fonts/IBMPlexMono-Bold.ttf"),
-    },
-    BundledFont {
-        file_name: "Newsreader16pt-Regular.ttf",
-        family: "Newsreader 16pt",
-        bytes: include_bytes!("../fonts/Newsreader16pt-Regular.ttf"),
-    },
-    BundledFont {
-        file_name: "Newsreader16pt-Italic.ttf",
-        family: "Newsreader 16pt",
-        bytes: include_bytes!("../fonts/Newsreader16pt-Italic.ttf"),
-    },
-    BundledFont {
-        file_name: "Newsreader16pt-Bold.ttf",
-        family: "Newsreader 16pt",
-        bytes: include_bytes!("../fonts/Newsreader16pt-Bold.ttf"),
-    },
-    BundledFont {
-        file_name: "Newsreader16pt-BoldItalic.ttf",
-        family: "Newsreader 16pt",
-        bytes: include_bytes!("../fonts/Newsreader16pt-BoldItalic.ttf"),
+        file_name: "Newsreader-Italic-Variable.ttf",
+        family: "Newsreader",
+        bytes: include_bytes!("../fonts/Newsreader-Italic-Variable.ttf"),
     },
 ];
 
@@ -100,7 +68,7 @@ mod tests {
     const SFNT_HEADER_LEN: usize = 12;
     const TABLE_RECORD_LEN: usize = 16;
     const HEAD_CHECKSUM_MAGIC: u32 = 0xB1B0_AFBA;
-    const MAX_BUNDLE_BYTES: usize = 1350 * 1024;
+    const MAX_BUNDLE_BYTES: usize = 1750 * 1024;
 
     struct TableRecord {
         checksum: u32,
@@ -176,33 +144,33 @@ mod tests {
 
     #[test]
     fn bundled_fonts_count_and_metadata() {
-        assert_eq!(DEFAULT_LATIN_FONTS.len(), 12);
+        assert_eq!(DEFAULT_LATIN_FONTS.len(), 6);
 
         let file_names: BTreeSet<&str> = DEFAULT_LATIN_FONTS
             .iter()
             .map(|font| font.file_name)
             .collect();
-        assert_eq!(file_names.len(), 12);
+        assert_eq!(file_names.len(), 6);
 
         let instrument_count = DEFAULT_LATIN_FONTS
             .iter()
             .filter(|font| font.family == "Instrument Sans")
             .count();
-        let plex_count = DEFAULT_LATIN_FONTS
+        let jetbrains_count = DEFAULT_LATIN_FONTS
             .iter()
-            .filter(|font| font.family == "IBM Plex Mono")
+            .filter(|font| font.family == "JetBrains Mono")
             .count();
         let newsreader_count = DEFAULT_LATIN_FONTS
             .iter()
-            .filter(|font| font.family == "Newsreader 16pt")
+            .filter(|font| font.family == "Newsreader")
             .count();
-        assert_eq!(instrument_count, 6);
-        assert_eq!(plex_count, 2);
-        assert_eq!(newsreader_count, 4);
+        assert_eq!(instrument_count, 2);
+        assert_eq!(jetbrains_count, 2);
+        assert_eq!(newsreader_count, 2);
     }
 
     #[test]
-    fn bundled_fonts_have_valid_sfnt_checksums_and_no_fvar() {
+    fn bundled_fonts_have_valid_sfnt_checksums_and_fvar() {
         for font in DEFAULT_LATIN_FONTS {
             assert!(!font.bytes.is_empty(), "{} is empty", font.file_name);
             let tables = read_tables(font.bytes);
@@ -217,8 +185,8 @@ mod tests {
                 font.file_name
             );
             assert!(
-                !tables.contains_key(b"fvar"),
-                "{} must be a static font without an fvar table",
+                tables.contains_key(b"fvar"),
+                "{} must be a variable font with an fvar table",
                 font.file_name
             );
 
@@ -280,43 +248,56 @@ mod tests {
                     .unwrap(),
             );
 
-            let expect_bold = font.file_name.contains("-Bold");
             assert_eq!(
-                weight == 700,
-                expect_bold,
-                "{} OS/2.usWeightClass bold mismatch ({weight})",
+                weight, 400,
+                "{} OS/2.usWeightClass should default to 400 (got {weight})",
                 font.file_name
             );
             assert_eq!(
-                fs_selection & 0x0020 != 0,
-                expect_bold,
-                "{} OS/2.fsSelection BOLD bit mismatch (0x{fs_selection:04x})",
+                fs_selection & 0x0020,
+                0,
+                "{} OS/2.fsSelection BOLD bit must be clear (0x{fs_selection:04x})",
                 font.file_name
             );
             assert_eq!(
-                mac_style & 0x0001 != 0,
-                expect_bold,
-                "{} head.macStyle BOLD bit mismatch (0x{mac_style:04x})",
+                mac_style & 0x0001,
+                0,
+                "{} head.macStyle BOLD bit must be clear (0x{mac_style:04x})",
                 font.file_name
             );
 
             let expect_italic = font.file_name.contains("Italic");
-            assert_eq!(
-                fs_selection & 0x0001 != 0,
-                expect_italic,
-                "{} OS/2.fsSelection ITALIC bit mismatch (0x{fs_selection:04x})",
-                font.file_name
-            );
-            assert_eq!(
-                mac_style & 0x0002 != 0,
-                expect_italic,
-                "{} head.macStyle ITALIC bit mismatch (0x{mac_style:04x})",
-                font.file_name
-            );
-
-            if font.file_name == "InstrumentSans-Italic.ttf" {
-                assert_eq!(fs_selection, 0x0081);
-                assert_eq!(mac_style, 0x0002);
+            if expect_italic {
+                assert_ne!(
+                    fs_selection & 0x0001,
+                    0,
+                    "{} OS/2.fsSelection ITALIC bit mismatch (0x{fs_selection:04x})",
+                    font.file_name
+                );
+                assert_eq!(
+                    fs_selection & 0x0040,
+                    0,
+                    "{} OS/2.fsSelection REGULAR bit must be clear on italic (0x{fs_selection:04x})",
+                    font.file_name
+                );
+                assert_ne!(
+                    mac_style & 0x0002,
+                    0,
+                    "{} head.macStyle ITALIC bit mismatch (0x{mac_style:04x})",
+                    font.file_name
+                );
+            } else {
+                assert!(
+                    fs_selection == 0x00c0 || fs_selection == 0x0040,
+                    "{} OS/2.fsSelection expected 0x00c0 or 0x0040 on upright (got 0x{fs_selection:04x})",
+                    font.file_name
+                );
+                assert_eq!(
+                    mac_style & 0x0002,
+                    0,
+                    "{} head.macStyle ITALIC bit must be clear on upright (0x{mac_style:04x})",
+                    font.file_name
+                );
             }
         }
     }

@@ -803,7 +803,7 @@ mod tests {
         );
         v_fonts.insert(
             FontRoleId::new_unchecked("mono".to_owned()),
-            vec!["IBM Plex Mono".to_owned()],
+            vec!["JetBrains Mono".to_owned()],
         );
 
         let mut b_fonts = IndexMap::new();

@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 120 120">
+  <defs>
+    <linearGradient id="goldBright" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F6E2AC"/>
+      <stop offset="48%" stop-color="#D4AF62"/>
+      <stop offset="100%" stop-color="#8A6932"/>
+    </linearGradient>
+    <linearGradient id="goldSoft" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#6B5125"/>
+      <stop offset="50%" stop-color="#C8A257"/>
+      <stop offset="100%" stop-color="#EFE0B0"/>
+    </linearGradient>
+    <radialGradient id="emberGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#D99B3C" stop-opacity="0.26"/>
+      <stop offset="55%" stop-color="#8C5620" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#0C0B0A" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Ambient solar halo -->
+  <circle cx="60" cy="60" r="54" fill="url(#emberGlow)"/>
+
+  <!-- Outer dashed & solid double rings -->
+  <circle cx="60" cy="60" r="52" fill="none" stroke="url(#goldSoft)" stroke-width="0.9" stroke-opacity="0.65"/>
+  <circle cx="60" cy="60" r="46" fill="none" stroke="url(#goldBright)" stroke-width="1.4"/>
+  <circle cx="60" cy="60" r="42" fill="none" stroke="#9B7A3E" stroke-width="0.6" stroke-dasharray="2.5 3.5"/>
+
+  <!-- Diagonal minor solar needles -->
+  <polygon points="60,60 27,27 33,24" fill="url(#goldSoft)" opacity="0.65"/>
+  <polygon points="60,60 93,27 96,33" fill="url(#goldSoft)" opacity="0.65"/>
+  <polygon points="60,60 93,93 87,96" fill="url(#goldSoft)" opacity="0.65"/>
+  <polygon points="60,60 27,93 24,87" fill="url(#goldSoft)" opacity="0.65"/>
+
+  <!-- Interlocking Sundered Sun arcs -->
+  <circle cx="60" cy="48" r="24" fill="none" stroke="url(#goldBright)" stroke-width="1.5"/>
+  <circle cx="60" cy="72" r="24" fill="none" stroke="url(#goldSoft)" stroke-width="1.35" stroke-opacity="0.9"/>
+  <path d="M 32 60 A 28 28 0 0 1 88 60" fill="none" stroke="#EAD29B" stroke-width="1.2"/>
+  <path d="M 36 67 A 25 25 0 0 0 84 67" fill="none" stroke="#B68E45" stroke-width="1.1"/>
+
+  <!-- Central vertical Rune spine & crossbar -->
+  <line x1="60" y1="7" x2="60" y2="113" stroke="url(#goldBright)" stroke-width="1.8"/>
+  <line x1="14" y1="60" x2="106" y2="60" stroke="url(#goldSoft)" stroke-width="1.15"/>
+  <path d="M 43 37 Q 60 47 77 37" fill="none" stroke="#F4DFAA" stroke-width="1.6"/>
+  <path d="M 45 84 Q 60 74 75 84" fill="none" stroke="#C8A257" stroke-width="1.35"/>
+
+  <!-- Cardinal lance finials -->
+  <polygon points="60,4 63.2,13 60,17 56.8,13" fill="#F3DC9E"/>
+  <polygon points="60,116 63.2,107 60,103 56.8,107" fill="#C9A358"/>
+  <polygon points="6,60 15,57 19,60 15,63" fill="#DFBE76"/>
+  <polygon points="114,60 105,57 101,60 105,63" fill="#DFBE76"/>
+
+  <!-- Core diamond sun knot -->
+  <polygon points="60,47 69,60 60,73 51,60" fill="#141210" stroke="url(#goldBright)" stroke-width="1.5"/>
+  <polygon points="60,52 65,60 60,68 55,60" fill="url(#goldBright)"/>
+  <circle cx="60" cy="60" r="2.2" fill="#FFF4D1"/>
+
+  <!-- Cardinal ring nodes -->
+  <circle cx="60" cy="24" r="2.1" fill="#F3DC9E"/>
+  <circle cx="60" cy="96" r="1.9" fill="#C8A257"/>
+  <circle cx="32" cy="60" r="1.9" fill="#DFBE76"/>
+  <circle cx="88" cy="60" r="1.9" fill="#DFBE76"/>
+</svg>

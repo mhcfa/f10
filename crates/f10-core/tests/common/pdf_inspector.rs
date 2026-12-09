@@ -662,6 +662,32 @@ impl ParsedPdf {
             .collect()
     }
 
+    /// Returns `(cid_obj_id, subtype, embedded_font_stream_bytes)` for every embedded CIDFont object.
+    pub fn cid_font_streams(&self) -> Vec<(u32, &'static str, Vec<u8>)> {
+        let mut out = Vec::new();
+        for (&id, obj) in &self.objects {
+            let subtype = match extract_name_value(&obj.dict, "Subtype") {
+                Some("CIDFontType2") => "CIDFontType2",
+                Some("CIDFontType0") => "CIDFontType0",
+                _ => continue,
+            };
+            let Some(desc_id) = extract_ref(&obj.dict, "FontDescriptor") else {
+                panic!("CIDFont {id} missing /FontDescriptor: {}", obj.dict);
+            };
+            let desc_dict = &self.obj(desc_id).dict;
+            let stream_id = extract_ref(desc_dict, "FontFile2")
+                .or_else(|| extract_ref(desc_dict, "FontFile3"))
+                .unwrap_or_else(|| {
+                    panic!("FontDescriptor {desc_id} missing /FontFile2 or /FontFile3: {desc_dict}")
+                });
+            let Some(stream) = &self.obj(stream_id).stream else {
+                panic!("font stream object {stream_id} has no stream payload");
+            };
+            out.push((id, subtype, stream.clone()));
+        }
+        out
+    }
+
     pub fn xobject_draw_ops(&self, page_id: u32) -> Vec<ParsedXObjectDraw> {
         let page_dict = &self.obj(page_id).dict;
         let Some(contents_id) = extract_ref(page_dict, "Contents") else {

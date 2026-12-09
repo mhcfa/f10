@@ -14,7 +14,11 @@ use f10_core::{
 use f10_fonts::DEFAULT_LATIN_FONTS;
 use serde_json::{Value, json};
 
-use common::font_fixtures::{build_renamed_font, build_synthetic_cjk_font, pack_ttc};
+use common::font_fixtures::{
+    StaticTtfSpec, VARIATION_TABLE_TAGS, VariableAxisSpec, VariableTtfSpec, build_renamed_font,
+    build_static_ttf, build_synthetic_cjk_font, build_variable_cff2_otf, build_variable_ttf,
+    pack_ttc,
+};
 use common::image_fixtures::{
     TiffByteOrder, make_gif89a_bytes, make_jpeg, make_jpeg_with_app1_exif,
     make_jpeg_with_orientation, make_png_rgb, make_png_rgba, make_svgz, make_webp_rgb,
@@ -51,7 +55,7 @@ fn standard_themes() -> Value {
             },
             "fonts": {
                 "sans": ["Instrument Sans"],
-                "mono": ["IBM Plex Mono"]
+                "mono": ["JetBrains Mono"]
             },
             "textStyles": {
                 "body": {
@@ -315,7 +319,7 @@ fn rich_text_ligatures_superscripts_and_multiface_ttc_extraction() {
                 "colors": { "ink": "#111827", "accent": "#2563eb" },
                 "fonts": {
                     "sans": ["Instrument Sans", "Test CJK"],
-                    "mono": ["IBM Plex Mono"]
+                    "mono": ["JetBrains Mono"]
                 },
                 "textStyles": {
                     "body": {
@@ -1742,7 +1746,7 @@ fn image_assets_raster_exif_svg_dedup_determinism_and_error_contracts_end_to_end
         assert!(parsed.extract_page_text(pages[1]).contains("SVG Report"));
 
         // Verify FontSet::register invalidates cached svg_fontdb end-to-end:
-        // compile an SVG referencing `IBM Plex Mono` before vs after registering it on the same FontSet.
+        // compile an SVG referencing `JetBrains Mono` before vs after registering it on the same FontSet.
         let mut growing_fonts = FontSet::new();
         growing_fonts
             .register(DEFAULT_LATIN_FONTS[0].bytes)
@@ -1751,7 +1755,7 @@ fn image_assets_raster_exif_svg_dedup_determinism_and_error_contracts_end_to_end
         mono_assets.insert(
             "mono_svg",
             br##"<svg xmlns="http://www.w3.org/2000/svg" width="140" height="30">
-                <text x="4" y="20" font-family="IBM Plex Mono" font-size="12" fill="#111827">MONO42</text>
+                <text x="4" y="20" font-family="JetBrains Mono" font-size="12" fill="#111827">MONO42</text>
             </svg>"##
                 .as_slice(),
         );
@@ -1779,12 +1783,12 @@ fn image_assets_raster_exif_svg_dedup_determinism_and_error_contracts_end_to_end
             before_parsed
                 .extract_page_text(before_parsed.page_ids()[0])
                 .is_empty(),
-            "IBM Plex Mono is not registered yet; SVG must not resolve host OS fonts"
+            "JetBrains Mono is not registered yet; SVG must not resolve host OS fonts"
         );
 
         growing_fonts
-            .register(DEFAULT_LATIN_FONTS[6].bytes)
-            .unwrap(); // IBM Plex Mono Regular
+            .register(DEFAULT_LATIN_FONTS[2].bytes)
+            .unwrap(); // JetBrains Mono Variable
         let after_pdf = compile(&to_json(&mono_spec), &growing_fonts, &mono_assets)
             .unwrap()
             .emit_pdf()
@@ -1794,7 +1798,7 @@ fn image_assets_raster_exif_svg_dedup_determinism_and_error_contracts_end_to_end
             after_parsed
                 .extract_page_text(after_parsed.page_ids()[0])
                 .contains("MONO42"),
-            "registering IBM Plex Mono must invalidate cached svg_fontdb so subsequent SVG compiles resolve it"
+            "registering JetBrains Mono must invalidate cached svg_fontdb so subsequent SVG compiles resolve it"
         );
 
         // Embedded data:image/png with truncated IDAT inside SVG must fail fast in compile().
@@ -2053,7 +2057,7 @@ fn s12_scenario_5_consulting_12x6_hairline_slide_with_table_list_callout_and_foo
             },
             "fonts": {
                 "sans": ["Instrument Sans"],
-                "mono": ["IBM Plex Mono"]
+                "mono": ["JetBrains Mono"]
             },
             "textStyles": {
                 "actionTitle": {
@@ -2148,7 +2152,7 @@ fn s12_scenario_5_consulting_12x6_hairline_slide_with_table_list_callout_and_foo
             },
             "fonts": {
                 "sans": ["Instrument Sans"],
-                "mono": ["IBM Plex Mono"]
+                "mono": ["JetBrains Mono"]
             },
             "textStyles": {
                 "calloutTitle": {
@@ -2801,7 +2805,7 @@ fn s12_scenario_6_dark_photo_scrim_cover_stress_fixture() {
             },
             "fonts": {
                 "sans": ["Instrument Sans"],
-                "mono": ["IBM Plex Mono"]
+                "mono": ["JetBrains Mono"]
             },
             "textStyles": {
                 "coverTitle": {
@@ -3075,7 +3079,7 @@ fn audit_facade_end_to_end_summary_layout_markdown_filtering_and_determinism() {
     });
     themes["dark"] = json!({
         "colors": { "bg": "#0f172a", "ink": "#f8fafc", "accent": "#38bdf8" },
-        "fonts": { "sans": ["Instrument Sans"], "mono": ["IBM Plex Mono"] },
+        "fonts": { "sans": ["Instrument Sans"], "mono": ["JetBrains Mono"] },
         "textStyles": {
             "body": { "fontRole": "sans", "size": 10.0, "weight": 400, "leading": 14.0, "color": "ink" },
             "heading": { "fontRole": "sans", "size": 16.0, "weight": 700, "leading": 20.0, "color": "ink" }
@@ -4166,4 +4170,989 @@ fn table_column_color_and_text_style_match_explicit_single_col_body_cells_in_pdf
         .emit_pdf()
         .unwrap();
     assert_eq!(pdf_col, pdf_cell);
+}
+
+// ---------------------------------------------------------------------------
+// Variable Font Acceptance Criteria (Scenarios 2, 3, 4, 5, 7, 8)
+// ---------------------------------------------------------------------------
+
+/// Parses a subsetted TrueType font stream extracted from a PDF `/FontFile2` object, verifies
+/// zero raw variable tables remain, and returns sorted `(advance_width, bbox_width, x_max)`
+/// for every non-empty glyph in the subset.
+fn inspect_embedded_static_ttf_stream(stream_bytes: &[u8]) -> Vec<(u16, i16, i16)> {
+    use skrifa::raw::TableProvider as _;
+    use skrifa::raw::tables::glyf::Glyph;
+    use skrifa::raw::types::GlyphId;
+    use skrifa::{FontRef, Tag};
+
+    let font_ref = FontRef::from_index(stream_bytes, 0)
+        .unwrap_or_else(|err| panic!("embedded /FontFile2 must be a valid static SFNT: {err}"));
+    for forbidden in VARIATION_TABLE_TAGS.iter().chain(std::iter::once(b"CFF2")) {
+        assert!(
+            font_ref.data_for_tag(Tag::new(forbidden)).is_none(),
+            "embedded PDF font stream must not retain raw variable table {:?}",
+            std::str::from_utf8(forbidden)
+        );
+    }
+    let maxp = font_ref
+        .maxp()
+        .unwrap_or_else(|err| panic!("embedded /FontFile2 missing maxp: {err}"));
+    let hmtx = font_ref
+        .hmtx()
+        .unwrap_or_else(|err| panic!("embedded /FontFile2 missing hmtx: {err}"));
+    let loca = font_ref
+        .loca(None)
+        .unwrap_or_else(|err| panic!("embedded /FontFile2 missing loca: {err}"));
+    let glyf = font_ref
+        .glyf()
+        .unwrap_or_else(|err| panic!("embedded /FontFile2 missing glyf: {err}"));
+
+    let mut glyph_stats = Vec::new();
+    for gid in 1..maxp.num_glyphs() {
+        let adv = hmtx.advance(GlyphId::from(gid)).unwrap_or(0);
+        if let Ok(Some(Glyph::Simple(simple))) = loca.get_glyf(GlyphId::from(gid), &glyf) {
+            let bbox_w = simple.x_max() - simple.x_min();
+            glyph_stats.push((adv, bbox_w, simple.x_max()));
+        }
+    }
+    glyph_stats
+}
+
+#[test]
+fn variable_font_scenario_2_multi_weight_text_strong_and_chart_emission() {
+    let var_ttf = build_variable_ttf(&VariableTtfSpec {
+        base_bytes: DEFAULT_LATIN_FONTS[0].bytes,
+        family: "Var Sans",
+        postscript: "VarSans-Regular",
+        os2_weight: Some(400),
+        axes: &[VariableAxisSpec {
+            tag: *b"wght",
+            min: 100.0,
+            default: 400.0,
+            max: 900.0,
+        }],
+        wght_advance_delta: 200,
+        wght_outline_dx: 90,
+        slant_shear_dx: 0,
+        mvar_cpht_delta: None,
+    });
+
+    let mut fonts = FontSet::new();
+    fonts.register(var_ttf).unwrap();
+
+    let spec = json!({
+        "defaultPageSize": { "width": 520.0, "height": 360.0 },
+        "themes": {
+            "light": {
+                "colors": {
+                    "ink": "#111827",
+                    "muted": "#4b5563",
+                    "accent": "#2563eb",
+                    "grid": "#e5e7eb",
+                    "bg": "#ffffff"
+                },
+                "fonts": { "sans": ["Var Sans"] },
+                "textStyles": {
+                    "body": { "fontRole": "sans", "size": 12.0, "weight": 400, "leading": 16.0, "color": "ink" },
+                    "bold": { "fontRole": "sans", "size": 12.0, "weight": 700, "leading": 16.0, "color": "ink" }
+                },
+                "tableStyles": {},
+                "chart": {
+                    "fontRole": "sans",
+                    "series": ["accent"],
+                    "actualColor": "accent",
+                    "forecastColor": "#93c5fd",
+                    "positiveColor": "#166534",
+                    "negativeColor": "#991b1b",
+                    "mutedBarColor": "#a1a1a1",
+                    "axisColor": "ink",
+                    "gridColor": "grid",
+                    "labelColor": "ink",
+                    "mutedLabelColor": "muted",
+                    "forecastZoneFill": "#f1f5f9",
+                    "legendCardFill": "bg",
+                    "legendCardBorder": "grid",
+                    "calloutFill": "bg",
+                    "referenceLineColor": "muted",
+                    "markerHaloColor": "bg",
+                    "compactThresholds": { "narrowWidth": 280.0, "shortHeight": 180.0 },
+                    "minPlotSize": { "width": 70.0, "height": 45.0 },
+                    "typography": {
+                        "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 9.0, "legendSize": 8.5 },
+                        "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.5, "legendSize": 7.0 }
+                    }
+                }
+            }
+        },
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "box",
+                "padding": { "top": 16.0, "right": 16.0, "bottom": 16.0, "left": 16.0 },
+                "child": {
+                    "type": "stack",
+                    "gap": 10.0,
+                    "align": "start",
+                    "children": [
+                        {
+                            "node": {
+                                "type": "text",
+                                "label": "regular-line",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "HELLO" }]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "text",
+                                "label": "bold-line",
+                                "textStyle": "bold",
+                                "runs": [{ "type": "text", "text": "HELLO" }]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "text",
+                                "label": "mixed-inline",
+                                "textStyle": "body",
+                                "runs": [
+                                    { "type": "text", "text": "Alpha " },
+                                    { "type": "strong", "runs": [{ "type": "text", "text": "Beta" }] }
+                                ]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 440.0,
+                                "height": 180.0,
+                                "child": {
+                                    "type": "chart",
+                                    "spec": {
+                                        "type": "timelineBars",
+                                        "categories": ["Q1", "Q2"],
+                                        "values": [40.0, 75.0],
+                                        "valueFmt": "${:,.0f}M"
+                                    }
+                                }
+                            }
+                        }
+                    ]
+                }
+            }
+        }]
+    });
+
+    let compiled = compile(&to_json(&spec), &fonts, &ImageAssets::new()).unwrap();
+    assert!(
+        compiled.diagnostics().is_empty(),
+        "unexpected diagnostics: {:?}",
+        compiled.diagnostics()
+    );
+
+    // Shaped width of "HELLO" at weight 700 must strictly exceed weight 400 in layout Markdown.
+    let md = compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+    let parse_w = |label: &str| -> f32 {
+        let line = md
+            .lines()
+            .find(|l| l.contains(&format!("(`{label}`)")))
+            .unwrap_or_else(|| panic!("missing {label} in layout md:\n{md}"));
+        let bracket = line.split('[').nth(1).unwrap().split(']').next().unwrap();
+        let dims = bracket.split_whitespace().nth(1).unwrap();
+        dims.split('x').next().unwrap().parse().unwrap()
+    };
+    assert!(
+        parse_w("bold-line") > parse_w("regular-line"),
+        "expected bold-line width > regular-line width in layout:\n{md}"
+    );
+
+    let pdf_bytes = compiled.emit_pdf().unwrap();
+    let parsed = ParsedPdf::parse(&pdf_bytes);
+
+    // Distinct indirect CIDFont objects + distinct /FontFile2 streams for weight 400 (body + ticks),
+    // weight 500 (timelineBars value labels), and weight 700 (bold + strong).
+    let cid_streams = parsed.cid_font_streams();
+    assert_eq!(
+        cid_streams.len(),
+        3,
+        "expected exactly 3 CIDFont objects (400, 500 chart labels, and 700), got {}",
+        cid_streams.len()
+    );
+    let unique_obj_ids: indexmap::IndexSet<u32> = cid_streams.iter().map(|s| s.0).collect();
+    assert_eq!(unique_obj_ids.len(), 3);
+    let unique_streams: indexmap::IndexSet<&[u8]> =
+        cid_streams.iter().map(|s| s.2.as_slice()).collect();
+    assert_eq!(
+        unique_streams.len(),
+        3,
+        "embedded /FontFile2 streams for 400, 500, and 700 must be distinct"
+    );
+
+    // Verify embedded static TrueType streams have zero variable tables and genuinely distinct advances.
+    let mut avg_advances = Vec::with_capacity(cid_streams.len());
+    for (_, subtype, stream) in &cid_streams {
+        assert_eq!(*subtype, "CIDFontType2");
+        let stats = inspect_embedded_static_ttf_stream(stream);
+        assert!(!stats.is_empty());
+        let avg = stats.iter().map(|s| f32::from(s.0)).sum::<f32>() / (stats.len() as f32);
+        avg_advances.push(avg);
+    }
+    avg_advances.sort_by(|a, b| a.total_cmp(b));
+    assert!(
+        avg_advances[2] - avg_advances[0] > 50.0,
+        "expected distinct embedded glyph advances across weights: {avg_advances:?}"
+    );
+
+    // Extracted PDF text preserves body, inline strong, and chart labels.
+    let extracted = parsed.extract_page_text(parsed.page_ids()[0]);
+    for expected in ["HELLO", "Alpha", "Beta", "Q1", "Q2", "$40M", "$75M"] {
+        assert!(
+            extracted.contains(expected),
+            "extracted PDF text missing `{expected}`: {extracted:?}"
+        );
+    }
+}
+
+#[test]
+fn variable_font_scenario_3_ital_and_slnt_outline_instancing() {
+    let ital_ttf = build_variable_ttf(&VariableTtfSpec {
+        base_bytes: DEFAULT_LATIN_FONTS[0].bytes,
+        family: "Var Ital PDF",
+        postscript: "VarItalPDF-Regular",
+        os2_weight: Some(400),
+        axes: &[VariableAxisSpec {
+            tag: *b"ital",
+            min: 0.0,
+            default: 0.0,
+            max: 1.0,
+        }],
+        wght_advance_delta: 0,
+        wght_outline_dx: 0,
+        slant_shear_dx: 220,
+        mvar_cpht_delta: None,
+    });
+    let slnt_ttf = build_variable_ttf(&VariableTtfSpec {
+        base_bytes: DEFAULT_LATIN_FONTS[0].bytes,
+        family: "Var Slnt PDF",
+        postscript: "VarSlntPDF-Regular",
+        os2_weight: Some(400),
+        axes: &[VariableAxisSpec {
+            tag: *b"slnt",
+            min: -10.0,
+            default: 0.0,
+            max: 0.0,
+        }],
+        wght_advance_delta: 0,
+        wght_outline_dx: 0,
+        slant_shear_dx: 220,
+        mvar_cpht_delta: None,
+    });
+
+    for (family, font_bytes) in [("Var Ital PDF", ital_ttf), ("Var Slnt PDF", slnt_ttf)] {
+        let mut fonts = FontSet::new();
+        fonts.register(font_bytes).unwrap();
+        let spec = json!({
+            "defaultPageSize": { "width": 320.0, "height": 160.0 },
+            "themes": {
+                "light": {
+                    "colors": { "ink": "#111827" },
+                    "fonts": { "sans": [family] },
+                    "textStyles": {
+                        "upright": { "fontRole": "sans", "size": 14.0, "weight": 400, "italic": false, "leading": 18.0, "color": "ink" },
+                        "slanted": { "fontRole": "sans", "size": 14.0, "weight": 400, "italic": true, "leading": 18.0, "color": "ink" }
+                    },
+                    "tableStyles": {}
+                }
+            },
+            "defaultTheme": "light",
+            "pages": [{
+                "type": "page",
+                "root": {
+                    "type": "stack",
+                    "gap": 8.0,
+                    "children": [
+                        { "node": { "type": "text", "textStyle": "upright", "runs": [{ "type": "text", "text": "H" }] } },
+                        { "node": { "type": "text", "textStyle": "slanted", "runs": [{ "type": "text", "text": "H" }] } }
+                    ]
+                }
+            }]
+        });
+
+        let compiled = compile(&to_json(&spec), &fonts, &ImageAssets::new()).unwrap();
+        assert!(compiled.diagnostics().is_empty());
+        let pdf = compiled.emit_pdf().unwrap();
+        let parsed = ParsedPdf::parse(&pdf);
+
+        let cid_streams = parsed.cid_font_streams();
+        assert_eq!(
+            cid_streams.len(),
+            2,
+            "{family}: expected 2 CIDFonts (upright + slanted)"
+        );
+        let upright_stats = inspect_embedded_static_ttf_stream(&cid_streams[0].2);
+        let slanted_stats = inspect_embedded_static_ttf_stream(&cid_streams[1].2);
+        assert_eq!(upright_stats.len(), 1);
+        assert_eq!(slanted_stats.len(), 1);
+        // Shearing top points right shifts x_max significantly compared to upright default.
+        assert_ne!(
+            upright_stats[0].2, slanted_stats[0].2,
+            "{family}: expected slanted glyph x_max ({}) != upright x_max ({})",
+            slanted_stats[0].2, upright_stats[0].2
+        );
+        let max_x = upright_stats[0].2.max(slanted_stats[0].2);
+        let min_x = upright_stats[0].2.min(slanted_stats[0].2);
+        assert!(
+            max_x - min_x >= 100,
+            "{family}: expected shear shift >= 100 font units, got {}",
+            max_x - min_x
+        );
+    }
+}
+
+#[test]
+fn variable_font_scenario_4_cidfont_deduplication_across_default_max_and_clamped_above_max() {
+    let var_ttf = build_variable_ttf(&VariableTtfSpec {
+        base_bytes: DEFAULT_LATIN_FONTS[0].bytes,
+        family: "Var Dedup",
+        postscript: "VarDedup-Regular",
+        os2_weight: Some(400),
+        axes: &[VariableAxisSpec {
+            tag: *b"wght",
+            min: 100.0,
+            default: 400.0,
+            max: 900.0,
+        }],
+        wght_advance_delta: 200,
+        wght_outline_dx: 80,
+        slant_shear_dx: 0,
+        mvar_cpht_delta: None,
+    });
+
+    let mut fonts = FontSet::new();
+    fonts.register(var_ttf).unwrap();
+
+    let spec = json!({
+        "defaultPageSize": { "width": 360.0, "height": 200.0 },
+        "themes": {
+            "light": {
+                "colors": { "ink": "#111827" },
+                "fonts": { "sans": ["Var Dedup"] },
+                "textStyles": {
+                    "w400": { "fontRole": "sans", "size": 12.0, "weight": 400, "leading": 16.0, "color": "ink" },
+                    "w900": { "fontRole": "sans", "size": 12.0, "weight": 900, "leading": 16.0, "color": "ink" },
+                    "w950": { "fontRole": "sans", "size": 12.0, "weight": 950, "leading": 16.0, "color": "ink" }
+                },
+                "tableStyles": {}
+            }
+        },
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "stack",
+                "gap": 6.0,
+                "children": [
+                    { "node": { "type": "text", "textStyle": "w400", "runs": [{ "type": "text", "text": "Default 400" }] } },
+                    { "node": { "type": "text", "textStyle": "w900", "runs": [{ "type": "text", "text": "Max 900" }] } },
+                    { "node": { "type": "text", "textStyle": "w950", "runs": [{ "type": "text", "text": "Clamped 950" }] } }
+                ]
+            }
+        }]
+    });
+
+    let compiled = compile(&to_json(&spec), &fonts, &ImageAssets::new()).unwrap();
+    assert!(compiled.diagnostics().is_empty());
+    let pdf = compiled.emit_pdf().unwrap();
+    let parsed = ParsedPdf::parse(&pdf);
+
+    // 400 uses default cached Font; 900 and 950 both canonicalize to wght=900 -> 2 CIDFonts total (not 3).
+    let cid_streams = parsed.cid_font_streams();
+    assert_eq!(
+        cid_streams.len(),
+        2,
+        "expected exactly 2 CIDFont objects (400 default + 900/950 deduplicated), got {}",
+        cid_streams.len()
+    );
+    let text = parsed.extract_page_text(parsed.page_ids()[0]);
+    assert!(text.contains("Default 400"));
+    assert!(text.contains("Max 900"));
+    assert!(text.contains("Clamped 950"));
+}
+
+#[test]
+fn variable_font_scenario_5_cff2_conversion_and_mixed_static_variable_ttc() {
+    // Part A: CFF2 variable `.otf` -> subsetter converts CFF2 to static TrueType (`CIDFontType2` + `/FontFile2`).
+    let cff2_otf = build_variable_cff2_otf("Var CFF2 PDF", "VarCFF2PDF-Regular");
+    let mut cff2_fonts = FontSet::new();
+    let cff2_faces = cff2_fonts.register(cff2_otf).unwrap();
+    assert_eq!(cff2_faces.len(), 1);
+    assert_eq!(cff2_faces[0].axes.len(), 1);
+    assert_eq!(cff2_faces[0].axes[0].tag, "wght");
+
+    let cff2_spec = json!({
+        "defaultPageSize": { "width": 320.0, "height": 160.0 },
+        "themes": {
+            "light": {
+                "colors": { "ink": "#111827" },
+                "fonts": { "sans": ["Var CFF2 PDF"] },
+                "textStyles": {
+                    "w400": { "fontRole": "sans", "size": 14.0, "weight": 400, "leading": 18.0, "color": "ink" },
+                    "w700": { "fontRole": "sans", "size": 14.0, "weight": 700, "leading": 18.0, "color": "ink" }
+                },
+                "tableStyles": {}
+            }
+        },
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "stack",
+                "gap": 8.0,
+                "children": [
+                    { "node": { "type": "text", "textStyle": "w400", "runs": [{ "type": "text", "text": "AB" }] } },
+                    { "node": { "type": "text", "textStyle": "w700", "runs": [{ "type": "text", "text": "AB" }] } }
+                ]
+            }
+        }]
+    });
+
+    let cff2_compiled = compile(&to_json(&cff2_spec), &cff2_fonts, &ImageAssets::new()).unwrap();
+    assert!(cff2_compiled.diagnostics().is_empty());
+    let cff2_pdf = cff2_compiled.emit_pdf().unwrap();
+    let cff2_parsed = ParsedPdf::parse(&cff2_pdf);
+    let cff2_cids = cff2_parsed.cid_font_streams();
+    assert_eq!(cff2_cids.len(), 2);
+    assert_eq!(cff2_cids[0].1, "CIDFontType2");
+    assert_eq!(cff2_cids[1].1, "CIDFontType2");
+    let cff2_stats_0 = inspect_embedded_static_ttf_stream(&cff2_cids[0].2);
+    let cff2_stats_1 = inspect_embedded_static_ttf_stream(&cff2_cids[1].2);
+    assert_eq!(cff2_stats_0.len(), 2);
+    assert_eq!(cff2_stats_1.len(), 2);
+    // Both advance width (via HVAR) and outline width (via CFF2 blend) differ between 400 and 700!
+    assert_ne!(cff2_stats_0[0].0, cff2_stats_1[0].0);
+    assert_ne!(cff2_stats_0[0].1, cff2_stats_1[0].1);
+    let cff2_text = cff2_parsed.extract_page_text(cff2_parsed.page_ids()[0]);
+    assert!(cff2_text.contains("AB"));
+
+    // Part B: 2-face `.ttc` mixing static face 0 + variable face 1.
+    let static_face = build_static_ttf(&StaticTtfSpec {
+        base_bytes: DEFAULT_LATIN_FONTS[0].bytes,
+        rename: None,
+        os2_weight: None,
+    });
+    let var_face = build_variable_ttf(&VariableTtfSpec {
+        base_bytes: DEFAULT_LATIN_FONTS[2].bytes,
+        family: "TTC Var Face",
+        postscript: "TTCVarFace-Regular",
+        os2_weight: Some(400),
+        axes: &[VariableAxisSpec {
+            tag: *b"wght",
+            min: 100.0,
+            default: 400.0,
+            max: 900.0,
+        }],
+        wght_advance_delta: 200,
+        wght_outline_dx: 80,
+        slant_shear_dx: 0,
+        mvar_cpht_delta: None,
+    });
+    let mixed_ttc = pack_ttc(&[&static_face, &var_face]);
+    let mut ttc_fonts = FontSet::new();
+    let ttc_faces = ttc_fonts.register(mixed_ttc).unwrap();
+    assert_eq!(ttc_faces.len(), 2);
+    assert!(ttc_faces[0].axes.is_empty());
+    assert_eq!(ttc_faces[1].axes.len(), 1);
+
+    let ttc_spec = json!({
+        "defaultPageSize": { "width": 360.0, "height": 180.0 },
+        "themes": {
+            "light": {
+                "colors": { "ink": "#111827" },
+                "fonts": {
+                    "staticRole": ["Instrument Sans"],
+                    "varRole": ["TTC Var Face"]
+                },
+                "textStyles": {
+                    "staticStyle": { "fontRole": "staticRole", "size": 11.0, "weight": 400, "leading": 15.0, "color": "ink" },
+                    "varRegular": { "fontRole": "varRole", "size": 11.0, "weight": 400, "leading": 15.0, "color": "ink" },
+                    "varBold": { "fontRole": "varRole", "size": 11.0, "weight": 700, "leading": 15.0, "color": "ink" }
+                },
+                "tableStyles": {}
+            }
+        },
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "stack",
+                "gap": 6.0,
+                "children": [
+                    { "node": { "type": "text", "textStyle": "staticStyle", "runs": [{ "type": "text", "text": "Static face 0" }] } },
+                    { "node": { "type": "text", "textStyle": "varRegular", "runs": [{ "type": "text", "text": "Var face 1 regular" }] } },
+                    { "node": { "type": "text", "textStyle": "varBold", "runs": [{ "type": "text", "text": "Var face 1 bold" }] } }
+                ]
+            }
+        }]
+    });
+    let ttc_compiled = compile(&to_json(&ttc_spec), &ttc_fonts, &ImageAssets::new()).unwrap();
+    assert!(ttc_compiled.diagnostics().is_empty());
+    let ttc_pdf = ttc_compiled.emit_pdf().unwrap();
+    let ttc_parsed = ParsedPdf::parse(&ttc_pdf);
+    let ttc_cids = ttc_parsed.cid_font_streams();
+    assert_eq!(ttc_cids.len(), 3);
+    for (_, subtype, stream) in &ttc_cids {
+        assert_eq!(*subtype, "CIDFontType2");
+        let stats = inspect_embedded_static_ttf_stream(stream);
+        assert!(!stats.is_empty());
+    }
+    let ttc_text = ttc_parsed.extract_page_text(ttc_parsed.page_ids()[0]);
+    assert!(ttc_text.contains("Static face 0"));
+    assert!(ttc_text.contains("Var face 1 regular"));
+    assert!(ttc_text.contains("Var face 1 bold"));
+}
+
+#[test]
+fn variable_font_scenario_7_bit_for_bit_determinism_with_tables_charts_and_svg_text() {
+    let var_ttf = build_variable_ttf(&VariableTtfSpec {
+        base_bytes: DEFAULT_LATIN_FONTS[0].bytes,
+        family: "Var Determinism",
+        postscript: "VarDeterminism-Regular",
+        os2_weight: Some(400),
+        axes: &[
+            VariableAxisSpec {
+                tag: *b"wght",
+                min: 100.0,
+                default: 400.0,
+                max: 900.0,
+            },
+            VariableAxisSpec {
+                tag: *b"slnt",
+                min: -12.0,
+                default: 0.0,
+                max: 0.0,
+            },
+        ],
+        wght_advance_delta: 180,
+        wght_outline_dx: 70,
+        slant_shear_dx: 160,
+        mvar_cpht_delta: Some(80),
+    });
+
+    #[cfg(feature = "svg")]
+    let svg_bytes = br##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="48" viewBox="0 0 200 48">
+  <rect x="2" y="2" width="196" height="44" rx="4" fill="#f1f5f9" stroke="#334155" stroke-width="1"/>
+  <text x="12" y="30" font-family="Var Determinism" font-size="14" font-weight="700" fill="#0f172a">SVG Var Bold</text>
+</svg>"##
+        .to_vec();
+
+    let children = vec![
+        json!({
+            "node": {
+                "type": "text",
+                "label": "lead",
+                "textStyle": "body",
+                "runs": [
+                    { "type": "text", "text": "Normal, " },
+                    { "type": "strong", "runs": [{ "type": "text", "text": "Bold 700" }] },
+                    { "type": "text", "text": ", " },
+                    { "type": "emph", "runs": [{ "type": "text", "text": "Slanted" }] }
+                ]
+            }
+        }),
+        json!({
+            "node": {
+                "type": "table",
+                "tableStyle": "grid",
+                "columns": [
+                    { "width": { "type": "fr", "weight": 1.0 } },
+                    { "width": { "type": "pt", "value": 80.0 }, "align": "end" }
+                ],
+                "headers": [{ "cells": [
+                    { "runs": [{ "type": "text", "text": "Metric" }] },
+                    { "runs": [{ "type": "text", "text": "Value" }] }
+                ]}],
+                "rows": [{ "cells": [
+                    { "runs": [{ "type": "text", "text": "ARR" }] },
+                    { "runs": [{ "type": "text", "text": "125.4" }] }
+                ]}]
+            }
+        }),
+        #[cfg(feature = "svg")]
+        json!({
+            "node": {
+                "type": "box",
+                "width": 200.0,
+                "height": 48.0,
+                "child": {
+                    "type": "image",
+                    "key": "svg-var",
+                    "fit": "contain"
+                }
+            }
+        }),
+        json!({
+            "node": {
+                "type": "box",
+                "width": 460.0,
+                "height": 150.0,
+                "child": {
+                    "type": "chart",
+                    "spec": {
+                        "type": "timelineBars",
+                        "categories": ["FY24", "FY25"],
+                        "values": [100.0, 140.0],
+                        "valueFmt": "${:,.0f}M"
+                    }
+                }
+            }
+        }),
+    ];
+
+    let spec = json!({
+        "metadata": { "title": "Variable Determinism" },
+        "defaultPageSize": { "width": 560.0, "height": 420.0 },
+        "themes": {
+            "light": {
+                "colors": {
+                    "ink": "#0f172a",
+                    "muted": "#475569",
+                    "accent": "#2563eb",
+                    "border": "#cbd5e1",
+                    "surface": "#f8fafc",
+                    "bg": "#ffffff"
+                },
+                "fonts": {
+                    "var": ["Var Determinism"],
+                    "mono": ["JetBrains Mono"]
+                },
+                "textStyles": {
+                    "body": { "fontRole": "var", "size": 11.0, "weight": 400, "leading": 15.0, "color": "ink" },
+                    "heading": { "fontRole": "var", "size": 15.0, "weight": 700, "leading": 20.0, "color": "ink" },
+                    "mono": { "fontRole": "mono", "size": 9.5, "weight": 400, "leading": 13.0, "color": "ink", "tnum": true }
+                },
+                "tableStyles": {
+                    "grid": {
+                        "cellPadding": { "top": 4.0, "right": 6.0, "bottom": 4.0, "left": 6.0 },
+                        "textStyle": "mono",
+                        "headerTextStyle": "heading",
+                        "topRule": { "type": "solid", "weight": 1.0, "color": "ink" },
+                        "bottomRule": { "type": "solid", "weight": 1.0, "color": "ink" }
+                    }
+                },
+                "chart": {
+                    "fontRole": "var",
+                    "series": ["accent"],
+                    "actualColor": "accent",
+                    "forecastColor": "#93c5fd",
+                    "positiveColor": "#166534",
+                    "negativeColor": "#991b1b",
+                    "mutedBarColor": "#a1a1a1",
+                    "axisColor": "ink",
+                    "gridColor": "border",
+                    "labelColor": "ink",
+                    "mutedLabelColor": "muted",
+                    "forecastZoneFill": "surface",
+                    "legendCardFill": "bg",
+                    "legendCardBorder": "border",
+                    "calloutFill": "bg",
+                    "referenceLineColor": "muted",
+                    "markerHaloColor": "bg",
+                    "compactThresholds": { "narrowWidth": 280.0, "shortHeight": 180.0 },
+                    "minPlotSize": { "width": 70.0, "height": 45.0 },
+                    "typography": {
+                        "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 9.0, "legendSize": 8.5 },
+                        "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.5, "legendSize": 7.0 }
+                    }
+                }
+            }
+        },
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "p1",
+            "root": {
+                "type": "box",
+                "padding": { "top": 18.0, "right": 18.0, "bottom": 18.0, "left": 18.0 },
+                "child": {
+                    "type": "stack",
+                    "gap": 10.0,
+                    "align": "stretch",
+                    "children": children
+                }
+            }
+        }]
+    });
+    let spec_json = to_json(&spec);
+
+    let static_mono = build_static_ttf(&StaticTtfSpec {
+        base_bytes: DEFAULT_LATIN_FONTS[2].bytes,
+        rename: None,
+        os2_weight: None,
+    });
+    let run_once = || {
+        let mut fonts = FontSet::new();
+        fonts.register(static_mono.clone()).unwrap(); // JetBrains Mono static
+        fonts.register(var_ttf.clone()).unwrap();
+        #[cfg(feature = "svg")]
+        let images = {
+            let mut images = ImageAssets::new();
+            images.insert("svg-var", svg_bytes.clone());
+            images
+        };
+        #[cfg(not(feature = "svg"))]
+        let images = ImageAssets::new();
+
+        let compiled = compile(&spec_json, &fonts, &images).unwrap();
+        assert!(
+            compiled.diagnostics().is_empty(),
+            "unexpected diagnostics: {:?}",
+            compiled.diagnostics()
+        );
+        let md = compiled
+            .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+            .unwrap();
+        let pdf = compiled.emit_pdf().unwrap();
+        let debug_pdf = compiled
+            .emit_debug_pdf(&DebugPdfOptions::default())
+            .unwrap();
+        (md, pdf, debug_pdf)
+    };
+
+    let (md1, pdf1, debug1) = run_once();
+    let (md2, pdf2, debug2) = run_once();
+
+    assert_eq!(md1, md2, "layout Markdown must be identical");
+    assert_eq!(pdf1, pdf2, "strict PDF bytes must be bit-for-bit identical");
+    assert_eq!(
+        debug1, debug2,
+        "debug X-ray PDF bytes must be bit-for-bit identical"
+    );
+
+    let parsed = ParsedPdf::parse(&pdf1);
+    #[cfg(feature = "svg")]
+    assert!(
+        !parsed.form_xobject_ids().is_empty(),
+        "expected SVG Form XObject in emitted PDF"
+    );
+    let extracted = parsed.extract_page_text(parsed.page_ids()[0]);
+    for expected in [
+        "Normal,",
+        "Bold 700",
+        "Slanted",
+        "Metric",
+        "125.4",
+        #[cfg(feature = "svg")]
+        "SVG Var Bold",
+        "FY24",
+        "FY25",
+    ] {
+        assert!(
+            extracted.contains(expected),
+            "expected `{expected}` in extracted PDF text: {extracted:?}"
+        );
+    }
+    for (_, subtype, stream) in parsed.cid_font_streams() {
+        assert_eq!(subtype, "CIDFontType2");
+        let _ = inspect_embedded_static_ttf_stream(&stream);
+    }
+}
+
+#[test]
+fn bundled_variable_fonts_emit_distinct_static_cid_subsets_across_weights_and_italics() {
+    let fonts = default_latin_fonts();
+    let cases: [(&str, &str, u16, bool); 26] = [
+        ("is_400", "sans", 400, false),
+        ("is_400i", "sans", 400, true),
+        ("is_500", "sans", 500, false),
+        ("is_500i", "sans", 500, true),
+        ("is_600", "sans", 600, false),
+        ("is_600i", "sans", 600, true),
+        ("is_700", "sans", 700, false),
+        ("is_700i", "sans", 700, true),
+        ("jb_300", "mono", 300, false),
+        ("jb_300i", "mono", 300, true),
+        ("jb_400", "mono", 400, false),
+        ("jb_400i", "mono", 400, true),
+        ("jb_500", "mono", 500, false),
+        ("jb_500i", "mono", 500, true),
+        ("jb_700", "mono", 700, false),
+        ("jb_700i", "mono", 700, true),
+        ("jb_800", "mono", 800, false),
+        ("jb_800i", "mono", 800, true),
+        ("nr_300", "serif", 300, false),
+        ("nr_300i", "serif", 300, true),
+        ("nr_400", "serif", 400, false),
+        ("nr_400i", "serif", 400, true),
+        ("nr_600", "serif", 600, false),
+        ("nr_600i", "serif", 600, true),
+        ("nr_700", "serif", 700, false),
+        ("nr_700i", "serif", 700, true),
+    ];
+
+    let mut text_styles = serde_json::Map::new();
+    let mut children = Vec::with_capacity(cases.len());
+    for (name, role, weight, italic) in cases {
+        text_styles.insert(
+            name.to_owned(),
+            json!({
+                "fontRole": role,
+                "size": 10.0,
+                "weight": weight,
+                "italic": italic,
+                "leading": 13.0,
+                "color": "ink"
+            }),
+        );
+        children.push(json!({
+            "node": {
+                "type": "text",
+                "textStyle": name,
+                "runs": [{ "type": "text", "text": format!("Sample {name} 0123") }]
+            }
+        }));
+    }
+
+    let spec = json!({
+        "defaultPageSize": { "width": 400.0, "height": 500.0 },
+        "themes": {
+            "light": {
+                "colors": { "ink": "#111827" },
+                "fonts": {
+                    "sans": ["Instrument Sans"],
+                    "mono": ["JetBrains Mono"],
+                    "serif": ["Newsreader"]
+                },
+                "textStyles": Value::Object(text_styles),
+                "tableStyles": {}
+            }
+        },
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "box",
+                "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+                "child": {
+                    "type": "stack",
+                    "gap": 2.0,
+                    "children": children
+                }
+            }
+        }]
+    });
+    let spec_json = to_json(&spec);
+
+    let compiled_a = compile(&spec_json, &fonts, &ImageAssets::new()).unwrap();
+    assert!(
+        compiled_a.diagnostics().is_empty(),
+        "unexpected diagnostics: {:?}",
+        compiled_a.diagnostics()
+    );
+    let pdf_a = compiled_a.emit_pdf().unwrap();
+    let pdf_b = compile(&spec_json, &fonts, &ImageAssets::new())
+        .unwrap()
+        .emit_pdf()
+        .unwrap();
+    assert_eq!(
+        pdf_a, pdf_b,
+        "bundled variable font PDF must be bit-for-bit deterministic"
+    );
+
+    let parsed = ParsedPdf::parse(&pdf_a);
+    let cids = parsed.cid_font_streams();
+    assert_eq!(
+        cids.len(),
+        cases.len(),
+        "expected {} distinct static CIDFontType2 subsets (one per family/slant/weight), got {}",
+        cases.len(),
+        cids.len()
+    );
+    for (_, subtype, stream) in &cids {
+        assert_eq!(*subtype, "CIDFontType2");
+        let stats = inspect_embedded_static_ttf_stream(stream);
+        assert!(
+            !stats.is_empty(),
+            "embedded subset must contain valid glyphs"
+        );
+    }
+    let extracted = parsed.extract_page_text(parsed.page_ids()[0]);
+    for (name, _, _, _) in cases {
+        assert!(
+            extracted.contains(&format!("Sample {name} 0123")),
+            "missing text for {name} in extracted PDF text"
+        );
+    }
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn svg_embeds_bundled_variable_fonts_with_expected_pdf_font_descriptors() {
+    let fonts = default_latin_fonts();
+    let mut images = ImageAssets::new();
+    images.insert(
+        "multi-family",
+        br##"<svg xmlns="http://www.w3.org/2000/svg" width="320" height="80" viewBox="0 0 320 80">
+  <text x="10" y="20" font-family="Instrument Sans" font-size="12" font-weight="600" fill="#111827">SANS-600</text>
+  <text x="10" y="42" font-family="JetBrains Mono" font-size="11" font-weight="700" fill="#111827">MONO-700</text>
+  <text x="10" y="64" font-family="Newsreader" font-size="13" font-weight="600" fill="#111827">SERIF-600</text>
+</svg>"##
+            .as_slice(),
+    );
+
+    let spec = json!({
+        "defaultPageSize": { "width": 360.0, "height": 120.0 },
+        "themes": {
+            "light": {
+                "colors": { "ink": "#111827" },
+                "fonts": { "sans": ["Instrument Sans"] },
+                "textStyles": {
+                    "body": { "fontRole": "sans", "size": 10.0, "weight": 400, "leading": 14.0, "color": "ink" }
+                },
+                "tableStyles": {}
+            }
+        },
+        "defaultTheme": "light",
+        "pages": [{ "type": "page", "root": { "type": "image", "key": "multi-family" } }]
+    });
+
+    let compiled = compile(&to_json(&spec), &fonts, &images).unwrap();
+    assert!(compiled.diagnostics().is_empty());
+    let pdf = compiled.emit_pdf().unwrap();
+    let parsed = ParsedPdf::parse(&pdf);
+
+    let extracted = parsed.extract_page_text(parsed.page_ids()[0]);
+    for expected in ["SANS-600", "MONO-700", "SERIF-600"] {
+        assert!(
+            extracted.contains(expected),
+            "expected SVG label `{expected}` in PDF text: {extracted:?}"
+        );
+    }
+
+    let font_descriptor_names: Vec<&str> = parsed
+        .objects
+        .values()
+        .filter(|obj| extract_name_value(&obj.dict, "Type") == Some("FontDescriptor"))
+        .filter_map(|obj| extract_name_value(&obj.dict, "FontName"))
+        .collect();
+    for descriptor_prefix in ["InstrumentSans", "JetBrainsMono", "Newsreader"] {
+        assert!(
+            font_descriptor_names
+                .iter()
+                .any(|name| name.contains(descriptor_prefix)),
+            "expected PDF FontDescriptor containing `{descriptor_prefix}` for SVG variable font, got {font_descriptor_names:?}"
+        );
+    }
+
+    let cids = parsed.cid_font_streams();
+    assert!(
+        cids.len() >= 3,
+        "expected >= 3 CIDFontType2 subsets for 3 SVG families"
+    );
+    for (_, subtype, stream) in &cids {
+        assert_eq!(*subtype, "CIDFontType2");
+        assert!(!inspect_embedded_static_ttf_stream(stream).is_empty());
+    }
 }

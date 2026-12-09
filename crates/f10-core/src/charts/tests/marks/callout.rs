@@ -493,8 +493,9 @@ fn callout_leader_avoids_value_label_without_bar_top_graze_penalty() {
     let callout_color = rgb(217, 119, 6);
 
     // 1. Ascending timelineBars matching showcase Exhibit 1: bar-top callout on FY25E (426)
-    // has open space to the West (`y == bar_top` boundary graze on FY25E itself) while
-    // upward rays (`N`/`NE`/`NW`) cross the `$426M` value label -> leader must not intersect `$426M`.
+    // has `$426M` sitting directly above the bar top within the callout dot outer radius.
+    // Stage 1 relocates `$426M` into the FY25E bar crown (clearing both anchor dot and leader),
+    // achieving 0 diagnostics and zero leader/dot intersection with `$426M`.
     let spec = TimelineBarsInput {
         categories: ["FY21", "FY22", "FY23", "FY24", "FY25E", "FY26E", "FY27E"]
             .into_iter()
@@ -564,6 +565,7 @@ fn callout_leader_avoids_value_label_without_bar_top_graze_penalty() {
         TextBoxMetrics::from_measured(&measured),
     )
     .unwrap();
+    let val_aabb = Aabb::from_rect(val_rect);
     let leader_seg = crate::charts::marks::Segment2D {
         x1: f64::from(start.x.get()),
         y1: f64::from(start.y.get()),
@@ -571,12 +573,65 @@ fn callout_leader_avoids_value_label_without_bar_top_graze_penalty() {
         y2: f64::from(end.y.get()),
     };
     assert!(
-        !crate::charts::marks::segment_intersects_aabb(leader_seg, Aabb::from_rect(val_rect)),
+        !crate::charts::marks::segment_intersects_aabb(leader_seg, val_aabb),
         "callout leader ({start:?} -> {end:?}) must not cross `$426M` label ({val_rect:?})"
     );
     assert!(
-        end.x.get() < start.x.get() && (end.y.get() - start.y.get()).abs() < 0.05,
-        "expected horizontal West leader grazing bar top, got ({start:?} -> {end:?})"
+        !val_aabb.intersects_circle(
+            f64::from(start.x.get()),
+            f64::from(start.y.get()),
+            crate::charts::marks::callout_dot_outer_radius_pt(false),
+        ),
+        "callout anchor dot must not intersect relocated `$426M` label ({val_rect:?})"
+    );
+    assert!(
+        val_aabb.top >= f64::from(start.y.get()) + 3.5 - 1e-3,
+        "expected `$426M` relocated inside FY25E crown below bar top {}, got {val_aabb:?}",
+        start.y.get()
+    );
+
+    // 2. Dedicated bar-top graze assertion: with `show_values: false` and an unlabeled
+    // referenceLine directly above FY25E blocking N/NE/NW, horizontal West leader grazing the
+    // FY25E bar top (`y == bar_top`) incurs zero series-crossing penalty and routes cleanly West.
+    let graze_spec = TimelineBarsInput {
+        show_values: false,
+        marks: vec![
+            ChartMark::ReferenceLine(ReferenceLineMark {
+                value: 460.0,
+                label: None,
+                label_placement: None,
+                color: None,
+                line_style: Some(StrokeStyle::Solid),
+            }),
+            ChartMark::Callout(CalloutMark {
+                category_index: 4,
+                value: 426.0,
+                text: "Copilot GA (+28% YoY)".to_owned(),
+                color: Some(callout_color),
+            }),
+        ],
+        ..spec
+    };
+    let out_graze = render_timeline_bars(&graze_spec, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_graze.diagnostics.is_empty(),
+        "expected 0 diagnostics on bar-top graze, got {:?}",
+        out_graze.diagnostics
+    );
+    let (g_start, g_end) = out_graze
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Line { start, end, stroke } if stroke.color == callout_color => {
+                Some((*start, *end))
+            }
+            _ => None,
+        })
+        .expect("expected bar-top graze callout leader");
+    assert!(
+        g_end.x.get() < g_start.x.get() && (g_end.y.get() - g_start.y.get()).abs() < 0.05,
+        "expected horizontal West leader grazing bar top without penalty, got ({g_start:?} -> {g_end:?})"
     );
 }
 
@@ -1136,4 +1191,2049 @@ fn polish_scenario_9_diagonal_leader_clears_host_diamond_point_marker() {
         (len - 14.0).abs() < 1.0,
         "expected Tier-0 leader length ~14pt, got {len}"
     );
+}
+
+fn measure_text_aabb(
+    text: &crate::charts::ChartText,
+    theme: &crate::charts::ChartTheme,
+    shaper: &TextShaper<'_>,
+) -> Aabb {
+    let families: Vec<&str> = theme.font_families.iter().map(String::as_str).collect();
+    let measured = shaper.measure_text(
+        &text.content,
+        &TextMeasureStyle {
+            families: &families,
+            size: text.size,
+            weight: text.weight,
+            italic: text.italic,
+            letter_spacing: Pt::ZERO,
+            tnum: text.tnum,
+        },
+    );
+    let rect = chart_text_aabb(
+        text.position,
+        text.anchor,
+        text.baseline,
+        TextBoxMetrics::from_measured(&measured),
+    )
+    .unwrap();
+    Aabb::from_rect(rect)
+}
+
+fn find_callout_leader(
+    primitives: &[ChartPrimitive],
+    accent: crate::spec::Rgba,
+) -> (crate::geometry::Point, crate::geometry::Point) {
+    primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Line { start, end, stroke }
+                if stroke.color == accent && (stroke.width.get() - 0.75).abs() < 1e-3 =>
+            {
+                Some((*start, *end))
+            }
+            _ => None,
+        })
+        .expect("expected callout leader line")
+}
+
+fn find_callout_dot(
+    primitives: &[ChartPrimitive],
+    accent: crate::spec::Rgba,
+) -> Option<crate::geometry::Point> {
+    primitives.iter().find_map(|p| match p {
+        ChartPrimitive::Circle {
+            center,
+            fill: Some(c),
+            ..
+        } if *c == accent => Some(*center),
+        _ => None,
+    })
+}
+
+fn find_callout_card(primitives: &[ChartPrimitive], accent: crate::spec::Rgba) -> Aabb {
+    let rect = primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Rect {
+                rect,
+                stroke: Some(s),
+                ..
+            } if s.color == accent => Some(*rect),
+            _ => None,
+        })
+        .expect("expected callout card");
+    Aabb::from_rect(rect)
+}
+
+fn find_text_prim<'a>(
+    primitives: &'a [ChartPrimitive],
+    content: &str,
+) -> &'a crate::charts::ChartText {
+    let start_idx = primitives
+        .iter()
+        .position(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
+        .map_or(0, |idx| idx + 1);
+    primitives[start_idx..]
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == content => Some(t),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("expected unclipped text primitive `{content}`"))
+}
+
+fn assert_leader_and_dot_clear_labels(
+    primitives: &[ChartPrimitive],
+    accent: crate::spec::Rgba,
+    label_contents: &[&str],
+    is_compact: bool,
+    theme: &crate::charts::ChartTheme,
+    shaper: &TextShaper<'_>,
+) {
+    let (start, end) = find_callout_leader(primitives, accent);
+    let leader_seg = Segment2D {
+        x1: f64::from(start.x.get()),
+        y1: f64::from(start.y.get()),
+        x2: f64::from(end.x.get()),
+        y2: f64::from(end.y.get()),
+    };
+    let dot = find_callout_dot(primitives, accent);
+    let dot_r = crate::charts::marks::callout_dot_outer_radius_pt(is_compact);
+
+    for &content in label_contents {
+        let lbl = find_text_prim(primitives, content);
+        let aabb = measure_text_aabb(lbl, theme, shaper);
+        assert!(
+            !segment_intersects_aabb(leader_seg, aabb),
+            "callout leader ({start:?} -> {end:?}) intersected label `{content}` ({aabb:?})"
+        );
+        if let Some(center) = dot {
+            assert!(
+                !aabb.intersects_circle(
+                    f64::from(center.x.get()),
+                    f64::from(center.y.get()),
+                    dot_r
+                ),
+                "callout anchor dot ({center:?}, r={dot_r}) intersected label `{content}` ({aabb:?})"
+            );
+        }
+    }
+}
+
+#[test]
+fn scenario_1_flanked_vertical_bar_callout_crown_relocation_regular_and_compact() {
+    use crate::charts::ChartTextBaseline;
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let accent = rgb(217, 119, 6);
+
+    let spec = TimelineBarsInput {
+        categories: ["2026", "2027", "2028", "2029", "2030"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        values: vec![7950.0, 5274.0, 6100.0, 4800.0, 6200.0],
+        forecast_start: None,
+        actual_color: None,
+        forecast_color: None,
+        actual_label: None,
+        forecast_label: None,
+        axis_label: Some("Debt Maturity ($M)".to_owned()),
+        value_fmt: Some(ValueFormatSpec::parse("${:,.0f}M").unwrap()),
+        y_lim: None,
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![ChartMark::Callout(CalloutMark {
+            category_index: 1,
+            value: 5274.0,
+            text: "$14.9B due 2026-2028".to_owned(),
+            color: Some(accent),
+        })],
+    };
+    let all_labels = ["$7,950M", "$5,274M", "$6,100M", "$4,800M", "$6,200M"];
+
+    // Regular (`420x220pt`) and compact (`NarrowAndShort`, `290x160pt`) where `"$5,274M"` fits inside the 2027 bar crown.
+    for (w, h, expect_compact, expected_gap) in
+        [(420.0, 220.0, false, 3.5), (290.0, 160.0, true, 2.5)]
+    {
+        let vp = ChartViewport::new(pt(w), pt(h)).unwrap();
+        let resolved_vp = theme.resolve_viewport(vp).unwrap();
+        assert_eq!(resolved_vp.is_compact, expect_compact);
+
+        let out = render_timeline_bars(&spec, vp, &theme, &shaper).unwrap();
+        assert!(
+            out.diagnostics.is_empty(),
+            "viewport {w}x{h} must resolve with 0 diagnostics, got {:?}",
+            out.diagnostics
+        );
+
+        let clipped = clipped_children_for_plot(&out.scene.primitives, out.scene.plot_box);
+        let bars: Vec<Aabb> = clipped
+            .iter()
+            .filter_map(|p| match p {
+                ChartPrimitive::Rect { rect, .. } => Some(Aabb::from_rect(*rect)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bars.len(), 5);
+        let bar_2027 = bars[1];
+        let bar_cx = 0.5 * (bar_2027.left + bar_2027.right);
+
+        let dot = find_callout_dot(&out.scene.primitives, accent)
+            .expect("expected Stage 1 callout anchor dot on bar top");
+        assert!((f64::from(dot.x.get()) - bar_cx).abs() < 0.05);
+        assert!((f64::from(dot.y.get()) - bar_2027.top).abs() < 0.05);
+
+        let val_lbl = find_text_prim(&out.scene.primitives, "$5,274M");
+        let val_aabb = measure_text_aabb(val_lbl, &theme, &shaper);
+        assert_eq!(val_lbl.baseline, ChartTextBaseline::Hanging);
+        assert_eq!(
+            val_lbl.color, theme.marker_halo_color,
+            "expected WCAG light contrasting color on dark actual bar"
+        );
+        assert!(
+            val_aabb.top >= bar_2027.top + expected_gap - 1e-3
+                && val_aabb.bottom <= bar_2027.bottom,
+            "expected `$5,274M` inside 2027 crown (top >= {}, bottom <= {}), got {val_aabb:?}",
+            bar_2027.top + expected_gap,
+            bar_2027.bottom
+        );
+        assert_leader_and_dot_clear_labels(
+            &out.scene.primitives,
+            accent,
+            &all_labels,
+            expect_compact,
+            &theme,
+            &shaper,
+        );
+    }
+
+    // Narrower compact (`260x150pt`): resolves cleanly via Stage 1 or Stage 2 with 0 diagnostics.
+    let narrow_vp = ChartViewport::new(pt(260.0), pt(150.0)).unwrap();
+    let out_narrow = render_timeline_bars(&spec, narrow_vp, &theme, &shaper).unwrap();
+    assert!(
+        out_narrow.diagnostics.is_empty(),
+        "narrow compact viewport 260x150 must resolve cleanly, got {:?}",
+        out_narrow.diagnostics
+    );
+    assert_leader_and_dot_clear_labels(
+        &out_narrow.scene.primitives,
+        accent,
+        &all_labels,
+        true,
+        &theme,
+        &shaper,
+    );
+}
+
+#[test]
+fn scenario_2_short_and_zero_vertical_bars_fall_back_to_dotless_lifted_stem() {
+    use crate::charts::ChartTextBaseline;
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(420.0), pt(220.0)).unwrap();
+    let accent = rgb(217, 119, 6);
+
+    for (val, val_text) in [(18.0, "$18M"), (0.0, "$0M")] {
+        let spec = TimelineBarsInput {
+            categories: ["2026", "2027", "2028", "2029"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            values: vec![900.0, val, 850.0, 700.0],
+            forecast_start: None,
+            actual_color: None,
+            forecast_color: None,
+            actual_label: None,
+            forecast_label: None,
+            axis_label: None,
+            value_fmt: Some(ValueFormatSpec::parse("${:,.0f}M").unwrap()),
+            y_lim: Some((0.0, 1000.0)),
+            show_values: true,
+            legend_loc: Some(ChartLegendLoc::None),
+            legend_ncol: None,
+            marks: vec![ChartMark::Callout(CalloutMark {
+                category_index: 1,
+                value: val,
+                text: "Refinanced trough".to_owned(),
+                color: Some(accent),
+            })],
+        };
+        let out = render_timeline_bars(&spec, vp, &theme, &shaper).unwrap();
+        assert!(
+            out.diagnostics.is_empty(),
+            "short/zero bar (val={val}) must resolve cleanly via Stage 2, got {:?}",
+            out.diagnostics
+        );
+        assert!(
+            find_callout_dot(&out.scene.primitives, accent).is_none(),
+            "Stage 2 lifted stem for val={val} must omit anchor dot Circle"
+        );
+
+        let val_lbl = find_text_prim(&out.scene.primitives, val_text);
+        assert_eq!(val_lbl.baseline, ChartTextBaseline::Alphabetic);
+        let val_aabb = measure_text_aabb(val_lbl, &theme, &shaper);
+        let (start, end) = find_callout_leader(&out.scene.primitives, accent);
+        let expected_y = val_aabb.top - crate::charts::marks::mark_label_gap_pt(false);
+        assert!(
+            (f64::from(start.y.get()) - expected_y).abs() < 0.05,
+            "expected Stage 2 leader origin at y={expected_y}pt above `{val_text}` top={}, got {:?}",
+            val_aabb.top,
+            start
+        );
+        assert!(
+            !segment_intersects_aabb(
+                Segment2D {
+                    x1: f64::from(start.x.get()),
+                    y1: f64::from(start.y.get()),
+                    x2: f64::from(end.x.get()),
+                    y2: f64::from(end.y.get()),
+                },
+                val_aabb,
+            ),
+            "Stage 2 lifted leader must not intersect outside value label `{val_text}`"
+        );
+    }
+}
+
+#[test]
+fn scenario_3_vertical_presets_stacked_grouped_bridge_and_negative_bars() {
+    use crate::charts::{
+        BarSeriesInput, BridgeStepKind, ChartTextBaseline, GroupedBarsInput,
+        StackedTimelineBarsInput, VarianceBridgeInput, VarianceBridgeStepInput,
+        render_grouped_bars, render_stacked_timeline_bars, render_variance_bridge,
+    };
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(440.0), pt(240.0)).unwrap();
+    let accent = rgb(220, 38, 38);
+
+    // 1. `stackedTimelineBars`: positive flanked stack with a light outermost segment so WCAG
+    // contrast selects dark `theme.label_color` on the outermost segment rather than light text.
+    let light_top = rgb(226, 232, 240);
+    let stacked_pos = StackedTimelineBarsInput {
+        categories: ["FY23", "FY24", "FY25", "FY26"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        series: vec![
+            BarSeriesInput {
+                name: "Core".to_owned(),
+                values: vec![300.0, 200.0, 320.0, 290.0],
+                color: Some(rgb(30, 58, 138)),
+            },
+            BarSeriesInput {
+                name: "Cloud".to_owned(),
+                values: vec![220.0, 180.0, 240.0, 210.0],
+                color: Some(light_top),
+            },
+        ],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("${:.0f}M").unwrap()),
+        y_lim: None,
+        show_totals: true,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![ChartMark::Callout(CalloutMark {
+            category_index: 1,
+            value: 380.0,
+            text: "Mix shift".to_owned(),
+            color: Some(accent),
+        })],
+    };
+    let out_stack_pos = render_stacked_timeline_bars(&stacked_pos, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_stack_pos.diagnostics.is_empty(),
+        "stackedTimelineBars positive callout must be clean, got {:?}",
+        out_stack_pos.diagnostics
+    );
+    let total_lbl = find_text_prim(&out_stack_pos.scene.primitives, "$380M");
+    assert_eq!(total_lbl.baseline, ChartTextBaseline::Hanging);
+    assert_eq!(
+        total_lbl.color, theme.label_color,
+        "expected dark WCAG label color on light outermost stacked segment"
+    );
+    assert_leader_and_dot_clear_labels(
+        &out_stack_pos.scene.primitives,
+        accent,
+        &["$520M", "$380M", "$560M", "$500M"],
+        false,
+        &theme,
+        &shaper,
+    );
+
+    // 1b. `stackedTimelineBars`: flanked all-negative stack relocates net total into bottom crown
+    // of the outermost negative segment.
+    let stacked_neg = StackedTimelineBarsInput {
+        series: vec![
+            BarSeriesInput {
+                name: "Core".to_owned(),
+                values: vec![-300.0, -200.0, -320.0, -290.0],
+                color: Some(rgb(30, 58, 138)),
+            },
+            BarSeriesInput {
+                name: "Drag".to_owned(),
+                values: vec![-220.0, -180.0, -240.0, -210.0],
+                color: Some(rgb(153, 27, 27)),
+            },
+        ],
+        marks: vec![ChartMark::Callout(CalloutMark {
+            category_index: 1,
+            value: -380.0,
+            text: "Outflow".to_owned(),
+            color: Some(accent),
+        })],
+        ..stacked_pos
+    };
+    let out_stack_neg = render_stacked_timeline_bars(&stacked_neg, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_stack_neg.diagnostics.is_empty(),
+        "stackedTimelineBars negative callout must be clean, got {:?}",
+        out_stack_neg.diagnostics
+    );
+    let neg_total_lbl = find_text_prim(&out_stack_neg.scene.primitives, "-$380M");
+    assert_eq!(neg_total_lbl.baseline, ChartTextBaseline::Alphabetic);
+    assert_eq!(neg_total_lbl.color, theme.marker_halo_color);
+    assert_leader_and_dot_clear_labels(
+        &out_stack_neg.scene.primitives,
+        accent,
+        &["-$520M", "-$380M", "-$560M", "-$500M"],
+        false,
+        &theme,
+        &shaper,
+    );
+
+    // 2. Negative `timelineBars`: tall negative bar relocates into bottom crown, short negative
+    // bar lifts downward without an anchor dot.
+    let neg_tall = TimelineBarsInput {
+        categories: ["Q1", "Q2", "Q3", "Q4"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        values: vec![-900.0, -520.0, -820.0, -760.0],
+        forecast_start: None,
+        actual_color: None,
+        forecast_color: None,
+        actual_label: None,
+        forecast_label: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        y_lim: Some((-1000.0, 0.0)),
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![ChartMark::Callout(CalloutMark {
+            category_index: 1,
+            value: -520.0,
+            text: "Charge".to_owned(),
+            color: Some(accent),
+        })],
+    };
+    let out_neg_tall = render_timeline_bars(&neg_tall, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_neg_tall.diagnostics.is_empty(),
+        "{:?}",
+        out_neg_tall.diagnostics
+    );
+    let neg_lbl = find_text_prim(&out_neg_tall.scene.primitives, "-520");
+    assert_eq!(neg_lbl.baseline, ChartTextBaseline::Alphabetic);
+    assert_eq!(neg_lbl.color, theme.marker_halo_color);
+    assert_leader_and_dot_clear_labels(
+        &out_neg_tall.scene.primitives,
+        accent,
+        &["-900", "-520", "-820", "-760"],
+        false,
+        &theme,
+        &shaper,
+    );
+
+    let neg_short = TimelineBarsInput {
+        values: vec![-900.0, -15.0, -820.0, -760.0],
+        marks: vec![ChartMark::Callout(CalloutMark {
+            category_index: 1,
+            value: -15.0,
+            text: "Minor drag".to_owned(),
+            color: Some(accent),
+        })],
+        ..neg_tall
+    };
+    let out_neg_short = render_timeline_bars(&neg_short, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_neg_short.diagnostics.is_empty(),
+        "{:?}",
+        out_neg_short.diagnostics
+    );
+    assert!(
+        find_callout_dot(&out_neg_short.scene.primitives, accent).is_none(),
+        "short negative bar must fall back to dotless downward lifted stem"
+    );
+    let short_neg_aabb = measure_text_aabb(
+        find_text_prim(&out_neg_short.scene.primitives, "-15"),
+        &theme,
+        &shaper,
+    );
+    let (ns_start, _) = find_callout_leader(&out_neg_short.scene.primitives, accent);
+    let expected_down_y = short_neg_aabb.bottom + crate::charts::marks::mark_label_gap_pt(false);
+    assert!(
+        (f64::from(ns_start.y.get()) - expected_down_y).abs() < 0.05,
+        "expected downward lifted origin below `-15` bottom={} at y={expected_down_y}, got {ns_start:?}",
+        short_neg_aabb.bottom
+    );
+
+    // 3. `groupedBars` with flanked clustered bars and bar-endpoint callout.
+    let grouped = GroupedBarsInput {
+        categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
+        series: vec![
+            BarSeriesInput {
+                name: "A".to_owned(),
+                values: vec![80.0, 55.0, 85.0],
+                color: None,
+            },
+            BarSeriesInput {
+                name: "B".to_owned(),
+                values: vec![90.0, 60.0, 95.0],
+                color: None,
+            },
+            BarSeriesInput {
+                name: "C".to_owned(),
+                values: vec![75.0, 58.0, 80.0],
+                color: None,
+            },
+        ],
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        y_lim: None,
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![ChartMark::Callout(CalloutMark {
+            category_index: 1,
+            value: 60.0,
+            text: "Mid trough".to_owned(),
+            color: Some(accent),
+        })],
+    };
+    let out_grouped = render_grouped_bars(&grouped, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_grouped.diagnostics.is_empty(),
+        "groupedBars callout must resolve cleanly, got {:?}",
+        out_grouped.diagnostics
+    );
+    assert_leader_and_dot_clear_labels(
+        &out_grouped.scene.primitives,
+        accent,
+        &["80", "90", "75", "55", "60", "58", "85", "95", "80"],
+        false,
+        &theme,
+        &shaper,
+    );
+
+    // 4. `varianceBridge` with flanked positive delta step.
+    let bridge = VarianceBridgeInput {
+        steps: vec![
+            VarianceBridgeStepInput {
+                label: "FY24".to_owned(),
+                kind: BridgeStepKind::Total,
+                value: 100.0,
+            },
+            VarianceBridgeStepInput {
+                label: "Volume".to_owned(),
+                kind: BridgeStepKind::Delta,
+                value: 35.0,
+            },
+            VarianceBridgeStepInput {
+                label: "Mix".to_owned(),
+                kind: BridgeStepKind::Delta,
+                value: -20.0,
+            },
+            VarianceBridgeStepInput {
+                label: "FY25".to_owned(),
+                kind: BridgeStepKind::Total,
+                value: 115.0,
+            },
+        ],
+        total_color: None,
+        positive_color: None,
+        negative_color: None,
+        total_label: None,
+        positive_label: None,
+        negative_label: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        y_lim: None,
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![ChartMark::Callout(CalloutMark {
+            category_index: 1,
+            value: 135.0,
+            text: "Pricing lift".to_owned(),
+            color: Some(accent),
+        })],
+    };
+    let out_bridge = render_variance_bridge(&bridge, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_bridge.diagnostics.is_empty(),
+        "varianceBridge callout must resolve cleanly, got {:?}",
+        out_bridge.diagnostics
+    );
+    assert_leader_and_dot_clear_labels(
+        &out_bridge.scene.primitives,
+        accent,
+        &["100", "+35", "-20", "115"],
+        false,
+        &theme,
+        &shaper,
+    );
+}
+
+#[test]
+fn scenario_4_horizontal_bar_symmetry_and_football_field_edge_cases() {
+    use crate::charts::{
+        BarSeriesInput, ChartTextAnchor, FootballFieldInput, FootballFieldRangeInput,
+        GroupedHorizontalBarsInput, render_football_field, render_grouped_horizontal_bars,
+    };
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(460.0), pt(240.0)).unwrap();
+    let accent = rgb(217, 119, 6);
+
+    // (a) Non-colliding horizontal bar callout (top bar with open N/NE space): Stage 0 commits
+    // cleanly with `leader_series_crossings == 0` leaving the outside value label untouched.
+    let hb_clear = HorizontalBarsInput {
+        categories: ["Alpha", "Beta", "Gamma"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        values: vec![45.0, 20.0, 25.0],
+        highlight_index: None,
+        bar_color: None,
+        highlight_color: None,
+        bar_label: None,
+        highlight_label: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        x_lim: Some((0.0, 100.0)),
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![ChartMark::Callout(CalloutMark {
+            category_index: 0,
+            value: 45.0,
+            text: "Leader".to_owned(),
+            color: Some(accent),
+        })],
+    };
+    let out_clear = render_horizontal_bars(&hb_clear, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_clear.diagnostics.is_empty(),
+        "{:?}",
+        out_clear.diagnostics
+    );
+    let alpha_lbl = find_text_prim(&out_clear.scene.primitives, "45");
+    assert_eq!(
+        alpha_lbl.anchor,
+        ChartTextAnchor::Start,
+        "unobstructed Stage 0 horizontal bar callout must leave outside value label untouched"
+    );
+    assert_eq!(alpha_lbl.color, theme.label_color);
+
+    // (b) Vertically flanked horizontal bar callout (positive bar flanked tightly by longer bars
+    // above & below so N/NE/NW/S/SE/SW cross neighboring bars and only E is series-clear): Stage 1
+    // relocates `"42"` inside the bar right end (`ChartTextAnchor::End`) with contrasting color
+    // and routes E cleanly.
+    let hb_flanked = HorizontalBarsInput {
+        categories: ["R1", "R2", "R3", "R4", "R5", "R6", "R7"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        values: vec![92.0, 90.0, 88.0, 42.0, 86.0, 89.0, 91.0],
+        marks: vec![ChartMark::Callout(CalloutMark {
+            category_index: 3,
+            value: 42.0,
+            text: "Trough".to_owned(),
+            color: Some(accent),
+        })],
+        ..hb_clear.clone()
+    };
+    let out_flanked = render_horizontal_bars(&hb_flanked, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_flanked.diagnostics.is_empty(),
+        "flanked horizontal bar callout must resolve cleanly, got {:?}",
+        out_flanked.diagnostics
+    );
+    let mid_lbl = find_text_prim(&out_flanked.scene.primitives, "42");
+    assert_eq!(
+        mid_lbl.anchor,
+        ChartTextAnchor::End,
+        "expected flanked positive horizontal bar label relocated inside with End anchor"
+    );
+    assert_eq!(mid_lbl.color, theme.marker_halo_color);
+    let (fl_start, fl_end) = find_callout_leader(&out_flanked.scene.primitives, accent);
+    assert!(
+        fl_end.x.get() > fl_start.x.get(),
+        "expected flanked positive horizontal callout routing East, got ({fl_start:?} -> {fl_end:?})"
+    );
+    assert_leader_and_dot_clear_labels(
+        &out_flanked.scene.primitives,
+        accent,
+        &["92", "90", "88", "42", "86", "89", "91"],
+        false,
+        &theme,
+        &shaper,
+    );
+
+    // Negative vertically flanked horizontal bar routes West with inside Start anchor.
+    let hb_neg = HorizontalBarsInput {
+        categories: ["R1", "R2", "R3", "R4", "R5", "R6", "R7"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        values: vec![-92.0, -90.0, -88.0, -42.0, -86.0, -89.0, -91.0],
+        x_lim: Some((-100.0, 0.0)),
+        marks: vec![ChartMark::Callout(CalloutMark {
+            category_index: 3,
+            value: -42.0,
+            text: "Drag".to_owned(),
+            color: Some(accent),
+        })],
+        ..hb_clear
+    };
+    let out_neg = render_horizontal_bars(&hb_neg, vp, &theme, &shaper).unwrap();
+    assert!(out_neg.diagnostics.is_empty(), "{:?}", out_neg.diagnostics);
+    let neg_mid_lbl = find_text_prim(&out_neg.scene.primitives, "-42");
+    assert_eq!(neg_mid_lbl.anchor, ChartTextAnchor::Start);
+    assert_eq!(neg_mid_lbl.color, theme.marker_halo_color);
+    assert_leader_and_dot_clear_labels(
+        &out_neg.scene.primitives,
+        accent,
+        &["-92", "-90", "-88", "-42", "-86", "-89", "-91"],
+        false,
+        &theme,
+        &shaper,
+    );
+
+    // (c) `groupedHorizontalBars` 3-series flanked callout: middle series (`FY25`) aligns with
+    // `category_scale.center(1)` and is vertically flanked by longer `FY24`/`FY26` peer bars so
+    // only `E` is series-clear -> Stage 1 relocates `"44"` inside its bar (`ChartTextAnchor::End`,
+    // contrasting color) with zero diagnostics and zero leader/dot-vs-label intersections.
+    let ghb = GroupedHorizontalBarsInput {
+        categories: ["North", "Central", "South"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        series: vec![
+            BarSeriesInput {
+                name: "FY24".to_owned(),
+                values: vec![85.0, 88.0, 82.0],
+                color: Some(rgb(100, 116, 139)),
+            },
+            BarSeriesInput {
+                name: "FY25".to_owned(),
+                values: vec![90.0, 44.0, 88.0],
+                color: Some(rgb(30, 58, 138)),
+            },
+            BarSeriesInput {
+                name: "FY26".to_owned(),
+                values: vec![86.0, 89.0, 84.0],
+                color: Some(rgb(71, 85, 105)),
+            },
+        ],
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        x_lim: Some((0.0, 100.0)),
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![ChartMark::Callout(CalloutMark {
+            category_index: 1,
+            value: 44.0,
+            text: "Gap".to_owned(),
+            color: Some(accent),
+        })],
+    };
+    let out_ghb = render_grouped_horizontal_bars(&ghb, vp, &theme, &shaper).unwrap();
+    assert!(out_ghb.diagnostics.is_empty(), "{:?}", out_ghb.diagnostics);
+    let ghb_44 = find_text_prim(&out_ghb.scene.primitives, "44");
+    assert_eq!(
+        ghb_44.anchor,
+        ChartTextAnchor::End,
+        "expected flanked 3-series groupedHorizontalBars label `44` relocated inside with End anchor"
+    );
+    assert_eq!(ghb_44.color, theme.marker_halo_color);
+    assert!(find_callout_dot(&out_ghb.scene.primitives, accent).is_some());
+    assert_leader_and_dot_clear_labels(
+        &out_ghb.scene.primitives,
+        accent,
+        &["85", "90", "86", "88", "44", "89", "82", "88", "84"],
+        false,
+        &theme,
+        &shaper,
+    );
+
+    // (d) `footballField`:
+    // - Flanked wide range with midpoint diamond -> high label moves inside clearing diamond by
+    //   `bar_label_gap_pt` (`ChartTextAnchor::End`, contrasting color).
+    // - Flanked narrow range (`width <= 4.5pt`, low=49, high=50 on [0, 100]) -> Stage 2 lifts
+    //   rightward without cross-matching `49`.
+    // - Flanked point range (`low == high == 45`) -> Stage 2 lifts rightward past `"45"`.
+    let make_flanked_ff =
+        |mid_range: FootballFieldRangeInput, callout_val: f64, callout_text: &str| {
+            FootballFieldInput {
+                ranges: vec![
+                    FootballFieldRangeInput {
+                        label: "Peer 1".to_owned(),
+                        low: 10.0,
+                        high: 92.0,
+                        midpoint: None,
+                        color: None,
+                    },
+                    FootballFieldRangeInput {
+                        label: "Peer 2".to_owned(),
+                        low: 10.0,
+                        high: 90.0,
+                        midpoint: None,
+                        color: None,
+                    },
+                    FootballFieldRangeInput {
+                        label: "Peer 3".to_owned(),
+                        low: 10.0,
+                        high: 91.0,
+                        midpoint: None,
+                        color: None,
+                    },
+                    mid_range,
+                    FootballFieldRangeInput {
+                        label: "Peer 4".to_owned(),
+                        low: 10.0,
+                        high: 90.0,
+                        midpoint: None,
+                        color: None,
+                    },
+                    FootballFieldRangeInput {
+                        label: "Peer 5".to_owned(),
+                        low: 10.0,
+                        high: 91.0,
+                        midpoint: None,
+                        color: None,
+                    },
+                    FootballFieldRangeInput {
+                        label: "Peer 6".to_owned(),
+                        low: 10.0,
+                        high: 92.0,
+                        midpoint: None,
+                        color: None,
+                    },
+                ],
+                bar_color: None,
+                midpoint_color: None,
+                range_label: None,
+                midpoint_label: None,
+                axis_label: None,
+                value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+                x_lim: Some((0.0, 100.0)),
+                domain_mode: None,
+                show_values: true,
+                legend_loc: Some(ChartLegendLoc::None),
+                legend_ncol: None,
+                marks: vec![ChartMark::Callout(CalloutMark {
+                    category_index: 3,
+                    value: callout_val,
+                    text: callout_text.to_owned(),
+                    color: Some(accent),
+                })],
+            }
+        };
+
+    let ff = make_flanked_ff(
+        FootballFieldRangeInput {
+            label: "DCF".to_owned(),
+            low: 15.0,
+            high: 55.0,
+            midpoint: Some(30.0),
+            color: None,
+        },
+        55.0,
+        "Base high",
+    );
+    let out_ff = render_football_field(&ff, vp, &theme, &shaper).unwrap();
+    assert!(out_ff.diagnostics.is_empty(), "{:?}", out_ff.diagnostics);
+    let high_55 = find_text_prim(&out_ff.scene.primitives, "55");
+    assert_eq!(high_55.anchor, ChartTextAnchor::End);
+    assert_eq!(high_55.color, theme.marker_halo_color);
+    assert_leader_and_dot_clear_labels(
+        &out_ff.scene.primitives,
+        accent,
+        &["15", "55"],
+        false,
+        &theme,
+        &shaper,
+    );
+
+    // Midpoint diamond positioned close to `high` blocks Stage 1 crown relocation (enforcing
+    // `bar_label_gap_pt` separation from the diamond) and falls back cleanly to Stage 2.
+    let ff_mid_blocked = make_flanked_ff(
+        FootballFieldRangeInput {
+            label: "DCF".to_owned(),
+            low: 15.0,
+            high: 55.0,
+            midpoint: Some(52.0),
+            color: None,
+        },
+        55.0,
+        "Near mid",
+    );
+    let out_ff_mid_blocked = render_football_field(&ff_mid_blocked, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_ff_mid_blocked.diagnostics.is_empty(),
+        "diamond-blocked footballField crown must fall back cleanly to Stage 2, got {:?}",
+        out_ff_mid_blocked.diagnostics
+    );
+    assert!(find_callout_dot(&out_ff_mid_blocked.scene.primitives, accent).is_none());
+    assert_eq!(
+        find_text_prim(&out_ff_mid_blocked.scene.primitives, "55").anchor,
+        ChartTextAnchor::Start
+    );
+
+    // Dual-inside `inner_obstacle_x` integration (`midpoint: None`): a vertical `referenceLine` at
+    // `value = 12.0` crosses `"15"` outside `low`, pushing `"15"` inside (`EndpointPlacement::In`,
+    // `None` in `bar_label_hosts`, passing `"15"`'s X-span as `inner_obstacle_x` to `high`).
+    // (1) Wide bar `[15, 55]` fits both inside labels with `>= bar_label_gap_pt` separation -> Stage 1 succeeds.
+    let mut ff_dual_ok = make_flanked_ff(
+        FootballFieldRangeInput {
+            label: "DCF".to_owned(),
+            low: 15.0,
+            high: 55.0,
+            midpoint: None,
+            color: None,
+        },
+        55.0,
+        "Dual in",
+    );
+    ff_dual_ok.marks.insert(
+        0,
+        ChartMark::ReferenceLine(ReferenceLineMark {
+            value: 12.0,
+            label: None,
+            label_placement: None,
+            color: None,
+            line_style: Some(StrokeStyle::Dashed),
+        }),
+    );
+    let out_ff_dual_ok = render_football_field(&ff_dual_ok, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_ff_dual_ok.diagnostics.is_empty(),
+        "dual-inside footballField with sufficient width must resolve via Stage 1, got {:?}",
+        out_ff_dual_ok.diagnostics
+    );
+    let dual_low = find_text_prim(&out_ff_dual_ok.scene.primitives, "15");
+    let dual_high = find_text_prim(&out_ff_dual_ok.scene.primitives, "55");
+    assert_eq!(dual_low.anchor, ChartTextAnchor::Start);
+    assert_eq!(dual_low.color, theme.marker_halo_color);
+    assert_eq!(dual_high.anchor, ChartTextAnchor::End);
+    assert_eq!(dual_high.color, theme.marker_halo_color);
+    assert!(find_callout_dot(&out_ff_dual_ok.scene.primitives, accent).is_some());
+    let dual_low_aabb = measure_text_aabb(dual_low, &theme, &shaper);
+    let dual_high_aabb = measure_text_aabb(dual_high, &theme, &shaper);
+    assert!(
+        dual_high_aabb.left >= dual_low_aabb.right + 3.5 - 1e-3,
+        "expected >= bar_label_gap_pt (3.5pt) separation between dual inside labels: low={dual_low_aabb:?}, high={dual_high_aabb:?}"
+    );
+
+    // (2) Narrower bar `[15, 22]` fits `"15"` inside alone, yet placing `"22"` inside would violate
+    // `bar_label_gap_pt` against `"15"` -> `inner_obstacle_x` rejects Stage 1 and falls back cleanly to Stage 2.
+    let mut ff_dual_tight = make_flanked_ff(
+        FootballFieldRangeInput {
+            label: "DCF".to_owned(),
+            low: 15.0,
+            high: 22.0,
+            midpoint: None,
+            color: None,
+        },
+        22.0,
+        "Too tight",
+    );
+    ff_dual_tight.marks.insert(
+        0,
+        ChartMark::ReferenceLine(ReferenceLineMark {
+            value: 12.0,
+            label: None,
+            label_placement: None,
+            color: None,
+            line_style: Some(StrokeStyle::Dashed),
+        }),
+    );
+    let out_ff_dual_tight = render_football_field(&ff_dual_tight, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_ff_dual_tight.diagnostics.is_empty(),
+        "tight dual-inside footballField must fall back cleanly to Stage 2, got {:?}",
+        out_ff_dual_tight.diagnostics
+    );
+    let tight_low = find_text_prim(&out_ff_dual_tight.scene.primitives, "15");
+    let tight_high = find_text_prim(&out_ff_dual_tight.scene.primitives, "22");
+    assert_eq!(
+        tight_low.anchor,
+        ChartTextAnchor::Start,
+        "sanity: `15` must be placed inside bar by referenceLine avoidance"
+    );
+    assert_eq!(tight_low.color, theme.marker_halo_color);
+    assert_eq!(
+        tight_high.anchor,
+        ChartTextAnchor::Start,
+        "`22` must remain outside because inner_obstacle_x (`15`) blocks Stage 1 crown relocation"
+    );
+    assert_eq!(tight_high.color, theme.label_color);
+    assert!(
+        find_callout_dot(&out_ff_dual_tight.scene.primitives, accent).is_none(),
+        "expected Stage 2 dotless lifted stem when dual-inside inner_obstacle_x blocks Stage 1"
+    );
+
+    // Narrow range (`width <= 4.5pt`) + point range (`low == high`): both fall back to dotless
+    // lifted stem rightward without cross-matching opposite endpoint.
+    let ff_narrow = make_flanked_ff(
+        FootballFieldRangeInput {
+            label: "Narrow".to_owned(),
+            low: 49.0,
+            high: 50.0,
+            midpoint: None,
+            color: None,
+        },
+        50.0,
+        "Tight",
+    );
+    let out_ff_narrow = render_football_field(&ff_narrow, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_ff_narrow.diagnostics.is_empty(),
+        "narrow footballField range must fall back cleanly to Stage 2, got {:?}",
+        out_ff_narrow.diagnostics
+    );
+    assert!(find_callout_dot(&out_ff_narrow.scene.primitives, accent).is_none());
+    let lbl_50 = measure_text_aabb(
+        find_text_prim(&out_ff_narrow.scene.primitives, "50"),
+        &theme,
+        &shaper,
+    );
+    let (nf_start, _) = find_callout_leader(&out_ff_narrow.scene.primitives, accent);
+    assert!(
+        f64::from(nf_start.x.get()) >= lbl_50.right + 2.9,
+        "expected rightward lifted stem past `50` right={}, got {nf_start:?}",
+        lbl_50.right
+    );
+
+    // Point range (`low == high == 5.0` near left edge where W hits category labels and N/S hit
+    // flanking bars `[2, 90]`): only E is series-clear, so Stage 2 lifts rightward past `"5"`
+    // without an anchor dot.
+    let ff_point = FootballFieldInput {
+        ranges: vec![
+            FootballFieldRangeInput {
+                label: "Peer 1".to_owned(),
+                low: 2.0,
+                high: 92.0,
+                midpoint: None,
+                color: None,
+            },
+            FootballFieldRangeInput {
+                label: "Peer 2".to_owned(),
+                low: 2.0,
+                high: 90.0,
+                midpoint: None,
+                color: None,
+            },
+            FootballFieldRangeInput {
+                label: "Peer 3".to_owned(),
+                low: 2.0,
+                high: 91.0,
+                midpoint: None,
+                color: None,
+            },
+            FootballFieldRangeInput {
+                label: "Spot".to_owned(),
+                low: 5.0,
+                high: 5.0,
+                midpoint: Some(5.0),
+                color: None,
+            },
+            FootballFieldRangeInput {
+                label: "Peer 4".to_owned(),
+                low: 2.0,
+                high: 90.0,
+                midpoint: None,
+                color: None,
+            },
+            FootballFieldRangeInput {
+                label: "Peer 5".to_owned(),
+                low: 2.0,
+                high: 91.0,
+                midpoint: None,
+                color: None,
+            },
+            FootballFieldRangeInput {
+                label: "Peer 6".to_owned(),
+                low: 2.0,
+                high: 92.0,
+                midpoint: None,
+                color: None,
+            },
+        ],
+        marks: vec![ChartMark::Callout(CalloutMark {
+            category_index: 3,
+            value: 5.0,
+            text: "Current".to_owned(),
+            color: Some(accent),
+        })],
+        ..ff
+    };
+    let out_ff_point = render_football_field(&ff_point, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_ff_point.diagnostics.is_empty(),
+        "footballField point range must fall back cleanly to Stage 2, got {:?}",
+        out_ff_point.diagnostics
+    );
+    assert!(find_callout_dot(&out_ff_point.scene.primitives, accent).is_none());
+    assert_leader_and_dot_clear_labels(
+        &out_ff_point.scene.primitives,
+        accent,
+        &["5"],
+        false,
+        &theme,
+        &shaper,
+    );
+}
+
+#[test]
+fn scenario_5_edge_bar_cross_axis_viewport_clamping() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp_w = 340.0;
+    let vp_h = 220.0;
+    let vp = ChartViewport::new(pt(vp_w), pt(vp_h)).unwrap();
+    let accent = rgb(37, 99, 235);
+
+    // 1. Plot-box clamping on both `categoryIndex == 0` (clearing left Y-axis ticks!) and final
+    // category (`categoryIndex == 4`) with a wide card that fits inside `plot_box`: Tier-0 cardinal
+    // `N` pins directly onto `plot.left` / `plot.right` with `plot_outside_area == 0` and attaches
+    // the leader at `card.closest_point(start.x, start.y)`.
+    for (cat_idx, label, pin_left) in [
+        (0_usize, "Wide left-edge maturity commentary", true),
+        (4_usize, "Wide right-edge maturity commentary", false),
+    ] {
+        let spec = TimelineBarsInput {
+            categories: ["2026", "2027", "2028", "2029", "2030"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            values: vec![45.0, 50.0, 55.0, 50.0, 45.0],
+            forecast_start: None,
+            actual_color: None,
+            forecast_color: None,
+            actual_label: None,
+            forecast_label: None,
+            axis_label: None,
+            value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+            y_lim: Some((0.0, 100.0)),
+            show_values: true,
+            legend_loc: Some(ChartLegendLoc::None),
+            legend_ncol: None,
+            marks: vec![ChartMark::Callout(CalloutMark {
+                category_index: cat_idx,
+                value: 45.0,
+                text: label.to_owned(),
+                color: Some(accent),
+            })],
+        };
+        let out = render_timeline_bars(&spec, vp, &theme, &shaper).unwrap();
+        assert!(
+            out.diagnostics.is_empty(),
+            "edge bar cat_idx={cat_idx} must clamp cleanly inside plot_box, got {:?}",
+            out.diagnostics
+        );
+        let plot = Aabb::from_rect(out.scene.plot_box);
+        let card = find_callout_card(&out.scene.primitives, accent);
+        let (start, end) = find_callout_leader(&out.scene.primitives, accent);
+        let sx = f64::from(start.x.get());
+        let sy = f64::from(start.y.get());
+        if pin_left {
+            assert!(
+                (card.left - plot.left).abs() < 0.05,
+                "expected left-edge card pinned to plot.left={}, got {card:?}",
+                plot.left
+            );
+        } else {
+            assert!(
+                (card.right - plot.right).abs() < 0.05,
+                "expected right-edge card pinned to plot.right={}, got {card:?}",
+                plot.right
+            );
+        }
+        assert!(
+            card.left < sx && card.right > sx && card.bottom < sy,
+            "expected cardinal N card directly above anchor ({sx}, {sy}), got {card:?}"
+        );
+        let (cx, cy) = card.closest_point(sx, sy);
+        assert!(
+            (f64::from(end.x.get()) - cx).abs() < 0.05
+                && (f64::from(end.y.get()) - cy).abs() < 0.05,
+            "leader end {end:?} must match card.closest_point(start) = ({cx}, {cy}) on {card:?}"
+        );
+    }
+
+    // 2. Viewport-clamped `N` fallback when the card is wider than `plot_box` yet fits inside
+    // `[vp.left + 4.0, vp.right - 4.0]`: pins cleanly to `4.0pt` / `vp_w - 4.0pt` and attaches the
+    // leader at `card.closest_point(start.x, start.y)`.
+    let wide_vp = ChartViewport::new(pt(340.0), pt(220.0)).unwrap();
+    for (cat_idx, pin_left) in [(0_usize, true), (2_usize, false)] {
+        let wide_spec = TimelineBarsInput {
+            categories: ["2026", "2027", "2028"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            values: vec![68.0, 62.0, 68.0],
+            forecast_start: None,
+            actual_color: None,
+            forecast_color: None,
+            actual_label: None,
+            forecast_label: None,
+            axis_label: Some("Debt ($M)".to_owned()),
+            value_fmt: Some(ValueFormatSpec::parse("${:,.0f}M").unwrap()),
+            y_lim: Some((0.0, 100.0)),
+            show_values: true,
+            legend_loc: Some(ChartLegendLoc::None),
+            legend_ncol: None,
+            marks: vec![ChartMark::Callout(CalloutMark {
+                category_index: cat_idx,
+                value: 68.0,
+                text: "Extended multi-year debt refinancing commentary spanning full chart width"
+                    .to_owned(),
+                color: Some(accent),
+            })],
+        };
+        let out_wide = render_timeline_bars(&wide_spec, wide_vp, &theme, &shaper).unwrap();
+        assert!(
+            out_wide.diagnostics.is_empty(),
+            "viewport-clamped wide card cat_idx={cat_idx} must resolve cleanly, got {:?}",
+            out_wide.diagnostics
+        );
+        let plot = Aabb::from_rect(out_wide.scene.plot_box);
+        let card = find_callout_card(&out_wide.scene.primitives, accent);
+        assert!(
+            (card.right - card.left) > (plot.right - plot.left),
+            "sanity: card width {} must exceed plot width {} to exercise viewport clamp fallback",
+            card.right - card.left,
+            plot.right - plot.left
+        );
+        if pin_left {
+            assert!(
+                (card.left - 4.0).abs() < 0.05,
+                "expected viewport-clamped card pinned to 4.0pt, got {card:?}"
+            );
+        } else {
+            assert!(
+                (card.right - (f64::from(vp_w) - 4.0)).abs() < 0.05,
+                "expected viewport-clamped card pinned to {}pt, got {card:?}",
+                vp_w - 4.0
+            );
+        }
+        let (start, end) = find_callout_leader(&out_wide.scene.primitives, accent);
+        let sx = f64::from(start.x.get());
+        let sy = f64::from(start.y.get());
+        assert!(
+            card.left < sx && card.right > sx && card.bottom < sy,
+            "expected cardinal N viewport-clamped card above anchor ({sx}, {sy}), got {card:?}"
+        );
+        let (cx, cy) = card.closest_point(sx, sy);
+        assert!(
+            (f64::from(end.x.get()) - cx).abs() < 0.05
+                && (f64::from(end.y.get()) - cy).abs() < 0.05,
+            "leader end {end:?} must match card.closest_point(start) = ({cx}, {cy}) on {card:?}"
+        );
+    }
+}
+
+#[test]
+fn scenario_7_deferred_line_overlay_backdrop_and_stroke_gap_breaking_parity() {
+    use crate::charts::{BandMark, BandSpan, LineOverlayAxis, LineOverlayMark};
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(440.0), pt(240.0)).unwrap();
+    let accent = rgb(217, 119, 6);
+    let ref_color = rgb(16, 185, 129);
+    let band_color = rgb(99, 102, 241);
+
+    // 1. LineOverlay polyline crosses outside value label `"50"` on bar 1 (would normally get a
+    // `calloutFill` backdrop pill at the old outside spot), while a `referenceLine` and a `band`
+    // edge pass through bar 1's crown (where Stage 1 relocates `"50"`).
+    // First probe bar 1's outside label y and crown y via a baseline render without callout.
+    let base_spec = TimelineBarsInput {
+        categories: ["2026", "2027", "2028", "2029"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        values: vec![90.0, 55.0, 88.0, 85.0],
+        forecast_start: None,
+        actual_color: None,
+        forecast_color: None,
+        actual_label: None,
+        forecast_label: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        y_lim: Some((0.0, 100.0)),
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+    let out_base = render_timeline_bars(&base_spec, vp, &theme, &shaper).unwrap();
+    let old_lbl_aabb = measure_text_aabb(
+        find_text_prim(&out_base.scene.primitives, "55"),
+        &theme,
+        &shaper,
+    );
+    let pb = out_base.scene.plot_box;
+    let y_to_val = |y: f64| -> f64 {
+        100.0 * (f64::from(pb.bottom().unwrap().get()) - y) / f64::from(pb.height().get())
+    };
+    // Value passing straight through the old outside `"55"` label midpoint.
+    let outside_mid_val = y_to_val(0.5 * (old_lbl_aabb.top + old_lbl_aabb.bottom));
+    // Value passing straight through the relocated inside-crown `"55"` label (~55 -> 49).
+    let crown_ref_val = 49.0;
+
+    let combined_spec = TimelineBarsInput {
+        marks: vec![
+            ChartMark::Band(BandMark {
+                span: BandSpan::Value {
+                    start: 30.0,
+                    end: crown_ref_val,
+                },
+                label: None,
+                label_placement: None,
+                color: Some(band_color),
+                opacity: Some(0.12),
+                edge_style: Some(StrokeStyle::Dashed),
+            }),
+            ChartMark::LineOverlay(LineOverlayMark {
+                values: vec![
+                    Some(outside_mid_val),
+                    Some(outside_mid_val),
+                    Some(outside_mid_val),
+                    Some(outside_mid_val),
+                ],
+                axis: LineOverlayAxis::Primary,
+                label: None,
+                color: Some(rgb(14, 165, 233)),
+                line_style: Some(StrokeStyle::Solid),
+                marker: SeriesMarker::None,
+                show_values: false,
+            }),
+            ChartMark::ReferenceLine(ReferenceLineMark {
+                value: crown_ref_val,
+                label: None,
+                label_placement: None,
+                color: Some(ref_color),
+                line_style: Some(StrokeStyle::Dashed),
+            }),
+            ChartMark::Callout(CalloutMark {
+                category_index: 1,
+                value: 55.0,
+                text: "Crown reloc".to_owned(),
+                color: Some(accent),
+            }),
+        ],
+        ..base_spec.clone()
+    };
+    let out_comb = render_timeline_bars(&combined_spec, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_comb.diagnostics.is_empty(),
+        "combined lineOverlay + refLine + band + callout must be clean, got {:?}",
+        out_comb.diagnostics
+    );
+
+    // Zero orphaned `calloutFill` backdrop pills overlapping the vacated outside label position.
+    let orphaned_pills = out_comb
+        .scene
+        .primitives
+        .iter()
+        .filter(|p| {
+            matches!(
+                p,
+                ChartPrimitive::Rect {
+                    rect,
+                    fill: Some(f),
+                    stroke: None,
+                    ..
+                } if *f == theme.callout_fill && Aabb::from_rect(*rect).overlaps(old_lbl_aabb)
+            )
+        })
+        .count();
+    assert_eq!(
+        orphaned_pills, 0,
+        "relocating bar label into crown must leave zero orphaned calloutFill backdrop pills at old outside position"
+    );
+
+    // Both `referenceLine` and top `band` edge break around the relocated inside-crown `"55"` label
+    // (splitting into >= 2 segments across the relocated label's x-span).
+    let relocated_aabb = measure_text_aabb(
+        find_text_prim(&out_comb.scene.primitives, "55"),
+        &theme,
+        &shaper,
+    );
+    let comb_clipped =
+        clipped_children_for_plot(&out_comb.scene.primitives, out_comb.scene.plot_box);
+    let ref_segs: Vec<(f64, f64)> = comb_clipped
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Line { start, end, stroke } if stroke.color == ref_color => {
+                Some((f64::from(start.x.get()), f64::from(end.x.get())))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        ref_segs.len() >= 2,
+        "referenceLine passing through relocated inside-crown label must break into >= 2 segments, got {ref_segs:?}"
+    );
+    for &(x1, x2) in &ref_segs {
+        assert!(
+            x2 <= relocated_aabb.left || x1 >= relocated_aabb.right,
+            "referenceLine segment [{x1}, {x2}] must not cross relocated label [{}, {}]",
+            relocated_aabb.left,
+            relocated_aabb.right
+        );
+    }
+
+    let band_top_y = f64::from(
+        comb_clipped
+            .iter()
+            .find_map(|p| match p {
+                ChartPrimitive::Line { start, stroke, .. } if stroke.color == ref_color => {
+                    Some(start.y)
+                }
+                _ => None,
+            })
+            .unwrap()
+            .get(),
+    );
+    let band_top_segs: Vec<(f64, f64)> = comb_clipped
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Line { start, end, stroke }
+                if stroke.color == band_color
+                    && (f64::from(start.y.get()) - band_top_y).abs() < 0.1 =>
+            {
+                Some((f64::from(start.x.get()), f64::from(end.x.get())))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        band_top_segs.len() >= 2,
+        "band top edge passing through relocated inside-crown label must break into >= 2 segments, got {band_top_segs:?}"
+    );
+
+    // 2. A `lineOverlay` marker sitting right inside bar 1's crown blocks Stage 1 crown relocation,
+    // causing clean fallback to Stage 2 (dotless lifted stem above `"55"`).
+    let blocked_crown_spec = TimelineBarsInput {
+        marks: vec![
+            ChartMark::LineOverlay(LineOverlayMark {
+                values: vec![Some(80.0), Some(crown_ref_val), Some(80.0), Some(80.0)],
+                axis: LineOverlayAxis::Primary,
+                label: None,
+                color: Some(rgb(14, 165, 233)),
+                line_style: Some(StrokeStyle::Solid),
+                marker: SeriesMarker::Circle,
+                show_values: false,
+            }),
+            ChartMark::Callout(CalloutMark {
+                category_index: 1,
+                value: 55.0,
+                text: "Blocked crown".to_owned(),
+                color: Some(accent),
+            }),
+        ],
+        ..base_spec
+    };
+    let out_blocked = render_timeline_bars(&blocked_crown_spec, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_blocked.diagnostics.is_empty(),
+        "lineOverlay marker blocking crown must fall back cleanly to Stage 2, got {:?}",
+        out_blocked.diagnostics
+    );
+    assert!(
+        find_callout_dot(&out_blocked.scene.primitives, accent).is_none(),
+        "expected Stage 2 dotless lifted stem when lineOverlay marker blocks bar crown"
+    );
+}
+
+#[test]
+fn hardening_multi_callout_stage1_crown_protects_prior_callout_dot_and_leader() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(420.0), pt(220.0)).unwrap();
+    let red = rgb(220, 38, 38);
+    let amber = rgb(217, 119, 6);
+
+    // Callout 0 sits inside Bar 1's crown (`value = 49` on bar height `55`); Callout 1 sits at
+    // Bar 1's top (`value = 55`). Callout 1 must NOT relocate `"55"` onto Callout 0's anchor dot
+    // or leader line—it must reject Stage 1 and fall back cleanly to Stage 2 (dotless lifted stem).
+    let spec = TimelineBarsInput {
+        categories: ["2026", "2027", "2028", "2029"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        values: vec![20.0, 55.0, 20.0, 20.0],
+        forecast_start: None,
+        actual_color: None,
+        forecast_color: None,
+        actual_label: None,
+        forecast_label: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        y_lim: Some((0.0, 100.0)),
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![
+            ChartMark::Callout(CalloutMark {
+                category_index: 1,
+                value: 49.0,
+                text: "Target".to_owned(),
+                color: Some(red),
+            }),
+            ChartMark::Callout(CalloutMark {
+                category_index: 1,
+                value: 55.0,
+                text: "Peak".to_owned(),
+                color: Some(amber),
+            }),
+        ],
+    };
+
+    let out = render_timeline_bars(&spec, vp, &theme, &shaper).unwrap();
+    assert!(
+        out.diagnostics.is_empty(),
+        "multi-callout chart must resolve cleanly with 0 diagnostics, got {:?}",
+        out.diagnostics
+    );
+
+    // Verify Callout 0's anchor dot and leader have ZERO intersection with every bar label
+    // (especially `"55"`), AND Callout 1's leader/dot clear every bar label.
+    assert_leader_and_dot_clear_labels(
+        &out.scene.primitives,
+        red,
+        &["20", "55"],
+        false,
+        &theme,
+        &shaper,
+    );
+    assert_leader_and_dot_clear_labels(
+        &out.scene.primitives,
+        amber,
+        &["20", "55"],
+        false,
+        &theme,
+        &shaper,
+    );
+    assert!(
+        find_callout_dot(&out.scene.primitives, amber).is_none(),
+        "Callout 1 must reject crown blocked by Callout 0's dot/leader and fall back to Stage 2"
+    );
+}
+
+#[test]
+fn hardening_football_field_dual_out_two_callouts_enforce_bar_label_gap() {
+    use crate::charts::{
+        ChartTextAnchor, FootballFieldInput, FootballFieldRangeInput, render_football_field,
+    };
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(440.0), pt(220.0)).unwrap();
+    let red = rgb(220, 38, 38);
+    let amber = rgb(217, 119, 6);
+
+    // Midpoint-less range `[40, 47.5]` where both `"40"` and `"48"` initially place `Out`.
+    // Bar width fits one inside label cleanly, but placing BOTH inside would leave < 3.5pt gap.
+    // Callout 0 moves `"40"` inside; Callout 1 must reject Stage 1 and lift via Stage 2.
+    let spec = FootballFieldInput {
+        ranges: vec![
+            FootballFieldRangeInput {
+                label: "P1".to_owned(),
+                low: 10.0,
+                high: 92.0,
+                midpoint: None,
+                color: None,
+            },
+            FootballFieldRangeInput {
+                label: "P2".to_owned(),
+                low: 10.0,
+                high: 92.0,
+                midpoint: None,
+                color: None,
+            },
+            FootballFieldRangeInput {
+                label: "P3".to_owned(),
+                low: 10.0,
+                high: 92.0,
+                midpoint: None,
+                color: None,
+            },
+            FootballFieldRangeInput {
+                label: "Target".to_owned(),
+                low: 40.0,
+                high: 47.5,
+                midpoint: None,
+                color: None,
+            },
+            FootballFieldRangeInput {
+                label: "P4".to_owned(),
+                low: 10.0,
+                high: 92.0,
+                midpoint: None,
+                color: None,
+            },
+            FootballFieldRangeInput {
+                label: "P5".to_owned(),
+                low: 10.0,
+                high: 92.0,
+                midpoint: None,
+                color: None,
+            },
+            FootballFieldRangeInput {
+                label: "P6".to_owned(),
+                low: 10.0,
+                high: 92.0,
+                midpoint: None,
+                color: None,
+            },
+        ],
+        bar_color: None,
+        midpoint_color: None,
+        range_label: None,
+        midpoint_label: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        x_lim: Some((0.0, 100.0)),
+        domain_mode: None,
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![
+            ChartMark::Callout(CalloutMark {
+                category_index: 3,
+                value: 40.0,
+                text: "Low end".to_owned(),
+                color: Some(red),
+            }),
+            ChartMark::Callout(CalloutMark {
+                category_index: 3,
+                value: 47.5,
+                text: "High end".to_owned(),
+                color: Some(amber),
+            }),
+        ],
+    };
+
+    let out = render_football_field(&spec, vp, &theme, &shaper).unwrap();
+    assert!(
+        out.diagnostics.is_empty(),
+        "dual-Out footballField two-callout chart must resolve cleanly, got {:?}",
+        out.diagnostics
+    );
+    let lbl_40 = find_text_prim(&out.scene.primitives, "40");
+    let lbl_48 = find_text_prim(&out.scene.primitives, "48");
+    let aabb_40 = measure_text_aabb(lbl_40, &theme, &shaper);
+    let aabb_48 = measure_text_aabb(lbl_48, &theme, &shaper);
+    assert!(
+        aabb_48.left >= aabb_40.right + 3.5 - 1e-3,
+        "dual-Out footballField labels must preserve >= bar_label_gap_pt (3.5pt) separation: 40={aabb_40:?}, 48={aabb_48:?}"
+    );
+    // `"40"` relocated inside (`Start`), while `"48"` stayed outside (`Start`) with dotless Stage 2.
+    assert_eq!(lbl_40.anchor, ChartTextAnchor::Start);
+    assert_eq!(lbl_40.color, theme.marker_halo_color);
+    assert_eq!(lbl_48.anchor, ChartTextAnchor::Start);
+    assert_eq!(lbl_48.color, theme.label_color);
+    assert!(find_callout_dot(&out.scene.primitives, amber).is_none());
+}
+
+#[test]
+fn hardening_deferred_growth_arrow_bracket_breaks_around_callout_relocated_crown() {
+    use crate::charts::{
+        BarSeriesInput, GrowthArrowMark, PathCommand, StackedTimelineBarsInput,
+        render_stacked_timeline_bars,
+    };
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(420.0), pt(220.0)).unwrap();
+    let teal = rgb(15, 118, 110);
+    let amber = rgb(217, 119, 6);
+
+    // `stackedTimelineBars`: `growthArrow` tracks base-series growth from `(cat 1, 25)` to
+    // `(cat 2, 35)` so its left vertical stem rises straight through Bar 1's upper crown (`25..65`),
+    // while a `callout` on Bar 1's net total (`65`) relocates `"65"` into Bar 1's upper crown.
+    // Deferring `growthArrow` bracket gap-breaking to Step 9 ensures the stem breaks around the
+    // relocated inside-crown `"65"` label (with zero orphaned gap at the vacated outside spot)
+    // while keeping `growthArrow` primitives strictly before `callout` primitives in z-order.
+    let spec = StackedTimelineBarsInput {
+        categories: ["2026", "2027", "2028", "2029"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        series: vec![
+            BarSeriesInput {
+                name: "Base".to_owned(),
+                values: vec![20.0, 25.0, 35.0, 30.0],
+                color: Some(rgb(30, 58, 138)),
+            },
+            BarSeriesInput {
+                name: "Add".to_owned(),
+                values: vec![60.0, 40.0, 50.0, 55.0],
+                color: Some(rgb(15, 23, 42)),
+            },
+        ],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        y_lim: Some((0.0, 100.0)),
+        show_totals: true,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![
+            ChartMark::GrowthArrow(GrowthArrowMark {
+                start_index: 1,
+                end_index: 2,
+                start_series_index: None,
+                end_series_index: None,
+                start_value: 25.0,
+                end_value: 35.0,
+                label: "+40%".to_owned(),
+                color: Some(teal),
+            }),
+            ChartMark::Callout(CalloutMark {
+                category_index: 1,
+                value: 65.0,
+                text: "Mix peak".to_owned(),
+                color: Some(amber),
+            }),
+        ],
+    };
+    let out = render_stacked_timeline_bars(&spec, vp, &theme, &shaper).unwrap();
+    assert!(
+        out.diagnostics.is_empty(),
+        "stacked growthArrow + callout chart must resolve cleanly, got {:?}",
+        out.diagnostics
+    );
+
+    let lbl_65 = find_text_prim(&out.scene.primitives, "65");
+    assert_eq!(
+        lbl_65.color, theme.marker_halo_color,
+        "sanity: `65` must relocate inside Bar 1 upper segment crown"
+    );
+    let aabb_65 = measure_text_aabb(lbl_65, &theme, &shaper);
+
+    // Every emitted `growthArrow` bracket stroke segment must break around the relocated `"65"`
+    // box, AND `growthArrow` primitives must strictly precede `callout` primitives in z-order.
+    let mut last_growth_idx = 0_usize;
+    let mut first_callout_idx = usize::MAX;
+    let mut saw_vertical_stem_x = false;
+    for (idx, prim) in out.scene.primitives.iter().enumerate() {
+        match prim {
+            ChartPrimitive::Path {
+                commands,
+                stroke: Some(s),
+                ..
+            } if s.color == teal => {
+                last_growth_idx = last_growth_idx.max(idx);
+                let mut cur: Option<crate::geometry::Point> = None;
+                for cmd in commands {
+                    match *cmd {
+                        PathCommand::MoveTo(p) => cur = Some(p),
+                        PathCommand::LineTo(p) => {
+                            if let Some(prev) = cur {
+                                let seg = Segment2D {
+                                    x1: f64::from(prev.x.get()),
+                                    y1: f64::from(prev.y.get()),
+                                    x2: f64::from(p.x.get()),
+                                    y2: f64::from(p.y.get()),
+                                };
+                                if (seg.x1 - seg.x2).abs() < 0.05
+                                    && seg.x1 >= aabb_65.left
+                                    && seg.x1 <= aabb_65.right
+                                {
+                                    saw_vertical_stem_x = true;
+                                }
+                                assert!(
+                                    !segment_intersects_aabb(seg, aabb_65),
+                                    "deferred growthArrow bracket segment {seg:?} must break around relocated crown label `65` ({aabb_65:?})"
+                                );
+                            }
+                            cur = Some(p);
+                        }
+                        PathCommand::QuadTo { to, .. } | PathCommand::CubicTo { to, .. } => {
+                            cur = Some(to);
+                        }
+                        PathCommand::Close => {}
+                    }
+                }
+            }
+            ChartPrimitive::Line { stroke, .. } if stroke.color == amber => {
+                first_callout_idx = first_callout_idx.min(idx);
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        saw_vertical_stem_x,
+        "sanity: growthArrow left stem must pass through Bar 1's horizontal span"
+    );
+    assert!(
+        last_growth_idx < first_callout_idx,
+        "deferred growthArrow primitives ({last_growth_idx}) must strictly precede callout primitives ({first_callout_idx}) in z-order"
+    );
+}
+
+#[test]
+fn hardening_line_overlay_crown_relocation_clears_same_bar_callout_dot() {
+    use crate::charts::{ChartTextBaseline, LineOverlayAxis, LineOverlayMark};
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let amber = rgb(217, 119, 6);
+    let sky = rgb(14, 165, 233);
+
+    // When a `lineOverlay` marker overlaps Bar 1's outside value label `"55"`, Step 3 relocates
+    // `"55"` into Bar 1's crown using unified `bar_label_gap_pt` (`3.5pt` regular / `2.5pt`
+    // compact), clearing a same-bar `callout` anchor dot (`2.875pt` / `2.375pt`) by construction.
+    for (w, h, expect_compact, overlay_val, expected_gap) in [
+        (420.0, 220.0, false, 60.0, 3.5),
+        (290.0, 160.0, true, 62.0, 2.5),
+    ] {
+        let vp = ChartViewport::new(pt(w), pt(h)).unwrap();
+        let resolved_vp = theme.resolve_viewport(vp).unwrap();
+        assert_eq!(resolved_vp.is_compact, expect_compact);
+
+        let overlay_mark = ChartMark::LineOverlay(LineOverlayMark {
+            values: vec![Some(40.0), Some(overlay_val), Some(40.0), Some(40.0)],
+            axis: LineOverlayAxis::Primary,
+            label: None,
+            color: Some(sky),
+            line_style: Some(StrokeStyle::Solid),
+            marker: SeriesMarker::Circle,
+            show_values: false,
+        });
+
+        let overlay_only = TimelineBarsInput {
+            categories: ["2026", "2027", "2028", "2029"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            values: vec![90.0, 55.0, 88.0, 85.0],
+            forecast_start: None,
+            actual_color: None,
+            forecast_color: None,
+            actual_label: None,
+            forecast_label: None,
+            axis_label: None,
+            value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+            y_lim: Some((0.0, 100.0)),
+            show_values: true,
+            legend_loc: Some(ChartLegendLoc::None),
+            legend_ncol: None,
+            marks: vec![overlay_mark.clone()],
+        };
+        let out_overlay = render_timeline_bars(&overlay_only, vp, &theme, &shaper).unwrap();
+        assert!(
+            out_overlay.diagnostics.is_empty(),
+            "sanity ({w}x{h}): overlay-only must relocate cleanly, got {:?}",
+            out_overlay.diagnostics
+        );
+        let ov_lbl = find_text_prim(&out_overlay.scene.primitives, "55");
+        assert_eq!(
+            ov_lbl.baseline,
+            ChartTextBaseline::Hanging,
+            "sanity ({w}x{h}): lineOverlay marker must relocate `55` into Bar 1 crown"
+        );
+
+        let combined = TimelineBarsInput {
+            marks: vec![
+                overlay_mark,
+                ChartMark::Callout(CalloutMark {
+                    category_index: 1,
+                    value: 55.0,
+                    text: "Peak margin".to_owned(),
+                    color: Some(amber),
+                }),
+            ],
+            ..overlay_only
+        };
+        let out = render_timeline_bars(&combined, vp, &theme, &shaper).unwrap();
+        assert!(
+            out.diagnostics.is_empty(),
+            "viewport {w}x{h}: lineOverlay crown relocation + same-bar callout must resolve with 0 diagnostics, got {:?}",
+            out.diagnostics
+        );
+
+        let clipped = clipped_children_for_plot(&out.scene.primitives, out.scene.plot_box);
+        let bars: Vec<Aabb> = clipped
+            .iter()
+            .filter_map(|p| match p {
+                ChartPrimitive::Rect { rect, .. } => Some(Aabb::from_rect(*rect)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bars.len(), 4);
+        let bar_1 = bars[1];
+
+        let dot = find_callout_dot(&out.scene.primitives, amber)
+            .expect("expected anchored callout dot on Bar 1 top");
+        assert!((f64::from(dot.y.get()) - bar_1.top).abs() < 0.05);
+
+        let lbl_55 = find_text_prim(&out.scene.primitives, "55");
+        let aabb_55 = measure_text_aabb(lbl_55, &theme, &shaper);
+        assert_eq!(lbl_55.baseline, ChartTextBaseline::Hanging);
+        assert_eq!(lbl_55.color, theme.marker_halo_color);
+        assert!(
+            aabb_55.top >= bar_1.top + expected_gap - 1e-3,
+            "viewport {w}x{h}: relocated `55` must clear bar top {} by >= {expected_gap}pt, got {aabb_55:?}",
+            bar_1.top
+        );
+        assert_leader_and_dot_clear_labels(
+            &out.scene.primitives,
+            amber,
+            &["90", "55", "88", "85"],
+            expect_compact,
+            &theme,
+            &shaper,
+        );
+    }
+}
+
+#[test]
+fn hardening_mid_bar_callout_near_top_does_not_detach_via_stage2() {
+    use crate::diagnostic::{DiagnosticCode, Severity};
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(420.0), pt(220.0)).unwrap();
+    let accent = rgb(220, 38, 38);
+
+    // Mid-bar callout at `value = 99.2` on a `100.0` bar (`~1.2pt` below `bar.top`, outside
+    // `HOST_ENDPOINT_TOL_PT = 0.5pt`): its haloed dot touches the outside `"100"` label's descender
+    // box, and relocating `"100"` into the crown (`bar.top + 3.5pt`) still intersects the dot.
+    // Stage 2 must NOT silently detach a mid-bar anchor upward above `"100"` — it must keep the
+    // dot and leader origin at `value = 99.2` and report `CHART_LABEL_COLLISION`.
+    let mid_bar_spec = TimelineBarsInput {
+        categories: ["A", "B", "C", "D"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        values: vec![90.0, 100.0, 90.0, 90.0],
+        forecast_start: None,
+        actual_color: None,
+        forecast_color: None,
+        actual_label: None,
+        forecast_label: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        y_lim: Some((0.0, 120.0)),
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![ChartMark::Callout(CalloutMark {
+            category_index: 1,
+            value: 99.2,
+            text: "Mid".to_owned(),
+            color: Some(accent),
+        })],
+    };
+    let out_mid = render_timeline_bars(&mid_bar_spec, vp, &theme, &shaper).unwrap();
+    let dot = find_callout_dot(&out_mid.scene.primitives, accent)
+        .expect("mid-bar callout must keep its anchor dot instead of detaching via Stage 2");
+    let (leader_start, _) = find_callout_leader(&out_mid.scene.primitives, accent);
+    assert_eq!(
+        leader_start, dot,
+        "mid-bar callout leader must start at its true anchor dot rather than a lifted stem"
+    );
+    let clipped = clipped_children_for_plot(&out_mid.scene.primitives, out_mid.scene.plot_box);
+    let bar_b = clipped
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Rect { rect, .. } => Some(Aabb::from_rect(*rect)),
+            _ => None,
+        })
+        .nth(1)
+        .expect("expected bar B rect");
+    assert!(
+        f64::from(dot.y.get()) > bar_b.top + 0.5,
+        "expected mid-bar anchor dot strictly below bar top {} + 0.5pt, got {:?}",
+        bar_b.top,
+        dot
+    );
+    assert!(
+        out_mid.diagnostics.iter().any(|d| {
+            d.code == DiagnosticCode::ChartLabelCollision
+                && d.severity == Severity::Error
+                && d.message
+                    .contains("1 callout with leader or anchor overlapping labels")
+        }),
+        "expected honest CHART_LABEL_COLLISION on colliding mid-bar callout, got {:?}",
+        out_mid.diagnostics
+    );
+
+    // Control 1: true bar-endpoint callout (`value = 100.0`) on the exact same chart still resolves
+    // cleanly via Stage 1 crown relocation with 0 diagnostics.
+    let endpoint_spec = TimelineBarsInput {
+        marks: vec![ChartMark::Callout(CalloutMark {
+            category_index: 1,
+            value: 100.0,
+            text: "Top".to_owned(),
+            color: Some(accent),
+        })],
+        ..mid_bar_spec.clone()
+    };
+    let out_top = render_timeline_bars(&endpoint_spec, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_top.diagnostics.is_empty(),
+        "endpoint callout must still resolve cleanly, got {:?}",
+        out_top.diagnostics
+    );
+    assert!(find_callout_dot(&out_top.scene.primitives, accent).is_some());
+
+    // Control 2: true short-bar endpoint callout (`value = 2.0` on a `2.0` bar) still resolves
+    // cleanly via Stage 2 dotless lifted stem with 0 diagnostics.
+    let short_endpoint_spec = TimelineBarsInput {
+        values: vec![90.0, 2.0, 90.0, 90.0],
+        marks: vec![ChartMark::Callout(CalloutMark {
+            category_index: 1,
+            value: 2.0,
+            text: "Trough".to_owned(),
+            color: Some(accent),
+        })],
+        ..mid_bar_spec
+    };
+    let out_short = render_timeline_bars(&short_endpoint_spec, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_short.diagnostics.is_empty(),
+        "short-bar endpoint callout must still resolve cleanly via Stage 2, got {:?}",
+        out_short.diagnostics
+    );
+    assert!(find_callout_dot(&out_short.scene.primitives, accent).is_none());
 }

@@ -14,9 +14,10 @@ use crate::charts::cartesian::{
     LegendSwatch, ValueDomainMode, render_cartesian_frame_with_premeasured,
 };
 use crate::charts::marks::{
-    Aabb, AxisLimitKind, ChartMark, PresetLegendDefault, PrimaryOverlayContext, Segment2D,
-    SeriesObstacles, VerticalBarLabelHost, collect_mark_domain_values, extract_secondary_axis_spec,
-    finalize_overlay_marks_and_collisions, resolve_chart_legend, validate_marks,
+    Aabb, AxisLimitKind, BarLabelHost, BarLabelPlacement, ChartMark, PresetLegendDefault,
+    PrimaryOverlayContext, Segment2D, SeriesObstacles, collect_mark_domain_values,
+    extract_secondary_axis_spec, finalize_overlay_marks_and_collisions, resolve_chart_legend,
+    validate_marks,
 };
 use crate::charts::scales::{
     normalize_f64_zero, validate_chart_text, validate_optional_chart_text,
@@ -396,7 +397,7 @@ pub fn render_variance_bridge(
             let bar_w_f64 = f64::from(bar_w.get());
 
             let mut label_boxes: Vec<Rect> = Vec::new();
-            let mut label_hosts: Vec<VerticalBarLabelHost> = Vec::new();
+            let mut label_hosts: Vec<Option<BarLabelHost>> = Vec::new();
             let mut series_obstacles = SeriesObstacles::default();
             let mut bar_lefts: Vec<Pt> = Vec::with_capacity(accumulated.steps.len());
             let mut drawn_bars: Vec<Option<(Aabb, Rgba)>> =
@@ -650,14 +651,16 @@ pub fn render_variance_bridge(
                 }
 
                 for entry in prepared_labels {
-                    label_hosts.push(VerticalBarLabelHost {
+                    label_hosts.push(Some(BarLabelHost {
                         bar_rect: entry.bar_rect,
                         bar_color: entry.bar_color,
-                        placement: entry.placement,
+                        placement: BarLabelPlacement::Vertical {
+                            placement: entry.placement,
+                            x: entry.x,
+                        },
                         metrics: entry.metrics,
-                        x: entry.x,
                         color: entry.color,
-                    });
+                    }));
                     emit_vertical_bar_label(
                         ctx,
                         VerticalBarLabel {
@@ -688,7 +691,7 @@ pub fn render_variance_bridge(
                 &mut label_boxes,
                 &series_obstacles,
                 PrimaryOverlayContext {
-                    vertical_bar_hosts: spec.show_values.then_some(label_hosts.as_slice()),
+                    bar_label_hosts: spec.show_values.then_some(label_hosts.as_slice()),
                     ..PrimaryOverlayContext::default()
                 },
             )

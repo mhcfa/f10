@@ -15,6 +15,8 @@ import {
   builtDocument,
   compile,
   document,
+  formatNumber,
+  formatSignedDelta,
   fr,
   hasBundledFonts,
   hasSvgSupport,
@@ -24,6 +26,8 @@ import {
   isF10Error,
   isInitialized,
   page,
+  stack,
+  strong,
   table,
   tableCell,
   tableColumn,
@@ -32,13 +36,18 @@ import {
   theme,
 } from "../src/index.js";
 import type { DocumentSpec, ErrorCode, WasmResponseLike } from "../src/index.js";
-import { decodeDiagnosticList } from "../src/runtime.js";
+import { decodeDiagnosticList, decodeFontFaceInfoList } from "../src/runtime.js";
+import {
+  DEFAULT_SYNTHETIC_VARIABLE_FAMILY,
+  buildSyntheticStaticFont,
+  buildSyntheticVariableFont,
+} from "./helpers/synthetic-variable-font.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const WASM_PATH = resolve(REPO_ROOT, "dist/wasm/f10_wasm_bg.wasm");
-const INSTRUMENT_SANS_REGULAR_PATH = resolve(
+const INSTRUMENT_SANS_VARIABLE_PATH = resolve(
   REPO_ROOT,
-  "crates/f10-fonts/fonts/InstrumentSans-Regular.ttf",
+  "crates/f10-fonts/fonts/InstrumentSans-Variable.ttf",
 );
 
 const VALID_PNG_1X1 = new Uint8Array([
@@ -70,7 +79,7 @@ function baseTheme() {
     },
     fonts: {
       sans: ["Instrument Sans"],
-      mono: ["IBM Plex Mono"],
+      mono: ["JetBrains Mono"],
     },
     textStyles: {
       body: {
@@ -169,6 +178,8 @@ describe("Scenario 1: uninitialized guard, idempotent init, and capability probe
     const calls: readonly (() => unknown)[] = [
       () => hasBundledFonts(),
       () => hasSvgSupport(),
+      () => formatNumber(42),
+      () => formatSignedDelta(42),
       () => new FontSet(),
       () => FontSet.withBundledLatin(),
       () => new ImageAssets(),
@@ -176,7 +187,8 @@ describe("Scenario 1: uninitialized guard, idempotent init, and capability probe
     ];
 
     for (const call of calls) {
-      expect(call).toThrow(/not initialized/i);
+      const err = expectF10Error(call, "NOT_INITIALIZED");
+      expect(err.message).toMatch(/not initialized/i);
     }
 
     const failedResponse: WasmResponseLike = {
@@ -186,7 +198,40 @@ describe("Scenario 1: uninitialized guard, idempotent init, and capability probe
       url: "https://example.invalid/f10_wasm_bg.wasm",
       arrayBuffer: () => Promise.resolve(new ArrayBuffer(0)),
     };
-    await expect(init(failedResponse)).rejects.toThrow(/404/);
+    let failedRespErr: unknown;
+    try {
+      await init(failedResponse);
+    } catch (err: unknown) {
+      failedRespErr = err;
+    }
+    expect(isF10Error(failedRespErr)).toBe(true);
+    if (isF10Error(failedRespErr)) {
+      expect(failedRespErr.code).toBe("INIT_FAILED");
+      expect(failedRespErr.message).toContain("404");
+      expect(Object.hasOwn(failedRespErr, "astPath")).toBe(false);
+    }
+    expect(isInitialized()).toBe(false);
+
+    // Corrupt WASM bytes throw/reject F10Error("INIT_FAILED") with cause and stay uninitialized.
+    const corruptBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0xff, 0xff]);
+    const syncCorruptErr = expectF10Error(() => initSync(corruptBytes), "INIT_FAILED", undefined, {
+      expectCause: true,
+    });
+    expect(syncCorruptErr.cause).toBeDefined();
+    expect(isInitialized()).toBe(false);
+
+    let asyncCorruptErr: unknown;
+    try {
+      await init(corruptBytes);
+    } catch (err: unknown) {
+      asyncCorruptErr = err;
+    }
+    expect(isF10Error(asyncCorruptErr)).toBe(true);
+    if (isF10Error(asyncCorruptErr)) {
+      expect(asyncCorruptErr.code).toBe("INIT_FAILED");
+      expect(asyncCorruptErr.cause).toBeInstanceOf(Error);
+      expect(Object.hasOwn(asyncCorruptErr, "astPath")).toBe(false);
+    }
     expect(isInitialized()).toBe(false);
   });
 
@@ -265,7 +310,32 @@ describe("Scenario 1: uninitialized guard, idempotent init, and capability probe
     });
 
     const pendingInit = freshMod.init(delayedResponse);
-    expect(() => freshMod.initSync(wasmBytes)).toThrow(/in progress/i);
+    const freshErrors = await import("../src/errors.js");
+    const spec = makeSimpleSpec();
+    const concurrentCalls: readonly (() => unknown)[] = [
+      () => freshMod.initSync(wasmBytes),
+      () => freshMod.hasBundledFonts(),
+      () => freshMod.hasSvgSupport(),
+      () => freshMod.formatNumber(12),
+      () => freshMod.formatSignedDelta(12),
+      () => new freshMod.FontSet(),
+      () => freshMod.FontSet.withBundledLatin(),
+      () => new freshMod.ImageAssets(),
+      () => freshMod.compile(spec),
+    ];
+    for (const call of concurrentCalls) {
+      let caught: unknown;
+      try {
+        call();
+      } catch (err: unknown) {
+        caught = err;
+      }
+      expect(freshErrors.isF10Error(caught)).toBe(true);
+      if (freshErrors.isF10Error(caught)) {
+        expect(caught.code).toBe("INIT_IN_PROGRESS");
+        expect(Object.hasOwn(caught, "astPath")).toBe(false);
+      }
+    }
     expect(freshMod.isInitialized()).toBe(false);
 
     // Concurrent init() shares the in-flight promise.
@@ -277,8 +347,8 @@ describe("Scenario 1: uninitialized guard, idempotent init, and capability probe
 
     expect(freshMod.isInitialized()).toBe(true);
     using fonts = freshMod.FontSet.withBundledLatin();
-    expect(fonts.blobCount()).toBe(12);
-    expect(fonts.familyNames()).toEqual(["Instrument Sans", "IBM Plex Mono", "Newsreader 16pt"]);
+    expect(fonts.blobCount()).toBe(6);
+    expect(fonts.familyNames()).toEqual(["Instrument Sans", "JetBrains Mono", "Newsreader"]);
     vi.resetModules();
   });
 
@@ -295,7 +365,42 @@ describe("Scenario 1: uninitialized guard, idempotent init, and capability probe
       url: "https://example.invalid/f10_wasm_bg.wasm",
       arrayBuffer: () => Promise.resolve(new ArrayBuffer(0)),
     };
-    await expect(freshMod.init(failedResponse)).rejects.toThrow(/500/);
+    const freshErrors = await import("../src/errors.js");
+    let rejected: unknown;
+    try {
+      await freshMod.init(failedResponse);
+    } catch (err: unknown) {
+      rejected = err;
+    }
+    expect(freshErrors.isF10Error(rejected)).toBe(true);
+    if (freshErrors.isF10Error(rejected)) {
+      expect(rejected.code).toBe("INIT_FAILED");
+      expect(rejected.message).toContain("500");
+      expect(Object.hasOwn(rejected, "astPath")).toBe(false);
+    }
+    expect(freshMod.isInitialized()).toBe(false);
+
+    // Rejecting arrayBuffer() wraps underlying error as cause on F10Error("INIT_FAILED").
+    const rootCause = new Error("socket closed");
+    const rejectingResponse: WasmResponseLike = {
+      ok: true,
+      status: 200,
+      statusText: "OK",
+      url: "https://example.invalid/f10_wasm_bg.wasm",
+      arrayBuffer: () => Promise.reject(rootCause),
+    };
+    let readRejected: unknown;
+    try {
+      await freshMod.init(rejectingResponse);
+    } catch (err: unknown) {
+      readRejected = err;
+    }
+    expect(freshErrors.isF10Error(readRejected)).toBe(true);
+    if (freshErrors.isF10Error(readRejected)) {
+      expect(readRejected.code).toBe("INIT_FAILED");
+      expect(readRejected.cause).toBe(rootCause);
+      expect(Object.hasOwn(readRejected, "astPath")).toBe(false);
+    }
     expect(freshMod.isInitialized()).toBe(false);
 
     freshMod.initSync(wasmBytes);
@@ -307,7 +412,7 @@ describe("Scenario 1: uninitialized guard, idempotent init, and capability probe
 
 describe("Scenario 2: reusable handles and deterministic disposal", () => {
   it("supports reusable FontSet/ImageAssets, idempotent dispose(), using blocks, and post-dispose guards", () => {
-    const ttfBytes = new Uint8Array(readFileSync(INSTRUMENT_SANS_REGULAR_PATH));
+    const ttfBytes = new Uint8Array(readFileSync(INSTRUMENT_SANS_VARIABLE_PATH));
 
     const emptyFonts = new FontSet();
     expect(emptyFonts.disposed).toBe(false);
@@ -326,17 +431,94 @@ describe("Scenario 2: reusable handles and deterministic disposal", () => {
     emptyFonts.dispose();
     expect(emptyFonts.disposed).toBe(true);
     emptyFonts.dispose(); // idempotent no-op
-    expect(() => emptyFonts.blobCount()).toThrow(/disposed/i);
-    expect(() => emptyFonts.register(ttfBytes)).toThrow(/disposed/i);
+    expectF10Error(() => emptyFonts.blobCount(), "HANDLE_DISPOSED");
+    expectF10Error(() => emptyFonts.faceCount(), "HANDLE_DISPOSED");
+    expectF10Error(() => emptyFonts.hasFamily("Instrument Sans"), "HANDLE_DISPOSED");
+    expectF10Error(() => emptyFonts.familyNames(), "HANDLE_DISPOSED");
+    expectF10Error(() => emptyFonts.faces(), "HANDLE_DISPOSED");
+    expectF10Error(() => emptyFonts.register(ttfBytes), "HANDLE_DISPOSED");
 
     const fonts = FontSet.withBundledLatin();
-    expect(fonts.blobCount()).toBe(12);
-    expect(fonts.faceCount()).toBe(12);
+    expect(fonts.blobCount()).toBe(6);
+    expect(fonts.faceCount()).toBe(6);
     expect(fonts.hasFamily("Instrument Sans")).toBe(true);
-    expect(fonts.hasFamily("IBM Plex Mono")).toBe(true);
-    expect(fonts.hasFamily("Newsreader 16pt")).toBe(true);
-    expect(fonts.familyNames()).toEqual(["Instrument Sans", "IBM Plex Mono", "Newsreader 16pt"]);
-    expect(fonts.faces()).toHaveLength(12);
+    expect(fonts.hasFamily("JetBrains Mono")).toBe(true);
+    expect(fonts.hasFamily("Newsreader")).toBe(true);
+    expect(fonts.familyNames()).toEqual(["Instrument Sans", "JetBrains Mono", "Newsreader"]);
+    const bundledFaces = fonts.faces();
+    expect(bundledFaces).toHaveLength(6);
+    const instrumentAxes = [
+      { tag: "wdth", min: 75, default: 100, max: 100 },
+      { tag: "wght", min: 400, default: 400, max: 700 },
+    ];
+    const monoAxes = [{ tag: "wght", min: 100, default: 400, max: 800 }];
+    const serifAxes = [
+      { tag: "wght", min: 200, default: 400, max: 800 },
+      { tag: "opsz", min: 6, default: 18, max: 72 },
+    ];
+    expect(bundledFaces).toEqual([
+      {
+        id: 0,
+        blobId: 0,
+        faceIndex: 0,
+        family: "Instrument Sans",
+        weight: 400,
+        slant: "normal",
+        axes: instrumentAxes,
+      },
+      {
+        id: 1,
+        blobId: 1,
+        faceIndex: 0,
+        family: "Instrument Sans",
+        weight: 400,
+        slant: "italic",
+        axes: instrumentAxes,
+      },
+      {
+        id: 2,
+        blobId: 2,
+        faceIndex: 0,
+        family: "JetBrains Mono",
+        weight: 400,
+        slant: "normal",
+        axes: monoAxes,
+      },
+      {
+        id: 3,
+        blobId: 3,
+        faceIndex: 0,
+        family: "JetBrains Mono",
+        weight: 400,
+        slant: "italic",
+        axes: monoAxes,
+      },
+      {
+        id: 4,
+        blobId: 4,
+        faceIndex: 0,
+        family: "Newsreader",
+        weight: 400,
+        slant: "normal",
+        axes: serifAxes,
+      },
+      {
+        id: 5,
+        blobId: 5,
+        faceIndex: 0,
+        family: "Newsreader",
+        weight: 400,
+        slant: "italic",
+        axes: serifAxes,
+      },
+    ]);
+    for (const face of bundledFaces) {
+      expect(Object.isFrozen(face)).toBe(true);
+      expect(Object.isFrozen(face.axes)).toBe(true);
+      for (const axis of face.axes ?? []) {
+        expect(Object.isFrozen(axis)).toBe(true);
+      }
+    }
 
     const images = new ImageAssets();
     expect(images.len()).toBe(0);
@@ -368,9 +550,13 @@ describe("Scenario 2: reusable handles and deterministic disposal", () => {
     images.dispose();
     expect(fonts.disposed).toBe(true);
     expect(images.disposed).toBe(true);
-    expect(() => images.len()).toThrow(/disposed/i);
-    expect(() => compile(makeSimpleSpec(), { fonts })).toThrow(/disposed/i);
-    expect(() => compile(makeSimpleSpec(), { images })).toThrow(/disposed/i);
+    expectF10Error(() => images.insert("after", VALID_PNG_1X1), "HANDLE_DISPOSED");
+    expectF10Error(() => images.len(), "HANDLE_DISPOSED");
+    expectF10Error(() => images.isEmpty(), "HANDLE_DISPOSED");
+    expectF10Error(() => images.containsKey("hero"), "HANDLE_DISPOSED");
+    expectF10Error(() => images.keys(), "HANDLE_DISPOSED");
+    expectF10Error(() => compile(makeSimpleSpec(), { fonts }), "HANDLE_DISPOSED");
+    expectF10Error(() => compile(makeSimpleSpec(), { images }), "HANDLE_DISPOSED");
 
     const pdf1 = doc1.emitPdf();
     const pdf2 = doc2.emitPdf();
@@ -381,12 +567,12 @@ describe("Scenario 2: reusable handles and deterministic disposal", () => {
     doc1.dispose();
     doc2.dispose();
     expect(doc1.disposed).toBe(true);
-    expect(() => doc1.diagnostics()).toThrow(/disposed/i);
-    expect(() => doc1.hasErrors()).toThrow(/disposed/i);
-    expect(() => doc1.summary()).toThrow(/disposed/i);
-    expect(() => doc1.toMarkdown()).toThrow(/disposed/i);
-    expect(() => doc1.emitPdf()).toThrow(/disposed/i);
-    expect(() => doc1.emitDebugPdf()).toThrow(/disposed/i);
+    expectF10Error(() => doc1.diagnostics(), "HANDLE_DISPOSED");
+    expectF10Error(() => doc1.hasErrors(), "HANDLE_DISPOSED");
+    expectF10Error(() => doc1.summary(), "HANDLE_DISPOSED");
+    expectF10Error(() => doc1.toMarkdown(), "HANDLE_DISPOSED");
+    expectF10Error(() => doc1.emitPdf(), "HANDLE_DISPOSED");
+    expectF10Error(() => doc1.emitDebugPdf(), "HANDLE_DISPOSED");
 
     // Explicit `using` scope auto-disposal.
     let scopedFonts: FontSet;
@@ -787,7 +973,7 @@ describe("Scenario 5: Pass 3 audit facade, toMarkdown(), and strict emitPdf() ga
   it("compiles `tableColumn` `color`/`textStyle` identically to per-cell single-column overrides and fails fast on header-only invalid refs", () => {
     initSync(readFileSync(WASM_PATH));
     const fonts = new FontSet();
-    fonts.register(readFileSync(INSTRUMENT_SANS_REGULAR_PATH));
+    fonts.register(readFileSync(INSTRUMENT_SANS_VARIABLE_PATH));
     const images = new ImageAssets();
 
     const colTheme = theme({
@@ -927,5 +1113,278 @@ describe("Scenario 5: Pass 3 audit facade, toMarkdown(), and strict emitPdf() ga
       images.dispose();
       fonts.dispose();
     }
+  });
+});
+
+describe("WASM numeric formatters (formatNumber / formatSignedDelta)", () => {
+  it("matches f10_core::format across defaults, currency, accounting, percent, integer, rounding, and large values", () => {
+    // Omitted default format (grouped minimal decimals)
+    expect(formatNumber(45.25)).toBe("45.25");
+    expect(formatNumber(45.25, undefined)).toBe("45.25");
+    expect(formatNumber(-0.0)).toBe("0");
+    expect(formatNumber(-1234.5)).toBe("-1,234.5");
+    expect(formatNumber(1e22)).toBe("10,000,000,000,000,000,000,000");
+
+    expect(formatSignedDelta(38)).toBe("+38");
+    expect(formatSignedDelta(-14.5)).toBe("-14.5");
+    expect(formatSignedDelta(0)).toBe("0");
+    expect(formatSignedDelta(-0.0)).toBe("0");
+
+    // Currency, multi-letter currency codes, Unicode Sc symbols, accounting, percent, integer
+    expect(formatNumber(1234.56, "${:,.1f}M")).toBe("$1,234.6M");
+    expect(formatNumber(-45, "${:,.1f}M")).toBe("-$45.0M");
+    expect(formatNumber(0, "${:,.1f}M")).toBe("$0.0M");
+    expect(formatNumber(45, "${:+.0f}M")).toBe("+$45M");
+    expect(formatNumber(-0.001, "${:+.0f}M")).toBe("$0M");
+    expect(formatNumber(-45, "{:(,.1f}")).toBe("(45.0)");
+    expect(formatNumber(-0.001, "{:(,.1f}")).toBe("0.0");
+    expect(formatNumber(-45, "${:(,.0f}M")).toBe("($45M)");
+    expect(formatNumber(-45, "Rev: US${:(,.0f}M")).toBe("Rev: (US$45M)");
+    expect(formatNumber(45, "Rev: US${:(,.0f}M")).toBe("Rev: US$45M");
+    expect(formatNumber(-45, "Rev: US${:,.0f}M")).toBe("Rev: -US$45M");
+    expect(formatNumber(-50, "HK${:,.0f}")).toBe("-HK$50");
+    expect(formatNumber(-50, "CAD${:(,.0f}")).toBe("(CAD$50)");
+    expect(formatNumber(-45, "ABCD${:,.0f}")).toBe("ABCD-$45");
+    expect(formatNumber(-45, "fooUS${:,.0f}")).toBe("fooUS-$45");
+    expect(formatNumber(-1234.5, "€{:,.2f}")).toBe("-€1,234.50");
+    expect(formatNumber(1234.5, "€{:,.2f}")).toBe("€1,234.50");
+    expect(formatNumber(-12.5, "£{:,.2f}")).toBe("-£12.50");
+    expect(formatNumber(-5000, "¥{:,.0f}")).toBe("-¥5,000");
+    expect(formatNumber(-250, "₹{:,.0f}")).toBe("-₹250");
+    expect(formatNumber(0.342, "{:.1%}")).toBe("34.2%");
+    expect(formatNumber(-0.342, "{:.1%}")).toBe("-34.2%");
+    expect(formatNumber(-0.0001, "{:.1%}")).toBe("0.0%");
+    expect(formatNumber(0.125, "{:%}")).toBe("12.5%");
+    expect(formatNumber(12345.6, "{:,d}")).toBe("12,346");
+    expect(formatNumber(-12345.4, "{:,d}")).toBe("-12,345");
+    expect(formatNumber(-0.1, "{:,d}")).toBe("0");
+    expect(formatNumber(1234.5, "{:}")).toBe("1234.5");
+    expect(formatNumber(-0.0, "{:}")).toBe("0");
+    expect(formatNumber(1234.5, "{:,}")).toBe("1,234.5");
+
+    // Negative zero, post-rounding zero, half-to-even rounding, 100-decimal boundary, large values
+    expect(formatNumber(-0.001, "{:.1f}")).toBe("0.0");
+    expect(formatNumber(-0.0, "{:.1f}")).toBe("0.0");
+    expect(formatNumber(2.5, "{:.0f}")).toBe("2");
+    expect(formatNumber(3.5, "{:.0f}")).toBe("4");
+    expect(formatNumber(1, "{:.100f}")).toBe(`1.${"0".repeat(100)}`);
+    expect(formatNumber(1e22, "{:,.0f}")).toBe("10,000,000,000,000,000,000,000");
+    expect(formatNumber(-1e22, "{:,.0f}")).toBe("-10,000,000,000,000,000,000,000");
+
+    // Signed deltas on accounting specs
+    expect(formatSignedDelta(38, "${:(,.0f}M")).toBe("+$38M");
+    expect(formatSignedDelta(-14, "${:(,.0f}M")).toBe("($14M)");
+    expect(formatSignedDelta(0, "${:(,.0f}M")).toBe("$0M");
+    expect(formatSignedDelta(-0.001, "${:(,.0f}M")).toBe("$0M");
+    expect(formatSignedDelta(45, "Rev: US${:(,.0f}M")).toBe("Rev: +US$45M");
+    expect(formatSignedDelta(-45, "Rev: US${:(,.0f}M")).toBe("Rev: (US$45M)");
+  });
+
+  it("rejects control characters, invalid specs, non-finite numbers, percentage overflow, and wrong JS types without astPath", () => {
+    const fns = [formatNumber, formatSignedDelta] as const;
+
+    for (const fn of fns) {
+      for (const ctrlFmt of ["\n{:}", "\r{:}", "\t{:}", "\u0007{:}", "${:}\u0000"]) {
+        expectF10Error(() => fn(1, ctrlFmt), "CONTROL_CHARACTER", undefined, { expectCause: true });
+      }
+
+      const invalidWasmCases: readonly (readonly [number, string | undefined])[] = [
+        [1, ""],
+        [1, "plain"],
+        [1, "{}"],
+        [1, "{:x}"],
+        [1, "{:.f}"],
+        [1, "{:}{:}"],
+        [1, "{:.1d}"],
+        [1, "{:.0d}"],
+        [1, "{:.101f}"],
+        [1, "{:.999%}"],
+        [Number.NaN, undefined],
+        [Number.NaN, "{:.1f}"],
+        [Number.POSITIVE_INFINITY, undefined],
+        [Number.NEGATIVE_INFINITY, "{:.1f}"],
+        [1e308, "{:.1%}"],
+        [1e308, "{:%}"],
+      ];
+      for (const [val, fmt] of invalidWasmCases) {
+        expectF10Error(() => fn(val, fmt), "INVALID_VALUE", undefined, { expectCause: true });
+      }
+
+      // Wrong JS runtime types must not be coerced by wasm-bindgen.
+      const wrongTypeCalls: readonly (readonly unknown[])[] = [
+        ["42"],
+        ["42", "{:.1f}"],
+        [null],
+        [undefined],
+        [{}],
+        [42, null],
+        [42, 123],
+        [42, true],
+        [42, {}],
+      ];
+      for (const args of wrongTypeCalls) {
+        expectF10Error(() => Reflect.apply(fn, undefined, args), "INVALID_VALUE");
+      }
+    }
+  });
+});
+
+describe("Variable fonts: decodeFontFaceInfoList and FontSet.register()", () => {
+  it("decodes static and variable FontFaceInfo payloads (deeply frozen) and rejects malformed axes with INVALID_JSON", () => {
+    const decoded = decodeFontFaceInfoList(
+      JSON.stringify([
+        {
+          id: 0,
+          blobId: 0,
+          faceIndex: 0,
+          family: "Instrument Sans",
+          weight: 400,
+          slant: "normal",
+        },
+        {
+          id: 1,
+          blobId: 1,
+          faceIndex: 0,
+          family: "Var Sans",
+          weight: 400,
+          slant: "normal",
+          axes: [
+            { tag: "wght", min: 100, default: 400, max: 900 },
+            { tag: "slnt", min: -10, default: 0, max: 0 },
+          ],
+        },
+      ]),
+    );
+
+    expect(decoded).toHaveLength(2);
+    expect(Object.isFrozen(decoded)).toBe(true);
+    const staticFace = decoded[0];
+    const varFace = decoded[1];
+    expect(staticFace).toBeDefined();
+    expect(varFace).toBeDefined();
+    if (staticFace !== undefined) {
+      expect(Object.isFrozen(staticFace)).toBe(true);
+      expect(Object.hasOwn(staticFace, "axes")).toBe(false);
+    }
+    if (varFace !== undefined) {
+      expect(Object.isFrozen(varFace)).toBe(true);
+      expect(varFace.axes).toEqual([
+        { tag: "wght", min: 100, default: 400, max: 900 },
+        { tag: "slnt", min: -10, default: 0, max: 0 },
+      ]);
+      expect(Object.isFrozen(varFace.axes)).toBe(true);
+      expect(Object.isFrozen(varFace.axes?.[0])).toBe(true);
+      expect(Object.isFrozen(varFace.axes?.[1])).toBe(true);
+    }
+
+    const baseFace = {
+      id: 0,
+      blobId: 0,
+      faceIndex: 0,
+      family: "Bad Var",
+      weight: 400,
+      slant: "normal",
+    };
+
+    const malformedAxesCases: readonly unknown[] = [
+      null,
+      "wght",
+      42,
+      {},
+      [],
+      [null],
+      ["wght"],
+      [{ tag: "wgh", min: 100, default: 400, max: 900 }],
+      [{ tag: "wghtx", min: 100, default: 400, max: 900 }],
+      [{ tag: "\u0000ght", min: 100, default: 400, max: 900 }],
+      [{ tag: "\u0080ght", min: 100, default: 400, max: 900 }],
+      [{ tag: 1234, min: 100, default: 400, max: 900 }],
+      [{ tag: "wght", min: "100", default: 400, max: 900 }],
+      [{ tag: "wght", min: 100, default: null, max: 900 }],
+      [{ tag: "wght", min: 100, default: 400 }],
+      [{ tag: "wght", min: 900, default: 400, max: 100 }],
+      [{ tag: "wght", min: 300, default: 200, max: 900 }],
+      [{ tag: "wght", min: 100, default: 950, max: 900 }],
+      [
+        { tag: "wght", min: 100, default: 400, max: 900 },
+        { tag: "wght", min: 200, default: 400, max: 800 },
+      ],
+    ];
+
+    for (const badAxes of malformedAxesCases) {
+      const payload = JSON.stringify([{ ...baseFace, axes: badAxes }]);
+      expectF10Error(() => decodeFontFaceInfoList(payload), "INVALID_JSON");
+    }
+  });
+
+  it("registers a variable font via FontSet.register() with deeply frozen axes and emits multi-weight PDF", () => {
+    initSync(readWasmBytes());
+    const varBytes = buildSyntheticVariableFont();
+    const staticBytes = buildSyntheticStaticFont();
+
+    using fonts = new FontSet();
+    const staticAdded = fonts.register(staticBytes);
+    expect(staticAdded).toHaveLength(1);
+    expect(Object.hasOwn(staticAdded[0] ?? {}, "axes")).toBe(false);
+
+    const varAdded = fonts.register(varBytes);
+    expect(varAdded).toHaveLength(1);
+    const varFace = varAdded[0];
+    expect(varFace).toEqual({
+      id: 1,
+      blobId: 1,
+      faceIndex: 0,
+      family: DEFAULT_SYNTHETIC_VARIABLE_FAMILY,
+      weight: 400,
+      slant: "normal",
+      axes: [{ tag: "wght", min: 100, default: 400, max: 900 }],
+    });
+    expect(Object.isFrozen(varFace)).toBe(true);
+    expect(Object.isFrozen(varFace?.axes)).toBe(true);
+    expect(Object.isFrozen(varFace?.axes?.[0])).toBe(true);
+
+    const varSpec = document({
+      defaultPageSize: { width: 400, height: 200 },
+      themes: {
+        light: theme({
+          colors: { ink: "#111827" },
+          fonts: { sans: [DEFAULT_SYNTHETIC_VARIABLE_FAMILY] },
+          textStyles: {
+            body: { fontRole: "sans", size: 12, weight: 400, leading: 16, color: "ink" },
+            bold: { fontRole: "sans", size: 12, weight: 700, leading: 16, color: "ink" },
+          },
+        }),
+      },
+      defaultTheme: "light",
+      pages: [
+        page(
+          {},
+          stack({ gap: 8 }, [
+            text("body", "HELLO", { label: "w400" }),
+            text("bold", "HELLO", { label: "w700" }),
+            text("body", ["Regular ", strong("Bold")]),
+          ]),
+        ),
+      ],
+    });
+
+    using compiled = compile(varSpec, { fonts });
+    expect(compiled.diagnostics()).toEqual([]);
+    const layoutMd = compiled.toMarkdown("layout");
+    expect(layoutMd).toContain("`w400`");
+    expect(layoutMd).toContain("`w700`");
+
+    // Extract widths from layout Markdown to confirm weight 700 is genuinely wider via HVAR.
+    const widthOf = (label: string): number => {
+      const line = layoutMd.split("\n").find((l) => l.includes(`(\`${label}\`)`));
+      expect(line).toBeDefined();
+      const match = /\[[\d.]+,[\d.]+\s+([\d.]+)x[\d.]+pt\]/.exec(line ?? "");
+      expect(match?.[1]).toBeDefined();
+      return Number(match?.[1]);
+    };
+    expect(widthOf("w700")).toBeGreaterThan(widthOf("w400"));
+
+    const pdf = compiled.emitPdf();
+    expect(pdfHeaderOf(pdf)).toBe(PDF_HEADER);
   });
 });

@@ -7,9 +7,13 @@ import type { PageSelector, WrapperDisplay } from "../../audit.js";
 import { F10Error } from "../../errors.js";
 import { isPlainRecord } from "../../validate.js";
 import { describeError } from "./format.js";
+import { GUIDE_TOPICS, isGuideTopicName } from "./skills.js";
+import type { GuideMode, GuideTopicName, OverwritePolicy } from "./skills.js";
+
+export type { GuideMode, GuideTopicName, OverwritePolicy };
 
 export type CheckFormat = "layout" | "summary" | "json";
-export type HelpTopic = "main" | "check" | "render";
+export type HelpTopic = "main" | "check" | "render" | "guide" | "agent" | "agent-init";
 
 export type CheckCommandOutput =
   | {
@@ -20,11 +24,15 @@ export type CheckCommandOutput =
   | { readonly format: "summary" }
   | { readonly format: "json" };
 
+export type CliFontSource =
+  | { readonly kind: "file"; readonly path: string }
+  | { readonly kind: "dir"; readonly path: string };
+
 export interface CheckCommand {
   readonly kind: "check";
   readonly input: string;
   readonly output: CheckCommandOutput;
-  readonly fonts: readonly string[];
+  readonly fontSources: readonly CliFontSource[];
   readonly bundledFonts: boolean;
   readonly baseDir?: string;
 }
@@ -42,16 +50,29 @@ export interface RenderCommand {
   readonly input: string;
   readonly output: string;
   readonly mode: RenderCommandMode;
-  readonly fonts: readonly string[];
+  readonly fontSources: readonly CliFontSource[];
   readonly bundledFonts: boolean;
   readonly baseDir?: string;
+}
+
+export interface GuideCommand {
+  readonly kind: "guide";
+  readonly mode: GuideMode;
+}
+
+export interface AgentInitCommand {
+  readonly kind: "agent-init";
+  readonly dest?: string;
+  readonly overwrite: OverwritePolicy;
 }
 
 export type ParsedCliCommand =
   | { readonly kind: "help"; readonly topic: HelpTopic }
   | { readonly kind: "version" }
   | CheckCommand
-  | RenderCommand;
+  | RenderCommand
+  | GuideCommand
+  | AgentInitCommand;
 
 const ASCII_DIGITS_RE = /^[0-9]+$/;
 const MAX_U32 = 0xffff_ffffn;
@@ -65,12 +86,14 @@ export class CliUsageError extends Error {
 
 const MAIN_HELP = `Usage:
   f10 <command> [options]
-  f10 --help | -h [check | render]
+  f10 --help | -h [check | render | guide | agent]
   f10 --version | -V
 
 Commands:
   check <input>             Inspect layout diagnostics, Markdown map, or summary
   render <input> -o <path>  Compile production or debug X-ray PDF
+  guide [topic]             Print packaged f10 authoring guide and topic references
+  agent <subcommand>        Manage agent skill files (e.g. "agent init")
 
 Global options:
   -h, --help                Show help (optionally for a command)
@@ -90,6 +113,7 @@ Options:
   -p, --page <selector>                Filter page (repeatable; layout only; 1-based number, Page.id, or #<id>)
       --wrappers <collapsed|expanded>  Wrapper box display (layout only; default: collapsed)
       --font <path>                    Register extra font file (repeatable; resolved from cwd)
+      --font-dir <dir>                 Register .ttf/.otf/.ttc/.otc files in dir (repeatable; non-recursive; resolved from cwd)
       --no-bundled-fonts               Disable preloaded bundled Latin fonts
       --base-dir <dir>                 Base directory for BuiltDocument assetFile paths
   -h, --help                           Show check help
@@ -107,9 +131,52 @@ Options:
   -p, --page <selector>                Filter page (repeatable; --debug only)
       --wrappers <collapsed|expanded>  Wrapper box display (--debug only; default: collapsed)
       --font <path>                    Register extra font file (repeatable; resolved from cwd)
+      --font-dir <dir>                 Register .ttf/.otf/.ttc/.otc files in dir (repeatable; non-recursive; resolved from cwd)
       --no-bundled-fonts               Disable preloaded bundled Latin fonts
       --base-dir <dir>                 Base directory for BuiltDocument assetFile paths
   -h, --help                           Show render help
+`;
+
+const GUIDE_TOPIC_PAD = Math.max(...GUIDE_TOPICS.map((entry) => entry.name.length));
+const GUIDE_HELP_TOPICS = GUIDE_TOPICS.map(
+  (entry) => `  ${entry.name.padEnd(GUIDE_TOPIC_PAD)}  ${entry.summary}`,
+).join("\n");
+
+const GUIDE_HELP = `Usage:
+  f10 guide [--list] [--all] [topic] [options]
+
+Print the packaged f10-reporting authoring skill (SKILL.md) or a topic reference.
+
+Topics:
+${GUIDE_HELP_TOPICS}
+
+Options:
+      --list  List available guide topics and summaries
+      --all   Print SKILL.md followed by all reference guides (same as "guide all")
+  -h, --help  Show guide help
+`;
+
+const AGENT_HELP = `Usage:
+  f10 agent <subcommand> [options]
+
+Subcommands:
+  init  Copy the packaged f10-reporting skill into .agents/skills/f10-reporting
+
+Options:
+  -h, --help  Show agent help
+
+Run "f10 agent <subcommand> --help" for subcommand-specific options.
+`;
+
+const AGENT_INIT_HELP = `Usage:
+  f10 agent init [options]
+
+Copy the packaged f10-reporting skill directory into <dest>/.agents/skills/f10-reporting.
+
+Options:
+      --dest <dir>  Target project directory (default: current working directory)
+  -f, --force       Replace an existing target directory, file, or symlink
+  -h, --help        Show agent init help
 `;
 
 export function formatHelp(topic: HelpTopic): string {
@@ -120,6 +187,12 @@ export function formatHelp(topic: HelpTopic): string {
       return CHECK_HELP;
     case "render":
       return RENDER_HELP;
+    case "guide":
+      return GUIDE_HELP;
+    case "agent":
+      return AGENT_HELP;
+    case "agent-init":
+      return AGENT_INIT_HELP;
     default: {
       const unreachable: never = topic;
       throw new CliUsageError(`unexpected help topic: ${String(unreachable)}`);
@@ -128,10 +201,10 @@ export function formatHelp(topic: HelpTopic): string {
 }
 
 /**
- * Walks up from `startUrl` (defaulting to `import.meta.url`) to locate the nearest `package.json`
- * with `name === "f10"` and returns its `version` string.
+ * Walks up from `startUrl` (defaulting to `import.meta.url`) to locate the nearest directory
+ * containing a `package.json` with `name === "f10-engine"`.
  */
-export function readPackageVersion(startUrl: string = import.meta.url): string {
+export function findPackageRoot(startUrl: string = import.meta.url): string {
   let dir = dirname(fileURLToPath(startUrl));
 
   while (true) {
@@ -140,11 +213,8 @@ export function readPackageVersion(startUrl: string = import.meta.url): string {
     if (stats?.isFile() === true) {
       const raw = readFileSync(candidate, "utf8");
       const parsed: unknown = JSON.parse(raw);
-      if (isPlainRecord(parsed) && Reflect.get(parsed, "name") === "f10") {
-        const version: unknown = Reflect.get(parsed, "version");
-        if (typeof version === "string" && version.length > 0) {
-          return version;
-        }
+      if (isPlainRecord(parsed) && Reflect.get(parsed, "name") === "f10-engine") {
+        return dir;
       }
     }
 
@@ -155,7 +225,24 @@ export function readPackageVersion(startUrl: string = import.meta.url): string {
     dir = parent;
   }
 
-  throw new Error('unable to locate package.json for "f10"');
+  throw new Error('unable to locate package.json for "f10-engine"');
+}
+
+/**
+ * Reads `version` from the nearest `package.json` with `name === "f10-engine"` resolved via
+ * `findPackageRoot(startUrl)`.
+ */
+export function readPackageVersion(startUrl: string = import.meta.url): string {
+  const packageRoot = findPackageRoot(startUrl);
+  const raw = readFileSync(join(packageRoot, "package.json"), "utf8");
+  const parsed: unknown = JSON.parse(raw);
+  if (isPlainRecord(parsed)) {
+    const version: unknown = Reflect.get(parsed, "version");
+    if (typeof version === "string" && version.length > 0) {
+      return version;
+    }
+  }
+  throw new Error('unable to read version from package.json for "f10-engine"');
 }
 
 /**
@@ -230,6 +317,26 @@ function wrapParseArgsError(err: unknown): never {
   throw new CliUsageError(describeError(err), { cause: err });
 }
 
+type ParseArgsToken =
+  | { readonly kind: "option"; readonly name: string; readonly value?: string }
+  | { readonly kind: "positional" }
+  | { readonly kind: "option-terminator" };
+
+function extractFontSources(tokens: readonly ParseArgsToken[]): CliFontSource[] {
+  const sources: CliFontSource[] = [];
+  for (const token of tokens) {
+    if (token.kind !== "option" || token.value === undefined) {
+      continue;
+    }
+    if (token.name === "font") {
+      sources.push({ kind: "file", path: token.value });
+    } else if (token.name === "font-dir") {
+      sources.push({ kind: "dir", path: token.value });
+    }
+  }
+  return sources;
+}
+
 function runCheckParseArgs(args: readonly string[]) {
   try {
     return parseArgs({
@@ -239,12 +346,14 @@ function runCheckParseArgs(args: readonly string[]) {
         page: { type: "string", short: "p", multiple: true },
         wrappers: { type: "string" },
         font: { type: "string", multiple: true },
+        "font-dir": { type: "string", multiple: true },
         "no-bundled-fonts": { type: "boolean" },
         "base-dir": { type: "string" },
         help: { type: "boolean", short: "h" },
       },
       allowPositionals: true,
       strict: true,
+      tokens: true,
     });
   } catch (err: unknown) {
     return wrapParseArgsError(err);
@@ -284,7 +393,7 @@ function parseCheckArgs(args: readonly string[]): ParsedCliCommand {
     output = { format };
   }
 
-  const fonts = parsed.values.font ?? [];
+  const fontSources = extractFontSources(parsed.tokens);
   const bundledFonts = parsed.values["no-bundled-fonts"] !== true;
   const baseDir = validateOptionalBaseDir(parsed.values["base-dir"]);
 
@@ -292,7 +401,7 @@ function parseCheckArgs(args: readonly string[]): ParsedCliCommand {
     kind: "check",
     input,
     output,
-    fonts,
+    fontSources,
     bundledFonts,
     ...(baseDir !== undefined ? { baseDir } : {}),
   };
@@ -308,12 +417,14 @@ function runRenderParseArgs(args: readonly string[]) {
         page: { type: "string", short: "p", multiple: true },
         wrappers: { type: "string" },
         font: { type: "string", multiple: true },
+        "font-dir": { type: "string", multiple: true },
         "no-bundled-fonts": { type: "boolean" },
         "base-dir": { type: "string" },
         help: { type: "boolean", short: "h" },
       },
       allowPositionals: true,
       strict: true,
+      tokens: true,
     });
   } catch (err: unknown) {
     return wrapParseArgsError(err);
@@ -359,7 +470,7 @@ function parseRenderArgs(args: readonly string[]): ParsedCliCommand {
     mode = { kind: "strict" };
   }
 
-  const fonts = parsed.values.font ?? [];
+  const fontSources = extractFontSources(parsed.tokens);
   const bundledFonts = parsed.values["no-bundled-fonts"] !== true;
   const baseDir = validateOptionalBaseDir(parsed.values["base-dir"]);
 
@@ -368,10 +479,152 @@ function parseRenderArgs(args: readonly string[]): ParsedCliCommand {
     input,
     output: rawOutput,
     mode,
-    fonts,
+    fontSources,
     bundledFonts,
     ...(baseDir !== undefined ? { baseDir } : {}),
   };
+}
+
+function runGuideParseArgs(args: readonly string[]) {
+  try {
+    return parseArgs({
+      args: [...args],
+      options: {
+        list: { type: "boolean" },
+        all: { type: "boolean" },
+        help: { type: "boolean", short: "h" },
+      },
+      allowPositionals: true,
+      strict: true,
+    });
+  } catch (err: unknown) {
+    return wrapParseArgsError(err);
+  }
+}
+
+function parseGuideArgs(args: readonly string[]): ParsedCliCommand {
+  const parsed = runGuideParseArgs(args);
+
+  if (parsed.values.help === true) {
+    return { kind: "help", topic: "guide" };
+  }
+
+  const hasList = parsed.values.list === true;
+  const hasAll = parsed.values.all === true;
+
+  if (hasList && hasAll) {
+    throw new CliUsageError("cannot combine --list and --all");
+  }
+  if (parsed.positionals.length > 1) {
+    throw new CliUsageError(`unexpected extra positional argument "${parsed.positionals[1]}"`);
+  }
+
+  const rawTopic = parsed.positionals[0];
+  if (hasList) {
+    if (rawTopic !== undefined) {
+      throw new CliUsageError(`cannot combine --list with topic argument "${rawTopic}"`);
+    }
+    return { kind: "guide", mode: { kind: "list" } };
+  }
+  if (hasAll) {
+    if (rawTopic !== undefined) {
+      throw new CliUsageError(`cannot combine --all with topic argument "${rawTopic}"`);
+    }
+    return { kind: "guide", mode: { kind: "all" } };
+  }
+  if (rawTopic === undefined) {
+    return { kind: "guide", mode: { kind: "overview" } };
+  }
+  if (!isGuideTopicName(rawTopic)) {
+    const valid = GUIDE_TOPICS.map((entry) => entry.name).join(", ");
+    throw new CliUsageError(`unknown guide topic "${rawTopic}" (expected ${valid})`);
+  }
+  return { kind: "guide", mode: { kind: "topic", topic: rawTopic } };
+}
+
+function runAgentInitParseArgs(args: readonly string[]) {
+  try {
+    return parseArgs({
+      args: [...args],
+      options: {
+        dest: { type: "string" },
+        force: { type: "boolean", short: "f" },
+        help: { type: "boolean", short: "h" },
+      },
+      allowPositionals: true,
+      strict: true,
+    });
+  } catch (err: unknown) {
+    return wrapParseArgsError(err);
+  }
+}
+
+function parseAgentInitArgs(args: readonly string[]): ParsedCliCommand {
+  const parsed = runAgentInitParseArgs(args);
+
+  if (parsed.values.help === true) {
+    return { kind: "help", topic: "agent-init" };
+  }
+  if (parsed.positionals.length > 0) {
+    throw new CliUsageError(`unexpected positional argument "${parsed.positionals[0]}"`);
+  }
+
+  const rawDest = parsed.values.dest;
+  if (rawDest !== undefined && rawDest.trim().length === 0) {
+    throw new CliUsageError("--dest must not be empty");
+  }
+
+  const overwrite: OverwritePolicy = parsed.values.force === true ? "replace" : "error";
+  return {
+    kind: "agent-init",
+    ...(rawDest !== undefined ? { dest: rawDest } : {}),
+    overwrite,
+  };
+}
+
+function runAgentTopParseArgs(args: readonly string[]) {
+  try {
+    return parseArgs({
+      args: [...args],
+      options: {
+        help: { type: "boolean", short: "h" },
+      },
+      allowPositionals: true,
+      strict: true,
+    });
+  } catch (err: unknown) {
+    return wrapParseArgsError(err);
+  }
+}
+
+function parseAgentArgs(args: readonly string[]): ParsedCliCommand {
+  if (args.length === 0) {
+    return { kind: "help", topic: "agent" };
+  }
+  if (args[0] === "init") {
+    return parseAgentInitArgs(args.slice(1));
+  }
+
+  const parsed = runAgentTopParseArgs(args);
+  if (parsed.values.help === true) {
+    if (parsed.positionals.length === 0) {
+      return { kind: "help", topic: "agent" };
+    }
+    if (parsed.positionals.length > 1) {
+      throw new CliUsageError(`unexpected extra argument "${parsed.positionals[1]}"`);
+    }
+    const sub = parsed.positionals[0];
+    if (sub === "init") {
+      return { kind: "help", topic: "agent-init" };
+    }
+    throw new CliUsageError(`unknown agent subcommand "${String(sub)}" (expected "init")`);
+  }
+
+  const unknownSub = parsed.positionals[0];
+  if (unknownSub !== undefined) {
+    throw new CliUsageError(`unknown agent subcommand "${unknownSub}" (expected "init")`);
+  }
+  throw new CliUsageError('missing agent subcommand (expected "init")');
 }
 
 function runTopLevelParseArgs(argv: readonly string[]) {
@@ -407,10 +660,12 @@ function parseTopLevelArgs(argv: readonly string[]): ParsedCliCommand {
       throw new CliUsageError(`unexpected extra argument "${parsed.positionals[1]}"`);
     }
     const topic = parsed.positionals[0];
-    if (topic === "check" || topic === "render") {
+    if (topic === "check" || topic === "render" || topic === "guide" || topic === "agent") {
       return { kind: "help", topic };
     }
-    throw new CliUsageError(`unknown command "${String(topic)}" (expected "check" or "render")`);
+    throw new CliUsageError(
+      `unknown command "${String(topic)}" (expected "check", "render", "guide", or "agent")`,
+    );
   }
 
   if (hasVersion) {
@@ -422,9 +677,11 @@ function parseTopLevelArgs(argv: readonly string[]): ParsedCliCommand {
 
   const unknownCmd = parsed.positionals[0];
   if (unknownCmd !== undefined) {
-    throw new CliUsageError(`unknown command "${unknownCmd}" (expected "check" or "render")`);
+    throw new CliUsageError(
+      `unknown command "${unknownCmd}" (expected "check", "render", "guide", or "agent")`,
+    );
   }
-  throw new CliUsageError('missing command (expected "check" or "render")');
+  throw new CliUsageError('missing command (expected "check", "render", "guide", or "agent")');
 }
 
 /**
@@ -441,6 +698,12 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliCommand {
   }
   if (head === "render") {
     return parseRenderArgs(argv.slice(1));
+  }
+  if (head === "guide") {
+    return parseGuideArgs(argv.slice(1));
+  }
+  if (head === "agent") {
+    return parseAgentArgs(argv.slice(1));
   }
   return parseTopLevelArgs(argv);
 }

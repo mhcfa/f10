@@ -48,7 +48,6 @@ pub enum ErrorCode {
     InvalidGeometry,
     EmptyFontData,
     InvalidFont,
-    UnsupportedVariableFont,
     FontRegistryCapacityExceeded,
     InvalidJson,
     EmptyDocument,
@@ -90,15 +89,6 @@ pub enum F10Error {
     EmptyFontData,
     #[error("invalid font data: {reason}")]
     InvalidFont { reason: String },
-    #[error(
-        "unsupported variable font `{family}` (face {face_index}) with variation axes: {}",
-        axes.join(", ")
-    )]
-    UnsupportedVariableFont {
-        family: String,
-        face_index: u32,
-        axes: Vec<String>,
-    },
     #[error("font registry {resource} capacity exceeded")]
     FontRegistryCapacityExceeded { resource: FontRegistryResource },
     #[error("invalid document JSON: {message}")]
@@ -209,7 +199,6 @@ impl F10Error {
             Self::InvalidGeometry(_) => ErrorCode::InvalidGeometry,
             Self::EmptyFontData => ErrorCode::EmptyFontData,
             Self::InvalidFont { .. } => ErrorCode::InvalidFont,
-            Self::UnsupportedVariableFont { .. } => ErrorCode::UnsupportedVariableFont,
             Self::FontRegistryCapacityExceeded { .. } => ErrorCode::FontRegistryCapacityExceeded,
             Self::InvalidJson { .. } => ErrorCode::InvalidJson,
             Self::EmptyDocument => ErrorCode::EmptyDocument,
@@ -249,7 +238,6 @@ impl F10Error {
             Self::InvalidGeometry(_)
             | Self::EmptyFontData
             | Self::InvalidFont { .. }
-            | Self::UnsupportedVariableFont { .. }
             | Self::FontRegistryCapacityExceeded { .. }
             | Self::InvalidJson { .. }
             | Self::NodeCapacityExceeded
@@ -321,17 +309,6 @@ mod tests {
                 "\"INVALID_FONT\"",
                 None,
                 "bad header",
-            ),
-            (
-                F10Error::UnsupportedVariableFont {
-                    family: "Test Sans".to_owned(),
-                    face_index: 1,
-                    axes: vec!["wght".to_owned(), "opsz".to_owned()],
-                },
-                ErrorCode::UnsupportedVariableFont,
-                "\"UNSUPPORTED_VARIABLE_FONT\"",
-                None,
-                "wght, opsz",
             ),
             (
                 F10Error::FontRegistryCapacityExceeded {

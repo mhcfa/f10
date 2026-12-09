@@ -51,7 +51,7 @@ fn base_doc(default_w: f32, default_h: f32, pages: Value) -> Value {
                 },
                 "fonts": {
                     "sans": ["Instrument Sans"],
-                    "mono": ["IBM Plex Mono"]
+                    "mono": ["JetBrains Mono"]
                 },
                 "textStyles": {
                     "body": {

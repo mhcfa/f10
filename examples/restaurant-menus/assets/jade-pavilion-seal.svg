@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- Jade Pavilion square lattice emblem (LXGW WenKai TC) -->
+  <rect x="3" y="3" width="58" height="58" rx="4" fill="#185A44"/>
+  <rect x="7" y="7" width="50" height="50" rx="2" fill="none" stroke="#FAF4E6" stroke-width="1.2"/>
+  <!-- Corner fretwork ticks -->
+  <path d="M 7 15 L 15 15 L 15 7" fill="none" stroke="#FAF4E6" stroke-width="0.9"/>
+  <path d="M 49 7 L 49 15 L 57 15" fill="none" stroke="#FAF4E6" stroke-width="0.9"/>
+  <path d="M 7 49 L 15 49 L 15 57" fill="none" stroke="#FAF4E6" stroke-width="0.9"/>
+  <path d="M 49 57 L 49 49 L 57 49" fill="none" stroke="#FAF4E6" stroke-width="0.9"/>
+  <text x="32" y="29.5" text-anchor="middle" font-family="LXGW WenKai TC" font-size="18.5" font-weight="700" fill="#FAF4E6">翠軒</text>
+  <line x1="16" y1="36" x2="48" y2="36" stroke="#D9B46E" stroke-width="0.9"/>
+  <text x="32" y="49.5" text-anchor="middle" font-family="LXGW WenKai TC" font-size="12" font-weight="700" letter-spacing="2" fill="#FAF4E6">茶樓</text>
+</svg>

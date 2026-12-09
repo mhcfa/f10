@@ -139,7 +139,7 @@ fn s20_scenario_3_pass2_scoped_chart_theme_and_color_override_binding() {
     assert!(Arc::ptr_eq(&dark_chart.theme, dark_theme_chart));
     assert_eq!(
         dark_chart.theme.font_families,
-        vec!["IBM Plex Mono".to_owned()]
+        vec!["JetBrains Mono".to_owned()]
     );
     assert_eq!(dark_chart.theme.label_color, rgba(0xf8, 0xfa, 0xfc, 0xff));
     assert_eq!(dark_chart.theme.callout_fill, rgba(0x0f, 0x17, 0x2a, 0xff));
