@@ -38,59 +38,59 @@ Compiled native-size showcase PDF is available at `assets/showcase/f10-showcase.
 <table>
   <tr>
     <td align="center" colspan="2">
-      <img src="assets/showcase/01-slide-light-16x9.png" alt="Meridian Grid 16:9 presentation slide in light theme with scatter and bubble charts" width="100%" />
+      <img src="https://raw.githubusercontent.com/mhcfa/f10/main/assets/showcase/01-slide-light-16x9.png" alt="Meridian Grid 16:9 presentation slide in light theme with scatter and bubble charts" width="100%" />
       <br />
       <sub><strong>16:9 Presentation Slide — Light Theme</strong> — <code>examples/meridian-grid/deck-16x9.ts</code></sub>
     </td>
   </tr>
   <tr>
     <td align="center" colspan="2">
-      <img src="assets/showcase/02-slide-dark-16x9.png" alt="Meridian Grid 16:9 presentation slide in dark theme with valuation football field and methodology matrix" width="100%" />
+      <img src="https://raw.githubusercontent.com/mhcfa/f10/main/assets/showcase/02-slide-dark-16x9.png" alt="Meridian Grid 16:9 presentation slide in dark theme with valuation football field and methodology matrix" width="100%" />
       <br />
       <sub><strong>16:9 Presentation Slide — Dark Theme</strong> — <code>examples/meridian-grid/deck-16x9.ts</code></sub>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img src="assets/showcase/03-equity-tearsheet-p1.png" alt="Meridian Grid US Letter equity research tearsheet page 1" width="100%" />
+      <img src="https://raw.githubusercontent.com/mhcfa/f10/main/assets/showcase/03-equity-tearsheet-p1.png" alt="Meridian Grid US Letter equity research tearsheet page 1" width="100%" />
       <br />
       <sub><strong>Equity Research Tearsheet (US Letter, p. 1)</strong> — <code>examples/meridian-grid/tearsheet-letter.ts</code></sub>
     </td>
     <td align="center" width="50%">
-      <img src="assets/showcase/04-equity-tearsheet-p2.png" alt="Meridian Grid US Letter equity research tearsheet page 2 with multi-scenario line and EBITDA waterfall charts" width="100%" />
+      <img src="https://raw.githubusercontent.com/mhcfa/f10/main/assets/showcase/04-equity-tearsheet-p2.png" alt="Meridian Grid US Letter equity research tearsheet page 2 with multi-scenario line and EBITDA waterfall charts" width="100%" />
       <br />
       <sub><strong>Equity Research Tearsheet (US Letter, p. 2)</strong> — <code>examples/meridian-grid/tearsheet-letter.ts</code></sub>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img src="assets/showcase/05-dim-sum-menu.png" alt="Jade Pavilion Traditional Chinese and English dim sum tick sheet" width="100%" />
+      <img src="https://raw.githubusercontent.com/mhcfa/f10/main/assets/showcase/05-dim-sum-menu.png" alt="Jade Pavilion Traditional Chinese and English dim sum tick sheet" width="100%" />
       <br />
       <sub><strong>Dim Sum Tick Sheet (A4, TC/EN)</strong> — <code>examples/restaurant-menus/dim-sum-sheet-zh.ts</code></sub>
     </td>
     <td align="center" width="50%">
-      <img src="assets/showcase/06-red-header-notice.png" alt="Chinese A4 red-header official notice with vector seal" width="100%" />
+      <img src="https://raw.githubusercontent.com/mhcfa/f10/main/assets/showcase/06-red-header-notice.png" alt="Chinese A4 red-header official notice with vector seal" width="100%" />
       <br />
       <sub><strong>Official Red-Header Notice (A4, SC)</strong> — <code>examples/red-header-notice-zh/notice-a4.ts</code></sub>
     </td>
   </tr>
   <tr>
     <td align="center" colspan="2">
-      <img src="assets/showcase/07-tasting-menu.png" alt="Atelier Marée narrow portrait tasting menu cover and nine courses" width="680" />
+      <img src="https://raw.githubusercontent.com/mhcfa/f10/main/assets/showcase/07-tasting-menu.png" alt="Atelier Marée narrow portrait tasting menu cover and nine courses" width="680" />
       <br />
       <sub><strong>Tasting Menu Spread (Custom Narrow 4.75×10.5")</strong> — <code>examples/restaurant-menus/tasting-menu.ts</code></sub>
     </td>
   </tr>
   <tr>
     <td align="center" colspan="2">
-      <img src="assets/showcase/08-boarding-passes.png" alt="Al-Mada Airways bilingual Arabic RTL and English boarding passes in dark First Class and light Voyager themes" width="100%" />
+      <img src="https://raw.githubusercontent.com/mhcfa/f10/main/assets/showcase/08-boarding-passes.png" alt="Al-Mada Airways bilingual Arabic RTL and English boarding passes in dark First Class and light Voyager themes" width="100%" />
       <br />
       <sub><strong>Bilingual Boarding Passes (IATA ATB2 8×3.25", EN/AR RTL)</strong> — <code>examples/boarding-pass/boarding-pass-ar.ts</code></sub>
     </td>
   </tr>
   <tr>
     <td align="center" colspan="2">
-      <img src="assets/showcase/09-xray-debug.png" alt="f10 X-ray debug mode highlighting text overflows, spare space slack, unbounded sizing, and grid collisions" width="100%" />
+      <img src="https://raw.githubusercontent.com/mhcfa/f10/main/assets/showcase/09-xray-debug.png" alt="f10 X-ray debug mode highlighting text overflows, spare space slack, unbounded sizing, and grid collisions" width="100%" />
       <br />
       <sub><strong>X-Ray Diagnostic Overlay (<code>--debug</code>)</strong> — <code>examples/meridian-grid/broken-xray.ts</code></sub>
     </td>
