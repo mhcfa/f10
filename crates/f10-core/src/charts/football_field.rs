@@ -13,11 +13,11 @@ use crate::charts::cartesian::{
     LegendSwatch, ValueDomainMode, render_cartesian_frame_with_premeasured,
 };
 use crate::charts::marks::{
-    Aabb, AxisLimitKind, ChartMark, GrowthArrowPadOptions, GrowthArrowPrimaryLabels,
-    PresetLegendDefault, PrimaryOverlayContext, Segment2D, SeriesObstacles,
-    apply_growth_arrow_frame_pads, collect_hard_obstacles, collect_mark_domain_values,
-    compute_hard_overlap_area, finalize_overlay_marks_and_collisions, ref_line_stroke_width_pt,
-    resolve_chart_legend, validate_marks,
+    Aabb, AxisLimitKind, BarLabelHost, BarLabelPlacement, ChartMark, GrowthArrowPadOptions,
+    GrowthArrowPrimaryLabels, PresetLegendDefault, PrimaryOverlayContext, Segment2D,
+    SeriesObstacles, apply_growth_arrow_frame_pads, collect_hard_obstacles,
+    collect_mark_domain_values, compute_hard_overlap_area, finalize_overlay_marks_and_collisions,
+    ref_line_stroke_width_pt, resolve_chart_legend, validate_marks,
 };
 use crate::charts::scales::{
     normalize_f64_zero, validate_chart_text, validate_optional_chart_text,
@@ -594,6 +594,13 @@ struct EndpointScoringContext<'a> {
     label_gap: f64,
 }
 
+struct ChosenRangeLabels {
+    low: LabelCandidate,
+    low_placement: EndpointPlacement,
+    high: LabelCandidate,
+    high_placement: EndpointPlacement,
+}
+
 fn choose_range_label_pair(
     low_out: LabelCandidate,
     high_out: LabelCandidate,
@@ -601,7 +608,7 @@ fn choose_range_label_pair(
     high_in: Option<LabelCandidate>,
     scoring: &EndpointScoringContext<'_>,
     hard_obstacles: &[Aabb],
-) -> (LabelCandidate, LabelCandidate) {
+) -> ChosenRangeLabels {
     const COMBOS: [(EndpointPlacement, EndpointPlacement); 4] = [
         (EndpointPlacement::Out, EndpointPlacement::Out),
         (EndpointPlacement::In, EndpointPlacement::Out),
@@ -609,7 +616,7 @@ fn choose_range_label_pair(
         (EndpointPlacement::In, EndpointPlacement::In),
     ];
 
-    let mut best: Option<(LabelCandidate, LabelCandidate, RangeLabelComboScore)> = None;
+    let mut best: Option<(ChosenRangeLabels, RangeLabelComboScore)> = None;
     for (combo_idx, (lp, hp)) in COMBOS.into_iter().enumerate() {
         let lc = match lp {
             EndpointPlacement::Out => low_out,
@@ -652,15 +659,28 @@ fn choose_range_label_pair(
         };
         if best
             .as_ref()
-            .is_none_or(|(_, _, b)| score.cmp_lex(b) == Ordering::Less)
+            .is_none_or(|(_, b)| score.cmp_lex(b) == Ordering::Less)
         {
-            best = Some((lc, hc, score));
+            best = Some((
+                ChosenRangeLabels {
+                    low: lc,
+                    low_placement: lp,
+                    high: hc,
+                    high_placement: hp,
+                },
+                score,
+            ));
         }
     }
 
     match best {
-        Some((lc, hc, _)) => (lc, hc),
-        None => (low_out, high_out),
+        Some((chosen, _)) => chosen,
+        None => ChosenRangeLabels {
+            low: low_out,
+            low_placement: EndpointPlacement::Out,
+            high: high_out,
+            high_placement: EndpointPlacement::Out,
+        },
     }
 }
 
@@ -669,10 +689,13 @@ fn choose_point_label(
     left_cand: LabelCandidate,
     scoring: &EndpointScoringContext<'_>,
     hard_obstacles: &[Aabb],
-) -> LabelCandidate {
-    let candidates = [right_cand, left_cand];
-    let mut best: Option<(LabelCandidate, PointLabelScore)> = None;
-    for (side_idx, cand) in candidates.into_iter().enumerate() {
+) -> (LabelCandidate, HorizontalLabelPlacement) {
+    let candidates = [
+        (right_cand, HorizontalLabelPlacement::Right),
+        (left_cand, HorizontalLabelPlacement::Left),
+    ];
+    let mut best: Option<(LabelCandidate, HorizontalLabelPlacement, PointLabelScore)> = None;
+    for (side_idx, (cand, side)) in candidates.into_iter().enumerate() {
         let score = PointLabelScore {
             viewport_overflow_area: cand.aabb.outside_area(scoring.viewport_aabb),
             hard_obstacle_overlap_area: compute_hard_overlap_area(cand.aabb, hard_obstacles),
@@ -685,14 +708,14 @@ fn choose_point_label(
         };
         if best
             .as_ref()
-            .is_none_or(|(_, b)| score.cmp_lex(b) == Ordering::Less)
+            .is_none_or(|(_, _, b)| score.cmp_lex(b) == Ordering::Less)
         {
-            best = Some((cand, score));
+            best = Some((cand, side, score));
         }
     }
     match best {
-        Some((cand, _)) => cand,
-        None => right_cand,
+        Some((cand, side, _)) => (cand, side),
+        None => (right_cand, HorizontalLabelPlacement::Right),
     }
 }
 
@@ -704,10 +727,11 @@ fn emit_endpoint_labels(
     label_slots: &[RowLabelSlot],
     premeasured_labels: &[PremeasuredLabel],
     bounds: HorizontalPlotBounds,
-) -> Result<Vec<Rect>, ChartError> {
+) -> Result<(Vec<Rect>, Vec<Option<BarLabelHost>>), ChartError> {
     let mut label_boxes: Vec<Rect> = Vec::with_capacity(premeasured_labels.len());
+    let mut label_hosts: Vec<Option<BarLabelHost>> = Vec::with_capacity(premeasured_labels.len());
     if !spec.show_values {
-        return Ok(label_boxes);
+        return Ok((label_boxes, label_hosts));
     }
 
     let mut in_range_ref_xs = Vec::new();
@@ -845,7 +869,7 @@ fn emit_endpoint_labels(
                     (None, None)
                 };
 
-                let (chosen_low, chosen_high) = choose_range_label_pair(
+                let chosen = choose_range_label_pair(
                     low_out,
                     high_out,
                     low_in,
@@ -853,20 +877,56 @@ fn emit_endpoint_labels(
                     &scoring,
                     &hard_obstacles,
                 );
+                let low_host = match chosen.low_placement {
+                    EndpointPlacement::In => None,
+                    EndpointPlacement::Out => Some(BarLabelHost {
+                        bar_rect: geom.vis_bar,
+                        bar_color: range.color,
+                        placement: BarLabelPlacement::Horizontal {
+                            placement: HorizontalLabelPlacement::Left,
+                            y: geom.bar_cy,
+                            inner_obstacle_x: geom.diamond_vis_x.or_else(|| {
+                                (chosen.high_placement == EndpointPlacement::In)
+                                    .then_some((chosen.high.aabb.left, chosen.high.aabb.right))
+                            }),
+                        },
+                        metrics: low_metrics,
+                        color: ctx.theme.label_color,
+                    }),
+                };
+                let high_host = match chosen.high_placement {
+                    EndpointPlacement::In => None,
+                    EndpointPlacement::Out => Some(BarLabelHost {
+                        bar_rect: geom.vis_bar,
+                        bar_color: range.color,
+                        placement: BarLabelPlacement::Horizontal {
+                            placement: HorizontalLabelPlacement::Right,
+                            y: geom.bar_cy,
+                            inner_obstacle_x: geom.diamond_vis_x.or_else(|| {
+                                (chosen.low_placement == EndpointPlacement::In)
+                                    .then_some((chosen.low.aabb.left, chosen.low.aabb.right))
+                            }),
+                        },
+                        metrics: high_metrics,
+                        color: ctx.theme.label_color,
+                    }),
+                };
                 push_endpoint_text(
                     ctx,
                     low_text,
-                    chosen_low,
+                    chosen.low,
                     &mut label_boxes,
                     &mut hard_obstacles,
                 );
+                label_hosts.push(low_host);
                 push_endpoint_text(
                     ctx,
                     high_text,
-                    chosen_high,
+                    chosen.high,
                     &mut label_boxes,
                     &mut hard_obstacles,
                 );
+                label_hosts.push(high_host);
             }
             RowLabelSlot::Point { low_idx } => {
                 let (text, metrics) = resolve_bar_label(
@@ -889,13 +949,25 @@ fn emit_endpoint_labels(
                     ctx.theme.label_color,
                     metrics,
                 )?;
-                let chosen = choose_point_label(right_cand, left_cand, &scoring, &hard_obstacles);
+                let (chosen, chosen_side) =
+                    choose_point_label(right_cand, left_cand, &scoring, &hard_obstacles);
                 push_endpoint_text(ctx, text, chosen, &mut label_boxes, &mut hard_obstacles);
+                label_hosts.push(Some(BarLabelHost {
+                    bar_rect: geom.vis_bar,
+                    bar_color: range.color,
+                    placement: BarLabelPlacement::Horizontal {
+                        placement: chosen_side,
+                        y: geom.bar_cy,
+                        inner_obstacle_x: geom.diamond_vis_x,
+                    },
+                    metrics,
+                    color: ctx.theme.label_color,
+                }));
             }
         }
     }
 
-    Ok(label_boxes)
+    Ok((label_boxes, label_hosts))
 }
 
 /// Renders a horizontal `footballField` valuation range-bar chart at the resolved `viewport`.
@@ -1089,7 +1161,7 @@ pub fn render_football_field(
                 spec.midpoint_color,
                 &mut series_obstacles,
             )?;
-            let mut label_boxes = emit_endpoint_labels(
+            let (mut label_boxes, label_hosts) = emit_endpoint_labels(
                 ctx,
                 spec,
                 &prepared_ranges,
@@ -1111,7 +1183,10 @@ pub fn render_football_field(
                 collision_prefix,
                 &mut label_boxes,
                 &series_obstacles,
-                PrimaryOverlayContext::default(),
+                PrimaryOverlayContext {
+                    bar_label_hosts: spec.show_values.then_some(label_hosts.as_slice()),
+                    ..PrimaryOverlayContext::default()
+                },
             )
         },
     )

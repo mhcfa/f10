@@ -14,9 +14,10 @@ use crate::charts::cartesian::{
     ValueDomainMode, render_cartesian_frame_with_premeasured, validate_forecast_start,
 };
 use crate::charts::marks::{
-    AxisLimitKind, ChartMark, PresetLegendDefault, PrimaryOverlayContext, SeriesObstacles,
-    VerticalBarLabelHost, collect_mark_domain_values, extract_secondary_axis_spec,
-    finalize_overlay_marks_and_collisions, resolve_chart_legend, validate_marks,
+    AxisLimitKind, BarLabelHost, BarLabelPlacement, ChartMark, PresetLegendDefault,
+    PrimaryOverlayContext, SeriesObstacles, collect_mark_domain_values,
+    extract_secondary_axis_spec, finalize_overlay_marks_and_collisions, resolve_chart_legend,
+    validate_marks,
 };
 use crate::charts::scales::{validate_categories, validate_optional_chart_text};
 use crate::charts::scene::{ChartClipState, ChartError, ChartOutput, ChartViewport};
@@ -184,7 +185,7 @@ pub fn render_timeline_bars(
             };
 
             let mut label_boxes: Vec<Rect> = Vec::new();
-            let mut label_hosts: Vec<VerticalBarLabelHost> = Vec::new();
+            let mut label_hosts: Vec<Option<BarLabelHost>> = Vec::new();
             let mut series_obstacles = SeriesObstacles::default();
 
             let forecast_label_color = resolve_legible_label_color(
@@ -249,14 +250,16 @@ pub fn render_timeline_bars(
                         ctx.theme.label_color
                     };
                     let placement = value_label_placement(val, baseline_val);
-                    label_hosts.push(VerticalBarLabelHost {
+                    label_hosts.push(Some(BarLabelHost {
                         bar_rect: drawn_bar,
                         bar_color,
-                        placement,
+                        placement: BarLabelPlacement::Vertical {
+                            placement,
+                            x: bar_cx,
+                        },
                         metrics,
-                        x: bar_cx,
                         color: label_color,
-                    });
+                    }));
                     emit_vertical_bar_label(
                         ctx,
                         VerticalBarLabel {
@@ -287,7 +290,7 @@ pub fn render_timeline_bars(
                 &mut label_boxes,
                 &series_obstacles,
                 PrimaryOverlayContext {
-                    vertical_bar_hosts: spec.show_values.then_some(label_hosts.as_slice()),
+                    bar_label_hosts: spec.show_values.then_some(label_hosts.as_slice()),
                     ..PrimaryOverlayContext::default()
                 },
             )

@@ -1,0 +1,656 @@
+//! Shared inside-bar crown label relocation for vertical and horizontal bar chart presets
+//! consumed by `lineOverlay` marker protection and `callout` routing.
+
+use crate::charts::bars::{HorizontalLabelPlacement, VerticalLabelPlacement, bar_label_gap_pt};
+use crate::charts::marks::geom::{Aabb, Segment2D, segment_interior_overlap_length};
+use crate::charts::marks::scoring::{emit_label_backdrop, expand_label_backdrop};
+use crate::charts::scene::{
+    ChartError, ChartPrimitive, ChartTextAnchor, ChartTextBaseline, TextBoxMetrics,
+    chart_text_aabb, pt_from_f64,
+};
+use crate::charts::theme::{
+    ChartTheme, ResolvedChartViewport, choose_contrasting_color, resolve_legible_label_color,
+};
+use crate::geometry::{Point, Pt, Rect};
+use crate::spec::Rgba;
+
+const INSIDE_BAR_INSET_X_REGULAR_PT: f64 = 1.5;
+const INSIDE_BAR_INSET_X_COMPACT_PT: f64 = 1.0;
+
+/// Orientation-specific anchor coordinate and side for a primary bar value/total label.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum BarLabelPlacement {
+    Vertical {
+        placement: VerticalLabelPlacement,
+        x: Pt,
+    },
+    Horizontal {
+        placement: HorizontalLabelPlacement,
+        y: Pt,
+        inner_obstacle_x: Option<(f64, f64)>,
+    },
+}
+
+/// Per-label host geometry for relocating primary bar value/total labels off `lineOverlay` markers
+/// or `callout` anchors and leaders.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct BarLabelHost {
+    pub(crate) bar_rect: Option<Aabb>,
+    pub(crate) bar_color: Rgba,
+    pub(crate) placement: BarLabelPlacement,
+    pub(crate) metrics: TextBoxMetrics,
+    pub(crate) color: Rgba,
+}
+
+/// Outward side of a bar endpoint where a primary bar label originally sits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum BarLabelOutwardSide {
+    Above,
+    Below,
+    Right,
+    Left,
+}
+
+impl BarLabelHost {
+    pub(super) const fn outward_side(self) -> BarLabelOutwardSide {
+        match self.placement {
+            BarLabelPlacement::Vertical {
+                placement: VerticalLabelPlacement::Above,
+                ..
+            } => BarLabelOutwardSide::Above,
+            BarLabelPlacement::Vertical {
+                placement: VerticalLabelPlacement::Below,
+                ..
+            } => BarLabelOutwardSide::Below,
+            BarLabelPlacement::Horizontal {
+                placement: HorizontalLabelPlacement::Right,
+                ..
+            } => BarLabelOutwardSide::Right,
+            BarLabelPlacement::Horizontal {
+                placement: HorizontalLabelPlacement::Left,
+                ..
+            } => BarLabelOutwardSide::Left,
+        }
+    }
+}
+
+/// Validated relocation result applied to a primary bar text primitive and its obstacle/backdrop state.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct RelocatedLabel {
+    pub(super) position: Point,
+    pub(super) anchor: ChartTextAnchor,
+    pub(super) baseline: ChartTextBaseline,
+    pub(super) color: Rgba,
+    pub(super) cand_rect: Rect,
+    pub(super) effective: Aabb,
+    pub(super) backdrop_rect: Option<Rect>,
+}
+
+/// Placement state of a primary chart label across overlay relocation passes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PrimaryLabelPlacementState {
+    Original,
+    RelocatedCrown,
+    RelocatedOutward,
+}
+
+/// Consolidated per-label metadata and mutable overlay state for one primary chart label.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PrimaryLabelSlot {
+    pub(super) text_prim_idx: Option<usize>,
+    pub(super) host: Option<BarLabelHost>,
+    pub(super) backdrop_rect: Option<Rect>,
+    pub(super) state: PrimaryLabelPlacementState,
+}
+
+/// Unified primary-label state table shared across `lineOverlay` protection, `callout`
+/// bar-label routing, and deferred backdrop emission (replacing parallel index-synced slices).
+pub(super) struct PrimaryLabelTable<'a> {
+    pub(super) boxes: &'a mut [Rect],
+    pub(super) slots: Vec<PrimaryLabelSlot>,
+    pub(super) obs_start: usize,
+    pub(super) has_bar_hosts: bool,
+}
+
+impl<'a> PrimaryLabelTable<'a> {
+    pub(super) fn new(
+        boxes: &'a mut [Rect],
+        unclipped_primitives: &[ChartPrimitive],
+        hosts: Option<&[Option<BarLabelHost>]>,
+        obs_start: usize,
+    ) -> Self {
+        let mut text_indices = unclipped_primitives
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, prim)| matches!(prim, ChartPrimitive::Text(_)).then_some(idx));
+        let slots = (0..boxes.len())
+            .map(|i| PrimaryLabelSlot {
+                text_prim_idx: text_indices.next(),
+                host: hosts.and_then(|slice| slice.get(i).copied().flatten()),
+                backdrop_rect: None,
+                state: PrimaryLabelPlacementState::Original,
+            })
+            .collect();
+        Self {
+            boxes,
+            slots,
+            obs_start,
+            has_bar_hosts: hosts.is_some(),
+        }
+    }
+
+    pub(super) const fn obs_idx(&self, label_idx: usize) -> usize {
+        self.obs_start + label_idx
+    }
+
+    pub(super) fn set_segment_backdrop(
+        &mut self,
+        label_idx: usize,
+        pill_rect: Rect,
+        hard_obstacles: &mut [Aabb],
+    ) {
+        if let Some(slot) = self.slots.get_mut(label_idx) {
+            slot.backdrop_rect = Some(pill_rect);
+        }
+        if let Some(obs_slot) = hard_obstacles.get_mut(self.obs_idx(label_idx)) {
+            *obs_slot = Aabb::from_rect(pill_rect);
+        }
+    }
+
+    pub(super) fn apply_relocation(
+        &mut self,
+        label_idx: usize,
+        relocated: RelocatedLabel,
+        state: PrimaryLabelPlacementState,
+        unclipped_primitives: &mut [ChartPrimitive],
+        hard_obstacles: &mut [Aabb],
+    ) {
+        let obs_idx = self.obs_idx(label_idx);
+        if let Some(slot) = self.slots.get_mut(label_idx) {
+            if let Some(t_idx) = slot.text_prim_idx
+                && let Some(ChartPrimitive::Text(text)) = unclipped_primitives.get_mut(t_idx)
+            {
+                text.position = relocated.position;
+                text.anchor = relocated.anchor;
+                text.baseline = relocated.baseline;
+                text.color = relocated.color;
+            }
+            slot.backdrop_rect = relocated.backdrop_rect;
+            slot.state = state;
+        }
+        if let Some(box_slot) = self.boxes.get_mut(label_idx) {
+            *box_slot = relocated.cand_rect;
+        }
+        if let Some(obs_slot) = hard_obstacles.get_mut(obs_idx) {
+            *obs_slot = relocated.effective;
+        }
+    }
+
+    pub(super) fn emit_backdrops(
+        &self,
+        out: &mut Vec<ChartPrimitive>,
+        callout_fill: Rgba,
+    ) -> Result<(), ChartError> {
+        for slot in &self.slots {
+            if let Some(pill_rect) = slot.backdrop_rect {
+                emit_label_backdrop(out, pill_rect, callout_fill)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Unvalidated candidate text placement fed into `validate_relocation_candidate`.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct RelocationCandidate {
+    pub(super) position: Point,
+    pub(super) anchor: ChartTextAnchor,
+    pub(super) baseline: ChartTextBaseline,
+    pub(super) base_color: Rgba,
+    pub(super) host_color: Rgba,
+    pub(super) cand_rect: Rect,
+}
+
+/// Read-only viewport, theme, and obstacle environment for bar-label relocation checks.
+#[derive(Clone, Copy)]
+pub(super) struct RelocationEnv<'a> {
+    pub(super) resolved_vp: ResolvedChartViewport,
+    pub(super) theme: &'a ChartTheme,
+    pub(super) viewport_aabb: Aabb,
+    pub(super) marker_obstacles: &'a [Aabb],
+    pub(super) line_overlay_segments: &'a [Segment2D],
+    pub(super) hard_obstacles: &'a [Aabb],
+}
+
+/// Validates a candidate bar-label placement against `lineOverlay` polylines (expanding a
+/// `calloutFill` backdrop pill with contrast re-gating when intersected), viewport bounds,
+/// point/marker obstacles, and other `hard_obstacles` (excluding `self_obs_idx`).
+pub(super) fn validate_relocation_candidate(
+    cand_in: RelocationCandidate,
+    self_obs_idx: usize,
+    env: RelocationEnv<'_>,
+) -> Result<Option<RelocatedLabel>, ChartError> {
+    let is_compact = env.resolved_vp.is_compact;
+    let cand = Aabb::from_rect(cand_in.cand_rect);
+    let hits_segment = env
+        .line_overlay_segments
+        .iter()
+        .any(|&seg| segment_interior_overlap_length(seg, cand) > 0.0);
+    let (effective, backdrop_rect, color) = if hits_segment {
+        let pill_rect =
+            expand_label_backdrop(cand, is_compact).to_rect("primary_label.backdrop")?;
+        let resolved_color = resolve_legible_label_color(
+            cand_in.host_color,
+            env.theme.callout_fill,
+            env.theme.label_color,
+        );
+        (Aabb::from_rect(pill_rect), Some(pill_rect), resolved_color)
+    } else {
+        (cand, None, cand_in.base_color)
+    };
+
+    if effective.exceeds(env.viewport_aabb) {
+        return Ok(None);
+    }
+    if env.marker_obstacles.iter().any(|&m| effective.overlaps(m)) {
+        return Ok(None);
+    }
+    if env
+        .hard_obstacles
+        .iter()
+        .enumerate()
+        .any(|(idx, &obs)| idx != self_obs_idx && effective.overlaps(obs))
+    {
+        return Ok(None);
+    }
+
+    Ok(Some(RelocatedLabel {
+        position: cand_in.position,
+        anchor: cand_in.anchor,
+        baseline: cand_in.baseline,
+        color,
+        cand_rect: cand_in.cand_rect,
+        effective,
+        backdrop_rect,
+    }))
+}
+
+/// Attempts to relocate a primary bar label inside its host bar crown (vertical top/bottom or
+/// horizontal left/right end) using the unified `bar_label_gap_pt` along-bar inset (`3.5pt`
+/// regular / `2.5pt` compact, clearing `callout_dot_outer_radius_pt`), WCAG contrasting text
+/// color, and `2`-ULP `f32` quantization compensation along the bar axis.
+pub(super) fn try_relocate_bar_label_crown(
+    host: BarLabelHost,
+    self_obs_idx: usize,
+    env: RelocationEnv<'_>,
+) -> Result<Option<RelocatedLabel>, ChartError> {
+    let Some(bar) = host.bar_rect else {
+        return Ok(None);
+    };
+    let is_compact = env.resolved_vp.is_compact;
+    let inset_along = bar_label_gap_pt(env.resolved_vp);
+
+    let (pos, anchor, baseline, cand_rect, fits_inside) = match host.placement {
+        BarLabelPlacement::Vertical { placement, x } => {
+            let cap_h = f64::from(host.metrics.cap_height.get());
+            let asc = f64::from(host.metrics.ascent.get()).max(cap_h);
+            let desc = f64::from(host.metrics.descent.get());
+            let inset_x = if is_compact {
+                INSIDE_BAR_INSET_X_COMPACT_PT
+            } else {
+                INSIDE_BAR_INSET_X_REGULAR_PT
+            };
+            let inset_y = inset_along;
+            let (y_f64, baseline) = match placement {
+                VerticalLabelPlacement::Above => (
+                    bar.top + inset_y + (asc - cap_h),
+                    ChartTextBaseline::Hanging,
+                ),
+                VerticalLabelPlacement::Below => {
+                    (bar.bottom - inset_y - desc, ChartTextBaseline::Alphabetic)
+                }
+            };
+            let mut y_pt = pt_from_f64("value_label.y", y_f64)?;
+            let mut pos = Point { x, y: y_pt };
+            let mut cand_rect =
+                chart_text_aabb(pos, ChartTextAnchor::Middle, baseline, host.metrics)?;
+            let mut cand = Aabb::from_rect(cand_rect);
+            // Compensate at most 2 ULPs of f32 quantization on the anchored inset edge so tall bars
+            // never fail strict `>= bar.top + inset_y` / `<= bar.bottom - inset_y` due to rounding.
+            for _ in 0..2 {
+                let needs_nudge = match placement {
+                    VerticalLabelPlacement::Above => cand.top < bar.top + inset_y,
+                    VerticalLabelPlacement::Below => cand.bottom > bar.bottom - inset_y,
+                };
+                if !needs_nudge {
+                    break;
+                }
+                let nudged = match placement {
+                    VerticalLabelPlacement::Above => y_pt.get().next_up(),
+                    VerticalLabelPlacement::Below => y_pt.get().next_down(),
+                };
+                if !nudged.is_finite() {
+                    break;
+                }
+                y_pt = Pt::new("value_label.y", nudged)?;
+                pos = Point { x, y: y_pt };
+                cand_rect = chart_text_aabb(pos, ChartTextAnchor::Middle, baseline, host.metrics)?;
+                cand = Aabb::from_rect(cand_rect);
+            }
+            let fits = cand.left >= bar.left + inset_x
+                && cand.right <= bar.right - inset_x
+                && cand.top >= bar.top + inset_y
+                && cand.bottom <= bar.bottom - inset_y;
+            (pos, ChartTextAnchor::Middle, baseline, cand_rect, fits)
+        }
+        BarLabelPlacement::Horizontal {
+            placement,
+            y,
+            inner_obstacle_x,
+        } => {
+            let (x_f64, anchor) = match placement {
+                HorizontalLabelPlacement::Right => (bar.right - inset_along, ChartTextAnchor::End),
+                HorizontalLabelPlacement::Left => (bar.left + inset_along, ChartTextAnchor::Start),
+            };
+            let baseline = ChartTextBaseline::CapCenter;
+            let mut x_pt = pt_from_f64("value_label.x", x_f64)?;
+            let mut pos = Point { x: x_pt, y };
+            let mut cand_rect = chart_text_aabb(pos, anchor, baseline, host.metrics)?;
+            let mut cand = Aabb::from_rect(cand_rect);
+            // Compensate at most 2 ULPs of f32 quantization on the anchored inset edge along X.
+            for _ in 0..2 {
+                let needs_nudge = match placement {
+                    HorizontalLabelPlacement::Right => cand.right > bar.right - inset_along,
+                    HorizontalLabelPlacement::Left => cand.left < bar.left + inset_along,
+                };
+                if !needs_nudge {
+                    break;
+                }
+                let nudged = match placement {
+                    HorizontalLabelPlacement::Right => x_pt.get().next_down(),
+                    HorizontalLabelPlacement::Left => x_pt.get().next_up(),
+                };
+                if !nudged.is_finite() {
+                    break;
+                }
+                x_pt = Pt::new("value_label.x", nudged)?;
+                pos = Point { x: x_pt, y };
+                cand_rect = chart_text_aabb(pos, anchor, baseline, host.metrics)?;
+                cand = Aabb::from_rect(cand_rect);
+            }
+            let clears_inner = inner_obstacle_x.is_none_or(|(ol, or)| {
+                cand.right + inset_along <= ol || cand.left >= or + inset_along
+            });
+            let fits = cand.left >= bar.left + inset_along
+                && cand.right <= bar.right - inset_along
+                && cand.top >= bar.top
+                && cand.bottom <= bar.bottom
+                && clears_inner;
+            (pos, anchor, baseline, cand_rect, fits)
+        }
+    };
+
+    if !fits_inside {
+        return Ok(None);
+    }
+
+    let inside_color = choose_contrasting_color(
+        host.bar_color,
+        env.theme.marker_halo_color,
+        env.theme.label_color,
+        env.theme.marker_halo_color,
+    );
+    validate_relocation_candidate(
+        RelocationCandidate {
+            position: pos,
+            anchor,
+            baseline,
+            base_color: inside_color,
+            host_color: host.color,
+            cand_rect,
+        },
+        self_obs_idx,
+        env,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BarLabelHost, BarLabelPlacement, RelocationEnv, try_relocate_bar_label_crown};
+    use crate::charts::bars::{HorizontalLabelPlacement, VerticalLabelPlacement, bar_label_gap_pt};
+    use crate::charts::marks::callout::callout_dot_outer_radius_pt;
+    use crate::charts::marks::geom::{Aabb, Segment2D};
+    use crate::charts::scene::{ChartTextAnchor, ChartTextBaseline, ChartViewport, TextBoxMetrics};
+    use crate::charts::tests::{pt, rgb, sample_theme};
+
+    fn sample_metrics() -> TextBoxMetrics {
+        TextBoxMetrics {
+            width: pt(24.0),
+            ascent: pt(7.0),
+            descent: pt(2.0),
+            cap_height: pt(6.0),
+        }
+    }
+
+    #[test]
+    fn vertical_crown_clearance_and_contrast_regular_and_compact() {
+        let theme = sample_theme();
+        let bar = Aabb::from_ltrb(100.0, 40.0, 140.0, 130.0);
+        let host = BarLabelHost {
+            bar_rect: Some(bar),
+            bar_color: rgb(30, 58, 138), // dark navy -> light contrasting inside text
+            placement: BarLabelPlacement::Vertical {
+                placement: VerticalLabelPlacement::Above,
+                x: pt(120.0),
+            },
+            metrics: sample_metrics(),
+            color: theme.label_color,
+        };
+
+        for (w, h, expect_compact) in [(420.0, 220.0, false), (260.0, 150.0, true)] {
+            let vp = ChartViewport::new(pt(w), pt(h)).unwrap();
+            let resolved_vp = theme.resolve_viewport(vp).unwrap();
+            assert_eq!(resolved_vp.is_compact, expect_compact);
+            let viewport_aabb = Aabb::from_viewport(vp);
+            let env = RelocationEnv {
+                resolved_vp,
+                theme: &theme,
+                viewport_aabb,
+                marker_obstacles: &[],
+                line_overlay_segments: &[],
+                hard_obstacles: &[],
+            };
+
+            let reloc = try_relocate_bar_label_crown(host, 0, env)
+                .unwrap()
+                .expect("expected vertical crown relocation");
+            let dot_gap = bar_label_gap_pt(resolved_vp);
+            assert_eq!(reloc.anchor, ChartTextAnchor::Middle);
+            assert_eq!(reloc.baseline, ChartTextBaseline::Hanging);
+            assert_eq!(reloc.color, theme.marker_halo_color);
+            assert!(reloc.effective.top >= bar.top + dot_gap);
+            // Must strictly clear callout dot centered on bar top `(120.0, 40.0)`.
+            assert!(!reloc.effective.intersects_circle(
+                120.0,
+                bar.top,
+                callout_dot_outer_radius_pt(expect_compact)
+            ));
+
+            // Negative bar (`Below`) anchors near `bar.bottom` with Alphabetic baseline.
+            let neg_host = BarLabelHost {
+                placement: BarLabelPlacement::Vertical {
+                    placement: VerticalLabelPlacement::Below,
+                    x: pt(120.0),
+                },
+                ..host
+            };
+            let neg_reloc = try_relocate_bar_label_crown(neg_host, 0, env)
+                .unwrap()
+                .expect("expected negative vertical crown relocation");
+            assert_eq!(neg_reloc.baseline, ChartTextBaseline::Alphabetic);
+            assert!(neg_reloc.effective.bottom <= bar.bottom - dot_gap);
+            assert!(!neg_reloc.effective.intersects_circle(
+                120.0,
+                bar.bottom,
+                callout_dot_outer_radius_pt(expect_compact)
+            ));
+        }
+    }
+
+    #[test]
+    fn horizontal_crown_flips_anchor_clears_callout_dot_and_respects_inner_obstacle() {
+        let theme = sample_theme();
+        let vp = ChartViewport::new(pt(420.0), pt(220.0)).unwrap();
+        let resolved_vp = theme.resolve_viewport(vp).unwrap();
+        let viewport_aabb = Aabb::from_viewport(vp);
+        let gap = bar_label_gap_pt(resolved_vp);
+        let bar = Aabb::from_ltrb(80.0, 60.0, 200.0, 74.0); // height = 14pt, text height = 9pt (Y inset = 0pt)
+        let metrics = sample_metrics(); // width = 24pt
+
+        let env = RelocationEnv {
+            resolved_vp,
+            theme: &theme,
+            viewport_aabb,
+            marker_obstacles: &[],
+            line_overlay_segments: &[],
+            hard_obstacles: &[],
+        };
+
+        // Right-side horizontal label moves inside with `ChartTextAnchor::End` and clears dot at `bar.right`.
+        let right_host = BarLabelHost {
+            bar_rect: Some(bar),
+            bar_color: rgb(30, 58, 138),
+            placement: BarLabelPlacement::Horizontal {
+                placement: HorizontalLabelPlacement::Right,
+                y: pt(67.0),
+                inner_obstacle_x: None,
+            },
+            metrics,
+            color: theme.label_color,
+        };
+        let right_reloc = try_relocate_bar_label_crown(right_host, 0, env)
+            .unwrap()
+            .expect("expected horizontal Right crown relocation");
+        assert_eq!(right_reloc.anchor, ChartTextAnchor::End);
+        assert_eq!(right_reloc.baseline, ChartTextBaseline::CapCenter);
+        assert!(right_reloc.effective.right <= bar.right - gap);
+        assert!(right_reloc.effective.top >= bar.top && right_reloc.effective.bottom <= bar.bottom);
+        assert!(!right_reloc.effective.intersects_circle(
+            bar.right,
+            67.0,
+            callout_dot_outer_radius_pt(false)
+        ));
+
+        // Left-side horizontal label moves inside with `ChartTextAnchor::Start` and clears dot at `bar.left`.
+        let left_host = BarLabelHost {
+            placement: BarLabelPlacement::Horizontal {
+                placement: HorizontalLabelPlacement::Left,
+                y: pt(67.0),
+                inner_obstacle_x: None,
+            },
+            ..right_host
+        };
+        let left_reloc = try_relocate_bar_label_crown(left_host, 0, env)
+            .unwrap()
+            .expect("expected horizontal Left crown relocation");
+        assert_eq!(left_reloc.anchor, ChartTextAnchor::Start);
+        assert!(left_reloc.effective.left >= bar.left + gap);
+        assert!(!left_reloc.effective.intersects_circle(
+            bar.left,
+            67.0,
+            callout_dot_outer_radius_pt(false)
+        ));
+
+        // `footballField` midpoint diamond or opposite inside label blocks crown when closer than `gap`.
+        // `right_reloc` spans `[bar.right - gap - 24, bar.right - gap] = [172.5, 196.5]`.
+        let blocked_host = BarLabelHost {
+            placement: BarLabelPlacement::Horizontal {
+                placement: HorizontalLabelPlacement::Right,
+                y: pt(67.0),
+                inner_obstacle_x: Some((160.0, 170.0)), // 172.5 - 170.0 = 2.5 < 3.5 -> blocked!
+            },
+            ..right_host
+        };
+        assert!(
+            try_relocate_bar_label_crown(blocked_host, 0, env)
+                .unwrap()
+                .is_none(),
+            "expected inner_obstacle_x within bar_label_gap_pt to reject horizontal crown relocation"
+        );
+
+        let clear_host = BarLabelHost {
+            placement: BarLabelPlacement::Horizontal {
+                placement: HorizontalLabelPlacement::Right,
+                y: pt(67.0),
+                inner_obstacle_x: Some((150.0, 168.0)), // 172.5 - 168.0 = 4.5 >= 3.5 -> clear!
+            },
+            ..right_host
+        };
+        assert!(
+            try_relocate_bar_label_crown(clear_host, 0, env)
+                .unwrap()
+                .is_some(),
+            "expected inner_obstacle_x >= bar_label_gap_pt away to allow horizontal crown relocation"
+        );
+    }
+
+    #[test]
+    fn crown_relocation_rejects_marker_obstacles_and_adds_backdrop_on_line_overlay_segment() {
+        let theme = sample_theme();
+        let vp = ChartViewport::new(pt(420.0), pt(220.0)).unwrap();
+        let resolved_vp = theme.resolve_viewport(vp).unwrap();
+        let viewport_aabb = Aabb::from_viewport(vp);
+        let bar = Aabb::from_ltrb(100.0, 50.0, 140.0, 180.0);
+        let host = BarLabelHost {
+            bar_rect: Some(bar),
+            bar_color: rgb(30, 58, 138),
+            placement: BarLabelPlacement::Vertical {
+                placement: VerticalLabelPlacement::Above,
+                x: pt(120.0),
+            },
+            metrics: sample_metrics(),
+            color: theme.label_color,
+        };
+
+        // Marker obstacle inside the crown blocks relocation.
+        let env_marker = RelocationEnv {
+            resolved_vp,
+            theme: &theme,
+            viewport_aabb,
+            marker_obstacles: &[Aabb::from_ltrb(116.0, 54.0, 124.0, 62.0)],
+            line_overlay_segments: &[],
+            hard_obstacles: &[],
+        };
+        assert!(
+            try_relocate_bar_label_crown(host, 0, env_marker)
+                .unwrap()
+                .is_none()
+        );
+
+        // Polyline segment crossing the crown produces an expanded backdrop pill whose top edge
+        // expands toward `bar.top` (into the callout dot radius, letting Stage 1 detect the hit).
+        let env_seg = RelocationEnv {
+            resolved_vp,
+            theme: &theme,
+            viewport_aabb,
+            marker_obstacles: &[],
+            line_overlay_segments: &[Segment2D {
+                x1: 80.0,
+                y1: 58.0,
+                x2: 160.0,
+                y2: 58.0,
+            }],
+            hard_obstacles: &[],
+        };
+        let backed = try_relocate_bar_label_crown(host, 0, env_seg)
+            .unwrap()
+            .expect("expected polyline-crossing crown to emit backdrop pill");
+        assert!(backed.backdrop_rect.is_some());
+        // Expanded pill (`3.5 - 0.75 = 2.75 < 2.875`) enters the callout dot outer radius.
+        assert!(backed.effective.intersects_circle(
+            120.0,
+            bar.top,
+            callout_dot_outer_radius_pt(false)
+        ));
+    }
+}

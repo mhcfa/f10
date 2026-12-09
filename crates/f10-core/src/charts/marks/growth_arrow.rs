@@ -1642,26 +1642,44 @@ fn emit_broken_bracket_arm(
 }
 
 struct PlacedGrowthArrow<'a> {
-    arrow: &'a ResolvedArrow<'a>,
+    arrow: ResolvedArrow<'a>,
     chosen: EvaluatedCandidate,
     pill_rect: Rect,
     own_hard_obs_idx: usize,
 }
 
+/// Deferred `growthArrow` placement output spliced into `ctx.unclipped_primitives` after
+/// `render_callouts` so bracket gap breaking sees final relocated primary bar labels.
+pub(super) struct PendingGrowthArrows<'a> {
+    insert_idx: usize,
+    placed_arrows: Vec<PlacedGrowthArrow<'a>>,
+    metrics: GrowthArrowMetrics,
+    pub(super) arrowhead_aabbs: Vec<Aabb>,
+}
+
+#[derive(Clone, Copy)]
+struct GrowthArrowEmitStyle<'a> {
+    orientation: ChartOrientation,
+    theme: &'a ChartTheme,
+    value_size: Pt,
+    metrics: GrowthArrowMetrics,
+}
+
 fn emit_growth_arrow(
-    ctx: &mut CartesianPlotContext<'_>,
+    out: &mut Vec<ChartPrimitive>,
+    style: GrowthArrowEmitStyle<'_>,
     placed: &PlacedGrowthArrow<'_>,
     hard_obstacles: &[Aabb],
     marker_obstacles: &[Aabb],
-    metrics: GrowthArrowMetrics,
 ) -> Result<(), ChartError> {
-    let arrow = placed.arrow;
+    let arrow = &placed.arrow;
     let chosen = &placed.chosen;
+    let metrics = style.metrics;
     let accent = resolve_growth_arrow_color(
         arrow.mark.color,
         arrow.mark.start_value,
         arrow.mark.end_value,
-        ctx.theme,
+        style.theme,
     );
     let bracket_stroke = ChartStroke {
         color: accent,
@@ -1673,7 +1691,7 @@ fn emit_growth_arrow(
 
     // 1. Mitered stepped bracket `Path`(s), gap-broken against finalized hard obstacles (minus
     //    self) and point-like marker AABBs (never bar rects).
-    match (ctx.orientation, chosen.kind) {
+    match (style.orientation, chosen.kind) {
         (
             ChartOrientation::Vertical,
             CandidateKind::VerticalStraddle {
@@ -1682,7 +1700,7 @@ fn emit_growth_arrow(
             },
         ) => {
             emit_broken_bracket_arm(
-                &mut ctx.unclipped_primitives,
+                out,
                 &[
                     AxisAlignedSpan {
                         orientation: AxisSpanOrientation::Vertical,
@@ -1703,7 +1721,7 @@ fn emit_growth_arrow(
                 placed.own_hard_obs_idx,
             )?;
             emit_broken_bracket_arm(
-                &mut ctx.unclipped_primitives,
+                out,
                 &[
                     AxisAlignedSpan {
                         orientation: AxisSpanOrientation::Horizontal,
@@ -1726,7 +1744,7 @@ fn emit_growth_arrow(
         }
         (ChartOrientation::Vertical, CandidateKind::Continuous) => {
             emit_broken_bracket_arm(
-                &mut ctx.unclipped_primitives,
+                out,
                 &[
                     AxisAlignedSpan {
                         orientation: AxisSpanOrientation::Vertical,
@@ -1758,7 +1776,7 @@ fn emit_growth_arrow(
             CandidateKind::Continuous | CandidateKind::VerticalStraddle { .. },
         ) => {
             emit_broken_bracket_arm(
-                &mut ctx.unclipped_primitives,
+                out,
                 &[
                     AxisAlignedSpan {
                         orientation: AxisSpanOrientation::Horizontal,
@@ -1789,7 +1807,7 @@ fn emit_growth_arrow(
 
     // 2. Filled unstroked triangular arrowhead `Polygon`.
     let [v0, v1, v2] = chosen.arrow_vertices;
-    ctx.unclipped_primitives.push(ChartPrimitive::Polygon {
+    out.push(ChartPrimitive::Polygon {
         points: vec![
             point_from_f64("growth_arrow.arrow_tip", v0.0, v0.1)?,
             point_from_f64("growth_arrow.arrow_base_a", v1.0, v1.1)?,
@@ -1800,10 +1818,10 @@ fn emit_growth_arrow(
     });
 
     // 3. Opaque bordered pill `Rect`.
-    ctx.unclipped_primitives.push(ChartPrimitive::Rect {
+    out.push(ChartPrimitive::Rect {
         rect: placed.pill_rect,
         radius: pt_non_neg_from_f64("growth_arrow.pill_radius", PILL_RADIUS_PT)?,
-        fill: Some(ctx.theme.callout_fill),
+        fill: Some(style.theme.callout_fill),
         stroke: Some(ChartStroke {
             color: accent,
             width: pt_non_neg_from_f64("growth_arrow.pill_stroke", PILL_STROKE_PT)?,
@@ -1813,22 +1831,54 @@ fn emit_growth_arrow(
 
     // 4. Contrast-gated tabular pill `Text`.
     let text_color =
-        resolve_legible_label_color(accent, ctx.theme.callout_fill, ctx.theme.label_color);
+        resolve_legible_label_color(accent, style.theme.callout_fill, style.theme.label_color);
     let text_x = chosen.pill_aabb.left + 0.5 * arrow.pill.pill_w;
     let text_y = chosen.pill_aabb.top + metrics.pad_y + arrow.pill.asc - 0.5 * arrow.pill.cap_h;
-    ctx.unclipped_primitives
-        .push(ChartPrimitive::Text(ChartText {
-            content: arrow.mark.label.clone(),
-            position: point_from_f64("growth_arrow.text", text_x, text_y)?,
-            anchor: ChartTextAnchor::Middle,
-            baseline: ChartTextBaseline::CapCenter,
-            size: ctx.resolved_viewport.typography.value_size,
-            weight: PILL_TEXT_WEIGHT,
-            italic: false,
-            tnum: true,
-            color: text_color,
-        }));
+    out.push(ChartPrimitive::Text(ChartText {
+        content: arrow.mark.label.clone(),
+        position: point_from_f64("growth_arrow.text", text_x, text_y)?,
+        anchor: ChartTextAnchor::Middle,
+        baseline: ChartTextBaseline::CapCenter,
+        size: style.value_size,
+        weight: PILL_TEXT_WEIGHT,
+        italic: false,
+        tnum: true,
+        color: text_color,
+    }));
 
+    Ok(())
+}
+
+/// Splices deferred gap-broken `growthArrow` brackets, arrowheads, pills, and text into
+/// `ctx.unclipped_primitives` at `pending.insert_idx` once all primary-label relocations
+/// (`lineOverlay` and `callout`) are finalized, preserving exact `growthArrow -> callout` z-order.
+pub(super) fn splice_growth_arrows(
+    ctx: &mut CartesianPlotContext<'_>,
+    pending: PendingGrowthArrows<'_>,
+    hard_obstacles: &[Aabb],
+    marker_obstacles: &[Aabb],
+) -> Result<(), ChartError> {
+    if pending.placed_arrows.is_empty() {
+        return Ok(());
+    }
+    let style = GrowthArrowEmitStyle {
+        orientation: ctx.orientation,
+        theme: ctx.theme,
+        value_size: ctx.resolved_viewport.typography.value_size,
+        metrics: pending.metrics,
+    };
+    let mut arrow_prims = Vec::with_capacity(pending.placed_arrows.len() * 5);
+    for placed in &pending.placed_arrows {
+        emit_growth_arrow(
+            &mut arrow_prims,
+            style,
+            placed,
+            hard_obstacles,
+            marker_obstacles,
+        )?;
+    }
+    ctx.unclipped_primitives
+        .splice(pending.insert_idx..pending.insert_idx, arrow_prims);
     Ok(())
 }
 
@@ -1877,30 +1927,30 @@ fn resolve_growth_arrow_anchor(
     Ok(Some(anchor))
 }
 
-/// Read-only obstacle slices consumed when placing and gap-breaking `growthArrow` marks.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct GrowthArrowRenderInputs<'a> {
-    pub(super) primary_label_boxes: &'a [Rect],
-    pub(super) marker_obstacles: &'a [Aabb],
-}
-
-/// Step 6: `growthArrow` unclipped stepped brackets, triangular arrowheads, and opaque bordered
-/// pill labels emitted after `pointMarker` and before deferred `referenceLine` splicing and `callout`.
-pub(super) fn render_growth_arrows(
+/// Step 7: places `growthArrow` stepped brackets, arrowheads, and opaque bordered pill labels
+/// (registering pills into `outcome.mark_label_boxes`/`hard_obstacles` and bracket/arrowhead
+/// geometry into `active_obstacles`), returning `PendingGrowthArrows` for deferred gap-broken
+/// emission in Step 9 after `render_callouts` finalizes primary-label relocations.
+pub(super) fn render_growth_arrows<'a>(
     ctx: &mut CartesianPlotContext<'_>,
-    growth_arrows: &[&GrowthArrowMark],
+    growth_arrows: &[&'a GrowthArrowMark],
     env: &MarkRenderEnv<'_>,
-    inputs: GrowthArrowRenderInputs<'_>,
+    primary_label_boxes: &[Rect],
     active_obstacles: &mut Option<SeriesObstacles>,
     hard_obstacles: &mut Vec<Aabb>,
     outcome: &mut OverlayMarksOutcome,
-) -> Result<(), ChartError> {
-    let primary_label_boxes = inputs.primary_label_boxes;
+) -> Result<PendingGrowthArrows<'a>, ChartError> {
+    let metrics = GrowthArrowMetrics::for_viewport(ctx.resolved_viewport);
+    let insert_idx = ctx.unclipped_primitives.len();
     if growth_arrows.is_empty() {
-        return Ok(());
+        return Ok(PendingGrowthArrows {
+            insert_idx,
+            placed_arrows: Vec::new(),
+            metrics,
+            arrowhead_aabbs: Vec::new(),
+        });
     }
 
-    let metrics = GrowthArrowMetrics::for_viewport(ctx.resolved_viewport);
     let mut resolved = Vec::with_capacity(growth_arrows.len());
     let mut high_intervals = Vec::new();
     let mut low_intervals = Vec::new();
@@ -1991,7 +2041,8 @@ pub(super) fn render_growth_arrows(
     }
 
     let mut placed_arrows = Vec::with_capacity(resolved.len());
-    for arrow in &resolved {
+    let mut arrowhead_aabbs = Vec::with_capacity(resolved.len());
+    for arrow in resolved {
         let layout = classify_bridge_layout(
             ctx.orientation,
             arrow.start_cat,
@@ -2072,12 +2123,12 @@ pub(super) fn render_growth_arrows(
             };
 
             let bridges =
-                build_bridge_candidates(&cand_ctx, arrow, &side_geom, layout, (env_min, env_max));
+                build_bridge_candidates(&cand_ctx, &arrow, &side_geom, layout, (env_min, env_max));
             for bridge in bridges {
                 for cross_center in cross_centers.into_iter().flatten() {
                     let cand = evaluate_candidate(
                         &cand_ctx,
-                        arrow,
+                        &arrow,
                         &side_geom,
                         CandidateQuery {
                             side_rank,
@@ -2107,6 +2158,7 @@ pub(super) fn render_growth_arrows(
             let obs = active_obstacles.get_or_insert_with(|| env.series_obstacles.clone());
             obs.segments.extend_from_slice(chosen.segments.as_slice());
             obs.rects.push(chosen.arrowhead_aabb);
+            arrowhead_aabbs.push(chosen.arrowhead_aabb);
             placed_arrows.push(PlacedGrowthArrow {
                 arrow,
                 chosen,
@@ -2116,15 +2168,10 @@ pub(super) fn render_growth_arrows(
         }
     }
 
-    for placed in &placed_arrows {
-        emit_growth_arrow(
-            ctx,
-            placed,
-            hard_obstacles,
-            inputs.marker_obstacles,
-            metrics,
-        )?;
-    }
-
-    Ok(())
+    Ok(PendingGrowthArrows {
+        insert_idx,
+        placed_arrows,
+        metrics,
+        arrowhead_aabbs,
+    })
 }

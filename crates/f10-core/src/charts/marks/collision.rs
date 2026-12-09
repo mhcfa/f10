@@ -112,6 +112,13 @@ pub(super) fn detect_chart_label_collisions(
         let unit = if n == 1 { "callout" } else { "callouts" };
         reasons.push(format!("{n} {unit} outside chart bounds"));
     }
+    if marks_outcome.callout_leader_or_anchor_overlap_count > 0 {
+        let n = marks_outcome.callout_leader_or_anchor_overlap_count;
+        let unit = if n == 1 { "callout" } else { "callouts" };
+        reasons.push(format!(
+            "{n} {unit} with leader or anchor overlapping labels"
+        ));
+    }
     if let (Some(primary_box), Some(secondary_box)) = (
         canvas.primary_axis_label_box,
         canvas.secondary_axis_label_box,
@@ -201,6 +208,32 @@ mod tests {
             assert_eq!(
                 diag_two.message,
                 "bar labels overlap (2 labels overlapping axis labels)"
+            );
+
+            let one_leader = OverlayMarksOutcome {
+                callout_leader_or_anchor_overlap_count: 1,
+                ..OverlayMarksOutcome::default()
+            };
+            let diag_leader_one =
+                detect_chart_label_collisions(&canvas, "chart labels overlap", &[], &one_leader)
+                    .expect("expected diagnostic for 1 callout leader/anchor overlap");
+            assert_eq!(diag_leader_one.code, DiagnosticCode::ChartLabelCollision);
+            assert_eq!(diag_leader_one.severity, Severity::Error);
+            assert_eq!(
+                diag_leader_one.message,
+                "chart labels overlap (1 callout with leader or anchor overlapping labels)"
+            );
+
+            let two_leaders = OverlayMarksOutcome {
+                callout_leader_or_anchor_overlap_count: 2,
+                ..OverlayMarksOutcome::default()
+            };
+            let diag_leader_two =
+                detect_chart_label_collisions(&canvas, "chart labels overlap", &[], &two_leaders)
+                    .expect("expected diagnostic for 2 callout leader/anchor overlaps");
+            assert_eq!(
+                diag_leader_two.message,
+                "chart labels overlap (2 callouts with leader or anchor overlapping labels)"
             );
             Ok(())
         })

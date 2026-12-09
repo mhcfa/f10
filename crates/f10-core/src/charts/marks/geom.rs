@@ -99,6 +99,22 @@ impl Aabb {
         )
     }
 
+    pub(crate) fn contains_point(self, px: f64, py: f64) -> bool {
+        px >= self.left && px <= self.right && py >= self.top && py <= self.bottom
+    }
+
+    /// Strict interior overlap between this AABB and a circle centered at `(cx, cy)` with radius `r`.
+    /// Returns `false` for boundary-only tangency or non-positive/non-finite inputs.
+    pub(crate) fn intersects_circle(self, cx: f64, cy: f64, r: f64) -> bool {
+        if !cx.is_finite() || !cy.is_finite() || !r.is_finite() || r <= 0.0 {
+            return false;
+        }
+        let (qx, qy) = self.closest_point(cx, cy);
+        let dx = cx - qx;
+        let dy = cy - qy;
+        dx * dx + dy * dy < r * r
+    }
+
     pub(crate) fn to_rect(self, field: &'static str) -> Result<Rect, ChartError> {
         Ok(Rect::new(
             pt_from_f64(field, self.left)?,
@@ -389,6 +405,40 @@ mod tests {
 
     fn pt(v: f32) -> Pt {
         Pt::new("test", v).unwrap()
+    }
+
+    #[test]
+    fn aabb_intersects_circle_handles_interior_tangency_corners_and_non_finite() {
+        let rect = Aabb::from_ltrb(10.0, 20.0, 30.0, 40.0);
+
+        // Center strictly inside AABB.
+        assert!(rect.intersects_circle(20.0, 30.0, 0.5));
+        // Center on boundary edge -> distance 0 < r.
+        assert!(rect.intersects_circle(10.0, 30.0, 0.01));
+        // Strictly tangent to left edge (distance == r) -> false (strict interior overlap).
+        assert!(!rect.intersects_circle(7.0, 30.0, 3.0));
+        // Slightly overlapping left edge -> true.
+        assert!(rect.intersects_circle(7.01, 30.0, 3.0));
+        // Horizontal gap clearance (`bar_label_gap_pt = 3.5` vs `callout_dot_outer_radius_pt = 2.875`).
+        assert!(!rect.intersects_circle(6.5, 30.0, 2.875));
+        // Corner distance: (10 - 8)^2 + (20 - 18)^2 = 8; r = 2.8 -> r^2 = 7.84 (misses), r = 2.85 -> r^2 = 8.1225 (hits).
+        assert!(!rect.intersects_circle(8.0, 18.0, 2.8));
+        assert!(rect.intersects_circle(8.0, 18.0, 2.85));
+
+        // Non-positive and non-finite inputs always return false.
+        assert!(!rect.intersects_circle(20.0, 30.0, 0.0));
+        assert!(!rect.intersects_circle(20.0, 30.0, -5.0));
+        assert!(!rect.intersects_circle(20.0, 30.0, f64::NAN));
+        assert!(!rect.intersects_circle(20.0, 30.0, f64::INFINITY));
+        assert!(!rect.intersects_circle(20.0, 30.0, f64::NEG_INFINITY));
+        assert!(!rect.intersects_circle(f64::NAN, 30.0, 5.0));
+        assert!(!rect.intersects_circle(20.0, f64::INFINITY, 5.0));
+
+        // Closed containment check for quantized lifted origins.
+        assert!(rect.contains_point(10.0, 20.0));
+        assert!(rect.contains_point(30.0, 40.0));
+        assert!(!rect.contains_point(9.99, 20.0));
+        assert!(!rect.contains_point(30.0, 40.01));
     }
 
     #[test]

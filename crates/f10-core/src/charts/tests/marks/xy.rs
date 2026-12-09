@@ -315,3 +315,338 @@ fn c08_scenario_8_xy_overlay_marks_z_order_gap_breaking_legend_and_per_axis_clip
         .is_err()
     );
 }
+
+#[test]
+fn scenario_6bc_xy_callout_leader_anchor_diagnostics_and_large_bubble_perimeter_fallback() {
+    use crate::charts::marks::{
+        Aabb, Segment2D, callout_dot_outer_radius_pt, segment_intersects_aabb,
+    };
+    use crate::charts::scene::{TextBoxMetrics, chart_text_aabb};
+    use crate::charts::{
+        BubbleInput, BubblePointInput, BubbleSeriesInput, ChartLegendLoc, render_bubble,
+    };
+    use crate::diagnostic::{DiagnosticCode, Severity};
+    use crate::geometry::Pt;
+    use crate::text::{FontMeasurer, TextMeasureStyle};
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(460.0), pt(280.0)).unwrap();
+    let co_color = rgb(217, 119, 6);
+
+    // (b) `scatter`: `xyCallout` anchored directly inside an UpperLeft corner legend card emits
+    // `CHART_LABEL_COLLISION` reporting `1 callout with leader or anchor overlapping labels`.
+    let scatter_blocked = ScatterInput {
+        series: vec![
+            ScatterSeriesInput {
+                name: "Enterprise Growth".to_owned(),
+                points: vec![ScatterPointInput {
+                    x: 80.0,
+                    y: 25.0,
+                    label: None,
+                }],
+                color: None,
+                shape: Some(ChartMarkerShape::Circle),
+            },
+            ScatterSeriesInput {
+                name: "Mid-Market Core".to_owned(),
+                points: vec![ScatterPointInput {
+                    x: 70.0,
+                    y: 35.0,
+                    label: None,
+                }],
+                color: None,
+                shape: Some(ChartMarkerShape::Square),
+            },
+        ],
+        x_axis_label: Some("X".to_owned()),
+        y_axis_label: Some("Y".to_owned()),
+        x_value_fmt: None,
+        y_value_fmt: None,
+        x_lim: Some((0.0, 100.0)),
+        y_lim: Some((0.0, 100.0)),
+        x_domain_mode: None,
+        y_domain_mode: None,
+        legend_loc: Some(ChartLegendLoc::UpperLeft),
+        legend_ncol: Some(std::num::NonZeroUsize::new(1).unwrap()),
+        marks: vec![XyChartMark::Callout(XyCalloutMark {
+            x: 8.0,
+            y: 92.0,
+            text: "Legend hit".to_owned(),
+            color: Some(co_color),
+        })],
+    };
+    let out_scatter = render_scatter(&scatter_blocked, vp, &theme, &shaper).unwrap();
+    let scatter_diag = out_scatter
+        .diagnostics
+        .iter()
+        .find(|d| d.code == DiagnosticCode::ChartLabelCollision && d.severity == Severity::Error)
+        .expect("expected CHART_LABEL_COLLISION on scatter xyCallout hitting legend card");
+    assert!(
+        scatter_diag
+            .message
+            .contains("1 callout with leader or anchor overlapping labels"),
+        "expected singular leader/anchor overlap reason, got `{}`",
+        scatter_diag.message
+    );
+
+    // Also verify `scatter` `xyCallout` hitting a direct `point.label` (anchor placed directly on
+    // the point label's centroid).
+    let scatter_labeled = ScatterInput {
+        series: vec![ScatterSeriesInput {
+            name: "S".to_owned(),
+            points: vec![ScatterPointInput {
+                x: 50.0,
+                y: 50.0,
+                label: Some("ACME".to_owned()),
+            }],
+            color: None,
+            shape: Some(ChartMarkerShape::Circle),
+        }],
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: Vec::new(),
+        ..scatter_blocked.clone()
+    };
+    let out_probe = render_scatter(&scatter_labeled, vp, &theme, &shaper).unwrap();
+    let acme_lbl = out_probe
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "ACME" => Some(t),
+            _ => None,
+        })
+        .expect("expected ACME point label");
+    let pb = out_probe.scene.plot_box;
+    let label_x_val = 100.0 * (f64::from(acme_lbl.position.x.get()) - f64::from(pb.x().get()))
+        / f64::from(pb.width().get());
+    let label_y_val = 100.0
+        * (f64::from(pb.bottom().unwrap().get()) - f64::from(acme_lbl.position.y.get()) + 2.0)
+        / f64::from(pb.height().get());
+    let scatter_hit_label = ScatterInput {
+        marks: vec![XyChartMark::Callout(XyCalloutMark {
+            x: label_x_val,
+            y: label_y_val,
+            text: "Hits ACME".to_owned(),
+            color: Some(co_color),
+        })],
+        ..scatter_labeled
+    };
+    let out_hit_label = render_scatter(&scatter_hit_label, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_hit_label.diagnostics.iter().any(|d| {
+            d.code == DiagnosticCode::ChartLabelCollision
+                && d.message
+                    .contains("1 callout with leader or anchor overlapping labels")
+        }),
+        "expected CHART_LABEL_COLLISION when scatter xyCallout hits direct point.label, got {:?}",
+        out_hit_label.diagnostics
+    );
+
+    // (c) Large labeled `bubble`: without callout, `"A"` centers inside the large bubble; with an
+    // `xyCallout` anchored at `(50, 50)`, `"A"` falls back to perimeter placement and resolves
+    // cleanly with 0 diagnostics and zero dot/leader-vs-label intersections!
+    let bubble_base = BubbleInput {
+        series: vec![BubbleSeriesInput {
+            name: "Cohort".to_owned(),
+            points: vec![
+                BubblePointInput {
+                    x: 50.0,
+                    y: 50.0,
+                    size: 100.0,
+                    label: Some("A".to_owned()),
+                },
+                BubblePointInput {
+                    x: 20.0,
+                    y: 25.0,
+                    size: 20.0,
+                    label: None,
+                },
+            ],
+            color: Some(rgb(30, 58, 138)),
+        }],
+        x_axis_label: Some("X".to_owned()),
+        y_axis_label: Some("Y".to_owned()),
+        x_value_fmt: None,
+        y_value_fmt: None,
+        x_lim: Some((0.0, 100.0)),
+        y_lim: Some((0.0, 100.0)),
+        x_domain_mode: None,
+        y_domain_mode: None,
+        size_label: None,
+        size_fmt: None,
+        size_max: None,
+        size_legend_loc: Some(crate::spec::BubbleSizeLegendLoc::None),
+        fill_opacity: None,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+    let out_bubble_base = render_bubble(&bubble_base, vp, &theme, &shaper).unwrap();
+    let base_circle = clipped_children_for_plot(
+        &out_bubble_base.scene.primitives,
+        out_bubble_base.scene.plot_box,
+    )
+    .iter()
+    .find_map(|p| match p {
+        ChartPrimitive::Circle { center, radius, .. } if radius.get() > 10.0 => Some(*center),
+        _ => None,
+    })
+    .expect("expected large bubble circle");
+    let base_a = out_bubble_base
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "A" => Some(t),
+            _ => None,
+        })
+        .expect("expected centered bubble label A");
+    assert!(
+        (base_a.position.x.get() - base_circle.x.get()).abs() < 0.05
+            && (base_a.position.y.get() - base_circle.y.get()).abs() < 0.05,
+        "sanity: without xyCallout, large bubble label `A` centers inside circle"
+    );
+
+    let bubble_callout = BubbleInput {
+        marks: vec![XyChartMark::Callout(XyCalloutMark {
+            x: 50.0,
+            y: 50.0,
+            text: "Core asset".to_owned(),
+            color: Some(co_color),
+        })],
+        ..bubble_base.clone()
+    };
+    let out_bubble_co = render_bubble(&bubble_callout, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_bubble_co.diagnostics.is_empty(),
+        "large labeled bubble with xyCallout must fall back to perimeter label cleanly, got {:?}",
+        out_bubble_co.diagnostics
+    );
+    let moved_a = out_bubble_co
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "A" => Some(t),
+            _ => None,
+        })
+        .expect("expected perimeter bubble label A");
+    let dist_from_center = f64::from(moved_a.position.x.get() - base_circle.x.get())
+        .hypot(f64::from(moved_a.position.y.get() - base_circle.y.get()));
+    assert!(
+        dist_from_center > 10.0,
+        "expected bubble label `A` relocated onto perimeter outside circle, got dist={dist_from_center}"
+    );
+
+    let families: Vec<&str> = theme.font_families.iter().map(String::as_str).collect();
+    let measured = shaper.measure_text(
+        "A",
+        &TextMeasureStyle {
+            families: &families,
+            size: moved_a.size,
+            weight: moved_a.weight,
+            italic: moved_a.italic,
+            letter_spacing: Pt::ZERO,
+            tnum: moved_a.tnum,
+        },
+    );
+    let moved_aabb = Aabb::from_rect(
+        chart_text_aabb(
+            moved_a.position,
+            moved_a.anchor,
+            moved_a.baseline,
+            TextBoxMetrics::from_measured(&measured),
+        )
+        .unwrap(),
+    );
+    let (l_start, l_end) = out_bubble_co
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Line { start, end, stroke } if stroke.color == co_color => {
+                Some((*start, *end))
+            }
+            _ => None,
+        })
+        .expect("expected bubble xyCallout leader");
+    assert!(!segment_intersects_aabb(
+        Segment2D {
+            x1: f64::from(l_start.x.get()),
+            y1: f64::from(l_start.y.get()),
+            x2: f64::from(l_end.x.get()),
+            y2: f64::from(l_end.y.get()),
+        },
+        moved_aabb
+    ));
+    assert!(!moved_aabb.intersects_circle(
+        f64::from(l_start.x.get()),
+        f64::from(l_start.y.get()),
+        callout_dot_outer_radius_pt(false)
+    ));
+
+    // Also verify bubble `xyCallout` anchored on corner legend emits `CHART_LABEL_COLLISION`,
+    // and out-of-domain X callout with auto x_lim + explicit y_lim keeps `Unclipped` (no premature
+    // `ctx.clip_state` mutation in `xy/bubble.rs`).
+    let bubble_legend_blocked = BubbleInput {
+        series: vec![
+            BubbleSeriesInput {
+                name: "Enterprise Growth".to_owned(),
+                points: vec![BubblePointInput {
+                    x: 80.0,
+                    y: 25.0,
+                    size: 50.0,
+                    label: None,
+                }],
+                color: None,
+            },
+            BubbleSeriesInput {
+                name: "Mid-Market Core".to_owned(),
+                points: vec![BubblePointInput {
+                    x: 70.0,
+                    y: 35.0,
+                    size: 30.0,
+                    label: None,
+                }],
+                color: None,
+            },
+        ],
+        legend_loc: Some(ChartLegendLoc::UpperLeft),
+        legend_ncol: Some(std::num::NonZeroUsize::new(1).unwrap()),
+        marks: vec![XyChartMark::Callout(XyCalloutMark {
+            x: 8.0,
+            y: 92.0,
+            text: "Bubble legend hit".to_owned(),
+            color: Some(co_color),
+        })],
+        ..bubble_base.clone()
+    };
+    let out_b_blocked = render_bubble(&bubble_legend_blocked, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_b_blocked.diagnostics.iter().any(|d| {
+            d.code == DiagnosticCode::ChartLabelCollision
+                && d.severity == Severity::Error
+                && d.message
+                    .contains("1 callout with leader or anchor overlapping labels")
+        }),
+        "expected CHART_LABEL_COLLISION on bubble xyCallout hitting legend card, got {:?}",
+        out_b_blocked.diagnostics
+    );
+
+    let bubble_clip_check = BubbleInput {
+        x_lim: None,
+        y_lim: Some((0.0, 100.0)),
+        marks: vec![XyChartMark::Callout(XyCalloutMark {
+            x: 500.0,
+            y: 50.0,
+            text: "Far X".to_owned(),
+            color: Some(co_color),
+        })],
+        ..bubble_base
+    };
+    let out_b_clip = render_bubble(&bubble_clip_check, vp, &theme, &shaper).unwrap();
+    assert_eq!(out_b_clip.scene.clip_state, ChartClipState::Unclipped);
+}

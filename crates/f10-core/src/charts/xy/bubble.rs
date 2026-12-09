@@ -8,12 +8,13 @@ use crate::charts::cartesian::{
 };
 use crate::charts::marks::{
     Aabb, AxisLimitKind, MIN_VISIBLE_BAND_SWATCH_OPACITY, PresetLegendDefault, SeriesObstacles,
-    XyAxisLimitKinds, XyChartMark, collect_xy_hard_obstacles, collect_xy_mark_domain_values,
-    finalize_xy_overlay_marks_and_collisions, mark_label_gap_pt, resolve_xy_chart_legend,
-    scale_rgba_alpha, validate_xy_marks,
+    XyAxisLimitKinds, XyChartMark, callout_dot_outer_radius_pt, collect_xy_hard_obstacles,
+    collect_xy_mark_domain_values, finalize_xy_overlay_marks_and_collisions, mark_label_gap_pt,
+    resolve_xy_chart_legend, scale_rgba_alpha, validate_xy_marks,
 };
 use crate::charts::scales::{
-    compute_explicit_linear_ticks, validate_optional_chart_text, validate_series_name,
+    compute_explicit_linear_ticks, normalize_f64_zero, validate_optional_chart_text,
+    validate_series_name,
 };
 use crate::charts::scene::{
     ChartError, ChartMarkerShape, ChartOutput, ChartPrimitive, ChartStroke, ChartText,
@@ -203,13 +204,6 @@ struct VisibleBubble<'a> {
     obstacle_r: f64,
     fill_color: Rgba,
     label: Option<&'a PreparedPointLabel>,
-}
-
-fn circle_overlaps_aabb(cx: f64, cy: f64, radius: f64, rect: Aabb) -> bool {
-    let (qx, qy) = rect.closest_point(cx, cy);
-    let dx = cx - qx;
-    let dy = cy - qy;
-    dx * dx + dy * dy < radius * radius
 }
 
 /// Renders a `bubble` chart at the exact resolved `viewport`.
@@ -511,6 +505,29 @@ pub fn render_bubble(
                 series_obstacles: &series_obstacles,
             };
 
+            // Collect mapped in-domain `xyCallout` anchors without mutating `ctx.clip_state`
+            // (clipping ownership stays solely in `render_xy_overlay_marks`).
+            let (x_min, x_max) = ctx.x_scale.domain();
+            let (y_min, y_max) = ctx.y_scale.domain();
+            let mut callout_anchors: Vec<(f64, f64)> = Vec::new();
+            for mark in &spec.marks {
+                match mark {
+                    XyChartMark::Callout(co) => {
+                        let x = normalize_f64_zero(co.x);
+                        let y = normalize_f64_zero(co.y);
+                        if x >= x_min && x <= x_max && y >= y_min && y <= y_max {
+                            let ax = f64::from(ctx.x_scale.map(x)?.get());
+                            let ay = f64::from(ctx.y_scale.map(y)?.get());
+                            callout_anchors.push((ax, ay));
+                        }
+                    }
+                    XyChartMark::ReferenceLine(_)
+                    | XyChartMark::Band(_)
+                    | XyChartMark::PointMarker(_) => {}
+                }
+            }
+            let callout_dot_r = callout_dot_outer_radius_pt(is_compact);
+
             for (idx, bubble) in visible_bubbles.iter().enumerate() {
                 let Some(label) = bubble.label else {
                     continue;
@@ -539,11 +556,19 @@ pub fn render_bubble(
                     .any(|&obs| centered_aabb.overlaps(obs));
                 let covered_by_later = visible_bubbles.get(idx + 1..).is_some_and(|later_slice| {
                     later_slice.iter().any(|later| {
-                        circle_overlaps_aabb(later.cx, later.cy, later.obstacle_r, centered_aabb)
+                        centered_aabb.intersects_circle(later.cx, later.cy, later.obstacle_r)
                     })
                 });
+                let hit_by_callout_dot = callout_anchors
+                    .iter()
+                    .any(|&(ax, ay)| centered_aabb.intersects_circle(ax, ay, callout_dot_r));
 
-                if fits_inside_circle && within_plot && clear_of_hard && !covered_by_later {
+                if fits_inside_circle
+                    && within_plot
+                    && clear_of_hard
+                    && !covered_by_later
+                    && !hit_by_callout_dot
+                {
                     let text_color = choose_contrasting_color(
                         bubble.fill_color,
                         ctx.theme.marker_halo_color,
