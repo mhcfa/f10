@@ -1295,6 +1295,7 @@ fn polish_scenario_5_and_6_bridge_label_tints_and_connector_style() {
 
 #[test]
 fn scenario_8_variance_bridge_symmetric_zero_spine_clearance() {
+    use crate::charts::marks::Aabb;
     use crate::charts::{LineOverlayAxis, LineOverlayMark};
     use crate::spec::SeriesMarker;
 
@@ -1474,5 +1475,112 @@ fn scenario_8_variance_bridge_symmetric_zero_spine_clearance() {
         relocated_nz.position.y.get(),
         bars_ov[2].0.y().get(),
         bars_ov[2].0.bottom().unwrap().get()
+    );
+
+    // (g) Flip rejected solely by `clear_of_other_bars`: near-zero negative delta S2 (`40 -> 4`)
+    //     clears `plot_box`, viewport, legends, frame labels, and sibling step labels when flipped
+    //     `Above 40`, yet overlaps adjacent taller bars S1 (`[40, 100]`) / S3 (`[0, 100]`).
+    let mut bar_blocked_flip = base_bridge_input(vec![
+        total_step("S0", 100.0),
+        delta_step("S1", -60.0), // [40, 100], label Below 40 (clear of S2 Above 40)
+        delta_step("S2", -36.0), // [4, 40], default Below 4 hits y(0) -> tries flipping Above 40
+        total_step("S3", 100.0), // [0, 100], label Above 100 (clear of S2 Above 40)
+        total_step("S4", 100.0),
+        total_step("S5", 100.0),
+        total_step("S6", 100.0),
+    ]);
+    bar_blocked_flip.y_lim = Some((0.0, 120.0));
+    bar_blocked_flip.value_fmt = Some(ValueFormatSpec::parse("${:,.4f}M").unwrap());
+    let narrow_bar_vp = ChartViewport::new(pt(240.0), pt(180.0)).unwrap();
+    let out_bar_blk =
+        render_variance_bridge(&bar_blocked_flip, narrow_bar_vp, &theme, &shaper).unwrap();
+    let s2_lbl = find_unclipped(&out_bar_blk, "-$36.0000M");
+    assert_eq!(
+        s2_lbl.baseline,
+        ChartTextBaseline::Hanging,
+        "flip colliding with adjacent non-host bars (`clear_of_other_bars`) must be rejected"
+    );
+    // Verify the hypothetical flipped `Above 40` box indeed clears `plot_box` and all sibling
+    // labels while overlapping S1's bar rect, proving `clear_of_other_bars` is the sole gate.
+    let bars_blk = extract_bar_rects(&out_bar_blk.scene.primitives, out_bar_blk.scene.plot_box);
+    let pb_blk = out_bar_blk.scene.plot_box;
+    let y_40 = f64::from(pb_blk.bottom().unwrap().get())
+        - (40.0 / 120.0) * f64::from(pb_blk.height().get());
+    let family_refs: Vec<&str> = theme.font_families.iter().map(String::as_str).collect();
+    let resolved_narrow = theme.resolve_viewport(narrow_bar_vp).unwrap();
+    let s2_metrics = crate::charts::scene::TextBoxMetrics::from_measured(&shaper.measure_text(
+        "-$36.0000M",
+        &TextMeasureStyle {
+            families: &family_refs,
+            size: resolved_narrow.typography.value_size,
+            weight: VALUE_LABEL_WEIGHT,
+            italic: false,
+            letter_spacing: Pt::ZERO,
+            tnum: true,
+        },
+    ));
+    let cand_above = Aabb::from_rect(
+        crate::charts::scene::chart_text_aabb(
+            Point {
+                x: s2_lbl.position.x,
+                y: pt((y_40 - crate::charts::bars::bar_label_gap_pt(resolved_narrow)) as f32),
+            },
+            ChartTextAnchor::Middle,
+            ChartTextBaseline::Alphabetic,
+            s2_metrics,
+        )
+        .unwrap(),
+    );
+    assert!(
+        !cand_above.exceeds(Aabb::from_rect(pb_blk)),
+        "hypothetical Above 40 candidate must stay inside plot_box: {cand_above:?} vs {pb_blk:?}"
+    );
+    let ci_blk = out_bar_blk
+        .scene
+        .primitives
+        .iter()
+        .position(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
+        .unwrap();
+    for prim in &out_bar_blk.scene.primitives[ci_blk + 1..] {
+        if let ChartPrimitive::Text(t) = prim
+            && t.content != "-$36.0000M"
+        {
+            let m = crate::charts::scene::TextBoxMetrics::from_measured(&shaper.measure_text(
+                &t.content,
+                &TextMeasureStyle {
+                    families: &family_refs,
+                    size: t.size,
+                    weight: t.weight,
+                    italic: t.italic,
+                    letter_spacing: Pt::ZERO,
+                    tnum: t.tnum,
+                },
+            ));
+            let sib = Aabb::from_rect(
+                crate::charts::scene::chart_text_aabb(t.position, t.anchor, t.baseline, m).unwrap(),
+            );
+            assert!(
+                !cand_above.overlaps(sib),
+                "hypothetical Above 40 candidate must clear sibling label `{}` ({sib:?}), got {cand_above:?}",
+                t.content
+            );
+        }
+    }
+    assert!(
+        cand_above.overlaps(Aabb::from_rect(bars_blk[1].0))
+            || cand_above.overlaps(Aabb::from_rect(bars_blk[3].0)),
+        "hypothetical Above 40 candidate must overlap adjacent S1/S3 bar: {cand_above:?}, S1={:?}, S3={:?}",
+        bars_blk[1].0,
+        bars_blk[3].0
+    );
+
+    // Control: widening the viewport so `Above 40` clears adjacent S1/S3 bars accepts the flip.
+    let wide_bar_vp = ChartViewport::new(pt(560.0), pt(180.0)).unwrap();
+    let out_bar_clear =
+        render_variance_bridge(&bar_blocked_flip, wide_bar_vp, &theme, &shaper).unwrap();
+    assert_eq!(
+        find_unclipped(&out_bar_clear, "-$36.0000M").baseline,
+        ChartTextBaseline::Alphabetic,
+        "once wide enough to clear adjacent bars, S2 must flip Above 40"
     );
 }

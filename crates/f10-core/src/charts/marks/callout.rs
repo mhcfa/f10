@@ -879,6 +879,7 @@ fn resolve_bar_callout_stage(
             marker_obstacles: bl_ctx.marker_obstacles,
             line_overlay_segments: bl_ctx.line_overlay_segments,
             hard_obstacles: &spec_hard,
+            series_bar_rects: &scoring_env.canvas_env.series_obstacles.rects,
         };
         if let Some(relocated) = try_relocate_bar_label_crown(host, obs_idx, reloc_env)? {
             if crown_hits_prior_callout(relocated.effective, placed_callouts, dot_r) {

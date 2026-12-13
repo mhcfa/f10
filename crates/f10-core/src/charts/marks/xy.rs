@@ -510,6 +510,7 @@ pub(crate) fn finalize_xy_overlay_marks_and_collisions(
         &canvas,
         collision_prefix,
         primary_label_boxes,
+        None,
         &marks_outcome,
     ) {
         canvas.diagnostics.push(collision_diag);

@@ -27,9 +27,11 @@ use crate::geometry::Rect;
 pub use crate::spec::MarkLabelPlacement;
 use crate::spec::{Rgba, SeriesMarker, StrokeStyle, ValueDomainMode};
 
-pub(crate) use self::bar_label::{BarLabelHost, BarLabelPlacement};
+pub(crate) use self::bar_label::{
+    BarLabelHost, BarLabelPlacement, BarObstacleSpan, PrimaryBarLabelHost,
+};
 pub(crate) use self::callout::callout_dot_outer_radius_pt;
-use self::collision::detect_chart_label_collisions;
+use self::collision::{BarLabelCollisionContext, detect_chart_label_collisions};
 use self::common::PlotCanvas;
 pub(crate) use self::common::{
     collect_hard_obstacles, collect_xy_hard_obstacles, mark_label_gap_pt,
@@ -182,7 +184,7 @@ pub enum ChartMark {
 /// Optional preset metadata threaded into overlay mark rendering.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct PrimaryOverlayContext<'a> {
-    pub(crate) bar_label_hosts: Option<&'a [Option<BarLabelHost>]>,
+    pub(crate) bar_label_hosts: Option<&'a [PrimaryBarLabelHost]>,
     pub(crate) cluster_layout: Option<ClusterSlotLayout>,
     pub(crate) series_marker_rects: &'a [Aabb],
 }
@@ -852,10 +854,17 @@ pub(crate) fn finalize_overlay_marks_and_collisions(
         ChartClipState::Unclipped => {}
     }
     let canvas = PlotCanvas::from_cartesian(ctx);
+    let bar_collision_ctx = overlay_ctx
+        .bar_label_hosts
+        .map(|hosts| BarLabelCollisionContext {
+            hosts,
+            bar_rects: &series_obstacles.rects,
+        });
     if let Some(collision_diag) = detect_chart_label_collisions(
         &canvas,
         collision_prefix,
         primary_label_boxes,
+        bar_collision_ctx,
         &marks_outcome,
     ) {
         canvas.diagnostics.push(collision_diag);

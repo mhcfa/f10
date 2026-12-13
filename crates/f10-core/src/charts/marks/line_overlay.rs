@@ -347,6 +347,7 @@ fn try_relocate_vertical_bar_label(
                 cand_rect: cur_rect,
             },
             self_obs_idx,
+            host.own_rects,
             env,
         )?
         .map(|relocated| (relocated, PrimaryLabelPlacementState::RelocatedOutward)));
@@ -448,6 +449,7 @@ fn protect_primary_labels_over_overlays(
             marker_obstacles: &overlay_obstacles.rects,
             line_overlay_segments: &overlay_obstacles.segments,
             hard_obstacles,
+            series_bar_rects: &env.series_obstacles.rects,
         };
         let relocated = match primary_labels
             .slots

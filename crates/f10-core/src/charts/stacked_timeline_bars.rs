@@ -14,10 +14,10 @@ use crate::charts::cartesian::{
     render_cartesian_frame_with_premeasured, validate_forecast_start,
 };
 use crate::charts::marks::{
-    Aabb, AxisLimitKind, BarLabelHost, BarLabelPlacement, ChartMark, PresetLegendDefault,
-    PrimaryOverlayContext, SeriesObstacles, collect_mark_domain_values,
-    extract_secondary_axis_spec, finalize_overlay_marks_and_collisions, resolve_chart_legend,
-    validate_marks,
+    Aabb, AxisLimitKind, BarLabelHost, BarLabelPlacement, BarObstacleSpan, ChartMark,
+    PresetLegendDefault, PrimaryBarLabelHost, PrimaryOverlayContext, SeriesObstacles,
+    collect_mark_domain_values, extract_secondary_axis_spec, finalize_overlay_marks_and_collisions,
+    resolve_chart_legend, validate_marks,
 };
 use crate::charts::scales::{normalize_f64_zero, validate_categories};
 use crate::charts::scene::{
@@ -319,7 +319,7 @@ pub fn render_stacked_timeline_bars(
             };
 
             let mut label_boxes: Vec<Rect> = Vec::new();
-            let mut label_hosts: Vec<Option<BarLabelHost>> = Vec::new();
+            let mut label_hosts: Vec<PrimaryBarLabelHost> = Vec::new();
             let mut series_obstacles = SeriesObstacles::default();
 
             for (c_idx, ((&pos_sum, &neg_sum), &net_total)) in stacked
@@ -345,6 +345,7 @@ pub fn render_stacked_timeline_bars(
                         })?;
                 let bar_right = pt_from_f64("separator.x1", f64::from(bar_x.get()) + bar_w_f64)?;
 
+                let col_obs_start = series_obstacles.rects.len();
                 let mut pos_cursor = 0.0_f64;
                 let mut neg_cursor = 0.0_f64;
                 let mut prev_pos_drawn_hi: Option<f64> = None;
@@ -415,6 +416,8 @@ pub fn render_stacked_timeline_bars(
                     }
                 }
 
+                let own_rects = BarObstacleSpan::new(col_obs_start, series_obstacles.rects.len());
+
                 if prev_pos_drawn_hi.is_some()
                     && prev_neg_drawn_lo.is_some()
                     && 0.0 > bounds.d_min
@@ -452,8 +455,9 @@ pub fn render_stacked_timeline_bars(
                         Some((rect, color)) => (Some(rect), color),
                         None => (None, ctx.theme.actual_color),
                     };
-                    label_hosts.push(Some(BarLabelHost {
+                    label_hosts.push(PrimaryBarLabelHost::Relocatable(BarLabelHost {
                         bar_rect,
+                        own_rects,
                         bar_color,
                         placement: BarLabelPlacement::Vertical {
                             placement,

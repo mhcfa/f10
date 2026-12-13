@@ -14,10 +14,11 @@ use crate::charts::cartesian::{
     render_cartesian_frame_with_premeasured,
 };
 use crate::charts::marks::{
-    AxisLimitKind, BarLabelHost, BarLabelPlacement, ChartMark, GrowthArrowPadOptions,
-    GrowthArrowPrimaryLabels, PresetLegendDefault, PrimaryOverlayContext, SeriesObstacles,
-    apply_growth_arrow_frame_pads, collect_mark_domain_values,
-    finalize_overlay_marks_and_collisions, resolve_chart_legend, validate_marks,
+    AxisLimitKind, BarLabelHost, BarLabelPlacement, BarObstacleSpan, ChartMark,
+    GrowthArrowPadOptions, GrowthArrowPrimaryLabels, PresetLegendDefault, PrimaryBarLabelHost,
+    PrimaryOverlayContext, SeriesObstacles, apply_growth_arrow_frame_pads,
+    collect_mark_domain_values, finalize_overlay_marks_and_collisions, resolve_chart_legend,
+    validate_marks,
 };
 use crate::charts::scales::validate_categories;
 use crate::charts::scene::{ChartClipState, ChartError, ChartOutput, ChartViewport};
@@ -194,7 +195,7 @@ pub fn render_grouped_horizontal_bars(
             };
 
             let mut label_boxes: Vec<Rect> = Vec::new();
-            let mut label_hosts: Vec<Option<BarLabelHost>> = Vec::new();
+            let mut label_hosts: Vec<PrimaryBarLabelHost> = Vec::new();
             let mut series_obstacles = SeriesObstacles::default();
 
             for c_idx in 0..category_count {
@@ -216,6 +217,7 @@ pub fn render_grouped_horizontal_bars(
                         ctx.clip_state = ChartClipState::Clipped;
                     }
 
+                    let obs_start = series_obstacles.rects.len();
                     let drawn_bar = if val != 0.0 {
                         let bar_y = slot_layout.bar_start(band_start_f64, s_idx, "bar.y")?;
                         bounds.emit_bar_rect(
@@ -232,6 +234,7 @@ pub fn render_grouped_horizontal_bars(
                     } else {
                         None
                     };
+                    let own_rects = BarObstacleSpan::new(obs_start, series_obstacles.rects.len());
 
                     if spec.show_values {
                         let cache_idx = c_idx
@@ -246,8 +249,9 @@ pub fn render_grouped_horizontal_bars(
                         let bar_cy =
                             slot_layout.bar_center(band_start_f64, s_idx, "value_label.y")?;
                         let placement = horizontal_label_placement(val, baseline_val);
-                        label_hosts.push(Some(BarLabelHost {
+                        label_hosts.push(PrimaryBarLabelHost::Relocatable(BarLabelHost {
                             bar_rect: drawn_bar,
+                            own_rects,
                             bar_color: s.color,
                             placement: BarLabelPlacement::Horizontal {
                                 placement,

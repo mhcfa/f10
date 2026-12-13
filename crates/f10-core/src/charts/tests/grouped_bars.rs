@@ -1404,3 +1404,179 @@ fn polish_scenario_2_grouped_bars_zero_boundary_and_normal_parity() {
         out_pos_hidden.scene.plot_box.height()
     );
 }
+
+#[test]
+fn grouped_bars_value_labels_overlapping_adjacent_taller_bars_emit_collision() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(255.0), pt(185.0)).unwrap();
+
+    // Narrow 2-column A4 slot (~255pt wide): 4-digit comma-formatted value labels ("1,094",
+    // "1,181", ...) centered above shorter grouped bars clear adjacent labels vertically
+    // (0 label-vs-label pairs) yet physically overlap the adjacent taller bars.
+    let overlapping = GroupedBarsInput {
+        categories: ["FY21", "FY22", "FY23", "FY24", "FY25"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        series: vec![
+            BarSeriesInput {
+                name: "Series A".to_owned(),
+                values: vec![980.0, 1094.0, 1181.0, 1320.0, 1450.0],
+                color: None,
+            },
+            BarSeriesInput {
+                name: "Series B".to_owned(),
+                values: vec![1850.0, 2150.0, 2480.0, 2790.0, 3100.0],
+                color: None,
+            },
+        ],
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:,.0f}").unwrap()),
+        y_lim: None,
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::Top),
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+    let out = render_grouped_bars(&overlapping, vp, &theme, &shaper).unwrap();
+    let diag = out
+        .diagnostics
+        .iter()
+        .find(|d| d.code == DiagnosticCode::ChartLabelCollision)
+        .expect("expected CHART_LABEL_COLLISION when value labels overlap adjacent taller bars");
+    assert_eq!(
+        diag.message,
+        "chart value labels overlap (4 labels overlapping bars)"
+    );
+
+    // Same data in a wide slot clears adjacent bars with zero diagnostics.
+    let wide_vp = ChartViewport::new(pt(420.0), pt(220.0)).unwrap();
+    let out_wide = render_grouped_bars(&overlapping, wide_vp, &theme, &shaper).unwrap();
+    assert!(
+        out_wide.diagnostics.is_empty(),
+        "expected wide slot to clear adjacent bars cleanly, got {:?}",
+        out_wide.diagnostics
+    );
+
+    // Disabling `show_values` clears the diagnostic on the narrow slot.
+    let hidden = GroupedBarsInput {
+        show_values: false,
+        ..overlapping.clone()
+    };
+    let out_hidden = render_grouped_bars(&hidden, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_hidden.diagnostics.is_empty(),
+        "expected show_values=false to clear bar-overlap collision, got {:?}",
+        out_hidden.diagnostics
+    );
+
+    // 3-series sandwich (shorter middle bar flanked by two taller bars): each middle label
+    // overlaps BOTH left and right bars, yet counts once per colliding label (4 labels, not 8).
+    let sandwich = GroupedBarsInput {
+        categories: ["Q1", "Q2", "Q3", "Q4"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        series: vec![
+            BarSeriesInput {
+                name: "Series A".to_owned(),
+                values: vec![2850.0, 3100.0, 2940.0, 3250.0],
+                color: None,
+            },
+            BarSeriesInput {
+                name: "Series B".to_owned(),
+                values: vec![1094.0, 1181.0, 1220.0, 1150.0],
+                color: None,
+            },
+            BarSeriesInput {
+                name: "Series C".to_owned(),
+                values: vec![2400.0, 2650.0, 2780.0, 2900.0],
+                color: None,
+            },
+        ],
+        ..overlapping.clone()
+    };
+    let out_sandwich = render_grouped_bars(&sandwich, vp, &theme, &shaper).unwrap();
+    let sandwich_diag = out_sandwich
+        .diagnostics
+        .iter()
+        .find(|d| d.code == DiagnosticCode::ChartLabelCollision)
+        .expect("expected CHART_LABEL_COLLISION on 3-series sandwich");
+    assert_eq!(
+        sandwich_diag.message,
+        "chart value labels overlap (4 labels overlapping bars)"
+    );
+
+    // Negative shorter bar (`Below` label) next to deeper negative bar also triggers collision.
+    let neg_overlap = GroupedBarsInput {
+        categories: ["FY21", "FY22", "FY23", "FY24", "FY25"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        series: vec![
+            BarSeriesInput {
+                name: "Series A".to_owned(),
+                values: vec![-980.0, -1094.0, -1181.0, -1320.0, -1450.0],
+                color: None,
+            },
+            BarSeriesInput {
+                name: "Series B".to_owned(),
+                values: vec![-1850.0, -2150.0, -2480.0, -2790.0, -3100.0],
+                color: None,
+            },
+        ],
+        ..overlapping
+    };
+    let out_neg = render_grouped_bars(&neg_overlap, vp, &theme, &shaper).unwrap();
+    let neg_diag = out_neg
+        .diagnostics
+        .iter()
+        .find(|d| d.code == DiagnosticCode::ChartLabelCollision)
+        .expect("expected CHART_LABEL_COLLISION on negative shorter-vs-deeper grouped bars");
+    assert!(
+        neg_diag.message.contains("labels overlapping bars"),
+        "expected bar-overlap reason on negative grouped bars, got `{}`",
+        neg_diag.message
+    );
+
+    // Zero-value bar (omitted rect, empty own_rects) with formatted label overlapping adjacent
+    // positive bar also triggers `overlapping bars`.
+    let zero_vs_tall = GroupedBarsInput {
+        categories: ["A", "B", "C", "D", "E"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        series: vec![
+            BarSeriesInput {
+                name: "Zero".to_owned(),
+                values: vec![0.0; 5],
+                color: None,
+            },
+            BarSeriesInput {
+                name: "Tall".to_owned(),
+                values: vec![2000.0; 5],
+                color: None,
+            },
+        ],
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("${:,.2f}").unwrap()),
+        y_lim: None,
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+    let out_zero_tall = render_grouped_bars(&zero_vs_tall, vp, &theme, &shaper).unwrap();
+    let zt_diag = out_zero_tall
+        .diagnostics
+        .iter()
+        .find(|d| d.code == DiagnosticCode::ChartLabelCollision)
+        .expect("expected CHART_LABEL_COLLISION when $0.00 label overlaps adjacent tall bar");
+    assert!(
+        zt_diag.message.contains("labels overlapping bars"),
+        "expected bar-overlap reason for zero-bar label, got `{}`",
+        zt_diag.message
+    );
+}

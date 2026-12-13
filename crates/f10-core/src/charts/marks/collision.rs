@@ -1,18 +1,29 @@
 //! Unified chart label and callout collision diagnostic reporting.
 
 use crate::charts::marks::OverlayMarksOutcome;
+use crate::charts::marks::bar_label::PrimaryBarLabelHost;
 use crate::charts::marks::common::PlotCanvas;
 use crate::charts::marks::geom::Aabb;
 use crate::charts::scene::ChartDiagnostic;
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::geometry::Rect;
 
+/// Primary bar-label host metadata paired with base series rects (`SeriesObstacles::rects`,
+/// including `footballField` midpoint diamonds), supplied only by bar-family presets to detect
+/// value/total labels overlapping non-host bar/series geometry.
+#[derive(Clone, Copy)]
+pub(super) struct BarLabelCollisionContext<'a> {
+    pub(super) hosts: &'a [PrimaryBarLabelHost],
+    pub(super) bar_rects: &'a [Aabb],
+}
+
 /// Shared collision detector covering primary labels, inline mark labels, legends, axis labels,
-/// viewport bounds, and callout residual overlaps / viewport exits.
+/// non-host bar geometry, viewport bounds, and callout residual overlaps / viewport exits.
 pub(super) fn detect_chart_label_collisions(
     canvas: &PlotCanvas<'_>,
     message_prefix: &str,
     primary_label_boxes: &[Rect],
+    bar_collision_ctx: Option<BarLabelCollisionContext<'_>>,
     marks_outcome: &OverlayMarksOutcome,
 ) -> Option<ChartDiagnostic> {
     let viewport_aabb = Aabb::from_viewport(canvas.resolved_viewport.viewport);
@@ -61,6 +72,22 @@ pub(super) fn detect_chart_label_collisions(
         .filter(|&&lb| frame_aabbs.iter().any(|&frame_box| lb.overlaps(frame_box)))
         .count();
 
+    let bar_overlaps = bar_collision_ctx.map_or(0, |bar_ctx| {
+        primary_label_boxes
+            .iter()
+            .enumerate()
+            .filter(|&(label_idx, &raw_rect)| {
+                let own = bar_ctx
+                    .hosts
+                    .get(label_idx)
+                    .copied()
+                    .map(PrimaryBarLabelHost::own_rects)
+                    .unwrap_or_default();
+                own.overlaps_non_host_bar(Aabb::from_rect(raw_rect), bar_ctx.bar_rects)
+            })
+            .count()
+    });
+
     let out_of_bounds = label_aabbs
         .iter()
         .filter(|&&lb| lb.exceeds(viewport_aabb))
@@ -88,6 +115,10 @@ pub(super) fn detect_chart_label_collisions(
         reasons.push(format!(
             "{axis_label_overlaps} {unit} overlapping axis labels"
         ));
+    }
+    if bar_overlaps > 0 {
+        let unit = if bar_overlaps == 1 { "label" } else { "labels" };
+        reasons.push(format!("{bar_overlaps} {unit} overlapping bars"));
     }
     if marks_outcome.primary_overlay_marker_overlap_count > 0 {
         let n = marks_outcome.primary_overlay_marker_overlap_count;
@@ -188,9 +219,14 @@ mod tests {
             let first = ctx.frame_label_boxes[0];
             let second = ctx.frame_label_boxes[1];
             let canvas = super::PlotCanvas::from_cartesian(ctx);
-            let diag_one =
-                detect_chart_label_collisions(&canvas, "bar labels overlap", &[first], &empty)
-                    .expect("expected axis-label overlap diagnostic for 1 label");
+            let diag_one = detect_chart_label_collisions(
+                &canvas,
+                "bar labels overlap",
+                &[first],
+                None,
+                &empty,
+            )
+            .expect("expected axis-label overlap diagnostic for 1 label");
             assert_eq!(diag_one.code, DiagnosticCode::ChartLabelCollision);
             assert_eq!(diag_one.severity, Severity::Error);
             assert_eq!(
@@ -202,6 +238,7 @@ mod tests {
                 &canvas,
                 "bar labels overlap",
                 &[first, second],
+                None,
                 &empty,
             )
             .expect("expected axis-label overlap diagnostic for 2 labels");
@@ -214,9 +251,14 @@ mod tests {
                 callout_leader_or_anchor_overlap_count: 1,
                 ..OverlayMarksOutcome::default()
             };
-            let diag_leader_one =
-                detect_chart_label_collisions(&canvas, "chart labels overlap", &[], &one_leader)
-                    .expect("expected diagnostic for 1 callout leader/anchor overlap");
+            let diag_leader_one = detect_chart_label_collisions(
+                &canvas,
+                "chart labels overlap",
+                &[],
+                None,
+                &one_leader,
+            )
+            .expect("expected diagnostic for 1 callout leader/anchor overlap");
             assert_eq!(diag_leader_one.code, DiagnosticCode::ChartLabelCollision);
             assert_eq!(diag_leader_one.severity, Severity::Error);
             assert_eq!(
@@ -228,12 +270,129 @@ mod tests {
                 callout_leader_or_anchor_overlap_count: 2,
                 ..OverlayMarksOutcome::default()
             };
-            let diag_leader_two =
-                detect_chart_label_collisions(&canvas, "chart labels overlap", &[], &two_leaders)
-                    .expect("expected diagnostic for 2 callout leader/anchor overlaps");
+            let diag_leader_two = detect_chart_label_collisions(
+                &canvas,
+                "chart labels overlap",
+                &[],
+                None,
+                &two_leaders,
+            )
+            .expect("expected diagnostic for 2 callout leader/anchor overlaps");
             assert_eq!(
                 diag_leader_two.message,
                 "chart labels overlap (2 callouts with leader or anchor overlapping labels)"
+            );
+
+            // Bar-overlap checks: singular, plural, multi-bar single-label dedup, own-bar exclusion
+            // (both Relocatable and FixedInside), and non-bar `None` context bypass.
+            use super::BarLabelCollisionContext;
+            use crate::charts::bars::VerticalLabelPlacement;
+            use crate::charts::marks::bar_label::{
+                BarLabelHost, BarLabelPlacement, BarObstacleSpan, PrimaryBarLabelHost,
+            };
+            use crate::charts::marks::geom::Aabb;
+            use crate::charts::scene::TextBoxMetrics;
+            use crate::geometry::Rect;
+
+            let bar0 = Aabb::from_ltrb(100.0, 80.0, 120.0, 150.0);
+            let bar1 = Aabb::from_ltrb(122.0, 40.0, 142.0, 150.0);
+            let bar2 = Aabb::from_ltrb(144.0, 40.0, 164.0, 150.0);
+            let bar_rects = [bar0, bar1, bar2];
+
+            // Label sitting strictly inside its own bar0 (`own_rects = 0..1`) -> 0 collisions
+            // for both `FixedInside` and `Relocatable` host variants.
+            let inside_own = Rect::new(pt(102.0), pt(85.0), pt(16.0), pt(8.0)).unwrap();
+            let fixed_hosts = [PrimaryBarLabelHost::FixedInside {
+                own_rects: BarObstacleSpan::new(0, 1),
+            }];
+            let reloc_hosts = [PrimaryBarLabelHost::Relocatable(BarLabelHost {
+                bar_rect: Some(bar0),
+                own_rects: BarObstacleSpan::new(0, 1),
+                bar_color: theme.actual_color,
+                placement: BarLabelPlacement::Vertical {
+                    placement: VerticalLabelPlacement::Above,
+                    x: pt(110.0),
+                },
+                metrics: TextBoxMetrics {
+                    width: pt(16.0),
+                    ascent: pt(6.5),
+                    descent: pt(1.5),
+                    cap_height: pt(5.5),
+                },
+                color: theme.label_color,
+            })];
+            for hosts in [&fixed_hosts[..], &reloc_hosts[..]] {
+                assert!(
+                    detect_chart_label_collisions(
+                        &canvas,
+                        "chart value labels overlap",
+                        &[inside_own],
+                        Some(BarLabelCollisionContext {
+                            hosts,
+                            bar_rects: &bar_rects,
+                        }),
+                        &empty,
+                    )
+                    .is_none(),
+                    "label inside own excluded bar span must not emit bar collision"
+                );
+            }
+
+            // One label overlapping BOTH bar1 and bar2 counts once ("1 label overlapping bars").
+            let spans_two_bars = Rect::new(pt(130.0), pt(60.0), pt(25.0), pt(8.0)).unwrap();
+            let diag_bar_one = detect_chart_label_collisions(
+                &canvas,
+                "chart value labels overlap",
+                &[spans_two_bars],
+                Some(BarLabelCollisionContext {
+                    hosts: &reloc_hosts,
+                    bar_rects: &bar_rects,
+                }),
+                &empty,
+            )
+            .expect("expected singular bar-overlap diagnostic");
+            assert_eq!(
+                diag_bar_one.message,
+                "chart value labels overlap (1 label overlapping bars)"
+            );
+
+            // Two labels overlapping non-host bars -> plural ("2 labels overlapping bars").
+            let hits_bar1 = Rect::new(pt(115.0), pt(70.0), pt(15.0), pt(8.0)).unwrap();
+            let hits_bar2 = Rect::new(pt(140.0), pt(90.0), pt(15.0), pt(8.0)).unwrap();
+            let two_hosts = [
+                PrimaryBarLabelHost::FixedInside {
+                    own_rects: BarObstacleSpan::new(0, 1),
+                },
+                PrimaryBarLabelHost::FixedInside {
+                    own_rects: BarObstacleSpan::new(1, 2),
+                },
+            ];
+            let diag_bar_two = detect_chart_label_collisions(
+                &canvas,
+                "chart value labels overlap",
+                &[hits_bar1, hits_bar2],
+                Some(BarLabelCollisionContext {
+                    hosts: &two_hosts,
+                    bar_rects: &bar_rects,
+                }),
+                &empty,
+            )
+            .expect("expected plural bar-overlap diagnostic");
+            assert_eq!(
+                diag_bar_two.message,
+                "chart value labels overlap (2 labels overlapping bars)"
+            );
+
+            // Non-bar context (`None`) skips bar-overlap checking.
+            assert!(
+                detect_chart_label_collisions(
+                    &canvas,
+                    "chart labels overlap",
+                    &[spans_two_bars],
+                    None,
+                    &empty,
+                )
+                .is_none()
             );
             Ok(())
         })
