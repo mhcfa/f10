@@ -14,10 +14,10 @@ use crate::charts::cartesian::{
     LegendSwatch, ValueDomainMode, render_cartesian_frame_with_premeasured,
 };
 use crate::charts::marks::{
-    Aabb, AxisLimitKind, BarLabelHost, BarLabelPlacement, ChartMark, PresetLegendDefault,
-    PrimaryOverlayContext, Segment2D, SeriesObstacles, collect_mark_domain_values,
-    extract_secondary_axis_spec, finalize_overlay_marks_and_collisions, resolve_chart_legend,
-    validate_marks,
+    Aabb, AxisLimitKind, BarLabelHost, BarLabelPlacement, BarObstacleSpan, ChartMark,
+    PresetLegendDefault, PrimaryBarLabelHost, PrimaryOverlayContext, Segment2D, SeriesObstacles,
+    collect_mark_domain_values, extract_secondary_axis_spec, finalize_overlay_marks_and_collisions,
+    resolve_chart_legend, validate_marks,
 };
 use crate::charts::scales::{
     normalize_f64_zero, validate_chart_text, validate_optional_chart_text,
@@ -397,10 +397,10 @@ pub fn render_variance_bridge(
             let bar_w_f64 = f64::from(bar_w.get());
 
             let mut label_boxes: Vec<Rect> = Vec::new();
-            let mut label_hosts: Vec<Option<BarLabelHost>> = Vec::new();
+            let mut label_hosts: Vec<PrimaryBarLabelHost> = Vec::new();
             let mut series_obstacles = SeriesObstacles::default();
             let mut bar_lefts: Vec<Pt> = Vec::with_capacity(accumulated.steps.len());
-            let mut drawn_bars: Vec<Option<(Aabb, Rgba)>> =
+            let mut drawn_bars: Vec<(Option<(Aabb, Rgba)>, BarObstacleSpan)> =
                 Vec::with_capacity(accumulated.steps.len());
 
             // 1. Emit bar rects inside `ctx.clipped_primitives` and track clip state.
@@ -418,6 +418,7 @@ pub fn render_variance_bridge(
                     ctx.clip_state = ChartClipState::Clipped;
                 }
 
+                let obs_start = series_obstacles.rects.len();
                 let drawn = if step.value != 0.0 {
                     let color = match step.kind {
                         BridgeStepKind::Total => total_color,
@@ -440,7 +441,8 @@ pub fn render_variance_bridge(
                 } else {
                     None
                 };
-                drawn_bars.push(drawn);
+                let own_rects = BarObstacleSpan::new(obs_start, series_obstacles.rects.len());
+                drawn_bars.push((drawn, own_rects));
             }
 
             // 2. Emit dotted horizontal step connectors after bar rects inside `ctx.clipped_primitives`.
@@ -528,6 +530,7 @@ pub fn render_variance_bridge(
                     metrics: TextBoxMetrics,
                     aabb: Aabb,
                     bar_rect: Option<Aabb>,
+                    own_rects: BarObstacleSpan,
                     bar_color: Rgba,
                 }
 
@@ -566,9 +569,10 @@ pub fn render_variance_bridge(
                         BridgeStepKind::Delta if step.value < 0.0 => negative_label_color,
                         BridgeStepKind::Delta => ctx.theme.label_color,
                     };
-                    let (bar_rect, bar_color) = match drawn_bars.get(idx).copied().flatten() {
-                        Some((rect, color)) => (Some(rect), color),
-                        None => (None, total_color),
+                    let (bar_rect, bar_color, own_rects) = match drawn_bars.get(idx).copied() {
+                        Some((Some((rect, color)), span)) => (Some(rect), color, span),
+                        Some((None, span)) => (None, total_color, span),
+                        None => (None, total_color, BarObstacleSpan::default()),
                     };
                     prepared_labels.push(PreparedStepLabel {
                         x: bar_cx,
@@ -580,6 +584,7 @@ pub fn render_variance_bridge(
                         metrics,
                         aabb: Aabb::from_rect(default_rect),
                         bar_rect,
+                        own_rects,
                         bar_color,
                     });
                 }
@@ -639,8 +644,12 @@ pub fn render_variance_bridge(
                             .iter()
                             .enumerate()
                             .any(|(j, other)| j != idx && cand.overlaps(other.aabb));
+                        let clear_of_other_bars = !entry
+                            .own_rects
+                            .overlaps_non_host_bar(cand, &series_obstacles.rects);
                         if clear_of_frame
                             && clear_of_siblings
+                            && clear_of_other_bars
                             && let Some(slot) = prepared_labels.get_mut(idx)
                         {
                             slot.anchor_val = step.start;
@@ -651,8 +660,9 @@ pub fn render_variance_bridge(
                 }
 
                 for entry in prepared_labels {
-                    label_hosts.push(Some(BarLabelHost {
+                    label_hosts.push(PrimaryBarLabelHost::Relocatable(BarLabelHost {
                         bar_rect: entry.bar_rect,
+                        own_rects: entry.own_rects,
                         bar_color: entry.bar_color,
                         placement: BarLabelPlacement::Vertical {
                             placement: entry.placement,

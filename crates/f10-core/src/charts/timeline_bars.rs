@@ -14,10 +14,10 @@ use crate::charts::cartesian::{
     ValueDomainMode, render_cartesian_frame_with_premeasured, validate_forecast_start,
 };
 use crate::charts::marks::{
-    AxisLimitKind, BarLabelHost, BarLabelPlacement, ChartMark, PresetLegendDefault,
-    PrimaryOverlayContext, SeriesObstacles, collect_mark_domain_values,
-    extract_secondary_axis_spec, finalize_overlay_marks_and_collisions, resolve_chart_legend,
-    validate_marks,
+    AxisLimitKind, BarLabelHost, BarLabelPlacement, BarObstacleSpan, ChartMark,
+    PresetLegendDefault, PrimaryBarLabelHost, PrimaryOverlayContext, SeriesObstacles,
+    collect_mark_domain_values, extract_secondary_axis_spec, finalize_overlay_marks_and_collisions,
+    resolve_chart_legend, validate_marks,
 };
 use crate::charts::scales::{validate_categories, validate_optional_chart_text};
 use crate::charts::scene::{ChartClipState, ChartError, ChartOutput, ChartViewport};
@@ -185,7 +185,7 @@ pub fn render_timeline_bars(
             };
 
             let mut label_boxes: Vec<Rect> = Vec::new();
-            let mut label_hosts: Vec<Option<BarLabelHost>> = Vec::new();
+            let mut label_hosts: Vec<PrimaryBarLabelHost> = Vec::new();
             let mut series_obstacles = SeriesObstacles::default();
 
             let forecast_label_color = resolve_legible_label_color(
@@ -221,6 +221,7 @@ pub fn render_timeline_bars(
                     actual_color
                 };
 
+                let obs_start = series_obstacles.rects.len();
                 let drawn_bar = if val != 0.0 {
                     bounds.emit_bar_rect(
                         ctx,
@@ -236,6 +237,7 @@ pub fn render_timeline_bars(
                 } else {
                     None
                 };
+                let own_rects = BarObstacleSpan::new(obs_start, series_obstacles.rects.len());
 
                 if spec.show_values {
                     let (text, metrics) = resolve_bar_label(
@@ -250,8 +252,9 @@ pub fn render_timeline_bars(
                         ctx.theme.label_color
                     };
                     let placement = value_label_placement(val, baseline_val);
-                    label_hosts.push(Some(BarLabelHost {
+                    label_hosts.push(PrimaryBarLabelHost::Relocatable(BarLabelHost {
                         bar_rect: drawn_bar,
+                        own_rects,
                         bar_color,
                         placement: BarLabelPlacement::Vertical {
                             placement,

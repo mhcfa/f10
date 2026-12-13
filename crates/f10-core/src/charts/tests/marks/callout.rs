@@ -3237,3 +3237,120 @@ fn hardening_mid_bar_callout_near_top_does_not_detach_via_stage2() {
     );
     assert!(find_callout_dot(&out_short.scene.primitives, accent).is_none());
 }
+
+#[test]
+fn stage1_crown_relocation_rejects_line_overlay_backdrop_overlapping_adjacent_bar() {
+    use crate::charts::{
+        BarSeriesInput, ChartTextBaseline, GroupedBarsInput, LineOverlayAxis, LineOverlayMark,
+        render_grouped_bars,
+    };
+    use crate::spec::SeriesMarker;
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(254.0), pt(185.0)).unwrap();
+    let accent = rgb(217, 119, 6);
+
+    // Compact 8-category x 3-series `groupedBars` (`bar_w ~ 6.3pt`, inter-bar gap `~0.85pt`):
+    // tabular `"1"` (`~4.2pt`) fits inside the middle bar's crown (`inset_x = 1.0pt`) when unbacked,
+    // clearing both taller adjacent bars, so Stage 1 succeeds cleanly.
+    let base = GroupedBarsInput {
+        categories: ["C0", "C1", "C2", "C3", "C4", "C5", "C6", "C7"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        series: vec![
+            BarSeriesInput {
+                name: "Left".to_owned(),
+                values: vec![0.4, 0.4, 0.4, 1.6, 0.4, 0.4, 0.4, 0.4],
+                color: Some(rgb(71, 85, 105)),
+            },
+            BarSeriesInput {
+                name: "Mid".to_owned(),
+                values: vec![0.4, 0.4, 0.4, 1.0, 0.4, 0.4, 0.4, 0.4],
+                color: Some(rgb(30, 58, 138)),
+            },
+            BarSeriesInput {
+                name: "Right".to_owned(),
+                values: vec![0.4, 0.4, 0.4, 1.6, 0.4, 0.4, 0.4, 0.4],
+                color: Some(rgb(100, 116, 139)),
+            },
+        ],
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        y_lim: Some((0.0, 3.0)),
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![ChartMark::Callout(CalloutMark {
+            category_index: 3,
+            value: 1.0,
+            text: "Dip".to_owned(),
+            color: Some(accent),
+        })],
+    };
+    let out_unbacked = render_grouped_bars(&base, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_unbacked.diagnostics.is_empty(),
+        "unbacked Stage 1 crown relocation must resolve cleanly, got {:?}",
+        out_unbacked.diagnostics
+    );
+    assert!(
+        find_callout_dot(&out_unbacked.scene.primitives, accent).is_some(),
+        "expected anchored Stage 1 callout dot when unbacked crown clears adjacent bars"
+    );
+    let crown_lbl = out_unbacked
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t)
+                if t.content == "1" && t.baseline == ChartTextBaseline::Hanging =>
+            {
+                Some(t)
+            }
+            _ => None,
+        })
+        .expect("expected middle bar `1` relocated into crown (`Hanging`) without lineOverlay");
+    let crown_aabb = measure_text_aabb(crown_lbl, &theme, &shaper);
+    let crown_mid_y = 0.5 * (crown_aabb.top + crown_aabb.bottom);
+    let pb = out_unbacked.scene.plot_box;
+    let seg_val =
+        3.0 * (f64::from(pb.bottom().unwrap().get()) - crown_mid_y) / f64::from(pb.height().get());
+
+    // Adding an unmarked horizontal `lineOverlay` segment right through the crown expands a
+    // `calloutFill` backdrop pill (`pad_x = 2.0pt` compact) past the narrow inter-bar gap into
+    // both taller adjacent bars -> `callout.rs` `series_bar_rects` must reject Stage 1 and fall
+    // back cleanly to Stage 2 (dotless lifted stem, `"1"` stays outside `Alphabetic`).
+    let mut with_seg = base;
+    with_seg.marks.insert(
+        0,
+        ChartMark::LineOverlay(LineOverlayMark {
+            values: vec![Some(seg_val); 8],
+            axis: LineOverlayAxis::Primary,
+            label: None,
+            color: None,
+            line_style: Some(StrokeStyle::Solid),
+            marker: SeriesMarker::None,
+            show_values: false,
+        }),
+    );
+    let out_seg = render_grouped_bars(&with_seg, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_seg.diagnostics.is_empty(),
+        "segment-backdrop-blocked Stage 1 must fall back cleanly to Stage 2, got {:?}",
+        out_seg.diagnostics
+    );
+    assert!(
+        find_callout_dot(&out_seg.scene.primitives, accent).is_none(),
+        "expected Stage 2 dotless lifted stem once expanded crown backdrop hits adjacent bars"
+    );
+    assert!(
+        !out_seg.scene.primitives.iter().any(|p| matches!(
+            p,
+            ChartPrimitive::Text(t) if t.content == "1" && t.baseline == ChartTextBaseline::Hanging
+        )),
+        "middle bar `1` must NOT relocate into crown when its expanded backdrop pill overlaps adjacent bars"
+    );
+}

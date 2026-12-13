@@ -716,3 +716,531 @@ fn scenario_6a_isolated_untrimmed_leader_hard_crossing_with_clear_anchor_dot_blo
         .expect_err("isolated leader_hard_crossings > 0 must block emit_pdf()");
     assert_eq!(emit_err.code(), ErrorCode::EmitBlocked);
 }
+
+#[test]
+fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_false_positives() {
+    use crate::charts::{
+        BarSeriesInput, BridgeStepKind, ChartLegendLoc, ChartPrimitive, ChartTextAnchor,
+        FootballFieldInput, FootballFieldRangeInput, GroupedHorizontalBarsInput,
+        HorizontalBarsInput, LineOverlayAxis, LineOverlayMark, ReferenceLineMark,
+        StackedTimelineBarsInput, VarianceBridgeInput, VarianceBridgeStepInput,
+        render_football_field, render_grouped_horizontal_bars, render_horizontal_bars,
+        render_stacked_timeline_bars, render_variance_bridge,
+    };
+    use crate::diagnostic::Severity;
+    use crate::error::ErrorCode;
+    use crate::format::ValueFormatSpec;
+    use crate::images::ImageAssets;
+    use crate::spec::SeriesMarker;
+    use serde_json::json;
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let narrow_v = ChartViewport::new(pt(240.0), pt(180.0)).unwrap();
+    let wide_v = ChartViewport::new(pt(520.0), pt(220.0)).unwrap();
+
+    // 1. `timelineBars`: short bars alternating with tall bars in a narrow slot.
+    let tl = TimelineBarsInput {
+        categories: ["19", "20", "21", "22", "23", "24", "25", "26"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        values: vec![
+            28_000.0, 10_094.5, 31_000.0, 11_181.5, 29_500.0, 12_250.5, 32_000.0, 13_340.5,
+        ],
+        forecast_start: None,
+        actual_color: None,
+        forecast_color: None,
+        actual_label: None,
+        forecast_label: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("${:,.1f}M").unwrap()),
+        y_lim: None,
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+    let tl_narrow = render_timeline_bars(&tl, narrow_v, &theme, &shaper).unwrap();
+    let tl_diag = tl_narrow
+        .diagnostics
+        .iter()
+        .find(|d| d.code == DiagnosticCode::ChartLabelCollision && d.severity == Severity::Error)
+        .expect("expected CHART_LABEL_COLLISION on narrow timelineBars overlapping adjacent bars");
+    assert!(
+        tl_diag.message.contains("labels overlapping bars"),
+        "expected bar-overlap reason on timelineBars, got `{}`",
+        tl_diag.message
+    );
+    let tl_wide = render_timeline_bars(&tl, wide_v, &theme, &shaper).unwrap();
+    assert!(tl_wide.diagnostics.is_empty(), "{:?}", tl_wide.diagnostics);
+
+    // 2. `stackedTimelineBars`: multi-segment short stack total overlapping adjacent tall stack,
+    //    while crown-relocated total inside its own outermost segment does NOT false-positive.
+    let stacked = StackedTimelineBarsInput {
+        categories: ["19", "20", "21", "22", "23", "24", "25", "26"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        series: vec![
+            BarSeriesInput {
+                name: "Core".to_owned(),
+                values: vec![
+                    16_000.0, 5_000.0, 18_000.0, 5_500.0, 17_000.0, 6_000.0, 19_000.0, 6_400.0,
+                ],
+                color: None,
+            },
+            BarSeriesInput {
+                name: "Add-on".to_owned(),
+                values: vec![
+                    12_000.0, 5_094.5, 13_000.0, 5_681.5, 12_500.0, 6_250.5, 13_000.0, 6_940.5,
+                ],
+                color: None,
+            },
+        ],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("${:,.1f}M").unwrap()),
+        y_lim: None,
+        show_totals: true,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+    let st_narrow = render_stacked_timeline_bars(&stacked, narrow_v, &theme, &shaper).unwrap();
+    let st_diag = st_narrow
+        .diagnostics
+        .iter()
+        .find(|d| d.code == DiagnosticCode::ChartLabelCollision)
+        .expect("expected CHART_LABEL_COLLISION on narrow stackedTimelineBars");
+    assert!(
+        st_diag.message.contains("labels overlapping bars"),
+        "expected bar-overlap reason on stackedTimelineBars, got `{}`",
+        st_diag.message
+    );
+    // Multi-segment stacked bar with a `lineOverlay` marker forcing crown relocation into its own
+    // outermost segment must stay clean (own column's segments excluded).
+    let stacked_crown = StackedTimelineBarsInput {
+        categories: vec!["FY24".to_owned(), "FY25".to_owned(), "FY26".to_owned()],
+        series: vec![
+            BarSeriesInput {
+                name: "Core".to_owned(),
+                values: vec![40.0, 50.0, 60.0],
+                color: None,
+            },
+            BarSeriesInput {
+                name: "Add-on".to_owned(),
+                values: vec![30.0, 40.0, 50.0],
+                color: None,
+            },
+        ],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        y_lim: Some((0.0, 130.0)),
+        show_totals: true,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![ChartMark::LineOverlay(LineOverlayMark {
+            values: vec![Some(75.0), Some(95.0), Some(115.0)],
+            axis: LineOverlayAxis::Primary,
+            label: None,
+            color: None,
+            line_style: None,
+            marker: SeriesMarker::Auto,
+            show_values: false,
+        })],
+    };
+    let st_crown_out =
+        render_stacked_timeline_bars(&stacked_crown, wide_v, &theme, &shaper).unwrap();
+    assert!(
+        st_crown_out.diagnostics.is_empty(),
+        "stackedTimelineBars crown relocation must not false-positive against own stack: {:?}",
+        st_crown_out.diagnostics
+    );
+
+    // 3. `varianceBridge`: narrow step label overlapping taller adjacent step bar.
+    let bridge = VarianceBridgeInput {
+        steps: vec![
+            VarianceBridgeStepInput {
+                label: "S0".to_owned(),
+                kind: BridgeStepKind::Total,
+                value: 10_094.5,
+            },
+            VarianceBridgeStepInput {
+                label: "S1".to_owned(),
+                kind: BridgeStepKind::Delta,
+                value: 15_000.0,
+            },
+            VarianceBridgeStepInput {
+                label: "S2".to_owned(),
+                kind: BridgeStepKind::Delta,
+                value: -14_000.0,
+            },
+            VarianceBridgeStepInput {
+                label: "S3".to_owned(),
+                kind: BridgeStepKind::Delta,
+                value: 17_000.0,
+            },
+            VarianceBridgeStepInput {
+                label: "S4".to_owned(),
+                kind: BridgeStepKind::Delta,
+                value: -16_000.0,
+            },
+            VarianceBridgeStepInput {
+                label: "S5".to_owned(),
+                kind: BridgeStepKind::Total,
+                value: 12_094.5,
+            },
+            VarianceBridgeStepInput {
+                label: "S6".to_owned(),
+                kind: BridgeStepKind::Total,
+                value: 29_000.0,
+            },
+        ],
+        total_color: None,
+        positive_color: None,
+        negative_color: None,
+        total_label: None,
+        positive_label: None,
+        negative_label: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("${:,.1f}M").unwrap()),
+        y_lim: None,
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+    let vb_narrow = render_variance_bridge(&bridge, narrow_v, &theme, &shaper).unwrap();
+    let vb_diag = vb_narrow
+        .diagnostics
+        .iter()
+        .find(|d| d.code == DiagnosticCode::ChartLabelCollision)
+        .expect("expected CHART_LABEL_COLLISION on narrow varianceBridge");
+    assert!(
+        vb_diag.message.contains("overlapping bars"),
+        "expected bar-overlap reason on varianceBridge, got `{}`",
+        vb_diag.message
+    );
+    let vb_wide = render_variance_bridge(&bridge, wide_v, &theme, &shaper).unwrap();
+    assert!(vb_wide.diagnostics.is_empty(), "{:?}", vb_wide.diagnostics);
+
+    // 4. `horizontalBars` & `groupedHorizontalBars`: thin horizontal bar label height spilling
+    //    vertically into an adjacent longer bar.
+    let short_h = ChartViewport::new(pt(340.0), pt(90.0)).unwrap();
+    let tall_h = ChartViewport::new(pt(340.0), pt(260.0)).unwrap();
+    let hbars = HorizontalBarsInput {
+        categories: (0..12).map(|i| format!("R{i}")).collect(),
+        values: (0..12)
+            .map(|i| if i % 2 == 0 { 100.0 } else { 10.0 })
+            .collect(),
+        highlight_index: None,
+        bar_color: None,
+        highlight_color: None,
+        bar_label: None,
+        highlight_label: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        x_lim: None,
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+    let hb_short = render_horizontal_bars(&hbars, short_h, &theme, &shaper).unwrap();
+    let hb_diag = hb_short
+        .diagnostics
+        .iter()
+        .find(|d| d.code == DiagnosticCode::ChartLabelCollision)
+        .expect("expected CHART_LABEL_COLLISION on cramped horizontalBars");
+    assert!(
+        hb_diag.message.contains("labels overlapping bars"),
+        "expected bar-overlap reason on horizontalBars, got `{}`",
+        hb_diag.message
+    );
+    let hb_tall = render_horizontal_bars(&hbars, tall_h, &theme, &shaper).unwrap();
+    assert!(hb_tall.diagnostics.is_empty(), "{:?}", hb_tall.diagnostics);
+
+    let ghbars = GroupedHorizontalBarsInput {
+        categories: vec!["North".to_owned(), "South".to_owned(), "EMEA".to_owned()],
+        series: vec![
+            BarSeriesInput {
+                name: "Short".to_owned(),
+                values: vec![12.0, 15.0, 18.0],
+                color: None,
+            },
+            BarSeriesInput {
+                name: "Long".to_owned(),
+                values: vec![100.0, 95.0, 90.0],
+                color: None,
+            },
+            BarSeriesInput {
+                name: "Mid".to_owned(),
+                values: vec![14.0, 16.0, 20.0],
+                color: None,
+            },
+        ],
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        x_lim: None,
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+    let ghb_short = render_grouped_horizontal_bars(&ghbars, short_h, &theme, &shaper).unwrap();
+    let ghb_diag = ghb_short
+        .diagnostics
+        .iter()
+        .find(|d| d.code == DiagnosticCode::ChartLabelCollision)
+        .expect("expected CHART_LABEL_COLLISION on cramped groupedHorizontalBars");
+    assert!(
+        ghb_diag.message.contains("labels overlapping bars"),
+        "expected bar-overlap reason on groupedHorizontalBars, got `{}`",
+        ghb_diag.message
+    );
+    let ghb_tall = render_grouped_horizontal_bars(&ghbars, tall_h, &theme, &shaper).unwrap();
+    assert!(
+        ghb_tall.diagnostics.is_empty(),
+        "{:?}",
+        ghb_tall.diagnostics
+    );
+
+    // 5. `footballField`:
+    //    (a) `EndpointPlacement::In` flipped inside its own bar (clearing a vertical referenceLine)
+    //        must NOT false-positive against its own bar;
+    //    (b) Tight-height rows whose endpoint labels spill vertically onto adjacent row bars emit
+    //        `CHART_LABEL_COLLISION` (`overlapping bars`).
+    let ff_inside = FootballFieldInput {
+        ranges: vec![
+            FootballFieldRangeInput {
+                label: "DCF".to_owned(),
+                low: 40.0,
+                high: 120.0,
+                midpoint: Some(80.0),
+                color: None,
+            },
+            FootballFieldRangeInput {
+                label: "Comps".to_owned(),
+                low: 50.0,
+                high: 110.0,
+                midpoint: Some(78.0),
+                color: None,
+            },
+        ],
+        bar_color: None,
+        midpoint_color: None,
+        range_label: None,
+        midpoint_label: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("${:.0f}").unwrap()),
+        x_lim: Some((20.0, 140.0)),
+        domain_mode: None,
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![ChartMark::ReferenceLine(ReferenceLineMark {
+            value: 123.0,
+            label: None,
+            label_placement: None,
+            color: None,
+            line_style: None,
+        })],
+    };
+    let ff_in_out = render_football_field(&ff_inside, tall_h, &theme, &shaper).unwrap();
+    assert!(
+        ff_in_out.diagnostics.is_empty(),
+        "footballField inside-bar labels must not false-positive against own bar: {:?}",
+        ff_in_out.diagnostics
+    );
+    let high_120 = ff_in_out
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "$120" => Some(t),
+            _ => None,
+        })
+        .expect("expected `$120` endpoint label");
+    assert_eq!(
+        high_120.anchor,
+        ChartTextAnchor::End,
+        "expected `$120` flipped inside its bar (`EndpointPlacement::In` -> `FixedInside`)"
+    );
+    assert_eq!(high_120.color, theme.marker_halo_color);
+
+    let ff_cramped = FootballFieldInput {
+        ranges: (0..12)
+            .map(|i| {
+                if i % 2 == 0 {
+                    FootballFieldRangeInput {
+                        label: format!("M{i}"),
+                        low: 20.0,
+                        high: 100.0,
+                        midpoint: None,
+                        color: None,
+                    }
+                } else {
+                    FootballFieldRangeInput {
+                        label: format!("M{i}"),
+                        low: 50.0,
+                        high: 65.0,
+                        midpoint: None,
+                        color: None,
+                    }
+                }
+            })
+            .collect(),
+        marks: Vec::new(),
+        ..ff_inside
+    };
+    let ff_short_out = render_football_field(&ff_cramped, short_h, &theme, &shaper).unwrap();
+    let ff_diag = ff_short_out
+        .diagnostics
+        .iter()
+        .find(|d| d.code == DiagnosticCode::ChartLabelCollision)
+        .expect("expected CHART_LABEL_COLLISION on cramped footballField");
+    assert!(
+        ff_diag.message.contains("labels overlapping bars"),
+        "expected bar-overlap reason on footballField, got `{}`",
+        ff_diag.message
+    );
+
+    //    (c) Cramped rows whose labels overlap adjacent barless point-range midpoint diamonds
+    //        (stored in `SeriesObstacles::rects`) also emit `overlapping bars`, whereas identical
+    //        rows without midpoints (point ticks in `segments`) stay clean.
+    let make_ff_point_rows = |with_midpoint: bool| FootballFieldInput {
+        ranges: (0..12)
+            .map(|i| {
+                if i % 2 == 0 {
+                    FootballFieldRangeInput {
+                        label: format!("P{i}"),
+                        low: 60.0,
+                        high: 60.0,
+                        midpoint: with_midpoint.then_some(60.0),
+                        color: None,
+                    }
+                } else {
+                    FootballFieldRangeInput {
+                        label: format!("R{i}"),
+                        low: 40.0,
+                        high: 56.0,
+                        midpoint: None,
+                        color: None,
+                    }
+                }
+            })
+            .collect(),
+        x_lim: Some((20.0, 100.0)),
+        ..ff_cramped.clone()
+    };
+    let ff_diamond_vp = ChartViewport::new(pt(340.0), pt(85.0)).unwrap();
+    let ff_diamond_out =
+        render_football_field(&make_ff_point_rows(true), ff_diamond_vp, &theme, &shaper).unwrap();
+    let ff_diamond_diag = ff_diamond_out
+        .diagnostics
+        .iter()
+        .find(|d| d.code == DiagnosticCode::ChartLabelCollision)
+        .expect(
+            "expected CHART_LABEL_COLLISION when cramped labels overlap adjacent midpoint diamonds",
+        );
+    assert!(
+        ff_diamond_diag.message.contains("labels overlapping bars"),
+        "expected bar-overlap reason on adjacent midpoint diamonds, got `{}`",
+        ff_diamond_diag.message
+    );
+    let ff_tick_only_out =
+        render_football_field(&make_ff_point_rows(false), ff_diamond_vp, &theme, &shaper).unwrap();
+    assert!(
+        ff_tick_only_out.diagnostics.is_empty(),
+        "expected point ticks without midpoint diamonds not to emit bar-overlap collision, got {:?}",
+        ff_tick_only_out.diagnostics
+    );
+
+    // 6. End-to-end compile() + emit_pdf() on the FB-003 narrow groupedBars document blocks
+    //    strict PDF emission with ErrorCode::EmitBlocked and reports `overlapping bars`.
+    let doc_json = json!({
+        "defaultPageSize": { "width": 595.28, "height": 841.89 },
+        "themes": {
+            "light": {
+                "colors": { "bg": "#ffffff", "ink": "#111827", "s1": "#00356b", "s2": "#2984d1" },
+                "fonts": { "sans": ["Instrument Sans"] },
+                "textStyles": {},
+                "tableStyles": {},
+                "chart": {
+                    "fontRole": "sans",
+                    "series": ["s1", "s2"],
+                    "actualColor": "s1",
+                    "forecastColor": "s2",
+                    "positiveColor": "#166534",
+                    "negativeColor": "#991b1b",
+                    "mutedBarColor": "#a1a1a1",
+                    "axisColor": "ink",
+                    "gridColor": "#cbd5e1",
+                    "labelColor": "ink",
+                    "mutedLabelColor": "#64748b",
+                    "forecastZoneFill": "#f1f5f9",
+                    "legendCardFill": "bg",
+                    "legendCardBorder": "#cbd5e1",
+                    "calloutFill": "bg",
+                    "referenceLineColor": "#64748b",
+                    "markerHaloColor": "bg",
+                    "compactThresholds": { "narrowWidth": 300.0, "shortHeight": 190.0 },
+                    "minPlotSize": { "width": 80.0, "height": 50.0 },
+                    "typography": {
+                        "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+                        "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+                    }
+                }
+            }
+        },
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "box",
+                "width": 255.0,
+                "height": 185.0,
+                "label": "narrow-grouped",
+                "child": {
+                    "type": "chart",
+                    "spec": {
+                        "type": "groupedBars",
+                        "categories": ["FY21", "FY22", "FY23", "FY24", "FY25"],
+                        "valueFmt": "{:,.0f}",
+                        "showValues": true,
+                        "series": [
+                            { "name": "Series A", "values": [980.0, 1094.0, 1181.0, 1320.0, 1450.0] },
+                            { "name": "Series B", "values": [1850.0, 2150.0, 2480.0, 2790.0, 3100.0] }
+                        ]
+                    }
+                }
+            }
+        }]
+    })
+    .to_string();
+    let compiled = crate::compile(&doc_json, &fonts, &ImageAssets::new()).unwrap();
+    let diag = compiled
+        .diagnostics()
+        .iter()
+        .find(|d| d.code == DiagnosticCode::ChartLabelCollision)
+        .expect("expected CHART_LABEL_COLLISION from compile() on FB-003 groupedBars");
+    assert!(
+        diag.message.contains("4 labels overlapping bars"),
+        "expected `4 labels overlapping bars`, got `{}`",
+        diag.message
+    );
+    use crate::MarkdownOptions;
+    use crate::MarkdownView;
+    let md = compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+    assert!(md.contains("`CHART_LABEL_COLLISION`"));
+    assert!(md.contains("4 labels overlapping bars"));
+    let emit_err = compiled
+        .emit_pdf()
+        .expect_err("bar-overlapping value labels must block emit_pdf()");
+    assert_eq!(emit_err.code(), ErrorCode::EmitBlocked);
+}

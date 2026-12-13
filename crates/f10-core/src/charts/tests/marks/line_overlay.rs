@@ -2787,8 +2787,8 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
     use crate::charts::bars::VerticalLabelPlacement;
     use crate::charts::cartesian::{CartesianFrameSpec, render_cartesian_frame_with};
     use crate::charts::marks::{
-        AxisLimitKind, BarLabelHost, BarLabelPlacement, PrimaryOverlayContext, SeriesObstacles,
-        finalize_overlay_marks_and_collisions,
+        AxisLimitKind, BarLabelHost, BarLabelPlacement, BarObstacleSpan, PrimaryBarLabelHost,
+        PrimaryOverlayContext, SeriesObstacles, finalize_overlay_marks_and_collisions,
     };
     use crate::charts::scene::{ChartTextAnchor, TextBoxMetrics, chart_text_aabb};
     use crate::geometry::Point;
@@ -2901,8 +2901,9 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
                 }));
         }
         let hosts = [
-            Some(BarLabelHost {
+            PrimaryBarLabelHost::Relocatable(BarLabelHost {
                 bar_rect: None, // force Candidate B
+                own_rects: BarObstacleSpan::default(),
                 bar_color: theme.actual_color,
                 placement: BarLabelPlacement::Vertical {
                     placement: VerticalLabelPlacement::Above,
@@ -2911,8 +2912,9 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
                 metrics: m0,
                 color: theme.label_color,
             }),
-            Some(BarLabelHost {
+            PrimaryBarLabelHost::Relocatable(BarLabelHost {
                 bar_rect: None,
+                own_rects: BarObstacleSpan::default(),
                 bar_color: theme.actual_color,
                 placement: BarLabelPlacement::Vertical {
                     placement: VerticalLabelPlacement::Above,
@@ -3001,8 +3003,9 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
                 tnum: true,
                 color: theme.label_color,
             }));
-        let hosts = [Some(BarLabelHost {
+        let hosts = [PrimaryBarLabelHost::Relocatable(BarLabelHost {
             bar_rect: None,
+            own_rects: BarObstacleSpan::default(),
             bar_color: theme.actual_color,
             placement: BarLabelPlacement::Vertical {
                 placement: VerticalLabelPlacement::Above,
@@ -3035,5 +3038,111 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
     assert_eq!(
         recorded_reloc_box, expected_raw_box,
         "relocated segment-backed label must record raw text bounds in primary_label_boxes[i]"
+    );
+}
+
+#[test]
+fn line_overlay_relocation_rejects_candidate_b_overlapping_adjacent_taller_bars() {
+    use crate::charts::{BarSeriesInput, ChartTextBaseline, GroupedBarsInput, render_grouped_bars};
+    use crate::diagnostic::DiagnosticCode;
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let narrow_vp = ChartViewport::new(pt(255.0), pt(185.0)).unwrap();
+
+    let base = GroupedBarsInput {
+        categories: ["FY21", "FY22", "FY23", "FY24", "FY25"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        series: vec![
+            BarSeriesInput {
+                name: "Short".to_owned(),
+                values: vec![980.0, 1094.0, 1181.0, 1320.0, 1450.0],
+                color: None,
+            },
+            BarSeriesInput {
+                name: "Tall".to_owned(),
+                values: vec![1850.0, 1900.0, 1950.0, 1950.0, 1950.0],
+                color: None,
+            },
+        ],
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:,.0f}").unwrap()),
+        y_lim: Some((0.0, 2000.0)),
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+    let out_base = render_grouped_bars(&base, narrow_vp, &theme, &shaper).unwrap();
+    let find_unclipped = |out: &crate::charts::ChartOutput, txt: &str| {
+        let ci = out
+            .scene
+            .primitives
+            .iter()
+            .position(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
+            .unwrap();
+        out.scene.primitives[ci + 1..]
+            .iter()
+            .find_map(|p| match p {
+                ChartPrimitive::Text(t) if t.content == txt => Some(t.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing unclipped text `{txt}`"))
+    };
+
+    let mut ov = primary_overlay(vec![
+        Some(1080.0),
+        Some(1190.0),
+        Some(1280.0),
+        Some(1420.0),
+        Some(1550.0),
+    ]);
+    ov.marker = SeriesMarker::Circle;
+    let with_ov = GroupedBarsInput {
+        marks: vec![ChartMark::LineOverlay(ov)],
+        ..base.clone()
+    };
+    let out_ov = render_grouped_bars(&with_ov, narrow_vp, &theme, &shaper).unwrap();
+
+    // Candidate A (crown) does not fit on the narrow short bars, and Candidate B (outward shift)
+    // still overlaps the adjacent taller bars -> `series_bar_rects` rejects relocation, leaving
+    // each marker-hit label unmoved and emitting `overlapping lineOverlay markers`.
+    for txt in ["1,094", "1,181", "1,320", "1,450"] {
+        let orig = find_unclipped(&out_base, txt);
+        let after = find_unclipped(&out_ov, txt);
+        assert_eq!(
+            after.position, orig.position,
+            "marker-hit label `{txt}` must stay unmoved when Candidate B still overlaps adjacent taller bar"
+        );
+        assert_eq!(after.baseline, ChartTextBaseline::Alphabetic);
+    }
+    let diag = out_ov
+        .diagnostics
+        .iter()
+        .find(|d| d.code == DiagnosticCode::ChartLabelCollision)
+        .expect("expected CHART_LABEL_COLLISION when Candidate B is blocked by adjacent bars");
+    assert!(
+        diag.message
+            .contains("4 labels overlapping lineOverlay markers"),
+        "expected rejected Candidate B to emit lineOverlay marker collision, got `{}`",
+        diag.message
+    );
+    assert!(
+        diag.message.contains("4 labels overlapping bars"),
+        "expected bar-overlap reason alongside marker collision, got `{}`",
+        diag.message
+    );
+
+    // Control: widening the viewport so shifted labels clear the taller bars allows relocation
+    // cleanly with zero diagnostics.
+    let wide_vp = ChartViewport::new(pt(460.0), pt(220.0)).unwrap();
+    let out_wide = render_grouped_bars(&with_ov, wide_vp, &theme, &shaper).unwrap();
+    assert!(
+        out_wide.diagnostics.is_empty(),
+        "expected wide groupedBars + lineOverlay to relocate cleanly, got {:?}",
+        out_wide.diagnostics
     );
 }

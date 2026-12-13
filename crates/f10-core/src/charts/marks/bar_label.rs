@@ -31,15 +31,65 @@ pub(crate) enum BarLabelPlacement {
     },
 }
 
+/// Index span `[start, end)` into `SeriesObstacles::rects` identifying a primary bar label's own
+/// host bar rect(s), excluded from non-host bar overlap checks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct BarObstacleSpan {
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+}
+
+impl BarObstacleSpan {
+    pub(crate) const fn new(start: usize, end: usize) -> Self {
+        Self { start, end }
+    }
+
+    pub(crate) const fn contains(self, idx: usize) -> bool {
+        idx >= self.start && idx < self.end
+    }
+
+    pub(crate) fn overlaps_non_host_bar(self, cand: Aabb, bar_rects: &[Aabb]) -> bool {
+        bar_rects
+            .iter()
+            .enumerate()
+            .any(|(idx, &bar_rect)| !self.contains(idx) && cand.overlaps(bar_rect))
+    }
+}
+
 /// Per-label host geometry for relocating primary bar value/total labels off `lineOverlay` markers
 /// or `callout` anchors and leaders.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct BarLabelHost {
     pub(crate) bar_rect: Option<Aabb>,
+    pub(crate) own_rects: BarObstacleSpan,
     pub(crate) bar_color: Rgba,
     pub(crate) placement: BarLabelPlacement,
     pub(crate) metrics: TextBoxMetrics,
     pub(crate) color: Rgba,
+}
+
+/// Per-primary-label bar metadata: either relocatable (`Relocatable`) or already placed inside its
+/// own bar (`FixedInside`, e.g. `footballField` inside-bar endpoint labels).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum PrimaryBarLabelHost {
+    Relocatable(BarLabelHost),
+    FixedInside { own_rects: BarObstacleSpan },
+}
+
+impl PrimaryBarLabelHost {
+    pub(crate) const fn own_rects(self) -> BarObstacleSpan {
+        match self {
+            Self::Relocatable(host) => host.own_rects,
+            Self::FixedInside { own_rects } => own_rects,
+        }
+    }
+
+    pub(crate) const fn relocatable(self) -> Option<BarLabelHost> {
+        match self {
+            Self::Relocatable(host) => Some(host),
+            Self::FixedInside { .. } => None,
+        }
+    }
 }
 
 /// Outward side of a bar endpoint where a primary bar label originally sits.
@@ -116,7 +166,7 @@ impl<'a> PrimaryLabelTable<'a> {
     pub(super) fn new(
         boxes: &'a mut [Rect],
         unclipped_primitives: &[ChartPrimitive],
-        hosts: Option<&[Option<BarLabelHost>]>,
+        hosts: Option<&[PrimaryBarLabelHost]>,
         obs_start: usize,
     ) -> Self {
         let mut text_indices = unclipped_primitives
@@ -126,7 +176,12 @@ impl<'a> PrimaryLabelTable<'a> {
         let slots = (0..boxes.len())
             .map(|i| PrimaryLabelSlot {
                 text_prim_idx: text_indices.next(),
-                host: hosts.and_then(|slice| slice.get(i).copied().flatten()),
+                host: hosts.and_then(|slice| {
+                    slice
+                        .get(i)
+                        .copied()
+                        .and_then(PrimaryBarLabelHost::relocatable)
+                }),
                 backdrop_rect: None,
                 state: PrimaryLabelPlacementState::Original,
             })
@@ -220,14 +275,17 @@ pub(super) struct RelocationEnv<'a> {
     pub(super) marker_obstacles: &'a [Aabb],
     pub(super) line_overlay_segments: &'a [Segment2D],
     pub(super) hard_obstacles: &'a [Aabb],
+    pub(super) series_bar_rects: &'a [Aabb],
 }
 
 /// Validates a candidate bar-label placement against `lineOverlay` polylines (expanding a
 /// `calloutFill` backdrop pill with contrast re-gating when intersected), viewport bounds,
-/// point/marker obstacles, and other `hard_obstacles` (excluding `self_obs_idx`).
+/// point/marker obstacles, non-host series bar rects, and other `hard_obstacles` (excluding
+/// `self_obs_idx`).
 pub(super) fn validate_relocation_candidate(
     cand_in: RelocationCandidate,
     self_obs_idx: usize,
+    own_rects: BarObstacleSpan,
     env: RelocationEnv<'_>,
 ) -> Result<Option<RelocatedLabel>, ChartError> {
     let is_compact = env.resolved_vp.is_compact;
@@ -253,6 +311,9 @@ pub(super) fn validate_relocation_candidate(
         return Ok(None);
     }
     if env.marker_obstacles.iter().any(|&m| effective.overlaps(m)) {
+        return Ok(None);
+    }
+    if own_rects.overlaps_non_host_bar(effective, env.series_bar_rects) {
         return Ok(None);
     }
     if env
@@ -410,13 +471,17 @@ pub(super) fn try_relocate_bar_label_crown(
             cand_rect,
         },
         self_obs_idx,
+        host.own_rects,
         env,
     )
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{BarLabelHost, BarLabelPlacement, RelocationEnv, try_relocate_bar_label_crown};
+    use super::{
+        BarLabelHost, BarLabelPlacement, BarObstacleSpan, RelocationEnv,
+        try_relocate_bar_label_crown,
+    };
     use crate::charts::bars::{HorizontalLabelPlacement, VerticalLabelPlacement, bar_label_gap_pt};
     use crate::charts::marks::callout::callout_dot_outer_radius_pt;
     use crate::charts::marks::geom::{Aabb, Segment2D};
@@ -438,6 +503,7 @@ mod tests {
         let bar = Aabb::from_ltrb(100.0, 40.0, 140.0, 130.0);
         let host = BarLabelHost {
             bar_rect: Some(bar),
+            own_rects: BarObstacleSpan::default(),
             bar_color: rgb(30, 58, 138), // dark navy -> light contrasting inside text
             placement: BarLabelPlacement::Vertical {
                 placement: VerticalLabelPlacement::Above,
@@ -459,6 +525,7 @@ mod tests {
                 marker_obstacles: &[],
                 line_overlay_segments: &[],
                 hard_obstacles: &[],
+                series_bar_rects: &[],
             };
 
             let reloc = try_relocate_bar_label_crown(host, 0, env)
@@ -514,11 +581,13 @@ mod tests {
             marker_obstacles: &[],
             line_overlay_segments: &[],
             hard_obstacles: &[],
+            series_bar_rects: &[],
         };
 
         // Right-side horizontal label moves inside with `ChartTextAnchor::End` and clears dot at `bar.right`.
         let right_host = BarLabelHost {
             bar_rect: Some(bar),
+            own_rects: BarObstacleSpan::default(),
             bar_color: rgb(30, 58, 138),
             placement: BarLabelPlacement::Horizontal {
                 placement: HorizontalLabelPlacement::Right,
@@ -603,6 +672,7 @@ mod tests {
         let bar = Aabb::from_ltrb(100.0, 50.0, 140.0, 180.0);
         let host = BarLabelHost {
             bar_rect: Some(bar),
+            own_rects: BarObstacleSpan::default(),
             bar_color: rgb(30, 58, 138),
             placement: BarLabelPlacement::Vertical {
                 placement: VerticalLabelPlacement::Above,
@@ -620,6 +690,7 @@ mod tests {
             marker_obstacles: &[Aabb::from_ltrb(116.0, 54.0, 124.0, 62.0)],
             line_overlay_segments: &[],
             hard_obstacles: &[],
+            series_bar_rects: &[],
         };
         assert!(
             try_relocate_bar_label_crown(host, 0, env_marker)
@@ -641,6 +712,7 @@ mod tests {
                 y2: 58.0,
             }],
             hard_obstacles: &[],
+            series_bar_rects: &[],
         };
         let backed = try_relocate_bar_label_crown(host, 0, env_seg)
             .unwrap()
@@ -652,5 +724,65 @@ mod tests {
             bar.top,
             callout_dot_outer_radius_pt(false)
         ));
+
+        // Own host bar rect (inside `own_rects`) is ignored, while an adjacent non-host bar rect
+        // overlapping either the candidate or its expanded segment backdrop pill blocks relocation.
+        let own_host = BarLabelHost {
+            own_rects: BarObstacleSpan::new(0, 1),
+            ..host
+        };
+        let env_own_only = RelocationEnv {
+            series_bar_rects: &[bar],
+            ..env_seg
+        };
+        assert!(
+            try_relocate_bar_label_crown(own_host, 0, env_own_only)
+                .unwrap()
+                .is_some(),
+            "own host bar rect in own_rects must not block crown relocation"
+        );
+        // Narrow bar (width 28pt, text width 24pt, inset_x 1.5pt -> text spans [102, 126];
+        // backdrop expands horizontally by 2.5pt to [99.5, 128.5], touching adjacent bar at 128.2).
+        let narrow_bar = Aabb::from_ltrb(100.0, 50.0, 128.0, 180.0);
+        let adjacent_bar = Aabb::from_ltrb(128.2, 40.0, 156.0, 180.0);
+        let narrow_host = BarLabelHost {
+            bar_rect: Some(narrow_bar),
+            own_rects: BarObstacleSpan::new(0, 1),
+            placement: BarLabelPlacement::Vertical {
+                placement: VerticalLabelPlacement::Above,
+                x: pt(114.0),
+            },
+            ..host
+        };
+        let env_adj_no_seg = RelocationEnv {
+            resolved_vp,
+            theme: &theme,
+            viewport_aabb,
+            marker_obstacles: &[],
+            line_overlay_segments: &[],
+            hard_obstacles: &[],
+            series_bar_rects: &[narrow_bar, adjacent_bar],
+        };
+        assert!(
+            try_relocate_bar_label_crown(narrow_host, 0, env_adj_no_seg)
+                .unwrap()
+                .is_some(),
+            "without backdrop expansion, crown stays inside narrow_bar and clears adjacent_bar"
+        );
+        let env_adj_with_seg = RelocationEnv {
+            line_overlay_segments: &[Segment2D {
+                x1: 80.0,
+                y1: 58.0,
+                x2: 160.0,
+                y2: 58.0,
+            }],
+            ..env_adj_no_seg
+        };
+        assert!(
+            try_relocate_bar_label_crown(narrow_host, 0, env_adj_with_seg)
+                .unwrap()
+                .is_none(),
+            "expanded segment backdrop pill overlapping adjacent non-host bar must reject relocation"
+        );
     }
 }

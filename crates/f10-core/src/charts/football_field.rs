@@ -13,11 +13,12 @@ use crate::charts::cartesian::{
     LegendSwatch, ValueDomainMode, render_cartesian_frame_with_premeasured,
 };
 use crate::charts::marks::{
-    Aabb, AxisLimitKind, BarLabelHost, BarLabelPlacement, ChartMark, GrowthArrowPadOptions,
-    GrowthArrowPrimaryLabels, PresetLegendDefault, PrimaryOverlayContext, Segment2D,
-    SeriesObstacles, apply_growth_arrow_frame_pads, collect_hard_obstacles,
-    collect_mark_domain_values, compute_hard_overlap_area, finalize_overlay_marks_and_collisions,
-    ref_line_stroke_width_pt, resolve_chart_legend, validate_marks,
+    Aabb, AxisLimitKind, BarLabelHost, BarLabelPlacement, BarObstacleSpan, ChartMark,
+    GrowthArrowPadOptions, GrowthArrowPrimaryLabels, PresetLegendDefault, PrimaryBarLabelHost,
+    PrimaryOverlayContext, Segment2D, SeriesObstacles, apply_growth_arrow_frame_pads,
+    collect_hard_obstacles, collect_mark_domain_values, compute_hard_overlap_area,
+    finalize_overlay_marks_and_collisions, ref_line_stroke_width_pt, resolve_chart_legend,
+    validate_marks,
 };
 use crate::charts::scales::{
     normalize_f64_zero, validate_chart_text, validate_optional_chart_text,
@@ -98,6 +99,7 @@ struct RowGeometry {
     bar_y: Pt,
     bar_cy: Pt,
     vis_bar: Option<Aabb>,
+    bar_obs: BarObstacleSpan,
     tick_vis_x: Option<(f64, f64)>,
     diamond_vis_x: Option<(f64, f64)>,
 }
@@ -432,6 +434,7 @@ fn emit_range_bars(
             ctx.clip_state = ChartClipState::Clipped;
         }
 
+        let obs_start = series_obstacles.rects.len();
         let vis_bar = if range.low < range.high {
             bounds.emit_bar_rect(
                 ctx,
@@ -447,11 +450,13 @@ fn emit_range_bars(
         } else {
             None
         };
+        let bar_obs = BarObstacleSpan::new(obs_start, series_obstacles.rects.len());
 
         row_geoms.push(RowGeometry {
             bar_y,
             bar_cy,
             vis_bar,
+            bar_obs,
             tick_vis_x: None,
             diamond_vis_x: None,
         });
@@ -727,9 +732,9 @@ fn emit_endpoint_labels(
     label_slots: &[RowLabelSlot],
     premeasured_labels: &[PremeasuredLabel],
     bounds: HorizontalPlotBounds,
-) -> Result<(Vec<Rect>, Vec<Option<BarLabelHost>>), ChartError> {
+) -> Result<(Vec<Rect>, Vec<PrimaryBarLabelHost>), ChartError> {
     let mut label_boxes: Vec<Rect> = Vec::with_capacity(premeasured_labels.len());
-    let mut label_hosts: Vec<Option<BarLabelHost>> = Vec::with_capacity(premeasured_labels.len());
+    let mut label_hosts: Vec<PrimaryBarLabelHost> = Vec::with_capacity(premeasured_labels.len());
     if !spec.show_values {
         return Ok((label_boxes, label_hosts));
     }
@@ -878,9 +883,12 @@ fn emit_endpoint_labels(
                     &hard_obstacles,
                 );
                 let low_host = match chosen.low_placement {
-                    EndpointPlacement::In => None,
-                    EndpointPlacement::Out => Some(BarLabelHost {
+                    EndpointPlacement::In => PrimaryBarLabelHost::FixedInside {
+                        own_rects: geom.bar_obs,
+                    },
+                    EndpointPlacement::Out => PrimaryBarLabelHost::Relocatable(BarLabelHost {
                         bar_rect: geom.vis_bar,
+                        own_rects: geom.bar_obs,
                         bar_color: range.color,
                         placement: BarLabelPlacement::Horizontal {
                             placement: HorizontalLabelPlacement::Left,
@@ -895,9 +903,12 @@ fn emit_endpoint_labels(
                     }),
                 };
                 let high_host = match chosen.high_placement {
-                    EndpointPlacement::In => None,
-                    EndpointPlacement::Out => Some(BarLabelHost {
+                    EndpointPlacement::In => PrimaryBarLabelHost::FixedInside {
+                        own_rects: geom.bar_obs,
+                    },
+                    EndpointPlacement::Out => PrimaryBarLabelHost::Relocatable(BarLabelHost {
                         bar_rect: geom.vis_bar,
+                        own_rects: geom.bar_obs,
                         bar_color: range.color,
                         placement: BarLabelPlacement::Horizontal {
                             placement: HorizontalLabelPlacement::Right,
@@ -952,8 +963,9 @@ fn emit_endpoint_labels(
                 let (chosen, chosen_side) =
                     choose_point_label(right_cand, left_cand, &scoring, &hard_obstacles);
                 push_endpoint_text(ctx, text, chosen, &mut label_boxes, &mut hard_obstacles);
-                label_hosts.push(Some(BarLabelHost {
+                label_hosts.push(PrimaryBarLabelHost::Relocatable(BarLabelHost {
                     bar_rect: geom.vis_bar,
+                    own_rects: geom.bar_obs,
                     bar_color: range.color,
                     placement: BarLabelPlacement::Horizontal {
                         placement: chosen_side,

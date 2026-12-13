@@ -2947,4 +2947,52 @@ describe("callout bar-label routing and leader/anchor collision diagnostics", ()
     expect(xyCompiled.summary().canEmitPdf).toBe(false);
     expectF10Error(() => xyCompiled.emitPdf(), "EMIT_BLOCKED");
   });
+
+  it("emits CHART_LABEL_COLLISION and blocks emitPdf when narrow groupedBars value labels overlap adjacent taller bars", () => {
+    const light = makeLightTheme();
+
+    const makeGroupedDoc = (slotWidth: number, showValues = true) =>
+      document({
+        defaultPageSize: pageSize("A4"),
+        themes: { light },
+        defaultTheme: "light",
+        pages: [
+          page(
+            { id: "narrow-gb", fill: "canvas" },
+            chart(
+              groupedBars({
+                categories: ["FY21", "FY22", "FY23", "FY24", "FY25"],
+                valueFmt: "{:,.0f}",
+                showValues,
+                series: [
+                  barSeries("Series A", [980, 1094, 1181, 1320, 1450]),
+                  barSeries("Series B", [1850, 2150, 2480, 2790, 3100]),
+                ],
+              }),
+              { label: "narrow-grouped-bars", width: slotWidth, height: 185 },
+            ),
+          ),
+        ],
+      });
+
+    using blocked = compile(makeGroupedDoc(255));
+    const diags = blocked.diagnostics();
+    expect(
+      diags.some(
+        (d) =>
+          d.code === "CHART_LABEL_COLLISION" && d.message.includes("4 labels overlapping bars"),
+      ),
+    ).toBe(true);
+    expect(blocked.summary().canEmitPdf).toBe(false);
+    expect(blocked.toMarkdown("layout")).toContain("4 labels overlapping bars");
+    expectF10Error(() => blocked.emitPdf(), "EMIT_BLOCKED");
+
+    using widened = compile(makeGroupedDoc(420));
+    expect(widened.diagnostics()).toEqual([]);
+    expect(widened.summary().canEmitPdf).toBe(true);
+    expect(pdfHeaderOf(widened.emitPdf())).toBe(PDF_HEADER);
+
+    using hidden = compile(makeGroupedDoc(255, false));
+    expect(hidden.diagnostics()).toEqual([]);
+  });
 });

@@ -134,7 +134,7 @@ dependencies = [
 
 [[package]]
 name = "f10-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "f10-fonts",
  "flate2",
@@ -154,11 +154,11 @@ dependencies = [
 
 [[package]]
 name = "f10-fonts"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "f10-wasm"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "f10-core",
  "f10-fonts",
