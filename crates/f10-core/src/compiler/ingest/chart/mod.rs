@@ -11,6 +11,7 @@ use std::num::NonZeroUsize;
 
 use self::horizontal::{
     validate_football_field, validate_grouped_horizontal_bars, validate_horizontal_bars,
+    validate_stacked_horizontal_bars,
 };
 pub(super) use self::theme::validate_chart_theme;
 use self::vertical::{
@@ -25,7 +26,7 @@ use crate::format::ValueFormatSpec;
 use crate::spec::{
     BarColorMode, BridgeStepKind, BubbleSizeLegendLoc, ChartLegendLoc, ChartMarkerShape,
     ChartNodeSpec, ChartSpec, ColorSpec, EndLabelMode, FontRoleId, MarkLabelPlacement,
-    SeriesMarker, StrokeStyle, XyAxis,
+    SegmentLabelMode, SeriesMarker, StrokeStyle, XyAxis,
 };
 
 /// Validated Pass 1 chart theme (`ThemeSpec.chart`).
@@ -156,8 +157,8 @@ pub(crate) enum ValidatedChartMark {
     LineOverlay(ValidatedLineOverlayMark),
 }
 
-/// Validated Pass 1 dense bar series inside `ValidatedStackedTimelineBars`, `ValidatedGroupedBars`,
-/// and `ValidatedGroupedHorizontalBars`.
+/// Validated Pass 1 dense bar series inside `ValidatedStackedTimelineBars`,
+/// `ValidatedStackedHorizontalBars`, `ValidatedGroupedBars`, and `ValidatedGroupedHorizontalBars`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ValidatedBarSeries {
     pub name: String,
@@ -204,6 +205,7 @@ pub(crate) struct ValidatedStackedTimelineBars {
     pub value_fmt: Option<ValueFormatSpec>,
     pub y_lim: Option<(f64, f64)>,
     pub show_totals: bool,
+    pub segment_labels: SegmentLabelMode,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
     pub marks: Vec<ValidatedChartMark>,
@@ -299,6 +301,21 @@ pub(crate) struct ValidatedGroupedHorizontalBars {
     pub value_fmt: Option<ValueFormatSpec>,
     pub x_lim: Option<(f64, f64)>,
     pub show_values: bool,
+    pub legend_loc: Option<ChartLegendLoc>,
+    pub legend_ncol: Option<NonZeroUsize>,
+    pub marks: Vec<ValidatedChartMark>,
+}
+
+/// Validated Pass 1 `stackedHorizontalBars` preset specification.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedStackedHorizontalBars {
+    pub categories: Vec<String>,
+    pub series: Vec<ValidatedBarSeries>,
+    pub axis_label: Option<String>,
+    pub value_fmt: Option<ValueFormatSpec>,
+    pub x_lim: Option<(f64, f64)>,
+    pub show_totals: bool,
+    pub segment_labels: SegmentLabelMode,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
     pub marks: Vec<ValidatedChartMark>,
@@ -473,6 +490,7 @@ pub(crate) enum ValidatedChartSpec {
     VarianceBridge(ValidatedVarianceBridge),
     HorizontalBars(ValidatedHorizontalBars),
     GroupedHorizontalBars(ValidatedGroupedHorizontalBars),
+    StackedHorizontalBars(ValidatedStackedHorizontalBars),
     FootballField(ValidatedFootballField),
     Scatter(ValidatedScatter),
     Bubble(ValidatedBubble),
@@ -521,6 +539,9 @@ pub(super) fn validate_chart(
         ),
         ChartSpec::GroupedHorizontalBars(ghb) => ValidatedChartSpec::GroupedHorizontalBars(
             validate_grouped_horizontal_bars(ghb, &spec_path, active_theme)?,
+        ),
+        ChartSpec::StackedHorizontalBars(shb) => ValidatedChartSpec::StackedHorizontalBars(
+            validate_stacked_horizontal_bars(shb, &spec_path, active_theme)?,
         ),
         ChartSpec::FootballField(ff) => ValidatedChartSpec::FootballField(validate_football_field(
             ff,

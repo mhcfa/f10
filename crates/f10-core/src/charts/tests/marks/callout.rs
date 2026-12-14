@@ -1551,6 +1551,7 @@ fn scenario_3_vertical_presets_stacked_grouped_bridge_and_negative_bars() {
         value_fmt: Some(ValueFormatSpec::parse("${:.0f}M").unwrap()),
         y_lim: None,
         show_totals: true,
+        segment_labels: crate::spec::SegmentLabelMode::None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::Callout(CalloutMark {
@@ -2927,6 +2928,7 @@ fn hardening_deferred_growth_arrow_bracket_breaks_around_callout_relocated_crown
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 100.0)),
         show_totals: true,
+        segment_labels: crate::spec::SegmentLabelMode::None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![

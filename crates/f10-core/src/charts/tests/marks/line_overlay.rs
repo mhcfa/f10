@@ -590,6 +590,7 @@ fn c07_scenario_6_multiple_primary_and_single_secondary_across_all_five_vertical
         value_fmt: None,
         y_lim: None,
         show_totals: false,
+        segment_labels: crate::spec::SegmentLabelMode::None,
         legend_loc: None,
         legend_ncol: None,
         marks: marks.clone(),
@@ -2497,6 +2498,7 @@ fn bar_label_relocation_scenarios_1_2_and_3() {
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         show_totals: true,
+        segment_labels: crate::spec::SegmentLabelMode::None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(ov_stk.clone())],
@@ -2907,7 +2909,7 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
         }
         let hosts = [
             PrimaryBarLabelHost::Relocatable(BarLabelHost {
-                bar_rect: None, // force Candidate B
+                bar_rect: crate::charts::marks::BarHostRect::Absent, // force Candidate B
                 own_rects: BarObstacleSpan::default(),
                 bar_color: theme.actual_color,
                 placement: BarLabelPlacement::Vertical {
@@ -2918,7 +2920,7 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
                 color: theme.label_color,
             }),
             PrimaryBarLabelHost::Relocatable(BarLabelHost {
-                bar_rect: None,
+                bar_rect: crate::charts::marks::BarHostRect::Absent,
                 own_rects: BarObstacleSpan::default(),
                 bar_color: theme.actual_color,
                 placement: BarLabelPlacement::Vertical {
@@ -3009,7 +3011,7 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
                 color: theme.label_color,
             }));
         let hosts = [PrimaryBarLabelHost::Relocatable(BarLabelHost {
-            bar_rect: None,
+            bar_rect: crate::charts::marks::BarHostRect::Absent,
             own_rects: BarObstacleSpan::default(),
             bar_color: theme.actual_color,
             placement: BarLabelPlacement::Vertical {

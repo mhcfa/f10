@@ -168,19 +168,17 @@ pub(crate) fn collect_xy_hard_obstacles(
     )
 }
 
-/// Resolves an overlay mark's `(x, y)` anchor in plot coordinates, updating `outcome.clip_state`
-/// and returning `Ok(None)` when `raw_value` falls outside the active value-axis domain.
-pub(super) fn resolve_mark_anchor(
+/// Read-only resolution of an overlay mark's `(x, y)` anchor in plot coordinates without mutating
+/// clip state; returns `Ok(None)` when `raw_value` falls outside the active value-axis domain.
+pub(super) fn resolve_in_domain_mark_anchor(
     ctx: &CartesianPlotContext<'_>,
     mark_kind: &str,
     category_index: usize,
     raw_value: f64,
-    outcome: &mut OverlayMarksOutcome,
 ) -> Result<Option<(Pt, Pt)>, ChartError> {
     let (d_min, d_max) = ctx.value_scale.domain();
     let val = normalize_f64_zero(raw_value);
     if val < d_min || val > d_max {
-        outcome.clip_state = ChartClipState::Clipped;
         return Ok(None);
     }
     let cat_pos_pt =
@@ -198,6 +196,22 @@ pub(super) fn resolve_mark_anchor(
         ChartOrientation::Horizontal => (val_pos_pt, cat_pos_pt),
     };
     Ok(Some(anchor))
+}
+
+/// Resolves an overlay mark's `(x, y)` anchor in plot coordinates, updating `outcome.clip_state`
+/// and returning `Ok(None)` when `raw_value` falls outside the active value-axis domain.
+pub(super) fn resolve_mark_anchor(
+    ctx: &CartesianPlotContext<'_>,
+    mark_kind: &str,
+    category_index: usize,
+    raw_value: f64,
+    outcome: &mut OverlayMarksOutcome,
+) -> Result<Option<(Pt, Pt)>, ChartError> {
+    let anchor = resolve_in_domain_mark_anchor(ctx, mark_kind, category_index, raw_value)?;
+    if anchor.is_none() {
+        outcome.clip_state = ChartClipState::Clipped;
+    }
+    Ok(anchor)
 }
 
 /// Frame-agnostic bounds, font families, and base series obstacles passed into shared mark helpers.

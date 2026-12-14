@@ -2,12 +2,12 @@
 //! `groupedBars`, `varianceBridge`, and `multiScenarioLines`).
 
 use super::common::{
-    AutoDomainInputs, check_formatted_value, validate_auto_domain_with_mark_attribution,
-    validate_bar_series_list, validate_categories_list, validate_category_index,
+    AutoDomainInputs, StackedBarPrefixInput, check_formatted_value,
+    validate_auto_domain_with_mark_attribution, validate_categories_list, validate_category_index,
     validate_explicit_lim, validate_finite_f64, validate_grouped_bar_prefix, validate_legend_ncol,
     validate_non_blank_text, validate_optional_color_spec, validate_optional_non_blank_text,
     validate_optional_value_fmt, validate_single_series_value_fmt, validate_single_series_values,
-    validate_zero_anchored_bar_limits,
+    validate_stacked_bar_prefix, validate_zero_anchored_bar_limits,
 };
 use super::marks::{
     ChartMarksContext, collect_validated_mark_values, has_validated_secondary_line_overlay,
@@ -19,7 +19,6 @@ use super::{
     ValidatedVarianceBridgeStep,
 };
 use crate::charts::bars::ValueLabelHeadroom;
-use crate::charts::stacked_timeline_bars::accumulate_stacked_columns;
 use crate::charts::variance_bridge::accumulate_bridge_steps;
 use crate::charts::{ChartOrientation, ValueDomainMode};
 use crate::compiler::ingest::validate::ActiveTheme;
@@ -145,33 +144,18 @@ pub(super) fn validate_stacked_timeline_bars(
     spec_path: &str,
     active_theme: ActiveTheme<'_>,
 ) -> Result<ValidatedStackedTimelineBars, F10Error> {
-    validate_categories_list(&spec.categories, "stackedTimelineBars", spec_path)?;
-
-    let series_path = format!("{spec_path}.series");
-    let validated_series = validate_bar_series_list(
-        &spec.series,
-        spec.categories.len(),
-        "stackedTimelineBars",
-        &series_path,
+    let prefix = validate_stacked_bar_prefix(
+        StackedBarPrefixInput {
+            preset_name: "stackedTimelineBars",
+            categories: &spec.categories,
+            series: &spec.series,
+            axis_label: spec.axis_label.as_deref(),
+            value_fmt: spec.value_fmt.as_deref(),
+            segment_labels: spec.segment_labels,
+        },
+        spec_path,
         active_theme,
     )?;
-
-    let stacked = accumulate_stacked_columns(
-        spec.categories.len(),
-        validated_series.iter().map(|s| s.values.as_slice()),
-    )
-    .map_err(|err| F10Error::InvalidChart {
-        ast_path: format!(
-            "{series_path}[{}].values[{}]",
-            err.series_idx, err.category_idx
-        ),
-        reason: format!(
-            "stackedTimelineBars cumulative {} sum at category {} overflows finite f64 range",
-            err.sign.as_str(),
-            err.category_idx
-        ),
-    })?;
-    let domain_values = stacked.domain_values();
 
     let forecast_start = validate_category_index(
         spec.forecast_start,
@@ -179,26 +163,6 @@ pub(super) fn validate_stacked_timeline_bars(
         "forecastStart",
         spec_path,
     )?;
-    let axis_label = validate_optional_non_blank_text(
-        spec.axis_label.as_deref(),
-        "axisLabel",
-        &format!("{spec_path}.axisLabel"),
-    )?;
-
-    let value_fmt =
-        validate_optional_value_fmt(spec.value_fmt.as_deref(), "valueFmt", spec_path, |parsed| {
-            for (c_idx, &total) in stacked.net_totals.iter().enumerate() {
-                if let Err(err) = parsed.format(total) {
-                    return Err(F10Error::InvalidChart {
-                        ast_path: series_path.clone(),
-                        reason: format!(
-                            "column {c_idx} net total cannot be formatted with `valueFmt`: {err}"
-                        ),
-                    });
-                }
-            }
-            Ok(())
-        })?;
 
     let marks = validate_chart_marks(
         &spec.marks,
@@ -207,7 +171,7 @@ pub(super) fn validate_stacked_timeline_bars(
             slot_field: "categories",
             orientation: ChartOrientation::Vertical,
             clustered_series_count: None,
-            primary_value_fmt: value_fmt.as_ref(),
+            primary_value_fmt: prefix.value_fmt.as_ref(),
             spec_path,
             active_theme,
         },
@@ -223,10 +187,10 @@ pub(super) fn validate_stacked_timeline_bars(
         spec.y_lim,
         "yLim",
         AutoDomainInputs {
-            domain_values: &domain_values,
+            domain_values: &prefix.domain_values,
             mark_values: &mark_values,
-            value_fmt: value_fmt.as_ref(),
-            data_path: &series_path,
+            value_fmt: prefix.value_fmt.as_ref(),
+            data_path: &prefix.series_path,
             spec_path,
         },
         headroom,
@@ -237,12 +201,13 @@ pub(super) fn validate_stacked_timeline_bars(
 
     Ok(ValidatedStackedTimelineBars {
         categories: spec.categories.clone(),
-        series: validated_series,
+        series: prefix.series,
         forecast_start,
-        axis_label,
-        value_fmt,
+        axis_label: prefix.axis_label,
+        value_fmt: prefix.value_fmt,
         y_lim,
         show_totals: spec.show_totals,
+        segment_labels: spec.segment_labels,
         legend_loc: spec.legend_loc,
         legend_ncol,
         marks,

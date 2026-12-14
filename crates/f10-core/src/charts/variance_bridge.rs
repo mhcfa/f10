@@ -14,7 +14,7 @@ use crate::charts::cartesian::{
     LegendSwatch, ValueDomainMode, render_cartesian_frame_with_premeasured,
 };
 use crate::charts::marks::{
-    Aabb, AxisLimitKind, BarLabelHost, BarLabelPlacement, BarObstacleSpan, ChartMark,
+    Aabb, AxisLimitKind, BarHostRect, BarLabelHost, BarLabelPlacement, BarObstacleSpan, ChartMark,
     PresetLegendDefault, PrimaryBarLabelHost, PrimaryOverlayContext, Segment2D, SeriesObstacles,
     collect_mark_domain_values, extract_secondary_axis_spec, finalize_overlay_marks_and_collisions,
     resolve_chart_legend, validate_marks,
@@ -661,7 +661,7 @@ pub fn render_variance_bridge(
 
                 for entry in prepared_labels {
                     label_hosts.push(PrimaryBarLabelHost::Relocatable(BarLabelHost {
-                        bar_rect: entry.bar_rect,
+                        bar_rect: BarHostRect::from_option(entry.bar_rect),
                         own_rects: entry.own_rects,
                         bar_color: entry.bar_color,
                         placement: BarLabelPlacement::Vertical {

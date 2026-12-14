@@ -449,7 +449,8 @@ fn stacked_timeline_bars_pass1_validation_and_exact_ast_paths() {
     assert_eq!(err.code(), ErrorCode::InvalidChart);
     assert_eq!(err.ast_path(), Some("pages[0].root.spec.series"));
 
-    // Cancelling extreme positive & negative values yield `net_total == 0.0`, which passes under explicit `yLim`.
+    // Cancelling extreme positive & negative values yield `net_total == 0.0`, which passes under explicit `yLim`
+    // when `segmentLabels: "none"`, while `segmentLabels: "fit"` fails Pass 1 at `...series[0].values[0]` (Scenario 3).
     let mut cancel_extremes = base.clone();
     cancel_extremes["pages"][0]["root"]["spec"] = json!({
         "type": "stackedTimelineBars",
@@ -460,9 +461,19 @@ fn stacked_timeline_bars_pass1_validation_and_exact_ast_paths() {
         ],
         "valueFmt": "{:.0%}",
         "yLim": { "min": -1.0, "max": 1.0 },
-        "showTotals": true
+        "showTotals": true,
+        "segmentLabels": "none"
     });
     ingest_value(&cancel_extremes).expect("cancelling extremes with explicit yLim must pass");
+
+    let mut cancel_extremes_fit = cancel_extremes;
+    cancel_extremes_fit["pages"][0]["root"]["spec"]["segmentLabels"] = json!("fit");
+    let err = ingest_value(&cancel_extremes_fit).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.spec.series[0].values[0]")
+    );
 
     // 8. Two-step auto-domain overflow attribution: series+headroom -> `...series`, marks -> `...marks`.
     let mut series_domain_fail = base.clone();

@@ -40,6 +40,7 @@ import {
   scatter,
   scatterSeries,
   stack,
+  stackedHorizontalBars,
   stackedTimelineBars,
   text,
   theme,
@@ -3115,5 +3116,151 @@ describe("callout bar-label routing and leader/anchor collision diagnostics", ()
 
     using hidden = compile(makeGroupedDoc(255, false));
     expect(hidden.diagnostics()).toEqual([]);
+  });
+});
+
+describe("Scenario 9: stackedHorizontalBars and inside-segment labels WASM E2E", () => {
+  it("compiles fixed-envelope stackedHorizontalBars (showTotals: false, segmentLabels: 'fit') and stackedTimelineBars (segmentLabels: 'fit') deterministically via Node WASM with zero diagnostics", () => {
+    const light = makeLightTheme();
+    const dark = makeDarkTheme(light);
+
+    const doc = document({
+      metadata: { title: "Stacked Horizontal Bars & Inside Labels E2E" },
+      defaultPageSize: { width: 560, height: 360 },
+      themes: { light, dark },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "budget-envelope", fill: "canvas" },
+          box(
+            { padding: 28 },
+            chart(
+              stackedHorizontalBars({
+                categories: ["Engineering", "Go-to-Market", "Operations"],
+                series: [
+                  barSeries("Core Platform", [0.58, 0.45, 0.64], { color: "#1e3a8a" }),
+                  false,
+                  null,
+                  barSeries("Growth", [0.4, 0.55, 0.36], { color: "#facc15" }),
+                  barSeries("Reserve", [0.02, -0, 0], { color: "#0d9488" }),
+                ],
+                axisLabel: "Share of Budget",
+                valueFmt: "{:.0%}",
+                xLim: [0, 1],
+                showTotals: false,
+                segmentLabels: "fit",
+                legendLoc: "top",
+                marks: [
+                  undefined,
+                  referenceLine(0.5, { label: "50%", lineStyle: "dashed" }),
+                  callout({ categoryIndex: 0, value: 0.29, text: "Core share" }),
+                ],
+              }),
+              { label: "budget-split" },
+            ),
+          ),
+        ),
+        page(
+          { id: "vertical-fit", theme: "dark", fill: "canvas" },
+          box(
+            { padding: 28 },
+            chart(
+              stackedTimelineBars({
+                categories: ["FY24", "FY25", "FY26E"],
+                series: [
+                  barSeries("Core", [50, 60, 72], { color: "#1e3a8a" }),
+                  barSeries("Cloud", [30, 38, 46], { color: "#facc15" }),
+                ],
+                forecastStart: 2,
+                valueFmt: "${:.0f}M",
+                yLim: [0, 150],
+                showTotals: true,
+                segmentLabels: "fit",
+                marks: [
+                  lineOverlay({
+                    values: [25, 30, 36],
+                    axis: { type: "primary" },
+                    marker: "none",
+                    label: "Floor",
+                  }),
+                ],
+              }),
+              { label: "vertical-mix" },
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using compiledA = compile(doc);
+    using compiledB = compile(doc);
+    expect(compiledA.diagnostics()).toEqual([]);
+    expect(compiledA.summary().canEmitPdf).toBe(true);
+
+    const md = compiledA.toMarkdown("layout");
+    expect(md).toContain("(`budget-split`)");
+    expect(md).toContain("| stackedHorizontalBars | plotBox: ");
+    expect(md).toContain("(`vertical-mix`)");
+    expect(md).toContain("| stackedTimelineBars | plotBox: ");
+
+    const pdfA = compiledA.emitPdf();
+    const pdfB = compiledB.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(pdfA), Buffer.from(pdfB))).toBe(0);
+
+    const dbgA = compiledA.emitDebugPdf();
+    const dbgB = compiledB.emitDebugPdf();
+    expect(pdfHeaderOf(dbgA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(dbgA), Buffer.from(dbgB))).toBe(0);
+  });
+
+  it("enforces Pass 1 astPaths and strict deny_unknown_fields on stackedHorizontalBars through WASM", () => {
+    const light = makeLightTheme();
+
+    const unknownKeyDoc = {
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "stackedHorizontalBars",
+              categories: ["A"],
+              series: [{ name: "S", values: [10] }],
+              forecastStart: 0,
+            },
+          },
+        },
+      ],
+    };
+    expectF10Error(() => Reflect.apply(compile, undefined, [unknownKeyDoc]), "INVALID_JSON");
+
+    const fitPctOverflow = document({
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "pct-ovf" },
+          chart(
+            stackedHorizontalBars({
+              categories: ["R0"],
+              series: [barSeries("Pos", [1e308]), barSeries("Neg", [-1e308])],
+              valueFmt: "{:.0%}",
+              xLim: [-1, 1],
+              segmentLabels: "fit",
+            }),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(
+      () => compile(fitPctOverflow),
+      "INVALID_CHART",
+      "pages[0].root.spec.series[0].values[0]",
+    );
   });
 });

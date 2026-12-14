@@ -136,6 +136,25 @@ impl BarColorMode {
     }
 }
 
+/// Inside-segment value label mode for stacked bar chart presets.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SegmentLabelMode {
+    #[default]
+    None,
+    Fit,
+}
+
+impl SegmentLabelMode {
+    /// Returns `true` when this mode is the default `None`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::None => true,
+            Self::Fit => false,
+        }
+    }
+}
+
 /// Complete, self-contained chart styling block inside `ThemeSpec.chart`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -385,8 +404,8 @@ pub struct VarianceBridgeStepSpec {
     pub value: f64,
 }
 
-/// Single named dense bar series inside `StackedTimelineBarsSpec`, `GroupedBarsSpec`, and
-/// `GroupedHorizontalBarsSpec`.
+/// Single named dense bar series inside `StackedTimelineBarsSpec`, `StackedHorizontalBarsSpec`,
+/// `GroupedBarsSpec`, and `GroupedHorizontalBarsSpec`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BarSeriesSpec {
@@ -458,6 +477,8 @@ pub struct StackedTimelineBarsSpec {
     pub y_lim: Option<AxisLimitsSpec>,
     #[serde(default = "default_show_totals")]
     pub show_totals: bool,
+    #[serde(default, skip_serializing_if = "SegmentLabelMode::is_default")]
+    pub segment_labels: SegmentLabelMode,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_loc: Option<ChartLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -603,6 +624,30 @@ pub struct GroupedHorizontalBarsSpec {
     pub x_lim: Option<AxisLimitsSpec>,
     #[serde(default = "default_show_values")]
     pub show_values: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legend_loc: Option<ChartLegendLoc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legend_ncol: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<ChartMarkSpec>,
+}
+
+/// Canonical `stackedHorizontalBars` diverging stacked horizontal bar chart preset specification.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StackedHorizontalBarsSpec {
+    pub categories: Vec<String>,
+    pub series: Vec<BarSeriesSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub axis_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_fmt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x_lim: Option<AxisLimitsSpec>,
+    #[serde(default = "default_show_totals")]
+    pub show_totals: bool,
+    #[serde(default, skip_serializing_if = "SegmentLabelMode::is_default")]
+    pub segment_labels: SegmentLabelMode,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_loc: Option<ChartLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -872,6 +917,7 @@ pub enum ChartSpec {
     VarianceBridge(VarianceBridgeSpec),
     HorizontalBars(HorizontalBarsSpec),
     GroupedHorizontalBars(GroupedHorizontalBarsSpec),
+    StackedHorizontalBars(StackedHorizontalBarsSpec),
     FootballField(FootballFieldSpec),
     Scatter(ScatterSpec),
     Bubble(BubbleSpec),

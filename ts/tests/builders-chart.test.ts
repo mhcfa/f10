@@ -24,6 +24,7 @@ import {
   referenceLine,
   scatter,
   scatterSeries,
+  stackedHorizontalBars,
   stackedTimelineBars,
   text,
   timelineBars,
@@ -92,6 +93,9 @@ import type {
   ScatterSpec,
   SecondaryLineOverlayAxisInput,
   SecondaryLineOverlayAxisSpec,
+  SegmentLabelMode,
+  StackedHorizontalBarsOptions,
+  StackedHorizontalBarsSpec,
   StackedTimelineBarsOptions,
   StackedTimelineBarsSpec,
   StackSpec,
@@ -656,6 +660,7 @@ describe("S22 Scenario 2: exhibit() composition helper", () => {
       valueFmt: "${:.0f}M",
       yLim: [-0, 2e100],
       showTotals: false,
+      segmentLabels: "fit",
       legendLoc: "bottom",
       legendNcol: 2,
       marks: [null, referenceLine(1.5e100, { label: "Cap" }), false, undefined],
@@ -673,6 +678,7 @@ describe("S22 Scenario 2: exhibit() composition helper", () => {
       valueFmt: "${:.0f}M",
       yLim: { min: 0, max: 2e100 },
       showTotals: false,
+      segmentLabels: "fit",
       legendLoc: "bottom",
       legendNcol: 2,
       marks: [{ type: "referenceLine", value: 1.5e100, label: "Cap" }],
@@ -1227,6 +1233,108 @@ describe("C03 Scenario 10 (builders): horizontalBars and groupedHorizontalBars b
     expectTypeOf(groupedHorizontalBars).parameter(0).toEqualTypeOf<GroupedHorizontalBarsOptions>();
   });
 
+  it("builds canonical stackedHorizontalBars with exact Rust DTO key order, tuple xLim, segmentLabels, Maybe compaction, -0 -> 0, f64 values, and strict rejections (Scenario 9)", () => {
+    const shb = stackedHorizontalBars({
+      categories: ["Engineering", "Go-to-Market"],
+      series: [
+        barSeries("Core", [1e100, -0], { color: "accent" }),
+        false,
+        null,
+        undefined,
+        barSeries("Growth", [2e100, 50]),
+      ],
+      axisLabel: "Share of Budget",
+      valueFmt: "{:.0%}",
+      xLim: [-0, 3e100],
+      showTotals: false,
+      segmentLabels: "fit",
+      legendLoc: "bottom",
+      legendNcol: 2,
+      marks: [false, referenceLine(1.5e100, { label: "Mid" }), null, undefined],
+    });
+    assertNoUndefinedOwnProperties(shb);
+    expect(Object.keys(shb)).toEqual([
+      "type",
+      "categories",
+      "series",
+      "axisLabel",
+      "valueFmt",
+      "xLim",
+      "showTotals",
+      "segmentLabels",
+      "legendLoc",
+      "legendNcol",
+      "marks",
+    ]);
+    expect(shb).toEqual({
+      type: "stackedHorizontalBars",
+      categories: ["Engineering", "Go-to-Market"],
+      series: [
+        { name: "Core", values: [1e100, 0], color: "accent" },
+        { name: "Growth", values: [2e100, 50] },
+      ],
+      axisLabel: "Share of Budget",
+      valueFmt: "{:.0%}",
+      xLim: { min: 0, max: 3e100 },
+      showTotals: false,
+      segmentLabels: "fit",
+      legendLoc: "bottom",
+      legendNcol: 2,
+      marks: [{ type: "referenceLine", value: 1.5e100, label: "Mid" }],
+    });
+    expect(Object.is(shb.series[0]?.values[1], 0)).toBe(true);
+    expect(Object.is(shb.xLim?.min, 0)).toBe(true);
+
+    const minimal = stackedHorizontalBars({
+      categories: ["A"],
+      series: [barSeries("S", [1])],
+      marks: [],
+    });
+    assertNoUndefinedOwnProperties(minimal);
+    expect(Object.hasOwn(minimal, "marks")).toBe(false);
+    expect(Object.hasOwn(minimal, "segmentLabels")).toBe(false);
+    expect(Object.hasOwn(minimal, "showTotals")).toBe(false);
+
+    expect(
+      expectF10Error(
+        () =>
+          stackedHorizontalBars({
+            categories: ["A"],
+            series: [{ name: "S", values: [Number.NaN] }],
+          }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("series[0].values[0]");
+    expect(
+      expectF10Error(
+        () =>
+          stackedHorizontalBars({
+            categories: ["A"],
+            series: [barSeries("S", [1])],
+            xLim: [0, Number.POSITIVE_INFINITY],
+          }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("xLim.max");
+    expect(
+      expectF10Error(
+        () =>
+          stackedHorizontalBars({
+            categories: ["A"],
+            series: [barSeries("S", [1])],
+            legendNcol: 1e39,
+          }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("legendNcol");
+
+    expect(chart(shb, { label: "shb" })).toEqual({ type: "chart", spec: shb, label: "shb" });
+    expectTypeOf(shb).toEqualTypeOf<StackedHorizontalBarsSpec>();
+    expectTypeOf<StackedHorizontalBarsSpec>().toMatchTypeOf<ChartSpec>();
+    expectTypeOf<SegmentLabelMode>().toEqualTypeOf<"none" | "fit">();
+    expectTypeOf(stackedHorizontalBars).parameter(0).toEqualTypeOf<StackedHorizontalBarsOptions>();
+  });
+
   it("builds canonical footballField & footballFieldRange with exact Rust DTO key order, tuple xLim, Maybe compaction, -0 -> 0, f64 values, and strict rejections (C04 Scenario 9)", () => {
     const r0 = footballFieldRange("DCF", -0, 2e100, { midpoint: -0, color: "accent" });
     const r1 = footballFieldRange("Comps", 1e100, 1.8e100);
@@ -1492,6 +1600,7 @@ describe("C05 Scenario 9 (builders): referenceLine, valueBand, categoryBand & po
       ["varianceBridge", varianceBridge],
       ["horizontalBars", horizontalBars],
       ["groupedHorizontalBars", groupedHorizontalBars],
+      ["stackedHorizontalBars", stackedHorizontalBars],
       ["footballField", footballField],
     ];
     const invalidInputs: readonly unknown[] = [null, undefined, 42, "bad", true, []];
@@ -1539,6 +1648,12 @@ describe("C05 Scenario 9 (builders): referenceLine, valueBand, categoryBand & po
       [
         "groupedHorizontalBars",
         groupedHorizontalBars,
+        { categories: ["A"], series: [{ name: "S", values: [1] }] },
+        "xLim",
+      ],
+      [
+        "stackedHorizontalBars",
+        stackedHorizontalBars,
         { categories: ["A"], series: [{ name: "S", values: [1] }] },
         "xLim",
       ],

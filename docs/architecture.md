@@ -80,7 +80,7 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 | **Containers (5)** | `box`, `stack`, `row`, `grid`, `layer` |
 | **Leaves (6)** | `text`, `list`, `table`, `image`, `chart`, `rule` |
 | **Inline runs** | `text`, `strong`, `emph`, `sup` (non-nested), `link` (non-nested; `http:`/`https:`/`mailto:` or `#pageId`), `span`, `pageNumber`, `totalPages`, `pageRef` |
-| **Chart presets (10)** | `timelineBars`, `stackedTimelineBars`, `groupedBars`, `varianceBridge`, `multiScenarioLines`, `horizontalBars`, `groupedHorizontalBars`, `footballField`, `scatter`, `bubble` |
+| **Chart presets (11)** | `timelineBars`, `stackedTimelineBars`, `groupedBars`, `varianceBridge`, `multiScenarioLines`, `horizontalBars`, `groupedHorizontalBars`, `stackedHorizontalBars`, `footballField`, `scatter`, `bubble` |
 | **Chart marks (6 + 4 XY)** | Categorical (`ChartMarkSpec`): `referenceLine`, `band`, `pointMarker`, `growthArrow`, `callout`, `lineOverlay` (vertical presets only; `primary` + at most one `secondary` right Y-axis). Dual-numeric (`XyChartMarkSpec`, `scatter`/`bubble` only): `referenceLine` (`axis: "x" \| "y"`), `band` (`span.type: "x" \| "y"`), `pointMarker` (`x`, `y`), `callout` (`x`, `y`) |
 
 - **Outer chart chrome:** `ChartSpec` carries no `title`/`subtitle`/`source`; compose chrome with `text` / `exhibit` nodes outside the chart slot.

@@ -92,6 +92,11 @@ const CHART_SPEC_WALK_FIELDS: Readonly<
     xLim: "axisLimitsObj",
     marks: "chartMarksArray",
   },
+  stackedHorizontalBars: {
+    series: "chartSeriesArray",
+    xLim: "axisLimitsObj",
+    marks: "chartMarksArray",
+  },
   footballField: { ranges: "chartRangesArray", xLim: "axisLimitsObj", marks: "chartMarksArray" },
   scatter: {
     series: "scatterSeriesArray",

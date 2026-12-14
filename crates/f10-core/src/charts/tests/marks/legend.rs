@@ -402,6 +402,7 @@ fn c05_scenario_7_mark_legend_placement_swatches_and_all_eight_preset_defaults()
             value_fmt: None,
             y_lim: Some((0.0, 100.0)),
             show_totals: false,
+            segment_labels: crate::spec::SegmentLabelMode::None,
             legend_loc: None,
             legend_ncol: None,
             marks: single_mark.clone(),

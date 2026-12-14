@@ -13,7 +13,7 @@ use crate::charts::cartesian::{
     ValueDomainMode, render_cartesian_frame_with_premeasured, validate_optional_category_index,
 };
 use crate::charts::marks::{
-    AxisLimitKind, BarLabelHost, BarLabelPlacement, BarObstacleSpan, ChartMark,
+    AxisLimitKind, BarHostRect, BarLabelHost, BarLabelPlacement, BarObstacleSpan, ChartMark,
     GrowthArrowPadOptions, GrowthArrowPrimaryLabels, PresetLegendDefault, PrimaryBarLabelHost,
     PrimaryOverlayContext, SeriesObstacles, apply_growth_arrow_frame_pads,
     collect_mark_domain_values, finalize_overlay_marks_and_collisions, resolve_chart_legend,
@@ -380,7 +380,7 @@ pub fn render_horizontal_bars(
                     )?;
                     let placement = horizontal_label_placement(val, baseline_val);
                     label_hosts.push(PrimaryBarLabelHost::Relocatable(BarLabelHost {
-                        bar_rect: drawn_bar,
+                        bar_rect: BarHostRect::from_option(drawn_bar),
                         own_rects,
                         bar_color: color,
                         placement: BarLabelPlacement::Horizontal {

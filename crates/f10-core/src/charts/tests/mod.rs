@@ -8,6 +8,7 @@ mod grouped_horizontal_bars;
 mod horizontal_bars;
 mod marks;
 mod multi_scenario_lines;
+mod stacked_horizontal_bars;
 mod stacked_timeline_bars;
 mod timeline_bars;
 mod variance_bridge;
@@ -147,13 +148,13 @@ fn base_vertical_spec() -> CartesianFrameSpec {
 }
 
 /// Spy wrapper delegating to `TextShaper` while recording `(text, tnum)` queries.
-struct RecordingMeasurer<'a> {
+pub(in crate::charts) struct RecordingMeasurer<'a> {
     inner: &'a dyn FontMeasurer,
-    queries: RefCell<Vec<(String, bool)>>,
+    pub(in crate::charts) queries: RefCell<Vec<(String, bool)>>,
 }
 
 impl<'a> RecordingMeasurer<'a> {
-    fn new(inner: &'a dyn FontMeasurer) -> Self {
+    pub(in crate::charts) fn new(inner: &'a dyn FontMeasurer) -> Self {
         Self {
             inner,
             queries: RefCell::new(Vec::new()),

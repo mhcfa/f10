@@ -41,6 +41,8 @@ export type EndLabelMode = "nameAndValue" | "name" | "none";
 
 export type BarColorMode = "uniform" | "bySign";
 
+export type SegmentLabelMode = "none" | "fit";
+
 export interface GradientPointSpec {
   readonly x: number;
   readonly y: number;
@@ -445,6 +447,7 @@ export interface StackedTimelineBarsSpec {
   readonly valueFmt?: string;
   readonly yLim?: AxisLimitsSpec;
   readonly showTotals?: boolean;
+  readonly segmentLabels?: SegmentLabelMode;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
   readonly marks?: readonly ChartMarkSpec[];
@@ -527,6 +530,20 @@ export interface GroupedHorizontalBarsSpec {
   readonly valueFmt?: string;
   readonly xLim?: AxisLimitsSpec;
   readonly showValues?: boolean;
+  readonly legendLoc?: ChartLegendLoc;
+  readonly legendNcol?: number;
+  readonly marks?: readonly ChartMarkSpec[];
+}
+
+export interface StackedHorizontalBarsSpec {
+  readonly type: "stackedHorizontalBars";
+  readonly categories: readonly string[];
+  readonly series: readonly BarSeriesSpec[];
+  readonly axisLabel?: string;
+  readonly valueFmt?: string;
+  readonly xLim?: AxisLimitsSpec;
+  readonly showTotals?: boolean;
+  readonly segmentLabels?: SegmentLabelMode;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
   readonly marks?: readonly ChartMarkSpec[];
@@ -690,6 +707,7 @@ export type ChartSpec =
   | VarianceBridgeSpec
   | HorizontalBarsSpec
   | GroupedHorizontalBarsSpec
+  | StackedHorizontalBarsSpec
   | FootballFieldSpec
   | ScatterSpec
   | BubbleSpec;

@@ -4,7 +4,7 @@ use std::cmp::Ordering;
 
 use crate::charts::bars::{
     ClusterSlotLayout, VerticalLabelDemand, VerticalLabelPlacement, bar_label_gap_pt,
-    cluster_slot_center,
+    cluster_slot_center, is_valid_explicit_lim,
 };
 use crate::charts::cartesian::{
     CartesianFrameSpec, CartesianPlotContext, ChartLegendLoc, ChartOrientation, frame_outer_pad_pt,
@@ -434,11 +434,7 @@ pub(crate) fn apply_growth_arrow_frame_pads(
 
     let explicit_domain = match frame_spec.explicit_lim {
         Some((raw_min, raw_max)) => {
-            if !raw_min.is_finite()
-                || !raw_max.is_finite()
-                || raw_min >= raw_max
-                || !(raw_max - raw_min).is_finite()
-            {
+            if !is_valid_explicit_lim((raw_min, raw_max)) {
                 return Ok(());
             }
             Some((normalize_f64_zero(raw_min), normalize_f64_zero(raw_max)))

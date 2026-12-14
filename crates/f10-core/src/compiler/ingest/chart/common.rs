@@ -3,7 +3,9 @@
 use std::num::NonZeroUsize;
 
 use super::ValidatedBarSeries;
-use crate::charts::bars::{ValueLabelHeadroom, compute_bar_label_headroom};
+use crate::charts::bars::{
+    ValueLabelHeadroom, accumulate_stacked_bars, compute_bar_label_headroom,
+};
 use crate::charts::cartesian::CARTESIAN_MAX_TICK_COUNTS;
 use crate::charts::{ValueDomainMode, format_ticks, solve_value_domain};
 use crate::compiler::ingest::validate::{
@@ -11,7 +13,7 @@ use crate::compiler::ingest::validate::{
 };
 use crate::error::F10Error;
 use crate::format::{FormatError, ValueFormatSpec};
-use crate::spec::{AxisLimitsSpec, BarSeriesSpec, ColorSpec};
+use crate::spec::{AxisLimitsSpec, BarSeriesSpec, ColorSpec, SegmentLabelMode};
 
 pub(super) struct AutoDomainInputs<'a> {
     pub(super) domain_values: &'a [f64],
@@ -79,6 +81,99 @@ pub(super) fn validate_grouped_bar_prefix(
     })?;
 
     Ok(ValidatedGroupedBarPrefix {
+        series: validated_series,
+        series_path,
+        domain_values,
+        axis_label,
+        value_fmt,
+    })
+}
+
+pub(super) struct StackedBarPrefixInput<'a> {
+    pub(super) preset_name: &'static str,
+    pub(super) categories: &'a [String],
+    pub(super) series: &'a [BarSeriesSpec],
+    pub(super) axis_label: Option<&'a str>,
+    pub(super) value_fmt: Option<&'a str>,
+    pub(super) segment_labels: SegmentLabelMode,
+}
+
+pub(super) struct ValidatedStackedBarPrefix {
+    pub(super) series: Vec<ValidatedBarSeries>,
+    pub(super) series_path: String,
+    pub(super) domain_values: Vec<f64>,
+    pub(super) axis_label: Option<String>,
+    pub(super) value_fmt: Option<ValueFormatSpec>,
+}
+
+pub(super) fn validate_stacked_bar_prefix(
+    input: StackedBarPrefixInput<'_>,
+    spec_path: &str,
+    active_theme: ActiveTheme<'_>,
+) -> Result<ValidatedStackedBarPrefix, F10Error> {
+    validate_categories_list(input.categories, input.preset_name, spec_path)?;
+
+    let series_path = format!("{spec_path}.series");
+    let validated_series = validate_bar_series_list(
+        input.series,
+        input.categories.len(),
+        input.preset_name,
+        &series_path,
+        active_theme,
+    )?;
+
+    let stacked = accumulate_stacked_bars(
+        input.categories.len(),
+        validated_series.iter().map(|s| s.values.as_slice()),
+    )
+    .map_err(|err| F10Error::InvalidChart {
+        ast_path: format!(
+            "{series_path}[{}].values[{}]",
+            err.series_idx, err.category_idx
+        ),
+        reason: format!(
+            "{} cumulative {} sum at category {} overflows finite f64 range",
+            input.preset_name,
+            err.sign.as_str(),
+            err.category_idx
+        ),
+    })?;
+    let domain_values = stacked.domain_values();
+
+    let axis_label = validate_optional_non_blank_text(
+        input.axis_label,
+        "axisLabel",
+        &format!("{spec_path}.axisLabel"),
+    )?;
+
+    let value_fmt =
+        validate_optional_value_fmt(input.value_fmt, "valueFmt", spec_path, |parsed| {
+            for (c_idx, &total) in stacked.net_totals.iter().enumerate() {
+                if let Err(err) = parsed.format(total) {
+                    return Err(F10Error::InvalidChart {
+                        ast_path: series_path.clone(),
+                        reason: format!(
+                            "category {c_idx} net total cannot be formatted with `valueFmt`: {err}"
+                        ),
+                    });
+                }
+            }
+            match input.segment_labels {
+                SegmentLabelMode::None => {}
+                SegmentLabelMode::Fit => {
+                    for (s_idx, s) in validated_series.iter().enumerate() {
+                        for (c_idx, &val) in s.values.iter().enumerate() {
+                            check_formatted_value(parsed.format(val), "valueFmt", || {
+                                format!("{series_path}[{s_idx}].values[{c_idx}]")
+                            })?;
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })?;
+
+    Ok(ValidatedStackedBarPrefix {
         series: validated_series,
         series_path,
         domain_values,

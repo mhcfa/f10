@@ -28,6 +28,7 @@ export {
   referenceLine,
   scatter,
   scatterSeries,
+  stackedHorizontalBars,
   stackedTimelineBars,
   timelineBars,
   valueBand,

@@ -120,6 +120,24 @@ pub(crate) fn emit_sparse_polyline(
     Ok(clip_state)
 }
 
+/// Computes the `plot_aabb`-clamped optical obstacle `Aabb` for a sparse line/overlay marker.
+pub(crate) fn clamped_sparse_marker_aabb(
+    shape: ChartMarkerShape,
+    cx: Pt,
+    cy: Pt,
+    marker_radius_f64: f64,
+    plot_aabb: Aabb,
+) -> Option<Aabb> {
+    let obs_r = marker_obstacle_extent(shape, marker_radius_f64);
+    let cx_f64 = f64::from(cx.get());
+    let cy_f64 = f64::from(cy.get());
+    let vis_l = (cx_f64 - obs_r).clamp(plot_aabb.left, plot_aabb.right);
+    let vis_r = (cx_f64 + obs_r).clamp(plot_aabb.left, plot_aabb.right);
+    let vis_t = (cy_f64 - obs_r).clamp(plot_aabb.top, plot_aabb.bottom);
+    let vis_b = (cy_f64 + obs_r).clamp(plot_aabb.top, plot_aabb.bottom);
+    (vis_r > vis_l && vis_b > vis_t).then(|| Aabb::from_ltrb(vis_l, vis_t, vis_r, vis_b))
+}
+
 /// Emits optically balanced haloed markers for all in-domain non-null points of `series`,
 /// registering `plot_box`-clamped optical marker `Aabb`s into `obstacles`.
 pub(crate) fn emit_sparse_markers(
@@ -135,11 +153,7 @@ pub(crate) fn emit_sparse_markers(
         return Ok(());
     };
     let (d_min, d_max) = value_scale.domain();
-    let plot_left_f64 = f64::from(ctx.plot_box.x().get());
-    let plot_top_f64 = f64::from(ctx.plot_box.y().get());
-    let plot_right_f64 = plot_left_f64 + f64::from(ctx.plot_box.width().get());
-    let plot_bottom_f64 = plot_top_f64 + f64::from(ctx.plot_box.height().get());
-    let obs_r = marker_obstacle_extent(shape, marker_radius_f64);
+    let plot_aabb = Aabb::from_rect(ctx.plot_box);
 
     for (idx, opt_val) in series.values.iter().enumerate() {
         let Some(raw_val) = opt_val else {
@@ -158,16 +172,9 @@ pub(crate) fn emit_sparse_markers(
             series.color,
             Some(marker_halo_stroke),
         )?);
-        let cx_f64 = f64::from(cx.get());
-        let cy_f64 = f64::from(cy.get());
-        let vis_l = (cx_f64 - obs_r).clamp(plot_left_f64, plot_right_f64);
-        let vis_r = (cx_f64 + obs_r).clamp(plot_left_f64, plot_right_f64);
-        let vis_t = (cy_f64 - obs_r).clamp(plot_top_f64, plot_bottom_f64);
-        let vis_b = (cy_f64 + obs_r).clamp(plot_top_f64, plot_bottom_f64);
-        if vis_r > vis_l && vis_b > vis_t {
-            obstacles
-                .rects
-                .push(Aabb::from_ltrb(vis_l, vis_t, vis_r, vis_b));
+        if let Some(aabb) = clamped_sparse_marker_aabb(shape, cx, cy, marker_radius_f64, plot_aabb)
+        {
+            obstacles.rects.push(aabb);
         }
     }
     Ok(())

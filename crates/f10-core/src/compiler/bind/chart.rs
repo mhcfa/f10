@@ -10,9 +10,9 @@ use crate::charts::{
     FootballFieldRangeInput, GroupedBarsInput, GroupedHorizontalBarsInput, GrowthArrowMark,
     HorizontalBarsInput, LineOverlayAxis, LineOverlayMark, LineSeriesInput,
     MultiScenarioLinesInput, PointMarkerMark, ReferenceLineMark, ScatterInput, ScatterPointInput,
-    ScatterSeriesInput, StackedTimelineBarsInput, TimelineBarsInput, VarianceBridgeInput,
-    VarianceBridgeStepInput, XyBandMark, XyBandSpan, XyCalloutMark, XyChartMark, XyPointMarkerMark,
-    XyReferenceLineMark,
+    ScatterSeriesInput, StackedHorizontalBarsInput, StackedTimelineBarsInput, TimelineBarsInput,
+    VarianceBridgeInput, VarianceBridgeStepInput, XyBandMark, XyBandSpan, XyCalloutMark,
+    XyChartMark, XyPointMarkerMark, XyReferenceLineMark,
 };
 use crate::compiler::bind::hydrate::{
     FontStackInterner, PathNode, resolve_color, resolve_optional_color,
@@ -232,6 +232,7 @@ pub(super) fn bind_chart(
                 value_fmt: stb.value_fmt.clone(),
                 y_lim: stb.y_lim,
                 show_totals: stb.show_totals,
+                segment_labels: stb.segment_labels,
                 legend_loc: stb.legend_loc,
                 legend_ncol: stb.legend_ncol,
                 marks,
@@ -415,6 +416,32 @@ pub(super) fn bind_chart(
                 show_values: ghb.show_values,
                 legend_loc: ghb.legend_loc,
                 legend_ncol: ghb.legend_ncol,
+                marks,
+            })
+        }
+        ValidatedChartSpec::StackedHorizontalBars(shb) => {
+            let series = bind_bar_series(
+                &shb.series,
+                theme_id,
+                &theme.colors,
+                spec_path.field("series"),
+            )?;
+            let marks = bind_chart_marks(
+                &shb.marks,
+                theme_id,
+                &theme.colors,
+                spec_path.field("marks"),
+            )?;
+            ChartRenderSpec::StackedHorizontalBars(StackedHorizontalBarsInput {
+                categories: shb.categories.clone(),
+                series,
+                axis_label: shb.axis_label.clone(),
+                value_fmt: shb.value_fmt.clone(),
+                x_lim: shb.x_lim,
+                show_totals: shb.show_totals,
+                segment_labels: shb.segment_labels,
+                legend_loc: shb.legend_loc,
+                legend_ncol: shb.legend_ncol,
                 marks,
             })
         }

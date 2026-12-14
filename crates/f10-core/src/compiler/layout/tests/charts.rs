@@ -884,3 +884,180 @@ fn c08_scenario_9_scatter_and_bubble_unbounded_too_small_emit_blocked_and_error_
     assert_eq!(err.code(), crate::error::ErrorCode::InvalidChart);
     assert_eq!(err.ast_path(), Some("pages[0].root.child"));
 }
+
+#[test]
+fn stacked_horizontal_bars_and_segment_labels_full_compile_emit_markdown_and_error_recovery() {
+    let fonts = default_latin_fonts();
+    let images = crate::images::ImageAssets::new();
+
+    // 1. Clean full `compile()` + `to_markdown("layout")` + bit-for-bit deterministic `emit_pdf()`
+    //    covering both `stackedHorizontalBars` (Scenario 7 marks + segmentLabels: "fit") and
+    //    `stackedTimelineBars` (Scenario 8 lineOverlay + segmentLabels: "fit").
+    let full_doc = chart_base_doc(
+        640.0,
+        420.0,
+        json!([
+            {
+                "type": "page",
+                "id": "p-shb",
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 24.0, "right": 24.0, "bottom": 24.0, "left": 24.0 },
+                    "child": {
+                        "type": "chart",
+                        "label": "budget-split",
+                        "spec": {
+                            "type": "stackedHorizontalBars",
+                            "categories": ["Engineering", "Go-to-Market", "Operations"],
+                            "series": [
+                                { "name": "Core", "values": [0.58, 0.45, 0.65], "color": "#1e3a8a" },
+                                { "name": "Growth", "values": [0.40, 0.55, 0.35], "color": "#facc15" },
+                                { "name": "Reserve", "values": [0.02, 0.0, 0.0], "color": "#0d9488" }
+                            ],
+                            "axisLabel": "Share of Budget",
+                            "valueFmt": "{:.0%}",
+                            "xLim": { "min": 0.0, "max": 1.0 },
+                            "showTotals": false,
+                            "segmentLabels": "fit",
+                            "legendLoc": "top",
+                            "marks": [
+                                { "type": "referenceLine", "value": 0.5, "label": "50%" },
+                                { "type": "callout", "categoryIndex": 0, "value": 0.29, "text": "Core focus" }
+                            ]
+                        }
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "p-stb",
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 24.0, "right": 24.0, "bottom": 24.0, "left": 24.0 },
+                    "child": {
+                        "type": "chart",
+                        "label": "vertical-mix",
+                        "spec": {
+                            "type": "stackedTimelineBars",
+                            "categories": ["FY24", "FY25", "FY26E"],
+                            "series": [
+                                { "name": "Core", "values": [50.0, 60.0, 70.0], "color": "#1e3a8a" },
+                                { "name": "Cloud", "values": [30.0, 35.0, 45.0], "color": "#facc15" }
+                            ],
+                            "valueFmt": "{:.0f}",
+                            "yLim": { "min": 0.0, "max": 140.0 },
+                            "showTotals": true,
+                            "segmentLabels": "fit",
+                            "marks": [
+                                {
+                                    "type": "lineOverlay",
+                                    "values": [25.0, null, 35.0],
+                                    "axis": { "type": "primary" },
+                                    "label": "Floor"
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        ]),
+    );
+    let spec_json = serde_json::to_string(&full_doc).unwrap();
+    let compiled_a = crate::compile(&spec_json, &fonts, &images).unwrap();
+    let compiled_b = crate::compile(&spec_json, &fonts, &images).unwrap();
+    assert!(
+        compiled_a.diagnostics().is_empty(),
+        "expected zero diagnostics: {:?}",
+        compiled_a.diagnostics()
+    );
+    let md = compiled_a
+        .to_markdown(
+            crate::MarkdownView::Layout,
+            &crate::MarkdownOptions::default(),
+        )
+        .unwrap();
+    assert!(
+        md.contains("stackedHorizontalBars"),
+        "expected layout markdown to report stackedHorizontalBars:\n{md}"
+    );
+    assert!(
+        md.contains("stackedTimelineBars"),
+        "expected layout markdown to report stackedTimelineBars:\n{md}"
+    );
+    let pdf_a = compiled_a.emit_pdf().unwrap();
+    let pdf_b = compiled_b.emit_pdf().unwrap();
+    assert!(pdf_a.starts_with(b"%PDF-1.7"));
+    assert_eq!(pdf_a, pdf_b);
+
+    // 2. Unbounded container emits UNBOUNDED_SIZE without CHART_TOO_SMALL.
+    let unbounded_doc = chart_base_doc(
+        400.0,
+        300.0,
+        json!([{
+            "type": "page",
+            "root": {
+                "type": "stack",
+                "children": [{
+                    "node": {
+                        "type": "chart",
+                        "label": "unbounded-shb",
+                        "spec": {
+                            "type": "stackedHorizontalBars",
+                            "categories": ["A"],
+                            "series": [{ "name": "S", "values": [10.0] }]
+                        }
+                    }
+                }]
+            }
+        }]),
+    );
+    let compiled_unbounded = crate::compile(
+        &serde_json::to_string(&unbounded_doc).unwrap(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    assert!(
+        compiled_unbounded
+            .diagnostics()
+            .iter()
+            .any(|d| d.code == DiagnosticCode::UnboundedSize)
+    );
+    assert!(
+        !compiled_unbounded
+            .diagnostics()
+            .iter()
+            .any(|d| d.code == DiagnosticCode::ChartTooSmall)
+    );
+
+    // 3. Mutated invalid StackedHorizontalBars BoundChart propagates F10Error::InvalidChart.
+    let shb_doc = chart_base_doc(
+        400.0,
+        300.0,
+        json!([{
+            "type": "page",
+            "root": {
+                "type": "box",
+                "child": {
+                    "type": "chart",
+                    "spec": {
+                        "type": "stackedHorizontalBars",
+                        "categories": ["A"],
+                        "series": [{ "name": "S", "values": [10.0] }]
+                    }
+                }
+            }
+        }]),
+    );
+    let mut shb_bound = bind_value(&shb_doc, &fonts);
+    let BoundNode::Chart(ref mut bc) = shb_bound.nodes_mut()[1].kind else {
+        panic!("expected Chart");
+    };
+    let crate::charts::ChartRenderSpec::StackedHorizontalBars(ref mut shb) = bc.spec else {
+        panic!("expected StackedHorizontalBars");
+    };
+    shb.series.clear();
+    let err = layout_document(&shb_bound, &fonts).unwrap_err();
+    assert_eq!(err.code(), crate::error::ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.child"));
+}

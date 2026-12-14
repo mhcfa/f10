@@ -1,24 +1,27 @@
 //! Pass 1 validation for horizontal chart presets (`horizontalBars`, `groupedHorizontalBars`,
-//! and `footballField`).
+//! `stackedHorizontalBars`, and `footballField`).
 
 use super::common::{
-    AutoDomainInputs, check_formatted_value, validate_auto_domain_with_mark_attribution,
-    validate_categories_list, validate_category_index, validate_explicit_lim, validate_finite_f64,
-    validate_grouped_bar_prefix, validate_legend_ncol, validate_non_blank_text,
-    validate_optional_color_spec, validate_optional_non_blank_text, validate_optional_value_fmt,
-    validate_single_series_value_fmt, validate_single_series_values,
-    validate_zero_anchored_bar_limits,
+    AutoDomainInputs, StackedBarPrefixInput, check_formatted_value,
+    validate_auto_domain_with_mark_attribution, validate_categories_list, validate_category_index,
+    validate_explicit_lim, validate_finite_f64, validate_grouped_bar_prefix, validate_legend_ncol,
+    validate_non_blank_text, validate_optional_color_spec, validate_optional_non_blank_text,
+    validate_optional_value_fmt, validate_single_series_value_fmt, validate_single_series_values,
+    validate_stacked_bar_prefix, validate_zero_anchored_bar_limits,
 };
 use super::marks::{ChartMarksContext, collect_validated_mark_values, validate_chart_marks};
 use super::{
     ValidatedFootballField, ValidatedFootballFieldRange, ValidatedGroupedHorizontalBars,
-    ValidatedHorizontalBars,
+    ValidatedHorizontalBars, ValidatedStackedHorizontalBars,
 };
 use crate::charts::bars::ValueLabelHeadroom;
 use crate::charts::{ChartOrientation, ValueDomainMode};
 use crate::compiler::ingest::validate::ActiveTheme;
 use crate::error::F10Error;
-use crate::spec::{BarColorMode, FootballFieldSpec, GroupedHorizontalBarsSpec, HorizontalBarsSpec};
+use crate::spec::{
+    BarColorMode, FootballFieldSpec, GroupedHorizontalBarsSpec, HorizontalBarsSpec,
+    StackedHorizontalBarsSpec,
+};
 
 pub(super) fn validate_horizontal_bars(
     spec: &HorizontalBarsSpec,
@@ -260,6 +263,65 @@ pub(super) fn validate_grouped_horizontal_bars(
         value_fmt: prefix.value_fmt,
         x_lim,
         show_values: spec.show_values,
+        legend_loc: spec.legend_loc,
+        legend_ncol,
+        marks,
+    })
+}
+
+pub(super) fn validate_stacked_horizontal_bars(
+    spec: &StackedHorizontalBarsSpec,
+    spec_path: &str,
+    active_theme: ActiveTheme<'_>,
+) -> Result<ValidatedStackedHorizontalBars, F10Error> {
+    let prefix = validate_stacked_bar_prefix(
+        StackedBarPrefixInput {
+            preset_name: "stackedHorizontalBars",
+            categories: &spec.categories,
+            series: &spec.series,
+            axis_label: spec.axis_label.as_deref(),
+            value_fmt: spec.value_fmt.as_deref(),
+            segment_labels: spec.segment_labels,
+        },
+        spec_path,
+        active_theme,
+    )?;
+    let marks = validate_chart_marks(
+        &spec.marks,
+        ChartMarksContext {
+            category_count: spec.categories.len(),
+            slot_field: "categories",
+            orientation: ChartOrientation::Horizontal,
+            clustered_series_count: None,
+            primary_value_fmt: prefix.value_fmt.as_ref(),
+            spec_path,
+            active_theme,
+        },
+    )?;
+    let mark_values = collect_validated_mark_values(&marks);
+    let x_lim = validate_zero_anchored_bar_limits(
+        spec.x_lim,
+        "xLim",
+        AutoDomainInputs {
+            domain_values: &prefix.domain_values,
+            mark_values: &mark_values,
+            value_fmt: prefix.value_fmt.as_ref(),
+            data_path: &prefix.series_path,
+            spec_path,
+        },
+        ValueLabelHeadroom::Disabled,
+        "series",
+    )?;
+    let legend_ncol = validate_legend_ncol(spec.legend_ncol, spec_path)?;
+
+    Ok(ValidatedStackedHorizontalBars {
+        categories: spec.categories.clone(),
+        series: prefix.series,
+        axis_label: prefix.axis_label,
+        value_fmt: prefix.value_fmt,
+        x_lim,
+        show_totals: spec.show_totals,
+        segment_labels: spec.segment_labels,
         legend_loc: spec.legend_loc,
         legend_ncol,
         marks,
