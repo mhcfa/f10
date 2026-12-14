@@ -133,15 +133,32 @@ describe("examples/meridian-grid E2E showcase", () => {
       "groupedBars",
       "varianceBridge",
       "multiScenarioLines",
+    ]) {
+      expect(layout.stdout).toMatch(
+        new RegExp(`\\| ${preset} \\| plotBox: \\d+(?:\\.\\d+)?x\\d+(?:\\.\\d+)?pt \\| y: \\[`),
+      );
+    }
+    for (const preset of [
       "horizontalBars",
       "groupedHorizontalBars",
       "stackedHorizontalBars",
-      "scatter",
-      "bubble",
       "footballField",
     ]) {
-      expect(layout.stdout).toContain(`| ${preset} | plotBox:`);
+      expect(layout.stdout).toMatch(
+        new RegExp(`\\| ${preset} \\| plotBox: \\d+(?:\\.\\d+)?x\\d+(?:\\.\\d+)?pt \\| x: \\[`),
+      );
     }
+    for (const preset of ["scatter", "bubble"]) {
+      expect(layout.stdout).toMatch(
+        new RegExp(
+          `\\| ${preset} \\| plotBox: \\d+(?:\\.\\d+)?x\\d+(?:\\.\\d+)?pt \\| x: \\[[^\\]]+\\] \\| y: \\[`,
+        ),
+      );
+    }
+    expect(layout.stdout).toMatch(/\| y: \[[^\]]+\] \| y2: \[[^\]]+\]/);
+    expect(layout.stdout).toMatch(
+      /\| stackedHorizontalBars \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| x: \[[^\]]+\] \| segLabels: \d+\/\d+/,
+    );
 
     const outDir = makeTempDir();
     const pdfA = join(outDir, "deck-a.pdf");
@@ -206,7 +223,9 @@ describe("examples/meridian-grid E2E showcase", () => {
       if (entry.file === "brief-4x5.ts") {
         const layout = runCli(["check", input, "-f", "layout"]);
         expect(layout.status, layout.stderr).toBe(0);
-        expect(layout.stdout).toContain("| stackedHorizontalBars | plotBox:");
+        expect(layout.stdout).toMatch(
+          /\| stackedHorizontalBars \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| x: \[[^\]]+\] \| segLabels: \d+\/\d+/,
+        );
       }
 
       const pdfA = join(outDir, `${entry.file}.a.pdf`);

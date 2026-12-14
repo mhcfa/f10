@@ -6,9 +6,9 @@ use crate::charts::scales::{
     LinearScale, NiceLinearDomain, format_ticks, validate_chart_text, validate_optional_chart_text,
 };
 use crate::charts::scene::{
-    ChartClipState, ChartDiagnostic, ChartError, ChartOutput, ChartPrimitive, ChartScene,
-    ChartStroke, ChartText, ChartTextAnchor, ChartTextBaseline, ChartViewport, TextBoxMetrics,
-    chart_text_aabb, point_from_f64, pt_from_f64, pt_non_neg_from_f64,
+    ChartClipState, ChartDiagnostic, ChartError, ChartOutput, ChartPrimitive, ChartResolvedDomains,
+    ChartScene, ChartStroke, ChartText, ChartTextAnchor, ChartTextBaseline, ChartViewport,
+    TextBoxMetrics, chart_text_aabb, point_from_f64, pt_from_f64, pt_non_neg_from_f64,
 };
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
 use crate::diagnostic::{DiagnosticCode, Severity};
@@ -232,6 +232,10 @@ where
     let mut missing_glyphs = internal.missing_glyphs;
     missing_glyphs.extend_from_slice(premeasured_missing_glyphs);
     let mut diagnostics = Vec::new();
+    let domains = ChartResolvedDomains::Xy {
+        x: solved.x_domain.bounds()?,
+        y: solved.y_domain.bounds()?,
+    };
 
     if solved.too_small {
         diagnostics.push(ChartDiagnostic {
@@ -259,6 +263,8 @@ where
                 primitives: Vec::new(),
                 compact_mode: solved.resolved_viewport.compact_mode(),
                 clip_state: ChartClipState::Unclipped,
+                domains: Some(domains),
+                segment_labels: None,
             },
             diagnostics,
         });
@@ -448,6 +454,8 @@ where
             primitives,
             compact_mode: solved.resolved_viewport.compact_mode(),
             clip_state: ctx.clip_state,
+            domains: Some(domains),
+            segment_labels: None,
         },
         diagnostics,
     })

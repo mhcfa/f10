@@ -11,8 +11,8 @@ use crate::charts::marks::{
 };
 use crate::charts::scales::{LinearScale, normalize_f64_zero, validate_series_name};
 use crate::charts::scene::{
-    ChartError, ChartPrimitive, ChartText, ChartTextAnchor, ChartTextBaseline, TextBoxMetrics,
-    chart_text_aabb, pt_from_f64, pt_non_neg_from_f64,
+    ChartAxisBounds, ChartError, ChartPrimitive, ChartText, ChartTextAnchor, ChartTextBaseline,
+    TextBoxMetrics, chart_text_aabb, pt_from_f64, pt_non_neg_from_f64,
 };
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport, choose_contrasting_color};
 use crate::format::{ValueFormatSpec, format_number};
@@ -42,7 +42,7 @@ pub(crate) const fn bar_label_gap_pt(resolved_vp: ResolvedChartViewport) -> f64 
 /// Returns `true` iff `(min, max)` defines a valid finite, strictly increasing, non-overflowing
 /// explicit axis limit span.
 pub(crate) fn is_valid_explicit_lim((min, max): (f64, f64)) -> bool {
-    min.is_finite() && max.is_finite() && min < max && (max - min).is_finite()
+    ChartAxisBounds::new(min, max).is_ok()
 }
 
 /// Whether auto-domain headroom should be reserved for bar value/total labels.

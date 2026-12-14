@@ -899,3 +899,213 @@ fn stacked_horizontal_bars_scenario_7_overlay_marks_and_labeled_segment_total_pr
         }
     }
 }
+
+#[test]
+fn stacked_horizontal_bars_records_segment_label_stats_across_fit_omission_zero_clip_and_too_small()
+{
+    use crate::charts::{ChartAxisBounds, ChartResolvedDomains, ChartSegmentLabelStats};
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(460.0), pt(240.0)).unwrap();
+    let tiny_vp = ChartViewport::new(pt(60.0), pt(40.0)).unwrap();
+
+    let make_spec = |series_list: Vec<BarSeriesInput>,
+                     x_lim: Option<(f64, f64)>,
+                     segment_labels: SegmentLabelMode,
+                     marks: Vec<ChartMark>| StackedHorizontalBarsInput {
+        categories: vec!["North".to_owned(), "South".to_owned()],
+        series: series_list,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        x_lim,
+        show_totals: false,
+        segment_labels,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks,
+    };
+
+    // 1. SegmentLabelMode::None -> None.
+    let none_out = render_stacked_horizontal_bars(
+        &make_spec(
+            vec![
+                series("A", vec![50.0, 50.0], None),
+                series("B", vec![50.0, 50.0], None),
+            ],
+            Some((0.0, 100.0)),
+            SegmentLabelMode::None,
+            Vec::new(),
+        ),
+        vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert_eq!(none_out.scene.segment_labels, None);
+
+    // 2. Full fit: 4/4.
+    let full_out = render_stacked_horizontal_bars(
+        &make_spec(
+            vec![
+                series("A", vec![50.0, 60.0], None),
+                series("B", vec![50.0, 40.0], None),
+            ],
+            Some((0.0, 100.0)),
+            SegmentLabelMode::Fit,
+            Vec::new(),
+        ),
+        vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert!(
+        full_out.diagnostics.is_empty(),
+        "{:?}",
+        full_out.diagnostics
+    );
+    assert_eq!(
+        full_out.scene.segment_labels,
+        Some(ChartSegmentLabelStats::new(4, 4).unwrap())
+    );
+
+    // 3. Partial omission: sliver (1) fails width fit + pointMarker occludes South's A center -> 2/4.
+    let partial_out = render_stacked_horizontal_bars(
+        &make_spec(
+            vec![
+                series("A", vec![50.0, 50.0], None),
+                series("B", vec![1.0, 40.0], None),
+            ],
+            Some((0.0, 100.0)),
+            SegmentLabelMode::Fit,
+            vec![ChartMark::PointMarker(PointMarkerMark {
+                category_index: 1,
+                value: 25.0,
+                shape: Some(ChartMarkerShape::Diamond),
+                label: None,
+                label_placement: None,
+                color: None,
+            })],
+        ),
+        vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert!(
+        partial_out.diagnostics.is_empty(),
+        "{:?}",
+        partial_out.diagnostics
+    );
+    assert_eq!(
+        partial_out.scene.segment_labels,
+        Some(ChartSegmentLabelStats::new(2, 4).unwrap())
+    );
+
+    // 4. Zero-value entries excluded from `drawn` (mixed -> 2/2, all-zero -> 0/0).
+    let mixed_zero_out = render_stacked_horizontal_bars(
+        &make_spec(
+            vec![
+                series("A", vec![50.0, 0.0], None),
+                series("B", vec![-0.0, 50.0], None),
+            ],
+            Some((0.0, 100.0)),
+            SegmentLabelMode::Fit,
+            Vec::new(),
+        ),
+        vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert_eq!(
+        mixed_zero_out.scene.segment_labels,
+        Some(ChartSegmentLabelStats::new(2, 2).unwrap())
+    );
+
+    let all_zero_out = render_stacked_horizontal_bars(
+        &make_spec(
+            vec![series("A", vec![0.0, -0.0], None)],
+            Some((0.0, 100.0)),
+            SegmentLabelMode::Fit,
+            Vec::new(),
+        ),
+        vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert_eq!(
+        all_zero_out.scene.segment_labels,
+        Some(ChartSegmentLabelStats::ZERO)
+    );
+
+    // 5. Explicit xLim clipping: partial clip -> 2/2 Clipped; wholly clipped -> 0/0 Clipped.
+    let partial_clip_out = render_stacked_horizontal_bars(
+        &make_spec(
+            vec![
+                series("A", vec![60.0, 60.0], None),
+                series("B", vec![40.0, 40.0], None),
+            ],
+            Some((0.0, 50.0)),
+            SegmentLabelMode::Fit,
+            Vec::new(),
+        ),
+        vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert_eq!(partial_clip_out.scene.clip_state, ChartClipState::Clipped);
+    assert_eq!(
+        partial_clip_out.scene.segment_labels,
+        Some(ChartSegmentLabelStats::new(2, 2).unwrap())
+    );
+
+    let full_clip_out = render_stacked_horizontal_bars(
+        &make_spec(
+            vec![series("A", vec![20.0, 30.0], None)],
+            Some((50.0, 100.0)),
+            SegmentLabelMode::Fit,
+            Vec::new(),
+        ),
+        vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert_eq!(full_clip_out.scene.clip_state, ChartClipState::Clipped);
+    assert_eq!(
+        full_clip_out.scene.segment_labels,
+        Some(ChartSegmentLabelStats::ZERO)
+    );
+
+    // 6. CHART_TOO_SMALL skips plot callback -> segment_labels is None while domains remain populated.
+    let small_out = render_stacked_horizontal_bars(
+        &make_spec(
+            vec![series("A", vec![50.0, 50.0], None)],
+            Some((0.0, 100.0)),
+            SegmentLabelMode::Fit,
+            Vec::new(),
+        ),
+        tiny_vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert!(
+        small_out
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::ChartTooSmall)
+    );
+    assert_eq!(small_out.scene.segment_labels, None);
+    assert_eq!(
+        small_out.scene.domains,
+        Some(ChartResolvedDomains::Horizontal {
+            x: ChartAxisBounds::new(0.0, 100.0).unwrap(),
+        })
+    );
+}

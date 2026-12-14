@@ -828,6 +828,8 @@ mod tests {
             primitives,
             compact_mode: ChartCompactMode::Regular,
             clip_state: ChartClipState::Clipped,
+            domains: None,
+            segment_labels: None,
         };
         let mut pdf = KrillaDocument::new();
         let mut page = pdf.start_page_with(PageSettings::from_wh(page_w, page_h).unwrap());
@@ -1097,6 +1099,8 @@ mod tests {
             ],
             compact_mode: ChartCompactMode::Regular,
             clip_state: ChartClipState::Unclipped,
+            domains: None,
+            segment_labels: None,
         };
 
         let mut pdf = KrillaDocument::new();

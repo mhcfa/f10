@@ -19,7 +19,7 @@ use crate::charts::scales::{
 };
 use crate::charts::scene::{
     ChartClipState, ChartDiagnostic, ChartError, ChartMarkerShape, ChartOutput, ChartPrimitive,
-    ChartScene, ChartStroke, ChartViewport, pt_non_neg_from_f64,
+    ChartResolvedDomains, ChartScene, ChartStroke, ChartViewport, pt_non_neg_from_f64,
 };
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
 use crate::diagnostic::{DiagnosticCode, Severity};
@@ -311,6 +311,27 @@ where
     let mut missing_glyphs = internal.missing_glyphs;
     missing_glyphs.extend_from_slice(premeasured_missing_glyphs);
     let mut diagnostics = Vec::new();
+    let primary_bounds = solved.domain.bounds()?;
+    let domains = match (spec.orientation, solved.secondary_domain.as_ref()) {
+        (ChartOrientation::Vertical, Some(sec_domain)) => ChartResolvedDomains::Vertical {
+            y: primary_bounds,
+            y2: Some(sec_domain.bounds()?),
+        },
+        (ChartOrientation::Vertical, None) => ChartResolvedDomains::Vertical {
+            y: primary_bounds,
+            y2: None,
+        },
+        (ChartOrientation::Horizontal, None) => {
+            ChartResolvedDomains::Horizontal { x: primary_bounds }
+        }
+        (ChartOrientation::Horizontal, Some(_)) => {
+            return Err(ChartError::InvalidInput {
+                field: "secondary_axis",
+                message: "secondary_axis is only supported for vertical Cartesian orientation"
+                    .to_owned(),
+            });
+        }
+    };
 
     if solved.too_small {
         diagnostics.push(ChartDiagnostic {
@@ -338,6 +359,8 @@ where
                 primitives: Vec::new(),
                 compact_mode: solved.resolved_viewport.compact_mode(),
                 clip_state: ChartClipState::Unclipped,
+                domains: Some(domains),
+                segment_labels: None,
             },
             diagnostics,
         });
@@ -550,6 +573,8 @@ where
             primitives,
             compact_mode: solved.resolved_viewport.compact_mode(),
             clip_state: ctx.clip_state,
+            domains: Some(domains),
+            segment_labels: None,
         },
         diagnostics,
     })

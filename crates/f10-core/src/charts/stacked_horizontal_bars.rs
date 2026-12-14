@@ -24,8 +24,8 @@ use crate::charts::marks::{
 };
 use crate::charts::scales::validate_categories;
 use crate::charts::scene::{
-    ChartClipState, ChartError, ChartOutput, ChartPrimitive, ChartStroke, ChartViewport,
-    pt_from_f64, pt_non_neg_from_f64,
+    ChartClipState, ChartError, ChartOutput, ChartPrimitive, ChartSegmentLabelStats, ChartStroke,
+    ChartViewport, pt_from_f64, pt_non_neg_from_f64,
 };
 use crate::charts::theme::ChartTheme;
 use crate::format::{ValueFormatSpec, format_number};
@@ -197,7 +197,8 @@ pub fn render_stacked_horizontal_bars(
         &mut premeasured_missing_glyphs,
     )?;
 
-    render_cartesian_frame_with_premeasured(
+    let mut segment_label_stats: Option<ChartSegmentLabelStats> = None;
+    let mut output = render_cartesian_frame_with_premeasured(
         &frame_spec,
         viewport,
         theme,
@@ -246,6 +247,7 @@ pub fn render_stacked_horizontal_bars(
             let mut label_boxes: Vec<Rect> = Vec::new();
             let mut label_hosts: Vec<PrimaryBarLabelHost> = Vec::new();
             let mut series_obstacles = SeriesObstacles::default();
+            let mut seg_stats = ChartSegmentLabelStats::ZERO;
 
             for (c_idx, ((&pos_sum, &neg_sum), &net_total)) in stacked
                 .pos_sums
@@ -327,7 +329,7 @@ pub fn render_stacked_horizontal_bars(
                                 ctx,
                                 &segment_label_style,
                             )?;
-                            try_emit_inside_segment_label(
+                            let emitted = try_emit_inside_segment_label(
                                 ctx,
                                 InsideSegmentLabel {
                                     vis_aabb: drawn_rect,
@@ -339,7 +341,9 @@ pub fn render_stacked_horizontal_bars(
                                 },
                                 &mut label_boxes,
                                 &mut label_hosts,
-                            )?
+                            )?;
+                            seg_stats.record(emitted);
+                            emitted
                         }
                     };
 
@@ -440,6 +444,10 @@ pub fn render_stacked_horizontal_bars(
                 }
             }
 
+            segment_label_stats = match spec.segment_labels {
+                SegmentLabelMode::None => None,
+                SegmentLabelMode::Fit => Some(seg_stats),
+            };
             let collision_prefix = stacked_collision_prefix(spec.show_totals, spec.segment_labels);
             finalize_overlay_marks_and_collisions(
                 ctx,
@@ -454,5 +462,7 @@ pub fn render_stacked_horizontal_bars(
                 },
             )
         },
-    )
+    )?;
+    output.scene.segment_labels = segment_label_stats;
+    Ok(output)
 }

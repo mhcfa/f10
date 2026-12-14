@@ -2244,3 +2244,267 @@ fn stacked_timeline_bars_line_overlay_backdrop_pads_callout_and_point_marker_occ
         "with lineOverlay present, pointMarker 0.4pt above Q2 '50' must omit Q2 '50' to avoid backdrop overlap"
     );
 }
+
+#[test]
+fn stacked_timeline_bars_records_segment_label_stats_across_fit_omission_zero_clip_and_too_small() {
+    use crate::charts::{ChartAxisBounds, ChartResolvedDomains, ChartSegmentLabelStats};
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(440.0), pt(260.0)).unwrap();
+    let tiny_vp = ChartViewport::new(pt(60.0), pt(40.0)).unwrap();
+
+    let make_spec = |series: Vec<BarSeriesInput>,
+                     y_lim: Option<(f64, f64)>,
+                     segment_labels: SegmentLabelMode,
+                     marks: Vec<ChartMark>| StackedTimelineBarsInput {
+        categories: vec!["Q1".to_owned(), "Q2".to_owned()],
+        series,
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        y_lim,
+        show_totals: false,
+        segment_labels,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks,
+    };
+
+    // 1. SegmentLabelMode::None -> segment_labels is None.
+    let none_out = render_stacked_timeline_bars(
+        &make_spec(
+            vec![
+                BarSeriesInput {
+                    name: "A".to_owned(),
+                    values: vec![50.0, 50.0],
+                    color: None,
+                },
+                BarSeriesInput {
+                    name: "B".to_owned(),
+                    values: vec![50.0, 50.0],
+                    color: None,
+                },
+            ],
+            Some((0.0, 100.0)),
+            SegmentLabelMode::None,
+            Vec::new(),
+        ),
+        vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert_eq!(none_out.scene.segment_labels, None);
+
+    // 2. Full fit: 4 drawn segments, all 4 fit (4/4).
+    let full_out = render_stacked_timeline_bars(
+        &make_spec(
+            vec![
+                BarSeriesInput {
+                    name: "A".to_owned(),
+                    values: vec![50.0, 60.0],
+                    color: None,
+                },
+                BarSeriesInput {
+                    name: "B".to_owned(),
+                    values: vec![50.0, 40.0],
+                    color: None,
+                },
+            ],
+            Some((0.0, 100.0)),
+            SegmentLabelMode::Fit,
+            Vec::new(),
+        ),
+        vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert!(
+        full_out.diagnostics.is_empty(),
+        "{:?}",
+        full_out.diagnostics
+    );
+    assert_eq!(
+        full_out.scene.segment_labels,
+        Some(ChartSegmentLabelStats::new(4, 4).unwrap())
+    );
+
+    // 3. Partial omission: sliver (value 1) fails height fit + pointMarker occludes Q2's Core center -> 2/4.
+    let partial_out = render_stacked_timeline_bars(
+        &make_spec(
+            vec![
+                BarSeriesInput {
+                    name: "A".to_owned(),
+                    values: vec![50.0, 50.0],
+                    color: None,
+                },
+                BarSeriesInput {
+                    name: "B".to_owned(),
+                    values: vec![1.0, 40.0],
+                    color: None,
+                },
+            ],
+            Some((0.0, 100.0)),
+            SegmentLabelMode::Fit,
+            vec![ChartMark::PointMarker(PointMarkerMark {
+                category_index: 1,
+                value: 25.0,
+                shape: Some(ChartMarkerShape::Diamond),
+                label: None,
+                label_placement: None,
+                color: None,
+            })],
+        ),
+        vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert!(
+        partial_out.diagnostics.is_empty(),
+        "{:?}",
+        partial_out.diagnostics
+    );
+    assert_eq!(
+        partial_out.scene.segment_labels,
+        Some(ChartSegmentLabelStats::new(2, 4).unwrap())
+    );
+
+    // 4. Zero-value entries excluded from `drawn` (mixed -> 2/2, all-zero -> 0/0).
+    let mixed_zero_out = render_stacked_timeline_bars(
+        &make_spec(
+            vec![
+                BarSeriesInput {
+                    name: "A".to_owned(),
+                    values: vec![50.0, 0.0],
+                    color: None,
+                },
+                BarSeriesInput {
+                    name: "B".to_owned(),
+                    values: vec![-0.0, 50.0],
+                    color: None,
+                },
+            ],
+            Some((0.0, 100.0)),
+            SegmentLabelMode::Fit,
+            Vec::new(),
+        ),
+        vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert_eq!(
+        mixed_zero_out.scene.segment_labels,
+        Some(ChartSegmentLabelStats::new(2, 2).unwrap())
+    );
+
+    let all_zero_out = render_stacked_timeline_bars(
+        &make_spec(
+            vec![BarSeriesInput {
+                name: "A".to_owned(),
+                values: vec![0.0, -0.0],
+                color: None,
+            }],
+            Some((0.0, 100.0)),
+            SegmentLabelMode::Fit,
+            Vec::new(),
+        ),
+        vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert_eq!(
+        all_zero_out.scene.segment_labels,
+        Some(ChartSegmentLabelStats::ZERO)
+    );
+
+    // 5. Explicit yLim clipping: partial clip excludes wholly clipped top segments (2/2),
+    //    and wholly out-of-range yLim yields 0/0 with Clipped.
+    let partial_clip_out = render_stacked_timeline_bars(
+        &make_spec(
+            vec![
+                BarSeriesInput {
+                    name: "A".to_owned(),
+                    values: vec![60.0, 60.0],
+                    color: None,
+                },
+                BarSeriesInput {
+                    name: "B".to_owned(),
+                    values: vec![40.0, 40.0],
+                    color: None,
+                },
+            ],
+            Some((0.0, 50.0)),
+            SegmentLabelMode::Fit,
+            Vec::new(),
+        ),
+        vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert_eq!(partial_clip_out.scene.clip_state, ChartClipState::Clipped);
+    assert_eq!(
+        partial_clip_out.scene.segment_labels,
+        Some(ChartSegmentLabelStats::new(2, 2).unwrap())
+    );
+
+    let full_clip_out = render_stacked_timeline_bars(
+        &make_spec(
+            vec![BarSeriesInput {
+                name: "A".to_owned(),
+                values: vec![20.0, 30.0],
+                color: None,
+            }],
+            Some((50.0, 100.0)),
+            SegmentLabelMode::Fit,
+            Vec::new(),
+        ),
+        vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert_eq!(full_clip_out.scene.clip_state, ChartClipState::Clipped);
+    assert_eq!(
+        full_clip_out.scene.segment_labels,
+        Some(ChartSegmentLabelStats::ZERO)
+    );
+
+    // 6. CHART_TOO_SMALL skips plot callback -> segment_labels is None while domains remain populated.
+    let small_out = render_stacked_timeline_bars(
+        &make_spec(
+            vec![BarSeriesInput {
+                name: "A".to_owned(),
+                values: vec![50.0, 50.0],
+                color: None,
+            }],
+            Some((0.0, 100.0)),
+            SegmentLabelMode::Fit,
+            Vec::new(),
+        ),
+        tiny_vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert!(
+        small_out
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::ChartTooSmall)
+    );
+    assert_eq!(small_out.scene.segment_labels, None);
+    assert_eq!(
+        small_out.scene.domains,
+        Some(ChartResolvedDomains::Vertical {
+            y: ChartAxisBounds::new(0.0, 100.0).unwrap(),
+            y2: None,
+        })
+    );
+}
