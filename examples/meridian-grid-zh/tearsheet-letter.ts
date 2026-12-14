@@ -139,7 +139,7 @@ const fmtPrice = (n: number, d = 2): string => `$${n.toFixed(d)}`;
 const fmtPct = (n: number, d = 1): string => `${n.toFixed(d)}%`;
 const fmtSignedPct = (n: number, d = 1): string => `${n >= 0 ? "+" : ""}${n.toFixed(d)}%`;
 
-// ── 从零构建的编辑风格主题（纯核心 f10，无 consulting 预设） ─────────────────
+// ── 从零构建的编辑风格主题（纯核心 f10-engine） ───────────────────────────────
 const editorialTheme = theme({
   colors: {
     paper: "#FCFBF8",

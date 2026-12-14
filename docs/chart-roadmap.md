@@ -53,6 +53,6 @@ Deferred mark: `categoryLine`. Unscheduled candidates: `area` / `stackedArea`, `
 
 1. **Rust IR & compiler:** `crates/f10-core/src/spec/chart.rs`, `spec/mod.rs`, `charts/`, `compiler/ingest/chart/`, `compiler/bind/chart.rs` (plus `compiler/compiled/` only if audit output changes).
 2. **WASM:** rebuild `dist/wasm/` via `pnpm run build:wasm` (`crates/f10-wasm` unchanged for JSON-only additions).
-3. **TS SDK:** `ts/src/{spec,validate,validate-chart,builders-chart,index}.ts` (plus `ts/src/theme.ts`, `presets/consulting/src/themes.ts`, `presets/consulting/src/themes/*.json`, and examples if `ChartThemeSpec` changes).
+3. **TS SDK:** `ts/src/{spec,validate,validate-chart,builders-chart,index}.ts` (plus `ts/src/theme.ts` and examples if `ChartThemeSpec` changes).
 4. **Verification:** Rust and TS verification suites per `AGENTS.md`.
 5. **Docs:** update catalog/contract in `docs/architecture.md`, update authoring reference in `ts/skills/f10-reporting/`, and update row status here.

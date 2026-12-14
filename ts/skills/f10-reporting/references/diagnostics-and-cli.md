@@ -121,9 +121,9 @@ Binary entrypoint: `f10` (`dist/node/bin.js`, Node `>=22.18.0`, zero runtime dep
 
 - Streams packaged `dist/skills/f10-reporting` documentation to stdout (trailing `\n`).
 - Omitted flags and topic prints `SKILL.md`.
-- `--list`: Prints canonical topic slugs and summaries (`layout`, `charts`, `themes`, `diagnostics`, `consulting`, `all`).
-- `<topic>`: Prints one reference file (`layout` -> `primitives-and-layout.md`, `charts` -> `tables-and-charts.md`, `themes` -> `themes-assets-and-runtime.md`, `diagnostics` -> `diagnostics-and-cli.md`, `consulting` -> `preset-consulting.md`), or the full concatenated guide for `all`.
-- `--all` (equivalent to `all`): Concatenates `SKILL.md` + all 5 reference files in canonical order separated by `\n\n---\n\n`.
+- `--list`: Prints canonical topic slugs and summaries (`layout`, `charts`, `themes`, `diagnostics`, `all`).
+- `<topic>`: Prints one reference file (`layout` -> `primitives-and-layout.md`, `charts` -> `tables-and-charts.md`, `themes` -> `themes-assets-and-runtime.md`, `diagnostics` -> `diagnostics-and-cli.md`), or the full concatenated guide for `all`.
+- `--all` (equivalent to `all`): Concatenates `SKILL.md` + all 4 reference files in canonical order separated by `\n\n---\n\n`.
 - Combining `--list` with `--all` or `<topic>`, combining `--all` with `<topic>`, extra positionals, unknown flags/topics, or missing packaged resources exit `2`.
 
 ### `f10 agent init [--dest <dir>] [-f|--force]`

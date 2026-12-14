@@ -698,6 +698,7 @@ describe("Unit: CLI argument parsing, page selectors, version, and formatters", 
       ["render", "a.json", "-o", "out.pdf", "--debug", "--wrappers", "bogus"],
       ["render", "a.json", "-o", "out.pdf", "--format", "json"],
       ["guide", "unknown-topic"],
+      ["guide", "consulting"],
       ["guide", "layout", "charts"],
       ["guide", "--bogus"],
       ["guide", "--list", "--all"],
@@ -2441,30 +2442,42 @@ export default document({
 
     const dir = mkdtempSync(join(tmpdir(), "f10-cli-ancestor-"));
     try {
-      const consultingUrl = pathToFileURL(
-        resolve(REPO_ROOT, "dist/presets/consulting/index.js"),
-      ).href;
+      const engineUrl = pathToFileURL(resolve(REPO_ROOT, "dist/index.js")).href;
       const lines = Array.from({ length: 40 }, (_, i) => `Risk line ${i + 1}`).join("\\n");
-      writeFileSync(
-        join(dir, "ancestor-overflow.ts"),
-        [
-          `import { createConsulting } from ${JSON.stringify(consultingUrl)};`,
-          `const c = createConsulting("16:9");`,
-          `export default c.document({`,
-          `  title: "Ancestor CLI Parity",`,
-          `  pages: [`,
-          `    c.page(`,
-          `      { id: "risks" },`,
-          `      c.slideGrid([`,
-          `        c.module({ span: "6x6", label: "exec-risks-mod", theme: "dark" }, c.p("${lines}")),`,
-          `        c.module({ span: "6x6", label: "neighbor-mod" }, c.p("OK")),`,
-          `      ]),`,
-          `    ),`,
-          `  ],`,
-          `});`,
-        ].join("\n"),
-        "utf8",
-      );
+      const fixtureSource = [
+        `import { box, document, page, row, text, theme } from ${JSON.stringify(engineUrl)};`,
+        `const t = theme({`,
+        `  colors: { canvas: "#FFFFFF", dark: "#171717", ink: "#171717", lightInk: "#FAFAFA" },`,
+        `  fonts: { sans: ["Instrument Sans"] },`,
+        `  textStyles: {`,
+        `    body: { fontRole: "sans", size: 10, weight: 400, leading: 14, color: "ink" },`,
+        `    darkBody: { fontRole: "sans", size: 10, weight: 400, leading: 14, color: "lightInk" },`,
+        `  },`,
+        `});`,
+        `export default document({`,
+        `  metadata: { title: "Ancestor CLI Parity" },`,
+        `  defaultPageSize: { width: 960, height: 540 },`,
+        `  themes: { light: t },`,
+        `  defaultTheme: "light",`,
+        `  pages: [`,
+        `    page(`,
+        `      { id: "risks", fill: "canvas" },`,
+        `      box(`,
+        `        { padding: 24, align: "stretch", valign: "stretch" },`,
+        `        row({ gap: 16, valign: "stretch" }, [`,
+        `          box(`,
+        `            { width: 420, height: 180, fill: "dark", padding: 12, label: "exec-risks-mod" },`,
+        `            text("darkBody", "${lines}"),`,
+        `          ),`,
+        `          box({ width: 420, height: 180, padding: 12, label: "neighbor-mod" }, text("body", "OK")),`,
+        `        ]),`,
+        `      ),`,
+        `    ),`,
+        `  ],`,
+        `});`,
+      ].join("\n");
+      expect(fixtureSource).not.toContain("presets/");
+      writeFileSync(join(dir, "ancestor-overflow.ts"), fixtureSource, "utf8");
 
       const layoutRun = spawnBin(["check", "ancestor-overflow.ts", "-f", "layout"], { cwd: dir });
       expect(layoutRun.status).toBe(1);
@@ -2601,11 +2614,27 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
     expect(overview.stdout.endsWith("\n")).toBe(true);
     expect(overview.stdout).toBe(skillOverview);
 
+    expect(GUIDE_REFERENCE_TOPICS.map((entry) => entry.name)).toStrictEqual([
+      "layout",
+      "charts",
+      "themes",
+      "diagnostics",
+    ]);
+    expect(GUIDE_TOPICS.map((entry) => entry.name)).toStrictEqual([
+      "layout",
+      "charts",
+      "themes",
+      "diagnostics",
+      "all",
+    ]);
+    expect(GUIDE_TOPICS.at(-1)?.summary).toContain("four reference guides");
+
     const list1 = await captureCli(["guide", "--list"]);
     const list2 = await captureCli(["guide", "--list"]);
     expect(list1.exitCode).toBe(0);
     expect(list1.stderr).toBe("");
     expect(list1.stdout).toBe(list2.stdout);
+    expect(list1.stdout).not.toContain("consulting");
     let lastIndex = -1;
     for (const entry of GUIDE_TOPICS) {
       const idx = list1.stdout.indexOf(entry.name);
@@ -2646,10 +2675,12 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
       expect(helpRun.exitCode).toBe(0);
       expect(helpRun.stderr).toBe("");
       expect(helpRun.stdout).toBe(formatHelp("guide"));
+      expect(helpRun.stdout).not.toContain("consulting");
     }
 
     for (const badArgs of [
       ["guide", "bogus"],
+      ["guide", "consulting"],
       ["guide", "layout", "charts"],
       ["guide", "--unknown"],
       ["guide", "--list", "--all"],

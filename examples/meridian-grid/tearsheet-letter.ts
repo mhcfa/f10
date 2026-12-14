@@ -139,7 +139,7 @@ const fmtPrice = (n: number, d = 2): string => `$${n.toFixed(d)}`;
 const fmtPct = (n: number, d = 1): string => `${n.toFixed(d)}%`;
 const fmtSignedPct = (n: number, d = 1): string => `${n >= 0 ? "+" : ""}${n.toFixed(d)}%`;
 
-// ── Custom Editorial Theme Built From Scratch (zero consulting preset) ───────
+// ── Custom Editorial Theme Built From Scratch (raw f10-engine) ───────────────
 const editorialTheme = theme({
   colors: {
     paper: "#FCFBF8",

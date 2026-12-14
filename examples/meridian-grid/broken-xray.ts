@@ -3,6 +3,7 @@ import {
   builtDocument,
   callout,
   chart,
+  document,
   flex,
   fr,
   grid,
@@ -20,10 +21,9 @@ import {
   vRule,
 } from "f10-engine";
 import type { BuiltDocument, NodeSpec } from "f10-engine";
-import { createConsulting } from "f10-engine/presets/consulting";
 import { ANNUAL, COMPANY, DISCLAIMER_TEXT, SCENARIOS, THESIS_PILLARS } from "./data.ts";
-
-const c = createConsulting("16:9");
+import { FORMAT_METRICS, slidePage } from "./layout.ts";
+import { DECK_LIGHT_THEME } from "./themes.ts";
 
 const panel = (badge: string, heading: string, caption: string, content: NodeSpec): NodeSpec =>
   box(
@@ -55,21 +55,21 @@ const panel = (badge: string, heading: string, caption: string, content: NodeSpe
   );
 
 // ── Page 1: OVERFLOW (v & h), UNBOUNDED_SIZE, GRID_COLLISION, GRID_OUT_OF_BOUNDS
-const page1 = c.page(
+const page1 = slidePage(
+  "16:9",
   {
     id: "xray-layout",
     bookmark: "01 Layout & Grid Diagnostics",
     top: {
-      left: c.branding(COMPANY.name, "X-Ray Diagnostic Stress Harness"),
-      right: c.sticker("INTENTIONAL ERRORS"),
+      left: { kind: "branding", title: COMPANY.name, subtitle: "X-Ray Diagnostic Stress Harness" },
+      right: "INTENTIONAL ERRORS",
     },
-    bottom: c.footer({
-      source: c.source({
-        note: "Strict f10 render must exit 1 (EMIT_BLOCKED) and write no file; --debug renders pasteboard overlays.",
-        cite: COMPANY.author,
-      }),
+    bottom: {
+      kind: "footer",
+      note: "Strict f10 render must exit 1 (EMIT_BLOCKED) and write no file; --debug renders pasteboard overlays.",
+      cite: COMPANY.author,
       pageNumber: "pageOfTotal",
-    }),
+    },
     eyebrow: "Diagnostic X-Ray  |  Page 1 of 2",
     title: "Layout, Boundedness & Grid Placement Diagnostics",
     lead: "Deliberately triggers OVERFLOW (vertical ~N lines & horizontal), UNBOUNDED_SIZE, GRID_COLLISION, and GRID_OUT_OF_BOUNDS.",
@@ -246,15 +246,16 @@ const page1 = c.page(
 );
 
 // ── Page 2: CHART_TOO_SMALL, CHART_LABEL_COLLISION, MISSING_GLYPH ───────────
-const page2 = c.page(
+const page2 = slidePage(
+  "16:9",
   {
     id: "xray-charts-glyphs",
     bookmark: "02 Chart & Glyph Diagnostics",
     top: {
-      left: c.branding(COMPANY.name, "X-Ray Diagnostic Stress Harness"),
-      right: c.sticker("INTENTIONAL ERRORS"),
+      left: { kind: "branding", title: COMPANY.name, subtitle: "X-Ray Diagnostic Stress Harness" },
+      right: "INTENTIONAL ERRORS",
     },
-    bottom: c.disclaimer(DISCLAIMER_TEXT),
+    bottom: { kind: "disclaimer", runs: DISCLAIMER_TEXT },
     eyebrow: "Diagnostic X-Ray  |  Page 2 of 2",
     title: "Chart Viewport, Label Collision & Missing Glyph Diagnostics",
     lead: "Deliberately triggers CHART_TOO_SMALL, CHART_LABEL_COLLISION, and MISSING_GLYPH (unmapped CJK & symbol codepoints).",
@@ -409,12 +410,15 @@ const page2 = c.page(
   ]),
 );
 
-const spec = c.document({
+const spec = document({
   metadata: {
     title: `${COMPANY.name} — Broken X-Ray Diagnostic Stress Document`,
     author: COMPANY.author,
     subject: "All 7 Pass 3 DiagnosticCodes",
   },
+  defaultPageSize: FORMAT_METRICS["16:9"].pageSize,
+  themes: { light: DECK_LIGHT_THEME },
+  defaultTheme: "light",
   pages: [page1, page2],
 });
 

@@ -12,7 +12,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 
 import { describeError } from "./format.js";
 
-export type GuideReferenceTopicName = "layout" | "charts" | "themes" | "diagnostics" | "consulting";
+export type GuideReferenceTopicName = "layout" | "charts" | "themes" | "diagnostics";
 export type GuideTopicName = GuideReferenceTopicName | "all";
 
 export interface GuideReferenceTopicEntry {
@@ -57,18 +57,13 @@ export const GUIDE_REFERENCE_TOPICS: readonly GuideReferenceTopicEntry[] = [
     relativePath: "references/diagnostics-and-cli.md",
     summary: "Audit facade, Markdown maps, debug PDFs, errors, and CLI",
   },
-  {
-    name: "consulting",
-    relativePath: "references/preset-consulting.md",
-    summary: "Consulting subpath preset (f10-engine/presets/consulting)",
-  },
 ];
 
 export const GUIDE_TOPICS: readonly GuideTopicEntry[] = [
   ...GUIDE_REFERENCE_TOPICS,
   {
     name: "all",
-    summary: "Concatenated SKILL.md and all five reference guides",
+    summary: "Concatenated SKILL.md and all four reference guides",
   },
 ];
 
