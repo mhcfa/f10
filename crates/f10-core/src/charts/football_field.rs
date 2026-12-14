@@ -13,7 +13,7 @@ use crate::charts::cartesian::{
     LegendSwatch, ValueDomainMode, render_cartesian_frame_with_premeasured,
 };
 use crate::charts::marks::{
-    Aabb, AxisLimitKind, BarLabelHost, BarLabelPlacement, BarObstacleSpan, ChartMark,
+    Aabb, AxisLimitKind, BarHostRect, BarLabelHost, BarLabelPlacement, BarObstacleSpan, ChartMark,
     GrowthArrowPadOptions, GrowthArrowPrimaryLabels, PresetLegendDefault, PrimaryBarLabelHost,
     PrimaryOverlayContext, REF_LINE_AVOID_PAD_PT, Segment2D, SeriesObstacles,
     apply_growth_arrow_frame_pads, collect_hard_obstacles, collect_mark_domain_values,
@@ -879,7 +879,7 @@ fn emit_endpoint_labels(
                         own_rects: geom.bar_obs,
                     },
                     EndpointPlacement::Out => PrimaryBarLabelHost::Relocatable(BarLabelHost {
-                        bar_rect: geom.vis_bar,
+                        bar_rect: BarHostRect::from_option(geom.vis_bar),
                         own_rects: geom.bar_obs,
                         bar_color: range.color,
                         placement: BarLabelPlacement::Horizontal {
@@ -899,7 +899,7 @@ fn emit_endpoint_labels(
                         own_rects: geom.bar_obs,
                     },
                     EndpointPlacement::Out => PrimaryBarLabelHost::Relocatable(BarLabelHost {
-                        bar_rect: geom.vis_bar,
+                        bar_rect: BarHostRect::from_option(geom.vis_bar),
                         own_rects: geom.bar_obs,
                         bar_color: range.color,
                         placement: BarLabelPlacement::Horizontal {
@@ -956,7 +956,7 @@ fn emit_endpoint_labels(
                     choose_point_label(right_cand, left_cand, &scoring, &hard_obstacles);
                 push_endpoint_text(ctx, text, chosen, &mut label_boxes, &mut hard_obstacles);
                 label_hosts.push(PrimaryBarLabelHost::Relocatable(BarLabelHost {
-                    bar_rect: geom.vis_bar,
+                    bar_rect: BarHostRect::from_option(geom.vis_bar),
                     own_rects: geom.bar_obs,
                     bar_color: range.color,
                     placement: BarLabelPlacement::Horizontal {

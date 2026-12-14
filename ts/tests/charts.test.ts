@@ -1,6 +1,8 @@
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -40,6 +42,7 @@ import {
   scatter,
   scatterSeries,
   stack,
+  stackedHorizontalBars,
   stackedTimelineBars,
   text,
   theme,
@@ -61,6 +64,8 @@ import {
 } from "./helpers/synthetic-cjk-font.js";
 
 const PDF_HEADER = "%PDF-1.7";
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const DIST_BIN_PATH = resolve(REPO_ROOT, "dist/node/bin.js");
 
 let tempDir = "";
 let cjkFontPath = "";
@@ -3115,5 +3120,306 @@ describe("callout bar-label routing and leader/anchor collision diagnostics", ()
 
     using hidden = compile(makeGroupedDoc(255, false));
     expect(hidden.diagnostics()).toEqual([]);
+  });
+});
+
+describe("Scenario 9: stackedHorizontalBars and inside-segment labels WASM E2E", () => {
+  it("compiles fixed-envelope stackedHorizontalBars (showTotals: false, segmentLabels: 'fit') and stackedTimelineBars (segmentLabels: 'fit') deterministically via Node WASM with zero diagnostics", () => {
+    const light = makeLightTheme();
+    const dark = makeDarkTheme(light);
+
+    const doc = document({
+      metadata: { title: "Stacked Horizontal Bars & Inside Labels E2E" },
+      defaultPageSize: { width: 560, height: 360 },
+      themes: { light, dark },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "budget-envelope", fill: "canvas" },
+          box(
+            { padding: 28 },
+            chart(
+              stackedHorizontalBars({
+                categories: ["Engineering", "Go-to-Market", "Operations"],
+                series: [
+                  barSeries("Core Platform", [0.58, 0.45, 0.64], { color: "#1e3a8a" }),
+                  false,
+                  null,
+                  barSeries("Growth", [0.4, 0.55, 0.36], { color: "#facc15" }),
+                  barSeries("Reserve", [0.02, -0, 0], { color: "#0d9488" }),
+                ],
+                axisLabel: "Share of Budget",
+                valueFmt: "{:.0%}",
+                xLim: [0, 1],
+                showTotals: false,
+                segmentLabels: "fit",
+                legendLoc: "top",
+                marks: [
+                  undefined,
+                  referenceLine(0.5, { label: "50%", lineStyle: "dashed" }),
+                  callout({ categoryIndex: 0, value: 0.29, text: "Core share" }),
+                ],
+              }),
+              { label: "budget-split" },
+            ),
+          ),
+        ),
+        page(
+          { id: "vertical-fit", theme: "dark", fill: "canvas" },
+          box(
+            { padding: 28 },
+            chart(
+              stackedTimelineBars({
+                categories: ["FY24", "FY25", "FY26E"],
+                series: [
+                  barSeries("Core", [50, 60, 72], { color: "#1e3a8a" }),
+                  barSeries("Cloud", [30, 38, 46], { color: "#facc15" }),
+                ],
+                forecastStart: 2,
+                valueFmt: "${:.0f}M",
+                yLim: [0, 150],
+                showTotals: true,
+                segmentLabels: "fit",
+                marks: [
+                  lineOverlay({
+                    values: [25, 30, 36],
+                    axis: { type: "primary" },
+                    marker: "none",
+                    label: "Floor",
+                  }),
+                ],
+              }),
+              { label: "vertical-mix" },
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using compiledA = compile(doc);
+    using compiledB = compile(doc);
+    expect(compiledA.diagnostics()).toEqual([]);
+    expect(compiledA.summary().canEmitPdf).toBe(true);
+
+    const md = compiledA.toMarkdown("layout");
+    expect(md).toContain("(`budget-split`)");
+    // 7 nonzero segments drawn (2 zero Reserve entries excluded): Engineering 0.02 sliver
+    // and Engineering Core 0.29 callout-dot occlusion omit 2 labels -> 5/7.
+    expect(md).toMatch(
+      /\(`budget-split`\).*\| stackedHorizontalBars \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| x: \[0, 1\] \| segLabels: 5\/7$/m,
+    );
+    expect(md).toContain("(`vertical-mix`)");
+    expect(md).toMatch(
+      /\(`vertical-mix`\).*\| stackedTimelineBars \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| y: \[0, 150\] \| segLabels: 6\/6$/m,
+    );
+
+    const pdfA = compiledA.emitPdf();
+    const pdfB = compiledB.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(pdfA), Buffer.from(pdfB))).toBe(0);
+
+    const dbgA = compiledA.emitDebugPdf();
+    const dbgB = compiledB.emitDebugPdf();
+    expect(pdfHeaderOf(dbgA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(dbgA), Buffer.from(dbgB))).toBe(0);
+  });
+
+  it("enforces Pass 1 astPaths and strict deny_unknown_fields on stackedHorizontalBars through WASM", () => {
+    const light = makeLightTheme();
+
+    const unknownKeyDoc = {
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "stackedHorizontalBars",
+              categories: ["A"],
+              series: [{ name: "S", values: [10] }],
+              forecastStart: 0,
+            },
+          },
+        },
+      ],
+    };
+    expectF10Error(() => Reflect.apply(compile, undefined, [unknownKeyDoc]), "INVALID_JSON");
+
+    const fitPctOverflow = document({
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "pct-ovf" },
+          chart(
+            stackedHorizontalBars({
+              categories: ["R0"],
+              series: [barSeries("Pos", [1e308]), barSeries("Neg", [-1e308])],
+              valueFmt: "{:.0%}",
+              xLim: [-1, 1],
+              segmentLabels: "fit",
+            }),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(
+      () => compile(fitPctOverflow),
+      "INVALID_CHART",
+      "pages[0].root.spec.series[0].values[0]",
+    );
+  });
+});
+
+describe("Scenario 6: Chart layout audit domain & segLabels WASM/CLI parity", () => {
+  it("emits identical domain and segLabels cues from WASM toMarkdown('layout') and CLI f10 check -f layout", () => {
+    const light = makeLightTheme();
+
+    const doc = document({
+      metadata: { title: "Chart Audit Cues Parity" },
+      defaultPageSize: { width: 520, height: 300 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "stacked-sec", fill: "canvas" },
+          box(
+            { padding: 20 },
+            chart(
+              stackedTimelineBars({
+                categories: ["Q1", "Q2"],
+                series: [
+                  barSeries("Core", [50, 55]),
+                  barSeries("Sliver", [1, 0]),
+                  barSeries("Cloud", [40, 35]),
+                ],
+                yLim: [0, 100],
+                showTotals: false,
+                segmentLabels: "fit",
+                legendLoc: "none",
+                marks: [
+                  lineOverlay({
+                    values: [0.15, 0.3],
+                    axis: {
+                      type: "secondary",
+                      yLim: [0, 0.5],
+                      valueFmt: "{:.0%}",
+                      axisLabel: "Margin",
+                    },
+                    marker: "none",
+                  }),
+                ],
+              }),
+              { label: "parity-stb-sec" },
+            ),
+          ),
+        ),
+        page(
+          { id: "horiz-stacked", fill: "canvas" },
+          box(
+            { padding: 20 },
+            chart(
+              stackedHorizontalBars({
+                categories: ["North", "South"],
+                series: [barSeries("Core", [60, 60]), barSeries("Overflow", [40, 40])],
+                xLim: [0, 50],
+                showTotals: false,
+                segmentLabels: "fit",
+                legendLoc: "none",
+              }),
+              { label: "parity-shb-clip" },
+            ),
+          ),
+        ),
+        page(
+          { id: "horiz-bars", fill: "canvas" },
+          box(
+            { padding: 20 },
+            chart(
+              horizontalBars({
+                categories: ["East", "West"],
+                values: [40, 95],
+              }),
+              { label: "parity-hb" },
+            ),
+          ),
+        ),
+        page(
+          { id: "xy-bubble", fill: "canvas" },
+          box(
+            { width: 240, height: 140, align: "stretch", valign: "stretch" },
+            chart(
+              bubble({
+                series: [
+                  bubbleSeries("EMEA", [
+                    { x: 20, y: 30, size: 25 },
+                    { x: 140, y: 50, size: 100 },
+                  ]),
+                ],
+                xLim: [0, 100],
+                yLim: [0, 80],
+              }),
+              { label: "parity-bubble" },
+            ),
+          ),
+        ),
+        page(
+          { id: "extreme", fill: "canvas" },
+          box(
+            { padding: 20 },
+            chart(
+              timelineBars({
+                categories: ["T1", "T2"],
+                values: [4e15, 8e15],
+                yLim: [0, 1e16],
+                showValues: false,
+              }),
+              { label: "parity-extreme" },
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using compiled = compile(doc);
+    expect(compiled.diagnostics()).toEqual([]);
+    const wasmMd = compiled.toMarkdown("layout");
+
+    const jsonPath = join(tempDir, "chart-audit-cues-parity.json");
+    writeFileSync(jsonPath, JSON.stringify(doc), "utf8");
+    const cli = spawnSync(process.execPath, [DIST_BIN_PATH, "check", jsonPath, "-f", "layout"], {
+      cwd: REPO_ROOT,
+      encoding: "utf8",
+    });
+    expect(cli.status, cli.stderr).toBe(0);
+    expect(cli.stdout).toBe(wasmMd);
+
+    const lineFor = (label: string): string => {
+      const line = wasmMd.split("\n").find((entry) => entry.includes(`\`chart\` (\`${label}\`)`));
+      if (line === undefined) {
+        throw new Error(`missing line for ${label} in:\n${wasmMd}`);
+      }
+      return line;
+    };
+
+    expect(lineFor("parity-stb-sec")).toMatch(
+      /\| stackedTimelineBars \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| y: \[0, 100\] \| y2: \[0, 0\.5\] \| segLabels: 4\/5$/,
+    );
+    expect(lineFor("parity-shb-clip")).toMatch(
+      /\| stackedHorizontalBars \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| x: \[0, 50\] \| segLabels: 2\/2 \| clipped$/,
+    );
+    expect(lineFor("parity-hb")).toMatch(
+      /\| horizontalBars \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| x: \[0, 100\]$/,
+    );
+    expect(lineFor("parity-bubble")).toMatch(
+      /\| bubble \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| x: \[0, 100\] \| y: \[0, 80\] \| compact\(narrow, short\) \| clipped$/,
+    );
+    expect(lineFor("parity-extreme")).toMatch(
+      /\| timelineBars \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| y: \[0, 1e16\]$/,
+    );
   });
 });

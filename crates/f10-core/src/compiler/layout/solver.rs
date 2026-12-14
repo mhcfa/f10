@@ -1337,6 +1337,8 @@ impl<'a> PageSolver<'a> {
                 primitives: Vec::new(),
                 compact_mode: ChartCompactMode::Regular,
                 clip_state: ChartClipState::Unclipped,
+                domains: None,
+                segment_labels: None,
             };
             return MeasuredNode {
                 id: node.id,
@@ -1387,6 +1389,8 @@ impl<'a> PageSolver<'a> {
                     primitives: Vec::new(),
                     compact_mode: ChartCompactMode::Regular,
                     clip_state: ChartClipState::Unclipped,
+                    domains: None,
+                    segment_labels: None,
                 }
             }
         };

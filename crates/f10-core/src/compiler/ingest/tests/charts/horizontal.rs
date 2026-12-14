@@ -696,3 +696,226 @@ fn c04_scenario_2_football_field_pass1_validation_and_ast_paths() {
     assert_eq!(err.code(), ErrorCode::InvalidValue);
     assert_eq!(err.ast_path(), Some("pages[0].root.spec.legendNcol"));
 }
+
+#[test]
+fn stacked_horizontal_bars_scenario_2_and_3_pass1_validation_ast_paths_and_value_fmt_gating() {
+    use crate::compiler::ingest::chart::ValidatedChartSpec;
+    use crate::spec::{ChartSpec, DocumentSpec, NodeSpec, PageEntrySpec, SegmentLabelMode};
+
+    let base = chart_doc_base();
+
+    // 1. Valid baseline: normalizes `-0.0` to `+0.0`, propagates `segmentLabels`, and uses
+    //    `ValueLabelHeadroom::Disabled` (so `1.45e308` with `showTotals: true` does NOT overflow).
+    let mut valid = base.clone();
+    valid["pages"][0]["root"]["spec"] = json!({
+        "type": "stackedHorizontalBars",
+        "categories": ["Eng", "GTM"],
+        "series": [
+            { "name": "Core", "values": [60.0, -0.0], "color": "accent" },
+            { "name": "Growth", "values": [40.0, 50.0] }
+        ],
+        "axisLabel": "Share",
+        "valueFmt": "{:.0f}",
+        "xLim": { "min": 0.0, "max": 100.0 },
+        "showTotals": true,
+        "segmentLabels": "fit",
+        "legendLoc": "top",
+        "legendNcol": 2
+    });
+    let validated = ingest_value(&valid).unwrap();
+    let ValidatedNode::Chart(ref chart) = validated.node(NodeId::new(0)).unwrap().kind else {
+        panic!("expected Chart node");
+    };
+    let ValidatedChartSpec::StackedHorizontalBars(ref shb) = chart.spec else {
+        panic!("expected ValidatedChartSpec::StackedHorizontalBars");
+    };
+    assert_eq!(shb.series[0].values[1].to_bits(), 0.0_f64.to_bits());
+    assert_eq!(shb.segment_labels, SegmentLabelMode::Fit);
+    assert!(shb.show_totals);
+
+    // Zero headroom under auto-domain (`ValueLabelHeadroom::Disabled`): `1.45e308` passes with `showTotals: true`.
+    let mut no_headroom = base.clone();
+    no_headroom["pages"][0]["root"]["spec"] = json!({
+        "type": "stackedHorizontalBars",
+        "categories": ["Max"],
+        "series": [{ "name": "S0", "values": [1.45e308] }],
+        "showTotals": true
+    });
+    assert!(ingest_value(&no_headroom).is_ok());
+
+    // 2. Empty categories / empty series / mismatched value length / unknown color token.
+    let mut empty_cats = valid.clone();
+    empty_cats["pages"][0]["root"]["spec"]["categories"] = json!([]);
+    let err = ingest_value(&empty_cats).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.categories"));
+
+    let mut empty_series = valid.clone();
+    empty_series["pages"][0]["root"]["spec"]["series"] = json!([]);
+    let err = ingest_value(&empty_series).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.series"));
+
+    let mut len_mismatch = valid.clone();
+    len_mismatch["pages"][0]["root"]["spec"]["series"][1]["values"] = json!([10.0]);
+    let err = ingest_value(&len_mismatch).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.series[1].values"));
+
+    let mut unknown_token = valid.clone();
+    unknown_token["pages"][0]["root"]["spec"]["series"][0]["color"] = json!("doesNotExist");
+    let err = ingest_value(&unknown_token).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::UnknownColorToken);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.series[0].color"));
+
+    // 3. Non-finite entry via programmatic `validate_document`.
+    let mut doc_nan: DocumentSpec = serde_json::from_value(valid.clone()).unwrap();
+    if let PageEntrySpec::Page(page) = &mut doc_nan.pages[0]
+        && let Some(NodeSpec::Chart(chart_node)) = &mut page.root
+    {
+        let ChartSpec::StackedHorizontalBars(ref mut shb_mut) = chart_node.spec else {
+            panic!("expected StackedHorizontalBars");
+        };
+        shb_mut.series[1].values[0] = f64::INFINITY;
+    }
+    let err = validate_document(&doc_nan).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidValue);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.spec.series[1].values[0]")
+    );
+
+    // 4. Cumulative positive and negative `f64` overflow -> exact `...series[s].values[c]`.
+    let mut pos_ovf = base.clone();
+    pos_ovf["pages"][0]["root"]["spec"] = json!({
+        "type": "stackedHorizontalBars",
+        "categories": ["R0", "R1"],
+        "series": [
+            { "name": "A", "values": [10.0, 1.0e308] },
+            { "name": "B", "values": [10.0, 1.0e308] }
+        ]
+    });
+    let err = ingest_value(&pos_ovf).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.spec.series[1].values[1]")
+    );
+
+    let mut neg_ovf = base.clone();
+    neg_ovf["pages"][0]["root"]["spec"] = json!({
+        "type": "stackedHorizontalBars",
+        "categories": ["R0"],
+        "series": [
+            { "name": "A", "values": [-1.0e308] },
+            { "name": "B", "values": [-1.0e308] }
+        ]
+    });
+    let err = ingest_value(&neg_ovf).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.spec.series[1].values[0]")
+    );
+
+    // 5. Rejects vertical-only `lineOverlay` and clustered-only `growthArrow` series indices.
+    let mut bad_lo = valid.clone();
+    bad_lo["pages"][0]["root"]["spec"]["marks"] = json!([
+        { "type": "lineOverlay", "values": [10.0, 20.0], "axis": { "type": "primary" } }
+    ]);
+    let err = ingest_value(&bad_lo).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.marks[0]"));
+
+    let mut bad_ga_start = valid.clone();
+    bad_ga_start["pages"][0]["root"]["spec"]["marks"] = json!([
+        {
+            "type": "growthArrow",
+            "startIndex": 0,
+            "endIndex": 1,
+            "startSeriesIndex": 0,
+            "startValue": 10.0,
+            "endValue": 20.0,
+            "label": "+10"
+        }
+    ]);
+    let err = ingest_value(&bad_ga_start).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.spec.marks[0].startSeriesIndex")
+    );
+
+    let mut bad_ga_end = valid.clone();
+    bad_ga_end["pages"][0]["root"]["spec"]["marks"] = json!([
+        {
+            "type": "growthArrow",
+            "startIndex": 0,
+            "endIndex": 1,
+            "endSeriesIndex": 1,
+            "startValue": 10.0,
+            "endValue": 20.0,
+            "label": "+10"
+        }
+    ]);
+    let err = ingest_value(&bad_ga_end).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.spec.marks[0].endSeriesIndex")
+    );
+
+    // 6. Invalid `xLim` and net-total `%` overflow even with `showTotals: false`.
+    for bad_xlim in [
+        json!({ "min": 50.0, "max": 50.0 }),
+        json!({ "min": -1.0e308, "max": 1.0e308 }),
+    ] {
+        let mut doc = valid.clone();
+        doc["pages"][0]["root"]["spec"]["xLim"] = bad_xlim;
+        let err = ingest_value(&doc).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidChart);
+        assert_eq!(err.ast_path(), Some("pages[0].root.spec.xLim"));
+    }
+
+    let mut bad_net_pct = base.clone();
+    bad_net_pct["pages"][0]["root"]["spec"] = json!({
+        "type": "stackedHorizontalBars",
+        "categories": ["R0"],
+        "series": [
+            { "name": "A", "values": [1.0e306] },
+            { "name": "B", "values": [1.0e306] }
+        ],
+        "valueFmt": "{:.0%}",
+        "xLim": { "min": 0.0, "max": 1.0 },
+        "showTotals": false
+    });
+    let err = ingest_value(&bad_net_pct).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.series"));
+
+    // 7. Scenario 3: cancelling extreme values `[1e308]` and `[-1e308]` with `valueFmt: "{:.0%}"`
+    //    and explicit `xLim: [-1, 1]` pass with `segmentLabels: "none"` and fail with `"fit"` at `...series[0].values[0]`.
+    let mut cancel_none = base.clone();
+    cancel_none["pages"][0]["root"]["spec"] = json!({
+        "type": "stackedHorizontalBars",
+        "categories": ["R0"],
+        "series": [
+            { "name": "Pos", "values": [1.0e308] },
+            { "name": "Neg", "values": [-1.0e308] }
+        ],
+        "valueFmt": "{:.0%}",
+        "xLim": { "min": -1.0, "max": 1.0 },
+        "segmentLabels": "none"
+    });
+    ingest_value(&cancel_none)
+        .expect("stackedHorizontalBars cancelling extremes must pass when segmentLabels is none");
+
+    let mut cancel_fit = cancel_none;
+    cancel_fit["pages"][0]["root"]["spec"]["segmentLabels"] = json!("fit");
+    let err = ingest_value(&cancel_fit).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.spec.series[0].values[0]")
+    );
+}

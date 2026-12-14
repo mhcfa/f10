@@ -28,7 +28,7 @@ pub use crate::spec::MarkLabelPlacement;
 use crate::spec::{Rgba, SeriesMarker, StrokeStyle, ValueDomainMode};
 
 pub(crate) use self::bar_label::{
-    BarLabelHost, BarLabelPlacement, BarObstacleSpan, PrimaryBarLabelHost,
+    BarHostRect, BarLabelHost, BarLabelPlacement, BarObstacleSpan, PrimaryBarLabelHost,
 };
 pub(crate) use self::callout::callout_dot_outer_radius_pt;
 use self::collision::{BarLabelCollisionContext, detect_chart_label_collisions};
@@ -57,7 +57,7 @@ pub(crate) use self::reference_line::{
 use self::render::render_overlay_marks;
 pub(crate) use self::scoring::{
     LabelSlotScore, compute_hard_overlap_area, compute_series_overlap_score, emit_label_backdrop,
-    expand_label_backdrop, score_label_slot,
+    expand_label_backdrop, label_backdrop_pad_y_pt, score_label_slot,
 };
 pub(crate) use self::xy::{
     XyAxisLimitKinds, finalize_xy_overlay_marks_and_collisions, resolve_xy_chart_legend,
@@ -825,6 +825,91 @@ impl AxisLimitKind {
     }
 }
 
+/// Read-only collection of fixed in-plot mark obstacles (`pointMarker` clamped optical AABBs,
+/// `lineOverlay` clamped optical marker AABBs, and unclamped in-domain `callout` anchor-dot bounds
+/// `[ax ± dot_r, ay ± dot_r]`) used to pre-filter `"fit"` inside-segment labels without mutating
+/// `ctx.clip_state`.
+///
+/// Whenever `marks` contains at least one `lineOverlay`, every collected obstacle is expanded
+/// vertically by `label_backdrop_pad_y_pt(is_compact)` so polyline-crossed `FixedInside`
+/// `calloutFill` backdrop pills neither paint over nearby markers nor expand `hard_obstacles` into
+/// adjacent `callout` anchor dots.
+///
+/// Allocates zero heap memory when `marks` contains no in-domain `pointMarker`, `lineOverlay`
+/// marker, or `callout`.
+pub(crate) fn collect_fixed_mark_marker_obstacles(
+    ctx: &CartesianPlotContext<'_>,
+    marks: &[ChartMark],
+) -> Result<Vec<Aabb>, ChartError> {
+    let mut obstacles = Vec::new();
+    let is_compact = ctx.resolved_viewport.is_compact;
+    let plot_aabb = Aabb::from_rect(ctx.plot_box);
+    let pm_radius = point_marker::point_marker_radius_f64(is_compact);
+    let line_marker_radius =
+        crate::charts::multi_scenario_lines::series::line_marker_radius_pt(is_compact);
+    let callout_dot_r = callout_dot_outer_radius_pt(is_compact);
+    let mut line_overlay_idx = 0_usize;
+
+    for mark in marks {
+        match mark {
+            ChartMark::PointMarker(pm) => {
+                if let Some((ax_pt, ay_pt)) = common::resolve_in_domain_mark_anchor(
+                    ctx,
+                    "pointMarker",
+                    pm.category_index,
+                    pm.value,
+                )? {
+                    let shape = pm.shape.unwrap_or(DEFAULT_POINT_MARKER_SHAPE);
+                    if let Some(aabb) = point_marker::point_marker_obstacle_aabb(
+                        shape, ax_pt, ay_pt, pm_radius, plot_aabb,
+                    ) {
+                        obstacles.push(aabb);
+                    }
+                }
+            }
+            ChartMark::LineOverlay(lo) => {
+                let overlay_idx = line_overlay_idx;
+                line_overlay_idx += 1;
+                line_overlay::collect_line_overlay_fixed_marker_obstacles(
+                    ctx,
+                    lo,
+                    overlay_idx,
+                    line_marker_radius,
+                    plot_aabb,
+                    &mut obstacles,
+                )?;
+            }
+            ChartMark::Callout(co) => {
+                if let Some((ax_pt, ay_pt)) = common::resolve_in_domain_mark_anchor(
+                    ctx,
+                    "callout",
+                    co.category_index,
+                    co.value,
+                )? {
+                    let ax = f64::from(ax_pt.get());
+                    let ay = f64::from(ay_pt.get());
+                    obstacles.push(Aabb::from_ltrb(
+                        ax - callout_dot_r,
+                        ay - callout_dot_r,
+                        ax + callout_dot_r,
+                        ay + callout_dot_r,
+                    ));
+                }
+            }
+            ChartMark::ReferenceLine(_) | ChartMark::Band(_) | ChartMark::GrowthArrow(_) => {}
+        }
+    }
+
+    if line_overlay_idx > 0 {
+        let pad_y = label_backdrop_pad_y_pt(is_compact);
+        for obs in &mut obstacles {
+            *obs = obs.expand(0.0, pad_y);
+        }
+    }
+
+    Ok(obstacles)
+}
+
 /// Renders overlay marks, propagates explicit-limit `ChartClipState::Clipped`, and appends any
 /// resulting `CHART_LABEL_COLLISION` diagnostic onto `ctx`.
 pub(crate) fn finalize_overlay_marks_and_collisions(
@@ -872,4 +957,323 @@ pub(crate) fn finalize_overlay_marks_and_collisions(
         canvas.diagnostics.push(collision_diag);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod fixed_obstacle_and_pill_tests {
+    use super::*;
+    use crate::charts::cartesian::{
+        CartesianFrameSpec, SecondaryValueAxisSpec, render_cartesian_frame_with,
+    };
+    use crate::charts::multi_scenario_lines::series::{
+        line_marker_radius_pt, marker_obstacle_extent,
+    };
+    use crate::charts::scene::{
+        ChartPrimitive, ChartText, ChartTextAnchor, ChartTextBaseline, ChartViewport,
+        TextBoxMetrics, chart_text_aabb, marker_optical_half_extent,
+    };
+    use crate::charts::tests::{bundled_latin_fonts, pt, rgb, sample_theme};
+    use crate::geometry::{Point, Pt};
+    use crate::text::TextShaper;
+
+    #[test]
+    fn collect_fixed_mark_marker_obstacles_zero_alloc_read_only_and_exact_bounds() {
+        let fonts = bundled_latin_fonts();
+        let shaper = TextShaper::new(&fonts);
+        let theme = sample_theme();
+        let vp = ChartViewport::new(pt(420.0), pt(240.0)).unwrap();
+        let frame_spec = CartesianFrameSpec {
+            orientation: ChartOrientation::Vertical,
+            categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
+            domain_values: vec![0.0, 100.0],
+            extra_domain_values: Vec::new(),
+            domain_mode: ValueDomainMode::ZeroAnchored,
+            explicit_lim: Some((0.0, 100.0)),
+            band_padding: 0.34,
+            axis_label: None,
+            value_fmt: None,
+            secondary_axis: Some(SecondaryValueAxisSpec {
+                domain_values: vec![0.0, 1.0],
+                domain_mode: ValueDomainMode::AutoFit,
+                explicit_lim: Some((0.0, 1.0)),
+                axis_label: None,
+                value_fmt: None,
+                color: theme.reference_line_color,
+            }),
+            forecast_start: None,
+            forecast_tick_color: None,
+            legend_entries: Vec::new(),
+            legend_loc: None,
+            legend_ncol: None,
+            top_pad: Pt::ZERO,
+            bottom_pad: Pt::ZERO,
+            right_pad: Pt::ZERO,
+            left_pad: Pt::ZERO,
+        };
+
+        render_cartesian_frame_with(&frame_spec, vp, &theme, &shaper, |ctx| {
+            // Zero allocation when only non-marker marks exist.
+            let non_marker_marks = vec![
+                ChartMark::ReferenceLine(ReferenceLineMark {
+                    value: 50.0,
+                    label: None,
+                    label_placement: None,
+                    color: None,
+                    line_style: None,
+                }),
+                ChartMark::Band(BandMark {
+                    span: BandSpan::Value {
+                        start: 20.0,
+                        end: 40.0,
+                    },
+                    label: None,
+                    label_placement: None,
+                    color: None,
+                    opacity: None,
+                    edge_style: None,
+                }),
+            ];
+            let empty = collect_fixed_mark_marker_obstacles(ctx, &non_marker_marks)?;
+            assert!(empty.is_empty());
+            assert_eq!(empty.capacity(), 0);
+            assert_eq!(ctx.clip_state, ChartClipState::Unclipped);
+
+            // Out-of-domain marks do not mutate `ctx.clip_state`, and in-domain pointMarker,
+            // primary + secondary lineOverlay (using 0-based lineOverlay index), and unclamped
+            // callout anchor dot return exact expected bounds.
+            let marks = vec![
+                ChartMark::PointMarker(PointMarkerMark {
+                    category_index: 0,
+                    value: 150.0, // out-of-domain -> skipped without mutating clip_state
+                    shape: None,
+                    label: None,
+                    label_placement: None,
+                    color: None,
+                }),
+                ChartMark::PointMarker(PointMarkerMark {
+                    category_index: 0,
+                    value: 100.0, // clamped to plot_box top edge
+                    shape: Some(ChartMarkerShape::Diamond),
+                    label: None,
+                    label_placement: None,
+                    color: None,
+                }),
+                ChartMark::LineOverlay(LineOverlayMark {
+                    values: vec![Some(50.0), None, Some(200.0)], // index 0 -> Circle
+                    axis: LineOverlayAxis::Primary,
+                    label: None,
+                    color: None,
+                    line_style: None,
+                    marker: SeriesMarker::Auto,
+                    show_values: false,
+                }),
+                ChartMark::LineOverlay(LineOverlayMark {
+                    values: vec![None, Some(0.5), None], // index 1 -> TriangleUp on secondary scale
+                    axis: LineOverlayAxis::Secondary {
+                        axis_label: None,
+                        value_fmt: None,
+                        y_lim: Some((0.0, 1.0)),
+                        domain_mode: None,
+                    },
+                    label: None,
+                    color: None,
+                    line_style: None,
+                    marker: SeriesMarker::Auto,
+                    show_values: false,
+                }),
+                ChartMark::Callout(CalloutMark {
+                    category_index: 2,
+                    value: 100.0, // unclamped dot extending above plot_box top
+                    text: "Peak".to_owned(),
+                    color: None,
+                }),
+            ];
+            let obs = collect_fixed_mark_marker_obstacles(ctx, &marks)?;
+            assert_eq!(
+                ctx.clip_state,
+                ChartClipState::Unclipped,
+                "read-only obstacle collector must never mutate ctx.clip_state"
+            );
+            assert_eq!(obs.len(), 4);
+
+            let plot_aabb = Aabb::from_rect(ctx.plot_box);
+            let pm_r = marker_optical_half_extent(
+                ChartMarkerShape::Diamond,
+                POINT_MARKER_RADIUS_REGULAR_PT,
+            ) + 0.5 * POINT_MARKER_HALO_STROKE_PT;
+            let dot_r = callout_dot_outer_radius_pt(false);
+            let co_x = f64::from(ctx.category_scale.center(2).unwrap().get());
+            let co_y = f64::from(ctx.value_scale.map(100.0)?.get());
+
+            // Without any `lineOverlay`, `pointMarker` and `callout` bounds stay unpadded vertically.
+            let no_overlay_marks = vec![marks[1].clone(), marks[4].clone()];
+            let no_overlay_obs = collect_fixed_mark_marker_obstacles(ctx, &no_overlay_marks)?;
+            assert_eq!(no_overlay_obs.len(), 2);
+            assert!((no_overlay_obs[0].top - plot_aabb.top).abs() < 1e-4);
+            assert!((no_overlay_obs[0].bottom - (plot_aabb.top + pm_r)).abs() < 1e-4);
+            assert!((no_overlay_obs[1].left - (co_x - dot_r)).abs() < 1e-4);
+            assert!((no_overlay_obs[1].right - (co_x + dot_r)).abs() < 1e-4);
+            assert!((no_overlay_obs[1].top - (co_y - dot_r)).abs() < 1e-4);
+            assert!((no_overlay_obs[1].bottom - (co_y + dot_r)).abs() < 1e-4);
+            assert!(no_overlay_obs[1].top < plot_aabb.top);
+
+            // With `lineOverlay` present, ALL collected obstacles (`pointMarker`, `lineOverlay` 0/1,
+            // and `callout` anchor dot) expand vertically by `label_backdrop_pad_y_pt` (`0.75pt`).
+            let pad_y = label_backdrop_pad_y_pt(false);
+            assert!((obs[0].top - (plot_aabb.top - pad_y)).abs() < 1e-4);
+            assert!((obs[0].bottom - (plot_aabb.top + pm_r + pad_y)).abs() < 1e-4);
+
+            let lo0_r =
+                marker_obstacle_extent(ChartMarkerShape::Circle, line_marker_radius_pt(false));
+            let lo0_y = f64::from(ctx.value_scale.map(50.0)?.get());
+            assert!((obs[1].top - (lo0_y - lo0_r - pad_y)).abs() < 1e-4);
+            assert!((obs[1].bottom - (lo0_y + lo0_r + pad_y)).abs() < 1e-4);
+
+            let lo1_r =
+                marker_obstacle_extent(ChartMarkerShape::TriangleUp, line_marker_radius_pt(false));
+            let sec_scale = ctx.secondary_value_scale.expect("secondary scale");
+            let lo1_y = f64::from(sec_scale.map(0.5)?.get());
+            assert!((obs[2].top - (lo1_y - lo1_r - pad_y)).abs() < 1e-4);
+            assert!((obs[2].bottom - (lo1_y + lo1_r + pad_y)).abs() < 1e-4);
+
+            assert!((obs[3].left - (co_x - dot_r)).abs() < 1e-4);
+            assert!((obs[3].right - (co_x + dot_r)).abs() < 1e-4);
+            assert!((obs[3].top - (co_y - dot_r - pad_y)).abs() < 1e-4);
+            assert!((obs[3].bottom - (co_y + dot_r + pad_y)).abs() < 1e-4);
+            assert!(obs[3].top < plot_aabb.top);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn fixed_inside_backdrop_clamps_horizontally_to_host_segment_without_edge_overhang() {
+        let fonts = bundled_latin_fonts();
+        let shaper = TextShaper::new(&fonts);
+        let theme = sample_theme();
+        let vp = ChartViewport::new(pt(420.0), pt(240.0)).unwrap();
+        let frame_spec = CartesianFrameSpec {
+            orientation: ChartOrientation::Vertical,
+            categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
+            domain_values: vec![0.0, 100.0],
+            extra_domain_values: Vec::new(),
+            domain_mode: ValueDomainMode::ZeroAnchored,
+            explicit_lim: Some((0.0, 100.0)),
+            band_padding: 0.34,
+            axis_label: None,
+            value_fmt: None,
+            secondary_axis: None,
+            forecast_start: None,
+            forecast_tick_color: None,
+            legend_entries: Vec::new(),
+            legend_loc: None,
+            legend_ncol: None,
+            top_pad: Pt::ZERO,
+            bottom_pad: Pt::ZERO,
+            right_pad: Pt::ZERO,
+            left_pad: Pt::ZERO,
+        };
+
+        render_cartesian_frame_with(&frame_spec, vp, &theme, &shaper, |ctx| {
+            let cx = f64::from(ctx.category_scale.center(1).unwrap().get());
+            let cy = f64::from(ctx.value_scale.map(50.0)?.get());
+            // Narrow segment (`width = 27pt`), text width `24pt` -> `1.5pt` horizontal margin
+            // (`< 2.5pt` default backdrop pad_x), so unclamped backdrop would overhang by `1.0pt`.
+            let seg = Aabb::from_ltrb(cx - 13.5, cy - 12.0, cx + 13.5, cy + 12.0);
+            let metrics = TextBoxMetrics {
+                width: pt(24.0),
+                ascent: pt(7.0),
+                descent: pt(2.0),
+                cap_height: pt(6.0),
+            };
+            let pos = Point {
+                x: pt(cx as f32),
+                y: pt(cy as f32),
+            };
+            let label_rect = chart_text_aabb(
+                pos,
+                ChartTextAnchor::Middle,
+                ChartTextBaseline::CapCenter,
+                metrics,
+            )?;
+            ctx.unclipped_primitives
+                .push(ChartPrimitive::Text(ChartText {
+                    content: "50%".to_owned(),
+                    position: pos,
+                    anchor: ChartTextAnchor::Middle,
+                    baseline: ChartTextBaseline::CapCenter,
+                    size: ctx.resolved_viewport.typography.value_size,
+                    weight: 500,
+                    italic: false,
+                    tnum: true,
+                    color: theme.marker_halo_color,
+                }));
+
+            let marks = vec![ChartMark::LineOverlay(LineOverlayMark {
+                values: vec![Some(50.0), Some(50.0), Some(50.0)], // horizontal polyline crossing Q2 at y=50
+                axis: LineOverlayAxis::Primary,
+                label: None,
+                color: Some(rgb(220, 38, 38)),
+                line_style: None,
+                marker: SeriesMarker::None,
+                show_values: false,
+            })];
+            let mut label_boxes = vec![label_rect];
+            let label_hosts = vec![PrimaryBarLabelHost::FixedInside {
+                own_rects: BarObstacleSpan::new(0, 1),
+            }];
+            let series_obstacles = SeriesObstacles {
+                rects: vec![seg],
+                segments: Vec::new(),
+            };
+            finalize_overlay_marks_and_collisions(
+                ctx,
+                &marks,
+                AxisLimitKind::Explicit,
+                "chart labels overlap",
+                &mut label_boxes,
+                &series_obstacles,
+                PrimaryOverlayContext {
+                    bar_label_hosts: Some(&label_hosts),
+                    ..PrimaryOverlayContext::default()
+                },
+            )?;
+            assert!(ctx.diagnostics.is_empty());
+
+            // Prepend backdrop rect must sit strictly inside `[seg.left, seg.right]`, and white
+            // text over white `callout_fill` must contrast re-gate to `theme.label_color`.
+            let backdrop = ctx
+                .unclipped_primitives
+                .iter()
+                .find_map(|p| match p {
+                    ChartPrimitive::Rect {
+                        rect,
+                        fill: Some(fill),
+                        stroke: None,
+                        ..
+                    } if *fill == theme.callout_fill => Some(*rect),
+                    _ => None,
+                })
+                .expect("expected calloutFill backdrop pill for crossed FixedInside label");
+            let b_left = f64::from(backdrop.x().get());
+            let b_right = b_left + f64::from(backdrop.width().get());
+            assert!(
+                b_left >= seg.left - 1e-4 && b_right <= seg.right + 1e-4,
+                "FixedInside backdrop [{b_left}, {b_right}] overhung host segment [{}, {}]",
+                seg.left,
+                seg.right
+            );
+            let txt = ctx
+                .unclipped_primitives
+                .iter()
+                .find_map(|p| match p {
+                    ChartPrimitive::Text(t) if t.content == "50%" => Some(t),
+                    _ => None,
+                })
+                .expect("expected 50% label");
+            assert_eq!(txt.color, theme.label_color);
+            Ok(())
+        })
+        .unwrap();
+    }
 }

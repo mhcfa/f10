@@ -28,7 +28,9 @@ import type {
   ScatterSeriesSpec,
   ScatterSpec,
   SecondaryLineOverlayAxisSpec,
+  SegmentLabelMode,
   SeriesMarker,
+  StackedHorizontalBarsSpec,
   StackedTimelineBarsSpec,
   StrokeStyle,
   TimelineBarsSpec,
@@ -734,6 +736,7 @@ export function normalizeStackedTimelineBarsFields<TLimits>(
       valueFmt?: string;
       yLim?: AxisLimitsSpec;
       showTotals?: boolean;
+      segmentLabels?: SegmentLabelMode;
       legendLoc?: ChartLegendLoc;
       legendNcol?: number;
       marks?: readonly ChartMarkSpec[];
@@ -751,6 +754,7 @@ export function normalizeStackedTimelineBarsFields<TLimits>(
     }
     assignChartAxisAndYLim(out, spec, astPath, seen, normalizeYLim);
     if (spec.showTotals !== undefined) out.showTotals = spec.showTotals;
+    if (spec.segmentLabels !== undefined) out.segmentLabels = spec.segmentLabels;
     assignChartLegendAndMarks(out, spec, astPath, seen);
     return out;
   });
@@ -1047,6 +1051,55 @@ export function normalizeGroupedHorizontalBarsSpec(
   seen: Set<object> = new Set(),
 ): GroupedHorizontalBarsSpec {
   return normalizeGroupedHorizontalBarsFields(spec, astPath, seen, normalizeAxisLimitsSpec);
+}
+
+export function normalizeStackedHorizontalBarsFields<TLimits>(
+  spec: Omit<StackedHorizontalBarsSpec, "type" | "xLim"> & { readonly xLim?: TLimits },
+  astPath: string,
+  seen: Set<object>,
+  normalizeXLim: AxisLimitsNormalizer<TLimits>,
+): StackedHorizontalBarsSpec {
+  return withObjectCycleGuard(spec, astPath, seen, () => {
+    const categories = normalizeCategoriesArray(spec.categories, astPath, seen);
+    const series = normalizeDenseObjectArray(
+      spec.series,
+      joinAstPath(astPath, "series"),
+      seen,
+      normalizeBarSeries,
+    );
+
+    const out: {
+      type: "stackedHorizontalBars";
+      categories: readonly string[];
+      series: readonly BarSeriesSpec[];
+      axisLabel?: string;
+      valueFmt?: string;
+      xLim?: AxisLimitsSpec;
+      showTotals?: boolean;
+      segmentLabels?: SegmentLabelMode;
+      legendLoc?: ChartLegendLoc;
+      legendNcol?: number;
+      marks?: readonly ChartMarkSpec[];
+    } = {
+      type: "stackedHorizontalBars",
+      categories,
+      series,
+    };
+
+    assignChartAxisAndXLim(out, spec, astPath, seen, normalizeXLim);
+    if (spec.showTotals !== undefined) out.showTotals = spec.showTotals;
+    if (spec.segmentLabels !== undefined) out.segmentLabels = spec.segmentLabels;
+    assignChartLegendAndMarks(out, spec, astPath, seen);
+    return out;
+  });
+}
+
+export function normalizeStackedHorizontalBarsSpec(
+  spec: Omit<StackedHorizontalBarsSpec, "type">,
+  astPath: string,
+  seen: Set<object> = new Set(),
+): StackedHorizontalBarsSpec {
+  return normalizeStackedHorizontalBarsFields(spec, astPath, seen, normalizeAxisLimitsSpec);
 }
 
 export function normalizeFootballFieldRange(
@@ -1356,6 +1409,8 @@ export function normalizeChartSpec(
       return normalizeHorizontalBarsSpec(spec, astPath, seen);
     case "groupedHorizontalBars":
       return normalizeGroupedHorizontalBarsSpec(spec, astPath, seen);
+    case "stackedHorizontalBars":
+      return normalizeStackedHorizontalBarsSpec(spec, astPath, seen);
     case "footballField":
       return normalizeFootballFieldSpec(spec, astPath, seen);
     case "scatter":

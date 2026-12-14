@@ -22,6 +22,7 @@ import {
   normalizeScatterSeries,
   normalizeScatterSpec,
   normalizeSparseValuesArray,
+  normalizeStackedHorizontalBarsSpec,
   normalizeStackedTimelineBarsSpec,
   normalizeVarianceBridgeSpec,
   normalizeVarianceBridgeStep,
@@ -1389,6 +1390,93 @@ describe("C03 Scenario 10 (validate): horizontalBars & groupedHorizontalBars Wal
     cyclicGhb.series.push(cyclicGhb);
     expectInvalidValueAt(
       () => Reflect.apply(normalizeChartSpec, undefined, [cyclicGhb, "spec"]),
+      "spec.series[0]",
+    );
+  });
+
+  it("normalizes stackedHorizontalBars f64 series/xLim/marks, preserves segmentLabels, enforces f32 on legendNcol and unknown yLim, and guards sparse/cyclic inputs (Scenario 9)", () => {
+    const doc = baseDoc({
+      type: "chart",
+      spec: {
+        type: "stackedHorizontalBars",
+        categories: ["Eng", "GTM"],
+        series: [
+          { name: "Core", values: [1e100, -0], color: "accent" },
+          { name: "Growth", values: [-5e99, 2e100] },
+        ],
+        xLim: { min: -1e100, max: 3e100 },
+        showTotals: false,
+        segmentLabels: "fit",
+        marks: [{ type: "referenceLine", value: 1.5e100 }],
+      },
+    });
+    const normalized = assertFiniteDocumentSpec(doc);
+    expect(JSON.parse(serializeDocumentSpec(doc))).toEqual(normalized);
+    const root = normalized.pages[0]?.root;
+    if (root?.type === "chart" && root.spec.type === "stackedHorizontalBars") {
+      expect(Object.is(root.spec.series[0]?.values[1], 0)).toBe(true);
+      expect(root.spec.segmentLabels).toBe("fit");
+    } else {
+      expect.unreachable("expected chart > stackedHorizontalBars");
+    }
+
+    // Strict f32 on legendNcol and unknown yLim on stackedHorizontalBars.
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "stackedHorizontalBars",
+              categories: ["A"],
+              series: [{ name: "S", values: [1] }],
+              legendNcol: 1e39,
+            },
+          }),
+        ),
+      "pages[0].root.spec.legendNcol",
+    );
+    const unknownYLimDoc = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "stackedHorizontalBars",
+              categories: ["A"],
+              series: [{ name: "S", values: [1] }],
+              yLim: { min: 1e39, max: 2e39 },
+            },
+          },
+        },
+      ],
+    };
+    expectInvalidValueAt(
+      () => Reflect.apply(assertFiniteDocumentSpec, undefined, [unknownYLimDoc]),
+      "pages[0].root.spec.yLim.min",
+    );
+
+    // Sparse holes & cyclic reference in normalizeStackedHorizontalBarsSpec / normalizeChartSpec.
+    const sparseSeries: unknown[] = [];
+    sparseSeries[1] = { name: "S", values: [1] };
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeStackedHorizontalBarsSpec, undefined, [
+          { categories: ["A"], series: sparseSeries },
+          "spec",
+        ]),
+      "spec.series[0]",
+    );
+    const cyclicShb: { type: "stackedHorizontalBars"; categories: string[]; series: unknown[] } = {
+      type: "stackedHorizontalBars",
+      categories: ["A"],
+      series: [],
+    };
+    cyclicShb.series.push(cyclicShb);
+    expectInvalidValueAt(
+      () => Reflect.apply(normalizeChartSpec, undefined, [cyclicShb, "spec"]),
       "spec.series[0]",
     );
   });

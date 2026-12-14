@@ -456,7 +456,7 @@ fn score_callout_candidates(
 }
 
 fn host_is_on_endpoint_side(host: BarLabelHost, ax: f64, ay: f64) -> bool {
-    let Some(bar) = host.bar_rect else {
+    let Some(bar) = host.bar_rect.aabb() else {
         return true;
     };
     match host.outward_side() {
@@ -805,7 +805,8 @@ fn horizontal_crown_violates_same_bar_sibling_gap(
     spec_hard: &[Aabb],
     gap: f64,
 ) -> bool {
-    let (Some(bar), BarLabelPlacement::Horizontal { .. }) = (host.bar_rect, host.placement) else {
+    let (Some(bar), BarLabelPlacement::Horizontal { .. }) = (host.bar_rect.aabb(), host.placement)
+    else {
         return false;
     };
     let cand = Aabb::from_rect(cand_rect);
@@ -819,7 +820,8 @@ fn horizontal_crown_violates_same_bar_sibling_gap(
             return false;
         }
         let same_horizontal_bar = other.host.is_some_and(|oh| {
-            oh.bar_rect == Some(bar) && matches!(oh.placement, BarLabelPlacement::Horizontal { .. })
+            oh.bar_rect.aabb() == Some(bar)
+                && matches!(oh.placement, BarLabelPlacement::Horizontal { .. })
         });
         if !same_horizontal_bar {
             return false;
@@ -1462,5 +1464,38 @@ mod tests {
             &mut out_pair,
         );
         assert_eq!(out_pair.callout_overlap_count, 1);
+    }
+
+    #[test]
+    fn host_is_on_endpoint_side_preserves_mid_bar_gating_for_occupied_bar_host_rect() {
+        use crate::charts::bars::HorizontalLabelPlacement;
+        use crate::charts::marks::bar_label::{
+            BarHostRect, BarLabelHost, BarLabelPlacement, BarObstacleSpan,
+        };
+        use crate::charts::scene::TextBoxMetrics;
+        use crate::charts::tests::{pt, rgb};
+
+        let bar = Aabb::from_ltrb(100.0, 60.0, 200.0, 80.0);
+        let occupied = BarLabelHost {
+            bar_rect: BarHostRect::Occupied(bar),
+            own_rects: BarObstacleSpan::new(0, 1),
+            bar_color: rgb(30, 58, 138),
+            placement: BarLabelPlacement::Horizontal {
+                placement: HorizontalLabelPlacement::Right,
+                y: pt(70.0),
+                inner_obstacle_x: None,
+            },
+            metrics: TextBoxMetrics {
+                width: pt(20.0),
+                ascent: pt(7.0),
+                descent: pt(2.0),
+                cap_height: pt(6.0),
+            },
+            color: rgb(15, 23, 42),
+        };
+        // Endpoint anchor at `bar.right` matches; off-center mid-bar anchor (`bar.right - 3.0`)
+        // does NOT match even though `BarHostRect::Occupied` blocks crown relocation.
+        assert!(super::host_is_on_endpoint_side(occupied, 200.0, 70.0));
+        assert!(!super::host_is_on_endpoint_side(occupied, 197.0, 70.0));
     }
 }

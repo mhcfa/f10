@@ -3,37 +3,37 @@
 use std::num::NonZeroUsize;
 
 use crate::charts::bars::{
-    BarSeriesInput, PremeasureLabelEntry, TOTAL_LABEL_WEIGHT, ValueLabelHeadroom, VerticalBarLabel,
-    VerticalBarRect, VerticalLabelPads, VerticalLabelPlacement, VerticalPlotBounds,
-    VerticalPremeasureArgs, apply_vertical_bar_frame_pads, box_legend_entries,
-    compute_bar_label_headroom, emit_vertical_bar_label, premeasure_vertical_bar_labels,
-    prepare_bar_series, resolve_bar_label,
+    BarSeriesInput, InsideSegmentLabel, PremeasureLabelEntry, PremeasuredSegmentLabels,
+    STACKED_SEPARATOR_WIDTH_PT, StackSign, TOTAL_LABEL_WEIGHT, VALUE_LABEL_WEIGHT,
+    ValueLabelHeadroom, VerticalBarLabel, VerticalBarRect, VerticalLabelPads,
+    VerticalLabelPlacement, VerticalPlotBounds, VerticalPremeasureArgs, accumulate_stacked_bars,
+    apply_vertical_bar_frame_pads, box_legend_entries, compute_bar_label_headroom,
+    emit_vertical_bar_label, premeasure_segment_labels, premeasure_vertical_bar_labels,
+    prepare_bar_series, resolve_bar_label, stacked_collision_prefix, try_emit_inside_segment_label,
 };
 use crate::charts::cartesian::{
     CartesianFrameSpec, ChartLegendLoc, ChartOrientation, ValueDomainMode,
     render_cartesian_frame_with_premeasured, validate_forecast_start,
 };
 use crate::charts::marks::{
-    Aabb, AxisLimitKind, BarLabelHost, BarLabelPlacement, BarObstacleSpan, ChartMark,
+    Aabb, AxisLimitKind, BarHostRect, BarLabelHost, BarLabelPlacement, BarObstacleSpan, ChartMark,
     PresetLegendDefault, PrimaryBarLabelHost, PrimaryOverlayContext, SeriesObstacles,
-    collect_mark_domain_values, extract_secondary_axis_spec, finalize_overlay_marks_and_collisions,
-    resolve_chart_legend, validate_marks,
+    collect_fixed_mark_marker_obstacles, collect_mark_domain_values, extract_secondary_axis_spec,
+    finalize_overlay_marks_and_collisions, resolve_chart_legend, validate_marks,
 };
-use crate::charts::scales::{normalize_f64_zero, validate_categories};
+use crate::charts::scales::validate_categories;
 use crate::charts::scene::{
-    ChartClipState, ChartError, ChartOutput, ChartPrimitive, ChartStroke, ChartViewport,
-    pt_from_f64, pt_non_neg_from_f64,
+    ChartClipState, ChartError, ChartOutput, ChartPrimitive, ChartSegmentLabelStats, ChartStroke,
+    ChartViewport, pt_from_f64, pt_non_neg_from_f64,
 };
 use crate::charts::theme::ChartTheme;
 use crate::format::{ValueFormatSpec, format_number};
 use crate::geometry::{Point, Pt, Rect};
-use crate::spec::{Rgba, StrokeStyle};
+use crate::spec::{Rgba, SegmentLabelMode, StrokeStyle};
 use crate::text::{FontMeasurer, TextMeasureStyle};
 
 /// Categorical band padding fraction (`bar_width = step * (1 - 0.34)`).
 pub const STACKED_TIMELINE_BARS_BAND_PADDING: f64 = 0.34;
-
-const SEPARATOR_WIDTH_PT: f64 = 0.5;
 
 /// Bound, theme-token-free input for the `stackedTimelineBars` chart preset.
 #[derive(Debug, Clone, PartialEq)]
@@ -45,109 +45,17 @@ pub struct StackedTimelineBarsInput {
     pub value_fmt: Option<ValueFormatSpec>,
     pub y_lim: Option<(f64, f64)>,
     pub show_totals: bool,
+    pub segment_labels: SegmentLabelMode,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
     pub marks: Vec<ChartMark>,
 }
 
-/// Sign direction of a cumulative column stack overflow.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum StackSign {
-    Positive,
-    Negative,
-}
-
-impl StackSign {
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Positive => "positive",
-            Self::Negative => "negative",
-        }
-    }
-}
-
-/// Exact `(series_idx, category_idx)` attribution for `f64` cumulative stack overflow.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct StackOverflowError {
-    pub series_idx: usize,
-    pub category_idx: usize,
-    pub sign: StackSign,
-}
-
-/// Per-column diverging positive, negative, and net cumulative sums shared by Pass 1 and Pass 3.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct StackedColumns {
-    pub pos_sums: Vec<f64>,
-    pub neg_sums: Vec<f64>,
-    pub net_totals: Vec<f64>,
-}
-
-impl StackedColumns {
-    /// Returns `[pos_sums..., neg_sums...]` for zero-anchored domain and headroom solving.
-    pub(crate) fn domain_values(&self) -> Vec<f64> {
-        let mut out = Vec::with_capacity(self.pos_sums.len() + self.neg_sums.len());
-        out.extend_from_slice(&self.pos_sums);
-        out.extend_from_slice(&self.neg_sums);
-        out
-    }
-}
-
-/// Accumulates finite column stacks in declaration order, checking running `pos_sums` and
-/// `neg_sums` for IEEE-754 `f64` overflow.
-///
-/// Callers must guarantee every series slice has length `category_count` and finite entries.
-/// Because `pos_sums[i] >= 0.0` and `neg_sums[i] <= 0.0` are both finite, `pos_sums[i] +
-/// neg_sums[i]` is guaranteed finite in IEEE-754 arithmetic; `-0.0` is normalized to `+0.0`.
-pub(crate) fn accumulate_stacked_columns<'a, I>(
-    category_count: usize,
-    series_values: I,
-) -> Result<StackedColumns, StackOverflowError>
-where
-    I: IntoIterator<Item = &'a [f64]>,
-{
-    let mut pos_sums = vec![0.0_f64; category_count];
-    let mut neg_sums = vec![0.0_f64; category_count];
-
-    for (series_idx, values) in series_values.into_iter().enumerate() {
-        for (category_idx, &raw_val) in values.iter().enumerate() {
-            if raw_val > 0.0 {
-                if let Some(slot) = pos_sums.get_mut(category_idx) {
-                    let next = *slot + raw_val;
-                    if !next.is_finite() {
-                        return Err(StackOverflowError {
-                            series_idx,
-                            category_idx,
-                            sign: StackSign::Positive,
-                        });
-                    }
-                    *slot = next;
-                }
-            } else if raw_val < 0.0
-                && let Some(slot) = neg_sums.get_mut(category_idx)
-            {
-                let next = *slot + raw_val;
-                if !next.is_finite() {
-                    return Err(StackOverflowError {
-                        series_idx,
-                        category_idx,
-                        sign: StackSign::Negative,
-                    });
-                }
-                *slot = next;
-            }
-        }
-    }
-
-    let mut net_totals = Vec::with_capacity(category_count);
-    for (pos, neg) in pos_sums.iter().copied().zip(neg_sums.iter().copied()) {
-        net_totals.push(normalize_f64_zero(pos + neg));
-    }
-
-    Ok(StackedColumns {
-        pos_sums,
-        neg_sums,
-        net_totals,
-    })
+#[derive(Debug, Clone, Copy)]
+struct DrawnSegment {
+    rect: Aabb,
+    color: Rgba,
+    did_label: bool,
 }
 
 fn total_label_placement(pos_sum: f64, neg_sum: f64) -> VerticalLabelPlacement {
@@ -177,7 +85,7 @@ pub fn render_stacked_timeline_bars(
     let resolved_vp = theme.resolve_viewport(viewport)?;
     let prepared_series = prepare_bar_series(&spec.series, spec.categories.len(), theme)?;
 
-    let stacked = accumulate_stacked_columns(
+    let stacked = accumulate_stacked_bars(
         spec.categories.len(),
         prepared_series.iter().map(|s| s.values.as_slice()),
     )
@@ -244,6 +152,22 @@ pub fn render_stacked_timeline_bars(
         VerticalLabelPads::default()
     };
 
+    let premeasured_segments = match spec.segment_labels {
+        SegmentLabelMode::None => PremeasuredSegmentLabels::default(),
+        SegmentLabelMode::Fit => premeasure_segment_labels(
+            spec.categories.len(),
+            &prepared_series,
+            spec.value_fmt.as_ref(),
+            spec.y_lim,
+            resolved_vp,
+            theme,
+            fonts,
+        )?,
+    };
+    label_pads
+        .missing_glyphs
+        .extend(premeasured_segments.missing_glyphs.iter().copied());
+
     let (legend_entries, legend_loc) = resolve_chart_legend(
         box_legend_entries(&prepared_series),
         &spec.marks,
@@ -286,7 +210,8 @@ pub fn render_stacked_timeline_bars(
     let premeasured_labels = label_pads.labels;
     let premeasured_missing_glyphs = label_pads.missing_glyphs;
 
-    render_cartesian_frame_with_premeasured(
+    let mut segment_label_stats: Option<ChartSegmentLabelStats> = None;
+    let mut output = render_cartesian_frame_with_premeasured(
         &frame_spec,
         viewport,
         theme,
@@ -303,7 +228,7 @@ pub fn render_stacked_timeline_bars(
             let bar_w_f64 = f64::from(bar_w.get());
             let separator_stroke = ChartStroke {
                 color: ctx.theme.marker_halo_color,
-                width: pt_non_neg_from_f64("separator.width", SEPARATOR_WIDTH_PT)?,
+                width: pt_non_neg_from_f64("separator.width", STACKED_SEPARATOR_WIDTH_PT)?,
                 style: StrokeStyle::Solid,
             };
 
@@ -317,10 +242,25 @@ pub fn render_stacked_timeline_bars(
                 letter_spacing: Pt::ZERO,
                 tnum: true,
             };
+            let segment_label_style = TextMeasureStyle {
+                weight: VALUE_LABEL_WEIGHT,
+                ..total_label_style
+            };
+
+            let mut segment_occluders = match spec.segment_labels {
+                SegmentLabelMode::None => Vec::new(),
+                SegmentLabelMode::Fit => collect_fixed_mark_marker_obstacles(ctx, &spec.marks)?,
+            };
+            if spec.segment_labels == SegmentLabelMode::Fit
+                && let Some(legend_card) = ctx.legend_card_box
+            {
+                segment_occluders.push(Aabb::from_rect(legend_card));
+            }
 
             let mut label_boxes: Vec<Rect> = Vec::new();
             let mut label_hosts: Vec<PrimaryBarLabelHost> = Vec::new();
             let mut series_obstacles = SeriesObstacles::default();
+            let mut seg_stats = ChartSegmentLabelStats::ZERO;
 
             for (c_idx, ((&pos_sum, &neg_sum), &net_total)) in stacked
                 .pos_sums
@@ -350,11 +290,11 @@ pub fn render_stacked_timeline_bars(
                 let mut neg_cursor = 0.0_f64;
                 let mut prev_pos_drawn_hi: Option<f64> = None;
                 let mut prev_neg_drawn_lo: Option<f64> = None;
-                let mut outermost_pos_drawn: Option<(Aabb, Rgba)> = None;
-                let mut outermost_neg_drawn: Option<(Aabb, Rgba)> = None;
+                let mut outermost_pos_drawn: Option<DrawnSegment> = None;
+                let mut outermost_neg_drawn: Option<DrawnSegment> = None;
                 let mut separator_values: Vec<f64> = Vec::new();
 
-                for s in &prepared_series {
+                for (s_idx, s) in prepared_series.iter().enumerate() {
                     let Some(&val) = s.values.get(c_idx) else {
                         continue;
                     };
@@ -377,6 +317,7 @@ pub fn render_stacked_timeline_bars(
                     if has_explicit_ylim && (seg_lo < bounds.d_min || seg_hi > bounds.d_max) {
                         ctx.clip_state = ChartClipState::Clipped;
                     }
+                    let seg_obs_idx = series_obstacles.rects.len();
                     let Some(drawn_rect) = bounds.emit_bar_rect(
                         ctx,
                         VerticalBarRect {
@@ -392,6 +333,38 @@ pub fn render_stacked_timeline_bars(
                         continue;
                     };
 
+                    let did_label = match spec.segment_labels {
+                        SegmentLabelMode::None => false,
+                        SegmentLabelMode::Fit => {
+                            let (text, metrics) = resolve_bar_label(
+                                premeasured_segments.get(c_idx, s_idx),
+                                || Ok(format_number(val, spec.value_fmt.as_ref())?),
+                                ctx,
+                                &segment_label_style,
+                            )?;
+                            let emitted = try_emit_inside_segment_label(
+                                ctx,
+                                InsideSegmentLabel {
+                                    vis_aabb: drawn_rect,
+                                    seg_obs_idx,
+                                    seg_color: s.color,
+                                    text,
+                                    metrics,
+                                    occluders: &segment_occluders,
+                                },
+                                &mut label_boxes,
+                                &mut label_hosts,
+                            )?;
+                            seg_stats.record(emitted);
+                            emitted
+                        }
+                    };
+
+                    let drawn = DrawnSegment {
+                        rect: drawn_rect,
+                        color: s.color,
+                        did_label,
+                    };
                     match sign {
                         StackSign::Positive => {
                             if let Some(prev_hi) = prev_pos_drawn_hi
@@ -401,7 +374,7 @@ pub fn render_stacked_timeline_bars(
                                 separator_values.push(prev_hi);
                             }
                             prev_pos_drawn_hi = Some(seg_hi);
-                            outermost_pos_drawn = Some((drawn_rect, s.color));
+                            outermost_pos_drawn = Some(drawn);
                         }
                         StackSign::Negative => {
                             if let Some(prev_lo) = prev_neg_drawn_lo
@@ -411,7 +384,7 @@ pub fn render_stacked_timeline_bars(
                                 separator_values.push(prev_lo);
                             }
                             prev_neg_drawn_lo = Some(seg_lo);
-                            outermost_neg_drawn = Some((drawn_rect, s.color));
+                            outermost_neg_drawn = Some(drawn);
                         }
                     }
                 }
@@ -452,8 +425,9 @@ pub fn render_stacked_timeline_bars(
                         VerticalLabelPlacement::Above => (pos_sum, outermost_pos_drawn),
                     };
                     let (bar_rect, bar_color) = match outer_seg {
-                        Some((rect, color)) => (Some(rect), color),
-                        None => (None, ctx.theme.actual_color),
+                        Some(seg) if seg.did_label => (BarHostRect::Occupied(seg.rect), seg.color),
+                        Some(seg) => (BarHostRect::Available(seg.rect), seg.color),
+                        None => (BarHostRect::Absent, ctx.theme.actual_color),
                     };
                     label_hosts.push(PrimaryBarLabelHost::Relocatable(BarLabelHost {
                         bar_rect,
@@ -483,11 +457,11 @@ pub fn render_stacked_timeline_bars(
                 }
             }
 
-            let collision_prefix = if spec.show_totals {
-                "chart total labels overlap"
-            } else {
-                "chart labels overlap"
+            segment_label_stats = match spec.segment_labels {
+                SegmentLabelMode::None => None,
+                SegmentLabelMode::Fit => Some(seg_stats),
             };
+            let collision_prefix = stacked_collision_prefix(spec.show_totals, spec.segment_labels);
             finalize_overlay_marks_and_collisions(
                 ctx,
                 &spec.marks,
@@ -496,10 +470,12 @@ pub fn render_stacked_timeline_bars(
                 &mut label_boxes,
                 &series_obstacles,
                 PrimaryOverlayContext {
-                    bar_label_hosts: spec.show_totals.then_some(label_hosts.as_slice()),
+                    bar_label_hosts: (!label_hosts.is_empty()).then_some(label_hosts.as_slice()),
                     ..PrimaryOverlayContext::default()
                 },
             )
         },
-    )
+    )?;
+    output.scene.segment_labels = segment_label_stats;
+    Ok(output)
 }

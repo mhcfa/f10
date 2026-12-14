@@ -34,7 +34,7 @@ fn s20_scenario_7_chart_markdown_layout_plot_box_inline_badges_and_diagnostics()
         }
     });
 
-    // 1. Valid chart document: prints `chart` [x,y WxHpt] | timelineBars | plotBox: WpxHppt and zero diagnostics.
+    // 1. Valid chart document: prints `chart` [x,y WxHpt] | timelineBars | plotBox: WpxHppt | y: [0, 250] and zero diagnostics.
     let valid_spec = json!({
         "metadata": { "title": "Chart Overview" },
         "defaultPageSize": { "width": 440.0, "height": 260.0 },
@@ -76,7 +76,11 @@ fn s20_scenario_7_chart_markdown_layout_plot_box_inline_badges_and_diagnostics()
         .find(|line| line.contains("`chart` [10,10 420x240pt]"))
         .unwrap_or_else(|| panic!("expected chart line in:\n{valid_md}"));
     assert!(
-        chart_line.contains("| timelineBars | plotBox: ") && chart_line.ends_with("pt"),
+        chart_line.contains("| timelineBars | plotBox: ")
+            && chart_line.ends_with("pt | y: [0, 250]")
+            && !chart_line.contains("| x:")
+            && !chart_line.contains("| y2:")
+            && !chart_line.contains("| segLabels:"),
         "unexpected valid chart markdown line: {chart_line}"
     );
 
@@ -1043,7 +1047,653 @@ fn c08_scenario_11_scatter_and_bubble_layout_markdown_badges() {
         .find(|l| l.contains("(`bb-narrow-clip`)"))
         .expect("expected bb-narrow-clip line");
     assert!(
-        bb_line.contains("| bubble | plotBox: ") && bb_line.contains("| compact(narrow) | clipped"),
+        bb_line.contains("| bubble | plotBox: ")
+            && bb_line.contains("pt | x: [0, 100] | y: [")
+            && bb_line.contains("| compact(narrow) | clipped"),
         "unexpected bubble line: {bb_line}"
+    );
+}
+
+#[test]
+fn chart_layout_audit_cues_scenarios_1_to_5_domains_seg_labels_failure_parity_and_extremes() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let mut themes = standard_themes();
+    themes["light"]["chart"] = json!({
+        "fontRole": "sans",
+        "series": ["#2563eb", "#10b981", "#f59e0b"],
+        "actualColor": "#1e3a8a",
+        "forecastColor": "#93c5fd",
+        "positiveColor": "#166534",
+        "negativeColor": "#991b1b",
+        "mutedBarColor": "#a1a1a1",
+        "axisColor": "#64748b",
+        "gridColor": "#e2e8f0",
+        "labelColor": "#0f172a",
+        "mutedLabelColor": "#475569",
+        "forecastZoneFill": "#f1f5f9",
+        "legendCardFill": "#ffffff",
+        "legendCardBorder": "#cbd5e1",
+        "calloutFill": "#f8fafc",
+        "referenceLineColor": "#475569",
+        "markerHaloColor": "#ffffff",
+        "compactThresholds": { "narrowWidth": 280.0, "shortHeight": 180.0 },
+        "minPlotSize": { "width": 80.0, "height": 50.0 },
+        "typography": {
+            "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+            "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+        }
+    });
+
+    let secondary_overlay = |values: Value, y_lim: Option<Value>| -> Value {
+        let mut axis = json!({
+            "type": "secondary",
+            "valueFmt": "{:.0%}",
+            "axisLabel": "Margin"
+        });
+        if let Some(lim) = y_lim {
+            axis["yLim"] = lim;
+        }
+        json!({
+            "type": "lineOverlay",
+            "values": values,
+            "axis": axis,
+            "label": "Margin"
+        })
+    };
+
+    let chart_page = |id: &str, w: f64, h: f64, label: &str, spec: Value| -> Value {
+        json!({
+            "type": "page",
+            "id": id,
+            "size": { "width": w.max(460.0), "height": h.max(280.0) },
+            "root": {
+                "type": "box",
+                "width": w,
+                "height": h,
+                "align": "stretch",
+                "valign": "stretch",
+                "child": {
+                    "type": "chart",
+                    "label": label,
+                    "spec": spec
+                }
+            }
+        })
+    };
+
+    // Scenarios 1, 2, 3: All 11 presets (vertical w/ & w/o y2, horizontal auto & explicit xLim, XY).
+    let presets_doc = json!({
+        "metadata": { "title": "Chart Domain Cues All Presets" },
+        "defaultPageSize": { "width": 460.0, "height": 280.0 },
+        "themes": themes.clone(),
+        "defaultTheme": "light",
+        "pages": [
+            // Scenario 1: 5 vertical presets without secondary axis
+            chart_page("v-tb", 460.0, 280.0, "v-tb", json!({
+                "type": "timelineBars",
+                "categories": ["Q1", "Q2"],
+                "values": [40.0, 80.0],
+                "valueFmt": "${:.0f}M"
+            })),
+            chart_page("v-stb", 460.0, 280.0, "v-stb", json!({
+                "type": "stackedTimelineBars",
+                "categories": ["Q1", "Q2"],
+                "series": [
+                    { "name": "A", "values": [40.0, 60.0] },
+                    { "name": "B", "values": [30.0, 40.0] }
+                ],
+                "yLim": { "min": 0.0, "max": 100.0 },
+                "segmentLabels": "none"
+            })),
+            chart_page("v-gb", 460.0, 280.0, "v-gb", json!({
+                "type": "groupedBars",
+                "categories": ["Q1", "Q2"],
+                "series": [
+                    { "name": "A", "values": [20.0, 50.0] },
+                    { "name": "B", "values": [30.0, 60.0] }
+                ],
+                "yLim": { "min": 0.0, "max": 80.0 }
+            })),
+            chart_page("v-vb", 460.0, 280.0, "v-vb", json!({
+                "type": "varianceBridge",
+                "steps": [
+                    { "label": "Start", "kind": "total", "value": 100.0 },
+                    { "label": "Delta", "kind": "delta", "value": 25.0 },
+                    { "label": "End", "kind": "total", "value": 125.0 }
+                ],
+                "yLim": { "min": 0.0, "max": 150.0 }
+            })),
+            chart_page("v-msl", 460.0, 280.0, "v-msl", json!({
+                "type": "multiScenarioLines",
+                "categories": ["Q1", "Q2"],
+                "series": [{ "name": "Base", "values": [12.5, 27.5] }],
+                "yLim": { "min": 10.0, "max": 30.0 },
+                "valueFmt": "{:.0f}%"
+            })),
+            // Scenario 1: all 5 vertical presets WITH secondary right axis (`y2`)
+            chart_page("v-tb-sec", 460.0, 280.0, "v-tb-sec", json!({
+                "type": "timelineBars",
+                "categories": ["Q1", "Q2"],
+                "values": [40.0, 80.0],
+                "yLim": { "min": 0.0, "max": 100.0 },
+                "marks": [secondary_overlay(json!([0.15, 0.30]), Some(json!({ "min": 0.0, "max": 0.4 })))]
+            })),
+            chart_page("v-stb-sec", 460.0, 280.0, "v-stb-sec", json!({
+                "type": "stackedTimelineBars",
+                "categories": ["Q1", "Q2"],
+                "series": [
+                    { "name": "A", "values": [40.0, 60.0] },
+                    { "name": "B", "values": [30.0, 40.0] }
+                ],
+                "yLim": { "min": 0.0, "max": 100.0 },
+                "marks": [secondary_overlay(json!([0.1, 0.25]), Some(json!({ "min": 0.0, "max": 0.5 })))]
+            })),
+            chart_page("v-gb-sec", 460.0, 280.0, "v-gb-sec", json!({
+                "type": "groupedBars",
+                "categories": ["Q1", "Q2"],
+                "series": [
+                    { "name": "A", "values": [20.0, 50.0] },
+                    { "name": "B", "values": [30.0, 60.0] }
+                ],
+                "yLim": { "min": 0.0, "max": 80.0 },
+                "marks": [secondary_overlay(json!([0.2, 0.35]), Some(json!({ "min": 0.0, "max": 0.5 })))]
+            })),
+            chart_page("v-vb-sec", 460.0, 280.0, "v-vb-sec", json!({
+                "type": "varianceBridge",
+                "steps": [
+                    { "label": "Start", "kind": "total", "value": 100.0 },
+                    { "label": "Delta", "kind": "delta", "value": 25.0 },
+                    { "label": "End", "kind": "total", "value": 125.0 }
+                ],
+                "yLim": { "min": 0.0, "max": 150.0 },
+                "marks": [secondary_overlay(json!([0.1, 0.2, 0.3]), Some(json!({ "min": 0.0, "max": 0.4 })))]
+            })),
+            chart_page("v-msl-sec", 460.0, 280.0, "v-msl-sec", json!({
+                "type": "multiScenarioLines",
+                "categories": ["Q1", "Q2"],
+                "series": [{ "name": "Base", "values": [12.5, 27.5] }],
+                "yLim": { "min": 10.0, "max": 30.0 },
+                "endLabels": "none",
+                "marks": [secondary_overlay(json!([0.15, 0.35]), Some(json!({ "min": 0.0, "max": 0.5 })))]
+            })),
+            // Scenario 2: 4 horizontal presets (auto-domain + explicit xLim clipped)
+            chart_page("h-hb-auto", 460.0, 280.0, "h-hb-auto", json!({
+                "type": "horizontalBars",
+                "categories": ["North", "South"],
+                "values": [40.0, 95.0]
+            })),
+            chart_page("h-hb-clip", 460.0, 280.0, "h-hb-clip", json!({
+                "type": "horizontalBars",
+                "categories": ["North", "South"],
+                "values": [40.0, 120.0],
+                "xLim": { "min": 0.0, "max": 100.0 }
+            })),
+            chart_page("h-ghb-auto", 460.0, 280.0, "h-ghb-auto", json!({
+                "type": "groupedHorizontalBars",
+                "categories": ["A", "B"],
+                "series": [
+                    { "name": "S1", "values": [30.0, 75.0] },
+                    { "name": "S2", "values": [20.0, 50.0] }
+                ]
+            })),
+            chart_page("h-shb-auto", 460.0, 280.0, "h-shb-auto", json!({
+                "type": "stackedHorizontalBars",
+                "categories": ["A", "B"],
+                "series": [
+                    { "name": "S1", "values": [0.6, 0.4] },
+                    { "name": "S2", "values": [0.4, 0.6] }
+                ],
+                "valueFmt": "{:.0%}"
+            })),
+            chart_page("h-ff-auto", 460.0, 280.0, "h-ff-auto", json!({
+                "type": "footballField",
+                "ranges": [
+                    { "label": "DCF", "low": 100.0, "high": 150.0, "midpoint": 125.0 },
+                    { "label": "Comps", "low": 110.0, "high": 140.0 }
+                ]
+            })),
+            chart_page("h-ff-clip", 460.0, 280.0, "h-ff-clip", json!({
+                "type": "footballField",
+                "ranges": [
+                    { "label": "DCF", "low": 80.0, "high": 180.0, "midpoint": 125.0 }
+                ],
+                "xLim": { "min": 100.0, "max": 160.0 }
+            })),
+            // Scenario 3: Dual-numeric XY presets (scatter + bubble, regular and compact+clipped)
+            chart_page("xy-sc", 460.0, 280.0, "xy-sc", json!({
+                "type": "scatter",
+                "series": [{ "name": "Alpha", "points": [{ "x": 10.0, "y": 20.0 }, { "x": 40.0, "y": 50.0 }] }],
+                "xLim": { "min": 0.0, "max": 50.0 },
+                "yLim": { "min": 10.0, "max": 60.0 }
+            })),
+            chart_page("xy-bb-cc", 240.0, 160.0, "xy-bb-cc", json!({
+                "type": "bubble",
+                "series": [{
+                    "name": "EMEA",
+                    "points": [
+                        { "x": 20.0, "y": 30.0, "size": 25.0 },
+                        { "x": 140.0, "y": 50.0, "size": 100.0 }
+                    ]
+                }],
+                "xLim": { "min": 0.0, "max": 100.0 },
+                "yLim": { "min": 0.0, "max": 80.0 }
+            }))
+        ]
+    });
+
+    let presets_compiled = compile_value(&presets_doc, &fonts, &images);
+    assert!(
+        presets_compiled.diagnostics().is_empty(),
+        "{:?}",
+        presets_compiled.diagnostics()
+    );
+    let presets_md = presets_compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+    let presets_md_2 = presets_compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+    assert_eq!(presets_md, presets_md_2);
+
+    let line_in = |md: &str, label: &str| -> String {
+        let needle = format!("`chart` (`{label}`)");
+        md.lines()
+            .find(|l| l.contains(&needle))
+            .unwrap_or_else(|| panic!("missing chart line for {label} in:\n{md}"))
+            .to_owned()
+    };
+
+    // Scenario 1 checks (vertical w/o y2)
+    let v_tb = line_in(&presets_md, "v-tb");
+    assert!(
+        v_tb.ends_with("pt | y: [0, 100]")
+            && !v_tb.contains("| x:")
+            && !v_tb.contains("| y2:")
+            && !v_tb.contains("| segLabels:"),
+        "unexpected v-tb: {v_tb}"
+    );
+    for (label, expected_y) in [
+        ("v-stb", "[0, 100]"),
+        ("v-gb", "[0, 80]"),
+        ("v-vb", "[0, 150]"),
+        ("v-msl", "[10, 30]"),
+    ] {
+        let line = line_in(&presets_md, label);
+        assert!(
+            line.ends_with(&format!("pt | y: {expected_y}"))
+                && !line.contains("| x:")
+                && !line.contains("| y2:")
+                && !line.contains("| segLabels:"),
+            "unexpected {label}: {line}"
+        );
+    }
+
+    // Scenario 1 checks (vertical WITH y2)
+    for (label, expected_y, expected_y2) in [
+        ("v-tb-sec", "[0, 100]", "[0, 0.4]"),
+        ("v-stb-sec", "[0, 100]", "[0, 0.5]"),
+        ("v-gb-sec", "[0, 80]", "[0, 0.5]"),
+        ("v-vb-sec", "[0, 150]", "[0, 0.4]"),
+        ("v-msl-sec", "[10, 30]", "[0, 0.5]"),
+    ] {
+        let line = line_in(&presets_md, label);
+        assert!(
+            line.ends_with(&format!("pt | y: {expected_y} | y2: {expected_y2}"))
+                && !line.contains("| x:")
+                && !line.contains("| segLabels:"),
+            "unexpected {label}: {line}"
+        );
+    }
+
+    // Scenario 2 checks (horizontal presets)
+    for (label, expected_tail) in [
+        ("h-hb-auto", "pt | x: [0, 100]"),
+        ("h-hb-clip", "pt | x: [0, 100] | clipped"),
+        ("h-ghb-auto", "pt | x: [0, 80]"),
+        ("h-shb-auto", "pt | x: [0, 1]"),
+        ("h-ff-auto", "pt | x: [100, 150]"),
+        ("h-ff-clip", "pt | x: [100, 160] | clipped"),
+    ] {
+        let line = line_in(&presets_md, label);
+        assert!(
+            line.ends_with(expected_tail)
+                && !line.contains("| y:")
+                && !line.contains("| y2:")
+                && !line.contains("| segLabels:"),
+            "unexpected {label}: {line}"
+        );
+    }
+
+    // Scenario 3 checks (XY presets)
+    let xy_sc = line_in(&presets_md, "xy-sc");
+    assert!(
+        xy_sc.ends_with("pt | x: [0, 50] | y: [10, 60]")
+            && !xy_sc.contains("| y2:")
+            && !xy_sc.contains("| segLabels:"),
+        "unexpected xy-sc: {xy_sc}"
+    );
+    let xy_bb = line_in(&presets_md, "xy-bb-cc");
+    assert!(
+        xy_bb.ends_with("pt | x: [0, 100] | y: [0, 80] | compact(narrow, short) | clipped")
+            && !xy_bb.contains("| y2:")
+            && !xy_bb.contains("| segLabels:"),
+        "unexpected xy-bb-cc: {xy_bb}"
+    );
+
+    // Scenario 4: Inside-segment label counts (`segLabels: <fitted>/<drawn>`) on both stacked presets.
+    let seg_doc = json!({
+        "metadata": { "title": "Stacked Segment Label Cues" },
+        "defaultPageSize": { "width": 460.0, "height": 280.0 },
+        "themes": themes.clone(),
+        "defaultTheme": "light",
+        "pages": [
+            // (a) Full fit
+            chart_page("stb-full", 460.0, 280.0, "stb-full", json!({
+                "type": "stackedTimelineBars",
+                "categories": ["Q1", "Q2"],
+                "series": [
+                    { "name": "Core", "values": [50.0, 60.0] },
+                    { "name": "Cloud", "values": [50.0, 40.0] }
+                ],
+                "yLim": { "min": 0.0, "max": 100.0 },
+                "showTotals": false,
+                "segmentLabels": "fit",
+                "legendLoc": "none"
+            })),
+            chart_page("shb-full", 460.0, 280.0, "shb-full", json!({
+                "type": "stackedHorizontalBars",
+                "categories": ["North", "South"],
+                "series": [
+                    { "name": "Core", "values": [0.55, 0.60] },
+                    { "name": "Cloud", "values": [0.45, 0.40] }
+                ],
+                "valueFmt": "{:.0%}",
+                "xLim": { "min": 0.0, "max": 1.0 },
+                "showTotals": false,
+                "segmentLabels": "fit",
+                "legendLoc": "none"
+            })),
+            // (b) Partial omission (sliver + pointMarker occlusion + corner legend card occlusion)
+            chart_page("stb-partial", 460.0, 280.0, "stb-partial", json!({
+                "type": "stackedTimelineBars",
+                "categories": ["Q1", "Q2"],
+                "series": [
+                    { "name": "Core", "values": [50.0, 50.0] },
+                    { "name": "Cloud", "values": [1.0, 40.0] }
+                ],
+                "yLim": { "min": 0.0, "max": 100.0 },
+                "showTotals": false,
+                "segmentLabels": "fit",
+                "legendLoc": "none",
+                "marks": [{ "type": "pointMarker", "categoryIndex": 1, "value": 25.0 }]
+            })),
+            chart_page("shb-legend-occ", 460.0, 220.0, "shb-legend-occ", json!({
+                "type": "stackedHorizontalBars",
+                "categories": ["Top", "Mid", "Bottom"],
+                "series": [
+                    { "name": "Core Platform Segment", "values": [70.0, 50.0, 50.0] },
+                    { "name": "Growth Segment", "values": [30.0, 50.0, 50.0] }
+                ],
+                "xLim": { "min": 0.0, "max": 100.0 },
+                "showTotals": false,
+                "segmentLabels": "fit",
+                "legendLoc": "upperRight"
+            })),
+            chart_page("shb-legend-control", 460.0, 220.0, "shb-legend-control", json!({
+                "type": "stackedHorizontalBars",
+                "categories": ["Top", "Mid", "Bottom"],
+                "series": [
+                    { "name": "Core Platform Segment", "values": [70.0, 50.0, 50.0] },
+                    { "name": "Growth Segment", "values": [30.0, 50.0, 50.0] }
+                ],
+                "xLim": { "min": 0.0, "max": 100.0 },
+                "showTotals": false,
+                "segmentLabels": "fit",
+                "legendLoc": "none"
+            })),
+            // (c) Zero values excluded from drawn + all-zero emits 0/0
+            chart_page("stb-zeros", 460.0, 280.0, "stb-zeros", json!({
+                "type": "stackedTimelineBars",
+                "categories": ["Q1", "Q2"],
+                "series": [
+                    { "name": "Core", "values": [50.0, 0.0] },
+                    { "name": "Cloud", "values": [0.0, 50.0] }
+                ],
+                "yLim": { "min": 0.0, "max": 100.0 },
+                "showTotals": false,
+                "segmentLabels": "fit",
+                "legendLoc": "none"
+            })),
+            chart_page("shb-all-zero", 460.0, 280.0, "shb-all-zero", json!({
+                "type": "stackedHorizontalBars",
+                "categories": ["North", "South"],
+                "series": [{ "name": "Core", "values": [0.0, 0.0] }],
+                "xLim": { "min": 0.0, "max": 100.0 },
+                "showTotals": false,
+                "segmentLabels": "fit",
+                "legendLoc": "none"
+            })),
+            // (d) Explicit limit clipping: partial clip + wholly clipped -> 0/0 | clipped, plus full cue order
+            chart_page("stb-clip-order", 240.0, 160.0, "stb-clip-order", json!({
+                "type": "stackedTimelineBars",
+                "categories": ["Q1", "Q2"],
+                "series": [
+                    { "name": "Core", "values": [60.0, 60.0] },
+                    { "name": "Cloud", "values": [40.0, 40.0] }
+                ],
+                "yLim": { "min": 0.0, "max": 50.0 },
+                "showTotals": false,
+                "segmentLabels": "fit",
+                "legendLoc": "none",
+                "marks": [secondary_overlay(json!([0.1, 0.2]), Some(json!({ "min": 0.0, "max": 0.5 })))]
+            })),
+            chart_page("shb-wholly-clipped", 460.0, 280.0, "shb-wholly-clipped", json!({
+                "type": "stackedHorizontalBars",
+                "categories": ["North", "South"],
+                "series": [{ "name": "Core", "values": [10.0, 20.0] }],
+                "xLim": { "min": 50.0, "max": 100.0 },
+                "showTotals": false,
+                "segmentLabels": "fit",
+                "legendLoc": "none"
+            })),
+            // (e) segmentLabels: "none" omits segLabels
+            chart_page("shb-none", 460.0, 280.0, "shb-none", json!({
+                "type": "stackedHorizontalBars",
+                "categories": ["North", "South"],
+                "series": [{ "name": "Core", "values": [50.0, 50.0] }],
+                "xLim": { "min": 0.0, "max": 100.0 },
+                "showTotals": false,
+                "segmentLabels": "none",
+                "legendLoc": "none"
+            }))
+        ]
+    });
+
+    let seg_compiled = compile_value(&seg_doc, &fonts, &images);
+    assert!(
+        seg_compiled.diagnostics().is_empty(),
+        "{:?}",
+        seg_compiled.diagnostics()
+    );
+    let seg_md = seg_compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+
+    assert!(
+        line_in(&seg_md, "stb-full").ends_with("pt | y: [0, 100] | segLabels: 4/4"),
+        "unexpected stb-full: {}",
+        line_in(&seg_md, "stb-full")
+    );
+    assert!(
+        line_in(&seg_md, "shb-full").ends_with("pt | x: [0, 1] | segLabels: 4/4"),
+        "unexpected shb-full: {}",
+        line_in(&seg_md, "shb-full")
+    );
+    assert!(
+        line_in(&seg_md, "stb-partial").ends_with("pt | y: [0, 100] | segLabels: 2/4"),
+        "unexpected stb-partial: {}",
+        line_in(&seg_md, "stb-partial")
+    );
+    assert!(
+        line_in(&seg_md, "shb-legend-occ").ends_with("pt | x: [0, 100] | segLabels: 5/6"),
+        "unexpected shb-legend-occ: {}",
+        line_in(&seg_md, "shb-legend-occ")
+    );
+    assert!(
+        line_in(&seg_md, "shb-legend-control").ends_with("pt | x: [0, 100] | segLabels: 6/6"),
+        "unexpected shb-legend-control: {}",
+        line_in(&seg_md, "shb-legend-control")
+    );
+    assert!(
+        line_in(&seg_md, "stb-zeros").ends_with("pt | y: [0, 100] | segLabels: 2/2"),
+        "unexpected stb-zeros: {}",
+        line_in(&seg_md, "stb-zeros")
+    );
+    assert!(
+        line_in(&seg_md, "shb-all-zero").ends_with("pt | x: [0, 100] | segLabels: 0/0"),
+        "unexpected shb-all-zero: {}",
+        line_in(&seg_md, "shb-all-zero")
+    );
+    assert!(
+        line_in(&seg_md, "stb-clip-order").ends_with(
+            "pt | y: [0, 50] | y2: [0, 0.5] | segLabels: 2/2 | compact(narrow, short) | clipped"
+        ),
+        "unexpected stb-clip-order: {}",
+        line_in(&seg_md, "stb-clip-order")
+    );
+    assert!(
+        line_in(&seg_md, "shb-wholly-clipped")
+            .ends_with("pt | x: [50, 100] | segLabels: 0/0 | clipped"),
+        "unexpected shb-wholly-clipped: {}",
+        line_in(&seg_md, "shb-wholly-clipped")
+    );
+    let shb_none = line_in(&seg_md, "shb-none");
+    assert!(
+        shb_none.ends_with("pt | x: [0, 100]") && !shb_none.contains("| segLabels:"),
+        "unexpected shb-none: {shb_none}"
+    );
+
+    // Scenario 5: Failure-state parity & extreme numeric formatting.
+    let extreme_doc = json!({
+        "metadata": { "title": "Failure Parity & Extreme Domains" },
+        "defaultPageSize": { "width": 520.0, "height": 280.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [
+            // (a) CHART_TOO_SMALL with segmentLabels: "fit", explicit yLim that would clip, and secondary axis
+            chart_page("s5-too-small", 70.0, 45.0, "s5-too-small", json!({
+                "type": "stackedTimelineBars",
+                "categories": ["Q1", "Q2"],
+                "series": [{ "name": "Core", "values": [50.0, 150.0] }],
+                "yLim": { "min": 20.0, "max": 100.0 },
+                "segmentLabels": "fit",
+                "marks": [secondary_overlay(json!([0.1, 0.2]), Some(json!({ "min": 0.0, "max": 0.4 })))]
+            })),
+            // (b) UNBOUNDED_SIZE
+            {
+                "type": "page",
+                "id": "s5-unbounded",
+                "root": {
+                    "type": "stack",
+                    "children": [{
+                        "node": {
+                            "type": "chart",
+                            "label": "s5-unbounded",
+                            "spec": {
+                                "type": "stackedTimelineBars",
+                                "categories": ["Q1", "Q2"],
+                                "series": [{ "name": "Core", "values": [50.0, 60.0] }],
+                                "yLim": { "min": 0.0, "max": 100.0 },
+                                "segmentLabels": "fit"
+                            }
+                        }
+                    }]
+                }
+            },
+            // (c1) [0, 1e16] readable -> formats compactly via {v:e}
+            chart_page("s5-1e16", 520.0, 280.0, "s5-1e16", json!({
+                "type": "timelineBars",
+                "categories": ["Q1", "Q2"],
+                "values": [4e15, 8e15],
+                "yLim": { "min": 0.0, "max": 1e16 },
+                "showValues": false
+            })),
+            // (c2) [-5e307, 5e307] extreme finite span triggering CHART_TOO_SMALL -> formats via {v:e}
+            chart_page("s5-5e307", 520.0, 280.0, "s5-5e307", json!({
+                "type": "timelineBars",
+                "categories": ["Q1", "Q2"],
+                "values": [-2e307, 2e307],
+                "yLim": { "min": -5e307, "max": 5e307 },
+                "showValues": false
+            })),
+            // (c3) [-0.0, 1e-9] -> -0.0 normalized to 0, 1e-9 via {v:e}
+            chart_page("s5-1e-9", 520.0, 280.0, "s5-1e-9", json!({
+                "type": "timelineBars",
+                "categories": ["Q1", "Q2"],
+                "values": [2e-10, 8e-10],
+                "yLim": { "min": -0.0, "max": 1e-9 },
+                "showValues": false
+            })),
+            // (c4) Threshold boundary checks: 1e-6 stays decimal (`0.000001`), 1e15 switches to `1e15`
+            chart_page("s5-threshold", 520.0, 280.0, "s5-threshold", json!({
+                "type": "scatter",
+                "series": [{ "name": "S", "points": [{ "x": 5e-7, "y": 5e14 }] }],
+                "xLim": { "min": 0.0, "max": 1e-6 },
+                "yLim": { "min": 0.0, "max": 1e15 }
+            }))
+        ]
+    });
+
+    let extreme_compiled = compile_value(&extreme_doc, &fonts, &images);
+    let extreme_md = extreme_compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+
+    let s5_small = line_in(&extreme_md, "s5-too-small");
+    assert!(
+        s5_small.contains(
+            "pt | y: [20, 100] | y2: [0, 0.4] | compact(narrow, short) | !CHART_TOO_SMALL"
+        ) && !s5_small.contains("| segLabels:")
+            && !s5_small.contains("| clipped"),
+        "unexpected s5-too-small: {s5_small}"
+    );
+
+    let s5_unbounded = line_in(&extreme_md, "s5-unbounded");
+    assert!(
+        s5_unbounded.contains("| stackedTimelineBars | plotBox: 0x0pt | !UNBOUNDED_SIZE")
+            && !s5_unbounded.contains("| x:")
+            && !s5_unbounded.contains("| y:")
+            && !s5_unbounded.contains("| y2:")
+            && !s5_unbounded.contains("| segLabels:")
+            && !s5_unbounded.contains("| compact(")
+            && !s5_unbounded.contains("| clipped"),
+        "unexpected s5-unbounded: {s5_unbounded}"
+    );
+
+    let s5_1e16 = line_in(&extreme_md, "s5-1e16");
+    assert!(
+        s5_1e16.ends_with("pt | y: [0, 1e16]") && !s5_1e16.contains("!CHART_TOO_SMALL"),
+        "unexpected s5-1e16: {s5_1e16}"
+    );
+
+    let s5_5e307 = line_in(&extreme_md, "s5-5e307");
+    assert!(
+        s5_5e307.contains("pt | y: [-5e307, 5e307] | !CHART_TOO_SMALL")
+            && !s5_5e307.contains("| clipped")
+            && !s5_5e307.contains("| segLabels:"),
+        "unexpected s5-5e307: {s5_5e307}"
+    );
+
+    let s5_1e_9 = line_in(&extreme_md, "s5-1e-9");
+    assert!(
+        s5_1e_9.ends_with("pt | y: [0, 1e-9]") && !s5_1e_9.contains("-0"),
+        "unexpected s5-1e-9: {s5_1e_9}"
+    );
+
+    let s5_threshold = line_in(&extreme_md, "s5-threshold");
+    assert!(
+        s5_threshold.ends_with("pt | x: [0, 0.000001] | y: [0, 1e15]"),
+        "unexpected s5-threshold: {s5_threshold}"
     );
 }

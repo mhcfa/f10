@@ -478,6 +478,24 @@ export interface BeltSlotEntry {
   readonly accent: string;
 }
 
+export interface ArCompositionEntry {
+  readonly label: string;
+  readonly baseAr: number;
+  readonly scalingAr: number;
+  readonly buffAr: number;
+}
+
+export interface BossMatchupEntry {
+  readonly label: string;
+  readonly foe: string;
+  readonly offenseEdgePct: number;
+  readonly armorMitPct: number;
+  readonly elemResistPct: number;
+  readonly weakTo: string;
+  readonly keyResist: string;
+  readonly swapNote: string;
+}
+
 export const QUICK_BELT: readonly BeltSlotEntry[] = [
   { slot: "BELT 1", item: "Crimson Flask +12", detail: "10 charges | 810 HP", accent: "crimson" },
   { slot: "BELT 2", item: "Cerulean Flask +12", detail: "4 charges | 220 FP", accent: "cerulean" },
@@ -488,5 +506,69 @@ export const QUICK_BELT: readonly BeltSlotEntry[] = [
     item: "Bell-Warden Oleg +10",
     detail: "100 FP | Heavy Aggro",
     accent: "goldBright",
+  },
+];
+
+// Page 3 Chart 1: Attack Rating composition (Base + Stat Scaling + Oath/Fire Buffs)
+// Base + Scaling strictly reconciles to ARMAMENTS & SCALING_CURVE (841 Heavy 2H, 748 Flame Halberd, 524 Misericorde)
+export const AR_COMPOSITION: readonly ArCompositionEntry[] = [
+  { label: "Halberd 2H (Full)", baseAr: 340, scalingAr: 501, buffAr: 319 },
+  { label: "Halberd 2H (Oath)", baseAr: 340, scalingAr: 501, buffAr: 126 },
+  { label: "Flame Halberd (Buff)", baseAr: 255, scalingAr: 493, buffAr: 200 },
+  { label: "Halberd 2H (Base)", baseAr: 340, scalingAr: 501, buffAr: 0 },
+  { label: "Flame Misericorde", baseAr: 194, scalingAr: 330, buffAr: 142 },
+];
+
+// Page 3 Chart 2: Diverging Great Foe matchup modifiers (Build Edge (+) vs. Boss Armor & Elem. Resist (-))
+export const BOSS_MATCHUPS: readonly BossMatchupEntry[] = [
+  {
+    label: "Malakor (Basilica)",
+    foe: "Malakor, Sundered Bell",
+    offenseEdgePct: 42,
+    armorMitPct: -8,
+    elemResistPct: -6,
+    weakTo: "Fire / Strike",
+    keyResist: "Holy (40%)",
+    swapNote: "Keep Cinder Within; guard-counter bell slams",
+  },
+  {
+    label: "Isolde (Ossuary)",
+    foe: "Lady Isolde, Ash-Weeping",
+    offenseEdgePct: 36,
+    armorMitPct: -10,
+    elemResistPct: -7,
+    weakTo: "Flame Art",
+    keyResist: "Magic (35%)",
+    swapNote: "Solar Crest + Flame-Shroud burst on stagger",
+  },
+  {
+    label: "Veylan (Observatory)",
+    foe: "Veylan, Eclipse Blade",
+    offenseEdgePct: 34,
+    armorMitPct: -13,
+    elemResistPct: -10,
+    weakTo: "Poise / Pierce",
+    keyResist: "Lightning (45%)",
+    swapNote: "2H running R1 poise break -> Misericorde crit",
+  },
+  {
+    label: "Sol-Ignis (Phase I)",
+    foe: "Sol-Ignis — Phase I",
+    offenseEdgePct: 32,
+    armorMitPct: -18,
+    elemResistPct: -18,
+    weakTo: "Pure Physical",
+    keyResist: "Fire / Holy (60%)",
+    swapNote: "Stay Heavy 2H (pure Phys); hold Physick for Ph. II",
+  },
+  {
+    label: "Sol-Ignis (Phase II)",
+    foe: "Sol-Ignis — Phase II",
+    offenseEdgePct: 20,
+    armorMitPct: -20,
+    elemResistPct: -24,
+    weakTo: "Stance Breaks",
+    keyResist: "Solar / Fire (80%)",
+    swapNote: "Swap Cinder Within -> Ash-Veil (+60% Holy/Fire neg.)",
   },
 ];

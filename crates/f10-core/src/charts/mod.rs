@@ -12,6 +12,7 @@ pub mod marks;
 pub mod multi_scenario_lines;
 pub mod scales;
 pub mod scene;
+pub mod stacked_horizontal_bars;
 pub mod stacked_timeline_bars;
 pub mod theme;
 pub mod timeline_bars;
@@ -25,7 +26,7 @@ use crate::text::FontMeasurer;
 
 pub use crate::spec::{
     BarColorMode, BridgeStepKind, BubbleSizeLegendLoc, EndLabelMode, MarkLabelPlacement,
-    SeriesMarker, XyAxis,
+    SegmentLabelMode, SeriesMarker, XyAxis,
 };
 pub use bars::{BarSeriesInput, VALUE_LABEL_HEADROOM_FRACTION};
 pub use cartesian::{
@@ -63,9 +64,14 @@ pub use scales::{
     compute_nice_linear_domain, format_ticks,
 };
 pub use scene::{
-    ChartClipState, ChartCompactMode, ChartDiagnostic, ChartError, ChartMarkerShape, ChartOutput,
-    ChartPrimitive, ChartScene, ChartStroke, ChartText, ChartTextAnchor, ChartTextBaseline,
+    ChartAxisBounds, ChartClipState, ChartCompactMode, ChartDiagnostic, ChartError,
+    ChartMarkerShape, ChartOutput, ChartPrimitive, ChartResolvedDomains, ChartScene,
+    ChartSegmentLabelStats, ChartStroke, ChartText, ChartTextAnchor, ChartTextBaseline,
     ChartViewport, PathCommand, marker_primitive, resolve_baseline_y,
+};
+pub use stacked_horizontal_bars::{
+    STACKED_HORIZONTAL_BARS_BAND_PADDING, StackedHorizontalBarsInput,
+    render_stacked_horizontal_bars,
 };
 pub use stacked_timeline_bars::{
     STACKED_TIMELINE_BARS_BAND_PADDING, StackedTimelineBarsInput, render_stacked_timeline_bars,
@@ -94,6 +100,7 @@ pub enum ChartRenderSpec {
     VarianceBridge(VarianceBridgeInput),
     HorizontalBars(HorizontalBarsInput),
     GroupedHorizontalBars(GroupedHorizontalBarsInput),
+    StackedHorizontalBars(StackedHorizontalBarsInput),
     FootballField(FootballFieldInput),
     Scatter(ScatterInput),
     Bubble(BubbleInput),
@@ -110,6 +117,7 @@ impl ChartRenderSpec {
             Self::VarianceBridge(_) => "varianceBridge",
             Self::HorizontalBars(_) => "horizontalBars",
             Self::GroupedHorizontalBars(_) => "groupedHorizontalBars",
+            Self::StackedHorizontalBars(_) => "stackedHorizontalBars",
             Self::FootballField(_) => "footballField",
             Self::Scatter(_) => "scatter",
             Self::Bubble(_) => "bubble",
@@ -141,6 +149,9 @@ pub fn render_chart(
         }
         ChartRenderSpec::GroupedHorizontalBars(input) => {
             render_grouped_horizontal_bars(input, viewport, theme, fonts)
+        }
+        ChartRenderSpec::StackedHorizontalBars(input) => {
+            render_stacked_horizontal_bars(input, viewport, theme, fonts)
         }
         ChartRenderSpec::FootballField(input) => {
             render_football_field(input, viewport, theme, fonts)

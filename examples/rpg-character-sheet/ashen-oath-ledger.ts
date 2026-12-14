@@ -1,6 +1,7 @@
 import {
   assetFile,
   autoTrack,
+  barSeries,
   box,
   builtDocument,
   callout,
@@ -32,6 +33,7 @@ import {
   span,
   spring,
   stack,
+  stackedHorizontalBars,
   strong,
   table,
   tableCell,
@@ -40,13 +42,16 @@ import {
   tableRow,
   text,
   totalPages,
+  valueBand,
 } from "f10-engine";
 import type { BuiltDocument, NodeSpec } from "f10-engine";
 
 import {
+  AR_COMPOSITION,
   ARMAMENTS,
   ARMOR_PIECES,
   ATTRIBUTES,
+  BOSS_MATCHUPS,
   CHARACTER,
   DEFENSES,
   FOE_CHRONICLE,
@@ -1153,6 +1158,273 @@ function buildPage2Grimoire(): NodeSpec {
       spring(1),
       folioFooter(
         "Ashen Sun-Oath Build Ledger  |  Scoped vellum marginalia + native vector charts",
+        "#arsenal",
+        "Jump to Arsenal & Boss Matchups",
+        "arsenal",
+      ),
+    ]),
+  );
+}
+
+// ── Page 3: Arsenal Damage Composition & Great Foe Matchups ──────────────────
+
+function buildPage3Arsenal(): NodeSpec {
+  const headerBar = stack({ gap: 5, align: "stretch" }, [
+    row({ valign: "center" }, [
+      stack({ gap: 1.5, align: "start" }, [
+        text("eyebrow", "FOLIO III  |  ARSENAL COMPOSITION & BOSS MATCHUP TELEMETRY"),
+        text("pageTwoTitle", `${CHARACTER.name}  -  COMBAT ANALYTICS`),
+      ]),
+      spring(1),
+      row({ gap: 6, valign: "center" }, [
+        box(
+          {
+            fill: "goldWash",
+            stroke: { weight: 0.65, color: "goldDim" },
+            padding: [4, 7.5],
+          },
+          text("footerText", [link("#grimoire", ["<- Grimoire (p. ", pageRef("grimoire"), ")"])]),
+        ),
+        box(
+          {
+            fill: "well",
+            stroke: { weight: 0.65, color: "ruleStrong" },
+            padding: [4, 7.5],
+          },
+          text("footerText", [link("#status", ["Status (p. ", pageRef("status"), ")"])]),
+        ),
+      ]),
+    ]),
+    box(
+      { height: 9, align: "stretch", valign: "center" },
+      image("dividerOrnament", { fit: "contain" }),
+    ),
+  ]);
+
+  // ── Chart 1: Positive Stacked Horizontal AR Breakdown ──────────────────────
+  const arChart = exhibit({
+    fill: "card",
+    stroke: { weight: 0.7, color: "rule" },
+    padding: [8, 9],
+    gap: 4.5,
+    headerGap: 1.5,
+    height: 228,
+    label: "ar-composition-exhibit",
+    title: text("chartTitle", "Attack Rating Composition by Loadout & Buff Tier (AR)"),
+    subtitle: text(
+      "chartSub",
+      "Base weapon AR + STR/FTH stat scaling + fog-gate Aura/Body buffs; inside-segment values auto-fit with contrast gating",
+    ),
+    body: chart(
+      stackedHorizontalBars({
+        categories: AR_COMPOSITION.map((r) => r.label),
+        axisLabel: "Attack Rating (AR)",
+        valueFmt: "{:,.0f}",
+        showTotals: true,
+        segmentLabels: "fit",
+        legendLoc: "top",
+        series: [
+          barSeries(
+            "Base Weapon",
+            AR_COMPOSITION.map((r) => r.baseAr),
+            { color: "goldDim" },
+          ),
+          barSeries(
+            "STR/FTH Scaling",
+            AR_COMPOSITION.map((r) => r.scalingAr),
+            { color: "gold" },
+          ),
+          barSeries(
+            "Oath / Fire Buff",
+            AR_COMPOSITION.map((r) => r.buffAr),
+            { color: "ember" },
+          ),
+        ],
+        marks: [
+          referenceLine(800, {
+            label: "800 AR Endgame Benchmark",
+            labelPlacement: "legend",
+            color: "viridian",
+            lineStyle: "dashed",
+          }),
+          callout({
+            categoryIndex: 0,
+            value: 1160,
+            text: "Peak Burst: 1,160 AR (+38%)",
+            color: "ember",
+          }),
+        ],
+      }),
+      { label: "chart-ar-composition" },
+    ),
+    source: text(
+      "sectionSub",
+      "Unbuffed Heavy 2H Halberd (841 AR) already clears the 800 AR threshold; Oath (+15%) + Cinder Within (+20%) stack multiplicatively (+38%).",
+    ),
+  });
+
+  // ── Chart 2: Diverging Stacked Horizontal Boss Matchups ────────────────────
+  const matchupChart = exhibit({
+    fill: "card",
+    stroke: { weight: 0.7, color: "rule" },
+    padding: [8, 9],
+    gap: 4.5,
+    headerGap: 1.5,
+    height: 230,
+    label: "boss-matchup-exhibit",
+    title: text("chartTitle", "Great Foe Encounter Matchups: Build Edge (+) vs. Boss Resist (-)"),
+    subtitle: text(
+      "chartSub",
+      "Positive offense/affinity edge stacks right of 0%; boss armor & elemental resistances stack left; bold totals print net damage modifier",
+    ),
+    body: chart(
+      stackedHorizontalBars({
+        categories: BOSS_MATCHUPS.map((r) => r.label),
+        axisLabel: "Effective Damage Modifier (%)",
+        valueFmt: "{:+.0f}%",
+        xLim: [-50, 55],
+        showTotals: true,
+        segmentLabels: "fit",
+        legendLoc: "top",
+        series: [
+          barSeries(
+            "Build / Buff Edge (+)",
+            BOSS_MATCHUPS.map((r) => r.offenseEdgePct),
+            { color: "viridian" },
+          ),
+          barSeries(
+            "Boss Armor Mitig. (-)",
+            BOSS_MATCHUPS.map((r) => r.armorMitPct),
+            { color: "cerulean" },
+          ),
+          barSeries(
+            "Elem. / Holy Resist (-)",
+            BOSS_MATCHUPS.map((r) => r.elemResistPct),
+            { color: "crimson" },
+          ),
+        ],
+        marks: [
+          valueBand(-50, 0, {
+            label: "Mitigation Drag",
+            labelPlacement: "legend",
+            color: "crimson",
+            opacity: 0.1,
+            edgeStyle: "dotted",
+          }),
+          callout({
+            categoryIndex: 4,
+            value: -44,
+            text: "Ph. II: Swap Ash-Veil",
+            color: "crimson",
+          }),
+        ],
+      }),
+      { label: "chart-boss-matchups" },
+    ),
+    source: text(
+      "sectionSub",
+      "Sol-Ignis Phase II solar resistance (-24%) pushes net damage modifier to -24%, motivating Folio II's Ash-Veil Fortification swap.",
+    ),
+  });
+
+  // ── Tactical Matchup Swap Table ────────────────────────────────────────────
+  const matchupTable = table({
+    tableStyle: "obsidian",
+    label: "matchup-swap-table",
+    columns: [
+      tableColumn(fr(1.25)),
+      tableColumn(pt(72), { textStyle: "tableMonoBold" }),
+      tableColumn(pt(78), { textStyle: "tableMuted" }),
+      tableColumn(pt(42), { align: "end", textStyle: "tableMonoBold" }),
+      tableColumn(fr(1.75), { textStyle: "tableMuted" }),
+    ],
+    headers: [
+      tableHeaderRow([
+        "GREAT FOE",
+        "VULNERABLE",
+        "KEY RESIST",
+        tableCell("NET", { align: "end" }),
+        "TACTICAL LOADOUT & SWAP PLAN",
+      ]),
+    ],
+    rows: BOSS_MATCHUPS.map((m) => {
+      const net = m.offenseEdgePct + m.armorMitPct + m.elemResistPct;
+      return tableRow([
+        strong(m.foe),
+        tableCell(m.weakTo, { color: "gold" }),
+        m.keyResist,
+        tableCell(`${net >= 0 ? "+" : ""}${net}%`, {
+          align: "end",
+          color: net >= 0 ? "felled" : "crimson",
+        }),
+        m.swapNote,
+      ]);
+    }),
+  });
+
+  const matchupTableCard = darkCard(
+    [
+      sectionHeader(
+        "iconSword",
+        "GREAT FOE TACTICAL SWAP MATRIX",
+        "RECONCILED TO FOLIO II EXPEDITION CHRONICLE",
+      ),
+      matchupTable,
+    ],
+    { padding: [8, 9], gap: 5.5, label: "matchup-swap-card" },
+  );
+
+  // ── Equip Load Budget Summary Strip (derived from data.ts) ─────────────────
+  const armamentWt = ARMAMENTS.reduce((acc, a) => acc + a.weight, 0);
+  const armorWt = ARMOR_PIECES.reduce((acc, a) => acc + a.weight, 0);
+  const talismanWt = TALISMANS.reduce((acc, t) => acc + t.weight, 0);
+  const totalWt = armamentWt + armorWt + talismanWt;
+  const medRollCapWt = CHARACTER.combat.maxEquipLoad * 0.7;
+  const medMarginWt = medRollCapWt - totalWt;
+
+  const weightCard = darkCard(
+    [
+      sectionHeader(
+        "iconShield",
+        "EQUIP LOAD & ROLL BUDGET RECONCILIATION",
+        `${totalWt.toFixed(1)} / ${CHARACTER.combat.maxEquipLoad.toFixed(1)} WT (${CHARACTER.combat.equipPct} MED. LOAD)`,
+      ),
+      grid({ cols: 4, colGap: 7, align: "stretch", valign: "stretch" }, [
+        metricTile(
+          "ARMAMENTS (4 SLOTS)",
+          `${armamentWt.toFixed(1)} wt`,
+          `${((armamentWt / totalWt) * 100).toFixed(1)}% of equipped mass`,
+        ),
+        metricTile(
+          "ARMOR PLATE (58 POISE)",
+          `${armorWt.toFixed(1)} wt`,
+          `${((armorWt / totalWt) * 100).toFixed(1)}% of equipped mass`,
+        ),
+        metricTile(
+          "TALISMANS (4 CHARMS)",
+          `${talismanWt.toFixed(1)} wt`,
+          `${((talismanWt / totalWt) * 100).toFixed(1)}% of equipped mass`,
+        ),
+        metricTile(
+          "MED. ROLL HEADROOM",
+          `+${medMarginWt.toFixed(1)} wt`,
+          `Below ${medRollCapWt.toFixed(1)} wt (70% cap)`,
+        ),
+      ]),
+    ],
+    { padding: [7, 9], gap: 5, label: "equip-budget-card" },
+  );
+
+  return pageFrame(
+    stack({ gap: 8.5, align: "stretch" }, [
+      headerBar,
+      arChart,
+      matchupChart,
+      matchupTableCard,
+      weightCard,
+      spring(1),
+      folioFooter(
+        "Ashen Sun-Oath Build Ledger  |  Stacked horizontal AR & diverging boss matchup telemetry",
         "#status",
         "Return to Character Status",
         "status",
@@ -1193,6 +1465,14 @@ const doc: BuiltDocument = builtDocument({
           bookmark: "II. Scaling Curves, Grimoire & Chronicle",
         },
         buildPage2Grimoire(),
+      ),
+      page(
+        {
+          id: "arsenal",
+          fill: "canvas",
+          bookmark: "III. Arsenal Composition & Boss Matchups",
+        },
+        buildPage3Arsenal(),
       ),
     ],
   }),

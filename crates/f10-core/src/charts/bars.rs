@@ -1,21 +1,23 @@
 //! Shared internal helpers for bar-family chart presets (`timelineBars`, `stackedTimelineBars`,
-//! `groupedBars`, `varianceBridge`, `horizontalBars`, `groupedHorizontalBars`, and `footballField`).
+//! `groupedBars`, `varianceBridge`, `horizontalBars`, `groupedHorizontalBars`,
+//! `stackedHorizontalBars`, and `footballField`).
 
 use crate::charts::cartesian::{
-    CartesianFrameSpec, CartesianPlotContext, LegendEntry, LegendSwatch,
+    CartesianFrameSpec, CartesianPlotContext, ChartOrientation, LegendEntry, LegendSwatch,
 };
 use crate::charts::marks::{
-    Aabb, ChartMark, GrowthArrowPadOptions, GrowthArrowPrimaryLabels, SeriesObstacles,
-    apply_growth_arrow_frame_pads,
+    Aabb, BarObstacleSpan, ChartMark, GrowthArrowPadOptions, GrowthArrowPrimaryLabels,
+    PrimaryBarLabelHost, SeriesObstacles, apply_growth_arrow_frame_pads,
 };
 use crate::charts::scales::{LinearScale, normalize_f64_zero, validate_series_name};
 use crate::charts::scene::{
-    ChartError, ChartPrimitive, ChartText, ChartTextAnchor, ChartTextBaseline, TextBoxMetrics,
-    chart_text_aabb, pt_from_f64, pt_non_neg_from_f64,
+    ChartAxisBounds, ChartError, ChartPrimitive, ChartText, ChartTextAnchor, ChartTextBaseline,
+    TextBoxMetrics, chart_text_aabb, pt_from_f64, pt_non_neg_from_f64,
 };
-use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
+use crate::charts::theme::{ChartTheme, ResolvedChartViewport, choose_contrasting_color};
+use crate::format::{ValueFormatSpec, format_number};
 use crate::geometry::{Point, Pt, Rect};
-use crate::spec::Rgba;
+use crate::spec::{Rgba, SegmentLabelMode};
 use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
 
 /// Fractional auto-domain headroom added above/below bars when labels are enabled and `y_lim == None`.
@@ -23,6 +25,9 @@ pub const VALUE_LABEL_HEADROOM_FRACTION: f64 = 0.12;
 
 pub(crate) const VALUE_LABEL_WEIGHT: u16 = 500;
 pub(crate) const TOTAL_LABEL_WEIGHT: u16 = 600;
+pub(crate) const STACKED_SEPARATOR_WIDTH_PT: f64 = 0.5;
+pub(crate) const INSIDE_BAR_INSET_REGULAR_PT: f64 = 1.5;
+pub(crate) const INSIDE_BAR_INSET_COMPACT_PT: f64 = 1.0;
 const BAR_LABEL_GAP_REGULAR_PT: f64 = 3.5;
 const BAR_LABEL_GAP_COMPACT_PT: f64 = 2.5;
 
@@ -32,6 +37,12 @@ pub(crate) const fn bar_label_gap_pt(resolved_vp: ResolvedChartViewport) -> f64 
     } else {
         BAR_LABEL_GAP_REGULAR_PT
     }
+}
+
+/// Returns `true` iff `(min, max)` defines a valid finite, strictly increasing, non-overflowing
+/// explicit axis limit span.
+pub(crate) fn is_valid_explicit_lim((min, max): (f64, f64)) -> bool {
+    ChartAxisBounds::new(min, max).is_ok()
 }
 
 /// Whether auto-domain headroom should be reserved for bar value/total labels.
@@ -505,7 +516,7 @@ where
     I: IntoIterator<Item = Result<PremeasureLabelEntry, ChartError>>,
 {
     if let Some((y_min, y_max)) = args.y_lim {
-        if !y_min.is_finite() || !y_max.is_finite() || y_min >= y_max {
+        if !is_valid_explicit_lim((y_min, y_max)) {
             return Ok(VerticalLabelPads::unreserved());
         }
         let baseline_val = 0.0_f64.clamp(y_min, y_max);
@@ -807,7 +818,7 @@ impl Default for HorizontalLabelPads {
 /// auto-domain (`x_lim == None`, `baseline_val = 0.0`) and valid explicit `x_lim`
 /// (`baseline_val = 0.0.clamp(x_min, x_max)`), preserving every `MissingGlyph` in caller order.
 ///
-/// Returns default zero pads when `x_lim` is invalid (`!min.is_finite() || !max.is_finite() || min >= max`)
+/// Returns default zero pads when `x_lim` fails `is_valid_explicit_lim`
 /// so `solve_value_domain` returns the canonical `explicit_lim` `ChartError`.
 pub(crate) fn premeasure_horizontal_bar_labels<F, I>(
     x_lim: Option<(f64, f64)>,
@@ -823,7 +834,7 @@ where
 {
     let baseline_val = match x_lim {
         Some((raw_min, raw_max)) => {
-            if !raw_min.is_finite() || !raw_max.is_finite() || raw_min >= raw_max {
+            if !is_valid_explicit_lim((raw_min, raw_max)) {
                 return Ok(HorizontalLabelPads::default());
             }
             let x_min = normalize_f64_zero(raw_min);
@@ -1035,4 +1046,545 @@ pub(crate) fn emit_horizontal_bar_label(
             color: ctx.theme.label_color,
         }));
     Ok(())
+}
+
+/// Sign direction of a cumulative stacked-bar sum overflow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StackSign {
+    Positive,
+    Negative,
+}
+
+impl StackSign {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Positive => "positive",
+            Self::Negative => "negative",
+        }
+    }
+}
+
+/// Exact `(series_idx, category_idx)` attribution for `f64` cumulative stack overflow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StackOverflowError {
+    pub series_idx: usize,
+    pub category_idx: usize,
+    pub sign: StackSign,
+}
+
+/// Per-category diverging positive, negative, and net cumulative sums shared by Pass 1 and Pass 3
+/// across vertical `stackedTimelineBars` and horizontal `stackedHorizontalBars`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct StackedSums {
+    pub pos_sums: Vec<f64>,
+    pub neg_sums: Vec<f64>,
+    pub net_totals: Vec<f64>,
+}
+
+impl StackedSums {
+    /// Returns `[pos_sums..., neg_sums...]` for zero-anchored domain and headroom solving.
+    pub(crate) fn domain_values(&self) -> Vec<f64> {
+        let mut out = Vec::with_capacity(self.pos_sums.len() + self.neg_sums.len());
+        out.extend_from_slice(&self.pos_sums);
+        out.extend_from_slice(&self.neg_sums);
+        out
+    }
+}
+
+/// Accumulates finite category stacks in declaration order, checking running `pos_sums` and
+/// `neg_sums` for IEEE-754 `f64` overflow.
+///
+/// Callers must guarantee every series slice has length `category_count` and finite entries.
+/// Because `pos_sums[i] >= 0.0` and `neg_sums[i] <= 0.0` are both finite, `pos_sums[i] +
+/// neg_sums[i]` is guaranteed finite in IEEE-754 arithmetic; `-0.0` is normalized to `+0.0`.
+pub(crate) fn accumulate_stacked_bars<'a, I>(
+    category_count: usize,
+    series_values: I,
+) -> Result<StackedSums, StackOverflowError>
+where
+    I: IntoIterator<Item = &'a [f64]>,
+{
+    let mut pos_sums = vec![0.0_f64; category_count];
+    let mut neg_sums = vec![0.0_f64; category_count];
+
+    for (series_idx, values) in series_values.into_iter().enumerate() {
+        for (category_idx, &raw_val) in values.iter().enumerate() {
+            if raw_val > 0.0 {
+                if let Some(slot) = pos_sums.get_mut(category_idx) {
+                    let next = *slot + raw_val;
+                    if !next.is_finite() {
+                        return Err(StackOverflowError {
+                            series_idx,
+                            category_idx,
+                            sign: StackSign::Positive,
+                        });
+                    }
+                    *slot = next;
+                }
+            } else if raw_val < 0.0
+                && let Some(slot) = neg_sums.get_mut(category_idx)
+            {
+                let next = *slot + raw_val;
+                if !next.is_finite() {
+                    return Err(StackOverflowError {
+                        series_idx,
+                        category_idx,
+                        sign: StackSign::Negative,
+                    });
+                }
+                *slot = next;
+            }
+        }
+    }
+
+    let mut net_totals = Vec::with_capacity(category_count);
+    for (pos, neg) in pos_sums.iter().copied().zip(neg_sums.iter().copied()) {
+        net_totals.push(normalize_f64_zero(pos + neg));
+    }
+
+    Ok(StackedSums {
+        pos_sums,
+        neg_sums,
+        net_totals,
+    })
+}
+
+/// Cached `(category_idx, series_idx)`-indexed inside-segment label measurements retained to avoid
+/// duplicate shaping and preserve deterministic `MISSING_GLYPH` parity under `CHART_TOO_SMALL`.
+#[derive(Default)]
+pub(crate) struct PremeasuredSegmentLabels {
+    series_count: usize,
+    entries: Vec<Option<PremeasuredLabel>>,
+    pub(crate) missing_glyphs: Vec<MissingGlyph>,
+}
+
+impl PremeasuredSegmentLabels {
+    pub(crate) fn get(&self, category_idx: usize, series_idx: usize) -> Option<&PremeasuredLabel> {
+        if series_idx >= self.series_count {
+            return None;
+        }
+        let idx = category_idx
+            .checked_mul(self.series_count)?
+            .checked_add(series_idx)?;
+        self.entries.get(idx).and_then(Option::as_ref)
+    }
+}
+
+/// Pre-measures all nonzero inside-segment labels in deterministic `(category_idx, series_idx)`
+/// order before frame solving, forwarding all missing glyphs into `PremeasuredSegmentLabels` even
+/// when segments omit labels or the viewport triggers `CHART_TOO_SMALL`.
+///
+/// Returns an empty default table when `explicit_lim` fails `is_valid_explicit_lim` so
+/// `solve_value_domain` surfaces the canonical `explicit_lim` `ChartError` first.
+pub(crate) fn premeasure_segment_labels(
+    category_count: usize,
+    series: &[PreparedBarSeries],
+    value_fmt: Option<&ValueFormatSpec>,
+    explicit_lim: Option<(f64, f64)>,
+    resolved_vp: ResolvedChartViewport,
+    theme: &ChartTheme,
+    fonts: &dyn FontMeasurer,
+) -> Result<PremeasuredSegmentLabels, ChartError> {
+    if let Some(lim) = explicit_lim
+        && !is_valid_explicit_lim(lim)
+    {
+        return Ok(PremeasuredSegmentLabels::default());
+    }
+    let series_count = series.len();
+    let total_slots =
+        category_count
+            .checked_mul(series_count)
+            .ok_or_else(|| ChartError::InvalidInput {
+                field: "series",
+                message: "stacked bar segment count overflows platform bounds".to_owned(),
+            })?;
+    let family_refs: Vec<&str> = theme.font_families.iter().map(String::as_str).collect();
+    let style = TextMeasureStyle {
+        families: &family_refs,
+        size: resolved_vp.typography.value_size,
+        weight: VALUE_LABEL_WEIGHT,
+        italic: false,
+        letter_spacing: Pt::ZERO,
+        tnum: true,
+    };
+    let mut entries = Vec::with_capacity(total_slots);
+    let mut missing_glyphs = Vec::new();
+    for c_idx in 0..category_count {
+        for s in series {
+            let val = s.values.get(c_idx).copied().unwrap_or(0.0);
+            if val == 0.0 {
+                entries.push(None);
+                continue;
+            }
+            let text = format_number(val, value_fmt)?;
+            let measured = fonts.measure_text(&text, &style);
+            missing_glyphs.extend(measured.missing_glyphs.iter().copied());
+            entries.push(Some(PremeasuredLabel {
+                text,
+                metrics: TextBoxMetrics::from_measured(&measured),
+            }));
+        }
+    }
+    Ok(PremeasuredSegmentLabels {
+        series_count,
+        entries,
+        missing_glyphs,
+    })
+}
+
+/// Parameters for attempting a centered inside-segment label on a drawn stacked bar segment.
+pub(crate) struct InsideSegmentLabel<'a> {
+    pub(crate) vis_aabb: Aabb,
+    pub(crate) seg_obs_idx: usize,
+    pub(crate) seg_color: Rgba,
+    pub(crate) text: String,
+    pub(crate) metrics: TextBoxMetrics,
+    pub(crate) occluders: &'a [Aabb],
+}
+
+/// Emits a Medium (`500`) `'tnum' 1` inside-segment label centered in `label.vis_aabb` with WCAG
+/// contrasting text color iff its `f32`-quantized AABB fits strictly inside the orientation's
+/// inside-bar insets and does not overlap any `label.occluders`.
+///
+/// Registers emitted labels in 1:1 lockstep across `label_boxes`, `label_hosts` (`FixedInside`
+/// excluding only `seg_obs_idx..seg_obs_idx + 1`), and `ctx.unclipped_primitives`. Returns
+/// `Ok(true)` iff emitted, or `Ok(false)` when omitted silently.
+pub(crate) fn try_emit_inside_segment_label(
+    ctx: &mut CartesianPlotContext<'_>,
+    label: InsideSegmentLabel<'_>,
+    label_boxes: &mut Vec<Rect>,
+    label_hosts: &mut Vec<PrimaryBarLabelHost>,
+) -> Result<bool, ChartError> {
+    let vis = label.vis_aabb;
+    let cx = 0.5 * (vis.left + vis.right);
+    let cy = 0.5 * (vis.top + vis.bottom);
+    let position = Point {
+        x: pt_from_f64("segment_label.x", cx)?,
+        y: pt_from_f64("segment_label.y", cy)?,
+    };
+    let rect = chart_text_aabb(
+        position,
+        ChartTextAnchor::Middle,
+        ChartTextBaseline::CapCenter,
+        label.metrics,
+    )?;
+    let cand = Aabb::from_rect(rect);
+
+    let (inset_x, inset_y) = match ctx.orientation {
+        ChartOrientation::Horizontal => (bar_label_gap_pt(ctx.resolved_viewport), 0.0),
+        ChartOrientation::Vertical => {
+            let inset = if ctx.resolved_viewport.is_compact {
+                INSIDE_BAR_INSET_COMPACT_PT
+            } else {
+                INSIDE_BAR_INSET_REGULAR_PT
+            };
+            (inset, inset)
+        }
+    };
+    let fits = cand.left >= vis.left + inset_x
+        && cand.right <= vis.right - inset_x
+        && cand.top >= vis.top + inset_y
+        && cand.bottom <= vis.bottom - inset_y;
+    if !fits || label.occluders.iter().any(|&occ| cand.overlaps(occ)) {
+        return Ok(false);
+    }
+
+    let color = choose_contrasting_color(
+        label.seg_color,
+        ctx.theme.marker_halo_color,
+        ctx.theme.label_color,
+        ctx.theme.marker_halo_color,
+    );
+    label_boxes.push(rect);
+    label_hosts.push(PrimaryBarLabelHost::FixedInside {
+        own_rects: BarObstacleSpan::new(label.seg_obs_idx, label.seg_obs_idx + 1),
+    });
+    ctx.unclipped_primitives
+        .push(ChartPrimitive::Text(ChartText {
+            content: label.text,
+            position,
+            anchor: ChartTextAnchor::Middle,
+            baseline: ChartTextBaseline::CapCenter,
+            size: ctx.resolved_viewport.typography.value_size,
+            weight: VALUE_LABEL_WEIGHT,
+            italic: false,
+            tnum: true,
+            color,
+        }));
+    Ok(true)
+}
+
+/// Returns the canonical `CHART_LABEL_COLLISION` message prefix for stacked bar presets.
+pub(crate) const fn stacked_collision_prefix(
+    show_totals: bool,
+    segment_labels: SegmentLabelMode,
+) -> &'static str {
+    match (show_totals, segment_labels) {
+        (true, SegmentLabelMode::None) => "chart total labels overlap",
+        (false, SegmentLabelMode::Fit) => "chart value labels overlap",
+        (true, SegmentLabelMode::Fit) | (false, SegmentLabelMode::None) => "chart labels overlap",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::charts::cartesian::{CartesianFrameSpec, render_cartesian_frame_with};
+    use crate::charts::scene::ChartViewport;
+    use crate::charts::tests::{RecordingMeasurer, bundled_latin_fonts, pt, rgb, sample_theme};
+    use crate::spec::ValueDomainMode;
+    use crate::text::TextShaper;
+
+    #[test]
+    fn is_valid_explicit_lim_and_stacked_collision_prefix_cover_all_cases() {
+        assert!(is_valid_explicit_lim((0.0, 100.0)));
+        assert!(is_valid_explicit_lim((-50.0, 50.0)));
+        assert!(!is_valid_explicit_lim((10.0, 10.0)));
+        assert!(!is_valid_explicit_lim((20.0, 10.0)));
+        assert!(!is_valid_explicit_lim((f64::NAN, 10.0)));
+        assert!(!is_valid_explicit_lim((0.0, f64::INFINITY)));
+        assert!(!is_valid_explicit_lim((-1.0e308, 1.0e308)));
+
+        assert_eq!(
+            stacked_collision_prefix(true, SegmentLabelMode::None),
+            "chart total labels overlap"
+        );
+        assert_eq!(
+            stacked_collision_prefix(false, SegmentLabelMode::Fit),
+            "chart value labels overlap"
+        );
+        assert_eq!(
+            stacked_collision_prefix(true, SegmentLabelMode::Fit),
+            "chart labels overlap"
+        );
+        assert_eq!(
+            stacked_collision_prefix(false, SegmentLabelMode::None),
+            "chart labels overlap"
+        );
+    }
+
+    #[test]
+    fn accumulate_stacked_bars_computes_diverging_sums_and_overflow_attribution() {
+        let s0 = [10.0, -5.0, -0.0];
+        let s1 = [-10.0, -15.0, 0.0];
+        let s2 = [25.0, 8.0, 0.0];
+        let sums = accumulate_stacked_bars(3, [&s0[..], &s1[..], &s2[..]]).unwrap();
+        assert_eq!(sums.pos_sums, vec![35.0, 8.0, 0.0]);
+        assert_eq!(sums.neg_sums, vec![-10.0, -20.0, 0.0]);
+        assert_eq!(sums.net_totals, vec![25.0, -12.0, 0.0]);
+        assert!(sums.net_totals[2].is_sign_positive());
+        assert_eq!(
+            sums.domain_values(),
+            vec![35.0, 8.0, 0.0, -10.0, -20.0, 0.0]
+        );
+
+        let pos_a = [1.0, 1.0e308];
+        let pos_b = [1.0, 1.0e308];
+        assert_eq!(
+            accumulate_stacked_bars(2, [&pos_a[..], &pos_b[..]]),
+            Err(StackOverflowError {
+                series_idx: 1,
+                category_idx: 1,
+                sign: StackSign::Positive,
+            })
+        );
+
+        let neg_a = [-1.0e308, 0.0];
+        let neg_b = [-1.0e308, 0.0];
+        assert_eq!(
+            accumulate_stacked_bars(2, [&neg_a[..], &neg_b[..]]),
+            Err(StackOverflowError {
+                series_idx: 1,
+                category_idx: 0,
+                sign: StackSign::Negative,
+            })
+        );
+    }
+
+    #[test]
+    fn premeasure_segment_labels_preserves_order_skips_zeros_and_defers_invalid_limits() {
+        let fonts = bundled_latin_fonts();
+        let shaper = TextShaper::new(&fonts);
+        let theme = sample_theme();
+        let vp = ChartViewport::new(pt(400.0), pt(220.0)).unwrap();
+        let resolved_vp = theme.resolve_viewport(vp).unwrap();
+        let prepared = vec![
+            PreparedBarSeries {
+                name: "A".to_owned(),
+                values: vec![10.0, 0.0],
+                color: rgb(30, 58, 138),
+            },
+            PreparedBarSeries {
+                name: "B".to_owned(),
+                values: vec![20.0, -5.0],
+                color: rgb(250, 204, 21),
+            },
+        ];
+
+        // Invalid explicit_lim returns empty without measuring or formatting.
+        let measurer_bad = RecordingMeasurer::new(&shaper);
+        let bad = premeasure_segment_labels(
+            2,
+            &prepared,
+            None,
+            Some((100.0, 50.0)),
+            resolved_vp,
+            &theme,
+            &measurer_bad,
+        )
+        .unwrap();
+        assert!(bad.get(0, 0).is_none());
+        assert!(measurer_bad.queries.borrow().is_empty());
+
+        // Valid limits measure in deterministic `(category_idx, series_idx)` order, skipping 0.0.
+        let measurer = RecordingMeasurer::new(&shaper);
+        let table = premeasure_segment_labels(
+            2,
+            &prepared,
+            None,
+            Some((-10.0, 50.0)),
+            resolved_vp,
+            &theme,
+            &measurer,
+        )
+        .unwrap();
+        let recorded: Vec<(String, bool)> = measurer.queries.borrow().clone();
+        assert_eq!(
+            recorded,
+            vec![
+                ("10".to_owned(), true),
+                ("20".to_owned(), true),
+                ("-5".to_owned(), true),
+            ]
+        );
+        assert_eq!(table.get(0, 0).unwrap().text, "10");
+        assert_eq!(table.get(0, 1).unwrap().text, "20");
+        assert!(table.get(1, 0).is_none());
+        assert_eq!(table.get(1, 1).unwrap().text, "-5");
+        assert!(table.get(0, 2).is_none());
+    }
+
+    #[test]
+    fn try_emit_inside_segment_label_checks_orientation_insets_contrast_and_occluders() {
+        let fonts = bundled_latin_fonts();
+        let shaper = TextShaper::new(&fonts);
+        let theme = sample_theme();
+        let vp = ChartViewport::new(pt(400.0), pt(220.0)).unwrap();
+        let metrics = TextBoxMetrics {
+            width: pt(20.0),
+            ascent: pt(7.0),
+            descent: pt(2.0),
+            cap_height: pt(6.0),
+        };
+
+        for orientation in [ChartOrientation::Horizontal, ChartOrientation::Vertical] {
+            let frame_spec = CartesianFrameSpec {
+                orientation,
+                categories: vec!["A".to_owned(), "B".to_owned()],
+                domain_values: vec![0.0, 100.0],
+                extra_domain_values: Vec::new(),
+                domain_mode: ValueDomainMode::ZeroAnchored,
+                explicit_lim: Some((0.0, 100.0)),
+                band_padding: 0.34,
+                axis_label: None,
+                value_fmt: None,
+                secondary_axis: None,
+                forecast_start: None,
+                forecast_tick_color: None,
+                legend_entries: Vec::new(),
+                legend_loc: None,
+                legend_ncol: None,
+                top_pad: Pt::ZERO,
+                bottom_pad: Pt::ZERO,
+                right_pad: Pt::ZERO,
+                left_pad: Pt::ZERO,
+            };
+            render_cartesian_frame_with(&frame_spec, vp, &theme, &shaper, |ctx| {
+                let mut label_boxes = Vec::new();
+                let mut label_hosts = Vec::new();
+                // Box width = 24pt (margin_x = 2.0pt: fits vertical 1.5pt inset, fails horizontal 3.5pt inset).
+                let vis = Aabb::from_ltrb(100.0, 60.0, 124.0, 74.0);
+                let emitted = try_emit_inside_segment_label(
+                    ctx,
+                    InsideSegmentLabel {
+                        vis_aabb: vis,
+                        seg_obs_idx: 3,
+                        seg_color: rgb(30, 58, 138),
+                        text: "42%".to_owned(),
+                        metrics,
+                        occluders: &[],
+                    },
+                    &mut label_boxes,
+                    &mut label_hosts,
+                )?;
+                match orientation {
+                    ChartOrientation::Horizontal => {
+                        assert!(!emitted, "2pt X margin must fail horizontal 3.5pt inset");
+                        assert!(label_boxes.is_empty());
+                        assert!(label_hosts.is_empty());
+                    }
+                    ChartOrientation::Vertical => {
+                        assert!(
+                            emitted,
+                            "2pt X margin and 2.5pt Y margin must fit vertical 1.5pt inset"
+                        );
+                        assert_eq!(label_boxes.len(), 1);
+                        assert_eq!(label_hosts.len(), 1);
+                        assert!(matches!(
+                            label_hosts[0],
+                            PrimaryBarLabelHost::FixedInside {
+                                own_rects: BarObstacleSpan { start: 3, end: 4 }
+                            }
+                        ));
+                        let Some(ChartPrimitive::Text(txt)) = ctx.unclipped_primitives.last()
+                        else {
+                            panic!("expected emitted Text primitive");
+                        };
+                        assert_eq!(txt.color, theme.marker_halo_color);
+                        assert_eq!(txt.weight, VALUE_LABEL_WEIGHT);
+                        assert!(txt.tnum);
+                    }
+                }
+
+                // Wide light segment fits both orientations, chooses dark ink, and omits when occluded.
+                let wide = Aabb::from_ltrb(100.0, 80.0, 160.0, 100.0);
+                let occ = [Aabb::from_ltrb(128.0, 88.0, 132.0, 92.0)];
+                let blocked = try_emit_inside_segment_label(
+                    ctx,
+                    InsideSegmentLabel {
+                        vis_aabb: wide,
+                        seg_obs_idx: 4,
+                        seg_color: rgb(250, 204, 21),
+                        text: "60%".to_owned(),
+                        metrics,
+                        occluders: &occ,
+                    },
+                    &mut label_boxes,
+                    &mut label_hosts,
+                )?;
+                assert!(!blocked, "occluded inside label must omit silently");
+
+                let unblocked = try_emit_inside_segment_label(
+                    ctx,
+                    InsideSegmentLabel {
+                        vis_aabb: wide,
+                        seg_obs_idx: 4,
+                        seg_color: rgb(250, 204, 21),
+                        text: "60%".to_owned(),
+                        metrics,
+                        occluders: &[],
+                    },
+                    &mut label_boxes,
+                    &mut label_hosts,
+                )?;
+                assert!(unblocked);
+                let Some(ChartPrimitive::Text(light_txt)) = ctx.unclipped_primitives.last() else {
+                    panic!("expected emitted Text primitive");
+                };
+                assert_eq!(light_txt.color, theme.label_color);
+                Ok(())
+            })
+            .unwrap();
+        }
+    }
 }

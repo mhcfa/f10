@@ -288,7 +288,7 @@ mod tests {
             use super::BarLabelCollisionContext;
             use crate::charts::bars::VerticalLabelPlacement;
             use crate::charts::marks::bar_label::{
-                BarLabelHost, BarLabelPlacement, BarObstacleSpan, PrimaryBarLabelHost,
+                BarHostRect, BarLabelHost, BarLabelPlacement, BarObstacleSpan, PrimaryBarLabelHost,
             };
             use crate::charts::marks::geom::Aabb;
             use crate::charts::scene::TextBoxMetrics;
@@ -306,7 +306,7 @@ mod tests {
                 own_rects: BarObstacleSpan::new(0, 1),
             }];
             let reloc_hosts = [PrimaryBarLabelHost::Relocatable(BarLabelHost {
-                bar_rect: Some(bar0),
+                bar_rect: BarHostRect::Available(bar0),
                 own_rects: BarObstacleSpan::new(0, 1),
                 bar_color: theme.actual_color,
                 placement: BarLabelPlacement::Vertical {

@@ -1,6 +1,6 @@
 //! `f64` Cartesian linear/band scales, nice-domain snapping, and step-aware tick formatting.
 
-use crate::charts::scene::{ChartError, pt_from_f64, pt_non_neg_from_f64};
+use crate::charts::scene::{ChartAxisBounds, ChartError, pt_from_f64, pt_non_neg_from_f64};
 use crate::format::{MAX_FORMAT_DECIMALS, ValueFormatSpec, format_fixed_grouped};
 use crate::geometry::Pt;
 
@@ -18,6 +18,13 @@ pub struct NiceLinearDomain {
     pub step: f64,
     pub auto_decimals: u8,
     pub ticks: Vec<f64>,
+}
+
+impl NiceLinearDomain {
+    /// Converts this resolved domain's `[min, max]` interval into validated `ChartAxisBounds`.
+    pub(crate) fn bounds(&self) -> Result<ChartAxisBounds, ChartError> {
+        ChartAxisBounds::new(self.min, self.max)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -184,37 +191,19 @@ pub fn format_ticks(
 /// Linear mapping from an `f64` data domain `(min, max)` to a `Pt` visual range `(r0, r1)`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LinearScale {
-    domain: (f64, f64),
+    bounds: ChartAxisBounds,
     range: (Pt, Pt),
 }
 
 impl LinearScale {
     /// Constructs a `LinearScale`, rejecting non-finite or non-increasing domains.
     pub fn new(domain: (f64, f64), range: (Pt, Pt)) -> Result<Self, ChartError> {
-        validate_finite_f64("domain.0", domain.0)?;
-        validate_finite_f64("domain.1", domain.1)?;
-        let d0 = normalize_f64_zero(domain.0);
-        let d1 = normalize_f64_zero(domain.1);
-        if d0 >= d1 {
-            return Err(ChartError::InvalidInput {
-                field: "domain",
-                message: format!("domain min ({d0}) must be strictly less than max ({d1})"),
-            });
-        }
-        if !(d1 - d0).is_finite() {
-            return Err(ChartError::InvalidInput {
-                field: "domain",
-                message: "domain span overflows finite f64 range".to_owned(),
-            });
-        }
-        Ok(Self {
-            domain: (d0, d1),
-            range,
-        })
+        let bounds = ChartAxisBounds::new(domain.0, domain.1)?;
+        Ok(Self { bounds, range })
     }
 
     pub const fn domain(&self) -> (f64, f64) {
-        self.domain
+        (self.bounds.min(), self.bounds.max())
     }
 
     pub const fn range(&self) -> (Pt, Pt) {
@@ -224,8 +213,10 @@ impl LinearScale {
     /// Maps a finite data value into range coordinates in `f64` precision, normalizing `-0.0`.
     pub fn map(&self, value: f64) -> Result<Pt, ChartError> {
         validate_finite_f64("value", value)?;
-        let span = self.domain.1 - self.domain.0;
-        let t = (value - self.domain.0) / span;
+        let d_min = self.bounds.min();
+        let d_max = self.bounds.max();
+        let span = d_max - d_min;
+        let t = (value - d_min) / span;
         let r0 = f64::from(self.range.0.get());
         let r1 = f64::from(self.range.1.get());
         let mapped = r0 + t * (r1 - r0);

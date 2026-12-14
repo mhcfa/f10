@@ -13,7 +13,6 @@ const EXPECTED_SKILL_DIRS: readonly string[] = ["f10-reporting", "f10-reporting/
 const EXPECTED_SKILL_FILES: readonly string[] = [
   "f10-reporting/SKILL.md",
   "f10-reporting/references/diagnostics-and-cli.md",
-  "f10-reporting/references/preset-consulting.md",
   "f10-reporting/references/primitives-and-layout.md",
   "f10-reporting/references/tables-and-charts.md",
   "f10-reporting/references/themes-assets-and-runtime.md",
@@ -116,6 +115,48 @@ describe("packaged agent skills (S25)", () => {
       expect(typeof copySkills === "string" && copySkills.trim().length > 0).toBe(true);
       expect(scripts["build:ts"]).toMatch(/\bcopy:skills\b/);
       expect(scripts.test).toMatch(/\bcopy:skills\b/);
+    }
+  });
+
+  it("exposes strictly '.' and './node' package exports with no presets/ or dist/presets/", () => {
+    const pkg: unknown = JSON.parse(readFileSync(resolve(REPO_ROOT, "package.json"), "utf8"));
+    expect(isRecord(pkg)).toBe(true);
+    if (!isRecord(pkg)) {
+      return;
+    }
+
+    const exportsField = pkg.exports;
+    expect(isRecord(exportsField)).toBe(true);
+    if (isRecord(exportsField)) {
+      expect(Object.keys(exportsField)).toStrictEqual([".", "./node"]);
+    }
+
+    expect(existsSync(resolve(REPO_ROOT, "presets"))).toBe(false);
+    expect(existsSync(resolve(REPO_ROOT, "dist/presets"))).toBe(false);
+  });
+
+  it("contains zero stale consulting preset references across source and packaged skills", () => {
+    expect(
+      existsSync(resolve(SRC_SKILLS_DIR, "f10-reporting/references/preset-consulting.md")),
+    ).toBe(false);
+    expect(
+      existsSync(resolve(DIST_SKILLS_DIR, "f10-reporting/references/preset-consulting.md")),
+    ).toBe(false);
+
+    for (const relPath of EXPECTED_SKILL_FILES) {
+      const content = readFileSync(resolve(SRC_SKILLS_DIR, relPath), "utf8");
+      expect(content, `${relPath} should not mention f10-engine/presets/consulting`).not.toContain(
+        "f10-engine/presets/consulting",
+      );
+      expect(content, `${relPath} should not mention createConsulting`).not.toContain(
+        "createConsulting",
+      );
+      expect(content, `${relPath} should not mention preset-consulting.md`).not.toContain(
+        "preset-consulting.md",
+      );
+      expect(content, `${relPath} should not mention consulting CLI topic`).not.toMatch(
+        /\bconsulting\b/i,
+      );
     }
   });
 });

@@ -45,8 +45,10 @@ import type {
   ScatterPointSpec,
   ScatterSeriesSpec,
   ScatterSpec,
+  SegmentLabelMode,
   SeriesMarker,
   SlotSizeSpec,
+  StackedHorizontalBarsSpec,
   StackedTimelineBarsSpec,
   StackSpec,
   StrokeStyle,
@@ -78,6 +80,7 @@ import {
   normalizeMultiScenarioLinesFields,
   normalizeScatterFields,
   normalizeScatterSeries,
+  normalizeStackedHorizontalBarsFields,
   normalizeStackedTimelineBarsFields,
   normalizeTimelineBarsFields,
   normalizeVarianceBridgeFields,
@@ -198,6 +201,7 @@ export interface StackedTimelineBarsOptions {
   readonly valueFmt?: string;
   readonly yLim?: AxisLimitsInput;
   readonly showTotals?: boolean;
+  readonly segmentLabels?: SegmentLabelMode;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
   readonly marks?: readonly Maybe<ChartMarkSpec>[];
@@ -275,6 +279,19 @@ export interface GroupedHorizontalBarsOptions {
   readonly valueFmt?: string;
   readonly xLim?: AxisLimitsInput;
   readonly showValues?: boolean;
+  readonly legendLoc?: ChartLegendLoc;
+  readonly legendNcol?: number;
+  readonly marks?: readonly Maybe<ChartMarkSpec>[];
+}
+
+export interface StackedHorizontalBarsOptions {
+  readonly categories: readonly string[];
+  readonly series: readonly Maybe<BarSeriesSpec>[];
+  readonly axisLabel?: string;
+  readonly valueFmt?: string;
+  readonly xLim?: AxisLimitsInput;
+  readonly showTotals?: boolean;
+  readonly segmentLabels?: SegmentLabelMode;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
   readonly marks?: readonly Maybe<ChartMarkSpec>[];
@@ -848,6 +865,27 @@ export function groupedHorizontalBars(
     assertChartArrayInput(options.series, "series");
 
     return normalizeGroupedHorizontalBarsFields(
+      {
+        ...options,
+        series: compactMaybe(options.series),
+        marks: compactOptionalMarks(options.marks),
+      },
+      "",
+      seen,
+      normalizeAxisLimitsInput,
+    );
+  });
+}
+
+export function stackedHorizontalBars(
+  options: StackedHorizontalBarsOptions,
+): StackedHorizontalBarsSpec {
+  const seen = new Set<object>();
+  return withObjectCycleGuard(options, "", seen, () => {
+    assertChartArrayInput(options.categories, "categories");
+    assertChartArrayInput(options.series, "series");
+
+    return normalizeStackedHorizontalBarsFields(
       {
         ...options,
         series: compactMaybe(options.series),

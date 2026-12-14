@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,6 +23,7 @@ const DIST_BIN_PATH = resolve(REPO_ROOT, "dist/node/bin.js");
 const EXAMPLE_DIR = resolve(REPO_ROOT, "examples/meridian-grid");
 const EXAMPLE_ZH_DIR = resolve(REPO_ROOT, "examples/meridian-grid-zh");
 const EXAMPLE_ZH_FONTS_DIR = resolve(EXAMPLE_ZH_DIR, "fonts");
+const EXAMPLE_RPG_DIR = resolve(REPO_ROOT, "examples/rpg-character-sheet");
 
 const tempDirs: string[] = [];
 
@@ -111,15 +112,33 @@ function compileStandaloneSvgPdf(svgPath: string, extraFontDir?: string): Uint8A
   return compiled.emitPdf();
 }
 
+function assertSelfContainedRawExampleDir(dir: string): void {
+  const tsFiles = readdirSync(dir)
+    .filter((name) => name.endsWith(".ts"))
+    .toSorted();
+  expect(tsFiles.length, `expected .ts files in ${dir}`).toBeGreaterThan(0);
+  for (const name of tsFiles) {
+    const src = readFileSync(resolve(dir, name), "utf8");
+    expect(src, `${name} must not import f10-engine/presets/`).not.toContain("f10-engine/presets/");
+    expect(src, `${name} must stay self-contained without cross-example imports`).not.toMatch(
+      /from\s+["']\.\.\//,
+    );
+  }
+}
+
 describe("examples/meridian-grid E2E showcase", () => {
-  it("checks and deterministically renders deck-16x9.ts (15 pages incl. Letter A-1)", () => {
+  it("keeps all examples/meridian-grid/*.ts files on raw f10-engine with zero preset or cross-example imports", () => {
+    assertSelfContainedRawExampleDir(EXAMPLE_DIR);
+  });
+
+  it("checks and deterministically renders deck-16x9.ts (16 pages incl. Letter A-1)", () => {
     const input = resolve(EXAMPLE_DIR, "deck-16x9.ts");
     const check = runCli(["check", input, "-f", "json"]);
     expect(check.status, check.stderr).toBe(0);
 
     const parsed = expectRecord(JSON.parse(check.stdout), "deck-16x9 check JSON");
     const summary = expectRecord(parsed.summary, "deck-16x9 summary");
-    expect(summary.pageCount).toBe(15);
+    expect(summary.pageCount).toBe(16);
     expect(summary.errorCount).toBe(0);
     expect(summary.warningCount).toBe(0);
     expect(summary.canEmitPdf).toBe(true);
@@ -132,14 +151,32 @@ describe("examples/meridian-grid E2E showcase", () => {
       "groupedBars",
       "varianceBridge",
       "multiScenarioLines",
+    ]) {
+      expect(layout.stdout).toMatch(
+        new RegExp(`\\| ${preset} \\| plotBox: \\d+(?:\\.\\d+)?x\\d+(?:\\.\\d+)?pt \\| y: \\[`),
+      );
+    }
+    for (const preset of [
       "horizontalBars",
       "groupedHorizontalBars",
-      "scatter",
-      "bubble",
+      "stackedHorizontalBars",
       "footballField",
     ]) {
-      expect(layout.stdout).toContain(`| ${preset} | plotBox:`);
+      expect(layout.stdout).toMatch(
+        new RegExp(`\\| ${preset} \\| plotBox: \\d+(?:\\.\\d+)?x\\d+(?:\\.\\d+)?pt \\| x: \\[`),
+      );
     }
+    for (const preset of ["scatter", "bubble"]) {
+      expect(layout.stdout).toMatch(
+        new RegExp(
+          `\\| ${preset} \\| plotBox: \\d+(?:\\.\\d+)?x\\d+(?:\\.\\d+)?pt \\| x: \\[[^\\]]+\\] \\| y: \\[`,
+        ),
+      );
+    }
+    expect(layout.stdout).toMatch(/\| y: \[[^\]]+\] \| y2: \[[^\]]+\]/);
+    expect(layout.stdout).toMatch(
+      /\| stackedHorizontalBars \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| x: \[[^\]]+\] \| segLabels: \d+\/\d+/,
+    );
 
     const outDir = makeTempDir();
     const pdfA = join(outDir, "deck-a.pdf");
@@ -182,13 +219,10 @@ describe("examples/meridian-grid E2E showcase", () => {
     }
   });
 
-  it("renders brief-4x5.ts (5 pages) and raw-f10 tearsheet-letter.ts (2 pages, zero preset imports)", () => {
-    const tearsheetSrc = readFileSync(resolve(EXAMPLE_DIR, "tearsheet-letter.ts"), "utf8");
-    expect(tearsheetSrc).not.toContain("f10-engine/presets/");
-
+  it("renders brief-4x5.ts (6 pages) and tearsheet-letter.ts (2 pages) cleanly", () => {
     const outDir = makeTempDir();
     for (const entry of [
-      { file: "brief-4x5.ts", pages: 5 },
+      { file: "brief-4x5.ts", pages: 6 },
       { file: "tearsheet-letter.ts", pages: 2 },
     ]) {
       const input = resolve(EXAMPLE_DIR, entry.file);
@@ -200,6 +234,14 @@ describe("examples/meridian-grid E2E showcase", () => {
       expect(summary.errorCount).toBe(0);
       expect(summary.warningCount).toBe(0);
       expect(summary.canEmitPdf).toBe(true);
+
+      if (entry.file === "brief-4x5.ts") {
+        const layout = runCli(["check", input, "-f", "layout"]);
+        expect(layout.status, layout.stderr).toBe(0);
+        expect(layout.stdout).toMatch(
+          /\| stackedHorizontalBars \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| x: \[[^\]]+\] \| segLabels: \d+\/\d+/,
+        );
+      }
 
       const pdfA = join(outDir, `${entry.file}.a.pdf`);
       const pdfB = join(outDir, `${entry.file}.b.pdf`);
@@ -291,14 +333,13 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
     ]);
   });
 
-  it("checks deck-16x9.ts, brief-4x5.ts, and raw-f10 tearsheet-letter.ts cleanly via --font-dir", () => {
-    const tearsheetSrc = readFileSync(resolve(EXAMPLE_ZH_DIR, "tearsheet-letter.ts"), "utf8");
-    expect(tearsheetSrc).not.toContain("f10-engine/presets/");
+  it("checks deck-16x9.ts, brief-4x5.ts, and tearsheet-letter.ts cleanly via --font-dir with zero preset or cross-example imports", () => {
+    assertSelfContainedRawExampleDir(EXAMPLE_ZH_DIR);
 
     const outDir = makeTempDir();
     for (const entry of [
-      { file: "deck-16x9.ts", pages: 15 },
-      { file: "brief-4x5.ts", pages: 5 },
+      { file: "deck-16x9.ts", pages: 16 },
+      { file: "brief-4x5.ts", pages: 6 },
       { file: "tearsheet-letter.ts", pages: 2 },
     ]) {
       const input = resolve(EXAMPLE_ZH_DIR, entry.file);
@@ -315,9 +356,14 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
       if (entry.file === "deck-16x9.ts") {
         const layout = runCli(["check", input, "--font-dir", EXAMPLE_ZH_FONTS_DIR, "-f", "layout"]);
         expect(layout.status, `zh/deck-16x9 layout: ${layout.stderr}`).toBe(0);
-        for (const preset of ["scatter", "bubble"]) {
+        for (const preset of ["stackedHorizontalBars", "scatter", "bubble"]) {
           expect(layout.stdout).toContain(`| ${preset} | plotBox:`);
         }
+      }
+      if (entry.file === "brief-4x5.ts") {
+        const layout = runCli(["check", input, "--font-dir", EXAMPLE_ZH_FONTS_DIR, "-f", "layout"]);
+        expect(layout.status, `zh/brief-4x5 layout: ${layout.stderr}`).toBe(0);
+        expect(layout.stdout).toContain("| stackedHorizontalBars | plotBox:");
       }
 
       const pdfA = join(outDir, `${entry.file}.a.pdf`);
@@ -375,5 +421,39 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
         ).toBeGreaterThanOrEqual(2);
       }
     }
+  }, 30_000);
+});
+
+describe("examples/rpg-character-sheet E2E showcase", () => {
+  it("checks and deterministically renders ashen-oath-ledger.ts (3 A4 folios incl. stackedHorizontalBars)", () => {
+    const input = resolve(EXAMPLE_RPG_DIR, "ashen-oath-ledger.ts");
+    const check = runCli(["check", input, "-f", "json"]);
+    expect(check.status, check.stderr).toBe(0);
+
+    const parsed = expectRecord(JSON.parse(check.stdout), "ashen-oath-ledger check JSON");
+    const summary = expectRecord(parsed.summary, "ashen-oath-ledger summary");
+    expect(summary.pageCount).toBe(3);
+    expect(summary.errorCount).toBe(0);
+    expect(summary.warningCount).toBe(0);
+    expect(summary.canEmitPdf).toBe(true);
+
+    const layout = runCli(["check", input, "-f", "layout"]);
+    expect(layout.status, layout.stderr).toBe(0);
+    for (const preset of ["multiScenarioLines", "footballField", "stackedHorizontalBars"]) {
+      expect(layout.stdout).toContain(`| ${preset} | plotBox:`);
+    }
+
+    const outDir = makeTempDir();
+    const pdfA = join(outDir, "rpg-a.pdf");
+    const pdfB = join(outDir, "rpg-b.pdf");
+    const renderA = runCli(["render", input, "-o", pdfA]);
+    const renderB = runCli(["render", input, "-o", pdfB]);
+    expect(renderA.status, renderA.stderr).toBe(0);
+    expect(renderB.status, renderB.stderr).toBe(0);
+
+    const bytesA = readFileSync(pdfA);
+    const bytesB = readFileSync(pdfB);
+    expect(bytesA.subarray(0, 8).toString("ascii")).toBe("%PDF-1.7");
+    expect(bytesA.equals(bytesB)).toBe(true);
   }, 30_000);
 });

@@ -1394,3 +1394,67 @@ fn c08_scenario_9_too_small_and_missing_glyph_parity() {
         hidden_out.diagnostics
     );
 }
+
+#[test]
+fn xy_frame_populates_resolved_domains_for_readable_and_too_small_viewports() {
+    use crate::charts::scene::{ChartAxisBounds, ChartResolvedDomains};
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let readable_vp = ChartViewport::new(pt(360.0), pt(220.0)).unwrap();
+    let tiny_vp = ChartViewport::new(pt(60.0), pt(40.0)).unwrap();
+
+    let spec = XyCartesianFrameSpec {
+        x_domain_values: vec![10.0, 45.0],
+        x_extra_domain_values: Vec::new(),
+        x_domain_mode: ValueDomainMode::AutoFit,
+        x_explicit_lim: Some((0.0, 50.0)),
+        x_axis_label: Some("X".to_owned()),
+        x_value_fmt: None,
+        y_domain_values: vec![-15.0, 35.0],
+        y_extra_domain_values: Vec::new(),
+        y_domain_mode: ValueDomainMode::AutoFit,
+        y_explicit_lim: None,
+        y_axis_label: Some("Y".to_owned()),
+        y_value_fmt: None,
+        legend_entries: Vec::new(),
+        legend_loc: None,
+        legend_ncol: None,
+        size_legend: None,
+        top_pad: Pt::ZERO,
+        bottom_pad: Pt::ZERO,
+        right_pad: Pt::ZERO,
+        left_pad: Pt::ZERO,
+    };
+
+    let solved_readable = solve_xy_plot_box(&spec, readable_vp, &theme, &shaper).unwrap();
+    let out_readable = render_xy_cartesian_frame(&spec, readable_vp, &theme, &shaper).unwrap();
+    assert!(out_readable.diagnostics.is_empty());
+    assert_eq!(
+        out_readable.scene.domains,
+        Some(ChartResolvedDomains::Xy {
+            x: ChartAxisBounds::new(0.0, 50.0).unwrap(),
+            y: ChartAxisBounds::new(solved_readable.y_domain.min, solved_readable.y_domain.max)
+                .unwrap(),
+        })
+    );
+    assert_eq!(out_readable.scene.segment_labels, None);
+
+    let solved_tiny = solve_xy_plot_box(&spec, tiny_vp, &theme, &shaper).unwrap();
+    let out_tiny = render_xy_cartesian_frame(&spec, tiny_vp, &theme, &shaper).unwrap();
+    assert!(
+        out_tiny
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::ChartTooSmall)
+    );
+    assert_eq!(
+        out_tiny.scene.domains,
+        Some(ChartResolvedDomains::Xy {
+            x: ChartAxisBounds::new(0.0, 50.0).unwrap(),
+            y: ChartAxisBounds::new(solved_tiny.y_domain.min, solved_tiny.y_domain.max).unwrap(),
+        })
+    );
+    assert_eq!(out_tiny.scene.segment_labels, None);
+}

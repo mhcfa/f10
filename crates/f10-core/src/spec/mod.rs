@@ -19,10 +19,10 @@ pub use chart::{
     GroupedHorizontalBarsSpec, GrowthArrowMarkSpec, HorizontalBarsSpec, LineOverlayAxisSpec,
     LineOverlayMarkSpec, LineSeriesSpec, MARKER_SHAPE_CYCLE, MarkLabelPlacement,
     MultiScenarioLinesSpec, PointMarkerMarkSpec, ReferenceLineMarkSpec, ScatterPointSpec,
-    ScatterSeriesSpec, ScatterSpec, SeriesMarker, StackedTimelineBarsSpec, TimelineBarsSpec,
-    ValueDomainMode, VarianceBridgeSpec, VarianceBridgeStepSpec, XyAxis, XyBandMarkSpec,
-    XyBandSpanSpec, XyCalloutMarkSpec, XyChartMarkSpec, XyPointMarkerMarkSpec,
-    XyReferenceLineMarkSpec, resolve_marker_cycle,
+    ScatterSeriesSpec, ScatterSpec, SegmentLabelMode, SeriesMarker, StackedHorizontalBarsSpec,
+    StackedTimelineBarsSpec, TimelineBarsSpec, ValueDomainMode, VarianceBridgeSpec,
+    VarianceBridgeStepSpec, XyAxis, XyBandMarkSpec, XyBandSpanSpec, XyCalloutMarkSpec,
+    XyChartMarkSpec, XyPointMarkerMarkSpec, XyReferenceLineMarkSpec, resolve_marker_cycle,
 };
 pub use color::{ColorSpec, FillSpec, GradientPointSpec, GradientStopSpec, Rgba};
 pub use id::{AssetKey, ColorId, FontRoleId, PageId, TableStyleId, TextStyleId, ThemeId};
@@ -116,10 +116,10 @@ mod tests {
         GroupedHorizontalBarsSpec, HorizontalBarsSpec, ImageFit, ImageSpec, InlineSpec, Justify,
         LayerItemSpec, LayerSpec, LineSeriesSpec, ListItemSpec, ListMarkerSpec, ListSpec,
         MultiScenarioLinesSpec, NodeSpec, PageEntrySpec, PageId, PageSizeSpec, PageSpec,
-        ReferenceLineMarkSpec, RowSpec, RuleSpec, SeriesMarker, SlotSizeSpec, SpanStyleSpec,
-        StackSpec, StackedTimelineBarsSpec, StrokeSideSpec, StrokeStyle, TextAlign, TextSpec,
-        TextStyleId, TextStyleSpec, ThemeId, ThemeSpec, TimelineBarsSpec, ValueDomainMode,
-        VarianceBridgeSpec, VarianceBridgeStepSpec,
+        ReferenceLineMarkSpec, RowSpec, RuleSpec, SegmentLabelMode, SeriesMarker, SlotSizeSpec,
+        SpanStyleSpec, StackSpec, StackedHorizontalBarsSpec, StackedTimelineBarsSpec,
+        StrokeSideSpec, StrokeStyle, TextAlign, TextSpec, TextStyleId, TextStyleSpec, ThemeId,
+        ThemeSpec, TimelineBarsSpec, ValueDomainMode, VarianceBridgeSpec, VarianceBridgeStepSpec,
     };
 
     fn minimal_document_json() -> Value {
@@ -1837,6 +1837,7 @@ mod tests {
         }))
         .unwrap();
         assert!(minimal.show_totals);
+        assert_eq!(minimal.segment_labels, SegmentLabelMode::None);
         assert!(minimal.marks.is_empty());
         let minimal_json = serde_json::to_string(&minimal).unwrap();
         for omitted in [
@@ -1845,6 +1846,7 @@ mod tests {
             "\"axisLabel\"",
             "\"valueFmt\"",
             "\"yLim\"",
+            "\"segmentLabels\"",
             "\"legendLoc\"",
             "\"legendNcol\"",
             "\"marks\"",
@@ -1855,6 +1857,46 @@ mod tests {
             );
         }
         assert!(minimal_json.contains("\"showTotals\":true"));
+
+        let fit_stb: ChartSpec = serde_json::from_value(json!({
+            "type": "stackedTimelineBars",
+            "categories": ["Q1"],
+            "series": [{ "name": "A", "values": [12.5] }],
+            "segmentLabels": "fit"
+        }))
+        .unwrap();
+        let ChartSpec::StackedTimelineBars(ref fit_stb_spec) = fit_stb else {
+            panic!("expected ChartSpec::StackedTimelineBars");
+        };
+        assert_eq!(fit_stb_spec.segment_labels, SegmentLabelMode::Fit);
+        let fit_stb_json = serde_json::to_string(&fit_stb).unwrap();
+        assert!(fit_stb_json.contains("\"segmentLabels\":\"fit\""));
+        assert_eq!(
+            serde_json::from_str::<ChartSpec>(&fit_stb_json).unwrap(),
+            fit_stb
+        );
+
+        let none_stb: ChartSpec = serde_json::from_value(json!({
+            "type": "stackedTimelineBars",
+            "categories": ["Q1"],
+            "series": [{ "name": "A", "values": [12.5] }],
+            "segmentLabels": "none"
+        }))
+        .unwrap();
+        assert!(
+            !serde_json::to_string(&none_stb)
+                .unwrap()
+                .contains("\"segmentLabels\"")
+        );
+
+        assert!(
+            serde_json::from_value::<StackedTimelineBarsSpec>(json!({
+                "categories": ["Q1"],
+                "series": [{ "name": "A", "values": [1.0] }],
+                "segmentLabels": "all"
+            }))
+            .is_err()
+        );
 
         // Unknown fields, dense null rejection, and u32 bounds.
         assert!(
@@ -2332,6 +2374,118 @@ mod tests {
             assert!(
                 serde_json::from_value::<GroupedHorizontalBarsSpec>(bad_ghb.clone()).is_err(),
                 "expected GroupedHorizontalBarsSpec rejection for {bad_ghb}"
+            );
+        }
+    }
+
+    #[test]
+    fn stacked_horizontal_bars_spec_round_trips_defaults_and_rejects_unknown_fields() {
+        let full_shb = json!({
+            "type": "stackedHorizontalBars",
+            "categories": ["Engineering", "Go-to-Market"],
+            "series": [
+                { "name": "Core", "values": [60.0, 45.0], "color": "accent" },
+                { "name": "Growth", "values": [40.0, 55.0] }
+            ],
+            "axisLabel": "Share of Budget",
+            "valueFmt": "{:.0f}%",
+            "xLim": { "min": 0.0, "max": 100.0 },
+            "showTotals": false,
+            "segmentLabels": "fit",
+            "legendLoc": "bottom",
+            "legendNcol": 2,
+            "marks": [
+                { "type": "referenceLine", "value": 50.0, "label": "Midpoint" },
+                { "type": "callout", "categoryIndex": 0, "value": 100.0, "text": "Cap" }
+            ]
+        });
+        let parsed_shb: ChartSpec = serde_json::from_value(full_shb).unwrap();
+        let ChartSpec::StackedHorizontalBars(shb) = &parsed_shb else {
+            panic!("expected ChartSpec::StackedHorizontalBars");
+        };
+        assert_eq!(shb.categories, vec!["Engineering", "Go-to-Market"]);
+        assert_eq!(shb.series.len(), 2);
+        assert_eq!(shb.series[0].color.as_deref(), Some("accent"));
+        assert_eq!(shb.series[1].color, None);
+        assert_eq!(shb.axis_label.as_deref(), Some("Share of Budget"));
+        assert_eq!(shb.value_fmt.as_deref(), Some("{:.0f}%"));
+        assert_eq!(
+            shb.x_lim,
+            Some(AxisLimitsSpec {
+                min: 0.0,
+                max: 100.0
+            })
+        );
+        assert!(!shb.show_totals);
+        assert_eq!(shb.segment_labels, SegmentLabelMode::Fit);
+        assert_eq!(shb.legend_loc, Some(ChartLegendLoc::Bottom));
+        assert_eq!(shb.legend_ncol, Some(2));
+        assert_eq!(shb.marks.len(), 2);
+
+        let ser_shb = serde_json::to_string(&parsed_shb).unwrap();
+        assert!(ser_shb.contains("\"type\":\"stackedHorizontalBars\""));
+        assert!(ser_shb.contains("\"showTotals\":false"));
+        assert!(ser_shb.contains("\"segmentLabels\":\"fit\""));
+        assert_eq!(
+            serde_json::from_str::<ChartSpec>(&ser_shb).unwrap(),
+            parsed_shb
+        );
+
+        let min_shb: ChartSpec = serde_json::from_value(json!({
+            "type": "stackedHorizontalBars",
+            "categories": ["Dept A"],
+            "series": [{ "name": "Capex", "values": [25.0] }]
+        }))
+        .unwrap();
+        let ChartSpec::StackedHorizontalBars(min_spec) = &min_shb else {
+            panic!("expected ChartSpec::StackedHorizontalBars");
+        };
+        assert!(min_spec.show_totals);
+        assert_eq!(min_spec.segment_labels, SegmentLabelMode::None);
+        assert!(min_spec.marks.is_empty());
+
+        let min_shb_json = serde_json::to_string(&min_shb).unwrap();
+        assert!(min_shb_json.contains("\"showTotals\":true"));
+        for omitted in [
+            "\"axisLabel\"",
+            "\"valueFmt\"",
+            "\"xLim\"",
+            "\"segmentLabels\"",
+            "\"legendLoc\"",
+            "\"legendNcol\"",
+            "\"marks\"",
+        ] {
+            assert!(
+                !min_shb_json.contains(omitted),
+                "expected {omitted} omitted from {min_shb_json}"
+            );
+        }
+
+        // Explicit `"none"` also skips serialization on round-trip.
+        let none_shb: StackedHorizontalBarsSpec = serde_json::from_value(json!({
+            "categories": ["Dept A"],
+            "series": [{ "name": "Capex", "values": [25.0] }],
+            "segmentLabels": "none"
+        }))
+        .unwrap();
+        assert_eq!(none_shb.segment_labels, SegmentLabelMode::None);
+        assert!(
+            !serde_json::to_string(&none_shb)
+                .unwrap()
+                .contains("\"segmentLabels\"")
+        );
+
+        for bad_shb in [
+            json!({ "categories": ["A"], "series": [{ "name": "S", "values": [1.0] }], "yLim": { "min": 0.0, "max": 5.0 } }),
+            json!({ "categories": ["A"], "series": [{ "name": "S", "values": [1.0] }], "forecastStart": 0 }),
+            json!({ "categories": ["A"], "series": [{ "name": "S", "values": [1.0] }], "showValues": true }),
+            json!({ "categories": ["A"], "series": [{ "name": "S", "values": [1.0] }], "segmentLabels": "all" }),
+            json!({ "categories": ["A"], "series": [{ "name": "S", "values": [1.0] }], "stackMode": "percent" }),
+            json!({ "categories": ["A"], "series": [{ "name": "S", "values": [1.0] }], "extra": 1 }),
+        ] {
+            assert!(
+                serde_json::from_value::<StackedHorizontalBarsSpec>(bad_shb.clone()).is_err(),
+                "expected StackedHorizontalBarsSpec rejection for {bad_shb}"
             );
         }
     }

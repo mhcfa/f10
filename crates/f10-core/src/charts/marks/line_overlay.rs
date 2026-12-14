@@ -24,10 +24,10 @@ use crate::charts::marks::{
 };
 use crate::charts::multi_scenario_lines::category_center;
 use crate::charts::multi_scenario_lines::series::{
-    MARKER_HALO_STROKE_PT, SparseLineSeriesView, emit_sparse_markers, emit_sparse_polyline,
-    line_marker_radius_pt, line_stroke_width_pt, marker_obstacle_extent,
+    MARKER_HALO_STROKE_PT, SparseLineSeriesView, clamped_sparse_marker_aabb, emit_sparse_markers,
+    emit_sparse_polyline, line_marker_radius_pt, line_stroke_width_pt, marker_obstacle_extent,
 };
-use crate::charts::scales::normalize_f64_zero;
+use crate::charts::scales::{LinearScale, normalize_f64_zero};
 use crate::charts::scene::{
     ChartClipState, ChartError, ChartMarkerShape, ChartPrimitive, ChartStroke, ChartTextAnchor,
     ChartTextBaseline, chart_text_aabb, point_from_f64, pt_from_f64, pt_non_neg_from_f64,
@@ -62,6 +62,67 @@ pub(super) fn resolve_line_overlay_style(
         line_style: mark.line_style.unwrap_or(StrokeStyle::Solid),
         marker: mark.marker.resolve(overlay_idx),
     }
+}
+
+/// Resolves the value scale for a `lineOverlay` mark (`Primary` vs. `Secondary`).
+fn resolve_line_overlay_scale<'a>(
+    lo: &LineOverlayMark,
+    primary_scale: &'a LinearScale,
+    secondary_scale: Option<&'a LinearScale>,
+) -> Result<&'a LinearScale, ChartError> {
+    match &lo.axis {
+        LineOverlayAxis::Primary => Ok(primary_scale),
+        LineOverlayAxis::Secondary { .. } => {
+            secondary_scale.ok_or_else(|| ChartError::InvalidInput {
+                field: "secondary_value_scale",
+                message:
+                    "secondary lineOverlay requires secondary_value_scale on CartesianPlotContext"
+                        .to_owned(),
+            })
+        }
+    }
+}
+
+/// Appends `plot_aabb`-clamped optical `lineOverlay` marker AABBs without mutating clip state.
+pub(super) fn collect_line_overlay_fixed_marker_obstacles(
+    ctx: &CartesianPlotContext<'_>,
+    lo: &LineOverlayMark,
+    overlay_idx: usize,
+    marker_radius_f64: f64,
+    plot_aabb: Aabb,
+    out: &mut Vec<Aabb>,
+) -> Result<(), ChartError> {
+    match ctx.orientation {
+        ChartOrientation::Vertical => {}
+        ChartOrientation::Horizontal => {
+            return Err(ChartError::InvalidInput {
+                field: "marks",
+                message: "lineOverlay marks are only supported on vertical charts".to_owned(),
+            });
+        }
+    }
+    let style = resolve_line_overlay_style(lo, overlay_idx, ctx.theme);
+    let Some(shape) = style.marker else {
+        return Ok(());
+    };
+    let scale = resolve_line_overlay_scale(lo, ctx.value_scale, ctx.secondary_value_scale)?;
+    let (d_min, d_max) = scale.domain();
+    for (idx, opt_val) in lo.values.iter().enumerate() {
+        let Some(raw_val) = opt_val else {
+            continue;
+        };
+        let val = normalize_f64_zero(*raw_val);
+        if val < d_min || val > d_max {
+            continue;
+        }
+        let cx = category_center(ctx, idx)?;
+        let cy = scale.map(val)?;
+        if let Some(aabb) = clamped_sparse_marker_aabb(shape, cx, cy, marker_radius_f64, plot_aabb)
+        {
+            out.push(aabb);
+        }
+    }
+    Ok(())
 }
 
 /// Returns `true` when `marks` contains at least one `secondary` `lineOverlay` mark.
@@ -417,7 +478,25 @@ fn protect_primary_labels_over_overlays(
                 )
         });
         if !already_backed {
-            let expanded = expand_label_backdrop(cand, is_compact);
+            let mut expanded = expand_label_backdrop(cand, is_compact);
+            if let Some(slot) = primary_labels.slots.get(i)
+                && slot.host.is_none()
+                && slot.own_rects.start < slot.own_rects.end
+                && let Some(host_rects) = env
+                    .series_obstacles
+                    .rects
+                    .get(slot.own_rects.start..slot.own_rects.end)
+                && let Some((min_l, max_r)) =
+                    host_rects.iter().fold(None, |acc: Option<(f64, f64)>, r| {
+                        Some(match acc {
+                            None => (r.left, r.right),
+                            Some((l, rr)) => (l.min(r.left), rr.max(r.right)),
+                        })
+                    })
+            {
+                expanded.left = expanded.left.max(min_l).min(cand.left);
+                expanded.right = expanded.right.min(max_r).max(cand.right);
+            }
             let pill_rect = expanded.to_rect("primary_label.backdrop")?;
             primary_labels.set_segment_backdrop(i, pill_rect, hard_obstacles);
         }
@@ -530,23 +609,12 @@ pub(super) fn render_line_overlays(
     let mut prepared = Vec::with_capacity(line_overlays.len());
     for (overlay_idx, &lo) in line_overlays.iter().enumerate() {
         let style = resolve_line_overlay_style(lo, overlay_idx, ctx.theme);
-        let (scale, axis_limit_kind, value_fmt) = match &lo.axis {
-            LineOverlayAxis::Primary => (primary_scale, env.primary_limit_kind, primary_value_fmt),
+        let scale = resolve_line_overlay_scale(lo, primary_scale, secondary_scale)?;
+        let (axis_limit_kind, value_fmt) = match &lo.axis {
+            LineOverlayAxis::Primary => (env.primary_limit_kind, primary_value_fmt),
             LineOverlayAxis::Secondary {
                 value_fmt, y_lim, ..
-            } => {
-                let sec_scale = secondary_scale.ok_or_else(|| ChartError::InvalidInput {
-                    field: "secondary_value_scale",
-                    message:
-                        "secondary lineOverlay requires secondary_value_scale on CartesianPlotContext"
-                            .to_owned(),
-                })?;
-                (
-                    sec_scale,
-                    AxisLimitKind::from_explicit(*y_lim),
-                    value_fmt.as_ref(),
-                )
-            }
+            } => (AxisLimitKind::from_explicit(*y_lim), value_fmt.as_ref()),
         };
         prepared.push((lo, style, scale, axis_limit_kind, value_fmt));
     }

@@ -1,5 +1,7 @@
 //! Backend-neutral chart scene primitives, viewport, markers, and error/diagnostic types.
 
+use std::hash::{Hash, Hasher};
+
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::FormatError;
 use crate::geometry::{GeometryError, GeometryErrorKind, Point, Pt, Rect, Size};
@@ -184,6 +186,125 @@ pub enum ChartClipState {
     Clipped,
 }
 
+/// Finite, `-0.0`-normalized solved axis range `[min, max]` (`min < max`, finite `max - min`).
+#[derive(Debug, Clone, Copy)]
+pub struct ChartAxisBounds {
+    min: f64,
+    max: f64,
+}
+
+impl ChartAxisBounds {
+    /// Constructs validated finite, `-0.0`-normalized axis bounds (`min < max`, finite span).
+    pub fn new(min: f64, max: f64) -> Result<Self, ChartError> {
+        if !min.is_finite() {
+            return Err(ChartError::InvalidInput {
+                field: "domain.min",
+                message: format!("must be finite (got {min})"),
+            });
+        }
+        if !max.is_finite() {
+            return Err(ChartError::InvalidInput {
+                field: "domain.max",
+                message: format!("must be finite (got {max})"),
+            });
+        }
+        let min = if min == 0.0 { 0.0 } else { min };
+        let max = if max == 0.0 { 0.0 } else { max };
+        if min >= max {
+            return Err(ChartError::InvalidInput {
+                field: "domain",
+                message: format!("domain min ({min}) must be strictly less than max ({max})"),
+            });
+        }
+        if !(max - min).is_finite() {
+            return Err(ChartError::InvalidInput {
+                field: "domain",
+                message: "domain span overflows finite f64 range".to_owned(),
+            });
+        }
+        Ok(Self { min, max })
+    }
+
+    pub const fn min(self) -> f64 {
+        self.min
+    }
+
+    pub const fn max(self) -> f64 {
+        self.max
+    }
+}
+
+impl PartialEq for ChartAxisBounds {
+    fn eq(&self, other: &Self) -> bool {
+        self.min.to_bits() == other.min.to_bits() && self.max.to_bits() == other.max.to_bits()
+    }
+}
+
+impl Eq for ChartAxisBounds {}
+
+impl Hash for ChartAxisBounds {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.min.to_bits().hash(state);
+        self.max.to_bits().hash(state);
+    }
+}
+
+/// Solved numeric axis domain bounds for a rendered Cartesian or XY chart scene.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ChartResolvedDomains {
+    Vertical {
+        y: ChartAxisBounds,
+        y2: Option<ChartAxisBounds>,
+    },
+    Horizontal {
+        x: ChartAxisBounds,
+    },
+    Xy {
+        x: ChartAxisBounds,
+        y: ChartAxisBounds,
+    },
+}
+
+/// Inside-segment label placement counts (`fitted <= drawn`) for `segmentLabels: "fit"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ChartSegmentLabelStats {
+    fitted: usize,
+    drawn: usize,
+}
+
+impl ChartSegmentLabelStats {
+    pub const ZERO: Self = Self {
+        fitted: 0,
+        drawn: 0,
+    };
+
+    /// Constructs validated inside-segment label counts, rejecting `fitted > drawn`.
+    pub fn new(fitted: usize, drawn: usize) -> Result<Self, ChartError> {
+        if fitted > drawn {
+            return Err(ChartError::InvalidInput {
+                field: "segment_labels",
+                message: format!("fitted count ({fitted}) must not exceed drawn count ({drawn})"),
+            });
+        }
+        Ok(Self { fitted, drawn })
+    }
+
+    pub const fn fitted(self) -> usize {
+        self.fitted
+    }
+
+    pub const fn drawn(self) -> usize {
+        self.drawn
+    }
+
+    pub(crate) fn record(&mut self, fitted: bool) {
+        self.drawn += 1;
+        if fitted {
+            self.fitted += 1;
+        }
+    }
+}
+
 /// Pure backend-neutral vector chart output in viewport-local top-left `pt` coordinates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChartScene {
@@ -193,6 +314,8 @@ pub struct ChartScene {
     pub primitives: Vec<ChartPrimitive>,
     pub compact_mode: ChartCompactMode,
     pub clip_state: ChartClipState,
+    pub domains: Option<ChartResolvedDomains>,
+    pub segment_labels: Option<ChartSegmentLabelStats>,
 }
 
 /// Chart-local diagnostic lifted 1:1 into `Diagnostic` by Pass 3 layout.
@@ -436,9 +559,13 @@ fn pt_from_f64_saturated(value: f64) -> Pt {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
     use crate::charts::scene::{
-        ChartError, ChartMarkerShape, ChartPrimitive, ChartStroke, ChartTextBaseline,
-        ChartViewport, marker_primitive, resolve_baseline_y,
+        ChartAxisBounds, ChartError, ChartMarkerShape, ChartPrimitive, ChartResolvedDomains,
+        ChartScene, ChartSegmentLabelStats, ChartStroke, ChartTextBaseline, ChartViewport,
+        marker_primitive, resolve_baseline_y,
     };
     use crate::geometry::{GeometryError, GeometryErrorKind, Point, Pt, Size};
     use crate::spec::{Rgba, StrokeStyle};
@@ -685,5 +812,94 @@ mod tests {
                 ..
             }))
         ));
+    }
+
+    fn hash_of<T: Hash>(value: &T) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        value.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    #[test]
+    fn chart_axis_bounds_validates_normalizes_zero_and_preserves_eq_hash() {
+        let neg_zero_lo = ChartAxisBounds::new(-0.0, 10.0).unwrap();
+        let pos_zero_lo = ChartAxisBounds::new(0.0, 10.0).unwrap();
+        assert_eq!(neg_zero_lo.min().to_bits(), 0.0_f64.to_bits());
+        assert_eq!(neg_zero_lo.max(), 10.0);
+        assert_eq!(neg_zero_lo, pos_zero_lo);
+        assert_eq!(hash_of(&neg_zero_lo), hash_of(&pos_zero_lo));
+
+        let neg_zero_hi = ChartAxisBounds::new(-10.0, -0.0).unwrap();
+        let pos_zero_hi = ChartAxisBounds::new(-10.0, 0.0).unwrap();
+        assert_eq!(neg_zero_hi.max().to_bits(), 0.0_f64.to_bits());
+        assert_eq!(neg_zero_hi, pos_zero_hi);
+        assert_eq!(hash_of(&neg_zero_hi), hash_of(&pos_zero_hi));
+
+        // Valid extreme finite span is accepted.
+        let extreme = ChartAxisBounds::new(-5e307, 5e307).unwrap();
+        assert_eq!(extreme.min(), -5e307);
+        assert_eq!(extreme.max(), 5e307);
+
+        // Non-finite, non-increasing, and span-overflowing bounds are rejected.
+        for (lo, hi) in [
+            (f64::NAN, 10.0),
+            (0.0, f64::NAN),
+            (f64::NEG_INFINITY, 10.0),
+            (0.0, f64::INFINITY),
+            (10.0, 10.0),
+            (0.0, -0.0),
+            (20.0, 10.0),
+            (-1e308, 1e308),
+        ] {
+            assert!(
+                matches!(
+                    ChartAxisBounds::new(lo, hi),
+                    Err(ChartError::InvalidInput { .. })
+                ),
+                "expected InvalidInput for ({lo}, {hi})"
+            );
+        }
+
+        // Compile-time check that ChartResolvedDomains and ChartScene implement Eq.
+        fn assert_eq_trait<T: Eq>() {}
+        assert_eq_trait::<ChartAxisBounds>();
+        assert_eq_trait::<ChartResolvedDomains>();
+        assert_eq_trait::<ChartSegmentLabelStats>();
+        assert_eq_trait::<ChartScene>();
+    }
+
+    #[test]
+    fn chart_segment_label_stats_enforces_fitted_le_drawn_and_records_counts() {
+        assert_eq!(ChartSegmentLabelStats::ZERO.fitted(), 0);
+        assert_eq!(ChartSegmentLabelStats::ZERO.drawn(), 0);
+        assert_eq!(
+            ChartSegmentLabelStats::new(0, 0).unwrap(),
+            ChartSegmentLabelStats::ZERO
+        );
+
+        let valid = ChartSegmentLabelStats::new(3, 5).unwrap();
+        assert_eq!(valid.fitted(), 3);
+        assert_eq!(valid.drawn(), 5);
+
+        assert!(matches!(
+            ChartSegmentLabelStats::new(1, 0),
+            Err(ChartError::InvalidInput {
+                field: "segment_labels",
+                ..
+            })
+        ));
+        assert!(matches!(
+            ChartSegmentLabelStats::new(6, 5),
+            Err(ChartError::InvalidInput {
+                field: "segment_labels",
+                ..
+            })
+        ));
+
+        let mut stats = ChartSegmentLabelStats::ZERO;
+        stats.record(true);
+        stats.record(false);
+        stats.record(true);
+        assert_eq!(stats, ChartSegmentLabelStats::new(2, 3).unwrap());
     }
 }

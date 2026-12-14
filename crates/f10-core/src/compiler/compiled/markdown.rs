@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 use indexmap::IndexSet;
 
-use crate::charts::{ChartClipState, ChartCompactMode};
+use crate::charts::{ChartAxisBounds, ChartClipState, ChartCompactMode, ChartResolvedDomains};
 use crate::compiler::bind::table::BoundTableRowKind;
 use crate::compiler::bind::{BoundDocument, BoundFill, BoundListMarker, BoundNode};
 use crate::compiler::compiled::{CompiledDocument, MarkdownOptions};
@@ -30,6 +30,8 @@ use crate::text::ShapedParagraph;
 
 const MAX_PREVIEW_CHARS: usize = 48;
 const IMAGE_CUE_EPS_PT: f64 = 0.05;
+const DOMAIN_SCIENTIFIC_MAX_ABS: f64 = 1e15;
+const DOMAIN_SCIENTIFIC_MIN_ABS: f64 = 1e-6;
 
 struct NodeRenderArgs<'a> {
     node_id: NodeId,
@@ -491,6 +493,26 @@ impl<'a> RenderContext<'a> {
                         format_pt(scene.plot_box.width()),
                         format_pt(scene.plot_box.height()),
                     );
+                    if let Some(domains) = scene.domains {
+                        match domains {
+                            ChartResolvedDomains::Vertical { y, y2 } => {
+                                write_domain_bounds_segment(out, "y", y);
+                                if let Some(y2) = y2 {
+                                    write_domain_bounds_segment(out, "y2", y2);
+                                }
+                            }
+                            ChartResolvedDomains::Horizontal { x } => {
+                                write_domain_bounds_segment(out, "x", x);
+                            }
+                            ChartResolvedDomains::Xy { x, y } => {
+                                write_domain_bounds_segment(out, "x", x);
+                                write_domain_bounds_segment(out, "y", y);
+                            }
+                        }
+                    }
+                    if let Some(stats) = scene.segment_labels {
+                        let _ = write!(out, " | segLabels: {}/{}", stats.fitted(), stats.drawn());
+                    }
                     match scene.compact_mode {
                         ChartCompactMode::Regular => {}
                         ChartCompactMode::Narrow => out.push_str(" | compact(narrow)"),
@@ -692,6 +714,24 @@ impl<'a> RenderContext<'a> {
                 enclosing_avail: avail,
             },
         );
+    }
+}
+
+fn write_domain_bounds_segment(out: &mut String, label: &str, bounds: ChartAxisBounds) {
+    let _ = write!(out, " | {label}: [");
+    write_domain_bound(out, bounds.min());
+    out.push_str(", ");
+    write_domain_bound(out, bounds.max());
+    out.push(']');
+}
+
+fn write_domain_bound(out: &mut String, value: f64) {
+    let v = if value == 0.0 { 0.0 } else { value };
+    let abs = v.abs();
+    if abs >= DOMAIN_SCIENTIFIC_MAX_ABS || (abs > 0.0 && abs < DOMAIN_SCIENTIFIC_MIN_ABS) {
+        let _ = write!(out, "{v:e}");
+    } else {
+        let _ = write!(out, "{v}");
     }
 }
 

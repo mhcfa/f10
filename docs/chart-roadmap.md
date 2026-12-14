@@ -4,7 +4,7 @@ Track remaining incremental chart presets and overlay marks for `f10`. Execute o
 
 ## Shipped baseline
 
-- **Presets (10):** `timelineBars`, `stackedTimelineBars`, `groupedBars`, `varianceBridge`, `multiScenarioLines`, `horizontalBars`, `groupedHorizontalBars`, `footballField`, `scatter`, `bubble`.
+- **Presets (11):** `timelineBars`, `stackedTimelineBars`, `groupedBars`, `varianceBridge`, `multiScenarioLines`, `horizontalBars`, `groupedHorizontalBars`, `stackedHorizontalBars`, `footballField`, `scatter`, `bubble`.
 - **Marks (6 categorical + 4 XY):** categorical `ChartMarkSpec` (`referenceLine`, `band`, `pointMarker`, `growthArrow`, `callout`, vertical-only `lineOverlay` with `primary` + `0..=1` `secondary` right Y-axis) and dual-numeric `XyChartMarkSpec` (`referenceLine` `x`/`y`, `band` `x`/`y`, `pointMarker`, `callout`).
 - **Reusable core pieces:** vertical/horizontal and dual-linear XY Cartesian frames + optional right-hand `SecondaryValueAxisSpec` + 1:1 inline bubble size legend (`crates/f10-core/src/charts/cartesian/`), shared `PlotCanvas` overlay mark pipeline (`charts/marks/`), 6 optically balanced `ChartMarkerShape` variants (`MARKER_SHAPE_CYCLE`), `ValueFormatSpec` (`format.rs`), and `PathCommand::CubicTo` / `Polygon` / `Circle` / `ClipRect` primitives (`charts/scene.rs`).
 
@@ -39,19 +39,20 @@ Confirm or adjust per spec before implementation.
 | **C06** | `done` | `growthArrow` |
 | **C07** | `done` | `lineOverlay` & secondary right Y-axis |
 | **C08** | `done` | `scatter` & `bubble` (dual-`LinearScale` XY frame, `XyChartMarkSpec`, zero-anchored sqrt area scaling + 1:1 inline size legend) |
+| **C09** | `done` | `stackedHorizontalBars` & symmetric `segmentLabels` (`"none" \| "fit"` inside-segment labels on `stackedHorizontalBars` and `stackedTimelineBars`) |
 
 ### Planned (scoped when reached)
 
 | ID | Status | Scope | Notes / prerequisites |
 | :--- | :--- | :--- | :--- |
-| **C09** | `backlog` | `pie` & `donut` | Polar/non-Cartesian layout using `PathCommand::CubicTo` arcs, optional `innerRadiusRatio`, `minPlotSize` `CHART_TOO_SMALL`, direct/callout slice labels with `CHART_LABEL_COLLISION`, legend. |
+| **C10** | `backlog` | `pie` & `donut` | Polar/non-Cartesian layout using `PathCommand::CubicTo` arcs, optional `innerRadiusRatio`, `minPlotSize` `CHART_TOO_SMALL`, direct/callout slice labels with `CHART_LABEL_COLLISION`, legend. |
 
-Deferred mark: `categoryLine`. Unscheduled candidates: `stackedHorizontalBars`, `area` / `stackedArea`, `lollipop` / `dumbbell`, `bullet`.
+Deferred mark: `categoryLine`. Unscheduled candidates: `area` / `stackedArea`, `lollipop` / `dumbbell`, `bullet`.
 
 ## Standard touchpoints per spec
 
 1. **Rust IR & compiler:** `crates/f10-core/src/spec/chart.rs`, `spec/mod.rs`, `charts/`, `compiler/ingest/chart/`, `compiler/bind/chart.rs` (plus `compiler/compiled/` only if audit output changes).
 2. **WASM:** rebuild `dist/wasm/` via `pnpm run build:wasm` (`crates/f10-wasm` unchanged for JSON-only additions).
-3. **TS SDK:** `ts/src/{spec,validate,validate-chart,builders-chart,index}.ts` (plus `ts/src/theme.ts`, `presets/consulting/src/themes.ts`, `presets/consulting/src/themes/*.json`, and examples if `ChartThemeSpec` changes).
+3. **TS SDK:** `ts/src/{spec,validate,validate-chart,builders-chart,index}.ts` (plus `ts/src/theme.ts` and examples if `ChartThemeSpec` changes).
 4. **Verification:** Rust and TS verification suites per `AGENTS.md`.
 5. **Docs:** update catalog/contract in `docs/architecture.md`, update authoring reference in `ts/skills/f10-reporting/`, and update row status here.

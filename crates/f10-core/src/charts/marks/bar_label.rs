@@ -2,7 +2,10 @@
 //! consumed by `lineOverlay` marker protection, horizontal `referenceLine` avoidance, and
 //! `callout` routing.
 
-use crate::charts::bars::{HorizontalLabelPlacement, VerticalLabelPlacement, bar_label_gap_pt};
+use crate::charts::bars::{
+    HorizontalLabelPlacement, INSIDE_BAR_INSET_COMPACT_PT, INSIDE_BAR_INSET_REGULAR_PT,
+    VerticalLabelPlacement, bar_label_gap_pt,
+};
 use crate::charts::marks::geom::{Aabb, Segment2D, segment_interior_overlap_length};
 use crate::charts::marks::scoring::{emit_label_backdrop, expand_label_backdrop};
 use crate::charts::scene::{
@@ -14,9 +17,6 @@ use crate::charts::theme::{
 };
 use crate::geometry::{Point, Pt, Rect};
 use crate::spec::Rgba;
-
-const INSIDE_BAR_INSET_X_REGULAR_PT: f64 = 1.5;
-const INSIDE_BAR_INSET_X_COMPACT_PT: f64 = 1.0;
 
 /// Orientation-specific anchor coordinate and side for a primary bar value/total label.
 #[derive(Debug, Clone, Copy)]
@@ -57,11 +57,48 @@ impl BarObstacleSpan {
     }
 }
 
+/// Availability of a primary bar label's host bar/outermost-segment geometry for endpoint-side
+/// `callout` matching vs. inside-bar crown relocation.
+///
+/// `Occupied(Aabb)` retains geometry for `callout::host_is_on_endpoint_side` (preventing mid-bar
+/// callouts from falsely detaching) while blocking `try_relocate_bar_label_crown` so outside total
+/// labels never crowd inside an outermost segment that already carries an inside-segment label.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) enum BarHostRect {
+    #[default]
+    Absent,
+    Available(Aabb),
+    Occupied(Aabb),
+}
+
+impl BarHostRect {
+    pub(crate) const fn from_option(rect: Option<Aabb>) -> Self {
+        match rect {
+            Some(aabb) => Self::Available(aabb),
+            None => Self::Absent,
+        }
+    }
+
+    pub(crate) const fn aabb(self) -> Option<Aabb> {
+        match self {
+            Self::Absent => None,
+            Self::Available(aabb) | Self::Occupied(aabb) => Some(aabb),
+        }
+    }
+
+    pub(crate) const fn crown_aabb(self) -> Option<Aabb> {
+        match self {
+            Self::Available(aabb) => Some(aabb),
+            Self::Absent | Self::Occupied(_) => None,
+        }
+    }
+}
+
 /// Per-label host geometry for relocating primary bar value/total labels off `lineOverlay`
 /// markers, horizontal `referenceLine`s, or `callout` anchors and leaders.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct BarLabelHost {
-    pub(crate) bar_rect: Option<Aabb>,
+    pub(crate) bar_rect: BarHostRect,
     pub(crate) own_rects: BarObstacleSpan,
     pub(crate) bar_color: Rgba,
     pub(crate) placement: BarLabelPlacement,
@@ -150,6 +187,7 @@ pub(super) enum PrimaryLabelPlacementState {
 pub(super) struct PrimaryLabelSlot {
     pub(super) text_prim_idx: Option<usize>,
     pub(super) host: Option<BarLabelHost>,
+    pub(super) own_rects: BarObstacleSpan,
     pub(super) backdrop_rect: Option<Rect>,
     pub(super) state: PrimaryLabelPlacementState,
 }
@@ -176,16 +214,15 @@ impl<'a> PrimaryLabelTable<'a> {
             .enumerate()
             .filter_map(|(idx, prim)| matches!(prim, ChartPrimitive::Text(_)).then_some(idx));
         let slots = (0..boxes.len())
-            .map(|i| PrimaryLabelSlot {
-                text_prim_idx: text_indices.next(),
-                host: hosts.and_then(|slice| {
-                    slice
-                        .get(i)
-                        .copied()
-                        .and_then(PrimaryBarLabelHost::relocatable)
-                }),
-                backdrop_rect: None,
-                state: PrimaryLabelPlacementState::Original,
+            .map(|i| {
+                let raw_host = hosts.and_then(|slice| slice.get(i).copied());
+                PrimaryLabelSlot {
+                    text_prim_idx: text_indices.next(),
+                    host: raw_host.and_then(PrimaryBarLabelHost::relocatable),
+                    own_rects: raw_host.map_or_default(PrimaryBarLabelHost::own_rects),
+                    backdrop_rect: None,
+                    state: PrimaryLabelPlacementState::Original,
+                }
             })
             .collect();
         Self {
@@ -347,7 +384,7 @@ pub(super) fn try_relocate_bar_label_crown(
     self_obs_idx: usize,
     env: RelocationEnv<'_>,
 ) -> Result<Option<RelocatedLabel>, ChartError> {
-    let Some(bar) = host.bar_rect else {
+    let Some(bar) = host.bar_rect.crown_aabb() else {
         return Ok(None);
     };
     let is_compact = env.resolved_vp.is_compact;
@@ -359,9 +396,9 @@ pub(super) fn try_relocate_bar_label_crown(
             let asc = f64::from(host.metrics.ascent.get()).max(cap_h);
             let desc = f64::from(host.metrics.descent.get());
             let inset_x = if is_compact {
-                INSIDE_BAR_INSET_X_COMPACT_PT
+                INSIDE_BAR_INSET_COMPACT_PT
             } else {
-                INSIDE_BAR_INSET_X_REGULAR_PT
+                INSIDE_BAR_INSET_REGULAR_PT
             };
             let inset_y = inset_along;
             let (y_f64, baseline) = match placement {
@@ -481,7 +518,7 @@ pub(super) fn try_relocate_bar_label_crown(
 #[cfg(test)]
 mod tests {
     use super::{
-        BarLabelHost, BarLabelPlacement, BarObstacleSpan, RelocationEnv,
+        BarHostRect, BarLabelHost, BarLabelPlacement, BarObstacleSpan, RelocationEnv,
         try_relocate_bar_label_crown,
     };
     use crate::charts::bars::{HorizontalLabelPlacement, VerticalLabelPlacement, bar_label_gap_pt};
@@ -504,7 +541,7 @@ mod tests {
         let theme = sample_theme();
         let bar = Aabb::from_ltrb(100.0, 40.0, 140.0, 130.0);
         let host = BarLabelHost {
-            bar_rect: Some(bar),
+            bar_rect: BarHostRect::Available(bar),
             own_rects: BarObstacleSpan::default(),
             bar_color: rgb(30, 58, 138), // dark navy -> light contrasting inside text
             placement: BarLabelPlacement::Vertical {
@@ -588,7 +625,7 @@ mod tests {
 
         // Right-side horizontal label moves inside with `ChartTextAnchor::End` and clears dot at `bar.right`.
         let right_host = BarLabelHost {
-            bar_rect: Some(bar),
+            bar_rect: BarHostRect::Available(bar),
             own_rects: BarObstacleSpan::default(),
             bar_color: rgb(30, 58, 138),
             placement: BarLabelPlacement::Horizontal {
@@ -673,7 +710,7 @@ mod tests {
         let viewport_aabb = Aabb::from_viewport(vp);
         let bar = Aabb::from_ltrb(100.0, 50.0, 140.0, 180.0);
         let host = BarLabelHost {
-            bar_rect: Some(bar),
+            bar_rect: BarHostRect::Available(bar),
             own_rects: BarObstacleSpan::default(),
             bar_color: rgb(30, 58, 138),
             placement: BarLabelPlacement::Vertical {
@@ -683,6 +720,33 @@ mod tests {
             metrics: sample_metrics(),
             color: theme.label_color,
         };
+
+        // `BarHostRect::Occupied` preserves `aabb()` while blocking `crown_aabb()` and crown relocation.
+        assert_eq!(BarHostRect::Absent.aabb(), None);
+        assert_eq!(BarHostRect::Absent.crown_aabb(), None);
+        assert_eq!(BarHostRect::Available(bar).aabb(), Some(bar));
+        assert_eq!(BarHostRect::Available(bar).crown_aabb(), Some(bar));
+        assert_eq!(BarHostRect::Occupied(bar).aabb(), Some(bar));
+        assert_eq!(BarHostRect::Occupied(bar).crown_aabb(), None);
+        let occupied_host = BarLabelHost {
+            bar_rect: BarHostRect::Occupied(bar),
+            ..host
+        };
+        let env_open = RelocationEnv {
+            resolved_vp,
+            theme: &theme,
+            viewport_aabb,
+            marker_obstacles: &[],
+            line_overlay_segments: &[],
+            hard_obstacles: &[],
+            series_bar_rects: &[],
+        };
+        assert!(
+            try_relocate_bar_label_crown(occupied_host, 0, env_open)
+                .unwrap()
+                .is_none(),
+            "Occupied outermost segment must never accept crown relocation of total label"
+        );
 
         // Marker obstacle inside the crown blocks relocation.
         let env_marker = RelocationEnv {
@@ -748,7 +812,7 @@ mod tests {
         let narrow_bar = Aabb::from_ltrb(100.0, 50.0, 128.0, 180.0);
         let adjacent_bar = Aabb::from_ltrb(128.2, 40.0, 156.0, 180.0);
         let narrow_host = BarLabelHost {
-            bar_rect: Some(narrow_bar),
+            bar_rect: BarHostRect::Available(narrow_bar),
             own_rects: BarObstacleSpan::new(0, 1),
             placement: BarLabelPlacement::Vertical {
                 placement: VerticalLabelPlacement::Above,

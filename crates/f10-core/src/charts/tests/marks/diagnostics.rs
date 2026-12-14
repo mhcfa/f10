@@ -804,6 +804,7 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
         value_fmt: Some(ValueFormatSpec::parse("${:,.1f}M").unwrap()),
         y_lim: None,
         show_totals: true,
+        segment_labels: crate::spec::SegmentLabelMode::None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -840,6 +841,7 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 130.0)),
         show_totals: true,
+        segment_labels: crate::spec::SegmentLabelMode::None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(LineOverlayMark {

@@ -1,19 +1,20 @@
 import {
   assetFile,
+  barSeries,
   box,
   bridgeDelta,
   bridgeTotal,
   builtDocument,
   callout,
   chart,
-  dashedBorder,
-  doubleBorder,
-  extendTheme,
+  document,
   flex,
   footballField,
   footballFieldRange,
   fr,
   grid,
+  gridItem,
+  growthArrow,
   hRule,
   image,
   layer,
@@ -24,11 +25,12 @@ import {
   multiScenarioLines,
   page,
   pageNumber,
+  pointMarker,
   pt,
   referenceLine,
   row,
-  solidBorder,
   stack,
+  stackedHorizontalBars,
   strong,
   table,
   tableCell,
@@ -42,7 +44,6 @@ import {
   varianceBridge,
 } from "f10-engine";
 import type { BuiltDocument, TableRowSpec } from "f10-engine";
-import { createConsulting } from "f10-engine/presets/consulting";
 import {
   ANNUAL,
   COMPANY,
@@ -56,14 +57,24 @@ import {
   THESIS_PILLARS,
   VALUATION_RANGES,
 } from "./data.ts";
-
-const c = createConsulting("4:5");
+import {
+  FORMAT_METRICS,
+  bulletList,
+  exhibitCard,
+  heroBlock,
+  kpiCard,
+  panel,
+  slidePage,
+  takeawayBox,
+} from "./layout.ts";
+import { BRIEF_DARK_THEME, BRIEF_LIGHT_THEME } from "./themes.ts";
 
 // ── Derived metrics from data.ts ──────────────────────────────────────────────
 const idxFy22 = 0;
 const idxFy24 = 2;
 const idxFy25 = 3;
 const idxFy26 = 4;
+const idxFy27 = 5;
 const idxFy28 = 6;
 
 const revFy22 = ANNUAL.revenue[idxFy22];
@@ -84,11 +95,44 @@ const fcfMarginFy26Pct = (fcfFy26 / revFy26) * 100;
 const fcfMarginFy28Pct = (fcfFy28 / revFy28) * 100;
 
 const gmFy26Pct = (ANNUAL.grossProfit[idxFy26] / revFy26) * 100;
+const gmFy28Pct = (ANNUAL.grossProfit[idxFy28] / revFy28) * 100;
 const ebitdaMarginFy26Pct = (ANNUAL.ebitda[idxFy26] / revFy26) * 100;
+const ebitdaMarginFy28Pct = (ANNUAL.ebitda[idxFy28] / revFy28) * 100;
 const recShareFy26Pct = (ANNUAL.recurringSubtotal[idxFy26] / revFy26) * 100;
+const recShareFy28Pct = (ANNUAL.recurringSubtotal[idxFy28] / revFy28) * 100;
 const cogsFy26M = SCHEDULE_LINES[1].fy26e;
-const opexFy26M = SCHEDULE_LINES[4].fy26e + SCHEDULE_LINES[5].fy26e;
+const rdLine = SCHEDULE_LINES[4];
+const sgaLine = SCHEDULE_LINES[5];
+const opexFy26M = rdLine.fy26e + sgaLine.fy26e;
 const capexFy26M = SCHEDULE_LINES[8].fy26e;
+
+const fy24to28Categories = ANNUAL.categories.slice(idxFy24);
+const fy24to28Revenue = ANNUAL.revenue.slice(idxFy24);
+const fy24to28SegmentShare = (seg: (typeof SEGMENTS)[number]): readonly number[] =>
+  [seg.fy24, seg.fy25, seg.fy26e, seg.fy27e, seg.fy28e].map(
+    (rev, i) => Math.round((rev / (fy24to28Revenue[i] ?? 1)) * 100 * 16) / 16,
+  );
+const gridOsShareFy24to28 = fy24to28SegmentShare(SEGMENTS[2]);
+const omShareFy24to28 = fy24to28SegmentShare(SEGMENTS[3]);
+const sicShareFy24to28 = fy24to28SegmentShare(SEGMENTS[1]);
+const lfpShareFy24to28 = fy24to28Revenue.map(
+  (_, i) =>
+    100 - (gridOsShareFy24to28[i] ?? 0) - (omShareFy24to28[i] ?? 0) - (sicShareFy24to28[i] ?? 0),
+);
+const gmPctFy24to28 = [idxFy24, idxFy25, idxFy26, idxFy27, idxFy28].map(
+  (i) => ((ANNUAL.grossProfit[i] ?? 0) / (ANNUAL.revenue[i] ?? 1)) * 100,
+);
+const rdPctFy24to28 = [rdLine.fy24, rdLine.fy25, rdLine.fy26e, rdLine.fy27e, rdLine.fy28e].map(
+  (v, i) => (v / (fy24to28Revenue[i] ?? 1)) * 100,
+);
+const sgaPctFy24to28 = [
+  sgaLine.fy24,
+  sgaLine.fy25,
+  sgaLine.fy26e,
+  sgaLine.fy27e,
+  sgaLine.fy28e,
+].map((v, i) => (v / (fy24to28Revenue[i] ?? 1)) * 100);
+const gmFy24Pct = gmPctFy24to28[0] ?? 0;
 
 const subjectPeer = PEER_COMPS.find((p) => p.isSubject === true) ?? PEER_COMPS[0];
 const bullFy28 = SCENARIOS.series[0].values[idxFy28];
@@ -100,144 +144,6 @@ const fmtDollarM = (n: number): string => (n < 0 ? `-$${fmtInt(Math.abs(n))}M` :
 const fmtPrice = (n: number, d = 2): string => `$${n.toFixed(d)}`;
 const fmtPct = (n: number, d = 1): string => `${n.toFixed(d)}%`;
 const fmtSignedPct = (n: number, d = 1): string => `${n >= 0 ? "+" : ""}${n.toFixed(d)}%`;
-
-// ── Themes (derived from consulting 4:5 light & dark) ────────────────────────
-const lightTheme = extendTheme(c.themes.light, {
-  colors: {
-    accentTint: "#EBF2F8",
-    forecastTint: "#EEF6F5",
-  },
-  textStyles: {
-    slideTitle: { size: 22, leading: 25.5 },
-    lead: { size: 11.5, leading: 15.5 },
-    moduleTitle: { size: 13, leading: 16.5 },
-    subtitle: { size: 9.5, leading: 12.5 },
-    body: { size: 10.2, leading: 14.0 },
-    kpiLabel: { size: 9.5, leading: 12 },
-    kpiValue: { size: 23, leading: 26 },
-    kpiDelta: { size: 9.5, leading: 12.5 },
-    kpiNote: { size: 8.8, leading: 11.5 },
-    takeaway: { size: 10, leading: 13.8 },
-    cardFooter: { size: 8.2, leading: 10.5 },
-    ribbonKicker: {
-      fontRole: "mono",
-      size: 7.4,
-      weight: 400,
-      leading: 9.5,
-      color: "muted",
-      letterSpacing: 0.5,
-    },
-    ribbonVal: {
-      fontRole: "sans",
-      size: 13.5,
-      weight: 600,
-      leading: 16,
-      color: "primary",
-      tnum: true,
-    },
-    sectionKicker: {
-      fontRole: "sans",
-      size: 8.5,
-      weight: 600,
-      leading: 11,
-      color: "secondary",
-      letterSpacing: 0.8,
-    },
-  },
-});
-
-const darkTheme = extendTheme(c.themes.dark, {
-  colors: {
-    subjectTint: "#20344A",
-    accentTint: "#1C2B3B",
-  },
-  textStyles: {
-    slideTitle: { size: 21, leading: 24.5 },
-    lead: { size: 11, leading: 14.8 },
-    moduleTitle: { size: 12.5, leading: 15.5 },
-    subtitle: { size: 9, leading: 12 },
-    heroTitleDisplay: {
-      fontRole: "serif",
-      size: 38,
-      weight: 400,
-      leading: 42,
-      color: "#FFFFFF",
-      strongWeight: 700,
-    },
-    heroSubtitle: {
-      size: 13.5,
-      leading: 18.5,
-      color: "#DCE7F3",
-    },
-    coverPill: {
-      fontRole: "mono",
-      size: 8,
-      weight: 700,
-      leading: 10,
-      color: "#061422",
-      letterSpacing: 0.7,
-      tnum: true,
-    },
-    coverMemo: {
-      extends: "coverPill",
-      weight: 400,
-      color: "#CBD9E8",
-      letterSpacing: 0.6,
-      tnum: null,
-    },
-    linkBar: {
-      fontRole: "sans",
-      size: 8.8,
-      weight: 500,
-      leading: 12,
-      color: "lead",
-      linkColor: "secondary",
-      linkUnderline: true,
-      tnum: true,
-    },
-    tblBrief: {
-      fontRole: "sans",
-      size: 8.8,
-      weight: 400,
-      leading: 11.2,
-      color: "ink",
-      tnum: true,
-      strongWeight: 600,
-    },
-    tblBriefHeader: {
-      extends: "tblBrief",
-      size: 8.2,
-      weight: 600,
-      leading: 10.5,
-      color: "primary",
-      strongWeight: null,
-    },
-    tblBriefSub: {
-      extends: "tblBrief",
-      weight: 600,
-      strongWeight: null,
-    },
-  },
-  tableStyles: {
-    peerBrief: {
-      cellPadding: [3.6, 5],
-      headerPadding: [3.6, 5],
-      textStyle: "tblBrief",
-      headerTextStyle: "tblBriefHeader",
-      subtotalTextStyle: "tblBriefSub",
-      valign: "center",
-      headerFill: "surface",
-      stripeFill: "cardFill",
-      subtotalFill: "accentTint",
-      topRule: solidBorder(0.95, "primary"),
-      bottomRule: doubleBorder(0.65, 1.3, "primary"),
-      headerBottom: solidBorder(0.65, "primary"),
-      rowRule: solidBorder(0.35, "borderLight"),
-      subtotalTop: dashedBorder(0.6, "secondary"),
-      colRule: solidBorder(0.35, "borderLight"),
-    },
-  },
-});
 
 // ── Page 1: Cover Hero (full-bleed photo + gradient scrim + stacked 4:5 meta) ─
 const coverPage = page(
@@ -280,14 +186,13 @@ const coverPage = page(
     ),
     layerItem(
       { align: "stretch", valign: "stretch", inset: [86, 36, 54, 36] },
-      c.hero({
+      heroBlock("4:5", {
         align: "start",
         valign: "optical",
         eyebrow: `Executive Brief  ·  ${COMPANY.ticker}`,
-        rule: "accent",
         title: `${COMPANY.name}:\nGrid-Forming Scale`,
         titleScale: "display",
-        subtitle: `Software-attached storage lifting FY 2026E revenue to ${fmtDollarM(revFy26)} (${fmtSignedPct(revYoyFy26Pct)} YoY) and driving positive free cash flow.`,
+        subtitle: `Software-attached storage lifting FY\u00A02026E revenue to ${fmtDollarM(revFy26)} (${fmtSignedPct(revYoyFy26Pct)} YoY) and driving positive free cash flow.`,
         meta: [
           {
             label: "Rating & Spot Price",
@@ -295,7 +200,7 @@ const coverPage = page(
           },
           {
             label: "12-Month Target / Upside",
-            value: `${fmtPrice(COMPANY.targetPrice12m)}  (+$${COMPANY.targetUpsideDollar.toFixed(2)}/sh, ${fmtSignedPct(COMPANY.targetUpsidePct)})`,
+            value: `${fmtPrice(COMPANY.targetPrice12m)}  (+\u2060$${COMPANY.targetUpsideDollar.toFixed(2)}\u2060/\u2060sh, ${fmtSignedPct(COMPANY.targetUpsidePct)})`,
           },
           {
             label: "FY 2026E Revenue / FCF",
@@ -310,7 +215,7 @@ const coverPage = page(
           author: COMPANY.author,
           date: COMPANY.date,
         },
-        note: `Swipe / page through: KPIs · Trajectory Charts · P&L Bridge & Range · Scenarios & Peers.`,
+        note: `Swipe / page through: KPIs · Trajectory · Mix & Margins · P&L Bridge & Range · Scenarios & Peers.`,
         label: "brief-cover-hero",
       }),
     ),
@@ -328,103 +233,123 @@ const coverPage = page(
 );
 
 // ── Page 2: Key Thesis & KPI Snapshot ────────────────────────────────────────
-const thesisPage = c.page(
+const thesisPage = slidePage(
+  "4:5",
   {
     id: "thesis",
     bookmark: "Thesis & KPIs",
     top: {
-      left: c.branding(COMPANY.name, "Brief"),
-      right: c.sticker("01 / THESIS"),
+      left: { kind: "branding", title: COMPANY.name, subtitle: "Brief" },
+      right: "01 / THESIS",
     },
-    bottom: c.footer({
-      source: c.source(`${COMPANY.author}; company estimates`),
+    bottom: {
+      kind: "footer",
+      cite: `${COMPANY.author}; company estimates`,
       pageNumber: "pageOfTotal",
-    }),
+    },
     eyebrow: "01  |  Investment Thesis",
     title: "Four Key Metrics & Three Core Pillars",
-    lead: `High-attach GridOS software shifts mix toward recurring revenue (${fmtPct(recShareFy26Pct)} in FY 2026E) and self-funded cash flow.`,
+    lead: `High-attach GridOS software shifts mix toward recurring revenue (${fmtPct(recShareFy26Pct)} in FY\u00A02026E) and self-funded cash flow.`,
     titleBand: "auto",
   },
   stack({ gap: 14, align: "stretch", label: "brief-thesis-stack" }, [
     box(
       { height: 232, align: "stretch", valign: "stretch", label: "brief-kpi-box" },
-      c.slideGrid({ cols: 12, rows: 4, label: "brief-kpi-grid" }, [
-        c.module(
-          {
-            col: 0,
-            row: 0,
-            span: "6x2",
-            footer: `FY22–28E CAGR: ${fmtPct(revCagr22to28Pct)}`,
-            label: "b-kpi-rev",
-          },
-          c.kpi({
-            label: "FY 2026E Revenue",
-            value: fmtDollarM(revFy26),
-            delta: fmtSignedPct(revYoyFy26Pct),
-            deltaTone: "positive",
-            deltaLayout: "inline",
-            note: `vs ${fmtDollarM(revFy25)} in FY 2025`,
-          }),
-        ),
-        c.module(
-          {
-            col: 6,
-            row: 0,
-            span: "6x2",
-            footer: `${fmtPct(SEGMENTS[2].grossMarginFy26e)} gross margin`,
-            label: "b-kpi-arr",
-          },
-          c.kpi({
-            label: "GridOS ARR",
-            value: fmtDollarM(COMPANY.gridOsArrM),
-            delta: `${COMPANY.gridOsNdrPct}% NDR`,
-            deltaTone: "primary",
-            deltaLayout: "below",
-            note: `${COMPANY.deployedSites} live sites`,
-          }),
-        ),
-        c.module(
-          {
-            col: 0,
-            row: 2,
-            span: "6x2",
-            footer: `${fmtPct(fcfMarginFy26Pct)} FCF margin`,
-            label: "b-kpi-fcf",
-          },
-          c.kpi({
-            label: "FY 2026E FCF",
-            value: fmtDollarM(fcfFy26),
-            delta: fmtSignedPct(fcfYoyFy26Pct),
-            deltaTone: "positive",
-            deltaLayout: "inline",
-            note: `Up from ${fmtDollarM(fcfFy24)} FY24`,
-          }),
-        ),
-        c.module(
-          {
-            col: 6,
-            row: 2,
-            span: "6x2",
-            footer: `Spot: ${fmtPrice(COMPANY.spotPrice)}`,
-            label: "b-kpi-pt",
-          },
-          c.kpi({
-            label: "12M Target Price",
-            value: fmtPrice(COMPANY.targetPrice12m),
-            delta: `${fmtSignedPct(COMPANY.targetUpsidePct)} upside`,
-            deltaTone: "positive",
-            deltaLayout: "below",
-            note: `${subjectPeer.evEbitdaFy26e.toFixed(1)}x EV/EBITDA`,
-          }),
-        ),
-      ]),
+      grid(
+        {
+          columns: [fr(1), fr(1)],
+          rows: [fr(1), fr(1)],
+          align: "stretch",
+          valign: "stretch",
+          label: "brief-kpi-grid",
+        },
+        [
+          gridItem(
+            { col: 0, row: 0 },
+            panel(
+              {
+                format: "4:5",
+                dividers: ["right", "bottom"],
+                footer: `FY22–28E CAGR: ${fmtPct(revCagr22to28Pct)}`,
+                label: "b-kpi-rev",
+              },
+              kpiCard({
+                label: "FY 2026E Revenue",
+                value: fmtDollarM(revFy26),
+                delta: fmtSignedPct(revYoyFy26Pct),
+                deltaTone: "positive",
+                deltaLayout: "inline",
+                note: `vs ${fmtDollarM(revFy25)} in FY\u00A02025`,
+              }),
+            ),
+          ),
+          gridItem(
+            { col: 1, row: 0 },
+            panel(
+              {
+                format: "4:5",
+                dividers: ["left", "bottom"],
+                footer: `${fmtPct(SEGMENTS[2].grossMarginFy26e)} gross margin`,
+                label: "b-kpi-arr",
+              },
+              kpiCard({
+                label: "GridOS ARR",
+                value: fmtDollarM(COMPANY.gridOsArrM),
+                delta: `${COMPANY.gridOsNdrPct}% NDR`,
+                deltaTone: "primary",
+                deltaLayout: "below",
+                note: `${COMPANY.deployedSites} live sites`,
+              }),
+            ),
+          ),
+          gridItem(
+            { col: 0, row: 1 },
+            panel(
+              {
+                format: "4:5",
+                dividers: ["right", "top"],
+                footer: `${fmtPct(fcfMarginFy26Pct)} FCF margin`,
+                label: "b-kpi-fcf",
+              },
+              kpiCard({
+                label: "FY 2026E FCF",
+                value: fmtDollarM(fcfFy26),
+                delta: fmtSignedPct(fcfYoyFy26Pct),
+                deltaTone: "positive",
+                deltaLayout: "inline",
+                note: `Up from ${fmtDollarM(fcfFy24)} FY24`,
+              }),
+            ),
+          ),
+          gridItem(
+            { col: 1, row: 1 },
+            panel(
+              {
+                format: "4:5",
+                dividers: ["left", "top"],
+                footer: `Spot: ${fmtPrice(COMPANY.spotPrice)}`,
+                label: "b-kpi-pt",
+              },
+              kpiCard({
+                label: "12M Target Price",
+                value: fmtPrice(COMPANY.targetPrice12m),
+                delta: `${fmtSignedPct(COMPANY.targetUpsidePct)} upside`,
+                deltaTone: "positive",
+                deltaLayout: "below",
+                note: `${subjectPeer.evEbitdaFy26e.toFixed(1)}x EV/EBITDA`,
+              }),
+            ),
+          ),
+        ],
+      ),
     ),
     hRule({ weight: 0.75, color: "borderStrong" }),
     flex(
       1,
       stack({ gap: 8, align: "stretch", label: "brief-pillars-stack" }, [
         text("sectionKicker", "UNDERWRITING PILLARS"),
-        c.bullets(
+        bulletList(
+          "4:5",
           THESIS_PILLARS.map((pillar) => ({
             lead: `${pillar.code}  ${pillar.lead}`,
             body: pillar.body,
@@ -434,10 +359,11 @@ const thesisPage = c.page(
         ),
       ]),
     ),
-    c.takeaway(
+    takeawayBox(
+      "4:5",
       [
         strong("Bottom line: "),
-        `MGS trades at ${subjectPeer.evEbitdaFy26e.toFixed(1)}x FY 2026E EBITDA vs ${PEER_MEDIAN.evEbitdaFy26e.toFixed(1)}x peer median despite +${(subjectPeer.revGrowthFy26e - PEER_MEDIAN.revGrowthFy26e).toFixed(1)}pp faster top-line growth.`,
+        `MGS trades at ${subjectPeer.evEbitdaFy26e.toFixed(1)}x FY\u00A02026E EBITDA vs ${PEER_MEDIAN.evEbitdaFy26e.toFixed(1)}x peer median despite +${(subjectPeer.revGrowthFy26e - PEER_MEDIAN.revGrowthFy26e).toFixed(1)}pp faster top-line growth.`,
       ],
       { tone: "primary", label: "brief-takeaway" },
     ),
@@ -445,30 +371,30 @@ const thesisPage = c.page(
 );
 
 // ── Page 3: Revenue & FCF Dual Charts (tests compact 4:5 isShort threshold) ──
-const chartsPage = c.page(
+const chartsPage = slidePage(
+  "4:5",
   {
     id: "charts",
     bookmark: "Revenue & FCF",
     top: {
-      left: c.tracker("02  |  Financial Trajectory"),
-      right: c.sticker(COMPANY.ticker),
+      left: { kind: "tracker", text: "02  |  Financial Trajectory" },
+      right: COMPANY.ticker,
     },
-    bottom: c.footer({
-      source: c.source({
-        note: "Both viewports sit below 4:5 shortHeight (180pt), activating compact chart typography.",
-        cite: `${COMPANY.author} estimates`,
-      }),
+    bottom: {
+      kind: "footer",
+      note: "Both viewports sit below 4:5 shortHeight (180pt), activating compact chart typography.",
+      cite: `${COMPANY.author} estimates`,
       pageNumber: "pageOfTotal",
-    }),
+    },
     eyebrow: "02  |  Growth & Cash Flow",
     title: "Revenue Crosses $1B as FCF Inflects",
-    lead: `Six-year FY 2022–FY 2028E bar history & forecast showing negative peak-capex years (${fmtDollarM(fcfFy22)} / ${fmtDollarM(fcfFy23)}) turning sharply positive.`,
+    lead: `Six-year FY\u00A02022–FY\u00A02028E bar history & forecast showing negative peak-capex years (${fmtDollarM(fcfFy22)} / ${fmtDollarM(fcfFy23)}) turning sharply positive.`,
     titleBand: "auto",
   },
   stack({ gap: 11, align: "stretch", label: "brief-charts-stack" }, [
     flex(
       1,
-      c.exhibitFrame({
+      exhibitCard("4:5", {
         tag: "Exhibit 1  |  Top-Line Scale",
         title: "Total Annual Revenue ($M, FY22–FY28E)",
         body: chart(
@@ -498,7 +424,7 @@ const chartsPage = c.page(
     ),
     flex(
       1,
-      c.exhibitFrame({
+      exhibitCard("4:5", {
         tag: "Exhibit 2  |  Cash Conversion",
         title: "Free Cash Flow ($M, FY22–FY28E)",
         body: chart(
@@ -561,7 +487,123 @@ const chartsPage = c.page(
   ]),
 );
 
-// ── Page 4: FY26E P&L-to-FCF Waterfall + Light Football Field (compact 4:5) ─
+// ── Page 4: Stacked Horizontal Mix & Diverging Margin Structure (4:5 compact) ─
+const mixMarginPage = slidePage(
+  "4:5",
+  {
+    id: "mix-margin",
+    bookmark: "Mix & Margin Structure",
+    top: {
+      left: { kind: "tracker", text: "03  |  Mix & Margin Structure" },
+      right: COMPANY.ticker,
+    },
+    bottom: {
+      kind: "footer",
+      note: "Compact 4:5 stackedHorizontalBars exhibits with auto-fit inside-segment labels and WCAG contrast selection.",
+      cite: `${COMPANY.author} estimates`,
+      pageNumber: "pageOfTotal",
+    },
+    eyebrow: "03  |  Mix & Margin Structure",
+    title: "Recurring Mix Crosses 20% as Margin Doubles",
+    lead: `GridOS & O&M reach ${fmtPct(recShareFy28Pct)} of revenue by FY\u00A02028E while gross margin (+${(gmFy28Pct - gmFy24Pct).toFixed(1)}pp) and OpEx discipline lift EBITDA margin to ${fmtPct(ebitdaMarginFy28Pct)}.`,
+    titleBand: "auto",
+  },
+  stack({ gap: 11, align: "stretch", label: "brief-mix-margin-stack" }, [
+    flex(
+      1,
+      exhibitCard("4:5", {
+        tag: "Exhibit 3  |  100% Segment Mix (Stacked Horizontal)",
+        title: "Revenue Share by Line of Business (% of Total)",
+        body: chart(
+          stackedHorizontalBars({
+            categories: fy24to28Categories,
+            axisLabel: "Share (%)",
+            valueFmt: "{:.0f}%",
+            showTotals: false,
+            segmentLabels: "fit",
+            legendLoc: "top",
+            series: [
+              barSeries("GridOS", gridOsShareFy24to28, { color: "forecast" }),
+              barSeries("O&M", omShareFy24to28, { color: "series3" }),
+              barSeries("Power Elec.", sicShareFy24to28, { color: "series2" }),
+              barSeries("Storage (LFP)", lfpShareFy24to28, { color: "series1" }),
+            ],
+            marks: [
+              referenceLine(20, {
+                label: "20% recur.",
+                labelPlacement: "legend",
+                color: "positive",
+                lineStyle: "dashed",
+              }),
+              pointMarker({
+                categoryIndex: 4,
+                value: recShareFy28Pct,
+                shape: "diamond",
+                label: `FY28E ${fmtPct(recShareFy28Pct)}`,
+                labelPlacement: "legend",
+                color: "positive",
+              }),
+            ],
+          }),
+          { label: "brief-chart-mix-hstacked" },
+        ),
+        fill: "cardFill",
+        stroke: { weight: 0.55, color: "borderLight" },
+        padding: [8, 10],
+        radius: 4,
+        label: "brief-exhibit-mix-hstacked",
+      }),
+    ),
+    flex(
+      1.05,
+      exhibitCard("4:5", {
+        tag: "Exhibit 4  |  Diverging Margin Structure (% of Rev)",
+        title: "Gross Margin (+) vs. OpEx (-) → Adj. EBITDA Margin",
+        body: chart(
+          stackedHorizontalBars({
+            categories: fy24to28Categories,
+            axisLabel: "% of Revenue",
+            valueFmt: "{:.1f}%",
+            xLim: [-25, 50],
+            showTotals: true,
+            segmentLabels: "fit",
+            legendLoc: "top",
+            series: [
+              barSeries("Gross Margin", gmPctFy24to28, { color: "series1" }),
+              barSeries("R&D %", rdPctFy24to28, { color: "negative" }),
+              barSeries("SG&A %", sgaPctFy24to28, { color: "warning" }),
+            ],
+            marks: [
+              valueBand(-25, 0, {
+                label: "OpEx drag",
+                labelPlacement: "legend",
+                color: "negative",
+                opacity: 0.08,
+                edgeStyle: "dotted",
+              }),
+              growthArrow({
+                startIndex: 0,
+                endIndex: 4,
+                startValue: gmFy24Pct,
+                endValue: gmFy28Pct,
+                label: `+${(gmFy28Pct - gmFy24Pct).toFixed(1)}pp GM`,
+                color: "positive",
+              }),
+            ],
+          }),
+          { label: "brief-chart-margin-hstacked" },
+        ),
+        fill: "cardFill",
+        stroke: { weight: 0.55, color: "borderLight" },
+        padding: [8, 10],
+        radius: 4,
+        label: "brief-exhibit-margin-hstacked",
+      }),
+    ),
+  ]),
+);
+
+// ── Page 5: FY26E P&L-to-FCF Waterfall + Light Football Field (compact 4:5) ─
 const RANGE_TONE_COLOR: Readonly<Record<(typeof VALUATION_RANGES)[number]["tone"], string>> = {
   muted: "series5",
   primary: "series1",
@@ -569,31 +611,31 @@ const RANGE_TONE_COLOR: Readonly<Record<(typeof VALUATION_RANGES)[number]["tone"
   target: "positive",
 };
 
-const bridgeRangePage = c.page(
+const bridgeRangePage = slidePage(
+  "4:5",
   {
     id: "bridge-range",
     bookmark: "Bridge & Valuation Range",
     top: {
-      left: c.tracker("03  |  Conversion & Range"),
-      right: c.sticker(COMPANY.ticker),
+      left: { kind: "tracker", text: "04  |  Conversion & Range" },
+      right: COMPANY.ticker,
     },
-    bottom: c.footer({
-      source: c.source({
-        note: "4:5 portrait exhibits: compact mid-bridge subtotal waterfall (marks-only auto legend) & light-theme football field.",
-        cite: `${COMPANY.author} estimates`,
-      }),
+    bottom: {
+      kind: "footer",
+      note: "4:5 portrait exhibits: compact mid-bridge subtotal waterfall (marks-only auto legend) & light-theme football field.",
+      cite: `${COMPANY.author} estimates`,
       pageNumber: "pageOfTotal",
-    }),
-    eyebrow: "03  |  P&L Conversion & Valuation",
+    },
+    eyebrow: "04  |  P&L Conversion & Valuation",
     title: "Revenue-to-FCF Walk & Fair Value Range",
-    lead: `FY 2026E converts ${fmtDollarM(revFy26)} revenue into ${fmtDollarM(fcfFy26)} FCF (${fmtPct(fcfMarginFy26Pct)}); triangulation centers around ${fmtPrice(COMPANY.targetPrice12m, 0)}/sh.`,
+    lead: `FY\u00A02026E converts ${fmtDollarM(revFy26)} revenue into ${fmtDollarM(fcfFy26)} FCF (${fmtPct(fcfMarginFy26Pct)}); triangulation centers around ${fmtPrice(COMPANY.targetPrice12m, 0)}\u2060/\u2060sh.`,
     titleBand: "auto",
   },
   stack({ gap: 11, align: "stretch", label: "brief-bridge-range-stack" }, [
     flex(
       1,
-      c.exhibitFrame({
-        tag: "Exhibit 3  |  FY26E Revenue to FCF Walk ($M)",
+      exhibitCard("4:5", {
+        tag: "Exhibit 5  |  FY26E Revenue to FCF Walk ($M)",
         title: "Full P&L-to-Cash Conversion Waterfall",
         body: chart(
           varianceBridge({
@@ -630,8 +672,8 @@ const bridgeRangePage = c.page(
     ),
     flex(
       1.15,
-      c.exhibitFrame({
-        tag: "Exhibit 4  |  Valuation Football Field ($/sh)",
+      exhibitCard("4:5", {
+        tag: "Exhibit 6  |  Valuation Football Field ($/sh)",
         title: "Implied Share Price Range (Light Theme)",
         body: chart(
           footballField({
@@ -679,7 +721,7 @@ const bridgeRangePage = c.page(
   ]),
 );
 
-// ── Page 5: Scenario Valuation + Peer Multiples Snapshot + Disclosures link ──
+// ── Page 6: Scenario Valuation + Peer Multiples Snapshot + Disclosures link ──
 const peerBriefRows: TableRowSpec[] = [
   ...PEER_COMPS.map((p) =>
     tableRow(
@@ -711,26 +753,27 @@ const peerBriefRows: TableRowSpec[] = [
   ),
 ];
 
-const valuationPage = c.page(
+const valuationPage = slidePage(
+  "4:5",
   {
     id: "valuation",
     theme: "dark",
     bookmark: "Scenarios & Peers",
     top: {
-      left: c.tracker("04  |  Valuation & Comps"),
-      right: c.sticker([`${COMPANY.rating} · `, pageNumber(), " / ", totalPages()]),
+      left: { kind: "tracker", text: "05  |  Valuation & Comps" },
+      right: [`${COMPANY.rating} · `, pageNumber(), " / ", totalPages()],
     },
-    bottom: c.disclaimer(DISCLAIMER_TEXT),
-    eyebrow: "04  |  Scenario Valuation & Peers",
+    bottom: { kind: "disclaimer", runs: DISCLAIMER_TEXT },
+    eyebrow: "05  |  Scenario Valuation & Peers",
     title: `Risk / Reward Skews Positive (${fmtPrice(bearFy28, 0)}–${fmtPrice(bullFy28, 0)})`,
-    lead: `Base FY 2028E (${fmtPrice(baseFy28, 0)}) and Bull (${fmtPrice(bullFy28, 0)}) reflect re-rating toward software-enabled peer multiples.`,
+    lead: `Base FY\u00A02028E (${fmtPrice(baseFy28, 0)}) and Bull (${fmtPrice(bullFy28, 0)}) reflect re-rating toward software-enabled peer multiples.`,
     titleBand: "auto",
   },
   stack({ gap: 11, align: "stretch", label: "brief-val-stack" }, [
     flex(
       1,
-      c.exhibitFrame({
-        tag: "Exhibit 5  |  Five-Scenario Paths (USD / sh)",
+      exhibitCard("4:5", {
+        tag: "Exhibit 7  |  Five-Scenario Paths (USD / sh)",
         title: "Implied Share Price Trajectories (FY24–FY28E)",
         body: chart(
           multiScenarioLines({
@@ -820,19 +863,20 @@ const valuationPage = c.page(
   ]),
 );
 
-const spec = c.document({
+const spec = document({
   metadata: {
     title: `${COMPANY.name} (${COMPANY.ticker}) — 4:5 Executive Brief`,
     author: COMPANY.author,
     subject: `${COMPANY.sector} — ${COMPANY.memoId}`,
     keywords: ["Meridian Grid Systems", "MGS", "4:5 Brief", "f10"],
   },
+  defaultPageSize: FORMAT_METRICS["4:5"].pageSize,
   themes: {
-    light: lightTheme,
-    dark: darkTheme,
+    light: BRIEF_LIGHT_THEME,
+    dark: BRIEF_DARK_THEME,
   },
   defaultTheme: "light",
-  pages: [coverPage, thesisPage, chartsPage, bridgeRangePage, valuationPage],
+  pages: [coverPage, thesisPage, chartsPage, mixMarginPage, bridgeRangePage, valuationPage],
 });
 
 const doc: BuiltDocument = builtDocument({

@@ -4,9 +4,10 @@ use super::{
 use crate::charts::marks::{Aabb, Segment2D, segment_intersects_aabb};
 use crate::charts::{
     BandScale, BarSeriesInput, CalloutMark, ChartClipState, ChartError, ChartLegendLoc, ChartMark,
-    ChartPrimitive, ChartRenderSpec, ChartTextAnchor, ChartTextBaseline, ChartViewport,
-    LinearScale, ReferenceLineMark, STACKED_TIMELINE_BARS_BAND_PADDING, StackedTimelineBarsInput,
-    render_chart, render_stacked_timeline_bars,
+    ChartMarkerShape, ChartPrimitive, ChartRenderSpec, ChartTextAnchor, ChartTextBaseline,
+    ChartViewport, LineOverlayAxis, LineOverlayMark, LinearScale, PointMarkerMark,
+    ReferenceLineMark, STACKED_TIMELINE_BARS_BAND_PADDING, SegmentLabelMode, SeriesMarker,
+    StackedTimelineBarsInput, render_chart, render_stacked_timeline_bars,
 };
 use crate::diagnostic::DiagnosticCode;
 use crate::format::ValueFormatSpec;
@@ -45,6 +46,7 @@ fn stacked_timeline_bars_scenario_1_positive_stack_colors_separators_legend_and_
         value_fmt: Some(ValueFormatSpec::parse("${:.0f}M").unwrap()),
         y_lim: None,
         show_totals: true,
+        segment_labels: SegmentLabelMode::None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -237,6 +239,7 @@ fn stacked_timeline_bars_scenario_2_diverging_stacks_and_zero_omission() {
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((-50.0, 60.0)),
         show_totals: true,
+        segment_labels: SegmentLabelMode::None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -376,6 +379,7 @@ fn stacked_timeline_bars_scenario_3_forecast_zone_preserves_series_colors_and_le
         value_fmt: None,
         y_lim: None,
         show_totals: true,
+        segment_labels: SegmentLabelMode::None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -465,6 +469,7 @@ fn stacked_timeline_bars_scenario_4_auto_domain_headroom_and_show_totals_false()
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: None,
         show_totals,
+        segment_labels: SegmentLabelMode::None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -533,6 +538,7 @@ fn stacked_timeline_bars_scenario_5_explicit_ylim_clipping_top_pad_and_missing_g
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 60.0)),
         show_totals: true,
+        segment_labels: SegmentLabelMode::None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -577,6 +583,7 @@ fn stacked_timeline_bars_scenario_5_explicit_ylim_clipping_top_pad_and_missing_g
         value_fmt: None,
         y_lim: Some((0.0, 40.0)),
         show_totals: true,
+        segment_labels: SegmentLabelMode::None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -652,6 +659,7 @@ fn stacked_timeline_bars_scenario_5_explicit_ylim_clipping_top_pad_and_missing_g
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((-50.0, 50.0)),
         show_totals: true,
+        segment_labels: SegmentLabelMode::None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -782,6 +790,7 @@ fn stacked_timeline_bars_scenario_6_marks_domain_expansion_and_collision_prefixe
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: None,
         show_totals: true,
+        segment_labels: SegmentLabelMode::None,
         legend_loc: None,
         legend_ncol: None,
         marks: vec![
@@ -906,6 +915,7 @@ fn stacked_timeline_bars_scenario_6_marks_domain_expansion_and_collision_prefixe
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 120.0)),
         show_totals: false,
+        segment_labels: SegmentLabelMode::None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::ReferenceLine(ReferenceLineMark {
@@ -961,6 +971,7 @@ fn stacked_timeline_bars_scenario_6_marks_domain_expansion_and_collision_prefixe
         value_fmt: Some(ValueFormatSpec::parse("${:,.2f}").unwrap()),
         y_lim: None,
         show_totals: true,
+        segment_labels: SegmentLabelMode::None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -994,6 +1005,7 @@ fn stacked_timeline_bars_scenario_6_marks_domain_expansion_and_collision_prefixe
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         show_totals: false,
+        segment_labels: SegmentLabelMode::None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: (0..6)
@@ -1056,6 +1068,7 @@ fn stacked_timeline_bars_scenario_6_marks_domain_expansion_and_collision_prefixe
         value_fmt: None,
         y_lim: None,
         show_totals: true,
+        segment_labels: SegmentLabelMode::None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -1087,6 +1100,7 @@ fn stacked_timeline_bars_scenario_6_marks_domain_expansion_and_collision_prefixe
         value_fmt: None,
         y_lim: None,
         show_totals: false,
+        segment_labels: SegmentLabelMode::None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -1134,6 +1148,7 @@ fn stacked_timeline_bars_skips_absorbed_and_quantized_zero_height_segments_witho
         value_fmt: None,
         y_lim: Some((0.0, 2.0e20)),
         show_totals: false,
+        segment_labels: SegmentLabelMode::None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -1176,6 +1191,7 @@ fn stacked_timeline_bars_skips_absorbed_and_quantized_zero_height_segments_witho
         value_fmt: None,
         y_lim: Some((0.0, 2.0e20)),
         show_totals: false,
+        segment_labels: SegmentLabelMode::None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -1218,6 +1234,7 @@ fn stacked_timeline_bars_skips_absorbed_and_quantized_zero_height_segments_witho
         value_fmt: None,
         y_lim: Some((-100.0, 100.0)),
         show_totals: false,
+        segment_labels: SegmentLabelMode::None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -1265,6 +1282,7 @@ fn stacked_timeline_bars_skips_absorbed_and_quantized_zero_height_segments_witho
         value_fmt: None,
         y_lim: Some((0.0, 200.0)),
         show_totals: false,
+        segment_labels: SegmentLabelMode::None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -1307,6 +1325,7 @@ fn stacked_timeline_bars_skips_absorbed_and_quantized_zero_height_segments_witho
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         show_totals: false,
+        segment_labels: SegmentLabelMode::None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -1355,6 +1374,7 @@ fn polish_scenario_2_stacked_timeline_bars_zero_boundary_and_normal_parity() {
         value_fmt: None,
         y_lim: None,
         show_totals: true,
+        segment_labels: SegmentLabelMode::None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -1398,5 +1418,1093 @@ fn polish_scenario_2_stacked_timeline_bars_zero_boundary_and_normal_parity() {
             .unwrap()
             .scene
             .plot_box
+    );
+}
+
+#[test]
+fn stacked_timeline_bars_scenario_8_segment_labels_fit_line_overlay_callout_and_totals() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let dark_fill = rgb(30, 58, 138);
+    let light_fill = rgb(250, 204, 21);
+
+    // 1. Wide segments (dark & light), narrow sliver, zero, dense-column (`1.5pt <= margin_x < 2.5pt`),
+    //    and `lineOverlay` with:
+    //    - polyline-only crossing over wide segment (cat 0, bot=50 -> center 25) and dense-column segment
+    //    - marker landing directly on wide segment's center (cat 1, bot=50 -> center 25)
+    //    - marker sitting `0.1..0.75pt` vertically from a segment label with a sloped polyline crossing (cat 2)
+    let vp_wide = ChartViewport::new(pt(420.0), pt(240.0)).unwrap();
+    let base_fit = StackedTimelineBarsInput {
+        categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
+        series: vec![
+            BarSeriesInput {
+                name: "Core".to_owned(),
+                values: vec![50.0, 50.0, 50.0],
+                color: Some(dark_fill),
+            },
+            BarSeriesInput {
+                name: "Cloud".to_owned(),
+                values: vec![40.0, 4.0, 40.0], // Q2 Cloud=4 is narrow sliver -> omitted
+                color: Some(light_fill),
+            },
+            BarSeriesInput {
+                name: "Zero".to_owned(),
+                values: vec![0.0, 0.0, 0.0],
+                color: Some(rgb(16, 185, 129)),
+            },
+        ],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        y_lim: Some((0.0, 100.0)),
+        show_totals: false,
+        segment_labels: SegmentLabelMode::Fit,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+    let out_plain = render_stacked_timeline_bars(&base_fit, vp_wide, &theme, &shaper).unwrap();
+    assert!(
+        out_plain.diagnostics.is_empty(),
+        "{:?}",
+        out_plain.diagnostics
+    );
+
+    // Extract emitted segment texts (excluding axis ticks which sit outside plot_box).
+    let plot_plain = out_plain.scene.plot_box;
+    let plain_seg_texts: Vec<_> = out_plain
+        .scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Text(t)
+                if t.anchor == ChartTextAnchor::Middle
+                    && t.baseline == ChartTextBaseline::CapCenter
+                    && t.weight == 500
+                    && t.tnum
+                    && t.position.y.get() > plot_plain.y().get()
+                    && t.position.y.get() < plot_plain.bottom().unwrap().get() =>
+            {
+                Some(t)
+            }
+            _ => None,
+        })
+        .collect();
+    // 5 wide segments emit labels (Q1: 50, 40; Q2: 50; Q3: 50, 40); Q2's sliver "4" and all zeros omit.
+    assert_eq!(plain_seg_texts.len(), 5);
+    assert!(
+        plain_seg_texts
+            .iter()
+            .all(|t| t.content != "4" && t.content != "0")
+    );
+    // Dark fill uses light halo text; light fill uses dark ink text.
+    for txt in &plain_seg_texts {
+        if txt.content == "50" {
+            assert_eq!(txt.color, theme.marker_halo_color);
+        } else if txt.content == "40" {
+            assert_eq!(txt.color, theme.label_color);
+        }
+    }
+
+    // Compute exact vertical geometry of Q3's bottom segment label ("50") so we can place a
+    // `lineOverlay` marker `0.4pt` vertically above that label's top edge (strictly inside
+    // `0.1..0.75pt`, so unpadded marker misses the text AABB while `pad_y = 0.75pt` catches it!).
+    let y_scale =
+        LinearScale::new((0.0, 100.0), (plot_plain.bottom().unwrap(), plot_plain.y())).unwrap();
+    let q3_seg_txt = plain_seg_texts
+        .iter()
+        .find(|t| {
+            t.content == "50"
+                && t.position.x.get() > plot_plain.x().get() + plot_plain.width().get() * 0.65
+        })
+        .expect("expected Q3 50 label");
+    let q3_label_aabb = Aabb::from_rect(measure_chart_text_aabb(
+        &shaper,
+        &theme.font_families,
+        q3_seg_txt,
+    ));
+    let marker_r = crate::charts::multi_scenario_lines::series::marker_obstacle_extent(
+        ChartMarkerShape::Circle,
+        crate::charts::multi_scenario_lines::series::line_marker_radius_pt(false),
+    );
+    // Desired marker center y: marker bottom edge sits 0.4pt above `q3_label_aabb.top` ->
+    // `cy = q3_label_aabb.top - 0.4 - marker_r`. Convert `cy` back to data value in `[0, 100]`.
+    let desired_cy = q3_label_aabb.top - 0.4 - marker_r;
+    let plot_top_f = f64::from(plot_plain.y().get());
+    let plot_bot_f = f64::from(plot_plain.bottom().unwrap().get());
+    let near_marker_val = 100.0 * (plot_bot_f - desired_cy) / (plot_bot_f - plot_top_f);
+    let actual_cy = f64::from(y_scale.map(near_marker_val).unwrap().get());
+    let gap_to_label = q3_label_aabb.top - (actual_cy + marker_r);
+    assert!(
+        gap_to_label > 0.1 && gap_to_label < 0.75,
+        "expected marker-to-label gap in (0.1, 0.75)pt, got {gap_to_label}"
+    );
+
+    // 2. Combined `lineOverlay` test:
+    //    - cat 0: no marker (None -> polyline spans cat 1..cat 2? Better: 4 categories so cat 1 has
+    //      polyline-only crossing without a marker, cat 0 & cat 2 have markers!)
+    let with_overlay = StackedTimelineBarsInput {
+        categories: vec![
+            "Q1".to_owned(),
+            "Q2".to_owned(),
+            "Q3".to_owned(),
+            "Q4".to_owned(),
+        ],
+        series: vec![
+            BarSeriesInput {
+                name: "Core".to_owned(),
+                values: vec![50.0, 50.0, 50.0, 50.0],
+                color: Some(dark_fill),
+            },
+            BarSeriesInput {
+                name: "Cloud".to_owned(),
+                values: vec![40.0, 40.0, 40.0, 40.0],
+                color: Some(light_fill),
+            },
+        ],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        y_lim: Some((0.0, 100.0)),
+        show_totals: false,
+        segment_labels: SegmentLabelMode::Fit,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![
+            // Overlay 0 (with markers):
+            // - Q1: marker right on Core center (25.0) -> omits Q1 "50".
+            // - Q2: None (no marker on Q2 Core).
+            // - Q3: marker sitting ~0.4pt above Core label top edge with sloped polyline down to Q4 (10.0) -> omits Q3 "50" via pad_y expansion!
+            ChartMark::LineOverlay(LineOverlayMark {
+                values: vec![Some(25.0), None, Some(near_marker_val), Some(10.0)],
+                axis: LineOverlayAxis::Primary,
+                label: None,
+                color: Some(rgb(220, 38, 38)),
+                line_style: None,
+                marker: SeriesMarker::Circle,
+                show_values: false,
+            }),
+            // Overlay 1 (polyline-only, marker: None): crosses Q2 Core center (25.0) -> emits Q2 "50"
+            // WITH `calloutFill` backdrop + contrast re-gating!
+            ChartMark::LineOverlay(LineOverlayMark {
+                values: vec![None, Some(25.0), Some(80.0), None],
+                axis: LineOverlayAxis::Primary,
+                label: None,
+                color: Some(rgb(16, 185, 129)),
+                line_style: None,
+                marker: SeriesMarker::None,
+                show_values: false,
+            }),
+        ],
+    };
+    let out_ov = render_stacked_timeline_bars(&with_overlay, vp_wide, &theme, &shaper).unwrap();
+    assert!(
+        out_ov.diagnostics.is_empty(),
+        "marker-occluded and pad_y-occluded segment labels must omit cleanly without collision: {:?}",
+        out_ov.diagnostics
+    );
+    let band_ov = BandScale::new(
+        &with_overlay.categories,
+        (
+            out_ov.scene.plot_box.x(),
+            out_ov.scene.plot_box.right().unwrap(),
+        ),
+        STACKED_TIMELINE_BARS_BAND_PADDING,
+    )
+    .unwrap();
+    let core_labels_by_cat: Vec<usize> = out_ov
+        .scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Text(t)
+                if t.content == "50"
+                    && t.anchor == ChartTextAnchor::Middle
+                    && t.baseline == ChartTextBaseline::CapCenter
+                    && t.weight == 500 =>
+            {
+                (0..4)
+                    .find(|&c| (t.position.x.get() - band_ov.center(c).unwrap().get()).abs() < 1.0)
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !core_labels_by_cat.contains(&0),
+        "Q1 center-of-segment marker must omit Q1 '50'"
+    );
+    assert!(
+        core_labels_by_cat.contains(&1),
+        "Q2 polyline-only crossing must retain Q2 '50' with backdrop"
+    );
+    assert!(
+        !core_labels_by_cat.contains(&2),
+        "Q3 marker within 0.1..0.75pt vertically must omit Q3 '50' via pad_y expansion"
+    );
+    // Q2 "50" was originally white on dark navy; polyline crossing adds `calloutFill` backdrop
+    // and contrast re-gates text to dark `theme.label_color`.
+    let q2_cx = band_ov.center(1).unwrap().get();
+    let q2_core_txt = out_ov
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t)
+                if t.content == "50"
+                    && t.weight == 500
+                    && (t.position.x.get() - q2_cx).abs() < 1.0 =>
+            {
+                Some(t)
+            }
+            _ => None,
+        })
+        .expect("expected Q2 '50' label");
+    assert_eq!(q2_core_txt.color, theme.label_color);
+    let q2_backdrop = out_ov
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Rect {
+                rect,
+                fill: Some(fill),
+                stroke: None,
+                ..
+            } if *fill == theme.callout_fill
+                && rect.x().get() < q2_cx
+                && rect.right().unwrap().get() > q2_cx =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("expected calloutFill backdrop pill behind polyline-crossed Q2 '50'");
+    let q2_bar_l = band_ov.start(1).unwrap().get();
+    let q2_bar_r = q2_bar_l + band_ov.band_width().get();
+    assert!(
+        q2_backdrop.x().get() >= q2_bar_l - 1e-4
+            && q2_backdrop.right().unwrap().get() <= q2_bar_r + 1e-4,
+        "backdrop [{}, {}] must stay within bar [{q2_bar_l}, {q2_bar_r}]",
+        q2_backdrop.x().get(),
+        q2_backdrop.right().unwrap().get()
+    );
+
+    // 3. Dense/narrow-column test (`1.5pt <= margin_x < 2.5pt`): `lineOverlay` polyline crossing
+    //    clamps `calloutFill` backdrop horizontally inside `[seg.left, seg.right]` (zero bar-edge overhang).
+    let dense_cats: Vec<String> = (1..=12).map(|i| format!("C{i}")).collect();
+    let dense_ov_vals = vec![Some(25.0); 12];
+    let dense_spec = StackedTimelineBarsInput {
+        categories: dense_cats,
+        series: vec![
+            BarSeriesInput {
+                name: "Core".to_owned(),
+                values: vec![50.0; 12],
+                color: Some(dark_fill),
+            },
+            BarSeriesInput {
+                name: "Cloud".to_owned(),
+                values: vec![50.0; 12],
+                color: Some(light_fill),
+            },
+        ],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}%").unwrap()),
+        y_lim: Some((0.0, 100.0)),
+        show_totals: false,
+        segment_labels: SegmentLabelMode::Fit,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![ChartMark::LineOverlay(LineOverlayMark {
+            values: dense_ov_vals,
+            axis: LineOverlayAxis::Primary,
+            label: None,
+            color: Some(rgb(220, 38, 38)),
+            line_style: None,
+            marker: SeriesMarker::None,
+            show_values: false,
+        })],
+    };
+    // Tune viewport width so bar_width yields `1.5pt <= margin_x < 2.5pt` for "50%".
+    let text_50_w = {
+        let style = TextMeasureStyle {
+            families: &["Instrument Sans"],
+            size: theme.typography.regular.value_size,
+            weight: 500,
+            italic: false,
+            letter_spacing: Pt::ZERO,
+            tnum: true,
+        };
+        f64::from(shaper.measure_text("50%", &style).width.get())
+    };
+    let target_bar_w = text_50_w + 3.8; // margin_x ≈ 1.9pt in `[1.5, 2.5)`
+    // With band_padding=0.34, plot_w ≈ (12 + 0.34) * (target_bar_w / 0.66) + ~40pt left/right chrome.
+    let target_vp_w = ((12.34 * target_bar_w / 0.66) + 38.0).max(305.0) as f32;
+    let vp_dense = ChartViewport::new(pt(target_vp_w), pt(220.0)).unwrap();
+    let out_dense = render_stacked_timeline_bars(&dense_spec, vp_dense, &theme, &shaper).unwrap();
+    assert!(
+        out_dense.diagnostics.is_empty(),
+        "{:?}",
+        out_dense.diagnostics
+    );
+    let band_dense = BandScale::new(
+        &dense_spec.categories,
+        (
+            out_dense.scene.plot_box.x(),
+            out_dense.scene.plot_box.right().unwrap(),
+        ),
+        STACKED_TIMELINE_BARS_BAND_PADDING,
+    )
+    .unwrap();
+    let dense_bar_w = f64::from(band_dense.band_width().get());
+    let dense_margin_x = 0.5 * (dense_bar_w - text_50_w);
+    assert!(
+        (1.5..2.5).contains(&dense_margin_x),
+        "expected dense margin_x in [1.5, 2.5), got {dense_margin_x} (bar_w={dense_bar_w}, text_w={text_50_w})"
+    );
+    let dense_backdrops: Vec<Rect> = out_dense
+        .scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Rect {
+                rect,
+                fill: Some(fill),
+                stroke: None,
+                ..
+            } if *fill == theme.callout_fill => Some(*rect),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(dense_backdrops.len(), 12);
+    for (c_idx, rect) in dense_backdrops.iter().enumerate() {
+        let seg_l = f64::from(band_dense.start(c_idx).unwrap().get());
+        let seg_r = seg_l + dense_bar_w;
+        let b_l = f64::from(rect.x().get());
+        let b_r = b_l + f64::from(rect.width().get());
+        assert!(
+            b_l >= seg_l - 1e-4 && b_r <= seg_r + 1e-4,
+            "dense col {c_idx}: backdrop [{b_l}, {b_r}] overhung bar [{seg_l}, {seg_r}]"
+        );
+    }
+
+    // 4. Tight top-segment endpoint `callout` (`showTotals: false`, `inset_y < dot_r`):
+    //    Top segment height ~13.6pt fits text with `1.5pt <= top_margin < 2.875pt (dot_r)`,
+    //    so the callout dot at the top edge omits that top segment's `"fit"` label cleanly
+    //    without `CHART_LABEL_COLLISION`.
+    let tight_top_spec = StackedTimelineBarsInput {
+        categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
+        series: vec![
+            BarSeriesInput {
+                name: "Base".to_owned(),
+                values: vec![50.0, 50.0, 50.0],
+                color: Some(dark_fill),
+            },
+            BarSeriesInput {
+                name: "Top".to_owned(),
+                values: vec![8.5, 8.5, 8.5], // at plot_h ≈ 160pt, 8.5% ≈ 13.6pt -> 1.5pt <= top_margin < 2.875pt
+                color: Some(light_fill),
+            },
+        ],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.1f}").unwrap()),
+        y_lim: Some((0.0, 100.0)),
+        show_totals: false,
+        segment_labels: SegmentLabelMode::Fit,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+    let vp_tight = ChartViewport::new(pt(360.0), pt(195.0)).unwrap();
+    let out_tight_plain =
+        render_stacked_timeline_bars(&tight_top_spec, vp_tight, &theme, &shaper).unwrap();
+    assert!(out_tight_plain.diagnostics.is_empty());
+    let top_labels_plain: Vec<_> = out_tight_plain
+        .scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "8.5" && t.weight == 500 => Some(t),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        top_labels_plain.len(),
+        3,
+        "without callout, all 3 tight ~13.6pt top segments must fit their '8.5' label"
+    );
+    let y_scale_tight = LinearScale::new(
+        (0.0, 100.0),
+        (
+            out_tight_plain.scene.plot_box.bottom().unwrap(),
+            out_tight_plain.scene.plot_box.y(),
+        ),
+    )
+    .unwrap();
+    let seg_top_y = f64::from(y_scale_tight.map(58.5).unwrap().get());
+    let q2_tight_aabb = Aabb::from_rect(measure_chart_text_aabb(
+        &shaper,
+        &theme.font_families,
+        top_labels_plain[1],
+    ));
+    let top_margin = q2_tight_aabb.top - seg_top_y;
+    assert!(
+        (1.5..crate::charts::marks::callout_dot_outer_radius_pt(false)).contains(&top_margin),
+        "expected tight top segment margin in [1.5, dot_r=2.875), got {top_margin}"
+    );
+
+    let mut tight_with_callout = tight_top_spec.clone();
+    tight_with_callout
+        .marks
+        .push(ChartMark::Callout(CalloutMark {
+            category_index: 1,
+            value: 58.5,
+            text: "Cap".to_owned(),
+            color: None,
+        }));
+    let out_tight_callout =
+        render_stacked_timeline_bars(&tight_with_callout, vp_tight, &theme, &shaper).unwrap();
+    assert!(
+        out_tight_callout.diagnostics.is_empty(),
+        "tight top-segment endpoint callout must omit occluded '8.5' without collision: {:?}",
+        out_tight_callout.diagnostics
+    );
+    let top_labels_after = out_tight_callout
+        .scene
+        .primitives
+        .iter()
+        .filter(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "8.5" && t.weight == 500))
+        .count();
+    assert_eq!(
+        top_labels_after, 2,
+        "only Q2's tight top segment occluded by callout dot should omit; Q1 and Q3 remain"
+    );
+
+    // 5. Marker-hit total label above an ALREADY-LABELED outermost segment stays OUTSIDE
+    //    (Candidate B outward shift) rather than crown-relocating inside that segment!
+    let marker_hit_total_spec = StackedTimelineBarsInput {
+        categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
+        series: vec![
+            BarSeriesInput {
+                name: "Base".to_owned(),
+                values: vec![20.0, 20.0, 20.0],
+                color: Some(dark_fill),
+            },
+            BarSeriesInput {
+                name: "Top".to_owned(),
+                values: vec![40.0, 40.0, 40.0], // tall outermost segment -> emits inside "40"
+                color: Some(light_fill),
+            },
+        ],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        y_lim: Some((0.0, 100.0)),
+        show_totals: true,
+        segment_labels: SegmentLabelMode::Fit,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![ChartMark::LineOverlay(LineOverlayMark {
+            // Q2 total = 60 sits just above y=60; place marker at 65 to directly hit Q2's total "60".
+            values: vec![Some(85.0), Some(65.0), Some(85.0)],
+            axis: LineOverlayAxis::Primary,
+            label: None,
+            color: Some(rgb(220, 38, 38)),
+            line_style: None,
+            marker: SeriesMarker::Circle,
+            show_values: false,
+        })],
+    };
+    let out_mht =
+        render_stacked_timeline_bars(&marker_hit_total_spec, vp_wide, &theme, &shaper).unwrap();
+    assert!(
+        out_mht.diagnostics.is_empty(),
+        "marker-hit total over labeled outermost segment should shift outward cleanly: {:?}",
+        out_mht.diagnostics
+    );
+    let band_mht = BandScale::new(
+        &marker_hit_total_spec.categories,
+        (
+            out_mht.scene.plot_box.x(),
+            out_mht.scene.plot_box.right().unwrap(),
+        ),
+        STACKED_TIMELINE_BARS_BAND_PADDING,
+    )
+    .unwrap();
+    let y_scale_mht = LinearScale::new(
+        (0.0, 100.0),
+        (
+            out_mht.scene.plot_box.bottom().unwrap(),
+            out_mht.scene.plot_box.y(),
+        ),
+    )
+    .unwrap();
+    let q2_top_y = y_scale_mht.map(60.0).unwrap().get();
+    let q2_cx_mht = band_mht.center(1).unwrap().get();
+    let q2_total_txt = out_mht
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t)
+                if t.content == "60"
+                    && t.weight == 600
+                    && (t.position.x.get() - q2_cx_mht).abs() < 1.0 =>
+            {
+                Some(t)
+            }
+            _ => None,
+        })
+        .expect("expected Q2 total '60'");
+    let q2_total_aabb = Aabb::from_rect(measure_chart_text_aabb(
+        &shaper,
+        &theme.font_families,
+        q2_total_txt,
+    ));
+    assert!(
+        q2_total_aabb.bottom < f64::from(q2_top_y),
+        "marker-hit total above labeled outermost segment must shift outward above bar top ({q2_top_y}), not crown inside; got aabb={q2_total_aabb:?}"
+    );
+    // And confirm Q2's inside "40" label remained present!
+    assert!(out_mht.scene.primitives.iter().any(|p| matches!(
+        p,
+        ChartPrimitive::Text(t)
+            if t.content == "40" && t.weight == 500 && (t.position.x.get() - q2_cx_mht).abs() < 1.0
+    )));
+
+    // 6. MISSING_GLYPH parity under CHART_TOO_SMALL (and omitted slivers) when segment_labels == Fit.
+    let unmapped_spec = StackedTimelineBarsInput {
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}★").unwrap()),
+        show_totals: false,
+        ..base_fit
+    };
+    let out_small = render_stacked_timeline_bars(
+        &unmapped_spec,
+        ChartViewport::new(pt(40.0), pt(30.0)).unwrap(),
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert!(
+        out_small
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::ChartTooSmall)
+    );
+    assert!(
+        out_small
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::MissingGlyph && d.message.contains("U+2605")),
+        "expected MISSING_GLYPH for unmapped '★' even under CHART_TOO_SMALL: {:?}",
+        out_small.diagnostics
+    );
+}
+
+#[test]
+fn stacked_timeline_bars_line_overlay_backdrop_pads_callout_and_point_marker_occluders() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let dark_fill = rgb(30, 58, 138);
+    let light_fill = rgb(250, 204, 21);
+
+    // 1. Endpoint `callout` on a medium-tight top segment (`show_totals: false`) where the raw
+    //    inside label clears `callout_dot_outer_radius_pt` (`2.875pt`) by `0.1..0.75pt`:
+    //    - Without `lineOverlay`, Q2's "10.3" label fits and renders cleanly.
+    //    - With a markerless `lineOverlay` crossing the segment center, `protect_primary_labels_over_overlays`
+    //      would expand `hard_obstacles` vertically by `pad_y = 0.75pt` into the callout dot unless
+    //      `collect_fixed_mark_marker_obstacles` applies `pad_y` to callout dots whenever a `lineOverlay` exists.
+    let vp = ChartViewport::new(pt(360.0), pt(200.0)).unwrap();
+    let base_callout = StackedTimelineBarsInput {
+        categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
+        series: vec![
+            BarSeriesInput {
+                name: "Core".to_owned(),
+                values: vec![50.0, 50.0, 50.0],
+                color: Some(dark_fill),
+            },
+            BarSeriesInput {
+                name: "Top".to_owned(),
+                values: vec![10.5, 10.5, 10.5],
+                color: Some(light_fill),
+            },
+        ],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.1f}").unwrap()),
+        y_lim: Some((0.0, 100.0)),
+        show_totals: false,
+        segment_labels: SegmentLabelMode::Fit,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![ChartMark::Callout(CalloutMark {
+            category_index: 1,
+            value: 60.5,
+            text: "Peak".to_owned(),
+            color: None,
+        })],
+    };
+
+    let out_no_overlay = render_stacked_timeline_bars(&base_callout, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_no_overlay.diagnostics.is_empty(),
+        "without lineOverlay, Q2 inside label clears callout dot cleanly: {:?}",
+        out_no_overlay.diagnostics
+    );
+    let top_labels_no_overlay: Vec<_> = out_no_overlay
+        .scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "10.5" && t.weight == 500 => Some(t),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        top_labels_no_overlay.len(),
+        3,
+        "without lineOverlay, all 3 top segments must emit '10.5'"
+    );
+    let y_scale = LinearScale::new(
+        (0.0, 100.0),
+        (
+            out_no_overlay.scene.plot_box.bottom().unwrap(),
+            out_no_overlay.scene.plot_box.y(),
+        ),
+    )
+    .unwrap();
+    let dot_r = crate::charts::marks::callout_dot_outer_radius_pt(false);
+    let dot_bottom = f64::from(y_scale.map(60.5).unwrap().get()) + dot_r;
+    let q2_top_aabb = Aabb::from_rect(measure_chart_text_aabb(
+        &shaper,
+        &theme.font_families,
+        top_labels_no_overlay[1],
+    ));
+    let clearance = q2_top_aabb.top - dot_bottom;
+    assert!(
+        clearance > 0.0 && clearance < 0.75,
+        "expected raw text clearance above callout dot in (0, 0.75)pt, got {clearance}"
+    );
+
+    let mut with_overlay = base_callout;
+    with_overlay.marks.insert(
+        0,
+        ChartMark::LineOverlay(LineOverlayMark {
+            values: vec![Some(55.25), Some(55.25), Some(55.25)],
+            axis: LineOverlayAxis::Primary,
+            label: None,
+            color: Some(rgb(220, 38, 38)),
+            line_style: None,
+            marker: SeriesMarker::None,
+            show_values: false,
+        }),
+    );
+    let out_with_overlay =
+        render_stacked_timeline_bars(&with_overlay, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_with_overlay.diagnostics.is_empty(),
+        "lineOverlay + callout dot within pad_y must omit Q2's inside label instead of colliding: {:?}",
+        out_with_overlay.diagnostics
+    );
+    let top_labels_with_overlay = out_with_overlay
+        .scene
+        .primitives
+        .iter()
+        .filter(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "10.5" && t.weight == 500))
+        .count();
+    assert_eq!(
+        top_labels_with_overlay, 2,
+        "only Q2's inside label (within pad_y of callout dot) should omit; Q1 and Q3 remain"
+    );
+
+    // 2. `pointMarker` sitting `0.4pt` vertically above a wide segment's inside label + markerless
+    //    `lineOverlay` crossing that segment omits Q2's inside label so no `calloutFill` backdrop
+    //    paints over the `pointMarker`.
+    let vp_wide = ChartViewport::new(pt(420.0), pt(240.0)).unwrap();
+    let pm_base = StackedTimelineBarsInput {
+        categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
+        series: vec![
+            BarSeriesInput {
+                name: "Core".to_owned(),
+                values: vec![50.0, 50.0, 50.0],
+                color: Some(dark_fill),
+            },
+            BarSeriesInput {
+                name: "Cloud".to_owned(),
+                values: vec![40.0, 40.0, 40.0],
+                color: Some(light_fill),
+            },
+        ],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        y_lim: Some((0.0, 100.0)),
+        show_totals: false,
+        segment_labels: SegmentLabelMode::Fit,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+    let out_pm_probe = render_stacked_timeline_bars(&pm_base, vp_wide, &theme, &shaper).unwrap();
+    let band_pm = BandScale::new(
+        &pm_base.categories,
+        (
+            out_pm_probe.scene.plot_box.x(),
+            out_pm_probe.scene.plot_box.right().unwrap(),
+        ),
+        STACKED_TIMELINE_BARS_BAND_PADDING,
+    )
+    .unwrap();
+    let q2_cx = band_pm.center(1).unwrap().get();
+    let q2_core_txt = out_pm_probe
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t)
+                if t.content == "50"
+                    && t.weight == 500
+                    && (t.position.x.get() - q2_cx).abs() < 1.0 =>
+            {
+                Some(t)
+            }
+            _ => None,
+        })
+        .expect("expected Q2 '50' inside label");
+    let q2_core_aabb = Aabb::from_rect(measure_chart_text_aabb(
+        &shaper,
+        &theme.font_families,
+        q2_core_txt,
+    ));
+    let pm_r = crate::charts::scene::marker_optical_half_extent(
+        ChartMarkerShape::Diamond,
+        crate::charts::marks::POINT_MARKER_RADIUS_REGULAR_PT,
+    ) + 0.5 * crate::charts::marks::POINT_MARKER_HALO_STROKE_PT;
+    let desired_pm_cy = q2_core_aabb.top - 0.4 - pm_r;
+    let plot_top = f64::from(out_pm_probe.scene.plot_box.y().get());
+    let plot_bot = f64::from(out_pm_probe.scene.plot_box.bottom().unwrap().get());
+    let pm_val = 100.0 * (plot_bot - desired_pm_cy) / (plot_bot - plot_top);
+
+    // Without lineOverlay, Q2's "50" clears the pointMarker by 0.4pt and remains emitted.
+    let mut pm_only = pm_base.clone();
+    pm_only.marks.push(ChartMark::PointMarker(PointMarkerMark {
+        category_index: 1,
+        value: pm_val,
+        shape: Some(ChartMarkerShape::Diamond),
+        label: None,
+        label_placement: None,
+        color: None,
+    }));
+    let out_pm_only = render_stacked_timeline_bars(&pm_only, vp_wide, &theme, &shaper).unwrap();
+    assert!(out_pm_only.diagnostics.is_empty());
+    let q2_50_without_overlay = out_pm_only.scene.primitives.iter().any(|p| {
+        matches!(
+            p,
+            ChartPrimitive::Text(t)
+                if t.content == "50" && t.weight == 500 && (t.position.x.get() - q2_cx).abs() < 1.0
+        )
+    });
+    assert!(
+        q2_50_without_overlay,
+        "without lineOverlay, pointMarker 0.4pt above Q2 '50' must not omit Q2 '50'"
+    );
+
+    // With markerless lineOverlay crossing y=25, Q2's "50" omits so its backdrop never paints over pointMarker.
+    let mut pm_with_overlay = pm_only;
+    pm_with_overlay
+        .marks
+        .push(ChartMark::LineOverlay(LineOverlayMark {
+            values: vec![Some(25.0), Some(25.0), Some(25.0)],
+            axis: LineOverlayAxis::Primary,
+            label: None,
+            color: Some(rgb(220, 38, 38)),
+            line_style: None,
+            marker: SeriesMarker::None,
+            show_values: false,
+        }));
+    let out_pm_ov =
+        render_stacked_timeline_bars(&pm_with_overlay, vp_wide, &theme, &shaper).unwrap();
+    assert!(
+        out_pm_ov.diagnostics.is_empty(),
+        "{:?}",
+        out_pm_ov.diagnostics
+    );
+    let q2_50_with_overlay = out_pm_ov.scene.primitives.iter().any(|p| {
+        matches!(
+            p,
+            ChartPrimitive::Text(t)
+                if t.content == "50" && t.weight == 500 && (t.position.x.get() - q2_cx).abs() < 1.0
+        )
+    });
+    assert!(
+        !q2_50_with_overlay,
+        "with lineOverlay present, pointMarker 0.4pt above Q2 '50' must omit Q2 '50' to avoid backdrop overlap"
+    );
+}
+
+#[test]
+fn stacked_timeline_bars_records_segment_label_stats_across_fit_omission_zero_clip_and_too_small() {
+    use crate::charts::{ChartAxisBounds, ChartResolvedDomains, ChartSegmentLabelStats};
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(440.0), pt(260.0)).unwrap();
+    let tiny_vp = ChartViewport::new(pt(60.0), pt(40.0)).unwrap();
+
+    let make_spec = |series: Vec<BarSeriesInput>,
+                     y_lim: Option<(f64, f64)>,
+                     segment_labels: SegmentLabelMode,
+                     marks: Vec<ChartMark>| StackedTimelineBarsInput {
+        categories: vec!["Q1".to_owned(), "Q2".to_owned()],
+        series,
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        y_lim,
+        show_totals: false,
+        segment_labels,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks,
+    };
+
+    // 1. SegmentLabelMode::None -> segment_labels is None.
+    let none_out = render_stacked_timeline_bars(
+        &make_spec(
+            vec![
+                BarSeriesInput {
+                    name: "A".to_owned(),
+                    values: vec![50.0, 50.0],
+                    color: None,
+                },
+                BarSeriesInput {
+                    name: "B".to_owned(),
+                    values: vec![50.0, 50.0],
+                    color: None,
+                },
+            ],
+            Some((0.0, 100.0)),
+            SegmentLabelMode::None,
+            Vec::new(),
+        ),
+        vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert_eq!(none_out.scene.segment_labels, None);
+
+    // 2. Full fit: 4 drawn segments, all 4 fit (4/4).
+    let full_out = render_stacked_timeline_bars(
+        &make_spec(
+            vec![
+                BarSeriesInput {
+                    name: "A".to_owned(),
+                    values: vec![50.0, 60.0],
+                    color: None,
+                },
+                BarSeriesInput {
+                    name: "B".to_owned(),
+                    values: vec![50.0, 40.0],
+                    color: None,
+                },
+            ],
+            Some((0.0, 100.0)),
+            SegmentLabelMode::Fit,
+            Vec::new(),
+        ),
+        vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert!(
+        full_out.diagnostics.is_empty(),
+        "{:?}",
+        full_out.diagnostics
+    );
+    assert_eq!(
+        full_out.scene.segment_labels,
+        Some(ChartSegmentLabelStats::new(4, 4).unwrap())
+    );
+
+    // 3. Partial omission: sliver (value 1) fails height fit + pointMarker occludes Q2's Core center -> 2/4.
+    let partial_out = render_stacked_timeline_bars(
+        &make_spec(
+            vec![
+                BarSeriesInput {
+                    name: "A".to_owned(),
+                    values: vec![50.0, 50.0],
+                    color: None,
+                },
+                BarSeriesInput {
+                    name: "B".to_owned(),
+                    values: vec![1.0, 40.0],
+                    color: None,
+                },
+            ],
+            Some((0.0, 100.0)),
+            SegmentLabelMode::Fit,
+            vec![ChartMark::PointMarker(PointMarkerMark {
+                category_index: 1,
+                value: 25.0,
+                shape: Some(ChartMarkerShape::Diamond),
+                label: None,
+                label_placement: None,
+                color: None,
+            })],
+        ),
+        vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert!(
+        partial_out.diagnostics.is_empty(),
+        "{:?}",
+        partial_out.diagnostics
+    );
+    assert_eq!(
+        partial_out.scene.segment_labels,
+        Some(ChartSegmentLabelStats::new(2, 4).unwrap())
+    );
+
+    // 4. Zero-value entries excluded from `drawn` (mixed -> 2/2, all-zero -> 0/0).
+    let mixed_zero_out = render_stacked_timeline_bars(
+        &make_spec(
+            vec![
+                BarSeriesInput {
+                    name: "A".to_owned(),
+                    values: vec![50.0, 0.0],
+                    color: None,
+                },
+                BarSeriesInput {
+                    name: "B".to_owned(),
+                    values: vec![-0.0, 50.0],
+                    color: None,
+                },
+            ],
+            Some((0.0, 100.0)),
+            SegmentLabelMode::Fit,
+            Vec::new(),
+        ),
+        vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert_eq!(
+        mixed_zero_out.scene.segment_labels,
+        Some(ChartSegmentLabelStats::new(2, 2).unwrap())
+    );
+
+    let all_zero_out = render_stacked_timeline_bars(
+        &make_spec(
+            vec![BarSeriesInput {
+                name: "A".to_owned(),
+                values: vec![0.0, -0.0],
+                color: None,
+            }],
+            Some((0.0, 100.0)),
+            SegmentLabelMode::Fit,
+            Vec::new(),
+        ),
+        vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert_eq!(
+        all_zero_out.scene.segment_labels,
+        Some(ChartSegmentLabelStats::ZERO)
+    );
+
+    // 5. Explicit yLim clipping: partial clip excludes wholly clipped top segments (2/2),
+    //    and wholly out-of-range yLim yields 0/0 with Clipped.
+    let partial_clip_out = render_stacked_timeline_bars(
+        &make_spec(
+            vec![
+                BarSeriesInput {
+                    name: "A".to_owned(),
+                    values: vec![60.0, 60.0],
+                    color: None,
+                },
+                BarSeriesInput {
+                    name: "B".to_owned(),
+                    values: vec![40.0, 40.0],
+                    color: None,
+                },
+            ],
+            Some((0.0, 50.0)),
+            SegmentLabelMode::Fit,
+            Vec::new(),
+        ),
+        vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert_eq!(partial_clip_out.scene.clip_state, ChartClipState::Clipped);
+    assert_eq!(
+        partial_clip_out.scene.segment_labels,
+        Some(ChartSegmentLabelStats::new(2, 2).unwrap())
+    );
+
+    let full_clip_out = render_stacked_timeline_bars(
+        &make_spec(
+            vec![BarSeriesInput {
+                name: "A".to_owned(),
+                values: vec![20.0, 30.0],
+                color: None,
+            }],
+            Some((50.0, 100.0)),
+            SegmentLabelMode::Fit,
+            Vec::new(),
+        ),
+        vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert_eq!(full_clip_out.scene.clip_state, ChartClipState::Clipped);
+    assert_eq!(
+        full_clip_out.scene.segment_labels,
+        Some(ChartSegmentLabelStats::ZERO)
+    );
+
+    // 6. CHART_TOO_SMALL skips plot callback -> segment_labels is None while domains remain populated.
+    let small_out = render_stacked_timeline_bars(
+        &make_spec(
+            vec![BarSeriesInput {
+                name: "A".to_owned(),
+                values: vec![50.0, 50.0],
+                color: None,
+            }],
+            Some((0.0, 100.0)),
+            SegmentLabelMode::Fit,
+            Vec::new(),
+        ),
+        tiny_vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert!(
+        small_out
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::ChartTooSmall)
+    );
+    assert_eq!(small_out.scene.segment_labels, None);
+    assert_eq!(
+        small_out.scene.domains,
+        Some(ChartResolvedDomains::Vertical {
+            y: ChartAxisBounds::new(0.0, 100.0).unwrap(),
+            y2: None,
+        })
     );
 }

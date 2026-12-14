@@ -755,4 +755,38 @@ describe("assertFiniteDocumentSpec & serializeDocumentSpec", () => {
     expect(normalized.themes.light?.colors.ink).toBe("#111827");
     expect(normalized.themes.light?.fonts.sans).toEqual(["Instrument Sans"]);
   });
+
+  it("accepts f64 values in stackedHorizontalBars via CHART_SPEC_WALK_FIELDS while rejecting NaN at exact astPath", () => {
+    const valid = baseDoc({
+      type: "chart",
+      spec: {
+        type: "stackedHorizontalBars",
+        categories: ["Eng"],
+        series: [{ name: "Core", values: [1e100] }],
+        xLim: { min: -0, max: 2e100 },
+        segmentLabels: "fit",
+      },
+    });
+    const normalized = assertFiniteDocumentSpec(valid);
+    const root = normalized.pages[0]?.root;
+    if (root?.type === "chart" && root.spec.type === "stackedHorizontalBars") {
+      expect(root.spec.series[0]?.values[0]).toBe(1e100);
+      expect(Object.is(root.spec.xLim?.min, 0)).toBe(true);
+    } else {
+      expect.unreachable("expected stackedHorizontalBars chart");
+    }
+
+    const bad = baseDoc({
+      type: "chart",
+      spec: {
+        type: "stackedHorizontalBars",
+        categories: ["Eng"],
+        series: [{ name: "Core", values: [Number.NaN] }],
+      },
+    });
+    expectInvalidValueAt(
+      () => assertFiniteDocumentSpec(bad),
+      "pages[0].root.spec.series[0].values[0]",
+    );
+  });
 });

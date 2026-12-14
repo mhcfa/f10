@@ -29,7 +29,7 @@ Linear 4-pass pipeline with zero fixpoint loops and independent per-page layout:
 
 ```mermaid
 flowchart TD
-    Author["TypeScript SDK + Presets (DocumentSpec / BuiltDocument)"] --> IR["Canonical IR: DocumentSpec JSON"]
+    Author["TypeScript SDK (DocumentSpec / BuiltDocument)"] --> IR["Canonical IR: DocumentSpec JSON"]
     Assets["FontSet (reusable Arc blobs) + ImageAssets (per-compile bytes)"] --> P2
     IR --> P1["Pass 1: Ingest & Validate (NodeId-indexed AST)"]
     P1 --> P2["Pass 2: Bind & Hydrate (themes, fonts, images, pageRef)"]
@@ -80,12 +80,12 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 | **Containers (5)** | `box`, `stack`, `row`, `grid`, `layer` |
 | **Leaves (6)** | `text`, `list`, `table`, `image`, `chart`, `rule` |
 | **Inline runs** | `text`, `strong`, `emph`, `sup` (non-nested), `link` (non-nested; `http:`/`https:`/`mailto:` or `#pageId`), `span`, `pageNumber`, `totalPages`, `pageRef` |
-| **Chart presets (10)** | `timelineBars`, `stackedTimelineBars`, `groupedBars`, `varianceBridge`, `multiScenarioLines`, `horizontalBars`, `groupedHorizontalBars`, `footballField`, `scatter`, `bubble` |
+| **Chart presets (11)** | `timelineBars`, `stackedTimelineBars`, `groupedBars`, `varianceBridge`, `multiScenarioLines`, `horizontalBars`, `groupedHorizontalBars`, `stackedHorizontalBars`, `footballField`, `scatter`, `bubble` |
 | **Chart marks (6 + 4 XY)** | Categorical (`ChartMarkSpec`): `referenceLine`, `band`, `pointMarker`, `growthArrow`, `callout`, `lineOverlay` (vertical presets only; `primary` + at most one `secondary` right Y-axis). Dual-numeric (`XyChartMarkSpec`, `scatter`/`bubble` only): `referenceLine` (`axis: "x" \| "y"`), `band` (`span.type: "x" \| "y"`), `pointMarker` (`x`, `y`), `callout` (`x`, `y`) |
 
 - **Outer chart chrome:** `ChartSpec` carries no `title`/`subtitle`/`source`; compose chrome with `text` / `exhibit` nodes outside the chart slot.
 - **Themes & color:** Named complete themes in `Document.themes` (`colors`, `fonts`, `textStyles`, `tableStyles`, optional `chart`—required when rendering a `chart` under that theme via `MISSING_CHART_THEME`). `Theme.colors` accepts literal `#RRGGBB`/`#RRGGBBAA` hex only (no token aliases); `ColorSpec` disjointly parses `#...` as literal and non-`#` as token. Bidirectional theme switching works on `Page` and `box` (`sRGB` + alpha; `solid` and `linearGradient` fills).
-- **Zero-framework preset boundary:** Presets live outside `f10-core`, import only public `"f10-engine"` exports, and emit canonical `DocumentSpec` / `BuiltDocument` IR—no runtime plugin registries, lifecycle hooks, or core AST extensions. No built-in spreadsheet/`f8` adapter; external data composes in caller code.
+- **Zero-framework boundary:** Custom document layouts, themes, and external data compose in caller code on top of public `"f10-engine"` exports—no bundled opinionated document presets, runtime plugin registries, lifecycle hooks, core AST extensions, or built-in spreadsheet/`f8` adapters.
 
 ---
 
@@ -102,7 +102,7 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 - **CLI (`f10` -> `dist/node/bin.js`):** Zero-dependency Node CLI (`node:util` `parseArgs`) accepting `.json`, `-` (UTF-8 JSON stdin), and native Node ESM/CJS/TS modules exporting a `DocumentSpec`/`BuiltDocument` or zero-arg sync/async factory.
   - `f10 check` — `--format layout|summary|json`, `-p`/`--page`, `--wrappers collapsed|expanded`, `--font <path>`, `--font-dir <dir>`, `--no-bundled-fonts`, `--base-dir <dir>`.
   - `f10 render -o <path|->` — buffers strict PDF fully in memory before creating missing parent directories and writing; `--debug` emits permissive X-ray PDF.
-  - `f10 guide [--list] [--all] [topic]` — streams packaged `dist/skills/f10-reporting` docs (`layout`, `charts`, `themes`, `diagnostics`, `consulting`, `all`).
+  - `f10 guide [--list] [--all] [topic]` — streams packaged `dist/skills/f10-reporting` docs (`layout`, `charts`, `themes`, `diagnostics`, `all`).
   - `f10 agent init [--dest <dir>] [-f|--force]` — scaffolds `dist/skills/f10-reporting` into `<dest>/.agents/skills/f10-reporting` with `realpathSync.native` nearest-ancestor self-copy protection and clean replace under `--force`.
   - **Exit codes:** `0` clean (`check`, `render` including `--debug`, `guide`, `agent init`, help/version), `1` Pass 3 hard diagnostics on `check` or `EMIT_BLOCKED` on `render`, `2` fail-fast Pass 1–2, lifecycle, selector, usage, input, skill, or I/O error.
 
@@ -130,7 +130,6 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 - **Root `f10-engine` package (pure ESM, zero runtime deps, `node >= 22.18.0`):**
   - `.` (conditional exports sharing `"types": "./dist/index.d.ts"`): `"node"` (`dist/node/root.js`, registers lazy `initNode` auto-init hook on first runtime call and routes no-arg `await init()` to `initNode()`), `"browser"` / `"default"` (`dist/index.js`, browser-safe core SDK with `"types": []` and zero `node:*` imports). Root `compile()` rejects `assetFile` uniformly across browser and Node.
   - `./node` (`dist/node/index.js`): `initNode()`, sync font/image disk loaders, `assetFile` manifest hydration, `compile()`, and `savePdf()` / `saveDebugPdf()` file writers.
-  - `./presets/consulting` + 4 theme JSON subpaths (`consulting-{16x9,4x5}-{light,dark}.json`): isolated browser-safe preset (`createConsulting(format?)`, `"types": []`).
   - Packaged TS agent skill: `ts/skills/f10-reporting/` (copied to `dist/skills/` on build).
 
 ### Workspace & module layout
@@ -167,7 +166,6 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 │   ├── src/                        # Browser-safe SDK + `node/` host loaders & `node/cli/`
 │   ├── skills/f10-reporting/       # Packaged TypeScript authoring skill + references
 │   └── tests/                      # Vitest suites
-├── presets/consulting/             # `f10-engine/presets/consulting` subpath preset, JSON themes, tests
 ├── examples/
 │   ├── boarding-pass/              # Bilingual EN/Arabic RTL IATA boarding passes & baggage tag
 │   ├── client-onboarding-form/     # Static A4 KYC / corporate onboarding form
@@ -196,7 +194,6 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 
 - Python SDK & PyO3 native bindings (`crates/f10-python`, `python/`).
 - Remaining chart presets/marks: `categoryLine`, `pie`/`donut` (`docs/chart-roadmap.md`).
-- Additional preset packages (e.g., `presentation`, `research-report`).
 - Automatic multi-page pagination (`FlowSection`) via additive tagged page entries.
 - Read-only React / web viewer consuming `DocumentSpec` directly and reusing `f10-wasm` `ChartScene`.
 - Editable `.pptx` emitter reading retained AST + `NodeId`-linked layout geometry.
@@ -209,6 +206,7 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 - Host OS / system font discovery inside `f10-core` or `f10-wasm` (including `usvg`).
 - Full CSS layout semantics (floats, `flex-wrap`, CSS Grid intrinsic negotiation / spanning across `auto` rows, cyclic percentages, arbitrary z-index).
 - Runtime plugin registries, dynamic loaders, lifecycle hooks, or core AST node hooks.
+- Bundled opinionated document preset packages (compose document-local helpers directly on `f10-engine`).
 - Heuristic visual or authoring linters in core (`CompiledDocument` diagnostics stay closed to objective layout, glyph, and chart facts).
 - Automatic newspaper-style multi-column prose balancing (use explicit `grid` columns).
 - Bespoke non-chart diagram primitives (use vector SVG via `image`).

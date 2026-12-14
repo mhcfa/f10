@@ -1932,3 +1932,95 @@ fn c07_scenarios_4_5_and_9_secondary_right_axis_geometry_tinting_guard_and_diagn
         coll.message
     );
 }
+
+#[test]
+fn cartesian_frame_populates_resolved_domains_across_orientations_secondary_and_too_small() {
+    use crate::charts::SecondaryValueAxisSpec;
+    use crate::charts::scene::{ChartAxisBounds, ChartResolvedDomains};
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(360.0), pt(220.0)).unwrap();
+    let tiny_vp = ChartViewport::new(pt(60.0), pt(40.0)).unwrap();
+
+    // Vertical without secondary axis.
+    let vert_spec = base_vertical_spec();
+    let vert_solved = solve_plot_box(&vert_spec, vp, &theme, &shaper).unwrap();
+    let vert_out = render_cartesian_frame(&vert_spec, vp, &theme, &shaper).unwrap();
+    assert_eq!(
+        vert_out.scene.domains,
+        Some(ChartResolvedDomains::Vertical {
+            y: ChartAxisBounds::new(vert_solved.domain.min, vert_solved.domain.max).unwrap(),
+            y2: None,
+        })
+    );
+    assert_eq!(vert_out.scene.segment_labels, None);
+
+    // Vertical with secondary axis (readable and CHART_TOO_SMALL).
+    let mut sec_spec = vert_spec.clone();
+    sec_spec.secondary_axis = Some(SecondaryValueAxisSpec {
+        domain_values: vec![0.12, 0.34],
+        domain_mode: ValueDomainMode::AutoFit,
+        explicit_lim: Some((0.0, 0.5)),
+        axis_label: Some("Margin".to_owned()),
+        value_fmt: Some(ValueFormatSpec::parse("{:.0%}").unwrap()),
+        color: rgb(30, 58, 138),
+    });
+    let sec_solved = solve_plot_box(&sec_spec, vp, &theme, &shaper).unwrap();
+    let sec_out = render_cartesian_frame(&sec_spec, vp, &theme, &shaper).unwrap();
+    assert_eq!(
+        sec_out.scene.domains,
+        Some(ChartResolvedDomains::Vertical {
+            y: ChartAxisBounds::new(sec_solved.domain.min, sec_solved.domain.max).unwrap(),
+            y2: Some(ChartAxisBounds::new(0.0, 0.5).unwrap()),
+        })
+    );
+    assert_eq!(sec_out.scene.segment_labels, None);
+
+    let sec_small_solved = solve_plot_box(&sec_spec, tiny_vp, &theme, &shaper).unwrap();
+    let sec_small_out = render_cartesian_frame(&sec_spec, tiny_vp, &theme, &shaper).unwrap();
+    assert!(
+        sec_small_out
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::ChartTooSmall)
+    );
+    assert_eq!(
+        sec_small_out.scene.domains,
+        Some(ChartResolvedDomains::Vertical {
+            y: ChartAxisBounds::new(sec_small_solved.domain.min, sec_small_solved.domain.max)
+                .unwrap(),
+            y2: Some(ChartAxisBounds::new(0.0, 0.5).unwrap()),
+        })
+    );
+    assert_eq!(sec_small_out.scene.segment_labels, None);
+
+    // Horizontal (readable and CHART_TOO_SMALL).
+    let mut horiz_spec = vert_spec;
+    horiz_spec.orientation = ChartOrientation::Horizontal;
+    horiz_spec.explicit_lim = Some((-20.0, 80.0));
+    let horiz_out = render_cartesian_frame(&horiz_spec, vp, &theme, &shaper).unwrap();
+    assert_eq!(
+        horiz_out.scene.domains,
+        Some(ChartResolvedDomains::Horizontal {
+            x: ChartAxisBounds::new(-20.0, 80.0).unwrap(),
+        })
+    );
+    assert_eq!(horiz_out.scene.segment_labels, None);
+
+    let horiz_small = render_cartesian_frame(&horiz_spec, tiny_vp, &theme, &shaper).unwrap();
+    assert!(
+        horiz_small
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::ChartTooSmall)
+    );
+    assert_eq!(
+        horiz_small.scene.domains,
+        Some(ChartResolvedDomains::Horizontal {
+            x: ChartAxisBounds::new(-20.0, 80.0).unwrap(),
+        })
+    );
+    assert_eq!(horiz_small.scene.segment_labels, None);
+}

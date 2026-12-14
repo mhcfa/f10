@@ -14,7 +14,7 @@ use crate::charts::cartesian::{
     ValueDomainMode, render_cartesian_frame_with_premeasured, validate_forecast_start,
 };
 use crate::charts::marks::{
-    AxisLimitKind, BarLabelHost, BarLabelPlacement, BarObstacleSpan, ChartMark,
+    AxisLimitKind, BarHostRect, BarLabelHost, BarLabelPlacement, BarObstacleSpan, ChartMark,
     PresetLegendDefault, PrimaryBarLabelHost, PrimaryOverlayContext, SeriesObstacles,
     collect_mark_domain_values, extract_secondary_axis_spec, finalize_overlay_marks_and_collisions,
     resolve_chart_legend, validate_marks,
@@ -253,7 +253,7 @@ pub fn render_timeline_bars(
                     };
                     let placement = value_label_placement(val, baseline_val);
                     label_hosts.push(PrimaryBarLabelHost::Relocatable(BarLabelHost {
-                        bar_rect: drawn_bar,
+                        bar_rect: BarHostRect::from_option(drawn_bar),
                         own_rects,
                         bar_color,
                         placement: BarLabelPlacement::Vertical {
