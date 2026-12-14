@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/f10-core", "crates/f10-fonts", "crates/f10-wasm"]
 
 [workspace.package]
-version = "0.1.2"
+version = "0.2.0"
 edition = "2024"
 description = "Programmatic document compiler with deterministic in-memory layout verification and print-grade PDF emission"
 authors = ["Michael (Chencheng) Hu, CFA"]
