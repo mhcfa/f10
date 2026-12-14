@@ -13,6 +13,7 @@ import { normalizeAxisLimitsInput } from "./shorthands.js";
 import type {
   BandMarkSpec,
   BandSpanSpec,
+  BarColorMode,
   BarSeriesSpec,
   BoxSpec,
   BubblePointSpec,
@@ -248,10 +249,15 @@ export interface VarianceBridgeOptions {
 export interface HorizontalBarsOptions {
   readonly categories: readonly string[];
   readonly values: readonly number[];
+  readonly colorMode?: BarColorMode;
   readonly highlightIndex?: number;
   readonly barColor?: string;
+  readonly positiveColor?: string;
+  readonly negativeColor?: string;
   readonly highlightColor?: string;
   readonly barLabel?: string;
+  readonly positiveLabel?: string;
+  readonly negativeLabel?: string;
   readonly highlightLabel?: string;
   readonly axisLabel?: string;
   readonly valueFmt?: string;

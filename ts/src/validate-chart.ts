@@ -2,6 +2,7 @@ import { F10Error } from "./errors.js";
 import type {
   AxisLimitsSpec,
   BandSpanSpec,
+  BarColorMode,
   BarSeriesSpec,
   BubblePointSpec,
   BubbleSeriesSpec,
@@ -948,10 +949,15 @@ export function normalizeHorizontalBarsFields<TLimits>(
       type: "horizontalBars";
       categories: readonly string[];
       values: readonly number[];
+      colorMode?: BarColorMode;
       highlightIndex?: number;
       barColor?: string;
+      positiveColor?: string;
+      negativeColor?: string;
       highlightColor?: string;
       barLabel?: string;
+      positiveLabel?: string;
+      negativeLabel?: string;
       highlightLabel?: string;
       axisLabel?: string;
       valueFmt?: string;
@@ -966,6 +972,7 @@ export function normalizeHorizontalBarsFields<TLimits>(
       values,
     };
 
+    if (spec.colorMode !== undefined) out.colorMode = spec.colorMode;
     if (spec.highlightIndex !== undefined) {
       out.highlightIndex = normalizeFiniteNumber(
         spec.highlightIndex,
@@ -973,8 +980,12 @@ export function normalizeHorizontalBarsFields<TLimits>(
       );
     }
     if (spec.barColor !== undefined) out.barColor = spec.barColor;
+    if (spec.positiveColor !== undefined) out.positiveColor = spec.positiveColor;
+    if (spec.negativeColor !== undefined) out.negativeColor = spec.negativeColor;
     if (spec.highlightColor !== undefined) out.highlightColor = spec.highlightColor;
     if (spec.barLabel !== undefined) out.barLabel = spec.barLabel;
+    if (spec.positiveLabel !== undefined) out.positiveLabel = spec.positiveLabel;
+    if (spec.negativeLabel !== undefined) out.negativeLabel = spec.negativeLabel;
     if (spec.highlightLabel !== undefined) out.highlightLabel = spec.highlightLabel;
     assignChartAxisAndXLim(out, spec, astPath, seen, normalizeXLim);
     if (spec.showValues !== undefined) out.showValues = spec.showValues;

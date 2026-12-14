@@ -913,6 +913,39 @@ fn c03_scenario_8_horizontal_bars_and_grouped_horizontal_bars_lexical_theme_bind
         ghb.marks[0],
         ChartMark::Callout(ref co) if co.color == Some(rgba(0x22, 0xc5, 0x5e, 0xff))
     ));
+
+    // FB-007: `horizontalBars` `colorMode: "bySign"` binds scoped `positiveColor` / `negativeColor`.
+    let mut sign_doc = doc.clone();
+    sign_doc["pages"][0]["root"] = json!({
+        "type": "box",
+        "theme": "dark",
+        "child": {
+            "type": "chart",
+            "label": "dark-sign-hb",
+            "spec": {
+                "type": "horizontalBars",
+                "categories": ["Gain", "Loss"],
+                "values": [0.03, -0.047],
+                "colorMode": "bySign",
+                "positiveColor": "darkOnly",
+                "negativeColor": "#b91c1c",
+                "positiveLabel": "Up",
+                "negativeLabel": "Down"
+            }
+        }
+    });
+    let bound_sign = bind_value(&sign_doc, &fonts).unwrap();
+    let BoundNode::Chart(sign_chart) = &bound_sign.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected dark sign chart at node 1");
+    };
+    let ChartRenderSpec::HorizontalBars(ref hb_sign) = sign_chart.spec else {
+        panic!("expected HorizontalBars");
+    };
+    assert_eq!(hb_sign.color_mode, crate::charts::BarColorMode::BySign);
+    assert_eq!(hb_sign.positive_color, Some(rgba(0x22, 0xc5, 0x5e, 0xff)));
+    assert_eq!(hb_sign.negative_color, Some(rgba(0xb9, 0x1c, 0x1c, 0xff)));
+    assert_eq!(hb_sign.positive_label.as_deref(), Some("Up"));
+    assert_eq!(hb_sign.negative_label.as_deref(), Some("Down"));
 }
 
 #[test]

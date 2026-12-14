@@ -1,6 +1,10 @@
 //! `referenceLine` overlay mark rendering (4-slot inline label placement and label-gap breaking).
 
 use crate::charts::cartesian::{CartesianPlotContext, ChartOrientation};
+use crate::charts::marks::bar_label::{
+    BarLabelPlacement, PrimaryLabelPlacementState, PrimaryLabelTable, RelocationEnv,
+    try_relocate_bar_label_crown,
+};
 use crate::charts::marks::common::{
     CanvasMarkEnv, InlineLabelColor, InlineLabelRequest, MARK_LABEL_EDGE_INSET_PT, MarkRenderEnv,
     PlotCanvas, inline_label, mark_label_gap_pt, place_scored_inline_label,
@@ -21,12 +25,29 @@ use crate::spec::{Rgba, StrokeStyle};
 const REF_LINE_WIDTH_REGULAR_PT: f64 = 1.0;
 const REF_LINE_WIDTH_COMPACT_PT: f64 = 0.75;
 
+/// Horizontal clearance padding around a vertical `referenceLine` stroke when testing whether
+/// an outside horizontal bar label should relocate inside its host bar (`0.5 * stroke_w + 1.5pt`).
+pub(crate) const REF_LINE_AVOID_PAD_PT: f64 = 1.5;
+
 pub(crate) const fn ref_line_stroke_width_pt(resolved_vp: ResolvedChartViewport) -> f64 {
     if resolved_vp.is_compact {
         REF_LINE_WIDTH_COMPACT_PT
     } else {
         REF_LINE_WIDTH_REGULAR_PT
     }
+}
+
+/// Counts vertical `referenceLine` X coordinates whose avoidance band (`ref_x +/- half_band`)
+/// overlaps `aabb` horizontally.
+pub(crate) fn count_vertical_ref_line_crossings(
+    aabb: Aabb,
+    ref_xs: &[f64],
+    half_band: f64,
+) -> usize {
+    ref_xs
+        .iter()
+        .filter(|&&ref_x| aabb.right > ref_x - half_band && aabb.left < ref_x + half_band)
+        .count()
 }
 
 pub(super) struct ResolvedReferenceLine<'a> {
@@ -298,11 +319,102 @@ pub(super) fn render_resolved_reference_lines(
     Ok(pending)
 }
 
+/// Relocates outside horizontal bar value labels inside their host bar end (with WCAG-contrasting
+/// text) whenever they cross an in-range vertical `referenceLine` avoidance band (`0.5 * stroke_w +
+/// 1.5pt`) and inside placement strictly reduces reference-line crossings.
+fn relocate_horizontal_bar_labels_off_reference_lines(
+    ctx: &mut CartesianPlotContext<'_>,
+    resolved: &[ResolvedReferenceLine<'_>],
+    env: &MarkRenderEnv<'_>,
+    marker_obstacles: &[Aabb],
+    primary_labels: &mut PrimaryLabelTable<'_>,
+    hard_obstacles: &mut [Aabb],
+) -> Result<(), ChartError> {
+    if resolved.is_empty()
+        || !primary_labels.has_bar_hosts
+        || !matches!(ctx.orientation, ChartOrientation::Horizontal)
+    {
+        return Ok(());
+    }
+
+    let ref_xs: Vec<f64> = resolved
+        .iter()
+        .filter(|rl| matches!(rl.span_orientation, AxisSpanOrientation::Vertical))
+        .map(|rl| f64::from(rl.axis_pos_pt.get()))
+        .collect();
+    if ref_xs.is_empty() {
+        return Ok(());
+    }
+    let ref_half_band =
+        0.5 * ref_line_stroke_width_pt(ctx.resolved_viewport) + REF_LINE_AVOID_PAD_PT;
+
+    for i in 0..primary_labels.boxes.len() {
+        let Some((host, state)) = primary_labels.slots.get(i).and_then(|slot| {
+            slot.host
+                .zip(slot.text_prim_idx)
+                .map(|(h, _)| (h, slot.state))
+        }) else {
+            continue;
+        };
+        if state != PrimaryLabelPlacementState::Original
+            || !matches!(host.placement, BarLabelPlacement::Horizontal { .. })
+        {
+            continue;
+        }
+        let Some(&raw_rect) = primary_labels.boxes.get(i) else {
+            continue;
+        };
+        let raw_aabb = Aabb::from_rect(raw_rect);
+        if raw_aabb.bottom <= env.plot_aabb.top || raw_aabb.top >= env.plot_aabb.bottom {
+            continue;
+        }
+        let out_crossings = count_vertical_ref_line_crossings(raw_aabb, &ref_xs, ref_half_band);
+        if out_crossings == 0 {
+            continue;
+        }
+
+        let reloc_env = RelocationEnv {
+            resolved_vp: ctx.resolved_viewport,
+            theme: ctx.theme,
+            viewport_aabb: env.viewport_aabb,
+            marker_obstacles,
+            line_overlay_segments: &[],
+            hard_obstacles,
+            series_bar_rects: &env.series_obstacles.rects,
+        };
+        let Some(relocated) =
+            try_relocate_bar_label_crown(host, primary_labels.obs_idx(i), reloc_env)?
+        else {
+            continue;
+        };
+        let in_crossings =
+            count_vertical_ref_line_crossings(relocated.effective, &ref_xs, ref_half_band);
+        if in_crossings < out_crossings {
+            primary_labels.apply_relocation(
+                i,
+                relocated,
+                PrimaryLabelPlacementState::RelocatedCrown,
+                &mut ctx.unclipped_primitives,
+                hard_obstacles,
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Bar-label and marker-obstacle state threaded from `render_overlay_marks` into
+/// `render_reference_lines` for horizontal bar-label relocation off vertical reference lines.
+pub(super) struct ReferenceLineRelocationCtx<'a, 'b> {
+    pub(super) primary_labels: &'a mut PrimaryLabelTable<'b>,
+    pub(super) marker_obstacles: &'a [Aabb],
+}
+
 /// Pass 3: categorical `referenceLine` marks delegating to `render_resolved_reference_lines`.
 pub(super) fn render_reference_lines(
     ctx: &mut CartesianPlotContext<'_>,
     ref_lines: &[&ReferenceLineMark],
     env: &MarkRenderEnv<'_>,
+    reloc_ctx: ReferenceLineRelocationCtx<'_, '_>,
     active_obstacles: &mut Option<SeriesObstacles>,
     hard_obstacles: &mut Vec<Aabb>,
     outcome: &mut OverlayMarksOutcome,
@@ -327,6 +439,14 @@ pub(super) fn render_reference_lines(
             inline_label: inline_label(rl.label.as_deref(), rl.label_placement),
         });
     }
+    relocate_horizontal_bar_labels_off_reference_lines(
+        ctx,
+        &resolved,
+        env,
+        reloc_ctx.marker_obstacles,
+        reloc_ctx.primary_labels,
+        hard_obstacles,
+    )?;
     render_resolved_reference_lines(
         &mut PlotCanvas::from_cartesian(ctx),
         &resolved,

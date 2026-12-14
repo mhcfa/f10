@@ -117,6 +117,25 @@ impl EndLabelMode {
     }
 }
 
+/// Bar fill coloring mode for single-series `horizontalBars` charts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BarColorMode {
+    #[default]
+    Uniform,
+    BySign,
+}
+
+impl BarColorMode {
+    /// Returns `true` when this mode is the default `Uniform`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::Uniform => true,
+            Self::BySign => false,
+        }
+    }
+}
+
 /// Complete, self-contained chart styling block inside `ThemeSpec.chart`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -534,14 +553,24 @@ pub struct VarianceBridgeSpec {
 pub struct HorizontalBarsSpec {
     pub categories: Vec<String>,
     pub values: Vec<f64>,
+    #[serde(default, skip_serializing_if = "BarColorMode::is_default")]
+    pub color_mode: BarColorMode,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub highlight_index: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bar_color: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub positive_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub negative_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub highlight_color: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bar_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub positive_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub negative_label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub highlight_label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

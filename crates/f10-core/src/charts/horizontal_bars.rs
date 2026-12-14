@@ -24,7 +24,7 @@ use crate::charts::scene::{ChartClipState, ChartError, ChartOutput, ChartViewpor
 use crate::charts::theme::ChartTheme;
 use crate::format::{ValueFormatSpec, format_number};
 use crate::geometry::{Pt, Rect};
-use crate::spec::Rgba;
+use crate::spec::{BarColorMode, Rgba};
 use crate::text::{FontMeasurer, TextMeasureStyle};
 
 /// Categorical band padding fraction (`bar_height = step * (1 - 0.34)`).
@@ -35,10 +35,15 @@ pub const HORIZONTAL_BARS_BAND_PADDING: f64 = 0.34;
 pub struct HorizontalBarsInput {
     pub categories: Vec<String>,
     pub values: Vec<f64>,
+    pub color_mode: BarColorMode,
     pub highlight_index: Option<usize>,
     pub bar_color: Option<Rgba>,
+    pub positive_color: Option<Rgba>,
+    pub negative_color: Option<Rgba>,
     pub highlight_color: Option<Rgba>,
     pub bar_label: Option<String>,
+    pub positive_label: Option<String>,
+    pub negative_label: Option<String>,
     pub highlight_label: Option<String>,
     pub axis_label: Option<String>,
     pub value_fmt: Option<ValueFormatSpec>,
@@ -47,6 +52,95 @@ pub struct HorizontalBarsInput {
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
     pub marks: Vec<ChartMark>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum ResolvedBarColors {
+    Uniform {
+        bar_color: Rgba,
+        highlight_color: Rgba,
+    },
+    BySign {
+        positive_color: Rgba,
+        negative_color: Rgba,
+        highlight_color: Rgba,
+    },
+}
+
+impl ResolvedBarColors {
+    fn for_bar(self, val: f64, is_highlighted: bool) -> Rgba {
+        match self {
+            Self::Uniform {
+                bar_color,
+                highlight_color,
+            } => {
+                if is_highlighted {
+                    highlight_color
+                } else {
+                    bar_color
+                }
+            }
+            Self::BySign {
+                positive_color,
+                negative_color,
+                highlight_color,
+            } => {
+                if is_highlighted {
+                    highlight_color
+                } else if val < 0.0 {
+                    negative_color
+                } else {
+                    positive_color
+                }
+            }
+        }
+    }
+}
+
+fn validate_color_mode_fields(spec: &HorizontalBarsInput) -> Result<(), ChartError> {
+    match spec.color_mode {
+        BarColorMode::Uniform => {
+            if spec.positive_color.is_some() {
+                return Err(ChartError::InvalidInput {
+                    field: "positive_color",
+                    message: "positive_color requires color_mode = BySign".to_owned(),
+                });
+            }
+            if spec.negative_color.is_some() {
+                return Err(ChartError::InvalidInput {
+                    field: "negative_color",
+                    message: "negative_color requires color_mode = BySign".to_owned(),
+                });
+            }
+            if spec.positive_label.is_some() {
+                return Err(ChartError::InvalidInput {
+                    field: "positive_label",
+                    message: "positive_label requires color_mode = BySign".to_owned(),
+                });
+            }
+            if spec.negative_label.is_some() {
+                return Err(ChartError::InvalidInput {
+                    field: "negative_label",
+                    message: "negative_label requires color_mode = BySign".to_owned(),
+                });
+            }
+        }
+        BarColorMode::BySign => {
+            if spec.bar_color.is_some() {
+                return Err(ChartError::InvalidInput {
+                    field: "bar_color",
+                    message: "bar_color cannot be used with color_mode = BySign".to_owned(),
+                });
+            }
+            if spec.bar_label.is_some() {
+                return Err(ChartError::InvalidInput {
+                    field: "bar_label",
+                    message: "bar_label cannot be used with color_mode = BySign".to_owned(),
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Renders a horizontal zero-anchored `horizontalBars` chart at the resolved `viewport`.
@@ -63,7 +157,10 @@ pub fn render_horizontal_bars(
         spec.highlight_index,
         spec.categories.len(),
     )?;
+    validate_color_mode_fields(spec)?;
     validate_optional_chart_text("bar_label", spec.bar_label.as_deref())?;
+    validate_optional_chart_text("positive_label", spec.positive_label.as_deref())?;
+    validate_optional_chart_text("negative_label", spec.negative_label.as_deref())?;
     validate_optional_chart_text("highlight_label", spec.highlight_label.as_deref())?;
     validate_marks(
         &spec.marks,
@@ -118,12 +215,40 @@ pub fn render_horizontal_bars(
         HorizontalLabelPads::default()
     };
 
-    let bar_color = match spec.highlight_index {
-        Some(_) => spec.bar_color.unwrap_or(theme.muted_bar_color),
-        None => spec.bar_color.unwrap_or(theme.actual_color),
+    let resolved_colors = match spec.color_mode {
+        BarColorMode::Uniform => {
+            let bar_color = match spec.highlight_index {
+                Some(_) => spec.bar_color.unwrap_or(theme.muted_bar_color),
+                None => spec.bar_color.unwrap_or(theme.actual_color),
+            };
+            let highlight_color = spec.highlight_color.unwrap_or(theme.actual_color);
+            ResolvedBarColors::Uniform {
+                bar_color,
+                highlight_color,
+            }
+        }
+        BarColorMode::BySign => {
+            let positive_color = spec.positive_color.unwrap_or(theme.positive_color);
+            let negative_color = spec.negative_color.unwrap_or(theme.negative_color);
+            let highlight_color = spec.highlight_color.unwrap_or_else(|| {
+                let hl_val = spec
+                    .highlight_index
+                    .and_then(|idx| normalized_values.get(idx).copied())
+                    .unwrap_or(0.0);
+                if hl_val < 0.0 {
+                    negative_color
+                } else {
+                    positive_color
+                }
+            });
+            ResolvedBarColors::BySign {
+                positive_color,
+                negative_color,
+                highlight_color,
+            }
+        }
     };
-    let highlight_color = spec.highlight_color.unwrap_or(theme.actual_color);
-    let preset_legend_entries = build_legend_entries(spec, bar_color, highlight_color);
+    let preset_legend_entries = build_legend_entries(spec, &normalized_values, resolved_colors);
     let (legend_entries, legend_loc) = resolve_chart_legend(
         preset_legend_entries,
         &spec.marks,
@@ -221,11 +346,7 @@ pub fn render_horizontal_bars(
                 }
 
                 let is_highlighted = spec.highlight_index == Some(idx);
-                let color = if is_highlighted {
-                    highlight_color
-                } else {
-                    bar_color
-                };
+                let color = resolved_colors.for_bar(val, is_highlighted);
 
                 let obs_start = series_obstacles.rects.len();
                 let drawn_bar = if val != 0.0 {
@@ -309,25 +430,63 @@ pub fn render_horizontal_bars(
 
 fn build_legend_entries(
     spec: &HorizontalBarsInput,
-    bar_color: Rgba,
-    highlight_color: Rgba,
+    values: &[f64],
+    colors: ResolvedBarColors,
 ) -> Vec<LegendEntry> {
     let mut entries = Vec::new();
-    if spec.highlight_index.is_some()
-        && let Some(highlight_label) = &spec.highlight_label
-    {
-        entries.push(LegendEntry {
-            label: highlight_label.clone(),
-            color: highlight_color,
-            swatch: LegendSwatch::Box,
-        });
-    }
-    if let Some(bar_label) = &spec.bar_label {
-        entries.push(LegendEntry {
-            label: bar_label.clone(),
-            color: bar_color,
-            swatch: LegendSwatch::Box,
-        });
+    match colors {
+        ResolvedBarColors::Uniform {
+            bar_color,
+            highlight_color,
+        } => {
+            if spec.highlight_index.is_some()
+                && let Some(highlight_label) = &spec.highlight_label
+            {
+                entries.push(LegendEntry {
+                    label: highlight_label.clone(),
+                    color: highlight_color,
+                    swatch: LegendSwatch::Box,
+                });
+            }
+            if let Some(bar_label) = &spec.bar_label {
+                entries.push(LegendEntry {
+                    label: bar_label.clone(),
+                    color: bar_color,
+                    swatch: LegendSwatch::Box,
+                });
+            }
+        }
+        ResolvedBarColors::BySign {
+            positive_color,
+            negative_color,
+            highlight_color,
+        } => {
+            if spec.highlight_index.is_some()
+                && let Some(highlight_label) = &spec.highlight_label
+            {
+                entries.push(LegendEntry {
+                    label: highlight_label.clone(),
+                    color: highlight_color,
+                    swatch: LegendSwatch::Box,
+                });
+            }
+            let has_positive = values.iter().any(|&v| v > 0.0);
+            let has_negative = values.iter().any(|&v| v < 0.0);
+            if has_positive && let Some(positive_label) = &spec.positive_label {
+                entries.push(LegendEntry {
+                    label: positive_label.clone(),
+                    color: positive_color,
+                    swatch: LegendSwatch::Box,
+                });
+            }
+            if has_negative && let Some(negative_label) = &spec.negative_label {
+                entries.push(LegendEntry {
+                    label: negative_label.clone(),
+                    color: negative_color,
+                    swatch: LegendSwatch::Box,
+                });
+            }
+        }
     }
     entries
 }

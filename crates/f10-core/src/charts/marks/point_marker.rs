@@ -4,7 +4,7 @@ use std::f64::consts::FRAC_1_SQRT_2;
 
 use crate::charts::cartesian::CartesianPlotContext;
 use crate::charts::marks::common::{
-    CanvasMarkEnv, InlineLabelColor, InlineLabelRequest, MarkRenderEnv, PlotCanvas, inline_label,
+    CanvasMarkEnv, InlineLabelColor, InlineLabelRequest, PlotCanvas, inline_label,
     mark_label_gap_pt, place_scored_inline_label, resolve_mark_anchor,
 };
 use crate::charts::marks::geom::{Aabb, SeriesObstacles};
@@ -139,6 +139,32 @@ pub(crate) fn point_marker_label_candidates(
     ])
 }
 
+const fn point_marker_radius_f64(is_compact: bool) -> f64 {
+    if is_compact {
+        POINT_MARKER_RADIUS_COMPACT_PT
+    } else {
+        POINT_MARKER_RADIUS_REGULAR_PT
+    }
+}
+
+fn point_marker_obstacle_aabb(
+    shape: ChartMarkerShape,
+    anchor_x_pt: Pt,
+    anchor_y_pt: Pt,
+    radius_f64: f64,
+    plot_aabb: Aabb,
+) -> Option<Aabb> {
+    let obstacle_r =
+        marker_optical_half_extent(shape, radius_f64) + 0.5 * POINT_MARKER_HALO_STROKE_PT;
+    let ax = f64::from(anchor_x_pt.get());
+    let ay = f64::from(anchor_y_pt.get());
+    let vis_l = (ax - obstacle_r).clamp(plot_aabb.left, plot_aabb.right);
+    let vis_r = (ax + obstacle_r).clamp(plot_aabb.left, plot_aabb.right);
+    let vis_t = (ay - obstacle_r).clamp(plot_aabb.top, plot_aabb.bottom);
+    let vis_b = (ay + obstacle_r).clamp(plot_aabb.top, plot_aabb.bottom);
+    (vis_r > vis_l && vis_b > vis_t).then(|| Aabb::from_ltrb(vis_l, vis_t, vis_r, vis_b))
+}
+
 /// Shared clipped marker shape emission, obstacle clamping, and 8-slot inline label placement.
 pub(super) fn render_resolved_point_markers(
     canvas: &mut PlotCanvas<'_>,
@@ -153,11 +179,7 @@ pub(super) fn render_resolved_point_markers(
     }
 
     let is_compact = canvas.resolved_viewport.is_compact;
-    let radius_f64 = if is_compact {
-        POINT_MARKER_RADIUS_COMPACT_PT
-    } else {
-        POINT_MARKER_RADIUS_REGULAR_PT
-    };
+    let radius_f64 = point_marker_radius_f64(is_compact);
     let radius_pt = pt_non_neg_from_f64("point_marker.radius", radius_f64)?;
     let halo_stroke = ChartStroke {
         color: canvas.theme.marker_halo_color,
@@ -181,24 +203,24 @@ pub(super) fn render_resolved_point_markers(
             Some(halo_stroke),
         )?);
 
-        let obstacle_r =
-            marker_optical_half_extent(pm.shape, radius_f64) + 0.5 * POINT_MARKER_HALO_STROKE_PT;
-        let ax = f64::from(pm.anchor_x_pt.get());
-        let ay = f64::from(pm.anchor_y_pt.get());
-        let vis_l = (ax - obstacle_r).clamp(env.plot_aabb.left, env.plot_aabb.right);
-        let vis_r = (ax + obstacle_r).clamp(env.plot_aabb.left, env.plot_aabb.right);
-        let vis_t = (ay - obstacle_r).clamp(env.plot_aabb.top, env.plot_aabb.bottom);
-        let vis_b = (ay + obstacle_r).clamp(env.plot_aabb.top, env.plot_aabb.bottom);
-        if vis_r > vis_l && vis_b > vis_t {
-            marker_aabbs.push(Aabb::from_ltrb(vis_l, vis_t, vis_r, vis_b));
+        if let Some(aabb) = point_marker_obstacle_aabb(
+            pm.shape,
+            pm.anchor_x_pt,
+            pm.anchor_y_pt,
+            radius_f64,
+            env.plot_aabb,
+        ) {
+            marker_aabbs.push(aabb);
         }
 
         if let Some(text) = pm.inline_label {
+            let obstacle_r = marker_optical_half_extent(pm.shape, radius_f64)
+                + 0.5 * POINT_MARKER_HALO_STROKE_PT;
             pending_labels.push(PendingPointMarkerLabel {
                 text,
                 color: pm.color,
-                ax,
-                ay,
+                ax: f64::from(pm.anchor_x_pt.get()),
+                ay: f64::from(pm.anchor_y_pt.get()),
                 label_offset: obstacle_r + label_gap,
             });
         }
@@ -232,42 +254,43 @@ pub(super) fn render_resolved_point_markers(
     Ok(marker_aabbs)
 }
 
-/// Step 6: categorical `pointMarker` marks delegating to `render_resolved_point_markers`.
-pub(super) fn render_point_markers(
-    ctx: &mut CartesianPlotContext<'_>,
-    point_markers: &[&PointMarkerMark],
-    env: &MarkRenderEnv<'_>,
-    active_obstacles: &mut Option<SeriesObstacles>,
-    hard_obstacles: &mut Vec<Aabb>,
+/// Resolves in-range categorical `pointMarker` anchors and their clamped optical obstacle AABBs
+/// ahead of Step 4 so horizontal bar-label relocation off `referenceLine`s avoids `pointMarker`
+/// shapes symmetrically with `callout` crown relocation.
+pub(super) fn resolve_point_markers<'a>(
+    ctx: &CartesianPlotContext<'_>,
+    point_markers: &[&'a PointMarkerMark],
+    plot_aabb: Aabb,
     outcome: &mut OverlayMarksOutcome,
-) -> Result<Vec<Aabb>, ChartError> {
+) -> Result<(Vec<ResolvedPointMarker<'a>>, Vec<Aabb>), ChartError> {
     if point_markers.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
 
+    let radius_f64 = point_marker_radius_f64(ctx.resolved_viewport.is_compact);
     let mut resolved = Vec::with_capacity(point_markers.len());
+    let mut obstacle_aabbs = Vec::with_capacity(point_markers.len());
     for &pm in point_markers {
         let Some((anchor_x_pt, anchor_y_pt)) =
             resolve_mark_anchor(ctx, "pointMarker", pm.category_index, pm.value, outcome)?
         else {
             continue;
         };
+        let shape = pm.shape.unwrap_or(DEFAULT_POINT_MARKER_SHAPE);
+        if let Some(aabb) =
+            point_marker_obstacle_aabb(shape, anchor_x_pt, anchor_y_pt, radius_f64, plot_aabb)
+        {
+            obstacle_aabbs.push(aabb);
+        }
         resolved.push(ResolvedPointMarker {
             anchor_x_pt,
             anchor_y_pt,
-            shape: pm.shape.unwrap_or(DEFAULT_POINT_MARKER_SHAPE),
+            shape,
             color: resolve_point_marker_color(pm.color, ctx.theme),
             inline_label: inline_label(pm.label.as_deref(), pm.label_placement),
         });
     }
-    render_resolved_point_markers(
-        &mut PlotCanvas::from_cartesian(ctx),
-        &resolved,
-        env.as_canvas_env(),
-        active_obstacles,
-        hard_obstacles,
-        outcome,
-    )
+    Ok((resolved, obstacle_aabbs))
 }
 
 #[cfg(test)]
@@ -335,26 +358,27 @@ mod tests {
                 let family_refs: Vec<&str> =
                     ctx.theme.font_families.iter().map(String::as_str).collect();
                 let plot_aabb = Aabb::from_rect(ctx.plot_box);
-                let env = MarkRenderEnv {
+                let env = CanvasMarkEnv {
                     plot_aabb,
                     viewport_aabb: Aabb::from_ltrb(0.0, 0.0, 420.0, 240.0),
                     family_refs: &family_refs,
-                    primary_limit_kind: crate::charts::marks::AxisLimitKind::Explicit,
                     series_obstacles: &empty_obstacles,
-                    overlay_ctx: crate::charts::marks::PrimaryOverlayContext::default(),
                 };
                 let mut active: Option<SeriesObstacles> = None;
                 let mut hard = Vec::new();
                 let mut outcome = OverlayMarksOutcome::default();
-                let returned = render_point_markers(
-                    ctx,
-                    &[&hi_pm, &lo_pm],
-                    &env,
+                let (resolved, precomputed) =
+                    resolve_point_markers(ctx, &[&hi_pm, &lo_pm], plot_aabb, &mut outcome)?;
+                let returned = render_resolved_point_markers(
+                    &mut PlotCanvas::from_cartesian(ctx),
+                    &resolved,
+                    env,
                     &mut active,
                     &mut hard,
                     &mut outcome,
                 )?;
                 let rects = &active.expect("expected active obstacles").rects;
+                assert_eq!(&precomputed, rects);
                 assert_eq!(&returned, rects);
                 assert_eq!(rects.len(), 2);
                 match orientation {

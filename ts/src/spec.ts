@@ -39,6 +39,8 @@ export type ValueDomainMode = "zeroAnchored" | "autoFit";
 
 export type EndLabelMode = "nameAndValue" | "name" | "none";
 
+export type BarColorMode = "uniform" | "bySign";
+
 export interface GradientPointSpec {
   readonly x: number;
   readonly y: number;
@@ -498,10 +500,15 @@ export interface HorizontalBarsSpec {
   readonly type: "horizontalBars";
   readonly categories: readonly string[];
   readonly values: readonly number[];
+  readonly colorMode?: BarColorMode;
   readonly highlightIndex?: number;
   readonly barColor?: string;
+  readonly positiveColor?: string;
+  readonly negativeColor?: string;
   readonly highlightColor?: string;
   readonly barLabel?: string;
+  readonly positiveLabel?: string;
+  readonly negativeLabel?: string;
   readonly highlightLabel?: string;
   readonly axisLabel?: string;
   readonly valueFmt?: string;

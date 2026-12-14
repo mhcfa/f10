@@ -1406,6 +1406,127 @@ describe("C03 Scenario 10: horizontalBars & groupedHorizontalBars WASM E2E, f64 
     });
     expectF10Error(() => compile(badXLim), "INVALID_CHART", "pages[0].root.spec.xLim");
   });
+
+  it("compiles FB-007 bySign diverging horizontalBars & FB-008 referenceLine-avoiding labels cleanly via WASM and rejects conflicting mode fields", () => {
+    const light = makeLightTheme();
+    const dark = makeDarkTheme(light);
+
+    const doc = document({
+      metadata: { title: "FB-007 & FB-008 Horizontal Bars WASM E2E" },
+      defaultPageSize: pageSize("16:9"),
+      themes: { light, dark },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "fb007-by-sign", fill: "canvas" },
+          box(
+            { padding: 24 },
+            chart(
+              horizontalBars({
+                categories: ["Queenstown", "Christchurch", "Hamilton", "Wellington", "Auckland"],
+                values: [0.03, 0.025, -0.01, -0.032, -0.047],
+                colorMode: "bySign",
+                highlightIndex: 4,
+                positiveLabel: "YoY Gain",
+                negativeLabel: "YoY Decline",
+                highlightLabel: "Auckland",
+                axisLabel: "12M Median Price Change",
+                valueFmt: "{:+.1%}",
+                xLim: [-0.06, 0.04],
+                marks: [referenceLine(0, { lineStyle: "solid" })],
+              }),
+              { label: "diverging-bars" },
+            ),
+          ),
+        ),
+        page(
+          {
+            id: "fb008-refline-reloc",
+            size: { width: 460, height: 220 },
+            theme: "dark",
+            fill: "canvas",
+          },
+          box(
+            { padding: 12 },
+            chart(
+              horizontalBars({
+                categories: ["Buy Stabilized", "Build Small", "Build Large", "Resi BTR"],
+                values: [0.06, 0.0491, 0.0452, 0.06],
+                highlightIndex: 0,
+                highlightColor: "#166534",
+                barColor: "accent",
+                valueFmt: "{:.2%}",
+                xLim: [0, 0.08],
+                marks: [
+                  referenceLine(0.065, {
+                    label: "Comm 6.50%",
+                    color: "accent",
+                    lineStyle: "dashed",
+                  }),
+                ],
+              }),
+              { label: "refline-reloc" },
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using compiledA = compile(doc);
+    using compiledB = compile(doc);
+    expect(compiledA.diagnostics()).toEqual([]);
+    expect(compiledA.summary().canEmitPdf).toBe(true);
+    const pdfA = compiledA.emitPdf();
+    const pdfB = compiledB.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(pdfA), Buffer.from(pdfB))).toBe(0);
+
+    // Conflicting colorMode fields fail Pass 1 with INVALID_CHART and exact astPath.
+    for (const [badSpec, expectedField] of [
+      [
+        horizontalBars({
+          categories: ["A"],
+          values: [1],
+          colorMode: "bySign",
+          barColor: "accent",
+        }),
+        "barColor",
+      ],
+      [
+        horizontalBars({
+          categories: ["A"],
+          values: [1],
+          colorMode: "bySign",
+          barLabel: "All",
+        }),
+        "barLabel",
+      ],
+      [
+        horizontalBars({
+          categories: ["A"],
+          values: [1],
+          positiveColor: "accent",
+        }),
+        "positiveColor",
+      ],
+      [
+        horizontalBars({
+          categories: ["A"],
+          values: [1],
+          negativeLabel: "Loss",
+        }),
+        "negativeLabel",
+      ],
+    ] as const) {
+      const badDoc = document({
+        defaultPageSize: { width: 480, height: 280 },
+        themes: { light },
+        defaultTheme: "light",
+        pages: [page({ id: "bad-mode" }, chart(badSpec))],
+      });
+      expectF10Error(() => compile(badDoc), "INVALID_CHART", `pages[0].root.spec.${expectedField}`);
+    }
+  });
 });
 
 describe("C04 Scenario 9: footballField WASM E2E, f64 boundary, unknown keys, and determinism", () => {

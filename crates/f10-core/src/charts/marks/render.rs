@@ -11,9 +11,9 @@ use crate::charts::marks::common::{MarkRenderEnv, PlotCanvas, collect_hard_obsta
 use crate::charts::marks::geom::{Aabb, SeriesObstacles};
 use crate::charts::marks::growth_arrow::{render_growth_arrows, splice_growth_arrows};
 use crate::charts::marks::line_overlay::{LineOverlayRenderOutput, render_line_overlays};
-use crate::charts::marks::point_marker::render_point_markers;
+use crate::charts::marks::point_marker::{render_resolved_point_markers, resolve_point_markers};
 use crate::charts::marks::reference_line::{
-    render_reference_lines, splice_reference_line_segments,
+    ReferenceLineRelocationCtx, render_reference_lines, splice_reference_line_segments,
 };
 use crate::charts::marks::{AxisLimitKind, ChartMark, OverlayMarksOutcome, PrimaryOverlayContext};
 use crate::charts::scene::{ChartError, ChartPrimitive};
@@ -116,12 +116,34 @@ pub(super) fn render_overlay_marks(
         &mut outcome,
     )?;
 
-    // 4. Collect in-range `referenceLine` specs, place their inline labels, and append each full
-    //    plot-span segment into `active_obstacles` right after scoring its own inline label.
+    // Pre-resolve in-range `pointMarker` anchors & clamped optical AABBs before Step 4 so
+    // horizontal bar-label relocation off vertical `referenceLine`s avoids `pointMarker` shapes
+    // symmetrically with `callout` crown relocation (clipped shape emission and inline-label
+    // placement stay in Step 6 to preserve z-order and `active_obstacles` staging).
+    let (resolved_point_markers, point_marker_aabbs) =
+        resolve_point_markers(ctx, &point_markers, env.plot_aabb, &mut outcome)?;
+    let mut marker_obstacles = Vec::with_capacity(
+        overlay_ctx.series_marker_rects.len()
+            + line_overlay_markers.len()
+            + point_marker_aabbs.len()
+            + growth_arrows.len(),
+    );
+    marker_obstacles.extend_from_slice(overlay_ctx.series_marker_rects);
+    marker_obstacles.extend(line_overlay_markers);
+    marker_obstacles.extend(point_marker_aabbs);
+    let pre_arrow_marker_len = marker_obstacles.len();
+
+    // 4. Collect in-range `referenceLine` specs, relocate crossing horizontal bar value labels
+    //    inside their host bars when fewer crossings result, place inline labels, and append each
+    //    full plot-span segment into `active_obstacles` right after scoring its own inline label.
     let pending_ref_lines = render_reference_lines(
         ctx,
         &ref_lines,
         &env,
+        ReferenceLineRelocationCtx {
+            primary_labels: &mut primary_labels,
+            marker_obstacles: &marker_obstacles,
+        },
         &mut active_obstacles,
         &mut hard_obstacles,
         &mut outcome,
@@ -141,25 +163,14 @@ pub(super) fn render_overlay_marks(
 
     // 6. `pointMarker` clipped shapes (clamped in-range AABBs added to `active_obstacles`)
     //    followed by `pointMarker` inline labels.
-    let point_marker_aabbs = render_point_markers(
-        ctx,
-        &point_markers,
-        &env,
+    let _ = render_resolved_point_markers(
+        &mut PlotCanvas::from_cartesian(ctx),
+        &resolved_point_markers,
+        env.as_canvas_env(),
         &mut active_obstacles,
         &mut hard_obstacles,
         &mut outcome,
     )?;
-
-    let mut marker_obstacles = Vec::with_capacity(
-        overlay_ctx.series_marker_rects.len()
-            + line_overlay_markers.len()
-            + point_marker_aabbs.len()
-            + growth_arrows.len(),
-    );
-    marker_obstacles.extend_from_slice(overlay_ctx.series_marker_rects);
-    marker_obstacles.extend(line_overlay_markers);
-    marker_obstacles.extend(point_marker_aabbs);
-    let pre_arrow_marker_len = marker_obstacles.len();
 
     // 7. `growthArrow` placement (pills pushed to `outcome.mark_label_boxes` & `hard_obstacles`,
     //    bracket segments & arrowheads pushed to `active_obstacles`); primitive emission is
@@ -194,8 +205,8 @@ pub(super) fn render_overlay_marks(
         &mut outcome,
     )?;
 
-    // 9. Deferred emission once all primary-label relocations (`lineOverlay` and `callout`),
-    //    inline mark label boxes, and `growthArrow` pills are finalized:
+    // 9. Deferred emission once all primary-label relocations (`lineOverlay`, `referenceLine`, and
+    //    `callout`), inline mark label boxes, and `growthArrow` pills are finalized:
     //    (a) splice gap-broken `growthArrow` primitives into `ctx.unclipped_primitives` strictly
     //        before `callout` primitives (breaking against finalized pre-callout `hard_obstacles`
     //        and pre-arrow point-like `marker_obstacles`),

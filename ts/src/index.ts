@@ -239,6 +239,7 @@ export type {
   AxisLimitsSpec,
   BandMarkSpec,
   BandSpanSpec,
+  BarColorMode,
   BarSeriesSpec,
   BoxSpec,
   BoxStrokeSpec,

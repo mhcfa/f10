@@ -1,5 +1,6 @@
 //! Shared inside-bar crown label relocation for vertical and horizontal bar chart presets
-//! consumed by `lineOverlay` marker protection and `callout` routing.
+//! consumed by `lineOverlay` marker protection, horizontal `referenceLine` avoidance, and
+//! `callout` routing.
 
 use crate::charts::bars::{HorizontalLabelPlacement, VerticalLabelPlacement, bar_label_gap_pt};
 use crate::charts::marks::geom::{Aabb, Segment2D, segment_interior_overlap_length};
@@ -56,8 +57,8 @@ impl BarObstacleSpan {
     }
 }
 
-/// Per-label host geometry for relocating primary bar value/total labels off `lineOverlay` markers
-/// or `callout` anchors and leaders.
+/// Per-label host geometry for relocating primary bar value/total labels off `lineOverlay`
+/// markers, horizontal `referenceLine`s, or `callout` anchors and leaders.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct BarLabelHost {
     pub(crate) bar_rect: Option<Aabb>,
@@ -153,8 +154,9 @@ pub(super) struct PrimaryLabelSlot {
     pub(super) state: PrimaryLabelPlacementState,
 }
 
-/// Unified primary-label state table shared across `lineOverlay` protection, `callout`
-/// bar-label routing, and deferred backdrop emission (replacing parallel index-synced slices).
+/// Unified primary-label state table shared across `lineOverlay` protection, horizontal
+/// `referenceLine` avoidance, `callout` bar-label routing, and deferred backdrop emission
+/// (replacing parallel index-synced slices).
 pub(super) struct PrimaryLabelTable<'a> {
     pub(super) boxes: &'a mut [Rect],
     pub(super) slots: Vec<PrimaryLabelSlot>,

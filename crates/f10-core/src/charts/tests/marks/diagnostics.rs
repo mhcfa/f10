@@ -936,10 +936,15 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
         values: (0..12)
             .map(|i| if i % 2 == 0 { 100.0 } else { 10.0 })
             .collect(),
+        color_mode: crate::charts::BarColorMode::Uniform,
         highlight_index: None,
         bar_color: None,
+        positive_color: None,
+        negative_color: None,
         highlight_color: None,
         bar_label: None,
+        positive_label: None,
+        negative_label: None,
         highlight_label: None,
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),

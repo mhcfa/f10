@@ -351,6 +351,18 @@ pub(super) fn bind_chart(
                 &theme.colors,
                 spec_path.field("barColor"),
             )?;
+            let positive_color = resolve_optional_color(
+                hb.positive_color.as_ref(),
+                theme_id,
+                &theme.colors,
+                spec_path.field("positiveColor"),
+            )?;
+            let negative_color = resolve_optional_color(
+                hb.negative_color.as_ref(),
+                theme_id,
+                &theme.colors,
+                spec_path.field("negativeColor"),
+            )?;
             let highlight_color = resolve_optional_color(
                 hb.highlight_color.as_ref(),
                 theme_id,
@@ -362,10 +374,15 @@ pub(super) fn bind_chart(
             ChartRenderSpec::HorizontalBars(HorizontalBarsInput {
                 categories: hb.categories.clone(),
                 values: hb.values.clone(),
+                color_mode: hb.color_mode,
                 highlight_index: hb.highlight_index,
                 bar_color,
+                positive_color,
+                negative_color,
                 highlight_color,
                 bar_label: hb.bar_label.clone(),
+                positive_label: hb.positive_label.clone(),
+                negative_label: hb.negative_label.clone(),
                 highlight_label: hb.highlight_label.clone(),
                 axis_label: hb.axis_label.clone(),
                 value_fmt: hb.value_fmt.clone(),

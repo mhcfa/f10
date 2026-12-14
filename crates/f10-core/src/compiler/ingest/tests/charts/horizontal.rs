@@ -187,6 +187,110 @@ fn c03_scenario_8_horizontal_bars_and_grouped_horizontal_bars_pass1_validation()
     assert_eq!(err.code(), ErrorCode::InvalidValue);
     assert_eq!(err.ast_path(), Some("pages[0].root.spec.legendNcol"));
 
+    // 9b. FB-007: `colorMode: "bySign"` valid baseline, mutual exclusion, and eager validation.
+    let mut hb_by_sign = base.clone();
+    hb_by_sign["pages"][0]["root"]["spec"] = json!({
+        "type": "horizontalBars",
+        "categories": ["Queenstown", "Auckland"],
+        "values": [0.03, -0.047],
+        "colorMode": "bySign",
+        "highlightIndex": 1,
+        "positiveColor": "#15803d",
+        "negativeColor": "accent",
+        "highlightColor": "#991b1b",
+        "positiveLabel": "Gain",
+        "negativeLabel": "Decline",
+        "highlightLabel": "Auckland"
+    });
+    let validated_sign = ingest_value(&hb_by_sign).unwrap();
+    let ValidatedNode::Chart(ref chart_sign) = validated_sign.node(NodeId::new(0)).unwrap().kind
+    else {
+        panic!("expected Chart node");
+    };
+    let ValidatedChartSpec::HorizontalBars(ref hb_sign) = chart_sign.spec else {
+        panic!("expected ValidatedChartSpec::HorizontalBars");
+    };
+    assert_eq!(hb_sign.color_mode, crate::spec::BarColorMode::BySign);
+    assert_eq!(hb_sign.positive_label.as_deref(), Some("Gain"));
+    assert_eq!(hb_sign.negative_label.as_deref(), Some("Decline"));
+
+    // Default / `"uniform"` rejects positive/negative color & label fields (`INVALID_CHART`).
+    for (field, val) in [
+        ("positiveColor", json!("accent")),
+        ("negativeColor", json!("#991b1b")),
+        ("positiveLabel", json!("Gain")),
+        ("negativeLabel", json!("Loss")),
+    ] {
+        let mut bad = base.clone();
+        bad["pages"][0]["root"]["spec"] = json!({
+            "type": "horizontalBars",
+            "categories": ["A"],
+            "values": [1.0],
+            field: val
+        });
+        let err = ingest_value(&bad).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidChart, "field={field}");
+        assert_eq!(
+            err.ast_path(),
+            Some(format!("pages[0].root.spec.{field}").as_str())
+        );
+    }
+
+    // `"bySign"` rejects `barColor` and `barLabel` (`INVALID_CHART`).
+    for (field, val) in [("barColor", json!("accent")), ("barLabel", json!("All"))] {
+        let mut bad = base.clone();
+        bad["pages"][0]["root"]["spec"] = json!({
+            "type": "horizontalBars",
+            "categories": ["A"],
+            "values": [1.0],
+            "colorMode": "bySign",
+            field: val
+        });
+        let err = ingest_value(&bad).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidChart, "field={field}");
+        assert_eq!(
+            err.ast_path(),
+            Some(format!("pages[0].root.spec.{field}").as_str())
+        );
+    }
+
+    // `"bySign"` eagerly validates unknown color tokens and invalid labels.
+    let mut bad_pos_tok = base.clone();
+    bad_pos_tok["pages"][0]["root"]["spec"] = json!({
+        "type": "horizontalBars",
+        "categories": ["A"],
+        "values": [-1.0],
+        "colorMode": "bySign",
+        "positiveColor": "noSuchToken"
+    });
+    let err = ingest_value(&bad_pos_tok).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::UnknownColorToken);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.positiveColor"));
+
+    let mut bad_neg_lbl = base.clone();
+    bad_neg_lbl["pages"][0]["root"]["spec"] = json!({
+        "type": "horizontalBars",
+        "categories": ["A"],
+        "values": [1.0],
+        "colorMode": "bySign",
+        "negativeLabel": "  "
+    });
+    let err = ingest_value(&bad_neg_lbl).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidValue);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.negativeLabel"));
+
+    let mut bad_pos_ctrl = base.clone();
+    bad_pos_ctrl["pages"][0]["root"]["spec"] = json!({
+        "type": "horizontalBars",
+        "categories": ["A"],
+        "values": [1.0],
+        "colorMode": "bySign",
+        "positiveLabel": "Gain\nNow"
+    });
+    let err = ingest_value(&bad_pos_ctrl).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::ControlCharacter);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.positiveLabel"));
+
     // 10. groupedHorizontalBars valid baseline, zero headroom, `%` overflow -> `...series[s].values[v]`,
     //     invalid xLim, data-vs-mark overflow, legendNcol == 0, yLim rejection.
     let mut ghb_valid = base.clone();
