@@ -40,6 +40,7 @@ import type {
   BandMarkSpec,
   BandOptions,
   BandSpanSpec,
+  BarColorMode,
   BarSeriesOptions,
   BarSeriesSpec,
   BoxSpec,
@@ -1086,6 +1087,36 @@ describe("C03 Scenario 10 (builders): horizontalBars and groupedHorizontalBars b
     });
     expect(Object.hasOwn(hbEmptyMarks, "marks")).toBe(false);
     expect(Object.is(hbEmptyMarks.xLim?.min, 0)).toBe(true);
+
+    const hbBySign = horizontalBars({
+      categories: ["Queenstown", "Auckland"],
+      values: [0.03, -0.047],
+      colorMode: "bySign",
+      highlightIndex: 1,
+      positiveColor: "#15803d",
+      negativeColor: "#b91c1c",
+      highlightColor: "accent",
+      positiveLabel: "YoY Gain",
+      negativeLabel: "YoY Decline",
+      highlightLabel: "Auckland",
+      valueFmt: "{:+.1%}",
+    });
+    assertNoUndefinedOwnProperties(hbBySign);
+    expect(Object.keys(hbBySign)).toEqual([
+      "type",
+      "categories",
+      "values",
+      "colorMode",
+      "highlightIndex",
+      "positiveColor",
+      "negativeColor",
+      "highlightColor",
+      "positiveLabel",
+      "negativeLabel",
+      "highlightLabel",
+      "valueFmt",
+    ]);
+    expectTypeOf(hbBySign.colorMode).toEqualTypeOf<BarColorMode | undefined>();
 
     const ghb = groupedHorizontalBars({
       categories: ["Americas", "EMEA"],

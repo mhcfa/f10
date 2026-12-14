@@ -11,17 +11,18 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 pub use chart::{
-    AxisLimitsSpec, BandMarkSpec, BandSpanSpec, BarSeriesSpec, BridgeStepKind, BubblePointSpec,
-    BubbleSeriesSpec, BubbleSizeLegendLoc, BubbleSpec, CalloutMarkSpec, ChartCompactThresholdsSpec,
-    ChartLegendLoc, ChartMarkSpec, ChartMarkerShape, ChartMinPlotSizeSpec, ChartNodeSpec,
-    ChartSpec, ChartThemeSpec, ChartTypographyScaleSpec, ChartTypographySpec, EndLabelMode,
-    FootballFieldRangeSpec, FootballFieldSpec, GroupedBarsSpec, GroupedHorizontalBarsSpec,
-    GrowthArrowMarkSpec, HorizontalBarsSpec, LineOverlayAxisSpec, LineOverlayMarkSpec,
-    LineSeriesSpec, MARKER_SHAPE_CYCLE, MarkLabelPlacement, MultiScenarioLinesSpec,
-    PointMarkerMarkSpec, ReferenceLineMarkSpec, ScatterPointSpec, ScatterSeriesSpec, ScatterSpec,
-    SeriesMarker, StackedTimelineBarsSpec, TimelineBarsSpec, ValueDomainMode, VarianceBridgeSpec,
-    VarianceBridgeStepSpec, XyAxis, XyBandMarkSpec, XyBandSpanSpec, XyCalloutMarkSpec,
-    XyChartMarkSpec, XyPointMarkerMarkSpec, XyReferenceLineMarkSpec, resolve_marker_cycle,
+    AxisLimitsSpec, BandMarkSpec, BandSpanSpec, BarColorMode, BarSeriesSpec, BridgeStepKind,
+    BubblePointSpec, BubbleSeriesSpec, BubbleSizeLegendLoc, BubbleSpec, CalloutMarkSpec,
+    ChartCompactThresholdsSpec, ChartLegendLoc, ChartMarkSpec, ChartMarkerShape,
+    ChartMinPlotSizeSpec, ChartNodeSpec, ChartSpec, ChartThemeSpec, ChartTypographyScaleSpec,
+    ChartTypographySpec, EndLabelMode, FootballFieldRangeSpec, FootballFieldSpec, GroupedBarsSpec,
+    GroupedHorizontalBarsSpec, GrowthArrowMarkSpec, HorizontalBarsSpec, LineOverlayAxisSpec,
+    LineOverlayMarkSpec, LineSeriesSpec, MARKER_SHAPE_CYCLE, MarkLabelPlacement,
+    MultiScenarioLinesSpec, PointMarkerMarkSpec, ReferenceLineMarkSpec, ScatterPointSpec,
+    ScatterSeriesSpec, ScatterSpec, SeriesMarker, StackedTimelineBarsSpec, TimelineBarsSpec,
+    ValueDomainMode, VarianceBridgeSpec, VarianceBridgeStepSpec, XyAxis, XyBandMarkSpec,
+    XyBandSpanSpec, XyCalloutMarkSpec, XyChartMarkSpec, XyPointMarkerMarkSpec,
+    XyReferenceLineMarkSpec, resolve_marker_cycle,
 };
 pub use color::{ColorSpec, FillSpec, GradientPointSpec, GradientStopSpec, Rgba};
 pub use id::{AssetKey, ColorId, FontRoleId, PageId, TableStyleId, TextStyleId, ThemeId};
@@ -105,8 +106,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use crate::spec::{
-        Align, AssetKey, AxisLimitsSpec, BarSeriesSpec, BoxSpec, BoxStrokeSpec, BridgeStepKind,
-        CalloutMarkSpec, ChartCompactThresholdsSpec, ChartLegendLoc, ChartMarkSpec,
+        Align, AssetKey, AxisLimitsSpec, BarColorMode, BarSeriesSpec, BoxSpec, BoxStrokeSpec,
+        BridgeStepKind, CalloutMarkSpec, ChartCompactThresholdsSpec, ChartLegendLoc, ChartMarkSpec,
         ChartMarkerShape, ChartMinPlotSizeSpec, ChartNodeSpec, ChartSpec, ChartThemeSpec,
         ChartTypographyScaleSpec, ChartTypographySpec, ColorId, Direction, DocumentMetadata,
         DocumentSpec, EdgesSpec, EndLabelMode, FillSpec, FlexItemSpec, FontRoleId,
@@ -2192,10 +2193,15 @@ mod tests {
         let min_hb_json = serde_json::to_string(&min_hb).unwrap();
         assert!(min_hb_json.contains("\"showValues\":true"));
         for omitted in [
+            "\"colorMode\"",
             "\"highlightIndex\"",
             "\"barColor\"",
+            "\"positiveColor\"",
+            "\"negativeColor\"",
             "\"highlightColor\"",
             "\"barLabel\"",
+            "\"positiveLabel\"",
+            "\"negativeLabel\"",
             "\"highlightLabel\"",
             "\"axisLabel\"",
             "\"valueFmt\"",
@@ -2206,6 +2212,44 @@ mod tests {
         ] {
             assert!(!min_hb_json.contains(omitted), "expected {omitted} omitted");
         }
+        assert_eq!(hb_min.color_mode, BarColorMode::Uniform);
+
+        // FB-007: `colorMode: "bySign"` round-trips with positive/negative color & label slots.
+        let by_sign_hb = json!({
+            "type": "horizontalBars",
+            "categories": ["Gain", "Loss"],
+            "values": [0.03, -0.047],
+            "colorMode": "bySign",
+            "positiveColor": "positive",
+            "negativeColor": "#b91c1c",
+            "positiveLabel": "Positive",
+            "negativeLabel": "Negative"
+        });
+        let parsed_sign: ChartSpec = serde_json::from_value(by_sign_hb).unwrap();
+        let ChartSpec::HorizontalBars(hb_sign) = &parsed_sign else {
+            panic!("expected ChartSpec::HorizontalBars");
+        };
+        assert_eq!(hb_sign.color_mode, BarColorMode::BySign);
+        assert_eq!(hb_sign.positive_color.as_deref(), Some("positive"));
+        assert_eq!(hb_sign.negative_color.as_deref(), Some("#b91c1c"));
+        assert_eq!(hb_sign.positive_label.as_deref(), Some("Positive"));
+        assert_eq!(hb_sign.negative_label.as_deref(), Some("Negative"));
+        let ser_sign = serde_json::to_string(&parsed_sign).unwrap();
+        assert!(ser_sign.contains("\"colorMode\":\"bySign\""));
+        assert_eq!(
+            serde_json::from_str::<ChartSpec>(&ser_sign).unwrap(),
+            parsed_sign
+        );
+        // Invalid colorMode enum value rejected at serde boundary.
+        assert!(
+            serde_json::from_value::<ChartSpec>(json!({
+                "type": "horizontalBars",
+                "categories": ["A"],
+                "values": [1.0],
+                "colorMode": "byValue"
+            }))
+            .is_err()
+        );
 
         for bad_hb in [
             json!({ "categories": ["A"], "values": [1.0], "yLim": { "min": 0.0, "max": 10.0 } }),

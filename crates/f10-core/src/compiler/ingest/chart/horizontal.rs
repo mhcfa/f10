@@ -18,7 +18,7 @@ use crate::charts::bars::ValueLabelHeadroom;
 use crate::charts::{ChartOrientation, ValueDomainMode};
 use crate::compiler::ingest::validate::ActiveTheme;
 use crate::error::F10Error;
-use crate::spec::{FootballFieldSpec, GroupedHorizontalBarsSpec, HorizontalBarsSpec};
+use crate::spec::{BarColorMode, FootballFieldSpec, GroupedHorizontalBarsSpec, HorizontalBarsSpec};
 
 pub(super) fn validate_horizontal_bars(
     spec: &HorizontalBarsSpec,
@@ -42,12 +42,53 @@ pub(super) fn validate_horizontal_bars(
         spec_path,
     )?;
 
-    let bar_color = validate_optional_color_spec(
-        spec.bar_color.as_deref(),
-        active_theme,
-        spec_path,
-        "barColor",
-    )?;
+    let (bar_color, positive_color, negative_color) = match spec.color_mode {
+        BarColorMode::Uniform => {
+            if spec.positive_color.is_some() {
+                return Err(F10Error::InvalidChart {
+                    ast_path: format!("{spec_path}.positiveColor"),
+                    reason: "horizontalBars `positiveColor` requires `colorMode: \"bySign\"`"
+                        .to_owned(),
+                });
+            }
+            if spec.negative_color.is_some() {
+                return Err(F10Error::InvalidChart {
+                    ast_path: format!("{spec_path}.negativeColor"),
+                    reason: "horizontalBars `negativeColor` requires `colorMode: \"bySign\"`"
+                        .to_owned(),
+                });
+            }
+            let bar_color = validate_optional_color_spec(
+                spec.bar_color.as_deref(),
+                active_theme,
+                spec_path,
+                "barColor",
+            )?;
+            (bar_color, None, None)
+        }
+        BarColorMode::BySign => {
+            if spec.bar_color.is_some() {
+                return Err(F10Error::InvalidChart {
+                    ast_path: format!("{spec_path}.barColor"),
+                    reason: "horizontalBars `barColor` cannot be used with `colorMode: \"bySign\"`"
+                        .to_owned(),
+                });
+            }
+            let positive_color = validate_optional_color_spec(
+                spec.positive_color.as_deref(),
+                active_theme,
+                spec_path,
+                "positiveColor",
+            )?;
+            let negative_color = validate_optional_color_spec(
+                spec.negative_color.as_deref(),
+                active_theme,
+                spec_path,
+                "negativeColor",
+            )?;
+            (None, positive_color, negative_color)
+        }
+    };
     let highlight_color = validate_optional_color_spec(
         spec.highlight_color.as_deref(),
         active_theme,
@@ -55,11 +96,50 @@ pub(super) fn validate_horizontal_bars(
         "highlightColor",
     )?;
 
-    let bar_label = validate_optional_non_blank_text(
-        spec.bar_label.as_deref(),
-        "barLabel",
-        &format!("{spec_path}.barLabel"),
-    )?;
+    let (bar_label, positive_label, negative_label) = match spec.color_mode {
+        BarColorMode::Uniform => {
+            if spec.positive_label.is_some() {
+                return Err(F10Error::InvalidChart {
+                    ast_path: format!("{spec_path}.positiveLabel"),
+                    reason: "horizontalBars `positiveLabel` requires `colorMode: \"bySign\"`"
+                        .to_owned(),
+                });
+            }
+            if spec.negative_label.is_some() {
+                return Err(F10Error::InvalidChart {
+                    ast_path: format!("{spec_path}.negativeLabel"),
+                    reason: "horizontalBars `negativeLabel` requires `colorMode: \"bySign\"`"
+                        .to_owned(),
+                });
+            }
+            let bar_label = validate_optional_non_blank_text(
+                spec.bar_label.as_deref(),
+                "barLabel",
+                &format!("{spec_path}.barLabel"),
+            )?;
+            (bar_label, None, None)
+        }
+        BarColorMode::BySign => {
+            if spec.bar_label.is_some() {
+                return Err(F10Error::InvalidChart {
+                    ast_path: format!("{spec_path}.barLabel"),
+                    reason: "horizontalBars `barLabel` cannot be used with `colorMode: \"bySign\"`"
+                        .to_owned(),
+                });
+            }
+            let positive_label = validate_optional_non_blank_text(
+                spec.positive_label.as_deref(),
+                "positiveLabel",
+                &format!("{spec_path}.positiveLabel"),
+            )?;
+            let negative_label = validate_optional_non_blank_text(
+                spec.negative_label.as_deref(),
+                "negativeLabel",
+                &format!("{spec_path}.negativeLabel"),
+            )?;
+            (None, positive_label, negative_label)
+        }
+    };
     let highlight_label = validate_optional_non_blank_text(
         spec.highlight_label.as_deref(),
         "highlightLabel",
@@ -111,10 +191,15 @@ pub(super) fn validate_horizontal_bars(
     Ok(ValidatedHorizontalBars {
         categories: spec.categories.clone(),
         values,
+        color_mode: spec.color_mode,
         highlight_index,
         bar_color,
+        positive_color,
+        negative_color,
         highlight_color,
         bar_label,
+        positive_label,
+        negative_label,
         highlight_label,
         axis_label,
         value_fmt,

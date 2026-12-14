@@ -6,8 +6,8 @@ use super::{
 };
 use crate::charts::marks::Aabb;
 use crate::charts::{
-    BandScale, CalloutMark, CartesianFrameSpec, ChartClipState, ChartError, ChartLegendLoc,
-    ChartMark, ChartOrientation, ChartPrimitive, ChartRenderSpec, ChartTextAnchor,
+    BandScale, BarColorMode, CalloutMark, CartesianFrameSpec, ChartClipState, ChartError,
+    ChartLegendLoc, ChartMark, ChartOrientation, ChartPrimitive, ChartRenderSpec, ChartTextAnchor,
     ChartTextBaseline, ChartViewport, HORIZONTAL_BARS_BAND_PADDING, HorizontalBarsInput,
     LinearScale, ReferenceLineMark, ValueDomainMode, render_chart, render_horizontal_bars,
     solve_plot_box,
@@ -21,10 +21,15 @@ fn base_horizontal_bars(categories: &[&str], values: Vec<f64>) -> HorizontalBars
     HorizontalBarsInput {
         categories: categories.iter().map(|s| (*s).to_owned()).collect(),
         values,
+        color_mode: BarColorMode::Uniform,
         highlight_index: None,
         bar_color: None,
+        positive_color: None,
+        negative_color: None,
         highlight_color: None,
         bar_label: None,
+        positive_label: None,
+        negative_label: None,
         highlight_label: None,
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
@@ -803,5 +808,282 @@ fn polish_scenario_5_highlighted_bar_label_weight_600_measured_and_emitted() {
             })
             .unwrap_or_else(|| panic!("missing emitted `{txt}` label"));
         assert_eq!(emitted.weight, expected_w);
+    }
+}
+
+#[test]
+fn fb007_horizontal_bars_color_mode_by_sign_fills_highlights_legends_and_errors() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(460.0), pt(240.0)).unwrap();
+
+    // 1. Default theme positiveColor/negativeColor on mixed-sign bars (zero bar emits no rect),
+    //    explicit-only legend (absent when labels omitted), and uniform label_color ink.
+    let mut sign_default = base_horizontal_bars(
+        &["Queenstown", "Christchurch", "Flat", "Hamilton", "Auckland"],
+        vec![0.03, 0.025, 0.0, -0.01, -0.047],
+    );
+    sign_default.color_mode = BarColorMode::BySign;
+    sign_default.value_fmt = Some(ValueFormatSpec::parse("{:+.1%}").unwrap());
+    let out_def = render_horizontal_bars(&sign_default, vp, &theme, &shaper).unwrap();
+    assert!(out_def.diagnostics.is_empty(), "{:?}", out_def.diagnostics);
+    let def_bars = extract_clipped_bar_rects(&out_def.scene.primitives, out_def.scene.plot_box);
+    assert_eq!(def_bars.len(), 4, "zero value must omit bar rect");
+    assert_eq!(def_bars[0].1, Some(theme.positive_color));
+    assert_eq!(def_bars[1].1, Some(theme.positive_color));
+    assert_eq!(def_bars[2].1, Some(theme.negative_color));
+    assert_eq!(def_bars[3].1, Some(theme.negative_color));
+    // No legend swatches emitted when all labels are omitted.
+    assert!(!out_def.scene.primitives.iter().any(|p| matches!(
+        p,
+        ChartPrimitive::Rect { radius, stroke: None, .. }
+        if (f64::from(radius.get()) - 1.0).abs() < 1e-3
+    )));
+    // Value labels stay `theme.label_color`.
+    for txt in ["+3.0%", "+2.5%", "0.0%", "-1.0%", "-4.7%"] {
+        let lbl = out_def
+            .scene
+            .primitives
+            .iter()
+            .find_map(|p| match p {
+                ChartPrimitive::Text(t)
+                    if t.content == txt && t.baseline == ChartTextBaseline::CapCenter =>
+                {
+                    Some(t)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("expected value label `{txt}`"));
+        assert_eq!(lbl.color, theme.label_color);
+        assert_eq!(lbl.weight, 500);
+    }
+
+    // 2. Custom positive_color/negative_color + highlight_index WITHOUT highlight_color:
+    //    highlighted negative bar preserves negative_color fill, gets weight 600, and legend
+    //    emits `[highlightLabel, positiveLabel, negativeLabel]` with matching swatches.
+    let custom_pos = rgb(21, 128, 61);
+    let custom_neg = rgb(185, 28, 28);
+    let mut sign_hl_same = sign_default.clone();
+    sign_hl_same.positive_color = Some(custom_pos);
+    sign_hl_same.negative_color = Some(custom_neg);
+    sign_hl_same.highlight_index = Some(4);
+    sign_hl_same.highlight_label = Some("Auckland".to_owned());
+    sign_hl_same.positive_label = Some("YoY Gain".to_owned());
+    sign_hl_same.negative_label = Some("YoY Decline".to_owned());
+    let out_hl_same = render_horizontal_bars(&sign_hl_same, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_hl_same.diagnostics.is_empty(),
+        "{:?}",
+        out_hl_same.diagnostics
+    );
+    let hl_same_bars =
+        extract_clipped_bar_rects(&out_hl_same.scene.primitives, out_hl_same.scene.plot_box);
+    assert_eq!(hl_same_bars[0].1, Some(custom_pos));
+    assert_eq!(hl_same_bars[3].1, Some(custom_neg));
+    let akl_lbl = out_hl_same
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "-4.7%" => Some(t),
+            _ => None,
+        })
+        .expect("expected -4.7% label");
+    assert_eq!(akl_lbl.weight, 600);
+    let legend_order: Vec<&str> = out_hl_same
+        .scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Text(t)
+                if t.position.y < out_hl_same.scene.plot_box.y()
+                    && matches!(t.content.as_str(), "Auckland" | "YoY Gain" | "YoY Decline") =>
+            {
+                Some(t.content.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(legend_order, vec!["Auckland", "YoY Gain", "YoY Decline"]);
+    let swatches: Vec<_> = out_hl_same
+        .scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Rect {
+                fill,
+                radius,
+                stroke: None,
+                ..
+            } if (f64::from(radius.get()) - 1.0).abs() < 1e-3 => *fill,
+            _ => None,
+        })
+        .collect();
+    assert_eq!(swatches, vec![custom_neg, custom_pos, custom_neg]);
+
+    // 3. Highlighted positive bar without highlight_color resolves positive_color; explicit
+    //    highlight_color overrides highlighted bar fill and swatch.
+    let mut sign_hl_pos = sign_hl_same.clone();
+    sign_hl_pos.highlight_index = Some(0);
+    let out_hl_pos = render_horizontal_bars(&sign_hl_pos, vp, &theme, &shaper).unwrap();
+    let pos_swatches: Vec<_> = out_hl_pos
+        .scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Rect {
+                fill,
+                radius,
+                stroke: None,
+                ..
+            } if (f64::from(radius.get()) - 1.0).abs() < 1e-3 => *fill,
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pos_swatches, vec![custom_pos, custom_pos, custom_neg]);
+
+    let custom_hl = rgb(30, 58, 138);
+    let mut sign_hl_explicit = sign_hl_same.clone();
+    sign_hl_explicit.highlight_color = Some(custom_hl);
+    let out_hl_exp = render_horizontal_bars(&sign_hl_explicit, vp, &theme, &shaper).unwrap();
+    let exp_bars =
+        extract_clipped_bar_rects(&out_hl_exp.scene.primitives, out_hl_exp.scene.plot_box);
+    assert_eq!(exp_bars[3].1, Some(custom_hl));
+    let exp_swatches: Vec<_> = out_hl_exp
+        .scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Rect {
+                fill,
+                radius,
+                stroke: None,
+                ..
+            } if (f64::from(radius.get()) - 1.0).abs() < 1e-3 => *fill,
+            _ => None,
+        })
+        .collect();
+    assert_eq!(exp_swatches, vec![custom_hl, custom_pos, custom_neg]);
+
+    // 4. Sign-presence legend filtering: all-positive omits negativeLabel, all-negative omits
+    //    positiveLabel, all-zero omits both.
+    let mut all_pos = base_horizontal_bars(&["A", "B"], vec![10.0, 20.0]);
+    all_pos.color_mode = BarColorMode::BySign;
+    all_pos.positive_label = Some("Pos".to_owned());
+    all_pos.negative_label = Some("Neg".to_owned());
+    let out_pos = render_horizontal_bars(&all_pos, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_pos
+            .scene
+            .primitives
+            .iter()
+            .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "Pos"))
+    );
+    assert!(
+        !out_pos
+            .scene
+            .primitives
+            .iter()
+            .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "Neg"))
+    );
+
+    let mut all_neg = all_pos.clone();
+    all_neg.values = vec![-10.0, -20.0];
+    let out_neg = render_horizontal_bars(&all_neg, vp, &theme, &shaper).unwrap();
+    assert!(
+        !out_neg
+            .scene
+            .primitives
+            .iter()
+            .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "Pos"))
+    );
+    assert!(
+        out_neg
+            .scene
+            .primitives
+            .iter()
+            .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "Neg"))
+    );
+
+    let mut all_zero = all_pos;
+    all_zero.values = vec![0.0, 0.0];
+    let out_zero = render_horizontal_bars(&all_zero, vp, &theme, &shaper).unwrap();
+    assert!(
+        !out_zero.scene.primitives.iter().any(
+            |p| matches!(p, ChartPrimitive::Text(t) if t.content == "Pos" || t.content == "Neg")
+        )
+    );
+
+    // 5. Direct Rust mode-conflict & label validation errors.
+    for (bad_spec, expected_field) in [
+        (
+            HorizontalBarsInput {
+                positive_color: Some(custom_pos),
+                ..base_horizontal_bars(&["A"], vec![1.0])
+            },
+            "positive_color",
+        ),
+        (
+            HorizontalBarsInput {
+                negative_color: Some(custom_neg),
+                ..base_horizontal_bars(&["A"], vec![1.0])
+            },
+            "negative_color",
+        ),
+        (
+            HorizontalBarsInput {
+                positive_label: Some("Pos".to_owned()),
+                ..base_horizontal_bars(&["A"], vec![1.0])
+            },
+            "positive_label",
+        ),
+        (
+            HorizontalBarsInput {
+                negative_label: Some("Neg".to_owned()),
+                ..base_horizontal_bars(&["A"], vec![1.0])
+            },
+            "negative_label",
+        ),
+        (
+            HorizontalBarsInput {
+                color_mode: BarColorMode::BySign,
+                bar_color: Some(custom_hl),
+                ..base_horizontal_bars(&["A"], vec![1.0])
+            },
+            "bar_color",
+        ),
+        (
+            HorizontalBarsInput {
+                color_mode: BarColorMode::BySign,
+                bar_label: Some("All".to_owned()),
+                ..base_horizontal_bars(&["A"], vec![1.0])
+            },
+            "bar_label",
+        ),
+        (
+            HorizontalBarsInput {
+                color_mode: BarColorMode::BySign,
+                positive_label: Some("   ".to_owned()),
+                ..base_horizontal_bars(&["A"], vec![1.0])
+            },
+            "positive_label",
+        ),
+        (
+            HorizontalBarsInput {
+                color_mode: BarColorMode::BySign,
+                negative_label: Some("Bad\nNeg".to_owned()),
+                ..base_horizontal_bars(&["A"], vec![1.0])
+            },
+            "negative_label",
+        ),
+    ] {
+        assert!(
+            matches!(
+                render_horizontal_bars(&bad_spec, vp, &theme, &shaper),
+                Err(ChartError::InvalidInput { field, .. }) if field == expected_field
+            ),
+            "expected InvalidInput on `{expected_field}`"
+        );
     }
 }

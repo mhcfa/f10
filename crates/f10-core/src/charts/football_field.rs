@@ -15,8 +15,9 @@ use crate::charts::cartesian::{
 use crate::charts::marks::{
     Aabb, AxisLimitKind, BarLabelHost, BarLabelPlacement, BarObstacleSpan, ChartMark,
     GrowthArrowPadOptions, GrowthArrowPrimaryLabels, PresetLegendDefault, PrimaryBarLabelHost,
-    PrimaryOverlayContext, Segment2D, SeriesObstacles, apply_growth_arrow_frame_pads,
-    collect_hard_obstacles, collect_mark_domain_values, compute_hard_overlap_area,
+    PrimaryOverlayContext, REF_LINE_AVOID_PAD_PT, Segment2D, SeriesObstacles,
+    apply_growth_arrow_frame_pads, collect_hard_obstacles, collect_mark_domain_values,
+    compute_hard_overlap_area, count_vertical_ref_line_crossings,
     finalize_overlay_marks_and_collisions, ref_line_stroke_width_pt, resolve_chart_legend,
     validate_marks,
 };
@@ -44,8 +45,6 @@ const MIDPOINT_MAX_HEIGHT_RATIO: f64 = 0.45;
 
 const POINT_TICK_WIDTH_REGULAR_PT: f64 = 1.5;
 const POINT_TICK_WIDTH_COMPACT_PT: f64 = 1.25;
-
-const REF_LINE_AVOID_PAD_PT: f64 = 1.5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PointTickPolicy {
@@ -289,13 +288,6 @@ fn is_inside_label_feasible(
         }
     }
     true
-}
-
-fn count_ref_line_crossings(aabb: Aabb, ref_xs: &[f64], half_band: f64) -> usize {
-    ref_xs
-        .iter()
-        .filter(|&&ref_x| aabb.right > ref_x - half_band && aabb.left < ref_x + half_band)
-        .count()
 }
 
 fn push_endpoint_text(
@@ -650,11 +642,11 @@ fn choose_range_label_pair(
                 + hc.aabb.outside_area(scoring.viewport_aabb),
             hard_obstacle_overlap_area: compute_hard_overlap_area(lc.aabb, hard_obstacles)
                 + compute_hard_overlap_area(hc.aabb, hard_obstacles),
-            ref_line_crossings: count_ref_line_crossings(
+            ref_line_crossings: count_vertical_ref_line_crossings(
                 lc.aabb,
                 scoring.in_range_ref_xs,
                 scoring.ref_half_band,
-            ) + count_ref_line_crossings(
+            ) + count_vertical_ref_line_crossings(
                 hc.aabb,
                 scoring.in_range_ref_xs,
                 scoring.ref_half_band,
@@ -704,7 +696,7 @@ fn choose_point_label(
         let score = PointLabelScore {
             viewport_overflow_area: cand.aabb.outside_area(scoring.viewport_aabb),
             hard_obstacle_overlap_area: compute_hard_overlap_area(cand.aabb, hard_obstacles),
-            ref_line_crossings: count_ref_line_crossings(
+            ref_line_crossings: count_vertical_ref_line_crossings(
                 cand.aabb,
                 scoring.in_range_ref_xs,
                 scoring.ref_half_band,

@@ -24,7 +24,8 @@ mod tests;
 use crate::text::FontMeasurer;
 
 pub use crate::spec::{
-    BridgeStepKind, BubbleSizeLegendLoc, EndLabelMode, MarkLabelPlacement, SeriesMarker, XyAxis,
+    BarColorMode, BridgeStepKind, BubbleSizeLegendLoc, EndLabelMode, MarkLabelPlacement,
+    SeriesMarker, XyAxis,
 };
 pub use bars::{BarSeriesInput, VALUE_LABEL_HEADROOM_FRACTION};
 pub use cartesian::{

@@ -23,9 +23,9 @@ use crate::compiler::ingest::validate::{ActiveTheme, validate_optional_label};
 use crate::error::F10Error;
 use crate::format::ValueFormatSpec;
 use crate::spec::{
-    BridgeStepKind, BubbleSizeLegendLoc, ChartLegendLoc, ChartMarkerShape, ChartNodeSpec,
-    ChartSpec, ColorSpec, EndLabelMode, FontRoleId, MarkLabelPlacement, SeriesMarker, StrokeStyle,
-    XyAxis,
+    BarColorMode, BridgeStepKind, BubbleSizeLegendLoc, ChartLegendLoc, ChartMarkerShape,
+    ChartNodeSpec, ChartSpec, ColorSpec, EndLabelMode, FontRoleId, MarkLabelPlacement,
+    SeriesMarker, StrokeStyle, XyAxis,
 };
 
 /// Validated Pass 1 chart theme (`ThemeSpec.chart`).
@@ -271,10 +271,15 @@ pub(crate) struct ValidatedVarianceBridge {
 pub(crate) struct ValidatedHorizontalBars {
     pub categories: Vec<String>,
     pub values: Vec<f64>,
+    pub color_mode: BarColorMode,
     pub highlight_index: Option<usize>,
     pub bar_color: Option<ColorSpec>,
+    pub positive_color: Option<ColorSpec>,
+    pub negative_color: Option<ColorSpec>,
     pub highlight_color: Option<ColorSpec>,
     pub bar_label: Option<String>,
+    pub positive_label: Option<String>,
+    pub negative_label: Option<String>,
     pub highlight_label: Option<String>,
     pub axis_label: Option<String>,
     pub value_fmt: Option<ValueFormatSpec>,

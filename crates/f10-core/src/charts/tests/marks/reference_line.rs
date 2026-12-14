@@ -915,10 +915,15 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
             .map(str::to_owned)
             .collect(),
         values: vec![30.0, 60.0, 40.0],
+        color_mode: crate::charts::BarColorMode::Uniform,
         highlight_index: None,
         bar_color: None,
+        positive_color: None,
+        negative_color: None,
         highlight_color: None,
         bar_label: None,
+        positive_label: None,
+        negative_label: None,
         highlight_label: None,
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
@@ -1038,10 +1043,15 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
             .map(str::to_owned)
             .collect(),
         values: vec![20.0, 50.0, 20.0],
+        color_mode: crate::charts::BarColorMode::Uniform,
         highlight_index: None,
         bar_color: None,
+        positive_color: None,
+        negative_color: None,
         highlight_color: None,
         bar_label: None,
+        positive_label: None,
+        negative_label: None,
         highlight_label: None,
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("${:,.0f}M").unwrap()),
@@ -1144,10 +1154,15 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
             .map(str::to_owned)
             .collect(),
         values: vec![100.0, 10.0],
+        color_mode: crate::charts::BarColorMode::Uniform,
         highlight_index: None,
         bar_color: None,
+        positive_color: None,
+        negative_color: None,
         highlight_color: None,
         bar_label: None,
+        positive_label: None,
+        negative_label: None,
         highlight_label: None,
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
@@ -1185,10 +1200,15 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
             .map(str::to_owned)
             .collect(),
         values: vec![100.0; 5],
+        color_mode: crate::charts::BarColorMode::Uniform,
         highlight_index: None,
         bar_color: None,
+        positive_color: None,
+        negative_color: None,
         highlight_color: None,
         bar_label: None,
+        positive_label: None,
+        negative_label: None,
         highlight_label: None,
         axis_label: None,
         value_fmt: None,
@@ -1229,10 +1249,15 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
             .map(str::to_owned)
             .collect(),
         values: vec![100.0, 40.0, 40.0, 40.0, 40.0, 10.0],
+        color_mode: crate::charts::BarColorMode::Uniform,
         highlight_index: None,
         bar_color: None,
+        positive_color: None,
+        negative_color: None,
         highlight_color: None,
         bar_label: None,
+        positive_label: None,
+        negative_label: None,
         highlight_label: None,
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
@@ -1268,17 +1293,24 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
     assert!((f64::from(bl_lbl.position.y.get()) - (bl_plot_bottom - 4.0)).abs() < 0.05);
 
     // 5. Bracket the 0.5pt horizontal (perpendicular) break pad around a bar value label's AABB
-    //    (regular stroke_w = 1.0pt => band_half = 0.5 * 1.0 + 0.5 = 1.0pt).
+    //    (regular stroke_w = 1.0pt => band_half = 0.5 * 1.0 + 0.5 = 1.0pt) using a short bar
+    //    (`3.0`, narrower than `"$3M"`) so inside-bar relocation cannot fit and fallback stroke
+    //    gap breaking runs directly.
     let base_pad = HorizontalBarsInput {
         categories: ["Top", "Mid", "Bot"]
             .into_iter()
             .map(str::to_owned)
             .collect(),
-        values: vec![10.0, 40.0, 10.0],
+        values: vec![10.0, 3.0, 10.0],
+        color_mode: crate::charts::BarColorMode::Uniform,
         highlight_index: None,
         bar_color: None,
+        positive_color: None,
+        negative_color: None,
         highlight_color: None,
         bar_label: None,
+        positive_label: None,
+        negative_label: None,
         highlight_label: None,
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("${:,.0f}M").unwrap()),
@@ -1294,26 +1326,24 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
     let pad_w = f64::from(pad_plot.width().get());
     let pad_top = f64::from(pad_plot.y().get());
     let pad_bottom = pad_top + f64::from(pad_plot.height().get());
-    let lbl_40 = out_pad_base
+    let lbl_3 = out_pad_base
         .scene
         .primitives
         .iter()
         .find_map(|p| match p {
-            ChartPrimitive::Text(t)
-                if t.content == "$40M" && t.anchor == ChartTextAnchor::Start =>
-            {
+            ChartPrimitive::Text(t) if t.content == "$3M" && t.anchor == ChartTextAnchor::Start => {
                 Some(t)
             }
             _ => None,
         })
-        .expect("expected $40M bar value label");
-    let aabb_40 = Aabb::from_rect(super::super::measure_chart_text_aabb(
+        .expect("expected $3M bar value label");
+    let aabb_3 = Aabb::from_rect(super::super::measure_chart_text_aabb(
         &shaper,
         &theme.font_families,
-        lbl_40,
+        lbl_3,
     ));
-    let val_inside = ((aabb_40.right + 0.85 - pad_left) / pad_w) * 100.0;
-    let val_outside = ((aabb_40.right + 1.15 - pad_left) / pad_w) * 100.0;
+    let val_inside = ((aabb_3.right + 0.85 - pad_left) / pad_w) * 100.0;
+    let val_outside = ((aabb_3.right + 1.15 - pad_left) / pad_w) * 100.0;
     let inside_color = rgb(220, 38, 38);
     let outside_color = rgb(37, 99, 235);
     let mut bracket = base_pad;
@@ -1661,10 +1691,15 @@ fn polish_scenario_10_ref_line_obstacles_and_deferred_gap_breaking() {
     let h_input = crate::charts::HorizontalBarsInput {
         categories: vec!["R1".to_owned(), "R2".to_owned(), "R3".to_owned()],
         values: vec![10.0, 12.0, 8.0],
+        color_mode: crate::charts::BarColorMode::Uniform,
         highlight_index: None,
         bar_color: None,
+        positive_color: None,
+        negative_color: None,
         highlight_color: None,
         bar_label: None,
+        positive_label: None,
+        negative_label: None,
         highlight_label: None,
         axis_label: None,
         value_fmt: None,
@@ -1842,5 +1877,300 @@ fn polish_scenario_10_ref_line_obstacles_and_deferred_gap_breaking() {
     assert!(
         last_band_idx < first_bar_idx && last_bar_idx < ref_idx && ref_idx < pm_idx,
         "expected band ({last_band_idx}) < bars ({first_bar_idx}..={last_bar_idx}) < refLine ({ref_idx}) < pointMarker ({pm_idx})"
+    );
+}
+
+#[test]
+fn fb008_horizontal_bar_labels_relocate_inside_bar_off_vertical_reference_line() {
+    use crate::charts::{
+        BarColorMode, BarSeriesInput, GroupedHorizontalBarsInput, PointMarkerMark,
+        render_grouped_horizontal_bars,
+    };
+    use crate::spec::ChartMarkerShape;
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(460.0), pt(220.0)).unwrap();
+    let ref_color = rgb(185, 28, 28);
+    let dark_green = rgb(22, 101, 52);
+
+    // 1. Positive highlighted horizontalBars (`6.00%`) crossing vertical `referenceLine(0.065)`
+    //    with inline label `"Comm 6.50%"`: `"6.00%"` relocates inside bar (`End` anchor, weight
+    //    600, WCAG contrasting ink), leaving `0.065` 1 unbroken segment and zero collisions.
+    let hb_pos = HorizontalBarsInput {
+        categories: ["Buy CHC Ind", "Build Small", "Build Large", "Resi BTR"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        values: vec![0.0600, 0.0491, 0.0452, 0.0315],
+        color_mode: BarColorMode::Uniform,
+        highlight_index: Some(0),
+        bar_color: Some(rgb(30, 58, 138)),
+        positive_color: None,
+        negative_color: None,
+        highlight_color: Some(dark_green),
+        bar_label: None,
+        positive_label: None,
+        negative_label: None,
+        highlight_label: None,
+        axis_label: Some("Net Yield (%)".to_owned()),
+        value_fmt: Some(ValueFormatSpec::parse("{:.2%}").unwrap()),
+        x_lim: Some((0.0, 0.080)),
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![ChartMark::ReferenceLine(ReferenceLineMark {
+            value: 0.0650,
+            label: Some("Comm 6.50%".to_owned()),
+            label_placement: None,
+            color: Some(ref_color),
+            line_style: Some(StrokeStyle::Dashed),
+        })],
+    };
+    let out_pos = render_horizontal_bars(&hb_pos, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_pos.diagnostics.is_empty(),
+        "relocating 6.00% inside bar must clear Comm 6.50% with 0 diagnostics, got {:?}",
+        out_pos.diagnostics
+    );
+    fn find_bar_val_label<'a>(
+        out: &'a crate::charts::ChartOutput,
+        content: &str,
+    ) -> &'a crate::charts::ChartText {
+        out.scene
+            .primitives
+            .iter()
+            .find_map(|p| match p {
+                ChartPrimitive::Text(t)
+                    if t.content == content && t.baseline == ChartTextBaseline::CapCenter =>
+                {
+                    Some(t)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("expected bar value label `{content}`"))
+    }
+    let lbl_6 = find_bar_val_label(&out_pos, "6.00%");
+    assert_eq!(
+        lbl_6.anchor,
+        ChartTextAnchor::End,
+        "positive bar label crossing vertical refLine must flip inside with End anchor"
+    );
+    assert_eq!(
+        lbl_6.weight, 600,
+        "highlighted bar label must keep weight 600"
+    );
+    assert_eq!(
+        lbl_6.color, theme.marker_halo_color,
+        "dark green bar must pick contrasting marker_halo_color for inside text"
+    );
+    // Unaffected peer bar (`3.15%`) stays outside with Start anchor and theme.label_color.
+    let lbl_315 = find_bar_val_label(&out_pos, "3.15%");
+    assert_eq!(lbl_315.anchor, ChartTextAnchor::Start);
+    assert_eq!(lbl_315.color, theme.label_color);
+    // Vertical referenceLine stays 1 unbroken full-height segment.
+    let pos_clipped = clipped_children_for_plot(&out_pos.scene.primitives, out_pos.scene.plot_box);
+    let pos_ref_segs: Vec<_> = pos_clipped
+        .iter()
+        .filter(|p| matches!(p, ChartPrimitive::Line { stroke, .. } if stroke.color == ref_color))
+        .collect();
+    assert_eq!(
+        pos_ref_segs.len(),
+        1,
+        "vertical referenceLine must stay 1 unbroken segment after label moves inside bar"
+    );
+
+    // 2. Symmetric negative bar (`-6.00%`) crossing vertical `referenceLine(-0.065)` flips inside
+    //    with `ChartTextAnchor::Start`, contrasting ink, and unbroken reference line.
+    let hb_neg = HorizontalBarsInput {
+        categories: ["Auckland", "Wellington", "Hamilton"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        values: vec![-0.0600, -0.0320, -0.0100],
+        color_mode: BarColorMode::BySign,
+        highlight_index: None,
+        bar_color: None,
+        positive_color: None,
+        negative_color: Some(rgb(153, 27, 27)),
+        highlight_color: None,
+        bar_label: None,
+        positive_label: None,
+        negative_label: None,
+        highlight_label: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:+.2%}").unwrap()),
+        x_lim: Some((-0.080, 0.0)),
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![ChartMark::ReferenceLine(ReferenceLineMark {
+            value: -0.0650,
+            label: None,
+            label_placement: None,
+            color: Some(ref_color),
+            line_style: Some(StrokeStyle::Dashed),
+        })],
+    };
+    let out_neg = render_horizontal_bars(&hb_neg, vp, &theme, &shaper).unwrap();
+    assert!(out_neg.diagnostics.is_empty(), "{:?}", out_neg.diagnostics);
+    let lbl_neg6 = find_bar_val_label(&out_neg, "-6.00%");
+    assert_eq!(lbl_neg6.anchor, ChartTextAnchor::Start);
+    assert_eq!(lbl_neg6.color, theme.marker_halo_color);
+    let neg_clipped = clipped_children_for_plot(&out_neg.scene.primitives, out_neg.scene.plot_box);
+    let neg_ref_segs = neg_clipped
+        .iter()
+        .filter(|p| matches!(p, ChartPrimitive::Line { stroke, .. } if stroke.color == ref_color))
+        .count();
+    assert_eq!(neg_ref_segs, 1);
+
+    // 3. `groupedHorizontalBars`: crossing sub-bar relocates inside (`End`, contrasting color)
+    //    while peer sub-bar stays outside (`Start`), leaving reference line unbroken.
+    let ghb = GroupedHorizontalBarsInput {
+        categories: ["Region A", "Region B"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        series: vec![
+            BarSeriesInput {
+                name: "FY25".to_owned(),
+                values: vec![60.0, 30.0],
+                color: Some(rgb(30, 58, 138)),
+            },
+            BarSeriesInput {
+                name: "FY26".to_owned(),
+                values: vec![35.0, 25.0],
+                color: Some(rgb(15, 118, 110)),
+            },
+        ],
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.1f}%").unwrap()),
+        x_lim: Some((0.0, 80.0)),
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::Top),
+        legend_ncol: None,
+        marks: vec![ChartMark::ReferenceLine(ReferenceLineMark {
+            value: 63.0,
+            label: None,
+            label_placement: None,
+            color: Some(ref_color),
+            line_style: Some(StrokeStyle::Dashed),
+        })],
+    };
+    let out_ghb = render_grouped_horizontal_bars(&ghb, vp, &theme, &shaper).unwrap();
+    assert!(out_ghb.diagnostics.is_empty(), "{:?}", out_ghb.diagnostics);
+    let ghb_60 = find_bar_val_label(&out_ghb, "60.0%");
+    assert_eq!(ghb_60.anchor, ChartTextAnchor::End);
+    assert_eq!(ghb_60.color, theme.marker_halo_color);
+    let ghb_35 = find_bar_val_label(&out_ghb, "35.0%");
+    assert_eq!(ghb_35.anchor, ChartTextAnchor::Start);
+    assert_eq!(ghb_35.color, theme.label_color);
+    let ghb_clipped = clipped_children_for_plot(&out_ghb.scene.primitives, out_ghb.scene.plot_box);
+    let ghb_ref_segs = ghb_clipped
+        .iter()
+        .filter(|p| matches!(p, ChartPrimitive::Line { stroke, .. } if stroke.color == ref_color))
+        .count();
+    assert_eq!(ghb_ref_segs, 1);
+
+    // 4. Non-improving sandwich (`in_crossings == out_crossings == 1`): keeps label outside and
+    //    falls back to vertical stroke gap breaking cleanly without relocating onto inner line.
+    let inner_color = rgb(180, 83, 9);
+    let mut hb_sandwiched = hb_pos.clone();
+    hb_sandwiched.marks = vec![
+        ChartMark::ReferenceLine(ReferenceLineMark {
+            value: 0.0580,
+            label: None,
+            label_placement: None,
+            color: Some(inner_color),
+            line_style: Some(StrokeStyle::Dotted),
+        }),
+        ChartMark::ReferenceLine(ReferenceLineMark {
+            value: 0.0620,
+            label: None,
+            label_placement: None,
+            color: Some(ref_color),
+            line_style: Some(StrokeStyle::Dashed),
+        }),
+    ];
+    let out_sand = render_horizontal_bars(&hb_sandwiched, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_sand.diagnostics.is_empty(),
+        "{:?}",
+        out_sand.diagnostics
+    );
+    let sand_lbl = find_bar_val_label(&out_sand, "6.00%");
+    assert_eq!(
+        sand_lbl.anchor,
+        ChartTextAnchor::Start,
+        "must not flip inside when inside position also crosses another referenceLine"
+    );
+    let sand_clipped =
+        clipped_children_for_plot(&out_sand.scene.primitives, out_sand.scene.plot_box);
+    let sand_outer_segs = sand_clipped
+        .iter()
+        .filter(|p| matches!(p, ChartPrimitive::Line { stroke, .. } if stroke.color == ref_color))
+        .count();
+    assert!(
+        sand_outer_segs >= 2,
+        "fallback outside label must break the outer vertical referenceLine"
+    );
+
+    // 5. Combined vertical `referenceLine` + `callout` on the same horizontal bar tip:
+    //    label relocated inside bar by `referenceLine` leaves bar tip open for callout cleanly.
+    let mut hb_with_callout = hb_pos.clone();
+    hb_with_callout.marks.push(ChartMark::Callout(CalloutMark {
+        category_index: 0,
+        value: 0.0600,
+        text: "Buy stabilized".to_owned(),
+        color: Some(rgb(217, 119, 6)),
+    }));
+    let out_co = render_horizontal_bars(&hb_with_callout, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_co.diagnostics.is_empty(),
+        "combined referenceLine + callout on relocated horizontal bar must produce 0 diagnostics, got {:?}",
+        out_co.diagnostics
+    );
+    let co_lbl = find_bar_val_label(&out_co, "6.00%");
+    assert_eq!(co_lbl.anchor, ChartTextAnchor::End);
+
+    // 6. Inside-bar `pointMarker` in the crown zone blocks relocation so the bar label stays
+    //    outside (`Start`) and falls back to vertical stroke gap breaking instead of overwriting
+    //    the marker.
+    let mut hb_with_pm = hb_pos;
+    hb_with_pm.marks = vec![
+        ChartMark::ReferenceLine(ReferenceLineMark {
+            value: 0.0650,
+            label: None,
+            label_placement: None,
+            color: Some(ref_color),
+            line_style: Some(StrokeStyle::Dashed),
+        }),
+        ChartMark::PointMarker(PointMarkerMark {
+            category_index: 0,
+            value: 0.0560,
+            shape: Some(ChartMarkerShape::Diamond),
+            label: None,
+            label_placement: None,
+            color: Some(rgb(217, 119, 6)),
+        }),
+    ];
+    let out_pm = render_horizontal_bars(&hb_with_pm, vp, &theme, &shaper).unwrap();
+    assert!(out_pm.diagnostics.is_empty(), "{:?}", out_pm.diagnostics);
+    let pm_lbl = find_bar_val_label(&out_pm, "6.00%");
+    assert_eq!(
+        pm_lbl.anchor,
+        ChartTextAnchor::Start,
+        "inside-bar pointMarker must block crown relocation"
+    );
+    assert_eq!(pm_lbl.color, theme.label_color);
+    let pm_clipped = clipped_children_for_plot(&out_pm.scene.primitives, out_pm.scene.plot_box);
+    let pm_ref_segs = pm_clipped
+        .iter()
+        .filter(|p| matches!(p, ChartPrimitive::Line { stroke, .. } if stroke.color == ref_color))
+        .count();
+    assert!(
+        pm_ref_segs >= 2,
+        "fallback outside label blocked by pointMarker must break the vertical referenceLine"
     );
 }

@@ -51,7 +51,9 @@ pub(crate) use self::point_marker::{
     POINT_MARKER_HALO_STROKE_PT, POINT_MARKER_RADIUS_COMPACT_PT, POINT_MARKER_RADIUS_REGULAR_PT,
     point_marker_label_candidates,
 };
-pub(crate) use self::reference_line::ref_line_stroke_width_pt;
+pub(crate) use self::reference_line::{
+    REF_LINE_AVOID_PAD_PT, count_vertical_ref_line_crossings, ref_line_stroke_width_pt,
+};
 use self::render::render_overlay_marks;
 pub(crate) use self::scoring::{
     LabelSlotScore, compute_hard_overlap_area, compute_series_overlap_score, emit_label_backdrop,
