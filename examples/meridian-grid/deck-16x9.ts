@@ -45,6 +45,7 @@ import {
   span,
   spring,
   stack,
+  stackedHorizontalBars,
   stackedTimelineBars,
   strong,
   sup,
@@ -171,6 +172,34 @@ const ebitdaMarginLiftBps = Math.round((ebitdaMarginFy26Pct - ebitdaMarginFy25Pc
 const backlogCoverageX = (COMPANY.backlogB * 1000) / revFy26;
 
 const fy24to28Categories = ANNUAL.categories.slice(idxFy24);
+const fy24to28Revenue = ANNUAL.revenue.slice(idxFy24);
+const fy24to28SegmentShare = (seg: (typeof SEGMENTS)[number]): readonly number[] =>
+  [seg.fy24, seg.fy25, seg.fy26e, seg.fy27e, seg.fy28e].map(
+    (rev, i) => Math.round((rev / (fy24to28Revenue[i] ?? 1)) * 100 * 16) / 16,
+  );
+const gridOsShareFy24to28 = fy24to28SegmentShare(SEGMENTS[2]);
+const omShareFy24to28 = fy24to28SegmentShare(SEGMENTS[3]);
+const sicShareFy24to28 = fy24to28SegmentShare(SEGMENTS[1]);
+const lfpShareFy24to28 = fy24to28Revenue.map(
+  (_, i) =>
+    100 - (gridOsShareFy24to28[i] ?? 0) - (omShareFy24to28[i] ?? 0) - (sicShareFy24to28[i] ?? 0),
+);
+const gmPctFy24to28 = [idxFy24, idxFy25, idxFy26, idxFy27, idxFy28].map(
+  (i) => ((ANNUAL.grossProfit[i] ?? 0) / (ANNUAL.revenue[i] ?? 1)) * 100,
+);
+const rdPctFy24to28 = [rdLine.fy24, rdLine.fy25, rdLine.fy26e, rdLine.fy27e, rdLine.fy28e].map(
+  (v, i) => (v / (fy24to28Revenue[i] ?? 1)) * 100,
+);
+const sgaPctFy24to28 = [
+  sgaLine.fy24,
+  sgaLine.fy25,
+  sgaLine.fy26e,
+  sgaLine.fy27e,
+  sgaLine.fy28e,
+].map((v, i) => (v / (fy24to28Revenue[i] ?? 1)) * 100);
+const gmFy24Pct = gmPctFy24to28[0] ?? 0;
+const opexRatioFy24Pct = Math.abs((rdPctFy24to28[0] ?? 0) + (sgaPctFy24to28[0] ?? 0));
+const opexRatioFy28Pct = Math.abs((rdPctFy24to28[4] ?? 0) + (sgaPctFy24to28[4] ?? 0));
 const grossMarginRatioAnnual = ANNUAL.revenue.map((rev, i) => (ANNUAL.grossProfit[i] ?? 0) / rev);
 const ebitdaMarginRatioFy24to28 = [idxFy24, idxFy25, idxFy26, idxFy27, idxFy28].map(
   (i) => (ANNUAL.ebitda[i] ?? 0) / (ANNUAL.revenue[i] ?? 1),
@@ -715,11 +744,12 @@ const tocPage = c.page(
           { number: "03", title: "Revenue & FCF Trajectory", target: "sec-trajectory" },
           { number: "04", title: "Stacked Mix & Profit Pools", target: "sec-mix-margins" },
           { number: "05", title: "EBITDA & Cash Flow Bridges", target: "sec-bridges" },
-          { number: "06", title: "5-Case Scenario Paths (Dark)", target: "sec-scenarios" },
-          { number: "07", title: "Peer Multiples & Ops Profile", target: "sec-peers" },
-          { number: "08", title: "Peer Positioning & Scale Matrix", target: "sec-peer-matrix" },
-          { number: "09", title: "Football Field Range (Dark)", target: "sec-valuation-range" },
-          { number: "10", title: "Platform Architecture & Ops", target: "sec-architecture" },
+          { number: "06", title: "Mix Share & Margin Structure", target: "sec-margin-mix" },
+          { number: "07", title: "5-Case Scenario Paths (Dark)", target: "sec-scenarios" },
+          { number: "08", title: "Peer Multiples & Ops Profile", target: "sec-peers" },
+          { number: "09", title: "Peer Positioning & Scale Matrix", target: "sec-peer-matrix" },
+          { number: "10", title: "Football Field Range (Dark)", target: "sec-valuation-range" },
+          { number: "11", title: "Platform Architecture & Ops", target: "sec-architecture" },
           { number: "A", title: "Appendix A — Comps (Letter)", target: "appendix-comps" },
           { number: "—", title: "Closing & Disclosures", target: "closing" },
         ],
@@ -827,7 +857,7 @@ const sectionExecPage = c.page(
         value: `$${COMPANY.backlogB.toFixed(1)}B (+${COMPANY.backlogYoyPct.toFixed(0)}% YoY)`,
       },
     ],
-    note: `Next: Executive Summary KPI matrix, segment P&L schedule, full 8-preset chart exhibits, scenario paths, and football field valuation.`,
+    note: `Next: Executive Summary KPI matrix, segment P&L schedule, full 11-preset chart exhibits, scenario paths, and football field valuation.`,
     label: "sec-exec-hero",
   }),
 );
@@ -1791,7 +1821,142 @@ const bridgesPage = c.page(
   ]),
 );
 
-// ── Page 9: multiScenarioLines Exhibit (dark theme) ──────────────────────────
+// ── Page 9: stackedHorizontalBars Exhibit (100% Mix + Diverging Margin) ──────
+const marginMixPage = c.page(
+  {
+    id: "sec-margin-mix",
+    bookmark: "06 Mix & Margin Structure",
+    top: deckTop("06 Mix & Margin Structure  |  Stacked Horizontal Exhibits"),
+    bottom: deckFooter(
+      `${COMPANY.author} segment & P&L model; FY 2024–FY 2025 actuals, FY 2026E–FY 2028E forecasts`,
+      "Inside-segment labels auto-fit with WCAG contrast selection; diverging rows print net Adjusted EBITDA margin at bar end.",
+    ),
+    eyebrow: "06  |  Mix Share & Margin Structure",
+    title: `Recurring Mix Crosses 20% as OpEx Leverage Doubles EBITDA Margin`,
+    lead: `GridOS & O&M expand from ${fmtPct((ANNUAL.recurringSubtotal[idxFy24] / revFy24) * 100)} (FY 2024) to ${fmtPct(recShareFy28Pct)} (FY 2028E) while gross margin rises +${(gmFy28Pct - gmFy24Pct).toFixed(1)}pp and OpEx ratio tightens from ${fmtPct(opexRatioFy24Pct)} to ${fmtPct(opexRatioFy28Pct)}.`,
+  },
+  stack({ gap: 9, align: "stretch", label: "margin-mix-stack" }, [
+    flex(
+      1,
+      c.slideGrid({ label: "margin-mix-grid" }, [
+        c.module(
+          {
+            col: 0,
+            row: 0,
+            span: "6x6",
+            label: "mix-share-hstacked-mod",
+          },
+          flex(
+            1,
+            c.exhibitFrame({
+              tag: "Exhibit 7  |  100% Composition (Stacked Horizontal)",
+              title: "Revenue Share by Line of Business (% of Total)",
+              subtitle:
+                "Recurring streams anchored at 0% with inside-segment labels crossing the 20% gate in FY26E.",
+              body: chart(
+                stackedHorizontalBars({
+                  categories: fy24to28Categories,
+                  axisLabel: "Share of Annual Revenue (%)",
+                  valueFmt: "{:.0f}%",
+                  showTotals: false,
+                  segmentLabels: "fit",
+                  legendLoc: "top",
+                  series: [
+                    barSeries("GridOS Software", gridOsShareFy24to28, { color: "forecast" }),
+                    barSeries("Lifecycle O&M", omShareFy24to28, { color: "series3" }),
+                    barSeries("Power Elec. (SiC)", sicShareFy24to28, { color: "series2" }),
+                    barSeries("Storage (LFP)", lfpShareFy24to28, { color: "series1" }),
+                  ],
+                  marks: [
+                    referenceLine(20, {
+                      label: "20% recurring gate",
+                      labelPlacement: "legend",
+                      color: "positive",
+                      lineStyle: "dashed",
+                    }),
+                    pointMarker({
+                      categoryIndex: 4,
+                      value: recShareFy28Pct,
+                      shape: "diamond",
+                      label: `FY28E recur. (${fmtPct(recShareFy28Pct)})`,
+                      labelPlacement: "legend",
+                      color: "positive",
+                    }),
+                  ],
+                }),
+                { label: "chart-mix-share-hstacked" },
+              ),
+              source: `GridOS + O&M combined share rises from ${fmtPct((ANNUAL.recurringSubtotal[idxFy24] / revFy24) * 100)} (FY24) to ${fmtPct(recShareFy26Pct)} (FY26E) and ${fmtPct(recShareFy28Pct)} (FY28E).`,
+              label: "exhibit-mix-share-hstacked",
+            }),
+          ),
+        ),
+        c.module(
+          {
+            col: 6,
+            row: 0,
+            span: "6x6",
+            label: "margin-decomp-hstacked-mod",
+          },
+          flex(
+            1,
+            c.exhibitFrame({
+              tag: "Exhibit 8  |  Diverging Margin Structure (Stacked Horizontal)",
+              title: "Gross Margin (+) vs. OpEx (-) → Adj. EBITDA Margin (%)",
+              subtitle:
+                "Positive gross margin stacks right of 0% and R&D / SG&A left; bold labels show net EBITDA margin.",
+              body: chart(
+                stackedHorizontalBars({
+                  categories: fy24to28Categories,
+                  axisLabel: "% of Revenue",
+                  valueFmt: "{:.1f}%",
+                  xLim: [-25, 50],
+                  showTotals: true,
+                  segmentLabels: "fit",
+                  legendLoc: "top",
+                  series: [
+                    barSeries("Gross Margin", gmPctFy24to28, { color: "series1" }),
+                    barSeries("R&D % Rev", rdPctFy24to28, { color: "negative" }),
+                    barSeries("SG&A % Rev", sgaPctFy24to28, { color: "warning" }),
+                  ],
+                  marks: [
+                    valueBand(-25, 0, {
+                      label: "OpEx drag",
+                      labelPlacement: "legend",
+                      color: "negative",
+                      opacity: 0.08,
+                      edgeStyle: "dotted",
+                    }),
+                    growthArrow({
+                      startIndex: 0,
+                      endIndex: 4,
+                      startValue: gmFy24Pct,
+                      endValue: gmFy28Pct,
+                      label: `+${(gmFy28Pct - gmFy24Pct).toFixed(1)}pp GM`,
+                      color: "positive",
+                    }),
+                  ],
+                }),
+                { label: "chart-margin-decomp-hstacked" },
+              ),
+              source: `Net totals reconcile to Schedule Table EBITDA Margin (${fmtPct((ANNUAL.ebitda[idxFy24] / revFy24) * 100)} FY24 → ${fmtPct(ebitdaMarginFy28Pct)} FY28E).`,
+              label: "exhibit-margin-decomp-hstacked",
+            }),
+          ),
+        ),
+      ]),
+    ),
+    c.takeaway(
+      [
+        strong("Two-engine margin expansion: "),
+        `Software-led mix lift (+${(gmFy28Pct - gmFy24Pct).toFixed(1)}pp gross margin) combines with +${(opexRatioFy24Pct - opexRatioFy28Pct).toFixed(1)}pp of R&D and SG&A operating leverage to more than double EBITDA margin (${fmtPct((ANNUAL.ebitda[idxFy24] / revFy24) * 100)} → ${fmtPct(ebitdaMarginFy28Pct)}).`,
+      ],
+      { tone: "primary", label: "margin-mix-takeaway" },
+    ),
+  ]),
+);
+
+// ── Page 10: multiScenarioLines Exhibit (dark theme) ─────────────────────────
 const scenarioDrivers: Readonly<Record<string, string>> = {
   Bull: "96% GridOS attach; ITC extended",
   "Policy+": "Domestic content bonus sustained",
@@ -1827,13 +1992,13 @@ const scenariosPage = c.page(
   {
     id: "sec-scenarios",
     theme: "dark",
-    bookmark: "06 Scenario Valuation",
-    top: deckTop("06 Scenario Valuation  |  Five-Case Price Paths"),
+    bookmark: "07 Scenario Valuation",
+    top: deckTop("07 Scenario Valuation  |  Five-Case Price Paths"),
     bottom: deckFooter(
       `${COMPANY.author} scenario model; spot as of ${COMPANY.date}`,
       "Policy+ omits Q2 25 sparse print (null gap). *Street consensus ends at FY 2027E.",
     ),
-    eyebrow: "06  |  Scenario Valuation",
+    eyebrow: "07  |  Scenario Valuation",
     title: "Asymmetric Upside Across Five Valuation Scenarios",
     lead: `Clustered FY 2028E Policy+ (${fmtPrice(policyFy28, 0)}) vs Base (${fmtPrice(baseFy28, 0)}) outcomes both deliver >75% upside vs ${fmtPrice(SCENARIOS.spotPrice)} spot; Bear (${fmtPrice(bearFy28, 0)}) limits downside.`,
   },
@@ -1848,7 +2013,7 @@ const scenariosPage = c.page(
       flex(
         1,
         c.exhibitFrame({
-          tag: "Exhibit 7  |  Multi-Scenario Price Paths (USD / Share)",
+          tag: "Exhibit 9  |  Multi-Scenario Price Paths (USD / Share)",
           title: "Implied Equity Value Trajectories (FY24–FY28E)",
           subtitle:
             "5-series path with sparse null gap, early-ending Street series, PAV-relaxed endpoints & marks-only auto legend.",
@@ -1956,7 +2121,7 @@ const scenariosPage = c.page(
       flex(
         1,
         c.exhibitFrame({
-          tag: "Exhibit 8  |  Clipped Zoom",
+          tag: "Exhibit 10  |  Clipped Zoom",
           title: "Forecast Window (yLim $70–$140)",
           subtitle: "Explicit yLim clips Bull/Policy+/Base tails without OVERFLOW.",
           body: chart(
@@ -2003,17 +2168,17 @@ const scenariosPage = c.page(
   ]),
 );
 
-// ── Page 10: horizontalBars + groupedHorizontalBars Exhibit ──────────────────
+// ── Page 11: horizontalBars + groupedHorizontalBars Exhibit ──────────────────
 const peersPage = c.page(
   {
     id: "sec-peers",
-    bookmark: "07 Peer Benchmarking",
-    top: deckTop("07 Peer Benchmarking  |  Multiples & Operating Profile"),
+    bookmark: "08 Peer Benchmarking",
+    top: deckTop("08 Peer Benchmarking  |  Multiples & Operating Profile"),
     bottom: deckFooter(
       `${COMPANY.author}; calendarized FY 2026E consensus multiples`,
       "Subject company MGS highlighted via highlightIndex; horizontal marks orient vertically across bar lanes.",
     ),
-    eyebrow: "07  |  Peer Benchmarking",
+    eyebrow: "08  |  Peer Benchmarking",
     title: `MGS Trades at a ${(PEER_MEDIAN.evEbitdaFy26e - subjectPeer.evEbitdaFy26e).toFixed(1)}x Discount Despite Sector-Leading Growth`,
     lead: `Fastest FY 2026E revenue growth (${fmtPct(subjectPeer.revGrowthFy26e)} vs ${fmtPct(PEER_MEDIAN.revGrowthFy26e)} median) and highest EBITDA margin (${fmtPct(subjectPeer.ebitdaMarginFy26e)}) at just ${subjectPeer.evEbitdaFy26e.toFixed(1)}x EV/EBITDA.`,
   },
@@ -2031,7 +2196,7 @@ const peersPage = c.page(
           flex(
             1,
             c.exhibitFrame({
-              tag: "Exhibit 9  |  Valuation Multiples (Horizontal)",
+              tag: "Exhibit 11  |  Valuation Multiples (Horizontal)",
               title: "EV / FY 2026E Adjusted EBITDA (x)",
               subtitle:
                 "Sorted descending with subject highlight, vertical median rule & horizontal discount bracket.",
@@ -2085,7 +2250,7 @@ const peersPage = c.page(
           flex(
             1,
             c.exhibitFrame({
-              tag: "Exhibit 10  |  Operating Profile (Grouped Horizontal)",
+              tag: "Exhibit 12  |  Operating Profile (Grouped Horizontal)",
               title: "FY 2026E Revenue Growth vs. EBITDA Margin (%)",
               subtitle:
                 "Clustered horizontal peers sorted by growth, with recurring-mix marker & median rule.",
@@ -2151,17 +2316,17 @@ const peersPage = c.page(
   ]),
 );
 
-// ── Page 11: scatter + bubble Peer Positioning Matrix ──────────────────────────
+// ── Page 12: scatter + bubble Peer Positioning Matrix ──────────────────────────
 const peerMatrixPage = c.page(
   {
     id: "sec-peer-matrix",
-    bookmark: "08 Peer Positioning",
-    top: deckTop("08 Peer Positioning  |  Valuation Dispersion & Quality Matrix"),
+    bookmark: "09 Peer Positioning",
+    top: deckTop("09 Peer Positioning  |  Valuation Dispersion & Quality Matrix"),
     bottom: deckFooter(
       `${COMPANY.author}; calendarized FY 2026E consensus multiples & market caps`,
       "Dual-linear XY exhibits with direct point labels, quadrant reference lines, bands, target marker, and 1:1 bubble size legend.",
     ),
-    eyebrow: "08  |  Peer Positioning Matrix",
+    eyebrow: "09  |  Peer Positioning Matrix",
     title: `Outlier Growth & Margin Profile Warrants Software-Led Re-Rating`,
     lead: `MGS occupies the top-right operating quadrant (${fmtPct(subjectPeer.revGrowthFy26e)} growth, ${fmtPct(subjectPeer.ebitdaMarginFy26e)} EBITDA margin) while trading below the peer median multiple; our ${fmtPrice(COMPANY.targetPrice12m, 0)} PT implies ${impliedEvEbitdaAtPt.toFixed(1)}x.`,
   },
@@ -2179,7 +2344,7 @@ const peerMatrixPage = c.page(
           flex(
             1,
             c.exhibitFrame({
-              tag: "Exhibit 11  |  Valuation vs. Growth (Scatter)",
+              tag: "Exhibit 13  |  Valuation vs. Growth (Scatter)",
               title: "EV / FY 2026E EBITDA (x) vs. Revenue Growth (%)",
               subtitle:
                 "Peer cohorts by recurring mix with median crosshairs, re-rating band & $118 PT marker.",
@@ -2271,7 +2436,7 @@ const peerMatrixPage = c.page(
           flex(
             1,
             c.exhibitFrame({
-              tag: "Exhibit 12  |  Quality & Scale Matrix (Bubble)",
+              tag: "Exhibit 14  |  Quality & Scale Matrix (Bubble)",
               title: "FY 2026E EBITDA Margin (%) vs. Revenue Growth (%)",
               subtitle:
                 "Bubble area scaled to market cap ($B) with 20%+ growth zone & Rule-of-40 callout.",
@@ -2364,7 +2529,7 @@ const peerMatrixPage = c.page(
   ]),
 );
 
-// ── Page 12: footballField Valuation Summary (dark theme) ────────────────────
+// ── Page 13: footballField Valuation Summary (dark theme) ────────────────────
 const RANGE_TONE_COLOR: Readonly<Record<(typeof VALUATION_RANGES)[number]["tone"], string>> = {
   muted: "series5",
   primary: "series1",
@@ -2395,13 +2560,13 @@ const valuationRangePage = c.page(
   {
     id: "sec-valuation-range",
     theme: "dark",
-    bookmark: "09 Valuation Summary",
-    top: deckTop("09 Valuation Summary  |  Football Field Triangulation"),
+    bookmark: "10 Valuation Summary",
+    top: deckTop("10 Valuation Summary  |  Football Field Triangulation"),
     bottom: deckFooter(
       `${COMPANY.author} valuation model; ${COMPANY.dilutedSharesM.toFixed(1)}M diluted shares, ${fmtDollarM(COMPANY.netCashM)} net cash`,
       "Final row renders a degenerate point range (low == high == $118). Labels near vertical rules flip inside bar automatically.",
     ),
-    eyebrow: "09  |  Valuation Triangulation",
+    eyebrow: "10  |  Valuation Triangulation",
     title: `Multi-Method Valuation Supports ${fmtPrice(COMPANY.targetPrice12m, 0)} Target (${fmtSignedPct(COMPANY.targetUpsidePct)})`,
     lead: `Six independent methodologies center on $104–$132/sh vs ${fmtPrice(COMPANY.spotPrice)} current spot, anchoring our ${fmtPrice(COMPANY.targetPrice12m)} 12-month underwriting price target.`,
   },
@@ -2416,7 +2581,7 @@ const valuationRangePage = c.page(
       flex(
         1,
         c.exhibitFrame({
-          tag: "Exhibit 13  |  Valuation Football Field (USD / Diluted Share)",
+          tag: "Exhibit 15  |  Valuation Football Field (USD / Diluted Share)",
           title: "Implied Share Price Across Valuation Methodologies",
           subtitle:
             "Auto-fit floating interval bars with midpoint diamonds, vertical Spot / Target lines & core value band.",
@@ -2530,7 +2695,7 @@ const valuationRangePage = c.page(
   ]),
 );
 
-// ── Page 13: Hybrid Operating Model & Hardware (raw f10 cards + SVG + photo) ──
+// ── Page 14: Hybrid Operating Model & Hardware (raw f10 cards + SVG + photo) ──
 const tierCard = (
   kicker: string,
   titleStr: string,
@@ -2565,13 +2730,13 @@ const tierCard = (
 const architecturePage = c.page(
   {
     id: "sec-architecture",
-    bookmark: "10 Platform Architecture",
-    top: deckTop("10 Platform Architecture  |  Hardware & GridOS Stack"),
+    bookmark: "11 Platform Architecture",
+    top: deckTop("11 Platform Architecture  |  Hardware & GridOS Stack"),
     bottom: deckFooter(
       `${COMPANY.name} technical briefings; ${COMPANY.author} regional mix estimates`,
       "Diagram embedded as pure vector SVG referencing bundled Instrument Sans & JetBrains Mono.",
     ),
-    eyebrow: "10  |  Platform Architecture",
+    eyebrow: "11  |  Platform Architecture",
     title: "Vertically Integrated Stack Anchors High-Margin Software",
     lead: `${COMPANY.deployedSites} commissioned utility sites operate at ${fmtPct(COMPANY.availabilityPct)} fleet availability across three core power markets.`,
   },
@@ -2793,7 +2958,7 @@ const architecturePage = c.page(
   ]),
 );
 
-// ── Page 14: Appendix — Peer Comps (Portrait US Letter 612x792pt insert!) ───
+// ── Page 15: Appendix — Peer Comps (Portrait US Letter 612x792pt insert!) ───
 const peerRows: TableRowSpec[] = [
   ...PEER_COMPS.map((p) => {
     const rowFill = p.isSubject ? "subjectTint" : undefined;
@@ -3077,7 +3242,7 @@ const appendixCompsPage = c.page(
   ]),
 );
 
-// ── Page 15: Closing & Disclosures ──────────────────────────────────────────
+// ── Page 16: Closing & Disclosures ──────────────────────────────────────────
 const closingPage = c.page(
   {
     id: "closing",
@@ -3156,6 +3321,7 @@ const spec = c.document({
     trajectoryPage,
     mixMarginsPage,
     bridgesPage,
+    marginMixPage,
     scenariosPage,
     peersPage,
     peerMatrixPage,

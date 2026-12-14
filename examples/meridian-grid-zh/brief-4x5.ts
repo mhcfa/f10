@@ -1,6 +1,7 @@
 import {
   appendFallbackFonts,
   assetFile,
+  barSeries,
   box,
   bridgeDelta,
   bridgeTotal,
@@ -15,6 +16,7 @@ import {
   footballFieldRange,
   fr,
   grid,
+  growthArrow,
   hRule,
   image,
   layer,
@@ -25,11 +27,13 @@ import {
   multiScenarioLines,
   page,
   pageNumber,
+  pointMarker,
   pt,
   referenceLine,
   row,
   solidBorder,
   stack,
+  stackedHorizontalBars,
   strong,
   table,
   tableCell,
@@ -66,6 +70,7 @@ const idxFy22 = 0;
 const idxFy24 = 2;
 const idxFy25 = 3;
 const idxFy26 = 4;
+const idxFy27 = 5;
 const idxFy28 = 6;
 
 const revFy22 = ANNUAL.revenue[idxFy22];
@@ -86,11 +91,44 @@ const fcfMarginFy26Pct = (fcfFy26 / revFy26) * 100;
 const fcfMarginFy28Pct = (fcfFy28 / revFy28) * 100;
 
 const gmFy26Pct = (ANNUAL.grossProfit[idxFy26] / revFy26) * 100;
+const gmFy28Pct = (ANNUAL.grossProfit[idxFy28] / revFy28) * 100;
 const ebitdaMarginFy26Pct = (ANNUAL.ebitda[idxFy26] / revFy26) * 100;
+const ebitdaMarginFy28Pct = (ANNUAL.ebitda[idxFy28] / revFy28) * 100;
 const recShareFy26Pct = (ANNUAL.recurringSubtotal[idxFy26] / revFy26) * 100;
+const recShareFy28Pct = (ANNUAL.recurringSubtotal[idxFy28] / revFy28) * 100;
 const cogsFy26M = SCHEDULE_LINES[1].fy26e;
-const opexFy26M = SCHEDULE_LINES[4].fy26e + SCHEDULE_LINES[5].fy26e;
+const rdLine = SCHEDULE_LINES[4];
+const sgaLine = SCHEDULE_LINES[5];
+const opexFy26M = rdLine.fy26e + sgaLine.fy26e;
 const capexFy26M = SCHEDULE_LINES[8].fy26e;
+
+const fy24to28Categories = ANNUAL.categories.slice(idxFy24);
+const fy24to28Revenue = ANNUAL.revenue.slice(idxFy24);
+const fy24to28SegmentShare = (seg: (typeof SEGMENTS)[number]): readonly number[] =>
+  [seg.fy24, seg.fy25, seg.fy26e, seg.fy27e, seg.fy28e].map(
+    (rev, i) => Math.round((rev / (fy24to28Revenue[i] ?? 1)) * 100 * 16) / 16,
+  );
+const gridOsShareFy24to28 = fy24to28SegmentShare(SEGMENTS[2]);
+const omShareFy24to28 = fy24to28SegmentShare(SEGMENTS[3]);
+const sicShareFy24to28 = fy24to28SegmentShare(SEGMENTS[1]);
+const lfpShareFy24to28 = fy24to28Revenue.map(
+  (_, i) =>
+    100 - (gridOsShareFy24to28[i] ?? 0) - (omShareFy24to28[i] ?? 0) - (sicShareFy24to28[i] ?? 0),
+);
+const gmPctFy24to28 = [idxFy24, idxFy25, idxFy26, idxFy27, idxFy28].map(
+  (i) => ((ANNUAL.grossProfit[i] ?? 0) / (ANNUAL.revenue[i] ?? 1)) * 100,
+);
+const rdPctFy24to28 = [rdLine.fy24, rdLine.fy25, rdLine.fy26e, rdLine.fy27e, rdLine.fy28e].map(
+  (v, i) => (v / (fy24to28Revenue[i] ?? 1)) * 100,
+);
+const sgaPctFy24to28 = [
+  sgaLine.fy24,
+  sgaLine.fy25,
+  sgaLine.fy26e,
+  sgaLine.fy27e,
+  sgaLine.fy28e,
+].map((v, i) => (v / (fy24to28Revenue[i] ?? 1)) * 100);
+const gmFy24Pct = gmPctFy24to28[0] ?? 0;
 
 const subjectPeer = PEER_COMPS.find((p) => p.isSubject === true) ?? PEER_COMPS[0];
 const bullFy28 = SCENARIOS.series[0].values[idxFy28];
@@ -325,7 +363,7 @@ const coverPage = page(
           author: COMPANY.author,
           date: COMPANY.date,
         },
-        note: "阅读导览：核心指标与论点 · 营收与现金流轨迹 · 损益转化与估值区间 · 情景路径与同业对比。",
+        note: "阅读导览：核心指标与论点 · 营收与现金流 · 结构与利润率 · 损益转化与估值 · 情景与同业。",
         label: "brief-cover-hero",
       }),
     ),
@@ -580,7 +618,123 @@ const chartsPage = c.page(
   ]),
 );
 
-// ── 第 4 页：FY26E 损益至现金流瀑布图 + 浅色足球场估值图 ────────────────────
+// ── 第 4 页：横向堆叠收入结构 + 双向利润率拆解（4:5 紧凑尺度） ─────────────────
+const mixMarginPage = c.page(
+  {
+    id: "mix-margin",
+    bookmark: "结构与利润率",
+    top: {
+      left: c.tracker("03  |  收入结构与利润率"),
+      right: c.sticker(COMPANY.ticker),
+    },
+    bottom: c.footer({
+      source: zhSource(
+        `${COMPANY.author}预测`,
+        "4:5 竖版紧凑横向堆叠双展板：段内标签自动适配对比度，双向图末端加粗显示净 EBITDA 率。",
+      ),
+      pageNumber: "pageOfTotal",
+    }),
+    eyebrow: "03  |  收入结构与利润率拆解",
+    title: "经常性占比跨越 20%，EBITDA 率翻倍",
+    lead: `GridOS 与运维占比于 FY28E 达 ${fmtPct(recShareFy28Pct)}，毛利率 +${(gmFy28Pct - gmFy24Pct).toFixed(1)}pp 叠加费用杠杆推升 EBITDA 率至 ${fmtPct(ebitdaMarginFy28Pct)}。`,
+    titleBand: "auto",
+  },
+  stack({ gap: 11, align: "stretch", label: "brief-mix-margin-stack" }, [
+    flex(
+      1,
+      c.exhibitFrame({
+        tag: "图表 3  |  100% 分部占比（横向堆叠）",
+        title: "分业务线营收占比构成（占总营收 %）",
+        body: chart(
+          stackedHorizontalBars({
+            categories: fy24to28Categories,
+            axisLabel: "营收占比 (%)",
+            valueFmt: "{:.0f}%",
+            showTotals: false,
+            segmentLabels: "fit",
+            legendLoc: "top",
+            series: [
+              barSeries("GridOS", gridOsShareFy24to28, { color: "forecast" }),
+              barSeries("运维", omShareFy24to28, { color: "series3" }),
+              barSeries("电力电子", sicShareFy24to28, { color: "series2" }),
+              barSeries("储能系统", lfpShareFy24to28, { color: "series1" }),
+            ],
+            marks: [
+              referenceLine(20, {
+                label: "20% 门槛",
+                labelPlacement: "legend",
+                color: "positive",
+                lineStyle: "dashed",
+              }),
+              pointMarker({
+                categoryIndex: 4,
+                value: recShareFy28Pct,
+                shape: "diamond",
+                label: `FY28E ${fmtPct(recShareFy28Pct)}`,
+                labelPlacement: "legend",
+                color: "positive",
+              }),
+            ],
+          }),
+          { label: "brief-chart-mix-hstacked" },
+        ),
+        fill: "cardFill",
+        stroke: { weight: 0.55, color: "borderLight" },
+        padding: [8, 10],
+        radius: 4,
+        label: "brief-exhibit-mix-hstacked",
+      }),
+    ),
+    flex(
+      1.05,
+      c.exhibitFrame({
+        tag: "图表 4  |  双向利润率拆解（占营收 %）",
+        title: "毛利率 (+) vs. 营业费用 (-) → 经调整 EBITDA 率",
+        body: chart(
+          stackedHorizontalBars({
+            categories: fy24to28Categories,
+            axisLabel: "占营收比重 (%)",
+            valueFmt: "{:.1f}%",
+            xLim: [-25, 50],
+            showTotals: true,
+            segmentLabels: "fit",
+            legendLoc: "top",
+            series: [
+              barSeries("毛利率", gmPctFy24to28, { color: "series1" }),
+              barSeries("研发费用率", rdPctFy24to28, { color: "negative" }),
+              barSeries("销管费用率", sgaPctFy24to28, { color: "warning" }),
+            ],
+            marks: [
+              valueBand(-25, 0, {
+                label: "营业费用项",
+                labelPlacement: "legend",
+                color: "negative",
+                opacity: 0.08,
+                edgeStyle: "dotted",
+              }),
+              growthArrow({
+                startIndex: 0,
+                endIndex: 4,
+                startValue: gmFy24Pct,
+                endValue: gmFy28Pct,
+                label: `+${(gmFy28Pct - gmFy24Pct).toFixed(1)}pp 毛利率`,
+                color: "positive",
+              }),
+            ],
+          }),
+          { label: "brief-chart-margin-hstacked" },
+        ),
+        fill: "cardFill",
+        stroke: { weight: 0.55, color: "borderLight" },
+        padding: [8, 10],
+        radius: 4,
+        label: "brief-exhibit-margin-hstacked",
+      }),
+    ),
+  ]),
+);
+
+// ── 第 5 页：FY26E 损益至现金流瀑布图 + 浅色足球场估值图 ────────────────────
 const RANGE_TONE_COLOR: Readonly<Record<(typeof VALUATION_RANGES)[number]["tone"], string>> = {
   muted: "series5",
   primary: "series1",
@@ -593,7 +747,7 @@ const bridgeRangePage = c.page(
     id: "bridge-range",
     bookmark: "损益桥与估值区间",
     top: {
-      left: c.tracker("03  |  利润转化与估值"),
+      left: c.tracker("04  |  利润转化与估值"),
       right: c.sticker(COMPANY.ticker),
     },
     bottom: c.footer({
@@ -603,7 +757,7 @@ const bridgeRangePage = c.page(
       ),
       pageNumber: "pageOfTotal",
     }),
-    eyebrow: "03  |  损益转化与估值",
+    eyebrow: "04  |  损益转化与估值",
     title: "营收至 FCF 转化路径与公允价值区间",
     lead: `FY26E 将 ${fmtDollarM(revFy26)} 营收转化为 ${fmtDollarM(fcfFy26)} 自由现金流（${fmtPct(fcfMarginFy26Pct)}）；多维估值中枢锚定 ${fmtPrice(COMPANY.targetPrice12m, 0)}/股。`,
     titleBand: "auto",
@@ -612,7 +766,7 @@ const bridgeRangePage = c.page(
     flex(
       1,
       c.exhibitFrame({
-        tag: "图表 3  |  FY26E 营收至 FCF 桥梁 ($M)",
+        tag: "图表 5  |  FY26E 营收至 FCF 桥梁 ($M)",
         title: "全口径损益至现金流转化瀑布图",
         body: chart(
           varianceBridge({
@@ -653,7 +807,7 @@ const bridgeRangePage = c.page(
     flex(
       1.15,
       c.exhibitFrame({
-        tag: "图表 4  |  足球场估值汇总 ($/股)",
+        tag: "图表 6  |  足球场估值汇总 ($/股)",
         title: "隐含每股价值区间（浅色主题）",
         body: chart(
           footballField({
@@ -701,7 +855,7 @@ const bridgeRangePage = c.page(
   ]),
 );
 
-// ── 第 5 页：多情景估值 + 同业倍数速览 + 披露链接 ────────────────────────────
+// ── 第 6 页：多情景估值 + 同业倍数速览 + 披露链接 ────────────────────────────
 const peerBriefRows: TableRowSpec[] = [
   ...PEER_COMPS.map((p) =>
     tableRow(
@@ -739,11 +893,11 @@ const valuationPage = c.page(
     theme: "dark",
     bookmark: "情景路径与同业",
     top: {
-      left: c.tracker("04  |  估值与可比公司"),
+      left: c.tracker("05  |  估值与可比公司"),
       right: c.sticker([`${COMPANY.rating} · `, pageNumber(), " / ", totalPages()]),
     },
     bottom: c.disclaimer(DISCLAIMER_TEXT),
-    eyebrow: "04  |  情景估值与同业",
+    eyebrow: "05  |  情景估值与同业",
     title: `风险收益比显著偏正（${fmtPrice(bearFy28, 0)}–${fmtPrice(bullFy28, 0)}）`,
     lead: `FY28E 基准情景（${fmtPrice(baseFy28, 0)}）与乐观情景（${fmtPrice(bullFy28, 0)}）均反映向软件赋能型同业倍数的估值重估。`,
     titleBand: "auto",
@@ -752,7 +906,7 @@ const valuationPage = c.page(
     flex(
       1,
       c.exhibitFrame({
-        tag: "图表 5  |  五情景股价路径（美元/股）",
+        tag: "图表 7  |  五情景股价路径（美元/股）",
         title: "隐含每股价值演变轨迹（FY24–FY28E）",
         body: chart(
           multiScenarioLines({
@@ -861,7 +1015,7 @@ const spec = c.document({
     dark: darkTheme,
   },
   defaultTheme: "light",
-  pages: [coverPage, thesisPage, chartsPage, bridgeRangePage, valuationPage],
+  pages: [coverPage, thesisPage, chartsPage, mixMarginPage, bridgeRangePage, valuationPage],
 });
 
 const doc: BuiltDocument = builtDocument({

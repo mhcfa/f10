@@ -46,6 +46,7 @@ import {
   span,
   spring,
   stack,
+  stackedHorizontalBars,
   stackedTimelineBars,
   strong,
   sup,
@@ -173,6 +174,34 @@ const ebitdaMarginLiftBps = Math.round((ebitdaMarginFy26Pct - ebitdaMarginFy25Pc
 const backlogCoverageX = (COMPANY.backlogB * 1000) / revFy26;
 
 const fy24to28Categories = ANNUAL.categories.slice(idxFy24);
+const fy24to28Revenue = ANNUAL.revenue.slice(idxFy24);
+const fy24to28SegmentShare = (seg: (typeof SEGMENTS)[number]): readonly number[] =>
+  [seg.fy24, seg.fy25, seg.fy26e, seg.fy27e, seg.fy28e].map(
+    (rev, i) => Math.round((rev / (fy24to28Revenue[i] ?? 1)) * 100 * 16) / 16,
+  );
+const gridOsShareFy24to28 = fy24to28SegmentShare(SEGMENTS[2]);
+const omShareFy24to28 = fy24to28SegmentShare(SEGMENTS[3]);
+const sicShareFy24to28 = fy24to28SegmentShare(SEGMENTS[1]);
+const lfpShareFy24to28 = fy24to28Revenue.map(
+  (_, i) =>
+    100 - (gridOsShareFy24to28[i] ?? 0) - (omShareFy24to28[i] ?? 0) - (sicShareFy24to28[i] ?? 0),
+);
+const gmPctFy24to28 = [idxFy24, idxFy25, idxFy26, idxFy27, idxFy28].map(
+  (i) => ((ANNUAL.grossProfit[i] ?? 0) / (ANNUAL.revenue[i] ?? 1)) * 100,
+);
+const rdPctFy24to28 = [rdLine.fy24, rdLine.fy25, rdLine.fy26e, rdLine.fy27e, rdLine.fy28e].map(
+  (v, i) => (v / (fy24to28Revenue[i] ?? 1)) * 100,
+);
+const sgaPctFy24to28 = [
+  sgaLine.fy24,
+  sgaLine.fy25,
+  sgaLine.fy26e,
+  sgaLine.fy27e,
+  sgaLine.fy28e,
+].map((v, i) => (v / (fy24to28Revenue[i] ?? 1)) * 100);
+const gmFy24Pct = gmPctFy24to28[0] ?? 0;
+const opexRatioFy24Pct = Math.abs((rdPctFy24to28[0] ?? 0) + (sgaPctFy24to28[0] ?? 0));
+const opexRatioFy28Pct = Math.abs((rdPctFy24to28[4] ?? 0) + (sgaPctFy24to28[4] ?? 0));
 const grossMarginRatioAnnual = ANNUAL.revenue.map((rev, i) => (ANNUAL.grossProfit[i] ?? 0) / rev);
 const ebitdaMarginRatioFy24to28 = [idxFy24, idxFy25, idxFy26, idxFy27, idxFy28].map(
   (i) => (ANNUAL.ebitda[i] ?? 0) / (ANNUAL.revenue[i] ?? 1),
@@ -742,11 +771,12 @@ const tocPage = c.page(
           { number: "03", title: "营收与现金流轨迹", target: "sec-trajectory" },
           { number: "04", title: "堆叠结构与利润池", target: "sec-mix-margins" },
           { number: "05", title: "EBITDA 与现金流桥梁", target: "sec-bridges" },
-          { number: "06", title: "五情景估值路径（深色）", target: "sec-scenarios" },
-          { number: "07", title: "同业倍数与经营画像", target: "sec-peers" },
-          { number: "08", title: "同业定位与市值矩阵", target: "sec-peer-matrix" },
-          { number: "09", title: "足球场估值区间（深色）", target: "sec-valuation-range" },
-          { number: "10", title: "平台架构与区域运营", target: "sec-architecture" },
+          { number: "06", title: "收入结构与利润率拆解", target: "sec-margin-mix" },
+          { number: "07", title: "五情景估值路径（深色）", target: "sec-scenarios" },
+          { number: "08", title: "同业倍数与经营画像", target: "sec-peers" },
+          { number: "09", title: "同业定位与市值矩阵", target: "sec-peer-matrix" },
+          { number: "10", title: "足球场估值区间（深色）", target: "sec-valuation-range" },
+          { number: "11", title: "平台架构与区域运营", target: "sec-architecture" },
           { number: "A", title: "附录 A — 同业对比 (Letter)", target: "appendix-comps" },
           { number: "—", title: "结语与重要信息披露", target: "closing" },
         ],
@@ -854,7 +884,7 @@ const sectionExecPage = c.page(
         value: `$${COMPANY.backlogB.toFixed(1)}B (同比 +${COMPANY.backlogYoyPct.toFixed(0)}%)`,
       },
     ],
-    note: "后续章节：执行摘要 KPI 矩阵、分部损益附表、全部 8 类图表展板、多情景路径与足球场估值汇总。",
+    note: "后续章节：执行摘要 KPI 矩阵、分部损益附表、全部 11 类图表展板、多情景路径与足球场估值汇总。",
     label: "sec-exec-hero",
   }),
 );
@@ -1810,7 +1840,140 @@ const bridgesPage = c.page(
   ]),
 );
 
-// ── 第 9 页：multiScenarioLines 展板（深色主题） ─────────────────────────────
+// ── 第 9 页：stackedHorizontalBars 展板（100% 结构 + 双向利润率） ──────────────
+const marginMixPage = c.page(
+  {
+    id: "sec-margin-mix",
+    bookmark: "06 收入结构与利润率",
+    top: deckTop("06 收入结构与利润率  |  横向堆叠展板"),
+    bottom: deckFooter(
+      `${COMPANY.author}分部与损益模型；FY24–FY25 实际数，FY26E–FY28E 预测数`,
+      "段内标签按对比度自适应排布；双向堆叠末端加粗标注净经调整 EBITDA 利润率。",
+    ),
+    eyebrow: "06  |  收入结构与利润率拆解",
+    title: "经常性收入占比跨越 20%，费用杠杆驱动 EBITDA 率翻倍",
+    lead: `GridOS 与运维占比由 FY24 的 ${fmtPct((ANNUAL.recurringSubtotal[idxFy24] / revFy24) * 100)} 升至 FY28E 的 ${fmtPct(recShareFy28Pct)}，毛利率扩张 +${(gmFy28Pct - gmFy24Pct).toFixed(1)}pp 且费用率由 ${fmtPct(opexRatioFy24Pct)} 降至 ${fmtPct(opexRatioFy28Pct)}。`,
+  },
+  stack({ gap: 9, align: "stretch", label: "margin-mix-stack" }, [
+    flex(
+      1,
+      c.slideGrid({ label: "margin-mix-grid" }, [
+        c.module(
+          {
+            col: 0,
+            row: 0,
+            span: "6x6",
+            label: "mix-share-hstacked-mod",
+          },
+          flex(
+            1,
+            c.exhibitFrame({
+              tag: "图表 7  |  100% 构成对比（横向堆叠）",
+              title: "分业务线营收占比构成（占总营收 %）",
+              subtitle: "经常性收入自 0% 起步并附段内标签，FY26E 突破 20% 门槛。",
+              body: chart(
+                stackedHorizontalBars({
+                  categories: fy24to28Categories,
+                  axisLabel: "占年度营收比重 (%)",
+                  valueFmt: "{:.0f}%",
+                  showTotals: false,
+                  segmentLabels: "fit",
+                  legendLoc: "top",
+                  series: [
+                    barSeries("GridOS 软件", gridOsShareFy24to28, { color: "forecast" }),
+                    barSeries("运维服务", omShareFy24to28, { color: "series3" }),
+                    barSeries("电力电子 (SiC)", sicShareFy24to28, { color: "series2" }),
+                    barSeries("储能系统 (LFP)", lfpShareFy24to28, { color: "series1" }),
+                  ],
+                  marks: [
+                    referenceLine(20, {
+                      label: "20% 经常性门槛",
+                      labelPlacement: "legend",
+                      color: "positive",
+                      lineStyle: "dashed",
+                    }),
+                    pointMarker({
+                      categoryIndex: 4,
+                      value: recShareFy28Pct,
+                      shape: "diamond",
+                      label: `FY28E 经常性 (${fmtPct(recShareFy28Pct)})`,
+                      labelPlacement: "legend",
+                      color: "positive",
+                    }),
+                  ],
+                }),
+                { label: "chart-mix-share-hstacked" },
+              ),
+              source: `GridOS 与运维合计占比由 FY24 的 ${fmtPct((ANNUAL.recurringSubtotal[idxFy24] / revFy24) * 100)} 提升至 FY26E 的 ${fmtPct(recShareFy26Pct)} 及 FY28E 的 ${fmtPct(recShareFy28Pct)}。`,
+              label: "exhibit-mix-share-hstacked",
+            }),
+          ),
+        ),
+        c.module(
+          {
+            col: 6,
+            row: 0,
+            span: "6x6",
+            label: "margin-decomp-hstacked-mod",
+          },
+          flex(
+            1,
+            c.exhibitFrame({
+              tag: "图表 8  |  双向利润率拆解（横向堆叠）",
+              title: "毛利率 (+) vs. 营业费用 (-) → 经调整 EBITDA 率 (%)",
+              subtitle: "毛利率向 0% 右侧展开，研发与销管向左侧堆叠；加粗标签为净 EBITDA 率。",
+              body: chart(
+                stackedHorizontalBars({
+                  categories: fy24to28Categories,
+                  axisLabel: "占营收比重 (%)",
+                  valueFmt: "{:.1f}%",
+                  xLim: [-25, 50],
+                  showTotals: true,
+                  segmentLabels: "fit",
+                  legendLoc: "top",
+                  series: [
+                    barSeries("毛利率", gmPctFy24to28, { color: "series1" }),
+                    barSeries("研发费用率", rdPctFy24to28, { color: "negative" }),
+                    barSeries("销管费用率", sgaPctFy24to28, { color: "warning" }),
+                  ],
+                  marks: [
+                    valueBand(-25, 0, {
+                      label: "营业费用项",
+                      labelPlacement: "legend",
+                      color: "negative",
+                      opacity: 0.08,
+                      edgeStyle: "dotted",
+                    }),
+                    growthArrow({
+                      startIndex: 0,
+                      endIndex: 4,
+                      startValue: gmFy24Pct,
+                      endValue: gmFy28Pct,
+                      label: `+${(gmFy28Pct - gmFy24Pct).toFixed(1)}pp 毛利率`,
+                      color: "positive",
+                    }),
+                  ],
+                }),
+                { label: "chart-margin-decomp-hstacked" },
+              ),
+              source: `净合计与第 2 章损益表 EBITDA 利润率严格勾稽（FY24 ${fmtPct((ANNUAL.ebitda[idxFy24] / revFy24) * 100)} → FY28E ${fmtPct(ebitdaMarginFy28Pct)}）。`,
+              label: "exhibit-margin-decomp-hstacked",
+            }),
+          ),
+        ),
+      ]),
+    ),
+    c.takeaway(
+      [
+        strong("双引擎驱动利润率扩张："),
+        `软件主导的结构升级（毛利率 +${(gmFy28Pct - gmFy24Pct).toFixed(1)}pp）叠加研发与销管费用率下降（+${(opexRatioFy24Pct - opexRatioFy28Pct).toFixed(1)}pp 经营杠杆），推动 EBITDA 利润率翻倍（${fmtPct((ANNUAL.ebitda[idxFy24] / revFy24) * 100)} → ${fmtPct(ebitdaMarginFy28Pct)}）。`,
+      ],
+      { tone: "primary", label: "margin-mix-takeaway" },
+    ),
+  ]),
+);
+
+// ── 第 10 页：multiScenarioLines 展板（深色主题） ────────────────────────────
 const scenarioDrivers: Readonly<Record<string, string>> = {
   乐观: "GridOS 搭载率 96%；ITC 延期",
   "政策+": "本土化补贴红利延续",
@@ -1846,13 +2009,13 @@ const scenariosPage = c.page(
   {
     id: "sec-scenarios",
     theme: "dark",
-    bookmark: "06 情景估值",
-    top: deckTop("06 情景估值  |  五情景股价路径"),
+    bookmark: "07 情景估值",
+    top: deckTop("07 情景估值  |  五情景股价路径"),
     bottom: deckFooter(
       `${COMPANY.author}情景模型；现价截至 ${COMPANY.date}`,
       "政策+ 缺失 25Q2 稀疏数据点 (null 断点)。*市场一致预期止于 FY27E。",
     ),
-    eyebrow: "06  |  情景估值",
+    eyebrow: "07  |  情景估值",
     title: "五大估值情景呈现显著非对称上行空间",
     lead: `FY28E 政策+（${fmtPrice(policyFy28, 0)}）与基准（${fmtPrice(baseFy28, 0)}）均较现价 ${fmtPrice(SCENARIOS.spotPrice)} 提供超 75% 上行空间；悲观情景（${fmtPrice(bearFy28, 0)}）下风险可控。`,
   },
@@ -1867,7 +2030,7 @@ const scenariosPage = c.page(
       flex(
         1,
         c.exhibitFrame({
-          tag: "图表 7  |  多情景股价路径（美元/股）",
+          tag: "图表 9  |  多情景股价路径（美元/股）",
           title: "隐含股权价值演变轨迹（FY24–FY28E）",
           subtitle:
             "五条路径含 null 断点、提前结束的一致预期序列、PAV 端点防重叠与仅标注自动图例。",
@@ -1975,7 +2138,7 @@ const scenariosPage = c.page(
       flex(
         1,
         c.exhibitFrame({
-          tag: "图表 8  |  局部裁剪放大",
+          tag: "图表 10  |  局部裁剪放大",
           title: "预测窗口（yLim $70–$140）",
           subtitle: "显式 yLim 裁剪乐观/政策+/基准尾部曲线且不触发 OVERFLOW。",
           body: chart(
@@ -2022,17 +2185,17 @@ const scenariosPage = c.page(
   ]),
 );
 
-// ── 第 10 页：horizontalBars + groupedHorizontalBars 展板 ────────────────────
+// ── 第 11 页：horizontalBars + groupedHorizontalBars 展板 ────────────────────
 const peersPage = c.page(
   {
     id: "sec-peers",
-    bookmark: "07 同业对标",
-    top: deckTop("07 同业对标  |  估值倍数与经营画像"),
+    bookmark: "08 同业对标",
+    top: deckTop("08 同业对标  |  估值倍数与经营画像"),
     bottom: deckFooter(
       `${COMPANY.author}；日历化 FY26E 市场一致预期倍数`,
       "通过 highlightIndex 高亮标的公司 MGS；横向图表参考线沿柱道垂直贯穿。",
     ),
-    eyebrow: "07  |  同业对标",
+    eyebrow: "08  |  同业对标",
     title: `增速领跑行业但 EV/EBITDA 仍折价 ${(PEER_MEDIAN.evEbitdaFy26e - subjectPeer.evEbitdaFy26e).toFixed(1)}x`,
     lead: `FY26E 营收增速全行业第一（${fmtPct(subjectPeer.revGrowthFy26e)} 对比中位数 ${fmtPct(PEER_MEDIAN.revGrowthFy26e)}）、EBITDA 率最高（${fmtPct(subjectPeer.ebitdaMarginFy26e)}），而估值仅 ${subjectPeer.evEbitdaFy26e.toFixed(1)}x。`,
   },
@@ -2050,7 +2213,7 @@ const peersPage = c.page(
           flex(
             1,
             c.exhibitFrame({
-              tag: "图表 9  |  估值倍数（横向条形）",
+              tag: "图表 11  |  估值倍数（横向条形）",
               title: "EV / FY26E 经调整 EBITDA (x)",
               subtitle: "按倍数降序排列，高亮标的、垂直中位数线及横向折价箭头。",
               body: chart(
@@ -2103,7 +2266,7 @@ const peersPage = c.page(
           flex(
             1,
             c.exhibitFrame({
-              tag: "图表 10  |  经营画像（分组横向）",
+              tag: "图表 12  |  经营画像（分组横向）",
               title: "FY26E 营收增速 vs. EBITDA 利润率 (%)",
               subtitle: "按营收增速排序，叠加经常性收入占比标记点与增速中位数线。",
               body: chart(
@@ -2168,17 +2331,17 @@ const peersPage = c.page(
   ]),
 );
 
-// ── 第 11 页：scatter + bubble 同业定位矩阵 ──────────────────────────────────
+// ── 第 12 页：scatter + bubble 同业定位矩阵 ──────────────────────────────────
 const peerMatrixPage = c.page(
   {
     id: "sec-peer-matrix",
-    bookmark: "08 同业定位矩阵",
-    top: deckTop("08 同业定位  |  估值分布与盈利质量矩阵"),
+    bookmark: "09 同业定位矩阵",
+    top: deckTop("09 同业定位  |  估值分布与盈利质量矩阵"),
     bottom: deckFooter(
       `${COMPANY.author}；日历化 FY26E 市场一致预期倍数与市值`,
       "双数值轴散点与市值缩放分布图，叠加十字中位线、区间带、目标价标记与 1:1 市值图例。",
     ),
-    eyebrow: "08  |  同业定位矩阵",
+    eyebrow: "09  |  同业定位矩阵",
     title: "领先增速与盈利质量支撑软件重估空间",
     lead: `MGS 位于高增速、高利润率领先位置（营收增速 ${fmtPct(subjectPeer.revGrowthFy26e)}、EBITDA 率 ${fmtPct(subjectPeer.ebitdaMarginFy26e)}），而估值低于同业中位数；${fmtPrice(COMPANY.targetPrice12m, 0)} 目标价隐含 ${impliedEvEbitdaAtPt.toFixed(1)}x。`,
   },
@@ -2196,7 +2359,7 @@ const peerMatrixPage = c.page(
           flex(
             1,
             c.exhibitFrame({
-              tag: "图表 11  |  估值与增速分布（散点）",
+              tag: "图表 13  |  估值与增速分布（散点）",
               title: "EV / FY26E EBITDA (x) vs. 营收增速 (%)",
               subtitle: "按经常性收入占比划分同业，叠加中位数参考线、重估带与 $118 目标价标记。",
               body: chart(
@@ -2287,7 +2450,7 @@ const peerMatrixPage = c.page(
           flex(
             1,
             c.exhibitFrame({
-              tag: "图表 12  |  质量与规模矩阵（市值缩放）",
+              tag: "图表 14  |  质量与规模矩阵（市值缩放）",
               title: "FY26E EBITDA 利润率 (%) vs. 营收增速 (%)",
               subtitle: "图形按总市值 ($B) 比例缩放，叠加 20%+ 高增速带与 Rule-of-40 标注。",
               body: chart(
@@ -2379,7 +2542,7 @@ const peerMatrixPage = c.page(
   ]),
 );
 
-// ── 第 12 页：footballField 估值汇总（深色主题） ─────────────────────────────
+// ── 第 13 页：footballField 估值汇总（深色主题） ─────────────────────────────
 const RANGE_TONE_COLOR: Readonly<Record<(typeof VALUATION_RANGES)[number]["tone"], string>> = {
   muted: "series5",
   primary: "series1",
@@ -2410,13 +2573,13 @@ const valuationRangePage = c.page(
   {
     id: "sec-valuation-range",
     theme: "dark",
-    bookmark: "09 估值汇总",
-    top: deckTop("09 估值汇总  |  足球场交叉验证"),
+    bookmark: "10 估值汇总",
+    top: deckTop("10 估值汇总  |  足球场交叉验证"),
     bottom: deckFooter(
       `${COMPANY.author}估值模型；摊薄股本 ${COMPANY.dilutedSharesM.toFixed(1)}M 股，净现金 ${fmtDollarM(COMPANY.netCashM)}`,
       "末行展示退化单点区间（下限 == 上限 == $118）；紧邻竖线的数值标签自动内翻避让。",
     ),
-    eyebrow: "09  |  估值交叉验证",
+    eyebrow: "10  |  估值交叉验证",
     title: `多方法估值锚定 ${fmtPrice(COMPANY.targetPrice12m, 0)} 目标价（${fmtSignedPct(COMPANY.targetUpsidePct)}）`,
     lead: `六种独立估值方法集中于 $104–$132/股（现价 ${fmtPrice(COMPANY.spotPrice)}），共同支撑 ${fmtPrice(COMPANY.targetPrice12m)} 的 12 个月承销目标价。`,
   },
@@ -2431,7 +2594,7 @@ const valuationRangePage = c.page(
       flex(
         1,
         c.exhibitFrame({
-          tag: "图表 13  |  足球场估值图（美元 / 摊薄股）",
+          tag: "图表 15  |  足球场估值图（美元 / 摊薄股）",
           title: "各估值方法隐含每股价值区间",
           subtitle: "自适应浮动区间条、中值菱形标记、现价/目标价参考竖线与核心价值带。",
           body: chart(
@@ -2544,7 +2707,7 @@ const valuationRangePage = c.page(
   ]),
 );
 
-// ── 第 13 页：混合运营模式与硬件栈（原生 f10 卡片 + SVG 架构图 + 实景照片） ──
+// ── 第 14 页：混合运营模式与硬件栈（原生 f10 卡片 + SVG 架构图 + 实景照片） ──
 const tierCard = (
   slug: string,
   kicker: string,
@@ -2580,13 +2743,13 @@ const tierCard = (
 const architecturePage = c.page(
   {
     id: "sec-architecture",
-    bookmark: "10 平台架构",
-    top: deckTop("10 平台架构  |  硬件与 GridOS 技术栈"),
+    bookmark: "11 平台架构",
+    top: deckTop("11 平台架构  |  硬件与 GridOS 技术栈"),
     bottom: deckFooter(
       `${COMPANY.name}技术简报；${COMPANY.author}区域结构预测`,
       "系统架构图以纯矢量 SVG 嵌入，文字封闭绑定至子集化 Noto Sans CJK SC 与内置 JetBrains Mono。",
     ),
-    eyebrow: "10  |  平台架构",
+    eyebrow: "11  |  平台架构",
     title: "垂直整合技术栈夯实高毛利软件护城河",
     lead: `已投运 ${COMPANY.deployedSites} 座公用事业级场站横跨三大核心电力市场，平均可用率达 ${fmtPct(COMPANY.availabilityPct)}。`,
   },
@@ -2809,7 +2972,7 @@ const architecturePage = c.page(
   ]),
 );
 
-// ── 第 14 页：附录 — 可比公司明细（竖版 US Letter 612x792pt 混排插页） ───────
+// ── 第 15 页：附录 — 可比公司明细（竖版 US Letter 612x792pt 混排插页） ───────
 const peerRows: TableRowSpec[] = [
   ...PEER_COMPS.map((p) => {
     const rowFill = p.isSubject ? "subjectTint" : undefined;
@@ -3089,7 +3252,7 @@ const appendixCompsPage = c.page(
   ]),
 );
 
-// ── 第 15 页：结语与重要信息披露 ─────────────────────────────────────────────
+// ── 第 16 页：结语与重要信息披露 ─────────────────────────────────────────────
 const closingPage = c.page(
   {
     id: "closing",
@@ -3168,6 +3331,7 @@ const spec = c.document({
     trajectoryPage,
     mixMarginsPage,
     bridgesPage,
+    marginMixPage,
     scenariosPage,
     peersPage,
     peerMatrixPage,
