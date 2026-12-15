@@ -1,6 +1,6 @@
 {
   "name": "f10-engine",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Programmatic document compiler with deterministic in-memory layout verification, print-grade PDF, and editable PPTX emission",
   "keywords": [
     "charts",

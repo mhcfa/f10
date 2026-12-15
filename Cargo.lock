@@ -134,7 +134,7 @@ dependencies = [
 
 [[package]]
 name = "f10-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "crc32fast",
  "f10-fonts",
@@ -157,11 +157,11 @@ dependencies = [
 
 [[package]]
 name = "f10-fonts"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "f10-wasm"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "f10-core",
  "f10-fonts",
