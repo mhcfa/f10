@@ -24,6 +24,14 @@ impl<'f> SharedTextShaper<'f, '_> {
             Self::Lazy(slot) => slot.get_or_insert_with(|| TextShaper::new(fonts)),
         }
     }
+
+    #[cfg(feature = "pptx")]
+    pub(super) fn reborrow(&mut self) -> SharedTextShaper<'f, '_> {
+        match self {
+            Self::Borrowed(shaper) => SharedTextShaper::Borrowed(shaper),
+            Self::Lazy(slot) => SharedTextShaper::Lazy(slot),
+        }
+    }
 }
 
 /// Normalized fill classification shared across PDF and PPTX backends.

@@ -74,14 +74,25 @@ impl Emu {
 
     pub(super) fn from_non_negative_pt_f64(field: &str, value: f64) -> Result<Self, F10Error> {
         let rounded = checked_emu_f64(field, value)?;
-        if !(0..=MAX_COORD_EMU).contains(&rounded) {
+        Self::from_raw_non_negative(field, rounded)
+    }
+
+    pub(super) fn from_raw_coord(field: &str, value: i64) -> Result<Self, F10Error> {
+        if !(-MAX_COORD_EMU..=MAX_COORD_EMU).contains(&value) {
             return Err(F10Error::PptxEmitFailed {
-                reason: format!(
-                    "{field} ({value}pt -> {rounded} EMU) outside OOXML positive coordinate bounds"
-                ),
+                reason: format!("{field} ({value} EMU) exceeds OOXML coordinate bounds"),
             });
         }
-        Ok(Self(rounded))
+        Ok(Self(value))
+    }
+
+    pub(super) fn from_raw_non_negative(field: &str, value: i64) -> Result<Self, F10Error> {
+        if !(0..=MAX_COORD_EMU).contains(&value) {
+            return Err(F10Error::PptxEmitFailed {
+                reason: format!("{field} ({value} EMU) outside OOXML positive coordinate bounds"),
+            });
+        }
+        Ok(Self(value))
     }
 
     pub(super) fn from_slide_dim_pt(field: &str, value: Pt) -> Result<Self, F10Error> {

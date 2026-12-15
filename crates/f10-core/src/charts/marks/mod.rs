@@ -36,6 +36,8 @@ use self::common::PlotCanvas;
 pub(crate) use self::common::{
     collect_hard_obstacles, collect_xy_hard_obstacles, mark_label_gap_pt,
 };
+#[cfg(feature = "pptx")]
+pub(crate) use self::geom::liang_barsky_clip;
 pub(crate) use self::geom::{Aabb, Segment2D, SeriesObstacles};
 #[cfg(test)]
 pub(crate) use self::geom::{

@@ -114,10 +114,14 @@ impl<'a> TextShaper<'a> {
             extract_shaped_paragraph(self.fonts, &mut state.layout, spec, text, &run_spans, width);
         paragraph
     }
-}
 
-impl FontMeasurer for TextShaper<'_> {
-    fn measure_text(&self, text: &str, style: &TextMeasureStyle<'_>) -> MeasuredText {
+    /// Measures and shapes a single-style string in one pass, returning both `MeasuredText` metrics
+    /// and its unbounded `ShapedParagraph`.
+    pub(crate) fn measure_and_shape_text(
+        &self,
+        text: &str,
+        style: &TextMeasureStyle<'_>,
+    ) -> (MeasuredText, ShapedParagraph) {
         let mut state_guard = self.state.borrow_mut();
         let state = &mut *state_guard;
 
@@ -145,13 +149,16 @@ impl FontMeasurer for TextShaper<'_> {
 
         if text.is_empty() {
             if !positive_size {
-                return MeasuredText {
-                    width: Pt::ZERO,
-                    ascent: Pt::ZERO,
-                    descent: Pt::ZERO,
-                    cap_height: Pt::ZERO,
-                    missing_glyphs: Vec::new(),
-                };
+                return (
+                    MeasuredText {
+                        width: Pt::ZERO,
+                        ascent: Pt::ZERO,
+                        descent: Pt::ZERO,
+                        cap_height: Pt::ZERO,
+                        missing_glyphs: Vec::new(),
+                    },
+                    ShapedParagraph::empty(),
+                );
             }
 
             let mut family_buf = Vec::new();
@@ -168,13 +175,16 @@ impl FontMeasurer for TextShaper<'_> {
             builder.build_into(&mut state.layout, "");
 
             let (ascent, descent) = root_ascent_descent(&state.layout, effective_size);
-            return MeasuredText {
-                width: Pt::ZERO,
-                ascent: pt_non_negative_or_zero("ascent", ascent),
-                descent: pt_non_negative_or_zero("descent", descent),
-                cap_height,
-                missing_glyphs: Vec::new(),
-            };
+            return (
+                MeasuredText {
+                    width: Pt::ZERO,
+                    ascent: pt_non_negative_or_zero("ascent", ascent),
+                    descent: pt_non_negative_or_zero("descent", descent),
+                    cap_height,
+                    missing_glyphs: Vec::new(),
+                },
+                ShapedParagraph::empty(),
+            );
         }
 
         let runs = [ShapingRun {
@@ -205,23 +215,31 @@ impl FontMeasurer for TextShaper<'_> {
             TextWidthConstraint::Unbounded,
         );
 
-        if !positive_size {
-            return MeasuredText {
+        let measured = if !positive_size {
+            MeasuredText {
                 width: Pt::ZERO,
                 ascent: Pt::ZERO,
                 descent: Pt::ZERO,
                 cap_height: Pt::ZERO,
-                missing_glyphs: paragraph.missing_glyphs,
-            };
-        }
+                missing_glyphs: paragraph.missing_glyphs.clone(),
+            }
+        } else {
+            MeasuredText {
+                width: paragraph.width,
+                ascent: pt_non_negative_or_zero("ascent", ascent),
+                descent: pt_non_negative_or_zero("descent", descent),
+                cap_height,
+                missing_glyphs: paragraph.missing_glyphs.clone(),
+            }
+        };
 
-        MeasuredText {
-            width: paragraph.width,
-            ascent: pt_non_negative_or_zero("ascent", ascent),
-            descent: pt_non_negative_or_zero("descent", descent),
-            cap_height,
-            missing_glyphs: paragraph.missing_glyphs,
-        }
+        (measured, paragraph)
+    }
+}
+
+impl FontMeasurer for TextShaper<'_> {
+    fn measure_text(&self, text: &str, style: &TextMeasureStyle<'_>) -> MeasuredText {
+        self.measure_and_shape_text(text, style).0
     }
 
     fn cap_height_pt(&self, style: &TextMeasureStyle<'_>) -> Pt {

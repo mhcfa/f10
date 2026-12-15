@@ -1,5 +1,5 @@
 //! Pure-Rust OOXML (`.pptx`) ZIP, XML 1.0, OPC, relationship, ID-floor, numeric-bound, and XSD
-//! sequence inspector included strictly by `tests/compile_pptx.rs`.
+//! sequence inspector shared by unit and integration tests.
 
 use std::io::Read as _;
 
@@ -29,6 +29,19 @@ pub struct ZipEntry {
     pub external_attr: u32,
     pub crc32: u32,
     pub data: Vec<u8>,
+}
+
+/// Parsed `<p:grpSpPr><a:xfrm>` outer and child coordinate frame in EMU.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GroupXfrm {
+    pub x: i64,
+    pub y: i64,
+    pub cx: i64,
+    pub cy: i64,
+    pub ch_x: i64,
+    pub ch_y: i64,
+    pub ch_cx: i64,
+    pub ch_cy: i64,
 }
 
 /// Minimal strict XML 1.0 DOM node.
@@ -120,75 +133,52 @@ impl XmlElement {
         ))
     }
 
-    pub fn graphic_frame_xfrm(&self) -> Result<(i64, i64, i64, i64), String> {
+    pub fn sp_pr_xfrm_flips(&self) -> Result<(bool, bool), String> {
         let xfrm = self
-            .child("p:xfrm")
-            .ok_or_else(|| format!("<{}> missing p:xfrm", self.name))?;
+            .child("p:spPr")
+            .and_then(|sp| sp.child("a:xfrm"))
+            .ok_or_else(|| format!("<{}> missing p:spPr/a:xfrm", self.name))?;
+        let flip_h = parse_bool_attr(xfrm.attr("flipH"), "flipH")?;
+        let flip_v = parse_bool_attr(xfrm.attr("flipV"), "flipV")?;
+        Ok((flip_h, flip_v))
+    }
+
+    pub fn grp_sp_xfrm(&self) -> Result<GroupXfrm, String> {
+        let xfrm = self
+            .child("p:grpSpPr")
+            .and_then(|sp| sp.child("a:xfrm"))
+            .ok_or_else(|| format!("<{}> missing p:grpSpPr/a:xfrm", self.name))?;
         let off = xfrm
             .child("a:off")
-            .ok_or_else(|| "p:xfrm missing a:off".to_owned())?;
+            .ok_or_else(|| "p:grpSpPr/a:xfrm missing a:off".to_owned())?;
         let ext = xfrm
             .child("a:ext")
-            .ok_or_else(|| "p:xfrm missing a:ext".to_owned())?;
-        Ok((
-            parse_i64_attr(off, "x", "p:xfrm/a:off")?,
-            parse_i64_attr(off, "y", "p:xfrm/a:off")?,
-            parse_i64_attr(ext, "cx", "p:xfrm/a:ext")?,
-            parse_i64_attr(ext, "cy", "p:xfrm/a:ext")?,
-        ))
-    }
-
-    pub fn graphic_frame_table(&self) -> Result<&XmlElement, String> {
-        self.child("a:graphic")
-            .and_then(|g| g.child("a:graphicData"))
-            .and_then(|gd| gd.child("a:tbl"))
-            .ok_or_else(|| format!("<{}> missing a:graphic/a:graphicData/a:tbl", self.name))
-    }
-
-    pub fn table_grid_col_widths(&self) -> Result<Vec<i64>, String> {
-        let grid = self
-            .child("a:tblGrid")
-            .ok_or_else(|| "a:tbl missing a:tblGrid".to_owned())?;
-        grid.children_named("a:gridCol")
-            .into_iter()
-            .map(|col| parse_i64_attr(col, "w", "a:gridCol"))
-            .collect()
-    }
-
-    pub fn table_rows(&self) -> Vec<&XmlElement> {
-        self.children_named("a:tr")
-    }
-
-    pub fn table_row_heights(&self) -> Result<Vec<i64>, String> {
-        self.table_rows()
-            .into_iter()
-            .map(|tr| parse_i64_attr(tr, "h", "a:tr"))
-            .collect()
-    }
-
-    pub fn table_cell(&self, row: usize, col: usize) -> Result<&XmlElement, String> {
-        let rows = self.table_rows();
-        let tr = rows
-            .get(row)
-            .ok_or_else(|| format!("table row {row} out of bounds for {} rows", rows.len()))?;
-        let cells = tr.children_named("a:tc");
-        cells.get(col).copied().ok_or_else(|| {
-            format!(
-                "table cell ({row}, {col}) out of bounds for {} cells",
-                cells.len()
-            )
+            .ok_or_else(|| "p:grpSpPr/a:xfrm missing a:ext".to_owned())?;
+        let ch_off = xfrm
+            .child("a:chOff")
+            .ok_or_else(|| "p:grpSpPr/a:xfrm missing a:chOff".to_owned())?;
+        let ch_ext = xfrm
+            .child("a:chExt")
+            .ok_or_else(|| "p:grpSpPr/a:xfrm missing a:chExt".to_owned())?;
+        Ok(GroupXfrm {
+            x: parse_i64_attr(off, "x", "p:grpSpPr/a:xfrm/a:off")?,
+            y: parse_i64_attr(off, "y", "p:grpSpPr/a:xfrm/a:off")?,
+            cx: parse_i64_attr(ext, "cx", "p:grpSpPr/a:xfrm/a:ext")?,
+            cy: parse_i64_attr(ext, "cy", "p:grpSpPr/a:xfrm/a:ext")?,
+            ch_x: parse_i64_attr(ch_off, "x", "p:grpSpPr/a:xfrm/a:chOff")?,
+            ch_y: parse_i64_attr(ch_off, "y", "p:grpSpPr/a:xfrm/a:chOff")?,
+            ch_cx: parse_i64_attr(ch_ext, "cx", "p:grpSpPr/a:xfrm/a:chExt")?,
+            ch_cy: parse_i64_attr(ch_ext, "cy", "p:grpSpPr/a:xfrm/a:chExt")?,
         })
     }
 
-    pub fn cell_tc_pr(&self) -> Result<&XmlElement, String> {
-        self.child("a:tcPr")
-            .ok_or_else(|| "a:tc missing a:tcPr".to_owned())
-    }
-
-    pub fn cell_border(&self, tag: &str) -> Result<&XmlElement, String> {
-        self.cell_tc_pr()?
-            .child(tag)
-            .ok_or_else(|| format!("a:tcPr missing {tag}"))
+    pub fn group_children(&self) -> Vec<&XmlElement> {
+        self.child_elements()
+            .into_iter()
+            .filter(|el| {
+                el.name != "p:nvGrpSpPr" && el.name != "p:grpSpPr" && el.name != "p:extLst"
+            })
+            .collect()
     }
 
     fn collect_text(&self, out: &mut String) {
@@ -237,25 +227,8 @@ impl ParsedPptx {
         Ok(pkg)
     }
 
-    pub fn entry_names(&self) -> Vec<&str> {
-        self.entries.keys().map(String::as_str).collect()
-    }
-
-    pub fn entries(&self) -> impl Iterator<Item = &ZipEntry> {
-        self.entries.values()
-    }
-
-    pub fn entry(&self, name: &str) -> Result<&ZipEntry, String> {
-        self.entries
-            .get(name)
-            .ok_or_else(|| format!("missing ZIP entry `{name}`"))
-    }
-
-    pub fn media_entries(&self) -> Vec<&ZipEntry> {
-        self.entries
-            .values()
-            .filter(|entry| entry.name.starts_with("ppt/media/"))
-            .collect()
+    pub fn entries_map(&self) -> &IndexMap<String, ZipEntry> {
+        &self.entries
     }
 
     pub fn xml(&self, part: &str) -> Result<&XmlElement, String> {
@@ -266,10 +239,6 @@ impl ParsedPptx {
 
     pub fn slide(&self, one_based: usize) -> Result<&XmlElement, String> {
         self.xml(&format!("ppt/slides/slide{one_based}.xml"))
-    }
-
-    pub fn slide_rels(&self, one_based: usize) -> Result<&XmlElement, String> {
-        self.xml(&format!("ppt/slides/_rels/slide{one_based}.xml.rels"))
     }
 
     pub fn slide_shapes(&self, one_based: usize) -> Result<Vec<&XmlElement>, String> {
@@ -285,27 +254,12 @@ impl ParsedPptx {
             .collect())
     }
 
-    pub fn slide_graphic_frames(&self, one_based: usize) -> Result<Vec<&XmlElement>, String> {
+    pub fn slide_groups(&self, one_based: usize) -> Result<Vec<&XmlElement>, String> {
         Ok(self
             .slide_shapes(one_based)?
             .into_iter()
-            .filter(|el| el.name == "p:graphicFrame")
+            .filter(|el| el.name == "p:grpSp")
             .collect())
-    }
-
-    pub fn slide_pictures(&self, one_based: usize) -> Result<Vec<&XmlElement>, String> {
-        Ok(self
-            .slide_shapes(one_based)?
-            .into_iter()
-            .filter(|el| el.name == "p:pic")
-            .collect())
-    }
-
-    pub fn slide_tables(&self, one_based: usize) -> Result<Vec<&XmlElement>, String> {
-        self.slide_graphic_frames(one_based)?
-            .into_iter()
-            .map(XmlElement::graphic_frame_table)
-            .collect()
     }
 
     fn validate_structure(&self) -> Result<(), String> {
@@ -920,6 +874,260 @@ fn validate_slide_tree(
     }
     validate_slide_graphic_frames_and_tables(sld, part)?;
     validate_slide_pictures(sld, rels, part)?;
+    validate_slide_groups(sld, part)?;
+    validate_slide_custom_geoms(sld, part)?;
+    validate_slide_connectors_and_xfrms(sld, part)?;
+    Ok(())
+}
+
+fn validate_slide_groups(sld: &XmlElement, part: &str) -> Result<(), String> {
+    for grp in sld.descendants_named("p:grpSp") {
+        let children = grp.child_elements();
+        if children.len() < 2
+            || children[0].name != "p:nvGrpSpPr"
+            || children[1].name != "p:grpSpPr"
+        {
+            return Err(format!(
+                "{part} p:grpSp must begin with p:nvGrpSpPr followed by p:grpSpPr"
+            ));
+        }
+        let mut saw_ext_lst = false;
+        for child in &children[2..] {
+            if saw_ext_lst {
+                return Err(format!(
+                    "{part} p:grpSp child `<{}>` appeared after p:extLst",
+                    child.name
+                ));
+            }
+            match child.name.as_str() {
+                "p:sp" | "p:grpSp" | "p:graphicFrame" | "p:cxnSp" | "p:pic" | "p:contentPart" => {}
+                "p:extLst" => saw_ext_lst = true,
+                other => {
+                    return Err(format!(
+                        "{part} unexpected child `<{other}>` inside p:grpSp"
+                    ));
+                }
+            }
+        }
+
+        let nv = children[0];
+        check_xsd_order(nv, &["p:cNvPr", "p:cNvGrpSpPr", "p:nvPr"], part)?;
+        for req in ["p:cNvPr", "p:cNvGrpSpPr", "p:nvPr"] {
+            if nv.children_named(req).len() != 1 {
+                return Err(format!(
+                    "{part} p:nvGrpSpPr must contain exactly one `{req}`"
+                ));
+            }
+        }
+
+        let grp_sp_pr = children[1];
+        check_xsd_order(
+            grp_sp_pr,
+            &[
+                "a:xfrm",
+                "a:noFill",
+                "a:solidFill",
+                "a:gradFill",
+                "a:blipFill",
+                "a:pattFill",
+                "a:grpFill",
+                "a:effectLst",
+                "a:effectDag",
+                "a:scene3d",
+                "a:extLst",
+            ],
+            part,
+        )?;
+        let xfrm = grp_sp_pr
+            .child("a:xfrm")
+            .ok_or_else(|| format!("{part} p:grpSp/p:grpSpPr missing a:xfrm"))?;
+        check_xsd_order(xfrm, &["a:off", "a:ext", "a:chOff", "a:chExt"], part)?;
+        for req in ["a:off", "a:ext", "a:chOff", "a:chExt"] {
+            if xfrm.children_named(req).len() != 1 {
+                return Err(format!(
+                    "{part} p:grpSp/p:grpSpPr/a:xfrm must contain exactly one `{req}`"
+                ));
+            }
+        }
+        let g = grp.grp_sp_xfrm()?;
+        for (label, val) in [
+            ("a:off x", g.x),
+            ("a:off y", g.y),
+            ("a:chOff x", g.ch_x),
+            ("a:chOff y", g.ch_y),
+        ] {
+            if !(-MAX_COORD_EMU..=MAX_COORD_EMU).contains(&val) {
+                return Err(format!(
+                    "{part} p:grpSp {label}={val} outside OOXML coordinate bounds"
+                ));
+            }
+        }
+        for (label, val) in [
+            ("a:ext cx", g.cx),
+            ("a:ext cy", g.cy),
+            ("a:chExt cx", g.ch_cx),
+            ("a:chExt cy", g.ch_cy),
+        ] {
+            if !(1..=MAX_COORD_EMU).contains(&val) {
+                return Err(format!(
+                    "{part} p:grpSp {label}={val} must be in 1..={MAX_COORD_EMU}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_slide_custom_geoms(sld: &XmlElement, part: &str) -> Result<(), String> {
+    for cust in sld.descendants_named("a:custGeom") {
+        check_xsd_order(
+            cust,
+            &[
+                "a:avLst",
+                "a:gdLst",
+                "a:ahLst",
+                "a:cxnLst",
+                "a:rect",
+                "a:pathLst",
+            ],
+            part,
+        )?;
+        let path_lists = cust.children_named("a:pathLst");
+        if path_lists.len() != 1 {
+            return Err(format!(
+                "{part} a:custGeom must contain exactly one a:pathLst, got {}",
+                path_lists.len()
+            ));
+        }
+        if let Some(rect) = cust.child("a:rect") {
+            for attr in ["l", "t", "r", "b"] {
+                if rect.attr(attr).is_none() {
+                    return Err(format!("{part} a:custGeom/a:rect missing `{attr}`"));
+                }
+            }
+        }
+        let path_lst = path_lists[0];
+        check_xsd_order(path_lst, &["a:path"], part)?;
+        let paths = path_lst.children_named("a:path");
+        if paths.is_empty() {
+            return Err(format!(
+                "{part} a:custGeom/a:pathLst must contain at least one a:path"
+            ));
+        }
+        for path in paths {
+            let w = parse_i64_attr(path, "w", part)?;
+            let h = parse_i64_attr(path, "h", part)?;
+            if !(1..=MAX_COORD_EMU).contains(&w) || !(1..=MAX_COORD_EMU).contains(&h) {
+                return Err(format!(
+                    "{part} a:path dimensions (w={w}, h={h}) must be in 1..={MAX_COORD_EMU}"
+                ));
+            }
+            if let Some(fill_mode) = path.attr("fill")
+                && !matches!(
+                    fill_mode,
+                    "none" | "norm" | "lighten" | "lightenLess" | "darken" | "darkenLess"
+                )
+            {
+                return Err(format!("{part} a:path invalid fill=\"{fill_mode}\""));
+            }
+            for cmd in path.child_elements() {
+                let expected_pts = match cmd.name.as_str() {
+                    "a:moveTo" | "a:lnTo" => 1,
+                    "a:quadBezTo" => 2,
+                    "a:cubicBezTo" => 3,
+                    "a:close" | "a:arcTo" => 0,
+                    other => {
+                        return Err(format!(
+                            "{part} unexpected command `<{other}>` inside a:path"
+                        ));
+                    }
+                };
+                let cmd_children = cmd.child_elements();
+                if cmd_children.len() != expected_pts {
+                    return Err(format!(
+                        "{part} `<{}>` expected {expected_pts} a:pt child(ren), got {}",
+                        cmd.name,
+                        cmd_children.len()
+                    ));
+                }
+                for pt_el in cmd_children {
+                    if pt_el.name != "a:pt" {
+                        return Err(format!(
+                            "{part} `<{}>` expected `<a:pt>`, got `<{}>`",
+                            cmd.name, pt_el.name
+                        ));
+                    }
+                    let px = parse_i64_attr(pt_el, "x", part)?;
+                    let py = parse_i64_attr(pt_el, "y", part)?;
+                    if !(0..=w).contains(&px) || !(0..=h).contains(&py) {
+                        return Err(format!(
+                            "{part} `<{}>` a:pt ({px}, {py}) outside path bounds 0..={w}, 0..={h}",
+                            cmd.name
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_slide_connectors_and_xfrms(sld: &XmlElement, part: &str) -> Result<(), String> {
+    for cxn in sld.descendants_named("p:cxnSp") {
+        check_xsd_order(cxn, &["p:nvCxnSpPr", "p:spPr", "p:style", "p:extLst"], part)?;
+        for req in ["p:nvCxnSpPr", "p:spPr"] {
+            if cxn.children_named(req).len() != 1 {
+                return Err(format!("{part} p:cxnSp must contain exactly one `{req}`"));
+            }
+        }
+        let nv = cxn
+            .child("p:nvCxnSpPr")
+            .ok_or_else(|| format!("{part} p:cxnSp missing p:nvCxnSpPr"))?;
+        check_xsd_order(nv, &["p:cNvPr", "p:cNvCxnSpPr", "p:nvPr"], part)?;
+        for req in ["p:cNvPr", "p:cNvCxnSpPr", "p:nvPr"] {
+            if nv.children_named(req).len() != 1 {
+                return Err(format!(
+                    "{part} p:nvCxnSpPr must contain exactly one `{req}`"
+                ));
+            }
+        }
+        let (x, y, cx, cy) = cxn.sp_pr_xfrm()?;
+        if !(-MAX_COORD_EMU..=MAX_COORD_EMU).contains(&x)
+            || !(-MAX_COORD_EMU..=MAX_COORD_EMU).contains(&y)
+        {
+            return Err(format!(
+                "{part} p:cxnSp xfrm offset ({x}, {y}) out of bounds"
+            ));
+        }
+        if !(0..=MAX_COORD_EMU).contains(&cx) || !(0..=MAX_COORD_EMU).contains(&cy) {
+            return Err(format!(
+                "{part} p:cxnSp xfrm extent ({cx}, {cy}) out of bounds"
+            ));
+        }
+    }
+
+    for xfrm in sld.descendants_named("a:xfrm") {
+        for flip_attr in ["flipH", "flipV"] {
+            let _ = parse_bool_attr(xfrm.attr(flip_attr), flip_attr)
+                .map_err(|err| format!("{part} a:xfrm {err}"))?;
+        }
+    }
+
+    for tx_body in sld.descendants_named("p:txBody") {
+        check_xsd_order(tx_body, &["a:bodyPr", "a:lstStyle", "a:p"], part)?;
+        if tx_body.children_named("a:bodyPr").len() != 1 {
+            return Err(format!("{part} p:txBody must contain exactly one a:bodyPr"));
+        }
+        if tx_body.children_named("a:lstStyle").len() > 1 {
+            return Err(format!("{part} p:txBody has multiple a:lstStyle elements"));
+        }
+        if tx_body.children_named("a:p").is_empty() {
+            return Err(format!(
+                "{part} p:txBody must contain at least one a:p element"
+            ));
+        }
+    }
+
     Ok(())
 }
 
@@ -1403,6 +1611,14 @@ fn check_xsd_order(parent: &XmlElement, allowed_order: &[&str], ctx: &str) -> Re
         last_rank = Some(rank);
     }
     Ok(())
+}
+
+fn parse_bool_attr(raw: Option<&str>, attr: &str) -> Result<bool, String> {
+    match raw {
+        None | Some("0" | "false") => Ok(false),
+        Some("1" | "true") => Ok(true),
+        Some(other) => Err(format!("invalid boolean `{attr}=\"{other}\"`")),
+    }
 }
 
 fn parse_i64_attr(el: &XmlElement, attr: &str, ctx: &str) -> Result<i64, String> {

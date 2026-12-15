@@ -1,5 +1,5 @@
 //! Layer 4 PPTX slide emitter: flat container traversal, boxes, `box -> text` merge,
-//! rounded-clipped `box -> image`, rules, text, lists, images, and tables.
+//! rounded-clipped `box -> image`, rules, text, lists, images, tables, and grouped charts.
 
 use std::f64::consts::FRAC_1_SQRT_2;
 
@@ -8,8 +8,9 @@ use crate::compiler::bind::{
     BoundNode, BoundPage, BoundRule, BoundStrokeSide, BoundText,
 };
 use crate::compiler::emit::common::{
-    clamp_radius, collect_bound_list_items, is_degenerate_uniform_stroke,
+    SharedTextShaper, clamp_radius, collect_bound_list_items, is_degenerate_uniform_stroke,
 };
+use crate::compiler::emit::pptx::chart::{ChartEmitContext, emit_chart};
 use crate::compiler::emit::pptx::context::{SlideContext, ValidatedFontMap};
 use crate::compiler::emit::pptx::image::{ImageEmitRequest, MediaRegistry, emit_image};
 use crate::compiler::emit::pptx::style::{
@@ -52,16 +53,30 @@ pub(super) struct EmittedSlide {
     pub rels_xml: Vec<u8>,
 }
 
+/// Inputs for emitting one PPTX slide (`ppt/slides/slideK.xml` + `slideK.xml.rels`).
+pub(super) struct SlideEmitArgs<'a, 'm, 'sh> {
+    pub doc: &'a BoundDocument,
+    pub layout: &'a LaidOutDocument,
+    pub fonts: &'a FontSet,
+    pub font_map: &'a ValidatedFontMap,
+    pub shaper: SharedTextShaper<'a, 'sh>,
+    pub media: &'m mut MediaRegistry,
+    pub bound_page: &'a BoundPage,
+    pub laid_out_page: &'a LaidOutPage,
+}
+
 /// Emits one complete PPTX slide (`ppt/slides/slideK.xml` + `ppt/slides/_rels/slideK.xml.rels`).
-pub(super) fn emit_slide(
-    doc: &BoundDocument,
-    layout: &LaidOutDocument,
-    fonts: &FontSet,
-    font_map: &ValidatedFontMap,
-    media: &mut MediaRegistry,
-    bound_page: &BoundPage,
-    laid_out_page: &LaidOutPage,
-) -> Result<EmittedSlide, F10Error> {
+pub(super) fn emit_slide(args: SlideEmitArgs<'_, '_, '_>) -> Result<EmittedSlide, F10Error> {
+    let SlideEmitArgs {
+        doc,
+        layout,
+        fonts,
+        font_map,
+        shaper,
+        media,
+        bound_page,
+        laid_out_page,
+    } = args;
     let mut slide_ctx = SlideContext::new();
     let mut w = XmlWriter::new();
 
@@ -94,6 +109,7 @@ pub(super) fn emit_slide(
                             layout,
                             fonts,
                             font_map,
+                            shaper,
                             slide_ctx: &mut slide_ctx,
                             media,
                         };
@@ -128,11 +144,12 @@ fn write_sp_tree_header(w: &mut XmlWriter) -> Result<(), F10Error> {
     })
 }
 
-struct SlideEmitter<'a, 's, 'm> {
+struct SlideEmitter<'a, 's, 'm, 'sh> {
     doc: &'a BoundDocument,
     layout: &'a LaidOutDocument,
     fonts: &'a FontSet,
     font_map: &'a ValidatedFontMap,
+    shaper: SharedTextShaper<'a, 'sh>,
     slide_ctx: &'s mut SlideContext,
     media: &'m mut MediaRegistry,
 }
@@ -158,7 +175,7 @@ struct MergedBoxText<'a> {
     b_ins_pt: f64,
 }
 
-impl<'a> SlideEmitter<'a, '_, '_> {
+impl<'a> SlideEmitter<'a, '_, '_, '_> {
     fn emit_node(
         &mut self,
         w: &mut XmlWriter,
@@ -337,11 +354,30 @@ impl<'a> SlideEmitter<'a, '_, '_> {
                     reason: format!("layout kind mismatch for image node {node_id}"),
                 }),
             },
-            BoundNode::Chart(_) => Err(F10Error::PptxEmitFailed {
-                reason: format!(
-                    "unsupported node kind `chart` at node {node_id} (charts are not yet implemented)"
-                ),
-            }),
+            BoundNode::Chart(_) => match &laid_out_node.kind {
+                LaidOutNodeKind::Chart(scene) => {
+                    let mut chart_ctx = ChartEmitContext {
+                        fonts: self.fonts,
+                        font_map: self.font_map,
+                        shaper: self.shaper.reborrow(),
+                        slide_ctx: self.slide_ctx,
+                        inherited_opacity,
+                    };
+                    emit_chart(w, &mut chart_ctx, node_id, laid_out_node.rect, scene)
+                }
+                LaidOutNodeKind::Box { .. }
+                | LaidOutNodeKind::Stack
+                | LaidOutNodeKind::Row
+                | LaidOutNodeKind::Grid(_)
+                | LaidOutNodeKind::Layer
+                | LaidOutNodeKind::Text(_)
+                | LaidOutNodeKind::List(_)
+                | LaidOutNodeKind::Table(_)
+                | LaidOutNodeKind::Image { .. }
+                | LaidOutNodeKind::Rule => Err(F10Error::PptxEmitFailed {
+                    reason: format!("layout kind mismatch for chart node {node_id}"),
+                }),
+            },
         }
     }
 

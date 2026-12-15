@@ -4,10 +4,11 @@
 //! - Layer 0: `zip`, `xml`, `units`
 //! - Layer 1: `style`, `context`
 //! - Layer 2: `text`
-//! - Layer 3: `image`, `table`
+//! - Layer 3: `chart`, `image`, `table`
 //! - Layer 4: `slide`
 //! - Layer 5: `mod` (OPC assembly & orchestrator)
 
+mod chart;
 mod context;
 mod image;
 mod slide;
@@ -22,10 +23,10 @@ use indexmap::IndexSet;
 
 use crate::compiler::bind::{BoundDocument, BoundTheme};
 use crate::compiler::emit::PptxOptions;
-use crate::compiler::emit::common::validate_document_pages;
+use crate::compiler::emit::common::{SharedTextShaper, validate_document_pages};
 use crate::compiler::emit::pptx::context::{REL_TYPE_SLIDE, REL_TYPE_SLIDE_LAYOUT, XMLNS_RELS};
 use crate::compiler::emit::pptx::image::{MaterializedMedia, MediaRegistry};
-use crate::compiler::emit::pptx::slide::{EmittedSlide, emit_slide};
+use crate::compiler::emit::pptx::slide::{EmittedSlide, SlideEmitArgs, emit_slide};
 use crate::compiler::emit::pptx::style::{format_srgb_hex, resolve_stack_primary_family};
 use crate::compiler::emit::pptx::units::Emu;
 use crate::compiler::emit::pptx::xml::XmlWriter;
@@ -34,6 +35,7 @@ use crate::compiler::ingest::ValidatedMetadata;
 use crate::compiler::layout::LaidOutDocument;
 use crate::error::{EmitTarget, F10Error};
 use crate::fonts::FontSet;
+use crate::text::TextShaper;
 
 pub(crate) use context::ValidatedFontMap;
 
@@ -137,18 +139,20 @@ pub(super) fn emit_pptx(
 
     // Emit all slides before media materialization and archive assembly so leaf/geometry errors
     // fail fast cleanly and SVG fallback dimensions reflect the exact max `draw_rect` across slides.
+    let mut chart_shaper: Option<TextShaper<'_>> = None;
     let mut media_registry = MediaRegistry::new();
     let mut emitted_slides: Vec<EmittedSlide> = Vec::with_capacity(slide_count);
     for (bound_page, laid_out_page) in doc.pages.iter().zip(&layout.pages) {
-        emitted_slides.push(emit_slide(
+        emitted_slides.push(emit_slide(SlideEmitArgs {
             doc,
             layout,
             fonts,
             font_map,
-            &mut media_registry,
+            shaper: SharedTextShaper::Lazy(&mut chart_shaper),
+            media: &mut media_registry,
             bound_page,
             laid_out_page,
-        )?);
+        })?);
     }
     let materialized_media = media_registry.materialize(doc)?;
 

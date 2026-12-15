@@ -26,3 +26,7 @@ pub use images::{ImageAssets, ImageBytes};
 #[cfg(test)]
 #[path = "../tests/common/mod.rs"]
 pub(crate) mod test_support;
+
+#[cfg(all(test, feature = "pptx"))]
+#[path = "../tests/common/pptx_inspector.rs"]
+pub(crate) mod pptx_inspector;

@@ -2902,3 +2902,53 @@ fn physical_align_half_leading_and_shaped_paragraph_metadata() {
     );
     assert!(rtl.is_rtl);
 }
+
+#[test]
+fn measure_and_shape_text_matches_measure_text_and_exposes_rtl_and_glyph_runs() {
+    let mut fonts = default_latin_font_set();
+    fonts.register(build_synthetic_arabic_font()).unwrap();
+    fonts.register(build_synthetic_cjk_font()).unwrap();
+    let shaper = TextShaper::new(&fonts);
+
+    // Non-empty Latin: single pass matches `measure_text` exactly and populates glyph runs.
+    let latin_families = ["Instrument Sans"];
+    let latin_style = measure_style(&latin_families, 10.0);
+    let (measured, shaped) = shaper.measure_and_shape_text("Revenue 123", &latin_style);
+    let via_trait = shaper.measure_text("Revenue 123", &latin_style);
+    assert_eq!(measured, via_trait);
+    assert_eq!(shaped.text, "Revenue 123");
+    assert_eq!(shaped.width, measured.width);
+    assert!(!shaped.is_rtl);
+    assert_eq!(shaped.lines.len(), 1);
+    assert!(!shaped.lines[0].glyph_runs.is_empty());
+    assert_eq!(shaped.lines[0].glyph_runs[0].run_index, 0);
+
+    // RTL Arabic sets `is_rtl == true` and resolves Test Arabic face.
+    let rtl_families = ["Instrument Sans", "Test Arabic"];
+    let rtl_style = measure_style(&rtl_families, 10.0);
+    let (rtl_measured, rtl_shaped) =
+        shaper.measure_and_shape_text("\u{0627}\u{0628}\u{062A}", &rtl_style);
+    assert_eq!(
+        rtl_measured,
+        shaper.measure_text("\u{0627}\u{0628}\u{062A}", &rtl_style)
+    );
+    assert!(rtl_shaped.is_rtl);
+    assert!(rtl_measured.missing_glyphs.is_empty());
+
+    // Empty text returns positive font metrics + empty ShapedParagraph.
+    let (empty_m, empty_s) = shaper.measure_and_shape_text("", &latin_style);
+    assert_eq!(empty_m, shaper.measure_text("", &latin_style));
+    assert_eq!(empty_m.width, Pt::ZERO);
+    assert!(empty_m.ascent.is_positive());
+    assert!(empty_s.lines.is_empty());
+    assert!(!empty_s.is_rtl);
+
+    // Zero size returns zeroed metrics + preserves missing glyphs on both outputs.
+    let zero_style = measure_style(&latin_families, 0.0);
+    let (zero_m, zero_s) = shaper.measure_and_shape_text("\u{4E2D}", &zero_style);
+    assert_eq!(zero_m.width, Pt::ZERO);
+    assert_eq!(zero_m.ascent, Pt::ZERO);
+    assert_eq!(zero_m.cap_height, Pt::ZERO);
+    assert_eq!(zero_m.missing_glyphs.len(), 1);
+    assert_eq!(zero_s.missing_glyphs, zero_m.missing_glyphs);
+}

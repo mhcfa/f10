@@ -1,5 +1,5 @@
-//! Public API integration tests for `CompiledDocument::emit_pptx` (Increment 1 Scenarios 1–12,
-//! Increment 2 Scenarios 1–5, & Increment 3 Scenarios 1–8).
+//! Public API integration tests for `CompiledDocument::emit_pptx` (Increment 1 Scenarios 1–11,
+//! Increment 2 Scenarios 1–5, Increment 3 Scenarios 1–8, & Increment 4 Scenarios 1–6).
 
 #[cfg(feature = "pptx")]
 #[path = "common/font_fixtures.rs"]
@@ -160,7 +160,160 @@ mod enabled {
         make_jpeg_with_orientation, make_png_rgb, make_png_rgba, make_svgz, make_webp_rgb,
         make_webp_rgba,
     };
-    use crate::pptx_inspector::{ParsedPptx, XmlElement};
+    use crate::pptx_inspector::{ParsedPptx, XmlElement, ZipEntry};
+
+    trait PptxIntegrationExt {
+        fn entry_names(&self) -> Vec<&str>;
+        fn entries(&self) -> Vec<&ZipEntry>;
+        fn entry(&self, name: &str) -> Result<&ZipEntry, String>;
+        fn media_entries(&self) -> Vec<&ZipEntry>;
+        fn slide_rels(&self, one_based: usize) -> Result<&XmlElement, String>;
+        fn slide_graphic_frames(&self, one_based: usize) -> Result<Vec<&XmlElement>, String>;
+        fn slide_pictures(&self, one_based: usize) -> Result<Vec<&XmlElement>, String>;
+        fn slide_tables(&self, one_based: usize) -> Result<Vec<&XmlElement>, String>;
+    }
+
+    impl PptxIntegrationExt for ParsedPptx {
+        fn entry_names(&self) -> Vec<&str> {
+            self.entries_map().keys().map(String::as_str).collect()
+        }
+
+        fn entries(&self) -> Vec<&ZipEntry> {
+            self.entries_map().values().collect()
+        }
+
+        fn entry(&self, name: &str) -> Result<&ZipEntry, String> {
+            self.entries_map()
+                .get(name)
+                .ok_or_else(|| format!("missing ZIP entry `{name}`"))
+        }
+
+        fn media_entries(&self) -> Vec<&ZipEntry> {
+            self.entries_map()
+                .values()
+                .filter(|entry| entry.name.starts_with("ppt/media/"))
+                .collect()
+        }
+
+        fn slide_rels(&self, one_based: usize) -> Result<&XmlElement, String> {
+            self.xml(&format!("ppt/slides/_rels/slide{one_based}.xml.rels"))
+        }
+
+        fn slide_graphic_frames(&self, one_based: usize) -> Result<Vec<&XmlElement>, String> {
+            Ok(self
+                .slide_shapes(one_based)?
+                .into_iter()
+                .filter(|el| el.name == "p:graphicFrame")
+                .collect())
+        }
+
+        fn slide_pictures(&self, one_based: usize) -> Result<Vec<&XmlElement>, String> {
+            Ok(self
+                .slide_shapes(one_based)?
+                .into_iter()
+                .filter(|el| el.name == "p:pic")
+                .collect())
+        }
+
+        fn slide_tables(&self, one_based: usize) -> Result<Vec<&XmlElement>, String> {
+            self.slide_graphic_frames(one_based)?
+                .into_iter()
+                .map(XmlTableExt::graphic_frame_table)
+                .collect()
+        }
+    }
+
+    trait XmlTableExt {
+        fn graphic_frame_xfrm(&self) -> Result<(i64, i64, i64, i64), String>;
+        fn graphic_frame_table(&self) -> Result<&XmlElement, String>;
+        fn table_grid_col_widths(&self) -> Result<Vec<i64>, String>;
+        fn table_rows(&self) -> Vec<&XmlElement>;
+        fn table_row_heights(&self) -> Result<Vec<i64>, String>;
+        fn table_cell(&self, row: usize, col: usize) -> Result<&XmlElement, String>;
+        fn cell_tc_pr(&self) -> Result<&XmlElement, String>;
+        fn cell_border(&self, tag: &str) -> Result<&XmlElement, String>;
+    }
+
+    fn parse_i64_xml_attr(el: &XmlElement, attr: &str, ctx: &str) -> Result<i64, String> {
+        let raw = el
+            .attr(attr)
+            .ok_or_else(|| format!("{ctx}: `<{}>` missing `{attr}`", el.name))?;
+        raw.parse::<i64>()
+            .map_err(|err| format!("{ctx}: `<{}>` invalid `{attr}=\"{raw}\"`: {err}", el.name))
+    }
+
+    impl XmlTableExt for XmlElement {
+        fn graphic_frame_xfrm(&self) -> Result<(i64, i64, i64, i64), String> {
+            let xfrm = self
+                .child("p:xfrm")
+                .ok_or_else(|| format!("<{}> missing p:xfrm", self.name))?;
+            let off = xfrm
+                .child("a:off")
+                .ok_or_else(|| "p:xfrm missing a:off".to_owned())?;
+            let ext = xfrm
+                .child("a:ext")
+                .ok_or_else(|| "p:xfrm missing a:ext".to_owned())?;
+            Ok((
+                parse_i64_xml_attr(off, "x", "p:xfrm/a:off")?,
+                parse_i64_xml_attr(off, "y", "p:xfrm/a:off")?,
+                parse_i64_xml_attr(ext, "cx", "p:xfrm/a:ext")?,
+                parse_i64_xml_attr(ext, "cy", "p:xfrm/a:ext")?,
+            ))
+        }
+
+        fn graphic_frame_table(&self) -> Result<&XmlElement, String> {
+            self.child("a:graphic")
+                .and_then(|g| g.child("a:graphicData"))
+                .and_then(|gd| gd.child("a:tbl"))
+                .ok_or_else(|| format!("<{}> missing a:graphic/a:graphicData/a:tbl", self.name))
+        }
+
+        fn table_grid_col_widths(&self) -> Result<Vec<i64>, String> {
+            let grid = self
+                .child("a:tblGrid")
+                .ok_or_else(|| "a:tbl missing a:tblGrid".to_owned())?;
+            grid.children_named("a:gridCol")
+                .into_iter()
+                .map(|col| parse_i64_xml_attr(col, "w", "a:gridCol"))
+                .collect()
+        }
+
+        fn table_rows(&self) -> Vec<&XmlElement> {
+            self.children_named("a:tr")
+        }
+
+        fn table_row_heights(&self) -> Result<Vec<i64>, String> {
+            self.table_rows()
+                .into_iter()
+                .map(|tr| parse_i64_xml_attr(tr, "h", "a:tr"))
+                .collect()
+        }
+
+        fn table_cell(&self, row: usize, col: usize) -> Result<&XmlElement, String> {
+            let rows = self.table_rows();
+            let tr = rows
+                .get(row)
+                .ok_or_else(|| format!("table row {row} out of bounds for {} rows", rows.len()))?;
+            let cells = tr.children_named("a:tc");
+            cells.get(col).copied().ok_or_else(|| {
+                format!(
+                    "table cell ({row}, {col}) out of bounds for {} cells",
+                    cells.len()
+                )
+            })
+        }
+
+        fn cell_tc_pr(&self) -> Result<&XmlElement, String> {
+            self.child("a:tcPr")
+                .ok_or_else(|| "a:tc missing a:tcPr".to_owned())
+        }
+
+        fn cell_border(&self, tag: &str) -> Result<&XmlElement, String> {
+            self.cell_tc_pr()?
+                .child(tag)
+                .ok_or_else(|| format!("a:tcPr missing {tag}"))
+        }
+    }
 
     fn compile_ok(spec: &Value, fonts: &FontSet, images: &ImageAssets) -> CompiledDocument {
         match compile(&to_json(spec), fonts, images) {
@@ -2428,74 +2581,6 @@ mod enabled {
         assert_eq!(list_paras.len(), 2);
         assert_eq!(list_paras[0].children_named("a:br").len(), 1);
         assert_eq!(list_paras[1].children_named("a:br").len(), 2);
-    }
-
-    #[test]
-    fn scenario_12_unimplemented_chart_fails_fast() {
-        let fonts = default_latin_fonts();
-        let images = ImageAssets::new();
-
-        let chart_spec = json!({
-            "defaultPageSize": { "width": 960.0, "height": 540.0 },
-            "themes": {
-                "light": {
-                    "colors": { "ink": "#111827", "bg": "#ffffff", "muted": "#64748b", "accent": "#2563eb" },
-                    "fonts": { "sans": ["Instrument Sans"] },
-                    "textStyles": {
-                        "body": { "fontRole": "sans", "size": 10.0, "weight": 400, "leading": 14.0, "color": "ink" }
-                    },
-                    "tableStyles": {},
-                    "chart": {
-                        "fontRole": "sans",
-                        "series": ["#2563eb"],
-                        "actualColor": "accent",
-                        "forecastColor": "muted",
-                        "positiveColor": "accent",
-                        "negativeColor": "ink",
-                        "mutedBarColor": "muted",
-                        "axisColor": "ink",
-                        "gridColor": "muted",
-                        "labelColor": "ink",
-                        "mutedLabelColor": "muted",
-                        "forecastZoneFill": "bg",
-                        "legendCardFill": "bg",
-                        "legendCardBorder": "muted",
-                        "calloutFill": "bg",
-                        "referenceLineColor": "ink",
-                        "markerHaloColor": "bg",
-                        "compactThresholds": { "narrowWidth": 200.0, "shortHeight": 120.0 },
-                        "minPlotSize": { "width": 40.0, "height": 30.0 },
-                        "typography": {
-                            "regular": { "tickSize": 8.0, "axisLabelSize": 9.0, "valueSize": 9.0, "legendSize": 8.0 },
-                            "compact": { "tickSize": 7.0, "axisLabelSize": 8.0, "valueSize": 8.0, "legendSize": 7.0 }
-                        }
-                    }
-                }
-            },
-            "defaultTheme": "light",
-            "pages": [{
-                "type": "page",
-                "root": {
-                    "type": "box",
-                    "width": 300.0,
-                    "height": 200.0,
-                    "child": {
-                        "type": "chart",
-                        "spec": {
-                            "type": "timelineBars",
-                            "categories": ["Q1", "Q2"],
-                            "values": [10.0, 20.0]
-                        }
-                    }
-                }
-            }]
-        });
-        let chart_doc = compile_ok(&chart_spec, &fonts, &images);
-        assert!(!chart_doc.has_errors());
-        let chart_err = chart_doc.emit_pptx(&PptxOptions::default()).unwrap_err();
-        assert_eq!(chart_err.code(), ErrorCode::PptxEmitFailed);
-        assert_eq!(chart_err.ast_path(), None);
-        assert!(chart_err.to_string().contains("chart"));
     }
 
     #[test]
@@ -4957,6 +5042,902 @@ mod enabled {
                 assert!(parsed.entry("ppt/media/image1.svg").is_ok());
                 assert!(parsed.entry("ppt/media/image1_fallback.png").is_ok());
             }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Increment 4 — Charts as grouped DrawingML shapes (Scenarios 1–6)
+    // -----------------------------------------------------------------------
+
+    fn chart_themes(font_stack: Value) -> Value {
+        json!({
+            "light": {
+                "colors": {
+                    "bg": "#ffffff",
+                    "surface": "#f8fafc",
+                    "ink": "#111827",
+                    "muted": "#64748b",
+                    "accent": "#2563eb",
+                    "border": "#cbd5e1"
+                },
+                "fonts": {
+                    "sans": font_stack
+                },
+                "textStyles": {
+                    "body": {
+                        "fontRole": "sans",
+                        "size": 10.0,
+                        "weight": 400,
+                        "leading": 14.0,
+                        "color": "ink"
+                    }
+                },
+                "tableStyles": {},
+                "chart": {
+                    "fontRole": "sans",
+                    "series": ["accent", "#10b981", "#f59e0b", "#7c3aed"],
+                    "actualColor": "accent",
+                    "forecastColor": "#93c5fd",
+                    "positiveColor": "#166534",
+                    "negativeColor": "#991b1b",
+                    "mutedBarColor": "#94a3b8",
+                    "axisColor": "border",
+                    "gridColor": "#e2e8f0",
+                    "labelColor": "ink",
+                    "mutedLabelColor": "muted",
+                    "forecastZoneFill": "#f1f5f9b4",
+                    "legendCardFill": "#ffffffeb",
+                    "legendCardBorder": "border",
+                    "calloutFill": "bg",
+                    "referenceLineColor": "muted",
+                    "markerHaloColor": "bg",
+                    "compactThresholds": { "narrowWidth": 260.0, "shortHeight": 160.0 },
+                    "minPlotSize": { "width": 60.0, "height": 40.0 },
+                    "typography": {
+                        "regular": { "tickSize": 8.0, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.0 },
+                        "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+                    }
+                }
+            }
+        })
+    }
+
+    fn assert_group_contains_all_children(grp: &XmlElement, context: &str) {
+        let g = match grp.grp_sp_xfrm() {
+            Ok(xfrm) => xfrm,
+            Err(err) => panic!("{context}: failed to parse group xfrm: {err}"),
+        };
+        assert_eq!(g.x, g.ch_x, "{context}: off.x != chOff.x");
+        assert_eq!(g.y, g.ch_y, "{context}: off.y != chOff.y");
+        assert_eq!(g.cx, g.ch_cx, "{context}: ext.cx != chExt.cx");
+        assert_eq!(g.cy, g.ch_cy, "{context}: ext.cy != chExt.cy");
+        assert!(g.cx >= 1 && g.cy >= 1, "{context}: degenerate group extent");
+        let children = grp.group_children();
+        assert!(
+            !children.is_empty(),
+            "{context}: expected non-empty chart group"
+        );
+
+        for (idx, child) in children.iter().enumerate() {
+            let (cx, cy, cw, ch) = match child.sp_pr_xfrm() {
+                Ok(coords) => coords,
+                Err(err) => panic!("{context} child[{idx}]: failed to parse spPr xfrm: {err}"),
+            };
+            let half = child
+                .child("p:spPr")
+                .and_then(|sp| sp.child("a:ln"))
+                .and_then(|ln| ln.attr("w"))
+                .and_then(|w| w.parse::<i64>().ok())
+                .map_or(0, |w| (w + 1) / 2);
+            assert!(
+                cx - half >= g.x,
+                "{context} child[{idx}] left ({cx} - {half}) < group x ({})",
+                g.x
+            );
+            assert!(
+                cy - half >= g.y,
+                "{context} child[{idx}] top ({cy} - {half}) < group y ({})",
+                g.y
+            );
+            assert!(
+                cx + cw + half <= g.x + g.cx,
+                "{context} child[{idx}] right ({} + {half}) > group right ({})",
+                cx + cw,
+                g.x + g.cx
+            );
+            assert!(
+                cy + ch + half <= g.y + g.cy,
+                "{context} child[{idx}] bottom ({} + {half}) > group bottom ({})",
+                cy + ch,
+                g.y + g.cy
+            );
+        }
+    }
+
+    #[test]
+    fn inc4_scenario_1_and_3_chart_text_font_map_cjk_rtl_and_box_opacity() {
+        let mut fonts = default_latin_fonts();
+        fonts.register(build_synthetic_cjk_font()).unwrap();
+        fonts.register(build_synthetic_arabic_font()).unwrap();
+        let images = ImageAssets::new();
+
+        let spec = json!({
+            "defaultPageSize": { "width": 960.0, "height": 540.0 },
+            "themes": chart_themes(json!(["Instrument Sans", "Test CJK", "Test Arabic"])),
+            "defaultTheme": "light",
+            "pages": [{
+                "type": "page",
+                "root": {
+                    "type": "box",
+                    "width": 520.0,
+                    "height": 300.0,
+                    "padding": { "top": 20.0, "right": 20.0, "bottom": 20.0, "left": 20.0 },
+                    "opacity": 0.5,
+                    "align": "stretch",
+                    "valign": "stretch",
+                    "child": {
+                        "type": "chart",
+                        "spec": {
+                            "type": "timelineBars",
+                            "categories": ["Q1", "\u{4E2D}\u{6587}", "\u{0627}\u{0628}\u{062A}"],
+                            "values": [42.0, 68.0, 55.0],
+                            "axisLabel": "Revenue",
+                            "legendLoc": "none"
+                        }
+                    }
+                }
+            }]
+        });
+
+        let doc = compile_ok(&spec, &fonts, &images);
+        assert!(
+            !doc.has_errors(),
+            "unexpected diagnostics: {:?}",
+            doc.diagnostics()
+        );
+
+        let mut font_map = IndexMap::new();
+        font_map.insert("Instrument Sans".to_owned(), "Calibri".to_owned());
+        font_map.insert("Test CJK".to_owned(), "Microsoft YaHei".to_owned());
+        font_map.insert("Test Arabic".to_owned(), "Tahoma".to_owned());
+        let (_, parsed) = emit_and_parse(&doc, &PptxOptions { font_map });
+
+        let groups = parsed.slide_groups(1).unwrap();
+        assert_eq!(groups.len(), 1);
+        let grp = groups[0];
+        assert_group_contains_all_children(grp, "inc4_cjk_rtl_opacity");
+
+        // Zero `algn="in"` strokes inside chart group.
+        for ln in grp.descendants_named("a:ln") {
+            assert_ne!(ln.attr("algn"), Some("in"));
+        }
+
+        // Every solidFill inside chart group must carry `<a:alpha>` <= 50000 due to box opacity=0.5.
+        let fills = grp.descendants_named("a:solidFill");
+        assert!(!fills.is_empty());
+        for fill in &fills {
+            let alpha_val: i64 = fill.descendants_named("a:alpha")[0]
+                .attr("val")
+                .unwrap()
+                .parse()
+                .unwrap();
+            assert!(
+                alpha_val <= 50_000,
+                "expected inherited opacity 0.5 alpha <= 50000, got {alpha_val}"
+            );
+        }
+
+        // Verify CJK `<a:ea>`, Arabic RTL `rtl="1"` + `<a:cs>`, mapped Latin `<a:latin>`,
+        // `wrap="none"`, `anchor="ctr"`, omitted `<a:lnSpc>`, and explicit `<a:endParaRPr>`.
+        let mut saw_cjk = false;
+        let mut saw_arabic_rtl = false;
+        let mut saw_latin = false;
+        for sp in grp.group_children() {
+            if let Some(tx_body) = sp.child("p:txBody") {
+                let bp = tx_body.child("a:bodyPr").unwrap();
+                assert_eq!(bp.attr("wrap"), Some("none"));
+                assert_eq!(bp.attr("anchor"), Some("ctr"));
+                assert!(bp.child("a:noAutofit").is_some());
+                let p = tx_body.child("a:p").unwrap();
+                let ppr = p.child("a:pPr").unwrap();
+                assert!(ppr.child("a:lnSpc").is_none());
+                assert!(p.child("a:endParaRPr").is_some());
+                let txt = sp.text_content();
+                let rpr = p.child("a:r").unwrap().child("a:rPr").unwrap();
+                if txt.contains('\u{4E2D}') {
+                    saw_cjk = true;
+                    assert_eq!(
+                        rpr.child("a:ea").unwrap().attr("typeface"),
+                        Some("Microsoft YaHei")
+                    );
+                } else if txt.contains('\u{0627}') {
+                    saw_arabic_rtl = true;
+                    assert_eq!(ppr.attr("rtl"), Some("1"));
+                    assert_eq!(rpr.child("a:cs").unwrap().attr("typeface"), Some("Tahoma"));
+                } else if txt == "Q1" {
+                    saw_latin = true;
+                    assert_eq!(
+                        rpr.child("a:latin").unwrap().attr("typeface"),
+                        Some("Calibri")
+                    );
+                }
+            }
+        }
+        assert!(saw_cjk, "expected CJK chart label");
+        assert!(saw_arabic_rtl, "expected Arabic RTL chart label");
+        assert!(saw_latin, "expected Latin chart label");
+    }
+
+    #[test]
+    fn inc4_scenario_4_all_11_presets_all_10_marks_clipping_and_determinism() {
+        let fonts = default_latin_fonts();
+        let images = ImageAssets::new();
+
+        // Construct an 11-slide deck covering every chart preset (all 11) and every mark (6 categorical + 4 XY),
+        // including `yLim` clipping (`multiScenarioLines`), `xLim`/`yLim` clipping (`scatter`),
+        // primary & secondary right Y-axis `lineOverlay`, and inline bubble size legend.
+        let presets: Vec<(&str, Value)> = vec![
+            (
+                "timelineBars_with_all_6_categorical_marks_and_dual_line_overlay",
+                json!({
+                    "type": "timelineBars",
+                    "categories": ["2022", "2023", "2024", "2025E", "2026E"],
+                    "values": [100.0, 125.0, 148.0, 175.0, 210.0],
+                    "forecastStart": 3,
+                    "axisLabel": "Revenue ($M)",
+                    "valueFmt": "${:,.1f}",
+                    "marks": [
+                        {
+                            "type": "band",
+                            "span": { "type": "value", "start": 120.0, "end": 160.0 },
+                            "label": "Target Zone",
+                            "labelPlacement": "legend",
+                            "opacity": 0.14
+                        },
+                        {
+                            "type": "band",
+                            "span": { "type": "category", "startIndex": 3, "endIndex": 4 },
+                            "edgeStyle": "dashed"
+                        },
+                        {
+                            "type": "referenceLine",
+                            "value": 150.0,
+                            "label": "Budget",
+                            "labelPlacement": "inline",
+                            "lineStyle": "dashed"
+                        },
+                        {
+                            "type": "pointMarker",
+                            "categoryIndex": 2,
+                            "value": 148.0,
+                            "shape": "diamond",
+                            "label": "Peak Actual",
+                            "labelPlacement": "legend"
+                        },
+                        {
+                            "type": "growthArrow",
+                            "startIndex": 0,
+                            "endIndex": 4,
+                            "startValue": 100.0,
+                            "endValue": 210.0,
+                            "label": "+110%"
+                        },
+                        {
+                            "type": "callout",
+                            "categoryIndex": 1,
+                            "value": 125.0,
+                            "text": "Launch"
+                        },
+                        {
+                            "type": "lineOverlay",
+                            "values": [95.0, 120.0, 142.0, 168.0, 198.0],
+                            "axis": { "type": "primary" },
+                            "label": "Run-Rate",
+                            "lineStyle": "dashed",
+                            "marker": "circle"
+                        },
+                        {
+                            "type": "lineOverlay",
+                            "values": [0.18, 0.21, 0.23, 0.25, 0.27],
+                            "axis": {
+                                "type": "secondary",
+                                "axisLabel": "Margin",
+                                "valueFmt": "{:.0%}",
+                                "yLim": { "min": 0.0, "max": 0.35 }
+                            },
+                            "label": "EBITDA %",
+                            "marker": "square"
+                        }
+                    ]
+                }),
+            ),
+            (
+                "stackedTimelineBars",
+                json!({
+                    "type": "stackedTimelineBars",
+                    "categories": ["Q1", "Q2", "Q3", "Q4"],
+                    "series": [
+                        { "name": "Core", "values": [40.0, 48.0, 52.0, 60.0] },
+                        { "name": "Cloud", "values": [20.0, 26.0, 34.0, 45.0] }
+                    ],
+                    "segmentLabels": "fit",
+                    "showTotals": true
+                }),
+            ),
+            (
+                "groupedBars",
+                json!({
+                    "type": "groupedBars",
+                    "categories": ["NA", "EMEA", "APAC"],
+                    "series": [
+                        { "name": "FY24", "values": [80.0, 62.0, 44.0] },
+                        { "name": "FY25", "values": [96.0, 74.0, 58.0] }
+                    ],
+                    "marks": [
+                        {
+                            "type": "growthArrow",
+                            "startIndex": 0,
+                            "endIndex": 0,
+                            "startSeriesIndex": 0,
+                            "endSeriesIndex": 1,
+                            "startValue": 80.0,
+                            "endValue": 96.0,
+                            "label": "+20%"
+                        }
+                    ]
+                }),
+            ),
+            (
+                "varianceBridge",
+                json!({
+                    "type": "varianceBridge",
+                    "steps": [
+                        { "label": "FY24", "kind": "total", "value": 100.0 },
+                        { "label": "Volume", "kind": "delta", "value": 24.0 },
+                        { "label": "Price", "kind": "delta", "value": 12.0 },
+                        { "label": "FX", "kind": "delta", "value": -9.0 },
+                        { "label": "FY25", "kind": "total", "value": 127.0 }
+                    ],
+                    "valueFmt": "${:,.0f}"
+                }),
+            ),
+            (
+                "multiScenarioLines_with_ylim_clipping",
+                json!({
+                    "type": "multiScenarioLines",
+                    "categories": ["2022", "2023", "2024", "2025", "2026"],
+                    "series": [
+                        { "name": "Bull", "values": [90.0, 120.0, 165.0, 220.0, 280.0], "marker": "circle" },
+                        { "name": "Base", "values": [90.0, 105.0, 122.0, 140.0, 158.0], "marker": "square" },
+                        { "name": "Bear", "values": [90.0, 72.0, 55.0, 40.0, 28.0], "lineStyle": "dashed", "marker": "triangleUp" }
+                    ],
+                    "yLim": { "min": 60.0, "max": 200.0 },
+                    "endLabels": "nameAndValue"
+                }),
+            ),
+            (
+                "horizontalBars_with_marks",
+                json!({
+                    "type": "horizontalBars",
+                    "categories": ["Alpha", "Beta", "Gamma", "Delta"],
+                    "values": [42.0, 28.0, -14.0, 19.0],
+                    "colorMode": "bySign",
+                    "marks": [
+                        { "type": "referenceLine", "value": 25.0, "label": "Hurdle", "labelPlacement": "inline" },
+                        { "type": "band", "span": { "type": "value", "start": 10.0, "end": 30.0 }, "opacity": 0.12 },
+                        { "type": "pointMarker", "categoryIndex": 0, "value": 42.0, "shape": "triangleUp" },
+                        { "type": "callout", "categoryIndex": 2, "value": -14.0, "text": "Drag" }
+                    ]
+                }),
+            ),
+            (
+                "groupedHorizontalBars",
+                json!({
+                    "type": "groupedHorizontalBars",
+                    "categories": ["Enterprise", "Mid-Market", "SMB"],
+                    "series": [
+                        { "name": "Prior", "values": [55.0, 38.0, 22.0] },
+                        { "name": "Current", "values": [68.0, 44.0, 29.0] }
+                    ]
+                }),
+            ),
+            (
+                "stackedHorizontalBars",
+                json!({
+                    "type": "stackedHorizontalBars",
+                    "categories": ["North", "South", "West"],
+                    "series": [
+                        { "name": "Inflow", "values": [45.0, 32.0, 50.0] },
+                        { "name": "Outflow", "values": [-18.0, -24.0, -12.0] }
+                    ],
+                    "segmentLabels": "fit",
+                    "showTotals": true
+                }),
+            ),
+            (
+                "footballField",
+                json!({
+                    "type": "footballField",
+                    "ranges": [
+                        { "label": "DCF", "low": 42.0, "high": 64.0, "midpoint": 53.0 },
+                        { "label": "Trading Comps", "low": 38.0, "high": 56.0, "midpoint": 47.0 },
+                        { "label": "Precedent M&A", "low": 46.0, "high": 70.0, "midpoint": 58.0 }
+                    ],
+                    "axisLabel": "Implied Share Price ($)",
+                    "valueFmt": "${:,.0f}"
+                }),
+            ),
+            (
+                "scatter_with_xlim_ylim_and_all_4_xy_marks",
+                json!({
+                    "type": "scatter",
+                    "series": [
+                        {
+                            "name": "Peers",
+                            "points": [
+                                { "x": 5.0, "y": 12.0, "label": "P1" },
+                                { "x": 15.0, "y": 24.0, "label": "P2" },
+                                { "x": 28.0, "y": 35.0, "label": "P3" },
+                                { "x": 55.0, "y": 80.0, "label": "Outlier" }
+                            ]
+                        },
+                        {
+                            "name": "Target",
+                            "shape": "diamond",
+                            "points": [
+                                { "x": 20.0, "y": 30.0, "label": "Co" }
+                            ]
+                        }
+                    ],
+                    "xAxisLabel": "Growth (%)",
+                    "yAxisLabel": "Margin (%)",
+                    "xLim": { "min": 0.0, "max": 40.0 },
+                    "yLim": { "min": 0.0, "max": 50.0 },
+                    "marks": [
+                        { "type": "referenceLine", "axis": "x", "value": 18.0, "label": "Median X", "labelPlacement": "legend" },
+                        { "type": "referenceLine", "axis": "y", "value": 25.0, "label": "Median Y", "labelPlacement": "inline" },
+                        { "type": "band", "span": { "type": "x", "start": 10.0, "end": 25.0 }, "opacity": 0.1 },
+                        { "type": "band", "span": { "type": "y", "start": 20.0, "end": 35.0 }, "opacity": 0.1 },
+                        { "type": "pointMarker", "x": 20.0, "y": 30.0, "shape": "plus", "label": "Focus", "labelPlacement": "legend" },
+                        { "type": "callout", "x": 28.0, "y": 35.0, "text": "Leader" }
+                    ]
+                }),
+            ),
+            (
+                "bubble_with_inline_size_legend",
+                json!({
+                    "type": "bubble",
+                    "series": [
+                        {
+                            "name": "Core",
+                            "points": [
+                                { "x": 12.0, "y": 18.0, "size": 25.0, "label": "A" },
+                                { "x": 26.0, "y": 34.0, "size": 90.0, "label": "B" },
+                                { "x": 38.0, "y": 22.0, "size": 50.0, "label": "C" }
+                            ]
+                        }
+                    ],
+                    "xAxisLabel": "Share (%)",
+                    "yAxisLabel": "Return (%)",
+                    "sizeLabel": "ARR ($M)",
+                    "sizeFmt": "${:,.0f}M",
+                    "sizeLegendLoc": "bottom",
+                    "fillOpacity": 0.55,
+                    "marks": [
+                        { "type": "referenceLine", "axis": "y", "value": 25.0 },
+                        { "type": "callout", "x": 26.0, "y": 34.0, "text": "Flagship" }
+                    ]
+                }),
+            ),
+        ];
+
+        assert_eq!(presets.len(), 11);
+
+        let pages: Vec<Value> = presets
+            .iter()
+            .map(|(_, chart_spec)| {
+                json!({
+                    "type": "page",
+                    "root": {
+                        "type": "box",
+                        "width": 760.0,
+                        "height": 420.0,
+                        "padding": { "top": 24.0, "right": 24.0, "bottom": 24.0, "left": 24.0 },
+                        "align": "stretch",
+                        "valign": "stretch",
+                        "child": {
+                            "type": "chart",
+                            "spec": chart_spec
+                        }
+                    }
+                })
+            })
+            .collect();
+
+        let doc_spec = json!({
+            "defaultPageSize": { "width": 960.0, "height": 540.0 },
+            "themes": chart_themes(json!(["Instrument Sans"])),
+            "defaultTheme": "light",
+            "pages": pages
+        });
+
+        let doc = compile_ok(&doc_spec, &fonts, &images);
+        assert!(
+            !doc.has_errors(),
+            "unexpected hard diagnostics across 11 presets: {:?}",
+            doc.diagnostics()
+        );
+
+        let (bytes_1, parsed) = emit_and_parse(&doc, &PptxOptions::default());
+        let (bytes_2, _) = emit_and_parse(&doc, &PptxOptions::default());
+        assert_eq!(
+            bytes_1, bytes_2,
+            "repeated emit_pptx must be bit-for-bit identical"
+        );
+
+        // Extra unused fonts and unused images must produce bit-for-bit identical bytes.
+        let mut extra_fonts = default_latin_fonts();
+        extra_fonts
+            .register(build_renamed_font(
+                "Unused Chart Font",
+                "UnusedChartFont-Regular",
+            ))
+            .unwrap();
+        let mut extra_images = ImageAssets::new();
+        extra_images.insert("unused_logo", make_png_rgb(16, 16));
+        let doc_extra = compile_ok(&doc_spec, &extra_fonts, &extra_images);
+        let (bytes_extra, _) = emit_and_parse(&doc_extra, &PptxOptions::default());
+        assert_eq!(
+            bytes_1, bytes_extra,
+            "unused fonts/images must not affect emitted PPTX bytes"
+        );
+
+        for (idx, (preset_label, _)) in presets.iter().enumerate() {
+            let slide_num = idx + 1;
+            let groups = parsed.slide_groups(slide_num).unwrap();
+            assert_eq!(
+                groups.len(),
+                1,
+                "slide {slide_num} ({preset_label}) must emit exactly 1 <p:grpSp>"
+            );
+            assert_group_contains_all_children(groups[0], preset_label);
+        }
+    }
+
+    /// Rebuilds a valid ZIP archive replacing `target_part` with `replacement` bytes (Deflate)
+    /// while preserving deterministic ZIP metadata so `ParsedPptx::parse_and_validate` reaches
+    /// XML/XSD/bounds validation of the mutated slide XML.
+    fn rebuild_pptx_with_replaced_part(
+        base_pptx: &[u8],
+        target_part: &str,
+        replacement: &[u8],
+    ) -> Result<Vec<u8>, String> {
+        use std::io::Write as _;
+
+        use flate2::Compression;
+        use flate2::write::DeflateEncoder;
+
+        let parsed = ParsedPptx::parse_and_validate(base_pptx)?;
+        let mut out = Vec::new();
+        struct CdRec {
+            name: Vec<u8>,
+            flags: u16,
+            method: u16,
+            dos_time: u16,
+            dos_date: u16,
+            crc32: u32,
+            comp_size: u32,
+            uncomp_size: u32,
+            external_attr: u32,
+            local_off: u32,
+        }
+        let mut recs = Vec::new();
+        let mut replaced = false;
+        for entry in parsed.entries() {
+            let data: &[u8] = if entry.name == target_part {
+                replaced = true;
+                replacement
+            } else {
+                &entry.data
+            };
+            let crc32 = crc32fast::hash(data);
+            let comp: Vec<u8> = if entry.method == 0 {
+                data.to_vec()
+            } else {
+                let mut enc = DeflateEncoder::new(Vec::new(), Compression::default());
+                enc.write_all(data).map_err(|err| err.to_string())?;
+                enc.finish().map_err(|err| err.to_string())?
+            };
+            let local_off = u32::try_from(out.len()).map_err(|err| err.to_string())?;
+            let name_bytes = entry.name.as_bytes();
+            let name_len = u16::try_from(name_bytes.len()).map_err(|err| err.to_string())?;
+            let comp_size = u32::try_from(comp.len()).map_err(|err| err.to_string())?;
+            let uncomp_size = u32::try_from(data.len()).map_err(|err| err.to_string())?;
+
+            out.extend_from_slice(&0x0403_4B50_u32.to_le_bytes());
+            out.extend_from_slice(&20_u16.to_le_bytes());
+            out.extend_from_slice(&entry.flags.to_le_bytes());
+            out.extend_from_slice(&entry.method.to_le_bytes());
+            out.extend_from_slice(&entry.dos_time.to_le_bytes());
+            out.extend_from_slice(&entry.dos_date.to_le_bytes());
+            out.extend_from_slice(&crc32.to_le_bytes());
+            out.extend_from_slice(&comp_size.to_le_bytes());
+            out.extend_from_slice(&uncomp_size.to_le_bytes());
+            out.extend_from_slice(&name_len.to_le_bytes());
+            out.extend_from_slice(&0_u16.to_le_bytes());
+            out.extend_from_slice(name_bytes);
+            out.extend_from_slice(&comp);
+
+            recs.push(CdRec {
+                name: name_bytes.to_vec(),
+                flags: entry.flags,
+                method: entry.method,
+                dos_time: entry.dos_time,
+                dos_date: entry.dos_date,
+                crc32,
+                comp_size,
+                uncomp_size,
+                external_attr: entry.external_attr,
+                local_off,
+            });
+        }
+        if !replaced {
+            return Err(format!(
+                "target part `{target_part}` not found in base PPTX"
+            ));
+        }
+
+        let cd_off = u32::try_from(out.len()).map_err(|err| err.to_string())?;
+        for r in &recs {
+            let name_len = u16::try_from(r.name.len()).map_err(|err| err.to_string())?;
+            out.extend_from_slice(&0x0201_4B50_u32.to_le_bytes());
+            out.extend_from_slice(&((3_u16 << 8) | 20_u16).to_le_bytes());
+            out.extend_from_slice(&20_u16.to_le_bytes());
+            out.extend_from_slice(&r.flags.to_le_bytes());
+            out.extend_from_slice(&r.method.to_le_bytes());
+            out.extend_from_slice(&r.dos_time.to_le_bytes());
+            out.extend_from_slice(&r.dos_date.to_le_bytes());
+            out.extend_from_slice(&r.crc32.to_le_bytes());
+            out.extend_from_slice(&r.comp_size.to_le_bytes());
+            out.extend_from_slice(&r.uncomp_size.to_le_bytes());
+            out.extend_from_slice(&name_len.to_le_bytes());
+            out.extend_from_slice(&0_u16.to_le_bytes());
+            out.extend_from_slice(&0_u16.to_le_bytes());
+            out.extend_from_slice(&0_u16.to_le_bytes());
+            out.extend_from_slice(&0_u16.to_le_bytes());
+            out.extend_from_slice(&r.external_attr.to_le_bytes());
+            out.extend_from_slice(&r.local_off.to_le_bytes());
+            out.extend_from_slice(&r.name);
+        }
+        let cd_size = u32::try_from(out.len()).map_err(|err| err.to_string())? - cd_off;
+        let total = u16::try_from(recs.len()).map_err(|err| err.to_string())?;
+        out.extend_from_slice(&0x0605_4B50_u32.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&total.to_le_bytes());
+        out.extend_from_slice(&total.to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_off.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        Ok(out)
+    }
+
+    #[test]
+    fn inc4_scenario_6_inspector_rejects_group_custgeom_path_pt_and_flip_mutations() {
+        let fonts = default_latin_fonts();
+        let images = ImageAssets::new();
+
+        // Emit a real chart with `<p:grpSp>`, `<a:custGeom>` (line path + diamond marker),
+        // and `<p:cxnSp>` connectors so we can mutate real emitted slide XML.
+        let spec = json!({
+            "defaultPageSize": { "width": 960.0, "height": 540.0 },
+            "themes": chart_themes(json!(["Instrument Sans"])),
+            "defaultTheme": "light",
+            "pages": [{
+                "type": "page",
+                "root": {
+                    "type": "box",
+                    "width": 500.0,
+                    "height": 300.0,
+                    "align": "stretch",
+                    "valign": "stretch",
+                    "child": {
+                        "type": "chart",
+                        "spec": {
+                            "type": "multiScenarioLines",
+                            "categories": ["Q1", "Q2", "Q3"],
+                            "series": [
+                                { "name": "Base", "values": [10.0, 25.0, 40.0], "marker": "diamond" }
+                            ],
+                            "legendLoc": "none"
+                        }
+                    }
+                }
+            }]
+        });
+
+        let doc = compile_ok(&spec, &fonts, &images);
+        let (base_bytes, parsed) = emit_and_parse(&doc, &PptxOptions::default());
+        let slide_xml =
+            String::from_utf8(parsed.entry("ppt/slides/slide1.xml").unwrap().data.clone()).unwrap();
+
+        // Sanity: base slide contains `<p:grpSp>`, `<a:custGeom>`, `<a:path `, `<p:cxnSp>`, `<a:chExt `.
+        assert!(slide_xml.contains("<p:grpSp>"));
+        assert!(slide_xml.contains("<a:custGeom>"));
+        assert!(slide_xml.contains("<a:path "));
+        assert!(slide_xml.contains("<p:cxnSp>"));
+
+        let grp = parsed.slide_groups(1).unwrap()[0];
+        // Verify connector flips parse cleanly on real emitted chart connectors.
+        for cxn in grp.descendants_named("p:cxnSp") {
+            let _ = cxn.sp_pr_xfrm_flips().unwrap();
+        }
+        let g = grp.grp_sp_xfrm().unwrap();
+        let ch_ext_orig = format!(r#"<a:chExt cx="{}" cy="{}"/>"#, g.ch_cx, g.ch_cy);
+        let ext_orig = format!(r#"<a:ext cx="{}" cy="{}"/>"#, g.cx, g.cy);
+        assert!(slide_xml.contains(&ch_ext_orig));
+
+        let first_path = grp.descendants_named("a:path")[0];
+        let pw: i64 = first_path.attr("w").unwrap().parse().unwrap();
+        let ph: i64 = first_path.attr("h").unwrap().parse().unwrap();
+        let path_wh_orig = format!(r#"<a:path w="{pw}" h="{ph}""#);
+        assert!(slide_xml.contains(&path_wh_orig));
+
+        let first_move_pt = first_path.child("a:moveTo").unwrap().child("a:pt").unwrap();
+        let mx = first_move_pt.attr("x").unwrap();
+        let my = first_move_pt.attr("y").unwrap();
+        let move_to_orig = format!(r#"<a:moveTo><a:pt x="{mx}" y="{my}"/></a:moveTo>"#);
+        assert!(slide_xml.contains(&move_to_orig));
+
+        // Locate `<p:cxnSp>`'s `<a:xfrm>` to test invalid `flipH`/`flipV`.
+        let cxn_pos = slide_xml.find("<p:cxnSp>").unwrap();
+        let cxn_xfrm_rel = slide_xml[cxn_pos..].find("<a:xfrm").unwrap();
+        let cxn_xfrm_idx = cxn_pos + cxn_xfrm_rel;
+        let mutate_cxn_xfrm = |attr: &str| -> String {
+            let mut s = slide_xml.clone();
+            s.insert_str(cxn_xfrm_idx + "<a:xfrm".len(), attr);
+            s
+        };
+
+        let mutations: Vec<(&str, String, &str)> = vec![
+            (
+                "chExt cx=0",
+                slide_xml.replacen(&ch_ext_orig, &format!(r#"<a:chExt cx="0" cy="{}"/>"#, g.ch_cy), 1),
+                "a:chExt cx=0",
+            ),
+            (
+                "chExt cy=0",
+                slide_xml.replacen(&ch_ext_orig, &format!(r#"<a:chExt cx="{}" cy="0"/>"#, g.ch_cx), 1),
+                "a:chExt cy=0",
+            ),
+            (
+                "grp ext cx=0",
+                slide_xml.replacen(
+                    &format!("{ext_orig}<a:chOff"),
+                    &format!(r#"<a:ext cx="0" cy="{}"/><a:chOff"#, g.cy),
+                    1,
+                ),
+                "a:ext cx=0",
+            ),
+            (
+                "custGeom XSD order (gdLst before avLst)",
+                slide_xml.replacen("<a:avLst/><a:gdLst/>", "<a:gdLst/><a:avLst/>", 1),
+                "XSD child order violation",
+            ),
+            (
+                "custGeom XSD order (pathLst before rect)",
+                slide_xml.replacen(
+                    r#"<a:rect l="l" t="t" r="r" b="b"/><a:pathLst>"#,
+                    r#"<a:pathLst></a:pathLst><a:rect l="l" t="t" r="r" b="b"/><a:pathLst>"#,
+                    1,
+                ),
+                "XSD child order violation",
+            ),
+            (
+                "path w=0",
+                slide_xml.replacen(&path_wh_orig, &format!(r#"<a:path w="0" h="{ph}""#), 1),
+                "a:path dimensions",
+            ),
+            (
+                "path h=0",
+                slide_xml.replacen(&path_wh_orig, &format!(r#"<a:path w="{pw}" h="0""#), 1),
+                "a:path dimensions",
+            ),
+            (
+                "moveTo wrong pt count (2)",
+                slide_xml.replacen(
+                    &move_to_orig,
+                    &format!(r#"<a:moveTo><a:pt x="{mx}" y="{my}"/><a:pt x="0" y="0"/></a:moveTo>"#),
+                    1,
+                ),
+                "expected 1 a:pt",
+            ),
+            (
+                "quadBezTo wrong pt count (1)",
+                slide_xml.replacen(
+                    &move_to_orig,
+                    &format!(r#"{move_to_orig}<a:quadBezTo><a:pt x="0" y="0"/></a:quadBezTo>"#),
+                    1,
+                ),
+                "expected 2 a:pt",
+            ),
+            (
+                "cubicBezTo wrong pt count (2)",
+                slide_xml.replacen(
+                    &move_to_orig,
+                    &format!(
+                        r#"{move_to_orig}<a:cubicBezTo><a:pt x="0" y="0"/><a:pt x="0" y="0"/></a:cubicBezTo>"#
+                    ),
+                    1,
+                ),
+                "expected 3 a:pt",
+            ),
+            (
+                "pt x negative (-1)",
+                slide_xml.replacen(
+                    &move_to_orig,
+                    &format!(r#"<a:moveTo><a:pt x="-1" y="{my}"/></a:moveTo>"#),
+                    1,
+                ),
+                "outside path bounds",
+            ),
+            (
+                "pt x exceeds w (w+1)",
+                slide_xml.replacen(
+                    &move_to_orig,
+                    &format!(r#"<a:moveTo><a:pt x="{}" y="{my}"/></a:moveTo>"#, pw + 1),
+                    1,
+                ),
+                "outside path bounds",
+            ),
+            (
+                "pt y exceeds h (h+1)",
+                slide_xml.replacen(
+                    &move_to_orig,
+                    &format!(r#"<a:moveTo><a:pt x="{mx}" y="{}"/></a:moveTo>"#, ph + 1),
+                    1,
+                ),
+                "outside path bounds",
+            ),
+            (
+                "invalid flipH value",
+                mutate_cxn_xfrm(r#" flipH="yes""#),
+                "invalid boolean `flipH",
+            ),
+            (
+                "invalid flipV value",
+                mutate_cxn_xfrm(r#" flipV="2""#),
+                "invalid boolean `flipV",
+            ),
+            (
+                "close command with unexpected child pt",
+                slide_xml.replacen("<a:close/>", r#"<a:close><a:pt x="0" y="0"/></a:close>"#, 1),
+                "expected 0 a:pt",
+            ),
+            (
+                "grpSp missing nvGrpSpPr first",
+                slide_xml.replacen("<p:grpSp><p:nvGrpSpPr>", "<p:grpSp><p:grpSpPr/><p:nvGrpSpPr>", 1),
+                "p:grpSp must begin with p:nvGrpSpPr",
+            ),
+        ];
+
+        for (label, mutated_xml, expected_substr) in mutations {
+            assert_ne!(
+                mutated_xml, slide_xml,
+                "mutation `{label}` failed to modify slide1.xml"
+            );
+            let mutated_pptx = rebuild_pptx_with_replaced_part(
+                &base_bytes,
+                "ppt/slides/slide1.xml",
+                mutated_xml.as_bytes(),
+            )
+            .unwrap();
+            let err = ParsedPptx::parse_and_validate(&mutated_pptx)
+                .expect_err(&format!("mutation `{label}` should have failed validation"));
+            assert!(
+                err.contains(expected_substr),
+                "mutation `{label}` error `{err}` missing expected `{expected_substr}`"
+            );
         }
     }
 }

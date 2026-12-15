@@ -142,7 +142,7 @@ pub(crate) struct SeriesObstacles {
 }
 
 /// Liang–Barsky parametric segment-AABB intersection returning `Some((t0, t1))` in `[0, 1]`.
-fn liang_barsky_clip(seg: Segment2D, rect: Aabb) -> Option<(f64, f64)> {
+pub(crate) fn liang_barsky_clip(seg: Segment2D, rect: Aabb) -> Option<(f64, f64)> {
     let dx = seg.x2 - seg.x1;
     let dy = seg.y2 - seg.y1;
     let mut t0 = 0.0_f64;

@@ -11,7 +11,7 @@ use crate::compiler::ingest::ValidatedLinkTarget;
 use crate::error::F10Error;
 use crate::fonts::FontSet;
 use crate::geometry::Pt;
-use crate::spec::TextAlign;
+use crate::spec::{Rgba, TextAlign};
 use crate::text::{
     PhysicalTextAlign, SUPERSCRIPT_BASELINE_SHIFT_RATIO, ShapedParagraph, resolve_physical_align,
 };
@@ -53,6 +53,87 @@ pub(super) struct PrefixRun<'a> {
     pub text: &'a str,
     pub style: BoundRunStyle,
     pub marker_paragraph: &'a ShapedParagraph,
+}
+
+/// Single-style character properties for a `ChartText` run emitted inside a chart `<p:grpSp>`.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ChartTextRunStyle<'a> {
+    pub size: Pt,
+    pub weight: u16,
+    pub italic: bool,
+    pub color: Rgba,
+    pub fonts: ResolvedRunFonts<'a>,
+}
+
+/// Writes `<p:txBody>` for a single-style `ChartText` shape (`wrap="none"`, zero insets,
+/// `anchor="ctr"`, `<a:noAutofit/>`, omitted `<a:lnSpc>`, `spcBef=0`, `spcAft=0`,
+/// `<a:br/>` for synthetic `\n`, and explicit `<a:endParaRPr>`).
+pub(super) fn write_chart_text_body(
+    w: &mut XmlWriter,
+    content: &str,
+    algn: &'static str,
+    is_rtl: bool,
+    style: ChartTextRunStyle<'_>,
+    inherited_opacity: f64,
+) -> Result<(), F10Error> {
+    let ppr_attrs: &[(&str, &str)] = if is_rtl {
+        &[("algn", algn), ("rtl", "1")]
+    } else {
+        &[("algn", algn)]
+    };
+    let rpr = RprSpec {
+        size: style.size,
+        weight: style.weight,
+        italic: style.italic,
+        underline: false,
+        superscript: false,
+        letter_spacing: Pt::ZERO,
+        color: style.color,
+        fonts: style.fonts,
+    };
+
+    w.elem("p:txBody", &[], |w| {
+        w.elem(
+            "a:bodyPr",
+            &[
+                ("wrap", "none"),
+                ("lIns", "0"),
+                ("tIns", "0"),
+                ("rIns", "0"),
+                ("bIns", "0"),
+                ("anchor", "ctr"),
+            ],
+            |w| w.empty("a:noAutofit", &[]),
+        )?;
+        w.empty("a:lstStyle", &[])?;
+        w.elem("a:p", &[], |w| {
+            w.elem("a:pPr", ppr_attrs, |w| {
+                w.elem("a:spcBef", &[], |w| w.empty("a:spcPts", &[("val", "0")]))?;
+                w.elem("a:spcAft", &[], |w| w.empty("a:spcPts", &[("val", "0")]))
+            })?;
+            let mut parts = content.split('\n');
+            if let Some(first) = parts.next()
+                && !first.is_empty()
+            {
+                w.elem("a:r", &[], |w| {
+                    write_rpr_spec(w, "a:rPr", rpr, None, inherited_opacity)?;
+                    w.text_elem("a:t", &[], first)
+                })?;
+            }
+            for part in parts {
+                w.elem("a:br", &[], |w| {
+                    write_rpr_spec(w, "a:rPr", rpr, None, inherited_opacity)
+                })?;
+                if !part.is_empty() {
+                    w.elem("a:r", &[], |w| {
+                        write_rpr_spec(w, "a:rPr", rpr, None, inherited_opacity)?;
+                        w.text_elem("a:t", &[], part)
+                    })?;
+                }
+            }
+            write_rpr_spec(w, "a:endParaRPr", rpr, None, inherited_opacity)
+        })
+    })
 }
 
 /// Maps logical `TextAlign` + RTL direction to OOXML `<a:pPr algn="l|ctr|r">`.
@@ -328,11 +409,48 @@ fn write_end_para_rpr(
     )
 }
 
+#[derive(Clone, Copy)]
+struct RprSpec<'a> {
+    size: Pt,
+    weight: u16,
+    italic: bool,
+    underline: bool,
+    superscript: bool,
+    letter_spacing: Pt,
+    color: Rgba,
+    fonts: ResolvedRunFonts<'a>,
+}
+
 fn write_rpr(
     w: &mut XmlWriter,
     tag: &'static str,
     style: BoundRunStyle,
     fonts: ResolvedRunFonts<'_>,
+    link: Option<&RegisteredLink>,
+    inherited_opacity: f64,
+) -> Result<(), F10Error> {
+    write_rpr_spec(
+        w,
+        tag,
+        RprSpec {
+            size: style.size,
+            weight: style.weight,
+            italic: style.italic,
+            underline: style.underline,
+            superscript: style.superscript,
+            letter_spacing: style.letter_spacing,
+            color: style.color,
+            fonts,
+        },
+        link,
+        inherited_opacity,
+    )
+}
+
+fn write_rpr_spec(
+    w: &mut XmlWriter,
+    tag: &'static str,
+    style: RprSpec<'_>,
     link: Option<&RegisteredLink>,
     inherited_opacity: f64,
 ) -> Result<(), F10Error> {
@@ -369,9 +487,9 @@ fn write_rpr(
     // solidFill -> latin -> ea -> cs -> hlinkClick.
     w.elem(tag, &attrs, |w| {
         write_solid_fill(w, style.color, inherited_opacity)?;
-        w.empty("a:latin", &[("typeface", fonts.latin)])?;
-        w.empty("a:ea", &[("typeface", fonts.ea)])?;
-        w.empty("a:cs", &[("typeface", fonts.cs)])?;
+        w.empty("a:latin", &[("typeface", style.fonts.latin)])?;
+        w.empty("a:ea", &[("typeface", style.fonts.ea)])?;
+        w.empty("a:cs", &[("typeface", style.fonts.cs)])?;
         if let Some(reg_link) = link {
             write_hlink_click(w, reg_link)?;
         }
@@ -402,8 +520,14 @@ fn write_hlink_click(w: &mut XmlWriter, link: &RegisteredLink) -> Result<(), F10
 
 #[cfg(test)]
 mod tests {
-    use crate::compiler::emit::pptx::text::physical_algn_attr;
-    use crate::spec::TextAlign;
+    use crate::compiler::emit::pptx::style::ResolvedRunFonts;
+    use crate::compiler::emit::pptx::text::{
+        ChartTextRunStyle, physical_algn_attr, write_chart_text_body,
+    };
+    use crate::compiler::emit::pptx::xml::XmlWriter;
+    use crate::error::ErrorCode;
+    use crate::geometry::Pt;
+    use crate::spec::{Rgba, TextAlign};
 
     #[test]
     fn physical_algn_attr_resolves_ltr_and_rtl() {
@@ -413,5 +537,62 @@ mod tests {
         assert_eq!(physical_algn_attr(TextAlign::Start, true), "r");
         assert_eq!(physical_algn_attr(TextAlign::Center, true), "ctr");
         assert_eq!(physical_algn_attr(TextAlign::End, true), "l");
+    }
+
+    #[test]
+    fn write_chart_text_body_emits_style_breaks_rtl_opacity_and_rejects_bad_xml_char() {
+        let render = |content: &str,
+                      algn: &'static str,
+                      is_rtl: bool,
+                      weight: u16,
+                      italic: bool,
+                      opacity: f64| {
+            let mut w = XmlWriter::new();
+            let style = ChartTextRunStyle {
+                size: Pt::new("sz", 9.5).unwrap(),
+                weight,
+                italic,
+                color: Rgba {
+                    r: 0x11,
+                    g: 0x22,
+                    b: 0x33,
+                    a: 255,
+                },
+                fonts: ResolvedRunFonts {
+                    latin: "Calibri",
+                    ea: "Microsoft YaHei",
+                    cs: "Tahoma",
+                },
+            };
+            let res = write_chart_text_body(&mut w, content, algn, is_rtl, style, opacity);
+            res.map(|()| String::from_utf8(w.finish().unwrap()).unwrap())
+        };
+
+        // Bold threshold (600 -> b="1"), italic, RTL, opacity 0.5, synthetic newline -> `<a:br>`, no `<a:lnSpc>`.
+        let xml = render("Line 1\nLine 2", "ctr", true, 600, true, 0.5).unwrap();
+        assert!(xml.contains(
+            r#"<a:bodyPr wrap="none" lIns="0" tIns="0" rIns="0" bIns="0" anchor="ctr"><a:noAutofit/></a:bodyPr>"#
+        ));
+        assert!(xml.contains("<a:lstStyle/>"));
+        assert!(xml.contains(r#"<a:pPr algn="ctr" rtl="1"><a:spcBef><a:spcPts val="0"/></a:spcBef><a:spcAft><a:spcPts val="0"/></a:spcAft></a:pPr>"#));
+        assert!(!xml.contains("a:lnSpc"));
+        assert!(xml.contains(r#"<a:rPr lang="en-US" sz="950" b="1" i="1">"#));
+        assert!(xml.contains(r#"<a:srgbClr val="112233"><a:alpha val="50000"/></a:srgbClr>"#));
+        assert!(xml.contains(r#"<a:latin typeface="Calibri"/><a:ea typeface="Microsoft YaHei"/><a:cs typeface="Tahoma"/>"#));
+        assert!(xml.contains("<a:t>Line 1</a:t>"));
+        assert!(xml.contains("<a:br><a:rPr "));
+        assert!(xml.contains("<a:t>Line 2</a:t>"));
+        assert!(xml.contains(r#"<a:endParaRPr lang="en-US" sz="950" b="1" i="1">"#));
+
+        // Weight 599 -> b="0", LTR omits `rtl="1"`.
+        let xml_reg = render("Regular", "r", false, 599, false, 1.0).unwrap();
+        assert!(xml_reg.contains(r#"<a:pPr algn="r">"#));
+        assert!(!xml_reg.contains(r#"rtl="1""#));
+        assert!(xml_reg.contains(r#"<a:rPr lang="en-US" sz="950" b="0" i="0">"#));
+        assert!(!xml_reg.contains("a:alpha"));
+
+        // Illegal XML 1.0 char fails fast with `PptxEmitFailed`.
+        let err = render("Bad\u{000B}Text", "l", false, 400, false, 1.0).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::PptxEmitFailed);
     }
 }

@@ -348,16 +348,15 @@ pub(super) fn resolve_fallback_fonts<'a>(
 }
 
 /// Resolves `<a:latin>`, `<a:ea>`, and `<a:cs>` for one run from `ShapedParagraph` glyph runs
-/// via `FontSet::face_family` classified by Unicode script, falling back to `stack_id[0]` and
+/// via `FontSet::face_family` classified by Unicode script, falling back to `fallback_family` and
 /// applying `ValidatedFontMap`.
-pub(super) fn resolve_run_fonts<'a>(
-    doc: &'a BoundDocument,
+pub(super) fn resolve_paragraph_run_fonts<'a>(
     fonts: &'a FontSet,
     font_map: &'a ValidatedFontMap,
     paragraph: &ShapedParagraph,
     run_index: u32,
-    stack_id: FontStackId,
-) -> Result<ResolvedRunFonts<'a>, F10Error> {
+    fallback_family: &'a str,
+) -> ResolvedRunFonts<'a> {
     let mut latin: Option<&'a str> = None;
     let mut weak_latin: Option<&'a str> = None;
     let mut ea: Option<&'a str> = None;
@@ -404,12 +403,28 @@ pub(super) fn resolve_run_fonts<'a>(
         }
     }
 
+    ResolvedRunFonts {
+        latin: font_map.resolve(latin.or(weak_latin).unwrap_or(fallback_family)),
+        ea: font_map.resolve(ea.unwrap_or(fallback_family)),
+        cs: font_map.resolve(cs.unwrap_or(fallback_family)),
+    }
+}
+
+/// Resolves `<a:latin>`, `<a:ea>`, and `<a:cs>` for one run from `ShapedParagraph` glyph runs
+/// via `FontSet::face_family` classified by Unicode script, falling back to `stack_id[0]` and
+/// applying `ValidatedFontMap`.
+pub(super) fn resolve_run_fonts<'a>(
+    doc: &'a BoundDocument,
+    fonts: &'a FontSet,
+    font_map: &'a ValidatedFontMap,
+    paragraph: &ShapedParagraph,
+    run_index: u32,
+    stack_id: FontStackId,
+) -> Result<ResolvedRunFonts<'a>, F10Error> {
     let fallback = stack_first_family(doc, stack_id)?;
-    Ok(ResolvedRunFonts {
-        latin: font_map.resolve(latin.or(weak_latin).unwrap_or(fallback)),
-        ea: font_map.resolve(ea.unwrap_or(fallback)),
-        cs: font_map.resolve(cs.unwrap_or(fallback)),
-    })
+    Ok(resolve_paragraph_run_fonts(
+        fonts, font_map, paragraph, run_index, fallback,
+    ))
 }
 
 fn stack_first_family(doc: &BoundDocument, stack_id: FontStackId) -> Result<&str, F10Error> {
@@ -857,5 +872,90 @@ mod tests {
         .unwrap();
         let no_fill_xml = String::from_utf8(w.finish().unwrap()).unwrap();
         assert!(no_fill_xml.contains("<a:lnL><a:noFill/></a:lnL><a:ln><a:noFill/></a:ln>"));
+    }
+
+    #[test]
+    fn resolve_paragraph_run_fonts_maps_latin_ea_cs_and_fallback() {
+        use f10_fonts::DEFAULT_LATIN_FONTS;
+        use indexmap::IndexMap;
+
+        use crate::compiler::emit::PptxOptions;
+        use crate::compiler::emit::pptx::context::ValidatedFontMap;
+        use crate::compiler::emit::pptx::style::{ResolvedRunFonts, resolve_paragraph_run_fonts};
+        use crate::fonts::FontSet;
+        use crate::test_support::font_fixtures::{
+            build_format4_cmap, build_sfnt, build_synthetic_cjk_font, build_utf16_name_table,
+            read_sfnt_tables, strip_variation_tables,
+        };
+        use crate::text::{ShapedParagraph, TextMeasureStyle, TextShaper};
+
+        let mut fonts = FontSet::new();
+        for bundled in DEFAULT_LATIN_FONTS {
+            fonts.register(bundled.bytes).unwrap();
+        }
+        fonts.register(build_synthetic_cjk_font()).unwrap();
+
+        let (version, mut tables) = read_sfnt_tables(DEFAULT_LATIN_FONTS[2].bytes);
+        strip_variation_tables(&mut tables);
+        tables.retain(|(tag, _)| tag != b"name" && tag != b"cmap");
+        tables.push((
+            *b"name",
+            build_utf16_name_table("Test Arabic", "Regular", "TestArabic-Regular"),
+        ));
+        tables.push((
+            *b"cmap",
+            build_format4_cmap(&[(0x0020, 3), (0x0627, 4), (0x0628, 5), (0x062A, 6)]),
+        ));
+        fonts.register(build_sfnt(version, tables)).unwrap();
+
+        let shaper = TextShaper::new(&fonts);
+        let mut map = IndexMap::new();
+        map.insert("Instrument Sans".to_owned(), "Calibri".to_owned());
+        map.insert("Test CJK".to_owned(), "Microsoft YaHei".to_owned());
+        map.insert("Test Arabic".to_owned(), "Tahoma".to_owned());
+        let font_map = ValidatedFontMap::parse(&PptxOptions { font_map: map }).unwrap();
+
+        // Mixed Latin + CJK + Arabic resolves all 3 script slots independently through `font_map`.
+        let stack = ["Instrument Sans", "Test CJK", "Test Arabic"];
+        let style = TextMeasureStyle {
+            families: &stack,
+            size: Pt::new("sz", 10.0).unwrap(),
+            weight: 400,
+            italic: false,
+            letter_spacing: Pt::ZERO,
+            tnum: false,
+        };
+        let (_, shaped) =
+            shaper.measure_and_shape_text("Q1 \u{4E2D}\u{6587} \u{0627}\u{0628}", &style);
+        let resolved =
+            resolve_paragraph_run_fonts(&fonts, &font_map, &shaped, 0, "Instrument Sans");
+        assert_eq!(
+            resolved,
+            ResolvedRunFonts {
+                latin: "Calibri",
+                ea: "Microsoft YaHei",
+                cs: "Tahoma",
+            }
+        );
+
+        // Empty paragraph falls back all 3 slots to mapped fallback family.
+        let empty = ShapedParagraph::empty();
+        assert_eq!(
+            resolve_paragraph_run_fonts(&fonts, &font_map, &empty, 0, "Instrument Sans"),
+            ResolvedRunFonts {
+                latin: "Calibri",
+                ea: "Calibri",
+                cs: "Calibri",
+            }
+        );
+        // Unmapped fallback preserves literal fallback family name.
+        assert_eq!(
+            resolve_paragraph_run_fonts(&fonts, &font_map, &empty, 0, "FallbackFont"),
+            ResolvedRunFonts {
+                latin: "FallbackFont",
+                ea: "FallbackFont",
+                cs: "FallbackFont",
+            }
+        );
     }
 }
