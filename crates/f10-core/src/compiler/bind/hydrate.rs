@@ -431,9 +431,9 @@ pub(super) fn bind_document(
         metadata: doc.metadata.clone(),
         #[cfg(test)]
         default_page_size: doc.default_page_size,
-        #[cfg(test)]
+        #[cfg(any(feature = "pptx", test))]
         themes,
-        #[cfg(test)]
+        #[cfg(any(feature = "pptx", test))]
         default_theme: doc.default_theme.clone(),
         pages,
         page_index_by_id: doc.page_index_by_id.clone(),

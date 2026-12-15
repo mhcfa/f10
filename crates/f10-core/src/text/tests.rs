@@ -2806,3 +2806,99 @@ fn bundled_variable_fonts_shape_continuous_weights_italics_and_match_parley_cap_
         }
     }
 }
+
+#[test]
+fn physical_align_half_leading_and_shaped_paragraph_metadata() {
+    use crate::text::{PhysicalTextAlign, ShapedParagraph, half_leading, resolve_physical_align};
+
+    assert_eq!(
+        resolve_physical_align(TextAlign::Start, false),
+        PhysicalTextAlign::Left
+    );
+    assert_eq!(
+        resolve_physical_align(TextAlign::Center, false),
+        PhysicalTextAlign::Center
+    );
+    assert_eq!(
+        resolve_physical_align(TextAlign::End, false),
+        PhysicalTextAlign::Right
+    );
+    assert_eq!(
+        resolve_physical_align(TextAlign::Start, true),
+        PhysicalTextAlign::Right
+    );
+    assert_eq!(
+        resolve_physical_align(TextAlign::Center, true),
+        PhysicalTextAlign::Center
+    );
+    assert_eq!(
+        resolve_physical_align(TextAlign::End, true),
+        PhysicalTextAlign::Left
+    );
+
+    assert_eq!(half_leading(16.0, 8.0, 2.0), 3.0);
+    assert_eq!(half_leading(8.0, 8.0, 2.0), -1.0);
+
+    let empty = ShapedParagraph::empty();
+    assert!(empty.text.is_empty());
+    assert!(!empty.is_rtl);
+    assert_eq!(empty.top_half_leading, Pt::ZERO);
+
+    let mut fonts = FontSet::new();
+    fonts.register(DEFAULT_LATIN_FONTS[0].bytes).unwrap();
+    fonts.register(build_synthetic_arabic_font()).unwrap();
+    let shaper = TextShaper::new(&fonts);
+
+    // Generous leading produces positive `top_half_leading`; tight leading clamps to 0.
+    let latin_families = ["Instrument Sans"];
+    let latin_style = sans_run_style(&latin_families, 10.0);
+    let latin_runs = [ShapingRun {
+        text: "Hello",
+        style: latin_style,
+        run_index: 0,
+        link_index: None,
+    }];
+    let generous = shaper.shape_paragraph(
+        &ParagraphSpec {
+            base_style: latin_style,
+            leading: pt(24.0),
+            align: TextAlign::Start,
+            runs: &latin_runs,
+        },
+        TextWidthConstraint::Unbounded,
+    );
+    assert!(!generous.is_rtl);
+    assert!(generous.top_half_leading.get() > 4.0);
+
+    let tight = shaper.shape_paragraph(
+        &ParagraphSpec {
+            base_style: latin_style,
+            leading: pt(8.0),
+            align: TextAlign::Start,
+            runs: &latin_runs,
+        },
+        TextWidthConstraint::Unbounded,
+    );
+    assert!(!tight.is_rtl);
+    assert_eq!(tight.top_half_leading, Pt::ZERO);
+
+    // RTL Arabic sets `is_rtl == true`.
+    let arabic_families = ["Test Arabic"];
+    let arabic_style = sans_run_style(&arabic_families, 10.0);
+    let arabic_runs = [ShapingRun {
+        text: "\u{0627}\u{0628}\u{062A}",
+        style: arabic_style,
+        run_index: 0,
+        link_index: None,
+    }];
+    let rtl = shaper.shape_paragraph(
+        &ParagraphSpec {
+            base_style: arabic_style,
+            leading: pt(14.0),
+            align: TextAlign::Start,
+            runs: &arabic_runs,
+        },
+        TextWidthConstraint::Unbounded,
+    );
+    assert!(rtl.is_rtl);
+}

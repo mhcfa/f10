@@ -136,6 +136,8 @@ pub(crate) const fn error_code_str(code: ErrorCode) -> &'static str {
         ErrorCode::NodeCapacityExceeded => "NODE_CAPACITY_EXCEEDED",
         ErrorCode::EmitBlocked => "EMIT_BLOCKED",
         ErrorCode::PdfEmitFailed => "PDF_EMIT_FAILED",
+        ErrorCode::PptxEmitFailed => "PPTX_EMIT_FAILED",
+        ErrorCode::InvalidPptxOptions => "INVALID_PPTX_OPTIONS",
         ErrorCode::InvalidPageSelector => "INVALID_PAGE_SELECTOR",
         ErrorCode::MissingChartTheme => "MISSING_CHART_THEME",
         ErrorCode::InvalidChart => "INVALID_CHART",
@@ -146,7 +148,7 @@ pub(crate) const fn error_code_str(code: ErrorCode) -> &'static str {
 mod tests {
     use std::num::NonZeroUsize;
 
-    use f10_core::{ErrorCode, F10Error, MarkdownView};
+    use f10_core::{EmitTarget, ErrorCode, F10Error, MarkdownView};
 
     use crate::error::{WasmErrorPayload, error_code_str};
 
@@ -183,12 +185,14 @@ mod tests {
             ErrorCode::NodeCapacityExceeded,
             ErrorCode::EmitBlocked,
             ErrorCode::PdfEmitFailed,
+            ErrorCode::PptxEmitFailed,
+            ErrorCode::InvalidPptxOptions,
             ErrorCode::InvalidPageSelector,
             ErrorCode::MissingChartTheme,
             ErrorCode::InvalidChart,
         ];
 
-        assert_eq!(all_codes.len(), 33);
+        assert_eq!(all_codes.len(), 35);
 
         for code in all_codes {
             let expected = match serde_json::to_value(code) {
@@ -213,7 +217,10 @@ mod tests {
         let Some(one) = NonZeroUsize::new(1) else {
             panic!("1 is non-zero");
         };
-        let non_ast_err = F10Error::EmitBlocked { error_count: one };
+        let non_ast_err = F10Error::EmitBlocked {
+            target: EmitTarget::Pdf,
+            error_count: one,
+        };
         let payload = WasmErrorPayload::from(non_ast_err);
         assert_eq!(payload.code, ErrorCode::EmitBlocked);
         assert_eq!(payload.ast_path, None);

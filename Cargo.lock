@@ -136,6 +136,7 @@ dependencies = [
 name = "f10-core"
 version = "0.2.0"
 dependencies = [
+ "crc32fast",
  "f10-fonts",
  "flate2",
  "image-webp",

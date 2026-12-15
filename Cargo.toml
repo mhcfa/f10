@@ -11,8 +11,10 @@ license = "Apache-2.0"
 repository = "https://github.com/mhcfa/f10"
 
 [workspace.dependencies]
+crc32fast = "1"
 f10-core = { path = "crates/f10-core", default-features = false }
 f10-fonts = { path = "crates/f10-fonts" }
+flate2 = "1"
 image-webp = "0.2"
 indexmap = { version = "2", features = ["serde"] }
 js-sys = "0.3"

@@ -96,9 +96,9 @@ pub(crate) struct BoundDocument {
     pub metadata: ValidatedMetadata,
     #[cfg(test)]
     pub default_page_size: Size,
-    #[cfg(test)]
+    #[cfg(any(feature = "pptx", test))]
     pub themes: IndexMap<ThemeId, BoundTheme>,
-    #[cfg(test)]
+    #[cfg(any(feature = "pptx", test))]
     pub default_theme: ThemeId,
     pub pages: Vec<BoundPage>,
     pub page_index_by_id: IndexMap<PageId, usize>,
@@ -112,7 +112,7 @@ impl BoundDocument {
         &self.font_stacks
     }
 
-    #[cfg(test)]
+    #[cfg(any(feature = "pptx", test))]
     pub(crate) fn font_stack(&self, id: FontStackId) -> Option<&BoundFontStack> {
         self.font_stacks.get(id.as_usize())
     }

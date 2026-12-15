@@ -796,8 +796,8 @@ mod tests {
         ChartClipState, ChartCompactMode, ChartPrimitive, ChartScene, ChartStroke, ChartText,
         ChartTextAnchor, ChartTextBaseline, ChartViewport, PathCommand,
     };
-    use crate::compiler::emit::chart::{ChartDrawContext, paint_chart_scene};
     use crate::compiler::emit::pdf::VariableFontCache;
+    use crate::compiler::emit::pdf::chart::{ChartDrawContext, paint_chart_scene};
     use crate::error::ErrorCode;
     use crate::fonts::FontSet;
     use crate::geometry::{Point, Pt, Rect};

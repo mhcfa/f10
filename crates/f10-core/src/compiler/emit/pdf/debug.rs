@@ -20,10 +20,11 @@ use crate::compiler::bind::ImageAssetId;
 use crate::compiler::bind::{
     BoundDocument, BoundIndexedNode, BoundNode, BoundPage, BoundStrokeSide,
 };
+use crate::compiler::emit::common::SharedTextShaper;
 use crate::compiler::emit::pdf::{
-    GlyphRunDrawArgs, PageBodyEmitArgs, PreparedPdfDocument, SharedTextShaper, VariableFontCache,
-    draw_line_segment, draw_shaped_glyph_run, make_stroke, paint_page_body, prepare_pdf_document,
-    rounded_rect_path, solid_fill,
+    GlyphRunDrawArgs, PageBodyEmitArgs, PreparedPdfDocument, VariableFontCache, draw_line_segment,
+    draw_shaped_glyph_run, make_stroke, paint_page_body, prepare_pdf_document, rounded_rect_path,
+    solid_fill,
 };
 use crate::compiler::ingest::{ValidatedGridItems, ValidatedSlotSize};
 use crate::compiler::inspect::{
@@ -46,12 +47,12 @@ use crate::text::{
     ParagraphSpec, ShapedParagraph, ShapingRun, ShapingRunStyle, TextShaper, TextWidthConstraint,
 };
 
-pub(super) const PASTEBOARD_LEFT: f32 = 24.0;
-pub(super) const PASTEBOARD_RIGHT: f32 = 24.0;
-pub(super) const HEADER_HEIGHT: f32 = 22.0;
-pub(super) const HEADER_GAP: f32 = 14.0;
-pub(super) const PASTEBOARD_TOP: f32 = HEADER_HEIGHT + HEADER_GAP;
-pub(super) const PASTEBOARD_BOTTOM: f32 = 24.0;
+pub(in crate::compiler::emit) const PASTEBOARD_LEFT: f32 = 24.0;
+const PASTEBOARD_RIGHT: f32 = 24.0;
+const HEADER_HEIGHT: f32 = 22.0;
+const HEADER_GAP: f32 = 14.0;
+const PASTEBOARD_TOP: f32 = HEADER_HEIGHT + HEADER_GAP;
+pub(in crate::compiler::emit) const PASTEBOARD_BOTTOM: f32 = 24.0;
 
 const MIN_SLACK_DRAWN_DIM_PT: f32 = 0.5;
 const SIGNIFICANT_SLACK_PILL_PT: f64 = 12.0;
@@ -390,7 +391,7 @@ struct FontRankKey {
 ///
 /// Ranking order: `(is_monospace desc, has_normal_slant desc, min_weight_diff_from_400 asc, registration_order asc)`.
 /// Returns `None` when no registered family in `fonts` covers printable ASCII (`0x20..=0x7E`).
-pub(super) fn select_debug_font_stack<'a>(
+pub(in crate::compiler::emit) fn select_debug_font_stack<'a>(
     fonts: &'a FontSet,
     shaper: &TextShaper<'a>,
 ) -> Option<Vec<&'a str>> {
@@ -543,7 +544,7 @@ fn shape_single_line(
     shaper.shape_paragraph(&spec, TextWidthConstraint::Unbounded)
 }
 
-pub(super) fn emit_debug_pdf(
+pub(in crate::compiler::emit) fn emit_debug_pdf(
     doc: &BoundDocument,
     layout: &LaidOutDocument,
     diagnostics: &[Diagnostic],

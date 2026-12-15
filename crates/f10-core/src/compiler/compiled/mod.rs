@@ -12,11 +12,11 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 use crate::compiler::bind::BoundDocument;
-use crate::compiler::emit;
+use crate::compiler::emit::{self, PptxOptions};
 use crate::compiler::inspect::{DebugPdfOptions, PageSelector, WrapperDisplay};
 use crate::compiler::layout::LaidOutDocument;
 use crate::diagnostic::{Diagnostic, DiagnosticCode, Severity, sort_diagnostics};
-use crate::error::F10Error;
+use crate::error::{EmitTarget, F10Error};
 use crate::fonts::FontSet;
 use crate::geometry::Size;
 
@@ -28,6 +28,8 @@ const _: fn() = || {
     assert_send_sync::<PageSelector>();
     assert_send_sync::<MarkdownOptions>();
     assert_send_sync::<DebugPdfOptions>();
+    assert_send_sync::<EmitTarget>();
+    assert_send_sync::<PptxOptions>();
     assert_send_sync::<PageSummary>();
     assert_send_sync::<DocumentSummary>();
 };
@@ -214,17 +216,43 @@ impl CompiledDocument {
         }
     }
 
-    /// Emits deterministic in-memory PDF bytes, refusing documents with hard layout errors.
-    pub fn emit_pdf(&self) -> Result<Vec<u8>, F10Error> {
+    fn ensure_emittable(&self, target: EmitTarget) -> Result<(), F10Error> {
         let error_count = self
             .diagnostics
             .iter()
             .filter(|diag| diag.is_error())
             .count();
         if let Some(error_count) = NonZeroUsize::new(error_count) {
-            return Err(F10Error::EmitBlocked { error_count });
+            return Err(F10Error::EmitBlocked {
+                target,
+                error_count,
+            });
         }
+        Ok(())
+    }
+
+    /// Emits deterministic in-memory PDF bytes, refusing documents with hard layout errors.
+    pub fn emit_pdf(&self) -> Result<Vec<u8>, F10Error> {
+        self.ensure_emittable(EmitTarget::Pdf)?;
         emit::emit_pdf(&self.doc, &self.layout, &self.fonts)
+    }
+
+    /// Emits deterministic in-memory PPTX bytes, refusing invalid options, hard layout errors,
+    /// mixed page sizes, or out-of-range slide dimensions.
+    pub fn emit_pptx(&self, options: &PptxOptions) -> Result<Vec<u8>, F10Error> {
+        #[cfg(not(feature = "pptx"))]
+        {
+            let _ = options;
+            Err(F10Error::PptxEmitFailed {
+                reason: "PPTX support is disabled (enable the `pptx` Cargo feature)".to_owned(),
+            })
+        }
+        #[cfg(feature = "pptx")]
+        {
+            let font_map = emit::validate_pptx_options(options)?;
+            self.ensure_emittable(EmitTarget::Pptx)?;
+            emit::emit_pptx(&self.doc, &self.layout, &self.fonts, &font_map)
+        }
     }
 
     /// Emits a deterministic debug X-Ray PDF with pasteboard framing, status header,

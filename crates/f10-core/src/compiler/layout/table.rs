@@ -797,13 +797,7 @@ fn shape_table_rows(
 
             let avail_text_w = pt_non_neg_f64(span_w_f64 - intrinsic.chrome_f64);
             let paragraph = if cell.runs.is_empty() {
-                ShapedParagraph {
-                    text: String::new(),
-                    width: Pt::ZERO,
-                    height: Pt::ZERO,
-                    lines: Vec::new(),
-                    missing_glyphs: Vec::new(),
-                }
+                ShapedParagraph::empty()
             } else {
                 let shaping_runs = to_shaping_runs(&cell.runs, font_stacks);
                 let spec = ParagraphSpec {

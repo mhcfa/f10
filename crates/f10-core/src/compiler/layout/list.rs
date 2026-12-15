@@ -14,6 +14,7 @@ use crate::geometry::{Point, Pt, Rect, Size};
 use crate::spec::TextAlign;
 use crate::text::{
     FontMeasurer, MissingGlyph, ParagraphSpec, ShapingRun, TextMeasureStyle, TextWidthConstraint,
+    half_leading,
 };
 
 struct ListLayoutState {
@@ -64,7 +65,7 @@ impl PageSolver<'_> {
         let leading = list.leading.get();
         let root_baseline = Pt::new(
             "root_baseline",
-            ascent + (leading - (ascent + descent)) / 2.0,
+            ascent + half_leading(leading, ascent, descent),
         )
         .unwrap_or(Pt::ZERO);
 

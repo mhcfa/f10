@@ -10,6 +10,7 @@ pub(crate) mod inspect;
 pub(crate) mod layout;
 
 pub use compiled::{CompiledDocument, DocumentSummary, MarkdownOptions, MarkdownView, PageSummary};
+pub use emit::PptxOptions;
 pub use inspect::{DebugPdfOptions, PageSelector, WrapperDisplay};
 
 use crate::error::F10Error;

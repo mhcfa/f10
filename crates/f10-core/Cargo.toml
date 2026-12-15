@@ -9,10 +9,13 @@ repository.workspace = true
 publish = false
 
 [features]
-default = ["svg"]
+default = ["svg", "pptx"]
 svg = ["dep:krilla-svg", "dep:usvg"]
+pptx = ["dep:crc32fast", "dep:flate2"]
 
 [dependencies]
+crc32fast = { workspace = true, optional = true }
+flate2 = { workspace = true, optional = true }
 image-webp.workspace = true
 indexmap.workspace = true
 krilla.workspace = true
@@ -28,7 +31,7 @@ zune-jpeg.workspace = true
 
 [dev-dependencies]
 f10-fonts.workspace = true
-flate2 = "1"
+flate2.workspace = true
 
 [lints]
 workspace = true

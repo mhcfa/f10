@@ -14,10 +14,10 @@ pub mod text;
 
 pub use compiler::{
     CompiledDocument, DebugPdfOptions, DocumentSummary, MarkdownOptions, MarkdownView,
-    PageSelector, PageSummary, WrapperDisplay, compile,
+    PageSelector, PageSummary, PptxOptions, WrapperDisplay, compile,
 };
 pub use diagnostic::{Diagnostic, DiagnosticCode, Severity, sort_diagnostics};
-pub use error::{ErrorCode, F10Error, FontRegistryResource, NestedInlineKind};
+pub use error::{EmitTarget, ErrorCode, F10Error, FontRegistryResource, NestedInlineKind};
 pub use fonts::{FontAxisInfo, FontBytes, FontFaceInfo, FontSet, FontSlant};
 pub use geometry::{GeometryError, GeometryErrorKind, Point, Pt, Rect, Size};
 pub use id::{FontBlobId, FontFaceId, NodeId};
