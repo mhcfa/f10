@@ -1,6 +1,6 @@
 # f10 architecture
 
-Programmatic document compiler: author fixed-page spreads in TypeScript, verify layout deterministically in memory, and emit print-grade PDFs via a pure Rust core compiled to WASM.
+Programmatic document compiler: author fixed-page spreads in TypeScript, verify layout deterministically in memory, and emit print-grade PDFs and editable PPTX decks via a pure Rust core compiled to WASM.
 
 Scope: durable invariants, module boundaries, contracts, and entrypoints. Field-level schemas, validation micro-rules, `pt` constants, and internal helpers belong in source (`crates/f10-core/src/spec/`, `ts/src/spec.ts`) and authoring docs (`ts/skills/f10-reporting/`). Do not fold implementation details or step history here.
 
@@ -10,16 +10,16 @@ Remaining chart backlog: `docs/chart-roadmap.md`.
 
 ## 1. Core invariants
 
-1. **Single layout brain:** Text shaping (`parley`), line breaking, container/table sizing, chart fitting, and PDF emission (`krilla`) run inside one Rust core using real font bytes. Never approximate text metrics in host SDKs or shell out to external binaries.
+1. **Single layout brain:** Text shaping (`parley`), line breaking, container/table sizing, chart fitting, and PDF/PPTX emission (`krilla`, pure-Rust OOXML) run inside one Rust core using real font bytes. Never approximate text metrics in host SDKs or shell out to external binaries.
 2. **Canonical IR & explicit binary boundary:** `DocumentSpec` is pure canonical JSON (zero shorthand sugar, zero base64). Font and image bytes cross into Rust strictly as raw byte buffers via a reusable `FontSet` (`Arc<[u8]>` blobs) and borrowed per-compile `ImageAssets`.
 3. **Pure in-memory, hermetic core:** Zero filesystem I/O, subprocesses, or host OS font discovery inside `f10-core` or `f10-wasm`. `parley` runs with `system_fonts: false`; `usvg` binds strictly to `FontSet` with filesystem image resolution disabled. Unmapped codepoints emit `MISSING_GLYPH` rather than OS fallbacks.
 4. **Two-stage error lifecycle:**
    - Pass 1–2 (`Err(F10Error)`, fail-fast): strict `#[serde(deny_unknown_fields)]`, finite numbers, reference integrity, hermetic font resolution, and full asset validation abort `compile()` immediately.
-   - Pass 3 (`CompiledDocument.diagnostics()`, collected): layout, glyph, and chart diagnostics collect across all pages in one pass. `emit_pdf()` refuses `Error`-severity diagnostics; `emit_debug_pdf()` renders a visual X-ray PDF without any `force` bypass flag.
-5. **Bit-for-bit determinism:** Identical `DocumentSpec` JSON + identical asset bytes produce identical coordinates, diagnostics, and `.pdf` bytes (`IndexMap`/`IndexSet` ordering, AST-traversal asset deduplication ignoring unused inputs, no wall-clock PDF timestamps).
+   - Pass 3 (`CompiledDocument.diagnostics()`, collected): layout, glyph, and chart diagnostics collect across all pages in one pass. `emit_pdf()` and `emit_pptx()` refuse `Error`-severity diagnostics (`EMIT_BLOCKED`); `emit_debug_pdf()` renders a visual X-ray PDF without any `force` bypass flag.
+5. **Bit-for-bit determinism:** Identical `DocumentSpec` JSON + identical asset bytes produce identical coordinates, diagnostics, `.pdf` bytes, and `.pptx` bytes (`IndexMap`/`IndexSet` ordering, AST-traversal asset deduplication ignoring unused inputs, no wall-clock PDF/ZIP timestamps).
 6. **Fixed-page spatial isolation:** Every deliverable is an ordered list of explicit, self-contained spreads with independent 1:1 `Page` -> `LaidOutPage` solving. Overflow emits `OVERFLOW` rather than silent clipping or surprise extra pages; `box.clip` is strictly a paint-time mask (only `image` `fit: "cover"` crops without overflowing).
 7. **Slot-first `1pt = 1pt` vector charts:** Layout solves container bounds first; `f10_core::charts` emits backend-neutral `ChartScene` primitives directly at the exact resolved `(widthPt, heightPt)` using core `FontMeasurer` and the active theme.
-8. **One-way build artifact:** Emitted `.pdf` files are compiled outputs, not editable source.
+8. **One-way build artifacts:** Emitted `.pdf` and `.pptx` files are compiled outputs, not two-way editable source.
 
 ---
 
@@ -37,16 +37,17 @@ flowchart TD
     P3 --> Compiled["CompiledDocument (validated AST + LaidOutDocument + diagnostics)"]
     Compiled --> Audit["Audit Facade (diagnostics, to_markdown, summary)"]
     Compiled --> PDF["PDF Emitter (krilla: emit_pdf / emit_debug_pdf)"]
+    Compiled --> PPTX["PPTX Emitter (pure-Rust OOXML: emit_pptx)"]
     IR -.-> Web["Deferred: Read-Only Web Viewer"]
-    Compiled -.-> Future["Deferred: PNG/SVG Preview, PPTX Emitter"]
+    Compiled -.-> Future["Deferred: PNG/SVG Preview"]
 ```
 
 | Pass | Module | Input -> Output | Failure mode | Responsibilities |
 | :--- | :--- | :--- | :--- | :--- |
 | **1. Ingest & validate** | `compiler/ingest/` | UTF-8 JSON -> `ValidatedDocument` | `Err(F10Error)` with 0-based `astPath` | Strict `camelCase` tagged unions (`#[serde(tag = "type", rename_all = "camelCase")]`, `deny_unknown_fields`); pre-order `NodeId` arena; finite `-0.0`-normalized numbers; control-character hygiene; color, token, URL/`#pageId`, structural, table, format, and eager chart validation. |
 | **2. Bind & hydrate** | `compiler/bind/` | `ValidatedDocument` + `FontSet` + `ImageAssets` -> `BoundDocument` | `Err(F10Error)` with 0-based `astPath` | Theme-free lowering; eager font-family checks across all `Document.themes`; lexical `ColorSpec -> Rgba` scoping; static one-pass `pageNumber`/`totalPages`/`pageRef(Page.id)`; WYSIWYG inline run flattening (no core text transforms); table style resolution; deterministic AST-order image sniffing/decoding (`PNG`, `JPEG` + EXIF `1..=8`, `WebP`, feature-gated vector-only `SVG`/`SVGZ` rejecting applied `<filter>`). |
-| **3. Shape, layout & charts** | `compiler/layout/` | `BoundDocument` -> `LaidOutDocument` + sorted `Diagnostic[]` | Collected Pass 3 diagnostics (`ChartError` still fails fast) | Per-page `measure` -> `place` constraint solver in top-left PostScript points (`1pt = 1/72in`); `parley` shaping (`'tnum' 1`, ligatures, LTR/RTL, CJK `.ttc`, variable-font `wght`/`wdth`/`ital`/`slnt` + `MVAR` `cpht`); closed-form `Pt -> Auto -> Fr` table column sizing; `ChartScene` emission at solved bounds; error-recovery traversal so every `NodeId` resolves for audit/debug while blocking `emit_pdf()`. |
-| **4. Audit & emit** | `compiler/{inspect,emit,compiled}/` | `CompiledDocument` -> text / JSON / PDF bytes | `Err(F10Error)` (`InvalidPageSelector`, `EmitBlocked`, `PdfEmitFailed`) | In-memory layout audit (`diagnostics`, `to_markdown`, `summary`), strict `krilla` PDF 1.7 emission (`emit_pdf`), and permissive pasteboard X-ray PDF (`emit_debug_pdf`). |
+| **3. Shape, layout & charts** | `compiler/layout/` | `BoundDocument` -> `LaidOutDocument` + sorted `Diagnostic[]` | Collected Pass 3 diagnostics (`ChartError` still fails fast) | Per-page `measure` -> `place` constraint solver in top-left PostScript points (`1pt = 1/72in`); `parley` shaping (`'tnum' 1`, ligatures, LTR/RTL, CJK `.ttc`, variable-font `wght`/`wdth`/`ital`/`slnt` + `MVAR` `cpht`); closed-form `Pt -> Auto -> Fr` table column sizing; `ChartScene` emission at solved bounds; error-recovery traversal so every `NodeId` resolves for audit/debug while blocking `emit_pdf()` / `emit_pptx()`. |
+| **4. Audit & emit** | `compiler/{inspect,emit,compiled}/` | `CompiledDocument` -> text / JSON / PDF / PPTX bytes | `Err(F10Error)` (`InvalidPageSelector`, `InvalidPptxOptions`, `EmitBlocked`, `PdfEmitFailed`, `PptxEmitFailed`) | In-memory layout audit (`diagnostics`, `to_markdown`, `summary`), strict `krilla` PDF 1.7 emission (`emit_pdf`), permissive pasteboard X-ray PDF (`emit_debug_pdf`), and feature-gated pure-Rust OOXML `.pptx` emission (`emit_pptx`: uniform-size slides, flat containers + `box -> text` merge, native `<a:tbl>` tables, deduplicated media + `<asvg:svgBlip>`/`resvg` SVG fallback, grouped `<p:grpSp>` charts, and `PptxOptions.fontMap`). |
 
 - **Internal state:** `CompiledDocument` retains the validated AST alongside a `NodeId`-linked `LaidOutDocument` geometry tree without duplicating semantic payloads.
 - **Indexing convention:** User-facing APIs, `PageSelector`, `summary()`, and `Diagnostic.page` use **1-based** physical page numbers (`NonZeroU32`). JSON `astPath` strings use **0-based** indices (e.g., `pages[0].root`).
@@ -92,19 +93,20 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 ## 4. Diagnostics, audit facade & CLI
 
 - **Pass 3 diagnostics (`DiagnosticCode`, closed 7-variant enum):** `OVERFLOW`, `UNBOUNDED_SIZE`, `GRID_COLLISION`, `GRID_OUT_OF_BOUNDS`, `MISSING_GLYPH`, `CHART_TOO_SMALL`, `CHART_LABEL_COLLISION`. Flat 9-field `Diagnostic` (`code`, `severity`, `page`, `pageId`, `nodeId`, `astPath`, `label`, `ancestorLabel` [mutually exclusive with `label` on compiler diagnostics], `message`), sorted deterministically by `sort_diagnostics`. No heuristic contrast or ink-density linters in core.
-- **Fail-fast errors (`ErrorCode`):** Unified flat enum at crate root (`f10_core::ErrorCode`, 33 variants), mirrored 1:1 in `f10-wasm` and TS `CORE_ERROR_CODES`. TS unions `CORE_ERROR_CODES` (33) + `RUNTIME_ERROR_CODES` (4 host lifecycle codes: `NOT_INITIALIZED`, `INIT_IN_PROGRESS`, `INIT_FAILED`, `HANDLE_DISPOSED`) into `ERROR_CODES` (37) on flat `F10Error` (`name = "F10Error"`, `code`, `message`, optional own `astPath`).
-- **`CompiledDocument` facade (5 methods):**
+- **Fail-fast errors (`ErrorCode`):** Unified flat enum at crate root (`f10_core::ErrorCode`, 35 variants), mirrored 1:1 in `f10-wasm` and TS `CORE_ERROR_CODES`. TS unions `CORE_ERROR_CODES` (35) + `RUNTIME_ERROR_CODES` (4 host lifecycle codes: `NOT_INITIALIZED`, `INIT_IN_PROGRESS`, `INIT_FAILED`, `HANDLE_DISPOSED`) into `ERROR_CODES` (39) on flat `F10Error` (`name = "F10Error"`, `code`, `message`, optional own `astPath`). `F10Error::EmitBlocked` carries `EmitTarget::{Pdf, Pptx}`.
+- **`CompiledDocument` facade (6 methods):**
   - `diagnostics()` — sorted Pass 3 diagnostics.
   - `summary()` — `DocumentSummary` with 1-based `PageSummary` entries, `canEmitPdf`, and `diagnosticsByCode`.
   - `to_markdown("layout", options)` / `toMarkdown(...)` — token-efficient exact-geometry tree supporting `PageSelector` (`Number` / `Id`) and `WrapperDisplay` (`collapsed` default vs. `expanded`).
   - `emit_pdf()` — strict PDF 1.7 bytes; rejects documents with `Error`-severity diagnostics (`EMIT_BLOCKED`).
   - `emit_debug_pdf(options)` — permissive pasteboard X-ray PDF (`PageSelector` + `WrapperDisplay` parity with `to_markdown`) highlighting slack, bounds, overflows, collisions, missing glyphs, and chart plot boxes.
+  - `emit_pptx(options)` — strict editable OOXML `.pptx` bytes with case-insensitive `PptxOptions.fontMap`; validates options (`INVALID_PPTX_OPTIONS`), rejects `Error`-severity diagnostics (`EMIT_BLOCKED`), and requires uniform page sizes within `72..=4032pt` (`PPTX_EMIT_FAILED`).
 - **CLI (`f10` -> `dist/node/bin.js`):** Zero-dependency Node CLI (`node:util` `parseArgs`) accepting `.json`, `-` (UTF-8 JSON stdin), and native Node ESM/CJS/TS modules exporting a `DocumentSpec`/`BuiltDocument` or zero-arg sync/async factory.
   - `f10 check` — `--format layout|summary|json`, `-p`/`--page`, `--wrappers collapsed|expanded`, `--font <path>`, `--font-dir <dir>`, `--no-bundled-fonts`, `--base-dir <dir>`.
-  - `f10 render -o <path|->` — buffers strict PDF fully in memory before creating missing parent directories and writing; `--debug` emits permissive X-ray PDF.
+  - `f10 render -o <path|->` — buffers strict PDF, `--debug` X-ray PDF, or editable PPTX fully in memory before creating missing parent directories and writing; `-f`/`--format <pdf|pptx>` (defaults to `pptx` when `-o` ends with `.pptx`, else `pdf`), repeatable `--font-map <from=to>` (PPTX only), and `--debug`/`-p`/`--wrappers` (PDF only).
   - `f10 guide [--list] [--all] [topic]` — streams packaged `dist/skills/f10-reporting` docs (`layout`, `charts`, `themes`, `diagnostics`, `all`).
   - `f10 agent init [--dest <dir>] [-f|--force]` — scaffolds `dist/skills/f10-reporting` into `<dest>/.agents/skills/f10-reporting` with `realpathSync.native` nearest-ancestor self-copy protection and clean replace under `--force`.
-  - **Exit codes:** `0` clean (`check`, `render` including `--debug`, `guide`, `agent init`, help/version), `1` Pass 3 hard diagnostics on `check` or `EMIT_BLOCKED` on `render`, `2` fail-fast Pass 1–2, lifecycle, selector, usage, input, skill, or I/O error.
+  - **Exit codes:** `0` clean (`check`, `render` PDF/PPTX/`--debug`, `guide`, `agent init`, help/version), `1` Pass 3 hard diagnostics on `check` or `EMIT_BLOCKED` on strict PDF/PPTX `render`, `2` fail-fast Pass 1–2, lifecycle, selector, PPTX option/mixed-size, usage, input, skill, or I/O error.
 
 ---
 
@@ -118,18 +120,19 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 | **Text shaping** | `parley` (`default-features = false, features = ["std"]`), `skrifa` | Hermetic in-memory shaping (`system_fonts: false`), `fvar` validation, and `MVAR`-aware `cap_height_pt` |
 | **Layout & charts** | Internal `compiler/layout/` & `charts/` | Custom `measure` -> `place` solver + backend-neutral `ChartScene` |
 | **Default fonts** | `f10-fonts` (optional `bundled-fonts` feature) | 6 variable Latin `.ttf` faces (`Instrument Sans`, `JetBrains Mono`, `Newsreader`, ~1.68 MiB); `f10-core` stays font-free |
-| **Images & PDF** | `krilla` (`raster-images`), `png`, `zune-jpeg`, `image-webp`, optional `krilla-svg` + `usvg` (`text`) | Pure in-memory PDF 1.7 with static/variable font subsetting (`glyf`/`gvar`, `CFF2` -> static `CIDFontType2`) + eager raster validation; `svg` feature enabled by default |
+| **Images & PDF** | `krilla` (`raster-images`), `png`, `zune-jpeg`, `image-webp`, optional `krilla-svg` + `usvg` (`text`) + `resvg` + `tiny-skia` | Pure in-memory PDF 1.7 with static/variable font subsetting (`glyf`/`gvar`, `CFF2` -> static `CIDFontType2`), eager raster validation, and SVG fallback PNG rasterization; `svg` feature enabled by default |
+| **PPTX (OOXML)** | Optional `flate2`, `crc32fast` (`pptx` feature, enabled by default) | Pure-Rust deterministic ZIP + scoped XML 1.0 OOXML writer (`unsafe_code = "forbid"`, zero external binaries) |
 | **WASM bridge** | `wasm-bindgen`, `js-sys` | `--target web` pure ESM, zero `fs` imports |
 
 ### WASM & package boundaries
 
-- **WASM transport (`crates/f10-wasm`, default features `bundled-fonts`, `svg`):**
+- **WASM transport (`crates/f10-wasm`, default features `bundled-fonts`, `svg`, `pptx`):**
   - Specs, options, and structured audit outputs cross strictly as UTF-8 JSON strings into/from `serde_json` (no `serde-wasm-bindgen`, no `any` in `ts/src/wasm-contract.d.ts`).
   - Font and image bytes cross strictly as validated `Uint8Array` views (`FontSet` long-lived, `ImageAssets` per-compile).
-  - Handles expose deterministic `free()` / `[Symbol.dispose]()` (`dispose()` on TS wrappers). Module probes and stateless numeric formatters: `hasBundledFonts()`, `hasSvgSupport()`, `formatNumber(value, format?)`, `formatSignedDelta(value, format?)`.
+  - Handles expose deterministic `free()` / `[Symbol.dispose]()` (`dispose()` on TS wrappers). Module probes and stateless numeric formatters: `hasBundledFonts()`, `hasPptxSupport()`, `hasSvgSupport()`, `formatNumber(value, format?)`, `formatSignedDelta(value, format?)`.
 - **Root `f10-engine` package (pure ESM, zero runtime deps, `node >= 22.18.0`):**
   - `.` (conditional exports sharing `"types": "./dist/index.d.ts"`): `"node"` (`dist/node/root.js`, registers lazy `initNode` auto-init hook on first runtime call and routes no-arg `await init()` to `initNode()`), `"browser"` / `"default"` (`dist/index.js`, browser-safe core SDK with `"types": []` and zero `node:*` imports). Root `compile()` rejects `assetFile` uniformly across browser and Node.
-  - `./node` (`dist/node/index.js`): `initNode()`, sync font/image disk loaders, `assetFile` manifest hydration, `compile()`, and `savePdf()` / `saveDebugPdf()` file writers.
+  - `./node` (`dist/node/index.js`): `initNode()`, sync font/image disk loaders, `assetFile` manifest hydration, `compile()`, and `savePdf()` / `saveDebugPdf()` / `savePptx()` file writers.
   - Packaged TS agent skill: `ts/skills/f10-reporting/` (copied to `dist/skills/` on build).
 
 ### Workspace & module layout
@@ -158,7 +161,7 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 │   │       ├── bind/               # Pass 2 static pageRef, theme scoping, asset binding
 │   │       ├── layout/             # Pass 3 BoxConstraints solver
 │   │       ├── inspect.rs          # PageSelector, WrapperDisplay, slack/overflow inspection
-│   │       ├── emit/               # Pass 4 krilla PDF emitter + debug X-ray overlay
+│   │       ├── emit/               # Pass 4 shared helpers (`common.rs`), `pdf/` (`krilla` + debug X-ray), `pptx/` (OOXML DAG)
 │   │       └── compiled/           # CompiledDocument facade
 │   ├── f10-fonts/                  # Optional bundled default Latin fonts
 │   └── f10-wasm/src/               # Thin WASM bindings (`lib.rs`, `bridge.rs`, `error.rs`)
@@ -196,7 +199,6 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 - Remaining chart presets/marks: `categoryLine`, `pie`/`donut` (`docs/chart-roadmap.md`).
 - Automatic multi-page pagination (`FlowSection`) via additive tagged page entries.
 - Read-only React / web viewer consuming `DocumentSpec` directly and reusing `f10-wasm` `ChartScene`.
-- Editable `.pptx` emitter reading retained AST + `NodeId`-linked layout geometry.
 - Pure-Rust raster/SVG preview emitter and PDF/UA tagging.
 - Advanced layout features: `row` wrapping, `layer` intrinsic base sizing, `grid` `auto` columns, cross-container optical alignment, baseline-grid snapping, elastic density fitting.
 
@@ -212,5 +214,6 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 - Bespoke non-chart diagram primitives (use vector SVG via `image`).
 - LaTeX math typesetting, complex magazine footnotes, or BibTeX citations.
 - CMYK / spot-color prepress workflows (`sRGB` + alpha only).
-- Two-way sync from hand-edited PDFs back to code.
+- Live Excel-backed OOXML charts (`<c:chart>` + embedded `.xlsx`) or mixed page sizes inside one `.pptx` deck.
+- Two-way sync from hand-edited PDFs or PPTX decks back to code.
 - Built-in spreadsheet/`f8` adapter or Excel-to-slide translation.
