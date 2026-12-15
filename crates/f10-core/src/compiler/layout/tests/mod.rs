@@ -3833,7 +3833,10 @@ fn s08_scenario_4_layer_unbounded_rejection_recovery_and_emit_blocked() {
     let err = compiled.emit_pdf().unwrap_err();
     assert!(matches!(
         err,
-        crate::error::F10Error::EmitBlocked { error_count } if error_count.get() == 6
+        crate::error::F10Error::EmitBlocked {
+            target: crate::error::EmitTarget::Pdf,
+            error_count,
+        } if error_count.get() == 6
     ));
 }
 
@@ -4495,7 +4498,10 @@ fn s09_scenario_4_list_overflow_and_deduplicated_missing_glyphs() {
     let err = compiled.emit_pdf().unwrap_err();
     assert!(matches!(
         err,
-        crate::error::F10Error::EmitBlocked { error_count } if error_count.get() == 5
+        crate::error::F10Error::EmitBlocked {
+            target: crate::error::EmitTarget::Pdf,
+            error_count,
+        } if error_count.get() == 5
     ));
 }
 
@@ -4927,7 +4933,10 @@ fn s10_scenario_7_image_all_constraint_classes_fit_modes_and_unbounded() {
     assert!(compiled.has_errors());
     assert!(matches!(
         compiled.emit_pdf().unwrap_err(),
-        crate::error::F10Error::EmitBlocked { error_count } if error_count.get() == 1
+        crate::error::F10Error::EmitBlocked {
+            target: crate::error::EmitTarget::Pdf,
+            error_count,
+        } if error_count.get() == 1
     ));
 }
 

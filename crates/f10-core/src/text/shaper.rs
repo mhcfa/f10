@@ -21,10 +21,10 @@ use crate::text::metrics::{
     cap_height_pt_at, fallback_cap_height_pt, pt_from_f32_or_zero, pt_non_negative_or_zero,
 };
 use crate::text::{
-    ContentWidths, FontMeasurer, MeasuredText, MissingGlyph, ParagraphSpec,
+    ContentWidths, FontMeasurer, MeasuredText, MissingGlyph, ParagraphSpec, PhysicalTextAlign,
     SUPERSCRIPT_BASELINE_SHIFT_RATIO, SUPERSCRIPT_SIZE_SCALE, ShapedGlyph, ShapedGlyphRun,
     ShapedLine, ShapedLinkSpan, ShapedParagraph, ShapingRun, ShapingRunStyle, TextMeasureStyle,
-    TextWidthConstraint,
+    TextWidthConstraint, half_leading, resolve_physical_align,
 };
 
 const TNUM_ON: [FontFeature; 1] = [FontFeature::new(Tag::new(b"tnum"), 1)];
@@ -105,13 +105,7 @@ impl<'a> TextShaper<'a> {
     ) -> ShapedParagraph {
         let (text, run_spans) = concat_runs(spec.runs);
         if text.is_empty() {
-            return ShapedParagraph {
-                text,
-                width: Pt::ZERO,
-                height: Pt::ZERO,
-                lines: Vec::new(),
-                missing_glyphs: Vec::new(),
-            };
+            return ShapedParagraph::empty();
         }
 
         let mut state = self.state.borrow_mut();
@@ -120,10 +114,14 @@ impl<'a> TextShaper<'a> {
             extract_shaped_paragraph(self.fonts, &mut state.layout, spec, text, &run_spans, width);
         paragraph
     }
-}
 
-impl FontMeasurer for TextShaper<'_> {
-    fn measure_text(&self, text: &str, style: &TextMeasureStyle<'_>) -> MeasuredText {
+    /// Measures and shapes a single-style string in one pass, returning both `MeasuredText` metrics
+    /// and its unbounded `ShapedParagraph`.
+    pub(crate) fn measure_and_shape_text(
+        &self,
+        text: &str,
+        style: &TextMeasureStyle<'_>,
+    ) -> (MeasuredText, ShapedParagraph) {
         let mut state_guard = self.state.borrow_mut();
         let state = &mut *state_guard;
 
@@ -151,13 +149,16 @@ impl FontMeasurer for TextShaper<'_> {
 
         if text.is_empty() {
             if !positive_size {
-                return MeasuredText {
-                    width: Pt::ZERO,
-                    ascent: Pt::ZERO,
-                    descent: Pt::ZERO,
-                    cap_height: Pt::ZERO,
-                    missing_glyphs: Vec::new(),
-                };
+                return (
+                    MeasuredText {
+                        width: Pt::ZERO,
+                        ascent: Pt::ZERO,
+                        descent: Pt::ZERO,
+                        cap_height: Pt::ZERO,
+                        missing_glyphs: Vec::new(),
+                    },
+                    ShapedParagraph::empty(),
+                );
             }
 
             let mut family_buf = Vec::new();
@@ -174,13 +175,16 @@ impl FontMeasurer for TextShaper<'_> {
             builder.build_into(&mut state.layout, "");
 
             let (ascent, descent) = root_ascent_descent(&state.layout, effective_size);
-            return MeasuredText {
-                width: Pt::ZERO,
-                ascent: pt_non_negative_or_zero("ascent", ascent),
-                descent: pt_non_negative_or_zero("descent", descent),
-                cap_height,
-                missing_glyphs: Vec::new(),
-            };
+            return (
+                MeasuredText {
+                    width: Pt::ZERO,
+                    ascent: pt_non_negative_or_zero("ascent", ascent),
+                    descent: pt_non_negative_or_zero("descent", descent),
+                    cap_height,
+                    missing_glyphs: Vec::new(),
+                },
+                ShapedParagraph::empty(),
+            );
         }
 
         let runs = [ShapingRun {
@@ -211,23 +215,31 @@ impl FontMeasurer for TextShaper<'_> {
             TextWidthConstraint::Unbounded,
         );
 
-        if !positive_size {
-            return MeasuredText {
+        let measured = if !positive_size {
+            MeasuredText {
                 width: Pt::ZERO,
                 ascent: Pt::ZERO,
                 descent: Pt::ZERO,
                 cap_height: Pt::ZERO,
-                missing_glyphs: paragraph.missing_glyphs,
-            };
-        }
+                missing_glyphs: paragraph.missing_glyphs.clone(),
+            }
+        } else {
+            MeasuredText {
+                width: paragraph.width,
+                ascent: pt_non_negative_or_zero("ascent", ascent),
+                descent: pt_non_negative_or_zero("descent", descent),
+                cap_height,
+                missing_glyphs: paragraph.missing_glyphs.clone(),
+            }
+        };
 
-        MeasuredText {
-            width: paragraph.width,
-            ascent: pt_non_negative_or_zero("ascent", ascent),
-            descent: pt_non_negative_or_zero("descent", descent),
-            cap_height,
-            missing_glyphs: paragraph.missing_glyphs,
-        }
+        (measured, paragraph)
+    }
+}
+
+impl FontMeasurer for TextShaper<'_> {
+    fn measure_text(&self, text: &str, style: &TextMeasureStyle<'_>) -> MeasuredText {
+        self.measure_and_shape_text(text, style).0
     }
 
     fn cap_height_pt(&self, style: &TextMeasureStyle<'_>) -> Pt {
@@ -585,7 +597,11 @@ fn extract_shaped_paragraph(
     let leading_f32 = leading.get();
     let root_base_size = pt_non_negative_or_zero("font_size", spec.base_style.size.get());
     let (root_ascent, root_descent) = root_ascent_descent(layout, root_base_size);
-    let root_over = root_ascent + (leading_f32 - (root_ascent + root_descent)) / 2.0;
+    let top_half_leading_f32 = half_leading(leading_f32, root_ascent, root_descent);
+    let root_over = root_ascent + top_half_leading_f32;
+    #[cfg(any(feature = "pptx", test))]
+    let top_half_leading =
+        pt_non_negative_or_zero("top_half_leading", top_half_leading_f32.max(0.0));
 
     let mut missing_glyphs = Vec::new();
     collect_unmatched_stack_missing_glyphs(fonts, spec, run_spans, &mut missing_glyphs);
@@ -603,10 +619,10 @@ fn extract_shaped_paragraph(
         let visible_advance = pt_non_negative_or_zero("line_visible_advance", visible_advance_f32);
 
         let free_f32 = (target_width_f32 - visible_advance_f32).max(0.0);
-        let visible_start_x = match (spec.align, layout_is_rtl) {
-            (TextAlign::Start, false) | (TextAlign::End, true) => 0.0,
-            (TextAlign::Center, _) => free_f32 * 0.5,
-            (TextAlign::End, false) | (TextAlign::Start, true) => free_f32,
+        let visible_start_x = match resolve_physical_align(spec.align, layout_is_rtl) {
+            PhysicalTextAlign::Left => 0.0,
+            PhysicalTextAlign::Center => free_f32 * 0.5,
+            PhysicalTextAlign::Right => free_f32,
         };
         let line_origin_x = if layout_is_rtl {
             visible_start_x - metrics.hanging_advance
@@ -795,6 +811,10 @@ fn extract_shaped_paragraph(
             text,
             width,
             height,
+            #[cfg(any(feature = "pptx", test))]
+            is_rtl: layout_is_rtl,
+            #[cfg(any(feature = "pptx", test))]
+            top_half_leading,
             lines,
             missing_glyphs,
         },

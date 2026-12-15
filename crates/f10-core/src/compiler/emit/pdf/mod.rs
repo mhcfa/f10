@@ -1,5 +1,10 @@
 //! Pure in-memory `krilla 0.8` PDF renderer.
 
+mod chart;
+pub(in crate::compiler::emit) mod debug;
+#[cfg(feature = "svg")]
+mod svg;
+
 use std::f32::consts::SQRT_2;
 
 use indexmap::{Equivalent, IndexMap};
@@ -25,23 +30,28 @@ use krilla::{Document, SerializeSettings};
 use crate::compiler::bind::ImageAssetId;
 use crate::compiler::bind::table::{BoundTable, BoundTableBorder};
 use crate::compiler::bind::{
-    BoundBox, BoundBoxStroke, BoundDocument, BoundFill, BoundImage, BoundList, BoundListItem,
-    BoundListMarker, BoundNode, BoundPage, BoundRule, BoundRunStyle, BoundStrokeSide, BoundText,
+    BoundBox, BoundBoxStroke, BoundDocument, BoundFill, BoundImage, BoundList, BoundListMarker,
+    BoundNode, BoundPage, BoundRule, BoundRunStyle, BoundStrokeSide, BoundText,
 };
-use crate::compiler::emit::chart::{ChartDrawContext, paint_chart_scene};
+use crate::compiler::emit::common::{
+    ClassifiedFill, SharedTextShaper, clamp_radius, classify_fill, collect_bound_list_items,
+    is_degenerate_uniform_stroke, validate_document_pages, validate_internal_link_target,
+    validate_table_shape,
+};
+use crate::compiler::emit::pdf::chart::{ChartDrawContext, paint_chart_scene};
 #[cfg(feature = "svg")]
-use crate::compiler::emit::svg::{SvgDrawRequest, paint_svg_image};
+use crate::compiler::emit::pdf::svg::{SvgDrawRequest, paint_svg_image};
 use crate::compiler::ingest::{ValidatedGridItems, ValidatedLinkTarget, ValidatedMetadata};
 use crate::compiler::layout::table::LaidOutTable;
 use crate::compiler::layout::{
     LaidOutDocument, LaidOutList, LaidOutListMarker, LaidOutNodeKind, LaidOutPage,
 };
-use crate::error::F10Error;
+use crate::error::{EmitTarget, F10Error};
 use crate::fonts::{FontSet, FontVariationCoord};
 use crate::geometry::Rect;
 use crate::id::{FontBlobId, NodeId};
 use crate::images::{DecodedImagePayload, ExifOrientation};
-use crate::spec::{Direction, ImageFit, PageId, Rgba, StrokeStyle};
+use crate::spec::{Direction, ImageFit, Rgba, StrokeStyle};
 use crate::text::{ShapedGlyphRun, ShapedParagraph, TextShaper};
 
 /// Quarter-circle cubic Bézier control-point ratio: `4 * (sqrt(2) - 1) / 3`.
@@ -130,8 +140,7 @@ struct TableBorderBand {
 }
 
 /// Per-emit cache of non-default variable `krilla::text::Font` instances keyed by canonical coordinates.
-pub(super) type VariableFontCache =
-    IndexMap<(FontBlobId, u32, Vec<FontVariationCoord>), KrillaFont>;
+type VariableFontCache = IndexMap<(FontBlobId, u32, Vec<FontVariationCoord>), KrillaFont>;
 
 #[derive(Hash)]
 struct VariableFontLookupKey<'a>(FontBlobId, u32, &'a [FontVariationCoord]);
@@ -142,27 +151,13 @@ impl Equivalent<(FontBlobId, u32, Vec<FontVariationCoord>)> for VariableFontLook
     }
 }
 
-pub(super) struct PreparedPdfDocument {
+struct PreparedPdfDocument {
     pub pdf_doc: Document,
     pub page_index_map: IndexMap<usize, usize>,
     pub has_custom_page_labels: bool,
 }
 
-pub(super) enum SharedTextShaper<'f, 'b> {
-    Borrowed(&'b TextShaper<'f>),
-    Lazy(&'b mut Option<TextShaper<'f>>),
-}
-
-impl<'f> SharedTextShaper<'f, '_> {
-    fn get_or_init(&mut self, fonts: &'f FontSet) -> &TextShaper<'f> {
-        match self {
-            Self::Borrowed(shaper) => shaper,
-            Self::Lazy(slot) => slot.get_or_insert_with(|| TextShaper::new(fonts)),
-        }
-    }
-}
-
-pub(super) struct PageBodyEmitArgs<'f, 'a, 'b, 's> {
+struct PageBodyEmitArgs<'f, 'a, 'b, 's> {
     pub doc: &'a BoundDocument,
     pub layout: &'a LaidOutDocument,
     pub fonts: &'f FontSet,
@@ -198,7 +193,7 @@ struct EmitContext<'f, 'a, 'b, 's> {
     page_index_map: Option<&'a IndexMap<usize, usize>>,
 }
 
-pub(super) fn prepare_pdf_document(
+fn prepare_pdf_document(
     doc: &BoundDocument,
     selected_pages: &[usize],
 ) -> Result<PreparedPdfDocument, F10Error> {
@@ -271,7 +266,7 @@ pub(super) fn prepare_pdf_document(
     })
 }
 
-pub(super) fn paint_page_body(args: PageBodyEmitArgs<'_, '_, '_, '_>) -> Result<(), F10Error> {
+fn paint_page_body(args: PageBodyEmitArgs<'_, '_, '_, '_>) -> Result<(), F10Error> {
     let PageBodyEmitArgs {
         doc,
         layout,
@@ -330,25 +325,12 @@ pub(super) fn paint_page_body(args: PageBodyEmitArgs<'_, '_, '_, '_>) -> Result<
     result
 }
 
-pub(super) fn emit_pdf(
+pub(in crate::compiler::emit) fn emit_pdf(
     doc: &BoundDocument,
     layout: &LaidOutDocument,
     fonts: &FontSet,
 ) -> Result<Vec<u8>, F10Error> {
-    if doc.pages.is_empty() {
-        return Err(F10Error::PdfEmitFailed {
-            reason: "cannot emit PDF with zero pages".to_owned(),
-        });
-    }
-    if doc.pages.len() != layout.pages.len() {
-        return Err(F10Error::PdfEmitFailed {
-            reason: format!(
-                "bound page count ({}) does not match laid-out page count ({})",
-                doc.pages.len(),
-                layout.pages.len()
-            ),
-        });
-    }
+    validate_document_pages(doc, layout, EmitTarget::Pdf)?;
 
     let all_pages: Vec<usize> = (0..doc.pages.len()).collect();
     let PreparedPdfDocument {
@@ -873,31 +855,7 @@ impl EmitContext<'_, '_, '_, '_> {
         rect: Rect,
         clip_bounds: ClipBounds,
     ) -> Result<(), F10Error> {
-        if bound_table.rows.len() != laid_out_table.rows.len() {
-            return Err(F10Error::PdfEmitFailed {
-                reason: format!(
-                    "table row count mismatch for node {node_id}: bound has {} rows, layout has {}",
-                    bound_table.rows.len(),
-                    laid_out_table.rows.len()
-                ),
-            });
-        }
-        for (row_idx, (bound_row, laid_out_row)) in bound_table
-            .rows
-            .iter()
-            .zip(&laid_out_table.rows)
-            .enumerate()
-        {
-            if bound_row.cells.len() != laid_out_row.cells.len() {
-                return Err(F10Error::PdfEmitFailed {
-                    reason: format!(
-                        "table row {row_idx} cell count mismatch for node {node_id}: bound has {} cells, layout has {}",
-                        bound_row.cells.len(),
-                        laid_out_row.cells.len()
-                    ),
-                });
-            }
-        }
+        validate_table_shape(node_id, bound_table, laid_out_table, EmitTarget::Pdf)?;
 
         let table_x = rect.x().get();
         let table_y = rect.y().get();
@@ -1374,7 +1332,7 @@ impl EmitContext<'_, '_, '_, '_> {
     }
 }
 
-pub(super) struct GlyphRunDrawArgs<'a> {
+struct GlyphRunDrawArgs<'a> {
     pub fonts: &'a FontSet,
     pub paragraph_text: &'a str,
     pub glyph_run: &'a ShapedGlyphRun,
@@ -1385,7 +1343,7 @@ pub(super) struct GlyphRunDrawArgs<'a> {
     pub color: Rgba,
 }
 
-pub(super) fn draw_shaped_glyph_run(
+fn draw_shaped_glyph_run(
     surface: &mut Surface<'_>,
     args: GlyphRunDrawArgs<'_>,
     variable_fonts: &mut VariableFontCache,
@@ -1554,14 +1512,7 @@ fn offset_krilla_rect(x: f32, y: f32, w: f32, h: f32, ox: f32, oy: f32) -> Optio
     }
 }
 
-pub(super) fn offset_ltrb_rect(
-    l: f32,
-    t: f32,
-    r: f32,
-    b: f32,
-    ox: f32,
-    oy: f32,
-) -> Option<KrillaRect> {
+fn offset_ltrb_rect(l: f32, t: f32, r: f32, b: f32, ox: f32, oy: f32) -> Option<KrillaRect> {
     if ox == 0.0 && oy == 0.0 {
         KrillaRect::from_ltrb(l, t, r, b)
     } else {
@@ -1569,7 +1520,7 @@ pub(super) fn offset_ltrb_rect(
     }
 }
 
-pub(super) fn push_cover_clip(
+fn push_cover_clip(
     surface: &mut Surface<'_>,
     fit: ImageFit,
     rx: f32,
@@ -1634,7 +1585,7 @@ fn exif_image_transform(
     }
 }
 
-pub(super) fn union_page_bbox(
+fn union_page_bbox(
     current: KrillaRect,
     added: KrillaRect,
     page_flip: Transform,
@@ -1663,13 +1614,6 @@ pub(super) fn union_page_bbox(
         });
     }
     Ok(merged)
-}
-
-fn collect_bound_list_items<'a>(items: &'a [BoundListItem], out: &mut Vec<&'a BoundListItem>) {
-    for item in items {
-        out.push(item);
-        collect_bound_list_items(&item.children, out);
-    }
 }
 
 fn paint_disc_marker(
@@ -1762,7 +1706,7 @@ fn paint_rect_marker(
     Ok(())
 }
 
-pub(super) fn circle_path(cx: f32, cy: f32, radius: f32) -> Option<Path> {
+fn circle_path(cx: f32, cy: f32, radius: f32) -> Option<Path> {
     if !cx.is_finite() || !cy.is_finite() || !radius.is_finite() || radius <= 0.0 {
         return None;
     }
@@ -1806,26 +1750,7 @@ fn resolve_link_target(
             target_id,
             target_page_index,
         } => {
-            let Some(target_page) = doc.pages.get(*target_page_index) else {
-                return Err(F10Error::PdfEmitFailed {
-                    reason: format!(
-                        "internal link target `#{}` references out-of-range page index {} for {} pages",
-                        target_id.as_str(),
-                        target_page_index,
-                        doc.pages.len()
-                    ),
-                });
-            };
-            if target_page.id.as_ref() != Some(target_id) {
-                return Err(F10Error::PdfEmitFailed {
-                    reason: format!(
-                        "internal link target `#{}` does not match page {} id {:?}",
-                        target_id.as_str(),
-                        target_page_index + 1,
-                        target_page.id.as_ref().map(PageId::as_str)
-                    ),
-                });
-            }
+            validate_internal_link_target(doc, target_id, *target_page_index, EmitTarget::Pdf)?;
             let emitted_page_index = match page_index_map {
                 Some(map) => match map.get(target_page_index) {
                     Some(&mapped) => mapped,
@@ -1974,10 +1899,7 @@ fn paint_box_stroke(
             if !weight.is_finite() || weight <= 0.0 || w <= 0.0 || h <= 0.0 {
                 return Ok(());
             }
-            let half = weight * 0.5;
-            let iw = w - weight;
-            let ih = h - weight;
-            if weight >= w || weight >= h || iw <= 0.0 || ih <= 0.0 {
+            if is_degenerate_uniform_stroke(weight, w, h) {
                 if let Some(outer_path) = rounded_rect_path(x, y, w, h, clamped_radius) {
                     surface.set_stroke(None);
                     surface.set_fill(Some(solid_fill(side.color)));
@@ -1985,6 +1907,9 @@ fn paint_box_stroke(
                 }
                 return Ok(());
             }
+            let half = weight * 0.5;
+            let iw = w - weight;
+            let ih = h - weight;
             let inner_radius = (clamped_radius - half).max(0.0);
             if let Some(inner_path) = rounded_rect_path(x + half, y + half, iw, ih, inner_radius) {
                 let krilla_stroke = make_stroke(*side)?;
@@ -2028,7 +1953,7 @@ fn paint_box_stroke(
     }
 }
 
-pub(super) fn draw_line_segment(
+fn draw_line_segment(
     surface: &mut Surface<'_>,
     start: (f32, f32),
     end: (f32, f32),
@@ -2061,51 +1986,48 @@ pub(super) fn draw_line_segment(
 }
 
 fn make_fill(fill: &BoundFill, x: f32, y: f32, w: f32, h: f32) -> Option<Fill> {
-    match fill {
-        BoundFill::Solid(rgba) => Some(solid_fill(*rgba)),
-        BoundFill::LinearGradient { start, end, stops } => match stops.as_slice() {
-            [] => None,
-            [single] => Some(solid_fill(single.color)),
-            _ => {
-                let x1 = x + start.x * w;
-                let y1 = y + start.y * h;
-                let x2 = x + end.x * w;
-                let y2 = y + end.y * h;
-                if !x1.is_finite() || !y1.is_finite() || !x2.is_finite() || !y2.is_finite() {
-                    return None;
-                }
-                if x1 == x2 && y1 == y2 {
-                    return stops.last().map(|stop| solid_fill(stop.color));
-                }
-                let krilla_stops: Vec<Stop> = stops
-                    .iter()
-                    .map(|stop| Stop {
-                        offset: normalized_f32(stop.offset),
-                        color: rgb::Color::new(stop.color.r, stop.color.g, stop.color.b).into(),
-                        opacity: alpha_to_normalized(stop.color.a),
-                    })
-                    .collect();
-                let gradient = LinearGradient {
-                    x1,
-                    y1,
-                    x2,
-                    y2,
-                    transform: Transform::identity(),
-                    spread_method: SpreadMethod::Pad,
-                    stops: krilla_stops,
-                    anti_alias: false,
-                };
-                Some(Fill {
-                    paint: gradient.into(),
-                    opacity: NormalizedF32::ONE,
-                    rule: FillRule::NonZero,
-                })
+    match classify_fill(fill, w, h) {
+        ClassifiedFill::None => None,
+        ClassifiedFill::Solid(rgba) => Some(solid_fill(rgba)),
+        ClassifiedFill::LinearGradient { start, end, stops } => {
+            let x1 = x + start.x * w;
+            let y1 = y + start.y * h;
+            let x2 = x + end.x * w;
+            let y2 = y + end.y * h;
+            if !x1.is_finite() || !y1.is_finite() || !x2.is_finite() || !y2.is_finite() {
+                return None;
             }
-        },
+            if x1 == x2 && y1 == y2 {
+                return stops.last().map(|stop| solid_fill(stop.color));
+            }
+            let krilla_stops: Vec<Stop> = stops
+                .iter()
+                .map(|stop| Stop {
+                    offset: normalized_f32(stop.offset),
+                    color: rgb::Color::new(stop.color.r, stop.color.g, stop.color.b).into(),
+                    opacity: alpha_to_normalized(stop.color.a),
+                })
+                .collect();
+            let gradient = LinearGradient {
+                x1,
+                y1,
+                x2,
+                y2,
+                transform: Transform::identity(),
+                spread_method: SpreadMethod::Pad,
+                stops: krilla_stops,
+                anti_alias: false,
+            };
+            Some(Fill {
+                paint: gradient.into(),
+                opacity: NormalizedF32::ONE,
+                rule: FillRule::NonZero,
+            })
+        }
     }
 }
 
-pub(super) fn solid_fill(color: Rgba) -> Fill {
+fn solid_fill(color: Rgba) -> Fill {
     Fill {
         paint: rgb::Color::new(color.r, color.g, color.b).into(),
         opacity: alpha_to_normalized(color.a),
@@ -2113,7 +2035,7 @@ pub(super) fn solid_fill(color: Rgba) -> Fill {
     }
 }
 
-pub(super) fn make_stroke(side: BoundStrokeSide) -> Result<Stroke, F10Error> {
+fn make_stroke(side: BoundStrokeSide) -> Result<Stroke, F10Error> {
     let w = side.weight.get();
     if !w.is_finite() || w <= 0.0 {
         return Err(F10Error::PdfEmitFailed {
@@ -2159,14 +2081,7 @@ pub(super) fn make_stroke(side: BoundStrokeSide) -> Result<Stroke, F10Error> {
     })
 }
 
-fn clamp_radius(radius: f32, width: f32, height: f32) -> f32 {
-    if !radius.is_finite() || radius <= 0.0 || width <= 0.0 || height <= 0.0 {
-        return 0.0;
-    }
-    radius.min(width.min(height) * 0.5)
-}
-
-pub(super) fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, radius: f32) -> Option<Path> {
+fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, radius: f32) -> Option<Path> {
     if !x.is_finite() || !y.is_finite() || !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0
     {
         return None;

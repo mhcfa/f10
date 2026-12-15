@@ -443,7 +443,10 @@ fn s21_scenario_7_end_to_end_multi_scenario_lines_marks_light_dark_cjk_markdown_
     );
     assert!(matches!(
         compiled_fail.emit_pdf(),
-        Err(F10Error::EmitBlocked { error_count }) if error_count.get() >= 2
+        Err(F10Error::EmitBlocked {
+            target: crate::error::EmitTarget::Pdf,
+            error_count,
+        }) if error_count.get() >= 2
     ));
 
     let dbg_fail_a = compiled_fail

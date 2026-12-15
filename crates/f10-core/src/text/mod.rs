@@ -30,6 +30,28 @@ pub(crate) const SUPERSCRIPT_SIZE_SCALE: f32 = 0.65;
 /// Superscript upward baseline shift relative to the run's base `size`.
 pub(crate) const SUPERSCRIPT_BASELINE_SHIFT_RATIO: f32 = 0.35;
 
+/// Physical horizontal alignment after resolving logical `TextAlign` against paragraph direction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum PhysicalTextAlign {
+    Left,
+    Center,
+    Right,
+}
+
+/// Resolves logical `TextAlign` (`Start` / `Center` / `End`) against paragraph RTL direction.
+pub(crate) const fn resolve_physical_align(align: TextAlign, is_rtl: bool) -> PhysicalTextAlign {
+    match (align, is_rtl) {
+        (TextAlign::Start, false) | (TextAlign::End, true) => PhysicalTextAlign::Left,
+        (TextAlign::Center, _) => PhysicalTextAlign::Center,
+        (TextAlign::End, false) | (TextAlign::Start, true) => PhysicalTextAlign::Right,
+    }
+}
+
+/// Computes symmetric half-leading `(leading - (ascent + descent)) / 2.0`.
+pub(crate) fn half_leading(leading: f32, ascent: f32, descent: f32) -> f32 {
+    (leading - (ascent + descent)) / 2.0
+}
+
 /// Backend-agnostic single-style query for `FontMeasurer`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TextMeasureStyle<'a> {
@@ -165,11 +187,29 @@ pub(crate) struct ShapedParagraph {
     pub text: String,
     pub width: Pt,
     pub height: Pt,
+    #[cfg(any(feature = "pptx", test))]
+    pub is_rtl: bool,
+    #[cfg(any(feature = "pptx", test))]
+    pub top_half_leading: Pt,
     pub lines: Vec<ShapedLine>,
     pub missing_glyphs: Vec<MissingGlyph>,
 }
 
 impl ShapedParagraph {
+    pub(crate) fn empty() -> Self {
+        Self {
+            text: String::new(),
+            width: Pt::ZERO,
+            height: Pt::ZERO,
+            #[cfg(any(feature = "pptx", test))]
+            is_rtl: false,
+            #[cfg(any(feature = "pptx", test))]
+            top_half_leading: Pt::ZERO,
+            lines: Vec::new(),
+            missing_glyphs: Vec::new(),
+        }
+    }
+
     pub(crate) fn first_baseline(&self) -> Option<Pt> {
         self.lines.first().map(|line| line.baseline)
     }

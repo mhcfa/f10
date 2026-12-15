@@ -41,6 +41,23 @@ impl fmt::Display for NestedInlineKind {
     }
 }
 
+/// Target output format for `F10Error::EmitBlocked`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EmitTarget {
+    Pdf,
+    Pptx,
+}
+
+impl fmt::Display for EmitTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Pdf => f.write_str("PDF"),
+            Self::Pptx => f.write_str("PPTX"),
+        }
+    }
+}
+
 /// Stable machine-readable error code for `F10Error`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -75,6 +92,8 @@ pub enum ErrorCode {
     NodeCapacityExceeded,
     EmitBlocked,
     PdfEmitFailed,
+    PptxEmitFailed,
+    InvalidPptxOptions,
     InvalidPageSelector,
     MissingChartTheme,
     InvalidChart,
@@ -178,12 +197,19 @@ pub enum F10Error {
     #[error("node arena capacity exceeded")]
     NodeCapacityExceeded,
     #[error(
-        "cannot emit PDF: document has {error_count} hard layout {}",
+        "cannot emit {target}: document has {error_count} hard layout {}",
         if error_count.get() == 1 { "error" } else { "errors" }
     )]
-    EmitBlocked { error_count: NonZeroUsize },
+    EmitBlocked {
+        target: EmitTarget,
+        error_count: NonZeroUsize,
+    },
     #[error("PDF emission failed: {reason}")]
     PdfEmitFailed { reason: String },
+    #[error("PPTX emission failed: {reason}")]
+    PptxEmitFailed { reason: String },
+    #[error("invalid PPTX options: {reason}")]
+    InvalidPptxOptions { reason: String },
     #[error("invalid page selector `{selector}`: {reason}")]
     InvalidPageSelector { selector: String, reason: String },
     #[error("theme `{theme}` has no `chart` configuration required by chart at `{ast_path}`")]
@@ -226,6 +252,8 @@ impl F10Error {
             Self::NodeCapacityExceeded => ErrorCode::NodeCapacityExceeded,
             Self::EmitBlocked { .. } => ErrorCode::EmitBlocked,
             Self::PdfEmitFailed { .. } => ErrorCode::PdfEmitFailed,
+            Self::PptxEmitFailed { .. } => ErrorCode::PptxEmitFailed,
+            Self::InvalidPptxOptions { .. } => ErrorCode::InvalidPptxOptions,
             Self::InvalidPageSelector { .. } => ErrorCode::InvalidPageSelector,
             Self::MissingChartTheme { .. } => ErrorCode::MissingChartTheme,
             Self::InvalidChart { .. } => ErrorCode::InvalidChart,
@@ -243,6 +271,8 @@ impl F10Error {
             | Self::NodeCapacityExceeded
             | Self::EmitBlocked { .. }
             | Self::PdfEmitFailed { .. }
+            | Self::PptxEmitFailed { .. }
+            | Self::InvalidPptxOptions { .. }
             | Self::InvalidPageSelector { .. } => None,
             Self::EmptyDocument => Some("pages"),
             Self::DuplicatePageId { ast_path, .. }
@@ -277,7 +307,7 @@ mod tests {
     use std::error::Error;
     use std::num::NonZeroUsize;
 
-    use crate::error::{ErrorCode, F10Error, FontRegistryResource, NestedInlineKind};
+    use crate::error::{EmitTarget, ErrorCode, F10Error, FontRegistryResource, NestedInlineKind};
     use crate::geometry::{GeometryError, GeometryErrorKind};
 
     #[test]
@@ -563,6 +593,7 @@ mod tests {
             ),
             (
                 F10Error::EmitBlocked {
+                    target: EmitTarget::Pdf,
                     error_count: NonZeroUsize::new(1).unwrap(),
                 },
                 ErrorCode::EmitBlocked,
@@ -572,12 +603,33 @@ mod tests {
             ),
             (
                 F10Error::EmitBlocked {
+                    target: EmitTarget::Pdf,
                     error_count: NonZeroUsize::new(3).unwrap(),
                 },
                 ErrorCode::EmitBlocked,
                 "\"EMIT_BLOCKED\"",
                 None,
                 "cannot emit PDF: document has 3 hard layout errors",
+            ),
+            (
+                F10Error::EmitBlocked {
+                    target: EmitTarget::Pptx,
+                    error_count: NonZeroUsize::new(1).unwrap(),
+                },
+                ErrorCode::EmitBlocked,
+                "\"EMIT_BLOCKED\"",
+                None,
+                "cannot emit PPTX: document has 1 hard layout error",
+            ),
+            (
+                F10Error::EmitBlocked {
+                    target: EmitTarget::Pptx,
+                    error_count: NonZeroUsize::new(2).unwrap(),
+                },
+                ErrorCode::EmitBlocked,
+                "\"EMIT_BLOCKED\"",
+                None,
+                "cannot emit PPTX: document has 2 hard layout errors",
             ),
             (
                 F10Error::PdfEmitFailed {
@@ -587,6 +639,24 @@ mod tests {
                 "\"PDF_EMIT_FAILED\"",
                 None,
                 "PDF emission failed: missing cached font",
+            ),
+            (
+                F10Error::PptxEmitFailed {
+                    reason: "mixed page sizes".to_owned(),
+                },
+                ErrorCode::PptxEmitFailed,
+                "\"PPTX_EMIT_FAILED\"",
+                None,
+                "PPTX emission failed: mixed page sizes",
+            ),
+            (
+                F10Error::InvalidPptxOptions {
+                    reason: "blank fontMap key".to_owned(),
+                },
+                ErrorCode::InvalidPptxOptions,
+                "\"INVALID_PPTX_OPTIONS\"",
+                None,
+                "invalid PPTX options: blank fontMap key",
             ),
             (
                 F10Error::InvalidPageSelector {
@@ -651,5 +721,13 @@ mod tests {
         );
         assert_eq!(NestedInlineKind::Link.to_string(), "link");
         assert_eq!(NestedInlineKind::Sup.to_string(), "sup");
+
+        assert_eq!(serde_json::to_string(&EmitTarget::Pdf).unwrap(), "\"pdf\"");
+        assert_eq!(
+            serde_json::to_string(&EmitTarget::Pptx).unwrap(),
+            "\"pptx\""
+        );
+        assert_eq!(EmitTarget::Pdf.to_string(), "PDF");
+        assert_eq!(EmitTarget::Pptx.to_string(), "PPTX");
     }
 }

@@ -145,10 +145,10 @@ export function formatSummaryText(
   return `${lines.join("\n")}\n`;
 }
 
-export type RenderMode = "strict" | "debug";
+export type RenderMode = "strict" | "debug" | "pptx";
 
 /**
- * Formats `render` success status lines for strict and `--debug` modes.
+ * Formats `render` success status lines for strict PDF, `--debug` PDF, and PPTX modes.
  */
 export function formatRenderStatus(
   outputPath: string,
@@ -157,13 +157,25 @@ export function formatRenderStatus(
   mode: RenderMode,
 ): string {
   const outputLabel = outputPath === "-" ? "stdout" : outputPath;
-  if (mode === "debug") {
-    const errUnit = summary.errorCount === 1 ? "error" : "errors";
-    const warnUnit = summary.warningCount === 1 ? "warning" : "warnings";
-    return `Wrote debug PDF ${outputLabel} (${byteLength} bytes, ${summary.errorCount} ${errUnit}, ${summary.warningCount} ${warnUnit})\n`;
+  switch (mode) {
+    case "debug": {
+      const errUnit = summary.errorCount === 1 ? "error" : "errors";
+      const warnUnit = summary.warningCount === 1 ? "warning" : "warnings";
+      return `Wrote debug PDF ${outputLabel} (${byteLength} bytes, ${summary.errorCount} ${errUnit}, ${summary.warningCount} ${warnUnit})\n`;
+    }
+    case "pptx": {
+      const slideUnit = summary.pageCount === 1 ? "slide" : "slides";
+      return `Wrote PPTX ${outputLabel} (${byteLength} bytes, ${summary.pageCount} ${slideUnit})\n`;
+    }
+    case "strict": {
+      const pageUnit = summary.pageCount === 1 ? "page" : "pages";
+      return `Wrote ${outputLabel} (${byteLength} bytes, ${summary.pageCount} ${pageUnit})\n`;
+    }
+    default: {
+      const unreachable: never = mode;
+      throw new Error(`unexpected render mode: ${String(unreachable)}`);
+    }
   }
-  const pageUnit = summary.pageCount === 1 ? "page" : "pages";
-  return `Wrote ${outputLabel} (${byteLength} bytes, ${summary.pageCount} ${pageUnit})\n`;
 }
 
 /**
@@ -181,7 +193,7 @@ export function formatError(err: unknown): string {
 }
 
 /**
- * Formats strict `render` `EMIT_BLOCKED` error header followed by canonical diagnostic lines.
+ * Formats `render` `EMIT_BLOCKED` error header followed by canonical diagnostic lines.
  */
 export function formatEmitBlockedError(err: F10Error, diagnostics: readonly Diagnostic[]): string {
   const lines = [formatError(err).trimEnd()];

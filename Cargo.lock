@@ -134,8 +134,9 @@ dependencies = [
 
 [[package]]
 name = "f10-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
+ "crc32fast",
  "f10-fonts",
  "flate2",
  "image-webp",
@@ -144,25 +145,28 @@ dependencies = [
  "krilla-svg",
  "parley",
  "png",
+ "resvg",
  "serde",
  "serde_json",
  "skrifa 0.49.0",
  "thiserror",
+ "tiny-skia",
  "usvg",
  "zune-jpeg",
 ]
 
 [[package]]
 name = "f10-fonts"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "f10-wasm"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "f10-core",
  "f10-fonts",
  "image-webp",
+ "indexmap",
  "js-sys",
  "png",
  "serde",

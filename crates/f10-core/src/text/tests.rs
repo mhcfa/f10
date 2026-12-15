@@ -2806,3 +2806,149 @@ fn bundled_variable_fonts_shape_continuous_weights_italics_and_match_parley_cap_
         }
     }
 }
+
+#[test]
+fn physical_align_half_leading_and_shaped_paragraph_metadata() {
+    use crate::text::{PhysicalTextAlign, ShapedParagraph, half_leading, resolve_physical_align};
+
+    assert_eq!(
+        resolve_physical_align(TextAlign::Start, false),
+        PhysicalTextAlign::Left
+    );
+    assert_eq!(
+        resolve_physical_align(TextAlign::Center, false),
+        PhysicalTextAlign::Center
+    );
+    assert_eq!(
+        resolve_physical_align(TextAlign::End, false),
+        PhysicalTextAlign::Right
+    );
+    assert_eq!(
+        resolve_physical_align(TextAlign::Start, true),
+        PhysicalTextAlign::Right
+    );
+    assert_eq!(
+        resolve_physical_align(TextAlign::Center, true),
+        PhysicalTextAlign::Center
+    );
+    assert_eq!(
+        resolve_physical_align(TextAlign::End, true),
+        PhysicalTextAlign::Left
+    );
+
+    assert_eq!(half_leading(16.0, 8.0, 2.0), 3.0);
+    assert_eq!(half_leading(8.0, 8.0, 2.0), -1.0);
+
+    let empty = ShapedParagraph::empty();
+    assert!(empty.text.is_empty());
+    assert!(!empty.is_rtl);
+    assert_eq!(empty.top_half_leading, Pt::ZERO);
+
+    let mut fonts = FontSet::new();
+    fonts.register(DEFAULT_LATIN_FONTS[0].bytes).unwrap();
+    fonts.register(build_synthetic_arabic_font()).unwrap();
+    let shaper = TextShaper::new(&fonts);
+
+    // Generous leading produces positive `top_half_leading`; tight leading clamps to 0.
+    let latin_families = ["Instrument Sans"];
+    let latin_style = sans_run_style(&latin_families, 10.0);
+    let latin_runs = [ShapingRun {
+        text: "Hello",
+        style: latin_style,
+        run_index: 0,
+        link_index: None,
+    }];
+    let generous = shaper.shape_paragraph(
+        &ParagraphSpec {
+            base_style: latin_style,
+            leading: pt(24.0),
+            align: TextAlign::Start,
+            runs: &latin_runs,
+        },
+        TextWidthConstraint::Unbounded,
+    );
+    assert!(!generous.is_rtl);
+    assert!(generous.top_half_leading.get() > 4.0);
+
+    let tight = shaper.shape_paragraph(
+        &ParagraphSpec {
+            base_style: latin_style,
+            leading: pt(8.0),
+            align: TextAlign::Start,
+            runs: &latin_runs,
+        },
+        TextWidthConstraint::Unbounded,
+    );
+    assert!(!tight.is_rtl);
+    assert_eq!(tight.top_half_leading, Pt::ZERO);
+
+    // RTL Arabic sets `is_rtl == true`.
+    let arabic_families = ["Test Arabic"];
+    let arabic_style = sans_run_style(&arabic_families, 10.0);
+    let arabic_runs = [ShapingRun {
+        text: "\u{0627}\u{0628}\u{062A}",
+        style: arabic_style,
+        run_index: 0,
+        link_index: None,
+    }];
+    let rtl = shaper.shape_paragraph(
+        &ParagraphSpec {
+            base_style: arabic_style,
+            leading: pt(14.0),
+            align: TextAlign::Start,
+            runs: &arabic_runs,
+        },
+        TextWidthConstraint::Unbounded,
+    );
+    assert!(rtl.is_rtl);
+}
+
+#[test]
+fn measure_and_shape_text_matches_measure_text_and_exposes_rtl_and_glyph_runs() {
+    let mut fonts = default_latin_font_set();
+    fonts.register(build_synthetic_arabic_font()).unwrap();
+    fonts.register(build_synthetic_cjk_font()).unwrap();
+    let shaper = TextShaper::new(&fonts);
+
+    // Non-empty Latin: single pass matches `measure_text` exactly and populates glyph runs.
+    let latin_families = ["Instrument Sans"];
+    let latin_style = measure_style(&latin_families, 10.0);
+    let (measured, shaped) = shaper.measure_and_shape_text("Revenue 123", &latin_style);
+    let via_trait = shaper.measure_text("Revenue 123", &latin_style);
+    assert_eq!(measured, via_trait);
+    assert_eq!(shaped.text, "Revenue 123");
+    assert_eq!(shaped.width, measured.width);
+    assert!(!shaped.is_rtl);
+    assert_eq!(shaped.lines.len(), 1);
+    assert!(!shaped.lines[0].glyph_runs.is_empty());
+    assert_eq!(shaped.lines[0].glyph_runs[0].run_index, 0);
+
+    // RTL Arabic sets `is_rtl == true` and resolves Test Arabic face.
+    let rtl_families = ["Instrument Sans", "Test Arabic"];
+    let rtl_style = measure_style(&rtl_families, 10.0);
+    let (rtl_measured, rtl_shaped) =
+        shaper.measure_and_shape_text("\u{0627}\u{0628}\u{062A}", &rtl_style);
+    assert_eq!(
+        rtl_measured,
+        shaper.measure_text("\u{0627}\u{0628}\u{062A}", &rtl_style)
+    );
+    assert!(rtl_shaped.is_rtl);
+    assert!(rtl_measured.missing_glyphs.is_empty());
+
+    // Empty text returns positive font metrics + empty ShapedParagraph.
+    let (empty_m, empty_s) = shaper.measure_and_shape_text("", &latin_style);
+    assert_eq!(empty_m, shaper.measure_text("", &latin_style));
+    assert_eq!(empty_m.width, Pt::ZERO);
+    assert!(empty_m.ascent.is_positive());
+    assert!(empty_s.lines.is_empty());
+    assert!(!empty_s.is_rtl);
+
+    // Zero size returns zeroed metrics + preserves missing glyphs on both outputs.
+    let zero_style = measure_style(&latin_families, 0.0);
+    let (zero_m, zero_s) = shaper.measure_and_shape_text("\u{4E2D}", &zero_style);
+    assert_eq!(zero_m.width, Pt::ZERO);
+    assert_eq!(zero_m.ascent, Pt::ZERO);
+    assert_eq!(zero_m.cap_height, Pt::ZERO);
+    assert_eq!(zero_m.missing_glyphs.len(), 1);
+    assert_eq!(zero_s.missing_glyphs, zero_m.missing_glyphs);
+}

@@ -8,6 +8,7 @@ export type {
   MarkdownView,
   PageSelector,
   PageSummary,
+  PptxOptions,
   Size,
   WrapperDisplay,
 } from "./audit.js";
@@ -214,6 +215,7 @@ export {
   formatNumber,
   formatSignedDelta,
   hasBundledFonts,
+  hasPptxSupport,
   hasSvgSupport,
   init,
   initSync,

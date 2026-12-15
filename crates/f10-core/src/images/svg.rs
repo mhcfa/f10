@@ -1,5 +1,7 @@
 //! Hermetic Pass 2 SVG/SVGZ decoding, embedded `data:` URI validation, and vector-only intrinsic bounds checks.
 
+#[cfg(any(feature = "pptx", test))]
+use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
 
 use crate::fonts::FontSet;
@@ -154,14 +156,132 @@ pub(super) fn decode_svg(data: &ImageBytes, fonts: &FontSet) -> Result<DecodedIm
         format: ImageFormat::Svg,
         natural_width,
         natural_height,
+        #[cfg(any(feature = "pptx", test))]
+        raw_bytes: data.clone(),
         payload: DecodedImagePayload::Svg {
             tree: Arc::new(tree),
             has_visible_content,
             content_bbox,
-            #[cfg(test)]
-            raw_bytes: data.clone(),
         },
     })
+}
+
+/// Walks the entire `usvg::Tree` — including direct children, `<mask>` (and nested masks),
+/// `<clipPath>` (and nested clip paths), and `<pattern>` fills/strokes — returning `true` if any
+/// `Node::Text`, `ImageKind::WEBP`, or nested `ImageKind::SVG` is present.
+///
+/// Desktop PowerPoint's native SVG renderer lacks access to hermetic `FontSet` faces and does not
+/// render embedded `data:image/webp` or recursive nested `data:image/svg+xml` payloads, so any of
+/// these routes through `resvg` + `tiny-skia` PNG rasterization.
+#[cfg(any(feature = "pptx", test))]
+pub(crate) fn svg_requires_raster_fallback(tree: &usvg::Tree) -> bool {
+    group_requires_raster_fallback(tree.root())
+}
+
+#[cfg(any(feature = "pptx", test))]
+fn group_requires_raster_fallback(group: &usvg::Group) -> bool {
+    if let Some(clip_path) = group.clip_path()
+        && clip_path_requires_raster_fallback(clip_path)
+    {
+        return true;
+    }
+    if let Some(mask) = group.mask()
+        && mask_requires_raster_fallback(mask)
+    {
+        return true;
+    }
+
+    for child in group.children() {
+        match child {
+            usvg::Node::Group(g) => {
+                if group_requires_raster_fallback(g) {
+                    return true;
+                }
+            }
+            usvg::Node::Path(path) => {
+                if let Some(fill) = path.fill()
+                    && paint_requires_raster_fallback(fill.paint())
+                {
+                    return true;
+                }
+                if let Some(stroke) = path.stroke()
+                    && paint_requires_raster_fallback(stroke.paint())
+                {
+                    return true;
+                }
+            }
+            usvg::Node::Image(img) => match img.kind() {
+                usvg::ImageKind::WEBP(_) | usvg::ImageKind::SVG(_) => return true,
+                usvg::ImageKind::JPEG(_) | usvg::ImageKind::PNG(_) | usvg::ImageKind::GIF(_) => {}
+            },
+            usvg::Node::Text(_) => return true,
+        }
+    }
+    false
+}
+
+#[cfg(any(feature = "pptx", test))]
+fn clip_path_requires_raster_fallback(clip_path: &usvg::ClipPath) -> bool {
+    if let Some(nested) = clip_path.clip_path()
+        && clip_path_requires_raster_fallback(nested)
+    {
+        return true;
+    }
+    group_requires_raster_fallback(clip_path.root())
+}
+
+#[cfg(any(feature = "pptx", test))]
+fn mask_requires_raster_fallback(mask: &usvg::Mask) -> bool {
+    if let Some(nested) = mask.mask()
+        && mask_requires_raster_fallback(nested)
+    {
+        return true;
+    }
+    group_requires_raster_fallback(mask.root())
+}
+
+#[cfg(any(feature = "pptx", test))]
+fn paint_requires_raster_fallback(paint: &usvg::Paint) -> bool {
+    match paint {
+        usvg::Paint::Color(_) | usvg::Paint::LinearGradient(_) | usvg::Paint::RadialGradient(_) => {
+            false
+        }
+        usvg::Paint::Pattern(pat) => group_requires_raster_fallback(pat.root()),
+    }
+}
+
+/// Extracts uncompressed, BOM-stripped, UTF-8 validated SVG bytes from plain SVG or gzipped SVGZ.
+///
+/// Plain (non-gzipped) SVG inputs return a zero-copy `Cow::Borrowed` slice (after stripping any
+/// optional leading UTF-8 BOM), while gunzipped SVGZ inputs return `Cow::Owned`.
+#[cfg(any(feature = "pptx", test))]
+pub(crate) fn extract_plain_svg_bytes(raw_bytes: &[u8]) -> Result<Cow<'_, [u8]>, String> {
+    use std::io::Read as _;
+
+    if raw_bytes.starts_with(&[0x1F, 0x8B]) {
+        let mut decoder = flate2::read::GzDecoder::new(raw_bytes);
+        let mut out = Vec::with_capacity(raw_bytes.len().saturating_mul(2));
+        decoder
+            .read_to_end(&mut out)
+            .map_err(|err| format!("failed to gunzip SVGZ bytes: {err}"))?;
+        if out.starts_with(b"\xEF\xBB\xBF") {
+            out.drain(..3);
+        }
+        if out.is_empty() {
+            return Err("SVG payload is empty".to_owned());
+        }
+        std::str::from_utf8(&out)
+            .map_err(|err| format!("SVG payload is not valid UTF-8: {err}"))?;
+        return Ok(Cow::Owned(out));
+    }
+
+    let stripped = raw_bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(raw_bytes);
+    if stripped.is_empty() {
+        return Err("SVG payload is empty".to_owned());
+    }
+    std::str::from_utf8(stripped)
+        .map_err(|err| format!("SVG payload is not valid UTF-8: {err}"))?;
+    Ok(Cow::Borrowed(stripped))
 }
 
 fn svg_group_has_visible_content(group: &usvg::Group) -> bool {
@@ -637,4 +757,226 @@ fn validate_svg_tree_intrinsic(tree: &usvg::Tree) -> Result<[f32; 4], String> {
     validator.check_group(tree.root(), SvgLocalSpace::root())?;
     let bb = validator.content_bbox;
     Ok([bb.left(), bb.top(), bb.right(), bb.bottom()])
+}
+
+#[cfg(test)]
+mod tests {
+    use f10_fonts::DEFAULT_LATIN_FONTS;
+
+    use crate::fonts::FontSet;
+    use crate::images::svg::decode_svg;
+    use crate::images::{
+        DecodedImagePayload, ImageBytes, extract_plain_svg_bytes, svg_requires_raster_fallback,
+    };
+    use crate::test_support::image_fixtures::{
+        encode_base64, make_png_rgb, make_svgz, make_webp_rgb,
+    };
+
+    fn latin_fonts() -> FontSet {
+        let mut fonts = FontSet::new();
+        for bundled in DEFAULT_LATIN_FONTS {
+            fonts.register(bundled.bytes).unwrap();
+        }
+        fonts
+    }
+
+    fn decode_tree(svg: &[u8], fonts: &FontSet) -> std::sync::Arc<usvg::Tree> {
+        let decoded = decode_svg(&ImageBytes::from(svg.to_vec()), fonts).unwrap();
+        match decoded.payload {
+            DecodedImagePayload::Svg { tree, .. } => tree,
+            DecodedImagePayload::Raster { .. } => panic!("expected SVG payload"),
+        }
+    }
+
+    #[test]
+    fn svg_requires_raster_fallback_detects_text_webp_and_nested_svg_in_all_tree_positions() {
+        let fonts = latin_fonts();
+        let png_b64 = encode_base64(&make_png_rgb(4, 4));
+        let webp_b64 = encode_base64(&make_webp_rgb(4, 4));
+
+        // Pure vector SVGs (paths, gradients, pattern with path, mask with path, clipPath with
+        // path, embedded PNG) must NOT require raster fallback.
+        let nested_pure = encode_base64(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><circle cx="10" cy="10" r="8" fill="#0d9488"/></svg>"##,
+        );
+        let pure_svg = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80">
+                <defs>
+                    <pattern id="p" width="10" height="10" patternUnits="userSpaceOnUse"><rect width="5" height="5" fill="#2563eb"/></pattern>
+                    <mask id="m"><rect width="80" height="80" fill="white"/></mask>
+                    <clipPath id="c"><circle cx="40" cy="40" r="35"/></clipPath>
+                </defs>
+                <g mask="url(#m)" clip-path="url(#c)">
+                    <rect width="80" height="80" fill="url(#p)"/>
+                    <image width="10" height="10" href="data:image/png;base64,{png_b64}"/>
+                </g>
+            </svg>"##
+        );
+        assert!(
+            !svg_requires_raster_fallback(&decode_tree(pure_svg.as_bytes(), &fonts)),
+            "pure-vector SVG with embedded PNG must stay vector"
+        );
+
+        // Nested `data:image/svg+xml` (even when pure-vector) requires raster fallback because
+        // PowerPoint desktop's native SVG renderer drops nested SVG data URIs.
+        let nested_svg_cases: [(&str, String); 4] = [
+            (
+                "direct_nested_pure_svg",
+                format!(
+                    r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><image width="40" height="40" href="data:image/svg+xml;base64,{nested_pure}"/></svg>"##
+                ),
+            ),
+            (
+                "nested_pure_svg_in_mask",
+                format!(
+                    r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><defs><mask id="m"><image width="40" height="40" href="data:image/svg+xml;base64,{nested_pure}"/></mask></defs><rect width="40" height="40" fill="#2563eb" mask="url(#m)"/></svg>"##
+                ),
+            ),
+            (
+                "nested_pure_svg_in_pattern_fill",
+                format!(
+                    r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><defs><pattern id="p" width="20" height="20" patternUnits="userSpaceOnUse"><image width="20" height="20" href="data:image/svg+xml;base64,{nested_pure}"/></pattern></defs><rect width="40" height="40" fill="url(#p)"/></svg>"##
+                ),
+            ),
+            (
+                "nested_pure_svg_in_pattern_stroke",
+                format!(
+                    r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><defs><pattern id="p" width="20" height="20" patternUnits="userSpaceOnUse"><image width="20" height="20" href="data:image/svg+xml;base64,{nested_pure}"/></pattern></defs><rect x="2" y="2" width="36" height="36" fill="none" stroke="url(#p)" stroke-width="4"/></svg>"##
+                ),
+            ),
+        ];
+        for (label, svg) in nested_svg_cases {
+            assert!(
+                svg_requires_raster_fallback(&decode_tree(svg.as_bytes(), &fonts)),
+                "expected raster fallback for {label}"
+            );
+        }
+
+        // `<text>` in every position: direct, mask, nested mask, clipPath, nested clipPath,
+        // pattern fill, pattern stroke, and nested `data:image/svg+xml`.
+        let nested_text = encode_base64(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><text x="2" y="14" font-family="Instrument Sans" font-size="12" fill="#111827">Hi</text></svg>"##,
+        );
+        let text_cases: [(&str, String); 8] = [
+            (
+                "direct_text",
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="20"><text x="4" y="14" font-family="Instrument Sans" font-size="12" fill="#111827">A</text></svg>"##.to_owned(),
+            ),
+            (
+                "text_in_mask",
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="20"><defs><mask id="m"><text x="4" y="14" font-family="Instrument Sans" font-size="12" fill="white">M</text></mask></defs><rect width="60" height="20" fill="#2563eb" mask="url(#m)"/></svg>"##.to_owned(),
+            ),
+            (
+                "text_in_nested_mask",
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="20"><defs><mask id="m2"><text x="4" y="14" font-family="Instrument Sans" font-size="12" fill="white">N</text></mask><mask id="m1" mask="url(#m2)"><rect width="60" height="20" fill="white"/></mask></defs><rect width="60" height="20" fill="#2563eb" mask="url(#m1)"/></svg>"##.to_owned(),
+            ),
+            (
+                "text_in_clip_path",
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="20"><defs><clipPath id="c"><text x="4" y="14" font-family="Instrument Sans" font-size="12">C</text></clipPath></defs><rect width="60" height="20" fill="#2563eb" clip-path="url(#c)"/></svg>"##.to_owned(),
+            ),
+            (
+                "text_in_nested_clip_path",
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="20"><defs><clipPath id="c2"><text x="4" y="14" font-family="Instrument Sans" font-size="12">K</text></clipPath><clipPath id="c1" clip-path="url(#c2)"><rect width="60" height="20"/></clipPath></defs><rect width="60" height="20" fill="#2563eb" clip-path="url(#c1)"/></svg>"##.to_owned(),
+            ),
+            (
+                "text_in_pattern_fill",
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="20"><defs><pattern id="p" width="20" height="20" patternUnits="userSpaceOnUse"><text x="2" y="14" font-family="Instrument Sans" font-size="12" fill="#111827">P</text></pattern></defs><rect width="60" height="20" fill="url(#p)"/></svg>"##.to_owned(),
+            ),
+            (
+                "text_in_pattern_stroke",
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="20"><defs><pattern id="p" width="20" height="20" patternUnits="userSpaceOnUse"><text x="2" y="14" font-family="Instrument Sans" font-size="12" fill="#111827">S</text></pattern></defs><rect x="2" y="2" width="56" height="16" fill="none" stroke="url(#p)" stroke-width="4"/></svg>"##.to_owned(),
+            ),
+            (
+                "text_in_nested_svg",
+                format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="20"><image width="60" height="20" href="data:image/svg+xml;base64,{nested_text}"/></svg>"##),
+            ),
+        ];
+        for (label, svg) in text_cases {
+            assert!(
+                svg_requires_raster_fallback(&decode_tree(svg.as_bytes(), &fonts)),
+                "expected raster fallback for {label}"
+            );
+        }
+
+        // `data:image/webp` in direct child, mask, pattern fill, pattern stroke, and nested SVG.
+        let nested_webp = encode_base64(
+            format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><image width="20" height="20" href="data:image/webp;base64,{webp_b64}"/></svg>"##).as_bytes(),
+        );
+        let webp_cases: [(&str, String); 5] = [
+            (
+                "direct_webp",
+                format!(
+                    r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><image width="40" height="40" href="data:image/webp;base64,{webp_b64}"/></svg>"##
+                ),
+            ),
+            (
+                "webp_in_mask",
+                format!(
+                    r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><defs><mask id="m"><image width="40" height="40" href="data:image/webp;base64,{webp_b64}"/></mask></defs><rect width="40" height="40" fill="#2563eb" mask="url(#m)"/></svg>"##
+                ),
+            ),
+            (
+                "webp_in_pattern_fill",
+                format!(
+                    r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><defs><pattern id="p" width="10" height="10" patternUnits="userSpaceOnUse"><image width="10" height="10" href="data:image/webp;base64,{webp_b64}"/></pattern></defs><rect width="40" height="40" fill="url(#p)"/></svg>"##
+                ),
+            ),
+            (
+                "webp_in_pattern_stroke",
+                format!(
+                    r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><defs><pattern id="p" width="10" height="10" patternUnits="userSpaceOnUse"><image width="10" height="10" href="data:image/webp;base64,{webp_b64}"/></pattern></defs><rect x="2" y="2" width="36" height="36" fill="none" stroke="url(#p)" stroke-width="4"/></svg>"##
+                ),
+            ),
+            (
+                "webp_in_nested_svg",
+                format!(
+                    r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><image width="40" height="40" href="data:image/svg+xml;base64,{nested_webp}"/></svg>"##
+                ),
+            ),
+        ];
+        for (label, svg) in webp_cases {
+            assert!(
+                svg_requires_raster_fallback(&decode_tree(svg.as_bytes(), &fonts)),
+                "expected raster fallback for {label}"
+            );
+        }
+    }
+
+    #[test]
+    fn extract_plain_svg_bytes_handles_bom_svgz_and_errors() {
+        use std::borrow::Cow;
+
+        let plain = r##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="20" height="10" fill="red"/></svg>"##;
+        let plain_out = extract_plain_svg_bytes(plain.as_bytes()).unwrap();
+        assert!(matches!(plain_out, Cow::Borrowed(_)));
+        assert_eq!(plain_out.as_ref(), plain.as_bytes());
+        assert!(std::ptr::eq(plain_out.as_ref().as_ptr(), plain.as_ptr()));
+
+        let mut with_bom = b"\xEF\xBB\xBF".to_vec();
+        with_bom.extend_from_slice(plain.as_bytes());
+        let bom_out = extract_plain_svg_bytes(&with_bom).unwrap();
+        assert!(matches!(bom_out, Cow::Borrowed(_)));
+        assert_eq!(bom_out.as_ref(), plain.as_bytes());
+        assert!(std::ptr::eq(
+            bom_out.as_ref().as_ptr(),
+            with_bom[3..].as_ptr()
+        ));
+
+        let svgz = make_svgz(plain);
+        let svgz_out = extract_plain_svg_bytes(&svgz).unwrap();
+        assert!(matches!(svgz_out, Cow::Owned(_)));
+        assert_eq!(svgz_out.as_ref(), plain.as_bytes());
+
+        let bom_str = format!("\u{FEFF}{plain}");
+        let svgz_bom = make_svgz(&bom_str);
+        let svgz_bom_out = extract_plain_svg_bytes(&svgz_bom).unwrap();
+        assert!(matches!(svgz_bom_out, Cow::Owned(_)));
+        assert_eq!(svgz_bom_out.as_ref(), plain.as_bytes());
+
+        // Error cases: corrupt gzip, non-UTF-8, empty.
+        assert!(extract_plain_svg_bytes(&[0x1F, 0x8B, 0x08, 0xFF, 0x00]).is_err());
+        assert!(extract_plain_svg_bytes(&[0xFF, 0xFE, 0x80]).is_err());
+        assert!(extract_plain_svg_bytes(b"").is_err());
+        assert!(extract_plain_svg_bytes(b"\xEF\xBB\xBF").is_err());
+    }
 }

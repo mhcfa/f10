@@ -33,6 +33,7 @@ export class CompiledDocument implements Disposable {
   diagnostics(): string;
   emitDebugPdf(optionsJson?: string | null): Uint8Array;
   emitPdf(): Uint8Array;
+  emitPptx(optionsJson?: string | null): Uint8Array;
   summary(): string;
   toMarkdown(view: string, optionsJson?: string | null): string;
 }
@@ -68,6 +69,8 @@ export function formatNumber(value: number, format?: string | null): string;
 export function formatSignedDelta(value: number, format?: string | null): string;
 
 export function hasBundledFonts(): boolean;
+
+export function hasPptxSupport(): boolean;
 
 export function hasSvgSupport(): boolean;
 

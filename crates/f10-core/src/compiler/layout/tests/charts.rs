@@ -137,7 +137,10 @@ fn s20_scenario_5_pass3_chart_boundedness_too_small_collisions_and_missing_glyph
     .unwrap();
     assert!(matches!(
         compiled_u.emit_pdf(),
-        Err(crate::error::F10Error::EmitBlocked { error_count }) if error_count.get() == 3
+        Err(crate::error::F10Error::EmitBlocked {
+            target: crate::error::EmitTarget::Pdf,
+            error_count,
+        }) if error_count.get() == 3
     ));
 
     // (b) Bounded chart slot too small for `minPlotSize` (80x50pt) -> CHART_TOO_SMALL + EmitBlocked.
@@ -169,7 +172,10 @@ fn s20_scenario_5_pass3_chart_boundedness_too_small_collisions_and_missing_glyph
         crate::compile(&serde_json::to_string(&small_doc).unwrap(), &fonts, &images).unwrap();
     assert!(matches!(
         compiled_s.emit_pdf(),
-        Err(crate::error::F10Error::EmitBlocked { error_count }) if error_count.get() == 1
+        Err(crate::error::F10Error::EmitBlocked {
+            target: crate::error::EmitTarget::Pdf,
+            error_count,
+        }) if error_count.get() == 1
     ));
 
     // (c) Narrow chart overlapping adjacent value labels AND corner `upperRight` legend card collision ->
@@ -238,7 +244,10 @@ fn s20_scenario_5_pass3_chart_boundedness_too_small_collisions_and_missing_glyph
     .unwrap();
     assert!(matches!(
         compiled_c.emit_pdf(),
-        Err(crate::error::F10Error::EmitBlocked { error_count }) if error_count.get() == 2
+        Err(crate::error::F10Error::EmitBlocked {
+            target: crate::error::EmitTarget::Pdf,
+            error_count,
+        }) if error_count.get() == 2
     ));
 
     // (d) Unmapped CJK characters across categories/valueFmt/axisLabel under Latin-only font ->
@@ -287,7 +296,10 @@ fn s20_scenario_5_pass3_chart_boundedness_too_small_collisions_and_missing_glyph
     .unwrap();
     assert!(matches!(
         compiled_mg.emit_pdf(),
-        Err(crate::error::F10Error::EmitBlocked { error_count }) if error_count.get() == 1
+        Err(crate::error::F10Error::EmitBlocked {
+            target: crate::error::EmitTarget::Pdf,
+            error_count,
+        }) if error_count.get() == 1
     ));
 }
 

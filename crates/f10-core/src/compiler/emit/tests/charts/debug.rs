@@ -215,7 +215,10 @@ fn s20_scenario_7_debug_pdf_chart_plot_box_overlays_and_diagnostic_highlights() 
     .unwrap();
     assert!(matches!(
         compiled_fail.emit_pdf(),
-        Err(F10Error::EmitBlocked { error_count }) if error_count.get() == 3
+        Err(F10Error::EmitBlocked {
+            target: crate::error::EmitTarget::Pdf,
+            error_count,
+        }) if error_count.get() == 3
     ));
     let dbg_fail_a = compiled_fail
         .emit_debug_pdf(&DebugPdfOptions::default())

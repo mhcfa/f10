@@ -3,9 +3,9 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
-import type { PageSelector, WrapperDisplay } from "../../audit.js";
+import type { PageSelector, PptxOptions, WrapperDisplay } from "../../audit.js";
 import { F10Error } from "../../errors.js";
-import { isPlainRecord } from "../../validate.js";
+import { defineDataProperty, isPlainRecord } from "../../validate.js";
 import { describeError } from "./format.js";
 import { GUIDE_TOPICS, isGuideTopicName } from "./skills.js";
 import type { GuideMode, GuideTopicName, OverwritePolicy } from "./skills.js";
@@ -37,12 +37,18 @@ export interface CheckCommand {
   readonly baseDir?: string;
 }
 
+export type RenderFormat = "pdf" | "pptx";
+
 export type RenderCommandMode =
   | { readonly kind: "strict" }
   | {
       readonly kind: "debug";
       readonly pages?: readonly PageSelector[];
       readonly wrappers?: WrapperDisplay;
+    }
+  | {
+      readonly kind: "pptx";
+      readonly pptxOptions?: PptxOptions;
     };
 
 export interface RenderCommand {
@@ -91,7 +97,7 @@ const MAIN_HELP = `Usage:
 
 Commands:
   check <input>             Inspect layout diagnostics, Markdown map, or summary
-  render <input> -o <path>  Compile production or debug X-ray PDF
+  render <input> -o <path>  Compile production PDF, debug X-ray PDF, or editable PPTX
   guide [topic]             Print packaged f10 authoring guide and topic references
   agent <subcommand>        Manage agent skill files (e.g. "agent init")
 
@@ -123,11 +129,13 @@ const RENDER_HELP = `Usage:
   f10 render <input> -o <path> [options]
 
 Compile a DocumentSpec JSON file, UTF-8 JSON on stdin ("-"), or JS/TS module
-(.js, .mjs, .cjs, .ts, .mts) into a deterministic PDF 1.7 file or stdout ("-").
+(.js, .mjs, .cjs, .ts, .mts) into a deterministic PDF 1.7 or PPTX file, or stdout ("-").
 
 Options:
-  -o, --output <path>                  Output PDF file path, or "-" for stdout (required)
-      --debug                          Emit permissive X-ray debug PDF even with Pass 3 errors
+  -o, --output <path>                  Output file path, or "-" for stdout (required)
+  -f, --format <pdf|pptx>              Output format (default: pptx if -o ends with .pptx, else pdf)
+      --font-map <from=to>             Map source font family to PowerPoint typeface (repeatable; pptx only)
+      --debug                          Emit permissive X-ray debug PDF even with Pass 3 errors (pdf only)
   -p, --page <selector>                Filter page (repeatable; --debug only)
       --wrappers <collapsed|expanded>  Wrapper box display (--debug only; default: collapsed)
       --font <path>                    Register extra font file (repeatable; resolved from cwd)
@@ -407,12 +415,51 @@ function parseCheckArgs(args: readonly string[]): ParsedCliCommand {
   };
 }
 
+function parseRenderFormat(raw: string | undefined, outputPath: string): RenderFormat {
+  if (raw === undefined) {
+    return outputPath.toLowerCase().endsWith(".pptx") ? "pptx" : "pdf";
+  }
+  if (raw === "pdf" || raw === "pptx") {
+    return raw;
+  }
+  throw new CliUsageError(`invalid --format "${raw}" (expected "pdf" or "pptx")`);
+}
+
+function parseFontMapEntries(rawEntries: readonly string[]): Readonly<Record<string, string>> {
+  const fontMap: Record<string, string> = {};
+  for (const entry of rawEntries) {
+    const eqIndex = entry.indexOf("=");
+    if (eqIndex === -1) {
+      throw new CliUsageError(`invalid --font-map "${entry}" (expected "<from>=<to>")`);
+    }
+    const from = entry.slice(0, eqIndex);
+    const to = entry.slice(eqIndex + 1);
+    if (from.trim().length === 0) {
+      throw new CliUsageError(
+        `invalid --font-map "${entry}": source font family must not be empty or whitespace-only`,
+      );
+    }
+    if (to.trim().length === 0) {
+      throw new CliUsageError(
+        `invalid --font-map "${entry}": target typeface must not be empty or whitespace-only`,
+      );
+    }
+    if (Object.hasOwn(fontMap, from)) {
+      throw new CliUsageError(`duplicate --font-map source font family "${from}"`);
+    }
+    defineDataProperty(fontMap, from, to);
+  }
+  return fontMap;
+}
+
 function runRenderParseArgs(args: readonly string[]) {
   try {
     return parseArgs({
       args: [...args],
       options: {
         output: { type: "string", short: "o" },
+        format: { type: "string", short: "f" },
+        "font-map": { type: "string", multiple: true },
         debug: { type: "boolean" },
         page: { type: "string", short: "p", multiple: true },
         wrappers: { type: "string" },
@@ -447,27 +494,54 @@ function parseRenderArgs(args: readonly string[]): ParsedCliCommand {
     throw new CliUsageError("--output path must not be empty");
   }
 
+  const format = parseRenderFormat(parsed.values.format, rawOutput);
   const isDebug = parsed.values.debug === true;
   const rawPages = parsed.values.page;
   const rawWrappers = parsed.values.wrappers;
+  const rawFontMaps = parsed.values["font-map"];
 
   let mode: RenderCommandMode;
-  if (isDebug) {
-    const pages = rawPages !== undefined ? rawPages.map(parsePageSelector) : undefined;
-    const wrappers = rawWrappers !== undefined ? parseWrapperDisplay(rawWrappers) : undefined;
-    mode = {
-      kind: "debug",
-      ...(pages !== undefined ? { pages } : {}),
-      ...(wrappers !== undefined ? { wrappers } : {}),
-    };
-  } else {
+  if (format === "pptx") {
+    if (isDebug) {
+      throw new CliUsageError("--debug is only supported with PDF output (not PPTX output)");
+    }
     if (rawPages !== undefined && rawPages.length > 0) {
-      throw new CliUsageError("--page is only supported when --debug is set");
+      throw new CliUsageError("--page is only supported with --debug PDF output (not PPTX output)");
     }
     if (rawWrappers !== undefined) {
-      throw new CliUsageError("--wrappers is only supported when --debug is set");
+      throw new CliUsageError(
+        "--wrappers is only supported with --debug PDF output (not PPTX output)",
+      );
     }
-    mode = { kind: "strict" };
+    if (rawFontMaps !== undefined && rawFontMaps.length > 0) {
+      const fontMap = parseFontMapEntries(rawFontMaps);
+      mode = { kind: "pptx", pptxOptions: { fontMap } };
+    } else {
+      mode = { kind: "pptx" };
+    }
+  } else {
+    if (rawFontMaps !== undefined && rawFontMaps.length > 0) {
+      throw new CliUsageError(
+        "--font-map is only supported with PPTX output (--format pptx or .pptx output path)",
+      );
+    }
+    if (isDebug) {
+      const pages = rawPages !== undefined ? rawPages.map(parsePageSelector) : undefined;
+      const wrappers = rawWrappers !== undefined ? parseWrapperDisplay(rawWrappers) : undefined;
+      mode = {
+        kind: "debug",
+        ...(pages !== undefined ? { pages } : {}),
+        ...(wrappers !== undefined ? { wrappers } : {}),
+      };
+    } else {
+      if (rawPages !== undefined && rawPages.length > 0) {
+        throw new CliUsageError("--page is only supported when --debug is set");
+      }
+      if (rawWrappers !== undefined) {
+        throw new CliUsageError("--wrappers is only supported when --debug is set");
+      }
+      mode = { kind: "strict" };
+    }
   }
 
   const fontSources = extractFontSources(parsed.tokens);

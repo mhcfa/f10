@@ -295,6 +295,7 @@ describe("f10-wasm S15 acceptance scenarios", () => {
   test("Scenario 1: bundled font loading, face inspection, and atomic registration rollback", () => {
     assert.strictEqual(defaultMod.hasBundledFonts(), true);
     assert.strictEqual(defaultMod.hasSvgSupport(), true);
+    assert.strictEqual(defaultMod.hasPptxSupport(), true);
 
     const bundled = defaultMod.FontSet.withBundledLatin();
     try {
@@ -709,7 +710,7 @@ describe("f10-wasm S15 acceptance scenarios", () => {
   });
 
   test("Scenario 3: end-to-end live bit-for-bit parity with native f10-core (clean rich document)", () => {
-    // Verify CompiledDocument exports strictly the 5 facade methods plus wasm-bindgen lifecycle hooks.
+    // Verify CompiledDocument exports strictly the 6 facade methods plus wasm-bindgen lifecycle hooks.
     const protoMethods = Object.getOwnPropertyNames(
       defaultMod.CompiledDocument.prototype,
     ).sort();
@@ -719,6 +720,7 @@ describe("f10-wasm S15 acceptance scenarios", () => {
       "diagnostics",
       "emitDebugPdf",
       "emitPdf",
+      "emitPptx",
       "free",
       "summary",
       "toMarkdown",
@@ -935,6 +937,13 @@ describe("f10-wasm S15 acceptance scenarios", () => {
       assert.strictEqual(doc.toMarkdown("layout"), expectedMarkdown);
 
       assertF10Error(() => doc.emitPdf(), "EMIT_BLOCKED");
+      assertF10Error(() => doc.emitPptx(), "EMIT_BLOCKED");
+      // Malformed JSON and invalid fontMap fail ahead of EMIT_BLOCKED.
+      assertF10Error(() => doc.emitPptx('{"unknown":true}'), "INVALID_JSON");
+      assertF10Error(
+        () => doc.emitPptx('{"fontMap":{"":"Arial"}}'),
+        "INVALID_PPTX_OPTIONS",
+      );
 
       const debugPdf = doc.emitDebugPdf();
       assertBytesEqual(
@@ -1104,9 +1113,14 @@ describe("f10-wasm S15 acceptance scenarios", () => {
     );
     assert.match(defaultDts, /static withBundledLatin\(\): FontSet;/);
     assert.doesNotMatch(minimalDts, /withBundledLatin/);
+    assert.match(defaultDts, /export function hasPptxSupport\(\): boolean;/);
+    assert.match(minimalDts, /export function hasPptxSupport\(\): boolean;/);
+    assert.match(defaultDts, /emitPptx\(optionsJson\?: string \| null\): Uint8Array;/);
+    assert.match(minimalDts, /emitPptx\(optionsJson\?: string \| null\): Uint8Array;/);
 
     assert.strictEqual(minimalMod.hasBundledFonts(), false);
     assert.strictEqual(minimalMod.hasSvgSupport(), false);
+    assert.strictEqual(minimalMod.hasPptxSupport(), false);
     assert.strictEqual(minimalMod.FontSet.withBundledLatin, undefined);
     assert.strictEqual("withBundledLatin" in minimalMod.FontSet, false);
 
@@ -1146,6 +1160,17 @@ describe("f10-wasm S15 acceptance scenarios", () => {
           readOracleBytes("fixtures", "raster", "debug_default.pdf"),
           "--no-default-features raster emitDebugPdf() parity",
         );
+        // PPTX emission is gated cleanly behind the `pptx` feature even with valid fontMap JSON.
+        assertF10Error(() => doc.emitPptx(), "PPTX_EMIT_FAILED");
+        assertF10Error(
+          () => doc.emitPptx('{"fontMap":{"Instrument Sans":"Arial"}}'),
+          "PPTX_EMIT_FAILED",
+        );
+        assertF10Error(
+          () => doc.emitPptx('{"fontMap":{"":"Arial"}}'),
+          "PPTX_EMIT_FAILED",
+        );
+        assertF10Error(() => doc.emitPptx('{"unknown":true}'), "INVALID_JSON");
       } finally {
         doc.free();
       }
@@ -1159,6 +1184,112 @@ describe("f10-wasm S15 acceptance scenarios", () => {
         "pages[0].root.key",
       );
     } finally {
+      images.free();
+      fonts.free();
+    }
+  });
+
+  test("Scenario 8: native bit-for-bit PPTX parity, fontMap, mixed-size rejection, and options contracts", () => {
+    assert.strictEqual(defaultMod.hasPptxSupport(), true);
+
+    const fonts = defaultMod.FontSet.withBundledLatin();
+    const images = populateCleanImages(defaultMod, true);
+    const pptxSpec = readOracleUtf8("fixtures", "pptx", "spec.json");
+    const expectedPptx = readOracleBytes("fixtures", "pptx", "output.pptx");
+    const mappedOptionsJson = readOracleUtf8(
+      "fixtures",
+      "pptx",
+      "mapped_options.json",
+    );
+    const expectedMappedPptx = readOracleBytes(
+      "fixtures",
+      "pptx",
+      "output_mapped.pptx",
+    );
+
+    const doc = defaultMod.compile(pptxSpec, fonts, images);
+    try {
+      assert.strictEqual(doc.diagnostics(), "[]");
+
+      const pptx1 = doc.emitPptx();
+      const pptx2 = doc.emitPptx();
+      assertBytesEqual(pptx1, expectedPptx, "uniform emitPptx() parity");
+      assertBytesEqual(pptx2, pptx1, "repeated emitPptx()");
+      assertBytesEqual(
+        doc.emitPptx(null),
+        expectedPptx,
+        "emitPptx(null) parity",
+      );
+      assertBytesEqual(
+        doc.emitPptx("{}"),
+        expectedPptx,
+        "emitPptx('{}') parity",
+      );
+      assertBytesEqual(
+        doc.emitPptx('{"fontMap":{}}'),
+        expectedPptx,
+        "emitPptx(empty fontMap) parity",
+      );
+
+      const mappedPptx = doc.emitPptx(mappedOptionsJson);
+      assertBytesEqual(
+        mappedPptx,
+        expectedMappedPptx,
+        "uniform emitPptx(fontMap) parity",
+      );
+      assert.notStrictEqual(
+        Buffer.compare(Buffer.from(mappedPptx), Buffer.from(pptx1)),
+        0,
+        "mapped PPTX output must differ from unmapped output",
+      );
+
+      // Malformed / unknown / wrong-type options JSON -> INVALID_JSON (no astPath).
+      for (const badJson of [
+        "",
+        "{bad",
+        "null",
+        "42",
+        '"str"',
+        '{"unknown":true}',
+        '{"font_map":{"Instrument Sans":"Arial"}}',
+        '{"fontMap":["Arial"]}',
+        '{"fontMap":{"Instrument Sans":123}}',
+        '{"fontMap":null}',
+      ]) {
+        assertF10Error(() => doc.emitPptx(badJson), "INVALID_JSON");
+      }
+
+      // Invalid fontMap entries -> INVALID_PPTX_OPTIONS (no astPath).
+      for (const badOptions of [
+        '{"fontMap":{"":"Arial"}}',
+        '{"fontMap":{"   ":"Arial"}}',
+        '{"fontMap":{"Instrument Sans":""}}',
+        '{"fontMap":{"Instrument Sans":"   "}}',
+        '{"fontMap":{"Instrument Sans":"Arial","instrument sans":"Calibri"}}',
+        '{"fontMap":{"Instrument Sans":"Ari\\nal"}}',
+        '{"fontMap":{"Instrument Sans":"Ari\\uFFFEal"}}',
+        '{"fontMap":{"Instrument Sans":"Ari\\uFFFFal"}}',
+      ]) {
+        assertF10Error(() => doc.emitPptx(badOptions), "INVALID_PPTX_OPTIONS");
+      }
+    } finally {
+      doc.free();
+    }
+
+    // Disposed handle throws Error on emitPptx().
+    assert.throws(() => doc.emitPptx(), Error);
+
+    // Mixed page sizes (cover 792x612 + exhibit 595x842) -> PPTX_EMIT_FAILED (no astPath).
+    const mixedSpec = readOracleUtf8("fixtures", "clean", "spec.json");
+    const mixedDoc = defaultMod.compile(mixedSpec, fonts, images);
+    try {
+      assertF10Error(() => mixedDoc.emitPptx(), "PPTX_EMIT_FAILED");
+      assertF10Error(
+        () => mixedDoc.emitPptx(mappedOptionsJson),
+        "PPTX_EMIT_FAILED",
+      );
+    } finally {
+      mixedDoc.free();
       images.free();
       fonts.free();
     }

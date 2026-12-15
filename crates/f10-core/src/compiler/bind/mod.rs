@@ -22,6 +22,8 @@ use crate::error::F10Error;
 use crate::fonts::FontSet;
 use crate::geometry::{Pt, Size};
 use crate::id::{FontFaceId, NodeId};
+#[cfg(any(feature = "pptx", test))]
+use crate::images::ImageBytes;
 use crate::images::{DecodedImagePayload, ImageAssets, ImageFormat};
 use crate::spec::{
     Align, AssetKey, ColorId, Direction, FontRoleId, ImageFit, PageId, Rgba, StrokeStyle,
@@ -59,6 +61,8 @@ pub(crate) struct BoundImageAsset {
     pub format: ImageFormat,
     pub natural_width: f64,
     pub natural_height: f64,
+    #[cfg(any(feature = "pptx", test))]
+    pub raw_bytes: ImageBytes,
     pub payload: DecodedImagePayload,
 }
 
@@ -96,9 +100,9 @@ pub(crate) struct BoundDocument {
     pub metadata: ValidatedMetadata,
     #[cfg(test)]
     pub default_page_size: Size,
-    #[cfg(test)]
+    #[cfg(any(feature = "pptx", test))]
     pub themes: IndexMap<ThemeId, BoundTheme>,
-    #[cfg(test)]
+    #[cfg(any(feature = "pptx", test))]
     pub default_theme: ThemeId,
     pub pages: Vec<BoundPage>,
     pub page_index_by_id: IndexMap<PageId, usize>,
@@ -112,7 +116,7 @@ impl BoundDocument {
         &self.font_stacks
     }
 
-    #[cfg(test)]
+    #[cfg(any(feature = "pptx", test))]
     pub(crate) fn font_stack(&self, id: FontStackId) -> Option<&BoundFontStack> {
         self.font_stacks.get(id.as_usize())
     }

@@ -1,6 +1,6 @@
-# Diagnostics, Audit, and CLI Reference
+# Diagnostics, Audit, Export, and CLI Reference
 
-`CompiledDocument` inspection facade, Markdown layout maps, X-ray debug PDFs, Pass 3 `DiagnosticCode`s, fail-fast `ErrorCode`s, and the `f10` CLI.
+`CompiledDocument` inspection and emission facade, Markdown layout maps, X-ray debug PDFs, Pass 3 `DiagnosticCode`s, fail-fast `ErrorCode`s, the `f10` CLI, and editable PPTX authoring guidance.
 
 ## 1. `CompiledDocument` API
 
@@ -14,6 +14,7 @@ using compiled = compile(doc); // or try { ... } finally { compiled.dispose(); }
   - `{ title?, pageCount, nodeCount, errorCount, warningCount, canEmitPdf, diagnosticsByCode, pages: readonly PageSummary[] }`.
   - `PageSummary`: `{ page (1-based), pageId?, pageNumber: string, bookmark?, theme, size: { width, height }, nodeCount, errorCount, warningCount }`.
   - `diagnosticsByCode` includes only non-zero entries, ordered by `DiagnosticCode` enum order.
+  - For PPTX readiness, inspect `summary.errorCount === 0` and verify uniform `summary.pages[].size` within `72..=4032pt` (`DocumentSummary` keeps `canEmitPdf` unchanged).
 - `toMarkdown(view: "layout" = "layout", options?: MarkdownOptions): string`
   - `options`: `{ pages?: readonly PageSelector[], wrappers?: "collapsed" | "expanded" }` (`deny_unknown_fields`; unknown keys or invalid `wrappers` throw `F10Error("INVALID_JSON")`; unsupported `view` throws `F10Error("INVALID_VALUE")`).
   - `PageSelector`: `number` (1-based physical `u32 >= 1`) or `string` (`Page.id`). Deduplicated in ascending physical order. Out-of-range `NonZeroU32` (`> pageCount`), `""`, or unknown `Page.id` throws `F10Error("INVALID_PAGE_SELECTOR")`; malformed numeric/type selectors (`0`, `-1`, `1.5`, `> 4294967295`, `NaN`/`Infinity`) fail WASM option JSON deserialization with `F10Error("INVALID_JSON")`.
@@ -21,7 +22,12 @@ using compiled = compile(doc); // or try { ... } finally { compiled.dispose(); }
   - `wrappers: "collapsed"` (default) transitively collapses unlabeled, diagnostic-free single-child wrapper `box`es (even with `fill`/`stroke`/`padding`/`width`/`height`/`theme`) while carrying forward parent slot tags and `maxWidth`-capped inner availability (empty `box`es never collapse). Pass `"expanded"` to show every wrapper `box`.
 - `emitPdf(): Uint8Array` — deterministic PDF 1.7 bytes. Throws `F10Error("EMIT_BLOCKED")` when any `severity === "error"` diagnostic exists (advisory `"warning"` allowed). Throws `F10Error("PDF_EMIT_FAILED")` on coordinate/emitter failure. Zero-arg and repeatable.
 - `emitDebugPdf(options?: DebugPdfOptions): Uint8Array` — permissive pasteboard-framed X-ray PDF (`(pageW + 48pt) x (pageH + 60pt)`, `24pt` side/bottom bleed, `36pt` top band with `22pt` status bar). Accepts `{ pages?, wrappers? }` (`deny_unknown_fields`; unknown keys, invalid `wrappers`, and malformed numeric/type selectors throw `F10Error("INVALID_JSON")`); rejects empty `pages: []` (`INVALID_PAGE_SELECTOR`) because PDFs require at least one page. Works even with Pass 3 errors (still throws `PDF_EMIT_FAILED` on coordinate/pasteboard `f32` overflow). Remaps `/PageLabels`, `/Outlines`, `/Names /Dests`, and internal `#targetId` links onto emitted pages (dropping links targeting excluded pages).
-- `dispose(): void` / `[Symbol.dispose](): void` (`disposed: boolean`). `CompiledDocument` has a private constructor; `dispose()` / `[Symbol.dispose]()` are idempotent no-ops and reading `.disposed` never throws. Calling the 6 inspection/emit methods after `dispose()` throws `F10Error("HANDLE_DISPOSED")` (no own `astPath`).
+- `emitPptx(options?: PptxOptions): Uint8Array` — deterministic OOXML `.pptx` bytes. Repeatable alongside `emitPdf()` on the same `CompiledDocument`. Accepts `options?: { fontMap?: Readonly<Record<string, string>> }` (`deny_unknown_fields`; unknown keys or non-string map values throw `F10Error("INVALID_JSON")`). Checks preconditions in order:
+  1. Disabled `pptx` Cargo feature (`!hasPptxSupport()`) -> `PPTX_EMIT_FAILED`.
+  2. Invalid `fontMap` (empty/whitespace key or target, control char or XML 1.0 illegal char `U+FFFE`/`U+FFFF`, or duplicate keys after Unicode-lowercased case-folding) -> `INVALID_PPTX_OPTIONS`.
+  3. Hard Pass 3 errors (`errorCount > 0`) -> `EMIT_BLOCKED` (`cannot emit PPTX: ...`; advisory `"warning"` allowed).
+  4. Mixed page sizes across `pages` (names the first mismatching 1-based page and sizes) or slide dimensions outside OOXML `ST_SlideSizeCoordinate` (`72..=4032pt`, i.e., `1..=56in`) -> `PPTX_EMIT_FAILED`.
+- `dispose(): void` / `[Symbol.dispose](): void` (`disposed: boolean`). `CompiledDocument` has a private constructor; `dispose()` / `[Symbol.dispose]()` are idempotent no-ops and reading `.disposed` never throws. Calling the 7 inspection/emit methods after `dispose()` throws `F10Error("HANDLE_DISPOSED")` (no own `astPath`).
 
 ### Reading `toMarkdown("layout")` Output
 
@@ -66,7 +72,7 @@ Check codes with `isDiagnosticCode(value)`. Compiler-emitted diagnostics never s
 | `CHART_TOO_SMALL`       | Inner `plotBox` `< ThemeSpec.chart.minPlotSize` (clears entire `ChartScene`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | Enlarge chart slot, change/hide legend, disable `endLabels` (`multiScenarioLines`), shorten labels, or lower `minPlotSize` / chart typography                                                                                                                                                                                                                                                                                                                                          |
 | `CHART_LABEL_COLLISION` | Primary (value/total/inside-segment/end/direct `scatter` & `bubble` `point.label`) or inline mark (`lineOverlay` `showValues`, `referenceLine`, `band`, `pointMarker`, `growthArrow` pill) labels overlap each other, legend card/external legend boxes (incl. `bubble` inline size-legend boxes), or `frame_label_boxes`, or exit viewport; primary bar value/total labels overlap non-host series bars (`"{n} label(s) overlapping bars"`, all 8 bar presets, incl. adjacent `footballField` midpoint diamonds); primary labels still overlapping `lineOverlay` optical markers after vertical bar label relocation (`"{n} label(s) overlapping lineOverlay markers"`); primary and secondary `axisLabel` overlap (`"primary and secondary axis labels overlap"`); or `callout` / `xyCallout` card residual overlap `> 0`, viewport exit, or unresolved leader-ray/anchor-dot overlap with hard obstacles (`"{n} callout(s) with leader or anchor overlapping labels"`) (no other frame-vs-frame or legend-vs-frame checks; `references/tables-and-charts.md`) | Enlarge chart slot, shorten or omit labels (incl. `point.label` on `scatter`/`bubble` and primary/secondary `axisLabel`), adjust `yLim`/`xLim`/`legendLoc`/`sizeLegendLoc`/`marks`, disable `endLabels` (`multiScenarioLines`), `showValues` (`timelineBars`, `groupedBars`, `varianceBridge`, `horizontalBars`, `groupedHorizontalBars`, `footballField`, `lineOverlay`), `showTotals` or `segmentLabels` (`stackedTimelineBars`, `stackedHorizontalBars`), or lower chart typography |
 
-## 3. Fail-Fast Errors (`F10Error` & 37 `ERROR_CODES`)
+## 3. Fail-Fast Errors (`F10Error` & 39 `ERROR_CODES`)
 
 ```ts
 class F10Error extends Error {
@@ -77,7 +83,7 @@ class F10Error extends Error {
 }
 ```
 
-Code lists: `CORE_ERROR_CODES` (33, exact 1:1 mirror of Rust `f10_core::ErrorCode`), `RUNTIME_ERROR_CODES` (4 TS host lifecycle codes), and `ERROR_CODES = [...CORE_ERROR_CODES, ...RUNTIME_ERROR_CODES]` (37). Guards: `isF10Error(value)` (`value instanceof F10Error`), `isErrorCode(value)`, `isCoreErrorCode(value)`, `isRuntimeErrorCode(value)`. Types: `CoreErrorCode`, `RuntimeErrorCode`, `ErrorCode`. Structured `{ name: "F10Error", code }` error payloads are rehydrated into `F10Error` instances with `cause` preserved (other JS/WASM errors pass through unmodified, except init failures wrapped as `INIT_FAILED`).
+Code lists: `CORE_ERROR_CODES` (35, exact 1:1 mirror of Rust `f10_core::ErrorCode`), `RUNTIME_ERROR_CODES` (4 TS host lifecycle codes), and `ERROR_CODES = [...CORE_ERROR_CODES, ...RUNTIME_ERROR_CODES]` (39). Guards: `isF10Error(value)` (`value instanceof F10Error`), `isErrorCode(value)`, `isCoreErrorCode(value)`, `isRuntimeErrorCode(value)`. Types: `CoreErrorCode`, `RuntimeErrorCode`, `ErrorCode`. Structured `{ name: "F10Error", code }` error payloads are rehydrated into `F10Error` instances with `cause` preserved (other JS/WASM errors pass through unmodified, except init failures wrapped as `INIT_FAILED`).
 
 | Phase / group                        | `ErrorCode` values                                                                                                                                                       |
 | :----------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -87,7 +93,7 @@ Code lists: `CORE_ERROR_CODES` (33, exact 1:1 mirror of Rust `f10_core::ErrorCod
 | Images                               | `UNKNOWN_IMAGE_ASSET`, `INVALID_IMAGE_ASSET`                                                                                                                             |
 | Node invariants                      | `INVALID_BOX_SIZING`, `INVALID_BOX_STROKE`, `INVALID_GRID`, `INVALID_TABLE`, `TABLE_FILL_CONFLICT`, `NESTED_INLINE`, `INVALID_LINK_URL`                                  |
 | Charts (Pass 1 & fatal Pass 3)       | `MISSING_CHART_THEME`, `INVALID_CHART`                                                                                                                                   |
-| Pass 4 audit & emit                  | `INVALID_PAGE_SELECTOR`, `EMIT_BLOCKED`, `PDF_EMIT_FAILED`                                                                                                               |
+| Pass 4 audit & emit                  | `EMIT_BLOCKED`, `PDF_EMIT_FAILED`, `PPTX_EMIT_FAILED`, `INVALID_PPTX_OPTIONS`, `INVALID_PAGE_SELECTOR`                                                                   |
 | Runtime lifecycle (TS, no `astPath`) | `NOT_INITIALIZED`, `INIT_IN_PROGRESS`, `INIT_FAILED`, `HANDLE_DISPOSED`                                                                                                  |
 
 ## 4. CLI (`f10`)
@@ -112,9 +118,14 @@ Binary entrypoint: `f10` (`dist/node/bin.js`, Node `>=22.18.0`, zero runtime dep
 
 ### `f10 render <input> -o <path> [options]`
 
-- `-o, --output <path>` (required): Any non-blank output path (no `.pdf` extension check; missing parent directories are auto-created recursively **after** PDF emission succeeds so `EMIT_BLOCKED` creates neither directory nor file; status line prints to stdout), or `-` to write raw buffered PDF bytes to stdout (status line prints to stderr). Both strict and `--debug` PDFs buffer fully in memory before writing. Status line: `Wrote <path|stdout> (<bytes> bytes, <N> page|pages)` (strict) or `Wrote debug PDF <path|stdout> (<bytes> bytes, <E> error|errors, <W> warning|warnings)` (`--debug`, whole-document counts even with `-p`).
-- `--debug`: Emit permissive X-ray debug PDF even with Pass 3 errors.
-- `-p, --page <selector>` / `--wrappers <collapsed|expanded>`: Valid only when `--debug` is set.
+- `-o, --output <path>` (required): Any non-blank output path (missing parent directories are created recursively **after** emission succeeds so `EMIT_BLOCKED` or emit failures create neither directory nor file; status line prints to stdout), or `-` to write raw buffered PDF or PPTX bytes to stdout (status line prints to stderr). All modes buffer fully in memory before writing. Status line:
+  - Strict PDF: `Wrote <path|stdout> (<bytes> bytes, <N> page|pages)`
+  - Debug PDF: `Wrote debug PDF <path|stdout> (<bytes> bytes, <E> error|errors, <W> warning|warnings)` (whole-document counts even with `-p`)
+  - PPTX: `Wrote PPTX <path|stdout> (<bytes> bytes, <N> slide|slides)`
+- `-f, --format <pdf|pptx>`: Output format. When omitted, defaults to `"pptx"` if `-o` ends with `.pptx` (case-insensitive), else `"pdf"`. Use `-f pptx -o -` to stream PPTX bytes to stdout, or `-f pdf -o deck.pptx` to override extension inference.
+- `--font-map <from=to>`: Repeatable; PPTX only. Splits on the first `=` to map a source font family name to an emitted PowerPoint typeface name. Fails with a usage error (exit `2`) on missing `=`, empty/whitespace source or target, exact-duplicate source keys, or use with PDF output; case-insensitive duplicate keys fail in Rust with `INVALID_PPTX_OPTIONS` (exit `2`).
+- `--debug`: Emit permissive X-ray debug PDF even with Pass 3 errors (PDF only; rejected with usage error when resolved format is `pptx`).
+- `-p, --page <selector>` / `--wrappers <collapsed|expanded>`: Valid only when `--debug` PDF mode is active (rejected for strict PDF and PPTX).
 - `--font <path>`, `--font-dir <dir>`, `--no-bundled-fonts`, `--base-dir <dir>`: Same as `check`.
 
 ### `f10 guide [--list] [--all] [topic]`
@@ -141,6 +152,43 @@ Binary entrypoint: `f10` (`dist/node/bin.js`, Node `>=22.18.0`, zero runtime dep
 
 ### Exit Codes
 
-- `0`: Help/version printed, `guide` printed, `agent init` scaffolded, `check` passed with zero `error` diagnostics, strict `render` wrote PDF, or `render --debug` wrote PDF (even when errors exist).
-- `1`: `check` found Pass 3 `error` diagnostics (checked on the whole document even when `-p` filters displayed pages), or strict `render` hit `EMIT_BLOCKED` (diagnostics printed to stderr without creating directories or writing output).
-- `2`: Any fail-fast `F10Error` (incl. runtime lifecycle codes, `formatNumber`/`formatSignedDelta`, `FontSet`, TS/WASM `INVALID_JSON`/`INVALID_VALUE`, Pass 1–2, Pass 3 fatal `INVALID_CHART`, `INVALID_PAGE_SELECTOR`, `PDF_EMIT_FAILED`), CLI usage/conflict error, input load error, skill missing/overwrite/self-copy error, disk I/O error, or stdout stream write error (stderr write errors are absorbed).
+- `0`: Help/version printed, `guide` printed, `agent init` scaffolded, `check` passed with zero `error` diagnostics, strict `render` wrote PDF or PPTX, or `render --debug` wrote PDF (even when errors exist).
+- `1`: `check` found Pass 3 `error` diagnostics (checked on the whole document even when `-p` filters displayed pages), or strict PDF/PPTX `render` hit `EMIT_BLOCKED` (diagnostics printed to stderr without creating directories or writing output).
+- `2`: Any fail-fast `F10Error` (incl. runtime lifecycle codes, `formatNumber`/`formatSignedDelta`, `FontSet`, TS/WASM `INVALID_JSON`/`INVALID_VALUE`, Pass 1–2, Pass 3 fatal `INVALID_CHART`, `INVALID_PAGE_SELECTOR`, `PDF_EMIT_FAILED`, `PPTX_EMIT_FAILED`, `INVALID_PPTX_OPTIONS`), CLI usage/conflict error, input load error, skill missing/overwrite/self-copy error, disk I/O error, or stdout stream write error (stderr write errors are absorbed).
+
+## 5. Editable PPTX Export & Authoring Guidance
+
+`emitPptx()` targets Microsoft PowerPoint desktop (Windows and macOS) for light post-export text, table, and graphic edits from the same TypeScript/JSON source used for PDF.
+
+### Deck Structure & Page Geometry
+
+- **Uniform slide size:** OOXML supports one `<p:sldSz>` per presentation (`72..=4032pt`, i.e., `1..=56in`). Keep every `PageSpec` at the same dimensions when targeting dual PDF + PPTX output; mixed-size decks (for example a `16:9` deck with a portrait Letter appendix) emit PDF cleanly and fail PPTX with `PPTX_EMIT_FAILED`.
+- **Flat containers, grouped charts:** Layout containers (`stack`, `row`, `grid`, `layer`) emit flat in slide z-order to avoid ungrouping friction when editing. Painted single-child `box -> text` shapes merge into one `<p:sp>` when alignment and `roundRect` text insets allow. Only `chart` nodes emit as one grouped DrawingML `<p:grpSp>` so all 11 presets and 10 marks remain pixel-accurate with click-through editable shapes.
+
+### Font Mapping & Host Metric Drift
+
+`f10` shapes text hermetically using real font bytes and does not embed fonts into `.pptx` archives. PowerPoint desktop renders emitted typeface names with host OS fonts, so metric differences between authoring fonts and host fonts are the primary source of visual drift:
+
+- **Exact match without `fontMap`:** When targeting controlled Windows or macOS machines, install the three bundled SIL OFL fonts (`Instrument Sans`, `Newsreader`, `JetBrains Mono`) on the host and omit `fontMap` / `--font-map` for exact PDF parity.
+- **Recommended bundled-font `fontMap` (Microsoft 365 / Windows without extra font installs):** Map authoring family names (matched case-insensitively) via `fontMap` / `--font-map`:
+  - `Instrument Sans` -> `Aptos` (narrower than `Instrument Sans`, avoids overflow; `Calibri` also avoids overflow if `Aptos` is unavailable)
+  - `Newsreader` -> `Aptos Serif` (best overall Office serif fit, though tight `Newsreader` headlines can still overflow slightly; `Cambria` or `Times New Roman` are tighter alternatives)
+  - `JetBrains Mono` -> `Cascadia Mono` (Windows 11; fall back to `Consolas` on older Windows/macOS)
+  - CJK examples: `Noto Sans CJK SC` -> `Microsoft YaHei`, `Noto Serif CJK SC` -> `SimSun`
+- **Metric-compatible OFL fonts (tightest dual-export match):** For pixel-tight external corporate decks, compile with metric-compatible OFL fonts in `FontSet` / `--font-dir` and map at PPTX emit time — for example `Carlito` -> `Calibri`, `Liberation Sans` or `Arimo` -> `Arial`, or `Caladea` -> `Cambria` — so PDF and PowerPoint line breaks match closely.
+- **Wider-metric substitutions:** Mapping a narrower face to a wider host font (for example `Newsreader` -> `Aptos Serif` or `Georgia` on tight serif titles) can push single-line text slightly past its column edge (`wrap="none"` activates on single-line text boxes with `< 4pt` horizontal slack to prevent unwanted line breaks) or wrap multi-line paragraphs an extra line. Leave ~5–10% horizontal slack on tight titles and labels when mapping across non-metric-compatible families.
+- **Tabular digits (`tnum`):** DrawingML has no OpenType `tnum` toggle; numeric alignment in PowerPoint relies on mapped host fonts whose default figures are tabular (such as `Aptos`, `Calibri`, `Arial`, `Cascadia Mono`, or `Consolas`).
+- **macOS PowerPoint:** Third-party variable fonts render inconsistently in macOS PowerPoint; use static `.ttf` faces or map to standard Office/system typefaces via `fontMap` when recipients edit on macOS.
+- **Table `auto` column slack:** DrawingML table cells (`<a:tc>`) have no `wrap="none"` option. Tightly fit `auto` columns can wrap onto two lines if host font metrics run slightly wider than the authoring font — add modest horizontal cell padding or slightly wider `pt`/`fr` widths on compact numeric or label columns when targeting PPTX.
+
+### Images, SVGs & Accepted PowerPoint Fidelity Bounds
+
+- **Media pipeline:** `PNG` and normal-orientation `JPEG` store uncompressed inside the `.pptx` ZIP (`Store`); EXIF `2..=8` JPEGs and `WebP` normalize losslessly to `PNG`. Pure-vector `SVG`/`SVGZ` embeds as crisp `<asvg:svgBlip>` paired with a 2x fallback `PNG` sized from the maximum placement rect. SVGs containing `<text>` (which depend on hermetic `FontSet` faces absent from host OS), embedded `WebP`, or nested `SVG` rasterize via `resvg` directly to `PNG` for hermetic fidelity. Direct zero-padding `box(clip: true, radius > 0) -> image` nodes filling the box emit rounded `<p:pic>` shapes.
+- **Typography & styling bounds:**
+  - Font weight maps to binary bold (`weight >= 600` -> `b="1"`, `< 600` -> `b="0"`).
+  - Text hyperlinks preserve per-run text color (`<ahyp:hlinkClr val="tx"/>`), but PowerPoint desktop always underlines `<a:hlinkClick>` runs even when `linkUnderline: false`.
+  - `Page.bookmark` PDF outlines are omitted (`pageNumber`, `totalPages`, and `pageRef` hydrate normally; internal `#pageId` links emit slide jumps).
+  - `box.opacity` propagates multiplicatively into each child's fill/stroke/image alpha rather than flattened PDF group compositing (identical for non-overlapping children; overlapping opaque children composite independently).
+  - `list` auto-numbering (`<a:buAutoNum>`) inherits bold/italic style from the item's first run; custom suffixes, depths `> 8`, or `start > 32767` emit an exact styled prefix run instead.
+  - Table `Double` borders map to `cmpd="dbl"` (fixed double-line ratio); extreme cell leading ratios (e.g. `2.0x`) shift `valign: "center"` / `"end"` slightly downward due to PowerPoint's asymmetric line spacing.
+  - Chart `ClipRect` (`yLim` / `xLim`) pre-clips primitives geometrically in Rust; stroked clipped `Circle`/`Polygon`/`Rect` primitives draw a stroke segment along the clip edge.

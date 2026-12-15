@@ -412,6 +412,15 @@ impl FontSet {
             .map_or(&[], |face| face.axes.as_slice())
     }
 
+    /// Returns the canonical family name for `(blob_id, face_index)` in `O(1)`.
+    #[cfg(any(feature = "pptx", test))]
+    pub(crate) fn face_family(&self, blob_id: FontBlobId, face_index: u32) -> Option<&str> {
+        self.face_lookup
+            .get(&(blob_id, face_index))
+            .and_then(|&face_id| self.face(face_id))
+            .map(|face| face.family.as_str())
+    }
+
     /// Lazily constructs a hermetic `usvg::fontdb::Database` backed strictly by registered `FontSet` blobs.
     #[cfg(feature = "svg")]
     pub(crate) fn svg_fontdb(&self) -> Arc<usvg::fontdb::Database> {
@@ -454,7 +463,7 @@ fn new_hermetic_collection() -> fontique::Collection {
 }
 
 /// Normalizes a family name using per-char Unicode lowering to match `fontique::FamilyNameMap`.
-fn normalize_family_key(name: &str) -> String {
+pub(crate) fn normalize_family_key(name: &str) -> String {
     name.chars().flat_map(char::to_lowercase).collect()
 }
 
@@ -1428,5 +1437,27 @@ mod tests {
         let pos_zero = canonicalize_variations(&neg_zero_axis, &[(*b"slnt", 0.0)]);
         assert_eq!(neg_zero, pos_zero);
         assert_eq!(neg_zero[0].value().to_bits(), 0.0_f32.to_bits());
+    }
+
+    #[test]
+    fn face_family_and_normalize_family_key_resolve_registered_faces() {
+        let mut fonts = FontSet::new();
+        for bundled in DEFAULT_LATIN_FONTS {
+            fonts.register(bundled.bytes).unwrap();
+        }
+        assert_eq!(
+            crate::fonts::normalize_family_key("Instrument Sans"),
+            "instrument sans"
+        );
+        assert_eq!(
+            fonts.face_family(FontBlobId::new(0), 0),
+            Some("Instrument Sans")
+        );
+        assert_eq!(
+            fonts.face_family(FontBlobId::new(2), 0),
+            Some("JetBrains Mono")
+        );
+        assert_eq!(fonts.face_family(FontBlobId::new(0), 9), None);
+        assert_eq!(fonts.face_family(FontBlobId::new(99), 0), None);
     }
 }

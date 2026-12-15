@@ -9,7 +9,9 @@ use crate::charts::{ChartClipState, ChartCompactMode};
 use crate::compile;
 use crate::compiler::bind::{BoundNode, bind_document};
 use crate::compiler::compiled::CompiledDocument;
-use crate::compiler::emit::debug::{PASTEBOARD_BOTTOM, PASTEBOARD_LEFT, select_debug_font_stack};
+use crate::compiler::emit::pdf::debug::{
+    PASTEBOARD_BOTTOM, PASTEBOARD_LEFT, select_debug_font_stack,
+};
 use crate::compiler::emit::{emit_debug_pdf, emit_pdf};
 use crate::compiler::ingest::{ValidatedLinkTarget, ingest_json};
 use crate::compiler::inspect::{DebugPdfOptions, PageSelector, WrapperDisplay};
@@ -1569,7 +1571,10 @@ fn scenario_5_emit_gating_hard_errors_vs_warnings_and_fail_fast_passes() {
     assert_eq!(blocked.ast_path(), None);
     assert!(matches!(
         blocked,
-        F10Error::EmitBlocked { error_count } if error_count.get() == expected_err_count
+        F10Error::EmitBlocked {
+            target: crate::error::EmitTarget::Pdf,
+            error_count,
+        } if error_count.get() == expected_err_count
     ));
 
     // Advisory Severity::Warning diagnostics MUST NOT block emit_pdf().
@@ -1630,7 +1635,10 @@ fn scenario_5_emit_gating_hard_errors_vs_warnings_and_fail_fast_passes() {
     let mixed_err = mixed.emit_pdf().unwrap_err();
     assert!(matches!(
         mixed_err,
-        F10Error::EmitBlocked { error_count } if error_count == NonZeroUsize::new(1).unwrap()
+        F10Error::EmitBlocked {
+            target: crate::error::EmitTarget::Pdf,
+            error_count,
+        } if error_count == NonZeroUsize::new(1).unwrap()
     ));
 }
 
@@ -4938,7 +4946,10 @@ fn s12_scenario_4_table_pdf_emission_paint_order_borders_fills_links_clip_and_de
     assert!(compiled_overflow.has_errors());
     assert!(matches!(
         compiled_overflow.emit_pdf(),
-        Err(F10Error::EmitBlocked { error_count }) if error_count == NonZeroUsize::new(1).unwrap()
+        Err(F10Error::EmitBlocked {
+            target: crate::error::EmitTarget::Pdf,
+            error_count,
+        }) if error_count == NonZeroUsize::new(1).unwrap()
     ));
 
     // Direct Pass 4 emit verifies ClipBounds clips row 2's protruding link to `[154..180]` (PDF bottom-up)
@@ -7254,6 +7265,39 @@ fn debug_pdf_does_not_duplicate_ancestor_label_pill_on_unlabeled_overflowing_chi
         1,
         "ancestor label pill must appear exactly once (no duplicate body pill), got: {page_text}"
     );
+}
+
+#[test]
+fn pptx_options_serde_contract() {
+    use indexmap::IndexMap;
+
+    use crate::compiler::emit::PptxOptions;
+
+    let default_opts = PptxOptions::default();
+    let default_json = serde_json::to_string(&default_opts).unwrap();
+    assert_eq!(default_json, "{}");
+    let from_empty: PptxOptions = serde_json::from_str("{}").unwrap();
+    assert_eq!(from_empty, default_opts);
+
+    let mut font_map = IndexMap::new();
+    font_map.insert("Instrument Sans".to_owned(), "Arial".to_owned());
+    font_map.insert("JetBrains Mono".to_owned(), "Consolas".to_owned());
+    let populated = PptxOptions { font_map };
+    let populated_json = serde_json::to_string(&populated).unwrap();
+    assert_eq!(
+        populated_json,
+        r#"{"fontMap":{"Instrument Sans":"Arial","JetBrains Mono":"Consolas"}}"#
+    );
+    let round_tripped: PptxOptions = serde_json::from_str(&populated_json).unwrap();
+    assert_eq!(round_tripped, populated);
+
+    let unknown_err = serde_json::from_str::<PptxOptions>(r#"{"unknown":true}"#).unwrap_err();
+    assert!(unknown_err.to_string().contains("unknown field"));
+
+    let snake_err =
+        serde_json::from_str::<PptxOptions>(r#"{"font_map":{"Instrument Sans":"Arial"}}"#)
+            .unwrap_err();
+    assert!(snake_err.to_string().contains("unknown field"));
 }
 
 mod charts;

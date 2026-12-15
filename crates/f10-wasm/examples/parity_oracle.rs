@@ -14,8 +14,12 @@ use f10_core::{
 use f10_fonts::DEFAULT_LATIN_FONTS;
 use serde_json::{Value, json};
 
+#[cfg(feature = "pptx")]
+use f10_core::PptxOptions;
 #[cfg(feature = "svg")]
 use f10_core::{PageSelector, WrapperDisplay};
+#[cfg(feature = "pptx")]
+use indexmap::IndexMap;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let out_dir = match env::args_os().nth(1) {
@@ -70,10 +74,22 @@ fn main() -> Result<(), Box<dyn Error>> {
     raster_images.insert("photo_webp", photo_webp.clone());
 
     #[cfg(feature = "svg")]
+    let full_images = {
+        let mut imgs = raster_images.clone();
+        imgs.insert("diagram_svg", diagram_svg);
+        imgs
+    };
+
+    #[cfg(feature = "svg")]
+    write_clean_fixture(&fixtures_dir.join("clean"), &fonts, &full_images)?;
+
+    #[cfg(feature = "pptx")]
     {
-        let mut full_images = raster_images.clone();
-        full_images.insert("diagram_svg", diagram_svg);
-        write_clean_fixture(&fixtures_dir.join("clean"), &fonts, &full_images)?;
+        #[cfg(feature = "svg")]
+        let pptx_images = &full_images;
+        #[cfg(not(feature = "svg"))]
+        let pptx_images = &raster_images;
+        write_pptx_fixture(&fixtures_dir.join("pptx"), &fonts, pptx_images)?;
     }
 
     write_raster_fixture(&fixtures_dir.join("raster"), &fonts, &raster_images)?;
@@ -211,6 +227,18 @@ fn write_failing_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Erro
         other => {
             return Err(format!(
                 "expected EmitBlocked on failing fixture, got {:?}",
+                other.map(|bytes| bytes.len())
+            )
+            .into());
+        }
+    }
+
+    #[cfg(feature = "pptx")]
+    match compiled.emit_pptx(&PptxOptions::default()) {
+        Err(err) if err.code() == ErrorCode::EmitBlocked => {}
+        other => {
+            return Err(format!(
+                "expected EmitBlocked on failing fixture PPTX, got {:?}",
                 other.map(|bytes| bytes.len())
             )
             .into());
@@ -764,6 +792,257 @@ fn build_rich_spec(include_svg: bool) -> Value {
         "pages": [
             build_cover_page(),
             build_exhibit_page(include_svg)
+        ]
+    })
+}
+
+#[cfg(feature = "pptx")]
+fn write_pptx_fixture(
+    dir: &Path,
+    fonts: &FontSet,
+    images: &ImageAssets,
+) -> Result<(), Box<dyn Error>> {
+    fs::create_dir_all(dir)?;
+    let spec_json = serde_json::to_string(&build_pptx_spec(cfg!(feature = "svg")))?;
+    let compiled = compile(&spec_json, fonts, images)?;
+
+    if !compiled.diagnostics().is_empty() {
+        return Err(format!(
+            "pptx parity fixture unexpectedly produced diagnostics: {:?}",
+            compiled.diagnostics()
+        )
+        .into());
+    }
+
+    let pptx = compiled.emit_pptx(&PptxOptions::default())?;
+    let mut font_map = IndexMap::new();
+    font_map.insert("Instrument Sans".to_owned(), "Arial".to_owned());
+    font_map.insert("JetBrains Mono".to_owned(), "Consolas".to_owned());
+    let mapped_options = PptxOptions { font_map };
+    let mapped_options_json = serde_json::to_string(&mapped_options)?;
+    let pptx_mapped = compiled.emit_pptx(&mapped_options)?;
+    if pptx == pptx_mapped {
+        return Err("pptx parity fixture must distinguish default vs fontMap PPTX output".into());
+    }
+
+    fs::write(dir.join("spec.json"), &spec_json)?;
+    fs::write(dir.join("output.pptx"), &pptx)?;
+    fs::write(dir.join("mapped_options.json"), &mapped_options_json)?;
+    fs::write(dir.join("output_mapped.pptx"), &pptx_mapped)?;
+    Ok(())
+}
+
+#[cfg(feature = "pptx")]
+fn build_pptx_themes() -> Value {
+    let mut themes = standard_themes();
+    let chart_theme = json!({
+        "fontRole": "sans",
+        "series": ["accent", "ink", "muted"],
+        "actualColor": "accent",
+        "forecastColor": "muted",
+        "positiveColor": "accent",
+        "negativeColor": "ink",
+        "mutedBarColor": "border",
+        "axisColor": "ink",
+        "gridColor": "border",
+        "labelColor": "ink",
+        "mutedLabelColor": "muted",
+        "forecastZoneFill": "surface",
+        "legendCardFill": "bg",
+        "legendCardBorder": "border",
+        "calloutFill": "surface",
+        "referenceLineColor": "muted",
+        "markerHaloColor": "bg",
+        "compactThresholds": { "narrowWidth": 220.0, "shortHeight": 140.0 },
+        "minPlotSize": { "width": 80.0, "height": 50.0 },
+        "typography": {
+            "regular": {
+                "tickSize": 8.0,
+                "axisLabelSize": 8.5,
+                "valueSize": 8.0,
+                "legendSize": 8.0
+            },
+            "compact": {
+                "tickSize": 7.0,
+                "axisLabelSize": 7.5,
+                "valueSize": 7.0,
+                "legendSize": 7.0
+            }
+        }
+    });
+    if let Some(light) = themes.get_mut("light").and_then(Value::as_object_mut) {
+        light.insert("chart".to_owned(), chart_theme);
+    }
+    themes
+}
+
+#[cfg(feature = "pptx")]
+fn build_pptx_exhibit_page(include_svg: bool) -> Value {
+    let fourth_grid_cell = if include_svg {
+        json!({
+            "type": "box",
+            "padding": { "top": 6.0, "right": 6.0, "bottom": 6.0, "left": 6.0 },
+            "fill": { "type": "solid", "color": "surface" },
+            "child": {
+                "type": "image",
+                "key": "diagram_svg",
+                "fit": "contain",
+                "label": "svg-diagram"
+            }
+        })
+    } else {
+        json!({
+            "type": "box",
+            "padding": { "top": 6.0, "right": 6.0, "bottom": 6.0, "left": 6.0 },
+            "fill": { "type": "solid", "color": "surface" },
+            "child": {
+                "type": "text",
+                "textStyle": "body",
+                "runs": [{ "type": "text", "text": "Raster-only build slot" }]
+            }
+        })
+    };
+
+    let media_grid = json!({
+        "type": "grid",
+        "columns": [
+            { "type": "fr", "weight": 1.0 },
+            { "type": "fr", "weight": 1.0 }
+        ],
+        "rows": [
+            { "type": "pt", "value": 140.0 },
+            { "type": "pt", "value": 140.0 }
+        ],
+        "colGap": 12.0,
+        "rowGap": 12.0,
+        "align": "stretch",
+        "valign": "stretch",
+        "label": "media-grid",
+        "children": [
+            {
+                "node": {
+                    "type": "box",
+                    "padding": { "top": 6.0, "right": 6.0, "bottom": 6.0, "left": 6.0 },
+                    "fill": { "type": "solid", "color": "surface" },
+                    "child": {
+                        "type": "image",
+                        "key": "photo_png",
+                        "fit": "contain",
+                        "label": "png-photo"
+                    }
+                }
+            },
+            {
+                "node": {
+                    "type": "box",
+                    "radius": 8.0,
+                    "clip": true,
+                    "child": {
+                        "type": "image",
+                        "key": "photo_jpeg_exif6",
+                        "fit": "cover",
+                        "label": "jpeg-exif6"
+                    }
+                }
+            },
+            {
+                "node": {
+                    "type": "box",
+                    "padding": { "top": 6.0, "right": 6.0, "bottom": 6.0, "left": 6.0 },
+                    "fill": { "type": "solid", "color": "surface" },
+                    "child": {
+                        "type": "image",
+                        "key": "photo_webp",
+                        "fit": "fill",
+                        "label": "webp-photo"
+                    }
+                }
+            },
+            { "node": fourth_grid_cell }
+        ]
+    });
+
+    let revenue_chart = json!({
+        "type": "box",
+        "height": 292.0,
+        "padding": { "top": 8.0, "right": 8.0, "bottom": 8.0, "left": 8.0 },
+        "fill": { "type": "solid", "color": "surface" },
+        "radius": 6.0,
+        "child": {
+            "type": "chart",
+            "label": "revenue-chart",
+            "spec": {
+                "type": "timelineBars",
+                "categories": ["FY23", "FY24", "FY25"],
+                "values": [1240.0, 1550.0, 1900.0],
+                "forecastStart": 2,
+                "valueFmt": "${:,.0f}M"
+            }
+        }
+    });
+
+    json!({
+        "type": "page",
+        "id": "exhibit",
+        "bookmark": "Visual Exhibits",
+        "root": {
+            "type": "box",
+            "padding": { "top": 24.0, "right": 24.0, "bottom": 24.0, "left": 24.0 },
+            "child": {
+                "type": "stack",
+                "gap": 14.0,
+                "align": "stretch",
+                "children": [
+                    {
+                        "node": {
+                            "type": "text",
+                            "textStyle": "body",
+                            "runs": [
+                                { "type": "text", "text": "Back to " },
+                                {
+                                    "type": "link",
+                                    "href": "#cover",
+                                    "runs": [
+                                        { "type": "text", "text": "Cover (" },
+                                        { "type": "pageRef", "targetId": "cover" },
+                                        { "type": "text", "text": ")" }
+                                    ]
+                                }
+                            ]
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "row",
+                            "gap": 16.0,
+                            "valign": "start",
+                            "children": [
+                                { "size": { "type": "flex", "weight": 1.0 }, "node": media_grid },
+                                { "size": { "type": "flex", "weight": 1.0 }, "node": revenue_chart }
+                            ]
+                        }
+                    }
+                ]
+            }
+        }
+    })
+}
+
+#[cfg(feature = "pptx")]
+fn build_pptx_spec(include_svg: bool) -> Value {
+    json!({
+        "metadata": {
+            "title": "f10 WASM PPTX Parity Deck",
+            "author": "f10-wasm",
+            "subject": "Native vs WASM PPTX Determinism",
+            "keywords": ["f10", "wasm", "pptx", "parity"]
+        },
+        "defaultPageSize": { "width": 792.0, "height": 612.0 },
+        "themes": build_pptx_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            build_cover_page(),
+            build_pptx_exhibit_page(include_svg)
         ]
     })
 }

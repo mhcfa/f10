@@ -200,6 +200,8 @@ impl ImageAssetInterner {
             format: decoded.format,
             natural_width: decoded.natural_width,
             natural_height: decoded.natural_height,
+            #[cfg(any(feature = "pptx", test))]
+            raw_bytes: decoded.raw_bytes,
             payload: decoded.payload,
         });
         self.by_key.insert(key.clone(), id);
@@ -431,9 +433,9 @@ pub(super) fn bind_document(
         metadata: doc.metadata.clone(),
         #[cfg(test)]
         default_page_size: doc.default_page_size,
-        #[cfg(test)]
+        #[cfg(any(feature = "pptx", test))]
         themes,
-        #[cfg(test)]
+        #[cfg(any(feature = "pptx", test))]
         default_theme: doc.default_theme.clone(),
         pages,
         page_index_by_id: doc.page_index_by_id.clone(),

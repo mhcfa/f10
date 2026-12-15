@@ -9,26 +9,31 @@ repository.workspace = true
 publish = false
 
 [features]
-default = ["svg"]
-svg = ["dep:krilla-svg", "dep:usvg"]
+default = ["svg", "pptx"]
+svg = ["dep:krilla-svg", "dep:resvg", "dep:tiny-skia", "dep:usvg"]
+pptx = ["dep:crc32fast", "dep:flate2"]
 
 [dependencies]
+crc32fast = { workspace = true, optional = true }
+flate2 = { workspace = true, optional = true }
 image-webp.workspace = true
 indexmap.workspace = true
 krilla.workspace = true
 krilla-svg = { workspace = true, optional = true }
 parley.workspace = true
 png.workspace = true
+resvg = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 skrifa.workspace = true
 thiserror.workspace = true
+tiny-skia = { workspace = true, optional = true }
 usvg = { workspace = true, optional = true }
 zune-jpeg.workspace = true
 
 [dev-dependencies]
 f10-fonts.workspace = true
-flate2 = "1"
+flate2.workspace = true
 
 [lints]
 workspace = true

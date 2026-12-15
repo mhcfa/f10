@@ -25,4 +25,8 @@ Build `f10` once (`pnpm build`), then audit or render via `./dist/node/bin.js` (
 ./dist/node/bin.js render examples/rpg-character-sheet/ashen-oath-ledger.ts \
   --debug \
   -o examples/rpg-character-sheet/out/ashen-oath-ledger-debug.pdf
+
+# Render editable A4 PPTX
+./dist/node/bin.js render examples/rpg-character-sheet/ashen-oath-ledger.ts \
+  -o examples/rpg-character-sheet/out/ashen-oath-ledger.pptx
 ```
