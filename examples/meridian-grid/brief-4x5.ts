@@ -225,7 +225,9 @@ const coverPage = page(
         hRule({ weight: 0.6, color: "#7CB7EE55" }),
         row({ justify: "space-between", valign: "center" }, [
           text("coverMemo", COMPANY.sector.toUpperCase()),
-          text("coverMemo", [`${COMPANY.memoId}  ·  `, pageNumber(), " / ", totalPages()]),
+          text("coverMemo", [`${COMPANY.memoId}  ·  `, pageNumber(), " / ", totalPages()], {
+            align: "end",
+          }),
         ]),
       ]),
     ),
@@ -821,7 +823,7 @@ const valuationPage = slidePage(
     stack({ gap: 4, align: "stretch" }, [
       row({ justify: "space-between", valign: "center" }, [
         text("moduleTitle", "FY 2026E Peer Multiples Snapshot"),
-        text("subtitle", "* Subject company (highlighted)"),
+        text("subtitle", "* Subject company (highlighted)", { align: "end" }),
       ]),
       table({
         tableStyle: "peerBrief",
@@ -853,11 +855,15 @@ const valuationPage = slidePage(
           "Full report & disclosures: ",
           link(COMPANY.contactUrl, "northbridge.example/mgs-fy26"),
         ]),
-        text("linkBar", [
-          link(`mailto:${COMPANY.contactEmail}`, "Email desk"),
-          "  ·  ",
-          link("#cover", "Cover ↑"),
-        ]),
+        text(
+          "linkBar",
+          [
+            link(`mailto:${COMPANY.contactEmail}`, "Email desk"),
+            "  ·  ",
+            link("#cover", "Cover ↑"),
+          ],
+          { align: "end" },
+        ),
       ]),
     ),
   ]),

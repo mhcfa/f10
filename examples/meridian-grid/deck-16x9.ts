@@ -838,8 +838,8 @@ const tocPage = slidePage(
               text("cardMetric", COMPANY.rating, { color: "positive" }),
             ]),
             stack({ gap: 1, align: "end" }, [
-              text("cardKicker", "12M TARGET"),
-              text("cardMetric", fmtPrice(COMPANY.targetPrice12m)),
+              text("cardKicker", "12M TARGET", { align: "end" }),
+              text("cardMetric", fmtPrice(COMPANY.targetPrice12m), { align: "end" }),
             ]),
           ]),
         ),
@@ -2766,7 +2766,7 @@ const tierCard = (
       hRule({ weight: 0.55, color: "borderStrong", style: ruleStyle }),
       row({ justify: "space-between", valign: "center" }, [
         text("cardMetric", fmtDollarM(revM)),
-        text("monoSmall", `${fmtPct(gmPct)} GM`, { color: "positive" }),
+        text("monoSmall", `${fmtPct(gmPct)} GM`, { color: "positive", align: "end" }),
       ]),
       text("monoSmall", detail),
     ]),
@@ -2925,6 +2925,7 @@ const architecturePage = slidePage(
                 text("monoSmall", `Houston & Rotterdam: 84% line util.`),
                 text("monoSmall", `${fmtPct(COMPANY.availabilityPct)} uptime`, {
                   color: "positive",
+                  align: "end",
                 }),
               ]),
             ),
@@ -2944,7 +2945,9 @@ const architecturePage = slidePage(
             stack({ gap: 5, align: "stretch" }, [
               row({ justify: "space-between", valign: "center" }, [
                 text("cardKicker", "FY 2026E REGIONAL REVENUE MIX"),
-                text("monoSmall", `${totalRegBacklogGwh.toFixed(1)} GWh backlog`),
+                text("monoSmall", `${totalRegBacklogGwh.toFixed(1)} GWh backlog`, {
+                  align: "end",
+                }),
               ]),
               hRule({ weight: 0.5, color: "borderLight", style: "dotted" }),
               ...REGIONAL_MIX_FY26E.map((r) =>
@@ -2953,6 +2956,7 @@ const architecturePage = slidePage(
                     text("cardBody", strong(r.region)),
                     text("monoSmall", `${fmtDollarM(r.revM)} (${fmtPct(r.sharePct, 0)})`, {
                       color: "primary",
+                      align: "end",
                     }),
                   ]),
                   box(
@@ -2982,7 +2986,10 @@ const architecturePage = slidePage(
                   ),
                   row({ justify: "space-between" }, [
                     text("monoSmall", `Backlog: ${r.backlogGwh.toFixed(1)} GWh`),
-                    text("monoSmall", `${fmtSignedPct(r.yoyPct)} YoY`, { color: "positive" }),
+                    text("monoSmall", `${fmtSignedPct(r.yoyPct)} YoY`, {
+                      color: "positive",
+                      align: "end",
+                    }),
                   ]),
                 ]),
               ),
@@ -2993,7 +3000,7 @@ const architecturePage = slidePage(
                 text(
                   "cardBody",
                   strong(`${fmtDollarM(totalRegRevM)}  |  ${fmtSignedPct(weightedRegYoyPct)}`),
-                  { color: "primary" },
+                  { color: "primary", align: "end" },
                 ),
               ]),
             ]),
@@ -3093,7 +3100,7 @@ const appendixCompsPage = slidePage(
     stack({ gap: 5, align: "stretch" }, [
       row({ justify: "space-between", valign: "center" }, [
         text("moduleTitle", "Table A-1: Utility Storage & Grid Controls Peer Set (FY 2026E)"),
-        text("monoSmall", `Prices as of ${COMPANY.date}`),
+        text("monoSmall", `Prices as of ${COMPANY.date}`, { align: "end" }),
       ]),
       table({
         tableStyle: "appendixRegular",
@@ -3215,7 +3222,7 @@ const appendixCompsPage = slidePage(
     stack({ gap: 5, align: "stretch" }, [
       row({ justify: "space-between", valign: "center" }, [
         text("moduleTitle", "Table A-2: Geographic Revenue & Contracted Backlog (FY 2026E)"),
-        text("monoSmall", "ISO / grid operator groupings"),
+        text("monoSmall", "ISO / grid operator groupings", { align: "end" }),
       ]),
       table({
         tableStyle: "regionalCompact",

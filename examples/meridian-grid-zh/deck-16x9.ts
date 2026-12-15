@@ -839,8 +839,8 @@ const tocPage = slidePage(
               text("cardMetric", COMPANY.rating, { color: "positive" }),
             ]),
             stack({ gap: 1, align: "end" }, [
-              text("cardKicker", "12个月目标价"),
-              text("cardMetric", fmtPrice(COMPANY.targetPrice12m)),
+              text("cardKicker", "12个月目标价", { align: "end" }),
+              text("cardMetric", fmtPrice(COMPANY.targetPrice12m), { align: "end" }),
             ]),
           ]),
         ),
@@ -2748,7 +2748,7 @@ const tierCard = (
       hRule({ weight: 0.55, color: "borderStrong", style: ruleStyle }),
       row({ justify: "space-between", valign: "center" }, [
         text("cardMetric", fmtDollarM(revM)),
-        text("monoSmall", `毛利率 ${fmtPct(gmPct)}`, { color: "positive" }),
+        text("monoSmall", `毛利率 ${fmtPct(gmPct)}`, { color: "positive", align: "end" }),
       ]),
       text("monoSmall", detail),
     ]),
@@ -2908,6 +2908,7 @@ const architecturePage = slidePage(
                 text("monoSmall", "休斯敦与鹿特丹产线利用率：84%"),
                 text("monoSmall", `可用率 ${fmtPct(COMPANY.availabilityPct)}`, {
                   color: "positive",
+                  align: "end",
                 }),
               ]),
             ),
@@ -2927,7 +2928,9 @@ const architecturePage = slidePage(
             stack({ gap: 5, align: "stretch" }, [
               row({ justify: "space-between", valign: "center" }, [
                 text("cardKicker", "FY26E 区域营收结构"),
-                text("monoSmall", `在手订单 ${totalRegBacklogGwh.toFixed(1)} GWh`),
+                text("monoSmall", `在手订单 ${totalRegBacklogGwh.toFixed(1)} GWh`, {
+                  align: "end",
+                }),
               ]),
               hRule({ weight: 0.5, color: "borderLight", style: "dotted" }),
               ...REGIONAL_MIX_FY26E.map((r) =>
@@ -2936,6 +2939,7 @@ const architecturePage = slidePage(
                     text("cardBody", strong(r.region)),
                     text("monoSmall", `${fmtDollarM(r.revM)} (${fmtPct(r.sharePct, 0)})`, {
                       color: "primary",
+                      align: "end",
                     }),
                   ]),
                   box(
@@ -2965,7 +2969,10 @@ const architecturePage = slidePage(
                   ),
                   row({ justify: "space-between" }, [
                     text("monoSmall", `在手订单：${r.backlogGwh.toFixed(1)} GWh`),
-                    text("monoSmall", `同比 ${fmtSignedPct(r.yoyPct)}`, { color: "positive" }),
+                    text("monoSmall", `同比 ${fmtSignedPct(r.yoyPct)}`, {
+                      color: "positive",
+                      align: "end",
+                    }),
                   ]),
                 ]),
               ),
@@ -2976,7 +2983,7 @@ const architecturePage = slidePage(
                 text(
                   "cardBody",
                   strong(`${fmtDollarM(totalRegRevM)}  |  ${fmtSignedPct(weightedRegYoyPct)}`),
-                  { color: "primary" },
+                  { color: "primary", align: "end" },
                 ),
               ]),
             ]),
@@ -3075,7 +3082,7 @@ const appendixCompsPage = slidePage(
     stack({ gap: 5, align: "stretch" }, [
       row({ justify: "space-between", valign: "center" }, [
         text("moduleTitle", "表 A-1：公用事业储能与电网控制可比公司（FY26E）"),
-        text("monoSmall", `股价截至 ${COMPANY.date}`),
+        text("monoSmall", `股价截至 ${COMPANY.date}`, { align: "end" }),
       ]),
       table({
         tableStyle: "appendixRegular",
@@ -3195,7 +3202,7 @@ const appendixCompsPage = slidePage(
     stack({ gap: 5, align: "stretch" }, [
       row({ justify: "space-between", valign: "center" }, [
         text("moduleTitle", "表 A-2：分区域营收与在手签约订单（FY26E）"),
-        text("monoSmall", "按 ISO / 电网调度区域划分"),
+        text("monoSmall", "按 ISO / 电网调度区域划分", { align: "end" }),
       ]),
       table({
         tableStyle: "regionalCompact",
