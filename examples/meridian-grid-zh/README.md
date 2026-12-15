@@ -38,10 +38,10 @@
 # 渲染可编辑 PPTX（等尺寸交付物；deck-16x9.ts 含竖版 Letter 附录 A-1，PPTX 会拒绝混合尺寸）
 ./dist/node/bin.js render examples/meridian-grid-zh/brief-4x5.ts --font-dir examples/meridian-grid-zh/fonts \
   -o examples/meridian-grid-zh/out/brief-4x5.pptx \
-  --font-map "Instrument Sans=Aptos" --font-map "Newsreader=Aptos Serif" --font-map "JetBrains Mono=Cascadia Mono" \
+  --font-map "Instrument Sans=Calibri" --font-map "Newsreader=Times New Roman" --font-map "JetBrains Mono=Cascadia Mono" \
   --font-map "Noto Sans CJK SC=Microsoft YaHei" --font-map "Noto Serif CJK SC=SimSun"
 ./dist/node/bin.js render examples/meridian-grid-zh/tearsheet-letter.ts --font-dir examples/meridian-grid-zh/fonts \
   -o examples/meridian-grid-zh/out/tearsheet-letter.pptx \
-  --font-map "Instrument Sans=Aptos" --font-map "Newsreader=Aptos Serif" --font-map "JetBrains Mono=Cascadia Mono" \
+  --font-map "Instrument Sans=Calibri" --font-map "Newsreader=Times New Roman" --font-map "JetBrains Mono=Cascadia Mono" \
   --font-map "Noto Sans CJK SC=Microsoft YaHei" --font-map "Noto Serif CJK SC=SimSun" --font-map "Noto Sans Mono CJK SC=Microsoft YaHei"
 ```

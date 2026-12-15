@@ -30,9 +30,9 @@ mkdir -p examples/meridian-grid/out
 
 # Render editable PPTX (uniform-size deliverables; deck-16x9.ts mixes 16:9 + Letter A-1 so PPTX rejects it)
 ./dist/node/bin.js render examples/meridian-grid/brief-4x5.ts -o examples/meridian-grid/out/brief-4x5.pptx \
-  --font-map "Instrument Sans=Aptos" --font-map "Newsreader=Aptos Serif" --font-map "JetBrains Mono=Cascadia Mono"
+  --font-map "Instrument Sans=Calibri" --font-map "Newsreader=Times New Roman" --font-map "JetBrains Mono=Cascadia Mono"
 ./dist/node/bin.js render examples/meridian-grid/tearsheet-letter.ts -o examples/meridian-grid/out/tearsheet-letter.pptx \
-  --font-map "Instrument Sans=Aptos" --font-map "Newsreader=Aptos Serif" --font-map "JetBrains Mono=Cascadia Mono"
+  --font-map "Instrument Sans=Calibri" --font-map "Newsreader=Times New Roman" --font-map "JetBrains Mono=Cascadia Mono"
 
 # Inspect failing diagnostic fixture (check & strict render exit 1; --debug exits 0)
 ./dist/node/bin.js check examples/meridian-grid/broken-xray.ts -f summary

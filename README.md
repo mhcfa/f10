@@ -35,16 +35,16 @@ f10 render report.ts -o out.pptx   # emits an editable PPTX deck (add --font-map
 **PPTX fonts:** `f10` bundles three SIL OFL Latin fonts (`Instrument Sans`, `Newsreader`, `JetBrains Mono` in `crates/f10-fonts/fonts/`) and does not embed fonts inside `.pptx` files:
 
 - **Exact PDF match:** Install those three fonts on Windows or macOS and emit PPTX without `--font-map`.
-- **Without installing fonts (Microsoft 365 / Windows):** Map to built-in Office/Windows typefaces with `--font-map`:
+- **Without installing fonts (Windows / macOS Office):** Map to built-in Office/system typefaces with `--font-map`:
 
 ```bash
 f10 render report.ts -o out.pptx \
-  --font-map "Instrument Sans=Aptos" \
-  --font-map "Newsreader=Aptos Serif" \
+  --font-map "Instrument Sans=Calibri" \
+  --font-map "Newsreader=Times New Roman" \
   --font-map "JetBrains Mono=Cascadia Mono"
 ```
 
-`Aptos` is narrower than `Instrument Sans` and avoids overflow; `Aptos Serif` is the closest overall serif fit (tight `Newsreader` headlines may still overflow slightly); `Cascadia Mono` is the closest Windows monospace fit (use `Consolas` on older Windows/macOS).
+`Calibri` and `Times New Roman` are widely preinstalled and run tighter than `Instrument Sans` and `Newsreader`, making them the safest defaults against text overflow (`Aptos` / `Aptos Serif` are modern Microsoft 365 alternatives, though tight `Newsreader` headlines may overflow slightly in `Aptos Serif`); `Cascadia Mono` is the closest Windows 11 monospace fit (use `Consolas` on older Windows/macOS).
 
 ## Examples
 
