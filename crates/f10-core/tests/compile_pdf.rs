@@ -20,8 +20,9 @@ use common::font_fixtures::{
     pack_ttc,
 };
 use common::image_fixtures::{
-    TiffByteOrder, make_gif89a_bytes, make_jpeg, make_jpeg_with_app1_exif,
-    make_jpeg_with_orientation, make_png_rgb, make_png_rgba, make_svgz, make_webp_rgb,
+    JpegColorMode, TiffByteOrder, make_asymmetric_jpeg, make_gif89a_bytes, make_jpeg,
+    make_jpeg_with_app1_exif, make_jpeg_with_orientation, make_png_rgb, make_png_rgba, make_svgz,
+    make_webp_rgb, make_webp_rgba,
 };
 use common::pdf_inspector::{
     ParsedLinkAnnot, ParsedLinkTarget, ParsedNamedDest, ParsedOutlineItem, ParsedPdf,
@@ -1608,6 +1609,13 @@ fn image_assets_raster_exif_svg_dedup_determinism_and_error_contracts_end_to_end
     assets_b.insert("badge", png_rgba);
     assets_b.insert("hero", png_rgb);
     assets_b.insert("unused_gif", make_gif89a_bytes());
+    assets_b.insert("unused_webp_rgba", make_webp_rgba(8, 6));
+    for (idx, mode) in JpegColorMode::ALL.into_iter().enumerate() {
+        assets_b.insert(
+            format!("unused_asym_jpeg_{idx}"),
+            make_asymmetric_jpeg(mode, TiffByteOrder::Little, 6),
+        );
+    }
 
     let p1_children = vec![
         json!({

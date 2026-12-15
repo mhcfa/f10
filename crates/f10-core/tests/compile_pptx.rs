@@ -1,8 +1,12 @@
-//! Public API integration tests for `CompiledDocument::emit_pptx` (Increment 1 Scenarios 1–12 & Increment 2 Scenarios 1–6).
+//! Public API integration tests for `CompiledDocument::emit_pptx` (Increment 1 Scenarios 1–12,
+//! Increment 2 Scenarios 1–5, & Increment 3 Scenarios 1–8).
 
 #[cfg(feature = "pptx")]
 #[path = "common/font_fixtures.rs"]
 mod font_fixtures;
+#[cfg(feature = "pptx")]
+#[path = "common/image_fixtures.rs"]
+mod image_fixtures;
 #[cfg(feature = "pptx")]
 #[path = "common/pptx_inspector.rs"]
 mod pptx_inspector;
@@ -149,6 +153,13 @@ mod enabled {
         build_variable_cff2_otf, build_variable_ttf, pack_ttc, read_sfnt_tables,
         strip_variation_tables,
     };
+    #[cfg(feature = "svg")]
+    use crate::image_fixtures::encode_base64;
+    use crate::image_fixtures::{
+        JpegColorMode, TiffByteOrder, make_asymmetric_jpeg, make_gif89a_bytes, make_jpeg,
+        make_jpeg_with_orientation, make_png_rgb, make_png_rgba, make_svgz, make_webp_rgb,
+        make_webp_rgba,
+    };
     use crate::pptx_inspector::{ParsedPptx, XmlElement};
 
     fn compile_ok(spec: &Value, fonts: &FontSet, images: &ImageAssets) -> CompiledDocument {
@@ -190,19 +201,27 @@ mod enabled {
         build_sfnt(version, tables)
     }
 
-    fn make_1x1_png() -> Vec<u8> {
-        let mut out = Vec::new();
-        let mut encoder = png::Encoder::new(Cursor::new(&mut out), 1, 1);
-        encoder.set_color(png::ColorType::Rgb);
-        encoder.set_depth(png::BitDepth::Eight);
-        let Ok(mut writer) = encoder.write_header() else {
-            panic!("png header write failed");
+    fn decode_png_bytes(bytes: &[u8]) -> (u32, u32, png::ColorType, Vec<u8>) {
+        let mut decoder = png::Decoder::new(Cursor::new(bytes));
+        decoder.set_transformations(png::Transformations::EXPAND);
+        let mut reader = match decoder.read_info() {
+            Ok(r) => r,
+            Err(err) => panic!("expected valid PNG header: {err}"),
         };
-        if let Err(err) = writer.write_image_data(&[255, 0, 0]) {
-            panic!("png data write failed: {err}");
-        }
-        drop(writer);
-        out
+        let width = reader.info().width;
+        let height = reader.info().height;
+        let color_type = reader.info().color_type;
+        let buf_size = match reader.output_buffer_size() {
+            Some(sz) => sz,
+            None => panic!("PNG buffer size overflow"),
+        };
+        let mut buf = vec![0_u8; buf_size];
+        let info = match reader.next_frame(&mut buf) {
+            Ok(i) => i,
+            Err(err) => panic!("expected valid PNG frame: {err}"),
+        };
+        buf.truncate(info.buffer_size());
+        (width, height, color_type, buf)
     }
 
     fn shape_body_pr(shape: &XmlElement) -> &XmlElement {
@@ -2412,31 +2431,9 @@ mod enabled {
     }
 
     #[test]
-    fn scenario_12_unimplemented_image_and_chart_fail_fast() {
+    fn scenario_12_unimplemented_chart_fails_fast() {
         let fonts = default_latin_fonts();
-        let mut images = ImageAssets::new();
-        images.insert("dot", make_1x1_png());
-
-        let image_spec = json!({
-            "defaultPageSize": { "width": 960.0, "height": 540.0 },
-            "themes": minimal_themes(),
-            "defaultTheme": "light",
-            "pages": [{
-                "type": "page",
-                "root": {
-                    "type": "box",
-                    "width": 50.0,
-                    "height": 50.0,
-                    "child": { "type": "image", "key": "dot", "fit": "contain" }
-                }
-            }]
-        });
-        let image_doc = compile_ok(&image_spec, &fonts, &images);
-        assert!(!image_doc.has_errors());
-        let image_err = image_doc.emit_pptx(&PptxOptions::default()).unwrap_err();
-        assert_eq!(image_err.code(), ErrorCode::PptxEmitFailed);
-        assert_eq!(image_err.ast_path(), None);
-        assert!(image_err.to_string().contains("image"));
+        let images = ImageAssets::new();
 
         let chart_spec = json!({
             "defaultPageSize": { "width": 960.0, "height": 540.0 },
@@ -3655,5 +3652,1311 @@ mod enabled {
             Some("Segoe UI")
         );
         assert_eq!(rtl_cell.cell_tc_pr().unwrap().attr("marL"), Some("203200"));
+    }
+
+    // -----------------------------------------------------------------------
+    // Increment 3 Scenarios 1–8: Images, media deduplication, EXIF, WebP, SVG
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn inc3_scenario_1_png_and_exif1_jpeg_passthrough_dedup_order_and_determinism() {
+        let fonts = default_latin_fonts();
+        let png_bytes = make_png_rgb(20, 10);
+        let jpeg_exif1 = make_jpeg_with_orientation(16, 8, TiffByteOrder::Little, 1);
+
+        let mut images_a = ImageAssets::new();
+        images_a.insert("logo", png_bytes.clone());
+        images_a.insert("photo", jpeg_exif1.clone());
+        images_a.insert("unused_png", make_png_rgb(6, 6));
+
+        // Second asset bundle with reversed insertion order + extra unused GIF and JPEG entries.
+        let mut images_b = ImageAssets::new();
+        images_b.insert("unused_gif", make_gif89a_bytes());
+        images_b.insert("unused_jpg", make_jpeg(8, 8));
+        images_b.insert("photo", jpeg_exif1.clone());
+        images_b.insert("logo", png_bytes.clone());
+
+        let spec = json!({
+            "defaultPageSize": { "width": 960.0, "height": 540.0 },
+            "themes": minimal_themes(),
+            "defaultTheme": "light",
+            "pages": [
+                {
+                    "type": "page",
+                    "root": {
+                        "type": "row",
+                        "gap": 12.0,
+                        "children": [
+                            {
+                                "node": {
+                                    "type": "box",
+                                    "width": 100.0,
+                                    "height": 50.0,
+                                    "align": "stretch",
+                                    "valign": "stretch",
+                                    "child": { "type": "image", "key": "logo", "fit": "contain" }
+                                }
+                            },
+                            {
+                                "node": {
+                                    "type": "box",
+                                    "width": 80.0,
+                                    "height": 40.0,
+                                    "align": "stretch",
+                                    "valign": "stretch",
+                                    "child": { "type": "image", "key": "logo", "fit": "contain" }
+                                }
+                            }
+                        ]
+                    }
+                },
+                {
+                    "type": "page",
+                    "root": {
+                        "type": "row",
+                        "gap": 12.0,
+                        "children": [
+                            {
+                                "node": {
+                                    "type": "box",
+                                    "width": 100.0,
+                                    "height": 50.0,
+                                    "align": "stretch",
+                                    "valign": "stretch",
+                                    "child": { "type": "image", "key": "logo", "fit": "contain" }
+                                }
+                            },
+                            {
+                                "node": {
+                                    "type": "box",
+                                    "width": 160.0,
+                                    "height": 80.0,
+                                    "align": "stretch",
+                                    "valign": "stretch",
+                                    "child": { "type": "image", "key": "photo", "fit": "contain" }
+                                }
+                            }
+                        ]
+                    }
+                }
+            ]
+        });
+
+        let doc_a = compile_ok(&spec, &fonts, &images_a);
+        let doc_b = compile_ok(&spec, &fonts, &images_b);
+        assert!(!doc_a.has_errors());
+        assert!(!doc_b.has_errors());
+
+        let (bytes_1, parsed) = emit_and_parse(&doc_a, &PptxOptions::default());
+        let (bytes_2, _) = emit_and_parse(&doc_a, &PptxOptions::default());
+        let (bytes_b, _) = emit_and_parse(&doc_b, &PptxOptions::default());
+        assert_eq!(
+            bytes_1, bytes_2,
+            "repeated emit_pptx must be bit-for-bit identical"
+        );
+        assert_eq!(
+            bytes_1, bytes_b,
+            "unused ImageAssets entries and map order must not affect emitted bytes"
+        );
+
+        // Exactly 2 media parts stored verbatim with ZIP method 0 (`Store`), unused asset absent.
+        let media = parsed.media_entries();
+        assert_eq!(media.len(), 2);
+        let img1 = parsed.entry("ppt/media/image1.png").unwrap();
+        assert_eq!(img1.method, 0);
+        assert_eq!(img1.data, png_bytes);
+        let img2 = parsed.entry("ppt/media/image2.jpg").unwrap();
+        assert_eq!(img2.method, 0);
+        assert_eq!(img2.data, jpeg_exif1);
+
+        // OPC archive order: slideLayout1.xml.rels < media parts < slide1.xml.
+        let names = parsed.entry_names();
+        let layout_rels_idx = names
+            .iter()
+            .position(|&n| n == "ppt/slideLayouts/_rels/slideLayout1.xml.rels")
+            .unwrap();
+        let img1_idx = names
+            .iter()
+            .position(|&n| n == "ppt/media/image1.png")
+            .unwrap();
+        let img2_idx = names
+            .iter()
+            .position(|&n| n == "ppt/media/image2.jpg")
+            .unwrap();
+        let slide1_idx = names
+            .iter()
+            .position(|&n| n == "ppt/slides/slide1.xml")
+            .unwrap();
+        assert!(layout_rels_idx < img1_idx && img1_idx < img2_idx && img2_idx < slide1_idx);
+
+        // Slide 1 deduplicates `../media/image1.png` to a single relationship (`rId2`).
+        let slide1_rels = parsed.slide_rels(1).unwrap().children_named("Relationship");
+        assert_eq!(slide1_rels.len(), 2);
+        assert_eq!(slide1_rels[1].attr("Id"), Some("rId2"));
+        assert_eq!(slide1_rels[1].attr("Target"), Some("../media/image1.png"));
+        let slide1_pics = parsed.slide_pictures(1).unwrap();
+        assert_eq!(slide1_pics.len(), 2);
+        for pic in slide1_pics {
+            let rid = pic
+                .child("p:blipFill")
+                .unwrap()
+                .child("a:blip")
+                .unwrap()
+                .attr("r:embed");
+            assert_eq!(rid, Some("rId2"));
+        }
+
+        // Slide 2 references both `image1.png` and `image2.jpg`.
+        let slide2_rels = parsed.slide_rels(2).unwrap().children_named("Relationship");
+        assert_eq!(slide2_rels.len(), 3);
+        assert_eq!(slide2_rels[1].attr("Target"), Some("../media/image1.png"));
+        assert_eq!(slide2_rels[2].attr("Target"), Some("../media/image2.jpg"));
+
+        // `[Content_Types].xml` declares `png` and `jpg` defaults in order, no `svg`.
+        let defaults: Vec<(&str, &str)> = parsed
+            .xml("[Content_Types].xml")
+            .unwrap()
+            .children_named("Default")
+            .into_iter()
+            .map(|d| (d.attr("Extension").unwrap(), d.attr("ContentType").unwrap()))
+            .collect();
+        assert_eq!(
+            defaults,
+            vec![
+                (
+                    "rels",
+                    "application/vnd.openxmlformats-package.relationships+xml"
+                ),
+                ("xml", "application/xml"),
+                ("png", "image/png"),
+                ("jpg", "image/jpeg"),
+            ]
+        );
+    }
+
+    #[test]
+    fn inc3_scenario_2_exif_jpeg_orientation_normalization_and_colorspaces() {
+        let fonts = default_latin_fonts();
+
+        let decode_ref_jpeg = |raw: &[u8], is_luma: bool| -> Vec<u8> {
+            use zune_jpeg::zune_core::colorspace::ColorSpace;
+            use zune_jpeg::zune_core::options::DecoderOptions;
+
+            let out_cs = if is_luma {
+                ColorSpace::Luma
+            } else {
+                ColorSpace::RGB
+            };
+            let opts = DecoderOptions::default()
+                .set_strict_mode(true)
+                .jpeg_set_out_colorspace(out_cs);
+            let mut dec = zune_jpeg::JpegDecoder::new_with_options(Cursor::new(raw), opts);
+            dec.decode().unwrap()
+        };
+
+        for mode in JpegColorMode::ALL {
+            let is_luma = mode == JpegColorMode::Grayscale;
+            let bpp = if is_luma { 1_usize } else { 3_usize };
+            let expected_png_color = if is_luma {
+                png::ColorType::Grayscale
+            } else {
+                png::ColorType::Rgb
+            };
+
+            let ref_jpeg = make_asymmetric_jpeg(mode, TiffByteOrder::Little, 1);
+            let ref_pixels = decode_ref_jpeg(&ref_jpeg, is_luma);
+            assert_eq!(ref_pixels.len(), 24 * 16 * bpp);
+
+            // Reference corners from raw 24x16 image: [TL, TR, BL, BR].
+            let ref_px = |x: usize, y: usize| -> Vec<u8> {
+                let off = (y * 24 + x) * bpp;
+                ref_pixels[off..off + bpp].to_vec()
+            };
+            let raw_tl = ref_px(0, 0);
+            let raw_tr = ref_px(23, 0);
+            let raw_bl = ref_px(0, 15);
+            let raw_br = ref_px(23, 15);
+
+            // Exact corner mapping matching PDF `exif_image_transform` for orientations 2..=8:
+            // [displayed TL, displayed TR, displayed BL, displayed BR].
+            type OrientationCase<'a> = (u16, (u32, u32), [&'a [u8]; 4]);
+            let expected_orientations: [OrientationCase<'_>; 8] = [
+                (1, (24, 16), [&raw_tl, &raw_tr, &raw_bl, &raw_br]),
+                (2, (24, 16), [&raw_tr, &raw_tl, &raw_br, &raw_bl]),
+                (3, (24, 16), [&raw_br, &raw_bl, &raw_tr, &raw_tl]),
+                (4, (24, 16), [&raw_bl, &raw_br, &raw_tl, &raw_tr]),
+                (5, (16, 24), [&raw_tl, &raw_bl, &raw_tr, &raw_br]),
+                (6, (16, 24), [&raw_bl, &raw_tl, &raw_br, &raw_tr]),
+                (7, (16, 24), [&raw_br, &raw_tr, &raw_bl, &raw_tl]),
+                (8, (16, 24), [&raw_tr, &raw_br, &raw_tl, &raw_bl]),
+            ];
+
+            for endian in [TiffByteOrder::Little, TiffByteOrder::Big] {
+                for &(ori, (exp_w, exp_h), [exp_tl, exp_tr, exp_bl, exp_br]) in
+                    &expected_orientations
+                {
+                    let jpeg_bytes = make_asymmetric_jpeg(mode, endian, ori);
+                    let mut images = ImageAssets::new();
+                    images.insert("img", jpeg_bytes.clone());
+
+                    let spec = json!({
+                        "defaultPageSize": { "width": 960.0, "height": 540.0 },
+                        "themes": minimal_themes(),
+                        "defaultTheme": "light",
+                        "pages": [{
+                            "type": "page",
+                            "root": {
+                                "type": "box",
+                                "width": 120.0,
+                                "height": 120.0,
+                                "align": "stretch",
+                                "valign": "stretch",
+                                "child": { "type": "image", "key": "img", "fit": "contain" }
+                            }
+                        }]
+                    });
+                    let doc = compile_ok(&spec, &fonts, &images);
+                    assert!(!doc.has_errors());
+                    let (_, parsed) = emit_and_parse(&doc, &PptxOptions::default());
+                    let media = parsed.media_entries();
+                    assert_eq!(media.len(), 1);
+
+                    if ori == 1 {
+                        assert_eq!(
+                            media[0].name, "ppt/media/image1.jpg",
+                            "EXIF-1 must pass through as .jpg for {mode:?}/{endian:?}"
+                        );
+                        assert_eq!(media[0].method, 0);
+                        assert_eq!(media[0].data, jpeg_bytes);
+                    } else {
+                        assert_eq!(
+                            media[0].name, "ppt/media/image1.png",
+                            "EXIF-{ori} must transcode to .png for {mode:?}/{endian:?}"
+                        );
+                        assert_eq!(media[0].method, 0);
+                        let (pw, ph, color_type, pixels) = decode_png_bytes(&media[0].data);
+                        assert_eq!(
+                            (pw, ph),
+                            (exp_w, exp_h),
+                            "dimensions mismatch for {mode:?}/{endian:?}/ori={ori}"
+                        );
+                        assert_eq!(
+                            color_type, expected_png_color,
+                            "color type mismatch for {mode:?}/{endian:?}/ori={ori}"
+                        );
+                        let w_us = pw as usize;
+                        let h_us = ph as usize;
+                        let sample = |x: usize, y: usize| -> &[u8] {
+                            let off = (y * w_us + x) * bpp;
+                            &pixels[off..off + bpp]
+                        };
+                        assert_eq!(
+                            sample(0, 0),
+                            exp_tl,
+                            "TL pixel mismatch for {mode:?}/{endian:?}/ori={ori}"
+                        );
+                        assert_eq!(
+                            sample(w_us - 1, 0),
+                            exp_tr,
+                            "TR pixel mismatch for {mode:?}/{endian:?}/ori={ori}"
+                        );
+                        assert_eq!(
+                            sample(0, h_us - 1),
+                            exp_bl,
+                            "BL pixel mismatch for {mode:?}/{endian:?}/ori={ori}"
+                        );
+                        assert_eq!(
+                            sample(w_us - 1, h_us - 1),
+                            exp_br,
+                            "BR pixel mismatch for {mode:?}/{endian:?}/ori={ori}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn inc3_scenario_3_webp_rgb_and_rgba_transcoding() {
+        let fonts = default_latin_fonts();
+        let webp_rgb = make_webp_rgb(13, 7);
+        let webp_rgba = make_webp_rgba(11, 9);
+
+        // Reference decoded pixels directly from `image_webp`.
+        let decode_webp_ref = |bytes: &[u8]| -> Vec<u8> {
+            let mut dec = image_webp::WebPDecoder::new(Cursor::new(bytes)).unwrap();
+            let mut out = vec![0_u8; dec.output_buffer_size().unwrap()];
+            dec.read_image(&mut out).unwrap();
+            out
+        };
+        let ref_rgb = decode_webp_ref(&webp_rgb);
+        let ref_rgba = decode_webp_ref(&webp_rgba);
+
+        let mut images = ImageAssets::new();
+        images.insert("rgb", webp_rgb);
+        images.insert("rgba", webp_rgba);
+
+        let spec = json!({
+            "defaultPageSize": { "width": 960.0, "height": 540.0 },
+            "themes": minimal_themes(),
+            "defaultTheme": "light",
+            "pages": [{
+                "type": "page",
+                "root": {
+                    "type": "row",
+                    "gap": 10.0,
+                    "children": [
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 130.0,
+                                "height": 70.0,
+                                "align": "stretch",
+                                "valign": "stretch",
+                                "child": { "type": "image", "key": "rgb", "fit": "contain" }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 110.0,
+                                "height": 90.0,
+                                "align": "stretch",
+                                "valign": "stretch",
+                                "child": { "type": "image", "key": "rgba", "fit": "contain" }
+                            }
+                        }
+                    ]
+                }
+            }]
+        });
+
+        let doc = compile_ok(&spec, &fonts, &images);
+        assert!(!doc.has_errors());
+        let (_, parsed) = emit_and_parse(&doc, &PptxOptions::default());
+
+        let media = parsed.media_entries();
+        assert_eq!(media.len(), 2);
+        assert_eq!(media[0].name, "ppt/media/image1.png");
+        assert_eq!(media[0].method, 0);
+        assert_eq!(media[1].name, "ppt/media/image2.png");
+        assert_eq!(media[1].method, 0);
+
+        let (w1, h1, ct1, px1) = decode_png_bytes(&media[0].data);
+        assert_eq!((w1, h1), (13, 7));
+        assert_eq!(ct1, png::ColorType::Rgb);
+        assert_eq!(px1, ref_rgb);
+
+        let (w2, h2, ct2, px2) = decode_png_bytes(&media[1].data);
+        assert_eq!((w2, h2), (11, 9));
+        assert_eq!(ct2, png::ColorType::Rgba);
+        assert_eq!(px2, ref_rgba);
+        assert_eq!(px2[3], 0);
+        assert_eq!(px2[px2.len() - 1], 255);
+        assert!(
+            px2.as_chunks::<4>()
+                .0
+                .iter()
+                .any(|p| p[3] > 0 && p[3] < 255)
+        );
+    }
+
+    #[cfg(feature = "svg")]
+    #[test]
+    fn inc3_scenario_4_pure_vector_svg_svgz_max_placement_and_invisible_zero_area_skip() {
+        let fonts = default_latin_fonts();
+        let plain_svg_no_bom = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"><rect x="0" y="0" width="100" height="50" fill="#2563eb"/><circle cx="50" cy="25" r="18" fill="#ffffff"/></svg>"##;
+        let mut bom_svg = b"\xEF\xBB\xBF".to_vec();
+        bom_svg.extend_from_slice(plain_svg_no_bom.as_bytes());
+
+        let svgz_plain = r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><rect x="0" y="0" width="200" height="100" fill="#0d9488"/></svg>"##;
+        let svgz_bytes = make_svgz(svgz_plain);
+        assert!(svgz_bytes.starts_with(&[0x1F, 0x8B]));
+
+        let empty_svg =
+            br##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"></svg>"##;
+
+        let mut images = ImageAssets::new();
+        images.insert("vec_bom", bom_svg);
+        images.insert("vec_gz", svgz_bytes);
+        images.insert("invisible_svg", empty_svg.as_slice());
+        images.insert("zero_png", make_png_rgb(10, 10));
+
+        // Use 1600x900pt slides (within OOXML 4032pt max) so oversized SVGZ (1500x750pt > 1024pt) fits cleanly.
+        let spec = json!({
+            "defaultPageSize": { "width": 1600.0, "height": 900.0 },
+            "themes": minimal_themes(),
+            "defaultTheme": "light",
+            "pages": [
+                {
+                    "type": "page",
+                    "root": {
+                        "type": "row",
+                        "gap": 10.0,
+                        "children": [
+                            {
+                                "node": {
+                                    "type": "box",
+                                    "width": 40.0,
+                                    "height": 20.0,
+                                    "align": "stretch",
+                                    "valign": "stretch",
+                                    "child": { "type": "image", "key": "vec_bom", "fit": "contain" }
+                                }
+                            },
+                            {
+                                "node": {
+                                    "type": "box",
+                                    "width": 40.0,
+                                    "height": 40.0,
+                                    "align": "stretch",
+                                    "valign": "stretch",
+                                    "child": { "type": "image", "key": "invisible_svg", "fit": "contain" }
+                                }
+                            },
+                            {
+                                "node": {
+                                    "type": "box",
+                                    "width": 0.0,
+                                    "height": 20.0,
+                                    "align": "stretch",
+                                    "valign": "stretch",
+                                    "child": { "type": "image", "key": "zero_png", "fit": "fill" }
+                                }
+                            }
+                        ]
+                    }
+                },
+                {
+                    "type": "page",
+                    "root": {
+                        "type": "stack",
+                        "gap": 10.0,
+                        "children": [
+                            {
+                                "node": {
+                                    "type": "box",
+                                    "width": 300.0,
+                                    "height": 150.0,
+                                    "align": "stretch",
+                                    "valign": "stretch",
+                                    "child": { "type": "image", "key": "vec_bom", "fit": "contain" }
+                                }
+                            },
+                            {
+                                "node": {
+                                    "type": "box",
+                                    "width": 1500.0,
+                                    "height": 740.0,
+                                    "align": "stretch",
+                                    "valign": "stretch",
+                                    "child": { "type": "image", "key": "vec_gz", "fit": "contain" }
+                                }
+                            }
+                        ]
+                    }
+                }
+            ]
+        });
+
+        let doc = compile_ok(&spec, &fonts, &images);
+        assert!(!doc.has_errors());
+        let (_, parsed) = emit_and_parse(&doc, &PptxOptions::default());
+
+        // Slide 1 emits only the 1 visible vector SVG (invisible SVG & zero-area PNG skipped).
+        let s1_pics = parsed.slide_pictures(1).unwrap();
+        assert_eq!(s1_pics.len(), 1);
+        let s2_pics = parsed.slide_pictures(2).unwrap();
+        assert_eq!(s2_pics.len(), 2);
+
+        // Exactly 4 media parts: image1.svg + image1_fallback.png + image2.svg + image2_fallback.png.
+        let media = parsed.media_entries();
+        assert_eq!(media.len(), 4);
+
+        let svg1 = parsed.entry("ppt/media/image1.svg").unwrap();
+        assert_eq!(svg1.method, 8, "SVG media must use ZIP Deflate");
+        assert!(
+            !svg1.data.starts_with(b"\xEF\xBB\xBF"),
+            "UTF-8 BOM must be stripped from emitted SVG"
+        );
+        assert_eq!(svg1.data, plain_svg_no_bom.as_bytes());
+
+        let fb1 = parsed.entry("ppt/media/image1_fallback.png").unwrap();
+        assert_eq!(fb1.method, 0, "fallback PNG must use ZIP Store");
+        let (fb1_w, fb1_h, _, fb1_px) = decode_png_bytes(&fb1.data);
+        assert_eq!(
+            (fb1_w, fb1_h),
+            (600, 300),
+            "reused SVG fallback PNG must use 2x max placement across slides (300x150pt -> 600x300px)"
+        );
+        assert!(fb1_px.as_chunks::<4>().0.iter().any(|p| p[3] > 0));
+
+        let svg2 = parsed.entry("ppt/media/image2.svg").unwrap();
+        assert_eq!(
+            svg2.method, 8,
+            "SVGZ decompressed to plain SVG must use ZIP Deflate"
+        );
+        assert!(!svg2.data.starts_with(&[0x1F, 0x8B]));
+        assert_eq!(svg2.data, svgz_plain.as_bytes());
+
+        let fb2 = parsed.entry("ppt/media/image2_fallback.png").unwrap();
+        assert_eq!(fb2.method, 0);
+        let (fb2_w, fb2_h, _, fb2_px) = decode_png_bytes(&fb2.data);
+        // Oversized placement (1480x740pt -> 2960x1480 > 2048) clamps max edge to 2048px preserving 2:1 natural aspect.
+        assert_eq!((fb2_w, fb2_h), (2048, 1024));
+        assert!(fb2_px.as_chunks::<4>().0.iter().any(|p| p[3] > 0));
+
+        // Verify `<a:blip>` -> fallback PNG and `<asvg:svgBlip>` -> SVG wiring on slide 1 & 2.
+        let s1_blip = s1_pics[0]
+            .child("p:blipFill")
+            .unwrap()
+            .child("a:blip")
+            .unwrap();
+        let s1_svg_blip = s1_blip.descendants_named("asvg:svgBlip");
+        assert_eq!(s1_svg_blip.len(), 1);
+        let s1_rels = parsed.slide_rels(1).unwrap().children_named("Relationship");
+        let find_target = |rels: &[&XmlElement], rid: &str| -> String {
+            rels.iter()
+                .find(|r| r.attr("Id") == Some(rid))
+                .unwrap()
+                .attr("Target")
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(
+            find_target(&s1_rels, s1_blip.attr("r:embed").unwrap()),
+            "../media/image1_fallback.png"
+        );
+        assert_eq!(
+            find_target(&s1_rels, s1_svg_blip[0].attr("r:embed").unwrap()),
+            "../media/image1.svg"
+        );
+
+        // `[Content_Types].xml` declares `png` and `svg` defaults (no `jpg`).
+        let ct_exts: Vec<&str> = parsed
+            .xml("[Content_Types].xml")
+            .unwrap()
+            .children_named("Default")
+            .into_iter()
+            .map(|d| d.attr("Extension").unwrap())
+            .collect();
+        assert_eq!(ct_exts, vec!["rels", "xml", "png", "svg"]);
+    }
+
+    #[cfg(feature = "svg")]
+    #[test]
+    fn inc3_scenario_5_hermetic_svg_raster_fallback_for_text_webp_and_nested_svg() {
+        let fonts = default_latin_fonts();
+        let webp_b64 = encode_base64(&make_webp_rgb(8, 8));
+        let nested_pure_b64 = encode_base64(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><circle cx="20" cy="20" r="14" fill="#0d9488"/></svg>"##,
+        );
+        let nested_text_b64 = encode_base64(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="30"><text x="4" y="22" font-family="Instrument Sans" font-size="18" fill="#111827">NEST</text></svg>"##,
+        );
+        let nested_webp_b64 = encode_base64(
+            format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><image width="40" height="40" href="data:image/webp;base64,{webp_b64}"/></svg>"##
+            )
+            .as_bytes(),
+        );
+
+        let cases: [(&str, String); 9] = [
+            (
+                "text_direct",
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="30"><text x="4" y="22" font-family="Instrument Sans" font-size="18" fill="#111827">TEXT</text></svg>"##
+                    .to_owned(),
+            ),
+            (
+                "text_mask",
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="30"><defs><mask id="m"><text x="4" y="22" font-family="Instrument Sans" font-size="18" fill="white">MASK</text></mask></defs><rect width="80" height="30" fill="#2563eb" mask="url(#m)"/></svg>"##
+                    .to_owned(),
+            ),
+            (
+                "text_clip",
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="30"><defs><clipPath id="c"><text x="4" y="22" font-family="Instrument Sans" font-size="18">CLIP</text></clipPath></defs><rect width="80" height="30" fill="#2563eb" clip-path="url(#c)"/></svg>"##
+                    .to_owned(),
+            ),
+            (
+                "text_pattern",
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="30"><defs><pattern id="p" width="40" height="30" patternUnits="userSpaceOnUse"><text x="2" y="22" font-family="Instrument Sans" font-size="18" fill="#111827">PAT</text></pattern></defs><rect width="80" height="30" fill="url(#p)"/></svg>"##
+                    .to_owned(),
+            ),
+            (
+                "text_nested",
+                format!(
+                    r##"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="30"><image width="80" height="30" href="data:image/svg+xml;base64,{nested_text_b64}"/></svg>"##
+                ),
+            ),
+            (
+                "webp_direct",
+                format!(
+                    r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><image width="40" height="40" href="data:image/webp;base64,{webp_b64}"/></svg>"##
+                ),
+            ),
+            (
+                "webp_pattern",
+                format!(
+                    r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><defs><pattern id="p" width="16" height="16" patternUnits="userSpaceOnUse"><image width="16" height="16" href="data:image/webp;base64,{webp_b64}"/></pattern></defs><rect width="40" height="40" fill="url(#p)"/></svg>"##
+                ),
+            ),
+            (
+                "webp_nested",
+                format!(
+                    r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><image width="40" height="40" href="data:image/svg+xml;base64,{nested_webp_b64}"/></svg>"##
+                ),
+            ),
+            (
+                "pure_nested_svg",
+                format!(
+                    r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><image width="40" height="40" href="data:image/svg+xml;base64,{nested_pure_b64}"/></svg>"##
+                ),
+            ),
+        ];
+
+        let mut images = ImageAssets::new();
+        let mut children = Vec::new();
+        for (key, svg) in &cases {
+            images.insert(*key, svg.as_bytes().to_vec());
+            children.push(json!({
+                "node": {
+                    "type": "box",
+                    "width": 80.0,
+                    "height": 40.0,
+                    "align": "stretch",
+                    "valign": "stretch",
+                    "child": { "type": "image", "key": key, "fit": "contain" }
+                }
+            }));
+        }
+
+        let spec = json!({
+            "defaultPageSize": { "width": 960.0, "height": 540.0 },
+            "themes": minimal_themes(),
+            "defaultTheme": "light",
+            "pages": [{
+                "type": "page",
+                "root": {
+                    "type": "row",
+                    "gap": 8.0,
+                    "children": children
+                }
+            }]
+        });
+
+        let doc = compile_ok(&spec, &fonts, &images);
+        assert!(!doc.has_errors());
+        let (_, parsed) = emit_and_parse(&doc, &PptxOptions::default());
+
+        assert_eq!(parsed.slide_pictures(1).unwrap().len(), 9);
+        assert!(
+            parsed
+                .slide(1)
+                .unwrap()
+                .descendants_named("asvg:svgBlip")
+                .is_empty(),
+            "raster-fallback SVGs must emit zero <asvg:svgBlip> elements"
+        );
+
+        let media = parsed.media_entries();
+        assert_eq!(media.len(), 9);
+        for (idx, entry) in media.iter().enumerate() {
+            let expected_name = format!("ppt/media/image{}.png", idx + 1);
+            assert_eq!(entry.name, expected_name);
+            assert_eq!(entry.method, 0, "{expected_name} must use ZIP Store");
+            let (pw, ph, ct, pixels) = decode_png_bytes(&entry.data);
+            assert!(pw > 0 && ph > 0);
+            assert_eq!(ct, png::ColorType::Rgba);
+            assert!(
+                pixels.as_chunks::<4>().0.iter().any(|px| px[3] > 0),
+                "{expected_name} ({}) must contain non-transparent rendered pixels",
+                cases[idx].0
+            );
+        }
+
+        let ct_exts: Vec<&str> = parsed
+            .xml("[Content_Types].xml")
+            .unwrap()
+            .children_named("Default")
+            .into_iter()
+            .map(|d| d.attr("Extension").unwrap())
+            .collect();
+        assert_eq!(ct_exts, vec!["rels", "xml", "png"]);
+    }
+
+    #[test]
+    fn inc3_scenario_6_fit_modes_and_inherited_opacity_alpha_mod_fix() {
+        let fonts = default_latin_fonts();
+        let mut images = ImageAssets::new();
+        images.insert("wide_png", make_png_rgb(20, 10)); // 2:1
+        images.insert("tall_png", make_png_rgb(10, 20)); // 1:2
+        #[cfg(feature = "svg")]
+        images.insert(
+            "vec_svg",
+            br##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><rect width="200" height="100" fill="#2563eb"/></svg>"##
+                .as_slice(),
+        );
+
+        let base_children = vec![
+            // 0: contain letterboxed (2:1 in 100x100 -> draw_rect y+25, 100x50, no srcRect)
+            json!({
+                "node": {
+                    "type": "box",
+                    "width": 100.0,
+                    "height": 100.0,
+                    "align": "stretch",
+                    "valign": "stretch",
+                    "child": { "type": "image", "key": "wide_png", "fit": "contain" }
+                }
+            }),
+            // 1: fill stretched (2:1 in 100x100 -> 100x100, no srcRect)
+            json!({
+                "node": {
+                    "type": "box",
+                    "width": 100.0,
+                    "height": 100.0,
+                    "align": "stretch",
+                    "valign": "stretch",
+                    "child": { "type": "image", "key": "wide_png", "fit": "fill" }
+                }
+            }),
+            // 2: cover horizontally cropped (2:1 in 100x100 -> l=25000, t=0, r=25000, b=0)
+            json!({
+                "node": {
+                    "type": "box",
+                    "width": 100.0,
+                    "height": 100.0,
+                    "align": "stretch",
+                    "valign": "stretch",
+                    "child": { "type": "image", "key": "wide_png", "fit": "cover" }
+                }
+            }),
+            // 3: cover vertically cropped (1:2 in 100x100 -> l=0, t=25000, r=0, b=25000)
+            json!({
+                "node": {
+                    "type": "box",
+                    "width": 100.0,
+                    "height": 100.0,
+                    "align": "stretch",
+                    "valign": "stretch",
+                    "child": { "type": "image", "key": "tall_png", "fit": "cover" }
+                }
+            }),
+            // 4: cover aspect-exact (2:1 in 100x50 -> no srcRect)
+            json!({
+                "node": {
+                    "type": "box",
+                    "width": 100.0,
+                    "height": 50.0,
+                    "align": "stretch",
+                    "valign": "stretch",
+                    "child": { "type": "image", "key": "wide_png", "fit": "cover" }
+                }
+            }),
+            // 5: nested opacity 0.5 * 0.5 = 0.25 -> <a:alphaModFix amt="25000"/>
+            json!({
+                "node": {
+                    "type": "box",
+                    "width": 100.0,
+                    "height": 50.0,
+                    "opacity": 0.5,
+                    "align": "stretch",
+                    "valign": "stretch",
+                    "child": {
+                        "type": "box",
+                        "opacity": 0.5,
+                        "align": "stretch",
+                        "valign": "stretch",
+                        "child": { "type": "image", "key": "wide_png", "fit": "contain" }
+                    }
+                }
+            }),
+        ];
+
+        #[cfg(feature = "svg")]
+        let children = {
+            let mut all = base_children;
+            // 6: pure-vector SVG with cover crop + nested opacity 0.25 -> alphaModFix strictly before extLst
+            all.push(json!({
+                "node": {
+                    "type": "box",
+                    "width": 100.0,
+                    "height": 100.0,
+                    "opacity": 0.5,
+                    "align": "stretch",
+                    "valign": "stretch",
+                    "child": {
+                        "type": "box",
+                        "opacity": 0.5,
+                        "align": "stretch",
+                        "valign": "stretch",
+                        "child": { "type": "image", "key": "vec_svg", "fit": "cover" }
+                    }
+                }
+            }));
+            all
+        };
+        #[cfg(not(feature = "svg"))]
+        let children = base_children;
+
+        let spec = json!({
+            "defaultPageSize": { "width": 960.0, "height": 540.0 },
+            "themes": minimal_themes(),
+            "defaultTheme": "light",
+            "pages": [{
+                "type": "page",
+                "root": {
+                    "type": "row",
+                    "gap": 10.0,
+                    "children": children
+                }
+            }]
+        });
+
+        let doc = compile_ok(&spec, &fonts, &images);
+        assert!(!doc.has_errors());
+        let (_, parsed) = emit_and_parse(&doc, &PptxOptions::default());
+
+        let pics = parsed.slide_pictures(1).unwrap();
+        let emu = |pt: i64| pt * 12_700;
+
+        // 0: contain letterboxed at (0, 25, 100, 50), no srcRect, no alphaModFix.
+        assert_eq!(
+            pics[0].sp_pr_xfrm().unwrap(),
+            (0, emu(25), emu(100), emu(50))
+        );
+        assert!(
+            pics[0]
+                .child("p:blipFill")
+                .unwrap()
+                .child("a:srcRect")
+                .is_none()
+        );
+        assert!(
+            pics[0]
+                .child("p:blipFill")
+                .unwrap()
+                .child("a:blip")
+                .unwrap()
+                .child("a:alphaModFix")
+                .is_none()
+        );
+
+        // 1: fill stretched at (110, 0, 100, 100), no srcRect.
+        assert_eq!(
+            pics[1].sp_pr_xfrm().unwrap(),
+            (emu(110), 0, emu(100), emu(100))
+        );
+        assert!(
+            pics[1]
+                .child("p:blipFill")
+                .unwrap()
+                .child("a:srcRect")
+                .is_none()
+        );
+
+        // 2: cover horizontally cropped at slot (220, 0, 100, 100), srcRect l=25000, r=25000.
+        assert_eq!(
+            pics[2].sp_pr_xfrm().unwrap(),
+            (emu(220), 0, emu(100), emu(100))
+        );
+        let bf2 = pics[2].child("p:blipFill").unwrap();
+        let bf2_tags: Vec<&str> = bf2
+            .child_elements()
+            .into_iter()
+            .map(|e| e.name.as_str())
+            .collect();
+        assert_eq!(bf2_tags, vec!["a:blip", "a:srcRect", "a:stretch"]);
+        let sr2 = bf2.child("a:srcRect").unwrap();
+        assert_eq!(sr2.attr("l"), Some("25000"));
+        assert_eq!(sr2.attr("t"), Some("0"));
+        assert_eq!(sr2.attr("r"), Some("25000"));
+        assert_eq!(sr2.attr("b"), Some("0"));
+
+        // 3: cover vertically cropped at slot (330, 0, 100, 100), srcRect t=25000, b=25000.
+        assert_eq!(
+            pics[3].sp_pr_xfrm().unwrap(),
+            (emu(330), 0, emu(100), emu(100))
+        );
+        let sr3 = pics[3]
+            .child("p:blipFill")
+            .unwrap()
+            .child("a:srcRect")
+            .unwrap();
+        assert_eq!(sr3.attr("l"), Some("0"));
+        assert_eq!(sr3.attr("t"), Some("25000"));
+        assert_eq!(sr3.attr("r"), Some("0"));
+        assert_eq!(sr3.attr("b"), Some("25000"));
+
+        // 4: cover aspect-exact at slot (440, 0, 100, 50), no srcRect.
+        assert_eq!(
+            pics[4].sp_pr_xfrm().unwrap(),
+            (emu(440), 0, emu(100), emu(50))
+        );
+        assert!(
+            pics[4]
+                .child("p:blipFill")
+                .unwrap()
+                .child("a:srcRect")
+                .is_none()
+        );
+
+        // 5: nested opacity 0.25 -> <a:alphaModFix amt="25000"/>.
+        let alpha5 = pics[5]
+            .child("p:blipFill")
+            .unwrap()
+            .child("a:blip")
+            .unwrap()
+            .child("a:alphaModFix")
+            .unwrap();
+        assert_eq!(alpha5.attr("amt"), Some("25000"));
+
+        // 6: pure-vector SVG with cover crop + opacity 0.25 -> alphaModFix strictly before extLst.
+        #[cfg(feature = "svg")]
+        {
+            let blip6 = pics[6]
+                .child("p:blipFill")
+                .unwrap()
+                .child("a:blip")
+                .unwrap();
+            let blip6_tags: Vec<&str> = blip6
+                .child_elements()
+                .into_iter()
+                .map(|e| e.name.as_str())
+                .collect();
+            assert_eq!(blip6_tags, vec!["a:alphaModFix", "a:extLst"]);
+            assert_eq!(
+                blip6.child("a:alphaModFix").unwrap().attr("amt"),
+                Some("25000")
+            );
+            let sr6 = pics[6]
+                .child("p:blipFill")
+                .unwrap()
+                .child("a:srcRect")
+                .unwrap();
+            assert_eq!(sr6.attr("l"), Some("25000"));
+            assert_eq!(sr6.attr("r"), Some("25000"));
+        }
+    }
+
+    #[test]
+    fn inc3_scenario_7_rounded_clipped_box_image_and_guardrails() {
+        let fonts = default_latin_fonts();
+        let mut images = ImageAssets::new();
+        images.insert("wide", make_png_rgb(20, 10)); // 2:1
+        images.insert("sq_rgba", make_png_rgba(12, 12)); // 1:1 semi-transparent
+
+        let make_single_page = |root: Value| -> ParsedPptx {
+            let spec = json!({
+                "defaultPageSize": { "width": 960.0, "height": 540.0 },
+                "themes": minimal_themes(),
+                "defaultTheme": "light",
+                "pages": [{ "type": "page", "root": root }]
+            });
+            let doc = compile_ok(&spec, &fonts, &images);
+            assert!(!doc.has_errors());
+            let (_, parsed) = emit_and_parse(&doc, &PptxOptions::default());
+            parsed
+        };
+
+        let geom_info = |el: &XmlElement| -> (String, Option<String>) {
+            let geom = el.child("p:spPr").unwrap().child("a:prstGeom").unwrap();
+            let prst = geom.attr("prst").unwrap().to_owned();
+            let adj = geom
+                .child("a:avLst")
+                .and_then(|av| av.child("a:gd"))
+                .and_then(|gd| gd.attr("fmla"))
+                .map(str::to_owned);
+            (prst, adj)
+        };
+        let emu = |pt: i64| pt * 12_700;
+
+        // (a) Eligible: no fill/stroke across cover, fill, and aspect-matching contain -> single `<p:pic>` with roundRect.
+        for (fit, box_w, box_h, radius, exp_adj) in [
+            ("cover", 100.0, 100.0, 16.0, "val 16000"),
+            ("fill", 100.0, 100.0, 20.0, "val 20000"),
+            ("contain", 100.0, 50.0, 10.0, "val 20000"),
+        ] {
+            let parsed = make_single_page(json!({
+                "type": "box",
+                "width": box_w,
+                "height": box_h,
+                "radius": radius,
+                "clip": true,
+                "align": "stretch",
+                "valign": "stretch",
+                "child": { "type": "image", "key": "wide", "fit": fit }
+            }));
+            let shapes = parsed.slide_shapes(1).unwrap();
+            assert_eq!(shapes.len(), 1, "case (a) {fit} must emit only 1 <p:pic>");
+            assert_eq!(shapes[0].name, "p:pic");
+            assert_eq!(
+                shapes[0].sp_pr_xfrm().unwrap(),
+                (0, 0, emu(box_w as i64), emu(box_h as i64))
+            );
+            assert_eq!(
+                geom_info(shapes[0]),
+                ("roundRect".to_owned(), Some(exp_adj.to_owned()))
+            );
+        }
+
+        // (b) Eligible: fill only (transparent RGBA PNG on top of filled box) -> `<p:sp>` behind `<p:pic>`, both roundRect.
+        {
+            let parsed = make_single_page(json!({
+                "type": "box",
+                "width": 100.0,
+                "height": 100.0,
+                "radius": 16.0,
+                "clip": true,
+                "fill": { "type": "solid", "color": "surface" },
+                "align": "stretch",
+                "valign": "stretch",
+                "child": { "type": "image", "key": "sq_rgba", "fit": "contain" }
+            }));
+            let shapes = parsed.slide_shapes(1).unwrap();
+            assert_eq!(shapes.len(), 2);
+            assert_eq!(shapes[0].name, "p:sp");
+            assert_eq!(shapes[1].name, "p:pic");
+            assert_eq!(
+                geom_info(shapes[0]),
+                ("roundRect".to_owned(), Some("val 16000".to_owned()))
+            );
+            assert_eq!(
+                geom_info(shapes[1]),
+                ("roundRect".to_owned(), Some("val 16000".to_owned()))
+            );
+            assert!(
+                shapes[1]
+                    .child("p:spPr")
+                    .unwrap()
+                    .child("a:ln")
+                    .unwrap()
+                    .child("a:noFill")
+                    .is_some()
+            );
+        }
+
+        let uniform_stroke = |weight: f64, color: &str| -> Value {
+            json!({
+                "top": { "weight": weight, "color": color },
+                "right": { "weight": weight, "color": color },
+                "bottom": { "weight": weight, "color": color },
+                "left": { "weight": weight, "color": color }
+            })
+        };
+        let uniform_padding =
+            |pad: f64| -> Value { json!({ "top": pad, "right": pad, "bottom": pad, "left": pad }) };
+
+        // (c) Eligible: non-degenerate Uniform stroke with radius > weight (16 > 4 -> inner_radius = 12 on 92x92 -> adj 13043).
+        {
+            let parsed = make_single_page(json!({
+                "type": "box",
+                "width": 100.0,
+                "height": 100.0,
+                "radius": 16.0,
+                "clip": true,
+                "fill": { "type": "solid", "color": "surface" },
+                "stroke": uniform_stroke(4.0, "accent"),
+                "align": "stretch",
+                "valign": "stretch",
+                "child": { "type": "image", "key": "wide", "fit": "cover" }
+            }));
+            let shapes = parsed.slide_shapes(1).unwrap();
+            assert_eq!(shapes.len(), 2);
+            assert_eq!(shapes[0].name, "p:sp");
+            assert_eq!(shapes[1].name, "p:pic");
+            assert_eq!(shapes[0].sp_pr_xfrm().unwrap(), (0, 0, emu(100), emu(100)));
+            assert_eq!(
+                geom_info(shapes[0]),
+                ("roundRect".to_owned(), Some("val 16000".to_owned()))
+            );
+            assert_eq!(
+                shapes[0]
+                    .child("p:spPr")
+                    .unwrap()
+                    .child("a:ln")
+                    .unwrap()
+                    .attr("algn"),
+                Some("in")
+            );
+            assert_eq!(
+                shapes[1].sp_pr_xfrm().unwrap(),
+                (emu(4), emu(4), emu(92), emu(92))
+            );
+            assert_eq!(
+                geom_info(shapes[1]),
+                ("roundRect".to_owned(), Some("val 13043".to_owned()))
+            );
+            assert!(
+                shapes[1]
+                    .child("p:spPr")
+                    .unwrap()
+                    .child("a:ln")
+                    .unwrap()
+                    .child("a:noFill")
+                    .is_some()
+            );
+        }
+
+        // (d) Eligible: Uniform stroke with radius <= weight (8 <= 10 -> inner_radius = 0 -> pic uses prst="rect").
+        {
+            let parsed = make_single_page(json!({
+                "type": "box",
+                "width": 100.0,
+                "height": 100.0,
+                "radius": 8.0,
+                "clip": true,
+                "stroke": uniform_stroke(10.0, "accent"),
+                "align": "stretch",
+                "valign": "stretch",
+                "child": { "type": "image", "key": "wide", "fit": "cover" }
+            }));
+            let shapes = parsed.slide_shapes(1).unwrap();
+            assert_eq!(shapes.len(), 2);
+            assert_eq!(shapes[0].name, "p:sp");
+            assert_eq!(shapes[1].name, "p:pic");
+            assert_eq!(
+                geom_info(shapes[0]),
+                ("roundRect".to_owned(), Some("val 8000".to_owned()))
+            );
+            assert_eq!(
+                shapes[1].sp_pr_xfrm().unwrap(),
+                (emu(10), emu(10), emu(80), emu(80))
+            );
+            assert_eq!(geom_info(shapes[1]), ("rect".to_owned(), None));
+        }
+
+        // Ineligible cases: every single one must emit an unrounded `<p:pic>` (`prst="rect"`).
+        let ineligible_cases: [(&str, Value); 5] = [
+            (
+                "non_zero_padding",
+                json!({
+                    "type": "box",
+                    "width": 100.0,
+                    "height": 100.0,
+                    "padding": uniform_padding(4.0),
+                    "radius": 12.0,
+                    "clip": true,
+                    "align": "stretch",
+                    "valign": "stretch",
+                    "child": { "type": "image", "key": "wide", "fit": "cover" }
+                }),
+            ),
+            (
+                "letterboxed_contain",
+                json!({
+                    "type": "box",
+                    "width": 100.0,
+                    "height": 100.0,
+                    "radius": 12.0,
+                    "clip": true,
+                    "align": "stretch",
+                    "valign": "stretch",
+                    "child": { "type": "image", "key": "wide", "fit": "contain" }
+                }),
+            ),
+            (
+                "unstretched_cover_smaller_than_inner_rect",
+                json!({
+                    "type": "box",
+                    "width": 200.0,
+                    "height": 200.0,
+                    "radius": 12.0,
+                    "clip": true,
+                    "align": "start",
+                    "valign": "start",
+                    "child": { "type": "image", "key": "wide", "fit": "cover" }
+                }),
+            ),
+            (
+                "clip_false",
+                json!({
+                    "type": "box",
+                    "width": 100.0,
+                    "height": 100.0,
+                    "radius": 12.0,
+                    "clip": false,
+                    "align": "stretch",
+                    "valign": "stretch",
+                    "child": { "type": "image", "key": "wide", "fit": "cover" }
+                }),
+            ),
+            (
+                "radius_zero",
+                json!({
+                    "type": "box",
+                    "width": 100.0,
+                    "height": 100.0,
+                    "radius": 0.0,
+                    "clip": true,
+                    "align": "stretch",
+                    "valign": "stretch",
+                    "child": { "type": "image", "key": "wide", "fit": "cover" }
+                }),
+            ),
+        ];
+
+        for (label, root) in ineligible_cases {
+            let parsed = make_single_page(root);
+            let pics = parsed.slide_pictures(1).unwrap();
+            assert_eq!(pics.len(), 1, "expected 1 <p:pic> for {label}");
+            assert_eq!(
+                geom_info(pics[0]),
+                ("rect".to_owned(), None),
+                "ineligible case `{label}` must emit unrounded prst=\"rect\""
+            );
+        }
+    }
+
+    #[test]
+    fn inc3_scenario_8_svg_feature_gating_for_pptx() {
+        let fonts = default_latin_fonts();
+        let plain_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="#2563eb"/></svg>"##;
+        let svgz = make_svgz(plain_svg);
+
+        for (key, payload) in [
+            ("plain_svg", plain_svg.as_bytes().to_vec()),
+            ("gz_svg", svgz),
+        ] {
+            let mut images = ImageAssets::new();
+            images.insert(key, payload);
+            let spec = json!({
+                "defaultPageSize": { "width": 960.0, "height": 540.0 },
+                "themes": minimal_themes(),
+                "defaultTheme": "light",
+                "pages": [{
+                    "type": "page",
+                    "root": {
+                        "type": "box",
+                        "width": 80.0,
+                        "height": 40.0,
+                        "align": "stretch",
+                        "valign": "stretch",
+                        "child": { "type": "image", "key": key, "fit": "contain" }
+                    }
+                }]
+            });
+
+            #[cfg(not(feature = "svg"))]
+            {
+                let err = compile(&to_json(&spec), &fonts, &images).unwrap_err();
+                assert_eq!(
+                    err.code(),
+                    ErrorCode::InvalidImageAsset,
+                    "expected Pass 2 InvalidImageAsset for `{key}` when svg feature is disabled"
+                );
+                assert_eq!(err.ast_path(), Some("pages[0].root.child.key"));
+            }
+
+            #[cfg(feature = "svg")]
+            {
+                let doc = compile_ok(&spec, &fonts, &images);
+                assert!(!doc.has_errors());
+                let (_, parsed) = emit_and_parse(&doc, &PptxOptions::default());
+                assert_eq!(parsed.slide_pictures(1).unwrap().len(), 1);
+                assert!(parsed.entry("ppt/media/image1.svg").is_ok());
+                assert!(parsed.entry("ppt/media/image1_fallback.png").is_ok());
+            }
+        }
     }
 }

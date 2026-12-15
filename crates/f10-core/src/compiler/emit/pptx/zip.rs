@@ -27,7 +27,6 @@ const FIXED_UNIX_EXTERNAL_ATTR: u32 = 0o100_644_u32 << 16;
 /// Compression strategy for an individual ZIP archive entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ZipCompression {
-    #[cfg(test)]
     Store,
     Deflate,
 }
@@ -92,7 +91,6 @@ impl ZipWriter {
 
         let crc32 = crc32fast::hash(data);
         let (method, payload): (u16, Cow<'_, [u8]>) = match compression {
-            #[cfg(test)]
             ZipCompression::Store => (0_u16, Cow::Borrowed(data)),
             ZipCompression::Deflate => {
                 let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());

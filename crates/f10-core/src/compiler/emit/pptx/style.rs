@@ -11,6 +11,7 @@ use crate::compiler::emit::pptx::xml::XmlWriter;
 use crate::compiler::ingest::ValidatedGradientPoint;
 use crate::error::F10Error;
 use crate::fonts::FontSet;
+use crate::geometry::Rect;
 use crate::spec::{Rgba, StrokeStyle};
 use crate::text::ShapedParagraph;
 
@@ -220,6 +221,40 @@ pub(super) fn write_no_fill_ln(w: &mut XmlWriter, tag: &'static str) -> Result<(
 /// Writes explicit `<a:ln><a:noFill/></a:ln>` so PowerPoint never inherits default line styles.
 pub(super) fn write_no_ln(w: &mut XmlWriter) -> Result<(), F10Error> {
     write_no_fill_ln(w, "a:ln")
+}
+
+/// Writes `<a:xfrm><a:off .../><a:ext .../></a:xfrm>` from top-left `Rect` in PostScript points.
+pub(super) fn write_rect_xfrm(w: &mut XmlWriter, rect: Rect) -> Result<(), F10Error> {
+    let x = Emu::from_pt("x", rect.x())?.to_string();
+    let y = Emu::from_pt("y", rect.y())?.to_string();
+    let cx = Emu::from_non_negative_pt("cx", rect.width())?.to_string();
+    let cy = Emu::from_non_negative_pt("cy", rect.height())?.to_string();
+    w.elem("a:xfrm", &[], |w| {
+        w.empty("a:off", &[("x", x.as_str()), ("y", y.as_str())])?;
+        w.empty("a:ext", &[("cx", cx.as_str()), ("cy", cy.as_str())])
+    })
+}
+
+/// Writes `<a:prstGeom prst="roundRect">` with `adj` when `clamped_radius > 0`, else `prst="rect"`.
+pub(super) fn write_rect_or_round_rect_geom(
+    w: &mut XmlWriter,
+    clamped_radius: f32,
+    width: f32,
+    height: f32,
+) -> Result<(), F10Error> {
+    if clamped_radius > 0.0 {
+        let adj = ThousandthsPct::from_round_rect_adj(clamped_radius, width, height)?;
+        let fmla = format!("val {adj}");
+        w.elem("a:prstGeom", &[("prst", "roundRect")], |w| {
+            w.elem("a:avLst", &[], |w| {
+                w.empty("a:gd", &[("name", "adj"), ("fmla", fmla.as_str())])
+            })
+        })
+    } else {
+        w.elem("a:prstGeom", &[("prst", "rect")], |w| {
+            w.empty("a:avLst", &[])
+        })
+    }
 }
 
 /// Writes a table cell border element (`a:lnL`, `a:lnR`, `a:lnT`, `a:lnB`) from `BoundTableBorder`.

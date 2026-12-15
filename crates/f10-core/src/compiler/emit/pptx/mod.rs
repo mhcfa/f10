@@ -4,11 +4,12 @@
 //! - Layer 0: `zip`, `xml`, `units`
 //! - Layer 1: `style`, `context`
 //! - Layer 2: `text`
-//! - Layer 3: `table`
+//! - Layer 3: `image`, `table`
 //! - Layer 4: `slide`
 //! - Layer 5: `mod` (OPC assembly & orchestrator)
 
 mod context;
+mod image;
 mod slide;
 mod style;
 mod table;
@@ -23,6 +24,7 @@ use crate::compiler::bind::{BoundDocument, BoundTheme};
 use crate::compiler::emit::PptxOptions;
 use crate::compiler::emit::common::validate_document_pages;
 use crate::compiler::emit::pptx::context::{REL_TYPE_SLIDE, REL_TYPE_SLIDE_LAYOUT, XMLNS_RELS};
+use crate::compiler::emit::pptx::image::{MaterializedMedia, MediaRegistry};
 use crate::compiler::emit::pptx::slide::{EmittedSlide, emit_slide};
 use crate::compiler::emit::pptx::style::{format_srgb_hex, resolve_stack_primary_family};
 use crate::compiler::emit::pptx::units::Emu;
@@ -58,6 +60,9 @@ const REL_TYPE_THEME: &str =
 
 const CT_RELS: &str = "application/vnd.openxmlformats-package.relationships+xml";
 const CT_XML: &str = "application/xml";
+const CT_PNG: &str = "image/png";
+const CT_JPG: &str = "image/jpeg";
+const CT_SVG: &str = "image/svg+xml";
 const CT_CORE_PROPS: &str = "application/vnd.openxmlformats-package.core-properties+xml";
 const CT_EXT_PROPS: &str = "application/vnd.openxmlformats-officedocument.extended-properties+xml";
 const CT_PRESENTATION: &str =
@@ -130,7 +135,9 @@ pub(super) fn emit_pptx(
                 ),
             })?;
 
-    // Emit all slides before archive assembly so leaf/geometry errors fail fast cleanly.
+    // Emit all slides before media materialization and archive assembly so leaf/geometry errors
+    // fail fast cleanly and SVG fallback dimensions reflect the exact max `draw_rect` across slides.
+    let mut media_registry = MediaRegistry::new();
     let mut emitted_slides: Vec<EmittedSlide> = Vec::with_capacity(slide_count);
     for (bound_page, laid_out_page) in doc.pages.iter().zip(&layout.pages) {
         emitted_slides.push(emit_slide(
@@ -138,15 +145,17 @@ pub(super) fn emit_pptx(
             layout,
             fonts,
             font_map,
+            &mut media_registry,
             bound_page,
             laid_out_page,
         )?);
     }
+    let materialized_media = media_registry.materialize(doc)?;
 
     let mut archive = ZipWriter::new();
     archive.add_entry(
         "[Content_Types].xml",
-        &build_content_types_xml(slide_count)?,
+        &build_content_types_xml(slide_count, &materialized_media)?,
         ZipCompression::Deflate,
     )?;
     archive.add_entry(
@@ -200,6 +209,14 @@ pub(super) fn emit_pptx(
         ZipCompression::Deflate,
     )?;
 
+    for media_part in &materialized_media.parts {
+        archive.add_entry(
+            &media_part.archive_path,
+            media_part.bytes.as_ref(),
+            media_part.compression,
+        )?;
+    }
+
     for (idx, slide_parts) in emitted_slides.iter().enumerate() {
         let slide_num = idx + 1;
         archive.add_entry(
@@ -217,7 +234,10 @@ pub(super) fn emit_pptx(
     archive.finish()
 }
 
-fn build_content_types_xml(slide_count: usize) -> Result<Vec<u8>, F10Error> {
+fn build_content_types_xml(
+    slide_count: usize,
+    media: &MaterializedMedia<'_>,
+) -> Result<Vec<u8>, F10Error> {
     let mut w = XmlWriter::new();
     w.elem("Types", &[("xmlns", XMLNS_CONTENT_TYPES)], |w| {
         w.empty(
@@ -225,6 +245,15 @@ fn build_content_types_xml(slide_count: usize) -> Result<Vec<u8>, F10Error> {
             &[("Extension", "rels"), ("ContentType", CT_RELS)],
         )?;
         w.empty("Default", &[("Extension", "xml"), ("ContentType", CT_XML)])?;
+        if media.has_png {
+            w.empty("Default", &[("Extension", "png"), ("ContentType", CT_PNG)])?;
+        }
+        if media.has_jpg {
+            w.empty("Default", &[("Extension", "jpg"), ("ContentType", CT_JPG)])?;
+        }
+        if media.has_svg {
+            w.empty("Default", &[("Extension", "svg"), ("ContentType", CT_SVG)])?;
+        }
         w.empty(
             "Override",
             &[
@@ -977,5 +1006,164 @@ mod tests {
         let err = build_presentation_xml(too_many, w, h).unwrap_err();
         assert_eq!(err.code(), ErrorCode::PptxEmitFailed);
         assert!(err.to_string().contains("slide ID limit"));
+    }
+
+    #[test]
+    fn emit_pptx_rejects_missing_image_asset_and_image_layout_kind_mismatch() {
+        use crate::compiler::bind::{BoundNode, ImageAssetId};
+        use crate::compiler::layout::LaidOutNodeKind;
+        use crate::test_support::image_fixtures::make_png_rgb;
+
+        let fonts = latin_fonts();
+        let mut images = ImageAssets::new();
+        images.insert("photo", make_png_rgb(16, 12));
+
+        let spec = json!({
+            "defaultPageSize": { "width": 960.0, "height": 540.0 },
+            "themes": {
+                "light": {
+                    "colors": { "ink": "#111827" },
+                    "fonts": { "sans": ["Instrument Sans"] },
+                    "textStyles": {
+                        "body": { "fontRole": "sans", "size": 10.0, "weight": 400, "leading": 14.0, "color": "ink" }
+                    },
+                    "tableStyles": {}
+                }
+            },
+            "defaultTheme": "light",
+            "pages": [{
+                "type": "page",
+                "root": {
+                    "type": "box",
+                    "width": 160.0,
+                    "height": 120.0,
+                    "radius": 12.0,
+                    "clip": true,
+                    "align": "stretch",
+                    "valign": "stretch",
+                    "child": { "type": "image", "key": "photo", "fit": "cover" }
+                }
+            }]
+        });
+
+        let validated = ingest_json(&serde_json::to_string(&spec).unwrap()).unwrap();
+        let bound = bind_document(&validated, &fonts, &images).unwrap();
+        let layout = layout_document(&bound, &fonts).unwrap().layout;
+        let font_map = validate_pptx_options(&PptxOptions::default()).unwrap();
+
+        let img_idx = bound
+            .nodes()
+            .iter()
+            .position(|n| matches!(n.kind, BoundNode::Image(_)))
+            .unwrap();
+
+        // 1. Out-of-bounds ImageAssetId -> PptxEmitFailed with ast_path() == None.
+        let mut missing_asset = bound.clone();
+        if let BoundNode::Image(ref mut img) = missing_asset.nodes_mut()[img_idx].kind {
+            img.asset_id = ImageAssetId::new(999);
+        }
+        let err = emit_pptx(&missing_asset, &layout, &fonts, &font_map).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::PptxEmitFailed);
+        assert_eq!(err.ast_path(), None);
+        assert!(err.to_string().contains("missing bound image asset"));
+
+        // 2. Layout kind mismatch inside rounded-clipped box->image check -> PptxEmitFailed.
+        let mut bad_layout = layout.clone();
+        bad_layout.nodes_mut()[img_idx].kind = LaidOutNodeKind::Rule;
+        let err = emit_pptx(&bound, &bad_layout, &fonts, &font_map).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::PptxEmitFailed);
+        assert_eq!(err.ast_path(), None);
+        assert!(err.to_string().contains("layout kind mismatch"));
+
+        // 3. Layout kind mismatch on standalone unclipped BoundNode::Image -> PptxEmitFailed.
+        let mut unclipped = bound.clone();
+        if let BoundNode::Box(ref mut b) = unclipped.nodes_mut()[0].kind {
+            b.clip = false;
+        }
+        let err = emit_pptx(&unclipped, &bad_layout, &fonts, &font_map).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::PptxEmitFailed);
+        assert_eq!(err.ast_path(), None);
+        assert!(err.to_string().contains("layout kind mismatch"));
+    }
+
+    #[test]
+    fn degenerate_uniform_stroke_blocks_rounded_clipped_box_image() {
+        use crate::compiler::bind::{BoundBoxStroke, BoundNode};
+        use crate::compiler::layout::LaidOutNodeKind;
+        use crate::geometry::{Point, Pt, Rect, Size};
+        use crate::test_support::image_fixtures::make_png_rgb;
+
+        let fonts = latin_fonts();
+        let mut images = ImageAssets::new();
+        images.insert("photo", make_png_rgb(20, 10));
+
+        let spec = json!({
+            "defaultPageSize": { "width": 960.0, "height": 540.0 },
+            "themes": {
+                "light": {
+                    "colors": { "surface": "#f3f4f6", "red": "#cc0000", "ink": "#111827" },
+                    "fonts": { "sans": ["Instrument Sans"] },
+                    "textStyles": {
+                        "body": { "fontRole": "sans", "size": 10.0, "weight": 400, "leading": 14.0, "color": "ink" }
+                    },
+                    "tableStyles": {}
+                }
+            },
+            "defaultTheme": "light",
+            "pages": [{
+                "type": "page",
+                "root": {
+                    "type": "box",
+                    "width": 40.0,
+                    "height": 40.0,
+                    "radius": 12.0,
+                    "clip": true,
+                    "fill": { "type": "solid", "color": "surface" },
+                    "stroke": {
+                        "top": { "weight": 4.0, "color": "red" },
+                        "right": { "weight": 4.0, "color": "red" },
+                        "bottom": { "weight": 4.0, "color": "red" },
+                        "left": { "weight": 4.0, "color": "red" }
+                    },
+                    "align": "stretch",
+                    "valign": "stretch",
+                    "child": { "type": "image", "key": "photo", "fit": "cover" }
+                }
+            }]
+        });
+
+        let validated = ingest_json(&serde_json::to_string(&spec).unwrap()).unwrap();
+        let mut bound = bind_document(&validated, &fonts, &images).unwrap();
+        let mut layout = layout_document(&bound, &fonts).unwrap().layout;
+        let font_map = validate_pptx_options(&PptxOptions::default()).unwrap();
+
+        // Mutate stroke weight to degenerate (`40.0 >= width`) while keeping a positive child rect
+        // matching `inner_rect` so the degenerate uniform stroke guardrail itself is falsifiably tested.
+        if let BoundNode::Box(ref mut b) = bound.nodes_mut()[0].kind
+            && let Some(BoundBoxStroke::Uniform(ref mut side)) = b.stroke
+        {
+            side.weight = Pt::new("w", 40.0).unwrap();
+        }
+        let inner = Rect::from_origin_size(
+            Point {
+                x: Pt::new("x", 4.0).unwrap(),
+                y: Pt::new("y", 4.0).unwrap(),
+            },
+            Size::new(Pt::new("w", 32.0).unwrap(), Pt::new("h", 32.0).unwrap()).unwrap(),
+        );
+        layout.nodes_mut()[0].kind = LaidOutNodeKind::Box { inner_rect: inner };
+
+        let pptx = emit_pptx(&bound, &layout, &fonts, &font_map).unwrap();
+        let slide1 = extract_zip_entry(&pptx, "ppt/slides/slide1.xml");
+        // Degenerate path emits fill `<p:sp>` -> unrounded `<p:pic>` (`prst="rect"`) -> degenerate solid `<p:sp>`.
+        assert_eq!(slide1.matches("<p:sp>").count(), 2);
+        assert_eq!(slide1.matches("<p:pic>").count(), 1);
+        let pic_start = slide1.find("<p:pic>").unwrap();
+        let pic_end = slide1.find("</p:pic>").unwrap();
+        let pic_xml = &slide1[pic_start..pic_end];
+        assert!(
+            pic_xml.contains(r#"<a:prstGeom prst="rect">"#),
+            "degenerate uniform stroke must block rounded <p:pic>, got: {pic_xml}"
+        );
     }
 }

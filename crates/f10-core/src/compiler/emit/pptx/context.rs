@@ -15,6 +15,8 @@ pub(super) const REL_TYPE_SLIDE_LAYOUT: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout";
 const REL_TYPE_HYPERLINK: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink";
+const REL_TYPE_IMAGE: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
 pub(super) const REL_TYPE_SLIDE: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide";
 
@@ -93,12 +95,13 @@ struct SlideRelEntry {
 }
 
 /// Per-slide state owning monotonic `cNvPr` IDs (`>= 2`) and deduplicated slide relationships
-/// (`rId1` reserved for `../slideLayouts/slideLayout1.xml`, links allocated from `rId2..`).
+/// (`rId1` reserved for `../slideLayouts/slideLayout1.xml`, links/media allocated from `rId2..`).
 pub(super) struct SlideContext {
     next_shape_id: u32,
     next_rel_num: u32,
     rels: Vec<SlideRelEntry>,
     link_ids: IndexMap<SlideLinkKey, String>,
+    media_ids: IndexMap<String, String>,
 }
 
 impl SlideContext {
@@ -113,6 +116,7 @@ impl SlideContext {
                 external: false,
             }],
             link_ids: IndexMap::new(),
+            media_ids: IndexMap::new(),
         }
     }
 
@@ -185,6 +189,24 @@ impl SlideContext {
                 })
             }
         }
+    }
+
+    /// Registers (or reuses) a deduplicated per-slide image/media relationship targeting
+    /// `../media/{media_part_name}`.
+    pub(super) fn register_media(&mut self, media_part_name: &str) -> Result<String, F10Error> {
+        if let Some(existing) = self.media_ids.get(media_part_name) {
+            return Ok(existing.clone());
+        }
+        let rel_id = self.alloc_rel_id()?;
+        self.rels.push(SlideRelEntry {
+            id: rel_id.clone(),
+            rel_type: REL_TYPE_IMAGE,
+            target: format!("../media/{media_part_name}"),
+            external: false,
+        });
+        self.media_ids
+            .insert(media_part_name.to_owned(), rel_id.clone());
+        Ok(rel_id)
     }
 
     /// Serializes `ppt/slides/_rels/slideK.xml.rels` deterministically.
@@ -281,8 +303,21 @@ mod tests {
         let mut ctx = SlideContext::new();
         assert_eq!(ctx.next_shape_id().unwrap(), 2);
         assert_eq!(ctx.next_shape_id().unwrap(), 3);
+        let media_a = ctx.register_media("image1.png").unwrap();
+        let media_a_dup = ctx.register_media("image1.png").unwrap();
+        let media_b = ctx.register_media("image2.svg").unwrap();
+        assert_eq!(media_a, "rId2");
+        assert_eq!(media_a_dup, "rId2");
+        assert_eq!(media_b, "rId3");
         let rels_xml = String::from_utf8(ctx.write_rels_xml().unwrap()).unwrap();
         assert!(rels_xml.contains(r#"Id="rId1""#));
         assert!(rels_xml.contains(r#"Target="../slideLayouts/slideLayout1.xml""#));
+        assert!(rels_xml.contains(
+            r#"Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image1.png""#
+        ));
+        assert!(rels_xml.contains(
+            r#"Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image2.svg""#
+        ));
+        assert_eq!(rels_xml.matches("../media/image1.png").count(), 1);
     }
 }

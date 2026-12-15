@@ -248,6 +248,10 @@ impl ThousandthsPct {
     pub(super) const ZERO: Self = Self(0);
     pub(super) const FULL: Self = Self(FULL_PCT_100K);
 
+    pub(super) const fn get(self) -> i32 {
+        self.0
+    }
+
     pub(super) fn from_unit_interval(value: f64) -> Result<Self, F10Error> {
         if !value.is_finite() {
             return Err(F10Error::PptxEmitFailed {

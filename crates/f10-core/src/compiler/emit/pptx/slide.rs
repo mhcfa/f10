@@ -1,25 +1,27 @@
-//! Layer 4 PPTX slide emitter: flat container traversal, boxes, `box -> text` merge, rules, text, lists, and tables.
+//! Layer 4 PPTX slide emitter: flat container traversal, boxes, `box -> text` merge,
+//! rounded-clipped `box -> image`, rules, text, lists, images, and tables.
 
 use std::f64::consts::FRAC_1_SQRT_2;
 
 use crate::compiler::bind::{
-    BoundBox, BoundBoxStroke, BoundDocument, BoundFill, BoundList, BoundListMarker, BoundNode,
-    BoundPage, BoundRule, BoundStrokeSide, BoundText,
+    BoundBox, BoundBoxStroke, BoundDocument, BoundFill, BoundImage, BoundList, BoundListMarker,
+    BoundNode, BoundPage, BoundRule, BoundStrokeSide, BoundText,
 };
 use crate::compiler::emit::common::{
     clamp_radius, collect_bound_list_items, is_degenerate_uniform_stroke,
 };
 use crate::compiler::emit::pptx::context::{SlideContext, ValidatedFontMap};
+use crate::compiler::emit::pptx::image::{ImageEmitRequest, MediaRegistry, emit_image};
 use crate::compiler::emit::pptx::style::{
-    StrokeAlign, resolve_stack_primary_family, write_fill, write_ln, write_no_ln, write_solid_fill,
-    write_srgb_clr,
+    StrokeAlign, resolve_stack_primary_family, write_fill, write_ln, write_no_ln,
+    write_rect_or_round_rect_geom, write_rect_xfrm, write_solid_fill, write_srgb_clr,
 };
 use crate::compiler::emit::pptx::table::emit_table;
 use crate::compiler::emit::pptx::text::{
     NewlineMode, PrefixRun, RichTextContext, RichTextSpec, write_paragraphs_with_ppr,
     write_text_paragraphs,
 };
-use crate::compiler::emit::pptx::units::{Emu, HundredthsPt, ThousandthsPct};
+use crate::compiler::emit::pptx::units::{Emu, HundredthsPt};
 use crate::compiler::emit::pptx::xml::XmlWriter;
 use crate::compiler::ingest::ValidatedGridItems;
 use crate::compiler::layout::{
@@ -29,7 +31,7 @@ use crate::error::F10Error;
 use crate::fonts::FontSet;
 use crate::geometry::{Pt, Rect};
 use crate::id::NodeId;
-use crate::spec::{Align, Direction, Rgba, TextAlign};
+use crate::spec::{Align, Direction, ImageFit, Rgba, TextAlign};
 use crate::text::{PhysicalTextAlign, ShapedParagraph, resolve_physical_align};
 
 const XMLNS_A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
@@ -38,6 +40,7 @@ const XMLNS_P: &str = "http://schemas.openxmlformats.org/presentationml/2006/mai
 
 const ANTI_WRAP_SLACK_PT: f64 = 4.0;
 const STRETCH_WIDTH_EPS_PT: f32 = 1e-3;
+const ROUNDED_IMAGE_RECT_EPS_PT: f32 = 1e-3;
 const ROUND_RECT_PAD_EPS_PT: f64 = 1e-6;
 const SYMMETRIC_PAD_EPS_PT: f64 = 1e-4;
 const MAX_NATIVE_LIST_DEPTH: u32 = 8;
@@ -55,6 +58,7 @@ pub(super) fn emit_slide(
     layout: &LaidOutDocument,
     fonts: &FontSet,
     font_map: &ValidatedFontMap,
+    media: &mut MediaRegistry,
     bound_page: &BoundPage,
     laid_out_page: &LaidOutPage,
 ) -> Result<EmittedSlide, F10Error> {
@@ -91,6 +95,7 @@ pub(super) fn emit_slide(
                             fonts,
                             font_map,
                             slide_ctx: &mut slide_ctx,
+                            media,
                         };
                         emitter.emit_node(w, root_id, 1.0)?;
                     }
@@ -123,12 +128,22 @@ fn write_sp_tree_header(w: &mut XmlWriter) -> Result<(), F10Error> {
     })
 }
 
-struct SlideEmitter<'a, 's> {
+struct SlideEmitter<'a, 's, 'm> {
     doc: &'a BoundDocument,
     layout: &'a LaidOutDocument,
     fonts: &'a FontSet,
     font_map: &'a ValidatedFontMap,
     slide_ctx: &'s mut SlideContext,
+    media: &'m mut MediaRegistry,
+}
+
+struct RoundedBoxImage<'a> {
+    active_stroke: Option<BoundStrokeSide>,
+    child_id: NodeId,
+    bound_image: &'a BoundImage,
+    child_rect: Rect,
+    draw_rect: Rect,
+    inner_radius: f32,
 }
 
 struct MergedBoxText<'a> {
@@ -143,7 +158,7 @@ struct MergedBoxText<'a> {
     b_ins_pt: f64,
 }
 
-impl<'a> SlideEmitter<'a, '_> {
+impl<'a> SlideEmitter<'a, '_, '_> {
     fn emit_node(
         &mut self,
         w: &mut XmlWriter,
@@ -294,11 +309,34 @@ impl<'a> SlideEmitter<'a, '_> {
                     reason: format!("layout kind mismatch for table node {node_id}"),
                 }),
             },
-            BoundNode::Image(_) => Err(F10Error::PptxEmitFailed {
-                reason: format!(
-                    "unsupported node kind `image` at node {node_id} (images are not yet implemented)"
+            BoundNode::Image(bound_image) => match laid_out_node.kind {
+                LaidOutNodeKind::Image { draw_rect } => emit_image(
+                    w,
+                    self.doc,
+                    self.slide_ctx,
+                    self.media,
+                    ImageEmitRequest {
+                        node_id,
+                        bound_image,
+                        rect: laid_out_node.rect,
+                        draw_rect,
+                        corner_radius: 0.0,
+                        inherited_opacity,
+                    },
                 ),
-            }),
+                LaidOutNodeKind::Box { .. }
+                | LaidOutNodeKind::Stack
+                | LaidOutNodeKind::Row
+                | LaidOutNodeKind::Grid(_)
+                | LaidOutNodeKind::Layer
+                | LaidOutNodeKind::Text(_)
+                | LaidOutNodeKind::List(_)
+                | LaidOutNodeKind::Table(_)
+                | LaidOutNodeKind::Chart(_)
+                | LaidOutNodeKind::Rule => Err(F10Error::PptxEmitFailed {
+                    reason: format!("layout kind mismatch for image node {node_id}"),
+                }),
+            },
             BoundNode::Chart(_) => Err(F10Error::PptxEmitFailed {
                 reason: format!(
                     "unsupported node kind `chart` at node {node_id} (charts are not yet implemented)"
@@ -335,6 +373,35 @@ impl<'a> SlideEmitter<'a, '_> {
                 rect,
                 clamped_radius,
                 effective_opacity,
+            );
+        }
+
+        if let Some(rounded_img) =
+            self.try_rounded_clipped_box_image(bound_box, rect, inner_rect, clamped_radius)?
+        {
+            if bound_box.fill.is_some() || rounded_img.active_stroke.is_some() {
+                self.emit_box_shape(
+                    w,
+                    rect,
+                    clamped_radius,
+                    bound_box.fill.as_ref(),
+                    rounded_img.active_stroke,
+                    effective_opacity,
+                )?;
+            }
+            return emit_image(
+                w,
+                self.doc,
+                self.slide_ctx,
+                self.media,
+                ImageEmitRequest {
+                    node_id: rounded_img.child_id,
+                    bound_image: rounded_img.bound_image,
+                    rect: rounded_img.child_rect,
+                    draw_rect: rounded_img.draw_rect,
+                    corner_radius: rounded_img.inner_radius,
+                    inherited_opacity: effective_opacity,
+                },
             );
         }
 
@@ -597,6 +664,83 @@ impl<'a> SlideEmitter<'a, '_> {
             t_ins_pt,
             r_ins_pt,
             b_ins_pt,
+        }))
+    }
+
+    fn try_rounded_clipped_box_image(
+        &self,
+        bound_box: &BoundBox,
+        rect: Rect,
+        inner_rect: Rect,
+        clamped_radius: f32,
+    ) -> Result<Option<RoundedBoxImage<'a>>, F10Error> {
+        if !bound_box.clip || clamped_radius <= 0.0 {
+            return Ok(None);
+        }
+        if bound_box.padding.top.get() != 0.0
+            || bound_box.padding.right.get() != 0.0
+            || bound_box.padding.bottom.get() != 0.0
+            || bound_box.padding.left.get() != 0.0
+        {
+            return Ok(None);
+        }
+
+        let width = rect.width().get();
+        let height = rect.height().get();
+        let active_stroke = match bound_box.stroke {
+            None => None,
+            Some(BoundBoxStroke::PerSide(_)) => return Ok(None),
+            Some(BoundBoxStroke::Uniform(side)) => {
+                let weight = side.weight.get();
+                if !weight.is_finite() || weight <= 0.0 {
+                    None
+                } else if is_degenerate_uniform_stroke(weight, width, height) {
+                    return Ok(None);
+                } else {
+                    Some(side)
+                }
+            }
+        };
+
+        let Some(child_id) = bound_box.child else {
+            return Ok(None);
+        };
+        let Some(child_bound) = self.doc.node(child_id) else {
+            return Err(F10Error::PptxEmitFailed {
+                reason: format!("missing bound child node {child_id} during box->image check"),
+            });
+        };
+        let BoundNode::Image(bound_image) = &child_bound.kind else {
+            return Ok(None);
+        };
+        let Some(child_layout) = self.layout.node(child_id) else {
+            return Err(F10Error::PptxEmitFailed {
+                reason: format!("missing laid-out child node {child_id} during box->image check"),
+            });
+        };
+        let LaidOutNodeKind::Image { draw_rect } = child_layout.kind else {
+            return Err(F10Error::PptxEmitFailed {
+                reason: format!("layout kind mismatch for image child node {child_id}"),
+            });
+        };
+
+        let painted_rect = match bound_image.fit {
+            ImageFit::Cover => child_layout.rect,
+            ImageFit::Contain | ImageFit::Fill => draw_rect,
+        };
+        if !rects_match(painted_rect, inner_rect, ROUNDED_IMAGE_RECT_EPS_PT) {
+            return Ok(None);
+        }
+
+        let stroke_w = active_stroke.map_or(0.0_f32, |s| s.weight.get());
+        let inner_radius = (clamped_radius - stroke_w).max(0.0);
+        Ok(Some(RoundedBoxImage {
+            active_stroke,
+            child_id,
+            bound_image,
+            child_rect: child_layout.rect,
+            draw_rect,
+            inner_radius,
         }))
     }
 
@@ -1246,34 +1390,9 @@ fn should_disable_wrap(paragraph: &ShapedParagraph, effective_text_w: f64) -> bo
         && (effective_text_w - f64::from(paragraph.width.get())) < ANTI_WRAP_SLACK_PT
 }
 
-fn write_rect_xfrm(w: &mut XmlWriter, rect: Rect) -> Result<(), F10Error> {
-    let x = Emu::from_pt("x", rect.x())?.to_string();
-    let y = Emu::from_pt("y", rect.y())?.to_string();
-    let cx = Emu::from_non_negative_pt("cx", rect.width())?.to_string();
-    let cy = Emu::from_non_negative_pt("cy", rect.height())?.to_string();
-    w.elem("a:xfrm", &[], |w| {
-        w.empty("a:off", &[("x", x.as_str()), ("y", y.as_str())])?;
-        w.empty("a:ext", &[("cx", cx.as_str()), ("cy", cy.as_str())])
-    })
-}
-
-fn write_rect_or_round_rect_geom(
-    w: &mut XmlWriter,
-    clamped_radius: f32,
-    width: f32,
-    height: f32,
-) -> Result<(), F10Error> {
-    if clamped_radius > 0.0 {
-        let adj = ThousandthsPct::from_round_rect_adj(clamped_radius, width, height)?;
-        let fmla = format!("val {adj}");
-        w.elem("a:prstGeom", &[("prst", "roundRect")], |w| {
-            w.elem("a:avLst", &[], |w| {
-                w.empty("a:gd", &[("name", "adj"), ("fmla", fmla.as_str())])
-            })
-        })
-    } else {
-        w.elem("a:prstGeom", &[("prst", "rect")], |w| {
-            w.empty("a:avLst", &[])
-        })
-    }
+fn rects_match(a: Rect, b: Rect, eps: f32) -> bool {
+    (a.x().get() - b.x().get()).abs() <= eps
+        && (a.y().get() - b.y().get()).abs() <= eps
+        && (a.width().get() - b.width().get()).abs() <= eps
+        && (a.height().get() - b.height().get()).abs() <= eps
 }

@@ -101,6 +101,25 @@ impl XmlElement {
         out
     }
 
+    pub fn sp_pr_xfrm(&self) -> Result<(i64, i64, i64, i64), String> {
+        let xfrm = self
+            .child("p:spPr")
+            .and_then(|sp| sp.child("a:xfrm"))
+            .ok_or_else(|| format!("<{}> missing p:spPr/a:xfrm", self.name))?;
+        let off = xfrm
+            .child("a:off")
+            .ok_or_else(|| "p:spPr/a:xfrm missing a:off".to_owned())?;
+        let ext = xfrm
+            .child("a:ext")
+            .ok_or_else(|| "p:spPr/a:xfrm missing a:ext".to_owned())?;
+        Ok((
+            parse_i64_attr(off, "x", "p:spPr/a:xfrm/a:off")?,
+            parse_i64_attr(off, "y", "p:spPr/a:xfrm/a:off")?,
+            parse_i64_attr(ext, "cx", "p:spPr/a:xfrm/a:ext")?,
+            parse_i64_attr(ext, "cy", "p:spPr/a:xfrm/a:ext")?,
+        ))
+    }
+
     pub fn graphic_frame_xfrm(&self) -> Result<(i64, i64, i64, i64), String> {
         let xfrm = self
             .child("p:xfrm")
@@ -226,6 +245,19 @@ impl ParsedPptx {
         self.entries.values()
     }
 
+    pub fn entry(&self, name: &str) -> Result<&ZipEntry, String> {
+        self.entries
+            .get(name)
+            .ok_or_else(|| format!("missing ZIP entry `{name}`"))
+    }
+
+    pub fn media_entries(&self) -> Vec<&ZipEntry> {
+        self.entries
+            .values()
+            .filter(|entry| entry.name.starts_with("ppt/media/"))
+            .collect()
+    }
+
     pub fn xml(&self, part: &str) -> Result<&XmlElement, String> {
         self.xml_parts
             .get(part)
@@ -258,6 +290,14 @@ impl ParsedPptx {
             .slide_shapes(one_based)?
             .into_iter()
             .filter(|el| el.name == "p:graphicFrame")
+            .collect())
+    }
+
+    pub fn slide_pictures(&self, one_based: usize) -> Result<Vec<&XmlElement>, String> {
+        Ok(self
+            .slide_shapes(one_based)?
+            .into_iter()
+            .filter(|el| el.name == "p:pic")
             .collect())
     }
 
@@ -299,12 +339,13 @@ impl ParsedPptx {
             }
         }
 
-        // 2. Validate `[Content_Types].xml`.
+        // 2. Validate `[Content_Types].xml`, media defaults, compression policy, and archive order.
         let ct = self.xml("[Content_Types].xml")?;
         if ct.name != "Types" {
             return Err(format!("expected `<Types>` root, got `<{}>`", ct.name));
         }
         let mut default_exts = IndexSet::new();
+        let mut default_ext_order: Vec<String> = Vec::new();
         let mut override_parts = IndexSet::new();
         for child in ct.child_elements() {
             match child.name.as_str() {
@@ -312,10 +353,30 @@ impl ParsedPptx {
                     let ext = child
                         .attr("Extension")
                         .ok_or_else(|| "Default missing Extension".to_owned())?;
-                    let _ = child
+                    let ct_val = child
                         .attr("ContentType")
                         .ok_or_else(|| "Default missing ContentType".to_owned())?;
-                    default_exts.insert(ext.to_ascii_lowercase());
+                    let ext_lower = ext.to_ascii_lowercase();
+                    match ext_lower.as_str() {
+                        "png" if ct_val != "image/png" => {
+                            return Err(format!(
+                                "Content_Types Default `png` has wrong ContentType `{ct_val}`"
+                            ));
+                        }
+                        "jpg" if ct_val != "image/jpeg" => {
+                            return Err(format!(
+                                "Content_Types Default `jpg` has wrong ContentType `{ct_val}`"
+                            ));
+                        }
+                        "svg" if ct_val != "image/svg+xml" => {
+                            return Err(format!(
+                                "Content_Types Default `svg` has wrong ContentType `{ct_val}`"
+                            ));
+                        }
+                        _ => {}
+                    }
+                    default_exts.insert(ext_lower.clone());
+                    default_ext_order.push(ext_lower);
                 }
                 "Override" => {
                     let part_name = child
@@ -340,6 +401,93 @@ impl ParsedPptx {
                     ));
                 }
             }
+        }
+        let allowed_default_order = ["rels", "xml", "png", "jpg", "svg"];
+        let mut last_default_rank: Option<usize> = None;
+        for ext in &default_ext_order {
+            let Some(rank) = allowed_default_order
+                .iter()
+                .position(|&k| k == ext.as_str())
+            else {
+                return Err(format!(
+                    "unexpected Default Extension `{ext}` in [Content_Types].xml"
+                ));
+            };
+            if let Some(prev) = last_default_rank
+                && rank <= prev
+            {
+                return Err(format!(
+                    "[Content_Types].xml Default Extension `{ext}` out of deterministic order after `{}`",
+                    allowed_default_order[prev]
+                ));
+            }
+            last_default_rank = Some(rank);
+        }
+
+        let layout_rels_idx = self
+            .entries
+            .get_index_of("ppt/slideLayouts/_rels/slideLayout1.xml.rels")
+            .ok_or_else(|| "missing ppt/slideLayouts/_rels/slideLayout1.xml.rels".to_owned())?;
+        let slide1_idx = self
+            .entries
+            .get_index_of("ppt/slides/slide1.xml")
+            .ok_or_else(|| "missing ppt/slides/slide1.xml".to_owned())?;
+        let mut has_media_png = false;
+        let mut has_media_jpg = false;
+        let mut has_media_svg = false;
+        for (idx, (name, entry)) in self.entries.iter().enumerate() {
+            if let Some(file_name) = name.strip_prefix("ppt/media/") {
+                if !(layout_rels_idx < idx && idx < slide1_idx) {
+                    return Err(format!(
+                        "media part `{name}` at archive index {idx} must be placed between slideLayout1.xml.rels ({layout_rels_idx}) and slide1.xml ({slide1_idx})"
+                    ));
+                }
+                if file_name.ends_with(".png") {
+                    has_media_png = true;
+                    if entry.method != 0 {
+                        return Err(format!(
+                            "PNG media part `{name}` must use ZIP Store (method 0), got {}",
+                            entry.method
+                        ));
+                    }
+                } else if file_name.ends_with(".jpg") {
+                    has_media_jpg = true;
+                    if entry.method != 0 {
+                        return Err(format!(
+                            "JPEG media part `{name}` must use ZIP Store (method 0), got {}",
+                            entry.method
+                        ));
+                    }
+                } else if file_name.ends_with(".svg") {
+                    has_media_svg = true;
+                    if entry.method != 8 {
+                        return Err(format!(
+                            "SVG media part `{name}` must use ZIP Deflate (method 8), got {}",
+                            entry.method
+                        ));
+                    }
+                } else {
+                    return Err(format!("unexpected media part extension `{name}`"));
+                }
+            }
+        }
+        if default_exts.contains("png") != has_media_png {
+            return Err(format!(
+                "[Content_Types].xml `png` Default presence ({}) does not match media parts ({has_media_png})",
+                default_exts.contains("png")
+            ));
+        }
+        if default_exts.contains("jpg") != has_media_jpg {
+            return Err(format!(
+                "[Content_Types].xml `jpg` Default presence ({}) does not match media parts ({has_media_jpg})",
+                default_exts.contains("jpg")
+            ));
+        }
+        if default_exts.contains("svg") != has_media_svg {
+            return Err(format!(
+                "[Content_Types].xml `svg` Default presence ({}) does not match media parts ({has_media_svg})",
+                default_exts.contains("svg")
+            ));
         }
         for name in self.entries.keys() {
             if name == "[Content_Types].xml" {
@@ -555,14 +703,18 @@ impl ParsedPptx {
                 ));
             }
             check_part_rel_refs(sld, rels, &slide_part)?;
-            validate_slide_tree(sld, &slide_part)?;
+            validate_slide_tree(sld, rels, &slide_part)?;
         }
 
         Ok(())
     }
 }
 
-fn validate_slide_tree(sld: &XmlElement, part: &str) -> Result<(), String> {
+fn validate_slide_tree(
+    sld: &XmlElement,
+    rels: &IndexMap<String, (String, String, bool)>,
+    part: &str,
+) -> Result<(), String> {
     let sp_tree = sld
         .child("p:cSld")
         .and_then(|c| c.child("p:spTree"))
@@ -767,6 +919,189 @@ fn validate_slide_tree(sld: &XmlElement, part: &str) -> Result<(), String> {
         }
     }
     validate_slide_graphic_frames_and_tables(sld, part)?;
+    validate_slide_pictures(sld, rels, part)?;
+    Ok(())
+}
+
+fn validate_slide_pictures(
+    sld: &XmlElement,
+    rels: &IndexMap<String, (String, String, bool)>,
+    part: &str,
+) -> Result<(), String> {
+    const IMAGE_REL_TYPE: &str =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
+    const SVG_BLIP_URI: &str = "{96DAC541-7B7A-43D3-8B79-37D633B846F1}";
+    const XMLNS_ASVG: &str = "http://schemas.microsoft.com/office/drawing/2016/SVG/main";
+
+    for pic in sld.descendants_named("p:pic") {
+        check_xsd_order(
+            pic,
+            &["p:nvPicPr", "p:blipFill", "p:spPr", "p:style", "p:extLst"],
+            part,
+        )?;
+        for req in ["p:nvPicPr", "p:blipFill", "p:spPr"] {
+            if pic.children_named(req).len() != 1 {
+                return Err(format!("{part} p:pic must contain exactly one `{req}`"));
+            }
+        }
+
+        let nv = pic
+            .child("p:nvPicPr")
+            .ok_or_else(|| format!("{part} p:pic missing p:nvPicPr"))?;
+        check_xsd_order(nv, &["p:cNvPr", "p:cNvPicPr", "p:nvPr"], part)?;
+        for req in ["p:cNvPr", "p:cNvPicPr", "p:nvPr"] {
+            if nv.children_named(req).len() != 1 {
+                return Err(format!("{part} p:nvPicPr must contain exactly one `{req}`"));
+            }
+        }
+        let cnv_pic_pr = nv
+            .child("p:cNvPicPr")
+            .ok_or_else(|| format!("{part} p:nvPicPr missing p:cNvPicPr"))?;
+        check_xsd_order(cnv_pic_pr, &["a:picLocks", "a:extLst"], part)?;
+
+        let blip_fill = pic
+            .child("p:blipFill")
+            .ok_or_else(|| format!("{part} p:pic missing p:blipFill"))?;
+        check_xsd_order(
+            blip_fill,
+            &["a:blip", "a:srcRect", "a:tile", "a:stretch"],
+            part,
+        )?;
+        if blip_fill.children_named("a:blip").len() != 1 {
+            return Err(format!("{part} p:blipFill must contain exactly one a:blip"));
+        }
+        if blip_fill.children_named("a:srcRect").len() > 1 {
+            return Err(format!("{part} p:blipFill has multiple a:srcRect elements"));
+        }
+        if blip_fill.children_named("a:stretch").len() != 1 {
+            return Err(format!(
+                "{part} p:blipFill must contain exactly one a:stretch"
+            ));
+        }
+
+        let blip = blip_fill
+            .child("a:blip")
+            .ok_or_else(|| format!("{part} p:blipFill missing a:blip"))?;
+        let embed_rid = blip
+            .attr("r:embed")
+            .ok_or_else(|| format!("{part} a:blip missing r:embed"))?;
+        let Some((rel_type, _target, external)) = rels.get(embed_rid) else {
+            return Err(format!(
+                "{part} a:blip references unknown rId `{embed_rid}`"
+            ));
+        };
+        if rel_type != IMAGE_REL_TYPE || *external {
+            return Err(format!(
+                "{part} a:blip r:embed=`{embed_rid}` must reference an internal image relationship"
+            ));
+        }
+
+        // Strict ECMA-376 CT_Blip XSD child order (`a:alphaModFix` strictly before `a:extLst`).
+        check_xsd_order(
+            blip,
+            &[
+                "a:alphaBiLevel",
+                "a:alphaCeiling",
+                "a:alphaFloor",
+                "a:alphaInv",
+                "a:alphaMod",
+                "a:alphaModFix",
+                "a:alphaRepl",
+                "a:biLevel",
+                "a:blur",
+                "a:clrChange",
+                "a:clrRepl",
+                "a:duotone",
+                "a:fillOverlay",
+                "a:grayscl",
+                "a:hsl",
+                "a:lum",
+                "a:tint",
+                "a:extLst",
+            ],
+            part,
+        )?;
+        if let Some(alpha_mod) = blip.child("a:alphaModFix") {
+            let amt = parse_i64_attr(alpha_mod, "amt", part)?;
+            if !(0..=100_000).contains(&amt) {
+                return Err(format!("{part} a:alphaModFix amt={amt} outside 0..=100000"));
+            }
+        }
+        if let Some(ext_lst) = blip.child("a:extLst") {
+            check_xsd_order(ext_lst, &["a:ext"], part)?;
+            for ext in ext_lst.children_named("a:ext") {
+                if let Some(svg_blip) = ext.child("asvg:svgBlip") {
+                    if ext.attr("uri") != Some(SVG_BLIP_URI) {
+                        return Err(format!(
+                            "{part} asvg:svgBlip a:ext has unexpected uri `{:?}`",
+                            ext.attr("uri")
+                        ));
+                    }
+                    if svg_blip.attr("xmlns:asvg") != Some(XMLNS_ASVG) {
+                        return Err(format!(
+                            "{part} asvg:svgBlip missing or invalid xmlns:asvg `{:?}`",
+                            svg_blip.attr("xmlns:asvg")
+                        ));
+                    }
+                    let svg_rid = svg_blip
+                        .attr("r:embed")
+                        .ok_or_else(|| format!("{part} asvg:svgBlip missing r:embed"))?;
+                    let Some((svg_rel_type, svg_target, svg_ext)) = rels.get(svg_rid) else {
+                        return Err(format!(
+                            "{part} asvg:svgBlip references unknown rId `{svg_rid}`"
+                        ));
+                    };
+                    if svg_rel_type != IMAGE_REL_TYPE || *svg_ext || !svg_target.ends_with(".svg") {
+                        return Err(format!(
+                            "{part} asvg:svgBlip r:embed=`{svg_rid}` must target an internal .svg image part, got `{svg_target}`"
+                        ));
+                    }
+                }
+            }
+        }
+
+        if let Some(src_rect) = blip_fill.child("a:srcRect") {
+            let mut vals = [0_i64; 4];
+            for (idx, attr) in ["l", "t", "r", "b"].into_iter().enumerate() {
+                if src_rect.attr(attr).is_some() {
+                    let v = parse_i64_attr(src_rect, attr, part)?;
+                    if !(0..=100_000).contains(&v) {
+                        return Err(format!("{part} a:srcRect {attr}={v} outside 0..=100000"));
+                    }
+                    vals[idx] = v;
+                }
+            }
+            if vals[0] + vals[2] >= 100_000 {
+                return Err(format!(
+                    "{part} a:srcRect horizontal crop l+r={} must be < 100000",
+                    vals[0] + vals[2]
+                ));
+            }
+            if vals[1] + vals[3] >= 100_000 {
+                return Err(format!(
+                    "{part} a:srcRect vertical crop t+b={} must be < 100000",
+                    vals[1] + vals[3]
+                ));
+            }
+        }
+
+        let stretch = blip_fill
+            .child("a:stretch")
+            .ok_or_else(|| format!("{part} p:blipFill missing a:stretch"))?;
+        check_xsd_order(stretch, &["a:fillRect"], part)?;
+
+        let (x, y, cx, cy) = pic.sp_pr_xfrm()?;
+        if !(-MAX_COORD_EMU..=MAX_COORD_EMU).contains(&x)
+            || !(-MAX_COORD_EMU..=MAX_COORD_EMU).contains(&y)
+        {
+            return Err(format!("{part} p:pic xfrm offset ({x}, {y}) out of bounds"));
+        }
+        if !(0..=MAX_COORD_EMU).contains(&cx) || !(0..=MAX_COORD_EMU).contains(&cy) {
+            return Err(format!(
+                "{part} p:pic xfrm extent ({cx}, {cy}) out of bounds"
+            ));
+        }
+    }
     Ok(())
 }
 

@@ -10,7 +10,7 @@ publish = false
 
 [features]
 default = ["svg", "pptx"]
-svg = ["dep:krilla-svg", "dep:usvg"]
+svg = ["dep:krilla-svg", "dep:resvg", "dep:tiny-skia", "dep:usvg"]
 pptx = ["dep:crc32fast", "dep:flate2"]
 
 [dependencies]
@@ -22,10 +22,12 @@ krilla.workspace = true
 krilla-svg = { workspace = true, optional = true }
 parley.workspace = true
 png.workspace = true
+resvg = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 skrifa.workspace = true
 thiserror.workspace = true
+tiny-skia = { workspace = true, optional = true }
 usvg = { workspace = true, optional = true }
 zune-jpeg.workspace = true
 

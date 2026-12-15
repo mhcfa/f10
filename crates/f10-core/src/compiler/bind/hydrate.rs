@@ -200,6 +200,8 @@ impl ImageAssetInterner {
             format: decoded.format,
             natural_width: decoded.natural_width,
             natural_height: decoded.natural_height,
+            #[cfg(any(feature = "pptx", test))]
+            raw_bytes: decoded.raw_bytes,
             payload: decoded.payload,
         });
         self.by_key.insert(key.clone(), id);

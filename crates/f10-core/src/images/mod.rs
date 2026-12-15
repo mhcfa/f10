@@ -8,11 +8,14 @@ use std::io::Cursor;
 use std::sync::Arc;
 
 use indexmap::IndexMap;
+use zune_jpeg::zune_core::colorspace::ColorSpace;
 use zune_jpeg::zune_core::options::DecoderOptions;
 
 use crate::fonts::FontSet;
 #[cfg(feature = "svg")]
 pub(crate) use svg::MAX_SVG_COORD;
+#[cfg(all(feature = "svg", any(feature = "pptx", test)))]
+pub(crate) use svg::{extract_plain_svg_bytes, svg_requires_raster_fallback};
 
 const _: fn() = || {
     fn assert_send_sync<T: Send + Sync>() {}
@@ -51,6 +54,13 @@ impl fmt::Debug for ImageBytes {
 impl AsRef<[u8]> for ImageBytes {
     fn as_ref(&self) -> &[u8] {
         (*self.0).as_ref()
+    }
+}
+
+#[cfg(test)]
+impl PartialEq for ImageBytes {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_ref() == other.as_ref()
     }
 }
 
@@ -169,6 +179,26 @@ impl ExifOrientation {
     }
 }
 
+/// Output pixel layout produced by shared raster decoders (`decode_jpeg_pixels` / `decode_webp_pixels`).
+#[cfg(any(feature = "pptx", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DecodedPixelFormat {
+    Gray8,
+    Rgb8,
+    Rgba8,
+}
+
+/// Decoded raw pixel buffer + metadata produced by shared raster decoders.
+#[cfg(any(feature = "pptx", test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DecodedRasterPixels {
+    pub width: u32,
+    pub height: u32,
+    pub format: DecodedPixelFormat,
+    pub pixels: Vec<u8>,
+    pub orientation: ExifOrientation,
+}
+
 /// Decoded media payload cached on `BoundImageAsset` for Pass 4 emission.
 #[derive(Debug, Clone)]
 pub(crate) enum DecodedImagePayload {
@@ -182,8 +212,6 @@ pub(crate) enum DecodedImagePayload {
         has_visible_content: bool,
         /// Conservative SVG-local bounding box `[left, top, right, bottom]` validated in Pass 2.
         content_bbox: [f32; 4],
-        #[cfg(test)]
-        raw_bytes: ImageBytes,
     },
 }
 
@@ -220,19 +248,16 @@ impl PartialEq for DecodedImagePayload {
                     tree: lhs_tree,
                     has_visible_content: lhs_vis,
                     content_bbox: lhs_bbox,
-                    raw_bytes: lhs_bytes,
                 },
                 Self::Svg {
                     tree: rhs_tree,
                     has_visible_content: rhs_vis,
                     content_bbox: rhs_bbox,
-                    raw_bytes: rhs_bytes,
                 },
             ) => {
                 lhs_tree.size() == rhs_tree.size()
                     && lhs_vis == rhs_vis
                     && lhs_bbox == rhs_bbox
-                    && lhs_bytes.as_ref() == rhs_bytes.as_ref()
                     && svg_fontdb_faces_eq(lhs_tree.fontdb(), rhs_tree.fontdb())
             }
             #[cfg(feature = "svg")]
@@ -250,6 +275,8 @@ pub(crate) struct DecodedImage {
     pub format: ImageFormat,
     pub natural_width: f64,
     pub natural_height: f64,
+    #[cfg(any(feature = "pptx", test))]
+    pub raw_bytes: ImageBytes,
     pub payload: DecodedImagePayload,
 }
 
@@ -356,6 +383,8 @@ pub(super) fn decode_png(data: &ImageBytes) -> Result<DecodedImage, String> {
         format: ImageFormat::Png,
         natural_width: f64::from(width),
         natural_height: f64::from(height),
+        #[cfg(any(feature = "pptx", test))]
+        raw_bytes: data.clone(),
         payload: DecodedImagePayload::Raster {
             image,
             orientation: ExifOrientation::Normal,
@@ -363,11 +392,14 @@ pub(super) fn decode_png(data: &ImageBytes) -> Result<DecodedImage, String> {
     })
 }
 
-pub(super) fn decode_jpeg(data: &ImageBytes) -> Result<DecodedImage, String> {
-    let bytes = data.as_ref();
+fn decode_jpeg_core(
+    bytes: &[u8],
+) -> Result<(u32, u32, ExifOrientation, ColorSpace, Vec<u8>), String> {
     validate_jpeg_framing(bytes)?;
 
-    let options = DecoderOptions::default().set_strict_mode(true);
+    let options = DecoderOptions::default()
+        .set_strict_mode(true)
+        .jpeg_set_out_colorspace(ColorSpace::RGB);
     let mut decoder = zune_jpeg::JpegDecoder::new_with_options(Cursor::new(bytes), options);
     decoder
         .decode_headers()
@@ -379,6 +411,23 @@ pub(super) fn decode_jpeg(data: &ImageBytes) -> Result<DecodedImage, String> {
     if raw_w == 0 || raw_h == 0 {
         return Err("JPEG has zero width or height".to_owned());
     }
+    let width = u32::try_from(raw_w).map_err(|_| "JPEG width exceeds u32".to_owned())?;
+    let height = u32::try_from(raw_h).map_err(|_| "JPEG height exceeds u32".to_owned())?;
+
+    let input_cs = decoder
+        .input_colorspace()
+        .ok_or_else(|| "JPEG missing color space".to_owned())?;
+    let out_cs = match input_cs {
+        ColorSpace::Luma => ColorSpace::Luma,
+        ColorSpace::YCbCr | ColorSpace::RGB | ColorSpace::CMYK | ColorSpace::YCCK => {
+            ColorSpace::RGB
+        }
+        other => {
+            return Err(format!("unsupported JPEG color space: {other:?}"));
+        }
+    };
+    let next_opts = decoder.options().jpeg_set_out_colorspace(out_cs);
+    decoder.set_options(next_opts);
 
     let buf_size = decoder
         .output_buffer_size()
@@ -398,19 +447,46 @@ pub(super) fn decode_jpeg(data: &ImageBytes) -> Result<DecodedImage, String> {
         .exif()
         .map_or(ExifOrientation::Normal, |exif| parse_tiff_orientation(exif));
 
+    Ok((width, height, orientation, out_cs, pixels))
+}
+
+#[cfg(any(feature = "pptx", test))]
+pub(crate) fn decode_jpeg_pixels(bytes: &[u8]) -> Result<DecodedRasterPixels, String> {
+    let (width, height, orientation, out_cs, pixels) = decode_jpeg_core(bytes)?;
+    let format = match out_cs {
+        ColorSpace::Luma => DecodedPixelFormat::Gray8,
+        ColorSpace::RGB => DecodedPixelFormat::Rgb8,
+        other => {
+            return Err(format!("unexpected decoded JPEG color space: {other:?}"));
+        }
+    };
+    Ok(DecodedRasterPixels {
+        width,
+        height,
+        format,
+        pixels,
+        orientation,
+    })
+}
+
+pub(super) fn decode_jpeg(data: &ImageBytes) -> Result<DecodedImage, String> {
+    let (raw_w, raw_h, orientation, _out_cs, _pixels) = decode_jpeg_core(data.as_ref())?;
+
     let image = krilla::image::Image::from_jpeg(krilla::Data::from(data.shared()), false)
         .map_err(|err| format!("failed to construct PDF JPEG image: {err}"))?;
 
     let (natural_width, natural_height) = if orientation.swaps_axes() {
-        (raw_h as f64, raw_w as f64)
+        (f64::from(raw_h), f64::from(raw_w))
     } else {
-        (raw_w as f64, raw_h as f64)
+        (f64::from(raw_w), f64::from(raw_h))
     };
 
     Ok(DecodedImage {
         format: ImageFormat::Jpeg,
         natural_width,
         natural_height,
+        #[cfg(any(feature = "pptx", test))]
+        raw_bytes: data.clone(),
         payload: DecodedImagePayload::Raster { image, orientation },
     })
 }
@@ -596,8 +672,7 @@ pub(crate) fn parse_tiff_orientation(tiff: &[u8]) -> ExifOrientation {
     ExifOrientation::Normal
 }
 
-pub(super) fn decode_webp(data: &ImageBytes) -> Result<DecodedImage, String> {
-    let bytes = data.as_ref();
+fn decode_webp_core(bytes: &[u8]) -> Result<(u32, u32, bool, Vec<u8>), String> {
     let mut decoder = image_webp::WebPDecoder::new(Cursor::new(bytes))
         .map_err(|err| format!("invalid WebP header: {err}"))?;
 
@@ -615,10 +690,34 @@ pub(super) fn decode_webp(data: &ImageBytes) -> Result<DecodedImage, String> {
         ));
     }
 
+    let has_alpha = decoder.has_alpha();
     let mut pixels = vec![0_u8; buf_size];
     decoder
         .read_image(&mut pixels)
         .map_err(|err| format!("corrupt or truncated WebP body: {err}"))?;
+
+    Ok((width, height, has_alpha, pixels))
+}
+
+#[cfg(any(feature = "pptx", test))]
+pub(crate) fn decode_webp_pixels(bytes: &[u8]) -> Result<DecodedRasterPixels, String> {
+    let (width, height, has_alpha, pixels) = decode_webp_core(bytes)?;
+    let format = if has_alpha {
+        DecodedPixelFormat::Rgba8
+    } else {
+        DecodedPixelFormat::Rgb8
+    };
+    Ok(DecodedRasterPixels {
+        width,
+        height,
+        format,
+        pixels,
+        orientation: ExifOrientation::Normal,
+    })
+}
+
+pub(super) fn decode_webp(data: &ImageBytes) -> Result<DecodedImage, String> {
+    let (width, height, _has_alpha, _pixels) = decode_webp_core(data.as_ref())?;
 
     let image = krilla::image::Image::from_webp(krilla::Data::from(data.shared()), false)
         .map_err(|err| format!("failed to construct PDF WebP image: {err}"))?;
@@ -627,6 +726,8 @@ pub(super) fn decode_webp(data: &ImageBytes) -> Result<DecodedImage, String> {
         format: ImageFormat::Webp,
         natural_width: f64::from(width),
         natural_height: f64::from(height),
+        #[cfg(any(feature = "pptx", test))]
+        raw_bytes: data.clone(),
         payload: DecodedImagePayload::Raster {
             image,
             orientation: ExifOrientation::Normal,
@@ -640,13 +741,14 @@ mod tests {
 
     use crate::fonts::FontSet;
     use crate::images::{
-        DecodedImagePayload, ExifOrientation, ImageAssets, ImageBytes, ImageFormat, decode_image,
-        detect_image_format, parse_tiff_orientation,
+        DecodedImagePayload, DecodedPixelFormat, ExifOrientation, ImageAssets, ImageBytes,
+        ImageFormat, decode_image, decode_jpeg_pixels, decode_webp_pixels, detect_image_format,
+        parse_tiff_orientation,
     };
     use crate::test_support::image_fixtures::{
-        TiffByteOrder, make_gif89a_bytes, make_jpeg, make_jpeg_with_app1_exif,
-        make_jpeg_with_orientation, make_png_rgb, make_svgz, make_tiff_orientation_payload,
-        make_webp_rgb,
+        JpegColorMode, TiffByteOrder, make_asymmetric_jpeg, make_gif89a_bytes, make_jpeg,
+        make_jpeg_with_app1_exif, make_jpeg_with_orientation, make_png_rgb, make_svgz,
+        make_tiff_orientation_payload, make_webp_rgb, make_webp_rgba,
     };
 
     #[test]
@@ -865,11 +967,12 @@ mod tests {
             "expected PNG MAX_RASTER_DECODE_BYTES error, got: {png_err}"
         );
 
-        // 2. Oversized JPEG header (12000 x 12000 RGB output = 432 MiB > 256 MiB) in tiny payload.
-        let mut oversized_jpeg = make_jpeg(4, 2);
+        // 2. Oversized 3-component JPEG header (12000 x 12000 RGB output = 432 MiB > 256 MiB) in tiny payload.
+        let mut oversized_jpeg =
+            make_asymmetric_jpeg(JpegColorMode::YCbCr, TiffByteOrder::Little, 1);
         let sof0_pos = oversized_jpeg
             .windows(5)
-            .position(|w| w == [0xFF, 0xC0, 0x00, 0x0B, 0x08])
+            .position(|w| w == [0xFF, 0xC0, 0x00, 0x11, 0x08])
             .unwrap();
         oversized_jpeg[sof0_pos + 5..sof0_pos + 7].copy_from_slice(&12_000_u16.to_be_bytes());
         oversized_jpeg[sof0_pos + 7..sof0_pos + 9].copy_from_slice(&12_000_u16.to_be_bytes());
@@ -1316,5 +1419,94 @@ mod tests {
         // Valid scaled pattern passes Pass 2 cleanly.
         let scaled_pattern = br##"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><defs><pattern id="p" width="100000" height="100000" patternUnits="userSpaceOnUse" patternTransform="scale(0.00001)"><rect width="100000" height="100000" fill="red"/></pattern></defs><rect width="1" height="1" fill="url(#p)"/></svg>"##;
         assert!(decode_image(&scaled_pattern.as_slice().into(), &fonts).is_ok());
+    }
+
+    #[test]
+    fn shared_jpeg_and_webp_pixel_decoders_route_colorspaces_and_retain_raw_bytes() {
+        let fonts = FontSet::new();
+
+        for mode in JpegColorMode::ALL {
+            let expected_fmt = match mode {
+                JpegColorMode::Grayscale => DecodedPixelFormat::Gray8,
+                JpegColorMode::YCbCr
+                | JpegColorMode::Rgb
+                | JpegColorMode::Cmyk
+                | JpegColorMode::Ycck => DecodedPixelFormat::Rgb8,
+            };
+            let bpp = match expected_fmt {
+                DecodedPixelFormat::Gray8 => 1_usize,
+                DecodedPixelFormat::Rgb8 => 3_usize,
+                DecodedPixelFormat::Rgba8 => 4_usize,
+            };
+            let raw = make_asymmetric_jpeg(mode, TiffByteOrder::Big, 6);
+            let decoded_img = decode_image(&raw.clone().into(), &fonts).unwrap();
+            assert_eq!(decoded_img.format, ImageFormat::Jpeg);
+            assert_eq!(decoded_img.raw_bytes.as_ref(), raw.as_slice());
+            assert_eq!(
+                (decoded_img.natural_width, decoded_img.natural_height),
+                (16.0, 24.0),
+                "orientation 6 swaps 24x16 -> 16x24 for {mode:?}"
+            );
+
+            let pixels = decode_jpeg_pixels(&raw).unwrap();
+            assert_eq!((pixels.width, pixels.height), (24, 16));
+            assert_eq!(pixels.format, expected_fmt, "format mismatch for {mode:?}");
+            assert_eq!(pixels.orientation, ExifOrientation::Rotate90Cw);
+            assert_eq!(pixels.pixels.len(), 24 * 16 * bpp);
+
+            // Verify all 4 corners are pairwise distinct so EXIF orientations are uniquely falsifiable.
+            let px = |x: usize, y: usize| -> &[u8] {
+                let off = (y * 24 + x) * bpp;
+                &pixels.pixels[off..off + bpp]
+            };
+            let corners = [px(0, 0), px(23, 0), px(0, 15), px(23, 15)];
+            for i in 0..4 {
+                for j in (i + 1)..4 {
+                    assert_ne!(
+                        corners[i], corners[j],
+                        "corners {i} and {j} must be distinct for {mode:?}"
+                    );
+                }
+            }
+        }
+
+        // WebP RGB -> Rgb8 and WebP RGBA -> Rgba8 with exact alpha preservation.
+        let webp_rgb = make_webp_rgb(7, 5);
+        let img_rgb = decode_image(&webp_rgb.clone().into(), &fonts).unwrap();
+        assert_eq!(img_rgb.raw_bytes.as_ref(), webp_rgb.as_slice());
+        let px_rgb = decode_webp_pixels(&webp_rgb).unwrap();
+        assert_eq!((px_rgb.width, px_rgb.height), (7, 5));
+        assert_eq!(px_rgb.format, DecodedPixelFormat::Rgb8);
+        assert_eq!(px_rgb.orientation, ExifOrientation::Normal);
+        assert_eq!(px_rgb.pixels.len(), 7 * 5 * 3);
+
+        let webp_rgba = make_webp_rgba(6, 4);
+        let img_rgba = decode_image(&webp_rgba.clone().into(), &fonts).unwrap();
+        assert_eq!(img_rgba.raw_bytes.as_ref(), webp_rgba.as_slice());
+        let px_rgba = decode_webp_pixels(&webp_rgba).unwrap();
+        assert_eq!((px_rgba.width, px_rgba.height), (6, 4));
+        assert_eq!(px_rgba.format, DecodedPixelFormat::Rgba8);
+        assert_eq!(px_rgba.orientation, ExifOrientation::Normal);
+        assert_eq!(px_rgba.pixels.len(), 6 * 4 * 4);
+        assert_eq!(px_rgba.pixels[3], 0, "top-left pixel must be transparent");
+        assert_eq!(
+            px_rgba.pixels[px_rgba.pixels.len() - 1],
+            255,
+            "bottom-right pixel must be opaque"
+        );
+        assert!(
+            px_rgba
+                .pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|p| p[3] > 0 && p[3] < 255),
+            "RGBA WebP fixture must contain semi-transparent pixels"
+        );
+
+        // PNG raw_bytes retention.
+        let png = make_png_rgb(5, 3);
+        let img_png = decode_image(&png.clone().into(), &fonts).unwrap();
+        assert_eq!(img_png.raw_bytes.as_ref(), png.as_slice());
     }
 }
