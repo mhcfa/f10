@@ -4,12 +4,14 @@
 //! - Layer 0: `zip`, `xml`, `units`
 //! - Layer 1: `style`, `context`
 //! - Layer 2: `text`
+//! - Layer 3: `table`
 //! - Layer 4: `slide`
 //! - Layer 5: `mod` (OPC assembly & orchestrator)
 
 mod context;
 mod slide;
 mod style;
+mod table;
 mod text;
 mod units;
 mod xml;

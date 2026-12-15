@@ -1,4 +1,4 @@
-//! Public API integration tests for `CompiledDocument::emit_pptx` (Increment 1 Scenarios 1–12).
+//! Public API integration tests for `CompiledDocument::emit_pptx` (Increment 1 Scenarios 1–12 & Increment 2 Scenarios 1–6).
 
 #[cfg(feature = "pptx")]
 #[path = "common/font_fixtures.rs"]
@@ -2412,45 +2412,10 @@ mod enabled {
     }
 
     #[test]
-    fn scenario_12_unimplemented_table_image_and_chart_fail_fast() {
+    fn scenario_12_unimplemented_image_and_chart_fail_fast() {
         let fonts = default_latin_fonts();
         let mut images = ImageAssets::new();
         images.insert("dot", make_1x1_png());
-
-        let table_spec = json!({
-            "defaultPageSize": { "width": 960.0, "height": 540.0 },
-            "themes": {
-                "light": {
-                    "colors": { "ink": "#111827", "rule": "#cbd5e1" },
-                    "fonts": { "sans": ["Instrument Sans"] },
-                    "textStyles": {
-                        "body": { "fontRole": "sans", "size": 10.0, "weight": 400, "leading": 14.0, "color": "ink" }
-                    },
-                    "tableStyles": {
-                        "basic": {
-                            "textStyle": "body",
-                            "cellPadding": { "top": 4.0, "right": 6.0, "bottom": 4.0, "left": 6.0 }
-                        }
-                    }
-                }
-            },
-            "defaultTheme": "light",
-            "pages": [{
-                "type": "page",
-                "root": {
-                    "type": "table",
-                    "tableStyle": "basic",
-                    "columns": [{ "width": { "type": "pt", "value": 100.0 } }],
-                    "rows": [{ "kind": "data", "cells": [{ "runs": [{ "type": "text", "text": "A" }] }] }]
-                }
-            }]
-        });
-        let table_doc = compile_ok(&table_spec, &fonts, &images);
-        assert!(!table_doc.has_errors());
-        let table_err = table_doc.emit_pptx(&PptxOptions::default()).unwrap_err();
-        assert_eq!(table_err.code(), ErrorCode::PptxEmitFailed);
-        assert_eq!(table_err.ast_path(), None);
-        assert!(table_err.to_string().contains("table"));
 
         let image_spec = json!({
             "defaultPageSize": { "width": 960.0, "height": 540.0 },
@@ -2534,5 +2499,1153 @@ mod enabled {
         assert_eq!(chart_err.code(), ErrorCode::PptxEmitFailed);
         assert_eq!(chart_err.ast_path(), None);
         assert!(chart_err.to_string().contains("chart"));
+    }
+
+    #[test]
+    fn inc2_scenario_1_painted_bounds_graphic_frame_and_header_only_table() {
+        let fonts = default_latin_fonts();
+        let images = ImageAssets::new();
+        let spec = json!({
+            "defaultPageSize": { "width": 960.0, "height": 540.0 },
+            "themes": {
+                "light": {
+                    "colors": { "ink": "#111827", "rule": "#cbd5e1" },
+                    "fonts": { "sans": ["Instrument Sans"] },
+                    "textStyles": {
+                        "body": { "fontRole": "sans", "size": 10.0, "weight": 400, "leading": 14.0, "color": "ink" }
+                    },
+                    "tableStyles": {
+                        "plain": {
+                            "textStyle": "body",
+                            "cellPadding": { "top": 4.0, "right": 6.0, "bottom": 4.0, "left": 6.0 }
+                        },
+                        "headerOnly": {
+                            "textStyle": "body",
+                            "cellPadding": { "top": 4.0, "right": 6.0, "bottom": 4.0, "left": 6.0 },
+                            "topRule": { "type": "solid", "weight": 1.0, "color": "ink" },
+                            "headerBottom": { "type": "solid", "weight": 1.5, "color": "ink" },
+                            "colRule": { "type": "solid", "weight": 0.5, "color": "rule" }
+                        }
+                    }
+                }
+            },
+            "defaultTheme": "light",
+            "pages": [
+                {
+                    "type": "page",
+                    "root": {
+                        "type": "box",
+                        "width": 480.0,
+                        "height": 220.0,
+                        "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 24.0 },
+                        "align": "stretch",
+                        "valign": "stretch",
+                        "child": {
+                            "type": "table",
+                            "tableStyle": "plain",
+                            "columns": [
+                                { "width": { "type": "pt", "value": 90.0 } },
+                                { "width": { "type": "auto" } }
+                            ],
+                            "headers": [{
+                                "cells": [
+                                    { "runs": [{ "type": "text", "text": "Item" }] },
+                                    { "runs": [{ "type": "text", "text": "Val" }] }
+                                ]
+                            }],
+                            "rows": [{
+                                "kind": "data",
+                                "cells": [
+                                    { "runs": [{ "type": "text", "text": "Alpha" }] },
+                                    { "runs": [{ "type": "text", "text": "42" }] }
+                                ]
+                            }]
+                        }
+                    }
+                },
+                {
+                    "type": "page",
+                    "root": {
+                        "type": "table",
+                        "tableStyle": "headerOnly",
+                        "columns": [
+                            { "width": { "type": "pt", "value": 80.0 } },
+                            { "width": { "type": "pt", "value": 120.0 } }
+                        ],
+                        "headers": [{
+                            "cells": [
+                                { "runs": [{ "type": "text", "text": "Col A" }] },
+                                { "runs": [{ "type": "text", "text": "Col B" }] }
+                            ]
+                        }],
+                        "rows": []
+                    }
+                }
+            ]
+        });
+
+        let doc = compile_ok(&spec, &fonts, &images);
+        assert!(!doc.has_errors());
+        let (_, parsed) = emit_and_parse(&doc, &PptxOptions::default());
+
+        // Slide 1: non-fr table inside wider stretched box uses `(tracks_total_width, content_size.height())`.
+        let frames_s1 = parsed.slide_graphic_frames(1).unwrap();
+        assert_eq!(frames_s1.len(), 1);
+        let gf = frames_s1[0];
+        let nv = gf.child("p:nvGraphicFramePr").unwrap();
+        let cnv = nv.child("p:cNvPr").unwrap();
+        assert_eq!(cnv.attr("id"), Some("2"));
+        assert_eq!(cnv.attr("name"), Some("Table 2"));
+        let locks = nv
+            .child("p:cNvGraphicFramePr")
+            .unwrap()
+            .child("a:graphicFrameLocks")
+            .unwrap();
+        assert_eq!(locks.attr("noGrp"), Some("1"));
+        let graphic_data = gf
+            .child("a:graphic")
+            .unwrap()
+            .child("a:graphicData")
+            .unwrap();
+        assert_eq!(
+            graphic_data.attr("uri"),
+            Some("http://schemas.openxmlformats.org/drawingml/2006/table")
+        );
+
+        let (x, y, cx, cy) = gf.graphic_frame_xfrm().unwrap();
+        assert_eq!(x, 24 * 12_700);
+        assert_eq!(y, 12 * 12_700);
+        // Inner stretched box is 444pt x 196pt; table painted tracks must be strictly smaller.
+        assert!(cx > 90 * 12_700);
+        assert!(cx < 444 * 12_700);
+        assert_eq!(cy, 44 * 12_700);
+
+        let tbl1 = gf.graphic_frame_table().unwrap();
+        let tbl_pr1 = tbl1.child("a:tblPr").unwrap();
+        assert!(tbl_pr1.child_elements().is_empty());
+        assert!(tbl1.descendants_named("a:tableStyleId").is_empty());
+        let col_ws1 = tbl1.table_grid_col_widths().unwrap();
+        assert_eq!(col_ws1.len(), 2);
+        assert_eq!(col_ws1[0], 90 * 12_700);
+        assert_eq!(col_ws1.iter().sum::<i64>(), cx);
+        let row_hs1 = tbl1.table_row_heights().unwrap();
+        assert_eq!(row_hs1, vec![22 * 12_700, 22 * 12_700]);
+        assert_eq!(row_hs1.iter().sum::<i64>(), cy);
+
+        // Slide 2: header-only table (`rows: []`) emits valid 1-row `<a:tbl>` with exact track pitches.
+        let frames_s2 = parsed.slide_graphic_frames(2).unwrap();
+        assert_eq!(frames_s2.len(), 1);
+        let (x2, y2, cx2, cy2) = frames_s2[0].graphic_frame_xfrm().unwrap();
+        assert_eq!((x2, y2), (0, 0));
+        // tracks_total_width = 80 + 0.5 + 120 = 200.5pt; height = 1.0 + 22.0 + 1.5 = 24.5pt.
+        assert_eq!(cx2, 2_546_350);
+        assert_eq!(cy2, 311_150);
+        let tbl2 = parsed.slide_tables(2).unwrap()[0];
+        assert!(tbl2.descendants_named("a:tableStyleId").is_empty());
+        let col_ws2 = tbl2.table_grid_col_widths().unwrap();
+        assert_eq!(col_ws2, vec![1_019_175, 1_527_175]);
+        assert_eq!(col_ws2.iter().sum::<i64>(), cx2);
+        let row_hs2 = tbl2.table_row_heights().unwrap();
+        assert_eq!(row_hs2, vec![311_150]);
+        assert_eq!(row_hs2.iter().sum::<i64>(), cy2);
+    }
+
+    #[test]
+    fn inc2_scenario_2_border_band_reconciliation_four_styles_and_f32_col_rule() {
+        let fonts = default_latin_fonts();
+        let images = ImageAssets::new();
+        let spec = json!({
+            "defaultPageSize": { "width": 960.0, "height": 540.0 },
+            "themes": {
+                "light": {
+                    "colors": {
+                        "ink": "#111827",
+                        "muted": "#64748b",
+                        "accent": "#2563eb",
+                        "rule": "#cbd5e1"
+                    },
+                    "fonts": { "sans": ["Instrument Sans"] },
+                    "textStyles": {
+                        "body": { "fontRole": "sans", "size": 10.0, "weight": 400, "leading": 14.0, "color": "ink" },
+                        "compact12": { "fontRole": "sans", "size": 9.0, "weight": 400, "leading": 12.0, "color": "ink" }
+                    },
+                    "tableStyles": {
+                        "financial": {
+                            "textStyle": "body",
+                            "cellPadding": { "top": 4.0, "right": 6.0, "bottom": 4.0, "left": 6.0 },
+                            "topRule": { "type": "solid", "weight": 1.5, "color": "ink" },
+                            "headerBottom": { "type": "solid", "weight": 1.0, "color": "ink" },
+                            "rowRule": { "type": "dotted", "weight": 0.5, "color": "muted" },
+                            "subtotalTop": { "type": "dashed", "weight": 0.75, "color": "accent" },
+                            "bottomRule": { "type": "double", "weight": 0.5, "gap": 1.0, "color": "ink" },
+                            "colRule": { "type": "solid", "weight": 1.0, "color": "rule" }
+                        },
+                        "ulpTricky": {
+                            "textStyle": "compact12",
+                            "cellPadding": { "top": 1.65, "right": 4.0, "bottom": 1.65, "left": 4.0 },
+                            "topRule": { "type": "solid", "weight": 0.7, "color": "ink" },
+                            "colRule": { "type": "solid", "weight": 0.5, "color": "rule" }
+                        }
+                    }
+                }
+            },
+            "defaultTheme": "light",
+            "pages": [
+                {
+                    "type": "page",
+                    "root": {
+                        "type": "table",
+                        "tableStyle": "financial",
+                        "columns": [
+                            { "width": { "type": "pt", "value": 100.0 } },
+                            { "width": { "type": "pt", "value": 80.0 } },
+                            { "width": { "type": "pt", "value": 80.0 } }
+                        ],
+                        "headers": [{
+                            "cells": [
+                                { "runs": [{ "type": "text", "text": "Metric" }] },
+                                { "runs": [{ "type": "text", "text": "FY24" }] },
+                                { "runs": [{ "type": "text", "text": "FY25" }] }
+                            ]
+                        }],
+                        "rows": [
+                            {
+                                "kind": "data",
+                                "cells": [
+                                    { "runs": [{ "type": "text", "text": "Revenue" }] },
+                                    { "runs": [{ "type": "text", "text": "100" }] },
+                                    { "runs": [{ "type": "text", "text": "120" }] }
+                                ]
+                            },
+                            {
+                                "kind": "data",
+                                "cells": [
+                                    { "runs": [{ "type": "text", "text": "COGS" }] },
+                                    { "runs": [{ "type": "text", "text": "40" }] },
+                                    { "runs": [{ "type": "text", "text": "48" }] }
+                                ]
+                            },
+                            {
+                                "kind": "subtotal",
+                                "cells": [
+                                    { "runs": [{ "type": "text", "text": "Gross Profit" }] },
+                                    { "runs": [{ "type": "text", "text": "60" }] },
+                                    { "runs": [{ "type": "text", "text": "72" }] }
+                                ]
+                            }
+                        ]
+                    }
+                },
+                {
+                    "type": "page",
+                    "root": {
+                        "type": "table",
+                        "tableStyle": "ulpTricky",
+                        "columns": [
+                            { "width": { "type": "pt", "value": 100.0 } },
+                            { "width": { "type": "pt", "value": 100.0 } }
+                        ],
+                        "rows": [{
+                            "kind": "data",
+                            "cells": [
+                                { "runs": [{ "type": "text", "text": "A" }] },
+                                { "runs": [{ "type": "text", "text": "B" }] }
+                            ]
+                        }]
+                    }
+                }
+            ]
+        });
+
+        let doc = compile_ok(&spec, &fonts, &images);
+        assert!(!doc.has_errors());
+        let (_, parsed) = emit_and_parse(&doc, &PptxOptions::default());
+
+        // Slide 1: exact border-band-reconciled grid pitches and single-owner border matrix.
+        let gf = parsed.slide_graphic_frames(1).unwrap()[0];
+        let (_, _, cx, cy) = gf.graphic_frame_xfrm().unwrap();
+        // Width: 100 + 1 + 80 + 1 + 80 = 262pt = 3_327_400 EMU.
+        assert_eq!(cx, 3_327_400);
+        // Height: 1.5 + 22 + 1.0 + 22 + 0.5 + 22 + 0.75 + 22 + 2.0 = 93.75pt = 1_190_625 EMU.
+        assert_eq!(cy, 1_190_625);
+
+        let tbl = gf.graphic_frame_table().unwrap();
+        let col_ws = tbl.table_grid_col_widths().unwrap();
+        assert_eq!(col_ws, vec![1_276_350, 1_028_700, 1_022_350]);
+        assert_eq!(col_ws.iter().sum::<i64>(), cx);
+
+        let row_hs = tbl.table_row_heights().unwrap();
+        assert_eq!(row_hs, vec![304_800, 288_925, 287_338, 309_562]);
+        assert_eq!(row_hs.iter().sum::<i64>(), cy);
+
+        let assert_no_fill = |ln: &XmlElement| {
+            assert_eq!(ln.attr("w"), None);
+            assert!(ln.child("a:noFill").is_some());
+            assert!(ln.child("a:solidFill").is_none());
+        };
+        let assert_stroke = |ln: &XmlElement,
+                             expected_w: &str,
+                             expected_dash: &str,
+                             expected_hex: &str,
+                             expected_cmpd: Option<&str>| {
+            assert_eq!(ln.attr("w"), Some(expected_w));
+            assert_eq!(ln.attr("cap"), Some("flat"));
+            assert_eq!(ln.attr("cmpd"), expected_cmpd);
+            assert_eq!(
+                ln.child("a:solidFill")
+                    .unwrap()
+                    .child("a:srgbClr")
+                    .unwrap()
+                    .attr("val"),
+                Some(expected_hex)
+            );
+            assert_eq!(
+                ln.child("a:prstDash").unwrap().attr("val"),
+                Some(expected_dash)
+            );
+        };
+
+        for r in 0..4 {
+            for c in 0..3 {
+                let cell = tbl.table_cell(r, c).unwrap();
+                let tc_pr = cell.cell_tc_pr().unwrap();
+                let child_names: Vec<&str> = tc_pr
+                    .child_elements()
+                    .into_iter()
+                    .map(|el| el.name.as_str())
+                    .collect();
+                assert_eq!(
+                    child_names,
+                    vec!["a:lnL", "a:lnR", "a:lnT", "a:lnB", "a:noFill"]
+                );
+
+                // Every lnL is noFill; interior cols 0..2 own colRule via lnR; outer right col 2 is noFill.
+                assert_no_fill(cell.cell_border("a:lnL").unwrap());
+                if c < 2 {
+                    assert_stroke(
+                        cell.cell_border("a:lnR").unwrap(),
+                        "12700",
+                        "solid",
+                        "CBD5E1",
+                        None,
+                    );
+                } else {
+                    assert_no_fill(cell.cell_border("a:lnR").unwrap());
+                }
+
+                // Row 0 owns topRule via lnT; rows 1..4 emit lnT = noFill.
+                if r == 0 {
+                    assert_stroke(
+                        cell.cell_border("a:lnT").unwrap(),
+                        "19050",
+                        "solid",
+                        "111827",
+                        None,
+                    );
+                } else {
+                    assert_no_fill(cell.cell_border("a:lnT").unwrap());
+                }
+
+                // Every row owns its bottom boundary: headerBottom (Solid), rowRule (Dotted),
+                // subtotalTop (Dashed), bottomRule (Double).
+                let ln_b = cell.cell_border("a:lnB").unwrap();
+                match r {
+                    0 => assert_stroke(ln_b, "12700", "solid", "111827", None),
+                    1 => assert_stroke(ln_b, "6350", "sysDot", "64748B", None),
+                    2 => assert_stroke(ln_b, "9525", "dash", "2563EB", None),
+                    3 => assert_stroke(ln_b, "25400", "solid", "111827", Some("dbl")),
+                    _ => unreachable!(),
+                }
+            }
+        }
+
+        // Slide 2: `f32`-tricky `topRule = 0.7pt` + `row_h = 15.3pt` (`row_y + row_h > vrule.y_end`)
+        // still preserves `colRule` on col 0's `<a:lnR>`.
+        let tbl_ulp = parsed.slide_tables(2).unwrap()[0];
+        let c0 = tbl_ulp.table_cell(0, 0).unwrap();
+        let c1 = tbl_ulp.table_cell(0, 1).unwrap();
+        assert_stroke(
+            c0.cell_border("a:lnR").unwrap(),
+            "6350",
+            "solid",
+            "CBD5E1",
+            None,
+        );
+        assert_no_fill(c1.cell_border("a:lnL").unwrap());
+        assert_no_fill(c1.cell_border("a:lnR").unwrap());
+    }
+
+    #[test]
+    fn inc2_scenario_3_multi_headers_gridspan_hmerge_and_adjacent_col_rule() {
+        let fonts = default_latin_fonts();
+        let images = ImageAssets::new();
+        let spec = json!({
+            "defaultPageSize": { "width": 960.0, "height": 540.0 },
+            "themes": {
+                "light": {
+                    "colors": { "ink": "#111827", "rule": "#cbd5e1", "hdr": "#e2e8f0" },
+                    "fonts": { "sans": ["Instrument Sans"] },
+                    "textStyles": {
+                        "body": { "fontRole": "sans", "size": 9.0, "weight": 400, "leading": 12.0, "color": "ink" }
+                    },
+                    "tableStyles": {
+                        "grouped": {
+                            "textStyle": "body",
+                            "cellPadding": { "top": 3.0, "right": 5.0, "bottom": 3.0, "left": 5.0 },
+                            "headerFill": { "type": "solid", "color": "hdr" },
+                            "topRule": { "type": "solid", "weight": 1.0, "color": "ink" },
+                            "headerRowRule": { "type": "solid", "weight": 0.5, "color": "rule" },
+                            "headerBottom": { "type": "solid", "weight": 1.5, "color": "ink" },
+                            "rowRule": { "type": "dotted", "weight": 0.5, "color": "rule" },
+                            "bottomRule": { "type": "solid", "weight": 1.0, "color": "ink" },
+                            "colRule": { "type": "solid", "weight": 0.75, "color": "rule" }
+                        }
+                    }
+                }
+            },
+            "defaultTheme": "light",
+            "pages": [{
+                "type": "page",
+                "root": {
+                    "type": "table",
+                    "tableStyle": "grouped",
+                    "columns": [
+                        { "width": { "type": "pt", "value": 100.0 } },
+                        { "width": { "type": "pt", "value": 80.0 } },
+                        { "width": { "type": "pt", "value": 80.0 } },
+                        { "width": { "type": "pt", "value": 80.0 } }
+                    ],
+                    "headers": [
+                        {
+                            "cells": [
+                                { "colSpan": 2, "runs": [{ "type": "text", "text": "Actuals" }] },
+                                { "colSpan": 2, "runs": [{ "type": "text", "text": "Forecast" }] }
+                            ]
+                        },
+                        {
+                            "cells": [
+                                { "runs": [{ "type": "text", "text": "Q1" }] },
+                                { "runs": [{ "type": "text", "text": "Q2" }] },
+                                { "runs": [{ "type": "text", "text": "Q3" }] },
+                                { "runs": [{ "type": "text", "text": "Q4" }] }
+                            ]
+                        }
+                    ],
+                    "rows": [
+                        {
+                            "kind": "data",
+                            "cells": [
+                                { "colSpan": 3, "runs": [{ "type": "text", "text": "Interior 3-col span" }] },
+                                { "runs": [{ "type": "text", "text": "100" }] }
+                            ]
+                        },
+                        {
+                            "kind": "data",
+                            "cells": [
+                                { "runs": [{ "type": "text", "text": "Summary" }] },
+                                { "colSpan": 3, "runs": [{ "type": "text", "text": "Trailing 3-col span" }] }
+                            ]
+                        }
+                    ]
+                }
+            }]
+        });
+
+        let doc = compile_ok(&spec, &fonts, &images);
+        assert!(!doc.has_errors());
+        let (_, parsed) = emit_and_parse(&doc, &PptxOptions::default());
+        let tbl = parsed.slide_tables(1).unwrap()[0];
+        assert_eq!(tbl.table_rows().len(), 4);
+
+        // Row 0: adjacent `gridSpan="2"` spans.
+        let r0c0 = tbl.table_cell(0, 0).unwrap();
+        let r0c1 = tbl.table_cell(0, 1).unwrap();
+        let r0c2 = tbl.table_cell(0, 2).unwrap();
+        let r0c3 = tbl.table_cell(0, 3).unwrap();
+        assert_eq!(r0c0.attr("gridSpan"), Some("2"));
+        assert_eq!(r0c0.attr("hMerge"), None);
+        assert!(
+            r0c0.cell_border("a:lnL")
+                .unwrap()
+                .child("a:noFill")
+                .is_some()
+        );
+        assert_eq!(r0c0.cell_border("a:lnR").unwrap().attr("w"), Some("9525"));
+        assert_eq!(r0c0.cell_border("a:lnT").unwrap().attr("w"), Some("12700"));
+        assert_eq!(r0c0.cell_border("a:lnB").unwrap().attr("w"), Some("6350"));
+
+        assert_eq!(r0c1.attr("gridSpan"), None);
+        assert_eq!(r0c1.attr("hMerge"), Some("1"));
+        assert!(
+            r0c1.cell_border("a:lnL")
+                .unwrap()
+                .child("a:noFill")
+                .is_some()
+        );
+        assert!(
+            r0c1.cell_border("a:lnR")
+                .unwrap()
+                .child("a:noFill")
+                .is_some()
+        );
+        assert_eq!(r0c1.cell_border("a:lnT").unwrap().attr("w"), Some("12700"));
+        assert_eq!(r0c1.cell_border("a:lnB").unwrap().attr("w"), Some("6350"));
+        assert!(r0c1.cell_tc_pr().unwrap().child("a:noFill").is_some());
+        for margin in ["marL", "marR", "marT", "marB"] {
+            assert!(r0c1.cell_tc_pr().unwrap().attr(margin).is_some());
+        }
+        assert_eq!(
+            r0c1.descendants_named("a:endParaRPr")[0].attr("sz"),
+            Some("900")
+        );
+
+        // Second adjacent span ends at outer right edge -> `lnR = noFill`.
+        assert_eq!(r0c2.attr("gridSpan"), Some("2"));
+        assert!(
+            r0c2.cell_border("a:lnL")
+                .unwrap()
+                .child("a:noFill")
+                .is_some()
+        );
+        assert!(
+            r0c2.cell_border("a:lnR")
+                .unwrap()
+                .child("a:noFill")
+                .is_some()
+        );
+        assert_eq!(r0c3.attr("hMerge"), Some("1"));
+        assert!(
+            r0c3.cell_border("a:lnL")
+                .unwrap()
+                .child("a:noFill")
+                .is_some()
+        );
+        assert!(
+            r0c3.cell_border("a:lnR")
+                .unwrap()
+                .child("a:noFill")
+                .is_some()
+        );
+        assert_eq!(r0c3.cell_border("a:lnT").unwrap().attr("w"), Some("12700"));
+        assert_eq!(r0c3.cell_border("a:lnB").unwrap().attr("w"), Some("6350"));
+
+        // Row 1 (second header row): all 3 interior vertical boundaries active; `headerBottom` on `lnB`.
+        for c in 0..4 {
+            let cell = tbl.table_cell(1, c).unwrap();
+            assert!(
+                cell.cell_border("a:lnT")
+                    .unwrap()
+                    .child("a:noFill")
+                    .is_some()
+            );
+            assert_eq!(cell.cell_border("a:lnB").unwrap().attr("w"), Some("19050"));
+            if c < 3 {
+                assert_eq!(cell.cell_border("a:lnR").unwrap().attr("w"), Some("9525"));
+            } else {
+                assert!(
+                    cell.cell_border("a:lnR")
+                        .unwrap()
+                        .child("a:noFill")
+                        .is_some()
+                );
+            }
+        }
+
+        // Row 2: interior `gridSpan="3"` owns boundary `2 | 3` via `lnR`; trailing `hMerge` cells match `lnB`.
+        let r2c0 = tbl.table_cell(2, 0).unwrap();
+        assert_eq!(r2c0.attr("gridSpan"), Some("3"));
+        assert_eq!(r2c0.cell_border("a:lnR").unwrap().attr("w"), Some("9525"));
+        for c in [1, 2] {
+            let merged = tbl.table_cell(2, c).unwrap();
+            assert_eq!(merged.attr("hMerge"), Some("1"));
+            assert!(
+                merged
+                    .cell_border("a:lnL")
+                    .unwrap()
+                    .child("a:noFill")
+                    .is_some()
+            );
+            assert!(
+                merged
+                    .cell_border("a:lnR")
+                    .unwrap()
+                    .child("a:noFill")
+                    .is_some()
+            );
+            assert!(
+                merged
+                    .cell_border("a:lnT")
+                    .unwrap()
+                    .child("a:noFill")
+                    .is_some()
+            );
+            assert_eq!(merged.cell_border("a:lnB").unwrap().attr("w"), Some("6350"));
+            assert_eq!(
+                merged.descendants_named("a:endParaRPr")[0].attr("sz"),
+                Some("900")
+            );
+        }
+
+        // Row 3: single cell owns boundary `0 | 1`; trailing `gridSpan="3"` ends at outer edge (`lnR = noFill`).
+        assert_eq!(
+            tbl.table_cell(3, 0)
+                .unwrap()
+                .cell_border("a:lnR")
+                .unwrap()
+                .attr("w"),
+            Some("9525")
+        );
+        let r3c1 = tbl.table_cell(3, 1).unwrap();
+        assert_eq!(r3c1.attr("gridSpan"), Some("3"));
+        assert!(
+            r3c1.cell_border("a:lnR")
+                .unwrap()
+                .child("a:noFill")
+                .is_some()
+        );
+        for c in [2, 3] {
+            let merged = tbl.table_cell(3, c).unwrap();
+            assert_eq!(merged.attr("hMerge"), Some("1"));
+            assert_eq!(
+                merged.cell_border("a:lnB").unwrap().attr("w"),
+                Some("12700")
+            );
+        }
+    }
+
+    #[test]
+    fn inc2_scenario_4_compact_rows_empty_cells_indent_valign_and_newlines() {
+        let fonts = default_latin_fonts();
+        let images = ImageAssets::new();
+        let spec = json!({
+            "defaultPageSize": { "width": 960.0, "height": 540.0 },
+            "themes": {
+                "light": {
+                    "colors": { "ink": "#111827" },
+                    "fonts": { "sans": ["Instrument Sans"] },
+                    "textStyles": {
+                        "compact8": {
+                            "fontRole": "sans",
+                            "size": 8.0,
+                            "weight": 400,
+                            "leading": 16.0,
+                            "color": "ink"
+                        }
+                    },
+                    "tableStyles": {
+                        "compact": {
+                            "textStyle": "compact8",
+                            "cellPadding": { "top": 2.0, "right": 4.0, "bottom": 2.0, "left": 6.0 }
+                        }
+                    }
+                }
+            },
+            "defaultTheme": "light",
+            "pages": [{
+                "type": "page",
+                "root": {
+                    "type": "table",
+                    "tableStyle": "compact",
+                    "columns": [
+                        { "width": { "type": "pt", "value": 140.0 } },
+                        { "width": { "type": "pt", "value": 80.0 } },
+                        { "width": { "type": "pt", "value": 80.0 } }
+                    ],
+                    "rows": [
+                        {
+                            "kind": "data",
+                            "cells": [
+                                { "valign": "start", "runs": [{ "type": "text", "text": "Top aligned" }] },
+                                { "valign": "center", "runs": [] },
+                                { "valign": "end", "runs": [{ "type": "text", "text": "Line 1\nLine 2\nLine 3" }] }
+                            ]
+                        },
+                        {
+                            "kind": "data",
+                            "cells": [
+                                { "colSpan": 2, "indent": 12.0, "valign": "start", "runs": [{ "type": "text", "text": "Sub-item" }] },
+                                { "valign": "center", "runs": [{ "type": "text", "text": "99" }] }
+                            ]
+                        }
+                    ]
+                }
+            }]
+        });
+
+        let doc = compile_ok(&spec, &fonts, &images);
+        assert!(!doc.has_errors());
+        let (_, parsed) = emit_and_parse(&doc, &PptxOptions::default());
+        let tbl = parsed.slide_tables(1).unwrap()[0];
+
+        // Every cell (including empty & hMerge="1") carries explicit margins and `<a:endParaRPr sz="800"/>`,
+        // and `marT` is strictly `padding.top = 2pt` (25_400 EMU) — NEVER inflated by `top_half_leading`.
+        for r in 0..2 {
+            for c in 0..3 {
+                let cell = tbl.table_cell(r, c).unwrap();
+                let tc_pr = cell.cell_tc_pr().unwrap();
+                assert_eq!(tc_pr.attr("marR"), Some("50800"));
+                assert_eq!(tc_pr.attr("marT"), Some("25400"));
+                assert_eq!(tc_pr.attr("marB"), Some("25400"));
+                let end_rprs = cell.descendants_named("a:endParaRPr");
+                assert!(!end_rprs.is_empty());
+                for rpr in end_rprs {
+                    assert_eq!(rpr.attr("sz"), Some("800"));
+                }
+            }
+        }
+
+        // `valign` mapping: start -> t, center -> ctr, end -> b.
+        assert_eq!(
+            tbl.table_cell(0, 0)
+                .unwrap()
+                .cell_tc_pr()
+                .unwrap()
+                .attr("anchor"),
+            Some("t")
+        );
+        assert_eq!(
+            tbl.table_cell(0, 1)
+                .unwrap()
+                .cell_tc_pr()
+                .unwrap()
+                .attr("anchor"),
+            Some("ctr")
+        );
+        assert_eq!(
+            tbl.table_cell(0, 2)
+                .unwrap()
+                .cell_tc_pr()
+                .unwrap()
+                .attr("anchor"),
+            Some("b")
+        );
+
+        // Empty cell (0, 1) has 1 `<a:p>`, zero `<a:r>`, and explicit `<a:endParaRPr sz="800"/>`.
+        let empty_cell = tbl.table_cell(0, 1).unwrap();
+        let empty_paras = empty_cell.child("a:txBody").unwrap().children_named("a:p");
+        assert_eq!(empty_paras.len(), 1);
+        assert!(empty_paras[0].children_named("a:r").is_empty());
+        assert_eq!(
+            empty_paras[0].child("a:endParaRPr").unwrap().attr("sz"),
+            Some("800")
+        );
+
+        // Embedded `\n` splits into 3 `<a:p>` elements, each with explicit `<a:endParaRPr sz="800"/>`.
+        let multiline_cell = tbl.table_cell(0, 2).unwrap();
+        let multi_paras = multiline_cell
+            .child("a:txBody")
+            .unwrap()
+            .children_named("a:p");
+        assert_eq!(multi_paras.len(), 3);
+        let texts: Vec<String> = multi_paras.iter().map(|p| p.text_content()).collect();
+        assert_eq!(texts, vec!["Line 1", "Line 2", "Line 3"]);
+        for p in &multi_paras {
+            assert_eq!(p.child("a:endParaRPr").unwrap().attr("sz"), Some("800"));
+        }
+
+        // `indent` adds to anchor `marL = (6 + 12) * 12_700 = 228_600`, while trailing `hMerge="1"` uses `padding.left = 76_200`.
+        assert_eq!(
+            tbl.table_cell(1, 0)
+                .unwrap()
+                .cell_tc_pr()
+                .unwrap()
+                .attr("marL"),
+            Some("228600")
+        );
+        assert_eq!(tbl.table_cell(1, 1).unwrap().attr("hMerge"), Some("1"));
+        assert_eq!(
+            tbl.table_cell(1, 1)
+                .unwrap()
+                .cell_tc_pr()
+                .unwrap()
+                .attr("marL"),
+            Some("76200")
+        );
+    }
+
+    #[test]
+    fn inc2_scenario_5_fills_gradients_opacity_links_multilingual_rtl_and_determinism() {
+        let mut fonts = default_latin_fonts();
+        fonts.register(build_synthetic_cjk_font()).unwrap();
+        fonts.register(build_synthetic_arabic_font()).unwrap();
+        let images = ImageAssets::new();
+
+        let themes = json!({
+            "light": {
+                "colors": {
+                    "ink": "#111827",
+                    "accent": "#2563eb",
+                    "hdr": "#1e3a8a",
+                    "stripe": "#f3f4f6",
+                    "col": "#fef9c3",
+                    "rowTint": "#fee2e2"
+                },
+                "fonts": {
+                    "sans": ["Instrument Sans"],
+                    "cjk": ["Instrument Sans", "Test CJK"],
+                    "rtl": ["Instrument Sans", "Test Arabic"]
+                },
+                "textStyles": {
+                    "body": {
+                        "fontRole": "sans",
+                        "size": 10.0,
+                        "weight": 400,
+                        "leading": 14.0,
+                        "color": "ink",
+                        "linkColor": "accent",
+                        "linkUnderline": true
+                    },
+                    "cjkBody": {
+                        "fontRole": "cjk",
+                        "size": 10.0,
+                        "weight": 400,
+                        "leading": 14.0,
+                        "color": "ink"
+                    },
+                    "rtlBody": {
+                        "fontRole": "rtl",
+                        "size": 10.0,
+                        "weight": 400,
+                        "leading": 14.0,
+                        "color": "ink"
+                    }
+                },
+                "tableStyles": {
+                    "rich": {
+                        "textStyle": "body",
+                        "cellPadding": { "top": 4.0, "right": 6.0, "bottom": 4.0, "left": 6.0 },
+                        "headerFill": { "type": "solid", "color": "hdr" },
+                        "stripeFill": { "type": "solid", "color": "stripe" },
+                        "topRule": { "type": "solid", "weight": 1.0, "color": "ink" }
+                    }
+                }
+            }
+        });
+        let table_node = json!({
+            "type": "table",
+            "tableStyle": "rich",
+            "columns": [
+                { "width": { "type": "pt", "value": 150.0 } },
+                { "width": { "type": "pt", "value": 140.0 }, "fill": { "type": "solid", "color": "col" } },
+                { "width": { "type": "pt", "value": 140.0 } }
+            ],
+            "headers": [{
+                "cells": [
+                    { "runs": [{ "type": "text", "text": "Header" }] },
+                    {
+                        "fill": {
+                            "type": "linearGradient",
+                            "start": { "x": 0.0, "y": 0.0 },
+                            "end": { "x": 1.0, "y": 1.0 },
+                            "stops": [
+                                { "offset": 0.0, "color": "#111111" },
+                                { "offset": 1.0, "color": "#eeeeee" }
+                            ]
+                        },
+                        "runs": [{ "type": "text", "text": "Gradient" }]
+                    },
+                    {
+                        "fill": { "type": "none" },
+                        "runs": [{ "type": "text", "text": "Cleared" }]
+                    }
+                ]
+            }],
+            "rows": [
+                {
+                    "kind": "data",
+                    "cells": [
+                        {
+                            "runs": [
+                                {
+                                    "type": "link",
+                                    "href": "https://example.com/shared",
+                                    "runs": [{ "type": "text", "text": "Dedup ext" }]
+                                },
+                                { "type": "text", "text": " " },
+                                {
+                                    "type": "link",
+                                    "href": "https://example.com/table-only",
+                                    "runs": [{ "type": "text", "text": "Unique ext" }]
+                                }
+                            ]
+                        },
+                        {
+                            "runs": [{
+                                "type": "link",
+                                "href": "#p2",
+                                "runs": [{ "type": "text", "text": "Dedup int" }]
+                            }]
+                        },
+                        {
+                            "textStyle": "cjkBody",
+                            "runs": [{ "type": "text", "text": "\u{4E2D}\u{6587}" }]
+                        }
+                    ]
+                },
+                {
+                    "kind": "data",
+                    "cells": [
+                        {
+                            "textStyle": "rtlBody",
+                            "align": "start",
+                            "indent": 10.0,
+                            "runs": [{ "type": "text", "text": "\u{0627}\u{0628}\u{062A}" }]
+                        },
+                        { "runs": [{ "type": "text", "text": "Col fill wins" }] },
+                        { "runs": [{ "type": "text", "text": "Striped" }] }
+                    ]
+                },
+                {
+                    "kind": "data",
+                    "fill": { "type": "solid", "color": "rowTint" },
+                    "cells": [
+                        { "runs": [{ "type": "text", "text": "Row fill" }] },
+                        { "fill": { "type": "none" }, "runs": [{ "type": "text", "text": "Clear col conflict" }] },
+                        { "runs": [{ "type": "text", "text": "Row fill 2" }] }
+                    ]
+                }
+            ]
+        });
+        let spec = json!({
+            "defaultPageSize": { "width": 960.0, "height": 540.0 },
+            "themes": themes,
+            "defaultTheme": "light",
+            "pages": [
+                {
+                    "type": "page",
+                    "id": "p1",
+                    "root": {
+                        "type": "stack",
+                        "gap": 10.0,
+                        "children": [
+                            {
+                                "node": {
+                                    "type": "text",
+                                    "textStyle": "body",
+                                    "runs": [
+                                        {
+                                            "type": "link",
+                                            "href": "https://example.com/shared",
+                                            "runs": [{ "type": "text", "text": "Slide ext" }]
+                                        },
+                                        { "type": "text", "text": " " },
+                                        {
+                                            "type": "link",
+                                            "href": "#p2",
+                                            "runs": [{ "type": "text", "text": "Slide int" }]
+                                        }
+                                    ]
+                                }
+                            },
+                            {
+                                "node": {
+                                    "type": "box",
+                                    "opacity": 0.5,
+                                    "child": table_node
+                                }
+                            }
+                        ]
+                    }
+                },
+                {
+                    "type": "page",
+                    "id": "p2",
+                    "root": {
+                        "type": "text",
+                        "textStyle": "body",
+                        "runs": [{ "type": "text", "text": "Target slide 2" }]
+                    }
+                }
+            ]
+        });
+
+        let mut font_map = IndexMap::new();
+        font_map.insert("Instrument Sans".to_owned(), "Calibri".to_owned());
+        font_map.insert("Test CJK".to_owned(), "Microsoft YaHei".to_owned());
+        font_map.insert("Test Arabic".to_owned(), "Segoe UI".to_owned());
+        let opts = PptxOptions { font_map };
+
+        let doc = compile_ok(&spec, &fonts, &images);
+        assert!(!doc.has_errors());
+        let (bytes_a, parsed) = emit_and_parse(&doc, &opts);
+        let (bytes_b, _) = emit_and_parse(&doc, &opts);
+        assert_eq!(bytes_a, bytes_b);
+
+        let tbl = parsed.slide_tables(1).unwrap()[0];
+
+        // Header col 0: solid fill `#1E3A8A` with `inherited_opacity = 0.5` -> `alpha = 50000`.
+        let r0c0_fill = tbl
+            .table_cell(0, 0)
+            .unwrap()
+            .cell_tc_pr()
+            .unwrap()
+            .child("a:solidFill")
+            .unwrap()
+            .child("a:srgbClr")
+            .unwrap();
+        assert_eq!(r0c0_fill.attr("val"), Some("1E3A8A"));
+        assert_eq!(
+            r0c0_fill.child("a:alpha").unwrap().attr("val"),
+            Some("50000")
+        );
+
+        // Header top border (`topRule`) also gets `inherited_opacity = 0.5`.
+        let r0c0_lnt = tbl
+            .table_cell(0, 0)
+            .unwrap()
+            .cell_border("a:lnT")
+            .unwrap()
+            .child("a:solidFill")
+            .unwrap()
+            .child("a:srgbClr")
+            .unwrap();
+        assert_eq!(r0c0_lnt.attr("val"), Some("111827"));
+        assert_eq!(
+            r0c0_lnt.child("a:alpha").unwrap().attr("val"),
+            Some("50000")
+        );
+
+        // Header col 1: diagonal cell `linearGradient` projects against 140pt x 22pt cell bounds
+        // (`atan2(22, 140)` -> 535_853 in 60_000ths of a degree, NOT 45° / 2_700_000) with `scaled="0"`
+        // and stop alphas `50000`.
+        let r0c1_grad = tbl
+            .table_cell(0, 1)
+            .unwrap()
+            .cell_tc_pr()
+            .unwrap()
+            .child("a:gradFill")
+            .unwrap();
+        let lin = r0c1_grad.child("a:lin").unwrap();
+        let expected_ang = ((22.0_f64).atan2(140.0_f64).to_degrees() * 60_000.0)
+            .round()
+            .to_string();
+        assert_eq!(lin.attr("ang"), Some(expected_ang.as_str()));
+        assert_eq!(lin.attr("scaled"), Some("0"));
+        let stops = r0c1_grad.child("a:gsLst").unwrap().children_named("a:gs");
+        assert_eq!(stops.len(), 2);
+        assert_eq!(stops[0].attr("pos"), Some("0"));
+        assert_eq!(
+            stops[0]
+                .child("a:srgbClr")
+                .unwrap()
+                .child("a:alpha")
+                .unwrap()
+                .attr("val"),
+            Some("50000")
+        );
+        assert_eq!(stops[1].attr("pos"), Some("100000"));
+        assert_eq!(
+            stops[1]
+                .child("a:srgbClr")
+                .unwrap()
+                .child("a:alpha")
+                .unwrap()
+                .attr("val"),
+            Some("50000")
+        );
+
+        // Header col 2 & Row 3 col 1: `clear` (`fill: none`) emits `<a:noFill/>`.
+        assert!(
+            tbl.table_cell(0, 2)
+                .unwrap()
+                .cell_tc_pr()
+                .unwrap()
+                .child("a:noFill")
+                .is_some()
+        );
+        assert!(
+            tbl.table_cell(3, 1)
+                .unwrap()
+                .cell_tc_pr()
+                .unwrap()
+                .child("a:noFill")
+                .is_some()
+        );
+
+        // Column fill (`#FEF9C3`), stripe fill (`#F3F4F6`), and row fill (`#FEE2E2`) all carry `alpha="50000"`.
+        for ((r, c), expected_hex) in [((1, 1), "FEF9C3"), ((2, 2), "F3F4F6"), ((3, 0), "FEE2E2")] {
+            let srgb = tbl
+                .table_cell(r, c)
+                .unwrap()
+                .cell_tc_pr()
+                .unwrap()
+                .child("a:solidFill")
+                .unwrap()
+                .child("a:srgbClr")
+                .unwrap();
+            assert_eq!(srgb.attr("val"), Some(expected_hex));
+            assert_eq!(srgb.child("a:alpha").unwrap().attr("val"), Some("50000"));
+        }
+
+        // Cell text runs inherit opacity (`alpha="50000"`).
+        let text_srgb = tbl.table_cell(0, 0).unwrap().descendants_named("a:rPr")[0]
+            .child("a:solidFill")
+            .unwrap()
+            .child("a:srgbClr")
+            .unwrap();
+        assert_eq!(
+            text_srgb.child("a:alpha").unwrap().attr("val"),
+            Some("50000")
+        );
+
+        // Per-slide link deduplication across slide text and table cells:
+        // rId1=layout, rId2=shared ext, rId3=slide2.xml, rId4=table-only ext.
+        let rels = parsed.slide_rels(1).unwrap().children_named("Relationship");
+        assert_eq!(rels.len(), 4);
+        assert_eq!(rels[1].attr("Id"), Some("rId2"));
+        assert_eq!(rels[1].attr("Target"), Some("https://example.com/shared"));
+        assert_eq!(rels[2].attr("Id"), Some("rId3"));
+        assert_eq!(rels[2].attr("Target"), Some("slide2.xml"));
+        assert_eq!(rels[3].attr("Id"), Some("rId4"));
+        assert_eq!(
+            rels[3].attr("Target"),
+            Some("https://example.com/table-only")
+        );
+
+        let table_clicks = tbl.descendants_named("a:hlinkClick");
+        assert_eq!(table_clicks.len(), 3);
+        assert_eq!(table_clicks[0].attr("r:id"), Some("rId2"));
+        assert_eq!(table_clicks[0].attr("action"), None);
+        assert_eq!(table_clicks[1].attr("r:id"), Some("rId4"));
+        assert_eq!(table_clicks[1].attr("action"), None);
+        assert_eq!(table_clicks[2].attr("r:id"), Some("rId3"));
+        assert_eq!(
+            table_clicks[2].attr("action"),
+            Some("ppaction://hlinksldjump")
+        );
+        for click in &table_clicks {
+            let hlink_clr = click
+                .child("a:extLst")
+                .unwrap()
+                .child("a:ext")
+                .unwrap()
+                .child("ahyp:hlinkClr")
+                .unwrap();
+            assert_eq!(hlink_clr.attr("val"), Some("tx"));
+        }
+
+        // CJK cell routes `<a:ea typeface="Microsoft YaHei"/>` via `font_map`.
+        let cjk_rpr = tbl.table_cell(1, 2).unwrap().descendants_named("a:rPr")[0];
+        assert_eq!(
+            cjk_rpr.child("a:ea").unwrap().attr("typeface"),
+            Some("Microsoft YaHei")
+        );
+        assert_eq!(
+            cjk_rpr.child("a:latin").unwrap().attr("typeface"),
+            Some("Calibri")
+        );
+
+        // Arabic RTL cell emits `<a:pPr algn="r" rtl="1">`, `<a:cs typeface="Segoe UI"/>`,
+        // and unconditional physical-left `marL = (6 + 10) * 12_700 = 203_200`.
+        let rtl_cell = tbl.table_cell(2, 0).unwrap();
+        let rtl_ppr = rtl_cell.descendants_named("a:pPr")[0];
+        assert_eq!(rtl_ppr.attr("rtl"), Some("1"));
+        assert_eq!(rtl_ppr.attr("algn"), Some("r"));
+        let rtl_rpr = rtl_cell.descendants_named("a:rPr")[0];
+        assert_eq!(
+            rtl_rpr.child("a:cs").unwrap().attr("typeface"),
+            Some("Segoe UI")
+        );
+        assert_eq!(rtl_cell.cell_tc_pr().unwrap().attr("marL"), Some("203200"));
     }
 }

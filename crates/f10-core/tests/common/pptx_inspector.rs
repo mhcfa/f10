@@ -14,6 +14,9 @@ const FIXED_DOS_DATE: u16 = 0x0021;
 const FIXED_UNIX_EXTERNAL_ATTR: u32 = 0o100_644_u32 << 16;
 const ZIP_FLAG_DATA_DESCRIPTOR: u16 = 0x0008;
 const ZIP_FLAG_UTF8: u16 = 0x0800;
+const MAX_COORD_EMU: i64 = 27_273_042_329_600;
+const MAX_COORD32_EMU: i64 = i32::MAX as i64;
+const MAX_LINE_WIDTH_EMU: i64 = 20_116_800;
 
 /// Parsed ZIP entry metadata and decompressed raw bytes.
 #[derive(Debug, Clone)]
@@ -98,6 +101,77 @@ impl XmlElement {
         out
     }
 
+    pub fn graphic_frame_xfrm(&self) -> Result<(i64, i64, i64, i64), String> {
+        let xfrm = self
+            .child("p:xfrm")
+            .ok_or_else(|| format!("<{}> missing p:xfrm", self.name))?;
+        let off = xfrm
+            .child("a:off")
+            .ok_or_else(|| "p:xfrm missing a:off".to_owned())?;
+        let ext = xfrm
+            .child("a:ext")
+            .ok_or_else(|| "p:xfrm missing a:ext".to_owned())?;
+        Ok((
+            parse_i64_attr(off, "x", "p:xfrm/a:off")?,
+            parse_i64_attr(off, "y", "p:xfrm/a:off")?,
+            parse_i64_attr(ext, "cx", "p:xfrm/a:ext")?,
+            parse_i64_attr(ext, "cy", "p:xfrm/a:ext")?,
+        ))
+    }
+
+    pub fn graphic_frame_table(&self) -> Result<&XmlElement, String> {
+        self.child("a:graphic")
+            .and_then(|g| g.child("a:graphicData"))
+            .and_then(|gd| gd.child("a:tbl"))
+            .ok_or_else(|| format!("<{}> missing a:graphic/a:graphicData/a:tbl", self.name))
+    }
+
+    pub fn table_grid_col_widths(&self) -> Result<Vec<i64>, String> {
+        let grid = self
+            .child("a:tblGrid")
+            .ok_or_else(|| "a:tbl missing a:tblGrid".to_owned())?;
+        grid.children_named("a:gridCol")
+            .into_iter()
+            .map(|col| parse_i64_attr(col, "w", "a:gridCol"))
+            .collect()
+    }
+
+    pub fn table_rows(&self) -> Vec<&XmlElement> {
+        self.children_named("a:tr")
+    }
+
+    pub fn table_row_heights(&self) -> Result<Vec<i64>, String> {
+        self.table_rows()
+            .into_iter()
+            .map(|tr| parse_i64_attr(tr, "h", "a:tr"))
+            .collect()
+    }
+
+    pub fn table_cell(&self, row: usize, col: usize) -> Result<&XmlElement, String> {
+        let rows = self.table_rows();
+        let tr = rows
+            .get(row)
+            .ok_or_else(|| format!("table row {row} out of bounds for {} rows", rows.len()))?;
+        let cells = tr.children_named("a:tc");
+        cells.get(col).copied().ok_or_else(|| {
+            format!(
+                "table cell ({row}, {col}) out of bounds for {} cells",
+                cells.len()
+            )
+        })
+    }
+
+    pub fn cell_tc_pr(&self) -> Result<&XmlElement, String> {
+        self.child("a:tcPr")
+            .ok_or_else(|| "a:tc missing a:tcPr".to_owned())
+    }
+
+    pub fn cell_border(&self, tag: &str) -> Result<&XmlElement, String> {
+        self.cell_tc_pr()?
+            .child(tag)
+            .ok_or_else(|| format!("a:tcPr missing {tag}"))
+    }
+
     fn collect_text(&self, out: &mut String) {
         for node in &self.children {
             match node {
@@ -177,6 +251,21 @@ impl ParsedPptx {
             .into_iter()
             .filter(|el| el.name != "p:nvGrpSpPr" && el.name != "p:grpSpPr")
             .collect())
+    }
+
+    pub fn slide_graphic_frames(&self, one_based: usize) -> Result<Vec<&XmlElement>, String> {
+        Ok(self
+            .slide_shapes(one_based)?
+            .into_iter()
+            .filter(|el| el.name == "p:graphicFrame")
+            .collect())
+    }
+
+    pub fn slide_tables(&self, one_based: usize) -> Result<Vec<&XmlElement>, String> {
+        self.slide_graphic_frames(one_based)?
+            .into_iter()
+            .map(XmlElement::graphic_frame_table)
+            .collect()
     }
 
     fn validate_structure(&self) -> Result<(), String> {
@@ -625,11 +714,33 @@ fn validate_slide_tree(sld: &XmlElement, part: &str) -> Result<(), String> {
             return Err(format!("{part} a:alpha val={val} outside 0..=100000"));
         }
     }
-    for ln in sld.descendants_named("a:ln") {
-        if ln.attr("w").is_some() {
-            let w = parse_i64_attr(ln, "w", part)?;
-            if !(0..=20_116_800).contains(&w) {
-                return Err(format!("{part} a:ln w={w} outside 0..=20116800"));
+    for ln_tag in ["a:ln", "a:lnL", "a:lnR", "a:lnT", "a:lnB"] {
+        for ln in sld.descendants_named(ln_tag) {
+            check_xsd_order(
+                ln,
+                &[
+                    "a:noFill",
+                    "a:solidFill",
+                    "a:gradFill",
+                    "a:pattFill",
+                    "a:prstDash",
+                    "a:custDash",
+                    "a:round",
+                    "a:bevel",
+                    "a:miter",
+                    "a:headEnd",
+                    "a:tailEnd",
+                    "a:extLst",
+                ],
+                part,
+            )?;
+            if ln.attr("w").is_some() {
+                let w = parse_i64_attr(ln, "w", part)?;
+                if !(0..=MAX_LINE_WIDTH_EMU).contains(&w) {
+                    return Err(format!(
+                        "{part} {ln_tag} w={w} outside 0..={MAX_LINE_WIDTH_EMU}"
+                    ));
+                }
             }
         }
     }
@@ -655,6 +766,264 @@ fn validate_slide_tree(sld: &XmlElement, part: &str) -> Result<(), String> {
             }
         }
     }
+    validate_slide_graphic_frames_and_tables(sld, part)?;
+    Ok(())
+}
+
+fn validate_slide_graphic_frames_and_tables(sld: &XmlElement, part: &str) -> Result<(), String> {
+    for gf in sld.descendants_named("p:graphicFrame") {
+        check_xsd_order(
+            gf,
+            &["p:nvGraphicFramePr", "p:xfrm", "a:graphic", "p:extLst"],
+            part,
+        )?;
+        let nv = gf
+            .child("p:nvGraphicFramePr")
+            .ok_or_else(|| format!("{part} p:graphicFrame missing p:nvGraphicFramePr"))?;
+        check_xsd_order(nv, &["p:cNvPr", "p:cNvGraphicFramePr", "p:nvPr"], part)?;
+        for req in ["p:cNvPr", "p:cNvGraphicFramePr", "p:nvPr"] {
+            if nv.children_named(req).len() != 1 {
+                return Err(format!(
+                    "{part} p:nvGraphicFramePr must contain exactly one `{req}`"
+                ));
+            }
+        }
+
+        let cnv_gf_pr = nv
+            .child("p:cNvGraphicFramePr")
+            .ok_or_else(|| format!("{part} p:nvGraphicFramePr missing p:cNvGraphicFramePr"))?;
+        check_xsd_order(cnv_gf_pr, &["a:graphicFrameLocks", "a:extLst"], part)?;
+
+        let xfrm = gf
+            .child("p:xfrm")
+            .ok_or_else(|| format!("{part} p:graphicFrame missing p:xfrm"))?;
+        check_xsd_order(xfrm, &["a:off", "a:ext"], part)?;
+        let off = xfrm
+            .child("a:off")
+            .ok_or_else(|| format!("{part} p:xfrm missing a:off"))?;
+        let ext = xfrm
+            .child("a:ext")
+            .ok_or_else(|| format!("{part} p:xfrm missing a:ext"))?;
+        for attr in ["x", "y"] {
+            let val = parse_i64_attr(off, attr, part)?;
+            if !(-MAX_COORD_EMU..=MAX_COORD_EMU).contains(&val) {
+                return Err(format!("{part} p:xfrm/a:off {attr}={val} out of bounds"));
+            }
+        }
+        for attr in ["cx", "cy"] {
+            let val = parse_i64_attr(ext, attr, part)?;
+            if !(0..=MAX_COORD_EMU).contains(&val) {
+                return Err(format!("{part} p:xfrm/a:ext {attr}={val} out of bounds"));
+            }
+        }
+
+        let graphic = gf
+            .child("a:graphic")
+            .ok_or_else(|| format!("{part} p:graphicFrame missing a:graphic"))?;
+        check_xsd_order(graphic, &["a:graphicData"], part)?;
+        let graphic_data = graphic
+            .child("a:graphicData")
+            .ok_or_else(|| format!("{part} a:graphic missing a:graphicData"))?;
+        let Some(uri) = graphic_data.attr("uri") else {
+            return Err(format!("{part} a:graphicData missing `uri` attribute"));
+        };
+        if uri == "http://schemas.openxmlformats.org/drawingml/2006/table"
+            && graphic_data.children_named("a:tbl").len() != 1
+        {
+            return Err(format!(
+                "{part} table a:graphicData must contain exactly one a:tbl"
+            ));
+        }
+    }
+
+    for tbl in sld.descendants_named("a:tbl") {
+        check_xsd_order(tbl, &["a:tblPr", "a:tblGrid", "a:tr"], part)?;
+        if tbl.children_named("a:tblPr").len() > 1 {
+            return Err(format!("{part} a:tbl has multiple a:tblPr elements"));
+        }
+        let grids = tbl.children_named("a:tblGrid");
+        if grids.len() != 1 {
+            return Err(format!(
+                "{part} a:tbl must contain exactly one a:tblGrid, got {}",
+                grids.len()
+            ));
+        }
+        let grid = grids[0];
+        check_xsd_order(grid, &["a:gridCol"], part)?;
+        let grid_cols = grid.children_named("a:gridCol");
+        if grid_cols.is_empty() {
+            return Err(format!(
+                "{part} a:tblGrid must contain at least one a:gridCol"
+            ));
+        }
+        for col in &grid_cols {
+            let w = parse_i64_attr(col, "w", part)?;
+            if !(0..=MAX_COORD_EMU).contains(&w) {
+                return Err(format!("{part} a:gridCol w={w} out of bounds"));
+            }
+        }
+        let col_count = grid_cols.len();
+
+        for (row_idx, tr) in tbl.children_named("a:tr").into_iter().enumerate() {
+            let h = parse_i64_attr(tr, "h", part)?;
+            if !(0..=MAX_COORD_EMU).contains(&h) {
+                return Err(format!("{part} a:tr[{row_idx}] h={h} out of bounds"));
+            }
+            check_xsd_order(tr, &["a:tc", "a:extLst"], part)?;
+            let cells = tr.children_named("a:tc");
+            if cells.len() != col_count {
+                return Err(format!(
+                    "{part} a:tr[{row_idx}] has {} a:tc cells, expected {col_count} matching a:tblGrid",
+                    cells.len()
+                ));
+            }
+            let mut remaining_merge: usize = 0;
+            for (col_idx, tc) in cells.iter().enumerate() {
+                let grid_span = match tc.attr("gridSpan") {
+                    Some(raw) => {
+                        let val = raw.parse::<usize>().map_err(|err| {
+                            format!(
+                                "{part} a:tr[{row_idx}]/a:tc[{col_idx}] invalid gridSpan=\"{raw}\": {err}"
+                            )
+                        })?;
+                        if val < 1 {
+                            return Err(format!(
+                                "{part} a:tr[{row_idx}]/a:tc[{col_idx}] gridSpan must be >= 1, got {val}"
+                            ));
+                        }
+                        Some(val)
+                    }
+                    None => None,
+                };
+                let is_h_merge = match tc.attr("hMerge") {
+                    Some("1" | "true") => true,
+                    Some("0" | "false") | None => false,
+                    Some(other) => {
+                        return Err(format!(
+                            "{part} a:tr[{row_idx}]/a:tc[{col_idx}] invalid hMerge=\"{other}\""
+                        ));
+                    }
+                };
+                if remaining_merge > 0 {
+                    if !is_h_merge {
+                        return Err(format!(
+                            "{part} a:tr[{row_idx}]/a:tc[{col_idx}] missing hMerge=\"1\" inside gridSpan"
+                        ));
+                    }
+                    if grid_span.is_some() {
+                        return Err(format!(
+                            "{part} a:tr[{row_idx}]/a:tc[{col_idx}] hMerge cell must not specify gridSpan"
+                        ));
+                    }
+                    remaining_merge -= 1;
+                } else {
+                    if is_h_merge {
+                        return Err(format!(
+                            "{part} a:tr[{row_idx}]/a:tc[{col_idx}] unexpected hMerge without preceding gridSpan"
+                        ));
+                    }
+                    let span = grid_span.unwrap_or(1);
+                    if col_idx + span > col_count {
+                        return Err(format!(
+                            "{part} a:tr[{row_idx}]/a:tc[{col_idx}] gridSpan={span} exceeds {col_count} columns"
+                        ));
+                    }
+                    remaining_merge = span - 1;
+                }
+            }
+            if remaining_merge != 0 {
+                return Err(format!(
+                    "{part} a:tr[{row_idx}] unterminated gridSpan ({remaining_merge} trailing hMerge cells missing)"
+                ));
+            }
+        }
+    }
+
+    for tc in sld.descendants_named("a:tc") {
+        check_xsd_order(tc, &["a:txBody", "a:tcPr", "a:extLst"], part)?;
+    }
+
+    for tx_body in sld.descendants_named("a:txBody") {
+        check_xsd_order(tx_body, &["a:bodyPr", "a:lstStyle", "a:p"], part)?;
+        if tx_body.children_named("a:bodyPr").len() != 1 {
+            return Err(format!("{part} a:txBody must contain exactly one a:bodyPr"));
+        }
+        if tx_body.children_named("a:lstStyle").len() > 1 {
+            return Err(format!("{part} a:txBody has multiple a:lstStyle elements"));
+        }
+        if tx_body.children_named("a:p").is_empty() {
+            return Err(format!(
+                "{part} a:txBody must contain at least one a:p element"
+            ));
+        }
+    }
+
+    for tc_pr in sld.descendants_named("a:tcPr") {
+        check_xsd_order(
+            tc_pr,
+            &[
+                "a:lnL",
+                "a:lnR",
+                "a:lnT",
+                "a:lnB",
+                "a:lnTlToBr",
+                "a:lnBlToTr",
+                "a:cell3D",
+                "a:noFill",
+                "a:solidFill",
+                "a:gradFill",
+                "a:blipFill",
+                "a:pattFill",
+                "a:grpFill",
+                "a:headers",
+                "a:extLst",
+            ],
+            part,
+        )?;
+        for border_tag in ["a:lnL", "a:lnR", "a:lnT", "a:lnB"] {
+            if tc_pr.children_named(border_tag).len() > 1 {
+                return Err(format!(
+                    "{part} a:tcPr contains duplicate `{border_tag}` elements"
+                ));
+            }
+        }
+        let fill_count = tc_pr
+            .child_elements()
+            .into_iter()
+            .filter(|el| {
+                matches!(
+                    el.name.as_str(),
+                    "a:noFill"
+                        | "a:solidFill"
+                        | "a:gradFill"
+                        | "a:blipFill"
+                        | "a:pattFill"
+                        | "a:grpFill"
+                )
+            })
+            .count();
+        if fill_count > 1 {
+            return Err(format!(
+                "{part} a:tcPr contains multiple fill elements ({fill_count})"
+            ));
+        }
+        for margin_attr in ["marL", "marR", "marT", "marB"] {
+            if tc_pr.attr(margin_attr).is_some() {
+                let val = parse_i64_attr(tc_pr, margin_attr, part)?;
+                if !(0..=MAX_COORD32_EMU).contains(&val) {
+                    return Err(format!(
+                        "{part} a:tcPr {margin_attr}={val} outside ST_Coordinate32 non-negative bounds 0..={MAX_COORD32_EMU}"
+                    ));
+                }
+            }
+        }
+        if let Some(anchor) = tc_pr.attr("anchor")
+            && !matches!(anchor, "t" | "ctr" | "b" | "just" | "dist")
+        {
+            return Err(format!("{part} a:tcPr invalid anchor=\"{anchor}\""));
+        }
+    }
+
     Ok(())
 }
 

@@ -1,5 +1,6 @@
 //! Layer 1 PPTX styling helpers: color/opacity, linear gradient projection, strokes, and script fonts.
 
+use crate::compiler::bind::table::BoundTableBorder;
 use crate::compiler::bind::{
     BoundDocument, BoundFill, BoundGradientStop, BoundStrokeSide, FontStackId,
 };
@@ -211,9 +212,80 @@ pub(super) fn write_ln(
     })
 }
 
+/// Writes explicit `<{tag}><a:noFill/></{tag}>` so PowerPoint never inherits default line styles.
+pub(super) fn write_no_fill_ln(w: &mut XmlWriter, tag: &'static str) -> Result<(), F10Error> {
+    w.elem(tag, &[], |w| w.empty("a:noFill", &[]))
+}
+
 /// Writes explicit `<a:ln><a:noFill/></a:ln>` so PowerPoint never inherits default line styles.
 pub(super) fn write_no_ln(w: &mut XmlWriter) -> Result<(), F10Error> {
-    w.elem("a:ln", &[], |w| w.empty("a:noFill", &[]))
+    write_no_fill_ln(w, "a:ln")
+}
+
+/// Writes a table cell border element (`a:lnL`, `a:lnR`, `a:lnT`, `a:lnB`) from `BoundTableBorder`.
+///
+/// Validates line width first (including `Double` total thickness `2 * weight + gap`) so negative,
+/// non-finite, or `> 1584pt` widths fail fast; emits `<{tag}><a:noFill/></{tag}>` if the quantized
+/// width is `0` EMU.
+pub(super) fn write_table_border_ln(
+    w: &mut XmlWriter,
+    tag: &'static str,
+    border: BoundTableBorder,
+    inherited_opacity: f64,
+) -> Result<(), F10Error> {
+    let (width_emu, color, dash, cmpd) = match border {
+        BoundTableBorder::Solid { weight, color } => (
+            Emu::from_line_width_pt(weight)?,
+            color,
+            prst_dash_val(StrokeStyle::Solid),
+            None,
+        ),
+        BoundTableBorder::Dashed { weight, color } => (
+            Emu::from_line_width_pt(weight)?,
+            color,
+            prst_dash_val(StrokeStyle::Dashed),
+            None,
+        ),
+        BoundTableBorder::Dotted { weight, color } => (
+            Emu::from_line_width_pt(weight)?,
+            color,
+            prst_dash_val(StrokeStyle::Dotted),
+            None,
+        ),
+        BoundTableBorder::Double { weight, gap, color } => {
+            if !weight.is_non_negative() || !gap.is_non_negative() {
+                return Err(F10Error::PptxEmitFailed {
+                    reason: format!(
+                        "double table border has negative component (weight={weight}, gap={gap})"
+                    ),
+                });
+            }
+            (
+                Emu::from_line_width_pt_f64(border.thickness_f64())?,
+                color,
+                prst_dash_val(StrokeStyle::Solid),
+                Some("dbl"),
+            )
+        }
+    };
+
+    if width_emu.get() == 0 {
+        return write_no_fill_ln(w, tag);
+    }
+
+    let width_str = width_emu.to_string();
+    let attrs: &[(&str, &str)] = match cmpd {
+        Some(cmpd_val) => &[
+            ("w", width_str.as_str()),
+            ("cap", "flat"),
+            ("cmpd", cmpd_val),
+        ],
+        None => &[("w", width_str.as_str()), ("cap", "flat")],
+    };
+    w.elem(tag, attrs, |w| {
+        write_solid_fill(w, color, inherited_opacity)?;
+        w.empty("a:prstDash", &[("val", dash)])
+    })
 }
 
 /// Resolves the primary (first) family name of `stack_id`, mapped through `font_map`.
@@ -404,13 +476,17 @@ const fn is_strong_latin_codepoint(ch: char, cp: u32) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use crate::compiler::bind::table::BoundTableBorder;
     use crate::compiler::bind::{BoundFill, BoundGradientStop};
     use crate::compiler::emit::pptx::style::{
         CharScript, classify_char_script, effective_alpha, project_linear_gradient, write_fill,
+        write_no_fill_ln, write_no_ln, write_table_border_ln,
     };
     use crate::compiler::emit::pptx::units::ThousandthsPct;
     use crate::compiler::emit::pptx::xml::XmlWriter;
     use crate::compiler::ingest::ValidatedGradientPoint;
+    use crate::error::ErrorCode;
+    use crate::geometry::Pt;
     use crate::spec::Rgba;
 
     const RED: Rgba = Rgba {
@@ -590,5 +666,161 @@ mod tests {
         };
         let zero_xml = render(&zero_len);
         assert!(zero_xml.contains("<a:solidFill><a:srgbClr val=\"0000FF\"/></a:solidFill>"));
+    }
+
+    #[test]
+    fn write_table_border_ln_emits_all_styles_opacity_zero_fallback_and_bounds_errors() {
+        let pt = |v: f32| Pt::new("border", v).unwrap();
+        let render = |tag: &'static str, border: BoundTableBorder, opacity: f64| {
+            let mut w = XmlWriter::new();
+            let res = w.elem("root", &[], |w| {
+                write_table_border_ln(w, tag, border, opacity)
+            });
+            res.map(|()| String::from_utf8(w.finish().unwrap()).unwrap())
+        };
+
+        // Solid, Dashed, Dotted.
+        let solid = render(
+            "a:lnT",
+            BoundTableBorder::Solid {
+                weight: pt(1.0),
+                color: RED,
+            },
+            1.0,
+        )
+        .unwrap();
+        assert!(solid.contains(
+            r#"<a:lnT w="12700" cap="flat"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill><a:prstDash val="solid"/></a:lnT>"#
+        ));
+
+        let dashed = render(
+            "a:lnB",
+            BoundTableBorder::Dashed {
+                weight: pt(0.5),
+                color: GREEN,
+            },
+            1.0,
+        )
+        .unwrap();
+        assert!(dashed.contains(
+            r#"<a:lnB w="6350" cap="flat"><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill><a:prstDash val="dash"/></a:lnB>"#
+        ));
+
+        let dotted = render(
+            "a:lnR",
+            BoundTableBorder::Dotted {
+                weight: pt(0.75),
+                color: BLUE,
+            },
+            0.5,
+        )
+        .unwrap();
+        assert!(dotted.contains(
+            r#"<a:lnR w="9525" cap="flat"><a:solidFill><a:srgbClr val="0000FF"><a:alpha val="50000"/></a:srgbClr></a:solidFill><a:prstDash val="sysDot"/></a:lnR>"#
+        ));
+
+        // Double: w = round((2 * weight + gap) * 12_700), cmpd="dbl", prstDash="solid", with opacity.
+        let half_blue = Rgba {
+            r: 0,
+            g: 0,
+            b: 255,
+            a: 128,
+        };
+        let dbl = render(
+            "a:lnB",
+            BoundTableBorder::Double {
+                weight: pt(0.5),
+                gap: pt(0.75),
+                color: half_blue,
+            },
+            0.5,
+        )
+        .unwrap();
+        // (2 * 0.5 + 0.75) * 12_700 = 1.75 * 12_700 = 22_225 EMU.
+        // alpha = (128 / 255) * 0.5 = 25098.
+        assert!(dbl.contains(
+            r#"<a:lnB w="22225" cap="flat" cmpd="dbl"><a:solidFill><a:srgbClr val="0000FF"><a:alpha val="25098"/></a:srgbClr></a:solidFill><a:prstDash val="solid"/></a:lnB>"#
+        ));
+
+        // Zero-EMU quantized width (both exact 0 and sub-0.5-EMU positive) falls back to `<a:noFill/>`.
+        for zero_border in [
+            BoundTableBorder::Solid {
+                weight: Pt::ZERO,
+                color: RED,
+            },
+            BoundTableBorder::Solid {
+                weight: pt(0.000_01),
+                color: RED,
+            },
+            BoundTableBorder::Double {
+                weight: Pt::ZERO,
+                gap: Pt::ZERO,
+                color: RED,
+            },
+            BoundTableBorder::Double {
+                weight: pt(0.000_01),
+                gap: pt(0.000_01),
+                color: RED,
+            },
+        ] {
+            let xml = render("a:lnL", zero_border, 1.0).unwrap();
+            assert!(
+                xml.contains("<a:lnL><a:noFill/></a:lnL>"),
+                "expected noFill fallback, got {xml}"
+            );
+        }
+
+        // Negative or > 1584pt widths fail fast BEFORE zero fallback.
+        for bad_border in [
+            BoundTableBorder::Solid {
+                weight: pt(-0.5),
+                color: RED,
+            },
+            BoundTableBorder::Solid {
+                weight: pt(-1e-7),
+                color: RED,
+            },
+            BoundTableBorder::Solid {
+                weight: pt(1585.0),
+                color: RED,
+            },
+            BoundTableBorder::Double {
+                weight: pt(800.0),
+                gap: pt(0.0),
+                color: RED,
+            },
+            BoundTableBorder::Double {
+                weight: pt(792.0),
+                gap: pt(1.0),
+                color: RED,
+            },
+            BoundTableBorder::Double {
+                weight: pt(-1.0),
+                gap: pt(5.0),
+                color: RED,
+            },
+            BoundTableBorder::Double {
+                weight: pt(1.0),
+                gap: pt(-0.5),
+                color: RED,
+            },
+        ] {
+            let err = render("a:lnB", bad_border, 1.0).unwrap_err();
+            assert_eq!(
+                err.code(),
+                ErrorCode::PptxEmitFailed,
+                "expected error for {bad_border:?}"
+            );
+        }
+
+        // `write_no_fill_ln` and delegated `write_no_ln`.
+        let mut w = XmlWriter::new();
+        w.elem("root", &[], |w| {
+            write_no_fill_ln(w, "a:lnL")?;
+            write_no_ln(w)
+        })
+        .unwrap();
+        let no_fill_xml = String::from_utf8(w.finish().unwrap()).unwrap();
+        assert!(no_fill_xml.contains("<a:lnL><a:noFill/></a:lnL><a:ln><a:noFill/></a:ln>"));
     }
 }

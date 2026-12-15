@@ -1,4 +1,4 @@
-//! Layer 4 PPTX slide emitter: flat container traversal, boxes, `box -> text` merge, rules, text, and lists.
+//! Layer 4 PPTX slide emitter: flat container traversal, boxes, `box -> text` merge, rules, text, lists, and tables.
 
 use std::f64::consts::FRAC_1_SQRT_2;
 
@@ -14,6 +14,7 @@ use crate::compiler::emit::pptx::style::{
     StrokeAlign, resolve_stack_primary_family, write_fill, write_ln, write_no_ln, write_solid_fill,
     write_srgb_clr,
 };
+use crate::compiler::emit::pptx::table::emit_table;
 use crate::compiler::emit::pptx::text::{
     NewlineMode, PrefixRun, RichTextContext, RichTextSpec, write_paragraphs_with_ppr,
     write_text_paragraphs,
@@ -261,11 +262,38 @@ impl<'a> SlideEmitter<'a, '_> {
             BoundNode::Rule(bound_rule) => {
                 self.emit_rule(w, bound_rule, laid_out_node.rect, inherited_opacity)
             }
-            BoundNode::Table(_) => Err(F10Error::PptxEmitFailed {
-                reason: format!(
-                    "unsupported node kind `table` at node {node_id} (native tables are not yet implemented)"
-                ),
-            }),
+            BoundNode::Table(bound_table) => match &laid_out_node.kind {
+                LaidOutNodeKind::Table(laid_out_table) => {
+                    let mut text_ctx = RichTextContext {
+                        doc: self.doc,
+                        fonts: self.fonts,
+                        font_map: self.font_map,
+                        slide_ctx: self.slide_ctx,
+                        inherited_opacity,
+                    };
+                    emit_table(
+                        w,
+                        node_id,
+                        bound_table,
+                        laid_out_table,
+                        laid_out_node.rect,
+                        laid_out_node.content_size,
+                        &mut text_ctx,
+                    )
+                }
+                LaidOutNodeKind::Box { .. }
+                | LaidOutNodeKind::Stack
+                | LaidOutNodeKind::Row
+                | LaidOutNodeKind::Grid(_)
+                | LaidOutNodeKind::Layer
+                | LaidOutNodeKind::Text(_)
+                | LaidOutNodeKind::List(_)
+                | LaidOutNodeKind::Image { .. }
+                | LaidOutNodeKind::Chart(_)
+                | LaidOutNodeKind::Rule => Err(F10Error::PptxEmitFailed {
+                    reason: format!("layout kind mismatch for table node {node_id}"),
+                }),
+            },
             BoundNode::Image(_) => Err(F10Error::PptxEmitFailed {
                 reason: format!(
                     "unsupported node kind `image` at node {node_id} (images are not yet implemented)"

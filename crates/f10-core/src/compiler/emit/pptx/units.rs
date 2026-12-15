@@ -15,6 +15,9 @@ pub(super) const MAX_SLIDE_SIZE_EMU: i64 = 51_206_400;
 /// OOXML `ST_Coordinate` bounds (`±27_273_042_329_600` EMU).
 const MAX_COORD_EMU: i64 = 27_273_042_329_600;
 
+/// OOXML `ST_Coordinate32` non-negative maximum (`i32::MAX` == `2_147_483_647` EMU).
+const MAX_COORD32_EMU: i64 = i32::MAX as i64;
+
 /// OOXML `ST_LineWidth` maximum (`1584pt` == `20_116_800` EMU).
 const MAX_LINE_WIDTH_EMU: i64 = 20_116_800;
 
@@ -45,7 +48,6 @@ const MAX_ROUND_RECT_ADJ: i32 = 50_000;
 pub(super) struct Emu(i64);
 
 impl Emu {
-    #[cfg(test)]
     pub(super) const fn get(self) -> i64 {
         self.0
     }
@@ -95,11 +97,30 @@ impl Emu {
     }
 
     pub(super) fn from_line_width_pt(value: Pt) -> Result<Self, F10Error> {
-        let rounded = checked_emu_f64("line width", f64::from(value.get()))?;
-        if !(0..=MAX_LINE_WIDTH_EMU).contains(&rounded) {
+        Self::from_line_width_pt_f64(f64::from(value.get()))
+    }
+
+    pub(super) fn from_line_width_pt_f64(value_pt: f64) -> Result<Self, F10Error> {
+        let rounded = checked_emu_f64("line width", value_pt)?;
+        if value_pt < 0.0 || !(0..=MAX_LINE_WIDTH_EMU).contains(&rounded) {
             return Err(F10Error::PptxEmitFailed {
                 reason: format!(
-                    "line width ({value} -> {rounded} EMU) outside OOXML line width bounds (0..={MAX_LINE_WIDTH_EMU} EMU)"
+                    "line width ({value_pt}pt -> {rounded} EMU) outside OOXML line width bounds (0..={MAX_LINE_WIDTH_EMU} EMU)"
+                ),
+            });
+        }
+        Ok(Self(rounded))
+    }
+
+    pub(super) fn from_coord32_non_negative_pt_f64(
+        field: &str,
+        value_pt: f64,
+    ) -> Result<Self, F10Error> {
+        let rounded = checked_emu_f64(field, value_pt)?;
+        if value_pt < 0.0 || !(0..=MAX_COORD32_EMU).contains(&rounded) {
+            return Err(F10Error::PptxEmitFailed {
+                reason: format!(
+                    "{field} ({value_pt}pt -> {rounded} EMU) outside OOXML ST_Coordinate32 non-negative bounds (0..={MAX_COORD32_EMU} EMU)"
                 ),
             });
         }
@@ -342,6 +363,63 @@ mod tests {
             Emu::from_line_width_pt(pt(1585.0)).unwrap_err().code(),
             ErrorCode::PptxEmitFailed
         );
+        assert_eq!(Emu::from_line_width_pt_f64(0.0).unwrap().get(), 0);
+        assert_eq!(Emu::from_line_width_pt_f64(-0.0).unwrap().get(), 0);
+        assert_eq!(Emu::from_line_width_pt_f64(2.5).unwrap().get(), 31_750);
+        assert_eq!(
+            Emu::from_line_width_pt_f64(1584.0).unwrap().get(),
+            20_116_800
+        );
+        for bad_w in [-1.0, -1e-9, 1584.0001, f64::NAN, f64::INFINITY] {
+            assert_eq!(
+                Emu::from_line_width_pt_f64(bad_w).unwrap_err().code(),
+                ErrorCode::PptxEmitFailed,
+                "expected line width error for {bad_w}"
+            );
+        }
+        assert_eq!(
+            Emu::from_coord32_non_negative_pt_f64("marL", 0.0)
+                .unwrap()
+                .get(),
+            0
+        );
+        assert_eq!(
+            Emu::from_coord32_non_negative_pt_f64("marL", -0.0)
+                .unwrap()
+                .get(),
+            0
+        );
+        assert_eq!(
+            Emu::from_coord32_non_negative_pt_f64("marL", 6.0)
+                .unwrap()
+                .get(),
+            76_200
+        );
+        // Exact i32::MAX boundary (`2_147_483_647 / 12_700 = 169_093.2005511811... pt`).
+        let max_coord32_pt = f64::from(i32::MAX) / 12_700.0;
+        assert_eq!(
+            Emu::from_coord32_non_negative_pt_f64("marL", max_coord32_pt)
+                .unwrap()
+                .get(),
+            i64::from(i32::MAX)
+        );
+        let over_coord32_pt = (f64::from(i32::MAX) + 1.0) / 12_700.0;
+        for bad_m in [
+            -1.0,
+            -1e-9,
+            over_coord32_pt,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ] {
+            assert_eq!(
+                Emu::from_coord32_non_negative_pt_f64("marL", bad_m)
+                    .unwrap_err()
+                    .code(),
+                ErrorCode::PptxEmitFailed,
+                "expected ST_Coordinate32 margin error for {bad_m}"
+            );
+        }
         assert_eq!(
             Emu::from_text_margin_pt_f64(4032.0).unwrap().get(),
             51_206_400
