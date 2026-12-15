@@ -120,6 +120,7 @@ export {
   formatNumber,
   formatSignedDelta,
   hasBundledFonts,
+  hasPptxSupport,
   hasSvgSupport,
   init,
   initSync,

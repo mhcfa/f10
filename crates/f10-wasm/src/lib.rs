@@ -9,7 +9,7 @@ use wasm_bindgen::prelude::{JsValue, wasm_bindgen};
 
 use crate::bridge::{
     format_number_value, format_signed_delta_value, parse_debug_pdf_options,
-    parse_markdown_options, parse_markdown_view, serialize_json,
+    parse_markdown_options, parse_markdown_view, parse_pptx_options, serialize_json,
 };
 use crate::error::WasmErrorPayload;
 
@@ -124,6 +124,12 @@ pub fn has_bundled_fonts() -> bool {
 #[wasm_bindgen(js_name = hasSvgSupport)]
 pub fn has_svg_support() -> bool {
     cfg!(feature = "svg")
+}
+
+/// Returns `true` when this WASM build supports PPTX emission (`pptx` feature).
+#[wasm_bindgen(js_name = hasPptxSupport)]
+pub fn has_pptx_support() -> bool {
+    cfg!(feature = "pptx")
 }
 
 /// Formats a finite `f64` using `f10-core`'s canonical `ValueFormatSpec` syntax.
@@ -268,7 +274,7 @@ pub fn compile(
     Ok(CompiledDocument { inner })
 }
 
-/// Opaque compiled document handle exposing the 5-method audit and PDF emission facade.
+/// Opaque compiled document handle exposing the 6-method audit, PDF, and PPTX emission facade.
 #[wasm_bindgen]
 pub struct CompiledDocument {
     inner: f10_core::CompiledDocument,
@@ -323,16 +329,31 @@ impl CompiledDocument {
             .emit_debug_pdf(&parsed_options)
             .map_err(|err| WasmErrorPayload::from(err).into_js_error())
     }
+
+    /// Emits deterministic OOXML `.pptx` bytes; rejects invalid options, hard Pass 3 errors,
+    /// mixed page sizes, or out-of-range slide dimensions.
+    #[wasm_bindgen(js_name = emitPptx)]
+    pub fn emit_pptx(
+        &self,
+        #[wasm_bindgen(js_name = optionsJson)] options_json: Option<String>,
+    ) -> Result<Vec<u8>, JsValue> {
+        let parsed_options =
+            parse_pptx_options(options_json.as_deref()).map_err(WasmErrorPayload::into_js_error)?;
+        self.inner
+            .emit_pptx(&parsed_options)
+            .map_err(|err| WasmErrorPayload::from(err).into_js_error())
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::{FontSet, ImageAssets, has_bundled_fonts, has_svg_support};
+    use crate::{FontSet, ImageAssets, has_bundled_fonts, has_pptx_support, has_svg_support};
 
     #[test]
     fn capability_probes_match_compile_time_features() {
         assert_eq!(has_bundled_fonts(), cfg!(feature = "bundled-fonts"));
         assert_eq!(has_svg_support(), cfg!(feature = "svg"));
+        assert_eq!(has_pptx_support(), cfg!(feature = "pptx"));
     }
 
     #[test]
@@ -468,5 +489,32 @@ mod tests {
             panic!("core emit_debug_pdf() should succeed");
         };
         assert_eq!(wasm_debug_pdf, core_debug_pdf);
+
+        #[cfg(feature = "pptx")]
+        {
+            use f10_core::PptxOptions;
+            use indexmap::IndexMap;
+
+            let Ok(wasm_pptx) = wasm_doc.emit_pptx(None) else {
+                panic!("wasm emit_pptx() should succeed");
+            };
+            let Ok(core_pptx) = core_doc.emit_pptx(&PptxOptions::default()) else {
+                panic!("core emit_pptx() should succeed");
+            };
+            assert_eq!(wasm_pptx, core_pptx);
+
+            let mut font_map = IndexMap::new();
+            font_map.insert("Instrument Sans".to_owned(), "Arial".to_owned());
+            let Ok(wasm_mapped_pptx) = wasm_doc.emit_pptx(Some(
+                r#"{"fontMap":{"Instrument Sans":"Arial"}}"#.to_owned(),
+            )) else {
+                panic!("wasm emit_pptx(fontMap) should succeed");
+            };
+            let Ok(core_mapped_pptx) = core_doc.emit_pptx(&PptxOptions { font_map }) else {
+                panic!("core emit_pptx(fontMap) should succeed");
+            };
+            assert_eq!(wasm_mapped_pptx, core_mapped_pptx);
+            assert_ne!(wasm_pptx, wasm_mapped_pptx);
+        }
     }
 }

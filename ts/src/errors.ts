@@ -32,6 +32,8 @@ export const CORE_ERROR_CODES = [
   "NODE_CAPACITY_EXCEEDED",
   "EMIT_BLOCKED",
   "PDF_EMIT_FAILED",
+  "PPTX_EMIT_FAILED",
+  "INVALID_PPTX_OPTIONS",
   "INVALID_PAGE_SELECTOR",
   "MISSING_CHART_THEME",
   "INVALID_CHART",
@@ -48,7 +50,7 @@ export const RUNTIME_ERROR_CODES = [
 ] as const;
 
 /**
- * Unified list of all `f10` core (33) and host runtime (4) fail-fast error codes.
+ * Unified list of all `f10` core (35) and host runtime (4) fail-fast error codes.
  */
 export const ERROR_CODES = [...CORE_ERROR_CODES, ...RUNTIME_ERROR_CODES] as const;
 

@@ -72,6 +72,7 @@ import {
   DEFAULT_SYNTHETIC_VARIABLE_FAMILY,
   buildSyntheticVariableFont,
 } from "./helpers/synthetic-variable-font.js";
+import { parseZip } from "./helpers/zip.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const DIST_INDEX_URL = pathToFileURL(resolve(REPO_ROOT, "dist/index.js")).href;
@@ -207,6 +208,40 @@ function makeCleanSpec(): DocumentSpec {
   });
 }
 
+function makeSingleSlideSpec(): DocumentSpec {
+  return document({
+    metadata: { title: "Single Slide Brief" },
+    defaultPageSize: pageSize("16:9", "landscape"),
+    themes: { light: makeTestTheme() },
+    defaultTheme: "light",
+    pages: [
+      page(
+        { id: "only", fill: "canvas" },
+        box(
+          { padding: 24 },
+          stack({ gap: 8 }, [text("title", "Single Slide"), text("mono", "KPI-001")]),
+        ),
+      ),
+    ],
+  });
+}
+
+function makeMixedSizeSpec(): DocumentSpec {
+  return document({
+    metadata: { title: "Mixed Size Deck" },
+    defaultPageSize: pageSize("16:9", "landscape"),
+    themes: { light: makeTestTheme() },
+    defaultTheme: "light",
+    pages: [
+      page({ id: "wide", fill: "canvas" }, box({ padding: 24 }, text("title", "Slide 1"))),
+      page(
+        { id: "letter", size: { width: 612, height: 792 }, fill: "canvas" },
+        box({ padding: 24 }, text("body", "Letter appendix")),
+      ),
+    ],
+  });
+}
+
 function makeNumericIdMultiPageSpec(): DocumentSpec {
   return document({
     metadata: { title: "Selector & Wrapper Test" },
@@ -337,6 +372,16 @@ beforeAll(() => {
   writeFileSync(join(fixtureDir, "corrupt.ttf"), new Uint8Array([0xde, 0xad, 0xbe, 0xef]));
 
   writeFileSync(join(fixtureDir, "clean.json"), JSON.stringify(makeCleanSpec(), null, 2), "utf8");
+  writeFileSync(
+    join(fixtureDir, "single-slide.json"),
+    JSON.stringify(makeSingleSlideSpec(), null, 2),
+    "utf8",
+  );
+  writeFileSync(
+    join(fixtureDir, "mixed-size.json"),
+    JSON.stringify(makeMixedSizeSpec(), null, 2),
+    "utf8",
+  );
   writeFileSync(
     join(fixtureDir, "numeric-ids.json"),
     JSON.stringify(makeNumericIdMultiPageSpec(), null, 2),
@@ -616,6 +661,141 @@ describe("Unit: CLI argument parsing, page selectors, version, and formatters", 
       bundledFonts: true,
     });
 
+    expect(parseCliArgs(["render", "doc.json", "-o", "out.pptx"])).toEqual({
+      kind: "render",
+      input: "doc.json",
+      output: "out.pptx",
+      mode: { kind: "pptx" },
+      fontSources: [],
+      bundledFonts: true,
+    });
+
+    expect(parseCliArgs(["render", "doc.json", "-o", "OUT.PPTX"])).toEqual({
+      kind: "render",
+      input: "doc.json",
+      output: "OUT.PPTX",
+      mode: { kind: "pptx" },
+      fontSources: [],
+      bundledFonts: true,
+    });
+
+    expect(parseCliArgs(["render", "doc.json", "-f", "pptx", "-o", "out.bin"])).toEqual({
+      kind: "render",
+      input: "doc.json",
+      output: "out.bin",
+      mode: { kind: "pptx" },
+      fontSources: [],
+      bundledFonts: true,
+    });
+
+    expect(parseCliArgs(["render", "doc.json", "-f", "pdf", "-o", "out.pptx"])).toEqual({
+      kind: "render",
+      input: "doc.json",
+      output: "out.pptx",
+      mode: { kind: "strict" },
+      fontSources: [],
+      bundledFonts: true,
+    });
+
+    expect(parseCliArgs(["render", "doc.json", "-f", "pdf", "-o", "out.pptx", "--debug"])).toEqual({
+      kind: "render",
+      input: "doc.json",
+      output: "out.pptx",
+      mode: { kind: "debug" },
+      fontSources: [],
+      bundledFonts: true,
+    });
+
+    expect(
+      parseCliArgs([
+        "render",
+        "doc.json",
+        "-o",
+        "-",
+        "--format",
+        "pptx",
+        "--font-map",
+        "Instrument Sans=Arial",
+        "--font-map",
+        "JetBrains Mono=Consolas=Alt",
+        "--font-map",
+        " A = B ",
+      ]),
+    ).toEqual({
+      kind: "render",
+      input: "doc.json",
+      output: "-",
+      mode: {
+        kind: "pptx",
+        pptxOptions: {
+          fontMap: {
+            "Instrument Sans": "Arial",
+            "JetBrains Mono": "Consolas=Alt",
+            " A ": " B ",
+          },
+        },
+      },
+      fontSources: [],
+      bundledFonts: true,
+    });
+
+    // Prototype-name keys in --font-map are stored safely as own enumerable properties.
+    const protoParsed = parseCliArgs([
+      "render",
+      "doc.json",
+      "-o",
+      "deck.pptx",
+      "--font-map",
+      "__proto__=Arial",
+      "--font-map",
+      "toString=Calibri",
+      "--font-map",
+      "constructor=Georgia",
+    ]);
+    expect(protoParsed.kind).toBe("render");
+    if (protoParsed.kind === "render" && protoParsed.mode.kind === "pptx") {
+      const fm = protoParsed.mode.pptxOptions?.fontMap;
+      expect(fm).toBeDefined();
+      if (fm !== undefined) {
+        expect(Object.getPrototypeOf(fm)).toBe(Object.prototype);
+        expect(Object.hasOwn(fm, "__proto__")).toBe(true);
+        expect(Object.hasOwn(fm, "toString")).toBe(true);
+        expect(Object.hasOwn(fm, "constructor")).toBe(true);
+        expect(JSON.stringify(fm)).toBe(
+          '{"__proto__":"Arial","toString":"Calibri","constructor":"Georgia"}',
+        );
+      }
+    }
+
+    // Case-insensitive duplicates pass CLI parsing so f10-core ValidatedFontMap remains single source of truth.
+    expect(
+      parseCliArgs([
+        "render",
+        "doc.json",
+        "-o",
+        "deck.pptx",
+        "--font-map",
+        "Instrument Sans=Arial",
+        "--font-map",
+        "instrument sans=Calibri",
+      ]),
+    ).toEqual({
+      kind: "render",
+      input: "doc.json",
+      output: "deck.pptx",
+      mode: {
+        kind: "pptx",
+        pptxOptions: {
+          fontMap: {
+            "Instrument Sans": "Arial",
+            "instrument sans": "Calibri",
+          },
+        },
+      },
+      fontSources: [],
+      bundledFonts: true,
+    });
+
     expect(
       parseCliArgs([
         "render",
@@ -697,6 +877,52 @@ describe("Unit: CLI argument parsing, page selectors, version, and formatters", 
       ["render", "a.json", "-o", "out.pdf", "--wrappers", "collapsed"],
       ["render", "a.json", "-o", "out.pdf", "--debug", "--wrappers", "bogus"],
       ["render", "a.json", "-o", "out.pdf", "--format", "json"],
+      ["render", "a.json", "-o", "out.bin", "-f", "PPTX"],
+      ["render", "a.json", "-o", "out.pptx", "--debug"],
+      ["render", "a.json", "-o", "out.PPTX", "--debug"],
+      ["render", "a.json", "-o", "out.pptx", "-p", "1"],
+      ["render", "a.json", "-o", "out.pptx", "--wrappers", "expanded"],
+      ["render", "a.json", "-o", "out.bin", "-f", "pptx", "--debug"],
+      ["render", "a.json", "-o", "out.bin", "-f", "pptx", "-p", "1"],
+      ["render", "a.json", "-o", "out.bin", "-f", "pptx", "--wrappers", "collapsed"],
+      ["render", "a.json", "-o", "out.pdf", "--font-map", "Instrument Sans=Arial"],
+      ["render", "a.json", "-o", "out.pptx", "-f", "pdf", "--font-map", "Instrument Sans=Arial"],
+      ["render", "a.json", "-o", "-", "--font-map", "Instrument Sans=Arial"],
+      ["render", "a.json", "-o", "out.pptx", "--font-map", "missing-equals"],
+      ["render", "a.json", "-o", "out.pptx", "--font-map", "=Arial"],
+      ["render", "a.json", "-o", "out.pptx", "--font-map", "   =Arial"],
+      ["render", "a.json", "-o", "out.pptx", "--font-map", "Instrument Sans="],
+      ["render", "a.json", "-o", "out.pptx", "--font-map", "Instrument Sans=   "],
+      [
+        "render",
+        "a.json",
+        "-o",
+        "out.pptx",
+        "--font-map",
+        "Instrument Sans=Arial",
+        "--font-map",
+        "Instrument Sans=Calibri",
+      ],
+      [
+        "render",
+        "a.json",
+        "-o",
+        "out.pptx",
+        "--font-map",
+        "__proto__=Arial",
+        "--font-map",
+        "__proto__=Calibri",
+      ],
+      [
+        "render",
+        "a.json",
+        "-o",
+        "out.pptx",
+        "--font-map",
+        "toString=Arial",
+        "--font-map",
+        "toString=Calibri",
+      ],
       ["guide", "unknown-topic"],
       ["guide", "consulting"],
       ["guide", "layout", "charts"],
@@ -721,6 +947,16 @@ describe("Unit: CLI argument parsing, page selectors, version, and formatters", 
         CliUsageError,
       );
     }
+
+    expect(() => parseCliArgs(["render", "a.json", "-o", "out.pptx", "--debug"])).toThrow(
+      "(not PPTX output)",
+    );
+    expect(() => parseCliArgs(["render", "a.json", "-o", "out.pptx", "-p", "1"])).toThrow(
+      "(not PPTX output)",
+    );
+    expect(() =>
+      parseCliArgs(["render", "a.json", "-o", "out.pptx", "--wrappers", "expanded"]),
+    ).toThrow("(not PPTX output)");
   });
 
   it("formats diagnostics identically to f10-core Markdown lines and formats summaries/errors cleanly", () => {
@@ -835,6 +1071,14 @@ describe("Unit: CLI argument parsing, page selectors, version, and formatters", 
     expect(
       formatRenderStatus("-", 7890, { ...summary, errorCount: 2, warningCount: 1 }, "debug"),
     ).toBe("Wrote debug PDF stdout (7890 bytes, 2 errors, 1 warning)\n");
+    expect(formatRenderStatus("deck.pptx", 2048, { ...summary, pageCount: 1 }, "pptx")).toBe(
+      "Wrote PPTX deck.pptx (2048 bytes, 1 slide)\n",
+    );
+    expect(formatRenderStatus("-", 4096, { ...summary, pageCount: 2 }, "pptx")).toBe(
+      "Wrote PPTX stdout (4096 bytes, 2 slides)\n",
+    );
+    expect(formatHelp("render")).toContain("-f, --format <pdf|pptx>");
+    expect(formatHelp("render")).toContain("--font-map <from=to>");
 
     // Error formatting
     expect(
@@ -3306,6 +3550,353 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
       expect(Buffer.compare(Buffer.from(pdfByFile), Buffer.from(pdfByDir))).toBe(0);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("PPTX render CLI: format resolution, --font-map, conflicts, stdout streaming, and exit codes", () => {
+  it("resolves PPTX/PDF format from extension or -f override, emits deterministic ZIPs, and streams to stdout", async () => {
+    using compiledClean = compile(makeCleanSpec());
+    const expectedCleanPptx = compiledClean.emitPptx();
+    const expectedCleanPdf = compiledClean.emitPdf();
+
+    using compiledSingle = compile(makeSingleSlideSpec());
+    const expectedSinglePptx = compiledSingle.emitPptx();
+
+    // 1. Auto-detected .pptx extension (creates missing parent directories).
+    const autoOut = join(fixtureDir, "pptx-out/deck.pptx");
+    const autoRun = await captureCli(["render", "clean.json", "-o", "pptx-out/deck.pptx"]);
+    expect(autoRun.exitCode, autoRun.stderr).toBe(0);
+    expect(autoRun.stderr).toBe("");
+    expect(autoRun.stdout).toBe(
+      `Wrote PPTX pptx-out/deck.pptx (${expectedCleanPptx.byteLength} bytes, 2 slides)\n`,
+    );
+    const autoBytes = new Uint8Array(readFileSync(autoOut));
+    expect(autoBytes).toEqual(expectedCleanPptx);
+    const autoZip = parseZip(autoBytes);
+    expect(autoZip.entryNames()).toContain("ppt/slides/slide1.xml");
+    expect(autoZip.entryNames()).toContain("ppt/slides/slide2.xml");
+    expect(autoZip.readText("ppt/slides/slide1.xml")).toContain('typeface="Instrument Sans"');
+
+    // 2. Case-insensitive .PPTX auto-detection + singular "1 slide" wording.
+    const upperOut = join(fixtureDir, "pptx-out/SINGLE.PPTX");
+    const upperRun = await captureCli([
+      "render",
+      "single-slide.json",
+      "-o",
+      "pptx-out/SINGLE.PPTX",
+    ]);
+    expect(upperRun.exitCode, upperRun.stderr).toBe(0);
+    expect(upperRun.stderr).toBe("");
+    expect(upperRun.stdout).toBe(
+      `Wrote PPTX pptx-out/SINGLE.PPTX (${expectedSinglePptx.byteLength} bytes, 1 slide)\n`,
+    );
+    expect(new Uint8Array(readFileSync(upperOut))).toEqual(expectedSinglePptx);
+
+    // 3. Explicit -f pptx overrides non-.pptx extension.
+    const binOut = join(fixtureDir, "pptx-out/deck.bin");
+    const binRun = await captureCli([
+      "render",
+      "clean.json",
+      "-f",
+      "pptx",
+      "-o",
+      "pptx-out/deck.bin",
+    ]);
+    expect(binRun.exitCode, binRun.stderr).toBe(0);
+    expect(binRun.stderr).toBe("");
+    expect(binRun.stdout).toBe(
+      `Wrote PPTX pptx-out/deck.bin (${expectedCleanPptx.byteLength} bytes, 2 slides)\n`,
+    );
+    expect(new Uint8Array(readFileSync(binOut))).toEqual(expectedCleanPptx);
+
+    // 4. Explicit -f pdf overrides .pptx extension and keeps strict PDF status line unchanged.
+    const pdfOverrideOut = join(fixtureDir, "pptx-out/actually-pdf.pptx");
+    const pdfOverrideRun = await captureCli([
+      "render",
+      "clean.json",
+      "-f",
+      "pdf",
+      "-o",
+      "pptx-out/actually-pdf.pptx",
+    ]);
+    expect(pdfOverrideRun.exitCode, pdfOverrideRun.stderr).toBe(0);
+    expect(pdfOverrideRun.stderr).toBe("");
+    expect(pdfOverrideRun.stdout).toBe(
+      `Wrote pptx-out/actually-pdf.pptx (${expectedCleanPdf.byteLength} bytes, 2 pages)\n`,
+    );
+    const pdfOverrideBytes = new Uint8Array(readFileSync(pdfOverrideOut));
+    expect(pdfHeaderOf(pdfOverrideBytes)).toBe(PDF_HEADER);
+    expect(pdfOverrideBytes).toEqual(expectedCleanPdf);
+
+    // 5. Stdout streaming with -o - -f pptx writes pure ZIP bytes to stdout and status to stderr.
+    const stdoutRun = await captureCli(["render", "clean.json", "-o", "-", "-f", "pptx"]);
+    expect(stdoutRun.exitCode, stdoutRun.stderr).toBe(0);
+    expect(stdoutRun.stdout).toBe("");
+    expect(stdoutRun.stderr).toBe(
+      `Wrote PPTX stdout (${expectedCleanPptx.byteLength} bytes, 2 slides)\n`,
+    );
+    expect(new Uint8Array(stdoutRun.stdoutBytes)).toEqual(expectedCleanPptx);
+
+    // 6. Real subprocess verification via dist/node/bin.js for both file and stdout PPTX output.
+    const subprocFileOut = join(fixtureDir, "pptx-out/subproc.pptx");
+    const subprocFile = spawnBin(["render", "clean.json", "-o", "pptx-out/subproc.pptx"]);
+    expect(subprocFile.status, subprocFile.stderr).toBe(0);
+    expect(subprocFile.stderr).toBe("");
+    expect(subprocFile.stdout.toString("utf8")).toBe(
+      `Wrote PPTX pptx-out/subproc.pptx (${expectedCleanPptx.byteLength} bytes, 2 slides)\n`,
+    );
+    expect(new Uint8Array(readFileSync(subprocFileOut))).toEqual(expectedCleanPptx);
+
+    const subprocStdout = spawnBin(["render", "clean.json", "-o", "-", "-f", "pptx"]);
+    expect(subprocStdout.status, subprocStdout.stderr).toBe(0);
+    expect(subprocStdout.stderr).toBe(
+      `Wrote PPTX stdout (${expectedCleanPptx.byteLength} bytes, 2 slides)\n`,
+    );
+    expect(new Uint8Array(subprocStdout.stdout)).toEqual(expectedCleanPptx);
+  });
+
+  it("applies repeatable --font-map (including '=' in values and prototype keys) into emitted slide/theme XML", async () => {
+    using compiledSingle = compile(makeSingleSlideSpec());
+    const expectedMapped = compiledSingle.emitPptx({
+      fontMap: {
+        "Instrument Sans": "Arial",
+        "JetBrains Mono": "Consolas=Custom",
+      },
+    });
+
+    const mappedOut = join(fixtureDir, "pptx-out/mapped.pptx");
+    const mappedRun = await captureCli([
+      "render",
+      "single-slide.json",
+      "-o",
+      "pptx-out/mapped.pptx",
+      "--font-map",
+      "Instrument Sans=Arial",
+      "--font-map",
+      "JetBrains Mono=Consolas=Custom",
+    ]);
+    expect(mappedRun.exitCode, mappedRun.stderr).toBe(0);
+    expect(mappedRun.stderr).toBe("");
+    expect(mappedRun.stdout).toBe(
+      `Wrote PPTX pptx-out/mapped.pptx (${expectedMapped.byteLength} bytes, 1 slide)\n`,
+    );
+
+    const mappedBytes = new Uint8Array(readFileSync(mappedOut));
+    expect(mappedBytes).toEqual(expectedMapped);
+
+    const zip = parseZip(mappedBytes);
+    const slide1Xml = zip.readText("ppt/slides/slide1.xml");
+    const theme1Xml = zip.readText("ppt/theme/theme1.xml");
+    expect(slide1Xml).toContain('typeface="Arial"');
+    expect(slide1Xml).toContain('typeface="Consolas=Custom"');
+    expect(slide1Xml).not.toContain('typeface="Instrument Sans"');
+    expect(slide1Xml).not.toContain('typeface="JetBrains Mono"');
+    expect(theme1Xml).toContain('typeface="Arial"');
+    expect(theme1Xml).not.toContain('typeface="Instrument Sans"');
+
+    // Prototype-name keys in --font-map pass through safely without mutating Object.prototype.
+    const protoOut = join(fixtureDir, "pptx-out/proto-keys.pptx");
+    const protoRun = await captureCli([
+      "render",
+      "single-slide.json",
+      "-o",
+      "pptx-out/proto-keys.pptx",
+      "--font-map",
+      "__proto__=Arial",
+      "--font-map",
+      "toString=Calibri",
+    ]);
+    expect(protoRun.exitCode, protoRun.stderr).toBe(0);
+    expect(protoRun.stderr).toBe("");
+    expect(existsSync(protoOut)).toBe(true);
+    expect(parseZip(new Uint8Array(readFileSync(protoOut))).entryNames()).toContain(
+      "ppt/slides/slide1.xml",
+    );
+  });
+
+  it("enforces exit 1 on EMIT_BLOCKED and exit 2 on mixed-size, invalid --font-map, flag conflicts, and I/O errors without touching disk", async () => {
+    // 1. Overflowing doc -> exit 1 with EMIT_BLOCKED + diagnostics; never creates dirs or overwrites existing file.
+    const blockedDir = join(fixtureDir, "pptx-blocked-dir");
+    const blockedRun = await captureCli([
+      "render",
+      "overflow.json",
+      "-o",
+      "pptx-blocked-dir/out.pptx",
+    ]);
+    expect(blockedRun.exitCode).toBe(1);
+    expect(blockedRun.stdout).toBe("");
+    expect(blockedRun.stdoutBytes.byteLength).toBe(0);
+    expect(blockedRun.stderr).toContain("error[EMIT_BLOCKED]: cannot emit PPTX:");
+    expect(blockedRun.stderr).toContain("`OVERFLOW`");
+    expect(existsSync(blockedDir)).toBe(false);
+
+    const sentinelOut = join(fixtureDir, "sentinel.pptx");
+    writeFileSync(sentinelOut, "PPTX-SENTINEL-UNMODIFIED", "utf8");
+    const sentinelRun = await captureCli(["render", "overflow.json", "-o", "sentinel.pptx"]);
+    expect(sentinelRun.exitCode).toBe(1);
+    expect(sentinelRun.stderr).toContain("error[EMIT_BLOCKED]:");
+    expect(readFileSync(sentinelOut, "utf8")).toBe("PPTX-SENTINEL-UNMODIFIED");
+
+    // 2. Mixed page sizes -> exit 2 with PPTX_EMIT_FAILED and zero disk writes.
+    const mixedDir = join(fixtureDir, "pptx-mixed-dir");
+    const mixedRun = await captureCli([
+      "render",
+      "mixed-size.json",
+      "-o",
+      "pptx-mixed-dir/out.pptx",
+    ]);
+    expect(mixedRun.exitCode).toBe(2);
+    expect(mixedRun.stdout).toBe("");
+    expect(mixedRun.stderr).toContain("error[PPTX_EMIT_FAILED]:");
+    expect(existsSync(mixedDir)).toBe(false);
+
+    // 3. Case-insensitive duplicate and control char --font-map -> f10-core INVALID_PPTX_OPTIONS, exit 2, zero disk writes.
+    const coreInvalidDir = join(fixtureDir, "pptx-core-invalid-dir");
+    for (const args of [
+      [
+        "render",
+        "clean.json",
+        "-o",
+        "pptx-core-invalid-dir/dup-case.pptx",
+        "--font-map",
+        "Instrument Sans=Arial",
+        "--font-map",
+        "instrument sans=Calibri",
+      ],
+      [
+        "render",
+        "clean.json",
+        "-o",
+        "pptx-core-invalid-dir/ctrl.pptx",
+        "--font-map",
+        "Instrument Sans=Ari\nal",
+      ],
+    ]) {
+      const res = await captureCli(args);
+      expect(res.exitCode, `expected exit 2 for ${args.join(" ")}`).toBe(2);
+      expect(res.stdout).toBe("");
+      expect(res.stderr).toContain("error[INVALID_PPTX_OPTIONS]:");
+    }
+    expect(existsSync(coreInvalidDir)).toBe(false);
+
+    // 4. CLI usage errors (conflicting flags, malformed/exact-duplicate --font-map) -> exit 2, zero disk writes.
+    const usageErrDir = join(fixtureDir, "pptx-usage-err-dir");
+    const usageCases: readonly (readonly string[])[] = [
+      ["render", "clean.json", "-o", "pptx-usage-err-dir/a.pptx", "--debug"],
+      ["render", "clean.json", "-o", "pptx-usage-err-dir/a.pptx", "-p", "1"],
+      ["render", "clean.json", "-o", "pptx-usage-err-dir/a.pptx", "--wrappers", "expanded"],
+      ["render", "clean.json", "-f", "pptx", "-o", "pptx-usage-err-dir/a.bin", "--debug"],
+      ["render", "clean.json", "-f", "pptx", "-o", "pptx-usage-err-dir/a.bin", "-p", "1"],
+      [
+        "render",
+        "clean.json",
+        "-f",
+        "pptx",
+        "-o",
+        "pptx-usage-err-dir/a.bin",
+        "--wrappers",
+        "collapsed",
+      ],
+      [
+        "render",
+        "clean.json",
+        "-o",
+        "pptx-usage-err-dir/a.pdf",
+        "--font-map",
+        "Instrument Sans=Arial",
+      ],
+      [
+        "render",
+        "clean.json",
+        "-f",
+        "pdf",
+        "-o",
+        "pptx-usage-err-dir/a.pptx",
+        "--font-map",
+        "Instrument Sans=Arial",
+      ],
+      ["render", "clean.json", "-o", "-", "--font-map", "Instrument Sans=Arial"],
+      ["render", "clean.json", "-o", "pptx-usage-err-dir/a.pptx", "--font-map", "no-equals"],
+      ["render", "clean.json", "-o", "pptx-usage-err-dir/a.pptx", "--font-map", "=Arial"],
+      ["render", "clean.json", "-o", "pptx-usage-err-dir/a.pptx", "--font-map", "   =Arial"],
+      ["render", "clean.json", "-o", "pptx-usage-err-dir/a.pptx", "--font-map", "Instrument Sans="],
+      [
+        "render",
+        "clean.json",
+        "-o",
+        "pptx-usage-err-dir/a.pptx",
+        "--font-map",
+        "Instrument Sans=   ",
+      ],
+      [
+        "render",
+        "clean.json",
+        "-o",
+        "pptx-usage-err-dir/a.pptx",
+        "--font-map",
+        "Instrument Sans=Arial",
+        "--font-map",
+        "Instrument Sans=Calibri",
+      ],
+      [
+        "render",
+        "clean.json",
+        "-o",
+        "pptx-usage-err-dir/a.pptx",
+        "--font-map",
+        "__proto__=Arial",
+        "--font-map",
+        "__proto__=Calibri",
+      ],
+    ];
+    for (const args of usageCases) {
+      const res = await captureCli(args);
+      expect(res.exitCode, `expected exit 2 for ${args.join(" ")}`).toBe(2);
+      expect(res.stdout).toBe("");
+      expect(res.stderr).toMatch(/^error: /);
+    }
+    expect(existsSync(usageErrDir)).toBe(false);
+
+    // 5. Unwritable PPTX destination -> exit 2 with CliIoError.
+    const unwritableRun = await captureCli(["render", "clean.json", "-o", "clean.json/out.pptx"]);
+    expect(unwritableRun.exitCode).toBe(2);
+    expect(unwritableRun.stdout).toBe("");
+    expect(unwritableRun.stderr).toMatch(/^error: /);
+
+    // 6. Deterministic WASM handle disposal across all PPTX render paths.
+    const fontDisposeSpy = vi.spyOn(FontSet.prototype, "dispose");
+    const docDisposeSpy = vi.spyOn(CompiledDocument.prototype, "dispose");
+    try {
+      const disposeCases: readonly (readonly [readonly string[], number])[] = [
+        [["render", "clean.json", "-o", "pptx-out/dispose-ok.pptx"], 0],
+        [["render", "overflow.json", "-o", "pptx-out/dispose-blocked.pptx"], 1],
+        [["render", "mixed-size.json", "-o", "pptx-out/dispose-mixed.pptx"], 2],
+        [
+          [
+            "render",
+            "clean.json",
+            "-o",
+            "pptx-out/dispose-bad-opt.pptx",
+            "--font-map",
+            "Instrument Sans=Arial",
+            "--font-map",
+            "instrument sans=Calibri",
+          ],
+          2,
+        ],
+      ];
+      for (const [args, expectedCode] of disposeCases) {
+        fontDisposeSpy.mockClear();
+        docDisposeSpy.mockClear();
+        const res = await captureCli(args);
+        expect(res.exitCode).toBe(expectedCode);
+        expect(fontDisposeSpy).toHaveBeenCalledTimes(1);
+        expect(docDisposeSpy).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      fontDisposeSpy.mockRestore();
+      docDisposeSpy.mockRestore();
     }
   });
 });

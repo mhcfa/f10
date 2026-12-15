@@ -10,6 +10,8 @@ export type { BaseDirOptions, FallbackFontPaths, LoadFontsOptions } from "./font
 export { hydrateAssetManifest, loadImageFile } from "./images.js";
 export { saveDebugPdf, savePdf } from "./pdf.js";
 export type { SaveDebugPdfOptions } from "./pdf.js";
+export { savePptx } from "./pptx.js";
+export type { SavePptxOptions } from "./pptx.js";
 
 export interface NodeCompileOptions extends CompileOptions {
   readonly baseDir?: string;

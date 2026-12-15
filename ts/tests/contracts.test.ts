@@ -7,6 +7,7 @@ import type {
   FontFaceInfo,
   MarkdownOptions,
   PageSummary,
+  PptxOptions,
 } from "../src/audit.js";
 import { assetBytes, assetFile, builtDocument, isBuiltDocument } from "../src/built.js";
 import type { DocumentInput } from "../src/built.js";
@@ -50,9 +51,9 @@ function minimalSpec(): DocumentSpec {
 }
 
 describe("errors contract", () => {
-  it("enumerates all 33 f10-core ErrorCode variants plus 4 runtime lifecycle codes in exact order", () => {
-    expect(CORE_ERROR_CODES).toHaveLength(33);
-    expect(new Set(CORE_ERROR_CODES).size).toBe(33);
+  it("enumerates all 35 f10-core ErrorCode variants plus 4 runtime lifecycle codes in exact order", () => {
+    expect(CORE_ERROR_CODES).toHaveLength(35);
+    expect(new Set(CORE_ERROR_CODES).size).toBe(35);
     expect(CORE_ERROR_CODES).toEqual([
       "INVALID_GEOMETRY",
       "EMPTY_FONT_DATA",
@@ -84,6 +85,8 @@ describe("errors contract", () => {
       "NODE_CAPACITY_EXCEEDED",
       "EMIT_BLOCKED",
       "PDF_EMIT_FAILED",
+      "PPTX_EMIT_FAILED",
+      "INVALID_PPTX_OPTIONS",
       "INVALID_PAGE_SELECTOR",
       "MISSING_CHART_THEME",
       "INVALID_CHART",
@@ -96,8 +99,8 @@ describe("errors contract", () => {
       "HANDLE_DISPOSED",
     ]);
 
-    expect(ERROR_CODES).toHaveLength(37);
-    expect(new Set(ERROR_CODES).size).toBe(37);
+    expect(ERROR_CODES).toHaveLength(39);
+    expect(new Set(ERROR_CODES).size).toBe(39);
     expect(ERROR_CODES).toEqual([...CORE_ERROR_CODES, ...RUNTIME_ERROR_CODES]);
 
     for (const code of CORE_ERROR_CODES) {
@@ -131,6 +134,17 @@ describe("errors contract", () => {
     expect(rehydrated).toBeInstanceOf(F10Error);
     expect(rehydrated?.code).toBe("HANDLE_DISPOSED");
     expect(rehydrated !== undefined && Object.hasOwn(rehydrated, "astPath")).toBe(false);
+
+    for (const pptxCode of ["PPTX_EMIT_FAILED", "INVALID_PPTX_OPTIONS"] as const) {
+      const rehydratedPptx = rehydrateF10Error({
+        name: "F10Error",
+        code: pptxCode,
+        message: `synthetic ${pptxCode}`,
+      });
+      expect(rehydratedPptx).toBeInstanceOf(F10Error);
+      expect(rehydratedPptx?.code).toBe(pptxCode);
+      expect(rehydratedPptx !== undefined && Object.hasOwn(rehydratedPptx, "astPath")).toBe(false);
+    }
   });
 
   it("sets F10Error astPath as own property iff options.astPath is defined", () => {
@@ -211,6 +225,7 @@ describe("diagnostics & audit wire contracts", () => {
     };
     const mdOpts: MarkdownOptions = { pages: [1, "summary"], wrappers: "collapsed" };
     const debugOpts: DebugPdfOptions = { pages: [1], wrappers: "expanded" };
+    const pptxOpts: PptxOptions = { fontMap: { "Instrument Sans": "Arial" } };
     const pageSummary: PageSummary = {
       page: 1,
       pageId: "p1",
@@ -238,6 +253,7 @@ describe("diagnostics & audit wire contracts", () => {
     expect(variableFace.axes).toEqual([{ tag: "wght", min: 100, default: 400, max: 900 }]);
     expect(mdOpts.wrappers).toBe("collapsed");
     expect(debugOpts.wrappers).toBe("expanded");
+    expect(pptxOpts.fontMap).toEqual({ "Instrument Sans": "Arial" });
     expect(docSummary.canEmitPdf).toBe(true);
   });
 });

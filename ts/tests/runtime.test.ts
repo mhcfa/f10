@@ -19,6 +19,7 @@ import {
   formatSignedDelta,
   fr,
   hasBundledFonts,
+  hasPptxSupport,
   hasSvgSupport,
   image,
   init,
@@ -42,6 +43,7 @@ import {
   buildSyntheticStaticFont,
   buildSyntheticVariableFont,
 } from "./helpers/synthetic-variable-font.js";
+import { parseZip } from "./helpers/zip.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const WASM_PATH = resolve(REPO_ROOT, "dist/wasm/f10_wasm_bg.wasm");
@@ -68,6 +70,14 @@ function readWasmBytes(): Uint8Array {
 
 function pdfHeaderOf(bytes: Uint8Array): string {
   return new TextDecoder().decode(bytes.subarray(0, 8));
+}
+
+function invokeRawEmitPptx(doc: CompiledDocument, rawOptions: unknown): unknown {
+  const method: unknown = Reflect.get(doc, "emitPptx");
+  if (typeof method !== "function") {
+    throw new Error("expected emitPptx method on CompiledDocument");
+  }
+  return Reflect.apply(method, doc, [rawOptions]);
 }
 
 function baseTheme() {
@@ -177,6 +187,7 @@ describe("Scenario 1: uninitialized guard, idempotent init, and capability probe
     const spec = makeSimpleSpec();
     const calls: readonly (() => unknown)[] = [
       () => hasBundledFonts(),
+      () => hasPptxSupport(),
       () => hasSvgSupport(),
       () => formatNumber(42),
       () => formatSignedDelta(42),
@@ -247,6 +258,7 @@ describe("Scenario 1: uninitialized guard, idempotent init, and capability probe
     await init();
     expect(isInitialized()).toBe(true);
     expect(hasBundledFonts()).toBe(true);
+    expect(hasPptxSupport()).toBe(true);
     expect(hasSvgSupport()).toBe(true);
   });
 
@@ -269,6 +281,7 @@ describe("Scenario 1: uninitialized guard, idempotent init, and capability probe
     await responseMod.init(responseLike);
     expect(responseMod.isInitialized()).toBe(true);
     expect(responseMod.hasBundledFonts()).toBe(true);
+    expect(responseMod.hasPptxSupport()).toBe(true);
     expect(responseMod.hasSvgSupport()).toBe(true);
 
     // Direct raw Uint8Array bytes (with non-zero byteOffset subarray) on a fresh module.
@@ -282,6 +295,7 @@ describe("Scenario 1: uninitialized guard, idempotent init, and capability probe
     await bytesMod.init(wasmSubarray);
     expect(bytesMod.isInitialized()).toBe(true);
     expect(bytesMod.hasBundledFonts()).toBe(true);
+    expect(bytesMod.hasPptxSupport()).toBe(true);
     expect(bytesMod.hasSvgSupport()).toBe(true);
     vi.resetModules();
   });
@@ -315,6 +329,7 @@ describe("Scenario 1: uninitialized guard, idempotent init, and capability probe
     const concurrentCalls: readonly (() => unknown)[] = [
       () => freshMod.initSync(wasmBytes),
       () => freshMod.hasBundledFonts(),
+      () => freshMod.hasPptxSupport(),
       () => freshMod.hasSvgSupport(),
       () => freshMod.formatNumber(12),
       () => freshMod.formatSignedDelta(12),
@@ -573,6 +588,7 @@ describe("Scenario 2: reusable handles and deterministic disposal", () => {
     expectF10Error(() => doc1.toMarkdown(), "HANDLE_DISPOSED");
     expectF10Error(() => doc1.emitPdf(), "HANDLE_DISPOSED");
     expectF10Error(() => doc1.emitDebugPdf(), "HANDLE_DISPOSED");
+    expectF10Error(() => doc1.emitPptx(), "HANDLE_DISPOSED");
 
     // Explicit `using` scope auto-disposal.
     let scopedFonts: FontSet;
@@ -1386,5 +1402,172 @@ describe("Variable fonts: decodeFontFaceInfoList and FontSet.register()", () => 
 
     const pdf = compiled.emitPdf();
     expect(pdfHeaderOf(pdf)).toBe(PDF_HEADER);
+  });
+});
+
+describe("PPTX emission via CompiledDocument.emitPptx()", () => {
+  it("emits deterministic valid OOXML PPTX ZIPs and applies fontMap inside slide and theme XML", () => {
+    const spec = makeSimpleSpec("PPTX Runtime Deck");
+
+    let unmapped1: Uint8Array;
+    let unmapped2: Uint8Array;
+    let mapped: Uint8Array;
+    {
+      using compiled = compile(spec);
+      expect(compiled.diagnostics()).toEqual([]);
+
+      unmapped1 = compiled.emitPptx();
+      unmapped2 = compiled.emitPptx();
+      expect(unmapped1).toEqual(unmapped2);
+      expect(compiled.emitPptx({})).toEqual(unmapped1);
+      expect(compiled.emitPptx({ fontMap: {} })).toEqual(unmapped1);
+
+      mapped = compiled.emitPptx({
+        fontMap: { "Instrument Sans": "Arial", "JetBrains Mono": "Consolas" },
+      });
+      expect(mapped).not.toEqual(unmapped1);
+    }
+    // Separate compile produces bit-for-bit identical bytes.
+    {
+      using compiled2 = compile(spec);
+      expect(compiled2.emitPptx()).toEqual(unmapped1);
+      expect(
+        compiled2.emitPptx({
+          fontMap: { "Instrument Sans": "Arial", "JetBrains Mono": "Consolas" },
+        }),
+      ).toEqual(mapped);
+    }
+
+    const unmappedZip = parseZip(unmapped1);
+    expect(unmappedZip.entryNames()).toEqual([
+      "[Content_Types].xml",
+      "_rels/.rels",
+      "docProps/core.xml",
+      "docProps/app.xml",
+      "ppt/presentation.xml",
+      "ppt/_rels/presentation.xml.rels",
+      "ppt/theme/theme1.xml",
+      "ppt/slideMasters/slideMaster1.xml",
+      "ppt/slideMasters/_rels/slideMaster1.xml.rels",
+      "ppt/slideLayouts/slideLayout1.xml",
+      "ppt/slideLayouts/_rels/slideLayout1.xml.rels",
+      "ppt/slides/slide1.xml",
+      "ppt/slides/_rels/slide1.xml.rels",
+    ]);
+    const unmappedSlide = unmappedZip.readText("ppt/slides/slide1.xml");
+    const unmappedTheme = unmappedZip.readText("ppt/theme/theme1.xml");
+    expect(unmappedSlide).toContain('typeface="Instrument Sans"');
+    expect(unmappedSlide).toContain("Hello from f10 WASM runtime.");
+    expect(unmappedTheme).toContain('typeface="Instrument Sans"');
+
+    const mappedZip = parseZip(mapped);
+    const mappedSlide = mappedZip.readText("ppt/slides/slide1.xml");
+    const mappedTheme = mappedZip.readText("ppt/theme/theme1.xml");
+    expect(mappedSlide).toContain('typeface="Arial"');
+    expect(mappedSlide).not.toContain('typeface="Instrument Sans"');
+    expect(mappedTheme).toContain('typeface="Arial"');
+    expect(mappedTheme).not.toContain('typeface="Instrument Sans"');
+  });
+
+  it("enforces PPTX fail-fast error contracts (INVALID_JSON, INVALID_PPTX_OPTIONS, EMIT_BLOCKED, PPTX_EMIT_FAILED)", () => {
+    // Unknown/wrong-type options JSON -> INVALID_JSON; invalid fontMap -> INVALID_PPTX_OPTIONS.
+    {
+      using clean = compile(makeSimpleSpec("PPTX Errors"));
+      const invalidOptionInputs: readonly unknown[] = [
+        null,
+        "bad",
+        42,
+        { unknown: true },
+        { font_map: { "Instrument Sans": "Arial" } },
+        { fontMap: ["Arial"] },
+        { fontMap: { "Instrument Sans": 123 } },
+        { fontMap: null },
+      ];
+      for (const badOpts of invalidOptionInputs) {
+        expectF10Error(() => invokeRawEmitPptx(clean, badOpts), "INVALID_JSON", undefined, {
+          expectCause: true,
+        });
+      }
+
+      // Circular object fails client-side JSON serialization with INVALID_JSON.
+      const circular: Record<string, unknown> = {};
+      circular.self = circular;
+      expectF10Error(() => invokeRawEmitPptx(clean, circular), "INVALID_JSON", undefined, {
+        expectCause: true,
+      });
+
+      const invalidFontMaps: readonly Readonly<Record<string, string>>[] = [
+        { "": "Arial" },
+        { "   ": "Arial" },
+        { "Instrument Sans": "" },
+        { "Instrument Sans": "   " },
+        { "Instrument Sans": "Arial", "instrument sans": "Calibri" },
+        { "Instrument Sans": "Ari\nal" },
+        { "Instrument Sans": "Ari\uFFFEal" },
+        { "Instrument Sans": "Ari\uFFFFal" },
+      ];
+      for (const fontMap of invalidFontMaps) {
+        expectF10Error(() => clean.emitPptx({ fontMap }), "INVALID_PPTX_OPTIONS", undefined, {
+          expectCause: true,
+        });
+      }
+    }
+
+    // Overflowing doc: INVALID_JSON and INVALID_PPTX_OPTIONS fail ahead of EMIT_BLOCKED.
+    {
+      using overflowing = compile(makeOverflowSpec());
+      expectF10Error(
+        () => invokeRawEmitPptx(overflowing, { unknown: true }),
+        "INVALID_JSON",
+        undefined,
+        { expectCause: true },
+      );
+      expectF10Error(
+        () => overflowing.emitPptx({ fontMap: { "": "Arial" } }),
+        "INVALID_PPTX_OPTIONS",
+        undefined,
+        { expectCause: true },
+      );
+      const blockedErr = expectF10Error(() => overflowing.emitPptx(), "EMIT_BLOCKED", undefined, {
+        expectCause: true,
+      });
+      expect(blockedErr.message).toContain("PPTX");
+    }
+
+    // Mixed page sizes -> PPTX_EMIT_FAILED.
+    {
+      const mixedSpec = document({
+        metadata: { title: "Mixed Size Deck" },
+        defaultPageSize: { width: 960, height: 540 },
+        themes: { light: baseTheme() },
+        defaultTheme: "light",
+        pages: [
+          page({ id: "wide" }, box({ padding: 16 }, text("body", "Slide 1"))),
+          page(
+            { id: "letter", size: { width: 612, height: 792 } },
+            box({ padding: 16 }, text("body", "Slide 2")),
+          ),
+        ],
+      });
+      using mixed = compile(mixedSpec);
+      expect(mixed.diagnostics()).toEqual([]);
+      expectF10Error(() => mixed.emitPptx(), "PPTX_EMIT_FAILED", undefined, { expectCause: true });
+    }
+
+    // Out-of-range slide dimensions (< 72pt or > 4032pt) -> PPTX_EMIT_FAILED.
+    for (const badSize of [
+      { width: 60, height: 200 },
+      { width: 4100, height: 200 },
+    ]) {
+      const oobSpec = document({
+        defaultPageSize: badSize,
+        themes: { light: baseTheme() },
+        defaultTheme: "light",
+        pages: [page({}, box({ padding: 4 }, text("body", "Hi")))],
+      });
+      using oob = compile(oobSpec);
+      expect(oob.diagnostics()).toEqual([]);
+      expectF10Error(() => oob.emitPptx(), "PPTX_EMIT_FAILED", undefined, { expectCause: true });
+    }
   });
 });

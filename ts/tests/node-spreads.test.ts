@@ -61,8 +61,11 @@ import {
   loadImageFile,
   saveDebugPdf,
   savePdf,
+  savePptx,
   withFallbackFonts,
 } from "../src/node/index.js";
+import type { SavePptxOptions } from "../src/node/index.js";
+import { parseZip } from "./helpers/zip.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const FONTS_DIR = resolve(REPO_ROOT, "crates/f10-fonts/fonts");
@@ -1075,6 +1078,7 @@ describe("Scenario 7: end-to-end non-chart spreads and compiled dist/ verificati
         "initSync",
         "isInitialized",
         "hasBundledFonts",
+        "hasPptxSupport",
         "hasSvgSupport",
         "formatNumber",
         "formatSignedDelta",
@@ -1085,6 +1089,7 @@ describe("Scenario 7: end-to-end non-chart spreads and compiled dist/ verificati
       ]) {
         expect(typeof Reflect.get(distBrowser, exportName)).toBe("function");
       }
+      expect(typeof Reflect.get(distNode, "savePptx")).toBe("function");
 
       const distCompile: unknown = Reflect.get(distNode, "compile");
       expect(typeof distCompile).toBe("function");
@@ -1332,6 +1337,212 @@ describe("Scenario 7: end-to-end non-chart spreads and compiled dist/ verificati
       } finally {
         cleanDoc.dispose();
         overflowDoc.dispose();
+      }
+    } finally {
+      rmSync(outRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("writes deterministic PPTX files via savePptx, strips baseDir, applies fontMap, and enforces validation without premature mkdir", () => {
+    const outRoot = mkdtempSync(join(tmpdir(), "f10-save-pptx-"));
+    try {
+      const cleanSpec = document({
+        metadata: { title: "Save PPTX Clean" },
+        defaultPageSize: { width: 960, height: 540 },
+        themes: { light: makeLightTheme() },
+        defaultTheme: "light",
+        pages: [
+          page({ id: "p1" }, box({ padding: 24 }, text("body", "Clean PPTX slide 1"))),
+          page({ id: "p2" }, box({ padding: 24 }, text("body", "Clean PPTX slide 2"))),
+        ],
+      });
+      const overflowSpec = document({
+        metadata: { title: "Save PPTX Overflow" },
+        defaultPageSize: { width: 200, height: 100 },
+        themes: { light: makeLightTheme() },
+        defaultTheme: "light",
+        pages: [
+          page(
+            { id: "p1" },
+            box(
+              { padding: 10, height: 24, label: "tight" },
+              text("body", "Overflowing line 1 line 2 line 3 line 4 line 5 line 6 line 7 line 8"),
+            ),
+          ),
+        ],
+      });
+      const mixedSpec = document({
+        metadata: { title: "Save PPTX Mixed" },
+        defaultPageSize: { width: 960, height: 540 },
+        themes: { light: makeLightTheme() },
+        defaultTheme: "light",
+        pages: [
+          page({ id: "p1" }, box({ padding: 16 }, text("body", "Widescreen slide"))),
+          page(
+            { id: "p2", size: { width: 612, height: 792 } },
+            box({ padding: 16 }, text("body", "Letter slide")),
+          ),
+        ],
+      });
+
+      const cleanDoc = compile(cleanSpec);
+      const overflowDoc = compile(overflowSpec);
+      const mixedDoc = compile(mixedSpec);
+      try {
+        // Default savePptx with baseDir creates nested parent dirs and matches emitPptx().
+        const expectedUnmapped = cleanDoc.emitPptx();
+        savePptx(cleanDoc, "nested/dir/deck.pptx", { baseDir: outRoot });
+        const writtenUnmapped = new Uint8Array(readFileSync(join(outRoot, "nested/dir/deck.pptx")));
+        expect(writtenUnmapped).toEqual(expectedUnmapped);
+
+        const unmappedZip = parseZip(writtenUnmapped);
+        expect(unmappedZip.entryNames()).toContain("ppt/slides/slide1.xml");
+        expect(unmappedZip.entryNames()).toContain("ppt/slides/slide2.xml");
+        expect(unmappedZip.readText("ppt/slides/slide1.xml")).toContain(
+          'typeface="Instrument Sans"',
+        );
+        expect(unmappedZip.readText("ppt/theme/theme1.xml")).toContain(
+          'typeface="Instrument Sans"',
+        );
+
+        // savePptx strips baseDir before forwarding PptxOptions.fontMap to WASM.
+        const mappedOptions: SavePptxOptions = {
+          baseDir: outRoot,
+          fontMap: { "Instrument Sans": "Arial" },
+        };
+        const expectedMapped = cleanDoc.emitPptx({ fontMap: { "Instrument Sans": "Arial" } });
+        savePptx(cleanDoc, "nested/dir/mapped.pptx", mappedOptions);
+        const writtenMapped = new Uint8Array(readFileSync(join(outRoot, "nested/dir/mapped.pptx")));
+        expect(writtenMapped).toEqual(expectedMapped);
+        expect(writtenMapped).not.toEqual(writtenUnmapped);
+
+        const mappedZip = parseZip(writtenMapped);
+        expect(mappedZip.readText("ppt/slides/slide1.xml")).toContain('typeface="Arial"');
+        expect(mappedZip.readText("ppt/slides/slide1.xml")).not.toContain(
+          'typeface="Instrument Sans"',
+        );
+        expect(mappedZip.readText("ppt/theme/theme1.xml")).toContain('typeface="Arial"');
+        expect(mappedZip.readText("ppt/theme/theme1.xml")).not.toContain(
+          'typeface="Instrument Sans"',
+        );
+
+        // Omitted baseDir resolves relative to process.cwd().
+        const cwdRelPptx = relative(process.cwd(), join(outRoot, "cwd-rel/deck.pptx"));
+        savePptx(cleanDoc, cwdRelPptx);
+        expect(new Uint8Array(readFileSync(join(outRoot, "cwd-rel/deck.pptx")))).toEqual(
+          expectedUnmapped,
+        );
+
+        // Forged non-CompiledDocument fails private-field brand check with TypeError before mkdir.
+        const forgedDir = join(outRoot, "forged-pptx-dir");
+        expect(() => {
+          Reflect.apply(savePptx, undefined, [
+            { emitPptx: () => expectedUnmapped },
+            "forged-pptx-dir/out.pptx",
+            { baseDir: outRoot },
+          ]);
+        }).toThrow(TypeError);
+        expect(existsSync(forgedDir)).toBe(false);
+
+        // Blank, whitespace, and non-string paths fail with INVALID_VALUE before emission/mkdir.
+        for (const badPath of ["", "   ", "\t\n", 123, null, undefined]) {
+          expectF10Error(
+            () => Reflect.apply(savePptx, undefined, [overflowDoc, badPath, { baseDir: outRoot }]),
+            "INVALID_VALUE",
+          );
+        }
+
+        // Non-object options or non-string baseDir fail with INVALID_VALUE before mkdir.
+        for (const badOpt of ["not-obj", 42, null, [], { baseDir: 123 }]) {
+          expectF10Error(
+            () => Reflect.apply(savePptx, undefined, [cleanDoc, "bad-pptx-opt/out.pptx", badOpt]),
+            "INVALID_VALUE",
+          );
+        }
+        expect(existsSync(join(outRoot, "bad-pptx-opt"))).toBe(false);
+
+        // Extra unknown options alongside baseDir remain rejected by WASM deny_unknown_fields.
+        expectF10Error(
+          () =>
+            Reflect.apply(savePptx, undefined, [
+              cleanDoc,
+              "unknown-pptx-opt/out.pptx",
+              { baseDir: outRoot, unknownField: true },
+            ]),
+          "INVALID_JSON",
+          undefined,
+          { expectCause: true },
+        );
+        expect(existsSync(join(outRoot, "unknown-pptx-opt"))).toBe(false);
+
+        // Invalid fontMap fails with INVALID_PPTX_OPTIONS (ahead of EMIT_BLOCKED) without mkdir.
+        expectF10Error(
+          () =>
+            savePptx(overflowDoc, "invalid-fontmap-dir/out.pptx", {
+              baseDir: outRoot,
+              fontMap: { "": "Arial" },
+            }),
+          "INVALID_PPTX_OPTIONS",
+          undefined,
+          { expectCause: true },
+        );
+        expectF10Error(
+          () =>
+            savePptx(cleanDoc, "invalid-fontmap-dir/out.pptx", {
+              baseDir: outRoot,
+              fontMap: { "Instrument Sans": "Arial", "instrument sans": "Calibri" },
+            }),
+          "INVALID_PPTX_OPTIONS",
+          undefined,
+          { expectCause: true },
+        );
+        expect(existsSync(join(outRoot, "invalid-fontmap-dir"))).toBe(false);
+
+        // Hard Pass 3 errors fail with EMIT_BLOCKED without creating parent dirs.
+        expectF10Error(
+          () => savePptx(overflowDoc, "blocked-pptx-dir/out.pptx", { baseDir: outRoot }),
+          "EMIT_BLOCKED",
+          undefined,
+          { expectCause: true },
+        );
+        expect(existsSync(join(outRoot, "blocked-pptx-dir"))).toBe(false);
+
+        // Mixed page sizes fail with PPTX_EMIT_FAILED without creating parent dirs.
+        expectF10Error(
+          () => savePptx(mixedDoc, "mixed-pptx-dir/out.pptx", { baseDir: outRoot }),
+          "PPTX_EMIT_FAILED",
+          undefined,
+          { expectCause: true },
+        );
+        expect(existsSync(join(outRoot, "mixed-pptx-dir"))).toBe(false);
+
+        // Unwritable paths (regular file as parent, existing directory as target) throw PPTX_EMIT_FAILED with cause.
+        const regularFile = join(outRoot, "blocker.txt");
+        writeFileSync(regularFile, "not a directory", "utf8");
+        expectF10Error(
+          () => savePptx(cleanDoc, "blocker.txt/out.pptx", { baseDir: outRoot }),
+          "PPTX_EMIT_FAILED",
+          undefined,
+          { expectCause: true },
+        );
+        expectF10Error(
+          () => savePptx(cleanDoc, ".", { baseDir: outRoot }),
+          "PPTX_EMIT_FAILED",
+          undefined,
+          { expectCause: true },
+        );
+
+        // Disposed CompiledDocument throws HANDLE_DISPOSED without creating parent dirs.
+        cleanDoc.dispose();
+        expectF10Error(
+          () => savePptx(cleanDoc, "disposed-pptx-dir/out.pptx", { baseDir: outRoot }),
+          "HANDLE_DISPOSED",
+        );
+        expect(existsSync(join(outRoot, "disposed-pptx-dir"))).toBe(false);
+      } finally {
+        cleanDoc.dispose();
+        overflowDoc.dispose();
+        mixedDoc.dispose();
       }
     } finally {
       rmSync(outRoot, { recursive: true, force: true });

@@ -17,6 +17,7 @@ import type {
   MarkdownOptions,
   MarkdownView,
   PageSummary,
+  PptxOptions,
 } from "./audit.js";
 import { isBuiltDocument, isGenuineUint8Array } from "./built.js";
 import type { DocumentInput } from "./built.js";
@@ -663,6 +664,14 @@ export function hasBundledFonts(): boolean {
 }
 
 /**
+ * Returns `true` when the active WASM build supports PPTX emission.
+ */
+export function hasPptxSupport(): boolean {
+  assertInitialized();
+  return callWasm(() => wasm.hasPptxSupport());
+}
+
+/**
  * Returns `true` when the active WASM build supports SVG image assets.
  */
 export function hasSvgSupport(): boolean {
@@ -883,7 +892,7 @@ let unwrapCompiledDocument = (_doc: CompiledDocument): WasmCompiledDocument => {
 
 /**
  * Opaque compiled document handle exposing Pass 3 layout/glyph/chart diagnostics, audit summaries,
- * Markdown layout maps, strict `emitPdf()`, and permissive `emitDebugPdf()`.
+ * Markdown layout maps, strict `emitPdf()` / `emitPptx()`, and permissive `emitDebugPdf()`.
  */
 export class CompiledDocument implements Disposable {
   #raw: WasmCompiledDocument | null;
@@ -966,6 +975,13 @@ export class CompiledDocument implements Disposable {
       options !== undefined ? serializeOptionsJson(options, "debug PDF options") : undefined;
     return callWasm(() => raw.emitDebugPdf(optionsJson));
   }
+
+  emitPptx(options?: PptxOptions): Uint8Array {
+    const raw = this.#requireRaw();
+    const optionsJson =
+      options !== undefined ? serializeOptionsJson(options, "PPTX options") : undefined;
+    return callWasm(() => raw.emitPptx(optionsJson));
+  }
 }
 
 /** Internal liveness and identity check for `f10-engine/node` host loaders before disk I/O. */
@@ -978,7 +994,7 @@ export function assertLiveImageAssets(images: ImageAssets): void {
   unwrapImageAssets(images);
 }
 
-/** Internal liveness and identity check for `f10-engine/node` PDF save helpers before disk I/O. */
+/** Internal liveness and identity check for `f10-engine/node` output save helpers before disk I/O. */
 export function assertLiveCompiledDocument(compiled: CompiledDocument): void {
   unwrapCompiledDocument(compiled);
 }

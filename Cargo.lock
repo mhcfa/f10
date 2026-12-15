@@ -166,6 +166,7 @@ dependencies = [
  "f10-core",
  "f10-fonts",
  "image-webp",
+ "indexmap",
  "js-sys",
  "png",
  "serde",

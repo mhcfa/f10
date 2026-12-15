@@ -12,9 +12,10 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [features]
-default = ["bundled-fonts", "svg"]
+default = ["bundled-fonts", "svg", "pptx"]
 bundled-fonts = ["dep:f10-fonts"]
 svg = ["f10-core/svg"]
+pptx = ["f10-core/pptx"]
 
 [dependencies]
 f10-core.workspace = true
@@ -27,6 +28,7 @@ wasm-bindgen.workspace = true
 [dev-dependencies]
 f10-fonts.workspace = true
 image-webp.workspace = true
+indexmap.workspace = true
 png.workspace = true
 
 [lints]

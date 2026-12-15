@@ -5,7 +5,7 @@ import { isF10Error } from "../../errors.js";
 import type { FontSet } from "../../runtime.js";
 import { listFontDirFiles, loadFonts } from "../fonts.js";
 import { compile } from "../index.js";
-import { writePdfBytesToFile } from "../pdf.js";
+import { writeOutputBytesToFile } from "../output.js";
 import { findPackageRoot, formatHelp, parseCliArgs, readPackageVersion } from "./args.js";
 import type {
   AgentInitCommand,
@@ -276,7 +276,7 @@ async function runCheck(cmd: CheckCommand, io: CliIo): Promise<number> {
 
 async function runRender(cmd: RenderCommand, io: CliIo): Promise<number> {
   const loaded = await loadDocumentInput(cmd.input, cmd.baseDir, io);
-  let pdfBytes: Uint8Array;
+  let outputBytes: Uint8Array;
   let summary: DocumentSummary;
 
   const fonts = loadCliFonts(cmd.fontSources, cmd.bundledFonts, io.cwd);
@@ -285,11 +285,22 @@ async function runRender(cmd: RenderCommand, io: CliIo): Promise<number> {
     try {
       switch (cmd.mode.kind) {
         case "debug":
-          pdfBytes = compiled.emitDebugPdf(buildDebugPdfOptions(cmd.mode));
+          outputBytes = compiled.emitDebugPdf(buildDebugPdfOptions(cmd.mode));
           break;
         case "strict":
           try {
-            pdfBytes = compiled.emitPdf();
+            outputBytes = compiled.emitPdf();
+          } catch (err: unknown) {
+            if (isF10Error(err) && err.code === "EMIT_BLOCKED") {
+              await io.writeStderr(formatEmitBlockedError(err, compiled.diagnostics()));
+              return 1;
+            }
+            throw err;
+          }
+          break;
+        case "pptx":
+          try {
+            outputBytes = compiled.emitPptx(cmd.mode.pptxOptions);
           } catch (err: unknown) {
             if (isF10Error(err) && err.code === "EMIT_BLOCKED") {
               await io.writeStderr(formatEmitBlockedError(err, compiled.diagnostics()));
@@ -311,17 +322,17 @@ async function runRender(cmd: RenderCommand, io: CliIo): Promise<number> {
     fonts.dispose();
   }
 
-  const statusLine = formatRenderStatus(cmd.output, pdfBytes.byteLength, summary, cmd.mode.kind);
+  const statusLine = formatRenderStatus(cmd.output, outputBytes.byteLength, summary, cmd.mode.kind);
 
   if (cmd.output === "-") {
-    await io.writeStdoutBytes(pdfBytes);
+    await io.writeStdoutBytes(outputBytes);
     await io.writeStderr(statusLine);
     return 0;
   }
 
   const resolvedOutputPath = resolve(io.cwd, cmd.output);
   try {
-    writePdfBytesToFile(resolvedOutputPath, pdfBytes);
+    writeOutputBytesToFile(resolvedOutputPath, outputBytes);
   } catch (err: unknown) {
     throw new CliIoError(
       `failed to write output file "${cmd.output}" (resolved: "${resolvedOutputPath}"): ${describeError(err)}`,

@@ -39,6 +39,10 @@ export interface DebugPdfOptions {
   readonly wrappers?: WrapperDisplay;
 }
 
+export interface PptxOptions {
+  readonly fontMap?: Readonly<Record<string, string>>;
+}
+
 export interface Size {
   readonly width: number;
   readonly height: number;

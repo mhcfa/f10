@@ -1,7 +1,7 @@
 //! Native-testable pure-Rust bridge helpers for JSON options, view parsing, and bundled font loading.
 
 use f10_core::format::ValueFormatSpec;
-use f10_core::{DebugPdfOptions, MarkdownOptions, MarkdownView};
+use f10_core::{DebugPdfOptions, MarkdownOptions, MarkdownView, PptxOptions};
 use serde::Serialize;
 
 use crate::error::WasmErrorPayload;
@@ -29,6 +29,16 @@ pub(crate) fn parse_debug_pdf_options(
     };
     serde_json::from_str::<DebugPdfOptions>(raw)
         .map_err(|err| WasmErrorPayload::invalid_options_json("debug PDF options", &err))
+}
+
+pub(crate) fn parse_pptx_options(
+    options_json: Option<&str>,
+) -> Result<PptxOptions, WasmErrorPayload> {
+    let Some(raw) = options_json else {
+        return Ok(PptxOptions::default());
+    };
+    serde_json::from_str::<PptxOptions>(raw)
+        .map_err(|err| WasmErrorPayload::invalid_options_json("PPTX options", &err))
 }
 
 pub(crate) fn serialize_json<T: Serialize + ?Sized>(
@@ -69,12 +79,14 @@ mod tests {
     use std::num::NonZeroU32;
 
     use f10_core::{
-        DebugPdfOptions, ErrorCode, MarkdownOptions, MarkdownView, PageSelector, WrapperDisplay,
+        DebugPdfOptions, ErrorCode, MarkdownOptions, MarkdownView, PageSelector, PptxOptions,
+        WrapperDisplay,
     };
+    use indexmap::IndexMap;
 
     use crate::bridge::{
         format_number_value, format_signed_delta_value, parse_debug_pdf_options,
-        parse_markdown_options, parse_markdown_view, serialize_json,
+        parse_markdown_options, parse_markdown_view, parse_pptx_options, serialize_json,
     };
 
     #[test]
@@ -181,6 +193,51 @@ mod tests {
             };
             assert_eq!(err.code, ErrorCode::InvalidJson);
             assert_eq!(err.ast_path, None);
+        }
+    }
+
+    #[test]
+    fn parse_pptx_options_handles_defaults_font_map_and_invalid_json() {
+        assert_eq!(parse_pptx_options(None), Ok(PptxOptions::default()));
+        assert_eq!(parse_pptx_options(Some("{}")), Ok(PptxOptions::default()));
+        assert_eq!(
+            parse_pptx_options(Some(r#"{"fontMap":{}}"#)),
+            Ok(PptxOptions::default())
+        );
+
+        let Ok(parsed) = parse_pptx_options(Some(
+            r#"{"fontMap":{"Instrument Sans":"Arial","JetBrains Mono":"Consolas"}}"#,
+        )) else {
+            panic!("valid PPTX options should parse");
+        };
+        let mut expected_map = IndexMap::new();
+        expected_map.insert("Instrument Sans".to_owned(), "Arial".to_owned());
+        expected_map.insert("JetBrains Mono".to_owned(), "Consolas".to_owned());
+        assert_eq!(
+            parsed,
+            PptxOptions {
+                font_map: expected_map,
+            }
+        );
+
+        for bad in [
+            "",
+            "{bad",
+            "null",
+            "42",
+            r#""str""#,
+            r#"{"unknown":true}"#,
+            r#"{"font_map":{"Instrument Sans":"Arial"}}"#,
+            r#"{"fontMap":["Arial"]}"#,
+            r#"{"fontMap":{"Instrument Sans":123}}"#,
+            r#"{"fontMap":null}"#,
+        ] {
+            let Err(err) = parse_pptx_options(Some(bad)) else {
+                panic!("expected INVALID_JSON for {bad:?}");
+            };
+            assert_eq!(err.code, ErrorCode::InvalidJson);
+            assert_eq!(err.ast_path, None);
+            assert!(err.message.contains("PPTX options"));
         }
     }
 
