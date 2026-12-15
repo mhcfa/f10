@@ -2631,6 +2631,18 @@ mod enabled {
         let row_hs1 = tbl1.table_row_heights().unwrap();
         assert_eq!(row_hs1, vec![22 * 12_700, 22 * 12_700]);
         assert_eq!(row_hs1.iter().sum::<i64>(), cy);
+        // Borderless table emits explicit `<a:noFill/>` on every edge of every cell.
+        for r in 0..2 {
+            for c in 0..2 {
+                let cell = tbl1.table_cell(r, c).unwrap();
+                for tag in ["a:lnL", "a:lnR", "a:lnT", "a:lnB"] {
+                    assert!(
+                        cell.cell_border(tag).unwrap().child("a:noFill").is_some(),
+                        "expected {tag} noFill on borderless table cell ({r}, {c})"
+                    );
+                }
+            }
+        }
 
         // Slide 2: header-only table (`rows: []`) emits valid 1-row `<a:tbl>` with exact track pitches.
         let frames_s2 = parsed.slide_graphic_frames(2).unwrap();
@@ -2833,20 +2845,19 @@ mod enabled {
                     assert_no_fill(cell.cell_border("a:lnR").unwrap());
                 }
 
-                // Row 0 owns topRule via lnT; rows 1..4 emit lnT = noFill.
-                if r == 0 {
-                    assert_stroke(
-                        cell.cell_border("a:lnT").unwrap(),
-                        "19050",
-                        "solid",
-                        "111827",
-                        None,
-                    );
-                } else {
-                    assert_no_fill(cell.cell_border("a:lnT").unwrap());
+                // Every row emits its top boundary `horiz_borders[r]` on lnT (and its bottom
+                // boundary `horiz_borders[r + 1]` on lnB) so shared interior borders never vanish
+                // under `hMerge="1"` cells in PowerPoint (which deduplicates identical adjacent edges).
+                let ln_t = cell.cell_border("a:lnT").unwrap();
+                match r {
+                    0 => assert_stroke(ln_t, "19050", "solid", "111827", None),
+                    1 => assert_stroke(ln_t, "12700", "solid", "111827", None),
+                    2 => assert_stroke(ln_t, "6350", "sysDot", "64748B", None),
+                    3 => assert_stroke(ln_t, "9525", "dash", "2563EB", None),
+                    _ => unreachable!(),
                 }
 
-                // Every row owns its bottom boundary: headerBottom (Solid), rowRule (Dotted),
+                // Every row emits its bottom boundary: headerBottom (Solid), rowRule (Dotted),
                 // subtotalTop (Dashed), bottomRule (Double).
                 let ln_b = cell.cell_border("a:lnB").unwrap();
                 match r {
@@ -3029,15 +3040,11 @@ mod enabled {
         assert_eq!(r0c3.cell_border("a:lnT").unwrap().attr("w"), Some("12700"));
         assert_eq!(r0c3.cell_border("a:lnB").unwrap().attr("w"), Some("6350"));
 
-        // Row 1 (second header row): all 3 interior vertical boundaries active; `headerBottom` on `lnB`.
+        // Row 1 (second header row): `headerRowRule` on `lnT` (preserving border beneath row 0's
+        // `hMerge="1"` cells), `headerBottom` on `lnB`, and all 3 interior vertical boundaries active.
         for c in 0..4 {
             let cell = tbl.table_cell(1, c).unwrap();
-            assert!(
-                cell.cell_border("a:lnT")
-                    .unwrap()
-                    .child("a:noFill")
-                    .is_some()
-            );
+            assert_eq!(cell.cell_border("a:lnT").unwrap().attr("w"), Some("6350"));
             assert_eq!(cell.cell_border("a:lnB").unwrap().attr("w"), Some("19050"));
             if c < 3 {
                 assert_eq!(cell.cell_border("a:lnR").unwrap().attr("w"), Some("9525"));
@@ -3051,10 +3058,13 @@ mod enabled {
             }
         }
 
-        // Row 2: interior `gridSpan="3"` owns boundary `2 | 3` via `lnR`; trailing `hMerge` cells match `lnB`.
+        // Row 2: interior `gridSpan="3"` owns boundary `2 | 3` via `lnR`; anchor and trailing
+        // `hMerge` cells carry matching `headerBottom` (`lnT`) and `rowRule` (`lnB`).
         let r2c0 = tbl.table_cell(2, 0).unwrap();
         assert_eq!(r2c0.attr("gridSpan"), Some("3"));
         assert_eq!(r2c0.cell_border("a:lnR").unwrap().attr("w"), Some("9525"));
+        assert_eq!(r2c0.cell_border("a:lnT").unwrap().attr("w"), Some("19050"));
+        assert_eq!(r2c0.cell_border("a:lnB").unwrap().attr("w"), Some("6350"));
         for c in [1, 2] {
             let merged = tbl.table_cell(2, c).unwrap();
             assert_eq!(merged.attr("hMerge"), Some("1"));
@@ -3072,12 +3082,9 @@ mod enabled {
                     .child("a:noFill")
                     .is_some()
             );
-            assert!(
-                merged
-                    .cell_border("a:lnT")
-                    .unwrap()
-                    .child("a:noFill")
-                    .is_some()
+            assert_eq!(
+                merged.cell_border("a:lnT").unwrap().attr("w"),
+                Some("19050")
             );
             assert_eq!(merged.cell_border("a:lnB").unwrap().attr("w"), Some("6350"));
             assert_eq!(
@@ -3086,15 +3093,13 @@ mod enabled {
             );
         }
 
-        // Row 3: single cell owns boundary `0 | 1`; trailing `gridSpan="3"` ends at outer edge (`lnR = noFill`).
-        assert_eq!(
-            tbl.table_cell(3, 0)
-                .unwrap()
-                .cell_border("a:lnR")
-                .unwrap()
-                .attr("w"),
-            Some("9525")
-        );
+        // Row 3: single cell owns boundary `0 | 1`; trailing `gridSpan="3"` ends at outer edge
+        // (`lnR = noFill`); all cells emit `rowRule` on `lnT` (preserving border under row 2's
+        // `hMerge="1"` cells) and `bottomRule` on `lnB`.
+        let r3c0 = tbl.table_cell(3, 0).unwrap();
+        assert_eq!(r3c0.cell_border("a:lnR").unwrap().attr("w"), Some("9525"));
+        assert_eq!(r3c0.cell_border("a:lnT").unwrap().attr("w"), Some("6350"));
+        assert_eq!(r3c0.cell_border("a:lnB").unwrap().attr("w"), Some("12700"));
         let r3c1 = tbl.table_cell(3, 1).unwrap();
         assert_eq!(r3c1.attr("gridSpan"), Some("3"));
         assert!(
@@ -3103,9 +3108,12 @@ mod enabled {
                 .child("a:noFill")
                 .is_some()
         );
+        assert_eq!(r3c1.cell_border("a:lnT").unwrap().attr("w"), Some("6350"));
+        assert_eq!(r3c1.cell_border("a:lnB").unwrap().attr("w"), Some("12700"));
         for c in [2, 3] {
             let merged = tbl.table_cell(3, c).unwrap();
             assert_eq!(merged.attr("hMerge"), Some("1"));
+            assert_eq!(merged.cell_border("a:lnT").unwrap().attr("w"), Some("6350"));
             assert_eq!(
                 merged.cell_border("a:lnB").unwrap().attr("w"),
                 Some("12700")

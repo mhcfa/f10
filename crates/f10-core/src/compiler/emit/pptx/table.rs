@@ -129,11 +129,7 @@ pub(super) fn emit_table(
                             laid_out_row,
                             num_cols,
                             vertical_rules: &laid_out_table.vertical_rules,
-                            ln_t: if row_idx == 0 {
-                                horiz_borders.first().copied().flatten()
-                            } else {
-                                None
-                            },
+                            ln_t: horiz_borders.get(row_idx).copied().flatten(),
                             ln_b: horiz_borders.get(row_idx + 1).copied().flatten(),
                         };
                         w.elem("a:tr", &[("h", h_str.as_str())], |w| {
@@ -812,7 +808,7 @@ mod tests {
     }
 
     #[test]
-    fn border_ownership_matrix_assigns_single_owner_across_spans_and_merges() {
+    fn border_matrix_emits_adjacent_horizontal_and_single_owner_vertical_across_spans() {
         let top_border = BoundTableBorder::Solid {
             weight: pt(1.5),
             color: INK,
@@ -947,15 +943,15 @@ mod tests {
 
         let no_l = "<a:lnL><a:noFill/></a:lnL>";
         let no_r = "<a:lnR><a:noFill/></a:lnR>";
-        let no_t = "<a:lnT><a:noFill/></a:lnT>";
         let has_r = r#"<a:lnR w="9525" cap="flat">"#;
         let has_top = r#"<a:lnT w="19050" cap="flat">"#;
+        let has_mid_t = r#"<a:lnT w="6350" cap="flat">"#;
         let has_mid_b = r#"<a:lnB w="6350" cap="flat">"#;
         let has_bot_b = r#"<a:lnB w="25400" cap="flat" cmpd="dbl">"#;
 
         // Row 0: col 0 anchor owns boundary 1 via lnR; col 1 hMerge has noFill lnL/lnR;
         // col 2 anchor ends at outer edge so noFill lnR; col 3 hMerge has noFill lnL/lnR.
-        // All 4 cells in row 0 own topRule (lnT) and headerBottom (lnB).
+        // All 4 cells in row 0 emit topRule (lnT) and headerBottom (lnB).
         for tc_pr in &tc_prs[0..4] {
             assert!(tc_pr.contains(no_l));
             assert!(tc_pr.contains(has_top));
@@ -966,10 +962,12 @@ mod tests {
         assert!(tc_prs[2].contains(no_r));
         assert!(tc_prs[3].contains(no_r));
 
-        // Row 1: all 4 cells emit lnT=noFill and own bottomRule (Double); cols 0,1,2 own colRule via lnR; col 3 outer right is noFill.
+        // Row 1: all 4 cells emit headerBottom on lnT (matching row 0's lnB so borders under
+        // row 0's hMerge="1" cells never vanish in PowerPoint) and bottomRule (Double) on lnB;
+        // cols 0,1,2 own colRule via lnR; col 3 outer right is noFill.
         for tc_pr in &tc_prs[4..8] {
             assert!(tc_pr.contains(no_l));
-            assert!(tc_pr.contains(no_t));
+            assert!(tc_pr.contains(has_mid_t));
             assert!(tc_pr.contains(has_bot_b));
         }
         assert!(tc_prs[4].contains(has_r));
