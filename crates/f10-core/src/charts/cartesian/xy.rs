@@ -96,14 +96,12 @@ pub struct SolvedXyPlotBox {
     pub size_legend_loc: BubbleSizeLegendLoc,
 }
 
-/// Mutable plot-rendering context supplied to `render_xy_cartesian_frame_with` callbacks.
-pub struct XyPlotContext<'a> {
+/// Mutable plot-rendering context supplied to `render_xy_cartesian_frame_with_premeasured` callbacks.
+pub(crate) struct XyPlotContext<'a> {
     pub plot_box: Rect,
     pub resolved_viewport: ResolvedChartViewport,
     pub x_scale: &'a LinearScale,
     pub y_scale: &'a LinearScale,
-    pub x_value_fmt: Option<&'a ValueFormatSpec>,
-    pub y_value_fmt: Option<&'a ValueFormatSpec>,
     pub legend_card_box: Option<Rect>,
     pub external_legend_boxes: &'a [Rect],
     pub frame_label_boxes: &'a [Rect],
@@ -180,7 +178,8 @@ struct InternalXyPlotBox {
 }
 
 /// Solves exact `FontMeasurer`-driven dual-linear XY margins and `plotBox` bounds.
-pub fn solve_xy_plot_box(
+#[cfg(test)]
+pub(crate) fn solve_xy_plot_box(
     spec: &XyCartesianFrameSpec,
     viewport: ChartViewport,
     theme: &ChartTheme,
@@ -191,7 +190,8 @@ pub fn solve_xy_plot_box(
 }
 
 /// Renders a standalone dual-linear XY Cartesian frame.
-pub fn render_xy_cartesian_frame(
+#[cfg(test)]
+pub(crate) fn render_xy_cartesian_frame(
     spec: &XyCartesianFrameSpec,
     viewport: ChartViewport,
     theme: &ChartTheme,
@@ -201,7 +201,8 @@ pub fn render_xy_cartesian_frame(
 }
 
 /// Renders a dual-linear XY Cartesian frame with a caller plot callback.
-pub fn render_xy_cartesian_frame_with<F>(
+#[cfg(test)]
+pub(crate) fn render_xy_cartesian_frame_with<F>(
     spec: &XyCartesianFrameSpec,
     viewport: ChartViewport,
     theme: &ChartTheme,
@@ -361,8 +362,6 @@ where
         resolved_viewport: solved.resolved_viewport,
         x_scale: &x_scale,
         y_scale: &y_scale,
-        x_value_fmt: spec.x_value_fmt.as_ref(),
-        y_value_fmt: spec.y_value_fmt.as_ref(),
         legend_card_box: solved.legend_card_box,
         external_legend_boxes: &external_legend_boxes,
         frame_label_boxes: &frame_label_boxes,

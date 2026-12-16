@@ -1,3 +1,5 @@
+import { runInNewContext } from "node:vm";
+
 import { describe, expect, it } from "vitest";
 
 import { document, page, pageSize } from "../src/builders.js";
@@ -5,11 +7,21 @@ import { F10Error, isF10Error } from "../src/errors.js";
 import type { DocumentSpec, NodeSpec } from "../src/spec.js";
 import {
   assertFiniteDocumentSpec,
+  assertNeverTag,
   formatMapKey,
+  isPlainRecord,
   normalizeFiniteNumber,
   serializeDocumentSpec,
 } from "../src/validate.js";
 import { baseDoc, expectInvalidValueAt } from "./helpers/assertions.js";
+
+const HOSTILE_PROTOTYPE_CTOR = (): void => {};
+Object.defineProperty(HOSTILE_PROTOTYPE_CTOR, "prototype", {
+  get(): never {
+    throw new Error("prototype-getter-boom");
+  },
+  configurable: true,
+});
 
 describe("formatMapKey", () => {
   it("matches f10-core format_map_key escaping for quotes, backslashes, and control chars", () => {
@@ -788,5 +800,444 @@ describe("assertFiniteDocumentSpec & serializeDocumentSpec", () => {
       () => assertFiniteDocumentSpec(bad),
       "pages[0].root.spec.series[0].values[0]",
     );
+    expectInvalidValueAt(
+      () => serializeDocumentSpec(bad),
+      "pages[0].root.spec.series[0].values[0]",
+    );
+  });
+
+  it("tightens isPlainRecord to plain/null-prototype/cross-realm objects and hardens assertNeverTag", () => {
+    expect(isPlainRecord({})).toBe(true);
+    expect(isPlainRecord({ a: 1 })).toBe(true);
+    expect(isPlainRecord(Object.create(null))).toBe(true);
+    expect(isPlainRecord(runInNewContext("({ a: 1 })"))).toBe(true);
+    expect(isPlainRecord(runInNewContext("Object.create(null)"))).toBe(true);
+
+    class CustomRecord {
+      readonly a = 1;
+    }
+
+    const hostileCtorProto: unknown = Object.create(null);
+    if (typeof hostileCtorProto === "object" && hostileCtorProto !== null) {
+      Reflect.defineProperty(hostileCtorProto, "constructor", {
+        get(): never {
+          throw new Error("ctor-getter-boom");
+        },
+        configurable: true,
+      });
+    }
+    const objWithHostileCtorProto: unknown = Object.create(
+      typeof hostileCtorProto === "object" ? hostileCtorProto : null,
+    );
+
+    const protoWithHostileCtorPrototype: unknown = Object.create(null);
+    if (
+      typeof protoWithHostileCtorPrototype === "object" &&
+      protoWithHostileCtorPrototype !== null
+    ) {
+      Reflect.defineProperty(protoWithHostileCtorPrototype, "constructor", {
+        value: HOSTILE_PROTOTYPE_CTOR,
+        configurable: true,
+      });
+    }
+    const objWithHostileCtorPrototype: unknown = Object.create(
+      typeof protoWithHostileCtorPrototype === "object" ? protoWithHostileCtorPrototype : null,
+    );
+
+    const nonPlain: readonly unknown[] = [
+      null,
+      undefined,
+      0,
+      "str",
+      true,
+      Symbol("s"),
+      [],
+      new Date(),
+      new Map(),
+      new Set(),
+      /abc/,
+      new Uint8Array([1]),
+      new CustomRecord(),
+      Object.create({ inherited: true }),
+      objWithHostileCtorProto,
+      objWithHostileCtorPrototype,
+      runInNewContext("Object.create(Object.create(null))"),
+      runInNewContext("new Date()"),
+      new Number(1),
+      new String("a"),
+      new Boolean(true),
+    ];
+    for (const candidate of nonPlain) {
+      expect(isPlainRecord(candidate)).toBe(false);
+    }
+
+    // assertNeverTag safely handles throwing `type` getters, symbols, null-proto, and hostile toString.
+    const nullProtoTag: unknown = Object.create(null);
+    const hostileVariants: readonly unknown[] = [
+      {
+        get type(): never {
+          throw new Error("getter-boom");
+        },
+      },
+      { type: Symbol("bad-tag") },
+      { type: nullProtoTag },
+      {
+        type: {
+          toString(): string {
+            throw new Error("toString-boom");
+          },
+        },
+      },
+    ];
+    for (const variant of hostileVariants) {
+      const err = expectInvalidValueAt(
+        () => Reflect.apply(assertNeverTag, undefined, [variant, "pages[0].root.fill"]),
+        "pages[0].root.fill.type",
+      );
+      expect(err.message).toContain("pages[0].root.fill.type");
+    }
+  });
+
+  it("validates zero-clone serializeDocumentSpec with full parity on toJSON hooks, sparse arrays, dense undefined, non-plain objects, cycles, DAGs, and frozen inputs", () => {
+    // Deeply frozen spec with -0 and dense undefined array entries serializes without cloning/mutating.
+    const sharedBox = Object.freeze({ type: "box" as const, radius: -0 });
+    const frozenSpec = Object.freeze({
+      defaultPageSize: Object.freeze({ width: 960, height: 540 }),
+      themes: Object.freeze({
+        light: Object.freeze({
+          colors: Object.freeze({ ink: "#111827" }),
+          fonts: Object.freeze({ sans: Object.freeze(["Instrument Sans"]) }),
+          textStyles: Object.freeze({
+            body: Object.freeze({
+              fontRole: "sans",
+              size: 10,
+              weight: 400,
+              leading: 14,
+              letterSpacing: -0,
+              color: "ink",
+            }),
+          }),
+          tableStyles: Object.freeze({}),
+        }),
+      }),
+      defaultTheme: "light",
+      pages: Object.freeze([
+        Object.freeze({
+          type: "page" as const,
+          root: Object.freeze({
+            type: "stack" as const,
+            gap: -0,
+            children: Object.freeze([
+              Object.freeze({ size: Object.freeze({ type: "auto" as const }), node: sharedBox }),
+              Object.freeze({ size: Object.freeze({ type: "auto" as const }), node: sharedBox }),
+            ]),
+          }),
+        }),
+      ]),
+    });
+
+    const jsonFromFrozen = serializeDocumentSpec(frozenSpec);
+    expect(jsonFromFrozen).toBe(JSON.stringify(assertFiniteDocumentSpec(frozenSpec)));
+    expect(Object.is(sharedBox.radius, -0)).toBe(true);
+
+    // Dense array with explicit `undefined` serializes to `null` identically across both paths.
+    const denseUndefDoc = {
+      ...baseDoc(),
+      pages: [{ type: "page", root: { type: "box", extra: [1, undefined, -0] } }],
+    };
+    const denseJson: unknown = Reflect.apply(serializeDocumentSpec, undefined, [denseUndefDoc]);
+    const denseCloned: unknown = Reflect.apply(assertFiniteDocumentSpec, undefined, [
+      denseUndefDoc,
+    ]);
+    expect(denseJson).toBe(JSON.stringify(denseCloned));
+    expect(denseJson).toContain('"extra":[1,null,0]');
+
+    // Sparse array holes fail at exact index astPath in both assertFiniteDocumentSpec and serializeDocumentSpec.
+    const sparseArr: unknown[] = [];
+    sparseArr.length = 2;
+    sparseArr[0] = 1;
+    const sparseDoc = {
+      ...baseDoc(),
+      pages: [{ type: "page", root: { type: "box", extra: sparseArr } }],
+    };
+    expectInvalidValueAt(
+      () => Reflect.apply(assertFiniteDocumentSpec, undefined, [sparseDoc]),
+      "pages[0].root.extra[1]",
+    );
+    expectInvalidValueAt(
+      () => Reflect.apply(serializeDocumentSpec, undefined, [sparseDoc]),
+      "pages[0].root.extra[1]",
+    );
+
+    // Shared object reused across f64 chart values and f32 normal context: f32 overflow still caught in normal context.
+    const sharedLarge = { min: 1e100, max: 2e100 };
+    const sharedMixedContextDoc = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "stack",
+            children: [
+              {
+                node: {
+                  type: "chart",
+                  spec: {
+                    type: "timelineBars",
+                    categories: ["A"],
+                    values: [1e100],
+                    yLim: sharedLarge,
+                  },
+                },
+              },
+              {
+                node: {
+                  type: "box",
+                  extra: sharedLarge,
+                },
+              },
+            ],
+          },
+        },
+      ],
+    };
+    expectInvalidValueAt(
+      () => Reflect.apply(serializeDocumentSpec, undefined, [sharedMixedContextDoc]),
+      "pages[0].root.children[1].node.extra.min",
+    );
+    expectInvalidValueAt(
+      () => Reflect.apply(assertFiniteDocumentSpec, undefined, [sharedMixedContextDoc]),
+      "pages[0].root.children[1].node.extra.min",
+    );
+
+    // Nested non-plain objects (Date/Map/Set/RegExp/Uint8Array) rejected in both paths.
+    for (const nonPlain of [new Date(), new Map(), new Set(), /re/, new Uint8Array([1])]) {
+      const badObjDoc = {
+        ...baseDoc(),
+        pages: [{ type: "page", root: { type: "box", extra: nonPlain } }],
+      };
+      expectInvalidValueAt(
+        () => Reflect.apply(serializeDocumentSpec, undefined, [badObjDoc]),
+        "pages[0].root.extra",
+      );
+      expectInvalidValueAt(
+        () => Reflect.apply(assertFiniteDocumentSpec, undefined, [badObjDoc]),
+        "pages[0].root.extra",
+      );
+    }
+
+    // Non-enumerable own `toJSON` on nested plain object, null-prototype object, root, and array are rejected.
+    const nonEnumToJsonObj: Record<string, unknown> = { ok: 1 };
+    Object.defineProperty(nonEnumToJsonObj, "toJSON", {
+      value: () => ({ width: Number.NaN }),
+      enumerable: false,
+      configurable: true,
+    });
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(serializeDocumentSpec, undefined, [
+          {
+            ...baseDoc(),
+            pages: [{ type: "page", root: { type: "box", extra: nonEnumToJsonObj } }],
+          },
+        ]),
+      "pages[0].root.extra.toJSON",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(assertFiniteDocumentSpec, undefined, [
+          {
+            ...baseDoc(),
+            pages: [{ type: "page", root: { type: "box", extra: nonEnumToJsonObj } }],
+          },
+        ]),
+      "pages[0].root.extra.toJSON",
+    );
+
+    const nullProtoToJson: unknown = Object.create(null);
+    if (typeof nullProtoToJson === "object" && nullProtoToJson !== null) {
+      Reflect.defineProperty(nullProtoToJson, "toJSON", {
+        value: () => ({ width: Number.NaN }),
+        enumerable: false,
+        configurable: true,
+      });
+    }
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(serializeDocumentSpec, undefined, [
+          {
+            ...baseDoc(),
+            pages: [{ type: "page", root: { type: "box", extra: nullProtoToJson } }],
+          },
+        ]),
+      "pages[0].root.extra.toJSON",
+    );
+
+    const rootNonEnumToJson = baseDoc();
+    Object.defineProperty(rootNonEnumToJson, "toJSON", {
+      value: () => ({ width: Number.NaN }),
+      enumerable: false,
+      configurable: true,
+    });
+    expectInvalidValueAt(() => serializeDocumentSpec(rootNonEnumToJson), "toJSON");
+    expectInvalidValueAt(() => assertFiniteDocumentSpec(rootNonEnumToJson), "toJSON");
+
+    const arrayNonEnumToJson = [1, 2];
+    Object.defineProperty(arrayNonEnumToJson, "toJSON", {
+      value: () => [Number.NaN],
+      enumerable: false,
+      configurable: true,
+    });
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(serializeDocumentSpec, undefined, [
+          {
+            ...baseDoc(),
+            pages: [{ type: "page", root: { type: "box", extra: arrayNonEnumToJson } }],
+          },
+        ]),
+      "pages[0].root.extra.toJSON",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(assertFiniteDocumentSpec, undefined, [
+          {
+            ...baseDoc(),
+            pages: [{ type: "page", root: { type: "box", extra: arrayNonEnumToJson } }],
+          },
+        ]),
+      "pages[0].root.extra.toJSON",
+    );
+
+    // Hostile non-enumerable `toJSON` getter throwing is caught and wrapped in F10Error("INVALID_VALUE").
+    const hostileToJsonObj: Record<string, unknown> = {};
+    Object.defineProperty(hostileToJsonObj, "toJSON", {
+      get(): never {
+        throw new Error("tojson-getter-boom");
+      },
+      enumerable: false,
+      configurable: true,
+    });
+    const hostileToJsonErr = expectInvalidValueAt(
+      () =>
+        Reflect.apply(serializeDocumentSpec, undefined, [
+          {
+            ...baseDoc(),
+            pages: [{ type: "page", root: { type: "box", extra: hostileToJsonObj } }],
+          },
+        ]),
+      "pages[0].root.extra.toJSON",
+    );
+    expect(hostileToJsonErr.cause).toBeInstanceOf(Error);
+
+    // Non-function `toJSON` data property passes walk and is preserved for Rust deny_unknown_fields.
+    const nonFnToJsonDoc = {
+      ...baseDoc(),
+      pages: [{ type: "page", root: { type: "box", extra: { toJSON: 42 } } }],
+    };
+    const nonFnSerialized: unknown = Reflect.apply(serializeDocumentSpec, undefined, [
+      nonFnToJsonDoc,
+    ]);
+    expect(nonFnSerialized).toContain('"toJSON":42');
+
+    // Inherited Object.prototype.toJSON and Array.prototype.toJSON functions are rejected.
+    const objProto: unknown = Object.getPrototypeOf({});
+    if (typeof objProto === "object" && objProto !== null) {
+      Reflect.defineProperty(objProto, "toJSON", {
+        value: () => ({ width: Number.NaN }),
+        configurable: true,
+        writable: true,
+      });
+      try {
+        expectInvalidValueAt(() => serializeDocumentSpec(baseDoc()), "toJSON");
+        expectInvalidValueAt(() => assertFiniteDocumentSpec(baseDoc()), "toJSON");
+      } finally {
+        Reflect.deleteProperty(objProto, "toJSON");
+      }
+    }
+
+    const arrProto: unknown = Object.getPrototypeOf([]);
+    if (typeof arrProto === "object" && arrProto !== null) {
+      Reflect.defineProperty(arrProto, "toJSON", {
+        value: () => [Number.NaN],
+        configurable: true,
+        writable: true,
+      });
+      try {
+        expectInvalidValueAt(
+          () => serializeDocumentSpec(baseDoc()),
+          'themes["light"].fonts["sans"].toJSON',
+        );
+        expectInvalidValueAt(
+          () => assertFiniteDocumentSpec(baseDoc()),
+          'themes["light"].fonts["sans"].toJSON',
+        );
+      } finally {
+        Reflect.deleteProperty(arrProto, "toJSON");
+      }
+    }
+
+    // Non-enumerable own `type` tags do not unlock f64 context in either assertFiniteDocumentSpec
+    // or serializeDocumentSpec (1:1 parity with own enumerable serialization keys).
+    const nonEnumChartSpec: Record<string, unknown> = { categories: ["A"], values: [1e100] };
+    Object.defineProperty(nonEnumChartSpec, "type", {
+      value: "timelineBars",
+      enumerable: false,
+      configurable: true,
+    });
+    const nonEnumChartDoc = {
+      ...baseDoc(),
+      pages: [{ type: "page", root: { type: "chart", spec: nonEnumChartSpec } }],
+    };
+    expectInvalidValueAt(
+      () => Reflect.apply(assertFiniteDocumentSpec, undefined, [nonEnumChartDoc]),
+      "pages[0].root.spec.values[0]",
+    );
+    expectInvalidValueAt(
+      () => Reflect.apply(serializeDocumentSpec, undefined, [nonEnumChartDoc]),
+      "pages[0].root.spec.values[0]",
+    );
+
+    // Null-prototype chart spec honors enumerable `type` for f64 and ignores non-enumerable `type`.
+    const nullProtoNonEnumChart: unknown = Object.create(null);
+    if (typeof nullProtoNonEnumChart === "object" && nullProtoNonEnumChart !== null) {
+      Reflect.defineProperty(nullProtoNonEnumChart, "type", {
+        value: "timelineBars",
+        enumerable: false,
+        configurable: true,
+      });
+      Reflect.set(nullProtoNonEnumChart, "categories", ["A"]);
+      Reflect.set(nullProtoNonEnumChart, "values", [1e100]);
+    }
+    const nullProtoNonEnumDoc = {
+      ...baseDoc(),
+      pages: [{ type: "page", root: { type: "chart", spec: nullProtoNonEnumChart } }],
+    };
+    expectInvalidValueAt(
+      () => Reflect.apply(assertFiniteDocumentSpec, undefined, [nullProtoNonEnumDoc]),
+      "pages[0].root.spec.values[0]",
+    );
+    expectInvalidValueAt(
+      () => Reflect.apply(serializeDocumentSpec, undefined, [nullProtoNonEnumDoc]),
+      "pages[0].root.spec.values[0]",
+    );
+
+    const nullProtoEnumChart: unknown = Object.create(null);
+    if (typeof nullProtoEnumChart === "object" && nullProtoEnumChart !== null) {
+      Reflect.set(nullProtoEnumChart, "type", "timelineBars");
+      Reflect.set(nullProtoEnumChart, "categories", ["A"]);
+      Reflect.set(nullProtoEnumChart, "values", [1e100]);
+    }
+    const nullProtoEnumDoc = {
+      ...baseDoc(),
+      pages: [{ type: "page", root: { type: "chart", spec: nullProtoEnumChart } }],
+    };
+    const serializedNullProtoChart: unknown = Reflect.apply(serializeDocumentSpec, undefined, [
+      nullProtoEnumDoc,
+    ]);
+    const clonedNullProtoChart: unknown = Reflect.apply(assertFiniteDocumentSpec, undefined, [
+      nullProtoEnumDoc,
+    ]);
+    expect(serializedNullProtoChart).toBe(JSON.stringify(clonedNullProtoChart));
   });
 });

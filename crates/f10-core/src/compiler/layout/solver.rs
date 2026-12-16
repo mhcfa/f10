@@ -8,7 +8,7 @@ use crate::compiler::bind::{
     BoundBox, BoundChart, BoundDocument, BoundImage, BoundIndexedNode, BoundNode, BoundPage,
     BoundRule, BoundRunStyle, BoundText, BoundTextRun, FontStackId,
 };
-use crate::compiler::ingest::{ValidatedFlexItem, ValidatedSlotSize};
+use crate::compiler::ingest::ValidatedFlexItem;
 use crate::compiler::layout::table::{LaidOutTable, TableNodeMeta, solve_table};
 use crate::compiler::layout::{
     AxisConstraint, BoxConstraints, LaidOutDocument, LaidOutGrid, LaidOutList, LaidOutNode,
@@ -781,9 +781,7 @@ impl<'a> PageSolver<'a> {
         let main_c = main_axis.constraint(constraints);
         let cross_c = cross_axis.constraint(constraints);
 
-        let has_flex = children
-            .iter()
-            .any(|item| matches!(item.size, ValidatedSlotSize::Flex(_)));
+        let has_flex = children.iter().any(|item| item.size.is_flexible());
 
         let mut treat_flex_as_auto = false;
         let mut effective_justify = justify;
@@ -829,7 +827,7 @@ impl<'a> PageSolver<'a> {
 
         // Pass A: measure all `auto` items (and all items when recovering from unbounded main axis).
         for (item, slot_cell) in children.iter().zip(&mut measured_slots) {
-            let is_auto = treat_flex_as_auto || matches!(item.size, ValidatedSlotSize::Auto);
+            let is_auto = treat_flex_as_auto || item.size.is_auto();
             if !is_auto {
                 continue;
             }
@@ -865,14 +863,11 @@ impl<'a> PageSolver<'a> {
             if active_flex {
                 let total_weight: f64 = children
                     .iter()
-                    .filter_map(|item| match item.size {
-                        ValidatedSlotSize::Auto => None,
-                        ValidatedSlotSize::Flex(weight) => Some(f64::from(weight)),
-                    })
+                    .filter_map(|item| item.size.flex_weight().map(f64::from))
                     .sum();
 
                 for (item, slot_cell) in children.iter().zip(&mut measured_slots) {
-                    let ValidatedSlotSize::Flex(weight) = item.size else {
+                    let Some(weight) = item.size.flex_weight() else {
                         continue;
                     };
                     let slot_main = if total_weight > 0.0 {

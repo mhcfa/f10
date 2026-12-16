@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::charts::ChartScene;
 use crate::compiler::bind::{BoundBox, BoundDocument, BoundIndexedNode, BoundNode};
 use crate::compiler::layout::{LaidOutDocument, LaidOutGrid, LaidOutNode, LaidOutNodeKind};
-use crate::diagnostic::{Diagnostic, DiagnosticCode, Severity};
+use crate::diagnostic::{Diagnostic, DiagnosticCode};
 use crate::error::F10Error;
 use crate::geometry::{Rect, Size, format_pt_f64};
 use crate::id::NodeId;
@@ -307,25 +307,6 @@ pub(crate) fn normalize_inline(raw: &str) -> String {
         }
     }
     out
-}
-
-pub(crate) const fn severity_str(severity: Severity) -> &'static str {
-    match severity {
-        Severity::Error => "error",
-        Severity::Warning => "warning",
-    }
-}
-
-pub(crate) const fn diagnostic_code_str(code: DiagnosticCode) -> &'static str {
-    match code {
-        DiagnosticCode::Overflow => "OVERFLOW",
-        DiagnosticCode::UnboundedSize => "UNBOUNDED_SIZE",
-        DiagnosticCode::GridCollision => "GRID_COLLISION",
-        DiagnosticCode::GridOutOfBounds => "GRID_OUT_OF_BOUNDS",
-        DiagnosticCode::MissingGlyph => "MISSING_GLYPH",
-        DiagnosticCode::ChartTooSmall => "CHART_TOO_SMALL",
-        DiagnosticCode::ChartLabelCollision => "CHART_LABEL_COLLISION",
-    }
 }
 
 pub(crate) const fn bound_node_kind_str(kind: &BoundNode) -> &'static str {

@@ -206,7 +206,8 @@ impl LinearScale {
         (self.bounds.min(), self.bounds.max())
     }
 
-    pub const fn range(&self) -> (Pt, Pt) {
+    #[cfg(test)]
+    pub(crate) const fn range(&self) -> (Pt, Pt) {
         self.range
     }
 
@@ -271,23 +272,28 @@ impl BandScale {
         })
     }
 
-    pub fn categories(&self) -> &[String] {
+    #[cfg(test)]
+    pub(crate) fn categories(&self) -> &[String] {
         &self.categories
     }
 
-    pub fn len(&self) -> usize {
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
         self.categories.len()
     }
 
-    pub fn is_empty(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
         self.categories.is_empty()
     }
 
-    pub const fn range(&self) -> (Pt, Pt) {
+    #[cfg(test)]
+    pub(crate) const fn range(&self) -> (Pt, Pt) {
         self.range
     }
 
-    pub const fn step(&self) -> f64 {
+    #[cfg(test)]
+    pub(crate) const fn step(&self) -> f64 {
         self.step_f64
     }
 
@@ -302,7 +308,7 @@ impl BandScale {
         }
         let r0 = f64::from(self.range.0.get());
         let pos = r0 + ((index as f64) + 0.5) * self.step_f64;
-        pt_from_f64("band.center", pos).ok()
+        Some(Pt::clamp_f64(pos, self.range.0, self.range.1))
     }
 
     /// Returns the leading edge of category `index`'s padded band, or `None` if out of bounds.
@@ -313,7 +319,7 @@ impl BandScale {
         let r0 = f64::from(self.range.0.get());
         let inset = 0.5 * self.step_f64 * self.padding_fraction;
         let pos = r0 + (index as f64) * self.step_f64 + inset;
-        pt_from_f64("band.start", pos).ok()
+        Some(Pt::clamp_f64(pos, self.range.0, self.range.1))
     }
 
     /// Returns the unpadded slot boundary where category `index` begins, or `None` if out of bounds.
@@ -323,7 +329,7 @@ impl BandScale {
         }
         let r0 = f64::from(self.range.0.get());
         let pos = r0 + (index as f64) * self.step_f64;
-        pt_from_f64("band.slot_start", pos).ok()
+        Some(Pt::clamp_f64(pos, self.range.0, self.range.1))
     }
 
     /// Returns the unpadded slot boundary where category `index` ends, or `None` if out of bounds.
@@ -339,7 +345,7 @@ impl BandScale {
         }
         let r0 = f64::from(self.range.0.get());
         let pos = r0 + ((index + 1) as f64) * self.step_f64;
-        pt_from_f64("band.slot_end", pos).ok()
+        Some(Pt::clamp_f64(pos, self.range.0, self.range.1))
     }
 }
 
@@ -375,22 +381,7 @@ pub(crate) fn validate_optional_chart_text(
     let Some(text) = label else {
         return Ok(());
     };
-    if let Some(ctrl) = text.chars().find(|ch| ch.is_control()) {
-        return Err(ChartError::InvalidInput {
-            field,
-            message: format!(
-                "contains forbidden control character U+{:04X}",
-                u32::from(ctrl)
-            ),
-        });
-    }
-    if text.trim().is_empty() {
-        return Err(ChartError::InvalidInput {
-            field,
-            message: format!("{field} must not be blank"),
-        });
-    }
-    Ok(())
+    validate_chart_text(field, field, text)
 }
 
 pub(crate) fn validate_categories(categories: &[String]) -> Result<(), ChartError> {
@@ -1157,5 +1148,24 @@ mod tests {
             assert_eq!(scale.slot_end(count), None);
             assert_eq!(scale.slot_end(usize::MAX), None);
         }
+    }
+
+    #[test]
+    fn validate_optional_chart_text_matches_validate_chart_text_prefix_on_control_and_blank() {
+        use super::{validate_chart_text, validate_optional_chart_text};
+
+        assert_eq!(validate_optional_chart_text("axis_label", None), Ok(()));
+        assert_eq!(
+            validate_optional_chart_text("axis_label", Some("Revenue ($M)")),
+            Ok(())
+        );
+        assert_eq!(
+            validate_optional_chart_text("axis_label", Some("   ")),
+            validate_chart_text("axis_label", "axis_label", "   ")
+        );
+        assert_eq!(
+            validate_optional_chart_text("axis_label", Some("Revenue\n($M)")),
+            validate_chart_text("axis_label", "axis_label", "Revenue\n($M)")
+        );
     }
 }

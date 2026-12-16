@@ -149,7 +149,7 @@ pub(super) fn format_and_measure_slice_labels(
     missing_glyphs: &mut Vec<MissingGlyph>,
 ) -> Result<Vec<Option<PreparedSliceLabel>>, ChartError> {
     let mode = common.slice_labels;
-    if matches!(mode, SliceLabelMode::None) {
+    if mode.is_none() {
         return Ok(vec![None; common.slices.len()]);
     }
 
@@ -275,7 +275,7 @@ pub(super) fn solve_circle_and_placement(
     let count = slices.len();
     let cardinality = SliceCardinality::from_count(count);
 
-    if matches!(slice_labels, SliceLabelMode::None) {
+    if slice_labels.is_none() {
         let mask = vec![false; count];
         let (circle, diameter) = compute_circle_for_mask(
             plot_box,
@@ -741,8 +741,9 @@ pub(super) fn emit_polar_labels(
             match try_place_inside_label(slice, lbl, env.circle, cardinality, env.density)? {
                 Some(placed) => placed,
                 None => {
-                    if matches!(env.placement, SliceLabelPlacement::Inside) {
-                        inside_overflow_count += 1;
+                    match env.placement {
+                        SliceLabelPlacement::Inside => inside_overflow_count += 1,
+                        SliceLabelPlacement::Auto | SliceLabelPlacement::Outside => {}
                     }
                     let fallback_pos = default_inside_position(slice, env.circle, cardinality)?;
                     let rect = chart_text_aabb(

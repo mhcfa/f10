@@ -2946,9 +2946,141 @@ fn measure_and_shape_text_matches_measure_text_and_exposes_rtl_and_glyph_runs() 
     // Zero size returns zeroed metrics + preserves missing glyphs on both outputs.
     let zero_style = measure_style(&latin_families, 0.0);
     let (zero_m, zero_s) = shaper.measure_and_shape_text("\u{4E2D}", &zero_style);
+    assert_eq!(zero_m, shaper.measure_text("\u{4E2D}", &zero_style));
     assert_eq!(zero_m.width, Pt::ZERO);
     assert_eq!(zero_m.ascent, Pt::ZERO);
     assert_eq!(zero_m.cap_height, Pt::ZERO);
     assert_eq!(zero_m.missing_glyphs.len(), 1);
     assert_eq!(zero_s.missing_glyphs, zero_m.missing_glyphs);
+}
+
+#[test]
+fn measure_text_fast_path_exact_parity_with_measure_and_shape_text() {
+    let mut fonts = default_latin_font_set();
+    fonts.register(build_synthetic_arabic_font()).unwrap();
+    fonts.register(build_synthetic_cjk_font()).unwrap();
+    let shaper = TextShaper::new(&fonts);
+
+    let latin = ["Instrument Sans"];
+    let serif = ["Newsreader"];
+    let rtl_stack = ["Instrument Sans", "Test Arabic"];
+    let unmatched = ["NoSuchFontFamily"];
+
+    let latin_regular = measure_style(&latin, 10.0);
+    let latin_bold_italic_spaced = TextMeasureStyle {
+        families: &latin,
+        size: pt(12.0),
+        weight: 700,
+        italic: true,
+        letter_spacing: pt(1.25),
+        tnum: true,
+    };
+    let serif_regular = measure_style(&serif, 11.0);
+    let rtl_style = measure_style(&rtl_stack, 10.0);
+    let unmatched_style = measure_style(&unmatched, 10.0);
+    let zero_latin = measure_style(&latin, 0.0);
+    let zero_unmatched = measure_style(&unmatched, 0.0);
+
+    // 1. Ligatures: verify bundled font genuinely forms ligatures and fast path matches exactly.
+    for (text, style) in [
+        ("fi fl", &latin_regular),
+        ("office", &latin_regular),
+        ("fi fl office", &serif_regular),
+        ("fi 123.45", &latin_bold_italic_spaced),
+    ] {
+        let (expected, shaped) = shaper.measure_and_shape_text(text, style);
+        let actual = shaper.measure_text(text, style);
+        assert_eq!(actual, expected, "ligature parity mismatch for {text:?}");
+        assert!(actual.missing_glyphs.is_empty());
+        assert!(actual.width.is_positive());
+        if text == "fi fl" || text == "office" {
+            let glyph_count: usize = shaped
+                .lines
+                .iter()
+                .flat_map(|l| l.glyph_runs.iter())
+                .map(|r| r.glyphs.len())
+                .sum();
+            assert!(
+                glyph_count < text.chars().count(),
+                "expected ligature glyph reduction for {text:?}, got {glyph_count} glyphs"
+            );
+        }
+    }
+
+    // 2. Multiline strings (plain, trailing newline, and mixed missing glyphs across lines).
+    for (text, style, expected_missing) in [
+        ("alpha\nbeta gamma", &latin_regular, 0usize),
+        ("alpha\n", &latin_regular, 0usize),
+        ("alpha\u{4E2D}\nbeta\u{6587} gamma", &latin_regular, 2usize),
+    ] {
+        let (expected, shaped) = shaper.measure_and_shape_text(text, style);
+        let actual = shaper.measure_text(text, style);
+        assert_eq!(actual, expected, "multiline parity mismatch for {text:?}");
+        assert_eq!(shaped.lines.len(), 2, "expected 2 lines for {text:?}");
+        assert_eq!(actual.missing_glyphs.len(), expected_missing);
+    }
+
+    // 3. RTL Arabic (plain, mixed RTL + missing glyphs verifying logical-order sort, multiline RTL).
+    for (text, expected_missing) in [
+        ("\u{0627}\u{0628}\u{062A}", 0usize),
+        ("\u{0627}\u{4E2D}\u{0628}\u{6587}\u{062A}", 2usize),
+        ("\u{0627}\u{0628}\n\u{062A}\u{4E2D}", 1usize),
+    ] {
+        let (expected, shaped) = shaper.measure_and_shape_text(text, &rtl_style);
+        let actual = shaper.measure_text(text, &rtl_style);
+        assert_eq!(actual, expected, "RTL parity mismatch for {text:?}");
+        assert!(shaped.is_rtl);
+        assert_eq!(actual.missing_glyphs.len(), expected_missing);
+    }
+
+    // 4. Missing glyphs (present + missing, ligature + missing, unmatched font stack, multiline unmatched).
+    for (text, style, expected_missing) in [
+        ("USD \u{4E2D}\u{6587} 100", &latin_regular, 2usize),
+        ("fi\u{4E2D}fl", &latin_regular, 1usize),
+        ("Hello", &unmatched_style, 5usize),
+        ("line1\nline2", &unmatched_style, 10usize),
+    ] {
+        let (expected, _) = shaper.measure_and_shape_text(text, style);
+        let actual = shaper.measure_text(text, style);
+        assert_eq!(
+            actual, expected,
+            "missing glyph parity mismatch for {text:?}"
+        );
+        assert_eq!(actual.missing_glyphs.len(), expected_missing);
+    }
+
+    // 5. Empty string (positive size, zero size, unmatched stack).
+    for style in [
+        &latin_regular,
+        &zero_latin,
+        &unmatched_style,
+        &zero_unmatched,
+    ] {
+        let (expected, shaped) = shaper.measure_and_shape_text("", style);
+        let actual = shaper.measure_text("", style);
+        assert_eq!(
+            actual, expected,
+            "empty string parity mismatch for {style:?}"
+        );
+        assert_eq!(actual.width, Pt::ZERO);
+        assert!(actual.missing_glyphs.is_empty());
+        assert!(shaped.lines.is_empty());
+    }
+
+    // 6. Zero size with non-empty text (present glyphs, missing glyphs, multiline missing, unmatched).
+    for (text, style, expected_missing) in [
+        ("Hello", &zero_latin, 0usize),
+        ("\u{4E2D}", &zero_latin, 1usize),
+        ("A\u{4E2D}\nB\u{6587}", &zero_latin, 2usize),
+        ("Hi\n!", &zero_unmatched, 3usize),
+    ] {
+        let (expected, _) = shaper.measure_and_shape_text(text, style);
+        let actual = shaper.measure_text(text, style);
+        assert_eq!(actual, expected, "zero-size parity mismatch for {text:?}");
+        assert_eq!(actual.width, Pt::ZERO);
+        assert_eq!(actual.ascent, Pt::ZERO);
+        assert_eq!(actual.descent, Pt::ZERO);
+        assert_eq!(actual.cap_height, Pt::ZERO);
+        assert_eq!(actual.missing_glyphs.len(), expected_missing);
+    }
 }

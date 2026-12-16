@@ -6,13 +6,13 @@ use std::f64::consts::FRAC_1_SQRT_2;
 use crate::charts::bars::VerticalLabelPlacement;
 use crate::charts::cartesian::{CartesianPlotContext, ChartOrientation, SecondaryValueAxisSpec};
 use crate::charts::marks::bar_label::{
-    BarLabelHost, BarLabelPlacement, PrimaryLabelPlacementState, PrimaryLabelTable, RelocatedLabel,
-    RelocationCandidate, RelocationEnv, try_relocate_bar_label_crown,
+    BarLabelHost, BarLabelPlacement, LabelBackdrop, PrimaryLabelPlacementState, PrimaryLabelTable,
+    RelocatedLabel, RelocationCandidate, RelocationEnv, try_relocate_bar_label_crown,
     validate_relocation_candidate,
 };
 use crate::charts::marks::common::{
     InlineLabelColor, InlineLabelRequest, MarkRenderEnv, PlotCanvas, mark_label_gap_pt,
-    place_scored_inline_label,
+    place_scored_inline_label, resolve_raw_label_candidates,
 };
 use crate::charts::marks::geom::{
     Aabb, Segment2D, SeriesObstacles, segment_interior_overlap_length,
@@ -30,7 +30,7 @@ use crate::charts::multi_scenario_lines::series::{
 use crate::charts::scales::{LinearScale, normalize_f64_zero};
 use crate::charts::scene::{
     ChartClipState, ChartError, ChartMarkerShape, ChartPrimitive, ChartStroke, ChartTextAnchor,
-    ChartTextBaseline, chart_text_aabb, point_from_f64, pt_from_f64, pt_non_neg_from_f64,
+    ChartTextBaseline, chart_text_aabb, pt_from_f64, pt_non_neg_from_f64,
 };
 use crate::charts::theme::{ChartTheme, resolve_legible_label_color};
 use crate::format::format_number;
@@ -276,48 +276,7 @@ fn line_overlay_label_candidates(
         ),
     ];
 
-    Ok([
-        (
-            point_from_f64("line_overlay_label", raw[0].0, raw[0].1)?,
-            raw[0].2,
-            raw[0].3,
-        ),
-        (
-            point_from_f64("line_overlay_label", raw[1].0, raw[1].1)?,
-            raw[1].2,
-            raw[1].3,
-        ),
-        (
-            point_from_f64("line_overlay_label", raw[2].0, raw[2].1)?,
-            raw[2].2,
-            raw[2].3,
-        ),
-        (
-            point_from_f64("line_overlay_label", raw[3].0, raw[3].1)?,
-            raw[3].2,
-            raw[3].3,
-        ),
-        (
-            point_from_f64("line_overlay_label", raw[4].0, raw[4].1)?,
-            raw[4].2,
-            raw[4].3,
-        ),
-        (
-            point_from_f64("line_overlay_label", raw[5].0, raw[5].1)?,
-            raw[5].2,
-            raw[5].3,
-        ),
-        (
-            point_from_f64("line_overlay_label", raw[6].0, raw[6].1)?,
-            raw[6].2,
-            raw[6].3,
-        ),
-        (
-            point_from_f64("line_overlay_label", raw[7].0, raw[7].1)?,
-            raw[7].2,
-            raw[7].3,
-        ),
-    ])
+    resolve_raw_label_candidates("line_overlay_label", raw)
 }
 
 /// Anchor-to-label offset (`marker_or_stroke_offset + mark_label_gap_pt`) shared by
@@ -432,7 +391,7 @@ fn protect_primary_labels_over_overlays(
     hard_obstacles: &mut [Aabb],
     outcome: &mut OverlayMarksOutcome,
 ) -> Result<(), ChartError> {
-    if primary_labels.boxes.is_empty()
+    if primary_labels.is_empty()
         || (overlay_obstacles.segments.is_empty() && overlay_obstacles.rects.is_empty())
     {
         return Ok(());
@@ -440,21 +399,21 @@ fn protect_primary_labels_over_overlays(
 
     let is_compact = ctx.resolved_viewport.is_compact;
     let hits_marker: Vec<bool> = primary_labels
-        .boxes
+        .entries
         .iter()
-        .map(|&raw_rect| {
-            let cand = Aabb::from_rect(raw_rect);
+        .map(|entry| {
+            let cand = Aabb::from_rect(entry.rect);
             overlay_obstacles.rects.iter().any(|&m| cand.overlaps(m))
         })
         .collect();
 
     // Pass 1: expand non-marker segment-only backdrops first so `hard_obstacles` is finalized
     // before marker-hit relocation checks candidates against later (`j > i`) labels.
-    for i in 0..primary_labels.boxes.len() {
+    for i in 0..primary_labels.len() {
         if hits_marker.get(i).copied().unwrap_or(false) {
             continue;
         }
-        let Some(&raw_rect) = primary_labels.boxes.get(i) else {
+        let Some(raw_rect) = primary_labels.rect(i) else {
             continue;
         };
         let cand = Aabb::from_rect(raw_rect);
@@ -466,19 +425,11 @@ fn protect_primary_labels_over_overlays(
             continue;
         }
 
-        let text_prim_idx = primary_labels.slots.get(i).and_then(|s| s.text_prim_idx);
-        let already_backed = text_prim_idx.is_some_and(|t_idx| {
-            t_idx > 0
-                && matches!(
-                    ctx.unclipped_primitives.get(t_idx - 1),
-                    Some(ChartPrimitive::Rect {
-                        rect,
-                        fill: Some(_),
-                        stroke: None,
-                        ..
-                    }) if *rect == raw_rect
-                )
-        });
+        let text_prim_idx = primary_labels.text_prim_idx(i);
+        let already_backed = match primary_labels.backdrop(i) {
+            LabelBackdrop::None => false,
+            LabelBackdrop::PreEmitted => true,
+        };
         if !already_backed {
             let mut expanded = expand_label_backdrop(cand, is_compact);
             if let Some(slot) = primary_labels.slots.get(i)
@@ -503,7 +454,10 @@ fn protect_primary_labels_over_overlays(
             primary_labels.set_segment_backdrop(i, pill_rect, hard_obstacles);
         }
         if let Some(t_idx) = text_prim_idx
-            && let Some(ChartPrimitive::Text(text)) = ctx.unclipped_primitives.get_mut(t_idx)
+            && let Some(text) = ctx
+                .unclipped_primitives
+                .get_mut(t_idx)
+                .and_then(ChartPrimitive::as_text_mut)
         {
             text.color = resolve_legible_label_color(
                 text.color,
@@ -514,13 +468,13 @@ fn protect_primary_labels_over_overlays(
     }
 
     // Pass 2: relocate marker-hit vertical bar labels in declaration order, keeping raw text
-    // bounds in `primary_labels.boxes[i]` (symmetric with Pass 1) and expanded bounds in
+    // bounds in `primary_labels.entries[i].rect` (symmetric with Pass 1) and expanded bounds in
     // `hard_obstacles[primary_labels.obs_idx(i)]`.
-    for i in 0..primary_labels.boxes.len() {
+    for i in 0..primary_labels.len() {
         if !hits_marker.get(i).copied().unwrap_or(false) {
             continue;
         }
-        let Some(&raw_rect) = primary_labels.boxes.get(i) else {
+        let Some(raw_rect) = primary_labels.rect(i) else {
             continue;
         };
         let reloc_env = RelocationEnv {
@@ -535,7 +489,7 @@ fn protect_primary_labels_over_overlays(
         let relocated = match primary_labels
             .slots
             .get(i)
-            .and_then(|slot| slot.host.zip(slot.text_prim_idx))
+            .and_then(|slot| slot.host.zip(primary_labels.text_prim_idx(i)))
         {
             Some((host, _)) => try_relocate_vertical_bar_label(
                 host,

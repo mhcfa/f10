@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 
-import { F10Error } from "../errors.js";
+import { F10Error, describeError } from "../errors.js";
 import { initSync, isInitialized, isInitPending } from "../runtime.js";
 
 const require = createRequire(import.meta.url);
@@ -27,10 +27,13 @@ export function initNode(): void {
     const wasmBinaryPath = join(dirname(wasmJsPath), "f10_wasm_bg.wasm");
     wasmBytes = readFileSync(wasmBinaryPath);
   } catch (err: unknown) {
-    const detail = err instanceof Error && err.message.length > 0 ? err.message : String(err);
-    throw new F10Error("INIT_FAILED", `failed to load f10 WASM binary in Node.js: ${detail}`, {
-      cause: err,
-    });
+    throw new F10Error(
+      "INIT_FAILED",
+      `failed to load f10 WASM binary in Node.js: ${describeError(err)}`,
+      {
+        cause: err,
+      },
+    );
   }
   initSync(wasmBytes);
 }

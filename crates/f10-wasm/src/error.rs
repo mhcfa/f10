@@ -1,4 +1,4 @@
-//! Exhaustive `f10-core` error-code mapping and JS `F10Error` construction.
+//! `f10-core` error-payload mapping and JS `F10Error` construction.
 
 use f10_core::format::FormatError;
 use f10_core::{ErrorCode, F10Error};
@@ -58,7 +58,7 @@ impl WasmErrorPayload {
         if let Err(set_err) = js_sys::Reflect::set(
             target,
             &JsValue::from_str("code"),
-            &JsValue::from_str(error_code_str(self.code)),
+            &JsValue::from_str(self.code.as_str()),
         ) {
             return set_err;
         }
@@ -103,105 +103,13 @@ impl From<FormatError> for WasmErrorPayload {
     }
 }
 
-/// Exhaustively maps every `f10_core::ErrorCode` variant to its canonical `SCREAMING_SNAKE_CASE` string.
-pub(crate) const fn error_code_str(code: ErrorCode) -> &'static str {
-    match code {
-        ErrorCode::InvalidGeometry => "INVALID_GEOMETRY",
-        ErrorCode::EmptyFontData => "EMPTY_FONT_DATA",
-        ErrorCode::InvalidFont => "INVALID_FONT",
-        ErrorCode::FontRegistryCapacityExceeded => "FONT_REGISTRY_CAPACITY_EXCEEDED",
-        ErrorCode::InvalidJson => "INVALID_JSON",
-        ErrorCode::EmptyDocument => "EMPTY_DOCUMENT",
-        ErrorCode::DuplicatePageId => "DUPLICATE_PAGE_ID",
-        ErrorCode::ControlCharacter => "CONTROL_CHARACTER",
-        ErrorCode::InvalidIdentifier => "INVALID_IDENTIFIER",
-        ErrorCode::InvalidColor => "INVALID_COLOR",
-        ErrorCode::InvalidValue => "INVALID_VALUE",
-        ErrorCode::UnknownTheme => "UNKNOWN_THEME",
-        ErrorCode::UnknownColorToken => "UNKNOWN_COLOR_TOKEN",
-        ErrorCode::UnknownFontRole => "UNKNOWN_FONT_ROLE",
-        ErrorCode::UnknownFontFamily => "UNKNOWN_FONT_FAMILY",
-        ErrorCode::UnknownTextStyle => "UNKNOWN_TEXT_STYLE",
-        ErrorCode::UnknownTableStyle => "UNKNOWN_TABLE_STYLE",
-        ErrorCode::UnknownPageRef => "UNKNOWN_PAGE_REF",
-        ErrorCode::UnknownImageAsset => "UNKNOWN_IMAGE_ASSET",
-        ErrorCode::InvalidImageAsset => "INVALID_IMAGE_ASSET",
-        ErrorCode::InvalidBoxSizing => "INVALID_BOX_SIZING",
-        ErrorCode::InvalidBoxStroke => "INVALID_BOX_STROKE",
-        ErrorCode::InvalidGrid => "INVALID_GRID",
-        ErrorCode::InvalidTable => "INVALID_TABLE",
-        ErrorCode::TableFillConflict => "TABLE_FILL_CONFLICT",
-        ErrorCode::NestedInline => "NESTED_INLINE",
-        ErrorCode::InvalidLinkUrl => "INVALID_LINK_URL",
-        ErrorCode::NodeCapacityExceeded => "NODE_CAPACITY_EXCEEDED",
-        ErrorCode::EmitBlocked => "EMIT_BLOCKED",
-        ErrorCode::PdfEmitFailed => "PDF_EMIT_FAILED",
-        ErrorCode::PptxEmitFailed => "PPTX_EMIT_FAILED",
-        ErrorCode::InvalidPptxOptions => "INVALID_PPTX_OPTIONS",
-        ErrorCode::InvalidPageSelector => "INVALID_PAGE_SELECTOR",
-        ErrorCode::MissingChartTheme => "MISSING_CHART_THEME",
-        ErrorCode::InvalidChart => "INVALID_CHART",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroUsize;
 
     use f10_core::{EmitTarget, ErrorCode, F10Error, MarkdownView};
 
-    use crate::error::{WasmErrorPayload, error_code_str};
-
-    #[test]
-    fn error_code_str_matches_serde_json_for_every_variant() {
-        let all_codes = [
-            ErrorCode::InvalidGeometry,
-            ErrorCode::EmptyFontData,
-            ErrorCode::InvalidFont,
-            ErrorCode::FontRegistryCapacityExceeded,
-            ErrorCode::InvalidJson,
-            ErrorCode::EmptyDocument,
-            ErrorCode::DuplicatePageId,
-            ErrorCode::ControlCharacter,
-            ErrorCode::InvalidIdentifier,
-            ErrorCode::InvalidColor,
-            ErrorCode::InvalidValue,
-            ErrorCode::UnknownTheme,
-            ErrorCode::UnknownColorToken,
-            ErrorCode::UnknownFontRole,
-            ErrorCode::UnknownFontFamily,
-            ErrorCode::UnknownTextStyle,
-            ErrorCode::UnknownTableStyle,
-            ErrorCode::UnknownPageRef,
-            ErrorCode::UnknownImageAsset,
-            ErrorCode::InvalidImageAsset,
-            ErrorCode::InvalidBoxSizing,
-            ErrorCode::InvalidBoxStroke,
-            ErrorCode::InvalidGrid,
-            ErrorCode::InvalidTable,
-            ErrorCode::TableFillConflict,
-            ErrorCode::NestedInline,
-            ErrorCode::InvalidLinkUrl,
-            ErrorCode::NodeCapacityExceeded,
-            ErrorCode::EmitBlocked,
-            ErrorCode::PdfEmitFailed,
-            ErrorCode::PptxEmitFailed,
-            ErrorCode::InvalidPptxOptions,
-            ErrorCode::InvalidPageSelector,
-            ErrorCode::MissingChartTheme,
-            ErrorCode::InvalidChart,
-        ];
-
-        assert_eq!(all_codes.len(), 35);
-
-        for code in all_codes {
-            let expected = match serde_json::to_value(code) {
-                Ok(serde_json::Value::String(s)) => s,
-                other => panic!("expected string serialization for {code:?}, got {other:?}"),
-            };
-            assert_eq!(error_code_str(code), expected);
-        }
-    }
+    use crate::error::WasmErrorPayload;
 
     #[test]
     fn wasm_error_payload_preserves_f10_error_code_path_and_message() {
@@ -211,6 +119,7 @@ mod tests {
         };
         let payload = WasmErrorPayload::from(ast_err);
         assert_eq!(payload.code, ErrorCode::UnknownTheme);
+        assert_eq!(payload.code.as_str(), "UNKNOWN_THEME");
         assert_eq!(payload.ast_path.as_deref(), Some("pages[0].theme"));
         assert!(payload.message.contains("dark"));
 

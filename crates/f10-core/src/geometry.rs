@@ -100,6 +100,16 @@ impl Pt {
         if self >= other { self } else { other }
     }
 
+    /// Clamps an `f64` coordinate into `[min, max]` and rounds to a finite `-0.0`-normalized `Pt`.
+    pub(crate) fn clamp_f64(value: f64, min: Self, max: Self) -> Self {
+        let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
+        if value.is_nan() {
+            return lo;
+        }
+        let clamped = value.clamp(f64::from(lo.0), f64::from(hi.0));
+        Self(normalize_zero(clamped as f32))
+    }
+
     /// Adds two point values, returning `None` if the result overflows to non-finite.
     pub fn checked_add(self, rhs: Self) -> Option<Self> {
         let sum = self.0 + rhs.0;
@@ -521,5 +531,24 @@ mod tests {
         let overflow_rect = Rect::new(huge, huge, huge, huge).unwrap();
         assert_eq!(overflow_rect.right(), None);
         assert_eq!(overflow_rect.bottom(), None);
+    }
+
+    #[test]
+    fn pt_clamp_f64_clamps_bounds_handles_non_finite_and_normalizes_negative_zero() {
+        let lo = Pt::new("lo", -10.0).unwrap();
+        let hi = Pt::new("hi", 20.0).unwrap();
+        assert_eq!(Pt::clamp_f64(5.5, lo, hi), Pt::new("mid", 5.5).unwrap());
+        assert_eq!(Pt::clamp_f64(-999.0, lo, hi), lo);
+        assert_eq!(Pt::clamp_f64(999.0, lo, hi), hi);
+        assert_eq!(Pt::clamp_f64(f64::NAN, lo, hi), lo);
+        assert_eq!(Pt::clamp_f64(f64::INFINITY, lo, hi), hi);
+        assert_eq!(Pt::clamp_f64(f64::NEG_INFINITY, lo, hi), lo);
+        assert_eq!(Pt::clamp_f64(f64::INFINITY, hi, lo), hi);
+        assert_eq!(Pt::clamp_f64(f64::NEG_INFINITY, hi, lo), lo);
+        assert_eq!(
+            Pt::clamp_f64(-0.0, lo, hi).get().to_bits(),
+            0.0_f32.to_bits()
+        );
+        assert_eq!(Pt::clamp_f64(5.0, hi, lo), Pt::new("swapped", 5.0).unwrap());
     }
 }

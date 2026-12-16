@@ -5,7 +5,7 @@ use std::hash::{Hash, Hasher};
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::FormatError;
 use crate::geometry::{GeometryError, GeometryErrorKind, Point, Pt, Rect, Size};
-pub use crate::spec::ChartMarkerShape;
+pub(crate) use crate::spec::ChartMarkerShape;
 use crate::spec::{Rgba, StrokeStyle};
 use crate::text::MeasuredText;
 
@@ -53,7 +53,8 @@ pub struct ChartViewport {
 
 impl ChartViewport {
     /// Constructs a `ChartViewport`, rejecting negative `width` or `height`.
-    pub fn new(width: Pt, height: Pt) -> Result<Self, GeometryError> {
+    #[cfg(test)]
+    pub(crate) fn new(width: Pt, height: Pt) -> Result<Self, GeometryError> {
         Ok(Self {
             size: Size::new(width, height)?,
         })
@@ -71,7 +72,8 @@ impl ChartViewport {
         self.size.height()
     }
 
-    pub const fn size(self) -> Size {
+    #[cfg(test)]
+    pub(crate) const fn size(self) -> Size {
         self.size
     }
 }
@@ -89,10 +91,6 @@ pub struct ChartStroke {
 pub enum PathCommand {
     MoveTo(Point),
     LineTo(Point),
-    QuadTo {
-        ctrl: Point,
-        to: Point,
-    },
     CubicTo {
         ctrl1: Point,
         ctrl2: Point,
@@ -166,6 +164,21 @@ pub enum ChartPrimitive {
         children: Vec<ChartPrimitive>,
     },
     Text(ChartText),
+}
+
+impl ChartPrimitive {
+    /// Returns a mutable reference to the inner `ChartText` when this primitive is `Text`.
+    pub(crate) fn as_text_mut(&mut self) -> Option<&mut ChartText> {
+        match self {
+            Self::Text(text) => Some(text),
+            Self::Rect { .. }
+            | Self::Line { .. }
+            | Self::Path { .. }
+            | Self::Polygon { .. }
+            | Self::Circle { .. }
+            | Self::ClipRect { .. } => None,
+        }
+    }
 }
 
 /// Viewport compactness classification derived strictly (`<`) from `ChartCompactThresholds`.
@@ -279,7 +292,8 @@ impl ChartSegmentLabelStats {
     };
 
     /// Constructs validated inside-segment label counts, rejecting `fitted > drawn`.
-    pub fn new(fitted: usize, drawn: usize) -> Result<Self, ChartError> {
+    #[cfg(test)]
+    pub(crate) fn new(fitted: usize, drawn: usize) -> Result<Self, ChartError> {
         if fitted > drawn {
             return Err(ChartError::InvalidInput {
                 field: "segment_labels",
@@ -338,7 +352,8 @@ impl ChartSliceLabelStats {
         self.outside
     }
 
-    pub const fn total(self) -> usize {
+    #[cfg(test)]
+    pub(crate) const fn total(self) -> usize {
         self.inside + self.outside
     }
 }

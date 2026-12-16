@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import type { AssetManifest } from "../built.js";
 import { F10Error } from "../errors.js";
 import { assertLiveImageAssets, ImageAssets, resolveAssetManifestEntries } from "../runtime.js";
+import { assertOptionalBaseDir, parseBaseDirOptions } from "../validate.js";
 import type { BaseDirOptions } from "./fonts.js";
 import { initNode } from "./wasm.js";
 
@@ -17,7 +18,8 @@ export function readImageFileBytes(key: string, filePath: string, baseDir?: stri
       `image file path for asset "${key}" must not be empty or whitespace-only`,
     );
   }
-  const resolvedPath = resolve(baseDir ?? process.cwd(), filePath);
+  const validatedBaseDir = assertOptionalBaseDir(baseDir);
+  const resolvedPath = resolve(validatedBaseDir ?? process.cwd(), filePath);
   try {
     return readFileSync(resolvedPath);
   } catch (err: unknown) {
@@ -40,7 +42,8 @@ export function loadImageFile(
 ): void {
   initNode();
   assertLiveImageAssets(images);
-  const bytes = readImageFileBytes(key, filePath, options?.baseDir);
+  const baseDir = parseBaseDirOptions(options, "loadImageFile options");
+  const bytes = readImageFileBytes(key, filePath, baseDir);
   images.insert(key, bytes);
 }
 
@@ -55,9 +58,10 @@ export function hydrateAssetManifest(
   options?: BaseDirOptions,
 ): ImageAssets {
   initNode();
+  const baseDir = parseBaseDirOptions(options, "hydrateAssetManifest options");
   const hydratedEntries = resolveAssetManifestEntries(
     manifest,
-    (key, filePath) => readImageFileBytes(key, filePath, options?.baseDir),
+    (key, filePath) => readImageFileBytes(key, filePath, baseDir),
     "AssetManifest",
   );
 

@@ -415,13 +415,17 @@ impl<'a> IngestBuilder<'a> {
             None => None,
         };
 
-        if radius.is_positive()
-            && let Some(ValidatedBoxStroke::PerSide(_)) = &stroke
-        {
-            return Err(F10Error::InvalidBoxStroke {
-                ast_path: ast_path.to_owned(),
-                reason: "per-side box stroke cannot be combined with `radius > 0`".to_owned(),
-            });
+        if radius.is_positive() {
+            match &stroke {
+                Some(ValidatedBoxStroke::PerSide(_)) => {
+                    return Err(F10Error::InvalidBoxStroke {
+                        ast_path: ast_path.to_owned(),
+                        reason: "per-side box stroke cannot be combined with `radius > 0`"
+                            .to_owned(),
+                    });
+                }
+                Some(ValidatedBoxStroke::Uniform(_)) | None => {}
+            }
         }
 
         let opacity = validate_unit_interval(spec.opacity, &format!("{ast_path}.opacity"))?;
@@ -660,9 +664,7 @@ impl<'a> IngestBuilder<'a> {
                                         (usize::try_from(start), usize::try_from(end.min(len)))
                                     && let Some(slice) = row_tracks.get(start_idx..end_idx)
                                 {
-                                    slice
-                                        .iter()
-                                        .any(|track| matches!(track, ValidatedRowTrack::Auto))
+                                    slice.iter().copied().any(ValidatedRowTrack::is_auto)
                                 } else {
                                     false
                                 }
@@ -1156,28 +1158,43 @@ pub(super) fn test_allocate_at_u32_max() -> (Result<NodeId, F10Error>, Result<No
     (at_max, past_max)
 }
 
+fn normalize_optional_metadata_field(
+    value: Option<&str>,
+    ast_path: &str,
+) -> Result<Option<String>, F10Error> {
+    match value {
+        Some(raw) => {
+            check_control_chars(raw, NewlinePolicy::Forbid, ast_path)?;
+            if raw.trim().is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(raw.to_owned()))
+            }
+        }
+        None => Ok(None),
+    }
+}
+
 fn validate_metadata(meta: &DocumentMetadata) -> Result<ValidatedMetadata, F10Error> {
-    if let Some(title) = &meta.title {
-        check_control_chars(title, NewlinePolicy::Forbid, "metadata.title")?;
-    }
-    if let Some(author) = &meta.author {
-        check_control_chars(author, NewlinePolicy::Forbid, "metadata.author")?;
-    }
-    if let Some(subject) = &meta.subject {
-        check_control_chars(subject, NewlinePolicy::Forbid, "metadata.subject")?;
-    }
+    let title = normalize_optional_metadata_field(meta.title.as_deref(), "metadata.title")?;
+    let author = normalize_optional_metadata_field(meta.author.as_deref(), "metadata.author")?;
+    let subject = normalize_optional_metadata_field(meta.subject.as_deref(), "metadata.subject")?;
+    let mut keywords = Vec::with_capacity(meta.keywords.len());
     for (idx, keyword) in meta.keywords.iter().enumerate() {
         check_control_chars(
             keyword,
             NewlinePolicy::Forbid,
             &format!("metadata.keywords[{idx}]"),
         )?;
+        if !keyword.trim().is_empty() {
+            keywords.push(keyword.clone());
+        }
     }
     Ok(ValidatedMetadata {
-        title: meta.title.clone(),
-        author: meta.author.clone(),
-        subject: meta.subject.clone(),
-        keywords: meta.keywords.clone(),
+        title,
+        author,
+        subject,
+        keywords,
     })
 }
 

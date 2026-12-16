@@ -1,4 +1,4 @@
-import { F10Error } from "./errors.js";
+import { F10Error, describeError, formatUnknownValue } from "./errors.js";
 import type {
   BandSpanSpec,
   CellFillSpec,
@@ -178,11 +178,96 @@ export function mapDense<T, U>(
 }
 
 export function isPlainRecord(value: unknown): value is object {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const proto: unknown = Object.getPrototypeOf(value);
+  if (proto === Object.prototype || proto === null) {
+    return true;
+  }
+  if (typeof proto !== "object" || Object.getPrototypeOf(proto) !== null) {
+    return false;
+  }
+  const ctorDesc = Object.getOwnPropertyDescriptor(proto, "constructor");
+  if (ctorDesc === undefined || !("value" in ctorDesc) || typeof ctorDesc.value !== "function") {
+    return false;
+  }
+  const protoDesc = Object.getOwnPropertyDescriptor(ctorDesc.value, "prototype");
+  return protoDesc !== undefined && "value" in protoDesc && protoDesc.value === proto;
+}
+
+const BASE_DIR_OPTION_KEYS: ReadonlySet<string> = new Set(["baseDir"]);
+
+export function keysOf<T extends object>(
+  keys: Readonly<Record<keyof T, true>>,
+): ReadonlySet<string> {
+  return new Set(Object.keys(keys));
+}
+
+export function getOwnProperty(record: object, key: string): unknown {
+  return Object.hasOwn(record, key) ? Reflect.get(record, key) : undefined;
+}
+
+export function assertAllowedKeys(
+  record: object,
+  allowedKeys: ReadonlySet<string>,
+  context: string,
+  astPath?: string,
+): void {
+  for (const key of Object.keys(record)) {
+    if (!allowedKeys.has(key)) {
+      if (astPath !== undefined) {
+        const keyPath = formatPropertyPath(astPath, key);
+        throw new F10Error(
+          "INVALID_VALUE",
+          `unknown property "${key}" in ${context} at \`${keyPath}\``,
+          { astPath: keyPath },
+        );
+      }
+      throw new F10Error("INVALID_VALUE", `unknown property "${key}" in ${context}`);
+    }
+  }
+}
+
+export function assertPlainOptions(
+  options: unknown,
+  context: string,
+  allowedKeys?: ReadonlySet<string>,
+): object | undefined {
+  if (options === undefined) {
+    return undefined;
+  }
+  if (!isPlainRecord(options)) {
+    throw new F10Error("INVALID_VALUE", `${context} must be a plain object`);
+  }
+  if (allowedKeys !== undefined) {
+    assertAllowedKeys(options, allowedKeys, context);
+  }
+  return options;
+}
+
+export function assertOptionalBaseDir(value: unknown): string | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (typeof value !== "string") {
+    throw new F10Error("INVALID_VALUE", "baseDir option must be a string when provided");
+  }
+  if (value.trim().length === 0) {
+    throw new F10Error("INVALID_VALUE", "baseDir option must not be empty or whitespace-only");
+  }
+  return value;
+}
+
+export function parseBaseDirOptions(options: unknown, context: string): string | undefined {
+  const validated = assertPlainOptions(options, context, BASE_DIR_OPTION_KEYS);
+  return validated !== undefined
+    ? assertOptionalBaseDir(getOwnProperty(validated, "baseDir"))
+    : undefined;
 }
 
 function getOwnTypeTag(obj: object): string | undefined {
-  if (!Object.hasOwn(obj, "type")) {
+  if (!Object.prototype.propertyIsEnumerable.call(obj, "type")) {
     return undefined;
   }
   const tag: unknown = Reflect.get(obj, "type");
@@ -213,12 +298,22 @@ export function assertArrayInput(
 }
 
 export function assertNeverTag(variant: never, astPath: string): never {
-  const rawTag: unknown =
-    typeof variant === "object" && variant !== null ? Reflect.get(variant, "type") : variant;
+  let rawTag: unknown = variant;
+  if (typeof variant === "object" && variant !== null) {
+    try {
+      rawTag = Reflect.get(variant, "type");
+    } catch (err: unknown) {
+      rawTag = `[unreadable: ${describeError(err)}]`;
+    }
+  }
   const typePath = joinAstPath(astPath, "type");
-  throw new F10Error("INVALID_VALUE", `unexpected variant at \`${typePath}\`: ${String(rawTag)}`, {
-    astPath: typePath,
-  });
+  throw new F10Error(
+    "INVALID_VALUE",
+    `unexpected variant at \`${typePath}\`: ${formatUnknownValue(rawTag)}`,
+    {
+      astPath: typePath,
+    },
+  );
 }
 
 function isControlCodePoint(cp: number): boolean {
@@ -232,13 +327,17 @@ function formatPropertyPath(parent: string, key: string): string {
   return formatMapKey(parent, key);
 }
 
+function throwCycleError(astPath: string): never {
+  throw new F10Error(
+    "INVALID_VALUE",
+    astPath.length > 0 ? `cyclic reference at \`${astPath}\`` : "cyclic reference in document",
+    astPath.length > 0 ? { astPath } : undefined,
+  );
+}
+
 function enterObject(obj: object, astPath: string, seen: Set<object>): void {
   if (seen.has(obj)) {
-    throw new F10Error(
-      "INVALID_VALUE",
-      astPath.length > 0 ? `cyclic reference at \`${astPath}\`` : "cyclic reference in document",
-      astPath.length > 0 ? { astPath } : undefined,
-    );
+    throwCycleError(astPath);
   }
   seen.add(obj);
 }
@@ -326,44 +425,84 @@ function arrayElementContext(ctx: WalkContext): WalkContext {
       return "normal";
     default: {
       const unreachable: never = ctx;
-      throw new F10Error("INVALID_VALUE", `unexpected walk context: ${String(unreachable)}`);
+      throw new F10Error(
+        "INVALID_VALUE",
+        `unexpected walk context: ${formatUnknownValue(unreachable)}`,
+      );
     }
   }
 }
 
-function nextWalkStep(
-  obj: object,
-  parentPath: string,
-  ctx: WalkContext,
-  key: string,
-): { readonly astPath: string; readonly ctx: WalkContext } {
+type PathSegmentKind = "prop" | "mapKey" | "index";
+
+interface LazyAstPath {
+  readonly basePath: string;
+  readonly kinds: PathSegmentKind[];
+  readonly segments: (string | number)[];
+}
+
+function createLazyPath(basePath: string): LazyAstPath {
+  return { basePath, kinds: [], segments: [] };
+}
+
+function pushPathSegment(path: LazyAstPath, kind: PathSegmentKind, segment: string | number): void {
+  path.kinds.push(kind);
+  path.segments.push(segment);
+}
+
+function popPathSegment(path: LazyAstPath): void {
+  path.kinds.pop();
+  path.segments.pop();
+}
+
+function formatLazyPath(path: LazyAstPath): string {
+  let acc = path.basePath;
+  for (let i = 0; i < path.kinds.length; i += 1) {
+    const kind = path.kinds[i];
+    const seg = path.segments[i];
+    if (kind === "index" && typeof seg === "number") {
+      acc = `${acc}[${seg}]`;
+    } else if (kind === "mapKey" && typeof seg === "string") {
+      acc = formatMapKey(acc, seg);
+    } else if (kind === "prop" && typeof seg === "string") {
+      acc = formatPropertyPath(acc, seg);
+    }
+  }
+  return acc;
+}
+
+function segmentKindForContext(ctx: WalkContext): "prop" | "mapKey" {
+  return ctx === "themesMap" || ctx === "themeSubMap" ? "mapKey" : "prop";
+}
+
+function nextWalkContext(obj: object, ctx: WalkContext, key: string): WalkContext {
   switch (ctx) {
     case "root":
       if (key === "themes") {
-        return { astPath: "themes", ctx: "themesMap" };
+        return "themesMap";
       }
       if (key === "pages") {
-        return { astPath: "pages", ctx: "pagesArray" };
+        return "pagesArray";
       }
-      return { astPath: formatPropertyPath("", key), ctx: "normal" };
+      return "normal";
     case "themesMap":
-      return { astPath: formatMapKey(parentPath, key), ctx: "themeObj" };
+      return "themeObj";
     case "themeObj":
       if (key === "colors" || key === "fonts" || key === "textStyles" || key === "tableStyles") {
-        return { astPath: `${parentPath}.${key}`, ctx: "themeSubMap" };
+        return "themeSubMap";
       }
-      return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
+      return "normal";
     case "themeSubMap":
-      return { astPath: formatMapKey(parentPath, key), ctx: "normal" };
+      return "normal";
     case "pageObj":
       if (getOwnTypeTag(obj) === "page" && key === "root") {
-        return { astPath: formatPropertyPath(parentPath, key), ctx: "nodeObj" };
+        return "nodeObj";
       }
-      return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
+      return "normal";
     case "nodeObj": {
       const nodeType = getOwnTypeTag(obj);
       if (nodeType === "box" && key === "child") {
-        return { astPath: formatPropertyPath(parentPath, key), ctx: "nodeObj" };
+        return "nodeObj";
       }
       if (
         (nodeType === "stack" ||
@@ -372,110 +511,68 @@ function nextWalkStep(
           nodeType === "layer") &&
         key === "children"
       ) {
-        return { astPath: formatPropertyPath(parentPath, key), ctx: "childItemsArray" };
+        return "childItemsArray";
       }
       if (nodeType === "chart" && key === "spec") {
-        return { astPath: formatPropertyPath(parentPath, key), ctx: "chartSpecObj" };
+        return "chartSpecObj";
       }
-      return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
+      return "normal";
     }
     case "childItemObj":
-      if (key === "node") {
-        return { astPath: formatPropertyPath(parentPath, key), ctx: "nodeObj" };
-      }
-      return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
+      return key === "node" ? "nodeObj" : "normal";
     case "chartSpecObj": {
       const chartType = getOwnTypeTag(obj);
-      const nextCtx =
-        chartType !== undefined
-          ? (CHART_SPEC_FIELD_MAP.get(chartType)?.get(key) ?? "normal")
-          : "normal";
-      return { astPath: formatPropertyPath(parentPath, key), ctx: nextCtx };
+      return chartType !== undefined
+        ? (CHART_SPEC_FIELD_MAP.get(chartType)?.get(key) ?? "normal")
+        : "normal";
     }
     case "axisLimitsObj":
-      if (key === "min" || key === "max") {
-        return { astPath: formatPropertyPath(parentPath, key), ctx: "f64" };
-      }
-      return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
+      return key === "min" || key === "max" ? "f64" : "normal";
     case "chartSeriesObj":
-      if (key === "values") {
-        return { astPath: formatPropertyPath(parentPath, key), ctx: "f64Array" };
-      }
-      return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
+      return key === "values" ? "f64Array" : "normal";
     case "chartStepObj":
-      if (key === "value") {
-        return { astPath: formatPropertyPath(parentPath, key), ctx: "f64" };
-      }
-      return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
+      return key === "value" ? "f64" : "normal";
     case "chartRangeObj":
-      if (key === "low" || key === "high" || key === "midpoint") {
-        return { astPath: formatPropertyPath(parentPath, key), ctx: "f64" };
-      }
-      return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
+      return key === "low" || key === "high" || key === "midpoint" ? "f64" : "normal";
     case "scatterSeriesObj":
-      if (key === "points") {
-        return { astPath: formatPropertyPath(parentPath, key), ctx: "scatterPointsArray" };
-      }
-      return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
+      return key === "points" ? "scatterPointsArray" : "normal";
     case "scatterPointObj":
-      if (key === "x" || key === "y") {
-        return { astPath: formatPropertyPath(parentPath, key), ctx: "f64" };
-      }
-      return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
+      return key === "x" || key === "y" ? "f64" : "normal";
     case "bubbleSeriesObj":
-      if (key === "points") {
-        return { astPath: formatPropertyPath(parentPath, key), ctx: "bubblePointsArray" };
-      }
-      return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
+      return key === "points" ? "bubblePointsArray" : "normal";
     case "bubblePointObj":
-      if (key === "x" || key === "y" || key === "size") {
-        return { astPath: formatPropertyPath(parentPath, key), ctx: "f64" };
-      }
-      return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
+      return key === "x" || key === "y" || key === "size" ? "f64" : "normal";
     case "pieSliceObj":
-      if (key === "value") {
-        return { astPath: formatPropertyPath(parentPath, key), ctx: "f64" };
-      }
-      return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
+      return key === "value" ? "f64" : "normal";
     case "chartMarkObj": {
       const markType = getOwnTypeTag(obj);
-      const nextCtx =
-        markType !== undefined
-          ? (CHART_MARK_FIELD_MAP.get(markType)?.get(key) ?? "normal")
-          : "normal";
-      return { astPath: formatPropertyPath(parentPath, key), ctx: nextCtx };
+      return markType !== undefined
+        ? (CHART_MARK_FIELD_MAP.get(markType)?.get(key) ?? "normal")
+        : "normal";
     }
     case "bandSpanObj": {
       const spanType = getOwnTypeTag(obj);
-      const nextCtx =
-        spanType !== undefined
-          ? (BAND_SPAN_FIELD_MAP.get(spanType)?.get(key) ?? "normal")
-          : "normal";
-      return { astPath: formatPropertyPath(parentPath, key), ctx: nextCtx };
+      return spanType !== undefined
+        ? (BAND_SPAN_FIELD_MAP.get(spanType)?.get(key) ?? "normal")
+        : "normal";
     }
     case "xyChartMarkObj": {
       const markType = getOwnTypeTag(obj);
-      const nextCtx =
-        markType !== undefined
-          ? (XY_CHART_MARK_FIELD_MAP.get(markType)?.get(key) ?? "normal")
-          : "normal";
-      return { astPath: formatPropertyPath(parentPath, key), ctx: nextCtx };
+      return markType !== undefined
+        ? (XY_CHART_MARK_FIELD_MAP.get(markType)?.get(key) ?? "normal")
+        : "normal";
     }
     case "xyBandSpanObj": {
       const spanType = getOwnTypeTag(obj);
-      const nextCtx =
-        spanType !== undefined
-          ? (XY_BAND_SPAN_FIELD_MAP.get(spanType)?.get(key) ?? "normal")
-          : "normal";
-      return { astPath: formatPropertyPath(parentPath, key), ctx: nextCtx };
+      return spanType !== undefined
+        ? (XY_BAND_SPAN_FIELD_MAP.get(spanType)?.get(key) ?? "normal")
+        : "normal";
     }
     case "lineOverlayAxisObj": {
       const axisType = getOwnTypeTag(obj);
-      const nextCtx =
-        axisType !== undefined
-          ? (LINE_OVERLAY_AXIS_FIELD_MAP.get(axisType)?.get(key) ?? "normal")
-          : "normal";
-      return { astPath: formatPropertyPath(parentPath, key), ctx: nextCtx };
+      return axisType !== undefined
+        ? (LINE_OVERLAY_AXIS_FIELD_MAP.get(axisType)?.get(key) ?? "normal")
+        : "normal";
     }
     case "pagesArray":
     case "childItemsArray":
@@ -492,45 +589,95 @@ function nextWalkStep(
     case "f64Array":
     case "f64":
     case "normal":
-      return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
+      return "normal";
     default: {
       const unreachable: never = ctx;
-      throw new F10Error("INVALID_VALUE", `unexpected walk context: ${String(unreachable)}`);
+      throw new F10Error(
+        "INVALID_VALUE",
+        `unexpected walk context: ${formatUnknownValue(unreachable)}`,
+      );
     }
+  }
+}
+
+function assertNoToJsonHook(target: object, path: LazyAstPath, ctx: WalkContext): void {
+  let rawToJson: unknown;
+  try {
+    rawToJson = Reflect.get(target, "toJSON");
+  } catch (err: unknown) {
+    pushPathSegment(path, segmentKindForContext(ctx), "toJSON");
+    const astPath = formatLazyPath(path);
+    popPathSegment(path);
+    throw new F10Error(
+      "INVALID_VALUE",
+      `invalid value at \`${astPath}\`: unreadable toJSON property (${describeError(err)})`,
+      { astPath, cause: err },
+    );
+  }
+  if (typeof rawToJson === "function") {
+    pushPathSegment(path, segmentKindForContext(ctx), "toJSON");
+    const astPath = formatLazyPath(path);
+    popPathSegment(path);
+    throw new F10Error(
+      "INVALID_VALUE",
+      `invalid value at \`${astPath}\`: function cannot be serialized to JSON`,
+      { astPath },
+    );
   }
 }
 
 function cloneFiniteRecord<T extends object>(
   obj: T,
-  astPath: string,
+  path: LazyAstPath,
   ctx: WalkContext,
   seen: Set<object>,
 ): T {
-  return withObjectCycleGuard(obj, astPath, seen, () => {
+  if (!isPlainRecord(obj)) {
+    assertObjectInput(obj, formatLazyPath(path));
+  }
+  if (seen.has(obj)) {
+    throwCycleError(formatLazyPath(path));
+  }
+  seen.add(obj);
+  try {
+    assertNoToJsonHook(obj, path, ctx);
     const cloned: T = { ...obj };
-    for (const [key, entry] of Object.entries(cloned)) {
+    const kind = segmentKindForContext(ctx);
+    for (const key of Object.keys(cloned)) {
+      const entry: unknown = Reflect.get(cloned, key);
       if (entry === undefined) {
         Reflect.deleteProperty(cloned, key);
         continue;
       }
-      const next = nextWalkStep(cloned, astPath, ctx, key);
-      const normalized = walkFiniteValue(entry, next.astPath, next.ctx, seen);
+      const nextCtx = nextWalkContext(cloned, ctx, key);
+      pushPathSegment(path, kind, key);
+      const normalized = walkFiniteValue(entry, path, nextCtx, seen);
+      popPathSegment(path);
       defineDataProperty(cloned, key, normalized);
     }
     return cloned;
-  });
+  } finally {
+    seen.delete(obj);
+  }
 }
 
 function walkFiniteValue(
   value: unknown,
-  astPath: string,
+  path: LazyAstPath,
   ctx: WalkContext,
   seen: Set<object>,
 ): unknown {
   if (typeof value === "number") {
-    return ctx === "f64"
-      ? normalizeFiniteF64(value, astPath)
-      : normalizeFiniteNumber(value, astPath);
+    if (ctx === "f64") {
+      if (!Number.isFinite(value)) {
+        return normalizeFiniteF64(value, formatLazyPath(path));
+      }
+      return value === 0 ? 0 : value;
+    }
+    if (!Number.isFinite(value) || !Number.isFinite(Math.fround(value))) {
+      return normalizeFiniteNumber(value, formatLazyPath(path));
+    }
+    return value === 0 ? 0 : value;
   }
   if (
     value === null ||
@@ -541,6 +688,7 @@ function walkFiniteValue(
     return value;
   }
   if (typeof value === "bigint" || typeof value === "function" || typeof value === "symbol") {
+    const astPath = formatLazyPath(path);
     throw new F10Error(
       "INVALID_VALUE",
       `invalid value at \`${astPath}\`: ${typeof value} cannot be serialized to JSON`,
@@ -548,26 +696,137 @@ function walkFiniteValue(
     );
   }
   if (Array.isArray(value)) {
-    const itemCtx = arrayElementContext(ctx);
-    return withCycleGuard(value, astPath, seen, () => {
+    if (seen.has(value)) {
+      throwCycleError(formatLazyPath(path));
+    }
+    seen.add(value);
+    try {
+      assertNoToJsonHook(value, path, ctx);
+      const itemCtx = arrayElementContext(ctx);
       const out: unknown[] = [];
       for (let idx = 0; idx < value.length; idx += 1) {
-        const itemPath = `${astPath}[${idx}]`;
+        pushPathSegment(path, "index", idx);
         if (!Object.hasOwn(value, idx)) {
+          const itemPath = formatLazyPath(path);
           throw new F10Error(
             "INVALID_VALUE",
             `invalid value at \`${itemPath}\`: sparse array holes are not allowed`,
             { astPath: itemPath },
           );
         }
-        out.push(walkFiniteValue(value[idx], itemPath, itemCtx, seen));
+        out.push(walkFiniteValue(value[idx], path, itemCtx, seen));
+        popPathSegment(path);
       }
       return out;
-    });
+    } finally {
+      seen.delete(value);
+    }
   }
   if (typeof value === "object") {
-    return cloneFiniteRecord(value, astPath, ctx, seen);
+    return cloneFiniteRecord(value, path, ctx, seen);
   }
+  const astPath = formatLazyPath(path);
+  throw new F10Error(
+    "INVALID_VALUE",
+    `invalid value at \`${astPath}\`: unsupported value type \`${typeof value}\``,
+    { astPath },
+  );
+}
+
+function validateFiniteRecord(
+  obj: unknown,
+  path: LazyAstPath,
+  ctx: WalkContext,
+  seen: Set<object>,
+): void {
+  if (!isPlainRecord(obj)) {
+    assertObjectInput(obj, formatLazyPath(path));
+  }
+  if (seen.has(obj)) {
+    throwCycleError(formatLazyPath(path));
+  }
+  seen.add(obj);
+  try {
+    assertNoToJsonHook(obj, path, ctx);
+    const kind = segmentKindForContext(ctx);
+    for (const key of Object.keys(obj)) {
+      const entry: unknown = Reflect.get(obj, key);
+      if (entry === undefined) {
+        continue;
+      }
+      const nextCtx = nextWalkContext(obj, ctx, key);
+      pushPathSegment(path, kind, key);
+      validateFiniteValue(entry, path, nextCtx, seen);
+      popPathSegment(path);
+    }
+  } finally {
+    seen.delete(obj);
+  }
+}
+
+function validateFiniteValue(
+  value: unknown,
+  path: LazyAstPath,
+  ctx: WalkContext,
+  seen: Set<object>,
+): void {
+  if (typeof value === "number") {
+    if (ctx === "f64") {
+      if (!Number.isFinite(value)) {
+        normalizeFiniteF64(value, formatLazyPath(path));
+      }
+    } else if (!Number.isFinite(value) || !Number.isFinite(Math.fround(value))) {
+      normalizeFiniteNumber(value, formatLazyPath(path));
+    }
+    return;
+  }
+  if (
+    value === null ||
+    value === undefined ||
+    typeof value === "boolean" ||
+    typeof value === "string"
+  ) {
+    return;
+  }
+  if (typeof value === "bigint" || typeof value === "function" || typeof value === "symbol") {
+    const astPath = formatLazyPath(path);
+    throw new F10Error(
+      "INVALID_VALUE",
+      `invalid value at \`${astPath}\`: ${typeof value} cannot be serialized to JSON`,
+      { astPath },
+    );
+  }
+  if (Array.isArray(value)) {
+    if (seen.has(value)) {
+      throwCycleError(formatLazyPath(path));
+    }
+    seen.add(value);
+    try {
+      assertNoToJsonHook(value, path, ctx);
+      const itemCtx = arrayElementContext(ctx);
+      for (let idx = 0; idx < value.length; idx += 1) {
+        pushPathSegment(path, "index", idx);
+        if (!Object.hasOwn(value, idx)) {
+          const itemPath = formatLazyPath(path);
+          throw new F10Error(
+            "INVALID_VALUE",
+            `invalid value at \`${itemPath}\`: sparse array holes are not allowed`,
+            { astPath: itemPath },
+          );
+        }
+        validateFiniteValue(value[idx], path, itemCtx, seen);
+        popPathSegment(path);
+      }
+    } finally {
+      seen.delete(value);
+    }
+    return;
+  }
+  if (typeof value === "object") {
+    validateFiniteRecord(value, path, ctx, seen);
+    return;
+  }
+  const astPath = formatLazyPath(path);
   throw new F10Error(
     "INVALID_VALUE",
     `invalid value at \`${astPath}\`: unsupported value type \`${typeof value}\``,
@@ -747,26 +1006,26 @@ export function normalizeTableBorderSpec(
     case "solid":
       return withObjectCycleGuard(border, astPath, seen, () => ({
         type: "solid",
-        weight: normalizeFiniteNumber(border.weight, `${astPath}.weight`),
+        weight: normalizeFiniteNumber(border.weight, joinAstPath(astPath, "weight")),
         color: border.color,
       }));
     case "dashed":
       return withObjectCycleGuard(border, astPath, seen, () => ({
         type: "dashed",
-        weight: normalizeFiniteNumber(border.weight, `${astPath}.weight`),
+        weight: normalizeFiniteNumber(border.weight, joinAstPath(astPath, "weight")),
         color: border.color,
       }));
     case "dotted":
       return withObjectCycleGuard(border, astPath, seen, () => ({
         type: "dotted",
-        weight: normalizeFiniteNumber(border.weight, `${astPath}.weight`),
+        weight: normalizeFiniteNumber(border.weight, joinAstPath(astPath, "weight")),
         color: border.color,
       }));
     case "double":
       return withObjectCycleGuard(border, astPath, seen, () => ({
         type: "double",
-        weight: normalizeFiniteNumber(border.weight, `${astPath}.weight`),
-        gap: normalizeFiniteNumber(border.gap, `${astPath}.gap`),
+        weight: normalizeFiniteNumber(border.weight, joinAstPath(astPath, "weight")),
+        gap: normalizeFiniteNumber(border.gap, joinAstPath(astPath, "gap")),
         color: border.color,
       }));
     default:
@@ -786,7 +1045,7 @@ export function normalizeSlotSize(
     case "flex":
       return withObjectCycleGuard(size, astPath, seen, () => ({
         type: "flex",
-        weight: normalizeFiniteNumber(size.weight, `${astPath}.weight`),
+        weight: normalizeFiniteNumber(size.weight, joinAstPath(astPath, "weight")),
       }));
     default:
       return assertNeverTag(size, astPath);
@@ -803,12 +1062,12 @@ export function normalizeGridColumnTrack(
     case "pt":
       return withObjectCycleGuard(track, astPath, seen, () => ({
         type: "pt",
-        value: normalizeFiniteNumber(track.value, `${astPath}.value`),
+        value: normalizeFiniteNumber(track.value, joinAstPath(astPath, "value")),
       }));
     case "fr":
       return withObjectCycleGuard(track, astPath, seen, () => ({
         type: "fr",
-        weight: normalizeFiniteNumber(track.weight, `${astPath}.weight`),
+        weight: normalizeFiniteNumber(track.weight, joinAstPath(astPath, "weight")),
       }));
     default:
       return assertNeverTag(track, astPath);
@@ -825,12 +1084,12 @@ export function normalizeGridRowTrack(
     case "pt":
       return withObjectCycleGuard(track, astPath, seen, () => ({
         type: "pt",
-        value: normalizeFiniteNumber(track.value, `${astPath}.value`),
+        value: normalizeFiniteNumber(track.value, joinAstPath(astPath, "value")),
       }));
     case "fr":
       return withObjectCycleGuard(track, astPath, seen, () => ({
         type: "fr",
-        weight: normalizeFiniteNumber(track.weight, `${astPath}.weight`),
+        weight: normalizeFiniteNumber(track.weight, joinAstPath(astPath, "weight")),
       }));
     case "auto":
       return withObjectCycleGuard(track, astPath, seen, () => ({ type: "auto" }));
@@ -857,13 +1116,18 @@ export function normalizeSpanStyle(
     } = {};
     if (style.textStyle !== undefined) out.textStyle = style.textStyle;
     if (style.fontRole !== undefined) out.fontRole = style.fontRole;
-    if (style.size !== undefined) out.size = normalizeFiniteNumber(style.size, `${astPath}.size`);
+    if (style.size !== undefined) {
+      out.size = normalizeFiniteNumber(style.size, joinAstPath(astPath, "size"));
+    }
     if (style.weight !== undefined) {
-      out.weight = normalizeFiniteNumber(style.weight, `${astPath}.weight`);
+      out.weight = normalizeFiniteNumber(style.weight, joinAstPath(astPath, "weight"));
     }
     if (style.italic !== undefined) out.italic = style.italic;
     if (style.letterSpacing !== undefined) {
-      out.letterSpacing = normalizeFiniteNumber(style.letterSpacing, `${astPath}.letterSpacing`);
+      out.letterSpacing = normalizeFiniteNumber(
+        style.letterSpacing,
+        joinAstPath(astPath, "letterSpacing"),
+      );
     }
     if (style.color !== undefined) out.color = style.color;
     if (style.tnum !== undefined) out.tnum = style.tnum;
@@ -895,29 +1159,29 @@ export function normalizeInline(
     case "strong":
       return withObjectCycleGuard(run, runPath, seen, () => ({
         type: "strong",
-        runs: normalizeInlines(run.runs, `${runPath}.runs`, seen),
+        runs: normalizeInlines(run.runs, joinAstPath(runPath, "runs"), seen),
       }));
     case "emph":
       return withObjectCycleGuard(run, runPath, seen, () => ({
         type: "emph",
-        runs: normalizeInlines(run.runs, `${runPath}.runs`, seen),
+        runs: normalizeInlines(run.runs, joinAstPath(runPath, "runs"), seen),
       }));
     case "sup":
       return withObjectCycleGuard(run, runPath, seen, () => ({
         type: "sup",
-        runs: normalizeInlines(run.runs, `${runPath}.runs`, seen),
+        runs: normalizeInlines(run.runs, joinAstPath(runPath, "runs"), seen),
       }));
     case "link":
       return withObjectCycleGuard(run, runPath, seen, () => ({
         type: "link",
         href: run.href,
-        runs: normalizeInlines(run.runs, `${runPath}.runs`, seen),
+        runs: normalizeInlines(run.runs, joinAstPath(runPath, "runs"), seen),
       }));
     case "span":
       return withObjectCycleGuard(run, runPath, seen, () => ({
         type: "span",
-        style: normalizeSpanStyle(run.style, `${runPath}.style`, seen),
-        runs: normalizeInlines(run.runs, `${runPath}.runs`, seen),
+        style: normalizeSpanStyle(run.style, joinAstPath(runPath, "style"), seen),
+        runs: normalizeInlines(run.runs, joinAstPath(runPath, "runs"), seen),
       }));
     case "pageNumber":
       return withObjectCycleGuard(run, runPath, seen, () => ({ type: "pageNumber" }));
@@ -943,24 +1207,24 @@ export function normalizeListMarker(
     case "disc":
       return withObjectCycleGuard(marker, astPath, seen, () => ({
         type: "disc",
-        size: normalizeFiniteNumber(marker.size, `${astPath}.size`),
+        size: normalizeFiniteNumber(marker.size, joinAstPath(astPath, "size")),
       }));
     case "square":
       return withObjectCycleGuard(marker, astPath, seen, () => ({
         type: "square",
-        size: normalizeFiniteNumber(marker.size, `${astPath}.size`),
+        size: normalizeFiniteNumber(marker.size, joinAstPath(astPath, "size")),
       }));
     case "dash":
       return withObjectCycleGuard(marker, astPath, seen, () => ({
         type: "dash",
-        width: normalizeFiniteNumber(marker.width, `${astPath}.width`),
-        thickness: normalizeFiniteNumber(marker.thickness, `${astPath}.thickness`),
+        width: normalizeFiniteNumber(marker.width, joinAstPath(astPath, "width")),
+        thickness: normalizeFiniteNumber(marker.thickness, joinAstPath(astPath, "thickness")),
       }));
     case "number":
       return withObjectCycleGuard(marker, astPath, seen, () => {
         const out: { type: "number"; start?: number; suffix?: string } = { type: "number" };
         if (marker.start !== undefined) {
-          out.start = normalizeFiniteNumber(marker.start, `${astPath}.start`);
+          out.start = normalizeFiniteNumber(marker.start, joinAstPath(astPath, "start"));
         }
         if (marker.suffix !== undefined) out.suffix = marker.suffix;
         return out;
@@ -982,12 +1246,12 @@ export function normalizeTableColumnWidth(
     case "pt":
       return withObjectCycleGuard(width, astPath, seen, () => ({
         type: "pt",
-        value: normalizeFiniteNumber(width.value, `${astPath}.value`),
+        value: normalizeFiniteNumber(width.value, joinAstPath(astPath, "value")),
       }));
     case "fr":
       return withObjectCycleGuard(width, astPath, seen, () => ({
         type: "fr",
-        weight: normalizeFiniteNumber(width.weight, `${astPath}.weight`),
+        weight: normalizeFiniteNumber(width.weight, joinAstPath(astPath, "weight")),
       }));
     default:
       return assertNeverTag(width, astPath);
@@ -999,7 +1263,7 @@ export function normalizeThemeSpec(
   themePath: string,
   seen: Set<object> = new Set(),
 ): ThemeSpec {
-  return cloneFiniteRecord(theme, themePath, "themeObj", seen);
+  return cloneFiniteRecord(theme, createLazyPath(themePath), "themeObj", seen);
 }
 
 /**
@@ -1010,14 +1274,35 @@ export function normalizeThemeSpec(
  * `+0` and `undefined` own properties omitted.
  */
 export function assertFiniteDocumentSpec(spec: DocumentSpec): DocumentSpec {
-  return cloneFiniteRecord(spec, "", "root", new Set());
+  return cloneFiniteRecord(spec, createLazyPath(""), "root", new Set());
 }
 
 /**
- * Validates finiteness across `spec` and returns deterministic canonical JSON guaranteed
- * free of JS `NaN`/`±Infinity` -> `null` corruption.
+ * Internal zero-clone document finiteness validator and canonical JSON serializer accepting
+ * untyped plain object inputs from runtime/CLI boundaries.
+ */
+export function serializeDocumentValue(spec: unknown): string {
+  validateFiniteRecord(spec, createLazyPath(""), "root", new Set());
+  let json: string | undefined;
+  try {
+    json = JSON.stringify(spec);
+  } catch (err: unknown) {
+    throw new F10Error(
+      "INVALID_VALUE",
+      `failed to serialize DocumentSpec JSON: ${describeError(err)}`,
+      { cause: err },
+    );
+  }
+  if (typeof json !== "string") {
+    throw new F10Error("INVALID_VALUE", "failed to serialize DocumentSpec JSON");
+  }
+  return json;
+}
+
+/**
+ * Validates finiteness across `spec` via a read-only walk (without cloning the AST) and returns
+ * deterministic canonical JSON guaranteed free of JS `NaN`/`±Infinity` -> `null` corruption.
  */
 export function serializeDocumentSpec(spec: DocumentSpec): string {
-  const normalized = assertFiniteDocumentSpec(spec);
-  return JSON.stringify(normalized);
+  return serializeDocumentValue(spec);
 }

@@ -281,7 +281,7 @@ fn c10_scenario_3_multi_slice_pie_and_donut_geometry_quadrant_arcs_and_wcag_cont
                         );
                         cur = p3;
                     }
-                    PathCommand::QuadTo { .. } | PathCommand::Close => {}
+                    PathCommand::Close => {}
                 }
             }
         }
@@ -420,7 +420,7 @@ fn c10_scenario_3_multi_slice_pie_and_donut_geometry_quadrant_arcs_and_wcag_cont
                         }
                         cur = p3;
                     }
-                    PathCommand::QuadTo { .. } | PathCommand::Close => {}
+                    PathCommand::Close => {}
                 }
             }
         }
@@ -659,9 +659,7 @@ fn c10_scenario_5_label_modes_placements_pav_deoverlap_and_circle_avoiding_elbow
                 .iter()
                 .filter_map(|c| match *c {
                     PathCommand::MoveTo(p) | PathCommand::LineTo(p) => Some(point_f64(p)),
-                    PathCommand::QuadTo { .. }
-                    | PathCommand::CubicTo { .. }
-                    | PathCommand::Close => None,
+                    PathCommand::CubicTo { .. } | PathCommand::Close => None,
                 })
                 .collect();
             for pair in pts.windows(2) {
@@ -749,9 +747,7 @@ fn c10_scenario_5_label_modes_placements_pav_deoverlap_and_circle_avoiding_elbow
             .iter()
             .filter_map(|c| match *c {
                 PathCommand::MoveTo(p) | PathCommand::LineTo(p) => Some(point_f64(p)),
-                PathCommand::QuadTo { .. } | PathCommand::CubicTo { .. } | PathCommand::Close => {
-                    None
-                }
+                PathCommand::CubicTo { .. } | PathCommand::Close => None,
             })
             .collect();
         for pair in pts.windows(2) {

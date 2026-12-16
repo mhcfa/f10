@@ -1,11 +1,13 @@
 import { resolve } from "node:path";
 
 import type { DebugPdfOptions, DocumentSummary, MarkdownOptions } from "../../audit.js";
-import { isF10Error } from "../../errors.js";
-import type { FontSet } from "../../runtime.js";
+import { describeError, formatUnknownValue, isF10Error } from "../../errors.js";
+import { compileWithFileResolver } from "../../runtime.js";
+import type { CompiledDocument, FontSet } from "../../runtime.js";
 import { listFontDirFiles, loadFonts } from "../fonts.js";
-import { compile } from "../index.js";
+import { readImageFileBytes } from "../images.js";
 import { writeOutputBytesToFile } from "../output.js";
+import { initNode } from "../wasm.js";
 import { findPackageRoot, formatHelp, parseCliArgs, readPackageVersion } from "./args.js";
 import type {
   AgentInitCommand,
@@ -17,7 +19,6 @@ import type {
   RenderCommand,
 } from "./args.js";
 import {
-  describeError,
   formatCheckJson,
   formatEmitBlockedError,
   formatError,
@@ -26,6 +27,7 @@ import {
 } from "./format.js";
 import type { CheckJsonOutput } from "./format.js";
 import { loadDocumentInput } from "./input.js";
+import type { LoadedDocumentInput } from "./input.js";
 import { initAgentSkill, renderGuide } from "./skills.js";
 
 export type { CheckFormat, CheckJsonOutput };
@@ -163,7 +165,10 @@ function writeStreamChunk(
         maybeFinish();
       });
     } catch (err: unknown) {
-      settleError(err instanceof Error ? err : new Error(String(err)), "cleanup-all");
+      settleError(
+        err instanceof Error ? err : new Error(describeError(err), { cause: err }),
+        "cleanup-all",
+      );
       return;
     }
 
@@ -231,11 +236,18 @@ function loadCliFonts(
         break;
       default: {
         const unreachable: never = source;
-        throw new Error(`unexpected font source: ${String(unreachable)}`);
+        throw new Error(`unexpected font source: ${formatUnknownValue(unreachable)}`);
       }
     }
   }
   return loadFonts(paths, { bundledLatin: bundledFonts, baseDir: cwd });
+}
+
+function compileLoadedDocument(loaded: LoadedDocumentInput, fonts: FontSet): CompiledDocument {
+  initNode();
+  return compileWithFileResolver(loaded.document, { fonts }, (key, filePath) =>
+    readImageFileBytes(key, filePath, loaded.baseDir),
+  );
 }
 
 async function runCheck(cmd: CheckCommand, io: CliIo): Promise<number> {
@@ -245,7 +257,7 @@ async function runCheck(cmd: CheckCommand, io: CliIo): Promise<number> {
 
   const fonts = loadCliFonts(cmd.fontSources, cmd.bundledFonts, io.cwd);
   try {
-    const compiled = compile(loaded.document, { fonts, baseDir: loaded.baseDir });
+    const compiled = compileLoadedDocument(loaded, fonts);
     try {
       switch (cmd.output.format) {
         case "layout":
@@ -259,7 +271,7 @@ async function runCheck(cmd: CheckCommand, io: CliIo): Promise<number> {
           break;
         default: {
           const unreachable: never = cmd.output;
-          throw new Error(`unexpected check output format: ${String(unreachable)}`);
+          throw new Error(`unexpected check output format: ${formatUnknownValue(unreachable)}`);
         }
       }
       hasErrors = compiled.hasErrors();
@@ -281,7 +293,7 @@ async function runRender(cmd: RenderCommand, io: CliIo): Promise<number> {
 
   const fonts = loadCliFonts(cmd.fontSources, cmd.bundledFonts, io.cwd);
   try {
-    const compiled = compile(loaded.document, { fonts, baseDir: loaded.baseDir });
+    const compiled = compileLoadedDocument(loaded, fonts);
     try {
       switch (cmd.mode.kind) {
         case "debug":
@@ -311,7 +323,7 @@ async function runRender(cmd: RenderCommand, io: CliIo): Promise<number> {
           break;
         default: {
           const unreachable: never = cmd.mode;
-          throw new Error(`unexpected render mode: ${String(unreachable)}`);
+          throw new Error(`unexpected render mode: ${formatUnknownValue(unreachable)}`);
         }
       }
       summary = compiled.summary();
@@ -389,7 +401,7 @@ export async function runCli(argv: readonly string[], io?: CliIo): Promise<numbe
         return await runAgentInit(cmd, activeIo);
       default: {
         const unreachable: never = cmd;
-        throw new Error(`unexpected parsed command: ${String(unreachable)}`);
+        throw new Error(`unexpected parsed command: ${formatUnknownValue(unreachable)}`);
       }
     }
   } catch (err: unknown) {

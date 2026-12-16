@@ -293,13 +293,6 @@ fn paint_chart_path(
                 bounds.include(x, y);
                 pb.line_to(x, y);
             }
-            PathCommand::QuadTo { ctrl, to } => {
-                let (cx, cy) = translate_point(origin, ctrl, &label)?;
-                let (tx, ty) = translate_point(origin, to, &label)?;
-                bounds.include(cx, cy);
-                bounds.include(tx, ty);
-                pb.quad_to(cx, cy, tx, ty);
-            }
             PathCommand::CubicTo { ctrl1, ctrl2, to } => {
                 let (c1x, c1y) = translate_point(origin, ctrl1, &label)?;
                 let (c2x, c2y) = translate_point(origin, ctrl2, &label)?;

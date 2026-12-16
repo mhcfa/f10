@@ -1,6 +1,8 @@
 import { F10Error } from "./errors.js";
 import type { DocumentSpec } from "./spec.js";
-import { defineDataProperty, isPlainRecord } from "./validate.js";
+import { assertAllowedKeys, defineDataProperty, isPlainRecord } from "./validate.js";
+
+export const BUILT_DOCUMENT_KEYS: ReadonlySet<string> = new Set(["spec", "assets"]);
 
 /**
  * Discriminated binary asset source for `BuiltDocument.assets`.
@@ -117,6 +119,12 @@ export function builtDocument(input: BuiltDocument): BuiltDocument {
   if (!isPlainRecord(input)) {
     throw new F10Error("INVALID_VALUE", "builtDocument expects an object with `{ spec, assets? }`");
   }
+  if (!Object.hasOwn(input, "spec")) {
+    throw new F10Error(
+      "INVALID_VALUE",
+      "builtDocument requires a `spec` object (pass `{ spec, assets? }`)",
+    );
+  }
   const spec = input.spec;
   if (!isPlainRecord(spec)) {
     throw new F10Error(
@@ -124,6 +132,7 @@ export function builtDocument(input: BuiltDocument): BuiltDocument {
       "builtDocument requires a `spec` object (pass `{ spec, assets? }`)",
     );
   }
+  assertAllowedKeys(input, BUILT_DOCUMENT_KEYS, "builtDocument");
 
   const result: {
     spec: DocumentSpec;
@@ -132,17 +141,19 @@ export function builtDocument(input: BuiltDocument): BuiltDocument {
     spec,
   };
 
-  const rawAssets = input.assets;
-  if (rawAssets !== undefined) {
-    if (!isPlainRecord(rawAssets)) {
-      throw new F10Error("INVALID_VALUE", "builtDocument `assets` must be an object");
+  if (Object.hasOwn(input, "assets")) {
+    const rawAssets = input.assets;
+    if (rawAssets !== undefined) {
+      if (!isPlainRecord(rawAssets)) {
+        throw new F10Error("INVALID_VALUE", "builtDocument `assets` must be an object");
+      }
+      const assets: Record<string, AssetSource> = {};
+      for (const [key, source] of Object.entries(rawAssets)) {
+        if (source === undefined) continue;
+        defineDataProperty(assets, key, source);
+      }
+      result.assets = assets;
     }
-    const assets: Record<string, AssetSource> = {};
-    for (const [key, source] of Object.entries(rawAssets)) {
-      if (source === undefined) continue;
-      defineDataProperty(assets, key, source);
-    }
-    result.assets = assets;
   }
   return result;
 }
@@ -150,6 +161,10 @@ export function builtDocument(input: BuiltDocument): BuiltDocument {
 /**
  * Deterministically distinguishes `BuiltDocument` envelopes from raw `DocumentSpec` inputs.
  */
-export function isBuiltDocument(input: DocumentInput): input is BuiltDocument {
-  return isPlainRecord(input) && "spec" in input && isPlainRecord(Reflect.get(input, "spec"));
+export function isBuiltDocument(input: unknown): input is BuiltDocument {
+  return (
+    isPlainRecord(input) &&
+    Object.hasOwn(input, "spec") &&
+    isPlainRecord(Reflect.get(input, "spec"))
+  );
 }

@@ -1,6 +1,6 @@
 {
   "name": "f10-engine",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Programmatic document compiler with deterministic in-memory layout verification, print-grade PDF, and editable PPTX emission",
   "keywords": [
     "charts",
@@ -68,7 +68,7 @@
     }
   },
   "scripts": {
-    "typecheck": "tsc -b tsconfig.build.node.json && pnpm run chmod:bin && tsc --noEmit && tsc -p examples/meridian-grid/tsconfig.json --noEmit && tsc -p examples/meridian-grid-zh/tsconfig.json --noEmit && tsc -p examples/client-onboarding-form/tsconfig.json --noEmit && tsc -p examples/red-header-notice-zh/tsconfig.json --noEmit && tsc -p examples/restaurant-menus/tsconfig.json --noEmit && tsc -p examples/boarding-pass/tsconfig.json --noEmit && tsc -p examples/rpg-character-sheet/tsconfig.json --noEmit",
+    "typecheck": "tsc -b tsconfig.build.node.json && tsc --noEmit && tsc -p examples/meridian-grid/tsconfig.json --noEmit && tsc -p examples/meridian-grid-zh/tsconfig.json --noEmit && tsc -p examples/client-onboarding-form/tsconfig.json --noEmit && tsc -p examples/red-header-notice-zh/tsconfig.json --noEmit && tsc -p examples/restaurant-menus/tsconfig.json --noEmit && tsc -p examples/boarding-pass/tsconfig.json --noEmit && tsc -p examples/rpg-character-sheet/tsconfig.json --noEmit",
     "lint": "oxlint --type-aware",
     "format": "oxfmt --write .",
     "format:check": "oxfmt --check .",

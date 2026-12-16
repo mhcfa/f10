@@ -32,6 +32,15 @@ pub(crate) enum BarLabelPlacement {
     },
 }
 
+impl BarLabelPlacement {
+    pub(super) const fn is_horizontal(self) -> bool {
+        match self {
+            Self::Horizontal { .. } => true,
+            Self::Vertical { .. } => false,
+        }
+    }
+}
+
 /// Index span `[start, end)` into `SeriesObstacles::rects` identifying a primary bar label's own
 /// host bar rect(s), excluded from non-host bar overlap checks.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -182,10 +191,56 @@ pub(super) enum PrimaryLabelPlacementState {
     RelocatedOutward,
 }
 
+/// Whether a primary chart label was emitted with an opaque backdrop pill before overlay marks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LabelBackdrop {
+    None,
+    PreEmitted,
+}
+
+/// Recorded primary chart label pairing its bounding `Rect` with explicit `unclipped_primitives`
+/// `text_prim_idx` and pre-emitted backdrop state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PrimaryLabelEntry {
+    pub(crate) rect: Rect,
+    pub(crate) text_prim_idx: Option<usize>,
+    pub(crate) backdrop: LabelBackdrop,
+}
+
+impl PrimaryLabelEntry {
+    pub(crate) const fn new(rect: Rect, text_prim_idx: usize) -> Self {
+        Self {
+            rect,
+            text_prim_idx: Some(text_prim_idx),
+            backdrop: LabelBackdrop::None,
+        }
+    }
+
+    pub(crate) const fn with_backdrop(
+        rect: Rect,
+        text_prim_idx: usize,
+        backdrop: LabelBackdrop,
+    ) -> Self {
+        Self {
+            rect,
+            text_prim_idx: Some(text_prim_idx),
+            backdrop,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn obstacle_only(rect: Rect) -> Self {
+        Self {
+            rect,
+            text_prim_idx: None,
+            backdrop: LabelBackdrop::None,
+        }
+    }
+}
+
 /// Consolidated per-label metadata and mutable overlay state for one primary chart label.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct PrimaryLabelSlot {
-    pub(super) text_prim_idx: Option<usize>,
     pub(super) host: Option<BarLabelHost>,
     pub(super) own_rects: BarObstacleSpan,
     pub(super) backdrop_rect: Option<Rect>,
@@ -196,7 +251,7 @@ pub(super) struct PrimaryLabelSlot {
 /// `referenceLine` avoidance, `callout` bar-label routing, and deferred backdrop emission
 /// (replacing parallel index-synced slices).
 pub(super) struct PrimaryLabelTable<'a> {
-    pub(super) boxes: &'a mut [Rect],
+    pub(super) entries: &'a mut [PrimaryLabelEntry],
     pub(super) slots: Vec<PrimaryLabelSlot>,
     pub(super) obs_start: usize,
     pub(super) has_bar_hosts: bool,
@@ -204,20 +259,14 @@ pub(super) struct PrimaryLabelTable<'a> {
 
 impl<'a> PrimaryLabelTable<'a> {
     pub(super) fn new(
-        boxes: &'a mut [Rect],
-        unclipped_primitives: &[ChartPrimitive],
+        entries: &'a mut [PrimaryLabelEntry],
         hosts: Option<&[PrimaryBarLabelHost]>,
         obs_start: usize,
     ) -> Self {
-        let mut text_indices = unclipped_primitives
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, prim)| matches!(prim, ChartPrimitive::Text(_)).then_some(idx));
-        let slots = (0..boxes.len())
+        let slots = (0..entries.len())
             .map(|i| {
                 let raw_host = hosts.and_then(|slice| slice.get(i).copied());
                 PrimaryLabelSlot {
-                    text_prim_idx: text_indices.next(),
                     host: raw_host.and_then(PrimaryBarLabelHost::relocatable),
                     own_rects: raw_host.map_or_default(PrimaryBarLabelHost::own_rects),
                     backdrop_rect: None,
@@ -226,11 +275,35 @@ impl<'a> PrimaryLabelTable<'a> {
             })
             .collect();
         Self {
-            boxes,
+            entries,
             slots,
             obs_start,
             has_bar_hosts: hosts.is_some(),
         }
+    }
+
+    pub(super) const fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub(super) const fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub(super) fn rect(&self, label_idx: usize) -> Option<Rect> {
+        self.entries.get(label_idx).map(|entry| entry.rect)
+    }
+
+    pub(super) fn text_prim_idx(&self, label_idx: usize) -> Option<usize> {
+        self.entries
+            .get(label_idx)
+            .and_then(|entry| entry.text_prim_idx)
+    }
+
+    pub(super) fn backdrop(&self, label_idx: usize) -> LabelBackdrop {
+        self.entries
+            .get(label_idx)
+            .map_or(LabelBackdrop::None, |entry| entry.backdrop)
     }
 
     pub(super) const fn obs_idx(&self, label_idx: usize) -> usize {
@@ -260,9 +333,12 @@ impl<'a> PrimaryLabelTable<'a> {
         hard_obstacles: &mut [Aabb],
     ) {
         let obs_idx = self.obs_idx(label_idx);
+        let text_prim_idx = self.text_prim_idx(label_idx);
         if let Some(slot) = self.slots.get_mut(label_idx) {
-            if let Some(t_idx) = slot.text_prim_idx
-                && let Some(ChartPrimitive::Text(text)) = unclipped_primitives.get_mut(t_idx)
+            if let Some(t_idx) = text_prim_idx
+                && let Some(text) = unclipped_primitives
+                    .get_mut(t_idx)
+                    .and_then(ChartPrimitive::as_text_mut)
             {
                 text.position = relocated.position;
                 text.anchor = relocated.anchor;
@@ -272,8 +348,8 @@ impl<'a> PrimaryLabelTable<'a> {
             slot.backdrop_rect = relocated.backdrop_rect;
             slot.state = state;
         }
-        if let Some(box_slot) = self.boxes.get_mut(label_idx) {
-            *box_slot = relocated.cand_rect;
+        if let Some(entry_slot) = self.entries.get_mut(label_idx) {
+            entry_slot.rect = relocated.cand_rect;
         }
         if let Some(obs_slot) = hard_obstacles.get_mut(obs_idx) {
             *obs_slot = relocated.effective;

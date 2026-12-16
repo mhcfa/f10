@@ -44,7 +44,7 @@ pub(crate) struct ValidatedDocument {
     pub default_theme: ThemeId,
     pub pages: Vec<ValidatedPage>,
     pub page_index_by_id: IndexMap<PageId, usize>,
-    nodes: Vec<IndexedNode>,
+    pub(crate) nodes: Vec<IndexedNode>,
 }
 
 impl ValidatedDocument {
@@ -68,6 +68,7 @@ impl ValidatedDocument {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn nodes(&self) -> &[IndexedNode] {
         &self.nodes
     }
@@ -83,7 +84,7 @@ impl ValidatedDocument {
     }
 }
 
-/// Validated deterministic document metadata.
+/// Validated deterministic document metadata (blank optional fields normalized to `None`; blank keywords omitted).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ValidatedMetadata {
     pub title: Option<String>,
@@ -251,6 +252,29 @@ pub(crate) enum ValidatedSlotSize {
     Flex(f32),
 }
 
+impl ValidatedSlotSize {
+    pub(crate) const fn is_auto(self) -> bool {
+        match self {
+            Self::Auto => true,
+            Self::Flex(_) => false,
+        }
+    }
+
+    pub(crate) const fn is_flexible(self) -> bool {
+        match self {
+            Self::Flex(_) => true,
+            Self::Auto => false,
+        }
+    }
+
+    pub(crate) const fn flex_weight(self) -> Option<f32> {
+        match self {
+            Self::Flex(weight) => Some(weight),
+            Self::Auto => None,
+        }
+    }
+}
+
 /// Validated flex slot referencing a child `NodeId`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ValidatedFlexItem {
@@ -283,12 +307,37 @@ pub(crate) enum ValidatedColumnTrack {
     Fr(f32),
 }
 
+impl ValidatedColumnTrack {
+    pub(crate) const fn is_flexible(self) -> bool {
+        match self {
+            Self::Fr(_) => true,
+            Self::Pt(_) => false,
+        }
+    }
+}
+
 /// Validated row track inside `grid`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum ValidatedRowTrack {
     Pt(Pt),
     Fr(f32),
     Auto,
+}
+
+impl ValidatedRowTrack {
+    pub(crate) const fn is_auto(self) -> bool {
+        match self {
+            Self::Auto => true,
+            Self::Pt(_) | Self::Fr(_) => false,
+        }
+    }
+
+    pub(crate) const fn is_flexible(self) -> bool {
+        match self {
+            Self::Fr(_) => true,
+            Self::Pt(_) | Self::Auto => false,
+        }
+    }
 }
 
 /// Validated pinned item inside `grid`.

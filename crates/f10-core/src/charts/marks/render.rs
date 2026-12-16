@@ -5,7 +5,7 @@ use crate::charts::cartesian::CartesianPlotContext;
 use crate::charts::marks::band::{
     render_band_inline_labels, render_bands_background, splice_band_edge_segments,
 };
-use crate::charts::marks::bar_label::PrimaryLabelTable;
+use crate::charts::marks::bar_label::{PrimaryLabelEntry, PrimaryLabelTable};
 use crate::charts::marks::callout::{CategoricalCalloutContext, render_callouts};
 use crate::charts::marks::common::{MarkRenderEnv, PlotCanvas, collect_hard_obstacles};
 use crate::charts::marks::geom::{Aabb, SeriesObstacles};
@@ -18,7 +18,6 @@ use crate::charts::marks::reference_line::{
 };
 use crate::charts::marks::{AxisLimitKind, ChartMark, OverlayMarksOutcome, PrimaryOverlayContext};
 use crate::charts::scene::{ChartError, ChartPrimitive};
-use crate::geometry::Rect;
 
 /// Renders all overlay marks (`band` background fills behind series, `lineOverlay` polylines/
 /// markers/value labels, `referenceLine`/`categoryLine`, `band` inline labels, `pointMarker`,
@@ -29,7 +28,7 @@ pub(super) fn render_overlay_marks(
     ctx: &mut CartesianPlotContext<'_>,
     marks: &[ChartMark],
     primary_limit_kind: AxisLimitKind,
-    primary_label_boxes: &mut [Rect],
+    primary_labels: &mut [PrimaryLabelEntry],
     series_obstacles: &SeriesObstacles,
     overlay_ctx: PrimaryOverlayContext<'_>,
 ) -> Result<OverlayMarksOutcome, ChartError> {
@@ -70,7 +69,7 @@ pub(super) fn render_overlay_marks(
     // pills, and callout cards.
     let mut hard_obstacles = collect_hard_obstacles(
         ctx,
-        primary_label_boxes,
+        primary_labels,
         line_overlay_label_cap
             + line_marks.len()
             + bands.len()
@@ -78,7 +77,7 @@ pub(super) fn render_overlay_marks(
             + growth_arrows.len()
             + callouts.len(),
     );
-    let primary_obs_start = hard_obstacles.len() - primary_label_boxes.len();
+    let primary_obs_start = hard_obstacles.len() - primary_labels.len();
 
     let mut outcome = OverlayMarksOutcome::default();
     let env = MarkRenderEnv {
@@ -91,8 +90,7 @@ pub(super) fn render_overlay_marks(
     };
 
     let mut primary_labels = PrimaryLabelTable::new(
-        primary_label_boxes,
-        &ctx.unclipped_primitives,
+        primary_labels,
         overlay_ctx.bar_label_hosts,
         primary_obs_start,
     );
@@ -183,7 +181,7 @@ pub(super) fn render_overlay_marks(
         ctx,
         &growth_arrows,
         &env,
-        primary_labels.boxes,
+        primary_labels.entries,
         &mut active_obstacles,
         &mut hard_obstacles,
         &mut outcome,
@@ -242,7 +240,7 @@ pub(super) fn render_overlay_marks(
         ref_line_insert_idx,
         pending_ref_lines,
         env.plot_aabb,
-        primary_labels.boxes,
+        primary_labels.entries.iter().map(|entry| &entry.rect),
         &outcome.mark_label_boxes,
     )?;
     splice_band_edge_segments(
@@ -250,7 +248,7 @@ pub(super) fn render_overlay_marks(
         &pending_band_edges,
         &band_own_labels,
         env.plot_aabb,
-        primary_labels.boxes,
+        primary_labels.entries.iter().map(|entry| &entry.rect),
         &outcome.mark_label_boxes,
     )?;
 

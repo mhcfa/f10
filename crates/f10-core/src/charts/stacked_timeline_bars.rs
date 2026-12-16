@@ -28,7 +28,7 @@ use crate::charts::scene::{
 };
 use crate::charts::theme::ChartTheme;
 use crate::format::{ValueFormatSpec, format_number};
-use crate::geometry::{Point, Pt, Rect};
+use crate::geometry::{Point, Pt};
 use crate::spec::{Rgba, SegmentLabelMode, StrokeStyle};
 use crate::text::{FontMeasurer, TextMeasureStyle};
 
@@ -257,7 +257,7 @@ pub fn render_stacked_timeline_bars(
                 segment_occluders.push(Aabb::from_rect(legend_card));
             }
 
-            let mut label_boxes: Vec<Rect> = Vec::new();
+            let mut label_boxes = Vec::new();
             let mut label_hosts: Vec<PrimaryBarLabelHost> = Vec::new();
             let mut series_obstacles = SeriesObstacles::default();
             let mut seg_stats = ChartSegmentLabelStats::ZERO;

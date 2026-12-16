@@ -19,13 +19,24 @@ import type {
   PageSummary,
   PptxOptions,
 } from "./audit.js";
-import { isBuiltDocument, isGenuineUint8Array } from "./built.js";
+import { BUILT_DOCUMENT_KEYS, isBuiltDocument, isGenuineUint8Array } from "./built.js";
 import type { DocumentInput } from "./built.js";
 import { isDiagnosticCode } from "./diagnostics.js";
 import type { Diagnostic, DiagnosticCode, Severity } from "./diagnostics.js";
-import { F10Error, isF10Error, rehydrateF10Error } from "./errors.js";
-import { isPlainRecord, serializeDocumentSpec } from "./validate.js";
-import type { DocumentSpec } from "./spec.js";
+import {
+  F10Error,
+  describeError,
+  formatUnknownValue,
+  isF10Error,
+  rehydrateF10Error,
+} from "./errors.js";
+import {
+  assertAllowedKeys,
+  assertPlainOptions,
+  getOwnProperty,
+  isPlainRecord,
+  serializeDocumentValue,
+} from "./validate.js";
 
 export interface WasmResponseLike {
   readonly ok: boolean;
@@ -54,17 +65,6 @@ let initialized = false;
 let initPromise: Promise<void> | null = null;
 let autoInitHook: (() => void) | null = null;
 
-function describeInitFailure(err: unknown): string {
-  try {
-    if (err instanceof Error && err.message.length > 0) {
-      return err.message;
-    }
-    return String(err);
-  } catch {
-    return "unknown error";
-  }
-}
-
 function wrapInitFailure(err: unknown): F10Error {
   if (isF10Error(err) && (err.code === "INIT_FAILED" || err.code === "INIT_IN_PROGRESS")) {
     return err;
@@ -78,7 +78,7 @@ function wrapInitFailure(err: unknown): F10Error {
   }
   return new F10Error(
     "INIT_FAILED",
-    `failed to initialize f10 WASM runtime: ${describeInitFailure(err)}`,
+    `failed to initialize f10 WASM runtime: ${describeError(err)}`,
     { cause: err },
   );
 }
@@ -1008,6 +1008,10 @@ function rejectBrowserFileAsset(key: string, filePath: string): never {
   );
 }
 
+const COMPILE_OPTION_KEYS: ReadonlySet<string> = new Set(["fonts", "images"]);
+const ASSET_BYTES_KEYS: ReadonlySet<string> = new Set(["type", "bytes"]);
+const ASSET_FILE_KEYS: ReadonlySet<string> = new Set(["type", "path"]);
+
 /**
  * Internal canonical `AssetManifest` validator/resolver shared across browser-safe `compile()`,
  * `f10-engine/node` `compile()`, and `hydrateAssetManifest()`.
@@ -1029,15 +1033,17 @@ export function resolveAssetManifestEntries(
     if (!isPlainRecord(rawSource)) {
       throw new F10Error("INVALID_VALUE", `invalid asset source for "${key}": expected object`);
     }
-    const sourceType: unknown = Reflect.get(rawSource, "type");
+    const sourceType = getOwnProperty(rawSource, "type");
     if (sourceType === "bytes") {
-      const rawBytes: unknown = Reflect.get(rawSource, "bytes");
+      assertAllowedKeys(rawSource, ASSET_BYTES_KEYS, `asset "${key}" bytes source`);
+      const rawBytes = getOwnProperty(rawSource, "bytes");
       if (!isGenuineUint8Array(rawBytes)) {
         throw new F10Error("INVALID_VALUE", `asset "${key}" bytes must be a valid Uint8Array`);
       }
       entries.push([key, rawBytes]);
     } else if (sourceType === "file") {
-      const rawPath: unknown = Reflect.get(rawSource, "path");
+      assertAllowedKeys(rawSource, ASSET_FILE_KEYS, `asset "${key}" file source`);
+      const rawPath = getOwnProperty(rawSource, "path");
       if (typeof rawPath !== "string") {
         throw new F10Error("INVALID_VALUE", `asset "${key}" file source path must be a string`);
       }
@@ -1045,7 +1051,7 @@ export function resolveAssetManifestEntries(
     } else {
       throw new F10Error(
         "INVALID_VALUE",
-        `invalid asset source for "${key}": unsupported type "${String(sourceType)}"`,
+        `invalid asset source for "${key}": unsupported type "${formatUnknownValue(sourceType)}"`,
       );
     }
   }
@@ -1057,44 +1063,56 @@ export function resolveAssetManifestEntries(
  * Internal unified compile pipeline shared by browser-safe `f10-engine` and Node `f10-engine/node`.
  */
 export function compileWithFileResolver(
-  input: DocumentInput,
+  input: unknown,
   options: CompileOptions | undefined,
   resolveFile: FileAssetResolver,
 ): CompiledDocument {
   assertInitialized();
 
-  if (options?.fonts !== undefined) {
-    unwrapFontSet(options.fonts);
+  const validatedOptions = assertPlainOptions(options, "compile options", COMPILE_OPTION_KEYS);
+  const fontsOpt =
+    validatedOptions !== undefined && Object.hasOwn(validatedOptions, "fonts")
+      ? options?.fonts
+      : undefined;
+  const imagesOpt =
+    validatedOptions !== undefined && Object.hasOwn(validatedOptions, "images")
+      ? options?.images
+      : undefined;
+
+  if (fontsOpt !== undefined) {
+    unwrapFontSet(fontsOpt);
   }
-  if (options?.images !== undefined) {
-    unwrapImageAssets(options.images);
+  if (imagesOpt !== undefined) {
+    unwrapImageAssets(imagesOpt);
   }
 
-  let spec: DocumentSpec;
+  let spec: unknown;
   let pendingAssets: unknown;
 
   if (isBuiltDocument(input)) {
+    assertAllowedKeys(input, BUILT_DOCUMENT_KEYS, "BuiltDocument");
     spec = input.spec;
-    if (input.assets !== undefined) {
-      if (!isPlainRecord(input.assets)) {
+    const rawAssets = getOwnProperty(input, "assets");
+    if (rawAssets !== undefined) {
+      if (!isPlainRecord(rawAssets)) {
         throw new F10Error("INVALID_VALUE", "BuiltDocument.assets must be an object");
       }
-      const hasAssets = Object.entries(input.assets).some(([, source]) => source !== undefined);
+      const hasAssets = Object.entries(rawAssets).some(([, source]) => source !== undefined);
       if (hasAssets) {
-        if (options?.images !== undefined) {
+        if (imagesOpt !== undefined) {
           throw new F10Error(
             "INVALID_VALUE",
             "cannot combine non-empty BuiltDocument.assets with options.images; supply image assets via only one path",
           );
         }
-        pendingAssets = input.assets;
+        pendingAssets = rawAssets;
       }
     }
   } else {
     spec = input;
   }
 
-  const specJson = serializeDocumentSpec(spec);
+  const specJson = serializeDocumentValue(spec);
   const resolvedAssets =
     pendingAssets !== undefined
       ? resolveAssetManifestEntries(pendingAssets, resolveFile, "BuiltDocument.assets")
@@ -1103,10 +1121,10 @@ export function compileWithFileResolver(
   let ownedFonts: FontSet | null = null;
   let ownedImages: ImageAssets | null = null;
   try {
-    const fonts = options?.fonts ?? (ownedFonts = FontSet.withBundledLatin());
+    const fonts = fontsOpt ?? (ownedFonts = FontSet.withBundledLatin());
     let images: ImageAssets;
-    if (options?.images !== undefined) {
-      images = options.images;
+    if (imagesOpt !== undefined) {
+      images = imagesOpt;
     } else {
       ownedImages = new ImageAssets();
       if (resolvedAssets !== undefined) {

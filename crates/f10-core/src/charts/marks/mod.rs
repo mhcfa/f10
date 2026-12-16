@@ -25,11 +25,12 @@ use crate::charts::scene::{ChartClipState, ChartError, ChartMarkerShape};
 use crate::charts::theme::ChartTheme;
 use crate::format::{ValueFormatSpec, format_number};
 use crate::geometry::Rect;
-pub use crate::spec::{CategoryLinePosition, MarkLabelPlacement};
+pub(crate) use crate::spec::{CategoryLinePosition, MarkLabelPlacement};
 use crate::spec::{Rgba, SeriesMarker, StrokeStyle, ValueDomainMode};
 
 pub(crate) use self::bar_label::{
-    BarHostRect, BarLabelHost, BarLabelPlacement, BarObstacleSpan, PrimaryBarLabelHost,
+    BarHostRect, BarLabelHost, BarLabelPlacement, BarObstacleSpan, LabelBackdrop,
+    PrimaryBarLabelHost, PrimaryLabelEntry,
 };
 pub(crate) use self::callout::callout_dot_outer_radius_pt;
 use self::collision::{BarLabelCollisionContext, detect_chart_label_collisions};
@@ -60,13 +61,15 @@ pub(crate) use self::scoring::{
     LabelSlotScore, compute_hard_overlap_area, compute_series_overlap_score, emit_label_backdrop,
     expand_label_backdrop, label_backdrop_pad_y_pt, score_label_slot,
 };
+#[cfg(test)]
+pub(crate) use self::xy::collect_xy_mark_legend_entries;
 pub(crate) use self::xy::{
     XyAxisLimitKinds, finalize_xy_overlay_marks_and_collisions, resolve_xy_chart_legend,
     validate_xy_marks,
 };
-pub use self::xy::{
+pub(crate) use self::xy::{
     XyBandMark, XyBandSpan, XyCalloutMark, XyChartMark, XyPointMarkerMark, XyReferenceLineMark,
-    collect_xy_mark_domain_values, collect_xy_mark_legend_entries,
+    collect_xy_mark_domain_values,
 };
 
 /// Default fill alpha multiplier for `band` overlay marks when `opacity` is omitted.
@@ -195,6 +198,20 @@ pub enum ChartMark {
     Callout(CalloutMark),
     GrowthArrow(GrowthArrowMark),
     LineOverlay(LineOverlayMark),
+}
+
+impl ChartMark {
+    pub(crate) const fn is_growth_arrow(&self) -> bool {
+        match self {
+            Self::GrowthArrow(_) => true,
+            Self::ReferenceLine(_)
+            | Self::CategoryLine(_)
+            | Self::Band(_)
+            | Self::PointMarker(_)
+            | Self::Callout(_)
+            | Self::LineOverlay(_) => false,
+        }
+    }
 }
 
 /// Optional preset metadata threaded into overlay mark rendering.
@@ -951,7 +968,7 @@ pub(crate) fn finalize_overlay_marks_and_collisions(
     marks: &[ChartMark],
     limit_kind: AxisLimitKind,
     collision_prefix: &str,
-    primary_label_boxes: &mut [Rect],
+    primary_labels: &mut [PrimaryLabelEntry],
     series_obstacles: &SeriesObstacles,
     overlay_ctx: PrimaryOverlayContext<'_>,
 ) -> Result<(), ChartError> {
@@ -959,7 +976,7 @@ pub(crate) fn finalize_overlay_marks_and_collisions(
         ctx,
         marks,
         limit_kind,
-        primary_label_boxes,
+        primary_labels,
         series_obstacles,
         overlay_ctx,
     )?;
@@ -984,7 +1001,7 @@ pub(crate) fn finalize_overlay_marks_and_collisions(
     if let Some(collision_diag) = detect_chart_label_collisions(
         &canvas,
         collision_prefix,
-        primary_label_boxes,
+        primary_labels.iter().map(|entry| entry.rect),
         bar_collision_ctx,
         &marks_outcome,
     ) {
@@ -1230,6 +1247,7 @@ mod fixed_obstacle_and_pill_tests {
                 ChartTextBaseline::CapCenter,
                 metrics,
             )?;
+            let text_idx = ctx.unclipped_primitives.len();
             ctx.unclipped_primitives
                 .push(ChartPrimitive::Text(ChartText {
                     content: "50%".to_owned(),
@@ -1252,7 +1270,7 @@ mod fixed_obstacle_and_pill_tests {
                 marker: SeriesMarker::None,
                 show_values: false,
             })];
-            let mut label_boxes = vec![label_rect];
+            let mut label_boxes = vec![PrimaryLabelEntry::new(label_rect, text_idx)];
             let label_hosts = vec![PrimaryBarLabelHost::FixedInside {
                 own_rects: BarObstacleSpan::new(0, 1),
             }];

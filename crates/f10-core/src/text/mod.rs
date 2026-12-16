@@ -18,11 +18,12 @@ use crate::geometry::{Pt, Rect};
 use crate::id::FontBlobId;
 use crate::spec::TextAlign;
 
-pub use metrics::{CAP_HEIGHT_FALLBACK_RATIO, cap_height_pt};
-pub use shaper::TextShaper;
+#[cfg(test)]
+pub(crate) use metrics::{CAP_HEIGHT_FALLBACK_RATIO, cap_height_pt};
+pub(crate) use shaper::TextShaper;
 
 /// Maximum unique codepoints listed inline in a `MISSING_GLYPH` diagnostic message.
-pub const MAX_INLINE_MISSING_GLYPHS: usize = 8;
+pub(crate) const MAX_INLINE_MISSING_GLYPHS: usize = 8;
 
 /// Superscript font-size scale factor relative to the run's base `size`.
 pub(crate) const SUPERSCRIPT_SIZE_SCALE: f32 = 0.65;
@@ -73,7 +74,8 @@ pub struct MissingGlyph {
 
 impl MissingGlyph {
     /// Formats codepoint as `U+XXXX` (uppercase hex, minimum 4 digits) for diagnostics.
-    pub fn unicode_escape(self) -> String {
+    #[cfg(test)]
+    pub(crate) fn unicode_escape(self) -> String {
         format!("U+{:04X}", u32::from(self.codepoint))
     }
 }

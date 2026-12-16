@@ -304,31 +304,37 @@ pub(crate) fn bind_table_style(
 
 /// Binds a `ValidatedTable` by resolving all styling lattices, stripe parity, and inline runs.
 pub(crate) fn bind_table(
-    table: &ValidatedTable,
+    table: ValidatedTable,
     theme_id: &ThemeId,
     theme: &BoundTheme,
     table_path: PathNode<'_>,
     page_ctx: &PageNumberContext<'_>,
 ) -> Result<BoundTable, F10Error> {
+    let ValidatedTable {
+        table_style,
+        columns,
+        headers,
+        rows: validated_rows,
+    } = table;
+
     let style =
         theme
             .table_styles
-            .get(&table.table_style)
+            .get(&table_style)
             .ok_or_else(|| F10Error::UnknownTableStyle {
                 ast_path: table_path.field("tableStyle").to_path_string(),
                 theme: theme_id.as_str().to_owned(),
-                style: table.table_style.as_str().to_owned(),
+                style: table_style.as_str().to_owned(),
             })?;
 
     // Eagerly bind column fills, colors, and text styles once in deterministic column order.
     let columns_path = table_path.field("columns");
-    let mut column_widths = Vec::with_capacity(table.columns.len());
-    let mut column_aligns = Vec::with_capacity(table.columns.len());
-    let mut column_fills = Vec::with_capacity(table.columns.len());
-    let mut column_colors = Vec::with_capacity(table.columns.len());
-    let mut column_text_styles: Vec<Option<&BoundTextStyle>> =
-        Vec::with_capacity(table.columns.len());
-    for (col_idx, col) in table.columns.iter().enumerate() {
+    let mut column_widths = Vec::with_capacity(columns.len());
+    let mut column_aligns = Vec::with_capacity(columns.len());
+    let mut column_fills = Vec::with_capacity(columns.len());
+    let mut column_colors = Vec::with_capacity(columns.len());
+    let mut column_text_styles: Vec<Option<&BoundTextStyle>> = Vec::with_capacity(columns.len());
+    for (col_idx, col) in columns.into_iter().enumerate() {
         let col_path = columns_path.index(col_idx);
         let fill = bind_optional_fill(
             col.fill.as_ref(),
@@ -361,9 +367,9 @@ pub(crate) fn bind_table(
         column_text_styles.push(text_style);
     }
 
-    let mut rows = Vec::with_capacity(table.headers.len() + table.rows.len());
+    let mut rows = Vec::with_capacity(headers.len() + validated_rows.len());
 
-    // Bind header rows (`0..table.headers.len()`). `column.fill`, `column.color`, and
+    // Bind header rows (`0..headers.len()`). `column.fill`, `column.color`, and
     // `column.textStyle` never apply to headers.
     let headers_path = table_path.field("headers");
     let header_valign = style.header_valign.unwrap_or(style.valign);
@@ -371,7 +377,7 @@ pub(crate) fn bind_table(
         .header_text_style
         .as_ref()
         .unwrap_or(&style.text_style);
-    for (h_idx, header) in table.headers.iter().enumerate() {
+    for (h_idx, header) in headers.into_iter().enumerate() {
         let row_path = headers_path.index(h_idx);
         let row_fill = bind_optional_fill(
             header.fill.as_ref(),
@@ -386,7 +392,7 @@ pub(crate) fn bind_table(
 
         let cells_path = row_path.field("cells");
         let mut bound_cells = Vec::with_capacity(header.cells.len());
-        for (c_idx, cell) in header.cells.iter().enumerate() {
+        for (c_idx, cell) in header.cells.into_iter().enumerate() {
             let cell_path = cells_path.index(c_idx);
             let fill = match &cell.fill {
                 Some(ValidatedCellFill::Clear) => None,
@@ -422,10 +428,10 @@ pub(crate) fn bind_table(
         });
     }
 
-    // Bind body rows (`table.headers.len()..`) with deterministic `data`-row stripe parity.
+    // Bind body rows (`headers.len()..`) with deterministic `data`-row stripe parity.
     let body_rows_path = table_path.field("rows");
     let mut data_row_counter: usize = 0;
-    for (r_idx, row) in table.rows.iter().enumerate() {
+    for (r_idx, row) in validated_rows.into_iter().enumerate() {
         let row_path = body_rows_path.index(r_idx);
         let row_fill = bind_optional_fill(
             row.fill.as_ref(),
@@ -482,7 +488,7 @@ pub(crate) fn bind_table(
 
         let cells_path = row_path.field("cells");
         let mut bound_cells = Vec::with_capacity(row.cells.len());
-        for (c_idx, cell) in row.cells.iter().enumerate() {
+        for (c_idx, cell) in row.cells.into_iter().enumerate() {
             let cell_path = cells_path.index(c_idx);
             let fill = match &cell.fill {
                 Some(ValidatedCellFill::Clear) => None,
@@ -548,7 +554,7 @@ pub(crate) fn bind_table(
     }
 
     Ok(BoundTable {
-        table_style: table.table_style.clone(),
+        table_style,
         columns: column_widths,
         borders: style.borders,
         rows,
@@ -570,7 +576,7 @@ struct CellBindInput<'a> {
 }
 
 fn bind_table_cell(
-    cell: &ValidatedTableCell,
+    cell: ValidatedTableCell,
     input: CellBindInput<'_>,
 ) -> Result<BoundTableCell, F10Error> {
     let align = cell.align.unwrap_or_else(|| {
@@ -625,7 +631,7 @@ fn bind_table_cell(
     let mut active_link = ActiveLink::None;
     let mut sink = InlineRunSink::default();
     bind_inlines(
-        &cell.runs,
+        cell.runs,
         input.cell_path.field("runs"),
         &ctx,
         base_style,
@@ -1184,7 +1190,7 @@ mod tests {
             pages: &fx.pages,
         };
         let bound = bind_table(
-            &v_table,
+            v_table,
             &fx.theme_id,
             &fx.bound_theme,
             PathNode::Root("pages[0].root"),
@@ -1385,7 +1391,7 @@ mod tests {
             pages: &fx.pages,
         };
         let bound = bind_table(
-            &v_table,
+            v_table.clone(),
             &fx.theme_id,
             &fx.bound_theme,
             PathNode::Root("pages[0].root"),
@@ -1409,7 +1415,7 @@ mod tests {
         let mut empty_theme = fx.bound_theme.clone();
         empty_theme.table_styles.clear();
         let err = bind_table(
-            &v_table,
+            v_table.clone(),
             &fx.theme_id,
             &empty_theme,
             PathNode::Root("pages[0].root"),
@@ -1428,7 +1434,7 @@ mod tests {
             ColorSpec::Token(ColorId::new_unchecked("row".to_owned())),
         ));
         let err = bind_table(
-            &tampered,
+            tampered,
             &fx.theme_id,
             &fx.bound_theme,
             PathNode::Root("pages[0].root"),
@@ -1522,7 +1528,7 @@ mod tests {
             pages: &fx.pages,
         };
         let bound = bind_table(
-            &v_table,
+            v_table,
             &fx.theme_id,
             &fx.bound_theme,
             PathNode::Root("pages[0].root"),
@@ -1810,7 +1816,7 @@ mod tests {
             pages: &fx.pages,
         };
         let bound = bind_table(
-            &v_table,
+            v_table.clone(),
             &fx.theme_id,
             &fx.bound_theme,
             PathNode::Root("pages[0].root"),
@@ -1924,7 +1930,7 @@ mod tests {
             "ghostColor".to_owned(),
         )));
         let err = bind_table(
-            &bad_col_color,
+            bad_col_color,
             &fx.theme_id,
             &fx.bound_theme,
             PathNode::Root("pages[0].root"),
@@ -1938,7 +1944,7 @@ mod tests {
         bad_col_style.rows.clear();
         bad_col_style.columns[0].text_style = Some(TextStyleId::new_unchecked("ghost".to_owned()));
         let err = bind_table(
-            &bad_col_style,
+            bad_col_style,
             &fx.theme_id,
             &fx.bound_theme,
             PathNode::Root("pages[0].root"),

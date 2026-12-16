@@ -1,28 +1,7 @@
-import { inspect } from "node:util";
-
 import type { DocumentSummary } from "../../audit.js";
 import type { Diagnostic } from "../../diagnostics.js";
-import { rehydrateF10Error } from "../../errors.js";
+import { describeError, formatUnknownValue, rehydrateF10Error } from "../../errors.js";
 import type { F10Error } from "../../errors.js";
-
-/**
- * Extracts a human-readable message from an unknown thrown value without throwing on
- * null-prototype objects or hostile getters.
- */
-export function describeError(err: unknown): string {
-  try {
-    if (err instanceof Error && err.message.length > 0) {
-      return err.message;
-    }
-    return String(err);
-  } catch {
-    try {
-      return inspect(err, { depth: 1, getters: false, customInspect: false });
-    } catch {
-      return "[unprintable error]";
-    }
-  }
-}
 
 export interface CheckJsonOutput {
   readonly summary: DocumentSummary;
@@ -173,7 +152,7 @@ export function formatRenderStatus(
     }
     default: {
       const unreachable: never = mode;
-      throw new Error(`unexpected render mode: ${String(unreachable)}`);
+      throw new Error(`unexpected render mode: ${formatUnknownValue(unreachable)}`);
     }
   }
 }

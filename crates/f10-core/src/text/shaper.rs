@@ -3,12 +3,13 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::fmt;
+use std::iter::Peekable;
 use std::ops::Range;
 
 use parley::fontique;
 use parley::setting::Tag;
 use parley::{
-    Alignment, AlignmentOptions, FontContext, FontFamily, FontFamilyName, FontFeature,
+    Alignment, AlignmentOptions, Cluster, FontContext, FontFamily, FontFamilyName, FontFeature,
     FontFeatures, FontStyle, FontWeight, Layout, LayoutContext, LineHeight, OverflowWrap,
     TextStyle, TextWrapMode, VerticalAlign, WhiteSpaceCollapse,
 };
@@ -117,85 +118,66 @@ impl<'a> TextShaper<'a> {
 
     /// Measures and shapes a single-style string in one pass, returning both `MeasuredText` metrics
     /// and its unbounded `ShapedParagraph`.
+    #[cfg(any(feature = "pptx", test))]
     pub(crate) fn measure_and_shape_text(
         &self,
         text: &str,
         style: &TextMeasureStyle<'_>,
     ) -> (MeasuredText, ShapedParagraph) {
+        self.with_single_style_layout(
+            text,
+            style,
+            |measured| (measured, ShapedParagraph::empty()),
+            |state, prep, spec, run_spans| {
+                let (paragraph, (ascent, descent)) = extract_shaped_paragraph(
+                    self.fonts,
+                    &mut state.layout,
+                    spec,
+                    text.to_owned(),
+                    run_spans,
+                    TextWidthConstraint::Unbounded,
+                );
+                let measured = finish_measured_text(
+                    prep,
+                    paragraph.width,
+                    ascent,
+                    descent,
+                    paragraph.missing_glyphs.clone(),
+                );
+                (measured, paragraph)
+            },
+        )
+    }
+
+    fn with_single_style_layout<R>(
+        &self,
+        text: &str,
+        style: &TextMeasureStyle<'_>,
+        on_empty: impl FnOnce(MeasuredText) -> R,
+        on_non_empty: impl FnOnce(
+            &mut ParleyState,
+            &SingleStyleMeasurePrep<'_>,
+            &ParagraphSpec<'_>,
+            &[RunByteSpan],
+        ) -> R,
+    ) -> R {
         let mut state_guard = self.state.borrow_mut();
         let state = &mut *state_guard;
 
-        let positive_size = style.size.is_positive();
-        let effective_size = if positive_size { style.size } else { Pt::ZERO };
-        let cap_height = if positive_size {
-            resolve_cap_height_with_context(self.fonts, &mut state.font_cx, style)
-        } else {
-            Pt::ZERO
-        };
-
-        let run_style = ShapingRunStyle {
-            families: style.families,
-            size: effective_size,
-            weight: style.weight,
-            italic: style.italic,
-            letter_spacing: if positive_size {
-                style.letter_spacing
-            } else {
-                Pt::ZERO
-            },
-            tnum: style.tnum,
-            superscript: false,
-        };
-
+        let prep = prepare_single_style_measure(self.fonts, &mut state.font_cx, style);
         if text.is_empty() {
-            if !positive_size {
-                return (
-                    MeasuredText {
-                        width: Pt::ZERO,
-                        ascent: Pt::ZERO,
-                        descent: Pt::ZERO,
-                        cap_height: Pt::ZERO,
-                        missing_glyphs: Vec::new(),
-                    },
-                    ShapedParagraph::empty(),
-                );
-            }
-
-            let mut family_buf = Vec::new();
-            let mut builder = state
-                .layout_cx
-                .style_run_builder(&mut state.font_cx, "", 1.0, false);
-            builder.push_style(make_parley_style(
-                &run_style,
-                effective_size,
-                effective_size,
-                RunBrush::default(),
-                &mut family_buf,
-            ));
-            builder.build_into(&mut state.layout, "");
-
-            let (ascent, descent) = root_ascent_descent(&state.layout, effective_size);
-            return (
-                MeasuredText {
-                    width: Pt::ZERO,
-                    ascent: pt_non_negative_or_zero("ascent", ascent),
-                    descent: pt_non_negative_or_zero("descent", descent),
-                    cap_height,
-                    missing_glyphs: Vec::new(),
-                },
-                ShapedParagraph::empty(),
-            );
+            return on_empty(measure_empty_text(state, &prep));
         }
 
         let runs = [ShapingRun {
             text,
-            style: run_style,
+            style: prep.run_style,
             run_index: 0,
             link_index: None,
         }];
         let spec = ParagraphSpec {
-            base_style: run_style,
-            leading: effective_size,
+            base_style: prep.run_style,
+            leading: prep.effective_size,
             align: TextAlign::Start,
             runs: &runs,
         };
@@ -206,40 +188,22 @@ impl<'a> TextShaper<'a> {
         }];
 
         build_parley_layout(state, &spec, text, &run_spans);
-        let (paragraph, (ascent, descent)) = extract_shaped_paragraph(
-            self.fonts,
-            &mut state.layout,
-            &spec,
-            text.to_owned(),
-            &run_spans,
-            TextWidthConstraint::Unbounded,
-        );
-
-        let measured = if !positive_size {
-            MeasuredText {
-                width: Pt::ZERO,
-                ascent: Pt::ZERO,
-                descent: Pt::ZERO,
-                cap_height: Pt::ZERO,
-                missing_glyphs: paragraph.missing_glyphs.clone(),
-            }
-        } else {
-            MeasuredText {
-                width: paragraph.width,
-                ascent: pt_non_negative_or_zero("ascent", ascent),
-                descent: pt_non_negative_or_zero("descent", descent),
-                cap_height,
-                missing_glyphs: paragraph.missing_glyphs.clone(),
-            }
-        };
-
-        (measured, paragraph)
+        on_non_empty(state, &prep, &spec, &run_spans)
     }
 }
 
 impl FontMeasurer for TextShaper<'_> {
     fn measure_text(&self, text: &str, style: &TextMeasureStyle<'_>) -> MeasuredText {
-        self.measure_and_shape_text(text, style).0
+        self.with_single_style_layout(
+            text,
+            style,
+            |measured| measured,
+            |state, prep, spec, run_spans| {
+                let (width, (ascent, descent), missing_glyphs) =
+                    extract_measured_metrics(self.fonts, &mut state.layout, spec, text, run_spans);
+                finish_measured_text(prep, width, ascent, descent, missing_glyphs)
+            },
+        )
     }
 
     fn cap_height_pt(&self, style: &TextMeasureStyle<'_>) -> Pt {
@@ -248,6 +212,106 @@ impl FontMeasurer for TextShaper<'_> {
         }
         let mut state = self.state.borrow_mut();
         resolve_cap_height_with_context(self.fonts, &mut state.font_cx, style)
+    }
+}
+
+struct SingleStyleMeasurePrep<'a> {
+    positive_size: bool,
+    effective_size: Pt,
+    cap_height: Pt,
+    run_style: ShapingRunStyle<'a>,
+}
+
+fn prepare_single_style_measure<'a>(
+    fonts: &FontSet,
+    font_cx: &mut FontContext,
+    style: &'a TextMeasureStyle<'a>,
+) -> SingleStyleMeasurePrep<'a> {
+    let positive_size = style.size.is_positive();
+    let effective_size = if positive_size { style.size } else { Pt::ZERO };
+    let cap_height = if positive_size {
+        resolve_cap_height_with_context(fonts, font_cx, style)
+    } else {
+        Pt::ZERO
+    };
+    let run_style = ShapingRunStyle {
+        families: style.families,
+        size: effective_size,
+        weight: style.weight,
+        italic: style.italic,
+        letter_spacing: if positive_size {
+            style.letter_spacing
+        } else {
+            Pt::ZERO
+        },
+        tnum: style.tnum,
+        superscript: false,
+    };
+    SingleStyleMeasurePrep {
+        positive_size,
+        effective_size,
+        cap_height,
+        run_style,
+    }
+}
+
+fn measure_empty_text(state: &mut ParleyState, prep: &SingleStyleMeasurePrep<'_>) -> MeasuredText {
+    if !prep.positive_size {
+        return MeasuredText {
+            width: Pt::ZERO,
+            ascent: Pt::ZERO,
+            descent: Pt::ZERO,
+            cap_height: Pt::ZERO,
+            missing_glyphs: Vec::new(),
+        };
+    }
+
+    let mut family_buf = Vec::new();
+    let mut builder = state
+        .layout_cx
+        .style_run_builder(&mut state.font_cx, "", 1.0, false);
+    builder.push_style(make_parley_style(
+        &prep.run_style,
+        prep.effective_size,
+        prep.effective_size,
+        RunBrush::default(),
+        &mut family_buf,
+    ));
+    builder.build_into(&mut state.layout, "");
+
+    let (ascent, descent) = root_ascent_descent(&state.layout, prep.effective_size);
+    MeasuredText {
+        width: Pt::ZERO,
+        ascent: pt_non_negative_or_zero("ascent", ascent),
+        descent: pt_non_negative_or_zero("descent", descent),
+        cap_height: prep.cap_height,
+        missing_glyphs: Vec::new(),
+    }
+}
+
+fn finish_measured_text(
+    prep: &SingleStyleMeasurePrep<'_>,
+    width: Pt,
+    ascent: f32,
+    descent: f32,
+    missing_glyphs: Vec<MissingGlyph>,
+) -> MeasuredText {
+    if !prep.positive_size {
+        MeasuredText {
+            width: Pt::ZERO,
+            ascent: Pt::ZERO,
+            descent: Pt::ZERO,
+            cap_height: Pt::ZERO,
+            missing_glyphs,
+        }
+    } else {
+        MeasuredText {
+            width,
+            ascent: pt_non_negative_or_zero("ascent", ascent),
+            descent: pt_non_negative_or_zero("descent", descent),
+            cap_height: prep.cap_height,
+            missing_glyphs,
+        }
     }
 }
 
@@ -559,6 +623,147 @@ impl LineContext {
     }
 }
 
+fn extract_measured_metrics(
+    fonts: &FontSet,
+    layout: &mut Layout<RunBrush>,
+    spec: &ParagraphSpec<'_>,
+    text: &str,
+    run_spans: &[RunByteSpan],
+) -> (Pt, (f32, f32), Vec<MissingGlyph>) {
+    layout.set_alignment(
+        Alignment::Left,
+        AlignmentOptions {
+            align_when_overflowing: false,
+            last_line_alignment: None,
+        },
+    );
+    layout.break_all_lines(None);
+
+    let width = pt_non_negative_or_zero("paragraph_width", layout.width());
+    let root_base_size = pt_non_negative_or_zero("font_size", spec.base_style.size.get());
+    let root_metrics = root_ascent_descent(layout, root_base_size);
+
+    let mut missing_glyphs = Vec::new();
+    collect_unmatched_stack_missing_glyphs(fonts, spec, run_spans, &mut missing_glyphs);
+
+    for line in layout.lines() {
+        for run in line.runs() {
+            let parley_font = run.font();
+            if fonts
+                .blob_id_for_parley_blob(parley_font.data.id())
+                .is_none()
+            {
+                continue;
+            }
+            let is_rtl = run.is_rtl();
+            let mut clusters = run.visual_clusters().peekable();
+            while let Some((primary_cluster, atom_range)) = next_cluster_atom(&mut clusters, is_rtl)
+            {
+                if !primary_cluster.glyphs().any(|glyph| glyph.id == 0) {
+                    continue;
+                }
+                let brush = cluster_brush(layout, &primary_cluster);
+                record_atom_missing_glyphs(
+                    text,
+                    &atom_range,
+                    run_spans,
+                    brush.run_index,
+                    &mut missing_glyphs,
+                );
+            }
+        }
+    }
+
+    finalize_missing_glyphs(&mut missing_glyphs);
+    (width, root_metrics, missing_glyphs)
+}
+
+fn next_cluster_atom<'a, I>(
+    clusters: &mut Peekable<I>,
+    is_rtl: bool,
+) -> Option<(Cluster<'a, RunBrush>, Range<usize>)>
+where
+    I: Iterator<Item = Cluster<'a, RunBrush>>,
+{
+    let cluster = clusters.next()?;
+    let mut atom_range = cluster.text_range();
+    let primary_cluster = if !is_rtl {
+        if cluster.is_ligature_start() {
+            while let Some(next) = clusters.peek() {
+                if !next.is_ligature_continuation() {
+                    break;
+                }
+                let next_range = next.text_range();
+                atom_range.start = atom_range.start.min(next_range.start);
+                atom_range.end = atom_range.end.max(next_range.end);
+                clusters.next();
+            }
+        }
+        cluster
+    } else if cluster.is_ligature_continuation() {
+        let mut head = cluster;
+        while let Some(next) = clusters.peek() {
+            if next.is_ligature_continuation() {
+                let next_range = next.text_range();
+                atom_range.start = atom_range.start.min(next_range.start);
+                atom_range.end = atom_range.end.max(next_range.end);
+                clusters.next();
+            } else if next.is_ligature_start() {
+                let next_range = next.text_range();
+                atom_range.start = atom_range.start.min(next_range.start);
+                atom_range.end = atom_range.end.max(next_range.end);
+                if let Some(start_cluster) = clusters.next() {
+                    head = start_cluster;
+                }
+                break;
+            } else {
+                break;
+            }
+        }
+        head
+    } else {
+        cluster
+    };
+    Some((primary_cluster, atom_range))
+}
+
+fn cluster_brush(layout: &Layout<RunBrush>, cluster: &Cluster<'_, RunBrush>) -> RunBrush {
+    let style_idx = usize::from(cluster.style_index());
+    layout
+        .styles()
+        .get(style_idx)
+        .map_or_else(RunBrush::default, |style| style.brush)
+}
+
+fn record_atom_missing_glyphs(
+    text: &str,
+    atom_range: &Range<usize>,
+    run_spans: &[RunByteSpan],
+    fallback_run_index: u32,
+    missing_glyphs: &mut Vec<MissingGlyph>,
+) {
+    if let Some(slice) = text.get(atom_range.clone()) {
+        for (local_offset, ch) in slice.char_indices() {
+            if ch == '\n' {
+                continue;
+            }
+            let byte_offset = atom_range.start + local_offset;
+            let run_index =
+                run_index_for_byte(run_spans, byte_offset).unwrap_or(fallback_run_index);
+            missing_glyphs.push(MissingGlyph {
+                codepoint: ch,
+                byte_offset,
+                run_index,
+            });
+        }
+    }
+}
+
+fn finalize_missing_glyphs(missing_glyphs: &mut Vec<MissingGlyph>) {
+    missing_glyphs.sort_by_key(|mg| (mg.byte_offset, mg.codepoint, mg.run_index));
+    missing_glyphs.dedup();
+}
+
 fn extract_shaped_paragraph(
     fonts: &FontSet,
     layout: &mut Layout<RunBrush>,
@@ -607,6 +812,7 @@ fn extract_shaped_paragraph(
     collect_unmatched_stack_missing_glyphs(fonts, spec, run_spans, &mut missing_glyphs);
 
     let layout_is_rtl = layout.is_rtl();
+    let mut atom_glyphs = Vec::new();
     let mut lines = Vec::with_capacity(layout.len());
     for (line_idx, line) in layout.lines().enumerate() {
         let metrics = line.metrics();
@@ -680,47 +886,9 @@ fn extract_shaped_paragraph(
             let mut active_run: Option<ActiveGlyphRun> = None;
             let mut clusters = run.visual_clusters().peekable();
 
-            while let Some(cluster) = clusters.next() {
-                let mut atom_range = cluster.text_range();
-                let primary_cluster = if !is_rtl {
-                    if cluster.is_ligature_start() {
-                        while let Some(next) = clusters.peek() {
-                            if !next.is_ligature_continuation() {
-                                break;
-                            }
-                            let next_range = next.text_range();
-                            atom_range.start = atom_range.start.min(next_range.start);
-                            atom_range.end = atom_range.end.max(next_range.end);
-                            clusters.next();
-                        }
-                    }
-                    cluster
-                } else if cluster.is_ligature_continuation() {
-                    let mut head = cluster;
-                    while let Some(next) = clusters.peek() {
-                        if next.is_ligature_continuation() {
-                            let next_range = next.text_range();
-                            atom_range.start = atom_range.start.min(next_range.start);
-                            atom_range.end = atom_range.end.max(next_range.end);
-                            clusters.next();
-                        } else if next.is_ligature_start() {
-                            let next_range = next.text_range();
-                            atom_range.start = atom_range.start.min(next_range.start);
-                            atom_range.end = atom_range.end.max(next_range.end);
-                            if let Some(start_cluster) = clusters.next() {
-                                head = start_cluster;
-                            }
-                            break;
-                        } else {
-                            break;
-                        }
-                    }
-                    head
-                } else {
-                    cluster
-                };
-
-                let mut atom_glyphs = Vec::new();
+            while let Some((primary_cluster, atom_range)) = next_cluster_atom(&mut clusters, is_rtl)
+            {
+                atom_glyphs.clear();
                 let mut atom_advance = 0.0_f32;
                 let mut has_missing_glyph = false;
                 for glyph in primary_cluster.glyphs() {
@@ -741,26 +909,16 @@ fn extract_shaped_paragraph(
                     continue;
                 }
 
-                let style_idx = usize::from(primary_cluster.style_index());
-                let brush = layout
-                    .styles()
-                    .get(style_idx)
-                    .map_or_else(RunBrush::default, |style| style.brush);
+                let brush = cluster_brush(layout, &primary_cluster);
 
-                if has_missing_glyph && let Some(slice) = text.get(atom_range.clone()) {
-                    for (local_offset, ch) in slice.char_indices() {
-                        if ch == '\n' {
-                            continue;
-                        }
-                        let byte_offset = atom_range.start + local_offset;
-                        let run_index =
-                            run_index_for_byte(run_spans, byte_offset).unwrap_or(brush.run_index);
-                        missing_glyphs.push(MissingGlyph {
-                            codepoint: ch,
-                            byte_offset,
-                            run_index,
-                        });
-                    }
+                if has_missing_glyph {
+                    record_atom_missing_glyphs(
+                        &text,
+                        &atom_range,
+                        run_spans,
+                        brush.run_index,
+                        &mut missing_glyphs,
+                    );
                 }
 
                 let split_run = active_run
@@ -776,7 +934,7 @@ fn extract_shaped_paragraph(
                     advance_f32: 0.0,
                     glyphs: Vec::new(),
                 });
-                current.glyphs.extend(atom_glyphs);
+                current.glyphs.append(&mut atom_glyphs);
                 current.advance_f32 += atom_advance;
                 cursor_x += atom_advance;
             }
@@ -801,8 +959,7 @@ fn extract_shaped_paragraph(
         });
     }
 
-    missing_glyphs.sort_by_key(|mg| (mg.byte_offset, mg.codepoint, mg.run_index));
-    missing_glyphs.dedup();
+    finalize_missing_glyphs(&mut missing_glyphs);
 
     let height = pt_non_negative_or_zero("paragraph_height", (lines.len() as f32) * leading_f32);
 

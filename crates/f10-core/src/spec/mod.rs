@@ -10,35 +10,42 @@ pub mod theme;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
-pub use chart::{
-    AxisLimitsSpec, BandMarkSpec, BandSpanSpec, BarColorMode, BarSeriesSpec, BridgeStepKind,
-    BubblePointSpec, BubbleSeriesSpec, BubbleSizeLegendLoc, BubbleSpec, CalloutMarkSpec,
-    CategoryLineMarkSpec, CategoryLinePosition, ChartCompactThresholdsSpec, ChartLegendLoc,
-    ChartMarkSpec, ChartMarkerShape, ChartMinPlotSizeSpec, ChartNodeSpec, ChartSpec,
-    ChartThemeSpec, ChartTypographyScaleSpec, ChartTypographySpec, DonutSpec, EndLabelMode,
-    FootballFieldRangeSpec, FootballFieldSpec, GroupedBarsSpec, GroupedHorizontalBarsSpec,
-    GrowthArrowMarkSpec, HorizontalBarsSpec, LineOverlayAxisSpec, LineOverlayMarkSpec,
-    LineSeriesSpec, MARKER_SHAPE_CYCLE, MarkLabelPlacement, MultiScenarioLinesSpec, PieLegendLoc,
-    PieSliceSpec, PieSpec, PointMarkerMarkSpec, ReferenceLineMarkSpec, ScatterPointSpec,
-    ScatterSeriesSpec, ScatterSpec, SegmentLabelMode, SeriesMarker, SliceLabelMode,
-    SliceLabelPlacement, StackedHorizontalBarsSpec, StackedTimelineBarsSpec, TimelineBarsSpec,
-    ValueDomainMode, VarianceBridgeSpec, VarianceBridgeStepSpec, XyAxis, XyBandMarkSpec,
-    XyBandSpanSpec, XyCalloutMarkSpec, XyChartMarkSpec, XyPointMarkerMarkSpec,
-    XyReferenceLineMarkSpec, resolve_marker_cycle,
+pub(crate) use chart::{
+    AxisLimitsSpec, BandSpanSpec, BarColorMode, BarSeriesSpec, BridgeStepKind, BubbleSizeLegendLoc,
+    BubbleSpec, CategoryLinePosition, ChartLegendLoc, ChartMarkSpec, ChartMarkerShape,
+    ChartNodeSpec, ChartSpec, ChartThemeSpec, ChartTypographyScaleSpec, DonutSpec, EndLabelMode,
+    FootballFieldSpec, GroupedBarsSpec, GroupedHorizontalBarsSpec, HorizontalBarsSpec,
+    LineOverlayAxisSpec, MarkLabelPlacement, MultiScenarioLinesSpec, PieLegendLoc, PieSliceSpec,
+    PieSpec, ScatterSpec, SegmentLabelMode, SeriesMarker, SliceLabelMode, SliceLabelPlacement,
+    StackedHorizontalBarsSpec, StackedTimelineBarsSpec, TimelineBarsSpec, ValueDomainMode,
+    VarianceBridgeSpec, XyAxis, XyBandSpanSpec, XyChartMarkSpec, resolve_marker_cycle,
 };
-pub use color::{ColorSpec, FillSpec, GradientPointSpec, GradientStopSpec, Rgba};
-pub use id::{AssetKey, ColorId, FontRoleId, PageId, TableStyleId, TextStyleId, ThemeId};
-pub use node::{
+#[cfg(test)]
+pub(crate) use chart::{
+    BandMarkSpec, BubblePointSpec, BubbleSeriesSpec, CalloutMarkSpec, CategoryLineMarkSpec,
+    ChartCompactThresholdsSpec, ChartMinPlotSizeSpec, ChartTypographySpec, FootballFieldRangeSpec,
+    GrowthArrowMarkSpec, LineOverlayMarkSpec, LineSeriesSpec, MARKER_SHAPE_CYCLE,
+    PointMarkerMarkSpec, ReferenceLineMarkSpec, ScatterPointSpec, ScatterSeriesSpec,
+    VarianceBridgeStepSpec, XyBandMarkSpec, XyCalloutMarkSpec, XyPointMarkerMarkSpec,
+    XyReferenceLineMarkSpec,
+};
+pub(crate) use color::{ColorSpec, FillSpec, GradientPointSpec, GradientStopSpec, Rgba};
+pub(crate) use id::{AssetKey, ColorId, FontRoleId, PageId, TableStyleId, TextStyleId, ThemeId};
+#[cfg(test)]
+pub(crate) use node::LayerItemSpec;
+pub(crate) use node::{
     Align, BoxSpec, BoxStrokeSpec, Direction, EdgesSpec, FlexItemSpec, GridColumnTrackSpec,
-    GridItemSpec, GridRowTrackSpec, GridSpec, ImageFit, ImageSpec, InlineSpec, Justify,
-    LayerItemSpec, LayerSpec, ListItemSpec, ListMarkerSpec, ListSpec, NodeSpec, RowSpec, RuleSpec,
-    SlotSizeSpec, SpanStyleSpec, StackSpec, StrokeSideSpec, StrokeStyle, TextAlign, TextSpec,
+    GridItemSpec, GridRowTrackSpec, GridSpec, ImageFit, ImageSpec, InlineSpec, Justify, LayerSpec,
+    ListItemSpec, ListMarkerSpec, ListSpec, NodeSpec, RowSpec, RuleSpec, SlotSizeSpec,
+    SpanStyleSpec, StackSpec, StrokeSideSpec, StrokeStyle, TextAlign, TextSpec,
 };
-pub use table::{
-    CellFillSpec, TableBorderSpec, TableCellSpec, TableColumnSpec, TableColumnWidthSpec,
-    TableHeaderRowSpec, TableRowKind, TableRowSpec, TableSpec, TableStyleSpec,
+pub(crate) use table::{
+    CellFillSpec, TableBorderSpec, TableCellSpec, TableColumnWidthSpec, TableRowKind, TableSpec,
+    TableStyleSpec,
 };
-pub use theme::{TextStyleSpec, ThemeSpec};
+#[cfg(test)]
+pub(crate) use table::{TableColumnSpec, TableHeaderRowSpec, TableRowSpec};
+pub(crate) use theme::{TextStyleSpec, ThemeSpec};
 
 /// Canonical top-level `DocumentSpec` JSON contract.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

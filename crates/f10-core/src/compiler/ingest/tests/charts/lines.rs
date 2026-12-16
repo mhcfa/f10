@@ -326,7 +326,7 @@ fn s21_regression_pass1_auto_domain_parity_with_marks_resolving_degenerate_near_
     });
     let validated_plain = ingest_value(&near_max_plain)
         .expect("Pass 1 must accept constant near-max series resolved by mark extent");
-    let bound_plain = bind_document(&validated_plain, &fonts, &images).unwrap();
+    let bound_plain = bind_document(validated_plain, &fonts, &images).unwrap();
     let crate::compiler::bind::BoundNode::Chart(ref chart_plain) =
         bound_plain.node(NodeId::new(0)).unwrap().kind
     else {
@@ -353,7 +353,7 @@ fn s21_regression_pass1_auto_domain_parity_with_marks_resolving_degenerate_near_
     });
     let validated_pct = ingest_value(&near_max_pct)
         .expect("Pass 1 must accept `{:.0%}` constant near-max series resolved by mark extent");
-    let bound_pct = bind_document(&validated_pct, &fonts, &images).unwrap();
+    let bound_pct = bind_document(validated_pct, &fonts, &images).unwrap();
     let crate::compiler::bind::BoundNode::Chart(ref chart_pct) =
         bound_pct.node(NodeId::new(0)).unwrap().kind
     else {

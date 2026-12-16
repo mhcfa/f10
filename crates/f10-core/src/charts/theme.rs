@@ -185,7 +185,7 @@ fn rgba_to_unit_rgb(color: Rgba) -> [f64; 3] {
     ]
 }
 
-fn composite_srgb(fg: Rgba, bg: [f64; 3]) -> [f64; 3] {
+fn composite_srgb(fg: Rgba, [bg_r, bg_g, bg_b]: [f64; 3]) -> [f64; 3] {
     let fr = f64::from(fg.r) / 255.0;
     let fg_g = f64::from(fg.g) / 255.0;
     let fb = f64::from(fg.b) / 255.0;
@@ -195,9 +195,9 @@ fn composite_srgb(fg: Rgba, bg: [f64; 3]) -> [f64; 3] {
     let alpha = f64::from(fg.a) / 255.0;
     let inv = 1.0 - alpha;
     [
-        fr * alpha + bg[0] * inv,
-        fg_g * alpha + bg[1] * inv,
-        fb * alpha + bg[2] * inv,
+        fr * alpha + bg_r * inv,
+        fg_g * alpha + bg_g * inv,
+        fb * alpha + bg_b * inv,
     ]
 }
 
@@ -209,10 +209,10 @@ fn linearize_srgb_channel(channel: f64) -> f64 {
     }
 }
 
-fn relative_luminance(rgb: [f64; 3]) -> f64 {
-    0.2126 * linearize_srgb_channel(rgb[0])
-        + 0.7152 * linearize_srgb_channel(rgb[1])
-        + 0.0722 * linearize_srgb_channel(rgb[2])
+fn relative_luminance([r, g, b]: [f64; 3]) -> f64 {
+    0.2126 * linearize_srgb_channel(r)
+        + 0.7152 * linearize_srgb_channel(g)
+        + 0.0722 * linearize_srgb_channel(b)
 }
 
 fn contrast_ratio(l1: f64, l2: f64) -> f64 {
