@@ -30,9 +30,8 @@ use crate::compiler::ingest::ValidatedGridItems;
 use crate::compiler::inspect::{
     AvailSize, CollapsedNode, DebugPdfOptions, OVERFLOW_THRESHOLD_PT, SLACK_THRESHOLD_PT,
     SelectedPages, WrapperDisplay, bound_node_kind_str, collect_node_diag_codes,
-    diagnostic_code_str, format_positive_delta, laid_out_box_inner_rect, laid_out_chart_scene,
-    laid_out_grid_payload, normalize_inline, resolve_box_inner_bounds, resolve_collapsed_node,
-    resolve_selected_pages,
+    format_positive_delta, laid_out_box_inner_rect, laid_out_chart_scene, laid_out_grid_payload,
+    normalize_inline, resolve_box_inner_bounds, resolve_collapsed_node, resolve_selected_pages,
 };
 use crate::compiler::layout::{
     LaidOutDocument, LaidOutGridItemPlacement, LaidOutGridRows, LaidOutNode, LaidOutPage,
@@ -864,7 +863,7 @@ fn format_status_header(
             if idx > 0 {
                 out.push_str(", ");
             }
-            out.push_str(diagnostic_code_str(code));
+            out.push_str(code.as_str());
         }
     }
     out
@@ -1862,7 +1861,7 @@ fn format_diagnostic_pill_text(
             raw.push_str(", ");
         }
         raw.push('!');
-        raw.push_str(diagnostic_code_str(code));
+        raw.push_str(code.as_str());
         match code {
             DiagnosticCode::Overflow => {
                 if let Some(h_str) = format_positive_delta(over_h, OVERFLOW_THRESHOLD_PT) {

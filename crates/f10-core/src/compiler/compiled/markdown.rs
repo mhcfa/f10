@@ -11,10 +11,9 @@ use crate::compiler::compiled::{CompiledDocument, MarkdownOptions};
 use crate::compiler::ingest::{ValidatedGridItems, ValidatedSlotSize};
 use crate::compiler::inspect::{
     AvailSize, CollapsedNode, OVERFLOW_THRESHOLD_PT, SLACK_THRESHOLD_PT, SelectedPages,
-    WrapperDisplay, bound_node_kind_str, collect_node_diag_codes, diagnostic_code_str,
-    format_positive_delta, laid_out_box_inner_rect, laid_out_chart_scene, laid_out_grid_payload,
-    normalize_inline, resolve_box_inner_avail, resolve_collapsed_node, resolve_selected_pages,
-    severity_str,
+    WrapperDisplay, bound_node_kind_str, collect_node_diag_codes, format_positive_delta,
+    laid_out_box_inner_rect, laid_out_chart_scene, laid_out_grid_payload, normalize_inline,
+    resolve_box_inner_avail, resolve_collapsed_node, resolve_selected_pages,
 };
 use crate::compiler::layout::table::LaidOutTable;
 use crate::compiler::layout::{
@@ -65,7 +64,6 @@ pub(super) fn render_layout(
         .title
         .as_deref()
         .map(normalize_inline)
-        .filter(|t| !t.trim().is_empty())
         .unwrap_or_else(|| "Document".to_owned());
     let emit_status = if summary.can_emit_pdf {
         "ok"
@@ -199,7 +197,7 @@ fn collect_scoped_diagnostics<'a>(
 
 fn write_diagnostic_line(out: &mut String, diag: &Diagnostic) {
     out.push_str("- [");
-    out.push_str(severity_str(diag.severity));
+    out.push_str(diag.severity.as_str());
     out.push(']');
     if let Some(page) = diag.page {
         let _ = write!(out, " Page {page}");
@@ -207,7 +205,7 @@ fn write_diagnostic_line(out: &mut String, diag: &Diagnostic) {
     if let Some(page_id) = &diag.page_id {
         let _ = write!(out, " (`{page_id}`)");
     }
-    let _ = write!(out, " `{}`", diagnostic_code_str(diag.code));
+    let _ = write!(out, " `{}`", diag.code.as_str());
     if let Some(ast_path) = &diag.ast_path {
         let _ = write!(out, " `{ast_path}`");
     }
@@ -572,7 +570,7 @@ impl<'a> RenderContext<'a> {
                     out.push_str(", ");
                 }
                 out.push('!');
-                out.push_str(diagnostic_code_str(code));
+                out.push_str(code.as_str());
             }
         }
 

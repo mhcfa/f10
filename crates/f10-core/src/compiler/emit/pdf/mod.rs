@@ -414,22 +414,14 @@ fn build_metadata(meta: &ValidatedMetadata) -> Metadata {
     if let Some(title) = &meta.title {
         out = out.title(title.clone());
     }
-    if let Some(author) = &meta.author
-        && !author.is_empty()
-    {
+    if let Some(author) = &meta.author {
         out = out.authors(vec![author.clone()]);
     }
     if let Some(subject) = &meta.subject {
         out = out.description(subject.clone());
     }
-    let keywords: Vec<String> = meta
-        .keywords
-        .iter()
-        .filter(|kw| !kw.is_empty())
-        .cloned()
-        .collect();
-    if !keywords.is_empty() {
-        out = out.keywords(keywords);
+    if !meta.keywords.is_empty() {
+        out = out.keywords(meta.keywords.clone());
     }
     out
 }

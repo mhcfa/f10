@@ -360,19 +360,11 @@ fn build_core_props_xml(meta: &ValidatedMetadata) -> Result<Vec<u8>, F10Error> {
             if let Some(subject) = &meta.subject {
                 w.text_elem("dc:subject", &[], subject)?;
             }
-            if let Some(author) = &meta.author
-                && !author.is_empty()
-            {
+            if let Some(author) = &meta.author {
                 w.text_elem("dc:creator", &[], author)?;
             }
-            let keywords: Vec<&str> = meta
-                .keywords
-                .iter()
-                .map(String::as_str)
-                .filter(|kw| !kw.is_empty())
-                .collect();
-            if !keywords.is_empty() {
-                w.text_elem("cp:keywords", &[], &keywords.join(", "))?;
+            if !meta.keywords.is_empty() {
+                w.text_elem("cp:keywords", &[], &meta.keywords.join(", "))?;
             }
             Ok(())
         },

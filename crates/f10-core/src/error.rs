@@ -99,6 +99,49 @@ pub enum ErrorCode {
     InvalidChart,
 }
 
+impl ErrorCode {
+    /// Returns the canonical `SCREAMING_SNAKE_CASE` wire string for this error code.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::InvalidGeometry => "INVALID_GEOMETRY",
+            Self::EmptyFontData => "EMPTY_FONT_DATA",
+            Self::InvalidFont => "INVALID_FONT",
+            Self::FontRegistryCapacityExceeded => "FONT_REGISTRY_CAPACITY_EXCEEDED",
+            Self::InvalidJson => "INVALID_JSON",
+            Self::EmptyDocument => "EMPTY_DOCUMENT",
+            Self::DuplicatePageId => "DUPLICATE_PAGE_ID",
+            Self::ControlCharacter => "CONTROL_CHARACTER",
+            Self::InvalidIdentifier => "INVALID_IDENTIFIER",
+            Self::InvalidColor => "INVALID_COLOR",
+            Self::InvalidValue => "INVALID_VALUE",
+            Self::UnknownTheme => "UNKNOWN_THEME",
+            Self::UnknownColorToken => "UNKNOWN_COLOR_TOKEN",
+            Self::UnknownFontRole => "UNKNOWN_FONT_ROLE",
+            Self::UnknownFontFamily => "UNKNOWN_FONT_FAMILY",
+            Self::UnknownTextStyle => "UNKNOWN_TEXT_STYLE",
+            Self::UnknownTableStyle => "UNKNOWN_TABLE_STYLE",
+            Self::UnknownPageRef => "UNKNOWN_PAGE_REF",
+            Self::UnknownImageAsset => "UNKNOWN_IMAGE_ASSET",
+            Self::InvalidImageAsset => "INVALID_IMAGE_ASSET",
+            Self::InvalidBoxSizing => "INVALID_BOX_SIZING",
+            Self::InvalidBoxStroke => "INVALID_BOX_STROKE",
+            Self::InvalidGrid => "INVALID_GRID",
+            Self::InvalidTable => "INVALID_TABLE",
+            Self::TableFillConflict => "TABLE_FILL_CONFLICT",
+            Self::NestedInline => "NESTED_INLINE",
+            Self::InvalidLinkUrl => "INVALID_LINK_URL",
+            Self::NodeCapacityExceeded => "NODE_CAPACITY_EXCEEDED",
+            Self::EmitBlocked => "EMIT_BLOCKED",
+            Self::PdfEmitFailed => "PDF_EMIT_FAILED",
+            Self::PptxEmitFailed => "PPTX_EMIT_FAILED",
+            Self::InvalidPptxOptions => "INVALID_PPTX_OPTIONS",
+            Self::InvalidPageSelector => "INVALID_PAGE_SELECTOR",
+            Self::MissingChartTheme => "MISSING_CHART_THEME",
+            Self::InvalidChart => "INVALID_CHART",
+        }
+    }
+}
+
 /// Fail-fast error returned by geometry constructors, font registration, Pass 1–2 validation, and Pass 4 audit/emission.
 #[derive(Debug, thiserror::Error)]
 pub enum F10Error {
@@ -729,5 +772,56 @@ mod tests {
         );
         assert_eq!(EmitTarget::Pdf.to_string(), "PDF");
         assert_eq!(EmitTarget::Pptx.to_string(), "PPTX");
+    }
+
+    #[test]
+    fn error_code_as_str_matches_serde_json_for_every_variant() {
+        let all_codes = [
+            ErrorCode::InvalidGeometry,
+            ErrorCode::EmptyFontData,
+            ErrorCode::InvalidFont,
+            ErrorCode::FontRegistryCapacityExceeded,
+            ErrorCode::InvalidJson,
+            ErrorCode::EmptyDocument,
+            ErrorCode::DuplicatePageId,
+            ErrorCode::ControlCharacter,
+            ErrorCode::InvalidIdentifier,
+            ErrorCode::InvalidColor,
+            ErrorCode::InvalidValue,
+            ErrorCode::UnknownTheme,
+            ErrorCode::UnknownColorToken,
+            ErrorCode::UnknownFontRole,
+            ErrorCode::UnknownFontFamily,
+            ErrorCode::UnknownTextStyle,
+            ErrorCode::UnknownTableStyle,
+            ErrorCode::UnknownPageRef,
+            ErrorCode::UnknownImageAsset,
+            ErrorCode::InvalidImageAsset,
+            ErrorCode::InvalidBoxSizing,
+            ErrorCode::InvalidBoxStroke,
+            ErrorCode::InvalidGrid,
+            ErrorCode::InvalidTable,
+            ErrorCode::TableFillConflict,
+            ErrorCode::NestedInline,
+            ErrorCode::InvalidLinkUrl,
+            ErrorCode::NodeCapacityExceeded,
+            ErrorCode::EmitBlocked,
+            ErrorCode::PdfEmitFailed,
+            ErrorCode::PptxEmitFailed,
+            ErrorCode::InvalidPptxOptions,
+            ErrorCode::InvalidPageSelector,
+            ErrorCode::MissingChartTheme,
+            ErrorCode::InvalidChart,
+        ];
+
+        assert_eq!(all_codes.len(), 35);
+
+        for code in all_codes {
+            let expected = match serde_json::to_value(code) {
+                Ok(serde_json::Value::String(s)) => s,
+                other => panic!("expected string serialization for {code:?}, got {other:?}"),
+            };
+            assert_eq!(code.as_str(), expected);
+        }
     }
 }

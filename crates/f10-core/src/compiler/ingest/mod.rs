@@ -83,7 +83,7 @@ impl ValidatedDocument {
     }
 }
 
-/// Validated deterministic document metadata.
+/// Validated deterministic document metadata (blank optional fields normalized to `None`; blank keywords omitted).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ValidatedMetadata {
     pub title: Option<String>,

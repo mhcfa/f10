@@ -519,6 +519,35 @@ fn scenario_1_multipage_mixed_orientation_metadata_page_labels_and_determinism()
         .xmp_xml()
         .expect("PDF must have XMP metadata");
     assert!(!default_xmp.contains("<pdf:Keywords>"));
+    assert!(!default_xmp.contains("<dc:title>"));
+    assert!(!default_xmp.contains("<dc:creator>"));
+    assert!(!default_xmp.contains("<dc:description>"));
+
+    // Whitespace-only metadata fields must also be omitted uniformly from PDF /Info and XMP.
+    let blank_spec = json!({
+        "metadata": {
+            "title": "   ",
+            "author": "   ",
+            "subject": "   ",
+            "keywords": ["   ", "\u{00A0}"]
+        },
+        "defaultPageSize": { "width": 500.0, "height": 500.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [{ "type": "page" }]
+    });
+    let blank_pdf = compile_and_emit(&blank_spec, &fonts_b);
+    let blank_parsed = ParsedPdf::parse(&blank_pdf);
+    let blank_info = blank_parsed.info_dict().expect("PDF must have /Info dict");
+    assert_eq!(extract_text_value(blank_info, "Title"), None);
+    assert_eq!(extract_text_value(blank_info, "Author"), None);
+    assert_eq!(extract_text_value(blank_info, "Subject"), None);
+    assert_eq!(extract_text_value(blank_info, "Keywords"), None);
+    let blank_xmp = blank_parsed.xmp_xml().expect("PDF must have XMP metadata");
+    assert!(!blank_xmp.contains("<pdf:Keywords>"));
+    assert!(!blank_xmp.contains("<dc:title>"));
+    assert!(!blank_xmp.contains("<dc:creator>"));
+    assert!(!blank_xmp.contains("<dc:description>"));
 }
 
 // ---------------------------------------------------------------------------

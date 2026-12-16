@@ -2907,4 +2907,55 @@ fn scenarios_6_and_7_diagnostic_ancestor_label_resolution_and_markdown_precedenc
     ));
 }
 
+#[test]
+fn blank_metadata_title_normalizes_to_none_in_summary_and_defaults_markdown_header() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    for raw_title in ["", "   ", "\u{00A0}"] {
+        let spec = json!({
+            "metadata": { "title": raw_title },
+            "defaultPageSize": { "width": 300.0, "height": 200.0 },
+            "themes": standard_themes(),
+            "defaultTheme": "light",
+            "pages": [{ "type": "page" }]
+        });
+        let compiled = compile_value(&spec, &fonts, &images);
+        let summary = compiled.summary();
+        assert_eq!(
+            summary.title, None,
+            "blank title {raw_title:?} must normalize to None"
+        );
+        let summary_json = serde_json::to_value(&summary).unwrap();
+        assert!(
+            summary_json.get("title").is_none(),
+            "blank title {raw_title:?} must be omitted from serialized DocumentSummary JSON"
+        );
+
+        let md = compiled
+            .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+            .unwrap();
+        assert!(
+            md.starts_with("# Document\n"),
+            "blank title {raw_title:?} must fall back to `# Document`, got: {md:?}"
+        );
+    }
+
+    // Non-blank padded title stays verbatim in summary and Markdown header.
+    let padded_spec = json!({
+        "metadata": { "title": "  Q4 Brief  " },
+        "defaultPageSize": { "width": 300.0, "height": 200.0 },
+        "themes": standard_themes(),
+        "defaultTheme": "light",
+        "pages": [{ "type": "page" }]
+    });
+    let compiled = compile_value(&padded_spec, &fonts, &images);
+    let summary = compiled.summary();
+    assert_eq!(summary.title.as_deref(), Some("  Q4 Brief  "));
+    let md = compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+    assert!(md.starts_with("#   Q4 Brief  \n"));
+}
+
 mod charts;
