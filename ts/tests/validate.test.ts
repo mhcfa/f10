@@ -15,6 +15,14 @@ import {
 } from "../src/validate.js";
 import { baseDoc, expectInvalidValueAt } from "./helpers/assertions.js";
 
+const HOSTILE_PROTOTYPE_CTOR = (): void => {};
+Object.defineProperty(HOSTILE_PROTOTYPE_CTOR, "prototype", {
+  get(): never {
+    throw new Error("prototype-getter-boom");
+  },
+  configurable: true,
+});
+
 describe("formatMapKey", () => {
   it("matches f10-core format_map_key escaping for quotes, backslashes, and control chars", () => {
     expect(formatMapKey("themes", "light")).toBe('themes["light"]');
@@ -809,6 +817,33 @@ describe("assertFiniteDocumentSpec & serializeDocumentSpec", () => {
       readonly a = 1;
     }
 
+    const hostileCtorProto: unknown = Object.create(null);
+    if (typeof hostileCtorProto === "object" && hostileCtorProto !== null) {
+      Reflect.defineProperty(hostileCtorProto, "constructor", {
+        get(): never {
+          throw new Error("ctor-getter-boom");
+        },
+        configurable: true,
+      });
+    }
+    const objWithHostileCtorProto: unknown = Object.create(
+      typeof hostileCtorProto === "object" ? hostileCtorProto : null,
+    );
+
+    const protoWithHostileCtorPrototype: unknown = Object.create(null);
+    if (
+      typeof protoWithHostileCtorPrototype === "object" &&
+      protoWithHostileCtorPrototype !== null
+    ) {
+      Reflect.defineProperty(protoWithHostileCtorPrototype, "constructor", {
+        value: HOSTILE_PROTOTYPE_CTOR,
+        configurable: true,
+      });
+    }
+    const objWithHostileCtorPrototype: unknown = Object.create(
+      typeof protoWithHostileCtorPrototype === "object" ? protoWithHostileCtorPrototype : null,
+    );
+
     const nonPlain: readonly unknown[] = [
       null,
       undefined,
@@ -824,6 +859,8 @@ describe("assertFiniteDocumentSpec & serializeDocumentSpec", () => {
       new Uint8Array([1]),
       new CustomRecord(),
       Object.create({ inherited: true }),
+      objWithHostileCtorProto,
+      objWithHostileCtorPrototype,
       runInNewContext("Object.create(Object.create(null))"),
       runInNewContext("new Date()"),
       new Number(1),

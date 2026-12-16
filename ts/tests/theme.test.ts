@@ -1358,4 +1358,30 @@ describe("extendTheme style cloning/inheritance (`extends`)", () => {
       'textStyles["parent"]',
     );
   });
+
+  it("rejects non-array font stacks in theme(), extendTheme(), and appendFallbackFonts() without string-splitting", () => {
+    const base = makeBaseTheme();
+
+    for (const badStack of ["Newsreader", 42, {}, null]) {
+      expectInvalidValueAt(
+        () =>
+          Reflect.apply(theme, undefined, [
+            {
+              colors: base.colors,
+              fonts: { sans: badStack },
+              textStyles: base.textStyles,
+            },
+          ]),
+        'fonts["sans"]',
+      );
+      expectInvalidValueAt(
+        () => Reflect.apply(extendTheme, undefined, [base, { fonts: { sans: badStack } }]),
+        'fonts["sans"]',
+      );
+      expectInvalidValueAt(
+        () => Reflect.apply(appendFallbackFonts, undefined, [base, { sans: badStack }]),
+        'fonts["sans"]',
+      );
+    }
+  });
 });

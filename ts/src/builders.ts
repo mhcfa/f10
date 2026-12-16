@@ -56,6 +56,7 @@ import type {
   ThemeSpec,
 } from "./spec.js";
 import {
+  assertArrayInput,
   defineDataProperty,
   formatMapKey,
   mapDense,
@@ -555,7 +556,10 @@ export function document(options: DocumentOptions): DocumentSpec {
     if (options.metadata.title !== undefined) meta.title = options.metadata.title;
     if (options.metadata.author !== undefined) meta.author = options.metadata.author;
     if (options.metadata.subject !== undefined) meta.subject = options.metadata.subject;
-    if (options.metadata.keywords !== undefined) meta.keywords = [...options.metadata.keywords];
+    if (options.metadata.keywords !== undefined) {
+      assertArrayInput(options.metadata.keywords, "metadata.keywords");
+      meta.keywords = [...options.metadata.keywords];
+    }
     out.metadata = meta;
   }
 

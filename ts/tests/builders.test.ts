@@ -1167,6 +1167,23 @@ describe("Scenario 3: Shorthand misuse & structural rejections", () => {
         },
       },
     });
+
+    for (const badKeywords of ["finance", 42, {}, null]) {
+      const err = expectF10Error(
+        () =>
+          Reflect.apply(document, undefined, [
+            {
+              metadata: { keywords: badKeywords },
+              defaultPageSize: pageSize("Letter"),
+              themes: { light: validTheme },
+              defaultTheme: "light",
+              pages: [minimalPage],
+            },
+          ]),
+        "INVALID_VALUE",
+      );
+      expect(err.astPath).toBe("metadata.keywords");
+    }
   });
 
   it("rejects invalid SlotSizeSpec variants inside stack() and row()", () => {

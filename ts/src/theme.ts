@@ -16,6 +16,7 @@ import type {
   ThemeSpec,
 } from "./spec.js";
 import {
+  assertArrayInput,
   defineDataProperty,
   formatMapKey,
   isPlainRecord,
@@ -1032,6 +1033,7 @@ function buildMutableTheme(input: ThemeInput): MutableTheme {
   const fonts: Record<string, string[]> = {};
   for (const [role, stack] of Object.entries(input.fonts)) {
     if (stack === undefined) continue;
+    assertArrayInput(stack, formatMapKey("fonts", role));
     defineDataProperty(fonts, role, [...stack]);
   }
 
@@ -1199,6 +1201,7 @@ export function extendTheme(base: ThemeSpec, patch: ThemePatch): ThemeSpec {
   if (patch.fonts !== undefined) {
     for (const [role, stack] of Object.entries(patch.fonts)) {
       if (stack === undefined) continue;
+      assertArrayInput(stack, formatMapKey("fonts", role));
       defineDataProperty(next.fonts, role, [...stack]);
     }
   }
@@ -1255,6 +1258,7 @@ export function appendFallbackFonts(
         { astPath: formatMapKey("fonts", role) },
       );
     }
+    assertArrayInput(extras, formatMapKey("fonts", role));
     for (const family of extras) {
       if (!stack.includes(family)) {
         stack.push(family);

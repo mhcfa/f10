@@ -185,15 +185,15 @@ export function isPlainRecord(value: unknown): value is object {
   if (proto === Object.prototype || proto === null) {
     return true;
   }
-  if (
-    typeof proto !== "object" ||
-    Object.getPrototypeOf(proto) !== null ||
-    !Object.hasOwn(proto, "constructor")
-  ) {
+  if (typeof proto !== "object" || Object.getPrototypeOf(proto) !== null) {
     return false;
   }
-  const ctor: unknown = Reflect.get(proto, "constructor");
-  return typeof ctor === "function" && Reflect.get(ctor, "prototype") === proto;
+  const ctorDesc = Object.getOwnPropertyDescriptor(proto, "constructor");
+  if (ctorDesc === undefined || !("value" in ctorDesc) || typeof ctorDesc.value !== "function") {
+    return false;
+  }
+  const protoDesc = Object.getOwnPropertyDescriptor(ctorDesc.value, "prototype");
+  return protoDesc !== undefined && "value" in protoDesc && protoDesc.value === proto;
 }
 
 const BASE_DIR_OPTION_KEYS: ReadonlySet<string> = new Set(["baseDir"]);
