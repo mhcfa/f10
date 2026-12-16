@@ -30,10 +30,19 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Check formatting
         run: cargo fmt --all -- --check
-      - name: Run Clippy
-        run: cargo clippy --all-targets -- -D warnings
-      - name: Run unit and integration tests
-        run: cargo test
+      - name: Run Clippy (default & feature matrix)
+        run: |
+          cargo clippy --all-targets -- -D warnings
+          cargo clippy --no-default-features --all-targets -- -D warnings
+          cargo clippy -p f10-core --no-default-features --features svg --all-targets -- -D warnings
+          cargo clippy -p f10-core --no-default-features --features pptx --all-targets -- -D warnings
+          cargo clippy --all-features --all-targets -- -D warnings
+      - name: Run unit and integration tests (default & feature matrix)
+        run: |
+          cargo test
+          cargo test --no-default-features
+          cargo test -p f10-core --no-default-features --features svg
+          cargo test -p f10-core --no-default-features --features pptx
 
   typescript:
     name: TypeScript & WASM (build, typecheck, lint, format, test)
