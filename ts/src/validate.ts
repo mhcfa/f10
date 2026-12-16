@@ -51,6 +51,8 @@ type WalkContext =
   | "bubbleSeriesObj"
   | "bubblePointsArray"
   | "bubblePointObj"
+  | "pieSlicesArray"
+  | "pieSliceObj"
   | "chartMarksArray"
   | "chartMarkObj"
   | "bandSpanObj"
@@ -111,12 +113,15 @@ const CHART_SPEC_WALK_FIELDS: Readonly<
     sizeMax: "f64",
     marks: "xyChartMarksArray",
   },
+  pie: { slices: "pieSlicesArray" },
+  donut: { slices: "pieSlicesArray" },
 };
 
 const CHART_MARK_WALK_FIELDS: Readonly<
   Record<ChartMarkSpec["type"], Readonly<Record<string, WalkContext>>>
 > = {
   referenceLine: { value: "f64" },
+  categoryLine: {},
   band: { span: "bandSpanObj" },
   pointMarker: { value: "f64" },
   callout: { value: "f64" },
@@ -286,6 +291,8 @@ function arrayElementContext(ctx: WalkContext): WalkContext {
       return "bubbleSeriesObj";
     case "bubblePointsArray":
       return "bubblePointObj";
+    case "pieSlicesArray":
+      return "pieSliceObj";
     case "chartMarksArray":
       return "chartMarkObj";
     case "xyChartMarksArray":
@@ -308,6 +315,7 @@ function arrayElementContext(ctx: WalkContext): WalkContext {
     case "scatterPointObj":
     case "bubbleSeriesObj":
     case "bubblePointObj":
+    case "pieSliceObj":
     case "chartMarkObj":
     case "bandSpanObj":
     case "xyChartMarkObj":
@@ -424,6 +432,11 @@ function nextWalkStep(
         return { astPath: formatPropertyPath(parentPath, key), ctx: "f64" };
       }
       return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
+    case "pieSliceObj":
+      if (key === "value") {
+        return { astPath: formatPropertyPath(parentPath, key), ctx: "f64" };
+      }
+      return { astPath: formatPropertyPath(parentPath, key), ctx: "normal" };
     case "chartMarkObj": {
       const markType = getOwnTypeTag(obj);
       const nextCtx =
@@ -473,6 +486,7 @@ function nextWalkStep(
     case "scatterPointsArray":
     case "bubbleSeriesArray":
     case "bubblePointsArray":
+    case "pieSlicesArray":
     case "chartMarksArray":
     case "xyChartMarksArray":
     case "f64Array":

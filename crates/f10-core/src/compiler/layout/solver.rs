@@ -1339,6 +1339,7 @@ impl<'a> PageSolver<'a> {
                 clip_state: ChartClipState::Unclipped,
                 domains: None,
                 segment_labels: None,
+                polar: None,
             };
             return MeasuredNode {
                 id: node.id,
@@ -1391,6 +1392,7 @@ impl<'a> PageSolver<'a> {
                     clip_state: ChartClipState::Unclipped,
                     domains: None,
                     segment_labels: None,
+                    polar: None,
                 }
             }
         };

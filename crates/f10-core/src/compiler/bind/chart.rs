@@ -6,13 +6,13 @@ use indexmap::IndexMap;
 
 use crate::charts::{
     BandMark, BandSpan, BarSeriesInput, BubbleInput, BubblePointInput, BubbleSeriesInput,
-    CalloutMark, ChartMark, ChartRenderSpec, ChartTheme, FootballFieldInput,
-    FootballFieldRangeInput, GroupedBarsInput, GroupedHorizontalBarsInput, GrowthArrowMark,
-    HorizontalBarsInput, LineOverlayAxis, LineOverlayMark, LineSeriesInput,
-    MultiScenarioLinesInput, PointMarkerMark, ReferenceLineMark, ScatterInput, ScatterPointInput,
-    ScatterSeriesInput, StackedHorizontalBarsInput, StackedTimelineBarsInput, TimelineBarsInput,
-    VarianceBridgeInput, VarianceBridgeStepInput, XyBandMark, XyBandSpan, XyCalloutMark,
-    XyChartMark, XyPointMarkerMark, XyReferenceLineMark,
+    CalloutMark, CategoryLineMark, ChartMark, ChartRenderSpec, ChartTheme, DonutInput,
+    FootballFieldInput, FootballFieldRangeInput, GroupedBarsInput, GroupedHorizontalBarsInput,
+    GrowthArrowMark, HorizontalBarsInput, LineOverlayAxis, LineOverlayMark, LineSeriesInput,
+    MultiScenarioLinesInput, PieInput, PieSliceInput, PointMarkerMark, ReferenceLineMark,
+    ScatterInput, ScatterPointInput, ScatterSeriesInput, StackedHorizontalBarsInput,
+    StackedTimelineBarsInput, TimelineBarsInput, VarianceBridgeInput, VarianceBridgeStepInput,
+    XyBandMark, XyBandSpan, XyCalloutMark, XyChartMark, XyPointMarkerMark, XyReferenceLineMark,
 };
 use crate::compiler::bind::hydrate::{
     FontStackInterner, PathNode, resolve_color, resolve_optional_color,
@@ -20,7 +20,8 @@ use crate::compiler::bind::hydrate::{
 use crate::compiler::bind::{BoundChart, BoundTheme, FontStackId};
 use crate::compiler::ingest::chart::{
     ValidatedBandSpan, ValidatedBarSeries, ValidatedChart, ValidatedChartMark, ValidatedChartSpec,
-    ValidatedChartTheme, ValidatedLineOverlayAxis, ValidatedXyBandSpan, ValidatedXyChartMark,
+    ValidatedChartTheme, ValidatedLineOverlayAxis, ValidatedPieSlice, ValidatedXyBandSpan,
+    ValidatedXyChartMark,
 };
 use crate::error::F10Error;
 use crate::spec::{ColorId, FontRoleId, Rgba, ThemeId};
@@ -584,12 +585,72 @@ pub(super) fn bind_chart(
                 marks,
             })
         }
+        ValidatedChartSpec::Pie(pie) => {
+            let slices = bind_pie_slices(
+                &pie.slices,
+                theme_id,
+                &theme.colors,
+                spec_path.field("slices"),
+            )?;
+            ChartRenderSpec::Pie(PieInput {
+                slices,
+                value_fmt: pie.value_fmt.clone(),
+                percent_fmt: pie.percent_fmt.clone(),
+                slice_labels: pie.slice_labels,
+                label_placement: pie.label_placement,
+                legend_loc: pie.legend_loc,
+                legend_ncol: pie.legend_ncol,
+            })
+        }
+        ValidatedChartSpec::Donut(donut) => {
+            let slices = bind_pie_slices(
+                &donut.slices,
+                theme_id,
+                &theme.colors,
+                spec_path.field("slices"),
+            )?;
+            ChartRenderSpec::Donut(DonutInput {
+                slices,
+                inner_radius_ratio: donut.inner_radius_ratio,
+                center_value: donut.center_value.clone(),
+                center_label: donut.center_label.clone(),
+                value_fmt: donut.value_fmt.clone(),
+                percent_fmt: donut.percent_fmt.clone(),
+                slice_labels: donut.slice_labels,
+                label_placement: donut.label_placement,
+                legend_loc: donut.legend_loc,
+                legend_ncol: donut.legend_ncol,
+            })
+        }
     };
 
     Ok(BoundChart {
         theme: Arc::clone(chart_theme),
         spec,
     })
+}
+
+fn bind_pie_slices(
+    slices: &[ValidatedPieSlice],
+    theme_id: &ThemeId,
+    colors: &IndexMap<ColorId, Rgba>,
+    slices_path: PathNode<'_>,
+) -> Result<Vec<PieSliceInput>, F10Error> {
+    let mut out = Vec::with_capacity(slices.len());
+    for (idx, slice) in slices.iter().enumerate() {
+        let color = resolve_optional_color(
+            slice.color.as_ref(),
+            theme_id,
+            colors,
+            slices_path.index(idx).field("color"),
+        )?;
+        out.push(PieSliceInput {
+            label: slice.label.clone(),
+            value: slice.value,
+            color,
+        });
+    }
+    Ok(out)
 }
 
 fn bind_bar_series(
@@ -635,6 +696,22 @@ fn bind_chart_marks(
                     label_placement: rl.label_placement,
                     color,
                     line_style: rl.line_style,
+                }));
+            }
+            ValidatedChartMark::CategoryLine(cl) => {
+                let color = resolve_optional_color(
+                    cl.color.as_ref(),
+                    theme_id,
+                    colors,
+                    mark_path.field("color"),
+                )?;
+                out.push(ChartMark::CategoryLine(CategoryLineMark {
+                    category_index: cl.category_index,
+                    position: cl.position,
+                    label: cl.label.clone(),
+                    label_placement: cl.label_placement,
+                    color,
+                    line_style: cl.line_style,
                 }));
             }
             ValidatedChartMark::Band(band) => {

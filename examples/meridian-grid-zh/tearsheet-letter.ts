@@ -509,7 +509,9 @@ const runningFooter = (noteText: string): NodeSpec =>
     hRule({ weight: 0.55, color: "ruleDark" }),
     row({ justify: "space-between", valign: "center", gap: 12 }, [
       flex(1, text("monoCaption", noteText)),
-      text("monoPageNum", ["第 ", pageNumber(), " 页 / 共 ", totalPages(), " 页"]),
+      text("monoPageNum", ["第 ", pageNumber(), " 页 / 共 ", totalPages(), " 页"], {
+        align: "end",
+      }),
     ]),
   ]);
 
@@ -600,10 +602,11 @@ const page1 = page(
         row({ justify: "space-between", valign: "center", gap: 10 }, [
           image("markDark", { height: 26, label: "masthead-logo" }),
           stack({ gap: 1, align: "end" }, [
-            text("mastheadPub", COMPANY.author),
+            text("mastheadPub", COMPANY.author, { align: "end" }),
             text(
               "monoMeta",
               `${COMPANY.ticker}  ·  股票研究双页简报  ·  ${COMPANY.date}  ·  ${COMPANY.memoId}`,
+              { align: "end" },
             ),
           ]),
         ]),
@@ -654,7 +657,7 @@ const page1 = page(
                 { fill: "teal", padding: [2.5, 6], radius: 1.5 },
                 text("ratingBadge", COMPANY.rating),
               ),
-              text("monoMetaBold", COMPANY.ticker, { color: "navy" }),
+              text("monoMetaBold", COMPANY.ticker, { color: "navy", align: "end" }),
             ]),
             row({ justify: "space-between", valign: "end" }, [
               stack({ gap: 0.5 }, [
@@ -662,11 +665,11 @@ const page1 = page(
                 text("targetBig", fmtPrice(COMPANY.targetPrice12m)),
               ]),
               stack({ gap: 0.5, align: "end" }, [
-                text("monoMeta", "隐含上行空间"),
+                text("monoMeta", "隐含上行空间", { align: "end" }),
                 text(
                   "monoMetaBold",
                   `+\u2060$${COMPANY.targetUpsideDollar.toFixed(2)}/股 (${fmtSignedPct(COMPANY.targetUpsidePct)})`,
-                  { color: "teal" },
+                  { color: "teal", align: "end" },
                 ),
               ]),
             ]),
@@ -846,7 +849,7 @@ const page1 = page(
                 text("kickerNavy", "表 1  ·  损益及现金流摘要 ($M)"),
                 row({ justify: "space-between", valign: "center" }, [
                   text("exhibitTitle", "简明财务预测表（FY24–FY28E）"),
-                  text("monoCaption", "Non-GAAP 口径"),
+                  text("monoCaption", "Non-GAAP 口径", { align: "end" }),
                 ]),
                 table({
                   tableStyle: "pnlCompact",
@@ -1072,7 +1075,9 @@ const page2 = page(
       stack({ gap: 4, align: "stretch", label: "p2-header" }, [
         row({ justify: "space-between", valign: "center" }, [
           text("mastheadPub", `${COMPANY.name}  (${COMPANY.ticker})`),
-          text("monoMeta", `情景估值、可比公司与风险  ·  ${COMPANY.memoId}  ·  ${COMPANY.date}`),
+          text("monoMeta", `情景估值、可比公司与风险  ·  ${COMPANY.memoId}  ·  ${COMPANY.date}`, {
+            align: "end",
+          }),
         ]),
         hRule({ weight: 1.0, color: "navy" }),
       ]),
@@ -1206,6 +1211,7 @@ const page2 = page(
           text(
             "monoCaption",
             `标的公司 (${subjectPeer.ticker}) 高亮 · EV/EBITDA 折价：${(subjectPeer.evEbitdaFy26e - PEER_MEDIAN.evEbitdaFy26e).toFixed(1)}x`,
+            { align: "end" },
           ),
         ]),
         table({
@@ -1368,13 +1374,17 @@ const page2 = page(
         stack({ gap: 3, align: "stretch" }, [
           row({ justify: "space-between", valign: "center" }, [
             text("monoMetaBold", "重要信息披露与分析师联络", { color: "navy" }),
-            text("monoCaption", [
-              link(COMPANY.contactUrl, "研究门户"),
-              "  ·  ",
-              link(`mailto:${COMPANY.contactEmail}`, COMPANY.contactEmail),
-              "  ·  ",
-              link("#p1", "返回第 1 页 ↑"),
-            ]),
+            text(
+              "monoCaption",
+              [
+                link(COMPANY.contactUrl, "研究门户"),
+                "  ·  ",
+                link(`mailto:${COMPANY.contactEmail}`, COMPANY.contactEmail),
+                "  ·  ",
+                link("#p1", "返回第 1 页 ↑"),
+              ],
+              { align: "end" },
+            ),
           ]),
           text("monoCaption", DISCLAIMER_TEXT),
         ]),

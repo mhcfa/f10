@@ -16,14 +16,7 @@ import {
   page,
   theme,
 } from "../src/index.js";
-import type {
-  BuiltDocument,
-  DocumentSpec,
-  InlineSpec,
-  ListItemSpec,
-  NodeSpec,
-  PageSpec,
-} from "../src/index.js";
+import type { BuiltDocument, DocumentSpec, PageSpec } from "../src/index.js";
 import { loadDocumentInput } from "../src/node/cli/input.js";
 import { listFontDirFiles } from "../src/node/fonts.js";
 import { compile, loadFonts, savePptx } from "../src/node/index.js";
@@ -254,137 +247,6 @@ function readAllSlidesXml(zip: ParsedZip, slideCount: number): string {
   return combined;
 }
 
-function rewriteInlineRunsForRemovedPage(
-  runs: readonly InlineSpec[],
-  removedPageId: string,
-  fallbackPageId: string,
-): readonly InlineSpec[] {
-  const removedHref = `#${removedPageId}`;
-  const fallbackHref = `#${fallbackPageId}`;
-  return runs.map((run) => {
-    switch (run.type) {
-      case "link":
-        return {
-          ...run,
-          href: run.href === removedHref ? fallbackHref : run.href,
-          runs: rewriteInlineRunsForRemovedPage(run.runs, removedPageId, fallbackPageId),
-        };
-      case "pageRef":
-        return run.targetId === removedPageId ? { ...run, targetId: fallbackPageId } : run;
-      case "strong":
-      case "emph":
-      case "sup":
-      case "span":
-        return {
-          ...run,
-          runs: rewriteInlineRunsForRemovedPage(run.runs, removedPageId, fallbackPageId),
-        };
-      case "text":
-      case "pageNumber":
-      case "totalPages":
-        return run;
-      default: {
-        const unreachable: never = run;
-        throw new Error(`unexpected inline run: ${String(unreachable)}`);
-      }
-    }
-  });
-}
-
-function rewriteListItemsForRemovedPage(
-  items: readonly ListItemSpec[],
-  removedPageId: string,
-  fallbackPageId: string,
-): readonly ListItemSpec[] {
-  return items.map((item) => ({
-    ...item,
-    runs: rewriteInlineRunsForRemovedPage(item.runs, removedPageId, fallbackPageId),
-    ...(item.children !== undefined
-      ? {
-          children: rewriteListItemsForRemovedPage(item.children, removedPageId, fallbackPageId),
-        }
-      : {}),
-  }));
-}
-
-function rewriteNodeForRemovedPage(
-  node: NodeSpec,
-  removedPageId: string,
-  fallbackPageId: string,
-): NodeSpec {
-  switch (node.type) {
-    case "box":
-      return node.child !== undefined
-        ? {
-            ...node,
-            child: rewriteNodeForRemovedPage(node.child, removedPageId, fallbackPageId),
-          }
-        : node;
-    case "stack":
-    case "row":
-      return {
-        ...node,
-        children: node.children.map((child) => ({
-          ...child,
-          node: rewriteNodeForRemovedPage(child.node, removedPageId, fallbackPageId),
-        })),
-      };
-    case "grid":
-    case "layer":
-      return {
-        ...node,
-        children: node.children.map((child) => ({
-          ...child,
-          node: rewriteNodeForRemovedPage(child.node, removedPageId, fallbackPageId),
-        })),
-      };
-    case "text":
-      return {
-        ...node,
-        runs: rewriteInlineRunsForRemovedPage(node.runs, removedPageId, fallbackPageId),
-      };
-    case "list":
-      return {
-        ...node,
-        items: rewriteListItemsForRemovedPage(node.items, removedPageId, fallbackPageId),
-      };
-    case "table":
-      return {
-        ...node,
-        ...(node.headers !== undefined
-          ? {
-              headers: node.headers.map((headerRow) => ({
-                ...headerRow,
-                cells: headerRow.cells.map((cell) => ({
-                  ...cell,
-                  runs: rewriteInlineRunsForRemovedPage(cell.runs, removedPageId, fallbackPageId),
-                })),
-              })),
-            }
-          : {}),
-        ...(node.rows !== undefined
-          ? {
-              rows: node.rows.map((bodyRow) => ({
-                ...bodyRow,
-                cells: bodyRow.cells.map((cell) => ({
-                  ...cell,
-                  runs: rewriteInlineRunsForRemovedPage(cell.runs, removedPageId, fallbackPageId),
-                })),
-              })),
-            }
-          : {}),
-      };
-    case "image":
-    case "chart":
-    case "rule":
-      return node;
-    default: {
-      const unreachable: never = node;
-      throw new Error(`unexpected node type: ${String(unreachable)}`);
-    }
-  }
-}
-
 async function loadExampleBuiltDocument(filePath: string): Promise<{
   readonly doc: BuiltDocument;
   readonly baseDir: string;
@@ -402,23 +264,10 @@ async function loadExampleBuiltDocument(filePath: string): Promise<{
 function buildUniformSliceDocument(
   doc: BuiltDocument,
   selectPages: (pages: readonly PageSpec[]) => readonly PageSpec[],
-  rewriteRemoved?: { readonly removedPageId: string; readonly fallbackPageId: string },
 ): BuiltDocument {
-  const keptPages = selectPages(doc.spec.pages).map((entry) =>
-    rewriteRemoved !== undefined && entry.root !== undefined
-      ? {
-          ...entry,
-          root: rewriteNodeForRemovedPage(
-            entry.root,
-            rewriteRemoved.removedPageId,
-            rewriteRemoved.fallbackPageId,
-          ),
-        }
-      : entry,
-  );
   const spec: DocumentSpec = {
     ...doc.spec,
-    pages: keptPages,
+    pages: selectPages(doc.spec.pages),
   };
   return builtDocument({
     spec,
@@ -445,7 +294,7 @@ describe("examples/meridian-grid E2E showcase", () => {
     assertSelfContainedRawExampleDir(EXAMPLE_DIR);
   });
 
-  it("checks and deterministically renders deck-16x9.ts (16 pages incl. Letter A-1)", () => {
+  it("checks and deterministically renders deck-16x9.ts (16 16:9 pages) to PDF and PPTX", () => {
     const input = resolve(EXAMPLE_DIR, "deck-16x9.ts");
     const check = runCli(["check", input, "-f", "json"]);
     expect(check.status, check.stderr).toBe(0);
@@ -487,6 +336,12 @@ describe("examples/meridian-grid E2E showcase", () => {
         ),
       );
     }
+    expect(layout.stdout).toMatch(
+      /\| pie \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| r: \d+(?:\.\d+)?pt \| sliceLabels: 4in\/0out$/m,
+    );
+    expect(layout.stdout).toMatch(
+      /\| donut \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| r: \d+(?:\.\d+)?pt \| sliceLabels: 0in\/4out$/m,
+    );
     expect(layout.stdout).toMatch(/\| y: \[[^\]]+\] \| y2: \[[^\]]+\]/);
     expect(layout.stdout).toMatch(
       /\| stackedHorizontalBars \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| x: \[[^\]]+\] \| segLabels: \d+\/\d+/,
@@ -511,43 +366,42 @@ describe("examples/meridian-grid E2E showcase", () => {
     expect(deckFonts.cidFonts.some((name) => name.includes("InstrumentSans"))).toBe(true);
     expect(deckFonts.cidFonts.some((name) => name.includes("JetBrainsMono"))).toBe(true);
 
-    const blockedPptxDir = join(outDir, "nested-mixed-pptx");
-    const blockedPptx = join(blockedPptxDir, "deck.pptx");
-    const mixedPptx = runCli(["render", input, "-o", blockedPptx]);
-    expect(mixedPptx.status).toBe(2);
-    expect(mixedPptx.stderr).toContain("PPTX_EMIT_FAILED");
-    expect(mixedPptx.stderr).toContain("page 15");
-    expect(existsSync(blockedPptx)).toBe(false);
-    expect(existsSync(blockedPptxDir)).toBe(false);
+    const pptxA = join(outDir, "deck-a.pptx");
+    const pptxB = join(outDir, "deck-b.pptx");
+    const pptxRenderA = runCli(["render", input, "-o", pptxA]);
+    const pptxRenderB = runCli(["render", input, "-o", pptxB]);
+    expect(pptxRenderA.status, pptxRenderA.stderr).toBe(0);
+    expect(pptxRenderB.status, pptxRenderB.stderr).toBe(0);
+    expect(pptxRenderA.stdout).toContain(`Wrote PPTX ${pptxA}`);
+    expect(pptxRenderA.stdout).toContain("16 slides");
+    const pptxBytesA = readFileSync(pptxA);
+    const pptxBytesB = readFileSync(pptxB);
+    expect(pptxBytesA.equals(pptxBytesB)).toBe(true);
+    assertValidPptxArchive(pptxBytesA, 16, { width: 960, height: 540 });
   }, 30_000);
 
-  it("emits deterministic 15-slide 16:9 PPTX from uniform meridian-grid slides with fontMap and savePptx", async () => {
+  it("emits deterministic 16-slide 16:9 PPTX from deck-16x9.ts with fontMap and savePptx", async () => {
     const { doc, baseDir } = await loadExampleBuiltDocument(resolve(EXAMPLE_DIR, "deck-16x9.ts"));
-    const uniformDeck = buildUniformSliceDocument(
-      doc,
-      (pages) => pages.filter((entry) => entry.id !== "appendix-comps"),
-      { removedPageId: "appendix-comps", fallbackPageId: "toc" },
-    );
-    expect(uniformDeck.spec.pages).toHaveLength(15);
+    expect(doc.spec.pages).toHaveLength(16);
 
-    using compiled = compile(uniformDeck, { baseDir });
+    using compiled = compile(doc, { baseDir });
     expect(compiled.diagnostics()).toEqual([]);
 
     const unmappedA = compiled.emitPptx();
     const unmappedB = compiled.emitPptx();
     expect(Buffer.from(unmappedA).equals(Buffer.from(unmappedB))).toBe(true);
 
-    const unmappedZip = assertValidPptxArchive(unmappedA, 15, { width: 960, height: 540 });
+    const unmappedZip = assertValidPptxArchive(unmappedA, 16, { width: 960, height: 540 });
     const unmappedThemeXml = unmappedZip.readText("ppt/theme/theme1.xml");
-    const unmappedSlidesXml = readAllSlidesXml(unmappedZip, 15);
+    const unmappedSlidesXml = readAllSlidesXml(unmappedZip, 16);
     expect(unmappedThemeXml).toContain('typeface="Instrument Sans"');
     expect(unmappedThemeXml).toContain('typeface="Newsreader"');
     expect(unmappedSlidesXml).toContain('typeface="Instrument Sans"');
     expect(unmappedSlidesXml).toContain('typeface="Newsreader"');
     expect(unmappedSlidesXml).toContain('typeface="JetBrains Mono"');
-    expect(countMatches(unmappedSlidesXml, /<p:grpSp>/g)).toBe(15);
+    expect(countMatches(unmappedSlidesXml, /<p:grpSp>/g)).toBe(17);
     expect(countMatches(unmappedSlidesXml, /<a:tbl>/g)).toBe(4);
-    expect(countMatches(unmappedSlidesXml, /ppaction:\/\/hlinksldjump/g)).toBe(34);
+    expect(countMatches(unmappedSlidesXml, /ppaction:\/\/hlinksldjump/g)).toBe(33);
     const unmappedMedia = unmappedZip.entryNames().filter((name) => name.startsWith("ppt/media/"));
     expect(unmappedMedia).toHaveLength(5);
     expect(unmappedMedia.some((name) => name.endsWith(".svg"))).toBe(false);
@@ -560,13 +414,13 @@ describe("examples/meridian-grid E2E showcase", () => {
     } as const;
     const mappedBytes = compiled.emitPptx({ fontMap });
     const outDir = makeTempDir();
-    const savedPath = join(outDir, "nested-save", "meridian-15.pptx");
+    const savedPath = join(outDir, "nested-save", "meridian-16.pptx");
     savePptx(compiled, savedPath, { fontMap });
     expect(readFileSync(savedPath).equals(Buffer.from(mappedBytes))).toBe(true);
 
-    const mappedZip = assertValidPptxArchive(mappedBytes, 15, { width: 960, height: 540 });
+    const mappedZip = assertValidPptxArchive(mappedBytes, 16, { width: 960, height: 540 });
     const mappedThemeXml = mappedZip.readText("ppt/theme/theme1.xml");
-    const mappedSlidesXml = readAllSlidesXml(mappedZip, 15);
+    const mappedSlidesXml = readAllSlidesXml(mappedZip, 16);
     expect(mappedThemeXml).toContain('typeface="Calibri"');
     expect(mappedThemeXml).toContain('typeface="Georgia"');
     expect(mappedThemeXml).not.toContain('typeface="Instrument Sans"');
@@ -802,16 +656,29 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
 
     const outDir = makeTempDir();
     for (const entry of [
-      { file: "deck-16x9.ts", pages: 16, uniform: undefined },
+      {
+        file: "deck-16x9.ts",
+        pages: 16,
+        size: { width: 960, height: 540 },
+        charts: 17,
+        tables: 4,
+        media: 5,
+      },
       {
         file: "brief-4x5.ts",
         pages: 6,
-        uniform: { size: { width: 540, height: 675 }, charts: 7, tables: 1, media: 2 },
+        size: { width: 540, height: 675 },
+        charts: 7,
+        tables: 1,
+        media: 2,
       },
       {
         file: "tearsheet-letter.ts",
         pages: 2,
-        uniform: { size: { width: 612, height: 792 }, charts: 3, tables: 4, media: 2 },
+        size: { width: 612, height: 792 },
+        charts: 3,
+        tables: 4,
+        media: 2,
       },
     ]) {
       const input = resolve(EXAMPLE_ZH_DIR, entry.file);
@@ -828,9 +695,15 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
       if (entry.file === "deck-16x9.ts") {
         const layout = runCli(["check", input, "--font-dir", EXAMPLE_ZH_FONTS_DIR, "-f", "layout"]);
         expect(layout.status, `zh/deck-16x9 layout: ${layout.stderr}`).toBe(0);
-        for (const preset of ["stackedHorizontalBars", "scatter", "bubble"]) {
+        for (const preset of ["stackedHorizontalBars", "pie", "donut", "scatter", "bubble"]) {
           expect(layout.stdout).toContain(`| ${preset} | plotBox:`);
         }
+        expect(layout.stdout).toMatch(
+          /\| pie \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| r: \d+(?:\.\d+)?pt \| sliceLabels: 4in\/0out$/m,
+        );
+        expect(layout.stdout).toMatch(
+          /\| donut \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| r: \d+(?:\.\d+)?pt \| sliceLabels: 0in\/4out$/m,
+        );
       }
       if (entry.file === "brief-4x5.ts") {
         const layout = runCli(["check", input, "--font-dir", EXAMPLE_ZH_FONTS_DIR, "-f", "layout"]);
@@ -849,59 +722,41 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
       expect(bytesA.subarray(0, 8).toString("ascii")).toBe("%PDF-1.7");
       expect(bytesA.equals(bytesB)).toBe(true);
 
-      if (entry.uniform === undefined) {
-        const mixedPptxDir = join(outDir, "zh-mixed-pptx");
-        const mixedPptxPath = join(mixedPptxDir, "deck.pptx");
-        const mixedPptx = runCli([
-          "render",
-          input,
-          "--font-dir",
-          EXAMPLE_ZH_FONTS_DIR,
-          "-o",
-          mixedPptxPath,
-        ]);
-        expect(mixedPptx.status).toBe(2);
-        expect(mixedPptx.stderr).toContain("PPTX_EMIT_FAILED");
-        expect(mixedPptx.stderr).toContain("page 15");
-        expect(existsSync(mixedPptxPath)).toBe(false);
-        expect(existsSync(mixedPptxDir)).toBe(false);
-      } else {
-        const pptxA = join(outDir, `${entry.file}.a.pptx`);
-        const pptxB = join(outDir, `${entry.file}.b.pptx`);
-        const pptxRenderA = runCli([
-          "render",
-          input,
-          "--font-dir",
-          EXAMPLE_ZH_FONTS_DIR,
-          "-o",
-          pptxA,
-        ]);
-        const pptxRenderB = runCli([
-          "render",
-          input,
-          "--font-dir",
-          EXAMPLE_ZH_FONTS_DIR,
-          "-o",
-          pptxB,
-        ]);
-        expect(pptxRenderA.status, `zh/${entry.file} pptx A: ${pptxRenderA.stderr}`).toBe(0);
-        expect(pptxRenderB.status, `zh/${entry.file} pptx B: ${pptxRenderB.stderr}`).toBe(0);
-        expect(pptxRenderA.stdout).toContain(`Wrote PPTX ${pptxA}`);
-        expect(pptxRenderA.stdout).toContain(`${entry.pages} slides`);
-        const pptxBytesA = readFileSync(pptxA);
-        const pptxBytesB = readFileSync(pptxB);
-        expect(pptxBytesA.equals(pptxBytesB)).toBe(true);
-        const pptxZip = assertValidPptxArchive(pptxBytesA, entry.pages, entry.uniform.size);
-        const slidesXml = readAllSlidesXml(pptxZip, entry.pages);
-        expect(slidesXml).toContain('<a:ea typeface="Noto Sans CJK SC"/>');
-        expect(slidesXml).toContain('<a:ea typeface="Noto Serif CJK SC"/>');
-        expect(countMatches(slidesXml, /<p:grpSp>/g)).toBe(entry.uniform.charts);
-        expect(countMatches(slidesXml, /<a:tbl>/g)).toBe(entry.uniform.tables);
-        const mediaEntries = pptxZip.entryNames().filter((name) => name.startsWith("ppt/media/"));
-        expect(mediaEntries).toHaveLength(entry.uniform.media);
-        expect(mediaEntries.some((name) => name.endsWith(".svg"))).toBe(false);
-        expect(slidesXml).not.toContain("<asvg:svgBlip");
-      }
+      const pptxA = join(outDir, `${entry.file}.a.pptx`);
+      const pptxB = join(outDir, `${entry.file}.b.pptx`);
+      const pptxRenderA = runCli([
+        "render",
+        input,
+        "--font-dir",
+        EXAMPLE_ZH_FONTS_DIR,
+        "-o",
+        pptxA,
+      ]);
+      const pptxRenderB = runCli([
+        "render",
+        input,
+        "--font-dir",
+        EXAMPLE_ZH_FONTS_DIR,
+        "-o",
+        pptxB,
+      ]);
+      expect(pptxRenderA.status, `zh/${entry.file} pptx A: ${pptxRenderA.stderr}`).toBe(0);
+      expect(pptxRenderB.status, `zh/${entry.file} pptx B: ${pptxRenderB.stderr}`).toBe(0);
+      expect(pptxRenderA.stdout).toContain(`Wrote PPTX ${pptxA}`);
+      expect(pptxRenderA.stdout).toContain(`${entry.pages} slides`);
+      const pptxBytesA = readFileSync(pptxA);
+      const pptxBytesB = readFileSync(pptxB);
+      expect(pptxBytesA.equals(pptxBytesB)).toBe(true);
+      const pptxZip = assertValidPptxArchive(pptxBytesA, entry.pages, entry.size);
+      const slidesXml = readAllSlidesXml(pptxZip, entry.pages);
+      expect(slidesXml).toContain('<a:ea typeface="Noto Sans CJK SC"/>');
+      expect(slidesXml).toContain('<a:ea typeface="Noto Serif CJK SC"/>');
+      expect(countMatches(slidesXml, /<p:grpSp>/g)).toBe(entry.charts);
+      expect(countMatches(slidesXml, /<a:tbl>/g)).toBe(entry.tables);
+      const mediaEntries = pptxZip.entryNames().filter((name) => name.startsWith("ppt/media/"));
+      expect(mediaEntries).toHaveLength(entry.media);
+      expect(mediaEntries.some((name) => name.endsWith(".svg"))).toBe(false);
+      expect(slidesXml).not.toContain("<asvg:svgBlip");
 
       if (entry.file === "tearsheet-letter.ts") {
         const { descriptors, cidFonts } = extractPdfFontNames(bytesA);
@@ -949,36 +804,31 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
     }
   }, 30_000);
 
-  it("emits deterministic 15-slide 16:9 CJK PPTX from uniform meridian-grid-zh slides with fontMap", async () => {
+  it("emits deterministic 16-slide 16:9 CJK PPTX from deck-16x9.ts with fontMap", async () => {
     const { doc, baseDir } = await loadExampleBuiltDocument(
       resolve(EXAMPLE_ZH_DIR, "deck-16x9.ts"),
     );
-    const uniformDeck = buildUniformSliceDocument(
-      doc,
-      (pages) => pages.filter((entry) => entry.id !== "appendix-comps"),
-      { removedPageId: "appendix-comps", fallbackPageId: "toc" },
-    );
-    expect(uniformDeck.spec.pages).toHaveLength(15);
+    expect(doc.spec.pages).toHaveLength(16);
 
     const fontFiles = listFontDirFiles(EXAMPLE_ZH_FONTS_DIR, REPO_ROOT);
     using fonts = loadFonts(fontFiles, { baseDir: REPO_ROOT });
-    using compiled = compile(uniformDeck, { fonts, baseDir });
+    using compiled = compile(doc, { fonts, baseDir });
     expect(compiled.diagnostics()).toEqual([]);
 
     const unmappedA = compiled.emitPptx();
     const unmappedB = compiled.emitPptx();
     expect(Buffer.from(unmappedA).equals(Buffer.from(unmappedB))).toBe(true);
-    const unmappedZip = assertValidPptxArchive(unmappedA, 15, { width: 960, height: 540 });
+    const unmappedZip = assertValidPptxArchive(unmappedA, 16, { width: 960, height: 540 });
     const unmappedThemeXml = unmappedZip.readText("ppt/theme/theme1.xml");
-    const unmappedSlidesXml = readAllSlidesXml(unmappedZip, 15);
+    const unmappedSlidesXml = readAllSlidesXml(unmappedZip, 16);
     expect(unmappedThemeXml).toContain('typeface="Instrument Sans"');
     expect(unmappedThemeXml).toContain('typeface="Newsreader"');
     expect(unmappedSlidesXml).toContain('<a:ea typeface="Noto Sans CJK SC"/>');
     expect(unmappedSlidesXml).toContain('<a:ea typeface="Noto Serif CJK SC"/>');
     expect(unmappedSlidesXml).toContain('<a:ea typeface="Noto Sans Mono CJK SC"/>');
-    expect(countMatches(unmappedSlidesXml, /<p:grpSp>/g)).toBe(15);
+    expect(countMatches(unmappedSlidesXml, /<p:grpSp>/g)).toBe(17);
     expect(countMatches(unmappedSlidesXml, /<a:tbl>/g)).toBe(4);
-    expect(countMatches(unmappedSlidesXml, /ppaction:\/\/hlinksldjump/g)).toBe(34);
+    expect(countMatches(unmappedSlidesXml, /ppaction:\/\/hlinksldjump/g)).toBe(33);
     const unmappedMedia = unmappedZip.entryNames().filter((name) => name.startsWith("ppt/media/"));
     expect(unmappedMedia).toHaveLength(5);
     expect(unmappedMedia.some((name) => name.endsWith(".svg"))).toBe(false);
@@ -993,9 +843,9 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
         "Noto Sans Mono CJK SC": "Microsoft YaHei",
       },
     });
-    const mappedZip = assertValidPptxArchive(mappedBytes, 15, { width: 960, height: 540 });
+    const mappedZip = assertValidPptxArchive(mappedBytes, 16, { width: 960, height: 540 });
     const mappedThemeXml = mappedZip.readText("ppt/theme/theme1.xml");
-    const mappedSlidesXml = readAllSlidesXml(mappedZip, 15);
+    const mappedSlidesXml = readAllSlidesXml(mappedZip, 16);
     expect(mappedThemeXml).toContain('typeface="Calibri"');
     expect(mappedThemeXml).toContain('typeface="Georgia"');
     expect(mappedThemeXml).not.toContain('typeface="Instrument Sans"');

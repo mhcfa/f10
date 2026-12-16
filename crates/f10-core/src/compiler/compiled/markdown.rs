@@ -513,6 +513,17 @@ impl<'a> RenderContext<'a> {
                     if let Some(stats) = scene.segment_labels {
                         let _ = write!(out, " | segLabels: {}/{}", stats.fitted(), stats.drawn());
                     }
+                    if let Some(polar) = scene.polar {
+                        let _ = write!(out, " | r: {}pt", format_pt(polar.radius()));
+                        if let Some(labels) = polar.slice_labels() {
+                            let _ = write!(
+                                out,
+                                " | sliceLabels: {}in/{}out",
+                                labels.inside(),
+                                labels.outside()
+                            );
+                        }
+                    }
                     match scene.compact_mode {
                         ChartCompactMode::Regular => {}
                         ChartCompactMode::Narrow => out.push_str(" | compact(narrow)"),

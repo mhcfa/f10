@@ -4,11 +4,11 @@
 
 ## 交付物清单
 
-| 文件                  | 版式                                     | 样式构建                      | 说明                                                                                                                                                                                                                                                |
-| :-------------------- | :--------------------------------------- | :---------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `deck-16x9.ts`        | `16:9` (`960x540pt`) + US Letter (`A-1`) | 核心 `f10-engine` + 本地辅助  | 16 页投委会演示文稿：全出血封面、可点击目录、深色分隔页、12x6 网格、局部深色卡片、成对附表、全部 11 类图表预设（含 `stackedHorizontalBars` 段内标签与双向堆叠、`scatter` / `bubble` 与 XY 叠加标记）、中文矢量 SVG 架构图、竖版 Letter 附录、披露页 |
-| `brief-4x5.ts`        | `4:5` (`540x675pt`)                      | 核心 `f10-engine` + 本地辅助  | 6 页竖版执行摘要简报：全出血封面、KPI 与支柱、双紧凑柱图、横向堆叠收入结构与双向利润率拆解、损益瀑布图与浅色足球场估值图、深色情景路径与同业速览                                                                                                    |
-| `tearsheet-letter.ts` | US Letter (`612x792pt`)                  | 核心 `f10-engine`（自建主题） | 2 页编辑风格股票研究简报：自建 `theme()` 混排 `Newsreader` / `Instrument Sans` / `JetBrains Mono` 与 `Noto CJK SC`                                                                                                                                  |
+| 文件                  | 版式                    | 样式构建                      | 说明                                                                                                                                                                                                                                                                                                                                                |
+| :-------------------- | :---------------------- | :---------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `deck-16x9.ts`        | `16:9` (`960x540pt`)    | 核心 `f10-engine` + 本地辅助  | 16 页投委会演示文稿：全出血封面、可点击目录、深色分隔页、12x6 网格、局部深色卡片、成对附表、全部 13 类图表预设（含 `stackedHorizontalBars` 段内标签与双向堆叠、`pie` / `donut` 极坐标占比与中心指标、`scatter` / `bubble` 与 XY 叠加标记）与全部 7 类分类叠加标记（含 `categoryLine` 分类轴分隔线）及 4 类 XY 叠加标记、中文矢量 SVG 架构图、披露页 |
+| `brief-4x5.ts`        | `4:5` (`540x675pt`)     | 核心 `f10-engine` + 本地辅助  | 6 页竖版执行摘要简报：全出血封面、KPI 与支柱、双紧凑柱图、横向堆叠收入结构与双向利润率拆解、损益瀑布图与浅色足球场估值图、深色情景路径与同业速览                                                                                                                                                                                                    |
+| `tearsheet-letter.ts` | US Letter (`612x792pt`) | 核心 `f10-engine`（自建主题） | 2 页编辑风格股票研究简报：自建 `theme()` 混排 `Newsreader` / `Instrument Sans` / `JetBrains Mono` 与 `Noto CJK SC`                                                                                                                                                                                                                                  |
 
 ## 字体来源与子集化
 
@@ -35,13 +35,17 @@
 ./dist/node/bin.js render examples/meridian-grid-zh/brief-4x5.ts --font-dir examples/meridian-grid-zh/fonts -o examples/meridian-grid-zh/out/brief-4x5.pdf
 ./dist/node/bin.js render examples/meridian-grid-zh/tearsheet-letter.ts --font-dir examples/meridian-grid-zh/fonts -o examples/meridian-grid-zh/out/tearsheet-letter.pdf
 
-# 渲染可编辑 PPTX（等尺寸交付物；deck-16x9.ts 含竖版 Letter 附录 A-1，PPTX 会拒绝混合尺寸）
+# 渲染可编辑 PPTX
+./dist/node/bin.js render examples/meridian-grid-zh/deck-16x9.ts --font-dir examples/meridian-grid-zh/fonts \
+  -o examples/meridian-grid-zh/out/deck-16x9.pptx \
+  --font-map "Instrument Sans=Calibri" --font-map "Newsreader=Times New Roman" --font-map "JetBrains Mono=Cascadia Mono" \
+  --font-map "Noto Sans CJK SC=Microsoft YaHei" --font-map "Noto Serif CJK SC=SimSun" --font-map "Noto Sans Mono CJK SC=Microsoft YaHei"
 ./dist/node/bin.js render examples/meridian-grid-zh/brief-4x5.ts --font-dir examples/meridian-grid-zh/fonts \
   -o examples/meridian-grid-zh/out/brief-4x5.pptx \
-  --font-map "Instrument Sans=Aptos" --font-map "Newsreader=Aptos Serif" --font-map "JetBrains Mono=Cascadia Mono" \
+  --font-map "Instrument Sans=Calibri" --font-map "Newsreader=Times New Roman" --font-map "JetBrains Mono=Cascadia Mono" \
   --font-map "Noto Sans CJK SC=Microsoft YaHei" --font-map "Noto Serif CJK SC=SimSun"
 ./dist/node/bin.js render examples/meridian-grid-zh/tearsheet-letter.ts --font-dir examples/meridian-grid-zh/fonts \
   -o examples/meridian-grid-zh/out/tearsheet-letter.pptx \
-  --font-map "Instrument Sans=Aptos" --font-map "Newsreader=Aptos Serif" --font-map "JetBrains Mono=Cascadia Mono" \
+  --font-map "Instrument Sans=Calibri" --font-map "Newsreader=Times New Roman" --font-map "JetBrains Mono=Cascadia Mono" \
   --font-map "Noto Sans CJK SC=Microsoft YaHei" --font-map "Noto Serif CJK SC=SimSun" --font-map "Noto Sans Mono CJK SC=Microsoft YaHei"
 ```

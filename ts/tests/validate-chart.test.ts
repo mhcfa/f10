@@ -12,12 +12,15 @@ import {
   normalizeBubbleSpec,
   normalizeChartMark,
   normalizeChartSpec,
+  normalizeDonutSpec,
   normalizeFootballFieldRange,
   normalizeFootballFieldSpec,
   normalizeGroupedBarsSpec,
   normalizeGroupedHorizontalBarsSpec,
   normalizeHorizontalBarsSpec,
   normalizeLineOverlayAxis,
+  normalizePieSlice,
+  normalizePieSpec,
   normalizeScatterPoint,
   normalizeScatterSeries,
   normalizeScatterSpec,
@@ -560,7 +563,7 @@ describe("Scenario 4: Field-aware f64 finiteness and chart sub-spec normalizers"
     expect(Object.hasOwn(normalizedBars, "marks")).toBe(false);
 
     expectInvalidValueAt(
-      () => Reflect.apply(normalizeChartSpec, undefined, [{ type: "pie" }, "spec"]),
+      () => Reflect.apply(normalizeChartSpec, undefined, [{ type: "unknownChart" }, "spec"]),
       "spec.type",
     );
 
@@ -2774,6 +2777,332 @@ describe("C08 Scenario 12 (normalizers): scatter, bubble & XY mark f64 finitenes
     expectInvalidValueAt(
       () => Reflect.apply(normalizeChartSpec, undefined, [cyclic, "spec"]),
       "spec.series[0]",
+    );
+  });
+
+  it("normalizes pie and donut f64 slice values, enforces f32 metadata, and guards sparse/cyclic inputs (C10 Scenario 10)", () => {
+    const doc = baseDoc({
+      type: "box",
+      child: {
+        type: "stack",
+        children: [
+          {
+            node: {
+              type: "chart",
+              spec: {
+                type: "pie",
+                slices: [
+                  { label: "Core", value: 1e100, color: "accent" },
+                  { label: "Other", value: -0 },
+                ],
+                legendLoc: "right",
+                legendNcol: 1,
+              },
+            },
+          },
+          {
+            node: {
+              type: "chart",
+              spec: {
+                type: "donut",
+                slices: [{ label: "Total", value: 2.5e100 }],
+                innerRadiusRatio: 0.58,
+                centerValue: "$2.5",
+                centerLabel: "Total",
+              },
+            },
+          },
+        ],
+      },
+    });
+    const normalized = assertFiniteDocumentSpec(doc);
+    expect(JSON.parse(serializeDocumentSpec(doc))).toEqual(normalized);
+
+    const root = normalized.pages[0]?.root;
+    if (root?.type === "box" && root.child?.type === "stack") {
+      const pieNode = root.child.children[0]?.node;
+      const donutNode = root.child.children[1]?.node;
+      if (pieNode?.type === "chart" && pieNode.spec.type === "pie") {
+        expect(pieNode.spec.slices[0]?.value).toBe(1e100);
+        expect(Object.is(pieNode.spec.slices[1]?.value, 0)).toBe(true);
+      } else {
+        expect.unreachable("expected pie chart node");
+      }
+      if (donutNode?.type === "chart" && donutNode.spec.type === "donut") {
+        expect(donutNode.spec.slices[0]?.value).toBe(2.5e100);
+        expect(donutNode.spec.innerRadiusRatio).toBe(0.58);
+      } else {
+        expect.unreachable("expected donut chart node");
+      }
+    } else {
+      expect.unreachable("expected box > stack");
+    }
+
+    // Order-independence: `slices` before `type` still validates slice values as f64.
+    const slicesFirst = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              slices: [{ label: "Huge", value: 3e100 }],
+              type: "donut",
+            },
+          },
+        },
+      ],
+    };
+    const serialized: unknown = Reflect.apply(serializeDocumentSpec, undefined, [slicesFirst]);
+    expect(typeof serialized).toBe("string");
+    if (typeof serialized === "string") {
+      expect(serialized).toContain("3e+100");
+    }
+
+    // Non-finite f64 slice values fail at exact astPath; f32 fields (`innerRadiusRatio`, `legendNcol`) reject 1e39.
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "pie",
+              slices: [{ label: "Bad", value: Number.NaN }],
+            },
+          }),
+        ),
+      "pages[0].root.spec.slices[0].value",
+    );
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "donut",
+              slices: [{ label: "A", value: 10 }],
+              innerRadiusRatio: 1e39,
+            },
+          }),
+        ),
+      "pages[0].root.spec.innerRadiusRatio",
+    );
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "pie",
+              slices: [{ label: "A", value: 10 }],
+              legendNcol: 1e39,
+            },
+          }),
+        ),
+      "pages[0].root.spec.legendNcol",
+    );
+
+    // Unknown own properties pass through serializeDocumentSpec for Rust deny_unknown_fields.
+    const withUnknown = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "pie",
+              slices: [{ label: "A", value: 10, extraSlice: 1 }],
+              extraPie: true,
+            },
+          },
+        },
+      ],
+    };
+    const unknownJson: unknown = Reflect.apply(serializeDocumentSpec, undefined, [withUnknown]);
+    expect(typeof unknownJson).toBe("string");
+    if (typeof unknownJson === "string") {
+      expect(unknownJson).toContain('"extraSlice":1');
+      expect(unknownJson).toContain('"extraPie":true');
+    }
+
+    // Focused normalizers: -0, f64, sparse holes, null elements, and cyclic references.
+    expect(normalizePieSlice({ label: "A", value: -0 }, "s")).toEqual({ label: "A", value: 0 });
+    expect(normalizePieSpec({ slices: [{ label: "A", value: 1e100 }] }, "spec")).toEqual({
+      type: "pie",
+      slices: [{ label: "A", value: 1e100 }],
+    });
+    expect(
+      normalizeDonutSpec({ slices: [{ label: "A", value: 1e100 }], innerRadiusRatio: 0.6 }, "spec"),
+    ).toEqual({
+      type: "donut",
+      slices: [{ label: "A", value: 1e100 }],
+      innerRadiusRatio: 0.6,
+    });
+
+    const sparseSlices: unknown[] = [];
+    sparseSlices[1] = { label: "A", value: 1 };
+    expectInvalidValueAt(
+      () => Reflect.apply(normalizePieSpec, undefined, [{ slices: sparseSlices }, "spec"]),
+      "spec.slices[0]",
+    );
+    expectInvalidValueAt(
+      () => Reflect.apply(normalizeDonutSpec, undefined, [{ slices: [null] }, "spec"]),
+      "spec.slices[0]",
+    );
+
+    const cyclicDonut: { type: "donut"; slices: unknown[] } = { type: "donut", slices: [] };
+    cyclicDonut.slices.push(cyclicDonut);
+    const cycleErr = expectInvalidValueAt(
+      () => Reflect.apply(normalizeChartSpec, undefined, [cyclicDonut, "spec"]),
+      "spec.slices[0]",
+    );
+    expect(cycleErr.message).toMatch(/cyclic reference/);
+  });
+
+  it("validates and normalizes categoryLine marks via assertFiniteDocumentSpec, serializeDocumentSpec, and normalizeChartMark", () => {
+    const doc = baseDoc({
+      type: "chart",
+      spec: {
+        type: "timelineBars",
+        categories: ["Q1", "Q2", "Q3"],
+        values: [10, 20, 30],
+        marks: [
+          {
+            type: "categoryLine",
+            categoryIndex: -0,
+            position: "start",
+            label: "Launch",
+            labelPlacement: "inline",
+            color: "accent",
+            lineStyle: "dashed",
+          },
+          { type: "categoryLine", categoryIndex: 2 },
+        ],
+      },
+    });
+    const normalized = assertFiniteDocumentSpec(doc);
+    expect(JSON.parse(serializeDocumentSpec(doc))).toEqual(normalized);
+    const root = normalized.pages[0]?.root;
+    if (root?.type === "chart" && root.spec.type === "timelineBars") {
+      const m0 = root.spec.marks?.[0];
+      expect(m0?.type === "categoryLine" && Object.is(m0.categoryIndex, 0)).toBe(true);
+      expect(root.spec.marks?.[1]).toEqual({ type: "categoryLine", categoryIndex: 2 });
+    } else {
+      expect.unreachable("expected timelineBars spec");
+    }
+
+    // Non-finite and > f32::MAX categoryIndex fail at exact astPath in document walker.
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 1e39]) {
+      expectInvalidValueAt(
+        () =>
+          assertFiniteDocumentSpec(
+            baseDoc({
+              type: "chart",
+              spec: {
+                type: "timelineBars",
+                categories: ["Q1", "Q2"],
+                values: [10, 20],
+                marks: [{ type: "categoryLine", categoryIndex: bad }],
+              },
+            }),
+          ),
+        "pages[0].root.spec.marks[0].categoryIndex",
+      );
+    }
+
+    // Order-independent walking (`categoryIndex` before `type`) still rejects 1e39.
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(serializeDocumentSpec, undefined, [
+          {
+            ...baseDoc(),
+            pages: [
+              {
+                type: "page",
+                root: {
+                  type: "chart",
+                  spec: {
+                    marks: [{ categoryIndex: 1e39, type: "categoryLine" }],
+                    categories: ["Q1"],
+                    values: [10],
+                    type: "timelineBars",
+                  },
+                },
+              },
+            ],
+          },
+        ]),
+      "pages[0].root.spec.marks[0].categoryIndex",
+    );
+
+    // Unknown own keys pass through serializeDocumentSpec for Rust deny_unknown_fields.
+    const withUnknown = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "timelineBars",
+              categories: ["Q1"],
+              values: [10],
+              marks: [{ type: "categoryLine", categoryIndex: 0, extraKey: 42 }],
+            },
+          },
+        },
+      ],
+    };
+    const unknownJson: unknown = Reflect.apply(serializeDocumentSpec, undefined, [withUnknown]);
+    expect(typeof unknownJson).toBe("string");
+    if (typeof unknownJson === "string") {
+      expect(unknownJson).toContain('"extraKey":42');
+    }
+
+    // Focused normalizeChartMark normalizes -0, keeps canonical key order, and rejects invalid values.
+    const normFull = normalizeChartMark(
+      {
+        type: "categoryLine",
+        categoryIndex: -0,
+        position: "end",
+        label: "Cutoff",
+        labelPlacement: "legend",
+        color: "#dc2626",
+        lineStyle: "solid",
+      },
+      "marks[0]",
+    );
+    expect(Object.keys(normFull)).toEqual([
+      "type",
+      "categoryIndex",
+      "position",
+      "label",
+      "labelPlacement",
+      "color",
+      "lineStyle",
+    ]);
+    expect(normFull.type === "categoryLine" && Object.is(normFull.categoryIndex, 0)).toBe(true);
+
+    const normMin = normalizeChartMark({ type: "categoryLine", categoryIndex: 1 }, "marks[1]");
+    expect(Object.keys(normMin)).toEqual(["type", "categoryIndex"]);
+
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, 1e39]) {
+      expectInvalidValueAt(
+        () => normalizeChartMark({ type: "categoryLine", categoryIndex: bad }, "marks[0]"),
+        "marks[0].categoryIndex",
+      );
+    }
+
+    // XY mark normalizer rejects categoryLine as an unexpected variant.
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeXyChartMark, undefined, [
+          { type: "categoryLine", categoryIndex: 0 },
+          "marks[0]",
+        ]),
+      "marks[0].type",
     );
   });
 });

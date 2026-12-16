@@ -6,9 +6,9 @@ use super::common::{
     validate_optional_value_fmt, validate_slot_index,
 };
 use super::{
-    ValidatedBandMark, ValidatedBandSpan, ValidatedCalloutMark, ValidatedChartMark,
-    ValidatedGrowthArrowMark, ValidatedLineOverlayAxis, ValidatedLineOverlayMark,
-    ValidatedPointMarkerMark, ValidatedReferenceLineMark,
+    ValidatedBandMark, ValidatedBandSpan, ValidatedCalloutMark, ValidatedCategoryLineMark,
+    ValidatedChartMark, ValidatedGrowthArrowMark, ValidatedLineOverlayAxis,
+    ValidatedLineOverlayMark, ValidatedPointMarkerMark, ValidatedReferenceLineMark,
 };
 use crate::charts::{ChartOrientation, ValueDomainMode};
 use crate::compiler::ingest::validate::{ActiveTheme, validate_unit_interval};
@@ -106,6 +106,37 @@ pub(super) fn validate_chart_marks(
                         label_placement,
                         color,
                         line_style: rl.line_style,
+                    },
+                ));
+            }
+            ChartMarkSpec::CategoryLine(cl) => {
+                let category_index = validate_slot_index(
+                    cl.category_index,
+                    category_count,
+                    slot_field,
+                    "categoryIndex",
+                    &mark_path,
+                )?;
+                let (label, label_placement) = validate_mark_label_and_placement(
+                    cl.label.as_deref(),
+                    cl.label_placement,
+                    "categoryLine",
+                    &mark_path,
+                )?;
+                let color = validate_optional_color_spec(
+                    cl.color.as_deref(),
+                    active_theme,
+                    &mark_path,
+                    "color",
+                )?;
+                out.push(ValidatedChartMark::CategoryLine(
+                    ValidatedCategoryLineMark {
+                        category_index,
+                        position: cl.position,
+                        label,
+                        label_placement,
+                        color,
+                        line_style: cl.line_style,
                     },
                 ));
             }
@@ -482,6 +513,7 @@ pub(super) fn has_validated_secondary_line_overlay(marks: &[ValidatedChartMark])
             ValidatedLineOverlayAxis::Secondary { .. } => true,
         },
         ValidatedChartMark::ReferenceLine(_)
+        | ValidatedChartMark::CategoryLine(_)
         | ValidatedChartMark::Band(_)
         | ValidatedChartMark::PointMarker(_)
         | ValidatedChartMark::Callout(_)
@@ -494,6 +526,7 @@ pub(super) fn collect_validated_mark_values(marks: &[ValidatedChartMark]) -> Vec
     for mark in marks {
         match mark {
             ValidatedChartMark::ReferenceLine(rl) => out.push(rl.value),
+            ValidatedChartMark::CategoryLine(_) => {}
             ValidatedChartMark::Band(band) => match band.span {
                 ValidatedBandSpan::Value { start, end } => {
                     out.push(start);

@@ -225,7 +225,9 @@ const coverPage = page(
         hRule({ weight: 0.6, color: "#7CB7EE55" }),
         row({ justify: "space-between", valign: "center" }, [
           text("coverMemo", COMPANY.sector),
-          text("coverMemo", [`${COMPANY.memoId}  ·  `, pageNumber(), " / ", totalPages()]),
+          text("coverMemo", [`${COMPANY.memoId}  ·  `, pageNumber(), " / ", totalPages()], {
+            align: "end",
+          }),
         ]),
       ]),
     ),
@@ -828,7 +830,7 @@ const valuationPage = slidePage(
     stack({ gap: 4, align: "stretch" }, [
       row({ justify: "space-between", valign: "center" }, [
         text("moduleTitle", "FY26E 可比公司估值倍数速览"),
-        text("subtitle", "* 标的公司（高亮显示）"),
+        text("subtitle", "* 标的公司（高亮显示）", { align: "end" }),
       ]),
       table({
         tableStyle: "peerBrief",
@@ -867,11 +869,15 @@ const valuationPage = slidePage(
           "完整报告与信息披露：",
           link(COMPANY.contactUrl, "northbridge.example/mgs-fy26"),
         ]),
-        text("linkBar", [
-          link(`mailto:${COMPANY.contactEmail}`, "联系研究团队"),
-          "  ·  ",
-          link("#cover", "返回封面 ↑"),
-        ]),
+        text(
+          "linkBar",
+          [
+            link(`mailto:${COMPANY.contactEmail}`, "联系研究团队"),
+            "  ·  ",
+            link("#cover", "返回封面 ↑"),
+          ],
+          { align: "end" },
+        ),
       ]),
     ),
   ]),

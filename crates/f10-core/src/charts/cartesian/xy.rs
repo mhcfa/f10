@@ -2,6 +2,11 @@
 
 use std::num::NonZeroUsize;
 
+use crate::charts::legend::{
+    FrameMargins, FrameSpacing, LEGEND_WEIGHT, LegendEntry, LegendGridLayout, SWATCH_LABEL_GAP_PT,
+    ViewportDensity, clamp_plot_box, format_chart_too_small_message, measured_line_height,
+    validate_legend_entries,
+};
 use crate::charts::scales::{
     LinearScale, NiceLinearDomain, format_ticks, validate_chart_text, validate_optional_chart_text,
 };
@@ -22,18 +27,13 @@ use super::axis::{
     emit_horizontal_zero_baseline, emit_left_spine, emit_vertical_value_gridlines,
     emit_vertical_zero_baseline, push_frame_text,
 };
-use super::layout::{
-    FrameMargins, clamp_plot_box, measure_legend_grid, measure_value_ticks, measured_line_height,
-    validate_frame_pads, validate_legend_entries,
-};
+use super::layout::{measure_legend_grid, measure_value_ticks, validate_frame_pads};
 use super::legend::{
-    LegendGridLayout, LegendRenderEnv, SWATCH_LABEL_GAP_PT, compute_corner_legend_card,
-    emit_legend, external_legend_origin_x_for_width,
+    LegendRenderEnv, compute_corner_legend_card, emit_legend, external_legend_origin_x_for_width,
 };
 use super::{
-    AXIS_LABEL_WEIGHT, AXIS_LINE_WIDTH_PT, COMPACT_MAX_TICKS, ChartLegendLoc, FrameSpacing,
-    LEGEND_WEIGHT, LegendEntry, REGULAR_MAX_TICKS, TICK_WEIGHT, ValueDomainMode, ViewportDensity,
-    format_chart_too_small_message, solve_value_domain,
+    AXIS_LABEL_WEIGHT, AXIS_LINE_WIDTH_PT, COMPACT_MAX_TICKS, ChartLegendLoc, REGULAR_MAX_TICKS,
+    TICK_WEIGHT, ValueDomainMode, solve_value_domain,
 };
 
 const SIZE_LEGEND_TITLE_WEIGHT: u16 = 500;
@@ -265,6 +265,7 @@ where
                 clip_state: ChartClipState::Unclipped,
                 domains: Some(domains),
                 segment_labels: None,
+                polar: None,
             },
             diagnostics,
         });
@@ -456,6 +457,7 @@ where
             clip_state: ctx.clip_state,
             domains: Some(domains),
             segment_labels: None,
+            polar: None,
         },
         diagnostics,
     })

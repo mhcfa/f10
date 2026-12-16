@@ -509,7 +509,7 @@ const runningFooter = (noteText: string): NodeSpec =>
     hRule({ weight: 0.55, color: "ruleDark" }),
     row({ justify: "space-between", valign: "center", gap: 12 }, [
       flex(1, text("monoCaption", noteText)),
-      text("monoPageNum", ["Page ", pageNumber(), " of ", totalPages()]),
+      text("monoPageNum", ["Page ", pageNumber(), " of ", totalPages()], { align: "end" }),
     ]),
   ]);
 
@@ -600,10 +600,11 @@ const page1 = page(
         row({ justify: "space-between", valign: "center", gap: 10 }, [
           image("markDark", { height: 26, label: "masthead-logo" }),
           stack({ gap: 1, align: "end" }, [
-            text("mastheadPub", COMPANY.author.toUpperCase()),
+            text("mastheadPub", COMPANY.author.toUpperCase(), { align: "end" }),
             text(
               "monoMeta",
               `${COMPANY.ticker}  ·  EQUITY RESEARCH TEARSHEET  ·  ${COMPANY.date.toUpperCase()}  ·  ${COMPANY.memoId}`,
+              { align: "end" },
             ),
           ]),
         ]),
@@ -657,7 +658,7 @@ const page1 = page(
                 { fill: "teal", padding: [2.5, 6], radius: 1.5 },
                 text("ratingBadge", COMPANY.rating),
               ),
-              text("monoMetaBold", COMPANY.ticker, { color: "navy" }),
+              text("monoMetaBold", COMPANY.ticker, { color: "navy", align: "end" }),
             ]),
             row({ justify: "space-between", valign: "end" }, [
               stack({ gap: 0.5 }, [
@@ -665,11 +666,11 @@ const page1 = page(
                 text("targetBig", fmtPrice(COMPANY.targetPrice12m)),
               ]),
               stack({ gap: 0.5, align: "end" }, [
-                text("monoMeta", "IMPLIED UPSIDE"),
+                text("monoMeta", "IMPLIED UPSIDE", { align: "end" }),
                 text(
                   "monoMetaBold",
                   `+\u2060$${COMPANY.targetUpsideDollar.toFixed(2)}\u2060/\u2060sh (${fmtSignedPct(COMPANY.targetUpsidePct)})`,
-                  { color: "teal" },
+                  { color: "teal", align: "end" },
                 ),
               ]),
             ]),
@@ -852,7 +853,7 @@ const page1 = page(
                 text("kickerNavy", "TABLE 1  ·  SUMMARY P&L & CASH FLOW ($M)"),
                 row({ justify: "space-between", valign: "center" }, [
                   text("exhibitTitle", "Condensed Financial Schedule (FY24–FY28E)"),
-                  text("monoCaption", "Non-GAAP"),
+                  text("monoCaption", "Non-GAAP", { align: "end" }),
                 ]),
                 table({
                   tableStyle: "pnlCompact",
@@ -1081,6 +1082,7 @@ const page2 = page(
           text(
             "monoMeta",
             `SCENARIO VALUATION, PEER COMPS & RISKS  ·  ${COMPANY.memoId}  ·  ${COMPANY.date.toUpperCase()}`,
+            { align: "end" },
           ),
         ]),
         hRule({ weight: 1.0, color: "navy" }),
@@ -1215,6 +1217,7 @@ const page2 = page(
           text(
             "monoCaption",
             `Subject company (${subjectPeer.ticker}) highlighted · EV/EBITDA discount: ${(subjectPeer.evEbitdaFy26e - PEER_MEDIAN.evEbitdaFy26e).toFixed(1)}x`,
+            { align: "end" },
           ),
         ]),
         table({
@@ -1377,13 +1380,17 @@ const page2 = page(
         stack({ gap: 3, align: "stretch" }, [
           row({ justify: "space-between", valign: "center" }, [
             text("monoMetaBold", "IMPORTANT DISCLOSURES & ANALYST CONTACT", { color: "navy" }),
-            text("monoCaption", [
-              link(COMPANY.contactUrl, "Research Portal"),
-              "  ·  ",
-              link(`mailto:${COMPANY.contactEmail}`, COMPANY.contactEmail),
-              "  ·  ",
-              link("#p1", "Page 1 ↑"),
-            ]),
+            text(
+              "monoCaption",
+              [
+                link(COMPANY.contactUrl, "Research Portal"),
+                "  ·  ",
+                link(`mailto:${COMPANY.contactEmail}`, COMPANY.contactEmail),
+                "  ·  ",
+                link("#p1", "Page 1 ↑"),
+              ],
+              { align: "end" },
+            ),
           ]),
           text("monoCaption", DISCLAIMER_TEXT),
         ]),

@@ -1073,3 +1073,159 @@ fn stacked_horizontal_bars_and_segment_labels_full_compile_emit_markdown_and_err
     assert_eq!(err.code(), crate::error::ErrorCode::InvalidChart);
     assert_eq!(err.ast_path(), Some("pages[0].root.child"));
 }
+
+#[test]
+fn c10_scenario_9_pie_and_donut_pass3_unbounded_too_small_collision_and_error_propagation() {
+    let fonts = default_latin_fonts();
+    let images = crate::images::ImageAssets::new();
+
+    // 1. Unbounded pie & donut recover without cascading CHART_TOO_SMALL and block emit.
+    let unbounded_doc = chart_base_doc(
+        400.0,
+        300.0,
+        json!([{
+            "type": "page",
+            "id": "unbounded-polar",
+            "root": {
+                "type": "stack",
+                "children": [
+                    {
+                        "node": {
+                            "type": "chart",
+                            "label": "unbounded-pie",
+                            "spec": {
+                                "type": "pie",
+                                "slices": [{ "label": "A", "value": 60.0 }, { "label": "B", "value": 40.0 }]
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "chart",
+                            "label": "unbounded-donut",
+                            "spec": {
+                                "type": "donut",
+                                "slices": [{ "label": "A", "value": 60.0 }, { "label": "B", "value": 40.0 }],
+                                "centerValue": "$100M"
+                            }
+                        }
+                    }
+                ]
+            }
+        }]),
+    );
+    let compiled_u = crate::compile(
+        &serde_json::to_string(&unbounded_doc).unwrap(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    assert_eq!(compiled_u.diagnostics().len(), 2);
+    assert!(
+        compiled_u
+            .diagnostics()
+            .iter()
+            .all(|d| d.code == DiagnosticCode::UnboundedSize)
+    );
+    assert!(matches!(
+        compiled_u.emit_pdf(),
+        Err(crate::error::F10Error::EmitBlocked {
+            target: crate::error::EmitTarget::Pdf,
+            error_count,
+        }) if error_count.get() == 2
+    ));
+    #[cfg(feature = "pptx")]
+    assert!(matches!(
+        compiled_u.emit_pptx(&crate::PptxOptions::default()),
+        Err(crate::error::F10Error::EmitBlocked {
+            target: crate::error::EmitTarget::Pptx,
+            error_count,
+        }) if error_count.get() == 2
+    ));
+
+    // 2. Tiny pie -> CHART_TOO_SMALL; overflowing donut center -> CHART_LABEL_COLLISION.
+    let diag_doc = chart_base_doc(
+        400.0,
+        300.0,
+        json!([
+            {
+                "type": "page",
+                "id": "tiny-pie",
+                "root": {
+                    "type": "box",
+                    "width": 75.0,
+                    "height": 55.0,
+                    "child": {
+                        "type": "chart",
+                        "label": "small-pie",
+                        "spec": {
+                            "type": "pie",
+                            "slices": [{ "label": "Core", "value": 100.0 }]
+                        }
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "center-overflow",
+                "root": {
+                    "type": "box",
+                    "width": 260.0,
+                    "height": 180.0,
+                    "child": {
+                        "type": "chart",
+                        "label": "overflow-donut",
+                        "spec": {
+                            "type": "donut",
+                            "slices": [{ "label": "Core", "value": 60.0 }, { "label": "Other", "value": 40.0 }],
+                            "innerRadiusRatio": 0.25,
+                            "centerValue": "$999,999,999.99M",
+                            "centerLabel": "Way Too Wide Center Subtitle"
+                        }
+                    }
+                }
+            }
+        ]),
+    );
+    let compiled_d =
+        crate::compile(&serde_json::to_string(&diag_doc).unwrap(), &fonts, &images).unwrap();
+    assert_eq!(compiled_d.diagnostics().len(), 2);
+    assert_eq!(
+        compiled_d.diagnostics()[0].code,
+        DiagnosticCode::ChartTooSmall
+    );
+    assert_eq!(
+        compiled_d.diagnostics()[1].code,
+        DiagnosticCode::ChartLabelCollision
+    );
+
+    // 3. Mutated invalid BoundChart propagates F10Error::InvalidChart cleanly.
+    let pie_doc = chart_base_doc(
+        400.0,
+        300.0,
+        json!([{
+            "type": "page",
+            "root": {
+                "type": "box",
+                "child": {
+                    "type": "chart",
+                    "spec": {
+                        "type": "pie",
+                        "slices": [{ "label": "A", "value": 10.0 }]
+                    }
+                }
+            }
+        }]),
+    );
+    let mut pie_bound = bind_value(&pie_doc, &fonts);
+    let BoundNode::Chart(ref mut bc) = pie_bound.nodes_mut()[1].kind else {
+        panic!("expected Chart");
+    };
+    let crate::charts::ChartRenderSpec::Pie(ref mut pie) = bc.spec else {
+        panic!("expected Pie");
+    };
+    pie.slices.clear();
+    let err = layout_document(&pie_bound, &fonts).unwrap_err();
+    assert_eq!(err.code(), crate::error::ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.child"));
+}

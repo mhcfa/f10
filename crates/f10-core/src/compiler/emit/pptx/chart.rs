@@ -1009,8 +1009,11 @@ where
     validate_finite_f64("chart clip rect y", y, env.origin.node_id)?;
     validate_finite_f64("chart clip rect width", w, env.origin.node_id)?;
     validate_finite_f64("chart clip rect height", h, env.origin.node_id)?;
-    let right = x + w;
-    let bottom = y + h;
+    // Align clip bounds with `Rect::right()` / `Rect::bottom()` (`f32` sum) used by
+    // `BandScale` / `LinearScale` so outer-edge primitives at `plot_box.right()` or
+    // `plot_box.bottom()` are never dropped by 0.5-ULP `f32`/`f64` rounding drift.
+    let right = rect.right().map_or(x + w, |r| f64::from(r.get()));
+    let bottom = rect.bottom().map_or(y + h, |b| f64::from(b.get()));
     validate_finite_f64("chart clip rect right", right, env.origin.node_id)?;
     validate_finite_f64("chart clip rect bottom", bottom, env.origin.node_id)?;
     let _ = Emu::from_pt_f64("chart clip rect x", env.origin.ox + x)?;
@@ -2197,6 +2200,7 @@ mod tests {
             clip_state: ChartClipState::Unclipped,
             domains: None,
             segment_labels: None,
+            polar: None,
         };
 
         // 1. Empty primitives.
@@ -2308,6 +2312,7 @@ mod tests {
             clip_state: ChartClipState::Unclipped,
             domains: None,
             segment_labels: None,
+            polar: None,
         };
 
         // Overflowing chart origin & viewport.
@@ -2654,6 +2659,7 @@ mod tests {
             clip_state: ChartClipState::Unclipped,
             domains: None,
             segment_labels: None,
+            polar: None,
             primitives: vec![
                 // 0: Square rect, stroked (StrokeAlign::Center -> no `algn="in"`).
                 ChartPrimitive::Rect {
@@ -3008,6 +3014,7 @@ mod tests {
                     clip_state: ChartClipState::Unclipped,
                     domains: None,
                     segment_labels: None,
+                    polar: None,
                 }));
                 l
             },
@@ -3036,6 +3043,7 @@ mod tests {
                     clip_state: ChartClipState::Clipped,
                     domains: None,
                     segment_labels: None,
+                    polar: None,
                 }));
                 l
             },
@@ -3072,6 +3080,7 @@ mod tests {
             clip_state: ChartClipState::Clipped,
             domains: None,
             segment_labels: None,
+            polar: None,
             primitives: vec![ChartPrimitive::ClipRect {
                 rect: Rect::new(pt(20.0), pt(20.0), pt(160.0), pt(120.0)).unwrap(),
                 children: vec![ChartPrimitive::ClipRect {
@@ -3557,6 +3566,7 @@ mod tests {
             clip_state: ChartClipState::Unclipped,
             domains: None,
             segment_labels: None,
+            polar: None,
         };
         layout.nodes_mut()[chart_idx].kind = LaidOutNodeKind::Chart(Box::new(scene));
 
@@ -3685,5 +3695,139 @@ mod tests {
                 .attr("val"),
             Some("50000")
         );
+    }
+
+    #[test]
+    fn lower_clip_rect_preserves_f32_rounded_right_and_bottom_boundary_lines() {
+        use crate::compiler::emit::pptx::{emit_pptx, validate_pptx_options};
+        use crate::compiler::layout::LaidOutNodeKind;
+        use crate::pptx_inspector::ParsedPptx;
+
+        let fonts = latin_fonts();
+        let font_map = validate_pptx_options(&PptxOptions::default()).unwrap();
+
+        // Rounding-UP f32 sum: f64::from(x + w) > f64::from(x) + f64::from(w).
+        let x_up = 32.0_f32 + 2.0_f32.powi(-16) + 2.0_f32.powi(-18);
+        let w_up = 256.0_f32;
+        assert!(f64::from(x_up + w_up) > f64::from(x_up) + f64::from(w_up));
+
+        // Rounding-DOWN f32 sum: f64::from(x + w) < f64::from(x) + f64::from(w).
+        let x_dn = 32.0_f32 + 2.0_f32.powi(-17);
+        let w_dn = 256.0_f32;
+        assert!(f64::from(x_dn + w_dn) < f64::from(x_dn) + f64::from(w_dn));
+
+        let vert_color = Rgba {
+            r: 0xE1,
+            g: 0x1D,
+            b: 0x48,
+            a: 255,
+        };
+        let horiz_color = Rgba {
+            r: 0x0D,
+            g: 0x94,
+            b: 0x88,
+            a: 255,
+        };
+        let outside_color = Rgba {
+            r: 0x7C,
+            g: 0x3A,
+            b: 0xED,
+            a: 255,
+        };
+
+        for (label, origin_f32, span_f32) in
+            [("rounding-up", x_up, w_up), ("rounding-down", x_dn, w_dn)]
+        {
+            let (bound, mut layout, chart_idx) = build_synthetic_chart_host(&fonts, None, &[]);
+            let clip_rect =
+                Rect::new(pt(origin_f32), pt(origin_f32), pt(span_f32), pt(span_f32)).unwrap();
+            let right_pt = clip_rect.right().unwrap();
+            let bottom_pt = clip_rect.bottom().unwrap();
+            let outside_x = pt(right_pt.get() + 1.0);
+            let scene = ChartScene {
+                viewport: ChartViewport::new(pt(340.0), pt(340.0)).unwrap(),
+                plot_box: clip_rect,
+                font_families: vec!["Instrument Sans".to_owned()],
+                compact_mode: ChartCompactMode::Regular,
+                clip_state: ChartClipState::Unclipped,
+                domains: None,
+                segment_labels: None,
+                polar: None,
+                primitives: vec![ChartPrimitive::ClipRect {
+                    rect: clip_rect,
+                    children: vec![
+                        // Outer-right vertical line at Rect::right().
+                        ChartPrimitive::Line {
+                            start: Point {
+                                x: right_pt,
+                                y: clip_rect.y(),
+                            },
+                            end: Point {
+                                x: right_pt,
+                                y: bottom_pt,
+                            },
+                            stroke: ChartStroke {
+                                color: vert_color,
+                                width: pt(1.0),
+                                style: StrokeStyle::Dashed,
+                            },
+                        },
+                        // Outer-bottom horizontal line at Rect::bottom().
+                        ChartPrimitive::Line {
+                            start: Point {
+                                x: clip_rect.x(),
+                                y: bottom_pt,
+                            },
+                            end: Point {
+                                x: right_pt,
+                                y: bottom_pt,
+                            },
+                            stroke: ChartStroke {
+                                color: horiz_color,
+                                width: pt(1.0),
+                                style: StrokeStyle::Dotted,
+                            },
+                        },
+                        // Strictly outside right edge: must still be clipped out.
+                        ChartPrimitive::Line {
+                            start: Point {
+                                x: outside_x,
+                                y: clip_rect.y(),
+                            },
+                            end: Point {
+                                x: outside_x,
+                                y: bottom_pt,
+                            },
+                            stroke: ChartStroke {
+                                color: outside_color,
+                                width: pt(1.0),
+                                style: StrokeStyle::Solid,
+                            },
+                        },
+                    ],
+                }],
+            };
+            layout.nodes_mut()[chart_idx].kind = LaidOutNodeKind::Chart(Box::new(scene));
+
+            let bytes = emit_pptx(&bound, &layout, &fonts, &font_map).unwrap();
+            let parsed = ParsedPptx::parse_and_validate(&bytes).unwrap();
+            let grp = parsed.slide_groups(1).unwrap()[0];
+            let cxns = grp.descendants_named("p:cxnSp");
+            assert_eq!(
+                cxns.len(),
+                2,
+                "{label}: expected both right and bottom boundary lines to survive ClipRect (and strictly outside line dropped), got {} connectors",
+                cxns.len()
+            );
+            let colors: Vec<&str> = cxns
+                .iter()
+                .filter_map(|c| {
+                    c.descendants_named("a:srgbClr")
+                        .first()
+                        .and_then(|n| n.attr("val"))
+                })
+                .collect();
+            assert_eq!(colors, vec!["E11D48", "0D9488"], "{label}");
+        }
     }
 }

@@ -1,22 +1,21 @@
 //! Cartesian `plotBox` margin solver, frame input validation, and tick/label measurement.
 
-use crate::charts::scales::{
-    format_ticks, normalize_f64_zero, validate_categories, validate_chart_text,
-    validate_optional_chart_text,
+use crate::charts::legend::{
+    FrameMargins, FrameSpacing, LEGEND_WEIGHT, LegendEntry, LegendGridLayout, LegendGridMode,
+    ViewportDensity, clamp_plot_box, measure_legend_grid_with_mode, measured_line_height,
+    validate_legend_entries,
 };
-use crate::charts::scene::{ChartError, ChartViewport, TextBoxMetrics, pt_non_neg_from_f64};
+use crate::charts::scales::{format_ticks, validate_categories, validate_optional_chart_text};
+use crate::charts::scene::{ChartError, ChartViewport, TextBoxMetrics};
 use crate::charts::theme::ChartTheme;
-use crate::geometry::{GeometryError, GeometryErrorKind, Pt, Rect};
-use crate::text::{FontMeasurer, MeasuredText, MissingGlyph, TextMeasureStyle};
+use crate::geometry::{GeometryError, GeometryErrorKind, Pt};
+use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
 
-use super::legend::{
-    LegendGridLayout, LegendPlacement, SWATCH_BOX_SIZE_PT, SWATCH_LABEL_GAP_PT, build_legend_grid,
-    compute_corner_legend_card, layout_external_legend_grid, swatch_width,
-};
+use super::legend::compute_corner_legend_card;
 use super::{
     AXIS_LABEL_WEIGHT, COMPACT_MAX_TICKS, CartesianFrameSpec, ChartLegendLoc, ChartOrientation,
-    FORECAST_TICK_WEIGHT, FrameSpacing, LEGEND_WEIGHT, REGULAR_MAX_TICKS, SolvedPlotBox,
-    TICK_WEIGHT, ViewportDensity, solve_value_domain, validate_forecast_start,
+    FORECAST_TICK_WEIGHT, REGULAR_MAX_TICKS, SolvedPlotBox, TICK_WEIGHT, solve_value_domain,
+    validate_forecast_start,
 };
 
 #[derive(Debug, Clone)]
@@ -426,13 +425,6 @@ pub(super) fn measure_value_ticks(
     }
 }
 
-pub(super) struct FrameMargins {
-    pub(super) left: f64,
-    pub(super) right: f64,
-    pub(super) top: f64,
-    pub(super) bottom: f64,
-}
-
 pub(super) fn validate_frame_pads(
     top_pad: Pt,
     bottom_pad: Pt,
@@ -456,19 +448,8 @@ pub(super) fn validate_frame_pads(
     Ok(())
 }
 
-pub(super) fn validate_legend_entries(entries: &[super::LegendEntry]) -> Result<(), ChartError> {
-    for (idx, entry) in entries.iter().enumerate() {
-        validate_chart_text(
-            "legend_entries",
-            &format!("legend_entries[{idx}].label"),
-            &entry.label,
-        )?;
-    }
-    Ok(())
-}
-
 pub(super) fn measure_legend_grid(
-    entries: &[super::LegendEntry],
+    entries: &[LegendEntry],
     legend_loc: ChartLegendLoc,
     legend_ncol: Option<std::num::NonZeroUsize>,
     vw: f64,
@@ -477,75 +458,24 @@ pub(super) fn measure_legend_grid(
     measure_ctx: (&dyn FontMeasurer, &mut Vec<MissingGlyph>),
 ) -> (Option<LegendGridLayout>, Vec<TextBoxMetrics>) {
     let (fonts, missing_glyphs) = measure_ctx;
-    let legend_placement = match legend_loc {
-        ChartLegendLoc::None => None,
-        ChartLegendLoc::Top | ChartLegendLoc::Bottom => Some(LegendPlacement::External),
+    let mode = match legend_loc {
+        ChartLegendLoc::None => return (None, Vec::new()),
+        ChartLegendLoc::Top | ChartLegendLoc::Bottom => LegendGridMode::AutoWrap {
+            avail_width: (vw - 2.0 * spacing.pad_outer).max(0.0),
+        },
         ChartLegendLoc::UpperLeft
         | ChartLegendLoc::UpperRight
         | ChartLegendLoc::LowerLeft
-        | ChartLegendLoc::LowerRight => Some(LegendPlacement::Corner),
+        | ChartLegendLoc::LowerRight => LegendGridMode::FixedColumns { default_cols: 1 },
     };
-    let mut legend_label_metrics = Vec::new();
-    let legend_grid = legend_placement.map(|placement| {
-        let mut entry_widths = Vec::with_capacity(entries.len());
-        legend_label_metrics.reserve(entries.len());
-        let mut row_h = SWATCH_BOX_SIZE_PT.max(f64::from(legend_style.size.get()) * 1.2);
-        for entry in entries {
-            let measured = fonts.measure_text(&entry.label, legend_style);
-            legend_label_metrics.push(TextBoxMetrics::from_measured(&measured));
-            let w =
-                swatch_width(entry.swatch) + SWATCH_LABEL_GAP_PT + f64::from(measured.width.get());
-            let h = measured_line_height(&measured, legend_style.size);
-            entry_widths.push(w);
-            row_h = row_h.max(h);
-            missing_glyphs.extend(measured.missing_glyphs);
-        }
-
-        let avail_external_w = (vw - 2.0 * spacing.pad_outer).max(0.0);
-        match placement {
-            LegendPlacement::External => layout_external_legend_grid(
-                &entry_widths,
-                legend_ncol,
-                avail_external_w,
-                row_h,
-                spacing,
-            ),
-            LegendPlacement::Corner => {
-                let cols = legend_ncol.map_or(1, |n| n.get().min(entry_widths.len()));
-                build_legend_grid(&entry_widths, cols, row_h, spacing)
-            }
-        }
-    });
-    (legend_grid, legend_label_metrics)
-}
-
-pub(super) fn clamp_plot_box(
-    vw: f64,
-    vh: f64,
-    margins: FrameMargins,
-    theme: &ChartTheme,
-) -> Result<(Rect, f64, f64, bool), ChartError> {
-    let raw_plot_width = normalize_f64_zero(vw - margins.left - margins.right);
-    let raw_plot_height = normalize_f64_zero(vh - margins.top - margins.bottom);
-    let min_w = f64::from(theme.min_plot_size.width.get());
-    let min_h = f64::from(theme.min_plot_size.height.get());
-    let too_small = raw_plot_width < min_w || raw_plot_height < min_h;
-
-    let clamped_w = raw_plot_width.clamp(0.0, vw);
-    let clamped_h = raw_plot_height.clamp(0.0, vh);
-    let clamped_x = margins.left.clamp(0.0, (vw - clamped_w).max(0.0));
-    let clamped_y = margins.top.clamp(0.0, (vh - clamped_h).max(0.0));
-    let plot_box = Rect::new(
-        pt_non_neg_from_f64("plot_box.x", clamped_x)?,
-        pt_non_neg_from_f64("plot_box.y", clamped_y)?,
-        pt_non_neg_from_f64("plot_box.width", clamped_w)?,
-        pt_non_neg_from_f64("plot_box.height", clamped_h)?,
-    )?;
-    Ok((plot_box, raw_plot_width, raw_plot_height, too_small))
-}
-
-pub(super) fn measured_line_height(measured: &MeasuredText, font_size: Pt) -> f64 {
-    let ascent_descent = f64::from(measured.ascent.get()) + f64::from(measured.descent.get());
-    let cap = f64::from(measured.cap_height.get());
-    ascent_descent.max(cap).max(f64::from(font_size.get()))
+    let (grid, metrics) = measure_legend_grid_with_mode(
+        entries,
+        mode,
+        legend_ncol,
+        spacing,
+        legend_style,
+        fonts,
+        missing_glyphs,
+    );
+    (Some(grid), metrics)
 }

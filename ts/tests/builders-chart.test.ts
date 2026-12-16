@@ -9,7 +9,9 @@ import {
   bubbleSeries,
   callout,
   categoryBand,
+  categoryLine,
   chart,
+  donut,
   exhibit,
   footballField,
   footballFieldRange,
@@ -20,6 +22,8 @@ import {
   lineOverlay,
   lineSeries,
   multiScenarioLines,
+  pie,
+  pieSlice,
   pointMarker,
   referenceLine,
   scatter,
@@ -54,12 +58,17 @@ import type {
   BubbleSizeLegendLoc,
   BubbleSpec,
   CategoryBandSpanSpec,
+  CategoryLineMarkSpec,
+  CategoryLineOptions,
+  CategoryLinePosition,
   ChartBoxOptions,
   ChartLeafOptions,
   ChartMarkSpec,
   ChartNodeSpec,
   ChartOptions,
   ChartSpec,
+  DonutOptions,
+  DonutSpec,
   ExhibitBoxOptions,
   ExhibitOptions,
   ExhibitStackOptions,
@@ -81,6 +90,11 @@ import type {
   LineOverlayMarkSpec,
   LineOverlayOptions,
   MarkLabelPlacement,
+  PieLegendLoc,
+  PieOptions,
+  PieSliceOptions,
+  PieSliceSpec,
+  PieSpec,
   PointMarkerMarkSpec,
   PointMarkerOptions,
   PrimaryLineOverlayAxisSpec,
@@ -94,6 +108,8 @@ import type {
   SecondaryLineOverlayAxisInput,
   SecondaryLineOverlayAxisSpec,
   SegmentLabelMode,
+  SliceLabelMode,
+  SliceLabelPlacement,
   StackedHorizontalBarsOptions,
   StackedHorizontalBarsSpec,
   StackedTimelineBarsOptions,
@@ -368,8 +384,10 @@ describe("S22 Scenario 1: Canonical chart preset, mark, and chart() builders", (
       ).astPath,
     ).toBe("series[0].values[0]");
     expect(
-      expectF10Error(() => Reflect.apply(chart, undefined, [{ type: "pie" }]), "INVALID_VALUE")
-        .astPath,
+      expectF10Error(
+        () => Reflect.apply(chart, undefined, [{ type: "unknownChart" }]),
+        "INVALID_VALUE",
+      ).astPath,
     ).toBe("spec.type");
     expect(
       expectF10Error(
@@ -2239,5 +2257,223 @@ describe("C08 Scenario 12 (builders): scatter, bubble, series & XY overlay mark 
     expectTypeOf(bubbleSeries).parameter(2).toEqualTypeOf<BubbleSeriesOptions | undefined>();
     expectTypeOf(xyPointMarker).parameter(0).toEqualTypeOf<XyPointMarkerOptions>();
     expectTypeOf(xyCallout).parameter(0).toEqualTypeOf<XyCalloutOptions>();
+  });
+});
+
+describe("C10 Scenario 10: pieSlice, pie, and donut canonical builders", () => {
+  it("constructs canonical pieSlice, pie, and donut specs in Rust DTO key order with Maybe compaction and f64/f32 checks", () => {
+    const s0 = pieSlice("Equities", 1e100, { color: "accent" });
+    const s1 = pieSlice("Bonds", -0);
+    const s2 = pieSlice("Cash", 25, { color: "#0f766e" });
+
+    assertNoUndefinedOwnProperties(s0);
+    assertNoUndefinedOwnProperties(s1);
+    assertNoUndefinedOwnProperties(s2);
+    expect(Object.keys(s0)).toEqual(["label", "value", "color"]);
+    expect(Object.keys(s1)).toEqual(["label", "value"]);
+    expect(s0).toEqual({ label: "Equities", value: 1e100, color: "accent" });
+    expect(s1).toEqual({ label: "Bonds", value: 0 });
+    expect(Object.is(s1.value, 0)).toBe(true);
+    expect(Object.hasOwn(s1, "color")).toBe(false);
+
+    // Out-of-order pie options yield exact Rust PieSpec field order + Maybe compaction.
+    const rawPieSlices = [false, s0, null, undefined, s2] as const;
+    const pieSpec = pie({
+      legendNcol: 2,
+      legendLoc: "bottom",
+      labelPlacement: "outside",
+      sliceLabels: "nameAndPercent",
+      percentFmt: "{:.1%}",
+      valueFmt: "${:,.0f}M",
+      slices: rawPieSlices,
+    });
+    assertNoUndefinedOwnProperties(pieSpec);
+    expect(Object.keys(pieSpec)).toEqual([
+      "type",
+      "slices",
+      "valueFmt",
+      "percentFmt",
+      "sliceLabels",
+      "labelPlacement",
+      "legendLoc",
+      "legendNcol",
+    ]);
+    expect(pieSpec).toEqual({
+      type: "pie",
+      slices: [s0, s2],
+      valueFmt: "${:,.0f}M",
+      percentFmt: "{:.1%}",
+      sliceLabels: "nameAndPercent",
+      labelPlacement: "outside",
+      legendLoc: "bottom",
+      legendNcol: 2,
+    });
+
+    // Out-of-order donut options yield exact Rust DonutSpec field order + -0 normalization.
+    const donutSpec = donut({
+      legendNcol: 1,
+      legendLoc: "right",
+      labelPlacement: "auto",
+      sliceLabels: "percent",
+      percentFmt: "{:.0%}",
+      valueFmt: "${:,.0f}B",
+      centerLabel: "Total AUM",
+      centerValue: "$4.2B",
+      innerRadiusRatio: -0,
+      slices: [s0, false, null, s1, undefined],
+    });
+    assertNoUndefinedOwnProperties(donutSpec);
+    expect(Object.keys(donutSpec)).toEqual([
+      "type",
+      "slices",
+      "innerRadiusRatio",
+      "centerValue",
+      "centerLabel",
+      "valueFmt",
+      "percentFmt",
+      "sliceLabels",
+      "labelPlacement",
+      "legendLoc",
+      "legendNcol",
+    ]);
+    expect(Object.is(donutSpec.innerRadiusRatio, 0)).toBe(true);
+    expect(donutSpec.slices).toEqual([s0, s1]);
+
+    // Minimal pie & donut omit optional properties cleanly.
+    const minimalPie = pie({ slices: [s2] });
+    expect(Object.keys(minimalPie)).toEqual(["type", "slices"]);
+    const minimalDonut = donut({ slices: [s2] });
+    expect(Object.keys(minimalDonut)).toEqual(["type", "slices"]);
+
+    // Eager F10Error("INVALID_VALUE") checks with exact relative astPaths.
+    expect(expectF10Error(() => pieSlice("A", Number.NaN), "INVALID_VALUE").astPath).toBe("value");
+    expect(
+      expectF10Error(() => pieSlice("A", Number.POSITIVE_INFINITY), "INVALID_VALUE").astPath,
+    ).toBe("value");
+    expect(
+      expectF10Error(
+        () => pie({ slices: [{ label: "A", value: Number.NEGATIVE_INFINITY }] }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("slices[0].value");
+    expect(
+      expectF10Error(() => pie({ slices: [s2], legendNcol: 1e39 }), "INVALID_VALUE").astPath,
+    ).toBe("legendNcol");
+    expect(
+      expectF10Error(() => donut({ slices: [s2], innerRadiusRatio: Number.NaN }), "INVALID_VALUE")
+        .astPath,
+    ).toBe("innerRadiusRatio");
+    expect(
+      expectF10Error(() => donut({ slices: [s2], innerRadiusRatio: 1e39 }), "INVALID_VALUE")
+        .astPath,
+    ).toBe("innerRadiusRatio");
+    expect(
+      expectF10Error(
+        () => Reflect.apply(pie, undefined, [{ slices: "not-an-array" }]),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("slices");
+    expect(
+      expectF10Error(() => Reflect.apply(donut, undefined, [{ slices: null }]), "INVALID_VALUE")
+        .astPath,
+    ).toBe("slices");
+
+    const cyclicPie: { slices: unknown[] } = { slices: [] };
+    cyclicPie.slices.push(cyclicPie);
+    const pieCycleErr = expectF10Error(
+      () => Reflect.apply(pie, undefined, [cyclicPie]),
+      "INVALID_VALUE",
+    );
+    expect(pieCycleErr.astPath).toBe("slices[0]");
+    expect(pieCycleErr.message).toMatch(/cyclic reference/);
+
+    const sparseSlices: PieSliceSpec[] = [];
+    sparseSlices[0] = s2;
+    sparseSlices[2] = s0;
+    expect(
+      expectF10Error(() => chart({ type: "pie", slices: sparseSlices }), "INVALID_VALUE").astPath,
+    ).toBe("spec.slices[1]");
+
+    expect(chart(pieSpec, { label: "alloc-pie" })).toEqual({
+      type: "chart",
+      spec: pieSpec,
+      label: "alloc-pie",
+    });
+    expect(chart(donutSpec, { label: "aum-donut" })).toEqual({
+      type: "chart",
+      spec: donutSpec,
+      label: "aum-donut",
+    });
+
+    // Type-level parity checks.
+    expectTypeOf(s0).toEqualTypeOf<PieSliceSpec>();
+    expectTypeOf(pieSpec).toEqualTypeOf<PieSpec>();
+    expectTypeOf(donutSpec).toEqualTypeOf<DonutSpec>();
+    expectTypeOf<PieSpec>().toMatchTypeOf<ChartSpec>();
+    expectTypeOf<DonutSpec>().toMatchTypeOf<ChartSpec>();
+    expectTypeOf<PieLegendLoc>().toEqualTypeOf<"right" | "bottom" | "top" | "none">();
+    expectTypeOf<SliceLabelMode>().toEqualTypeOf<
+      "percent" | "value" | "nameAndPercent" | "nameAndValue" | "none"
+    >();
+    expectTypeOf<SliceLabelPlacement>().toEqualTypeOf<"auto" | "inside" | "outside">();
+    expectTypeOf(pieSlice).parameter(2).toEqualTypeOf<PieSliceOptions | undefined>();
+    expectTypeOf(pie).parameter(0).toEqualTypeOf<PieOptions>();
+    expectTypeOf(donut).parameter(0).toEqualTypeOf<DonutOptions>();
+  });
+
+  it("constructs canonical categoryLine marks matching Rust DTO key order, normalizes -0, and rejects invalid indices eagerly", async () => {
+    const nodeRoot = await import("../src/node/root.js");
+    expect(nodeRoot.categoryLine).toBe(categoryLine);
+
+    const cl = categoryLine(-0, {
+      position: "start",
+      label: "Launch",
+      labelPlacement: "legend",
+      color: "accent",
+      lineStyle: "dotted",
+    });
+    assertNoUndefinedOwnProperties(cl);
+    expect(Object.keys(cl)).toEqual([
+      "type",
+      "categoryIndex",
+      "position",
+      "label",
+      "labelPlacement",
+      "color",
+      "lineStyle",
+    ]);
+    expect(Object.is(cl.categoryIndex, 0)).toBe(true);
+    expect(cl).toEqual({
+      type: "categoryLine",
+      categoryIndex: 0,
+      position: "start",
+      label: "Launch",
+      labelPlacement: "legend",
+      color: "accent",
+      lineStyle: "dotted",
+    });
+
+    const minCl = categoryLine(2);
+    assertNoUndefinedOwnProperties(minCl);
+    expect(Object.keys(minCl)).toEqual(["type", "categoryIndex"]);
+    expect(minCl).toEqual({ type: "categoryLine", categoryIndex: 2 });
+
+    const tb = timelineBars({
+      categories: ["Q1", "Q2", "Q3"],
+      values: [10, 20, 30],
+      marks: [false, cl, null, minCl, undefined],
+    });
+    expect(tb.marks).toEqual([cl, minCl]);
+
+    for (const badIndex of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 1e39]) {
+      expect(expectF10Error(() => categoryLine(badIndex), "INVALID_VALUE").astPath).toBe(
+        "categoryIndex",
+      );
+    }
+
+    expectTypeOf(cl).toEqualTypeOf<CategoryLineMarkSpec>();
+    expectTypeOf<CategoryLineMarkSpec>().toMatchTypeOf<ChartMarkSpec>();
+    expectTypeOf<CategoryLinePosition>().toEqualTypeOf<"start" | "center" | "end">();
+    expectTypeOf(categoryLine).parameter(1).toEqualTypeOf<CategoryLineOptions | undefined>();
   });
 });

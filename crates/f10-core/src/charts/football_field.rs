@@ -740,7 +740,8 @@ fn emit_endpoint_labels(
                     in_range_ref_xs.push(f64::from(ctx.value_scale.map(val)?.get()));
                 }
             }
-            ChartMark::Band(_)
+            ChartMark::CategoryLine(_)
+            | ChartMark::Band(_)
             | ChartMark::PointMarker(_)
             | ChartMark::Callout(_)
             | ChartMark::GrowthArrow(_)

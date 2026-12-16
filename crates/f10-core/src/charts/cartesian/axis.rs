@@ -1,5 +1,6 @@
 //! Cartesian forecast-zone shading, gridlines, axis spines, ticks, and axis labels.
 
+use crate::charts::legend::FrameSpacing;
 use crate::charts::scales::{BandScale, LinearScale, NiceLinearDomain};
 use crate::charts::scene::{
     ChartError, ChartPrimitive, ChartStroke, ChartText, ChartTextAnchor, ChartTextBaseline,
@@ -12,7 +13,7 @@ use crate::spec::StrokeStyle;
 use super::layout::MeasuredFrameMetrics;
 use super::{
     AXIS_LABEL_WEIGHT, AXIS_LINE_WIDTH_PT, CartesianFrameSpec, ChartOrientation,
-    FORECAST_TICK_WEIGHT, FrameSpacing, SolvedPlotBox, TICK_WEIGHT,
+    FORECAST_TICK_WEIGHT, SolvedPlotBox, TICK_WEIGHT,
 };
 
 pub(super) const GRIDLINE_WIDTH_PT: f64 = 0.5;

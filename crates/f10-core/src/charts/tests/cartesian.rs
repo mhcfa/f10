@@ -1956,6 +1956,7 @@ fn cartesian_frame_populates_resolved_domains_across_orientations_secondary_and_
         })
     );
     assert_eq!(vert_out.scene.segment_labels, None);
+    assert_eq!(vert_out.scene.polar, None);
 
     // Vertical with secondary axis (readable and CHART_TOO_SMALL).
     let mut sec_spec = vert_spec.clone();
@@ -1977,6 +1978,7 @@ fn cartesian_frame_populates_resolved_domains_across_orientations_secondary_and_
         })
     );
     assert_eq!(sec_out.scene.segment_labels, None);
+    assert_eq!(sec_out.scene.polar, None);
 
     let sec_small_solved = solve_plot_box(&sec_spec, tiny_vp, &theme, &shaper).unwrap();
     let sec_small_out = render_cartesian_frame(&sec_spec, tiny_vp, &theme, &shaper).unwrap();
@@ -1995,6 +1997,7 @@ fn cartesian_frame_populates_resolved_domains_across_orientations_secondary_and_
         })
     );
     assert_eq!(sec_small_out.scene.segment_labels, None);
+    assert_eq!(sec_small_out.scene.polar, None);
 
     // Horizontal (readable and CHART_TOO_SMALL).
     let mut horiz_spec = vert_spec;
@@ -2008,6 +2011,7 @@ fn cartesian_frame_populates_resolved_domains_across_orientations_secondary_and_
         })
     );
     assert_eq!(horiz_out.scene.segment_labels, None);
+    assert_eq!(horiz_out.scene.polar, None);
 
     let horiz_small = render_cartesian_frame(&horiz_spec, tiny_vp, &theme, &shaper).unwrap();
     assert!(
@@ -2023,4 +2027,5 @@ fn cartesian_frame_populates_resolved_domains_across_orientations_secondary_and_
         })
     );
     assert_eq!(horiz_small.scene.segment_labels, None);
+    assert_eq!(horiz_small.scene.polar, None);
 }

@@ -11,7 +11,7 @@ I built `f10` to make code the single source of truth for presentations, briefs,
 - **Simple, predictable building blocks:** `f10` is designed from scratch for fixed pages using just 5 layout containers and 6 content blocks (text, lists, tables, images, charts, and dividers), making it small and strict enough for humans and AI agents to master reliably.
 - **Instant layout feedback without screenshots:** `f10` measures real fonts, tables, and charts in memory and returns an exact layout report showing what fits, how much room is left, and precisely what overflowed, so an AI agent can self-correct in milliseconds.
 - **Built-in quality gate and X-ray debug mode:** Clipped text, overlapping grids, missing characters, and cramped charts never slip into a finished document. When something breaks, `--debug` generates an X-ray PDF highlighting boundaries, spare space, overflows, and collisions so you or your AI agent can fix everything in one pass.
-- **Native, print-sharp charts that fit the page:** `f10` draws crisp vector charts directly into the exact space available on the page using your document's fonts and theme. It includes 11 built-in chart types (bars, waterfalls, trend lines, valuation ranges, scatter/bubble plots, and more) with annotations like callouts, reference lines, shaded bands, and growth arrows. If chart labels ever collide or run out of room, `f10` flags it automatically.
+- **Native, print-sharp charts that fit the page:** `f10` draws crisp vector charts directly into the exact space available on the page using your document's fonts and theme. It includes 13 built-in chart types (bars, waterfalls, trend lines, valuation ranges, scatter/bubble plots, pie/donut charts, and more) with annotations like callouts, reference lines, shaded bands, and growth arrows. If chart labels ever collide or run out of room, `f10` flags it automatically.
 - **Zero external tools, identical results everywhere:** No headless browser, LaTeX, or LibreOffice to install, and no surprises from missing system fonts. Powered by a self-contained Rust/WebAssembly engine, `f10` runs in Node.js or directly in the browser, ships with built-in fonts, supports custom fonts (including Chinese, Japanese, Korean, and Arabic) plus images and SVGs, and produces the exact same PDF or editable PPTX on every machine.
 
 ## Getting started
@@ -35,16 +35,16 @@ f10 render report.ts -o out.pptx   # emits an editable PPTX deck (add --font-map
 **PPTX fonts:** `f10` bundles three SIL OFL Latin fonts (`Instrument Sans`, `Newsreader`, `JetBrains Mono` in `crates/f10-fonts/fonts/`) and does not embed fonts inside `.pptx` files:
 
 - **Exact PDF match:** Install those three fonts on Windows or macOS and emit PPTX without `--font-map`.
-- **Without installing fonts (Microsoft 365 / Windows):** Map to built-in Office/Windows typefaces with `--font-map`:
+- **Without installing fonts (Windows / macOS Office):** Map to built-in Office/system typefaces with `--font-map`:
 
 ```bash
 f10 render report.ts -o out.pptx \
-  --font-map "Instrument Sans=Aptos" \
-  --font-map "Newsreader=Aptos Serif" \
+  --font-map "Instrument Sans=Calibri" \
+  --font-map "Newsreader=Times New Roman" \
   --font-map "JetBrains Mono=Cascadia Mono"
 ```
 
-`Aptos` is narrower than `Instrument Sans` and avoids overflow; `Aptos Serif` is the closest overall serif fit (tight `Newsreader` headlines may still overflow slightly); `Cascadia Mono` is the closest Windows monospace fit (use `Consolas` on older Windows/macOS).
+`Calibri` and `Times New Roman` are widely preinstalled and run tighter than `Instrument Sans` and `Newsreader`, making them the safest defaults against text overflow (`Aptos` / `Aptos Serif` are modern Microsoft 365 alternatives, though tight `Newsreader` headlines may overflow slightly in `Aptos Serif`); `Cascadia Mono` is the closest Windows 11 monospace fit (use `Consolas` on older Windows/macOS).
 
 ## Examples
 

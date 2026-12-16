@@ -8,10 +8,12 @@ import type {
   BubbleSeriesSpec,
   BubbleSizeLegendLoc,
   BubbleSpec,
+  CategoryLinePosition,
   ChartLegendLoc,
   ChartMarkSpec,
   ChartMarkerShape,
   ChartSpec,
+  DonutSpec,
   EndLabelMode,
   FootballFieldRangeSpec,
   FootballFieldSpec,
@@ -23,6 +25,9 @@ import type {
   LineSeriesSpec,
   MarkLabelPlacement,
   MultiScenarioLinesSpec,
+  PieLegendLoc,
+  PieSliceSpec,
+  PieSpec,
   PrimaryLineOverlayAxisSpec,
   ScatterPointSpec,
   ScatterSeriesSpec,
@@ -30,6 +35,8 @@ import type {
   SecondaryLineOverlayAxisSpec,
   SegmentLabelMode,
   SeriesMarker,
+  SliceLabelMode,
+  SliceLabelPlacement,
   StackedHorizontalBarsSpec,
   StackedTimelineBarsSpec,
   StrokeStyle,
@@ -330,6 +337,30 @@ export function normalizeChartMark(
           type: "referenceLine",
           value: normalizeFiniteF64(mark.value, joinAstPath(astPath, "value")),
         };
+        if (mark.label !== undefined) out.label = mark.label;
+        if (mark.labelPlacement !== undefined) out.labelPlacement = mark.labelPlacement;
+        if (mark.color !== undefined) out.color = mark.color;
+        if (mark.lineStyle !== undefined) out.lineStyle = mark.lineStyle;
+        return out;
+      });
+    case "categoryLine":
+      return withObjectCycleGuard(mark, astPath, seen, () => {
+        const out: {
+          type: "categoryLine";
+          categoryIndex: number;
+          position?: CategoryLinePosition;
+          label?: string;
+          labelPlacement?: MarkLabelPlacement;
+          color?: string;
+          lineStyle?: StrokeStyle;
+        } = {
+          type: "categoryLine",
+          categoryIndex: normalizeFiniteNumber(
+            mark.categoryIndex,
+            joinAstPath(astPath, "categoryIndex"),
+          ),
+        };
+        if (mark.position !== undefined) out.position = mark.position;
         if (mark.label !== undefined) out.label = mark.label;
         if (mark.labelPlacement !== undefined) out.labelPlacement = mark.labelPlacement;
         if (mark.color !== undefined) out.color = mark.color;
@@ -1388,6 +1419,125 @@ export function normalizeBubbleSpec(
   return normalizeBubbleFields(spec, astPath, seen, normalizeAxisLimitsSpec);
 }
 
+export function normalizePieSlice(
+  slice: PieSliceSpec,
+  astPath: string,
+  seen: Set<object> = new Set(),
+): PieSliceSpec {
+  return withObjectCycleGuard(slice, astPath, seen, () => {
+    const out: {
+      label: string;
+      value: number;
+      color?: string;
+    } = {
+      label: slice.label,
+      value: normalizeDenseF64(slice.value, joinAstPath(astPath, "value")),
+    };
+    if (slice.color !== undefined) out.color = slice.color;
+    return out;
+  });
+}
+
+function assignPolarCommonFields(
+  out: {
+    valueFmt?: string;
+    percentFmt?: string;
+    sliceLabels?: SliceLabelMode;
+    labelPlacement?: SliceLabelPlacement;
+    legendLoc?: PieLegendLoc;
+    legendNcol?: number;
+  },
+  spec: {
+    readonly valueFmt?: string;
+    readonly percentFmt?: string;
+    readonly sliceLabels?: SliceLabelMode;
+    readonly labelPlacement?: SliceLabelPlacement;
+    readonly legendLoc?: PieLegendLoc;
+    readonly legendNcol?: number;
+  },
+  astPath: string,
+): void {
+  if (spec.valueFmt !== undefined) out.valueFmt = spec.valueFmt;
+  if (spec.percentFmt !== undefined) out.percentFmt = spec.percentFmt;
+  if (spec.sliceLabels !== undefined) out.sliceLabels = spec.sliceLabels;
+  if (spec.labelPlacement !== undefined) out.labelPlacement = spec.labelPlacement;
+  if (spec.legendLoc !== undefined) out.legendLoc = spec.legendLoc;
+  if (spec.legendNcol !== undefined) {
+    out.legendNcol = normalizeFiniteNumber(spec.legendNcol, joinAstPath(astPath, "legendNcol"));
+  }
+}
+
+export function normalizePieSpec(
+  spec: Omit<PieSpec, "type">,
+  astPath: string,
+  seen: Set<object> = new Set(),
+): PieSpec {
+  return withObjectCycleGuard(spec, astPath, seen, () => {
+    const slices = normalizeDenseObjectArray(
+      spec.slices,
+      joinAstPath(astPath, "slices"),
+      seen,
+      normalizePieSlice,
+    );
+    const out: {
+      type: "pie";
+      slices: readonly PieSliceSpec[];
+      valueFmt?: string;
+      percentFmt?: string;
+      sliceLabels?: SliceLabelMode;
+      labelPlacement?: SliceLabelPlacement;
+      legendLoc?: PieLegendLoc;
+      legendNcol?: number;
+    } = {
+      type: "pie",
+      slices,
+    };
+    assignPolarCommonFields(out, spec, astPath);
+    return out;
+  });
+}
+
+export function normalizeDonutSpec(
+  spec: Omit<DonutSpec, "type">,
+  astPath: string,
+  seen: Set<object> = new Set(),
+): DonutSpec {
+  return withObjectCycleGuard(spec, astPath, seen, () => {
+    const slices = normalizeDenseObjectArray(
+      spec.slices,
+      joinAstPath(astPath, "slices"),
+      seen,
+      normalizePieSlice,
+    );
+    const out: {
+      type: "donut";
+      slices: readonly PieSliceSpec[];
+      innerRadiusRatio?: number;
+      centerValue?: string;
+      centerLabel?: string;
+      valueFmt?: string;
+      percentFmt?: string;
+      sliceLabels?: SliceLabelMode;
+      labelPlacement?: SliceLabelPlacement;
+      legendLoc?: PieLegendLoc;
+      legendNcol?: number;
+    } = {
+      type: "donut",
+      slices,
+    };
+    if (spec.innerRadiusRatio !== undefined) {
+      out.innerRadiusRatio = normalizeFiniteNumber(
+        spec.innerRadiusRatio,
+        joinAstPath(astPath, "innerRadiusRatio"),
+      );
+    }
+    if (spec.centerValue !== undefined) out.centerValue = spec.centerValue;
+    if (spec.centerLabel !== undefined) out.centerLabel = spec.centerLabel;
+    assignPolarCommonFields(out, spec, astPath);
+    return out;
+  });
+}
+
 export function normalizeChartSpec(
   spec: ChartSpec,
   astPath: string,
@@ -1417,6 +1567,10 @@ export function normalizeChartSpec(
       return normalizeScatterSpec(spec, astPath, seen);
     case "bubble":
       return normalizeBubbleSpec(spec, astPath, seen);
+    case "pie":
+      return normalizePieSpec(spec, astPath, seen);
+    case "donut":
+      return normalizeDonutSpec(spec, astPath, seen);
     default:
       return assertNeverTag(spec, astPath);
   }
