@@ -103,7 +103,7 @@ impl Pt {
     /// Clamps an `f64` coordinate into `[min, max]` and rounds to a finite `-0.0`-normalized `Pt`.
     pub(crate) fn clamp_f64(value: f64, min: Self, max: Self) -> Self {
         let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
-        if !value.is_finite() {
+        if value.is_nan() {
             return lo;
         }
         let clamped = value.clamp(f64::from(lo.0), f64::from(hi.0));
@@ -541,7 +541,10 @@ mod tests {
         assert_eq!(Pt::clamp_f64(-999.0, lo, hi), lo);
         assert_eq!(Pt::clamp_f64(999.0, lo, hi), hi);
         assert_eq!(Pt::clamp_f64(f64::NAN, lo, hi), lo);
-        assert_eq!(Pt::clamp_f64(f64::INFINITY, lo, hi), lo);
+        assert_eq!(Pt::clamp_f64(f64::INFINITY, lo, hi), hi);
+        assert_eq!(Pt::clamp_f64(f64::NEG_INFINITY, lo, hi), lo);
+        assert_eq!(Pt::clamp_f64(f64::INFINITY, hi, lo), hi);
+        assert_eq!(Pt::clamp_f64(f64::NEG_INFINITY, hi, lo), lo);
         assert_eq!(
             Pt::clamp_f64(-0.0, lo, hi).get().to_bits(),
             0.0_f32.to_bits()
