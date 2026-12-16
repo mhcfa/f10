@@ -48,17 +48,397 @@ import type {
   XyBandSpanSpec,
   XyChartMarkSpec,
 } from "./spec.js";
+import type { TaggedKeyPolicy } from "./validate.js";
 import {
+  assertAllowedKeys,
   assertArrayInput,
   assertNeverTag,
   assertObjectInput,
+  assertOwnTypeTag,
   joinAstPath,
+  keysOf,
   mapDense,
   normalizeFiniteF64,
   normalizeFiniteNumber,
   withCycleGuard,
   withObjectCycleGuard,
+  withTypeKey,
 } from "./validate.js";
+
+const AXIS_LIMITS_KEYS = keysOf<AxisLimitsSpec>({ min: true, max: true });
+const VALUE_BAND_SPAN_KEYS = keysOf<Extract<BandSpanSpec, { readonly type: "value" }>>({
+  type: true,
+  start: true,
+  end: true,
+});
+const CATEGORY_BAND_SPAN_KEYS = keysOf<Extract<BandSpanSpec, { readonly type: "category" }>>({
+  type: true,
+  startIndex: true,
+  endIndex: true,
+});
+const X_BAND_SPAN_KEYS = keysOf<Extract<XyBandSpanSpec, { readonly type: "x" }>>({
+  type: true,
+  start: true,
+  end: true,
+});
+const Y_BAND_SPAN_KEYS = keysOf<Extract<XyBandSpanSpec, { readonly type: "y" }>>({
+  type: true,
+  start: true,
+  end: true,
+});
+const XY_REFERENCE_LINE_MARK_KEYS = keysOf<
+  Extract<XyChartMarkSpec, { readonly type: "referenceLine" }>
+>({
+  type: true,
+  axis: true,
+  value: true,
+  label: true,
+  labelPlacement: true,
+  color: true,
+  lineStyle: true,
+});
+const XY_BAND_MARK_KEYS = keysOf<Extract<XyChartMarkSpec, { readonly type: "band" }>>({
+  type: true,
+  span: true,
+  label: true,
+  labelPlacement: true,
+  color: true,
+  opacity: true,
+  edgeStyle: true,
+});
+const XY_POINT_MARKER_MARK_KEYS = keysOf<
+  Extract<XyChartMarkSpec, { readonly type: "pointMarker" }>
+>({
+  type: true,
+  x: true,
+  y: true,
+  shape: true,
+  label: true,
+  labelPlacement: true,
+  color: true,
+});
+const XY_CALLOUT_MARK_KEYS = keysOf<Extract<XyChartMarkSpec, { readonly type: "callout" }>>({
+  type: true,
+  x: true,
+  y: true,
+  text: true,
+  color: true,
+});
+const PRIMARY_LINE_OVERLAY_AXIS_KEYS = keysOf<PrimaryLineOverlayAxisSpec>({ type: true });
+const SECONDARY_LINE_OVERLAY_AXIS_KEYS = keysOf<SecondaryLineOverlayAxisSpec>({
+  type: true,
+  axisLabel: true,
+  valueFmt: true,
+  yLim: true,
+  domainMode: true,
+});
+const LINE_OVERLAY_MARK_KEYS = keysOf<Omit<LineOverlayMarkSpec, "type">>({
+  values: true,
+  axis: true,
+  label: true,
+  color: true,
+  lineStyle: true,
+  marker: true,
+  showValues: true,
+});
+const LINE_OVERLAY_MARK_TAGGED_KEYS = withTypeKey(LINE_OVERLAY_MARK_KEYS);
+const REFERENCE_LINE_MARK_KEYS = keysOf<Extract<ChartMarkSpec, { readonly type: "referenceLine" }>>(
+  {
+    type: true,
+    value: true,
+    label: true,
+    labelPlacement: true,
+    color: true,
+    lineStyle: true,
+  },
+);
+const CATEGORY_LINE_MARK_KEYS = keysOf<Extract<ChartMarkSpec, { readonly type: "categoryLine" }>>({
+  type: true,
+  categoryIndex: true,
+  position: true,
+  label: true,
+  labelPlacement: true,
+  color: true,
+  lineStyle: true,
+});
+const BAND_MARK_KEYS = keysOf<Extract<ChartMarkSpec, { readonly type: "band" }>>({
+  type: true,
+  span: true,
+  label: true,
+  labelPlacement: true,
+  color: true,
+  opacity: true,
+  edgeStyle: true,
+});
+const POINT_MARKER_MARK_KEYS = keysOf<Extract<ChartMarkSpec, { readonly type: "pointMarker" }>>({
+  type: true,
+  categoryIndex: true,
+  value: true,
+  shape: true,
+  label: true,
+  labelPlacement: true,
+  color: true,
+});
+const CALLOUT_MARK_KEYS = keysOf<Extract<ChartMarkSpec, { readonly type: "callout" }>>({
+  type: true,
+  categoryIndex: true,
+  value: true,
+  text: true,
+  color: true,
+});
+const GROWTH_ARROW_MARK_KEYS = keysOf<Extract<ChartMarkSpec, { readonly type: "growthArrow" }>>({
+  type: true,
+  startIndex: true,
+  endIndex: true,
+  startSeriesIndex: true,
+  endSeriesIndex: true,
+  startValue: true,
+  endValue: true,
+  label: true,
+  color: true,
+});
+const BAR_SERIES_KEYS = keysOf<BarSeriesSpec>({ name: true, values: true, color: true });
+const LINE_SERIES_KEYS = keysOf<LineSeriesSpec>({
+  name: true,
+  values: true,
+  color: true,
+  lineStyle: true,
+  marker: true,
+});
+const VARIANCE_BRIDGE_STEP_KEYS = keysOf<VarianceBridgeStepSpec>({
+  label: true,
+  kind: true,
+  value: true,
+});
+const FOOTBALL_FIELD_RANGE_KEYS = keysOf<FootballFieldRangeSpec>({
+  label: true,
+  low: true,
+  high: true,
+  midpoint: true,
+  color: true,
+});
+const SCATTER_POINT_KEYS = keysOf<ScatterPointSpec>({ x: true, y: true, label: true });
+const SCATTER_SERIES_KEYS = keysOf<ScatterSeriesSpec>({
+  name: true,
+  points: true,
+  color: true,
+  shape: true,
+});
+const BUBBLE_POINT_KEYS = keysOf<BubblePointSpec>({ x: true, y: true, size: true, label: true });
+const BUBBLE_SERIES_KEYS = keysOf<BubbleSeriesSpec>({
+  name: true,
+  points: true,
+  color: true,
+});
+const PIE_SLICE_KEYS = keysOf<PieSliceSpec>({ label: true, value: true, color: true });
+
+const TIMELINE_BARS_KEYS = keysOf<Omit<TimelineBarsSpec, "type">>({
+  categories: true,
+  values: true,
+  forecastStart: true,
+  actualColor: true,
+  forecastColor: true,
+  actualLabel: true,
+  forecastLabel: true,
+  axisLabel: true,
+  valueFmt: true,
+  yLim: true,
+  showValues: true,
+  legendLoc: true,
+  legendNcol: true,
+  marks: true,
+});
+const TIMELINE_BARS_TAGGED_KEYS = withTypeKey(TIMELINE_BARS_KEYS);
+
+const STACKED_TIMELINE_BARS_KEYS = keysOf<Omit<StackedTimelineBarsSpec, "type">>({
+  categories: true,
+  series: true,
+  forecastStart: true,
+  axisLabel: true,
+  valueFmt: true,
+  yLim: true,
+  showTotals: true,
+  segmentLabels: true,
+  legendLoc: true,
+  legendNcol: true,
+  marks: true,
+});
+const STACKED_TIMELINE_BARS_TAGGED_KEYS = withTypeKey(STACKED_TIMELINE_BARS_KEYS);
+
+const GROUPED_BARS_KEYS = keysOf<Omit<GroupedBarsSpec, "type">>({
+  categories: true,
+  series: true,
+  axisLabel: true,
+  valueFmt: true,
+  yLim: true,
+  showValues: true,
+  legendLoc: true,
+  legendNcol: true,
+  marks: true,
+});
+const GROUPED_BARS_TAGGED_KEYS = withTypeKey(GROUPED_BARS_KEYS);
+
+const MULTI_SCENARIO_LINES_KEYS = keysOf<Omit<MultiScenarioLinesSpec, "type">>({
+  categories: true,
+  series: true,
+  forecastStart: true,
+  axisLabel: true,
+  valueFmt: true,
+  yLim: true,
+  domainMode: true,
+  endLabels: true,
+  legendLoc: true,
+  legendNcol: true,
+  marks: true,
+});
+const MULTI_SCENARIO_LINES_TAGGED_KEYS = withTypeKey(MULTI_SCENARIO_LINES_KEYS);
+
+const VARIANCE_BRIDGE_KEYS = keysOf<Omit<VarianceBridgeSpec, "type">>({
+  steps: true,
+  totalColor: true,
+  positiveColor: true,
+  negativeColor: true,
+  totalLabel: true,
+  positiveLabel: true,
+  negativeLabel: true,
+  axisLabel: true,
+  valueFmt: true,
+  yLim: true,
+  showValues: true,
+  legendLoc: true,
+  legendNcol: true,
+  marks: true,
+});
+const VARIANCE_BRIDGE_TAGGED_KEYS = withTypeKey(VARIANCE_BRIDGE_KEYS);
+
+const HORIZONTAL_BARS_KEYS = keysOf<Omit<HorizontalBarsSpec, "type">>({
+  categories: true,
+  values: true,
+  colorMode: true,
+  highlightIndex: true,
+  barColor: true,
+  positiveColor: true,
+  negativeColor: true,
+  highlightColor: true,
+  barLabel: true,
+  positiveLabel: true,
+  negativeLabel: true,
+  highlightLabel: true,
+  axisLabel: true,
+  valueFmt: true,
+  xLim: true,
+  showValues: true,
+  legendLoc: true,
+  legendNcol: true,
+  marks: true,
+});
+const HORIZONTAL_BARS_TAGGED_KEYS = withTypeKey(HORIZONTAL_BARS_KEYS);
+
+const GROUPED_HORIZONTAL_BARS_KEYS = keysOf<Omit<GroupedHorizontalBarsSpec, "type">>({
+  categories: true,
+  series: true,
+  axisLabel: true,
+  valueFmt: true,
+  xLim: true,
+  showValues: true,
+  legendLoc: true,
+  legendNcol: true,
+  marks: true,
+});
+const GROUPED_HORIZONTAL_BARS_TAGGED_KEYS = withTypeKey(GROUPED_HORIZONTAL_BARS_KEYS);
+
+const STACKED_HORIZONTAL_BARS_KEYS = keysOf<Omit<StackedHorizontalBarsSpec, "type">>({
+  categories: true,
+  series: true,
+  axisLabel: true,
+  valueFmt: true,
+  xLim: true,
+  showTotals: true,
+  segmentLabels: true,
+  legendLoc: true,
+  legendNcol: true,
+  marks: true,
+});
+const STACKED_HORIZONTAL_BARS_TAGGED_KEYS = withTypeKey(STACKED_HORIZONTAL_BARS_KEYS);
+
+const FOOTBALL_FIELD_KEYS = keysOf<Omit<FootballFieldSpec, "type">>({
+  ranges: true,
+  barColor: true,
+  midpointColor: true,
+  rangeLabel: true,
+  midpointLabel: true,
+  axisLabel: true,
+  valueFmt: true,
+  xLim: true,
+  domainMode: true,
+  showValues: true,
+  legendLoc: true,
+  legendNcol: true,
+  marks: true,
+});
+const FOOTBALL_FIELD_TAGGED_KEYS = withTypeKey(FOOTBALL_FIELD_KEYS);
+
+const SCATTER_KEYS = keysOf<Omit<ScatterSpec, "type">>({
+  series: true,
+  xAxisLabel: true,
+  yAxisLabel: true,
+  xValueFmt: true,
+  yValueFmt: true,
+  xLim: true,
+  yLim: true,
+  xDomainMode: true,
+  yDomainMode: true,
+  legendLoc: true,
+  legendNcol: true,
+  marks: true,
+});
+const SCATTER_TAGGED_KEYS = withTypeKey(SCATTER_KEYS);
+
+const BUBBLE_KEYS = keysOf<Omit<BubbleSpec, "type">>({
+  series: true,
+  xAxisLabel: true,
+  yAxisLabel: true,
+  xValueFmt: true,
+  yValueFmt: true,
+  xLim: true,
+  yLim: true,
+  xDomainMode: true,
+  yDomainMode: true,
+  sizeLabel: true,
+  sizeFmt: true,
+  sizeMax: true,
+  sizeLegendLoc: true,
+  fillOpacity: true,
+  legendLoc: true,
+  legendNcol: true,
+  marks: true,
+});
+const BUBBLE_TAGGED_KEYS = withTypeKey(BUBBLE_KEYS);
+
+const PIE_KEYS = keysOf<Omit<PieSpec, "type">>({
+  slices: true,
+  valueFmt: true,
+  percentFmt: true,
+  sliceLabels: true,
+  labelPlacement: true,
+  legendLoc: true,
+  legendNcol: true,
+});
+const PIE_TAGGED_KEYS = withTypeKey(PIE_KEYS);
+
+const DONUT_KEYS = keysOf<Omit<DonutSpec, "type">>({
+  slices: true,
+  innerRadiusRatio: true,
+  centerValue: true,
+  centerLabel: true,
+  valueFmt: true,
+  percentFmt: true,
+  sliceLabels: true,
+  labelPlacement: true,
+  legendLoc: true,
+  legendNcol: true,
+});
+const DONUT_TAGGED_KEYS = withTypeKey(DONUT_KEYS);
 
 type AxisLimitsNormalizer<TLimits> = (
   limits: TLimits,
@@ -82,10 +462,13 @@ export function normalizeAxisLimitsSpec(
   astPath: string,
   seen: Set<object> = new Set(),
 ): AxisLimitsSpec {
-  return withObjectCycleGuard(limits, astPath, seen, () => ({
-    min: normalizeFiniteF64(limits.min, joinAstPath(astPath, "min")),
-    max: normalizeFiniteF64(limits.max, joinAstPath(astPath, "max")),
-  }));
+  return withObjectCycleGuard(limits, astPath, seen, () => {
+    assertAllowedKeys(limits, AXIS_LIMITS_KEYS, "axis limits", astPath);
+    return {
+      min: normalizeFiniteF64(limits.min, joinAstPath(astPath, "min")),
+      max: normalizeFiniteF64(limits.max, joinAstPath(astPath, "max")),
+    };
+  });
 }
 
 export function normalizeBandSpan(
@@ -94,19 +477,26 @@ export function normalizeBandSpan(
   seen: Set<object> = new Set(),
 ): BandSpanSpec {
   assertObjectInput(span, astPath);
+  assertOwnTypeTag(span, astPath);
   switch (span.type) {
     case "value":
-      return withObjectCycleGuard(span, astPath, seen, () => ({
-        type: "value",
-        start: normalizeFiniteF64(span.start, joinAstPath(astPath, "start")),
-        end: normalizeFiniteF64(span.end, joinAstPath(astPath, "end")),
-      }));
+      return withObjectCycleGuard(span, astPath, seen, () => {
+        assertAllowedKeys(span, VALUE_BAND_SPAN_KEYS, "value band span", astPath);
+        return {
+          type: "value",
+          start: normalizeFiniteF64(span.start, joinAstPath(astPath, "start")),
+          end: normalizeFiniteF64(span.end, joinAstPath(astPath, "end")),
+        };
+      });
     case "category":
-      return withObjectCycleGuard(span, astPath, seen, () => ({
-        type: "category",
-        startIndex: normalizeFiniteNumber(span.startIndex, joinAstPath(astPath, "startIndex")),
-        endIndex: normalizeFiniteNumber(span.endIndex, joinAstPath(astPath, "endIndex")),
-      }));
+      return withObjectCycleGuard(span, astPath, seen, () => {
+        assertAllowedKeys(span, CATEGORY_BAND_SPAN_KEYS, "category band span", astPath);
+        return {
+          type: "category",
+          startIndex: normalizeFiniteNumber(span.startIndex, joinAstPath(astPath, "startIndex")),
+          endIndex: normalizeFiniteNumber(span.endIndex, joinAstPath(astPath, "endIndex")),
+        };
+      });
     default:
       return assertNeverTag(span, astPath);
   }
@@ -118,19 +508,26 @@ export function normalizeXyBandSpan(
   seen: Set<object> = new Set(),
 ): XyBandSpanSpec {
   assertObjectInput(span, astPath);
+  assertOwnTypeTag(span, astPath);
   switch (span.type) {
     case "x":
-      return withObjectCycleGuard(span, astPath, seen, () => ({
-        type: "x",
-        start: normalizeFiniteF64(span.start, joinAstPath(astPath, "start")),
-        end: normalizeFiniteF64(span.end, joinAstPath(astPath, "end")),
-      }));
+      return withObjectCycleGuard(span, astPath, seen, () => {
+        assertAllowedKeys(span, X_BAND_SPAN_KEYS, "x band span", astPath);
+        return {
+          type: "x",
+          start: normalizeFiniteF64(span.start, joinAstPath(astPath, "start")),
+          end: normalizeFiniteF64(span.end, joinAstPath(astPath, "end")),
+        };
+      });
     case "y":
-      return withObjectCycleGuard(span, astPath, seen, () => ({
-        type: "y",
-        start: normalizeFiniteF64(span.start, joinAstPath(astPath, "start")),
-        end: normalizeFiniteF64(span.end, joinAstPath(astPath, "end")),
-      }));
+      return withObjectCycleGuard(span, astPath, seen, () => {
+        assertAllowedKeys(span, Y_BAND_SPAN_KEYS, "y band span", astPath);
+        return {
+          type: "y",
+          start: normalizeFiniteF64(span.start, joinAstPath(astPath, "start")),
+          end: normalizeFiniteF64(span.end, joinAstPath(astPath, "end")),
+        };
+      });
     default:
       return assertNeverTag(span, astPath);
   }
@@ -142,9 +539,11 @@ export function normalizeXyChartMark(
   seen: Set<object> = new Set(),
 ): XyChartMarkSpec {
   assertObjectInput(mark, astPath);
+  assertOwnTypeTag(mark, astPath);
   switch (mark.type) {
     case "referenceLine":
       return withObjectCycleGuard(mark, astPath, seen, () => {
+        assertAllowedKeys(mark, XY_REFERENCE_LINE_MARK_KEYS, "XY referenceLine mark", astPath);
         const out: {
           type: "referenceLine";
           axis: XyAxis;
@@ -166,6 +565,7 @@ export function normalizeXyChartMark(
       });
     case "band":
       return withObjectCycleGuard(mark, astPath, seen, () => {
+        assertAllowedKeys(mark, XY_BAND_MARK_KEYS, "XY band mark", astPath);
         const out: {
           type: "band";
           span: XyBandSpanSpec;
@@ -189,6 +589,7 @@ export function normalizeXyChartMark(
       });
     case "pointMarker":
       return withObjectCycleGuard(mark, astPath, seen, () => {
+        assertAllowedKeys(mark, XY_POINT_MARKER_MARK_KEYS, "XY pointMarker mark", astPath);
         const out: {
           type: "pointMarker";
           x: number;
@@ -210,6 +611,7 @@ export function normalizeXyChartMark(
       });
     case "callout":
       return withObjectCycleGuard(mark, astPath, seen, () => {
+        assertAllowedKeys(mark, XY_CALLOUT_MARK_KEYS, "XY callout mark", astPath);
         const out: {
           type: "callout";
           x: number;
@@ -253,10 +655,23 @@ export function normalizeLineOverlayAxis<TLimits>(
   normalizeYLim: AxisLimitsNormalizer<TLimits>,
 ): LineOverlayAxisSpec {
   return withObjectCycleGuard(axis, astPath, seen, () => {
+    assertOwnTypeTag(axis, astPath);
     switch (axis.type) {
       case "primary":
+        assertAllowedKeys(
+          axis,
+          PRIMARY_LINE_OVERLAY_AXIS_KEYS,
+          "primary lineOverlay axis",
+          astPath,
+        );
         return { type: "primary" };
       case "secondary": {
+        assertAllowedKeys(
+          axis,
+          SECONDARY_LINE_OVERLAY_AXIS_KEYS,
+          "secondary lineOverlay axis",
+          astPath,
+        );
         const out: {
           type: "secondary";
           axisLabel?: string;
@@ -285,8 +700,15 @@ export function normalizeLineOverlayFields<TLimits>(
   astPath: string,
   seen: Set<object>,
   normalizeYLim: AxisLimitsNormalizer<TLimits>,
+  tagPolicy: TaggedKeyPolicy = "untagged",
 ): LineOverlayMarkSpec {
   return withObjectCycleGuard(mark, astPath, seen, () => {
+    assertAllowedKeys(
+      mark,
+      tagPolicy === "tagged" ? LINE_OVERLAY_MARK_TAGGED_KEYS : LINE_OVERLAY_MARK_KEYS,
+      "lineOverlay mark",
+      astPath,
+    );
     const values = normalizeSparseValuesArray(mark.values, astPath, seen);
     const axis = normalizeLineOverlayAxis(
       mark.axis,
@@ -323,9 +745,11 @@ export function normalizeChartMark(
   seen: Set<object> = new Set(),
 ): ChartMarkSpec {
   assertObjectInput(mark, astPath);
+  assertOwnTypeTag(mark, astPath);
   switch (mark.type) {
     case "referenceLine":
       return withObjectCycleGuard(mark, astPath, seen, () => {
+        assertAllowedKeys(mark, REFERENCE_LINE_MARK_KEYS, "referenceLine mark", astPath);
         const out: {
           type: "referenceLine";
           value: number;
@@ -345,6 +769,7 @@ export function normalizeChartMark(
       });
     case "categoryLine":
       return withObjectCycleGuard(mark, astPath, seen, () => {
+        assertAllowedKeys(mark, CATEGORY_LINE_MARK_KEYS, "categoryLine mark", astPath);
         const out: {
           type: "categoryLine";
           categoryIndex: number;
@@ -369,6 +794,7 @@ export function normalizeChartMark(
       });
     case "band":
       return withObjectCycleGuard(mark, astPath, seen, () => {
+        assertAllowedKeys(mark, BAND_MARK_KEYS, "band mark", astPath);
         const out: {
           type: "band";
           span: BandSpanSpec;
@@ -392,6 +818,7 @@ export function normalizeChartMark(
       });
     case "pointMarker":
       return withObjectCycleGuard(mark, astPath, seen, () => {
+        assertAllowedKeys(mark, POINT_MARKER_MARK_KEYS, "pointMarker mark", astPath);
         const out: {
           type: "pointMarker";
           categoryIndex: number;
@@ -416,6 +843,7 @@ export function normalizeChartMark(
       });
     case "callout":
       return withObjectCycleGuard(mark, astPath, seen, () => {
+        assertAllowedKeys(mark, CALLOUT_MARK_KEYS, "callout mark", astPath);
         const out: {
           type: "callout";
           categoryIndex: number;
@@ -436,6 +864,7 @@ export function normalizeChartMark(
       });
     case "growthArrow":
       return withObjectCycleGuard(mark, astPath, seen, () => {
+        assertAllowedKeys(mark, GROWTH_ARROW_MARK_KEYS, "growthArrow mark", astPath);
         const out: {
           type: "growthArrow";
           startIndex: number;
@@ -470,7 +899,7 @@ export function normalizeChartMark(
         return out;
       });
     case "lineOverlay":
-      return normalizeLineOverlayFields(mark, astPath, seen, normalizeAxisLimitsSpec);
+      return normalizeLineOverlayFields(mark, astPath, seen, normalizeAxisLimitsSpec, "tagged");
     default:
       return assertNeverTag(mark, astPath);
   }
@@ -494,6 +923,7 @@ export function normalizeBarSeries(
   seen: Set<object> = new Set(),
 ): BarSeriesSpec {
   return withObjectCycleGuard(series, astPath, seen, () => {
+    assertAllowedKeys(series, BAR_SERIES_KEYS, "bar series", astPath);
     const values = normalizeDenseValuesArray(series.values, astPath, seen);
     const out: {
       name: string;
@@ -514,6 +944,7 @@ export function normalizeLineSeries(
   seen: Set<object> = new Set(),
 ): LineSeriesSpec {
   return withObjectCycleGuard(series, astPath, seen, () => {
+    assertAllowedKeys(series, LINE_SERIES_KEYS, "line series", astPath);
     const values = normalizeSparseValuesArray(series.values, astPath, seen);
     const out: {
       name: string;
@@ -691,8 +1122,15 @@ export function normalizeTimelineBarsFields<TLimits>(
   astPath: string,
   seen: Set<object>,
   normalizeYLim: AxisLimitsNormalizer<TLimits>,
+  tagPolicy: TaggedKeyPolicy = "untagged",
 ): TimelineBarsSpec {
   return withObjectCycleGuard(spec, astPath, seen, () => {
+    assertAllowedKeys(
+      spec,
+      tagPolicy === "tagged" ? TIMELINE_BARS_TAGGED_KEYS : TIMELINE_BARS_KEYS,
+      "timelineBars chart spec",
+      astPath,
+    );
     const categories = normalizeCategoriesArray(spec.categories, astPath, seen);
     const values = normalizeDenseValuesArray(spec.values, astPath, seen);
 
@@ -739,8 +1177,9 @@ export function normalizeTimelineBarsSpec(
   spec: Omit<TimelineBarsSpec, "type">,
   astPath: string,
   seen: Set<object> = new Set(),
+  tagPolicy: TaggedKeyPolicy = "untagged",
 ): TimelineBarsSpec {
-  return normalizeTimelineBarsFields(spec, astPath, seen, normalizeAxisLimitsSpec);
+  return normalizeTimelineBarsFields(spec, astPath, seen, normalizeAxisLimitsSpec, tagPolicy);
 }
 
 export function normalizeStackedTimelineBarsFields<TLimits>(
@@ -748,8 +1187,15 @@ export function normalizeStackedTimelineBarsFields<TLimits>(
   astPath: string,
   seen: Set<object>,
   normalizeYLim: AxisLimitsNormalizer<TLimits>,
+  tagPolicy: TaggedKeyPolicy = "untagged",
 ): StackedTimelineBarsSpec {
   return withObjectCycleGuard(spec, astPath, seen, () => {
+    assertAllowedKeys(
+      spec,
+      tagPolicy === "tagged" ? STACKED_TIMELINE_BARS_TAGGED_KEYS : STACKED_TIMELINE_BARS_KEYS,
+      "stackedTimelineBars chart spec",
+      astPath,
+    );
     const categories = normalizeCategoriesArray(spec.categories, astPath, seen);
     const series = normalizeDenseObjectArray(
       spec.series,
@@ -795,8 +1241,15 @@ export function normalizeStackedTimelineBarsSpec(
   spec: Omit<StackedTimelineBarsSpec, "type">,
   astPath: string,
   seen: Set<object> = new Set(),
+  tagPolicy: TaggedKeyPolicy = "untagged",
 ): StackedTimelineBarsSpec {
-  return normalizeStackedTimelineBarsFields(spec, astPath, seen, normalizeAxisLimitsSpec);
+  return normalizeStackedTimelineBarsFields(
+    spec,
+    astPath,
+    seen,
+    normalizeAxisLimitsSpec,
+    tagPolicy,
+  );
 }
 
 export function normalizeGroupedBarsFields<TLimits>(
@@ -804,8 +1257,15 @@ export function normalizeGroupedBarsFields<TLimits>(
   astPath: string,
   seen: Set<object>,
   normalizeYLim: AxisLimitsNormalizer<TLimits>,
+  tagPolicy: TaggedKeyPolicy = "untagged",
 ): GroupedBarsSpec {
   return withObjectCycleGuard(spec, astPath, seen, () => {
+    assertAllowedKeys(
+      spec,
+      tagPolicy === "tagged" ? GROUPED_BARS_TAGGED_KEYS : GROUPED_BARS_KEYS,
+      "groupedBars chart spec",
+      astPath,
+    );
     const categories = normalizeCategoriesArray(spec.categories, astPath, seen);
     const series = normalizeDenseObjectArray(
       spec.series,
@@ -842,8 +1302,9 @@ export function normalizeGroupedBarsSpec(
   spec: Omit<GroupedBarsSpec, "type">,
   astPath: string,
   seen: Set<object> = new Set(),
+  tagPolicy: TaggedKeyPolicy = "untagged",
 ): GroupedBarsSpec {
-  return normalizeGroupedBarsFields(spec, astPath, seen, normalizeAxisLimitsSpec);
+  return normalizeGroupedBarsFields(spec, astPath, seen, normalizeAxisLimitsSpec, tagPolicy);
 }
 
 export function normalizeMultiScenarioLinesFields<TLimits>(
@@ -851,8 +1312,15 @@ export function normalizeMultiScenarioLinesFields<TLimits>(
   astPath: string,
   seen: Set<object>,
   normalizeYLim: AxisLimitsNormalizer<TLimits>,
+  tagPolicy: TaggedKeyPolicy = "untagged",
 ): MultiScenarioLinesSpec {
   return withObjectCycleGuard(spec, astPath, seen, () => {
+    assertAllowedKeys(
+      spec,
+      tagPolicy === "tagged" ? MULTI_SCENARIO_LINES_TAGGED_KEYS : MULTI_SCENARIO_LINES_KEYS,
+      "multiScenarioLines chart spec",
+      astPath,
+    );
     const categories = normalizeCategoriesArray(spec.categories, astPath, seen);
     const series = normalizeDenseObjectArray(
       spec.series,
@@ -898,8 +1366,9 @@ export function normalizeMultiScenarioLinesSpec(
   spec: Omit<MultiScenarioLinesSpec, "type">,
   astPath: string,
   seen: Set<object> = new Set(),
+  tagPolicy: TaggedKeyPolicy = "untagged",
 ): MultiScenarioLinesSpec {
-  return normalizeMultiScenarioLinesFields(spec, astPath, seen, normalizeAxisLimitsSpec);
+  return normalizeMultiScenarioLinesFields(spec, astPath, seen, normalizeAxisLimitsSpec, tagPolicy);
 }
 
 export function normalizeVarianceBridgeStep(
@@ -907,11 +1376,14 @@ export function normalizeVarianceBridgeStep(
   astPath: string,
   seen: Set<object> = new Set(),
 ): VarianceBridgeStepSpec {
-  return withObjectCycleGuard(step, astPath, seen, () => ({
-    label: step.label,
-    kind: step.kind,
-    value: normalizeDenseF64(step.value, joinAstPath(astPath, "value")),
-  }));
+  return withObjectCycleGuard(step, astPath, seen, () => {
+    assertAllowedKeys(step, VARIANCE_BRIDGE_STEP_KEYS, "varianceBridge step", astPath);
+    return {
+      label: step.label,
+      kind: step.kind,
+      value: normalizeDenseF64(step.value, joinAstPath(astPath, "value")),
+    };
+  });
 }
 
 export function normalizeVarianceBridgeFields<TLimits>(
@@ -919,8 +1391,15 @@ export function normalizeVarianceBridgeFields<TLimits>(
   astPath: string,
   seen: Set<object>,
   normalizeYLim: AxisLimitsNormalizer<TLimits>,
+  tagPolicy: TaggedKeyPolicy = "untagged",
 ): VarianceBridgeSpec {
   return withObjectCycleGuard(spec, astPath, seen, () => {
+    assertAllowedKeys(
+      spec,
+      tagPolicy === "tagged" ? VARIANCE_BRIDGE_TAGGED_KEYS : VARIANCE_BRIDGE_KEYS,
+      "varianceBridge chart spec",
+      astPath,
+    );
     const steps = normalizeDenseObjectArray(
       spec.steps,
       joinAstPath(astPath, "steps"),
@@ -966,8 +1445,9 @@ export function normalizeVarianceBridgeSpec(
   spec: Omit<VarianceBridgeSpec, "type">,
   astPath: string,
   seen: Set<object> = new Set(),
+  tagPolicy: TaggedKeyPolicy = "untagged",
 ): VarianceBridgeSpec {
-  return normalizeVarianceBridgeFields(spec, astPath, seen, normalizeAxisLimitsSpec);
+  return normalizeVarianceBridgeFields(spec, astPath, seen, normalizeAxisLimitsSpec, tagPolicy);
 }
 
 export function normalizeHorizontalBarsFields<TLimits>(
@@ -975,8 +1455,15 @@ export function normalizeHorizontalBarsFields<TLimits>(
   astPath: string,
   seen: Set<object>,
   normalizeXLim: AxisLimitsNormalizer<TLimits>,
+  tagPolicy: TaggedKeyPolicy = "untagged",
 ): HorizontalBarsSpec {
   return withObjectCycleGuard(spec, astPath, seen, () => {
+    assertAllowedKeys(
+      spec,
+      tagPolicy === "tagged" ? HORIZONTAL_BARS_TAGGED_KEYS : HORIZONTAL_BARS_KEYS,
+      "horizontalBars chart spec",
+      astPath,
+    );
     const categories = normalizeCategoriesArray(spec.categories, astPath, seen);
     const values = normalizeDenseValuesArray(spec.values, astPath, seen);
 
@@ -1033,8 +1520,9 @@ export function normalizeHorizontalBarsSpec(
   spec: Omit<HorizontalBarsSpec, "type">,
   astPath: string,
   seen: Set<object> = new Set(),
+  tagPolicy: TaggedKeyPolicy = "untagged",
 ): HorizontalBarsSpec {
-  return normalizeHorizontalBarsFields(spec, astPath, seen, normalizeAxisLimitsSpec);
+  return normalizeHorizontalBarsFields(spec, astPath, seen, normalizeAxisLimitsSpec, tagPolicy);
 }
 
 export function normalizeGroupedHorizontalBarsFields<TLimits>(
@@ -1042,8 +1530,15 @@ export function normalizeGroupedHorizontalBarsFields<TLimits>(
   astPath: string,
   seen: Set<object>,
   normalizeXLim: AxisLimitsNormalizer<TLimits>,
+  tagPolicy: TaggedKeyPolicy = "untagged",
 ): GroupedHorizontalBarsSpec {
   return withObjectCycleGuard(spec, astPath, seen, () => {
+    assertAllowedKeys(
+      spec,
+      tagPolicy === "tagged" ? GROUPED_HORIZONTAL_BARS_TAGGED_KEYS : GROUPED_HORIZONTAL_BARS_KEYS,
+      "groupedHorizontalBars chart spec",
+      astPath,
+    );
     const categories = normalizeCategoriesArray(spec.categories, astPath, seen);
     const series = normalizeDenseObjectArray(
       spec.series,
@@ -1080,8 +1575,15 @@ export function normalizeGroupedHorizontalBarsSpec(
   spec: Omit<GroupedHorizontalBarsSpec, "type">,
   astPath: string,
   seen: Set<object> = new Set(),
+  tagPolicy: TaggedKeyPolicy = "untagged",
 ): GroupedHorizontalBarsSpec {
-  return normalizeGroupedHorizontalBarsFields(spec, astPath, seen, normalizeAxisLimitsSpec);
+  return normalizeGroupedHorizontalBarsFields(
+    spec,
+    astPath,
+    seen,
+    normalizeAxisLimitsSpec,
+    tagPolicy,
+  );
 }
 
 export function normalizeStackedHorizontalBarsFields<TLimits>(
@@ -1089,8 +1591,15 @@ export function normalizeStackedHorizontalBarsFields<TLimits>(
   astPath: string,
   seen: Set<object>,
   normalizeXLim: AxisLimitsNormalizer<TLimits>,
+  tagPolicy: TaggedKeyPolicy = "untagged",
 ): StackedHorizontalBarsSpec {
   return withObjectCycleGuard(spec, astPath, seen, () => {
+    assertAllowedKeys(
+      spec,
+      tagPolicy === "tagged" ? STACKED_HORIZONTAL_BARS_TAGGED_KEYS : STACKED_HORIZONTAL_BARS_KEYS,
+      "stackedHorizontalBars chart spec",
+      astPath,
+    );
     const categories = normalizeCategoriesArray(spec.categories, astPath, seen);
     const series = normalizeDenseObjectArray(
       spec.series,
@@ -1129,8 +1638,15 @@ export function normalizeStackedHorizontalBarsSpec(
   spec: Omit<StackedHorizontalBarsSpec, "type">,
   astPath: string,
   seen: Set<object> = new Set(),
+  tagPolicy: TaggedKeyPolicy = "untagged",
 ): StackedHorizontalBarsSpec {
-  return normalizeStackedHorizontalBarsFields(spec, astPath, seen, normalizeAxisLimitsSpec);
+  return normalizeStackedHorizontalBarsFields(
+    spec,
+    astPath,
+    seen,
+    normalizeAxisLimitsSpec,
+    tagPolicy,
+  );
 }
 
 export function normalizeFootballFieldRange(
@@ -1139,6 +1655,7 @@ export function normalizeFootballFieldRange(
   seen: Set<object> = new Set(),
 ): FootballFieldRangeSpec {
   return withObjectCycleGuard(range, astPath, seen, () => {
+    assertAllowedKeys(range, FOOTBALL_FIELD_RANGE_KEYS, "footballField range", astPath);
     const out: {
       label: string;
       low: number;
@@ -1163,8 +1680,15 @@ export function normalizeFootballFieldFields<TLimits>(
   astPath: string,
   seen: Set<object>,
   normalizeXLim: AxisLimitsNormalizer<TLimits>,
+  tagPolicy: TaggedKeyPolicy = "untagged",
 ): FootballFieldSpec {
   return withObjectCycleGuard(spec, astPath, seen, () => {
+    assertAllowedKeys(
+      spec,
+      tagPolicy === "tagged" ? FOOTBALL_FIELD_TAGGED_KEYS : FOOTBALL_FIELD_KEYS,
+      "footballField chart spec",
+      astPath,
+    );
     const ranges = normalizeDenseObjectArray(
       spec.ranges,
       joinAstPath(astPath, "ranges"),
@@ -1208,8 +1732,9 @@ export function normalizeFootballFieldSpec(
   spec: Omit<FootballFieldSpec, "type">,
   astPath: string,
   seen: Set<object> = new Set(),
+  tagPolicy: TaggedKeyPolicy = "untagged",
 ): FootballFieldSpec {
-  return normalizeFootballFieldFields(spec, astPath, seen, normalizeAxisLimitsSpec);
+  return normalizeFootballFieldFields(spec, astPath, seen, normalizeAxisLimitsSpec, tagPolicy);
 }
 
 export function normalizeScatterPoint(
@@ -1218,6 +1743,7 @@ export function normalizeScatterPoint(
   seen: Set<object> = new Set(),
 ): ScatterPointSpec {
   return withObjectCycleGuard(point, astPath, seen, () => {
+    assertAllowedKeys(point, SCATTER_POINT_KEYS, "scatter point", astPath);
     const out: {
       x: number;
       y: number;
@@ -1237,6 +1763,7 @@ export function normalizeScatterSeries(
   seen: Set<object> = new Set(),
 ): ScatterSeriesSpec {
   return withObjectCycleGuard(series, astPath, seen, () => {
+    assertAllowedKeys(series, SCATTER_SERIES_KEYS, "scatter series", astPath);
     const points = normalizeDenseObjectArray(
       series.points,
       joinAstPath(astPath, "points"),
@@ -1266,8 +1793,15 @@ export function normalizeScatterFields<TLimits>(
   astPath: string,
   seen: Set<object>,
   normalizeLimits: AxisLimitsNormalizer<TLimits>,
+  tagPolicy: TaggedKeyPolicy = "untagged",
 ): ScatterSpec {
   return withObjectCycleGuard(spec, astPath, seen, () => {
+    assertAllowedKeys(
+      spec,
+      tagPolicy === "tagged" ? SCATTER_TAGGED_KEYS : SCATTER_KEYS,
+      "scatter chart spec",
+      astPath,
+    );
     const series = normalizeDenseObjectArray(
       spec.series,
       joinAstPath(astPath, "series"),
@@ -1303,8 +1837,9 @@ export function normalizeScatterSpec(
   spec: Omit<ScatterSpec, "type">,
   astPath: string,
   seen: Set<object> = new Set(),
+  tagPolicy: TaggedKeyPolicy = "untagged",
 ): ScatterSpec {
-  return normalizeScatterFields(spec, astPath, seen, normalizeAxisLimitsSpec);
+  return normalizeScatterFields(spec, astPath, seen, normalizeAxisLimitsSpec, tagPolicy);
 }
 
 export function normalizeBubblePoint(
@@ -1313,6 +1848,7 @@ export function normalizeBubblePoint(
   seen: Set<object> = new Set(),
 ): BubblePointSpec {
   return withObjectCycleGuard(point, astPath, seen, () => {
+    assertAllowedKeys(point, BUBBLE_POINT_KEYS, "bubble point", astPath);
     const out: {
       x: number;
       y: number;
@@ -1334,6 +1870,7 @@ export function normalizeBubbleSeries(
   seen: Set<object> = new Set(),
 ): BubbleSeriesSpec {
   return withObjectCycleGuard(series, astPath, seen, () => {
+    assertAllowedKeys(series, BUBBLE_SERIES_KEYS, "bubble series", astPath);
     const points = normalizeDenseObjectArray(
       series.points,
       joinAstPath(astPath, "points"),
@@ -1361,8 +1898,15 @@ export function normalizeBubbleFields<TLimits>(
   astPath: string,
   seen: Set<object>,
   normalizeLimits: AxisLimitsNormalizer<TLimits>,
+  tagPolicy: TaggedKeyPolicy = "untagged",
 ): BubbleSpec {
   return withObjectCycleGuard(spec, astPath, seen, () => {
+    assertAllowedKeys(
+      spec,
+      tagPolicy === "tagged" ? BUBBLE_TAGGED_KEYS : BUBBLE_KEYS,
+      "bubble chart spec",
+      astPath,
+    );
     const series = normalizeDenseObjectArray(
       spec.series,
       joinAstPath(astPath, "series"),
@@ -1415,8 +1959,9 @@ export function normalizeBubbleSpec(
   spec: Omit<BubbleSpec, "type">,
   astPath: string,
   seen: Set<object> = new Set(),
+  tagPolicy: TaggedKeyPolicy = "untagged",
 ): BubbleSpec {
-  return normalizeBubbleFields(spec, astPath, seen, normalizeAxisLimitsSpec);
+  return normalizeBubbleFields(spec, astPath, seen, normalizeAxisLimitsSpec, tagPolicy);
 }
 
 export function normalizePieSlice(
@@ -1425,6 +1970,7 @@ export function normalizePieSlice(
   seen: Set<object> = new Set(),
 ): PieSliceSpec {
   return withObjectCycleGuard(slice, astPath, seen, () => {
+    assertAllowedKeys(slice, PIE_SLICE_KEYS, "pie slice", astPath);
     const out: {
       label: string;
       value: number;
@@ -1471,8 +2017,15 @@ export function normalizePieSpec(
   spec: Omit<PieSpec, "type">,
   astPath: string,
   seen: Set<object> = new Set(),
+  tagPolicy: TaggedKeyPolicy = "untagged",
 ): PieSpec {
   return withObjectCycleGuard(spec, astPath, seen, () => {
+    assertAllowedKeys(
+      spec,
+      tagPolicy === "tagged" ? PIE_TAGGED_KEYS : PIE_KEYS,
+      "pie chart spec",
+      astPath,
+    );
     const slices = normalizeDenseObjectArray(
       spec.slices,
       joinAstPath(astPath, "slices"),
@@ -1501,8 +2054,15 @@ export function normalizeDonutSpec(
   spec: Omit<DonutSpec, "type">,
   astPath: string,
   seen: Set<object> = new Set(),
+  tagPolicy: TaggedKeyPolicy = "untagged",
 ): DonutSpec {
   return withObjectCycleGuard(spec, astPath, seen, () => {
+    assertAllowedKeys(
+      spec,
+      tagPolicy === "tagged" ? DONUT_TAGGED_KEYS : DONUT_KEYS,
+      "donut chart spec",
+      astPath,
+    );
     const slices = normalizeDenseObjectArray(
       spec.slices,
       joinAstPath(astPath, "slices"),
@@ -1544,33 +2104,34 @@ export function normalizeChartSpec(
   seen: Set<object> = new Set(),
 ): ChartSpec {
   assertObjectInput(spec, astPath);
+  assertOwnTypeTag(spec, astPath);
   switch (spec.type) {
     case "timelineBars":
-      return normalizeTimelineBarsSpec(spec, astPath, seen);
+      return normalizeTimelineBarsSpec(spec, astPath, seen, "tagged");
     case "stackedTimelineBars":
-      return normalizeStackedTimelineBarsSpec(spec, astPath, seen);
+      return normalizeStackedTimelineBarsSpec(spec, astPath, seen, "tagged");
     case "groupedBars":
-      return normalizeGroupedBarsSpec(spec, astPath, seen);
+      return normalizeGroupedBarsSpec(spec, astPath, seen, "tagged");
     case "multiScenarioLines":
-      return normalizeMultiScenarioLinesSpec(spec, astPath, seen);
+      return normalizeMultiScenarioLinesSpec(spec, astPath, seen, "tagged");
     case "varianceBridge":
-      return normalizeVarianceBridgeSpec(spec, astPath, seen);
+      return normalizeVarianceBridgeSpec(spec, astPath, seen, "tagged");
     case "horizontalBars":
-      return normalizeHorizontalBarsSpec(spec, astPath, seen);
+      return normalizeHorizontalBarsSpec(spec, astPath, seen, "tagged");
     case "groupedHorizontalBars":
-      return normalizeGroupedHorizontalBarsSpec(spec, astPath, seen);
+      return normalizeGroupedHorizontalBarsSpec(spec, astPath, seen, "tagged");
     case "stackedHorizontalBars":
-      return normalizeStackedHorizontalBarsSpec(spec, astPath, seen);
+      return normalizeStackedHorizontalBarsSpec(spec, astPath, seen, "tagged");
     case "footballField":
-      return normalizeFootballFieldSpec(spec, astPath, seen);
+      return normalizeFootballFieldSpec(spec, astPath, seen, "tagged");
     case "scatter":
-      return normalizeScatterSpec(spec, astPath, seen);
+      return normalizeScatterSpec(spec, astPath, seen, "tagged");
     case "bubble":
-      return normalizeBubbleSpec(spec, astPath, seen);
+      return normalizeBubbleSpec(spec, astPath, seen, "tagged");
     case "pie":
-      return normalizePieSpec(spec, astPath, seen);
+      return normalizePieSpec(spec, astPath, seen, "tagged");
     case "donut":
-      return normalizeDonutSpec(spec, astPath, seen);
+      return normalizeDonutSpec(spec, astPath, seen, "tagged");
     default:
       return assertNeverTag(spec, astPath);
   }

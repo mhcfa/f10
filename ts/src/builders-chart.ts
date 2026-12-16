@@ -2,12 +2,10 @@ import type { BoxWrapperOptions, Maybe } from "./builders.js";
 import {
   compactMaybe,
   hasBoxWrapperOption,
-  isReadonlyArray,
   normalizeMaybeValue,
   stack,
   wrapInBox,
 } from "./builders.js";
-import { F10Error } from "./errors.js";
 import type { AxisLimitsInput } from "./shorthands.js";
 import { normalizeAxisLimitsInput } from "./shorthands.js";
 import type {
@@ -99,7 +97,11 @@ import {
   normalizeXyBandSpan,
 } from "./validate-chart.js";
 import {
+  assertAllowedKeys,
+  assertArrayInput,
   assertObjectInput,
+  assertPlainOptions,
+  keysOf,
   normalizeFiniteF64,
   normalizeFiniteNumber,
   normalizeSlotSize,
@@ -441,6 +443,141 @@ export type ExhibitStackOptions = ExhibitStackBaseOptions & {
 
 export type ExhibitOptions = ExhibitStackBaseOptions & ExhibitBoxOptions;
 
+const CHART_OPTION_KEYS = keysOf<ChartOptions>({
+  label: true,
+  width: true,
+  height: true,
+  maxWidth: true,
+  aspect: true,
+  padding: true,
+  fill: true,
+  stroke: true,
+  radius: true,
+  clip: true,
+  opacity: true,
+  align: true,
+  valign: true,
+  theme: true,
+});
+
+const REFERENCE_LINE_OPTION_KEYS = keysOf<ReferenceLineOptions>({
+  label: true,
+  labelPlacement: true,
+  color: true,
+  lineStyle: true,
+});
+
+const CATEGORY_LINE_OPTION_KEYS = keysOf<CategoryLineOptions>({
+  position: true,
+  label: true,
+  labelPlacement: true,
+  color: true,
+  lineStyle: true,
+});
+
+const BAND_OPTION_KEYS = keysOf<BandOptions>({
+  label: true,
+  labelPlacement: true,
+  color: true,
+  opacity: true,
+  edgeStyle: true,
+});
+
+const POINT_MARKER_OPTION_KEYS = keysOf<PointMarkerOptions>({
+  categoryIndex: true,
+  value: true,
+  shape: true,
+  label: true,
+  labelPlacement: true,
+  color: true,
+});
+
+const CALLOUT_OPTION_KEYS = keysOf<CalloutOptions>({
+  categoryIndex: true,
+  value: true,
+  text: true,
+  color: true,
+});
+
+const GROWTH_ARROW_OPTION_KEYS = keysOf<GrowthArrowOptions>({
+  startIndex: true,
+  endIndex: true,
+  startSeriesIndex: true,
+  endSeriesIndex: true,
+  startValue: true,
+  endValue: true,
+  label: true,
+  color: true,
+});
+
+const XY_POINT_MARKER_OPTION_KEYS = keysOf<XyPointMarkerOptions>({
+  x: true,
+  y: true,
+  shape: true,
+  label: true,
+  labelPlacement: true,
+  color: true,
+});
+
+const XY_CALLOUT_OPTION_KEYS = keysOf<XyCalloutOptions>({
+  x: true,
+  y: true,
+  text: true,
+  color: true,
+});
+
+const FOOTBALL_FIELD_RANGE_OPTION_KEYS = keysOf<FootballFieldRangeOptions>({
+  midpoint: true,
+  color: true,
+});
+
+const BAR_SERIES_OPTION_KEYS = keysOf<BarSeriesOptions>({
+  color: true,
+});
+
+const LINE_SERIES_OPTION_KEYS = keysOf<LineSeriesOptions>({
+  color: true,
+  lineStyle: true,
+  marker: true,
+});
+
+const SCATTER_SERIES_OPTION_KEYS = keysOf<ScatterSeriesOptions>({
+  color: true,
+  shape: true,
+});
+
+const BUBBLE_SERIES_OPTION_KEYS = keysOf<BubbleSeriesOptions>({
+  color: true,
+});
+
+const PIE_SLICE_OPTION_KEYS = keysOf<PieSliceOptions>({
+  color: true,
+});
+
+const EXHIBIT_OPTION_KEYS = keysOf<ExhibitOptions>({
+  title: true,
+  subtitle: true,
+  body: true,
+  source: true,
+  gap: true,
+  headerGap: true,
+  bodySize: true,
+  label: true,
+  width: true,
+  height: true,
+  maxWidth: true,
+  aspect: true,
+  padding: true,
+  fill: true,
+  stroke: true,
+  radius: true,
+  clip: true,
+  opacity: true,
+  align: true,
+  valign: true,
+  theme: true,
+});
+
 // ---------------------------------------------------------------------------
 // Chart & Exhibit builders
 // ---------------------------------------------------------------------------
@@ -449,6 +586,7 @@ export function referenceLine(
   value: number,
   options?: ReferenceLineOptions,
 ): ReferenceLineMarkSpec {
+  assertPlainOptions(options, "referenceLine options", REFERENCE_LINE_OPTION_KEYS, "");
   const out: {
     type: "referenceLine";
     value: number;
@@ -471,6 +609,7 @@ export function categoryLine(
   categoryIndex: number,
   options?: CategoryLineOptions,
 ): CategoryLineMarkSpec {
+  assertPlainOptions(options, "categoryLine options", CATEGORY_LINE_OPTION_KEYS, "");
   const out: {
     type: "categoryLine";
     categoryIndex: number;
@@ -492,6 +631,7 @@ export function categoryLine(
 }
 
 function buildBand(bandSpan: BandSpanSpec, options?: BandOptions): BandMarkSpec {
+  assertPlainOptions(options, "band options", BAND_OPTION_KEYS, "");
   const out: {
     type: "band";
     span: BandSpanSpec;
@@ -528,6 +668,7 @@ export function categoryBand(
 
 export function pointMarker(options: PointMarkerOptions): PointMarkerMarkSpec {
   assertObjectInput(options, "");
+  assertAllowedKeys(options, POINT_MARKER_OPTION_KEYS, "pointMarker options", "");
   const out: {
     type: "pointMarker";
     categoryIndex: number;
@@ -550,6 +691,7 @@ export function pointMarker(options: PointMarkerOptions): PointMarkerMarkSpec {
 
 export function callout(options: CalloutOptions): CalloutMarkSpec {
   assertObjectInput(options, "");
+  assertAllowedKeys(options, CALLOUT_OPTION_KEYS, "callout options", "");
   const out: {
     type: "callout";
     categoryIndex: number;
@@ -568,6 +710,7 @@ export function callout(options: CalloutOptions): CalloutMarkSpec {
 
 export function growthArrow(options: GrowthArrowOptions): GrowthArrowMarkSpec {
   assertObjectInput(options, "");
+  assertAllowedKeys(options, GROWTH_ARROW_OPTION_KEYS, "growthArrow options", "");
   const out: {
     type: "growthArrow";
     startIndex: number;
@@ -597,7 +740,7 @@ export function growthArrow(options: GrowthArrowOptions): GrowthArrowMarkSpec {
 }
 
 export function lineOverlay(options: LineOverlayOptions): LineOverlayMarkSpec {
-  return normalizeLineOverlayFields(options, "", new Set(), normalizeAxisLimitsInput);
+  return normalizeLineOverlayFields(options, "", new Set(), normalizeAxisLimitsInput, "untagged");
 }
 
 function buildXyReferenceLine(
@@ -605,6 +748,7 @@ function buildXyReferenceLine(
   value: number,
   options?: ReferenceLineOptions,
 ): XyReferenceLineMarkSpec {
+  assertPlainOptions(options, "referenceLine options", REFERENCE_LINE_OPTION_KEYS, "");
   const out: {
     type: "referenceLine";
     axis: XyAxis;
@@ -640,6 +784,7 @@ export function yReferenceLine(
 }
 
 function buildXyBand(bandSpan: XyBandSpanSpec, options?: BandOptions): XyBandMarkSpec {
+  assertPlainOptions(options, "band options", BAND_OPTION_KEYS, "");
   const out: {
     type: "band";
     span: XyBandSpanSpec;
@@ -672,6 +817,7 @@ export function yBand(start: number, end: number, options?: BandOptions): XyBand
 
 export function xyPointMarker(options: XyPointMarkerOptions): XyPointMarkerMarkSpec {
   assertObjectInput(options, "");
+  assertAllowedKeys(options, XY_POINT_MARKER_OPTION_KEYS, "xyPointMarker options", "");
   const out: {
     type: "pointMarker";
     x: number;
@@ -694,6 +840,7 @@ export function xyPointMarker(options: XyPointMarkerOptions): XyPointMarkerMarkS
 
 export function xyCallout(options: XyCalloutOptions): XyCalloutMarkSpec {
   assertObjectInput(options, "");
+  assertAllowedKeys(options, XY_CALLOUT_OPTION_KEYS, "xyCallout options", "");
   const out: {
     type: "callout";
     x: number;
@@ -724,6 +871,7 @@ export function footballFieldRange(
   high: number,
   options?: FootballFieldRangeOptions,
 ): FootballFieldRangeSpec {
+  assertPlainOptions(options, "footballFieldRange options", FOOTBALL_FIELD_RANGE_OPTION_KEYS, "");
   return normalizeFootballFieldRange(
     {
       label,
@@ -741,6 +889,7 @@ export function barSeries(
   values: readonly number[],
   options?: BarSeriesOptions,
 ): BarSeriesSpec {
+  assertPlainOptions(options, "barSeries options", BAR_SERIES_OPTION_KEYS, "");
   return normalizeBarSeries(
     {
       name,
@@ -756,6 +905,7 @@ export function lineSeries(
   values: readonly (number | null)[],
   options?: LineSeriesOptions,
 ): LineSeriesSpec {
+  assertPlainOptions(options, "lineSeries options", LINE_SERIES_OPTION_KEYS, "");
   return normalizeLineSeries(
     {
       name,
@@ -773,6 +923,7 @@ export function scatterSeries(
   points: readonly ScatterPointSpec[],
   options?: ScatterSeriesOptions,
 ): ScatterSeriesSpec {
+  assertPlainOptions(options, "scatterSeries options", SCATTER_SERIES_OPTION_KEYS, "");
   return normalizeScatterSeries(
     {
       name,
@@ -789,6 +940,7 @@ export function bubbleSeries(
   points: readonly BubblePointSpec[],
   options?: BubbleSeriesOptions,
 ): BubbleSeriesSpec {
+  assertPlainOptions(options, "bubbleSeries options", BUBBLE_SERIES_OPTION_KEYS, "");
   return normalizeBubbleSeries(
     {
       name,
@@ -800,6 +952,7 @@ export function bubbleSeries(
 }
 
 export function pieSlice(label: string, value: number, options?: PieSliceOptions): PieSliceSpec {
+  assertPlainOptions(options, "pieSlice options", PIE_SLICE_OPTION_KEYS, "");
   return normalizePieSlice(
     {
       label,
@@ -810,27 +963,19 @@ export function pieSlice(label: string, value: number, options?: PieSliceOptions
   );
 }
 
-function assertChartArrayInput(value: unknown, astPath: string): void {
-  if (!isReadonlyArray(value)) {
-    throw new F10Error("INVALID_VALUE", `invalid value at \`${astPath}\`: expected array`, {
-      astPath,
-    });
-  }
-}
-
 function compactOptionalMarks<TMark>(
   marks: readonly Maybe<TMark>[] | undefined,
 ): readonly TMark[] | undefined {
   if (marks === undefined) return undefined;
-  assertChartArrayInput(marks, "marks");
+  assertArrayInput(marks, "marks");
   return compactMaybe(marks);
 }
 
 export function timelineBars(options: TimelineBarsOptions): TimelineBarsSpec {
   const seen = new Set<object>();
   return withObjectCycleGuard(options, "", seen, () => {
-    assertChartArrayInput(options.categories, "categories");
-    assertChartArrayInput(options.values, "values");
+    assertArrayInput(options.categories, "categories");
+    assertArrayInput(options.values, "values");
 
     return normalizeTimelineBarsFields(
       {
@@ -840,6 +985,7 @@ export function timelineBars(options: TimelineBarsOptions): TimelineBarsSpec {
       "",
       seen,
       normalizeAxisLimitsInput,
+      "untagged",
     );
   });
 }
@@ -847,8 +993,8 @@ export function timelineBars(options: TimelineBarsOptions): TimelineBarsSpec {
 export function stackedTimelineBars(options: StackedTimelineBarsOptions): StackedTimelineBarsSpec {
   const seen = new Set<object>();
   return withObjectCycleGuard(options, "", seen, () => {
-    assertChartArrayInput(options.categories, "categories");
-    assertChartArrayInput(options.series, "series");
+    assertArrayInput(options.categories, "categories");
+    assertArrayInput(options.series, "series");
 
     return normalizeStackedTimelineBarsFields(
       {
@@ -859,6 +1005,7 @@ export function stackedTimelineBars(options: StackedTimelineBarsOptions): Stacke
       "",
       seen,
       normalizeAxisLimitsInput,
+      "untagged",
     );
   });
 }
@@ -866,8 +1013,8 @@ export function stackedTimelineBars(options: StackedTimelineBarsOptions): Stacke
 export function groupedBars(options: GroupedBarsOptions): GroupedBarsSpec {
   const seen = new Set<object>();
   return withObjectCycleGuard(options, "", seen, () => {
-    assertChartArrayInput(options.categories, "categories");
-    assertChartArrayInput(options.series, "series");
+    assertArrayInput(options.categories, "categories");
+    assertArrayInput(options.series, "series");
 
     return normalizeGroupedBarsFields(
       {
@@ -878,6 +1025,7 @@ export function groupedBars(options: GroupedBarsOptions): GroupedBarsSpec {
       "",
       seen,
       normalizeAxisLimitsInput,
+      "untagged",
     );
   });
 }
@@ -885,8 +1033,8 @@ export function groupedBars(options: GroupedBarsOptions): GroupedBarsSpec {
 export function multiScenarioLines(options: MultiScenarioLinesOptions): MultiScenarioLinesSpec {
   const seen = new Set<object>();
   return withObjectCycleGuard(options, "", seen, () => {
-    assertChartArrayInput(options.categories, "categories");
-    assertChartArrayInput(options.series, "series");
+    assertArrayInput(options.categories, "categories");
+    assertArrayInput(options.series, "series");
 
     return normalizeMultiScenarioLinesFields(
       {
@@ -897,6 +1045,7 @@ export function multiScenarioLines(options: MultiScenarioLinesOptions): MultiSce
       "",
       seen,
       normalizeAxisLimitsInput,
+      "untagged",
     );
   });
 }
@@ -904,7 +1053,7 @@ export function multiScenarioLines(options: MultiScenarioLinesOptions): MultiSce
 export function varianceBridge(options: VarianceBridgeOptions): VarianceBridgeSpec {
   const seen = new Set<object>();
   return withObjectCycleGuard(options, "", seen, () => {
-    assertChartArrayInput(options.steps, "steps");
+    assertArrayInput(options.steps, "steps");
 
     return normalizeVarianceBridgeFields(
       {
@@ -915,6 +1064,7 @@ export function varianceBridge(options: VarianceBridgeOptions): VarianceBridgeSp
       "",
       seen,
       normalizeAxisLimitsInput,
+      "untagged",
     );
   });
 }
@@ -922,8 +1072,8 @@ export function varianceBridge(options: VarianceBridgeOptions): VarianceBridgeSp
 export function horizontalBars(options: HorizontalBarsOptions): HorizontalBarsSpec {
   const seen = new Set<object>();
   return withObjectCycleGuard(options, "", seen, () => {
-    assertChartArrayInput(options.categories, "categories");
-    assertChartArrayInput(options.values, "values");
+    assertArrayInput(options.categories, "categories");
+    assertArrayInput(options.values, "values");
 
     return normalizeHorizontalBarsFields(
       {
@@ -933,6 +1083,7 @@ export function horizontalBars(options: HorizontalBarsOptions): HorizontalBarsSp
       "",
       seen,
       normalizeAxisLimitsInput,
+      "untagged",
     );
   });
 }
@@ -942,8 +1093,8 @@ export function groupedHorizontalBars(
 ): GroupedHorizontalBarsSpec {
   const seen = new Set<object>();
   return withObjectCycleGuard(options, "", seen, () => {
-    assertChartArrayInput(options.categories, "categories");
-    assertChartArrayInput(options.series, "series");
+    assertArrayInput(options.categories, "categories");
+    assertArrayInput(options.series, "series");
 
     return normalizeGroupedHorizontalBarsFields(
       {
@@ -954,6 +1105,7 @@ export function groupedHorizontalBars(
       "",
       seen,
       normalizeAxisLimitsInput,
+      "untagged",
     );
   });
 }
@@ -963,8 +1115,8 @@ export function stackedHorizontalBars(
 ): StackedHorizontalBarsSpec {
   const seen = new Set<object>();
   return withObjectCycleGuard(options, "", seen, () => {
-    assertChartArrayInput(options.categories, "categories");
-    assertChartArrayInput(options.series, "series");
+    assertArrayInput(options.categories, "categories");
+    assertArrayInput(options.series, "series");
 
     return normalizeStackedHorizontalBarsFields(
       {
@@ -975,6 +1127,7 @@ export function stackedHorizontalBars(
       "",
       seen,
       normalizeAxisLimitsInput,
+      "untagged",
     );
   });
 }
@@ -982,7 +1135,7 @@ export function stackedHorizontalBars(
 export function footballField(options: FootballFieldOptions): FootballFieldSpec {
   const seen = new Set<object>();
   return withObjectCycleGuard(options, "", seen, () => {
-    assertChartArrayInput(options.ranges, "ranges");
+    assertArrayInput(options.ranges, "ranges");
 
     return normalizeFootballFieldFields(
       {
@@ -993,6 +1146,7 @@ export function footballField(options: FootballFieldOptions): FootballFieldSpec 
       "",
       seen,
       normalizeAxisLimitsInput,
+      "untagged",
     );
   });
 }
@@ -1000,7 +1154,7 @@ export function footballField(options: FootballFieldOptions): FootballFieldSpec 
 export function scatter(options: ScatterOptions): ScatterSpec {
   const seen = new Set<object>();
   return withObjectCycleGuard(options, "", seen, () => {
-    assertChartArrayInput(options.series, "series");
+    assertArrayInput(options.series, "series");
 
     return normalizeScatterFields(
       {
@@ -1011,6 +1165,7 @@ export function scatter(options: ScatterOptions): ScatterSpec {
       "",
       seen,
       normalizeAxisLimitsInput,
+      "untagged",
     );
   });
 }
@@ -1018,7 +1173,7 @@ export function scatter(options: ScatterOptions): ScatterSpec {
 export function bubble(options: BubbleOptions): BubbleSpec {
   const seen = new Set<object>();
   return withObjectCycleGuard(options, "", seen, () => {
-    assertChartArrayInput(options.series, "series");
+    assertArrayInput(options.series, "series");
 
     return normalizeBubbleFields(
       {
@@ -1029,6 +1184,7 @@ export function bubble(options: BubbleOptions): BubbleSpec {
       "",
       seen,
       normalizeAxisLimitsInput,
+      "untagged",
     );
   });
 }
@@ -1036,7 +1192,7 @@ export function bubble(options: BubbleOptions): BubbleSpec {
 export function pie(options: PieOptions): PieSpec {
   const seen = new Set<object>();
   return withObjectCycleGuard(options, "", seen, () => {
-    assertChartArrayInput(options.slices, "slices");
+    assertArrayInput(options.slices, "slices");
 
     return normalizePieSpec(
       {
@@ -1045,6 +1201,7 @@ export function pie(options: PieOptions): PieSpec {
       },
       "",
       seen,
+      "untagged",
     );
   });
 }
@@ -1052,7 +1209,7 @@ export function pie(options: PieOptions): PieSpec {
 export function donut(options: DonutOptions): DonutSpec {
   const seen = new Set<object>();
   return withObjectCycleGuard(options, "", seen, () => {
-    assertChartArrayInput(options.slices, "slices");
+    assertArrayInput(options.slices, "slices");
 
     return normalizeDonutSpec(
       {
@@ -1061,6 +1218,7 @@ export function donut(options: DonutOptions): DonutSpec {
       },
       "",
       seen,
+      "untagged",
     );
   });
 }
@@ -1069,6 +1227,7 @@ export function chart(spec: ChartSpec, options?: ChartLeafOptions): ChartNodeSpe
 export function chart(spec: ChartSpec, options?: ChartOptions): ChartNodeSpec | BoxSpec;
 export function chart(spec: ChartSpec, options?: ChartOptions): ChartNodeSpec | BoxSpec {
   const normalizedSpec = normalizeChartSpec(spec, "spec");
+  assertPlainOptions(options, "chart options", CHART_OPTION_KEYS, "");
   if (options === undefined || !hasBoxWrapperOption(options)) {
     const leaf: {
       type: "chart";
@@ -1086,6 +1245,8 @@ export function chart(spec: ChartSpec, options?: ChartOptions): ChartNodeSpec | 
 export function exhibit(options: ExhibitStackOptions): StackSpec;
 export function exhibit(options: ExhibitOptions): StackSpec | BoxSpec;
 export function exhibit(options: ExhibitOptions): StackSpec | BoxSpec {
+  assertObjectInput(options, "");
+  assertAllowedKeys(options, EXHIBIT_OPTION_KEYS, "exhibit options", "");
   const gap = options.gap !== undefined ? normalizeFiniteNumber(options.gap, "gap") : undefined;
   const headerGap =
     options.headerGap !== undefined

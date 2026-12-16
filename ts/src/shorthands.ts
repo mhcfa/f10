@@ -10,7 +10,11 @@ import type {
 } from "./spec.js";
 import { normalizeAxisLimitsSpec } from "./validate-chart.js";
 import {
+  assertAllowedKeys,
+  getOwnProperty,
   isPlainRecord,
+  joinAstPath,
+  keysOf,
   normalizeCellFillSpec,
   normalizeFillSpec,
   normalizeFiniteF64,
@@ -39,6 +43,26 @@ export type BoxStrokeInput = StrokeSideSpec | BoxStrokeSpec;
 /** Ergonomic chart axis-limits shorthand: `[min, max]` tuple or canonical `AxisLimitsSpec`. */
 export type AxisLimitsInput = AxisLimitsSpec | readonly [number, number];
 
+const EDGES_KEYS = keysOf<EdgesSpec>({
+  top: true,
+  right: true,
+  bottom: true,
+  left: true,
+});
+
+const STROKE_SIDE_KEYS = keysOf<StrokeSideSpec>({
+  weight: true,
+  color: true,
+  style: true,
+});
+
+const BOX_STROKE_SIDE_KEYS = keysOf<BoxStrokeSpec>({
+  top: true,
+  right: true,
+  bottom: true,
+  left: true,
+});
+
 function isReadonlyArray(value: unknown): value is readonly unknown[] {
   return Array.isArray(value);
 }
@@ -51,16 +75,16 @@ export function normalizeEdgesInput(input: EdgesInput, astPath: string): EdgesSp
   if (isReadonlyArray(input)) {
     const len: number = input.length;
     if (input.length === 2) {
-      const vertical = normalizeFiniteNumber(input[0], `${astPath}.top`);
-      const horizontal = normalizeFiniteNumber(input[1], `${astPath}.right`);
+      const vertical = normalizeFiniteNumber(input[0], joinAstPath(astPath, "top"));
+      const horizontal = normalizeFiniteNumber(input[1], joinAstPath(astPath, "right"));
       return { top: vertical, right: horizontal, bottom: vertical, left: horizontal };
     }
     if (input.length === 4) {
       return {
-        top: normalizeFiniteNumber(input[0], `${astPath}.top`),
-        right: normalizeFiniteNumber(input[1], `${astPath}.right`),
-        bottom: normalizeFiniteNumber(input[2], `${astPath}.bottom`),
-        left: normalizeFiniteNumber(input[3], `${astPath}.left`),
+        top: normalizeFiniteNumber(input[0], joinAstPath(astPath, "top")),
+        right: normalizeFiniteNumber(input[1], joinAstPath(astPath, "right")),
+        bottom: normalizeFiniteNumber(input[2], joinAstPath(astPath, "bottom")),
+        left: normalizeFiniteNumber(input[3], joinAstPath(astPath, "left")),
       };
     }
     throw new F10Error(
@@ -76,30 +100,48 @@ export function normalizeEdgesInput(input: EdgesInput, astPath: string): EdgesSp
       { astPath },
     );
   }
+  assertAllowedKeys(input, EDGES_KEYS, "edges", astPath);
   return {
-    top: input.top !== undefined ? normalizeFiniteNumber(input.top, `${astPath}.top`) : 0,
-    right: input.right !== undefined ? normalizeFiniteNumber(input.right, `${astPath}.right`) : 0,
+    top:
+      input.top !== undefined ? normalizeFiniteNumber(input.top, joinAstPath(astPath, "top")) : 0,
+    right:
+      input.right !== undefined
+        ? normalizeFiniteNumber(input.right, joinAstPath(astPath, "right"))
+        : 0,
     bottom:
-      input.bottom !== undefined ? normalizeFiniteNumber(input.bottom, `${astPath}.bottom`) : 0,
-    left: input.left !== undefined ? normalizeFiniteNumber(input.left, `${astPath}.left`) : 0,
+      input.bottom !== undefined
+        ? normalizeFiniteNumber(input.bottom, joinAstPath(astPath, "bottom"))
+        : 0,
+    left:
+      input.left !== undefined
+        ? normalizeFiniteNumber(input.left, joinAstPath(astPath, "left"))
+        : 0,
   };
 }
 
-export function normalizeFillInput(input: FillInput, astPath: string): FillSpec {
+export function normalizeFillInput(
+  input: FillInput,
+  astPath: string,
+  seen: Set<object> = new Set(),
+): FillSpec {
   if (typeof input === "string") {
     return { type: "solid", color: input };
   }
-  return normalizeFillSpec(input, astPath);
+  return normalizeFillSpec(input, astPath, seen);
 }
 
-export function normalizeCellFillInput(input: CellFillInput, astPath: string): CellFillSpec {
+export function normalizeCellFillInput(
+  input: CellFillInput,
+  astPath: string,
+  seen: Set<object> = new Set(),
+): CellFillSpec {
   if (input === null) {
     return { type: "none" };
   }
   if (typeof input === "string") {
     return { type: "solid", color: input };
   }
-  return normalizeCellFillSpec(input, astPath);
+  return normalizeCellFillSpec(input, astPath, seen);
 }
 
 function makeStrokeSide(weight: number, color: string, style?: StrokeStyle): StrokeSideSpec {
@@ -118,9 +160,18 @@ function normalizeStrokeSideInput(side: unknown, astPath: string): StrokeSideSpe
       { astPath },
     );
   }
-  const rawWeight: unknown = "weight" in side ? side.weight : undefined;
-  const rawColor: unknown = "color" in side ? side.color : undefined;
-  const rawStyle: unknown = "style" in side ? side.style : undefined;
+  for (const key of Object.keys(side)) {
+    if (!STROKE_SIDE_KEYS.has(key)) {
+      throw new F10Error(
+        "INVALID_BOX_STROKE",
+        `invalid box stroke side at \`${astPath}\`: unknown property "${key}"`,
+        { astPath },
+      );
+    }
+  }
+  const rawWeight: unknown = getOwnProperty(side, "weight");
+  const rawColor: unknown = getOwnProperty(side, "color");
+  const rawStyle: unknown = getOwnProperty(side, "style");
 
   if (typeof rawColor !== "string") {
     throw new F10Error(
@@ -136,12 +187,13 @@ function normalizeStrokeSideInput(side: unknown, astPath: string): StrokeSideSpe
       { astPath },
     );
   }
-  const weight = normalizeFiniteNumber(rawWeight, `${astPath}.weight`);
+  const weight = normalizeFiniteNumber(rawWeight, joinAstPath(astPath, "weight"));
   if (rawStyle !== undefined && !isStrokeStyle(rawStyle)) {
+    const stylePath = joinAstPath(astPath, "style");
     throw new F10Error(
       "INVALID_BOX_STROKE",
-      `invalid box stroke side at \`${astPath}.style\`: expected "solid" | "dashed" | "dotted"`,
-      { astPath: `${astPath}.style` },
+      `invalid box stroke side at \`${stylePath}\`: expected "solid" | "dashed" | "dotted"`,
+      { astPath: stylePath },
     );
   }
   return makeStrokeSide(weight, rawColor, rawStyle);
@@ -159,24 +211,23 @@ export function normalizeBoxStrokeInput(
     );
   }
 
-  const uniformWeight: unknown = "weight" in input ? input.weight : undefined;
-  const uniformColor: unknown = "color" in input ? input.color : undefined;
-  const uniformStyle: unknown = "style" in input ? input.style : undefined;
+  let hasUniformKey = false;
+  let hasSideKey = false;
+  for (const key of Object.keys(input)) {
+    if (STROKE_SIDE_KEYS.has(key)) {
+      hasUniformKey = true;
+    } else if (BOX_STROKE_SIDE_KEYS.has(key)) {
+      hasSideKey = true;
+    } else {
+      throw new F10Error(
+        "INVALID_BOX_STROKE",
+        `invalid box stroke at \`${astPath}\`: unknown property "${key}"`,
+        { astPath },
+      );
+    }
+  }
 
-  const sideTop: unknown = "top" in input ? input.top : undefined;
-  const sideRight: unknown = "right" in input ? input.right : undefined;
-  const sideBottom: unknown = "bottom" in input ? input.bottom : undefined;
-  const sideLeft: unknown = "left" in input ? input.left : undefined;
-
-  const hasUniform =
-    uniformWeight !== undefined || uniformColor !== undefined || uniformStyle !== undefined;
-  const hasSide =
-    sideTop !== undefined ||
-    sideRight !== undefined ||
-    sideBottom !== undefined ||
-    sideLeft !== undefined;
-
-  if (hasUniform && hasSide) {
+  if (hasUniformKey && hasSideKey) {
     throw new F10Error(
       "INVALID_BOX_STROKE",
       `invalid box stroke at \`${astPath}\`: cannot mix uniform keys (weight, color, style) with per-side keys (top, right, bottom, left)`,
@@ -184,7 +235,16 @@ export function normalizeBoxStrokeInput(
     );
   }
 
-  if (hasUniform) {
+  const uniformWeight: unknown = getOwnProperty(input, "weight");
+  const uniformColor: unknown = getOwnProperty(input, "color");
+  const uniformStyle: unknown = getOwnProperty(input, "style");
+
+  const sideTop: unknown = getOwnProperty(input, "top");
+  const sideRight: unknown = getOwnProperty(input, "right");
+  const sideBottom: unknown = getOwnProperty(input, "bottom");
+  const sideLeft: unknown = getOwnProperty(input, "left");
+
+  if (hasUniformKey) {
     if (typeof uniformWeight !== "number" || typeof uniformColor !== "string") {
       throw new F10Error(
         "INVALID_BOX_STROKE",
@@ -193,13 +253,14 @@ export function normalizeBoxStrokeInput(
       );
     }
     if (uniformStyle !== undefined && !isStrokeStyle(uniformStyle)) {
+      const stylePath = joinAstPath(astPath, "style");
       throw new F10Error(
         "INVALID_BOX_STROKE",
-        `invalid box stroke at \`${astPath}.style\`: expected "solid" | "dashed" | "dotted"`,
-        { astPath: `${astPath}.style` },
+        `invalid box stroke at \`${stylePath}\`: expected "solid" | "dashed" | "dotted"`,
+        { astPath: stylePath },
       );
     }
-    const weight = normalizeFiniteNumber(uniformWeight, `${astPath}.weight`);
+    const weight = normalizeFiniteNumber(uniformWeight, joinAstPath(astPath, "weight"));
     return {
       top: makeStrokeSide(weight, uniformColor, uniformStyle),
       right: makeStrokeSide(weight, uniformColor, uniformStyle),
@@ -208,14 +269,13 @@ export function normalizeBoxStrokeInput(
     };
   }
 
+  const hasSide =
+    sideTop !== undefined ||
+    sideRight !== undefined ||
+    sideBottom !== undefined ||
+    sideLeft !== undefined;
+
   if (!hasSide) {
-    if (Object.entries(input).some(([, value]) => value !== undefined)) {
-      throw new F10Error(
-        "INVALID_BOX_STROKE",
-        `invalid box stroke at \`${astPath}\`: expected uniform keys (weight, color, style) or per-side keys (top, right, bottom, left)`,
-        { astPath },
-      );
-    }
     return undefined;
   }
 
@@ -226,16 +286,16 @@ export function normalizeBoxStrokeInput(
     left?: StrokeSideSpec;
   } = {};
   if (sideTop !== undefined) {
-    out.top = normalizeStrokeSideInput(sideTop, `${astPath}.top`);
+    out.top = normalizeStrokeSideInput(sideTop, joinAstPath(astPath, "top"));
   }
   if (sideRight !== undefined) {
-    out.right = normalizeStrokeSideInput(sideRight, `${astPath}.right`);
+    out.right = normalizeStrokeSideInput(sideRight, joinAstPath(astPath, "right"));
   }
   if (sideBottom !== undefined) {
-    out.bottom = normalizeStrokeSideInput(sideBottom, `${astPath}.bottom`);
+    out.bottom = normalizeStrokeSideInput(sideBottom, joinAstPath(astPath, "bottom"));
   }
   if (sideLeft !== undefined) {
-    out.left = normalizeStrokeSideInput(sideLeft, `${astPath}.left`);
+    out.left = normalizeStrokeSideInput(sideLeft, joinAstPath(astPath, "left"));
   }
   return out;
 }
@@ -254,8 +314,8 @@ export function normalizeAxisLimitsInput(
         { astPath },
       );
     }
-    const minPath = astPath.length === 0 ? "min" : `${astPath}.min`;
-    const maxPath = astPath.length === 0 ? "max" : `${astPath}.max`;
+    const minPath = joinAstPath(astPath, "min");
+    const maxPath = joinAstPath(astPath, "max");
     return {
       min: normalizeFiniteF64(input[0], minPath),
       max: normalizeFiniteF64(input[1], maxPath),

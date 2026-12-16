@@ -55,9 +55,16 @@ import type {
   TextSpec,
   ThemeSpec,
 } from "./spec.js";
+import { normalizeThemeSpec } from "./theme.js";
 import {
+  assertAllowedKeys,
+  assertArrayInput,
+  assertObjectInput,
+  assertPlainOptions,
   defineDataProperty,
   formatMapKey,
+  keysOf,
+  mapDense,
   normalizeFiniteNumber,
   normalizeGridColumnTrack,
   normalizeGridRowTrack,
@@ -67,7 +74,6 @@ import {
   normalizeSlotSize,
   normalizeSpanStyle,
   normalizeTableColumnWidth,
-  normalizeThemeSpec,
 } from "./validate.js";
 
 /** Conditional authoring wrapper; `null`, `undefined`, and `false` entries are omitted. */
@@ -323,6 +329,241 @@ export interface NumberMarkerOptions {
   readonly suffix?: string;
 }
 
+const NUMBER_MARKER_OPTION_KEYS = keysOf<NumberMarkerOptions>({
+  start: true,
+  suffix: true,
+});
+
+const PAGE_SIZE_KEYS = keysOf<PageSizeSpec>({
+  width: true,
+  height: true,
+});
+
+const DOCUMENT_METADATA_KEYS = keysOf<DocumentMetadata>({
+  title: true,
+  author: true,
+  subject: true,
+  keywords: true,
+});
+
+const DOCUMENT_OPTION_KEYS = keysOf<DocumentOptions>({
+  metadata: true,
+  defaultPageSize: true,
+  themes: true,
+  defaultTheme: true,
+  pages: true,
+});
+
+const PAGE_OPTION_KEYS = keysOf<PageOptions>({
+  id: true,
+  size: true,
+  fill: true,
+  pageNumber: true,
+  bookmark: true,
+  theme: true,
+  root: true,
+});
+
+const BOX_OPTION_KEYS = keysOf<BoxOptions>({
+  width: true,
+  height: true,
+  maxWidth: true,
+  aspect: true,
+  padding: true,
+  fill: true,
+  stroke: true,
+  radius: true,
+  clip: true,
+  opacity: true,
+  align: true,
+  valign: true,
+  theme: true,
+  label: true,
+  child: true,
+});
+
+const SPACER_OPTION_KEYS = keysOf<SpacerOptions>({
+  width: true,
+  height: true,
+  label: true,
+});
+
+const FLEX_ITEM_KEYS = keysOf<FlexItemSpec>({
+  size: true,
+  node: true,
+});
+
+const STACK_OPTION_KEYS = keysOf<StackOptions>({
+  gap: true,
+  align: true,
+  justify: true,
+  label: true,
+});
+
+const ROW_OPTION_KEYS = keysOf<RowOptions>({
+  gap: true,
+  valign: true,
+  justify: true,
+  label: true,
+});
+
+const GRID_ITEM_OPTION_KEYS = keysOf<GridItemOptions>({
+  col: true,
+  row: true,
+  colSpan: true,
+  rowSpan: true,
+});
+
+const GRID_ITEM_KEYS = keysOf<GridItemSpec>({
+  col: true,
+  row: true,
+  colSpan: true,
+  rowSpan: true,
+  node: true,
+});
+
+const GRID_OPTION_KEYS = keysOf<GridOptions>({
+  cols: true,
+  columns: true,
+  rows: true,
+  gap: true,
+  colGap: true,
+  rowGap: true,
+  align: true,
+  valign: true,
+  label: true,
+});
+
+const LAYER_ITEM_OPTION_KEYS = keysOf<LayerItemOptions>({
+  align: true,
+  valign: true,
+  inset: true,
+});
+
+const LAYER_ITEM_KEYS = keysOf<LayerItemInput>({
+  align: true,
+  valign: true,
+  inset: true,
+  node: true,
+});
+
+const LAYER_OPTION_KEYS = keysOf<LayerOptions>({
+  label: true,
+});
+
+const TEXT_OPTION_KEYS = keysOf<TextOptions>({
+  color: true,
+  align: true,
+  label: true,
+});
+
+const LIST_ITEM_OBJECT_KEYS = keysOf<ListItemObjectInput>({
+  runs: true,
+  children: true,
+});
+
+const LIST_OPTION_KEYS = keysOf<ListOptions>({
+  textStyle: true,
+  color: true,
+  marker: true,
+  markerColor: true,
+  markerTextStyle: true,
+  indent: true,
+  subIndent: true,
+  itemGap: true,
+  label: true,
+  items: true,
+});
+
+const TABLE_COLUMN_OPTION_KEYS = keysOf<TableColumnOptions>({
+  align: true,
+  fill: true,
+  color: true,
+  textStyle: true,
+});
+
+const TABLE_COLUMN_INPUT_KEYS = keysOf<TableColumnInput>({
+  width: true,
+  align: true,
+  fill: true,
+  color: true,
+  textStyle: true,
+});
+
+const TABLE_CELL_OPTION_KEYS = keysOf<TableCellOptions>({
+  colSpan: true,
+  align: true,
+  valign: true,
+  indent: true,
+  fill: true,
+  color: true,
+  textStyle: true,
+});
+
+const TABLE_CELL_OBJECT_KEYS = keysOf<TableCellObjectInput>({
+  colSpan: true,
+  align: true,
+  valign: true,
+  indent: true,
+  fill: true,
+  color: true,
+  textStyle: true,
+  runs: true,
+});
+
+const TABLE_HEADER_ROW_OPTION_KEYS = keysOf<TableHeaderRowOptions>({
+  fill: true,
+});
+
+const TABLE_HEADER_ROW_OBJECT_KEYS = keysOf<TableHeaderRowObjectInput>({
+  fill: true,
+  cells: true,
+});
+
+const TABLE_ROW_OPTION_KEYS = keysOf<TableRowOptions>({
+  kind: true,
+  fill: true,
+});
+
+const TABLE_ROW_OBJECT_KEYS = keysOf<TableRowObjectInput>({
+  kind: true,
+  fill: true,
+  cells: true,
+});
+
+const TABLE_OPTION_KEYS = keysOf<TableOptions>({
+  tableStyle: true,
+  columns: true,
+  headers: true,
+  rows: true,
+  label: true,
+});
+
+const IMAGE_OPTION_KEYS = keysOf<ImageOptions>({
+  fit: true,
+  label: true,
+  width: true,
+  height: true,
+  maxWidth: true,
+  aspect: true,
+  padding: true,
+  fill: true,
+  stroke: true,
+  radius: true,
+  clip: true,
+  opacity: true,
+  align: true,
+  valign: true,
+  theme: true,
+});
+
+const RULE_OPTION_KEYS = keysOf<RuleOptions>({
+  weight: true,
+  color: true,
+  style: true,
+  label: true,
+});
+
 export function isReadonlyArray(value: unknown): value is readonly unknown[] {
   return Array.isArray(value);
 }
@@ -391,7 +632,7 @@ export function solidFill(color: string): SolidFillSpec {
 }
 
 export function linearGradient(options: LinearGradientOptions): LinearGradientFillSpec {
-  return normalizeLinearGradient(options, "");
+  return normalizeLinearGradient(options, "", new Set(), "untagged");
 }
 
 export function noFill(): { readonly type: "none" } {
@@ -448,6 +689,7 @@ export function dashMarker(width: number, thickness: number): ListMarkerSpec {
 }
 
 export function numberMarker(options?: NumberMarkerOptions): ListMarkerSpec {
+  assertPlainOptions(options, "numberMarker options", NUMBER_MARKER_OPTION_KEYS, "");
   const out: { type: "number"; start?: number; suffix?: string } = { type: "number" };
   if (options?.start !== undefined) {
     out.start = normalizeFiniteNumber(options.start, "start");
@@ -518,17 +760,24 @@ export function pageRef(targetId: string): InlineSpec {
 // ---------------------------------------------------------------------------
 
 export function document(options: DocumentOptions): DocumentSpec {
+  assertObjectInput(options, "");
+  assertAllowedKeys(options, DOCUMENT_OPTION_KEYS, "document options", "");
+
+  assertObjectInput(options.defaultPageSize, "defaultPageSize");
+  assertAllowedKeys(options.defaultPageSize, PAGE_SIZE_KEYS, "page size", "defaultPageSize");
   const defaultPageSize: PageSizeSpec = {
     width: normalizeFiniteNumber(options.defaultPageSize.width, "defaultPageSize.width"),
     height: normalizeFiniteNumber(options.defaultPageSize.height, "defaultPageSize.height"),
   };
 
+  assertObjectInput(options.themes, "themes");
   const themes: Record<string, ThemeSpec> = {};
   for (const [key, value] of Object.entries(options.themes)) {
     if (value === undefined) continue;
     defineDataProperty(themes, key, normalizeThemeSpec(value, formatMapKey("themes", key)));
   }
 
+  assertArrayInput(options.pages, "pages");
   const pages = compactMaybe(options.pages);
 
   const out: {
@@ -545,6 +794,8 @@ export function document(options: DocumentOptions): DocumentSpec {
   };
 
   if (options.metadata !== undefined) {
+    assertObjectInput(options.metadata, "metadata");
+    assertAllowedKeys(options.metadata, DOCUMENT_METADATA_KEYS, "document metadata", "metadata");
     const meta: {
       title?: string;
       author?: string;
@@ -554,7 +805,10 @@ export function document(options: DocumentOptions): DocumentSpec {
     if (options.metadata.title !== undefined) meta.title = options.metadata.title;
     if (options.metadata.author !== undefined) meta.author = options.metadata.author;
     if (options.metadata.subject !== undefined) meta.subject = options.metadata.subject;
-    if (options.metadata.keywords !== undefined) meta.keywords = [...options.metadata.keywords];
+    if (options.metadata.keywords !== undefined) {
+      assertArrayInput(options.metadata.keywords, "metadata.keywords");
+      meta.keywords = [...options.metadata.keywords];
+    }
     out.metadata = meta;
   }
 
@@ -562,6 +816,7 @@ export function document(options: DocumentOptions): DocumentSpec {
 }
 
 export function page(options?: PageOptions, root?: Maybe<NodeSpec>): PageSpec {
+  assertPlainOptions(options, "page options", PAGE_OPTION_KEYS, "");
   if (options?.root !== undefined && root !== undefined) {
     throw new F10Error(
       "INVALID_VALUE",
@@ -582,6 +837,8 @@ export function page(options?: PageOptions, root?: Maybe<NodeSpec>): PageSpec {
 
   if (options?.id !== undefined) out.id = options.id;
   if (options?.size !== undefined) {
+    assertObjectInput(options.size, "size");
+    assertAllowedKeys(options.size, PAGE_SIZE_KEYS, "page size", "size");
     out.size = {
       width: normalizeFiniteNumber(options.size.width, "size.width"),
       height: normalizeFiniteNumber(options.size.height, "size.height"),
@@ -607,6 +864,7 @@ export function page(options?: PageOptions, root?: Maybe<NodeSpec>): PageSpec {
 // ---------------------------------------------------------------------------
 
 export function box(options?: BoxOptions, child?: Maybe<NodeSpec>): BoxSpec {
+  assertPlainOptions(options, "box options", BOX_OPTION_KEYS, "");
   if (options?.child !== undefined && child !== undefined) {
     throw new F10Error(
       "INVALID_VALUE",
@@ -678,6 +936,8 @@ export function box(options?: BoxOptions, child?: Maybe<NodeSpec>): BoxSpec {
 }
 
 export function spacer(options: SpacerOptions): BoxSpec {
+  assertObjectInput(options, "");
+  assertAllowedKeys(options, SPACER_OPTION_KEYS, "spacer options", "");
   if (options.width === undefined && options.height === undefined) {
     throw new F10Error("INVALID_VALUE", "spacer requires at least one of `width` or `height`");
   }
@@ -711,13 +971,26 @@ export function spring(weight = 1, label?: string): FlexItemSpec {
   return flex(weight, box(label !== undefined ? { label } : undefined));
 }
 
+function isOwnNodeWrapper<T extends { readonly node: NodeSpec }>(value: NodeSpec | T): value is T {
+  return Object.hasOwn(value, "node");
+}
+
+function isOwnTaggedInline(
+  value: InlineSpec | ListItemObjectInput | TableCellObjectInput,
+): value is InlineSpec {
+  return Object.hasOwn(value, "type");
+}
+
 function normalizeFlexChild(item: FlexChildInput, idx: number): FlexItemSpec {
-  if ("node" in item) {
+  const itemPath = `children[${idx}]`;
+  assertObjectInput(item, itemPath);
+  if (isOwnNodeWrapper(item)) {
+    assertAllowedKeys(item, FLEX_ITEM_KEYS, "flex item", itemPath);
     if (item.size === undefined) {
       return { size: { type: "auto" }, node: item.node };
     }
     return {
-      size: normalizeSlotSize(item.size, `children[${idx}].size`),
+      size: normalizeSlotSize(item.size, `${itemPath}.size`),
       node: item.node,
     };
   }
@@ -734,10 +1007,21 @@ export function stack(
   maybeChildren?: readonly Maybe<FlexChildInput>[],
 ): StackSpec {
   if (isReadonlyArray(optionsOrChildren)) {
+    if (maybeChildren !== undefined) {
+      throw new F10Error(
+        "INVALID_VALUE",
+        "stack cannot specify a second argument when the first argument is a children array",
+      );
+    }
     return {
       type: "stack",
       children: compactMaybe(optionsOrChildren).map(normalizeFlexChild),
     };
+  }
+  assertObjectInput(optionsOrChildren, "");
+  assertAllowedKeys(optionsOrChildren, STACK_OPTION_KEYS, "stack options", "");
+  if (maybeChildren !== undefined) {
+    assertArrayInput(maybeChildren, "children");
   }
   const options = optionsOrChildren;
   const out: {
@@ -765,10 +1049,21 @@ export function row(
   maybeChildren?: readonly Maybe<FlexChildInput>[],
 ): RowSpec {
   if (isReadonlyArray(optionsOrChildren)) {
+    if (maybeChildren !== undefined) {
+      throw new F10Error(
+        "INVALID_VALUE",
+        "row cannot specify a second argument when the first argument is a children array",
+      );
+    }
     return {
       type: "row",
       children: compactMaybe(optionsOrChildren).map(normalizeFlexChild),
     };
+  }
+  assertObjectInput(optionsOrChildren, "");
+  assertAllowedKeys(optionsOrChildren, ROW_OPTION_KEYS, "row options", "");
+  if (maybeChildren !== undefined) {
+    assertArrayInput(maybeChildren, "children");
   }
   const options = optionsOrChildren;
   const out: {
@@ -790,6 +1085,8 @@ export function row(
 }
 
 export function gridItem(options: GridItemOptions, node: NodeSpec): GridItemSpec {
+  assertObjectInput(options, "");
+  assertAllowedKeys(options, GRID_ITEM_OPTION_KEYS, "gridItem options", "");
   const out: {
     col?: number;
     row?: number;
@@ -809,7 +1106,10 @@ export function gridItem(options: GridItemOptions, node: NodeSpec): GridItemSpec
 }
 
 function normalizeGridChild(item: GridChildInput, idx: number): GridItemSpec {
-  if ("node" in item) {
+  const itemPath = `children[${idx}]`;
+  assertObjectInput(item, itemPath);
+  if (isOwnNodeWrapper(item)) {
+    assertAllowedKeys(item, GRID_ITEM_KEYS, "grid item", itemPath);
     const out: {
       col?: number;
       row?: number;
@@ -817,22 +1117,29 @@ function normalizeGridChild(item: GridChildInput, idx: number): GridItemSpec {
       rowSpan?: number;
       node: NodeSpec;
     } = { node: item.node };
-    if (item.col !== undefined) out.col = normalizeFiniteNumber(item.col, `children[${idx}].col`);
-    if (item.row !== undefined) out.row = normalizeFiniteNumber(item.row, `children[${idx}].row`);
+    if (item.col !== undefined) out.col = normalizeFiniteNumber(item.col, `${itemPath}.col`);
+    if (item.row !== undefined) out.row = normalizeFiniteNumber(item.row, `${itemPath}.row`);
     if (item.colSpan !== undefined) {
-      out.colSpan = normalizeFiniteNumber(item.colSpan, `children[${idx}].colSpan`);
+      out.colSpan = normalizeFiniteNumber(item.colSpan, `${itemPath}.colSpan`);
     }
     if (item.rowSpan !== undefined) {
-      out.rowSpan = normalizeFiniteNumber(item.rowSpan, `children[${idx}].rowSpan`);
+      out.rowSpan = normalizeFiniteNumber(item.rowSpan, `${itemPath}.rowSpan`);
     }
     return out;
   }
   return { node: item };
 }
 
+// Bounds scalar `cols` Array.from shorthand expansion against OOM; explicit `columns` arrays remain uncapped.
 const MAX_GRID_COLS = 10_000;
 
 export function grid(options: GridOptions, children?: readonly Maybe<GridChildInput>[]): GridSpec {
+  assertObjectInput(options, "");
+  assertAllowedKeys(options, GRID_OPTION_KEYS, "grid options", "");
+  if (children !== undefined) {
+    assertArrayInput(children, "children");
+  }
+
   const hasCols = options.cols !== undefined;
   const hasColumns = options.columns !== undefined;
   if (hasCols && hasColumns) {
@@ -854,9 +1161,16 @@ export function grid(options: GridOptions, children?: readonly Maybe<GridChildIn
     }
     columns = Array.from({ length: count }, () => ({ type: "fr" as const, weight: 1 }));
   } else {
-    columns = (options.columns ?? []).map((track, idx) =>
-      normalizeGridColumnTrack(track, `columns[${idx}]`),
-    );
+    assertArrayInput(options.columns, "columns");
+    columns = mapDense(options.columns, (track, idx) => {
+      const trackPath = `columns[${idx}]`;
+      if (track === undefined) {
+        throw new F10Error("INVALID_VALUE", `invalid value at \`${trackPath}\`: expected object`, {
+          astPath: trackPath,
+        });
+      }
+      return normalizeGridColumnTrack(track, trackPath);
+    });
   }
 
   const normalizedGap =
@@ -883,7 +1197,16 @@ export function grid(options: GridOptions, children?: readonly Maybe<GridChildIn
   };
 
   if (options.rows !== undefined) {
-    out.rows = options.rows.map((track, idx) => normalizeGridRowTrack(track, `rows[${idx}]`));
+    assertArrayInput(options.rows, "rows");
+    out.rows = mapDense(options.rows, (track, idx) => {
+      const trackPath = `rows[${idx}]`;
+      if (track === undefined) {
+        throw new F10Error("INVALID_VALUE", `invalid value at \`${trackPath}\`: expected object`, {
+          astPath: trackPath,
+        });
+      }
+      return normalizeGridRowTrack(track, trackPath);
+    });
   }
   if (colGap !== undefined) out.colGap = colGap;
   if (rowGap !== undefined) out.rowGap = rowGap;
@@ -895,6 +1218,8 @@ export function grid(options: GridOptions, children?: readonly Maybe<GridChildIn
 }
 
 export function layerItem(options: LayerItemOptions, node: NodeSpec): LayerItemSpec {
+  assertObjectInput(options, "");
+  assertAllowedKeys(options, LAYER_ITEM_OPTION_KEYS, "layerItem options", "");
   const out: {
     align?: Align;
     valign?: Align;
@@ -910,7 +1235,10 @@ export function layerItem(options: LayerItemOptions, node: NodeSpec): LayerItemS
 }
 
 function normalizeLayerChild(item: LayerChildInput, idx: number): LayerItemSpec {
-  if ("node" in item) {
+  const itemPath = `children[${idx}]`;
+  assertObjectInput(item, itemPath);
+  if (isOwnNodeWrapper(item)) {
+    assertAllowedKeys(item, LAYER_ITEM_KEYS, "layer item", itemPath);
     const out: {
       align?: Align;
       valign?: Align;
@@ -920,7 +1248,7 @@ function normalizeLayerChild(item: LayerChildInput, idx: number): LayerItemSpec 
     if (item.align !== undefined) out.align = item.align;
     if (item.valign !== undefined) out.valign = item.valign;
     if (item.inset !== undefined) {
-      out.inset = normalizeEdgesInput(item.inset, `children[${idx}].inset`);
+      out.inset = normalizeEdgesInput(item.inset, `${itemPath}.inset`);
     }
     return out;
   }
@@ -937,10 +1265,21 @@ export function layer(
   maybeChildren?: readonly Maybe<LayerChildInput>[],
 ): LayerSpec {
   if (isReadonlyArray(optionsOrChildren)) {
+    if (maybeChildren !== undefined) {
+      throw new F10Error(
+        "INVALID_VALUE",
+        "layer cannot specify a second argument when the first argument is a children array",
+      );
+    }
     return {
       type: "layer",
       children: compactMaybe(optionsOrChildren).map(normalizeLayerChild),
     };
+  }
+  assertObjectInput(optionsOrChildren, "");
+  assertAllowedKeys(optionsOrChildren, LAYER_OPTION_KEYS, "layer options", "");
+  if (maybeChildren !== undefined) {
+    assertArrayInput(maybeChildren, "children");
   }
   const out: {
     type: "layer";
@@ -959,6 +1298,7 @@ export function layer(
 // ---------------------------------------------------------------------------
 
 export function text(textStyle: string, runs: InlinesInput, options?: TextOptions): TextSpec {
+  assertPlainOptions(options, "text options", TEXT_OPTION_KEYS, "");
   const out: {
     type: "text";
     textStyle: string;
@@ -984,10 +1324,15 @@ function normalizeListItemInput(input: ListItemInput, itemPath: string): ListIte
   if (isReadonlyArray(input)) {
     return { runs: normalizeInlinesInput(input, `${itemPath}.runs`) };
   }
-  if ("type" in input) {
+  assertObjectInput(input, itemPath);
+  if (isOwnTaggedInline(input)) {
     return { runs: [normalizeInline(input, `${itemPath}.runs[0]`)] };
   }
+  assertAllowedKeys(input, LIST_ITEM_OBJECT_KEYS, "list item", itemPath);
   const runs = normalizeInlinesInput(input.runs, `${itemPath}.runs`);
+  if (input.children !== undefined) {
+    assertArrayInput(input.children, `${itemPath}.children`);
+  }
   const nested =
     input.children !== undefined
       ? compactMaybe(input.children).map((child, idx) =>
@@ -1002,6 +1347,9 @@ export function listItem(
   children?: readonly Maybe<ListItemInput>[],
 ): ListItemSpec {
   const normalizedRuns = normalizeInlinesInput(runs, "runs");
+  if (children !== undefined) {
+    assertArrayInput(children, "children");
+  }
   const normalizedChildren =
     children !== undefined
       ? compactMaybe(children).map((child, idx) =>
@@ -1014,6 +1362,8 @@ export function listItem(
 }
 
 export function list(options: ListOptions, items?: readonly Maybe<ListItemInput>[]): ListSpec {
+  assertObjectInput(options, "");
+  assertAllowedKeys(options, LIST_OPTION_KEYS, "list options", "");
   if (options.items !== undefined && items !== undefined) {
     throw new F10Error(
       "INVALID_VALUE",
@@ -1021,6 +1371,11 @@ export function list(options: ListOptions, items?: readonly Maybe<ListItemInput>
     );
   }
 
+  if (options.items !== undefined) {
+    assertArrayInput(options.items, "items");
+  } else if (items !== undefined) {
+    assertArrayInput(items, "items");
+  }
   const rawItems = options.items ?? items ?? [];
   const normalizedItems = compactMaybe(rawItems).map((item, idx) =>
     normalizeListItemInput(item, `items[${idx}]`),
@@ -1057,6 +1412,8 @@ export function list(options: ListOptions, items?: readonly Maybe<ListItemInput>
 }
 
 function normalizeTableColumnInput(col: TableColumnInput, astPath: string): TableColumnSpec {
+  assertObjectInput(col, astPath);
+  assertAllowedKeys(col, TABLE_COLUMN_INPUT_KEYS, "table column", astPath);
   const out: {
     width: TableColumnWidthSpec;
     align?: TextAlign;
@@ -1077,6 +1434,7 @@ export function tableColumn(
   width: TableColumnWidthSpec,
   options?: TableColumnOptions,
 ): TableColumnSpec {
+  assertPlainOptions(options, "tableColumn options", TABLE_COLUMN_OPTION_KEYS, "");
   return normalizeTableColumnInput(
     {
       width,
@@ -1093,6 +1451,8 @@ function normalizeTableCellObjectInput(
   input: TableCellObjectInput,
   cellPath: string,
 ): TableCellSpec {
+  assertObjectInput(input, cellPath);
+  assertAllowedKeys(input, TABLE_CELL_OBJECT_KEYS, "table cell", cellPath);
   const out: {
     colSpan?: number;
     align?: TextAlign;
@@ -1129,13 +1489,15 @@ function normalizeTableCellInput(input: TableCellInput, cellPath: string): Table
   if (isReadonlyArray(input)) {
     return { runs: normalizeInlinesInput(input, `${cellPath}.runs`) };
   }
-  if ("type" in input) {
+  assertObjectInput(input, cellPath);
+  if (isOwnTaggedInline(input)) {
     return { runs: [normalizeInline(input, `${cellPath}.runs[0]`)] };
   }
   return normalizeTableCellObjectInput(input, cellPath);
 }
 
 export function tableCell(runs: InlinesInput, options?: TableCellOptions): TableCellSpec {
+  assertPlainOptions(options, "tableCell options", TABLE_CELL_OPTION_KEYS, "");
   return normalizeTableCellObjectInput({ ...options, runs }, "cell");
 }
 
@@ -1150,6 +1512,9 @@ function normalizeTableHeaderRowInput(
       ),
     };
   }
+  assertObjectInput(input, rowPath);
+  assertAllowedKeys(input, TABLE_HEADER_ROW_OBJECT_KEYS, "table header row", rowPath);
+  assertArrayInput(input.cells, `${rowPath}.cells`);
   const cells = compactMaybe(input.cells).map((cell, idx) =>
     normalizeTableCellInput(cell, `${rowPath}.cells[${idx}]`),
   );
@@ -1163,6 +1528,8 @@ export function tableHeaderRow(
   cells: readonly Maybe<TableCellInput>[],
   options?: TableHeaderRowOptions,
 ): TableHeaderRowSpec {
+  assertArrayInput(cells, "cells");
+  assertPlainOptions(options, "tableHeaderRow options", TABLE_HEADER_ROW_OPTION_KEYS, "");
   return normalizeTableHeaderRowInput(
     options?.fill !== undefined ? { fill: options.fill, cells } : { cells },
     "header",
@@ -1177,6 +1544,9 @@ function normalizeTableRowInput(input: TableRowInput, rowPath: string): TableRow
       ),
     };
   }
+  assertObjectInput(input, rowPath);
+  assertAllowedKeys(input, TABLE_ROW_OBJECT_KEYS, "table row", rowPath);
+  assertArrayInput(input.cells, `${rowPath}.cells`);
   const cells = compactMaybe(input.cells).map((cell, idx) =>
     normalizeTableCellInput(cell, `${rowPath}.cells[${idx}]`),
   );
@@ -1196,6 +1566,8 @@ export function tableRow(
   cells: readonly Maybe<TableCellInput>[],
   options?: TableRowOptions,
 ): TableRowSpec {
+  assertArrayInput(cells, "cells");
+  assertPlainOptions(options, "tableRow options", TABLE_ROW_OPTION_KEYS, "");
   return normalizeTableRowInput(
     {
       ...(options?.kind !== undefined ? { kind: options.kind } : {}),
@@ -1207,6 +1579,16 @@ export function tableRow(
 }
 
 export function table(options: TableOptions): TableSpec {
+  assertObjectInput(options, "");
+  assertAllowedKeys(options, TABLE_OPTION_KEYS, "table options", "");
+  assertArrayInput(options.columns, "columns");
+  if (options.headers !== undefined) {
+    assertArrayInput(options.headers, "headers");
+  }
+  if (options.rows !== undefined) {
+    assertArrayInput(options.rows, "rows");
+  }
+
   const columns = compactMaybe(options.columns).map((col, idx) =>
     normalizeTableColumnInput(col, `columns[${idx}]`),
   );
@@ -1315,6 +1697,7 @@ export function wrapInBox(
 export function image(key: string, options?: ImageLeafOptions): ImageSpec;
 export function image(key: string, options?: ImageOptions): ImageSpec | BoxSpec;
 export function image(key: string, options?: ImageOptions): ImageSpec | BoxSpec {
+  assertPlainOptions(options, "image options", IMAGE_OPTION_KEYS, "");
   if (options === undefined || !hasBoxWrapperOption(options)) {
     const leaf: {
       type: "image";
@@ -1338,6 +1721,8 @@ export function image(key: string, options?: ImageOptions): ImageSpec | BoxSpec 
 }
 
 export function rule(direction: Direction, options: RuleOptions): RuleSpec {
+  assertObjectInput(options, "");
+  assertAllowedKeys(options, RULE_OPTION_KEYS, "rule options", "");
   const out: {
     type: "rule";
     direction: Direction;

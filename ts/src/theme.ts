@@ -16,11 +16,18 @@ import type {
   ThemeSpec,
 } from "./spec.js";
 import {
+  assertAllowedKeys,
+  assertArrayInput,
+  assertObjectInput,
   defineDataProperty,
   formatMapKey,
   isPlainRecord,
+  joinAstPath,
+  keysOf,
   normalizeFiniteNumber,
   normalizeTableBorderSpec,
+  withCycleGuard,
+  withObjectCycleGuard,
 } from "./validate.js";
 
 export type TextStyleInput = TextStyleSpec;
@@ -176,6 +183,164 @@ type CheckedDraft<Spec extends object, Draft extends object> = [keyof Spec] exte
   : never;
 
 type NullFieldPolicy = "clear" | "forbid";
+type ThemeBuildMode = "input" | "canonical";
+
+const VALIGN_KEYS = [
+  "valign",
+  "headerValign",
+  "sectionValign",
+  "subtotalValign",
+  "totalValign",
+] as const;
+
+const TEXT_STYLE_KEYS = [
+  "headerTextStyle",
+  "sectionTextStyle",
+  "subtotalTextStyle",
+  "totalTextStyle",
+] as const;
+
+const FILL_KEYS = [
+  "baseFill",
+  "headerFill",
+  "stripeFill",
+  "sectionFill",
+  "subtotalFill",
+  "totalFill",
+] as const;
+
+const BORDER_KEYS = [
+  "topRule",
+  "bottomRule",
+  "headerRowRule",
+  "headerBottom",
+  "rowRule",
+  "sectionTop",
+  "sectionBottom",
+  "subtotalTop",
+  "subtotalBottom",
+  "totalTop",
+  "totalBottom",
+  "colRule",
+] as const;
+
+const TABLE_STYLE_BASE_KEYS = [
+  "cellPadding",
+  "headerPadding",
+  ...VALIGN_KEYS,
+  "textStyle",
+  ...TEXT_STYLE_KEYS,
+  ...FILL_KEYS,
+  ...BORDER_KEYS,
+] as const;
+
+function keySetFromExactTuple<T extends object, const K extends readonly (keyof T & string)[]>(
+  keys: [keyof T] extends [K[number]] ? K : never,
+): ReadonlySet<string> {
+  const list: readonly string[] = keys;
+  return new Set<string>(list);
+}
+
+const THEME_INPUT_KEYS = keysOf<ThemeInput>({
+  colors: true,
+  fonts: true,
+  textStyles: true,
+  tableStyles: true,
+  chart: true,
+});
+
+const THEME_PATCH_KEYS = keysOf<ThemePatch>({
+  colors: true,
+  fonts: true,
+  textStyles: true,
+  tableStyles: true,
+  chart: true,
+});
+
+const TEXT_STYLE_INPUT_KEYS = keysOf<TextStyleInput>({
+  fontRole: true,
+  size: true,
+  weight: true,
+  italic: true,
+  leading: true,
+  letterSpacing: true,
+  color: true,
+  strongWeight: true,
+  strongColor: true,
+  linkColor: true,
+  linkUnderline: true,
+  tnum: true,
+});
+
+const TEXT_STYLE_PATCH_KEYS = keysOf<TextStylePatch>({
+  extends: true,
+  fontRole: true,
+  size: true,
+  weight: true,
+  italic: true,
+  leading: true,
+  letterSpacing: true,
+  color: true,
+  strongWeight: true,
+  strongColor: true,
+  linkColor: true,
+  linkUnderline: true,
+  tnum: true,
+});
+
+const TABLE_STYLE_INPUT_KEYS = keySetFromExactTuple<TableStyleInput, typeof TABLE_STYLE_BASE_KEYS>(
+  TABLE_STYLE_BASE_KEYS,
+);
+
+const TABLE_STYLE_PATCH_KEYS = keySetFromExactTuple<
+  TableStylePatch,
+  readonly ["extends", ...typeof TABLE_STYLE_BASE_KEYS]
+>(["extends", ...TABLE_STYLE_BASE_KEYS]);
+
+const CHART_THEME_KEYS = keysOf<ChartThemeSpec>({
+  fontRole: true,
+  series: true,
+  actualColor: true,
+  forecastColor: true,
+  positiveColor: true,
+  negativeColor: true,
+  mutedBarColor: true,
+  axisColor: true,
+  gridColor: true,
+  labelColor: true,
+  mutedLabelColor: true,
+  forecastZoneFill: true,
+  legendCardFill: true,
+  legendCardBorder: true,
+  calloutFill: true,
+  referenceLineColor: true,
+  markerHaloColor: true,
+  compactThresholds: true,
+  minPlotSize: true,
+  typography: true,
+});
+
+const CHART_COMPACT_THRESHOLDS_KEYS = keysOf<ChartCompactThresholdsSpec>({
+  narrowWidth: true,
+  shortHeight: true,
+});
+
+const CHART_MIN_PLOT_SIZE_KEYS = keysOf<ChartMinPlotSizeSpec>({
+  width: true,
+  height: true,
+});
+
+const CHART_TYPOGRAPHY_KEYS = keysOf<ChartTypographySpec>({
+  regular: true,
+  compact: true,
+});
+
+const CHART_TYPOGRAPHY_SCALE_KEYS = keysOf<ChartTypographyScaleSpec>({
+  tickSize: true,
+  axisLabelSize: true,
+  valueSize: true,
+  legendSize: true,
+});
 
 type MutableTheme = CheckedDraft<
   ThemeSpec,
@@ -346,12 +511,34 @@ function mergeOptionalValue<T>(
   return baseValue;
 }
 
-function assertPlainStyleRecord(value: unknown, astPath: string): void {
-  if (!isPlainRecord(value)) {
-    throw new F10Error("INVALID_VALUE", `invalid value at \`${astPath}\`: expected object`, {
-      astPath,
-    });
-  }
+function cloneDenseStringArray(
+  items: readonly string[],
+  astPath: string,
+  seen: Set<object>,
+): string[] {
+  assertArrayInput(items, astPath);
+  return withCycleGuard(items, astPath, seen, () => {
+    const out: string[] = [];
+    for (let idx = 0; idx < items.length; idx += 1) {
+      if (!Object.hasOwn(items, idx)) {
+        const itemPath = `${astPath}[${idx}]`;
+        throw new F10Error(
+          "INVALID_VALUE",
+          `invalid value at \`${itemPath}\`: sparse array holes are not allowed`,
+          { astPath: itemPath },
+        );
+      }
+      const entry = items[idx];
+      if (entry === undefined) {
+        const itemPath = `${astPath}[${idx}]`;
+        throw new F10Error("INVALID_VALUE", `invalid value at \`${itemPath}\`: expected string`, {
+          astPath: itemPath,
+        });
+      }
+      out.push(entry);
+    }
+    return out;
+  });
 }
 
 function buildTextStyle(
@@ -360,104 +547,112 @@ function buildTextStyle(
   styleKey: string,
   astPath: string,
   nullPolicy: NullFieldPolicy,
+  seen: Set<object>,
 ): TextStyleSpec {
-  assertPlainStyleRecord(patch, astPath);
+  return withObjectCycleGuard(patch, astPath, seen, () => {
+    assertAllowedKeys(
+      patch,
+      nullPolicy === "clear" ? TEXT_STYLE_PATCH_KEYS : TEXT_STYLE_INPUT_KEYS,
+      "textStyle",
+      astPath,
+    );
 
-  const fontRole = resolveRequiredField(base?.fontRole, patch.fontRole, "fontRole", astPath);
-  const size = resolveRequiredField(base?.size, patch.size, "size", astPath);
-  const weight = resolveRequiredField(base?.weight, patch.weight, "weight", astPath);
-  const leading = resolveRequiredField(base?.leading, patch.leading, "leading", astPath);
-  const color = resolveRequiredField(base?.color, patch.color, "color", astPath);
+    const fontRole = resolveRequiredField(base?.fontRole, patch.fontRole, "fontRole", astPath);
+    const size = resolveRequiredField(base?.size, patch.size, "size", astPath);
+    const weight = resolveRequiredField(base?.weight, patch.weight, "weight", astPath);
+    const leading = resolveRequiredField(base?.leading, patch.leading, "leading", astPath);
+    const color = resolveRequiredField(base?.color, patch.color, "color", astPath);
 
-  if (base === undefined) {
-    const missing: string[] = [];
-    if (fontRole === undefined) missing.push("fontRole");
-    if (size === undefined) missing.push("size");
-    if (weight === undefined) missing.push("weight");
-    if (leading === undefined) missing.push("leading");
-    if (color === undefined) missing.push("color");
-    if (missing.length > 0) {
+    if (base === undefined) {
+      const missing: string[] = [];
+      if (fontRole === undefined) missing.push("fontRole");
+      if (size === undefined) missing.push("size");
+      if (weight === undefined) missing.push("weight");
+      if (leading === undefined) missing.push("leading");
+      if (color === undefined) missing.push("color");
+      if (missing.length > 0) {
+        throw new F10Error(
+          "INVALID_VALUE",
+          `new textStyle \`${styleKey}\` at \`${astPath}\` is missing required field(s): ${missing.join(", ")}`,
+          { astPath },
+        );
+      }
+    }
+
+    if (
+      fontRole === undefined ||
+      size === undefined ||
+      weight === undefined ||
+      leading === undefined ||
+      color === undefined
+    ) {
       throw new F10Error(
         "INVALID_VALUE",
-        `new textStyle \`${styleKey}\` at \`${astPath}\` is missing required field(s): ${missing.join(", ")}`,
+        `textStyle \`${styleKey}\` at \`${astPath}\` is missing required fields`,
         { astPath },
       );
     }
-  }
 
-  if (
-    fontRole === undefined ||
-    size === undefined ||
-    weight === undefined ||
-    leading === undefined ||
-    color === undefined
-  ) {
-    throw new F10Error(
-      "INVALID_VALUE",
-      `textStyle \`${styleKey}\` at \`${astPath}\` is missing required fields`,
-      { astPath },
+    const out: MutableTextStyle = {
+      fontRole,
+      size: normalizeFiniteNumber(size, `${astPath}.size`),
+      weight: normalizeFiniteNumber(weight, `${astPath}.weight`),
+      leading: normalizeFiniteNumber(leading, `${astPath}.leading`),
+      color,
+    };
+
+    const italic = mergeOptionalValue(base?.italic, patch.italic, nullPolicy, `${astPath}.italic`);
+    if (italic !== undefined) out.italic = italic;
+
+    const letterSpacing = mergeOptionalValue(
+      base?.letterSpacing,
+      patch.letterSpacing,
+      nullPolicy,
+      `${astPath}.letterSpacing`,
     );
-  }
+    if (letterSpacing !== undefined) {
+      out.letterSpacing = normalizeFiniteNumber(letterSpacing, `${astPath}.letterSpacing`);
+    }
 
-  const out: MutableTextStyle = {
-    fontRole,
-    size: normalizeFiniteNumber(size, `${astPath}.size`),
-    weight: normalizeFiniteNumber(weight, `${astPath}.weight`),
-    leading: normalizeFiniteNumber(leading, `${astPath}.leading`),
-    color,
-  };
+    const strongWeight = mergeOptionalValue(
+      base?.strongWeight,
+      patch.strongWeight,
+      nullPolicy,
+      `${astPath}.strongWeight`,
+    );
+    if (strongWeight !== undefined) {
+      out.strongWeight = normalizeFiniteNumber(strongWeight, `${astPath}.strongWeight`);
+    }
 
-  const italic = mergeOptionalValue(base?.italic, patch.italic, nullPolicy, `${astPath}.italic`);
-  if (italic !== undefined) out.italic = italic;
+    const strongColor = mergeOptionalValue(
+      base?.strongColor,
+      patch.strongColor,
+      nullPolicy,
+      `${astPath}.strongColor`,
+    );
+    if (strongColor !== undefined) out.strongColor = strongColor;
 
-  const letterSpacing = mergeOptionalValue(
-    base?.letterSpacing,
-    patch.letterSpacing,
-    nullPolicy,
-    `${astPath}.letterSpacing`,
-  );
-  if (letterSpacing !== undefined) {
-    out.letterSpacing = normalizeFiniteNumber(letterSpacing, `${astPath}.letterSpacing`);
-  }
+    const linkColor = mergeOptionalValue(
+      base?.linkColor,
+      patch.linkColor,
+      nullPolicy,
+      `${astPath}.linkColor`,
+    );
+    if (linkColor !== undefined) out.linkColor = linkColor;
 
-  const strongWeight = mergeOptionalValue(
-    base?.strongWeight,
-    patch.strongWeight,
-    nullPolicy,
-    `${astPath}.strongWeight`,
-  );
-  if (strongWeight !== undefined) {
-    out.strongWeight = normalizeFiniteNumber(strongWeight, `${astPath}.strongWeight`);
-  }
+    const linkUnderline = mergeOptionalValue(
+      base?.linkUnderline,
+      patch.linkUnderline,
+      nullPolicy,
+      `${astPath}.linkUnderline`,
+    );
+    if (linkUnderline !== undefined) out.linkUnderline = linkUnderline;
 
-  const strongColor = mergeOptionalValue(
-    base?.strongColor,
-    patch.strongColor,
-    nullPolicy,
-    `${astPath}.strongColor`,
-  );
-  if (strongColor !== undefined) out.strongColor = strongColor;
+    const tnum = mergeOptionalValue(base?.tnum, patch.tnum, nullPolicy, `${astPath}.tnum`);
+    if (tnum !== undefined) out.tnum = tnum;
 
-  const linkColor = mergeOptionalValue(
-    base?.linkColor,
-    patch.linkColor,
-    nullPolicy,
-    `${astPath}.linkColor`,
-  );
-  if (linkColor !== undefined) out.linkColor = linkColor;
-
-  const linkUnderline = mergeOptionalValue(
-    base?.linkUnderline,
-    patch.linkUnderline,
-    nullPolicy,
-    `${astPath}.linkUnderline`,
-  );
-  if (linkUnderline !== undefined) out.linkUnderline = linkUnderline;
-
-  const tnum = mergeOptionalValue(base?.tnum, patch.tnum, nullPolicy, `${astPath}.tnum`);
-  if (tnum !== undefined) out.tnum = tnum;
-
-  return out;
+    return out;
+  });
 }
 
 function mergeOptionalEdges(
@@ -486,6 +681,7 @@ function mergeOptionalFill(
   patchValue: FillInput | null | undefined,
   nullPolicy: NullFieldPolicy,
   astPath: string,
+  seen: Set<object>,
 ): FillSpec | undefined {
   if (patchValue === null) {
     if (nullPolicy === "forbid") {
@@ -494,10 +690,10 @@ function mergeOptionalFill(
     return undefined;
   }
   if (patchValue !== undefined) {
-    return normalizeFillInput(patchValue, astPath);
+    return normalizeFillInput(patchValue, astPath, seen);
   }
   if (baseValue !== undefined) {
-    return normalizeFillInput(baseValue, astPath);
+    return normalizeFillInput(baseValue, astPath, seen);
   }
   return undefined;
 }
@@ -507,6 +703,7 @@ function mergeOptionalBorder(
   patchValue: TableBorderSpec | null | undefined,
   nullPolicy: NullFieldPolicy,
   astPath: string,
+  seen: Set<object>,
 ): TableBorderSpec | undefined {
   if (patchValue === null) {
     if (nullPolicy === "forbid") {
@@ -515,10 +712,10 @@ function mergeOptionalBorder(
     return undefined;
   }
   if (patchValue !== undefined) {
-    return normalizeTableBorderSpec(patchValue, astPath);
+    return normalizeTableBorderSpec(patchValue, astPath, seen);
   }
   if (baseValue !== undefined) {
-    return normalizeTableBorderSpec(baseValue, astPath);
+    return normalizeTableBorderSpec(baseValue, astPath, seen);
   }
   return undefined;
 }
@@ -529,246 +726,101 @@ function buildTableStyle(
   styleKey: string,
   astPath: string,
   nullPolicy: NullFieldPolicy,
+  seen: Set<object>,
 ): TableStyleSpec {
-  assertPlainStyleRecord(patch, astPath);
+  return withObjectCycleGuard(patch, astPath, seen, () => {
+    assertAllowedKeys(
+      patch,
+      nullPolicy === "clear" ? TABLE_STYLE_PATCH_KEYS : TABLE_STYLE_INPUT_KEYS,
+      "tableStyle",
+      astPath,
+    );
 
-  const cellPaddingInput = resolveRequiredField<EdgesInput>(
-    base?.cellPadding,
-    patch.cellPadding,
-    "cellPadding",
-    astPath,
-  );
-  const textStyle = resolveRequiredField(base?.textStyle, patch.textStyle, "textStyle", astPath);
+    const cellPaddingInput = resolveRequiredField<EdgesInput>(
+      base?.cellPadding,
+      patch.cellPadding,
+      "cellPadding",
+      astPath,
+    );
+    const textStyle = resolveRequiredField(base?.textStyle, patch.textStyle, "textStyle", astPath);
 
-  if (base === undefined) {
-    const missing: string[] = [];
-    if (cellPaddingInput === undefined) missing.push("cellPadding");
-    if (textStyle === undefined) missing.push("textStyle");
-    if (missing.length > 0) {
+    if (base === undefined) {
+      const missing: string[] = [];
+      if (cellPaddingInput === undefined) missing.push("cellPadding");
+      if (textStyle === undefined) missing.push("textStyle");
+      if (missing.length > 0) {
+        throw new F10Error(
+          "INVALID_VALUE",
+          `new tableStyle \`${styleKey}\` at \`${astPath}\` is missing required field(s): ${missing.join(", ")}`,
+          { astPath },
+        );
+      }
+    }
+
+    if (cellPaddingInput === undefined || textStyle === undefined) {
       throw new F10Error(
         "INVALID_VALUE",
-        `new tableStyle \`${styleKey}\` at \`${astPath}\` is missing required field(s): ${missing.join(", ")}`,
+        `tableStyle \`${styleKey}\` at \`${astPath}\` is missing required fields`,
         { astPath },
       );
     }
-  }
 
-  if (cellPaddingInput === undefined || textStyle === undefined) {
-    throw new F10Error(
-      "INVALID_VALUE",
-      `tableStyle \`${styleKey}\` at \`${astPath}\` is missing required fields`,
-      { astPath },
+    const out: MutableTableStyle = {
+      cellPadding: normalizeEdgesInput(cellPaddingInput, `${astPath}.cellPadding`),
+      textStyle,
+    };
+
+    const headerPadding = mergeOptionalEdges(
+      base?.headerPadding,
+      patch.headerPadding,
+      nullPolicy,
+      `${astPath}.headerPadding`,
     );
-  }
+    if (headerPadding !== undefined) out.headerPadding = headerPadding;
 
-  const out: MutableTableStyle = {
-    cellPadding: normalizeEdgesInput(cellPaddingInput, `${astPath}.cellPadding`),
-    textStyle,
-  };
+    for (const key of VALIGN_KEYS) {
+      const merged = mergeOptionalValue(base?.[key], patch[key], nullPolicy, `${astPath}.${key}`);
+      if (merged !== undefined) out[key] = merged;
+    }
 
-  const headerPadding = mergeOptionalEdges(
-    base?.headerPadding,
-    patch.headerPadding,
-    nullPolicy,
-    `${astPath}.headerPadding`,
-  );
-  if (headerPadding !== undefined) out.headerPadding = headerPadding;
+    for (const key of TEXT_STYLE_KEYS) {
+      const merged = mergeOptionalValue(base?.[key], patch[key], nullPolicy, `${astPath}.${key}`);
+      if (merged !== undefined) out[key] = merged;
+    }
 
-  const valign = mergeOptionalValue(base?.valign, patch.valign, nullPolicy, `${astPath}.valign`);
-  if (valign !== undefined) out.valign = valign;
-  const headerValign = mergeOptionalValue(
-    base?.headerValign,
-    patch.headerValign,
-    nullPolicy,
-    `${astPath}.headerValign`,
-  );
-  if (headerValign !== undefined) out.headerValign = headerValign;
-  const sectionValign = mergeOptionalValue(
-    base?.sectionValign,
-    patch.sectionValign,
-    nullPolicy,
-    `${astPath}.sectionValign`,
-  );
-  if (sectionValign !== undefined) out.sectionValign = sectionValign;
-  const subtotalValign = mergeOptionalValue(
-    base?.subtotalValign,
-    patch.subtotalValign,
-    nullPolicy,
-    `${astPath}.subtotalValign`,
-  );
-  if (subtotalValign !== undefined) out.subtotalValign = subtotalValign;
-  const totalValign = mergeOptionalValue(
-    base?.totalValign,
-    patch.totalValign,
-    nullPolicy,
-    `${astPath}.totalValign`,
-  );
-  if (totalValign !== undefined) out.totalValign = totalValign;
+    for (const key of FILL_KEYS) {
+      const merged = mergeOptionalFill(
+        base?.[key],
+        patch[key],
+        nullPolicy,
+        `${astPath}.${key}`,
+        seen,
+      );
+      if (merged !== undefined) out[key] = merged;
+    }
 
-  const headerTextStyle = mergeOptionalValue(
-    base?.headerTextStyle,
-    patch.headerTextStyle,
-    nullPolicy,
-    `${astPath}.headerTextStyle`,
-  );
-  if (headerTextStyle !== undefined) out.headerTextStyle = headerTextStyle;
-  const sectionTextStyle = mergeOptionalValue(
-    base?.sectionTextStyle,
-    patch.sectionTextStyle,
-    nullPolicy,
-    `${astPath}.sectionTextStyle`,
-  );
-  if (sectionTextStyle !== undefined) out.sectionTextStyle = sectionTextStyle;
-  const subtotalTextStyle = mergeOptionalValue(
-    base?.subtotalTextStyle,
-    patch.subtotalTextStyle,
-    nullPolicy,
-    `${astPath}.subtotalTextStyle`,
-  );
-  if (subtotalTextStyle !== undefined) out.subtotalTextStyle = subtotalTextStyle;
-  const totalTextStyle = mergeOptionalValue(
-    base?.totalTextStyle,
-    patch.totalTextStyle,
-    nullPolicy,
-    `${astPath}.totalTextStyle`,
-  );
-  if (totalTextStyle !== undefined) out.totalTextStyle = totalTextStyle;
+    for (const key of BORDER_KEYS) {
+      const merged = mergeOptionalBorder(
+        base?.[key],
+        patch[key],
+        nullPolicy,
+        `${astPath}.${key}`,
+        seen,
+      );
+      if (merged !== undefined) out[key] = merged;
+    }
 
-  const baseFill = mergeOptionalFill(
-    base?.baseFill,
-    patch.baseFill,
-    nullPolicy,
-    `${astPath}.baseFill`,
-  );
-  if (baseFill !== undefined) out.baseFill = baseFill;
-  const headerFill = mergeOptionalFill(
-    base?.headerFill,
-    patch.headerFill,
-    nullPolicy,
-    `${astPath}.headerFill`,
-  );
-  if (headerFill !== undefined) out.headerFill = headerFill;
-  const stripeFill = mergeOptionalFill(
-    base?.stripeFill,
-    patch.stripeFill,
-    nullPolicy,
-    `${astPath}.stripeFill`,
-  );
-  if (stripeFill !== undefined) out.stripeFill = stripeFill;
-  const sectionFill = mergeOptionalFill(
-    base?.sectionFill,
-    patch.sectionFill,
-    nullPolicy,
-    `${astPath}.sectionFill`,
-  );
-  if (sectionFill !== undefined) out.sectionFill = sectionFill;
-  const subtotalFill = mergeOptionalFill(
-    base?.subtotalFill,
-    patch.subtotalFill,
-    nullPolicy,
-    `${astPath}.subtotalFill`,
-  );
-  if (subtotalFill !== undefined) out.subtotalFill = subtotalFill;
-  const totalFill = mergeOptionalFill(
-    base?.totalFill,
-    patch.totalFill,
-    nullPolicy,
-    `${astPath}.totalFill`,
-  );
-  if (totalFill !== undefined) out.totalFill = totalFill;
-
-  const topRule = mergeOptionalBorder(
-    base?.topRule,
-    patch.topRule,
-    nullPolicy,
-    `${astPath}.topRule`,
-  );
-  if (topRule !== undefined) out.topRule = topRule;
-  const bottomRule = mergeOptionalBorder(
-    base?.bottomRule,
-    patch.bottomRule,
-    nullPolicy,
-    `${astPath}.bottomRule`,
-  );
-  if (bottomRule !== undefined) out.bottomRule = bottomRule;
-  const headerRowRule = mergeOptionalBorder(
-    base?.headerRowRule,
-    patch.headerRowRule,
-    nullPolicy,
-    `${astPath}.headerRowRule`,
-  );
-  if (headerRowRule !== undefined) out.headerRowRule = headerRowRule;
-  const headerBottom = mergeOptionalBorder(
-    base?.headerBottom,
-    patch.headerBottom,
-    nullPolicy,
-    `${astPath}.headerBottom`,
-  );
-  if (headerBottom !== undefined) out.headerBottom = headerBottom;
-  const rowRule = mergeOptionalBorder(
-    base?.rowRule,
-    patch.rowRule,
-    nullPolicy,
-    `${astPath}.rowRule`,
-  );
-  if (rowRule !== undefined) out.rowRule = rowRule;
-  const sectionTop = mergeOptionalBorder(
-    base?.sectionTop,
-    patch.sectionTop,
-    nullPolicy,
-    `${astPath}.sectionTop`,
-  );
-  if (sectionTop !== undefined) out.sectionTop = sectionTop;
-  const sectionBottom = mergeOptionalBorder(
-    base?.sectionBottom,
-    patch.sectionBottom,
-    nullPolicy,
-    `${astPath}.sectionBottom`,
-  );
-  if (sectionBottom !== undefined) out.sectionBottom = sectionBottom;
-  const subtotalTop = mergeOptionalBorder(
-    base?.subtotalTop,
-    patch.subtotalTop,
-    nullPolicy,
-    `${astPath}.subtotalTop`,
-  );
-  if (subtotalTop !== undefined) out.subtotalTop = subtotalTop;
-  const subtotalBottom = mergeOptionalBorder(
-    base?.subtotalBottom,
-    patch.subtotalBottom,
-    nullPolicy,
-    `${astPath}.subtotalBottom`,
-  );
-  if (subtotalBottom !== undefined) out.subtotalBottom = subtotalBottom;
-  const totalTop = mergeOptionalBorder(
-    base?.totalTop,
-    patch.totalTop,
-    nullPolicy,
-    `${astPath}.totalTop`,
-  );
-  if (totalTop !== undefined) out.totalTop = totalTop;
-  const totalBottom = mergeOptionalBorder(
-    base?.totalBottom,
-    patch.totalBottom,
-    nullPolicy,
-    `${astPath}.totalBottom`,
-  );
-  if (totalBottom !== undefined) out.totalBottom = totalBottom;
-  const colRule = mergeOptionalBorder(
-    base?.colRule,
-    patch.colRule,
-    nullPolicy,
-    `${astPath}.colRule`,
-  );
-  if (colRule !== undefined) out.colRule = colRule;
-
-  return out;
+    return out;
+  });
 }
 
 function assertOptionalPatchRecord<T extends object>(
   value: T | undefined,
   fieldName: string,
   parentPath: string,
+  allowedKeys: ReadonlySet<string>,
+  context: string,
+  seen: Set<object>,
 ): T | undefined {
   const raw: unknown = value;
   if (raw === undefined) {
@@ -787,6 +839,9 @@ function assertOptionalPatchRecord<T extends object>(
       astPath: fieldPath,
     });
   }
+  withCycleGuard(raw, fieldPath, seen, () => {
+    assertAllowedKeys(raw, allowedKeys, context, fieldPath);
+  });
   return value;
 }
 
@@ -860,350 +915,418 @@ function buildChartTheme(
   base: ChartThemeSpec | undefined,
   patch: ChartThemePatch,
   astPath: string,
+  seen: Set<object>,
 ): ChartThemeSpec {
-  const rawPatch: unknown = patch;
-  if (!isPlainRecord(rawPatch)) {
-    throw new F10Error("INVALID_VALUE", `invalid value at \`${astPath}\`: expected object`, {
+  return withObjectCycleGuard(patch, astPath, seen, () => {
+    assertAllowedKeys(patch, CHART_THEME_KEYS, "chart theme", astPath);
+
+    const fontRole = resolveRequiredField(base?.fontRole, patch.fontRole, "fontRole", astPath);
+    const series = resolveRequiredField(base?.series, patch.series, "series", astPath);
+    const normalizedSeries =
+      series !== undefined ? cloneDenseStringArray(series, `${astPath}.series`, seen) : undefined;
+
+    const actualColor = resolveRequiredField(
+      base?.actualColor,
+      patch.actualColor,
+      "actualColor",
       astPath,
-    });
-  }
+    );
+    const forecastColor = resolveRequiredField(
+      base?.forecastColor,
+      patch.forecastColor,
+      "forecastColor",
+      astPath,
+    );
+    const positiveColor = resolveRequiredField(
+      base?.positiveColor,
+      patch.positiveColor,
+      "positiveColor",
+      astPath,
+    );
+    const negativeColor = resolveRequiredField(
+      base?.negativeColor,
+      patch.negativeColor,
+      "negativeColor",
+      astPath,
+    );
+    const mutedBarColor = resolveRequiredField(
+      base?.mutedBarColor,
+      patch.mutedBarColor,
+      "mutedBarColor",
+      astPath,
+    );
+    const axisColor = resolveRequiredField(base?.axisColor, patch.axisColor, "axisColor", astPath);
+    const gridColor = resolveRequiredField(base?.gridColor, patch.gridColor, "gridColor", astPath);
+    const labelColor = resolveRequiredField(
+      base?.labelColor,
+      patch.labelColor,
+      "labelColor",
+      astPath,
+    );
+    const mutedLabelColor = resolveRequiredField(
+      base?.mutedLabelColor,
+      patch.mutedLabelColor,
+      "mutedLabelColor",
+      astPath,
+    );
+    const forecastZoneFill = resolveRequiredField(
+      base?.forecastZoneFill,
+      patch.forecastZoneFill,
+      "forecastZoneFill",
+      astPath,
+    );
+    const legendCardFill = resolveRequiredField(
+      base?.legendCardFill,
+      patch.legendCardFill,
+      "legendCardFill",
+      astPath,
+    );
+    const legendCardBorder = resolveRequiredField(
+      base?.legendCardBorder,
+      patch.legendCardBorder,
+      "legendCardBorder",
+      astPath,
+    );
+    const calloutFill = resolveRequiredField(
+      base?.calloutFill,
+      patch.calloutFill,
+      "calloutFill",
+      astPath,
+    );
+    const referenceLineColor = resolveRequiredField(
+      base?.referenceLineColor,
+      patch.referenceLineColor,
+      "referenceLineColor",
+      astPath,
+    );
+    const markerHaloColor = resolveRequiredField(
+      base?.markerHaloColor,
+      patch.markerHaloColor,
+      "markerHaloColor",
+      astPath,
+    );
 
-  const fontRole = resolveRequiredField(base?.fontRole, patch.fontRole, "fontRole", astPath);
-  const series = resolveRequiredField(base?.series, patch.series, "series", astPath);
-  const rawSeries: unknown = series;
-  if (rawSeries !== undefined && !Array.isArray(rawSeries)) {
-    const seriesPath = `${astPath}.series`;
-    throw new F10Error("INVALID_VALUE", `invalid value at \`${seriesPath}\`: expected array`, {
-      astPath: seriesPath,
-    });
-  }
+    const compactPatch = assertOptionalPatchRecord(
+      patch.compactThresholds,
+      "compactThresholds",
+      astPath,
+      CHART_COMPACT_THRESHOLDS_KEYS,
+      "chart compactThresholds",
+      seen,
+    );
+    const compactPath = `${astPath}.compactThresholds`;
+    const narrowWidth = resolveRequiredField(
+      base?.compactThresholds.narrowWidth,
+      compactPatch?.narrowWidth,
+      "narrowWidth",
+      compactPath,
+    );
+    const shortHeight = resolveRequiredField(
+      base?.compactThresholds.shortHeight,
+      compactPatch?.shortHeight,
+      "shortHeight",
+      compactPath,
+    );
 
-  const actualColor = resolveRequiredField(
-    base?.actualColor,
-    patch.actualColor,
-    "actualColor",
-    astPath,
-  );
-  const forecastColor = resolveRequiredField(
-    base?.forecastColor,
-    patch.forecastColor,
-    "forecastColor",
-    astPath,
-  );
-  const positiveColor = resolveRequiredField(
-    base?.positiveColor,
-    patch.positiveColor,
-    "positiveColor",
-    astPath,
-  );
-  const negativeColor = resolveRequiredField(
-    base?.negativeColor,
-    patch.negativeColor,
-    "negativeColor",
-    astPath,
-  );
-  const mutedBarColor = resolveRequiredField(
-    base?.mutedBarColor,
-    patch.mutedBarColor,
-    "mutedBarColor",
-    astPath,
-  );
-  const axisColor = resolveRequiredField(base?.axisColor, patch.axisColor, "axisColor", astPath);
-  const gridColor = resolveRequiredField(base?.gridColor, patch.gridColor, "gridColor", astPath);
-  const labelColor = resolveRequiredField(
-    base?.labelColor,
-    patch.labelColor,
-    "labelColor",
-    astPath,
-  );
-  const mutedLabelColor = resolveRequiredField(
-    base?.mutedLabelColor,
-    patch.mutedLabelColor,
-    "mutedLabelColor",
-    astPath,
-  );
-  const forecastZoneFill = resolveRequiredField(
-    base?.forecastZoneFill,
-    patch.forecastZoneFill,
-    "forecastZoneFill",
-    astPath,
-  );
-  const legendCardFill = resolveRequiredField(
-    base?.legendCardFill,
-    patch.legendCardFill,
-    "legendCardFill",
-    astPath,
-  );
-  const legendCardBorder = resolveRequiredField(
-    base?.legendCardBorder,
-    patch.legendCardBorder,
-    "legendCardBorder",
-    astPath,
-  );
-  const calloutFill = resolveRequiredField(
-    base?.calloutFill,
-    patch.calloutFill,
-    "calloutFill",
-    astPath,
-  );
-  const referenceLineColor = resolveRequiredField(
-    base?.referenceLineColor,
-    patch.referenceLineColor,
-    "referenceLineColor",
-    astPath,
-  );
-  const markerHaloColor = resolveRequiredField(
-    base?.markerHaloColor,
-    patch.markerHaloColor,
-    "markerHaloColor",
-    astPath,
-  );
+    const minPlotPatch = assertOptionalPatchRecord(
+      patch.minPlotSize,
+      "minPlotSize",
+      astPath,
+      CHART_MIN_PLOT_SIZE_KEYS,
+      "chart minPlotSize",
+      seen,
+    );
+    const minPlotPath = `${astPath}.minPlotSize`;
+    const minPlotWidth = resolveRequiredField(
+      base?.minPlotSize.width,
+      minPlotPatch?.width,
+      "width",
+      minPlotPath,
+    );
+    const minPlotHeight = resolveRequiredField(
+      base?.minPlotSize.height,
+      minPlotPatch?.height,
+      "height",
+      minPlotPath,
+    );
 
-  const compactPatch = assertOptionalPatchRecord(
-    patch.compactThresholds,
-    "compactThresholds",
-    astPath,
-  );
-  const compactPath = `${astPath}.compactThresholds`;
-  const narrowWidth = resolveRequiredField(
-    base?.compactThresholds.narrowWidth,
-    compactPatch?.narrowWidth,
-    "narrowWidth",
-    compactPath,
-  );
-  const shortHeight = resolveRequiredField(
-    base?.compactThresholds.shortHeight,
-    compactPatch?.shortHeight,
-    "shortHeight",
-    compactPath,
-  );
+    const typographyPatch = assertOptionalPatchRecord(
+      patch.typography,
+      "typography",
+      astPath,
+      CHART_TYPOGRAPHY_KEYS,
+      "chart typography",
+      seen,
+    );
+    const typographyPath = `${astPath}.typography`;
+    const regularPath = `${typographyPath}.regular`;
+    const compactScalePath = `${typographyPath}.compact`;
+    let regularPatch: ChartTypographyScalePatch | undefined;
+    let compactScalePatch: ChartTypographyScalePatch | undefined;
+    if (typographyPatch !== undefined) {
+      withCycleGuard(typographyPatch, typographyPath, seen, () => {
+        regularPatch = assertOptionalPatchRecord(
+          typographyPatch.regular,
+          "regular",
+          typographyPath,
+          CHART_TYPOGRAPHY_SCALE_KEYS,
+          "chart typography.regular",
+          seen,
+        );
+        compactScalePatch = assertOptionalPatchRecord(
+          typographyPatch.compact,
+          "compact",
+          typographyPath,
+          CHART_TYPOGRAPHY_SCALE_KEYS,
+          "chart typography.compact",
+          seen,
+        );
+      });
+    }
+    const regularDraft = resolveTypographyScaleDraft(
+      base?.typography.regular,
+      regularPatch,
+      regularPath,
+    );
+    const compactScaleDraft = resolveTypographyScaleDraft(
+      base?.typography.compact,
+      compactScalePatch,
+      compactScalePath,
+    );
 
-  const minPlotPatch = assertOptionalPatchRecord(patch.minPlotSize, "minPlotSize", astPath);
-  const minPlotPath = `${astPath}.minPlotSize`;
-  const minPlotWidth = resolveRequiredField(
-    base?.minPlotSize.width,
-    minPlotPatch?.width,
-    "width",
-    minPlotPath,
-  );
-  const minPlotHeight = resolveRequiredField(
-    base?.minPlotSize.height,
-    minPlotPatch?.height,
-    "height",
-    minPlotPath,
-  );
+    if (base === undefined) {
+      const missing: string[] = [];
+      if (fontRole === undefined) missing.push("fontRole");
+      if (normalizedSeries === undefined) missing.push("series");
+      if (actualColor === undefined) missing.push("actualColor");
+      if (forecastColor === undefined) missing.push("forecastColor");
+      if (positiveColor === undefined) missing.push("positiveColor");
+      if (negativeColor === undefined) missing.push("negativeColor");
+      if (mutedBarColor === undefined) missing.push("mutedBarColor");
+      if (axisColor === undefined) missing.push("axisColor");
+      if (gridColor === undefined) missing.push("gridColor");
+      if (labelColor === undefined) missing.push("labelColor");
+      if (mutedLabelColor === undefined) missing.push("mutedLabelColor");
+      if (forecastZoneFill === undefined) missing.push("forecastZoneFill");
+      if (legendCardFill === undefined) missing.push("legendCardFill");
+      if (legendCardBorder === undefined) missing.push("legendCardBorder");
+      if (calloutFill === undefined) missing.push("calloutFill");
+      if (referenceLineColor === undefined) missing.push("referenceLineColor");
+      if (markerHaloColor === undefined) missing.push("markerHaloColor");
 
-  const typographyPatch = assertOptionalPatchRecord(patch.typography, "typography", astPath);
-  const typographyPath = `${astPath}.typography`;
-  const regularPatch = assertOptionalPatchRecord(
-    typographyPatch?.regular,
-    "regular",
-    typographyPath,
-  );
-  const compactScalePatch = assertOptionalPatchRecord(
-    typographyPatch?.compact,
-    "compact",
-    typographyPath,
-  );
-  const regularPath = `${typographyPath}.regular`;
-  const compactScalePath = `${typographyPath}.compact`;
-  const regularDraft = resolveTypographyScaleDraft(
-    base?.typography.regular,
-    regularPatch,
-    regularPath,
-  );
-  const compactScaleDraft = resolveTypographyScaleDraft(
-    base?.typography.compact,
-    compactScalePatch,
-    compactScalePath,
-  );
+      if (compactPatch === undefined) {
+        missing.push("compactThresholds");
+      } else {
+        if (narrowWidth === undefined) missing.push("compactThresholds.narrowWidth");
+        if (shortHeight === undefined) missing.push("compactThresholds.shortHeight");
+      }
 
-  if (base === undefined) {
-    const missing: string[] = [];
-    if (fontRole === undefined) missing.push("fontRole");
-    if (series === undefined) missing.push("series");
-    if (actualColor === undefined) missing.push("actualColor");
-    if (forecastColor === undefined) missing.push("forecastColor");
-    if (positiveColor === undefined) missing.push("positiveColor");
-    if (negativeColor === undefined) missing.push("negativeColor");
-    if (mutedBarColor === undefined) missing.push("mutedBarColor");
-    if (axisColor === undefined) missing.push("axisColor");
-    if (gridColor === undefined) missing.push("gridColor");
-    if (labelColor === undefined) missing.push("labelColor");
-    if (mutedLabelColor === undefined) missing.push("mutedLabelColor");
-    if (forecastZoneFill === undefined) missing.push("forecastZoneFill");
-    if (legendCardFill === undefined) missing.push("legendCardFill");
-    if (legendCardBorder === undefined) missing.push("legendCardBorder");
-    if (calloutFill === undefined) missing.push("calloutFill");
-    if (referenceLineColor === undefined) missing.push("referenceLineColor");
-    if (markerHaloColor === undefined) missing.push("markerHaloColor");
+      if (minPlotPatch === undefined) {
+        missing.push("minPlotSize");
+      } else {
+        if (minPlotWidth === undefined) missing.push("minPlotSize.width");
+        if (minPlotHeight === undefined) missing.push("minPlotSize.height");
+      }
 
-    if (compactPatch === undefined) {
-      missing.push("compactThresholds");
-    } else {
-      if (narrowWidth === undefined) missing.push("compactThresholds.narrowWidth");
-      if (shortHeight === undefined) missing.push("compactThresholds.shortHeight");
+      if (typographyPatch === undefined) {
+        missing.push("typography");
+      } else {
+        collectMissingTypographyScaleFields(
+          regularPatch,
+          regularDraft,
+          "typography.regular",
+          missing,
+        );
+        collectMissingTypographyScaleFields(
+          compactScalePatch,
+          compactScaleDraft,
+          "typography.compact",
+          missing,
+        );
+      }
+
+      if (missing.length > 0) {
+        throw new F10Error(
+          "INVALID_VALUE",
+          `chart theme at \`${astPath}\` is missing required field(s): ${missing.join(", ")}`,
+          { astPath },
+        );
+      }
     }
 
-    if (minPlotPatch === undefined) {
-      missing.push("minPlotSize");
-    } else {
-      if (minPlotWidth === undefined) missing.push("minPlotSize.width");
-      if (minPlotHeight === undefined) missing.push("minPlotSize.height");
-    }
-
-    if (typographyPatch === undefined) {
-      missing.push("typography");
-    } else {
-      collectMissingTypographyScaleFields(
-        regularPatch,
-        regularDraft,
-        "typography.regular",
-        missing,
-      );
-      collectMissingTypographyScaleFields(
-        compactScalePatch,
-        compactScaleDraft,
-        "typography.compact",
-        missing,
-      );
-    }
-
-    if (missing.length > 0) {
+    if (
+      fontRole === undefined ||
+      normalizedSeries === undefined ||
+      actualColor === undefined ||
+      forecastColor === undefined ||
+      positiveColor === undefined ||
+      negativeColor === undefined ||
+      mutedBarColor === undefined ||
+      axisColor === undefined ||
+      gridColor === undefined ||
+      labelColor === undefined ||
+      mutedLabelColor === undefined ||
+      forecastZoneFill === undefined ||
+      legendCardFill === undefined ||
+      legendCardBorder === undefined ||
+      calloutFill === undefined ||
+      referenceLineColor === undefined ||
+      markerHaloColor === undefined ||
+      narrowWidth === undefined ||
+      shortHeight === undefined ||
+      minPlotWidth === undefined ||
+      minPlotHeight === undefined
+    ) {
       throw new F10Error(
         "INVALID_VALUE",
-        `chart theme at \`${astPath}\` is missing required field(s): ${missing.join(", ")}`,
-        { astPath },
+        `chart theme at \`${astPath}\` is missing required fields`,
+        {
+          astPath,
+        },
       );
     }
-  }
 
-  if (
-    fontRole === undefined ||
-    series === undefined ||
-    actualColor === undefined ||
-    forecastColor === undefined ||
-    positiveColor === undefined ||
-    negativeColor === undefined ||
-    mutedBarColor === undefined ||
-    axisColor === undefined ||
-    gridColor === undefined ||
-    labelColor === undefined ||
-    mutedLabelColor === undefined ||
-    forecastZoneFill === undefined ||
-    legendCardFill === undefined ||
-    legendCardBorder === undefined ||
-    calloutFill === undefined ||
-    referenceLineColor === undefined ||
-    markerHaloColor === undefined ||
-    narrowWidth === undefined ||
-    shortHeight === undefined ||
-    minPlotWidth === undefined ||
-    minPlotHeight === undefined
-  ) {
-    throw new F10Error(
-      "INVALID_VALUE",
-      `chart theme at \`${astPath}\` is missing required fields`,
-      {
-        astPath,
-      },
-    );
-  }
+    const compactThresholds: MutableChartCompactThresholds = {
+      narrowWidth: normalizeFiniteNumber(narrowWidth, `${compactPath}.narrowWidth`),
+      shortHeight: normalizeFiniteNumber(shortHeight, `${compactPath}.shortHeight`),
+    };
 
-  const compactThresholds: MutableChartCompactThresholds = {
-    narrowWidth: normalizeFiniteNumber(narrowWidth, `${compactPath}.narrowWidth`),
-    shortHeight: normalizeFiniteNumber(shortHeight, `${compactPath}.shortHeight`),
-  };
+    const minPlotSize: MutableChartMinPlotSize = {
+      width: normalizeFiniteNumber(minPlotWidth, `${minPlotPath}.width`),
+      height: normalizeFiniteNumber(minPlotHeight, `${minPlotPath}.height`),
+    };
 
-  const minPlotSize: MutableChartMinPlotSize = {
-    width: normalizeFiniteNumber(minPlotWidth, `${minPlotPath}.width`),
-    height: normalizeFiniteNumber(minPlotHeight, `${minPlotPath}.height`),
-  };
+    const typography: MutableChartTypography = {
+      regular: finalizeTypographyScale(regularDraft, regularPath, astPath),
+      compact: finalizeTypographyScale(compactScaleDraft, compactScalePath, astPath),
+    };
 
-  const typography: MutableChartTypography = {
-    regular: finalizeTypographyScale(regularDraft, regularPath, astPath),
-    compact: finalizeTypographyScale(compactScaleDraft, compactScalePath, astPath),
-  };
+    const out: MutableChartTheme = {
+      fontRole,
+      series: normalizedSeries,
+      actualColor,
+      forecastColor,
+      positiveColor,
+      negativeColor,
+      mutedBarColor,
+      axisColor,
+      gridColor,
+      labelColor,
+      mutedLabelColor,
+      forecastZoneFill,
+      legendCardFill,
+      legendCardBorder,
+      calloutFill,
+      referenceLineColor,
+      markerHaloColor,
+      compactThresholds,
+      minPlotSize,
+      typography,
+    };
 
-  const out: MutableChartTheme = {
-    fontRole,
-    series: [...series],
-    actualColor,
-    forecastColor,
-    positiveColor,
-    negativeColor,
-    mutedBarColor,
-    axisColor,
-    gridColor,
-    labelColor,
-    mutedLabelColor,
-    forecastZoneFill,
-    legendCardFill,
-    legendCardBorder,
-    calloutFill,
-    referenceLineColor,
-    markerHaloColor,
-    compactThresholds,
-    minPlotSize,
-    typography,
-  };
-
-  return out;
+    return out;
+  });
 }
 
-function buildMutableTheme(input: ThemeInput): MutableTheme {
-  const colors: Record<string, string> = {};
-  for (const [key, value] of Object.entries(input.colors)) {
-    if (value === undefined) continue;
-    defineDataProperty(colors, key, value);
-  }
+function buildMutableTheme(
+  input: ThemeInput,
+  basePath: string,
+  mode: ThemeBuildMode,
+  seen: Set<object>,
+): MutableTheme {
+  return withObjectCycleGuard(input, basePath, seen, () => {
+    assertAllowedKeys(input, THEME_INPUT_KEYS, "theme", basePath);
 
-  const fonts: Record<string, string[]> = {};
-  for (const [role, stack] of Object.entries(input.fonts)) {
-    if (stack === undefined) continue;
-    defineDataProperty(fonts, role, [...stack]);
-  }
+    const colorsPath = joinAstPath(basePath, "colors");
+    const colors: Record<string, string> = {};
+    withObjectCycleGuard(input.colors, colorsPath, seen, () => {
+      for (const [key, value] of Object.entries(input.colors)) {
+        if (value === undefined) continue;
+        defineDataProperty(colors, key, value);
+      }
+    });
 
-  const textStyles: Record<string, TextStyleSpec> = {};
-  for (const [key, style] of Object.entries(input.textStyles)) {
-    if (style === undefined) continue;
-    defineDataProperty(
-      textStyles,
-      key,
-      buildTextStyle(undefined, style, key, formatMapKey("textStyles", key), "forbid"),
-    );
-  }
+    const fontsPath = joinAstPath(basePath, "fonts");
+    const fonts: Record<string, string[]> = {};
+    withObjectCycleGuard(input.fonts, fontsPath, seen, () => {
+      for (const [role, stack] of Object.entries(input.fonts)) {
+        if (stack === undefined) continue;
+        defineDataProperty(
+          fonts,
+          role,
+          cloneDenseStringArray(stack, formatMapKey(fontsPath, role), seen),
+        );
+      }
+    });
 
-  const tableStyles: Record<string, TableStyleSpec> = {};
-  if (input.tableStyles !== undefined) {
-    for (const [key, style] of Object.entries(input.tableStyles)) {
-      if (style === undefined) continue;
-      defineDataProperty(
-        tableStyles,
-        key,
-        buildTableStyle(undefined, style, key, formatMapKey("tableStyles", key), "forbid"),
-      );
+    const textStylesPath = joinAstPath(basePath, "textStyles");
+    const textStyles: Record<string, TextStyleSpec> = {};
+    withObjectCycleGuard(input.textStyles, textStylesPath, seen, () => {
+      for (const [key, style] of Object.entries(input.textStyles)) {
+        if (style === undefined) continue;
+        defineDataProperty(
+          textStyles,
+          key,
+          buildTextStyle(undefined, style, key, formatMapKey(textStylesPath, key), "forbid", seen),
+        );
+      }
+    });
+
+    const tableStylesPath = joinAstPath(basePath, "tableStyles");
+    const tableStyles: Record<string, TableStyleSpec> = {};
+    if (mode === "canonical" || input.tableStyles !== undefined) {
+      assertObjectInput(input.tableStyles, tableStylesPath);
+      const rawTableStyles = input.tableStyles;
+      withCycleGuard(rawTableStyles, tableStylesPath, seen, () => {
+        for (const [key, style] of Object.entries(rawTableStyles)) {
+          if (style === undefined) continue;
+          defineDataProperty(
+            tableStyles,
+            key,
+            buildTableStyle(
+              undefined,
+              style,
+              key,
+              formatMapKey(tableStylesPath, key),
+              "forbid",
+              seen,
+            ),
+          );
+        }
+      });
     }
-  }
 
-  const out: MutableTheme = { colors, fonts, textStyles, tableStyles };
+    const out: MutableTheme = { colors, fonts, textStyles, tableStyles };
 
-  const rawChart: unknown = input.chart;
-  if (rawChart === null) {
-    rejectForbiddenNull("chart");
-  }
-  if (input.chart !== undefined) {
-    out.chart = buildChartTheme(undefined, input.chart, "chart");
-  }
+    const chartPath = joinAstPath(basePath, "chart");
+    const rawChart: unknown = input.chart;
+    if (rawChart === null) {
+      rejectForbiddenNull(chartPath);
+    }
+    if (input.chart !== undefined) {
+      out.chart = buildChartTheme(undefined, input.chart, chartPath, seen);
+    }
 
-  return out;
+    return out;
+  });
+}
+
+/**
+ * Validates and deep-clones a canonical `ThemeSpec` at `themePath` (used by `document()`).
+ */
+export function normalizeThemeSpec(
+  spec: ThemeSpec,
+  themePath: string,
+  seen: Set<object> = new Set(),
+): ThemeSpec {
+  return buildMutableTheme(spec, themePath, "canonical", seen);
 }
 
 /**
  * Builds a canonical `ThemeSpec`, lowering `EdgesInput` and `FillInput` shorthands on `tableStyles`.
  */
 export function theme(input: ThemeInput): ThemeSpec {
-  return buildMutableTheme(input);
+  return buildMutableTheme(input, "", "input", new Set());
 }
 
 function applyStylePatches<TSpec extends object, TPatch extends { readonly extends?: string }>(
@@ -1212,12 +1335,14 @@ function applyStylePatches<TSpec extends object, TPatch extends { readonly exten
   mapName: "textStyles" | "tableStyles",
   kindLabel: "textStyle" | "tableStyle",
   unknownCode: "UNKNOWN_TEXT_STYLE" | "UNKNOWN_TABLE_STYLE",
+  seen: Set<object>,
   buildStyle: (
     base: TSpec | undefined,
     patch: TPatch,
     styleKey: string,
     astPath: string,
     nullPolicy: NullFieldPolicy,
+    seen: Set<object>,
   ) => TSpec,
 ): void {
   const patchKeys = Object.keys(patchMap);
@@ -1244,7 +1369,7 @@ function applyStylePatches<TSpec extends object, TPatch extends { readonly exten
         astPath,
       });
     }
-    assertPlainStyleRecord(stylePatch, astPath);
+    assertObjectInput(stylePatch, astPath);
 
     const rawExtends: unknown = Object.hasOwn(stylePatch, "extends")
       ? Reflect.get(stylePatch, "extends")
@@ -1289,7 +1414,7 @@ function applyStylePatches<TSpec extends object, TPatch extends { readonly exten
       baseStyle = Object.hasOwn(nextMap, key) ? nextMap[key] : undefined;
     }
 
-    const built = buildStyle(baseStyle, stylePatch, key, astPath, "clear");
+    const built = buildStyle(baseStyle, stylePatch, key, astPath, "clear", seen);
     resolved.set(key, built);
     return built;
   };
@@ -1316,51 +1441,74 @@ function applyStylePatches<TSpec extends object, TPatch extends { readonly exten
  * when patched to `null`, or requires all fields when adding `chart` to a chartless base.
  */
 export function extendTheme(base: ThemeSpec, patch: ThemePatch): ThemeSpec {
-  const next = buildMutableTheme(base);
+  const next = buildMutableTheme(base, "", "canonical", new Set());
+  const seen = new Set<object>();
 
-  if (patch.colors !== undefined) {
-    for (const [key, value] of Object.entries(patch.colors)) {
-      if (value === undefined) continue;
-      defineDataProperty(next.colors, key, value);
+  return withObjectCycleGuard(patch, "", seen, () => {
+    assertAllowedKeys(patch, THEME_PATCH_KEYS, "theme patch", "");
+
+    if (patch.colors !== undefined) {
+      withObjectCycleGuard(patch.colors, "colors", seen, () => {
+        if (patch.colors === undefined) return;
+        for (const [key, value] of Object.entries(patch.colors)) {
+          if (value === undefined) continue;
+          defineDataProperty(next.colors, key, value);
+        }
+      });
     }
-  }
 
-  if (patch.fonts !== undefined) {
-    for (const [role, stack] of Object.entries(patch.fonts)) {
-      if (stack === undefined) continue;
-      defineDataProperty(next.fonts, role, [...stack]);
+    if (patch.fonts !== undefined) {
+      withObjectCycleGuard(patch.fonts, "fonts", seen, () => {
+        if (patch.fonts === undefined) return;
+        for (const [role, stack] of Object.entries(patch.fonts)) {
+          if (stack === undefined) continue;
+          defineDataProperty(
+            next.fonts,
+            role,
+            cloneDenseStringArray(stack, formatMapKey("fonts", role), seen),
+          );
+        }
+      });
     }
-  }
 
-  if (patch.textStyles !== undefined) {
-    applyStylePatches(
-      next.textStyles,
-      patch.textStyles,
-      "textStyles",
-      "textStyle",
-      "UNKNOWN_TEXT_STYLE",
-      buildTextStyle,
-    );
-  }
+    if (patch.textStyles !== undefined) {
+      withObjectCycleGuard(patch.textStyles, "textStyles", seen, () => {
+        if (patch.textStyles === undefined) return;
+        applyStylePatches(
+          next.textStyles,
+          patch.textStyles,
+          "textStyles",
+          "textStyle",
+          "UNKNOWN_TEXT_STYLE",
+          seen,
+          buildTextStyle,
+        );
+      });
+    }
 
-  if (patch.tableStyles !== undefined) {
-    applyStylePatches(
-      next.tableStyles,
-      patch.tableStyles,
-      "tableStyles",
-      "tableStyle",
-      "UNKNOWN_TABLE_STYLE",
-      buildTableStyle,
-    );
-  }
+    if (patch.tableStyles !== undefined) {
+      withObjectCycleGuard(patch.tableStyles, "tableStyles", seen, () => {
+        if (patch.tableStyles === undefined) return;
+        applyStylePatches(
+          next.tableStyles,
+          patch.tableStyles,
+          "tableStyles",
+          "tableStyle",
+          "UNKNOWN_TABLE_STYLE",
+          seen,
+          buildTableStyle,
+        );
+      });
+    }
 
-  if (patch.chart === null) {
-    delete next.chart;
-  } else if (patch.chart !== undefined) {
-    next.chart = buildChartTheme(next.chart, patch.chart, "chart");
-  }
+    if (patch.chart === null) {
+      delete next.chart;
+    } else if (patch.chart !== undefined) {
+      next.chart = buildChartTheme(next.chart, patch.chart, "chart", seen);
+    }
 
-  return next;
+    return next;
+  });
 }
 
 /**
@@ -1372,24 +1520,31 @@ export function appendFallbackFonts(
   base: ThemeSpec,
   fallbacks: Readonly<Record<string, readonly string[]>>,
 ): ThemeSpec {
-  const next = buildMutableTheme(base);
+  const next = buildMutableTheme(base, "", "canonical", new Set());
+  const seen = new Set<object>();
 
-  for (const [role, extras] of Object.entries(fallbacks)) {
-    if (extras === undefined) continue;
-    const stack = Object.hasOwn(next.fonts, role) ? next.fonts[role] : undefined;
-    if (stack === undefined) {
-      throw new F10Error(
-        "UNKNOWN_FONT_ROLE",
-        `unknown font role \`${role}\` at \`${formatMapKey("fonts", role)}\``,
-        { astPath: formatMapKey("fonts", role) },
-      );
-    }
-    for (const family of extras) {
-      if (!stack.includes(family)) {
-        stack.push(family);
+  return withObjectCycleGuard(fallbacks, "", seen, () => {
+    for (const [role, extras] of Object.entries(fallbacks)) {
+      if (extras === undefined) continue;
+      const rolePath = formatMapKey("fonts", role);
+      const validatedExtras = cloneDenseStringArray(extras, rolePath, seen);
+      const stack = Object.hasOwn(next.fonts, role) ? next.fonts[role] : undefined;
+      if (stack === undefined) {
+        throw new F10Error(
+          "UNKNOWN_FONT_ROLE",
+          `unknown font role \`${role}\` at \`${rolePath}\``,
+          {
+            astPath: rolePath,
+          },
+        );
+      }
+      for (const family of validatedExtras) {
+        if (!stack.includes(family)) {
+          stack.push(family);
+        }
       }
     }
-  }
 
-  return next;
+    return next;
+  });
 }

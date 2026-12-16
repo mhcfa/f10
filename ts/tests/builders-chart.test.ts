@@ -2476,4 +2476,163 @@ describe("C10 Scenario 10: pieSlice, pie, and donut canonical builders", () => {
     expectTypeOf<CategoryLinePosition>().toEqualTypeOf<"start" | "center" | "end">();
     expectTypeOf(categoryLine).parameter(1).toEqualTypeOf<CategoryLineOptions | undefined>();
   });
+
+  it("enforces plain-object guards and rejects unknown own keys (including undefined and untagged `type`) across all chart and exhibit builders", () => {
+    const sampleSpec = timelineBars({ categories: ["Q1"], values: [10] });
+    const customProto: unknown = Object.create({ label: "inherited" });
+    const badOptionalOpts: readonly unknown[] = [
+      null,
+      42,
+      "bad",
+      true,
+      [],
+      new Date(),
+      customProto,
+    ];
+    const badRequiredOpts: readonly unknown[] = [...badOptionalOpts, undefined];
+
+    // Optional-options helpers reject null/primitive/non-plain options.
+    for (const bad of badOptionalOpts) {
+      expectF10Error(() => Reflect.apply(referenceLine, undefined, [10, bad]), "INVALID_VALUE");
+      expectF10Error(() => Reflect.apply(categoryLine, undefined, [0, bad]), "INVALID_VALUE");
+      expectF10Error(() => Reflect.apply(valueBand, undefined, [0, 10, bad]), "INVALID_VALUE");
+      expectF10Error(() => Reflect.apply(categoryBand, undefined, [0, 1, bad]), "INVALID_VALUE");
+      expectF10Error(() => Reflect.apply(xReferenceLine, undefined, [10, bad]), "INVALID_VALUE");
+      expectF10Error(() => Reflect.apply(yReferenceLine, undefined, [10, bad]), "INVALID_VALUE");
+      expectF10Error(() => Reflect.apply(xBand, undefined, [0, 10, bad]), "INVALID_VALUE");
+      expectF10Error(() => Reflect.apply(yBand, undefined, [0, 10, bad]), "INVALID_VALUE");
+      expectF10Error(
+        () => Reflect.apply(footballFieldRange, undefined, ["DCF", 1, 2, bad]),
+        "INVALID_VALUE",
+      );
+      expectF10Error(() => Reflect.apply(barSeries, undefined, ["Rev", [1], bad]), "INVALID_VALUE");
+      expectF10Error(
+        () => Reflect.apply(lineSeries, undefined, ["Rev", [1], bad]),
+        "INVALID_VALUE",
+      );
+      expectF10Error(
+        () => Reflect.apply(scatterSeries, undefined, ["S", [{ x: 1, y: 2 }], bad]),
+        "INVALID_VALUE",
+      );
+      expectF10Error(
+        () => Reflect.apply(bubbleSeries, undefined, ["B", [{ x: 1, y: 2, size: 3 }], bad]),
+        "INVALID_VALUE",
+      );
+      expectF10Error(() => Reflect.apply(pieSlice, undefined, ["A", 1, bad]), "INVALID_VALUE");
+      expectF10Error(() => Reflect.apply(chart, undefined, [sampleSpec, bad]), "INVALID_VALUE");
+    }
+
+    // Required-options helpers (including previously uncovered xy/polar/exhibit builders) reject non-plain inputs.
+    for (const bad of badRequiredOpts) {
+      expectF10Error(() => Reflect.apply(xyPointMarker, undefined, [bad]), "INVALID_VALUE");
+      expectF10Error(() => Reflect.apply(xyCallout, undefined, [bad]), "INVALID_VALUE");
+      expectF10Error(() => Reflect.apply(scatter, undefined, [bad]), "INVALID_VALUE");
+      expectF10Error(() => Reflect.apply(bubble, undefined, [bad]), "INVALID_VALUE");
+      expectF10Error(() => Reflect.apply(pie, undefined, [bad]), "INVALID_VALUE");
+      expectF10Error(() => Reflect.apply(donut, undefined, [bad]), "INVALID_VALUE");
+      expectF10Error(() => Reflect.apply(exhibit, undefined, [bad]), "INVALID_VALUE");
+    }
+
+    // Unknown own keys (both defined and undefined values) fail upfront on every chart/exhibit builder.
+    for (const extraVal of [1, undefined]) {
+      const cases: readonly (readonly [
+        (...args: never[]) => unknown,
+        readonly unknown[],
+        string,
+      ])[] = [
+        [referenceLine, [10, { typo: extraVal }], "typo"],
+        [categoryLine, [0, { typo: extraVal }], "typo"],
+        [valueBand, [0, 10, { typo: extraVal }], "typo"],
+        [categoryBand, [0, 1, { typo: extraVal }], "typo"],
+        [pointMarker, [{ categoryIndex: 0, value: 1, typo: extraVal }], "typo"],
+        [callout, [{ categoryIndex: 0, value: 1, text: "hi", typo: extraVal }], "typo"],
+        [
+          growthArrow,
+          [
+            {
+              startIndex: 0,
+              endIndex: 1,
+              startValue: 1,
+              endValue: 2,
+              label: "+1",
+              typo: extraVal,
+            },
+          ],
+          "typo",
+        ],
+        [lineOverlay, [{ values: [1], axis: { type: "primary" }, typo: extraVal }], "typo"],
+        [lineOverlay, [{ type: "lineOverlay", values: [1], axis: { type: "primary" } }], "type"],
+        [xReferenceLine, [10, { typo: extraVal }], "typo"],
+        [yReferenceLine, [10, { typo: extraVal }], "typo"],
+        [xBand, [0, 10, { typo: extraVal }], "typo"],
+        [yBand, [0, 10, { typo: extraVal }], "typo"],
+        [xyPointMarker, [{ x: 1, y: 2, typo: extraVal }], "typo"],
+        [xyCallout, [{ x: 1, y: 2, text: "hi", typo: extraVal }], "typo"],
+        [footballFieldRange, ["DCF", 1, 2, { typo: extraVal }], "typo"],
+        [barSeries, ["S", [1], { typo: extraVal }], "typo"],
+        [lineSeries, ["S", [1], { typo: extraVal }], "typo"],
+        [scatterSeries, ["S", [{ x: 1, y: 2 }], { typo: extraVal }], "typo"],
+        [bubbleSeries, ["B", [{ x: 1, y: 2, size: 3 }], { typo: extraVal }], "typo"],
+        [pieSlice, ["A", 1, { typo: extraVal }], "typo"],
+        [timelineBars, [{ categories: ["A"], values: [1], typo: extraVal }], "typo"],
+        [timelineBars, [{ type: "timelineBars", categories: ["A"], values: [1] }], "type"],
+        [
+          stackedTimelineBars,
+          [{ categories: ["A"], series: [barSeries("S", [1])], typo: extraVal }],
+          "typo",
+        ],
+        [
+          groupedBars,
+          [{ categories: ["A"], series: [barSeries("S", [1])], typo: extraVal }],
+          "typo",
+        ],
+        [
+          multiScenarioLines,
+          [{ categories: ["A"], series: [lineSeries("S", [1])], typo: extraVal }],
+          "typo",
+        ],
+        [varianceBridge, [{ steps: [bridgeTotal("Start", 1)], typo: extraVal }], "typo"],
+        [horizontalBars, [{ categories: ["A"], values: [1], typo: extraVal }], "typo"],
+        [
+          groupedHorizontalBars,
+          [{ categories: ["A"], series: [barSeries("S", [1])], typo: extraVal }],
+          "typo",
+        ],
+        [
+          stackedHorizontalBars,
+          [{ categories: ["A"], series: [barSeries("S", [1])], typo: extraVal }],
+          "typo",
+        ],
+        [footballField, [{ ranges: [footballFieldRange("DCF", 1, 2)], typo: extraVal }], "typo"],
+        [scatter, [{ series: [scatterSeries("S", [{ x: 1, y: 2 }])], typo: extraVal }], "typo"],
+        [
+          bubble,
+          [{ series: [bubbleSeries("B", [{ x: 1, y: 2, size: 3 }])], typo: extraVal }],
+          "typo",
+        ],
+        [pie, [{ slices: [pieSlice("A", 1)], typo: extraVal }], "typo"],
+        [pie, [{ type: "pie", slices: [pieSlice("A", 1)] }], "type"],
+        [donut, [{ slices: [pieSlice("A", 1)], typo: extraVal }], "typo"],
+        [donut, [{ type: "donut", slices: [pieSlice("A", 1)] }], "type"],
+        [chart, [sampleSpec, { child: box(), typo: extraVal }], "child"],
+        [chart, [{ ...sampleSpec, typo: extraVal }], "spec.typo"],
+        [exhibit, [{ body: chart(sampleSpec), typo: extraVal }], "typo"],
+      ];
+
+      for (const [fn, args, expectedPath] of cases) {
+        const err = expectF10Error(() => {
+          Reflect.apply(fn, undefined, args);
+        }, "INVALID_VALUE");
+        expect(err.astPath).toBe(expectedPath);
+      }
+    }
+
+    // Null-prototype options objects work cleanly across builders.
+    const nullProtoRef: unknown = Object.assign(Object.create(null), { label: "Target" });
+    expect(Reflect.apply(referenceLine, undefined, [10, nullProtoRef])).toEqual({
+      type: "referenceLine",
+      value: 10,
+      label: "Target",
+    });
+  });
 });
