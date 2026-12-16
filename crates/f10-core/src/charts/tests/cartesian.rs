@@ -101,7 +101,7 @@ fn scenario_4_vertical_and_horizontal_plot_box_tnum_forecast_cliprect_legends_an
     let render_once = || {
         render_cartesian_frame_with(&corner_spec, viewport, &theme, &shaper, |ctx| {
             assert_eq!(ctx.legend_card_box, Some(card));
-            let bar_x = ctx.category_scale.start(0).unwrap().unwrap();
+            let bar_x = ctx.category_scale.start(0).unwrap();
             let bar_w = ctx.category_scale.band_width();
             let y0 = ctx.value_scale.map(0.0)?;
             let y1 = ctx.value_scale.map(120.0)?;
@@ -118,7 +118,7 @@ fn scenario_4_vertical_and_horizontal_plot_box_tnum_forecast_cliprect_legends_an
             });
             ctx.unclipped_primitives.push(ChartPrimitive::Circle {
                 center: Point {
-                    x: ctx.category_scale.center(3).unwrap().unwrap(),
+                    x: ctx.category_scale.center(3).unwrap(),
                     y: ctx.value_scale.map(215.0)?,
                 },
                 radius: pt(3.0),
@@ -146,7 +146,7 @@ fn scenario_4_vertical_and_horizontal_plot_box_tnum_forecast_cliprect_legends_an
         corner_spec.band_padding,
     )
     .unwrap();
-    let expected_zone_x = expected_band.slot_start(2).unwrap().unwrap();
+    let expected_zone_x = expected_band.slot_start(2).unwrap();
     match &out_a.scene.primitives[0] {
         ChartPrimitive::Rect { rect, fill, .. } => {
             assert_eq!(*fill, Some(theme.forecast_zone_fill));
@@ -262,7 +262,7 @@ fn scenario_4_vertical_and_horizontal_plot_box_tnum_forecast_cliprect_legends_an
     match &horiz_out.scene.primitives[0] {
         ChartPrimitive::Rect { rect, fill, .. } => {
             assert_eq!(*fill, Some(theme.forecast_zone_fill));
-            assert_eq!(rect.y(), horiz_band.slot_start(2).unwrap().unwrap());
+            assert_eq!(rect.y(), horiz_band.slot_start(2).unwrap());
             assert_eq!(rect.x(), horiz_out.scene.plot_box.x());
             assert_eq!(rect.width(), horiz_out.scene.plot_box.width());
         }
@@ -1301,7 +1301,6 @@ fn polish_scenario_4_forecast_divider_and_tinted_weight_500_ticks() {
             crate::charts::BandScale::new(&spec.categories, band_range, spec.band_padding)
                 .unwrap()
                 .slot_start(2)
-                .unwrap()
                 .unwrap();
         let zone_idx = out
             .scene

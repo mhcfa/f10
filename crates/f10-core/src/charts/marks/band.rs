@@ -315,7 +315,7 @@ pub(super) fn render_bands_background<'a>(
                 start_index,
                 end_index,
             } => {
-                let start_pt = ctx.category_scale.slot_start(start_index)?.ok_or_else(|| {
+                let start_pt = ctx.category_scale.slot_start(start_index).ok_or_else(|| {
                     ChartError::InvalidInput {
                         field: "marks",
                         message: format!(
@@ -323,7 +323,7 @@ pub(super) fn render_bands_background<'a>(
                         ),
                     }
                 })?;
-                let end_pt = ctx.category_scale.slot_end(end_index)?.ok_or_else(|| {
+                let end_pt = ctx.category_scale.slot_end(end_index).ok_or_else(|| {
                     ChartError::InvalidInput {
                         field: "marks",
                         message: format!(

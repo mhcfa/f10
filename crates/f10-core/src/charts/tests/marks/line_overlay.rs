@@ -2854,7 +2854,7 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
     ov_seg.marker = SeriesMarker::None;
 
     let out_two_pass = render_cartesian_frame_with(&frame, vp, &theme, &shaper, |ctx| {
-        let x0 = ctx.category_scale.center(0).unwrap().unwrap();
+        let x0 = ctx.category_scale.center(0).unwrap();
         let y_marker = f64::from(ctx.value_scale.map(40.0).unwrap().get());
         let m0 = measure("LBL0");
         let m1 = measure("LBL1");
@@ -2969,7 +2969,7 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
     let mut recorded_reloc_box = None;
     let mut expected_raw_box = None;
     let out_sym = render_cartesian_frame_with(&frame, vp, &theme, &shaper, |ctx| {
-        let x0 = ctx.category_scale.center(0).unwrap().unwrap();
+        let x0 = ctx.category_scale.center(0).unwrap();
         let y_marker = f64::from(ctx.value_scale.map(40.0).unwrap().get());
         let m0 = measure("LBL0");
         let asc0 = f64::from(m0.ascent.get()).max(f64::from(m0.cap_height.get()));
@@ -3088,12 +3088,12 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
     );
 
     // (c) Pass 1 segment-only protection (`hits_marker == false`): verify explicit
-    // `backdrop_prim_idx` governs backdrop emission rather than inspecting `t_idx - 1`.
+    // `LabelBackdrop` governs backdrop emission rather than inspecting `t_idx - 1`.
     let run_pass1_backdrop_case = |mark_as_initial_backdrop: bool| {
         let mut seg_only = ov_seg.clone();
         seg_only.values = vec![Some(50.0), Some(50.0), Some(50.0)];
         render_cartesian_frame_with(&frame, vp, &theme, &shaper, |ctx| {
-            let x1 = ctx.category_scale.center(1).unwrap().unwrap();
+            let x1 = ctx.category_scale.center(1).unwrap();
             let y_seg = f64::from(ctx.value_scale.map(50.0).unwrap().get());
             let m0 = measure("LBL0");
             let asc0 = f64::from(m0.ascent.get()).max(f64::from(m0.cap_height.get()));
@@ -3107,7 +3107,6 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
                 ChartTextBaseline::Alphabetic,
                 m0,
             )?;
-            let preceding_rect_idx = ctx.unclipped_primitives.len();
             ctx.unclipped_primitives.push(ChartPrimitive::Rect {
                 rect: rect0,
                 radius: Pt::ZERO,
@@ -3132,7 +3131,7 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
                 crate::charts::marks::PrimaryLabelEntry::with_backdrop(
                     rect0,
                     lbl0_idx,
-                    Some(preceding_rect_idx),
+                    crate::charts::marks::LabelBackdrop::PreEmitted,
                 )
             } else {
                 crate::charts::marks::PrimaryLabelEntry::new(rect0, lbl0_idx)
@@ -3170,7 +3169,7 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
         .count();
     assert_eq!(
         unbacked_pills, 1,
-        "Pass 1 must emit calloutFill backdrop pill when backdrop_prim_idx is None despite preceding same-rect filled Rect"
+        "Pass 1 must emit calloutFill backdrop pill when LabelBackdrop is None despite preceding same-rect filled Rect"
     );
     let unbacked_lbl = out_unbacked
         .scene
@@ -3204,7 +3203,7 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
         .count();
     assert_eq!(
         backed_pills, 0,
-        "Pass 1 must skip emitting a duplicate calloutFill backdrop when backdrop_prim_idx is Some"
+        "Pass 1 must skip emitting a duplicate calloutFill backdrop when LabelBackdrop is PreEmitted"
     );
     let backed_lbl = out_backed
         .scene

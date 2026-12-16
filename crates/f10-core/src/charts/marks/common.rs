@@ -184,7 +184,7 @@ pub(super) fn resolve_in_domain_mark_anchor(
     }
     let cat_pos_pt =
         ctx.category_scale
-            .center(category_index)?
+            .center(category_index)
             .ok_or_else(|| ChartError::InvalidInput {
                 field: "marks",
                 message: format!(

@@ -29,8 +29,8 @@ pub(crate) use crate::spec::{CategoryLinePosition, MarkLabelPlacement};
 use crate::spec::{Rgba, SeriesMarker, StrokeStyle, ValueDomainMode};
 
 pub(crate) use self::bar_label::{
-    BarHostRect, BarLabelHost, BarLabelPlacement, BarObstacleSpan, PrimaryBarLabelHost,
-    PrimaryLabelEntry,
+    BarHostRect, BarLabelHost, BarLabelPlacement, BarObstacleSpan, LabelBackdrop,
+    PrimaryBarLabelHost, PrimaryLabelEntry,
 };
 pub(crate) use self::callout::callout_dot_outer_radius_pt;
 use self::collision::{BarLabelCollisionContext, detect_chart_label_collisions};
@@ -1153,7 +1153,7 @@ mod fixed_obstacle_and_pill_tests {
                 POINT_MARKER_RADIUS_REGULAR_PT,
             ) + 0.5 * POINT_MARKER_HALO_STROKE_PT;
             let dot_r = callout_dot_outer_radius_pt(false);
-            let co_x = f64::from(ctx.category_scale.center(2).unwrap().unwrap().get());
+            let co_x = f64::from(ctx.category_scale.center(2).unwrap().get());
             let co_y = f64::from(ctx.value_scale.map(100.0)?.get());
 
             // Without any `lineOverlay`, `pointMarker` and `callout` bounds stay unpadded vertically.
@@ -1226,7 +1226,7 @@ mod fixed_obstacle_and_pill_tests {
         };
 
         render_cartesian_frame_with(&frame_spec, vp, &theme, &shaper, |ctx| {
-            let cx = f64::from(ctx.category_scale.center(1).unwrap().unwrap().get());
+            let cx = f64::from(ctx.category_scale.center(1).unwrap().get());
             let cy = f64::from(ctx.value_scale.map(50.0)?.get());
             // Narrow segment (`width = 27pt`), text width `24pt` -> `1.5pt` horizontal margin
             // (`< 2.5pt` default backdrop pad_x), so unclamped backdrop would overhang by `1.0pt`.

@@ -205,7 +205,7 @@ pub fn render_grouped_bars(
             for c_idx in 0..category_count {
                 let band_start =
                     ctx.category_scale
-                        .start(c_idx)?
+                        .start(c_idx)
                         .ok_or_else(|| ChartError::InvalidInput {
                             field: "categories",
                             message: format!("category index {c_idx} out of band scale bounds"),

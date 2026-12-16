@@ -68,7 +68,7 @@ fn c03_scenario_4_horizontal_bars_geometry_highlight_colors_and_explicit_legends
     assert_eq!(bars.len(), 3);
     for (idx, (rect, fill)) in bars.iter().enumerate() {
         assert_eq!(*fill, Some(theme.actual_color));
-        assert_eq!(rect.y(), band.start(idx).unwrap().unwrap());
+        assert_eq!(rect.y(), band.start(idx).unwrap());
         assert_eq!(rect.height(), band.band_width());
     }
     assert!(bars[0].0.y() < bars[1].0.y() && bars[1].0.y() < bars[2].0.y());
@@ -89,7 +89,7 @@ fn c03_scenario_4_horizontal_bars_geometry_highlight_colors_and_explicit_legends
         assert!(lbl.tnum);
         assert_eq!(lbl.baseline, ChartTextBaseline::CapCenter);
         assert_eq!(lbl.color, theme.label_color);
-        assert_eq!(lbl.position.y, band.center(idx).unwrap().unwrap());
+        assert_eq!(lbl.position.y, band.center(idx).unwrap());
     }
 
     // 2. With highlightIndex = Some(1): default colors actual_color (highlighted) + muted_bar_color (others).

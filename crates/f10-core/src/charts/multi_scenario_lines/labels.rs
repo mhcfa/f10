@@ -6,9 +6,9 @@ use std::collections::BTreeMap;
 use crate::charts::cartesian::CartesianPlotContext;
 use crate::charts::legend::frame_outer_pad_pt;
 use crate::charts::marks::{
-    Aabb, LabelSlotScore, PrimaryLabelEntry, SeriesObstacles, collect_hard_obstacles,
-    compute_hard_overlap_area, compute_series_overlap_score, emit_label_backdrop,
-    expand_label_backdrop, score_label_slot,
+    Aabb, LabelBackdrop, LabelSlotScore, PrimaryLabelEntry, SeriesObstacles,
+    collect_hard_obstacles, compute_hard_overlap_area, compute_series_overlap_score,
+    emit_label_backdrop, expand_label_backdrop, score_label_slot,
 };
 use crate::charts::scales::normalize_f64_zero;
 use crate::charts::scene::{
@@ -305,17 +305,16 @@ fn emit_early_label_with_backdrop(
     early_hard_obstacles: &mut Vec<Aabb>,
     primary_labels: &mut Vec<PrimaryLabelEntry>,
 ) -> Result<(), ChartError> {
-    let (recorded_rect, backdrop_prim_idx) = if emit.needs_backdrop {
+    let (recorded_rect, backdrop) = if emit.needs_backdrop {
         let pill_rect = emit.effective.to_rect("early_label.backdrop")?;
-        let backdrop_idx = ctx.unclipped_primitives.len();
         emit_label_backdrop(
             &mut ctx.unclipped_primitives,
             pill_rect,
             ctx.theme.callout_fill,
         )?;
-        (pill_rect, Some(backdrop_idx))
+        (pill_rect, LabelBackdrop::PreEmitted)
     } else {
-        (emit.raw_rect, None)
+        (emit.raw_rect, LabelBackdrop::None)
     };
     early_hard_obstacles.push(Aabb::from_rect(recorded_rect));
     let label_color = resolve_legible_label_color(
@@ -339,7 +338,7 @@ fn emit_early_label_with_backdrop(
     primary_labels.push(PrimaryLabelEntry::with_backdrop(
         recorded_rect,
         text_prim_idx,
-        backdrop_prim_idx,
+        backdrop,
     ));
     Ok(())
 }

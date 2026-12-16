@@ -6,8 +6,8 @@ use std::f64::consts::FRAC_1_SQRT_2;
 use crate::charts::bars::VerticalLabelPlacement;
 use crate::charts::cartesian::{CartesianPlotContext, ChartOrientation, SecondaryValueAxisSpec};
 use crate::charts::marks::bar_label::{
-    BarLabelHost, BarLabelPlacement, PrimaryLabelPlacementState, PrimaryLabelTable, RelocatedLabel,
-    RelocationCandidate, RelocationEnv, try_relocate_bar_label_crown,
+    BarLabelHost, BarLabelPlacement, LabelBackdrop, PrimaryLabelPlacementState, PrimaryLabelTable,
+    RelocatedLabel, RelocationCandidate, RelocationEnv, try_relocate_bar_label_crown,
     validate_relocation_candidate,
 };
 use crate::charts::marks::common::{
@@ -425,10 +425,11 @@ fn protect_primary_labels_over_overlays(
             continue;
         }
 
-        let (text_prim_idx, already_backed) =
-            primary_labels.slots.get(i).map_or((None, false), |s| {
-                (s.text_prim_idx, s.backdrop_prim_idx.is_some())
-            });
+        let text_prim_idx = primary_labels.text_prim_idx(i);
+        let already_backed = match primary_labels.backdrop(i) {
+            LabelBackdrop::None => false,
+            LabelBackdrop::PreEmitted => true,
+        };
         if !already_backed {
             let mut expanded = expand_label_backdrop(cand, is_compact);
             if let Some(slot) = primary_labels.slots.get(i)
@@ -488,7 +489,7 @@ fn protect_primary_labels_over_overlays(
         let relocated = match primary_labels
             .slots
             .get(i)
-            .and_then(|slot| slot.host.zip(slot.text_prim_idx))
+            .and_then(|slot| slot.host.zip(primary_labels.text_prim_idx(i)))
         {
             Some((host, _)) => try_relocate_vertical_bar_label(
                 host,

@@ -263,7 +263,7 @@ fn stacked_timeline_bars_scenario_2_diverging_stacks_and_zero_omission() {
     let y_of = |v: f64| y_scale.map(v).unwrap().get();
 
     let col_primitives = |col: usize| -> (Vec<Rect>, Vec<f32>) {
-        let sx = band.start(col).unwrap().unwrap().get();
+        let sx = band.start(col).unwrap().get();
         let mut rects = Vec::new();
         let mut sep_ys = Vec::new();
         for p in children {
@@ -1624,9 +1624,8 @@ fn stacked_timeline_bars_scenario_8_segment_labels_fit_line_overlay_callout_and_
                     && t.baseline == ChartTextBaseline::CapCenter
                     && t.weight == 500 =>
             {
-                (0..4).find(|&c| {
-                    (t.position.x.get() - band_ov.center(c).unwrap().unwrap().get()).abs() < 1.0
-                })
+                (0..4)
+                    .find(|&c| (t.position.x.get() - band_ov.center(c).unwrap().get()).abs() < 1.0)
             }
             _ => None,
         })
@@ -1645,7 +1644,7 @@ fn stacked_timeline_bars_scenario_8_segment_labels_fit_line_overlay_callout_and_
     );
     // Q2 "50" was originally white on dark navy; polyline crossing adds `calloutFill` backdrop
     // and contrast re-gates text to dark `theme.label_color`.
-    let q2_cx = band_ov.center(1).unwrap().unwrap().get();
+    let q2_cx = band_ov.center(1).unwrap().get();
     let q2_core_txt = out_ov
         .scene
         .primitives
@@ -1681,7 +1680,7 @@ fn stacked_timeline_bars_scenario_8_segment_labels_fit_line_overlay_callout_and_
             _ => None,
         })
         .expect("expected calloutFill backdrop pill behind polyline-crossed Q2 '50'");
-    let q2_bar_l = band_ov.start(1).unwrap().unwrap().get();
+    let q2_bar_l = band_ov.start(1).unwrap().get();
     let q2_bar_r = q2_bar_l + band_ov.band_width().get();
     assert!(
         q2_backdrop.x().get() >= q2_bar_l - 1e-4
@@ -1780,7 +1779,7 @@ fn stacked_timeline_bars_scenario_8_segment_labels_fit_line_overlay_callout_and_
         .collect();
     assert_eq!(dense_backdrops.len(), 12);
     for (c_idx, rect) in dense_backdrops.iter().enumerate() {
-        let seg_l = f64::from(band_dense.start(c_idx).unwrap().unwrap().get());
+        let seg_l = f64::from(band_dense.start(c_idx).unwrap().get());
         let seg_r = seg_l + dense_bar_w;
         let b_l = f64::from(rect.x().get());
         let b_r = b_l + f64::from(rect.width().get());
@@ -1943,7 +1942,7 @@ fn stacked_timeline_bars_scenario_8_segment_labels_fit_line_overlay_callout_and_
     )
     .unwrap();
     let q2_top_y = y_scale_mht.map(60.0).unwrap().get();
-    let q2_cx_mht = band_mht.center(1).unwrap().unwrap().get();
+    let q2_cx_mht = band_mht.center(1).unwrap().get();
     let q2_total_txt = out_mht
         .scene
         .primitives
@@ -2159,7 +2158,7 @@ fn stacked_timeline_bars_line_overlay_backdrop_pads_callout_and_point_marker_occ
         STACKED_TIMELINE_BARS_BAND_PADDING,
     )
     .unwrap();
-    let q2_cx = band_pm.center(1).unwrap().unwrap().get();
+    let q2_cx = band_pm.center(1).unwrap().get();
     let q2_core_txt = out_pm_probe
         .scene
         .primitives

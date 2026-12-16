@@ -146,7 +146,7 @@ fn category_line_scenario_3_vertical_and_horizontal_positions_outer_edges_and_de
 
     let start_segs = vertical_line_segments(clipped, c_start);
     assert_eq!(start_segs.len(), 1);
-    assert!((start_segs[0].0 - band.slot_start(0).unwrap().unwrap().get()).abs() < 1e-4);
+    assert!((start_segs[0].0 - band.slot_start(0).unwrap().get()).abs() < 1e-4);
     assert!((start_segs[0].0 - plot_left).abs() < 1e-4);
     assert!((start_segs[0].1 - plot_top).abs() < 1e-4);
     assert!((start_segs[0].2 - plot_bottom).abs() < 1e-4);
@@ -155,7 +155,7 @@ fn category_line_scenario_3_vertical_and_horizontal_positions_outer_edges_and_de
 
     let center_segs = vertical_line_segments(clipped, theme.reference_line_color);
     assert_eq!(center_segs.len(), 1);
-    assert!((center_segs[0].0 - band.center(1).unwrap().unwrap().get()).abs() < 1e-4);
+    assert!((center_segs[0].0 - band.center(1).unwrap().get()).abs() < 1e-4);
     assert!((center_segs[0].1 - plot_top).abs() < 1e-4);
     assert!((center_segs[0].2 - plot_bottom).abs() < 1e-4);
     assert!((center_segs[0].3 - 1.0).abs() < 1e-4);
@@ -163,7 +163,7 @@ fn category_line_scenario_3_vertical_and_horizontal_positions_outer_edges_and_de
 
     let end_segs = vertical_line_segments(clipped, c_end);
     assert_eq!(end_segs.len(), 1);
-    assert!((end_segs[0].0 - band.slot_end(2).unwrap().unwrap().get()).abs() < 1e-4);
+    assert!((end_segs[0].0 - band.slot_end(2).unwrap().get()).abs() < 1e-4);
     assert!((end_segs[0].0 - plot_right).abs() < 1e-4);
     assert!((end_segs[0].1 - plot_top).abs() < 1e-4);
     assert!((end_segs[0].2 - plot_bottom).abs() < 1e-4);
@@ -322,20 +322,20 @@ fn category_line_scenario_3_vertical_and_horizontal_positions_outer_edges_and_de
 
     let h_start = horizontal_line_segments(hclipped, c_start);
     assert_eq!(h_start.len(), 1);
-    assert!((h_start[0].0 - hband.slot_start(0).unwrap().unwrap().get()).abs() < 1e-4);
+    assert!((h_start[0].0 - hband.slot_start(0).unwrap().get()).abs() < 1e-4);
     assert!((h_start[0].0 - htop).abs() < 1e-4);
     assert!((h_start[0].1 - hleft).abs() < 1e-4);
     assert!((h_start[0].2 - hright).abs() < 1e-4);
 
     let h_center = horizontal_line_segments(hclipped, c_center);
     assert_eq!(h_center.len(), 1);
-    assert!((h_center[0].0 - hband.center(1).unwrap().unwrap().get()).abs() < 1e-4);
+    assert!((h_center[0].0 - hband.center(1).unwrap().get()).abs() < 1e-4);
     assert!((h_center[0].1 - hleft).abs() < 1e-4);
     assert!((h_center[0].2 - hright).abs() < 1e-4);
 
     let h_end = horizontal_line_segments(hclipped, c_end);
     assert_eq!(h_end.len(), 1);
-    assert!((h_end[0].0 - hband.slot_end(2).unwrap().unwrap().get()).abs() < 1e-4);
+    assert!((h_end[0].0 - hband.slot_end(2).unwrap().get()).abs() < 1e-4);
     assert!((h_end[0].0 - hbot).abs() < 1e-4);
     assert!((h_end[0].1 - hleft).abs() < 1e-4);
     assert!((h_end[0].2 - hright).abs() < 1e-4);
@@ -415,7 +415,7 @@ fn category_line_scenario_3_vertical_and_horizontal_positions_outer_edges_and_de
     let ff_clipped = clipped_children_for_plot(&ff_out.scene.primitives, ff_plot);
     let ff_segs = horizontal_line_segments(ff_clipped, c_start);
     assert_eq!(ff_segs.len(), 1);
-    assert!((ff_segs[0].0 - ff_band.slot_start(1).unwrap().unwrap().get()).abs() < 1e-4);
+    assert!((ff_segs[0].0 - ff_band.slot_start(1).unwrap().get()).abs() < 1e-4);
     assert!((ff_segs[0].1 - ff_plot.x().get()).abs() < 1e-4);
     assert!((ff_segs[0].2 - ff_plot.right().unwrap().get()).abs() < 1e-4);
 }

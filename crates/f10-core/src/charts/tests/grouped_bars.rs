@@ -96,7 +96,7 @@ fn grouped_bars_scenario_4_cluster_geometry_palette_cycling_legend_and_k1_symmet
     ];
 
     for c_idx in 0..3 {
-        let band_start = band_scale.start(c_idx).unwrap().unwrap().get();
+        let band_start = band_scale.start(c_idx).unwrap().get();
         let band_end = band_start + band_scale.band_width().get();
         let mut prev_right: Option<f32> = None;
         for s_idx in 0..4 {

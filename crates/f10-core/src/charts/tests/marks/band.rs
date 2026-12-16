@@ -531,12 +531,12 @@ fn c05_scenario_4_category_band_seamless_slot_adjacency_and_no_clip_vertical_hor
     else {
         panic!("expected 3 category band rects strictly before series bars");
     };
-    assert_eq!(r01.x(), v_scale.slot_start(0).unwrap().unwrap());
+    assert_eq!(r01.x(), v_scale.slot_start(0).unwrap());
     assert_eq!(
-        v_scale.slot_end(1).unwrap().unwrap().get().to_bits(),
-        v_scale.slot_start(2).unwrap().unwrap().get().to_bits()
+        v_scale.slot_end(1).unwrap().get().to_bits(),
+        v_scale.slot_start(2).unwrap().get().to_bits()
     );
-    assert_eq!(r23.x(), v_scale.slot_start(2).unwrap().unwrap());
+    assert_eq!(r23.x(), v_scale.slot_start(2).unwrap());
     assert!(
         (f64::from(r01.x().get()) + f64::from(r01.width().get()) - f64::from(r23.x().get())).abs()
             < 1e-4
@@ -547,7 +547,7 @@ fn c05_scenario_4_category_band_seamless_slot_adjacency_and_no_clip_vertical_hor
         .abs()
             < 1e-4
     );
-    assert_eq!(r11.x(), v_scale.slot_start(1).unwrap().unwrap());
+    assert_eq!(r11.x(), v_scale.slot_start(1).unwrap());
     assert_eq!(r01.height(), v_plot.height());
 
     // Zero contribution to auto-domain.
@@ -590,11 +590,11 @@ fn c05_scenario_4_category_band_seamless_slot_adjacency_and_no_clip_vertical_hor
     else {
         panic!("expected horizontal category band rects before series");
     };
-    assert_eq!(hr01.y(), h_scale.slot_start(0).unwrap().unwrap());
-    assert_eq!(hr23.y(), h_scale.slot_start(2).unwrap().unwrap());
+    assert_eq!(hr01.y(), h_scale.slot_start(0).unwrap());
+    assert_eq!(hr23.y(), h_scale.slot_start(2).unwrap());
     assert_eq!(
-        h_scale.slot_end(1).unwrap().unwrap().get().to_bits(),
-        h_scale.slot_start(2).unwrap().unwrap().get().to_bits()
+        h_scale.slot_end(1).unwrap().get().to_bits(),
+        h_scale.slot_start(2).unwrap().get().to_bits()
     );
     assert!(
         (f64::from(hr23.y().get()) + f64::from(hr23.height().get())

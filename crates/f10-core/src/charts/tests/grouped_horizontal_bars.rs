@@ -83,7 +83,7 @@ fn c03_scenario_6_grouped_horizontal_bars_clustering_palette_legend_k1_and_colli
         theme.series[0], // 3 % 3 == 0
     ];
     for c_idx in 0..2 {
-        let band_start = f64::from(band.start(c_idx).unwrap().unwrap().get());
+        let band_start = f64::from(band.start(c_idx).unwrap().get());
         for s_idx in 0..4 {
             let (rect, fill) = bars[c_idx * 4 + s_idx];
             assert_eq!(fill, Some(expected_colors[s_idx]));

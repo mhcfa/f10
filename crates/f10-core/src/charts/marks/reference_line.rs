@@ -353,7 +353,7 @@ fn relocate_horizontal_bar_labels_off_reference_lines(
     for i in 0..primary_labels.len() {
         let Some((host, state)) = primary_labels.slots.get(i).and_then(|slot| {
             slot.host
-                .zip(slot.text_prim_idx)
+                .zip(primary_labels.text_prim_idx(i))
                 .map(|(h, _)| (h, slot.state))
         }) else {
             continue;
@@ -457,11 +457,9 @@ pub(super) fn render_reference_lines(
             }
             AxisLineMark::Category(cl) => {
                 let axis_pos_pt = match cl.position {
-                    CategoryLinePosition::Start => {
-                        ctx.category_scale.slot_start(cl.category_index)?
-                    }
-                    CategoryLinePosition::Center => ctx.category_scale.center(cl.category_index)?,
-                    CategoryLinePosition::End => ctx.category_scale.slot_end(cl.category_index)?,
+                    CategoryLinePosition::Start => ctx.category_scale.slot_start(cl.category_index),
+                    CategoryLinePosition::Center => ctx.category_scale.center(cl.category_index),
+                    CategoryLinePosition::End => ctx.category_scale.slot_end(cl.category_index),
                 }
                 .ok_or_else(|| ChartError::InvalidInput {
                     field: "marks",

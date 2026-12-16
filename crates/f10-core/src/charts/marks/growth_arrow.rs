@@ -379,7 +379,7 @@ fn probe_anchor_cat_pos(
 ) -> Result<Option<f64>, ChartError> {
     match (series_index, clustered_series_count) {
         (Some(s), Some(n)) if n > 0 && s < n => {
-            let Some(start_pt) = band.start(category_index)? else {
+            let Some(start_pt) = band.start(category_index) else {
                 return Ok(None);
             };
             let slot_size = f64::from(band.band_width().get()) / (n as f64);
@@ -391,7 +391,7 @@ fn probe_anchor_cat_pos(
             )?;
             Ok(Some(f64::from(pos.get())))
         }
-        (None, _) => Ok(band.center(category_index)?.map(|p| f64::from(p.get()))),
+        (None, _) => Ok(band.center(category_index).map(|p| f64::from(p.get()))),
         (Some(_), _) => Ok(None),
     }
 }
@@ -1902,7 +1902,7 @@ fn resolve_growth_arrow_anchor(
     })?;
     let band_start =
         ctx.category_scale
-            .start(category_index)?
+            .start(category_index)
             .ok_or_else(|| ChartError::InvalidInput {
                 field: "marks",
                 message: format!(

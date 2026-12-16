@@ -407,7 +407,7 @@ pub fn render_variance_bridge(
             for (idx, step) in accumulated.steps.iter().enumerate() {
                 let bar_x =
                     ctx.category_scale
-                        .start(idx)?
+                        .start(idx)
                         .ok_or_else(|| ChartError::InvalidInput {
                             field: "steps",
                             message: format!("step index {idx} out of band scale bounds"),
@@ -536,12 +536,13 @@ pub fn render_variance_bridge(
 
                 let mut prepared_labels = Vec::with_capacity(accumulated.steps.len());
                 for (idx, step) in accumulated.steps.iter().enumerate() {
-                    let bar_cx = ctx.category_scale.center(idx)?.ok_or_else(|| {
-                        ChartError::InvalidInput {
-                            field: "steps",
-                            message: format!("step index {idx} out of band scale bounds"),
-                        }
-                    })?;
+                    let bar_cx =
+                        ctx.category_scale
+                            .center(idx)
+                            .ok_or_else(|| ChartError::InvalidInput {
+                                field: "steps",
+                                message: format!("step index {idx} out of band scale bounds"),
+                            })?;
                     let style = match step.kind {
                         BridgeStepKind::Total => &total_label_style,
                         BridgeStepKind::Delta => &delta_label_style,

@@ -119,7 +119,7 @@ fn stacked_horizontal_bars_scenario_5_diverging_geometry_separators_totals_and_c
         .collect();
     assert_eq!(separators.len(), 7);
     // Mixed row has a separator right at `zero_x`.
-    let mixed_y = band.start(2).unwrap().unwrap().get();
+    let mixed_y = band.start(2).unwrap().get();
     let mixed_bot = mixed_y + band.band_width().get();
     assert!(
         separators.iter().any(|(s, e)| {
@@ -803,7 +803,7 @@ fn stacked_horizontal_bars_scenario_7_overlay_marks_and_labeled_segment_total_pr
 
     // Row 1 Add segment [40..80] had slice-centered callout at 60 -> only ONE "40" label on Row 1 (Core),
     // Add's "40" omitted cleanly.
-    let row1_cy = band_co.center(1).unwrap().unwrap().get();
+    let row1_cy = band_co.center(1).unwrap().get();
     let row1_seg_labels: Vec<_> = out_co
         .scene
         .primitives
@@ -830,7 +830,7 @@ fn stacked_horizontal_bars_scenario_7_overlay_marks_and_labeled_segment_total_pr
     // at `(map(off_center_val), row2_cy)`), proving `BarHostRect::Occupied` preserved
     // `host_is_on_endpoint_side` gating and did NOT detach into a Stage 2 dotless lifted stem!
     let expected_dot_x = x_scale_co.map(off_center_val).unwrap().get();
-    let expected_dot_y = band_co.center(2).unwrap().unwrap().get();
+    let expected_dot_y = band_co.center(2).unwrap().get();
     let has_anchored_dot = out_co.scene.primitives.iter().any(|p| {
         matches!(
             p,

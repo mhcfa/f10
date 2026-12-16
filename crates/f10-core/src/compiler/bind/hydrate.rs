@@ -18,10 +18,10 @@ use crate::compiler::bind::{
 };
 use crate::compiler::format_map_key;
 use crate::compiler::ingest::{
-    IndexedNode, ValidatedBox, ValidatedBoxStroke, ValidatedDocument, ValidatedDocumentParts,
-    ValidatedFill, ValidatedGridItems, ValidatedInline, ValidatedLinkTarget, ValidatedList,
-    ValidatedListItem, ValidatedListMarker, ValidatedNode, ValidatedRule, ValidatedSpanStyle,
-    ValidatedStrokeSide, ValidatedText, ValidatedTextStyle, ValidatedTheme,
+    IndexedNode, ValidatedBox, ValidatedBoxStroke, ValidatedDocument, ValidatedFill,
+    ValidatedGridItems, ValidatedInline, ValidatedLinkTarget, ValidatedList, ValidatedListItem,
+    ValidatedListMarker, ValidatedNode, ValidatedRule, ValidatedSpanStyle, ValidatedStrokeSide,
+    ValidatedText, ValidatedTextStyle, ValidatedTheme,
 };
 use crate::error::{F10Error, NestedInlineKind};
 use crate::fonts::FontSet;
@@ -287,16 +287,18 @@ pub(super) fn bind_document(
     fonts: &FontSet,
     images: &ImageAssets,
 ) -> Result<BoundDocument, F10Error> {
-    let ValidatedDocumentParts {
+    let ValidatedDocument {
         metadata,
         #[cfg(test)]
         default_page_size,
+        #[cfg(not(test))]
+            default_page_size: _,
         themes: validated_themes,
         default_theme,
         pages: validated_pages,
         page_index_by_id,
         nodes: validated_nodes,
-    } = doc.into_parts();
+    } = doc;
 
     // Stage 1: eagerly validate all theme font stacks and bind all themes in deterministic IndexMap order.
     let mut font_interner = FontStackInterner::new();

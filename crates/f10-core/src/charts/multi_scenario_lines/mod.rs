@@ -427,7 +427,7 @@ pub(crate) fn category_center(
     idx: usize,
 ) -> Result<Pt, ChartError> {
     ctx.category_scale
-        .center(idx)?
+        .center(idx)
         .ok_or_else(|| ChartError::InvalidInput {
             field: "categories",
             message: format!("category index {idx} out of band scale bounds"),

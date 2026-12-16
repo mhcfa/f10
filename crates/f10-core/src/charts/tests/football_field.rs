@@ -150,7 +150,7 @@ fn c04_scenario_4_horizontal_range_rendering_domain_modes_and_font_measurer_pads
     assert_eq!(bars[1].1, Some(row_override));
     assert_eq!(bars[2].1, Some(custom_bar));
     for (idx, (rect, _)) in bars.iter().enumerate() {
-        assert_eq!(rect.y(), band.start(idx).unwrap().unwrap());
+        assert_eq!(rect.y(), band.start(idx).unwrap());
         assert_eq!(rect.height(), band.band_width());
     }
     assert!(bars[0].0.y() < bars[1].0.y() && bars[1].0.y() < bars[2].0.y());
@@ -605,7 +605,7 @@ fn c04_scenario_5_midpoint_diamonds_legend_swatch_marker_and_explicit_legend() {
         .iter()
         .find_map(|p| match p {
             ChartPrimitive::Text(t)
-                if t.content == "$115" && t.position.y == b_band.center(2).unwrap().unwrap() =>
+                if t.content == "$115" && t.position.y == b_band.center(2).unwrap() =>
             {
                 Some(t)
             }
@@ -625,7 +625,7 @@ fn c04_scenario_5_midpoint_diamonds_legend_swatch_marker_and_explicit_legend() {
         .iter()
         .find_map(|p| match p {
             ChartPrimitive::Text(t)
-                if t.content == "$145" && t.position.y == b_band.center(3).unwrap().unwrap() =>
+                if t.content == "$145" && t.position.y == b_band.center(3).unwrap() =>
             {
                 Some(t)
             }
@@ -644,7 +644,7 @@ fn c04_scenario_5_midpoint_diamonds_legend_swatch_marker_and_explicit_legend() {
         .iter()
         .find_map(|p| match p {
             ChartPrimitive::Text(t)
-                if t.content == "$100" && t.position.y == b_band.center(0).unwrap().unwrap() =>
+                if t.content == "$100" && t.position.y == b_band.center(0).unwrap() =>
             {
                 Some(t)
             }
@@ -661,7 +661,7 @@ fn c04_scenario_5_midpoint_diamonds_legend_swatch_marker_and_explicit_legend() {
         .iter()
         .find_map(|p| match p {
             ChartPrimitive::Text(t)
-                if t.content == "$160" && t.position.y == b_band.center(1).unwrap().unwrap() =>
+                if t.content == "$160" && t.position.y == b_band.center(1).unwrap() =>
             {
                 Some(t)
             }
@@ -718,11 +718,10 @@ fn c04_scenario_6_degenerate_point_ranges_and_quantized_zero_width_spans() {
         FOOTBALL_FIELD_BAND_PADDING,
     )
     .unwrap();
-    assert_eq!(ticks[0].0.y, band.start(0).unwrap().unwrap());
+    assert_eq!(ticks[0].0.y, band.start(0).unwrap());
     assert!(
         (f64::from(ticks[0].1.y.get())
-            - (f64::from(band.start(0).unwrap().unwrap().get())
-                + f64::from(band.band_width().get())))
+            - (f64::from(band.start(0).unwrap().get()) + f64::from(band.band_width().get())))
         .abs()
             < 1e-3
     );
@@ -746,11 +745,7 @@ fn c04_scenario_6_degenerate_point_ranges_and_quantized_zero_width_spans() {
         .primitives
         .iter()
         .filter_map(|p| match p {
-            ChartPrimitive::Text(t)
-                if t.tnum && t.position.y == band.center(0).unwrap().unwrap() =>
-            {
-                Some(t)
-            }
+            ChartPrimitive::Text(t) if t.tnum && t.position.y == band.center(0).unwrap() => Some(t),
             _ => None,
         })
         .collect();
@@ -784,11 +779,7 @@ fn c04_scenario_6_degenerate_point_ranges_and_quantized_zero_width_spans() {
         .primitives
         .iter()
         .filter_map(|p| match p {
-            ChartPrimitive::Text(t)
-                if t.tnum && t.position.y == band.center(1).unwrap().unwrap() =>
-            {
-                Some(t)
-            }
+            ChartPrimitive::Text(t) if t.tnum && t.position.y == band.center(1).unwrap() => Some(t),
             _ => None,
         })
         .collect();

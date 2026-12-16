@@ -489,7 +489,7 @@ where
             stroke: None,
         });
         if f_start > 0
-            && let Some(start_pos) = category_scale.slot_start(f_start)?
+            && let Some(start_pos) = category_scale.slot_start(f_start)
         {
             let divider_stroke = ChartStroke {
                 color: theme.axis_color,

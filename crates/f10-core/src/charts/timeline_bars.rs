@@ -197,14 +197,14 @@ pub fn render_timeline_bars(
             for (idx, &val) in normalized_values.iter().enumerate() {
                 let bar_x =
                     ctx.category_scale
-                        .start(idx)?
+                        .start(idx)
                         .ok_or_else(|| ChartError::InvalidInput {
                             field: "categories",
                             message: format!("category index {idx} out of band scale bounds"),
                         })?;
                 let bar_cx =
                     ctx.category_scale
-                        .center(idx)?
+                        .center(idx)
                         .ok_or_else(|| ChartError::InvalidInput {
                             field: "categories",
                             message: format!("category index {idx} out of band scale bounds"),

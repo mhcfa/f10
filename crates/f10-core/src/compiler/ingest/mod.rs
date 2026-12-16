@@ -35,18 +35,6 @@ pub(crate) fn validate_document(spec: &DocumentSpec) -> Result<ValidatedDocument
     validate::validate_document(spec)
 }
 
-/// Owned field decomposition of `ValidatedDocument` consumed by Pass 2 binding.
-pub(crate) struct ValidatedDocumentParts {
-    pub metadata: ValidatedMetadata,
-    #[cfg(test)]
-    pub default_page_size: Size,
-    pub themes: IndexMap<ThemeId, ValidatedTheme>,
-    pub default_theme: ThemeId,
-    pub pages: Vec<ValidatedPage>,
-    pub page_index_by_id: IndexMap<PageId, usize>,
-    pub nodes: Vec<IndexedNode>,
-}
-
 /// Validated Pass 1 document with dense pre-order `NodeId` arena.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ValidatedDocument {
@@ -56,7 +44,7 @@ pub(crate) struct ValidatedDocument {
     pub default_theme: ThemeId,
     pub pages: Vec<ValidatedPage>,
     pub page_index_by_id: IndexMap<PageId, usize>,
-    nodes: Vec<IndexedNode>,
+    pub(crate) nodes: Vec<IndexedNode>,
 }
 
 impl ValidatedDocument {
@@ -77,19 +65,6 @@ impl ValidatedDocument {
             pages,
             page_index_by_id,
             nodes,
-        }
-    }
-
-    pub(crate) fn into_parts(self) -> ValidatedDocumentParts {
-        ValidatedDocumentParts {
-            metadata: self.metadata,
-            #[cfg(test)]
-            default_page_size: self.default_page_size,
-            themes: self.themes,
-            default_theme: self.default_theme,
-            pages: self.pages,
-            page_index_by_id: self.page_index_by_id,
-            nodes: self.nodes,
         }
     }
 

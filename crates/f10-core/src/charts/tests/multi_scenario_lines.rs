@@ -470,7 +470,6 @@ fn s21_scenario_4_right_pad_pav_1d_relaxation_connectors_early_end_and_legend_su
     .unwrap()
     .center(clustered_input.categories.len() - 1)
     .unwrap()
-    .unwrap()
     .get();
     let connectors: Vec<_> = out_clustered
         .scene
@@ -1063,7 +1062,7 @@ fn polish_scenario_11_right_connector_origin_and_early_ending_group_anchors() {
     let out = render_multi_scenario_lines(&clustered, vp, &theme, &shaper).unwrap();
     let pb = out.scene.plot_box;
     let band = BandScale::new(&clustered.categories, (pb.x(), pb.right().unwrap()), 0.0).unwrap();
-    let last_cx = f64::from(band.center(2).unwrap().unwrap().get());
+    let last_cx = f64::from(band.center(2).unwrap().get());
     let plot_right = f64::from(pb.right().unwrap().get());
 
     let alpha_conn = out
@@ -1372,7 +1371,7 @@ fn polish_scenario_11_connector_clamping_oob_endpoint_and_lower_corner_legends()
         0.0,
     )
     .unwrap();
-    let dense_last_cx = f64::from(dense_band.center(399).unwrap().unwrap().get());
+    let dense_last_cx = f64::from(dense_band.center(399).unwrap().get());
     let conn_x1 = f64::from(dense_pb.right().unwrap().get()) + 6.0 - 1.5;
     let compact_diamond_clearance = 2.5 * 1.15 + 0.375 + 1.5;
     assert!(
@@ -1439,7 +1438,6 @@ fn polish_scenario_11_connector_clamping_oob_endpoint_and_lower_corner_legends()
         BandScale::new(&oob.categories, (oob_pb.x(), oob_pb.right().unwrap()), 0.0)
             .unwrap()
             .center(2)
-            .unwrap()
             .unwrap()
             .get(),
     );

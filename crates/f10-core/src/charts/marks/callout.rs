@@ -865,13 +865,7 @@ fn resolve_bar_callout_stage(
     let mut spec_hard = hard_obstacles.to_vec();
     let mut spec_relocations: Vec<PendingCrownRelocation> = Vec::new();
     for &(i, host) in &matching_hosts {
-        if bl_ctx
-            .primary_labels
-            .slots
-            .get(i)
-            .and_then(|s| s.text_prim_idx)
-            .is_none()
-        {
+        if bl_ctx.primary_labels.text_prim_idx(i).is_none() {
             continue;
         }
         let obs_idx = bl_ctx.primary_labels.obs_idx(i);

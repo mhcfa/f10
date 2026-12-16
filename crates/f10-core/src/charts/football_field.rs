@@ -410,14 +410,14 @@ fn emit_range_bars(
     for (idx, range) in prepared_ranges.iter().enumerate() {
         let bar_y = ctx
             .category_scale
-            .start(idx)?
+            .start(idx)
             .ok_or_else(|| ChartError::InvalidInput {
                 field: "ranges",
                 message: format!("range index {idx} out of band scale bounds"),
             })?;
         let bar_cy = ctx
             .category_scale
-            .center(idx)?
+            .center(idx)
             .ok_or_else(|| ChartError::InvalidInput {
                 field: "ranges",
                 message: format!("range index {idx} out of band scale bounds"),

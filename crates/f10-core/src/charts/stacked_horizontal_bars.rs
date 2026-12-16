@@ -258,14 +258,14 @@ pub fn render_stacked_horizontal_bars(
             {
                 let bar_y =
                     ctx.category_scale
-                        .start(c_idx)?
+                        .start(c_idx)
                         .ok_or_else(|| ChartError::InvalidInput {
                             field: "categories",
                             message: format!("category index {c_idx} out of band scale bounds"),
                         })?;
                 let bar_cy =
                     ctx.category_scale
-                        .center(c_idx)?
+                        .center(c_idx)
                         .ok_or_else(|| ChartError::InvalidInput {
                             field: "categories",
                             message: format!("category index {c_idx} out of band scale bounds"),

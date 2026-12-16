@@ -3245,15 +3245,11 @@ fn growth_arrow_series_anchors_render_and_validate_scenarios_5_and_6() {
             match s_opt {
                 Some(s) => f64::from(
                     slot_layout
-                        .bar_center(
-                            f64::from(band.start(cat_idx).unwrap().unwrap().get()),
-                            s,
-                            "x",
-                        )
+                        .bar_center(f64::from(band.start(cat_idx).unwrap().get()), s, "x")
                         .unwrap()
                         .get(),
                 ),
-                None => f64::from(band.center(cat_idx).unwrap().unwrap().get()),
+                None => f64::from(band.center(cat_idx).unwrap().get()),
             }
         };
         let exp_sx = expected_x(si, expected_start_s);
@@ -3372,15 +3368,11 @@ fn growth_arrow_series_anchors_render_and_validate_scenarios_5_and_6() {
             match s_opt {
                 Some(s) => f64::from(
                     slot_layout
-                        .bar_center(
-                            f64::from(band.start(cat_idx).unwrap().unwrap().get()),
-                            s,
-                            "y",
-                        )
+                        .bar_center(f64::from(band.start(cat_idx).unwrap().get()), s, "y")
                         .unwrap()
                         .get(),
                 ),
-                None => f64::from(band.center(cat_idx).unwrap().unwrap().get()),
+                None => f64::from(band.center(cat_idx).unwrap().get()),
             }
         };
         let exp_sy = expected_y(si, expected_start_s);
@@ -4280,10 +4272,10 @@ fn regression_explicit_ylim_growth_arrow_full_pad_and_bottom_cap_jump() {
                 base_frame.band_padding,
             )
             .unwrap();
-            let zs = f64::from(b_zero.center(1).unwrap().unwrap().get())
-                - f64::from(b_zero.center(0).unwrap().unwrap().get());
-            let ac = f64::from(b_actual.center(1).unwrap().unwrap().get())
-                - f64::from(b_actual.center(0).unwrap().unwrap().get());
+            let zs = f64::from(b_zero.center(1).unwrap().get())
+                - f64::from(b_zero.center(0).unwrap().get());
+            let ac = f64::from(b_actual.center(1).unwrap().get())
+                - f64::from(b_actual.center(0).unwrap().get());
             (zs > ac).then_some((vp, zs, ac))
         })
         .expect("expected a viewport width with zero_span > actual_span by >= 1 ULP");
