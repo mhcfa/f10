@@ -38,7 +38,7 @@ import {
 } from "../src/index.js";
 import type { DocumentInput, DocumentSpec, ThemeSpec } from "../src/index.js";
 import * as browserBarrel from "../src/index.js";
-import { rehydrateF10Error } from "../src/errors.js";
+import { describeError, rehydrateF10Error } from "../src/errors.js";
 import { listFontDirFiles } from "../src/node/fonts.js";
 import { compile, loadFonts } from "../src/node/index.js";
 import * as nodeBarrel from "../src/node/index.js";
@@ -51,7 +51,6 @@ import {
   readPackageVersion,
 } from "../src/node/cli/args.js";
 import {
-  describeError,
   formatCheckJson,
   formatDiagnosticLine,
   formatEmitBlockedError,
@@ -59,11 +58,13 @@ import {
   formatRenderStatus,
   formatSummaryText,
 } from "../src/node/cli/format.js";
+import * as formatModule from "../src/node/cli/format.js";
 import type { CheckJsonOutput } from "../src/node/cli/format.js";
 import { runCli } from "../src/node/cli/index.js";
 import type { CliIo } from "../src/node/cli/index.js";
 import { CliInputError, loadDocumentInput } from "../src/node/cli/input.js";
 import { GUIDE_REFERENCE_TOPICS, GUIDE_TOPICS } from "../src/node/cli/skills.js";
+import * as skillsModule from "../src/node/cli/skills.js";
 import {
   DEFAULT_SYNTHETIC_CJK_FAMILY,
   buildSyntheticCjkFont,
@@ -1141,6 +1142,8 @@ describe("Unit: CLI argument parsing, page selectors, version, and formatters", 
     expect(rehydrateF10Error(nullProto)).toBeUndefined();
     expect(describeError(nullProto)).toContain("null prototype");
     expect(formatError(nullProto)).toMatch(/^error: .+\n$/);
+    expect(describeError(Symbol("cli-err"))).toBe("Symbol(cli-err)");
+    expect(formatError(Symbol("cli-err"))).toBe("error: Symbol(cli-err)\n");
 
     const throwingGetter = {
       get name(): string {
@@ -1149,6 +1152,13 @@ describe("Unit: CLI argument parsing, page selectors, version, and formatters", 
     };
     expect(rehydrateF10Error(throwingGetter)).toBeUndefined();
     expect(formatError(throwingGetter)).toMatch(/^error: .+\n$/);
+
+    // Dead internal CLI symbols and old describeError shim remain un-exported
+    expect("describeError" in formatModule).toBe(false);
+    expect("resolveSkillResourceDir" in skillsModule).toBe(false);
+    expect("formatGuideTopicList" in skillsModule).toBe(false);
+    const argsDts = readFileSync(resolve(REPO_ROOT, "dist/node/cli/args.d.ts"), "utf8");
+    expect(argsDts).not.toMatch(/\bexport\s+type\s+RenderFormat\b/);
   });
 
   it("loads stdin and file inputs with correct default and overridden baseDir", async () => {

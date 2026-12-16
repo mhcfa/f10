@@ -10,6 +10,7 @@ import type {
 } from "./spec.js";
 import { normalizeAxisLimitsSpec } from "./validate-chart.js";
 import {
+  isPlainRecord,
   normalizeCellFillSpec,
   normalizeFillSpec,
   normalizeFiniteF64,
@@ -68,7 +69,7 @@ export function normalizeEdgesInput(input: EdgesInput, astPath: string): EdgesSp
       { astPath },
     );
   }
-  if (typeof input !== "object" || input === null) {
+  if (!isPlainRecord(input)) {
     throw new F10Error(
       "INVALID_VALUE",
       `invalid edges value at \`${astPath}\`: expected number, tuple, or edges object`,
@@ -110,7 +111,7 @@ function isStrokeStyle(value: unknown): value is StrokeStyle {
 }
 
 function normalizeStrokeSideInput(side: unknown, astPath: string): StrokeSideSpec {
-  if (typeof side !== "object" || side === null || Array.isArray(side)) {
+  if (!isPlainRecord(side)) {
     throw new F10Error(
       "INVALID_BOX_STROKE",
       `invalid box stroke side at \`${astPath}\`: expected object with \`weight\` and \`color\``,
@@ -150,7 +151,7 @@ export function normalizeBoxStrokeInput(
   input: BoxStrokeInput,
   astPath: string,
 ): BoxStrokeSpec | undefined {
-  if (typeof input !== "object" || input === null || Array.isArray(input)) {
+  if (!isPlainRecord(input)) {
     throw new F10Error(
       "INVALID_BOX_STROKE",
       `invalid box stroke at \`${astPath}\`: expected uniform or per-side stroke object`,

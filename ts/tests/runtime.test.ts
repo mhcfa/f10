@@ -825,6 +825,159 @@ describe("Scenario 4: browser-safe compile() with DocumentSpec and BuiltDocument
       expectF10Error(() => compile(bytesBuilt, { images }), "INVALID_VALUE");
     }
   });
+
+  it("enforces strict BuiltDocument, AssetSource, and CompileOptions validation in browser-safe compile()", () => {
+    const spec = makeSimpleSpec();
+
+    // Unknown own keys on BuiltDocument (including undefined values) throw INVALID_VALUE, never silently dropped or falling through to INVALID_JSON.
+    expectF10Error(
+      () =>
+        Reflect.apply(compile, undefined, [{ spec, asset: { hero: assetBytes(VALID_PNG_1X1) } }]),
+      "INVALID_VALUE",
+    );
+    expectF10Error(
+      () => Reflect.apply(compile, undefined, [{ spec, extra: undefined }]),
+      "INVALID_VALUE",
+    );
+
+    // Unknown own keys on AssetSource (bytes and file, including undefined values) throw INVALID_VALUE.
+    const nullProtoType: unknown = Object.create(null);
+    const invalidAssetEnvelopes: readonly unknown[] = [
+      { spec, assets: { hero: { type: "bytes", bytes: VALID_PNG_1X1, extra: 1 } } },
+      { spec, assets: { hero: { type: "bytes", bytes: VALID_PNG_1X1, extra: undefined } } },
+      { spec, assets: { hero: { type: "bytes", bytes: VALID_PNG_1X1, path: "./a.png" } } },
+      { spec, assets: { hero: { type: "file", path: "./a.png", extra: 1 } } },
+      { spec, assets: { hero: { type: "file", path: "./a.png", extra: undefined } } },
+      { spec, assets: { hero: { type: "file", path: "./a.png", bytes: VALID_PNG_1X1 } } },
+      { spec, assets: { hero: { type: nullProtoType } } },
+      { spec, assets: { hero: { type: Symbol("asset") } } },
+      {
+        spec,
+        assets: {
+          hero: {
+            type: {
+              toString(): string {
+                throw new Error("hostile sourceType");
+              },
+            },
+          },
+        },
+      },
+      { spec, assets: new Map() },
+      { spec, assets: { hero: new Date() } },
+    ];
+    for (const badDoc of invalidAssetEnvelopes) {
+      expectF10Error(() => Reflect.apply(compile, undefined, [badDoc]), "INVALID_VALUE");
+    }
+
+    // Invalid compile options (non-plain, Node-only baseDir, unknown own keys including undefined) throw INVALID_VALUE.
+    const invalidOptions: readonly unknown[] = [
+      null,
+      42,
+      "opts",
+      [],
+      new Date(),
+      new Map(),
+      new Set(),
+      { baseDir: "." },
+      { font: undefined },
+      { extra: undefined },
+      { extra: true },
+    ];
+    for (const badOpts of invalidOptions) {
+      expectF10Error(() => Reflect.apply(compile, undefined, [spec, badOpts]), "INVALID_VALUE");
+    }
+
+    // Forged FontSet / ImageAssets handles still fail private-field brand checks with TypeError.
+    expect(() => {
+      Reflect.apply(compile, undefined, [spec, { fonts: {} }]);
+    }).toThrow(TypeError);
+    expect(() => {
+      Reflect.apply(compile, undefined, [spec, { images: {} }]);
+    }).toThrow(TypeError);
+
+    // Prototype-chain keys on BuiltDocument, AssetSource, and CompileOptions are ignored.
+    const objProto: unknown = Object.getPrototypeOf({});
+    if (typeof objProto === "object" && objProto !== null) {
+      Reflect.defineProperty(objProto, "assets", {
+        value: { polluted: assetFile("./polluted.png") },
+        configurable: true,
+        writable: true,
+      });
+      Reflect.defineProperty(objProto, "type", {
+        value: "bytes",
+        configurable: true,
+        writable: true,
+      });
+      Reflect.defineProperty(objProto, "bytes", {
+        value: VALID_PNG_1X1,
+        configurable: true,
+        writable: true,
+      });
+      Reflect.defineProperty(objProto, "fonts", {
+        value: {},
+        configurable: true,
+        writable: true,
+      });
+      try {
+        // BuiltDocument without own assets + compile options without own fonts compiles cleanly.
+        using clean = compile({ spec }, {});
+        expect(clean.hasErrors()).toBe(false);
+
+        // AssetSource missing own type/bytes fails cleanly instead of reading Object.prototype.
+        expectF10Error(
+          () => Reflect.apply(compile, undefined, [{ spec, assets: { hero: {} } }]),
+          "INVALID_VALUE",
+        );
+        expectF10Error(
+          () => Reflect.apply(compile, undefined, [{ spec, assets: { hero: { type: "bytes" } } }]),
+          "INVALID_VALUE",
+        );
+      } finally {
+        Reflect.deleteProperty(objProto, "assets");
+        Reflect.deleteProperty(objProto, "type");
+        Reflect.deleteProperty(objProto, "bytes");
+        Reflect.deleteProperty(objProto, "fonts");
+      }
+    }
+  });
+
+  it("wraps hostile non-Error init failures (null-prototype, Symbol, throwing toString) cleanly in INIT_FAILED", async () => {
+    const hostileErrors: readonly unknown[] = [
+      Object.create(null),
+      Symbol("init-boom"),
+      {
+        toString(): string {
+          throw new Error("toString-boom");
+        },
+      },
+    ];
+    for (const hostile of hostileErrors) {
+      vi.resetModules();
+      const freshMod = await import("../src/runtime.js");
+      const freshErrors = await import("../src/errors.js");
+      const rejectingResp: WasmResponseLike = {
+        ok: true,
+        status: 200,
+        statusText: "OK",
+        url: "https://example.invalid/f10_wasm_bg.wasm",
+        arrayBuffer: () => Promise.reject(hostile),
+      };
+      let caught: unknown;
+      try {
+        await freshMod.init(rejectingResp);
+      } catch (err: unknown) {
+        caught = err;
+      }
+      expect(freshErrors.isF10Error(caught)).toBe(true);
+      if (freshErrors.isF10Error(caught)) {
+        expect(caught.code).toBe("INIT_FAILED");
+        expect(caught.cause).toBe(hostile);
+        expect(caught.message.length).toBeGreaterThan(0);
+      }
+    }
+    vi.resetModules();
+  });
 });
 
 describe("Scenario 5: Pass 3 audit facade, toMarkdown(), and strict emitPdf() gating", () => {

@@ -1056,6 +1056,39 @@ describe("Scenario 3: Shorthand misuse & structural rejections", () => {
     );
     expectF10Error(() => spacer({}), "INVALID_VALUE");
   });
+
+  it("formats hostile/symbol/null-prototype pageSize presets and orientations safely and rejects non-plain shorthand objects", () => {
+    const hostileValues: readonly unknown[] = [
+      Symbol("A4"),
+      Object.create(null),
+      {
+        toString(): string {
+          throw new Error("preset-boom");
+        },
+      },
+      {
+        [Symbol.toPrimitive](): string {
+          throw new Error("prim-boom");
+        },
+      },
+    ];
+    for (const bad of hostileValues) {
+      expectF10Error(() => Reflect.apply(pageSize, undefined, [bad]), "INVALID_VALUE");
+      expectF10Error(() => Reflect.apply(pageSize, undefined, ["A4", bad]), "INVALID_VALUE");
+    }
+
+    for (const nonPlain of [new Date(), new Map(), new Set(), /re/, new Uint8Array([1])]) {
+      expectF10Error(() => Reflect.apply(edges, undefined, [nonPlain]), "INVALID_VALUE");
+      expectF10Error(
+        () => Reflect.apply(box, undefined, [{ stroke: nonPlain }]),
+        "INVALID_BOX_STROKE",
+      );
+      expectF10Error(
+        () => Reflect.apply(box, undefined, [{ stroke: { top: nonPlain } }]),
+        "INVALID_BOX_STROKE",
+      );
+    }
+  });
 });
 
 describe("Scenario 5 (builders): Eager finite-number rejection and -0 normalization", () => {

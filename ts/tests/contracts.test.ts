@@ -1,3 +1,5 @@
+import { runInNewContext } from "node:vm";
+
 import { describe, expect, it } from "vitest";
 
 import type {
@@ -18,6 +20,8 @@ import {
   ERROR_CODES,
   F10Error,
   RUNTIME_ERROR_CODES,
+  describeError,
+  formatUnknownValue,
   isCoreErrorCode,
   isErrorCode,
   isF10Error,
@@ -169,6 +173,91 @@ describe("errors contract", () => {
     expect(withPath.astPath).toBe("pages[0].root.width");
     expect(Object.hasOwn(withPath, "astPath")).toBe(true);
     expect(withPath.cause).toBe(cause);
+  });
+
+  it("formats unknown values and errors safely without throwing on null-prototype, Symbol, or hostile traps", () => {
+    expect(formatUnknownValue("plain")).toBe("plain");
+    expect(formatUnknownValue(42)).toBe("42");
+    expect(formatUnknownValue(-0)).toBe("0");
+    expect(formatUnknownValue(Number.NaN)).toBe("NaN");
+    expect(formatUnknownValue(Number.POSITIVE_INFINITY)).toBe("Infinity");
+    expect(formatUnknownValue(true)).toBe("true");
+    expect(formatUnknownValue(9n)).toBe("9");
+    expect(formatUnknownValue(null)).toBe("null");
+    expect(formatUnknownValue(undefined)).toBe("undefined");
+    expect(formatUnknownValue(Symbol("tok"))).toBe("Symbol(tok)");
+
+    const nullProto: unknown = Object.create(null);
+    expect(formatUnknownValue(nullProto)).toBe("[Object: null prototype]");
+    expect(describeError(nullProto)).toBe("[Object: null prototype]");
+
+    const nullProtoWithCustomToString: unknown = Object.assign(Object.create(null), {
+      toString: () => "null-proto-custom",
+    });
+    expect(formatUnknownValue(nullProtoWithCustomToString)).toBe("null-proto-custom");
+
+    const nullProtoThrowingToString: unknown = Object.assign(Object.create(null), {
+      toString: () => {
+        throw new Error("toString boom");
+      },
+    });
+    expect(formatUnknownValue(nullProtoThrowingToString)).toBe("[Object: null prototype]");
+
+    const hostileToString = {
+      toString(): string {
+        throw new Error("hostile toString");
+      },
+    };
+    expect(formatUnknownValue(hostileToString)).toBe("[object Object]");
+    expect(describeError(hostileToString)).toBe("[object Object]");
+
+    const hostileToPrimitive = {
+      [Symbol.toPrimitive](): string {
+        throw new Error("hostile toPrimitive");
+      },
+    };
+    expect(formatUnknownValue(hostileToPrimitive)).toBe("[object Object]");
+
+    const hostileAllTraps = {
+      [Symbol.toPrimitive](): string {
+        throw new Error("prim boom");
+      },
+      toString(): string {
+        throw new Error("str boom");
+      },
+      get [Symbol.toStringTag](): string {
+        throw new Error("tag boom");
+      },
+    };
+    expect(formatUnknownValue(hostileAllTraps)).toBe("[unprintable value]");
+    expect(describeError(hostileAllTraps)).toBe("[unprintable value]");
+
+    const hostileProxy = new Proxy(
+      {},
+      {
+        get(): never {
+          throw new Error("proxy get boom");
+        },
+        getPrototypeOf(): never {
+          throw new Error("proxy proto boom");
+        },
+      },
+    );
+    expect(formatUnknownValue(hostileProxy)).toBe("[unprintable value]");
+    expect(describeError(hostileProxy)).toBe("[unprintable value]");
+
+    expect(describeError(new Error("explicit message"))).toBe("explicit message");
+    expect(describeError(new Error(""))).toBe("Error");
+    const throwingMessageErr = new Error("ignored");
+    Object.defineProperty(throwingMessageErr, "message", {
+      get(): never {
+        throw new Error("message getter boom");
+      },
+    });
+    expect(describeError(throwingMessageErr)).toBe("[object Error]");
+
+    const crossRealmErr: unknown = runInNewContext('new Error("cross-realm-boom")');
+    expect(describeError(crossRealmErr)).toBe("Error: cross-realm-boom");
   });
 });
 
@@ -408,6 +497,88 @@ describe("BuiltDocument & AssetSource contract", () => {
       if (isF10Error(caught)) {
         expect(caught.code).toBe("INVALID_VALUE");
         expect(Object.hasOwn(caught, "astPath")).toBe(false);
+      }
+    }
+  });
+
+  it("enforces strict BuiltDocument own keys, rejects unknown own keys (even undefined) and non-plain instances, and ignores prototype-chain keys", () => {
+    const spec = minimalSpec();
+
+    // Null-prototype BuiltDocument with own spec is accepted by both isBuiltDocument and builtDocument.
+    const nullProtoBuilt: unknown = Object.create(null);
+    if (typeof nullProtoBuilt === "object" && nullProtoBuilt !== null) {
+      Reflect.set(nullProtoBuilt, "spec", spec);
+    }
+    expect(isBuiltDocument(nullProtoBuilt)).toBe(true);
+    expect(Reflect.apply(builtDocument, undefined, [nullProtoBuilt])).toEqual({ spec });
+
+    // Non-plain instances are rejected by isBuiltDocument and builtDocument.
+    const nonPlainValues: readonly unknown[] = [
+      new Date(),
+      new Map(),
+      new Set(),
+      /re/,
+      new Uint8Array([1, 2]),
+      Object.create({ spec }),
+    ];
+    for (const bad of nonPlainValues) {
+      expect(isBuiltDocument(bad)).toBe(false);
+      expect(isBuiltDocument({ spec: bad })).toBe(false);
+    }
+
+    const strictInvalidEnvelopes: readonly unknown[] = [
+      ...nonPlainValues,
+      ...nonPlainValues.map((bad) => ({ spec: bad })),
+      ...nonPlainValues.map((bad) => ({ spec, assets: bad })),
+      { spec, asset: { hero: assetFile("./hero.png") } },
+      { spec, extra: undefined },
+      { spec, assets: {}, unknownKey: true },
+    ];
+    for (const invalid of strictInvalidEnvelopes) {
+      let caught: unknown;
+      try {
+        Reflect.apply(builtDocument, undefined, [invalid]);
+      } catch (err: unknown) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(F10Error);
+      if (isF10Error(caught)) {
+        expect(caught.code).toBe("INVALID_VALUE");
+        expect(Object.hasOwn(caught, "astPath")).toBe(false);
+      }
+    }
+
+    // Prototype-chain `spec` and `assets` are never read via Object.prototype lookup.
+    const objProto: unknown = Object.getPrototypeOf({});
+    if (typeof objProto === "object" && objProto !== null) {
+      Reflect.defineProperty(objProto, "spec", {
+        value: spec,
+        configurable: true,
+        writable: true,
+      });
+      Reflect.defineProperty(objProto, "assets", {
+        value: { polluted: assetFile("./polluted.png") },
+        configurable: true,
+        writable: true,
+      });
+      try {
+        expect(isBuiltDocument({})).toBe(false);
+        let missingSpecErr: unknown;
+        try {
+          Reflect.apply(builtDocument, undefined, [{}]);
+        } catch (err: unknown) {
+          missingSpecErr = err;
+        }
+        expect(missingSpecErr).toBeInstanceOf(F10Error);
+        if (isF10Error(missingSpecErr)) {
+          expect(missingSpecErr.code).toBe("INVALID_VALUE");
+        }
+
+        const builtOnlySpec = builtDocument({ spec });
+        expect(Object.hasOwn(builtOnlySpec, "assets")).toBe(false);
+      } finally {
+        Reflect.deleteProperty(objProto, "spec");
+        Reflect.deleteProperty(objProto, "assets");
       }
     }
   });

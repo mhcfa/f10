@@ -1,4 +1,4 @@
-import { F10Error } from "./errors.js";
+import { F10Error, formatUnknownValue } from "./errors.js";
 import type { BoxStrokeInput, CellFillInput, EdgesInput, FillInput } from "./shorthands.js";
 import {
   normalizeBoxStrokeInput,
@@ -342,7 +342,10 @@ export function normalizeMaybeValue<T>(value: Maybe<T>): T | undefined {
 }
 
 function assertNever(value: never, context: string): never {
-  throw new F10Error("INVALID_VALUE", `unexpected ${context} variant: ${String(value)}`);
+  throw new F10Error(
+    "INVALID_VALUE",
+    `unexpected ${context} variant: ${formatUnknownValue(value)}`,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -354,8 +357,11 @@ function assertNever(value: never, context: string): never {
  * dimensions to match `orientation` (`"portrait"` | `"landscape"`).
  */
 export function pageSize(preset: PageSizePreset, orientation?: PageOrientation): PageSizeSpec {
-  if (!Object.hasOwn(PAGE_SIZES, preset)) {
-    throw new F10Error("INVALID_VALUE", `unknown page size preset \`${preset}\``);
+  if (typeof preset !== "string" || !Object.hasOwn(PAGE_SIZES, preset)) {
+    throw new F10Error(
+      "INVALID_VALUE",
+      `unknown page size preset \`${formatUnknownValue(preset)}\``,
+    );
   }
   const base = PAGE_SIZES[preset];
   if (orientation === undefined) {

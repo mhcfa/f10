@@ -132,3 +132,93 @@ export function rehydrateF10Error(err: unknown): F10Error | undefined {
   }
   return undefined;
 }
+
+function formatPrimitive(value: unknown): string | undefined {
+  if (typeof value === "string") {
+    return value;
+  }
+  if (
+    value === null ||
+    value === undefined ||
+    typeof value === "number" ||
+    typeof value === "boolean" ||
+    typeof value === "bigint"
+  ) {
+    return String(value);
+  }
+  if (typeof value === "symbol") {
+    return Symbol.prototype.toString.call(value);
+  }
+  return undefined;
+}
+
+/**
+ * Internal browser-safe formatter for unknown values that never throws on null-prototype objects,
+ * symbols, or hostile `toString` / `Symbol.toPrimitive` / `Symbol.toStringTag` / proxy traps.
+ */
+export function formatUnknownValue(value: unknown): string {
+  const primitive = formatPrimitive(value);
+  if (primitive !== undefined) {
+    return primitive;
+  }
+
+  if ((typeof value === "object" && value !== null) || typeof value === "function") {
+    try {
+      const toPrimitive: unknown = Reflect.get(value, Symbol.toPrimitive);
+      if (typeof toPrimitive === "function") {
+        const converted: unknown = Reflect.apply(toPrimitive, value, ["string"]);
+        const formatted = formatPrimitive(converted);
+        if (formatted !== undefined) {
+          return formatted;
+        }
+      }
+      const toStringFn: unknown = Reflect.get(value, "toString");
+      if (typeof toStringFn === "function") {
+        const converted: unknown = Reflect.apply(toStringFn, value, []);
+        const formatted = formatPrimitive(converted);
+        if (formatted !== undefined) {
+          return formatted;
+        }
+      }
+      const valueOfFn: unknown = Reflect.get(value, "valueOf");
+      if (typeof valueOfFn === "function") {
+        const converted: unknown = Reflect.apply(valueOfFn, value, []);
+        const formatted = formatPrimitive(converted);
+        if (formatted !== undefined) {
+          return formatted;
+        }
+      }
+    } catch {
+      // Fall through to prototype-safe fallback below.
+    }
+
+    try {
+      if (Object.getPrototypeOf(value) === null) {
+        return "[Object: null prototype]";
+      }
+    } catch {
+      return "[unprintable value]";
+    }
+  }
+
+  try {
+    return Object.prototype.toString.call(value);
+  } catch {
+    return "[unprintable value]";
+  }
+}
+
+/**
+ * Internal browser-safe error describer extracting `err.message` when `err` is an `Error` with a
+ * non-empty string message, falling back to `formatUnknownValue(err)` without ever throwing.
+ */
+export function describeError(err: unknown): string {
+  try {
+    if (err instanceof Error && typeof err.message === "string" && err.message.length > 0) {
+      return err.message;
+    }
+  } catch {
+    // Fall through to safe unknown-value formatting below.
+  }
+  return formatUnknownValue(err);
+}

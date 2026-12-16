@@ -6,7 +6,15 @@ import { F10Error } from "../errors.js";
 import { assertLiveFontSet, FontSet } from "../runtime.js";
 import type { ThemeSpec } from "../spec.js";
 import { appendFallbackFonts } from "../theme.js";
-import { defineDataProperty, formatMapKey, isPlainRecord } from "../validate.js";
+import {
+  assertOptionalBaseDir,
+  assertPlainOptions,
+  defineDataProperty,
+  formatMapKey,
+  getOwnProperty,
+  isPlainRecord,
+  parseBaseDirOptions,
+} from "../validate.js";
 import { initNode } from "./wasm.js";
 
 export interface BaseDirOptions {
@@ -22,6 +30,7 @@ export interface LoadFontsOptions {
 export type FallbackFontPaths = Readonly<Record<string, string | readonly string[]>>;
 
 const FONT_FILE_EXTENSIONS: ReadonlySet<string> = new Set([".ttf", ".otf", ".ttc", ".otc"]);
+const LOAD_FONTS_OPTION_KEYS: ReadonlySet<string> = new Set(["bundledLatin", "baseDir"]);
 
 function compareCodeUnits(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
@@ -34,7 +43,8 @@ function resolveFontFilePath(filePath: string, baseDir?: string): string {
   if (filePath.trim().length === 0) {
     throw new F10Error("INVALID_FONT", "font file path must not be empty or whitespace-only");
   }
-  return resolve(baseDir ?? process.cwd(), filePath);
+  const validatedBaseDir = assertOptionalBaseDir(baseDir);
+  return resolve(validatedBaseDir ?? process.cwd(), filePath);
 }
 
 /**
@@ -48,7 +58,8 @@ export function listFontDirFiles(dirPath: string, baseDir?: string): readonly st
   if (dirPath.trim().length === 0) {
     throw new F10Error("INVALID_FONT", "font directory path must not be empty or whitespace-only");
   }
-  const resolvedDir = resolve(baseDir ?? process.cwd(), dirPath);
+  const validatedBaseDir = assertOptionalBaseDir(baseDir);
+  const resolvedDir = resolve(validatedBaseDir ?? process.cwd(), dirPath);
 
   let dirStats: ReturnType<typeof statSync>;
   try {
@@ -139,7 +150,8 @@ export function loadFontFile(
 ): readonly FontFaceInfo[] {
   initNode();
   assertLiveFontSet(fontSet);
-  const resolvedPath = resolveFontFilePath(filePath, options?.baseDir);
+  const baseDir = parseBaseDirOptions(options, "loadFontFile options");
+  const resolvedPath = resolveFontFilePath(filePath, baseDir);
   const bytes = readFontFileBytes(filePath, resolvedPath);
   return fontSet.register(bytes);
 }
@@ -154,17 +166,31 @@ export function loadFonts(paths: readonly string[], options?: LoadFontsOptions):
   if (!Array.isArray(rawPaths)) {
     throw new F10Error("INVALID_VALUE", "loadFonts expects an array of font file paths");
   }
+  const validatedOptions = assertPlainOptions(options, "loadFonts options", LOAD_FONTS_OPTION_KEYS);
+  const baseDir =
+    validatedOptions !== undefined
+      ? assertOptionalBaseDir(getOwnProperty(validatedOptions, "baseDir"))
+      : undefined;
+  const rawBundledLatin =
+    validatedOptions !== undefined ? getOwnProperty(validatedOptions, "bundledLatin") : undefined;
+  if (rawBundledLatin !== undefined && typeof rawBundledLatin !== "boolean") {
+    throw new F10Error(
+      "INVALID_VALUE",
+      "loadFonts bundledLatin option must be a boolean when provided",
+    );
+  }
+  const bundledLatin = rawBundledLatin ?? true;
 
   const loadedBytes: Uint8Array[] = [];
   for (const item of rawPaths) {
     if (typeof item !== "string") {
       throw new F10Error("INVALID_VALUE", "loadFonts path entries must be strings");
     }
-    const resolvedPath = resolveFontFilePath(item, options?.baseDir);
+    const resolvedPath = resolveFontFilePath(item, baseDir);
     loadedBytes.push(readFontFileBytes(item, resolvedPath));
   }
 
-  const fontSet = (options?.bundledLatin ?? true) ? FontSet.withBundledLatin() : new FontSet();
+  const fontSet = bundledLatin ? FontSet.withBundledLatin() : new FontSet();
   try {
     for (const bytes of loadedBytes) {
       fontSet.register(bytes);
@@ -190,6 +216,7 @@ export function withFallbackFonts(
 ): ThemeSpec {
   initNode();
   assertLiveFontSet(fontSet);
+  const baseDir = parseBaseDirOptions(options, "withFallbackFonts options");
   if (!isPlainRecord(fallbacks)) {
     throw new F10Error("INVALID_VALUE", "withFallbackFonts fallbacks must be an object");
   }
@@ -239,7 +266,7 @@ export function withFallbackFonts(
 
     const resolvedPaths: string[] = [];
     for (const filePath of rawPaths) {
-      const resolvedPath = resolveFontFilePath(filePath, options?.baseDir);
+      const resolvedPath = resolveFontFilePath(filePath, baseDir);
       resolvedPaths.push(resolvedPath);
       if (!rawPathByResolved.has(resolvedPath)) {
         rawPathByResolved.set(resolvedPath, filePath);

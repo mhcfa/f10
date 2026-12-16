@@ -2,10 +2,8 @@ import { readFileSync, statSync } from "node:fs";
 import { dirname, extname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import type { DocumentInput } from "../../built.js";
-import { F10Error, rehydrateF10Error } from "../../errors.js";
+import { F10Error, describeError, rehydrateF10Error } from "../../errors.js";
 import { isPlainRecord } from "../../validate.js";
-import { describeError } from "./format.js";
 
 const MODULE_EXTENSIONS: ReadonlySet<string> = new Set([".js", ".mjs", ".cjs", ".ts", ".mts"]);
 
@@ -15,7 +13,7 @@ export interface CliInputSourceIo {
 }
 
 export interface LoadedDocumentInput {
-  readonly document: DocumentInput;
+  readonly document: object;
   readonly baseDir: string;
 }
 
@@ -27,15 +25,7 @@ export class CliInputError extends Error {
   override readonly name = "CliInputError";
 }
 
-function isDocumentObject(value: unknown): value is DocumentInput {
-  if (!isPlainRecord(value)) {
-    return false;
-  }
-  const proto: unknown = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
-function parseJsonDocument(raw: string, sourceLabel: string): DocumentInput {
+function parseJsonDocument(raw: string, sourceLabel: string): object {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -44,7 +34,7 @@ function parseJsonDocument(raw: string, sourceLabel: string): DocumentInput {
       cause: err,
     });
   }
-  if (!isDocumentObject(parsed)) {
+  if (!isPlainRecord(parsed)) {
     throw new CliInputError(
       `input ${sourceLabel} must be a JSON object (DocumentSpec or BuiltDocument)`,
     );
@@ -52,7 +42,7 @@ function parseJsonDocument(raw: string, sourceLabel: string): DocumentInput {
   return parsed;
 }
 
-async function loadModuleDocument(input: string, resolvedPath: string): Promise<DocumentInput> {
+async function loadModuleDocument(input: string, resolvedPath: string): Promise<object> {
   let stats: ReturnType<typeof statSync>;
   try {
     stats = statSync(resolvedPath);
@@ -101,7 +91,7 @@ async function loadModuleDocument(input: string, resolvedPath: string): Promise<
         { cause: err },
       );
     }
-    if (!isDocumentObject(produced)) {
+    if (!isPlainRecord(produced)) {
       throw new CliInputError(
         `input module "${input}" default factory must return a DocumentSpec or BuiltDocument object`,
       );
@@ -109,7 +99,7 @@ async function loadModuleDocument(input: string, resolvedPath: string): Promise<
     return produced;
   }
 
-  if (!isDocumentObject(exported)) {
+  if (!isPlainRecord(exported)) {
     throw new CliInputError(
       `input module "${input}" default export must be a DocumentSpec, BuiltDocument, or zero-arg factory function`,
     );

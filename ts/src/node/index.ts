@@ -1,6 +1,7 @@
 import type { DocumentInput } from "../built.js";
 import { compileWithFileResolver } from "../runtime.js";
-import type { CompiledDocument, CompileOptions } from "../runtime.js";
+import type { CompiledDocument, CompileOptions, FontSet, ImageAssets } from "../runtime.js";
+import { assertOptionalBaseDir, assertPlainOptions, getOwnProperty } from "../validate.js";
 import { readImageFileBytes } from "./images.js";
 import { initNode } from "./wasm.js";
 
@@ -17,6 +18,8 @@ export interface NodeCompileOptions extends CompileOptions {
   readonly baseDir?: string;
 }
 
+const NODE_COMPILE_OPTION_KEYS: ReadonlySet<string> = new Set(["fonts", "images", "baseDir"]);
+
 /**
  * Automatically initializes WASM in Node.js, hydrates `BuiltDocument.assets` (supporting both
  * `assetBytes` and disk `assetFile` entries relative to `options.baseDir ?? process.cwd()`), and
@@ -24,7 +27,25 @@ export interface NodeCompileOptions extends CompileOptions {
  */
 export function compile(input: DocumentInput, options?: NodeCompileOptions): CompiledDocument {
   initNode();
-  return compileWithFileResolver(input, options, (key, filePath) =>
-    readImageFileBytes(key, filePath, options?.baseDir),
+  const validatedOptions = assertPlainOptions(options, "compile options", NODE_COMPILE_OPTION_KEYS);
+  const baseDir =
+    validatedOptions !== undefined
+      ? assertOptionalBaseDir(getOwnProperty(validatedOptions, "baseDir"))
+      : undefined;
+
+  let runtimeOptions: CompileOptions | undefined;
+  if (validatedOptions !== undefined) {
+    const stripped: { fonts?: FontSet; images?: ImageAssets } = {};
+    if (Object.hasOwn(validatedOptions, "fonts") && options?.fonts !== undefined) {
+      stripped.fonts = options.fonts;
+    }
+    if (Object.hasOwn(validatedOptions, "images") && options?.images !== undefined) {
+      stripped.images = options.images;
+    }
+    runtimeOptions = stripped;
+  }
+
+  return compileWithFileResolver(input, runtimeOptions, (key, filePath) =>
+    readImageFileBytes(key, filePath, baseDir),
   );
 }

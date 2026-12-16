@@ -64,7 +64,8 @@ import {
   savePptx,
   withFallbackFonts,
 } from "../src/node/index.js";
-import type { SavePptxOptions } from "../src/node/index.js";
+import type { SaveDebugPdfOptions, SavePptxOptions } from "../src/node/index.js";
+import { resolveOutputPath } from "../src/node/output.js";
 import { parseZip } from "./helpers/zip.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -956,6 +957,130 @@ describe("Scenario 6: Node auto-init, disk font/image loaders, and atomic withFa
     loadImageFile(images, "logo", cwdRelativeLogo);
     expect(images.containsKey("logo")).toBe(true);
   });
+
+  it("enforces uniform options, baseDir, bundledLatin, BuiltDocument, and AssetSource validation across all f10-engine/node helpers", () => {
+    const light = makeLightTheme();
+    const simpleSpec = document({
+      defaultPageSize: { width: 320, height: 180 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [page({}, text("body", "Validation check"))],
+    });
+
+    const invalidBaseDirOptionSets: readonly unknown[] = [
+      null,
+      42,
+      "not-obj",
+      [],
+      new Date(),
+      new Map(),
+      new Set(),
+      { baseDir: "" },
+      { baseDir: "   " },
+      { baseDir: "\t\n" },
+      { baseDir: 123 },
+      { baseDir: null },
+      { extra: true },
+      { extra: undefined },
+      { baseDir: fixtureDir, extra: undefined },
+    ];
+
+    // Node compile(): rejects invalid options, blank/non-string baseDir (even on raw DocumentSpec),
+    // unknown BuiltDocument keys, and unknown AssetSource keys.
+    for (const badOpts of invalidBaseDirOptionSets) {
+      expectF10Error(
+        () => Reflect.apply(compile, undefined, [simpleSpec, badOpts]),
+        "INVALID_VALUE",
+      );
+    }
+    expectF10Error(
+      () =>
+        Reflect.apply(compile, undefined, [
+          { spec: simpleSpec, asset: { hero: assetFile("hero.png") } },
+          { baseDir: fixtureDir },
+        ]),
+      "INVALID_VALUE",
+    );
+    expectF10Error(
+      () =>
+        Reflect.apply(compile, undefined, [
+          { spec: simpleSpec, assets: { hero: { type: "file", path: "hero.png", extra: 1 } } },
+          { baseDir: fixtureDir },
+        ]),
+      "INVALID_VALUE",
+    );
+    // Forged FontSet / ImageAssets handles still fail brand checks with TypeError.
+    expect(() => {
+      Reflect.apply(compile, undefined, [simpleSpec, { baseDir: fixtureDir, fonts: {} }]);
+    }).toThrow(TypeError);
+    expect(() => {
+      Reflect.apply(compile, undefined, [simpleSpec, { baseDir: fixtureDir, images: {} }]);
+    }).toThrow(TypeError);
+
+    // loadFontFile(), loadFonts(), withFallbackFonts()
+    using fontSet = new FontSet();
+    loadFontFile(fontSet, "InstrumentSans-Variable.ttf", { baseDir: FONTS_DIR });
+    const blobsBefore = fontSet.blobCount();
+
+    for (const badOpts of invalidBaseDirOptionSets) {
+      expectF10Error(
+        () =>
+          Reflect.apply(loadFontFile, undefined, [fontSet, "InstrumentSans-Variable.ttf", badOpts]),
+        "INVALID_VALUE",
+      );
+      expectF10Error(() => Reflect.apply(loadFonts, undefined, [[], badOpts]), "INVALID_VALUE");
+      expectF10Error(
+        () => Reflect.apply(withFallbackFonts, undefined, [light, fontSet, {}, badOpts]),
+        "INVALID_VALUE",
+      );
+    }
+
+    // Strict boolean check for loadFonts options.bundledLatin
+    for (const badBool of ["false", "true", 0, 1, null, {}]) {
+      expectF10Error(
+        () => Reflect.apply(loadFonts, undefined, [[], { bundledLatin: badBool }]),
+        "INVALID_VALUE",
+      );
+    }
+
+    // Non-plain fallbacks object rejected by withFallbackFonts without mutating fontSet
+    for (const badFallbacks of [new Map(), new Date(), new Set(), [], null]) {
+      expectF10Error(
+        () => Reflect.apply(withFallbackFonts, undefined, [light, fontSet, badFallbacks]),
+        "INVALID_VALUE",
+      );
+    }
+    expect(fontSet.blobCount()).toBe(blobsBefore);
+
+    // loadImageFile() and hydrateAssetManifest()
+    using images = new ImageAssets();
+    for (const badOpts of invalidBaseDirOptionSets) {
+      expectF10Error(
+        () => Reflect.apply(loadImageFile, undefined, [images, "hero", "hero.png", badOpts]),
+        "INVALID_VALUE",
+      );
+      expectF10Error(
+        () => Reflect.apply(hydrateAssetManifest, undefined, [{}, badOpts]),
+        "INVALID_VALUE",
+      );
+    }
+    expectF10Error(
+      () =>
+        Reflect.apply(hydrateAssetManifest, undefined, [
+          { hero: { type: "file", path: "hero.png", extra: undefined } },
+          { baseDir: fixtureDir },
+        ]),
+      "INVALID_VALUE",
+    );
+
+    // resolveOutputPath() rejects blank/whitespace and non-string baseDir directly
+    for (const badBaseDir of ["", "   ", "\t\n", 123, null]) {
+      expectF10Error(
+        () => Reflect.apply(resolveOutputPath, undefined, ["out.pdf", badBaseDir, "pdf"]),
+        "INVALID_VALUE",
+      );
+    }
+  });
 });
 
 describe("Scenario 7: end-to-end non-chart spreads and compiled dist/ verification", () => {
@@ -1224,6 +1349,40 @@ describe("Scenario 7: end-to-end non-chart spreads and compiled dist/ verificati
           expectedDefaultDebug,
         );
 
+        // saveDebugPdf ignores prototype-chain `baseDir` accessors and reads own `baseDir` once.
+        const objProto: unknown = Object.getPrototypeOf({});
+        if (typeof objProto === "object" && objProto !== null) {
+          Reflect.defineProperty(objProto, "baseDir", {
+            get(): never {
+              throw new Error("inherited baseDir getter must not be invoked");
+            },
+            configurable: true,
+          });
+          try {
+            const protoSafeRel = relative(process.cwd(), join(outRoot, "proto-safe/debug.pdf"));
+            saveDebugPdf(overflowDoc, protoSafeRel, { pages: [1], wrappers: "expanded" });
+            expect(new Uint8Array(readFileSync(join(outRoot, "proto-safe/debug.pdf")))).toEqual(
+              expectedFilteredDebug,
+            );
+          } finally {
+            Reflect.deleteProperty(objProto, "baseDir");
+          }
+        }
+        let debugBaseDirReads = 0;
+        const singleReadDebugOpts: SaveDebugPdfOptions = {
+          get baseDir(): string {
+            debugBaseDirReads += 1;
+            return outRoot;
+          },
+          pages: [1],
+          wrappers: "expanded",
+        };
+        saveDebugPdf(overflowDoc, "single-read/debug.pdf", singleReadDebugOpts);
+        expect(debugBaseDirReads).toBe(1);
+        expect(new Uint8Array(readFileSync(join(outRoot, "single-read/debug.pdf")))).toEqual(
+          expectedFilteredDebug,
+        );
+
         // Forged non-CompiledDocument fails private-field brand check with TypeError before mkdir.
         const forgedDir = join(outRoot, "forged-dir");
         expect(() => {
@@ -1255,19 +1414,44 @@ describe("Scenario 7: end-to-end non-chart spreads and compiled dist/ verificati
           );
         }
 
-        // Non-object options or non-string baseDir fail with INVALID_VALUE before mkdir.
-        expectF10Error(
-          () => Reflect.apply(savePdf, undefined, [cleanDoc, "bad-opt/out.pdf", "not-obj"]),
-          "INVALID_VALUE",
-        );
-        expectF10Error(
-          () => Reflect.apply(saveDebugPdf, undefined, [cleanDoc, "bad-opt/out.pdf", 42]),
-          "INVALID_VALUE",
-        );
-        expectF10Error(
-          () => Reflect.apply(savePdf, undefined, [cleanDoc, "bad-opt/out.pdf", { baseDir: 123 }]),
-          "INVALID_VALUE",
-        );
+        // Non-object options, non-plain objects, blank/non-string baseDir, or unknown savePdf keys fail with INVALID_VALUE before mkdir.
+        for (const badOpt of [
+          "not-obj",
+          42,
+          null,
+          [],
+          new Date(),
+          new Map(),
+          { baseDir: 123 },
+          { baseDir: "" },
+          { baseDir: "   " },
+          { baseDir: "\t\n" },
+          { baseDir: outRoot, unknownField: true },
+          { extra: undefined },
+        ]) {
+          expectF10Error(
+            () => Reflect.apply(savePdf, undefined, [cleanDoc, "bad-opt/out.pdf", badOpt]),
+            "INVALID_VALUE",
+          );
+        }
+        for (const badDebugOpt of [
+          "not-obj",
+          42,
+          null,
+          [],
+          new Date(),
+          new Map(),
+          { baseDir: 123 },
+          { baseDir: "" },
+          { baseDir: "   " },
+          { baseDir: "\t\n" },
+        ]) {
+          expectF10Error(
+            () =>
+              Reflect.apply(saveDebugPdf, undefined, [cleanDoc, "bad-opt/out.pdf", badDebugOpt]),
+            "INVALID_VALUE",
+          );
+        }
         expect(existsSync(join(outRoot, "bad-opt"))).toBe(false);
 
         // Extra unknown debug options alongside baseDir remain rejected by WASM deny_unknown_fields.
@@ -1433,6 +1617,39 @@ describe("Scenario 7: end-to-end non-chart spreads and compiled dist/ verificati
           expectedUnmapped,
         );
 
+        // savePptx ignores prototype-chain `baseDir` accessors and reads own `baseDir` once.
+        const objProto: unknown = Object.getPrototypeOf({});
+        if (typeof objProto === "object" && objProto !== null) {
+          Reflect.defineProperty(objProto, "baseDir", {
+            get(): never {
+              throw new Error("inherited baseDir getter must not be invoked");
+            },
+            configurable: true,
+          });
+          try {
+            const protoSafeRel = relative(process.cwd(), join(outRoot, "proto-safe/mapped.pptx"));
+            savePptx(cleanDoc, protoSafeRel, { fontMap: { "Instrument Sans": "Arial" } });
+            expect(new Uint8Array(readFileSync(join(outRoot, "proto-safe/mapped.pptx")))).toEqual(
+              expectedMapped,
+            );
+          } finally {
+            Reflect.deleteProperty(objProto, "baseDir");
+          }
+        }
+        let pptxBaseDirReads = 0;
+        const singleReadPptxOpts: SavePptxOptions = {
+          get baseDir(): string {
+            pptxBaseDirReads += 1;
+            return outRoot;
+          },
+          fontMap: { "Instrument Sans": "Arial" },
+        };
+        savePptx(cleanDoc, "single-read/mapped.pptx", singleReadPptxOpts);
+        expect(pptxBaseDirReads).toBe(1);
+        expect(new Uint8Array(readFileSync(join(outRoot, "single-read/mapped.pptx")))).toEqual(
+          expectedMapped,
+        );
+
         // Forged non-CompiledDocument fails private-field brand check with TypeError before mkdir.
         const forgedDir = join(outRoot, "forged-pptx-dir");
         expect(() => {
@@ -1452,8 +1669,19 @@ describe("Scenario 7: end-to-end non-chart spreads and compiled dist/ verificati
           );
         }
 
-        // Non-object options or non-string baseDir fail with INVALID_VALUE before mkdir.
-        for (const badOpt of ["not-obj", 42, null, [], { baseDir: 123 }]) {
+        // Non-object/non-plain options or blank/non-string baseDir fail with INVALID_VALUE before mkdir.
+        for (const badOpt of [
+          "not-obj",
+          42,
+          null,
+          [],
+          new Date(),
+          new Map(),
+          { baseDir: 123 },
+          { baseDir: "" },
+          { baseDir: "   " },
+          { baseDir: "\t\n" },
+        ]) {
           expectF10Error(
             () => Reflect.apply(savePptx, undefined, [cleanDoc, "bad-pptx-opt/out.pptx", badOpt]),
             "INVALID_VALUE",
