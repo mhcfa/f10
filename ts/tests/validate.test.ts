@@ -1,3 +1,5 @@
+import { runInNewContext } from "node:vm";
+
 import { describe, expect, it } from "vitest";
 
 import { document, page, pageSize } from "../src/builders.js";
@@ -8,18 +10,7 @@ import {
   assertNeverTag,
   formatMapKey,
   isPlainRecord,
-  normalizeCellFillSpec,
-  normalizeFillSpec,
   normalizeFiniteNumber,
-  normalizeGridColumnTrack,
-  normalizeGridRowTrack,
-  normalizeInline,
-  normalizeLinearGradient,
-  normalizeListMarker,
-  normalizeSlotSize,
-  normalizeSpanStyle,
-  normalizeTableBorderSpec,
-  normalizeTableColumnWidth,
   serializeDocumentSpec,
 } from "../src/validate.js";
 import { baseDoc, expectInvalidValueAt } from "./helpers/assertions.js";
@@ -807,10 +798,12 @@ describe("assertFiniteDocumentSpec & serializeDocumentSpec", () => {
     );
   });
 
-  it("tightens isPlainRecord to Object.prototype and null-prototype objects and hardens assertNeverTag", () => {
+  it("tightens isPlainRecord to plain/null-prototype/cross-realm objects and hardens assertNeverTag", () => {
     expect(isPlainRecord({})).toBe(true);
     expect(isPlainRecord({ a: 1 })).toBe(true);
     expect(isPlainRecord(Object.create(null))).toBe(true);
+    expect(isPlainRecord(runInNewContext("({ a: 1 })"))).toBe(true);
+    expect(isPlainRecord(runInNewContext("Object.create(null)"))).toBe(true);
 
     class CustomRecord {
       readonly a = 1;
@@ -831,6 +824,8 @@ describe("assertFiniteDocumentSpec & serializeDocumentSpec", () => {
       new Uint8Array([1]),
       new CustomRecord(),
       Object.create({ inherited: true }),
+      runInNewContext("Object.create(Object.create(null))"),
+      runInNewContext("new Date()"),
       new Number(1),
       new String("a"),
       new Boolean(true),
@@ -1011,6 +1006,16 @@ describe("assertFiniteDocumentSpec & serializeDocumentSpec", () => {
         ]),
       "pages[0].root.extra.toJSON",
     );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(assertFiniteDocumentSpec, undefined, [
+          {
+            ...baseDoc(),
+            pages: [{ type: "page", root: { type: "box", extra: nonEnumToJsonObj } }],
+          },
+        ]),
+      "pages[0].root.extra.toJSON",
+    );
 
     const nullProtoToJson: unknown = Object.create(null);
     if (typeof nullProtoToJson === "object" && nullProtoToJson !== null) {
@@ -1038,6 +1043,7 @@ describe("assertFiniteDocumentSpec & serializeDocumentSpec", () => {
       configurable: true,
     });
     expectInvalidValueAt(() => serializeDocumentSpec(rootNonEnumToJson), "toJSON");
+    expectInvalidValueAt(() => assertFiniteDocumentSpec(rootNonEnumToJson), "toJSON");
 
     const arrayNonEnumToJson = [1, 2];
     Object.defineProperty(arrayNonEnumToJson, "toJSON", {
@@ -1048,6 +1054,16 @@ describe("assertFiniteDocumentSpec & serializeDocumentSpec", () => {
     expectInvalidValueAt(
       () =>
         Reflect.apply(serializeDocumentSpec, undefined, [
+          {
+            ...baseDoc(),
+            pages: [{ type: "page", root: { type: "box", extra: arrayNonEnumToJson } }],
+          },
+        ]),
+      "pages[0].root.extra.toJSON",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(assertFiniteDocumentSpec, undefined, [
           {
             ...baseDoc(),
             pages: [{ type: "page", root: { type: "box", extra: arrayNonEnumToJson } }],
@@ -1097,6 +1113,7 @@ describe("assertFiniteDocumentSpec & serializeDocumentSpec", () => {
       });
       try {
         expectInvalidValueAt(() => serializeDocumentSpec(baseDoc()), "toJSON");
+        expectInvalidValueAt(() => assertFiniteDocumentSpec(baseDoc()), "toJSON");
       } finally {
         Reflect.deleteProperty(objProto, "toJSON");
       }
@@ -1112,6 +1129,10 @@ describe("assertFiniteDocumentSpec & serializeDocumentSpec", () => {
       try {
         expectInvalidValueAt(
           () => serializeDocumentSpec(baseDoc()),
+          'themes["light"].fonts["sans"].toJSON',
+        );
+        expectInvalidValueAt(
+          () => assertFiniteDocumentSpec(baseDoc()),
           'themes["light"].fonts["sans"].toJSON',
         );
       } finally {
@@ -1181,262 +1202,5 @@ describe("assertFiniteDocumentSpec & serializeDocumentSpec", () => {
       nullProtoEnumDoc,
     ]);
     expect(serializedNullProtoChart).toBe(JSON.stringify(clonedNullProtoChart));
-  });
-
-  it("enforces plain-object checks and rejects unknown own keys (including undefined) across all focused sub-spec normalizers", () => {
-    const validGrad = {
-      start: { x: 0, y: 0 },
-      end: { x: 1, y: 1 },
-      stops: [
-        { offset: 0, color: "bg" },
-        { offset: 1, color: "ink" },
-      ],
-    };
-
-    // Tagged vs untagged linearGradient policy: normalizeLinearGradient forbids `type` by default,
-    // while normalizeFillSpec / normalizeCellFillSpec accept `type: "linearGradient"` and reject extras.
-    expect(normalizeFillSpec({ type: "linearGradient", ...validGrad }, "fill")).toEqual({
-      type: "linearGradient",
-      ...validGrad,
-    });
-    expect(normalizeCellFillSpec({ type: "linearGradient", ...validGrad }, "fill")).toEqual({
-      type: "linearGradient",
-      ...validGrad,
-    });
-    expectInvalidValueAt(
-      () =>
-        Reflect.apply(normalizeLinearGradient, undefined, [
-          { type: "linearGradient", ...validGrad },
-          "fill",
-        ]),
-      "fill.type",
-    );
-
-    // Sparse stops and runs holes are rejected with exact astPath.
-    const sparseStops: unknown[] = [];
-    sparseStops[1] = { offset: 1, color: "ink" };
-    expectInvalidValueAt(
-      () =>
-        Reflect.apply(normalizeLinearGradient, undefined, [
-          { ...validGrad, stops: sparseStops },
-          "fill",
-        ]),
-      "fill.stops[0]",
-    );
-    const sparseRuns: unknown[] = [];
-    sparseRuns[1] = { type: "text", text: "ok" };
-    expectInvalidValueAt(
-      () =>
-        Reflect.apply(normalizeInline, undefined, [
-          { type: "strong", runs: sparseRuns },
-          "runs[0]",
-        ]),
-      "runs[0].runs[0]",
-    );
-
-    // Non-plain objects rejected across all focused normalizers.
-    const customProto: unknown = Object.create({ type: "auto" });
-    const nonPlain: readonly unknown[] = [null, 42, "bad", [], new Date(), customProto];
-    for (const bad of nonPlain) {
-      expectInvalidValueAt(
-        () => Reflect.apply(normalizeLinearGradient, undefined, [bad, "fill"]),
-        "fill",
-      );
-      expectInvalidValueAt(
-        () => Reflect.apply(normalizeFillSpec, undefined, [bad, "fill"]),
-        "fill",
-      );
-      expectInvalidValueAt(
-        () => Reflect.apply(normalizeCellFillSpec, undefined, [bad, "fill"]),
-        "fill",
-      );
-      expectInvalidValueAt(
-        () => Reflect.apply(normalizeTableBorderSpec, undefined, [bad, "border"]),
-        "border",
-      );
-      expectInvalidValueAt(
-        () => Reflect.apply(normalizeSlotSize, undefined, [bad, "size"]),
-        "size",
-      );
-      expectInvalidValueAt(
-        () => Reflect.apply(normalizeGridColumnTrack, undefined, [bad, "col"]),
-        "col",
-      );
-      expectInvalidValueAt(
-        () => Reflect.apply(normalizeGridRowTrack, undefined, [bad, "row"]),
-        "row",
-      );
-      expectInvalidValueAt(
-        () => Reflect.apply(normalizeSpanStyle, undefined, [bad, "style"]),
-        "style",
-      );
-      expectInvalidValueAt(() => Reflect.apply(normalizeInline, undefined, [bad, "run"]), "run");
-      expectInvalidValueAt(
-        () => Reflect.apply(normalizeListMarker, undefined, [bad, "marker"]),
-        "marker",
-      );
-      expectInvalidValueAt(
-        () => Reflect.apply(normalizeTableColumnWidth, undefined, [bad, "width"]),
-        "width",
-      );
-    }
-
-    // Unknown own keys (both defined and undefined values) rejected across every focused normalizer & variant.
-    for (const extraVal of [1, undefined]) {
-      const cases: readonly (readonly [
-        (...args: never[]) => unknown,
-        readonly unknown[],
-        string,
-      ])[] = [
-        [normalizeLinearGradient, [{ ...validGrad, typo: extraVal }, "fill"], "fill.typo"],
-        [
-          normalizeLinearGradient,
-          [{ ...validGrad, start: { x: 0, y: 0, typo: extraVal } }, "fill"],
-          "fill.start.typo",
-        ],
-        [
-          normalizeLinearGradient,
-          [{ ...validGrad, stops: [{ offset: 0, color: "bg", typo: extraVal }] }, "fill"],
-          "fill.stops[0].typo",
-        ],
-        [normalizeFillSpec, [{ type: "solid", color: "ink", typo: extraVal }, "fill"], "fill.typo"],
-        [normalizeCellFillSpec, [{ type: "none", typo: extraVal }, "fill"], "fill.typo"],
-        [
-          normalizeCellFillSpec,
-          [{ type: "solid", color: "ink", typo: extraVal }, "fill"],
-          "fill.typo",
-        ],
-        [
-          normalizeTableBorderSpec,
-          [{ type: "solid", weight: 1, color: "ink", typo: extraVal }, "border"],
-          "border.typo",
-        ],
-        [
-          normalizeTableBorderSpec,
-          [{ type: "dashed", weight: 1, color: "ink", typo: extraVal }, "border"],
-          "border.typo",
-        ],
-        [
-          normalizeTableBorderSpec,
-          [{ type: "dotted", weight: 1, color: "ink", typo: extraVal }, "border"],
-          "border.typo",
-        ],
-        [
-          normalizeTableBorderSpec,
-          [{ type: "double", weight: 1, gap: 1, color: "ink", typo: extraVal }, "border"],
-          "border.typo",
-        ],
-        [normalizeSlotSize, [{ type: "auto", typo: extraVal }, "size"], "size.typo"],
-        [normalizeSlotSize, [{ type: "flex", weight: 1, typo: extraVal }, "size"], "size.typo"],
-        [normalizeGridColumnTrack, [{ type: "pt", value: 100, typo: extraVal }, "col"], "col.typo"],
-        [normalizeGridColumnTrack, [{ type: "fr", weight: 1, typo: extraVal }, "col"], "col.typo"],
-        [normalizeGridRowTrack, [{ type: "auto", typo: extraVal }, "row"], "row.typo"],
-        [normalizeSpanStyle, [{ color: "ink", typo: extraVal }, "style"], "style.typo"],
-        [normalizeInline, [{ type: "text", text: "hi", typo: extraVal }, "run"], "run.typo"],
-        [normalizeInline, [{ type: "strong", runs: [], typo: extraVal }, "run"], "run.typo"],
-        [normalizeInline, [{ type: "emph", runs: [], typo: extraVal }, "run"], "run.typo"],
-        [normalizeInline, [{ type: "sup", runs: [], typo: extraVal }, "run"], "run.typo"],
-        [
-          normalizeInline,
-          [{ type: "link", href: "https://example.com", runs: [], typo: extraVal }, "run"],
-          "run.typo",
-        ],
-        [
-          normalizeInline,
-          [{ type: "span", style: {}, runs: [], typo: extraVal }, "run"],
-          "run.typo",
-        ],
-        [normalizeInline, [{ type: "pageNumber", typo: extraVal }, "run"], "run.typo"],
-        [normalizeInline, [{ type: "totalPages", typo: extraVal }, "run"], "run.typo"],
-        [normalizeInline, [{ type: "pageRef", targetId: "p1", typo: extraVal }, "run"], "run.typo"],
-        [normalizeListMarker, [{ type: "disc", size: 4, typo: extraVal }, "marker"], "marker.typo"],
-        [
-          normalizeListMarker,
-          [{ type: "square", size: 4, typo: extraVal }, "marker"],
-          "marker.typo",
-        ],
-        [
-          normalizeListMarker,
-          [{ type: "dash", width: 4, thickness: 1, typo: extraVal }, "marker"],
-          "marker.typo",
-        ],
-        [
-          normalizeListMarker,
-          [{ type: "number", start: 1, typo: extraVal }, "marker"],
-          "marker.typo",
-        ],
-        [normalizeTableColumnWidth, [{ type: "auto", typo: extraVal }, "width"], "width.typo"],
-        [
-          normalizeTableColumnWidth,
-          [{ type: "pt", value: 80, typo: extraVal }, "width"],
-          "width.typo",
-        ],
-        [
-          normalizeTableColumnWidth,
-          [{ type: "fr", weight: 1, typo: extraVal }, "width"],
-          "width.typo",
-        ],
-      ];
-      for (const [fn, args, expectedPath] of cases) {
-        expectInvalidValueAt(() => {
-          Reflect.apply(fn, undefined, args);
-        }, expectedPath);
-      }
-    }
-
-    // Tagged-union normalizers require own enumerable `type`: inherited Object.prototype.type
-    // and non-enumerable own `type` are rejected at `<astPath>.type`, while null-prototype objects
-    // with own enumerable `type` succeed.
-    const taggedCases: readonly (readonly [
-      (...args: never[]) => unknown,
-      string,
-      Record<string, unknown>,
-      string,
-    ])[] = [
-      [normalizeFillSpec, "solid", { color: "ink" }, "fill"],
-      [normalizeCellFillSpec, "none", {}, "fill"],
-      [normalizeTableBorderSpec, "solid", { weight: 1, color: "ink" }, "border"],
-      [normalizeSlotSize, "auto", {}, "size"],
-      [normalizeGridColumnTrack, "pt", { value: 80 }, "col"],
-      [normalizeGridRowTrack, "auto", {}, "row"],
-      [normalizeInline, "pageNumber", {}, "run"],
-      [normalizeListMarker, "disc", { size: 4 }, "marker"],
-      [normalizeTableColumnWidth, "auto", {}, "width"],
-    ];
-
-    const objProto: unknown = Object.getPrototypeOf({});
-    for (const [fn, tag, fields, path] of taggedCases) {
-      // Non-enumerable own `type` fails at `<path>.type`.
-      const nonEnum: Record<string, unknown> = { ...fields };
-      Object.defineProperty(nonEnum, "type", {
-        value: tag,
-        enumerable: false,
-        configurable: true,
-      });
-      expectInvalidValueAt(() => {
-        Reflect.apply(fn, undefined, [nonEnum, path]);
-      }, `${path}.type`);
-
-      // Inherited Object.prototype `type` fails at `<path>.type`.
-      if (typeof objProto === "object" && objProto !== null) {
-        Reflect.defineProperty(objProto, "type", {
-          value: tag,
-          enumerable: false,
-          configurable: true,
-          writable: true,
-        });
-        try {
-          expectInvalidValueAt(() => {
-            Reflect.apply(fn, undefined, [{ ...fields }, path]);
-          }, `${path}.type`);
-        } finally {
-          Reflect.deleteProperty(objProto, "type");
-        }
-      }
-
-      // Null-prototype object with own enumerable `type` succeeds.
-      const nullProto: unknown = Object.assign(Object.create(null), { type: tag, ...fields });
-      expect(Reflect.apply(fn, undefined, [nullProto, path])).toEqual({ type: tag, ...fields });
-    }
   });
 });

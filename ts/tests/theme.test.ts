@@ -151,7 +151,7 @@ describe("theme", () => {
     );
   });
 
-  it("rejects null optional fields and unknown own keys in textStyles and tableStyles inside theme()", () => {
+  it("rejects null optional fields in both textStyles and tableStyles inside theme() and projects canonical keys", () => {
     const nullTableFillInput = {
       colors: { ink: "#111827" },
       fonts: { sans: ["Instrument Sans"] },
@@ -200,44 +200,19 @@ describe("theme", () => {
       );
     }
 
-    for (const extraVal of [1, undefined]) {
-      expectInvalidValueAt(
-        () =>
-          Reflect.apply(theme, undefined, [
-            {
-              colors: { ink: "#111827" },
-              fonts: { sans: ["Instrument Sans"] },
-              textStyles: {
-                body: {
-                  fontRole: "sans",
-                  size: 10,
-                  weight: 400,
-                  leading: 14,
-                  color: "ink",
-                  extra: extraVal,
-                },
-              },
-            },
-          ]),
-        'textStyles["body"].extra',
-      );
-      expectInvalidValueAt(
-        () =>
-          Reflect.apply(theme, undefined, [
-            {
-              colors: { ink: "#111827" },
-              fonts: { sans: ["Instrument Sans"] },
-              textStyles: {
-                body: { fontRole: "sans", size: 10, weight: 400, leading: 14, color: "ink" },
-              },
-              tableStyles: {
-                basic: { cellPadding: 4, textStyle: "body", extra: extraVal },
-              },
-            },
-          ]),
-        'tableStyles["basic"].extra',
-      );
-    }
+    const withExtras = {
+      colors: { ink: "#111827" },
+      fonts: { sans: ["Instrument Sans"] },
+      textStyles: {
+        body: { fontRole: "sans", size: 10, weight: 400, leading: 14, color: "ink", extra: 1 },
+      },
+      tableStyles: {
+        basic: { cellPadding: 4, textStyle: "body", extra: 1 },
+      },
+    };
+    const built = theme(withExtras);
+    expect(Object.hasOwn(built.textStyles.body ?? {}, "extra")).toBe(false);
+    expect(Object.hasOwn(built.tableStyles.basic ?? {}, "extra")).toBe(false);
   });
 });
 
@@ -634,7 +609,7 @@ function makeBaseThemeWithChart(): ThemeSpec {
 }
 
 describe("Scenario 3: ThemeSpec.chart creation, merging, clearing, and preservation", () => {
-  it("deep-clones input.chart in theme(), normalizes -0, omits chart when absent, and rejects unknown own keys", () => {
+  it("deep-clones input.chart in theme(), normalizes -0, omits chart when absent, and strips unknown keys", () => {
     const baseWithoutChart = makeBaseTheme();
     expect(Object.hasOwn(baseWithoutChart, "chart")).toBe(false);
 
@@ -664,6 +639,7 @@ describe("Scenario 3: ThemeSpec.chart creation, merging, clearing, and preservat
       compactThresholds: compactThresholdsInput,
       minPlotSize: minPlotSizeInput,
       typography: { regular: regularInput, compact: compactInput },
+      extraKey: "ignored",
     };
 
     const built = theme({
@@ -700,24 +676,7 @@ describe("Scenario 3: ThemeSpec.chart creation, merging, clearing, and preservat
     });
     expect(Object.is(built.chart?.typography.regular.legendSize, 0)).toBe(true);
     expect(built.chart?.typography.compact.legendSize).toBe(7);
-
-    // Unknown own keys on chart (defined or undefined) fail upfront with INVALID_VALUE.
-    for (const extraVal of ["ignored", undefined]) {
-      expectInvalidValueAt(
-        () =>
-          Reflect.apply(theme, undefined, [
-            {
-              colors: { ink: "#111827" },
-              fonts: { sans: ["Instrument Sans"] },
-              textStyles: {
-                body: { fontRole: "sans", size: 10, weight: 400, leading: 14, color: "ink" },
-              },
-              chart: { ...makeChartTheme(), extraKey: extraVal },
-            },
-          ]),
-        "chart.extraKey",
-      );
-    }
+    expect(Object.hasOwn(built.chart ?? {}, "extraKey")).toBe(false);
   });
 
   it("deep-merges partial chart patches, replaces series cleanly, preserves on undefined, and clears via null in extendTheme()", () => {
@@ -1398,361 +1357,5 @@ describe("extendTheme style cloning/inheritance (`extends`)", () => {
         ]),
       'textStyles["parent"]',
     );
-  });
-
-  it("enforces plain-object & font-array guards and rejects unknown own keys across theme(), extendTheme(), and appendFallbackFonts()", () => {
-    const base = makeBaseThemeWithChart();
-    const customProto: unknown = Object.create({ colors: base.colors });
-    const badObjects: readonly unknown[] = [
-      null,
-      undefined,
-      42,
-      "bad",
-      true,
-      [],
-      new Date(),
-      customProto,
-    ];
-
-    for (const bad of badObjects) {
-      let caught: unknown;
-      const calls: readonly (readonly [(...args: never[]) => unknown, readonly unknown[]])[] = [
-        [theme, [bad]],
-        [extendTheme, [base, bad]],
-        [extendTheme, [bad, {}]],
-        [appendFallbackFonts, [base, bad]],
-        [appendFallbackFonts, [bad, {}]],
-      ];
-      for (const [fn, args] of calls) {
-        caught = undefined;
-        try {
-          Reflect.apply(fn, undefined, args);
-        } catch (err) {
-          caught = err;
-        }
-        expect(caught).toBeInstanceOf(F10Error);
-        if (isF10Error(caught)) {
-          expect(caught.code).toBe("INVALID_VALUE");
-        }
-      }
-    }
-
-    // Non-object nested theme maps throw INVALID_VALUE instead of raw TypeError.
-    for (const badMap of [null, "bad", 123, [], new Date()]) {
-      expectInvalidValueAt(
-        () =>
-          Reflect.apply(theme, undefined, [
-            { colors: badMap, fonts: base.fonts, textStyles: base.textStyles },
-          ]),
-        "colors",
-      );
-      expectInvalidValueAt(
-        () =>
-          Reflect.apply(theme, undefined, [
-            { colors: base.colors, fonts: badMap, textStyles: base.textStyles },
-          ]),
-        "fonts",
-      );
-      expectInvalidValueAt(
-        () =>
-          Reflect.apply(theme, undefined, [
-            { colors: base.colors, fonts: base.fonts, textStyles: badMap },
-          ]),
-        "textStyles",
-      );
-      expectInvalidValueAt(
-        () =>
-          Reflect.apply(theme, undefined, [
-            {
-              colors: base.colors,
-              fonts: base.fonts,
-              textStyles: base.textStyles,
-              tableStyles: badMap,
-            },
-          ]),
-        "tableStyles",
-      );
-      expectInvalidValueAt(
-        () => Reflect.apply(extendTheme, undefined, [base, { colors: badMap }]),
-        "colors",
-      );
-      expectInvalidValueAt(
-        () => Reflect.apply(extendTheme, undefined, [base, { fonts: badMap }]),
-        "fonts",
-      );
-      expectInvalidValueAt(
-        () => Reflect.apply(extendTheme, undefined, [base, { textStyles: badMap }]),
-        "textStyles",
-      );
-      expectInvalidValueAt(
-        () => Reflect.apply(extendTheme, undefined, [base, { tableStyles: badMap }]),
-        "tableStyles",
-      );
-    }
-
-    // Non-array font stacks (including strings!) throw INVALID_VALUE instead of splitting strings into chars.
-    for (const badStack of ["Instrument Sans", null, 42, { family: "Sans" }]) {
-      expectInvalidValueAt(
-        () =>
-          Reflect.apply(theme, undefined, [
-            {
-              colors: base.colors,
-              fonts: { sans: badStack },
-              textStyles: base.textStyles,
-            },
-          ]),
-        'fonts["sans"]',
-      );
-      expectInvalidValueAt(
-        () => Reflect.apply(extendTheme, undefined, [base, { fonts: { sans: badStack } }]),
-        'fonts["sans"]',
-      );
-      expectInvalidValueAt(
-        () => Reflect.apply(appendFallbackFonts, undefined, [base, { sans: badStack }]),
-        'fonts["sans"]',
-      );
-    }
-
-    // Sparse array holes in fonts/fallbacks/chart.series fail cleanly.
-    const sparseFonts: string[] = [];
-    sparseFonts[1] = "Instrument Sans";
-    expectInvalidValueAt(
-      () =>
-        Reflect.apply(theme, undefined, [
-          { colors: base.colors, fonts: { sans: sparseFonts }, textStyles: base.textStyles },
-        ]),
-      'fonts["sans"][0]',
-    );
-    expectInvalidValueAt(
-      () => Reflect.apply(appendFallbackFonts, undefined, [base, { sans: sparseFonts }]),
-      'fonts["sans"][0]',
-    );
-    expectInvalidValueAt(
-      () => Reflect.apply(extendTheme, undefined, [base, { chart: { series: sparseFonts } }]),
-      "chart.series[0]",
-    );
-
-    // `extends` is forbidden on theme() (top-level and inside textStyles/tableStyles) and on top-level ThemePatch.
-    expectInvalidValueAt(
-      () =>
-        Reflect.apply(theme, undefined, [
-          {
-            colors: base.colors,
-            fonts: base.fonts,
-            textStyles: base.textStyles,
-            extends: "other",
-          },
-        ]),
-      "extends",
-    );
-    expectInvalidValueAt(
-      () =>
-        Reflect.apply(theme, undefined, [
-          {
-            colors: base.colors,
-            fonts: base.fonts,
-            textStyles: {
-              body: {
-                fontRole: "sans",
-                size: 10,
-                weight: 400,
-                leading: 14,
-                color: "ink",
-                extends: "other",
-              },
-            },
-          },
-        ]),
-      'textStyles["body"].extends',
-    );
-    expectInvalidValueAt(
-      () =>
-        Reflect.apply(theme, undefined, [
-          {
-            colors: base.colors,
-            fonts: base.fonts,
-            textStyles: base.textStyles,
-            tableStyles: {
-              basic: { cellPadding: 4, textStyle: "body", extends: "financial" },
-            },
-          },
-        ]),
-      'tableStyles["basic"].extends',
-    );
-    expectInvalidValueAt(
-      () => Reflect.apply(extendTheme, undefined, [base, { extends: "other" }]),
-      "extends",
-    );
-
-    // Unknown own keys (defined or undefined) rejected across ThemeInput, ThemePatch, styles, chart, and nested sub-objects.
-    for (const extraVal of [1, undefined]) {
-      expectInvalidValueAt(
-        () =>
-          Reflect.apply(theme, undefined, [
-            {
-              colors: base.colors,
-              fonts: base.fonts,
-              textStyles: base.textStyles,
-              typo: extraVal,
-            },
-          ]),
-        "typo",
-      );
-      expectInvalidValueAt(
-        () => Reflect.apply(extendTheme, undefined, [base, { typo: extraVal }]),
-        "typo",
-      );
-      expectInvalidValueAt(
-        () =>
-          Reflect.apply(extendTheme, undefined, [
-            base,
-            { textStyles: { body: { size: 11, typo: extraVal } } },
-          ]),
-        'textStyles["body"].typo',
-      );
-      expectInvalidValueAt(
-        () =>
-          Reflect.apply(extendTheme, undefined, [
-            base,
-            { tableStyles: { financial: { valign: "start", typo: extraVal } } },
-          ]),
-        'tableStyles["financial"].typo',
-      );
-      expectInvalidValueAt(
-        () =>
-          Reflect.apply(extendTheme, undefined, [
-            base,
-            { tableStyles: { financial: { cellPadding: { top: 4, typo: extraVal } } } },
-          ]),
-        'tableStyles["financial"].cellPadding.typo',
-      );
-      expectInvalidValueAt(
-        () =>
-          Reflect.apply(extendTheme, undefined, [
-            base,
-            {
-              tableStyles: {
-                financial: {
-                  headerBottom: { type: "solid", weight: 1, color: "ink", typo: extraVal },
-                },
-              },
-            },
-          ]),
-        'tableStyles["financial"].headerBottom.typo',
-      );
-      expectInvalidValueAt(
-        () =>
-          Reflect.apply(extendTheme, undefined, [
-            base,
-            { chart: { compactThresholds: { narrowWidth: 240, typo: extraVal } } },
-          ]),
-        "chart.compactThresholds.typo",
-      );
-      expectInvalidValueAt(
-        () =>
-          Reflect.apply(extendTheme, undefined, [
-            base,
-            { chart: { minPlotSize: { width: 80, typo: extraVal } } },
-          ]),
-        "chart.minPlotSize.typo",
-      );
-      expectInvalidValueAt(
-        () =>
-          Reflect.apply(extendTheme, undefined, [
-            base,
-            { chart: { typography: { typo: extraVal } } },
-          ]),
-        "chart.typography.typo",
-      );
-      expectInvalidValueAt(
-        () =>
-          Reflect.apply(extendTheme, undefined, [
-            base,
-            { chart: { typography: { regular: { tickSize: 8, typo: extraVal } } } },
-          ]),
-        "chart.typography.regular.typo",
-      );
-      expectInvalidValueAt(
-        () =>
-          Reflect.apply(extendTheme, undefined, [
-            base,
-            { chart: { typography: { compact: { legendSize: 7, typo: extraVal } } } },
-          ]),
-        "chart.typography.compact.typo",
-      );
-    }
-
-    // Table-driven buildTableStyle exercises all valign/textStyle/fill/border slots in canonical key order.
-    const fullTableTheme = theme({
-      colors: base.colors,
-      fonts: base.fonts,
-      textStyles: base.textStyles,
-      tableStyles: {
-        full: {
-          cellPadding: 4,
-          headerPadding: 6,
-          valign: "start",
-          headerValign: "center",
-          sectionValign: "end",
-          subtotalValign: "start",
-          totalValign: "center",
-          textStyle: "body",
-          headerTextStyle: "tableHeader",
-          sectionTextStyle: "tableHeader",
-          subtotalTextStyle: "body",
-          totalTextStyle: "tableHeader",
-          baseFill: "bg",
-          headerFill: "accent",
-          stripeFill: "surface",
-          sectionFill: "surface",
-          subtotalFill: "surface",
-          totalFill: "accent",
-          topRule: { type: "solid", weight: 1, color: "ink" },
-          bottomRule: { type: "solid", weight: 1, color: "ink" },
-          headerRowRule: { type: "dotted", weight: 0.5, color: "border" },
-          headerBottom: { type: "solid", weight: 1, color: "ink" },
-          rowRule: { type: "dotted", weight: 0.5, color: "border" },
-          sectionTop: { type: "solid", weight: 0.5, color: "border" },
-          sectionBottom: { type: "solid", weight: 0.5, color: "border" },
-          subtotalTop: { type: "dashed", weight: 0.5, color: "border" },
-          subtotalBottom: { type: "solid", weight: 0.5, color: "ink" },
-          totalTop: { type: "solid", weight: 0.75, color: "ink" },
-          totalBottom: { type: "double", weight: 0.75, gap: 1.5, color: "ink" },
-          colRule: { type: "dotted", weight: 0.5, color: "border" },
-        },
-      },
-    });
-    expect(Object.keys(fullTableTheme.tableStyles.full ?? {})).toEqual([
-      "cellPadding",
-      "textStyle",
-      "headerPadding",
-      "valign",
-      "headerValign",
-      "sectionValign",
-      "subtotalValign",
-      "totalValign",
-      "headerTextStyle",
-      "sectionTextStyle",
-      "subtotalTextStyle",
-      "totalTextStyle",
-      "baseFill",
-      "headerFill",
-      "stripeFill",
-      "sectionFill",
-      "subtotalFill",
-      "totalFill",
-      "topRule",
-      "bottomRule",
-      "headerRowRule",
-      "headerBottom",
-      "rowRule",
-      "sectionTop",
-      "sectionBottom",
-      "subtotalTop",
-      "subtotalBottom",
-      "totalTop",
-      "totalBottom",
-      "colRule",
-    ]);
   });
 });

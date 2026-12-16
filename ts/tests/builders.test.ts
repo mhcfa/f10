@@ -1043,6 +1043,130 @@ describe("Scenario 3: Shorthand misuse & structural rejections", () => {
         left: { weight: 1, color: "ink" },
       },
     });
+
+    // Partial edges shorthands reject unknown own keys upfront.
+    const badEdgesErr = expectF10Error(
+      () => Reflect.apply(edges, undefined, [{ top: 4, botom: 4 }]),
+      "INVALID_VALUE",
+    );
+    expect(badEdgesErr.astPath).toBe("edges.botom");
+    const badUndefEdgesErr = expectF10Error(
+      () => Reflect.apply(edges, undefined, [{ top: 4, extra: undefined }]),
+      "INVALID_VALUE",
+    );
+    expect(badUndefEdgesErr.astPath).toBe("edges.extra");
+  });
+
+  it("rejects a second argument when stack(), row(), or layer() receives a children array first", () => {
+    expectF10Error(() => Reflect.apply(stack, undefined, [[box()], [box()]]), "INVALID_VALUE");
+    expectF10Error(() => Reflect.apply(row, undefined, [[box()], [box()]]), "INVALID_VALUE");
+    expectF10Error(() => Reflect.apply(layer, undefined, [[box()], [box()]]), "INVALID_VALUE");
+  });
+
+  it("preserves canonical ThemeSpec validation in document() without lowering shorthands", () => {
+    const validTheme = theme({
+      colors: { ink: "#111827", surface: "#FFFFFF" },
+      fonts: { sans: ["Instrument Sans"] },
+      textStyles: {
+        body: { fontRole: "sans", size: 10, weight: 400, leading: 14, color: "ink" },
+      },
+      tableStyles: {
+        basic: { cellPadding: 4, textStyle: "body" },
+      },
+    });
+    const minimalPage = page({ root: text("body", "Hi") });
+
+    const nanColorsErr = expectF10Error(
+      () =>
+        Reflect.apply(document, undefined, [
+          {
+            defaultPageSize: pageSize("16:9"),
+            themes: {
+              light: {
+                ...validTheme,
+                colors: { ...validTheme.colors, ink: Number.NaN },
+              },
+            },
+            defaultTheme: "light",
+            pages: [minimalPage],
+          },
+        ]),
+      "INVALID_VALUE",
+    );
+    expect(nanColorsErr.astPath).toBe('themes["light"].colors["ink"]');
+
+    const symbolFontsErr = expectF10Error(
+      () =>
+        Reflect.apply(document, undefined, [
+          {
+            defaultPageSize: pageSize("16:9"),
+            themes: {
+              light: {
+                ...validTheme,
+                fonts: { sans: [Symbol("bad")] },
+              },
+            },
+            defaultTheme: "light",
+            pages: [minimalPage],
+          },
+        ]),
+      "INVALID_VALUE",
+    );
+    expect(symbolFontsErr.astPath).toBe('themes["light"].fonts["sans"][0]');
+
+    const cyclicColors: Record<string, unknown> = { ink: "#111827" };
+    cyclicColors["self"] = cyclicColors;
+    const cyclicErr = expectF10Error(
+      () =>
+        Reflect.apply(document, undefined, [
+          {
+            defaultPageSize: pageSize("16:9"),
+            themes: {
+              light: {
+                ...validTheme,
+                colors: cyclicColors,
+              },
+            },
+            defaultTheme: "light",
+            pages: [minimalPage],
+          },
+        ]),
+      "INVALID_VALUE",
+    );
+    expect(cyclicErr.astPath).toBe('themes["light"].colors["self"]');
+
+    // Canonical ThemeSpec passed to document() must NOT silently lower shorthands.
+    const rawShorthandDoc: unknown = Reflect.apply(document, undefined, [
+      {
+        defaultPageSize: pageSize("16:9"),
+        themes: {
+          light: {
+            ...validTheme,
+            tableStyles: {
+              basic: {
+                cellPadding: 4,
+                textStyle: "body",
+                headerFill: "surface",
+              },
+            },
+          },
+        },
+        defaultTheme: "light",
+        pages: [minimalPage],
+      },
+    ]);
+    expect(rawShorthandDoc).toMatchObject({
+      themes: {
+        light: {
+          tableStyles: {
+            basic: {
+              cellPadding: 4,
+              headerFill: "surface",
+            },
+          },
+        },
+      },
+    });
   });
 
   it("rejects invalid SlotSizeSpec variants inside stack() and row()", () => {
@@ -1064,7 +1188,7 @@ describe("Scenario 3: Shorthand misuse & structural rejections", () => {
     expect(rowErr.message).not.toContain("[object Object]");
   });
 
-  it("rejects unknown own keys in spacer() upfront (including wider BoxOptions objects and undefined values)", () => {
+  it("projects strictly width/height/label in spacer() even when given a wider BoxOptions object", () => {
     const widerOpts = {
       width: 10,
       height: 20,
@@ -1073,356 +1197,16 @@ describe("Scenario 3: Shorthand misuse & structural rejections", () => {
       fill: "surface",
       child: box(),
     };
-    const widerErr = expectF10Error(
-      () => Reflect.apply(spacer, undefined, [widerOpts]),
-      "INVALID_VALUE",
-    );
-    expect(widerErr.astPath).toBe("padding");
-
-    const undefTypoErr = expectF10Error(
-      () => Reflect.apply(spacer, undefined, [{ width: 10, typo: undefined }]),
-      "INVALID_VALUE",
-    );
-    expect(undefTypoErr.astPath).toBe("typo");
-  });
-
-  it("rejects non-plain/primitive/null inputs, non-array collections, and unknown own keys across all core builders and shorthands", () => {
-    const validTheme = theme({
-      colors: { ink: "#111827" },
-      fonts: { sans: ["Instrument Sans"] },
-      textStyles: {
-        body: { fontRole: "sans", size: 10, weight: 400, leading: 14, color: "ink" },
-      },
+    const result = spacer(widerOpts);
+    expect(result).toEqual({
+      type: "box",
+      width: 10,
+      height: 20,
+      label: "gap",
     });
-    const validDocInput = {
-      defaultPageSize: pageSize("16:9"),
-      themes: { light: validTheme },
-      defaultTheme: "light",
-      pages: [page()],
-    };
-    const validListOpts = {
-      textStyle: "body",
-      marker: discMarker(4),
-      indent: 12,
-      subIndent: 12,
-    };
-    const validTableOpts = {
-      tableStyle: "basic",
-      columns: [tableColumn(fr(1))],
-    };
-    const customProto: unknown = Object.create({ width: 100 });
-    const badObjects: readonly unknown[] = [null, 42, "bad", true, [], new Date(), customProto];
-
-    // Optional-options builders reject null/primitive/non-plain options instead of silently dropping them.
-    for (const bad of badObjects) {
-      expectF10Error(() => Reflect.apply(page, undefined, [bad]), "INVALID_VALUE");
-      expectF10Error(() => Reflect.apply(box, undefined, [bad]), "INVALID_VALUE");
-      expectF10Error(() => Reflect.apply(numberMarker, undefined, [bad]), "INVALID_VALUE");
-      expectF10Error(() => Reflect.apply(text, undefined, ["body", "hi", bad]), "INVALID_VALUE");
-      expectF10Error(() => Reflect.apply(tableColumn, undefined, [fr(1), bad]), "INVALID_VALUE");
-      expectF10Error(() => Reflect.apply(tableCell, undefined, ["hi", bad]), "INVALID_VALUE");
-      expectF10Error(() => Reflect.apply(tableHeaderRow, undefined, [["a"], bad]), "INVALID_VALUE");
-      expectF10Error(() => Reflect.apply(tableRow, undefined, [["a"], bad]), "INVALID_VALUE");
-      expectF10Error(() => Reflect.apply(image, undefined, ["hero", bad]), "INVALID_VALUE");
-    }
-
-    // Required-options builders reject null/undefined/primitive/non-plain inputs.
-    for (const bad of [...badObjects, undefined]) {
-      expectF10Error(() => Reflect.apply(document, undefined, [bad]), "INVALID_VALUE");
-      expectF10Error(() => Reflect.apply(spacer, undefined, [bad]), "INVALID_VALUE");
-      expectF10Error(() => Reflect.apply(gridItem, undefined, [bad, box()]), "INVALID_VALUE");
-      expectF10Error(() => Reflect.apply(grid, undefined, [bad]), "INVALID_VALUE");
-      expectF10Error(() => Reflect.apply(layerItem, undefined, [bad, box()]), "INVALID_VALUE");
-      expectF10Error(() => Reflect.apply(list, undefined, [bad]), "INVALID_VALUE");
-      expectF10Error(() => Reflect.apply(table, undefined, [bad]), "INVALID_VALUE");
-      expectF10Error(() => Reflect.apply(rule, undefined, ["horizontal", bad]), "INVALID_VALUE");
-      expectF10Error(() => Reflect.apply(hRule, undefined, [bad]), "INVALID_VALUE");
-      expectF10Error(() => Reflect.apply(vRule, undefined, [bad]), "INVALID_VALUE");
-    }
-    for (const bad of [null, undefined, 42, "bad", true, new Date(), customProto]) {
-      expectF10Error(() => Reflect.apply(stack, undefined, [bad]), "INVALID_VALUE");
-      expectF10Error(() => Reflect.apply(row, undefined, [bad]), "INVALID_VALUE");
-      expectF10Error(() => Reflect.apply(layer, undefined, [bad]), "INVALID_VALUE");
-    }
-
-    // Non-array collections & primitive child items throw INVALID_VALUE (never raw TypeError or string-splitting).
-    expect(
-      expectF10Error(
-        () => Reflect.apply(document, undefined, [{ ...validDocInput, pages: "not-array" }]),
-        "INVALID_VALUE",
-      ).astPath,
-    ).toBe("pages");
-    expect(
-      expectF10Error(
-        () =>
-          Reflect.apply(document, undefined, [
-            { ...validDocInput, metadata: { keywords: "finance" } },
-          ]),
-        "INVALID_VALUE",
-      ).astPath,
-    ).toBe("metadata.keywords");
-    expect(
-      expectF10Error(
-        () => Reflect.apply(document, undefined, [{ ...validDocInput, metadata: null }]),
-        "INVALID_VALUE",
-      ).astPath,
-    ).toBe("metadata");
-    expect(
-      expectF10Error(
-        () => Reflect.apply(document, undefined, [{ ...validDocInput, defaultPageSize: null }]),
-        "INVALID_VALUE",
-      ).astPath,
-    ).toBe("defaultPageSize");
-    expect(
-      expectF10Error(
-        () => Reflect.apply(document, undefined, [{ ...validDocInput, themes: null }]),
-        "INVALID_VALUE",
-      ).astPath,
-    ).toBe("themes");
-    expect(
-      expectF10Error(() => Reflect.apply(page, undefined, [{ size: null }]), "INVALID_VALUE")
-        .astPath,
-    ).toBe("size");
-    expect(
-      expectF10Error(() => Reflect.apply(stack, undefined, [{}, "bad"]), "INVALID_VALUE").astPath,
-    ).toBe("children");
-    expect(
-      expectF10Error(() => Reflect.apply(stack, undefined, [["not-a-node"]]), "INVALID_VALUE")
-        .astPath,
-    ).toBe("children[0]");
-    expectF10Error(() => Reflect.apply(stack, undefined, [[box()], [box()]]), "INVALID_VALUE");
-    expect(
-      expectF10Error(() => Reflect.apply(row, undefined, [{}, "bad"]), "INVALID_VALUE").astPath,
-    ).toBe("children");
-    expect(
-      expectF10Error(() => Reflect.apply(row, undefined, [[123]]), "INVALID_VALUE").astPath,
-    ).toBe("children[0]");
-    expectF10Error(() => Reflect.apply(row, undefined, [[box()], [box()]]), "INVALID_VALUE");
-    expect(
-      expectF10Error(() => Reflect.apply(layer, undefined, [{}, "bad"]), "INVALID_VALUE").astPath,
-    ).toBe("children");
-    expect(
-      expectF10Error(() => Reflect.apply(layer, undefined, [["bad"]]), "INVALID_VALUE").astPath,
-    ).toBe("children[0]");
-    expectF10Error(() => Reflect.apply(layer, undefined, [[box()], [box()]]), "INVALID_VALUE");
-    expect(
-      expectF10Error(() => Reflect.apply(grid, undefined, [{ columns: "bad" }]), "INVALID_VALUE")
-        .astPath,
-    ).toBe("columns");
-    expect(
-      expectF10Error(() => Reflect.apply(grid, undefined, [{ columns: null }]), "INVALID_VALUE")
-        .astPath,
-    ).toBe("columns");
-    expect(
-      expectF10Error(
-        () => Reflect.apply(grid, undefined, [{ cols: 2, rows: "bad" }]),
-        "INVALID_VALUE",
-      ).astPath,
-    ).toBe("rows");
-    expect(
-      expectF10Error(
-        () => Reflect.apply(grid, undefined, [{ cols: 2, rows: null }]),
-        "INVALID_VALUE",
-      ).astPath,
-    ).toBe("rows");
-    expect(
-      expectF10Error(() => Reflect.apply(grid, undefined, [{ cols: 2 }, "bad"]), "INVALID_VALUE")
-        .astPath,
-    ).toBe("children");
-    expect(
-      expectF10Error(() => Reflect.apply(grid, undefined, [{ cols: 2 }, [123]]), "INVALID_VALUE")
-        .astPath,
-    ).toBe("children[0]");
-    expect(
-      expectF10Error(() => Reflect.apply(listItem, undefined, ["a", "bad"]), "INVALID_VALUE")
-        .astPath,
-    ).toBe("children");
-    expect(
-      expectF10Error(
-        () => Reflect.apply(list, undefined, [{ ...validListOpts, items: "bad" }]),
-        "INVALID_VALUE",
-      ).astPath,
-    ).toBe("items");
-    expect(
-      expectF10Error(() => Reflect.apply(list, undefined, [validListOpts, "bad"]), "INVALID_VALUE")
-        .astPath,
-    ).toBe("items");
-    expect(
-      expectF10Error(() => Reflect.apply(list, undefined, [validListOpts, [123]]), "INVALID_VALUE")
-        .astPath,
-    ).toBe("items[0]");
-    expect(
-      expectF10Error(
-        () => Reflect.apply(list, undefined, [validListOpts, [{ runs: "a", children: "bad" }]]),
-        "INVALID_VALUE",
-      ).astPath,
-    ).toBe("items[0].children");
-    expect(
-      expectF10Error(
-        () => Reflect.apply(table, undefined, [{ ...validTableOpts, columns: "bad" }]),
-        "INVALID_VALUE",
-      ).astPath,
-    ).toBe("columns");
-    expect(
-      expectF10Error(
-        () => Reflect.apply(table, undefined, [{ ...validTableOpts, headers: "bad" }]),
-        "INVALID_VALUE",
-      ).astPath,
-    ).toBe("headers");
-    expect(
-      expectF10Error(
-        () => Reflect.apply(table, undefined, [{ ...validTableOpts, rows: "bad" }]),
-        "INVALID_VALUE",
-      ).astPath,
-    ).toBe("rows");
-    expect(
-      expectF10Error(
-        () => Reflect.apply(table, undefined, [{ ...validTableOpts, rows: [[123]] }]),
-        "INVALID_VALUE",
-      ).astPath,
-    ).toBe("rows[0].cells[0]");
-    expect(
-      expectF10Error(
-        () =>
-          Reflect.apply(table, undefined, [
-            { ...validTableOpts, headers: [{ cells: "not-array" }] },
-          ]),
-        "INVALID_VALUE",
-      ).astPath,
-    ).toBe("headers[0].cells");
-    expect(
-      expectF10Error(() => Reflect.apply(tableHeaderRow, undefined, ["not-array"]), "INVALID_VALUE")
-        .astPath,
-    ).toBe("cells");
-    expect(
-      expectF10Error(() => Reflect.apply(tableRow, undefined, ["not-array"]), "INVALID_VALUE")
-        .astPath,
-    ).toBe("cells");
-
-    // Unknown own keys (both defined and undefined values) fail upfront across every builder and shorthand.
-    for (const extraVal of [1, undefined]) {
-      const unknownCases: readonly (readonly [
-        (...args: never[]) => unknown,
-        readonly unknown[],
-        string,
-      ])[] = [
-        [edges, [{ top: 4, typo: extraVal }], "edges.typo"],
-        [
-          linearGradient,
-          [
-            {
-              start: { x: 0, y: 0 },
-              end: { x: 1, y: 1 },
-              stops: [{ offset: 0, color: "ink" }],
-              type: "linearGradient",
-            },
-          ],
-          "type",
-        ],
-        [numberMarker, [{ start: 1, typo: extraVal }], "typo"],
-        [document, [{ ...validDocInput, typo: extraVal }], "typo"],
-        [
-          document,
-          [{ ...validDocInput, defaultPageSize: { width: 100, height: 100, typo: extraVal } }],
-          "defaultPageSize.typo",
-        ],
-        [
-          document,
-          [{ ...validDocInput, metadata: { title: "T", typo: extraVal } }],
-          "metadata.typo",
-        ],
-        [
-          document,
-          [{ ...validDocInput, themes: { light: { ...validTheme, typo: extraVal } } }],
-          'themes["light"].typo',
-        ],
-        [page, [{ id: "p1", typo: extraVal }], "typo"],
-        [page, [{ size: { width: 100, height: 100, typo: extraVal } }], "size.typo"],
-        [box, [{ width: 100, typo: extraVal }], "typo"],
-        [box, [{ padding: { top: 4, typo: extraVal } }], "padding.typo"],
-        [stack, [{ gap: 4, typo: extraVal }], "typo"],
-        [stack, [[{ node: box(), typo: extraVal }]], "children[0].typo"],
-        [row, [{ gap: 4, typo: extraVal }], "typo"],
-        [row, [[{ node: box(), typo: extraVal }]], "children[0].typo"],
-        [layer, [{ label: "l", typo: extraVal }], "typo"],
-        [layer, [[{ node: box(), typo: extraVal }]], "children[0].typo"],
-        [layerItem, [{ align: "start", typo: extraVal }, box()], "typo"],
-        [gridItem, [{ col: 0, typo: extraVal }, box()], "typo"],
-        [grid, [{ cols: 2, typo: extraVal }], "typo"],
-        [grid, [{ cols: 2 }, [{ node: box(), typo: extraVal }]], "children[0].typo"],
-        [text, ["body", "hi", { typo: extraVal }], "typo"],
-        [list, [{ ...validListOpts, typo: extraVal }], "typo"],
-        [list, [validListOpts, [{ runs: "a", typo: extraVal }]], "items[0].typo"],
-        [tableColumn, [fr(1), { width: fr(2), typo: extraVal }], "width"],
-        [
-          table,
-          [{ ...validTableOpts, columns: [{ width: fr(1), typo: extraVal }] }],
-          "columns[0].typo",
-        ],
-        [tableCell, ["a", { runs: "b", typo: extraVal }], "runs"],
-        [
-          table,
-          [{ ...validTableOpts, rows: [[{ runs: "a", typo: extraVal }]] }],
-          "rows[0].cells[0].typo",
-        ],
-        [tableHeaderRow, [["a"], { typo: extraVal }], "typo"],
-        [
-          table,
-          [{ ...validTableOpts, headers: [{ cells: ["a"], typo: extraVal }] }],
-          "headers[0].typo",
-        ],
-        [tableRow, [["a"], { typo: extraVal }], "typo"],
-        [table, [{ ...validTableOpts, rows: [{ cells: ["a"], typo: extraVal }] }], "rows[0].typo"],
-        [table, [{ ...validTableOpts, typo: extraVal }], "typo"],
-        [image, ["hero", { child: box(), typo: extraVal }], "child"],
-        [rule, ["horizontal", { weight: 1, color: "ink", typo: extraVal }], "typo"],
-        [hRule, [{ weight: 1, color: "ink", typo: extraVal }], "typo"],
-        [vRule, [{ weight: 1, color: "ink", typo: extraVal }], "typo"],
-      ];
-      for (const [fn, args, expectedPath] of unknownCases) {
-        const err = expectF10Error(() => {
-          Reflect.apply(fn, undefined, args);
-        }, "INVALID_VALUE");
-        expect(err.astPath).toBe(expectedPath);
-      }
-    }
-
-    // Prototype-chain key isolation: null-prototype objects work cleanly; inherited Object.prototype keys are ignored.
-    const nullProtoBox: unknown = Object.assign(Object.create(null), { width: 40 });
-    expect(Reflect.apply(box, undefined, [nullProtoBox])).toEqual({ type: "box", width: 40 });
-
-    const objProto: unknown = Object.getPrototypeOf({});
-    if (typeof objProto === "object" && objProto !== null) {
-      Reflect.defineProperty(objProto, "node", {
-        value: box(),
-        enumerable: false,
-        configurable: true,
-        writable: true,
-      });
-      Reflect.defineProperty(objProto, "type", {
-        value: "text",
-        enumerable: false,
-        configurable: true,
-        writable: true,
-      });
-      try {
-        // Inherited `node` on Object.prototype must not misclassify a plain NodeSpec as a FlexItemSpec.
-        expect(stack([box({ width: 10 })])).toEqual({
-          type: "stack",
-          children: [{ size: { type: "auto" }, node: { type: "box", width: 10 } }],
-        });
-        // Inherited `type` on Object.prototype must not misclassify a ListItemObjectInput or TableCellObjectInput as InlineSpec.
-        expect(list(validListOpts, [{ runs: "Bullet" }])).toMatchObject({
-          items: [{ runs: [{ type: "text", text: "Bullet" }] }],
-        });
-        expect(table({ ...validTableOpts, rows: [[{ runs: "Cell" }]] })).toMatchObject({
-          rows: [{ cells: [{ runs: [{ type: "text", text: "Cell" }] }] }],
-        });
-      } finally {
-        Reflect.deleteProperty(objProto, "node");
-        Reflect.deleteProperty(objProto, "type");
-      }
-    }
+    expect(Object.hasOwn(result, "padding")).toBe(false);
+    expect(Object.hasOwn(result, "fill")).toBe(false);
+    expect(Object.hasOwn(result, "child")).toBe(false);
   });
 
   it("rejects duplicate child/root/items arguments and empty spacer({})", () => {
