@@ -5,6 +5,7 @@ use super::*;
 mod horizontal;
 mod lines;
 mod marks;
+mod polar;
 mod vertical_bars;
 mod xy;
 

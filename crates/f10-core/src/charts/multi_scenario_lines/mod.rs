@@ -29,11 +29,10 @@ use crate::spec::{EndLabelMode, Rgba, SeriesMarker, StrokeStyle};
 use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
 
 use self::labels::{
-    EarlyEndLabelParams, RightEdgeLabelParams, cap_center_offsets, emit_early_ending_labels,
+    EarlyEndLabelParams, RightEdgeLabelParams, emit_early_ending_labels,
     emit_right_edge_end_labels, partition_end_labels,
 };
-#[cfg(test)]
-pub(crate) use self::labels::{PavLabelInput, solve_pav_1d};
+pub(crate) use self::labels::{PavLabelInput, cap_center_offsets, solve_pav_1d};
 #[cfg(test)]
 pub(crate) use self::series::clip_segment_to_value_slab;
 use self::series::{emit_polylines_and_markers, line_marker_radius_pt};

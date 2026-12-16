@@ -13,18 +13,20 @@ pub use self::xy::{
     XyPlotContext, render_xy_cartesian_frame, render_xy_cartesian_frame_with, solve_xy_plot_box,
 };
 
+use crate::charts::legend::{FrameSpacing, ViewportDensity, format_chart_too_small_message};
+pub use crate::charts::legend::{LegendEntry, LegendSwatch};
 use crate::charts::scales::{
     BandScale, LinearScale, NiceLinearDomain, compute_explicit_linear_ticks,
     compute_nice_linear_domain,
 };
 use crate::charts::scene::{
-    ChartClipState, ChartDiagnostic, ChartError, ChartMarkerShape, ChartOutput, ChartPrimitive,
-    ChartResolvedDomains, ChartScene, ChartStroke, ChartViewport, pt_non_neg_from_f64,
+    ChartClipState, ChartDiagnostic, ChartError, ChartOutput, ChartPrimitive, ChartResolvedDomains,
+    ChartScene, ChartStroke, ChartViewport, pt_non_neg_from_f64,
 };
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::ValueFormatSpec;
-use crate::geometry::{Point, Pt, Rect, format_pt, format_pt_f64};
+use crate::geometry::{Point, Pt, Rect};
 pub use crate::spec::{ChartLegendLoc, ValueDomainMode};
 use crate::spec::{Rgba, StrokeStyle};
 use crate::text::{FontMeasurer, MissingGlyph, format_missing_glyphs_message};
@@ -44,7 +46,6 @@ pub(crate) const CARTESIAN_MAX_TICK_COUNTS: [usize; 2] = [COMPACT_MAX_TICKS, REG
 pub(super) const AXIS_LABEL_WEIGHT: u16 = 500;
 pub(super) const TICK_WEIGHT: u16 = 400;
 pub(super) const FORECAST_TICK_WEIGHT: u16 = 500;
-pub(super) const LEGEND_WEIGHT: u16 = 400;
 
 pub(crate) const AXIS_LINE_WIDTH_PT: f64 = 0.75;
 
@@ -53,31 +54,6 @@ pub(crate) const AXIS_LINE_WIDTH_PT: f64 = 0.75;
 pub enum ChartOrientation {
     Vertical,
     Horizontal,
-}
-
-/// Swatch symbol rendered alongside a `LegendEntry`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LegendSwatch {
-    Box,
-    Band {
-        stroke: Option<Rgba>,
-    },
-    Line {
-        style: StrokeStyle,
-        marker: Option<ChartMarkerShape>,
-    },
-    Marker {
-        shape: ChartMarkerShape,
-        stroke: Option<Rgba>,
-    },
-}
-
-/// Single legend item rendered in external or corner-card legends.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LegendEntry {
-    pub label: String,
-    pub color: Rgba,
-    pub swatch: LegendSwatch,
 }
 
 /// Secondary right-hand linear value-axis specification (vertical Cartesian frames only).
@@ -578,106 +554,4 @@ where
         },
         diagnostics,
     })
-}
-
-#[derive(Debug, Clone, Copy)]
-pub(super) struct FrameSpacing {
-    pub(super) pad_outer: f64,
-    pub(super) tick_gap: f64,
-    pub(super) axis_label_gap: f64,
-    pub(super) legend_gap: f64,
-    pub(super) legend_col_gap: f64,
-    pub(super) legend_row_gap: f64,
-    pub(super) legend_card_pad_x: f64,
-    pub(super) legend_card_pad_y: f64,
-    pub(super) legend_card_inset: f64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ViewportDensity {
-    Regular,
-    Compact,
-}
-
-impl ViewportDensity {
-    pub(super) const fn from_resolved(resolved: ResolvedChartViewport) -> Self {
-        if resolved.is_compact {
-            Self::Compact
-        } else {
-            Self::Regular
-        }
-    }
-}
-
-/// Returns the outer viewport margin (`pad_outer`) used by the Cartesian frame solver.
-pub(crate) const fn frame_outer_pad_pt(resolved: ResolvedChartViewport) -> f64 {
-    FrameSpacing::for_density(ViewportDensity::from_resolved(resolved)).pad_outer
-}
-
-impl FrameSpacing {
-    pub(super) const fn for_density(density: ViewportDensity) -> Self {
-        match density {
-            ViewportDensity::Compact => Self {
-                pad_outer: 4.0,
-                tick_gap: 4.0,
-                axis_label_gap: 4.0,
-                legend_gap: 6.0,
-                legend_col_gap: 9.0,
-                legend_row_gap: 3.0,
-                legend_card_pad_x: 6.0,
-                legend_card_pad_y: 4.0,
-                legend_card_inset: 4.0,
-            },
-            ViewportDensity::Regular => Self {
-                pad_outer: 6.0,
-                tick_gap: 6.0,
-                axis_label_gap: 6.0,
-                legend_gap: 8.0,
-                legend_col_gap: 12.0,
-                legend_row_gap: 4.0,
-                legend_card_pad_x: 7.0,
-                legend_card_pad_y: 5.0,
-                legend_card_inset: 6.0,
-            },
-        }
-    }
-}
-
-pub(super) fn format_chart_too_small_message(
-    plot_box: Rect,
-    raw_plot_width: f64,
-    raw_plot_height: f64,
-    theme: &ChartTheme,
-) -> String {
-    let actual_w =
-        format_too_small_axis(plot_box.width(), raw_plot_width, theme.min_plot_size.width);
-    let actual_h = format_too_small_axis(
-        plot_box.height(),
-        raw_plot_height,
-        theme.min_plot_size.height,
-    );
-    format!(
-        "plot area {actual_w}x{actual_h}pt below minimum {}x{}pt",
-        format_pt(theme.min_plot_size.width),
-        format_pt(theme.min_plot_size.height),
-    )
-}
-
-fn format_too_small_axis(clamped: Pt, raw: f64, min_pt: Pt) -> String {
-    let min_f64 = f64::from(min_pt.get());
-    if raw >= min_f64 {
-        return format_pt(clamped);
-    }
-    let actual = raw.max(0.0);
-    let floored_tenths = (actual * 10.0).floor();
-    let min_tenths = (min_f64 * 10.0).round();
-    if !floored_tenths.is_finite() || !min_tenths.is_finite() {
-        return format_pt_f64(actual.floor());
-    }
-    let adjusted_tenths = if floored_tenths >= min_tenths {
-        (min_tenths - 1.0).max(0.0)
-    } else {
-        floored_tenths
-    };
-    format_pt_f64(adjusted_tenths / 10.0)
 }

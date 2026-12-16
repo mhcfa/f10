@@ -15,11 +15,12 @@ pub use chart::{
     BubblePointSpec, BubbleSeriesSpec, BubbleSizeLegendLoc, BubbleSpec, CalloutMarkSpec,
     ChartCompactThresholdsSpec, ChartLegendLoc, ChartMarkSpec, ChartMarkerShape,
     ChartMinPlotSizeSpec, ChartNodeSpec, ChartSpec, ChartThemeSpec, ChartTypographyScaleSpec,
-    ChartTypographySpec, EndLabelMode, FootballFieldRangeSpec, FootballFieldSpec, GroupedBarsSpec,
-    GroupedHorizontalBarsSpec, GrowthArrowMarkSpec, HorizontalBarsSpec, LineOverlayAxisSpec,
-    LineOverlayMarkSpec, LineSeriesSpec, MARKER_SHAPE_CYCLE, MarkLabelPlacement,
-    MultiScenarioLinesSpec, PointMarkerMarkSpec, ReferenceLineMarkSpec, ScatterPointSpec,
-    ScatterSeriesSpec, ScatterSpec, SegmentLabelMode, SeriesMarker, StackedHorizontalBarsSpec,
+    ChartTypographySpec, DonutSpec, EndLabelMode, FootballFieldRangeSpec, FootballFieldSpec,
+    GroupedBarsSpec, GroupedHorizontalBarsSpec, GrowthArrowMarkSpec, HorizontalBarsSpec,
+    LineOverlayAxisSpec, LineOverlayMarkSpec, LineSeriesSpec, MARKER_SHAPE_CYCLE,
+    MarkLabelPlacement, MultiScenarioLinesSpec, PieLegendLoc, PieSliceSpec, PieSpec,
+    PointMarkerMarkSpec, ReferenceLineMarkSpec, ScatterPointSpec, ScatterSeriesSpec, ScatterSpec,
+    SegmentLabelMode, SeriesMarker, SliceLabelMode, SliceLabelPlacement, StackedHorizontalBarsSpec,
     StackedTimelineBarsSpec, TimelineBarsSpec, ValueDomainMode, VarianceBridgeSpec,
     VarianceBridgeStepSpec, XyAxis, XyBandMarkSpec, XyBandSpanSpec, XyCalloutMarkSpec,
     XyChartMarkSpec, XyPointMarkerMarkSpec, XyReferenceLineMarkSpec, resolve_marker_cycle,
@@ -3353,5 +3354,190 @@ mod tests {
                 "expected XyChartMarkSpec rejection for {bad_mark}"
             );
         }
+    }
+
+    #[test]
+    fn c10_scenario_1_pie_and_donut_canonical_serde_round_trip_and_strict_rejections() {
+        use crate::spec::{
+            DonutSpec, PieLegendLoc, PieSliceSpec, PieSpec, SliceLabelMode, SliceLabelPlacement,
+        };
+
+        // Explicit PieSpec with every field set.
+        let pie_full_json = json!({
+            "type": "pie",
+            "slices": [
+                { "label": "Equities", "value": 55.0, "color": "accent" },
+                { "label": "Fixed Income", "value": 30.0, "color": "#10b981cc" },
+                { "label": "Cash", "value": 15.0 }
+            ],
+            "valueFmt": "${:,.0f}M",
+            "percentFmt": "{:.1%}",
+            "sliceLabels": "nameAndPercent",
+            "labelPlacement": "outside",
+            "legendLoc": "bottom",
+            "legendNcol": 2
+        });
+        let parsed_pie: ChartSpec = serde_json::from_value(pie_full_json.clone()).unwrap();
+        let ChartSpec::Pie(ref pie) = parsed_pie else {
+            panic!("expected ChartSpec::Pie");
+        };
+        assert_eq!(pie.slices.len(), 3);
+        assert_eq!(pie.slices[0].label, "Equities");
+        assert_eq!(pie.slices[0].value, 55.0);
+        assert_eq!(pie.slices[0].color.as_deref(), Some("accent"));
+        assert_eq!(pie.slices[2].color, None);
+        assert_eq!(pie.value_fmt.as_deref(), Some("${:,.0f}M"));
+        assert_eq!(pie.percent_fmt.as_deref(), Some("{:.1%}"));
+        assert_eq!(pie.slice_labels, SliceLabelMode::NameAndPercent);
+        assert_eq!(pie.label_placement, SliceLabelPlacement::Outside);
+        assert_eq!(pie.legend_loc, Some(PieLegendLoc::Bottom));
+        assert_eq!(pie.legend_ncol, Some(2));
+        let ser_pie = serde_json::to_string(&parsed_pie).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ChartSpec>(&ser_pie).unwrap(),
+            parsed_pie
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&ser_pie).unwrap(),
+            pie_full_json
+        );
+
+        // Minimal PieSpec omits default `sliceLabels` ("percent") and `labelPlacement` ("auto").
+        let pie_min: ChartSpec = serde_json::from_value(json!({
+            "type": "pie",
+            "slices": [{ "label": "Only", "value": 100.0 }]
+        }))
+        .unwrap();
+        let ChartSpec::Pie(ref pie_min_inner) = pie_min else {
+            panic!("expected ChartSpec::Pie");
+        };
+        assert_eq!(pie_min_inner.slice_labels, SliceLabelMode::Percent);
+        assert_eq!(pie_min_inner.label_placement, SliceLabelPlacement::Auto);
+        assert_eq!(pie_min_inner.legend_loc, None);
+        let ser_pie_min = serde_json::to_string(&pie_min).unwrap();
+        assert_eq!(
+            ser_pie_min,
+            r#"{"type":"pie","slices":[{"label":"Only","value":100.0}]}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<ChartSpec>(&ser_pie_min).unwrap(),
+            pie_min
+        );
+
+        // Explicit DonutSpec with every field set.
+        let donut_full_json = json!({
+            "type": "donut",
+            "slices": [
+                { "label": "Americas", "value": 420.5, "color": "accent" },
+                { "label": "EMEA", "value": 280.0 }
+            ],
+            "innerRadiusRatio": 0.625,
+            "centerValue": "$700.5M",
+            "centerLabel": "Total ARR",
+            "valueFmt": "${:,.1f}M",
+            "percentFmt": "{:.0%}",
+            "sliceLabels": "nameAndValue",
+            "labelPlacement": "inside",
+            "legendLoc": "top",
+            "legendNcol": 2
+        });
+        let parsed_donut: ChartSpec = serde_json::from_value(donut_full_json.clone()).unwrap();
+        let ChartSpec::Donut(ref donut) = parsed_donut else {
+            panic!("expected ChartSpec::Donut");
+        };
+        assert_eq!(donut.inner_radius_ratio, Some(0.625));
+        assert_eq!(donut.center_value.as_deref(), Some("$700.5M"));
+        assert_eq!(donut.center_label.as_deref(), Some("Total ARR"));
+        assert_eq!(donut.slice_labels, SliceLabelMode::NameAndValue);
+        assert_eq!(donut.label_placement, SliceLabelPlacement::Inside);
+        assert_eq!(donut.legend_loc, Some(PieLegendLoc::Top));
+        let ser_donut = serde_json::to_string(&parsed_donut).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ChartSpec>(&ser_donut).unwrap(),
+            parsed_donut
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&ser_donut).unwrap(),
+            donut_full_json
+        );
+
+        // Minimal DonutSpec omits default `sliceLabels` and `labelPlacement`.
+        let donut_min: ChartSpec = serde_json::from_value(json!({
+            "type": "donut",
+            "slices": [{ "label": "Core", "value": 1.0 }]
+        }))
+        .unwrap();
+        let ser_donut_min = serde_json::to_string(&donut_min).unwrap();
+        assert_eq!(
+            ser_donut_min,
+            r#"{"type":"donut","slices":[{"label":"Core","value":1.0}]}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<ChartSpec>(&ser_donut_min).unwrap(),
+            donut_min
+        );
+
+        // Every enum variant round-trips in camelCase.
+        for (loc, expected) in [
+            (PieLegendLoc::Right, "\"right\""),
+            (PieLegendLoc::Bottom, "\"bottom\""),
+            (PieLegendLoc::Top, "\"top\""),
+            (PieLegendLoc::None, "\"none\""),
+        ] {
+            let s = serde_json::to_string(&loc).unwrap();
+            assert_eq!(s, expected);
+            assert_eq!(serde_json::from_str::<PieLegendLoc>(&s).unwrap(), loc);
+        }
+        for (mode, expected) in [
+            (SliceLabelMode::Percent, "\"percent\""),
+            (SliceLabelMode::Value, "\"value\""),
+            (SliceLabelMode::NameAndPercent, "\"nameAndPercent\""),
+            (SliceLabelMode::NameAndValue, "\"nameAndValue\""),
+            (SliceLabelMode::None, "\"none\""),
+        ] {
+            let s = serde_json::to_string(&mode).unwrap();
+            assert_eq!(s, expected);
+            assert_eq!(serde_json::from_str::<SliceLabelMode>(&s).unwrap(), mode);
+        }
+        for (place, expected) in [
+            (SliceLabelPlacement::Auto, "\"auto\""),
+            (SliceLabelPlacement::Inside, "\"inside\""),
+            (SliceLabelPlacement::Outside, "\"outside\""),
+        ] {
+            let s = serde_json::to_string(&place).unwrap();
+            assert_eq!(s, expected);
+            assert_eq!(
+                serde_json::from_str::<SliceLabelPlacement>(&s).unwrap(),
+                place
+            );
+        }
+
+        // Strict unknown-field and cross-preset rejections.
+        for bad_chart in [
+            json!({ "type": "pie", "slices": [{ "label": "A", "value": 1.0 }], "extra": 1 }),
+            json!({ "type": "pie", "slices": [{ "label": "A", "value": 1.0 }], "innerRadiusRatio": 0.5 }),
+            json!({ "type": "pie", "slices": [{ "label": "A", "value": 1.0 }], "centerValue": "$1M" }),
+            json!({ "type": "pie", "slices": [{ "label": "A", "value": 1.0 }], "centerLabel": "Total" }),
+            json!({ "type": "pie", "slices": [{ "label": "A", "value": 1.0 }], "marks": [] }),
+            json!({ "type": "pie", "slices": [{ "label": "A", "value": 1.0, "extra": true }] }),
+            json!({ "type": "pie", "slices": [{ "label": "A", "value": 1.0 }], "legendLoc": "upperRight" }),
+            json!({ "type": "pie", "slices": [{ "label": "A", "value": 1.0 }], "legendLoc": "left" }),
+            json!({ "type": "pie", "slices": [{ "label": "A", "value": 1.0 }], "slice_labels": "value" }),
+            json!({ "type": "donut", "slices": [{ "label": "A", "value": 1.0 }], "extra": 1 }),
+            json!({ "type": "donut", "slices": [{ "label": "A", "value": 1.0 }], "marks": [] }),
+            json!({ "type": "donut", "slices": [{ "label": "A", "value": 1.0 }], "inner_radius_ratio": 0.5 }),
+            json!({ "type": "donut", "slices": [{ "label": "A", "value": 1.0 }], "labelPlacement": "center" }),
+        ] {
+            assert!(
+                serde_json::from_value::<ChartSpec>(bad_chart.clone()).is_err(),
+                "expected ChartSpec rejection for {bad_chart}"
+            );
+        }
+        assert!(
+            serde_json::from_value::<PieSliceSpec>(json!({ "label": "A", "value": 1.0, "x": 1 }))
+                .is_err()
+        );
+        assert!(serde_json::from_value::<PieSpec>(json!({ "slices": [], "extra": 1 })).is_err());
+        assert!(serde_json::from_value::<DonutSpec>(json!({ "slices": [], "extra": 1 })).is_err());
     }
 }

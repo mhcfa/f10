@@ -7,9 +7,10 @@ use crate::charts::bars::{
     cluster_slot_center, is_valid_explicit_lim,
 };
 use crate::charts::cartesian::{
-    CartesianFrameSpec, CartesianPlotContext, ChartLegendLoc, ChartOrientation, frame_outer_pad_pt,
+    CartesianFrameSpec, CartesianPlotContext, ChartLegendLoc, ChartOrientation,
     solve_plot_box_for_growth_arrows,
 };
+use crate::charts::legend::frame_outer_pad_pt;
 use crate::charts::marks::common::{MARK_LABEL_EDGE_INSET_PT, MarkRenderEnv, resolve_mark_anchor};
 use crate::charts::marks::geom::{
     Aabb, AxisPadDemand, AxisSpanOrientation, CoupledAxisPadInput, Segment2D, SeriesObstacles,

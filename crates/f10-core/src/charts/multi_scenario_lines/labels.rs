@@ -3,7 +3,8 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
-use crate::charts::cartesian::{CartesianPlotContext, frame_outer_pad_pt};
+use crate::charts::cartesian::CartesianPlotContext;
+use crate::charts::legend::frame_outer_pad_pt;
 use crate::charts::marks::{
     Aabb, LabelSlotScore, SeriesObstacles, collect_hard_obstacles, compute_hard_overlap_area,
     compute_series_overlap_score, emit_label_backdrop, expand_label_backdrop, score_label_slot,
@@ -772,7 +773,7 @@ impl EarlyGroupScore {
     }
 }
 
-pub(super) fn cap_center_offsets(metrics: TextBoxMetrics) -> (f64, f64) {
+pub(crate) fn cap_center_offsets(metrics: TextBoxMetrics) -> (f64, f64) {
     let cap_h = f64::from(metrics.cap_height.get());
     let asc = f64::from(metrics.ascent.get()).max(cap_h);
     let desc = f64::from(metrics.descent.get());

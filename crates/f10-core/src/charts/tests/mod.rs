@@ -8,6 +8,7 @@ mod grouped_horizontal_bars;
 mod horizontal_bars;
 mod marks;
 mod multi_scenario_lines;
+mod polar;
 mod stacked_horizontal_bars;
 mod stacked_timeline_bars;
 mod timeline_bars;

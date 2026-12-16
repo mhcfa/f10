@@ -906,6 +906,112 @@ pub struct BubbleSpec {
     pub marks: Vec<XyChartMarkSpec>,
 }
 
+/// Placement of the external legend on polar (`pie` / `donut`) charts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PieLegendLoc {
+    Right,
+    Bottom,
+    Top,
+    None,
+}
+
+/// Label content mode for polar (`pie` / `donut`) slice labels.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SliceLabelMode {
+    #[default]
+    Percent,
+    Value,
+    NameAndPercent,
+    NameAndValue,
+    None,
+}
+
+impl SliceLabelMode {
+    /// Returns `true` when this mode is the default `Percent`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::Percent => true,
+            Self::Value | Self::NameAndPercent | Self::NameAndValue | Self::None => false,
+        }
+    }
+}
+
+/// Placement policy for polar (`pie` / `donut`) slice labels.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SliceLabelPlacement {
+    #[default]
+    Auto,
+    Inside,
+    Outside,
+}
+
+impl SliceLabelPlacement {
+    /// Returns `true` when this placement is the default `Auto`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::Auto => true,
+            Self::Inside | Self::Outside => false,
+        }
+    }
+}
+
+/// Single labeled positive slice inside `PieSpec` and `DonutSpec`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PieSliceSpec {
+    pub label: String,
+    pub value: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
+/// Canonical `pie` polar part-to-whole chart preset specification.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PieSpec {
+    pub slices: Vec<PieSliceSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_fmt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub percent_fmt: Option<String>,
+    #[serde(default, skip_serializing_if = "SliceLabelMode::is_default")]
+    pub slice_labels: SliceLabelMode,
+    #[serde(default, skip_serializing_if = "SliceLabelPlacement::is_default")]
+    pub label_placement: SliceLabelPlacement,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legend_loc: Option<PieLegendLoc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legend_ncol: Option<u32>,
+}
+
+/// Canonical `donut` polar ring chart preset specification with optional center readout.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DonutSpec {
+    pub slices: Vec<PieSliceSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inner_radius_ratio: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub center_value: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub center_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_fmt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub percent_fmt: Option<String>,
+    #[serde(default, skip_serializing_if = "SliceLabelMode::is_default")]
+    pub slice_labels: SliceLabelMode,
+    #[serde(default, skip_serializing_if = "SliceLabelPlacement::is_default")]
+    pub label_placement: SliceLabelPlacement,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legend_loc: Option<PieLegendLoc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legend_ncol: Option<u32>,
+}
+
 /// Tagged chart preset union embedded inside `ChartNodeSpec`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -921,6 +1027,8 @@ pub enum ChartSpec {
     FootballField(FootballFieldSpec),
     Scatter(ScatterSpec),
     Bubble(BubbleSpec),
+    Pie(PieSpec),
+    Donut(DonutSpec),
 }
 
 /// Canonical `chart` layout leaf node.

@@ -26,6 +26,7 @@ import type {
   ChartMarkerShape,
   ChartNodeSpec,
   ChartSpec,
+  DonutSpec,
   EndLabelMode,
   FlexItemSpec,
   FootballFieldRangeSpec,
@@ -39,6 +40,9 @@ import type {
   MarkLabelPlacement,
   MultiScenarioLinesSpec,
   NodeSpec,
+  PieLegendLoc,
+  PieSliceSpec,
+  PieSpec,
   PointMarkerMarkSpec,
   PrimaryLineOverlayAxisSpec,
   ReferenceLineMarkSpec,
@@ -47,6 +51,8 @@ import type {
   ScatterSpec,
   SegmentLabelMode,
   SeriesMarker,
+  SliceLabelMode,
+  SliceLabelPlacement,
   SlotSizeSpec,
   StackedHorizontalBarsSpec,
   StackedTimelineBarsSpec,
@@ -70,6 +76,7 @@ import {
   normalizeBubbleFields,
   normalizeBubbleSeries,
   normalizeChartSpec,
+  normalizeDonutSpec,
   normalizeFootballFieldFields,
   normalizeFootballFieldRange,
   normalizeGroupedBarsFields,
@@ -78,6 +85,8 @@ import {
   normalizeLineOverlayFields,
   normalizeLineSeries,
   normalizeMultiScenarioLinesFields,
+  normalizePieSlice,
+  normalizePieSpec,
   normalizeScatterFields,
   normalizeScatterSeries,
   normalizeStackedHorizontalBarsFields,
@@ -376,6 +385,33 @@ export interface BubbleOptions {
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
   readonly marks?: readonly Maybe<XyChartMarkSpec>[];
+}
+
+export interface PieSliceOptions {
+  readonly color?: string;
+}
+
+export interface PieOptions {
+  readonly slices: readonly Maybe<PieSliceSpec>[];
+  readonly valueFmt?: string;
+  readonly percentFmt?: string;
+  readonly sliceLabels?: SliceLabelMode;
+  readonly labelPlacement?: SliceLabelPlacement;
+  readonly legendLoc?: PieLegendLoc;
+  readonly legendNcol?: number;
+}
+
+export interface DonutOptions {
+  readonly slices: readonly Maybe<PieSliceSpec>[];
+  readonly innerRadiusRatio?: number;
+  readonly centerValue?: string;
+  readonly centerLabel?: string;
+  readonly valueFmt?: string;
+  readonly percentFmt?: string;
+  readonly sliceLabels?: SliceLabelMode;
+  readonly labelPlacement?: SliceLabelPlacement;
+  readonly legendLoc?: PieLegendLoc;
+  readonly legendNcol?: number;
 }
 
 export interface ExhibitStackBaseOptions {
@@ -729,6 +765,17 @@ export function bubbleSeries(
   );
 }
 
+export function pieSlice(label: string, value: number, options?: PieSliceOptions): PieSliceSpec {
+  return normalizePieSlice(
+    {
+      label,
+      value,
+      ...(options?.color !== undefined ? { color: options.color } : {}),
+    },
+    "",
+  );
+}
+
 function assertChartArrayInput(value: unknown, astPath: string): void {
   if (!isReadonlyArray(value)) {
     throw new F10Error("INVALID_VALUE", `invalid value at \`${astPath}\`: expected array`, {
@@ -948,6 +995,38 @@ export function bubble(options: BubbleOptions): BubbleSpec {
       "",
       seen,
       normalizeAxisLimitsInput,
+    );
+  });
+}
+
+export function pie(options: PieOptions): PieSpec {
+  const seen = new Set<object>();
+  return withObjectCycleGuard(options, "", seen, () => {
+    assertChartArrayInput(options.slices, "slices");
+
+    return normalizePieSpec(
+      {
+        ...options,
+        slices: compactMaybe(options.slices),
+      },
+      "",
+      seen,
+    );
+  });
+}
+
+export function donut(options: DonutOptions): DonutSpec {
+  const seen = new Set<object>();
+  return withObjectCycleGuard(options, "", seen, () => {
+    assertChartArrayInput(options.slices, "slices");
+
+    return normalizeDonutSpec(
+      {
+        ...options,
+        slices: compactMaybe(options.slices),
+      },
+      "",
+      seen,
     );
   });
 }

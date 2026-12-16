@@ -1811,3 +1811,142 @@ fn stacked_horizontal_and_timeline_bars_scenario_4_pass2_theme_binding_and_segme
     assert_eq!(p2_err.code(), ErrorCode::MissingChartTheme);
     assert_eq!(p2_err.ast_path(), Some("pages[0].root.children[0].node"));
 }
+
+#[test]
+fn c10_scenario_2_pass2_scoped_pie_and_donut_color_token_binding() {
+    use crate::charts::{ChartRenderSpec, PieLegendLoc, SliceLabelMode, SliceLabelPlacement};
+    use std::num::NonZeroUsize;
+    use std::sync::Arc;
+
+    let fonts = default_latin_fonts();
+    let mut doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "id": "polar",
+            "root": {
+                "type": "stack",
+                "gap": 12.0,
+                "children": [
+                    {
+                        "node": {
+                            "type": "chart",
+                            "label": "light-pie",
+                            "spec": {
+                                "type": "pie",
+                                "slices": [
+                                    { "label": "Equities", "value": 60.0, "color": "lightOnly" },
+                                    { "label": "Bonds", "value": 40.0, "color": "#10b981cc" }
+                                ],
+                                "percentFmt": "{:.1%}",
+                                "sliceLabels": "percent",
+                                "labelPlacement": "auto",
+                                "legendLoc": "right",
+                                "legendNcol": 1
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "theme": "dark",
+                            "child": {
+                                "type": "chart",
+                                "label": "dark-donut",
+                                "spec": {
+                                    "type": "donut",
+                                    "slices": [
+                                        { "label": "Core", "value": 75.0, "color": "darkOnly" },
+                                        { "label": "Other", "value": 25.0 }
+                                    ],
+                                    "innerRadiusRatio": 0.6,
+                                    "centerValue": "$4.2B",
+                                    "centerLabel": "Total AUM",
+                                    "valueFmt": "${:,.0f}M",
+                                    "sliceLabels": "nameAndValue",
+                                    "labelPlacement": "outside",
+                                    "legendLoc": "none"
+                                }
+                            }
+                        }
+                    }
+                ]
+            }
+        }
+    ]));
+
+    let mut chart_light = json!({
+        "fontRole": "sans",
+        "series": ["accent", "#10b981"],
+        "actualColor": "accent",
+        "forecastColor": "#93c5fd",
+        "positiveColor": "#166534",
+        "negativeColor": "#991b1b",
+        "mutedBarColor": "#a1a1a1",
+        "axisColor": "border",
+        "gridColor": "lightOnly",
+        "labelColor": "ink",
+        "mutedLabelColor": "muted",
+        "forecastZoneFill": "#f1f5f9b4",
+        "legendCardFill": "#ffffffeb",
+        "legendCardBorder": "border",
+        "calloutFill": "bg",
+        "referenceLineColor": "muted",
+        "markerHaloColor": "bg",
+        "compactThresholds": { "narrowWidth": 300.0, "shortHeight": 190.0 },
+        "minPlotSize": { "width": 80.0, "height": 50.0 },
+        "typography": {
+            "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+            "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+        }
+    });
+    let mut chart_dark = chart_light.clone();
+    chart_dark["gridColor"] = json!("border");
+    chart_dark["mutedLabelColor"] = json!("#94a3b8");
+    chart_dark["referenceLineColor"] = json!("#94a3b8");
+    chart_dark["series"] = json!(["darkOnly", "ink"]);
+    chart_light["series"] = json!(["accent", "lightOnly"]);
+    doc["themes"]["light"]["chart"] = chart_light;
+    doc["themes"]["dark"]["chart"] = chart_dark;
+
+    let bound_a = bind_value(&doc, &fonts).unwrap();
+    let bound_b = bind_value(&doc, &fonts).unwrap();
+    assert_eq!(bound_a, bound_b);
+
+    let BoundNode::Chart(light_chart) = &bound_a.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected light pie chart at node 1");
+    };
+    assert!(Arc::ptr_eq(
+        &light_chart.theme,
+        bound_a.themes["light"].chart.as_ref().unwrap()
+    ));
+    assert_eq!(light_chart.spec.preset_name(), "pie");
+    let ChartRenderSpec::Pie(ref pie) = light_chart.spec else {
+        panic!("expected ChartRenderSpec::Pie");
+    };
+    assert_eq!(pie.slices[0].color, Some(rgba(0xe5, 0xe7, 0xeb, 0xff)));
+    assert_eq!(pie.slices[1].color, Some(rgba(0x10, 0xb9, 0x81, 0xcc)));
+    assert_eq!(pie.slice_labels, SliceLabelMode::Percent);
+    assert_eq!(pie.label_placement, SliceLabelPlacement::Auto);
+    assert_eq!(pie.legend_loc, Some(PieLegendLoc::Right));
+    assert_eq!(pie.legend_ncol, NonZeroUsize::new(1));
+
+    let BoundNode::Chart(dark_chart) = &bound_a.node(NodeId::new(3)).unwrap().kind else {
+        panic!("expected dark donut chart at node 3");
+    };
+    assert!(Arc::ptr_eq(
+        &dark_chart.theme,
+        bound_a.themes["dark"].chart.as_ref().unwrap()
+    ));
+    assert_eq!(dark_chart.spec.preset_name(), "donut");
+    let ChartRenderSpec::Donut(ref donut) = dark_chart.spec else {
+        panic!("expected ChartRenderSpec::Donut");
+    };
+    assert_eq!(donut.slices[0].color, Some(rgba(0x22, 0xc5, 0x5e, 0xff)));
+    assert_eq!(donut.slices[1].color, None);
+    assert_eq!(donut.inner_radius_ratio, Some(0.6));
+    assert_eq!(donut.center_value.as_deref(), Some("$4.2B"));
+    assert_eq!(donut.center_label.as_deref(), Some("Total AUM"));
+    assert_eq!(donut.slice_labels, SliceLabelMode::NameAndValue);
+    assert_eq!(donut.label_placement, SliceLabelPlacement::Outside);
+    assert_eq!(donut.legend_loc, Some(PieLegendLoc::None));
+}

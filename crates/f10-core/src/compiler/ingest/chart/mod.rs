@@ -3,6 +3,7 @@
 mod common;
 mod horizontal;
 mod marks;
+mod polar;
 mod theme;
 mod vertical;
 mod xy;
@@ -13,6 +14,7 @@ use self::horizontal::{
     validate_football_field, validate_grouped_horizontal_bars, validate_horizontal_bars,
     validate_stacked_horizontal_bars,
 };
+use self::polar::{validate_donut, validate_pie};
 pub(super) use self::theme::validate_chart_theme;
 use self::vertical::{
     validate_grouped_bars, validate_multi_scenario_lines, validate_stacked_timeline_bars,
@@ -26,7 +28,8 @@ use crate::format::ValueFormatSpec;
 use crate::spec::{
     BarColorMode, BridgeStepKind, BubbleSizeLegendLoc, ChartLegendLoc, ChartMarkerShape,
     ChartNodeSpec, ChartSpec, ColorSpec, EndLabelMode, FontRoleId, MarkLabelPlacement,
-    SegmentLabelMode, SeriesMarker, StrokeStyle, XyAxis,
+    PieLegendLoc, SegmentLabelMode, SeriesMarker, SliceLabelMode, SliceLabelPlacement, StrokeStyle,
+    XyAxis,
 };
 
 /// Validated Pass 1 chart theme (`ThemeSpec.chart`).
@@ -480,6 +483,41 @@ pub(crate) struct ValidatedBubble {
     pub marks: Vec<ValidatedXyChartMark>,
 }
 
+/// Validated Pass 1 slice inside `ValidatedPie` and `ValidatedDonut`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedPieSlice {
+    pub label: String,
+    pub value: f64,
+    pub color: Option<ColorSpec>,
+}
+
+/// Validated Pass 1 `pie` preset specification.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedPie {
+    pub slices: Vec<ValidatedPieSlice>,
+    pub value_fmt: Option<ValueFormatSpec>,
+    pub percent_fmt: Option<ValueFormatSpec>,
+    pub slice_labels: SliceLabelMode,
+    pub label_placement: SliceLabelPlacement,
+    pub legend_loc: Option<PieLegendLoc>,
+    pub legend_ncol: Option<NonZeroUsize>,
+}
+
+/// Validated Pass 1 `donut` preset specification.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedDonut {
+    pub slices: Vec<ValidatedPieSlice>,
+    pub inner_radius_ratio: Option<f32>,
+    pub center_value: Option<String>,
+    pub center_label: Option<String>,
+    pub value_fmt: Option<ValueFormatSpec>,
+    pub percent_fmt: Option<ValueFormatSpec>,
+    pub slice_labels: SliceLabelMode,
+    pub label_placement: SliceLabelPlacement,
+    pub legend_loc: Option<PieLegendLoc>,
+    pub legend_ncol: Option<NonZeroUsize>,
+}
+
 /// Validated Pass 1 chart preset union.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ValidatedChartSpec {
@@ -494,6 +532,8 @@ pub(crate) enum ValidatedChartSpec {
     FootballField(ValidatedFootballField),
     Scatter(ValidatedScatter),
     Bubble(ValidatedBubble),
+    Pie(ValidatedPie),
+    Donut(ValidatedDonut),
 }
 
 /// Validated Pass 1 `chart` leaf node payload.
@@ -553,6 +593,12 @@ pub(super) fn validate_chart(
         }
         ChartSpec::Bubble(bb) => {
             ValidatedChartSpec::Bubble(validate_bubble(bb, &spec_path, active_theme)?)
+        }
+        ChartSpec::Pie(pie) => {
+            ValidatedChartSpec::Pie(validate_pie(pie, &spec_path, active_theme)?)
+        }
+        ChartSpec::Donut(donut) => {
+            ValidatedChartSpec::Donut(validate_donut(donut, &spec_path, active_theme)?)
         }
     };
 

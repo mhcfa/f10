@@ -699,6 +699,43 @@ export interface BubbleSpec {
   readonly marks?: readonly XyChartMarkSpec[];
 }
 
+export type PieLegendLoc = "right" | "bottom" | "top" | "none";
+
+export type SliceLabelMode = "percent" | "value" | "nameAndPercent" | "nameAndValue" | "none";
+
+export type SliceLabelPlacement = "auto" | "inside" | "outside";
+
+export interface PieSliceSpec {
+  readonly label: string;
+  readonly value: number;
+  readonly color?: string;
+}
+
+export interface PieSpec {
+  readonly type: "pie";
+  readonly slices: readonly PieSliceSpec[];
+  readonly valueFmt?: string;
+  readonly percentFmt?: string;
+  readonly sliceLabels?: SliceLabelMode;
+  readonly labelPlacement?: SliceLabelPlacement;
+  readonly legendLoc?: PieLegendLoc;
+  readonly legendNcol?: number;
+}
+
+export interface DonutSpec {
+  readonly type: "donut";
+  readonly slices: readonly PieSliceSpec[];
+  readonly innerRadiusRatio?: number;
+  readonly centerValue?: string;
+  readonly centerLabel?: string;
+  readonly valueFmt?: string;
+  readonly percentFmt?: string;
+  readonly sliceLabels?: SliceLabelMode;
+  readonly labelPlacement?: SliceLabelPlacement;
+  readonly legendLoc?: PieLegendLoc;
+  readonly legendNcol?: number;
+}
+
 export type ChartSpec =
   | TimelineBarsSpec
   | StackedTimelineBarsSpec
@@ -710,7 +747,9 @@ export type ChartSpec =
   | StackedHorizontalBarsSpec
   | FootballFieldSpec
   | ScatterSpec
-  | BubbleSpec;
+  | BubbleSpec
+  | PieSpec
+  | DonutSpec;
 
 export interface ChartNodeSpec {
   readonly type: "chart";

@@ -1697,3 +1697,121 @@ fn chart_layout_audit_cues_scenarios_1_to_5_domains_seg_labels_failure_parity_an
         "unexpected s5-threshold: {s5_threshold}"
     );
 }
+
+#[test]
+fn c10_scenario_9_polar_markdown_layout_omits_axis_domains() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let mut themes = standard_themes();
+    themes["light"]["chart"] = json!({
+        "fontRole": "sans",
+        "series": ["accent", "#10b981", "#f59e0b"],
+        "actualColor": "accent",
+        "forecastColor": "#93c5fd",
+        "positiveColor": "#166534",
+        "negativeColor": "#991b1b",
+        "mutedBarColor": "#a1a1a1",
+        "axisColor": "border",
+        "gridColor": "#e2e8f0",
+        "labelColor": "ink",
+        "mutedLabelColor": "muted",
+        "forecastZoneFill": "#f1f5f9b4",
+        "legendCardFill": "#ffffffeb",
+        "legendCardBorder": "border",
+        "calloutFill": "bg",
+        "referenceLineColor": "muted",
+        "markerHaloColor": "bg",
+        "compactThresholds": { "narrowWidth": 300.0, "shortHeight": 190.0 },
+        "minPlotSize": { "width": 80.0, "height": 50.0 },
+        "typography": {
+            "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+            "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+        }
+    });
+
+    let spec = json!({
+        "metadata": { "title": "Polar Audit" },
+        "defaultPageSize": { "width": 480.0, "height": 260.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "pie-page",
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 10.0, "right": 10.0, "bottom": 10.0, "left": 10.0 },
+                    "child": {
+                        "type": "chart",
+                        "label": "asset-pie",
+                        "spec": {
+                            "type": "pie",
+                            "slices": [
+                                { "label": "Equities", "value": 55.0 },
+                                { "label": "Bonds", "value": 30.0 },
+                                { "label": "Cash", "value": 15.0 }
+                            ]
+                        }
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "donut-page",
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 10.0, "right": 10.0, "bottom": 10.0, "left": 10.0 },
+                    "child": {
+                        "type": "chart",
+                        "label": "aum-donut",
+                        "spec": {
+                            "type": "donut",
+                            "slices": [
+                                { "label": "Americas", "value": 60.0 },
+                                { "label": "EMEA", "value": 40.0 }
+                            ],
+                            "centerValue": "$4.2B",
+                            "centerLabel": "Total AUM"
+                        }
+                    }
+                }
+            }
+        ]
+    });
+
+    let compiled = compile_value(&spec, &fonts, &images);
+    assert!(compiled.diagnostics().is_empty());
+    let md_a = compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+    let md_b = compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+    assert_eq!(md_a, md_b);
+
+    let pie_line = md_a
+        .lines()
+        .find(|l| l.contains("`chart` (`asset-pie`)"))
+        .expect("expected asset-pie markdown line");
+    assert!(
+        pie_line.contains("| pie | plotBox: ")
+            && !pie_line.contains("| x:")
+            && !pie_line.contains("| y:")
+            && !pie_line.contains("| y2:")
+            && !pie_line.contains("| segLabels:"),
+        "unexpected pie line: {pie_line}"
+    );
+
+    let donut_line = md_a
+        .lines()
+        .find(|l| l.contains("`chart` (`aum-donut`)"))
+        .expect("expected aum-donut markdown line");
+    assert!(
+        donut_line.contains("| donut | plotBox: ")
+            && !donut_line.contains("| x:")
+            && !donut_line.contains("| y:")
+            && !donut_line.contains("| y2:")
+            && !donut_line.contains("| segLabels:"),
+        "unexpected donut line: {donut_line}"
+    );
+}

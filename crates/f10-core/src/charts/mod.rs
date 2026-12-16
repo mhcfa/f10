@@ -8,8 +8,10 @@ pub mod football_field;
 pub mod grouped_bars;
 pub mod grouped_horizontal_bars;
 pub mod horizontal_bars;
+pub(crate) mod legend;
 pub mod marks;
 pub mod multi_scenario_lines;
+pub mod polar;
 pub mod scales;
 pub mod scene;
 pub mod stacked_horizontal_bars;
@@ -26,7 +28,7 @@ use crate::text::FontMeasurer;
 
 pub use crate::spec::{
     BarColorMode, BridgeStepKind, BubbleSizeLegendLoc, EndLabelMode, MarkLabelPlacement,
-    SegmentLabelMode, SeriesMarker, XyAxis,
+    PieLegendLoc, SegmentLabelMode, SeriesMarker, SliceLabelMode, SliceLabelPlacement, XyAxis,
 };
 pub use bars::{BarSeriesInput, VALUE_LABEL_HEADROOM_FRACTION};
 pub use cartesian::{
@@ -58,6 +60,10 @@ pub use marks::{
 };
 pub use multi_scenario_lines::{
     LineSeriesInput, MultiScenarioLinesInput, render_multi_scenario_lines,
+};
+pub use polar::{
+    DEFAULT_DONUT_INNER_RADIUS_RATIO, DonutInput, MAX_DONUT_INNER_RADIUS_RATIO,
+    MIN_DONUT_INNER_RADIUS_RATIO, PieInput, PieSliceInput, render_donut, render_pie,
 };
 pub use scales::{
     BandScale, LinearScale, NiceLinearDomain, compute_explicit_linear_ticks,
@@ -104,6 +110,8 @@ pub enum ChartRenderSpec {
     FootballField(FootballFieldInput),
     Scatter(ScatterInput),
     Bubble(BubbleInput),
+    Pie(PieInput),
+    Donut(DonutInput),
 }
 
 impl ChartRenderSpec {
@@ -121,6 +129,8 @@ impl ChartRenderSpec {
             Self::FootballField(_) => "footballField",
             Self::Scatter(_) => "scatter",
             Self::Bubble(_) => "bubble",
+            Self::Pie(_) => "pie",
+            Self::Donut(_) => "donut",
         }
     }
 }
@@ -158,5 +168,7 @@ pub fn render_chart(
         }
         ChartRenderSpec::Scatter(input) => render_scatter(input, viewport, theme, fonts),
         ChartRenderSpec::Bubble(input) => render_bubble(input, viewport, theme, fonts),
+        ChartRenderSpec::Pie(input) => render_pie(input, viewport, theme, fonts),
+        ChartRenderSpec::Donut(input) => render_donut(input, viewport, theme, fonts),
     }
 }

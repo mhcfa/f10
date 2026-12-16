@@ -20,6 +20,7 @@ import {
   categoryBand,
   chart,
   document,
+  donut,
   exhibit,
   extendTheme,
   flex,
@@ -37,6 +38,8 @@ import {
   multiScenarioLines,
   page,
   pageSize,
+  pie,
+  pieSlice,
   pointMarker,
   referenceLine,
   scatter,
@@ -62,6 +65,7 @@ import {
   DEFAULT_SYNTHETIC_CJK_FAMILY,
   buildSyntheticCjkFont,
 } from "./helpers/synthetic-cjk-font.js";
+import { parseZip } from "./helpers/zip.js";
 
 const PDF_HEADER = "%PDF-1.7";
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -3421,5 +3425,280 @@ describe("Scenario 6: Chart layout audit domain & segLabels WASM/CLI parity", ()
     expect(lineFor("parity-extreme")).toMatch(
       /\| timelineBars \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| y: \[0, 1e16\]$/,
     );
+  });
+});
+
+describe("C10 Scenario 10: pie & donut WASM E2E, audit, PDF, PPTX, errors, and determinism", () => {
+  it("compiles multi-slice and 100% single-slice pie & donut charts deterministically to layout audit, PDF, Debug X-ray PDF, and PPTX via WASM", () => {
+    const light = makeLightTheme();
+    const dark = makeDarkTheme(light);
+
+    const doc = document({
+      metadata: { title: "C10 Polar Charts WASM E2E" },
+      defaultPageSize: { width: 640, height: 360 },
+      themes: { light, dark },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "pie-multi-light", fill: "canvas" },
+          box(
+            { padding: 20 },
+            chart(
+              pie({
+                slices: [
+                  pieSlice("Equities", 45),
+                  false,
+                  null,
+                  pieSlice("Fixed Income", 30, { color: "accent" }),
+                  undefined,
+                  pieSlice("Real Assets", 15),
+                  pieSlice("Cash", 10, { color: "#0f766e" }),
+                ],
+                sliceLabels: "percent",
+                labelPlacement: "auto",
+                legendLoc: "right",
+              }),
+              { label: "alloc-pie" },
+            ),
+          ),
+        ),
+        page(
+          { id: "donut-multi-dark", theme: "dark", fill: "canvas" },
+          box(
+            { padding: 20 },
+            chart(
+              donut({
+                slices: [
+                  pieSlice("North America", 420),
+                  pieSlice("EMEA", 260),
+                  pieSlice("APAC", 180),
+                  pieSlice("LatAm", 75),
+                  pieSlice("MEA", 45),
+                  pieSlice("Other", 20),
+                ],
+                innerRadiusRatio: 0.6,
+                centerValue: "$1.0B",
+                centerLabel: "Total ARR",
+                valueFmt: "${:,.0f}M",
+                percentFmt: "{:.1%}",
+                sliceLabels: "nameAndPercent",
+                labelPlacement: "outside",
+                legendLoc: "none",
+              }),
+              { label: "arr-donut" },
+            ),
+          ),
+        ),
+        page(
+          { id: "pie-single", fill: "canvas" },
+          box(
+            { padding: 20 },
+            chart(
+              pie({
+                slices: [pieSlice("Core Mandate", 1e100)],
+                sliceLabels: "percent",
+                legendLoc: "bottom",
+              }),
+              { label: "single-pie" },
+            ),
+          ),
+        ),
+        page(
+          { id: "donut-single", fill: "canvas" },
+          box(
+            { padding: 20 },
+            chart(
+              donut({
+                slices: [pieSlice("Funded", 100)],
+                innerRadiusRatio: 0.58,
+                centerValue: "100%",
+                centerLabel: "Deployed",
+                sliceLabels: "none",
+                legendLoc: "top",
+              }),
+              { label: "single-donut" },
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using compiledA = compile(doc);
+    using compiledB = compile(doc);
+    expect(compiledA.diagnostics()).toEqual([]);
+    expect(compiledA.summary().canEmitPdf).toBe(true);
+
+    // Markdown layout audit reports `| pie | plotBox:` and `| donut | plotBox:` with no axis domains.
+    const md = compiledA.toMarkdown("layout");
+    const lineFor = (label: string): string => {
+      const line = md.split("\n").find((entry) => entry.includes(`\`chart\` (\`${label}\`)`));
+      if (line === undefined) {
+        throw new Error(`missing line for ${label} in:\n${md}`);
+      }
+      return line;
+    };
+    expect(lineFor("alloc-pie")).toMatch(/\| pie \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt$/);
+    expect(lineFor("arr-donut")).toMatch(/\| donut \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt$/);
+    expect(lineFor("single-pie")).toMatch(/\| pie \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt$/);
+    expect(lineFor("single-donut")).toMatch(/\| donut \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt$/);
+
+    // Deterministic PDF and Debug X-ray PDF bytes.
+    const pdfA = compiledA.emitPdf();
+    const pdfB = compiledB.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(pdfA), Buffer.from(pdfB))).toBe(0);
+
+    const dbgA = compiledA.emitDebugPdf();
+    const dbgB = compiledB.emitDebugPdf();
+    expect(pdfHeaderOf(dbgA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(dbgA), Buffer.from(dbgB))).toBe(0);
+
+    // Deterministic PPTX bytes + OOXML structural inspection via parseZip.
+    const pptxA = compiledA.emitPptx();
+    const pptxB = compiledB.emitPptx();
+    expect(Buffer.compare(Buffer.from(pptxA), Buffer.from(pptxB))).toBe(0);
+
+    const zip = parseZip(pptxA);
+    const slide1 = zip.readText("ppt/slides/slide1.xml");
+    const slide2 = zip.readText("ppt/slides/slide2.xml");
+    const slide3 = zip.readText("ppt/slides/slide3.xml");
+    const slide4 = zip.readText("ppt/slides/slide4.xml");
+
+    expect(slide1).toContain("<a:cubicBezTo>");
+    expect(slide1).toContain('txBox="1"');
+    expect(slide1).toContain("Equities");
+
+    expect(slide2).toContain("<a:cubicBezTo>");
+    expect(slide2).toContain('txBox="1"');
+    expect(slide2).toContain("$1.0B");
+    expect(slide2).toContain("Total ARR");
+
+    expect(slide3).toContain('<a:prstGeom prst="ellipse">');
+    expect(slide3).toContain("Core Mandate");
+
+    expect(slide4).toContain("<a:cubicBezTo>");
+    expect((slide4.match(/<a:moveTo>/g) ?? []).length).toBeGreaterThanOrEqual(2);
+    expect((slide4.match(/<a:close\/>/g) ?? []).length).toBeGreaterThanOrEqual(2);
+    expect(slide4).toContain("Deployed");
+  });
+
+  it("surfaces Pass 1/2/3 fail-fast errors and diagnostics with exact astPaths for pie and donut via WASM", () => {
+    const light = makeLightTheme();
+
+    // Unknown fields (`pie` with `innerRadiusRatio`, `donut` with `marks`) -> INVALID_JSON.
+    for (const badSpec of [
+      { type: "pie", slices: [{ label: "A", value: 1 }], innerRadiusRatio: 0.5 },
+      { type: "donut", slices: [{ label: "A", value: 1 }], marks: [] },
+      { type: "pie", slices: [{ label: "A", value: 1, extra: true }] },
+    ]) {
+      const badDoc = {
+        defaultPageSize: { width: 480, height: 280 },
+        themes: { light },
+        defaultTheme: "light",
+        pages: [{ type: "page", root: { type: "chart", spec: badSpec } }],
+      };
+      expectF10Error(() => Reflect.apply(compile, undefined, [badDoc]), "INVALID_JSON");
+    }
+
+    const wrap = (spec: ReturnType<typeof pie> | ReturnType<typeof donut>) =>
+      document({
+        defaultPageSize: { width: 480, height: 280 },
+        themes: { light },
+        defaultTheme: "light",
+        pages: [page({ id: "p0" }, chart(spec))],
+      });
+
+    // Pass 1 strict rejections.
+    expectF10Error(
+      () => compile(wrap(pie({ slices: [] }))),
+      "INVALID_CHART",
+      "pages[0].root.spec.slices",
+    );
+    expectF10Error(
+      () => compile(wrap(pie({ slices: [pieSlice("Zero", 0)] }))),
+      "INVALID_CHART",
+      "pages[0].root.spec.slices[0].value",
+    );
+    expectF10Error(
+      () => compile(wrap(pie({ slices: [pieSlice("Neg", -5)] }))),
+      "INVALID_CHART",
+      "pages[0].root.spec.slices[0].value",
+    );
+    expectF10Error(
+      () => compile(wrap(pie({ slices: [pieSlice("A", 1e308), pieSlice("B", 1e308)] }))),
+      "INVALID_CHART",
+      "pages[0].root.spec.slices[1].value",
+    );
+    expectF10Error(
+      () => compile(wrap(pie({ slices: [pieSlice("Big", 1e308), pieSlice("Tiny", 1e-308)] }))),
+      "INVALID_CHART",
+      "pages[0].root.spec.slices[1].value",
+    );
+    expectF10Error(
+      () => compile(wrap(donut({ slices: [pieSlice("A", 10)], innerRadiusRatio: 0.2 }))),
+      "INVALID_VALUE",
+      "pages[0].root.spec.innerRadiusRatio",
+    );
+    expectF10Error(
+      () => compile(wrap(donut({ slices: [pieSlice("A", 10)], innerRadiusRatio: 0.9 }))),
+      "INVALID_VALUE",
+      "pages[0].root.spec.innerRadiusRatio",
+    );
+    expectF10Error(
+      () => compile(wrap(donut({ slices: [pieSlice("A", 10)], centerValue: "   " }))),
+      "INVALID_VALUE",
+      "pages[0].root.spec.centerValue",
+    );
+    expectF10Error(
+      () => compile(wrap(pie({ slices: [pieSlice("A", 10)], legendNcol: 0 }))),
+      "INVALID_VALUE",
+      "pages[0].root.spec.legendNcol",
+    );
+
+    // Pass 2 unknown color token.
+    expectF10Error(
+      () => compile(wrap(pie({ slices: [pieSlice("A", 10, { color: "nonexistentToken" })] }))),
+      "UNKNOWN_COLOR_TOKEN",
+      "pages[0].root.spec.slices[0].color",
+    );
+
+    // Pass 3: overflowing `inside` slice label emits CHART_LABEL_COLLISION and blocks emitPdf().
+    using insideCollision = compile(
+      wrap(
+        pie({
+          slices: [pieSlice("Major", 99), pieSlice("Tiny", 1)],
+          sliceLabels: "nameAndPercent",
+          labelPlacement: "inside",
+          legendLoc: "none",
+        }),
+      ),
+    );
+    expect(insideCollision.diagnostics().map((d) => d.code)).toContain("CHART_LABEL_COLLISION");
+    expect(insideCollision.summary().canEmitPdf).toBe(false);
+    expectF10Error(() => insideCollision.emitPdf(), "EMIT_BLOCKED");
+
+    // Pass 3: tiny viewport preserves CHART_TOO_SMALL + MISSING_GLYPH parity.
+    using tinyMissing = compile(
+      document({
+        defaultPageSize: { width: 60, height: 40 },
+        themes: { light },
+        defaultTheme: "light",
+        pages: [
+          page(
+            { id: "tiny" },
+            chart(
+              donut({
+                slices: [pieSlice("Alpha\uE001", 100)],
+                centerValue: "$1\uE002",
+                centerLabel: "Sum\uE003",
+              }),
+            ),
+          ),
+        ],
+      }),
+    );
+    const tinyCodes = tinyMissing.diagnostics().map((d) => d.code);
+    expect(tinyCodes).toContain("CHART_TOO_SMALL");
+    expect(tinyCodes).toContain("MISSING_GLYPH");
   });
 });

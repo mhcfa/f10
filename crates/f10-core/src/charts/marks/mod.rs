@@ -38,11 +38,9 @@ pub(crate) use self::common::{
 };
 #[cfg(feature = "pptx")]
 pub(crate) use self::geom::liang_barsky_clip;
-pub(crate) use self::geom::{Aabb, Segment2D, SeriesObstacles};
+pub(crate) use self::geom::{Aabb, Segment2D, SeriesObstacles, segment_intersects_aabb};
 #[cfg(test)]
-pub(crate) use self::geom::{
-    segment_interior_overlap_length, segment_intersects_aabb, segments_intersect,
-};
+pub(crate) use self::geom::{segment_interior_overlap_length, segments_intersect};
 pub(crate) use self::growth_arrow::{
     GrowthArrowPadOptions, GrowthArrowPrimaryLabels, apply_growth_arrow_frame_pads,
 };
