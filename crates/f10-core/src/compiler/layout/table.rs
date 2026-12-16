@@ -2672,7 +2672,7 @@ mod tests {
             pages: &bound_pages,
         };
         let b_tbl = bind_table(
-            &v_tbl,
+            v_tbl,
             &theme_id,
             &b_theme,
             PathNode::Root("pages[0].root"),

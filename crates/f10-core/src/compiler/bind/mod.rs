@@ -32,7 +32,7 @@ use crate::spec::{
 
 /// Binds static page tokens, scoped theme surfaces, hermetic font stacks, image assets, and flat inline runs.
 pub(crate) fn bind_document(
-    doc: &ValidatedDocument,
+    doc: ValidatedDocument,
     fonts: &FontSet,
     images: &ImageAssets,
 ) -> Result<BoundDocument, F10Error> {

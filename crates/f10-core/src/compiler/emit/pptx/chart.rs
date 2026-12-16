@@ -2492,7 +2492,7 @@ mod tests {
         let validated =
             crate::compiler::ingest::ingest_json(&serde_json::to_string(&spec).unwrap()).unwrap();
         let bound = crate::compiler::bind::bind_document(
-            &validated,
+            validated,
             fonts,
             &crate::images::ImageAssets::new(),
         )

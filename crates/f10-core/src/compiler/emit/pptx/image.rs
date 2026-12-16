@@ -1050,7 +1050,7 @@ mod tests {
         });
 
         let validated = ingest_json(&serde_json::to_string(&spec).unwrap()).unwrap();
-        let bound = bind_document(&validated, &fonts, &images).unwrap();
+        let bound = bind_document(validated, &fonts, &images).unwrap();
 
         let mut slide_ctx = SlideContext::new();
         let mut media = MediaRegistry::new();

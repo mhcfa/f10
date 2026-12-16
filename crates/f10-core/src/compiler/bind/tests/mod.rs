@@ -49,7 +49,7 @@ fn bind_value_with_images(
 ) -> Result<BoundDocument, F10Error> {
     let raw = serde_json::to_string(value).unwrap();
     let validated = ingest_json(&raw).unwrap();
-    bind_document(&validated, fonts, images)
+    bind_document(validated, fonts, images)
 }
 
 fn two_theme_base_doc(pages: Value) -> Value {
@@ -1272,8 +1272,8 @@ fn scenario_4_hermetic_font_stack_case_folding_and_deterministic_interning() {
     let validated = ingest_json(raw).unwrap();
     let images = ImageAssets::new();
 
-    let bound_a = bind_document(&validated, &fonts, &images).unwrap();
-    let bound_b = bind_document(&validated, &fonts, &images).unwrap();
+    let bound_a = bind_document(validated.clone(), &fonts, &images).unwrap();
+    let bound_b = bind_document(validated, &fonts, &images).unwrap();
     assert_eq!(bound_a, bound_b);
 
     let expected_sans_faces = fonts.family_faces("Instrument Sans").unwrap().to_vec();
@@ -1505,8 +1505,8 @@ fn scenario_5_fail_fast_unknown_font_family_and_deterministic_ordering() {
     }"#;
     let validated = ingest_json(multi_fail_json).unwrap();
     let images = ImageAssets::new();
-    let err1 = bind_document(&validated, &fonts, &images).unwrap_err();
-    let err2 = bind_document(&validated, &fonts, &images).unwrap_err();
+    let err1 = bind_document(validated.clone(), &fonts, &images).unwrap_err();
+    let err2 = bind_document(validated, &fonts, &images).unwrap_err();
     assert_eq!(err1.to_string(), err2.to_string());
     assert_eq!(
         err1.ast_path(),
@@ -2134,7 +2134,7 @@ fn s09_list_theme_scoping_marker_color_lattice_and_recursive_inline_binding() {
 
     let raw = serde_json::to_string(&doc).unwrap();
     let validated = ingest_json(&raw).unwrap();
-    let bound = bind_document(&validated, &fonts, &ImageAssets::new()).unwrap();
+    let bound = bind_document(validated.clone(), &fonts, &ImageAssets::new()).unwrap();
 
     // Exact 1:1 NodeId preservation:
     // 0=stack, 1=disc list, 2=number list, 3=square list, 4=dash list, 5=dark box, 6=dark number list.

@@ -30,7 +30,7 @@ fn s20_scenario_6_all_seven_chart_primitives_and_pdf_emit_failed_guards() {
         }]
     });
     let validated = ingest_json(&serde_json::to_string(&base_spec).unwrap()).unwrap();
-    let bound = bind_document(&validated, &fonts, &images).unwrap();
+    let bound = bind_document(validated, &fonts, &images).unwrap();
     let out = layout_document(&bound, &fonts).unwrap();
 
     let pt = |v: f32| Pt::new("test", v).unwrap();

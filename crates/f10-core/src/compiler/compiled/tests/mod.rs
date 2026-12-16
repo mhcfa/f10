@@ -345,7 +345,7 @@ fn compiled_new_sorts_unsorted_diagnostics_and_handles_warnings_and_doc_level_di
         ]
     });
     let validated = ingest_json(&serde_json::to_string(&spec).unwrap()).unwrap();
-    let bound = bind_document(&validated, &fonts, &images).unwrap();
+    let bound = bind_document(validated, &fonts, &images).unwrap();
     let layout_out = layout_document(&bound, &fonts).unwrap();
 
     let unsorted = vec![
@@ -2863,7 +2863,7 @@ fn scenarios_6_and_7_diagnostic_ancestor_label_resolution_and_markdown_precedenc
         "pages": [{ "type": "page", "id": "p1" }]
     });
     let validated = ingest_json(&serde_json::to_string(&minimal).unwrap()).unwrap();
-    let bound = bind_document(&validated, &fonts, &images).unwrap();
+    let bound = bind_document(validated, &fonts, &images).unwrap();
     let layout_out = layout_document(&bound, &fonts).unwrap();
     let manual = CompiledDocument::new(
         bound,

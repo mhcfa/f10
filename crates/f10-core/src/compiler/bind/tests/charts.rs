@@ -1095,7 +1095,7 @@ fn c04_scenario_3_football_field_scoped_theme_binding_and_missing_chart_theme() 
         crate::compiler::ingest::ingest_json(&serde_json::to_string(&doc).unwrap()).unwrap();
     validated.themes.get_mut("dark").unwrap().chart = None;
     let images = crate::images::ImageAssets::new();
-    let p2_err = crate::compiler::bind::bind_document(&validated, &fonts, &images).unwrap_err();
+    let p2_err = crate::compiler::bind::bind_document(validated, &fonts, &images).unwrap_err();
     assert_eq!(p2_err.code(), ErrorCode::MissingChartTheme);
     assert_eq!(
         p2_err.ast_path(),
@@ -1218,7 +1218,7 @@ fn c05_pass2_binds_band_point_marker_and_label_placement_under_scoped_themes() {
     let validated =
         crate::compiler::ingest::ingest_json(&serde_json::to_string(&doc).unwrap()).unwrap();
     let images = crate::images::ImageAssets::new();
-    let bound = crate::compiler::bind::bind_document(&validated, &fonts, &images).unwrap();
+    let bound = crate::compiler::bind::bind_document(validated, &fonts, &images).unwrap();
 
     let BoundNode::Chart(light_chart) = &bound.node(NodeId::new(1)).unwrap().kind else {
         panic!("expected light chart");
@@ -1807,7 +1807,7 @@ fn stacked_horizontal_and_timeline_bars_scenario_4_pass2_theme_binding_and_segme
         crate::compiler::ingest::ingest_json(&serde_json::to_string(&doc).unwrap()).unwrap();
     validated.themes.get_mut("light").unwrap().chart = None;
     let images = crate::images::ImageAssets::new();
-    let p2_err = crate::compiler::bind::bind_document(&validated, &fonts, &images).unwrap_err();
+    let p2_err = crate::compiler::bind::bind_document(validated, &fonts, &images).unwrap_err();
     assert_eq!(p2_err.code(), ErrorCode::MissingChartTheme);
     assert_eq!(p2_err.ast_path(), Some("pages[0].root.children[0].node"));
 }

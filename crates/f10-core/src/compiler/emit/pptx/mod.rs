@@ -828,7 +828,7 @@ mod tests {
             "pages": [{ "type": "page" }]
         });
         let validated = ingest_json(&serde_json::to_string(&spec).unwrap()).unwrap();
-        let mut bound = bind_document(&validated, &fonts, &ImageAssets::new()).unwrap();
+        let mut bound = bind_document(validated, &fonts, &ImageAssets::new()).unwrap();
         let mut laid_out = layout_document(&bound, &fonts).unwrap().layout;
         let font_map = validate_pptx_options(&PptxOptions::default()).unwrap();
 
@@ -923,7 +923,7 @@ mod tests {
         });
 
         let validated = ingest_json(&serde_json::to_string(&spec).unwrap()).unwrap();
-        let bound = bind_document(&validated, &fonts, &ImageAssets::new()).unwrap();
+        let bound = bind_document(validated, &fonts, &ImageAssets::new()).unwrap();
         let layout = layout_document(&bound, &fonts).unwrap().layout;
         let font_map = validate_pptx_options(&PptxOptions::default()).unwrap();
         let pptx = emit_pptx(&bound, &layout, &fonts, &font_map).unwrap();
@@ -974,7 +974,7 @@ mod tests {
             "pages": [{ "type": "page" }]
         });
         let validated = ingest_json(&serde_json::to_string(&spec).unwrap()).unwrap();
-        let bound = bind_document(&validated, &fonts, &ImageAssets::new()).unwrap();
+        let bound = bind_document(validated, &fonts, &ImageAssets::new()).unwrap();
         let empty_theme = BoundTheme {
             colors: IndexMap::new(),
             fonts: IndexMap::new(),
@@ -1047,7 +1047,7 @@ mod tests {
         });
 
         let validated = ingest_json(&serde_json::to_string(&spec).unwrap()).unwrap();
-        let bound = bind_document(&validated, &fonts, &images).unwrap();
+        let bound = bind_document(validated, &fonts, &images).unwrap();
         let layout = layout_document(&bound, &fonts).unwrap().layout;
         let font_map = validate_pptx_options(&PptxOptions::default()).unwrap();
 
@@ -1133,7 +1133,7 @@ mod tests {
         });
 
         let validated = ingest_json(&serde_json::to_string(&spec).unwrap()).unwrap();
-        let mut bound = bind_document(&validated, &fonts, &images).unwrap();
+        let mut bound = bind_document(validated, &fonts, &images).unwrap();
         let mut layout = layout_document(&bound, &fonts).unwrap().layout;
         let font_map = validate_pptx_options(&PptxOptions::default()).unwrap();
 

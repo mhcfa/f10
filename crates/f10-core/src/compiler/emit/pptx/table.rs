@@ -560,7 +560,7 @@ mod tests {
             "pages": [{ "type": "page" }]
         });
         let validated = ingest_json(&serde_json::to_string(&spec).unwrap()).unwrap();
-        let bound = bind_document(&validated, &fonts, &ImageAssets::new()).unwrap();
+        let bound = bind_document(validated, &fonts, &ImageAssets::new()).unwrap();
         let font_map = ValidatedFontMap::parse(&PptxOptions::default()).unwrap();
         (bound, fonts, font_map)
     }

@@ -711,7 +711,7 @@ fn scenario_2_rich_text_ligatures_superscripts_tokens_ttc_and_y_offset_normaliza
         }]
     });
     let validated = ingest_json(&serde_json::to_string(&simple_spec).unwrap()).unwrap();
-    let bound = bind_document(&validated, &fonts, &ImageAssets::new()).unwrap();
+    let bound = bind_document(validated, &fonts, &ImageAssets::new()).unwrap();
     let baseline_out = layout_document(&bound, &fonts).unwrap();
 
     let baseline_pdf = emit_pdf(&bound, &baseline_out.layout, &fonts).unwrap();
@@ -881,7 +881,7 @@ fn scenario_3_wrapped_links_clipped_links_and_hanging_trimmed_underlines() {
     // Note: clipped children intentionally exceed bounded clip box height, emitting Pass 3 OVERFLOW,
     // so call `emit_pdf` directly after Passes 1–3 to inspect exact clip intersection behavior.
     let validated = ingest_json(&serde_json::to_string(&spec).unwrap()).unwrap();
-    let bound = bind_document(&validated, &fonts, &ImageAssets::new()).unwrap();
+    let bound = bind_document(validated, &fonts, &ImageAssets::new()).unwrap();
     let out = layout_document(&bound, &fonts).unwrap();
     let pdf = emit_pdf(&bound, &out.layout, &fonts).unwrap();
     let parsed = ParsedPdf::parse(&pdf);
@@ -1042,7 +1042,7 @@ fn scenario_3_wrapped_links_clipped_links_and_hanging_trimmed_underlines() {
         }]
     });
     let rtl_validated = ingest_json(&serde_json::to_string(&rtl_spec).unwrap()).unwrap();
-    let rtl_bound = bind_document(&rtl_validated, &rtl_fonts, &ImageAssets::new()).unwrap();
+    let rtl_bound = bind_document(rtl_validated, &rtl_fonts, &ImageAssets::new()).unwrap();
     let rtl_out = layout_document(&rtl_bound, &rtl_fonts).unwrap();
     let rtl_pdf = emit_pdf(&rtl_bound, &rtl_out.layout, &rtl_fonts).unwrap();
     let rtl_parsed = ParsedPdf::parse(&rtl_pdf);
@@ -1621,7 +1621,7 @@ fn scenario_5_emit_gating_hard_errors_vs_warnings_and_fail_fast_passes() {
         }]
     });
     let validated = ingest_json(&serde_json::to_string(&clean_spec).unwrap()).unwrap();
-    let bound = bind_document(&validated, &fonts, &ImageAssets::new()).unwrap();
+    let bound = bind_document(validated, &fonts, &ImageAssets::new()).unwrap();
     let layout_out = layout_document(&bound, &fonts).unwrap();
     let warning = Diagnostic {
         code: DiagnosticCode::ChartLabelCollision,
@@ -1819,7 +1819,7 @@ fn scenario_6_degenerate_geometry_and_pdf_emit_failed_paths() {
         }]
     });
     let validated_zu = ingest_json(&serde_json::to_string(&zero_uniform_spec).unwrap()).unwrap();
-    let bound_zu = bind_document(&validated_zu, &fonts, &ImageAssets::new()).unwrap();
+    let bound_zu = bind_document(validated_zu, &fonts, &ImageAssets::new()).unwrap();
     let out_zu = layout_document(&bound_zu, &fonts).unwrap();
     let zu_pdf = emit_pdf(&bound_zu, &out_zu.layout, &fonts).unwrap();
     let zu_parsed = ParsedPdf::parse(&zu_pdf);
@@ -1858,7 +1858,7 @@ fn scenario_6_degenerate_geometry_and_pdf_emit_failed_paths() {
         }]
     });
     let validated_tiny = ingest_json(&serde_json::to_string(&tiny_box_spec).unwrap()).unwrap();
-    let bound_tiny = bind_document(&validated_tiny, &fonts, &ImageAssets::new()).unwrap();
+    let bound_tiny = bind_document(validated_tiny, &fonts, &ImageAssets::new()).unwrap();
     let out_tiny = layout_document(&bound_tiny, &fonts).unwrap();
     let thick_stroke_pdf = emit_pdf(&bound_tiny, &out_tiny.layout, &fonts).unwrap();
     let thick_parsed = ParsedPdf::parse(&thick_stroke_pdf);
@@ -1895,7 +1895,7 @@ fn scenario_6_degenerate_geometry_and_pdf_emit_failed_paths() {
         }]
     });
     let validated_text = ingest_json(&serde_json::to_string(&text_in_group_spec).unwrap()).unwrap();
-    let bound_text = bind_document(&validated_text, &fonts, &ImageAssets::new()).unwrap();
+    let bound_text = bind_document(validated_text, &fonts, &ImageAssets::new()).unwrap();
     let out_text = layout_document(&bound_text, &fonts).unwrap();
     let empty_fonts = FontSet::new();
     let missing_font_err = emit_pdf(&bound_text, &out_text.layout, &empty_fonts).unwrap_err();
@@ -2722,7 +2722,7 @@ fn s08_scenario_5_layer_zorder_outlines_named_dests_and_internal_links() {
         ]
     });
     let validated_clip = ingest_json(&serde_json::to_string(&clip_spec).unwrap()).unwrap();
-    let bound_clip = bind_document(&validated_clip, &fonts_a, &ImageAssets::new()).unwrap();
+    let bound_clip = bind_document(validated_clip, &fonts_a, &ImageAssets::new()).unwrap();
     let laid_out_clip = layout_document(&bound_clip, &fonts_a).unwrap();
     let clip_pdf = emit_pdf(&bound_clip, &laid_out_clip.layout, &fonts_a).unwrap();
     let clip_parsed = ParsedPdf::parse(&clip_pdf);
@@ -2862,7 +2862,7 @@ fn s08_scenario_5_synthetic_internal_link_and_named_dest_emit_guards() {
     });
 
     let validated = ingest_json(&serde_json::to_string(&spec).unwrap()).unwrap();
-    let bound_base = bind_document(&validated, &fonts, &ImageAssets::new()).unwrap();
+    let bound_base = bind_document(validated, &fonts, &ImageAssets::new()).unwrap();
     let out = layout_document(&bound_base, &fonts).unwrap();
 
     // 1. Out-of-range target_page_index returns PdfEmitFailed without panicking.
@@ -3052,7 +3052,7 @@ fn s09_scenario_5_list_pdf_emission_markers_reading_order_links_clip_and_determi
 
     let raw = serde_json::to_string(&spec).unwrap();
     let validated = ingest_json(&raw).unwrap();
-    let bound = bind_document(&validated, &fonts, &ImageAssets::new()).unwrap();
+    let bound = bind_document(validated, &fonts, &ImageAssets::new()).unwrap();
     let layout_out = layout_document(&bound, &fonts).unwrap();
     assert!(
         layout_out.diagnostics.is_empty(),
@@ -3324,7 +3324,7 @@ fn s09_scenario_5_list_pdf_emission_markers_reading_order_links_clip_and_determi
         ]
     });
     let clip_validated = ingest_json(&serde_json::to_string(&clip_spec).unwrap()).unwrap();
-    let clip_bound = bind_document(&clip_validated, &fonts, &ImageAssets::new()).unwrap();
+    let clip_bound = bind_document(clip_validated, &fonts, &ImageAssets::new()).unwrap();
     let clip_layout = layout_document(&clip_bound, &fonts).unwrap();
     let clip_pdf = emit_pdf(&clip_bound, &clip_layout.layout, &fonts).unwrap();
     let clip_parsed = ParsedPdf::parse(&clip_pdf);
@@ -3392,7 +3392,7 @@ fn s09_scenario_5_synthetic_list_emit_guards() {
 
     let disc_spec = make_doc(json!({ "type": "disc", "size": 4.0 }));
     let disc_val = ingest_json(&serde_json::to_string(&disc_spec).unwrap()).unwrap();
-    let disc_bound = bind_document(&disc_val, &fonts, &ImageAssets::new()).unwrap();
+    let disc_bound = bind_document(disc_val, &fonts, &ImageAssets::new()).unwrap();
     let disc_out = layout_document(&disc_bound, &fonts).unwrap();
 
     // 1. BoundNode::List with mismatched LaidOutNodeKind::Rule -> PdfEmitFailed.
@@ -3420,7 +3420,7 @@ fn s09_scenario_5_synthetic_list_emit_guards() {
         }]
     });
     let text_val = ingest_json(&serde_json::to_string(&text_spec).unwrap()).unwrap();
-    let text_bound = bind_document(&text_val, &fonts, &ImageAssets::new()).unwrap();
+    let text_bound = bind_document(text_val, &fonts, &ImageAssets::new()).unwrap();
     let mut text_bad_kind = layout_document(&text_bound, &fonts).unwrap().layout;
     text_bad_kind.nodes_mut()[0].kind = LaidOutNodeKind::List(LaidOutList { items: Vec::new() });
     let err = emit_pdf(&text_bound, &text_bad_kind, &fonts).unwrap_err();
@@ -3497,7 +3497,7 @@ fn s09_scenario_5_synthetic_list_emit_guards() {
     // 7b. Square rect coordinate overflow (`f32::MAX` + `f32::MAX`) -> PdfEmitFailed without panicking.
     let sq_spec = make_doc(json!({ "type": "square", "size": 4.0 }));
     let sq_val = ingest_json(&serde_json::to_string(&sq_spec).unwrap()).unwrap();
-    let sq_bound = bind_document(&sq_val, &fonts, &ImageAssets::new()).unwrap();
+    let sq_bound = bind_document(sq_val, &fonts, &ImageAssets::new()).unwrap();
     let mut bad_sq_coord = layout_document(&sq_bound, &fonts).unwrap().layout;
     let LaidOutNodeKind::List(ref mut sq_list) = bad_sq_coord.nodes_mut()[0].kind else {
         panic!("expected square list");
@@ -3518,7 +3518,7 @@ fn s09_scenario_5_synthetic_list_emit_guards() {
     // 8. Number marker out-of-bounds run_index & marker kind mismatch -> PdfEmitFailed.
     let num_spec = make_doc(json!({ "type": "number" }));
     let num_val = ingest_json(&serde_json::to_string(&num_spec).unwrap()).unwrap();
-    let num_bound = bind_document(&num_val, &fonts, &ImageAssets::new()).unwrap();
+    let num_bound = bind_document(num_val, &fonts, &ImageAssets::new()).unwrap();
     let num_out = layout_document(&num_bound, &fonts).unwrap();
 
     let mut bad_num_run = num_out.layout.clone();
@@ -3960,7 +3960,7 @@ fn s10_defensive_image_pdf_emit_failed_paths() {
         }]
     });
     let validated = ingest_json(&serde_json::to_string(&spec).unwrap()).unwrap();
-    let bound = bind_document(&validated, &fonts, &images).unwrap();
+    let bound = bind_document(validated, &fonts, &images).unwrap();
     let base_layout = layout_document(&bound, &fonts).unwrap().layout;
 
     // 1. Layout kind mismatch on BoundNode::Image -> PdfEmitFailed.
@@ -4015,7 +4015,7 @@ fn s10_defensive_image_pdf_emit_failed_paths() {
         }]
     });
     let pair_validated = ingest_json(&serde_json::to_string(&pair_spec).unwrap()).unwrap();
-    let pair_bound = bind_document(&pair_validated, &fonts, &images).unwrap();
+    let pair_bound = bind_document(pair_validated, &fonts, &images).unwrap();
     let mut pair_layout = layout_document(&pair_bound, &fonts).unwrap().layout;
     let img_node_ids: Vec<_> = pair_bound
         .nodes()
@@ -4604,7 +4604,7 @@ fn s12_scenario_4_table_pdf_emission_paint_order_borders_fills_links_clip_and_de
 
     // Inspect exact layout coordinates to cross-check PDF stream coordinates.
     let validated = ingest_json(&serde_json::to_string(&spec).unwrap()).unwrap();
-    let bound = bind_document(&validated, &fonts, &ImageAssets::new()).unwrap();
+    let bound = bind_document(validated, &fonts, &ImageAssets::new()).unwrap();
     let layout_out = layout_document(&bound, &fonts).unwrap();
     assert!(layout_out.diagnostics.is_empty());
     let tbl_id = bound
@@ -4984,7 +4984,7 @@ fn s12_scenario_4_table_pdf_emission_paint_order_borders_fills_links_clip_and_de
     // Direct Pass 4 emit verifies ClipBounds clips row 2's protruding link to `[154..180]` (PDF bottom-up)
     // and completely omits row 3's link outside `[20..46]` top-left.
     let cv = ingest_json(&clip_json).unwrap();
-    let cb = bind_document(&cv, &fonts, &ImageAssets::new()).unwrap();
+    let cb = bind_document(cv, &fonts, &ImageAssets::new()).unwrap();
     let cl = layout_document(&cb, &fonts).unwrap();
     let clip_pdf = emit_pdf(&cb, &cl.layout, &fonts).unwrap();
     let clip_parsed = ParsedPdf::parse(&clip_pdf);
@@ -5058,7 +5058,7 @@ fn s12_scenario_4_synthetic_table_emit_guards() {
         }]
     });
     let tbl_val = ingest_json(&serde_json::to_string(&tbl_spec).unwrap()).unwrap();
-    let tbl_bound = bind_document(&tbl_val, &fonts, &ImageAssets::new()).unwrap();
+    let tbl_bound = bind_document(tbl_val, &fonts, &ImageAssets::new()).unwrap();
     let tbl_layout = layout_document(&tbl_bound, &fonts).unwrap().layout;
 
     // 1. BoundNode::Table with mismatched LaidOutNodeKind::Rule -> PdfEmitFailed.
@@ -5086,7 +5086,7 @@ fn s12_scenario_4_synthetic_table_emit_guards() {
         }]
     });
     let text_val = ingest_json(&serde_json::to_string(&text_spec).unwrap()).unwrap();
-    let text_bound = bind_document(&text_val, &fonts, &ImageAssets::new()).unwrap();
+    let text_bound = bind_document(text_val, &fonts, &ImageAssets::new()).unwrap();
     let mut text_bad = layout_document(&text_bound, &fonts).unwrap().layout;
     text_bad.nodes_mut()[0].kind = LaidOutNodeKind::Table(LaidOutTable {
         col_starts: Vec::new(),
@@ -5955,7 +5955,7 @@ fn s14_scenario_2_all_pass3_failure_modes_crosshairs_and_advisory_warnings() {
         ]
     });
     let validated = ingest_json(&serde_json::to_string(&clean_spec).unwrap()).unwrap();
-    let bound = bind_document(&validated, &fonts, &ImageAssets::new()).unwrap();
+    let bound = bind_document(validated, &fonts, &ImageAssets::new()).unwrap();
     let layout_out = layout_document(&bound, &fonts).unwrap();
     let synthetic_diags = vec![
         Diagnostic {
@@ -6553,7 +6553,7 @@ fn s14_defensive_debug_emit_guards_non_finite_and_mismatched_pages() {
         "pages": [{ "type": "page" }]
     });
     let validated = ingest_json(&serde_json::to_string(&spec).unwrap()).unwrap();
-    let bound = bind_document(&validated, &fonts, &ImageAssets::new()).unwrap();
+    let bound = bind_document(validated, &fonts, &ImageAssets::new()).unwrap();
     let layout_out = layout_document(&bound, &fonts).unwrap();
 
     // Huge page dimensions where page_w + 48 overflows f32 -> PdfEmitFailed (no panic).
