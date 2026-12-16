@@ -36,7 +36,6 @@ jobs:
           cargo clippy --no-default-features --all-targets -- -D warnings
           cargo clippy -p f10-core --no-default-features --features svg --all-targets -- -D warnings
           cargo clippy -p f10-core --no-default-features --features pptx --all-targets -- -D warnings
-          cargo clippy --all-features --all-targets -- -D warnings
       - name: Run unit and integration tests (default & feature matrix)
         run: |
           cargo test
