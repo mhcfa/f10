@@ -89,10 +89,11 @@ pub(super) enum Hemisphere {
     Left,
 }
 
-/// Resolved slice angles, share, color, and optional pre-measured label text.
+/// Resolved slice angles, exact positive input value, color, and optional pre-measured label text.
 #[derive(Debug, Clone)]
 pub(super) struct PreparedSlice {
     pub(super) idx: usize,
+    pub(super) value: f64,
     pub(super) color: Rgba,
     pub(super) start_cw: f64,
     pub(super) end_cw: f64,
@@ -342,7 +343,8 @@ pub(super) fn solve_circle_and_placement(
                     outside_mask: mask_0,
                 });
             }
-            let needed_0 = classify_outside_mask(slices, circle_0, cardinality, density)?;
+            let mut needed_0 = classify_outside_mask(slices, circle_0, cardinality, density)?;
+            promote_monotonic_outside(slices, &mut needed_0);
             if !needed_0.iter().any(|&b| b) {
                 return Ok(SolvedCircleAndPlacement {
                     circle: circle_0,
@@ -351,7 +353,7 @@ pub(super) fn solve_circle_and_placement(
                 });
             }
 
-            // Step 1: Reserve space for slices that failed Step 0.
+            // Step 1: Reserve space for slices that failed Step 0 (plus monotonically promoted peers).
             let (circle_1, diameter_1) = compute_circle_for_mask(
                 plot_box,
                 slices,
@@ -371,6 +373,7 @@ pub(super) fn solve_circle_and_placement(
             for (slot, &prev) in needed_1.iter_mut().zip(&needed_0) {
                 *slot |= prev;
             }
+            promote_monotonic_outside(slices, &mut needed_1);
             if needed_1 == needed_0 {
                 return Ok(SolvedCircleAndPlacement {
                     circle: circle_1,
@@ -399,6 +402,7 @@ pub(super) fn solve_circle_and_placement(
             for (slot, &prev) in final_mask.iter_mut().zip(&needed_1) {
                 *slot |= prev;
             }
+            promote_monotonic_outside(slices, &mut final_mask);
             if final_mask == needed_1 {
                 return Ok(SolvedCircleAndPlacement {
                     circle: circle_2,
@@ -516,6 +520,27 @@ fn compute_circle_for_mask(
         },
         diameter,
     )
+}
+
+/// Promotes every slice with `value <= max_outside_value` to outside so smaller or equal-share
+/// slices never stay inside when a larger or equal slice spills outside under `auto`.
+fn promote_monotonic_outside(slices: &[PreparedSlice], outside_mask: &mut [bool]) {
+    let mut max_outside_value: Option<f64> = None;
+    for (slice, &is_outside) in slices.iter().zip(outside_mask.iter()) {
+        if is_outside {
+            max_outside_value = Some(match max_outside_value {
+                Some(current) => current.max(slice.value),
+                None => slice.value,
+            });
+        }
+    }
+    if let Some(threshold) = max_outside_value {
+        for (slice, slot) in slices.iter().zip(outside_mask.iter_mut()) {
+            if slice.value <= threshold {
+                *slot = true;
+            }
+        }
+    }
 }
 
 fn classify_outside_mask(
@@ -1202,4 +1227,341 @@ pub(super) fn detect_polar_label_collisions(
         severity: Severity::Error,
         message: format!("polar chart labels collide ({})", reasons.join(", ")),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::f64::consts::{FRAC_PI_2, TAU};
+
+    use super::{
+        PolarDensity, PreparedSlice, SLICE_LABEL_WEIGHT, classify_outside_mask,
+        compute_circle_for_mask, format_and_measure_slice_labels, promote_monotonic_outside,
+        solve_circle_and_placement,
+    };
+    use crate::charts::legend::ViewportDensity;
+    use crate::charts::polar::geometry::SliceCardinality;
+    use crate::charts::polar::{PieSliceInput, PolarCommonInput, accumulate_polar_slices};
+    use crate::charts::tests::{bundled_latin_fonts, pt, sample_theme};
+    use crate::geometry::{Pt, Rect};
+    use crate::spec::{SliceLabelMode, SliceLabelPlacement};
+    use crate::text::{TextMeasureStyle, TextShaper};
+
+    fn prepare_test_slices(specs: &[(&str, f64)]) -> Vec<PreparedSlice> {
+        let fonts = bundled_latin_fonts();
+        let shaper = TextShaper::new(&fonts);
+        let theme = sample_theme();
+        let family_refs: Vec<&str> = theme.font_families.iter().map(String::as_str).collect();
+        let style = TextMeasureStyle {
+            families: &family_refs,
+            size: theme.typography.regular.value_size,
+            weight: SLICE_LABEL_WEIGHT,
+            italic: false,
+            letter_spacing: Pt::ZERO,
+            tnum: true,
+        };
+        let slices_in: Vec<PieSliceInput> = specs
+            .iter()
+            .map(|&(label, value)| PieSliceInput {
+                label: label.to_owned(),
+                value,
+                color: None,
+            })
+            .collect();
+        let raw_values: Vec<f64> = slices_in.iter().map(|s| s.value).collect();
+        let (total, shares) = accumulate_polar_slices(&raw_values).unwrap();
+        let common = PolarCommonInput {
+            slices: &slices_in,
+            value_fmt: None,
+            percent_fmt: None,
+            slice_labels: SliceLabelMode::NameAndPercent,
+            label_placement: SliceLabelPlacement::Auto,
+            legend_loc: None,
+            legend_ncol: None,
+        };
+        let mut missing = Vec::new();
+        let measured =
+            format_and_measure_slice_labels(&common, &shares, &style, &shaper, &mut missing)
+                .unwrap();
+
+        let mut prepared = Vec::with_capacity(slices_in.len());
+        let mut cum = 0.0_f64;
+        for (idx, (s, lbl)) in slices_in.iter().zip(measured).enumerate() {
+            let start_cw = if idx == 0 {
+                0.0
+            } else {
+                (TAU * (cum / total)).clamp(0.0, TAU)
+            };
+            cum += s.value;
+            let end_cw = if idx + 1 == slices_in.len() {
+                TAU
+            } else {
+                (TAU * (cum / total)).clamp(start_cw, TAU)
+            };
+            let mid_cw = 0.5 * (start_cw + end_cw);
+            prepared.push(PreparedSlice {
+                idx,
+                value: s.value,
+                color: theme.series[idx % theme.series.len()],
+                start_cw,
+                end_cw,
+                mid_cw,
+                start_theta: start_cw - FRAC_PI_2,
+                end_theta: end_cw - FRAC_PI_2,
+                mid_theta: mid_cw - FRAC_PI_2,
+                label: lbl,
+            });
+        }
+        prepared
+    }
+
+    #[test]
+    fn step1_shrink_monotonic_promotion_reserves_promoted_hemisphere_in_step2() {
+        let prepared = prepare_test_slices(&[
+            ("RightStepZeroWideTriggerLabel", 2.0),
+            ("MidRight", 18.0),
+            ("Core", 62.0),
+            ("LP", 18.0),
+        ]);
+
+        let plot_box = Rect::new(pt(10.0), pt(10.0), pt(290.0), pt(220.0)).unwrap();
+        let density = PolarDensity::for_density(ViewportDensity::Regular);
+        let card = SliceCardinality::Multi;
+
+        // Step 0: only slice 0 (`2.0`) fails; both `18.0` slices fit geometrically.
+        let (circle_0, _) = compute_circle_for_mask(
+            plot_box,
+            &prepared,
+            &[false, false, false, false],
+            None,
+            card,
+            density,
+        );
+        let mut step0_mask = classify_outside_mask(&prepared, circle_0, card, density).unwrap();
+        promote_monotonic_outside(&prepared, &mut step0_mask);
+        assert_eq!(step0_mask, vec![true, false, false, false]);
+
+        // Step 1: reserving right space for slice 0 shrinks circle_1 so slice 1 (`MidRight`, 18.0)
+        // fails while slice 3 (`LP`, 18.0, left hemisphere) STILL fits geometrically.
+        let (circle_1, _) =
+            compute_circle_for_mask(plot_box, &prepared, &step0_mask, None, card, density);
+        let raw_step1 = classify_outside_mask(&prepared, circle_1, card, density).unwrap();
+        assert_eq!(
+            raw_step1,
+            vec![true, true, false, false],
+            "Step 1 shrink must spill slice 1 while slice 3 still fits geometrically"
+        );
+
+        // Monotonic promotion upgrades slice 3 (`18.0 <= 18.0`) onto the left hemisphere.
+        let mut promoted_step1 = raw_step1;
+        promote_monotonic_outside(&prepared, &mut promoted_step1);
+        assert_eq!(promoted_step1, vec![true, true, false, true]);
+
+        // Full solver reserves the promoted left-hemisphere margin in Step 2 (reducing r_outer).
+        let solved = solve_circle_and_placement(
+            plot_box,
+            &prepared,
+            None,
+            SliceLabelMode::NameAndPercent,
+            SliceLabelPlacement::Auto,
+            50.0,
+            density,
+        )
+        .unwrap();
+        assert_eq!(solved.outside_mask, vec![true, true, false, true]);
+        assert!(
+            solved.circle.r_outer < circle_1.r_outer,
+            "Step 2 must shrink circle to reserve monotonically promoted left-hemisphere slice"
+        );
+        let (expected_circle, _) = compute_circle_for_mask(
+            plot_box,
+            &prepared,
+            &solved.outside_mask,
+            None,
+            card,
+            density,
+        );
+        assert_eq!(solved.circle, expected_circle);
+
+        // Tighter plot_box where Step 1 still clears `min_diameter` (50pt) AND slice 3 (`LP`)
+        // still fits geometrically inside `tight_c1`, so ONLY Step 1 monotonic promotion adds
+        // left-hemisphere reservation and drops diameter below `min_diameter`.
+        let tight_box = Rect::new(pt(10.0), pt(10.0), pt(258.0), pt(220.0)).unwrap();
+        let (tight_c0, _) = compute_circle_for_mask(
+            tight_box,
+            &prepared,
+            &[false, false, false, false],
+            None,
+            card,
+            density,
+        );
+        let mut tight_step0 = classify_outside_mask(&prepared, tight_c0, card, density).unwrap();
+        promote_monotonic_outside(&prepared, &mut tight_step0);
+        assert_eq!(tight_step0, vec![true, false, false, false]);
+
+        let (tight_c1, tight_d1) =
+            compute_circle_for_mask(tight_box, &prepared, &tight_step0, None, card, density);
+        assert!(
+            tight_d1 >= 50.0,
+            "Step 1 diameter ({tight_d1}) must clear min_diameter before Step 2 left reservation"
+        );
+        let tight_raw_step1 = classify_outside_mask(&prepared, tight_c1, card, density).unwrap();
+        assert_eq!(
+            tight_raw_step1,
+            vec![true, true, false, false],
+            "slice 3 (`LP`) must still fit geometrically at tight_box Step 1 so only monotonic promotion spills it"
+        );
+        let tight_solved = solve_circle_and_placement(
+            tight_box,
+            &prepared,
+            None,
+            SliceLabelMode::NameAndPercent,
+            SliceLabelPlacement::Auto,
+            50.0,
+            density,
+        )
+        .unwrap();
+        assert!(
+            tight_solved.diameter < 50.0,
+            "Step 2 reservation for monotonically promoted left slice must drop diameter below min_diameter (got {})",
+            tight_solved.diameter
+        );
+    }
+
+    #[test]
+    fn step2_shrink_monotonic_promotion_covers_same_circle_and_all_outside_fallback() {
+        let density = PolarDensity::for_density(ViewportDensity::Regular);
+        let card = SliceCardinality::Multi;
+
+        // (a) Same-circle Step 2 promotion (`circle_final == circle_2`):
+        // Slice 0 (`2%`, right, wide) fails Step 0; Step 1 shrinks the circle so Slice 4 (`14%`,
+        // left) fails while both `18%` slices still fit; Step 2 reserves left + right so Slice 1
+        // (`18%`, right, `"MidRight"`) fails while equal-share Slice 2 (`18%`, right, `"S"`)
+        // still fits geometrically. Because both `18%` labels are narrower than Slice 0 on the
+        // right hemisphere, `circle_final == circle_2` and Step 2 monotonic promotion returns a
+        // monotonic `1in/4out` mask instead of a non-monotonic `2in/3out` mask.
+        let same_circle_slices = prepare_test_slices(&[
+            ("RightStepZeroWideTriggerLabel", 2.0),
+            ("MidRight", 18.0),
+            ("S", 18.0),
+            ("Core", 48.0),
+            ("LeftStepOne", 14.0),
+        ]);
+        let box_a = Rect::new(pt(10.0), pt(10.0), pt(360.0), pt(260.0)).unwrap();
+        let (c0_a, _) =
+            compute_circle_for_mask(box_a, &same_circle_slices, &[false; 5], None, card, density);
+        let mut s0_a = classify_outside_mask(&same_circle_slices, c0_a, card, density).unwrap();
+        promote_monotonic_outside(&same_circle_slices, &mut s0_a);
+        assert_eq!(s0_a, vec![true, false, false, false, false]);
+
+        let (c1_a, _) =
+            compute_circle_for_mask(box_a, &same_circle_slices, &s0_a, None, card, density);
+        let mut s1_a = classify_outside_mask(&same_circle_slices, c1_a, card, density).unwrap();
+        for (slot, &prev) in s1_a.iter_mut().zip(&s0_a) {
+            *slot |= prev;
+        }
+        promote_monotonic_outside(&same_circle_slices, &mut s1_a);
+        assert_eq!(s1_a, vec![true, false, false, false, true]);
+
+        let (c2_a, _) =
+            compute_circle_for_mask(box_a, &same_circle_slices, &s1_a, None, card, density);
+        let mut raw_s2_a = classify_outside_mask(&same_circle_slices, c2_a, card, density).unwrap();
+        for (slot, &prev) in raw_s2_a.iter_mut().zip(&s1_a) {
+            *slot |= prev;
+        }
+        assert_eq!(
+            raw_s2_a,
+            vec![true, true, false, false, true],
+            "Step 2 raw classification must spill slice 1 while equal-share slice 2 still fits"
+        );
+        let (c_raw_a, _) =
+            compute_circle_for_mask(box_a, &same_circle_slices, &raw_s2_a, None, card, density);
+        assert_eq!(c_raw_a, c2_a);
+
+        let solved_a = solve_circle_and_placement(
+            box_a,
+            &same_circle_slices,
+            None,
+            SliceLabelMode::NameAndPercent,
+            SliceLabelPlacement::Auto,
+            50.0,
+            density,
+        )
+        .unwrap();
+        assert_eq!(
+            solved_a.outside_mask,
+            vec![true, true, true, false, true],
+            "Step 2 monotonic promotion must promote equal-share slice 2 onto the same circle"
+        );
+        assert_eq!(solved_a.circle, c2_a);
+
+        // (b) Cross-hemisphere Step 2 promotion (`circle_final != circle_2` -> `all_outside`):
+        // Slice 0 (`2%`, right, short `"R0"`) fails Step 0; Step 1 shrinks slightly so wider
+        // Slice 2 (`16%`, right near 5:30 o'clock, `"RightStepOneWide"`) fails; Step 2
+        // reserves Slice 2's wider right label so Slice 1 (`18%`, right, `"MidRight"`, narrower
+        // than Slice 2) fails while equal-share Slice 4 (`18%`, unreserved left hemisphere, `"LP"`)
+        // still fits. Without Step 2 monotonic promotion, `raw_s2_b` has `circle_final == c2_b`
+        // and would return a non-monotonic mask; WITH Step 2 monotonic promotion, promoting `"LP"`
+        // enlarges left reservation (`circle_final != c2_b`) and triggers the bounded `all_outside`
+        // fallback.
+        let fallback_slices = prepare_test_slices(&[
+            ("R0", 2.0),
+            ("MidRight", 18.0),
+            ("RightStepOneWide", 16.0),
+            ("Core", 46.0),
+            ("LP", 18.0),
+        ]);
+        let box_b = Rect::new(pt(10.0), pt(10.0), pt(270.0), pt(260.0)).unwrap();
+        let (c0_b, _) =
+            compute_circle_for_mask(box_b, &fallback_slices, &[false; 5], None, card, density);
+        let mut s0_b = classify_outside_mask(&fallback_slices, c0_b, card, density).unwrap();
+        promote_monotonic_outside(&fallback_slices, &mut s0_b);
+        assert_eq!(s0_b, vec![true, false, false, false, false]);
+
+        let (c1_b, _) =
+            compute_circle_for_mask(box_b, &fallback_slices, &s0_b, None, card, density);
+        let mut s1_b = classify_outside_mask(&fallback_slices, c1_b, card, density).unwrap();
+        for (slot, &prev) in s1_b.iter_mut().zip(&s0_b) {
+            *slot |= prev;
+        }
+        promote_monotonic_outside(&fallback_slices, &mut s1_b);
+        assert_eq!(s1_b, vec![true, false, true, false, false]);
+
+        let (c2_b, _) =
+            compute_circle_for_mask(box_b, &fallback_slices, &s1_b, None, card, density);
+        let mut raw_s2_b = classify_outside_mask(&fallback_slices, c2_b, card, density).unwrap();
+        for (slot, &prev) in raw_s2_b.iter_mut().zip(&s1_b) {
+            *slot |= prev;
+        }
+        assert_eq!(
+            raw_s2_b,
+            vec![true, true, true, false, false],
+            "Step 2 raw classification must spill right slice 1 while left peer slice 4 still fits"
+        );
+        let (c_raw_b, _) =
+            compute_circle_for_mask(box_b, &fallback_slices, &raw_s2_b, None, card, density);
+        assert_eq!(
+            c_raw_b, c2_b,
+            "without Step 2 monotonic promotion, raw_s2_b would falsely reuse c2_b non-monotonically"
+        );
+
+        let solved_b = solve_circle_and_placement(
+            box_b,
+            &fallback_slices,
+            None,
+            SliceLabelMode::NameAndPercent,
+            SliceLabelPlacement::Auto,
+            50.0,
+            density,
+        )
+        .unwrap();
+        assert_eq!(
+            solved_b.outside_mask,
+            vec![true, true, true, true, true],
+            "cross-hemisphere Step 2 monotonic promotion must fall back cleanly to all_outside"
+        );
+        let (expected_all_b, _) =
+            compute_circle_for_mask(box_b, &fallback_slices, &[true; 5], None, card, density);
+        assert_eq!(solved_b.circle, expected_all_b);
+        assert!(solved_b.circle.r_outer < c2_b.r_outer);
+    }
 }

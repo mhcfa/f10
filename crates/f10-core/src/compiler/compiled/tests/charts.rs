@@ -1795,6 +1795,8 @@ fn c10_scenario_9_polar_markdown_layout_omits_axis_domains() {
         .expect("expected asset-pie markdown line");
     assert!(
         pie_line.contains("| pie | plotBox: ")
+            && pie_line.contains("| r: ")
+            && pie_line.ends_with("| sliceLabels: 3in/0out")
             && !pie_line.contains("| x:")
             && !pie_line.contains("| y:")
             && !pie_line.contains("| y2:")
@@ -1808,10 +1810,375 @@ fn c10_scenario_9_polar_markdown_layout_omits_axis_domains() {
         .expect("expected aum-donut markdown line");
     assert!(
         donut_line.contains("| donut | plotBox: ")
+            && donut_line.contains("| r: ")
+            && donut_line.ends_with("| sliceLabels: 2in/0out")
             && !donut_line.contains("| x:")
             && !donut_line.contains("| y:")
             && !donut_line.contains("| y2:")
             && !donut_line.contains("| segLabels:"),
         "unexpected donut line: {donut_line}"
+    );
+}
+
+#[test]
+fn polar_markdown_scenario_2_cues_across_label_modes_error_states_and_cartesian_isolation() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let mut themes = standard_themes();
+    themes["light"]["chart"] = json!({
+        "fontRole": "sans",
+        "series": ["accent", "#10b981", "#f59e0b", "#6366f1", "#ec4899", "#14b8a6"],
+        "actualColor": "accent",
+        "forecastColor": "#93c5fd",
+        "positiveColor": "#166534",
+        "negativeColor": "#991b1b",
+        "mutedBarColor": "#a1a1a1",
+        "axisColor": "border",
+        "gridColor": "#e2e8f0",
+        "labelColor": "ink",
+        "mutedLabelColor": "muted",
+        "forecastZoneFill": "#f1f5f9b4",
+        "legendCardFill": "#ffffffeb",
+        "legendCardBorder": "border",
+        "calloutFill": "bg",
+        "referenceLineColor": "muted",
+        "markerHaloColor": "bg",
+        "compactThresholds": { "narrowWidth": 300.0, "shortHeight": 190.0 },
+        "minPlotSize": { "width": 80.0, "height": 50.0 },
+        "typography": {
+            "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+            "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+        }
+    });
+
+    let chart_page = |id: &str, w: f64, h: f64, label: &str, spec: Value| -> Value {
+        json!({
+            "type": "page",
+            "id": id,
+            "size": { "width": w.max(480.0), "height": h.max(280.0) },
+            "root": {
+                "type": "box",
+                "width": w,
+                "height": h,
+                "child": {
+                    "type": "chart",
+                    "label": label,
+                    "spec": spec
+                }
+            }
+        })
+    };
+
+    let tall_legend_slices: Vec<Value> = (1..=12)
+        .map(|i| json!({ "label": format!("Category {i}"), "value": 10.0 }))
+        .collect();
+
+    let spec = json!({
+        "metadata": { "title": "Polar Markdown Cues" },
+        "defaultPageSize": { "width": 480.0, "height": 280.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [
+            // (a) All-inside pie & donut
+            chart_page("p-all-in-pie", 420.0, 240.0, "all-in-pie", json!({
+                "type": "pie",
+                "slices": [
+                    { "label": "Equities", "value": 55.0 },
+                    { "label": "Bonds", "value": 30.0 },
+                    { "label": "Cash", "value": 15.0 }
+                ],
+                "sliceLabels": "percent",
+                "labelPlacement": "auto"
+            })),
+            chart_page("p-all-in-donut", 420.0, 240.0, "all-in-donut", json!({
+                "type": "donut",
+                "slices": [
+                    { "label": "Americas", "value": 60.0 },
+                    { "label": "EMEA", "value": 40.0 }
+                ],
+                "sliceLabels": "percent",
+                "labelPlacement": "auto"
+            })),
+            // (b) Mixed inside/outside `auto`
+            chart_page("p-mixed-pie", 420.0, 240.0, "mixed-pie", json!({
+                "type": "pie",
+                "slices": [
+                    { "label": "Enterprise", "value": 50.0 },
+                    { "label": "Mid-Market", "value": 35.0 },
+                    { "label": "SMB", "value": 5.0 },
+                    { "label": "Direct", "value": 4.0 },
+                    { "label": "Partner", "value": 3.5 },
+                    { "label": "Other", "value": 2.5 }
+                ],
+                "sliceLabels": "percent",
+                "labelPlacement": "auto",
+                "legendLoc": "right"
+            })),
+            // (c) All-outside donut (compact viewport to verify `r` + `sliceLabels` precede `compact(...)`)
+            chart_page("p-all-out-donut", 280.0, 180.0, "all-out-donut", json!({
+                "type": "donut",
+                "slices": [
+                    { "label": "North America", "value": 45.0 },
+                    { "label": "EMEA", "value": 30.0 },
+                    { "label": "APAC", "value": 25.0 }
+                ],
+                "sliceLabels": "nameAndPercent",
+                "labelPlacement": "outside",
+                "legendLoc": "none"
+            })),
+            // (d) `sliceLabels: "none"` (pie regular + donut compact to verify `r` precedes `compact(...)`)
+            chart_page("p-none-pie", 420.0, 240.0, "none-pie", json!({
+                "type": "pie",
+                "slices": [
+                    { "label": "Core", "value": 70.0 },
+                    { "label": "Growth", "value": 30.0 }
+                ],
+                "sliceLabels": "none"
+            })),
+            chart_page("p-none-donut", 260.0, 170.0, "none-donut", json!({
+                "type": "donut",
+                "slices": [
+                    { "label": "Core", "value": 70.0 },
+                    { "label": "Growth", "value": 30.0 }
+                ],
+                "sliceLabels": "none",
+                "legendLoc": "none"
+            })),
+            // (e) `labelPlacement: "inside"` overflow (`CHART_LABEL_COLLISION`) still emits `r` + `sliceLabels`
+            chart_page("p-inside-collision", 420.0, 240.0, "inside-collision", json!({
+                "type": "pie",
+                "slices": [
+                    { "label": "Major", "value": 97.0 },
+                    { "label": "Tiny", "value": 3.0 }
+                ],
+                "sliceLabels": "percent",
+                "labelPlacement": "inside",
+                "legendLoc": "none"
+            })),
+            // (f1) CHART_TOO_SMALL: tiny viewport
+            chart_page("p-small-vp", 70.0, 45.0, "small-vp-pie", json!({
+                "type": "pie",
+                "slices": [
+                    { "label": "A", "value": 60.0 },
+                    { "label": "B", "value": 40.0 }
+                ]
+            })),
+            // (f2) CHART_TOO_SMALL: diameter floor via wide outside callouts
+            chart_page("p-small-diam", 140.0, 120.0, "small-diam-donut", json!({
+                "type": "donut",
+                "slices": [
+                    { "label": "VeryLongLeftHemisphereLabel", "value": 50.0 },
+                    { "label": "VeryLongRightHemisphereLabel", "value": 50.0 }
+                ],
+                "sliceLabels": "nameAndPercent",
+                "labelPlacement": "outside",
+                "legendLoc": "none"
+            })),
+            // (f3) CHART_TOO_SMALL: tall right legend
+            chart_page("p-small-legend", 360.0, 100.0, "small-legend-pie", json!({
+                "type": "pie",
+                "slices": tall_legend_slices,
+                "sliceLabels": "none",
+                "legendLoc": "right"
+            })),
+            // (g) UNBOUNDED_SIZE
+            {
+                "type": "page",
+                "id": "p-unbounded-polar",
+                "root": {
+                    "type": "stack",
+                    "children": [{
+                        "node": {
+                            "type": "chart",
+                            "label": "unbounded-donut",
+                            "spec": {
+                                "type": "donut",
+                                "slices": [
+                                    { "label": "A", "value": 60.0 },
+                                    { "label": "B", "value": 40.0 }
+                                ]
+                            }
+                        }
+                    }]
+                }
+            },
+            // Cartesian + XY control charts: must NOT emit `| r:` or `| sliceLabels:`
+            chart_page("p-cartesian-ctrl", 420.0, 240.0, "cartesian-ctrl", json!({
+                "type": "stackedHorizontalBars",
+                "categories": ["North", "South"],
+                "series": [
+                    { "name": "Core", "values": [60.0, 55.0] },
+                    { "name": "Cloud", "values": [40.0, 45.0] }
+                ],
+                "xLim": { "min": 0.0, "max": 100.0 },
+                "showTotals": false,
+                "segmentLabels": "fit",
+                "legendLoc": "none"
+            })),
+            chart_page("p-xy-ctrl", 420.0, 240.0, "xy-ctrl", json!({
+                "type": "scatter",
+                "series": [{ "name": "S", "points": [{ "x": 10.0, "y": 20.0 }, { "x": 40.0, "y": 60.0 }] }],
+                "xLim": { "min": 0.0, "max": 50.0 },
+                "yLim": { "min": 0.0, "max": 80.0 }
+            }))
+        ]
+    });
+
+    let compiled = compile_value(&spec, &fonts, &images);
+    let md = compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+    let md_repeat = compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+    assert_eq!(md, md_repeat);
+
+    let line_for = |label: &str| -> &str {
+        let needle = format!("`chart` (`{label}`)");
+        md.lines()
+            .find(|line| line.contains(&needle))
+            .unwrap_or_else(|| panic!("missing line for `{label}` in:\n{md}"))
+    };
+
+    let parse_polar_counts = |line: &str| -> (usize, usize) {
+        let after = line
+            .split("| sliceLabels: ")
+            .nth(1)
+            .unwrap_or_else(|| panic!("missing `| sliceLabels:` in: {line}"));
+        let token = after.split(" | ").next().unwrap();
+        let (in_part, out_part) = token
+            .split_once('/')
+            .unwrap_or_else(|| panic!("malformed sliceLabels token `{token}` in: {line}"));
+        let inside: usize = in_part
+            .strip_suffix("in")
+            .unwrap_or_else(|| panic!("expected `in` suffix in `{token}`"))
+            .parse()
+            .unwrap();
+        let outside: usize = out_part
+            .strip_suffix("out")
+            .unwrap_or_else(|| panic!("expected `out` suffix in `{token}`"))
+            .parse()
+            .unwrap();
+        (inside, outside)
+    };
+
+    let assert_no_cartesian_cues = |line: &str| {
+        assert!(!line.contains("| x:"), "unexpected | x: in {line}");
+        assert!(!line.contains("| y:"), "unexpected | y: in {line}");
+        assert!(!line.contains("| y2:"), "unexpected | y2: in {line}");
+        assert!(
+            !line.contains("| segLabels:"),
+            "unexpected | segLabels: in {line}"
+        );
+    };
+
+    // (a) All-inside pie & donut
+    let all_in_pie = line_for("all-in-pie");
+    assert_no_cartesian_cues(all_in_pie);
+    assert!(
+        all_in_pie.contains("| pie | plotBox: ")
+            && all_in_pie.contains("pt | r: ")
+            && all_in_pie.ends_with("pt | sliceLabels: 3in/0out"),
+        "unexpected all-in-pie: {all_in_pie}"
+    );
+
+    let all_in_donut = line_for("all-in-donut");
+    assert_no_cartesian_cues(all_in_donut);
+    assert!(
+        all_in_donut.contains("| donut | plotBox: ")
+            && all_in_donut.contains("pt | r: ")
+            && all_in_donut.ends_with("pt | sliceLabels: 2in/0out"),
+        "unexpected all-in-donut: {all_in_donut}"
+    );
+
+    // (b) Mixed inside/outside `auto`
+    let mixed_pie = line_for("mixed-pie");
+    assert_no_cartesian_cues(mixed_pie);
+    assert!(
+        mixed_pie.contains("| pie | plotBox: ") && mixed_pie.contains("pt | r: "),
+        "unexpected mixed-pie: {mixed_pie}"
+    );
+    let (mixed_in, mixed_out) = parse_polar_counts(mixed_pie);
+    assert!(mixed_in >= 2 && mixed_out >= 2 && mixed_in + mixed_out == 6);
+
+    // (c) All-outside compact donut: `| r: <R>pt | sliceLabels: 0in/3out | compact(narrow, short)`
+    let all_out_donut = line_for("all-out-donut");
+    assert_no_cartesian_cues(all_out_donut);
+    assert!(
+        all_out_donut.contains("| donut | plotBox: ")
+            && all_out_donut.contains("pt | r: ")
+            && all_out_donut.ends_with("pt | sliceLabels: 0in/3out | compact(narrow, short)"),
+        "unexpected all-out-donut: {all_out_donut}"
+    );
+
+    // (d) `sliceLabels: "none"` emits `| r: <R>pt` without `| sliceLabels:`
+    let none_pie = line_for("none-pie");
+    assert_no_cartesian_cues(none_pie);
+    assert!(
+        none_pie.contains("| pie | plotBox: ")
+            && none_pie.contains("pt | r: ")
+            && none_pie.ends_with("pt")
+            && !none_pie.contains("| sliceLabels:"),
+        "unexpected none-pie: {none_pie}"
+    );
+
+    let none_donut = line_for("none-donut");
+    assert_no_cartesian_cues(none_donut);
+    assert!(
+        none_donut.contains("| donut | plotBox: ")
+            && none_donut.contains("pt | r: ")
+            && none_donut.ends_with("pt | compact(narrow, short)")
+            && !none_donut.contains("| sliceLabels:"),
+        "unexpected none-donut: {none_donut}"
+    );
+
+    // (e) `labelPlacement: "inside"` overflow (`CHART_LABEL_COLLISION`) still emits `| r:` & `| sliceLabels:`
+    let inside_col = line_for("inside-collision");
+    assert_no_cartesian_cues(inside_col);
+    assert!(
+        inside_col.contains("| pie | plotBox: ")
+            && inside_col.contains("pt | r: ")
+            && inside_col.contains("pt | sliceLabels: 2in/0out | !CHART_LABEL_COLLISION"),
+        "unexpected inside-collision: {inside_col}"
+    );
+
+    // (f) CHART_TOO_SMALL (tiny viewport, diameter floor, tall right legend): omit `| r:` & `| sliceLabels:`
+    for label in ["small-vp-pie", "small-diam-donut", "small-legend-pie"] {
+        let line = line_for(label);
+        assert_no_cartesian_cues(line);
+        assert!(
+            line.contains("| !CHART_TOO_SMALL")
+                && !line.contains("| r:")
+                && !line.contains("| sliceLabels:"),
+            "CHART_TOO_SMALL `{label}` must omit polar cues: {line}"
+        );
+    }
+
+    // (g) UNBOUNDED_SIZE: omits `| r:`, `| sliceLabels:`, `| compact(`, `| clipped`
+    let unbounded = line_for("unbounded-donut");
+    assert_no_cartesian_cues(unbounded);
+    assert!(
+        unbounded.contains("| donut | plotBox: 0x0pt | !UNBOUNDED_SIZE")
+            && !unbounded.contains("| r:")
+            && !unbounded.contains("| sliceLabels:")
+            && !unbounded.contains("| compact(")
+            && !unbounded.contains("| clipped"),
+        "unexpected unbounded-donut: {unbounded}"
+    );
+
+    // Cartesian & XY controls remain completely unchanged and free of polar cues.
+    let cart_ctrl = line_for("cartesian-ctrl");
+    assert!(
+        cart_ctrl.ends_with("pt | x: [0, 100] | segLabels: 4/4")
+            && !cart_ctrl.contains("| r:")
+            && !cart_ctrl.contains("| sliceLabels:"),
+        "unexpected cartesian-ctrl: {cart_ctrl}"
+    );
+    let xy_ctrl = line_for("xy-ctrl");
+    assert!(
+        xy_ctrl.ends_with("pt | x: [0, 50] | y: [0, 80]")
+            && !xy_ctrl.contains("| r:")
+            && !xy_ctrl.contains("| sliceLabels:"),
+        "unexpected xy-ctrl: {xy_ctrl}"
     );
 }

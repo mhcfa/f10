@@ -8,13 +8,14 @@ use crate::charts::tests::{
 };
 use crate::charts::theme::choose_contrasting_color;
 use crate::charts::{
-    ChartClipState, ChartError, ChartPrimitive, ChartRenderSpec, ChartText, ChartTextAnchor,
-    ChartTheme, ChartViewport, DonutInput, PathCommand, PieInput, PieLegendLoc, PieSliceInput,
-    SliceLabelMode, SliceLabelPlacement, render_chart, render_donut, render_pie,
+    ChartClipState, ChartError, ChartPolarStats, ChartPrimitive, ChartRenderSpec,
+    ChartSliceLabelStats, ChartText, ChartTextAnchor, ChartTheme, ChartViewport, DonutInput,
+    PathCommand, PieInput, PieLegendLoc, PieSliceInput, SliceLabelMode, SliceLabelPlacement,
+    render_chart, render_donut, render_pie,
 };
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::ValueFormatSpec;
-use crate::geometry::Point;
+use crate::geometry::{GeometryError, GeometryErrorKind, Point, Pt};
 use crate::spec::{Rgba, StrokeStyle};
 use crate::text::TextShaper;
 
@@ -1251,4 +1252,554 @@ fn c10_regression_auto_step2_spill_reserves_margin_and_too_small() {
         tight_out.diagnostics
     );
     assert!(tight_out.scene.primitives.is_empty());
+    assert_eq!(tight_out.scene.polar, None);
+}
+
+#[test]
+fn polar_telemetry_scenario_1_and_2_stats_constructors_and_scene_polar_invariants() {
+    // Scenario 1: Public re-exported constructor validation & accessors.
+    assert!(matches!(
+        ChartSliceLabelStats::new(0, 0),
+        Err(ChartError::InvalidInput {
+            field: "slice_labels",
+            ..
+        })
+    ));
+    assert!(matches!(
+        ChartSliceLabelStats::new(usize::MAX, 1),
+        Err(ChartError::InvalidInput {
+            field: "slice_labels",
+            ..
+        })
+    ));
+    assert!(matches!(
+        ChartPolarStats::new(Pt::ZERO, None),
+        Err(ChartError::Geometry(GeometryError {
+            field: "radius",
+            kind: GeometryErrorKind::NonPositive,
+            ..
+        }))
+    ));
+    assert!(matches!(
+        ChartPolarStats::new(pt(-2.0), Some(ChartSliceLabelStats::new(1, 0).unwrap())),
+        Err(ChartError::Geometry(GeometryError {
+            field: "radius",
+            kind: GeometryErrorKind::NonPositive,
+            ..
+        }))
+    ));
+    let sample_stats = ChartSliceLabelStats::new(2, 1).unwrap();
+    assert_eq!(sample_stats.inside(), 2);
+    assert_eq!(sample_stats.outside(), 1);
+    assert_eq!(sample_stats.total(), 3);
+    let sample_polar = ChartPolarStats::new(pt(55.0), Some(sample_stats)).unwrap();
+    assert_eq!(sample_polar.radius(), pt(55.0));
+    assert_eq!(sample_polar.slice_labels(), Some(sample_stats));
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(420.0), pt(240.0)).unwrap();
+
+    // Scenario 2(a): All-inside labels -> polar.radius matches wedge outer radius, slice_labels == 4in/0out.
+    let all_in_pie = sample_pie(vec![
+        slice("Equities", 40.0),
+        slice("Bonds", 25.0),
+        slice("Credit", 20.0),
+        slice("Cash", 15.0),
+    ]);
+    let all_in_out = render_pie(&all_in_pie, vp, &theme, &shaper).unwrap();
+    assert!(all_in_out.diagnostics.is_empty());
+    let all_in_polar = all_in_out.scene.polar.expect("rendered pie sets polar");
+    assert!(all_in_polar.radius().is_positive());
+    assert_eq!(
+        all_in_polar.slice_labels(),
+        Some(ChartSliceLabelStats::new(4, 0).unwrap())
+    );
+    let wedges = collect_filled_paths(&all_in_out.scene.primitives);
+    let (PathCommand::MoveTo(c_pt), PathCommand::LineTo(top_pt)) = (wedges[0].0[0], wedges[0].0[1])
+    else {
+        panic!("expected MoveTo + LineTo on pie wedge 0");
+    };
+    let expected_r = f64::from(c_pt.y.get()) - f64::from(top_pt.y.get());
+    assert!(
+        (f64::from(all_in_polar.radius().get()) - expected_r).abs() < 1e-3,
+        "polar.radius ({}) must match rendered outer radius ({expected_r})",
+        all_in_polar.radius().get()
+    );
+
+    // Scenario 2(b): Mixed inside/outside `auto` labels -> inside > 0, outside > 0, sum == slices.len().
+    let mut mixed_pie = sample_pie(vec![
+        slice("Enterprise", 50.0),
+        slice("Mid-Market", 35.0),
+        slice("SMB", 5.0),
+        slice("Direct", 4.0),
+        slice("Partner", 3.5),
+        slice("Other", 2.5),
+    ]);
+    mixed_pie.slice_labels = SliceLabelMode::Percent;
+    mixed_pie.label_placement = SliceLabelPlacement::Auto;
+    let mixed_out = render_pie(&mixed_pie, vp, &theme, &shaper).unwrap();
+    assert!(mixed_out.diagnostics.is_empty());
+    let mixed_stats = mixed_out
+        .scene
+        .polar
+        .expect("mixed auto pie sets polar")
+        .slice_labels()
+        .expect("Percent mode populates slice_labels");
+    assert!(mixed_stats.inside() >= 2);
+    assert!(mixed_stats.outside() >= 2);
+    assert_eq!(mixed_stats.total(), 6);
+    assert_eq!(
+        collect_leader_paths(&mixed_out.scene.primitives).len(),
+        mixed_stats.outside()
+    );
+
+    // Scenario 2(c): All-outside labels -> 0in/Nout.
+    let mut all_out_donut = sample_donut(vec![
+        slice("North America", 45.0),
+        slice("EMEA", 30.0),
+        slice("APAC", 25.0),
+    ]);
+    all_out_donut.slice_labels = SliceLabelMode::NameAndPercent;
+    all_out_donut.label_placement = SliceLabelPlacement::Outside;
+    let all_out_res = render_donut(&all_out_donut, vp, &theme, &shaper).unwrap();
+    assert!(all_out_res.diagnostics.is_empty());
+    let all_out_polar = all_out_res.scene.polar.expect("rendered donut sets polar");
+    assert!(all_out_polar.radius().is_positive());
+    assert_eq!(
+        all_out_polar.slice_labels(),
+        Some(ChartSliceLabelStats::new(0, 3).unwrap())
+    );
+
+    // Scenario 2(d): `sliceLabels: "none"` -> polar is Some with slice_labels == None.
+    let mut none_donut = sample_donut(vec![slice("Core", 65.0), slice("Growth", 35.0)]);
+    none_donut.slice_labels = SliceLabelMode::None;
+    let none_out = render_donut(&none_donut, vp, &theme, &shaper).unwrap();
+    assert!(none_out.diagnostics.is_empty());
+    let none_polar = none_out.scene.polar.expect("none-label donut sets polar");
+    assert!(none_polar.radius().is_positive());
+    assert_eq!(none_polar.slice_labels(), None);
+
+    // Scenario 2(e): `labelPlacement: "inside"` overflow (`CHART_LABEL_COLLISION`) and `MISSING_GLYPH`
+    // both keep `polar: Some(...)` because the polar body rendered.
+    let mut inside_ov = sample_pie(vec![slice("Major", 97.0), slice("Tiny", 3.0)]);
+    inside_ov.label_placement = SliceLabelPlacement::Inside;
+    inside_ov.legend_loc = Some(PieLegendLoc::None);
+    let inside_ov_out = render_pie(&inside_ov, vp, &theme, &shaper).unwrap();
+    assert!(
+        inside_ov_out
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::ChartLabelCollision)
+    );
+    assert_eq!(
+        inside_ov_out
+            .scene
+            .polar
+            .expect("rendered colliding pie still populates polar")
+            .slice_labels(),
+        Some(ChartSliceLabelStats::new(2, 0).unwrap())
+    );
+
+    let mut missing_glyph_pie = sample_pie(vec![slice("Alpha\u{E001}", 60.0), slice("Beta", 40.0)]);
+    missing_glyph_pie.slice_labels = SliceLabelMode::NameAndPercent;
+    let mg_out = render_pie(&missing_glyph_pie, vp, &theme, &shaper).unwrap();
+    assert!(
+        mg_out
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::MissingGlyph)
+    );
+    let mg_polar = mg_out
+        .scene
+        .polar
+        .expect("rendered pie with MISSING_GLYPH still populates polar");
+    assert!(mg_polar.radius().is_positive());
+    assert_eq!(mg_polar.slice_labels().unwrap().total(), 2);
+
+    // Scenario 2(f): All three CHART_TOO_SMALL paths produce `polar: None`.
+    // (i) Tiny viewport
+    let tiny_vp = ChartViewport::new(pt(70.0), pt(50.0)).unwrap();
+    let tiny_out = render_pie(&all_in_pie, tiny_vp, &theme, &shaper).unwrap();
+    assert!(
+        tiny_out
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::ChartTooSmall)
+    );
+    assert_eq!(tiny_out.scene.polar, None);
+
+    // (ii) Diameter floor via wide outside labels
+    let mut wide_outside = sample_donut(vec![
+        slice("VeryLongLeftHemisphereLabel", 50.0),
+        slice("VeryLongRightHemisphereLabel", 50.0),
+    ]);
+    wide_outside.slice_labels = SliceLabelMode::NameAndPercent;
+    wide_outside.label_placement = SliceLabelPlacement::Outside;
+    wide_outside.legend_loc = Some(PieLegendLoc::None);
+    let diam_out = render_donut(
+        &wide_outside,
+        ChartViewport::new(pt(140.0), pt(120.0)).unwrap(),
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert!(
+        diam_out
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::ChartTooSmall && d.message.contains("diameter"))
+    );
+    assert_eq!(diam_out.scene.polar, None);
+
+    // (iii) Tall right legend exceeding viewport height
+    let many_slices: Vec<PieSliceInput> = (1..=12)
+        .map(|i| slice(&format!("Category {i}"), 10.0))
+        .collect();
+    let mut tall_right = sample_pie(many_slices);
+    tall_right.legend_loc = Some(PieLegendLoc::Right);
+    tall_right.slice_labels = SliceLabelMode::None;
+    let tall_out = render_pie(
+        &tall_right,
+        ChartViewport::new(pt(360.0), pt(100.0)).unwrap(),
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert!(
+        tall_out
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::ChartTooSmall
+                && d.message.contains("right legend height"))
+    );
+    assert_eq!(tall_out.scene.polar, None);
+}
+
+#[test]
+fn polar_monotonic_scenario_3_donut_orientation_bias_promotes_all_four_outside() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+
+    // 4-slice donut mirroring Meridian Grid Exhibit 10 where slice 0 (`178`, 2:30 o'clock) fails
+    // inside fit horizontally while smaller slice 1 (`91`, 6:00 o'clock) fits geometrically inside
+    // the ring. Monotonic `auto` promotion must push all 4 slices outside (`0in/4out`).
+    let mut spec = sample_donut(vec![
+        slice("Storage (LFP)", 178.0),
+        slice("Power", 91.0),
+        slice("GridOS Software", 120.0),
+        slice("Lifecycle O&M", 43.0),
+    ]);
+    spec.inner_radius_ratio = Some(0.58);
+    spec.center_value = Some("$432M".to_owned());
+    spec.center_label = Some("FY26E Gross Profit".to_owned());
+    spec.percent_fmt = Some(ValueFormatSpec::parse("{:.1%}").unwrap());
+    spec.slice_labels = SliceLabelMode::NameAndPercent;
+    spec.label_placement = SliceLabelPlacement::Auto;
+    spec.legend_loc = Some(PieLegendLoc::None);
+
+    let vp = ChartViewport::new(pt(420.0), pt(260.0)).unwrap();
+    let out = render_donut(&spec, vp, &theme, &shaper).unwrap();
+    assert!(
+        out.diagnostics.is_empty(),
+        "expected zero diagnostics on monotonic auto donut, got {:?}",
+        out.diagnostics
+    );
+    let polar = out.scene.polar.expect("rendered donut sets polar");
+    assert!(polar.radius().is_positive());
+    assert_eq!(
+        polar.slice_labels(),
+        Some(ChartSliceLabelStats::new(0, 4).unwrap()),
+        "when largest slice (178) fails inside fit, all 4 slices must promote outside"
+    );
+    assert_eq!(
+        collect_leader_paths(&out.scene.primitives).len(),
+        4,
+        "expected 4 outside leader paths"
+    );
+
+    let vp_aabb = Aabb::from_viewport(vp);
+    for txt in collect_texts(&out.scene.primitives) {
+        let box_aabb = Aabb::from_rect(measure_chart_text_aabb(&shaper, &theme.font_families, txt));
+        assert!(
+            !box_aabb.exceeds(vp_aabb),
+            "label `{}` exited viewport bounds: {box_aabb:?}",
+            txt.content
+        );
+    }
+}
+
+#[test]
+fn polar_monotonic_scenario_4_preserves_large_inside_split_and_equal_share_symmetry() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(420.0), pt(240.0)).unwrap();
+
+    // (a) Mixed pie with large slices (50, 35) and small tail slices (5, 4, 3.5, 2.5):
+    // preserves large-inside / tail-outside split and strict monotonicity by value.
+    let mixed_slices = vec![
+        slice("Enterprise", 50.0),
+        slice("Mid-Market", 35.0),
+        slice("SMB", 5.0),
+        slice("Direct", 4.0),
+        slice("Partner", 3.5),
+        slice("Other", 2.5),
+    ];
+    let mut mixed_spec = sample_pie(mixed_slices);
+    mixed_spec.slice_labels = SliceLabelMode::Percent;
+    mixed_spec.label_placement = SliceLabelPlacement::Auto;
+    mixed_spec.legend_loc = Some(PieLegendLoc::Right);
+
+    let mixed_out = render_pie(&mixed_spec, vp, &theme, &shaper).unwrap();
+    assert!(
+        mixed_out.diagnostics.is_empty(),
+        "expected zero diagnostics on mixed pie, got {:?}",
+        mixed_out.diagnostics
+    );
+    let mixed_stats = mixed_out
+        .scene
+        .polar
+        .expect("mixed pie sets polar")
+        .slice_labels()
+        .expect("Percent mode sets slice_labels");
+    assert!(
+        mixed_stats.inside() >= 2 && mixed_stats.outside() >= 2 && mixed_stats.total() == 6,
+        "expected large slices inside and tail slices outside, got {mixed_stats:?}"
+    );
+    // Use {:.1%} so every slice label text maps 1:1 back to its exact slice value and verify
+    // strict monotonicity directly from emitted slice text anchors (Middle = inside, Start/End = outside).
+    let mut mixed_exact = mixed_spec;
+    mixed_exact.percent_fmt = Some(ValueFormatSpec::parse("{:.1%}").unwrap());
+    let exact_out = render_pie(&mixed_exact, vp, &theme, &shaper).unwrap();
+    assert!(exact_out.diagnostics.is_empty());
+    let exact_stats = exact_out
+        .scene
+        .polar
+        .expect("exact mixed pie sets polar")
+        .slice_labels()
+        .unwrap();
+    assert!(exact_stats.inside() >= 2 && exact_stats.outside() >= 2 && exact_stats.total() == 6);
+    let exact_texts = collect_texts(&exact_out.scene.primitives);
+    let label_values = [
+        ("50.0%", 50.0_f64),
+        ("35.0%", 35.0_f64),
+        ("5.0%", 5.0_f64),
+        ("4.0%", 4.0_f64),
+        ("3.5%", 3.5_f64),
+        ("2.5%", 2.5_f64),
+    ];
+    let mut min_inside = f64::INFINITY;
+    let mut max_outside = f64::NEG_INFINITY;
+    for (text, val) in label_values {
+        let t = exact_texts
+            .iter()
+            .find(|t| t.content == text)
+            .unwrap_or_else(|| panic!("missing slice label `{text}`"));
+        if t.anchor == ChartTextAnchor::Middle {
+            min_inside = min_inside.min(val);
+        } else {
+            max_outside = max_outside.max(val);
+        }
+    }
+    assert!(
+        min_inside > max_outside,
+        "inside slice values (min={min_inside}) must be strictly greater than outside slice values (max={max_outside})"
+    );
+
+    // (b) Equal-share symmetry: `[50, 25 (long label failing inside), 25 (short label fitting inside)]`.
+    // First confirm via `Inside` that the short `25` slice fits geometrically when its peer also fits.
+    let mut control_inside = sample_pie(vec![
+        slice("Core", 50.0),
+        slice("Alt", 25.0),
+        slice("Ops", 25.0),
+    ]);
+    control_inside.slice_labels = SliceLabelMode::NameAndPercent;
+    control_inside.label_placement = SliceLabelPlacement::Inside;
+    control_inside.legend_loc = Some(PieLegendLoc::None);
+    let control_out = render_pie(&control_inside, vp, &theme, &shaper).unwrap();
+    assert!(
+        control_out.diagnostics.is_empty(),
+        "control check: `Ops 25%` must geometrically fit inside its 25% quadrant, got {:?}",
+        control_out.diagnostics
+    );
+
+    // Now make the first `25` slice fail inside fit with a long name; BOTH `25` slices must promote
+    // outside while `50` stays inside (`1in/2out`, zero diagnostics).
+    let mut equal_share = sample_pie(vec![
+        slice("Core", 50.0),
+        slice("VeryLongEnterprisePlatformSegment", 25.0),
+        slice("Ops", 25.0),
+    ]);
+    equal_share.slice_labels = SliceLabelMode::NameAndPercent;
+    equal_share.label_placement = SliceLabelPlacement::Auto;
+    equal_share.legend_loc = Some(PieLegendLoc::None);
+    let eq_out = render_pie(&equal_share, vp, &theme, &shaper).unwrap();
+    assert!(
+        eq_out.diagnostics.is_empty(),
+        "expected zero diagnostics on equal-share pie, got {:?}",
+        eq_out.diagnostics
+    );
+    assert_eq!(
+        eq_out
+            .scene
+            .polar
+            .expect("equal-share pie sets polar")
+            .slice_labels(),
+        Some(ChartSliceLabelStats::new(1, 2).unwrap()),
+        "both 25% slices must promote outside while strictly larger 50% stays inside"
+    );
+    assert_eq!(collect_leader_paths(&eq_out.scene.primitives).len(), 2);
+
+    let eq_texts = collect_texts(&eq_out.scene.primitives);
+    let core_txt = eq_texts.iter().find(|t| t.content == "Core 50%").unwrap();
+    let long_txt = eq_texts
+        .iter()
+        .find(|t| t.content == "VeryLongEnterprisePlatformSegment 25%")
+        .unwrap();
+    let ops_txt = eq_texts.iter().find(|t| t.content == "Ops 25%").unwrap();
+    assert_eq!(core_txt.anchor, ChartTextAnchor::Middle);
+    assert_ne!(long_txt.anchor, ChartTextAnchor::Middle);
+    assert_ne!(ops_txt.anchor, ChartTextAnchor::Middle);
+}
+
+#[test]
+fn polar_monotonic_scenario_5_step1_step2_cascade_margin_reservation_and_too_small() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+
+    // Construct a 4-slice pie where:
+    // - Slice 0 (`2.0`, right hemisphere near 12:00) has a wide label that fails Step 0 alone.
+    // - Slice 1 (`18.0`, right hemisphere) fits inside the unshrunk Step 0 circle, but fails
+    //   after Step 1 reserves horizontal space for Slice 0.
+    // - Slice 2 (`62.0`, bottom/left) stays large.
+    // - Slice 3 (`18.0`, left hemisphere, short label `"LP"`) fits inside Step 1's shrunk circle
+    //   geometrically, so ONLY monotonic promotion (`18.0 <= 18.0`) adds it outside on the left
+    //   hemisphere—forcing Step 2 to reserve left-side callout width.
+    let cascade_slices = vec![
+        slice("RightStepZeroWideTriggerLabel", 2.0),
+        slice("MidRight", 18.0),
+        slice("Core", 62.0),
+        slice("LP", 18.0),
+    ];
+
+    // Confirm Step 0 control: when Slice 0 is omitted (so full circle radius applies), the 18%
+    // slices (`MidRight` and `LP`) fit inside with zero outside leaders.
+    let readable_vp = ChartViewport::new(pt(310.0), pt(240.0)).unwrap();
+    let mut step0_control = sample_pie(vec![
+        slice("MidRight", 20.0),
+        slice("Core", 62.0),
+        slice("LP", 18.0),
+    ]);
+    step0_control.slice_labels = SliceLabelMode::NameAndPercent;
+    step0_control.label_placement = SliceLabelPlacement::Inside;
+    step0_control.legend_loc = Some(PieLegendLoc::None);
+    let step0_ctrl_out = render_pie(&step0_control, readable_vp, &theme, &shaper).unwrap();
+    assert!(
+        step0_ctrl_out.diagnostics.is_empty(),
+        "step-0 control must fit MidRight and LP inside full circle, got {:?}",
+        step0_ctrl_out.diagnostics
+    );
+
+    // (a) Readable viewport: Step 1 shrink spills `MidRight`, monotonic promotion
+    // pushes equal-share `LP` outside on the left hemisphere, and Step 2 reserves full margins
+    // with zero diagnostics and strict viewport containment.
+    let mut cascade_spec = sample_pie(cascade_slices);
+    cascade_spec.slice_labels = SliceLabelMode::NameAndPercent;
+    cascade_spec.label_placement = SliceLabelPlacement::Auto;
+    cascade_spec.legend_loc = Some(PieLegendLoc::None);
+
+    let readable_out = render_pie(&cascade_spec, readable_vp, &theme, &shaper).unwrap();
+    assert!(
+        readable_out.diagnostics.is_empty(),
+        "readable monotonic cascade must emit zero diagnostics, got {:?}",
+        readable_out.diagnostics
+    );
+    let readable_polar = readable_out
+        .scene
+        .polar
+        .expect("readable cascade populates polar");
+    assert!(readable_polar.radius().is_positive());
+    let readable_stats = readable_polar.slice_labels().unwrap();
+    assert_eq!(readable_stats.total(), 4);
+    assert!(
+        readable_stats.outside() >= 3,
+        "expected monotonic cascade to place trigger + both 18% slices outside, got {readable_stats:?}"
+    );
+    assert_eq!(
+        collect_leader_paths(&readable_out.scene.primitives).len(),
+        readable_stats.outside()
+    );
+    let readable_texts = collect_texts(&readable_out.scene.primitives);
+    let lp_txt = readable_texts
+        .iter()
+        .find(|t| t.content == "LP 18%")
+        .expect("expected LP 18% label");
+    assert_eq!(
+        lp_txt.anchor,
+        ChartTextAnchor::End,
+        "monotonically promoted left-hemisphere LP must be placed outside (End-anchored)"
+    );
+    let vp_aabb = Aabb::from_viewport(readable_vp);
+    for txt in &readable_texts {
+        let box_aabb = Aabb::from_rect(measure_chart_text_aabb(&shaper, &theme.font_families, txt));
+        assert!(
+            !box_aabb.exceeds(vp_aabb),
+            "cascade label `{}` exited viewport bounds: {box_aabb:?}",
+            txt.content
+        );
+    }
+
+    // (b) Tight viewport: Step 1 still clears `min_diameter` and fits `LP` geometrically—verified
+    // by raising `LP` above `MidRight` (`20.0 > 18.0`, disabling monotonic promotion) so the same
+    // viewport renders cleanly (`2in/2out`). With equal-share `LP` (`18.0 <= 18.0`), Step 1
+    // monotonic promotion adds left-hemisphere reservation and drops diameter below `min_diameter`
+    // -> emits CHART_TOO_SMALL (not OOB CHART_LABEL_COLLISION), empty primitives, and `polar == None`.
+    let tight_vp = ChartViewport::new(pt(220.0), pt(220.0)).unwrap();
+    let mut no_promo_tight = sample_pie(vec![
+        slice("RightStepZeroWideTriggerLabel", 2.0),
+        slice("MidRight", 18.0),
+        slice("Core", 60.0),
+        slice("LP", 20.0),
+    ]);
+    no_promo_tight.slice_labels = SliceLabelMode::NameAndPercent;
+    no_promo_tight.label_placement = SliceLabelPlacement::Auto;
+    no_promo_tight.legend_loc = Some(PieLegendLoc::None);
+    let no_promo_out = render_pie(&no_promo_tight, tight_vp, &theme, &shaper).unwrap();
+    assert!(
+        no_promo_out.diagnostics.is_empty(),
+        "control: without monotonic promotion, LP fits geometrically at tight_vp (got {:?})",
+        no_promo_out.diagnostics
+    );
+    assert_eq!(
+        no_promo_out
+            .scene
+            .polar
+            .expect("control tight pie populates polar")
+            .slice_labels(),
+        Some(ChartSliceLabelStats::new(2, 2).unwrap())
+    );
+
+    let tight_out = render_pie(&cascade_spec, tight_vp, &theme, &shaper).unwrap();
+    assert!(
+        tight_out
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::ChartTooSmall && d.message.contains("diameter")),
+        "tight monotonic cascade below diameter floor must emit CHART_TOO_SMALL, got {:?}",
+        tight_out.diagnostics
+    );
+    assert!(
+        !tight_out
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::ChartLabelCollision),
+        "tight monotonic cascade must not emit spurious OOB CHART_LABEL_COLLISION, got {:?}",
+        tight_out.diagnostics
+    );
+    assert!(tight_out.scene.primitives.is_empty());
+    assert_eq!(tight_out.scene.polar, None);
 }

@@ -3528,7 +3528,7 @@ describe("C10 Scenario 10: pie & donut WASM E2E, audit, PDF, PPTX, errors, and d
     expect(compiledA.diagnostics()).toEqual([]);
     expect(compiledA.summary().canEmitPdf).toBe(true);
 
-    // Markdown layout audit reports `| pie | plotBox:` and `| donut | plotBox:` with no axis domains.
+    // Markdown layout audit reports polar `r` and optional `sliceLabels` cues with no axis domains.
     const md = compiledA.toMarkdown("layout");
     const lineFor = (label: string): string => {
       const line = md.split("\n").find((entry) => entry.includes(`\`chart\` (\`${label}\`)`));
@@ -3537,10 +3537,19 @@ describe("C10 Scenario 10: pie & donut WASM E2E, audit, PDF, PPTX, errors, and d
       }
       return line;
     };
-    expect(lineFor("alloc-pie")).toMatch(/\| pie \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt$/);
-    expect(lineFor("arr-donut")).toMatch(/\| donut \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt$/);
-    expect(lineFor("single-pie")).toMatch(/\| pie \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt$/);
-    expect(lineFor("single-donut")).toMatch(/\| donut \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt$/);
+    expect(lineFor("alloc-pie")).toMatch(
+      /\| pie \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| r: \d+(?:\.\d+)?pt \| sliceLabels: 4in\/0out$/,
+    );
+    expect(lineFor("arr-donut")).toMatch(
+      /\| donut \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| r: \d+(?:\.\d+)?pt \| sliceLabels: 0in\/6out$/,
+    );
+    expect(lineFor("single-pie")).toMatch(
+      /\| pie \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| r: \d+(?:\.\d+)?pt \| sliceLabels: 1in\/0out$/,
+    );
+    expect(lineFor("single-donut")).toMatch(
+      /\| donut \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| r: \d+(?:\.\d+)?pt$/,
+    );
+    expect(lineFor("single-donut")).not.toContain("| sliceLabels:");
 
     // Deterministic PDF and Debug X-ray PDF bytes.
     const pdfA = compiledA.emitPdf();
@@ -3676,8 +3685,11 @@ describe("C10 Scenario 10: pie & donut WASM E2E, audit, PDF, PPTX, errors, and d
     expect(insideCollision.diagnostics().map((d) => d.code)).toContain("CHART_LABEL_COLLISION");
     expect(insideCollision.summary().canEmitPdf).toBe(false);
     expectF10Error(() => insideCollision.emitPdf(), "EMIT_BLOCKED");
+    expect(insideCollision.toMarkdown("layout")).toMatch(
+      /\| pie \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| r: \d+(?:\.\d+)?pt \| sliceLabels: 2in\/0out \| !CHART_LABEL_COLLISION$/m,
+    );
 
-    // Pass 3: tiny viewport preserves CHART_TOO_SMALL + MISSING_GLYPH parity.
+    // Pass 3: tiny viewport preserves CHART_TOO_SMALL + MISSING_GLYPH parity and omits polar cues.
     using tinyMissing = compile(
       document({
         defaultPageSize: { width: 60, height: 40 },
@@ -3700,5 +3712,120 @@ describe("C10 Scenario 10: pie & donut WASM E2E, audit, PDF, PPTX, errors, and d
     const tinyCodes = tinyMissing.diagnostics().map((d) => d.code);
     expect(tinyCodes).toContain("CHART_TOO_SMALL");
     expect(tinyCodes).toContain("MISSING_GLYPH");
+    const tinyMd = tinyMissing.toMarkdown("layout");
+    expect(tinyMd).not.toContain("| r:");
+    expect(tinyMd).not.toContain("| sliceLabels:");
+  });
+
+  it("enforces share-monotonic auto placement and emits polar layout Markdown cues via WASM", () => {
+    const light = makeLightTheme();
+
+    const doc = document({
+      metadata: { title: "Polar Monotonic Auto & Cues WASM E2E" },
+      defaultPageSize: { width: 480, height: 300 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        // Scenario 3: 4-slice donut with orientation bias ([178, 91, 120, 43]) promotes all 4 outside.
+        page(
+          { id: "monotonic-donut", fill: "canvas" },
+          box(
+            { width: 420, height: 260 },
+            chart(
+              donut({
+                innerRadiusRatio: 0.58,
+                centerValue: "$432M",
+                centerLabel: "FY26E Gross Profit",
+                percentFmt: "{:.1%}",
+                sliceLabels: "nameAndPercent",
+                labelPlacement: "auto",
+                legendLoc: "none",
+                slices: [
+                  pieSlice("Storage (LFP)", 178),
+                  pieSlice("Power", 91),
+                  pieSlice("GridOS Software", 120),
+                  pieSlice("Lifecycle O&M", 43),
+                ],
+              }),
+              { label: "monotonic-donut" },
+            ),
+          ),
+        ),
+        // Scenario 2(b): Mixed inside/outside `auto` pie emits `<in>in/<out>out` with sum == 6.
+        page(
+          { id: "mixed-auto-pie", fill: "canvas" },
+          box(
+            { width: 420, height: 240 },
+            chart(
+              pie({
+                sliceLabels: "percent",
+                labelPlacement: "auto",
+                legendLoc: "right",
+                slices: [
+                  pieSlice("Enterprise", 50),
+                  pieSlice("Mid-Market", 35),
+                  pieSlice("SMB", 5),
+                  pieSlice("Direct", 4),
+                  pieSlice("Partner", 3.5),
+                  pieSlice("Other", 2.5),
+                ],
+              }),
+              { label: "mixed-auto-pie" },
+            ),
+          ),
+        ),
+        // Scenario 2(g): UNBOUNDED_SIZE omits both `| r:` and `| sliceLabels:`.
+        page(
+          { id: "unbounded-polar", fill: "canvas" },
+          stack({}, [
+            chart(
+              donut({
+                slices: [pieSlice("A", 60), pieSlice("B", 40)],
+              }),
+              { label: "unbounded-polar" },
+            ),
+          ]),
+        ),
+      ],
+    });
+
+    using compiled = compile(doc);
+    const diags = compiled.diagnostics();
+    expect(diags).toHaveLength(1);
+    expect(diags[0]?.code).toBe("UNBOUNDED_SIZE");
+    expect(diags[0]?.pageId).toBe("unbounded-polar");
+
+    const md = compiled.toMarkdown("layout");
+    const lineFor = (label: string): string => {
+      const line = md.split("\n").find((entry) => entry.includes(`\`chart\` (\`${label}\`)`));
+      if (line === undefined) {
+        throw new Error(`missing line for ${label} in:\n${md}`);
+      }
+      return line;
+    };
+
+    const donutLine = lineFor("monotonic-donut");
+    expect(donutLine).toMatch(
+      /\| donut \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| r: \d+(?:\.\d+)?pt \| sliceLabels: 0in\/4out$/,
+    );
+    expect(donutLine).not.toContain("| x:");
+    expect(donutLine).not.toContain("| y:");
+    expect(donutLine).not.toContain("| segLabels:");
+
+    const mixedLine = lineFor("mixed-auto-pie");
+    const mixedMatch = mixedLine.match(
+      /\| pie \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| r: \d+(?:\.\d+)?pt \| sliceLabels: (\d+)in\/(\d+)out$/,
+    );
+    expect(mixedMatch).not.toBeNull();
+    const insideCount = Number(mixedMatch?.[1]);
+    const outsideCount = Number(mixedMatch?.[2]);
+    expect(insideCount).toBeGreaterThanOrEqual(2);
+    expect(outsideCount).toBeGreaterThanOrEqual(2);
+    expect(insideCount + outsideCount).toBe(6);
+
+    const unboundedLine = lineFor("unbounded-polar");
+    expect(unboundedLine).toContain("| donut | plotBox: 0x0pt | !UNBOUNDED_SIZE");
+    expect(unboundedLine).not.toContain("| r:");
+    expect(unboundedLine).not.toContain("| sliceLabels:");
   });
 });

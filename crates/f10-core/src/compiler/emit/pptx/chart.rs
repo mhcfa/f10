@@ -2197,6 +2197,7 @@ mod tests {
             clip_state: ChartClipState::Unclipped,
             domains: None,
             segment_labels: None,
+            polar: None,
         };
 
         // 1. Empty primitives.
@@ -2308,6 +2309,7 @@ mod tests {
             clip_state: ChartClipState::Unclipped,
             domains: None,
             segment_labels: None,
+            polar: None,
         };
 
         // Overflowing chart origin & viewport.
@@ -2654,6 +2656,7 @@ mod tests {
             clip_state: ChartClipState::Unclipped,
             domains: None,
             segment_labels: None,
+            polar: None,
             primitives: vec![
                 // 0: Square rect, stroked (StrokeAlign::Center -> no `algn="in"`).
                 ChartPrimitive::Rect {
@@ -3008,6 +3011,7 @@ mod tests {
                     clip_state: ChartClipState::Unclipped,
                     domains: None,
                     segment_labels: None,
+                    polar: None,
                 }));
                 l
             },
@@ -3036,6 +3040,7 @@ mod tests {
                     clip_state: ChartClipState::Clipped,
                     domains: None,
                     segment_labels: None,
+                    polar: None,
                 }));
                 l
             },
@@ -3072,6 +3077,7 @@ mod tests {
             clip_state: ChartClipState::Clipped,
             domains: None,
             segment_labels: None,
+            polar: None,
             primitives: vec![ChartPrimitive::ClipRect {
                 rect: Rect::new(pt(20.0), pt(20.0), pt(160.0), pt(120.0)).unwrap(),
                 children: vec![ChartPrimitive::ClipRect {
@@ -3557,6 +3563,7 @@ mod tests {
             clip_state: ChartClipState::Unclipped,
             domains: None,
             segment_labels: None,
+            polar: None,
         };
         layout.nodes_mut()[chart_idx].kind = LaidOutNodeKind::Chart(Box::new(scene));
 

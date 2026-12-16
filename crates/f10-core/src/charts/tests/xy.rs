@@ -1440,6 +1440,7 @@ fn xy_frame_populates_resolved_domains_for_readable_and_too_small_viewports() {
         })
     );
     assert_eq!(out_readable.scene.segment_labels, None);
+    assert_eq!(out_readable.scene.polar, None);
 
     let solved_tiny = solve_xy_plot_box(&spec, tiny_vp, &theme, &shaper).unwrap();
     let out_tiny = render_xy_cartesian_frame(&spec, tiny_vp, &theme, &shaper).unwrap();
@@ -1457,4 +1458,5 @@ fn xy_frame_populates_resolved_domains_for_readable_and_too_small_viewports() {
         })
     );
     assert_eq!(out_tiny.scene.segment_labels, None);
+    assert_eq!(out_tiny.scene.polar, None);
 }

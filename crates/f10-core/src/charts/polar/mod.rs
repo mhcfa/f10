@@ -13,8 +13,8 @@ use crate::charts::legend::{
 };
 use crate::charts::scales::{validate_chart_text, validate_optional_chart_text};
 use crate::charts::scene::{
-    ChartClipState, ChartDiagnostic, ChartError, ChartOutput, ChartScene, ChartStroke,
-    ChartViewport, TextBoxMetrics, pt_non_neg_from_f64,
+    ChartClipState, ChartDiagnostic, ChartError, ChartOutput, ChartPolarStats, ChartScene,
+    ChartSliceLabelStats, ChartStroke, ChartViewport, TextBoxMetrics, pt_non_neg_from_f64,
 };
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
 use crate::diagnostic::{DiagnosticCode, Severity};
@@ -469,6 +469,7 @@ fn render_polar(
         let mid_cw = 0.5 * (start_cw + end_cw);
         prepared_slices.push(PreparedSlice {
             idx,
+            value: slice.value,
             color,
             start_cw,
             end_cw,
@@ -602,6 +603,22 @@ fn render_polar(
         });
     }
 
+    let slice_labels = match common.slice_labels {
+        SliceLabelMode::None => None,
+        SliceLabelMode::Percent
+        | SliceLabelMode::Value
+        | SliceLabelMode::NameAndPercent
+        | SliceLabelMode::NameAndValue => {
+            let outside = solved_circle.outside_mask.iter().filter(|&&b| b).count();
+            let inside = solved_circle.outside_mask.len().saturating_sub(outside);
+            Some(ChartSliceLabelStats::new(inside, outside)?)
+        }
+    };
+    let polar = Some(ChartPolarStats::new(
+        pt_non_neg_from_f64("polar.radius", solved_circle.circle.r_outer)?,
+        slice_labels,
+    )?);
+
     primitives.extend(emitted_labels.leader_primitives);
     primitives.extend(emitted_labels.text_primitives);
     primitives.extend(legend_primitives);
@@ -616,6 +633,7 @@ fn render_polar(
             clip_state: ChartClipState::Unclipped,
             domains: None,
             segment_labels: None,
+            polar,
         },
         diagnostics,
     })
@@ -651,6 +669,7 @@ fn too_small_output(
             clip_state: ChartClipState::Unclipped,
             domains: None,
             segment_labels: None,
+            polar: None,
         },
         diagnostics,
     }

@@ -337,6 +337,7 @@ where
                 clip_state: ChartClipState::Unclipped,
                 domains: Some(domains),
                 segment_labels: None,
+                polar: None,
             },
             diagnostics,
         });
@@ -551,6 +552,7 @@ where
             clip_state: ctx.clip_state,
             domains: Some(domains),
             segment_labels: None,
+            polar: None,
         },
         diagnostics,
     })

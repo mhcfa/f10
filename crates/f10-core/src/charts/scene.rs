@@ -305,6 +305,76 @@ impl ChartSegmentLabelStats {
     }
 }
 
+/// Inside/outside slice label placement counts (`inside + outside >= 1`) for rendered polar charts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ChartSliceLabelStats {
+    inside: usize,
+    outside: usize,
+}
+
+impl ChartSliceLabelStats {
+    /// Constructs validated slice label placement counts, rejecting `inside + outside == 0` or `usize` overflow.
+    pub fn new(inside: usize, outside: usize) -> Result<Self, ChartError> {
+        let Some(total) = inside.checked_add(outside) else {
+            return Err(ChartError::InvalidInput {
+                field: "slice_labels",
+                message: format!("inside ({inside}) + outside ({outside}) overflows usize"),
+            });
+        };
+        if total == 0 {
+            return Err(ChartError::InvalidInput {
+                field: "slice_labels",
+                message: "inside + outside must be at least 1".to_owned(),
+            });
+        }
+        Ok(Self { inside, outside })
+    }
+
+    pub const fn inside(self) -> usize {
+        self.inside
+    }
+
+    pub const fn outside(self) -> usize {
+        self.outside
+    }
+
+    pub const fn total(self) -> usize {
+        self.inside + self.outside
+    }
+}
+
+/// Solved outer radius and optional slice-label placement counts for rendered polar charts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ChartPolarStats {
+    radius: Pt,
+    slice_labels: Option<ChartSliceLabelStats>,
+}
+
+impl ChartPolarStats {
+    /// Constructs validated polar telemetry, rejecting non-positive `radius`.
+    pub fn new(radius: Pt, slice_labels: Option<ChartSliceLabelStats>) -> Result<Self, ChartError> {
+        if !radius.is_positive() {
+            return Err(ChartError::Geometry(GeometryError {
+                field: "radius",
+                value: radius.get(),
+                kind: GeometryErrorKind::NonPositive,
+            }));
+        }
+        Ok(Self {
+            radius,
+            slice_labels,
+        })
+    }
+
+    pub const fn radius(self) -> Pt {
+        self.radius
+    }
+
+    pub const fn slice_labels(self) -> Option<ChartSliceLabelStats> {
+        self.slice_labels
+    }
+}
+
 /// Pure backend-neutral vector chart output in viewport-local top-left `pt` coordinates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChartScene {
@@ -316,6 +386,7 @@ pub struct ChartScene {
     pub clip_state: ChartClipState,
     pub domains: Option<ChartResolvedDomains>,
     pub segment_labels: Option<ChartSegmentLabelStats>,
+    pub polar: Option<ChartPolarStats>,
 }
 
 /// Chart-local diagnostic lifted 1:1 into `Diagnostic` by Pass 3 layout.
@@ -563,9 +634,9 @@ mod tests {
     use std::hash::{Hash, Hasher};
 
     use crate::charts::scene::{
-        ChartAxisBounds, ChartError, ChartMarkerShape, ChartPrimitive, ChartResolvedDomains,
-        ChartScene, ChartSegmentLabelStats, ChartStroke, ChartTextBaseline, ChartViewport,
-        marker_primitive, resolve_baseline_y,
+        ChartAxisBounds, ChartError, ChartMarkerShape, ChartPolarStats, ChartPrimitive,
+        ChartResolvedDomains, ChartScene, ChartSegmentLabelStats, ChartSliceLabelStats,
+        ChartStroke, ChartTextBaseline, ChartViewport, marker_primitive, resolve_baseline_y,
     };
     use crate::geometry::{GeometryError, GeometryErrorKind, Point, Pt, Size};
     use crate::spec::{Rgba, StrokeStyle};
@@ -865,6 +936,8 @@ mod tests {
         assert_eq_trait::<ChartAxisBounds>();
         assert_eq_trait::<ChartResolvedDomains>();
         assert_eq_trait::<ChartSegmentLabelStats>();
+        assert_eq_trait::<ChartSliceLabelStats>();
+        assert_eq_trait::<ChartPolarStats>();
         assert_eq_trait::<ChartScene>();
     }
 
@@ -901,5 +974,81 @@ mod tests {
         stats.record(false);
         stats.record(true);
         assert_eq!(stats, ChartSegmentLabelStats::new(2, 3).unwrap());
+    }
+
+    #[test]
+    fn chart_polar_stats_and_slice_label_stats_validate_invariants_and_hash_eq() {
+        // ChartSliceLabelStats rejects zero total and usize overflow.
+        assert!(matches!(
+            ChartSliceLabelStats::new(0, 0),
+            Err(ChartError::InvalidInput {
+                field: "slice_labels",
+                ..
+            })
+        ));
+        assert!(matches!(
+            ChartSliceLabelStats::new(usize::MAX, 1),
+            Err(ChartError::InvalidInput {
+                field: "slice_labels",
+                ..
+            })
+        ));
+        assert!(matches!(
+            ChartSliceLabelStats::new(1, usize::MAX),
+            Err(ChartError::InvalidInput {
+                field: "slice_labels",
+                ..
+            })
+        ));
+
+        let all_in = ChartSliceLabelStats::new(4, 0).unwrap();
+        assert_eq!(all_in.inside(), 4);
+        assert_eq!(all_in.outside(), 0);
+        assert_eq!(all_in.total(), 4);
+
+        let mixed = ChartSliceLabelStats::new(2, 3).unwrap();
+        assert_eq!(mixed.inside(), 2);
+        assert_eq!(mixed.outside(), 3);
+        assert_eq!(mixed.total(), 5);
+
+        let all_out = ChartSliceLabelStats::new(0, 4).unwrap();
+        assert_eq!(all_out.inside(), 0);
+        assert_eq!(all_out.outside(), 4);
+        assert_eq!(all_out.total(), 4);
+
+        let max_valid = ChartSliceLabelStats::new(usize::MAX, 0).unwrap();
+        assert_eq!(max_valid.total(), usize::MAX);
+
+        // ChartPolarStats rejects non-positive radius (0pt and negative).
+        for bad_radius in [Pt::ZERO, pt(-0.0), pt(-1.5)] {
+            assert_eq!(
+                ChartPolarStats::new(bad_radius, None),
+                Err(ChartError::Geometry(GeometryError {
+                    field: "radius",
+                    value: bad_radius.get(),
+                    kind: GeometryErrorKind::NonPositive,
+                }))
+            );
+            assert_eq!(
+                ChartPolarStats::new(bad_radius, Some(all_in)),
+                Err(ChartError::Geometry(GeometryError {
+                    field: "radius",
+                    value: bad_radius.get(),
+                    kind: GeometryErrorKind::NonPositive,
+                }))
+            );
+        }
+
+        let no_labels = ChartPolarStats::new(pt(48.5), None).unwrap();
+        assert_eq!(no_labels.radius(), pt(48.5));
+        assert_eq!(no_labels.slice_labels(), None);
+
+        let with_labels = ChartPolarStats::new(pt(48.5), Some(mixed)).unwrap();
+        let with_labels_copy = ChartPolarStats::new(pt(48.5), Some(mixed)).unwrap();
+        assert_eq!(with_labels.radius(), pt(48.5));
+        assert_eq!(with_labels.slice_labels(), Some(mixed));
+        assert_eq!(with_labels, with_labels_copy);
+        assert_eq!(hash_of(&with_labels), hash_of(&with_labels_copy));
+        assert_ne!(no_labels, with_labels);
     }
 }

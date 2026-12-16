@@ -71,9 +71,10 @@ pub use scales::{
 };
 pub use scene::{
     ChartAxisBounds, ChartClipState, ChartCompactMode, ChartDiagnostic, ChartError,
-    ChartMarkerShape, ChartOutput, ChartPrimitive, ChartResolvedDomains, ChartScene,
-    ChartSegmentLabelStats, ChartStroke, ChartText, ChartTextAnchor, ChartTextBaseline,
-    ChartViewport, PathCommand, marker_primitive, resolve_baseline_y,
+    ChartMarkerShape, ChartOutput, ChartPolarStats, ChartPrimitive, ChartResolvedDomains,
+    ChartScene, ChartSegmentLabelStats, ChartSliceLabelStats, ChartStroke, ChartText,
+    ChartTextAnchor, ChartTextBaseline, ChartViewport, PathCommand, marker_primitive,
+    resolve_baseline_y,
 };
 pub use stacked_horizontal_bars::{
     STACKED_HORIZONTAL_BARS_BAND_PADDING, StackedHorizontalBarsInput,
