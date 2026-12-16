@@ -94,7 +94,7 @@ Every layout call passes horizontal and vertical constraints of `Tight(pt)` (`mi
   - Passing `{ stroke: {} }` to `image()`, `chart()`, or `exhibit()` still triggers box wrapping (`options.stroke !== undefined`) with `stroke` omitted.
 - Paint order & dashes: Paints `opacity -> fill -> optional rounded clip -> child -> pop clip -> stroke -> pop opacity`. Shared dash patterns (`box`, `rule`, `table`, `chart`) use `"dashed" = [4w, 2w]` and `"dotted" = [w, 2w]` with butt caps (overflowing `f32` fails with `PDF_EMIT_FAILED`).
 - Visual-leaf and spacer shorthands:
-  - `spacer({ width?, height?, label? })`, `vSpacer(height, label?)`, and `hSpacer(width, label?)` build childless `box`es (`0` allowed; omitting both `width` and `height` throws `INVALID_VALUE`). `spacer()` rejects wider `BoxOptions` keys upfront with `INVALID_VALUE`.
+  - `spacer({ width?, height?, label? })`, `vSpacer(height, label?)`, and `hSpacer(width, label?)` build childless `box`es (`0` allowed; omitting both `width` and `height` throws `INVALID_VALUE`).
   - Childless `box`es with `fill` or `stroke` act as visual leaves counted as occupied in layout slack (`references/diagnostics-and-cli.md`).
 
 ### `stack` & `row`
