@@ -37,9 +37,7 @@ import {
   link,
   multiScenarioLines,
   page,
-  pageNumber,
   pageRef,
-  pageSize,
   pie,
   pieSlice,
   pointMarker,
@@ -163,7 +161,6 @@ const recGmFy26Pct =
 
 const subjectPeer = PEER_COMPS.find((p) => p.isSubject === true) ?? PEER_COMPS[0];
 const totalRegRevM = REGIONAL_MIX_FY26E.reduce((sum, r) => sum + r.revM, 0);
-const totalRegSharePct = REGIONAL_MIX_FY26E.reduce((sum, r) => sum + r.sharePct, 0);
 const totalRegBacklogGwh = REGIONAL_MIX_FY26E.reduce((sum, r) => sum + r.backlogGwh, 0);
 const weightedRegYoyPct =
   REGIONAL_MIX_FY26E.reduce((sum, r) => sum + r.revM * r.yoyPct, 0) / totalRegRevM;
@@ -298,7 +295,6 @@ const lightTheme = extendTheme(DECK_LIGHT_THEME, {
   colors: {
     accentTint: "#EBF2F8",
     forecastTint: "#EEF6F5",
-    subjectTint: "#E6EFF8",
     gradStart: "#D7E8F7",
     gradEnd: "#E6F4F1",
     coverTeal: "#3FB6A8",
@@ -417,24 +413,6 @@ const lightTheme = extendTheme(DECK_LIGHT_THEME, {
       weight: 700,
       leading: 10.6,
     },
-    tblPeer: {
-      extends: "tblSeg",
-      size: 8.2,
-      leading: 11.5,
-    },
-    tblPeerHeader: {
-      extends: "tblSegHeader",
-    },
-    tblPeerSub: {
-      extends: "tblPeer",
-      weight: 700,
-      strongWeight: null,
-    },
-    tblPeerTotal: {
-      extends: "tblPeerSub",
-      weight: 700,
-      color: "primary",
-    },
   },
   tableStyles: {
     regular: {
@@ -478,41 +456,6 @@ const lightTheme = extendTheme(DECK_LIGHT_THEME, {
       subtotalBottom: solidBorder(0.4, "borderLight"),
       totalTop: solidBorder(0.75, "primary"),
     },
-    appendixRegular: {
-      extends: "regular",
-      cellPadding: [4.0, 5],
-      headerPadding: [3.8, 5],
-      textStyle: "tblPeer",
-      headerTextStyle: "tblPeerHeader",
-      sectionTextStyle: "tblPeerHeader",
-      subtotalTextStyle: "tblPeerSub",
-      totalTextStyle: "tblPeerTotal",
-      sectionFill: null,
-      sectionTop: null,
-      sectionBottom: null,
-      subtotalTop: dashedBorder(0.65, "secondary"),
-      subtotalBottom: doubleBorder(0.7, 1.5, "primary"),
-      totalTop: solidBorder(0.75, "primary"),
-    },
-    regionalCompact: {
-      extends: "regular",
-      cellPadding: [3.5, 5],
-      headerPadding: [3.4, 5],
-      sectionTextStyle: null,
-      sectionFill: null,
-      subtotalFill: null,
-      topRule: solidBorder(0.9, "primary"),
-      bottomRule: doubleBorder(0.6, 1.2, "primary"),
-      headerRowRule: null,
-      headerBottom: solidBorder(0.6, "primary"),
-      rowRule: solidBorder(0.3, "borderLight"),
-      sectionTop: null,
-      sectionBottom: null,
-      subtotalTop: null,
-      subtotalBottom: null,
-      totalTop: dashedBorder(0.55, "secondary"),
-      colRule: solidBorder(0.3, "borderLight"),
-    },
   },
 });
 
@@ -520,7 +463,6 @@ const darkTheme = extendTheme(DECK_DARK_THEME, {
   colors: {
     accentTint: "#1E2E3F",
     forecastTint: "#183330",
-    subjectTint: "#203347",
     gradStart: "#1F354D",
     gradEnd: "#193A36",
   },
@@ -787,7 +729,7 @@ const tocPage = slidePage(
     },
     bottom: {
       kind: "footer",
-      note: "章节标题与页码均为可点击的 PDF 内部跳转链接。",
+      note: "章节标题与页码均为可点击的内部跳转链接。",
       cite: COMPANY.author,
       pageNumber: "page",
     },
@@ -802,11 +744,8 @@ const tocPage = slidePage(
         tag: "内容导航",
         title: "文档章节路线图",
         subtitle: "点击任意章节标题或印刷页码即可直接跳转至对应页面。",
-        footer: [
-          "覆盖 FY22–FY28E 历史数据与模型预测。附录 ",
-          link("#appendix-comps", strong("A-1")),
-          " 采用竖版美式信纸 (US Letter) 混排插页。",
-        ],
+        footer:
+          "覆盖 FY22–FY28E 历史数据与模型预测、全部 13 类图表展板、同业定位矩阵与足球场估值汇总。",
         label: "toc-list-module",
       },
       buildToc([
@@ -823,7 +762,6 @@ const tocPage = slidePage(
         { number: "10", title: "同业定位与市值矩阵", target: "sec-peer-matrix" },
         { number: "11", title: "足球场估值区间（深色）", target: "sec-valuation-range" },
         { number: "12", title: "平台架构与区域运营", target: "sec-architecture" },
-        { number: "A", title: "附录 A — 同业对比 (Letter)", target: "appendix-comps" },
         { number: "—", title: "结语与重要信息披露", target: "closing" },
       ]),
     ),
@@ -1116,7 +1054,7 @@ const execSummaryPage = slidePage(
                 theme: "dark",
                 fill: "canvas",
                 title: "估值定位与评级",
-                footer: `完整 ${PEER_COMPS.length} 家同业明细见附录 A-1。`,
+                footer: `完整 ${PEER_COMPS.length} 家同业对比见第 09–10 章。`,
                 label: "exec-dark-callout",
               },
               stack({ gap: 2.5, align: "stretch" }, [
@@ -2786,7 +2724,7 @@ const valuationRangePage = slidePage(
         tag: "综合矩阵",
         title: "估值方法汇总 ($/股)",
         subtitle: `中值对比现价 ${fmtPrice(COMPANY.spotPrice)}`,
-        footer: "完整同业估值倍数明细见附录 A-1。",
+        footer: "完整同业估值倍数对比见第 09–10 章。",
         label: "football-summary-mod",
       },
       stack({ gap: 4, align: "stretch" }, [
@@ -3113,293 +3051,7 @@ const architecturePage = slidePage(
   ]),
 );
 
-// ── 第 16 页：附录 — 可比公司明细（竖版 US Letter 612x792pt 混排插页） ───────
-const peerRows: TableRowSpec[] = [
-  ...PEER_COMPS.map((p) => {
-    const rowFill = p.isSubject ? "subjectTint" : undefined;
-    const textColor = p.isSubject ? "primary" : undefined;
-    return tableRow(
-      [
-        tableCell(p.isSubject ? strong(p.ticker) : p.ticker, { color: textColor }),
-        tableCell(p.isSubject ? strong(p.company) : p.company, { color: textColor }),
-        `$${p.marketCapB.toFixed(1)}B`,
-        `${p.evRevFy26e.toFixed(1)}x`,
-        tableCell(`${p.evEbitdaFy26e.toFixed(1)}x`, {
-          color: p.isSubject ? "positive" : undefined,
-        }),
-        fmtPct(p.revGrowthFy26e),
-        fmtPct(p.ebitdaMarginFy26e),
-        fmtPct(p.recurringSharePct),
-      ],
-      { fill: rowFill },
-    );
-  }),
-  tableRow(
-    [
-      "中位",
-      "可比公司中位数（不含 MGS）",
-      `$${PEER_MEDIAN.marketCapB.toFixed(1)}B`,
-      `${PEER_MEDIAN.evRevFy26e.toFixed(1)}x`,
-      `${PEER_MEDIAN.evEbitdaFy26e.toFixed(1)}x`,
-      fmtPct(PEER_MEDIAN.revGrowthFy26e),
-      fmtPct(PEER_MEDIAN.ebitdaMarginFy26e),
-      fmtPct(PEER_MEDIAN.recurringSharePct),
-    ],
-    { kind: "subtotal" },
-  ),
-];
-
-const regionalTableRows: TableRowSpec[] = [
-  ...REGIONAL_MIX_FY26E.map((r) =>
-    tableRow([
-      r.region,
-      fmtDollarM(r.revM),
-      fmtPct(r.sharePct),
-      `${r.backlogGwh.toFixed(1)} GWh`,
-      fmtSignedPct(r.yoyPct),
-    ]),
-  ),
-  tableRow(
-    [
-      "全球业务总计",
-      fmtDollarM(totalRegRevM),
-      fmtPct(totalRegSharePct),
-      `${totalRegBacklogGwh.toFixed(1)} GWh`,
-      fmtSignedPct(weightedRegYoyPct),
-    ],
-    { kind: "total" },
-  ),
-];
-
-const appendixCompsPage = slidePage(
-  "16:9",
-  {
-    id: "appendix-comps",
-    size: pageSize("Letter"),
-    pageNumber: "A-1",
-    bookmark: "附录 A：可比公司估值",
-    top: {
-      left: {
-        kind: "branding",
-        title: COMPANY.name,
-        subtitle: "附录 A  |  竖版 US Letter 插页 (612x792pt)",
-      },
-      right: ["第 ", pageNumber(), " 页"],
-    },
-    bottom: {
-      kind: "footer",
-      note: "标的公司 MGS 以浅蓝色底纹高亮；估值倍数基于 FY26E 市场一致预期及北桥机构研究预测。",
-      cite: `${COMPANY.author}；公开披露文件`,
-      pageNumber: "page",
-    },
-    eyebrow: "附录 A  |  可比公司分析",
-    title: "同业估值倍数与区域在手订单明细",
-    lead: "单份 PDF 内的混排竖版 US Letter 附表，展示 f10 逐页独立画布尺寸求解能力。",
-    titleBand: "auto",
-  },
-  stack({ gap: 10, align: "stretch", label: "appendix-body-stack" }, [
-    stack({ gap: 5, align: "stretch" }, [
-      row({ justify: "space-between", valign: "center" }, [
-        text("moduleTitle", "表 A-1：公用事业储能与电网控制可比公司（FY26E）"),
-        text("monoSmall", `股价截至 ${COMPANY.date}`, { align: "end" }),
-      ]),
-      table({
-        tableStyle: "appendixRegular",
-        label: "appendix-peer-table",
-        columns: [
-          tableColumn(pt(46), { align: "start" }),
-          tableColumn(fr(2.2), { align: "start" }),
-          tableColumn(pt(56), { align: "end" }),
-          tableColumn(pt(54), { align: "end" }),
-          tableColumn(pt(62), { align: "end" }),
-          tableColumn(pt(54), { align: "end" }),
-          tableColumn(pt(56), { align: "end" }),
-          tableColumn(pt(56), { align: "end" }),
-        ],
-        headers: [
-          tableHeaderRow([
-            tableCell("证券标的", { colSpan: 2, align: "start" }),
-            tableCell("估值倍数 (FY26E)", { colSpan: 3, align: "center" }),
-            tableCell("经营质量 (FY26E)", { colSpan: 3, align: "center" }),
-          ]),
-          tableHeaderRow([
-            "代码",
-            "公司名称",
-            "总市值",
-            "EV / 营收",
-            "EV / EBITDA",
-            "营收增速",
-            "EBITDA 率",
-            "经常性占比",
-          ]),
-        ],
-        rows: peerRows,
-      }),
-    ]),
-
-    grid({ cols: 4, gap: 10, align: "stretch", valign: "stretch" }, [
-      box(
-        {
-          fill: "subjectTint",
-          stroke: { weight: 0.55, color: "secondary" },
-          radius: 4,
-          padding: [9, 10],
-        },
-        stack({ gap: 2 }, [
-          text("cardKicker", "EV / EBITDA 价差"),
-          text(
-            "cardMetric",
-            `${(subjectPeer.evEbitdaFy26e - PEER_MEDIAN.evEbitdaFy26e).toFixed(1)}x`,
-            { color: "positive" },
-          ),
-          text(
-            "monoSmall",
-            `${subjectPeer.evEbitdaFy26e.toFixed(1)}x vs 中位 ${PEER_MEDIAN.evEbitdaFy26e.toFixed(1)}x`,
-          ),
-        ]),
-      ),
-      box(
-        {
-          fill: "forecastTint",
-          stroke: { weight: 0.55, color: "borderStrong" },
-          radius: 4,
-          padding: [9, 10],
-        },
-        stack({ gap: 2 }, [
-          text("cardKicker", "营收增速优势"),
-          text(
-            "cardMetric",
-            `+${(subjectPeer.revGrowthFy26e - PEER_MEDIAN.revGrowthFy26e).toFixed(1)}pp`,
-            { color: "positive" },
-          ),
-          text(
-            "monoSmall",
-            `${fmtPct(subjectPeer.revGrowthFy26e)} vs 中位 ${fmtPct(PEER_MEDIAN.revGrowthFy26e)}`,
-          ),
-        ]),
-      ),
-      box(
-        {
-          fill: "surface",
-          stroke: { weight: 0.55, color: "borderStrong" },
-          radius: 4,
-          padding: [9, 10],
-        },
-        stack({ gap: 2 }, [
-          text("cardKicker", "EBITDA 率优势"),
-          text(
-            "cardMetric",
-            `+${(subjectPeer.ebitdaMarginFy26e - PEER_MEDIAN.ebitdaMarginFy26e).toFixed(1)}pp`,
-          ),
-          text(
-            "monoSmall",
-            `${fmtPct(subjectPeer.ebitdaMarginFy26e)} vs 中位 ${fmtPct(PEER_MEDIAN.ebitdaMarginFy26e)}`,
-          ),
-        ]),
-      ),
-      box(
-        {
-          fill: "surface",
-          stroke: { weight: 0.55, color: "borderStrong" },
-          radius: 4,
-          padding: [9, 10],
-        },
-        stack({ gap: 2 }, [
-          text("cardKicker", "经常性占比优势"),
-          text(
-            "cardMetric",
-            `+${(subjectPeer.recurringSharePct - PEER_MEDIAN.recurringSharePct).toFixed(1)}pp`,
-          ),
-          text(
-            "monoSmall",
-            `${fmtPct(subjectPeer.recurringSharePct)} vs 中位 ${fmtPct(PEER_MEDIAN.recurringSharePct)}`,
-          ),
-        ]),
-      ),
-    ]),
-
-    stack({ gap: 5, align: "stretch" }, [
-      row({ justify: "space-between", valign: "center" }, [
-        text("moduleTitle", "表 A-2：分区域营收与在手签约订单（FY26E）"),
-        text("monoSmall", "按 ISO / 电网调度区域划分", { align: "end" }),
-      ]),
-      table({
-        tableStyle: "regionalCompact",
-        label: "appendix-regional-table",
-        columns: [
-          tableColumn(fr(2.6), { align: "start" }),
-          tableColumn(pt(74), { align: "end" }),
-          tableColumn(pt(64), { align: "end" }),
-          tableColumn(pt(78), { align: "end" }),
-          tableColumn(pt(68), { align: "end" }),
-        ],
-        headers: [
-          tableHeaderRow([
-            "区域市场 / 主要电网运营商",
-            "FY26E 营收",
-            "营收占比",
-            "在手订单",
-            "同比增速",
-          ]),
-        ],
-        rows: regionalTableRows,
-      }),
-    ]),
-
-    box(
-      {
-        fill: "cardFill",
-        stroke: { weight: 0.6, color: "borderStrong" },
-        radius: 5,
-        padding: [12, 14],
-        label: "appendix-methodology-box",
-      },
-      stack({ gap: 7, align: "stretch" }, [
-        text("cardKicker", "估值方法与口径说明"),
-        bulletList(
-          "16:9",
-          [
-            {
-              lead: "企业价值口径：",
-              body: `MGS 总市值（${COMPANY.dilutedSharesM.toFixed(1)}M 摊薄股本 × ${fmtPrice(COMPANY.spotPrice)} = ${fmtDollarM(COMPANY.marketCapM)}）扣除净现金（${fmtDollarM(COMPANY.netCashM)}），得出 EV 为 ${fmtDollarM(COMPANY.enterpriseValueM)}。`,
-            },
-            {
-              lead: "估值重估弹性：",
-              body: `按同业中位 ${PEER_MEDIAN.evEbitdaFy26e.toFixed(1)}x FY26E EBITDA 乘以 ${fmtDollarM(ebitdaFy26)} 并加回净现金 ${fmtDollarM(COMPANY.netCashM)}，对应 $${((ebitdaFy26 * PEER_MEDIAN.evEbitdaFy26e + COMPANY.netCashM) / COMPANY.dilutedSharesM).toFixed(2)}/股（未计软件溢价）。`,
-            },
-            {
-              lead: "目标价构建：",
-              body: `12个月目标价 ${fmtPrice(COMPANY.targetPrice12m)} 对应 ${((COMPANY.targetPrice12m * COMPANY.dilutedSharesM - COMPANY.netCashM) / ebitdaFy26).toFixed(1)}x FY26E EBITDA（${((COMPANY.targetPrice12m * COMPANY.dilutedSharesM - COMPANY.netCashM) / ANNUAL.ebitda[idxFy27]).toFixed(1)}x FY27E），位于基准与乐观路径之间。`,
-            },
-            {
-              lead: "经常性收入定义：",
-              body: `合并统计 GridOS 软件遥测收入（${fmtDollarM(SEGMENTS[2].fy26e)}）与多年期全生命周期运维合同（${fmtDollarM(SEGMENTS[3].fy26e)}），不含一次性并网调试费。`,
-            },
-            {
-              lead: "历史可比性：",
-              body: "FY24–FY25 采用经审计财报数据；可比公司采用日历化 FY26E 一致预期倍数，并统一剔除股权激励费用影响。",
-            },
-          ],
-          { marker: "square", itemGap: 4.5, label: "appendix-method-bullets" },
-        ),
-      ]),
-    ),
-
-    spring(1),
-
-    takeawayBox(
-      "16:9",
-      [
-        strong("附表结论："),
-        `仅回归同业中位数 EV/EBITDA 即隐含 +\u2060$${((ebitdaFy26 * PEER_MEDIAN.evEbitdaFy26e + COMPANY.netCashM) / COMPANY.dilutedSharesM - COMPANY.spotPrice).toFixed(2)}/股上行空间。`,
-        link("#toc", strong("返回目录 →")),
-      ],
-      { tone: "primary", label: "appendix-takeaway" },
-    ),
-  ]),
-);
-
-// ── 第 17 页：结语与重要信息披露 ─────────────────────────────────────────────
+// ── 第 16 页：结语与重要信息披露 ─────────────────────────────────────────────
 const closingPage = slidePage(
   "16:9",
   {
@@ -3447,7 +3099,7 @@ const closingPage = slidePage(
           "  ·  ",
           link("#sec-valuation-range", "足球场估值"),
           "  ·  ",
-          link("#appendix-comps", "附录 A-1"),
+          link("#sec-architecture", "平台架构"),
         ],
         label: "closing-hero",
       }),
@@ -3486,7 +3138,6 @@ const spec = document({
     peerMatrixPage,
     valuationRangePage,
     architecturePage,
-    appendixCompsPage,
     closingPage,
   ],
 });
