@@ -1,16 +1,16 @@
 //! Pure in-memory document compiler core for `f10`.
 
-pub mod charts;
+pub(crate) mod charts;
 pub(crate) mod compiler;
-pub mod diagnostic;
-pub mod error;
-pub mod fonts;
+pub(crate) mod diagnostic;
+pub(crate) mod error;
+pub(crate) mod fonts;
 pub mod format;
-pub mod geometry;
-pub mod id;
-pub mod images;
-pub mod spec;
-pub mod text;
+pub(crate) mod geometry;
+pub(crate) mod id;
+pub(crate) mod images;
+pub(crate) mod spec;
+pub(crate) mod text;
 
 pub use compiler::{
     CompiledDocument, DebugPdfOptions, DocumentSummary, MarkdownOptions, MarkdownView,

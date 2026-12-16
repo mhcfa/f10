@@ -135,10 +135,6 @@ struct ValidatedChartStroke {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum PathSeg {
     Line((f64, f64)),
-    Quad {
-        ctrl: (f64, f64),
-        to: (f64, f64),
-    },
     Cubic {
         ctrl1: (f64, f64),
         ctrl2: (f64, f64),
@@ -157,10 +153,6 @@ struct Subpath {
 enum EmuPathCmd {
     MoveTo(i64, i64),
     LineTo(i64, i64),
-    QuadTo {
-        ctrl: (i64, i64),
-        to: (i64, i64),
-    },
     CubicTo {
         ctrl1: (i64, i64),
         ctrl2: (i64, i64),
@@ -1287,12 +1279,6 @@ fn write_cust_geom(
                         EmuPathCmd::LineTo(px, py) => {
                             w.elem("a:lnTo", &[], |w| write_emu_pt(w, px, py))?;
                         }
-                        EmuPathCmd::QuadTo { ctrl, to } => {
-                            w.elem("a:quadBezTo", &[], |w| {
-                                write_emu_pt(w, ctrl.0, ctrl.1)?;
-                                write_emu_pt(w, to.0, to.1)
-                            })?;
-                        }
                         EmuPathCmd::CubicTo { ctrl1, ctrl2, to } => {
                             w.elem("a:cubicBezTo", &[], |w| {
                                 write_emu_pt(w, ctrl1.0, ctrl1.1)?;
@@ -1399,14 +1385,6 @@ fn build_custom_geom_shape<'a>(
                     let (tx, ty) = include_pt(to)?;
                     raw_cmds.push(EmuPathCmd::LineTo(tx, ty));
                 }
-                PathSeg::Quad { ctrl, to } => {
-                    let ctrl_emu = include_pt(ctrl)?;
-                    let to_emu = include_pt(to)?;
-                    raw_cmds.push(EmuPathCmd::QuadTo {
-                        ctrl: ctrl_emu,
-                        to: to_emu,
-                    });
-                }
                 PathSeg::Cubic { ctrl1, ctrl2, to } => {
                     let c1_emu = include_pt(ctrl1)?;
                     let c2_emu = include_pt(ctrl2)?;
@@ -1446,12 +1424,6 @@ fn build_custom_geom_shape<'a>(
             EmuPathCmd::MoveTo(px, py) | EmuPathCmd::LineTo(px, py) => {
                 *px -= min_x;
                 *py -= min_y;
-            }
-            EmuPathCmd::QuadTo { ctrl, to } => {
-                ctrl.0 -= min_x;
-                ctrl.1 -= min_y;
-                to.0 -= min_x;
-                to.1 -= min_y;
             }
             EmuPathCmd::CubicTo { ctrl1, ctrl2, to } => {
                 ctrl1.0 -= min_x;
@@ -1543,16 +1515,6 @@ fn parse_subpaths(commands: &[PathCommand], node_id: NodeId) -> Result<Vec<Subpa
                 });
                 sp.segments.push(PathSeg::Line(p));
             }
-            PathCommand::QuadTo { ctrl, to } => {
-                let c = pt_pair("chart path quadTo.ctrl", ctrl)?;
-                let t = pt_pair("chart path quadTo.to", to)?;
-                let sp = current.get_or_insert_with(|| Subpath {
-                    start: last_closed_start.take().unwrap_or((0.0, 0.0)),
-                    segments: Vec::new(),
-                    closed: false,
-                });
-                sp.segments.push(PathSeg::Quad { ctrl: c, to: t });
-            }
             PathCommand::CubicTo { ctrl1, ctrl2, to } => {
                 let c1 = pt_pair("chart path cubicTo.ctrl1", ctrl1)?;
                 let c2 = pt_pair("chart path cubicTo.ctrl2", ctrl2)?;
@@ -1613,10 +1575,6 @@ fn subpaths_control_bbox(subpaths: &[Subpath]) -> Option<Aabb> {
         for seg in &sp.segments {
             match *seg {
                 PathSeg::Line(to) => include(to),
-                PathSeg::Quad { ctrl, to } => {
-                    include(ctrl);
-                    include(to);
-                }
                 PathSeg::Cubic { ctrl1, ctrl2, to } => {
                     include(ctrl1);
                     include(ctrl2);
@@ -1639,10 +1597,6 @@ fn flatten_subpath(subpath: &Subpath) -> Vec<(f64, f64)> {
                 pts.push(to);
                 cursor = to;
             }
-            PathSeg::Quad { ctrl, to } => {
-                flatten_quad_bezier(cursor, ctrl, to, 0, &mut pts);
-                cursor = to;
-            }
             PathSeg::Cubic { ctrl1, ctrl2, to } => {
                 flatten_cubic_bezier(cursor, ctrl1, ctrl2, to, 0, &mut pts);
                 cursor = to;
@@ -1654,27 +1608,6 @@ fn flatten_subpath(subpath: &Subpath) -> Vec<(f64, f64)> {
 
 fn midpoint(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
     (0.5 * (a.0 + b.0), 0.5 * (a.1 + b.1))
-}
-
-fn flatten_quad_bezier(
-    p0: (f64, f64),
-    p1: (f64, f64),
-    p2: (f64, f64),
-    depth: u8,
-    out: &mut Vec<(f64, f64)>,
-) {
-    // Exact maximum chord deviation occurs at t = 0.5: `B(0.5) - L(0.5) = 0.5 * p1 - 0.25 * (p0 + p2)`.
-    let dx = 0.5 * p1.0 - 0.25 * (p0.0 + p2.0);
-    let dy = 0.5 * p1.1 - 0.25 * (p0.1 + p2.1);
-    if depth >= BEZIER_MAX_DEPTH || (dx * dx + dy * dy) <= BEZIER_FLATNESS_PT * BEZIER_FLATNESS_PT {
-        out.push(p2);
-        return;
-    }
-    let m01 = midpoint(p0, p1);
-    let m12 = midpoint(p1, p2);
-    let mid = midpoint(m01, m12);
-    flatten_quad_bezier(p0, m01, mid, depth + 1, out);
-    flatten_quad_bezier(mid, m12, p2, depth + 1, out);
 }
 
 fn flatten_cubic_bezier(
@@ -2016,8 +1949,9 @@ mod tests {
             PathCommand::LineTo(p(10.0, 12.0)),
             PathCommand::Close,
             // Another post-Close segment continues from (3, 4).
-            PathCommand::QuadTo {
-                ctrl: p(5.0, 20.0),
+            PathCommand::CubicTo {
+                ctrl1: p(5.0, 20.0),
+                ctrl2: p(10.0, 20.0),
                 to: p(15.0, 20.0),
             },
         ];
@@ -2035,8 +1969,9 @@ mod tests {
             parsed[1],
             Subpath {
                 start: (3.0, 4.0),
-                segments: vec![PathSeg::Quad {
-                    ctrl: (5.0, 20.0),
+                segments: vec![PathSeg::Cubic {
+                    ctrl1: (5.0, 20.0),
+                    ctrl2: (10.0, 20.0),
                     to: (15.0, 20.0),
                 }],
                 closed: false,
@@ -2053,30 +1988,6 @@ mod tests {
 
     #[test]
     fn bezier_flattening_is_deterministic_and_within_flatness_tolerance() {
-        // Quadratic arch from (0,0) via (50,100) to (100,0): exact curve y(t) = 200*t*(1-t).
-        let quad = Subpath {
-            start: (0.0, 0.0),
-            segments: vec![PathSeg::Quad {
-                ctrl: (50.0, 100.0),
-                to: (100.0, 0.0),
-            }],
-            closed: false,
-        };
-        let q1 = flatten_subpath(&quad);
-        let q2 = flatten_subpath(&quad);
-        assert_eq!(q1, q2);
-        assert!(q1.len() > 8, "curved quad must subdivide, got {}", q1.len());
-        assert_eq!(q1.first(), Some(&(0.0, 0.0)));
-        assert_eq!(q1.last(), Some(&(100.0, 0.0)));
-        // Every flattened vertex must lie exactly on the quadratic parabola y = 4 * x * (100 - x) / 200.
-        for &(x, y) in &q1 {
-            let expected_y = 2.0 * x * (100.0 - x) / 100.0;
-            assert!(
-                (y - expected_y).abs() < 1e-9,
-                "vertex ({x}, {y}) deviates from parabola (expected y={expected_y})"
-            );
-        }
-
         // Cubic S-curve from (0,0) ctrl1=(20,80) ctrl2=(80,-80) to=(100,0).
         let cubic = Subpath {
             start: (0.0, 0.0),
@@ -2758,13 +2669,14 @@ mod tests {
                     fill: Some(BLUE),
                     stroke: None,
                 },
-                // 13: Native Path exercising MoveTo/LineTo/QuadTo/CubicTo/Close.
+                // 13: Native Path exercising MoveTo/LineTo/CubicTo/Close.
                 ChartPrimitive::Path {
                     commands: vec![
                         PathCommand::MoveTo(p(110.0, 70.0)),
                         PathCommand::LineTo(p(140.0, 70.0)),
-                        PathCommand::QuadTo {
-                            ctrl: p(155.0, 85.0),
+                        PathCommand::CubicTo {
+                            ctrl1: p(155.0, 80.0),
+                            ctrl2: p(155.0, 90.0),
                             to: p(140.0, 100.0),
                         },
                         PathCommand::CubicTo {
@@ -2968,10 +2880,9 @@ mod tests {
                 .is_some()
         );
 
-        // Native Bezier Path preserves quadBezTo & cubicBezTo & close.
+        // Native Bezier Path preserves cubicBezTo & close.
         let p13 = poly_path(children[13]);
-        assert_eq!(p13.children_named("a:quadBezTo").len(), 1);
-        assert_eq!(p13.children_named("a:cubicBezTo").len(), 1);
+        assert_eq!(p13.children_named("a:cubicBezTo").len(), 2);
         assert_eq!(p13.children_named("a:close").len(), 1);
 
         // Open multi-subpath stroked path has 2 moveTo and fill="none".
@@ -3145,12 +3056,13 @@ mod tests {
                             fill: Some(BLUE),
                             stroke: None,
                         },
-                        // 5: Inside quadratic & cubic Bezier Path -> native curves preserved!
+                        // 5: Inside cubic Bezier Path -> native curves preserved!
                         ChartPrimitive::Path {
                             commands: vec![
                                 PathCommand::MoveTo(p(50.0, 50.0)),
-                                PathCommand::QuadTo {
-                                    ctrl: p(70.0, 45.0),
+                                PathCommand::CubicTo {
+                                    ctrl1: p(65.0, 45.0),
+                                    ctrl2: p(75.0, 45.0),
                                     to: p(90.0, 50.0),
                                 },
                                 PathCommand::CubicTo {
@@ -3175,12 +3087,13 @@ mod tests {
                             fill: None,
                             stroke: Some(solid_stroke(1.0)),
                         },
-                        // 7: Straddling quadratic Bezier stroked Path -> subdivided & clipped (`a:lnTo`).
+                        // 7: Second straddling cubic Bezier arch stroked Path -> subdivided & clipped (`a:lnTo`).
                         ChartPrimitive::Path {
                             commands: vec![
                                 PathCommand::MoveTo(p(20.0, 80.0)),
-                                PathCommand::QuadTo {
-                                    ctrl: p(100.0, 20.0),
+                                PathCommand::CubicTo {
+                                    ctrl1: p(75.0, 20.0),
+                                    ctrl2: p(125.0, 20.0),
                                     to: p(180.0, 80.0),
                                 },
                             ],
@@ -3367,18 +3280,16 @@ mod tests {
                 .child("a:custGeom")
                 .is_some()
         );
-        // 5: Inside Bezier preserves native quadBezTo & cubicBezTo.
+        // 5: Inside Bezier preserves native cubicBezTo.
         let p5 = children[5].descendants_named("a:path")[0];
-        assert_eq!(p5.children_named("a:quadBezTo").len(), 1);
-        assert_eq!(p5.children_named("a:cubicBezTo").len(), 1);
+        assert_eq!(p5.children_named("a:cubicBezTo").len(), 2);
         // 6: Straddling cubic Bezier flattened to `a:lnTo` (no cubicBezTo).
         let p6 = children[6].descendants_named("a:path")[0];
         assert_eq!(p6.children_named("a:cubicBezTo").len(), 0);
         assert!(!p6.children_named("a:lnTo").is_empty());
-        // 7: Straddling quadratic Bezier flattened to `a:lnTo` (no quadBezTo / cubicBezTo).
+        // 7: Straddling cubic Bezier arch flattened to `a:lnTo` (no cubicBezTo).
         let p7 = children[7].descendants_named("a:path")[0];
         assert_eq!(p7.attr("fill"), Some("none"));
-        assert_eq!(p7.children_named("a:quadBezTo").len(), 0);
         assert_eq!(p7.children_named("a:cubicBezTo").len(), 0);
         assert!(!p7.children_named("a:lnTo").is_empty());
         // 8: Open polyline exiting & re-entering twice -> 3 disconnected `a:moveTo` runs.

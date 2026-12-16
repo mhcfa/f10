@@ -206,7 +206,8 @@ impl LinearScale {
         (self.bounds.min(), self.bounds.max())
     }
 
-    pub const fn range(&self) -> (Pt, Pt) {
+    #[cfg(test)]
+    pub(crate) const fn range(&self) -> (Pt, Pt) {
         self.range
     }
 
@@ -271,23 +272,28 @@ impl BandScale {
         })
     }
 
-    pub fn categories(&self) -> &[String] {
+    #[cfg(test)]
+    pub(crate) fn categories(&self) -> &[String] {
         &self.categories
     }
 
-    pub fn len(&self) -> usize {
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
         self.categories.len()
     }
 
-    pub fn is_empty(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
         self.categories.is_empty()
     }
 
-    pub const fn range(&self) -> (Pt, Pt) {
+    #[cfg(test)]
+    pub(crate) const fn range(&self) -> (Pt, Pt) {
         self.range
     }
 
-    pub const fn step(&self) -> f64 {
+    #[cfg(test)]
+    pub(crate) const fn step(&self) -> f64 {
         self.step_f64
     }
 

@@ -1960,7 +1960,7 @@ fn overlay_polish_scenario_5_primary_label_polyline_backdrop_and_contrast_gating
                 }
                 prev = Some(cur);
             }
-            PathCommand::QuadTo { .. } | PathCommand::CubicTo { .. } | PathCommand::Close => {}
+            PathCommand::CubicTo { .. } | PathCommand::Close => {}
         }
     }
     assert!(

@@ -7,10 +7,13 @@ mod xy;
 
 use std::num::NonZeroUsize;
 
-pub(crate) use self::xy::render_xy_cartesian_frame_with_premeasured;
-pub use self::xy::{
-    BubbleSizeLegendSample, BubbleSizeLegendSpec, SolvedXyPlotBox, XyCartesianFrameSpec,
-    XyPlotContext, render_xy_cartesian_frame, render_xy_cartesian_frame_with, solve_xy_plot_box,
+pub(crate) use self::xy::{
+    BubbleSizeLegendSample, BubbleSizeLegendSpec, XyCartesianFrameSpec, XyPlotContext,
+    render_xy_cartesian_frame_with_premeasured,
+};
+#[cfg(test)]
+pub(crate) use self::xy::{
+    render_xy_cartesian_frame, render_xy_cartesian_frame_with, solve_xy_plot_box,
 };
 
 use crate::charts::legend::{FrameSpacing, ViewportDensity, format_chart_too_small_message};
@@ -27,7 +30,7 @@ use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::ValueFormatSpec;
 use crate::geometry::{Point, Pt, Rect};
-pub use crate::spec::{ChartLegendLoc, ValueDomainMode};
+pub(crate) use crate::spec::{ChartLegendLoc, ValueDomainMode};
 use crate::spec::{Rgba, StrokeStyle};
 use crate::text::{FontMeasurer, MissingGlyph, format_missing_glyphs_message};
 
@@ -107,19 +110,17 @@ pub struct SolvedPlotBox {
     pub legend_card_box: Option<Rect>,
 }
 
-/// Mutable plot-rendering context supplied to `render_cartesian_frame_with` callbacks.
-pub struct CartesianPlotContext<'a> {
+/// Mutable plot-rendering context supplied to `render_cartesian_frame_with_premeasured` callbacks.
+pub(crate) struct CartesianPlotContext<'a> {
     pub plot_box: Rect,
     pub resolved_viewport: ResolvedChartViewport,
     pub orientation: ChartOrientation,
-    pub categories: &'a [String],
     pub category_scale: &'a BandScale,
     pub value_scale: &'a LinearScale,
     pub value_fmt: Option<&'a ValueFormatSpec>,
     pub secondary_value_scale: Option<&'a LinearScale>,
     pub primary_axis_label_box: Option<Rect>,
     pub secondary_axis_label_box: Option<Rect>,
-    pub forecast_start: Option<usize>,
     pub legend_card_box: Option<Rect>,
     pub external_legend_boxes: &'a [Rect],
     pub frame_label_boxes: &'a [Rect],
@@ -197,7 +198,8 @@ pub fn solve_value_domain(
 }
 
 /// Solves exact `FontMeasurer`-driven Cartesian margins and `plotBox` bounds with zero silent clamp.
-pub fn solve_plot_box(
+#[cfg(test)]
+pub(crate) fn solve_plot_box(
     spec: &CartesianFrameSpec,
     viewport: ChartViewport,
     theme: &ChartTheme,
@@ -245,7 +247,8 @@ pub(crate) fn validate_forecast_start(
 }
 
 /// Renders a standalone Cartesian frame (axes, gridlines, forecast zone, ticks, axis label, legend).
-pub fn render_cartesian_frame(
+#[cfg(test)]
+pub(crate) fn render_cartesian_frame(
     spec: &CartesianFrameSpec,
     viewport: ChartViewport,
     theme: &ChartTheme,
@@ -256,7 +259,8 @@ pub fn render_cartesian_frame(
 
 /// Renders a Cartesian frame with a caller plot callback emitting clipped/unclipped primitives
 /// and plot-level diagnostics/missing glyphs in deterministic z-order.
-pub fn render_cartesian_frame_with<F>(
+#[cfg(test)]
+pub(crate) fn render_cartesian_frame_with<F>(
     spec: &CartesianFrameSpec,
     viewport: ChartViewport,
     theme: &ChartTheme,
@@ -433,14 +437,12 @@ where
         plot_box,
         resolved_viewport: solved.resolved_viewport,
         orientation: spec.orientation,
-        categories: &spec.categories,
         category_scale: &category_scale,
         value_scale: &value_scale,
         value_fmt: spec.value_fmt.as_ref(),
         secondary_value_scale: secondary_value_scale.as_ref(),
         primary_axis_label_box: axis_label_boxes.primary,
         secondary_axis_label_box: axis_label_boxes.secondary,
-        forecast_start: spec.forecast_start,
         legend_card_box: solved.legend_card_box,
         external_legend_boxes: &external_legend_boxes,
         frame_label_boxes: &frame_label_boxes,

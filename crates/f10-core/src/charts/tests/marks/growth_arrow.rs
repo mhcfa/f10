@@ -226,7 +226,7 @@ fn path_segments(commands: &[PathCommand]) -> Vec<Segment2D> {
                 }
                 cur = Some(next);
             }
-            PathCommand::QuadTo { .. } | PathCommand::CubicTo { .. } | PathCommand::Close => {}
+            PathCommand::CubicTo { .. } | PathCommand::Close => {}
         }
     }
     segs

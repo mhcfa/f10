@@ -25,7 +25,7 @@ use crate::charts::scene::{ChartClipState, ChartError, ChartMarkerShape};
 use crate::charts::theme::ChartTheme;
 use crate::format::{ValueFormatSpec, format_number};
 use crate::geometry::Rect;
-pub use crate::spec::{CategoryLinePosition, MarkLabelPlacement};
+pub(crate) use crate::spec::{CategoryLinePosition, MarkLabelPlacement};
 use crate::spec::{Rgba, SeriesMarker, StrokeStyle, ValueDomainMode};
 
 pub(crate) use self::bar_label::{
@@ -60,13 +60,15 @@ pub(crate) use self::scoring::{
     LabelSlotScore, compute_hard_overlap_area, compute_series_overlap_score, emit_label_backdrop,
     expand_label_backdrop, label_backdrop_pad_y_pt, score_label_slot,
 };
+#[cfg(test)]
+pub(crate) use self::xy::collect_xy_mark_legend_entries;
 pub(crate) use self::xy::{
     XyAxisLimitKinds, finalize_xy_overlay_marks_and_collisions, resolve_xy_chart_legend,
     validate_xy_marks,
 };
-pub use self::xy::{
+pub(crate) use self::xy::{
     XyBandMark, XyBandSpan, XyCalloutMark, XyChartMark, XyPointMarkerMark, XyReferenceLineMark,
-    collect_xy_mark_domain_values, collect_xy_mark_legend_entries,
+    collect_xy_mark_domain_values,
 };
 
 /// Default fill alpha multiplier for `band` overlay marks when `opacity` is omitted.

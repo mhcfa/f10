@@ -3,100 +3,111 @@
 //! Strictly decoupled from `crate::compiler::*`, `krilla`, `parley`, and `usvg`.
 
 pub(crate) mod bars;
-pub mod cartesian;
-pub mod football_field;
-pub mod grouped_bars;
-pub mod grouped_horizontal_bars;
-pub mod horizontal_bars;
+pub(crate) mod cartesian;
+pub(crate) mod football_field;
+pub(crate) mod grouped_bars;
+pub(crate) mod grouped_horizontal_bars;
+pub(crate) mod horizontal_bars;
 pub(crate) mod legend;
-pub mod marks;
-pub mod multi_scenario_lines;
-pub mod polar;
-pub mod scales;
-pub mod scene;
-pub mod stacked_horizontal_bars;
-pub mod stacked_timeline_bars;
-pub mod theme;
-pub mod timeline_bars;
-pub mod variance_bridge;
-pub mod xy;
+pub(crate) mod marks;
+pub(crate) mod multi_scenario_lines;
+pub(crate) mod polar;
+pub(crate) mod scales;
+pub(crate) mod scene;
+pub(crate) mod stacked_horizontal_bars;
+pub(crate) mod stacked_timeline_bars;
+pub(crate) mod theme;
+pub(crate) mod timeline_bars;
+pub(crate) mod variance_bridge;
+pub(crate) mod xy;
 
 #[cfg(test)]
 mod tests;
 
 use crate::text::FontMeasurer;
 
-pub use crate::spec::{
+#[cfg(test)]
+pub(crate) use crate::spec::{
     BarColorMode, BridgeStepKind, BubbleSizeLegendLoc, CategoryLinePosition, EndLabelMode,
     MarkLabelPlacement, PieLegendLoc, SegmentLabelMode, SeriesMarker, SliceLabelMode,
     SliceLabelPlacement, XyAxis,
 };
-pub use bars::{BarSeriesInput, VALUE_LABEL_HEADROOM_FRACTION};
-pub use cartesian::{
-    BubbleSizeLegendSample, BubbleSizeLegendSpec, CartesianFrameSpec, CartesianPlotContext,
-    ChartLegendLoc, ChartOrientation, LegendEntry, LegendSwatch, SecondaryValueAxisSpec,
-    SolvedPlotBox, SolvedXyPlotBox, ValueDomainMode, XyCartesianFrameSpec, XyPlotContext,
-    render_cartesian_frame, render_cartesian_frame_with, render_xy_cartesian_frame,
-    render_xy_cartesian_frame_with, solve_plot_box, solve_value_domain, solve_xy_plot_box,
+pub(crate) use bars::BarSeriesInput;
+#[cfg(test)]
+pub(crate) use cartesian::{
+    BubbleSizeLegendSample, BubbleSizeLegendSpec, CartesianFrameSpec, ChartLegendLoc, LegendEntry,
+    LegendSwatch, SecondaryValueAxisSpec, XyCartesianFrameSpec, render_cartesian_frame,
+    render_cartesian_frame_with, render_xy_cartesian_frame, render_xy_cartesian_frame_with,
+    solve_plot_box, solve_xy_plot_box,
 };
-pub use football_field::{
-    FOOTBALL_FIELD_BAND_PADDING, FootballFieldInput, FootballFieldRangeInput, render_football_field,
+pub(crate) use cartesian::{ChartOrientation, ValueDomainMode, solve_value_domain};
+#[cfg(test)]
+pub(crate) use football_field::FOOTBALL_FIELD_BAND_PADDING;
+pub(crate) use football_field::{
+    FootballFieldInput, FootballFieldRangeInput, render_football_field,
 };
-pub use grouped_bars::{
-    GROUPED_BARS_BAND_PADDING, GROUPED_BARS_INNER_FILL_RATIO, GroupedBarsInput, render_grouped_bars,
-};
-pub use grouped_horizontal_bars::{
+#[cfg(test)]
+pub(crate) use grouped_bars::{GROUPED_BARS_BAND_PADDING, GROUPED_BARS_INNER_FILL_RATIO};
+pub(crate) use grouped_bars::{GroupedBarsInput, render_grouped_bars};
+#[cfg(test)]
+pub(crate) use grouped_horizontal_bars::{
     GROUPED_HORIZONTAL_BARS_BAND_PADDING, GROUPED_HORIZONTAL_BARS_INNER_FILL_RATIO,
+};
+pub(crate) use grouped_horizontal_bars::{
     GroupedHorizontalBarsInput, render_grouped_horizontal_bars,
 };
-pub use horizontal_bars::{
-    HORIZONTAL_BARS_BAND_PADDING, HorizontalBarsInput, render_horizontal_bars,
+#[cfg(test)]
+pub(crate) use horizontal_bars::HORIZONTAL_BARS_BAND_PADDING;
+pub(crate) use horizontal_bars::{HorizontalBarsInput, render_horizontal_bars};
+pub(crate) use marks::{
+    BandMark, BandSpan, CalloutMark, CategoryLineMark, ChartMark, GrowthArrowMark, LineOverlayAxis,
+    LineOverlayMark, PointMarkerMark, ReferenceLineMark, XyBandMark, XyBandSpan, XyCalloutMark,
+    XyChartMark, XyPointMarkerMark, XyReferenceLineMark,
 };
-pub use marks::{
-    BandMark, BandSpan, CalloutMark, CategoryLineMark, ChartMark, DEFAULT_BAND_OPACITY,
-    DEFAULT_POINT_MARKER_SHAPE, GrowthArrowMark, LineOverlayAxis, LineOverlayMark, PointMarkerMark,
-    ReferenceLineMark, XyBandMark, XyBandSpan, XyCalloutMark, XyChartMark, XyPointMarkerMark,
-    XyReferenceLineMark, collect_mark_domain_values, collect_mark_legend_entries,
-    collect_xy_mark_domain_values, collect_xy_mark_legend_entries, extract_secondary_axis_spec,
+#[cfg(test)]
+pub(crate) use marks::{
+    DEFAULT_BAND_OPACITY, DEFAULT_POINT_MARKER_SHAPE, collect_mark_domain_values,
+    collect_mark_legend_entries, collect_xy_mark_domain_values, collect_xy_mark_legend_entries,
+    extract_secondary_axis_spec,
 };
-pub use multi_scenario_lines::{
+pub(crate) use multi_scenario_lines::{
     LineSeriesInput, MultiScenarioLinesInput, render_multi_scenario_lines,
 };
-pub use polar::{
-    DEFAULT_DONUT_INNER_RADIUS_RATIO, DonutInput, MAX_DONUT_INNER_RADIUS_RATIO,
-    MIN_DONUT_INNER_RADIUS_RATIO, PieInput, PieSliceInput, render_donut, render_pie,
+pub(crate) use polar::{DonutInput, PieInput, PieSliceInput, render_donut, render_pie};
+pub(crate) use scales::format_ticks;
+#[cfg(test)]
+pub(crate) use scales::{BandScale, LinearScale};
+pub(crate) use scene::{
+    ChartAxisBounds, ChartClipState, ChartCompactMode, ChartError, ChartOutput, ChartPrimitive,
+    ChartResolvedDomains, ChartScene, ChartStroke, ChartText, ChartTextAnchor, ChartViewport,
+    PathCommand, resolve_baseline_y,
 };
-pub use scales::{
-    BandScale, LinearScale, NiceLinearDomain, compute_explicit_linear_ticks,
-    compute_nice_linear_domain, format_ticks,
+#[cfg(test)]
+pub(crate) use scene::{
+    ChartDiagnostic, ChartMarkerShape, ChartPolarStats, ChartSegmentLabelStats,
+    ChartSliceLabelStats, ChartTextBaseline,
 };
-pub use scene::{
-    ChartAxisBounds, ChartClipState, ChartCompactMode, ChartDiagnostic, ChartError,
-    ChartMarkerShape, ChartOutput, ChartPolarStats, ChartPrimitive, ChartResolvedDomains,
-    ChartScene, ChartSegmentLabelStats, ChartSliceLabelStats, ChartStroke, ChartText,
-    ChartTextAnchor, ChartTextBaseline, ChartViewport, PathCommand, marker_primitive,
-    resolve_baseline_y,
+#[cfg(test)]
+pub(crate) use stacked_horizontal_bars::STACKED_HORIZONTAL_BARS_BAND_PADDING;
+pub(crate) use stacked_horizontal_bars::{
+    StackedHorizontalBarsInput, render_stacked_horizontal_bars,
 };
-pub use stacked_horizontal_bars::{
-    STACKED_HORIZONTAL_BARS_BAND_PADDING, StackedHorizontalBarsInput,
-    render_stacked_horizontal_bars,
-};
-pub use stacked_timeline_bars::{
-    STACKED_TIMELINE_BARS_BAND_PADDING, StackedTimelineBarsInput, render_stacked_timeline_bars,
-};
-pub use theme::{
+#[cfg(test)]
+pub(crate) use stacked_timeline_bars::STACKED_TIMELINE_BARS_BAND_PADDING;
+pub(crate) use stacked_timeline_bars::{StackedTimelineBarsInput, render_stacked_timeline_bars};
+pub(crate) use theme::{
     ChartCompactThresholds, ChartMinPlotSize, ChartTheme, ChartTypography, ChartTypographyScale,
-    ResolvedChartViewport,
 };
-pub use timeline_bars::{TIMELINE_BARS_BAND_PADDING, TimelineBarsInput, render_timeline_bars};
-pub use variance_bridge::{
-    VARIANCE_BRIDGE_BAND_PADDING, VarianceBridgeInput, VarianceBridgeStepInput,
-    render_variance_bridge,
+#[cfg(test)]
+pub(crate) use timeline_bars::TIMELINE_BARS_BAND_PADDING;
+pub(crate) use timeline_bars::{TimelineBarsInput, render_timeline_bars};
+pub(crate) use variance_bridge::{
+    VarianceBridgeInput, VarianceBridgeStepInput, render_variance_bridge,
 };
-pub use xy::bubble::{
-    BubbleInput, BubblePointInput, BubbleSeriesInput, DEFAULT_BUBBLE_FILL_OPACITY, render_bubble,
-};
-pub use xy::scatter::{ScatterInput, ScatterPointInput, ScatterSeriesInput, render_scatter};
+#[cfg(test)]
+pub(crate) use xy::bubble::DEFAULT_BUBBLE_FILL_OPACITY;
+pub(crate) use xy::bubble::{BubbleInput, BubblePointInput, BubbleSeriesInput, render_bubble};
+pub(crate) use xy::scatter::{ScatterInput, ScatterPointInput, ScatterSeriesInput, render_scatter};
 
 /// Bound chart preset union dispatched by `render_chart`.
 #[derive(Debug, Clone, PartialEq)]
