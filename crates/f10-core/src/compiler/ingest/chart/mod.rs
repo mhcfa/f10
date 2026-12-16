@@ -26,10 +26,10 @@ use crate::compiler::ingest::validate::{ActiveTheme, validate_optional_label};
 use crate::error::F10Error;
 use crate::format::ValueFormatSpec;
 use crate::spec::{
-    BarColorMode, BridgeStepKind, BubbleSizeLegendLoc, ChartLegendLoc, ChartMarkerShape,
-    ChartNodeSpec, ChartSpec, ColorSpec, EndLabelMode, FontRoleId, MarkLabelPlacement,
-    PieLegendLoc, SegmentLabelMode, SeriesMarker, SliceLabelMode, SliceLabelPlacement, StrokeStyle,
-    XyAxis,
+    BarColorMode, BridgeStepKind, BubbleSizeLegendLoc, CategoryLinePosition, ChartLegendLoc,
+    ChartMarkerShape, ChartNodeSpec, ChartSpec, ColorSpec, EndLabelMode, FontRoleId,
+    MarkLabelPlacement, PieLegendLoc, SegmentLabelMode, SeriesMarker, SliceLabelMode,
+    SliceLabelPlacement, StrokeStyle, XyAxis,
 };
 
 /// Validated Pass 1 chart theme (`ThemeSpec.chart`).
@@ -62,6 +62,18 @@ pub(crate) struct ValidatedChartTheme {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ValidatedReferenceLineMark {
     pub value: f64,
+    pub label: Option<String>,
+    pub label_placement: Option<MarkLabelPlacement>,
+    pub color: Option<ColorSpec>,
+    pub line_style: Option<StrokeStyle>,
+}
+
+/// Validated Pass 1 category-axis reference-line overlay mark (vertical on vertical charts,
+/// horizontal on horizontal charts).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedCategoryLineMark {
+    pub category_index: usize,
+    pub position: CategoryLinePosition,
     pub label: Option<String>,
     pub label_placement: Option<MarkLabelPlacement>,
     pub color: Option<ColorSpec>,
@@ -153,6 +165,7 @@ pub(crate) struct ValidatedLineOverlayMark {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ValidatedChartMark {
     ReferenceLine(ValidatedReferenceLineMark),
+    CategoryLine(ValidatedCategoryLineMark),
     Band(ValidatedBandMark),
     PointMarker(ValidatedPointMarkerMark),
     Callout(ValidatedCalloutMark),

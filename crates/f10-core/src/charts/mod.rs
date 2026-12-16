@@ -27,8 +27,9 @@ mod tests;
 use crate::text::FontMeasurer;
 
 pub use crate::spec::{
-    BarColorMode, BridgeStepKind, BubbleSizeLegendLoc, EndLabelMode, MarkLabelPlacement,
-    PieLegendLoc, SegmentLabelMode, SeriesMarker, SliceLabelMode, SliceLabelPlacement, XyAxis,
+    BarColorMode, BridgeStepKind, BubbleSizeLegendLoc, CategoryLinePosition, EndLabelMode,
+    MarkLabelPlacement, PieLegendLoc, SegmentLabelMode, SeriesMarker, SliceLabelMode,
+    SliceLabelPlacement, XyAxis,
 };
 pub use bars::{BarSeriesInput, VALUE_LABEL_HEADROOM_FRACTION};
 pub use cartesian::{
@@ -52,11 +53,11 @@ pub use horizontal_bars::{
     HORIZONTAL_BARS_BAND_PADDING, HorizontalBarsInput, render_horizontal_bars,
 };
 pub use marks::{
-    BandMark, BandSpan, CalloutMark, ChartMark, DEFAULT_BAND_OPACITY, DEFAULT_POINT_MARKER_SHAPE,
-    GrowthArrowMark, LineOverlayAxis, LineOverlayMark, PointMarkerMark, ReferenceLineMark,
-    XyBandMark, XyBandSpan, XyCalloutMark, XyChartMark, XyPointMarkerMark, XyReferenceLineMark,
-    collect_mark_domain_values, collect_mark_legend_entries, collect_xy_mark_domain_values,
-    collect_xy_mark_legend_entries, extract_secondary_axis_spec,
+    BandMark, BandSpan, CalloutMark, CategoryLineMark, ChartMark, DEFAULT_BAND_OPACITY,
+    DEFAULT_POINT_MARKER_SHAPE, GrowthArrowMark, LineOverlayAxis, LineOverlayMark, PointMarkerMark,
+    ReferenceLineMark, XyBandMark, XyBandSpan, XyCalloutMark, XyChartMark, XyPointMarkerMark,
+    XyReferenceLineMark, collect_mark_domain_values, collect_mark_legend_entries,
+    collect_xy_mark_domain_values, collect_xy_mark_legend_entries, extract_secondary_axis_spec,
 };
 pub use multi_scenario_lines::{
     LineSeriesInput, MultiScenarioLinesInput, render_multi_scenario_lines,

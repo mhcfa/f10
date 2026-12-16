@@ -133,6 +133,7 @@ pub(crate) fn has_secondary_line_overlay(marks: &[ChartMark]) -> bool {
             LineOverlayAxis::Secondary { .. } => true,
         },
         ChartMark::ReferenceLine(_)
+        | ChartMark::CategoryLine(_)
         | ChartMark::Band(_)
         | ChartMark::PointMarker(_)
         | ChartMark::Callout(_)
@@ -152,6 +153,7 @@ pub fn extract_secondary_axis_spec(
         let lo = match mark {
             ChartMark::LineOverlay(lo) => lo,
             ChartMark::ReferenceLine(_)
+            | ChartMark::CategoryLine(_)
             | ChartMark::Band(_)
             | ChartMark::PointMarker(_)
             | ChartMark::Callout(_)

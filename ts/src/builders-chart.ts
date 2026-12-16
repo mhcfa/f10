@@ -21,6 +21,8 @@ import type {
   BubbleSizeLegendLoc,
   BubbleSpec,
   CalloutMarkSpec,
+  CategoryLineMarkSpec,
+  CategoryLinePosition,
   ChartLegendLoc,
   ChartMarkSpec,
   ChartMarkerShape,
@@ -114,6 +116,14 @@ export type ChartLeafOptions = { readonly label?: string } & {
 export type ChartOptions = { readonly label?: string } & ChartBoxOptions;
 
 export interface ReferenceLineOptions {
+  readonly label?: string;
+  readonly labelPlacement?: MarkLabelPlacement;
+  readonly color?: string;
+  readonly lineStyle?: StrokeStyle;
+}
+
+export interface CategoryLineOptions {
+  readonly position?: CategoryLinePosition;
   readonly label?: string;
   readonly labelPlacement?: MarkLabelPlacement;
   readonly color?: string;
@@ -450,6 +460,30 @@ export function referenceLine(
     type: "referenceLine",
     value: normalizeFiniteF64(value, "value"),
   };
+  if (options?.label !== undefined) out.label = options.label;
+  if (options?.labelPlacement !== undefined) out.labelPlacement = options.labelPlacement;
+  if (options?.color !== undefined) out.color = options.color;
+  if (options?.lineStyle !== undefined) out.lineStyle = options.lineStyle;
+  return out;
+}
+
+export function categoryLine(
+  categoryIndex: number,
+  options?: CategoryLineOptions,
+): CategoryLineMarkSpec {
+  const out: {
+    type: "categoryLine";
+    categoryIndex: number;
+    position?: CategoryLinePosition;
+    label?: string;
+    labelPlacement?: MarkLabelPlacement;
+    color?: string;
+    lineStyle?: StrokeStyle;
+  } = {
+    type: "categoryLine",
+    categoryIndex: normalizeFiniteNumber(categoryIndex, "categoryIndex"),
+  };
+  if (options?.position !== undefined) out.position = options.position;
   if (options?.label !== undefined) out.label = options.label;
   if (options?.labelPlacement !== undefined) out.labelPlacement = options.labelPlacement;
   if (options?.color !== undefined) out.color = options.color;

@@ -18,6 +18,7 @@ import {
   bubbleSeries,
   callout,
   categoryBand,
+  categoryLine,
   chart,
   document,
   donut,
@@ -3827,5 +3828,348 @@ describe("C10 Scenario 10: pie & donut WASM E2E, audit, PDF, PPTX, errors, and d
     expect(unboundedLine).toContain("| donut | plotBox: 0x0pt | !UNBOUNDED_SIZE");
     expect(unboundedLine).not.toContain("| r:");
     expect(unboundedLine).not.toContain("| sliceLabels:");
+  });
+});
+
+function extractPptxCxnSpecs(slideXml: string): readonly {
+  readonly cx: number;
+  readonly cy: number;
+  readonly color: string;
+  readonly dash: string;
+}[] {
+  const specs: { cx: number; cy: number; color: string; dash: string }[] = [];
+  for (const match of slideXml.matchAll(/<p:cxnSp>[\s\S]*?<\/p:cxnSp>/g)) {
+    const block = match[0];
+    const extMatch = block.match(/<a:ext cx="(\d+)" cy="(\d+)"\/>/);
+    const colorMatch = block.match(/<a:srgbClr val="([0-9A-Fa-f]{6})"/);
+    const dashMatch = block.match(/<a:prstDash val="([^"]+)"\/>/);
+    if (extMatch !== null && colorMatch !== null && dashMatch !== null) {
+      specs.push({
+        cx: Number(extMatch[1]),
+        cy: Number(extMatch[2]),
+        color: colorMatch[1] ?? "",
+        dash: dashMatch[1] ?? "",
+      });
+    }
+  }
+  return specs;
+}
+
+describe("Scenario 7: categoryLine TypeScript SDK, WASM E2E, PDF & PPTX emission", () => {
+  it("compiles vertical and horizontal categoryLine charts deterministically to PDF and PPTX via WASM", async () => {
+    const nodeRoot = await import("../src/node/root.js");
+    expect(nodeRoot.categoryLine).toBe(categoryLine);
+
+    const light = makeLightTheme();
+    const dark = makeDarkTheme(light);
+
+    const buildDoc = (withMarks: boolean) =>
+      document({
+        metadata: { title: "CategoryLine WASM E2E" },
+        defaultPageSize: { width: 540, height: 320 },
+        themes: { light, dark },
+        defaultTheme: "light",
+        pages: [
+          page(
+            { id: "vertical-catline", fill: "canvas" },
+            box(
+              { padding: 14 },
+              chart(
+                timelineBars({
+                  categories: ["Q1", "Q2", "Q3", "Q4"],
+                  values: [30, 48, 42, 65],
+                  axisLabel: "Revenue ($M)",
+                  valueFmt: "${:.0f}M",
+                  marks: withMarks
+                    ? [
+                        categoryLine(2, {
+                          position: "start",
+                          label: "Pricing Reset",
+                          labelPlacement: "inline",
+                          color: "#E11D48",
+                          lineStyle: "dashed",
+                        }),
+                        nodeRoot.categoryLine(3, {
+                          position: "end",
+                          label: "Cutoff",
+                          labelPlacement: "legend",
+                          color: "#0D9488",
+                          lineStyle: "dotted",
+                        }),
+                      ]
+                    : [],
+                }),
+                { label: "tb-catline" },
+              ),
+            ),
+          ),
+          page(
+            { id: "horizontal-catline", theme: "dark", fill: "canvas" },
+            box(
+              { padding: 14 },
+              chart(
+                footballField({
+                  ranges: [
+                    footballFieldRange("DCF", 40, 66, { midpoint: 52 }),
+                    footballFieldRange("Comps", 34, 58, { midpoint: 46 }),
+                  ],
+                  axisLabel: "Implied Price ($)",
+                  valueFmt: "${:.0f}",
+                  marks: withMarks
+                    ? [
+                        categoryLine(1, {
+                          position: "start",
+                          label: "Intrinsic vs Market",
+                          labelPlacement: "inline",
+                          color: "#D97706",
+                          lineStyle: "solid",
+                        }),
+                        nodeRoot.categoryLine(1, {
+                          position: "end",
+                          label: "Floor Cutoff",
+                          labelPlacement: "inline",
+                          color: "#7C3AED",
+                          lineStyle: "dashed",
+                        }),
+                      ]
+                    : [],
+                }),
+                { label: "ff-catline" },
+              ),
+            ),
+          ),
+        ],
+      });
+
+    using compiledA = compile(buildDoc(true));
+    using compiledB = compile(buildDoc(true));
+    expect(compiledA.diagnostics()).toEqual([]);
+    expect(compiledA.summary().canEmitPdf).toBe(true);
+
+    const pdfA = compiledA.emitPdf();
+    const pdfB = compiledB.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(pdfA), Buffer.from(pdfB))).toBe(0);
+
+    const debugA = compiledA.emitDebugPdf();
+    const debugB = compiledB.emitDebugPdf();
+    expect(pdfHeaderOf(debugA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(debugA), Buffer.from(debugB))).toBe(0);
+
+    const pptxA = compiledA.emitPptx();
+    const pptxB = compiledB.emitPptx();
+    expect(Buffer.compare(Buffer.from(pptxA), Buffer.from(pptxB))).toBe(0);
+
+    using baseline = compile(buildDoc(false));
+    expect(baseline.diagnostics()).toEqual([]);
+    const baseZip = parseZip(baseline.emitPptx());
+    const baseSlide1Cxns = extractPptxCxnSpecs(baseZip.readText("ppt/slides/slide1.xml"));
+    const baseSlide2Cxns = extractPptxCxnSpecs(baseZip.readText("ppt/slides/slide2.xml"));
+
+    const zip = parseZip(pptxA);
+    const slide1Xml = zip.readText("ppt/slides/slide1.xml");
+    const slide2Xml = zip.readText("ppt/slides/slide2.xml");
+    const slide1VertCxns = extractPptxCxnSpecs(slide1Xml).filter((c) => c.cx === 0 && c.cy > 0);
+    const slide2HorizCxns = extractPptxCxnSpecs(slide2Xml).filter((c) => c.cy === 0 && c.cx > 0);
+
+    expect(slide1VertCxns.some((c) => c.color === "E11D48" && c.dash === "dash")).toBe(true);
+    expect(slide1VertCxns.some((c) => c.color === "0D9488" && c.dash === "sysDot")).toBe(true);
+    expect(baseSlide1Cxns.some((c) => c.color === "E11D48" || c.color === "0D9488")).toBe(false);
+    expect(slide1Xml).toContain("Pricing Reset");
+    expect(slide1Xml).toContain("Cutoff");
+
+    expect(slide2HorizCxns.some((c) => c.color === "D97706" && c.dash === "solid")).toBe(true);
+    expect(slide2HorizCxns.some((c) => c.color === "7C3AED" && c.dash === "dash")).toBe(true);
+    expect(baseSlide2Cxns.some((c) => c.color === "D97706" || c.color === "7C3AED")).toBe(false);
+    expect(slide2Xml).toContain("Intrinsic vs Market");
+    expect(slide2Xml).toContain("Floor Cutoff");
+    expect(slide2Xml).toContain("DCF");
+
+    // Outer-end `position: "end"` connectors survive PPTX ClipRect on f32 rounding-up plot_box.
+    // Match Rust's 8/8.5 regular typography so 300x318 crosses the 256pt exponent boundary with
+    // f32 right/bottom strictly exceeding f64 x+w / y+h on both vertical and horizontal charts.
+    const edgeLight = extendTheme(light, {
+      chart: {
+        compactThresholds: { narrowWidth: 260, shortHeight: 150 },
+        typography: {
+          regular: { tickSize: 8, axisLabelSize: 8.5, valueSize: 8, legendSize: 8 },
+        },
+      },
+    });
+    const buildEdgeDoc = (withMarks: boolean) =>
+      document({
+        defaultPageSize: { width: 300, height: 318 },
+        themes: { light: edgeLight },
+        defaultTheme: "light",
+        pages: [
+          page(
+            { id: "edge-v", fill: "canvas" },
+            chart(
+              timelineBars({
+                categories: ["Q1", "Q2", "Q3", "Q4"],
+                values: [20, 45, 60, 85],
+                valueFmt: "${:.1f}M",
+                yLim: [0, 100],
+                showValues: false,
+                legendLoc: "none",
+                ...(withMarks
+                  ? {
+                      marks: [
+                        categoryLine(3, { position: "end", color: "#0D9488", lineStyle: "dotted" }),
+                      ],
+                    }
+                  : {}),
+              }),
+            ),
+          ),
+          page(
+            { id: "edge-h", fill: "canvas" },
+            chart(
+              horizontalBars({
+                categories: ["Alpha", "Beta", "Gamma"],
+                values: [20, 45, 35],
+                axisLabel: "Revenue ($M)",
+                showValues: false,
+                legendLoc: "top",
+                ...(withMarks
+                  ? {
+                      marks: [
+                        categoryLine(2, {
+                          position: "end",
+                          label: "Bottom Edge",
+                          labelPlacement: "legend",
+                          color: "#7C3AED",
+                          lineStyle: "dashed",
+                        }),
+                      ],
+                    }
+                  : {}),
+              }),
+            ),
+          ),
+        ],
+      });
+    using roundingUpCompiled = compile(buildEdgeDoc(true));
+    expect(roundingUpCompiled.diagnostics()).toEqual([]);
+    const edgeZip = parseZip(roundingUpCompiled.emitPptx());
+    const edgeVert = extractPptxCxnSpecs(edgeZip.readText("ppt/slides/slide1.xml")).filter(
+      (c) => c.cx === 0 && c.cy > 0,
+    );
+    const edgeHoriz = extractPptxCxnSpecs(edgeZip.readText("ppt/slides/slide2.xml")).filter(
+      (c) => c.cy === 0 && c.cx > 1_000_000,
+    );
+    expect(edgeVert.some((c) => c.color === "0D9488" && c.dash === "sysDot")).toBe(true);
+    expect(edgeHoriz.some((c) => c.color === "7C3AED" && c.dash === "dash")).toBe(true);
+
+    using roundingUpBaseline = compile(buildEdgeDoc(false));
+    expect(roundingUpBaseline.diagnostics()).toEqual([]);
+    const edgeBaseZip = parseZip(roundingUpBaseline.emitPptx());
+    const edgeBaseSlide1 = extractPptxCxnSpecs(edgeBaseZip.readText("ppt/slides/slide1.xml"));
+    const edgeBaseSlide2 = extractPptxCxnSpecs(edgeBaseZip.readText("ppt/slides/slide2.xml"));
+    expect(edgeBaseSlide1.some((c) => c.color === "0D9488")).toBe(false);
+    expect(edgeBaseSlide2.some((c) => c.color === "7C3AED")).toBe(false);
+  });
+
+  it("enforces Pass 1 validation and CHART_TOO_SMALL / MISSING_GLYPH parity through WASM", () => {
+    const light = makeLightTheme();
+
+    // Out-of-range categoryIndex fails with INVALID_CHART.
+    const oobDoc = document({
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          {},
+          chart(
+            timelineBars({
+              categories: ["Q1", "Q2"],
+              values: [10, 20],
+              marks: [categoryLine(2)],
+            }),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(
+      () => compile(oobDoc),
+      "INVALID_CHART",
+      "pages[0].root.spec.marks[0].categoryIndex",
+    );
+
+    // labelPlacement without label fails with INVALID_CHART.
+    const badPlacementDoc = document({
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          {},
+          chart(
+            horizontalBars({
+              categories: ["A", "B"],
+              values: [10, 20],
+              marks: [categoryLine(0, { labelPlacement: "legend" })],
+            }),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(
+      () => compile(badPlacementDoc),
+      "INVALID_CHART",
+      "pages[0].root.spec.marks[0].labelPlacement",
+    );
+
+    // Raw JSON categoryLine on scatter fails deserialization with INVALID_JSON.
+    const scatterWithCatLine = {
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "scatter",
+              series: [{ name: "S", points: [{ x: 1, y: 2 }] }],
+              marks: [{ type: "categoryLine", categoryIndex: 0 }],
+            },
+          },
+        },
+      ],
+    };
+    expectF10Error(() => Reflect.apply(compile, undefined, [scatterWithCatLine]), "INVALID_JSON");
+
+    // Legend-placed categoryLine with unmapped glyph emits both CHART_TOO_SMALL and MISSING_GLYPH.
+    using tinyCompiled = compile(
+      document({
+        defaultPageSize: { width: 60, height: 40 },
+        themes: { light },
+        defaultTheme: "light",
+        pages: [
+          page(
+            { id: "tiny-catline" },
+            chart(
+              timelineBars({
+                categories: ["Q1", "Q2"],
+                values: [10, 20],
+                marks: [
+                  categoryLine(1, {
+                    position: "start",
+                    label: "Cut \u6D4B",
+                    labelPlacement: "legend",
+                  }),
+                ],
+              }),
+            ),
+          ),
+        ],
+      }),
+    );
+    const tinyCodes = tinyCompiled.diagnostics().map((d) => d.code);
+    expect(tinyCodes).toContain("CHART_TOO_SMALL");
+    expect(tinyCodes).toContain("MISSING_GLYPH");
   });
 });

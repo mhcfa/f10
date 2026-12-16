@@ -8,6 +8,7 @@ import type {
   BubbleSeriesSpec,
   BubbleSizeLegendLoc,
   BubbleSpec,
+  CategoryLinePosition,
   ChartLegendLoc,
   ChartMarkSpec,
   ChartMarkerShape,
@@ -336,6 +337,30 @@ export function normalizeChartMark(
           type: "referenceLine",
           value: normalizeFiniteF64(mark.value, joinAstPath(astPath, "value")),
         };
+        if (mark.label !== undefined) out.label = mark.label;
+        if (mark.labelPlacement !== undefined) out.labelPlacement = mark.labelPlacement;
+        if (mark.color !== undefined) out.color = mark.color;
+        if (mark.lineStyle !== undefined) out.lineStyle = mark.lineStyle;
+        return out;
+      });
+    case "categoryLine":
+      return withObjectCycleGuard(mark, astPath, seen, () => {
+        const out: {
+          type: "categoryLine";
+          categoryIndex: number;
+          position?: CategoryLinePosition;
+          label?: string;
+          labelPlacement?: MarkLabelPlacement;
+          color?: string;
+          lineStyle?: StrokeStyle;
+        } = {
+          type: "categoryLine",
+          categoryIndex: normalizeFiniteNumber(
+            mark.categoryIndex,
+            joinAstPath(astPath, "categoryIndex"),
+          ),
+        };
+        if (mark.position !== undefined) out.position = mark.position;
         if (mark.label !== undefined) out.label = mark.label;
         if (mark.labelPlacement !== undefined) out.labelPlacement = mark.labelPlacement;
         if (mark.color !== undefined) out.color = mark.color;

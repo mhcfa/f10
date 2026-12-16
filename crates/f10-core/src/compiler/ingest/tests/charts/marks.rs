@@ -1354,3 +1354,201 @@ fn growth_arrow_series_anchors_validation_scenarios_5_and_6() {
         "{eq_err}"
     );
 }
+
+#[test]
+fn category_line_scenario_2_pass1_validation_across_presets_and_xy_rejection() {
+    use crate::compiler::ingest::chart::{ValidatedChartMark, ValidatedChartSpec};
+    use crate::spec::{CategoryLinePosition, MarkLabelPlacement, StrokeStyle};
+
+    let base = chart_doc_base();
+
+    // 1. Valid categoryLine marks validate across all 9 categorical Cartesian presets.
+    let valid_mark = json!({
+        "type": "categoryLine",
+        "categoryIndex": 1,
+        "position": "start",
+        "label": "Launch",
+        "labelPlacement": "legend",
+        "color": "accent",
+        "lineStyle": "dotted"
+    });
+    let default_mark = json!({
+        "type": "categoryLine",
+        "categoryIndex": 0
+    });
+    let all_categorical_specs = [
+        json!({ "type": "timelineBars", "categories": ["Q1", "Q2"], "values": [10.0, 20.0] }),
+        json!({ "type": "stackedTimelineBars", "categories": ["Q1", "Q2"], "series": [{ "name": "S", "values": [10.0, 20.0] }] }),
+        json!({ "type": "groupedBars", "categories": ["Q1", "Q2"], "series": [{ "name": "S", "values": [10.0, 20.0] }] }),
+        json!({ "type": "multiScenarioLines", "categories": ["Q1", "Q2"], "series": [{ "name": "S", "values": [10.0, 20.0] }] }),
+        json!({
+            "type": "varianceBridge",
+            "steps": [
+                { "label": "Start", "kind": "total", "value": 10.0 },
+                { "label": "Delta", "kind": "delta", "value": 5.0 }
+            ]
+        }),
+        json!({ "type": "horizontalBars", "categories": ["A", "B"], "values": [10.0, 20.0] }),
+        json!({ "type": "groupedHorizontalBars", "categories": ["A", "B"], "series": [{ "name": "S", "values": [10.0, 20.0] }] }),
+        json!({ "type": "stackedHorizontalBars", "categories": ["A", "B"], "series": [{ "name": "S", "values": [10.0, 20.0] }] }),
+        json!({
+            "type": "footballField",
+            "ranges": [
+                { "label": "R1", "low": 10.0, "high": 20.0 },
+                { "label": "R2", "low": 15.0, "high": 25.0 }
+            ]
+        }),
+    ];
+    for mut spec in all_categorical_specs {
+        spec["marks"] = json!([valid_mark, default_mark]);
+        let mut doc = base.clone();
+        doc["pages"][0]["root"]["spec"] = spec;
+        let validated = ingest_value(&doc).unwrap();
+        let ValidatedNode::Chart(chart) = &validated.nodes()[0].kind else {
+            panic!("expected chart node");
+        };
+        let marks: &[ValidatedChartMark] = match &chart.spec {
+            ValidatedChartSpec::TimelineBars(s) => &s.marks,
+            ValidatedChartSpec::StackedTimelineBars(s) => &s.marks,
+            ValidatedChartSpec::GroupedBars(s) => &s.marks,
+            ValidatedChartSpec::MultiScenarioLines(s) => &s.marks,
+            ValidatedChartSpec::VarianceBridge(s) => &s.marks,
+            ValidatedChartSpec::HorizontalBars(s) => &s.marks,
+            ValidatedChartSpec::GroupedHorizontalBars(s) => &s.marks,
+            ValidatedChartSpec::StackedHorizontalBars(s) => &s.marks,
+            ValidatedChartSpec::FootballField(s) => &s.marks,
+            ValidatedChartSpec::Scatter(_)
+            | ValidatedChartSpec::Bubble(_)
+            | ValidatedChartSpec::Pie(_)
+            | ValidatedChartSpec::Donut(_) => panic!("expected categorical chart preset"),
+        };
+        assert_eq!(marks.len(), 2);
+        assert!(matches!(
+            &marks[0],
+            ValidatedChartMark::CategoryLine(cl)
+                if cl.category_index == 1
+                    && cl.position == CategoryLinePosition::Start
+                    && cl.label.as_deref() == Some("Launch")
+                    && cl.label_placement == Some(MarkLabelPlacement::Legend)
+                    && cl.line_style == Some(StrokeStyle::Dotted)
+        ));
+        assert!(matches!(
+            &marks[1],
+            ValidatedChartMark::CategoryLine(cl)
+                if cl.category_index == 0
+                    && cl.position == CategoryLinePosition::Center
+                    && cl.label.is_none()
+                    && cl.label_placement.is_none()
+                    && cl.color.is_none()
+                    && cl.line_style.is_none()
+        ));
+    }
+
+    // 2. Out-of-range categoryIndex fails with INVALID_CHART naming categories/steps/ranges length.
+    for (preset_spec, expected_slot_field) in [
+        (
+            json!({ "type": "timelineBars", "categories": ["A", "B"], "values": [1.0, 2.0] }),
+            "`categories` length",
+        ),
+        (
+            json!({
+                "type": "varianceBridge",
+                "steps": [
+                    { "label": "Start", "kind": "total", "value": 10.0 },
+                    { "label": "Delta", "kind": "delta", "value": 5.0 }
+                ]
+            }),
+            "`steps` length",
+        ),
+        (
+            json!({
+                "type": "footballField",
+                "ranges": [
+                    { "label": "R1", "low": 1.0, "high": 2.0 },
+                    { "label": "R2", "low": 2.0, "high": 3.0 }
+                ]
+            }),
+            "`ranges` length",
+        ),
+    ] {
+        let mut doc = base.clone();
+        doc["pages"][0]["root"]["spec"] = preset_spec;
+        doc["pages"][0]["root"]["spec"]["marks"] = json!([
+            { "type": "categoryLine", "categoryIndex": 0 },
+            { "type": "categoryLine", "categoryIndex": 2 }
+        ]);
+        let err = ingest_value(&doc).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidChart);
+        assert_eq!(
+            err.ast_path(),
+            Some("pages[0].root.spec.marks[1].categoryIndex")
+        );
+        assert!(
+            err.to_string().contains(expected_slot_field),
+            "expected `{expected_slot_field}` in `{err}`"
+        );
+    }
+
+    // 3. labelPlacement without label fails with INVALID_CHART at ...marks[0].labelPlacement.
+    for placement in ["inline", "legend"] {
+        let mut doc = base.clone();
+        doc["pages"][0]["root"]["spec"] = json!({
+            "type": "timelineBars",
+            "categories": ["Q1", "Q2"],
+            "values": [10.0, 20.0],
+            "marks": [{ "type": "categoryLine", "categoryIndex": 0, "labelPlacement": placement }]
+        });
+        let err = ingest_value(&doc).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidChart);
+        assert_eq!(
+            err.ast_path(),
+            Some("pages[0].root.spec.marks[0].labelPlacement")
+        );
+    }
+
+    // 4. Blank label -> INVALID_VALUE; control-char label -> CONTROL_CHARACTER at ...marks[0].label.
+    for (bad_label, expected_code) in [
+        ("", ErrorCode::InvalidValue),
+        ("   ", ErrorCode::InvalidValue),
+        ("Line\nBreak", ErrorCode::ControlCharacter),
+        ("\t", ErrorCode::ControlCharacter),
+    ] {
+        let mut doc = base.clone();
+        doc["pages"][0]["root"]["spec"] = json!({
+            "type": "timelineBars",
+            "categories": ["Q1", "Q2"],
+            "values": [10.0, 20.0],
+            "marks": [{ "type": "categoryLine", "categoryIndex": 0, "label": bad_label }]
+        });
+        let err = ingest_value(&doc).unwrap_err();
+        assert_eq!(err.code(), expected_code);
+        assert_eq!(err.ast_path(), Some("pages[0].root.spec.marks[0].label"));
+    }
+
+    // 5. Unknown color token and malformed hex literal fail at ...marks[0].color.
+    for (bad_color, expected_code) in [
+        ("missingToken", ErrorCode::UnknownColorToken),
+        ("#xyz", ErrorCode::InvalidColor),
+    ] {
+        let mut doc = base.clone();
+        doc["pages"][0]["root"]["spec"] = json!({
+            "type": "timelineBars",
+            "categories": ["Q1", "Q2"],
+            "values": [10.0, 20.0],
+            "marks": [{ "type": "categoryLine", "categoryIndex": 0, "color": bad_color }]
+        });
+        let err = ingest_value(&doc).unwrap_err();
+        assert_eq!(err.code(), expected_code);
+        assert_eq!(err.ast_path(), Some("pages[0].root.spec.marks[0].color"));
+    }
+
+    // 6. categoryLine on scatter fails deserialization with INVALID_JSON.
+    let mut scatter_doc = base;
+    scatter_doc["pages"][0]["root"]["spec"] = json!({
+        "type": "scatter",
+        "series": [{ "name": "S", "points": [{ "x": 1.0, "y": 2.0 }] }],
+        "marks": [{ "type": "categoryLine", "categoryIndex": 0 }]
+    });
+    let scatter_err = ingest_value(&scatter_doc).unwrap_err();
+    assert_eq!(scatter_err.code(), ErrorCode::InvalidJson);
+}

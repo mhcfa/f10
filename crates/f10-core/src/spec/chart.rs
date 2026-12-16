@@ -259,6 +259,44 @@ pub struct ReferenceLineMarkSpec {
     pub line_style: Option<StrokeStyle>,
 }
 
+/// Placement of a `categoryLine` overlay mark within a category slot.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CategoryLinePosition {
+    Start,
+    #[default]
+    Center,
+    End,
+}
+
+impl CategoryLinePosition {
+    /// Returns `true` when this position is the default `Center`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::Center => true,
+            Self::Start | Self::End => false,
+        }
+    }
+}
+
+/// Category-axis reference-line overlay mark (vertical on vertical charts, horizontal on
+/// horizontal charts).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CategoryLineMarkSpec {
+    pub category_index: u32,
+    #[serde(default, skip_serializing_if = "CategoryLinePosition::is_default")]
+    pub position: CategoryLinePosition,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label_placement: Option<MarkLabelPlacement>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line_style: Option<StrokeStyle>,
+}
+
 /// Tagged span covered by a `band` overlay mark along either the value or category axis.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
@@ -380,6 +418,7 @@ pub struct LineOverlayMarkSpec {
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum ChartMarkSpec {
     ReferenceLine(ReferenceLineMarkSpec),
+    CategoryLine(CategoryLineMarkSpec),
     Band(BandMarkSpec),
     PointMarker(PointMarkerMarkSpec),
     Callout(CalloutMarkSpec),

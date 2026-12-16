@@ -1,5 +1,6 @@
-//! Pure-Rust Cartesian overlay marks (`referenceLine`, `band`, `pointMarker`, `callout`,
-//! `growthArrow`), mark legend resolution, and shared collision/geometry engine.
+//! Pure-Rust Cartesian overlay marks (`referenceLine`, `categoryLine`, `band`, `pointMarker`,
+//! `callout`, `growthArrow`, `lineOverlay`), mark legend resolution, and shared collision/geometry
+//! engine.
 
 mod band;
 mod bar_label;
@@ -24,7 +25,7 @@ use crate::charts::scene::{ChartClipState, ChartError, ChartMarkerShape};
 use crate::charts::theme::ChartTheme;
 use crate::format::{ValueFormatSpec, format_number};
 use crate::geometry::Rect;
-pub use crate::spec::MarkLabelPlacement;
+pub use crate::spec::{CategoryLinePosition, MarkLabelPlacement};
 use crate::spec::{Rgba, SeriesMarker, StrokeStyle, ValueDomainMode};
 
 pub(crate) use self::bar_label::{
@@ -95,6 +96,18 @@ pub enum BandSpan {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReferenceLineMark {
     pub value: f64,
+    pub label: Option<String>,
+    pub label_placement: Option<MarkLabelPlacement>,
+    pub color: Option<Rgba>,
+    pub line_style: Option<StrokeStyle>,
+}
+
+/// Bound category-axis reference-line overlay mark (vertical on vertical charts, horizontal on
+/// horizontal charts).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CategoryLineMark {
+    pub category_index: usize,
+    pub position: CategoryLinePosition,
     pub label: Option<String>,
     pub label_placement: Option<MarkLabelPlacement>,
     pub color: Option<Rgba>,
@@ -176,6 +189,7 @@ pub struct LineOverlayMark {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChartMark {
     ReferenceLine(ReferenceLineMark),
+    CategoryLine(CategoryLineMark),
     Band(BandMark),
     PointMarker(PointMarkerMark),
     Callout(CalloutMark),
@@ -325,8 +339,9 @@ pub(super) fn point_marker_legend_entry(
 }
 
 /// Collects legend entries contributed by marks (`label_placement == Some(Legend)` on
-/// `referenceLine`/`band`/`pointMarker`, plus `lineOverlay` marks with `label: Some(_)`) in
-/// declaration order, without deduplication and independent of value-axis clipping.
+/// `referenceLine`/`categoryLine`/`band`/`pointMarker`, plus `lineOverlay` marks with
+/// `label: Some(_)`) in declaration order, without deduplication and independent of value-axis
+/// clipping.
 pub fn collect_mark_legend_entries(marks: &[ChartMark], theme: &ChartTheme) -> Vec<LegendEntry> {
     let mut entries = Vec::new();
     let mut line_overlay_idx = 0_usize;
@@ -338,6 +353,17 @@ pub fn collect_mark_legend_entries(marks: &[ChartMark], theme: &ChartTheme) -> V
                     rl.label_placement,
                     rl.color,
                     rl.line_style,
+                    theme,
+                ) {
+                    entries.push(entry);
+                }
+            }
+            ChartMark::CategoryLine(cl) => {
+                if let Some(entry) = reference_line_legend_entry(
+                    cl.label.as_deref(),
+                    cl.label_placement,
+                    cl.color,
+                    cl.line_style,
                     theme,
                 ) {
                     entries.push(entry);
@@ -454,6 +480,7 @@ pub fn collect_mark_domain_values(marks: &[ChartMark]) -> Result<Vec<f64>, Chart
             ChartMark::ReferenceLine(rl) => {
                 out.push(validate_mark_finite_f64(idx, "value", rl.value)?);
             }
+            ChartMark::CategoryLine(_) => {}
             ChartMark::Band(band) => match band.span {
                 BandSpan::Value { start, end } => {
                     out.push(validate_mark_finite_f64(idx, "span.start", start)?);
@@ -620,6 +647,10 @@ pub(crate) fn validate_marks(
             ChartMark::ReferenceLine(rl) => {
                 validate_mark_finite_f64(idx, "value", rl.value)?;
                 validate_mark_label_and_placement(idx, rl.label.as_deref(), rl.label_placement)?;
+            }
+            ChartMark::CategoryLine(cl) => {
+                validate_mark_slot(idx, "category_index", cl.category_index, category_count)?;
+                validate_mark_label_and_placement(idx, cl.label.as_deref(), cl.label_placement)?;
             }
             ChartMark::Band(band) => {
                 match band.span {
@@ -896,7 +927,10 @@ pub(crate) fn collect_fixed_mark_marker_obstacles(
                     ));
                 }
             }
-            ChartMark::ReferenceLine(_) | ChartMark::Band(_) | ChartMark::GrowthArrow(_) => {}
+            ChartMark::ReferenceLine(_)
+            | ChartMark::CategoryLine(_)
+            | ChartMark::Band(_)
+            | ChartMark::GrowthArrow(_) => {}
         }
     }
 

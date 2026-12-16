@@ -9,6 +9,7 @@ import {
   bubbleSeries,
   callout,
   categoryBand,
+  categoryLine,
   chart,
   donut,
   exhibit,
@@ -57,6 +58,9 @@ import type {
   BubbleSizeLegendLoc,
   BubbleSpec,
   CategoryBandSpanSpec,
+  CategoryLineMarkSpec,
+  CategoryLineOptions,
+  CategoryLinePosition,
   ChartBoxOptions,
   ChartLeafOptions,
   ChartMarkSpec,
@@ -2415,5 +2419,61 @@ describe("C10 Scenario 10: pieSlice, pie, and donut canonical builders", () => {
     expectTypeOf(pieSlice).parameter(2).toEqualTypeOf<PieSliceOptions | undefined>();
     expectTypeOf(pie).parameter(0).toEqualTypeOf<PieOptions>();
     expectTypeOf(donut).parameter(0).toEqualTypeOf<DonutOptions>();
+  });
+
+  it("constructs canonical categoryLine marks matching Rust DTO key order, normalizes -0, and rejects invalid indices eagerly", async () => {
+    const nodeRoot = await import("../src/node/root.js");
+    expect(nodeRoot.categoryLine).toBe(categoryLine);
+
+    const cl = categoryLine(-0, {
+      position: "start",
+      label: "Launch",
+      labelPlacement: "legend",
+      color: "accent",
+      lineStyle: "dotted",
+    });
+    assertNoUndefinedOwnProperties(cl);
+    expect(Object.keys(cl)).toEqual([
+      "type",
+      "categoryIndex",
+      "position",
+      "label",
+      "labelPlacement",
+      "color",
+      "lineStyle",
+    ]);
+    expect(Object.is(cl.categoryIndex, 0)).toBe(true);
+    expect(cl).toEqual({
+      type: "categoryLine",
+      categoryIndex: 0,
+      position: "start",
+      label: "Launch",
+      labelPlacement: "legend",
+      color: "accent",
+      lineStyle: "dotted",
+    });
+
+    const minCl = categoryLine(2);
+    assertNoUndefinedOwnProperties(minCl);
+    expect(Object.keys(minCl)).toEqual(["type", "categoryIndex"]);
+    expect(minCl).toEqual({ type: "categoryLine", categoryIndex: 2 });
+
+    const tb = timelineBars({
+      categories: ["Q1", "Q2", "Q3"],
+      values: [10, 20, 30],
+      marks: [false, cl, null, minCl, undefined],
+    });
+    expect(tb.marks).toEqual([cl, minCl]);
+
+    for (const badIndex of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 1e39]) {
+      expect(expectF10Error(() => categoryLine(badIndex), "INVALID_VALUE").astPath).toBe(
+        "categoryIndex",
+      );
+    }
+
+    expectTypeOf(cl).toEqualTypeOf<CategoryLineMarkSpec>();
+    expectTypeOf<CategoryLineMarkSpec>().toMatchTypeOf<ChartMarkSpec>();
+    expectTypeOf<CategoryLinePosition>().toEqualTypeOf<"start" | "center" | "end">();
+    expectTypeOf(categoryLine).parameter(1).toEqualTypeOf<CategoryLineOptions | undefined>();
   });
 });

@@ -121,6 +121,7 @@ const CHART_MARK_WALK_FIELDS: Readonly<
   Record<ChartMarkSpec["type"], Readonly<Record<string, WalkContext>>>
 > = {
   referenceLine: { value: "f64" },
+  categoryLine: {},
   band: { span: "bandSpanObj" },
   pointMarker: { value: "f64" },
   callout: { value: "f64" },

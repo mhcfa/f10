@@ -1003,3 +1003,483 @@ fn c07_scenario_10_combo_chart_light_dark_deterministic_pdf_and_debug() {
         );
     }
 }
+
+#[test]
+fn category_line_pdf_debug_and_pptx_deterministic_emission() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let build_spec = |with_marks: bool| {
+        let tb_marks = if with_marks {
+            json!([
+                {
+                    "type": "categoryLine",
+                    "categoryIndex": 2,
+                    "position": "start",
+                    "label": "Pricing Reset",
+                    "labelPlacement": "inline",
+                    "color": "#E11D48",
+                    "lineStyle": "dashed"
+                },
+                {
+                    "type": "categoryLine",
+                    "categoryIndex": 3,
+                    "position": "end",
+                    "label": "Year-End Cutoff",
+                    "labelPlacement": "legend",
+                    "color": "#0D9488",
+                    "lineStyle": "dotted"
+                }
+            ])
+        } else {
+            json!([])
+        };
+        let ff_marks = if with_marks {
+            json!([
+                {
+                    "type": "categoryLine",
+                    "categoryIndex": 1,
+                    "position": "start",
+                    "label": "Intrinsic vs Market",
+                    "labelPlacement": "inline",
+                    "color": "#D97706",
+                    "lineStyle": "solid"
+                },
+                {
+                    "type": "categoryLine",
+                    "categoryIndex": 1,
+                    "position": "end",
+                    "label": "Floor Cutoff",
+                    "labelPlacement": "inline",
+                    "color": "#7C3AED",
+                    "lineStyle": "dashed"
+                }
+            ])
+        } else {
+            json!([])
+        };
+        json!({
+            "metadata": { "title": "CategoryLine Vertical & Horizontal" },
+            "defaultPageSize": { "width": 480.0, "height": 260.0 },
+            "themes": s20_chart_themes(false),
+            "defaultTheme": "light",
+            "pages": [
+                {
+                    "type": "page",
+                    "id": "vertical-cat-line",
+                    "root": {
+                        "type": "chart",
+                        "label": "tb-cat-line",
+                        "spec": {
+                            "type": "timelineBars",
+                            "categories": ["Q1", "Q2", "Q3", "Q4"],
+                            "values": [32.0, 48.0, 44.0, 62.0],
+                            "axisLabel": "Revenue ($M)",
+                            "valueFmt": "${:.0f}M",
+                            "marks": tb_marks
+                        }
+                    }
+                },
+                {
+                    "type": "page",
+                    "id": "horizontal-cat-line",
+                    "theme": "dark",
+                    "root": {
+                        "type": "box",
+                        "fill": { "type": "solid", "color": "bg" },
+                        "child": {
+                            "type": "chart",
+                            "label": "ff-cat-line",
+                            "spec": {
+                                "type": "footballField",
+                                "ranges": [
+                                    { "label": "DCF", "low": 40.0, "high": 65.0, "midpoint": 52.0 },
+                                    { "label": "Trading Comps", "low": 35.0, "high": 58.0, "midpoint": 46.0 }
+                                ],
+                                "axisLabel": "Implied Share Price ($)",
+                                "valueFmt": "${:.0f}",
+                                "marks": ff_marks
+                            }
+                        }
+                    }
+                }
+            ]
+        })
+    };
+
+    let raw = serde_json::to_string(&build_spec(true)).unwrap();
+    let compiled_a = compile(&raw, &fonts, &images).unwrap();
+    let compiled_b = compile(&raw, &fonts, &images).unwrap();
+    assert!(
+        compiled_a.diagnostics().is_empty(),
+        "unexpected diagnostics on categoryLine doc: {:?}",
+        compiled_a.diagnostics()
+    );
+
+    let pdf_a = compiled_a.emit_pdf().unwrap();
+    let pdf_b = compiled_b.emit_pdf().unwrap();
+    assert_eq!(
+        pdf_a, pdf_b,
+        "categoryLine PDF emission must be deterministic"
+    );
+    assert!(pdf_a.starts_with(b"%PDF-1.7"));
+
+    let dbg_a = compiled_a
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    let dbg_b = compiled_b
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    assert_eq!(dbg_a, dbg_b, "categoryLine debug PDF must be deterministic");
+    assert!(dbg_a.starts_with(b"%PDF-1.7"));
+
+    let parsed = ParsedPdf::parse(&pdf_a);
+    let pages = parsed.page_ids();
+    assert_eq!(pages.len(), 2);
+    let p0_text = parsed.extract_page_text(pages[0]);
+    for expected in ["Pricing Reset", "Year-End Cutoff", "$32M", "$62M"] {
+        assert!(
+            p0_text.contains(expected),
+            "missing `{expected}` on vertical categoryLine PDF page: {p0_text:?}"
+        );
+    }
+    let p1_text = parsed.extract_page_text(pages[1]);
+    for expected in [
+        "Intrinsic vs Market",
+        "Floor Cutoff",
+        "DCF",
+        "Trading Comps",
+        "$40",
+        "$65",
+    ] {
+        assert!(
+            p1_text.contains(expected),
+            "missing `{expected}` on horizontal categoryLine PDF page: {p1_text:?}"
+        );
+    }
+
+    #[cfg(feature = "pptx")]
+    {
+        use crate::PptxOptions;
+        use crate::pptx_inspector::{ParsedPptx, XmlElement};
+
+        let pptx_a = compiled_a.emit_pptx(&PptxOptions::default()).unwrap();
+        let pptx_b = compiled_b.emit_pptx(&PptxOptions::default()).unwrap();
+        assert_eq!(
+            pptx_a, pptx_b,
+            "categoryLine PPTX emission must be deterministic"
+        );
+        let parsed_pptx = ParsedPptx::parse_and_validate(&pptx_a)
+            .expect("categoryLine PPTX must pass full ZIP/OPC/XSD validation");
+
+        let baseline_raw = serde_json::to_string(&build_spec(false)).unwrap();
+        let baseline_compiled = compile(&baseline_raw, &fonts, &images).unwrap();
+        let baseline_pptx = baseline_compiled
+            .emit_pptx(&PptxOptions::default())
+            .unwrap();
+        let parsed_baseline = ParsedPptx::parse_and_validate(&baseline_pptx).unwrap();
+
+        fn cxn_style(cxn: &XmlElement) -> (&str, &str, i64, i64) {
+            let (_, _, cx, cy) = cxn.sp_pr_xfrm().expect("connector xfrm");
+            let ln = cxn
+                .child("p:spPr")
+                .expect("connector spPr")
+                .child("a:ln")
+                .expect("connector ln");
+            let color = ln
+                .descendants_named("a:srgbClr")
+                .first()
+                .and_then(|n| n.attr("val"))
+                .expect("connector srgbClr");
+            let dash = ln
+                .child("a:prstDash")
+                .and_then(|n| n.attr("val"))
+                .expect("connector prstDash");
+            (color, dash, cx, cy)
+        }
+
+        // Slide 1: vertical categoryLine connectors (cx == 0, cy > 0) exclude horizontal legend
+        // swatches and survive outer-right `position: "end"` clipping; baseline has 0 such colors.
+        let s1_groups = parsed_pptx.slide_groups(1).unwrap();
+        assert_eq!(s1_groups.len(), 1);
+        let s1_text = s1_groups[0].text_content();
+        assert!(
+            s1_text.contains("Pricing Reset") && s1_text.contains("Year-End Cutoff"),
+            "missing vertical categoryLine labels in PPTX slide 1: {s1_text:?}"
+        );
+        let s1_vert_cxns: Vec<(&str, &str)> = s1_groups[0]
+            .descendants_named("p:cxnSp")
+            .into_iter()
+            .map(cxn_style)
+            .filter(|&(_, _, cx, cy)| cx == 0 && cy > 0)
+            .map(|(color, dash, _, _)| (color, dash))
+            .collect();
+        assert!(
+            s1_vert_cxns.contains(&("E11D48", "dash")),
+            "expected vertical dashed categoryLine connector #E11D48 on slide 1, got {s1_vert_cxns:?}"
+        );
+        assert!(
+            s1_vert_cxns.contains(&("0D9488", "sysDot")),
+            "expected outer-end vertical dotted categoryLine connector #0D9488 on slide 1, got {s1_vert_cxns:?}"
+        );
+        let s1_base_groups = parsed_baseline.slide_groups(1).unwrap();
+        let s1_base_colors: Vec<&str> = s1_base_groups[0]
+            .descendants_named("p:cxnSp")
+            .into_iter()
+            .map(cxn_style)
+            .map(|(color, _, _, _)| color)
+            .collect();
+        assert!(
+            !s1_base_colors.contains(&"E11D48") && !s1_base_colors.contains(&"0D9488"),
+            "no-marks baseline slide 1 must emit zero connectors with categoryLine colors: {s1_base_colors:?}"
+        );
+
+        // Slide 2: horizontal categoryLine connectors (cy == 0, cx > 0) including outer-bottom
+        // `position: "end"`; baseline has 0 such colors.
+        let s2_groups = parsed_pptx.slide_groups(2).unwrap();
+        assert_eq!(s2_groups.len(), 1);
+        let s2_text = s2_groups[0].text_content();
+        assert!(
+            s2_text.contains("Intrinsic vs Market")
+                && s2_text.contains("Floor Cutoff")
+                && s2_text.contains("DCF"),
+            "missing horizontal categoryLine labels in PPTX slide 2: {s2_text:?}"
+        );
+        let s2_horiz_cxns: Vec<(&str, &str)> = s2_groups[0]
+            .descendants_named("p:cxnSp")
+            .into_iter()
+            .map(cxn_style)
+            .filter(|&(_, _, cx, cy)| cy == 0 && cx > 0)
+            .map(|(color, dash, _, _)| (color, dash))
+            .collect();
+        assert!(
+            s2_horiz_cxns.contains(&("D97706", "solid")),
+            "expected horizontal solid categoryLine connector #D97706 on slide 2, got {s2_horiz_cxns:?}"
+        );
+        assert!(
+            s2_horiz_cxns.contains(&("7C3AED", "dash")),
+            "expected outer-end horizontal dashed categoryLine connector #7C3AED on slide 2, got {s2_horiz_cxns:?}"
+        );
+        let s2_base_groups = parsed_baseline.slide_groups(2).unwrap();
+        let s2_base_colors: Vec<&str> = s2_base_groups[0]
+            .descendants_named("p:cxnSp")
+            .into_iter()
+            .map(cxn_style)
+            .map(|(color, _, _, _)| color)
+            .collect();
+        assert!(
+            !s2_base_colors.contains(&"D97706") && !s2_base_colors.contains(&"7C3AED"),
+            "no-marks baseline slide 2 must emit zero connectors with categoryLine colors: {s2_base_colors:?}"
+        );
+
+        // Multi-viewport regression sweep across widths/heights confirming outer-end
+        // vertical and horizontal `categoryLine` connectors survive PPTX emission.
+        for (w, h) in [
+            (360.0, 220.0),
+            (400.0, 240.0),
+            (440.0, 260.0),
+            (512.0, 290.0),
+            (540.0, 310.0),
+        ] {
+            let mut sweep_spec = build_spec(true);
+            sweep_spec["defaultPageSize"] = json!({ "width": w, "height": h });
+            let sweep_raw = serde_json::to_string(&sweep_spec).unwrap();
+            let sweep_compiled = compile(&sweep_raw, &fonts, &images).unwrap();
+            assert!(
+                sweep_compiled.diagnostics().is_empty(),
+                "sweep ({w}x{h}) unexpected diagnostics: {:?}",
+                sweep_compiled.diagnostics()
+            );
+            let sweep_pptx = sweep_compiled.emit_pptx(&PptxOptions::default()).unwrap();
+            let sweep_parsed = ParsedPptx::parse_and_validate(&sweep_pptx).unwrap();
+            let v_cxns: Vec<(&str, &str)> = sweep_parsed.slide_groups(1).unwrap()[0]
+                .descendants_named("p:cxnSp")
+                .into_iter()
+                .map(cxn_style)
+                .filter(|&(_, _, cx, cy)| cx == 0 && cy > 0)
+                .map(|(color, dash, _, _)| (color, dash))
+                .collect();
+            assert!(
+                v_cxns.contains(&("0D9488", "sysDot")),
+                "sweep ({w}x{h}): outer-end vertical categoryLine #0D9488 dropped from PPTX: {v_cxns:?}"
+            );
+            let h_cxns: Vec<(&str, &str)> = sweep_parsed.slide_groups(2).unwrap()[0]
+                .descendants_named("p:cxnSp")
+                .into_iter()
+                .map(cxn_style)
+                .filter(|&(_, _, cx, cy)| cy == 0 && cx > 0)
+                .map(|(color, dash, _, _)| (color, dash))
+                .collect();
+            assert!(
+                h_cxns.contains(&("7C3AED", "dash")),
+                "sweep ({w}x{h}): outer-end horizontal categoryLine #7C3AED dropped from PPTX: {h_cxns:?}"
+            );
+        }
+
+        // Direct E2E reproduction for f32 rounding-up plot_box.right() / plot_box.bottom()
+        // (crossing the 256pt exponent boundary so (x + w) as f32 > f64::from(x) + f64::from(w)).
+        let mut edge_themes = s20_chart_themes(false);
+        edge_themes["light"]["chart"]["typography"]["regular"] =
+            json!({ "tickSize": 8.0, "axisLabelSize": 8.5, "valueSize": 8.0, "legendSize": 8.0 });
+        let edge_spec = json!({
+            "defaultPageSize": { "width": 300.0, "height": 318.0 },
+            "themes": edge_themes,
+            "defaultTheme": "light",
+            "pages": [
+                {
+                    "type": "page",
+                    "id": "edge-vertical",
+                    "root": {
+                        "type": "chart",
+                        "spec": {
+                            "type": "timelineBars",
+                            "categories": ["Q1", "Q2", "Q3", "Q4"],
+                            "values": [20.0, 45.0, 60.0, 85.0],
+                            "valueFmt": "${:.1f}M",
+                            "yLim": { "min": 0.0, "max": 100.0 },
+                            "showValues": false,
+                            "legendLoc": "none",
+                            "marks": [
+                                {
+                                    "type": "categoryLine",
+                                    "categoryIndex": 3,
+                                    "position": "end",
+                                    "color": "#0D9488",
+                                    "lineStyle": "dotted"
+                                }
+                            ]
+                        }
+                    }
+                },
+                {
+                    "type": "page",
+                    "id": "edge-horizontal",
+                    "root": {
+                        "type": "chart",
+                        "spec": {
+                            "type": "horizontalBars",
+                            "categories": ["Alpha", "Beta", "Gamma"],
+                            "values": [20.0, 45.0, 35.0],
+                            "axisLabel": "Revenue ($M)",
+                            "showValues": false,
+                            "legendLoc": "top",
+                            "marks": [
+                                {
+                                    "type": "categoryLine",
+                                    "categoryIndex": 2,
+                                    "position": "end",
+                                    "label": "Bottom Edge",
+                                    "labelPlacement": "legend",
+                                    "color": "#7C3AED",
+                                    "lineStyle": "dashed"
+                                }
+                            ]
+                        }
+                    }
+                }
+            ]
+        });
+        let edge_compiled =
+            compile(&serde_json::to_string(&edge_spec).unwrap(), &fonts, &images).unwrap();
+        assert!(edge_compiled.diagnostics().is_empty());
+        let edge_plot_boxes: Vec<crate::geometry::Rect> = edge_compiled
+            .layout()
+            .nodes()
+            .iter()
+            .filter_map(|n| match &n.kind {
+                crate::compiler::layout::LaidOutNodeKind::Chart(scene) => Some(scene.plot_box),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(edge_plot_boxes.len(), 2);
+        let pb_v = edge_plot_boxes[0];
+        let pb_h = edge_plot_boxes[1];
+        assert!(
+            f64::from(pb_v.right().unwrap().get())
+                > f64::from(pb_v.x().get()) + f64::from(pb_v.width().get()),
+            "vertical E2E repro must hit f32 rounding-up plot_box.right(): pb={pb_v:?}"
+        );
+        assert!(
+            f64::from(pb_h.bottom().unwrap().get())
+                > f64::from(pb_h.y().get()) + f64::from(pb_h.height().get()),
+            "horizontal E2E repro must hit f32 rounding-up plot_box.bottom(): pb={pb_h:?}"
+        );
+        let edge_pptx = edge_compiled.emit_pptx(&PptxOptions::default()).unwrap();
+        let edge_parsed = ParsedPptx::parse_and_validate(&edge_pptx).unwrap();
+        let edge_v_cxns: Vec<(&str, &str)> = edge_parsed.slide_groups(1).unwrap()[0]
+            .descendants_named("p:cxnSp")
+            .into_iter()
+            .map(cxn_style)
+            .filter(|&(_, _, cx, cy)| cx == 0 && cy > 0)
+            .map(|(color, dash, _, _)| (color, dash))
+            .collect();
+        assert!(
+            edge_v_cxns.contains(&("0D9488", "sysDot")),
+            "outer-end vertical categoryLine #0D9488 dropped on rounding-up timelineBars: {edge_v_cxns:?}"
+        );
+        let edge_h_cxns: Vec<(&str, &str)> = edge_parsed.slide_groups(2).unwrap()[0]
+            .descendants_named("p:cxnSp")
+            .into_iter()
+            .map(cxn_style)
+            .filter(|&(_, _, cx, cy)| cy == 0 && cx > 1_000_000)
+            .map(|(color, dash, _, _)| (color, dash))
+            .collect();
+        assert!(
+            edge_h_cxns.contains(&("7C3AED", "dash")),
+            "outer-end horizontal categoryLine #7C3AED dropped on rounding-up horizontalBars: {edge_h_cxns:?}"
+        );
+
+        // Complementary E2E check for f32 rounding-down plot_box.right() / plot_box.bottom()
+        // using default 8.5/9.0 regular typography at 300x318.
+        let mut down_spec = edge_spec;
+        down_spec["themes"] = s20_chart_themes(false);
+        let down_compiled =
+            compile(&serde_json::to_string(&down_spec).unwrap(), &fonts, &images).unwrap();
+        assert!(down_compiled.diagnostics().is_empty());
+        let down_plot_boxes: Vec<crate::geometry::Rect> = down_compiled
+            .layout()
+            .nodes()
+            .iter()
+            .filter_map(|n| match &n.kind {
+                crate::compiler::layout::LaidOutNodeKind::Chart(scene) => Some(scene.plot_box),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(down_plot_boxes.len(), 2);
+        let pb_v_dn = down_plot_boxes[0];
+        let pb_h_dn = down_plot_boxes[1];
+        assert!(
+            f64::from(pb_v_dn.right().unwrap().get())
+                < f64::from(pb_v_dn.x().get()) + f64::from(pb_v_dn.width().get()),
+            "vertical E2E check must hit f32 rounding-down plot_box.right(): pb={pb_v_dn:?}"
+        );
+        assert!(
+            f64::from(pb_h_dn.bottom().unwrap().get())
+                < f64::from(pb_h_dn.y().get()) + f64::from(pb_h_dn.height().get()),
+            "horizontal E2E check must hit f32 rounding-down plot_box.bottom(): pb={pb_h_dn:?}"
+        );
+        let down_pptx = down_compiled.emit_pptx(&PptxOptions::default()).unwrap();
+        let down_parsed = ParsedPptx::parse_and_validate(&down_pptx).unwrap();
+        let down_v_cxns: Vec<(&str, &str)> = down_parsed.slide_groups(1).unwrap()[0]
+            .descendants_named("p:cxnSp")
+            .into_iter()
+            .map(cxn_style)
+            .filter(|&(_, _, cx, cy)| cx == 0 && cy > 0)
+            .map(|(color, dash, _, _)| (color, dash))
+            .collect();
+        assert!(
+            down_v_cxns.contains(&("0D9488", "sysDot")),
+            "outer-end vertical categoryLine #0D9488 dropped on rounding-down timelineBars: {down_v_cxns:?}"
+        );
+        let down_h_cxns: Vec<(&str, &str)> = down_parsed.slide_groups(2).unwrap()[0]
+            .descendants_named("p:cxnSp")
+            .into_iter()
+            .map(cxn_style)
+            .filter(|&(_, _, cx, cy)| cy == 0 && cx > 1_000_000)
+            .map(|(color, dash, _, _)| (color, dash))
+            .collect();
+        assert!(
+            down_h_cxns.contains(&("7C3AED", "dash")),
+            "outer-end horizontal categoryLine #7C3AED dropped on rounding-down horizontalBars: {down_h_cxns:?}"
+        );
+    }
+}

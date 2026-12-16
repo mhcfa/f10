@@ -2960,4 +2960,149 @@ describe("C08 Scenario 12 (normalizers): scatter, bubble & XY mark f64 finitenes
     );
     expect(cycleErr.message).toMatch(/cyclic reference/);
   });
+
+  it("validates and normalizes categoryLine marks via assertFiniteDocumentSpec, serializeDocumentSpec, and normalizeChartMark", () => {
+    const doc = baseDoc({
+      type: "chart",
+      spec: {
+        type: "timelineBars",
+        categories: ["Q1", "Q2", "Q3"],
+        values: [10, 20, 30],
+        marks: [
+          {
+            type: "categoryLine",
+            categoryIndex: -0,
+            position: "start",
+            label: "Launch",
+            labelPlacement: "inline",
+            color: "accent",
+            lineStyle: "dashed",
+          },
+          { type: "categoryLine", categoryIndex: 2 },
+        ],
+      },
+    });
+    const normalized = assertFiniteDocumentSpec(doc);
+    expect(JSON.parse(serializeDocumentSpec(doc))).toEqual(normalized);
+    const root = normalized.pages[0]?.root;
+    if (root?.type === "chart" && root.spec.type === "timelineBars") {
+      const m0 = root.spec.marks?.[0];
+      expect(m0?.type === "categoryLine" && Object.is(m0.categoryIndex, 0)).toBe(true);
+      expect(root.spec.marks?.[1]).toEqual({ type: "categoryLine", categoryIndex: 2 });
+    } else {
+      expect.unreachable("expected timelineBars spec");
+    }
+
+    // Non-finite and > f32::MAX categoryIndex fail at exact astPath in document walker.
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 1e39]) {
+      expectInvalidValueAt(
+        () =>
+          assertFiniteDocumentSpec(
+            baseDoc({
+              type: "chart",
+              spec: {
+                type: "timelineBars",
+                categories: ["Q1", "Q2"],
+                values: [10, 20],
+                marks: [{ type: "categoryLine", categoryIndex: bad }],
+              },
+            }),
+          ),
+        "pages[0].root.spec.marks[0].categoryIndex",
+      );
+    }
+
+    // Order-independent walking (`categoryIndex` before `type`) still rejects 1e39.
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(serializeDocumentSpec, undefined, [
+          {
+            ...baseDoc(),
+            pages: [
+              {
+                type: "page",
+                root: {
+                  type: "chart",
+                  spec: {
+                    marks: [{ categoryIndex: 1e39, type: "categoryLine" }],
+                    categories: ["Q1"],
+                    values: [10],
+                    type: "timelineBars",
+                  },
+                },
+              },
+            ],
+          },
+        ]),
+      "pages[0].root.spec.marks[0].categoryIndex",
+    );
+
+    // Unknown own keys pass through serializeDocumentSpec for Rust deny_unknown_fields.
+    const withUnknown = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "timelineBars",
+              categories: ["Q1"],
+              values: [10],
+              marks: [{ type: "categoryLine", categoryIndex: 0, extraKey: 42 }],
+            },
+          },
+        },
+      ],
+    };
+    const unknownJson: unknown = Reflect.apply(serializeDocumentSpec, undefined, [withUnknown]);
+    expect(typeof unknownJson).toBe("string");
+    if (typeof unknownJson === "string") {
+      expect(unknownJson).toContain('"extraKey":42');
+    }
+
+    // Focused normalizeChartMark normalizes -0, keeps canonical key order, and rejects invalid values.
+    const normFull = normalizeChartMark(
+      {
+        type: "categoryLine",
+        categoryIndex: -0,
+        position: "end",
+        label: "Cutoff",
+        labelPlacement: "legend",
+        color: "#dc2626",
+        lineStyle: "solid",
+      },
+      "marks[0]",
+    );
+    expect(Object.keys(normFull)).toEqual([
+      "type",
+      "categoryIndex",
+      "position",
+      "label",
+      "labelPlacement",
+      "color",
+      "lineStyle",
+    ]);
+    expect(normFull.type === "categoryLine" && Object.is(normFull.categoryIndex, 0)).toBe(true);
+
+    const normMin = normalizeChartMark({ type: "categoryLine", categoryIndex: 1 }, "marks[1]");
+    expect(Object.keys(normMin)).toEqual(["type", "categoryIndex"]);
+
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, 1e39]) {
+      expectInvalidValueAt(
+        () => normalizeChartMark({ type: "categoryLine", categoryIndex: bad }, "marks[0]"),
+        "marks[0].categoryIndex",
+      );
+    }
+
+    // XY mark normalizer rejects categoryLine as an unexpected variant.
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeXyChartMark, undefined, [
+          { type: "categoryLine", categoryIndex: 0 },
+          "marks[0]",
+        ]),
+      "marks[0].type",
+    );
+  });
 });

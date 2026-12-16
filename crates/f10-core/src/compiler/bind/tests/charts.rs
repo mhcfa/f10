@@ -1950,3 +1950,177 @@ fn c10_scenario_2_pass2_scoped_pie_and_donut_color_token_binding() {
     assert_eq!(donut.label_placement, SliceLabelPlacement::Outside);
     assert_eq!(donut.legend_loc, Some(PieLegendLoc::None));
 }
+
+#[test]
+fn category_line_scenario_2_pass2_scoped_light_and_dark_theme_color_binding() {
+    use crate::charts::{
+        CategoryLineMark, CategoryLinePosition, ChartMark, ChartRenderSpec, MarkLabelPlacement,
+    };
+    use crate::spec::StrokeStyle;
+
+    let fonts = default_latin_fonts();
+    let mut doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "id": "cat-lines",
+            "root": {
+                "type": "stack",
+                "gap": 12.0,
+                "children": [
+                    {
+                        "node": {
+                            "type": "chart",
+                            "label": "light-tb",
+                            "spec": {
+                                "type": "timelineBars",
+                                "categories": ["Q1", "Q2", "Q3"],
+                                "values": [10.0, 20.0, 30.0],
+                                "marks": [
+                                    {
+                                        "type": "categoryLine",
+                                        "categoryIndex": 1,
+                                        "position": "start",
+                                        "label": "Launch",
+                                        "labelPlacement": "inline",
+                                        "color": "lightOnly",
+                                        "lineStyle": "solid"
+                                    },
+                                    {
+                                        "type": "categoryLine",
+                                        "categoryIndex": 2,
+                                        "label": "Cutoff",
+                                        "labelPlacement": "legend",
+                                        "color": "#10b981cc"
+                                    },
+                                    {
+                                        "type": "categoryLine",
+                                        "categoryIndex": 0,
+                                        "position": "end"
+                                    }
+                                ]
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "theme": "dark",
+                            "child": {
+                                "type": "chart",
+                                "label": "dark-ff",
+                                "spec": {
+                                    "type": "footballField",
+                                    "ranges": [
+                                        { "label": "DCF", "low": 10.0, "high": 20.0 },
+                                        { "label": "Comps", "low": 15.0, "high": 25.0 }
+                                    ],
+                                    "marks": [
+                                        {
+                                            "type": "categoryLine",
+                                            "categoryIndex": 1,
+                                            "position": "start",
+                                            "label": "Market vs Intrinsic",
+                                            "color": "darkOnly",
+                                            "lineStyle": "dotted"
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    }
+                ]
+            }
+        }
+    ]));
+
+    let chart_light = json!({
+        "fontRole": "sans",
+        "series": ["accent", "#10b981"],
+        "actualColor": "accent",
+        "forecastColor": "#93c5fd",
+        "positiveColor": "#166534",
+        "negativeColor": "#991b1b",
+        "mutedBarColor": "#a1a1a1",
+        "axisColor": "border",
+        "gridColor": "lightOnly",
+        "labelColor": "ink",
+        "mutedLabelColor": "muted",
+        "forecastZoneFill": "#f1f5f9b4",
+        "legendCardFill": "#ffffffeb",
+        "legendCardBorder": "border",
+        "calloutFill": "bg",
+        "referenceLineColor": "muted",
+        "markerHaloColor": "bg",
+        "compactThresholds": { "narrowWidth": 300.0, "shortHeight": 190.0 },
+        "minPlotSize": { "width": 80.0, "height": 50.0 },
+        "typography": {
+            "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+            "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+        }
+    });
+    let mut chart_dark = chart_light.clone();
+    chart_dark["gridColor"] = json!("border");
+    chart_dark["mutedLabelColor"] = json!("#94a3b8");
+    chart_dark["referenceLineColor"] = json!("#94a3b8");
+    chart_dark["series"] = json!(["darkOnly", "ink"]);
+    doc["themes"]["light"]["chart"] = chart_light;
+    doc["themes"]["dark"]["chart"] = chart_dark;
+
+    let bound_a = bind_value(&doc, &fonts).unwrap();
+    let bound_b = bind_value(&doc, &fonts).unwrap();
+    assert_eq!(bound_a, bound_b);
+
+    let BoundNode::Chart(light_chart) = &bound_a.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected light timelineBars chart at node 1");
+    };
+    let ChartRenderSpec::TimelineBars(ref tb) = light_chart.spec else {
+        panic!("expected ChartRenderSpec::TimelineBars");
+    };
+    assert_eq!(
+        tb.marks,
+        vec![
+            ChartMark::CategoryLine(CategoryLineMark {
+                category_index: 1,
+                position: CategoryLinePosition::Start,
+                label: Some("Launch".to_owned()),
+                label_placement: Some(MarkLabelPlacement::Inline),
+                color: Some(rgba(0xe5, 0xe7, 0xeb, 0xff)),
+                line_style: Some(StrokeStyle::Solid),
+            }),
+            ChartMark::CategoryLine(CategoryLineMark {
+                category_index: 2,
+                position: CategoryLinePosition::Center,
+                label: Some("Cutoff".to_owned()),
+                label_placement: Some(MarkLabelPlacement::Legend),
+                color: Some(rgba(0x10, 0xb9, 0x81, 0xcc)),
+                line_style: None,
+            }),
+            ChartMark::CategoryLine(CategoryLineMark {
+                category_index: 0,
+                position: CategoryLinePosition::End,
+                label: None,
+                label_placement: None,
+                color: None,
+                line_style: None,
+            }),
+        ]
+    );
+
+    let BoundNode::Chart(dark_chart) = &bound_a.node(NodeId::new(3)).unwrap().kind else {
+        panic!("expected dark footballField chart at node 3");
+    };
+    let ChartRenderSpec::FootballField(ref ff) = dark_chart.spec else {
+        panic!("expected ChartRenderSpec::FootballField");
+    };
+    assert_eq!(
+        ff.marks,
+        vec![ChartMark::CategoryLine(CategoryLineMark {
+            category_index: 1,
+            position: CategoryLinePosition::Start,
+            label: Some("Market vs Intrinsic".to_owned()),
+            label_placement: None,
+            color: Some(rgba(0x22, 0xc5, 0x5e, 0xff)),
+            line_style: Some(StrokeStyle::Dotted),
+        })]
+    );
+}

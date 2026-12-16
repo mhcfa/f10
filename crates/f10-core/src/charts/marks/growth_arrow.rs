@@ -453,6 +453,7 @@ pub(crate) fn apply_growth_arrow_frame_pads(
             let ga = match mark {
                 ChartMark::GrowthArrow(ga) => ga,
                 ChartMark::ReferenceLine(_)
+                | ChartMark::CategoryLine(_)
                 | ChartMark::Band(_)
                 | ChartMark::PointMarker(_)
                 | ChartMark::Callout(_)
@@ -665,7 +666,7 @@ pub(crate) fn apply_growth_arrow_frame_pads(
                         }
                     }
                 }
-                ChartMark::ReferenceLine(_) | ChartMark::Band(_) => {}
+                ChartMark::ReferenceLine(_) | ChartMark::CategoryLine(_) | ChartMark::Band(_) => {}
             }
         }
     }

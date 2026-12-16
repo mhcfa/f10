@@ -527,3 +527,175 @@ fn c06_scenario_2_growth_arrow_programmatic_validation_and_domain_values() {
         Err(ChartError::InvalidInput { field: "marks", .. })
     ));
 }
+
+#[test]
+fn category_line_programmatic_validation_and_domain_isolation() {
+    use crate::charts::{
+        CategoryLineMark, CategoryLinePosition, FootballFieldInput, FootballFieldRangeInput,
+        MarkLabelPlacement, VarianceBridgeInput, VarianceBridgeStepInput, render_football_field,
+        render_variance_bridge,
+    };
+    use crate::spec::BridgeStepKind;
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(360.0), pt(220.0)).unwrap();
+
+    // CategoryLine contributes zero values to collect_mark_domain_values.
+    let domain_vals = collect_mark_domain_values(&[
+        ChartMark::CategoryLine(CategoryLineMark {
+            category_index: 0,
+            position: CategoryLinePosition::Start,
+            label: Some("Split".to_owned()),
+            label_placement: Some(MarkLabelPlacement::Inline),
+            color: None,
+            line_style: None,
+        }),
+        ChartMark::CategoryLine(CategoryLineMark {
+            category_index: 1,
+            position: CategoryLinePosition::End,
+            label: None,
+            label_placement: None,
+            color: None,
+            line_style: None,
+        }),
+    ])
+    .unwrap();
+    assert!(domain_vals.is_empty());
+
+    // Invalid programmatic CategoryLine marks fail fast with ChartError::InvalidInput { field: "marks" }.
+    let invalid_marks = [
+        CategoryLineMark {
+            category_index: 2,
+            position: CategoryLinePosition::Center,
+            label: None,
+            label_placement: None,
+            color: None,
+            line_style: None,
+        },
+        CategoryLineMark {
+            category_index: 0,
+            position: CategoryLinePosition::Start,
+            label: None,
+            label_placement: Some(MarkLabelPlacement::Inline),
+            color: None,
+            line_style: None,
+        },
+        CategoryLineMark {
+            category_index: 0,
+            position: CategoryLinePosition::End,
+            label: None,
+            label_placement: Some(MarkLabelPlacement::Legend),
+            color: None,
+            line_style: None,
+        },
+        CategoryLineMark {
+            category_index: 0,
+            position: CategoryLinePosition::Center,
+            label: Some("   ".to_owned()),
+            label_placement: None,
+            color: None,
+            line_style: None,
+        },
+        CategoryLineMark {
+            category_index: 0,
+            position: CategoryLinePosition::Center,
+            label: Some("Bad\nLabel".to_owned()),
+            label_placement: None,
+            color: None,
+            line_style: None,
+        },
+    ];
+    for bad in invalid_marks {
+        let tb = TimelineBarsInput {
+            categories: vec!["A".to_owned(), "B".to_owned()],
+            values: vec![10.0, 20.0],
+            forecast_start: None,
+            actual_color: None,
+            forecast_color: None,
+            actual_label: None,
+            forecast_label: None,
+            axis_label: None,
+            value_fmt: None,
+            y_lim: None,
+            show_values: false,
+            legend_loc: None,
+            legend_ncol: None,
+            marks: vec![ChartMark::CategoryLine(bad.clone())],
+        };
+        assert!(
+            matches!(
+                render_timeline_bars(&tb, vp, &theme, &shaper),
+                Err(ChartError::InvalidInput { field: "marks", .. })
+            ),
+            "expected marks InvalidInput for {bad:?}"
+        );
+    }
+
+    // Slot bounds enforced directly on varianceBridge and footballField.
+    let vb = VarianceBridgeInput {
+        steps: vec![VarianceBridgeStepInput {
+            label: "S0".to_owned(),
+            kind: BridgeStepKind::Total,
+            value: 10.0,
+        }],
+        total_color: None,
+        positive_color: None,
+        negative_color: None,
+        total_label: None,
+        positive_label: None,
+        negative_label: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: None,
+        show_values: false,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: vec![ChartMark::CategoryLine(CategoryLineMark {
+            category_index: 1,
+            position: CategoryLinePosition::Center,
+            label: None,
+            label_placement: None,
+            color: None,
+            line_style: None,
+        })],
+    };
+    assert!(matches!(
+        render_variance_bridge(&vb, vp, &theme, &shaper),
+        Err(ChartError::InvalidInput { field: "marks", .. })
+    ));
+
+    let ff = FootballFieldInput {
+        ranges: vec![FootballFieldRangeInput {
+            label: "R0".to_owned(),
+            low: 10.0,
+            high: 20.0,
+            midpoint: None,
+            color: None,
+        }],
+        bar_color: None,
+        midpoint_color: None,
+        range_label: None,
+        midpoint_label: None,
+        axis_label: None,
+        value_fmt: None,
+        x_lim: None,
+        domain_mode: None,
+        show_values: false,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: vec![ChartMark::CategoryLine(CategoryLineMark {
+            category_index: 1,
+            position: CategoryLinePosition::Start,
+            label: None,
+            label_placement: None,
+            color: None,
+            line_style: None,
+        })],
+    };
+    assert!(matches!(
+        render_football_field(&ff, vp, &theme, &shaper),
+        Err(ChartError::InvalidInput { field: "marks", .. })
+    ));
+}

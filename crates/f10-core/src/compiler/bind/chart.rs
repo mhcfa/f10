@@ -6,9 +6,9 @@ use indexmap::IndexMap;
 
 use crate::charts::{
     BandMark, BandSpan, BarSeriesInput, BubbleInput, BubblePointInput, BubbleSeriesInput,
-    CalloutMark, ChartMark, ChartRenderSpec, ChartTheme, DonutInput, FootballFieldInput,
-    FootballFieldRangeInput, GroupedBarsInput, GroupedHorizontalBarsInput, GrowthArrowMark,
-    HorizontalBarsInput, LineOverlayAxis, LineOverlayMark, LineSeriesInput,
+    CalloutMark, CategoryLineMark, ChartMark, ChartRenderSpec, ChartTheme, DonutInput,
+    FootballFieldInput, FootballFieldRangeInput, GroupedBarsInput, GroupedHorizontalBarsInput,
+    GrowthArrowMark, HorizontalBarsInput, LineOverlayAxis, LineOverlayMark, LineSeriesInput,
     MultiScenarioLinesInput, PieInput, PieSliceInput, PointMarkerMark, ReferenceLineMark,
     ScatterInput, ScatterPointInput, ScatterSeriesInput, StackedHorizontalBarsInput,
     StackedTimelineBarsInput, TimelineBarsInput, VarianceBridgeInput, VarianceBridgeStepInput,
@@ -696,6 +696,22 @@ fn bind_chart_marks(
                     label_placement: rl.label_placement,
                     color,
                     line_style: rl.line_style,
+                }));
+            }
+            ValidatedChartMark::CategoryLine(cl) => {
+                let color = resolve_optional_color(
+                    cl.color.as_ref(),
+                    theme_id,
+                    colors,
+                    mark_path.field("color"),
+                )?;
+                out.push(ChartMark::CategoryLine(CategoryLineMark {
+                    category_index: cl.category_index,
+                    position: cl.position,
+                    label: cl.label.clone(),
+                    label_placement: cl.label_placement,
+                    color,
+                    line_style: cl.line_style,
                 }));
             }
             ValidatedChartMark::Band(band) => {

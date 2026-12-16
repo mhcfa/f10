@@ -4,8 +4,6 @@ Programmatic document compiler: author fixed-page spreads in TypeScript, verify 
 
 Scope: durable invariants, module boundaries, contracts, and entrypoints. Field-level schemas, validation micro-rules, `pt` constants, and internal helpers belong in source (`crates/f10-core/src/spec/`, `ts/src/spec.ts`) and authoring docs (`ts/skills/f10-reporting/`). Do not fold implementation details or step history here.
 
-Remaining chart backlog: `docs/chart-roadmap.md`.
-
 ---
 
 ## 1. Core invariants
@@ -82,7 +80,7 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 | **Leaves (6)** | `text`, `list`, `table`, `image`, `chart`, `rule` |
 | **Inline runs** | `text`, `strong`, `emph`, `sup` (non-nested), `link` (non-nested; `http:`/`https:`/`mailto:` or `#pageId`), `span`, `pageNumber`, `totalPages`, `pageRef` |
 | **Chart presets (13)** | `timelineBars`, `stackedTimelineBars`, `groupedBars`, `varianceBridge`, `multiScenarioLines`, `horizontalBars`, `groupedHorizontalBars`, `stackedHorizontalBars`, `footballField`, `scatter`, `bubble`, `pie`, `donut` (polar; no `marks` or axis domains) |
-| **Chart marks (6 + 4 XY)** | Categorical (`ChartMarkSpec`): `referenceLine`, `band`, `pointMarker`, `growthArrow`, `callout`, `lineOverlay` (vertical presets only; `primary` + at most one `secondary` right Y-axis). Dual-numeric (`XyChartMarkSpec`, `scatter`/`bubble` only): `referenceLine` (`axis: "x" \| "y"`), `band` (`span.type: "x" \| "y"`), `pointMarker` (`x`, `y`), `callout` (`x`, `y`) |
+| **Chart marks (7 + 4 XY)** | Categorical (`ChartMarkSpec`): `referenceLine`, `categoryLine` (`start \| center \| end`, default `center`), `band`, `pointMarker`, `growthArrow`, `callout`, `lineOverlay` (vertical presets only; `primary` + at most one `secondary` right Y-axis). Dual-numeric (`XyChartMarkSpec`, `scatter`/`bubble` only): `referenceLine` (`axis: "x" \| "y"`), `band` (`span.type: "x" \| "y"`), `pointMarker` (`x`, `y`), `callout` (`x`, `y`) |
 
 - **Outer chart chrome:** `ChartSpec` carries no `title`/`subtitle`/`source`; compose chrome with `text` / `exhibit` nodes outside the chart slot.
 - **Themes & color:** Named complete themes in `Document.themes` (`colors`, `fonts`, `textStyles`, `tableStyles`, optional `chart`—required when rendering a `chart` under that theme via `MISSING_CHART_THEME`). `Theme.colors` accepts literal `#RRGGBB`/`#RRGGBBAA` hex only (no token aliases); `ColorSpec` disjointly parses `#...` as literal and non-`#` as token. Bidirectional theme switching works on `Page` and `box` (`sRGB` + alpha; `solid` and `linearGradient` fills).
@@ -178,8 +176,7 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 │   ├── restaurant-menus/           # Narrow tasting menu & Traditional Chinese dim sum tick sheet
 │   └── rpg-character-sheet/        # Dark-fantasy A4 character ledger with vector art & charts
 └── docs/
-    ├── architecture.md
-    └── chart-roadmap.md
+    └── architecture.md
 ```
 
 ### Dependency & visibility boundaries
@@ -196,7 +193,6 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 ### Deferred (unblocked by architecture)
 
 - Python SDK & PyO3 native bindings (`crates/f10-python`, `python/`).
-- Remaining deferred chart mark: `categoryLine` (`docs/chart-roadmap.md`).
 - Automatic multi-page pagination (`FlowSection`) via additive tagged page entries.
 - Read-only React / web viewer consuming `DocumentSpec` directly and reusing `f10-wasm` `ChartScene`.
 - Pure-Rust raster/SVG preview emitter and PDF/UA tagging.

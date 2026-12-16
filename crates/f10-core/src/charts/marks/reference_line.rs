@@ -1,4 +1,5 @@
-//! `referenceLine` overlay mark rendering (4-slot inline label placement and label-gap breaking).
+//! `referenceLine` and `categoryLine` overlay mark rendering (4-slot inline label placement and
+//! deferred label-gap breaking).
 
 use crate::charts::cartesian::{CartesianPlotContext, ChartOrientation};
 use crate::charts::marks::bar_label::{
@@ -12,7 +13,10 @@ use crate::charts::marks::common::{
 use crate::charts::marks::geom::{
     Aabb, AxisSpanOrientation, Segment2D, SeriesObstacles, break_axis_aligned_intervals,
 };
-use crate::charts::marks::{OverlayMarksOutcome, ReferenceLineMark, resolve_reference_line_color};
+use crate::charts::marks::{
+    CategoryLineMark, CategoryLinePosition, OverlayMarksOutcome, ReferenceLineMark,
+    resolve_reference_line_color,
+};
 use crate::charts::scales::normalize_f64_zero;
 use crate::charts::scene::{
     ChartClipState, ChartError, ChartPrimitive, ChartStroke, ChartTextAnchor, ChartTextBaseline,
@@ -211,7 +215,7 @@ pub(super) fn emit_reference_line_segments<'a>(
     Ok(())
 }
 
-/// Splices deferred gap-broken `referenceLine` segments into `clipped_primitives` at `insert_idx`.
+/// Splices deferred gap-broken `referenceLine` and `categoryLine` segments into `clipped_primitives` at `insert_idx`.
 pub(super) fn splice_reference_line_segments(
     clipped_primitives: &mut Vec<ChartPrimitive>,
     insert_idx: usize,
@@ -402,6 +406,13 @@ fn relocate_horizontal_bar_labels_off_reference_lines(
     Ok(())
 }
 
+/// Borrowed Step 4 line mark preserving `marks` declaration order across value-axis
+/// `referenceLine` and category-axis `categoryLine` overlays.
+pub(super) enum AxisLineMark<'a> {
+    Reference(&'a ReferenceLineMark),
+    Category(&'a CategoryLineMark),
+}
+
 /// Bar-label and marker-obstacle state threaded from `render_overlay_marks` into
 /// `render_reference_lines` for horizontal bar-label relocation off vertical reference lines.
 pub(super) struct ReferenceLineRelocationCtx<'a, 'b> {
@@ -409,10 +420,11 @@ pub(super) struct ReferenceLineRelocationCtx<'a, 'b> {
     pub(super) marker_obstacles: &'a [Aabb],
 }
 
-/// Pass 3: categorical `referenceLine` marks delegating to `render_resolved_reference_lines`.
+/// Step 4: categorical `referenceLine` and `categoryLine` marks resolved in `marks` declaration
+/// order and delegated to `render_resolved_reference_lines`.
 pub(super) fn render_reference_lines(
     ctx: &mut CartesianPlotContext<'_>,
-    ref_lines: &[&ReferenceLineMark],
+    line_marks: &[AxisLineMark<'_>],
     env: &MarkRenderEnv<'_>,
     reloc_ctx: ReferenceLineRelocationCtx<'_, '_>,
     active_obstacles: &mut Option<SeriesObstacles>,
@@ -420,24 +432,55 @@ pub(super) fn render_reference_lines(
     outcome: &mut OverlayMarksOutcome,
 ) -> Result<Vec<PendingReferenceLine>, ChartError> {
     let (d_min, d_max) = ctx.value_scale.domain();
-    let span_orientation = match ctx.orientation {
-        ChartOrientation::Vertical => AxisSpanOrientation::Horizontal,
-        ChartOrientation::Horizontal => AxisSpanOrientation::Vertical,
+    let (val_span_orientation, cat_span_orientation) = match ctx.orientation {
+        ChartOrientation::Vertical => (
+            AxisSpanOrientation::Horizontal,
+            AxisSpanOrientation::Vertical,
+        ),
+        ChartOrientation::Horizontal => (
+            AxisSpanOrientation::Vertical,
+            AxisSpanOrientation::Horizontal,
+        ),
     };
-    let mut resolved = Vec::with_capacity(ref_lines.len());
-    for &rl in ref_lines {
-        let val = normalize_f64_zero(rl.value);
-        if val < d_min || val > d_max {
-            outcome.clip_state = ChartClipState::Clipped;
-            continue;
+    let mut resolved = Vec::with_capacity(line_marks.len());
+    for mark in line_marks {
+        match *mark {
+            AxisLineMark::Reference(rl) => {
+                let val = normalize_f64_zero(rl.value);
+                if val < d_min || val > d_max {
+                    outcome.clip_state = ChartClipState::Clipped;
+                    continue;
+                }
+                resolved.push(ResolvedReferenceLine {
+                    span_orientation: val_span_orientation,
+                    axis_pos_pt: ctx.value_scale.map(val)?,
+                    color: resolve_reference_line_color(rl.color, ctx.theme),
+                    line_style: rl.line_style.unwrap_or(StrokeStyle::Dashed),
+                    inline_label: inline_label(rl.label.as_deref(), rl.label_placement),
+                });
+            }
+            AxisLineMark::Category(cl) => {
+                let axis_pos_pt = match cl.position {
+                    CategoryLinePosition::Start => ctx.category_scale.slot_start(cl.category_index),
+                    CategoryLinePosition::Center => ctx.category_scale.center(cl.category_index),
+                    CategoryLinePosition::End => ctx.category_scale.slot_end(cl.category_index),
+                }
+                .ok_or_else(|| ChartError::InvalidInput {
+                    field: "marks",
+                    message: format!(
+                        "categoryLine category_index {} out of band scale bounds",
+                        cl.category_index
+                    ),
+                })?;
+                resolved.push(ResolvedReferenceLine {
+                    span_orientation: cat_span_orientation,
+                    axis_pos_pt,
+                    color: resolve_reference_line_color(cl.color, ctx.theme),
+                    line_style: cl.line_style.unwrap_or(StrokeStyle::Dashed),
+                    inline_label: inline_label(cl.label.as_deref(), cl.label_placement),
+                });
+            }
         }
-        resolved.push(ResolvedReferenceLine {
-            span_orientation,
-            axis_pos_pt: ctx.value_scale.map(val)?,
-            color: resolve_reference_line_color(rl.color, ctx.theme),
-            line_style: rl.line_style.unwrap_or(StrokeStyle::Dashed),
-            inline_label: inline_label(rl.label.as_deref(), rl.label_placement),
-        });
     }
     relocate_horizontal_bar_labels_off_reference_lines(
         ctx,

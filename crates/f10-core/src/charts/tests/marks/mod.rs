@@ -1,8 +1,10 @@
-//! Unit tests for Cartesian overlay marks (`referenceLine`, `band`, `pointMarker`, `callout`,
-//! `growthArrow`), mark legends, programmatic validation, and diagnostics.
+//! Unit tests for Cartesian overlay marks (`referenceLine`, `categoryLine`, `band`,
+//! `pointMarker`, `callout`, `growthArrow`, `lineOverlay`), mark legends, programmatic validation,
+//! and diagnostics.
 
 mod band;
 mod callout;
+mod category_line;
 mod diagnostics;
 mod growth_arrow;
 mod legend;

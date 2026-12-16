@@ -311,6 +311,18 @@ export interface ReferenceLineMarkSpec {
   readonly lineStyle?: StrokeStyle;
 }
 
+export type CategoryLinePosition = "start" | "center" | "end";
+
+export interface CategoryLineMarkSpec {
+  readonly type: "categoryLine";
+  readonly categoryIndex: number;
+  readonly position?: CategoryLinePosition;
+  readonly label?: string;
+  readonly labelPlacement?: MarkLabelPlacement;
+  readonly color?: string;
+  readonly lineStyle?: StrokeStyle;
+}
+
 export interface ValueBandSpanSpec {
   readonly type: "value";
   readonly start: number;
@@ -392,6 +404,7 @@ export interface LineOverlayMarkSpec {
 
 export type ChartMarkSpec =
   | ReferenceLineMarkSpec
+  | CategoryLineMarkSpec
   | BandMarkSpec
   | PointMarkerMarkSpec
   | CalloutMarkSpec

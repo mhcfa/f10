@@ -13,17 +13,18 @@ use serde::{Deserialize, Serialize};
 pub use chart::{
     AxisLimitsSpec, BandMarkSpec, BandSpanSpec, BarColorMode, BarSeriesSpec, BridgeStepKind,
     BubblePointSpec, BubbleSeriesSpec, BubbleSizeLegendLoc, BubbleSpec, CalloutMarkSpec,
-    ChartCompactThresholdsSpec, ChartLegendLoc, ChartMarkSpec, ChartMarkerShape,
-    ChartMinPlotSizeSpec, ChartNodeSpec, ChartSpec, ChartThemeSpec, ChartTypographyScaleSpec,
-    ChartTypographySpec, DonutSpec, EndLabelMode, FootballFieldRangeSpec, FootballFieldSpec,
-    GroupedBarsSpec, GroupedHorizontalBarsSpec, GrowthArrowMarkSpec, HorizontalBarsSpec,
-    LineOverlayAxisSpec, LineOverlayMarkSpec, LineSeriesSpec, MARKER_SHAPE_CYCLE,
-    MarkLabelPlacement, MultiScenarioLinesSpec, PieLegendLoc, PieSliceSpec, PieSpec,
-    PointMarkerMarkSpec, ReferenceLineMarkSpec, ScatterPointSpec, ScatterSeriesSpec, ScatterSpec,
-    SegmentLabelMode, SeriesMarker, SliceLabelMode, SliceLabelPlacement, StackedHorizontalBarsSpec,
-    StackedTimelineBarsSpec, TimelineBarsSpec, ValueDomainMode, VarianceBridgeSpec,
-    VarianceBridgeStepSpec, XyAxis, XyBandMarkSpec, XyBandSpanSpec, XyCalloutMarkSpec,
-    XyChartMarkSpec, XyPointMarkerMarkSpec, XyReferenceLineMarkSpec, resolve_marker_cycle,
+    CategoryLineMarkSpec, CategoryLinePosition, ChartCompactThresholdsSpec, ChartLegendLoc,
+    ChartMarkSpec, ChartMarkerShape, ChartMinPlotSizeSpec, ChartNodeSpec, ChartSpec,
+    ChartThemeSpec, ChartTypographyScaleSpec, ChartTypographySpec, DonutSpec, EndLabelMode,
+    FootballFieldRangeSpec, FootballFieldSpec, GroupedBarsSpec, GroupedHorizontalBarsSpec,
+    GrowthArrowMarkSpec, HorizontalBarsSpec, LineOverlayAxisSpec, LineOverlayMarkSpec,
+    LineSeriesSpec, MARKER_SHAPE_CYCLE, MarkLabelPlacement, MultiScenarioLinesSpec, PieLegendLoc,
+    PieSliceSpec, PieSpec, PointMarkerMarkSpec, ReferenceLineMarkSpec, ScatterPointSpec,
+    ScatterSeriesSpec, ScatterSpec, SegmentLabelMode, SeriesMarker, SliceLabelMode,
+    SliceLabelPlacement, StackedHorizontalBarsSpec, StackedTimelineBarsSpec, TimelineBarsSpec,
+    ValueDomainMode, VarianceBridgeSpec, VarianceBridgeStepSpec, XyAxis, XyBandMarkSpec,
+    XyBandSpanSpec, XyCalloutMarkSpec, XyChartMarkSpec, XyPointMarkerMarkSpec,
+    XyReferenceLineMarkSpec, resolve_marker_cycle,
 };
 pub use color::{ColorSpec, FillSpec, GradientPointSpec, GradientStopSpec, Rgba};
 pub use id::{AssetKey, ColorId, FontRoleId, PageId, TableStyleId, TextStyleId, ThemeId};
@@ -3539,5 +3540,152 @@ mod tests {
         );
         assert!(serde_json::from_value::<PieSpec>(json!({ "slices": [], "extra": 1 })).is_err());
         assert!(serde_json::from_value::<DonutSpec>(json!({ "slices": [], "extra": 1 })).is_err());
+    }
+
+    #[test]
+    fn category_line_scenario_1_serde_round_trip_defaults_and_rejections() {
+        use crate::spec::{
+            CategoryLineMarkSpec, CategoryLinePosition, MarkLabelPlacement, XyChartMarkSpec,
+        };
+
+        // Every CategoryLinePosition variant round-trips in camelCase and reports is_default().
+        for (pos, expected, is_def) in [
+            (CategoryLinePosition::Start, "\"start\"", false),
+            (CategoryLinePosition::Center, "\"center\"", true),
+            (CategoryLinePosition::End, "\"end\"", false),
+        ] {
+            assert_eq!(pos.is_default(), is_def);
+            let s = serde_json::to_string(&pos).unwrap();
+            assert_eq!(s, expected);
+            assert_eq!(
+                serde_json::from_str::<CategoryLinePosition>(&s).unwrap(),
+                pos
+            );
+        }
+
+        // Omitted position deserializes as Center and omits `"position"` on serialize.
+        let omitted: ChartMarkSpec = serde_json::from_value(json!({
+            "type": "categoryLine",
+            "categoryIndex": 2
+        }))
+        .unwrap();
+        assert_eq!(
+            omitted,
+            ChartMarkSpec::CategoryLine(CategoryLineMarkSpec {
+                category_index: 2,
+                position: CategoryLinePosition::Center,
+                label: None,
+                label_placement: None,
+                color: None,
+                line_style: None,
+            })
+        );
+        let ser_omitted = serde_json::to_string(&omitted).unwrap();
+        assert_eq!(ser_omitted, r#"{"type":"categoryLine","categoryIndex":2}"#);
+        assert_eq!(
+            serde_json::from_str::<ChartMarkSpec>(&ser_omitted).unwrap(),
+            omitted
+        );
+
+        // Explicit `"position": "center"` also omits `"position"` on serialize.
+        let explicit_center: ChartMarkSpec = serde_json::from_value(json!({
+            "type": "categoryLine",
+            "categoryIndex": 0,
+            "position": "center"
+        }))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_string(&explicit_center).unwrap(),
+            r#"{"type":"categoryLine","categoryIndex":0}"#
+        );
+
+        // Explicit `"start"` and `"end"` with optional fields round-trip verbatim.
+        let full_start_json = json!({
+            "type": "categoryLine",
+            "categoryIndex": 1,
+            "position": "start",
+            "label": "Launch",
+            "labelPlacement": "inline",
+            "color": "accent",
+            "lineStyle": "dotted"
+        });
+        let parsed_start: ChartMarkSpec = serde_json::from_value(full_start_json.clone()).unwrap();
+        assert_eq!(
+            parsed_start,
+            ChartMarkSpec::CategoryLine(CategoryLineMarkSpec {
+                category_index: 1,
+                position: CategoryLinePosition::Start,
+                label: Some("Launch".to_owned()),
+                label_placement: Some(MarkLabelPlacement::Inline),
+                color: Some("accent".to_owned()),
+                line_style: Some(StrokeStyle::Dotted),
+            })
+        );
+        let ser_start = serde_json::to_string(&parsed_start).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&ser_start).unwrap(),
+            full_start_json
+        );
+
+        let full_end_json = json!({
+            "type": "categoryLine",
+            "categoryIndex": 3,
+            "position": "end",
+            "label": "Cutoff",
+            "labelPlacement": "legend",
+            "color": "#dc2626",
+            "lineStyle": "solid"
+        });
+        let parsed_end: ChartMarkSpec = serde_json::from_value(full_end_json.clone()).unwrap();
+        assert_eq!(
+            parsed_end,
+            ChartMarkSpec::CategoryLine(CategoryLineMarkSpec {
+                category_index: 3,
+                position: CategoryLinePosition::End,
+                label: Some("Cutoff".to_owned()),
+                label_placement: Some(MarkLabelPlacement::Legend),
+                color: Some("#dc2626".to_owned()),
+                line_style: Some(StrokeStyle::Solid),
+            })
+        );
+        let ser_end = serde_json::to_string(&parsed_end).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&ser_end).unwrap(),
+            full_end_json
+        );
+
+        // Strict rejections: unknown fields, invalid/null position, negative categoryIndex,
+        // missing required field, snake_case fields, and disallowed XY union usage.
+        for bad in [
+            json!({ "type": "categoryLine" }),
+            json!({ "type": "categoryLine", "categoryIndex": -1 }),
+            json!({ "type": "categoryLine", "categoryIndex": 1.5 }),
+            json!({ "type": "categoryLine", "categoryIndex": 0, "position": "middle" }),
+            json!({ "type": "categoryLine", "categoryIndex": 0, "position": null }),
+            json!({ "type": "categoryLine", "categoryIndex": 0, "extra": true }),
+            json!({ "type": "categoryLine", "category_index": 0 }),
+            json!({ "type": "categoryLine", "categoryIndex": 0, "label_placement": "legend", "label": "X" }),
+            json!({ "type": "categoryLine", "categoryIndex": 0, "line_style": "dashed" }),
+            json!({ "type": "categoryLine", "categoryIndex": 0, "value": 10.0 }),
+        ] {
+            assert!(
+                serde_json::from_value::<ChartMarkSpec>(bad.clone()).is_err(),
+                "expected ChartMarkSpec::CategoryLine rejection for {bad}"
+            );
+        }
+        assert!(
+            serde_json::from_value::<CategoryLineMarkSpec>(json!({
+                "categoryIndex": 0,
+                "unknown": 1
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<XyChartMarkSpec>(json!({
+                "type": "categoryLine",
+                "categoryIndex": 0
+            }))
+            .is_err()
+        );
     }
 }

@@ -13,6 +13,7 @@ export {
   bubbleSeries,
   callout,
   categoryBand,
+  categoryLine,
   chart,
   donut,
   exhibit,

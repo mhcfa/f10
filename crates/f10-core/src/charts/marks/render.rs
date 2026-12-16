@@ -1,5 +1,5 @@
 //! Overlay mark placement orchestrator (z-order and deferred `growthArrow`, primary-label
-//! backdrop, `referenceLine`, and `band` edge emission).
+//! backdrop, `referenceLine`/`categoryLine`, and `band` edge emission).
 
 use crate::charts::cartesian::CartesianPlotContext;
 use crate::charts::marks::band::{
@@ -13,16 +13,18 @@ use crate::charts::marks::growth_arrow::{render_growth_arrows, splice_growth_arr
 use crate::charts::marks::line_overlay::{LineOverlayRenderOutput, render_line_overlays};
 use crate::charts::marks::point_marker::{render_resolved_point_markers, resolve_point_markers};
 use crate::charts::marks::reference_line::{
-    ReferenceLineRelocationCtx, render_reference_lines, splice_reference_line_segments,
+    AxisLineMark, ReferenceLineRelocationCtx, render_reference_lines,
+    splice_reference_line_segments,
 };
 use crate::charts::marks::{AxisLimitKind, ChartMark, OverlayMarksOutcome, PrimaryOverlayContext};
 use crate::charts::scene::{ChartError, ChartPrimitive};
 use crate::geometry::Rect;
 
 /// Renders all overlay marks (`band` background fills behind series, `lineOverlay` polylines/
-/// markers/value labels, `referenceLine`, `band` inline labels, `pointMarker`, `growthArrow`
-/// placement, `callout`, then deferred gap-broken `growthArrow` brackets/pills, primary-label
-/// backdrops, gap-broken `referenceLine` segments, and `band` boundary edges) into `ctx`.
+/// markers/value labels, `referenceLine`/`categoryLine`, `band` inline labels, `pointMarker`,
+/// `growthArrow` placement, `callout`, then deferred gap-broken `growthArrow` brackets/pills,
+/// primary-label backdrops, gap-broken `referenceLine`/`categoryLine` segments, and `band`
+/// boundary edges) into `ctx`.
 pub(super) fn render_overlay_marks(
     ctx: &mut CartesianPlotContext<'_>,
     marks: &[ChartMark],
@@ -41,13 +43,14 @@ pub(super) fn render_overlay_marks(
 
     let mut bands = Vec::new();
     let mut line_overlays = Vec::new();
-    let mut ref_lines = Vec::new();
+    let mut line_marks = Vec::new();
     let mut point_markers = Vec::new();
     let mut growth_arrows = Vec::new();
     let mut callouts = Vec::new();
     for mark in marks {
         match mark {
-            ChartMark::ReferenceLine(rl) => ref_lines.push(rl),
+            ChartMark::ReferenceLine(rl) => line_marks.push(AxisLineMark::Reference(rl)),
+            ChartMark::CategoryLine(cl) => line_marks.push(AxisLineMark::Category(cl)),
             ChartMark::Band(band) => bands.push(band),
             ChartMark::PointMarker(pm) => point_markers.push(pm),
             ChartMark::GrowthArrow(ga) => growth_arrows.push(ga),
@@ -62,14 +65,14 @@ pub(super) fn render_overlay_marks(
         .map(|lo| lo.values.iter().filter(|v| v.is_some()).count())
         .sum();
 
-    // Shared hard obstacles across lineOverlay value labels, referenceLine, band, pointMarker,
-    // growthArrow, and callout placement: extended incrementally with placed labels, pills, and
-    // callout cards.
+    // Shared hard obstacles across lineOverlay value labels, referenceLine/categoryLine, band,
+    // pointMarker, growthArrow, and callout placement: extended incrementally with placed labels,
+    // pills, and callout cards.
     let mut hard_obstacles = collect_hard_obstacles(
         ctx,
         primary_label_boxes,
         line_overlay_label_cap
-            + ref_lines.len()
+            + line_marks.len()
             + bands.len()
             + point_markers.len()
             + growth_arrows.len()
@@ -133,12 +136,13 @@ pub(super) fn render_overlay_marks(
     marker_obstacles.extend(point_marker_aabbs);
     let pre_arrow_marker_len = marker_obstacles.len();
 
-    // 4. Collect in-range `referenceLine` specs, relocate crossing horizontal bar value labels
-    //    inside their host bars when fewer crossings result, place inline labels, and append each
-    //    full plot-span segment into `active_obstacles` right after scoring its own inline label.
+    // 4. Collect in-range `referenceLine` and `categoryLine` specs in `marks` declaration order,
+    //    relocate crossing horizontal bar value labels inside their host bars off vertical
+    //    `referenceLine`s when fewer crossings result, place inline labels, and append each full
+    //    plot-span segment into `active_obstacles` right after scoring its own inline label.
     let pending_ref_lines = render_reference_lines(
         ctx,
-        &ref_lines,
+        &line_marks,
         &env,
         ReferenceLineRelocationCtx {
             primary_labels: &mut primary_labels,
@@ -150,7 +154,7 @@ pub(super) fn render_overlay_marks(
     )?;
 
     // 5. `band` inline labels (unclipped; band geometry stays excluded from `series_obstacles`,
-    //    while prior `lineOverlay` and `referenceLine` geometry are avoided).
+    //    while prior `lineOverlay`, `referenceLine`, and `categoryLine` geometry are avoided).
     let band_own_labels = render_band_inline_labels(
         &mut PlotCanvas::from_cartesian(ctx),
         &pending_band_labels,
@@ -188,9 +192,9 @@ pub(super) fn render_overlay_marks(
     let callout_obs_start = hard_obstacles.len();
 
     // 8. `callout` unclipped leaders + anchor dots + cards + text avoiding `lineOverlay`
-    //    polylines/markers/labels, `referenceLine` segments, `pointMarker` shapes, `growthArrow`
-    //    brackets/arrowheads/pills, and prior inline mark labels (with 3-stage bar-label routing
-    //    and post-hoc Pass 3 collision audit against finalized `hard_obstacles`).
+    //    polylines/markers/labels, `referenceLine`/`categoryLine` segments, `pointMarker` shapes,
+    //    `growthArrow` brackets/arrowheads/pills, and prior inline mark labels (with 3-stage
+    //    bar-label routing and post-hoc Pass 3 collision audit against finalized `hard_obstacles`).
     render_callouts(
         ctx,
         &callouts,
@@ -211,7 +215,8 @@ pub(super) fn render_overlay_marks(
     //        before `callout` primitives (breaking against finalized pre-callout `hard_obstacles`
     //        and pre-arrow point-like `marker_obstacles`),
     //    (b) prepend primary-label backdrop pills at `0..0` of `ctx.unclipped_primitives`,
-    //    (c) splice `referenceLine` segments at `ref_line_insert_idx` first (higher index), then
+    //    (c) splice `referenceLine` and `categoryLine` segments at `ref_line_insert_idx` first
+    //        (higher index), then
     //    (d) splice `band` boundary edges in reverse `insert_idx` order preserving exact
     //        `[fill_0, edges_0..., fill_1, edges_1..., series...]` z-order behind series.
     let growth_arrow_hard = hard_obstacles
