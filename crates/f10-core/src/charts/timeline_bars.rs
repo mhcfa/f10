@@ -23,7 +23,7 @@ use crate::charts::scales::{validate_categories, validate_optional_chart_text};
 use crate::charts::scene::{ChartClipState, ChartError, ChartOutput, ChartViewport};
 use crate::charts::theme::{ChartTheme, resolve_legible_label_color};
 use crate::format::{ValueFormatSpec, format_number};
-use crate::geometry::{Pt, Rect};
+use crate::geometry::Pt;
 use crate::spec::Rgba;
 use crate::text::{FontMeasurer, TextMeasureStyle};
 
@@ -184,7 +184,7 @@ pub fn render_timeline_bars(
                 tnum: true,
             };
 
-            let mut label_boxes: Vec<Rect> = Vec::new();
+            let mut label_boxes = Vec::new();
             let mut label_hosts: Vec<PrimaryBarLabelHost> = Vec::new();
             let mut series_obstacles = SeriesObstacles::default();
 
@@ -197,14 +197,14 @@ pub fn render_timeline_bars(
             for (idx, &val) in normalized_values.iter().enumerate() {
                 let bar_x =
                     ctx.category_scale
-                        .start(idx)
+                        .start(idx)?
                         .ok_or_else(|| ChartError::InvalidInput {
                             field: "categories",
                             message: format!("category index {idx} out of band scale bounds"),
                         })?;
                 let bar_cx =
                     ctx.category_scale
-                        .center(idx)
+                        .center(idx)?
                         .ok_or_else(|| ChartError::InvalidInput {
                             field: "categories",
                             message: format!("category index {idx} out of band scale bounds"),

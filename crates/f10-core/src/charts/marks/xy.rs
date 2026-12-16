@@ -435,7 +435,7 @@ fn render_xy_overlay_marks(
         ref_line_insert_idx,
         pending_ref_lines,
         plot_aabb,
-        primary_label_boxes,
+        primary_label_boxes.iter(),
         &outcome.mark_label_boxes,
     )?;
     splice_band_edge_segments(
@@ -443,7 +443,7 @@ fn render_xy_overlay_marks(
         &pending_band_edges,
         &band_own_labels,
         plot_aabb,
-        primary_label_boxes,
+        primary_label_boxes.iter(),
         &outcome.mark_label_boxes,
     )?;
 
@@ -509,7 +509,7 @@ pub(crate) fn finalize_xy_overlay_marks_and_collisions(
     if let Some(collision_diag) = detect_chart_label_collisions(
         &canvas,
         collision_prefix,
-        primary_label_boxes,
+        primary_label_boxes.iter().copied(),
         None,
         &marks_outcome,
     ) {

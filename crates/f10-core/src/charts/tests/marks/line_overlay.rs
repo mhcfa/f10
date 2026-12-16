@@ -2854,7 +2854,7 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
     ov_seg.marker = SeriesMarker::None;
 
     let out_two_pass = render_cartesian_frame_with(&frame, vp, &theme, &shaper, |ctx| {
-        let x0 = ctx.category_scale.center(0).unwrap();
+        let x0 = ctx.category_scale.center(0).unwrap().unwrap();
         let y_marker = f64::from(ctx.value_scale.map(40.0).unwrap().get());
         let m0 = measure("LBL0");
         let m1 = measure("LBL1");
@@ -2893,6 +2893,7 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
             ChartTextBaseline::Alphabetic,
             m0,
         )?;
+        let base_idx = ctx.unclipped_primitives.len();
         for (content, pos) in [("LBL0", pos0), ("LBL1", pos1)] {
             ctx.unclipped_primitives
                 .push(ChartPrimitive::Text(crate::charts::scene::ChartText {
@@ -2931,7 +2932,10 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
                 color: theme.label_color,
             }),
         ];
-        let mut boxes = [rect0, rect1];
+        let mut boxes = [
+            crate::charts::marks::PrimaryLabelEntry::new(rect0, base_idx),
+            crate::charts::marks::PrimaryLabelEntry::new(rect1, base_idx + 1),
+        ];
         finalize_overlay_marks_and_collisions(
             ctx,
             &[
@@ -2965,7 +2969,7 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
     let mut recorded_reloc_box = None;
     let mut expected_raw_box = None;
     let out_sym = render_cartesian_frame_with(&frame, vp, &theme, &shaper, |ctx| {
-        let x0 = ctx.category_scale.center(0).unwrap();
+        let x0 = ctx.category_scale.center(0).unwrap().unwrap();
         let y_marker = f64::from(ctx.value_scale.map(40.0).unwrap().get());
         let m0 = measure("LBL0");
         let asc0 = f64::from(m0.ascent.get()).max(f64::from(m0.cap_height.get()));
@@ -2998,6 +3002,24 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
             ChartTextBaseline::Alphabetic,
             m0,
         )?;
+        // Push a non-primary `Text` immediately before `LBL0` to verify `PrimaryLabelTable`
+        // uses explicit `text_prim_idx` rather than scanning `ChartPrimitive::Text` positionally.
+        ctx.unclipped_primitives
+            .push(ChartPrimitive::Text(crate::charts::scene::ChartText {
+                content: "DECOY".to_owned(),
+                position: Point {
+                    x: pt(10.0),
+                    y: pt(10.0),
+                },
+                anchor: ChartTextAnchor::Start,
+                baseline: ChartTextBaseline::Alphabetic,
+                size: style.size,
+                weight: 400,
+                italic: false,
+                tnum: false,
+                color: theme.muted_label_color,
+            }));
+        let lbl0_idx = ctx.unclipped_primitives.len();
         ctx.unclipped_primitives
             .push(ChartPrimitive::Text(crate::charts::scene::ChartText {
                 content: "LBL0".to_owned(),
@@ -3021,7 +3043,9 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
             metrics: m0,
             color: theme.label_color,
         })];
-        let mut boxes = [rect0];
+        let mut boxes = [crate::charts::marks::PrimaryLabelEntry::new(
+            rect0, lbl0_idx,
+        )];
         finalize_overlay_marks_and_collisions(
             ctx,
             &[
@@ -3037,14 +3061,163 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
                 ..PrimaryOverlayContext::default()
             },
         )?;
-        recorded_reloc_box = Some(boxes[0]);
+        recorded_reloc_box = Some(boxes[0].rect);
         Ok(())
     })
     .unwrap();
     assert!(out_sym.diagnostics.is_empty(), "{:?}", out_sym.diagnostics);
     assert_eq!(
         recorded_reloc_box, expected_raw_box,
-        "relocated segment-backed label must record raw text bounds in primary_label_boxes[i]"
+        "relocated segment-backed label must record raw text bounds in primary_labels[i].rect"
+    );
+    let decoy = out_sym
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "DECOY" => Some(t),
+            _ => None,
+        })
+        .expect("expected untouched DECOY text primitive");
+    assert_eq!(
+        decoy.position,
+        Point {
+            x: pt(10.0),
+            y: pt(10.0)
+        }
+    );
+
+    // (c) Pass 1 segment-only protection (`hits_marker == false`): verify explicit
+    // `backdrop_prim_idx` governs backdrop emission rather than inspecting `t_idx - 1`.
+    let run_pass1_backdrop_case = |mark_as_initial_backdrop: bool| {
+        let mut seg_only = ov_seg.clone();
+        seg_only.values = vec![Some(50.0), Some(50.0), Some(50.0)];
+        render_cartesian_frame_with(&frame, vp, &theme, &shaper, |ctx| {
+            let x1 = ctx.category_scale.center(1).unwrap().unwrap();
+            let y_seg = f64::from(ctx.value_scale.map(50.0).unwrap().get());
+            let m0 = measure("LBL0");
+            let asc0 = f64::from(m0.ascent.get()).max(f64::from(m0.cap_height.get()));
+            let pos0 = Point {
+                x: x1,
+                y: pt((y_seg + 0.5 * asc0) as f32),
+            };
+            let rect0 = chart_text_aabb(
+                pos0,
+                ChartTextAnchor::Middle,
+                ChartTextBaseline::Alphabetic,
+                m0,
+            )?;
+            let preceding_rect_idx = ctx.unclipped_primitives.len();
+            ctx.unclipped_primitives.push(ChartPrimitive::Rect {
+                rect: rect0,
+                radius: Pt::ZERO,
+                fill: Some(theme.actual_color),
+                stroke: None,
+            });
+            let lbl0_idx = ctx.unclipped_primitives.len();
+            ctx.unclipped_primitives
+                .push(ChartPrimitive::Text(crate::charts::scene::ChartText {
+                    content: "LBL0".to_owned(),
+                    position: pos0,
+                    anchor: ChartTextAnchor::Middle,
+                    baseline: ChartTextBaseline::Alphabetic,
+                    size: style.size,
+                    weight: 500,
+                    italic: false,
+                    tnum: true,
+                    // Start with low-contrast color over `callout_fill` to prove Pass 1 executed.
+                    color: theme.callout_fill,
+                }));
+            let entry = if mark_as_initial_backdrop {
+                crate::charts::marks::PrimaryLabelEntry::with_backdrop(
+                    rect0,
+                    lbl0_idx,
+                    Some(preceding_rect_idx),
+                )
+            } else {
+                crate::charts::marks::PrimaryLabelEntry::new(rect0, lbl0_idx)
+            };
+            let mut boxes = [entry];
+            finalize_overlay_marks_and_collisions(
+                ctx,
+                &[ChartMark::LineOverlay(seg_only)],
+                AxisLimitKind::Explicit,
+                "chart value labels overlap",
+                &mut boxes,
+                &SeriesObstacles::default(),
+                PrimaryOverlayContext::default(),
+            )?;
+            Ok(())
+        })
+        .unwrap()
+    };
+
+    let out_unbacked = run_pass1_backdrop_case(false);
+    let unbacked_pills = out_unbacked
+        .scene
+        .primitives
+        .iter()
+        .filter(|p| {
+            matches!(
+                p,
+                ChartPrimitive::Rect {
+                    fill: Some(fill),
+                    stroke: None,
+                    ..
+                } if *fill == theme.callout_fill
+            )
+        })
+        .count();
+    assert_eq!(
+        unbacked_pills, 1,
+        "Pass 1 must emit calloutFill backdrop pill when backdrop_prim_idx is None despite preceding same-rect filled Rect"
+    );
+    let unbacked_lbl = out_unbacked
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "LBL0" => Some(t),
+            _ => None,
+        })
+        .expect("expected LBL0 text in unbacked Pass 1 case");
+    assert_eq!(
+        unbacked_lbl.color, theme.label_color,
+        "Pass 1 must contrast-regate LBL0 over callout_fill"
+    );
+
+    let out_backed = run_pass1_backdrop_case(true);
+    let backed_pills = out_backed
+        .scene
+        .primitives
+        .iter()
+        .filter(|p| {
+            matches!(
+                p,
+                ChartPrimitive::Rect {
+                    fill: Some(fill),
+                    stroke: None,
+                    ..
+                } if *fill == theme.callout_fill
+            )
+        })
+        .count();
+    assert_eq!(
+        backed_pills, 0,
+        "Pass 1 must skip emitting a duplicate calloutFill backdrop when backdrop_prim_idx is Some"
+    );
+    let backed_lbl = out_backed
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "LBL0" => Some(t),
+            _ => None,
+        })
+        .expect("expected LBL0 text in already-backed Pass 1 case");
+    assert_eq!(
+        backed_lbl.color, theme.label_color,
+        "Pass 1 must still execute contrast re-gating on already-backed LBL0"
     );
 }
 

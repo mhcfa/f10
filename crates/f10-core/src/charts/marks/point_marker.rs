@@ -6,6 +6,7 @@ use crate::charts::cartesian::CartesianPlotContext;
 use crate::charts::marks::common::{
     CanvasMarkEnv, InlineLabelColor, InlineLabelRequest, PlotCanvas, inline_label,
     mark_label_gap_pt, place_scored_inline_label, resolve_mark_anchor,
+    resolve_raw_label_candidates,
 };
 use crate::charts::marks::geom::{Aabb, SeriesObstacles};
 use crate::charts::marks::{
@@ -13,7 +14,7 @@ use crate::charts::marks::{
 };
 use crate::charts::scene::{
     ChartError, ChartMarkerShape, ChartStroke, ChartTextAnchor, ChartTextBaseline,
-    marker_optical_half_extent, marker_primitive, point_from_f64, pt_non_neg_from_f64,
+    marker_optical_half_extent, marker_primitive, pt_non_neg_from_f64,
 };
 use crate::geometry::{Point, Pt};
 use crate::spec::{Rgba, StrokeStyle};
@@ -95,48 +96,7 @@ pub(crate) fn point_marker_label_candidates(
         ),
     ];
 
-    Ok([
-        (
-            point_from_f64("point_marker_label", raw[0].0, raw[0].1)?,
-            raw[0].2,
-            raw[0].3,
-        ),
-        (
-            point_from_f64("point_marker_label", raw[1].0, raw[1].1)?,
-            raw[1].2,
-            raw[1].3,
-        ),
-        (
-            point_from_f64("point_marker_label", raw[2].0, raw[2].1)?,
-            raw[2].2,
-            raw[2].3,
-        ),
-        (
-            point_from_f64("point_marker_label", raw[3].0, raw[3].1)?,
-            raw[3].2,
-            raw[3].3,
-        ),
-        (
-            point_from_f64("point_marker_label", raw[4].0, raw[4].1)?,
-            raw[4].2,
-            raw[4].3,
-        ),
-        (
-            point_from_f64("point_marker_label", raw[5].0, raw[5].1)?,
-            raw[5].2,
-            raw[5].3,
-        ),
-        (
-            point_from_f64("point_marker_label", raw[6].0, raw[6].1)?,
-            raw[6].2,
-            raw[6].3,
-        ),
-        (
-            point_from_f64("point_marker_label", raw[7].0, raw[7].1)?,
-            raw[7].2,
-            raw[7].3,
-        ),
-    ])
+    resolve_raw_label_candidates("point_marker_label", raw)
 }
 
 pub(super) const fn point_marker_radius_f64(is_compact: bool) -> f64 {

@@ -67,7 +67,7 @@ fn s20_scenario_4_timeline_bars_actual_forecast_negative_headroom_labels_and_yli
     .unwrap();
     let y_zero = expected_scale.map(0.0).unwrap().get();
     for (idx, (&val, (bar_rect, _))) in input_a.values.iter().zip(&bars_a).enumerate() {
-        let bx = expected_band.start(idx).unwrap().get();
+        let bx = expected_band.start(idx).unwrap().unwrap().get();
         let bw = expected_band.band_width().get();
         let y_val = expected_scale.map(val).unwrap().get();
         assert!((bar_rect.x().get() - bx).abs() < 1e-3);

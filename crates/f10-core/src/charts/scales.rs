@@ -301,51 +301,51 @@ impl BandScale {
         self.band_width
     }
 
-    /// Returns the midpoint of category `index`, or `None` if out of bounds.
-    pub fn center(&self, index: usize) -> Option<Pt> {
+    /// Returns the midpoint of category `index`, or `Ok(None)` if out of bounds.
+    pub fn center(&self, index: usize) -> Result<Option<Pt>, ChartError> {
         if index >= self.categories.len() {
-            return None;
+            return Ok(None);
         }
         let r0 = f64::from(self.range.0.get());
         let pos = r0 + ((index as f64) + 0.5) * self.step_f64;
-        pt_from_f64("band.center", pos).ok()
+        pt_from_f64("band.center", pos).map(Some)
     }
 
-    /// Returns the leading edge of category `index`'s padded band, or `None` if out of bounds.
-    pub fn start(&self, index: usize) -> Option<Pt> {
+    /// Returns the leading edge of category `index`'s padded band, or `Ok(None)` if out of bounds.
+    pub fn start(&self, index: usize) -> Result<Option<Pt>, ChartError> {
         if index >= self.categories.len() {
-            return None;
+            return Ok(None);
         }
         let r0 = f64::from(self.range.0.get());
         let inset = 0.5 * self.step_f64 * self.padding_fraction;
         let pos = r0 + (index as f64) * self.step_f64 + inset;
-        pt_from_f64("band.start", pos).ok()
+        pt_from_f64("band.start", pos).map(Some)
     }
 
-    /// Returns the unpadded slot boundary where category `index` begins, or `None` if out of bounds.
-    pub fn slot_start(&self, index: usize) -> Option<Pt> {
+    /// Returns the unpadded slot boundary where category `index` begins, or `Ok(None)` if out of bounds.
+    pub fn slot_start(&self, index: usize) -> Result<Option<Pt>, ChartError> {
         if index >= self.categories.len() {
-            return None;
+            return Ok(None);
         }
         let r0 = f64::from(self.range.0.get());
         let pos = r0 + (index as f64) * self.step_f64;
-        pt_from_f64("band.slot_start", pos).ok()
+        pt_from_f64("band.slot_start", pos).map(Some)
     }
 
-    /// Returns the unpadded slot boundary where category `index` ends, or `None` if out of bounds.
+    /// Returns the unpadded slot boundary where category `index` ends, or `Ok(None)` if out of bounds.
     ///
     /// Matches `slot_start(index + 1)` bit-for-bit on interior boundaries and returns `range.1`
     /// exactly on the final slot.
-    pub fn slot_end(&self, index: usize) -> Option<Pt> {
+    pub fn slot_end(&self, index: usize) -> Result<Option<Pt>, ChartError> {
         if index >= self.categories.len() {
-            return None;
+            return Ok(None);
         }
         if index + 1 == self.categories.len() {
-            return Some(self.range.1);
+            return Ok(Some(self.range.1));
         }
         let r0 = f64::from(self.range.0.get());
         let pos = r0 + ((index + 1) as f64) * self.step_f64;
-        pt_from_f64("band.slot_end", pos).ok()
+        pt_from_f64("band.slot_end", pos).map(Some)
     }
 }
 
@@ -381,22 +381,7 @@ pub(crate) fn validate_optional_chart_text(
     let Some(text) = label else {
         return Ok(());
     };
-    if let Some(ctrl) = text.chars().find(|ch| ch.is_control()) {
-        return Err(ChartError::InvalidInput {
-            field,
-            message: format!(
-                "contains forbidden control character U+{:04X}",
-                u32::from(ctrl)
-            ),
-        });
-    }
-    if text.trim().is_empty() {
-        return Err(ChartError::InvalidInput {
-            field,
-            message: format!("{field} must not be blank"),
-        });
-    }
-    Ok(())
+    validate_chart_text(field, field, text)
 }
 
 pub(crate) fn validate_categories(categories: &[String]) -> Result<(), ChartError> {
@@ -955,25 +940,25 @@ mod tests {
         assert_eq!(band.step(), 100.0);
         assert_eq!(band.band_width(), pt(80.0));
 
-        assert_eq!(band.slot_start(0), Some(pt(0.0)));
-        assert_eq!(band.start(0), Some(pt(10.0)));
-        assert_eq!(band.center(0), Some(pt(50.0)));
+        assert_eq!(band.slot_start(0), Ok(Some(pt(0.0))));
+        assert_eq!(band.start(0), Ok(Some(pt(10.0))));
+        assert_eq!(band.center(0), Ok(Some(pt(50.0))));
 
-        assert_eq!(band.slot_start(2), Some(pt(200.0)));
-        assert_eq!(band.start(2), Some(pt(210.0)));
-        assert_eq!(band.center(2), Some(pt(250.0)));
+        assert_eq!(band.slot_start(2), Ok(Some(pt(200.0))));
+        assert_eq!(band.start(2), Ok(Some(pt(210.0))));
+        assert_eq!(band.center(2), Ok(Some(pt(250.0))));
 
-        assert_eq!(band.slot_start(4), None);
-        assert_eq!(band.start(4), None);
-        assert_eq!(band.center(4), None);
+        assert_eq!(band.slot_start(4), Ok(None));
+        assert_eq!(band.start(4), Ok(None));
+        assert_eq!(band.center(4), Ok(None));
 
         // Zero-padding band covers full slot.
         let tight = BandScale::new(&cats, (pt(10.0), pt(90.0)), -0.0).unwrap();
         assert_eq!(tight.step(), 20.0);
         assert_eq!(tight.band_width(), pt(20.0));
-        assert_eq!(tight.slot_start(1), Some(pt(30.0)));
-        assert_eq!(tight.start(1), Some(pt(30.0)));
-        assert_eq!(tight.center(1), Some(pt(40.0)));
+        assert_eq!(tight.slot_start(1), Ok(Some(pt(30.0))));
+        assert_eq!(tight.start(1), Ok(Some(pt(30.0))));
+        assert_eq!(tight.center(1), Ok(Some(pt(40.0))));
     }
 
     #[test]
@@ -1145,10 +1130,10 @@ mod tests {
             let r1 = crate::geometry::Pt::new("r1", 412.7).unwrap();
             let scale = BandScale::new(&cats, (r0, r1), 0.34).unwrap();
 
-            assert_eq!(scale.slot_start(0), Some(r0));
+            assert_eq!(scale.slot_start(0), Ok(Some(r0)));
             for i in 0..count - 1 {
-                let end_i = scale.slot_end(i).unwrap();
-                let start_next = scale.slot_start(i + 1).unwrap();
+                let end_i = scale.slot_end(i).unwrap().unwrap();
+                let start_next = scale.slot_start(i + 1).unwrap().unwrap();
                 assert_eq!(
                     end_i.get().to_bits(),
                     start_next.get().to_bits(),
@@ -1156,12 +1141,31 @@ mod tests {
                 );
             }
             assert_eq!(
-                scale.slot_end(count - 1).unwrap().get().to_bits(),
+                scale.slot_end(count - 1).unwrap().unwrap().get().to_bits(),
                 r1.get().to_bits(),
                 "final slot end must equal exact range.1 for count={count}"
             );
-            assert_eq!(scale.slot_end(count), None);
-            assert_eq!(scale.slot_end(usize::MAX), None);
+            assert_eq!(scale.slot_end(count), Ok(None));
+            assert_eq!(scale.slot_end(usize::MAX), Ok(None));
         }
+    }
+
+    #[test]
+    fn validate_optional_chart_text_matches_validate_chart_text_prefix_on_control_and_blank() {
+        use super::{validate_chart_text, validate_optional_chart_text};
+
+        assert_eq!(validate_optional_chart_text("axis_label", None), Ok(()));
+        assert_eq!(
+            validate_optional_chart_text("axis_label", Some("Revenue ($M)")),
+            Ok(())
+        );
+        assert_eq!(
+            validate_optional_chart_text("axis_label", Some("   ")),
+            validate_chart_text("axis_label", "axis_label", "   ")
+        );
+        assert_eq!(
+            validate_optional_chart_text("axis_label", Some("Revenue\n($M)")),
+            validate_chart_text("axis_label", "axis_label", "Revenue\n($M)")
+        );
     }
 }

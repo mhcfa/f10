@@ -7,7 +7,7 @@ use crate::charts::cartesian::{
 };
 use crate::charts::marks::{
     Aabb, BarObstacleSpan, ChartMark, GrowthArrowPadOptions, GrowthArrowPrimaryLabels,
-    PrimaryBarLabelHost, SeriesObstacles, apply_growth_arrow_frame_pads,
+    PrimaryBarLabelHost, PrimaryLabelEntry, SeriesObstacles, apply_growth_arrow_frame_pads,
 };
 use crate::charts::scales::{LinearScale, normalize_f64_zero, validate_series_name};
 use crate::charts::scene::{
@@ -762,7 +762,7 @@ pub(crate) fn compute_vertical_bar_label_geometry(
 pub(crate) fn emit_vertical_bar_label(
     ctx: &mut CartesianPlotContext<'_>,
     label: VerticalBarLabel,
-    label_boxes: &mut Vec<Rect>,
+    labels: &mut Vec<PrimaryLabelEntry>,
 ) -> Result<(), ChartError> {
     let (position, baseline, rect) = compute_vertical_bar_label_geometry(
         ctx,
@@ -772,7 +772,7 @@ pub(crate) fn emit_vertical_bar_label(
         label.metrics,
         label.y_field,
     )?;
-    label_boxes.push(rect);
+    let text_prim_idx = ctx.unclipped_primitives.len();
     ctx.unclipped_primitives
         .push(ChartPrimitive::Text(ChartText {
             content: label.text,
@@ -785,6 +785,7 @@ pub(crate) fn emit_vertical_bar_label(
             tnum: true,
             color: label.color,
         }));
+    labels.push(PrimaryLabelEntry::new(rect, text_prim_idx));
     Ok(())
 }
 
@@ -1010,7 +1011,7 @@ pub(crate) struct HorizontalBarLabel {
 pub(crate) fn emit_horizontal_bar_label(
     ctx: &mut CartesianPlotContext<'_>,
     label: HorizontalBarLabel,
-    label_boxes: &mut Vec<Rect>,
+    labels: &mut Vec<PrimaryLabelEntry>,
 ) -> Result<(), ChartError> {
     let (d_min, d_max) = ctx.value_scale.domain();
     let anchor_x = f64::from(
@@ -1027,12 +1028,13 @@ pub(crate) fn emit_horizontal_bar_label(
         x: pt_from_f64(label.x_field, pos_x_f64)?,
         y: label.y,
     };
-    label_boxes.push(chart_text_aabb(
+    let rect = chart_text_aabb(
         position,
         anchor,
         ChartTextBaseline::CapCenter,
         label.metrics,
-    )?);
+    )?;
+    let text_prim_idx = ctx.unclipped_primitives.len();
     ctx.unclipped_primitives
         .push(ChartPrimitive::Text(ChartText {
             content: label.text,
@@ -1045,6 +1047,7 @@ pub(crate) fn emit_horizontal_bar_label(
             tnum: true,
             color: ctx.theme.label_color,
         }));
+    labels.push(PrimaryLabelEntry::new(rect, text_prim_idx));
     Ok(())
 }
 
@@ -1252,7 +1255,7 @@ pub(crate) struct InsideSegmentLabel<'a> {
 pub(crate) fn try_emit_inside_segment_label(
     ctx: &mut CartesianPlotContext<'_>,
     label: InsideSegmentLabel<'_>,
-    label_boxes: &mut Vec<Rect>,
+    labels: &mut Vec<PrimaryLabelEntry>,
     label_hosts: &mut Vec<PrimaryBarLabelHost>,
 ) -> Result<bool, ChartError> {
     let vis = label.vis_aabb;
@@ -1295,10 +1298,10 @@ pub(crate) fn try_emit_inside_segment_label(
         ctx.theme.label_color,
         ctx.theme.marker_halo_color,
     );
-    label_boxes.push(rect);
     label_hosts.push(PrimaryBarLabelHost::FixedInside {
         own_rects: BarObstacleSpan::new(label.seg_obs_idx, label.seg_obs_idx + 1),
     });
+    let text_prim_idx = ctx.unclipped_primitives.len();
     ctx.unclipped_primitives
         .push(ChartPrimitive::Text(ChartText {
             content: label.text,
@@ -1311,6 +1314,7 @@ pub(crate) fn try_emit_inside_segment_label(
             tnum: true,
             color,
         }));
+    labels.push(PrimaryLabelEntry::new(rect, text_prim_idx));
     Ok(true)
 }
 

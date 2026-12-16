@@ -24,7 +24,7 @@ use crate::charts::scene::{
 };
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
 use crate::format::{ValueFormatSpec, format_number};
-use crate::geometry::{Pt, Rect};
+use crate::geometry::Pt;
 use crate::spec::{EndLabelMode, Rgba, SeriesMarker, StrokeStyle};
 use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
 
@@ -229,7 +229,7 @@ pub fn render_multi_scenario_lines(
 
             // 3. Endpoint labels (right-edge 1D PAV + connectors, and early-ending labels).
             let mut partitioned = partition_end_labels(ctx, &prepared.series, last_cat_idx)?;
-            let mut primary_label_boxes: Vec<Rect> = Vec::new();
+            let mut primary_labels = Vec::new();
             emit_right_edge_end_labels(
                 ctx,
                 &mut partitioned.right_edge,
@@ -242,7 +242,7 @@ pub fn render_multi_scenario_lines(
                     marker_radius_f64,
                     end_label_tnum,
                 },
-                &mut primary_label_boxes,
+                &mut primary_labels,
             )?;
             emit_early_ending_labels(
                 ctx,
@@ -253,7 +253,7 @@ pub fn render_multi_scenario_lines(
                     marker_radius_f64,
                     end_label_tnum,
                 },
-                &mut primary_label_boxes,
+                &mut primary_labels,
             )?;
 
             // 4. Shared overlay marks (`band`, `lineOverlay`, `referenceLine`, `pointMarker`,
@@ -263,7 +263,7 @@ pub fn render_multi_scenario_lines(
                 &spec.marks,
                 limit_kind,
                 "chart labels overlap",
-                &mut primary_label_boxes,
+                &mut primary_labels,
                 &series_obstacles,
                 PrimaryOverlayContext {
                     series_marker_rects: &series_obstacles.rects,
@@ -427,7 +427,7 @@ pub(crate) fn category_center(
     idx: usize,
 ) -> Result<Pt, ChartError> {
     ctx.category_scale
-        .center(idx)
+        .center(idx)?
         .ok_or_else(|| ChartError::InvalidInput {
             field: "categories",
             message: format!("category index {idx} out of band scale bounds"),

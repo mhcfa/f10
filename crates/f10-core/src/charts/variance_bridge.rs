@@ -28,7 +28,7 @@ use crate::charts::scene::{
 };
 use crate::charts::theme::{ChartTheme, resolve_legible_label_color};
 use crate::format::{ValueFormatSpec, format_number, format_signed_delta};
-use crate::geometry::{Point, Pt, Rect};
+use crate::geometry::{Point, Pt};
 use crate::spec::{BridgeStepKind, Rgba, StrokeStyle};
 use crate::text::{FontMeasurer, TextMeasureStyle};
 
@@ -396,7 +396,7 @@ pub fn render_variance_bridge(
             let bar_w = ctx.category_scale.band_width();
             let bar_w_f64 = f64::from(bar_w.get());
 
-            let mut label_boxes: Vec<Rect> = Vec::new();
+            let mut label_boxes = Vec::new();
             let mut label_hosts: Vec<PrimaryBarLabelHost> = Vec::new();
             let mut series_obstacles = SeriesObstacles::default();
             let mut bar_lefts: Vec<Pt> = Vec::with_capacity(accumulated.steps.len());
@@ -407,7 +407,7 @@ pub fn render_variance_bridge(
             for (idx, step) in accumulated.steps.iter().enumerate() {
                 let bar_x =
                     ctx.category_scale
-                        .start(idx)
+                        .start(idx)?
                         .ok_or_else(|| ChartError::InvalidInput {
                             field: "steps",
                             message: format!("step index {idx} out of band scale bounds"),
@@ -536,13 +536,12 @@ pub fn render_variance_bridge(
 
                 let mut prepared_labels = Vec::with_capacity(accumulated.steps.len());
                 for (idx, step) in accumulated.steps.iter().enumerate() {
-                    let bar_cx =
-                        ctx.category_scale
-                            .center(idx)
-                            .ok_or_else(|| ChartError::InvalidInput {
-                                field: "steps",
-                                message: format!("step index {idx} out of band scale bounds"),
-                            })?;
+                    let bar_cx = ctx.category_scale.center(idx)?.ok_or_else(|| {
+                        ChartError::InvalidInput {
+                            field: "steps",
+                            message: format!("step index {idx} out of band scale bounds"),
+                        }
+                    })?;
                     let style = match step.kind {
                         BridgeStepKind::Total => &total_label_style,
                         BridgeStepKind::Delta => &delta_label_style,

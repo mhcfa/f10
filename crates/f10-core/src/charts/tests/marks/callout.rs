@@ -811,7 +811,7 @@ fn c03_scenario_3_horizontal_callout_transposed_anchor_obstacles_and_clipping() 
     )
     .unwrap();
     let expected_ax = f64::from(plot.x().get()) + 0.45 * f64::from(plot.width().get());
-    let expected_ay = f64::from(band.center(1).unwrap().get());
+    let expected_ay = f64::from(band.center(1).unwrap().unwrap().get());
 
     let dot = out
         .scene

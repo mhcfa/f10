@@ -7,8 +7,8 @@ use std::f64::consts::{FRAC_1_SQRT_2, SQRT_2};
 use crate::charts::bars::bar_label_gap_pt;
 use crate::charts::cartesian::CartesianPlotContext;
 use crate::charts::marks::bar_label::{
-    BarLabelHost, BarLabelOutwardSide, BarLabelPlacement, PrimaryLabelPlacementState,
-    PrimaryLabelTable, RelocatedLabel, RelocationEnv, try_relocate_bar_label_crown,
+    BarLabelHost, BarLabelOutwardSide, PrimaryLabelPlacementState, PrimaryLabelTable,
+    RelocatedLabel, RelocationEnv, try_relocate_bar_label_crown,
 };
 use crate::charts::marks::common::{
     CanvasMarkEnv, MARK_LABEL_EDGE_INSET_PT, MarkRenderEnv, PlotCanvas, mark_label_gap_pt,
@@ -805,8 +805,10 @@ fn horizontal_crown_violates_same_bar_sibling_gap(
     spec_hard: &[Aabb],
     gap: f64,
 ) -> bool {
-    let (Some(bar), BarLabelPlacement::Horizontal { .. }) = (host.bar_rect.aabb(), host.placement)
-    else {
+    if !host.placement.is_horizontal() {
+        return false;
+    }
+    let Some(bar) = host.bar_rect.aabb() else {
         return false;
     };
     let cand = Aabb::from_rect(cand_rect);
@@ -819,10 +821,9 @@ fn horizontal_crown_violates_same_bar_sibling_gap(
         if !is_crown_relocated {
             return false;
         }
-        let same_horizontal_bar = other.host.is_some_and(|oh| {
-            oh.bar_rect.aabb() == Some(bar)
-                && matches!(oh.placement, BarLabelPlacement::Horizontal { .. })
-        });
+        let same_horizontal_bar = other
+            .host
+            .is_some_and(|oh| oh.bar_rect.aabb() == Some(bar) && oh.placement.is_horizontal());
         if !same_horizontal_bar {
             return false;
         }

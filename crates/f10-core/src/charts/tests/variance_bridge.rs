@@ -202,7 +202,7 @@ fn c02_scenario_2_nominal_variance_bridge_geometry_connectors_labels_and_default
         assert_eq!(*fill, Some(exp_color), "bar {idx} color mismatch");
         assert!(approx_eq(
             rect.x().get(),
-            band.start(idx).unwrap().get(),
+            band.start(idx).unwrap().unwrap().get(),
             1e-3
         ));
         assert!(approx_eq(rect.width().get(), band.band_width().get(), 1e-3));
@@ -307,7 +307,7 @@ fn c02_scenario_2_nominal_variance_bridge_geometry_connectors_labels_and_default
         assert_eq!(t.color, expected_color);
         assert!(approx_eq(
             t.position.x.get(),
-            band.center(idx).unwrap().get(),
+            band.center(idx).unwrap().unwrap().get(),
             0.02
         ));
         let anchor_y = y_zero - anchor_val * px_per_unit;

@@ -24,7 +24,7 @@ use crate::charts::scales::validate_categories;
 use crate::charts::scene::{ChartClipState, ChartError, ChartOutput, ChartViewport};
 use crate::charts::theme::ChartTheme;
 use crate::format::{ValueFormatSpec, format_number};
-use crate::geometry::{Pt, Rect};
+use crate::geometry::Pt;
 use crate::text::{FontMeasurer, TextMeasureStyle};
 
 /// Categorical band padding fraction (`band_height = step * (1 - 0.26)`).
@@ -194,14 +194,14 @@ pub fn render_grouped_horizontal_bars(
                 tnum: true,
             };
 
-            let mut label_boxes: Vec<Rect> = Vec::new();
+            let mut label_boxes = Vec::new();
             let mut label_hosts: Vec<PrimaryBarLabelHost> = Vec::new();
             let mut series_obstacles = SeriesObstacles::default();
 
             for c_idx in 0..category_count {
                 let band_start =
                     ctx.category_scale
-                        .start(c_idx)
+                        .start(c_idx)?
                         .ok_or_else(|| ChartError::InvalidInput {
                             field: "categories",
                             message: format!("category index {c_idx} out of band scale bounds"),

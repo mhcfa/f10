@@ -24,7 +24,7 @@ pub(super) fn forecast_zone_rect(
     category_scale: &BandScale,
     forecast_start: usize,
 ) -> Result<Option<Rect>, ChartError> {
-    let Some(start_pos) = category_scale.slot_start(forecast_start) else {
+    let Some(start_pos) = category_scale.slot_start(forecast_start)? else {
         return Ok(None);
     };
     let px = f64::from(plot_box.x().get());
@@ -340,7 +340,7 @@ pub(super) fn emit_axis_labels_and_ticks(
                 bottom + cat_bottom_offset + env.spacing.tick_gap,
             )?;
             for (idx, cat) in env.spec.categories.iter().enumerate() {
-                if let Some(cx) = env.category_scale.center(idx) {
+                if let Some(cx) = env.category_scale.center(idx)? {
                     let is_forecast = env.spec.forecast_start.is_some_and(|fs| idx >= fs);
                     let (weight, color) = if is_forecast {
                         (FORECAST_TICK_WEIGHT, forecast_tick_color)
@@ -485,7 +485,7 @@ pub(super) fn emit_axis_labels_and_ticks(
 
             let cat_x = pt_from_f64("category.x", px - left_pad_f64 - env.spacing.tick_gap)?;
             for (idx, cat) in env.spec.categories.iter().enumerate() {
-                if let Some(cy) = env.category_scale.center(idx) {
+                if let Some(cy) = env.category_scale.center(idx)? {
                     let is_forecast = env.spec.forecast_start.is_some_and(|fs| idx >= fs);
                     let (weight, color) = if is_forecast {
                         (FORECAST_TICK_WEIGHT, forecast_tick_color)

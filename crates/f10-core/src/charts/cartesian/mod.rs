@@ -59,6 +59,15 @@ pub enum ChartOrientation {
     Horizontal,
 }
 
+impl ChartOrientation {
+    pub(crate) const fn is_horizontal(self) -> bool {
+        match self {
+            Self::Horizontal => true,
+            Self::Vertical => false,
+        }
+    }
+}
+
 /// Secondary right-hand linear value-axis specification (vertical Cartesian frames only).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SecondaryValueAxisSpec {
@@ -480,7 +489,7 @@ where
             stroke: None,
         });
         if f_start > 0
-            && let Some(start_pos) = category_scale.slot_start(f_start)
+            && let Some(start_pos) = category_scale.slot_start(f_start)?
         {
             let divider_stroke = ChartStroke {
                 color: theme.axis_color,

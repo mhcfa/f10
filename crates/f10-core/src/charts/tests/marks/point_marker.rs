@@ -156,7 +156,7 @@ fn c05_scenario_6_point_marker_rendering_shapes_obstacles_and_inline_labels() {
         })
         .expect("expected horizontal circle marker");
     assert_eq!(h_center.x, h_val.map(75.0).unwrap());
-    assert_eq!(h_center.y, h_cat.center(2).unwrap());
+    assert_eq!(h_center.y, h_cat.center(2).unwrap().unwrap());
 
     // 3. Obstacle registration: second pointMarker placed directly north of first forces first's
     //    inline label away from N slot, and a callout avoids a nearby pointMarker obstacle.
@@ -208,7 +208,7 @@ fn c05_scenario_6_point_marker_rendering_shapes_obstacles_and_inline_labels() {
     )
     .unwrap();
     let v_val = LinearScale::new((0.0, 100.0), (v_plot.bottom().unwrap(), v_plot.y())).unwrap();
-    let m2_x = f64::from(v_cat.center(1).unwrap().get());
+    let m2_x = f64::from(v_cat.center(1).unwrap().unwrap().get());
     let m2_y = f64::from(v_val.map(56.0).unwrap().get());
     let m2_aabb = Aabb::from_ltrb(m2_x - 3.875, m2_y - 3.875, m2_x + 3.875, m2_y + 3.875);
     let m1_txt = obs_out

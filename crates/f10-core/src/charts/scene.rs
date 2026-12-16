@@ -166,6 +166,21 @@ pub enum ChartPrimitive {
     Text(ChartText),
 }
 
+impl ChartPrimitive {
+    /// Returns a mutable reference to the inner `ChartText` when this primitive is `Text`.
+    pub(crate) fn as_text_mut(&mut self) -> Option<&mut ChartText> {
+        match self {
+            Self::Text(text) => Some(text),
+            Self::Rect { .. }
+            | Self::Line { .. }
+            | Self::Path { .. }
+            | Self::Polygon { .. }
+            | Self::Circle { .. }
+            | Self::ClipRect { .. } => None,
+        }
+    }
+}
+
 /// Viewport compactness classification derived strictly (`<`) from `ChartCompactThresholds`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum ChartCompactMode {

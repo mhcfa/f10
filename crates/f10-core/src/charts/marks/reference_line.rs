@@ -3,8 +3,7 @@
 
 use crate::charts::cartesian::{CartesianPlotContext, ChartOrientation};
 use crate::charts::marks::bar_label::{
-    BarLabelPlacement, PrimaryLabelPlacementState, PrimaryLabelTable, RelocationEnv,
-    try_relocate_bar_label_crown,
+    PrimaryLabelPlacementState, PrimaryLabelTable, RelocationEnv, try_relocate_bar_label_crown,
 };
 use crate::charts::marks::common::{
     CanvasMarkEnv, InlineLabelColor, InlineLabelRequest, MARK_LABEL_EDGE_INSET_PT, MarkRenderEnv,
@@ -216,13 +215,13 @@ pub(super) fn emit_reference_line_segments<'a>(
 }
 
 /// Splices deferred gap-broken `referenceLine` and `categoryLine` segments into `clipped_primitives` at `insert_idx`.
-pub(super) fn splice_reference_line_segments(
+pub(super) fn splice_reference_line_segments<'a>(
     clipped_primitives: &mut Vec<ChartPrimitive>,
     insert_idx: usize,
     pending_ref_lines: Vec<PendingReferenceLine>,
     plot_aabb: Aabb,
-    primary_label_boxes: &[Rect],
-    mark_label_boxes: &[Rect],
+    primary_label_boxes: impl Iterator<Item = &'a Rect> + Clone,
+    mark_label_boxes: &'a [Rect],
 ) -> Result<(), ChartError> {
     if pending_ref_lines.is_empty() {
         return Ok(());
@@ -239,7 +238,7 @@ pub(super) fn splice_reference_line_segments(
             plot_aabb,
             pending.axis_pos_pt,
             pending.stroke,
-            primary_label_boxes.iter().chain(other_mark_labels),
+            primary_label_boxes.clone().chain(other_mark_labels),
         )?;
     }
     clipped_primitives.splice(insert_idx..insert_idx, ref_line_prims);
@@ -266,7 +265,7 @@ pub(super) fn render_resolved_reference_lines(
             width: pt_non_neg_from_f64("ref_line.width", ref_stroke_w)?,
             style: rl.line_style,
         };
-        let slots = RefLabelSlot::for_span(rl.span_orientation);
+        let [s0, s1, s2, s3] = RefLabelSlot::for_span(rl.span_orientation);
         let before_len = outcome.mark_label_boxes.len();
         if let Some(label_text) = rl.inline_label {
             place_scored_inline_label(
@@ -283,10 +282,10 @@ pub(super) fn render_resolved_reference_lines(
                 outcome,
                 |_| {
                     Ok([
-                        slots[0].geometry(env.plot_aabb, axis_pos_f64, ref_gap)?,
-                        slots[1].geometry(env.plot_aabb, axis_pos_f64, ref_gap)?,
-                        slots[2].geometry(env.plot_aabb, axis_pos_f64, ref_gap)?,
-                        slots[3].geometry(env.plot_aabb, axis_pos_f64, ref_gap)?,
+                        s0.geometry(env.plot_aabb, axis_pos_f64, ref_gap)?,
+                        s1.geometry(env.plot_aabb, axis_pos_f64, ref_gap)?,
+                        s2.geometry(env.plot_aabb, axis_pos_f64, ref_gap)?,
+                        s3.geometry(env.plot_aabb, axis_pos_f64, ref_gap)?,
                     ])
                 },
             )?;
@@ -334,17 +333,16 @@ fn relocate_horizontal_bar_labels_off_reference_lines(
     primary_labels: &mut PrimaryLabelTable<'_>,
     hard_obstacles: &mut [Aabb],
 ) -> Result<(), ChartError> {
-    if resolved.is_empty()
-        || !primary_labels.has_bar_hosts
-        || !matches!(ctx.orientation, ChartOrientation::Horizontal)
-    {
+    if resolved.is_empty() || !primary_labels.has_bar_hosts || !ctx.orientation.is_horizontal() {
         return Ok(());
     }
 
     let ref_xs: Vec<f64> = resolved
         .iter()
-        .filter(|rl| matches!(rl.span_orientation, AxisSpanOrientation::Vertical))
-        .map(|rl| f64::from(rl.axis_pos_pt.get()))
+        .filter_map(|rl| match rl.span_orientation {
+            AxisSpanOrientation::Vertical => Some(f64::from(rl.axis_pos_pt.get())),
+            AxisSpanOrientation::Horizontal => None,
+        })
         .collect();
     if ref_xs.is_empty() {
         return Ok(());
@@ -352,7 +350,7 @@ fn relocate_horizontal_bar_labels_off_reference_lines(
     let ref_half_band =
         0.5 * ref_line_stroke_width_pt(ctx.resolved_viewport) + REF_LINE_AVOID_PAD_PT;
 
-    for i in 0..primary_labels.boxes.len() {
+    for i in 0..primary_labels.len() {
         let Some((host, state)) = primary_labels.slots.get(i).and_then(|slot| {
             slot.host
                 .zip(slot.text_prim_idx)
@@ -360,12 +358,10 @@ fn relocate_horizontal_bar_labels_off_reference_lines(
         }) else {
             continue;
         };
-        if state != PrimaryLabelPlacementState::Original
-            || !matches!(host.placement, BarLabelPlacement::Horizontal { .. })
-        {
+        if state != PrimaryLabelPlacementState::Original || !host.placement.is_horizontal() {
             continue;
         }
-        let Some(&raw_rect) = primary_labels.boxes.get(i) else {
+        let Some(raw_rect) = primary_labels.rect(i) else {
             continue;
         };
         let raw_aabb = Aabb::from_rect(raw_rect);
@@ -461,9 +457,11 @@ pub(super) fn render_reference_lines(
             }
             AxisLineMark::Category(cl) => {
                 let axis_pos_pt = match cl.position {
-                    CategoryLinePosition::Start => ctx.category_scale.slot_start(cl.category_index),
-                    CategoryLinePosition::Center => ctx.category_scale.center(cl.category_index),
-                    CategoryLinePosition::End => ctx.category_scale.slot_end(cl.category_index),
+                    CategoryLinePosition::Start => {
+                        ctx.category_scale.slot_start(cl.category_index)?
+                    }
+                    CategoryLinePosition::Center => ctx.category_scale.center(cl.category_index)?,
+                    CategoryLinePosition::End => ctx.category_scale.slot_end(cl.category_index)?,
                 }
                 .ok_or_else(|| ChartError::InvalidInput {
                     field: "marks",

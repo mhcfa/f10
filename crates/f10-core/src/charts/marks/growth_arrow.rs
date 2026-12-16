@@ -11,6 +11,7 @@ use crate::charts::cartesian::{
     solve_plot_box_for_growth_arrows,
 };
 use crate::charts::legend::frame_outer_pad_pt;
+use crate::charts::marks::bar_label::PrimaryLabelEntry;
 use crate::charts::marks::common::{MARK_LABEL_EDGE_INSET_PT, MarkRenderEnv, resolve_mark_anchor};
 use crate::charts::marks::geom::{
     Aabb, AxisPadDemand, AxisSpanOrientation, CoupledAxisPadInput, Segment2D, SeriesObstacles,
@@ -378,7 +379,7 @@ fn probe_anchor_cat_pos(
 ) -> Result<Option<f64>, ChartError> {
     match (series_index, clustered_series_count) {
         (Some(s), Some(n)) if n > 0 && s < n => {
-            let Some(start_pt) = band.start(category_index) else {
+            let Some(start_pt) = band.start(category_index)? else {
                 return Ok(None);
             };
             let slot_size = f64::from(band.band_width().get()) / (n as f64);
@@ -390,7 +391,7 @@ fn probe_anchor_cat_pos(
             )?;
             Ok(Some(f64::from(pos.get())))
         }
-        (None, _) => Ok(band.center(category_index).map(|p| f64::from(p.get()))),
+        (None, _) => Ok(band.center(category_index)?.map(|p| f64::from(p.get()))),
         (Some(_), _) => Ok(None),
     }
 }
@@ -402,9 +403,8 @@ fn probe_anchor_cat_pos(
 ///
 /// Leaves `frame_spec` and `premeasured_missing_glyphs` untouched when neither explicit bar
 /// demands nor in-domain `growthArrow`s are active, or when `frame_spec.explicit_lim` is invalid
-/// (`!min.is_finite() || !max.is_finite() || min >= max || !(max - min).is_finite()`). If the
-/// plot-box probe fails, leaves `frame_spec` pads unchanged so
-/// `render_cartesian_frame_with_premeasured` surfaces the exact upstream `ChartError`.
+/// (`!min.is_finite() || !max.is_finite() || min >= max || !(max - min).is_finite()`), and
+/// propagates any `ChartError` returned by the plot-box probe immediately.
 pub(crate) fn apply_growth_arrow_frame_pads(
     frame_spec: &mut CartesianFrameSpec,
     marks: &[ChartMark],
@@ -428,7 +428,7 @@ pub(crate) fn apply_growth_arrow_frame_pads(
             | GrowthArrowPrimaryLabels::ReservedOrAbsent,
         ) => None,
     };
-    let has_growth_arrow = marks.iter().any(|m| matches!(m, ChartMark::GrowthArrow(_)));
+    let has_growth_arrow = marks.iter().any(ChartMark::is_growth_arrow);
     if !has_growth_arrow && raw_explicit.is_none() {
         return Ok(());
     }
@@ -495,10 +495,7 @@ pub(crate) fn apply_growth_arrow_frame_pads(
     } else {
         solve_plot_box_for_growth_arrows(frame_spec, resolved_vp.viewport, theme, fonts)
     };
-    let (solved, max_cat_above_cap) = match probe {
-        Ok(pair) => pair,
-        Err(_) => return Ok(()),
-    };
+    let (solved, max_cat_above_cap) = probe?;
 
     let (high_pad_full, low_pad_full) = if measured_arrows.is_empty() {
         (0.0, 0.0)
@@ -861,8 +858,8 @@ impl BracketSegments {
 
     fn bridges(&self) -> &[Segment2D] {
         match self {
-            Self::Continuous(segs) => &segs[1..2],
-            Self::Straddle(segs) => &segs[1..3],
+            Self::Continuous([_, mid, _]) => std::slice::from_ref(mid),
+            Self::Straddle([_, mid @ .., _]) => mid,
         }
     }
 }
@@ -981,7 +978,7 @@ fn advance_endpoint_tip(
     side: BracketSide,
     cat_pos: f64,
     val_pos: f64,
-    primary_label_boxes: &[Rect],
+    primary_labels: &[PrimaryLabelEntry],
     resolved_vp: ResolvedChartViewport,
     metrics: GrowthArrowMetrics,
 ) -> f64 {
@@ -989,8 +986,8 @@ fn advance_endpoint_tip(
     let mut tip = val_pos + dir * metrics.tip_gap;
     let max_near_dist = bar_label_gap_pt(resolved_vp) + PRIMARY_LABEL_NEAR_EXTRA_PT;
 
-    for &rect in primary_label_boxes {
-        let aabb = Aabb::from_rect(rect);
+    for entry in primary_labels {
+        let aabb = Aabb::from_rect(entry.rect);
         let (cross_min, cross_max, val_min, val_max) = match orientation {
             ChartOrientation::Vertical => (aabb.left, aabb.right, aabb.top, aabb.bottom),
             ChartOrientation::Horizontal => (aabb.top, aabb.bottom, aabb.left, aabb.right),
@@ -1905,7 +1902,7 @@ fn resolve_growth_arrow_anchor(
     })?;
     let band_start =
         ctx.category_scale
-            .start(category_index)
+            .start(category_index)?
             .ok_or_else(|| ChartError::InvalidInput {
                 field: "marks",
                 message: format!(
@@ -1933,7 +1930,7 @@ pub(super) fn render_growth_arrows<'a>(
     ctx: &mut CartesianPlotContext<'_>,
     growth_arrows: &[&'a GrowthArrowMark],
     env: &MarkRenderEnv<'_>,
-    primary_label_boxes: &[Rect],
+    primary_labels: &[PrimaryLabelEntry],
     active_obstacles: &mut Option<SeriesObstacles>,
     hard_obstacles: &mut Vec<Aabb>,
     outcome: &mut OverlayMarksOutcome,
@@ -2094,7 +2091,7 @@ pub(super) fn render_growth_arrows<'a>(
                 side,
                 arrow.start_cat,
                 arrow.start_val,
-                primary_label_boxes,
+                primary_labels,
                 ctx.resolved_viewport,
                 metrics,
             );
@@ -2103,7 +2100,7 @@ pub(super) fn render_growth_arrows<'a>(
                 side,
                 arrow.end_cat,
                 arrow.end_val,
-                primary_label_boxes,
+                primary_labels,
                 ctx.resolved_viewport,
                 metrics,
             );

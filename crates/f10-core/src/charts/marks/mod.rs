@@ -30,6 +30,7 @@ use crate::spec::{Rgba, SeriesMarker, StrokeStyle, ValueDomainMode};
 
 pub(crate) use self::bar_label::{
     BarHostRect, BarLabelHost, BarLabelPlacement, BarObstacleSpan, PrimaryBarLabelHost,
+    PrimaryLabelEntry,
 };
 pub(crate) use self::callout::callout_dot_outer_radius_pt;
 use self::collision::{BarLabelCollisionContext, detect_chart_label_collisions};
@@ -197,6 +198,20 @@ pub enum ChartMark {
     Callout(CalloutMark),
     GrowthArrow(GrowthArrowMark),
     LineOverlay(LineOverlayMark),
+}
+
+impl ChartMark {
+    pub(crate) const fn is_growth_arrow(&self) -> bool {
+        match self {
+            Self::GrowthArrow(_) => true,
+            Self::ReferenceLine(_)
+            | Self::CategoryLine(_)
+            | Self::Band(_)
+            | Self::PointMarker(_)
+            | Self::Callout(_)
+            | Self::LineOverlay(_) => false,
+        }
+    }
 }
 
 /// Optional preset metadata threaded into overlay mark rendering.
@@ -953,7 +968,7 @@ pub(crate) fn finalize_overlay_marks_and_collisions(
     marks: &[ChartMark],
     limit_kind: AxisLimitKind,
     collision_prefix: &str,
-    primary_label_boxes: &mut [Rect],
+    primary_labels: &mut [PrimaryLabelEntry],
     series_obstacles: &SeriesObstacles,
     overlay_ctx: PrimaryOverlayContext<'_>,
 ) -> Result<(), ChartError> {
@@ -961,7 +976,7 @@ pub(crate) fn finalize_overlay_marks_and_collisions(
         ctx,
         marks,
         limit_kind,
-        primary_label_boxes,
+        primary_labels,
         series_obstacles,
         overlay_ctx,
     )?;
@@ -986,7 +1001,7 @@ pub(crate) fn finalize_overlay_marks_and_collisions(
     if let Some(collision_diag) = detect_chart_label_collisions(
         &canvas,
         collision_prefix,
-        primary_label_boxes,
+        primary_labels.iter().map(|entry| entry.rect),
         bar_collision_ctx,
         &marks_outcome,
     ) {
@@ -1138,7 +1153,7 @@ mod fixed_obstacle_and_pill_tests {
                 POINT_MARKER_RADIUS_REGULAR_PT,
             ) + 0.5 * POINT_MARKER_HALO_STROKE_PT;
             let dot_r = callout_dot_outer_radius_pt(false);
-            let co_x = f64::from(ctx.category_scale.center(2).unwrap().get());
+            let co_x = f64::from(ctx.category_scale.center(2).unwrap().unwrap().get());
             let co_y = f64::from(ctx.value_scale.map(100.0)?.get());
 
             // Without any `lineOverlay`, `pointMarker` and `callout` bounds stay unpadded vertically.
@@ -1211,7 +1226,7 @@ mod fixed_obstacle_and_pill_tests {
         };
 
         render_cartesian_frame_with(&frame_spec, vp, &theme, &shaper, |ctx| {
-            let cx = f64::from(ctx.category_scale.center(1).unwrap().get());
+            let cx = f64::from(ctx.category_scale.center(1).unwrap().unwrap().get());
             let cy = f64::from(ctx.value_scale.map(50.0)?.get());
             // Narrow segment (`width = 27pt`), text width `24pt` -> `1.5pt` horizontal margin
             // (`< 2.5pt` default backdrop pad_x), so unclamped backdrop would overhang by `1.0pt`.
@@ -1232,6 +1247,7 @@ mod fixed_obstacle_and_pill_tests {
                 ChartTextBaseline::CapCenter,
                 metrics,
             )?;
+            let text_idx = ctx.unclipped_primitives.len();
             ctx.unclipped_primitives
                 .push(ChartPrimitive::Text(ChartText {
                     content: "50%".to_owned(),
@@ -1254,7 +1270,7 @@ mod fixed_obstacle_and_pill_tests {
                 marker: SeriesMarker::None,
                 show_values: false,
             })];
-            let mut label_boxes = vec![label_rect];
+            let mut label_boxes = vec![PrimaryLabelEntry::new(label_rect, text_idx)];
             let label_hosts = vec![PrimaryBarLabelHost::FixedInside {
                 own_rects: BarObstacleSpan::new(0, 1),
             }];

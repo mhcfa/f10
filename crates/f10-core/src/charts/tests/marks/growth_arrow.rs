@@ -1339,7 +1339,10 @@ fn c06_scenario_9_z_order_deferred_ref_line_gap_break_callout_avoidance_and_lege
                 &marks,
                 crate::charts::marks::AxisLimitKind::Explicit,
                 "chart labels overlap",
-                &mut [upper_blocker, lower_blocker],
+                &mut [
+                    crate::charts::marks::PrimaryLabelEntry::obstacle_only(upper_blocker),
+                    crate::charts::marks::PrimaryLabelEntry::obstacle_only(lower_blocker),
+                ],
                 &crate::charts::marks::SeriesObstacles::default(),
                 crate::charts::marks::PrimaryOverlayContext::default(),
             )
@@ -2628,7 +2631,9 @@ fn overlay_polish_scenario_4_deferred_mutual_gap_break_and_unoccluded_parity() {
             &marks,
             crate::charts::marks::AxisLimitKind::Explicit,
             "overlap",
-            &mut [giant],
+            &mut [crate::charts::marks::PrimaryLabelEntry::obstacle_only(
+                giant,
+            )],
             &crate::charts::marks::SeriesObstacles::default(),
             crate::charts::marks::PrimaryOverlayContext::default(),
         )
@@ -3053,7 +3058,8 @@ fn overlay_polish_scenario_8_invalid_lim_probe_err_and_too_small_missing_glyph_p
         Err(ChartError::InvalidInput { .. })
     ));
 
-    // Probe `Err(_)` (empty `domain_values` with `explicit_lim: None`) leaves pads unchanged.
+    // Probe `Err(_)` (empty `domain_values` with `explicit_lim: None`) propagates `ChartError`
+    // immediately while leaving `frame_spec` pads unchanged.
     let mut broken_frame = CartesianFrameSpec {
         orientation: ChartOrientation::Vertical,
         categories: ["A", "B"].into_iter().map(str::to_owned).collect(),
@@ -3076,7 +3082,7 @@ fn overlay_polish_scenario_8_invalid_lim_probe_err_and_too_small_missing_glyph_p
         left_pad: pt(2.0),
     };
     let mut mg = Vec::new();
-    apply_growth_arrow_frame_pads(
+    let probe_err = apply_growth_arrow_frame_pads(
         &mut broken_frame,
         &[arrow(0, 1, 10.0, 20.0, "+10", None)],
         crate::charts::marks::GrowthArrowPadOptions {
@@ -3087,8 +3093,17 @@ fn overlay_polish_scenario_8_invalid_lim_probe_err_and_too_small_missing_glyph_p
         &theme,
         &shaper,
         &mut mg,
-    )
-    .unwrap();
+    );
+    assert!(
+        matches!(
+            probe_err,
+            Err(ChartError::InvalidInput {
+                field: "domain_values",
+                ..
+            })
+        ),
+        "expected empty domain_values probe error to propagate, got {probe_err:?}"
+    );
     assert_eq!(broken_frame.top_pad, pt(5.0));
     assert_eq!(broken_frame.bottom_pad, pt(4.0));
     assert_eq!(broken_frame.right_pad, pt(3.0));
@@ -3230,11 +3245,15 @@ fn growth_arrow_series_anchors_render_and_validate_scenarios_5_and_6() {
             match s_opt {
                 Some(s) => f64::from(
                     slot_layout
-                        .bar_center(f64::from(band.start(cat_idx).unwrap().get()), s, "x")
+                        .bar_center(
+                            f64::from(band.start(cat_idx).unwrap().unwrap().get()),
+                            s,
+                            "x",
+                        )
                         .unwrap()
                         .get(),
                 ),
-                None => f64::from(band.center(cat_idx).unwrap().get()),
+                None => f64::from(band.center(cat_idx).unwrap().unwrap().get()),
             }
         };
         let exp_sx = expected_x(si, expected_start_s);
@@ -3353,11 +3372,15 @@ fn growth_arrow_series_anchors_render_and_validate_scenarios_5_and_6() {
             match s_opt {
                 Some(s) => f64::from(
                     slot_layout
-                        .bar_center(f64::from(band.start(cat_idx).unwrap().get()), s, "y")
+                        .bar_center(
+                            f64::from(band.start(cat_idx).unwrap().unwrap().get()),
+                            s,
+                            "y",
+                        )
                         .unwrap()
                         .get(),
                 ),
-                None => f64::from(band.center(cat_idx).unwrap().get()),
+                None => f64::from(band.center(cat_idx).unwrap().unwrap().get()),
             }
         };
         let exp_sy = expected_y(si, expected_start_s);
@@ -4257,10 +4280,10 @@ fn regression_explicit_ylim_growth_arrow_full_pad_and_bottom_cap_jump() {
                 base_frame.band_padding,
             )
             .unwrap();
-            let zs = f64::from(b_zero.center(1).unwrap().get())
-                - f64::from(b_zero.center(0).unwrap().get());
-            let ac = f64::from(b_actual.center(1).unwrap().get())
-                - f64::from(b_actual.center(0).unwrap().get());
+            let zs = f64::from(b_zero.center(1).unwrap().unwrap().get())
+                - f64::from(b_zero.center(0).unwrap().unwrap().get());
+            let ac = f64::from(b_actual.center(1).unwrap().unwrap().get())
+                - f64::from(b_actual.center(0).unwrap().unwrap().get());
             (zs > ac).then_some((vp, zs, ac))
         })
         .expect("expected a viewport width with zero_span > actual_span by >= 1 ULP");
@@ -4613,4 +4636,58 @@ fn regression_cross_side_explicit_ylim_bar_label_growth_arrow_coupling() {
     let out_oob = render_timeline_bars(&with_oob_arrow, oob_vp, &theme, &shaper).unwrap();
     assert_eq!(out_oob.scene.plot_box, out_base.scene.plot_box);
     assert!(out_oob.diagnostics.is_empty(), "{:?}", out_oob.diagnostics);
+}
+
+#[test]
+fn growth_arrow_frame_pad_probe_propagates_frame_validation_errors() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(360.0), pt(220.0)).unwrap();
+    let resolved_vp = theme.resolve_viewport(vp).unwrap();
+    let mut invalid_frame = CartesianFrameSpec {
+        orientation: ChartOrientation::Vertical,
+        categories: vec!["FY24".to_owned(), "FY25".to_owned()],
+        domain_values: vec![0.0, 100.0],
+        extra_domain_values: Vec::new(),
+        domain_mode: ValueDomainMode::ZeroAnchored,
+        explicit_lim: None,
+        band_padding: 1.5,
+        axis_label: None,
+        value_fmt: None,
+        secondary_axis: None,
+        forecast_start: None,
+        forecast_tick_color: None,
+        legend_entries: Vec::new(),
+        legend_loc: None,
+        legend_ncol: None,
+        top_pad: Pt::ZERO,
+        bottom_pad: Pt::ZERO,
+        right_pad: Pt::ZERO,
+        left_pad: Pt::ZERO,
+    };
+    let marks = vec![arrow(0, 1, 40.0, 80.0, "+100%", None)];
+    let mut missing_glyphs = Vec::new();
+    let res = crate::charts::marks::apply_growth_arrow_frame_pads(
+        &mut invalid_frame,
+        &marks,
+        crate::charts::marks::GrowthArrowPadOptions {
+            clustered_series_count: None,
+            primary_labels: crate::charts::marks::GrowthArrowPrimaryLabels::ReservedOrAbsent,
+        },
+        resolved_vp,
+        &theme,
+        &shaper,
+        &mut missing_glyphs,
+    );
+    assert!(
+        matches!(
+            res,
+            Err(ChartError::InvalidInput {
+                field: "band_padding",
+                ..
+            })
+        ),
+        "expected invalid frame_spec error to propagate immediately, got {res:?}"
+    );
 }
