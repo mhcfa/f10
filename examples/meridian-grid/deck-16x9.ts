@@ -9,6 +9,7 @@ import {
   builtDocument,
   callout,
   categoryBand,
+  categoryLine,
   chart,
   dashedBorder,
   document,
@@ -1710,7 +1711,7 @@ const mixMarginsPage = slidePage(
               tag: "Exhibit 4  |  Operating Leverage (Grouped)",
               title: "Gross Profit vs. Adj. EBITDA & FCF Overlay ($M)",
               subtitle:
-                "Clustered annual profit pools with primary-axis Free Cash Flow line overlay.",
+                "Clustered annual profit pools with primary-axis FCF overlay & forecast divider.",
               body: chart(
                 groupedBars({
                   categories: fy24to28Categories,
@@ -1725,6 +1726,12 @@ const mixMarginsPage = slidePage(
                     barSeries("Adj. EBITDA", ANNUAL.ebitda.slice(idxFy24), { color: "series2" }),
                   ],
                   marks: [
+                    categoryLine(2, {
+                      position: "start",
+                      label: "Forecast →",
+                      color: "muted",
+                      lineStyle: "dashed",
+                    }),
                     lineOverlay({
                       values: ANNUAL.fcf.slice(idxFy24),
                       axis: { type: "primary" },
@@ -2217,6 +2224,11 @@ const scenariosPage = slidePage(
                       label: `Spot ${fmtPrice(SCENARIOS.spotPrice)}`,
                       color: "warning",
                       lineStyle: "dashed",
+                    }),
+                    categoryLine(3, {
+                      label: "Q2 26 spot",
+                      color: "warning",
+                      lineStyle: "dotted",
                     }),
                     pointMarker({
                       categoryIndex: idxFy26,
@@ -2734,7 +2746,7 @@ const valuationRangePage = slidePage(
           tag: "Exhibit 17  |  Valuation Football Field (USD / Diluted Share)",
           title: "Implied Share Price Across Valuation Methodologies",
           subtitle:
-            "Auto-fit floating interval bars with midpoint diamonds, vertical Spot / Target lines & core value band.",
+            "Auto-fit floating bars with midpoints, vertical Spot/Target rules, intrinsic divider & core band.",
           body: chart(
             footballField({
               axisLabel: "USD per Share",
@@ -2766,6 +2778,12 @@ const valuationRangePage = slidePage(
                   label: `PT ${fmtPrice(COMPANY.targetPrice12m, 0)}`,
                   color: "positive",
                   lineStyle: "solid",
+                }),
+                categoryLine(5, {
+                  position: "start",
+                  label: "↓ Intrinsic / DCF",
+                  color: "forecast",
+                  lineStyle: "dashed",
                 }),
                 growthArrow({
                   startIndex: 0,

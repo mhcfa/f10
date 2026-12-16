@@ -9,6 +9,7 @@ import {
   builtDocument,
   callout,
   categoryBand,
+  categoryLine,
   chart,
   dashedBorder,
   document,
@@ -1700,7 +1701,7 @@ const mixMarginsPage = slidePage(
             exhibitCard("16:9", {
               tag: "图表 4  |  经营杠杆（分组）",
               title: "毛利润 vs. 经调整 EBITDA 及 FCF 叠加 ($M)",
-              subtitle: "年度利润池分组柱状对比，主轴叠加自由现金流虚线。",
+              subtitle: "年度利润池分组柱状对比，主轴叠加自由现金流虚线与预测期分隔线。",
               body: chart(
                 groupedBars({
                   categories: fy24to28Categories,
@@ -1715,6 +1716,12 @@ const mixMarginsPage = slidePage(
                     barSeries("经调整 EBITDA", ANNUAL.ebitda.slice(idxFy24), { color: "series2" }),
                   ],
                   marks: [
+                    categoryLine(2, {
+                      position: "start",
+                      label: "预测期 →",
+                      color: "muted",
+                      lineStyle: "dashed",
+                    }),
                     lineOverlay({
                       values: ANNUAL.fcf.slice(idxFy24),
                       axis: { type: "primary" },
@@ -2201,6 +2208,11 @@ const scenariosPage = slidePage(
                       label: `现价 ${fmtPrice(SCENARIOS.spotPrice)}`,
                       color: "warning",
                       lineStyle: "dashed",
+                    }),
+                    categoryLine(3, {
+                      label: "26Q2 现价锚定",
+                      color: "warning",
+                      lineStyle: "dotted",
                     }),
                     pointMarker({
                       categoryIndex: idxFy26,
@@ -2713,7 +2725,7 @@ const valuationRangePage = slidePage(
         exhibitCard("16:9", {
           tag: "图表 17  |  足球场估值图（美元 / 摊薄股）",
           title: "各估值方法隐含每股价值区间",
-          subtitle: "自适应浮动区间条、中值菱形标记、现价/目标价参考竖线与核心价值带。",
+          subtitle: "自适应浮动区间条、中值菱形、现价/目标价竖线、内在估值横线与核心价值带。",
           body: chart(
             footballField({
               axisLabel: "美元/股",
@@ -2745,6 +2757,12 @@ const valuationRangePage = slidePage(
                   label: `目标 ${fmtPrice(COMPANY.targetPrice12m, 0)}`,
                   color: "positive",
                   lineStyle: "solid",
+                }),
+                categoryLine(5, {
+                  position: "start",
+                  label: "↓ 内在估值 / DCF",
+                  color: "forecast",
+                  lineStyle: "dashed",
                 }),
                 growthArrow({
                   startIndex: 0,
