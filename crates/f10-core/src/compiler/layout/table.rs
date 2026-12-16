@@ -522,9 +522,7 @@ fn distribute_colspan_deficits(
         let auto_cols: Vec<usize> = span_cols
             .iter()
             .enumerate()
-            .filter_map(|(offset, col)| {
-                matches!(col, ValidatedTableColumnWidth::Auto).then_some(col_start + offset)
-            })
+            .filter_map(|(offset, col)| col.is_auto().then_some(col_start + offset))
             .collect();
         if auto_cols.is_empty() {
             continue;
@@ -581,7 +579,8 @@ fn resolve_column_tracks(
 
     let has_fr = columns
         .iter()
-        .any(|c| matches!(c, ValidatedTableColumnWidth::Fr(_)));
+        .copied()
+        .any(ValidatedTableColumnWidth::is_flexible);
     let sum_fr_weights: f64 = columns
         .iter()
         .map(|c| match c {
@@ -814,7 +813,8 @@ fn shape_table_rows(
             let spans_fr = table.columns.get(col_start..col_end).is_some_and(|slice| {
                 slice
                     .iter()
-                    .any(|c| matches!(c, ValidatedTableColumnWidth::Fr(_)))
+                    .copied()
+                    .any(ValidatedTableColumnWidth::is_flexible)
             });
             let suppress_fr_overflow = tracks.fr_mode == FrWidthMode::UnboundedRecovery && spans_fr;
             if !suppress_fr_overflow {

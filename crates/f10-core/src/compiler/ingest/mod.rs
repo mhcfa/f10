@@ -251,6 +251,29 @@ pub(crate) enum ValidatedSlotSize {
     Flex(f32),
 }
 
+impl ValidatedSlotSize {
+    pub(crate) const fn is_auto(self) -> bool {
+        match self {
+            Self::Auto => true,
+            Self::Flex(_) => false,
+        }
+    }
+
+    pub(crate) const fn is_flexible(self) -> bool {
+        match self {
+            Self::Flex(_) => true,
+            Self::Auto => false,
+        }
+    }
+
+    pub(crate) const fn flex_weight(self) -> Option<f32> {
+        match self {
+            Self::Flex(weight) => Some(weight),
+            Self::Auto => None,
+        }
+    }
+}
+
 /// Validated flex slot referencing a child `NodeId`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ValidatedFlexItem {
@@ -283,12 +306,37 @@ pub(crate) enum ValidatedColumnTrack {
     Fr(f32),
 }
 
+impl ValidatedColumnTrack {
+    pub(crate) const fn is_flexible(self) -> bool {
+        match self {
+            Self::Fr(_) => true,
+            Self::Pt(_) => false,
+        }
+    }
+}
+
 /// Validated row track inside `grid`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum ValidatedRowTrack {
     Pt(Pt),
     Fr(f32),
     Auto,
+}
+
+impl ValidatedRowTrack {
+    pub(crate) const fn is_auto(self) -> bool {
+        match self {
+            Self::Auto => true,
+            Self::Pt(_) | Self::Fr(_) => false,
+        }
+    }
+
+    pub(crate) const fn is_flexible(self) -> bool {
+        match self {
+            Self::Fr(_) => true,
+            Self::Pt(_) | Self::Auto => false,
+        }
+    }
 }
 
 /// Validated pinned item inside `grid`.

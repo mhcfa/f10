@@ -268,13 +268,16 @@ impl MediaRegistry {
                     max_draw_w_pt,
                     max_draw_h_pt,
                 } => {
-                    let DecodedImagePayload::Svg { tree, .. } = &asset.payload else {
-                        return Err(F10Error::PptxEmitFailed {
-                            reason: format!(
-                                "SVG asset `{}` missing parsed tree during materialization",
-                                asset.key.as_str()
-                            ),
-                        });
+                    let tree = match &asset.payload {
+                        DecodedImagePayload::Svg { tree, .. } => tree,
+                        DecodedImagePayload::Raster { .. } => {
+                            return Err(F10Error::PptxEmitFailed {
+                                reason: format!(
+                                    "SVG asset `{}` missing parsed tree during materialization",
+                                    asset.key.as_str()
+                                ),
+                            });
+                        }
                     };
                     let svg_bytes =
                         extract_plain_svg_bytes(asset.raw_bytes.as_ref()).map_err(|err| {
@@ -310,13 +313,16 @@ impl MediaRegistry {
                     max_draw_w_pt,
                     max_draw_h_pt,
                 } => {
-                    let DecodedImagePayload::Svg { tree, .. } = &asset.payload else {
-                        return Err(F10Error::PptxEmitFailed {
-                            reason: format!(
-                                "SVG asset `{}` missing parsed tree during raster materialization",
-                                asset.key.as_str()
-                            ),
-                        });
+                    let tree = match &asset.payload {
+                        DecodedImagePayload::Svg { tree, .. } => tree,
+                        DecodedImagePayload::Raster { .. } => {
+                            return Err(F10Error::PptxEmitFailed {
+                                reason: format!(
+                                    "SVG asset `{}` missing parsed tree during raster materialization",
+                                    asset.key.as_str()
+                                ),
+                            });
+                        }
                     };
                     let png_bytes = rasterize_svg_to_png(
                         tree,
@@ -410,12 +416,16 @@ pub(super) fn emit_image(
     }
 
     #[cfg(feature = "svg")]
-    if let DecodedImagePayload::Svg {
-        has_visible_content: false,
-        ..
-    } = &asset.payload
-    {
-        return Ok(());
+    match &asset.payload {
+        DecodedImagePayload::Svg {
+            has_visible_content: false,
+            ..
+        } => return Ok(()),
+        DecodedImagePayload::Svg {
+            has_visible_content: true,
+            ..
+        }
+        | DecodedImagePayload::Raster { .. } => {}
     }
 
     let registered = media.register(req.bound_image.asset_id, asset, req.draw_rect)?;
@@ -626,7 +636,15 @@ fn apply_exif_orientation(decoded: &DecodedRasterPixels) -> Result<(u32, u32, Ve
             };
             let src_off = (y * w + x) * bpp;
             let dst_off = (dy * out_w + dx) * bpp;
-            out[dst_off..dst_off + bpp].copy_from_slice(&decoded.pixels[src_off..src_off + bpp]);
+            let (Some(src_px), Some(dst_px)) = (
+                decoded.pixels.get(src_off..src_off + bpp),
+                out.get_mut(dst_off..dst_off + bpp),
+            ) else {
+                return Err(F10Error::PptxEmitFailed {
+                    reason: "EXIF pixel buffer offset out of bounds".to_owned(),
+                });
+            };
+            dst_px.copy_from_slice(src_px);
         }
     }
 

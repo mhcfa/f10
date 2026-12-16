@@ -26,7 +26,7 @@ use crate::compiler::emit::pdf::{
     draw_shaped_glyph_run, make_stroke, paint_page_body, prepare_pdf_document, rounded_rect_path,
     solid_fill,
 };
-use crate::compiler::ingest::{ValidatedGridItems, ValidatedSlotSize};
+use crate::compiler::ingest::ValidatedGridItems;
 use crate::compiler::inspect::{
     AvailSize, CollapsedNode, DebugPdfOptions, OVERFLOW_THRESHOLD_PT, SLACK_THRESHOLD_PT,
     SelectedPages, WrapperDisplay, bound_node_kind_str, collect_node_diag_codes,
@@ -1650,7 +1650,7 @@ impl OverlayCollector<'_> {
                     bands.push(gap_band);
                 }
             }
-            if is_flex_slot(item.size)
+            if item.size.is_flexible()
                 && is_empty_flex_spacer(self.doc, item.node, FlexAxis::Vertical)
                 && let Some(spacer_band) = F32Rect::from_ltrb_f64(rx, ct, rx + rw, cb)
             {
@@ -1713,7 +1713,7 @@ impl OverlayCollector<'_> {
                     bands.push(gap_band);
                 }
             }
-            if is_flex_slot(item.size)
+            if item.size.is_flexible()
                 && is_empty_flex_spacer(self.doc, item.node, FlexAxis::Horizontal)
                 && let Some(spacer_band) = F32Rect::from_ltrb_f64(cl, top, cr, bottom)
             {
@@ -1805,13 +1805,6 @@ const fn is_expanded_wrappers(wrappers: WrapperDisplay) -> bool {
     match wrappers {
         WrapperDisplay::Collapsed => false,
         WrapperDisplay::Expanded => true,
-    }
-}
-
-const fn is_flex_slot(size: ValidatedSlotSize) -> bool {
-    match size {
-        ValidatedSlotSize::Auto => false,
-        ValidatedSlotSize::Flex(_) => true,
     }
 }
 

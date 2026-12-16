@@ -415,13 +415,17 @@ impl<'a> IngestBuilder<'a> {
             None => None,
         };
 
-        if radius.is_positive()
-            && let Some(ValidatedBoxStroke::PerSide(_)) = &stroke
-        {
-            return Err(F10Error::InvalidBoxStroke {
-                ast_path: ast_path.to_owned(),
-                reason: "per-side box stroke cannot be combined with `radius > 0`".to_owned(),
-            });
+        if radius.is_positive() {
+            match &stroke {
+                Some(ValidatedBoxStroke::PerSide(_)) => {
+                    return Err(F10Error::InvalidBoxStroke {
+                        ast_path: ast_path.to_owned(),
+                        reason: "per-side box stroke cannot be combined with `radius > 0`"
+                            .to_owned(),
+                    });
+                }
+                Some(ValidatedBoxStroke::Uniform(_)) | None => {}
+            }
         }
 
         let opacity = validate_unit_interval(spec.opacity, &format!("{ast_path}.opacity"))?;
@@ -660,9 +664,7 @@ impl<'a> IngestBuilder<'a> {
                                         (usize::try_from(start), usize::try_from(end.min(len)))
                                     && let Some(slice) = row_tracks.get(start_idx..end_idx)
                                 {
-                                    slice
-                                        .iter()
-                                        .any(|track| matches!(track, ValidatedRowTrack::Auto))
+                                    slice.iter().copied().any(ValidatedRowTrack::is_auto)
                                 } else {
                                     false
                                 }

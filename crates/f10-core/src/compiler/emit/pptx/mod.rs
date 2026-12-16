@@ -100,7 +100,12 @@ pub(super) fn emit_pptx(
 ) -> Result<Vec<u8>, F10Error> {
     validate_document_pages(doc, layout, EmitTarget::Pptx)?;
 
-    let first_size = doc.pages[0].size;
+    let Some(first_page) = doc.pages.first() else {
+        return Err(F10Error::PptxEmitFailed {
+            reason: "cannot emit PPTX for empty document".to_owned(),
+        });
+    };
+    let first_size = first_page.size;
     for (idx, page) in doc.pages.iter().enumerate().skip(1) {
         if page.size != first_size {
             return Err(F10Error::PptxEmitFailed {
@@ -491,11 +496,10 @@ fn build_theme_xml(
         accent_candidates.insert(fallback.to_owned());
     }
     let accents: Vec<String> = accent_candidates.into_iter().take(6).collect();
-    let accent_hex = |idx: usize| -> &str {
-        accents
-            .get(idx)
-            .map_or(DEFAULT_FALLBACK_ACCENTS[idx], String::as_str)
-    };
+    let [accent1, accent2, accent3, accent4, accent5, accent6]: [String; 6] =
+        accents.try_into().map_err(|_| F10Error::PptxEmitFailed {
+            reason: "theme accent palette must contain 6 entries".to_owned(),
+        })?;
 
     let hlink_hex = default_theme
         .text_styles
@@ -504,7 +508,7 @@ fn build_theme_xml(
         .map(format_srgb_hex)
         .unwrap_or_else(|| {
             if has_theme_accent {
-                accent_hex(0).to_owned()
+                accent1.clone()
             } else {
                 DEFAULT_FALLBACK_HLINK.to_owned()
             }
@@ -528,12 +532,12 @@ fn build_theme_xml(
                 write_theme_srgb(w, "a:lt1", "FFFFFF")?;
                 write_theme_srgb(w, "a:dk2", "1F2937")?;
                 write_theme_srgb(w, "a:lt2", "F3F4F6")?;
-                write_theme_srgb(w, "a:accent1", accent_hex(0))?;
-                write_theme_srgb(w, "a:accent2", accent_hex(1))?;
-                write_theme_srgb(w, "a:accent3", accent_hex(2))?;
-                write_theme_srgb(w, "a:accent4", accent_hex(3))?;
-                write_theme_srgb(w, "a:accent5", accent_hex(4))?;
-                write_theme_srgb(w, "a:accent6", accent_hex(5))?;
+                write_theme_srgb(w, "a:accent1", &accent1)?;
+                write_theme_srgb(w, "a:accent2", &accent2)?;
+                write_theme_srgb(w, "a:accent3", &accent3)?;
+                write_theme_srgb(w, "a:accent4", &accent4)?;
+                write_theme_srgb(w, "a:accent5", &accent5)?;
+                write_theme_srgb(w, "a:accent6", &accent6)?;
                 write_theme_srgb(w, "a:hlink", &hlink_hex)?;
                 write_theme_srgb(w, "a:folHlink", &hlink_hex)
             })?;
