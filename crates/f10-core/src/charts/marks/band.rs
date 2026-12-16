@@ -4,6 +4,7 @@ use crate::charts::cartesian::{CartesianPlotContext, ChartOrientation};
 use crate::charts::marks::common::{
     CanvasMarkEnv, InlineLabelColor, InlineLabelRequest, MARK_LABEL_EDGE_INSET_PT, MarkRenderEnv,
     PlotCanvas, inline_label, mark_label_gap_pt, place_scored_inline_label,
+    resolve_raw_label_candidates,
 };
 use crate::charts::marks::geom::{
     Aabb, AxisSpanOrientation, SeriesObstacles, break_axis_aligned_intervals,
@@ -15,7 +16,7 @@ use crate::charts::marks::{
 use crate::charts::scales::normalize_f64_zero;
 use crate::charts::scene::{
     ChartClipState, ChartError, ChartPrimitive, ChartStroke, ChartTextAnchor, ChartTextBaseline,
-    TextBoxMetrics, point_from_f64, pt_non_neg_from_f64,
+    TextBoxMetrics, pt_non_neg_from_f64,
 };
 use crate::geometry::{Point, Pt, Rect};
 use crate::spec::{Rgba, StrokeStyle};
@@ -126,13 +127,13 @@ pub(super) struct ResolvedBand<'a> {
 
 /// Splices deferred gap-broken `band` boundary edges into `clipped_primitives` in reverse
 /// `insert_idx` order preserving `[fill_0, edges_0..., fill_1, edges_1..., series...]` z-order.
-pub(super) fn splice_band_edge_segments(
+pub(super) fn splice_band_edge_segments<'a>(
     clipped_primitives: &mut Vec<ChartPrimitive>,
     pending_band_edges: &[PendingBandEdge],
     band_own_labels: &[Option<usize>],
     plot_aabb: Aabb,
-    primary_label_boxes: &[Rect],
-    mark_label_boxes: &[Rect],
+    primary_label_boxes: impl Iterator<Item = &'a Rect> + Clone,
+    mark_label_boxes: &'a [Rect],
 ) -> Result<(), ChartError> {
     if pending_band_edges.is_empty() {
         return Ok(());
@@ -149,7 +150,7 @@ pub(super) fn splice_band_edge_segments(
             &mut edge_prims,
             edge,
             plot_aabb,
-            primary_label_boxes.iter().chain(other_mark_labels),
+            primary_label_boxes.clone().chain(other_mark_labels),
         )?;
         if !edge_prims.is_empty() {
             clipped_primitives.splice(edge.insert_idx..edge.insert_idx, edge_prims.drain(..));
@@ -498,28 +499,7 @@ fn band_label_candidates(
         }
     };
 
-    Ok([
-        (
-            point_from_f64("band_label", raw[0].0, raw[0].1)?,
-            raw[0].2,
-            raw[0].3,
-        ),
-        (
-            point_from_f64("band_label", raw[1].0, raw[1].1)?,
-            raw[1].2,
-            raw[1].3,
-        ),
-        (
-            point_from_f64("band_label", raw[2].0, raw[2].1)?,
-            raw[2].2,
-            raw[2].3,
-        ),
-        (
-            point_from_f64("band_label", raw[3].0, raw[3].1)?,
-            raw[3].2,
-            raw[3].3,
-        ),
-    ])
+    resolve_raw_label_candidates("band_label", raw)
 }
 
 /// Step 5: `band` inline labels placed inside wide strips or outside-adjacent on thin strips.

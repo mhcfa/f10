@@ -6,8 +6,9 @@ use std::collections::BTreeMap;
 use crate::charts::cartesian::CartesianPlotContext;
 use crate::charts::legend::frame_outer_pad_pt;
 use crate::charts::marks::{
-    Aabb, LabelSlotScore, SeriesObstacles, collect_hard_obstacles, compute_hard_overlap_area,
-    compute_series_overlap_score, emit_label_backdrop, expand_label_backdrop, score_label_slot,
+    Aabb, LabelBackdrop, LabelSlotScore, PrimaryLabelEntry, SeriesObstacles,
+    collect_hard_obstacles, compute_hard_overlap_area, compute_series_overlap_score,
+    emit_label_backdrop, expand_label_backdrop, score_label_slot,
 };
 use crate::charts::scales::normalize_f64_zero;
 use crate::charts::scene::{
@@ -114,7 +115,7 @@ pub(super) fn emit_right_edge_end_labels(
     ctx: &mut CartesianPlotContext<'_>,
     right_edge_items: &mut [RightEdgeCandidate<'_>],
     params: RightEdgeLabelParams,
-    primary_label_boxes: &mut Vec<Rect>,
+    primary_labels: &mut Vec<PrimaryLabelEntry>,
 ) -> Result<(), ChartError> {
     if right_edge_items.is_empty() {
         return Ok(());
@@ -209,17 +210,18 @@ pub(super) fn emit_right_edge_end_labels(
             x: label_x,
             y: pt_from_f64("end_label.y", relaxed_y)?,
         };
-        primary_label_boxes.push(chart_text_aabb(
+        let rect = chart_text_aabb(
             position,
             ChartTextAnchor::Start,
             ChartTextBaseline::CapCenter,
             item.label.metrics,
-        )?);
+        )?;
         let label_color = resolve_legible_label_color(
             item.series.color,
             ctx.theme.marker_halo_color,
             ctx.theme.label_color,
         );
+        let text_prim_idx = ctx.unclipped_primitives.len();
         ctx.unclipped_primitives
             .push(ChartPrimitive::Text(ChartText {
                 content: item.label.text.clone(),
@@ -232,6 +234,7 @@ pub(super) fn emit_right_edge_end_labels(
                 tnum: params.end_label_tnum,
                 color: label_color,
             }));
+        primary_labels.push(PrimaryLabelEntry::new(rect, text_prim_idx));
     }
 
     Ok(())
@@ -250,7 +253,7 @@ pub(super) fn emit_early_ending_labels(
     early_groups: BTreeMap<usize, Vec<EarlyEndEntry<'_>>>,
     series_obstacles: &SeriesObstacles,
     params: EarlyEndLabelParams,
-    primary_label_boxes: &mut Vec<Rect>,
+    primary_labels: &mut Vec<PrimaryLabelEntry>,
 ) -> Result<(), ChartError> {
     if early_groups.is_empty() {
         return Ok(());
@@ -268,8 +271,7 @@ pub(super) fn emit_early_ending_labels(
         params,
     };
     let early_label_count = early_groups.values().map(Vec::len).sum();
-    let mut early_hard_obstacles =
-        collect_hard_obstacles(ctx, primary_label_boxes, early_label_count);
+    let mut early_hard_obstacles = collect_hard_obstacles(ctx, primary_labels, early_label_count);
 
     for (last_idx, group) in early_groups {
         let anchor_x = category_center(ctx, last_idx)?;
@@ -280,7 +282,7 @@ pub(super) fn emit_early_ending_labels(
                 anchor_x,
                 &env,
                 &mut early_hard_obstacles,
-                primary_label_boxes,
+                primary_labels,
             )?;
         } else {
             emit_multi_early_end_label_group(
@@ -289,7 +291,7 @@ pub(super) fn emit_early_ending_labels(
                 anchor_x,
                 &env,
                 &mut early_hard_obstacles,
-                primary_label_boxes,
+                primary_labels,
             )?;
         }
     }
@@ -301,26 +303,26 @@ fn emit_early_label_with_backdrop(
     ctx: &mut CartesianPlotContext<'_>,
     emit: EarlyLabelEmit<'_>,
     early_hard_obstacles: &mut Vec<Aabb>,
-    primary_label_boxes: &mut Vec<Rect>,
+    primary_labels: &mut Vec<PrimaryLabelEntry>,
 ) -> Result<(), ChartError> {
-    let recorded_rect = if emit.needs_backdrop {
+    let (recorded_rect, backdrop) = if emit.needs_backdrop {
         let pill_rect = emit.effective.to_rect("early_label.backdrop")?;
         emit_label_backdrop(
             &mut ctx.unclipped_primitives,
             pill_rect,
             ctx.theme.callout_fill,
         )?;
-        pill_rect
+        (pill_rect, LabelBackdrop::PreEmitted)
     } else {
-        emit.raw_rect
+        (emit.raw_rect, LabelBackdrop::None)
     };
-    primary_label_boxes.push(recorded_rect);
     early_hard_obstacles.push(Aabb::from_rect(recorded_rect));
     let label_color = resolve_legible_label_color(
         emit.series.color,
         ctx.theme.marker_halo_color,
         ctx.theme.label_color,
     );
+    let text_prim_idx = ctx.unclipped_primitives.len();
     ctx.unclipped_primitives
         .push(ChartPrimitive::Text(ChartText {
             content: emit.label.text.clone(),
@@ -333,6 +335,11 @@ fn emit_early_label_with_backdrop(
             tnum: emit.end_label_tnum,
             color: label_color,
         }));
+    primary_labels.push(PrimaryLabelEntry::with_backdrop(
+        recorded_rect,
+        text_prim_idx,
+        backdrop,
+    ));
     Ok(())
 }
 
@@ -342,7 +349,7 @@ fn emit_single_early_end_label(
     anchor_x: Pt,
     env: &EarlyLabelEnv<'_>,
     early_hard_obstacles: &mut Vec<Aabb>,
-    primary_label_boxes: &mut Vec<Rect>,
+    primary_labels: &mut Vec<PrimaryLabelEntry>,
 ) -> Result<(), ChartError> {
     let is_compact = ctx.resolved_viewport.is_compact;
     let clearance = match s.marker {
@@ -434,7 +441,7 @@ fn emit_single_early_end_label(
                 end_label_tnum: env.params.end_label_tnum,
             },
             early_hard_obstacles,
-            primary_label_boxes,
+            primary_labels,
         )?;
     }
     Ok(())
@@ -446,7 +453,7 @@ fn emit_multi_early_end_label_group(
     anchor_x: Pt,
     env: &EarlyLabelEnv<'_>,
     early_hard_obstacles: &mut Vec<Aabb>,
-    primary_label_boxes: &mut Vec<Rect>,
+    primary_labels: &mut Vec<PrimaryLabelEntry>,
 ) -> Result<(), ChartError> {
     let is_compact = ctx.resolved_viewport.is_compact;
     let plot_top_f64 = f64::from(ctx.plot_box.y().get());
@@ -613,7 +620,7 @@ fn emit_multi_early_end_label_group(
                     end_label_tnum: env.params.end_label_tnum,
                 },
                 early_hard_obstacles,
-                primary_label_boxes,
+                primary_labels,
             )?;
         }
     }

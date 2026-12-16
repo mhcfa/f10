@@ -1,4 +1,4 @@
-import { F10Error } from "./errors.js";
+import { F10Error, formatUnknownValue } from "./errors.js";
 import type { BoxStrokeInput, CellFillInput, EdgesInput, FillInput } from "./shorthands.js";
 import {
   normalizeBoxStrokeInput,
@@ -56,8 +56,10 @@ import type {
   ThemeSpec,
 } from "./spec.js";
 import {
+  assertArrayInput,
   defineDataProperty,
   formatMapKey,
+  mapDense,
   normalizeFiniteNumber,
   normalizeGridColumnTrack,
   normalizeGridRowTrack,
@@ -342,7 +344,10 @@ export function normalizeMaybeValue<T>(value: Maybe<T>): T | undefined {
 }
 
 function assertNever(value: never, context: string): never {
-  throw new F10Error("INVALID_VALUE", `unexpected ${context} variant: ${String(value)}`);
+  throw new F10Error(
+    "INVALID_VALUE",
+    `unexpected ${context} variant: ${formatUnknownValue(value)}`,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -354,8 +359,11 @@ function assertNever(value: never, context: string): never {
  * dimensions to match `orientation` (`"portrait"` | `"landscape"`).
  */
 export function pageSize(preset: PageSizePreset, orientation?: PageOrientation): PageSizeSpec {
-  if (!Object.hasOwn(PAGE_SIZES, preset)) {
-    throw new F10Error("INVALID_VALUE", `unknown page size preset \`${preset}\``);
+  if (typeof preset !== "string" || !Object.hasOwn(PAGE_SIZES, preset)) {
+    throw new F10Error(
+      "INVALID_VALUE",
+      `unknown page size preset \`${formatUnknownValue(preset)}\``,
+    );
   }
   const base = PAGE_SIZES[preset];
   if (orientation === undefined) {
@@ -548,7 +556,10 @@ export function document(options: DocumentOptions): DocumentSpec {
     if (options.metadata.title !== undefined) meta.title = options.metadata.title;
     if (options.metadata.author !== undefined) meta.author = options.metadata.author;
     if (options.metadata.subject !== undefined) meta.subject = options.metadata.subject;
-    if (options.metadata.keywords !== undefined) meta.keywords = [...options.metadata.keywords];
+    if (options.metadata.keywords !== undefined) {
+      assertArrayInput(options.metadata.keywords, "metadata.keywords");
+      meta.keywords = [...options.metadata.keywords];
+    }
     out.metadata = meta;
   }
 
@@ -705,8 +716,18 @@ export function spring(weight = 1, label?: string): FlexItemSpec {
   return flex(weight, box(label !== undefined ? { label } : undefined));
 }
 
+function isOwnNodeWrapper<T extends { readonly node: NodeSpec }>(value: NodeSpec | T): value is T {
+  return Object.hasOwn(value, "node");
+}
+
+function isOwnTaggedInline(
+  value: InlineSpec | ListItemObjectInput | TableCellObjectInput,
+): value is InlineSpec {
+  return Object.hasOwn(value, "type");
+}
+
 function normalizeFlexChild(item: FlexChildInput, idx: number): FlexItemSpec {
-  if ("node" in item) {
+  if (isOwnNodeWrapper(item)) {
     if (item.size === undefined) {
       return { size: { type: "auto" }, node: item.node };
     }
@@ -728,6 +749,12 @@ export function stack(
   maybeChildren?: readonly Maybe<FlexChildInput>[],
 ): StackSpec {
   if (isReadonlyArray(optionsOrChildren)) {
+    if (maybeChildren !== undefined) {
+      throw new F10Error(
+        "INVALID_VALUE",
+        "stack cannot specify a second argument when the first argument is a children array",
+      );
+    }
     return {
       type: "stack",
       children: compactMaybe(optionsOrChildren).map(normalizeFlexChild),
@@ -759,6 +786,12 @@ export function row(
   maybeChildren?: readonly Maybe<FlexChildInput>[],
 ): RowSpec {
   if (isReadonlyArray(optionsOrChildren)) {
+    if (maybeChildren !== undefined) {
+      throw new F10Error(
+        "INVALID_VALUE",
+        "row cannot specify a second argument when the first argument is a children array",
+      );
+    }
     return {
       type: "row",
       children: compactMaybe(optionsOrChildren).map(normalizeFlexChild),
@@ -803,7 +836,7 @@ export function gridItem(options: GridItemOptions, node: NodeSpec): GridItemSpec
 }
 
 function normalizeGridChild(item: GridChildInput, idx: number): GridItemSpec {
-  if ("node" in item) {
+  if (isOwnNodeWrapper(item)) {
     const out: {
       col?: number;
       row?: number;
@@ -848,9 +881,15 @@ export function grid(options: GridOptions, children?: readonly Maybe<GridChildIn
     }
     columns = Array.from({ length: count }, () => ({ type: "fr" as const, weight: 1 }));
   } else {
-    columns = (options.columns ?? []).map((track, idx) =>
-      normalizeGridColumnTrack(track, `columns[${idx}]`),
-    );
+    columns = mapDense(options.columns ?? [], (track, idx) => {
+      const trackPath = `columns[${idx}]`;
+      if (track === undefined) {
+        throw new F10Error("INVALID_VALUE", `invalid value at \`${trackPath}\`: expected object`, {
+          astPath: trackPath,
+        });
+      }
+      return normalizeGridColumnTrack(track, trackPath);
+    });
   }
 
   const normalizedGap =
@@ -877,7 +916,15 @@ export function grid(options: GridOptions, children?: readonly Maybe<GridChildIn
   };
 
   if (options.rows !== undefined) {
-    out.rows = options.rows.map((track, idx) => normalizeGridRowTrack(track, `rows[${idx}]`));
+    out.rows = mapDense(options.rows, (track, idx) => {
+      const trackPath = `rows[${idx}]`;
+      if (track === undefined) {
+        throw new F10Error("INVALID_VALUE", `invalid value at \`${trackPath}\`: expected object`, {
+          astPath: trackPath,
+        });
+      }
+      return normalizeGridRowTrack(track, trackPath);
+    });
   }
   if (colGap !== undefined) out.colGap = colGap;
   if (rowGap !== undefined) out.rowGap = rowGap;
@@ -904,7 +951,7 @@ export function layerItem(options: LayerItemOptions, node: NodeSpec): LayerItemS
 }
 
 function normalizeLayerChild(item: LayerChildInput, idx: number): LayerItemSpec {
-  if ("node" in item) {
+  if (isOwnNodeWrapper(item)) {
     const out: {
       align?: Align;
       valign?: Align;
@@ -931,6 +978,12 @@ export function layer(
   maybeChildren?: readonly Maybe<LayerChildInput>[],
 ): LayerSpec {
   if (isReadonlyArray(optionsOrChildren)) {
+    if (maybeChildren !== undefined) {
+      throw new F10Error(
+        "INVALID_VALUE",
+        "layer cannot specify a second argument when the first argument is a children array",
+      );
+    }
     return {
       type: "layer",
       children: compactMaybe(optionsOrChildren).map(normalizeLayerChild),
@@ -978,7 +1031,7 @@ function normalizeListItemInput(input: ListItemInput, itemPath: string): ListIte
   if (isReadonlyArray(input)) {
     return { runs: normalizeInlinesInput(input, `${itemPath}.runs`) };
   }
-  if ("type" in input) {
+  if (isOwnTaggedInline(input)) {
     return { runs: [normalizeInline(input, `${itemPath}.runs[0]`)] };
   }
   const runs = normalizeInlinesInput(input.runs, `${itemPath}.runs`);
@@ -1123,7 +1176,7 @@ function normalizeTableCellInput(input: TableCellInput, cellPath: string): Table
   if (isReadonlyArray(input)) {
     return { runs: normalizeInlinesInput(input, `${cellPath}.runs`) };
   }
-  if ("type" in input) {
+  if (isOwnTaggedInline(input)) {
     return { runs: [normalizeInline(input, `${cellPath}.runs[0]`)] };
   }
   return normalizeTableCellObjectInput(input, cellPath);

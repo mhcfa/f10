@@ -14,6 +14,16 @@ pub enum Severity {
     Warning,
 }
 
+impl Severity {
+    /// Returns the canonical lowercase wire string for this diagnostic severity.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Error => "error",
+            Self::Warning => "warning",
+        }
+    }
+}
+
 /// Stable machine-readable diagnostic code emitted during Pass 3.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -25,6 +35,21 @@ pub enum DiagnosticCode {
     MissingGlyph,
     ChartTooSmall,
     ChartLabelCollision,
+}
+
+impl DiagnosticCode {
+    /// Returns the canonical `SCREAMING_SNAKE_CASE` wire string for this diagnostic code.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Overflow => "OVERFLOW",
+            Self::UnboundedSize => "UNBOUNDED_SIZE",
+            Self::GridCollision => "GRID_COLLISION",
+            Self::GridOutOfBounds => "GRID_OUT_OF_BOUNDS",
+            Self::MissingGlyph => "MISSING_GLYPH",
+            Self::ChartTooSmall => "CHART_TOO_SMALL",
+            Self::ChartLabelCollision => "CHART_LABEL_COLLISION",
+        }
+    }
 }
 
 /// Structured Pass 3 diagnostic using 1-based physical page numbers.
@@ -435,5 +460,36 @@ mod tests {
         }
         sort_diagnostics(&mut interleaved);
         assert_eq!(interleaved, expected);
+    }
+
+    #[test]
+    fn severity_and_diagnostic_code_as_str_match_serde_json_for_every_variant() {
+        let all_severities = [Severity::Error, Severity::Warning];
+        assert_eq!(all_severities.len(), 2);
+        for severity in all_severities {
+            let expected = match serde_json::to_value(severity) {
+                Ok(serde_json::Value::String(s)) => s,
+                other => panic!("expected string serialization for {severity:?}, got {other:?}"),
+            };
+            assert_eq!(severity.as_str(), expected);
+        }
+
+        let all_codes = [
+            DiagnosticCode::Overflow,
+            DiagnosticCode::UnboundedSize,
+            DiagnosticCode::GridCollision,
+            DiagnosticCode::GridOutOfBounds,
+            DiagnosticCode::MissingGlyph,
+            DiagnosticCode::ChartTooSmall,
+            DiagnosticCode::ChartLabelCollision,
+        ];
+        assert_eq!(all_codes.len(), 7);
+        for code in all_codes {
+            let expected = match serde_json::to_value(code) {
+                Ok(serde_json::Value::String(s)) => s,
+                other => panic!("expected string serialization for {code:?}, got {other:?}"),
+            };
+            assert_eq!(code.as_str(), expected);
+        }
     }
 }

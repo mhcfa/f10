@@ -1,10 +1,8 @@
 import type { PptxOptions } from "../audit.js";
-import { F10Error } from "../errors.js";
 import { assertLiveCompiledDocument } from "../runtime.js";
 import type { CompiledDocument } from "../runtime.js";
-import { isPlainRecord } from "../validate.js";
 import type { BaseDirOptions } from "./fonts.js";
-import { persistOutputBytes, resolveOutputPath } from "./output.js";
+import { persistOutputBytes, resolveOutputPath, splitBaseDirOption } from "./output.js";
 
 export interface SavePptxOptions extends PptxOptions, BaseDirOptions {}
 
@@ -20,16 +18,11 @@ export function savePptx(
   options?: SavePptxOptions,
 ): void {
   assertLiveCompiledDocument(compiled);
-  if (options !== undefined && !isPlainRecord(options)) {
-    throw new F10Error("INVALID_VALUE", "savePptx options must be an object");
-  }
-  let baseDir: string | undefined;
-  let pptxOptions: PptxOptions | undefined;
-  if (options !== undefined) {
-    const { baseDir: rawBaseDir, ...rest } = options;
-    baseDir = rawBaseDir;
-    pptxOptions = Object.keys(rest).length > 0 ? rest : undefined;
-  }
+  const { baseDir, rest: pptxOptions } = splitBaseDirOption<PptxOptions>(
+    options,
+    "savePptx options",
+    () => ({}),
+  );
   const resolvedPath = resolveOutputPath(outputPath, baseDir, "pptx");
   const bytes = compiled.emitPptx(pptxOptions);
   persistOutputBytes(outputPath, resolvedPath, bytes, "pptx");

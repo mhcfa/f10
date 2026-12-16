@@ -3,6 +3,7 @@
 use std::cmp::Ordering;
 
 use crate::charts::cartesian::{CartesianPlotContext, ChartOrientation, XyPlotContext};
+use crate::charts::marks::bar_label::PrimaryLabelEntry;
 use crate::charts::marks::geom::{Aabb, SeriesObstacles};
 use crate::charts::marks::scoring::{LabelSlotScore, emit_label_backdrop, score_label_slot};
 use crate::charts::marks::{
@@ -11,7 +12,7 @@ use crate::charts::marks::{
 use crate::charts::scales::normalize_f64_zero;
 use crate::charts::scene::{
     ChartClipState, ChartDiagnostic, ChartError, ChartPrimitive, ChartText, ChartTextAnchor,
-    ChartTextBaseline, TextBoxMetrics, chart_text_aabb,
+    ChartTextBaseline, TextBoxMetrics, chart_text_aabb, point_from_f64,
 };
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport, resolve_legible_label_color};
 use crate::geometry::{Point, Pt, Rect};
@@ -89,7 +90,7 @@ impl<'a> PlotCanvas<'a> {
             self.legend_card_box,
             self.external_legend_boxes,
             self.frame_label_boxes,
-            primary_label_boxes,
+            primary_label_boxes.iter().copied(),
             extra_capacity,
         )
     }
@@ -118,7 +119,7 @@ fn collect_hard_obstacles_from_parts(
     legend_card_box: Option<Rect>,
     external_legend_boxes: &[Rect],
     frame_label_boxes: &[Rect],
-    primary_label_boxes: &[Rect],
+    primary_label_boxes: impl ExactSizeIterator<Item = Rect>,
     extra_capacity: usize,
 ) -> Vec<Aabb> {
     let mut hard_obstacles = Vec::with_capacity(
@@ -133,22 +134,22 @@ fn collect_hard_obstacles_from_parts(
     }
     hard_obstacles.extend(external_legend_boxes.iter().copied().map(Aabb::from_rect));
     hard_obstacles.extend(frame_label_boxes.iter().copied().map(Aabb::from_rect));
-    hard_obstacles.extend(primary_label_boxes.iter().copied().map(Aabb::from_rect));
+    hard_obstacles.extend(primary_label_boxes.map(Aabb::from_rect));
     hard_obstacles
 }
 
 /// Collects static hard obstacles (`legend_card_box`, `external_legend_boxes`,
-/// `frame_label_boxes`, and `primary_label_boxes`) in canonical placement order.
+/// `frame_label_boxes`, and `primary_labels`) in canonical placement order.
 pub(crate) fn collect_hard_obstacles(
     ctx: &CartesianPlotContext<'_>,
-    primary_label_boxes: &[Rect],
+    primary_labels: &[PrimaryLabelEntry],
     extra_capacity: usize,
 ) -> Vec<Aabb> {
     collect_hard_obstacles_from_parts(
         ctx.legend_card_box,
         ctx.external_legend_boxes,
         ctx.frame_label_boxes,
-        primary_label_boxes,
+        primary_labels.iter().map(|entry| entry.rect),
         extra_capacity,
     )
 }
@@ -163,7 +164,7 @@ pub(crate) fn collect_xy_hard_obstacles(
         ctx.legend_card_box,
         ctx.external_legend_boxes,
         ctx.frame_label_boxes,
-        primary_label_boxes,
+        primary_label_boxes.iter().copied(),
         extra_capacity,
     )
 }
@@ -375,4 +376,31 @@ where
             }));
     }
     Ok(())
+}
+
+/// Resolves a fixed-size `(x_f64, y_f64, anchor, baseline)` candidate array into `Point`s.
+pub(super) fn resolve_raw_label_candidates<const N: usize>(
+    field: &'static str,
+    raw: [(f64, f64, ChartTextAnchor, ChartTextBaseline); N],
+) -> Result<[(Point, ChartTextAnchor, ChartTextBaseline); N], ChartError> {
+    let mut first_err: Option<ChartError> = None;
+    let resolved = raw.map(|(x, y, anchor, baseline)| {
+        let point = match point_from_f64(field, x, y) {
+            Ok(pt) => pt,
+            Err(err) => {
+                if first_err.is_none() {
+                    first_err = Some(err);
+                }
+                Point {
+                    x: Pt::ZERO,
+                    y: Pt::ZERO,
+                }
+            }
+        };
+        (point, anchor, baseline)
+    });
+    match first_err {
+        Some(err) => Err(err),
+        None => Ok(resolved),
+    }
 }

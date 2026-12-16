@@ -1,7 +1,13 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
-import { F10Error } from "../errors.js";
+import { F10Error, describeError, formatUnknownValue } from "../errors.js";
+import {
+  assertOptionalBaseDir,
+  assertPlainOptions,
+  defineDataProperty,
+  getOwnProperty,
+} from "../validate.js";
 
 export type OutputArtifactFormat = "pdf" | "pptx";
 
@@ -13,7 +19,7 @@ function formatLabel(format: OutputArtifactFormat): "PDF" | "PPTX" {
       return "PPTX";
     default: {
       const unreachable: never = format;
-      throw new Error(`unexpected output artifact format: ${String(unreachable)}`);
+      throw new Error(`unexpected output artifact format: ${formatUnknownValue(unreachable)}`);
     }
   }
 }
@@ -26,7 +32,7 @@ function emitFailedCode(format: OutputArtifactFormat): "PDF_EMIT_FAILED" | "PPTX
       return "PPTX_EMIT_FAILED";
     default: {
       const unreachable: never = format;
-      throw new Error(`unexpected output artifact format: ${String(unreachable)}`);
+      throw new Error(`unexpected output artifact format: ${formatUnknownValue(unreachable)}`);
     }
   }
 }
@@ -38,6 +44,32 @@ function emitFailedCode(format: OutputArtifactFormat): "PDF_EMIT_FAILED" | "PPTX
 export function writeOutputBytesToFile(resolvedPath: string, bytes: Uint8Array): void {
   mkdirSync(dirname(resolvedPath), { recursive: true });
   writeFileSync(resolvedPath, bytes);
+}
+
+/**
+ * Internal helper validating a plain options record, reading own `baseDir` without touching
+ * prototype-chain accessors, and copying remaining own enumerable keys into a fresh record.
+ */
+export function splitBaseDirOption<T extends object>(
+  options: unknown,
+  context: string,
+  createEmpty: () => T,
+): { readonly baseDir: string | undefined; readonly rest: T | undefined } {
+  const validated = assertPlainOptions(options, context);
+  if (validated === undefined) {
+    return { baseDir: undefined, rest: undefined };
+  }
+  const baseDir = assertOptionalBaseDir(getOwnProperty(validated, "baseDir"));
+  const rest = createEmpty();
+  let hasRest = false;
+  for (const key of Object.keys(validated)) {
+    if (key === "baseDir") {
+      continue;
+    }
+    defineDataProperty(rest, key, Reflect.get(validated, key));
+    hasRest = true;
+  }
+  return { baseDir, rest: hasRest ? rest : undefined };
 }
 
 /**
@@ -59,10 +91,8 @@ export function resolveOutputPath(
       `output ${label} path must not be empty or whitespace-only`,
     );
   }
-  if (baseDir !== undefined && typeof baseDir !== "string") {
-    throw new F10Error("INVALID_VALUE", "baseDir option must be a string when provided");
-  }
-  return resolve(baseDir ?? process.cwd(), outputPath);
+  const validatedBaseDir = assertOptionalBaseDir(baseDir);
+  return resolve(validatedBaseDir ?? process.cwd(), outputPath);
 }
 
 /**
@@ -78,11 +108,10 @@ export function persistOutputBytes(
   try {
     writeOutputBytesToFile(resolvedPath, bytes);
   } catch (err: unknown) {
-    const detail = err instanceof Error && err.message.length > 0 ? err.message : String(err);
     const label = formatLabel(format);
     throw new F10Error(
       emitFailedCode(format),
-      `failed to write ${label} file "${outputPath}" (resolved: "${resolvedPath}"): ${detail}`,
+      `failed to write ${label} file "${outputPath}" (resolved: "${resolvedPath}"): ${describeError(err)}`,
       { cause: err },
     );
   }

@@ -23,7 +23,7 @@ use crate::charts::scales::{validate_categories, validate_optional_chart_text};
 use crate::charts::scene::{ChartClipState, ChartError, ChartOutput, ChartViewport};
 use crate::charts::theme::ChartTheme;
 use crate::format::{ValueFormatSpec, format_number};
-use crate::geometry::{Pt, Rect};
+use crate::geometry::Pt;
 use crate::spec::{BarColorMode, Rgba};
 use crate::text::{FontMeasurer, TextMeasureStyle};
 
@@ -321,7 +321,7 @@ pub fn render_horizontal_bars(
                 ..value_label_style
             };
 
-            let mut label_boxes: Vec<Rect> = Vec::new();
+            let mut label_boxes = Vec::new();
             let mut label_hosts: Vec<PrimaryBarLabelHost> = Vec::new();
             let mut series_obstacles = SeriesObstacles::default();
 

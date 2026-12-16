@@ -82,6 +82,22 @@ pub(crate) enum ValidatedTableColumnWidth {
     Fr(f32),
 }
 
+impl ValidatedTableColumnWidth {
+    pub(crate) const fn is_auto(self) -> bool {
+        match self {
+            Self::Auto => true,
+            Self::Pt(_) | Self::Fr(_) => false,
+        }
+    }
+
+    pub(crate) const fn is_flexible(self) -> bool {
+        match self {
+            Self::Fr(_) => true,
+            Self::Auto | Self::Pt(_) => false,
+        }
+    }
+}
+
 /// Validated table column definition.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ValidatedTableColumn {

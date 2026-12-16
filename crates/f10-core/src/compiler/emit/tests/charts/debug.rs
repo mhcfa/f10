@@ -32,7 +32,7 @@ fn s20_scenario_7_debug_pdf_chart_plot_box_overlays_and_diagnostic_highlights() 
         }]
     });
     let validated_valid = ingest_json(&serde_json::to_string(&valid_spec).unwrap()).unwrap();
-    let bound_valid = bind_document(&validated_valid, &fonts, &images).unwrap();
+    let bound_valid = bind_document(validated_valid, &fonts, &images).unwrap();
     let laid_out_valid = layout_document(&bound_valid, &fonts).unwrap();
     let chart_node = laid_out_valid.layout.node(NodeId::new(1)).unwrap();
     let LaidOutNodeKind::Chart(ref chart_scene) = chart_node.kind else {

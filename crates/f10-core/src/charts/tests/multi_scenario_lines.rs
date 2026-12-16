@@ -774,7 +774,7 @@ fn early_ending_line_label_avoids_sibling_polylines_and_backs_occluded_labels() 
                                 }
                                 cur = Some(*pt);
                             }
-                            PathCommand::QuadTo { to, .. } | PathCommand::CubicTo { to, .. } => {
+                            PathCommand::CubicTo { to, .. } => {
                                 cur = Some(*to);
                             }
                             PathCommand::Close => {}

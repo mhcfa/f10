@@ -530,10 +530,13 @@ fn validate_jpeg_framing(bytes: &[u8]) -> Result<(), String> {
                 // Standalone zero-length marker.
             }
             _ => {
-                let Some(len_slice) = bytes.get(pos..pos + 2) else {
+                let Some(len_end) = pos.checked_add(2) else {
+                    return Err("JPEG marker segment length offset overflow".to_owned());
+                };
+                let Some(&[b0, b1]) = bytes.get(pos..len_end) else {
                     return Err("truncated JPEG marker segment length".to_owned());
                 };
-                let seg_len = usize::from(u16::from_be_bytes([len_slice[0], len_slice[1]]));
+                let seg_len = usize::from(u16::from_be_bytes([b0, b1]));
                 if seg_len < 2 {
                     return Err(format!("invalid JPEG marker segment length ({seg_len})"));
                 }
@@ -612,22 +615,17 @@ pub(crate) fn parse_tiff_orientation(tiff: &[u8]) -> ExifOrientation {
         _ => return ExifOrientation::Normal,
     };
 
-    let Some(magic_slice) = tiff.get(2..4) else {
+    let Some(&[m0, m1]) = tiff.get(2..4) else {
         return ExifOrientation::Normal;
     };
-    if endian.read_u16([magic_slice[0], magic_slice[1]]) != 42 {
+    if endian.read_u16([m0, m1]) != 42 {
         return ExifOrientation::Normal;
     }
 
-    let Some(ifd_off_slice) = tiff.get(4..8) else {
+    let Some(&[o0, o1, o2, o3]) = tiff.get(4..8) else {
         return ExifOrientation::Normal;
     };
-    let Ok(ifd_offset) = usize::try_from(endian.read_u32([
-        ifd_off_slice[0],
-        ifd_off_slice[1],
-        ifd_off_slice[2],
-        ifd_off_slice[3],
-    ])) else {
+    let Ok(ifd_offset) = usize::try_from(endian.read_u32([o0, o1, o2, o3])) else {
         return ExifOrientation::Normal;
     };
     if ifd_offset < 8 {
@@ -637,10 +635,10 @@ pub(crate) fn parse_tiff_orientation(tiff: &[u8]) -> ExifOrientation {
     let Some(count_end) = ifd_offset.checked_add(2) else {
         return ExifOrientation::Normal;
     };
-    let Some(count_slice) = tiff.get(ifd_offset..count_end) else {
+    let Some(&[c0, c1]) = tiff.get(ifd_offset..count_end) else {
         return ExifOrientation::Normal;
     };
-    let entry_count = usize::from(endian.read_u16([count_slice[0], count_slice[1]]));
+    let entry_count = usize::from(endian.read_u16([c0, c1]));
 
     for idx in 0..entry_count {
         let Some(entry_rel) = idx.checked_mul(12) else {
@@ -652,20 +650,22 @@ pub(crate) fn parse_tiff_orientation(tiff: &[u8]) -> ExifOrientation {
         let Some(entry_end) = entry_start.checked_add(12) else {
             break;
         };
-        let Some(entry) = tiff.get(entry_start..entry_end) else {
+        let Some(&[t0, t1, f0, f1, n0, n1, n2, n3, v0, v1, _, _]) =
+            tiff.get(entry_start..entry_end)
+        else {
             break;
         };
 
-        let tag = endian.read_u16([entry[0], entry[1]]);
+        let tag = endian.read_u16([t0, t1]);
         if tag != 0x0112 {
             continue;
         }
-        let field_type = endian.read_u16([entry[2], entry[3]]);
-        let count = endian.read_u32([entry[4], entry[5], entry[6], entry[7]]);
+        let field_type = endian.read_u16([f0, f1]);
+        let count = endian.read_u32([n0, n1, n2, n3]);
         if field_type != 3 || count != 1 {
             return ExifOrientation::Normal;
         }
-        let raw_val = endian.read_u16([entry[8], entry[9]]);
+        let raw_val = endian.read_u16([v0, v1]);
         return ExifOrientation::from_tag(raw_val).unwrap_or(ExifOrientation::Normal);
     }
 

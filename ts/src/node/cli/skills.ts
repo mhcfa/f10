@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
-import { describeError } from "./format.js";
+import { describeError, formatUnknownValue } from "../../errors.js";
 
 export type GuideReferenceTopicName = "layout" | "charts" | "themes" | "diagnostics";
 export type GuideTopicName = GuideReferenceTopicName | "all";
@@ -92,7 +92,7 @@ export function isGuideTopicName(value: string): value is GuideTopicName {
 /**
  * Resolves `<packageRoot>/dist/skills/f10-reporting`.
  */
-export function resolveSkillResourceDir(packageRoot: string): string {
+function resolveSkillResourceDir(packageRoot: string): string {
   return join(packageRoot, "dist", "skills", SKILL_NAME);
 }
 
@@ -150,7 +150,7 @@ function stripTrailingNewlines(content: string): string {
 /**
  * Formats the deterministic topic list for `f10 guide --list`.
  */
-export function formatGuideTopicList(): string {
+function formatGuideTopicList(): string {
   const padWidth = Math.max(...GUIDE_TOPICS.map((entry) => entry.name.length));
   const lines = ["Available f10 guide topics:", ""];
   for (const entry of GUIDE_TOPICS) {
@@ -195,7 +195,7 @@ export function renderGuide(mode: GuideMode, packageRoot: string): string {
     }
     default: {
       const unreachable: never = mode;
-      throw new CliSkillError(`unexpected guide mode: ${String(unreachable)}`);
+      throw new CliSkillError(`unexpected guide mode: ${formatUnknownValue(unreachable)}`);
     }
   }
 }
@@ -337,7 +337,9 @@ export function initAgentSkill(options: InitAgentSkillOptions): string {
           break;
         default: {
           const unreachable: never = options.overwrite;
-          throw new CliSkillError(`unexpected overwrite policy: ${String(unreachable)}`);
+          throw new CliSkillError(
+            `unexpected overwrite policy: ${formatUnknownValue(unreachable)}`,
+          );
         }
       }
     }

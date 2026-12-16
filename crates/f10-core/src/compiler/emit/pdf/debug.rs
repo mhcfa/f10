@@ -26,13 +26,12 @@ use crate::compiler::emit::pdf::{
     draw_shaped_glyph_run, make_stroke, paint_page_body, prepare_pdf_document, rounded_rect_path,
     solid_fill,
 };
-use crate::compiler::ingest::{ValidatedGridItems, ValidatedSlotSize};
+use crate::compiler::ingest::ValidatedGridItems;
 use crate::compiler::inspect::{
     AvailSize, CollapsedNode, DebugPdfOptions, OVERFLOW_THRESHOLD_PT, SLACK_THRESHOLD_PT,
     SelectedPages, WrapperDisplay, bound_node_kind_str, collect_node_diag_codes,
-    diagnostic_code_str, format_positive_delta, laid_out_box_inner_rect, laid_out_chart_scene,
-    laid_out_grid_payload, normalize_inline, resolve_box_inner_bounds, resolve_collapsed_node,
-    resolve_selected_pages,
+    format_positive_delta, laid_out_box_inner_rect, laid_out_chart_scene, laid_out_grid_payload,
+    normalize_inline, resolve_box_inner_bounds, resolve_collapsed_node, resolve_selected_pages,
 };
 use crate::compiler::layout::{
     LaidOutDocument, LaidOutGridItemPlacement, LaidOutGridRows, LaidOutNode, LaidOutPage,
@@ -864,7 +863,7 @@ fn format_status_header(
             if idx > 0 {
                 out.push_str(", ");
             }
-            out.push_str(diagnostic_code_str(code));
+            out.push_str(code.as_str());
         }
     }
     out
@@ -1650,7 +1649,7 @@ impl OverlayCollector<'_> {
                     bands.push(gap_band);
                 }
             }
-            if is_flex_slot(item.size)
+            if item.size.is_flexible()
                 && is_empty_flex_spacer(self.doc, item.node, FlexAxis::Vertical)
                 && let Some(spacer_band) = F32Rect::from_ltrb_f64(rx, ct, rx + rw, cb)
             {
@@ -1713,7 +1712,7 @@ impl OverlayCollector<'_> {
                     bands.push(gap_band);
                 }
             }
-            if is_flex_slot(item.size)
+            if item.size.is_flexible()
                 && is_empty_flex_spacer(self.doc, item.node, FlexAxis::Horizontal)
                 && let Some(spacer_band) = F32Rect::from_ltrb_f64(cl, top, cr, bottom)
             {
@@ -1808,13 +1807,6 @@ const fn is_expanded_wrappers(wrappers: WrapperDisplay) -> bool {
     }
 }
 
-const fn is_flex_slot(size: ValidatedSlotSize) -> bool {
-    match size {
-        ValidatedSlotSize::Auto => false,
-        ValidatedSlotSize::Flex(_) => true,
-    }
-}
-
 fn is_empty_flex_spacer(doc: &BoundDocument, node_id: NodeId, axis: FlexAxis) -> bool {
     let Some(node) = doc.node(node_id) else {
         return false;
@@ -1869,7 +1861,7 @@ fn format_diagnostic_pill_text(
             raw.push_str(", ");
         }
         raw.push('!');
-        raw.push_str(diagnostic_code_str(code));
+        raw.push_str(code.as_str());
         match code {
             DiagnosticCode::Overflow => {
                 if let Some(h_str) = format_positive_delta(over_h, OVERFLOW_THRESHOLD_PT) {

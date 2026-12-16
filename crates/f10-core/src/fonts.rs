@@ -275,7 +275,7 @@ impl FontSet {
         }
 
         if let Some(expected) = expected_ttc_faces
-            && u32::try_from(probed_faces.len()).ok() != Some(expected)
+            && u32::try_from(probed_faces.len()) != Ok(expected)
         {
             return Err(F10Error::InvalidFont {
                 reason: format!(

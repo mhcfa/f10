@@ -3002,7 +3002,7 @@ fn hardening_deferred_growth_arrow_bracket_breaks_around_callout_relocated_crown
                             }
                             cur = Some(p);
                         }
-                        PathCommand::QuadTo { to, .. } | PathCommand::CubicTo { to, .. } => {
+                        PathCommand::CubicTo { to, .. } => {
                             cur = Some(to);
                         }
                         PathCommand::Close => {}

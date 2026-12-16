@@ -306,7 +306,7 @@ fn c04_scenario_8_football_field_pdf_debug_cjk_and_determinism() {
 
     // Verify debug PDF determinism and exact translated teal (#0D9488) dashed plotBox overlay on page 1.
     let validated = ingest_json(&raw).unwrap();
-    let bound = bind_document(&validated, &fonts, &images).unwrap();
+    let bound = bind_document(validated, &fonts, &images).unwrap();
     let laid_out = layout_document(&bound, &fonts).unwrap();
     let chart_node = laid_out.layout.node(NodeId::new(1)).unwrap();
     let LaidOutNodeKind::Chart(ref chart_scene) = chart_node.kind else {

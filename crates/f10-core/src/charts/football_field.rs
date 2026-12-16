@@ -15,7 +15,7 @@ use crate::charts::cartesian::{
 use crate::charts::marks::{
     Aabb, AxisLimitKind, BarHostRect, BarLabelHost, BarLabelPlacement, BarObstacleSpan, ChartMark,
     GrowthArrowPadOptions, GrowthArrowPrimaryLabels, PresetLegendDefault, PrimaryBarLabelHost,
-    PrimaryOverlayContext, REF_LINE_AVOID_PAD_PT, Segment2D, SeriesObstacles,
+    PrimaryLabelEntry, PrimaryOverlayContext, REF_LINE_AVOID_PAD_PT, Segment2D, SeriesObstacles,
     apply_growth_arrow_frame_pads, collect_hard_obstacles, collect_mark_domain_values,
     compute_hard_overlap_area, count_vertical_ref_line_crossings,
     finalize_overlay_marks_and_collisions, ref_line_stroke_width_pt, resolve_chart_legend,
@@ -294,11 +294,11 @@ fn push_endpoint_text(
     ctx: &mut CartesianPlotContext<'_>,
     content: String,
     cand: LabelCandidate,
-    label_boxes: &mut Vec<Rect>,
+    label_boxes: &mut Vec<PrimaryLabelEntry>,
     hard_obstacles: &mut Vec<Aabb>,
 ) {
-    label_boxes.push(cand.rect);
     hard_obstacles.push(cand.aabb);
+    let text_prim_idx = ctx.unclipped_primitives.len();
     ctx.unclipped_primitives
         .push(ChartPrimitive::Text(ChartText {
             content,
@@ -311,6 +311,7 @@ fn push_endpoint_text(
             tnum: true,
             color: cand.color,
         }));
+    label_boxes.push(PrimaryLabelEntry::new(cand.rect, text_prim_idx));
 }
 
 struct PreparedFootballFieldRanges {
@@ -724,8 +725,8 @@ fn emit_endpoint_labels(
     label_slots: &[RowLabelSlot],
     premeasured_labels: &[PremeasuredLabel],
     bounds: HorizontalPlotBounds,
-) -> Result<(Vec<Rect>, Vec<PrimaryBarLabelHost>), ChartError> {
-    let mut label_boxes: Vec<Rect> = Vec::with_capacity(premeasured_labels.len());
+) -> Result<(Vec<PrimaryLabelEntry>, Vec<PrimaryBarLabelHost>), ChartError> {
+    let mut label_boxes: Vec<PrimaryLabelEntry> = Vec::with_capacity(premeasured_labels.len());
     let mut label_hosts: Vec<PrimaryBarLabelHost> = Vec::with_capacity(premeasured_labels.len());
     if !spec.show_values {
         return Ok((label_boxes, label_hosts));

@@ -5,7 +5,7 @@
 use std::cmp::Ordering;
 
 /// Maximum decimal precision permitted in a `ValueFormatSpec`.
-pub const MAX_FORMAT_DECIMALS: usize = 100;
+pub(crate) const MAX_FORMAT_DECIMALS: usize = 100;
 
 /// Compact 21-range Unicode 16.0 General Category `Sc` (`Currency_Symbol`, 63 codepoints).
 const UNICODE_SC_RANGES: &[(u32, u32)] = &[

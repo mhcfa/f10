@@ -127,16 +127,19 @@ impl PageSolver<'_> {
                 .map_or(AxisConstraint::Unbounded, AxisConstraint::Loose),
         };
         for (child_idx, &(node_id, placement)) in placements.iter().enumerate() {
-            if matches!(placement, Placement::OutOfBounds) {
-                let measured = self.measure_node(node_id, fallback_constraints);
-                if let Some(slot) = slots.get_mut(child_idx) {
-                    *slot = Some(MeasuredGridItem {
-                        measured,
-                        dx: Pt::ZERO,
-                        dy: Pt::ZERO,
-                        placement: LaidOutGridItemPlacement::OutOfBounds,
-                    });
+            match placement {
+                Placement::OutOfBounds => {
+                    let measured = self.measure_node(node_id, fallback_constraints);
+                    if let Some(slot) = slots.get_mut(child_idx) {
+                        *slot = Some(MeasuredGridItem {
+                            measured,
+                            dx: Pt::ZERO,
+                            dy: Pt::ZERO,
+                            placement: LaidOutGridItemPlacement::OutOfBounds,
+                        });
+                    }
                 }
+                Placement::Placed { .. } => {}
             }
         }
 
@@ -348,7 +351,8 @@ impl PageSolver<'_> {
         let col_fr_presence = if grid
             .columns
             .iter()
-            .any(|track| matches!(track, ValidatedColumnTrack::Fr(_)))
+            .copied()
+            .any(ValidatedColumnTrack::is_flexible)
         {
             AxisFrPresence::HasFr
         } else {
@@ -443,7 +447,8 @@ impl PageSolver<'_> {
         } = *input;
         let row_fr_presence = if row_tracks
             .iter()
-            .any(|track| matches!(track, ValidatedRowTrack::Fr(_)))
+            .copied()
+            .any(ValidatedRowTrack::is_flexible)
         {
             AxisFrPresence::HasFr
         } else {
@@ -469,20 +474,24 @@ impl PageSolver<'_> {
         let mut auto_row_heights: Vec<Pt> = vec![Pt::ZERO; row_tracks.len()];
         let mut auto_items: Vec<AutoRowMeasured> = Vec::new();
         for (child_idx, &(node_id, placement)) in placements.iter().enumerate() {
-            let Placement::Placed {
-                col,
-                col_u32,
-                row,
-                col_span,
-                row_span: _,
-            } = placement
-            else {
-                continue;
+            let (col, col_u32, row, col_span) = match placement {
+                Placement::Placed {
+                    col,
+                    col_u32,
+                    row,
+                    col_span,
+                    row_span: _,
+                } => (col, col_u32, row, col_span),
+                Placement::OutOfBounds => continue,
             };
             let Ok(row_idx) = usize::try_from(row) else {
                 continue;
             };
-            if matches!(row_tracks.get(row_idx), Some(ValidatedRowTrack::Auto)) {
+            if row_tracks
+                .get(row_idx)
+                .copied()
+                .is_some_and(ValidatedRowTrack::is_auto)
+            {
                 let measured_item = self.measure_auto_row_item(
                     grid,
                     col_edges,
@@ -587,15 +596,15 @@ impl PageSolver<'_> {
             if slots.get(child_idx).is_some_and(Option::is_some) {
                 continue;
             }
-            let Placement::Placed {
-                col,
-                col_u32,
-                row,
-                col_span,
-                row_span,
-            } = placement
-            else {
-                continue;
+            let (col, col_u32, row, col_span, row_span) = match placement {
+                Placement::Placed {
+                    col,
+                    col_u32,
+                    row,
+                    col_span,
+                    row_span,
+                } => (col, col_u32, row, col_span, row_span),
+                Placement::OutOfBounds => continue,
             };
             let Ok(row_idx) = usize::try_from(row) else {
                 continue;
@@ -667,15 +676,15 @@ impl PageSolver<'_> {
         let mut row_heights: BTreeMap<u32, Pt> = BTreeMap::new();
         let mut auto_items: Vec<AutoRowMeasured> = Vec::new();
         for (child_idx, &(node_id, placement)) in placements.iter().enumerate() {
-            let Placement::Placed {
-                col,
-                col_u32,
-                row,
-                col_span,
-                row_span: _,
-            } = placement
-            else {
-                continue;
+            let (col, col_u32, row, col_span) = match placement {
+                Placement::Placed {
+                    col,
+                    col_u32,
+                    row,
+                    col_span,
+                    row_span: _,
+                } => (col, col_u32, row, col_span),
+                Placement::OutOfBounds => continue,
             };
             let measured_item = self.measure_auto_row_item(
                 grid,

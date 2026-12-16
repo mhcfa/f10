@@ -4,9 +4,8 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 import type { PageSelector, PptxOptions, WrapperDisplay } from "../../audit.js";
-import { F10Error } from "../../errors.js";
+import { F10Error, describeError, formatUnknownValue } from "../../errors.js";
 import { defineDataProperty, isPlainRecord } from "../../validate.js";
-import { describeError } from "./format.js";
 import { GUIDE_TOPICS, isGuideTopicName } from "./skills.js";
 import type { GuideMode, GuideTopicName, OverwritePolicy } from "./skills.js";
 
@@ -37,7 +36,7 @@ export interface CheckCommand {
   readonly baseDir?: string;
 }
 
-export type RenderFormat = "pdf" | "pptx";
+type RenderFormat = "pdf" | "pptx";
 
 export type RenderCommandMode =
   | { readonly kind: "strict" }
@@ -203,7 +202,7 @@ export function formatHelp(topic: HelpTopic): string {
       return AGENT_INIT_HELP;
     default: {
       const unreachable: never = topic;
-      throw new CliUsageError(`unexpected help topic: ${String(unreachable)}`);
+      throw new CliUsageError(`unexpected help topic: ${formatUnknownValue(unreachable)}`);
     }
   }
 }
@@ -691,7 +690,9 @@ function parseAgentArgs(args: readonly string[]): ParsedCliCommand {
     if (sub === "init") {
       return { kind: "help", topic: "agent-init" };
     }
-    throw new CliUsageError(`unknown agent subcommand "${String(sub)}" (expected "init")`);
+    throw new CliUsageError(
+      `unknown agent subcommand "${formatUnknownValue(sub)}" (expected "init")`,
+    );
   }
 
   const unknownSub = parsed.positionals[0];
@@ -738,7 +739,7 @@ function parseTopLevelArgs(argv: readonly string[]): ParsedCliCommand {
       return { kind: "help", topic };
     }
     throw new CliUsageError(
-      `unknown command "${String(topic)}" (expected "check", "render", "guide", or "agent")`,
+      `unknown command "${formatUnknownValue(topic)}" (expected "check", "render", "guide", or "agent")`,
     );
   }
 

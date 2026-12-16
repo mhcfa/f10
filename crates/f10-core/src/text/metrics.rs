@@ -9,7 +9,7 @@ use crate::geometry::Pt;
 use crate::id::FontBlobId;
 
 /// Deterministic fallback cap-height ratio when `OS/2` `sCapHeight` is absent or non-positive.
-pub const CAP_HEIGHT_FALLBACK_RATIO: f32 = 0.70;
+pub(crate) const CAP_HEIGHT_FALLBACK_RATIO: f32 = 0.70;
 
 /// Shared cap-height metric helper (`OS/2` `sCapHeight` with `CAP_HEIGHT_FALLBACK_RATIO` fallback)
 /// evaluated at the face's default variation location.
@@ -17,7 +17,8 @@ pub const CAP_HEIGHT_FALLBACK_RATIO: f32 = 0.70;
 /// Returns `Pt::ZERO` when `!size.is_positive()`, and falls back deterministically to
 /// `size * CAP_HEIGHT_FALLBACK_RATIO` whenever the blob/face cannot be resolved, `unitsPerEm == 0`,
 /// or `OS/2` `sCapHeight` is unavailable or non-positive.
-pub fn cap_height_pt(fonts: &FontSet, blob_id: FontBlobId, face_index: u32, size: Pt) -> Pt {
+#[cfg(test)]
+pub(crate) fn cap_height_pt(fonts: &FontSet, blob_id: FontBlobId, face_index: u32, size: Pt) -> Pt {
     cap_height_pt_at(fonts, blob_id, face_index, size, &[])
 }
 

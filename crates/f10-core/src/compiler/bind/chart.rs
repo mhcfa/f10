@@ -166,7 +166,7 @@ pub(super) fn bind_chart_theme(
 }
 
 pub(super) fn bind_chart(
-    chart: &ValidatedChart,
+    chart: ValidatedChart,
     theme_id: &ThemeId,
     theme: &BoundTheme,
     ast_path: PathNode<'_>,
@@ -179,7 +179,7 @@ pub(super) fn bind_chart(
     };
 
     let spec_path = ast_path.field("spec");
-    let spec = match &chart.spec {
+    let spec = match chart.spec {
         ValidatedChartSpec::TimelineBars(tb) => {
             let actual_color = resolve_optional_color(
                 tb.actual_color.as_ref(),
@@ -194,17 +194,17 @@ pub(super) fn bind_chart(
                 spec_path.field("forecastColor"),
             )?;
             let marks =
-                bind_chart_marks(&tb.marks, theme_id, &theme.colors, spec_path.field("marks"))?;
+                bind_chart_marks(tb.marks, theme_id, &theme.colors, spec_path.field("marks"))?;
             ChartRenderSpec::TimelineBars(TimelineBarsInput {
-                categories: tb.categories.clone(),
-                values: tb.values.clone(),
+                categories: tb.categories,
+                values: tb.values,
                 forecast_start: tb.forecast_start,
                 actual_color,
                 forecast_color,
-                actual_label: tb.actual_label.clone(),
-                forecast_label: tb.forecast_label.clone(),
-                axis_label: tb.axis_label.clone(),
-                value_fmt: tb.value_fmt.clone(),
+                actual_label: tb.actual_label,
+                forecast_label: tb.forecast_label,
+                axis_label: tb.axis_label,
+                value_fmt: tb.value_fmt,
                 y_lim: tb.y_lim,
                 show_values: tb.show_values,
                 legend_loc: tb.legend_loc,
@@ -214,23 +214,19 @@ pub(super) fn bind_chart(
         }
         ValidatedChartSpec::StackedTimelineBars(stb) => {
             let series = bind_bar_series(
-                &stb.series,
+                stb.series,
                 theme_id,
                 &theme.colors,
                 spec_path.field("series"),
             )?;
-            let marks = bind_chart_marks(
-                &stb.marks,
-                theme_id,
-                &theme.colors,
-                spec_path.field("marks"),
-            )?;
+            let marks =
+                bind_chart_marks(stb.marks, theme_id, &theme.colors, spec_path.field("marks"))?;
             ChartRenderSpec::StackedTimelineBars(StackedTimelineBarsInput {
-                categories: stb.categories.clone(),
+                categories: stb.categories,
                 series,
                 forecast_start: stb.forecast_start,
-                axis_label: stb.axis_label.clone(),
-                value_fmt: stb.value_fmt.clone(),
+                axis_label: stb.axis_label,
+                value_fmt: stb.value_fmt,
                 y_lim: stb.y_lim,
                 show_totals: stb.show_totals,
                 segment_labels: stb.segment_labels,
@@ -241,18 +237,18 @@ pub(super) fn bind_chart(
         }
         ValidatedChartSpec::GroupedBars(gb) => {
             let series = bind_bar_series(
-                &gb.series,
+                gb.series,
                 theme_id,
                 &theme.colors,
                 spec_path.field("series"),
             )?;
             let marks =
-                bind_chart_marks(&gb.marks, theme_id, &theme.colors, spec_path.field("marks"))?;
+                bind_chart_marks(gb.marks, theme_id, &theme.colors, spec_path.field("marks"))?;
             ChartRenderSpec::GroupedBars(GroupedBarsInput {
-                categories: gb.categories.clone(),
+                categories: gb.categories,
                 series,
-                axis_label: gb.axis_label.clone(),
-                value_fmt: gb.value_fmt.clone(),
+                axis_label: gb.axis_label,
+                value_fmt: gb.value_fmt,
                 y_lim: gb.y_lim,
                 show_values: gb.show_values,
                 legend_loc: gb.legend_loc,
@@ -263,7 +259,7 @@ pub(super) fn bind_chart(
         ValidatedChartSpec::MultiScenarioLines(msl) => {
             let series_path = spec_path.field("series");
             let mut series = Vec::with_capacity(msl.series.len());
-            for (idx, s) in msl.series.iter().enumerate() {
+            for (idx, s) in msl.series.into_iter().enumerate() {
                 let s_path = series_path.index(idx);
                 let color = resolve_optional_color(
                     s.color.as_ref(),
@@ -272,25 +268,21 @@ pub(super) fn bind_chart(
                     s_path.field("color"),
                 )?;
                 series.push(LineSeriesInput {
-                    name: s.name.clone(),
-                    values: s.values.clone(),
+                    name: s.name,
+                    values: s.values,
                     color,
                     line_style: s.line_style,
                     marker: s.marker,
                 });
             }
-            let marks = bind_chart_marks(
-                &msl.marks,
-                theme_id,
-                &theme.colors,
-                spec_path.field("marks"),
-            )?;
+            let marks =
+                bind_chart_marks(msl.marks, theme_id, &theme.colors, spec_path.field("marks"))?;
             ChartRenderSpec::MultiScenarioLines(MultiScenarioLinesInput {
-                categories: msl.categories.clone(),
+                categories: msl.categories,
                 series,
                 forecast_start: msl.forecast_start,
-                axis_label: msl.axis_label.clone(),
-                value_fmt: msl.value_fmt.clone(),
+                axis_label: msl.axis_label,
+                value_fmt: msl.value_fmt,
                 y_lim: msl.y_lim,
                 domain_mode: msl.domain_mode,
                 end_labels: msl.end_labels,
@@ -320,25 +312,25 @@ pub(super) fn bind_chart(
             )?;
             let steps = vb
                 .steps
-                .iter()
+                .into_iter()
                 .map(|step| VarianceBridgeStepInput {
-                    label: step.label.clone(),
+                    label: step.label,
                     kind: step.kind,
                     value: step.value,
                 })
                 .collect();
             let marks =
-                bind_chart_marks(&vb.marks, theme_id, &theme.colors, spec_path.field("marks"))?;
+                bind_chart_marks(vb.marks, theme_id, &theme.colors, spec_path.field("marks"))?;
             ChartRenderSpec::VarianceBridge(VarianceBridgeInput {
                 steps,
                 total_color,
                 positive_color,
                 negative_color,
-                total_label: vb.total_label.clone(),
-                positive_label: vb.positive_label.clone(),
-                negative_label: vb.negative_label.clone(),
-                axis_label: vb.axis_label.clone(),
-                value_fmt: vb.value_fmt.clone(),
+                total_label: vb.total_label,
+                positive_label: vb.positive_label,
+                negative_label: vb.negative_label,
+                axis_label: vb.axis_label,
+                value_fmt: vb.value_fmt,
                 y_lim: vb.y_lim,
                 show_values: vb.show_values,
                 legend_loc: vb.legend_loc,
@@ -372,22 +364,22 @@ pub(super) fn bind_chart(
                 spec_path.field("highlightColor"),
             )?;
             let marks =
-                bind_chart_marks(&hb.marks, theme_id, &theme.colors, spec_path.field("marks"))?;
+                bind_chart_marks(hb.marks, theme_id, &theme.colors, spec_path.field("marks"))?;
             ChartRenderSpec::HorizontalBars(HorizontalBarsInput {
-                categories: hb.categories.clone(),
-                values: hb.values.clone(),
+                categories: hb.categories,
+                values: hb.values,
                 color_mode: hb.color_mode,
                 highlight_index: hb.highlight_index,
                 bar_color,
                 positive_color,
                 negative_color,
                 highlight_color,
-                bar_label: hb.bar_label.clone(),
-                positive_label: hb.positive_label.clone(),
-                negative_label: hb.negative_label.clone(),
-                highlight_label: hb.highlight_label.clone(),
-                axis_label: hb.axis_label.clone(),
-                value_fmt: hb.value_fmt.clone(),
+                bar_label: hb.bar_label,
+                positive_label: hb.positive_label,
+                negative_label: hb.negative_label,
+                highlight_label: hb.highlight_label,
+                axis_label: hb.axis_label,
+                value_fmt: hb.value_fmt,
                 x_lim: hb.x_lim,
                 show_values: hb.show_values,
                 legend_loc: hb.legend_loc,
@@ -397,22 +389,18 @@ pub(super) fn bind_chart(
         }
         ValidatedChartSpec::GroupedHorizontalBars(ghb) => {
             let series = bind_bar_series(
-                &ghb.series,
+                ghb.series,
                 theme_id,
                 &theme.colors,
                 spec_path.field("series"),
             )?;
-            let marks = bind_chart_marks(
-                &ghb.marks,
-                theme_id,
-                &theme.colors,
-                spec_path.field("marks"),
-            )?;
+            let marks =
+                bind_chart_marks(ghb.marks, theme_id, &theme.colors, spec_path.field("marks"))?;
             ChartRenderSpec::GroupedHorizontalBars(GroupedHorizontalBarsInput {
-                categories: ghb.categories.clone(),
+                categories: ghb.categories,
                 series,
-                axis_label: ghb.axis_label.clone(),
-                value_fmt: ghb.value_fmt.clone(),
+                axis_label: ghb.axis_label,
+                value_fmt: ghb.value_fmt,
                 x_lim: ghb.x_lim,
                 show_values: ghb.show_values,
                 legend_loc: ghb.legend_loc,
@@ -422,22 +410,18 @@ pub(super) fn bind_chart(
         }
         ValidatedChartSpec::StackedHorizontalBars(shb) => {
             let series = bind_bar_series(
-                &shb.series,
+                shb.series,
                 theme_id,
                 &theme.colors,
                 spec_path.field("series"),
             )?;
-            let marks = bind_chart_marks(
-                &shb.marks,
-                theme_id,
-                &theme.colors,
-                spec_path.field("marks"),
-            )?;
+            let marks =
+                bind_chart_marks(shb.marks, theme_id, &theme.colors, spec_path.field("marks"))?;
             ChartRenderSpec::StackedHorizontalBars(StackedHorizontalBarsInput {
-                categories: shb.categories.clone(),
+                categories: shb.categories,
                 series,
-                axis_label: shb.axis_label.clone(),
-                value_fmt: shb.value_fmt.clone(),
+                axis_label: shb.axis_label,
+                value_fmt: shb.value_fmt,
                 x_lim: shb.x_lim,
                 show_totals: shb.show_totals,
                 segment_labels: shb.segment_labels,
@@ -449,7 +433,7 @@ pub(super) fn bind_chart(
         ValidatedChartSpec::FootballField(ff) => {
             let ranges_path = spec_path.field("ranges");
             let mut ranges = Vec::with_capacity(ff.ranges.len());
-            for (idx, range) in ff.ranges.iter().enumerate() {
+            for (idx, range) in ff.ranges.into_iter().enumerate() {
                 let color = resolve_optional_color(
                     range.color.as_ref(),
                     theme_id,
@@ -457,7 +441,7 @@ pub(super) fn bind_chart(
                     ranges_path.index(idx).field("color"),
                 )?;
                 ranges.push(FootballFieldRangeInput {
-                    label: range.label.clone(),
+                    label: range.label,
                     low: range.low,
                     high: range.high,
                     midpoint: range.midpoint,
@@ -477,15 +461,15 @@ pub(super) fn bind_chart(
                 spec_path.field("midpointColor"),
             )?;
             let marks =
-                bind_chart_marks(&ff.marks, theme_id, &theme.colors, spec_path.field("marks"))?;
+                bind_chart_marks(ff.marks, theme_id, &theme.colors, spec_path.field("marks"))?;
             ChartRenderSpec::FootballField(FootballFieldInput {
                 ranges,
                 bar_color,
                 midpoint_color,
-                range_label: ff.range_label.clone(),
-                midpoint_label: ff.midpoint_label.clone(),
-                axis_label: ff.axis_label.clone(),
-                value_fmt: ff.value_fmt.clone(),
+                range_label: ff.range_label,
+                midpoint_label: ff.midpoint_label,
+                axis_label: ff.axis_label,
+                value_fmt: ff.value_fmt,
                 x_lim: ff.x_lim,
                 domain_mode: ff.domain_mode,
                 show_values: ff.show_values,
@@ -497,7 +481,7 @@ pub(super) fn bind_chart(
         ValidatedChartSpec::Scatter(sc) => {
             let series_path = spec_path.field("series");
             let mut series = Vec::with_capacity(sc.series.len());
-            for (idx, s) in sc.series.iter().enumerate() {
+            for (idx, s) in sc.series.into_iter().enumerate() {
                 let color = resolve_optional_color(
                     s.color.as_ref(),
                     theme_id,
@@ -506,28 +490,28 @@ pub(super) fn bind_chart(
                 )?;
                 let points = s
                     .points
-                    .iter()
+                    .into_iter()
                     .map(|pt| ScatterPointInput {
                         x: pt.x,
                         y: pt.y,
-                        label: pt.label.clone(),
+                        label: pt.label,
                     })
                     .collect();
                 series.push(ScatterSeriesInput {
-                    name: s.name.clone(),
+                    name: s.name,
                     points,
                     color,
                     shape: s.shape,
                 });
             }
             let marks =
-                bind_xy_chart_marks(&sc.marks, theme_id, &theme.colors, spec_path.field("marks"))?;
+                bind_xy_chart_marks(sc.marks, theme_id, &theme.colors, spec_path.field("marks"))?;
             ChartRenderSpec::Scatter(ScatterInput {
                 series,
-                x_axis_label: sc.x_axis_label.clone(),
-                y_axis_label: sc.y_axis_label.clone(),
-                x_value_fmt: sc.x_value_fmt.clone(),
-                y_value_fmt: sc.y_value_fmt.clone(),
+                x_axis_label: sc.x_axis_label,
+                y_axis_label: sc.y_axis_label,
+                x_value_fmt: sc.x_value_fmt,
+                y_value_fmt: sc.y_value_fmt,
                 x_lim: sc.x_lim,
                 y_lim: sc.y_lim,
                 x_domain_mode: sc.x_domain_mode,
@@ -540,7 +524,7 @@ pub(super) fn bind_chart(
         ValidatedChartSpec::Bubble(bb) => {
             let series_path = spec_path.field("series");
             let mut series = Vec::with_capacity(bb.series.len());
-            for (idx, s) in bb.series.iter().enumerate() {
+            for (idx, s) in bb.series.into_iter().enumerate() {
                 let color = resolve_optional_color(
                     s.color.as_ref(),
                     theme_id,
@@ -549,34 +533,34 @@ pub(super) fn bind_chart(
                 )?;
                 let points = s
                     .points
-                    .iter()
+                    .into_iter()
                     .map(|pt| BubblePointInput {
                         x: pt.x,
                         y: pt.y,
                         size: pt.size,
-                        label: pt.label.clone(),
+                        label: pt.label,
                     })
                     .collect();
                 series.push(BubbleSeriesInput {
-                    name: s.name.clone(),
+                    name: s.name,
                     points,
                     color,
                 });
             }
             let marks =
-                bind_xy_chart_marks(&bb.marks, theme_id, &theme.colors, spec_path.field("marks"))?;
+                bind_xy_chart_marks(bb.marks, theme_id, &theme.colors, spec_path.field("marks"))?;
             ChartRenderSpec::Bubble(BubbleInput {
                 series,
-                x_axis_label: bb.x_axis_label.clone(),
-                y_axis_label: bb.y_axis_label.clone(),
-                x_value_fmt: bb.x_value_fmt.clone(),
-                y_value_fmt: bb.y_value_fmt.clone(),
+                x_axis_label: bb.x_axis_label,
+                y_axis_label: bb.y_axis_label,
+                x_value_fmt: bb.x_value_fmt,
+                y_value_fmt: bb.y_value_fmt,
                 x_lim: bb.x_lim,
                 y_lim: bb.y_lim,
                 x_domain_mode: bb.x_domain_mode,
                 y_domain_mode: bb.y_domain_mode,
-                size_label: bb.size_label.clone(),
-                size_fmt: bb.size_fmt.clone(),
+                size_label: bb.size_label,
+                size_fmt: bb.size_fmt,
                 size_max: bb.size_max,
                 size_legend_loc: bb.size_legend_loc,
                 fill_opacity: bb.fill_opacity,
@@ -587,15 +571,15 @@ pub(super) fn bind_chart(
         }
         ValidatedChartSpec::Pie(pie) => {
             let slices = bind_pie_slices(
-                &pie.slices,
+                pie.slices,
                 theme_id,
                 &theme.colors,
                 spec_path.field("slices"),
             )?;
             ChartRenderSpec::Pie(PieInput {
                 slices,
-                value_fmt: pie.value_fmt.clone(),
-                percent_fmt: pie.percent_fmt.clone(),
+                value_fmt: pie.value_fmt,
+                percent_fmt: pie.percent_fmt,
                 slice_labels: pie.slice_labels,
                 label_placement: pie.label_placement,
                 legend_loc: pie.legend_loc,
@@ -604,7 +588,7 @@ pub(super) fn bind_chart(
         }
         ValidatedChartSpec::Donut(donut) => {
             let slices = bind_pie_slices(
-                &donut.slices,
+                donut.slices,
                 theme_id,
                 &theme.colors,
                 spec_path.field("slices"),
@@ -612,10 +596,10 @@ pub(super) fn bind_chart(
             ChartRenderSpec::Donut(DonutInput {
                 slices,
                 inner_radius_ratio: donut.inner_radius_ratio,
-                center_value: donut.center_value.clone(),
-                center_label: donut.center_label.clone(),
-                value_fmt: donut.value_fmt.clone(),
-                percent_fmt: donut.percent_fmt.clone(),
+                center_value: donut.center_value,
+                center_label: donut.center_label,
+                value_fmt: donut.value_fmt,
+                percent_fmt: donut.percent_fmt,
                 slice_labels: donut.slice_labels,
                 label_placement: donut.label_placement,
                 legend_loc: donut.legend_loc,
@@ -631,13 +615,13 @@ pub(super) fn bind_chart(
 }
 
 fn bind_pie_slices(
-    slices: &[ValidatedPieSlice],
+    slices: Vec<ValidatedPieSlice>,
     theme_id: &ThemeId,
     colors: &IndexMap<ColorId, Rgba>,
     slices_path: PathNode<'_>,
 ) -> Result<Vec<PieSliceInput>, F10Error> {
     let mut out = Vec::with_capacity(slices.len());
-    for (idx, slice) in slices.iter().enumerate() {
+    for (idx, slice) in slices.into_iter().enumerate() {
         let color = resolve_optional_color(
             slice.color.as_ref(),
             theme_id,
@@ -645,7 +629,7 @@ fn bind_pie_slices(
             slices_path.index(idx).field("color"),
         )?;
         out.push(PieSliceInput {
-            label: slice.label.clone(),
+            label: slice.label,
             value: slice.value,
             color,
         });
@@ -654,19 +638,19 @@ fn bind_pie_slices(
 }
 
 fn bind_bar_series(
-    series: &[ValidatedBarSeries],
+    series: Vec<ValidatedBarSeries>,
     theme_id: &ThemeId,
     colors: &IndexMap<ColorId, Rgba>,
     series_path: PathNode<'_>,
 ) -> Result<Vec<BarSeriesInput>, F10Error> {
     let mut out = Vec::with_capacity(series.len());
-    for (idx, s) in series.iter().enumerate() {
+    for (idx, s) in series.into_iter().enumerate() {
         let s_path = series_path.index(idx);
         let color =
             resolve_optional_color(s.color.as_ref(), theme_id, colors, s_path.field("color"))?;
         out.push(BarSeriesInput {
-            name: s.name.clone(),
-            values: s.values.clone(),
+            name: s.name,
+            values: s.values,
             color,
         });
     }
@@ -674,13 +658,13 @@ fn bind_bar_series(
 }
 
 fn bind_chart_marks(
-    marks: &[ValidatedChartMark],
+    marks: Vec<ValidatedChartMark>,
     theme_id: &ThemeId,
     colors: &IndexMap<ColorId, Rgba>,
     marks_path: PathNode<'_>,
 ) -> Result<Vec<ChartMark>, F10Error> {
     let mut out = Vec::with_capacity(marks.len());
-    for (idx, mark) in marks.iter().enumerate() {
+    for (idx, mark) in marks.into_iter().enumerate() {
         let mark_path = marks_path.index(idx);
         match mark {
             ValidatedChartMark::ReferenceLine(rl) => {
@@ -692,7 +676,7 @@ fn bind_chart_marks(
                 )?;
                 out.push(ChartMark::ReferenceLine(ReferenceLineMark {
                     value: rl.value,
-                    label: rl.label.clone(),
+                    label: rl.label,
                     label_placement: rl.label_placement,
                     color,
                     line_style: rl.line_style,
@@ -708,7 +692,7 @@ fn bind_chart_marks(
                 out.push(ChartMark::CategoryLine(CategoryLineMark {
                     category_index: cl.category_index,
                     position: cl.position,
-                    label: cl.label.clone(),
+                    label: cl.label,
                     label_placement: cl.label_placement,
                     color,
                     line_style: cl.line_style,
@@ -733,7 +717,7 @@ fn bind_chart_marks(
                 };
                 out.push(ChartMark::Band(BandMark {
                     span,
-                    label: band.label.clone(),
+                    label: band.label,
                     label_placement: band.label_placement,
                     color,
                     opacity: band.opacity,
@@ -751,7 +735,7 @@ fn bind_chart_marks(
                     category_index: pm.category_index,
                     value: pm.value,
                     shape: pm.shape,
-                    label: pm.label.clone(),
+                    label: pm.label,
                     label_placement: pm.label_placement,
                     color,
                 }));
@@ -766,7 +750,7 @@ fn bind_chart_marks(
                 out.push(ChartMark::Callout(CalloutMark {
                     category_index: co.category_index,
                     value: co.value,
-                    text: co.text.clone(),
+                    text: co.text,
                     color,
                 }));
             }
@@ -784,7 +768,7 @@ fn bind_chart_marks(
                     end_series_index: ga.end_series_index,
                     start_value: ga.start_value,
                     end_value: ga.end_value,
-                    label: ga.label.clone(),
+                    label: ga.label,
                     color,
                 }));
             }
@@ -795,7 +779,7 @@ fn bind_chart_marks(
                     colors,
                     mark_path.field("color"),
                 )?;
-                let axis = match &lo.axis {
+                let axis = match lo.axis {
                     ValidatedLineOverlayAxis::Primary => LineOverlayAxis::Primary,
                     ValidatedLineOverlayAxis::Secondary {
                         axis_label,
@@ -803,16 +787,16 @@ fn bind_chart_marks(
                         y_lim,
                         domain_mode,
                     } => LineOverlayAxis::Secondary {
-                        axis_label: axis_label.clone(),
-                        value_fmt: value_fmt.clone(),
-                        y_lim: *y_lim,
-                        domain_mode: *domain_mode,
+                        axis_label,
+                        value_fmt,
+                        y_lim,
+                        domain_mode,
                     },
                 };
                 out.push(ChartMark::LineOverlay(LineOverlayMark {
-                    values: lo.values.clone(),
+                    values: lo.values,
                     axis,
-                    label: lo.label.clone(),
+                    label: lo.label,
                     color,
                     line_style: lo.line_style,
                     marker: lo.marker,
@@ -825,13 +809,13 @@ fn bind_chart_marks(
 }
 
 fn bind_xy_chart_marks(
-    marks: &[ValidatedXyChartMark],
+    marks: Vec<ValidatedXyChartMark>,
     theme_id: &ThemeId,
     colors: &IndexMap<ColorId, Rgba>,
     marks_path: PathNode<'_>,
 ) -> Result<Vec<XyChartMark>, F10Error> {
     let mut out = Vec::with_capacity(marks.len());
-    for (idx, mark) in marks.iter().enumerate() {
+    for (idx, mark) in marks.into_iter().enumerate() {
         let mark_path = marks_path.index(idx);
         match mark {
             ValidatedXyChartMark::ReferenceLine(rl) => {
@@ -844,7 +828,7 @@ fn bind_xy_chart_marks(
                 out.push(XyChartMark::ReferenceLine(XyReferenceLineMark {
                     axis: rl.axis,
                     value: rl.value,
-                    label: rl.label.clone(),
+                    label: rl.label,
                     label_placement: rl.label_placement,
                     color,
                     line_style: rl.line_style,
@@ -863,7 +847,7 @@ fn bind_xy_chart_marks(
                 };
                 out.push(XyChartMark::Band(XyBandMark {
                     span,
-                    label: band.label.clone(),
+                    label: band.label,
                     label_placement: band.label_placement,
                     color,
                     opacity: band.opacity,
@@ -881,7 +865,7 @@ fn bind_xy_chart_marks(
                     x: pm.x,
                     y: pm.y,
                     shape: pm.shape,
-                    label: pm.label.clone(),
+                    label: pm.label,
                     label_placement: pm.label_placement,
                     color,
                 }));
@@ -896,7 +880,7 @@ fn bind_xy_chart_marks(
                 out.push(XyChartMark::Callout(XyCalloutMark {
                     x: co.x,
                     y: co.y,
-                    text: co.text.clone(),
+                    text: co.text,
                     color,
                 }));
             }

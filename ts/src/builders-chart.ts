@@ -2,12 +2,10 @@ import type { BoxWrapperOptions, Maybe } from "./builders.js";
 import {
   compactMaybe,
   hasBoxWrapperOption,
-  isReadonlyArray,
   normalizeMaybeValue,
   stack,
   wrapInBox,
 } from "./builders.js";
-import { F10Error } from "./errors.js";
 import type { AxisLimitsInput } from "./shorthands.js";
 import { normalizeAxisLimitsInput } from "./shorthands.js";
 import type {
@@ -99,6 +97,7 @@ import {
   normalizeXyBandSpan,
 } from "./validate-chart.js";
 import {
+  assertArrayInput,
   assertObjectInput,
   normalizeFiniteF64,
   normalizeFiniteNumber,
@@ -810,27 +809,19 @@ export function pieSlice(label: string, value: number, options?: PieSliceOptions
   );
 }
 
-function assertChartArrayInput(value: unknown, astPath: string): void {
-  if (!isReadonlyArray(value)) {
-    throw new F10Error("INVALID_VALUE", `invalid value at \`${astPath}\`: expected array`, {
-      astPath,
-    });
-  }
-}
-
 function compactOptionalMarks<TMark>(
   marks: readonly Maybe<TMark>[] | undefined,
 ): readonly TMark[] | undefined {
   if (marks === undefined) return undefined;
-  assertChartArrayInput(marks, "marks");
+  assertArrayInput(marks, "marks");
   return compactMaybe(marks);
 }
 
 export function timelineBars(options: TimelineBarsOptions): TimelineBarsSpec {
   const seen = new Set<object>();
   return withObjectCycleGuard(options, "", seen, () => {
-    assertChartArrayInput(options.categories, "categories");
-    assertChartArrayInput(options.values, "values");
+    assertArrayInput(options.categories, "categories");
+    assertArrayInput(options.values, "values");
 
     return normalizeTimelineBarsFields(
       {
@@ -847,8 +838,8 @@ export function timelineBars(options: TimelineBarsOptions): TimelineBarsSpec {
 export function stackedTimelineBars(options: StackedTimelineBarsOptions): StackedTimelineBarsSpec {
   const seen = new Set<object>();
   return withObjectCycleGuard(options, "", seen, () => {
-    assertChartArrayInput(options.categories, "categories");
-    assertChartArrayInput(options.series, "series");
+    assertArrayInput(options.categories, "categories");
+    assertArrayInput(options.series, "series");
 
     return normalizeStackedTimelineBarsFields(
       {
@@ -866,8 +857,8 @@ export function stackedTimelineBars(options: StackedTimelineBarsOptions): Stacke
 export function groupedBars(options: GroupedBarsOptions): GroupedBarsSpec {
   const seen = new Set<object>();
   return withObjectCycleGuard(options, "", seen, () => {
-    assertChartArrayInput(options.categories, "categories");
-    assertChartArrayInput(options.series, "series");
+    assertArrayInput(options.categories, "categories");
+    assertArrayInput(options.series, "series");
 
     return normalizeGroupedBarsFields(
       {
@@ -885,8 +876,8 @@ export function groupedBars(options: GroupedBarsOptions): GroupedBarsSpec {
 export function multiScenarioLines(options: MultiScenarioLinesOptions): MultiScenarioLinesSpec {
   const seen = new Set<object>();
   return withObjectCycleGuard(options, "", seen, () => {
-    assertChartArrayInput(options.categories, "categories");
-    assertChartArrayInput(options.series, "series");
+    assertArrayInput(options.categories, "categories");
+    assertArrayInput(options.series, "series");
 
     return normalizeMultiScenarioLinesFields(
       {
@@ -904,7 +895,7 @@ export function multiScenarioLines(options: MultiScenarioLinesOptions): MultiSce
 export function varianceBridge(options: VarianceBridgeOptions): VarianceBridgeSpec {
   const seen = new Set<object>();
   return withObjectCycleGuard(options, "", seen, () => {
-    assertChartArrayInput(options.steps, "steps");
+    assertArrayInput(options.steps, "steps");
 
     return normalizeVarianceBridgeFields(
       {
@@ -922,8 +913,8 @@ export function varianceBridge(options: VarianceBridgeOptions): VarianceBridgeSp
 export function horizontalBars(options: HorizontalBarsOptions): HorizontalBarsSpec {
   const seen = new Set<object>();
   return withObjectCycleGuard(options, "", seen, () => {
-    assertChartArrayInput(options.categories, "categories");
-    assertChartArrayInput(options.values, "values");
+    assertArrayInput(options.categories, "categories");
+    assertArrayInput(options.values, "values");
 
     return normalizeHorizontalBarsFields(
       {
@@ -942,8 +933,8 @@ export function groupedHorizontalBars(
 ): GroupedHorizontalBarsSpec {
   const seen = new Set<object>();
   return withObjectCycleGuard(options, "", seen, () => {
-    assertChartArrayInput(options.categories, "categories");
-    assertChartArrayInput(options.series, "series");
+    assertArrayInput(options.categories, "categories");
+    assertArrayInput(options.series, "series");
 
     return normalizeGroupedHorizontalBarsFields(
       {
@@ -963,8 +954,8 @@ export function stackedHorizontalBars(
 ): StackedHorizontalBarsSpec {
   const seen = new Set<object>();
   return withObjectCycleGuard(options, "", seen, () => {
-    assertChartArrayInput(options.categories, "categories");
-    assertChartArrayInput(options.series, "series");
+    assertArrayInput(options.categories, "categories");
+    assertArrayInput(options.series, "series");
 
     return normalizeStackedHorizontalBarsFields(
       {
@@ -982,7 +973,7 @@ export function stackedHorizontalBars(
 export function footballField(options: FootballFieldOptions): FootballFieldSpec {
   const seen = new Set<object>();
   return withObjectCycleGuard(options, "", seen, () => {
-    assertChartArrayInput(options.ranges, "ranges");
+    assertArrayInput(options.ranges, "ranges");
 
     return normalizeFootballFieldFields(
       {
@@ -1000,7 +991,7 @@ export function footballField(options: FootballFieldOptions): FootballFieldSpec 
 export function scatter(options: ScatterOptions): ScatterSpec {
   const seen = new Set<object>();
   return withObjectCycleGuard(options, "", seen, () => {
-    assertChartArrayInput(options.series, "series");
+    assertArrayInput(options.series, "series");
 
     return normalizeScatterFields(
       {
@@ -1018,7 +1009,7 @@ export function scatter(options: ScatterOptions): ScatterSpec {
 export function bubble(options: BubbleOptions): BubbleSpec {
   const seen = new Set<object>();
   return withObjectCycleGuard(options, "", seen, () => {
-    assertChartArrayInput(options.series, "series");
+    assertArrayInput(options.series, "series");
 
     return normalizeBubbleFields(
       {
@@ -1036,7 +1027,7 @@ export function bubble(options: BubbleOptions): BubbleSpec {
 export function pie(options: PieOptions): PieSpec {
   const seen = new Set<object>();
   return withObjectCycleGuard(options, "", seen, () => {
-    assertChartArrayInput(options.slices, "slices");
+    assertArrayInput(options.slices, "slices");
 
     return normalizePieSpec(
       {
@@ -1052,7 +1043,7 @@ export function pie(options: PieOptions): PieSpec {
 export function donut(options: DonutOptions): DonutSpec {
   const seen = new Set<object>();
   return withObjectCycleGuard(options, "", seen, () => {
-    assertChartArrayInput(options.slices, "slices");
+    assertArrayInput(options.slices, "slices");
 
     return normalizeDonutSpec(
       {

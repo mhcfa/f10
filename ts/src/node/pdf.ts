@@ -1,10 +1,9 @@
 import type { DebugPdfOptions } from "../audit.js";
-import { F10Error } from "../errors.js";
 import { assertLiveCompiledDocument } from "../runtime.js";
 import type { CompiledDocument } from "../runtime.js";
-import { isPlainRecord } from "../validate.js";
+import { parseBaseDirOptions } from "../validate.js";
 import type { BaseDirOptions } from "./fonts.js";
-import { persistOutputBytes, resolveOutputPath } from "./output.js";
+import { persistOutputBytes, resolveOutputPath, splitBaseDirOption } from "./output.js";
 
 export interface SaveDebugPdfOptions extends DebugPdfOptions, BaseDirOptions {}
 
@@ -19,10 +18,8 @@ export function savePdf(
   options?: BaseDirOptions,
 ): void {
   assertLiveCompiledDocument(compiled);
-  if (options !== undefined && !isPlainRecord(options)) {
-    throw new F10Error("INVALID_VALUE", "savePdf options must be an object");
-  }
-  const resolvedPath = resolveOutputPath(outputPath, options?.baseDir, "pdf");
+  const baseDir = parseBaseDirOptions(options, "savePdf options");
+  const resolvedPath = resolveOutputPath(outputPath, baseDir, "pdf");
   const bytes = compiled.emitPdf();
   persistOutputBytes(outputPath, resolvedPath, bytes, "pdf");
 }
@@ -38,16 +35,11 @@ export function saveDebugPdf(
   options?: SaveDebugPdfOptions,
 ): void {
   assertLiveCompiledDocument(compiled);
-  if (options !== undefined && !isPlainRecord(options)) {
-    throw new F10Error("INVALID_VALUE", "saveDebugPdf options must be an object");
-  }
-  let baseDir: string | undefined;
-  let debugOptions: DebugPdfOptions | undefined;
-  if (options !== undefined) {
-    const { baseDir: rawBaseDir, ...rest } = options;
-    baseDir = rawBaseDir;
-    debugOptions = Object.keys(rest).length > 0 ? rest : undefined;
-  }
+  const { baseDir, rest: debugOptions } = splitBaseDirOption<DebugPdfOptions>(
+    options,
+    "saveDebugPdf options",
+    () => ({}),
+  );
   const resolvedPath = resolveOutputPath(outputPath, baseDir, "pdf");
   const bytes = compiled.emitDebugPdf(debugOptions);
   persistOutputBytes(outputPath, resolvedPath, bytes, "pdf");

@@ -30,7 +30,7 @@ fn s20_scenario_6_all_seven_chart_primitives_and_pdf_emit_failed_guards() {
         }]
     });
     let validated = ingest_json(&serde_json::to_string(&base_spec).unwrap()).unwrap();
-    let bound = bind_document(&validated, &fonts, &images).unwrap();
+    let bound = bind_document(validated, &fonts, &images).unwrap();
     let out = layout_document(&bound, &fonts).unwrap();
 
     let pt = |v: f32| Pt::new("test", v).unwrap();
@@ -82,8 +82,9 @@ fn s20_scenario_6_all_seven_chart_primitives_and_pdf_emit_failed_guards() {
                 commands: vec![
                     PathCommand::MoveTo(p(140.0, 30.0)),
                     PathCommand::LineTo(p(180.0, 30.0)),
-                    PathCommand::QuadTo {
-                        ctrl: p(200.0, 45.0),
+                    PathCommand::CubicTo {
+                        ctrl1: p(195.0, 40.0),
+                        ctrl2: p(195.0, 50.0),
                         to: p(180.0, 60.0),
                     },
                     PathCommand::CubicTo {
@@ -257,7 +258,7 @@ fn s20_scenario_6_all_seven_chart_primitives_and_pdf_emit_failed_guards() {
     assert_approx(dotted_arr[1], 2.0 * 0.75, 0.01, "Dotted off = 2w");
     assert_approx(*dotted_phase, 0.0, 0.01, "Dotted phase");
 
-    // 4(d): Parse every filled/stroked path in the stream to verify Rect, Path (QuadTo/CubicTo),
+    // 4(d): Parse every filled/stroked path in the stream to verify Rect, Path (CubicTo),
     // Polygon (3 vertices), Circle, and ClipRect individually by color, path ops, and geometry.
     #[derive(Debug)]
     struct EmittedPath {
@@ -413,14 +414,14 @@ fn s20_scenario_6_all_seven_chart_primitives_and_pdf_emit_failed_guards() {
         .expect("expected rounded Rect dashed [4, 2] stroke");
     assert_eq!(rect_stroke.pts, rect_fill.pts);
 
-    // Path (MoveTo, LineTo, QuadTo, CubicTo, Close; fill RGB 16,185,129):
+    // Path (MoveTo, LineTo, CubicTo, Close; fill RGB 16,185,129):
     let path_fill = paths
         .iter()
         .find(|p| p.paint_op == "f" && matches_rgb(p.rgb, 16, 185, 129))
         .expect("expected ChartPrimitive::Path fill");
     assert!(
         path_fill.ops.iter().filter(|o| *o == "c").count() >= 2,
-        "Path with QuadTo + CubicTo must emit >= 2 curve segments, got {:?}",
+        "Path with two CubicTo segments must emit >= 2 curve segments, got {:?}",
         path_fill.ops
     );
     assert!(

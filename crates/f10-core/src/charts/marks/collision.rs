@@ -22,7 +22,7 @@ pub(super) struct BarLabelCollisionContext<'a> {
 pub(super) fn detect_chart_label_collisions(
     canvas: &PlotCanvas<'_>,
     message_prefix: &str,
-    primary_label_boxes: &[Rect],
+    primary_label_boxes: impl ExactSizeIterator<Item = Rect> + Clone,
     bar_collision_ctx: Option<BarLabelCollisionContext<'_>>,
     marks_outcome: &OverlayMarksOutcome,
 ) -> Option<ChartDiagnostic> {
@@ -42,9 +42,8 @@ pub(super) fn detect_chart_label_collisions(
         .collect();
 
     let label_aabbs: Vec<Aabb> = primary_label_boxes
-        .iter()
-        .chain(marks_outcome.mark_label_boxes.iter())
-        .copied()
+        .clone()
+        .chain(marks_outcome.mark_label_boxes.iter().copied())
         .map(Aabb::from_rect)
         .collect();
 
@@ -74,9 +73,8 @@ pub(super) fn detect_chart_label_collisions(
 
     let bar_overlaps = bar_collision_ctx.map_or(0, |bar_ctx| {
         primary_label_boxes
-            .iter()
             .enumerate()
-            .filter(|&(label_idx, &raw_rect)| {
+            .filter(|&(label_idx, raw_rect)| {
                 let own = bar_ctx
                     .hosts
                     .get(label_idx)
@@ -91,6 +89,13 @@ pub(super) fn detect_chart_label_collisions(
     let out_of_bounds = label_aabbs
         .iter()
         .filter(|&&lb| lb.exceeds(viewport_aabb))
+        .count();
+
+    let legend_card_out_of_bounds =
+        legend_card_aabb.is_some_and(|card| card.exceeds(viewport_aabb));
+    let ext_legend_out_of_bounds = ext_aabbs
+        .iter()
+        .filter(|&&entry_box| entry_box.exceeds(viewport_aabb))
         .count();
 
     let mut reasons = Vec::new();
@@ -132,6 +137,19 @@ pub(super) fn detect_chart_label_collisions(
             "labels"
         };
         reasons.push(format!("{out_of_bounds} {unit} outside chart bounds"));
+    }
+    if legend_card_out_of_bounds {
+        reasons.push("legend card outside chart bounds".to_owned());
+    }
+    if ext_legend_out_of_bounds > 0 {
+        let unit = if ext_legend_out_of_bounds == 1 {
+            "legend entry"
+        } else {
+            "legend entries"
+        };
+        reasons.push(format!(
+            "{ext_legend_out_of_bounds} {unit} outside chart bounds"
+        ));
     }
     if marks_outcome.callout_overlap_count > 0 {
         let n = marks_outcome.callout_overlap_count;
@@ -222,7 +240,7 @@ mod tests {
             let diag_one = detect_chart_label_collisions(
                 &canvas,
                 "bar labels overlap",
-                &[first],
+                [first].into_iter(),
                 None,
                 &empty,
             )
@@ -237,7 +255,7 @@ mod tests {
             let diag_two = detect_chart_label_collisions(
                 &canvas,
                 "bar labels overlap",
-                &[first, second],
+                [first, second].into_iter(),
                 None,
                 &empty,
             )
@@ -254,7 +272,7 @@ mod tests {
             let diag_leader_one = detect_chart_label_collisions(
                 &canvas,
                 "chart labels overlap",
-                &[],
+                std::iter::empty(),
                 None,
                 &one_leader,
             )
@@ -273,7 +291,7 @@ mod tests {
             let diag_leader_two = detect_chart_label_collisions(
                 &canvas,
                 "chart labels overlap",
-                &[],
+                std::iter::empty(),
                 None,
                 &two_leaders,
             )
@@ -326,7 +344,7 @@ mod tests {
                     detect_chart_label_collisions(
                         &canvas,
                         "chart value labels overlap",
-                        &[inside_own],
+                        [inside_own].into_iter(),
                         Some(BarLabelCollisionContext {
                             hosts,
                             bar_rects: &bar_rects,
@@ -343,7 +361,7 @@ mod tests {
             let diag_bar_one = detect_chart_label_collisions(
                 &canvas,
                 "chart value labels overlap",
-                &[spans_two_bars],
+                [spans_two_bars].into_iter(),
                 Some(BarLabelCollisionContext {
                     hosts: &reloc_hosts,
                     bar_rects: &bar_rects,
@@ -370,7 +388,7 @@ mod tests {
             let diag_bar_two = detect_chart_label_collisions(
                 &canvas,
                 "chart value labels overlap",
-                &[hits_bar1, hits_bar2],
+                [hits_bar1, hits_bar2].into_iter(),
                 Some(BarLabelCollisionContext {
                     hosts: &two_hosts,
                     bar_rects: &bar_rects,
@@ -388,11 +406,137 @@ mod tests {
                 detect_chart_label_collisions(
                     &canvas,
                     "chart labels overlap",
-                    &[spans_two_bars],
+                    [spans_two_bars].into_iter(),
                     None,
                     &empty,
                 )
                 .is_none()
+            );
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn reports_corner_and_external_legend_viewport_bounds_collisions() {
+        let fonts = bundled_latin_fonts();
+        let shaper = TextShaper::new(&fonts);
+        let theme = sample_theme();
+        let vp = ChartViewport::new(pt(180.0), pt(180.0)).unwrap();
+        let empty = OverlayMarksOutcome::default();
+
+        // 1. Wide `UpperRight` corner legend card clamped to `plot_box.x` overhangs `viewport.width`.
+        let corner_spec = CartesianFrameSpec {
+            orientation: ChartOrientation::Vertical,
+            categories: vec!["Q1".to_owned(), "Q2".to_owned()],
+            domain_values: vec![0.0, 100.0],
+            extra_domain_values: Vec::new(),
+            domain_mode: ValueDomainMode::ZeroAnchored,
+            explicit_lim: Some((0.0, 100.0)),
+            band_padding: 0.3,
+            axis_label: None,
+            value_fmt: None,
+            secondary_axis: None,
+            forecast_start: None,
+            forecast_tick_color: None,
+            legend_entries: vec![crate::charts::legend::LegendEntry {
+                label: "Extremely Wide Consolidated Revenue Series Label".to_owned(),
+                color: theme.actual_color,
+                swatch: crate::charts::legend::LegendSwatch::Box,
+            }],
+            legend_loc: Some(crate::spec::ChartLegendLoc::UpperRight),
+            legend_ncol: None,
+            top_pad: Pt::ZERO,
+            bottom_pad: Pt::ZERO,
+            right_pad: Pt::ZERO,
+            left_pad: Pt::ZERO,
+        };
+        render_cartesian_frame_with(&corner_spec, vp, &theme, &shaper, |ctx| {
+            let card = ctx
+                .legend_card_box
+                .expect("expected UpperRight legend card");
+            assert!(
+                card.right().unwrap() > vp.width(),
+                "expected UpperRight legend card right ({:?}) > viewport width ({:?})",
+                card.right(),
+                vp.width()
+            );
+            let canvas = super::PlotCanvas::from_cartesian(ctx);
+            let diag = detect_chart_label_collisions(
+                &canvas,
+                "chart labels overlap",
+                std::iter::empty(),
+                None,
+                &empty,
+            )
+            .expect("expected CHART_LABEL_COLLISION for overflowing corner legend card");
+            assert_eq!(diag.code, DiagnosticCode::ChartLabelCollision);
+            assert_eq!(diag.severity, Severity::Error);
+            assert_eq!(
+                diag.message,
+                "chart labels overlap (legend card outside chart bounds)"
+            );
+            Ok(())
+        })
+        .unwrap();
+
+        // 2. Single `Top` external legend entry overhanging `viewport.width` reports singular count.
+        let external_one_spec = CartesianFrameSpec {
+            legend_loc: Some(crate::spec::ChartLegendLoc::Top),
+            legend_ncol: Some(std::num::NonZeroUsize::new(1).unwrap()),
+            ..corner_spec.clone()
+        };
+        render_cartesian_frame_with(&external_one_spec, vp, &theme, &shaper, |ctx| {
+            assert_eq!(ctx.external_legend_boxes.len(), 1);
+            let canvas = super::PlotCanvas::from_cartesian(ctx);
+            let diag = detect_chart_label_collisions(
+                &canvas,
+                "chart labels overlap",
+                std::iter::empty(),
+                None,
+                &empty,
+            )
+            .expect("expected CHART_LABEL_COLLISION for overflowing external legend entry");
+            assert_eq!(
+                diag.message,
+                "chart labels overlap (1 legend entry outside chart bounds)"
+            );
+            Ok(())
+        })
+        .unwrap();
+
+        // 3. Two `Top` external legend entries overhanging `viewport.width` report plural count.
+        let external_spec = CartesianFrameSpec {
+            legend_entries: vec![
+                crate::charts::legend::LegendEntry {
+                    label: "Extremely Wide Consolidated Revenue Series Label Alpha".to_owned(),
+                    color: theme.actual_color,
+                    swatch: crate::charts::legend::LegendSwatch::Box,
+                },
+                crate::charts::legend::LegendEntry {
+                    label: "Extremely Wide Consolidated Revenue Series Label Beta".to_owned(),
+                    color: theme.forecast_color,
+                    swatch: crate::charts::legend::LegendSwatch::Box,
+                },
+            ],
+            legend_loc: Some(crate::spec::ChartLegendLoc::Top),
+            legend_ncol: Some(std::num::NonZeroUsize::new(1).unwrap()),
+            ..corner_spec
+        };
+        render_cartesian_frame_with(&external_spec, vp, &theme, &shaper, |ctx| {
+            assert_eq!(ctx.external_legend_boxes.len(), 2);
+            let canvas = super::PlotCanvas::from_cartesian(ctx);
+            let diag = detect_chart_label_collisions(
+                &canvas,
+                "chart labels overlap",
+                std::iter::empty(),
+                None,
+                &empty,
+            )
+            .expect("expected CHART_LABEL_COLLISION for overflowing external legend entries");
+            assert_eq!(
+                diag.message,
+                "chart labels overlap (2 legend entries outside chart bounds)"
             );
             Ok(())
         })

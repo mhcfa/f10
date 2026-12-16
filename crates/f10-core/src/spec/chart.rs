@@ -975,6 +975,14 @@ impl SliceLabelMode {
             Self::Value | Self::NameAndPercent | Self::NameAndValue | Self::None => false,
         }
     }
+
+    /// Returns `true` when slice labels are disabled (`None`).
+    pub(crate) const fn is_none(self) -> bool {
+        match self {
+            Self::None => true,
+            Self::Percent | Self::Value | Self::NameAndPercent | Self::NameAndValue => false,
+        }
+    }
 }
 
 /// Placement policy for polar (`pie` / `donut`) slice labels.

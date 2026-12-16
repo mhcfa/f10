@@ -5940,4 +5940,106 @@ mod enabled {
             );
         }
     }
+
+    #[test]
+    fn metadata_empty_and_blank_fields_omit_core_props_elements() {
+        let fonts = default_latin_fonts();
+        let images = ImageAssets::new();
+
+        for (label, metadata) in [
+            (
+                "empty strings",
+                json!({
+                    "title": "",
+                    "author": "",
+                    "subject": "",
+                    "keywords": ["", ""]
+                }),
+            ),
+            (
+                "whitespace-only strings",
+                json!({
+                    "title": "   ",
+                    "author": "   ",
+                    "subject": "   ",
+                    "keywords": ["   ", "\u{00A0}"]
+                }),
+            ),
+        ] {
+            let spec = json!({
+                "metadata": metadata,
+                "defaultPageSize": { "width": 960.0, "height": 540.0 },
+                "themes": minimal_themes(),
+                "defaultTheme": "light",
+                "pages": [{
+                    "type": "page",
+                    "root": {
+                        "type": "text",
+                        "textStyle": "body",
+                        "runs": [{ "type": "text", "text": "Clean" }]
+                    }
+                }]
+            });
+            let doc = compile_ok(&spec, &fonts, &images);
+            let (_, parsed) = emit_and_parse(&doc, &PptxOptions::default());
+            let core = parsed.xml("docProps/core.xml").unwrap();
+            assert!(
+                core.child("dc:title").is_none(),
+                "{label}: expected no <dc:title>, got {:?}",
+                core.child("dc:title")
+            );
+            assert!(
+                core.child("dc:subject").is_none(),
+                "{label}: expected no <dc:subject>, got {:?}",
+                core.child("dc:subject")
+            );
+            assert!(
+                core.child("dc:creator").is_none(),
+                "{label}: expected no <dc:creator>, got {:?}",
+                core.child("dc:creator")
+            );
+            assert!(
+                core.child("cp:keywords").is_none(),
+                "{label}: expected no <cp:keywords>, got {:?}",
+                core.child("cp:keywords")
+            );
+        }
+
+        // Non-blank padded metadata stays verbatim while blank keyword entries are dropped.
+        let padded_spec = json!({
+            "metadata": {
+                "title": "  Q4 Board Deck  ",
+                "author": " Finance Team ",
+                "subject": " Review ",
+                "keywords": ["  finance ", "   ", "", "board  "]
+            },
+            "defaultPageSize": { "width": 960.0, "height": 540.0 },
+            "themes": minimal_themes(),
+            "defaultTheme": "light",
+            "pages": [{
+                "type": "page",
+                "root": {
+                    "type": "text",
+                    "textStyle": "body",
+                    "runs": [{ "type": "text", "text": "Padded" }]
+                }
+            }]
+        });
+        let doc = compile_ok(&padded_spec, &fonts, &images);
+        let (_, parsed) = emit_and_parse(&doc, &PptxOptions::default());
+        let core = parsed.xml("docProps/core.xml").unwrap();
+        assert_eq!(
+            core.child("dc:title").unwrap().text_content(),
+            "  Q4 Board Deck  "
+        );
+        assert_eq!(
+            core.child("dc:creator").unwrap().text_content(),
+            " Finance Team "
+        );
+        assert_eq!(core.child("dc:subject").unwrap().text_content(), " Review ");
+        assert_eq!(
+            core.child("cp:keywords").unwrap().text_content(),
+            "  finance , board  "
+        );
+    }
 }

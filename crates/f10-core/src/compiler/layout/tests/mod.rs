@@ -88,7 +88,7 @@ fn bind_value_with_images(
 ) -> BoundDocument {
     let raw = serde_json::to_string(value).unwrap();
     let validated = ingest_json(&raw).unwrap();
-    bind_document(&validated, fonts, images).unwrap()
+    bind_document(validated, fonts, images).unwrap()
 }
 
 fn layout_value(value: &Value, fonts: &FontSet) -> (BoundDocument, LayoutOutput) {

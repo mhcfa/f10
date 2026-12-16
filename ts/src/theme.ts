@@ -16,6 +16,7 @@ import type {
   ThemeSpec,
 } from "./spec.js";
 import {
+  assertArrayInput,
   defineDataProperty,
   formatMapKey,
   isPlainRecord,
@@ -176,6 +177,45 @@ type CheckedDraft<Spec extends object, Draft extends object> = [keyof Spec] exte
   : never;
 
 type NullFieldPolicy = "clear" | "forbid";
+
+const VALIGN_KEYS = [
+  "valign",
+  "headerValign",
+  "sectionValign",
+  "subtotalValign",
+  "totalValign",
+] as const;
+
+const TEXT_STYLE_KEYS = [
+  "headerTextStyle",
+  "sectionTextStyle",
+  "subtotalTextStyle",
+  "totalTextStyle",
+] as const;
+
+const FILL_KEYS = [
+  "baseFill",
+  "headerFill",
+  "stripeFill",
+  "sectionFill",
+  "subtotalFill",
+  "totalFill",
+] as const;
+
+const BORDER_KEYS = [
+  "topRule",
+  "bottomRule",
+  "headerRowRule",
+  "headerBottom",
+  "rowRule",
+  "sectionTop",
+  "sectionBottom",
+  "subtotalTop",
+  "subtotalBottom",
+  "totalTop",
+  "totalBottom",
+  "colRule",
+] as const;
 
 type MutableTheme = CheckedDraft<
   ThemeSpec,
@@ -574,193 +614,25 @@ function buildTableStyle(
   );
   if (headerPadding !== undefined) out.headerPadding = headerPadding;
 
-  const valign = mergeOptionalValue(base?.valign, patch.valign, nullPolicy, `${astPath}.valign`);
-  if (valign !== undefined) out.valign = valign;
-  const headerValign = mergeOptionalValue(
-    base?.headerValign,
-    patch.headerValign,
-    nullPolicy,
-    `${astPath}.headerValign`,
-  );
-  if (headerValign !== undefined) out.headerValign = headerValign;
-  const sectionValign = mergeOptionalValue(
-    base?.sectionValign,
-    patch.sectionValign,
-    nullPolicy,
-    `${astPath}.sectionValign`,
-  );
-  if (sectionValign !== undefined) out.sectionValign = sectionValign;
-  const subtotalValign = mergeOptionalValue(
-    base?.subtotalValign,
-    patch.subtotalValign,
-    nullPolicy,
-    `${astPath}.subtotalValign`,
-  );
-  if (subtotalValign !== undefined) out.subtotalValign = subtotalValign;
-  const totalValign = mergeOptionalValue(
-    base?.totalValign,
-    patch.totalValign,
-    nullPolicy,
-    `${astPath}.totalValign`,
-  );
-  if (totalValign !== undefined) out.totalValign = totalValign;
+  for (const key of VALIGN_KEYS) {
+    const merged = mergeOptionalValue(base?.[key], patch[key], nullPolicy, `${astPath}.${key}`);
+    if (merged !== undefined) out[key] = merged;
+  }
 
-  const headerTextStyle = mergeOptionalValue(
-    base?.headerTextStyle,
-    patch.headerTextStyle,
-    nullPolicy,
-    `${astPath}.headerTextStyle`,
-  );
-  if (headerTextStyle !== undefined) out.headerTextStyle = headerTextStyle;
-  const sectionTextStyle = mergeOptionalValue(
-    base?.sectionTextStyle,
-    patch.sectionTextStyle,
-    nullPolicy,
-    `${astPath}.sectionTextStyle`,
-  );
-  if (sectionTextStyle !== undefined) out.sectionTextStyle = sectionTextStyle;
-  const subtotalTextStyle = mergeOptionalValue(
-    base?.subtotalTextStyle,
-    patch.subtotalTextStyle,
-    nullPolicy,
-    `${astPath}.subtotalTextStyle`,
-  );
-  if (subtotalTextStyle !== undefined) out.subtotalTextStyle = subtotalTextStyle;
-  const totalTextStyle = mergeOptionalValue(
-    base?.totalTextStyle,
-    patch.totalTextStyle,
-    nullPolicy,
-    `${astPath}.totalTextStyle`,
-  );
-  if (totalTextStyle !== undefined) out.totalTextStyle = totalTextStyle;
+  for (const key of TEXT_STYLE_KEYS) {
+    const merged = mergeOptionalValue(base?.[key], patch[key], nullPolicy, `${astPath}.${key}`);
+    if (merged !== undefined) out[key] = merged;
+  }
 
-  const baseFill = mergeOptionalFill(
-    base?.baseFill,
-    patch.baseFill,
-    nullPolicy,
-    `${astPath}.baseFill`,
-  );
-  if (baseFill !== undefined) out.baseFill = baseFill;
-  const headerFill = mergeOptionalFill(
-    base?.headerFill,
-    patch.headerFill,
-    nullPolicy,
-    `${astPath}.headerFill`,
-  );
-  if (headerFill !== undefined) out.headerFill = headerFill;
-  const stripeFill = mergeOptionalFill(
-    base?.stripeFill,
-    patch.stripeFill,
-    nullPolicy,
-    `${astPath}.stripeFill`,
-  );
-  if (stripeFill !== undefined) out.stripeFill = stripeFill;
-  const sectionFill = mergeOptionalFill(
-    base?.sectionFill,
-    patch.sectionFill,
-    nullPolicy,
-    `${astPath}.sectionFill`,
-  );
-  if (sectionFill !== undefined) out.sectionFill = sectionFill;
-  const subtotalFill = mergeOptionalFill(
-    base?.subtotalFill,
-    patch.subtotalFill,
-    nullPolicy,
-    `${astPath}.subtotalFill`,
-  );
-  if (subtotalFill !== undefined) out.subtotalFill = subtotalFill;
-  const totalFill = mergeOptionalFill(
-    base?.totalFill,
-    patch.totalFill,
-    nullPolicy,
-    `${astPath}.totalFill`,
-  );
-  if (totalFill !== undefined) out.totalFill = totalFill;
+  for (const key of FILL_KEYS) {
+    const merged = mergeOptionalFill(base?.[key], patch[key], nullPolicy, `${astPath}.${key}`);
+    if (merged !== undefined) out[key] = merged;
+  }
 
-  const topRule = mergeOptionalBorder(
-    base?.topRule,
-    patch.topRule,
-    nullPolicy,
-    `${astPath}.topRule`,
-  );
-  if (topRule !== undefined) out.topRule = topRule;
-  const bottomRule = mergeOptionalBorder(
-    base?.bottomRule,
-    patch.bottomRule,
-    nullPolicy,
-    `${astPath}.bottomRule`,
-  );
-  if (bottomRule !== undefined) out.bottomRule = bottomRule;
-  const headerRowRule = mergeOptionalBorder(
-    base?.headerRowRule,
-    patch.headerRowRule,
-    nullPolicy,
-    `${astPath}.headerRowRule`,
-  );
-  if (headerRowRule !== undefined) out.headerRowRule = headerRowRule;
-  const headerBottom = mergeOptionalBorder(
-    base?.headerBottom,
-    patch.headerBottom,
-    nullPolicy,
-    `${astPath}.headerBottom`,
-  );
-  if (headerBottom !== undefined) out.headerBottom = headerBottom;
-  const rowRule = mergeOptionalBorder(
-    base?.rowRule,
-    patch.rowRule,
-    nullPolicy,
-    `${astPath}.rowRule`,
-  );
-  if (rowRule !== undefined) out.rowRule = rowRule;
-  const sectionTop = mergeOptionalBorder(
-    base?.sectionTop,
-    patch.sectionTop,
-    nullPolicy,
-    `${astPath}.sectionTop`,
-  );
-  if (sectionTop !== undefined) out.sectionTop = sectionTop;
-  const sectionBottom = mergeOptionalBorder(
-    base?.sectionBottom,
-    patch.sectionBottom,
-    nullPolicy,
-    `${astPath}.sectionBottom`,
-  );
-  if (sectionBottom !== undefined) out.sectionBottom = sectionBottom;
-  const subtotalTop = mergeOptionalBorder(
-    base?.subtotalTop,
-    patch.subtotalTop,
-    nullPolicy,
-    `${astPath}.subtotalTop`,
-  );
-  if (subtotalTop !== undefined) out.subtotalTop = subtotalTop;
-  const subtotalBottom = mergeOptionalBorder(
-    base?.subtotalBottom,
-    patch.subtotalBottom,
-    nullPolicy,
-    `${astPath}.subtotalBottom`,
-  );
-  if (subtotalBottom !== undefined) out.subtotalBottom = subtotalBottom;
-  const totalTop = mergeOptionalBorder(
-    base?.totalTop,
-    patch.totalTop,
-    nullPolicy,
-    `${astPath}.totalTop`,
-  );
-  if (totalTop !== undefined) out.totalTop = totalTop;
-  const totalBottom = mergeOptionalBorder(
-    base?.totalBottom,
-    patch.totalBottom,
-    nullPolicy,
-    `${astPath}.totalBottom`,
-  );
-  if (totalBottom !== undefined) out.totalBottom = totalBottom;
-  const colRule = mergeOptionalBorder(
-    base?.colRule,
-    patch.colRule,
-    nullPolicy,
-    `${astPath}.colRule`,
-  );
-  if (colRule !== undefined) out.colRule = colRule;
+  for (const key of BORDER_KEYS) {
+    const merged = mergeOptionalBorder(base?.[key], patch[key], nullPolicy, `${astPath}.${key}`);
+    if (merged !== undefined) out[key] = merged;
+  }
 
   return out;
 }
@@ -1161,6 +1033,7 @@ function buildMutableTheme(input: ThemeInput): MutableTheme {
   const fonts: Record<string, string[]> = {};
   for (const [role, stack] of Object.entries(input.fonts)) {
     if (stack === undefined) continue;
+    assertArrayInput(stack, formatMapKey("fonts", role));
     defineDataProperty(fonts, role, [...stack]);
   }
 
@@ -1328,6 +1201,7 @@ export function extendTheme(base: ThemeSpec, patch: ThemePatch): ThemeSpec {
   if (patch.fonts !== undefined) {
     for (const [role, stack] of Object.entries(patch.fonts)) {
       if (stack === undefined) continue;
+      assertArrayInput(stack, formatMapKey("fonts", role));
       defineDataProperty(next.fonts, role, [...stack]);
     }
   }
@@ -1384,6 +1258,7 @@ export function appendFallbackFonts(
         { astPath: formatMapKey("fonts", role) },
       );
     }
+    assertArrayInput(extras, formatMapKey("fonts", role));
     for (const family of extras) {
       if (!stack.includes(family)) {
         stack.push(family);

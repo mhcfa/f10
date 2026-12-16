@@ -975,7 +975,7 @@ describe("Scenario 3: Shorthand misuse & structural rejections", () => {
     }
   });
 
-  it("rejects mixed uniform/per-side and malformed box stroke side inputs", () => {
+  it("rejects mixed uniform/per-side, unknown own keys (even undefined), and malformed box stroke side inputs", () => {
     const mixedStroke: BoxStrokeInput = {
       weight: 1,
       color: "border",
@@ -1000,6 +1000,190 @@ describe("Scenario 3: Shorthand misuse & structural rejections", () => {
       "INVALID_BOX_STROKE",
     );
     expect(unknownOnlyStrokeErr.astPath).toBe("stroke");
+
+    for (const badStroke of [
+      { unknownKey: undefined },
+      { weight: undefined },
+      { color: undefined },
+      { style: undefined },
+      { weight: undefined, color: undefined },
+      { weight: 1, color: "ink", extra: 1 },
+      { weight: 1, color: "ink", extra: undefined },
+      { weight: 1, color: "ink", top: undefined },
+      { top: { weight: 1, color: "ink" }, extra: 1 },
+      { top: { weight: 1, color: "ink" }, extra: undefined },
+      { top: { weight: 1, color: "ink" }, weight: undefined },
+    ]) {
+      const err = expectF10Error(
+        () => Reflect.apply(box, undefined, [{ stroke: badStroke }]),
+        "INVALID_BOX_STROKE",
+      );
+      expect(err.astPath).toBe("stroke");
+    }
+
+    for (const badSide of [
+      { weight: 1, color: "ink", extra: 1 },
+      { weight: 1, color: "ink", extra: undefined },
+    ]) {
+      const err = expectF10Error(
+        () => Reflect.apply(box, undefined, [{ stroke: { bottom: badSide } }]),
+        "INVALID_BOX_STROKE",
+      );
+      expect(err.astPath).toBe("stroke.bottom");
+    }
+
+    // Valid optional own keys set to undefined remain allowed.
+    expect(box({ stroke: { top: undefined, bottom: undefined } })).toEqual({ type: "box" });
+    expect(box({ stroke: { weight: 1, color: "ink", style: undefined } })).toEqual({
+      type: "box",
+      stroke: {
+        top: { weight: 1, color: "ink" },
+        right: { weight: 1, color: "ink" },
+        bottom: { weight: 1, color: "ink" },
+        left: { weight: 1, color: "ink" },
+      },
+    });
+
+    // Partial edges shorthands reject unknown own keys upfront.
+    const badEdgesErr = expectF10Error(
+      () => Reflect.apply(edges, undefined, [{ top: 4, botom: 4 }]),
+      "INVALID_VALUE",
+    );
+    expect(badEdgesErr.astPath).toBe("edges.botom");
+    const badUndefEdgesErr = expectF10Error(
+      () => Reflect.apply(edges, undefined, [{ top: 4, extra: undefined }]),
+      "INVALID_VALUE",
+    );
+    expect(badUndefEdgesErr.astPath).toBe("edges.extra");
+  });
+
+  it("rejects a second argument when stack(), row(), or layer() receives a children array first", () => {
+    expectF10Error(() => Reflect.apply(stack, undefined, [[box()], [box()]]), "INVALID_VALUE");
+    expectF10Error(() => Reflect.apply(row, undefined, [[box()], [box()]]), "INVALID_VALUE");
+    expectF10Error(() => Reflect.apply(layer, undefined, [[box()], [box()]]), "INVALID_VALUE");
+  });
+
+  it("preserves canonical ThemeSpec validation in document() without lowering shorthands", () => {
+    const validTheme = theme({
+      colors: { ink: "#111827", surface: "#FFFFFF" },
+      fonts: { sans: ["Instrument Sans"] },
+      textStyles: {
+        body: { fontRole: "sans", size: 10, weight: 400, leading: 14, color: "ink" },
+      },
+      tableStyles: {
+        basic: { cellPadding: 4, textStyle: "body" },
+      },
+    });
+    const minimalPage = page({ root: text("body", "Hi") });
+
+    const nanColorsErr = expectF10Error(
+      () =>
+        Reflect.apply(document, undefined, [
+          {
+            defaultPageSize: pageSize("16:9"),
+            themes: {
+              light: {
+                ...validTheme,
+                colors: { ...validTheme.colors, ink: Number.NaN },
+              },
+            },
+            defaultTheme: "light",
+            pages: [minimalPage],
+          },
+        ]),
+      "INVALID_VALUE",
+    );
+    expect(nanColorsErr.astPath).toBe('themes["light"].colors["ink"]');
+
+    const symbolFontsErr = expectF10Error(
+      () =>
+        Reflect.apply(document, undefined, [
+          {
+            defaultPageSize: pageSize("16:9"),
+            themes: {
+              light: {
+                ...validTheme,
+                fonts: { sans: [Symbol("bad")] },
+              },
+            },
+            defaultTheme: "light",
+            pages: [minimalPage],
+          },
+        ]),
+      "INVALID_VALUE",
+    );
+    expect(symbolFontsErr.astPath).toBe('themes["light"].fonts["sans"][0]');
+
+    const cyclicColors: Record<string, unknown> = { ink: "#111827" };
+    cyclicColors["self"] = cyclicColors;
+    const cyclicErr = expectF10Error(
+      () =>
+        Reflect.apply(document, undefined, [
+          {
+            defaultPageSize: pageSize("16:9"),
+            themes: {
+              light: {
+                ...validTheme,
+                colors: cyclicColors,
+              },
+            },
+            defaultTheme: "light",
+            pages: [minimalPage],
+          },
+        ]),
+      "INVALID_VALUE",
+    );
+    expect(cyclicErr.astPath).toBe('themes["light"].colors["self"]');
+
+    // Canonical ThemeSpec passed to document() must NOT silently lower shorthands.
+    const rawShorthandDoc: unknown = Reflect.apply(document, undefined, [
+      {
+        defaultPageSize: pageSize("16:9"),
+        themes: {
+          light: {
+            ...validTheme,
+            tableStyles: {
+              basic: {
+                cellPadding: 4,
+                textStyle: "body",
+                headerFill: "surface",
+              },
+            },
+          },
+        },
+        defaultTheme: "light",
+        pages: [minimalPage],
+      },
+    ]);
+    expect(rawShorthandDoc).toMatchObject({
+      themes: {
+        light: {
+          tableStyles: {
+            basic: {
+              cellPadding: 4,
+              headerFill: "surface",
+            },
+          },
+        },
+      },
+    });
+
+    for (const badKeywords of ["finance", 42, {}, null]) {
+      const err = expectF10Error(
+        () =>
+          Reflect.apply(document, undefined, [
+            {
+              metadata: { keywords: badKeywords },
+              defaultPageSize: pageSize("Letter"),
+              themes: { light: validTheme },
+              defaultTheme: "light",
+              pages: [minimalPage],
+            },
+          ]),
+        "INVALID_VALUE",
+      );
+      expect(err.astPath).toBe("metadata.keywords");
+    }
   });
 
   it("rejects invalid SlotSizeSpec variants inside stack() and row()", () => {
@@ -1055,6 +1239,39 @@ describe("Scenario 3: Shorthand misuse & structural rejections", () => {
       "INVALID_VALUE",
     );
     expectF10Error(() => spacer({}), "INVALID_VALUE");
+  });
+
+  it("formats hostile/symbol/null-prototype pageSize presets and orientations safely and rejects non-plain shorthand objects", () => {
+    const hostileValues: readonly unknown[] = [
+      Symbol("A4"),
+      Object.create(null),
+      {
+        toString(): string {
+          throw new Error("preset-boom");
+        },
+      },
+      {
+        [Symbol.toPrimitive](): string {
+          throw new Error("prim-boom");
+        },
+      },
+    ];
+    for (const bad of hostileValues) {
+      expectF10Error(() => Reflect.apply(pageSize, undefined, [bad]), "INVALID_VALUE");
+      expectF10Error(() => Reflect.apply(pageSize, undefined, ["A4", bad]), "INVALID_VALUE");
+    }
+
+    for (const nonPlain of [new Date(), new Map(), new Set(), /re/, new Uint8Array([1])]) {
+      expectF10Error(() => Reflect.apply(edges, undefined, [nonPlain]), "INVALID_VALUE");
+      expectF10Error(
+        () => Reflect.apply(box, undefined, [{ stroke: nonPlain }]),
+        "INVALID_BOX_STROKE",
+      );
+      expectF10Error(
+        () => Reflect.apply(box, undefined, [{ stroke: { top: nonPlain } }]),
+        "INVALID_BOX_STROKE",
+      );
+    }
   });
 });
 

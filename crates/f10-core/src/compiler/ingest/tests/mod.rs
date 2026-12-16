@@ -4246,4 +4246,72 @@ fn s12_scenario_1_table_styles_and_table_node_pass1_validation() {
     ));
 }
 
+#[test]
+fn metadata_blank_fields_normalize_to_absent_while_preserving_non_blank_and_checking_controls() {
+    // Empty and whitespace-only metadata fields normalize to None / empty keywords.
+    for (title, author, subject, keywords) in [
+        ("", "", "", json!(["", ""])),
+        ("   ", "  ", "\u{00A0}", json!(["   ", "\u{00A0}", ""])),
+    ] {
+        let mut d = base_doc();
+        d["metadata"] = json!({
+            "title": title,
+            "author": author,
+            "subject": subject,
+            "keywords": keywords,
+        });
+        let validated = ingest_value(&d).unwrap();
+        assert_eq!(validated.metadata.title, None);
+        assert_eq!(validated.metadata.author, None);
+        assert_eq!(validated.metadata.subject, None);
+        assert!(validated.metadata.keywords.is_empty());
+    }
+
+    // Non-blank strings with leading/trailing spaces are preserved verbatim (no core text transforms).
+    let mut padded = base_doc();
+    padded["metadata"] = json!({
+        "title": "  FY26 Review  ",
+        "author": " Research Desk ",
+        "subject": "  Summary ",
+        "keywords": ["  finance ", "   ", "", "\u{00A0}", "fy26  "],
+    });
+    let validated = ingest_value(&padded).unwrap();
+    assert_eq!(validated.metadata.title.as_deref(), Some("  FY26 Review  "));
+    assert_eq!(
+        validated.metadata.author.as_deref(),
+        Some(" Research Desk ")
+    );
+    assert_eq!(validated.metadata.subject.as_deref(), Some("  Summary "));
+    assert_eq!(validated.metadata.keywords, vec!["  finance ", "fy26  "]);
+
+    // Control characters inside otherwise blank strings are still rejected before normalization.
+    let control_cases: Vec<(Value, &str, u32)> = vec![
+        (json!({ "title": "\t" }), "metadata.title", 0x0009),
+        (json!({ "title": " \n " }), "metadata.title", 0x000A),
+        (json!({ "author": " \x07 " }), "metadata.author", 0x0007),
+        (json!({ "subject": "\r" }), "metadata.subject", 0x000D),
+        (
+            json!({ "keywords": ["   ", " \t "] }),
+            "metadata.keywords[1]",
+            0x0009,
+        ),
+        (
+            json!({ "keywords": [" \x07 "] }),
+            "metadata.keywords[0]",
+            0x0007,
+        ),
+    ];
+    for (meta, expected_path, expected_cp) in control_cases {
+        let mut d = base_doc();
+        d["metadata"] = meta;
+        let err = ingest_value(&d).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::ControlCharacter);
+        assert_eq!(err.ast_path(), Some(expected_path));
+        assert!(
+            matches!(err, F10Error::ControlCharacter { code_point, .. } if code_point == expected_cp),
+            "expected U+{expected_cp:04X}, got {err:?}"
+        );
+    }
+}
+
 mod charts;
