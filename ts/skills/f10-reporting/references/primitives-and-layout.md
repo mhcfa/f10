@@ -30,7 +30,7 @@ Canonical `DocumentSpec` AST, `"f10-engine"` builders, shorthands, `BoxConstrain
 
 - `CellFillInput`: Never pass `"none"` for a transparent fill (`"none"` resolves as a color token). Pass `null` or `noFill()` in TS builders, or `{ type: "none" }` in raw JSON.
 - `BoxStrokeInput`: Rejects mixed uniform and per-side keys, unknown own keys, or `undefined`-valued uniform keys upfront with `F10Error("INVALID_BOX_STROKE")`. `{}` or all-`undefined` per-side keys omit `stroke`.
-- `edges(input: EdgesInput): EdgesSpec`: Normalizes scalar, 2-tuple, 4-tuple, or partial edges.
+- `edges(input: EdgesInput): EdgesSpec`: Normalizes scalar, 2-tuple, 4-tuple, or partial edges (partial edge objects reject unknown own keys upfront with `INVALID_VALUE`).
 - `solidFill(color: string): SolidFillSpec`: Builds a solid fill from a color token or hex literal.
 - `linearGradient({ start, end, stops }): LinearGradientFillSpec`: Uses `{ x, y }` points in `[0, 1] x [0, 1]` (`start != end`) and `stops: { offset, color }[]` (`stops.length >= 2`, non-decreasing offsets in `0..=1`).
 - `noFill(): { readonly type: "none" }`: Valid only for `CellFillSpec` on `table` cells, never for `FillSpec`.

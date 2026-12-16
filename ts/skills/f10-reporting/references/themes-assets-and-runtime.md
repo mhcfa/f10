@@ -30,16 +30,15 @@ Every entry in `DocumentSpec.themes` is a complete, self-contained `ThemeSpec` w
 ### Theme Helpers (`"f10-engine"`)
 
 - `theme(input: ThemeInput): ThemeSpec`: Builds a canonical `ThemeSpec`, lowering `EdgesInput` and `FillInput` shorthands in `tableStyles` and normalizing finite `f32` values.
-  - Rejects non-plain objects (including `null` on `colors`/`fonts`/`textStyles`/`tableStyles`/`chart` or nested entries), non-array font/series stacks, sparse holes, `undefined` elements, and unknown own keys (including `undefined`-valued extras) upfront with `F10Error("INVALID_VALUE")`.
-  - Rejects `extends` in `theme()` and `document()` as an unknown key (`extends` is valid only in `extendTheme()` patches).
   - Rejects `null` on direct fields of `textStyles[*]`, `tableStyles[*]`, and `chart` (and nested sub-objects) with `INVALID_VALUE`; `colors[*]: null`, `null` elements inside `fonts[role]` or `chart.series`, and nested `.color: null` inside canonical fill/border objects fail later in Pass 1 with `INVALID_JSON`.
-- `extendTheme(base: ThemeSpec, patch: ThemePatch): ThemeSpec`: Returns an immutable deep-cloned `ThemeSpec` with the same upfront plain-object, array, and allowed-key validation as `theme()`.
+  - Projects known canonical theme fields (`extends` is valid only in `extendTheme()` patches); `document()` validates canonical `ThemeSpec` inputs without lowering shorthands and preserves unknown keys for Rust `deny_unknown_fields`.
+- `extendTheme(base: ThemeSpec, patch: ThemePatch): ThemeSpec`: Returns an immutable deep-cloned `ThemeSpec`.
   - `colors` merges per key; `fonts` replaces the entire family array per patched role; whole map entries cannot be deleted via `null`.
   - Existing `textStyles` and `tableStyles` shallow-merge; patching an optional property to `null` removes it (patching a required property to `null` throws `INVALID_VALUE`). Newly added entries without `extends` require all required fields.
   - `extends?: string` on `TextStylePatch` and `TableStylePatch` rebases onto the named style in the post-patch registry regardless of key order (safe for prototype keys like `"__proto__"` and `"toString"`), deep-clones inherited objects, preserves deterministic key order, and omits `extends` from canonical output.
   - Invalid `extends` throws `F10Error` at `textStyles["<k>"].extends` / `tableStyles["<k>"].extends`: `INVALID_VALUE` for non-strings, blank strings, or cycles; `UNKNOWN_TEXT_STYLE` / `UNKNOWN_TABLE_STYLE` for missing targets.
   - `chart` deep-merges (`compactThresholds`, `minPlotSize`, `typography.regular`, `typography.compact`; `series` replaces wholesale), clears when set to `null`, or requires all fields when adding `chart` to a chartless base.
-- `appendFallbackFonts(base: ThemeSpec, fallbacks: Readonly<Record<string, readonly string[]>>): ThemeSpec`: Appends family names to existing font roles with case-sensitive deduplication while preserving `chart`. Rejects non-plain objects, non-array stacks (no string-splitting), sparse holes, or `undefined` items (`INVALID_VALUE`), and throws `UNKNOWN_FONT_ROLE` (`astPath: fonts["<role>"]`) for unlisted roles.
+- `appendFallbackFonts(base: ThemeSpec, fallbacks: Readonly<Record<string, readonly string[]>>): ThemeSpec`: Appends family names to existing font roles with case-sensitive deduplication while preserving `chart`. Rejects non-array stacks (no string-splitting) with `INVALID_VALUE` and throws `UNKNOWN_FONT_ROLE` (`astPath: fonts["<role>"]`) for unlisted roles.
 
 ## 2. Bundled Fonts & Hermetic `FontSet`
 
@@ -155,14 +154,14 @@ type DocumentInput = DocumentSpec | BuiltDocument;
   - `INVALID_FONT`: `loadFontFile`, `loadFonts`, `withFallbackFonts`.
 - Handle disposal: `FontSet`, `ImageAssets`, and `CompiledDocument` implement `Disposable` (`dispose()` and `[Symbol.dispose]()` are idempotent; `.disposed` never throws). Calling methods on or passing disposed handles throws `F10Error("HANDLE_DISPOSED")` (no `astPath`); forged non-instance objects throw `TypeError`.
 
-## 5. Strict Builder Guards & Pre-Serialization (`"f10-engine"`)
+## 5. Boundary Guards & Pre-Serialization (`"f10-engine"`)
 
-- Upfront builder validation:
-  - All core builders, all 13 chart preset builders (including `pie` and `donut`), mark builders, `exhibit()`, shorthands, theme helpers, and canonical sub-spec inputs passed to builders (fills, borders, tracks, markers, inline runs, marks, and raw `ChartSpec`) reject non-plain objects (`proto === Object.prototype || proto === null`), non-array collections (no string-splitting), inherited or non-enumerable `type` tags, and unknown own keys (including `undefined`-valued extras) upfront with `F10Error("INVALID_VALUE")`.
-  - Cyclic references fail upfront with `F10Error("INVALID_VALUE")` in theme helpers, chart and mark builders, and nested sub-spec inputs, and across the entire document in `assertFiniteDocumentSpec()`, `serializeDocumentSpec()`, and `compile()`.
-  - Stroke shorthands throw `F10Error("INVALID_BOX_STROKE")` on invalid or unknown keys (including `undefined`-valued uniform keys), and `spacer()` rejects wider `BoxOptions` keys upfront instead of stripping them.
+- Upfront boundary validation:
+  - Transforming shorthands and host envelopes reject unknown own keys upfront: `EdgesInput` objects (`INVALID_VALUE`), `BoxStrokeInput` objects (`INVALID_BOX_STROKE`, including `undefined`-valued uniform keys), `BuiltDocument` / `AssetSource` envelopes (`INVALID_VALUE`), and runtime/Node options (`compile`, `savePdf`, disk loaders).
+  - Plain-object guards accept standard, null-prototype, and cross-realm plain objects while rejecting `Date`, `Map`, `Set`, `RegExp`, `Uint8Array`, arrays, primitives, and custom class instances (`INVALID_VALUE`).
+  - Canonical `DocumentSpec` schema strictness (`deny_unknown_fields`, enum/domain validation) stays enforced by Rust Pass 1; cyclic references fail upfront with `F10Error("INVALID_VALUE")` in chart/mark/sub-spec builders and across the entire document in `assertFiniteDocumentSpec()`, `serializeDocumentSpec()`, and `compile()`.
 - `normalizeFiniteNumber(value: number, astPath?: string): number`: Enforces finite `f32` range (`INVALID_VALUE`), normalizes `-0 -> 0`, and returns the unrounded JS number.
 - `normalizeFiniteF64(value: number, astPath?: string): number`: Enforces finite `f64` (`INVALID_VALUE`) and normalizes `-0 -> 0`.
-- `assertFiniteDocumentSpec(spec: DocumentSpec): DocumentSpec`: Deep-clones `spec` with `-0 -> 0`, omits `undefined` own object properties (keeping `undefined` array elements as `null`), rejects non-plain objects, cycles, sparse array holes, and `bigint`/`function`/`symbol` (`INVALID_VALUE`), checks `f64` on chart data/limit/mark-value fields and `f32` elsewhere, and preserves unknown own keys for Rust `deny_unknown_fields`.
-- `serializeDocumentSpec(spec: DocumentSpec): string`: Runs a zero-clone read-only finiteness walk plus `JSON.stringify` (invoked automatically by `compile()`), enforcing the same checks as `assertFiniteDocumentSpec`, rejecting own, inherited, or non-enumerable `toJSON` hooks (`INVALID_VALUE`), and preserving unknown own keys for Rust `deny_unknown_fields`.
+- `assertFiniteDocumentSpec(spec: DocumentSpec): DocumentSpec`: Deep-clones `spec` with `-0 -> 0`, omits `undefined` own object properties (explicit `undefined` array elements remain `undefined` and serialize as `null`), rejects non-plain objects, cycles, sparse array holes, `toJSON` hooks (own, inherited, or non-enumerable), and `bigint`/`function`/`symbol` (`INVALID_VALUE`), checks `f64` on chart data/limit/mark-value fields and `f32` elsewhere, and preserves unknown own keys for Rust `deny_unknown_fields`.
+- `serializeDocumentSpec(spec: DocumentSpec): string`: Runs a zero-clone read-only finiteness walk plus `JSON.stringify` (invoked automatically by `compile()`), enforcing the exact same checks as `assertFiniteDocumentSpec` (including `toJSON` hook rejection) and preserving unknown own keys for Rust `deny_unknown_fields`.
 - `formatMapKey(parent: string, key: string): string`: Formats escaped AST map path segments matching `f10-core` (for example `themes["light"]`).
