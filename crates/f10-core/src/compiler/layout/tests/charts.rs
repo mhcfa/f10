@@ -1381,3 +1381,167 @@ fn c11_stacked_area_pass3_layout_unbounded_too_small_collision_and_error_propaga
     assert_eq!(err.code(), crate::error::ErrorCode::InvalidChart);
     assert_eq!(err.ast_path(), Some("pages[0].root.child"));
 }
+
+#[test]
+fn sankey_pass3_layout_unbounded_too_small_collision_and_error_propagation() {
+    let fonts = default_latin_fonts();
+    let images = crate::images::ImageAssets::new();
+
+    // 1. Unbounded `sankey` inside `stack` recovers to 0pt height without cascading
+    //    `CHART_TOO_SMALL`, and blocks both PDF and PPTX emission.
+    let unbounded_doc = chart_base_doc(
+        440.0,
+        300.0,
+        json!([{
+            "type": "page",
+            "id": "unbounded-sankey",
+            "root": {
+                "type": "stack",
+                "children": [{
+                    "node": {
+                        "type": "chart",
+                        "label": "unbounded-sankey-chart",
+                        "spec": {
+                            "type": "sankey",
+                            "stages": [
+                                { "nodes": [{ "id": "a", "label": "Alpha" }] },
+                                { "nodes": [{ "id": "b", "label": "Beta" }] }
+                            ],
+                            "links": [{ "source": "a", "target": "b", "value": 100.0 }]
+                        }
+                    }
+                }]
+            }
+        }]),
+    );
+    let (bound_u, out_u) = layout_value(&unbounded_doc, &fonts);
+    assert_eq!(out_u.diagnostics.len(), 1);
+    assert_eq!(out_u.diagnostics[0].code, DiagnosticCode::UnboundedSize);
+    let sk_node = node_by_label(&bound_u, &out_u, "unbounded-sankey-chart");
+    assert_eq!(sk_node.rect.width(), pt(440.0));
+    assert_eq!(sk_node.rect.height(), Pt::ZERO);
+    assert!(matches!(sk_node.kind, LaidOutNodeKind::Chart(ref s) if s.primitives.is_empty()));
+
+    let compiled_u = crate::compile(
+        &serde_json::to_string(&unbounded_doc).unwrap(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    assert!(matches!(
+        compiled_u.emit_pdf(),
+        Err(crate::error::F10Error::EmitBlocked {
+            target: crate::error::EmitTarget::Pdf,
+            error_count,
+        }) if error_count.get() == 1
+    ));
+    #[cfg(feature = "pptx")]
+    assert!(matches!(
+        compiled_u.emit_pptx(&crate::PptxOptions::default()),
+        Err(crate::error::F10Error::EmitBlocked {
+            target: crate::error::EmitTarget::Pptx,
+            error_count,
+        }) if error_count.get() == 1
+    ));
+
+    // 2. Tiny slot -> `CHART_TOO_SMALL`; cramped 8-node slot -> `CHART_LABEL_COLLISION`.
+    let many_nodes: Vec<Value> = (0..8)
+        .map(|i| json!({ "id": format!("n{i}"), "label": format!("Node {i}") }))
+        .collect();
+    let many_links: Vec<Value> = (0..8)
+        .map(|i| json!({ "source": "root", "target": format!("n{i}"), "value": 10.0 }))
+        .collect();
+    let diag_doc = chart_base_doc(
+        460.0,
+        300.0,
+        json!([
+            {
+                "type": "page",
+                "id": "tiny-sankey",
+                "root": {
+                    "type": "box",
+                    "width": 95.0,
+                    "height": 60.0,
+                    "child": {
+                        "type": "chart",
+                        "label": "small-sankey",
+                        "spec": {
+                            "type": "sankey",
+                            "stages": [
+                                { "nodes": [{ "id": "a", "label": "Alpha" }] },
+                                { "nodes": [{ "id": "b", "label": "Beta" }] }
+                            ],
+                            "links": [{ "source": "a", "target": "b", "value": 50.0 }]
+                        }
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "crowded-sankey",
+                "root": {
+                    "type": "box",
+                    "width": 420.0,
+                    "height": 100.0,
+                    "child": {
+                        "type": "chart",
+                        "label": "crowded-sankey-chart",
+                        "spec": {
+                            "type": "sankey",
+                            "stages": [
+                                { "nodes": [{ "id": "root", "label": "Root" }] },
+                                { "nodes": many_nodes }
+                            ],
+                            "links": many_links
+                        }
+                    }
+                }
+            }
+        ]),
+    );
+    let compiled_d =
+        crate::compile(&serde_json::to_string(&diag_doc).unwrap(), &fonts, &images).unwrap();
+    assert_eq!(compiled_d.diagnostics().len(), 2);
+    assert_eq!(
+        compiled_d.diagnostics()[0].code,
+        DiagnosticCode::ChartTooSmall
+    );
+    assert_eq!(
+        compiled_d.diagnostics()[1].code,
+        DiagnosticCode::ChartLabelCollision
+    );
+
+    // 3. Mutated invalid `BoundChart` (`ChartRenderSpec::Sankey`) propagates `F10Error::InvalidChart`.
+    let sk_doc = chart_base_doc(
+        420.0,
+        240.0,
+        json!([{
+            "type": "page",
+            "root": {
+                "type": "box",
+                "child": {
+                    "type": "chart",
+                    "spec": {
+                        "type": "sankey",
+                        "stages": [
+                            { "nodes": [{ "id": "a", "label": "Alpha" }] },
+                            { "nodes": [{ "id": "b", "label": "Beta" }] }
+                        ],
+                        "links": [{ "source": "a", "target": "b", "value": 10.0 }]
+                    }
+                }
+            }
+        }]),
+    );
+    let mut sk_bound = bind_value(&sk_doc, &fonts);
+    let BoundNode::Chart(ref mut bc) = sk_bound.nodes_mut()[1].kind else {
+        panic!("expected Chart");
+    };
+    let crate::charts::ChartRenderSpec::Sankey(ref mut sk) = bc.spec else {
+        panic!("expected Sankey");
+    };
+    sk.stages.truncate(1);
+    let err = layout_document(&sk_bound, &fonts).unwrap_err();
+    assert_eq!(err.code(), crate::error::ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.child"));
+}

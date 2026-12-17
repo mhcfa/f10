@@ -79,7 +79,7 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 | **Containers (5)** | `box`, `stack`, `row`, `grid`, `layer` |
 | **Leaves (6)** | `text`, `list`, `table`, `image`, `chart`, `rule` |
 | **Inline runs** | `text`, `strong`, `emph`, `sup` (non-nested), `link` (non-nested; `http:`/`https:`/`mailto:` or `#pageId`), `span`, `pageNumber`, `totalPages`, `pageRef` |
-| **Chart presets (14)** | `timelineBars`, `stackedTimelineBars`, `groupedBars`, `varianceBridge`, `multiScenarioLines`, `stackedArea`, `horizontalBars`, `groupedHorizontalBars`, `stackedHorizontalBars`, `footballField`, `scatter`, `bubble`, `pie`, `donut` (polar; no `marks` or axis domains) |
+| **Chart presets (15)** | `timelineBars`, `stackedTimelineBars`, `groupedBars`, `varianceBridge`, `multiScenarioLines`, `stackedArea`, `horizontalBars`, `groupedHorizontalBars`, `stackedHorizontalBars`, `footballField`, `scatter`, `bubble`, `pie`, `donut` (polar; no `marks` or axis domains), `sankey` (staged forward-only flow DAG; no `marks`, legend, or axis domains) |
 | **Chart marks (7 + 4 XY)** | Categorical (`ChartMarkSpec`): `referenceLine`, `categoryLine` (`start \| center \| end`, default `center`), `band`, `pointMarker`, `growthArrow`, `callout`, `lineOverlay` (vertical presets only; `primary` + at most one `secondary` right Y-axis). Dual-numeric (`XyChartMarkSpec`, `scatter`/`bubble` only): `referenceLine` (`axis: "x" \| "y"`), `band` (`span.type: "x" \| "y"`), `pointMarker` (`x`, `y`), `callout` (`x`, `y`) |
 
 - **Outer chart chrome:** `ChartSpec` carries no `title`/`subtitle`/`source`; compose chrome with `text` / `exhibit` nodes outside the chart slot.
@@ -152,7 +152,7 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 │   │   ├── images/                 # Raster/EXIF/SVG decoding & vector-only SVG validation
 │   │   ├── spec/                   # Canonical DocumentSpec AST, theme, color, table, chart DTOs
 │   │   ├── text/                   # Hermetic parley shaper & FontMeasurer
-│   │   ├── charts/                 # Grid-decoupled ChartScene engine (legend.rs, cartesian/, marks/, xy/, polar/, presets)
+│   │   ├── charts/                 # Grid-decoupled ChartScene engine (legend.rs, cartesian/, marks/, xy/, polar/, sankey/, presets)
 │   │   └── compiler/               # pub(crate) 4-pass pipeline
 │   │       ├── mod.rs              # compile() orchestrator
 │   │       ├── ingest/             # Pass 1 JSON ingest, validation & NodeId indexing

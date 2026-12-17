@@ -10,10 +10,10 @@ use crate::charts::{
     FootballFieldInput, FootballFieldRangeInput, GroupedBarsInput, GroupedHorizontalBarsInput,
     GrowthArrowMark, HorizontalBarsInput, LineOverlayAxis, LineOverlayMark, LineSeriesInput,
     MultiScenarioLinesInput, PieInput, PieSliceInput, PointMarkerMark, ReferenceLineMark,
-    ScatterInput, ScatterPointInput, ScatterSeriesInput, StackedAreaInput,
-    StackedHorizontalBarsInput, StackedTimelineBarsInput, TimelineBarsInput, VarianceBridgeInput,
-    VarianceBridgeStepInput, XyBandMark, XyBandSpan, XyCalloutMark, XyChartMark, XyPointMarkerMark,
-    XyReferenceLineMark,
+    SankeyInput, SankeyLinkInput, SankeyNodeInput, SankeyStageInput, ScatterInput,
+    ScatterPointInput, ScatterSeriesInput, StackedAreaInput, StackedHorizontalBarsInput,
+    StackedTimelineBarsInput, TimelineBarsInput, VarianceBridgeInput, VarianceBridgeStepInput,
+    XyBandMark, XyBandSpan, XyCalloutMark, XyChartMark, XyPointMarkerMark, XyReferenceLineMark,
 };
 use crate::compiler::bind::hydrate::{
     FontStackInterner, PathNode, resolve_color, resolve_optional_color,
@@ -628,6 +628,60 @@ pub(super) fn bind_chart(
                 label_placement: donut.label_placement,
                 legend_loc: donut.legend_loc,
                 legend_ncol: donut.legend_ncol,
+            })
+        }
+        ValidatedChartSpec::Sankey(sankey) => {
+            let stages_path = spec_path.field("stages");
+            let mut stages = Vec::with_capacity(sankey.stages.len());
+            for (s_idx, stage) in sankey.stages.into_iter().enumerate() {
+                let stage_path = stages_path.index(s_idx);
+                let nodes_path = stage_path.field("nodes");
+                let mut nodes = Vec::with_capacity(stage.nodes.len());
+                for (n_idx, node) in stage.nodes.into_iter().enumerate() {
+                    let color = resolve_optional_color(
+                        node.color.as_ref(),
+                        theme_id,
+                        &theme.colors,
+                        nodes_path.index(n_idx).field("color"),
+                    )?;
+                    nodes.push(SankeyNodeInput {
+                        id: node.id,
+                        label: node.label,
+                        color,
+                        value: node.value,
+                    });
+                }
+                stages.push(SankeyStageInput {
+                    label: stage.label,
+                    nodes,
+                });
+            }
+
+            let links_path = spec_path.field("links");
+            let mut links = Vec::with_capacity(sankey.links.len());
+            for (l_idx, link) in sankey.links.into_iter().enumerate() {
+                let color = resolve_optional_color(
+                    link.color.as_ref(),
+                    theme_id,
+                    &theme.colors,
+                    links_path.index(l_idx).field("color"),
+                )?;
+                links.push(SankeyLinkInput {
+                    source: link.source,
+                    target: link.target,
+                    value: link.value,
+                    color,
+                });
+            }
+
+            ChartRenderSpec::Sankey(SankeyInput {
+                stages,
+                links,
+                value_fmt: sankey.value_fmt,
+                percent_fmt: sankey.percent_fmt,
+                node_labels: sankey.node_labels,
+                link_color_mode: sankey.link_color_mode,
+                fill_opacity: sankey.fill_opacity,
             })
         }
     };

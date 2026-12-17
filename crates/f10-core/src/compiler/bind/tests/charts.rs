@@ -2274,3 +2274,147 @@ fn c11_scenario_3_stacked_area_pass2_scoped_light_dark_theme_and_marks_binding()
     };
     assert_eq!(d_lo.color, Some(rgba(0x22, 0xc5, 0x5e, 0xff)));
 }
+
+#[test]
+fn sankey_pass2_hydrates_scoped_theme_colors_and_is_deterministic() {
+    use crate::charts::ChartRenderSpec;
+    use crate::spec::{SankeyLinkColorMode, SankeyNodeLabelMode};
+    use std::sync::Arc;
+
+    let fonts = default_latin_fonts();
+    let mut doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "id": "light-sankey-page",
+            "root": {
+                "type": "chart",
+                "label": "light-sankey",
+                "spec": {
+                    "type": "sankey",
+                    "stages": [
+                        {
+                            "label": "In",
+                            "nodes": [{ "id": "a", "label": "Alpha", "color": "accent", "value": 100.0 }]
+                        },
+                        {
+                            "label": "Out",
+                            "nodes": [{ "id": "b", "label": "Beta" }]
+                        }
+                    ],
+                    "links": [
+                        { "source": "a", "target": "b", "value": 60.0, "color": "lightOnly" }
+                    ],
+                    "valueFmt": "${:.0f}M",
+                    "percentFmt": "{:.1%}",
+                    "nodeLabels": "nameValueAndPercent",
+                    "linkColorMode": "source",
+                    "fillOpacity": 0.4
+                }
+            }
+        },
+        {
+            "type": "page",
+            "id": "dark-sankey-page",
+            "theme": "dark",
+            "root": {
+                "type": "chart",
+                "label": "dark-sankey",
+                "spec": {
+                    "type": "sankey",
+                    "stages": [
+                        { "nodes": [{ "id": "s", "label": "Source", "color": "darkOnly" }] },
+                        { "nodes": [{ "id": "t", "label": "Target", "color": "#f59e0bcc" }] }
+                    ],
+                    "links": [
+                        { "source": "s", "target": "t", "value": 42.0 }
+                    ],
+                    "nodeLabels": "none",
+                    "linkColorMode": "neutral"
+                }
+            }
+        }
+    ]));
+
+    let chart_theme = json!({
+        "fontRole": "sans",
+        "series": ["ink", "#10b981"],
+        "actualColor": "ink",
+        "forecastColor": "#93c5fd",
+        "positiveColor": "#166534",
+        "negativeColor": "#991b1b",
+        "mutedBarColor": "#a1a1a1",
+        "axisColor": "border",
+        "gridColor": "border",
+        "labelColor": "ink",
+        "mutedLabelColor": "#94a3b8",
+        "forecastZoneFill": "#f1f5f9b4",
+        "legendCardFill": "#ffffffeb",
+        "legendCardBorder": "border",
+        "calloutFill": "bg",
+        "referenceLineColor": "#94a3b8",
+        "markerHaloColor": "bg",
+        "compactThresholds": { "narrowWidth": 280.0, "shortHeight": 180.0 },
+        "minPlotSize": { "width": 70.0, "height": 45.0 },
+        "typography": {
+            "regular": { "tickSize": 8.0, "axisLabelSize": 8.5, "valueSize": 8.0, "legendSize": 8.0 },
+            "compact": { "tickSize": 6.5, "axisLabelSize": 7.0, "valueSize": 6.5, "legendSize": 6.5 }
+        }
+    });
+    doc["themes"]["light"]["chart"] = chart_theme.clone();
+    doc["themes"]["dark"]["chart"] = chart_theme;
+
+    let bound_a = bind_value(&doc, &fonts).unwrap();
+    let bound_b = bind_value(&doc, &fonts).unwrap();
+    assert_eq!(bound_a, bound_b);
+
+    let BoundNode::Chart(light_chart) = &bound_a.node(NodeId::new(0)).unwrap().kind else {
+        panic!("expected light sankey chart at node 0");
+    };
+    assert!(Arc::ptr_eq(
+        &light_chart.theme,
+        bound_a.themes["light"].chart.as_ref().unwrap()
+    ));
+    assert_eq!(light_chart.spec.preset_name(), "sankey");
+    let ChartRenderSpec::Sankey(ref light_sk) = light_chart.spec else {
+        panic!("expected ChartRenderSpec::Sankey");
+    };
+    assert_eq!(light_sk.stages.len(), 2);
+    assert_eq!(light_sk.stages[0].label.as_deref(), Some("In"));
+    assert_eq!(
+        light_sk.stages[0].nodes[0].color,
+        Some(rgba(0x25, 0x63, 0xeb, 0xff))
+    );
+    assert_eq!(light_sk.stages[0].nodes[0].value, Some(100.0));
+    assert_eq!(light_sk.stages[1].nodes[0].color, None);
+    assert_eq!(light_sk.links[0].color, Some(rgba(0xe5, 0xe7, 0xeb, 0xff)));
+    assert_eq!(
+        light_sk.node_labels,
+        SankeyNodeLabelMode::NameValueAndPercent
+    );
+    assert_eq!(light_sk.link_color_mode, SankeyLinkColorMode::Source);
+    assert_eq!(light_sk.fill_opacity, Some(0.4));
+
+    let BoundNode::Chart(dark_chart) = &bound_a.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected dark sankey chart at node 1");
+    };
+    assert!(Arc::ptr_eq(
+        &dark_chart.theme,
+        bound_a.themes["dark"].chart.as_ref().unwrap()
+    ));
+    assert_eq!(dark_chart.spec.preset_name(), "sankey");
+    let ChartRenderSpec::Sankey(ref dark_sk) = dark_chart.spec else {
+        panic!("expected ChartRenderSpec::Sankey");
+    };
+    assert_eq!(
+        dark_sk.stages[0].nodes[0].color,
+        Some(rgba(0x22, 0xc5, 0x5e, 0xff))
+    );
+    assert_eq!(
+        dark_sk.stages[1].nodes[0].color,
+        Some(rgba(0xf5, 0x9e, 0x0b, 0xcc))
+    );
+    assert_eq!(dark_sk.links[0].color, None);
+    assert_eq!(dark_sk.node_labels, SankeyNodeLabelMode::None);
+    assert_eq!(dark_sk.link_color_mode, SankeyLinkColorMode::Neutral);
+    assert_eq!(dark_sk.fill_opacity, None);
+}

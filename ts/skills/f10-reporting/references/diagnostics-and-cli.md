@@ -45,12 +45,13 @@ using compiled = compile(doc); // or try { ... } finally { compiled.dispose(); }
   - Painted childless `box`es (`fill`/`stroke`) count as occupied at outer bounds, explicitly sized empty boxes (`spacer()`) keep their dimensions, and unsized unpainted empty boxes (`spring(1)`) stay `0x0`.
   - Vertical slack propagates across collapsed shrink-wrapped `box`es wrapping slack-reporting children (`row` under a collapsed `box` gains horizontal slack; `grid`/`layer`/`rule`/empty `box` drop vertical slack).
 - `| overflow: +<h>pt h, +<v>pt v`: Reports half-away-from-zero tenths (`0.1pt`) where occupied content exceeds bounds by `>= 0.05pt`. Matches geometric `Diagnostic.message` and debug pills except on narrow interior `table` cell overruns or non-geometric `list` marker-gutter / `layer`-inset / `rule.weight` / oversized-explicit-`box` / `< 0.05pt` (`by <0.1pt`) diagnostics.
-- Chart audit cues: `| <preset> | plotBox: <W>x<H>pt[ | x: [<min>, <max>]][ | y: [<min>, <max>]][ | y2: [<min>, <max>]][ | segLabels: <fitted>/<drawn>][ | r: <R>pt[ | sliceLabels: <in>in/<out>out]][ | compact(<narrow|short|narrow, short>)][ | clipped]`.
-  - Axis domains (`x`, `y`, `y2`): Raw `-0`-normalized solved bounds in data units (ignoring `valueFmt`; magnitudes `>= 1e15` or non-zero `< 1e-6` use scientific notation). Vertical presets emit `y` (plus `y2` with a secondary `lineOverlay`), horizontal presets emit `x`, `scatter`/`bubble` emit `x` then `y`, and `pie`/`donut` omit domains.
+- Chart audit cues: `| <preset> | plotBox: <W>x<H>pt[ | x: [<min>, <max>]][ | y: [<min>, <max>]][ | y2: [<min>, <max>]][ | segLabels: <fitted>/<drawn>][ | r: <R>pt[ | sliceLabels: <in>in/<out>out]][ | stages: <S> | nodes: <N> | links: <L>][ | compact(<narrow|short|narrow, short>)][ | clipped]`.
+  - Axis domains (`x`, `y`, `y2`): Raw `-0`-normalized solved bounds in data units (ignoring `valueFmt`; magnitudes `>= 1e15` or non-zero `< 1e-6` use scientific notation). Vertical presets emit `y` (plus `y2` with a secondary `lineOverlay`), horizontal presets emit `x`, `scatter`/`bubble` emit `x` then `y`, and `pie`/`donut`/`sankey` omit domains.
   - `segLabels: <fitted>/<drawn>`: Emitted on rendered stacked bar charts when `segmentLabels: "fit"` (`0/0` if zero segments draw).
   - `r: <R>pt` and `sliceLabels: <in>in/<out>out`: Emitted on rendered `pie`/`donut` charts (`sliceLabels` omitted when `"none"`).
+  - `stages: <S> | nodes: <N> | links: <L>`: Emitted on rendered `sankey` charts.
   - `compact(...)` & `clipped`: `compact` prints `narrow`, `short`, or `narrow, short` when active; `clipped` fires when explicit `xLim`/`yLim` clips plotted data or marks (`references/tables-and-charts.md`).
-  - Failure states: `CHART_TOO_SMALL` prints solved Cartesian/XY domains and `compact(...)` without `segLabels`/`r`/`sliceLabels`/`clipped`; `UNBOUNDED_SIZE` prints `plotBox: 0x0pt` with none of those trailing cues.
+  - Failure states: `CHART_TOO_SMALL` prints solved Cartesian/XY domains and `compact(...)` without `segLabels`/`r`/`sliceLabels`/`stages`/`nodes`/`links`/`clipped`; `UNBOUNDED_SIZE` prints `plotBox: 0x0pt` with none of those trailing cues.
 
 ### X-Ray Debug Overlays (`emitDebugPdf`)
 
@@ -84,19 +85,20 @@ Check codes with `isDiagnosticCode(value)`. Compiler diagnostics never set both 
 - `GRID_OUT_OF_BOUNDS`: `grid` item extends past `columns` or explicit `rows` (attributed to the offending child). Fix by shrinking coordinates/spans, adding tracks, or omitting explicit `rows`.
 - `MISSING_GLYPH`: Unmapped codepoint or unmatched font stack, deduplicated per node (`missing glyph: U+XXXX`, `missing glyphs: ...` for 2–8, `missing N unique glyphs: ... (+K more)` above 8).
   - Fix: Register fallback fonts (`FontSet`, `--font`/`--font-dir`) and append via `appendFallbackFonts`/`withFallbackFonts`, or replace unsupported characters.
-- `CHART_TOO_SMALL`: Inner `plotBox` `< minPlotSize`, polar circle diameter `< min(minPlotSize.width, minPlotSize.height)`, or polar `right` legend taller than vertical viewport minus outer padding. Clears the chart body and skips `CHART_LABEL_COLLISION`.
+- `CHART_TOO_SMALL`: Inner `plotBox` `< minPlotSize`, polar circle diameter `< min(minPlotSize.width, minPlotSize.height)`, polar `right` legend taller than vertical viewport minus outer padding, or `sankey` plot width/height insufficient for minimum column/node gaps. Clears the chart body and skips `CHART_LABEL_COLLISION`.
   - `MISSING_GLYPH` parity: Even under `CHART_TOO_SMALL`, Pass 3 still reports `MISSING_GLYPH` for frame/axis/legend text (including secondary axis ticks/label, rendered `lineOverlay` legend labels, and rendered `bubble` size legends when `sizeLegendLoc !== "none"`).
-  - Pre-measured labels also preserve `MISSING_GLYPH` parity: `multiScenarioLines` / `stackedArea` endpoints, explicit-`yLim` vertical bar labels/totals, horizontal/stacked-horizontal/`footballField` labels, `segmentLabels: "fit"` nonzero labels, `scatter`/`bubble` `point.label`, in-domain `growthArrow` pills, and `pie`/`donut` slice labels, legend labels, and `centerValue`/`centerLabel`.
-  - Fix: Enlarge chart slot, move/hide legend (or raise `legendNcol`), switch polar `labelPlacement`, disable `endLabels`, shorten labels, or lower `minPlotSize`/chart typography.
+  - Pre-measured labels also preserve `MISSING_GLYPH` parity: `multiScenarioLines` / `stackedArea` endpoints, explicit-`yLim` vertical bar labels/totals, horizontal/stacked-horizontal/`footballField` labels, `segmentLabels: "fit"` nonzero labels, `scatter`/`bubble` `point.label`, in-domain `growthArrow` pills, `pie`/`donut` slice labels, legend labels, and `centerValue`/`centerLabel`, and `sankey` enabled node labels and stage headers.
+  - Fix: Enlarge chart slot, move/hide legend (or raise `legendNcol`), switch polar `labelPlacement`, disable `endLabels`/`nodeLabels`, shorten labels, or lower `minPlotSize`/chart typography.
 - `CHART_LABEL_COLLISION`: Aggregated per chart when chart labels, legends, or callouts collide or exit viewport bounds:
-  - Prefixes: `"chart value labels overlap"` (bar/bridge/footballField presets with `showValues: true`, or stacked bars with `showTotals: false, segmentLabels: "fit"`), `"chart total labels overlap"` (stacked bars with `showTotals: true, segmentLabels: "none"`), `"polar chart labels collide"` (`pie`/`donut`), and `"chart labels overlap"` (all other Cartesian/XY cases including `scatter`/`bubble`).
+  - Prefixes: `"chart value labels overlap"` (bar/bridge/footballField presets with `showValues: true`, or stacked bars with `showTotals: false, segmentLabels: "fit"`), `"chart total labels overlap"` (stacked bars with `showTotals: true, segmentLabels: "none"`), `"polar chart labels collide"` (`pie`/`donut`), `"sankey chart labels collide"` (`sankey`), and `"chart labels overlap"` (all other Cartesian/XY cases including `scatter`/`bubble`).
   - Cartesian & XY labels and legends: Checks primary and inline mark labels against each other, legends (corner cards, external legends, `bubble` size legends), axis/tick labels, and viewport bounds, plus primary vs secondary `axisLabel` (`"primary and secondary axis labels overlap"`).
   - Cartesian & XY legend bounds: Checks corner legend cards (`"legend card outside chart bounds"`) and external legend entries (`"{n} legend entry/entries outside chart bounds"`) against chart viewport bounds.
   - Cartesian & XY geometry: Checks primary bar labels against non-host series bars across all 8 bar presets including adjacent `footballField` midpoint diamonds (`"{n} label(s) overlapping bars"`), and primary labels still hitting `lineOverlay` markers after relocation (`"{n} label(s) overlapping lineOverlay markers"`).
   - Callouts: Checks `callout`/`xyCallout` cards for residual overlap or viewport exit, and leaders or anchor dots overlapping labels (`"{n} callout(s) with leader or anchor overlapping labels"`).
   - Polar (`pie`/`donut`): Checks slice label overlaps, legend overlaps or viewport exit, outside leaders hitting non-host slice labels, `labelPlacement: "inside"` wedge overflow, and `donut` `centerValue`/`centerLabel` overflowing inner safe radius.
+  - Sankey (`sankey`): Checks effective node label AABBs (backdrop pill when present) against other node labels, node bars, stage headers, and viewport bounds, plus stage header overlaps, bar hits, and viewport exit.
   - Not checked on Cartesian/XY charts: Adjacent tick-vs-tick, frame-vs-legend, and frame-vs-viewport overlaps.
-  - Fix: Enlarge chart slot, shorten/omit labels, adjust `yLim`/`xLim`/`legendLoc`/`sizeLegendLoc`/`marks`/`innerRadiusRatio`, switch `labelPlacement`, disable `sliceLabels`/`endLabels`/`showValues`/`showTotals`/`segmentLabels`, or lower chart typography.
+  - Fix: Enlarge chart slot, shorten/omit labels, adjust `yLim`/`xLim`/`legendLoc`/`sizeLegendLoc`/`marks`/`innerRadiusRatio`, switch `labelPlacement` or `nodeLabels`, disable `sliceLabels`/`endLabels`/`showValues`/`showTotals`/`segmentLabels`, or lower chart typography.
 
 ## 3. Fail-Fast Errors (`F10Error` & 39 `ERROR_CODES`)
 
@@ -177,7 +179,7 @@ Binary `f10` runs on Node `>=22.18.0` with zero runtime dependencies. Bare `f10`
 
 - Keep slide sizes uniform: OOXML allows one slide size per deck (`72..=4032pt` / `1..=56in`). Use identical `PageSpec` dimensions for dual PDF + PPTX; mixed-size decks emit PDF cleanly but fail PPTX with `PPTX_EMIT_FAILED`.
 - Know what groups: Layout containers (`stack`, `row`, `grid`, `layer`) emit flat in z-order to avoid ungrouping friction, and painted single-child `box -> text` nodes merge into one `<p:sp>` when alignment and corner insets allow.
-- Charts group cleanly: Only `chart` nodes emit as grouped `<p:grpSp>` shapes so all 14 presets and 11 marks remain pixel-accurate and click-through editable.
+- Charts group cleanly: Only `chart` nodes emit as grouped `<p:grpSp>` shapes so all 15 presets and 11 marks remain pixel-accurate and click-through editable.
 
 ### Font Mapping & Host Metric Drift
 

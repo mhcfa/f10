@@ -47,6 +47,12 @@ import type {
   PointMarkerMarkSpec,
   PrimaryLineOverlayAxisSpec,
   ReferenceLineMarkSpec,
+  SankeyLinkColorMode,
+  SankeyLinkSpec,
+  SankeyNodeLabelMode,
+  SankeyNodeSpec,
+  SankeySpec,
+  SankeyStageSpec,
   ScatterPointSpec,
   ScatterSeriesSpec,
   ScatterSpec,
@@ -89,6 +95,10 @@ import {
   normalizeMultiScenarioLinesFields,
   normalizePieSlice,
   normalizePieSpec,
+  normalizeSankeyLink,
+  normalizeSankeyNode,
+  normalizeSankeySpec,
+  normalizeSankeyStage,
   normalizeScatterFields,
   normalizeScatterSeries,
   normalizeStackedAreaFields,
@@ -440,6 +450,29 @@ export interface DonutOptions {
   readonly labelPlacement?: SliceLabelPlacement;
   readonly legendLoc?: PieLegendLoc;
   readonly legendNcol?: number;
+}
+
+export interface SankeyNodeOptions {
+  readonly color?: string;
+  readonly value?: number;
+}
+
+export interface SankeyStageOptions {
+  readonly label?: string;
+}
+
+export interface SankeyLinkOptions {
+  readonly color?: string;
+}
+
+export interface SankeyOptions {
+  readonly stages: readonly Maybe<SankeyStageSpec>[];
+  readonly links: readonly Maybe<SankeyLinkSpec>[];
+  readonly valueFmt?: string;
+  readonly percentFmt?: string;
+  readonly nodeLabels?: SankeyNodeLabelMode;
+  readonly linkColorMode?: SankeyLinkColorMode;
+  readonly fillOpacity?: number;
 }
 
 export interface ExhibitStackBaseOptions {
@@ -836,6 +869,49 @@ export function pieSlice(label: string, value: number, options?: PieSliceOptions
   );
 }
 
+export function sankeyNode(id: string, label: string, options?: SankeyNodeOptions): SankeyNodeSpec {
+  return normalizeSankeyNode(
+    {
+      id,
+      label,
+      ...(options?.color !== undefined ? { color: options.color } : {}),
+      ...(options?.value !== undefined ? { value: options.value } : {}),
+    },
+    "",
+  );
+}
+
+export function sankeyStage(
+  nodes: readonly Maybe<SankeyNodeSpec>[],
+  options?: SankeyStageOptions,
+): SankeyStageSpec {
+  assertArrayInput(nodes, "nodes");
+  return normalizeSankeyStage(
+    {
+      ...(options?.label !== undefined ? { label: options.label } : {}),
+      nodes: compactMaybe(nodes),
+    },
+    "",
+  );
+}
+
+export function sankeyLink(
+  source: string,
+  target: string,
+  value: number,
+  options?: SankeyLinkOptions,
+): SankeyLinkSpec {
+  return normalizeSankeyLink(
+    {
+      source,
+      target,
+      value,
+      ...(options?.color !== undefined ? { color: options.color } : {}),
+    },
+    "",
+  );
+}
+
 function compactOptionalMarks<TMark>(
   marks: readonly Maybe<TMark>[] | undefined,
 ): readonly TMark[] | undefined {
@@ -1095,6 +1171,24 @@ export function donut(options: DonutOptions): DonutSpec {
       {
         ...options,
         slices: compactMaybe(options.slices),
+      },
+      "",
+      seen,
+    );
+  });
+}
+
+export function sankey(options: SankeyOptions): SankeySpec {
+  const seen = new Set<object>();
+  return withObjectCycleGuard(options, "", seen, () => {
+    assertArrayInput(options.stages, "stages");
+    assertArrayInput(options.links, "links");
+
+    return normalizeSankeySpec(
+      {
+        ...options,
+        stages: compactMaybe(options.stages),
+        links: compactMaybe(options.links),
       },
       "",
       seen,

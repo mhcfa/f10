@@ -27,6 +27,10 @@ import {
   pieSlice,
   pointMarker,
   referenceLine,
+  sankey,
+  sankeyLink,
+  sankeyNode,
+  sankeyStage,
   scatter,
   scatterSeries,
   stackedArea,
@@ -104,6 +108,16 @@ import type {
   PrimaryLineOverlayAxisSpec,
   ReferenceLineMarkSpec,
   ReferenceLineOptions,
+  SankeyLinkColorMode,
+  SankeyLinkOptions,
+  SankeyLinkSpec,
+  SankeyNodeLabelMode,
+  SankeyNodeOptions,
+  SankeyNodeSpec,
+  SankeyOptions,
+  SankeySpec,
+  SankeyStageOptions,
+  SankeyStageSpec,
   ScatterOptions,
   ScatterPointSpec,
   ScatterSeriesOptions,
@@ -2666,5 +2680,163 @@ describe("C11 Scenario 9: areaSeries and stackedArea canonical builders", () => 
     expectTypeOf<StackedAreaSpec>().toMatchTypeOf<ChartSpec>();
     expectTypeOf(areaSeries).parameter(2).toEqualTypeOf<AreaSeriesOptions | undefined>();
     expectTypeOf(stackedArea).parameter(0).toEqualTypeOf<StackedAreaOptions>();
+  });
+
+  it("builds canonical sankey specs with Rust key order, Maybe compaction, f64 values, f32 fillOpacity, and cycle guards", () => {
+    const n0 = sankeyNode("rev", "Revenue", { value: 1e100, color: "accent" });
+    const n1 = sankeyNode("gp", "Gross Profit", { value: -0 });
+    const n2 = sankeyNode("cogs", "COGS");
+    assertNoUndefinedOwnProperties(n0);
+    assertNoUndefinedOwnProperties(n1);
+    assertNoUndefinedOwnProperties(n2);
+    expect(Object.keys(n0)).toEqual(["id", "label", "color", "value"]);
+    expect(n0).toEqual({ id: "rev", label: "Revenue", color: "accent", value: 1e100 });
+    expect(Object.is(n1.value, 0)).toBe(true);
+    expect(Object.keys(n2)).toEqual(["id", "label"]);
+
+    const st0 = sankeyStage([false, n0, null, undefined], { label: "Inflow" });
+    const st1 = sankeyStage([n1, undefined, n2, false]);
+    assertNoUndefinedOwnProperties(st0);
+    assertNoUndefinedOwnProperties(st1);
+    expect(Object.keys(st0)).toEqual(["label", "nodes"]);
+    expect(Object.keys(st1)).toEqual(["nodes"]);
+    expect(st0).toEqual({ label: "Inflow", nodes: [n0] });
+    expect(st1).toEqual({ nodes: [n1, n2] });
+
+    const l0 = sankeyLink("rev", "gp", 7e99, { color: "#10b981" });
+    const l1 = sankeyLink("rev", "cogs", -0);
+    assertNoUndefinedOwnProperties(l0);
+    assertNoUndefinedOwnProperties(l1);
+    expect(Object.keys(l0)).toEqual(["source", "target", "value", "color"]);
+    expect(Object.keys(l1)).toEqual(["source", "target", "value"]);
+    expect(Object.is(l1.value, 0)).toBe(true);
+
+    // Out-of-order options produce exact Rust SankeySpec field order.
+    const fullSpec = sankey({
+      fillOpacity: -0,
+      linkColorMode: "target",
+      nodeLabels: "nameValueAndPercent",
+      percentFmt: "{:.1%}",
+      valueFmt: "${:.0f}M",
+      links: [null, l0, false, l1, undefined],
+      stages: [undefined, st0, false, st1, null],
+    });
+    assertNoUndefinedOwnProperties(fullSpec);
+    expect(Object.keys(fullSpec)).toEqual([
+      "type",
+      "stages",
+      "links",
+      "valueFmt",
+      "percentFmt",
+      "nodeLabels",
+      "linkColorMode",
+      "fillOpacity",
+    ]);
+    expect(fullSpec).toEqual({
+      type: "sankey",
+      stages: [st0, st1],
+      links: [l0, l1],
+      valueFmt: "${:.0f}M",
+      percentFmt: "{:.1%}",
+      nodeLabels: "nameValueAndPercent",
+      linkColorMode: "target",
+      fillOpacity: 0,
+    });
+    expect(Object.is(fullSpec.fillOpacity, 0)).toBe(true);
+
+    // Minimal sankey omits optional keys cleanly.
+    const minimalSpec = sankey({
+      stages: [st1, st1],
+      links: [l0],
+    });
+    assertNoUndefinedOwnProperties(minimalSpec);
+    expect(Object.keys(minimalSpec)).toEqual(["type", "stages", "links"]);
+
+    // Raw chart({ type: "sankey", ... }) normalizes -0 on node.value, link.value, and fillOpacity.
+    const rawNode = chart(
+      {
+        type: "sankey",
+        stages: [
+          { nodes: [{ id: "a", label: "A", value: -0 }] },
+          { label: "Out", nodes: [{ id: "b", label: "B" }] },
+        ],
+        links: [{ source: "a", target: "b", value: -0 }],
+        fillOpacity: -0,
+      },
+      { label: "raw-sankey" },
+    );
+    expect(rawNode).toEqual({
+      type: "chart",
+      spec: {
+        type: "sankey",
+        stages: [
+          { nodes: [{ id: "a", label: "A", value: 0 }] },
+          { label: "Out", nodes: [{ id: "b", label: "B" }] },
+        ],
+        links: [{ source: "a", target: "b", value: 0 }],
+        fillOpacity: 0,
+      },
+      label: "raw-sankey",
+    });
+
+    // Eager F10Error("INVALID_VALUE") checks with exact relative astPaths.
+    expect(
+      expectF10Error(() => sankeyNode("a", "A", { value: Number.NaN }), "INVALID_VALUE").astPath,
+    ).toBe("value");
+    expect(
+      expectF10Error(() => sankeyLink("a", "b", Number.POSITIVE_INFINITY), "INVALID_VALUE").astPath,
+    ).toBe("value");
+    expect(
+      expectF10Error(
+        () => sankey({ stages: [st0, st1], links: [l0], fillOpacity: 1e39 }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("fillOpacity");
+    expect(
+      expectF10Error(
+        () => sankey({ stages: [st0, st1], links: [l0], fillOpacity: Number.NaN }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("fillOpacity");
+    expect(
+      expectF10Error(() => Reflect.apply(sankeyStage, undefined, ["not-an-array"]), "INVALID_VALUE")
+        .astPath,
+    ).toBe("nodes");
+    expect(
+      expectF10Error(
+        () => Reflect.apply(sankey, undefined, [{ stages: "bad", links: [l0] }]),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("stages");
+    expect(
+      expectF10Error(
+        () => Reflect.apply(sankey, undefined, [{ stages: [st0, st1], links: "bad" }]),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("links");
+
+    const cyclicSankey: { stages: unknown[]; links: unknown[] } = { stages: [], links: [] };
+    cyclicSankey.stages.push(cyclicSankey);
+    const cycleErr = expectF10Error(
+      () => Reflect.apply(sankey, undefined, [cyclicSankey]),
+      "INVALID_VALUE",
+    );
+    expect(cycleErr.astPath).toBe("stages[0]");
+    expect(cycleErr.message).toMatch(/cyclic reference/);
+
+    // Type-level parity checks.
+    expectTypeOf(n0).toEqualTypeOf<SankeyNodeSpec>();
+    expectTypeOf(st0).toEqualTypeOf<SankeyStageSpec>();
+    expectTypeOf(l0).toEqualTypeOf<SankeyLinkSpec>();
+    expectTypeOf(fullSpec).toEqualTypeOf<SankeySpec>();
+    expectTypeOf<SankeySpec>().toMatchTypeOf<ChartSpec>();
+    expectTypeOf<SankeyLinkColorMode>().toEqualTypeOf<"source" | "target" | "neutral">();
+    expectTypeOf<SankeyNodeLabelMode>().toEqualTypeOf<
+      "nameAndValue" | "nameAndPercent" | "nameValueAndPercent" | "name" | "none"
+    >();
+    expectTypeOf(sankeyNode).parameter(2).toEqualTypeOf<SankeyNodeOptions | undefined>();
+    expectTypeOf(sankeyStage).parameter(1).toEqualTypeOf<SankeyStageOptions | undefined>();
+    expectTypeOf(sankeyLink).parameter(3).toEqualTypeOf<SankeyLinkOptions | undefined>();
+    expectTypeOf(sankey).parameter(0).toEqualTypeOf<SankeyOptions>();
   });
 });

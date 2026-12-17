@@ -30,6 +30,12 @@ import type {
   PieSliceSpec,
   PieSpec,
   PrimaryLineOverlayAxisSpec,
+  SankeyLinkColorMode,
+  SankeyLinkSpec,
+  SankeyNodeLabelMode,
+  SankeyNodeSpec,
+  SankeySpec,
+  SankeyStageSpec,
   ScatterPointSpec,
   ScatterSeriesSpec,
   ScatterSpec,
@@ -1601,6 +1607,116 @@ export function normalizeDonutSpec(
   });
 }
 
+export function normalizeSankeyNode(
+  node: SankeyNodeSpec,
+  astPath: string,
+  seen: Set<object> = new Set(),
+): SankeyNodeSpec {
+  return withObjectCycleGuard(node, astPath, seen, () => {
+    const out: {
+      id: string;
+      label: string;
+      color?: string;
+      value?: number;
+    } = {
+      id: node.id,
+      label: node.label,
+    };
+    if (node.color !== undefined) out.color = node.color;
+    if (node.value !== undefined) {
+      out.value = normalizeFiniteF64(node.value, joinAstPath(astPath, "value"));
+    }
+    return out;
+  });
+}
+
+export function normalizeSankeyStage(
+  stage: SankeyStageSpec,
+  astPath: string,
+  seen: Set<object> = new Set(),
+): SankeyStageSpec {
+  return withObjectCycleGuard(stage, astPath, seen, () => {
+    const nodes = normalizeDenseObjectArray(
+      stage.nodes,
+      joinAstPath(astPath, "nodes"),
+      seen,
+      normalizeSankeyNode,
+    );
+    const out: {
+      label?: string;
+      nodes: readonly SankeyNodeSpec[];
+    } = stage.label !== undefined ? { label: stage.label, nodes } : { nodes };
+    return out;
+  });
+}
+
+export function normalizeSankeyLink(
+  link: SankeyLinkSpec,
+  astPath: string,
+  seen: Set<object> = new Set(),
+): SankeyLinkSpec {
+  return withObjectCycleGuard(link, astPath, seen, () => {
+    const out: {
+      source: string;
+      target: string;
+      value: number;
+      color?: string;
+    } = {
+      source: link.source,
+      target: link.target,
+      value: normalizeDenseF64(link.value, joinAstPath(astPath, "value")),
+    };
+    if (link.color !== undefined) out.color = link.color;
+    return out;
+  });
+}
+
+export function normalizeSankeySpec(
+  spec: Omit<SankeySpec, "type">,
+  astPath: string,
+  seen: Set<object> = new Set(),
+): SankeySpec {
+  return withObjectCycleGuard(spec, astPath, seen, () => {
+    const stages = normalizeDenseObjectArray(
+      spec.stages,
+      joinAstPath(astPath, "stages"),
+      seen,
+      normalizeSankeyStage,
+    );
+    const links = normalizeDenseObjectArray(
+      spec.links,
+      joinAstPath(astPath, "links"),
+      seen,
+      normalizeSankeyLink,
+    );
+    const out: {
+      type: "sankey";
+      stages: readonly SankeyStageSpec[];
+      links: readonly SankeyLinkSpec[];
+      valueFmt?: string;
+      percentFmt?: string;
+      nodeLabels?: SankeyNodeLabelMode;
+      linkColorMode?: SankeyLinkColorMode;
+      fillOpacity?: number;
+    } = {
+      type: "sankey",
+      stages,
+      links,
+    };
+    if (spec.valueFmt !== undefined) out.valueFmt = spec.valueFmt;
+    if (spec.percentFmt !== undefined) out.percentFmt = spec.percentFmt;
+    if (spec.nodeLabels !== undefined) out.nodeLabels = spec.nodeLabels;
+    if (spec.linkColorMode !== undefined) out.linkColorMode = spec.linkColorMode;
+    if (spec.fillOpacity !== undefined) {
+      out.fillOpacity = normalizeFiniteNumber(
+        spec.fillOpacity,
+        joinAstPath(astPath, "fillOpacity"),
+      );
+    }
+    return out;
+  });
+}
+
 export function normalizeChartSpec(
   spec: ChartSpec,
   astPath: string,
@@ -1636,6 +1752,8 @@ export function normalizeChartSpec(
       return normalizePieSpec(spec, astPath, seen);
     case "donut":
       return normalizeDonutSpec(spec, astPath, seen);
+    case "sankey":
+      return normalizeSankeySpec(spec, astPath, seen);
     default:
       return assertNeverTag(spec, astPath);
   }

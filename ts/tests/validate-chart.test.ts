@@ -21,6 +21,10 @@ import {
   normalizeLineOverlayAxis,
   normalizePieSlice,
   normalizePieSpec,
+  normalizeSankeyLink,
+  normalizeSankeyNode,
+  normalizeSankeySpec,
+  normalizeSankeyStage,
   normalizeScatterPoint,
   normalizeScatterSeries,
   normalizeScatterSpec,
@@ -3288,5 +3292,180 @@ describe("C08 Scenario 12 (normalizers): scatter, bubble & XY mark f64 finitenes
       "spec.series[0]",
     );
     expect(cycleErr.message).toMatch(/cyclic reference/);
+  });
+
+  it("normalizes sankey f64 node/link values, enforces f32 fillOpacity, supports order-independent walking, preserves unknown keys, and rejects sparse/cycles", () => {
+    const doc = baseDoc({
+      type: "box",
+      child: {
+        type: "chart",
+        spec: {
+          type: "sankey",
+          stages: [
+            {
+              label: "Sources",
+              nodes: [{ id: "a", label: "Alpha", value: 1e100, color: "ink" }],
+            },
+            {
+              nodes: [{ id: "b", label: "Beta", value: -0 }],
+            },
+          ],
+          links: [{ source: "a", target: "b", value: 5e99 }],
+          fillOpacity: -0,
+        },
+      },
+    });
+    const normalized = assertFiniteDocumentSpec(doc);
+    expect(JSON.parse(serializeDocumentSpec(doc))).toEqual(normalized);
+    const root = normalized.pages[0]?.root;
+    if (root?.type === "box" && root.child?.type === "chart" && root.child.spec.type === "sankey") {
+      expect(root.child.spec.stages[0]?.nodes[0]?.value).toBe(1e100);
+      expect(Object.is(root.child.spec.stages[1]?.nodes[0]?.value, 0)).toBe(true);
+      expect(root.child.spec.links[0]?.value).toBe(5e99);
+      expect(Object.is(root.child.spec.fillOpacity, 0)).toBe(true);
+    } else {
+      expect.unreachable("expected box > chart > sankey");
+    }
+
+    // Order-independent `stages` and `links` before `type` still walk node/link values as f64.
+    const stagesFirst = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              stages: [
+                { nodes: [{ id: "a", label: "A", value: 2e100 }] },
+                { nodes: [{ id: "b", label: "B" }] },
+              ],
+              links: [{ source: "a", target: "b", value: 1e100 }],
+              type: "sankey",
+            },
+          },
+        },
+      ],
+    };
+    const serialized: unknown = Reflect.apply(serializeDocumentSpec, undefined, [stagesFirst]);
+    expect(typeof serialized).toBe("string");
+    if (typeof serialized === "string") {
+      expect(serialized).toContain("2e+100");
+      expect(serialized).toContain("1e+100");
+    }
+
+    // Non-finite f64 values & f32 overflow on fillOpacity fail with exact astPaths.
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "sankey",
+              stages: [
+                { nodes: [{ id: "a", label: "A", value: Number.NaN }] },
+                { nodes: [{ id: "b", label: "B" }] },
+              ],
+              links: [{ source: "a", target: "b", value: 10 }],
+            },
+          }),
+        ),
+      "pages[0].root.spec.stages[0].nodes[0].value",
+    );
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "sankey",
+              stages: [{ nodes: [{ id: "a", label: "A" }] }, { nodes: [{ id: "b", label: "B" }] }],
+              links: [{ source: "a", target: "b", value: Number.POSITIVE_INFINITY }],
+            },
+          }),
+        ),
+      "pages[0].root.spec.links[0].value",
+    );
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "sankey",
+              stages: [{ nodes: [{ id: "a", label: "A" }] }, { nodes: [{ id: "b", label: "B" }] }],
+              links: [{ source: "a", target: "b", value: 10 }],
+              fillOpacity: 1e39,
+            },
+          }),
+        ),
+      "pages[0].root.spec.fillOpacity",
+    );
+
+    // Unknown own properties (including disallowed `marks`) pass through serializeDocumentSpec for Rust deny_unknown_fields.
+    const withUnknown = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "sankey",
+              stages: [
+                { extraStage: 1, nodes: [{ id: "a", label: "A", extraNode: true }] },
+                { nodes: [{ id: "b", label: "B" }] },
+              ],
+              links: [{ source: "a", target: "b", value: 10, extraLink: "x" }],
+              marks: [],
+            },
+          },
+        },
+      ],
+    };
+    const unknownJson: unknown = Reflect.apply(serializeDocumentSpec, undefined, [withUnknown]);
+    expect(typeof unknownJson).toBe("string");
+    if (typeof unknownJson === "string") {
+      expect(unknownJson).toContain('"extraStage":1');
+      expect(unknownJson).toContain('"extraNode":true');
+      expect(unknownJson).toContain('"extraLink":"x"');
+      expect(unknownJson).toContain('"marks":[]');
+    }
+
+    // Focused normalizers enforce canonical Rust field order, sparse holes, and cycles.
+    expect(
+      Object.keys(normalizeSankeyNode({ value: 5, color: "ink", label: "A", id: "a" }, "node")),
+    ).toEqual(["id", "label", "color", "value"]);
+    expect(
+      Object.keys(normalizeSankeyStage({ nodes: [{ id: "a", label: "A" }], label: "S0" }, "stage")),
+    ).toEqual(["label", "nodes"]);
+    expect(
+      Object.keys(
+        normalizeSankeyLink({ color: "ink", value: 5, target: "b", source: "a" }, "link"),
+      ),
+    ).toEqual(["source", "target", "value", "color"]);
+
+    const sparseStages: unknown[] = [];
+    sparseStages[1] = { nodes: [{ id: "b", label: "B" }] };
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeSankeySpec, undefined, [
+          { stages: sparseStages, links: [{ source: "a", target: "b", value: 10 }] },
+          "spec",
+        ]),
+      "spec.stages[0]",
+    );
+
+    const cyclicSankey: { type: "sankey"; stages: unknown[]; links: unknown[] } = {
+      type: "sankey",
+      stages: [],
+      links: [],
+    };
+    cyclicSankey.stages.push(cyclicSankey);
+    const skCycleErr = expectInvalidValueAt(
+      () => Reflect.apply(normalizeChartSpec, undefined, [cyclicSankey, "spec"]),
+      "spec.stages[0]",
+    );
+    expect(skCycleErr.message).toMatch(/cyclic reference/);
   });
 });

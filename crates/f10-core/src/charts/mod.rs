@@ -12,6 +12,7 @@ pub(crate) mod legend;
 pub(crate) mod marks;
 pub(crate) mod multi_scenario_lines;
 pub(crate) mod polar;
+pub(crate) mod sankey;
 pub(crate) mod scales;
 pub(crate) mod scene;
 pub(crate) mod stacked_area;
@@ -30,8 +31,8 @@ use crate::text::FontMeasurer;
 #[cfg(test)]
 pub(crate) use crate::spec::{
     BarColorMode, BridgeStepKind, BubbleSizeLegendLoc, CategoryLinePosition, EndLabelMode,
-    MarkLabelPlacement, PieLegendLoc, SegmentLabelMode, SeriesMarker, SliceLabelMode,
-    SliceLabelPlacement, XyAxis,
+    MarkLabelPlacement, PieLegendLoc, SankeyLinkColorMode, SankeyNodeLabelMode, SegmentLabelMode,
+    SeriesMarker, SliceLabelMode, SliceLabelPlacement, XyAxis,
 };
 pub(crate) use bars::BarSeriesInput;
 #[cfg(test)]
@@ -75,6 +76,11 @@ pub(crate) use multi_scenario_lines::{
     LineSeriesInput, MultiScenarioLinesInput, render_multi_scenario_lines,
 };
 pub(crate) use polar::{DonutInput, PieInput, PieSliceInput, render_donut, render_pie};
+#[cfg(test)]
+pub(crate) use sankey::DEFAULT_SANKEY_FILL_OPACITY;
+pub(crate) use sankey::{
+    SankeyInput, SankeyLinkInput, SankeyNodeInput, SankeyStageInput, render_sankey,
+};
 pub(crate) use scales::format_ticks;
 #[cfg(test)]
 pub(crate) use scales::{BandScale, LinearScale};
@@ -85,7 +91,7 @@ pub(crate) use scene::{
 };
 #[cfg(test)]
 pub(crate) use scene::{
-    ChartDiagnostic, ChartMarkerShape, ChartPolarStats, ChartSegmentLabelStats,
+    ChartDiagnostic, ChartMarkerShape, ChartPolarStats, ChartSankeyStats, ChartSegmentLabelStats,
     ChartSliceLabelStats, ChartTextBaseline,
 };
 #[cfg(test)]
@@ -130,6 +136,7 @@ pub enum ChartRenderSpec {
     Bubble(BubbleInput),
     Pie(PieInput),
     Donut(DonutInput),
+    Sankey(SankeyInput),
 }
 
 impl ChartRenderSpec {
@@ -150,6 +157,7 @@ impl ChartRenderSpec {
             Self::Bubble(_) => "bubble",
             Self::Pie(_) => "pie",
             Self::Donut(_) => "donut",
+            Self::Sankey(_) => "sankey",
         }
     }
 }
@@ -190,5 +198,6 @@ pub fn render_chart(
         ChartRenderSpec::Bubble(input) => render_bubble(input, viewport, theme, fonts),
         ChartRenderSpec::Pie(input) => render_pie(input, viewport, theme, fonts),
         ChartRenderSpec::Donut(input) => render_donut(input, viewport, theme, fonts),
+        ChartRenderSpec::Sankey(input) => render_sankey(input, viewport, theme, fonts),
     }
 }

@@ -53,6 +53,12 @@ type WalkContext =
   | "bubblePointObj"
   | "pieSlicesArray"
   | "pieSliceObj"
+  | "sankeyStagesArray"
+  | "sankeyStageObj"
+  | "sankeyNodesArray"
+  | "sankeyNodeObj"
+  | "sankeyLinksArray"
+  | "sankeyLinkObj"
   | "chartMarksArray"
   | "chartMarkObj"
   | "bandSpanObj"
@@ -120,6 +126,7 @@ const CHART_SPEC_WALK_FIELDS: Readonly<
   },
   pie: { slices: "pieSlicesArray" },
   donut: { slices: "pieSlicesArray" },
+  sankey: { stages: "sankeyStagesArray", links: "sankeyLinksArray" },
 };
 
 const CHART_MARK_WALK_FIELDS: Readonly<
@@ -397,6 +404,12 @@ function arrayElementContext(ctx: WalkContext): WalkContext {
       return "bubblePointObj";
     case "pieSlicesArray":
       return "pieSliceObj";
+    case "sankeyStagesArray":
+      return "sankeyStageObj";
+    case "sankeyNodesArray":
+      return "sankeyNodeObj";
+    case "sankeyLinksArray":
+      return "sankeyLinkObj";
     case "chartMarksArray":
       return "chartMarkObj";
     case "xyChartMarksArray":
@@ -420,6 +433,9 @@ function arrayElementContext(ctx: WalkContext): WalkContext {
     case "bubbleSeriesObj":
     case "bubblePointObj":
     case "pieSliceObj":
+    case "sankeyStageObj":
+    case "sankeyNodeObj":
+    case "sankeyLinkObj":
     case "chartMarkObj":
     case "bandSpanObj":
     case "xyChartMarkObj":
@@ -549,6 +565,12 @@ function nextWalkContext(obj: object, ctx: WalkContext, key: string): WalkContex
       return key === "x" || key === "y" || key === "size" ? "f64" : "normal";
     case "pieSliceObj":
       return key === "value" ? "f64" : "normal";
+    case "sankeyStageObj":
+      return key === "nodes" ? "sankeyNodesArray" : "normal";
+    case "sankeyNodeObj":
+      return key === "value" ? "f64" : "normal";
+    case "sankeyLinkObj":
+      return key === "value" ? "f64" : "normal";
     case "chartMarkObj": {
       const markType = getOwnTypeTag(obj);
       return markType !== undefined
@@ -589,6 +611,9 @@ function nextWalkContext(obj: object, ctx: WalkContext, key: string): WalkContex
     case "bubbleSeriesArray":
     case "bubblePointsArray":
     case "pieSlicesArray":
+    case "sankeyStagesArray":
+    case "sankeyNodesArray":
+    case "sankeyLinksArray":
     case "chartMarksArray":
     case "xyChartMarksArray":
     case "f64Array":

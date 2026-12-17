@@ -16,19 +16,19 @@ pub(crate) use chart::{
     ChartNodeSpec, ChartSpec, ChartThemeSpec, ChartTypographyScaleSpec, DonutSpec, EndLabelMode,
     FootballFieldSpec, GroupedBarsSpec, GroupedHorizontalBarsSpec, HorizontalBarsSpec,
     LineOverlayAxisSpec, MarkLabelPlacement, MultiScenarioLinesSpec, PieLegendLoc, PieSliceSpec,
-    PieSpec, ScatterSpec, SegmentLabelMode, SeriesMarker, SliceLabelMode, SliceLabelPlacement,
-    StackedAreaSpec, StackedHorizontalBarsSpec, StackedTimelineBarsSpec, TimelineBarsSpec,
-    ValueDomainMode, VarianceBridgeSpec, XyAxis, XyBandSpanSpec, XyChartMarkSpec,
-    resolve_marker_cycle,
+    PieSpec, SankeyLinkColorMode, SankeyNodeLabelMode, SankeySpec, ScatterSpec, SegmentLabelMode,
+    SeriesMarker, SliceLabelMode, SliceLabelPlacement, StackedAreaSpec, StackedHorizontalBarsSpec,
+    StackedTimelineBarsSpec, TimelineBarsSpec, ValueDomainMode, VarianceBridgeSpec, XyAxis,
+    XyBandSpanSpec, XyChartMarkSpec, resolve_marker_cycle,
 };
 #[cfg(test)]
 pub(crate) use chart::{
     BandMarkSpec, BubblePointSpec, BubbleSeriesSpec, CalloutMarkSpec, CategoryLineMarkSpec,
     ChartCompactThresholdsSpec, ChartMinPlotSizeSpec, ChartTypographySpec, FootballFieldRangeSpec,
     GrowthArrowMarkSpec, LineOverlayMarkSpec, LineSeriesSpec, MARKER_SHAPE_CYCLE,
-    PointMarkerMarkSpec, ReferenceLineMarkSpec, ScatterPointSpec, ScatterSeriesSpec,
-    VarianceBridgeStepSpec, XyBandMarkSpec, XyCalloutMarkSpec, XyPointMarkerMarkSpec,
-    XyReferenceLineMarkSpec,
+    PointMarkerMarkSpec, ReferenceLineMarkSpec, SankeyLinkSpec, SankeyNodeSpec, SankeyStageSpec,
+    ScatterPointSpec, ScatterSeriesSpec, VarianceBridgeStepSpec, XyBandMarkSpec, XyCalloutMarkSpec,
+    XyPointMarkerMarkSpec, XyReferenceLineMarkSpec,
 };
 pub(crate) use color::{ColorSpec, FillSpec, GradientPointSpec, GradientStopSpec, Rgba};
 pub(crate) use id::{AssetKey, ColorId, FontRoleId, PageId, TableStyleId, TextStyleId, ThemeId};
@@ -3858,6 +3858,170 @@ mod tests {
                 "series": [{ "name": "A", "values": [1.0, 2.0] }],
                 "extra": 1
             }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn sankey_spec_round_trips_defaults_full_fields_and_rejects_unknown_fields() {
+        use crate::spec::{
+            SankeyLinkColorMode, SankeyLinkSpec, SankeyNodeLabelMode, SankeyNodeSpec, SankeySpec,
+            SankeyStageSpec,
+        };
+
+        // 1. Minimal Sankey defaults `nodeLabels` to `nameAndValue` and `linkColorMode` to `source`,
+        //    omitting both defaults and all `None` optionals on canonical serialization.
+        let minimal_json = json!({
+            "type": "sankey",
+            "stages": [
+                { "nodes": [{ "id": "rev", "label": "Revenue" }] },
+                { "nodes": [{ "id": "gp", "label": "Gross Profit" }] }
+            ],
+            "links": [
+                { "source": "rev", "target": "gp", "value": 100.0 }
+            ]
+        });
+        let parsed_min: ChartSpec = serde_json::from_value(minimal_json).unwrap();
+        let ChartSpec::Sankey(ref sk) = parsed_min else {
+            panic!("expected ChartSpec::Sankey");
+        };
+        assert_eq!(sk.node_labels, SankeyNodeLabelMode::NameAndValue);
+        assert_eq!(sk.link_color_mode, SankeyLinkColorMode::Source);
+        assert_eq!(sk.value_fmt, None);
+        assert_eq!(sk.percent_fmt, None);
+        assert_eq!(sk.fill_opacity, None);
+        assert_eq!(sk.stages[0].label, None);
+        assert_eq!(sk.stages[0].nodes[0].color, None);
+        assert_eq!(sk.stages[0].nodes[0].value, None);
+        assert_eq!(sk.links[0].color, None);
+
+        let ser_min = serde_json::to_string(&parsed_min).unwrap();
+        assert!(!ser_min.contains("nodeLabels"));
+        assert!(!ser_min.contains("linkColorMode"));
+        assert!(!ser_min.contains("fillOpacity"));
+        assert!(!ser_min.contains("valueFmt"));
+        assert!(!ser_min.contains("percentFmt"));
+        let reparsed_min: ChartSpec = serde_json::from_str(&ser_min).unwrap();
+        assert_eq!(reparsed_min, parsed_min);
+
+        // 2. Full Sankey with all fields, explicit non-default modes, optional node.value & colors.
+        let full_json = json!({
+            "type": "sankey",
+            "stages": [
+                {
+                    "label": "Sources",
+                    "nodes": [
+                        { "id": "visitors", "label": "Visitors", "color": "accent", "value": 1000.0 }
+                    ]
+                },
+                {
+                    "label": "Conversion",
+                    "nodes": [
+                        { "id": "signups", "label": "Signups", "color": "#10b981" }
+                    ]
+                }
+            ],
+            "links": [
+                { "source": "visitors", "target": "signups", "value": 400.0, "color": "#38bdf8cc" }
+            ],
+            "valueFmt": "{:,.0f}",
+            "percentFmt": "{:.1%}",
+            "nodeLabels": "nameValueAndPercent",
+            "linkColorMode": "target",
+            "fillOpacity": 0.45
+        });
+        let parsed_full: ChartSpec = serde_json::from_value(full_json.clone()).unwrap();
+        let ser_full = serde_json::to_string(&parsed_full).unwrap();
+        let reparsed_full: ChartSpec = serde_json::from_str(&ser_full).unwrap();
+        assert_eq!(reparsed_full, parsed_full);
+        assert!(ser_full.contains("\"nodeLabels\":\"nameValueAndPercent\""));
+        assert!(ser_full.contains("\"linkColorMode\":\"target\""));
+        assert!(ser_full.contains("\"fillOpacity\":0.45"));
+
+        // Verify all enum variants round-trip cleanly.
+        for mode_str in [
+            "nameAndValue",
+            "nameAndPercent",
+            "nameValueAndPercent",
+            "name",
+            "none",
+        ] {
+            let spec: ChartSpec = serde_json::from_value(json!({
+                "type": "sankey",
+                "stages": [
+                    { "nodes": [{ "id": "a", "label": "A" }] },
+                    { "nodes": [{ "id": "b", "label": "B" }] }
+                ],
+                "links": [{ "source": "a", "target": "b", "value": 1.0 }],
+                "nodeLabels": mode_str
+            }))
+            .unwrap();
+            let round =
+                serde_json::from_str::<ChartSpec>(&serde_json::to_string(&spec).unwrap()).unwrap();
+            assert_eq!(round, spec);
+        }
+        for color_mode_str in ["source", "target", "neutral"] {
+            let spec: ChartSpec = serde_json::from_value(json!({
+                "type": "sankey",
+                "stages": [
+                    { "nodes": [{ "id": "a", "label": "A" }] },
+                    { "nodes": [{ "id": "b", "label": "B" }] }
+                ],
+                "links": [{ "source": "a", "target": "b", "value": 1.0 }],
+                "linkColorMode": color_mode_str
+            }))
+            .unwrap();
+            let round =
+                serde_json::from_str::<ChartSpec>(&serde_json::to_string(&spec).unwrap()).unwrap();
+            assert_eq!(round, spec);
+        }
+
+        // 3. Full DocumentSpec round-trip with sankey chart node.
+        let mut doc = minimal_document_json();
+        doc["pages"][0]["root"] = json!({
+            "type": "chart",
+            "label": "pnl-flow",
+            "spec": full_json
+        });
+        let parsed_doc: DocumentSpec = serde_json::from_value(doc).unwrap();
+        let ser_doc = serde_json::to_string(&parsed_doc).unwrap();
+        assert_eq!(
+            serde_json::from_str::<DocumentSpec>(&ser_doc).unwrap(),
+            parsed_doc
+        );
+
+        // 4. Strict unknown-field (`marks`, `legendLoc`, snake_case, extra) and missing-field rejections.
+        for bad in [
+            json!({ "type": "sankey", "stages": [], "links": [], "marks": [] }),
+            json!({ "type": "sankey", "stages": [], "links": [], "legendLoc": "top" }),
+            json!({ "type": "sankey", "stages": [], "links": [], "node_labels": "name" }),
+            json!({ "type": "sankey", "stages": [], "links": [], "link_color_mode": "neutral" }),
+            json!({ "type": "sankey", "stages": [], "links": [], "fill_opacity": 0.3 }),
+            json!({ "type": "sankey", "stages": [] }),
+            json!({ "type": "sankey", "links": [] }),
+        ] {
+            assert!(
+                serde_json::from_value::<ChartSpec>(bad.clone()).is_err(),
+                "expected ChartSpec::Sankey rejection for {bad}"
+            );
+        }
+        assert!(
+            serde_json::from_value::<SankeySpec>(json!({ "stages": [], "links": [], "extra": 1 }))
+                .is_err()
+        );
+        assert!(
+            serde_json::from_value::<SankeyStageSpec>(json!({ "nodes": [], "extra": 1 })).is_err()
+        );
+        assert!(
+            serde_json::from_value::<SankeyNodeSpec>(
+                json!({ "id": "a", "label": "A", "extra": 1 })
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<SankeyLinkSpec>(
+                json!({ "source": "a", "target": "b", "value": 1.0, "extra": 1 })
+            )
             .is_err()
         );
     }

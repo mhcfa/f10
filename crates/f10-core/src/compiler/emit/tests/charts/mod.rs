@@ -6,6 +6,7 @@ mod debug;
 mod horizontal;
 mod polar;
 mod primitives;
+mod sankey;
 mod vertical;
 mod xy;
 

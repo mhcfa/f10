@@ -2112,6 +2112,7 @@ mod tests {
             domains: None,
             segment_labels: None,
             polar: None,
+            sankey: None,
         };
 
         // 1. Empty primitives.
@@ -2224,6 +2225,7 @@ mod tests {
             domains: None,
             segment_labels: None,
             polar: None,
+            sankey: None,
         };
 
         // Overflowing chart origin & viewport.
@@ -2571,6 +2573,7 @@ mod tests {
             domains: None,
             segment_labels: None,
             polar: None,
+            sankey: None,
             primitives: vec![
                 // 0: Square rect, stroked (StrokeAlign::Center -> no `algn="in"`).
                 ChartPrimitive::Rect {
@@ -2926,6 +2929,7 @@ mod tests {
                     domains: None,
                     segment_labels: None,
                     polar: None,
+                    sankey: None,
                 }));
                 l
             },
@@ -2955,6 +2959,7 @@ mod tests {
                     domains: None,
                     segment_labels: None,
                     polar: None,
+                    sankey: None,
                 }));
                 l
             },
@@ -2992,6 +2997,7 @@ mod tests {
             domains: None,
             segment_labels: None,
             polar: None,
+            sankey: None,
             primitives: vec![ChartPrimitive::ClipRect {
                 rect: Rect::new(pt(20.0), pt(20.0), pt(160.0), pt(120.0)).unwrap(),
                 children: vec![ChartPrimitive::ClipRect {
@@ -3478,6 +3484,7 @@ mod tests {
             domains: None,
             segment_labels: None,
             polar: None,
+            sankey: None,
         };
         layout.nodes_mut()[chart_idx].kind = LaidOutNodeKind::Chart(Box::new(scene));
 
@@ -3664,6 +3671,7 @@ mod tests {
                 domains: None,
                 segment_labels: None,
                 polar: None,
+                sankey: None,
                 primitives: vec![ChartPrimitive::ClipRect {
                     rect: clip_rect,
                     children: vec![

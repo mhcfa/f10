@@ -1335,6 +1335,7 @@ impl<'a> PageSolver<'a> {
                 domains: None,
                 segment_labels: None,
                 polar: None,
+                sankey: None,
             };
             return MeasuredNode {
                 id: node.id,
@@ -1388,6 +1389,7 @@ impl<'a> PageSolver<'a> {
                     domains: None,
                     segment_labels: None,
                     polar: None,
+                    sankey: None,
                 }
             }
         };

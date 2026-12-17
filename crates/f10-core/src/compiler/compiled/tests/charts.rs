@@ -2343,3 +2343,169 @@ fn c11_scenario_7_stacked_area_markdown_layout_domains_y2_and_clipped() {
         "unexpected area-share line: {share}"
     );
 }
+
+#[test]
+fn sankey_markdown_layout_reports_stage_node_link_telemetry_and_omits_on_too_small() {
+    let fonts = default_latin_fonts();
+    let images = crate::images::ImageAssets::new();
+    let mut themes = standard_themes();
+    themes["light"]["chart"] = json!({
+        "fontRole": "sans",
+        "series": ["#2563eb", "#10b981", "#f59e0b", "#6366f1"],
+        "actualColor": "#1e3a8a",
+        "forecastColor": "#93c5fd",
+        "positiveColor": "#166534",
+        "negativeColor": "#991b1b",
+        "mutedBarColor": "#a1a1a1",
+        "axisColor": "#64748b",
+        "gridColor": "#e2e8f0",
+        "labelColor": "#0f172a",
+        "mutedLabelColor": "#475569",
+        "forecastZoneFill": "#f1f5f9",
+        "legendCardFill": "#ffffff",
+        "legendCardBorder": "#cbd5e1",
+        "calloutFill": "#f8fafc",
+        "referenceLineColor": "#475569",
+        "markerHaloColor": "#ffffff",
+        "compactThresholds": { "narrowWidth": 300.0, "shortHeight": 190.0 },
+        "minPlotSize": { "width": 80.0, "height": 50.0 },
+        "typography": {
+            "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+            "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+        }
+    });
+
+    let pnl_spec = json!({
+        "type": "sankey",
+        "stages": [
+            {
+                "label": "Segments",
+                "nodes": [
+                    { "id": "cloud", "label": "Cloud" },
+                    { "id": "ent", "label": "Enterprise" },
+                    { "id": "smb", "label": "SMB" },
+                    { "id": "svcs", "label": "Services" }
+                ]
+            },
+            { "label": "Revenue", "nodes": [{ "id": "rev", "label": "Total Rev" }] },
+            {
+                "label": "Gross",
+                "nodes": [
+                    { "id": "gp", "label": "Gross Profit" },
+                    { "id": "cogs", "label": "COGS" }
+                ]
+            },
+            {
+                "label": "Operating",
+                "nodes": [
+                    { "id": "opinc", "label": "Operating Inc." },
+                    { "id": "rd", "label": "R&D" },
+                    { "id": "sga", "label": "SG&A" }
+                ]
+            },
+            {
+                "label": "Bottom Line",
+                "nodes": [
+                    { "id": "net", "label": "Net Income" },
+                    { "id": "tax", "label": "Tax" }
+                ]
+            }
+        ],
+        "links": [
+            { "source": "cloud", "target": "rev", "value": 420.0 },
+            { "source": "ent", "target": "rev", "value": 310.0 },
+            { "source": "smb", "target": "rev", "value": 170.0 },
+            { "source": "svcs", "target": "rev", "value": 100.0 },
+            { "source": "rev", "target": "gp", "value": 720.0 },
+            { "source": "rev", "target": "cogs", "value": 280.0 },
+            { "source": "gp", "target": "opinc", "value": 300.0 },
+            { "source": "gp", "target": "rd", "value": 240.0 },
+            { "source": "gp", "target": "sga", "value": 180.0 },
+            { "source": "opinc", "target": "net", "value": 240.0 },
+            { "source": "opinc", "target": "tax", "value": 60.0 }
+        ],
+        "valueFmt": "${:.0f}M",
+        "nodeLabels": "nameValueAndPercent"
+    });
+
+    let doc = json!({
+        "metadata": { "title": "Sankey Layout Audit" },
+        "defaultPageSize": { "width": 560.0, "height": 260.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "p-pnl",
+                "root": {
+                    "type": "box",
+                    "width": 540.0,
+                    "height": 240.0,
+                    "child": {
+                        "type": "chart",
+                        "label": "pnl-sankey",
+                        "spec": pnl_spec
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "p-tiny",
+                "root": {
+                    "type": "box",
+                    "width": 70.0,
+                    "height": 50.0,
+                    "child": {
+                        "type": "chart",
+                        "label": "tiny-sankey",
+                        "spec": {
+                            "type": "sankey",
+                            "stages": [
+                                { "nodes": [{ "id": "a", "label": "Alpha" }] },
+                                { "nodes": [{ "id": "b", "label": "Beta" }] }
+                            ],
+                            "links": [{ "source": "a", "target": "b", "value": 10.0 }]
+                        }
+                    }
+                }
+            }
+        ]
+    });
+
+    let compiled = compile_value(&doc, &fonts, &images);
+    assert_eq!(compiled.diagnostics().len(), 1);
+    assert_eq!(
+        compiled.diagnostics()[0].code,
+        crate::diagnostic::DiagnosticCode::ChartTooSmall
+    );
+
+    let md_a = compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+    let md_b = compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+    assert_eq!(md_a, md_b);
+
+    let pnl_line = md_a
+        .lines()
+        .find(|l| l.contains("`chart` (`pnl-sankey`)"))
+        .expect("expected pnl-sankey line");
+    assert!(
+        pnl_line.contains("| sankey | plotBox: ")
+            && pnl_line.ends_with("pt | stages: 5 | nodes: 12 | links: 11")
+            && !pnl_line.contains("| x:")
+            && !pnl_line.contains("| y:")
+            && !pnl_line.contains("| clipped"),
+        "unexpected pnl-sankey line: {pnl_line}"
+    );
+
+    let tiny_line = md_a
+        .lines()
+        .find(|l| l.contains("`chart` (`tiny-sankey`)"))
+        .expect("expected tiny-sankey line");
+    assert!(
+        tiny_line.contains("| sankey | plotBox: ") && !tiny_line.contains("| stages:"),
+        "CHART_TOO_SMALL sankey must omit stage/node/link telemetry: {tiny_line}"
+    );
+}

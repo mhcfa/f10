@@ -522,6 +522,15 @@ impl<'a> RenderContext<'a> {
                             );
                         }
                     }
+                    if let Some(sankey) = scene.sankey {
+                        let _ = write!(
+                            out,
+                            " | stages: {} | nodes: {} | links: {}",
+                            sankey.stages(),
+                            sankey.nodes(),
+                            sankey.links(),
+                        );
+                    }
                     match scene.compact_mode {
                         ChartCompactMode::Regular => {}
                         ChartCompactMode::Narrow => out.push_str(" | compact(narrow)"),

@@ -1,6 +1,6 @@
 # Tables and Charts Reference
 
-Presentation `table` contracts, all 14 chart presets, categorical and XY overlay marks, `ValueFormatSpec` formatting, and `exhibit` composition.
+Presentation `table` contracts, all 15 chart presets, categorical and XY overlay marks, `ValueFormatSpec` formatting, and `exhibit` composition.
 
 ## 1. Tables (`table`)
 
@@ -58,7 +58,7 @@ Styling reads `ThemeSpec.tableStyles[tableStyle]` (`UNKNOWN_TABLE_STYLE` if abse
   - Tables with `fr` columns fill available width under `Tight` and `Loose`; no-`fr` tables shrink-wrap under `Loose` and expand `auto` columns proportionally toward unwrapped width when constrained.
   - Emits at most one horizontal `OVERFLOW` (max of table minimum overrun and worst cell/span overrun), vertical `OVERFLOW` if total height exceeds bounds, and deduplicated `MISSING_GLYPH`. Empty cells contribute `0pt` text height.
 
-## 2. Charts (14 Presets & Overlay Marks)
+## 2. Charts (15 Presets & Overlay Marks)
 
 ### `chart(spec: ChartSpec, options?: ChartOptions): ChartNodeSpec | BoxSpec`
 
@@ -69,8 +69,8 @@ Styling reads `ThemeSpec.tableStyles[tableStyle]` (`UNKNOWN_TABLE_STYLE` if abse
 ### Shared Chart Rules
 
 - Active theme: The active scoped theme must define `ThemeSpec.chart` (`MISSING_CHART_THEME`). Charts render at `1pt = 1pt` without title/subtitle/source chrome (use `exhibit()`).
-- Numeric precision & bounds: See `references/primitives-and-layout.md` Section 6 for `f64`/`f32`/`u32` rules across all 14 presets and marks.
-- Eager string validation: Every supplied chart string (categories, step/range/slice/series/point/axis/legend/mark/center labels) must be non-blank (`INVALID_VALUE`) and free of control characters including `\n` (`CONTROL_CHARACTER`), even when unused (for example `forecastLabel` without `forecastStart` or `sizeLabel` when `sizeLegendLoc === "none"`).
+- Numeric precision & bounds: See `references/primitives-and-layout.md` Section 6 for `f64`/`f32`/`u32` rules across all 15 presets and marks.
+- Eager string validation: Every supplied chart string (categories, step/range/slice/stage/node/link/series/point/axis/legend/mark/center labels and IDs) must be non-blank (`INVALID_VALUE`) and free of control characters including `\n` (`CONTROL_CHARACTER`), even when unused (for example `forecastLabel` without `forecastStart` or `sizeLabel` when `sizeLegendLoc === "none"`).
 - Mark `labelPlacement`: Setting `labelPlacement` without `label` on `referenceLine`, `categoryLine`, `band`, or `pointMarker` fails Pass 1 with `INVALID_CHART`.
 - Zero, clipped & degenerate bars: Zero-size, wholly out-of-range, or sub-`f32` zero-size bars omit rect emission. Explicit `yLim`/`xLim` clips plotted geometry without `OVERFLOW` (out-of-range bar labels clamp unclipped).
 - Label headroom: Vertical bar/bridge presets add `12%` auto-domain headroom when `yLim` is omitted and value/total labels are enabled (or reserve minimal outer margin padding under explicit `yLim`). Horizontal bar presets and `footballField` add zero `12%` headroom and always reserve exact measured left/right margins.
@@ -248,6 +248,35 @@ donut({
   - `"inside"`: Inside-only (`CHART_LABEL_COLLISION` if any label cannot fit its wedge).
 - Legend (`PieLegendLoc`): Defaults to `"none"` for `"nameAndPercent"` / `"nameAndValue"` and `"right"` for `"percent"`, `"value"`, or `"none"`. `legendNcol` defaults to `1` on `"right"` and auto-wraps on `"top"`/`"bottom"`. Paint order: wedges -> leaders -> slice labels -> donut center text -> legend.
 
+### `sankey`
+
+```ts
+sankeyNode(id: string, label: string, options?: { color?: string; value?: number }): SankeyNodeSpec;
+sankeyStage(nodes: readonly Maybe<SankeyNodeSpec>[], options?: { label?: string }): SankeyStageSpec;
+sankeyLink(source: string, target: string, value: number, options?: { color?: string }): SankeyLinkSpec;
+
+sankey({
+  stages: readonly Maybe<SankeyStageSpec>[], // >= 2 stages; each stage >= 1 node
+  links: readonly Maybe<SankeyLinkSpec>[],   // >= 1 strict forward link (source.stage < target.stage)
+  valueFmt?, percentFmt?,                    // formats node value and share val / totalInflow (default "{:.0%}")
+  nodeLabels?,                               // "nameAndValue" (default) | "nameAndPercent" | "nameValueAndPercent" | "name" | "none"
+  linkColorMode?,                            // "source" (default) | "target" | "neutral"
+  fillOpacity?,                              // f32 in 0..=1, default 0.38
+}): SankeySpec;
+```
+
+- Non-Cartesian staged flow DAG: Emits zero axes, gridlines, legends, or `marks` (`marks` rejected).
+- Topology & value validation:
+  - Requires `stages.length >= 2`, non-empty `nodes` per stage, non-empty `links`, unique non-blank `node.id` across all stages, resolved `link.source`/`link.target`, strict forward stage order `source.stage < target.stage` (skip-column links supported directly), no duplicate `(source, target)` links, and no isolated nodes (`INVALID_CHART`).
+  - Every `link.value` must be finite `f64 > 0`; each node's derived value is `max(sum_in, sum_out)`, with optional explicit `node.value >= max(sum_in, sum_out)` for lossy funnels (`INVALID_CHART` if `<= 0` or below `max(sum_in, sum_out)`). Per-node/stage sums and `totalInflow = sum_v max(0, val(v) - sum_in(v))` must stay finite `f64` with non-underflowing positive shares and link ratios. Pass 1 eagerly format-checks all resolved node values and shares against `valueFmt`/`percentFmt` even when `nodeLabels === "none"`.
+- Layout, ports & ribbons:
+  - Packs stage `0` centered in declared top-to-bottom order and aligns stages `c > 0` in one pass via incoming-link outgoing-port barycenters + order-preserving 1D PAV (anchoring `in_degree == 0` mid-stage nodes without pulling anchored siblings).
+  - Sorts outgoing ports by target normalized rank and incoming ports by source port Y; paints closed horizontal-tangent cubic Bézier ribbons in descending value order (`link.color ?? modeColor` scaled by `fillOpacity`; `a == 0` omits ribbons and backdrops) behind node bars (`radius: 0pt`, omitting `node.color` cycles `ThemeSpec.chart.series` in stage-major order).
+- Labels & stage headers:
+  - Stage `0` labels anchor `End` outside-left; stage `C - 1` anchors `Start` outside-right; interior stages `1..C-2` anchor `Start` right of their bar (adding a translucent `markerHaloColor` backdrop only when intersecting a visible ribbon).
+  - Multi-part modes render stacked two-line labels (`name` at `tickSize` weight `500` `labelColor`; metric at `valueSize` weight `400` `tnum` `mutedLabelColor`, formatting `nameValueAndPercent` as `"{val} ({pct})"`). Per-column 1D PAV separates labels vertically inside `plotBox` and draws a `0.6pt` `axisColor` connector when a label center shifts outside its bar `[y, y + h]`.
+  - Optional `stages[c].label` reserves one top header band (`axisLabelSize`, weight `600`, `mutedLabelColor`) above `plotBox`. Paint order: ribbons -> node bars -> stage headers -> displaced connectors -> interior label backdrops -> node labels.
+
 ### Categorical Overlay Marks (`marks`)
 
 Shared `MarkLabelPlacement = "inline" | "legend"` applies to `referenceLine`, `categoryLine`, `band`, and `pointMarker` (default `"inline"` when `label` is set; setting `labelPlacement` without `label` fails Pass 1 with `INVALID_CHART`). 0-based `u32` slot indices index `categories`, `steps`, or `ranges`:
@@ -293,7 +322,7 @@ Separate tagged union rejecting categorical marks (`categoryLine`, `categoryBand
 - `clipped` in `toMarkdown("layout")` fires only when an explicit `yLim` or `xLim` clips drawn data or marks (`v < min || v > max`; exact boundary equality stays unclipped):
   - Zero-anchored presets (`timelineBars`, `stackedTimelineBars`, `groupedBars`, `varianceBridge`, `stackedArea`, `horizontalBars`, `groupedHorizontalBars`, `stackedHorizontalBars`): check values/segments/totals, `0.0` baseline (truncated non-zero baselines report `clipped`), and primary/secondary mark values.
   - Non-zero-anchored presets (`footballField`, `multiScenarioLines`, `scatter`, `bubble`): check data points/range bounds and marks (excluding `0.0`); `scatter`, `bubble`, and `secondary` `lineOverlay` evaluate each axis independently against its explicit limit.
-  - `categoryLine`, `category` bands, and polar presets (`pie`/`donut`) never report `clipped`.
+  - `categoryLine`, `category` bands, and non-Cartesian presets (`pie`/`donut`/`sankey`) never report `clipped`.
 
 ## 3. `ValueFormatSpec` Grammar & Standalone Formatters
 
@@ -312,7 +341,7 @@ Separate tagged union rejecting categorical marks (`categoryLine`, `categoryBand
   - `formatNumber(value: number, format?: string): string` (omitted `format` uses grouped shortest decimals).
   - `formatSignedDelta(value: number, format?: string): string` (forces `+` on post-rounding positive values).
   - Requires initialized WASM (lazy auto-init in Node); throws `CONTROL_CHARACTER` on control chars and `INVALID_VALUE` (no `astPath`) on invalid syntax, non-finite values, precision `> 100` or on `d`, `%` overflow, or wrong argument types.
-- Pass 1 eager validation: Validates all chart format specs (`valueFmt`, `xValueFmt`, `yValueFmt`, `sizeFmt`, `percentFmt`, and `lineOverlay` secondary `valueFmt`) against every series/net-total/step/range/slice/overlay value (checking individual stacked segment values when `segmentLabels: "fit"`, `stackedArea` series values and column totals, `bubble` size-legend samples even when `sizeLegendLoc === "none"`, and candidate compact/regular axis ticks, even when labels are disabled), throwing `INVALID_CHART` on syntax, precision, or `%` overflow.
+- Pass 1 eager validation: Validates all chart format specs (`valueFmt`, `xValueFmt`, `yValueFmt`, `sizeFmt`, `percentFmt`, and `lineOverlay` secondary `valueFmt`) against every series/net-total/step/range/slice/sankey-node/overlay value (checking individual stacked segment values when `segmentLabels: "fit"`, `stackedArea` series values and column totals, `bubble` size-legend samples even when `sizeLegendLoc === "none"`, `sankey` resolved node values and shares even when `nodeLabels === "none"`, and candidate compact/regular axis ticks, even when labels are disabled), throwing `INVALID_CHART` on syntax, precision, or `%` overflow.
 
 ## 4. `exhibit` Composition Helper
 

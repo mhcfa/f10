@@ -1422,7 +1422,8 @@ fn category_line_scenario_2_pass1_validation_across_presets_and_xy_rejection() {
             ValidatedChartSpec::Scatter(_)
             | ValidatedChartSpec::Bubble(_)
             | ValidatedChartSpec::Pie(_)
-            | ValidatedChartSpec::Donut(_) => panic!("expected categorical chart preset"),
+            | ValidatedChartSpec::Donut(_)
+            | ValidatedChartSpec::Sankey(_) => panic!("expected categorical chart preset"),
         };
         assert_eq!(marks.len(), 2);
         assert!(matches!(

@@ -351,6 +351,7 @@ where
                 domains: Some(domains),
                 segment_labels: None,
                 polar: None,
+                sankey: None,
             },
             diagnostics,
         });
@@ -564,6 +565,7 @@ where
             domains: Some(domains),
             segment_labels: None,
             polar: None,
+            sankey: None,
         },
         diagnostics,
     })

@@ -766,6 +766,45 @@ export interface DonutSpec {
   readonly legendNcol?: number;
 }
 
+export type SankeyLinkColorMode = "source" | "target" | "neutral";
+
+export type SankeyNodeLabelMode =
+  | "nameAndValue"
+  | "nameAndPercent"
+  | "nameValueAndPercent"
+  | "name"
+  | "none";
+
+export interface SankeyNodeSpec {
+  readonly id: string;
+  readonly label: string;
+  readonly color?: string;
+  readonly value?: number;
+}
+
+export interface SankeyStageSpec {
+  readonly label?: string;
+  readonly nodes: readonly SankeyNodeSpec[];
+}
+
+export interface SankeyLinkSpec {
+  readonly source: string;
+  readonly target: string;
+  readonly value: number;
+  readonly color?: string;
+}
+
+export interface SankeySpec {
+  readonly type: "sankey";
+  readonly stages: readonly SankeyStageSpec[];
+  readonly links: readonly SankeyLinkSpec[];
+  readonly valueFmt?: string;
+  readonly percentFmt?: string;
+  readonly nodeLabels?: SankeyNodeLabelMode;
+  readonly linkColorMode?: SankeyLinkColorMode;
+  readonly fillOpacity?: number;
+}
+
 export type ChartSpec =
   | TimelineBarsSpec
   | StackedTimelineBarsSpec
@@ -780,7 +819,8 @@ export type ChartSpec =
   | ScatterSpec
   | BubbleSpec
   | PieSpec
-  | DonutSpec;
+  | DonutSpec
+  | SankeySpec;
 
 export interface ChartNodeSpec {
   readonly type: "chart";

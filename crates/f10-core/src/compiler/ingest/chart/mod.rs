@@ -4,6 +4,7 @@ mod common;
 mod horizontal;
 mod marks;
 mod polar;
+mod sankey;
 mod theme;
 mod vertical;
 mod xy;
@@ -15,6 +16,7 @@ use self::horizontal::{
     validate_stacked_horizontal_bars,
 };
 use self::polar::{validate_donut, validate_pie};
+use self::sankey::validate_sankey;
 pub(super) use self::theme::validate_chart_theme;
 use self::vertical::{
     validate_grouped_bars, validate_multi_scenario_lines, validate_stacked_area,
@@ -28,8 +30,8 @@ use crate::format::ValueFormatSpec;
 use crate::spec::{
     BarColorMode, BridgeStepKind, BubbleSizeLegendLoc, CategoryLinePosition, ChartLegendLoc,
     ChartMarkerShape, ChartNodeSpec, ChartSpec, ColorSpec, EndLabelMode, FontRoleId,
-    MarkLabelPlacement, PieLegendLoc, SegmentLabelMode, SeriesMarker, SliceLabelMode,
-    SliceLabelPlacement, StrokeStyle, XyAxis,
+    MarkLabelPlacement, PieLegendLoc, SankeyLinkColorMode, SankeyNodeLabelMode, SegmentLabelMode,
+    SeriesMarker, SliceLabelMode, SliceLabelPlacement, StrokeStyle, XyAxis,
 };
 
 /// Validated Pass 1 chart theme (`ThemeSpec.chart`).
@@ -548,6 +550,43 @@ pub(crate) struct ValidatedDonut {
     pub legend_ncol: Option<NonZeroUsize>,
 }
 
+/// Validated Pass 1 node inside `ValidatedSankeyStage`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedSankeyNode {
+    pub id: String,
+    pub label: String,
+    pub color: Option<ColorSpec>,
+    pub value: Option<f64>,
+}
+
+/// Validated Pass 1 stage column inside `ValidatedSankey`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedSankeyStage {
+    pub label: Option<String>,
+    pub nodes: Vec<ValidatedSankeyNode>,
+}
+
+/// Validated Pass 1 flow link inside `ValidatedSankey`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedSankeyLink {
+    pub source: String,
+    pub target: String,
+    pub value: f64,
+    pub color: Option<ColorSpec>,
+}
+
+/// Validated Pass 1 `sankey` preset specification.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedSankey {
+    pub stages: Vec<ValidatedSankeyStage>,
+    pub links: Vec<ValidatedSankeyLink>,
+    pub value_fmt: Option<ValueFormatSpec>,
+    pub percent_fmt: Option<ValueFormatSpec>,
+    pub node_labels: SankeyNodeLabelMode,
+    pub link_color_mode: SankeyLinkColorMode,
+    pub fill_opacity: Option<f32>,
+}
+
 /// Validated Pass 1 chart preset union.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ValidatedChartSpec {
@@ -565,6 +604,7 @@ pub(crate) enum ValidatedChartSpec {
     Bubble(ValidatedBubble),
     Pie(ValidatedPie),
     Donut(ValidatedDonut),
+    Sankey(ValidatedSankey),
 }
 
 /// Validated Pass 1 `chart` leaf node payload.
@@ -633,6 +673,9 @@ pub(super) fn validate_chart(
         }
         ChartSpec::Donut(donut) => {
             ValidatedChartSpec::Donut(validate_donut(donut, &spec_path, active_theme)?)
+        }
+        ChartSpec::Sankey(sankey) => {
+            ValidatedChartSpec::Sankey(validate_sankey(sankey, &spec_path, active_theme)?)
         }
     };
 

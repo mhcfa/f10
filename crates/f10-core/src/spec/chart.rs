@@ -1086,6 +1086,108 @@ pub struct DonutSpec {
     pub legend_ncol: Option<u32>,
 }
 
+/// Ribbon color inheritance mode for `sankey` flow charts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SankeyLinkColorMode {
+    #[default]
+    Source,
+    Target,
+    Neutral,
+}
+
+impl SankeyLinkColorMode {
+    /// Returns `true` when this mode is the default `Source`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::Source => true,
+            Self::Target | Self::Neutral => false,
+        }
+    }
+}
+
+/// Node label formatting mode for `sankey` flow charts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SankeyNodeLabelMode {
+    #[default]
+    NameAndValue,
+    NameAndPercent,
+    NameValueAndPercent,
+    Name,
+    None,
+}
+
+impl SankeyNodeLabelMode {
+    /// Returns `true` when this mode is the default `NameAndValue`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::NameAndValue => true,
+            Self::NameAndPercent | Self::NameValueAndPercent | Self::Name | Self::None => false,
+        }
+    }
+
+    /// Returns `true` when node labels are disabled (`None`).
+    pub(crate) const fn is_none(self) -> bool {
+        match self {
+            Self::None => true,
+            Self::NameAndValue | Self::NameAndPercent | Self::NameValueAndPercent | Self::Name => {
+                false
+            }
+        }
+    }
+}
+
+/// Single uniquely identified node inside a `SankeyStageSpec`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SankeyNodeSpec {
+    pub id: String,
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<f64>,
+}
+
+/// Ordered stage column containing vertical top-to-bottom nodes inside `SankeySpec`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SankeyStageSpec {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub nodes: Vec<SankeyNodeSpec>,
+}
+
+/// Directed forward flow link between two declared nodes in `SankeySpec`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SankeyLinkSpec {
+    pub source: String,
+    pub target: String,
+    pub value: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
+/// Canonical `sankey` staged flow diagram chart preset specification.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SankeySpec {
+    pub stages: Vec<SankeyStageSpec>,
+    pub links: Vec<SankeyLinkSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_fmt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub percent_fmt: Option<String>,
+    #[serde(default, skip_serializing_if = "SankeyNodeLabelMode::is_default")]
+    pub node_labels: SankeyNodeLabelMode,
+    #[serde(default, skip_serializing_if = "SankeyLinkColorMode::is_default")]
+    pub link_color_mode: SankeyLinkColorMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fill_opacity: Option<f32>,
+}
+
 /// Tagged chart preset union embedded inside `ChartNodeSpec`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -1104,6 +1206,7 @@ pub enum ChartSpec {
     Bubble(BubbleSpec),
     Pie(PieSpec),
     Donut(DonutSpec),
+    Sankey(SankeySpec),
 }
 
 /// Canonical `chart` layout leaf node.

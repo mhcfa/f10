@@ -634,6 +634,7 @@ fn render_polar(
             domains: None,
             segment_labels: None,
             polar,
+            sankey: None,
         },
         diagnostics,
     })
@@ -670,6 +671,7 @@ fn too_small_output(
             domains: None,
             segment_labels: None,
             polar: None,
+            sankey: None,
         },
         diagnostics,
     }

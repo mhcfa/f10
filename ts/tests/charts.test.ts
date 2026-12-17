@@ -44,6 +44,10 @@ import {
   pieSlice,
   pointMarker,
   referenceLine,
+  sankey,
+  sankeyLink,
+  sankeyNode,
+  sankeyStage,
   scatter,
   scatterSeries,
   stack,
@@ -4386,5 +4390,290 @@ describe("C11 Scenario 9: stackedArea TypeScript SDK, WASM E2E, PDF & PPTX emiss
       "INVALID_CHART",
       "pages[0].root.spec.endLabels",
     );
+  });
+});
+
+describe("Sankey Scenario 8: WASM/TS E2E, light & dark PDF/debug/PPTX determinism, and Pass 1/Pass 3 parity", () => {
+  it("compiles light P&L and dark lossy funnel sankeys via TS builders with deterministic PDF, debug PDF, and PPTX cubicBezTo", () => {
+    const light = makeLightTheme();
+    const dark = makeDarkTheme(light);
+
+    const doc = document({
+      metadata: { title: "Sankey WASM E2E" },
+      defaultPageSize: { width: 564, height: 264 },
+      themes: { light, dark },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "pnl-light", fill: "canvas" },
+          box(
+            { padding: 12 },
+            chart(
+              sankey({
+                stages: [
+                  sankeyStage(
+                    [
+                      sankeyNode("cloud", "Cloud"),
+                      false,
+                      sankeyNode("ent", "Enterprise"),
+                      null,
+                      sankeyNode("smb", "SMB"),
+                      undefined,
+                      sankeyNode("svcs", "Services"),
+                    ],
+                    { label: "Segments" },
+                  ),
+                  sankeyStage([sankeyNode("rev", "Total Rev")], { label: "Revenue" }),
+                  sankeyStage([sankeyNode("gp", "Gross Profit"), sankeyNode("cogs", "COGS")], {
+                    label: "Gross",
+                  }),
+                  sankeyStage(
+                    [
+                      sankeyNode("opinc", "Operating Inc."),
+                      sankeyNode("rd", "R&D"),
+                      sankeyNode("sga", "SG&A"),
+                    ],
+                    { label: "Operating" },
+                  ),
+                  sankeyStage([sankeyNode("net", "Net Income"), sankeyNode("tax", "Tax")], {
+                    label: "Bottom Line",
+                  }),
+                ],
+                links: [
+                  sankeyLink("cloud", "rev", 420),
+                  sankeyLink("ent", "rev", 310),
+                  sankeyLink("smb", "rev", 170),
+                  sankeyLink("svcs", "rev", 100),
+                  false,
+                  sankeyLink("rev", "gp", 720),
+                  sankeyLink("rev", "cogs", 280),
+                  null,
+                  sankeyLink("gp", "opinc", 300),
+                  sankeyLink("gp", "rd", 240),
+                  sankeyLink("gp", "sga", 180),
+                  sankeyLink("opinc", "net", 240),
+                  sankeyLink("opinc", "tax", 60),
+                ],
+                valueFmt: "${:.0f}M",
+                nodeLabels: "nameValueAndPercent",
+              }),
+              { label: "pnl-sankey" },
+            ),
+          ),
+        ),
+        page(
+          { id: "funnel-dark", theme: "dark", fill: "canvas" },
+          box(
+            { padding: 12 },
+            chart(
+              sankey({
+                stages: [
+                  sankeyStage([sankeyNode("v", "Visitors", { value: 1000, color: "accent" })], {
+                    label: "Visit",
+                  }),
+                  sankeyStage([sankeyNode("s", "Signups")], { label: "Signup" }),
+                  sankeyStage([sankeyNode("a", "Activated")], { label: "Active" }),
+                  sankeyStage([sankeyNode("p", "Paid")], { label: "Paid" }),
+                ],
+                links: [
+                  sankeyLink("v", "s", 400),
+                  sankeyLink("v", "p", 20, { color: "#f59e0b" }),
+                  sankeyLink("s", "a", 180),
+                  sankeyLink("a", "p", 60),
+                ],
+                nodeLabels: "nameValueAndPercent",
+                linkColorMode: "target",
+                fillOpacity: 0.42,
+              }),
+              { label: "funnel-sankey" },
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using compiledA = compile(doc);
+    using compiledB = compile(doc);
+    expect(compiledA.diagnostics()).toEqual([]);
+    expect(compiledA.summary().canEmitPdf).toBe(true);
+
+    const md = compiledA.toMarkdown("layout");
+    expect(md).toMatch(
+      /`chart` \(`pnl-sankey`\).*\| sankey \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| stages: 5 \| nodes: 12 \| links: 11$/m,
+    );
+    expect(md).toMatch(
+      /`chart` \(`funnel-sankey`\).*\| sankey \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| stages: 4 \| nodes: 4 \| links: 4$/m,
+    );
+
+    const pdfA = compiledA.emitPdf();
+    const pdfB = compiledB.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(Buffer.from(pdfA).equals(Buffer.from(pdfB))).toBe(true);
+
+    const dbgA = compiledA.emitDebugPdf();
+    const dbgB = compiledB.emitDebugPdf();
+    expect(pdfHeaderOf(dbgA)).toBe(PDF_HEADER);
+    expect(Buffer.from(dbgA).equals(Buffer.from(dbgB))).toBe(true);
+
+    const pptxA = compiledA.emitPptx();
+    const pptxB = compiledB.emitPptx();
+    expect(Buffer.from(pptxA).equals(Buffer.from(pptxB))).toBe(true);
+    const zipEntries = parseZip(pptxA);
+    const slide1Xml = zipEntries.readText("ppt/slides/slide1.xml");
+    const slide2Xml = zipEntries.readText("ppt/slides/slide2.xml");
+    expect(slide1Xml).toContain("<p:grpSp>");
+    expect(slide1Xml.match(/<a:cubicBezTo>/g)?.length).toBe(22);
+    expect(slide1Xml).toContain("Gross Profit");
+    expect(slide1Xml).toContain("$720M (72%)");
+    expect(slide2Xml).toContain("<p:grpSp>");
+    expect(slide2Xml.match(/<a:cubicBezTo>/g)?.length).toBe(8);
+    expect(slide2Xml).toContain("1,000 (100%)");
+    expect(slide2Xml).toContain("80 (8%)");
+  });
+
+  it("enforces Pass 1 strictness and Pass 3 diagnostics/emit-blocking for sankey via WASM", () => {
+    const light = makeLightTheme();
+
+    // Disallowed `marks` field rejected via Rust deny_unknown_fields (`INVALID_JSON`).
+    const withMarks = {
+      defaultPageSize: { width: 480, height: 240 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "sankey",
+              stages: [{ nodes: [{ id: "a", label: "A" }] }, { nodes: [{ id: "b", label: "B" }] }],
+              links: [{ source: "a", target: "b", value: 10 }],
+              marks: [],
+            },
+          },
+        },
+      ],
+    };
+    expectF10Error(() => Reflect.apply(compile, undefined, [withMarks]), "INVALID_JSON");
+
+    const wrapSpec = (chartSpec: Parameters<typeof chart>[0], w = 480, h = 240) =>
+      document({
+        defaultPageSize: { width: w, height: h },
+        themes: { light },
+        defaultTheme: "light",
+        pages: [page({}, chart(chartSpec))],
+      });
+
+    // Pass 1 validation failures with exact 0-based astPaths.
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            sankey({
+              stages: [sankeyStage([sankeyNode("a", "A")])],
+              links: [sankeyLink("a", "b", 10)],
+            }),
+          ),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.stages",
+    );
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            sankey({
+              stages: [sankeyStage([sankeyNode("a", "A")]), sankeyStage([sankeyNode("b", "B")])],
+              links: [sankeyLink("b", "a", 10)],
+            }),
+          ),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.links[0]",
+    );
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            sankey({
+              stages: [
+                sankeyStage([sankeyNode("a", "A", { value: 5 })]),
+                sankeyStage([sankeyNode("b", "B")]),
+              ],
+              links: [sankeyLink("a", "b", 10)],
+            }),
+          ),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.stages[0].nodes[0].value",
+    );
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            sankey({
+              stages: [sankeyStage([sankeyNode("a", "A")]), sankeyStage([sankeyNode("b", "B")])],
+              links: [sankeyLink("a", "b", 10)],
+              fillOpacity: 1.5,
+            }),
+          ),
+        ),
+      "INVALID_VALUE",
+      "pages[0].root.spec.fillOpacity",
+    );
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            sankey({
+              stages: [
+                sankeyStage([sankeyNode("a", "A", { color: "missingToken" })]),
+                sankeyStage([sankeyNode("b", "B")]),
+              ],
+              links: [sankeyLink("a", "b", 10)],
+            }),
+          ),
+        ),
+      "UNKNOWN_COLOR_TOKEN",
+      "pages[0].root.spec.stages[0].nodes[0].color",
+    );
+
+    // Pass 3 CHART_TOO_SMALL + MISSING_GLYPH parity and EMIT_BLOCKED.
+    using tinyCompiled = compile(
+      wrapSpec(
+        sankey({
+          stages: [
+            sankeyStage([sankeyNode("a", "Alpha \u{4E2D}")], { label: "In" }),
+            sankeyStage([sankeyNode("b", "Beta")]),
+          ],
+          links: [sankeyLink("a", "b", 10)],
+        }),
+        90,
+        70,
+      ),
+    );
+    const tinyCodes = tinyCompiled.diagnostics().map((d) => d.code);
+    expect(tinyCodes).toContain("CHART_TOO_SMALL");
+    expect(tinyCodes).toContain("MISSING_GLYPH");
+    expect(tinyCompiled.toMarkdown("layout")).not.toContain("| stages:");
+    expectF10Error(() => tinyCompiled.emitPdf(), "EMIT_BLOCKED");
+    expectF10Error(() => tinyCompiled.emitPptx(), "EMIT_BLOCKED");
+
+    // Pass 3 CHART_LABEL_COLLISION blocks PDF and PPTX emission.
+    const crowdedNodes = Array.from({ length: 8 }, (_, i) => sankeyNode(`n${i}`, `Node ${i}`));
+    const crowdedLinks = Array.from({ length: 8 }, (_, i) => sankeyLink("root", `n${i}`, 10));
+    using crowdedCompiled = compile(
+      wrapSpec(
+        sankey({
+          stages: [sankeyStage([sankeyNode("root", "Root")]), sankeyStage(crowdedNodes)],
+          links: crowdedLinks,
+        }),
+        420,
+        100,
+      ),
+    );
+    expect(crowdedCompiled.diagnostics().map((d) => d.code)).toContain("CHART_LABEL_COLLISION");
+    expectF10Error(() => crowdedCompiled.emitPdf(), "EMIT_BLOCKED");
+    expectF10Error(() => crowdedCompiled.emitPptx(), "EMIT_BLOCKED");
   });
 });

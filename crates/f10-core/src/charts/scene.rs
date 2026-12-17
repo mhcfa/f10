@@ -390,6 +390,55 @@ impl ChartPolarStats {
     }
 }
 
+/// Solved stage, node, and link counts for rendered Sankey charts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ChartSankeyStats {
+    stages: usize,
+    nodes: usize,
+    links: usize,
+}
+
+impl ChartSankeyStats {
+    /// Constructs validated Sankey telemetry, rejecting `stages < 2`, `nodes < stages`, or `links == 0`.
+    pub fn new(stages: usize, nodes: usize, links: usize) -> Result<Self, ChartError> {
+        if stages < 2 {
+            return Err(ChartError::InvalidInput {
+                field: "sankey.stages",
+                message: format!("stages ({stages}) must be at least 2"),
+            });
+        }
+        if nodes < stages {
+            return Err(ChartError::InvalidInput {
+                field: "sankey.nodes",
+                message: format!("nodes ({nodes}) must be at least stages ({stages})"),
+            });
+        }
+        if links == 0 {
+            return Err(ChartError::InvalidInput {
+                field: "sankey.links",
+                message: "links must be at least 1".to_owned(),
+            });
+        }
+        Ok(Self {
+            stages,
+            nodes,
+            links,
+        })
+    }
+
+    pub const fn stages(self) -> usize {
+        self.stages
+    }
+
+    pub const fn nodes(self) -> usize {
+        self.nodes
+    }
+
+    pub const fn links(self) -> usize {
+        self.links
+    }
+}
+
 /// Pure backend-neutral vector chart output in viewport-local top-left `pt` coordinates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChartScene {
@@ -402,6 +451,7 @@ pub struct ChartScene {
     pub domains: Option<ChartResolvedDomains>,
     pub segment_labels: Option<ChartSegmentLabelStats>,
     pub polar: Option<ChartPolarStats>,
+    pub sankey: Option<ChartSankeyStats>,
 }
 
 /// Chart-local diagnostic lifted 1:1 into `Diagnostic` by Pass 3 layout.
@@ -650,8 +700,9 @@ mod tests {
 
     use crate::charts::scene::{
         ChartAxisBounds, ChartError, ChartMarkerShape, ChartPolarStats, ChartPrimitive,
-        ChartResolvedDomains, ChartScene, ChartSegmentLabelStats, ChartSliceLabelStats,
-        ChartStroke, ChartTextBaseline, ChartViewport, marker_primitive, resolve_baseline_y,
+        ChartResolvedDomains, ChartSankeyStats, ChartScene, ChartSegmentLabelStats,
+        ChartSliceLabelStats, ChartStroke, ChartTextBaseline, ChartViewport, marker_primitive,
+        resolve_baseline_y,
     };
     use crate::geometry::{GeometryError, GeometryErrorKind, Point, Pt, Size};
     use crate::spec::{Rgba, StrokeStyle};
@@ -953,6 +1004,7 @@ mod tests {
         assert_eq_trait::<ChartSegmentLabelStats>();
         assert_eq_trait::<ChartSliceLabelStats>();
         assert_eq_trait::<ChartPolarStats>();
+        assert_eq_trait::<ChartSankeyStats>();
         assert_eq_trait::<ChartScene>();
     }
 
@@ -1065,5 +1117,34 @@ mod tests {
         assert_eq!(with_labels, with_labels_copy);
         assert_eq!(hash_of(&with_labels), hash_of(&with_labels_copy));
         assert_ne!(no_labels, with_labels);
+    }
+
+    #[test]
+    fn chart_sankey_stats_validates_invariants_and_hash_eq() {
+        for (stages, nodes, links, expected_field) in [
+            (0, 0, 1, "sankey.stages"),
+            (1, 2, 1, "sankey.stages"),
+            (2, 1, 1, "sankey.nodes"),
+            (3, 2, 2, "sankey.nodes"),
+            (2, 2, 0, "sankey.links"),
+        ] {
+            assert!(
+                matches!(
+                    ChartSankeyStats::new(stages, nodes, links),
+                    Err(ChartError::InvalidInput { field, .. }) if field == expected_field
+                ),
+                "expected InvalidInput({expected_field}) for ({stages}, {nodes}, {links})"
+            );
+        }
+
+        let stats = ChartSankeyStats::new(5, 12, 11).unwrap();
+        let copy = ChartSankeyStats::new(5, 12, 11).unwrap();
+        let other = ChartSankeyStats::new(2, 2, 1).unwrap();
+        assert_eq!(stats.stages(), 5);
+        assert_eq!(stats.nodes(), 12);
+        assert_eq!(stats.links(), 11);
+        assert_eq!(stats, copy);
+        assert_eq!(hash_of(&stats), hash_of(&copy));
+        assert_ne!(stats, other);
     }
 }
