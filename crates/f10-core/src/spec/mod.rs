@@ -17,7 +17,7 @@ pub(crate) use chart::{
     FootballFieldSpec, GroupedBarsSpec, GroupedHorizontalBarsSpec, GroupedTreemapSpec,
     HorizontalBarsSpec, LineOverlayAxisSpec, MarkLabelPlacement, MultiScenarioLinesSpec,
     PieLegendLoc, PieSliceSpec, PieSpec, SankeyLinkColorMode, SankeyNodeLabelMode, SankeySpec,
-    ScatterSpec, SegmentLabelMode, SeriesMarker, SliceLabelMode, SliceLabelPlacement,
+    ScatterSpec, SegmentLabelMode, SeriesMarker, SliceLabelMode, SliceLabelPlacement, StackMode,
     StackedAreaSpec, StackedHorizontalBarsSpec, StackedTimelineBarsSpec, TimelineBarsSpec,
     TreemapItemSpec, TreemapLabelMode, TreemapLegendLoc, TreemapSort, TreemapSpec, ValueDomainMode,
     VarianceBridgeSpec, XyAxis, XyBandSpanSpec, XyChartMarkSpec, resolve_marker_cycle,
@@ -128,7 +128,7 @@ mod tests {
         LayerItemSpec, LayerSpec, LineSeriesSpec, ListItemSpec, ListMarkerSpec, ListSpec,
         MultiScenarioLinesSpec, NodeSpec, PageEntrySpec, PageId, PageSizeSpec, PageSpec,
         ReferenceLineMarkSpec, RowSpec, RuleSpec, SegmentLabelMode, SeriesMarker, SlotSizeSpec,
-        SpanStyleSpec, StackSpec, StackedHorizontalBarsSpec, StackedTimelineBarsSpec,
+        SpanStyleSpec, StackMode, StackSpec, StackedHorizontalBarsSpec, StackedTimelineBarsSpec,
         StrokeSideSpec, StrokeStyle, TextAlign, TextSpec, TextStyleId, TextStyleSpec, ThemeId,
         ThemeSpec, TimelineBarsSpec, ValueDomainMode, VarianceBridgeSpec, VarianceBridgeStepSpec,
     };
@@ -3734,13 +3734,17 @@ mod tests {
                 value_fmt: None,
                 y_lim: None,
                 fill_opacity: None,
+                stack_mode: StackMode::Absolute,
                 end_labels: EndLabelMode::NameAndValue,
+                category_tick_step: None,
                 legend_loc: None,
                 legend_ncol: None,
                 marks: Vec::new(),
             })
         );
         let ser_min = serde_json::to_string(&parsed_min).unwrap();
+        assert!(!ser_min.contains("stackMode"));
+        assert!(!ser_min.contains("categoryTickStep"));
         assert!(!ser_min.contains("endLabels"));
         assert!(!ser_min.contains("marks"));
         assert!(!ser_min.contains("fillOpacity"));
@@ -3819,6 +3823,39 @@ mod tests {
                 .contains("\"endLabels\":\"name\"")
         );
 
+        // 2b. `stackMode: "percent"` and `categoryTickStep` round-trip; `stackMode: "absolute"` omits default on re-serialize.
+        let pct_json = json!({
+            "type": "stackedArea",
+            "categories": ["Q1", "Q2", "Q3"],
+            "series": [
+                { "name": "Core", "values": [40.0, 45.0, 50.0] },
+                { "name": "Cloud", "values": [20.0, 28.0, 35.0] }
+            ],
+            "stackMode": "percent",
+            "categoryTickStep": 2
+        });
+        let parsed_pct: ChartSpec = serde_json::from_value(pct_json).unwrap();
+        let ser_pct = serde_json::to_string(&parsed_pct).unwrap();
+        assert!(ser_pct.contains("\"stackMode\":\"percent\""));
+        assert!(ser_pct.contains("\"categoryTickStep\":2"));
+        assert_eq!(
+            serde_json::from_str::<ChartSpec>(&ser_pct).unwrap(),
+            parsed_pct
+        );
+
+        let abs_json = json!({
+            "type": "stackedArea",
+            "categories": ["Q1", "Q2"],
+            "series": [{ "name": "A", "values": [1.0, 2.0] }],
+            "stackMode": "absolute"
+        });
+        let parsed_abs: ChartSpec = serde_json::from_value(abs_json).unwrap();
+        assert!(
+            !serde_json::to_string(&parsed_abs)
+                .unwrap()
+                .contains("stackMode")
+        );
+
         // 3. Full DocumentSpec round-trip with stackedArea node.
         let mut doc = minimal_document_json();
         doc["pages"][0]["root"] = json!({
@@ -3840,7 +3877,9 @@ mod tests {
             json!({ "type": "stackedArea", "categories": ["Q1", "Q2"], "series": [{ "name": "A", "values": [1.0, 2.0] }], "segmentLabels": "fit" }),
             json!({ "type": "stackedArea", "categories": ["Q1", "Q2"], "series": [{ "name": "A", "values": [1.0, 2.0] }], "showValues": true }),
             json!({ "type": "stackedArea", "categories": ["Q1", "Q2"], "series": [{ "name": "A", "values": [1.0, 2.0] }], "xLim": { "min": 0.0, "max": 10.0 } }),
-            json!({ "type": "stackedArea", "categories": ["Q1", "Q2"], "series": [{ "name": "A", "values": [1.0, 2.0] }], "stackMode": "percent" }),
+            json!({ "type": "stackedArea", "categories": ["Q1", "Q2"], "series": [{ "name": "A", "values": [1.0, 2.0] }], "stackMode": "relative" }),
+            json!({ "type": "stackedArea", "categories": ["Q1", "Q2"], "series": [{ "name": "A", "values": [1.0, 2.0] }], "stack_mode": "percent" }),
+            json!({ "type": "stackedArea", "categories": ["Q1", "Q2"], "series": [{ "name": "A", "values": [1.0, 2.0] }], "category_tick_step": 2 }),
             json!({ "type": "stackedArea", "categories": ["Q1", "Q2"], "series": [{ "name": "A", "values": [1.0, 2.0] }], "fill_opacity": 0.5 }),
             json!({ "type": "stackedArea", "categories": ["Q1", "Q2"], "series": [{ "name": "A", "values": [1.0, 2.0] }], "end_labels": "none" }),
             json!({ "type": "stackedArea", "categories": ["Q1", "Q2"], "series": [{ "name": "A", "values": [1.0, 2.0], "marker": "circle" }] }),

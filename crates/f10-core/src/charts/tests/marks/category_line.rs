@@ -99,6 +99,7 @@ fn category_line_scenario_3_vertical_and_horizontal_positions_outer_edges_and_de
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         show_values: false,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![
@@ -224,6 +225,7 @@ fn category_line_scenario_3_vertical_and_horizontal_positions_outer_edges_and_de
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
         end_labels: EndLabelMode::None,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![
@@ -449,6 +451,7 @@ fn category_line_scenario_4_auto_domain_and_explicit_limit_clipping_isolation() 
         value_fmt: None,
         y_lim: None,
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -595,6 +598,7 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         show_values: false,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks,
@@ -666,6 +670,7 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         show_values: false,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![
@@ -784,6 +789,7 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
             value_fmt: None,
             y_lim: Some((0.0, 100.0)),
             show_values: false,
+            category_tick_step: None,
             legend_loc: Some(ChartLegendLoc::None),
             legend_ncol: None,
             marks: vec![co_mark.clone()],
@@ -806,6 +812,7 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
             value_fmt: None,
             y_lim: Some((0.0, 100.0)),
             show_values: false,
+            category_tick_step: None,
             legend_loc: Some(ChartLegendLoc::None),
             legend_ncol: None,
             marks: vec![
@@ -877,6 +884,7 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         show_values: true, // centered "53" label sits squarely across category 1 center line
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![
@@ -980,6 +988,7 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
             value_fmt: None,
             y_lim: Some((0.0, 100.0)),
             show_values: false,
+            category_tick_step: None,
             legend_loc: Some(ChartLegendLoc::None),
             legend_ncol: None,
             marks: vec![ChartMark::CategoryLine(CategoryLineMark {
@@ -1028,6 +1037,7 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
             value_fmt: None,
             y_lim: Some((0.0, 100.0)),
             show_values: false,
+            category_tick_step: None,
             legend_loc: Some(ChartLegendLoc::None),
             legend_ncol: None,
             marks: vec![ChartMark::CategoryLine(CategoryLineMark {
@@ -1243,6 +1253,7 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
             value_fmt: None,
             y_lim: Some((0.0, 100.0)),
             show_values: false,
+            category_tick_step: None,
             legend_loc: None,
             legend_ncol: None,
             marks: vec![
@@ -1301,6 +1312,7 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
             value_fmt: None,
             y_lim: None,
             show_values: false,
+            category_tick_step: None,
             legend_loc: None,
             legend_ncol: None,
             marks: vec![legend_cat.clone()],
@@ -1354,6 +1366,7 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
             y_lim: Some((0.0, 100.0)),
             domain_mode: None,
             end_labels: EndLabelMode::NameAndValue,
+            category_tick_step: None,
             legend_loc: None,
             legend_ncol: None,
             marks: vec![legend_cat],
@@ -1398,6 +1411,7 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
             value_fmt: None,
             y_lim: Some((0.0, 30.0)),
             show_values: false,
+            category_tick_step: None,
             legend_loc: None,
             legend_ncol: None,
             marks: vec![ChartMark::CategoryLine(CategoryLineMark {
@@ -1441,6 +1455,7 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
             value_fmt: None,
             y_lim: Some((0.0, 30.0)),
             show_values: false,
+            category_tick_step: None,
             legend_loc: Some(ChartLegendLoc::None),
             legend_ncol: None,
             marks: vec![ChartMark::CategoryLine(CategoryLineMark {
@@ -1478,6 +1493,7 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
         secondary_axis: None,
         forecast_start: None,
         forecast_tick_color: None,
+        category_tick_step: None,
         legend_entries: Vec::new(),
         legend_loc: None,
         legend_ncol: None,

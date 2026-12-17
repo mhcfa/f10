@@ -3691,4 +3691,101 @@ describe("C08 Scenario 12 (normalizers): scatter, bubble & XY mark f64 finitenes
       ).message,
     ).toMatch(/cyclic reference/);
   });
+
+  it("preserves stackMode and normalizes categoryTickStep across all 6 vertical chart specs while passing unknown horizontal keys to Rust", () => {
+    const verticalSpecs = [
+      {
+        type: "timelineBars",
+        categories: ["Q1", "Q2"],
+        values: [10, 20],
+        categoryTickStep: -0,
+      },
+      {
+        type: "stackedTimelineBars",
+        categories: ["Q1", "Q2"],
+        series: [{ name: "A", values: [10, 20] }],
+        categoryTickStep: -0,
+      },
+      {
+        type: "groupedBars",
+        categories: ["Q1", "Q2"],
+        series: [{ name: "A", values: [10, 20] }],
+        categoryTickStep: -0,
+      },
+      {
+        type: "multiScenarioLines",
+        categories: ["Q1", "Q2"],
+        series: [{ name: "Base", values: [10, 20] }],
+        categoryTickStep: -0,
+      },
+      {
+        type: "stackedArea",
+        categories: ["Q1", "Q2"],
+        series: [{ name: "Core", values: [10, 20] }],
+        stackMode: "percent",
+        categoryTickStep: -0,
+      },
+      {
+        type: "varianceBridge",
+        steps: [
+          { label: "Start", kind: "total", value: 100 },
+          { label: "End", kind: "total", value: 100 },
+        ],
+        categoryTickStep: -0,
+      },
+    ] as const;
+
+    for (const spec of verticalSpecs) {
+      const doc = baseDoc({ type: "chart", spec });
+      const norm = assertFiniteDocumentSpec(doc);
+      expect(JSON.parse(serializeDocumentSpec(doc))).toEqual(norm);
+      const root = norm.pages[0]?.root;
+      if (root?.type === "chart" && "categoryTickStep" in root.spec) {
+        expect(Object.is(root.spec.categoryTickStep, 0)).toBe(true);
+        if (root.spec.type === "stackedArea") {
+          expect(root.spec.stackMode).toBe("percent");
+        }
+      } else {
+        expect.unreachable(`expected vertical chart with categoryTickStep for ${spec.type}`);
+      }
+
+      for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, 1e39]) {
+        expectInvalidValueAt(
+          () =>
+            assertFiniteDocumentSpec(
+              baseDoc({
+                type: "chart",
+                spec: { ...spec, categoryTickStep: bad },
+              }),
+            ),
+          "pages[0].root.spec.categoryTickStep",
+        );
+      }
+    }
+
+    // Horizontal spec with unknown `categoryTickStep` passes through `serializeDocumentSpec`
+    // verbatim for Rust `deny_unknown_fields`.
+    const badHoriz = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "horizontalBars",
+              categories: ["A", "B"],
+              values: [10, 20],
+              categoryTickStep: 2,
+            },
+          },
+        },
+      ],
+    };
+    const serialized: unknown = Reflect.apply(serializeDocumentSpec, undefined, [badHoriz]);
+    expect(typeof serialized).toBe("string");
+    if (typeof serialized === "string") {
+      expect(serialized).toContain('"categoryTickStep":2');
+    }
+  });
 });

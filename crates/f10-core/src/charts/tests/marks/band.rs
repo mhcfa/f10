@@ -46,6 +46,7 @@ fn c05_scenario_3_value_band_vertical_and_horizontal_zorder_opacity_edges_and_la
         value_fmt: None,
         y_lim: None,
         show_values: false,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: vec![
@@ -231,6 +232,7 @@ fn c05_scenario_3_value_band_vertical_and_horizontal_zorder_opacity_edges_and_la
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         show_values: false,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: vec![ChartMark::Band(BandMark {
@@ -505,6 +507,7 @@ fn c05_scenario_4_category_band_seamless_slot_adjacency_and_no_clip_vertical_hor
         value_fmt: None,
         y_lim: Some((0.0, 50.0)),
         show_values: false,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: marks.clone(),
@@ -628,6 +631,7 @@ fn c05_scenario_5_explicit_limit_clipping_extreme_spans_and_zero_size_dedup() {
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         show_values: false,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: vec![ChartMark::Band(BandMark {
@@ -958,6 +962,7 @@ fn polish_scenario_8_invisible_band_suppresses_inline_label() {
             value_fmt: None,
             y_lim,
             show_values: false,
+            category_tick_step: None,
             legend_loc: Some(ChartLegendLoc::None),
             legend_ncol: None,
             marks: vec![ChartMark::Band(band)],
@@ -1126,6 +1131,7 @@ fn scenario_7_deferred_band_edge_gap_breaking_and_z_order() {
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),

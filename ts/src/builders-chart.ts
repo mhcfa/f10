@@ -65,6 +65,7 @@ import type {
   StackedAreaSpec,
   StackedHorizontalBarsSpec,
   StackedTimelineBarsSpec,
+  StackMode,
   StackSpec,
   StrokeStyle,
   TimelineBarsSpec,
@@ -232,6 +233,7 @@ export interface TimelineBarsOptions {
   readonly valueFmt?: string;
   readonly yLim?: AxisLimitsInput;
   readonly showValues?: boolean;
+  readonly categoryTickStep?: number;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
   readonly marks?: readonly Maybe<ChartMarkSpec>[];
@@ -246,6 +248,7 @@ export interface StackedTimelineBarsOptions {
   readonly yLim?: AxisLimitsInput;
   readonly showTotals?: boolean;
   readonly segmentLabels?: SegmentLabelMode;
+  readonly categoryTickStep?: number;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
   readonly marks?: readonly Maybe<ChartMarkSpec>[];
@@ -258,6 +261,7 @@ export interface GroupedBarsOptions {
   readonly valueFmt?: string;
   readonly yLim?: AxisLimitsInput;
   readonly showValues?: boolean;
+  readonly categoryTickStep?: number;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
   readonly marks?: readonly Maybe<ChartMarkSpec>[];
@@ -272,6 +276,7 @@ export interface MultiScenarioLinesOptions {
   readonly yLim?: AxisLimitsInput;
   readonly domainMode?: ValueDomainMode;
   readonly endLabels?: EndLabelMode;
+  readonly categoryTickStep?: number;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
   readonly marks?: readonly Maybe<ChartMarkSpec>[];
@@ -285,7 +290,9 @@ export interface StackedAreaOptions {
   readonly valueFmt?: string;
   readonly yLim?: AxisLimitsInput;
   readonly fillOpacity?: number;
+  readonly stackMode?: StackMode;
   readonly endLabels?: EndLabelMode;
+  readonly categoryTickStep?: number;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
   readonly marks?: readonly Maybe<ChartMarkSpec>[];
@@ -303,6 +310,7 @@ export interface VarianceBridgeOptions {
   readonly valueFmt?: string;
   readonly yLim?: AxisLimitsInput;
   readonly showValues?: boolean;
+  readonly categoryTickStep?: number;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
   readonly marks?: readonly Maybe<ChartMarkSpec>[];

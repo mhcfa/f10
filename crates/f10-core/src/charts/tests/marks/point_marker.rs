@@ -37,6 +37,7 @@ fn c05_scenario_6_point_marker_rendering_shapes_obstacles_and_inline_labels() {
         value_fmt: None,
         y_lim: None,
         show_values: false,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: vec![
@@ -172,6 +173,7 @@ fn c05_scenario_6_point_marker_rendering_shapes_obstacles_and_inline_labels() {
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         show_values: false,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: vec![

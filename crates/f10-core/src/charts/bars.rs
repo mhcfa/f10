@@ -9,7 +9,9 @@ use crate::charts::marks::{
     Aabb, BarObstacleSpan, ChartMark, GrowthArrowPadOptions, GrowthArrowPrimaryLabels,
     PrimaryBarLabelHost, PrimaryLabelEntry, SeriesObstacles, apply_growth_arrow_frame_pads,
 };
-use crate::charts::scales::{LinearScale, normalize_f64_zero, validate_series_name};
+use crate::charts::scales::{
+    CompensatedSum, LinearScale, normalize_f64_zero, validate_series_name,
+};
 use crate::charts::scene::{
     ChartAxisBounds, ChartError, ChartPrimitive, ChartText, ChartTextAnchor, ChartTextBaseline,
     TextBoxMetrics, chart_text_aabb, pt_from_f64, pt_non_neg_from_f64,
@@ -1115,39 +1117,36 @@ pub(crate) fn accumulate_stacked_bars<'a, I>(
 where
     I: IntoIterator<Item = &'a [f64]>,
 {
-    let mut pos_sums = vec![0.0_f64; category_count];
-    let mut neg_sums = vec![0.0_f64; category_count];
+    let mut pos_acc = vec![CompensatedSum::default(); category_count];
+    let mut neg_acc = vec![CompensatedSum::default(); category_count];
 
     for (series_idx, values) in series_values.into_iter().enumerate() {
         for (category_idx, &raw_val) in values.iter().enumerate() {
             if raw_val > 0.0 {
-                if let Some(slot) = pos_sums.get_mut(category_idx) {
-                    let next = *slot + raw_val;
-                    if !next.is_finite() {
-                        return Err(StackOverflowError {
-                            series_idx,
-                            category_idx,
-                            sign: StackSign::Positive,
-                        });
-                    }
-                    *slot = next;
-                }
-            } else if raw_val < 0.0
-                && let Some(slot) = neg_sums.get_mut(category_idx)
-            {
-                let next = *slot + raw_val;
-                if !next.is_finite() {
+                if let Some(slot) = pos_acc.get_mut(category_idx)
+                    && slot.add(raw_val).is_none()
+                {
                     return Err(StackOverflowError {
                         series_idx,
                         category_idx,
-                        sign: StackSign::Negative,
+                        sign: StackSign::Positive,
                     });
                 }
-                *slot = next;
+            } else if raw_val < 0.0
+                && let Some(slot) = neg_acc.get_mut(category_idx)
+                && slot.add(raw_val).is_none()
+            {
+                return Err(StackOverflowError {
+                    series_idx,
+                    category_idx,
+                    sign: StackSign::Negative,
+                });
             }
         }
     }
 
+    let pos_sums: Vec<f64> = pos_acc.into_iter().map(CompensatedSum::total).collect();
+    let neg_sums: Vec<f64> = neg_acc.into_iter().map(CompensatedSum::total).collect();
     let mut net_totals = Vec::with_capacity(category_count);
     for (pos, neg) in pos_sums.iter().copied().zip(neg_sums.iter().copied()) {
         net_totals.push(normalize_f64_zero(pos + neg));
@@ -1507,6 +1506,7 @@ mod tests {
                 secondary_axis: None,
                 forecast_start: None,
                 forecast_tick_color: None,
+                category_tick_step: None,
                 legend_entries: Vec::new(),
                 legend_loc: None,
                 legend_ncol: None,

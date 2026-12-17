@@ -6,8 +6,8 @@ use crate::charts::marks::bar_label::{
     PrimaryLabelPlacementState, PrimaryLabelTable, RelocationEnv, try_relocate_bar_label_crown,
 };
 use crate::charts::marks::common::{
-    CanvasMarkEnv, InlineLabelColor, InlineLabelRequest, LabeledRect, MARK_LABEL_EDGE_INSET_PT,
-    MarkRenderEnv, PlotCanvas, inline_label, mark_label_gap_pt, place_scored_inline_label,
+    CanvasMarkEnv, InlineLabelColor, InlineLabelRequest, MARK_LABEL_EDGE_INSET_PT, MarkRenderEnv,
+    PlotCanvas, inline_label, mark_label_gap_pt, place_scored_inline_label,
 };
 use crate::charts::marks::geom::{
     Aabb, AxisSpanOrientation, Segment2D, SeriesObstacles, break_axis_aligned_intervals,
@@ -19,7 +19,7 @@ use crate::charts::marks::{
 use crate::charts::scales::normalize_f64_zero;
 use crate::charts::scene::{
     ChartClipState, ChartError, ChartPrimitive, ChartStroke, ChartTextAnchor, ChartTextBaseline,
-    pt_from_f64, pt_non_neg_from_f64,
+    LabeledRect, pt_from_f64, pt_non_neg_from_f64,
 };
 use crate::charts::theme::ResolvedChartViewport;
 use crate::geometry::{Point, Pt, Rect};

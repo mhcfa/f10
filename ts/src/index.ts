@@ -364,6 +364,7 @@ export type {
   StackedAreaSpec,
   StackedHorizontalBarsSpec,
   StackedTimelineBarsSpec,
+  StackMode,
   StackSpec,
   StrokeSideSpec,
   StrokeStyle,

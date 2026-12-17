@@ -140,6 +140,7 @@ import type {
   StackedHorizontalBarsSpec,
   StackedTimelineBarsOptions,
   StackedTimelineBarsSpec,
+  StackMode,
   StackSpec,
   TreemapGroupOptions,
   TreemapGroupSpec,
@@ -3061,5 +3062,68 @@ describe("C11 Scenario 9: areaSeries and stackedArea canonical builders", () => 
     expectTypeOf(treemapGroup).parameter(2).toEqualTypeOf<TreemapGroupOptions | undefined>();
     expectTypeOf(treemap).parameter(0).toEqualTypeOf<TreemapOptions>();
     expectTypeOf(groupedTreemap).parameter(0).toEqualTypeOf<GroupedTreemapOptions>();
+  });
+
+  it("supports stackMode on stackedArea and categoryTickStep across all 6 vertical chart builders", () => {
+    const sa = stackedArea({
+      categories: ["FY24", "FY25"],
+      series: [areaSeries("Core", [45, 33]), areaSeries("Cloud", [55, 70])],
+      stackMode: "percent",
+      categoryTickStep: 3,
+    });
+    expect(sa.stackMode).toBe("percent");
+    expect(sa.categoryTickStep).toBe(3);
+    assertNoUndefinedOwnProperties(sa);
+
+    const tb = timelineBars({
+      categories: ["Q1", "Q2", "Q3"],
+      values: [10, 20, 30],
+      categoryTickStep: -0,
+    });
+    expect(Object.is(tb.categoryTickStep, 0)).toBe(true);
+
+    const stb = stackedTimelineBars({
+      categories: ["Q1", "Q2", "Q3"],
+      series: [barSeries("A", [10, 20, 30])],
+      categoryTickStep: 2,
+    });
+    expect(stb.categoryTickStep).toBe(2);
+
+    const gb = groupedBars({
+      categories: ["Q1", "Q2", "Q3"],
+      series: [barSeries("A", [10, 20, 30])],
+      categoryTickStep: 2,
+    });
+    expect(gb.categoryTickStep).toBe(2);
+
+    const msl = multiScenarioLines({
+      categories: ["Q1", "Q2", "Q3"],
+      series: [lineSeries("Base", [10, 20, 30])],
+      categoryTickStep: 2,
+    });
+    expect(msl.categoryTickStep).toBe(2);
+
+    const vb = varianceBridge({
+      steps: [bridgeTotal("Start", 100), bridgeDelta("Price", 10), bridgeTotal("End", 110)],
+      categoryTickStep: 2,
+    });
+    expect(vb.categoryTickStep).toBe(2);
+
+    // Eager F10Error("INVALID_VALUE") on non-finite / f32-overflow categoryTickStep.
+    for (const badStep of [Number.NaN, Number.POSITIVE_INFINITY, 1e39]) {
+      expect(
+        expectF10Error(
+          () =>
+            stackedArea({
+              categories: ["Q1", "Q2"],
+              series: [areaSeries("A", [10, 20])],
+              categoryTickStep: badStep,
+            }),
+          "INVALID_VALUE",
+        ).astPath,
+      ).toBe("categoryTickStep");
+    }
+
+    expectTypeOf<StackMode>().toEqualTypeOf<"absolute" | "percent">();
   });
 });

@@ -4,7 +4,7 @@ use crate::charts::legend::FrameSpacing;
 use crate::charts::scales::{BandScale, LinearScale, NiceLinearDomain};
 use crate::charts::scene::{
     ChartError, ChartPrimitive, ChartStroke, ChartText, ChartTextAnchor, ChartTextBaseline,
-    TextBoxMetrics, chart_text_aabb, point_from_f64, pt_from_f64, pt_non_neg_from_f64,
+    LabeledRect, TextBoxMetrics, chart_text_aabb, point_from_f64, pt_from_f64, pt_non_neg_from_f64,
 };
 use crate::charts::theme::{ChartTheme, resolve_legible_label_color};
 use crate::geometry::{Point, Rect};
@@ -13,7 +13,8 @@ use crate::spec::StrokeStyle;
 use super::layout::MeasuredFrameMetrics;
 use super::{
     AXIS_LABEL_WEIGHT, AXIS_LINE_WIDTH_PT, CartesianFrameSpec, ChartOrientation,
-    FORECAST_TICK_WEIGHT, SolvedPlotBox, TICK_WEIGHT,
+    FORECAST_TICK_WEIGHT, SolvedPlotBox, TICK_WEIGHT, effective_category_tick_step,
+    should_render_category_tick,
 };
 
 pub(super) const GRIDLINE_WIDTH_PT: f64 = 0.5;
@@ -279,6 +280,7 @@ pub(super) fn push_frame_text(
 pub(super) fn emit_axis_labels_and_ticks(
     primitives: &mut Vec<ChartPrimitive>,
     label_boxes: &mut Vec<Rect>,
+    category_tick_boxes: &mut Vec<LabeledRect>,
     env: &AxisRenderEnv<'_>,
 ) -> Result<EmittedAxisLabelBoxes, ChartError> {
     let plot_box = env.solved.plot_box;
@@ -339,7 +341,11 @@ pub(super) fn emit_axis_labels_and_ticks(
                 "category.y",
                 bottom + cat_bottom_offset + env.spacing.tick_gap,
             )?;
+            let cat_step = effective_category_tick_step(env.spec);
             for (idx, cat) in env.spec.categories.iter().enumerate() {
+                if !should_render_category_tick(idx, cat_step) {
+                    continue;
+                }
                 if let Some(cx) = env.category_scale.center(idx) {
                     let is_forecast = env.spec.forecast_start.is_some_and(|fs| idx >= fs);
                     let (weight, color) = if is_forecast {
@@ -347,7 +353,7 @@ pub(super) fn emit_axis_labels_and_ticks(
                     } else {
                         (TICK_WEIGHT, env.theme.label_color)
                     };
-                    push_frame_text(
+                    let emitted = push_frame_text(
                         primitives,
                         label_boxes,
                         ChartText {
@@ -361,8 +367,14 @@ pub(super) fn emit_axis_labels_and_ticks(
                             tnum: false,
                             color,
                         },
-                        env.metrics.category_metrics.get(idx).copied(),
+                        env.metrics.category_metrics.get(idx).copied().flatten(),
                     )?;
+                    if let Some(rect) = emitted {
+                        category_tick_boxes.push(LabeledRect {
+                            rect,
+                            text: cat.clone(),
+                        });
+                    }
                 }
             }
 
@@ -506,7 +518,7 @@ pub(super) fn emit_axis_labels_and_ticks(
                             tnum: false,
                             color,
                         },
-                        env.metrics.category_metrics.get(idx).copied(),
+                        env.metrics.category_metrics.get(idx).copied().flatten(),
                     )?;
                 }
             }

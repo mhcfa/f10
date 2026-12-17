@@ -2,6 +2,7 @@
 //! slab clipping, active-interval splitting, two-pass fill/stroke z-order, right-edge 1D PAV
 //! endpoint labels, filled-area trapezoid obstacles, and shared overlay marks.
 
+use std::borrow::Cow;
 use std::num::NonZeroUsize;
 
 use crate::charts::bars::{BarSeriesInput, PreparedBarSeries, prepare_bar_series};
@@ -25,19 +26,41 @@ use crate::charts::multi_scenario_lines::{
     cap_center_offsets, category_center, emit_right_edge_end_labels, end_label_gap_pt,
     end_label_min_gap_pt,
 };
-use crate::charts::scales::{normalize_f64_zero, validate_categories};
+use crate::charts::scales::{CompensatedSum, normalize_f64_zero, validate_categories};
 use crate::charts::scene::{
     ChartClipState, ChartError, ChartOutput, ChartPrimitive, ChartStackedAreaStats, ChartStroke,
     ChartViewport, TextBoxMetrics, pt_from_f64, pt_non_neg_from_f64,
 };
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
-use crate::format::{ValueFormatSpec, format_number};
+use crate::format::{FormatError, ValueFormatSpec, format_number};
 use crate::geometry::{Point, Pt};
-use crate::spec::{EndLabelMode, Rgba, StrokeStyle};
+use crate::spec::{EndLabelMode, Rgba, StackMode, StrokeStyle};
 use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
 
 /// Default fill alpha multiplier for `stackedArea` bands when `fill_opacity` is omitted.
 pub const DEFAULT_STACKED_AREA_FILL_OPACITY: f32 = 0.78;
+
+/// Default `valueFmt` applied to `stackedArea` when `stack_mode == StackMode::Percent` and
+/// `value_fmt` is omitted.
+pub(crate) const DEFAULT_STACKED_AREA_PERCENT_FMT: &str = "{:.0%}";
+
+/// Resolves the effective `ValueFormatSpec` for `stackedArea`: explicit `value_fmt` always wins;
+/// omitted `value_fmt` defaults to `"{:.0%}"` under `StackMode::Percent` and `None` under
+/// `StackMode::Absolute`.
+pub(crate) fn resolve_stacked_area_value_fmt<'a>(
+    stack_mode: StackMode,
+    value_fmt: Option<&'a ValueFormatSpec>,
+) -> Result<Option<Cow<'a, ValueFormatSpec>>, FormatError> {
+    if let Some(explicit) = value_fmt {
+        return Ok(Some(Cow::Borrowed(explicit)));
+    }
+    match stack_mode {
+        StackMode::Absolute => Ok(None),
+        StackMode::Percent => Ok(Some(Cow::Owned(ValueFormatSpec::parse(
+            DEFAULT_STACKED_AREA_PERCENT_FMT,
+        )?))),
+    }
+}
 
 const STACKED_AREA_STROKE_REGULAR_PT: f64 = 1.25;
 const STACKED_AREA_STROKE_COMPACT_PT: f64 = 1.0;
@@ -60,7 +83,9 @@ pub struct StackedAreaInput {
     pub value_fmt: Option<ValueFormatSpec>,
     pub y_lim: Option<(f64, f64)>,
     pub fill_opacity: Option<f32>,
+    pub stack_mode: StackMode,
     pub end_labels: EndLabelMode,
+    pub category_tick_step: Option<NonZeroUsize>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
     pub marks: Vec<ChartMark>,
@@ -78,17 +103,35 @@ pub(crate) enum StackedAreaAccumError {
         series_idx: usize,
         category_idx: usize,
     },
+    ZeroColumnTotal {
+        category_idx: usize,
+    },
+    ShareUnderflow {
+        series_idx: usize,
+        category_idx: usize,
+    },
 }
 
-/// Monotonic cumulative upper envelopes per series (`upper[s][c] = sum_{k=0..=s} values[k][c]`).
+/// Monotonic cumulative upper envelopes per series (`upper[s][c] = sum_{k=0..=s} values[k][c]`,
+/// normalized to `[0.0, 1.0]` under `StackMode::Percent`).
 pub(crate) struct StackedAreaLayers {
     upper: Vec<Vec<f64>>,
+    normalized_values: Option<Vec<Vec<f64>>>,
 }
 
 impl StackedAreaLayers {
     /// Returns the total stacked column heights (`upper[S - 1]`).
     pub(crate) fn totals(&self) -> &[f64] {
         self.upper.last().map_or(&[], Vec::as_slice)
+    }
+
+    /// Returns effective per-series values for `series_idx` (normalized shares under
+    /// `StackMode::Percent`, raw `fallback` slice under `StackMode::Absolute`).
+    pub(crate) fn series_values<'a>(&'a self, series_idx: usize, fallback: &'a [f64]) -> &'a [f64] {
+        self.normalized_values
+            .as_ref()
+            .and_then(|rows| rows.get(series_idx))
+            .map_or(fallback, Vec::as_slice)
     }
 
     fn lower_boundary(&self, series_idx: usize, category_idx: usize) -> f64 {
@@ -113,10 +156,12 @@ impl StackedAreaLayers {
 }
 
 /// Validates non-negativity across all series and accumulates monotonic stacked envelopes,
-/// rejecting negative values and finite-`f64` cumulative column sum overflows.
+/// rejecting negative values, finite-`f64` cumulative column sum overflows, and (under
+/// `StackMode::Percent`) all-zero columns or positive shares underflowing to `0.0`.
 pub(crate) fn accumulate_stacked_area(
     category_count: usize,
     series_values: &[&[f64]],
+    stack_mode: StackMode,
 ) -> Result<StackedAreaLayers, StackedAreaAccumError> {
     for (series_idx, values) in series_values.iter().enumerate() {
         for (category_idx, &raw_val) in values.iter().enumerate() {
@@ -130,6 +175,7 @@ pub(crate) fn accumulate_stacked_area(
         }
     }
 
+    let mut col_sums = vec![CompensatedSum::default(); category_count];
     let mut upper: Vec<Vec<f64>> = Vec::with_capacity(series_values.len());
     for (series_idx, values) in series_values.iter().enumerate() {
         let mut row = Vec::with_capacity(category_count);
@@ -144,19 +190,68 @@ pub(crate) fn accumulate_stacked_area(
                     .copied()
                     .unwrap_or(0.0)
             };
-            let next = prev + val;
-            if !next.is_finite() {
-                return Err(StackedAreaAccumError::Overflow {
+            let next = col_sums
+                .get_mut(category_idx)
+                .and_then(|acc| acc.add(val))
+                .ok_or(StackedAreaAccumError::Overflow {
                     series_idx,
                     category_idx,
-                });
-            }
-            row.push(normalize_f64_zero(next));
+                })?;
+            row.push(normalize_f64_zero(next.max(prev)));
         }
         upper.push(row);
     }
 
-    Ok(StackedAreaLayers { upper })
+    match stack_mode {
+        StackMode::Absolute => Ok(StackedAreaLayers {
+            upper,
+            normalized_values: None,
+        }),
+        StackMode::Percent => {
+            let raw_totals: Vec<f64> = upper
+                .last()
+                .cloned()
+                .unwrap_or_else(|| vec![0.0; category_count]);
+            for (category_idx, &total) in raw_totals.iter().enumerate() {
+                if total == 0.0 {
+                    return Err(StackedAreaAccumError::ZeroColumnTotal { category_idx });
+                }
+            }
+
+            let mut normalized_values: Vec<Vec<f64>> = Vec::with_capacity(series_values.len());
+            for (series_idx, values) in series_values.iter().enumerate() {
+                let mut share_row = Vec::with_capacity(category_count);
+                for (category_idx, &raw_total) in raw_totals.iter().enumerate() {
+                    let raw_val = values.get(category_idx).copied().unwrap_or(0.0);
+                    let share = if raw_val == 0.0 {
+                        0.0
+                    } else {
+                        let ratio = raw_val / raw_total;
+                        if !ratio.is_finite() || ratio == 0.0 {
+                            return Err(StackedAreaAccumError::ShareUnderflow {
+                                series_idx,
+                                category_idx,
+                            });
+                        }
+                        normalize_f64_zero(ratio)
+                    };
+                    share_row.push(share);
+                }
+                normalized_values.push(share_row);
+            }
+
+            for row in &mut upper {
+                for (entry, &raw_total) in row.iter_mut().zip(&raw_totals) {
+                    *entry = normalize_f64_zero(*entry / raw_total);
+                }
+            }
+
+            Ok(StackedAreaLayers {
+                upper,
+                normalized_values: Some(normalized_values),
+            })
+        }
+    }
 }
 
 struct PreparedEndLabel {
@@ -178,7 +273,7 @@ struct PreparedAreaEndLabels {
 
 fn premeasure_area_end_labels(
     series: &[PreparedBarSeries],
-    last_cat_idx: usize,
+    layers: &StackedAreaLayers,
     end_labels: EndLabelMode,
     value_fmt: Option<&ValueFormatSpec>,
     resolved_vp: ResolvedChartViewport,
@@ -186,6 +281,17 @@ fn premeasure_area_end_labels(
     fonts: &dyn FontMeasurer,
 ) -> Result<PreparedAreaEndLabels, ChartError> {
     let end_label_gap = end_label_gap_pt(resolved_vp.is_compact);
+    let Some(last_cat_idx) = layers.totals().len().checked_sub(1) else {
+        return Ok(PreparedAreaEndLabels {
+            labels: Vec::new(),
+            missing_glyphs: Vec::new(),
+            end_label_gap,
+            right_pad: Pt::ZERO,
+            top_pad: Pt::ZERO,
+            max_right_top_offset: 0.0,
+            max_right_bot_offset: 0.0,
+        });
+    };
     if end_labels == EndLabelMode::None {
         return Ok(PreparedAreaEndLabels {
             labels: Vec::new(),
@@ -218,8 +324,12 @@ fn premeasure_area_end_labels(
     let mut max_right_top_offset = 0.0_f64;
     let mut max_right_bot_offset = 0.0_f64;
 
-    for s in series {
-        let last_val = s.values.get(last_cat_idx).copied().unwrap_or(0.0);
+    for (s_idx, s) in series.iter().enumerate() {
+        let last_val = layers
+            .series_values(s_idx, &s.values)
+            .get(last_cat_idx)
+            .copied()
+            .unwrap_or(0.0);
         let text = match end_labels {
             EndLabelMode::None => None,
             EndLabelMode::Name => Some(s.name.clone()),
@@ -311,8 +421,8 @@ pub fn render_stacked_area(
         .iter()
         .map(|s| s.values.as_slice())
         .collect();
-    let layers = accumulate_stacked_area(spec.categories.len(), &series_slices).map_err(|err| {
-        match err {
+    let layers = accumulate_stacked_area(spec.categories.len(), &series_slices, spec.stack_mode)
+        .map_err(|err| match err {
             StackedAreaAccumError::NegativeValue {
                 series_idx,
                 category_idx,
@@ -332,15 +442,31 @@ pub fn render_stacked_area(
                     "series[{series_idx}].values[{category_idx}] causes cumulative sum overflow at category {category_idx}"
                 ),
             },
-        }
-    })?;
+            StackedAreaAccumError::ZeroColumnTotal { category_idx } => ChartError::InvalidInput {
+                field: "series",
+                message: format!(
+                    "stack_mode `percent` requires cumulative column total at category {category_idx} to be > 0"
+                ),
+            },
+            StackedAreaAccumError::ShareUnderflow {
+                series_idx,
+                category_idx,
+            } => ChartError::InvalidInput {
+                field: "series",
+                message: format!(
+                    "series[{series_idx}].values[{category_idx}] share underflows to 0 relative to category {category_idx} total"
+                ),
+            },
+        })?;
+    let effective_value_fmt =
+        resolve_stacked_area_value_fmt(spec.stack_mode, spec.value_fmt.as_ref())?;
 
     let last_cat_idx = spec.categories.len() - 1;
     let mut prepared_end_labels = premeasure_area_end_labels(
         &prepared_series,
-        last_cat_idx,
+        &layers,
         spec.end_labels,
-        spec.value_fmt.as_ref(),
+        effective_value_fmt.as_deref(),
         resolved_vp,
         theme,
         fonts,
@@ -389,10 +515,11 @@ pub fn render_stacked_area(
         explicit_lim: spec.y_lim,
         band_padding: 0.0,
         axis_label: spec.axis_label.clone(),
-        value_fmt: spec.value_fmt.clone(),
+        value_fmt: effective_value_fmt.as_deref().cloned(),
         secondary_axis,
         forecast_start: spec.forecast_start,
         forecast_tick_color: None,
+        category_tick_step: spec.category_tick_step,
         legend_entries,
         legend_loc,
         legend_ncol: spec.legend_ncol,
@@ -487,7 +614,13 @@ pub fn render_stacked_area(
                 }
                 let area_out = (!all_fills_visible).then_some(&mut series_obstacles.areas);
                 let emitted = emit_series_band_fills(
-                    ctx, s_idx, &s.values, &layers, &xs, fill_color, area_out,
+                    ctx,
+                    s_idx,
+                    layers.series_values(s_idx, &s.values),
+                    &layers,
+                    &xs,
+                    fill_color,
+                    area_out,
                 )?;
                 any_fill_emitted |= emitted;
             }
@@ -518,7 +651,7 @@ pub fn render_stacked_area(
                 emit_series_top_stroke(
                     ctx,
                     s_idx,
-                    &s.values,
+                    layers.series_values(s_idx, &s.values),
                     &layers,
                     &xs,
                     stroke,

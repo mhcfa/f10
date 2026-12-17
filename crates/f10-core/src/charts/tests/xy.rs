@@ -7,9 +7,10 @@ use super::{
     rgb, sample_theme,
 };
 use crate::charts::marks::{
-    Aabb, AxisLimitKind, LabeledRect, SeriesObstacles, XyAxisLimitKinds,
+    Aabb, AxisLimitKind, SeriesObstacles, XyAxisLimitKinds,
     finalize_xy_overlay_marks_and_collisions, scale_rgba_alpha,
 };
+use crate::charts::scene::LabeledRect;
 use crate::charts::xy::bubble::{
     BUBBLE_MAX_RADIUS_COMPACT_PT, BUBBLE_MAX_RADIUS_REGULAR_PT, BUBBLE_MIN_RADIUS_COMPACT_PT,
     BUBBLE_MIN_RADIUS_REGULAR_PT, bubble_radius, compute_bubble_size_legend_samples,

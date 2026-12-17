@@ -7,11 +7,10 @@ use crate::charts::cartesian::{
     ValueDomainMode, XyCartesianFrameSpec, render_xy_cartesian_frame_with_premeasured,
 };
 use crate::charts::marks::{
-    Aabb, AxisLimitKind, LabeledRect, MIN_VISIBLE_BAND_SWATCH_OPACITY, PresetLegendDefault,
-    SeriesObstacles, XyAxisLimitKinds, XyChartMark, callout_dot_outer_radius_pt,
-    collect_xy_hard_obstacles, collect_xy_mark_domain_values,
-    finalize_xy_overlay_marks_and_collisions, mark_label_gap_pt, resolve_xy_chart_legend,
-    scale_rgba_alpha, validate_xy_marks,
+    Aabb, AxisLimitKind, MIN_VISIBLE_BAND_SWATCH_OPACITY, PresetLegendDefault, SeriesObstacles,
+    XyAxisLimitKinds, XyChartMark, callout_dot_outer_radius_pt, collect_xy_hard_obstacles,
+    collect_xy_mark_domain_values, finalize_xy_overlay_marks_and_collisions, mark_label_gap_pt,
+    resolve_xy_chart_legend, scale_rgba_alpha, validate_xy_marks,
 };
 use crate::charts::scales::{
     compute_explicit_linear_ticks, normalize_f64_zero, validate_optional_chart_text,
@@ -19,7 +18,8 @@ use crate::charts::scales::{
 };
 use crate::charts::scene::{
     ChartError, ChartMarkerShape, ChartOutput, ChartPrimitive, ChartStroke, ChartText,
-    ChartTextAnchor, ChartTextBaseline, ChartViewport, chart_text_aabb, pt_non_neg_from_f64,
+    ChartTextAnchor, ChartTextBaseline, ChartViewport, LabeledRect, chart_text_aabb,
+    pt_non_neg_from_f64,
 };
 use crate::charts::theme::{ChartTheme, choose_contrasting_color};
 use crate::format::{ValueFormatSpec, format_fixed_grouped};

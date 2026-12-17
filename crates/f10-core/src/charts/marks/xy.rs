@@ -10,7 +10,7 @@ use crate::charts::marks::callout::{
     CalloutHardObstacles, ResolvedCallout, render_resolved_callouts,
 };
 use crate::charts::marks::collision::detect_chart_label_collisions;
-use crate::charts::marks::common::{CanvasMarkEnv, LabeledRect, PlotCanvas, inline_label};
+use crate::charts::marks::common::{CanvasMarkEnv, PlotCanvas, inline_label};
 use crate::charts::marks::geom::{Aabb, AxisSpanOrientation, SeriesObstacles};
 use crate::charts::marks::point_marker::{ResolvedPointMarker, render_resolved_point_markers};
 use crate::charts::marks::reference_line::{
@@ -25,7 +25,7 @@ use crate::charts::marks::{
     validate_mark_finite_f64, validate_mark_label_and_placement, validate_numeric_band_span,
 };
 use crate::charts::scales::{LinearScale, normalize_f64_zero, validate_chart_text};
-use crate::charts::scene::{ChartClipState, ChartError, ChartMarkerShape};
+use crate::charts::scene::{ChartClipState, ChartError, ChartMarkerShape, LabeledRect};
 use crate::charts::theme::ChartTheme;
 use crate::geometry::Pt;
 use crate::spec::{MarkLabelPlacement, Rgba, StrokeStyle, XyAxis};

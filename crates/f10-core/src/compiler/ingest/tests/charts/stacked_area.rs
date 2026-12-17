@@ -307,3 +307,285 @@ fn c11_scenario_2_pass1_stacked_area_validation_normalization_and_exact_error_pa
     assert_eq!(err.code(), ErrorCode::InvalidChart);
     assert_eq!(err.ast_path(), Some("pages[0].root.spec.yLim"));
 }
+
+#[test]
+fn scenario_2_and_3_pass1_stacked_area_percent_mode_validation() {
+    // 1. Huge raw values (`1e307`) succeed under `stackMode: "percent"` both with omitted
+    //    `valueFmt` (default `"{:.0%}"`) and explicit `"{:.0%}"` — Pass 1 validates normalized shares.
+    for explicit_fmt in [None, Some("{:.0%}"), Some("{:.1%}")] {
+        let mut huge = stacked_area_doc_base();
+        let spec = huge["pages"][0]["root"]["spec"].as_object_mut().unwrap();
+        spec.insert("stackMode".to_owned(), json!("percent"));
+        spec.insert("marks".to_owned(), json!([]));
+        spec.remove("forecastStart");
+        spec["series"] = json!([
+            { "name": "BigA", "values": [1e307, 0.0, 1e307, 2e307] },
+            { "name": "BigB", "values": [1e307, 1e307, 3e307, 2e307] }
+        ]);
+        if let Some(fmt) = explicit_fmt {
+            spec.insert("valueFmt".to_owned(), json!(fmt));
+        } else {
+            spec.remove("valueFmt");
+        }
+        assert!(
+            ingest_value(&huge).is_ok(),
+            "1e307 raw values with valueFmt={explicit_fmt:?} must pass Pass 1 under percent mode"
+        );
+    }
+
+    // 2. Primary `lineOverlay` with `1e307` STILL fails Pass 1 `PercentageOverflow` even when
+    //    `valueFmt` is omitted (effective default `"{:.0%}"` validates primary mark values).
+    let mut bad_overlay = stacked_area_doc_base();
+    {
+        let spec = bad_overlay["pages"][0]["root"]["spec"]
+            .as_object_mut()
+            .unwrap();
+        spec.insert("stackMode".to_owned(), json!("percent"));
+        spec.remove("valueFmt");
+        spec.remove("forecastStart");
+        spec.insert(
+            "marks".to_owned(),
+            json!([{
+                "type": "lineOverlay",
+                "values": [0.2, 1e307, 0.4, 0.5],
+                "axis": { "type": "primary" },
+                "label": "HugeOverlay"
+            }]),
+        );
+    }
+    let err = ingest_value(&bad_overlay).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.spec.marks[0].values[1]")
+    );
+
+    // 3. Explicit `yLim: { min: 0, max: 1e307 }` fails Pass 1 `PercentageOverflow` under default `"{:.0%}"`.
+    let mut bad_ylim = stacked_area_doc_base();
+    {
+        let spec = bad_ylim["pages"][0]["root"]["spec"]
+            .as_object_mut()
+            .unwrap();
+        spec.insert("stackMode".to_owned(), json!("percent"));
+        spec.remove("valueFmt");
+        spec.remove("forecastStart");
+        spec.insert("marks".to_owned(), json!([]));
+        spec.insert("yLim".to_owned(), json!({ "min": 0.0, "max": 1e307 }));
+    }
+    let err = ingest_value(&bad_ylim).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.yLim"));
+
+    // 4. Scenario 3a: All-zero column at category 1 fails Pass 1 with `INVALID_CHART`.
+    let mut zero_col = stacked_area_doc_base();
+    {
+        let spec = zero_col["pages"][0]["root"]["spec"]
+            .as_object_mut()
+            .unwrap();
+        spec.insert("stackMode".to_owned(), json!("percent"));
+        spec.remove("valueFmt");
+        spec.remove("forecastStart");
+        spec.insert("marks".to_owned(), json!([]));
+        spec["series"] = json!([
+            { "name": "Core", "values": [10.0, 0.0, 20.0, 30.0] },
+            { "name": "Cloud", "values": [5.0, 0.0, 15.0, 25.0] }
+        ]);
+    }
+    let err = ingest_value(&zero_col).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.series"));
+    assert!(
+        err.to_string().contains("category 1"),
+        "expected error message to name category 1, got: {err}"
+    );
+
+    // 5. Scenario 3b: Positive share underflow fails Pass 1 with exact series cell `astPath`.
+    let mut underflow = stacked_area_doc_base();
+    {
+        let spec = underflow["pages"][0]["root"]["spec"]
+            .as_object_mut()
+            .unwrap();
+        spec.insert("stackMode".to_owned(), json!("percent"));
+        spec.remove("valueFmt");
+        spec.remove("forecastStart");
+        spec.insert("marks".to_owned(), json!([]));
+        spec["series"] = json!([
+            { "name": "Huge", "values": [10.0, 1e200, 20.0, 30.0] },
+            { "name": "Tiny", "values": [10.0, 1e-200, 15.0, 25.0] }
+        ]);
+    }
+    let err = ingest_value(&underflow).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.spec.series[1].values[1]")
+    );
+}
+
+#[test]
+fn scenario_5_and_6_pass1_category_tick_step_validation_across_all_presets() {
+    let vertical_specs: [(&str, Value); 6] = [
+        (
+            "timelineBars",
+            json!({
+                "type": "timelineBars",
+                "categories": ["Q1", "Q2", "Q3", "Q4"],
+                "values": [10.0, 20.0, 30.0, 40.0]
+            }),
+        ),
+        (
+            "stackedTimelineBars",
+            json!({
+                "type": "stackedTimelineBars",
+                "categories": ["Q1", "Q2", "Q3", "Q4"],
+                "series": [{ "name": "A", "values": [10.0, 20.0, 30.0, 40.0] }]
+            }),
+        ),
+        (
+            "groupedBars",
+            json!({
+                "type": "groupedBars",
+                "categories": ["Q1", "Q2", "Q3", "Q4"],
+                "series": [
+                    { "name": "A", "values": [10.0, 20.0, 30.0, 40.0] },
+                    { "name": "B", "values": [15.0, 25.0, 35.0, 45.0] }
+                ]
+            }),
+        ),
+        (
+            "varianceBridge",
+            json!({
+                "type": "varianceBridge",
+                "steps": [
+                    { "label": "Start", "kind": "total", "value": 100.0 },
+                    { "label": "Price", "kind": "delta", "value": 15.0 },
+                    { "label": "End", "kind": "total", "value": 115.0 }
+                ]
+            }),
+        ),
+        (
+            "multiScenarioLines",
+            json!({
+                "type": "multiScenarioLines",
+                "categories": ["Q1", "Q2", "Q3", "Q4"],
+                "series": [{ "name": "Base", "values": [10.0, 20.0, 30.0, 40.0] }]
+            }),
+        ),
+        (
+            "stackedArea",
+            json!({
+                "type": "stackedArea",
+                "categories": ["Q1", "Q2", "Q3", "Q4"],
+                "series": [{ "name": "Core", "values": [10.0, 20.0, 30.0, 40.0] }]
+            }),
+        ),
+    ];
+
+    for (name, spec) in vertical_specs {
+        // Valid positive step passes Pass 1.
+        let mut valid_doc = chart_doc_base();
+        let mut ok_spec = spec.clone();
+        ok_spec["categoryTickStep"] = json!(3);
+        valid_doc["pages"][0]["root"] = json!({ "type": "chart", "spec": ok_spec });
+        assert!(
+            ingest_value(&valid_doc).is_ok(),
+            "{name}: valid categoryTickStep: 3 should succeed"
+        );
+
+        // `categoryTickStep: 0` fails Pass 1 with `INVALID_VALUE` at exact `astPath`.
+        let mut zero_doc = chart_doc_base();
+        let mut zero_spec = spec.clone();
+        zero_spec["categoryTickStep"] = json!(0);
+        zero_doc["pages"][0]["root"] = json!({ "type": "chart", "spec": zero_spec });
+        let err = ingest_value(&zero_doc).unwrap_err();
+        assert_eq!(
+            err.code(),
+            ErrorCode::InvalidValue,
+            "{name}: expected INVALID_VALUE for categoryTickStep: 0, got {err:?}"
+        );
+        assert_eq!(
+            err.ast_path(),
+            Some("pages[0].root.spec.categoryTickStep"),
+            "{name}: wrong astPath"
+        );
+
+        // Negative and fractional numbers fail JSON parse with `INVALID_JSON` (no astPath).
+        for bad_step in [json!(-1), json!(1.5)] {
+            let mut bad_doc = chart_doc_base();
+            let mut bad_spec = spec.clone();
+            bad_spec["categoryTickStep"] = bad_step.clone();
+            bad_doc["pages"][0]["root"] = json!({ "type": "chart", "spec": bad_spec });
+            let err = ingest_value(&bad_doc).unwrap_err();
+            assert_eq!(
+                err.code(),
+                ErrorCode::InvalidJson,
+                "{name}: expected INVALID_JSON for categoryTickStep={bad_step}, got {err:?}"
+            );
+            assert_eq!(err.ast_path(), None);
+        }
+    }
+
+    // Horizontal presets reject `categoryTickStep` at JSON parse (`deny_unknown_fields`).
+    let horizontal_specs: [(&str, Value); 4] = [
+        (
+            "horizontalBars",
+            json!({
+                "type": "horizontalBars",
+                "categories": ["A", "B"],
+                "values": [10.0, 20.0],
+                "categoryTickStep": 2
+            }),
+        ),
+        (
+            "groupedHorizontalBars",
+            json!({
+                "type": "groupedHorizontalBars",
+                "categories": ["A", "B"],
+                "series": [{ "name": "S1", "values": [10.0, 20.0] }],
+                "categoryTickStep": 2
+            }),
+        ),
+        (
+            "stackedHorizontalBars",
+            json!({
+                "type": "stackedHorizontalBars",
+                "categories": ["A", "B"],
+                "series": [{ "name": "S1", "values": [10.0, 20.0] }],
+                "categoryTickStep": 2
+            }),
+        ),
+        (
+            "footballField",
+            json!({
+                "type": "footballField",
+                "ranges": [{ "label": "DCF", "low": 10.0, "high": 20.0 }],
+                "categoryTickStep": 2
+            }),
+        ),
+    ];
+    for (name, spec) in horizontal_specs {
+        let mut doc = chart_doc_base();
+        doc["pages"][0]["root"] = json!({ "type": "chart", "spec": spec });
+        let err = ingest_value(&doc).unwrap_err();
+        assert_eq!(
+            err.code(),
+            ErrorCode::InvalidJson,
+            "{name}: horizontal preset must reject categoryTickStep"
+        );
+    }
+
+    // Pass 1 still eagerly rejects blank and control-char category strings on skipped indices (`idx = 1` with step 3).
+    let mut blank_skipped = stacked_area_doc_base();
+    blank_skipped["pages"][0]["root"]["spec"]["categoryTickStep"] = json!(3);
+    blank_skipped["pages"][0]["root"]["spec"]["categories"][1] = json!("   ");
+    let err = ingest_value(&blank_skipped).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidValue);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.categories[1]"));
+
+    let mut ctrl_skipped = stacked_area_doc_base();
+    ctrl_skipped["pages"][0]["root"]["spec"]["categoryTickStep"] = json!(3);
+    ctrl_skipped["pages"][0]["root"]["spec"]["categories"][1] = json!("Feb\n25");
+    let err = ingest_value(&ctrl_skipped).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::ControlCharacter);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.categories[1]"));
+}

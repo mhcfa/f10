@@ -46,6 +46,7 @@ fn base_bridge_input(steps: Vec<VarianceBridgeStepInput>) -> VarianceBridgeInput
         value_fmt: None,
         y_lim: None,
         show_values: true,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),

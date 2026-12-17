@@ -289,6 +289,7 @@ mod tests {
                 secondary_axis: None,
                 forecast_start: None,
                 forecast_tick_color: None,
+                category_tick_step: None,
                 legend_entries: Vec::new(),
                 legend_loc: None,
                 legend_ncol: None,

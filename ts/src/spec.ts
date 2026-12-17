@@ -427,6 +427,8 @@ export interface BarSeriesSpec {
 
 export type AreaSeriesSpec = BarSeriesSpec;
 
+export type StackMode = "absolute" | "percent";
+
 export interface LineSeriesSpec {
   readonly name: string;
   readonly values: readonly (number | null)[];
@@ -448,6 +450,7 @@ export interface TimelineBarsSpec {
   readonly valueFmt?: string;
   readonly yLim?: AxisLimitsSpec;
   readonly showValues?: boolean;
+  readonly categoryTickStep?: number;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
   readonly marks?: readonly ChartMarkSpec[];
@@ -463,6 +466,7 @@ export interface StackedTimelineBarsSpec {
   readonly yLim?: AxisLimitsSpec;
   readonly showTotals?: boolean;
   readonly segmentLabels?: SegmentLabelMode;
+  readonly categoryTickStep?: number;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
   readonly marks?: readonly ChartMarkSpec[];
@@ -476,6 +480,7 @@ export interface GroupedBarsSpec {
   readonly valueFmt?: string;
   readonly yLim?: AxisLimitsSpec;
   readonly showValues?: boolean;
+  readonly categoryTickStep?: number;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
   readonly marks?: readonly ChartMarkSpec[];
@@ -491,6 +496,7 @@ export interface MultiScenarioLinesSpec {
   readonly yLim?: AxisLimitsSpec;
   readonly domainMode?: ValueDomainMode;
   readonly endLabels?: EndLabelMode;
+  readonly categoryTickStep?: number;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
   readonly marks?: readonly ChartMarkSpec[];
@@ -505,7 +511,9 @@ export interface StackedAreaSpec {
   readonly valueFmt?: string;
   readonly yLim?: AxisLimitsSpec;
   readonly fillOpacity?: number;
+  readonly stackMode?: StackMode;
   readonly endLabels?: EndLabelMode;
+  readonly categoryTickStep?: number;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
   readonly marks?: readonly ChartMarkSpec[];
@@ -524,6 +532,7 @@ export interface VarianceBridgeSpec {
   readonly valueFmt?: string;
   readonly yLim?: AxisLimitsSpec;
   readonly showValues?: boolean;
+  readonly categoryTickStep?: number;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
   readonly marks?: readonly ChartMarkSpec[];

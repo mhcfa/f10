@@ -2,8 +2,8 @@
 
 use crate::charts::cartesian::{CartesianPlotContext, ChartOrientation};
 use crate::charts::marks::common::{
-    CanvasMarkEnv, InlineLabelColor, InlineLabelRequest, LabeledRect, MARK_LABEL_EDGE_INSET_PT,
-    MarkRenderEnv, PlotCanvas, inline_label, mark_label_gap_pt, place_scored_inline_label,
+    CanvasMarkEnv, InlineLabelColor, InlineLabelRequest, MARK_LABEL_EDGE_INSET_PT, MarkRenderEnv,
+    PlotCanvas, inline_label, mark_label_gap_pt, place_scored_inline_label,
     resolve_raw_label_candidates,
 };
 use crate::charts::marks::geom::{
@@ -16,7 +16,7 @@ use crate::charts::marks::{
 use crate::charts::scales::normalize_f64_zero;
 use crate::charts::scene::{
     ChartClipState, ChartError, ChartPrimitive, ChartStroke, ChartTextAnchor, ChartTextBaseline,
-    TextBoxMetrics, pt_non_neg_from_f64,
+    LabeledRect, TextBoxMetrics, pt_non_neg_from_f64,
 };
 use crate::geometry::{Point, Pt, Rect};
 use crate::spec::{Rgba, StrokeStyle};

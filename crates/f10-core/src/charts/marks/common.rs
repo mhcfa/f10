@@ -13,7 +13,7 @@ use crate::charts::marks::{
 use crate::charts::scales::normalize_f64_zero;
 use crate::charts::scene::{
     ChartClipState, ChartDiagnostic, ChartError, ChartPrimitive, ChartText, ChartTextAnchor,
-    ChartTextBaseline, TextBoxMetrics, chart_text_aabb, point_from_f64,
+    ChartTextBaseline, LabeledRect, TextBoxMetrics, chart_text_aabb, point_from_f64,
 };
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport, resolve_legible_label_color};
 use crate::geometry::{Point, Pt, Rect};
@@ -24,13 +24,6 @@ pub(super) const MARK_LABEL_EDGE_INSET_PT: f64 = 4.0;
 const MARK_LABEL_GAP_REGULAR_PT: f64 = 3.0;
 const MARK_LABEL_GAP_COMPACT_PT: f64 = 2.5;
 const MARK_LABEL_WEIGHT: u16 = 500;
-
-/// Placed label bounding box paired with its owned rendered text for collision reporting.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct LabeledRect {
-    pub(crate) rect: Rect,
-    pub(crate) text: String,
-}
 
 /// Contiguous block boundaries inside `hard_obstacles` (`[0..legend_end)` = legend,
 /// `[legend_end..axis_end)` = axis/frame labels, `[axis_end..)` = primary/mark/callout labels).
@@ -49,6 +42,7 @@ pub(super) struct PlotCanvas<'a> {
     pub(super) legend_card_box: Option<Rect>,
     pub(super) external_legend_boxes: &'a [ExternalLegendBox],
     pub(super) frame_label_boxes: &'a [Rect],
+    pub(super) category_tick_boxes: &'a [LabeledRect],
     pub(super) theme: &'a ChartTheme,
     pub(super) fonts: &'a dyn FontMeasurer,
     pub(super) clipped_primitives: &'a mut Vec<ChartPrimitive>,
@@ -68,6 +62,7 @@ impl<'a> PlotCanvas<'a> {
             legend_card_box: ctx.legend_card_box,
             external_legend_boxes: ctx.external_legend_boxes,
             frame_label_boxes: ctx.frame_label_boxes,
+            category_tick_boxes: ctx.category_tick_boxes,
             theme: ctx.theme,
             fonts: ctx.fonts,
             clipped_primitives: &mut ctx.clipped_primitives,
@@ -87,6 +82,7 @@ impl<'a> PlotCanvas<'a> {
             legend_card_box: ctx.legend_card_box,
             external_legend_boxes: ctx.external_legend_boxes,
             frame_label_boxes: ctx.frame_label_boxes,
+            category_tick_boxes: &[],
             theme: ctx.theme,
             fonts: ctx.fonts,
             clipped_primitives: &mut ctx.clipped_primitives,

@@ -5751,3 +5751,756 @@ describe("Chart layout telemetry & collision details (Scenarios 1-6)", () => {
     });
   });
 });
+
+function lineForChart(md: string, label: string): string {
+  const needle = `\`chart\` (\`${label}\`)`;
+  const hit = md.split("\n").find((line) => line.includes(needle));
+  if (hit === undefined) {
+    throw new Error(`missing chart line for \`${label}\` in:\n${md}`);
+  }
+  return hit;
+}
+
+function makeConstantAreaSeries(shares: readonly number[]) {
+  return shares.map((s, idx) => areaSeries(`S${idx}`, [s, s]));
+}
+
+function makeConstantBarSeries(shares: readonly number[]) {
+  return shares.map((s, idx) => barSeries(`S${idx}`, [s, s]));
+}
+
+describe("Stacked area percent mode, float round-trip precision, and vertical categoryTickStep (Scenarios 1-6)", () => {
+  const MONTHS_18 = [
+    "Jan'25",
+    "Feb'25",
+    "Mar'25",
+    "Apr'25",
+    "May'25",
+    "Jun'25",
+    "Jul'25",
+    "Aug'25",
+    "Sep'25",
+    "Oct'25",
+    "Nov'25",
+    "Dec'25",
+    "Jan'26",
+    "Feb'26",
+    "Mar'26",
+    "Apr'26",
+    "May'26",
+    "Jun'26",
+  ] as const;
+
+  it("Scenario 1: preserves exact [0, 1] domains without false clipping across JS->JSON->WASM float round-trip and compensated stacking", () => {
+    const shares101 = [41, 23, 17, 13, 4, 3].map((v) => v / 101);
+    const shares13 = [5, 2, 2, 1, 0, 3].map((v) => v / 13);
+    const sharesDec = [0.33, 0.56, 0.11];
+
+    const doc = document({
+      defaultPageSize: { width: 480, height: 260 },
+      themes: { light: makeLightTheme() },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "sa-101-auto", fill: "canvas" },
+          chart(
+            stackedArea({
+              categories: ["Q1", "Q2"],
+              series: makeConstantAreaSeries(shares101),
+              valueFmt: "{:.0%}",
+              legendLoc: "none",
+            }),
+            { label: "sa-101-auto" },
+          ),
+        ),
+        page(
+          { id: "sa-101-lim", fill: "canvas" },
+          chart(
+            stackedArea({
+              categories: ["Q1", "Q2"],
+              series: makeConstantAreaSeries(shares101),
+              valueFmt: "{:.0%}",
+              yLim: [0, 1],
+              legendLoc: "none",
+            }),
+            { label: "sa-101-lim" },
+          ),
+        ),
+        page(
+          { id: "sa-13-lim", fill: "canvas" },
+          chart(
+            stackedArea({
+              categories: ["Q1", "Q2"],
+              series: makeConstantAreaSeries(shares13),
+              valueFmt: "{:.0%}",
+              yLim: [0, 1],
+              legendLoc: "none",
+            }),
+            { label: "sa-13-lim" },
+          ),
+        ),
+        page(
+          { id: "sa-dec-lim", fill: "canvas" },
+          chart(
+            stackedArea({
+              categories: ["Q1", "Q2"],
+              series: makeConstantAreaSeries(sharesDec),
+              valueFmt: "{:.0%}",
+              yLim: [0, 1],
+              legendLoc: "none",
+            }),
+            { label: "sa-dec-lim" },
+          ),
+        ),
+        page(
+          { id: "stb-dec-auto", fill: "canvas" },
+          chart(
+            stackedTimelineBars({
+              categories: ["Q1", "Q2"],
+              series: makeConstantBarSeries(sharesDec),
+              valueFmt: "{:.0%}",
+              showTotals: false,
+              legendLoc: "none",
+            }),
+            { label: "stb-dec-auto" },
+          ),
+        ),
+        page(
+          { id: "shb-dec-auto", fill: "canvas" },
+          chart(
+            stackedHorizontalBars({
+              categories: ["Q1", "Q2"],
+              series: makeConstantBarSeries(sharesDec),
+              valueFmt: "{:.0%}",
+              showTotals: false,
+              legendLoc: "none",
+            }),
+            { label: "shb-dec-auto" },
+          ),
+        ),
+        page(
+          { id: "sa-ov-auto", fill: "canvas" },
+          chart(
+            stackedArea({
+              categories: ["Q1", "Q2"],
+              series: [areaSeries("A", [0.5, 0.5]), areaSeries("B", [0.501, 0.5])],
+              valueFmt: "{:.0%}",
+              legendLoc: "none",
+            }),
+            { label: "sa-ov-auto" },
+          ),
+        ),
+        page(
+          { id: "sa-ov-lim", fill: "canvas" },
+          chart(
+            stackedArea({
+              categories: ["Q1", "Q2"],
+              series: [areaSeries("A", [0.5, 0.5]), areaSeries("B", [0.501, 0.5])],
+              valueFmt: "{:.0%}",
+              yLim: [0, 1],
+              legendLoc: "none",
+            }),
+            { label: "sa-ov-lim" },
+          ),
+        ),
+      ],
+    });
+
+    using compiled = compile(doc);
+    expect(compiled.diagnostics()).toEqual([]);
+    const md = compiled.toMarkdown("layout");
+    for (const label of ["sa-101-auto", "sa-101-lim", "sa-13-lim", "sa-dec-lim", "stb-dec-auto"]) {
+      const line = lineForChart(md, label);
+      expect(line).toContain("| y: [0, 1]");
+      expect(line).not.toContain("| clipped");
+    }
+    const shbLine = lineForChart(md, "shb-dec-auto");
+    expect(shbLine).toContain("| x: [0, 1]");
+    expect(shbLine).not.toContain("| clipped");
+
+    const ovAuto = lineForChart(md, "sa-ov-auto");
+    expect(ovAuto).not.toContain("| y: [0, 1]");
+    const ovLim = lineForChart(md, "sa-ov-lim");
+    expect(ovLim).toContain("| y: [0, 1]");
+    expect(ovLim).toContain("| clipped");
+
+    expect(pdfHeaderOf(compiled.emitPdf())).toBe(PDF_HEADER);
+    expect(parseZip(compiled.emitPptx()).entries.has("ppt/slides/slide1.xml")).toBe(true);
+  });
+
+  it("Scenario 2 & 3: compiles stackedArea stackMode percent variants and rejects zero columns and share underflow in Pass 1", () => {
+    const baseSeries = [
+      areaSeries("S0", [45, 33]),
+      areaSeries("S1", [25, 29]),
+      areaSeries("S2", [15, 17]),
+      areaSeries("S3", [8, 11]),
+      areaSeries("S4", [5, 7]),
+      areaSeries("S5", [2, 6]),
+    ];
+
+    const doc = document({
+      defaultPageSize: { width: 480, height: 260 },
+      themes: { light: makeLightTheme() },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "pct-default", fill: "canvas" },
+          chart(
+            stackedArea({
+              categories: ["FY24", "FY25"],
+              series: baseSeries,
+              stackMode: "percent",
+              endLabels: "nameAndValue",
+              marks: [referenceLine(0.5, { label: "50%" })],
+            }),
+            { label: "pct-default" },
+          ),
+        ),
+        page(
+          { id: "pct-explicit-fmt", fill: "canvas" },
+          chart(
+            stackedArea({
+              categories: ["FY24", "FY25"],
+              series: baseSeries,
+              stackMode: "percent",
+              valueFmt: "{:.1%}",
+              endLabels: "nameAndValue",
+            }),
+            { label: "pct-explicit-fmt" },
+          ),
+        ),
+        page(
+          { id: "pct-clipped", fill: "canvas" },
+          chart(
+            stackedArea({
+              categories: ["FY24", "FY25"],
+              series: [areaSeries("Core", [45, 33]), areaSeries("Cloud", [55, 70])],
+              stackMode: "percent",
+              yLim: [0, 0.5],
+              legendLoc: "none",
+            }),
+            { label: "pct-clipped" },
+          ),
+        ),
+        page(
+          { id: "pct-huge", fill: "canvas" },
+          chart(
+            stackedArea({
+              categories: ["Q1", "Q2"],
+              series: [areaSeries("BigA", [1e307, 0]), areaSeries("BigB", [1e307, 2e307])],
+              stackMode: "percent",
+              endLabels: "nameAndValue",
+            }),
+            { label: "pct-huge" },
+          ),
+        ),
+        page(
+          { id: "pct-overlay", fill: "canvas" },
+          chart(
+            stackedArea({
+              categories: ["Q1", "Q2", "Q3"],
+              series: [areaSeries("Core", [60, 50, 40]), areaSeries("Cloud", [40, 50, 60])],
+              stackMode: "percent",
+              endLabels: "none",
+              marks: [
+                lineOverlay({
+                  values: [0.35, 0.55, 0.75],
+                  axis: { type: "primary" },
+                  label: "Target",
+                  showValues: true,
+                }),
+              ],
+            }),
+            { label: "pct-overlay" },
+          ),
+        ),
+      ],
+    });
+
+    using compiled = compile(doc);
+    expect(compiled.diagnostics()).toEqual([]);
+    const md = compiled.toMarkdown("layout");
+    for (const label of ["pct-default", "pct-explicit-fmt", "pct-huge", "pct-overlay"]) {
+      const line = lineForChart(md, label);
+      expect(line).toContain("| y: [0, 1]");
+      expect(line).not.toContain("| clipped");
+    }
+    const clippedLine = lineForChart(md, "pct-clipped");
+    expect(clippedLine).toContain("| y: [0, 0.5]");
+    expect(clippedLine).toContain("| clipped");
+    expect(pdfHeaderOf(compiled.emitPdf())).toBe(PDF_HEADER);
+    expect(parseZip(compiled.emitPptx()).entries.has("ppt/slides/slide5.xml")).toBe(true);
+
+    // Scenario 3a: All-zero column fails Pass 1 with INVALID_CHART naming category 1.
+    const zeroColErr = expectF10Error(
+      () =>
+        compile(
+          document({
+            defaultPageSize: { width: 480, height: 260 },
+            themes: { light: makeLightTheme() },
+            defaultTheme: "light",
+            pages: [
+              page(
+                { id: "zero-col", fill: "canvas" },
+                chart(
+                  stackedArea({
+                    categories: ["Q1", "Q2"],
+                    series: [areaSeries("A", [10, 0]), areaSeries("B", [20, 0])],
+                    stackMode: "percent",
+                  }),
+                ),
+              ),
+            ],
+          }),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.series",
+    );
+    expect(zeroColErr.message).toContain("category 1");
+
+    // Scenario 3b: Positive share underflow fails Pass 1 with exact series cell astPath.
+    expectF10Error(
+      () =>
+        compile(
+          document({
+            defaultPageSize: { width: 480, height: 260 },
+            themes: { light: makeLightTheme() },
+            defaultTheme: "light",
+            pages: [
+              page(
+                { id: "underflow", fill: "canvas" },
+                chart(
+                  stackedArea({
+                    categories: ["Q1", "Q2"],
+                    series: [areaSeries("Huge", [10, 1e200]), areaSeries("Tiny", [10, 1e-200])],
+                    stackMode: "percent",
+                  }),
+                ),
+              ),
+            ],
+          }),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.series[1].values[1]",
+    );
+
+    // Primary lineOverlay with 1e307 still fails Pass 1 PercentageOverflow under default `{:.0%}`.
+    expectF10Error(
+      () =>
+        compile(
+          document({
+            defaultPageSize: { width: 480, height: 260 },
+            themes: { light: makeLightTheme() },
+            defaultTheme: "light",
+            pages: [
+              page(
+                { id: "bad-ov", fill: "canvas" },
+                chart(
+                  stackedArea({
+                    categories: ["Q1", "Q2"],
+                    series: [areaSeries("A", [10, 20])],
+                    stackMode: "percent",
+                    marks: [
+                      lineOverlay({
+                        values: [0.5, 1e307],
+                        axis: { type: "primary" },
+                        label: "Bad",
+                      }),
+                    ],
+                  }),
+                ),
+              ),
+            ],
+          }),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.marks[0].values[1]",
+    );
+  });
+
+  it("Scenario 4 & 5: detects overlapping 18-month category ticks, resolves via categoryTickStep across all 6 vertical presets, and verifies xTicks telemetry and omissions", () => {
+    // Scenario 4: 18-month `"Jan'25".."Jun'26"` in 410x218pt blocks PDF/PPTX emission & CLI exits 1.
+    const denseDoc = document({
+      defaultPageSize: { width: 410, height: 218 },
+      themes: { light: makeLightTheme() },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "dense-18m", fill: "canvas" },
+          chart(
+            stackedArea({
+              categories: MONTHS_18,
+              series: [
+                areaSeries("Core", Array<number>(18).fill(50)),
+                areaSeries("Cloud", Array<number>(18).fill(50)),
+              ],
+              stackMode: "percent",
+            }),
+            { label: "dense-18m" },
+          ),
+        ),
+      ],
+    });
+    using denseCompiled = compile(denseDoc);
+    const denseDiag = denseCompiled.diagnostics().find((d) => d.code === "CHART_LABEL_COLLISION");
+    expect(denseDiag).toBeDefined();
+    expect(denseDiag?.message).toContain('overlapping category tick pairs ["Jan\'25" vs "Feb\'25"');
+    expect(denseDiag?.message).toMatch(/, \+\d+ more\]/);
+    expectF10Error(() => denseCompiled.emitPdf(), "EMIT_BLOCKED");
+    expectF10Error(() => denseCompiled.emitPptx(), "EMIT_BLOCKED");
+
+    const denseJsonPath = join(tempDir, "dense-18m-tick-collision.json");
+    writeFileSync(denseJsonPath, JSON.stringify(denseDoc), "utf8");
+    const denseCli = spawnSync(process.execPath, [DIST_BIN_PATH, "check", denseJsonPath], {
+      cwd: REPO_ROOT,
+      encoding: "utf8",
+    });
+    expect(denseCli.status).toBe(1);
+
+    // Scenario 5: `categoryTickStep: 3` resolves collisions across all 6 vertical presets,
+    // emits `| xTicks: 6/18` after `| y:`/`| y2:` and before `| legend:`, handles step > len,
+    // omits on `rendered == total`, `CHART_TOO_SMALL`, `UNBOUNDED_SIZE`, and suppresses skipped-tick MISSING_GLYPH.
+    const bridgeSteps = MONTHS_18.map((label, idx) =>
+      idx === 0
+        ? bridgeTotal(label, 100)
+        : idx === 17
+          ? bridgeTotal(label, 116)
+          : bridgeDelta(label, 1),
+    );
+
+    const steppedDoc = document({
+      defaultPageSize: { width: 440, height: 240 },
+      themes: { light: makeLightTheme() },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "p-tb", fill: "canvas" },
+          chart(
+            timelineBars({
+              categories: MONTHS_18,
+              values: Array<number>(18).fill(50),
+              showValues: false,
+              categoryTickStep: 3,
+              legendLoc: "top",
+              marks: [
+                lineOverlay({
+                  values: Array<number>(18).fill(0.2),
+                  axis: { type: "secondary", valueFmt: "{:.0%}", yLim: [0, 0.5] },
+                  label: "Margin",
+                  showValues: false,
+                }),
+              ],
+            }),
+            { label: "v-tb" },
+          ),
+        ),
+        page(
+          { id: "p-stb", fill: "canvas" },
+          chart(
+            stackedTimelineBars({
+              categories: MONTHS_18,
+              series: [
+                barSeries("A", Array<number>(18).fill(30)),
+                barSeries("B", Array<number>(18).fill(20)),
+              ],
+              showTotals: false,
+              categoryTickStep: 3,
+            }),
+            { label: "v-stb" },
+          ),
+        ),
+        page(
+          { id: "p-gb", fill: "canvas" },
+          chart(
+            groupedBars({
+              categories: MONTHS_18,
+              series: [
+                barSeries("A", Array<number>(18).fill(30)),
+                barSeries("B", Array<number>(18).fill(20)),
+              ],
+              showValues: false,
+              categoryTickStep: 3,
+            }),
+            { label: "v-gb" },
+          ),
+        ),
+        page(
+          { id: "p-vb", fill: "canvas" },
+          chart(
+            varianceBridge({
+              steps: bridgeSteps,
+              showValues: false,
+              categoryTickStep: 3,
+            }),
+            { label: "v-vb" },
+          ),
+        ),
+        page(
+          { id: "p-msl", fill: "canvas" },
+          chart(
+            multiScenarioLines({
+              categories: MONTHS_18,
+              series: [
+                lineSeries("Base", Array<number>(18).fill(40)),
+                lineSeries("Upside", Array<number>(18).fill(60)),
+              ],
+              endLabels: "none",
+              categoryTickStep: 3,
+            }),
+            { label: "v-msl" },
+          ),
+        ),
+        page(
+          { id: "p-sa", fill: "canvas" },
+          box(
+            { width: 410, height: 218 },
+            chart(
+              stackedArea({
+                categories: MONTHS_18,
+                series: [
+                  areaSeries("Core", Array<number>(18).fill(50)),
+                  areaSeries("Cloud", Array<number>(18).fill(50)),
+                ],
+                stackMode: "percent",
+                categoryTickStep: 3,
+              }),
+              { label: "v-sa" },
+            ),
+          ),
+        ),
+        page(
+          { id: "p-huge-step", fill: "canvas" },
+          chart(
+            timelineBars({
+              categories: ["Q1", "Q2", "Q3", "Q4"],
+              values: [10, 20, 30, 40],
+              categoryTickStep: 99,
+            }),
+            { label: "v-huge-step" },
+          ),
+        ),
+        page(
+          { id: "p-step-one", fill: "canvas" },
+          chart(
+            timelineBars({
+              categories: ["Q1", "Q2", "Q3", "Q4"],
+              values: [10, 20, 30, 40],
+              categoryTickStep: 1,
+            }),
+            { label: "v-step-one" },
+          ),
+        ),
+        page(
+          { id: "p-single-cat", fill: "canvas" },
+          chart(
+            timelineBars({
+              categories: ["Only"],
+              values: [40],
+              categoryTickStep: 3,
+            }),
+            { label: "v-single-cat" },
+          ),
+        ),
+        page(
+          { id: "p-skip-glyph", fill: "canvas" },
+          chart(
+            timelineBars({
+              categories: ["Q1", "Q2\u4E2D", "Q3\u4E2D", "Q4"],
+              values: [10, 20, 30, 40],
+              categoryTickStep: 3,
+            }),
+            { label: "v-skip-glyph" },
+          ),
+        ),
+      ],
+    });
+
+    using steppedCompiled = compile(steppedDoc);
+    expect(steppedCompiled.diagnostics()).toEqual([]);
+    expect(pdfHeaderOf(steppedCompiled.emitPdf())).toBe(PDF_HEADER);
+    expect(parseZip(steppedCompiled.emitPptx()).entries.has("ppt/slides/slide10.xml")).toBe(true);
+
+    const md = steppedCompiled.toMarkdown("layout");
+    expect(lineForChart(md, "v-tb")).toContain(
+      "| y: [0, 50] | y2: [0, 0.5] | xTicks: 6/18 | legend: top (1r)",
+    );
+    for (const label of ["v-stb", "v-gb", "v-msl"]) {
+      expect(lineForChart(md, label)).toContain("| xTicks: 6/18 | legend:");
+    }
+    expect(lineForChart(md, "v-vb")).toMatch(/\| xTicks: 6\/18$/);
+    expect(lineForChart(md, "v-sa")).toContain("| y: [0, 1] | xTicks: 6/18 | endLabels: 2");
+    expect(lineForChart(md, "v-huge-step")).toContain("| xTicks: 1/4");
+    expect(lineForChart(md, "v-step-one")).not.toContain("| xTicks:");
+    expect(lineForChart(md, "v-single-cat")).not.toContain("| xTicks:");
+    expect(lineForChart(md, "v-skip-glyph")).toContain("| xTicks: 2/4");
+
+    // Omission on CHART_TOO_SMALL and UNBOUNDED_SIZE.
+    const omitFailDoc = document({
+      defaultPageSize: { width: 440, height: 240 },
+      themes: { light: makeLightTheme() },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "p-too-small", fill: "canvas" },
+          box(
+            { width: 70, height: 45 },
+            chart(
+              stackedArea({
+                categories: MONTHS_18,
+                series: [areaSeries("Core", Array<number>(18).fill(50))],
+                categoryTickStep: 3,
+              }),
+              { label: "v-small" },
+            ),
+          ),
+        ),
+        page(
+          { id: "p-unbounded", fill: "canvas" },
+          stack({}, [
+            chart(
+              stackedArea({
+                categories: MONTHS_18,
+                series: [areaSeries("Core", Array<number>(18).fill(50))],
+                categoryTickStep: 3,
+              }),
+              { label: "v-unbounded" },
+            ),
+          ]),
+        ),
+      ],
+    });
+    using omitCompiled = compile(omitFailDoc);
+    const omitMd = omitCompiled.toMarkdown("layout");
+    expect(lineForChart(omitMd, "v-small")).toContain("CHART_TOO_SMALL");
+    expect(lineForChart(omitMd, "v-small")).not.toContain("| xTicks:");
+    expect(lineForChart(omitMd, "v-unbounded")).toContain("UNBOUNDED_SIZE");
+    expect(lineForChart(omitMd, "v-unbounded")).not.toContain("| xTicks:");
+
+    // Pass 1 still rejects blank and control-char skipped categories.
+    expectF10Error(
+      () =>
+        compile(
+          document({
+            defaultPageSize: { width: 440, height: 240 },
+            themes: { light: makeLightTheme() },
+            defaultTheme: "light",
+            pages: [
+              page(
+                { id: "blank-skip", fill: "canvas" },
+                chart(
+                  timelineBars({
+                    categories: ["Q1", "   ", "Q3", "Q4"],
+                    values: [10, 20, 30, 40],
+                    categoryTickStep: 3,
+                  }),
+                ),
+              ),
+            ],
+          }),
+        ),
+      "INVALID_VALUE",
+      "pages[0].root.spec.categories[1]",
+    );
+    expectF10Error(
+      () =>
+        compile(
+          document({
+            defaultPageSize: { width: 440, height: 240 },
+            themes: { light: makeLightTheme() },
+            defaultTheme: "light",
+            pages: [
+              page(
+                { id: "ctrl-skip", fill: "canvas" },
+                chart(
+                  timelineBars({
+                    categories: ["Q1", "Feb\n25", "Q3", "Q4"],
+                    values: [10, 20, 30, 40],
+                    categoryTickStep: 3,
+                  }),
+                ),
+              ),
+            ],
+          }),
+        ),
+      "CONTROL_CHARACTER",
+      "pages[0].root.spec.categories[1]",
+    );
+  });
+
+  it("Scenario 6: rejects categoryTickStep 0 (INVALID_VALUE), negative/float (INVALID_JSON), and horizontal presets (INVALID_JSON)", () => {
+    const verticalSpecs = [
+      (step: number) =>
+        timelineBars({ categories: ["Q1", "Q2"], values: [10, 20], categoryTickStep: step }),
+      (step: number) =>
+        stackedTimelineBars({
+          categories: ["Q1", "Q2"],
+          series: [barSeries("A", [10, 20])],
+          categoryTickStep: step,
+        }),
+      (step: number) =>
+        groupedBars({
+          categories: ["Q1", "Q2"],
+          series: [barSeries("A", [10, 20])],
+          categoryTickStep: step,
+        }),
+      (step: number) =>
+        varianceBridge({
+          steps: [bridgeTotal("Start", 100), bridgeTotal("End", 100)],
+          categoryTickStep: step,
+        }),
+      (step: number) =>
+        multiScenarioLines({
+          categories: ["Q1", "Q2"],
+          series: [lineSeries("Base", [10, 20])],
+          categoryTickStep: step,
+        }),
+      (step: number) =>
+        stackedArea({
+          categories: ["Q1", "Q2"],
+          series: [areaSeries("Core", [10, 20])],
+          categoryTickStep: step,
+        }),
+    ];
+
+    for (const makeSpec of verticalSpecs) {
+      const wrapDoc = (step: number) =>
+        document({
+          defaultPageSize: { width: 440, height: 240 },
+          themes: { light: makeLightTheme() },
+          defaultTheme: "light",
+          pages: [page({ id: "p0", fill: "canvas" }, chart(makeSpec(step)))],
+        });
+
+      expectF10Error(
+        () => compile(wrapDoc(0)),
+        "INVALID_VALUE",
+        "pages[0].root.spec.categoryTickStep",
+      );
+      expectF10Error(() => compile(wrapDoc(-1)), "INVALID_JSON");
+      expectF10Error(() => compile(wrapDoc(1.5)), "INVALID_JSON");
+    }
+
+    // Horizontal preset with raw JSON `categoryTickStep` fails with INVALID_JSON.
+    const rawHorizDoc = {
+      defaultPageSize: { width: 440, height: 240 },
+      themes: { light: makeLightTheme() },
+      defaultTheme: "light",
+      pages: [
+        {
+          type: "page",
+          id: "h0",
+          root: {
+            type: "chart",
+            spec: {
+              type: "horizontalBars",
+              categories: ["A", "B"],
+              values: [10, 20],
+              categoryTickStep: 2,
+            },
+          },
+        },
+      ],
+    };
+    expectF10Error(() => Reflect.apply(compile, undefined, [rawHorizDoc]), "INVALID_JSON");
+  });
+});

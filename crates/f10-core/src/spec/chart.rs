@@ -155,6 +155,25 @@ impl SegmentLabelMode {
     }
 }
 
+/// Stacking normalization mode for `stackedArea` charts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StackMode {
+    #[default]
+    Absolute,
+    Percent,
+}
+
+impl StackMode {
+    /// Returns `true` when this mode is the default `Absolute`.
+    pub const fn is_absolute(&self) -> bool {
+        match self {
+            Self::Absolute => true,
+            Self::Percent => false,
+        }
+    }
+}
+
 /// Complete, self-contained chart styling block inside `ThemeSpec.chart`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -494,6 +513,8 @@ pub struct TimelineBarsSpec {
     #[serde(default = "default_show_values")]
     pub show_values: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub category_tick_step: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_loc: Option<ChartLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_ncol: Option<u32>,
@@ -520,6 +541,8 @@ pub struct StackedTimelineBarsSpec {
     #[serde(default, skip_serializing_if = "SegmentLabelMode::is_default")]
     pub segment_labels: SegmentLabelMode,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub category_tick_step: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_loc: Option<ChartLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_ncol: Option<u32>,
@@ -541,6 +564,8 @@ pub struct GroupedBarsSpec {
     pub y_lim: Option<AxisLimitsSpec>,
     #[serde(default = "default_show_values")]
     pub show_values: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub category_tick_step: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_loc: Option<ChartLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -568,6 +593,8 @@ pub struct MultiScenarioLinesSpec {
     #[serde(default, skip_serializing_if = "EndLabelMode::is_default")]
     pub end_labels: EndLabelMode,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub category_tick_step: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_loc: Option<ChartLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_ncol: Option<u32>,
@@ -591,8 +618,12 @@ pub struct StackedAreaSpec {
     pub y_lim: Option<AxisLimitsSpec>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fill_opacity: Option<f32>,
+    #[serde(default, skip_serializing_if = "StackMode::is_absolute")]
+    pub stack_mode: StackMode,
     #[serde(default, skip_serializing_if = "EndLabelMode::is_default")]
     pub end_labels: EndLabelMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub category_tick_step: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_loc: Option<ChartLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -626,6 +657,8 @@ pub struct VarianceBridgeSpec {
     pub y_lim: Option<AxisLimitsSpec>,
     #[serde(default = "default_show_values")]
     pub show_values: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub category_tick_step: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_loc: Option<ChartLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]

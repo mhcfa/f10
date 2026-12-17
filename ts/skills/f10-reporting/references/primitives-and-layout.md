@@ -207,7 +207,7 @@ All numbers must be finite (`-0` normalizes to `+0`):
 - `f64` chart limits & marks: `yLim.{min,max}`, `xLim.{min,max}`, secondary `lineOverlay.axis.yLim.{min,max}`, categorical mark `value` (`referenceLine`, `pointMarker`, `callout`), `value` `band.span.{start,end}`, `growthArrow.{startValue,endValue}`, and XY mark `value` (`referenceLine`), `{x,y}` (`pointMarker`, `callout`), and `span.{start,end}` (`band`).
 - `u16` (`1..=1000`): Font `weight` and `strongWeight` (`0` or `1001..=65535` -> `INVALID_VALUE`; negative, fractional, or `> 65535` -> `INVALID_JSON`). `flex`/`fr`/`stroke`/`border`/`rule` `weight` fields are `f32`.
 - `u32` (`>= 0`): `grid` `col`/`row`, `forecastStart`, `highlightIndex`, `categoryLine.categoryIndex`, `band.span.{startIndex,endIndex}`, `pointMarker.categoryIndex`, `growthArrow.{startIndex,endIndex,startSeriesIndex,endSeriesIndex}`, and `callout.categoryIndex`.
-- `u32` (`>= 1`): `colSpan`, `rowSpan`, `list` number marker `start`, and `legendNcol` (`0` -> `INVALID_VALUE`). Negative, fractional, or `> 4_294_967_295` values fail JSON parsing with `INVALID_JSON` (values overflowing `f32` fail earlier in TS builders / `serializeDocumentSpec` with `INVALID_VALUE`).
+- `u32` (`>= 1`): `colSpan`, `rowSpan`, `list` number marker `start`, `legendNcol`, and `categoryTickStep` (`0` -> `INVALID_VALUE`). Negative, fractional, or `> 4_294_967_295` values fail JSON parsing with `INVALID_JSON` (values overflowing `f32` fail earlier in TS builders / `serializeDocumentSpec` with `INVALID_VALUE`).
 - `f32`: All other numeric fields (including `band.opacity`, `bubble.fillOpacity`, `stackedArea.fillOpacity`, `sankey.fillOpacity`, `donut.innerRadiusRatio`, and negative-allowed `letterSpacing`).
 
 ### Numeric Range Bounds

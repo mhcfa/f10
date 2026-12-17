@@ -122,6 +122,7 @@ fn base_vertical_spec() -> CartesianFrameSpec {
         secondary_axis: None,
         forecast_start: Some(2),
         forecast_tick_color: None,
+        category_tick_step: None,
         legend_entries: vec![
             LegendEntry {
                 label: "Actual".to_owned(),
@@ -195,6 +196,7 @@ fn base_timeline_bars_input() -> TimelineBarsInput {
         value_fmt: Some(ValueFormatSpec::parse("${:.0f}M").unwrap()),
         y_lim: None,
         show_values: true,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),

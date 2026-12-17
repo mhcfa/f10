@@ -74,14 +74,15 @@ Styling reads `ThemeSpec.tableStyles[tableStyle]` (`UNKNOWN_TABLE_STYLE` if abse
 - Mark `labelPlacement`: Setting `labelPlacement` without `label` on `referenceLine`, `categoryLine`, `band`, or `pointMarker` fails Pass 1 with `INVALID_CHART`.
 - Zero, clipped & degenerate bars: Zero-size, wholly out-of-range, or sub-`f32` zero-size bars omit rect emission. Explicit `yLim`/`xLim` clips plotted geometry without `OVERFLOW` (out-of-range bar labels clamp unclipped).
 - Label headroom: Vertical bar/bridge presets add `12%` auto-domain headroom when `yLim` is omitted and value/total labels are enabled (or reserve minimal outer margin padding under explicit `yLim`). Horizontal bar presets and `footballField` add zero `12%` headroom and always reserve exact measured left/right margins.
-- Diagnostics & audit cues: See `references/diagnostics-and-cli.md` for `CHART_TOO_SMALL`, `CHART_LABEL_COLLISION` (including Cartesian/XY legend viewport-bounds checks), `MISSING_GLYPH` pre-measurement parity, and `toMarkdown("layout")` cues.
+- Vertical category tick stride (`categoryTickStep?`): Accepted on all 6 vertical Cartesian presets (`timelineBars`, `stackedTimelineBars`, `groupedBars`, `varianceBridge`, `multiScenarioLines`, `stackedArea`) as `u32 >= 1` (`0` -> `INVALID_VALUE`; negative/fractional -> `INVALID_JSON`; rejected on horizontal/non-Cartesian presets). Always anchors index `0` and renders `idx % step === 0` (`step > categories.length` renders index `0` only). Pass 1 still eagerly validates every category/step string; Pass 3 measures, renders, and checks `MISSING_GLYPH` and adjacent tick collisions strictly on rendered ticks.
+- Diagnostics & audit cues: See `references/diagnostics-and-cli.md` for `CHART_TOO_SMALL`, `CHART_LABEL_COLLISION` (including vertical adjacent category tick overlaps and Cartesian/XY legend viewport-bounds checks), `MISSING_GLYPH` pre-measurement parity, and `toMarkdown("layout")` cues.
 
 ### `timelineBars(options: TimelineBarsOptions): TimelineBarsSpec`
 
 - Required: Non-empty `categories: readonly string[]` and same-length dense finite `f64` `values`. Vertical, `zeroAnchored`, square corners, tabular digits (`tnum`) on value ticks and bar labels.
 - `forecastStart?`: 0-based `u32 < categories.length`. Colors bars `idx >= forecastStart` with `forecastColor`, shades the forecast zone, draws a `0.75pt` dashed divider when `forecastStart > 0`, and tints forecast ticks (weight `500`, WCAG `>= 3.0`). Adds Actual + Forecast legend entries (`forecastStart > 0`), or Forecast only (`forecastStart === 0` unless `actualLabel` is set).
 - Colors & legend: `actualColor`/`forecastColor` default to theme colors; `actualLabel`/`forecastLabel` default to `"Actual"`/`"Forecast"`. Setting `actualLabel` without `forecastStart` emits one box legend entry.
-- Display & marks: `showValues` defaults to `true`; accepts `axisLabel`, `valueFmt` (omitted -> step-aware tick decimals and minimal grouped bar decimals), `yLim`, `legendLoc` (default `"top"` when entries exist), `legendNcol` (`u32 >= 1`), and `marks`.
+- Display & marks: `showValues` defaults to `true`; accepts `axisLabel`, `valueFmt` (omitted -> step-aware tick decimals and minimal grouped bar decimals), `yLim`, `categoryTickStep` (`u32 >= 1`), `legendLoc` (default `"top"` when entries exist), `legendNcol` (`u32 >= 1`), and `marks`.
 
 ### `stackedTimelineBars(options: StackedTimelineBarsOptions): StackedTimelineBarsSpec`
 
@@ -95,13 +96,13 @@ barSeries(name: string, values: readonly number[], options?: { color?: string })
 - `segmentLabels`: `"none"` (default) | `"fit"`.
   - Under `"fit"`, Pass 1 eagerly checks every `series[s].values[c]` against `valueFmt`, and Pass 3 centers Medium (`500`) `'tnum'` labels inside drawn segments when they fit with margin and clear corner legends, `pointMarker`s, `lineOverlay` markers, and `callout` dots.
   - Non-fitting or occluded segments omit silently without emitting `CHART_LABEL_COLLISION`. Rendered segment labels pick higher WCAG contrast between `labelColor` and `markerHaloColor` and add a `calloutFill` backdrop when crossed by a `lineOverlay` polyline.
-- `forecastStart?`: Shades the forecast zone, draws the dashed divider (`forecastStart > 0`), and tints forecast category ticks while preserving series colors and keeping the legend to series entries (`legendLoc` defaults to `"top"`). Also accepts `axisLabel`, `valueFmt`, `yLim`, `legendNcol`, and `marks`.
+- `forecastStart?`: Shades the forecast zone, draws the dashed divider (`forecastStart > 0`), and tints forecast category ticks while preserving series colors and keeping the legend to series entries (`legendLoc` defaults to `"top"`). Also accepts `axisLabel`, `valueFmt`, `yLim`, `categoryTickStep`, `legendNcol`, and `marks`.
 
 ### `groupedBars(options: GroupedBarsOptions): GroupedBarsSpec`
 
 - Reuses `barSeries()`. Vertical, `zeroAnchored`, side-by-side bars in category-major, series-inner order (no cross-series sum, no `forecastStart`).
 - `showValues`: Default `true` (Medium `500` `'tnum'` labels on every `(category, series)` entry, below baseline when negative else above).
-- `legendLoc`: Series box swatches in declaration order, defaulting to `"top"` (including 1 series). Accepts `axisLabel`, `valueFmt`, `yLim`, `legendNcol`, and `marks`.
+- `legendLoc`: Series box swatches in declaration order, defaulting to `"top"` (including 1 series). Accepts `axisLabel`, `valueFmt`, `yLim`, `categoryTickStep`, `legendNcol`, and `marks`.
 
 ### `varianceBridge(options: VarianceBridgeOptions): VarianceBridgeSpec`
 
@@ -114,7 +115,7 @@ bridgeDelta(label: string, value: number): VarianceBridgeStepSpec;
 - Running cursor: Starts at `0`. Each `"total"` step draws `[0, value]` and resets cursor to `value` (no equality reconciliation). Each `"delta"` step spans `[cursor, cursor + value]` and updates cursor (`INVALID_CHART` on non-finite overflow).
 - Colors & connectors: Defaults `total -> actualColor`, `delta > 0 -> positiveColor`, `delta < 0 -> negativeColor`, overridable via `totalColor`/`positiveColor`/`negativeColor` (no per-step color). Draws `0.75pt` dotted horizontal `mutedLabelColor` connectors between adjacent endpoints inside `[min, max]`.
 - `showValues`: Default `true`. Totals use `formatNumber` (SemiBold `600`, `labelColor`); deltas use `formatSignedDelta` (Medium `500`, WCAG `>= 3.0` contrast-gated sign color, `labelColor` for `0`) and flip sides to clear the `0` spine when clean.
-- `legendLoc`: Suppressed when omitted (auto-showing a marks-only `"top"` legend if marks add legend entries). Explicit visible `legendLoc` emits `[Total, Positive, Negative]` swatches filtered to present total, positive-delta, and negative-delta steps (`totalLabel`/`positiveLabel`/`negativeLabel` default to `"Total"`/`"Positive"`/`"Negative"`). Accepts `axisLabel`, `valueFmt`, `yLim`, `legendNcol`, and `marks`.
+- `legendLoc`: Suppressed when omitted (auto-showing a marks-only `"top"` legend if marks add legend entries). Explicit visible `legendLoc` emits `[Total, Positive, Negative]` swatches filtered to present total, positive-delta, and negative-delta steps (`totalLabel`/`positiveLabel`/`negativeLabel` default to `"Total"`/`"Positive"`/`"Negative"`). Accepts `axisLabel`, `valueFmt`, `yLim`, `categoryTickStep`, `legendNcol`, and `marks`.
 
 ### `multiScenarioLines(options: MultiScenarioLinesOptions): MultiScenarioLinesSpec`
 
@@ -132,7 +133,7 @@ lineSeries(
 - `legendLoc`: `"top" | "bottom" | "upperLeft" | "upperRight" | "lowerLeft" | "lowerRight" | "none"`.
   - When `endLabels != "none"` and `legendLoc` is omitted, series entries are suppressed (showing a marks-only `"top"` legend if marks contribute one). When `endLabels === "none"` or `legendLoc` is explicitly visible, emits series plus mark entries.
   - Combining a `secondary` `lineOverlay` with `endLabels != "none"` fails Pass 1 (`INVALID_CHART`; set `endLabels: "none"`).
-- Also accepts `forecastStart` (zone + divider + tinted ticks, no Actual/Forecast legend), `axisLabel`, `valueFmt`, `yLim`, `legendNcol`, and `marks`.
+- Also accepts `forecastStart` (zone + divider + tinted ticks, no Actual/Forecast legend), `axisLabel`, `valueFmt`, `yLim`, `categoryTickStep`, `legendNcol`, and `marks`.
 
 ### `stackedArea(options: StackedAreaOptions): StackedAreaSpec`
 
@@ -141,11 +142,11 @@ areaSeries(name: string, values: readonly number[], options?: { color?: string }
 ```
 
 - Required: `categories` (`categories.length >= 2`) and non-empty `series: readonly Maybe<AreaSeriesSpec>[]` (`AreaSeriesSpec = BarSeriesSpec`). Each `values` must match `categories.length` with dense finite non-negative `f64` values (`>= 0`) and finite cumulative column sums (`INVALID_CHART` on `< 2` categories, negative values, or sum overflow).
-- Domain & normalization: Always `zeroAnchored` (`domainMode`, `showTotals`, `segmentLabels` omitted/rejected). Raw values only—for 100% stacked composition, normalize each column to `0..1` and pass `valueFmt: "{:.0%}"` (auto-snaps `[0, 1]` cleanly).
+- Domain & `stackMode`: Always `zeroAnchored` (`domainMode`, `showTotals`, `segmentLabels` omitted/rejected). `stackMode` takes `"absolute"` (default, raw cumulative sums with compensated stacking) | `"percent"` (monotonically normalizes each column to `[0, 1]` with top envelope flush at `1.0`; defaults omitted `valueFmt` to `"{:.0%}"` while explicit `valueFmt` overrides it; primary marks and `lineOverlay` operate in `[0, 1]` while secondary `lineOverlay` stays independent on `y2`). Under `"percent"`, zero-valued entries remain valid when column total `> 0`, while all-zero columns or positive entries whose `value / total` underflows to `0` fail Pass 1 with `INVALID_CHART`; Pass 1 checks effective `valueFmt` against normalized shares/totals and primary overlays (never raw unnormalized series values).
 - Geometry & `fillOpacity`: Straight polylines centered on category slots; paints all translucent filled band polygons first (`fillOpacity` `f32` in `0..=1`, default `0.78`; `0` omits fills), then opaque top-edge strokes (`1.25pt`/`1.0pt`, omitted on inactive zero intervals `[0, 0]` so zero-value series never overpaint lower series). Filled stack bands register as obstacles so `callout` cards prefer open whitespace above the stack and inline mark labels over filled bands receive `calloutFill` backdrops.
-- `endLabels`: `"nameAndValue"` (default, formats each series's own final value, `tnum: true`) | `"name"` (`tnum: false`) | `"none"`. Targets the clamped visible midpoint of each band at the final category, separates vertically with `0.6pt` connectors when shifted `> 1.0pt` (preserving top-to-bottom stack order on ties), and tints via contrast-gated (`>= 3.0`) series color.
+- `endLabels`: `"nameAndValue"` (default, formats each series's own final value—or normalized final share `values[s][last] / total[last]` under `stackMode: "percent"`—with `tnum: true`) | `"name"` (`tnum: false`) | `"none"`. Targets the clamped visible midpoint of each band at the final category, separates vertically with `0.6pt` connectors when shifted `> 1.0pt` (preserving top-to-bottom stack order on ties), and tints via contrast-gated (`>= 3.0`) series color.
 - `legendLoc`: Bordered band swatches in declaration order; suppresses series entries when `endLabels != "none"` and `legendLoc` is omitted (auto-showing marks-only `"top"` legend if marks contribute one), and defaults to `"top"` when `endLabels === "none"`. Combining a `secondary` `lineOverlay` with `endLabels != "none"` fails Pass 1 (`INVALID_CHART`; set `endLabels: "none"`).
-- Also accepts `forecastStart` (zone + divider + tinted ticks, no Actual/Forecast legend), `axisLabel`, `valueFmt`, `yLim`, `legendNcol`, and all 7 categorical `marks`.
+- Also accepts `forecastStart` (zone + divider + tinted ticks, no Actual/Forecast legend), `axisLabel`, `valueFmt`, `yLim`, `categoryTickStep`, `legendNcol`, and all 7 categorical `marks`.
 
 ### `horizontalBars(options: HorizontalBarsOptions): HorizontalBarsSpec`
 

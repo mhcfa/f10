@@ -213,6 +213,29 @@ pub(super) fn detect_chart_label_collisions<'a>(
         reasons.push("primary and secondary axis labels overlap".to_owned());
     }
 
+    let mut category_tick_pairs = CollisionDetailList::default();
+    for pair in canvas.category_tick_boxes.windows(2) {
+        if let [left, right] = pair
+            && Aabb::from_rect(left.rect).overlaps(Aabb::from_rect(right.rect))
+        {
+            category_tick_pairs.record(|| {
+                format!(
+                    "{} vs {}",
+                    quote_collision_text(&left.text),
+                    quote_collision_text(&right.text)
+                )
+            });
+        }
+    }
+    if category_tick_pairs.count() > 0 {
+        let n = category_tick_pairs.count();
+        let unit = if n == 1 { "pair" } else { "pairs" };
+        reasons.push(format!(
+            "{n} overlapping category tick {unit}{}",
+            category_tick_pairs.suffix()
+        ));
+    }
+
     if reasons.is_empty() {
         return None;
     }
@@ -257,6 +280,7 @@ mod tests {
             secondary_axis: None,
             forecast_start: None,
             forecast_tick_color: None,
+            category_tick_step: None,
             legend_entries: Vec::new(),
             legend_loc: None,
             legend_ncol: None,
@@ -479,6 +503,7 @@ mod tests {
             secondary_axis: None,
             forecast_start: None,
             forecast_tick_color: None,
+            category_tick_step: None,
             legend_entries: vec![crate::charts::legend::LegendEntry {
                 label: "Extremely Wide Consolidated Revenue Series Label".to_owned(),
                 color: theme.actual_color,
@@ -616,6 +641,7 @@ mod tests {
             }),
             forecast_start: None,
             forecast_tick_color: None,
+            category_tick_step: None,
             legend_entries: vec![crate::charts::legend::LegendEntry {
                 label: "Core".to_owned(),
                 color: theme.actual_color,
@@ -715,6 +741,124 @@ mod tests {
             assert_eq!(
                 diag.message,
                 "chart labels overlap (1 label overlapping legend [\"HitExtLeg\"])"
+            );
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn reports_singular_and_plural_capped_category_tick_collision_clauses() {
+        use crate::charts::scene::LabeledRect;
+        use crate::geometry::Rect;
+
+        let fonts = bundled_latin_fonts();
+        let shaper = TextShaper::new(&fonts);
+        let theme = sample_theme();
+        let vp = ChartViewport::new(pt(360.0), pt(220.0)).unwrap();
+        let frame_spec = CartesianFrameSpec {
+            orientation: ChartOrientation::Vertical,
+            categories: vec!["Q1".to_owned(), "Q2".to_owned()],
+            domain_values: vec![0.0, 100.0],
+            extra_domain_values: Vec::new(),
+            domain_mode: ValueDomainMode::ZeroAnchored,
+            explicit_lim: Some((0.0, 100.0)),
+            band_padding: 0.3,
+            axis_label: None,
+            value_fmt: None,
+            secondary_axis: None,
+            forecast_start: None,
+            forecast_tick_color: None,
+            category_tick_step: None,
+            legend_entries: Vec::new(),
+            legend_loc: None,
+            legend_ncol: None,
+            top_pad: Pt::ZERO,
+            bottom_pad: Pt::ZERO,
+            right_pad: Pt::ZERO,
+            left_pad: Pt::ZERO,
+        };
+        let empty = OverlayMarksOutcome::default();
+
+        render_cartesian_frame_with(&frame_spec, vp, &theme, &shaper, |ctx| {
+            // 1. Singular adjacent overlap (1 pair).
+            let mut canvas_single = super::PlotCanvas::from_cartesian(ctx);
+            let single_ticks = [
+                LabeledRect {
+                    rect: Rect::new(pt(20.0), pt(200.0), pt(30.0), pt(10.0)).unwrap(),
+                    text: "Jan'25".to_owned(),
+                },
+                LabeledRect {
+                    rect: Rect::new(pt(45.0), pt(200.0), pt(30.0), pt(10.0)).unwrap(),
+                    text: "Feb'25".to_owned(),
+                },
+                LabeledRect {
+                    rect: Rect::new(pt(80.0), pt(200.0), pt(30.0), pt(10.0)).unwrap(),
+                    text: "Mar'25".to_owned(),
+                },
+            ];
+            canvas_single.category_tick_boxes = &single_ticks;
+            let diag_single = detect_chart_label_collisions(
+                &canvas_single,
+                "chart labels overlap",
+                std::iter::empty(),
+                None,
+                &empty,
+            )
+            .expect("expected singular category tick collision diagnostic");
+            assert_eq!(diag_single.code, DiagnosticCode::ChartLabelCollision);
+            assert_eq!(diag_single.severity, Severity::Error);
+            assert_eq!(
+                diag_single.message,
+                "chart labels overlap (1 overlapping category tick pair [\"Jan'25\" vs \"Feb'25\"])"
+            );
+
+            // 2. Touching edges (zero interior overlap) do NOT collide.
+            let touching_ticks = [
+                LabeledRect {
+                    rect: Rect::new(pt(20.0), pt(200.0), pt(30.0), pt(10.0)).unwrap(),
+                    text: "Jan'25".to_owned(),
+                },
+                LabeledRect {
+                    rect: Rect::new(pt(50.0), pt(200.0), pt(30.0), pt(10.0)).unwrap(),
+                    text: "Feb'25".to_owned(),
+                },
+            ];
+            canvas_single.category_tick_boxes = &touching_ticks;
+            assert!(
+                detect_chart_label_collisions(
+                    &canvas_single,
+                    "chart labels overlap",
+                    std::iter::empty(),
+                    None,
+                    &empty,
+                )
+                .is_none(),
+                "edge-touching category ticks must not emit collision"
+            );
+
+            // 3. Plural >3 overlapping pairs cap at 3 culprits with `+{k} more`.
+            let plural_ticks: Vec<LabeledRect> = ["M1", "M2", "M3", "M4", "M5", "M6"]
+                .into_iter()
+                .enumerate()
+                .map(|(i, label)| LabeledRect {
+                    rect: Rect::new(pt(20.0 + (i as f32) * 18.0), pt(200.0), pt(26.0), pt(10.0))
+                        .unwrap(),
+                    text: label.to_owned(),
+                })
+                .collect();
+            canvas_single.category_tick_boxes = &plural_ticks;
+            let diag_plural = detect_chart_label_collisions(
+                &canvas_single,
+                "chart labels overlap",
+                std::iter::empty(),
+                None,
+                &empty,
+            )
+            .expect("expected plural category tick collision diagnostic");
+            assert_eq!(
+                diag_plural.message,
+                "chart labels overlap (5 overlapping category tick pairs [\"M1\" vs \"M2\", \"M2\" vs \"M3\", \"M3\" vs \"M4\", +2 more])"
             );
             Ok(())
         })

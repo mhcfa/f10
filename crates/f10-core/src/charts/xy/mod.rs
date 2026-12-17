@@ -7,13 +7,13 @@ use std::cmp::Ordering;
 
 use crate::charts::cartesian::{ValueDomainMode, XyPlotContext};
 use crate::charts::marks::{
-    Aabb, AxisLimitKind, LabelSlotScore, LabeledRect, SeriesObstacles, XyAxisLimitKinds,
-    emit_label_backdrop, point_marker_label_candidates, score_label_slot,
+    Aabb, AxisLimitKind, LabelSlotScore, SeriesObstacles, XyAxisLimitKinds, emit_label_backdrop,
+    point_marker_label_candidates, score_label_slot,
 };
 use crate::charts::scales::{normalize_f64_zero, validate_chart_text};
 use crate::charts::scene::{
     ChartClipState, ChartError, ChartPrimitive, ChartText, ChartTextAnchor, ChartTextBaseline,
-    TextBoxMetrics, chart_text_aabb,
+    LabeledRect, TextBoxMetrics, chart_text_aabb,
 };
 use crate::charts::theme::ChartTheme;
 use crate::geometry::{Point, Rect};

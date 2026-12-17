@@ -21,7 +21,9 @@ use crate::charts::cartesian::{
     CartesianPlotContext, ChartLegendLoc, ChartOrientation, LegendEntry, LegendSwatch,
 };
 use crate::charts::scales::{normalize_f64_zero, validate_chart_text};
-use crate::charts::scene::{ChartClipState, ChartError, ChartMarkerShape, CollisionDetailList};
+use crate::charts::scene::{
+    ChartClipState, ChartError, ChartMarkerShape, CollisionDetailList, LabeledRect,
+};
 use crate::charts::theme::ChartTheme;
 use crate::format::{ValueFormatSpec, format_number};
 pub(crate) use crate::spec::{CategoryLinePosition, MarkLabelPlacement};
@@ -35,7 +37,7 @@ pub(crate) use self::callout::callout_dot_outer_radius_pt;
 use self::collision::{BarLabelCollisionContext, detect_chart_label_collisions};
 use self::common::PlotCanvas;
 pub(crate) use self::common::{
-    LabeledRect, collect_hard_obstacles, collect_xy_hard_obstacles, mark_label_gap_pt,
+    collect_hard_obstacles, collect_xy_hard_obstacles, mark_label_gap_pt,
 };
 #[cfg(feature = "pptx")]
 pub(crate) use self::geom::liang_barsky_clip;
@@ -1059,6 +1061,7 @@ mod fixed_obstacle_and_pill_tests {
             }),
             forecast_start: None,
             forecast_tick_color: None,
+            category_tick_step: None,
             legend_entries: Vec::new(),
             legend_loc: None,
             legend_ncol: None,
@@ -1222,6 +1225,7 @@ mod fixed_obstacle_and_pill_tests {
             secondary_axis: None,
             forecast_start: None,
             forecast_tick_color: None,
+            category_tick_step: None,
             legend_entries: Vec::new(),
             legend_loc: None,
             legend_ncol: None,

@@ -33,8 +33,8 @@ use crate::text::FontMeasurer;
 pub(crate) use crate::spec::{
     BarColorMode, BridgeStepKind, BubbleSizeLegendLoc, CategoryLinePosition, EndLabelMode,
     MarkLabelPlacement, PieLegendLoc, SankeyLinkColorMode, SankeyNodeLabelMode, SegmentLabelMode,
-    SeriesMarker, SliceLabelMode, SliceLabelPlacement, TreemapLabelMode, TreemapLegendLoc,
-    TreemapSort, XyAxis,
+    SeriesMarker, SliceLabelMode, SliceLabelPlacement, StackMode, TreemapLabelMode,
+    TreemapLegendLoc, TreemapSort, XyAxis,
 };
 pub(crate) use bars::BarSeriesInput;
 #[cfg(test)]
@@ -94,7 +94,7 @@ pub(crate) use scene::{
 };
 #[cfg(test)]
 pub(crate) use scene::{
-    ChartDiagnostic, ChartEndLabelStats, ChartMarkerShape, ChartPolarStats,
+    ChartCategoryTickStats, ChartDiagnostic, ChartEndLabelStats, ChartMarkerShape, ChartPolarStats,
     ChartSankeyDisplacedStats, ChartSankeyStats, ChartSegmentLabelStats, ChartSliceLabelStats,
     ChartStackedAreaStats, ChartTextBaseline, ChartTreemapOmittedLabel, ChartTreemapStats,
 };

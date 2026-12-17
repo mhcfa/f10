@@ -3568,3 +3568,440 @@ fn telemetry_scenario_5_actionable_chart_label_collision_culprits_and_determinis
         "unexpected endLabels collision message: {end_msg}"
     );
 }
+
+#[test]
+fn scenarios_1_2_4_5_stacked_area_percent_float_roundtrip_tick_collision_and_xtick_cues() {
+    use crate::compiler::compile;
+    use crate::error::ErrorCode;
+
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let themes = telemetry_test_themes();
+
+    let shares_101: Vec<f64> = [41.0, 23.0, 17.0, 13.0, 4.0, 3.0]
+        .into_iter()
+        .map(|v| v / 101.0)
+        .collect();
+    let shares_13: Vec<f64> = [5.0, 2.0, 2.0, 1.0, 0.0, 3.0]
+        .into_iter()
+        .map(|v| v / 13.0)
+        .collect();
+    let mk_series = |shares: &[f64]| -> Value {
+        json!(
+            shares
+                .iter()
+                .enumerate()
+                .map(|(i, &s)| json!({ "name": format!("S{i}"), "values": [s, s] }))
+                .collect::<Vec<_>>()
+        )
+    };
+
+    // Scenario 1 + Scenario 2 end-to-end via real JSON string parse (`compile`, exercising serde_json/float_roundtrip).
+    let s12_doc = json!({
+        "metadata": { "title": "Scenario 1 & 2 E2E" },
+        "defaultPageSize": { "width": 480.0, "height": 260.0 },
+        "themes": themes.clone(),
+        "defaultTheme": "light",
+        "pages": [
+            telemetry_chart_page("p-sa-101-auto", 480.0, 260.0, "sa-101-auto", json!({
+                "type": "stackedArea",
+                "categories": ["Q1", "Q2"],
+                "series": mk_series(&shares_101),
+                "valueFmt": "{:.0%}",
+                "legendLoc": "none"
+            })),
+            telemetry_chart_page("p-sa-101-lim", 480.0, 260.0, "sa-101-lim", json!({
+                "type": "stackedArea",
+                "categories": ["Q1", "Q2"],
+                "series": mk_series(&shares_101),
+                "valueFmt": "{:.0%}",
+                "yLim": { "min": 0.0, "max": 1.0 },
+                "legendLoc": "none"
+            })),
+            telemetry_chart_page("p-sa-13-lim", 480.0, 260.0, "sa-13-lim", json!({
+                "type": "stackedArea",
+                "categories": ["Q1", "Q2"],
+                "series": mk_series(&shares_13),
+                "valueFmt": "{:.0%}",
+                "yLim": { "min": 0.0, "max": 1.0 },
+                "legendLoc": "none"
+            })),
+            telemetry_chart_page("p-sa-dec-lim", 480.0, 260.0, "sa-dec-lim", json!({
+                "type": "stackedArea",
+                "categories": ["Q1", "Q2"],
+                "series": mk_series(&[0.33, 0.56, 0.11]),
+                "valueFmt": "{:.0%}",
+                "yLim": { "min": 0.0, "max": 1.0 },
+                "legendLoc": "none"
+            })),
+            telemetry_chart_page("p-stb-dec-auto", 480.0, 260.0, "stb-dec-auto", json!({
+                "type": "stackedTimelineBars",
+                "categories": ["Q1", "Q2"],
+                "series": mk_series(&[0.33, 0.56, 0.11]),
+                "valueFmt": "{:.0%}",
+                "showTotals": false,
+                "legendLoc": "none"
+            })),
+            telemetry_chart_page("p-shb-dec-auto", 480.0, 260.0, "shb-dec-auto", json!({
+                "type": "stackedHorizontalBars",
+                "categories": ["Q1", "Q2"],
+                "series": mk_series(&[0.33, 0.56, 0.11]),
+                "valueFmt": "{:.0%}",
+                "showTotals": false,
+                "legendLoc": "none"
+            })),
+            telemetry_chart_page("p-sa-ov-clip", 480.0, 260.0, "sa-ov-clip", json!({
+                "type": "stackedArea",
+                "categories": ["Q1", "Q2"],
+                "series": [
+                    { "name": "A", "values": [0.50, 0.50] },
+                    { "name": "B", "values": [0.501, 0.50] }
+                ],
+                "valueFmt": "{:.0%}",
+                "yLim": { "min": 0.0, "max": 1.0 },
+                "legendLoc": "none"
+            })),
+            telemetry_chart_page("p-sa-pct", 480.0, 260.0, "sa-pct", json!({
+                "type": "stackedArea",
+                "categories": ["FY24", "FY25"],
+                "series": [
+                    { "name": "S0", "values": [45.0, 33.0] },
+                    { "name": "S1", "values": [25.0, 29.0] },
+                    { "name": "S2", "values": [15.0, 17.0] },
+                    { "name": "S3", "values": [8.0, 11.0] },
+                    { "name": "S4", "values": [5.0, 7.0] },
+                    { "name": "S5", "values": [2.0, 6.0] }
+                ],
+                "stackMode": "percent",
+                "endLabels": "nameAndValue",
+                "marks": [{ "type": "referenceLine", "value": 0.5, "label": "50%" }]
+            })),
+            telemetry_chart_page("p-sa-pct-clip", 480.0, 260.0, "sa-pct-clip", json!({
+                "type": "stackedArea",
+                "categories": ["FY24", "FY25"],
+                "series": [
+                    { "name": "S0", "values": [45.0, 33.0] },
+                    { "name": "S1", "values": [55.0, 70.0] }
+                ],
+                "stackMode": "percent",
+                "yLim": { "min": 0.0, "max": 0.5 },
+                "legendLoc": "none"
+            }))
+        ]
+    });
+    let s12_json = serde_json::to_string(&s12_doc).unwrap();
+    let s12_compiled = compile(&s12_json, &fonts, &images).unwrap();
+    assert!(
+        s12_compiled.diagnostics().is_empty(),
+        "unexpected Scenario 1/2 diagnostics: {:?}",
+        s12_compiled.diagnostics()
+    );
+    assert!(!s12_compiled.emit_pdf().unwrap().is_empty());
+    assert!(
+        !s12_compiled
+            .emit_pptx(&crate::PptxOptions::default())
+            .unwrap()
+            .is_empty()
+    );
+
+    let s12_md = s12_compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+    let line_in = |md: &str, label: &str| -> String {
+        let needle = format!("`chart` (`{label}`)");
+        md.lines()
+            .find(|l| l.contains(&needle))
+            .unwrap_or_else(|| panic!("missing `{label}` in:\n{md}"))
+            .to_owned()
+    };
+
+    for label in [
+        "sa-101-auto",
+        "sa-101-lim",
+        "sa-13-lim",
+        "sa-dec-lim",
+        "stb-dec-auto",
+    ] {
+        let line = line_in(&s12_md, label);
+        assert!(
+            line.contains("| y: [0, 1]") && !line.contains("| clipped"),
+            "{label} should snap to y: [0, 1] without clipping: {line}"
+        );
+    }
+    let shb_line = line_in(&s12_md, "shb-dec-auto");
+    assert!(
+        shb_line.contains("| x: [0, 1]") && !shb_line.contains("| clipped"),
+        "shb-dec-auto should snap to x: [0, 1] without clipping: {shb_line}"
+    );
+    let ov_line = line_in(&s12_md, "sa-ov-clip");
+    assert!(
+        ov_line.contains("| y: [0, 1]") && ov_line.contains("| clipped"),
+        "sa-ov-clip (1.001) must emit | clipped: {ov_line}"
+    );
+    let pct_line = line_in(&s12_md, "sa-pct");
+    assert!(
+        pct_line.contains("| y: [0, 1]") && !pct_line.contains("| clipped"),
+        "sa-pct must emit exact y: [0, 1]: {pct_line}"
+    );
+    let pct_clip_line = line_in(&s12_md, "sa-pct-clip");
+    assert!(
+        pct_clip_line.contains("| y: [0, 0.5]") && pct_clip_line.contains("| clipped"),
+        "sa-pct-clip must emit y: [0, 0.5] | clipped: {pct_clip_line}"
+    );
+
+    // Scenario 4: 18-month `"Jan'25".."Jun'26"` in 410x218pt blocks BOTH emit_pdf and emit_pptx.
+    let months_18 = [
+        "Jan'25", "Feb'25", "Mar'25", "Apr'25", "May'25", "Jun'25", "Jul'25", "Aug'25", "Sep'25",
+        "Oct'25", "Nov'25", "Dec'25", "Jan'26", "Feb'26", "Mar'26", "Apr'26", "May'26", "Jun'26",
+    ];
+    let s4_doc = json!({
+        "metadata": { "title": "Scenario 4 Dense Tick Collision" },
+        "defaultPageSize": { "width": 410.0, "height": 218.0 },
+        "themes": themes.clone(),
+        "defaultTheme": "light",
+        "pages": [
+            telemetry_chart_page("p-dense", 410.0, 218.0, "dense-18m", json!({
+                "type": "stackedArea",
+                "categories": months_18,
+                "series": [
+                    { "name": "Core", "values": vec![50.0; 18] },
+                    { "name": "Cloud", "values": vec![50.0; 18] }
+                ],
+                "stackMode": "percent"
+            }))
+        ]
+    });
+    let s4_compiled = compile_value(&s4_doc, &fonts, &images);
+    let s4_diag = s4_compiled
+        .diagnostics()
+        .iter()
+        .find(|d| d.code == crate::diagnostic::DiagnosticCode::ChartLabelCollision)
+        .expect("expected CHART_LABEL_COLLISION on 18-month dense stackedArea");
+    assert!(
+        s4_diag
+            .message
+            .contains("overlapping category tick pairs [")
+            && s4_diag.message.contains("\"Jan'25\" vs \"Feb'25\""),
+        "unexpected Scenario 4 diagnostic: {}",
+        s4_diag.message
+    );
+    assert_eq!(
+        s4_compiled.emit_pdf().unwrap_err().code(),
+        ErrorCode::EmitBlocked
+    );
+    assert_eq!(
+        s4_compiled
+            .emit_pptx(&crate::PptxOptions::default())
+            .unwrap_err()
+            .code(),
+        ErrorCode::EmitBlocked
+    );
+
+    // Scenario 5: `categoryTickStep: 3` across ALL 6 vertical presets, exact cue position
+    // (`| y: ... | y2: ... | xTicks: 6/18 | legend: ...`), step > len, omission cases, and
+    // skipped-tick MISSING_GLYPH suppression.
+    let bridge_steps: Vec<Value> = months_18
+        .iter()
+        .enumerate()
+        .map(|(idx, &label)| {
+            if idx == 0 {
+                json!({ "label": label, "kind": "total", "value": 100.0 })
+            } else if idx == 17 {
+                json!({ "label": label, "kind": "total", "value": 116.0 })
+            } else {
+                json!({ "label": label, "kind": "delta", "value": 1.0 })
+            }
+        })
+        .collect();
+    let s5_doc = json!({
+        "metadata": { "title": "Scenario 5 Category Tick Step" },
+        "defaultPageSize": { "width": 440.0, "height": 240.0 },
+        "themes": themes.clone(),
+        "defaultTheme": "light",
+        "pages": [
+            telemetry_chart_page("p-tb", 440.0, 240.0, "v-tb", json!({
+                "type": "timelineBars",
+                "categories": months_18,
+                "values": vec![50.0; 18],
+                "showValues": false,
+                "categoryTickStep": 3,
+                "legendLoc": "top",
+                "marks": [{
+                    "type": "lineOverlay",
+                    "values": vec![0.2; 18],
+                    "axis": { "type": "secondary", "valueFmt": "{:.0%}", "yLim": { "min": 0.0, "max": 0.5 } },
+                    "label": "Margin",
+                    "showValues": false
+                }]
+            })),
+            telemetry_chart_page("p-stb", 440.0, 240.0, "v-stb", json!({
+                "type": "stackedTimelineBars",
+                "categories": months_18,
+                "series": [
+                    { "name": "A", "values": vec![30.0; 18] },
+                    { "name": "B", "values": vec![20.0; 18] }
+                ],
+                "showTotals": false,
+                "categoryTickStep": 3
+            })),
+            telemetry_chart_page("p-gb", 440.0, 240.0, "v-gb", json!({
+                "type": "groupedBars",
+                "categories": months_18,
+                "series": [
+                    { "name": "A", "values": vec![30.0; 18] },
+                    { "name": "B", "values": vec![20.0; 18] }
+                ],
+                "showValues": false,
+                "categoryTickStep": 3
+            })),
+            telemetry_chart_page("p-vb", 440.0, 240.0, "v-vb", json!({
+                "type": "varianceBridge",
+                "steps": bridge_steps,
+                "showValues": false,
+                "categoryTickStep": 3
+            })),
+            telemetry_chart_page("p-msl", 440.0, 240.0, "v-msl", json!({
+                "type": "multiScenarioLines",
+                "categories": months_18,
+                "series": [
+                    { "name": "Base", "values": vec![40.0; 18] },
+                    { "name": "Upside", "values": vec![60.0; 18] }
+                ],
+                "endLabels": "none",
+                "categoryTickStep": 3
+            })),
+            telemetry_chart_page("p-sa", 410.0, 218.0, "v-sa", json!({
+                "type": "stackedArea",
+                "categories": months_18,
+                "series": [
+                    { "name": "Core", "values": vec![50.0; 18] },
+                    { "name": "Cloud", "values": vec![50.0; 18] }
+                ],
+                "stackMode": "percent",
+                "categoryTickStep": 3
+            })),
+            // step > categories.len() -> xTicks: 1/4
+            telemetry_chart_page("p-huge-step", 440.0, 240.0, "v-huge-step", json!({
+                "type": "timelineBars",
+                "categories": ["Q1", "Q2", "Q3", "Q4"],
+                "values": [10.0, 20.0, 30.0, 40.0],
+                "categoryTickStep": 99
+            })),
+            // step == 1 -> omits | xTicks:
+            telemetry_chart_page("p-step-one", 440.0, 240.0, "v-step-one", json!({
+                "type": "timelineBars",
+                "categories": ["Q1", "Q2", "Q3", "Q4"],
+                "values": [10.0, 20.0, 30.0, 40.0],
+                "categoryTickStep": 1
+            })),
+            // 1-category chart with step > 1 -> rendered == total == 1 -> omits | xTicks:
+            telemetry_chart_page("p-single-cat", 440.0, 240.0, "v-single-cat", json!({
+                "type": "timelineBars",
+                "categories": ["Only"],
+                "values": [40.0],
+                "categoryTickStep": 3
+            })),
+            // Skipped tick containing missing CJK glyph does NOT emit MISSING_GLYPH
+            telemetry_chart_page("p-skip-glyph", 440.0, 240.0, "v-skip-glyph", json!({
+                "type": "timelineBars",
+                "categories": ["Q1", "Q2\u{4E2D}", "Q3\u{4E2D}", "Q4"],
+                "values": [10.0, 20.0, 30.0, 40.0],
+                "categoryTickStep": 3
+            }))
+        ]
+    });
+    let s5_compiled = compile_value(&s5_doc, &fonts, &images);
+    assert!(
+        s5_compiled.diagnostics().is_empty(),
+        "expected 0 diagnostics across all 6 vertical presets with categoryTickStep, got {:?}",
+        s5_compiled.diagnostics()
+    );
+    assert!(!s5_compiled.emit_pdf().unwrap().is_empty());
+    assert!(
+        !s5_compiled
+            .emit_pptx(&crate::PptxOptions::default())
+            .unwrap()
+            .is_empty()
+    );
+    let s5_md = s5_compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+
+    // Verify exact cue order: `| y: ... | y2: ... | xTicks: 6/18 | legend: ...`.
+    let tb_line = line_in(&s5_md, "v-tb");
+    assert!(
+        tb_line.contains("| y: [0, 50] | y2: [0, 0.5] | xTicks: 6/18 | legend: top (1r)"),
+        "unexpected v-tb cue order: {tb_line}"
+    );
+    for label in ["v-stb", "v-gb", "v-msl"] {
+        let line = line_in(&s5_md, label);
+        assert!(
+            line.contains("| xTicks: 6/18 | legend:"),
+            "{label} must place | xTicks: 6/18 immediately before | legend:: {line}"
+        );
+    }
+    let sa_line = line_in(&s5_md, "v-sa");
+    assert!(
+        sa_line.contains("| y: [0, 1] | xTicks: 6/18 | endLabels: 2"),
+        "v-sa (default endLabels suppresses legend) must place | xTicks: 6/18 immediately after | y: [0, 1]: {sa_line}"
+    );
+    let vb_line = line_in(&s5_md, "v-vb");
+    assert!(
+        vb_line.ends_with("| xTicks: 6/18"),
+        "v-vb (no legend) must end with | xTicks: 6/18: {vb_line}"
+    );
+    assert!(line_in(&s5_md, "v-huge-step").contains("| xTicks: 1/4"));
+    assert!(!line_in(&s5_md, "v-step-one").contains("| xTicks:"));
+    assert!(!line_in(&s5_md, "v-single-cat").contains("| xTicks:"));
+    assert!(line_in(&s5_md, "v-skip-glyph").contains("| xTicks: 2/4"));
+
+    // Omission on CHART_TOO_SMALL and UNBOUNDED_SIZE.
+    let omit_fail_doc = json!({
+        "metadata": { "title": "xTicks Omission on Failure States" },
+        "defaultPageSize": { "width": 440.0, "height": 240.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [
+            telemetry_chart_page("p-small", 70.0, 45.0, "v-small", json!({
+                "type": "stackedArea",
+                "categories": months_18,
+                "series": [{ "name": "Core", "values": vec![50.0; 18] }],
+                "categoryTickStep": 3
+            })),
+            {
+                "type": "page",
+                "id": "p-unbounded",
+                "root": {
+                    "type": "stack",
+                    "children": [{
+                        "size": { "type": "auto" },
+                        "node": {
+                            "type": "chart",
+                            "label": "v-unbounded",
+                            "spec": {
+                                "type": "stackedArea",
+                                "categories": months_18,
+                                "series": [{ "name": "Core", "values": vec![50.0; 18] }],
+                                "categoryTickStep": 3
+                            }
+                        }
+                    }]
+                }
+            }
+        ]
+    });
+    let omit_compiled = compile_value(&omit_fail_doc, &fonts, &images);
+    let omit_md = omit_compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+    let small_line = line_in(&omit_md, "v-small");
+    assert!(
+        small_line.contains("CHART_TOO_SMALL") && !small_line.contains("| xTicks:"),
+        "CHART_TOO_SMALL must omit | xTicks:: {small_line}"
+    );
+    let unbounded_line = line_in(&omit_md, "v-unbounded");
+    assert!(
+        unbounded_line.contains("UNBOUNDED_SIZE") && !unbounded_line.contains("| xTicks:"),
+        "UNBOUNDED_SIZE must omit | xTicks:: {unbounded_line}"
+    );
+}

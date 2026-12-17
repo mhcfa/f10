@@ -48,6 +48,7 @@ import type {
   StackedAreaSpec,
   StackedHorizontalBarsSpec,
   StackedTimelineBarsSpec,
+  StackMode,
   StrokeStyle,
   TimelineBarsSpec,
   TreemapGroupSpec,
@@ -645,6 +646,19 @@ function assignLegendAndMarks<TMark>(
   }
 }
 
+function assignCategoryTickStep(
+  out: { categoryTickStep?: number },
+  spec: { readonly categoryTickStep?: number },
+  astPath: string,
+): void {
+  if (spec.categoryTickStep !== undefined) {
+    out.categoryTickStep = normalizeFiniteNumber(
+      spec.categoryTickStep,
+      joinAstPath(astPath, "categoryTickStep"),
+    );
+  }
+}
+
 function assignChartLegendAndMarks(
   out: {
     legendLoc?: ChartLegendLoc;
@@ -724,6 +738,7 @@ export function normalizeTimelineBarsFields<TLimits>(
       valueFmt?: string;
       yLim?: AxisLimitsSpec;
       showValues?: boolean;
+      categoryTickStep?: number;
       legendLoc?: ChartLegendLoc;
       legendNcol?: number;
       marks?: readonly ChartMarkSpec[];
@@ -745,6 +760,7 @@ export function normalizeTimelineBarsFields<TLimits>(
     if (spec.forecastLabel !== undefined) out.forecastLabel = spec.forecastLabel;
     assignChartAxisAndYLim(out, spec, astPath, seen, normalizeYLim);
     if (spec.showValues !== undefined) out.showValues = spec.showValues;
+    assignCategoryTickStep(out, spec, astPath);
     assignChartLegendAndMarks(out, spec, astPath, seen);
     return out;
   });
@@ -783,6 +799,7 @@ export function normalizeStackedTimelineBarsFields<TLimits>(
       yLim?: AxisLimitsSpec;
       showTotals?: boolean;
       segmentLabels?: SegmentLabelMode;
+      categoryTickStep?: number;
       legendLoc?: ChartLegendLoc;
       legendNcol?: number;
       marks?: readonly ChartMarkSpec[];
@@ -801,6 +818,7 @@ export function normalizeStackedTimelineBarsFields<TLimits>(
     assignChartAxisAndYLim(out, spec, astPath, seen, normalizeYLim);
     if (spec.showTotals !== undefined) out.showTotals = spec.showTotals;
     if (spec.segmentLabels !== undefined) out.segmentLabels = spec.segmentLabels;
+    assignCategoryTickStep(out, spec, astPath);
     assignChartLegendAndMarks(out, spec, astPath, seen);
     return out;
   });
@@ -837,6 +855,7 @@ export function normalizeGroupedBarsFields<TLimits>(
       valueFmt?: string;
       yLim?: AxisLimitsSpec;
       showValues?: boolean;
+      categoryTickStep?: number;
       legendLoc?: ChartLegendLoc;
       legendNcol?: number;
       marks?: readonly ChartMarkSpec[];
@@ -848,6 +867,7 @@ export function normalizeGroupedBarsFields<TLimits>(
 
     assignChartAxisAndYLim(out, spec, astPath, seen, normalizeYLim);
     if (spec.showValues !== undefined) out.showValues = spec.showValues;
+    assignCategoryTickStep(out, spec, astPath);
     assignChartLegendAndMarks(out, spec, astPath, seen);
     return out;
   });
@@ -886,6 +906,7 @@ export function normalizeMultiScenarioLinesFields<TLimits>(
       yLim?: AxisLimitsSpec;
       domainMode?: ValueDomainMode;
       endLabels?: EndLabelMode;
+      categoryTickStep?: number;
       legendLoc?: ChartLegendLoc;
       legendNcol?: number;
       marks?: readonly ChartMarkSpec[];
@@ -904,6 +925,7 @@ export function normalizeMultiScenarioLinesFields<TLimits>(
     assignChartAxisAndYLim(out, spec, astPath, seen, normalizeYLim);
     if (spec.domainMode !== undefined) out.domainMode = spec.domainMode;
     if (spec.endLabels !== undefined) out.endLabels = spec.endLabels;
+    assignCategoryTickStep(out, spec, astPath);
     assignChartLegendAndMarks(out, spec, astPath, seen);
     return out;
   });
@@ -941,7 +963,9 @@ export function normalizeStackedAreaFields<TLimits>(
       valueFmt?: string;
       yLim?: AxisLimitsSpec;
       fillOpacity?: number;
+      stackMode?: StackMode;
       endLabels?: EndLabelMode;
+      categoryTickStep?: number;
       legendLoc?: ChartLegendLoc;
       legendNcol?: number;
       marks?: readonly ChartMarkSpec[];
@@ -964,7 +988,9 @@ export function normalizeStackedAreaFields<TLimits>(
         joinAstPath(astPath, "fillOpacity"),
       );
     }
+    if (spec.stackMode !== undefined) out.stackMode = spec.stackMode;
     if (spec.endLabels !== undefined) out.endLabels = spec.endLabels;
+    assignCategoryTickStep(out, spec, astPath);
     assignChartLegendAndMarks(out, spec, astPath, seen);
     return out;
   });
@@ -1017,6 +1043,7 @@ export function normalizeVarianceBridgeFields<TLimits>(
       valueFmt?: string;
       yLim?: AxisLimitsSpec;
       showValues?: boolean;
+      categoryTickStep?: number;
       legendLoc?: ChartLegendLoc;
       legendNcol?: number;
       marks?: readonly ChartMarkSpec[];
@@ -1033,6 +1060,7 @@ export function normalizeVarianceBridgeFields<TLimits>(
     if (spec.negativeLabel !== undefined) out.negativeLabel = spec.negativeLabel;
     assignChartAxisAndYLim(out, spec, astPath, seen, normalizeYLim);
     if (spec.showValues !== undefined) out.showValues = spec.showValues;
+    assignCategoryTickStep(out, spec, astPath);
     assignChartLegendAndMarks(out, spec, astPath, seen);
     return out;
   });

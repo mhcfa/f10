@@ -12,9 +12,7 @@ use crate::charts::cartesian::{
 };
 use crate::charts::legend::frame_outer_pad_pt;
 use crate::charts::marks::bar_label::PrimaryLabelEntry;
-use crate::charts::marks::common::{
-    LabeledRect, MARK_LABEL_EDGE_INSET_PT, MarkRenderEnv, resolve_mark_anchor,
-};
+use crate::charts::marks::common::{MARK_LABEL_EDGE_INSET_PT, MarkRenderEnv, resolve_mark_anchor};
 use crate::charts::marks::geom::{
     Aabb, AxisPadDemand, AxisSpanOrientation, CoupledAxisPadInput, Segment2D, SeriesObstacles,
     break_axis_aligned_intervals, segment_interior_overlap_length, segment_intersects_aabb,
@@ -36,8 +34,8 @@ use crate::charts::multi_scenario_lines::series::{
 use crate::charts::scales::{BandScale, normalize_f64_zero};
 use crate::charts::scene::{
     ChartClipState, ChartError, ChartPrimitive, ChartStroke, ChartText, ChartTextAnchor,
-    ChartTextBaseline, MAX_MARKER_OPTICAL_SCALE, PathCommand, point_from_f64, pt_from_f64,
-    pt_non_neg_from_f64,
+    ChartTextBaseline, LabeledRect, MAX_MARKER_OPTICAL_SCALE, PathCommand, point_from_f64,
+    pt_from_f64, pt_non_neg_from_f64,
 };
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport, resolve_legible_label_color};
 use crate::geometry::{Point, Pt, Rect};

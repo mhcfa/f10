@@ -95,7 +95,7 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 - **`CompiledDocument` facade (6 methods):**
   - `diagnostics()` — sorted Pass 3 diagnostics.
   - `summary()` — `DocumentSummary` with 1-based `PageSummary` entries, `canEmitPdf`, and `diagnosticsByCode`.
-  - `to_markdown("layout", options)` / `toMarkdown(...)` — token-efficient exact-geometry tree with solved chart layout telemetry (`plotBox` margins, legends, `endLabels`, `stackedArea`, `polar`, `sankey`, `treemap`), supporting `PageSelector` (`Number` / `Id`) and `WrapperDisplay` (`collapsed` default vs. `expanded`).
+  - `to_markdown("layout", options)` / `toMarkdown(...)` — token-efficient exact-geometry tree with solved chart layout telemetry (`plotBox` margins, `xTicks`, legends, `endLabels`, `stackedArea`, `polar`, `sankey`, `treemap`), supporting `PageSelector` (`Number` / `Id`) and `WrapperDisplay` (`collapsed` default vs. `expanded`).
   - `emit_pdf()` — strict PDF 1.7 bytes; rejects documents with `Error`-severity diagnostics (`EMIT_BLOCKED`).
   - `emit_debug_pdf(options)` — permissive pasteboard X-ray PDF (`PageSelector` + `WrapperDisplay` parity with `to_markdown`) highlighting slack, bounds, overflows, collisions, missing glyphs, and chart plot boxes.
   - `emit_pptx(options)` — strict editable OOXML `.pptx` bytes with case-insensitive `PptxOptions.fontMap`; validates options (`INVALID_PPTX_OPTIONS`), rejects `Error`-severity diagnostics (`EMIT_BLOCKED`), and requires uniform page sizes within `72..=4032pt` (`PPTX_EMIT_FAILED`).
@@ -114,7 +114,7 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 
 | Concern | Crates | Notes |
 | :--- | :--- | :--- |
-| **Schema & errors** | `serde`, `serde_json`, `thiserror`, `indexmap` | Strict JSON parsing, deterministic ordering, structured errors |
+| **Schema & errors** | `serde`, `serde_json` (`float_roundtrip`), `thiserror`, `indexmap` | Strict exact-float JSON parsing, deterministic ordering, structured errors |
 | **Text shaping** | `parley` (`default-features = false, features = ["std"]`), `skrifa` | Hermetic in-memory shaping (`system_fonts: false`), `fvar` validation, and `MVAR`-aware `cap_height_pt` |
 | **Layout & charts** | Internal `compiler/layout/` & `charts/` | Custom `measure` -> `place` solver + backend-neutral `ChartScene` |
 | **Default fonts** | `f10-fonts` (optional `bundled-fonts` feature) | 6 variable Latin `.ttf` faces (`Instrument Sans`, `JetBrains Mono`, `Newsreader`, ~1.68 MiB); `f10-core` stays font-free |

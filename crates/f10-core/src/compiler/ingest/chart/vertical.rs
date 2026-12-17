@@ -2,13 +2,13 @@
 //! `groupedBars`, `varianceBridge`, `multiScenarioLines`, and `stackedArea`).
 
 use super::common::{
-    AutoDomainInputs, StackedBarPrefixInput, check_formatted_value,
+    AutoDomainInputs, StackedBarPrefixInput, check_formatted_value, parse_value_format_spec,
     validate_auto_domain_with_mark_attribution, validate_bar_series_list, validate_categories_list,
-    validate_category_index, validate_explicit_lim, validate_finite_f64,
-    validate_grouped_bar_prefix, validate_legend_ncol, validate_non_blank_text,
-    validate_optional_color_spec, validate_optional_non_blank_text, validate_optional_value_fmt,
-    validate_single_series_value_fmt, validate_single_series_values, validate_stacked_bar_prefix,
-    validate_zero_anchored_bar_limits,
+    validate_category_index, validate_category_tick_step, validate_explicit_lim,
+    validate_finite_f64, validate_grouped_bar_prefix, validate_legend_ncol,
+    validate_non_blank_text, validate_optional_color_spec, validate_optional_non_blank_text,
+    validate_optional_value_fmt, validate_single_series_value_fmt, validate_single_series_values,
+    validate_stacked_bar_prefix, validate_zero_anchored_bar_limits,
 };
 use super::marks::{
     ChartMarksContext, collect_validated_mark_values, has_validated_secondary_line_overlay,
@@ -20,7 +20,9 @@ use super::{
     ValidatedVarianceBridgeStep,
 };
 use crate::charts::bars::ValueLabelHeadroom;
-use crate::charts::stacked_area::{StackedAreaAccumError, accumulate_stacked_area};
+use crate::charts::stacked_area::{
+    StackedAreaAccumError, accumulate_stacked_area, resolve_stacked_area_value_fmt,
+};
 use crate::charts::variance_bridge::accumulate_bridge_steps;
 use crate::charts::{ChartOrientation, ValueDomainMode};
 use crate::compiler::ingest::validate::{ActiveTheme, validate_unit_interval};
@@ -121,6 +123,7 @@ pub(super) fn validate_timeline_bars(
         "values",
     )?;
 
+    let category_tick_step = validate_category_tick_step(spec.category_tick_step, spec_path)?;
     let legend_ncol = validate_legend_ncol(spec.legend_ncol, spec_path)?;
 
     Ok(ValidatedTimelineBars {
@@ -135,6 +138,7 @@ pub(super) fn validate_timeline_bars(
         value_fmt,
         y_lim,
         show_values: spec.show_values,
+        category_tick_step,
         legend_loc: spec.legend_loc,
         legend_ncol,
         marks,
@@ -199,6 +203,7 @@ pub(super) fn validate_stacked_timeline_bars(
         "series",
     )?;
 
+    let category_tick_step = validate_category_tick_step(spec.category_tick_step, spec_path)?;
     let legend_ncol = validate_legend_ncol(spec.legend_ncol, spec_path)?;
 
     Ok(ValidatedStackedTimelineBars {
@@ -210,6 +215,7 @@ pub(super) fn validate_stacked_timeline_bars(
         y_lim,
         show_totals: spec.show_totals,
         segment_labels: spec.segment_labels,
+        category_tick_step,
         legend_loc: spec.legend_loc,
         legend_ncol,
         marks,
@@ -261,6 +267,7 @@ pub(super) fn validate_grouped_bars(
         headroom,
         "series",
     )?;
+    let category_tick_step = validate_category_tick_step(spec.category_tick_step, spec_path)?;
     let legend_ncol = validate_legend_ncol(spec.legend_ncol, spec_path)?;
 
     Ok(ValidatedGroupedBars {
@@ -270,6 +277,7 @@ pub(super) fn validate_grouped_bars(
         value_fmt: prefix.value_fmt,
         y_lim,
         show_values: spec.show_values,
+        category_tick_step,
         legend_loc: spec.legend_loc,
         legend_ncol,
         marks,
@@ -415,6 +423,7 @@ pub(super) fn validate_multi_scenario_lines(
         }
     };
 
+    let category_tick_step = validate_category_tick_step(spec.category_tick_step, spec_path)?;
     let legend_ncol = validate_legend_ncol(spec.legend_ncol, spec_path)?;
 
     Ok(ValidatedMultiScenarioLines {
@@ -426,6 +435,7 @@ pub(super) fn validate_multi_scenario_lines(
         y_lim,
         domain_mode: spec.domain_mode,
         end_labels: spec.end_labels,
+        category_tick_step,
         legend_loc: spec.legend_loc,
         legend_ncol,
         marks,
@@ -461,8 +471,8 @@ pub(super) fn validate_stacked_area(
         .iter()
         .map(|s| s.values.as_slice())
         .collect();
-    let layers = accumulate_stacked_area(spec.categories.len(), &series_slices).map_err(|err| {
-        match err {
+    let layers = accumulate_stacked_area(spec.categories.len(), &series_slices, spec.stack_mode)
+        .map_err(|err| match err {
             StackedAreaAccumError::NegativeValue {
                 series_idx,
                 category_idx,
@@ -480,8 +490,22 @@ pub(super) fn validate_stacked_area(
                     "stackedArea cumulative sum at category {category_idx} overflows finite f64 range"
                 ),
             },
-        }
-    })?;
+            StackedAreaAccumError::ZeroColumnTotal { category_idx } => F10Error::InvalidChart {
+                ast_path: series_path.clone(),
+                reason: format!(
+                    "stackedArea `stackMode: \"percent\"` cumulative total at category {category_idx} must be strictly greater than 0"
+                ),
+            },
+            StackedAreaAccumError::ShareUnderflow {
+                series_idx,
+                category_idx,
+            } => F10Error::InvalidChart {
+                ast_path: format!("{series_path}[{series_idx}].values[{category_idx}]"),
+                reason: format!(
+                    "stackedArea `stackMode: \"percent\"` series[{series_idx}].values[{category_idx}] share underflows to 0 relative to category {category_idx} total"
+                ),
+            },
+        })?;
     let totals = layers.totals();
 
     let forecast_start = validate_category_index(
@@ -503,31 +527,35 @@ pub(super) fn validate_stacked_area(
         None => None,
     };
 
-    let value_fmt = validate_optional_value_fmt(
-        spec.value_fmt.as_deref(),
-        "valueFmt",
-        spec_path,
-        |parsed| {
-            for (s_idx, s) in validated_series.iter().enumerate() {
-                for (c_idx, &val) in s.values.iter().enumerate() {
-                    check_formatted_value(parsed.format(val), "valueFmt", || {
-                        format!("{series_path}[{s_idx}].values[{c_idx}]")
-                    })?;
-                }
+    let value_fmt = spec
+        .value_fmt
+        .as_deref()
+        .map(|raw| parse_value_format_spec(raw, &format!("{spec_path}.valueFmt")))
+        .transpose()?;
+    let effective_value_fmt = resolve_stacked_area_value_fmt(spec.stack_mode, value_fmt.as_ref())
+        .map_err(|err| F10Error::InvalidChart {
+        ast_path: format!("{spec_path}.valueFmt"),
+        reason: err.to_string(),
+    })?;
+    if let Some(parsed) = effective_value_fmt.as_deref() {
+        for (s_idx, s) in validated_series.iter().enumerate() {
+            for (c_idx, &val) in layers.series_values(s_idx, &s.values).iter().enumerate() {
+                check_formatted_value(parsed.format(val), "valueFmt", || {
+                    format!("{series_path}[{s_idx}].values[{c_idx}]")
+                })?;
             }
-            for (c_idx, &total) in totals.iter().enumerate() {
-                if let Err(err) = parsed.format(total) {
-                    return Err(F10Error::InvalidChart {
-                        ast_path: series_path.clone(),
-                        reason: format!(
-                            "category {c_idx} cumulative total cannot be formatted with `valueFmt`: {err}"
-                        ),
-                    });
-                }
+        }
+        for (c_idx, &total) in totals.iter().enumerate() {
+            if let Err(err) = parsed.format(total) {
+                return Err(F10Error::InvalidChart {
+                    ast_path: series_path.clone(),
+                    reason: format!(
+                        "category {c_idx} cumulative total cannot be formatted with `valueFmt`: {err}"
+                    ),
+                });
             }
-            Ok(())
-        },
-    )?;
+        }
+    }
 
     let marks = validate_chart_marks(
         &spec.marks,
@@ -536,7 +564,7 @@ pub(super) fn validate_stacked_area(
             slot_field: "categories",
             orientation: ChartOrientation::Vertical,
             clustered_series_count: None,
-            primary_value_fmt: value_fmt.as_ref(),
+            primary_value_fmt: effective_value_fmt.as_deref(),
             spec_path,
             active_theme,
         },
@@ -555,7 +583,7 @@ pub(super) fn validate_stacked_area(
         AutoDomainInputs {
             domain_values: totals,
             mark_values: &mark_values,
-            value_fmt: value_fmt.as_ref(),
+            value_fmt: effective_value_fmt.as_deref(),
             data_path: &series_path,
             spec_path,
         },
@@ -563,6 +591,7 @@ pub(super) fn validate_stacked_area(
         "series",
     )?;
 
+    let category_tick_step = validate_category_tick_step(spec.category_tick_step, spec_path)?;
     let legend_ncol = validate_legend_ncol(spec.legend_ncol, spec_path)?;
 
     Ok(ValidatedStackedArea {
@@ -573,7 +602,9 @@ pub(super) fn validate_stacked_area(
         value_fmt,
         y_lim,
         fill_opacity,
+        stack_mode: spec.stack_mode,
         end_labels: spec.end_labels,
+        category_tick_step,
         legend_loc: spec.legend_loc,
         legend_ncol,
         marks,
@@ -700,6 +731,7 @@ pub(super) fn validate_variance_bridge(
         "steps",
     )?;
 
+    let category_tick_step = validate_category_tick_step(spec.category_tick_step, spec_path)?;
     let legend_ncol = validate_legend_ncol(spec.legend_ncol, spec_path)?;
 
     Ok(ValidatedVarianceBridge {
@@ -714,6 +746,7 @@ pub(super) fn validate_variance_bridge(
         value_fmt,
         y_lim,
         show_values: spec.show_values,
+        category_tick_step,
         legend_loc: spec.legend_loc,
         legend_ncol,
         marks,

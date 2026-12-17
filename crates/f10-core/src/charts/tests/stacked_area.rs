@@ -8,10 +8,11 @@ use crate::charts::marks::{
     scale_rgba_alpha,
 };
 use crate::charts::{
-    BandScale, BarSeriesInput, ChartAxisBounds, ChartClipState, ChartEndLabelStats, ChartError,
-    ChartLegendLoc, ChartMarkerShape, ChartPrimitive, ChartRenderSpec, ChartResolvedDomains,
-    ChartStackedAreaStats, ChartViewport, DEFAULT_STACKED_AREA_FILL_OPACITY, EndLabelMode,
-    PathCommand, StackedAreaInput, render_chart, render_stacked_area,
+    BandScale, BarSeriesInput, ChartAxisBounds, ChartCategoryTickStats, ChartClipState,
+    ChartEndLabelStats, ChartError, ChartLegendLoc, ChartMarkerShape, ChartPrimitive,
+    ChartRenderSpec, ChartResolvedDomains, ChartStackedAreaStats, ChartViewport,
+    DEFAULT_STACKED_AREA_FILL_OPACITY, EndLabelMode, PathCommand, StackMode, StackedAreaInput,
+    render_chart, render_stacked_area,
 };
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::ValueFormatSpec;
@@ -113,7 +114,9 @@ fn c11_scenario_4_monotonic_band_geometry_z_order_fill_opacity_and_active_interv
         value_fmt: Some(ValueFormatSpec::parse("${:.0f}M").unwrap()),
         y_lim: None,
         fill_opacity: None,
+        stack_mode: crate::spec::StackMode::Absolute,
         end_labels: EndLabelMode::NameAndValue,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -355,7 +358,9 @@ fn c11_scenario_4_monotonic_band_geometry_z_order_fill_opacity_and_active_interv
         value_fmt: None,
         y_lim: None,
         fill_opacity: None,
+        stack_mode: crate::spec::StackMode::Absolute,
         end_labels: EndLabelMode::None,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -387,7 +392,9 @@ fn c11_scenario_4_monotonic_band_geometry_z_order_fill_opacity_and_active_interv
         value_fmt: None,
         y_lim: None,
         fill_opacity: None,
+        stack_mode: crate::spec::StackMode::Absolute,
         end_labels: EndLabelMode::None,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -435,7 +442,9 @@ fn c11_scenario_4_monotonic_band_geometry_z_order_fill_opacity_and_active_interv
         value_fmt: Some(ValueFormatSpec::parse("{:.0%}").unwrap()),
         y_lim: None,
         fill_opacity: None,
+        stack_mode: crate::spec::StackMode::Absolute,
         end_labels: EndLabelMode::NameAndValue,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -559,7 +568,9 @@ fn c11_scenario_5_overflow_safe_ylim_slab_clipping_and_clip_state() {
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 50.0)),
         fill_opacity: Some(0.78),
+        stack_mode: crate::spec::StackMode::Absolute,
         end_labels: EndLabelMode::NameAndValue,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -660,7 +671,9 @@ fn c11_scenario_5_overflow_safe_ylim_slab_clipping_and_clip_state() {
         value_fmt: None,
         y_lim: Some((20.0, 80.0)),
         fill_opacity: None,
+        stack_mode: crate::spec::StackMode::Absolute,
         end_labels: EndLabelMode::None,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -714,7 +727,9 @@ fn c11_scenario_5_overflow_safe_ylim_slab_clipping_and_clip_state() {
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 100.0)),
         fill_opacity: None,
+        stack_mode: crate::spec::StackMode::Absolute,
         end_labels: EndLabelMode::None,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -762,7 +777,9 @@ fn c11_scenario_5_overflow_safe_ylim_slab_clipping_and_clip_state() {
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         fill_opacity: None,
+        stack_mode: crate::spec::StackMode::Absolute,
         end_labels: EndLabelMode::None,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -808,7 +825,9 @@ fn c11_scenario_6_right_edge_pav_end_labels_legend_defaults_collisions_and_too_s
         value_fmt: Some(ValueFormatSpec::parse("${:.0f}M").unwrap()),
         y_lim: None,
         fill_opacity: None,
+        stack_mode: crate::spec::StackMode::Absolute,
         end_labels: EndLabelMode::NameAndValue,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -932,7 +951,9 @@ fn c11_scenario_6_right_edge_pav_end_labels_legend_defaults_collisions_and_too_s
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 50.0)),
         fill_opacity: None,
+        stack_mode: crate::spec::StackMode::Absolute,
         end_labels: EndLabelMode::Name,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -1034,7 +1055,9 @@ fn c11_scenario_6_right_edge_pav_end_labels_legend_defaults_collisions_and_too_s
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: None,
         fill_opacity: None,
+        stack_mode: crate::spec::StackMode::Absolute,
         end_labels: EndLabelMode::NameAndValue,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -1063,7 +1086,9 @@ fn c11_scenario_6_right_edge_pav_end_labels_legend_defaults_collisions_and_too_s
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: None,
         fill_opacity: None,
+        stack_mode: crate::spec::StackMode::Absolute,
         end_labels: EndLabelMode::NameAndValue,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: vec![ChartMark::GrowthArrow(GrowthArrowMark {
@@ -1129,7 +1154,9 @@ fn c11_scenario_7_all_seven_overlay_marks_and_filled_area_obstacle_avoidance() {
         value_fmt: Some(ValueFormatSpec::parse("${:.0f}M").unwrap()),
         y_lim: Some((0.0, 150.0)),
         fill_opacity: Some(0.78),
+        stack_mode: crate::spec::StackMode::Absolute,
         end_labels: EndLabelMode::NameAndValue,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: vec![
@@ -1295,7 +1322,9 @@ fn c11_scenario_7_all_seven_overlay_marks_and_filled_area_obstacle_avoidance() {
         value_fmt: Some(ValueFormatSpec::parse("${:.0f}M").unwrap()),
         y_lim: None,
         fill_opacity: None,
+        stack_mode: crate::spec::StackMode::Absolute,
         end_labels: EndLabelMode::None,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(LineOverlayMark {
@@ -1350,7 +1379,9 @@ fn c11_scenario_7_all_seven_overlay_marks_and_filled_area_obstacle_avoidance() {
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 120.0)),
         fill_opacity: Some(fill_opacity),
+        stack_mode: crate::spec::StackMode::Absolute,
         end_labels: EndLabelMode::None,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![
@@ -1477,7 +1508,9 @@ fn c11_regression_callout_inside_100pct_and_interior_bands_avoids_strokes_withou
         value_fmt: Some(ValueFormatSpec::parse("{:.0%}").unwrap()),
         y_lim: None,
         fill_opacity: Some(0.78),
+        stack_mode: crate::spec::StackMode::Absolute,
         end_labels: EndLabelMode::NameAndValue,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: vec![ChartMark::Callout(CalloutMark {
@@ -1510,7 +1543,9 @@ fn c11_regression_callout_inside_100pct_and_interior_bands_avoids_strokes_withou
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         fill_opacity: Some(0.78),
+        stack_mode: crate::spec::StackMode::Absolute,
         end_labels: EndLabelMode::None,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::Callout(CalloutMark {
@@ -1551,7 +1586,9 @@ fn c11_regression_callout_inside_100pct_and_interior_bands_avoids_strokes_withou
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((20.0, 100.0)),
         fill_opacity: Some(0.65),
+        stack_mode: crate::spec::StackMode::Absolute,
         end_labels: EndLabelMode::None,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: vec![
@@ -1603,7 +1640,9 @@ fn c11_regression_callout_inside_100pct_and_interior_bands_avoids_strokes_withou
         value_fmt: None,
         y_lim: Some((0.0, 120.0)),
         fill_opacity: Some(0.78),
+        stack_mode: crate::spec::StackMode::Absolute,
         end_labels: EndLabelMode::None,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::Callout(CalloutMark {
@@ -1685,7 +1724,9 @@ fn c11_regression_transparent_series_omit_phantom_area_obstacles() {
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 100.0)),
         fill_opacity: Some(0.78),
+        stack_mode: crate::spec::StackMode::Absolute,
         end_labels: EndLabelMode::None,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::ReferenceLine(ReferenceLineMark {
@@ -1729,7 +1770,9 @@ fn c11_regression_transparent_series_omit_phantom_area_obstacles() {
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 100.0)),
         fill_opacity: Some(0.78),
+        stack_mode: crate::spec::StackMode::Absolute,
         end_labels: EndLabelMode::None,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![
@@ -1785,7 +1828,9 @@ fn c11_regression_transparent_series_omit_phantom_area_obstacles() {
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((20.0, 100.0)),
         fill_opacity: Some(0.78),
+        stack_mode: crate::spec::StackMode::Absolute,
         end_labels: EndLabelMode::None,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![
@@ -1863,7 +1908,9 @@ fn telemetry_stacked_area_end_labels_and_min_band_handles_ramp_in_all_zero_clipp
         value_fmt: Some(ValueFormatSpec::parse("${:.0f}M").unwrap()),
         y_lim: Some((0.0, 200.0)),
         fill_opacity: None,
+        stack_mode: crate::spec::StackMode::Absolute,
         end_labels: EndLabelMode::NameAndValue,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -1933,4 +1980,660 @@ fn telemetry_stacked_area_end_labels_and_min_band_handles_ramp_in_all_zero_clipp
     );
     assert_eq!(out_tiny.scene.end_labels, None);
     assert_eq!(out_tiny.scene.stacked_area, None);
+}
+
+#[test]
+fn scenario_1_float_roundtrip_and_compensated_stacking_preserve_exact_unit_domain_and_top_stroke() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(460.0), pt(240.0)).unwrap();
+
+    // 1. JSON float round-trip + compensated stacking on `[41, 23, 17, 13, 4, 3] / 101`.
+    let raw_101: Vec<f64> = [41.0, 23.0, 17.0, 13.0, 4.0, 3.0]
+        .into_iter()
+        .map(|v| v / 101.0)
+        .collect();
+    let json_101 = serde_json::to_string(&raw_101).unwrap();
+    let parsed_101: Vec<f64> = serde_json::from_str(&json_101).unwrap();
+    assert_eq!(
+        parsed_101, raw_101,
+        "serde_json float_roundtrip must preserve exact f64 bit patterns across JSON"
+    );
+
+    let partitions: [(&str, Vec<f64>); 3] = [
+        ("101-partition", parsed_101),
+        (
+            "13-partition",
+            [5.0, 2.0, 2.0, 1.0, 0.0, 3.0]
+                .into_iter()
+                .map(|v| v / 13.0)
+                .collect(),
+        ),
+        ("decimal-partition", vec![0.33, 0.56, 0.11]),
+    ];
+
+    for (label, shares) in partitions {
+        let series: Vec<BarSeriesInput> = shares
+            .iter()
+            .enumerate()
+            .map(|(idx, &share)| BarSeriesInput {
+                name: format!("S{idx}"),
+                values: vec![share, share],
+                color: None,
+            })
+            .collect();
+
+        // Omitted yLim must snap cleanly to exact [0, 1] (never [0, 1.25] or [0, 1.5]).
+        let auto_input = StackedAreaInput {
+            categories: vec!["Q1".to_owned(), "Q2".to_owned()],
+            series: series.clone(),
+            forecast_start: None,
+            axis_label: None,
+            value_fmt: Some(ValueFormatSpec::parse("{:.0%}").unwrap()),
+            y_lim: None,
+            fill_opacity: None,
+            stack_mode: crate::spec::StackMode::Absolute,
+            end_labels: EndLabelMode::None,
+            category_tick_step: None,
+            legend_loc: None,
+            legend_ncol: None,
+            marks: Vec::new(),
+        };
+        let out_auto = render_stacked_area(&auto_input, vp, &theme, &shaper).unwrap();
+        assert!(
+            out_auto.diagnostics.is_empty(),
+            "{label}: unexpected diagnostics {:?}",
+            out_auto.diagnostics
+        );
+        assert_eq!(
+            out_auto.scene.domains,
+            Some(ChartResolvedDomains::Vertical {
+                y: ChartAxisBounds::new(0.0, 1.0).unwrap(),
+                y2: None,
+            }),
+            "{label}: omitted yLim drifted beyond [0, 1]"
+        );
+
+        // Explicit yLim: [0, 1] must stay Unclipped and preserve the top series's top-edge stroke flush at plot_top.
+        let active_series_count = shares.iter().filter(|&&s| s > 0.0).count();
+        let explicit_input = StackedAreaInput {
+            y_lim: Some((0.0, 1.0)),
+            ..auto_input
+        };
+        let out_explicit = render_stacked_area(&explicit_input, vp, &theme, &shaper).unwrap();
+        assert!(out_explicit.diagnostics.is_empty());
+        assert_eq!(
+            out_explicit.scene.clip_state,
+            ChartClipState::Unclipped,
+            "{label}: explicit yLim [0, 1] falsely clipped"
+        );
+        let plot_explicit = out_explicit.scene.plot_box;
+        let paths = path_commands_in_plot(&out_explicit.scene.primitives, plot_explicit);
+        assert_eq!(
+            paths.len(),
+            active_series_count,
+            "{label}: expected all {active_series_count} active series top-edge strokes intact under yLim [0, 1]"
+        );
+        let top_stroke = paths.last().expect("expected top-edge stroke");
+        for cmd in top_stroke.0 {
+            if let PathCommand::MoveTo(p) | PathCommand::LineTo(p) = *cmd {
+                assert!(
+                    (p.y.get() - plot_explicit.y().get()).abs() < 1e-3,
+                    "{label}: top-edge stroke y={} must sit flush at plot_top={}",
+                    p.y.get(),
+                    plot_explicit.y().get()
+                );
+            }
+        }
+    }
+
+    // 2. Genuine overflow (1.001) still expands auto-domain beyond 1.0 and triggers Clipped under [0, 1].
+    let overflow_input = StackedAreaInput {
+        categories: vec!["Q1".to_owned(), "Q2".to_owned()],
+        series: vec![
+            BarSeriesInput {
+                name: "A".to_owned(),
+                values: vec![0.50, 0.50],
+                color: None,
+            },
+            BarSeriesInput {
+                name: "B".to_owned(),
+                values: vec![0.501, 0.50],
+                color: None,
+            },
+        ],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0%}").unwrap()),
+        y_lim: None,
+        fill_opacity: None,
+        stack_mode: crate::spec::StackMode::Absolute,
+        end_labels: EndLabelMode::None,
+        category_tick_step: None,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+    let out_ov_auto = render_stacked_area(&overflow_input, vp, &theme, &shaper).unwrap();
+    let Some(ChartResolvedDomains::Vertical { y, .. }) = out_ov_auto.scene.domains else {
+        panic!("expected vertical domain");
+    };
+    assert!(
+        y.max() > 1.0,
+        "genuine 1.001 overflow must expand auto-domain past 1.0, got {y:?}"
+    );
+    let out_ov_explicit = render_stacked_area(
+        &StackedAreaInput {
+            y_lim: Some((0.0, 1.0)),
+            ..overflow_input
+        },
+        vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert_eq!(out_ov_explicit.scene.clip_state, ChartClipState::Clipped);
+}
+
+#[test]
+fn scenario_2_stacked_area_percent_mode_defaults_overrides_clipping_large_values_overlay_and_zero_entries()
+ {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(480.0), pt(260.0)).unwrap();
+
+    // 1. Canonical Scenario 2: 6 series, 2 categories summing to 100 and 103, omitted valueFmt,
+    //    endLabels: NameAndValue, referenceLine(0.5, "50%").
+    let raw_cols: [[f64; 2]; 6] = [
+        [45.0, 33.0],
+        [25.0, 29.0],
+        [15.0, 17.0],
+        [8.0, 11.0],
+        [5.0, 7.0],
+        [2.0, 6.0],
+    ];
+    let series: Vec<BarSeriesInput> = raw_cols
+        .iter()
+        .enumerate()
+        .map(|(i, vals)| BarSeriesInput {
+            name: format!("S{i}"),
+            values: vals.to_vec(),
+            color: None,
+        })
+        .collect();
+
+    let percent_spec = StackedAreaInput {
+        categories: vec!["FY24".to_owned(), "FY25".to_owned()],
+        series: series.clone(),
+        forecast_start: None,
+        axis_label: Some("Mix".to_owned()),
+        value_fmt: None,
+        y_lim: None,
+        fill_opacity: None,
+        stack_mode: StackMode::Percent,
+        end_labels: EndLabelMode::NameAndValue,
+        category_tick_step: None,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: vec![ChartMark::ReferenceLine(ReferenceLineMark {
+            value: 0.5,
+            label: Some("50%".to_owned()),
+            label_placement: Some(MarkLabelPlacement::Inline),
+            color: Some(rgb(100, 116, 139)),
+            line_style: Some(StrokeStyle::Dashed),
+        })],
+    };
+
+    let out = render_stacked_area(&percent_spec, vp, &theme, &shaper).unwrap();
+    assert!(
+        out.diagnostics.is_empty(),
+        "expected 0 diagnostics for Scenario 2 percent stackedArea, got {:?}",
+        out.diagnostics
+    );
+    assert_eq!(out.scene.clip_state, ChartClipState::Unclipped);
+    assert_eq!(
+        out.scene.domains,
+        Some(ChartResolvedDomains::Vertical {
+            y: ChartAxisBounds::new(0.0, 1.0).unwrap(),
+            y2: None,
+        })
+    );
+
+    let texts: Vec<&str> = out
+        .scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Text(t) => Some(t.content.as_str()),
+            _ => None,
+        })
+        .collect();
+    // Default `{:.0%}` formats Y ticks and exact normalized final shares (`v / 103`).
+    assert!(texts.contains(&"0%"), "missing 0% tick in {texts:?}");
+    assert!(texts.contains(&"100%"), "missing 100% tick in {texts:?}");
+    for expected in ["S0 32%", "S1 28%", "S2 17%", "S3 11%", "S4 7%", "S5 6%"] {
+        assert!(
+            texts.contains(&expected),
+            "missing expected percent endLabel `{expected}` in {texts:?}"
+        );
+    }
+
+    // Top series envelope (last emitted top-edge stroke, series 5) sits flush at plot_box.y() (y == 1.0).
+    let plot = out.scene.plot_box;
+    let top_paths = path_commands_in_plot(&out.scene.primitives, plot);
+    assert_eq!(
+        top_paths.len(),
+        6,
+        "expected 6 top-edge strokes for 6 non-zero percent series"
+    );
+    let top_stroke = top_paths
+        .last()
+        .expect("expected top-edge stroke for top series S5");
+    let top_ys: Vec<f32> = top_stroke
+        .0
+        .iter()
+        .filter_map(|cmd| match *cmd {
+            PathCommand::MoveTo(p) | PathCommand::LineTo(p) => Some(p.y.get()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(top_ys.len(), 2);
+    for y in top_ys {
+        assert!(
+            (y - plot.y().get()).abs() < 1e-3,
+            "top series envelope y={y} must sit flush at plot_top={}",
+            plot.y().get()
+        );
+    }
+
+    // referenceLine(0.5) renders at exact vertical mid-plot.
+    let expected_mid_y = plot.y().get() + 0.5 * plot.height().get();
+    let ref_line_found = clipped_children_for_plot(&out.scene.primitives, plot)
+        .iter()
+        .any(|p| match p {
+            ChartPrimitive::Line {
+                start, end, stroke, ..
+            } => {
+                stroke.style == StrokeStyle::Dashed
+                    && (start.y.get() - expected_mid_y).abs() < 1e-2
+                    && (end.y.get() - expected_mid_y).abs() < 1e-2
+            }
+            _ => false,
+        });
+    assert!(
+        ref_line_found,
+        "expected dashed referenceLine(0.5) at mid-plot y={expected_mid_y}"
+    );
+
+    // 2. Explicit `valueFmt: "{:.1%}"` overrides the default `"{:.0%}"`.
+    let out_explicit_fmt = render_stacked_area(
+        &StackedAreaInput {
+            value_fmt: Some(ValueFormatSpec::parse("{:.1%}").unwrap()),
+            ..percent_spec.clone()
+        },
+        vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert!(out_explicit_fmt.diagnostics.is_empty());
+    let fmt_texts: Vec<&str> = out_explicit_fmt
+        .scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Text(t) => Some(t.content.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        fmt_texts.contains(&"100.0%"),
+        "explicit valueFmt must override Y-axis default: {fmt_texts:?}"
+    );
+    assert!(
+        fmt_texts.contains(&"S0 32.0%"),
+        "explicit valueFmt must override endLabel default: {fmt_texts:?}"
+    );
+
+    // 3. Explicit `yLim: [0, 0.5]` clips normalized `[0, 1]` shares.
+    let out_clipped = render_stacked_area(
+        &StackedAreaInput {
+            y_lim: Some((0.0, 0.5)),
+            marks: Vec::new(),
+            ..percent_spec.clone()
+        },
+        vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert_eq!(out_clipped.scene.clip_state, ChartClipState::Clipped);
+    assert_eq!(
+        out_clipped.scene.domains,
+        Some(ChartResolvedDomains::Vertical {
+            y: ChartAxisBounds::new(0.0, 0.5).unwrap(),
+            y2: None,
+        })
+    );
+
+    // 4. Huge raw values (`1e307`) normalize cleanly to `[0, 1]` without PercentageOverflow.
+    let huge_spec = StackedAreaInput {
+        categories: vec!["Q1".to_owned(), "Q2".to_owned()],
+        series: vec![
+            BarSeriesInput {
+                name: "BigA".to_owned(),
+                values: vec![1e307, 1e307],
+                color: None,
+            },
+            BarSeriesInput {
+                name: "BigB".to_owned(),
+                values: vec![1e307, 3e307],
+                color: None,
+            },
+        ],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: None,
+        fill_opacity: None,
+        stack_mode: StackMode::Percent,
+        end_labels: EndLabelMode::NameAndValue,
+        category_tick_step: None,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+    let out_huge = render_stacked_area(&huge_spec, vp, &theme, &shaper).unwrap();
+    assert!(out_huge.diagnostics.is_empty());
+    assert_eq!(
+        out_huge.scene.domains,
+        Some(ChartResolvedDomains::Vertical {
+            y: ChartAxisBounds::new(0.0, 1.0).unwrap(),
+            y2: None,
+        })
+    );
+    let huge_texts: Vec<&str> = out_huge
+        .scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Text(t) => Some(t.content.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(huge_texts.contains(&"BigA 25%"));
+    assert!(huge_texts.contains(&"BigB 75%"));
+
+    // 5. Primary `lineOverlay` operates in `[0, 1]` units and inherits default `"{:.0%}"`.
+    let overlay_spec = StackedAreaInput {
+        categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
+        series: vec![
+            BarSeriesInput {
+                name: "Core".to_owned(),
+                values: vec![60.0, 50.0, 40.0],
+                color: None,
+            },
+            BarSeriesInput {
+                name: "Cloud".to_owned(),
+                values: vec![40.0, 50.0, 60.0],
+                color: None,
+            },
+        ],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: None,
+        fill_opacity: None,
+        stack_mode: StackMode::Percent,
+        end_labels: EndLabelMode::None,
+        category_tick_step: None,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: vec![ChartMark::LineOverlay(LineOverlayMark {
+            values: vec![Some(0.35), Some(0.55), Some(0.75)],
+            axis: LineOverlayAxis::Primary,
+            label: Some("Target".to_owned()),
+            color: Some(rgb(15, 23, 42)),
+            line_style: Some(StrokeStyle::Solid),
+            marker: SeriesMarker::Circle,
+            show_values: true,
+        })],
+    };
+    let out_ov = render_stacked_area(&overlay_spec, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_ov.diagnostics.is_empty(),
+        "primary lineOverlay in [0, 1] units under percent mode must render cleanly, got {:?}",
+        out_ov.diagnostics
+    );
+    let ov_texts: Vec<&str> = out_ov
+        .scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Text(t) => Some(t.content.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(ov_texts.contains(&"35%"));
+    assert!(ov_texts.contains(&"55%"));
+    assert!(ov_texts.contains(&"75%"));
+
+    // 6. Zero-valued series entry remains valid (`0%` share) when column total > 0.
+    let zero_entry_spec = StackedAreaInput {
+        categories: vec!["Q1".to_owned(), "Q2".to_owned()],
+        series: vec![
+            BarSeriesInput {
+                name: "Core".to_owned(),
+                values: vec![10.0, 20.0],
+                color: None,
+            },
+            BarSeriesInput {
+                name: "ZeroEnd".to_owned(),
+                values: vec![10.0, 0.0],
+                color: None,
+            },
+        ],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: None,
+        fill_opacity: None,
+        stack_mode: StackMode::Percent,
+        end_labels: EndLabelMode::NameAndValue,
+        category_tick_step: None,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+    let out_zero = render_stacked_area(&zero_entry_spec, vp, &theme, &shaper).unwrap();
+    assert!(out_zero.diagnostics.is_empty());
+    let zero_texts: Vec<&str> = out_zero
+        .scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Text(t) => Some(t.content.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(zero_texts.contains(&"Core 100%"));
+    assert!(zero_texts.contains(&"ZeroEnd 0%"));
+}
+
+#[test]
+fn scenario_3_stacked_area_percent_mode_rejects_zero_columns_and_share_underflow() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(420.0), pt(220.0)).unwrap();
+
+    // 1. All-zero column at category 1.
+    let zero_col = StackedAreaInput {
+        categories: vec!["Q1".to_owned(), "Q2".to_owned()],
+        series: vec![
+            BarSeriesInput {
+                name: "A".to_owned(),
+                values: vec![10.0, 0.0],
+                color: None,
+            },
+            BarSeriesInput {
+                name: "B".to_owned(),
+                values: vec![20.0, 0.0],
+                color: None,
+            },
+        ],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: None,
+        fill_opacity: None,
+        stack_mode: StackMode::Percent,
+        end_labels: EndLabelMode::None,
+        category_tick_step: None,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+    let err_zero = render_stacked_area(&zero_col, vp, &theme, &shaper).unwrap_err();
+    assert!(
+        matches!(
+            err_zero,
+            ChartError::InvalidInput {
+                field: "series",
+                ref message,
+            } if message.contains("category 1")
+        ),
+        "unexpected error for all-zero column: {err_zero:?}"
+    );
+
+    // 2. Positive share underflow (`1e-200 / 1e200 == 0.0`).
+    let underflow = StackedAreaInput {
+        series: vec![
+            BarSeriesInput {
+                name: "Huge".to_owned(),
+                values: vec![10.0, 1e200],
+                color: None,
+            },
+            BarSeriesInput {
+                name: "Tiny".to_owned(),
+                values: vec![10.0, 1e-200],
+                color: None,
+            },
+        ],
+        ..zero_col
+    };
+    let err_under = render_stacked_area(&underflow, vp, &theme, &shaper).unwrap_err();
+    assert!(
+        matches!(
+            err_under,
+            ChartError::InvalidInput {
+                field: "series",
+                ref message,
+            } if message.contains("series[1].values[1]") && message.contains("underflows")
+        ),
+        "unexpected error for share underflow: {err_under:?}"
+    );
+}
+
+#[test]
+fn scenario_4_and_5_dense_18_month_stacked_area_tick_collision_and_category_tick_step() {
+    use std::num::NonZeroUsize;
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(410.0), pt(218.0)).unwrap();
+
+    let months: Vec<String> = [
+        "Jan'25", "Feb'25", "Mar'25", "Apr'25", "May'25", "Jun'25", "Jul'25", "Aug'25", "Sep'25",
+        "Oct'25", "Nov'25", "Dec'25", "Jan'26", "Feb'26", "Mar'26", "Apr'26", "May'26", "Jun'26",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+
+    let base_18m = StackedAreaInput {
+        categories: months,
+        series: vec![
+            BarSeriesInput {
+                name: "Core".to_owned(),
+                values: vec![45.0; 18],
+                color: None,
+            },
+            BarSeriesInput {
+                name: "Cloud".to_owned(),
+                values: vec![35.0; 18],
+                color: None,
+            },
+            BarSeriesInput {
+                name: "Services".to_owned(),
+                values: vec![20.0; 18],
+                color: None,
+            },
+        ],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: None,
+        fill_opacity: None,
+        stack_mode: StackMode::Percent,
+        end_labels: EndLabelMode::None,
+        category_tick_step: None,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+
+    // Scenario 4: Omitted `categoryTickStep` collides adjacent month ticks and reports capped culprits.
+    let out_dense = render_stacked_area(&base_18m, vp, &theme, &shaper).unwrap();
+    let coll = out_dense
+        .diagnostics
+        .iter()
+        .find(|d| d.code == DiagnosticCode::ChartLabelCollision)
+        .expect("expected CHART_LABEL_COLLISION on 18-month 410x218pt stackedArea");
+    assert_eq!(coll.severity, Severity::Error);
+    assert!(
+        coll.message.contains("overlapping category tick pairs [")
+            && coll.message.contains("\"Jan'25\" vs \"Feb'25\"")
+            && coll.message.contains("more]"),
+        "unexpected 18-month tick collision message: {}",
+        coll.message
+    );
+    assert_eq!(out_dense.scene.category_ticks, None);
+
+    // Scenario 5: `categoryTickStep: 3` renders strictly 0, 3, 6, 9, 12, 15 with 0 diagnostics & stats 6/18.
+    let out_stepped = render_stacked_area(
+        &StackedAreaInput {
+            category_tick_step: NonZeroUsize::new(3),
+            ..base_18m
+        },
+        vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert!(
+        out_stepped.diagnostics.is_empty(),
+        "categoryTickStep: 3 must resolve all tick collisions, got {:?}",
+        out_stepped.diagnostics
+    );
+    assert_eq!(
+        out_stepped.scene.category_ticks,
+        Some(ChartCategoryTickStats::new(6, 18).unwrap())
+    );
+    let rendered_months: Vec<&str> = out_stepped
+        .scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content.contains('\'') => Some(t.content.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        rendered_months,
+        vec!["Jan'25", "Apr'25", "Jul'25", "Oct'25", "Jan'26", "Apr'26"]
+    );
 }

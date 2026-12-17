@@ -1009,6 +1009,42 @@ impl ChartTreemapStats {
     }
 }
 
+/// Validated thinned category-tick telemetry (`1 <= rendered < total`) for rendered vertical Cartesian charts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ChartCategoryTickStats {
+    rendered: usize,
+    total: usize,
+}
+
+impl ChartCategoryTickStats {
+    /// Constructs validated thinned category-tick counts, requiring `1 <= rendered < total`.
+    pub fn new(rendered: usize, total: usize) -> Result<Self, ChartError> {
+        if rendered == 0 {
+            return Err(ChartError::InvalidInput {
+                field: "category_ticks.rendered",
+                message: "rendered must be at least 1".to_owned(),
+            });
+        }
+        if rendered >= total {
+            return Err(ChartError::InvalidInput {
+                field: "category_ticks.rendered",
+                message: format!(
+                    "rendered count ({rendered}) must be strictly less than total ({total})"
+                ),
+            });
+        }
+        Ok(Self { rendered, total })
+    }
+
+    pub const fn rendered(self) -> usize {
+        self.rendered
+    }
+
+    pub const fn total(self) -> usize {
+        self.total
+    }
+}
+
 /// Pure backend-neutral vector chart output in viewport-local top-left `pt` coordinates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChartScene {
@@ -1019,6 +1055,7 @@ pub struct ChartScene {
     pub compact_mode: ChartCompactMode,
     pub clip_state: ChartClipState,
     pub domains: Option<ChartResolvedDomains>,
+    pub category_ticks: Option<ChartCategoryTickStats>,
     pub legend: Option<ChartLegendStats>,
     pub segment_labels: Option<ChartSegmentLabelStats>,
     pub end_labels: Option<ChartEndLabelStats>,
@@ -1091,6 +1128,13 @@ pub(crate) fn format_collision_details(total: usize, items: &[String]) -> String
     }
     out.push(']');
     out
+}
+
+/// Placed label bounding box paired with its owned rendered text for collision reporting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LabeledRect {
+    pub(crate) rect: Rect,
+    pub(crate) text: String,
 }
 
 /// Bounded culprit accumulator pairing total count with at most `MAX_INLINE_COLLISION_DETAILS` entries.
@@ -2295,5 +2339,48 @@ mod tests {
         list.record(|| quote_collision_text("Epsilon"));
         assert_eq!(list.count(), 5);
         assert_eq!(list.suffix(), r#" ["Alpha", "Beta", "Gamma", +2 more]"#);
+    }
+
+    #[test]
+    fn category_tick_stats_validates_strict_thinning_invariants() {
+        use super::ChartCategoryTickStats;
+
+        assert!(matches!(
+            ChartCategoryTickStats::new(0, 6),
+            Err(ChartError::InvalidInput {
+                field: "category_ticks.rendered",
+                ..
+            })
+        ));
+        assert!(matches!(
+            ChartCategoryTickStats::new(6, 6),
+            Err(ChartError::InvalidInput {
+                field: "category_ticks.rendered",
+                ..
+            })
+        ));
+        assert!(matches!(
+            ChartCategoryTickStats::new(7, 6),
+            Err(ChartError::InvalidInput {
+                field: "category_ticks.rendered",
+                ..
+            })
+        ));
+        assert!(matches!(
+            ChartCategoryTickStats::new(1, 1),
+            Err(ChartError::InvalidInput {
+                field: "category_ticks.rendered",
+                ..
+            })
+        ));
+
+        let stats_a = ChartCategoryTickStats::new(6, 18).unwrap();
+        let stats_b = ChartCategoryTickStats::new(6, 18).unwrap();
+        let stats_c = ChartCategoryTickStats::new(1, 18).unwrap();
+        assert_eq!(stats_a.rendered(), 6);
+        assert_eq!(stats_a.total(), 18);
+        assert_eq!(stats_a, stats_b);
+        assert_eq!(hash_of(&stats_a), hash_of(&stats_b));
+        assert_ne!(stats_a, stats_c);
     }
 }

@@ -533,6 +533,9 @@ impl<'a> RenderContext<'a> {
                             }
                         }
                     }
+                    if let Some(ticks) = scene.category_ticks {
+                        let _ = write!(out, " | xTicks: {}/{}", ticks.rendered(), ticks.total());
+                    }
                     if let Some(legend) = scene.legend {
                         write_chart_legend_segment(out, legend);
                     }

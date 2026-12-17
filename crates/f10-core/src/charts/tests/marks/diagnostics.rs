@@ -27,6 +27,7 @@ fn c05_scenario_8_diagnostics_collision_missing_glyph_under_too_small_and_pdf_de
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         show_values: false,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: (0..5)
@@ -291,6 +292,7 @@ fn scenario_6a_categorical_callout_leader_or_anchor_collision_blocks_pdf_emissio
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
         end_labels: EndLabelMode::None,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::UpperLeft),
         legend_ncol: Some(std::num::NonZeroUsize::new(1).unwrap()),
         marks: vec![ChartMark::Callout(CalloutMark {
@@ -333,6 +335,7 @@ fn scenario_6a_categorical_callout_leader_or_anchor_collision_blocks_pdf_emissio
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
         end_labels: EndLabelMode::None,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![
@@ -498,6 +501,7 @@ fn scenario_6a_isolated_untrimmed_leader_hard_crossing_with_clear_anchor_dot_blo
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
         end_labels: EndLabelMode::None,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![
@@ -758,6 +762,7 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
         value_fmt: Some(ValueFormatSpec::parse("${:,.1f}M").unwrap()),
         y_lim: None,
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -805,6 +810,7 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
         y_lim: None,
         show_totals: true,
         segment_labels: crate::spec::SegmentLabelMode::None,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -842,6 +848,7 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
         y_lim: Some((0.0, 130.0)),
         show_totals: true,
         segment_labels: crate::spec::SegmentLabelMode::None,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(LineOverlayMark {
@@ -911,6 +918,7 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
         value_fmt: Some(ValueFormatSpec::parse("${:,.1f}M").unwrap()),
         y_lim: None,
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
