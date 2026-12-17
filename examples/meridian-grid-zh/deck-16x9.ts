@@ -26,6 +26,7 @@ import {
   gridItem,
   groupedBars,
   groupedHorizontalBars,
+  groupedTreemap,
   growthArrow,
   horizontalBars,
   hRule,
@@ -67,6 +68,9 @@ import {
   tableRow,
   text,
   timelineBars,
+  treemap,
+  treemapGroup,
+  treemapItem,
   valueBand,
   varianceBridge,
   vRule,
@@ -85,6 +89,7 @@ import {
   COMPANY,
   DISCLAIMER_TEXT,
   FY26E_TAX_AND_WC_M,
+  ISO_MARKETS_FY26E,
   KEY_RISKS,
   PEER_COMPS,
   PEER_MEDIAN,
@@ -245,6 +250,19 @@ const recGpFy26M = (segGpFy26M[2] ?? 0) + (segGpFy26M[3] ?? 0);
 const recGpShareFy26Pct = (recGpFy26M / totalGpFy26M) * 100;
 const gridOsRevShareFy26Pct = (SEGMENTS[2].fy26e / revFy26) * 100;
 const gridOsGpShareFy26Pct = ((segGpFy26M[2] ?? 0) / totalGpFy26M) * 100;
+const opexFy26M = rdFy26M + sgaFy26M;
+const totalIsoBacklogGwh = ISO_MARKETS_FY26E.reduce((sum, m) => sum + m.backlogGwh, 0);
+const naTopTwoBacklogGwh =
+  (ISO_MARKETS_FY26E[0]?.backlogGwh ?? 0) + (ISO_MARKETS_FY26E[1]?.backlogGwh ?? 0);
+const ISO_REGION_COLORS: Readonly<Record<(typeof ISO_MARKETS_FY26E)[number]["code"], string>> = {
+  ERCOT: "series1",
+  CAISO: "secondary",
+  PJM: "series2",
+  "ENTSO-E": "forecast",
+  "National Grid": "positive",
+  "NEM (澳洲)": "warning",
+  "JEPX (日本)": "series3",
+};
 
 const peersByEvEbitda = [...PEER_COMPS].toSorted((a, b) => b.evEbitdaFy26e - a.evEbitdaFy26e);
 const mgsEvEbitdaIdx = peersByEvEbitda.findIndex((p) => p.isSubject === true);
@@ -761,7 +779,7 @@ const tocPage = slidePage(
         title: "文档章节路线图",
         subtitle: "点击任意章节标题或印刷页码即可直接跳转至对应页面。",
         footer:
-          "覆盖 FY22–FY28E 历史数据与模型预测、21 幅财务与运营图表、同业定位矩阵与足球场估值汇总。",
+          "覆盖 FY22–FY28E 历史数据与模型预测、23 幅财务与运营图表、同业定位矩阵与足球场估值汇总。",
         label: "toc-list-module",
       },
       buildToc([
@@ -776,11 +794,12 @@ const tocPage = slidePage(
         { number: "08", title: "FY26E 营收与毛利池", target: "sec-profit-pool" },
         { number: "09", title: "分部毛利与现金流向", target: "sec-margin-flow" },
         { number: "10", title: "FY26E 损益至现金流向", target: "sec-pnl-flow" },
-        { number: "11", title: "五情景估值路径", target: "sec-scenarios" },
-        { number: "12", title: "同业倍数与经营画像", target: "sec-peers" },
-        { number: "13", title: "同业定位与市值矩阵", target: "sec-peer-matrix" },
-        { number: "14", title: "足球场估值区间", target: "sec-valuation-range" },
-        { number: "15", title: "平台架构与区域运营", target: "sec-architecture" },
+        { number: "11", title: "成本分配与在手订单", target: "sec-allocation-map" },
+        { number: "12", title: "五情景估值路径", target: "sec-scenarios" },
+        { number: "13", title: "同业倍数与经营画像", target: "sec-peers" },
+        { number: "14", title: "同业定位与市值矩阵", target: "sec-peer-matrix" },
+        { number: "15", title: "足球场估值区间", target: "sec-valuation-range" },
+        { number: "16", title: "平台架构与区域运营", target: "sec-architecture" },
         { number: "—", title: "结语与重要信息披露", target: "closing" },
       ]),
     ),
@@ -1073,7 +1092,7 @@ const execSummaryPage = slidePage(
                 theme: "dark",
                 fill: "canvas",
                 title: "估值定位与评级",
-                footer: `完整 ${PEER_COMPS.length} 家同业对比见第 12–13 章。`,
+                footer: `完整 ${PEER_COMPS.length} 家同业对比见第 13–14 章。`,
                 label: "exec-dark-callout",
               },
               stack({ gap: 2.5, align: "stretch" }, [
@@ -2491,7 +2510,121 @@ const pnlFlowPage = slidePage(
   ]),
 );
 
-// ── 第 14 页：multiScenarioLines 展板（深色主题） ────────────────────────────
+// ── 第 14 页：groupedTreemap + treemap 成本分配与订单版图 ───────────────────────
+const allocationMapPage = slidePage(
+  "16:9",
+  {
+    id: "sec-allocation-map",
+    bookmark: "11 成本分配与订单版图",
+    top: deckTop("11 成本分配与订单版图  |  损益结构与区域电网"),
+    bottom: deckFooter(
+      `${COMPANY.author} FY26E 财务与区域模型；与表 1、表 2 及在手订单严格勾稽`,
+      "左图按 FY26E 合并总营收（$1,130M）拆分成本与现金池；右图展示 14.8 GWh 在手订单的主要电网分布。",
+    ),
+    eyebrow: "11  |  成本分配与订单版图",
+    title: `直接成本占 ${fmtPct((totalCogsFy26M / revFy26) * 100)}，北美三大电网承载 ${fmtPct((REGIONAL_MIX_FY26E[0].backlogGwh / totalIsoBacklogGwh) * 100, 0)} 在手订单`,
+    lead: `矩形比例图将 FY26E ${fmtDollarM(revFy26)} 营收按直接成本（${fmtDollarM(totalCogsFy26M)}）、经调整 EBITDA（${fmtDollarM(ebitdaFy26)}）与经营费用（${fmtDollarM(opexFy26M)}）三层拆解，并呈现在手订单 ${totalIsoBacklogGwh.toFixed(1)} GWh 的主要电网分布。`,
+  },
+  stack({ gap: 9, align: "stretch", label: "allocation-map-stack" }, [
+    flex(
+      1,
+      twoColPanels(
+        panel(
+          { dividers: ["right"], label: "pnl-grouped-treemap-mod" },
+          flex(
+            1,
+            exhibitCard("16:9", {
+              tag: "图表 15  |  FY26E 营收成本与盈利分配 ($M，占总营收 %)",
+              title: `FY26E 成本、费用与现金流层级分配（${fmtDollarM(revFy26)}）`,
+              subtitle:
+                "两层分组矩形图呈现直接营业成本、经调整 EBITDA 与经营费用构成，色块大小对应合并营收占比。",
+              body: chart(
+                groupedTreemap({
+                  valueFmt: "${:,.0f}M",
+                  percentFmt: "{:.1%}",
+                  groupLabels: "nameValueAndPercent",
+                  tileLabels: "nameValueAndPercent",
+                  legendLoc: "top",
+                  groups: [
+                    treemapGroup(
+                      "直接营业成本",
+                      [
+                        treemapItem("储能 (LFP)", segCogsFy26M[0] ?? 0, { color: "series1" }),
+                        treemapItem("电力电子 (SiC)", segCogsFy26M[1] ?? 0, {
+                          color: "secondary",
+                        }),
+                        treemapItem("运维服务", segCogsFy26M[3] ?? 0, { color: "series2" }),
+                        treemapItem("GridOS", segCogsFy26M[2] ?? 0, { color: "series3" }),
+                      ],
+                      { color: "series1" },
+                    ),
+                    treemapGroup(
+                      "经调整 EBITDA",
+                      [
+                        treemapItem("自由现金流", fcfFy26, { color: "positive" }),
+                        treemapItem("资本开支", capexFy26M, { color: "forecast" }),
+                        treemapItem("税费/WC", taxWcFy26M, { color: "series5" }),
+                      ],
+                      { color: "positive" },
+                    ),
+                    treemapGroup(
+                      "经营费用",
+                      [
+                        treemapItem("研发费用", rdFy26M, { color: "warning" }),
+                        treemapItem("销管费用", sgaFy26M, { color: "negative" }),
+                      ],
+                      { color: "warning" },
+                    ),
+                  ],
+                }),
+                { label: "chart-pnl-grouped-treemap" },
+              ),
+              source: `合计 ${fmtDollarM(revFy26)}（直接成本 ${fmtPct((totalCogsFy26M / revFy26) * 100)} · 经调整 EBITDA ${fmtPct(ebitdaMarginFy26Pct)} · 经营费用 ${fmtPct((opexFy26M / revFy26) * 100)}）。`,
+              label: "exhibit-pnl-grouped-treemap",
+            }),
+          ),
+        ),
+        panel(
+          { dividers: ["left"], label: "backlog-treemap-mod" },
+          flex(
+            1,
+            exhibitCard("16:9", {
+              tag: "图表 16  |  公用事业在手订单分布 (14.8 GWh)",
+              title: `全球主要电网在手订单分布（${totalIsoBacklogGwh.toFixed(1)} GWh）`,
+              subtitle:
+                "单层矩形图按体量降序排布 14.8 GWh 公用事业在手订单，覆盖北美、欧洲及亚太主要电网。",
+              body: chart(
+                treemap({
+                  valueFmt: "{:.1f} GWh",
+                  percentFmt: "{:.1%}",
+                  tileLabels: "nameValueAndPercent",
+                  legendLoc: "none",
+                  items: ISO_MARKETS_FY26E.map((m) =>
+                    treemapItem(m.code, m.backlogGwh, { color: ISO_REGION_COLORS[m.code] }),
+                  ),
+                }),
+                { label: "chart-backlog-treemap" },
+              ),
+              source: `与 $${COMPANY.backlogB.toFixed(1)}B 在手订单一致：北美 ${REGIONAL_MIX_FY26E[0].backlogGwh.toFixed(1)} GWh（${fmtPct((REGIONAL_MIX_FY26E[0].backlogGwh / totalIsoBacklogGwh) * 100)}）· 欧洲及英国 ${REGIONAL_MIX_FY26E[1].backlogGwh.toFixed(1)} GWh · 亚太及澳洲 ${REGIONAL_MIX_FY26E[2].backlogGwh.toFixed(1)} GWh。`,
+              label: "exhibit-backlog-treemap",
+            }),
+          ),
+        ),
+        { label: "allocation-map-grid" },
+      ),
+    ),
+    takeawayBox(
+      "16:9",
+      [
+        strong("成本控制与区域布局："),
+        `LFP 储能直接成本（${fmtDollarM(segCogsFy26M[0] ?? 0)}，占总营收 ${fmtPct(((segCogsFy26M[0] ?? 0) / revFy26) * 100)}）为最大成本项，而 GridOS 直接成本仅 ${fmtDollarM(segCogsFy26M[2] ?? 0)}；北美 ERCOT 与 CAISO 两大电网合计承载 ${naTopTwoBacklogGwh.toFixed(1)} GWh（${fmtPct((naTopTwoBacklogGwh / totalIsoBacklogGwh) * 100)}）在手订单。`,
+      ],
+      { tone: "primary", label: "allocation-map-takeaway" },
+    ),
+  ]),
+);
+
+// ── 第 15 页：multiScenarioLines 展板（深色主题） ────────────────────────────
 const scenarioDrivers: Readonly<Record<string, string>> = {
   乐观: "GridOS 搭载率 96%；ITC 延期",
   "政策+": "本土化补贴红利延续",
@@ -2528,13 +2661,13 @@ const scenariosPage = slidePage(
   {
     id: "sec-scenarios",
     theme: "dark",
-    bookmark: "11 情景估值",
-    top: deckTop("11 情景估值  |  五情景股价路径"),
+    bookmark: "12 情景估值",
+    top: deckTop("12 情景估值  |  五情景股价路径"),
     bottom: deckFooter(
       `${COMPANY.author}情景模型；现价截至 ${COMPANY.date}`,
       "政策+ 情景不含 25Q2 阶段报价。*市场一致预期止于 FY27E。",
     ),
-    eyebrow: "11  |  情景估值",
+    eyebrow: "12  |  情景估值",
     title: "五大估值情景呈现显著非对称上行空间",
     lead: `FY28E 政策+（${fmtPrice(policyFy28, 0)}）与基准（${fmtPrice(baseFy28, 0)}）均较现价 ${fmtPrice(SCENARIOS.spotPrice)} 提供超 75% 上行空间；悲观情景（${fmtPrice(bearFy28, 0)}）下风险可控。`,
   },
@@ -2554,7 +2687,7 @@ const scenariosPage = slidePage(
           flex(
             1,
             exhibitCard("16:9", {
-              tag: "图表 15  |  多情景股价路径（美元/股）",
+              tag: "图表 17  |  多情景股价路径（美元/股）",
               title: "隐含股权价值演变轨迹（FY24–FY28E）",
               subtitle:
                 "五大情景至 FY28E 的隐含股价路径，对比当前现价 ($84.50) 与 12个月目标价 ($118)。",
@@ -2674,7 +2807,7 @@ const scenariosPage = slidePage(
           flex(
             1,
             exhibitCard("16:9", {
-              tag: "图表 16  |  核心价格窗口",
+              tag: "图表 18  |  核心价格窗口",
               title: "核心价格区间（$70–$140/股）",
               subtitle: "重点展示现价 ($84.50) 与 12个月目标价 ($118) 附近的多情景路径对比。",
               body: chart(
@@ -2723,18 +2856,18 @@ const scenariosPage = slidePage(
   ),
 );
 
-// ── 第 15 页：horizontalBars + groupedHorizontalBars 展板 ────────────────────
+// ── 第 16 页：horizontalBars + groupedHorizontalBars 展板 ────────────────────
 const peersPage = slidePage(
   "16:9",
   {
     id: "sec-peers",
-    bookmark: "12 同业对标",
-    top: deckTop("12 同业对标  |  估值倍数与经营画像"),
+    bookmark: "13 同业对标",
+    top: deckTop("13 同业对标  |  估值倍数与经营画像"),
     bottom: deckFooter(
       `${COMPANY.author}；日历化 FY26E 市场一致预期倍数`,
       "同业中位数不含标的公司 MGS；倍数已按 FY26E 市场一致预期日历化。",
     ),
-    eyebrow: "12  |  同业对标",
+    eyebrow: "13  |  同业对标",
     title: `增速领跑行业但 EV/EBITDA 仍折价 ${(PEER_MEDIAN.evEbitdaFy26e - subjectPeer.evEbitdaFy26e).toFixed(1)}x`,
     lead: `FY26E 营收增速全行业第一（${fmtPct(subjectPeer.revGrowthFy26e)} 对比中位数 ${fmtPct(PEER_MEDIAN.revGrowthFy26e)}）、EBITDA 率最高（${fmtPct(subjectPeer.ebitdaMarginFy26e)}），而估值仅 ${subjectPeer.evEbitdaFy26e.toFixed(1)}x。`,
   },
@@ -2747,7 +2880,7 @@ const peersPage = slidePage(
           flex(
             1,
             exhibitCard("16:9", {
-              tag: "图表 17  |  估值倍数",
+              tag: "图表 19  |  估值倍数",
               title: "EV / FY26E 经调整 EBITDA (x)",
               subtitle: "按 FY26E EV/EBITDA 倍数排序，对比同业中位数（19.4x）与标的折价。",
               body: chart(
@@ -2795,7 +2928,7 @@ const peersPage = slidePage(
           flex(
             1,
             exhibitCard("16:9", {
-              tag: "图表 18  |  经营画像",
+              tag: "图表 20  |  经营画像",
               title: "FY26E 营收增速 vs. EBITDA 利润率 (%)",
               subtitle: "按 FY26E 营收增速排序，并列对比 EBITDA 利润率及 MGS 经常性收入占比。",
               body: chart(
@@ -2862,18 +2995,18 @@ const peersPage = slidePage(
   ]),
 );
 
-// ── 第 16 页：scatter + bubble 同业定位矩阵 ──────────────────────────────────
+// ── 第 17 页：scatter + bubble 同业定位矩阵 ──────────────────────────────────
 const peerMatrixPage = slidePage(
   "16:9",
   {
     id: "sec-peer-matrix",
-    bookmark: "13 同业定位矩阵",
-    top: deckTop("13 同业定位  |  估值分布与盈利质量矩阵"),
+    bookmark: "14 同业定位矩阵",
+    top: deckTop("14 同业定位  |  估值分布与盈利质量矩阵"),
     bottom: deckFooter(
       `${COMPANY.author}；日历化 FY26E 市场一致预期倍数与市值`,
       "按经常性收入占比划分软件驱动（>=18%）与硬件同业；图形大小对应股权总市值。",
     ),
-    eyebrow: "13  |  同业定位矩阵",
+    eyebrow: "14  |  同业定位矩阵",
     title: "领先增速与盈利质量支撑软件重估空间",
     lead: `MGS 位于高增速、高利润率领先位置（营收增速 ${fmtPct(subjectPeer.revGrowthFy26e)}、EBITDA 率 ${fmtPct(subjectPeer.ebitdaMarginFy26e)}），而估值低于同业中位数；${fmtPrice(COMPANY.targetPrice12m, 0)} 目标价隐含 ${impliedEvEbitdaAtPt.toFixed(1)}x。`,
   },
@@ -2886,7 +3019,7 @@ const peerMatrixPage = slidePage(
           flex(
             1,
             exhibitCard("16:9", {
-              tag: "图表 19  |  估值与增速分布",
+              tag: "图表 21  |  估值与增速分布",
               title: "EV / FY26E EBITDA (x) vs. 营收增速 (%)",
               subtitle: "按经常性收入占比划分同业，叠加中位数参考线、重估带与 $118 目标价标记。",
               body: chart(
@@ -2972,7 +3105,7 @@ const peerMatrixPage = slidePage(
           flex(
             1,
             exhibitCard("16:9", {
-              tag: "图表 20  |  质量与规模矩阵",
+              tag: "图表 22  |  质量与规模矩阵",
               title: "FY26E EBITDA 利润率 (%) vs. 营收增速 (%)",
               subtitle: "图形按总市值 ($B) 比例缩放，叠加 20%+ 高增速带与 Rule-of-40 标注。",
               body: chart(
@@ -3066,7 +3199,7 @@ const peerMatrixPage = slidePage(
   ]),
 );
 
-// ── 第 14 页：footballField 估值汇总（深色主题） ─────────────────────────────
+// ── 第 18 页：footballField 估值汇总（深色主题） ─────────────────────────────
 const RANGE_TONE_COLOR: Readonly<Record<(typeof VALUATION_RANGES)[number]["tone"], string>> = {
   muted: "series5",
   primary: "series1",
@@ -3098,13 +3231,13 @@ const valuationRangePage = slidePage(
   {
     id: "sec-valuation-range",
     theme: "dark",
-    bookmark: "14 估值汇总",
-    top: deckTop("14 估值汇总  |  足球场交叉验证"),
+    bookmark: "15 估值汇总",
+    top: deckTop("15 估值汇总  |  足球场交叉验证"),
     bottom: deckFooter(
       `${COMPANY.author}估值模型；摊薄股本 ${COMPANY.dilutedSharesM.toFixed(1)}M 股，净现金 ${fmtDollarM(COMPANY.netCashM)}`,
       "各项估值区间基于 FY26E–FY27E 盈利预测与可比倍数构建；12M 目标价为综合承销估值。",
     ),
-    eyebrow: "14  |  估值交叉验证",
+    eyebrow: "15  |  估值交叉验证",
     title: `多方法估值锚定 ${fmtPrice(COMPANY.targetPrice12m, 0)} 目标价（${fmtSignedPct(COMPANY.targetUpsidePct)}）`,
     lead: `六种独立估值方法集中于 $104–$132/股（现价 ${fmtPrice(COMPANY.spotPrice)}），共同支撑 ${fmtPrice(COMPANY.targetPrice12m)} 的 12 个月承销目标价。`,
   },
@@ -3114,7 +3247,7 @@ const valuationRangePage = slidePage(
       flex(
         1,
         exhibitCard("16:9", {
-          tag: "图表 21  |  足球场估值图（美元 / 摊薄股）",
+          tag: "图表 23  |  足球场估值图（美元 / 摊薄股）",
           title: "各估值方法隐含每股价值区间",
           subtitle: "交易区间、同业倍数、DCF 与 SOTP 估值对比现价 ($84.50) 及目标价 ($118)。",
           body: chart(
@@ -3177,7 +3310,7 @@ const valuationRangePage = slidePage(
         tag: "综合矩阵",
         title: "估值方法汇总 ($/股)",
         subtitle: `中值对比现价 ${fmtPrice(COMPANY.spotPrice)}`,
-        footer: "完整同业估值倍数对比见第 12–13 章。",
+        footer: "完整同业估值倍数对比见第 13–14 章。",
         label: "football-summary-mod",
       },
       stack({ gap: 4, align: "stretch" }, [
@@ -3231,7 +3364,7 @@ const valuationRangePage = slidePage(
   ),
 );
 
-// ── 第 15 页：混合运营模式与硬件栈（原生 f10 卡片 + SVG 架构图 + 实景照片） ──
+// ── 第 19 页：混合运营模式与硬件栈（原生 f10 卡片 + SVG 架构图 + 实景照片） ──
 const tierCard = (
   slug: string,
   kicker: string,
@@ -3268,13 +3401,13 @@ const architecturePage = slidePage(
   "16:9",
   {
     id: "sec-architecture",
-    bookmark: "15 平台架构",
-    top: deckTop("15 平台架构  |  硬件与 GridOS 技术栈"),
+    bookmark: "16 平台架构",
+    top: deckTop("16 平台架构  |  硬件与 GridOS 技术栈"),
     bottom: deckFooter(
       `${COMPANY.name}技术简报；${COMPANY.author}区域结构预测`,
       "场站运营指标统计口径覆盖北美、欧洲及亚太 142 座已投运公用事业级储能场站。",
     ),
-    eyebrow: "15  |  平台架构",
+    eyebrow: "16  |  平台架构",
     title: "垂直整合技术栈夯实高毛利软件护城河",
     lead: `已投运 ${COMPANY.deployedSites} 座公用事业级场站横跨三大核心电力市场，平均可用率达 ${fmtPct(COMPANY.availabilityPct)}。`,
   },
@@ -3501,7 +3634,7 @@ const architecturePage = slidePage(
   ]),
 );
 
-// ── 第 16 页：结语与重要信息披露 ─────────────────────────────────────────────
+// ── 第 20 页：结语与重要信息披露 ─────────────────────────────────────────────
 const closingPage = slidePage(
   "16:9",
   {
@@ -3588,6 +3721,7 @@ const spec = document({
     profitPoolPage,
     marginFlowPage,
     pnlFlowPage,
+    allocationMapPage,
     scenariosPage,
     peersPage,
     peerMatrixPage,

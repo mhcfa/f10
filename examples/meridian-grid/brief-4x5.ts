@@ -15,6 +15,7 @@ import {
   fr,
   grid,
   gridItem,
+  groupedTreemap,
   growthArrow,
   hRule,
   image,
@@ -46,6 +47,9 @@ import {
   text,
   timelineBars,
   totalPages,
+  treemap,
+  treemapGroup,
+  treemapItem,
   valueBand,
   varianceBridge,
 } from "f10-engine";
@@ -55,8 +59,10 @@ import {
   COMPANY,
   DISCLAIMER_TEXT,
   FY26E_TAX_AND_WC_M,
+  ISO_MARKETS_FY26E,
   PEER_COMPS,
   PEER_MEDIAN,
+  REGIONAL_MIX_FY26E,
   SCENARIOS,
   SCHEDULE_LINES,
   SEGMENTS,
@@ -149,6 +155,27 @@ const sgaPctFy24to28 = [
 const gmFy24Pct = gmPctFy24to28[0] ?? 0;
 
 const subjectPeer = PEER_COMPS.find((p) => p.isSubject === true) ?? PEER_COMPS[0];
+const totalPeerMktCapB = PEER_COMPS.reduce((sum, p) => sum + p.marketCapB, 0);
+const mgsMktCapSharePct = (subjectPeer.marketCapB / totalPeerMktCapB) * 100;
+const naMarkets = ISO_MARKETS_FY26E.filter((m) => m.region === "na");
+const euMarkets = ISO_MARKETS_FY26E.filter((m) => m.region === "eu");
+const apacMarkets = ISO_MARKETS_FY26E.filter((m) => m.region === "apac");
+const PEER_TREEMAP_COLOR: Readonly<Record<string, string>> = {
+  MGS: "warning",
+  HELI: "forecast",
+  STEMX: "positive",
+  GFOR: "series1",
+  NPRT: "series2",
+  FLNC: "series5",
+};
+const PEER_TREEMAP_LABEL: Readonly<Record<string, string>> = {
+  MGS: "MGS",
+  HELI: "Helion",
+  GFOR: "GridForge",
+  NPRT: "NorthPeak",
+  FLNC: "Apex",
+  STEMX: "VoltEdge",
+};
 const bullFy28 = SCENARIOS.series[0].values[idxFy28];
 const baseFy28 = SCENARIOS.series[2].values[idxFy28];
 const bearFy28 = SCENARIOS.series[4].values[idxFy28];
@@ -229,7 +256,7 @@ const coverPage = page(
           author: COMPANY.author,
           date: COMPANY.date,
         },
-        note: `Swipe / page through: KPIs · Trajectory · Mix & Margins · Scale & Profit Flow · P&L Bridge & Range · Scenarios & Peers.`,
+        note: `Swipe / page through: KPIs · Trajectory · Mix & Margins · Scale & Flow · Regions & Peers · Bridge & Range · Scenarios.`,
         label: "brief-cover-hero",
       }),
     ),
@@ -797,7 +824,101 @@ const scaleFlowPage = slidePage(
   ]),
 );
 
-// ── Page 6: FY26E P&L-to-FCF Waterfall + Light Football Field (compact 4:5) ─
+// ── Page 6: Dark Regional Footprint groupedTreemap + Peer Market Cap treemap ─
+const regionsPeersPage = slidePage(
+  "4:5",
+  {
+    id: "allocation-footprint",
+    theme: "dark",
+    bookmark: "Regions & Peer Scale",
+    top: {
+      left: { kind: "tracker", text: "05  |  Regions & Peer Scale" },
+      right: COMPANY.ticker,
+    },
+    bottom: {
+      kind: "footer",
+      note: "Regional tiles reconcile strictly to FY\u00A02026E revenue ($1,130M); peer market cap reflects 6-name sector pool ($32.7B).",
+      cite: `${COMPANY.author} estimates`,
+      pageNumber: "pageOfTotal",
+    },
+    eyebrow: "05  |  Regions & Peer Scale",
+    title: "Regional Scale & Sector Market Cap Pool",
+    lead: `North America drives ${fmtPct(REGIONAL_MIX_FY26E[0].sharePct)} of revenue (${fmtDollarM(REGIONAL_MIX_FY26E[0].revM)}); MGS is ${fmtPct(mgsMktCapSharePct)} of peer cap.`,
+    titleBand: "auto",
+  },
+  stack({ gap: 11, align: "stretch", label: "brief-treemaps-stack" }, [
+    flex(
+      1.08,
+      exhibitCard("4:5", {
+        tag: "Exhibit 7  |  FY26E Regional Revenue by Power Market ($M)",
+        title: `Revenue Footprint Across Three Regions & Seven Grids (${fmtDollarM(revFy26)})`,
+        body: chart(
+          groupedTreemap({
+            sort: "none",
+            valueFmt: "${:,.0f}M",
+            percentFmt: "{:.0%}",
+            groupLabels: "nameAndPercent",
+            tileLabels: "nameAndValue",
+            legendLoc: "top",
+            groups: [
+              treemapGroup(
+                "North America",
+                naMarkets.map((m) => treemapItem(m.code, m.revM)),
+                { color: "series1" },
+              ),
+              treemapGroup(
+                "Europe & UK",
+                euMarkets.map((m) => treemapItem(m.code, m.revM)),
+                { color: "forecast" },
+              ),
+              treemapGroup(
+                "APAC",
+                apacMarkets.map((m) =>
+                  treemapItem(m.code.replace(" (AU)", "").replace(" (JP)", ""), m.revM),
+                ),
+                { color: "warning" },
+              ),
+            ],
+          }),
+          { label: "brief-chart-regional-treemap" },
+        ),
+        fill: "cardFill",
+        stroke: { weight: 0.55, color: "borderLight" },
+        padding: [8, 10],
+        radius: 4,
+        label: "brief-exhibit-regional-treemap",
+      }),
+    ),
+    flex(
+      1,
+      exhibitCard("4:5", {
+        tag: `Exhibit 8  |  Sector Equity Market Cap Pool ($${totalPeerMktCapB.toFixed(1)}B)`,
+        title: "Grid Storage Peer Market Cap Share (MGS Highlighted)",
+        body: chart(
+          treemap({
+            valueFmt: "${:.1f}B",
+            percentFmt: "{:.1%}",
+            tileLabels: "nameValueAndPercent",
+            legendLoc: "none",
+            items: PEER_COMPS.map((p) =>
+              treemapItem(PEER_TREEMAP_LABEL[p.ticker] ?? p.ticker, p.marketCapB, {
+                color: PEER_TREEMAP_COLOR[p.ticker] ?? "series5",
+              }),
+            ),
+          }),
+          { label: "brief-chart-peer-treemap" },
+        ),
+        fill: "cardFill",
+        stroke: { weight: 0.55, color: "borderLight" },
+        padding: [8, 10],
+        radius: 4,
+        label: "brief-exhibit-peer-treemap",
+      }),
+    ),
+  ]),
+);
+
+// ── Page 7: FY26E P&L-to-FCF Waterfall + Light Football Field (compact 4:5) ─
 const RANGE_TONE_COLOR: Readonly<Record<(typeof VALUATION_RANGES)[number]["tone"], string>> = {
   muted: "series5",
   primary: "series1",
@@ -811,7 +932,7 @@ const bridgeRangePage = slidePage(
     id: "bridge-range",
     bookmark: "Bridge & Valuation Range",
     top: {
-      left: { kind: "tracker", text: "05  |  Conversion & Range" },
+      left: { kind: "tracker", text: "06  |  Conversion & Range" },
       right: COMPANY.ticker,
     },
     bottom: {
@@ -820,7 +941,7 @@ const bridgeRangePage = slidePage(
       cite: `${COMPANY.author} estimates`,
       pageNumber: "pageOfTotal",
     },
-    eyebrow: "05  |  P&L Conversion & Valuation",
+    eyebrow: "06  |  P&L Conversion & Valuation",
     title: "Revenue-to-FCF Walk & Fair Value Range",
     lead: `FY\u00A02026E converts ${fmtDollarM(revFy26)} revenue into ${fmtDollarM(fcfFy26)} FCF (${fmtPct(fcfMarginFy26Pct)}); triangulation centers around ${fmtPrice(COMPANY.targetPrice12m, 0)}\u2060/\u2060sh.`,
     titleBand: "auto",
@@ -829,7 +950,7 @@ const bridgeRangePage = slidePage(
     flex(
       1,
       exhibitCard("4:5", {
-        tag: "Exhibit 7  |  FY26E Revenue to FCF Walk ($M)",
+        tag: "Exhibit 9  |  FY26E Revenue to FCF Walk ($M)",
         title: "Full P&L-to-Cash Conversion Waterfall",
         body: chart(
           varianceBridge({
@@ -867,7 +988,7 @@ const bridgeRangePage = slidePage(
     flex(
       1.15,
       exhibitCard("4:5", {
-        tag: "Exhibit 8  |  Valuation Football Field ($/sh)",
+        tag: "Exhibit 10  |  Valuation Football Field ($/sh)",
         title: "Implied Share Price Across Methodologies",
         body: chart(
           footballField({
@@ -915,7 +1036,7 @@ const bridgeRangePage = slidePage(
   ]),
 );
 
-// ── Page 7: Scenario Valuation + Peer Multiples Snapshot + Disclosures link ──
+// ── Page 8: Scenario Valuation + Peer Multiples Snapshot + Disclosures link ──
 const peerBriefRows: TableRowSpec[] = [
   ...PEER_COMPS.map((p) =>
     tableRow(
@@ -954,11 +1075,11 @@ const valuationPage = slidePage(
     theme: "dark",
     bookmark: "Scenarios & Peers",
     top: {
-      left: { kind: "tracker", text: "06  |  Valuation & Comps" },
+      left: { kind: "tracker", text: "07  |  Valuation & Comps" },
       right: [`${COMPANY.rating} · `, pageNumber(), " / ", totalPages()],
     },
     bottom: { kind: "disclaimer", runs: DISCLAIMER_TEXT },
-    eyebrow: "06  |  Scenario Valuation & Peers",
+    eyebrow: "07  |  Scenario Valuation & Peers",
     title: `Risk / Reward Skews Positive (${fmtPrice(bearFy28, 0)}–${fmtPrice(bullFy28, 0)})`,
     lead: `Base FY\u00A02028E (${fmtPrice(baseFy28, 0)}) and Bull (${fmtPrice(bullFy28, 0)}) reflect re-rating toward software-enabled peer multiples.`,
     titleBand: "auto",
@@ -967,7 +1088,7 @@ const valuationPage = slidePage(
     flex(
       1,
       exhibitCard("4:5", {
-        tag: "Exhibit 9  |  Five-Scenario Paths (USD / sh)",
+        tag: "Exhibit 11  |  Five-Scenario Paths (USD / sh)",
         title: "Implied Share Price Trajectories (FY24–FY28E)",
         body: chart(
           multiScenarioLines({
@@ -1080,6 +1201,7 @@ const spec = document({
     chartsPage,
     mixMarginPage,
     scaleFlowPage,
+    regionsPeersPage,
     bridgeRangePage,
     valuationPage,
   ],

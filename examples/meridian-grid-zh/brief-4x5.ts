@@ -15,6 +15,7 @@ import {
   fr,
   grid,
   gridItem,
+  groupedTreemap,
   growthArrow,
   hRule,
   image,
@@ -46,6 +47,9 @@ import {
   text,
   timelineBars,
   totalPages,
+  treemap,
+  treemapGroup,
+  treemapItem,
   valueBand,
   varianceBridge,
 } from "f10-engine";
@@ -55,8 +59,10 @@ import {
   COMPANY,
   DISCLAIMER_TEXT,
   FY26E_TAX_AND_WC_M,
+  ISO_MARKETS_FY26E,
   PEER_COMPS,
   PEER_MEDIAN,
+  REGIONAL_MIX_FY26E,
   SCENARIOS,
   SCHEDULE_LINES,
   SEGMENTS,
@@ -149,6 +155,27 @@ const sgaPctFy24to28 = [
 const gmFy24Pct = gmPctFy24to28[0] ?? 0;
 
 const subjectPeer = PEER_COMPS.find((p) => p.isSubject === true) ?? PEER_COMPS[0];
+const totalPeerMktCapB = PEER_COMPS.reduce((sum, p) => sum + p.marketCapB, 0);
+const mgsMktCapSharePct = (subjectPeer.marketCapB / totalPeerMktCapB) * 100;
+const naMarkets = ISO_MARKETS_FY26E.filter((m) => m.region === "na");
+const euMarkets = ISO_MARKETS_FY26E.filter((m) => m.region === "eu");
+const apacMarkets = ISO_MARKETS_FY26E.filter((m) => m.region === "apac");
+const PEER_TREEMAP_COLOR: Readonly<Record<string, string>> = {
+  MGS: "warning",
+  HELI: "forecast",
+  STEMX: "positive",
+  GFOR: "series1",
+  NPRT: "series2",
+  FLNC: "series5",
+};
+const PEER_TREEMAP_LABEL: Readonly<Record<string, string>> = {
+  MGS: "子午 (MGS)",
+  HELI: "赫利昂",
+  GFOR: "网铸电气",
+  NPRT: "北峰",
+  FLNC: "顶峰储能",
+  STEMX: "伏特",
+};
 const bullFy28 = SCENARIOS.series[0].values[idxFy28];
 const baseFy28 = SCENARIOS.series[2].values[idxFy28];
 const bearFy28 = SCENARIOS.series[4].values[idxFy28];
@@ -229,7 +256,7 @@ const coverPage = page(
           author: COMPANY.author,
           date: COMPANY.date,
         },
-        note: "阅读导览：核心指标与论点 · 营收与现金流 · 结构与利润率 · 规模与盈利流向 · 损益转化与估值 · 情景与同业。",
+        note: "阅读导览：核心指标与论点 · 营收与现金流 · 结构与利润率 · 规模与流向 · 区域与同业规模 · 损益转化与估值 · 情景与同业。",
         label: "brief-cover-hero",
       }),
     ),
@@ -801,7 +828,101 @@ const scaleFlowPage = slidePage(
   ]),
 );
 
-// ── 第 6 页：FY26E 损益至现金流瀑布图 + 浅色足球场估值图 ────────────────────
+// ── 第 6 页：深色区域电网 groupedTreemap + 同业市值池 treemap ────────────────
+const regionsPeersPage = slidePage(
+  "4:5",
+  {
+    id: "allocation-footprint",
+    theme: "dark",
+    bookmark: "区域与同业规模",
+    top: {
+      left: { kind: "tracker", text: "05  |  区域与同业规模" },
+      right: COMPANY.ticker,
+    },
+    bottom: {
+      kind: "footer",
+      note: "区域色块与 FY26E 总营收（$1,130M）严格勾稽；同业市值池覆盖 6 家行业核心标的（$32.7B）。",
+      cite: `${COMPANY.author}预测`,
+      pageNumber: "pageOfTotal",
+    },
+    eyebrow: "05  |  区域与同业规模",
+    title: "北美锚定营收体量，MGS 市值占比仍低",
+    lead: `北美三大电网贡献 FY26E ${fmtPct(REGIONAL_MIX_FY26E[0].sharePct)} 营收（${fmtDollarM(REGIONAL_MIX_FY26E[0].revM)}），而 MGS 仅占 $${totalPeerMktCapB.toFixed(1)}B 同业市值池的 ${fmtPct(mgsMktCapSharePct)}。`,
+    titleBand: "auto",
+  },
+  stack({ gap: 11, align: "stretch", label: "brief-treemaps-stack" }, [
+    flex(
+      1.08,
+      exhibitCard("4:5", {
+        tag: "图表 7  |  FY26E 区域与电网营收分布 ($M)",
+        title: `三大区域及主要电网收入结构（${fmtDollarM(revFy26)}）`,
+        body: chart(
+          groupedTreemap({
+            sort: "none",
+            valueFmt: "${:,.0f}M",
+            percentFmt: "{:.0%}",
+            groupLabels: "nameAndPercent",
+            tileLabels: "nameAndValue",
+            legendLoc: "top",
+            groups: [
+              treemapGroup(
+                "北美地区",
+                naMarkets.map((m) => treemapItem(m.code, m.revM)),
+                { color: "series1" },
+              ),
+              treemapGroup(
+                "欧洲及英国",
+                euMarkets.map((m) => treemapItem(m.code, m.revM)),
+                { color: "forecast" },
+              ),
+              treemapGroup(
+                "亚太",
+                apacMarkets.map((m) =>
+                  treemapItem(m.code.replace(" (澳洲)", "").replace(" (日本)", ""), m.revM),
+                ),
+                { color: "warning" },
+              ),
+            ],
+          }),
+          { label: "brief-chart-regional-treemap" },
+        ),
+        fill: "cardFill",
+        stroke: { weight: 0.55, color: "borderLight" },
+        padding: [8, 10],
+        radius: 4,
+        label: "brief-exhibit-regional-treemap",
+      }),
+    ),
+    flex(
+      1,
+      exhibitCard("4:5", {
+        tag: `图表 8  |  同业股权市值池 ($${totalPeerMktCapB.toFixed(1)}B)`,
+        title: "电网储能可比公司总市值占比（高亮标的公司 MGS）",
+        body: chart(
+          treemap({
+            valueFmt: "${:.1f}B",
+            percentFmt: "{:.1%}",
+            tileLabels: "nameValueAndPercent",
+            legendLoc: "none",
+            items: PEER_COMPS.map((p) =>
+              treemapItem(PEER_TREEMAP_LABEL[p.ticker] ?? p.ticker, p.marketCapB, {
+                color: PEER_TREEMAP_COLOR[p.ticker] ?? "series5",
+              }),
+            ),
+          }),
+          { label: "brief-chart-peer-treemap" },
+        ),
+        fill: "cardFill",
+        stroke: { weight: 0.55, color: "borderLight" },
+        padding: [8, 10],
+        radius: 4,
+        label: "brief-exhibit-peer-treemap",
+      }),
+    ),
+  ]),
+);
+
+// ── 第 7 页：FY26E 损益至现金流瀑布图 + 浅色足球场估值图 ────────────────────
 const RANGE_TONE_COLOR: Readonly<Record<(typeof VALUATION_RANGES)[number]["tone"], string>> = {
   muted: "series5",
   primary: "series1",
@@ -815,7 +936,7 @@ const bridgeRangePage = slidePage(
     id: "bridge-range",
     bookmark: "损益桥与估值区间",
     top: {
-      left: { kind: "tracker", text: "05  |  利润转化与估值" },
+      left: { kind: "tracker", text: "06  |  利润转化与估值" },
       right: COMPANY.ticker,
     },
     bottom: {
@@ -824,7 +945,7 @@ const bridgeRangePage = slidePage(
       cite: `${COMPANY.author}预测`,
       pageNumber: "pageOfTotal",
     },
-    eyebrow: "05  |  损益转化与估值",
+    eyebrow: "06  |  损益转化与估值",
     title: "营收至 FCF 转化路径与公允价值区间",
     lead: `FY26E 将 ${fmtDollarM(revFy26)} 营收转化为 ${fmtDollarM(fcfFy26)} 自由现金流（${fmtPct(fcfMarginFy26Pct)}）；多维估值中枢锚定 ${fmtPrice(COMPANY.targetPrice12m, 0)}/股。`,
     titleBand: "auto",
@@ -833,7 +954,7 @@ const bridgeRangePage = slidePage(
     flex(
       1,
       exhibitCard("4:5", {
-        tag: "图表 7  |  FY26E 营收至 FCF 桥梁 ($M)",
+        tag: "图表 9  |  FY26E 营收至 FCF 桥梁 ($M)",
         title: "全口径损益至现金流转化瀑布图",
         body: chart(
           varianceBridge({
@@ -874,7 +995,7 @@ const bridgeRangePage = slidePage(
     flex(
       1.15,
       exhibitCard("4:5", {
-        tag: "图表 8  |  足球场估值汇总 ($/股)",
+        tag: "图表 10  |  足球场估值汇总 ($/股)",
         title: "各估值方法隐含每股价值区间",
         body: chart(
           footballField({
@@ -922,7 +1043,7 @@ const bridgeRangePage = slidePage(
   ]),
 );
 
-// ── 第 7 页：多情景估值 + 同业倍数速览 + 披露链接 ────────────────────────────
+// ── 第 8 页：多情景估值 + 同业倍数速览 + 披露链接 ────────────────────────────
 const peerBriefRows: TableRowSpec[] = [
   ...PEER_COMPS.map((p) =>
     tableRow(
@@ -961,11 +1082,11 @@ const valuationPage = slidePage(
     theme: "dark",
     bookmark: "情景路径与同业",
     top: {
-      left: { kind: "tracker", text: "06  |  估值与可比公司" },
+      left: { kind: "tracker", text: "07  |  估值与可比公司" },
       right: [`${COMPANY.rating} · `, pageNumber(), " / ", totalPages()],
     },
     bottom: { kind: "disclaimer", runs: DISCLAIMER_TEXT },
-    eyebrow: "06  |  情景估值与同业",
+    eyebrow: "07  |  情景估值与同业",
     title: `风险收益比显著偏正（${fmtPrice(bearFy28, 0)}–${fmtPrice(bullFy28, 0)}）`,
     lead: `FY28E 基准情景（${fmtPrice(baseFy28, 0)}）与乐观情景（${fmtPrice(bullFy28, 0)}）均反映向软件赋能型同业倍数的估值重估。`,
     titleBand: "auto",
@@ -974,7 +1095,7 @@ const valuationPage = slidePage(
     flex(
       1,
       exhibitCard("4:5", {
-        tag: "图表 9  |  五情景股价路径（美元/股）",
+        tag: "图表 11  |  五情景股价路径（美元/股）",
         title: "隐含每股价值演变轨迹（FY24–FY28E）",
         body: chart(
           multiScenarioLines({
@@ -1094,6 +1215,7 @@ const spec = document({
     chartsPage,
     mixMarginPage,
     scaleFlowPage,
+    regionsPeersPage,
     bridgeRangePage,
     valuationPage,
   ],

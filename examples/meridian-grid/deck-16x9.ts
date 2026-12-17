@@ -26,6 +26,7 @@ import {
   gridItem,
   groupedBars,
   groupedHorizontalBars,
+  groupedTreemap,
   growthArrow,
   horizontalBars,
   hRule,
@@ -67,6 +68,9 @@ import {
   tableRow,
   text,
   timelineBars,
+  treemap,
+  treemapGroup,
+  treemapItem,
   valueBand,
   varianceBridge,
   vRule,
@@ -85,6 +89,7 @@ import {
   COMPANY,
   DISCLAIMER_TEXT,
   FY26E_TAX_AND_WC_M,
+  ISO_MARKETS_FY26E,
   KEY_RISKS,
   PEER_COMPS,
   PEER_MEDIAN,
@@ -245,6 +250,28 @@ const recGpFy26M = (segGpFy26M[2] ?? 0) + (segGpFy26M[3] ?? 0);
 const recGpShareFy26Pct = (recGpFy26M / totalGpFy26M) * 100;
 const gridOsRevShareFy26Pct = (SEGMENTS[2].fy26e / revFy26) * 100;
 const gridOsGpShareFy26Pct = ((segGpFy26M[2] ?? 0) / totalGpFy26M) * 100;
+const opexFy26M = rdFy26M + sgaFy26M;
+const totalIsoBacklogGwh = ISO_MARKETS_FY26E.reduce((sum, m) => sum + m.backlogGwh, 0);
+const naTopTwoBacklogGwh =
+  (ISO_MARKETS_FY26E[0]?.backlogGwh ?? 0) + (ISO_MARKETS_FY26E[1]?.backlogGwh ?? 0);
+const ISO_REGION_COLORS: Readonly<Record<(typeof ISO_MARKETS_FY26E)[number]["code"], string>> = {
+  ERCOT: "series1",
+  CAISO: "secondary",
+  PJM: "series2",
+  "ENTSO-E": "forecast",
+  "National Grid": "positive",
+  "NEM (AU)": "warning",
+  "JEPX (JP)": "series3",
+};
+const ISO_SHORT_CODE: Readonly<Record<(typeof ISO_MARKETS_FY26E)[number]["code"], string>> = {
+  ERCOT: "ERCOT",
+  CAISO: "CAISO",
+  PJM: "PJM",
+  "ENTSO-E": "ENTSO-E",
+  "National Grid": "National Grid",
+  "NEM (AU)": "NEM",
+  "JEPX (JP)": "JEPX",
+};
 
 const peersByEvEbitda = [...PEER_COMPS].toSorted((a, b) => b.evEbitdaFy26e - a.evEbitdaFy26e);
 const mgsEvEbitdaIdx = peersByEvEbitda.findIndex((p) => p.isSubject === true);
@@ -760,7 +787,7 @@ const tocPage = slidePage(
         title: "Document Roadmap",
         subtitle: "Click any section title or printed page number to jump directly.",
         footer:
-          "Covers FY\u00A02022–FY\u00A02028E historicals, model forecasts, 21 financial exhibits, peer matrix, and valuation summary.",
+          "Covers FY\u00A02022–FY\u00A02028E historicals, model forecasts, 23 financial exhibits, peer matrix, and valuation summary.",
         label: "toc-list-module",
       },
       buildToc([
@@ -775,11 +802,12 @@ const tocPage = slidePage(
         { number: "08", title: "FY26E Revenue & Profit Pools", target: "sec-profit-pool" },
         { number: "09", title: "Segment Margin Capture Flow", target: "sec-margin-flow" },
         { number: "10", title: "FY26E P&L-to-FCF Flow", target: "sec-pnl-flow" },
-        { number: "11", title: "5-Case Scenario Paths", target: "sec-scenarios" },
-        { number: "12", title: "Peer Multiples & Ops Profile", target: "sec-peers" },
-        { number: "13", title: "Peer Positioning & Scale Matrix", target: "sec-peer-matrix" },
-        { number: "14", title: "Football Field Valuation", target: "sec-valuation-range" },
-        { number: "15", title: "Platform Architecture & Ops", target: "sec-architecture" },
+        { number: "11", title: "Cost Allocation & Backlog Map", target: "sec-allocation-map" },
+        { number: "12", title: "5-Case Scenario Paths", target: "sec-scenarios" },
+        { number: "13", title: "Peer Multiples & Ops Profile", target: "sec-peers" },
+        { number: "14", title: "Peer Positioning & Scale Matrix", target: "sec-peer-matrix" },
+        { number: "15", title: "Football Field Valuation", target: "sec-valuation-range" },
+        { number: "16", title: "Platform Architecture & Ops", target: "sec-architecture" },
         { number: "—", title: "Closing & Disclosures", target: "closing" },
       ]),
     ),
@@ -1079,7 +1107,7 @@ const execSummaryPage = slidePage(
                 theme: "dark",
                 fill: "canvas",
                 title: "Valuation & Position",
-                footer: `Full ${PEER_COMPS.length}-name peer set in Sec. 12–13.`,
+                footer: `Full ${PEER_COMPS.length}-name peer set in Sec. 13–14.`,
                 label: "exec-dark-callout",
               },
               stack({ gap: 2.5, align: "stretch" }, [
@@ -2507,7 +2535,123 @@ const pnlFlowPage = slidePage(
   ]),
 );
 
-// ── Page 14: multiScenarioLines Exhibit (dark theme) ─────────────────────────
+// ── Page 14: groupedTreemap + treemap Allocation & Backlog Footprint ─────────
+const allocationMapPage = slidePage(
+  "16:9",
+  {
+    id: "sec-allocation-map",
+    bookmark: "11 Cost Allocation & Backlog",
+    top: deckTop("11 Cost Allocation & Backlog Map  |  P&L Pool & Power Markets"),
+    bottom: deckFooter(
+      `${COMPANY.author} FY\u00A02026E financial & regional model; reconciled strictly to Tables 1 & 2 and backlog`,
+      "Left exhibit tiles all $1,130M of FY\u00A02026E revenue by P&L & cash tier; right exhibit maps 14.8 GWh backlog across seven power markets.",
+    ),
+    eyebrow: "11  |  Cost Allocation & Backlog Map",
+    title: `Direct COGS Takes ${fmtPct((totalCogsFy26M / revFy26) * 100)} While North America Anchors ${fmtPct((REGIONAL_MIX_FY26E[0].backlogGwh / totalIsoBacklogGwh) * 100, 0)} of Backlog`,
+    lead: `Area tiling splits FY\u00A02026E revenue (${fmtDollarM(revFy26)}) across COGS, EBITDA, and OpEx alongside ${totalIsoBacklogGwh.toFixed(1)} GWh of global utility backlog.`,
+  },
+  stack({ gap: 9, align: "stretch", label: "allocation-map-stack" }, [
+    flex(
+      1,
+      twoColPanels(
+        panel(
+          { dividers: ["right"], label: "pnl-grouped-treemap-mod" },
+          flex(
+            1,
+            exhibitCard("16:9", {
+              tag: "Exhibit 15  |  FY26E Revenue Allocation ($M, % of Total)",
+              title: `FY 2026E Cost, OpEx & Cash Pool (${fmtDollarM(revFy26)})`,
+              subtitle:
+                "Two-level allocation grouping direct segment COGS, Adj. EBITDA uses, and operating expenses.",
+              body: chart(
+                groupedTreemap({
+                  valueFmt: "${:,.0f}M",
+                  percentFmt: "{:.1%}",
+                  groupLabels: "nameValueAndPercent",
+                  tileLabels: "nameValueAndPercent",
+                  legendLoc: "top",
+                  groups: [
+                    treemapGroup(
+                      "Direct COGS",
+                      [
+                        treemapItem("Storage (LFP)", segCogsFy26M[0] ?? 0, { color: "series1" }),
+                        treemapItem("Power Elec. (SiC)", segCogsFy26M[1] ?? 0, {
+                          color: "secondary",
+                        }),
+                        treemapItem("O&M", segCogsFy26M[3] ?? 0, { color: "series2" }),
+                        treemapItem("GridOS", segCogsFy26M[2] ?? 0, { color: "series3" }),
+                      ],
+                      { color: "series1" },
+                    ),
+                    treemapGroup(
+                      "Adj. EBITDA",
+                      [
+                        treemapItem("Free Cash Flow", fcfFy26, { color: "positive" }),
+                        treemapItem("Capex", capexFy26M, { color: "forecast" }),
+                        treemapItem("Tax/WC", taxWcFy26M, { color: "series5" }),
+                      ],
+                      { color: "positive" },
+                    ),
+                    treemapGroup(
+                      "Operating Expenses",
+                      [
+                        treemapItem("R&D", rdFy26M, { color: "warning" }),
+                        treemapItem("SG&A", sgaFy26M, { color: "negative" }),
+                      ],
+                      { color: "warning" },
+                    ),
+                  ],
+                }),
+                { label: "chart-pnl-grouped-treemap" },
+              ),
+              source: `Totals ${fmtDollarM(revFy26)} (Direct COGS ${fmtPct((totalCogsFy26M / revFy26) * 100)} · Adj. EBITDA ${fmtPct(ebitdaMarginFy26Pct)} · OpEx ${fmtPct((opexFy26M / revFy26) * 100)}).`,
+              label: "exhibit-pnl-grouped-treemap",
+            }),
+          ),
+        ),
+        panel(
+          { dividers: ["left"], label: "backlog-treemap-mod" },
+          flex(
+            1,
+            exhibitCard("16:9", {
+              tag: "Exhibit 16  |  Contracted Utility Backlog (14.8 GWh)",
+              title: `Global Backlog Footprint by Power Market (${totalIsoBacklogGwh.toFixed(1)} GWh)`,
+              subtitle:
+                "Squarified backlog share across seven ISO/TSO grids; blues = NA, teals = EU/UK, warm/sky = APAC.",
+              body: chart(
+                treemap({
+                  valueFmt: "{:.1f} GWh",
+                  percentFmt: "{:.1%}",
+                  tileLabels: "nameValueAndPercent",
+                  legendLoc: "none",
+                  items: ISO_MARKETS_FY26E.map((m) =>
+                    treemapItem(ISO_SHORT_CODE[m.code], m.backlogGwh, {
+                      color: ISO_REGION_COLORS[m.code],
+                    }),
+                  ),
+                }),
+                { label: "chart-backlog-treemap" },
+              ),
+              source: `Reconciles to $${COMPANY.backlogB.toFixed(1)}B backlog: NA ${REGIONAL_MIX_FY26E[0].backlogGwh.toFixed(1)} GWh (${fmtPct((REGIONAL_MIX_FY26E[0].backlogGwh / totalIsoBacklogGwh) * 100)}) · EU/UK ${REGIONAL_MIX_FY26E[1].backlogGwh.toFixed(1)} GWh · APAC ${REGIONAL_MIX_FY26E[2].backlogGwh.toFixed(1)} GWh.`,
+              label: "exhibit-backlog-treemap",
+            }),
+          ),
+        ),
+        { label: "allocation-map-grid" },
+      ),
+    ),
+    takeawayBox(
+      "16:9",
+      [
+        strong("Focused scale & cost discipline: "),
+        `LFP COGS (${fmtDollarM(segCogsFy26M[0] ?? 0)}, ${fmtPct(((segCogsFy26M[0] ?? 0) / revFy26) * 100)}) is the largest block vs. ${fmtDollarM(segCogsFy26M[2] ?? 0)} GridOS COGS; ERCOT & CAISO hold ${naTopTwoBacklogGwh.toFixed(1)} GWh (${fmtPct((naTopTwoBacklogGwh / totalIsoBacklogGwh) * 100)}) of backlog.`,
+      ],
+      { tone: "primary", label: "allocation-map-takeaway" },
+    ),
+  ]),
+);
+
+// ── Page 15: multiScenarioLines Exhibit (dark theme) ─────────────────────────
 const scenarioDrivers: Readonly<Record<string, string>> = {
   Bull: "96% GridOS attach; ITC extended",
   "Policy+": "Domestic content bonus sustained",
@@ -2544,13 +2688,13 @@ const scenariosPage = slidePage(
   {
     id: "sec-scenarios",
     theme: "dark",
-    bookmark: "11 Scenario Valuation",
-    top: deckTop("11 Scenario Valuation  |  Five-Case Price Paths"),
+    bookmark: "12 Scenario Valuation",
+    top: deckTop("12 Scenario Valuation  |  Five-Case Price Paths"),
     bottom: deckFooter(
       `${COMPANY.author} scenario model; spot as of ${COMPANY.date}`,
       "Policy+ reflects no interim Q2 25 mark. *Street consensus horizon ends at FY\u00A02027E.",
     ),
-    eyebrow: "11  |  Scenario Valuation",
+    eyebrow: "12  |  Scenario Valuation",
     title: "Asymmetric Upside Across Five Valuation Scenarios",
     lead: `Clustered FY\u00A02028E Policy+ (${fmtPrice(policyFy28, 0)}) vs Base (${fmtPrice(baseFy28, 0)}) outcomes both deliver >75% upside vs ${fmtPrice(SCENARIOS.spotPrice)} spot; Bear (${fmtPrice(bearFy28, 0)}) limits downside.`,
   },
@@ -2570,7 +2714,7 @@ const scenariosPage = slidePage(
           flex(
             1,
             exhibitCard("16:9", {
-              tag: "Exhibit 15  |  Multi-Scenario Price Paths (USD / Share)",
+              tag: "Exhibit 17  |  Multi-Scenario Price Paths (USD / Share)",
               title: "Implied Equity Value Trajectories (FY24–FY28E)",
               subtitle:
                 "Implied share price trajectories through FY 2028E versus current spot ($84.50) and 12M target ($118).",
@@ -2690,7 +2834,7 @@ const scenariosPage = slidePage(
           flex(
             1,
             exhibitCard("16:9", {
-              tag: "Exhibit 16  |  Focused Price Window",
+              tag: "Exhibit 18  |  Focused Price Window",
               title: "Near-Term Range ($70–$140/sh)",
               subtitle:
                 "Zoomed view around spot ($84.50) and 12-month target ($118) across forecast scenarios.",
@@ -2740,18 +2884,18 @@ const scenariosPage = slidePage(
   ),
 );
 
-// ── Page 15: horizontalBars + groupedHorizontalBars Exhibit ──────────────────
+// ── Page 16: horizontalBars + groupedHorizontalBars Exhibit ──────────────────
 const peersPage = slidePage(
   "16:9",
   {
     id: "sec-peers",
-    bookmark: "12 Peer Benchmarking",
-    top: deckTop("12 Peer Benchmarking  |  Multiples & Operating Profile"),
+    bookmark: "13 Peer Benchmarking",
+    top: deckTop("13 Peer Benchmarking  |  Multiples & Operating Profile"),
     bottom: deckFooter(
       `${COMPANY.author}; calendarized FY\u00A02026E consensus multiples`,
       "Peer median excludes subject company MGS; multiples calendarized to FY\u00A02026E consensus.",
     ),
-    eyebrow: "12  |  Peer Benchmarking",
+    eyebrow: "13  |  Peer Benchmarking",
     title: `MGS Trades at a ${(PEER_MEDIAN.evEbitdaFy26e - subjectPeer.evEbitdaFy26e).toFixed(1)}x Discount Despite Sector-Leading Growth`,
     lead: `Fastest FY\u00A02026E revenue growth (${fmtPct(subjectPeer.revGrowthFy26e)} vs ${fmtPct(PEER_MEDIAN.revGrowthFy26e)} median) and highest EBITDA margin (${fmtPct(subjectPeer.ebitdaMarginFy26e)}) at just ${subjectPeer.evEbitdaFy26e.toFixed(1)}x EV/EBITDA.`,
   },
@@ -2764,7 +2908,7 @@ const peersPage = slidePage(
           flex(
             1,
             exhibitCard("16:9", {
-              tag: "Exhibit 17  |  Valuation Multiples",
+              tag: "Exhibit 19  |  Valuation Multiples",
               title: "EV / FY 2026E Adjusted EBITDA (x)",
               subtitle:
                 "Ranked by FY 2026E EV/EBITDA multiple against the peer group median (19.4x).",
@@ -2813,7 +2957,7 @@ const peersPage = slidePage(
           flex(
             1,
             exhibitCard("16:9", {
-              tag: "Exhibit 18  |  Operating Profile",
+              tag: "Exhibit 20  |  Operating Profile",
               title: "FY 2026E Revenue Growth vs. EBITDA Margin (%)",
               subtitle:
                 "Peers ranked by FY 2026E revenue growth alongside EBITDA margin and MGS recurring share.",
@@ -2881,18 +3025,18 @@ const peersPage = slidePage(
   ]),
 );
 
-// ── Page 16: scatter + bubble Peer Positioning Matrix ──────────────────────────
+// ── Page 17: scatter + bubble Peer Positioning Matrix ──────────────────────────
 const peerMatrixPage = slidePage(
   "16:9",
   {
     id: "sec-peer-matrix",
-    bookmark: "13 Peer Positioning",
-    top: deckTop("13 Peer Positioning  |  Valuation Dispersion & Quality Matrix"),
+    bookmark: "14 Peer Positioning",
+    top: deckTop("14 Peer Positioning  |  Valuation Dispersion & Quality Matrix"),
     bottom: deckFooter(
       `${COMPANY.author}; calendarized FY\u00A02026E consensus multiples & market caps`,
       "Peer cohorts segmented by recurring revenue mix (Software-Led >= 18%); bubble area reflects equity market cap.",
     ),
-    eyebrow: "13  |  Peer Positioning Matrix",
+    eyebrow: "14  |  Peer Positioning Matrix",
     title: `Outlier Growth & Margin Profile Warrants Software-Led Re-Rating`,
     lead: `MGS occupies the top-right operating quadrant (${fmtPct(subjectPeer.revGrowthFy26e)} growth, ${fmtPct(subjectPeer.ebitdaMarginFy26e)} EBITDA margin) while trading below the peer median multiple; our ${fmtPrice(COMPANY.targetPrice12m, 0)} PT implies ${impliedEvEbitdaAtPt.toFixed(1)}x.`,
   },
@@ -2905,7 +3049,7 @@ const peerMatrixPage = slidePage(
           flex(
             1,
             exhibitCard("16:9", {
-              tag: "Exhibit 19  |  Valuation vs. Growth",
+              tag: "Exhibit 21  |  Valuation vs. Growth",
               title: "EV / FY 2026E EBITDA (x) vs. Revenue Growth (%)",
               subtitle:
                 "FY 2026E EV/EBITDA vs. revenue growth by cohort, showing implied multiple at $118 target.",
@@ -2992,7 +3136,7 @@ const peerMatrixPage = slidePage(
           flex(
             1,
             exhibitCard("16:9", {
-              tag: "Exhibit 20  |  Quality & Scale Matrix",
+              tag: "Exhibit 22  |  Quality & Scale Matrix",
               title: "FY 2026E EBITDA Margin (%) vs. Revenue Growth (%)",
               subtitle:
                 "Bubble area scaled to market cap ($B) with 20%+ growth zone & Rule-of-40 callout.",
@@ -3087,7 +3231,7 @@ const peerMatrixPage = slidePage(
   ]),
 );
 
-// ── Page 14: footballField Valuation Summary (dark theme) ────────────────────
+// ── Page 18: footballField Valuation Summary (dark theme) ────────────────────
 const RANGE_TONE_COLOR: Readonly<Record<(typeof VALUATION_RANGES)[number]["tone"], string>> = {
   muted: "series5",
   primary: "series1",
@@ -3119,13 +3263,13 @@ const valuationRangePage = slidePage(
   {
     id: "sec-valuation-range",
     theme: "dark",
-    bookmark: "14 Valuation Summary",
-    top: deckTop("14 Valuation Summary  |  Football Field Triangulation"),
+    bookmark: "15 Valuation Summary",
+    top: deckTop("15 Valuation Summary  |  Football Field Triangulation"),
     bottom: deckFooter(
       `${COMPANY.author} valuation model; ${COMPANY.dilutedSharesM.toFixed(1)}M diluted shares, ${fmtDollarM(COMPANY.netCashM)} net cash`,
       "Valuation ranges based on FY\u00A02026E–FY\u00A02027E estimates and peer multiples; 12M target reflects blended underwriting.",
     ),
-    eyebrow: "14  |  Valuation Triangulation",
+    eyebrow: "15  |  Valuation Triangulation",
     title: `Multi-Method Valuation Supports ${fmtPrice(COMPANY.targetPrice12m, 0)} Target (${fmtSignedPct(COMPANY.targetUpsidePct)})`,
     lead: `Six independent methodologies center on $104–$132\u2060/\u2060sh vs ${fmtPrice(COMPANY.spotPrice)} current spot, anchoring our ${fmtPrice(COMPANY.targetPrice12m)} 12-month underwriting price target.`,
   },
@@ -3135,7 +3279,7 @@ const valuationRangePage = slidePage(
       flex(
         1,
         exhibitCard("16:9", {
-          tag: "Exhibit 21  |  Valuation Football Field (USD / Diluted Share)",
+          tag: "Exhibit 23  |  Valuation Football Field (USD / Diluted Share)",
           title: "Implied Share Price Across Valuation Methodologies",
           subtitle:
             "Trading, peer multiple, DCF, and SOTP ranges versus $84.50 spot and $118 target price.",
@@ -3199,7 +3343,7 @@ const valuationRangePage = slidePage(
         tag: "Synthesis",
         title: "Methodology Matrix ($/sh)",
         subtitle: `Midpoints vs. ${fmtPrice(COMPANY.spotPrice)} spot`,
-        footer: "Peer multiples & matrix in Sec. 12–13.",
+        footer: "Peer multiples & matrix in Sec. 13–14.",
         label: "football-summary-mod",
       },
       stack({ gap: 4, align: "stretch" }, [
@@ -3253,7 +3397,7 @@ const valuationRangePage = slidePage(
   ),
 );
 
-// ── Page 15: Hybrid Operating Model & Hardware (raw f10 cards + SVG + photo) ──
+// ── Page 19: Hybrid Operating Model & Hardware (raw f10 cards + SVG + photo) ──
 const tierCard = (
   kicker: string,
   titleStr: string,
@@ -3289,13 +3433,13 @@ const architecturePage = slidePage(
   "16:9",
   {
     id: "sec-architecture",
-    bookmark: "15 Platform Architecture",
-    top: deckTop("15 Platform Architecture  |  Hardware & GridOS Stack"),
+    bookmark: "16 Platform Architecture",
+    top: deckTop("16 Platform Architecture  |  Hardware & GridOS Stack"),
     bottom: deckFooter(
       `${COMPANY.name} technical briefings; ${COMPANY.author} regional mix estimates`,
       "Fleet metrics reflect 142 commissioned utility storage sites across North America, Europe & APAC.",
     ),
-    eyebrow: "15  |  Platform Architecture",
+    eyebrow: "16  |  Platform Architecture",
     title: "Vertically Integrated Stack Anchors High-Margin Software",
     lead: `${COMPANY.deployedSites} commissioned utility sites operate at ${fmtPct(COMPANY.availabilityPct)} fleet availability across three core power markets.`,
   },
@@ -3524,7 +3668,7 @@ const architecturePage = slidePage(
   ]),
 );
 
-// ── Page 16: Closing & Disclosures ──────────────────────────────────────────
+// ── Page 20: Closing & Disclosures ──────────────────────────────────────────
 const closingPage = slidePage(
   "16:9",
   {
@@ -3615,6 +3759,7 @@ const spec = document({
     profitPoolPage,
     marginFlowPage,
     pnlFlowPage,
+    allocationMapPage,
     scenariosPage,
     peersPage,
     peerMatrixPage,

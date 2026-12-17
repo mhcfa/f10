@@ -294,14 +294,14 @@ describe("examples/meridian-grid E2E showcase", () => {
     assertSelfContainedRawExampleDir(EXAMPLE_DIR);
   });
 
-  it("checks and deterministically renders deck-16x9.ts (19 16:9 pages) to PDF and PPTX", () => {
+  it("checks and deterministically renders deck-16x9.ts (20 16:9 pages) to PDF and PPTX", () => {
     const input = resolve(EXAMPLE_DIR, "deck-16x9.ts");
     const check = runCli(["check", input, "-f", "json"]);
     expect(check.status, check.stderr).toBe(0);
 
     const parsed = expectRecord(JSON.parse(check.stdout), "deck-16x9 check JSON");
     const summary = expectRecord(parsed.summary, "deck-16x9 summary");
-    expect(summary.pageCount).toBe(19);
+    expect(summary.pageCount).toBe(20);
     expect(summary.errorCount).toBe(0);
     expect(summary.warningCount).toBe(0);
     expect(summary.canEmitPdf).toBe(true);
@@ -349,6 +349,12 @@ describe("examples/meridian-grid E2E showcase", () => {
     expect(layout.stdout).toMatch(
       /\| sankey \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| stages: 5 \| nodes: 13 \| links: 12$/m,
     );
+    expect(layout.stdout).toMatch(
+      /\| groupedTreemap \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| groups: 3 \| tiles: 9 \| groupLabels: 3\/3 \| tileLabels: 8\/9$/m,
+    );
+    expect(layout.stdout).toMatch(
+      /\| treemap \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| tiles: 7 \| tileLabels: 7\/7$/m,
+    );
     expect(layout.stdout).toMatch(/\| y: \[[^\]]+\] \| y2: \[[^\]]+\]/);
     expect(layout.stdout).toMatch(
       /\| stackedHorizontalBars \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| x: \[[^\]]+\] \| segLabels: \d+\/\d+/,
@@ -380,16 +386,16 @@ describe("examples/meridian-grid E2E showcase", () => {
     expect(pptxRenderA.status, pptxRenderA.stderr).toBe(0);
     expect(pptxRenderB.status, pptxRenderB.stderr).toBe(0);
     expect(pptxRenderA.stdout).toContain(`Wrote PPTX ${pptxA}`);
-    expect(pptxRenderA.stdout).toContain("19 slides");
+    expect(pptxRenderA.stdout).toContain("20 slides");
     const pptxBytesA = readFileSync(pptxA);
     const pptxBytesB = readFileSync(pptxB);
     expect(pptxBytesA.equals(pptxBytesB)).toBe(true);
-    assertValidPptxArchive(pptxBytesA, 19, { width: 960, height: 540 });
+    assertValidPptxArchive(pptxBytesA, 20, { width: 960, height: 540 });
   }, 30_000);
 
-  it("emits deterministic 19-slide 16:9 PPTX from deck-16x9.ts with fontMap and savePptx", async () => {
+  it("emits deterministic 20-slide 16:9 PPTX from deck-16x9.ts with fontMap and savePptx", async () => {
     const { doc, baseDir } = await loadExampleBuiltDocument(resolve(EXAMPLE_DIR, "deck-16x9.ts"));
-    expect(doc.spec.pages).toHaveLength(19);
+    expect(doc.spec.pages).toHaveLength(20);
 
     using compiled = compile(doc, { baseDir });
     expect(compiled.diagnostics()).toEqual([]);
@@ -398,17 +404,17 @@ describe("examples/meridian-grid E2E showcase", () => {
     const unmappedB = compiled.emitPptx();
     expect(Buffer.from(unmappedA).equals(Buffer.from(unmappedB))).toBe(true);
 
-    const unmappedZip = assertValidPptxArchive(unmappedA, 19, { width: 960, height: 540 });
+    const unmappedZip = assertValidPptxArchive(unmappedA, 20, { width: 960, height: 540 });
     const unmappedThemeXml = unmappedZip.readText("ppt/theme/theme1.xml");
-    const unmappedSlidesXml = readAllSlidesXml(unmappedZip, 19);
+    const unmappedSlidesXml = readAllSlidesXml(unmappedZip, 20);
     expect(unmappedThemeXml).toContain('typeface="Instrument Sans"');
     expect(unmappedThemeXml).toContain('typeface="Newsreader"');
     expect(unmappedSlidesXml).toContain('typeface="Instrument Sans"');
     expect(unmappedSlidesXml).toContain('typeface="Newsreader"');
     expect(unmappedSlidesXml).toContain('typeface="JetBrains Mono"');
-    expect(countMatches(unmappedSlidesXml, /<p:grpSp>/g)).toBe(21);
+    expect(countMatches(unmappedSlidesXml, /<p:grpSp>/g)).toBe(23);
     expect(countMatches(unmappedSlidesXml, /<a:tbl>/g)).toBe(4);
-    expect(countMatches(unmappedSlidesXml, /ppaction:\/\/hlinksldjump/g)).toBe(40);
+    expect(countMatches(unmappedSlidesXml, /ppaction:\/\/hlinksldjump/g)).toBe(42);
     const unmappedMedia = unmappedZip.entryNames().filter((name) => name.startsWith("ppt/media/"));
     expect(unmappedMedia).toHaveLength(5);
     expect(unmappedMedia.some((name) => name.endsWith(".svg"))).toBe(false);
@@ -421,13 +427,13 @@ describe("examples/meridian-grid E2E showcase", () => {
     } as const;
     const mappedBytes = compiled.emitPptx({ fontMap });
     const outDir = makeTempDir();
-    const savedPath = join(outDir, "nested-save", "meridian-19.pptx");
+    const savedPath = join(outDir, "nested-save", "meridian-20.pptx");
     savePptx(compiled, savedPath, { fontMap });
     expect(readFileSync(savedPath).equals(Buffer.from(mappedBytes))).toBe(true);
 
-    const mappedZip = assertValidPptxArchive(mappedBytes, 19, { width: 960, height: 540 });
+    const mappedZip = assertValidPptxArchive(mappedBytes, 20, { width: 960, height: 540 });
     const mappedThemeXml = mappedZip.readText("ppt/theme/theme1.xml");
-    const mappedSlidesXml = readAllSlidesXml(mappedZip, 19);
+    const mappedSlidesXml = readAllSlidesXml(mappedZip, 20);
     expect(mappedThemeXml).toContain('typeface="Calibri"');
     expect(mappedThemeXml).toContain('typeface="Georgia"');
     expect(mappedThemeXml).not.toContain('typeface="Instrument Sans"');
@@ -463,22 +469,22 @@ describe("examples/meridian-grid E2E showcase", () => {
     }
   });
 
-  it("renders brief-4x5.ts (7 pages) and tearsheet-letter.ts (3 pages) cleanly to PDF and PPTX", () => {
+  it("renders brief-4x5.ts (8 pages) and tearsheet-letter.ts (4 pages) cleanly to PDF and PPTX", () => {
     const outDir = makeTempDir();
     for (const entry of [
       {
         file: "brief-4x5.ts",
-        pages: 7,
+        pages: 8,
         size: { width: 540, height: 675 },
-        charts: 9,
+        charts: 11,
         tables: 1,
         media: 2,
       },
       {
         file: "tearsheet-letter.ts",
-        pages: 3,
+        pages: 4,
         size: { width: 612, height: 792 },
-        charts: 6,
+        charts: 9,
         tables: 4,
         media: 2,
       },
@@ -505,6 +511,12 @@ describe("examples/meridian-grid E2E showcase", () => {
         expect(layout.stdout).toMatch(
           /\| sankey \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| stages: 4 \| nodes: 12 \| links: 14$/m,
         );
+        expect(layout.stdout).toMatch(
+          /\| groupedTreemap \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| groups: 3 \| tiles: 7 \| groupLabels: 3\/3 \| tileLabels: 7\/7$/m,
+        );
+        expect(layout.stdout).toMatch(
+          /\| treemap \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| tiles: 6 \| tileLabels: 6\/6$/m,
+        );
       }
       if (entry.file === "tearsheet-letter.ts") {
         const layout = runCli(["check", input, "-f", "layout"]);
@@ -514,6 +526,15 @@ describe("examples/meridian-grid E2E showcase", () => {
         );
         expect(layout.stdout).toMatch(
           /\| sankey \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| stages: 5 \| nodes: 13 \| links: 12$/m,
+        );
+        expect(layout.stdout).toMatch(
+          /\| groupedTreemap \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| groups: 3 \| tiles: 9 \| groupLabels: 3\/3 \| tileLabels: 8\/9$/m,
+        );
+        expect(layout.stdout).toMatch(
+          /\| groupedTreemap \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| groups: 3 \| tiles: 7 \| groupLabels: 3\/3 \| tileLabels: 7\/7 \| compact\(narrow\)$/m,
+        );
+        expect(layout.stdout).toMatch(
+          /\| treemap \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| tiles: 6 \| tileLabels: 6\/6 \| compact\(narrow\)$/m,
         );
       }
 
@@ -681,25 +702,25 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
     for (const entry of [
       {
         file: "deck-16x9.ts",
-        pages: 19,
+        pages: 20,
         size: { width: 960, height: 540 },
-        charts: 21,
+        charts: 23,
         tables: 4,
         media: 5,
       },
       {
         file: "brief-4x5.ts",
-        pages: 7,
+        pages: 8,
         size: { width: 540, height: 675 },
-        charts: 9,
+        charts: 11,
         tables: 1,
         media: 2,
       },
       {
         file: "tearsheet-letter.ts",
-        pages: 3,
+        pages: 4,
         size: { width: 612, height: 792 },
-        charts: 6,
+        charts: 9,
         tables: 4,
         media: 2,
       },
@@ -724,6 +745,8 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
           "pie",
           "donut",
           "sankey",
+          "groupedTreemap",
+          "treemap",
           "scatter",
           "bubble",
         ]) {
@@ -741,6 +764,12 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
         expect(layout.stdout).toMatch(
           /\| sankey \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| stages: 5 \| nodes: 13 \| links: 12$/m,
         );
+        expect(layout.stdout).toMatch(
+          /\| groupedTreemap \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| groups: 3 \| tiles: 9 \| groupLabels: 3\/3 \| tileLabels: 8\/9$/m,
+        );
+        expect(layout.stdout).toMatch(
+          /\| treemap \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| tiles: 7 \| tileLabels: 7\/7$/m,
+        );
       }
       if (entry.file === "brief-4x5.ts") {
         const layout = runCli(["check", input, "--font-dir", EXAMPLE_ZH_FONTS_DIR, "-f", "layout"]);
@@ -750,6 +779,12 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
         expect(layout.stdout).toMatch(
           /\| sankey \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| stages: 4 \| nodes: 12 \| links: 14$/m,
         );
+        expect(layout.stdout).toMatch(
+          /\| groupedTreemap \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| groups: 3 \| tiles: 7 \| groupLabels: 3\/3 \| tileLabels: 7\/7$/m,
+        );
+        expect(layout.stdout).toMatch(
+          /\| treemap \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| tiles: 6 \| tileLabels: 6\/6$/m,
+        );
       }
       if (entry.file === "tearsheet-letter.ts") {
         const layout = runCli(["check", input, "--font-dir", EXAMPLE_ZH_FONTS_DIR, "-f", "layout"]);
@@ -757,6 +792,15 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
         expect(layout.stdout).toContain("| stackedArea | plotBox:");
         expect(layout.stdout).toMatch(
           /\| sankey \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| stages: 5 \| nodes: 13 \| links: 12$/m,
+        );
+        expect(layout.stdout).toMatch(
+          /\| groupedTreemap \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| groups: 3 \| tiles: 9 \| groupLabels: 3\/3 \| tileLabels: 8\/9$/m,
+        );
+        expect(layout.stdout).toMatch(
+          /\| groupedTreemap \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| groups: 3 \| tiles: 7 \| groupLabels: 3\/3 \| tileLabels: 7\/7 \| compact\(narrow\)$/m,
+        );
+        expect(layout.stdout).toMatch(
+          /\| treemap \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| tiles: 6 \| tileLabels: 6\/6 \| compact\(narrow\)$/m,
         );
       }
 
@@ -853,11 +897,11 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
     }
   }, 30_000);
 
-  it("emits deterministic 19-slide 16:9 CJK PPTX from deck-16x9.ts with fontMap", async () => {
+  it("emits deterministic 20-slide 16:9 CJK PPTX from deck-16x9.ts with fontMap", async () => {
     const { doc, baseDir } = await loadExampleBuiltDocument(
       resolve(EXAMPLE_ZH_DIR, "deck-16x9.ts"),
     );
-    expect(doc.spec.pages).toHaveLength(19);
+    expect(doc.spec.pages).toHaveLength(20);
 
     const fontFiles = listFontDirFiles(EXAMPLE_ZH_FONTS_DIR, REPO_ROOT);
     using fonts = loadFonts(fontFiles, { baseDir: REPO_ROOT });
@@ -867,17 +911,17 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
     const unmappedA = compiled.emitPptx();
     const unmappedB = compiled.emitPptx();
     expect(Buffer.from(unmappedA).equals(Buffer.from(unmappedB))).toBe(true);
-    const unmappedZip = assertValidPptxArchive(unmappedA, 19, { width: 960, height: 540 });
+    const unmappedZip = assertValidPptxArchive(unmappedA, 20, { width: 960, height: 540 });
     const unmappedThemeXml = unmappedZip.readText("ppt/theme/theme1.xml");
-    const unmappedSlidesXml = readAllSlidesXml(unmappedZip, 19);
+    const unmappedSlidesXml = readAllSlidesXml(unmappedZip, 20);
     expect(unmappedThemeXml).toContain('typeface="Instrument Sans"');
     expect(unmappedThemeXml).toContain('typeface="Newsreader"');
     expect(unmappedSlidesXml).toContain('<a:ea typeface="Noto Sans CJK SC"/>');
     expect(unmappedSlidesXml).toContain('<a:ea typeface="Noto Serif CJK SC"/>');
     expect(unmappedSlidesXml).toContain('<a:ea typeface="Noto Sans Mono CJK SC"/>');
-    expect(countMatches(unmappedSlidesXml, /<p:grpSp>/g)).toBe(21);
+    expect(countMatches(unmappedSlidesXml, /<p:grpSp>/g)).toBe(23);
     expect(countMatches(unmappedSlidesXml, /<a:tbl>/g)).toBe(4);
-    expect(countMatches(unmappedSlidesXml, /ppaction:\/\/hlinksldjump/g)).toBe(40);
+    expect(countMatches(unmappedSlidesXml, /ppaction:\/\/hlinksldjump/g)).toBe(42);
     const unmappedMedia = unmappedZip.entryNames().filter((name) => name.startsWith("ppt/media/"));
     expect(unmappedMedia).toHaveLength(5);
     expect(unmappedMedia.some((name) => name.endsWith(".svg"))).toBe(false);
@@ -892,9 +936,9 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
         "Noto Sans Mono CJK SC": "Microsoft YaHei",
       },
     });
-    const mappedZip = assertValidPptxArchive(mappedBytes, 19, { width: 960, height: 540 });
+    const mappedZip = assertValidPptxArchive(mappedBytes, 20, { width: 960, height: 540 });
     const mappedThemeXml = mappedZip.readText("ppt/theme/theme1.xml");
-    const mappedSlidesXml = readAllSlidesXml(mappedZip, 19);
+    const mappedSlidesXml = readAllSlidesXml(mappedZip, 20);
     expect(mappedThemeXml).toContain('typeface="Calibri"');
     expect(mappedThemeXml).toContain('typeface="Georgia"');
     expect(mappedThemeXml).not.toContain('typeface="Instrument Sans"');

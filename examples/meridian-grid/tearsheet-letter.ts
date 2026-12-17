@@ -16,6 +16,7 @@ import {
   flex,
   fr,
   grid,
+  groupedTreemap,
   growthArrow,
   hRule,
   image,
@@ -53,6 +54,9 @@ import {
   theme,
   timelineBars,
   totalPages,
+  treemap,
+  treemapGroup,
+  treemapItem,
   varianceBridge,
   vRule,
   vSpacer,
@@ -63,6 +67,7 @@ import {
   COMPANY,
   DISCLAIMER_TEXT,
   FY26E_TAX_AND_WC_M,
+  ISO_MARKETS_FY26E,
   KEY_RISKS,
   PEER_COMPS,
   PEER_MEDIAN,
@@ -138,8 +143,30 @@ const lfpRatioFy24to28 = fy24to28Revenue.map(
     1 - (gridOsRatioFy24to28[i] ?? 0) - (omRatioFy24to28[i] ?? 0) - (sicRatioFy24to28[i] ?? 0),
 );
 const segGpFy26M = SEGMENTS.map((s) => Math.round((s.fy26e * s.grossMarginFy26e) / 100));
+const segCogsFy26M = SEGMENTS.map((s, i) => s.fy26e - (segGpFy26M[i] ?? 0));
+const opexFy26M = rdFy26M + sgaFy26M;
 const recGpFy26M = (segGpFy26M[2] ?? 0) + (segGpFy26M[3] ?? 0);
 const recGpShareFy26Pct = (recGpFy26M / totalGpFy26M) * 100;
+const totalPeerMktCapB = PEER_COMPS.reduce((sum, p) => sum + p.marketCapB, 0);
+const naMarkets = ISO_MARKETS_FY26E.filter((m) => m.region === "na");
+const euMarkets = ISO_MARKETS_FY26E.filter((m) => m.region === "eu");
+const apacMarkets = ISO_MARKETS_FY26E.filter((m) => m.region === "apac");
+const EDITORIAL_PEER_COLOR: Readonly<Record<string, string>> = {
+  MGS: "oxblood",
+  HELI: "teal",
+  STEMX: "ochre",
+  GFOR: "navy",
+  NPRT: "slateBlue",
+  FLNC: "skyBlue",
+};
+const EDITORIAL_PEER_LABEL: Readonly<Record<string, string>> = {
+  MGS: "MGS",
+  HELI: "Helion",
+  GFOR: "GridForge",
+  NPRT: "NorthPeak",
+  FLNC: "Apex",
+  STEMX: "VoltEdge",
+};
 
 const hardwareSegs = SEGMENTS.filter((s) => s.group === "hardware");
 const recurringSegs = SEGMENTS.filter((s) => s.group === "recurring");
@@ -967,7 +994,7 @@ const page1 = page(
       ),
 
       runningFooter(
-        `¹ Utility backlog includes signed multi-year GridOS & O&M attachments. Continued on Page 2 (Valuation & Comps) and Page 3 (Earnings Flow & Mix).`,
+        `¹ Utility backlog includes signed multi-year GridOS & O&M attachments. Continued on Pages 2–4 (Valuation, Earnings Flow & Allocation).`,
       ),
     ]),
   ),
@@ -1401,7 +1428,7 @@ const page2 = page(
       ),
 
       runningFooter(
-        `${COMPANY.author}  ·  ${COMPANY.memoId}  ·  Continued on Page 3 (Earnings Flow, Revenue Mix & Disclosures).`,
+        `${COMPANY.author}  ·  ${COMPANY.memoId}  ·  Continued on Page 3 (Earnings Flow & Revenue Mix) and Page 4 (Allocation & Disclosures).`,
       ),
     ]),
   ),
@@ -1516,7 +1543,7 @@ const page3 = page(
         ),
         gap: 4.5,
         headerGap: 1.5,
-        height: 270,
+        height: 292,
         fill: "white",
         stroke: { weight: 0.5, color: "ruleLight" },
         padding: [7, 9],
@@ -1527,7 +1554,7 @@ const page3 = page(
 
       // Middle 2-column stackedArea band: Cumulative Revenue ($M) + 100% Mix Shift
       box(
-        { height: 224, align: "stretch", valign: "stretch", label: "p3-area-band" },
+        { height: 244, align: "stretch", valign: "stretch", label: "p3-area-band" },
         row({ gap: 12, valign: "stretch" }, [
           flex(
             1.06,
@@ -1765,13 +1792,308 @@ const page3 = page(
         ]),
       ),
 
-      // Editorial disclosure & contact box (closes Page 3)
+      runningFooter(
+        `${COMPANY.author}  ·  ${COMPANY.memoId}  ·  Continued on Page 4 (Capital Allocation & Disclosures).`,
+      ),
+    ]),
+  ),
+);
+
+// ── Page 4: Capital Allocation, Regional Footprint, Peer Scale & Disclosures ─
+const page4 = page(
+  {
+    id: "p4",
+    size: pageSize("Letter"),
+    fill: "paper",
+    bookmark: "Page 4 — Capital Allocation & Market Footprint",
+  },
+  box(
+    {
+      padding: [26, 32, 22, 32],
+      align: "stretch",
+      valign: "stretch",
+      label: "p4-frame",
+    },
+    stack({ gap: 7, align: "stretch", label: "p4-root-stack" }, [
+      // Running header
+      stack({ gap: 4, align: "stretch", label: "p4-header" }, [
+        row({ justify: "space-between", valign: "center" }, [
+          text("mastheadPub", `${COMPANY.name.toUpperCase()}  (${COMPANY.ticker})`),
+          text(
+            "monoMeta",
+            `CAPITAL ALLOCATION & MARKET FOOTPRINT  ·  ${COMPANY.memoId}  ·  ${COMPANY.date.toUpperCase()}`,
+            { align: "end" },
+          ),
+        ]),
+        hRule({ weight: 1.0, color: "navy" }),
+      ]),
+
+      // Top full-width 2-level groupedTreemap: FY26E Revenue Allocation by P&L & Cash Tier
+      exhibit({
+        title: stack({ gap: 1 }, [
+          text("kickerNavy", "EXHIBIT 7  ·  FY 2026E REVENUE ALLOCATION BY P&L & CASH TIER ($M)"),
+          text(
+            "exhibitTitle",
+            `Proportional Cost Structure, Operating Expenses & Cash Conversion Pool (${fmtDollarM(revFy26)})`,
+          ),
+        ]),
+        subtitle: text(
+          "exhibitSub",
+          `Every dollar of FY\u00A02026E revenue mapped across Direct COGS (${fmtDollarM(totalCogsFy26M)}), Adj. EBITDA (${fmtDollarM(ebitdaFy26)}), and OpEx (${fmtDollarM(opexFy26M)}).`,
+        ),
+        body: chart(
+          groupedTreemap({
+            valueFmt: "${:,.0f}M",
+            percentFmt: "{:.1%}",
+            groupLabels: "nameValueAndPercent",
+            tileLabels: "nameValueAndPercent",
+            legendLoc: "top",
+            groups: [
+              treemapGroup(
+                "Direct COGS",
+                [
+                  treemapItem("Storage (LFP)", segCogsFy26M[0] ?? 0, { color: "navy" }),
+                  treemapItem("Power Elec. (SiC)", segCogsFy26M[1] ?? 0, { color: "slateBlue" }),
+                  treemapItem("O&M", segCogsFy26M[3] ?? 0, { color: "skyBlue" }),
+                  treemapItem("GridOS", segCogsFy26M[2] ?? 0, { color: "ruleMid" }),
+                ],
+                { color: "navy" },
+              ),
+              treemapGroup(
+                "EBITDA",
+                [
+                  treemapItem("Free Cash Flow", fcfFy26, { color: "teal" }),
+                  treemapItem("Capex", capexFy26M, { color: "ochre" }),
+                  treemapItem("Tax/WC", taxWcFy26M, { color: "ruleMid" }),
+                ],
+                { color: "teal" },
+              ),
+              treemapGroup(
+                "OpEx",
+                [
+                  treemapItem("R&D Engineering", rdFy26M, { color: "ochre" }),
+                  treemapItem("SG&A & Field Ops", sgaFy26M, { color: "oxblood" }),
+                ],
+                { color: "ochre" },
+              ),
+            ],
+          }),
+          { label: "p4-chart-pnl-treemap" },
+        ),
+        source: text(
+          "monoCaption",
+          `Reconciles 100% to Tables 1 & 3 and Exhibit 4. Group and tile shares express % of consolidated FY\u00A02026E revenue (${fmtDollarM(revFy26)}).`,
+        ),
+        gap: 4.5,
+        headerGap: 1.5,
+        height: 248,
+        fill: "white",
+        stroke: { weight: 0.5, color: "ruleLight" },
+        padding: [7, 9],
+        label: "p4-exhibit-pnl-treemap",
+      }),
+
+      hRule({ weight: 0.5, color: "ruleMid" }),
+
+      // Middle 2-column treemap band: Regional ISO groupedTreemap + Peer Market Cap treemap
+      box(
+        { height: 250, align: "stretch", valign: "stretch", label: "p4-treemap-band" },
+        row({ gap: 12, valign: "stretch" }, [
+          flex(
+            1.1,
+            exhibit({
+              title: stack({ gap: 1 }, [
+                text("kickerNavy", "EXHIBIT 8  ·  REGIONAL REVENUE BY POWER MARKET ($M)"),
+                text("exhibitTitle", `FY 2026E ISO Grid Footprint (${fmtDollarM(totalRegRevM)})`),
+              ]),
+              subtitle: text(
+                "exhibitSub",
+                `Three regions in Table 4 order (NA ${fmtPct(REGIONAL_MIX_FY26E[0].sharePct, 0)} · EU/UK ${fmtPct(REGIONAL_MIX_FY26E[1].sharePct, 0)} · APAC ${fmtPct(REGIONAL_MIX_FY26E[2].sharePct, 0)}).`,
+              ),
+              body: chart(
+                groupedTreemap({
+                  sort: "none",
+                  valueFmt: "${:,.0f}M",
+                  percentFmt: "{:.0%}",
+                  groupLabels: "nameAndPercent",
+                  tileLabels: "nameAndValue",
+                  legendLoc: "none",
+                  groups: [
+                    treemapGroup(
+                      "North America",
+                      naMarkets.map((m) => treemapItem(m.code, m.revM)),
+                      { color: "navy" },
+                    ),
+                    treemapGroup(
+                      "Europe & UK",
+                      euMarkets.map((m) => treemapItem(m.code, m.revM)),
+                      { color: "teal" },
+                    ),
+                    treemapGroup(
+                      "APAC",
+                      apacMarkets.map((m) =>
+                        treemapItem(m.code.replace(" (AU)", "").replace(" (JP)", ""), m.revM),
+                      ),
+                      { color: "ochre" },
+                    ),
+                  ],
+                }),
+                { label: "p4-chart-regional-treemap" },
+              ),
+              source: text(
+                "monoCaption",
+                `Reconciles to Table 4 (${totalRegGwh.toFixed(1)} GWh total contracted backlog across seven ISOs).`,
+              ),
+              gap: 3.5,
+              headerGap: 1.5,
+              fill: "white",
+              stroke: { weight: 0.5, color: "ruleLight" },
+              padding: [6, 8],
+              label: "p4-exhibit-regional-treemap",
+            }),
+          ),
+          vRule({ weight: 0.5, color: "ruleMid" }),
+          flex(
+            1,
+            exhibit({
+              title: stack({ gap: 1 }, [
+                text(
+                  "kickerNavy",
+                  `EXHIBIT 9  ·  SECTOR MARKET CAP POOL ($${totalPeerMktCapB.toFixed(1)}B)`,
+                ),
+                text("exhibitTitle", "Peer Group Equity Value Weight"),
+              ]),
+              subtitle: text(
+                "exhibitSub",
+                `MGS (${fmtPrice(subjectPeer.marketCapB, 1)}B, ${fmtPct((subjectPeer.marketCapB / totalPeerMktCapB) * 100)}) highlighted in crimson.`,
+              ),
+              body: chart(
+                treemap({
+                  valueFmt: "${:.1f}B",
+                  percentFmt: "{:.1%}",
+                  tileLabels: "nameValueAndPercent",
+                  legendLoc: "none",
+                  items: PEER_COMPS.map((p) =>
+                    treemapItem(EDITORIAL_PEER_LABEL[p.ticker] ?? p.ticker, p.marketCapB, {
+                      color: EDITORIAL_PEER_COLOR[p.ticker] ?? "ruleMid",
+                    }),
+                  ),
+                }),
+                { label: "p4-chart-peer-treemap" },
+              ),
+              source: text(
+                "monoCaption",
+                `Six-company grid storage & controls cohort from Table 2 ($2.4B–$9.1B range).`,
+              ),
+              gap: 3.5,
+              headerGap: 1.5,
+              fill: "white",
+              stroke: { weight: 0.5, color: "ruleLight" },
+              padding: [6, 8],
+              label: "p4-exhibit-peer-treemap",
+            }),
+          ),
+        ]),
+      ),
+
+      hRule({ weight: 0.5, color: "ruleMid" }),
+
+      // Lower KPI strip + concise 2-column synthesis prose
+      flex(
+        1,
+        stack({ gap: 7, align: "stretch", label: "p4-synthesis-stack" }, [
+          grid({ cols: 3, gap: 7, align: "stretch", valign: "stretch" }, [
+            box(
+              {
+                fill: "parchment",
+                stroke: { top: { weight: 1.4, color: "navy" } },
+                padding: [5, 7],
+              },
+              stack({ gap: 1 }, [
+                text("monoCaption", "DIRECT COGS WEIGHT"),
+                text("tileValue", fmtPct((totalCogsFy26M / revFy26) * 100)),
+                text(
+                  "monoCaption",
+                  `${fmtDollarM(totalCogsFy26M)} (${fmtDollarM(segCogsFy26M[0] ?? 0)} LFP)`,
+                ),
+              ]),
+            ),
+            box(
+              {
+                fill: "parchment",
+                stroke: { top: { weight: 1.4, color: "teal" } },
+                padding: [5, 7],
+              },
+              stack({ gap: 1 }, [
+                text("monoCaption", "NORTH AMERICA SHARE"),
+                text("tileValue", fmtPct(REGIONAL_MIX_FY26E[0].sharePct), { color: "teal" }),
+                text(
+                  "monoCaption",
+                  `${fmtDollarM(REGIONAL_MIX_FY26E[0].revM)} · ${REGIONAL_MIX_FY26E[0].backlogGwh.toFixed(1)} GWh`,
+                ),
+              ]),
+            ),
+            box(
+              {
+                fill: "parchment",
+                stroke: { top: { weight: 1.4, color: "oxblood" } },
+                padding: [5, 7],
+              },
+              stack({ gap: 1 }, [
+                text("monoCaption", "MGS PEER CAP SHARE"),
+                text("tileValue", fmtPct((subjectPeer.marketCapB / totalPeerMktCapB) * 100), {
+                  color: "oxblood",
+                }),
+                text(
+                  "monoCaption",
+                  `$${subjectPeer.marketCapB.toFixed(1)}B of $${totalPeerMktCapB.toFixed(1)}B pool`,
+                ),
+              ]),
+            ),
+          ]),
+          row({ gap: 0, valign: "stretch" }, [
+            flex(
+              1,
+              box(
+                { padding: { top: 0, right: 12, bottom: 0, left: 0 }, align: "stretch" },
+                stack({ gap: 2.5 }, [
+                  text("kickerNavy", "SECTION IV  ·  COST & MARKET CONCENTRATION"),
+                  text("proseCompact", [
+                    strong("Hardware cost anchor vs. software leverage: "),
+                    `Storage LFP COGS (${fmtDollarM(segCogsFy26M[0] ?? 0)}) accounts for ${fmtPct(((segCogsFy26M[0] ?? 0) / totalCogsFy26M) * 100)} of direct costs, whereas GridOS requires just ${fmtDollarM(segCogsFy26M[2] ?? 0)} in COGS. Geographically, ERCOT (${fmtDollarM(ISO_MARKETS_FY26E[0].revM)}) and CAISO (${fmtDollarM(ISO_MARKETS_FY26E[1].revM)}) anchor North America's 58% share while ENTSO-E leads European expansion.`,
+                  ]),
+                ]),
+              ),
+            ),
+            flex(
+              1,
+              box(
+                {
+                  padding: { top: 0, right: 0, bottom: 0, left: 12 },
+                  stroke: { left: { weight: 0.45, color: "ruleMid" } },
+                  align: "stretch",
+                },
+                stack({ gap: 2.5 }, [
+                  text("kickerNavy", "PEER SCALE & RE-RATING HEADROOM"),
+                  text("proseCompact", [
+                    strong("Mid-cap valuation asymmetry: "),
+                    `At $${subjectPeer.marketCapB.toFixed(1)}B equity value (${fmtPct((subjectPeer.marketCapB / totalPeerMktCapB) * 100)} of the 6-peer pool), Meridian represents less than half of Helion ($9.1B) despite sector-leading ${fmtPct(subjectPeer.revGrowthFy26e)} growth and ${fmtPct(subjectPeer.ebitdaMarginFy26e)} EBITDA margin—leaving substantial multiple expansion runway toward our ${fmtPrice(COMPANY.targetPrice12m, 0)} target.`,
+                  ]),
+                ]),
+              ),
+            ),
+          ]),
+          spring(1),
+        ]),
+      ),
+
+      // Editorial disclosure & contact box (closes Page 4)
       box(
         {
           fill: "parchment",
           stroke: { weight: 0.45, color: "ruleMid" },
           padding: [6, 9],
-          label: "p3-disclosure-box",
+          label: "p4-disclosure-box",
         },
         stack({ gap: 3, align: "stretch" }, [
           row({ justify: "space-between", valign: "center" }, [
@@ -1786,6 +2108,8 @@ const page3 = page(
                 link("#p1", "Page 1 ↑"),
                 "  ·  ",
                 link("#p2", "Page 2 ↑"),
+                "  ·  ",
+                link("#p3", "Page 3 ↑"),
               ],
               { align: "end" },
             ),
@@ -1813,7 +2137,7 @@ const spec = document({
     editorial: editorialTheme,
   },
   defaultTheme: "editorial",
-  pages: [page1, page2, page3],
+  pages: [page1, page2, page3, page4],
 });
 
 const doc: BuiltDocument = builtDocument({

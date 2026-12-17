@@ -417,6 +417,33 @@ export const REGIONAL_MIX_FY26E = [
   },
 ] as const;
 
+export interface IsoMarketRow {
+  readonly code: string;
+  readonly label: string;
+  readonly region: "na" | "eu" | "apac";
+  readonly revM: number;
+  readonly backlogGwh: number;
+}
+
+export const ISO_MARKETS_FY26E = [
+  // 北美地区：$315M + $210M + $130M = $655M | 4.1 + 2.8 + 1.7 = 8.6 GWh
+  { code: "ERCOT", label: "ERCOT (北美)", region: "na", revM: 315, backlogGwh: 4.1 },
+  { code: "CAISO", label: "CAISO (北美)", region: "na", revM: 210, backlogGwh: 2.8 },
+  { code: "PJM", label: "PJM (北美)", region: "na", revM: 130, backlogGwh: 1.7 },
+  // 欧洲及英国：$198M + $130M = $328M | 2.6 + 1.7 = 4.3 GWh
+  { code: "ENTSO-E", label: "ENTSO-E (欧洲)", region: "eu", revM: 198, backlogGwh: 2.6 },
+  {
+    code: "National Grid",
+    label: "National Grid (英国)",
+    region: "eu",
+    revM: 130,
+    backlogGwh: 1.7,
+  },
+  // 亚太及澳洲：$96M + $51M = $147M | 1.2 + 0.7 = 1.9 GWh
+  { code: "NEM (澳洲)", label: "NEM (澳洲)", region: "apac", revM: 96, backlogGwh: 1.2 },
+  { code: "JEPX (日本)", label: "JEPX (日本)", region: "apac", revM: 51, backlogGwh: 0.7 },
+] as const satisfies readonly IsoMarketRow[];
+
 export interface ValuationRange {
   readonly label: string;
   readonly shortLabel: string;

@@ -15,6 +15,7 @@ import {
   flex,
   fr,
   grid,
+  groupedTreemap,
   growthArrow,
   hRule,
   image,
@@ -52,6 +53,9 @@ import {
   theme,
   timelineBars,
   totalPages,
+  treemap,
+  treemapGroup,
+  treemapItem,
   varianceBridge,
   vRule,
   vSpacer,
@@ -62,6 +66,7 @@ import {
   COMPANY,
   DISCLAIMER_TEXT,
   FY26E_TAX_AND_WC_M,
+  ISO_MARKETS_FY26E,
   KEY_RISKS,
   PEER_COMPS,
   PEER_MEDIAN,
@@ -138,8 +143,30 @@ const lfpRatioFy24to28 = fy24to28Revenue.map(
     1 - (gridOsRatioFy24to28[i] ?? 0) - (omRatioFy24to28[i] ?? 0) - (sicRatioFy24to28[i] ?? 0),
 );
 const segGpFy26M = SEGMENTS.map((s) => Math.round((s.fy26e * s.grossMarginFy26e) / 100));
+const segCogsFy26M = SEGMENTS.map((s, i) => s.fy26e - (segGpFy26M[i] ?? 0));
+const opexFy26M = rdFy26M + sgaFy26M;
 const recGpFy26M = (segGpFy26M[2] ?? 0) + (segGpFy26M[3] ?? 0);
 const recGpShareFy26Pct = (recGpFy26M / totalGpFy26M) * 100;
+const totalPeerMktCapB = PEER_COMPS.reduce((sum, p) => sum + p.marketCapB, 0);
+const naMarkets = ISO_MARKETS_FY26E.filter((m) => m.region === "na");
+const euMarkets = ISO_MARKETS_FY26E.filter((m) => m.region === "eu");
+const apacMarkets = ISO_MARKETS_FY26E.filter((m) => m.region === "apac");
+const EDITORIAL_PEER_COLOR: Readonly<Record<string, string>> = {
+  MGS: "oxblood",
+  HELI: "teal",
+  STEMX: "ochre",
+  GFOR: "navy",
+  NPRT: "slateBlue",
+  FLNC: "skyBlue",
+};
+const EDITORIAL_PEER_LABEL: Readonly<Record<string, string>> = {
+  MGS: "子午 (MGS)",
+  HELI: "赫利昂",
+  GFOR: "网铸电气",
+  NPRT: "北峰",
+  FLNC: "顶峰储能",
+  STEMX: "伏特",
+};
 
 const hardwareSegs = SEGMENTS.filter((s) => s.group === "hardware");
 const recurringSegs = SEGMENTS.filter((s) => s.group === "recurring");
@@ -963,7 +990,7 @@ const page1 = page(
       ),
 
       runningFooter(
-        "¹ 公用事业在手订单包含已签署的多年期 GridOS 软件及运维附带合同。接第 2 页（估值与同业）及第 3 页（盈利流向与结构）。",
+        "¹ 公用事业在手订单包含已签署的多年期 GridOS 软件及运维附带合同。接第 2–4 页（估值、盈利流向与结构分配）。",
       ),
     ]),
   ),
@@ -1395,7 +1422,7 @@ const page2 = page(
       ),
 
       runningFooter(
-        `${COMPANY.author}  ·  ${COMPANY.memoId}  ·  接第 3 页（FY26E 盈利流向、收入结构演变与重要信息披露）。`,
+        `${COMPANY.author}  ·  ${COMPANY.memoId}  ·  接第 3 页（FY26E 盈利流向与结构）及第 4 页（成本分配、区域版图与披露）。`,
       ),
     ]),
   ),
@@ -1505,7 +1532,7 @@ const page3 = page(
         ),
         gap: 4.5,
         headerGap: 1.5,
-        height: 270,
+        height: 292,
         fill: "white",
         stroke: { weight: 0.5, color: "ruleLight" },
         padding: [7, 9],
@@ -1516,7 +1543,7 @@ const page3 = page(
 
       // 中部双栏 stackedArea：分部营收规模 + 100% 结构占比
       box(
-        { height: 224, align: "stretch", valign: "stretch", label: "p3-area-band" },
+        { height: 244, align: "stretch", valign: "stretch", label: "p3-area-band" },
         row({ gap: 12, valign: "stretch" }, [
           flex(
             1.06,
@@ -1757,13 +1784,305 @@ const page3 = page(
         ]),
       ),
 
-      // 重要披露与分析师联系方式（位于第 3 页底部）
+      runningFooter(
+        `${COMPANY.author}  ·  ${COMPANY.memoId}  ·  接第 4 页（成本分配、区域市场版图与重要信息披露）。`,
+      ),
+    ]),
+  ),
+);
+
+// ── 第 4 页：成本分配、区域电网版图、同业市值池与披露 ─────────────────────────
+const page4 = page(
+  {
+    id: "p4",
+    size: pageSize("Letter"),
+    fill: "paper",
+    bookmark: "第 4 页 — 成本分配与市场版图",
+  },
+  box(
+    {
+      padding: [26, 32, 22, 32],
+      align: "stretch",
+      valign: "stretch",
+      label: "p4-frame",
+    },
+    stack({ gap: 7, align: "stretch", label: "p4-root-stack" }, [
+      // 页眉
+      stack({ gap: 4, align: "stretch", label: "p4-header" }, [
+        row({ justify: "space-between", valign: "center" }, [
+          text("mastheadPub", `${COMPANY.name}  (${COMPANY.ticker})`),
+          text(
+            "monoMeta",
+            `成本分配、区域版图与同业市值池  ·  ${COMPANY.memoId}  ·  ${COMPANY.date}`,
+            { align: "end" },
+          ),
+        ]),
+        hRule({ weight: 1.0, color: "navy" }),
+      ]),
+
+      // 顶部全宽两层分组矩形图：FY26E 营收按损益与现金层级分配
+      exhibit({
+        title: stack({ gap: 1 }, [
+          text("kickerNavy", "图表 7  ·  FY26E 营收按损益与现金层级分配 ($M)"),
+          text(
+            "exhibitTitle",
+            `直接营业成本、经营费用与现金转化比例分布（${fmtDollarM(revFy26)}）`,
+          ),
+        ]),
+        subtitle: text(
+          "exhibitSub",
+          `将 FY26E 合并营收按直接成本（${fmtDollarM(totalCogsFy26M)}）、经调整 EBITDA（${fmtDollarM(ebitdaFy26)}）及经营费用（${fmtDollarM(opexFy26M)}）三组拆解。`,
+        ),
+        body: chart(
+          groupedTreemap({
+            valueFmt: "${:,.0f}M",
+            percentFmt: "{:.1%}",
+            groupLabels: "nameValueAndPercent",
+            tileLabels: "nameValueAndPercent",
+            legendLoc: "top",
+            groups: [
+              treemapGroup(
+                "直接营业成本",
+                [
+                  treemapItem("储能 (LFP)", segCogsFy26M[0] ?? 0, { color: "navy" }),
+                  treemapItem("电力电子 (SiC)", segCogsFy26M[1] ?? 0, { color: "slateBlue" }),
+                  treemapItem("运维服务", segCogsFy26M[3] ?? 0, { color: "skyBlue" }),
+                  treemapItem("GridOS", segCogsFy26M[2] ?? 0, { color: "ruleMid" }),
+                ],
+                { color: "navy" },
+              ),
+              treemapGroup(
+                "EBITDA",
+                [
+                  treemapItem("自由现金流", fcfFy26, { color: "teal" }),
+                  treemapItem("资本开支", capexFy26M, { color: "ochre" }),
+                  treemapItem("税费/WC", taxWcFy26M, { color: "ruleMid" }),
+                ],
+                { color: "teal" },
+              ),
+              treemapGroup(
+                "经营费用",
+                [
+                  treemapItem("研发费用", rdFy26M, { color: "ochre" }),
+                  treemapItem("销管费用", sgaFy26M, { color: "oxblood" }),
+                ],
+                { color: "ochre" },
+              ),
+            ],
+          }),
+          { label: "p4-chart-pnl-treemap" },
+        ),
+        source: text(
+          "monoCaption",
+          `与表 1、表 3 及图表 4 严格勾稽；全部百分比均对应 FY26E 合并总营收（${fmtDollarM(revFy26)}）。`,
+        ),
+        gap: 4.5,
+        headerGap: 1.5,
+        height: 248,
+        fill: "white",
+        stroke: { weight: 0.5, color: "ruleLight" },
+        padding: [7, 9],
+        label: "p4-exhibit-pnl-treemap",
+      }),
+
+      hRule({ weight: 0.5, color: "ruleMid" }),
+
+      // 中部双栏矩形图：区域电网分组矩形图 + 同业市值池单层矩形图
+      box(
+        { height: 250, align: "stretch", valign: "stretch", label: "p4-treemap-band" },
+        row({ gap: 12, valign: "stretch" }, [
+          flex(
+            1.1,
+            exhibit({
+              title: stack({ gap: 1 }, [
+                text("kickerNavy", "图表 8  ·  区域电网 FY26E 营收分布 ($M)"),
+                text("exhibitTitle", `主要电力市场收入结构（${fmtDollarM(totalRegRevM)}）`),
+              ]),
+              subtitle: text(
+                "exhibitSub",
+                `按表 4 顺序呈现三大区域（北美 ${fmtPct(REGIONAL_MIX_FY26E[0].sharePct, 0)} · 欧洲及英国 ${fmtPct(REGIONAL_MIX_FY26E[1].sharePct, 0)} · 亚太 ${fmtPct(REGIONAL_MIX_FY26E[2].sharePct, 0)}）。`,
+              ),
+              body: chart(
+                groupedTreemap({
+                  sort: "none",
+                  valueFmt: "${:,.0f}M",
+                  percentFmt: "{:.0%}",
+                  groupLabels: "nameAndPercent",
+                  tileLabels: "nameAndValue",
+                  legendLoc: "none",
+                  groups: [
+                    treemapGroup(
+                      "北美地区",
+                      naMarkets.map((m) => treemapItem(m.code, m.revM)),
+                      { color: "navy" },
+                    ),
+                    treemapGroup(
+                      "欧洲及英国",
+                      euMarkets.map((m) => treemapItem(m.code, m.revM)),
+                      { color: "teal" },
+                    ),
+                    treemapGroup(
+                      "亚太",
+                      apacMarkets.map((m) =>
+                        treemapItem(m.code.replace(" (澳洲)", "").replace(" (日本)", ""), m.revM),
+                      ),
+                      { color: "ochre" },
+                    ),
+                  ],
+                }),
+                { label: "p4-chart-regional-treemap" },
+              ),
+              source: text(
+                "monoCaption",
+                `与表 4 完全一致（对应全球主要电网合计 ${totalRegGwh.toFixed(1)} GWh 在手订单）。`,
+              ),
+              gap: 3.5,
+              headerGap: 1.5,
+              fill: "white",
+              stroke: { weight: 0.5, color: "ruleLight" },
+              padding: [6, 8],
+              label: "p4-exhibit-regional-treemap",
+            }),
+          ),
+          vRule({ weight: 0.5, color: "ruleMid" }),
+          flex(
+            1,
+            exhibit({
+              title: stack({ gap: 1 }, [
+                text("kickerNavy", `图表 9  ·  行业股权市值池 ($${totalPeerMktCapB.toFixed(1)}B)`),
+                text("exhibitTitle", "可比公司总市值权重分布"),
+              ]),
+              subtitle: text(
+                "exhibitSub",
+                `标的公司 MGS（$${subjectPeer.marketCapB.toFixed(1)}B，占比 ${fmtPct((subjectPeer.marketCapB / totalPeerMktCapB) * 100)}）以深红高亮显示。`,
+              ),
+              body: chart(
+                treemap({
+                  valueFmt: "${:.1f}B",
+                  percentFmt: "{:.1%}",
+                  tileLabels: "nameValueAndPercent",
+                  legendLoc: "none",
+                  items: PEER_COMPS.map((p) =>
+                    treemapItem(EDITORIAL_PEER_LABEL[p.ticker] ?? p.ticker, p.marketCapB, {
+                      color: EDITORIAL_PEER_COLOR[p.ticker] ?? "ruleMid",
+                    }),
+                  ),
+                }),
+                { label: "p4-chart-peer-treemap" },
+              ),
+              source: text(
+                "monoCaption",
+                "基于表 2 六家电网储能与电力控制可比公司市值（$2.4B–$9.1B 区间）。",
+              ),
+              gap: 3.5,
+              headerGap: 1.5,
+              fill: "white",
+              stroke: { weight: 0.5, color: "ruleLight" },
+              padding: [6, 8],
+              label: "p4-exhibit-peer-treemap",
+            }),
+          ),
+        ]),
+      ),
+
+      hRule({ weight: 0.5, color: "ruleMid" }),
+
+      // 下部核心指标卡与双栏点评
+      flex(
+        1,
+        stack({ gap: 7, align: "stretch", label: "p4-synthesis-stack" }, [
+          grid({ cols: 3, gap: 7, align: "stretch", valign: "stretch" }, [
+            box(
+              {
+                fill: "parchment",
+                stroke: { top: { weight: 1.4, color: "navy" } },
+                padding: [5, 7],
+              },
+              stack({ gap: 1 }, [
+                text("monoCaption", "直接营业成本占比"),
+                text("tileValue", fmtPct((totalCogsFy26M / revFy26) * 100)),
+                text(
+                  "monoCaption",
+                  `${fmtDollarM(totalCogsFy26M)}（含 LFP ${fmtDollarM(segCogsFy26M[0] ?? 0)}）`,
+                ),
+              ]),
+            ),
+            box(
+              {
+                fill: "parchment",
+                stroke: { top: { weight: 1.4, color: "teal" } },
+                padding: [5, 7],
+              },
+              stack({ gap: 1 }, [
+                text("monoCaption", "北美地区营收权重"),
+                text("tileValue", fmtPct(REGIONAL_MIX_FY26E[0].sharePct), { color: "teal" }),
+                text(
+                  "monoCaption",
+                  `${fmtDollarM(REGIONAL_MIX_FY26E[0].revM)} · ${REGIONAL_MIX_FY26E[0].backlogGwh.toFixed(1)} GWh`,
+                ),
+              ]),
+            ),
+            box(
+              {
+                fill: "parchment",
+                stroke: { top: { weight: 1.4, color: "oxblood" } },
+                padding: [5, 7],
+              },
+              stack({ gap: 1 }, [
+                text("monoCaption", "MGS 同业市值占比"),
+                text("tileValue", fmtPct((subjectPeer.marketCapB / totalPeerMktCapB) * 100), {
+                  color: "oxblood",
+                }),
+                text(
+                  "monoCaption",
+                  `$${subjectPeer.marketCapB.toFixed(1)}B / 总市值池 $${totalPeerMktCapB.toFixed(1)}B`,
+                ),
+              ]),
+            ),
+          ]),
+          row({ gap: 0, valign: "stretch" }, [
+            flex(
+              1,
+              box(
+                { padding: { top: 0, right: 12, bottom: 0, left: 0 }, align: "stretch" },
+                stack({ gap: 2.5 }, [
+                  text("kickerNavy", "第四部分  ·  成本结构与区域集中度"),
+                  text("proseCompact", [
+                    strong("硬件成本基础与软件杠杆对比："),
+                    `储能 LFP 成本（${fmtDollarM(segCogsFy26M[0] ?? 0)}）占直接营业成本的 ${fmtPct(((segCogsFy26M[0] ?? 0) / totalCogsFy26M) * 100)}，而 GridOS 软件直接成本仅 ${fmtDollarM(segCogsFy26M[2] ?? 0)}。区域层面，ERCOT（${fmtDollarM(ISO_MARKETS_FY26E[0].revM)}）与 CAISO（${fmtDollarM(ISO_MARKETS_FY26E[1].revM)}）构成北美 58% 核心基础，ENTSO-E 引领欧洲市场扩张。`,
+                  ]),
+                ]),
+              ),
+            ),
+            flex(
+              1,
+              box(
+                {
+                  padding: { top: 0, right: 0, bottom: 0, left: 12 },
+                  stroke: { left: { weight: 0.45, color: "ruleMid" } },
+                  align: "stretch",
+                },
+                stack({ gap: 2.5 }, [
+                  text("kickerNavy", "同业市值体量与估值重估空间"),
+                  text("proseCompact", [
+                    strong("中型成长标的的估值不对称性："),
+                    `MGS 当前股权市值 $${subjectPeer.marketCapB.toFixed(1)}B（仅占六家可比公司总市值池的 ${fmtPct((subjectPeer.marketCapB / totalPeerMktCapB) * 100)}），体量仅为赫利昂（$9.1B）的 ${fmtPct((subjectPeer.marketCapB / 9.1) * 100, 0)}，却具备全行业最高的 ${fmtPct(subjectPeer.revGrowthFy26e)} 营收增速与 ${fmtPct(subjectPeer.ebitdaMarginFy26e)} EBITDA 利润率，向 ${fmtPrice(COMPANY.targetPrice12m, 0)} 目标价重估具备显著支撑。`,
+                  ]),
+                ]),
+              ),
+            ),
+          ]),
+          spring(1),
+        ]),
+      ),
+
+      // 重要披露与分析师联系方式（位于第 4 页底部）
       box(
         {
           fill: "parchment",
           stroke: { weight: 0.45, color: "ruleMid" },
           padding: [6, 9],
-          label: "p3-disclosure-box",
+          label: "p4-disclosure-box",
         },
         stack({ gap: 3, align: "stretch" }, [
           row({ justify: "space-between", valign: "center" }, [
@@ -1778,6 +2097,8 @@ const page3 = page(
                 link("#p1", "返回第 1 页 ↑"),
                 "  ·  ",
                 link("#p2", "第 2 页 ↑"),
+                "  ·  ",
+                link("#p3", "第 3 页 ↑"),
               ],
               { align: "end" },
             ),
@@ -1805,7 +2126,7 @@ const spec = document({
     editorial: editorialTheme,
   },
   defaultTheme: "editorial",
-  pages: [page1, page2, page3],
+  pages: [page1, page2, page3, page4],
 });
 
 const doc: BuiltDocument = builtDocument({
