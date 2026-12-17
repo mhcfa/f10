@@ -2757,21 +2757,21 @@ fn bundled_variable_fonts_shape_continuous_weights_italics_and_match_parley_cap_
                 let run = &shaped.lines[0].glyph_runs[0];
                 assert_eq!(run.blob_id, expected_blob);
                 assert_eq!(run.face_index, 0);
-                if weight == 400 {
-                    assert!(
-                        run.variations.is_empty(),
-                        "expected empty canonical variations at default weight for {family} italic={italic}"
-                    );
-                } else {
-                    assert_eq!(
-                        run.variations,
-                        vec![FontVariationCoord::from_canonical(
-                            *b"wght",
-                            f32::from(weight)
-                        )],
-                        "expected canonical wght={weight} for {family} italic={italic}"
-                    );
+                let mut expected_variations = Vec::new();
+                if family == "Newsreader" {
+                    expected_variations
+                        .push(FontVariationCoord::from_canonical(*b"opsz", size.get()));
                 }
+                if weight != 400 {
+                    expected_variations.push(FontVariationCoord::from_canonical(
+                        *b"wght",
+                        f32::from(weight),
+                    ));
+                }
+                assert_eq!(
+                    run.variations, expected_variations,
+                    "unexpected canonical variations for {family} weight={weight} italic={italic}"
+                );
 
                 // Bit-for-bit `cap_height_pt` parity with `parley::FontMetrics.cap_height`.
                 let measure_style = TextMeasureStyle {
@@ -2786,6 +2786,10 @@ fn bundled_variable_fonts_shape_continuous_weights_italics_and_match_parley_cap_
                 let measured = shaper.measure_text("H", &measure_style);
                 assert_eq!(our_cap, measured.cap_height);
 
+                let opsz = [parley::FontVariation::new(
+                    parley::setting::Tag::new(b"opsz"),
+                    size.get(),
+                )];
                 let mut builder = layout_cx.ranged_builder(&mut font_cx, "H", 1.0, false);
                 builder.push_default(parley::StyleProperty::FontFamily(
                     parley::FontFamily::Single(parley::FontFamilyName::named(family)),
@@ -2799,6 +2803,9 @@ fn bundled_variable_fonts_shape_continuous_weights_italics_and_match_parley_cap_
                 } else {
                     parley::FontStyle::Normal
                 }));
+                builder.push_default(parley::StyleProperty::FontVariations(
+                    parley::FontVariations::from(&opsz),
+                ));
                 let mut layout: parley::Layout<[u8; 4]> = builder.build("H");
                 layout.break_all_lines(None);
                 let parley_cap = layout
@@ -2819,6 +2826,237 @@ fn bundled_variable_fonts_shape_continuous_weights_italics_and_match_parley_cap_
             }
         }
     }
+}
+
+#[test]
+fn variable_font_auto_opsz_binds_clamps_strips_default_scales_superscript_and_matches_mvar() {
+    let mut fonts = default_latin_font_set();
+    let opsz_mvar_ttf = build_variable_ttf(&VariableTtfSpec {
+        base_bytes: DEFAULT_LATIN_FONTS[0].bytes,
+        family: "Var Opsz MVAR",
+        postscript: "VarOpszMVAR-Regular",
+        os2_weight: Some(400),
+        axes: &[VariableAxisSpec {
+            tag: *b"opsz",
+            min: 6.0,
+            default: 18.0,
+            max: 72.0,
+        }],
+        wght_advance_delta: 0,
+        wght_outline_dx: 0,
+        slant_shear_dx: 0,
+        mvar_cpht_delta: Some(120),
+    });
+    fonts.register(opsz_mvar_ttf).unwrap();
+    let shaper = TextShaper::new(&fonts);
+
+    let serif = ["Newsreader"];
+    let shape_serif = |text: &str, size: f32, weight: u16, italic: bool, superscript: bool| {
+        let style = ShapingRunStyle {
+            families: &serif,
+            size: pt(size),
+            weight,
+            italic,
+            letter_spacing: Pt::ZERO,
+            tnum: false,
+            superscript,
+        };
+        let (runs, base_style, leading, align) =
+            single_run_spec(text, style, size * 1.3, TextAlign::Start);
+        shaper.shape_paragraph(
+            &ParagraphSpec {
+                base_style,
+                leading,
+                align,
+                runs: &runs,
+            },
+            TextWidthConstraint::Unbounded,
+        )
+    };
+
+    // 1. Newsreader auto-binds opsz=size, strips default (18pt), and clamps to [6, 72].
+    let nr_4 = shape_serif("Typography 123", 4.0, 400, false, false);
+    let nr_6 = shape_serif("Typography 123", 6.0, 400, false, false);
+    let nr_8 = shape_serif("Typography 123", 8.0, 400, false, false);
+    let nr_18 = shape_serif("Typography 123", 18.0, 400, false, false);
+    let nr_48 = shape_serif("Typography 123", 48.0, 400, false, false);
+    let nr_72 = shape_serif("Typography 123", 72.0, 400, false, false);
+    let nr_96 = shape_serif("Typography 123", 96.0, 400, false, false);
+
+    assert_eq!(
+        nr_4.lines[0].glyph_runs[0].variations,
+        vec![FontVariationCoord::from_canonical(*b"opsz", 6.0)]
+    );
+    assert_eq!(
+        nr_6.lines[0].glyph_runs[0].variations,
+        nr_4.lines[0].glyph_runs[0].variations
+    );
+    assert_eq!(
+        nr_8.lines[0].glyph_runs[0].variations,
+        vec![FontVariationCoord::from_canonical(*b"opsz", 8.0)]
+    );
+    assert!(
+        nr_18.lines[0].glyph_runs[0].variations.is_empty(),
+        "Newsreader at default opsz=18 and weight=400 must strip variations to empty"
+    );
+    assert_eq!(
+        nr_48.lines[0].glyph_runs[0].variations,
+        vec![FontVariationCoord::from_canonical(*b"opsz", 48.0)]
+    );
+    assert_eq!(
+        nr_72.lines[0].glyph_runs[0].variations,
+        vec![FontVariationCoord::from_canonical(*b"opsz", 72.0)]
+    );
+    assert_eq!(
+        nr_96.lines[0].glyph_runs[0].variations,
+        nr_72.lines[0].glyph_runs[0].variations
+    );
+
+    // Real optical shaping: Newsreader small-size cut (8pt) opens up per-em tracking/advances
+    // relative to default 18pt, display cut (48pt) also diverges from 18pt, and clamped extremes
+    // (4pt/6pt, 72pt/96pt) share identical per-em widths.
+    let em_w_8 = nr_8.width.get() / 8.0;
+    let em_w_18 = nr_18.width.get() / 18.0;
+    let em_w_48 = nr_48.width.get() / 48.0;
+    assert!(
+        em_w_8 > em_w_18 && (em_w_48 - em_w_18).abs() > 1e-2,
+        "expected Newsreader opsz to shape distinct per-em widths: 8pt={em_w_8}, 18pt={em_w_18}, 48pt={em_w_48}"
+    );
+    assert!(
+        ((nr_4.width.get() / 4.0) - (nr_6.width.get() / 6.0)).abs() < 1e-4,
+        "clamped 4pt and 6pt must share per-em advance"
+    );
+    assert!(
+        ((nr_96.width.get() / 96.0) - (nr_72.width.get() / 72.0)).abs() < 1e-4,
+        "clamped 96pt and 72pt must share per-em advance"
+    );
+
+    // 2. Combined wght + opsz on italic face sorts ascending by tag (`opsz` before `wght`).
+    let nr_bold_italic = shape_serif("Bold Italic", 9.0, 700, true, false);
+    assert_eq!(
+        nr_bold_italic.lines[0].glyph_runs[0].variations,
+        vec![
+            FontVariationCoord::from_canonical(*b"opsz", 9.0),
+            FontVariationCoord::from_canonical(*b"wght", 700.0),
+        ]
+    );
+
+    // 3. Superscript binds opsz to its scaled effective font size (`base_size * 0.65`).
+    let nr_sup = shape_serif("1", 12.0, 400, false, true);
+    let expected_sup_size = 12.0 * crate::text::SUPERSCRIPT_SIZE_SCALE;
+    assert_eq!(
+        nr_sup.lines[0].glyph_runs[0].font_size,
+        pt(expected_sup_size)
+    );
+    assert_eq!(
+        nr_sup.lines[0].glyph_runs[0].variations,
+        vec![FontVariationCoord::from_canonical(
+            *b"opsz",
+            expected_sup_size
+        )]
+    );
+
+    // 4. Cross-family fallback applies opsz strictly to resolved faces that declare `opsz`.
+    let sans_to_serif = ["Instrument Sans", "Newsreader"];
+    let fallback_runs = [ShapingRun {
+        text: "A\u{00B1}",
+        style: sans_run_style(&sans_to_serif, 10.0),
+        run_index: 0,
+        link_index: None,
+    }];
+    let fallback_shaped = shaper.shape_paragraph(
+        &ParagraphSpec {
+            base_style: sans_run_style(&sans_to_serif, 10.0),
+            leading: pt(13.0),
+            align: TextAlign::Start,
+            runs: &fallback_runs,
+        },
+        TextWidthConstraint::Unbounded,
+    );
+    assert!(fallback_shaped.missing_glyphs.is_empty());
+    assert_eq!(fallback_shaped.lines[0].glyph_runs.len(), 2);
+    assert!(fallback_shaped.lines[0].glyph_runs[0].variations.is_empty());
+    assert_eq!(
+        fallback_shaped.lines[0].glyph_runs[1].variations,
+        vec![FontVariationCoord::from_canonical(*b"opsz", 10.0)]
+    );
+
+    let serif_to_mono = ["Newsreader", "JetBrains Mono"];
+    let reverse_runs = [ShapingRun {
+        text: "A\u{2192}",
+        style: sans_run_style(&serif_to_mono, 10.0),
+        run_index: 0,
+        link_index: None,
+    }];
+    let reverse_shaped = shaper.shape_paragraph(
+        &ParagraphSpec {
+            base_style: sans_run_style(&serif_to_mono, 10.0),
+            leading: pt(13.0),
+            align: TextAlign::Start,
+            runs: &reverse_runs,
+        },
+        TextWidthConstraint::Unbounded,
+    );
+    assert!(reverse_shaped.missing_glyphs.is_empty());
+    assert_eq!(reverse_shaped.lines[0].glyph_runs.len(), 2);
+    assert_eq!(
+        reverse_shaped.lines[0].glyph_runs[0].variations,
+        vec![FontVariationCoord::from_canonical(*b"opsz", 10.0)]
+    );
+    assert!(reverse_shaped.lines[0].glyph_runs[1].variations.is_empty());
+
+    // 5. `MVAR` `cpht` along `opsz` matches `parley` bit-for-bit across default (18pt) and max (72pt).
+    let mvar_families = ["Var Opsz MVAR"];
+    let mut font_cx = fonts.to_parley_font_context();
+    let mut layout_cx: parley::LayoutContext<[u8; 4]> = parley::LayoutContext::new();
+    let mut per_em_caps = Vec::new();
+    for size_val in [18.0_f32, 45.0, 72.0] {
+        let ms = TextMeasureStyle {
+            families: &mvar_families,
+            size: pt(size_val),
+            weight: 400,
+            italic: false,
+            letter_spacing: Pt::ZERO,
+            tnum: false,
+        };
+        let cap = shaper.cap_height_pt(&ms);
+        assert_eq!(cap, shaper.measure_text("H", &ms).cap_height);
+        per_em_caps.push(cap.get() / size_val);
+
+        let opsz = [parley::FontVariation::new(
+            parley::setting::Tag::new(b"opsz"),
+            size_val,
+        )];
+        let mut builder = layout_cx.ranged_builder(&mut font_cx, "H", 1.0, false);
+        builder.push_default(parley::StyleProperty::FontFamily(
+            parley::FontFamily::Single(parley::FontFamilyName::named("Var Opsz MVAR")),
+        ));
+        builder.push_default(parley::StyleProperty::FontSize(size_val));
+        builder.push_default(parley::StyleProperty::FontVariations(
+            parley::FontVariations::from(&opsz),
+        ));
+        let mut layout: parley::Layout<[u8; 4]> = builder.build("H");
+        layout.break_all_lines(None);
+        let parley_cap = layout
+            .lines()
+            .next()
+            .unwrap()
+            .runs()
+            .next()
+            .unwrap()
+            .font_metrics()
+            .cap_height
+            .unwrap();
+        assert_eq!(
+            cap.get().to_bits(),
+            parley_cap.to_bits(),
+            "opsz MVAR cap_height diverged from parley at {size_val}pt"
+        );
+    }
+    assert!(
+        per_em_caps[0] < per_em_caps[1] && per_em_caps[1] < per_em_caps[2],
+        "expected MVAR cpht/em to increase across opsz 18 -> 45 -> 72: {per_em_caps:?}"
+    );
 }
 
 #[test]

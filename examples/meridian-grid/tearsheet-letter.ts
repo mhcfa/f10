@@ -239,9 +239,9 @@ const editorialTheme = theme({
     },
     deckItalic: {
       fontRole: "serif",
-      size: 9.6,
+      size: 9.1,
       weight: 400,
-      leading: 12.8,
+      leading: 12.2,
       color: "muted",
       italic: true,
       strongWeight: 700,
@@ -249,17 +249,17 @@ const editorialTheme = theme({
     },
     sectionHeading: {
       fontRole: "serif",
-      size: 11.6,
+      size: 10.6,
       weight: 700,
-      leading: 14,
+      leading: 13,
       color: "navy",
       letterSpacing: -0.1,
     },
     prose: {
       fontRole: "serif",
-      size: 8.3,
+      size: 7.8,
       weight: 400,
-      leading: 11.4,
+      leading: 10.7,
       color: "body",
       strongWeight: 700,
       strongColor: "ink",
@@ -269,9 +269,9 @@ const editorialTheme = theme({
     },
     proseCompact: {
       fontRole: "serif",
-      size: 7.45,
+      size: 7.05,
       weight: 400,
-      leading: 9.8,
+      leading: 9.2,
       color: "body",
       strongWeight: 700,
       strongColor: "ink",
@@ -279,9 +279,9 @@ const editorialTheme = theme({
     },
     pullQuote: {
       fontRole: "serif",
-      size: 9.2,
+      size: 8.8,
       weight: 400,
-      leading: 12.4,
+      leading: 11.8,
       color: "navy",
       italic: true,
       strongWeight: 700,
@@ -822,7 +822,7 @@ const page1 = page(
               stack({ gap: 3, align: "stretch", label: "p1-photo-figure" }, [
                 box(
                   {
-                    height: 126,
+                    height: 102,
                     stroke: { weight: 0.6, color: "ruleMid" },
                     align: "stretch",
                     valign: "stretch",

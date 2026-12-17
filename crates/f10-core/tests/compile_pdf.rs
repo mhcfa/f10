@@ -5113,6 +5113,150 @@ fn bundled_variable_fonts_emit_distinct_static_cid_subsets_across_weights_and_it
     }
 }
 
+#[test]
+fn variable_font_auto_opsz_embeds_distinct_static_cid_subsets_clamps_and_applies_to_charts() {
+    let fonts = default_latin_fonts();
+    // Same text `"HH"` across distinct Newsreader sizes:
+    // - 4pt & 6pt both clamp to opsz=6 (must deduplicate to 1 CIDFont subset)
+    // - 8pt -> opsz=8
+    // - 18pt -> default opsz=18 (empty canonical variations, uses base cached KrillaFont)
+    // - 48pt -> opsz=48
+    // - 72pt & 96pt both clamp to opsz=72 (must deduplicate to 1 CIDFont subset)
+    // - chart ticks (`weight: 400`) & bar value labels (`weight: 600`) at 9pt -> 2 subsets at opsz=9
+    // Total expected distinct static CIDFontType2 subsets: 7 (5 text opsz cuts + 2 chart weights at opsz=9).
+    let spec = json!({
+        "defaultPageSize": { "width": 500.0, "height": 620.0 },
+        "themes": {
+            "light": {
+                "colors": {
+                    "ink": "#111827",
+                    "muted": "#6B7280",
+                    "accent": "#1D4ED8",
+                    "grid": "#E5E7EB",
+                    "surface": "#F9FAFB",
+                    "white": "#FFFFFF"
+                },
+                "fonts": {
+                    "serif": ["Newsreader"]
+                },
+                "textStyles": {
+                    "s4":  { "fontRole": "serif", "size": 4.0,  "weight": 400, "leading": 6.0,   "color": "ink" },
+                    "s6":  { "fontRole": "serif", "size": 6.0,  "weight": 400, "leading": 8.0,   "color": "ink" },
+                    "s8":  { "fontRole": "serif", "size": 8.0,  "weight": 400, "leading": 11.0,  "color": "ink" },
+                    "s18": { "fontRole": "serif", "size": 18.0, "weight": 400, "leading": 22.0,  "color": "ink" },
+                    "s48": { "fontRole": "serif", "size": 48.0, "weight": 400, "leading": 54.0,  "color": "ink" },
+                    "s72": { "fontRole": "serif", "size": 72.0, "weight": 400, "leading": 78.0,  "color": "ink" },
+                    "s96": { "fontRole": "serif", "size": 96.0, "weight": 400, "leading": 102.0, "color": "ink" }
+                },
+                "tableStyles": {},
+                "chart": {
+                    "fontRole": "serif",
+                    "series": ["accent"],
+                    "actualColor": "accent",
+                    "forecastColor": "accent",
+                    "positiveColor": "accent",
+                    "negativeColor": "accent",
+                    "mutedBarColor": "muted",
+                    "axisColor": "ink",
+                    "gridColor": "grid",
+                    "labelColor": "ink",
+                    "mutedLabelColor": "muted",
+                    "forecastZoneFill": "surface",
+                    "legendCardFill": "white",
+                    "legendCardBorder": "grid",
+                    "calloutFill": "white",
+                    "referenceLineColor": "accent",
+                    "markerHaloColor": "white",
+                    "compactThresholds": { "narrowWidth": 200.0, "shortHeight": 120.0 },
+                    "minPlotSize": { "width": 80.0, "height": 50.0 },
+                    "typography": {
+                        "regular": { "tickSize": 9.0, "axisLabelSize": 9.0, "valueSize": 9.0, "legendSize": 9.0 },
+                        "compact": { "tickSize": 9.0, "axisLabelSize": 9.0, "valueSize": 9.0, "legendSize": 9.0 }
+                    }
+                }
+            }
+        },
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "box",
+                "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+                "child": {
+                    "type": "stack",
+                    "gap": 4.0,
+                    "children": [
+                        { "node": { "type": "text", "textStyle": "s4",  "runs": [{ "type": "text", "text": "HH" }] } },
+                        { "node": { "type": "text", "textStyle": "s6",  "runs": [{ "type": "text", "text": "HH" }] } },
+                        { "node": { "type": "text", "textStyle": "s8",  "runs": [{ "type": "text", "text": "HH" }] } },
+                        { "node": { "type": "text", "textStyle": "s18", "runs": [{ "type": "text", "text": "HH" }] } },
+                        { "node": { "type": "text", "textStyle": "s48", "runs": [{ "type": "text", "text": "HH" }] } },
+                        { "node": { "type": "text", "textStyle": "s72", "runs": [{ "type": "text", "text": "HH" }] } },
+                        { "node": { "type": "text", "textStyle": "s96", "runs": [{ "type": "text", "text": "HH" }] } },
+                        {
+                            "size": { "type": "flex", "weight": 1.0 },
+                            "node": {
+                                "type": "chart",
+                                "spec": {
+                                    "type": "timelineBars",
+                                    "categories": ["Q1", "Q2"],
+                                    "values": [10.0, 20.0],
+                                    "showValues": true
+                                }
+                            }
+                        }
+                    ]
+                }
+            }
+        }]
+    });
+    let spec_json = to_json(&spec);
+
+    let compiled = compile(&spec_json, &fonts, &ImageAssets::new()).unwrap();
+    assert!(
+        compiled.diagnostics().is_empty(),
+        "unexpected diagnostics: {:?}",
+        compiled.diagnostics()
+    );
+    let pdf_a = compiled.emit_pdf().unwrap();
+    let pdf_b = compile(&spec_json, &fonts, &ImageAssets::new())
+        .unwrap()
+        .emit_pdf()
+        .unwrap();
+    assert_eq!(
+        pdf_a, pdf_b,
+        "auto-opsz PDF must be bit-for-bit deterministic"
+    );
+
+    let parsed = ParsedPdf::parse(&pdf_a);
+    let cids = parsed.cid_font_streams();
+    assert_eq!(
+        cids.len(),
+        7,
+        "expected 7 deduplicated CIDFontType2 subsets (5 text opsz cuts + 2 chart weights at opsz=9), got {}",
+        cids.len()
+    );
+
+    // Every embedded stream is a valid static TrueType subset with zero variable tables;
+    // the 5 `"HH"`-only text subsets (opsz 6, 8, 18, 48, 72) must carry distinct instanced advances.
+    let mut single_glyph_advances = Vec::new();
+    for (_, subtype, stream) in &cids {
+        assert_eq!(*subtype, "CIDFontType2");
+        let stats = inspect_embedded_static_ttf_stream(stream);
+        assert!(!stats.is_empty());
+        if stats.len() == 1 {
+            single_glyph_advances.push(stats[0].0);
+        }
+    }
+    single_glyph_advances.sort_unstable();
+    single_glyph_advances.dedup();
+    assert_eq!(
+        single_glyph_advances.len(),
+        5,
+        "expected 5 distinct instanced H advance widths across opsz 6/8/18/48/72, got {single_glyph_advances:?}"
+    );
+}
+
 #[cfg(feature = "svg")]
 #[test]
 fn svg_embeds_bundled_variable_fonts_with_expected_pdf_font_descriptors() {

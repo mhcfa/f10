@@ -818,7 +818,7 @@ const page1 = page(
               stack({ gap: 3, align: "stretch", label: "p1-photo-figure" }, [
                 box(
                   {
-                    height: 126,
+                    height: 98,
                     stroke: { weight: 0.6, color: "ruleMid" },
                     align: "stretch",
                     valign: "stretch",

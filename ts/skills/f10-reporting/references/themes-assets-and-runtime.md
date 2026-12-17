@@ -50,7 +50,7 @@ Default WASM builds bundle 3 Latin variable families (6 `.ttf` faces, Roman + It
 - Cross-family fallback:
   - Append bundled families via `ThemeSpec.fonts` or `appendFallbackFonts(base, { sans: ["JetBrains Mono"], serif: ["Instrument Sans", "JetBrains Mono"] })` to cover per-family gaps without extra font files.
   - Register a fallback font (or use vector/text substitutes) for symbols absent from all 3 bundled families: `‱`, `∆` (`U+2206`, vs Greek `Δ` `U+0394`), `✓`/`✗`, `★`/`☆`, and `≪`/`≫`.
-- Font formats & `register()`: Supports static and variable TrueType (`glyf`/`gvar`) and OpenType (`CFF2`) in `.ttf`/`.otf`/`.ttc`/`.otc`. Core runs resolve `wght`/`wdth`/`ital`/`slnt` (embedded SVGs also apply `opsz`) and embed subsetted static PDF CIDFonts (`CFF2` -> `CIDFontType2`). `register()` is atomic, rejects malformed `fvar` tables (`INVALID_FONT`), returns newly registered faces, and throws `EMPTY_FONT_DATA`, `INVALID_FONT`, `INVALID_VALUE`, or `FONT_REGISTRY_CAPACITY_EXCEEDED`.
+- Font formats & `register()`: Supports static and variable TrueType (`glyf`/`gvar`) and OpenType (`CFF2`) in `.ttf`/`.otf`/`.ttc`/`.otc`. Core runs and embedded SVGs resolve `wght`/`wdth`/`ital`/`slnt` plus automatic `opsz` (bound to effective font size) and embed subsetted static PDF CIDFonts (`CFF2` -> `CIDFontType2`). `register()` is atomic, rejects malformed `fvar` tables (`INVALID_FONT`), returns newly registered faces, and throws `EMPTY_FONT_DATA`, `INVALID_FONT`, `INVALID_VALUE`, or `FONT_REGISTRY_CAPACITY_EXCEEDED`.
 
 ```ts
 class FontSet implements Disposable {

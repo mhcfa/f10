@@ -11,8 +11,8 @@ use parley::layout::BreakReason;
 use parley::setting::Tag;
 use parley::{
     Alignment, AlignmentOptions, Cluster, FontContext, FontFamily, FontFamilyName, FontFeature,
-    FontFeatures, FontStyle, FontWeight, Layout, LayoutContext, LineHeight, OverflowWrap,
-    TextStyle, TextWrapMode, VerticalAlign, WhiteSpaceCollapse,
+    FontFeatures, FontStyle, FontVariation, FontVariations, FontWeight, Layout, LayoutContext,
+    LineHeight, OverflowWrap, TextStyle, TextWrapMode, VerticalAlign, WhiteSpaceCollapse,
 };
 
 use crate::fonts::{FontSet, FontVariationCoord, canonicalize_variations};
@@ -30,6 +30,7 @@ use crate::text::{
 };
 
 const TNUM_ON: [FontFeature; 1] = [FontFeature::new(Tag::new(b"tnum"), 1)];
+const OPSZ_TAG: [u8; 4] = *b"opsz";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct RunBrush {
@@ -282,6 +283,7 @@ fn measure_empty_text(state: &mut ParleyState, prep: &SingleStyleMeasurePrep<'_>
     }
 
     let mut family_buf = Vec::new();
+    let mut opsz_buf = [FontVariation::new(Tag::new(&OPSZ_TAG), 0.0)];
     let mut builder = state
         .layout_cx
         .style_run_builder(&mut state.font_cx, "", 1.0, false);
@@ -291,6 +293,7 @@ fn measure_empty_text(state: &mut ParleyState, prep: &SingleStyleMeasurePrep<'_>
         prep.effective_size,
         RunBrush::default(),
         &mut family_buf,
+        &mut opsz_buf,
     ));
     builder.build_into(&mut state.layout, "");
 
@@ -364,6 +367,7 @@ fn build_parley_layout(
     run_spans: &[RunByteSpan],
 ) {
     let mut family_buf = Vec::new();
+    let mut opsz_buf = [FontVariation::new(Tag::new(&OPSZ_TAG), 0.0)];
     let mut builder = state
         .layout_cx
         .style_run_builder(&mut state.font_cx, text, 1.0, false);
@@ -378,6 +382,7 @@ fn build_parley_layout(
         leading,
         RunBrush::default(),
         &mut family_buf,
+        &mut opsz_buf,
     );
     builder.push_style(root_style);
 
@@ -400,8 +405,14 @@ fn build_parley_layout(
         } else {
             run_base_size
         };
-        let parley_style =
-            make_parley_style(&run.style, run_font_size, leading, brush, &mut family_buf);
+        let parley_style = make_parley_style(
+            &run.style,
+            run_font_size,
+            leading,
+            brush,
+            &mut family_buf,
+            &mut opsz_buf,
+        );
         let style_idx = builder.push_style(parley_style);
         builder.push_style_run(style_idx, span.range.clone());
     }
@@ -415,12 +426,22 @@ fn make_parley_style<'a, 'b>(
     leading: Pt,
     brush: RunBrush,
     family_buf: &'b mut Vec<FontFamilyName<'a>>,
-) -> TextStyle<'b, 'static, RunBrush>
+    opsz_buf: &'b mut [FontVariation; 1],
+) -> TextStyle<'b, 'b, RunBrush>
 where
     'a: 'b,
 {
     family_buf.clear();
     family_buf.extend(style.families.iter().copied().map(FontFamilyName::named));
+
+    // Auto-bind OpenType `opsz` to the run's effective point size (matching CSS `font-optical-sizing: auto`
+    // and embedded SVG rendering); faces without an `opsz` axis ignore it.
+    let font_variations = if font_size.is_positive() {
+        *opsz_buf = [FontVariation::new(Tag::new(&OPSZ_TAG), font_size.get())];
+        FontVariations::List(Cow::Borrowed(opsz_buf.as_slice()))
+    } else {
+        FontVariations::empty()
+    };
 
     TextStyle {
         font_family: FontFamily::List(Cow::Borrowed(family_buf.as_slice())),
@@ -431,6 +452,7 @@ where
         } else {
             FontStyle::Normal
         },
+        font_variations,
         font_features: if style.tnum {
             FontFeatures::List(Cow::Borrowed(&TNUM_ON))
         } else {
@@ -477,37 +499,50 @@ fn resolve_cap_height_with_context(
     let Some(blob_id) = fonts.blob_id_for_parley_blob(font.blob.id()) else {
         return fallback;
     };
-    let variations = canonicalize_fontique_variations(fonts, blob_id, font.index, font.synthesis);
+    let variations =
+        canonicalize_run_variations(fonts, blob_id, font.index, font.synthesis, style.size);
     cap_height_pt_at(fonts, blob_id, font.index, style.size, &variations)
 }
 
-fn canonicalize_fontique_variations(
+fn canonicalize_run_variations(
     fonts: &FontSet,
     blob_id: FontBlobId,
     face_index: u32,
     synthesis: fontique::Synthesis,
+    font_size: Pt,
 ) -> Vec<FontVariationCoord> {
-    let settings = synthesis.variation_settings();
-    if settings.is_empty() {
-        return Vec::new();
-    }
     let face_axes = fonts.face_axes(blob_id, face_index);
     if face_axes.is_empty() {
         return Vec::new();
     }
-    // `fontique::Synthesis` yields at most 4 variation coordinates (`wdth`/`wght`/`ital`/`slnt`);
-    // convert on the stack to avoid per-run heap allocation, falling back to `Vec` if expanded.
-    let mut stack_buf = [([0_u8; 4], 0.0_f32); 4];
-    if settings.len() <= stack_buf.len() {
+    let settings = synthesis.variation_settings();
+    let include_opsz = font_size.is_positive();
+    let total = settings.len() + usize::from(include_opsz);
+    if total == 0 {
+        return Vec::new();
+    }
+    // `fontique::Synthesis` yields at most 4 coordinates (`wdth`/`wght`/`ital`/`slnt`), plus
+    // auto-bound `opsz`; convert on the stack to avoid per-run heap allocation, falling back to
+    // `Vec` if expanded.
+    let mut stack_buf = [([0_u8; 4], 0.0_f32); 5];
+    if total <= stack_buf.len() {
         for (dst, &(tag, value)) in stack_buf.iter_mut().zip(settings.iter()) {
             *dst = (tag.to_be_bytes(), value);
         }
-        return canonicalize_variations(face_axes, &stack_buf[..settings.len()]);
+        if include_opsz && let Some(slot) = stack_buf.get_mut(settings.len()) {
+            *slot = (OPSZ_TAG, font_size.get());
+        }
+        return canonicalize_variations(face_axes, &stack_buf[..total]);
     }
-    let raw: Vec<([u8; 4], f32)> = settings
-        .iter()
-        .map(|&(tag, value)| (tag.to_be_bytes(), value))
-        .collect();
+    let mut raw: Vec<([u8; 4], f32)> = Vec::with_capacity(total);
+    raw.extend(
+        settings
+            .iter()
+            .map(|&(tag, value)| (tag.to_be_bytes(), value)),
+    );
+    if include_opsz {
+        raw.push((OPSZ_TAG, font_size.get()));
+    }
     canonicalize_variations(face_axes, &raw)
 }
 
@@ -1001,16 +1036,18 @@ fn extract_shaped_paragraph(
                 continue;
             };
             let font_metrics = run.font_metrics();
-            let variations = canonicalize_fontique_variations(
+            let font_size = pt_non_negative_or_zero("font_size", run.font_size());
+            let variations = canonicalize_run_variations(
                 fonts,
                 blob_id,
                 parley_font.index,
                 run.synthesis(),
+                font_size,
             );
             let face = RunFaceMetrics {
                 blob_id,
                 face_index: parley_font.index,
-                font_size: pt_non_negative_or_zero("font_size", run.font_size()),
+                font_size,
                 underline_offset: pt_from_f32_or_zero(
                     "underline_offset",
                     -font_metrics.underline_offset,

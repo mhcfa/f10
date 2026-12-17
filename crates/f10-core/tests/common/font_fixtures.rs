@@ -354,7 +354,7 @@ pub struct VariableTtfSpec<'a> {
     pub wght_outline_dx: i16,
     /// Outline X-shear (font units per 1000 Y) on `ital` (`+1.0`) or `slnt` (`-1.0`).
     pub slant_shear_dx: i16,
-    /// Optional `MVAR` `cpht` delta (font units) at normalized `+1.0` on `wght` axis.
+    /// Optional `MVAR` `cpht` delta (font units) at normalized `+1.0` on `wght` (or `opsz` if `wght` is absent).
     pub mvar_cpht_delta: Option<i16>,
 }
 
@@ -660,17 +660,23 @@ pub fn build_variable_ttf(spec: &VariableTtfSpec<'_>) -> Vec<u8> {
     tables.push((*b"fvar", build_fvar_table(spec.axes)));
     tables.push((*b"gvar", build_gvar_table(spec)));
 
-    if let Some(wght_idx) = spec.axes.iter().position(|axis| axis.tag == *b"wght") {
-        let axis_count = to_u16(spec.axes.len());
-        if spec.wght_advance_delta != 0 {
-            tables.push((
-                *b"HVAR",
-                build_uniform_hvar(axis_count, wght_idx, spec.wght_advance_delta),
-            ));
-        }
-        if let Some(cpht_delta) = spec.mvar_cpht_delta {
-            tables.push((*b"MVAR", build_mvar_cpht(axis_count, wght_idx, cpht_delta)));
-        }
+    let axis_count = to_u16(spec.axes.len());
+    if let Some(wght_idx) = spec.axes.iter().position(|axis| axis.tag == *b"wght")
+        && spec.wght_advance_delta != 0
+    {
+        tables.push((
+            *b"HVAR",
+            build_uniform_hvar(axis_count, wght_idx, spec.wght_advance_delta),
+        ));
+    }
+    if let Some(cpht_delta) = spec.mvar_cpht_delta
+        && let Some(axis_idx) = spec
+            .axes
+            .iter()
+            .position(|axis| axis.tag == *b"wght")
+            .or_else(|| spec.axes.iter().position(|axis| axis.tag == *b"opsz"))
+    {
+        tables.push((*b"MVAR", build_mvar_cpht(axis_count, axis_idx, cpht_delta)));
     }
 
     build_sfnt(version, tables)

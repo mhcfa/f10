@@ -74,11 +74,11 @@ export const obsidianAsh = theme({
     },
     pageTwoTitle: {
       fontRole: "serif",
-      size: 13.5,
+      size: 12.6,
       weight: 600,
-      leading: 16,
+      leading: 15,
       color: "goldBright",
-      letterSpacing: 0.6,
+      letterSpacing: 0.4,
     },
     sectionHeading: {
       fontRole: "sans",
