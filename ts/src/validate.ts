@@ -87,6 +87,11 @@ const CHART_SPEC_WALK_FIELDS: Readonly<
     yLim: "axisLimitsObj",
     marks: "chartMarksArray",
   },
+  stackedArea: {
+    series: "chartSeriesArray",
+    yLim: "axisLimitsObj",
+    marks: "chartMarksArray",
+  },
   varianceBridge: { steps: "chartStepsArray", yLim: "axisLimitsObj", marks: "chartMarksArray" },
   horizontalBars: { values: "f64Array", xLim: "axisLimitsObj", marks: "chartMarksArray" },
   groupedHorizontalBars: {

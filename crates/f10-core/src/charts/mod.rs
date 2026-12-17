@@ -14,6 +14,7 @@ pub(crate) mod multi_scenario_lines;
 pub(crate) mod polar;
 pub(crate) mod scales;
 pub(crate) mod scene;
+pub(crate) mod stacked_area;
 pub(crate) mod stacked_horizontal_bars;
 pub(crate) mod stacked_timeline_bars;
 pub(crate) mod theme;
@@ -88,6 +89,9 @@ pub(crate) use scene::{
     ChartSliceLabelStats, ChartTextBaseline,
 };
 #[cfg(test)]
+pub(crate) use stacked_area::DEFAULT_STACKED_AREA_FILL_OPACITY;
+pub(crate) use stacked_area::{StackedAreaInput, render_stacked_area};
+#[cfg(test)]
 pub(crate) use stacked_horizontal_bars::STACKED_HORIZONTAL_BARS_BAND_PADDING;
 pub(crate) use stacked_horizontal_bars::{
     StackedHorizontalBarsInput, render_stacked_horizontal_bars,
@@ -116,6 +120,7 @@ pub enum ChartRenderSpec {
     StackedTimelineBars(StackedTimelineBarsInput),
     GroupedBars(GroupedBarsInput),
     MultiScenarioLines(MultiScenarioLinesInput),
+    StackedArea(StackedAreaInput),
     VarianceBridge(VarianceBridgeInput),
     HorizontalBars(HorizontalBarsInput),
     GroupedHorizontalBars(GroupedHorizontalBarsInput),
@@ -135,6 +140,7 @@ impl ChartRenderSpec {
             Self::StackedTimelineBars(_) => "stackedTimelineBars",
             Self::GroupedBars(_) => "groupedBars",
             Self::MultiScenarioLines(_) => "multiScenarioLines",
+            Self::StackedArea(_) => "stackedArea",
             Self::VarianceBridge(_) => "varianceBridge",
             Self::HorizontalBars(_) => "horizontalBars",
             Self::GroupedHorizontalBars(_) => "groupedHorizontalBars",
@@ -164,6 +170,7 @@ pub fn render_chart(
         ChartRenderSpec::MultiScenarioLines(input) => {
             render_multi_scenario_lines(input, viewport, theme, fonts)
         }
+        ChartRenderSpec::StackedArea(input) => render_stacked_area(input, viewport, theme, fonts),
         ChartRenderSpec::VarianceBridge(input) => {
             render_variance_bridge(input, viewport, theme, fonts)
         }

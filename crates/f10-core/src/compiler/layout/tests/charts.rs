@@ -1229,3 +1229,155 @@ fn c10_scenario_9_pie_and_donut_pass3_unbounded_too_small_collision_and_error_pr
     assert_eq!(err.code(), crate::error::ErrorCode::InvalidChart);
     assert_eq!(err.ast_path(), Some("pages[0].root.child"));
 }
+
+#[test]
+fn c11_stacked_area_pass3_layout_unbounded_too_small_collision_and_error_propagation() {
+    let fonts = default_latin_fonts();
+    let images = crate::images::ImageAssets::new();
+
+    // 1. Unbounded `stackedArea` inside `stack` recovers to 0pt height without cascading
+    //    `CHART_TOO_SMALL`, and blocks both PDF and PPTX emission.
+    let unbounded_doc = chart_base_doc(
+        440.0,
+        300.0,
+        json!([{
+            "type": "page",
+            "id": "unbounded-area",
+            "root": {
+                "type": "stack",
+                "children": [{
+                    "node": {
+                        "type": "chart",
+                        "label": "unbounded-stacked-area",
+                        "spec": {
+                            "type": "stackedArea",
+                            "categories": ["Q1", "Q2", "Q3"],
+                            "series": [
+                                { "name": "Core", "values": [40.0, 45.0, 50.0] },
+                                { "name": "Cloud", "values": [20.0, 30.0, 40.0] }
+                            ]
+                        }
+                    }
+                }]
+            }
+        }]),
+    );
+    let (bound_u, out_u) = layout_value(&unbounded_doc, &fonts);
+    assert_eq!(out_u.diagnostics.len(), 1);
+    assert_eq!(out_u.diagnostics[0].code, DiagnosticCode::UnboundedSize);
+    let area_node = node_by_label(&bound_u, &out_u, "unbounded-stacked-area");
+    assert_eq!(area_node.rect.width(), pt(440.0));
+    assert_eq!(area_node.rect.height(), Pt::ZERO);
+    assert!(matches!(area_node.kind, LaidOutNodeKind::Chart(ref s) if s.primitives.is_empty()));
+
+    let compiled_u = crate::compile(
+        &serde_json::to_string(&unbounded_doc).unwrap(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    assert!(matches!(
+        compiled_u.emit_pdf(),
+        Err(crate::error::F10Error::EmitBlocked {
+            target: crate::error::EmitTarget::Pdf,
+            error_count,
+        }) if error_count.get() == 1
+    ));
+    #[cfg(feature = "pptx")]
+    assert!(matches!(
+        compiled_u.emit_pptx(&crate::PptxOptions::default()),
+        Err(crate::error::F10Error::EmitBlocked {
+            target: crate::error::EmitTarget::Pptx,
+            error_count,
+        }) if error_count.get() == 1
+    ));
+
+    // 2. Tiny slot -> `CHART_TOO_SMALL`; cramped 9-series slot -> `CHART_LABEL_COLLISION`.
+    let many_series: Vec<Value> = (0..9)
+        .map(|i| json!({ "name": format!("Band {i}"), "values": [10.0, 10.0] }))
+        .collect();
+    let diag_doc = chart_base_doc(
+        420.0,
+        300.0,
+        json!([
+            {
+                "type": "page",
+                "id": "tiny-area",
+                "root": {
+                    "type": "box",
+                    "width": 95.0,
+                    "height": 65.0,
+                    "child": {
+                        "type": "chart",
+                        "label": "small-area",
+                        "spec": {
+                            "type": "stackedArea",
+                            "categories": ["Q1", "Q2"],
+                            "series": [{ "name": "Core", "values": [40.0, 60.0] }]
+                        }
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "crowded-area",
+                "root": {
+                    "type": "box",
+                    "width": 360.0,
+                    "height": 92.0,
+                    "child": {
+                        "type": "chart",
+                        "label": "crowded-area-chart",
+                        "spec": {
+                            "type": "stackedArea",
+                            "categories": ["Q1", "Q2"],
+                            "series": many_series
+                        }
+                    }
+                }
+            }
+        ]),
+    );
+    let compiled_d =
+        crate::compile(&serde_json::to_string(&diag_doc).unwrap(), &fonts, &images).unwrap();
+    assert_eq!(compiled_d.diagnostics().len(), 2);
+    assert_eq!(
+        compiled_d.diagnostics()[0].code,
+        DiagnosticCode::ChartTooSmall
+    );
+    assert_eq!(
+        compiled_d.diagnostics()[1].code,
+        DiagnosticCode::ChartLabelCollision
+    );
+
+    // 3. Mutated invalid `BoundChart` (`ChartRenderSpec::StackedArea`) propagates `F10Error::InvalidChart`.
+    let area_doc = chart_base_doc(
+        400.0,
+        260.0,
+        json!([{
+            "type": "page",
+            "root": {
+                "type": "box",
+                "child": {
+                    "type": "chart",
+                    "spec": {
+                        "type": "stackedArea",
+                        "categories": ["Q1", "Q2"],
+                        "series": [{ "name": "Core", "values": [10.0, 20.0] }]
+                    }
+                }
+            }
+        }]),
+    );
+    let mut area_bound = bind_value(&area_doc, &fonts);
+    let BoundNode::Chart(ref mut bc) = area_bound.nodes_mut()[1].kind else {
+        panic!("expected Chart");
+    };
+    let crate::charts::ChartRenderSpec::StackedArea(ref mut sa) = bc.spec else {
+        panic!("expected StackedArea");
+    };
+    sa.categories.truncate(1);
+    let err = layout_document(&area_bound, &fonts).unwrap_err();
+    assert_eq!(err.code(), crate::error::ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.child"));
+}

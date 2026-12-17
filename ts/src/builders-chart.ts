@@ -9,6 +9,7 @@ import {
 import type { AxisLimitsInput } from "./shorthands.js";
 import { normalizeAxisLimitsInput } from "./shorthands.js";
 import type {
+  AreaSeriesSpec,
   BandMarkSpec,
   BandSpanSpec,
   BarColorMode,
@@ -54,6 +55,7 @@ import type {
   SliceLabelMode,
   SliceLabelPlacement,
   SlotSizeSpec,
+  StackedAreaSpec,
   StackedHorizontalBarsSpec,
   StackedTimelineBarsSpec,
   StackSpec,
@@ -89,6 +91,7 @@ import {
   normalizePieSpec,
   normalizeScatterFields,
   normalizeScatterSeries,
+  normalizeStackedAreaFields,
   normalizeStackedHorizontalBarsFields,
   normalizeStackedTimelineBarsFields,
   normalizeTimelineBarsFields,
@@ -188,6 +191,8 @@ export interface BarSeriesOptions {
   readonly color?: string;
 }
 
+export type AreaSeriesOptions = BarSeriesOptions;
+
 export interface LineSeriesOptions {
   readonly color?: string;
   readonly lineStyle?: StrokeStyle;
@@ -245,6 +250,20 @@ export interface MultiScenarioLinesOptions {
   readonly valueFmt?: string;
   readonly yLim?: AxisLimitsInput;
   readonly domainMode?: ValueDomainMode;
+  readonly endLabels?: EndLabelMode;
+  readonly legendLoc?: ChartLegendLoc;
+  readonly legendNcol?: number;
+  readonly marks?: readonly Maybe<ChartMarkSpec>[];
+}
+
+export interface StackedAreaOptions {
+  readonly categories: readonly string[];
+  readonly series: readonly Maybe<AreaSeriesSpec>[];
+  readonly forecastStart?: number;
+  readonly axisLabel?: string;
+  readonly valueFmt?: string;
+  readonly yLim?: AxisLimitsInput;
+  readonly fillOpacity?: number;
   readonly endLabels?: EndLabelMode;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
@@ -750,6 +769,14 @@ export function barSeries(
   );
 }
 
+export function areaSeries(
+  name: string,
+  values: readonly number[],
+  options?: AreaSeriesOptions,
+): AreaSeriesSpec {
+  return barSeries(name, values, options);
+}
+
 export function lineSeries(
   name: string,
   values: readonly (number | null)[],
@@ -880,6 +907,25 @@ export function multiScenarioLines(options: MultiScenarioLinesOptions): MultiSce
     assertArrayInput(options.series, "series");
 
     return normalizeMultiScenarioLinesFields(
+      {
+        ...options,
+        series: compactMaybe(options.series),
+        marks: compactOptionalMarks(options.marks),
+      },
+      "",
+      seen,
+      normalizeAxisLimitsInput,
+    );
+  });
+}
+
+export function stackedArea(options: StackedAreaOptions): StackedAreaSpec {
+  const seen = new Set<object>();
+  return withObjectCycleGuard(options, "", seen, () => {
+    assertArrayInput(options.categories, "categories");
+    assertArrayInput(options.series, "series");
+
+    return normalizeStackedAreaFields(
       {
         ...options,
         series: compactMaybe(options.series),

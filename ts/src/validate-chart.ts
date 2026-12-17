@@ -1,5 +1,6 @@
 import { F10Error } from "./errors.js";
 import type {
+  AreaSeriesSpec,
   AxisLimitsSpec,
   BandSpanSpec,
   BarColorMode,
@@ -37,6 +38,7 @@ import type {
   SeriesMarker,
   SliceLabelMode,
   SliceLabelPlacement,
+  StackedAreaSpec,
   StackedHorizontalBarsSpec,
   StackedTimelineBarsSpec,
   StrokeStyle,
@@ -902,6 +904,67 @@ export function normalizeMultiScenarioLinesSpec(
   return normalizeMultiScenarioLinesFields(spec, astPath, seen, normalizeAxisLimitsSpec);
 }
 
+export function normalizeStackedAreaFields<TLimits>(
+  spec: Omit<StackedAreaSpec, "type" | "yLim"> & { readonly yLim?: TLimits },
+  astPath: string,
+  seen: Set<object>,
+  normalizeYLim: AxisLimitsNormalizer<TLimits>,
+): StackedAreaSpec {
+  return withObjectCycleGuard(spec, astPath, seen, () => {
+    const categories = normalizeCategoriesArray(spec.categories, astPath, seen);
+    const series = normalizeDenseObjectArray(
+      spec.series,
+      joinAstPath(astPath, "series"),
+      seen,
+      normalizeBarSeries,
+    );
+
+    const out: {
+      type: "stackedArea";
+      categories: readonly string[];
+      series: readonly AreaSeriesSpec[];
+      forecastStart?: number;
+      axisLabel?: string;
+      valueFmt?: string;
+      yLim?: AxisLimitsSpec;
+      fillOpacity?: number;
+      endLabels?: EndLabelMode;
+      legendLoc?: ChartLegendLoc;
+      legendNcol?: number;
+      marks?: readonly ChartMarkSpec[];
+    } = {
+      type: "stackedArea",
+      categories,
+      series,
+    };
+
+    if (spec.forecastStart !== undefined) {
+      out.forecastStart = normalizeFiniteNumber(
+        spec.forecastStart,
+        joinAstPath(astPath, "forecastStart"),
+      );
+    }
+    assignChartAxisAndYLim(out, spec, astPath, seen, normalizeYLim);
+    if (spec.fillOpacity !== undefined) {
+      out.fillOpacity = normalizeFiniteNumber(
+        spec.fillOpacity,
+        joinAstPath(astPath, "fillOpacity"),
+      );
+    }
+    if (spec.endLabels !== undefined) out.endLabels = spec.endLabels;
+    assignChartLegendAndMarks(out, spec, astPath, seen);
+    return out;
+  });
+}
+
+export function normalizeStackedAreaSpec(
+  spec: Omit<StackedAreaSpec, "type">,
+  astPath: string,
+  seen: Set<object> = new Set(),
+): StackedAreaSpec {
+  return normalizeStackedAreaFields(spec, astPath, seen, normalizeAxisLimitsSpec);
+}
+
 export function normalizeVarianceBridgeStep(
   step: VarianceBridgeStepSpec,
   astPath: string,
@@ -1553,6 +1616,8 @@ export function normalizeChartSpec(
       return normalizeGroupedBarsSpec(spec, astPath, seen);
     case "multiScenarioLines":
       return normalizeMultiScenarioLinesSpec(spec, astPath, seen);
+    case "stackedArea":
+      return normalizeStackedAreaSpec(spec, astPath, seen);
     case "varianceBridge":
       return normalizeVarianceBridgeSpec(spec, astPath, seen);
     case "horizontalBars":

@@ -2182,3 +2182,164 @@ fn polar_markdown_scenario_2_cues_across_label_modes_error_states_and_cartesian_
         "unexpected xy-ctrl: {xy_ctrl}"
     );
 }
+
+#[test]
+fn c11_scenario_7_stacked_area_markdown_layout_domains_y2_and_clipped() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    let mut themes = standard_themes();
+    themes["light"]["chart"] = json!({
+        "fontRole": "sans",
+        "series": ["accent", "#10b981", "#f59e0b"],
+        "actualColor": "accent",
+        "forecastColor": "#93c5fd",
+        "positiveColor": "#166534",
+        "negativeColor": "#991b1b",
+        "mutedBarColor": "#a1a1a1",
+        "axisColor": "border",
+        "gridColor": "#e2e8f0",
+        "labelColor": "ink",
+        "mutedLabelColor": "muted",
+        "forecastZoneFill": "#f1f5f9b4",
+        "legendCardFill": "#ffffffeb",
+        "legendCardBorder": "border",
+        "calloutFill": "bg",
+        "referenceLineColor": "muted",
+        "markerHaloColor": "bg",
+        "compactThresholds": { "narrowWidth": 300.0, "shortHeight": 190.0 },
+        "minPlotSize": { "width": 80.0, "height": 50.0 },
+        "typography": {
+            "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+            "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+        }
+    });
+
+    let chart_page = |id: &str, w: f32, h: f32, label: &str, chart_spec: Value| {
+        json!({
+            "type": "page",
+            "id": id,
+            "root": {
+                "type": "box",
+                "width": w,
+                "height": h,
+                "child": {
+                    "type": "chart",
+                    "label": label,
+                    "spec": chart_spec
+                }
+            }
+        })
+    };
+
+    let spec = json!({
+        "metadata": { "title": "StackedArea Layout Audit" },
+        "defaultPageSize": { "width": 520.0, "height": 300.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [
+            chart_page("p-basic", 460.0, 250.0, "area-basic", json!({
+                "type": "stackedArea",
+                "categories": ["FY22", "FY23", "FY24", "FY25E"],
+                "series": [
+                    { "name": "Core", "values": [40.0, 45.0, 50.0, 55.0] },
+                    { "name": "Cloud", "values": [15.0, 25.0, 35.0, 45.0] }
+                ],
+                "forecastStart": 3,
+                "valueFmt": "${:.0f}M"
+            })),
+            chart_page("p-secondary", 480.0, 260.0, "area-secondary", json!({
+                "type": "stackedArea",
+                "categories": ["FY22", "FY23", "FY24", "FY25E"],
+                "series": [
+                    { "name": "Core", "values": [40.0, 45.0, 50.0, 55.0] },
+                    { "name": "Cloud", "values": [15.0, 25.0, 35.0, 45.0] }
+                ],
+                "endLabels": "none",
+                "marks": [{
+                    "type": "lineOverlay",
+                    "values": [0.20, 0.25, 0.30, 0.35],
+                    "axis": {
+                        "type": "secondary",
+                        "axisLabel": "Margin",
+                        "valueFmt": "{:.0%}",
+                        "yLim": { "min": 0.0, "max": 0.5 }
+                    },
+                    "label": "GM%"
+                }]
+            })),
+            chart_page("p-clipped", 460.0, 250.0, "area-clipped", json!({
+                "type": "stackedArea",
+                "categories": ["Q1", "Q2", "Q3"],
+                "series": [
+                    { "name": "Core", "values": [40.0, 60.0, 45.0] },
+                    { "name": "Cloud", "values": [20.0, 40.0, 25.0] }
+                ],
+                "yLim": { "min": 0.0, "max": 50.0 }
+            })),
+            chart_page("p-share", 460.0, 250.0, "area-share", json!({
+                "type": "stackedArea",
+                "categories": ["FY23", "FY24", "FY25"],
+                "series": [
+                    { "name": "Cloud", "values": [0.45, 0.55, 0.65] },
+                    { "name": "Legacy", "values": [0.55, 0.45, 0.35] }
+                ],
+                "valueFmt": "{:.0%}"
+            }))
+        ]
+    });
+
+    let compiled = compile_value(&spec, &fonts, &images);
+    assert!(
+        compiled.diagnostics().is_empty(),
+        "expected 0 diagnostics, got {:?}",
+        compiled.diagnostics()
+    );
+    let md = compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+    let md_repeat = compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+    assert_eq!(md, md_repeat);
+
+    let line_for = |label: &str| -> &str {
+        let needle = format!("`chart` (`{label}`)");
+        md.lines()
+            .find(|line| line.contains(&needle))
+            .unwrap_or_else(|| panic!("missing line for `{label}` in:\n{md}"))
+    };
+
+    let basic = line_for("area-basic");
+    assert!(
+        basic.contains("| stackedArea | plotBox: ")
+            && basic.ends_with("pt | y: [0, 100]")
+            && !basic.contains("| x:")
+            && !basic.contains("| y2:")
+            && !basic.contains("| clipped"),
+        "unexpected area-basic line: {basic}"
+    );
+
+    let secondary = line_for("area-secondary");
+    assert!(
+        secondary.contains("| stackedArea | plotBox: ")
+            && secondary.ends_with("pt | y: [0, 100] | y2: [0, 0.5]")
+            && !secondary.contains("| clipped"),
+        "unexpected area-secondary line: {secondary}"
+    );
+
+    let clipped = line_for("area-clipped");
+    assert!(
+        clipped.contains("| stackedArea | plotBox: ")
+            && clipped.ends_with("pt | y: [0, 50] | clipped"),
+        "unexpected area-clipped line: {clipped}"
+    );
+
+    let share = line_for("area-share");
+    assert!(
+        share.contains("| stackedArea | plotBox: ")
+            && share.ends_with("pt | y: [0, 1]")
+            && !share.contains("| clipped"),
+        "unexpected area-share line: {share}"
+    );
+}

@@ -443,8 +443,9 @@ pub struct VarianceBridgeStepSpec {
     pub value: f64,
 }
 
-/// Single named dense bar series inside `StackedTimelineBarsSpec`, `StackedHorizontalBarsSpec`,
-/// `GroupedBarsSpec`, and `GroupedHorizontalBarsSpec`.
+/// Single named dense bar or area series inside `StackedTimelineBarsSpec`,
+/// `StackedHorizontalBarsSpec`, `GroupedBarsSpec`, `GroupedHorizontalBarsSpec`, and
+/// `StackedAreaSpec`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BarSeriesSpec {
@@ -564,6 +565,32 @@ pub struct MultiScenarioLinesSpec {
     pub y_lim: Option<AxisLimitsSpec>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub domain_mode: Option<ValueDomainMode>,
+    #[serde(default, skip_serializing_if = "EndLabelMode::is_default")]
+    pub end_labels: EndLabelMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legend_loc: Option<ChartLegendLoc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legend_ncol: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<ChartMarkSpec>,
+}
+
+/// Canonical `stackedArea` vertical stacked area chart preset specification.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StackedAreaSpec {
+    pub categories: Vec<String>,
+    pub series: Vec<BarSeriesSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forecast_start: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub axis_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_fmt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub y_lim: Option<AxisLimitsSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fill_opacity: Option<f32>,
     #[serde(default, skip_serializing_if = "EndLabelMode::is_default")]
     pub end_labels: EndLabelMode,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1067,6 +1094,7 @@ pub enum ChartSpec {
     StackedTimelineBars(StackedTimelineBarsSpec),
     GroupedBars(GroupedBarsSpec),
     MultiScenarioLines(MultiScenarioLinesSpec),
+    StackedArea(StackedAreaSpec),
     VarianceBridge(VarianceBridgeSpec),
     HorizontalBars(HorizontalBarsSpec),
     GroupedHorizontalBars(GroupedHorizontalBarsSpec),

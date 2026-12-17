@@ -202,19 +202,19 @@ vRule(options: RuleOptions): RuleSpec;
 
 All numbers must be finite (`-0` normalizes to `+0`):
 
-- Dense `f64` chart data: `timelineBars.values[*]`, `stackedTimelineBars.series[*].values[*]`, `groupedBars.series[*].values[*]`, `varianceBridge.steps[*].value`, `horizontalBars.values[*]`, `groupedHorizontalBars.series[*].values[*]`, `stackedHorizontalBars.series[*].values[*]`, `footballField.ranges[*].{low,high,midpoint}`, `scatter.series[*].points[*].{x,y}`, `bubble.series[*].points[*].{x,y,size}`, `bubble.sizeMax`, `pie.slices[*].value`, and `donut.slices[*].value`.
+- Dense `f64` chart data: `timelineBars.values[*]`, `stackedTimelineBars.series[*].values[*]`, `groupedBars.series[*].values[*]`, `stackedArea.series[*].values[*]`, `varianceBridge.steps[*].value`, `horizontalBars.values[*]`, `groupedHorizontalBars.series[*].values[*]`, `stackedHorizontalBars.series[*].values[*]`, `footballField.ranges[*].{low,high,midpoint}`, `scatter.series[*].points[*].{x,y}`, `bubble.series[*].points[*].{x,y,size}`, `bubble.sizeMax`, `pie.slices[*].value`, and `donut.slices[*].value`.
 - Sparse `f64 | null` chart data: `multiScenarioLines.series[*].values[*]` and `lineOverlay.values[*]`.
 - `f64` chart limits & marks: `yLim.{min,max}`, `xLim.{min,max}`, secondary `lineOverlay.axis.yLim.{min,max}`, categorical mark `value` (`referenceLine`, `pointMarker`, `callout`), `value` `band.span.{start,end}`, `growthArrow.{startValue,endValue}`, and XY mark `value` (`referenceLine`), `{x,y}` (`pointMarker`, `callout`), and `span.{start,end}` (`band`).
 - `u16` (`1..=1000`): Font `weight` and `strongWeight` (`0` or `1001..=65535` -> `INVALID_VALUE`; negative, fractional, or `> 65535` -> `INVALID_JSON`). `flex`/`fr`/`stroke`/`border`/`rule` `weight` fields are `f32`.
 - `u32` (`>= 0`): `grid` `col`/`row`, `forecastStart`, `highlightIndex`, `categoryLine.categoryIndex`, `band.span.{startIndex,endIndex}`, `pointMarker.categoryIndex`, `growthArrow.{startIndex,endIndex,startSeriesIndex,endSeriesIndex}`, and `callout.categoryIndex`.
 - `u32` (`>= 1`): `colSpan`, `rowSpan`, `list` number marker `start`, and `legendNcol` (`0` -> `INVALID_VALUE`). Negative, fractional, or `> 4_294_967_295` values fail JSON parsing with `INVALID_JSON` (values overflowing `f32` fail earlier in TS builders / `serializeDocumentSpec` with `INVALID_VALUE`).
-- `f32`: All other numeric fields (including `band.opacity`, `bubble.fillOpacity`, `donut.innerRadiusRatio`, and negative-allowed `letterSpacing`).
+- `f32`: All other numeric fields (including `band.opacity`, `bubble.fillOpacity`, `stackedArea.fillOpacity`, `donut.innerRadiusRatio`, and negative-allowed `letterSpacing`).
 
 ### Numeric Range Bounds
 
-- `>= 0`: `padding`, `cellPadding`, `headerPadding`, `gap`, `colGap`, `rowGap`, `radius`, `inset`, `pt`, `indent`, `subIndent`, `itemGap`, double-border `gap`, `width`, `height`, `maxWidth`.
+- `>= 0`: `padding`, `cellPadding`, `headerPadding`, `gap`, `colGap`, `rowGap`, `radius`, `inset`, `pt`, `indent`, `subIndent`, `itemGap`, double-border `gap`, `width`, `height`, `maxWidth`, and `stackedArea.series[*].values[*]`.
 - `> 0`: Page `width`/`height`, `flex`/`fr` weight, `aspect`, stroke/border/rule `weight`, font `size`, `leading`, vector list marker dimensions, chart theme `compactThresholds`/`minPlotSize`/`typography` sizes, `bubble` `point.size`/`sizeMax`, and `pie`/`donut` `slices[*].value`.
-- `0..=1`: `box.opacity`, `band.opacity`, `bubble.fillOpacity`, and gradient coordinates/offsets.
+- `0..=1`: `box.opacity`, `band.opacity`, `bubble.fillOpacity`, `stackedArea.fillOpacity`, and gradient coordinates/offsets.
 - `0.25..=0.85`: `donut.innerRadiusRatio` (`INVALID_VALUE` outside range).
 
 ### Control Characters, Blank Strings & Capacity

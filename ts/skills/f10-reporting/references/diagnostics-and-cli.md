@@ -86,7 +86,7 @@ Check codes with `isDiagnosticCode(value)`. Compiler diagnostics never set both 
   - Fix: Register fallback fonts (`FontSet`, `--font`/`--font-dir`) and append via `appendFallbackFonts`/`withFallbackFonts`, or replace unsupported characters.
 - `CHART_TOO_SMALL`: Inner `plotBox` `< minPlotSize`, polar circle diameter `< min(minPlotSize.width, minPlotSize.height)`, or polar `right` legend taller than vertical viewport minus outer padding. Clears the chart body and skips `CHART_LABEL_COLLISION`.
   - `MISSING_GLYPH` parity: Even under `CHART_TOO_SMALL`, Pass 3 still reports `MISSING_GLYPH` for frame/axis/legend text (including secondary axis ticks/label, rendered `lineOverlay` legend labels, and rendered `bubble` size legends when `sizeLegendLoc !== "none"`).
-  - Pre-measured labels also preserve `MISSING_GLYPH` parity: `multiScenarioLines` endpoints, explicit-`yLim` vertical bar labels/totals, horizontal/stacked-horizontal/`footballField` labels, `segmentLabels: "fit"` nonzero labels, `scatter`/`bubble` `point.label`, in-domain `growthArrow` pills, and `pie`/`donut` slice labels, legend labels, and `centerValue`/`centerLabel`.
+  - Pre-measured labels also preserve `MISSING_GLYPH` parity: `multiScenarioLines` / `stackedArea` endpoints, explicit-`yLim` vertical bar labels/totals, horizontal/stacked-horizontal/`footballField` labels, `segmentLabels: "fit"` nonzero labels, `scatter`/`bubble` `point.label`, in-domain `growthArrow` pills, and `pie`/`donut` slice labels, legend labels, and `centerValue`/`centerLabel`.
   - Fix: Enlarge chart slot, move/hide legend (or raise `legendNcol`), switch polar `labelPlacement`, disable `endLabels`, shorten labels, or lower `minPlotSize`/chart typography.
 - `CHART_LABEL_COLLISION`: Aggregated per chart when chart labels, legends, or callouts collide or exit viewport bounds:
   - Prefixes: `"chart value labels overlap"` (bar/bridge/footballField presets with `showValues: true`, or stacked bars with `showTotals: false, segmentLabels: "fit"`), `"chart total labels overlap"` (stacked bars with `showTotals: true, segmentLabels: "none"`), `"polar chart labels collide"` (`pie`/`donut`), and `"chart labels overlap"` (all other Cartesian/XY cases including `scatter`/`bubble`).
@@ -177,7 +177,7 @@ Binary `f10` runs on Node `>=22.18.0` with zero runtime dependencies. Bare `f10`
 
 - Keep slide sizes uniform: OOXML allows one slide size per deck (`72..=4032pt` / `1..=56in`). Use identical `PageSpec` dimensions for dual PDF + PPTX; mixed-size decks emit PDF cleanly but fail PPTX with `PPTX_EMIT_FAILED`.
 - Know what groups: Layout containers (`stack`, `row`, `grid`, `layer`) emit flat in z-order to avoid ungrouping friction, and painted single-child `box -> text` nodes merge into one `<p:sp>` when alignment and corner insets allow.
-- Charts group cleanly: Only `chart` nodes emit as grouped `<p:grpSp>` shapes so all 13 presets and 11 marks remain pixel-accurate and click-through editable.
+- Charts group cleanly: Only `chart` nodes emit as grouped `<p:grpSp>` shapes so all 14 presets and 11 marks remain pixel-accurate and click-through editable.
 
 ### Font Mapping & Host Metric Drift
 

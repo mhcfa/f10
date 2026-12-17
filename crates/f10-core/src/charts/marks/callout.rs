@@ -21,7 +21,9 @@ use crate::charts::marks::geom::{
 use crate::charts::marks::point_marker::{
     POINT_MARKER_HALO_STROKE_PT, POINT_MARKER_RADIUS_COMPACT_PT, POINT_MARKER_RADIUS_REGULAR_PT,
 };
-use crate::charts::marks::scoring::{compute_hard_overlap_area, compute_series_overlap_score};
+use crate::charts::marks::scoring::{
+    compute_hard_overlap_area, compute_series_area_overlap, compute_series_hard_overlap_score,
+};
 use crate::charts::marks::{CalloutMark, OverlayMarksOutcome, resolve_callout_color};
 use crate::charts::scales::normalize_f64_zero;
 use crate::charts::scene::{
@@ -234,6 +236,7 @@ struct CalloutScore {
     anchor_dot_hard_hits: usize,
     leader_hard_crossings: usize,
     card_series_overlap_score: f64,
+    card_area_overlap_area: f64,
     leader_series_crossings: usize,
     plot_outside_area: f64,
     tier_idx: usize,
@@ -254,6 +257,10 @@ impl CalloutScore {
             .then_with(|| {
                 normalize_f64_zero(self.card_series_overlap_score)
                     .total_cmp(&normalize_f64_zero(other.card_series_overlap_score))
+            })
+            .then_with(|| {
+                normalize_f64_zero(self.card_area_overlap_area)
+                    .total_cmp(&normalize_f64_zero(other.card_area_overlap_area))
             })
             .then_with(|| {
                 self.leader_series_crossings
@@ -391,7 +398,9 @@ fn score_callout_candidates(
         let plot_outside_area = cand.outside_area(scoring_env.canvas_env.plot_aabb);
         let card_hard_overlap_area = compute_hard_overlap_area(cand, hard_obstacles);
         let card_series_overlap_score =
-            compute_series_overlap_score(cand, scoring_env.series_obstacles);
+            compute_series_hard_overlap_score(cand, scoring_env.series_obstacles);
+        let card_area_overlap_area =
+            compute_series_area_overlap(cand, scoring_env.series_obstacles);
 
         let (bx, by) = cand.closest_point(ax, ay);
         let leader_crossings = count_leader_crossings(
@@ -413,6 +422,7 @@ fn score_callout_candidates(
             anchor_dot_hard_hits,
             leader_hard_crossings: leader_crossings.hard,
             card_series_overlap_score,
+            card_area_overlap_area,
             leader_series_crossings: leader_crossings.series,
             plot_outside_area,
             tier_idx,
@@ -1201,6 +1211,7 @@ mod tests {
         let series_near_only = SeriesObstacles {
             rects: vec![near_box],
             segments: vec![near_seg],
+            areas: Vec::new(),
         };
         let placed_near = [near_seg];
 
@@ -1262,6 +1273,7 @@ mod tests {
                 x2: 16.0,
                 y2: 55.0,
             }],
+            areas: Vec::new(),
         };
         let far_res = count_leader_crossings(
             LeaderRayQuery {

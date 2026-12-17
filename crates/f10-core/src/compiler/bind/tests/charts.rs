@@ -2124,3 +2124,153 @@ fn category_line_scenario_2_pass2_scoped_light_and_dark_theme_color_binding() {
         })]
     );
 }
+
+#[test]
+fn c11_scenario_3_stacked_area_pass2_scoped_light_dark_theme_and_marks_binding() {
+    use std::num::NonZeroUsize;
+    use std::sync::Arc;
+
+    use crate::charts::{ChartMark, ChartRenderSpec};
+    use crate::spec::{ChartLegendLoc, EndLabelMode};
+
+    let fonts = default_latin_fonts();
+    let mut doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "id": "light-page",
+            "root": {
+                "type": "chart",
+                "label": "light-area",
+                "spec": {
+                    "type": "stackedArea",
+                    "categories": ["Q1", "Q2", "Q3"],
+                    "series": [
+                        { "name": "Core", "values": [40.0, 45.0, 50.0], "color": "accent" },
+                        { "name": "Cloud", "values": [15.0, 22.0, 30.0] }
+                    ],
+                    "forecastStart": 2,
+                    "fillOpacity": 0.7,
+                    "marks": [
+                        { "type": "referenceLine", "value": 75.0, "label": "Target", "color": "lightOnly" },
+                        { "type": "callout", "categoryIndex": 2, "value": 80.0, "text": "Peak" }
+                    ]
+                }
+            }
+        },
+        {
+            "type": "page",
+            "id": "dark-page",
+            "theme": "dark",
+            "root": {
+                "type": "chart",
+                "label": "dark-area",
+                "spec": {
+                    "type": "stackedArea",
+                    "categories": ["Q1", "Q2", "Q3"],
+                    "series": [
+                        { "name": "Core", "values": [30.0, 35.0, 40.0], "color": "darkOnly" },
+                        { "name": "AI", "values": [5.0, 12.0, 24.0], "color": "#f59e0bcc" }
+                    ],
+                    "yLim": { "min": 0.0, "max": 80.0 },
+                    "endLabels": "none",
+                    "legendLoc": "bottom",
+                    "legendNcol": 2,
+                    "marks": [
+                        {
+                            "type": "band",
+                            "span": { "type": "value", "start": 50.0, "end": 70.0 },
+                            "color": "darkOnly"
+                        },
+                        {
+                            "type": "lineOverlay",
+                            "values": [0.2, 0.25, 0.3],
+                            "axis": { "type": "secondary", "axisLabel": "Margin" },
+                            "color": "darkOnly"
+                        }
+                    ]
+                }
+            }
+        }
+    ]));
+
+    let chart_theme = json!({
+        "fontRole": "sans",
+        "series": ["ink", "#10b981"],
+        "actualColor": "ink",
+        "forecastColor": "#93c5fd",
+        "positiveColor": "#166534",
+        "negativeColor": "#991b1b",
+        "mutedBarColor": "#a1a1a1",
+        "axisColor": "border",
+        "gridColor": "border",
+        "labelColor": "ink",
+        "mutedLabelColor": "#94a3b8",
+        "forecastZoneFill": "#f1f5f9b4",
+        "legendCardFill": "#ffffffeb",
+        "legendCardBorder": "border",
+        "calloutFill": "bg",
+        "referenceLineColor": "#94a3b8",
+        "markerHaloColor": "bg",
+        "compactThresholds": { "narrowWidth": 280.0, "shortHeight": 180.0 },
+        "minPlotSize": { "width": 70.0, "height": 45.0 },
+        "typography": {
+            "regular": { "tickSize": 8.0, "axisLabelSize": 8.5, "valueSize": 8.0, "legendSize": 8.0 },
+            "compact": { "tickSize": 6.5, "axisLabelSize": 7.0, "valueSize": 6.5, "legendSize": 6.5 }
+        }
+    });
+    doc["themes"]["light"]["chart"] = chart_theme.clone();
+    doc["themes"]["dark"]["chart"] = chart_theme;
+
+    let bound_a = bind_value(&doc, &fonts).unwrap();
+    let bound_b = bind_value(&doc, &fonts).unwrap();
+    assert_eq!(bound_a, bound_b);
+
+    // Page 0 root (NodeId 0): light stackedArea.
+    let BoundNode::Chart(light_chart) = &bound_a.node(NodeId::new(0)).unwrap().kind else {
+        panic!("expected light stackedArea chart at node 0");
+    };
+    assert!(Arc::ptr_eq(
+        &light_chart.theme,
+        bound_a.themes["light"].chart.as_ref().unwrap()
+    ));
+    assert_eq!(light_chart.spec.preset_name(), "stackedArea");
+    let ChartRenderSpec::StackedArea(ref light_sa) = light_chart.spec else {
+        panic!("expected ChartRenderSpec::StackedArea");
+    };
+    assert_eq!(light_sa.forecast_start, Some(2));
+    assert_eq!(light_sa.fill_opacity, Some(0.7));
+    assert_eq!(light_sa.end_labels, EndLabelMode::NameAndValue);
+    assert_eq!(light_sa.series[0].color, Some(rgba(0x25, 0x63, 0xeb, 0xff)));
+    assert_eq!(light_sa.series[1].color, None);
+    let ChartMark::ReferenceLine(ref l_rl) = light_sa.marks[0] else {
+        panic!("expected ReferenceLine");
+    };
+    assert_eq!(l_rl.color, Some(rgba(0xe5, 0xe7, 0xeb, 0xff)));
+
+    // Page 1 root (NodeId 1): dark stackedArea.
+    let BoundNode::Chart(dark_chart) = &bound_a.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected dark stackedArea chart at node 1");
+    };
+    assert!(Arc::ptr_eq(
+        &dark_chart.theme,
+        bound_a.themes["dark"].chart.as_ref().unwrap()
+    ));
+    assert_eq!(dark_chart.spec.preset_name(), "stackedArea");
+    let ChartRenderSpec::StackedArea(ref dark_sa) = dark_chart.spec else {
+        panic!("expected ChartRenderSpec::StackedArea");
+    };
+    assert_eq!(dark_sa.y_lim, Some((0.0, 80.0)));
+    assert_eq!(dark_sa.end_labels, EndLabelMode::None);
+    assert_eq!(dark_sa.legend_loc, Some(ChartLegendLoc::Bottom));
+    assert_eq!(dark_sa.legend_ncol, NonZeroUsize::new(2));
+    assert_eq!(dark_sa.series[0].color, Some(rgba(0x22, 0xc5, 0x5e, 0xff)));
+    assert_eq!(dark_sa.series[1].color, Some(rgba(0xf5, 0x9e, 0x0b, 0xcc)));
+    let ChartMark::Band(ref d_band) = dark_sa.marks[0] else {
+        panic!("expected Band mark");
+    };
+    assert_eq!(d_band.color, Some(rgba(0x22, 0xc5, 0x5e, 0xff)));
+    let ChartMark::LineOverlay(ref d_lo) = dark_sa.marks[1] else {
+        panic!("expected LineOverlay mark");
+    };
+    assert_eq!(d_lo.color, Some(rgba(0x22, 0xc5, 0x5e, 0xff)));
+}

@@ -17,8 +17,9 @@ pub(crate) use chart::{
     FootballFieldSpec, GroupedBarsSpec, GroupedHorizontalBarsSpec, HorizontalBarsSpec,
     LineOverlayAxisSpec, MarkLabelPlacement, MultiScenarioLinesSpec, PieLegendLoc, PieSliceSpec,
     PieSpec, ScatterSpec, SegmentLabelMode, SeriesMarker, SliceLabelMode, SliceLabelPlacement,
-    StackedHorizontalBarsSpec, StackedTimelineBarsSpec, TimelineBarsSpec, ValueDomainMode,
-    VarianceBridgeSpec, XyAxis, XyBandSpanSpec, XyChartMarkSpec, resolve_marker_cycle,
+    StackedAreaSpec, StackedHorizontalBarsSpec, StackedTimelineBarsSpec, TimelineBarsSpec,
+    ValueDomainMode, VarianceBridgeSpec, XyAxis, XyBandSpanSpec, XyChartMarkSpec,
+    resolve_marker_cycle,
 };
 #[cfg(test)]
 pub(crate) use chart::{
@@ -3691,6 +3692,171 @@ mod tests {
             serde_json::from_value::<XyChartMarkSpec>(json!({
                 "type": "categoryLine",
                 "categoryIndex": 0
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn c11_scenario_1_stacked_area_serde_round_trip_defaults_and_rejections() {
+        use crate::spec::StackedAreaSpec;
+
+        // 1. Minimal canonical JSON deserializes with defaults (`endLabels = NameAndValue`, `marks = []`)
+        //    and omits default/None fields on re-serialize.
+        let minimal_json = json!({
+            "type": "stackedArea",
+            "categories": ["Q1", "Q2", "Q3"],
+            "series": [
+                { "name": "Core", "values": [40.0, 45.0, 50.0] },
+                { "name": "Cloud", "values": [20.0, 28.0, 35.0] }
+            ]
+        });
+        let parsed_min: ChartSpec = serde_json::from_value(minimal_json.clone()).unwrap();
+        assert_eq!(
+            parsed_min,
+            ChartSpec::StackedArea(StackedAreaSpec {
+                categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
+                series: vec![
+                    BarSeriesSpec {
+                        name: "Core".to_owned(),
+                        values: vec![40.0, 45.0, 50.0],
+                        color: None,
+                    },
+                    BarSeriesSpec {
+                        name: "Cloud".to_owned(),
+                        values: vec![20.0, 28.0, 35.0],
+                        color: None,
+                    },
+                ],
+                forecast_start: None,
+                axis_label: None,
+                value_fmt: None,
+                y_lim: None,
+                fill_opacity: None,
+                end_labels: EndLabelMode::NameAndValue,
+                legend_loc: None,
+                legend_ncol: None,
+                marks: Vec::new(),
+            })
+        );
+        let ser_min = serde_json::to_string(&parsed_min).unwrap();
+        assert!(!ser_min.contains("endLabels"));
+        assert!(!ser_min.contains("marks"));
+        assert!(!ser_min.contains("fillOpacity"));
+        assert_eq!(
+            serde_json::from_str::<Value>(&ser_min).unwrap(),
+            minimal_json
+        );
+        assert_eq!(
+            serde_json::from_str::<ChartSpec>(&ser_min).unwrap(),
+            parsed_min
+        );
+
+        // Explicit default `endLabels: "nameAndValue"` also omits `"endLabels"` on serialize.
+        let explicit_default: ChartSpec = serde_json::from_value(json!({
+            "type": "stackedArea",
+            "categories": ["Q1", "Q2"],
+            "series": [{ "name": "Core", "values": [10.0, 20.0] }],
+            "endLabels": "nameAndValue"
+        }))
+        .unwrap();
+        assert!(
+            !serde_json::to_string(&explicit_default)
+                .unwrap()
+                .contains("endLabels")
+        );
+
+        // 2. Full option set round-trips verbatim (including `endLabels: "none"`, `fillOpacity`, marks).
+        let full_json = json!({
+            "type": "stackedArea",
+            "categories": ["FY23", "FY24", "FY25E", "FY26E"],
+            "series": [
+                { "name": "Core", "values": [60.0, 65.0, 70.0, 75.0], "color": "accent" },
+                { "name": "Cloud", "values": [20.0, 30.0, 45.0, 60.0], "color": "#10b981" }
+            ],
+            "forecastStart": 2,
+            "axisLabel": "ARR ($M)",
+            "valueFmt": "${:.0f}M",
+            "yLim": { "min": 0.0, "max": 160.0 },
+            "fillOpacity": 0.65,
+            "endLabels": "none",
+            "legendLoc": "top",
+            "legendNcol": 2,
+            "marks": [
+                {
+                    "type": "referenceLine",
+                    "value": 100.0,
+                    "label": "Target",
+                    "color": "ink"
+                },
+                {
+                    "type": "callout",
+                    "categoryIndex": 3,
+                    "value": 135.0,
+                    "text": "Scale inflection"
+                }
+            ]
+        });
+        let parsed_full: ChartSpec = serde_json::from_value(full_json.clone()).unwrap();
+        let ser_full = serde_json::to_string(&parsed_full).unwrap();
+        let reparsed_full: ChartSpec = serde_json::from_str(&ser_full).unwrap();
+        assert_eq!(reparsed_full, parsed_full);
+        assert!(ser_full.contains("\"endLabels\":\"none\""));
+        assert!(ser_full.contains("\"fillOpacity\":0.65"));
+
+        // `endLabels: "name"` also round-trips verbatim.
+        let name_mode: ChartSpec = serde_json::from_value(json!({
+            "type": "stackedArea",
+            "categories": ["Q1", "Q2"],
+            "series": [{ "name": "Core", "values": [10.0, 20.0] }],
+            "endLabels": "name"
+        }))
+        .unwrap();
+        assert!(
+            serde_json::to_string(&name_mode)
+                .unwrap()
+                .contains("\"endLabels\":\"name\"")
+        );
+
+        // 3. Full DocumentSpec round-trip with stackedArea node.
+        let mut doc = minimal_document_json();
+        doc["pages"][0]["root"] = json!({
+            "type": "chart",
+            "label": "arr-mix",
+            "spec": full_json
+        });
+        let parsed_doc: DocumentSpec = serde_json::from_value(doc).unwrap();
+        let ser_doc = serde_json::to_string(&parsed_doc).unwrap();
+        assert_eq!(
+            serde_json::from_str::<DocumentSpec>(&ser_doc).unwrap(),
+            parsed_doc
+        );
+
+        // 4. Strict unknown-field and missing-field rejections.
+        for bad in [
+            json!({ "type": "stackedArea", "categories": ["Q1", "Q2"], "series": [{ "name": "A", "values": [1.0, 2.0] }], "domainMode": "autoFit" }),
+            json!({ "type": "stackedArea", "categories": ["Q1", "Q2"], "series": [{ "name": "A", "values": [1.0, 2.0] }], "showTotals": true }),
+            json!({ "type": "stackedArea", "categories": ["Q1", "Q2"], "series": [{ "name": "A", "values": [1.0, 2.0] }], "segmentLabels": "fit" }),
+            json!({ "type": "stackedArea", "categories": ["Q1", "Q2"], "series": [{ "name": "A", "values": [1.0, 2.0] }], "showValues": true }),
+            json!({ "type": "stackedArea", "categories": ["Q1", "Q2"], "series": [{ "name": "A", "values": [1.0, 2.0] }], "xLim": { "min": 0.0, "max": 10.0 } }),
+            json!({ "type": "stackedArea", "categories": ["Q1", "Q2"], "series": [{ "name": "A", "values": [1.0, 2.0] }], "stackMode": "percent" }),
+            json!({ "type": "stackedArea", "categories": ["Q1", "Q2"], "series": [{ "name": "A", "values": [1.0, 2.0] }], "fill_opacity": 0.5 }),
+            json!({ "type": "stackedArea", "categories": ["Q1", "Q2"], "series": [{ "name": "A", "values": [1.0, 2.0] }], "end_labels": "none" }),
+            json!({ "type": "stackedArea", "categories": ["Q1", "Q2"], "series": [{ "name": "A", "values": [1.0, 2.0], "marker": "circle" }] }),
+            json!({ "type": "stackedArea", "categories": ["Q1", "Q2"], "series": [{ "name": "A", "values": [1.0, null] }] }),
+            json!({ "type": "stackedArea", "series": [{ "name": "A", "values": [1.0, 2.0] }] }),
+            json!({ "type": "stackedArea", "categories": ["Q1", "Q2"] }),
+        ] {
+            assert!(
+                serde_json::from_value::<ChartSpec>(bad.clone()).is_err(),
+                "expected ChartSpec::StackedArea rejection for {bad}"
+            );
+        }
+        assert!(
+            serde_json::from_value::<StackedAreaSpec>(json!({
+                "categories": ["Q1", "Q2"],
+                "series": [{ "name": "A", "values": [1.0, 2.0] }],
+                "extra": 1
             }))
             .is_err()
         );

@@ -1,31 +1,33 @@
 //! Pass 1 validation for vertical chart presets (`timelineBars`, `stackedTimelineBars`,
-//! `groupedBars`, `varianceBridge`, and `multiScenarioLines`).
+//! `groupedBars`, `varianceBridge`, `multiScenarioLines`, and `stackedArea`).
 
 use super::common::{
     AutoDomainInputs, StackedBarPrefixInput, check_formatted_value,
-    validate_auto_domain_with_mark_attribution, validate_categories_list, validate_category_index,
-    validate_explicit_lim, validate_finite_f64, validate_grouped_bar_prefix, validate_legend_ncol,
-    validate_non_blank_text, validate_optional_color_spec, validate_optional_non_blank_text,
-    validate_optional_value_fmt, validate_single_series_value_fmt, validate_single_series_values,
-    validate_stacked_bar_prefix, validate_zero_anchored_bar_limits,
+    validate_auto_domain_with_mark_attribution, validate_bar_series_list, validate_categories_list,
+    validate_category_index, validate_explicit_lim, validate_finite_f64,
+    validate_grouped_bar_prefix, validate_legend_ncol, validate_non_blank_text,
+    validate_optional_color_spec, validate_optional_non_blank_text, validate_optional_value_fmt,
+    validate_single_series_value_fmt, validate_single_series_values, validate_stacked_bar_prefix,
+    validate_zero_anchored_bar_limits,
 };
 use super::marks::{
     ChartMarksContext, collect_validated_mark_values, has_validated_secondary_line_overlay,
     validate_chart_marks,
 };
 use super::{
-    ValidatedGroupedBars, ValidatedLineSeries, ValidatedMultiScenarioLines,
+    ValidatedGroupedBars, ValidatedLineSeries, ValidatedMultiScenarioLines, ValidatedStackedArea,
     ValidatedStackedTimelineBars, ValidatedTimelineBars, ValidatedVarianceBridge,
     ValidatedVarianceBridgeStep,
 };
 use crate::charts::bars::ValueLabelHeadroom;
+use crate::charts::stacked_area::{StackedAreaAccumError, accumulate_stacked_area};
 use crate::charts::variance_bridge::accumulate_bridge_steps;
 use crate::charts::{ChartOrientation, ValueDomainMode};
-use crate::compiler::ingest::validate::ActiveTheme;
+use crate::compiler::ingest::validate::{ActiveTheme, validate_unit_interval};
 use crate::error::F10Error;
 use crate::spec::{
-    BridgeStepKind, EndLabelMode, GroupedBarsSpec, MultiScenarioLinesSpec, StackedTimelineBarsSpec,
-    TimelineBarsSpec, VarianceBridgeSpec,
+    BridgeStepKind, EndLabelMode, GroupedBarsSpec, MultiScenarioLinesSpec, StackedAreaSpec,
+    StackedTimelineBarsSpec, TimelineBarsSpec, VarianceBridgeSpec,
 };
 
 pub(super) fn validate_timeline_bars(
@@ -423,6 +425,154 @@ pub(super) fn validate_multi_scenario_lines(
         value_fmt,
         y_lim,
         domain_mode: spec.domain_mode,
+        end_labels: spec.end_labels,
+        legend_loc: spec.legend_loc,
+        legend_ncol,
+        marks,
+    })
+}
+
+pub(super) fn validate_stacked_area(
+    spec: &StackedAreaSpec,
+    spec_path: &str,
+    active_theme: ActiveTheme<'_>,
+) -> Result<ValidatedStackedArea, F10Error> {
+    validate_categories_list(&spec.categories, "stackedArea", spec_path)?;
+    if spec.categories.len() < 2 {
+        return Err(F10Error::InvalidChart {
+            ast_path: format!("{spec_path}.categories"),
+            reason: format!(
+                "stackedArea `categories` must contain at least 2 categories (got {})",
+                spec.categories.len()
+            ),
+        });
+    }
+
+    let series_path = format!("{spec_path}.series");
+    let validated_series = validate_bar_series_list(
+        &spec.series,
+        spec.categories.len(),
+        "stackedArea",
+        &series_path,
+        active_theme,
+    )?;
+
+    let series_slices: Vec<&[f64]> = validated_series
+        .iter()
+        .map(|s| s.values.as_slice())
+        .collect();
+    let layers = accumulate_stacked_area(spec.categories.len(), &series_slices).map_err(|err| {
+        match err {
+            StackedAreaAccumError::NegativeValue {
+                series_idx,
+                category_idx,
+                value,
+            } => F10Error::InvalidChart {
+                ast_path: format!("{series_path}[{series_idx}].values[{category_idx}]"),
+                reason: format!("stackedArea values must be >= 0 (got {value})"),
+            },
+            StackedAreaAccumError::Overflow {
+                series_idx,
+                category_idx,
+            } => F10Error::InvalidChart {
+                ast_path: format!("{series_path}[{series_idx}].values[{category_idx}]"),
+                reason: format!(
+                    "stackedArea cumulative sum at category {category_idx} overflows finite f64 range"
+                ),
+            },
+        }
+    })?;
+    let totals = layers.totals();
+
+    let forecast_start = validate_category_index(
+        spec.forecast_start,
+        spec.categories.len(),
+        "forecastStart",
+        spec_path,
+    )?;
+    let axis_label = validate_optional_non_blank_text(
+        spec.axis_label.as_deref(),
+        "axisLabel",
+        &format!("{spec_path}.axisLabel"),
+    )?;
+    let fill_opacity = match spec.fill_opacity {
+        Some(raw) => Some(validate_unit_interval(
+            raw,
+            &format!("{spec_path}.fillOpacity"),
+        )?),
+        None => None,
+    };
+
+    let value_fmt = validate_optional_value_fmt(
+        spec.value_fmt.as_deref(),
+        "valueFmt",
+        spec_path,
+        |parsed| {
+            for (s_idx, s) in validated_series.iter().enumerate() {
+                for (c_idx, &val) in s.values.iter().enumerate() {
+                    check_formatted_value(parsed.format(val), "valueFmt", || {
+                        format!("{series_path}[{s_idx}].values[{c_idx}]")
+                    })?;
+                }
+            }
+            for (c_idx, &total) in totals.iter().enumerate() {
+                if let Err(err) = parsed.format(total) {
+                    return Err(F10Error::InvalidChart {
+                        ast_path: series_path.clone(),
+                        reason: format!(
+                            "category {c_idx} cumulative total cannot be formatted with `valueFmt`: {err}"
+                        ),
+                    });
+                }
+            }
+            Ok(())
+        },
+    )?;
+
+    let marks = validate_chart_marks(
+        &spec.marks,
+        ChartMarksContext {
+            category_count: spec.categories.len(),
+            slot_field: "categories",
+            orientation: ChartOrientation::Vertical,
+            clustered_series_count: None,
+            primary_value_fmt: value_fmt.as_ref(),
+            spec_path,
+            active_theme,
+        },
+    )?;
+    if spec.end_labels != EndLabelMode::None && has_validated_secondary_line_overlay(&marks) {
+        return Err(F10Error::InvalidChart {
+            ast_path: format!("{spec_path}.endLabels"),
+            reason: "stackedArea cannot combine a secondary `lineOverlay` with `endLabels` other than `\"none\"`".to_owned(),
+        });
+    }
+    let mark_values = collect_validated_mark_values(&marks);
+
+    let y_lim = validate_zero_anchored_bar_limits(
+        spec.y_lim,
+        "yLim",
+        AutoDomainInputs {
+            domain_values: totals,
+            mark_values: &mark_values,
+            value_fmt: value_fmt.as_ref(),
+            data_path: &series_path,
+            spec_path,
+        },
+        ValueLabelHeadroom::Disabled,
+        "series",
+    )?;
+
+    let legend_ncol = validate_legend_ncol(spec.legend_ncol, spec_path)?;
+
+    Ok(ValidatedStackedArea {
+        categories: spec.categories.clone(),
+        series: validated_series,
+        forecast_start,
+        axis_label,
+        value_fmt,
+        y_lim,
+        fill_opacity,
         end_labels: spec.end_labels,
         legend_loc: spec.legend_loc,
         legend_ncol,

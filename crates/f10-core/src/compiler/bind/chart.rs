@@ -10,9 +10,10 @@ use crate::charts::{
     FootballFieldInput, FootballFieldRangeInput, GroupedBarsInput, GroupedHorizontalBarsInput,
     GrowthArrowMark, HorizontalBarsInput, LineOverlayAxis, LineOverlayMark, LineSeriesInput,
     MultiScenarioLinesInput, PieInput, PieSliceInput, PointMarkerMark, ReferenceLineMark,
-    ScatterInput, ScatterPointInput, ScatterSeriesInput, StackedHorizontalBarsInput,
-    StackedTimelineBarsInput, TimelineBarsInput, VarianceBridgeInput, VarianceBridgeStepInput,
-    XyBandMark, XyBandSpan, XyCalloutMark, XyChartMark, XyPointMarkerMark, XyReferenceLineMark,
+    ScatterInput, ScatterPointInput, ScatterSeriesInput, StackedAreaInput,
+    StackedHorizontalBarsInput, StackedTimelineBarsInput, TimelineBarsInput, VarianceBridgeInput,
+    VarianceBridgeStepInput, XyBandMark, XyBandSpan, XyCalloutMark, XyChartMark, XyPointMarkerMark,
+    XyReferenceLineMark,
 };
 use crate::compiler::bind::hydrate::{
     FontStackInterner, PathNode, resolve_color, resolve_optional_color,
@@ -288,6 +289,29 @@ pub(super) fn bind_chart(
                 end_labels: msl.end_labels,
                 legend_loc: msl.legend_loc,
                 legend_ncol: msl.legend_ncol,
+                marks,
+            })
+        }
+        ValidatedChartSpec::StackedArea(sa) => {
+            let series = bind_bar_series(
+                sa.series,
+                theme_id,
+                &theme.colors,
+                spec_path.field("series"),
+            )?;
+            let marks =
+                bind_chart_marks(sa.marks, theme_id, &theme.colors, spec_path.field("marks"))?;
+            ChartRenderSpec::StackedArea(StackedAreaInput {
+                categories: sa.categories,
+                series,
+                forecast_start: sa.forecast_start,
+                axis_label: sa.axis_label,
+                value_fmt: sa.value_fmt,
+                y_lim: sa.y_lim,
+                fill_opacity: sa.fill_opacity,
+                end_labels: sa.end_labels,
+                legend_loc: sa.legend_loc,
+                legend_ncol: sa.legend_ncol,
                 marks,
             })
         }

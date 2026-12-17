@@ -17,7 +17,7 @@ use crate::charts::scene::{
 };
 use crate::charts::theme::resolve_legible_label_color;
 use crate::geometry::{Point, Pt, Rect};
-use crate::spec::StrokeStyle;
+use crate::spec::{Rgba, StrokeStyle};
 
 use super::series::marker_obstacle_extent;
 use super::{END_LABEL_WEIGHT, PreparedEndLabel, PreparedSeries, category_center};
@@ -38,27 +38,40 @@ pub(crate) struct PavLabelInput {
     pub bottom_offset: f64,
 }
 
-pub(super) struct RightEdgeCandidate<'a> {
-    series: &'a PreparedSeries,
-    label: &'a PreparedEndLabel,
-    clamped_point_y: f64,
+/// Tie-break order for right-edge PAV endpoint labels sharing an identical `target_y`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RightEdgeTieBreak {
+    SeriesIndexAscending,
+    SeriesIndexDescending,
+}
+
+/// One right-edge direct endpoint label candidate relaxed via 1D PAV and emitted outside `plot_box`.
+pub(crate) struct RightEdgeEndLabelItem<'a> {
+    pub(crate) series_idx: usize,
+    pub(crate) text: &'a str,
+    pub(crate) color: Rgba,
+    pub(crate) metrics: TextBoxMetrics,
+    pub(crate) top_offset: f64,
+    pub(crate) bottom_offset: f64,
+    pub(crate) target_y: f64,
+    pub(crate) marker_clearance_pt: f64,
 }
 
 type EarlyEndEntry<'a> = (&'a PreparedSeries, &'a PreparedEndLabel, f64);
 
 pub(super) struct PartitionedEndLabels<'a> {
-    pub(super) right_edge: Vec<RightEdgeCandidate<'a>>,
+    pub(super) right_edge: Vec<RightEdgeEndLabelItem<'a>>,
     pub(super) early_groups: BTreeMap<usize, Vec<EarlyEndEntry<'a>>>,
 }
 
-pub(super) struct RightEdgeLabelParams {
-    pub(super) last_cat_idx: usize,
-    pub(super) end_label_gap: f64,
-    pub(super) min_gap: f64,
-    pub(super) max_right_top_offset: f64,
-    pub(super) max_right_bot_offset: f64,
-    pub(super) marker_radius_f64: f64,
-    pub(super) end_label_tnum: bool,
+pub(crate) struct RightEdgeLabelParams {
+    pub(crate) last_cat_idx: usize,
+    pub(crate) end_label_gap: f64,
+    pub(crate) min_gap: f64,
+    pub(crate) max_right_top_offset: f64,
+    pub(crate) max_right_bot_offset: f64,
+    pub(crate) end_label_tnum: bool,
+    pub(crate) tie_break: RightEdgeTieBreak,
 }
 
 pub(super) struct EarlyEndLabelParams {
@@ -83,9 +96,10 @@ pub(super) fn partition_end_labels<'a>(
     ctx: &CartesianPlotContext<'_>,
     prepared_series: &'a [PreparedSeries],
     last_cat_idx: usize,
+    marker_radius_f64: f64,
 ) -> Result<PartitionedEndLabels<'a>, ChartError> {
     let (d_min, d_max) = ctx.value_scale.domain();
-    let mut right_edge: Vec<RightEdgeCandidate<'a>> = Vec::new();
+    let mut right_edge: Vec<RightEdgeEndLabelItem<'a>> = Vec::new();
     let mut early_groups: BTreeMap<usize, Vec<EarlyEndEntry<'a>>> = BTreeMap::new();
     for s in prepared_series {
         let Some(label) = s.end_label.as_ref() else {
@@ -93,10 +107,22 @@ pub(super) fn partition_end_labels<'a>(
         };
         let clamped_point_y = f64::from(ctx.value_scale.map(s.last_val.clamp(d_min, d_max))?.get());
         if s.last_idx == last_cat_idx {
-            right_edge.push(RightEdgeCandidate {
-                series: s,
-                label,
-                clamped_point_y,
+            let drew_marker = s
+                .marker
+                .filter(|_| s.last_val >= d_min && s.last_val <= d_max);
+            let marker_clearance_pt = match drew_marker {
+                Some(shape) => marker_obstacle_extent(shape, marker_radius_f64),
+                None => 0.0,
+            };
+            right_edge.push(RightEdgeEndLabelItem {
+                series_idx: s.series_idx,
+                text: &label.text,
+                color: s.color,
+                metrics: label.metrics,
+                top_offset: label.top_offset,
+                bottom_offset: label.bottom_offset,
+                target_y: clamped_point_y,
+                marker_clearance_pt,
             });
         } else {
             early_groups
@@ -111,9 +137,9 @@ pub(super) fn partition_end_labels<'a>(
     })
 }
 
-pub(super) fn emit_right_edge_end_labels(
+pub(crate) fn emit_right_edge_end_labels(
     ctx: &mut CartesianPlotContext<'_>,
-    right_edge_items: &mut [RightEdgeCandidate<'_>],
+    right_edge_items: &mut [RightEdgeEndLabelItem<'_>],
     params: RightEdgeLabelParams,
     primary_labels: &mut Vec<PrimaryLabelEntry>,
 ) -> Result<(), ChartError> {
@@ -121,7 +147,6 @@ pub(super) fn emit_right_edge_end_labels(
         return Ok(());
     }
 
-    let (d_min, d_max) = ctx.value_scale.domain();
     let plot_left_f64 = f64::from(ctx.plot_box.x().get());
     let plot_top_f64 = f64::from(ctx.plot_box.y().get());
     let plot_right_f64 = plot_left_f64 + f64::from(ctx.plot_box.width().get());
@@ -130,17 +155,20 @@ pub(super) fn emit_right_edge_end_labels(
     let value_size = ctx.resolved_viewport.typography.value_size;
 
     right_edge_items.sort_by(|a, b| {
-        a.clamped_point_y
-            .total_cmp(&b.clamped_point_y)
-            .then_with(|| a.series.series_idx.cmp(&b.series.series_idx))
+        a.target_y
+            .total_cmp(&b.target_y)
+            .then_with(|| match params.tie_break {
+                RightEdgeTieBreak::SeriesIndexAscending => a.series_idx.cmp(&b.series_idx),
+                RightEdgeTieBreak::SeriesIndexDescending => b.series_idx.cmp(&a.series_idx),
+            })
     });
 
     let pav_inputs: Vec<PavLabelInput> = right_edge_items
         .iter()
         .map(|item| PavLabelInput {
-            target_y: item.clamped_point_y,
-            top_offset: item.label.top_offset,
-            bottom_offset: item.label.bottom_offset,
+            target_y: item.target_y,
+            top_offset: item.top_offset,
+            bottom_offset: item.bottom_offset,
         })
         .collect();
 
@@ -173,18 +201,8 @@ pub(super) fn emit_right_edge_end_labels(
         pt_non_neg_from_f64("end_label.connector_width", END_LABEL_CONNECTOR_STROKE_PT)?;
 
     for (item, relaxed_y) in right_edge_items.iter().zip(relaxed_ys) {
-        if (relaxed_y - item.clamped_point_y).abs() > END_LABEL_CONNECTOR_SHIFT_THRESHOLD_PT {
-            let drew_marker = item
-                .series
-                .marker
-                .filter(|_| item.series.last_val >= d_min && item.series.last_val <= d_max);
-            let point_clearance = match drew_marker {
-                Some(shape) => {
-                    marker_obstacle_extent(shape, params.marker_radius_f64)
-                        + END_LABEL_CONNECTOR_INSET_PT
-                }
-                None => END_LABEL_CONNECTOR_INSET_PT,
-            };
+        if (relaxed_y - item.target_y).abs() > END_LABEL_CONNECTOR_SHIFT_THRESHOLD_PT {
+            let point_clearance = item.marker_clearance_pt + END_LABEL_CONNECTOR_INSET_PT;
             let conn_x0 = pt_from_f64(
                 "end_label.connector_x0",
                 (last_cat_x_f64 + point_clearance).min(conn_x1_f64),
@@ -192,14 +210,14 @@ pub(super) fn emit_right_edge_end_labels(
             ctx.unclipped_primitives.push(ChartPrimitive::Line {
                 start: Point {
                     x: conn_x0,
-                    y: pt_from_f64("end_label.connector_y0", item.clamped_point_y)?,
+                    y: pt_from_f64("end_label.connector_y0", item.target_y)?,
                 },
                 end: Point {
                     x: conn_x1,
                     y: pt_from_f64("end_label.connector_y1", relaxed_y)?,
                 },
                 stroke: ChartStroke {
-                    color: item.series.color,
+                    color: item.color,
                     width: conn_width,
                     style: StrokeStyle::Solid,
                 },
@@ -214,17 +232,17 @@ pub(super) fn emit_right_edge_end_labels(
             position,
             ChartTextAnchor::Start,
             ChartTextBaseline::CapCenter,
-            item.label.metrics,
+            item.metrics,
         )?;
         let label_color = resolve_legible_label_color(
-            item.series.color,
+            item.color,
             ctx.theme.marker_halo_color,
             ctx.theme.label_color,
         );
         let text_prim_idx = ctx.unclipped_primitives.len();
         ctx.unclipped_primitives
             .push(ChartPrimitive::Text(ChartText {
-                content: item.label.text.clone(),
+                content: item.text.to_owned(),
                 position,
                 anchor: ChartTextAnchor::Start,
                 baseline: ChartTextBaseline::CapCenter,

@@ -40,7 +40,9 @@ pub(crate) use self::common::{
 };
 #[cfg(feature = "pptx")]
 pub(crate) use self::geom::liang_barsky_clip;
-pub(crate) use self::geom::{Aabb, Segment2D, SeriesObstacles, segment_intersects_aabb};
+pub(crate) use self::geom::{
+    Aabb, AreaTrapezoid, Segment2D, SeriesObstacles, segment_intersects_aabb,
+};
 #[cfg(test)]
 pub(crate) use self::geom::{segment_interior_overlap_length, segments_intersect};
 pub(crate) use self::growth_arrow::{
@@ -1277,6 +1279,7 @@ mod fixed_obstacle_and_pill_tests {
             let series_obstacles = SeriesObstacles {
                 rects: vec![seg],
                 segments: Vec::new(),
+                areas: Vec::new(),
             };
             finalize_overlay_marks_and_collisions(
                 ctx,

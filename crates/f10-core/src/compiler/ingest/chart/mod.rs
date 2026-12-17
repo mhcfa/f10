@@ -17,8 +17,8 @@ use self::horizontal::{
 use self::polar::{validate_donut, validate_pie};
 pub(super) use self::theme::validate_chart_theme;
 use self::vertical::{
-    validate_grouped_bars, validate_multi_scenario_lines, validate_stacked_timeline_bars,
-    validate_timeline_bars, validate_variance_bridge,
+    validate_grouped_bars, validate_multi_scenario_lines, validate_stacked_area,
+    validate_stacked_timeline_bars, validate_timeline_bars, validate_variance_bridge,
 };
 use self::xy::{validate_bubble, validate_scatter};
 use crate::charts::{ChartCompactThresholds, ChartMinPlotSize, ChartTypography, ValueDomainMode};
@@ -173,8 +173,9 @@ pub(crate) enum ValidatedChartMark {
     LineOverlay(ValidatedLineOverlayMark),
 }
 
-/// Validated Pass 1 dense bar series inside `ValidatedStackedTimelineBars`,
-/// `ValidatedStackedHorizontalBars`, `ValidatedGroupedBars`, and `ValidatedGroupedHorizontalBars`.
+/// Validated Pass 1 dense bar or area series inside `ValidatedStackedTimelineBars`,
+/// `ValidatedStackedHorizontalBars`, `ValidatedGroupedBars`, `ValidatedGroupedHorizontalBars`,
+/// and `ValidatedStackedArea`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ValidatedBarSeries {
     pub name: String,
@@ -251,6 +252,22 @@ pub(crate) struct ValidatedMultiScenarioLines {
     pub value_fmt: Option<ValueFormatSpec>,
     pub y_lim: Option<(f64, f64)>,
     pub domain_mode: Option<ValueDomainMode>,
+    pub end_labels: EndLabelMode,
+    pub legend_loc: Option<ChartLegendLoc>,
+    pub legend_ncol: Option<NonZeroUsize>,
+    pub marks: Vec<ValidatedChartMark>,
+}
+
+/// Validated Pass 1 `stackedArea` preset specification.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedStackedArea {
+    pub categories: Vec<String>,
+    pub series: Vec<ValidatedBarSeries>,
+    pub forecast_start: Option<usize>,
+    pub axis_label: Option<String>,
+    pub value_fmt: Option<ValueFormatSpec>,
+    pub y_lim: Option<(f64, f64)>,
+    pub fill_opacity: Option<f32>,
     pub end_labels: EndLabelMode,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
@@ -538,6 +555,7 @@ pub(crate) enum ValidatedChartSpec {
     StackedTimelineBars(ValidatedStackedTimelineBars),
     GroupedBars(ValidatedGroupedBars),
     MultiScenarioLines(ValidatedMultiScenarioLines),
+    StackedArea(ValidatedStackedArea),
     VarianceBridge(ValidatedVarianceBridge),
     HorizontalBars(ValidatedHorizontalBars),
     GroupedHorizontalBars(ValidatedGroupedHorizontalBars),
@@ -584,6 +602,9 @@ pub(super) fn validate_chart(
         ChartSpec::MultiScenarioLines(msl) => ValidatedChartSpec::MultiScenarioLines(
             validate_multi_scenario_lines(msl, &spec_path, active_theme)?,
         ),
+        ChartSpec::StackedArea(sa) => {
+            ValidatedChartSpec::StackedArea(validate_stacked_area(sa, &spec_path, active_theme)?)
+        }
         ChartSpec::VarianceBridge(vb) => ValidatedChartSpec::VarianceBridge(
             validate_variance_bridge(vb, &spec_path, active_theme)?,
         ),

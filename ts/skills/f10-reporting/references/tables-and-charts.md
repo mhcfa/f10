@@ -1,6 +1,6 @@
 # Tables and Charts Reference
 
-Presentation `table` contracts, all 13 chart presets, categorical and XY overlay marks, `ValueFormatSpec` formatting, and `exhibit` composition.
+Presentation `table` contracts, all 14 chart presets, categorical and XY overlay marks, `ValueFormatSpec` formatting, and `exhibit` composition.
 
 ## 1. Tables (`table`)
 
@@ -58,7 +58,7 @@ Styling reads `ThemeSpec.tableStyles[tableStyle]` (`UNKNOWN_TABLE_STYLE` if abse
   - Tables with `fr` columns fill available width under `Tight` and `Loose`; no-`fr` tables shrink-wrap under `Loose` and expand `auto` columns proportionally toward unwrapped width when constrained.
   - Emits at most one horizontal `OVERFLOW` (max of table minimum overrun and worst cell/span overrun), vertical `OVERFLOW` if total height exceeds bounds, and deduplicated `MISSING_GLYPH`. Empty cells contribute `0pt` text height.
 
-## 2. Charts (13 Presets & Overlay Marks)
+## 2. Charts (14 Presets & Overlay Marks)
 
 ### `chart(spec: ChartSpec, options?: ChartOptions): ChartNodeSpec | BoxSpec`
 
@@ -69,7 +69,7 @@ Styling reads `ThemeSpec.tableStyles[tableStyle]` (`UNKNOWN_TABLE_STYLE` if abse
 ### Shared Chart Rules
 
 - Active theme: The active scoped theme must define `ThemeSpec.chart` (`MISSING_CHART_THEME`). Charts render at `1pt = 1pt` without title/subtitle/source chrome (use `exhibit()`).
-- Numeric precision & bounds: See `references/primitives-and-layout.md` Section 6 for `f64`/`f32`/`u32` rules across all 13 presets and marks.
+- Numeric precision & bounds: See `references/primitives-and-layout.md` Section 6 for `f64`/`f32`/`u32` rules across all 14 presets and marks.
 - Eager string validation: Every supplied chart string (categories, step/range/slice/series/point/axis/legend/mark/center labels) must be non-blank (`INVALID_VALUE`) and free of control characters including `\n` (`CONTROL_CHARACTER`), even when unused (for example `forecastLabel` without `forecastStart` or `sizeLabel` when `sizeLegendLoc === "none"`).
 - Mark `labelPlacement`: Setting `labelPlacement` without `label` on `referenceLine`, `categoryLine`, `band`, or `pointMarker` fails Pass 1 with `INVALID_CHART`.
 - Zero, clipped & degenerate bars: Zero-size, wholly out-of-range, or sub-`f32` zero-size bars omit rect emission. Explicit `yLim`/`xLim` clips plotted geometry without `OVERFLOW` (out-of-range bar labels clamp unclipped).
@@ -133,6 +133,19 @@ lineSeries(
   - When `endLabels != "none"` and `legendLoc` is omitted, series entries are suppressed (showing a marks-only `"top"` legend if marks contribute one). When `endLabels === "none"` or `legendLoc` is explicitly visible, emits series plus mark entries.
   - Combining a `secondary` `lineOverlay` with `endLabels != "none"` fails Pass 1 (`INVALID_CHART`; set `endLabels: "none"`).
 - Also accepts `forecastStart` (zone + divider + tinted ticks, no Actual/Forecast legend), `axisLabel`, `valueFmt`, `yLim`, `legendNcol`, and `marks`.
+
+### `stackedArea(options: StackedAreaOptions): StackedAreaSpec`
+
+```ts
+areaSeries(name: string, values: readonly number[], options?: { color?: string }): AreaSeriesSpec;
+```
+
+- Required: `categories` (`categories.length >= 2`) and non-empty `series: readonly Maybe<AreaSeriesSpec>[]` (`AreaSeriesSpec = BarSeriesSpec`). Each `values` must match `categories.length` with dense finite non-negative `f64` values (`>= 0`) and finite cumulative column sums (`INVALID_CHART` on `< 2` categories, negative values, or sum overflow).
+- Domain & normalization: Always `zeroAnchored` (`domainMode`, `showTotals`, `segmentLabels` omitted/rejected). Raw values only—for 100% stacked composition, normalize each column to `0..1` and pass `valueFmt: "{:.0%}"` (auto-snaps `[0, 1]` cleanly).
+- Geometry & `fillOpacity`: Straight polylines centered on category slots; paints all translucent filled band polygons first (`fillOpacity` `f32` in `0..=1`, default `0.78`; `0` omits fills), then opaque top-edge strokes (`1.25pt`/`1.0pt`, omitted on inactive zero intervals `[0, 0]` so zero-value series never overpaint lower series). Filled stack bands register as obstacles so `callout` cards prefer open whitespace above the stack and inline mark labels over filled bands receive `calloutFill` backdrops.
+- `endLabels`: `"nameAndValue"` (default, formats each series's own final value, `tnum: true`) | `"name"` (`tnum: false`) | `"none"`. Targets the clamped visible midpoint of each band at the final category, separates vertically with `0.6pt` connectors when shifted `> 1.0pt` (preserving top-to-bottom stack order on ties), and tints via contrast-gated (`>= 3.0`) series color.
+- `legendLoc`: Bordered band swatches in declaration order; suppresses series entries when `endLabels != "none"` and `legendLoc` is omitted (auto-showing marks-only `"top"` legend if marks contribute one), and defaults to `"top"` when `endLabels === "none"`. Combining a `secondary` `lineOverlay` with `endLabels != "none"` fails Pass 1 (`INVALID_CHART`; set `endLabels: "none"`).
+- Also accepts `forecastStart` (zone + divider + tinted ticks, no Actual/Forecast legend), `axisLabel`, `valueFmt`, `yLim`, `legendNcol`, and all 7 categorical `marks`.
 
 ### `horizontalBars(options: HorizontalBarsOptions): HorizontalBarsSpec`
 
@@ -255,12 +268,12 @@ Shared `MarkLabelPlacement = "inline" | "legend"` applies to `referenceLine`, `c
 - `callout({ categoryIndex, value, text, color? })`: Unclipped leader, anchor dot, and `calloutFill` card (`color` defaults to `series[0]`). Searches obstacle-avoiding placements with viewport clamping; across all 8 bar presets, bar-endpoint callouts relocate blocking bar-crown labels inside the bar or lift a dotless stem past the label to keep leaders clean.
 - `lineOverlay({ values, axis, label?, color?, lineStyle?, marker?, showValues? })`: Vertical presets only (rejected on horizontal presets and `footballField` with `INVALID_CHART`). `values` is sparse `(number | null)[]` matching slot length with `>= 1` non-`null` point. `axis` is required:
   - `{ type: "primary" }`: Multiple allowed; shares left Y-axis, feeds primary auto-domain, inherits preset `valueFmt`.
-  - `{ type: "secondary", axisLabel?, valueFmt?, yLim?, domainMode? }`: At most 1 per chart (`INVALID_CHART` on a second); excluded from primary domain; `domainMode` defaults to `"autoFit"`; draws a spineless right Y-axis with contrast-tinted ticks and top-right `axisLabel`; requires `endLabels: "none"` on `multiScenarioLines`. Other marks stay on the primary axis.
+  - `{ type: "secondary", axisLabel?, valueFmt?, yLim?, domainMode? }`: At most 1 per chart (`INVALID_CHART` on a second); excluded from primary domain; `domainMode` defaults to `"autoFit"`; draws a spineless right Y-axis with contrast-tinted ticks and top-right `axisLabel`; requires `endLabels: "none"` on `multiScenarioLines` and `stackedArea`. Other marks stay on the primary axis.
   - Styling & labels: Defaults `color = referenceLineColor`, `lineStyle = "solid"`, `marker = "auto"`, `showValues = false`. Optional `label` always adds a legend entry (no `labelPlacement`). When `showValues: true`, points format with the overlay's own axis `valueFmt` (`secondary` never inherits primary `valueFmt`).
   - Label collision handling: Primary labels crossed by overlay polylines get a `calloutFill` backdrop; vertical bar labels overlapping overlay markers automatically relocate inside the bar crown or outward past the marker when clean (unresolvable overlaps emit `CHART_LABEL_COLLISION`).
 - Paint z-order (independent of `marks` order): `band` fills & gap-broken edges -> series -> `lineOverlay` polylines & markers -> gap-broken `referenceLine`/`categoryLine`s -> `pointMarker` shapes -> primary-label backdrops & primary labels -> `lineOverlay` `showValues` labels -> inline `referenceLine`/`categoryLine`/`band`/`pointMarker` labels -> gap-broken `growthArrow` brackets/arrowheads/pills -> `callout` leaders/dots/cards.
 - Mark legends, auto-domain & clipping:
-  - Legend-contributing marks append in `marks` declaration order (persisting even when clipped); presets without default legends (`varianceBridge`, `multiScenarioLines` with `endLabels != "none"`) auto-show a marks-only `"top"` legend when any mark contributes one (`legendLoc: "none"` hides all).
+  - Legend-contributing marks append in `marks` declaration order (persisting even when clipped); presets without default legends (`varianceBridge`, and `multiScenarioLines`/`stackedArea` with `endLabels != "none"`) auto-show a marks-only `"top"` legend when any mark contributes one (`legendLoc: "none"` hides all).
   - Value-bearing marks (`referenceLine`, `value` `band`, `pointMarker`, `growthArrow`, `callout`, `primary` `lineOverlay`) feed omitted primary auto-domains. Under explicit `yLim`/`xLim`, out-of-range marks and `growthArrow`s with either endpoint outside omit completely; partial `value` `band`s clamp and drop clamped edges; `lineOverlay` clips independently per axis.
 
 ### Dual-Numeric XY Overlay Marks (`XyChartMarkSpec`, `scatter` & `bubble` Only)
@@ -278,7 +291,7 @@ Separate tagged union rejecting categorical marks (`categoryLine`, `categoryBand
 
 - Compact mode activates using `typography.compact` when `viewport.width < compactThresholds.narrowWidth` or `viewport.height < compactThresholds.shortHeight`. Maximum axis ticks drop `6 -> 5` when height `< shortHeight` (vertical charts & XY Y-axis) or width `< narrowWidth` (horizontal charts & XY X-axis).
 - `clipped` in `toMarkdown("layout")` fires only when an explicit `yLim` or `xLim` clips drawn data or marks (`v < min || v > max`; exact boundary equality stays unclipped):
-  - Zero-anchored bar/bridge presets (`timelineBars`, `stackedTimelineBars`, `groupedBars`, `varianceBridge`, `horizontalBars`, `groupedHorizontalBars`, `stackedHorizontalBars`): check values/segments, `0.0` baseline (truncated non-zero baselines report `clipped`), and primary/secondary mark values.
+  - Zero-anchored presets (`timelineBars`, `stackedTimelineBars`, `groupedBars`, `varianceBridge`, `stackedArea`, `horizontalBars`, `groupedHorizontalBars`, `stackedHorizontalBars`): check values/segments/totals, `0.0` baseline (truncated non-zero baselines report `clipped`), and primary/secondary mark values.
   - Non-zero-anchored presets (`footballField`, `multiScenarioLines`, `scatter`, `bubble`): check data points/range bounds and marks (excluding `0.0`); `scatter`, `bubble`, and `secondary` `lineOverlay` evaluate each axis independently against its explicit limit.
   - `categoryLine`, `category` bands, and polar presets (`pie`/`donut`) never report `clipped`.
 
@@ -299,7 +312,7 @@ Separate tagged union rejecting categorical marks (`categoryLine`, `categoryBand
   - `formatNumber(value: number, format?: string): string` (omitted `format` uses grouped shortest decimals).
   - `formatSignedDelta(value: number, format?: string): string` (forces `+` on post-rounding positive values).
   - Requires initialized WASM (lazy auto-init in Node); throws `CONTROL_CHARACTER` on control chars and `INVALID_VALUE` (no `astPath`) on invalid syntax, non-finite values, precision `> 100` or on `d`, `%` overflow, or wrong argument types.
-- Pass 1 eager validation: Validates all chart format specs (`valueFmt`, `xValueFmt`, `yValueFmt`, `sizeFmt`, `percentFmt`, and `lineOverlay` secondary `valueFmt`) against every series/net-total/step/range/slice/overlay value (checking individual stacked segment values when `segmentLabels: "fit"`, `bubble` size-legend samples even when `sizeLegendLoc === "none"`, and candidate compact/regular axis ticks, even when labels are disabled), throwing `INVALID_CHART` on syntax, precision, or `%` overflow.
+- Pass 1 eager validation: Validates all chart format specs (`valueFmt`, `xValueFmt`, `yValueFmt`, `sizeFmt`, `percentFmt`, and `lineOverlay` secondary `valueFmt`) against every series/net-total/step/range/slice/overlay value (checking individual stacked segment values when `segmentLabels: "fit"`, `stackedArea` series values and column totals, `bubble` size-legend samples even when `sizeLegendLoc === "none"`, and candidate compact/regular axis ticks, even when labels are disabled), throwing `INVALID_CHART` on syntax, precision, or `%` overflow.
 
 ## 4. `exhibit` Composition Helper
 

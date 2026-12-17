@@ -14,6 +14,7 @@ export type {
 } from "./audit.js";
 
 export {
+  areaSeries,
   barSeries,
   bridgeDelta,
   bridgeTotal,
@@ -40,6 +41,7 @@ export {
   referenceLine,
   scatter,
   scatterSeries,
+  stackedArea,
   stackedHorizontalBars,
   stackedTimelineBars,
   timelineBars,
@@ -54,6 +56,7 @@ export {
 } from "./builders-chart.js";
 
 export type {
+  AreaSeriesOptions,
   BandOptions,
   BarSeriesOptions,
   BubbleOptions,
@@ -85,6 +88,7 @@ export type {
   ScatterOptions,
   ScatterSeriesOptions,
   SecondaryLineOverlayAxisInput,
+  StackedAreaOptions,
   StackedHorizontalBarsOptions,
   StackedTimelineBarsOptions,
   TimelineBarsOptions,
@@ -248,6 +252,7 @@ export type {
 
 export type {
   Align,
+  AreaSeriesSpec,
   AxisLimitsSpec,
   BandMarkSpec,
   BandSpanSpec,
@@ -333,6 +338,7 @@ export type {
   SlotSizeSpec,
   SolidFillSpec,
   SpanStyleSpec,
+  StackedAreaSpec,
   StackedHorizontalBarsSpec,
   StackedTimelineBarsSpec,
   StackSpec,

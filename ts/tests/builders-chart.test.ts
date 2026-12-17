@@ -1,6 +1,7 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 
 import {
+  areaSeries,
   barSeries,
   box,
   bridgeDelta,
@@ -28,6 +29,7 @@ import {
   referenceLine,
   scatter,
   scatterSeries,
+  stackedArea,
   stackedHorizontalBars,
   stackedTimelineBars,
   text,
@@ -42,6 +44,8 @@ import {
   yReferenceLine,
 } from "../src/index.js";
 import type {
+  AreaSeriesOptions,
+  AreaSeriesSpec,
   BandMarkSpec,
   BandOptions,
   BandSpanSpec,
@@ -110,6 +114,8 @@ import type {
   SegmentLabelMode,
   SliceLabelMode,
   SliceLabelPlacement,
+  StackedAreaOptions,
+  StackedAreaSpec,
   StackedHorizontalBarsOptions,
   StackedHorizontalBarsSpec,
   StackedTimelineBarsOptions,
@@ -2475,5 +2481,190 @@ describe("C10 Scenario 10: pieSlice, pie, and donut canonical builders", () => {
     expectTypeOf<CategoryLineMarkSpec>().toMatchTypeOf<ChartMarkSpec>();
     expectTypeOf<CategoryLinePosition>().toEqualTypeOf<"start" | "center" | "end">();
     expectTypeOf(categoryLine).parameter(1).toEqualTypeOf<CategoryLineOptions | undefined>();
+  });
+});
+
+describe("C11 Scenario 9: areaSeries and stackedArea canonical builders", () => {
+  it("constructs canonical areaSeries and stackedArea specs in Rust DTO key order with tuple yLim, Maybe compaction, -0 normalization, and export parity", async () => {
+    const nodeRoot = await import("../src/node/root.js");
+    expect(nodeRoot.areaSeries).toBe(areaSeries);
+    expect(nodeRoot.stackedArea).toBe(stackedArea);
+
+    const s0 = areaSeries("Core", [1e100, -0, 48], { color: "accent" });
+    const s1 = areaSeries("Cloud", [12, 24, 36]);
+
+    assertNoUndefinedOwnProperties(s0);
+    assertNoUndefinedOwnProperties(s1);
+    expect(Object.keys(s0)).toEqual(["name", "values", "color"]);
+    expect(Object.keys(s1)).toEqual(["name", "values"]);
+    expect(s0).toEqual({ name: "Core", values: [1e100, 0, 48], color: "accent" });
+    expect(Object.is(s0.values[1], 0)).toBe(true);
+    expect(Object.hasOwn(s1, "color")).toBe(false);
+
+    const refMark = referenceLine(100, { label: "Plan" });
+    // Out-of-order options produce exact Rust StackedAreaSpec field order + tuple yLim + Maybe compaction.
+    const fullSpec = stackedArea({
+      marks: [false, refMark, null, undefined],
+      legendNcol: 2,
+      legendLoc: "top",
+      endLabels: "name",
+      fillOpacity: -0,
+      yLim: [-0, 2e100],
+      valueFmt: "${:.0f}M",
+      axisLabel: "ARR ($M)",
+      forecastStart: -0,
+      series: [false, s0, null, s1, undefined],
+      categories: ["FY23", "FY24", "FY25E"],
+    });
+    assertNoUndefinedOwnProperties(fullSpec);
+    expect(Object.keys(fullSpec)).toEqual([
+      "type",
+      "categories",
+      "series",
+      "forecastStart",
+      "axisLabel",
+      "valueFmt",
+      "yLim",
+      "fillOpacity",
+      "endLabels",
+      "legendLoc",
+      "legendNcol",
+      "marks",
+    ]);
+    expect(fullSpec).toEqual({
+      type: "stackedArea",
+      categories: ["FY23", "FY24", "FY25E"],
+      series: [s0, s1],
+      forecastStart: 0,
+      axisLabel: "ARR ($M)",
+      valueFmt: "${:.0f}M",
+      yLim: { min: 0, max: 2e100 },
+      fillOpacity: 0,
+      endLabels: "name",
+      legendLoc: "top",
+      legendNcol: 2,
+      marks: [refMark],
+    });
+    expect(Object.is(fullSpec.forecastStart, 0)).toBe(true);
+    expect(Object.is(fullSpec.yLim?.min, 0)).toBe(true);
+    expect(Object.is(fullSpec.fillOpacity, 0)).toBe(true);
+
+    // Minimal stackedArea omits optional properties cleanly (including empty compacted marks).
+    const minimalSpec = stackedArea({
+      categories: ["Q1", "Q2"],
+      series: [s1],
+      marks: [false, null, undefined],
+    });
+    assertNoUndefinedOwnProperties(minimalSpec);
+    expect(Object.keys(minimalSpec)).toEqual(["type", "categories", "series"]);
+    expect(Object.hasOwn(minimalSpec, "marks")).toBe(false);
+
+    // Raw chart({ type: "stackedArea", ... }) accepts canonical specs and normalizes -0.
+    const rawNode = chart(
+      {
+        type: "stackedArea",
+        categories: ["Q1", "Q2"],
+        series: [{ name: "Core", values: [-0, 40] }],
+        fillOpacity: -0,
+      },
+      { label: "raw-area" },
+    );
+    expect(rawNode).toEqual({
+      type: "chart",
+      spec: {
+        type: "stackedArea",
+        categories: ["Q1", "Q2"],
+        series: [{ name: "Core", values: [0, 40] }],
+        fillOpacity: 0,
+      },
+      label: "raw-area",
+    });
+
+    // Eager F10Error("INVALID_VALUE") checks with exact relative astPaths.
+    expect(expectF10Error(() => areaSeries("A", [1, Number.NaN]), "INVALID_VALUE").astPath).toBe(
+      "values[1]",
+    );
+    expect(
+      expectF10Error(() => areaSeries("A", [Number.POSITIVE_INFINITY]), "INVALID_VALUE").astPath,
+    ).toBe("values[0]");
+    expect(
+      expectF10Error(
+        () => stackedArea({ categories: ["Q1", "Q2"], series: [s1], yLim: [Number.NaN, 100] }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("yLim.min");
+    expect(
+      expectF10Error(
+        () =>
+          stackedArea({
+            categories: ["Q1", "Q2"],
+            series: [s1],
+            yLim: { min: 0, max: Number.POSITIVE_INFINITY },
+          }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("yLim.max");
+    expect(
+      expectF10Error(
+        () => stackedArea({ categories: ["Q1", "Q2"], series: [s1], fillOpacity: Number.NaN }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("fillOpacity");
+    expect(
+      expectF10Error(
+        () => stackedArea({ categories: ["Q1", "Q2"], series: [s1], fillOpacity: 1e39 }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("fillOpacity");
+    expect(
+      expectF10Error(
+        () =>
+          stackedArea({
+            categories: ["Q1", "Q2"],
+            series: [s1],
+            forecastStart: Number.POSITIVE_INFINITY,
+          }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("forecastStart");
+    expect(
+      expectF10Error(
+        () => stackedArea({ categories: ["Q1", "Q2"], series: [s1], legendNcol: 1e39 }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("legendNcol");
+    expect(
+      expectF10Error(
+        () => Reflect.apply(stackedArea, undefined, [{ categories: "not-an-array", series: [s1] }]),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("categories");
+    expect(
+      expectF10Error(
+        () => Reflect.apply(stackedArea, undefined, [{ categories: ["Q1", "Q2"], series: null }]),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("series");
+
+    const cyclicArea: { categories: string[]; series: unknown[] } = {
+      categories: ["Q1", "Q2"],
+      series: [],
+    };
+    cyclicArea.series.push(cyclicArea);
+    const cycleErr = expectF10Error(
+      () => Reflect.apply(stackedArea, undefined, [cyclicArea]),
+      "INVALID_VALUE",
+    );
+    expect(cycleErr.astPath).toBe("series[0]");
+    expect(cycleErr.message).toMatch(/cyclic reference/);
+
+    // Type-level parity checks.
+    expectTypeOf(s0).toEqualTypeOf<AreaSeriesSpec>();
+    expectTypeOf<AreaSeriesSpec>().toEqualTypeOf<BarSeriesSpec>();
+    expectTypeOf<AreaSeriesOptions>().toEqualTypeOf<BarSeriesOptions>();
+    expectTypeOf(fullSpec).toEqualTypeOf<StackedAreaSpec>();
+    expectTypeOf<StackedAreaSpec>().toMatchTypeOf<ChartSpec>();
+    expectTypeOf(areaSeries).parameter(2).toEqualTypeOf<AreaSeriesOptions | undefined>();
+    expectTypeOf(stackedArea).parameter(0).toEqualTypeOf<StackedAreaOptions>();
   });
 });

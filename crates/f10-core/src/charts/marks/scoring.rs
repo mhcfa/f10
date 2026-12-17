@@ -53,7 +53,12 @@ pub(crate) fn compute_hard_overlap_area(cand: Aabb, hard_obstacles: &[Aabb]) -> 
     overlap
 }
 
-pub(crate) fn compute_series_overlap_score(cand: Aabb, series_obstacles: &SeriesObstacles) -> f64 {
+/// Overlap score against hard series geometry (`rects` + `segments`: bars, markers, polylines,
+/// and area top-edge strokes), excluding translucent filled area interiors (`areas`).
+pub(crate) fn compute_series_hard_overlap_score(
+    cand: Aabb,
+    series_obstacles: &SeriesObstacles,
+) -> f64 {
     let mut score = 0.0_f64;
     for &rect in &series_obstacles.rects {
         score += cand.overlap_area(rect);
@@ -62,6 +67,20 @@ pub(crate) fn compute_series_overlap_score(cand: Aabb, series_obstacles: &Series
         score += segment_interior_overlap_length(seg, cand) * SERIES_SEGMENT_OVERLAP_WEIGHT;
     }
     score
+}
+
+/// Exact overlap area against filled translucent series bands (`areas`).
+pub(crate) fn compute_series_area_overlap(cand: Aabb, series_obstacles: &SeriesObstacles) -> f64 {
+    let mut area = 0.0_f64;
+    for &trap in &series_obstacles.areas {
+        area += trap.overlap_area(cand);
+    }
+    area
+}
+
+pub(crate) fn compute_series_overlap_score(cand: Aabb, series_obstacles: &SeriesObstacles) -> f64 {
+    compute_series_hard_overlap_score(cand, series_obstacles)
+        + compute_series_area_overlap(cand, series_obstacles)
 }
 
 /// Vertical expansion padding applied to opaque in-plot label backdrop pills (`0.75pt` regular /

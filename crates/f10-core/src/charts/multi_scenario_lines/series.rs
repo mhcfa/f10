@@ -299,7 +299,7 @@ pub(crate) fn marker_obstacle_extent(shape: ChartMarkerShape, radius_f64: f64) -
     marker_optical_half_extent(shape, radius_f64) + 0.5 * MARKER_HALO_STROKE_PT
 }
 
-fn flush_polyline_chain(
+pub(crate) fn flush_polyline_chain(
     primitives: &mut Vec<ChartPrimitive>,
     chain: &mut Vec<Point>,
     stroke: ChartStroke,

@@ -25,6 +25,7 @@ import {
   normalizeScatterSeries,
   normalizeScatterSpec,
   normalizeSparseValuesArray,
+  normalizeStackedAreaSpec,
   normalizeStackedHorizontalBarsSpec,
   normalizeStackedTimelineBarsSpec,
   normalizeVarianceBridgeSpec,
@@ -3104,5 +3105,188 @@ describe("C08 Scenario 12 (normalizers): scatter, bubble & XY mark f64 finitenes
         ]),
       "marks[0].type",
     );
+  });
+
+  it("normalizes stackedArea f64 values/yLim, enforces f32 metadata, and guards sparse/cyclic inputs (C11 Scenario 9)", () => {
+    const doc = baseDoc({
+      type: "chart",
+      spec: {
+        type: "stackedArea",
+        categories: ["FY23", "FY24", "FY25E"],
+        series: [
+          { name: "Core", values: [1e100, -0, 2e100], color: "accent" },
+          { name: "Cloud", values: [-0, 50, 1e100] },
+        ],
+        forecastStart: -0,
+        axisLabel: "ARR",
+        valueFmt: "${:.0f}M",
+        yLim: { min: -0, max: 3e100 },
+        fillOpacity: -0,
+        endLabels: "nameAndValue",
+        legendLoc: "top",
+        legendNcol: 2,
+        marks: [{ type: "referenceLine", value: 1e100, label: "Cap" }],
+      },
+    });
+    const normalized = assertFiniteDocumentSpec(doc);
+    expect(JSON.parse(serializeDocumentSpec(doc))).toEqual(normalized);
+
+    const root = normalized.pages[0]?.root;
+    if (root?.type === "chart" && root.spec.type === "stackedArea") {
+      expect(root.spec.series[0]?.values[0]).toBe(1e100);
+      expect(Object.is(root.spec.series[0]?.values[1], 0)).toBe(true);
+      expect(Object.is(root.spec.forecastStart, 0)).toBe(true);
+      expect(Object.is(root.spec.yLim?.min, 0)).toBe(true);
+      expect(root.spec.yLim?.max).toBe(3e100);
+      expect(Object.is(root.spec.fillOpacity, 0)).toBe(true);
+    } else {
+      expect.unreachable("expected stackedArea chart node");
+    }
+
+    // Order-independence: `series` & `yLim` before `type` still normalize values as f64.
+    const seriesFirst = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              series: [{ name: "Core", values: [3e100, 4e100] }],
+              yLim: { min: 0, max: 5e100 },
+              categories: ["Q1", "Q2"],
+              type: "stackedArea",
+            },
+          },
+        },
+      ],
+    };
+    const serialized: unknown = Reflect.apply(serializeDocumentSpec, undefined, [seriesFirst]);
+    expect(typeof serialized).toBe("string");
+    if (typeof serialized === "string") {
+      expect(serialized).toContain("3e+100");
+      expect(serialized).toContain("5e+100");
+    }
+
+    // Non-finite f64 series/yLim values & f32 overflow on fillOpacity/forecastStart/legendNcol fail at exact astPath.
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "stackedArea",
+              categories: ["Q1", "Q2"],
+              series: [{ name: "Core", values: [10, Number.NaN] }],
+            },
+          }),
+        ),
+      "pages[0].root.spec.series[0].values[1]",
+    );
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "stackedArea",
+              categories: ["Q1", "Q2"],
+              series: [{ name: "Core", values: [10, 20] }],
+              yLim: { min: 0, max: Number.POSITIVE_INFINITY },
+            },
+          }),
+        ),
+      "pages[0].root.spec.yLim.max",
+    );
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "stackedArea",
+              categories: ["Q1", "Q2"],
+              series: [{ name: "Core", values: [10, 20] }],
+              fillOpacity: 1e39,
+            },
+          }),
+        ),
+      "pages[0].root.spec.fillOpacity",
+    );
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "stackedArea",
+              categories: ["Q1", "Q2"],
+              series: [{ name: "Core", values: [10, 20] }],
+              forecastStart: 1e39,
+            },
+          }),
+        ),
+      "pages[0].root.spec.forecastStart",
+    );
+
+    // Unknown own properties pass through serializeDocumentSpec for Rust deny_unknown_fields.
+    const withUnknown = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "stackedArea",
+              categories: ["Q1", "Q2"],
+              series: [{ name: "Core", values: [10, 20], extraSeries: 1 }],
+              extraArea: true,
+            },
+          },
+        },
+      ],
+    };
+    const unknownJson: unknown = Reflect.apply(serializeDocumentSpec, undefined, [withUnknown]);
+    expect(typeof unknownJson).toBe("string");
+    if (typeof unknownJson === "string") {
+      expect(unknownJson).toContain('"extraSeries":1');
+      expect(unknownJson).toContain('"extraArea":true');
+    }
+
+    // Focused normalizer handles empty marks omission, sparse holes, and cyclic references.
+    const norm = normalizeStackedAreaSpec(
+      {
+        categories: ["Q1", "Q2"],
+        series: [{ name: "Core", values: [-0, 20] }],
+        marks: [],
+      },
+      "spec",
+    );
+    expect(Object.hasOwn(norm, "marks")).toBe(false);
+    expect(Object.is(norm.series[0]?.values[0], 0)).toBe(true);
+
+    const sparseSeries: unknown[] = [];
+    sparseSeries[1] = { name: "Core", values: [10, 20] };
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeStackedAreaSpec, undefined, [
+          { categories: ["Q1", "Q2"], series: sparseSeries },
+          "spec",
+        ]),
+      "spec.series[0]",
+    );
+
+    const cyclicArea: { type: "stackedArea"; categories: string[]; series: unknown[] } = {
+      type: "stackedArea",
+      categories: ["Q1", "Q2"],
+      series: [],
+    };
+    cyclicArea.series.push(cyclicArea);
+    const cycleErr = expectInvalidValueAt(
+      () => Reflect.apply(normalizeChartSpec, undefined, [cyclicArea, "spec"]),
+      "spec.series[0]",
+    );
+    expect(cycleErr.message).toMatch(/cyclic reference/);
   });
 });

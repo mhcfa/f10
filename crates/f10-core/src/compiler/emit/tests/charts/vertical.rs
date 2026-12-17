@@ -1483,3 +1483,347 @@ fn category_line_pdf_debug_and_pptx_deterministic_emission() {
         );
     }
 }
+
+#[test]
+fn c11_scenario_8_stacked_area_light_dark_cjk_clipped_marks_pdf_debug_pptx_and_determinism() {
+    use crate::{MarkdownOptions, MarkdownView};
+
+    let mut fonts = default_latin_fonts();
+    fonts.register(build_synthetic_cjk_font()).unwrap();
+    let images = ImageAssets::new();
+
+    let spec = json!({
+        "metadata": { "title": "C11 StackedArea Light Dark CJK E2E" },
+        "defaultPageSize": { "width": 540.0, "height": 310.0 },
+        "themes": s20_chart_themes(true),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "light-area-marks",
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+                    "child": {
+                        "type": "chart",
+                        "label": "arr-mix-light",
+                        "spec": {
+                            "type": "stackedArea",
+                            "categories": ["FY22", "FY23", "FY24", "FY25E", "FY26E"],
+                            "series": [
+                                { "name": "Core", "values": [40.0, 44.0, 48.0, 52.0, 56.0], "color": "accent" },
+                                { "name": "Cloud", "values": [12.0, 20.0, 30.0, 42.0, 56.0], "color": "#10b981" },
+                                { "name": "AI", "values": [0.0, 0.0, 6.0, 14.0, 24.0], "color": "#f59e0b" }
+                            ],
+                            "forecastStart": 3,
+                            "axisLabel": "ARR ($M)",
+                            "valueFmt": "${:.0f}M",
+                            "yLim": { "min": 0.0, "max": 170.0 },
+                            "marks": [
+                                {
+                                    "type": "band",
+                                    "span": { "type": "value", "start": 140.0, "end": 160.0 },
+                                    "label": "Target Zone",
+                                    "labelPlacement": "legend",
+                                    "color": "#10b981"
+                                },
+                                {
+                                    "type": "referenceLine",
+                                    "value": 125.0,
+                                    "label": "Plan $125M",
+                                    "lineStyle": "dashed"
+                                },
+                                {
+                                    "type": "categoryLine",
+                                    "categoryIndex": 2,
+                                    "position": "center",
+                                    "label": "AI Launch",
+                                    "labelPlacement": "legend",
+                                    "lineStyle": "dotted"
+                                },
+                                {
+                                    "type": "growthArrow",
+                                    "startIndex": 0,
+                                    "endIndex": 4,
+                                    "startValue": 52.0,
+                                    "endValue": 136.0,
+                                    "label": "+162%"
+                                },
+                                {
+                                    "type": "callout",
+                                    "categoryIndex": 3,
+                                    "value": 108.0,
+                                    "text": "Inflection"
+                                },
+                                {
+                                    "type": "lineOverlay",
+                                    "values": [50.0, 62.0, 80.0, 102.0, 128.0],
+                                    "axis": { "type": "primary" },
+                                    "label": "Prior Plan",
+                                    "color": "ink",
+                                    "lineStyle": "dashed",
+                                    "marker": "none"
+                                }
+                            ]
+                        }
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "dark-clipped-secondary",
+                "theme": "dark",
+                "root": {
+                    "type": "box",
+                    "fill": { "type": "solid", "color": "bg" },
+                    "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+                    "child": {
+                        "type": "chart",
+                        "label": "arr-dark-clipped",
+                        "spec": {
+                            "type": "stackedArea",
+                            "categories": ["Q1", "Q2", "Q3", "Q4"],
+                            "series": [
+                                { "name": "Enterprise", "values": [35.0, 65.0, 45.0, 50.0], "color": "accent" },
+                                { "name": "SMB", "values": [20.0, 55.0, 25.0, 30.0], "color": "#10b981" }
+                            ],
+                            "axisLabel": "Bookings ($M)",
+                            "valueFmt": "${:.0f}M",
+                            "yLim": { "min": 0.0, "max": 90.0 },
+                            "fillOpacity": 0.65,
+                            "endLabels": "none",
+                            "marks": [
+                                {
+                                    "type": "lineOverlay",
+                                    "values": [0.22, 0.28, 0.31, 0.36],
+                                    "axis": {
+                                        "type": "secondary",
+                                        "axisLabel": "Margin (%)",
+                                        "valueFmt": "{:.0%}",
+                                        "yLim": { "min": 0.0, "max": 0.5 }
+                                    },
+                                    "label": "Margin",
+                                    "color": "#f59e0b",
+                                    "showValues": true
+                                }
+                            ]
+                        }
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "dark-cjk-area",
+                "theme": "dark",
+                "root": {
+                    "type": "box",
+                    "fill": { "type": "solid", "color": "bg" },
+                    "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+                    "child": {
+                        "type": "chart",
+                        "label": "cjk-stacked-area",
+                        "spec": {
+                            "type": "stackedArea",
+                            "categories": ["中文", "测试"],
+                            "series": [
+                                { "name": "中文", "values": [40.0, 60.0] },
+                                { "name": "测试", "values": [20.0, 30.0] }
+                            ],
+                            "axisLabel": "中文",
+                            "valueFmt": "{:.0f}"
+                        }
+                    }
+                }
+            }
+        ]
+    });
+
+    let raw = serde_json::to_string(&spec).unwrap();
+    let compiled_a = compile(&raw, &fonts, &images).unwrap();
+    let compiled_b = compile(&raw, &fonts, &images).unwrap();
+    assert!(
+        compiled_a.diagnostics().is_empty(),
+        "expected 0 diagnostics on multi-page stackedArea doc, got {:?}",
+        compiled_a.diagnostics()
+    );
+
+    let md = compiled_a
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+    assert_eq!(md.matches("| stackedArea | plotBox: ").count(), 3);
+    assert!(md.contains("| y: [0, 90] | y2: [0, 0.5] | clipped"));
+
+    // PDF + Debug X-ray PDF determinism.
+    let pdf_a = compiled_a.emit_pdf().unwrap();
+    let pdf_b = compiled_b.emit_pdf().unwrap();
+    assert_eq!(
+        pdf_a, pdf_b,
+        "stackedArea emit_pdf() must be byte-identical"
+    );
+    assert!(pdf_a.starts_with(b"%PDF-1.7"));
+
+    let dbg_a = compiled_a
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    let dbg_b = compiled_b
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    assert_eq!(
+        dbg_a, dbg_b,
+        "stackedArea emit_debug_pdf() must be byte-identical"
+    );
+    assert!(dbg_a.starts_with(b"%PDF-1.7"));
+
+    let parsed = ParsedPdf::parse(&pdf_a);
+    let pages = parsed.page_ids();
+    assert_eq!(pages.len(), 3);
+
+    // Page 1 (light + marks): series end labels, axis label, ticks, marks.
+    let p0_text = parsed.extract_page_text(pages[0]);
+    for expected in [
+        "FY22",
+        "FY26E",
+        "ARR ($M)",
+        "Core $56M",
+        "Cloud $56M",
+        "AI $24M",
+        "Plan $125M",
+        "+162%",
+        "Inflection",
+        "Prior Plan",
+    ] {
+        assert!(
+            p0_text.contains(expected),
+            "missing `{expected}` on light stackedArea PDF page: {p0_text:?}"
+        );
+    }
+
+    // Page 2 (dark + clipped + secondary): legend, ticks, secondary axis, PDF `W` clip operator.
+    let p1_text = parsed.extract_page_text(pages[1]);
+    for expected in [
+        "Bookings ($M)",
+        "Margin (%)",
+        "Enterprise",
+        "SMB",
+        "22%",
+        "36%",
+    ] {
+        assert!(
+            p1_text.contains(expected),
+            "missing `{expected}` on dark clipped stackedArea PDF page: {p1_text:?}"
+        );
+    }
+    let p1_tokens = tokenize_content_stream(parsed.page_content_stream(pages[1]).as_bytes());
+    assert!(
+        p1_tokens
+            .iter()
+            .any(|tok| matches!(tok, StreamToken::Op(op) if op == "W")),
+        "expected ClipRect (`W`) operator on clipped stackedArea PDF page"
+    );
+
+    // Page 3 (dark + CJK): CJK categories and end labels.
+    let p2_text = parsed.extract_page_text(pages[2]);
+    for expected in ["中文", "测试", "60", "30"] {
+        assert!(
+            p2_text.contains(expected),
+            "missing `{expected}` on CJK stackedArea PDF page: {p2_text:?}"
+        );
+    }
+
+    // PPTX emission, determinism, full ZIP/OPC/XSD validation, and translucent custom-geometry
+    // band fills + crisp top-edge paths.
+    #[cfg(feature = "pptx")]
+    {
+        use crate::PptxOptions;
+        use crate::pptx_inspector::ParsedPptx;
+
+        let pptx_a = compiled_a.emit_pptx(&PptxOptions::default()).unwrap();
+        let pptx_b = compiled_b.emit_pptx(&PptxOptions::default()).unwrap();
+        assert_eq!(
+            pptx_a, pptx_b,
+            "stackedArea emit_pptx() must be byte-identical"
+        );
+        let parsed_pptx = ParsedPptx::parse_and_validate(&pptx_a)
+            .expect("stackedArea PPTX must pass full ZIP/OPC/XSD validation");
+
+        // Slide 1: 3 translucent filled `<a:custGeom>` band polygons (`fillOpacity = 0.78`) and
+        // >= 3 stroked `<a:custGeom>` open top-edge paths (`<a:noFill/>` + solid `<a:ln>`).
+        let s1_groups = parsed_pptx.slide_groups(1).unwrap();
+        assert_eq!(s1_groups.len(), 1);
+        let s1_text = s1_groups[0].text_content();
+        for expected in ["Core $56M", "Cloud $56M", "AI $24M", "+162%", "Inflection"] {
+            assert!(
+                s1_text.contains(expected),
+                "missing `{expected}` in PPTX slide 1: {s1_text:?}"
+            );
+        }
+
+        let mut filled_band_geoms = 0usize;
+        let mut stroked_top_paths = 0usize;
+        for sp in s1_groups[0].descendants_named("p:sp") {
+            let Some(sp_pr) = sp.child("p:spPr") else {
+                continue;
+            };
+            if sp_pr.child("a:custGeom").is_none() {
+                continue;
+            }
+            let has_translucent_fill = sp_pr
+                .child("a:solidFill")
+                .and_then(|sf| sf.child("a:srgbClr"))
+                .and_then(|clr| clr.child("a:alpha"))
+                .and_then(|a| a.attr("val"))
+                .and_then(|v| v.parse::<u32>().ok())
+                .is_some_and(|val| (77_000..=79_000).contains(&val));
+            let has_no_stroke = sp_pr
+                .child("a:ln")
+                .is_some_and(|ln| ln.child("a:noFill").is_some());
+            if has_translucent_fill && has_no_stroke {
+                filled_band_geoms += 1;
+            }
+            let has_no_fill = sp_pr.child("a:noFill").is_some();
+            let has_solid_stroke = sp_pr
+                .child("a:ln")
+                .is_some_and(|ln| ln.child("a:solidFill").is_some());
+            if has_no_fill && has_solid_stroke {
+                stroked_top_paths += 1;
+            }
+        }
+        assert_eq!(
+            filled_band_geoms, 3,
+            "expected 3 translucent custom-geometry band fills (~78% alpha) on PPTX slide 1"
+        );
+        assert!(
+            stroked_top_paths >= 3,
+            "expected >= 3 crisp stroked top-edge custom-geometry paths on PPTX slide 1, got {stroked_top_paths}"
+        );
+
+        // Slide 2 (dark clipped + fillOpacity 0.65): verify ~65% alpha band fills & CJK Slide 3 text.
+        let s2_groups = parsed_pptx.slide_groups(2).unwrap();
+        let s2_translucent = s2_groups[0]
+            .descendants_named("p:sp")
+            .into_iter()
+            .filter(|sp| {
+                sp.child("p:spPr").is_some_and(|sp_pr| {
+                    sp_pr.child("a:custGeom").is_some()
+                        && sp_pr
+                            .child("a:solidFill")
+                            .and_then(|sf| sf.child("a:srgbClr"))
+                            .and_then(|clr| clr.child("a:alpha"))
+                            .and_then(|a| a.attr("val"))
+                            .and_then(|v| v.parse::<u32>().ok())
+                            .is_some_and(|val| (64_000..=66_000).contains(&val))
+                })
+            })
+            .count();
+        assert!(
+            s2_translucent >= 2,
+            "expected >= 2 translucent ~65% alpha clipped band fills on PPTX slide 2, got {s2_translucent}"
+        );
+
+        let s3_text = parsed_pptx.slide_groups(3).unwrap()[0].text_content();
+        assert!(
+            s3_text.contains("中文") && s3_text.contains("测试"),
+            "missing CJK text in PPTX slide 3: {s3_text:?}"
+        );
+    }
+}

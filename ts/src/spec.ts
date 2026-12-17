@@ -425,6 +425,8 @@ export interface BarSeriesSpec {
   readonly color?: string;
 }
 
+export type AreaSeriesSpec = BarSeriesSpec;
+
 export interface LineSeriesSpec {
   readonly name: string;
   readonly values: readonly (number | null)[];
@@ -488,6 +490,21 @@ export interface MultiScenarioLinesSpec {
   readonly valueFmt?: string;
   readonly yLim?: AxisLimitsSpec;
   readonly domainMode?: ValueDomainMode;
+  readonly endLabels?: EndLabelMode;
+  readonly legendLoc?: ChartLegendLoc;
+  readonly legendNcol?: number;
+  readonly marks?: readonly ChartMarkSpec[];
+}
+
+export interface StackedAreaSpec {
+  readonly type: "stackedArea";
+  readonly categories: readonly string[];
+  readonly series: readonly AreaSeriesSpec[];
+  readonly forecastStart?: number;
+  readonly axisLabel?: string;
+  readonly valueFmt?: string;
+  readonly yLim?: AxisLimitsSpec;
+  readonly fillOpacity?: number;
   readonly endLabels?: EndLabelMode;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
@@ -754,6 +771,7 @@ export type ChartSpec =
   | StackedTimelineBarsSpec
   | GroupedBarsSpec
   | MultiScenarioLinesSpec
+  | StackedAreaSpec
   | VarianceBridgeSpec
   | HorizontalBarsSpec
   | GroupedHorizontalBarsSpec

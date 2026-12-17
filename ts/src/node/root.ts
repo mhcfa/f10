@@ -6,6 +6,7 @@ import { initNode } from "./wasm.js";
 registerAutoInit(initNode);
 
 export {
+  areaSeries,
   barSeries,
   bridgeDelta,
   bridgeTotal,
@@ -32,6 +33,7 @@ export {
   referenceLine,
   scatter,
   scatterSeries,
+  stackedArea,
   stackedHorizontalBars,
   stackedTimelineBars,
   timelineBars,

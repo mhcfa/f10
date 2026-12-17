@@ -2543,6 +2543,7 @@ fn overlay_polish_scenario_4_deferred_mutual_gap_break_and_unoccluded_parity() {
             let block_low = crate::charts::marks::SeriesObstacles {
                 rects: vec![Aabb::from_ltrb(0.0, 215.0, 460.0, 260.0)],
                 segments: Vec::new(),
+                areas: Vec::new(),
             };
             crate::charts::marks::finalize_overlay_marks_and_collisions(
                 ctx,

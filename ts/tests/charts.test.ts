@@ -10,6 +10,7 @@ import {
   F10Error,
   FontSet,
   appendFallbackFonts,
+  areaSeries,
   barSeries,
   box,
   bridgeDelta,
@@ -46,6 +47,7 @@ import {
   scatter,
   scatterSeries,
   stack,
+  stackedArea,
   stackedHorizontalBars,
   stackedTimelineBars,
   text,
@@ -4171,5 +4173,218 @@ describe("Scenario 7: categoryLine TypeScript SDK, WASM E2E, PDF & PPTX emission
     const tinyCodes = tinyCompiled.diagnostics().map((d) => d.code);
     expect(tinyCodes).toContain("CHART_TOO_SMALL");
     expect(tinyCodes).toContain("MISSING_GLYPH");
+  });
+});
+
+describe("C11 Scenario 9: stackedArea TypeScript SDK, WASM E2E, PDF & PPTX emission", () => {
+  it("compiles stackedArea charts (builder + raw spec + marks + secondary overlay) deterministically to Markdown, PDF, and PPTX via WASM", async () => {
+    const nodeRoot = await import("../src/node/root.js");
+    expect(nodeRoot.areaSeries).toBe(areaSeries);
+    expect(nodeRoot.stackedArea).toBe(stackedArea);
+
+    const light = makeLightTheme();
+    const dark = makeDarkTheme(light);
+
+    const doc = document({
+      metadata: { title: "C11 StackedArea WASM E2E" },
+      defaultPageSize: { width: 540, height: 320 },
+      themes: { light, dark },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "light-stacked-area", fill: "canvas" },
+          box(
+            { padding: 14 },
+            chart(
+              stackedArea({
+                categories: ["FY22", "FY23", "FY24", "FY25E", "FY26E"],
+                series: [
+                  false,
+                  areaSeries("Core", [40, 44, 48, 52, 56], { color: "accent" }),
+                  nodeRoot.areaSeries("Cloud", [12, 20, 30, 42, 56], { color: "#10b981" }),
+                  null,
+                  areaSeries("AI", [0, 0, 6, 14, 24], { color: "#f59e0b" }),
+                ],
+                forecastStart: 3,
+                axisLabel: "ARR ($M)",
+                valueFmt: "${:.0f}M",
+                yLim: [0, 170],
+                fillOpacity: 0.78,
+                endLabels: "nameAndValue",
+                marks: [
+                  false,
+                  valueBand(140, 160, {
+                    label: "Target Zone",
+                    labelPlacement: "legend",
+                    color: "#10b981",
+                  }),
+                  referenceLine(125, { label: "Plan $125M", lineStyle: "dashed" }),
+                  categoryLine(2, {
+                    position: "center",
+                    label: "AI Launch",
+                    labelPlacement: "legend",
+                    lineStyle: "dotted",
+                  }),
+                  growthArrow({
+                    startIndex: 0,
+                    startValue: 52,
+                    endIndex: 4,
+                    endValue: 136,
+                    label: "+162%",
+                  }),
+                  callout({ categoryIndex: 3, value: 108, text: "Inflection" }),
+                  lineOverlay({
+                    values: [50, 62, 80, 102, 128],
+                    axis: { type: "primary" },
+                    label: "Prior Plan",
+                    color: "ink",
+                    lineStyle: "dashed",
+                    marker: "none",
+                  }),
+                  undefined,
+                ],
+              }),
+              { label: "arr-light" },
+            ),
+          ),
+        ),
+        page(
+          { id: "dark-clipped-area", theme: "dark", fill: "canvas" },
+          box(
+            { padding: 14 },
+            chart(
+              {
+                type: "stackedArea",
+                categories: ["Q1", "Q2", "Q3", "Q4"],
+                series: [
+                  { name: "Enterprise", values: [35, 65, 45, 50], color: "accent" },
+                  { name: "SMB", values: [20, 55, 25, 30], color: "#10b981" },
+                ],
+                axisLabel: "Bookings ($M)",
+                valueFmt: "${:.0f}M",
+                yLim: { min: 0, max: 90 },
+                fillOpacity: 0.65,
+                endLabels: "none",
+                marks: [
+                  lineOverlay({
+                    values: [0.22, 0.28, 0.31, 0.36],
+                    axis: {
+                      type: "secondary",
+                      axisLabel: "Margin (%)",
+                      valueFmt: "{:.0%}",
+                      yLim: [0, 0.5],
+                    },
+                    label: "Margin",
+                    color: "#f59e0b",
+                    showValues: true,
+                  }),
+                ],
+              },
+              { label: "arr-dark-clipped" },
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using compiledA = compile(doc);
+    using compiledB = compile(doc);
+    expect(compiledA.diagnostics()).toEqual([]);
+    expect(compiledA.summary().canEmitPdf).toBe(true);
+
+    const md = compiledA.toMarkdown("layout");
+    expect(md).toMatch(
+      /`chart` \(`arr-light`\).*\| stackedArea \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| y: \[0, 170\]$/m,
+    );
+    expect(md).toMatch(
+      /`chart` \(`arr-dark-clipped`\).*\| stackedArea \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| y: \[0, 90\] \| y2: \[0, 0\.5\] \| clipped$/m,
+    );
+
+    const pdfA = compiledA.emitPdf();
+    const pdfB = compiledB.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(Buffer.from(pdfA).equals(Buffer.from(pdfB))).toBe(true);
+
+    const pptxA = compiledA.emitPptx();
+    const pptxB = compiledB.emitPptx();
+    expect(Buffer.from(pptxA).equals(Buffer.from(pptxB))).toBe(true);
+    const zipEntries = parseZip(pptxA);
+    const slide1Xml = zipEntries.readText("ppt/slides/slide1.xml");
+    const slide2Xml = zipEntries.readText("ppt/slides/slide2.xml");
+    expect(slide1Xml).toContain("<a:custGeom>");
+    expect(slide1Xml).toContain("Core $56M");
+    expect(slide1Xml).toContain("+162%");
+    expect(slide2Xml).toContain("<a:custGeom>");
+    expect(slide2Xml).toContain("Margin (%)");
+
+    // Pass 1 error attribution via WASM.
+    const wrapSpec = (chartSpec: Parameters<typeof chart>[0]) =>
+      document({
+        defaultPageSize: { width: 480, height: 280 },
+        themes: { light },
+        defaultTheme: "light",
+        pages: [page({}, chart(chartSpec))],
+      });
+
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            stackedArea({
+              categories: ["OnlyOne"],
+              series: [areaSeries("Core", [10])],
+            }),
+          ),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.categories",
+    );
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            stackedArea({
+              categories: ["Q1", "Q2"],
+              series: [areaSeries("Core", [10, -5])],
+            }),
+          ),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.series[0].values[1]",
+    );
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            stackedArea({
+              categories: ["Q1", "Q2"],
+              series: [areaSeries("Core", [10, 20])],
+              fillOpacity: 1.5,
+            }),
+          ),
+        ),
+      "INVALID_VALUE",
+      "pages[0].root.spec.fillOpacity",
+    );
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            stackedArea({
+              categories: ["Q1", "Q2"],
+              series: [areaSeries("Core", [10, 20])],
+              marks: [
+                lineOverlay({
+                  values: [0.2, 0.3],
+                  axis: { type: "secondary", axisLabel: "Margin" },
+                  label: "GM",
+                }),
+              ],
+            }),
+          ),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.endLabels",
+    );
   });
 });

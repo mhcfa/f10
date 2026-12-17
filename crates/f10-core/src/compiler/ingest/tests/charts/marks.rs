@@ -1381,6 +1381,7 @@ fn category_line_scenario_2_pass1_validation_across_presets_and_xy_rejection() {
         json!({ "type": "stackedTimelineBars", "categories": ["Q1", "Q2"], "series": [{ "name": "S", "values": [10.0, 20.0] }] }),
         json!({ "type": "groupedBars", "categories": ["Q1", "Q2"], "series": [{ "name": "S", "values": [10.0, 20.0] }] }),
         json!({ "type": "multiScenarioLines", "categories": ["Q1", "Q2"], "series": [{ "name": "S", "values": [10.0, 20.0] }] }),
+        json!({ "type": "stackedArea", "categories": ["Q1", "Q2"], "series": [{ "name": "S", "values": [10.0, 20.0] }] }),
         json!({
             "type": "varianceBridge",
             "steps": [
@@ -1412,6 +1413,7 @@ fn category_line_scenario_2_pass1_validation_across_presets_and_xy_rejection() {
             ValidatedChartSpec::StackedTimelineBars(s) => &s.marks,
             ValidatedChartSpec::GroupedBars(s) => &s.marks,
             ValidatedChartSpec::MultiScenarioLines(s) => &s.marks,
+            ValidatedChartSpec::StackedArea(s) => &s.marks,
             ValidatedChartSpec::VarianceBridge(s) => &s.marks,
             ValidatedChartSpec::HorizontalBars(s) => &s.marks,
             ValidatedChartSpec::GroupedHorizontalBars(s) => &s.marks,
