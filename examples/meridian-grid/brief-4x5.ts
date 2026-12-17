@@ -1,4 +1,5 @@
 import {
+  areaSeries,
   assetFile,
   barSeries,
   box,
@@ -29,7 +30,12 @@ import {
   pt,
   referenceLine,
   row,
+  sankey,
+  sankeyLink,
+  sankeyNode,
+  sankeyStage,
   stack,
+  stackedArea,
   stackedHorizontalBars,
   strong,
   table,
@@ -78,11 +84,13 @@ const idxFy27 = 5;
 const idxFy28 = 6;
 
 const revFy22 = ANNUAL.revenue[idxFy22];
+const revFy24 = ANNUAL.revenue[idxFy24];
 const revFy25 = ANNUAL.revenue[idxFy25];
 const revFy26 = ANNUAL.revenue[idxFy26];
 const revFy28 = ANNUAL.revenue[idxFy28];
 const revYoyFy26Pct = ((revFy26 - revFy25) / revFy25) * 100;
 const revCagr22to28Pct = ((revFy28 / revFy22) ** (1 / 6) - 1) * 100;
+const revCagr24to28Pct = ((revFy28 / revFy24) ** (1 / 4) - 1) * 100;
 
 const fcfFy22 = ANNUAL.fcf[idxFy22];
 const fcfFy23 = ANNUAL.fcf[1];
@@ -105,6 +113,12 @@ const rdLine = SCHEDULE_LINES[4];
 const sgaLine = SCHEDULE_LINES[5];
 const opexFy26M = rdLine.fy26e + sgaLine.fy26e;
 const capexFy26M = SCHEDULE_LINES[8].fy26e;
+const segGpFy26M = SEGMENTS.map((s) => Math.round((s.fy26e * s.grossMarginFy26e) / 100));
+const segCogsFy26M = SEGMENTS.map((s, i) => s.fy26e - (segGpFy26M[i] ?? 0));
+const rdAbsFy26M = Math.abs(rdLine.fy26e);
+const sgaAbsFy26M = Math.abs(sgaLine.fy26e);
+const capexAbsFy26M = Math.abs(capexFy26M);
+const taxWcAbsFy26M = Math.abs(FY26E_TAX_AND_WC_M);
 
 const fy24to28Categories = ANNUAL.categories.slice(idxFy24);
 const fy24to28Revenue = ANNUAL.revenue.slice(idxFy24);
@@ -215,7 +229,7 @@ const coverPage = page(
           author: COMPANY.author,
           date: COMPANY.date,
         },
-        note: `Swipe / page through: KPIs · Trajectory · Mix & Margins · P&L Bridge & Range · Scenarios & Peers.`,
+        note: `Swipe / page through: KPIs · Trajectory · Mix & Margins · Scale & Profit Flow · P&L Bridge & Range · Scenarios & Peers.`,
         label: "brief-cover-hero",
       }),
     ),
@@ -605,7 +619,185 @@ const mixMarginPage = slidePage(
   ]),
 );
 
-// ── Page 5: FY26E P&L-to-FCF Waterfall + Light Football Field (compact 4:5) ─
+// ── Page 5: Stacked Area Revenue Scale + 4-Stage Segment Margin Flow Sankey ──
+const scaleFlowPage = slidePage(
+  "4:5",
+  {
+    id: "scale-flow",
+    bookmark: "Scale & Profit Flow",
+    top: {
+      left: { kind: "tracker", text: "04  |  Revenue Scale & Profit Flow" },
+      right: COMPANY.ticker,
+    },
+    bottom: {
+      kind: "footer",
+      note: "FY\u00A02026E segment revenues split directly into gross profit and COGS before funding OpEx, Capex, and FCF.",
+      cite: `${COMPANY.author} estimates`,
+      pageNumber: "pageOfTotal",
+    },
+    eyebrow: "04  |  Revenue Scale & Profit Flow",
+    title: "Segment Scale Feeds High-Margin Cash Flow",
+    lead: `Revenue compounds +${fmtPct(revCagr24to28Pct)} (FY\u00A02024–FY\u00A02028E) while GridOS (${fmtPct(SEGMENTS[2].grossMarginFy26e, 0)} GM) anchors FY\u00A02026E profit conversion.`,
+    titleBand: "auto",
+  },
+  stack({ gap: 11, align: "stretch", label: "brief-scale-flow-stack" }, [
+    flex(
+      1,
+      exhibitCard("4:5", {
+        tag: "Exhibit 5  |  Cumulative Segment Scale ($M)",
+        title: "Annual Revenue by Line of Business (FY24–FY28E)",
+        body: chart(
+          stackedArea({
+            categories: fy24to28Categories,
+            forecastStart: 2,
+            axisLabel: "$M",
+            valueFmt: "${:,.0f}",
+            endLabels: "nameAndValue",
+            series: [
+              areaSeries(
+                "GridOS",
+                [
+                  SEGMENTS[2].fy24,
+                  SEGMENTS[2].fy25,
+                  SEGMENTS[2].fy26e,
+                  SEGMENTS[2].fy27e,
+                  SEGMENTS[2].fy28e,
+                ],
+                { color: "forecast" },
+              ),
+              areaSeries(
+                "O&M",
+                [
+                  SEGMENTS[3].fy24,
+                  SEGMENTS[3].fy25,
+                  SEGMENTS[3].fy26e,
+                  SEGMENTS[3].fy27e,
+                  SEGMENTS[3].fy28e,
+                ],
+                { color: "series3" },
+              ),
+              areaSeries(
+                "Power Elec.",
+                [
+                  SEGMENTS[1].fy24,
+                  SEGMENTS[1].fy25,
+                  SEGMENTS[1].fy26e,
+                  SEGMENTS[1].fy27e,
+                  SEGMENTS[1].fy28e,
+                ],
+                { color: "series2" },
+              ),
+              areaSeries(
+                "Storage (LFP)",
+                [
+                  SEGMENTS[0].fy24,
+                  SEGMENTS[0].fy25,
+                  SEGMENTS[0].fy26e,
+                  SEGMENTS[0].fy27e,
+                  SEGMENTS[0].fy28e,
+                ],
+                { color: "series1" },
+              ),
+            ],
+            marks: [
+              referenceLine(1000, {
+                label: "$1B gate",
+                labelPlacement: "legend",
+                lineStyle: "dashed",
+              }),
+              growthArrow({
+                startIndex: 0,
+                endIndex: 4,
+                startValue: revFy24,
+                endValue: revFy28,
+                label: `+${fmtPct(revCagr24to28Pct)} CAGR`,
+              }),
+            ],
+          }),
+          { label: "brief-chart-stacked-area" },
+        ),
+        fill: "cardFill",
+        stroke: { weight: 0.55, color: "borderLight" },
+        padding: [8, 10],
+        radius: 4,
+        label: "brief-exhibit-stacked-area",
+      }),
+    ),
+    flex(
+      1.12,
+      exhibitCard("4:5", {
+        tag: "Exhibit 6  |  FY26E Margin Capture & Cash Flow ($M)",
+        title: "Segment Revenue → Gross Profit / COGS → EBITDA → FCF",
+        body: chart(
+          sankey({
+            valueFmt: "${:,.0f}M",
+            nodeLabels: "nameAndValue",
+            linkColorMode: "source",
+            fillOpacity: 0.38,
+            stages: [
+              sankeyStage(
+                [
+                  sankeyNode("lfp", "Storage (LFP)", { color: "series1" }),
+                  sankeyNode("sic", "Power Elec.", { color: "series2" }),
+                  sankeyNode("gridos", "GridOS", { color: "forecast" }),
+                  sankeyNode("om", "O&M", { color: "series3" }),
+                ],
+                { label: "Segments" },
+              ),
+              sankeyStage(
+                [
+                  sankeyNode("gp", "Gross Profit", { color: "positive" }),
+                  sankeyNode("cogs", "COGS", { color: "negative" }),
+                ],
+                { label: "Margin" },
+              ),
+              sankeyStage(
+                [
+                  sankeyNode("ebitda", "Adj. EBITDA", { color: "positive" }),
+                  sankeyNode("rd", "R&D", { color: "warning" }),
+                  sankeyNode("sga", "SG&A", { color: "negative" }),
+                ],
+                { label: "Operating" },
+              ),
+              sankeyStage(
+                [
+                  sankeyNode("fcf", "FCF", { color: "positive" }),
+                  sankeyNode("capex", "Capex", { color: "warning" }),
+                  sankeyNode("taxwc", "Tax/WC", { color: "series5" }),
+                ],
+                { label: "Cash" },
+              ),
+            ],
+            links: [
+              sankeyLink("lfp", "gp", segGpFy26M[0] ?? 0),
+              sankeyLink("lfp", "cogs", segCogsFy26M[0] ?? 0),
+              sankeyLink("sic", "gp", segGpFy26M[1] ?? 0),
+              sankeyLink("sic", "cogs", segCogsFy26M[1] ?? 0),
+              sankeyLink("gridos", "gp", segGpFy26M[2] ?? 0),
+              sankeyLink("gridos", "cogs", segCogsFy26M[2] ?? 0),
+              sankeyLink("om", "gp", segGpFy26M[3] ?? 0),
+              sankeyLink("om", "cogs", segCogsFy26M[3] ?? 0),
+              sankeyLink("gp", "ebitda", ANNUAL.ebitda[idxFy26], { color: "positive" }),
+              sankeyLink("gp", "rd", rdAbsFy26M, { color: "warning" }),
+              sankeyLink("gp", "sga", sgaAbsFy26M, { color: "negative" }),
+              sankeyLink("ebitda", "fcf", fcfFy26, { color: "positive" }),
+              sankeyLink("ebitda", "capex", capexAbsFy26M, { color: "warning" }),
+              sankeyLink("ebitda", "taxwc", taxWcAbsFy26M, { color: "series5" }),
+            ],
+          }),
+          { label: "brief-chart-sankey" },
+        ),
+        fill: "cardFill",
+        stroke: { weight: 0.55, color: "borderLight" },
+        padding: [8, 10],
+        radius: 4,
+        label: "brief-exhibit-sankey",
+      }),
+    ),
+  ]),
+);
+
+// ── Page 6: FY26E P&L-to-FCF Waterfall + Light Football Field (compact 4:5) ─
 const RANGE_TONE_COLOR: Readonly<Record<(typeof VALUATION_RANGES)[number]["tone"], string>> = {
   muted: "series5",
   primary: "series1",
@@ -619,7 +811,7 @@ const bridgeRangePage = slidePage(
     id: "bridge-range",
     bookmark: "Bridge & Valuation Range",
     top: {
-      left: { kind: "tracker", text: "04  |  Conversion & Range" },
+      left: { kind: "tracker", text: "05  |  Conversion & Range" },
       right: COMPANY.ticker,
     },
     bottom: {
@@ -628,7 +820,7 @@ const bridgeRangePage = slidePage(
       cite: `${COMPANY.author} estimates`,
       pageNumber: "pageOfTotal",
     },
-    eyebrow: "04  |  P&L Conversion & Valuation",
+    eyebrow: "05  |  P&L Conversion & Valuation",
     title: "Revenue-to-FCF Walk & Fair Value Range",
     lead: `FY\u00A02026E converts ${fmtDollarM(revFy26)} revenue into ${fmtDollarM(fcfFy26)} FCF (${fmtPct(fcfMarginFy26Pct)}); triangulation centers around ${fmtPrice(COMPANY.targetPrice12m, 0)}\u2060/\u2060sh.`,
     titleBand: "auto",
@@ -637,7 +829,7 @@ const bridgeRangePage = slidePage(
     flex(
       1,
       exhibitCard("4:5", {
-        tag: "Exhibit 5  |  FY26E Revenue to FCF Walk ($M)",
+        tag: "Exhibit 7  |  FY26E Revenue to FCF Walk ($M)",
         title: "Full P&L-to-Cash Conversion Waterfall",
         body: chart(
           varianceBridge({
@@ -675,7 +867,7 @@ const bridgeRangePage = slidePage(
     flex(
       1.15,
       exhibitCard("4:5", {
-        tag: "Exhibit 6  |  Valuation Football Field ($/sh)",
+        tag: "Exhibit 8  |  Valuation Football Field ($/sh)",
         title: "Implied Share Price Across Methodologies",
         body: chart(
           footballField({
@@ -723,7 +915,7 @@ const bridgeRangePage = slidePage(
   ]),
 );
 
-// ── Page 6: Scenario Valuation + Peer Multiples Snapshot + Disclosures link ──
+// ── Page 7: Scenario Valuation + Peer Multiples Snapshot + Disclosures link ──
 const peerBriefRows: TableRowSpec[] = [
   ...PEER_COMPS.map((p) =>
     tableRow(
@@ -762,11 +954,11 @@ const valuationPage = slidePage(
     theme: "dark",
     bookmark: "Scenarios & Peers",
     top: {
-      left: { kind: "tracker", text: "05  |  Valuation & Comps" },
+      left: { kind: "tracker", text: "06  |  Valuation & Comps" },
       right: [`${COMPANY.rating} · `, pageNumber(), " / ", totalPages()],
     },
     bottom: { kind: "disclaimer", runs: DISCLAIMER_TEXT },
-    eyebrow: "05  |  Scenario Valuation & Peers",
+    eyebrow: "06  |  Scenario Valuation & Peers",
     title: `Risk / Reward Skews Positive (${fmtPrice(bearFy28, 0)}–${fmtPrice(bullFy28, 0)})`,
     lead: `Base FY\u00A02028E (${fmtPrice(baseFy28, 0)}) and Bull (${fmtPrice(bullFy28, 0)}) reflect re-rating toward software-enabled peer multiples.`,
     titleBand: "auto",
@@ -775,7 +967,7 @@ const valuationPage = slidePage(
     flex(
       1,
       exhibitCard("4:5", {
-        tag: "Exhibit 7  |  Five-Scenario Paths (USD / sh)",
+        tag: "Exhibit 9  |  Five-Scenario Paths (USD / sh)",
         title: "Implied Share Price Trajectories (FY24–FY28E)",
         body: chart(
           multiScenarioLines({
@@ -882,7 +1074,15 @@ const spec = document({
     dark: BRIEF_DARK_THEME,
   },
   defaultTheme: "light",
-  pages: [coverPage, thesisPage, chartsPage, mixMarginPage, bridgeRangePage, valuationPage],
+  pages: [
+    coverPage,
+    thesisPage,
+    chartsPage,
+    mixMarginPage,
+    scaleFlowPage,
+    bridgeRangePage,
+    valuationPage,
+  ],
 });
 
 const doc: BuiltDocument = builtDocument({

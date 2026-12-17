@@ -1,4 +1,5 @@
 import {
+  areaSeries,
   assetFile,
   box,
   bridgeDelta,
@@ -32,10 +33,15 @@ import {
   pt,
   referenceLine,
   row,
+  sankey,
+  sankeyLink,
+  sankeyNode,
+  sankeyStage,
   solidBorder,
   spring,
   squareMarker,
   stack,
+  stackedArea,
   strong,
   sup,
   table,
@@ -56,6 +62,7 @@ import {
   ANNUAL,
   COMPANY,
   DISCLAIMER_TEXT,
+  FY26E_TAX_AND_WC_M,
   KEY_RISKS,
   PEER_COMPS,
   PEER_MEDIAN,
@@ -108,7 +115,31 @@ const ebitdaMarginFy28Pct = (ebitdaFy28 / revFy28) * 100;
 const ebitdaLiftBps = Math.round((ebitdaMarginFy26Pct - ebitdaMarginFy25Pct) * 100);
 
 const recShareFy26Pct = (ANNUAL.recurringSubtotal[idxFy26] / revFy26) * 100;
+const recShareFy28Pct = (ANNUAL.recurringSubtotal[idxFy28] / revFy28) * 100;
+const fcfMarginFy26Pct = (fcfFy26 / revFy26) * 100;
 const backlogCoverX = (COMPANY.backlogB * 1000) / revFy26;
+const totalGpFy26M = ANNUAL.grossProfit[idxFy26];
+const totalCogsFy26M = Math.abs(SCHEDULE_LINES[1].fy26e);
+const rdFy26M = Math.abs(SCHEDULE_LINES[4].fy26e);
+const sgaFy26M = Math.abs(SCHEDULE_LINES[5].fy26e);
+const capexFy26M = Math.abs(SCHEDULE_LINES[8].fy26e);
+const taxWcFy26M = Math.abs(FY26E_TAX_AND_WC_M);
+const fy24to28Categories = ANNUAL.categories.slice(idxFy24);
+const fy24to28Revenue = ANNUAL.revenue.slice(idxFy24);
+const fy24to28SegShare = (seg: (typeof SEGMENTS)[number]): readonly number[] =>
+  [seg.fy24, seg.fy25, seg.fy26e, seg.fy27e, seg.fy28e].map(
+    (rev, i) => Math.round((rev / (fy24to28Revenue[i] ?? 1)) * 100 * 16) / 1600,
+  );
+const gridOsRatioFy24to28 = fy24to28SegShare(SEGMENTS[2]);
+const omRatioFy24to28 = fy24to28SegShare(SEGMENTS[3]);
+const sicRatioFy24to28 = fy24to28SegShare(SEGMENTS[1]);
+const lfpRatioFy24to28 = fy24to28Revenue.map(
+  (_, i) =>
+    1 - (gridOsRatioFy24to28[i] ?? 0) - (omRatioFy24to28[i] ?? 0) - (sicRatioFy24to28[i] ?? 0),
+);
+const segGpFy26M = SEGMENTS.map((s) => Math.round((s.fy26e * s.grossMarginFy26e) / 100));
+const recGpFy26M = (segGpFy26M[2] ?? 0) + (segGpFy26M[3] ?? 0);
+const recGpShareFy26Pct = (recGpFy26M / totalGpFy26M) * 100;
 
 const hardwareSegs = SEGMENTS.filter((s) => s.group === "hardware");
 const recurringSegs = SEGMENTS.filter((s) => s.group === "recurring");
@@ -936,7 +967,7 @@ const page1 = page(
       ),
 
       runningFooter(
-        `¹ Utility backlog includes signed multi-year GridOS & O&M attachments. Continued on Page 2 (Valuation, Comps & Risks).`,
+        `¹ Utility backlog includes signed multi-year GridOS & O&M attachments. Continued on Page 2 (Valuation & Comps) and Page 3 (Earnings Flow & Mix).`,
       ),
     ]),
   ),
@@ -1088,9 +1119,9 @@ const page2 = page(
         hRule({ weight: 1.0, color: "navy" }),
       ]),
 
-      // Top 2-column chart band: multiScenarioLines + FCF timelineBars
+      // Top 2-column chart band: multiScenarioLines + EBITDA bridge
       box(
-        { height: 204, align: "stretch", valign: "stretch", label: "p2-charts-band" },
+        { height: 236, align: "stretch", valign: "stretch", label: "p2-charts-band" },
         row({ gap: 12, valign: "stretch" }, [
           flex(
             1.35,
@@ -1357,7 +1388,7 @@ const page2 = page(
                 {
                   fill: "parchment",
                   stroke: { left: { weight: 2.0, color: "navy" } },
-                  padding: [5, 8],
+                  padding: [6, 9],
                 },
                 text("monoCaption", [
                   strong("Implied re-rate: "),
@@ -1369,13 +1400,378 @@ const page2 = page(
         ]),
       ),
 
-      // Editorial disclosure & contact box
+      runningFooter(
+        `${COMPANY.author}  ·  ${COMPANY.memoId}  ·  Continued on Page 3 (Earnings Flow, Revenue Mix & Disclosures).`,
+      ),
+    ]),
+  ),
+);
+
+// ── Page 3: FY 2026E Earnings Flow Sankey, Stacked Area Revenue Mix & Disclosures
+const page3 = page(
+  {
+    id: "p3",
+    size: pageSize("Letter"),
+    fill: "paper",
+    bookmark: "Page 3 — Earnings Flow & Revenue Mix",
+  },
+  box(
+    {
+      padding: [26, 32, 22, 32],
+      align: "stretch",
+      valign: "stretch",
+      label: "p3-frame",
+    },
+    stack({ gap: 7, align: "stretch", label: "p3-root-stack" }, [
+      // Running header
+      stack({ gap: 4, align: "stretch", label: "p3-header" }, [
+        row({ justify: "space-between", valign: "center" }, [
+          text("mastheadPub", `${COMPANY.name.toUpperCase()}  (${COMPANY.ticker})`),
+          text(
+            "monoMeta",
+            `EARNINGS FLOW & REVENUE COMPOSITION  ·  ${COMPANY.memoId}  ·  ${COMPANY.date.toUpperCase()}`,
+            { align: "end" },
+          ),
+        ]),
+        hRule({ weight: 1.0, color: "navy" }),
+      ]),
+
+      // Top full-width 5-stage FY26E Income & Cash Flow Sankey
+      exhibit({
+        title: stack({ gap: 1 }, [
+          text("kickerNavy", "EXHIBIT 4  ·  FY 2026E CONSOLIDATED INCOME & CASH FLOW WALK ($M)"),
+          text(
+            "exhibitTitle",
+            "End-to-End Revenue, Cost Structure, Operating Earnings & Free Cash Flow",
+          ),
+        ]),
+        subtitle: text(
+          "exhibitSub",
+          `Consolidated FY\u00A02026E dollar flow (${fmtDollarM(revFy26)}) through ${fmtPct(gmFy26Pct)} gross margin and ${fmtPct(ebitdaMarginFy26Pct)} EBITDA margin into ${fmtDollarM(fcfFy26)} FCF (${fmtPct(fcfMarginFy26Pct)}).`,
+        ),
+        body: chart(
+          sankey({
+            valueFmt: "${:,.0f}M",
+            percentFmt: "{:.1%}",
+            nodeLabels: "nameValueAndPercent",
+            linkColorMode: "target",
+            fillOpacity: 0.36,
+            stages: [
+              sankeyStage(
+                [
+                  sankeyNode("lfp", "Storage (LFP)", { color: "navy" }),
+                  sankeyNode("sic", "Power Elec. (SiC)", { color: "slateBlue" }),
+                  sankeyNode("gridos", "GridOS Software", { color: "teal" }),
+                  sankeyNode("om", "Lifecycle O&M", { color: "skyBlue" }),
+                ],
+                { label: "Lines of Business" },
+              ),
+              sankeyStage([sankeyNode("rev", "Total Revenue", { color: "navy" })], {
+                label: "Consolidated",
+              }),
+              sankeyStage(
+                [
+                  sankeyNode("gp", "Gross Profit", { color: "teal" }),
+                  sankeyNode("cogs", "COGS", { color: "oxblood" }),
+                ],
+                { label: "Gross Margin" },
+              ),
+              sankeyStage(
+                [
+                  sankeyNode("ebitda", "Adj. EBITDA", { color: "teal" }),
+                  sankeyNode("rd", "R&D Eng.", { color: "ochre" }),
+                  sankeyNode("sga", "SG&A / Ops", { color: "oxblood" }),
+                ],
+                { label: "Operating" },
+              ),
+              sankeyStage(
+                [
+                  sankeyNode("fcf", "Free Cash Flow", { color: "teal" }),
+                  sankeyNode("capex", "Capex", { color: "ochre" }),
+                  sankeyNode("taxwc", "Tax & WC", { color: "ruleMid" }),
+                ],
+                { label: "Cash Flow" },
+              ),
+            ],
+            links: [
+              sankeyLink("lfp", "rev", SEGMENTS[0].fy26e, { color: "navy" }),
+              sankeyLink("sic", "rev", SEGMENTS[1].fy26e, { color: "slateBlue" }),
+              sankeyLink("gridos", "rev", SEGMENTS[2].fy26e, { color: "teal" }),
+              sankeyLink("om", "rev", SEGMENTS[3].fy26e, { color: "skyBlue" }),
+              sankeyLink("rev", "gp", totalGpFy26M),
+              sankeyLink("rev", "cogs", totalCogsFy26M),
+              sankeyLink("gp", "ebitda", ebitdaFy26),
+              sankeyLink("gp", "rd", rdFy26M),
+              sankeyLink("gp", "sga", sgaFy26M),
+              sankeyLink("ebitda", "fcf", fcfFy26),
+              sankeyLink("ebitda", "capex", capexFy26M),
+              sankeyLink("ebitda", "taxwc", taxWcFy26M),
+            ],
+          }),
+          { label: "p3-chart-pnl-sankey" },
+        ),
+        source: text(
+          "monoCaption",
+          `Reconciles 100% to Table 1 & Table 3. Percentages express each line as share of FY\u00A02026E consolidated revenue ($1,130M).`,
+        ),
+        gap: 4.5,
+        headerGap: 1.5,
+        height: 270,
+        fill: "white",
+        stroke: { weight: 0.5, color: "ruleLight" },
+        padding: [7, 9],
+        label: "p3-exhibit-pnl-sankey",
+      }),
+
+      hRule({ weight: 0.5, color: "ruleMid" }),
+
+      // Middle 2-column stackedArea band: Cumulative Revenue ($M) + 100% Mix Shift
+      box(
+        { height: 224, align: "stretch", valign: "stretch", label: "p3-area-band" },
+        row({ gap: 12, valign: "stretch" }, [
+          flex(
+            1.06,
+            exhibit({
+              title: stack({ gap: 1 }, [
+                text("kickerNavy", "EXHIBIT 5  ·  CUMULATIVE REVENUE SCALE ($M)"),
+                text("exhibitTitle", "Revenue by Segment (FY24–FY28E)"),
+              ]),
+              subtitle: text(
+                "exhibitSub",
+                `Scales ${(revFy28 / revFy24).toFixed(1)}x (+${fmtPct(revCagr24to28Pct)} CAGR); recurring anchored at baseline.`,
+              ),
+              body: chart(
+                stackedArea({
+                  categories: fy24to28Categories,
+                  forecastStart: 2,
+                  axisLabel: "$M",
+                  valueFmt: "${:,.0f}",
+                  endLabels: "nameAndValue",
+                  series: [
+                    areaSeries(
+                      "GridOS",
+                      [
+                        SEGMENTS[2].fy24,
+                        SEGMENTS[2].fy25,
+                        SEGMENTS[2].fy26e,
+                        SEGMENTS[2].fy27e,
+                        SEGMENTS[2].fy28e,
+                      ],
+                      { color: "teal" },
+                    ),
+                    areaSeries(
+                      "O&M",
+                      [
+                        SEGMENTS[3].fy24,
+                        SEGMENTS[3].fy25,
+                        SEGMENTS[3].fy26e,
+                        SEGMENTS[3].fy27e,
+                        SEGMENTS[3].fy28e,
+                      ],
+                      { color: "skyBlue" },
+                    ),
+                    areaSeries(
+                      "Power Elec.",
+                      [
+                        SEGMENTS[1].fy24,
+                        SEGMENTS[1].fy25,
+                        SEGMENTS[1].fy26e,
+                        SEGMENTS[1].fy27e,
+                        SEGMENTS[1].fy28e,
+                      ],
+                      { color: "slateBlue" },
+                    ),
+                    areaSeries(
+                      "Storage",
+                      [
+                        SEGMENTS[0].fy24,
+                        SEGMENTS[0].fy25,
+                        SEGMENTS[0].fy26e,
+                        SEGMENTS[0].fy27e,
+                        SEGMENTS[0].fy28e,
+                      ],
+                      { color: "navy" },
+                    ),
+                  ],
+                  marks: [
+                    referenceLine(1000, {
+                      label: "$1B",
+                      labelPlacement: "legend",
+                      lineStyle: "dashed",
+                    }),
+                    growthArrow({
+                      startIndex: 0,
+                      endIndex: 4,
+                      startValue: revFy24,
+                      endValue: revFy28,
+                      label: `+${fmtPct(revCagr24to28Pct)} CAGR`,
+                    }),
+                  ],
+                }),
+                { label: "p3-chart-area-scale" },
+              ),
+              source: text(
+                "monoCaption",
+                `End labels show FY28E segment revenue totaling ${fmtDollarM(revFy28)}.`,
+              ),
+              gap: 3.5,
+              headerGap: 1.5,
+              fill: "white",
+              stroke: { weight: 0.5, color: "ruleLight" },
+              padding: [6, 8],
+              label: "p3-exhibit-area-scale",
+            }),
+          ),
+          vRule({ weight: 0.5, color: "ruleMid" }),
+          flex(
+            1,
+            exhibit({
+              title: stack({ gap: 1 }, [
+                text("kickerNavy", "EXHIBIT 6  ·  100% MIX EVOLUTION"),
+                text("exhibitTitle", "Normalized Revenue Share (FY24–FY28E)"),
+              ]),
+              subtitle: text(
+                "exhibitSub",
+                `Recurring share rises from ${fmtPct((ANNUAL.recurringSubtotal[idxFy24] / revFy24) * 100)} to ${fmtPct(recShareFy28Pct)} by FY\u00A02028E.`,
+              ),
+              body: chart(
+                stackedArea({
+                  categories: fy24to28Categories,
+                  forecastStart: 2,
+                  axisLabel: "Mix %",
+                  valueFmt: "{:.0%}",
+                  endLabels: "nameAndValue",
+                  series: [
+                    areaSeries("GridOS", gridOsRatioFy24to28, { color: "teal" }),
+                    areaSeries("O&M", omRatioFy24to28, { color: "skyBlue" }),
+                    areaSeries("Power Elec.", sicRatioFy24to28, { color: "slateBlue" }),
+                    areaSeries("Storage", lfpRatioFy24to28, { color: "navy" }),
+                  ],
+                  marks: [
+                    referenceLine(0.2, {
+                      label: "20% recur.",
+                      labelPlacement: "legend",
+                      color: "teal",
+                      lineStyle: "dashed",
+                    }),
+                  ],
+                }),
+                { label: "p3-chart-area-mix" },
+              ),
+              source: text(
+                "monoCaption",
+                `GridOS + O&M clear the 20% threshold in FY\u00A02026E (${fmtPct(recShareFy26Pct)}).`,
+              ),
+              gap: 3.5,
+              headerGap: 1.5,
+              fill: "white",
+              stroke: { weight: 0.5, color: "ruleLight" },
+              padding: [6, 8],
+              label: "p3-exhibit-area-mix",
+            }),
+          ),
+        ]),
+      ),
+
+      hRule({ weight: 0.5, color: "ruleMid" }),
+
+      // Lower unit-economics KPI tiles + concise 2-column synthesis prose
+      flex(
+        1,
+        stack({ gap: 7, align: "stretch", label: "p3-synthesis-stack" }, [
+          grid({ cols: 4, gap: 7, align: "stretch", valign: "stretch" }, [
+            box(
+              {
+                fill: "parchment",
+                stroke: { top: { weight: 1.4, color: "navy" } },
+                padding: [5, 7],
+              },
+              stack({ gap: 1 }, [
+                text("monoCaption", "FY26E GROSS MARGIN"),
+                text("tileValue", fmtPct(gmFy26Pct)),
+                text("monoCaption", `${fmtDollarM(totalGpFy26M)} on ${fmtDollarM(revFy26)}`),
+              ]),
+            ),
+            box(
+              {
+                fill: "parchment",
+                stroke: { top: { weight: 1.4, color: "teal" } },
+                padding: [5, 7],
+              },
+              stack({ gap: 1 }, [
+                text("monoCaption", "ADJ. EBITDA MARGIN"),
+                text("tileValue", fmtPct(ebitdaMarginFy26Pct), { color: "teal" }),
+                text("monoCaption", `${fmtDollarM(ebitdaFy26)} (+${ebitdaLiftBps} bps)`),
+              ]),
+            ),
+            box(
+              {
+                fill: "parchment",
+                stroke: { top: { weight: 1.4, color: "slateBlue" } },
+                padding: [5, 7],
+              },
+              stack({ gap: 1 }, [
+                text("monoCaption", "EBITDA → FCF CONV."),
+                text("tileValue", fmtPct((fcfFy26 / ebitdaFy26) * 100)),
+                text("monoCaption", `${fmtDollarM(fcfFy26)} after ${fmtDollarM(capexFy26M)} capex`),
+              ]),
+            ),
+            box(
+              {
+                fill: "parchment",
+                stroke: { top: { weight: 1.4, color: "oxblood" } },
+                padding: [5, 7],
+              },
+              stack({ gap: 1 }, [
+                text("monoCaption", "RECURRING GP SHARE"),
+                text("tileValue", fmtPct(recGpShareFy26Pct), { color: "teal" }),
+                text("monoCaption", `On ${fmtPct(recShareFy26Pct)} revenue weight`),
+              ]),
+            ),
+          ]),
+          row({ gap: 0, valign: "stretch" }, [
+            flex(
+              1,
+              box(
+                { padding: { top: 0, right: 12, bottom: 0, left: 0 }, align: "stretch" },
+                stack({ gap: 2.5 }, [
+                  text("kickerNavy", "SECTION III  ·  EARNINGS CONVERSION ANATOMY"),
+                  text("proseCompact", [
+                    strong("Cash-flow discipline at scale: "),
+                    `Of every $100 in FY\u00A02026E revenue, $61.80 covers direct COGS and $38.20 flows to gross profit. Operating discipline holds R&D ($112M, 9.9%) and SG&A ($100M, 8.8%) below 19% combined, preserving $220M in Adjusted EBITDA and $126M in Free Cash Flow after $69M of expansion capex and $25M of cash tax & working capital.`,
+                  ]),
+                ]),
+              ),
+            ),
+            flex(
+              1,
+              box(
+                {
+                  padding: { top: 0, right: 0, bottom: 0, left: 12 },
+                  stroke: { left: { weight: 0.45, color: "ruleMid" } },
+                  align: "stretch",
+                },
+                stack({ gap: 2.5 }, [
+                  text("kickerNavy", "MULTI-YEAR MIX INFLECTION"),
+                  text("proseCompact", [
+                    strong("Software compounding lifts floor margins: "),
+                    `While LFP storage remains the volume anchor (${fmtDollarM(SEGMENTS[0].fy28e)} by FY\u00A02028E), GridOS software scales more than 5x from ${fmtDollarM(SEGMENTS[2].fy24)} in FY\u00A02024 to ${fmtDollarM(SEGMENTS[2].fy28e)} in FY\u00A02028E. Combined recurring streams reach ${fmtPct(recShareFy28Pct)} of revenue, driving gross margin to ${fmtPct(gmFy28Pct)} and FCF to ${fmtDollarM(fcfFy28)}.`,
+                  ]),
+                ]),
+              ),
+            ),
+          ]),
+          spring(1),
+        ]),
+      ),
+
+      // Editorial disclosure & contact box (closes Page 3)
       box(
         {
           fill: "parchment",
           stroke: { weight: 0.45, color: "ruleMid" },
           padding: [6, 9],
-          label: "p2-disclosure-box",
+          label: "p3-disclosure-box",
         },
         stack({ gap: 3, align: "stretch" }, [
           row({ justify: "space-between", valign: "center" }, [
@@ -1388,6 +1784,8 @@ const page2 = page(
                 link(`mailto:${COMPANY.contactEmail}`, COMPANY.contactEmail),
                 "  ·  ",
                 link("#p1", "Page 1 ↑"),
+                "  ·  ",
+                link("#p2", "Page 2 ↑"),
               ],
               { align: "end" },
             ),
@@ -1415,7 +1813,7 @@ const spec = document({
     editorial: editorialTheme,
   },
   defaultTheme: "editorial",
-  pages: [page1, page2],
+  pages: [page1, page2, page3],
 });
 
 const doc: BuiltDocument = builtDocument({
