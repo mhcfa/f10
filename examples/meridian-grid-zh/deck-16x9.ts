@@ -729,7 +729,7 @@ const tocPage = slidePage(
     },
     bottom: {
       kind: "footer",
-      note: "章节标题与页码均为可点击的内部跳转链接。",
+      note: `财务预测口径截至 ${COMPANY.date}，除另有说明外均以美元计价。`,
       cite: COMPANY.author,
       pageNumber: "page",
     },
@@ -745,22 +745,22 @@ const tocPage = slidePage(
         title: "文档章节路线图",
         subtitle: "点击任意章节标题或印刷页码即可直接跳转至对应页面。",
         footer:
-          "覆盖 FY22–FY28E 历史数据与模型预测、全部 13 类图表展板、同业定位矩阵与足球场估值汇总。",
+          "覆盖 FY22–FY28E 历史数据与模型预测、17 幅财务与运营图表、同业定位矩阵与足球场估值汇总。",
         label: "toc-list-module",
       },
       buildToc([
-        { number: "01", title: "投资逻辑分隔页", target: "sec-exec" },
+        { number: "01", title: "投资逻辑概览", target: "sec-exec" },
         { number: "01", title: "执行摘要与核心指标", target: "exec-summary" },
         { number: "02", title: "分部结构与损益附表", target: "sec-financials" },
         { number: "03", title: "营收与现金流轨迹", target: "sec-trajectory" },
-        { number: "04", title: "堆叠结构与利润池", target: "sec-mix-margins" },
+        { number: "04", title: "分部结构与利润池", target: "sec-mix-margins" },
         { number: "05", title: "EBITDA 与现金流桥梁", target: "sec-bridges" },
         { number: "06", title: "收入结构与利润率拆解", target: "sec-margin-mix" },
         { number: "07", title: "FY26E 营收与毛利池", target: "sec-profit-pool" },
-        { number: "08", title: "五情景估值路径（深色）", target: "sec-scenarios" },
+        { number: "08", title: "五情景估值路径", target: "sec-scenarios" },
         { number: "09", title: "同业倍数与经营画像", target: "sec-peers" },
         { number: "10", title: "同业定位与市值矩阵", target: "sec-peer-matrix" },
-        { number: "11", title: "足球场估值区间（深色）", target: "sec-valuation-range" },
+        { number: "11", title: "足球场估值区间", target: "sec-valuation-range" },
         { number: "12", title: "平台架构与区域运营", target: "sec-architecture" },
         { number: "—", title: "结语与重要信息披露", target: "closing" },
       ]),
@@ -865,7 +865,7 @@ const sectionExecPage = slidePage(
         value: `$${COMPANY.backlogB.toFixed(1)}B (同比 +${COMPANY.backlogYoyPct.toFixed(0)}%)`,
       },
     ],
-    note: "后续章节：执行摘要 KPI 矩阵、分部损益附表、全部 13 类图表展板、多情景路径与足球场估值汇总。",
+    note: "后续章节：执行摘要 KPI 矩阵、分部损益附表、财务与运营图表、多情景路径与足球场估值汇总。",
     label: "sec-exec-hero",
   }),
 );
@@ -1017,7 +1017,7 @@ const execSummaryPage = slidePage(
                 label: "exec-risks-mod",
               },
               stack({ gap: 2.0, align: "stretch" }, [
-                text("cardKicker", "承销风险提示（短横线列表）"),
+                text("cardKicker", "承销风险提示"),
                 bulletList(
                   "16:9",
                   KEY_RISKS.map((r) => ({
@@ -1027,7 +1027,7 @@ const execSummaryPage = slidePage(
                   { marker: "dash", itemGap: 1.2, markerColor: "accent", label: "risk-bullets" },
                 ),
                 hRule({ weight: 0.4, color: "borderLight", style: "dashed" }),
-                text("cardKicker", "催化事件顺序（编号列表）"),
+                text("cardKicker", "催化事件顺序"),
                 bulletList(
                   "16:9",
                   [
@@ -1264,7 +1264,7 @@ const financialsPage = slidePage(
     top: deckTop("02 财务摘要  |  分部结构与损益表"),
     bottom: deckFooter(
       `${COMPANY.author}财务模型；FY24–FY25 实际数，FY26E–FY28E 预测数`,
-      "括号内数值表示现金流出或费用；底部双细线标识审计口径合计数。",
+      "括号内数值表示现金流出或费用；除每股指标外，金额单位均为百万美元。",
     ),
     eyebrow: "02  |  财务摘要",
     title: "经常性收入占比提升驱动毛利率与 EBITDA 率双升",
@@ -1274,9 +1274,9 @@ const financialsPage = slidePage(
     panel(
       {
         dividers: ["right"],
-        tag: "常规表  |  业务分部结构",
+        tag: "表 1  |  业务分部结构",
         title: "分业务线营业收入拆解 ($M)",
-        subtitle: "实际/预测分组表头；FY26E 列浅底高亮；虚线小计与双底线合计。",
+        subtitle: "FY24–FY25 实际数与 FY26E–FY28E 分部营收预测（$M），重点列示 FY26E。",
         footer: `GridOS FY26E 毛利率 ${fmtPct(SEGMENTS[2].grossMarginFy26e)}，拉动经常性综合毛利率至 ${fmtPct(recGmFy26Pct)}（硬件 ${fmtPct(hwGmFy26Pct)}）。`,
         label: "segment-table-mod",
       },
@@ -1358,9 +1358,9 @@ const financialsPage = slidePage(
     panel(
       {
         dividers: ["left"],
-        tag: "明细附表  |  损益与现金流",
+        tag: "表 2  |  损益与现金流",
         title: "损益及自由现金流摘要 ($M)",
-        subtitle: "等宽数字 ('tnum' 1)、层级缩进、负值括号及 FY26E 渐变高亮单元格。",
+        subtitle: "Non-GAAP 合并损益、资本开支、自由现金流及摊薄每股收益预测（FY24–FY28E）。",
         footer: `FY26E 摊薄股本 ${COMPANY.dilutedSharesM.toFixed(1)}M 股；FY28E EBITDA 达 ${fmtDollarM(ebitdaFy28)}（${fmtPct(ebitdaMarginFy28Pct)}）。`,
         label: "schedule-table-mod",
       },
@@ -1541,10 +1541,10 @@ const mixMarginsPage = slidePage(
   {
     id: "sec-mix-margins",
     bookmark: "04 分部结构与利润率",
-    top: deckTop("04 分部结构与盈利能力  |  堆叠与分组柱图"),
+    top: deckTop("04 分部结构与盈利能力  |  营收结构与利润池"),
     bottom: deckFooter(
       `${COMPANY.author}分部模型；FY24–FY25 实际数，FY26E–FY28E 预测数`,
-      "堆叠分部在阴影预测区内保持一致配色；主轴折线叠加共享左侧美元刻度。",
+      "阴影区域为预测期（FY26E 起）；自由现金流以左侧百万美元刻度列示。",
     ),
     eyebrow: "04  |  分部结构与盈利能力",
     title: "经常性业务扩张持续抬升 FY24–FY28E 盈利中枢",
@@ -1559,9 +1559,9 @@ const mixMarginsPage = slidePage(
           flex(
             1,
             exhibitCard("16:9", {
-              tag: "图表 3  |  营收结构与利润率（堆叠）",
+              tag: "图表 3  |  营收结构与利润率",
               title: "分业务线营收 ($M) 与 EBITDA 利润率",
-              subtitle: "四分部堆叠柱图附年度总计，右轴叠加经调整 EBITDA 利润率折线。",
+              subtitle: "年度分业务线营业收入 ($M) 与右侧经调整 EBITDA 利润率 (%) 对比。",
               body: chart(
                 stackedTimelineBars({
                   categories: fy24to28Categories,
@@ -1627,7 +1627,7 @@ const mixMarginsPage = slidePage(
                 }),
                 { label: "chart-stacked-segments" },
               ),
-              source: `合计与第 2 章分部表严格勾稽（FY24 ${fmtDollarM(revFy24)} → FY28E ${fmtDollarM(revFy28)}）；0.5pt 分隔线区分各分部。`,
+              source: `合计与第 2 章分部表严格勾稽（FY24 ${fmtDollarM(revFy24)} → FY28E ${fmtDollarM(revFy28)}）。`,
               label: "exhibit-stacked-segments",
             }),
           ),
@@ -1637,9 +1637,9 @@ const mixMarginsPage = slidePage(
           flex(
             1,
             exhibitCard("16:9", {
-              tag: "图表 4  |  经营杠杆（分组）",
+              tag: "图表 4  |  经营杠杆",
               title: "毛利润 vs. 经调整 EBITDA 及 FCF 叠加 ($M)",
-              subtitle: "年度利润池分组柱状对比，主轴叠加自由现金流虚线与预测期分隔线。",
+              subtitle: "年度毛利润与经调整 EBITDA 对比 ($M)，叠加自由现金流演变轨迹。",
               body: chart(
                 groupedBars({
                   categories: fy24to28Categories,
@@ -1707,7 +1707,7 @@ const bridgesPage = slidePage(
   {
     id: "sec-bridges",
     bookmark: "05 EBITDA 与现金流桥梁",
-    top: deckTop("05 EBITDA 与现金流桥梁  |  瀑布图与双向堆叠"),
+    top: deckTop("05 EBITDA 与现金流桥梁  |  盈利拆解与现金转化"),
     bottom: deckFooter(
       `${COMPANY.author}预测；与损益明细表严格勾稽`,
       `FY26E 税费、利息及营运资金（${fmtDollarM(FY26E_TAX_AND_WC_M)}）调节经调整 EBITDA（${fmtDollarM(ebitdaFy26)}）至经营现金流（${fmtDollarM(ANNUAL_CASH_FLOW.operatingCashFlow[idxFy26] ?? 0)}）。`,
@@ -1725,9 +1725,9 @@ const bridgesPage = slidePage(
           flex(
             1,
             exhibitCard("16:9", {
-              tag: "图表 5  |  同比盈利桥梁（瀑布图）",
+              tag: "图表 5  |  同比盈利桥梁",
               title: "FY25 → FY26E 经调整 EBITDA 拆解 ($M)",
-              subtitle: "带符号增量阶梯、虚线游标连线与显式图例。",
+              subtitle: "营收、营业成本、研发与销管费用对 FY26E 经调整 EBITDA 的同比贡献拆解。",
               body: chart(
                 varianceBridge({
                   axisLabel: "百万美元",
@@ -1767,9 +1767,9 @@ const bridgesPage = slidePage(
           flex(
             1,
             exhibitCard("16:9", {
-              tag: "图表 6  |  双向堆叠现金流",
+              tag: "图表 6  |  现金流拆解",
               title: "经营现金流 vs. 资本开支 → 净 FCF（$M，FY22–FY28E）",
-              subtitle: "正现金流入堆叠于 $0 上方，资本开支位于下方；加粗标签显示年度净 FCF。",
+              subtitle: "经营现金流入位于 $0 上方，资本开支位于下方；加粗数值为年度净 FCF。",
               body: chart(
                 stackedTimelineBars({
                   categories: ANNUAL.categories,
@@ -1802,7 +1802,7 @@ const bridgesPage = slidePage(
                 }),
                 { label: "chart-fcf-diverging" },
               ),
-              source: `FY22 两项均为负（净值 ${fmtDollarM(fcfFy22)} 标注于柱底）；FY23–FY28E 围绕零轴双向展开。`,
+              source: `FY22 经营现金流 (-$14M) 与资本开支 (-$70M) 合计净 FCF ${fmtDollarM(fcfFy22)}；FY24 起全面转正。`,
               label: "exhibit-fcf-diverging",
             }),
           ),
@@ -1827,10 +1827,10 @@ const marginMixPage = slidePage(
   {
     id: "sec-margin-mix",
     bookmark: "06 收入结构与利润率",
-    top: deckTop("06 收入结构与利润率  |  横向堆叠展板"),
+    top: deckTop("06 收入结构与利润率  |  营收构成与利润率拆解"),
     bottom: deckFooter(
       `${COMPANY.author}分部与损益模型；FY24–FY25 实际数，FY26E–FY28E 预测数`,
-      "段内标签按对比度自适应排布；双向堆叠末端加粗标注净经调整 EBITDA 利润率。",
+      "经常性收入包含 GridOS 软件与全生命周期运维；右侧数值为净经调整 EBITDA 利润率。",
     ),
     eyebrow: "06  |  收入结构与利润率拆解",
     title: "经常性收入占比跨越 20%，费用杠杆驱动 EBITDA 率翻倍",
@@ -1845,9 +1845,9 @@ const marginMixPage = slidePage(
           flex(
             1,
             exhibitCard("16:9", {
-              tag: "图表 7  |  100% 构成对比（横向堆叠）",
+              tag: "图表 7  |  分部营收构成 (%)",
               title: "分业务线营收占比构成（占总营收 %）",
-              subtitle: "经常性收入自 0% 起步并附段内标签，FY26E 突破 20% 门槛。",
+              subtitle: "经常性收入占比持续抬升，并于 FY26E 突破 20% 关键门槛。",
               body: chart(
                 stackedHorizontalBars({
                   categories: fy24to28Categories,
@@ -1891,9 +1891,9 @@ const marginMixPage = slidePage(
           flex(
             1,
             exhibitCard("16:9", {
-              tag: "图表 8  |  双向利润率拆解（横向堆叠）",
+              tag: "图表 8  |  利润率结构拆解",
               title: "毛利率 (+) vs. 营业费用 (-) → 经调整 EBITDA 率 (%)",
-              subtitle: "毛利率向 0% 右侧展开，研发与销管向左侧堆叠；加粗标签为净 EBITDA 率。",
+              subtitle: "毛利率位于零轴右侧，研发与销管费用率位于左侧；加粗数值为净 EBITDA 率。",
               body: chart(
                 stackedHorizontalBars({
                   categories: fy24to28Categories,
@@ -1953,10 +1953,10 @@ const profitPoolPage = slidePage(
   {
     id: "sec-profit-pool",
     bookmark: "07 营收与毛利池",
-    top: deckTop("07 营收与毛利池  |  分部占比与构成展板"),
+    top: deckTop("07 营收与毛利池  |  分部收入与毛利构成"),
     bottom: deckFooter(
       `${COMPANY.author}分部模型；FY26E 营收 (${fmtDollarM(revFy26)}) 与毛利 (${fmtDollarM(totalGpFy26M)})`,
-      "左侧占比图按对比度内嵌标签并配右侧图例；右侧中心指标搭配外侧径向引线标注。",
+      "FY26E 分部毛利基于各业务线预期营收与预计毛利率汇总。",
     ),
     eyebrow: "07  |  FY26E 营收与毛利池构成",
     title: `经常性业务以 ${fmtPct(recShareFy26Pct, 0)} 营收贡献 ${fmtPct(recGpShareFy26Pct, 0)} 毛利池`,
@@ -1971,9 +1971,9 @@ const profitPoolPage = slidePage(
           flex(
             1,
             exhibitCard("16:9", {
-              tag: "图表 9  |  FY26E 营收占比（分部构成）",
+              tag: "图表 9  |  FY26E 营收占比",
               title: `FY26E 分业务线营收构成 (${fmtDollarM(revFy26)})`,
-              subtitle: "按业务线展示占比份额，内嵌自适应对比度标签并配右侧色块图例。",
+              subtitle: "FY26E 硬件与经常性业务线的预期营业收入占比构成。",
               body: chart(
                 pie({
                   percentFmt: "{:.1%}",
@@ -1999,9 +1999,9 @@ const profitPoolPage = slidePage(
           flex(
             1,
             exhibitCard("16:9", {
-              tag: "图表 10  |  FY26E 毛利池占比（中心指标）",
+              tag: "图表 10  |  FY26E 毛利池占比",
               title: `FY26E 分业务线毛利池 (${fmtDollarM(totalGpFy26M)})`,
-              subtitle: "中心呈现毛利总额指标，外侧自动直标业务名称与占比并辅以径向引线。",
+              subtitle: "FY26E 分业务线毛利池贡献构成，显现 GridOS 软件高毛利优势。",
               body: chart(
                 donut({
                   innerRadiusRatio: 0.58,
@@ -2079,7 +2079,7 @@ const scenariosPage = slidePage(
     top: deckTop("08 情景估值  |  五情景股价路径"),
     bottom: deckFooter(
       `${COMPANY.author}情景模型；现价截至 ${COMPANY.date}`,
-      "政策+ 缺失 25Q2 稀疏数据点 (null 断点)。*市场一致预期止于 FY27E。",
+      "政策+ 情景不含 25Q2 阶段报价。*市场一致预期止于 FY27E。",
     ),
     eyebrow: "08  |  情景估值",
     title: "五大估值情景呈现显著非对称上行空间",
@@ -2104,7 +2104,7 @@ const scenariosPage = slidePage(
               tag: "图表 11  |  多情景股价路径（美元/股）",
               title: "隐含股权价值演变轨迹（FY24–FY28E）",
               subtitle:
-                "五条路径含 null 断点、提前结束的一致预期序列、PAV 端点防重叠与仅标注自动图例。",
+                "五大情景至 FY28E 的隐含股价路径，对比当前现价 ($84.50) 与 12个月目标价 ($118)。",
               body: chart(
                 multiScenarioLines({
                   categories: SCENARIOS.categories,
@@ -2221,9 +2221,9 @@ const scenariosPage = slidePage(
           flex(
             1,
             exhibitCard("16:9", {
-              tag: "图表 12  |  局部裁剪放大",
-              title: "预测窗口（yLim $70–$140）",
-              subtitle: "显式 yLim 裁剪乐观/政策+/基准尾部曲线且不触发 OVERFLOW。",
+              tag: "图表 12  |  核心价格窗口",
+              title: "核心价格区间（$70–$140/股）",
+              subtitle: "重点展示现价 ($84.50) 与 12个月目标价 ($118) 附近的多情景路径对比。",
               body: chart(
                 multiScenarioLines({
                   categories: SCENARIOS.categories,
@@ -2279,7 +2279,7 @@ const peersPage = slidePage(
     top: deckTop("09 同业对标  |  估值倍数与经营画像"),
     bottom: deckFooter(
       `${COMPANY.author}；日历化 FY26E 市场一致预期倍数`,
-      "通过 highlightIndex 高亮标的公司 MGS；横向图表参考线沿柱道垂直贯穿。",
+      "同业中位数不含标的公司 MGS；倍数已按 FY26E 市场一致预期日历化。",
     ),
     eyebrow: "09  |  同业对标",
     title: `增速领跑行业但 EV/EBITDA 仍折价 ${(PEER_MEDIAN.evEbitdaFy26e - subjectPeer.evEbitdaFy26e).toFixed(1)}x`,
@@ -2294,9 +2294,9 @@ const peersPage = slidePage(
           flex(
             1,
             exhibitCard("16:9", {
-              tag: "图表 13  |  估值倍数（横向条形）",
+              tag: "图表 13  |  估值倍数",
               title: "EV / FY26E 经调整 EBITDA (x)",
-              subtitle: "按倍数降序排列，高亮标的、垂直中位数线及横向折价箭头。",
+              subtitle: "按 FY26E EV/EBITDA 倍数排序，对比同业中位数（19.4x）与标的折价。",
               body: chart(
                 horizontalBars({
                   categories: peersByEvEbitda.map(shortPeerLabel),
@@ -2342,9 +2342,9 @@ const peersPage = slidePage(
           flex(
             1,
             exhibitCard("16:9", {
-              tag: "图表 14  |  经营画像（分组横向）",
+              tag: "图表 14  |  经营画像",
               title: "FY26E 营收增速 vs. EBITDA 利润率 (%)",
-              subtitle: "按营收增速排序，叠加经常性收入占比标记点与增速中位数线。",
+              subtitle: "按 FY26E 营收增速排序，并列对比 EBITDA 利润率及 MGS 经常性收入占比。",
               body: chart(
                 groupedHorizontalBars({
                   categories: peersByRevGrowth.map(shortPeerLabel),
@@ -2418,7 +2418,7 @@ const peerMatrixPage = slidePage(
     top: deckTop("10 同业定位  |  估值分布与盈利质量矩阵"),
     bottom: deckFooter(
       `${COMPANY.author}；日历化 FY26E 市场一致预期倍数与市值`,
-      "双数值轴散点与市值缩放分布图，叠加十字中位线、区间带、目标价标记与 1:1 市值图例。",
+      "按经常性收入占比划分软件驱动（>=18%）与硬件同业；图形大小对应股权总市值。",
     ),
     eyebrow: "10  |  同业定位矩阵",
     title: "领先增速与盈利质量支撑软件重估空间",
@@ -2433,7 +2433,7 @@ const peerMatrixPage = slidePage(
           flex(
             1,
             exhibitCard("16:9", {
-              tag: "图表 15  |  估值与增速分布（散点）",
+              tag: "图表 15  |  估值与增速分布",
               title: "EV / FY26E EBITDA (x) vs. 营收增速 (%)",
               subtitle: "按经常性收入占比划分同业，叠加中位数参考线、重估带与 $118 目标价标记。",
               body: chart(
@@ -2519,7 +2519,7 @@ const peerMatrixPage = slidePage(
           flex(
             1,
             exhibitCard("16:9", {
-              tag: "图表 16  |  质量与规模矩阵（市值缩放）",
+              tag: "图表 16  |  质量与规模矩阵",
               title: "FY26E EBITDA 利润率 (%) vs. 营收增速 (%)",
               subtitle: "图形按总市值 ($B) 比例缩放，叠加 20%+ 高增速带与 Rule-of-40 标注。",
               body: chart(
@@ -2649,7 +2649,7 @@ const valuationRangePage = slidePage(
     top: deckTop("11 估值汇总  |  足球场交叉验证"),
     bottom: deckFooter(
       `${COMPANY.author}估值模型；摊薄股本 ${COMPANY.dilutedSharesM.toFixed(1)}M 股，净现金 ${fmtDollarM(COMPANY.netCashM)}`,
-      "末行展示退化单点区间（下限 == 上限 == $118）；紧邻竖线的数值标签自动内翻避让。",
+      "各项估值区间基于 FY26E–FY27E 盈利预测与可比倍数构建；12M 目标价为综合承销估值。",
     ),
     eyebrow: "11  |  估值交叉验证",
     title: `多方法估值锚定 ${fmtPrice(COMPANY.targetPrice12m, 0)} 目标价（${fmtSignedPct(COMPANY.targetUpsidePct)}）`,
@@ -2663,7 +2663,7 @@ const valuationRangePage = slidePage(
         exhibitCard("16:9", {
           tag: "图表 17  |  足球场估值图（美元 / 摊薄股）",
           title: "各估值方法隐含每股价值区间",
-          subtitle: "自适应浮动区间条、中值菱形、现价/目标价竖线、内在估值横线与核心价值带。",
+          subtitle: "交易区间、同业倍数、DCF 与 SOTP 估值对比现价 ($84.50) 及目标价 ($118)。",
           body: chart(
             footballField({
               axisLabel: "美元/股",
@@ -2819,7 +2819,7 @@ const architecturePage = slidePage(
     top: deckTop("12 平台架构  |  硬件与 GridOS 技术栈"),
     bottom: deckFooter(
       `${COMPANY.name}技术简报；${COMPANY.author}区域结构预测`,
-      "系统架构图以纯矢量 SVG 嵌入，文字封闭绑定至子集化 Noto Sans CJK SC 与内置 JetBrains Mono。",
+      "场站运营指标统计口径覆盖北美、欧洲及亚太 142 座已投运公用事业级储能场站。",
     ),
     eyebrow: "12  |  平台架构",
     title: "垂直整合技术栈夯实高毛利软件护城河",
@@ -2841,7 +2841,7 @@ const architecturePage = slidePage(
           stack({ gap: 8, align: "stretch" }, [
             row({ justify: "space-between", valign: "center" }, [
               stack({ gap: 1 }, [
-                text("cardKicker", "纯矢量系统架构图 (SVG)"),
+                text("cardKicker", "系统控制架构"),
                 text("moduleTitle", "三层构网型储能控制架构"),
               ]),
               box(
@@ -2870,10 +2870,7 @@ const architecturePage = slidePage(
                 label: "grid-arch-svg",
               }),
             ),
-            text(
-              "monoSmall",
-              "纯矢量 SVG 中文标签封闭绑定至 FontSet 注册的 Noto Sans CJK SC 可变子集字体（零系统字体发现）。",
-            ),
+            text("monoSmall", "端到端遥测链路贯通云端智能竞价优化与边缘侧 <8 ms 自主下垂控制。"),
           ]),
         ),
         flex(
@@ -3114,7 +3111,7 @@ const spec = document({
     title: `${COMPANY.name} (${COMPANY.ticker}) — 投资委员会演示文稿`,
     author: COMPANY.author,
     subject: `${COMPANY.sector} — ${COMPANY.memoId}`,
-    keywords: ["子午电网系统", "MGS", "电网储能", "股票研究", "中文示例", "f10"],
+    keywords: ["子午电网系统", "MGS", "电网储能", "股票研究"],
   },
   defaultPageSize: FORMAT_METRICS["16:9"].pageSize,
   themes: {

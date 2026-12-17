@@ -522,4 +522,4 @@ export const VALUATION_RANGES: readonly ValuationRange[] = [
 ] as const;
 
 export const DISCLAIMER_TEXT =
-  "仅供机构投资委员会内部审阅。本文件所载数据系专为演示 f10 文档编译器而构建的虚构示例，不构成任何证券的出售要约、认购邀请或投资建议。过往业绩不代表未来表现。";
+  "仅供机构投资委员会内部审阅与交流参考。本文件所载预测与分析均基于研究模型假设，不构成任何证券的出售要约、认购邀请或投资建议。过往业绩不代表未来表现。";

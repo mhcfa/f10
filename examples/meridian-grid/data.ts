@@ -522,4 +522,4 @@ export const VALUATION_RANGES: readonly ValuationRange[] = [
 ] as const;
 
 export const DISCLAIMER_TEXT =
-  "For institutional investment committee review only. Fictional illustrative data created exclusively to demonstrate the f10 document compiler. Does not constitute an offer to sell, solicitation of an offer to buy, or investment recommendation regarding any security. Past performance does not guarantee future results.";
+  "For institutional investment committee review only. Prepared for internal discussion and underwriting review. Does not constitute an offer to sell, solicitation of an offer to buy, or investment recommendation regarding any security. Past performance does not guarantee future results.";

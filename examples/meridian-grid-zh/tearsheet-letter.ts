@@ -1095,7 +1095,7 @@ const page2 = page(
               ]),
               subtitle: text(
                 "exhibitSub",
-                `政策+ 缺失 25Q2 (null)；一致预期止于 FY27E（${fmtPrice(streetFy27, 0)}）；FY28E 标签防重叠。`,
+                `五大情景对比现价 ${fmtPrice(SCENARIOS.spotPrice)}；市场一致预期止于 FY27E（${fmtPrice(streetFy27, 0)}）。`,
               ),
               body: chart(
                 multiScenarioLines({
@@ -1391,7 +1391,7 @@ const page2 = page(
       ),
 
       runningFooter(
-        `${COMPANY.author}  ·  ${COMPANY.memoId}  ·  全部数据直接派生自统一标准发行人数据集。`,
+        `${COMPANY.author}  ·  ${COMPANY.memoId}  ·  除另有说明外，全部金额单位均为百万美元。`,
       ),
     ]),
   ),
@@ -1399,10 +1399,10 @@ const page2 = page(
 
 const spec = document({
   metadata: {
-    title: `${COMPANY.name} (${COMPANY.ticker}) — 编辑风格股票研究简报`,
+    title: `${COMPANY.name} (${COMPANY.ticker}) — 股票研究简报`,
     author: COMPANY.author,
     subject: `${COMPANY.sector} — ${COMPANY.memoId}`,
-    keywords: ["子午电网系统", "研究简报", "编辑风格", "中文示例", "f10"],
+    keywords: ["子午电网系统", "MGS", "电网储能", "研究简报"],
   },
   defaultPageSize: pageSize("Letter"),
   themes: {

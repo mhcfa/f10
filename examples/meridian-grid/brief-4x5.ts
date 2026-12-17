@@ -384,13 +384,13 @@ const chartsPage = slidePage(
     },
     bottom: {
       kind: "footer",
-      note: "Both viewports sit below 4:5 shortHeight (180pt), activating compact chart typography.",
+      note: "Shaded regions denote forecast periods (FY\u00A02026E–FY\u00A02028E).",
       cite: `${COMPANY.author} estimates`,
       pageNumber: "pageOfTotal",
     },
     eyebrow: "02  |  Growth & Cash Flow",
     title: "Revenue Crosses $1B as FCF Inflects",
-    lead: `Six-year FY\u00A02022–FY\u00A02028E bar history & forecast showing negative peak-capex years (${fmtDollarM(fcfFy22)} / ${fmtDollarM(fcfFy23)}) turning sharply positive.`,
+    lead: `Six-year FY\u00A02022–FY\u00A02028E history & forecast showing negative peak-capex years (${fmtDollarM(fcfFy22)} / ${fmtDollarM(fcfFy23)}) turning sharply positive.`,
     titleBand: "auto",
   },
   stack({ gap: 11, align: "stretch", label: "brief-charts-stack" }, [
@@ -501,7 +501,7 @@ const mixMarginPage = slidePage(
     },
     bottom: {
       kind: "footer",
-      note: "Compact 4:5 stackedHorizontalBars exhibits with auto-fit inside-segment labels and WCAG contrast selection.",
+      note: "Recurring revenue includes GridOS Software and Lifecycle O&M; right-hand labels show net Adj. EBITDA margin.",
       cite: `${COMPANY.author} estimates`,
       pageNumber: "pageOfTotal",
     },
@@ -514,7 +514,7 @@ const mixMarginPage = slidePage(
     flex(
       1,
       exhibitCard("4:5", {
-        tag: "Exhibit 3  |  100% Segment Mix (Stacked Horizontal)",
+        tag: "Exhibit 3  |  Segment Revenue Mix (%)",
         title: "Revenue Share by Line of Business (% of Total)",
         body: chart(
           stackedHorizontalBars({
@@ -559,7 +559,7 @@ const mixMarginPage = slidePage(
     flex(
       1.05,
       exhibitCard("4:5", {
-        tag: "Exhibit 4  |  Diverging Margin Structure (% of Rev)",
+        tag: "Exhibit 4  |  Margin Structure (% of Revenue)",
         title: "Gross Margin (+) vs. OpEx (-) → Adj. EBITDA Margin",
         body: chart(
           stackedHorizontalBars({
@@ -624,7 +624,7 @@ const bridgeRangePage = slidePage(
     },
     bottom: {
       kind: "footer",
-      note: "4:5 portrait exhibits: compact mid-bridge subtotal waterfall (marks-only auto legend) & light-theme football field.",
+      note: "FY\u00A02026E cash conversion reconciles to P&L schedule; valuation reflects 44.0M diluted shares and $185M net cash.",
       cite: `${COMPANY.author} estimates`,
       pageNumber: "pageOfTotal",
     },
@@ -676,7 +676,7 @@ const bridgeRangePage = slidePage(
       1.15,
       exhibitCard("4:5", {
         tag: "Exhibit 6  |  Valuation Football Field ($/sh)",
-        title: "Implied Share Price Range (Light Theme)",
+        title: "Implied Share Price Across Methodologies",
         body: chart(
           footballField({
             axisLabel: "$/sh",
@@ -874,7 +874,7 @@ const spec = document({
     title: `${COMPANY.name} (${COMPANY.ticker}) — 4:5 Executive Brief`,
     author: COMPANY.author,
     subject: `${COMPANY.sector} — ${COMPANY.memoId}`,
-    keywords: ["Meridian Grid Systems", "MGS", "4:5 Brief", "f10"],
+    keywords: ["Meridian Grid Systems", "MGS", "Grid Storage", "Executive Brief"],
   },
   defaultPageSize: FORMAT_METRICS["4:5"].pageSize,
   themes: {

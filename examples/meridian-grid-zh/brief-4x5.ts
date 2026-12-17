@@ -384,7 +384,7 @@ const chartsPage = slidePage(
     },
     bottom: {
       kind: "footer",
-      note: "两幅图表高度均低于 4:5 紧凑阈值 (180pt)，自动启用紧凑图表排版尺度。",
+      note: "阴影区域表示预测期（FY26E–FY28E）。",
       cite: `${COMPANY.author}预测`,
       pageNumber: "pageOfTotal",
     },
@@ -505,7 +505,7 @@ const mixMarginPage = slidePage(
     },
     bottom: {
       kind: "footer",
-      note: "4:5 竖版紧凑横向堆叠双展板：段内标签自动适配对比度，双向图末端加粗显示净 EBITDA 率。",
+      note: "经常性收入包含 GridOS 软件与运维服务；右侧数值为净经调整 EBITDA 利润率。",
       cite: `${COMPANY.author}预测`,
       pageNumber: "pageOfTotal",
     },
@@ -518,7 +518,7 @@ const mixMarginPage = slidePage(
     flex(
       1,
       exhibitCard("4:5", {
-        tag: "图表 3  |  100% 分部占比（横向堆叠）",
+        tag: "图表 3  |  分部营收占比 (%)",
         title: "分业务线营收占比构成（占总营收 %）",
         body: chart(
           stackedHorizontalBars({
@@ -563,7 +563,7 @@ const mixMarginPage = slidePage(
     flex(
       1.05,
       exhibitCard("4:5", {
-        tag: "图表 4  |  双向利润率拆解（占营收 %）",
+        tag: "图表 4  |  利润率结构拆解（占营收 %）",
         title: "毛利率 (+) vs. 营业费用 (-) → 经调整 EBITDA 率",
         body: chart(
           stackedHorizontalBars({
@@ -628,7 +628,7 @@ const bridgeRangePage = slidePage(
     },
     bottom: {
       kind: "footer",
-      note: "4:5 竖版双展板：含中间小计的紧凑瀑布图（仅标注自动图例）及浅色足球场估值图。",
+      note: "FY26E 现金转化与损益表严格勾稽；估值对应 44.0M 摊薄股本与 $185M 净现金。",
       cite: `${COMPANY.author}预测`,
       pageNumber: "pageOfTotal",
     },
@@ -683,7 +683,7 @@ const bridgeRangePage = slidePage(
       1.15,
       exhibitCard("4:5", {
         tag: "图表 6  |  足球场估值汇总 ($/股)",
-        title: "隐含每股价值区间（浅色主题）",
+        title: "各估值方法隐含每股价值区间",
         body: chart(
           footballField({
             axisLabel: "$/股",
@@ -888,7 +888,7 @@ const spec = document({
     title: `${COMPANY.name} (${COMPANY.ticker}) — 4:5 执行摘要简报`,
     author: COMPANY.author,
     subject: `${COMPANY.sector} — ${COMPANY.memoId}`,
-    keywords: ["子午电网系统", "MGS", "4:5 简报", "中文示例", "f10"],
+    keywords: ["子午电网系统", "MGS", "电网储能", "执行简报"],
   },
   defaultPageSize: FORMAT_METRICS["4:5"].pageSize,
   themes: {

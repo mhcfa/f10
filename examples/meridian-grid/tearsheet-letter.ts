@@ -1101,7 +1101,7 @@ const page2 = page(
               ]),
               subtitle: text(
                 "exhibitSub",
-                `Policy+ omits Q2 25 sparse print (null); Street ends FY27E (${fmtPrice(streetFy27, 0)}); FY28E Policy+/Base PAV-relaxed.`,
+                `Five-case implied share price paths vs. ${fmtPrice(SCENARIOS.spotPrice)} spot; Street consensus ends FY27E (${fmtPrice(streetFy27, 0)}).`,
               ),
               body: chart(
                 multiScenarioLines({
@@ -1397,7 +1397,7 @@ const page2 = page(
       ),
 
       runningFooter(
-        `${COMPANY.author}  ·  ${COMPANY.memoId}  ·  All figures derived directly from canonical issuer dataset.`,
+        `${COMPANY.author}  ·  ${COMPANY.memoId}  ·  All dollar figures in USD millions unless otherwise stated.`,
       ),
     ]),
   ),
@@ -1405,10 +1405,10 @@ const page2 = page(
 
 const spec = document({
   metadata: {
-    title: `${COMPANY.name} (${COMPANY.ticker}) — Editorial Equity Research Tearsheet`,
+    title: `${COMPANY.name} (${COMPANY.ticker}) — Equity Research Tearsheet`,
     author: COMPANY.author,
     subject: `${COMPANY.sector} — ${COMPANY.memoId}`,
-    keywords: ["Meridian Grid Systems", "Tearsheet", "Editorial", "Core f10"],
+    keywords: ["Meridian Grid Systems", "MGS", "Grid Storage", "Equity Research"],
   },
   defaultPageSize: pageSize("Letter"),
   themes: {
