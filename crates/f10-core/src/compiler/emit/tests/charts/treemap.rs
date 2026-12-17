@@ -205,3 +205,169 @@ fn treemap_scenario_9_markdown_pdf_debug_pptx_and_bit_for_bit_determinism() {
     assert!(dbg_tiny_a.starts_with(b"%PDF-1.7"));
     assert_eq!(dbg_tiny_a, dbg_tiny_b);
 }
+
+#[test]
+fn treemap_wrapped_tile_labels_cjk_rtl_and_split_metric_pdf_pptx_determinism() {
+    let mut fonts = default_latin_fonts();
+    fonts.register(build_synthetic_cjk_font()).unwrap();
+    fonts.register(build_synthetic_arabic_font()).unwrap();
+    let images = ImageAssets::new();
+
+    let mut themes = s20_chart_themes(true);
+    themes["light"]["fonts"]["intl"] = json!(["Instrument Sans", "Test CJK", "Test Arabic"]);
+    themes["light"]["chart"]["fontRole"] = json!("intl");
+    themes["light"]["chart"]["minPlotSize"] = json!({ "width": 20.0, "height": 20.0 });
+
+    let spec = json!({
+        "metadata": { "title": "Treemap Wrapped Labels & Split Metric E2E" },
+        "defaultPageSize": { "width": 492.0, "height": 226.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "wrapped-latin",
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+                    "child": {
+                        "type": "chart",
+                        "label": "wrapped-freight",
+                        "spec": {
+                            "type": "treemap",
+                            "items": [
+                                { "label": "Core Infrastructure", "value": 174.5 },
+                                { "label": "Freight Rail", "value": 20.5 }
+                            ],
+                            "valueFmt": "${:.1f}B",
+                            "percentFmt": "{:.1%}",
+                            "tileLabels": "nameValueAndPercent"
+                        }
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "wrapped-cjk-rtl",
+                "size": { "width": 60.0, "height": 200.0 },
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 10.0, "right": 10.0, "bottom": 10.0, "left": 10.0 },
+                    "child": {
+                        "type": "chart",
+                        "label": "wrapped-intl",
+                        "spec": {
+                            "type": "treemap",
+                            "items": [
+                                { "label": "\u{4E2D}\u{6587}\u{6D4B}\u{8BD5}\u{4E2D}\u{6587}\u{6D4B}\u{8BD5}", "value": 55.0 },
+                                { "label": "\u{0627}\u{0628} \u{062A}\u{0627} \u{0628}\u{062A} \u{0627}\u{0628}", "value": 45.0 }
+                            ],
+                            "tileLabels": "nameAndPercent"
+                        }
+                    }
+                }
+            }
+        ]
+    });
+
+    let raw = serde_json::to_string(&spec).unwrap();
+    let compiled_a = crate::compile(&raw, &fonts, &images).unwrap();
+    let compiled_b = crate::compile(&raw, &fonts, &images).unwrap();
+    assert!(
+        compiled_a.diagnostics().is_empty(),
+        "expected zero diagnostics on wrapped treemap pages, got {:?}",
+        compiled_a.diagnostics()
+    );
+
+    let md = compiled_a
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+    assert!(
+        md.contains("| tiles: 2 | tileLabels: 2/2 | minTile:"),
+        "expected both wrapped tiles fully labeled in markdown:\n{md}"
+    );
+
+    let pdf_a = compiled_a.emit_pdf().unwrap();
+    let pdf_b = compiled_b.emit_pdf().unwrap();
+    assert!(pdf_a.starts_with(b"%PDF-1.7"));
+    assert_eq!(pdf_a, pdf_b, "wrapped treemap PDF must be deterministic");
+
+    #[cfg(feature = "pptx")]
+    {
+        use crate::PptxOptions;
+        use crate::pptx_inspector::ParsedPptx;
+
+        // PPTX requires uniform page sizes; compile a uniform-size 2-slide deck covering both pages.
+        let mut pptx_spec = spec;
+        pptx_spec["pages"][1]["size"] = json!({ "width": 492.0, "height": 226.0 });
+        pptx_spec["pages"][1]["root"] = json!({
+            "type": "box",
+            "width": 40.0,
+            "height": 180.0,
+            "child": {
+                "type": "chart",
+                "label": "wrapped-intl",
+                "spec": {
+                    "type": "treemap",
+                    "items": [
+                        { "label": "\u{4E2D}\u{6587}\u{6D4B}\u{8BD5}\u{4E2D}\u{6587}\u{6D4B}\u{8BD5}", "value": 55.0 },
+                        { "label": "\u{0627}\u{0628} \u{062A}\u{0627} \u{0628}\u{062A} \u{0627}\u{0628}", "value": 45.0 }
+                    ],
+                    "tileLabels": "nameAndPercent"
+                }
+            }
+        });
+        let pptx_raw = serde_json::to_string(&pptx_spec).unwrap();
+        let pptx_doc_a = crate::compile(&pptx_raw, &fonts, &images).unwrap();
+        let pptx_doc_b = crate::compile(&pptx_raw, &fonts, &images).unwrap();
+        assert!(pptx_doc_a.diagnostics().is_empty());
+
+        let pptx_a = pptx_doc_a.emit_pptx(&PptxOptions::default()).unwrap();
+        let pptx_b = pptx_doc_b.emit_pptx(&PptxOptions::default()).unwrap();
+        assert_eq!(pptx_a, pptx_b, "wrapped treemap PPTX must be deterministic");
+
+        let parsed = ParsedPptx::parse_and_validate(&pptx_a)
+            .expect("wrapped treemap PPTX must pass ZIP/OPC/XSD validation");
+
+        let shape_texts = |slide: usize| -> Vec<String> {
+            parsed.slide_groups(slide).unwrap()[0]
+                .children_named("p:sp")
+                .into_iter()
+                .map(|sp| sp.text_content())
+                .filter(|t| !t.is_empty())
+                .collect()
+        };
+
+        let s1_shapes = shape_texts(1);
+        assert!(
+            s1_shapes.iter().any(|t| t == "Freight")
+                && s1_shapes.iter().any(|t| t == "Rail")
+                && !s1_shapes.iter().any(|t| t == "Freight Rail")
+                && s1_shapes.iter().any(|t| t == "$20.5B")
+                && s1_shapes.iter().any(|t| t == "(10.5%)")
+                && !s1_shapes.iter().any(|t| t == "$20.5B (10.5%)"),
+            "expected wrapped Freight/Rail + split metric shapes in slide 1 PPTX, got: {s1_shapes:?}"
+        );
+
+        let full_cjk = "\u{4E2D}\u{6587}\u{6D4B}\u{8BD5}\u{4E2D}\u{6587}\u{6D4B}\u{8BD5}";
+        let full_rtl = "\u{0627}\u{0628} \u{062A}\u{0627} \u{0628}\u{062A} \u{0627}\u{0628}";
+        let s2_shapes = shape_texts(2);
+        let cjk_lines = s2_shapes
+            .iter()
+            .filter(|t| t.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c)))
+            .count();
+        let rtl_lines = s2_shapes
+            .iter()
+            .filter(|t| t.chars().any(|c| ('\u{0600}'..='\u{06FF}').contains(&c)))
+            .count();
+        assert!(
+            cjk_lines >= 2
+                && !s2_shapes.iter().any(|t| t == full_cjk)
+                && s2_shapes.iter().any(|t| t == "55%")
+                && rtl_lines >= 2
+                && !s2_shapes.iter().any(|t| t == full_rtl)
+                && s2_shapes.iter().any(|t| t == "45%"),
+            "expected wrapped CJK (>=2 lines) & RTL (>=2 lines) tile label shapes in slide 2 PPTX, got: {s2_shapes:?}"
+        );
+    }
+}

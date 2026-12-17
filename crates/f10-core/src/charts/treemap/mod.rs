@@ -25,7 +25,7 @@ use crate::spec::{Rgba, StrokeStyle, TreemapLabelMode, TreemapLegendLoc, Treemap
 use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle, format_missing_glyphs_message};
 
 use self::labels::{
-    LabelMeasureEnv, TreemapDensity, TreemapLabelOutcome, premeasure_group_headers,
+    LabelMeasureEnv, TileLabelEnv, TreemapDensity, TreemapLabelOutcome, premeasure_group_headers,
     premeasure_tile_labels, try_emit_group_header, try_emit_tile_label,
 };
 use self::squarify::{
@@ -350,6 +350,13 @@ pub fn render_treemap(
     let mut min_tile_dim: Option<Pt> = None;
     let mut tile_outcomes = vec![TreemapLabelOutcome::Omitted; spec.items.len()];
 
+    let tile_label_env = TileLabelEnv {
+        typo,
+        density,
+        theme,
+        family_refs: &family_refs,
+        fonts,
+    };
     for sq_tile in laid_out_tiles {
         let inset = inset_interior_gutters(sq_tile, density.tile_gap);
         let Some(tile_rect) = quantize_rect_inward(inset)? else {
@@ -374,9 +381,7 @@ pub fn render_treemap(
                 tile_rect,
                 tile_color,
                 prepared,
-                typo,
-                density,
-                theme,
+                &tile_label_env,
                 &mut tile_text_primitives,
             )?;
             if let Some(slot) = tile_outcomes.get_mut(decl_idx) {
@@ -664,6 +669,13 @@ pub fn render_grouped_treemap(
         .map(|g| vec![TreemapLabelOutcome::Omitted; g.items.len()])
         .collect();
 
+    let tile_label_env = TileLabelEnv {
+        typo,
+        density,
+        theme,
+        family_refs: &family_refs,
+        fonts,
+    };
     for sq_group in laid_out_groups {
         let group_inset = inset_interior_gutters(sq_group, density.group_gap);
         let Some(group_rect) = quantize_rect_inward(group_inset)? else {
@@ -778,9 +790,7 @@ pub fn render_grouped_treemap(
                     tile_rect,
                     tile_color,
                     prepared,
-                    typo,
-                    density,
-                    theme,
+                    &tile_label_env,
                     &mut tile_text_primitives,
                 )?;
                 if let Some(slot) = tile_outcomes

@@ -9,7 +9,7 @@ use crate::format::FormatError;
 use crate::geometry::{GeometryError, GeometryErrorKind, Point, Pt, Rect, Size};
 pub(crate) use crate::spec::ChartMarkerShape;
 use crate::spec::{Rgba, StrokeStyle};
-use crate::text::MeasuredText;
+use crate::text::{MeasuredText, WrappedLine};
 
 /// Half-arm thickness ratio relative to unscaled radius for `ChartMarkerShape::Plus`.
 const PLUS_HALF_ARM_RATIO: f64 = 0.42;
@@ -1203,6 +1203,15 @@ impl TextBoxMetrics {
             ascent: measured.ascent,
             descent: measured.descent,
             cap_height: measured.cap_height,
+        }
+    }
+
+    pub(crate) const fn from_wrapped_line(line: &WrappedLine) -> Self {
+        Self {
+            width: line.width,
+            ascent: line.ascent,
+            descent: line.descent,
+            cap_height: line.cap_height,
         }
     }
 }

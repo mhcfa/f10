@@ -14,7 +14,7 @@ use crate::text::{
     CAP_HEIGHT_FALLBACK_RATIO, ContentWidths, FontMeasurer, MAX_INLINE_MISSING_GLYPHS,
     MissingGlyph, ParagraphSpec, SUPERSCRIPT_BASELINE_SHIFT_RATIO, SUPERSCRIPT_SIZE_SCALE,
     ShapedParagraph, ShapingRun, ShapingRunStyle, TextMeasureStyle, TextShaper,
-    TextWidthConstraint, cap_height_pt, format_missing_glyphs_message,
+    TextWidthConstraint, WrappedLine, WrappedText, cap_height_pt, format_missing_glyphs_message,
 };
 
 fn pt(value: f32) -> Pt {
@@ -1914,6 +1914,20 @@ mod mock_measurer_isolated {
         assert_eq!(measured.descent, Pt::new("d", 2.0).unwrap());
         assert_eq!(measured.cap_height, Pt::new("c", 7.5).unwrap());
         assert!(measured.missing_glyphs.is_empty());
+
+        let empty_wrapped = mock.wrap_text("", &style, Pt::new("w", 20.0).unwrap());
+        assert!(empty_wrapped.lines.is_empty());
+        assert!(empty_wrapped.missing_glyphs.is_empty());
+
+        let default_wrapped = mock.wrap_text("Hello World", &style, Pt::new("w", 20.0).unwrap());
+        let expected_m = mock.measure_text("Hello World", &style);
+        assert_eq!(default_wrapped.lines.len(), 1);
+        assert_eq!(default_wrapped.lines[0].text, "Hello World");
+        assert_eq!(default_wrapped.lines[0].width, expected_m.width);
+        assert_eq!(default_wrapped.lines[0].ascent, expected_m.ascent);
+        assert_eq!(default_wrapped.lines[0].descent, expected_m.descent);
+        assert_eq!(default_wrapped.lines[0].cap_height, expected_m.cap_height);
+        assert_eq!(default_wrapped.missing_glyphs, expected_m.missing_glyphs);
     }
 }
 
@@ -3083,4 +3097,258 @@ fn measure_text_fast_path_exact_parity_with_measure_and_shape_text() {
         assert_eq!(actual.cap_height, Pt::ZERO);
         assert_eq!(actual.missing_glyphs.len(), expected_missing);
     }
+}
+
+#[test]
+fn wrap_text_latin_kerning_whitespace_cjk_rtl_missing_glyphs_and_edge_cases() {
+    let mut fonts = default_latin_font_set();
+    fonts.register(build_synthetic_cjk_font()).unwrap();
+    fonts.register(build_synthetic_arabic_font()).unwrap();
+    let shaper = TextShaper::new(&fonts);
+
+    let sans = ["Instrument Sans"];
+    let cjk_stack = ["Instrument Sans", "Test CJK"];
+    let rtl_stack = ["Instrument Sans", "Test Arabic"];
+    let unmatched = ["NoSuchFontFamily"];
+
+    let name_style = TextMeasureStyle {
+        families: &sans,
+        size: pt(8.5),
+        weight: 500,
+        italic: false,
+        letter_spacing: Pt::ZERO,
+        tnum: false,
+    };
+    let tearsheet_style = TextMeasureStyle {
+        size: pt(7.0),
+        ..name_style
+    };
+    let spaced_style = TextMeasureStyle {
+        letter_spacing: pt(1.5),
+        ..name_style
+    };
+    let cjk_style = measure_style(&cjk_stack, 8.5);
+    let rtl_style = measure_style(&rtl_stack, 8.5);
+    let unmatched_style = measure_style(&unmatched, 8.5);
+    let zero_style = measure_style(&sans, 0.0);
+
+    let assert_standalone_parity = |wrapped: &WrappedText, style: &TextMeasureStyle<'_>| {
+        for line in &wrapped.lines {
+            let standalone = shaper.measure_text(&line.text, style);
+            assert_eq!(
+                line.width, standalone.width,
+                "wrapped line {:?} width must match standalone measure_text bit-for-bit",
+                line.text
+            );
+            assert_eq!(line.ascent, standalone.ascent);
+            assert_eq!(line.descent, standalone.descent);
+            assert_eq!(line.cap_height, standalone.cap_height);
+        }
+    };
+
+    // 1. Latin multi-word wrapping, hyphens, and unbreakable tokens.
+    let freight = shaper.wrap_text("Freight Rail", &name_style, pt(40.0));
+    let freight_texts: Vec<&str> = freight.lines.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(freight_texts, vec!["Freight", "Rail"]);
+    assert!(freight.missing_glyphs.is_empty());
+    assert_standalone_parity(&freight, &name_style);
+
+    let aero = shaper.wrap_text("Aerospace & Defense Systems", &name_style, pt(55.0));
+    let aero_texts: Vec<&str> = aero.lines.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(aero_texts, vec!["Aerospace &", "Defense", "Systems"]);
+    assert_standalone_parity(&aero, &name_style);
+
+    let hyphen = shaper.wrap_text("Mid-Market Equity", &name_style, pt(45.0));
+    let hyphen_texts: Vec<&str> = hyphen.lines.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(hyphen_texts, vec!["Mid-", "Market", "Equity"]);
+    assert_standalone_parity(&hyphen, &name_style);
+
+    let unbreakable = shaper.wrap_text("Supercalifragilistic", &name_style, pt(40.0));
+    assert_eq!(unbreakable.lines.len(), 1);
+    assert_eq!(unbreakable.lines[0].text, "Supercalifragilistic");
+    assert!(unbreakable.lines[0].width > pt(40.0));
+    assert_standalone_parity(&unbreakable, &name_style);
+
+    // 2. Cross-break kerning parity ("Tax/WC" loses '/'-'W' negative kerning once split).
+    let tax_wc = shaper.wrap_text("Tax/WC", &tearsheet_style, pt(20.0));
+    let tax_texts: Vec<&str> = tax_wc.lines.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(tax_texts, vec!["Tax/", "WC"]);
+    assert_standalone_parity(&tax_wc, &tearsheet_style);
+
+    // 3. Whitespace edge cases: multiple break spaces, NBSP, trailing spaces, leading spaces, explicit newlines, letter_spacing.
+    let double_sp = shaper.wrap_text("Freight  Rail", &name_style, pt(40.0));
+    assert_eq!(
+        double_sp
+            .lines
+            .iter()
+            .map(|l| l.text.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Freight", "Rail"]
+    );
+    assert_standalone_parity(&double_sp, &name_style);
+
+    let nbsp = shaper.wrap_text("Freight\u{00A0}Rail", &name_style, pt(40.0));
+    assert_eq!(nbsp.lines.len(), 1);
+    assert_eq!(nbsp.lines[0].text, "Freight\u{00A0}Rail");
+    assert_standalone_parity(&nbsp, &name_style);
+
+    let nbsp_then_sp = shaper.wrap_text("Freight\u{00A0} Rail", &name_style, pt(40.0));
+    assert_eq!(
+        nbsp_then_sp
+            .lines
+            .iter()
+            .map(|l| l.text.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Freight\u{00A0}", "Rail"]
+    );
+    assert_standalone_parity(&nbsp_then_sp, &name_style);
+
+    let trailing_fit = shaper.wrap_text("Freight   ", &name_style, pt(100.0));
+    assert_eq!(trailing_fit.lines.len(), 1);
+    assert_eq!(trailing_fit.lines[0].text, "Freight   ");
+    assert_standalone_parity(&trailing_fit, &name_style);
+
+    let w_freight = shaper.measure_text("Freight", &name_style).width;
+    let trailing_hang = shaper.wrap_text("Freight   ", &name_style, pt(w_freight.get() + 0.5));
+    assert_eq!(trailing_hang.lines.len(), 1);
+    assert_eq!(trailing_hang.lines[0].text, "Freight   ");
+    assert_standalone_parity(&trailing_hang, &name_style);
+
+    let leading_sp = shaper.wrap_text("   Freight", &name_style, pt(10.0));
+    assert_eq!(
+        leading_sp
+            .lines
+            .iter()
+            .map(|l| l.text.as_str())
+            .collect::<Vec<_>>(),
+        vec!["", "Freight"]
+    );
+    assert_eq!(leading_sp.lines[0].width, Pt::ZERO);
+    assert_standalone_parity(&leading_sp, &name_style);
+
+    for explicit in ["A\nB", "A\r\nB", "A\u{2028}B", "A\u{2029}B"] {
+        let wrapped = shaper.wrap_text(explicit, &name_style, pt(100.0));
+        assert_eq!(
+            wrapped
+                .lines
+                .iter()
+                .map(|l| l.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["A", "B"],
+            "explicit break in {explicit:?} must be trimmed"
+        );
+        assert_standalone_parity(&wrapped, &name_style);
+    }
+
+    for trailing in ["A\n", "A\u{2028}", "A\u{2029}"] {
+        let wrapped = shaper.wrap_text(trailing, &name_style, pt(100.0));
+        assert_eq!(
+            wrapped
+                .lines
+                .iter()
+                .map(|l| l.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["A", ""],
+            "trailing explicit break in {trailing:?} must be trimmed"
+        );
+        assert_standalone_parity(&wrapped, &name_style);
+    }
+
+    let spaced = shaper.wrap_text("Freight Rail", &spaced_style, pt(45.0));
+    assert_eq!(
+        spaced
+            .lines
+            .iter()
+            .map(|l| l.text.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Freight", "Rail"]
+    );
+    assert_standalone_parity(&spaced, &spaced_style);
+
+    // 4. CJK and Arabic RTL wrapping + standalone parity.
+    let cjk_full = shaper.measure_text("\u{4E2D}\u{6587}\u{6D4B}\u{8BD5}", &cjk_style);
+    assert!(cjk_full.missing_glyphs.is_empty());
+    let cjk_wrapped = shaper.wrap_text(
+        "\u{4E2D}\u{6587}\u{6D4B}\u{8BD5}",
+        &cjk_style,
+        pt(cjk_full.width.get() * 0.55),
+    );
+    assert!(
+        cjk_wrapped.lines.len() >= 2,
+        "expected CJK text to wrap, got {:?}",
+        cjk_wrapped.lines
+    );
+    assert!(cjk_wrapped.missing_glyphs.is_empty());
+    assert_standalone_parity(&cjk_wrapped, &cjk_style);
+
+    let rtl_input = "\u{0627}\u{0628} \u{062A}\u{0627} \u{0628}\u{062A}";
+    let rtl_full = shaper.measure_text(rtl_input, &rtl_style);
+    assert!(rtl_full.missing_glyphs.is_empty());
+    let rtl_wrapped = shaper.wrap_text(rtl_input, &rtl_style, pt(rtl_full.width.get() * 0.45));
+    assert!(
+        rtl_wrapped.lines.len() >= 2,
+        "expected Arabic RTL text to wrap, got {:?}",
+        rtl_wrapped.lines
+    );
+    assert!(rtl_wrapped.missing_glyphs.is_empty());
+    assert_standalone_parity(&rtl_wrapped, &rtl_style);
+
+    // 5. Missing glyphs preserve original byte offsets across wrapped lines.
+    let mixed = "USD \u{4E2D} Rail \u{6587}";
+    let expected_mg = shaper.measure_text(mixed, &name_style).missing_glyphs;
+    let wrapped_mg = shaper.wrap_text(mixed, &name_style, pt(30.0));
+    assert!(wrapped_mg.lines.len() >= 2);
+    assert_eq!(wrapped_mg.missing_glyphs, expected_mg);
+    assert_standalone_parity(&wrapped_mg, &name_style);
+
+    // 6. Degenerate cases: empty, zero/negative max_width, zero size, unmatched stack, determinism.
+    for style in [&name_style, &zero_style, &unmatched_style] {
+        let empty = shaper.wrap_text("", style, pt(40.0));
+        assert!(empty.lines.is_empty());
+        assert!(empty.missing_glyphs.is_empty());
+    }
+
+    let zero_max = shaper.wrap_text("Freight Rail", &name_style, Pt::ZERO);
+    let neg_max = shaper.wrap_text("Freight Rail", &name_style, pt(-5.0));
+    assert_eq!(zero_max, neg_max);
+    assert_eq!(
+        zero_max
+            .lines
+            .iter()
+            .map(|l| l.text.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Freight", "Rail"]
+    );
+
+    let zero_sz = shaper.wrap_text("Hi \u{4E2D}", &zero_style, pt(10.0));
+    assert_eq!(
+        zero_sz.lines,
+        vec![WrappedLine {
+            text: "Hi \u{4E2D}".to_owned(),
+            width: Pt::ZERO,
+            ascent: Pt::ZERO,
+            descent: Pt::ZERO,
+            cap_height: Pt::ZERO,
+        }]
+    );
+    assert_eq!(
+        zero_sz.missing_glyphs,
+        shaper
+            .measure_text("Hi \u{4E2D}", &zero_style)
+            .missing_glyphs
+    );
+
+    let unm = shaper.wrap_text("Freight Rail", &unmatched_style, pt(10.0));
+    assert_eq!(unm.lines.len(), 1);
+    assert_eq!(unm.lines[0].width, Pt::ZERO);
+    assert_eq!(
+        unm.missing_glyphs,
+        shaper
+            .measure_text("Freight Rail", &unmatched_style)
+            .missing_glyphs
+    );
+
+    // Determinism across repeated/interleaved calls on the same TextShaper.
+    let freight_again = shaper.wrap_text("Freight Rail", &name_style, pt(40.0));
+    assert_eq!(freight, freight_again);
 }

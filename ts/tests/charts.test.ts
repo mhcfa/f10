@@ -4856,6 +4856,97 @@ describe("Treemap Scenario 10: TS SDK, Node root parity, WASM E2E Markdown/PDF/d
     expect(slide2Xml).toContain("Finance 50%");
   });
 
+  it("wraps tall-narrow treemap tile names and splits composite nameValueAndPercent metrics via WASM", () => {
+    const light = makeLightTheme();
+    const doc = document({
+      metadata: { title: "Treemap Wrapped Labels WASM E2E" },
+      defaultPageSize: { width: 492, height: 226 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "wrapped-full", fill: "canvas" },
+          box(
+            { padding: 12 },
+            chart(
+              treemap({
+                items: [
+                  treemapItem("Core Infrastructure", 174.5),
+                  treemapItem("Freight Rail", 20.5),
+                ],
+                valueFmt: "${:.1f}B",
+                percentFmt: "{:.1%}",
+                tileLabels: "nameValueAndPercent",
+              }),
+              { label: "wrapped-freight" },
+            ),
+          ),
+        ),
+        page(
+          { id: "wrapped-degrade", fill: "canvas" },
+          box(
+            { padding: 12 },
+            box(
+              { width: 464, height: 202 },
+              chart(
+                treemap({
+                  items: [
+                    treemapItem("Cloud Infrastructure", 185),
+                    treemapItem("Enterprise Software", 142),
+                    treemapItem("Digital Payments", 118),
+                    treemapItem("Semiconductor Foundry", 96),
+                    treemapItem("Global Investment Banking", 74),
+                    treemapItem("Utility Grid Storage", 62),
+                    treemapItem("Aerospace & Defense Systems", 54),
+                    treemapItem("Managed Healthcare", 45),
+                  ],
+                  valueFmt: "${:.1f}B",
+                  percentFmt: "{:.1%}",
+                  tileLabels: "nameValueAndPercent",
+                }),
+                { label: "wrapped-portfolio" },
+              ),
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using compiledA = compile(doc);
+    using compiledB = compile(doc);
+    expect(compiledA.diagnostics()).toEqual([]);
+
+    const md = compiledA.toMarkdown("layout");
+    expect(md).toMatch(
+      new RegExp(
+        `\`chart\` \\(\`wrapped-freight\`\\).*\\| treemap \\| ${PLOT_BOX_RE} \\| tiles: 2 \\| tileLabels: 2\\/2 \\| minTile: ${PT_RE}pt$`,
+        "m",
+      ),
+    );
+    expect(md).toMatch(
+      new RegExp(
+        `\`chart\` \\(\`wrapped-portfolio\`\\).*\\| treemap \\| ${PLOT_BOX_RE} \\| tiles: 8 \\| tileLabels: 8\\/8 \\| minTile: ${PT_RE}pt$`,
+        "m",
+      ),
+    );
+
+    const pdfA = compiledA.emitPdf();
+    const pdfB = compiledB.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(Buffer.from(pdfA).equals(Buffer.from(pdfB))).toBe(true);
+
+    const pptxA = compiledA.emitPptx();
+    const pptxB = compiledB.emitPptx();
+    expect(Buffer.from(pptxA).equals(Buffer.from(pptxB))).toBe(true);
+    const slide1Xml = parseZip(pptxA).readText("ppt/slides/slide1.xml");
+    expect(slide1Xml).toContain(">Freight<");
+    expect(slide1Xml).toContain(">Rail<");
+    expect(slide1Xml).not.toContain(">Freight Rail<");
+    expect(slide1Xml).toContain(">$20.5B<");
+    expect(slide1Xml).toContain(">(10.5%)<");
+    expect(slide1Xml).not.toContain(">$20.5B (10.5%)<");
+  });
+
   it("enforces Pass 1 strictness, deny_unknown_fields, and Pass 3 diagnostics/emit-blocking for treemap via WASM", () => {
     const light = makeLightTheme();
 
@@ -5465,6 +5556,7 @@ describe("Chart layout telemetry & collision details (Scenarios 1-6)", () => {
                   treemapItem("Parts", 5.5),
                   treemapItem("Edge", 4.5),
                 ],
+                valueFmt: "${:,.1f}M",
                 tileLabels: "nameValueAndPercent",
               }),
               { label: "tree-degrade" },

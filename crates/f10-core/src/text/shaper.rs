@@ -7,6 +7,7 @@ use std::iter::Peekable;
 use std::ops::Range;
 
 use parley::fontique;
+use parley::layout::BreakReason;
 use parley::setting::Tag;
 use parley::{
     Alignment, AlignmentOptions, Cluster, FontContext, FontFamily, FontFamilyName, FontFeature,
@@ -25,7 +26,7 @@ use crate::text::{
     ContentWidths, FontMeasurer, MeasuredText, MissingGlyph, ParagraphSpec, PhysicalTextAlign,
     SUPERSCRIPT_BASELINE_SHIFT_RATIO, SUPERSCRIPT_SIZE_SCALE, ShapedGlyph, ShapedGlyphRun,
     ShapedLine, ShapedLinkSpan, ShapedParagraph, ShapingRun, ShapingRunStyle, TextMeasureStyle,
-    TextWidthConstraint, half_leading, resolve_physical_align,
+    TextWidthConstraint, WrappedLine, WrappedText, half_leading, resolve_physical_align,
 };
 
 const TNUM_ON: [FontFeature; 1] = [FontFeature::new(Tag::new(b"tnum"), 1)];
@@ -212,6 +213,20 @@ impl FontMeasurer for TextShaper<'_> {
         }
         let mut state = self.state.borrow_mut();
         resolve_cap_height_with_context(self.fonts, &mut state.font_cx, style)
+    }
+
+    fn wrap_text(&self, text: &str, style: &TextMeasureStyle<'_>, max_width: Pt) -> WrappedText {
+        self.with_single_style_layout(
+            text,
+            style,
+            |_| WrappedText {
+                lines: Vec::new(),
+                missing_glyphs: Vec::new(),
+            },
+            |state, prep, spec, run_spans| {
+                extract_wrapped_text(self.fonts, state, prep, spec, text, run_spans, max_width)
+            },
+        )
     }
 }
 
@@ -642,7 +657,18 @@ fn extract_measured_metrics(
     let width = pt_non_negative_or_zero("paragraph_width", layout.width());
     let root_base_size = pt_non_negative_or_zero("font_size", spec.base_style.size.get());
     let root_metrics = root_ascent_descent(layout, root_base_size);
+    let missing_glyphs = collect_layout_missing_glyphs(fonts, layout, spec, text, run_spans);
 
+    (width, root_metrics, missing_glyphs)
+}
+
+fn collect_layout_missing_glyphs(
+    fonts: &FontSet,
+    layout: &Layout<RunBrush>,
+    spec: &ParagraphSpec<'_>,
+    text: &str,
+    run_spans: &[RunByteSpan],
+) -> Vec<MissingGlyph> {
     let mut missing_glyphs = Vec::new();
     collect_unmatched_stack_missing_glyphs(fonts, spec, run_spans, &mut missing_glyphs);
 
@@ -675,7 +701,121 @@ fn extract_measured_metrics(
     }
 
     finalize_missing_glyphs(&mut missing_glyphs);
-    (width, root_metrics, missing_glyphs)
+    missing_glyphs
+}
+
+fn trim_wrapped_line_slice(raw: &str, reason: BreakReason) -> &str {
+    match reason {
+        BreakReason::Regular => raw.trim_end_matches([' ', '\t', '\u{3000}']),
+        BreakReason::Explicit => raw.trim_end_matches(['\n', '\r', '\u{2028}', '\u{2029}']),
+        BreakReason::None | BreakReason::Emergency => raw,
+    }
+}
+
+fn measure_standalone_line_width(
+    state: &mut ParleyState,
+    prep: &SingleStyleMeasurePrep<'_>,
+    line_text: &str,
+) -> Pt {
+    if !prep.positive_size || line_text.is_empty() {
+        return Pt::ZERO;
+    }
+    let runs = [ShapingRun {
+        text: line_text,
+        style: prep.run_style,
+        run_index: 0,
+        link_index: None,
+    }];
+    let spec = ParagraphSpec {
+        base_style: prep.run_style,
+        leading: prep.effective_size,
+        align: TextAlign::Start,
+        runs: &runs,
+    };
+    let run_spans = [RunByteSpan {
+        range: 0..line_text.len(),
+        run_index: 0,
+        spec_index: 0,
+    }];
+    build_parley_layout(state, &spec, line_text, &run_spans);
+    state.layout.set_alignment(
+        Alignment::Left,
+        AlignmentOptions {
+            align_when_overflowing: false,
+            last_line_alignment: None,
+        },
+    );
+    state.layout.break_all_lines(None);
+    pt_non_negative_or_zero("wrapped_line_width", state.layout.width())
+}
+
+fn extract_wrapped_text(
+    fonts: &FontSet,
+    state: &mut ParleyState,
+    prep: &SingleStyleMeasurePrep<'_>,
+    spec: &ParagraphSpec<'_>,
+    text: &str,
+    run_spans: &[RunByteSpan],
+    max_width: Pt,
+) -> WrappedText {
+    let clamped_max = pt_non_negative_or_zero("max_width", max_width.get()).get();
+    state.layout.set_alignment(
+        Alignment::Left,
+        AlignmentOptions {
+            align_when_overflowing: false,
+            last_line_alignment: None,
+        },
+    );
+    state.layout.break_all_lines(Some(clamped_max));
+
+    let (ascent, descent, cap_height) = if prep.positive_size {
+        let root_base_size = pt_non_negative_or_zero("font_size", spec.base_style.size.get());
+        let (asc, desc) = root_ascent_descent(&state.layout, root_base_size);
+        (
+            pt_non_negative_or_zero("ascent", asc),
+            pt_non_negative_or_zero("descent", desc),
+            prep.cap_height,
+        )
+    } else {
+        (Pt::ZERO, Pt::ZERO, Pt::ZERO)
+    };
+    let missing_glyphs = collect_layout_missing_glyphs(fonts, &state.layout, spec, text, run_spans);
+
+    let single_line_width = pt_non_negative_or_zero("wrapped_line_width", state.layout.width());
+    let mut raw_lines: Vec<(String, f32)> = Vec::with_capacity(state.layout.len());
+    for line in state.layout.lines() {
+        let slice = text.get(line.text_range()).unwrap_or("");
+        let trimmed = trim_wrapped_line_slice(slice, line.break_reason());
+        raw_lines.push((trimmed.to_owned(), line.metrics().hanging_advance));
+    }
+
+    let reuse_single_line = raw_lines.len() == 1
+        && raw_lines
+            .first()
+            .is_some_and(|(line_text, hanging)| line_text == text && *hanging == 0.0);
+
+    let mut lines = Vec::with_capacity(raw_lines.len());
+    for (line_text, _) in raw_lines {
+        let width = if !prep.positive_size || line_text.is_empty() {
+            Pt::ZERO
+        } else if reuse_single_line {
+            single_line_width
+        } else {
+            measure_standalone_line_width(state, prep, &line_text)
+        };
+        lines.push(WrappedLine {
+            text: line_text,
+            width,
+            ascent,
+            descent,
+            cap_height,
+        });
+    }
+
+    WrappedText {
+        lines,
+        missing_glyphs,
+    }
 }
 
 fn next_cluster_atom<'a, I>(

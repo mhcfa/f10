@@ -359,13 +359,13 @@ describe("examples/meridian-grid E2E showcase", () => {
     );
     expect(layout.stdout).toMatch(
       new RegExp(
-        `\\| groupedTreemap \\| ${PLOT_BOX_RE} \\| legend: top \\(1r\\) \\| groups: 3 \\| tiles: 9 \\| groupLabels: 3\\/3 \\| tileLabels: 8\\/9 \\(7 full, 1 name-only; omitted: "GridOS" 2\\.3%\\) \\| minTile: ${PT_RE}pt$`,
+        `\\| groupedTreemap \\| ${PLOT_BOX_RE} \\| legend: top \\(1r\\) \\| groups: 3 \\| tiles: 9 \\| groupLabels: 3\\/3 \\| tileLabels: 8\\/9 \\(omitted: "GridOS" 2\\.3%\\) \\| minTile: ${PT_RE}pt$`,
         "m",
       ),
     );
     expect(layout.stdout).toMatch(
       new RegExp(
-        `\\| treemap \\| ${PLOT_BOX_RE} \\| tiles: 7 \\| tileLabels: 7\\/7 \\(6 full, 1 name-only\\) \\| minTile: ${PT_RE}pt$`,
+        `\\| treemap \\| ${PLOT_BOX_RE} \\| tiles: 7 \\| tileLabels: 7\\/7 \\| minTile: ${PT_RE}pt$`,
         "m",
       ),
     );
@@ -563,7 +563,7 @@ describe("examples/meridian-grid E2E showcase", () => {
         );
         expect(layout.stdout).toMatch(
           new RegExp(
-            `\\| groupedTreemap \\| ${PLOT_BOX_RE} \\| legend: top \\(1r\\) \\| groups: 3 \\| tiles: 9 \\| groupLabels: 3\\/3 \\| tileLabels: 8\\/9 \\(7 full, 1 name-only; omitted: "Tax\\/WC" 2\\.2%\\) \\| minTile: ${PT_RE}pt$`,
+            `\\| groupedTreemap \\| ${PLOT_BOX_RE} \\| legend: top \\(1r\\) \\| groups: 3 \\| tiles: 9 \\| groupLabels: 3\\/3 \\| tileLabels: 9\\/9 \\(8 full, 1 name-only\\) \\| minTile: ${PT_RE}pt$`,
             "m",
           ),
         );
@@ -821,7 +821,7 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
         );
         expect(layout.stdout).toMatch(
           new RegExp(
-            `\\| groupedTreemap \\| ${PLOT_BOX_RE} \\| legend: top \\(1r\\) \\| groups: 3 \\| tiles: 9 \\| groupLabels: 3\\/3 \\| tileLabels: 8\\/9 \\(7 full, 1 name-only; omitted: "GridOS" 2\\.3%\\) \\| minTile: ${PT_RE}pt$`,
+            `\\| groupedTreemap \\| ${PLOT_BOX_RE} \\| legend: top \\(1r\\) \\| groups: 3 \\| tiles: 9 \\| groupLabels: 3\\/3 \\| tileLabels: 8\\/9 \\(omitted: "GridOS" 2\\.3%\\) \\| minTile: ${PT_RE}pt$`,
             "m",
           ),
         );
@@ -868,7 +868,7 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
         );
         expect(layout.stdout).toMatch(
           new RegExp(
-            `\\| groupedTreemap \\| ${PLOT_BOX_RE} \\| legend: top \\(1r\\) \\| groups: 3 \\| tiles: 9 \\| groupLabels: 3\\/3 \\| tileLabels: 8\\/9 \\(7 full, 1 name-only; omitted: "税费\\/WC" 2\\.2%\\) \\| minTile: ${PT_RE}pt$`,
+            `\\| groupedTreemap \\| ${PLOT_BOX_RE} \\| legend: top \\(1r\\) \\| groups: 3 \\| tiles: 9 \\| groupLabels: 3\\/3 \\| tileLabels: 9\\/9 \\(8 full, 1 name-only\\) \\| minTile: ${PT_RE}pt$`,
             "m",
           ),
         );

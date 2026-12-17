@@ -1261,3 +1261,591 @@ fn telemetry_treemap_tiers_omitted_sorting_vanished_tiles_and_legend_culprits() 
         leg_diag.message
     );
 }
+
+#[test]
+fn wrapped_tile_labels_scenario_1_tall_narrow_name_and_split_metric() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    // Regular density (468 >= 300, 202 >= 190): plotBox = 456x190pt.
+    // "Freight Rail" gets ~47.1x190pt (inner_w ~39.1pt):
+    // - "Freight Rail" (44.61pt) > 39.1pt -> wraps to "Freight" (28.67pt) + "Rail" (14.26pt)
+    // - "$20.5B" (28.04pt) fits on 1 line
+    // - "$20.5B (10.5%)" (~56pt) > 39.1pt -> splits to "$20.5B" (28.04pt) + "(10.5%)" (~26pt)
+    let vp = ChartViewport::new(pt(468.0), pt(202.0)).unwrap();
+
+    // 1a. Wrapped name + 1-line metric under `NameAndValue`.
+    let spec_val = TreemapInput {
+        items: vec![
+            item("Core Infrastructure", 174.5),
+            item("Freight Rail", 20.5),
+        ],
+        sort: TreemapSort::Descending,
+        value_fmt: Some(ValueFormatSpec::parse("${:.1f}B").unwrap()),
+        percent_fmt: None,
+        tile_labels: TreemapLabelMode::NameAndValue,
+        legend_loc: None,
+        legend_ncol: None,
+    };
+    let out_val = render_treemap(&spec_val, vp, &theme, &shaper).unwrap();
+    assert!(out_val.diagnostics.is_empty(), "{:?}", out_val.diagnostics);
+    let stats_val = out_val.scene.treemap.as_ref().unwrap();
+    let bd_val = stats_val.tile_labels().unwrap();
+    assert_eq!(
+        (bd_val.full(), bd_val.name_only(), bd_val.omitted_total()),
+        (2, 0, 0)
+    );
+
+    let rects_val = collect_rects(&out_val.scene.primitives);
+    let freight_rect = rects_val[1].0;
+    let freight_inner = Aabb::from_ltrb(
+        f64::from(freight_rect.x().get()) + 4.0,
+        f64::from(freight_rect.y().get()) + 3.0,
+        f64::from(freight_rect.x().get()) + f64::from(freight_rect.width().get()) - 4.0,
+        f64::from(freight_rect.y().get()) + f64::from(freight_rect.height().get()) - 3.0,
+    );
+    let freight_texts_val: Vec<&ChartText> = collect_texts(&out_val.scene.primitives)
+        .into_iter()
+        .filter(|t| {
+            !Aabb::from_rect(measure_chart_text_aabb(&shaper, &theme.font_families, t))
+                .exceeds(freight_inner)
+        })
+        .collect();
+    let val_contents: Vec<&str> = freight_texts_val
+        .iter()
+        .map(|t| t.content.as_str())
+        .collect();
+    assert_eq!(val_contents, vec!["Freight", "Rail", "$20.5B"]);
+    assert_eq!(freight_texts_val[0].weight, 500);
+    assert!(!freight_texts_val[0].tnum);
+    assert_eq!(freight_texts_val[1].weight, 500);
+    assert!(!freight_texts_val[1].tnum);
+    assert_eq!(freight_texts_val[2].weight, 400);
+    assert!(freight_texts_val[2].tnum);
+
+    // Verify grouped vertical rhythm: tile_wrap_gap (0.5pt) within name, tile_line_gap (1.5pt) before metric.
+    let a0 = Aabb::from_rect(measure_chart_text_aabb(
+        &shaper,
+        &theme.font_families,
+        freight_texts_val[0],
+    ));
+    let a1 = Aabb::from_rect(measure_chart_text_aabb(
+        &shaper,
+        &theme.font_families,
+        freight_texts_val[1],
+    ));
+    let a2 = Aabb::from_rect(measure_chart_text_aabb(
+        &shaper,
+        &theme.font_families,
+        freight_texts_val[2],
+    ));
+    let intra_name_gap = a1.top - a0.bottom;
+    let name_to_metric_gap = a2.top - a1.bottom;
+    assert!(
+        (0.49..=0.53).contains(&intra_name_gap),
+        "expected ~0.51pt intra-name wrap gap, got {intra_name_gap:.4}"
+    );
+    assert!(
+        (1.49..=1.53).contains(&name_to_metric_gap),
+        "expected ~1.51pt name-to-metric gap, got {name_to_metric_gap:.4}"
+    );
+
+    // 1b. Wrapped name + 2-line split composite metric under `NameValueAndPercent`.
+    let spec_vp = TreemapInput {
+        items: vec![
+            item("Core Infrastructure", 174.5),
+            item("Freight Rail", 20.5),
+        ],
+        sort: TreemapSort::Descending,
+        value_fmt: Some(ValueFormatSpec::parse("${:.1f}B").unwrap()),
+        percent_fmt: Some(ValueFormatSpec::parse("{:.1%}").unwrap()),
+        tile_labels: TreemapLabelMode::NameValueAndPercent,
+        legend_loc: None,
+        legend_ncol: None,
+    };
+    let out_vp = render_treemap(&spec_vp, vp, &theme, &shaper).unwrap();
+    assert!(out_vp.diagnostics.is_empty(), "{:?}", out_vp.diagnostics);
+    let bd_vp = out_vp
+        .scene
+        .treemap
+        .as_ref()
+        .unwrap()
+        .tile_labels()
+        .unwrap();
+    assert_eq!(
+        (bd_vp.full(), bd_vp.name_only(), bd_vp.omitted_total()),
+        (2, 0, 0)
+    );
+
+    let freight_texts_vp: Vec<&ChartText> = collect_texts(&out_vp.scene.primitives)
+        .into_iter()
+        .filter(|t| {
+            !Aabb::from_rect(measure_chart_text_aabb(&shaper, &theme.font_families, t))
+                .exceeds(freight_inner)
+        })
+        .collect();
+    let vp_contents: Vec<&str> = freight_texts_vp
+        .iter()
+        .map(|t| t.content.as_str())
+        .collect();
+    assert_eq!(vp_contents, vec!["Freight", "Rail", "$20.5B", "(10.5%)"]);
+    assert_eq!(freight_texts_vp[2].weight, 400);
+    assert!(freight_texts_vp[2].tnum);
+    assert_eq!(freight_texts_vp[3].weight, 400);
+    assert!(freight_texts_vp[3].tnum);
+
+    let m0 = Aabb::from_rect(measure_chart_text_aabb(
+        &shaper,
+        &theme.font_families,
+        freight_texts_vp[2],
+    ));
+    let m1 = Aabb::from_rect(measure_chart_text_aabb(
+        &shaper,
+        &theme.font_families,
+        freight_texts_vp[3],
+    ));
+    let intra_metric_gap = m1.top - m0.bottom;
+    assert!(
+        (0.49..=0.53).contains(&intra_metric_gap),
+        "expected ~0.51pt intra-metric wrap gap, got {intra_metric_gap:.4}"
+    );
+
+    // 1c. 1-line short name + 2-line split metric (must NOT invoke wrap_text).
+    let recorder = RecordingMeasurer::new(&shaper);
+    let spec_short = TreemapInput {
+        items: vec![item("Core", 174.5), item("Capex", 20.5)],
+        sort: TreemapSort::Descending,
+        value_fmt: Some(ValueFormatSpec::parse("${:.1f}B").unwrap()),
+        percent_fmt: Some(ValueFormatSpec::parse("{:.1%}").unwrap()),
+        tile_labels: TreemapLabelMode::NameValueAndPercent,
+        legend_loc: None,
+        legend_ncol: None,
+    };
+    let out_short = render_treemap(&spec_short, vp, &theme, &recorder).unwrap();
+    let bd_short = out_short
+        .scene
+        .treemap
+        .as_ref()
+        .unwrap()
+        .tile_labels()
+        .unwrap();
+    assert_eq!(
+        (
+            bd_short.full(),
+            bd_short.name_only(),
+            bd_short.omitted_total()
+        ),
+        (2, 0, 0)
+    );
+    let capex_texts: Vec<&str> = collect_texts(&out_short.scene.primitives)
+        .into_iter()
+        .filter(|t| {
+            !Aabb::from_rect(measure_chart_text_aabb(&shaper, &theme.font_families, t))
+                .exceeds(freight_inner)
+        })
+        .map(|t| t.content.as_str())
+        .collect();
+    assert_eq!(capex_texts, vec!["Capex", "$20.5B", "(10.5%)"]);
+    // "Capex" appears only once with tnum=false (pre-measure), never wrapped.
+    let capex_name_queries = recorder
+        .queries
+        .borrow()
+        .iter()
+        .filter(|(text, tnum)| text == "Capex" && !tnum)
+        .count();
+    assert_eq!(
+        capex_name_queries, 1,
+        "1-line fitting name must not call wrap_text"
+    );
+
+    // 1d. Same behavior inside `groupedTreemap`: "Freight Rail" group (~47pt wide) wraps name & splits metric.
+    let grouped_spec = GroupedTreemapInput {
+        groups: vec![
+            group("Primary", vec![item("Core Assets", 895.0)]),
+            group("Rail", vec![item("Freight Rail", 105.0)]),
+        ],
+        sort: TreemapSort::Descending,
+        value_fmt: Some(ValueFormatSpec::parse("${:.1f}B").unwrap()),
+        percent_fmt: Some(ValueFormatSpec::parse("{:.1%}").unwrap()),
+        tile_labels: TreemapLabelMode::NameValueAndPercent,
+        group_labels: TreemapLabelMode::Name,
+        legend_loc: None,
+        legend_ncol: None,
+    };
+    let g_out = render_grouped_treemap(&grouped_spec, vp, &theme, &shaper).unwrap();
+    assert!(g_out.diagnostics.is_empty(), "{:?}", g_out.diagnostics);
+    let g_texts: Vec<&str> = collect_texts(&g_out.scene.primitives)
+        .into_iter()
+        .map(|t| t.content.as_str())
+        .collect();
+    assert!(
+        g_texts.contains(&"Freight")
+            && g_texts.contains(&"Rail")
+            && g_texts.contains(&"$105.0B")
+            && g_texts.contains(&"(10.5%)"),
+        "expected groupedTreemap wrapped name + split metric, got {g_texts:?}"
+    );
+}
+
+#[test]
+fn wrapped_tile_labels_scenario_2_wrapped_name_only_degradation_and_name_mode() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let mut theme = sample_theme();
+    theme.min_plot_size.width = pt(40.0);
+    theme.min_plot_size.height = pt(30.0);
+    // Compact viewport (70x48 -> plotBox 62x40, inner ~56x36):
+    // "Global Investment Banking" wraps into 3 lines at 7pt (3 * 8.54 + 2 * 0.26 = 26.14pt <= 36pt),
+    // but adding metric (+ 1.01 + 8.54 = 35.69pt) or 2-line split metric fails cleanly!
+    // Use 70x42 (plotBox 62x34, inner 56x30 -> fits 3 lines = 26.14pt, rejects 4th line = 35.69pt).
+    let vp = ChartViewport::new(pt(70.0), pt(42.0)).unwrap();
+
+    for mode in [
+        TreemapLabelMode::NameAndValue,
+        TreemapLabelMode::NameValueAndPercent,
+    ] {
+        let spec = TreemapInput {
+            items: vec![item("Global Investment Banking", 74.0)],
+            sort: TreemapSort::Descending,
+            value_fmt: Some(ValueFormatSpec::parse("${:.1f}B").unwrap()),
+            percent_fmt: Some(ValueFormatSpec::parse("{:.1%}").unwrap()),
+            tile_labels: mode,
+            legend_loc: None,
+            legend_ncol: None,
+        };
+        let out = render_treemap(&spec, vp, &theme, &shaper).unwrap();
+        assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
+        let bd = out.scene.treemap.as_ref().unwrap().tile_labels().unwrap();
+        assert_eq!(
+            (bd.full(), bd.name_only(), bd.omitted_total()),
+            (0, 1, 0),
+            "mode {mode:?} should degrade to wrapped NameOnly"
+        );
+        let texts = collect_texts(&out.scene.primitives);
+        let contents: Vec<&str> = texts.iter().map(|t| t.content.as_str()).collect();
+        assert_eq!(contents, vec!["Global", "Investment", "Banking"]);
+        let tile = collect_rects(&out.scene.primitives)[0].0;
+        let inner_box = Aabb::from_ltrb(
+            f64::from(tile.x().get()) + 3.0,
+            f64::from(tile.y().get()) + 2.0,
+            f64::from(tile.x().get()) + f64::from(tile.width().get()) - 3.0,
+            f64::from(tile.y().get()) + f64::from(tile.height().get()) - 2.0,
+        );
+        let aabbs: Vec<Aabb> = texts
+            .iter()
+            .map(|txt| Aabb::from_rect(measure_chart_text_aabb(&shaper, &theme.font_families, txt)))
+            .collect();
+        for txt_aabb in &aabbs {
+            assert!(!txt_aabb.exceeds(inner_box));
+        }
+        // Compact density uses tile_wrap_gap = 0.25pt (+ 0.01pt quant margin).
+        for pair in aabbs.windows(2) {
+            let wrap_gap = pair[1].top - pair[0].bottom;
+            assert!(
+                (0.24..=0.28).contains(&wrap_gap),
+                "expected ~0.26pt compact intra-name wrap gap, got {wrap_gap:.4}"
+            );
+        }
+    }
+
+    // In `Name` mode, the same wrapped 3-line label counts as `Full` (never `NameOnly`).
+    let name_spec = TreemapInput {
+        items: vec![item("Global Investment Banking", 74.0)],
+        sort: TreemapSort::Descending,
+        value_fmt: None,
+        percent_fmt: None,
+        tile_labels: TreemapLabelMode::Name,
+        legend_loc: None,
+        legend_ncol: None,
+    };
+    let name_out = render_treemap(&name_spec, vp, &theme, &shaper).unwrap();
+    let name_bd = name_out
+        .scene
+        .treemap
+        .as_ref()
+        .unwrap()
+        .tile_labels()
+        .unwrap();
+    assert_eq!(
+        (name_bd.full(), name_bd.name_only(), name_bd.omitted_total()),
+        (1, 0, 0)
+    );
+    assert_eq!(
+        collect_texts(&name_out.scene.primitives)
+            .into_iter()
+            .map(|t| t.content.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Global", "Investment", "Banking"]
+    );
+}
+
+#[test]
+fn wrapped_tile_labels_scenario_3_unbreakable_over_cap_leading_space_and_kerning_containment() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let mut theme = sample_theme();
+    theme.min_plot_size.width = pt(20.0);
+    theme.min_plot_size.height = pt(20.0);
+
+    // 3a. Unbreakable long token wider than inner_w -> cleanly omitted.
+    let narrow_vp = ChartViewport::new(pt(48.0), pt(160.0)).unwrap();
+    let unbreak_out = render_treemap(
+        &sample_treemap(vec![item("Supercalifragilistic", 100.0)]),
+        narrow_vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert!(unbreak_out.diagnostics.is_empty());
+    assert!(collect_texts(&unbreak_out.scene.primitives).is_empty());
+    assert_eq!(
+        unbreak_out
+            .scene
+            .treemap
+            .unwrap()
+            .tile_labels()
+            .unwrap()
+            .omitted_total(),
+        1
+    );
+
+    // 3b. Label wrapping into 4 lines (> MAX_WRAPPED_NAME_LINES = 3) -> cleanly omitted.
+    let four_line_vp = ChartViewport::new(pt(44.0), pt(160.0)).unwrap();
+    let four_line_out = render_treemap(
+        &sample_treemap(vec![item("Alpha Beta Gamma Delta", 100.0)]),
+        four_line_vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert!(four_line_out.diagnostics.is_empty());
+    assert!(collect_texts(&four_line_out.scene.primitives).is_empty());
+    assert_eq!(
+        four_line_out
+            .scene
+            .treemap
+            .unwrap()
+            .tile_labels()
+            .unwrap()
+            .omitted_total(),
+        1
+    );
+
+    // 3c. Leading-space single word whose parley soft break produces `["", "Freight"]` -> cleanly omitted.
+    let lead_vp = ChartViewport::new(pt(40.0), pt(160.0)).unwrap(); // plotBox 32x152, inner_w = 26pt
+    let lead_out = render_treemap(
+        &sample_treemap(vec![item("   Freight", 100.0)]),
+        lead_vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert!(lead_out.diagnostics.is_empty());
+    assert!(
+        collect_texts(&lead_out.scene.primitives).is_empty(),
+        "leading-space soft break must not emit blank first line"
+    );
+
+    // 3d. Cross-break kerning containment on "Tax/WC" at 7.0pt compact:
+    //     parley pre-break kerned width of "Tax/" is 14.301pt, while standalone "Tax/" is 14.455pt.
+    //     Compact plotBox = vp_w - 8, inner_w = plotBox_w - 6 = vp_w - 14.
+    //     At vp_w = 28.40pt -> inner_w = 14.40pt (strictly between 14.301pt and 14.455pt):
+    //     standalone re-measurement MUST reject it rather than overflowing inner_box!
+    let tight_kern_vp = ChartViewport::new(pt(28.40), pt(120.0)).unwrap();
+    let tight_out = render_treemap(
+        &sample_treemap(vec![item("Tax/WC", 100.0)]),
+        tight_kern_vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert!(tight_out.diagnostics.is_empty());
+    assert!(
+        collect_texts(&tight_out.scene.primitives).is_empty(),
+        "Tax/ (standalone 14.455pt) must not leak into 14.40pt inner_w via kerned 14.301pt advance"
+    );
+
+    //     At vp_w = 29.20pt -> inner_w = 15.20pt (> 14.455pt): "Tax/" and "WC" both emit strictly inside inner_box.
+    let fit_kern_vp = ChartViewport::new(pt(29.20), pt(120.0)).unwrap();
+    let fit_out = render_treemap(
+        &sample_treemap(vec![item("Tax/WC", 100.0)]),
+        fit_kern_vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert!(fit_out.diagnostics.is_empty());
+    let fit_texts = collect_texts(&fit_out.scene.primitives);
+    assert_eq!(
+        fit_texts
+            .iter()
+            .map(|t| t.content.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Tax/", "WC"]
+    );
+    let fit_tile = collect_rects(&fit_out.scene.primitives)[0].0;
+    let fit_inner = Aabb::from_ltrb(
+        f64::from(fit_tile.x().get()) + 3.0,
+        f64::from(fit_tile.y().get()) + 2.0,
+        f64::from(fit_tile.x().get()) + f64::from(fit_tile.width().get()) - 3.0,
+        f64::from(fit_tile.y().get()) + f64::from(fit_tile.height().get()) - 2.0,
+    );
+    for txt in fit_texts {
+        let txt_aabb = Aabb::from_rect(measure_chart_text_aabb(&shaper, &theme.font_families, txt));
+        assert!(
+            !txt_aabb.exceeds(fit_inner),
+            "standalone measured {:?} exceeded inner_box {:?}",
+            txt.content,
+            fit_inner
+        );
+    }
+}
+
+#[test]
+fn wrapped_tile_labels_scenario_4_short_wide_inline_and_wide_tile_zero_wrap_calls() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let mut theme = sample_theme();
+    theme.min_plot_size.height = pt(10.0);
+
+    // Short-wide tile (140x24 compact -> plotBox 132x16): "Edge Optics 100%" fits inline on 1 line,
+    // stacked lines exceed inner_h -> Tier 2 emits single inline text with zero wrap_text calls.
+    let short_vp = ChartViewport::new(pt(140.0), pt(24.0)).unwrap();
+    let recorder = RecordingMeasurer::new(&shaper);
+    let spec = sample_treemap(vec![item("Edge Optics", 100.0)]);
+    let out = render_treemap(&spec, short_vp, &theme, &recorder).unwrap();
+    assert!(out.diagnostics.is_empty());
+    let texts = collect_texts(&out.scene.primitives);
+    assert_eq!(texts.len(), 1);
+    assert_eq!(texts[0].content, "Edge Optics 100%");
+    assert!(texts[0].tnum);
+    assert_eq!(texts[0].weight, 500);
+    // Only pre-measure queried "Edge Optics" (tnum=false) once; wrap_text was never called.
+    let name_queries = recorder
+        .queries
+        .borrow()
+        .iter()
+        .filter(|(text, tnum)| text == "Edge Optics" && !tnum)
+        .count();
+    assert_eq!(name_queries, 1);
+}
+
+#[test]
+fn wrapped_tile_labels_scenario_5_cjk_and_rtl_wrapping_strict_containment() {
+    use crate::fonts::FontSet;
+    use crate::test_support::font_fixtures::{
+        build_format4_cmap, build_sfnt, build_synthetic_cjk_font, build_utf16_name_table,
+        read_sfnt_tables, strip_variation_tables,
+    };
+
+    let mut fonts: FontSet = bundled_latin_fonts();
+    fonts.register(build_synthetic_cjk_font()).unwrap();
+
+    let (version, mut tables) = read_sfnt_tables(f10_fonts::DEFAULT_LATIN_FONTS[2].bytes);
+    strip_variation_tables(&mut tables);
+    tables.retain(|(tag, _)| tag != b"name" && tag != b"cmap");
+    tables.push((
+        *b"name",
+        build_utf16_name_table("Test Arabic", "Regular", "TestArabic-Regular"),
+    ));
+    tables.push((
+        *b"cmap",
+        build_format4_cmap(&[
+            (0x0020, 3), // space
+            (0x0627, 4), // ا
+            (0x0628, 5), // ب
+            (0x062A, 6), // ت
+        ]),
+    ));
+    fonts.register(build_sfnt(version, tables)).unwrap();
+
+    let shaper = TextShaper::new(&fonts);
+    let mut theme = sample_theme();
+    theme.font_families = vec![
+        "Instrument Sans".to_owned(),
+        "Test CJK".to_owned(),
+        "Test Arabic".to_owned(),
+    ];
+    theme.min_plot_size.width = pt(20.0);
+
+    // Narrow tall tile forcing CJK character wrap and Arabic word wrap.
+    let vp = ChartViewport::new(pt(40.0), pt(140.0)).unwrap();
+
+    let cjk_spec = TreemapInput {
+        items: vec![item(
+            "\u{4E2D}\u{6587}\u{6D4B}\u{8BD5}\u{4E2D}\u{6587}\u{6D4B}\u{8BD5}",
+            100.0,
+        )],
+        sort: TreemapSort::Descending,
+        value_fmt: None,
+        percent_fmt: None,
+        tile_labels: TreemapLabelMode::NameAndPercent,
+        legend_loc: None,
+        legend_ncol: None,
+    };
+    let cjk_out_a = render_treemap(&cjk_spec, vp, &theme, &shaper).unwrap();
+    let cjk_out_b = render_treemap(&cjk_spec, vp, &theme, &shaper).unwrap();
+    assert_eq!(cjk_out_a, cjk_out_b);
+    assert!(
+        cjk_out_a.diagnostics.is_empty(),
+        "{:?}",
+        cjk_out_a.diagnostics
+    );
+    let cjk_texts = collect_texts(&cjk_out_a.scene.primitives);
+    assert!(
+        cjk_texts.len() >= 3,
+        "expected wrapped CJK name lines + 100% metric, got {:?}",
+        cjk_texts.iter().map(|t| &t.content).collect::<Vec<_>>()
+    );
+    assert_eq!(cjk_texts.last().unwrap().content, "100%");
+    let cjk_tile = collect_rects(&cjk_out_a.scene.primitives)[0].0;
+    let cjk_inner = Aabb::from_ltrb(
+        f64::from(cjk_tile.x().get()) + 3.0,
+        f64::from(cjk_tile.y().get()) + 2.0,
+        f64::from(cjk_tile.x().get()) + f64::from(cjk_tile.width().get()) - 3.0,
+        f64::from(cjk_tile.y().get()) + f64::from(cjk_tile.height().get()) - 2.0,
+    );
+    for txt in &cjk_texts {
+        let aabb = Aabb::from_rect(measure_chart_text_aabb(&shaper, &theme.font_families, txt));
+        assert!(!aabb.exceeds(cjk_inner));
+    }
+
+    let rtl_spec = TreemapInput {
+        items: vec![item(
+            "\u{0627}\u{0628} \u{062A}\u{0627} \u{0628}\u{062A}",
+            100.0,
+        )],
+        sort: TreemapSort::Descending,
+        value_fmt: None,
+        percent_fmt: None,
+        tile_labels: TreemapLabelMode::NameAndPercent,
+        legend_loc: None,
+        legend_ncol: None,
+    };
+    let rtl_out_a = render_treemap(&rtl_spec, vp, &theme, &shaper).unwrap();
+    let rtl_out_b = render_treemap(&rtl_spec, vp, &theme, &shaper).unwrap();
+    assert_eq!(rtl_out_a, rtl_out_b);
+    assert!(
+        rtl_out_a.diagnostics.is_empty(),
+        "{:?}",
+        rtl_out_a.diagnostics
+    );
+    let rtl_texts = collect_texts(&rtl_out_a.scene.primitives);
+    assert!(
+        rtl_texts.len() >= 3,
+        "expected wrapped Arabic name lines + 100% metric, got {:?}",
+        rtl_texts.iter().map(|t| &t.content).collect::<Vec<_>>()
+    );
+    assert_eq!(rtl_texts.last().unwrap().content, "100%");
+    let rtl_tile = collect_rects(&rtl_out_a.scene.primitives)[0].0;
+    let rtl_inner = Aabb::from_ltrb(
+        f64::from(rtl_tile.x().get()) + 3.0,
+        f64::from(rtl_tile.y().get()) + 2.0,
+        f64::from(rtl_tile.x().get()) + f64::from(rtl_tile.width().get()) - 3.0,
+        f64::from(rtl_tile.y().get()) + f64::from(rtl_tile.height().get()) - 2.0,
+    );
+    for txt in &rtl_texts {
+        let aabb = Aabb::from_rect(measure_chart_text_aabb(&shaper, &theme.font_families, txt));
+        assert!(!aabb.exceeds(rtl_inner));
+    }
+}

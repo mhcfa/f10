@@ -132,10 +132,46 @@ pub struct MeasuredText {
     pub missing_glyphs: Vec<MissingGlyph>,
 }
 
+/// Single wrapped line produced by `FontMeasurer::wrap_text`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WrappedLine {
+    pub text: String,
+    pub width: Pt,
+    pub ascent: Pt,
+    pub descent: Pt,
+    pub cap_height: Pt,
+}
+
+/// Multi-line word-wrapped text measurement result returned by `FontMeasurer::wrap_text`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WrappedText {
+    pub lines: Vec<WrappedLine>,
+    pub missing_glyphs: Vec<MissingGlyph>,
+}
+
 /// Backend-agnostic font measurement contract consumed by `charts` and list/text helpers.
 pub trait FontMeasurer {
     fn measure_text(&self, text: &str, style: &TextMeasureStyle<'_>) -> MeasuredText;
     fn cap_height_pt(&self, style: &TextMeasureStyle<'_>) -> Pt;
+
+    fn wrap_text(&self, text: &str, style: &TextMeasureStyle<'_>, _max_width: Pt) -> WrappedText {
+        let measured = self.measure_text(text, style);
+        let lines = if text.is_empty() {
+            Vec::new()
+        } else {
+            vec![WrappedLine {
+                text: text.to_owned(),
+                width: measured.width,
+                ascent: measured.ascent,
+                descent: measured.descent,
+                cap_height: measured.cap_height,
+            }]
+        };
+        WrappedText {
+            lines,
+            missing_glyphs: measured.missing_glyphs,
+        }
+    }
 }
 
 /// Intrinsic unwrapped/min-wrapped width bounds for a paragraph.

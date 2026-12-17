@@ -33,7 +33,7 @@ use crate::fonts::FontSet;
 use crate::format::ValueFormatSpec;
 use crate::geometry::{Pt, Rect};
 use crate::spec::{Rgba, StrokeStyle};
-use crate::text::{FontMeasurer, MeasuredText, TextMeasureStyle, TextShaper};
+use crate::text::{FontMeasurer, MeasuredText, TextMeasureStyle, TextShaper, WrappedText};
 
 pub(in crate::charts) fn pt(v: f32) -> Pt {
     Pt::new("test", v).unwrap()
@@ -177,6 +177,13 @@ impl FontMeasurer for RecordingMeasurer<'_> {
 
     fn cap_height_pt(&self, style: &TextMeasureStyle<'_>) -> Pt {
         self.inner.cap_height_pt(style)
+    }
+
+    fn wrap_text(&self, text: &str, style: &TextMeasureStyle<'_>, max_width: Pt) -> WrappedText {
+        self.queries
+            .borrow_mut()
+            .push((text.to_owned(), style.tnum));
+        self.inner.wrap_text(text, style, max_width)
     }
 }
 
