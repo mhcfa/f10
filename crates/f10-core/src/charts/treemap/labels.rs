@@ -1,0 +1,524 @@
+//! Treemap density spacing, pre-measurement (`MISSING_GLYPH` parity), WCAG contrast,
+//! progressive top-left `"fit"` tile labels, and `groupedTreemap` header strips.
+
+use crate::charts::legend::ViewportDensity;
+use crate::charts::marks::Aabb;
+use crate::charts::multi_scenario_lines::cap_center_offsets;
+use crate::charts::scene::{
+    ChartError, ChartPrimitive, ChartText, ChartTextAnchor, ChartTextBaseline, TextBoxMetrics,
+    chart_text_aabb, point_from_f64,
+};
+use crate::charts::theme::{ChartTheme, ChartTypographyScale, choose_contrasting_color};
+use crate::format::{ValueFormatSpec, format_number};
+use crate::geometry::{Pt, Rect};
+use crate::spec::{Rgba, TreemapLabelMode};
+use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
+
+pub(super) const TILE_NAME_WEIGHT: u16 = 500;
+pub(super) const TILE_METRIC_WEIGHT: u16 = 400;
+pub(super) const GROUP_HEADER_WEIGHT: u16 = 600;
+pub(super) const LABEL_QUANT_MARGIN_PT: f64 = 0.01;
+
+/// Density-scaled spacing constants for treemap tiles and 2-level group cards.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct TreemapDensity {
+    pub(super) tile_gap: f64,
+    pub(super) tile_pad_x: f64,
+    pub(super) tile_pad_y: f64,
+    pub(super) tile_line_gap: f64,
+    pub(super) group_gap: f64,
+    pub(super) group_pad: f64,
+    pub(super) group_border_w: f64,
+    pub(super) header_pad_x: f64,
+    pub(super) header_pad_y: f64,
+    pub(super) min_group_body_h: f64,
+}
+
+impl TreemapDensity {
+    pub(super) const fn for_density(density: ViewportDensity) -> Self {
+        match density {
+            ViewportDensity::Regular => Self {
+                tile_gap: 1.5,
+                tile_pad_x: 4.0,
+                tile_pad_y: 3.0,
+                tile_line_gap: 1.5,
+                group_gap: 4.0,
+                group_pad: 2.0,
+                group_border_w: 0.5,
+                header_pad_x: 4.0,
+                header_pad_y: 2.5,
+                min_group_body_h: 8.0,
+            },
+            ViewportDensity::Compact => Self {
+                tile_gap: 1.0,
+                tile_pad_x: 3.0,
+                tile_pad_y: 2.0,
+                tile_line_gap: 1.0,
+                group_gap: 3.0,
+                group_pad: 1.5,
+                group_border_w: 0.5,
+                header_pad_x: 3.0,
+                header_pad_y: 2.0,
+                min_group_body_h: 6.0,
+            },
+        }
+    }
+}
+
+/// Pre-measured single text candidate with exact `CapCenter` vertical extents.
+#[derive(Debug, Clone)]
+pub(super) struct MeasuredCandidate {
+    pub(super) text: String,
+    pub(super) metrics: TextBoxMetrics,
+    pub(super) top_offset: f64,
+    pub(super) bottom_offset: f64,
+    pub(super) tnum: bool,
+}
+
+impl MeasuredCandidate {
+    pub(super) fn line_height(&self) -> f64 {
+        self.top_offset + self.bottom_offset
+    }
+}
+
+/// Pre-measured progressive tile label candidates for one treemap item.
+#[derive(Debug, Clone)]
+pub(super) struct PreparedTileLabel {
+    pub(super) name: MeasuredCandidate,
+    pub(super) metric: Option<MeasuredCandidate>,
+    pub(super) inline: Option<MeasuredCandidate>,
+}
+
+/// Pre-measured group header candidates for one `groupedTreemap` group.
+#[derive(Debug, Clone)]
+pub(super) struct PreparedGroupHeader {
+    pub(super) full: Option<MeasuredCandidate>,
+    pub(super) name: MeasuredCandidate,
+}
+
+/// Aggregated pre-measured group headers and uniform header strip height across groups.
+#[derive(Debug, Clone)]
+pub(super) struct PreparedGroupHeaders {
+    pub(super) headers: Vec<Option<PreparedGroupHeader>>,
+    pub(super) header_h: f64,
+}
+
+/// Formats the optional metric string for `(value, grand_total_share)` under `mode`.
+fn format_metric_text(
+    value: f64,
+    grand_total_share: f64,
+    mode: TreemapLabelMode,
+    value_fmt: Option<&ValueFormatSpec>,
+    effective_pct_fmt: Option<&ValueFormatSpec>,
+) -> Result<Option<String>, ChartError> {
+    match mode {
+        TreemapLabelMode::None | TreemapLabelMode::Name => Ok(None),
+        TreemapLabelMode::NameAndPercent => {
+            let pct = match effective_pct_fmt {
+                Some(fmt) => fmt.format(grand_total_share)?,
+                None => format_number(grand_total_share, None)?,
+            };
+            Ok(Some(pct))
+        }
+        TreemapLabelMode::NameAndValue => Ok(Some(format_number(value, value_fmt)?)),
+        TreemapLabelMode::NameValueAndPercent => {
+            let val = format_number(value, value_fmt)?;
+            let pct = match effective_pct_fmt {
+                Some(fmt) => fmt.format(grand_total_share)?,
+                None => format_number(grand_total_share, None)?,
+            };
+            Ok(Some(format!("{val} ({pct})")))
+        }
+    }
+}
+
+fn resolve_default_pct_fmt(
+    mode: TreemapLabelMode,
+    explicit_pct_fmt: Option<&ValueFormatSpec>,
+) -> Result<Option<ValueFormatSpec>, ChartError> {
+    match mode {
+        TreemapLabelMode::NameAndPercent | TreemapLabelMode::NameValueAndPercent
+            if explicit_pct_fmt.is_none() =>
+        {
+            Ok(Some(ValueFormatSpec::parse("{:.0%}")?))
+        }
+        TreemapLabelMode::NameAndPercent
+        | TreemapLabelMode::NameAndValue
+        | TreemapLabelMode::NameValueAndPercent
+        | TreemapLabelMode::Name
+        | TreemapLabelMode::None => Ok(None),
+    }
+}
+
+fn measure_candidate(
+    text: String,
+    style: &TextMeasureStyle<'_>,
+    fonts: &dyn FontMeasurer,
+    missing_glyphs: &mut Vec<MissingGlyph>,
+) -> MeasuredCandidate {
+    let measured = fonts.measure_text(&text, style);
+    let metrics = TextBoxMetrics::from_measured(&measured);
+    let (top_offset, bottom_offset) = cap_center_offsets(metrics);
+    missing_glyphs.extend(measured.missing_glyphs);
+    MeasuredCandidate {
+        text,
+        metrics,
+        top_offset,
+        bottom_offset,
+        tnum: style.tnum,
+    }
+}
+
+/// Format & measure inputs for treemap labels and group headers.
+pub(super) struct LabelMeasureEnv<'a> {
+    pub(super) family_refs: &'a [&'a str],
+    pub(super) typo: ChartTypographyScale,
+    pub(super) value_fmt: Option<&'a ValueFormatSpec>,
+    pub(super) percent_fmt: Option<&'a ValueFormatSpec>,
+    pub(super) fonts: &'a dyn FontMeasurer,
+}
+
+/// Pre-measures all enabled tile label candidates before any `CHART_TOO_SMALL` exit for
+/// `MISSING_GLYPH` parity across readable and too-small viewports.
+pub(super) fn premeasure_tile_labels(
+    items: &[(&str, f64, f64)],
+    mode: TreemapLabelMode,
+    env: &LabelMeasureEnv<'_>,
+    missing_glyphs: &mut Vec<MissingGlyph>,
+) -> Result<Vec<Option<PreparedTileLabel>>, ChartError> {
+    if mode.is_none() {
+        return Ok(vec![None; items.len()]);
+    }
+
+    let default_pct = resolve_default_pct_fmt(mode, env.percent_fmt)?;
+    let effective_pct = env.percent_fmt.or(default_pct.as_ref());
+
+    let name_style = TextMeasureStyle {
+        families: env.family_refs,
+        size: env.typo.tick_size,
+        weight: TILE_NAME_WEIGHT,
+        italic: false,
+        letter_spacing: Pt::ZERO,
+        tnum: false,
+    };
+    let metric_style = TextMeasureStyle {
+        families: env.family_refs,
+        size: env.typo.value_size,
+        weight: TILE_METRIC_WEIGHT,
+        italic: false,
+        letter_spacing: Pt::ZERO,
+        tnum: true,
+    };
+    let inline_style = TextMeasureStyle {
+        families: env.family_refs,
+        size: env.typo.tick_size,
+        weight: TILE_NAME_WEIGHT,
+        italic: false,
+        letter_spacing: Pt::ZERO,
+        tnum: true,
+    };
+
+    let mut out = Vec::with_capacity(items.len());
+    for &(label, value, grand_share) in items {
+        let name = measure_candidate(label.to_owned(), &name_style, env.fonts, missing_glyphs);
+        let metric_str =
+            format_metric_text(value, grand_share, mode, env.value_fmt, effective_pct)?;
+        let (metric, inline) = match metric_str {
+            Some(m_str) => {
+                let inline_str = format!("{label} {m_str}");
+                let metric_cand =
+                    measure_candidate(m_str, &metric_style, env.fonts, missing_glyphs);
+                let inline_cand =
+                    measure_candidate(inline_str, &inline_style, env.fonts, missing_glyphs);
+                (Some(metric_cand), Some(inline_cand))
+            }
+            None => (None, None),
+        };
+        out.push(Some(PreparedTileLabel {
+            name,
+            metric,
+            inline,
+        }));
+    }
+
+    Ok(out)
+}
+
+/// Pre-measures all enabled `groupedTreemap` group header candidates before any `CHART_TOO_SMALL`
+/// exit, computing the uniform `header_h` across groups.
+pub(super) fn premeasure_group_headers(
+    groups: &[(&str, f64, f64)],
+    mode: TreemapLabelMode,
+    density: TreemapDensity,
+    env: &LabelMeasureEnv<'_>,
+    missing_glyphs: &mut Vec<MissingGlyph>,
+) -> Result<PreparedGroupHeaders, ChartError> {
+    if mode.is_none() {
+        return Ok(PreparedGroupHeaders {
+            headers: vec![None; groups.len()],
+            header_h: 0.0,
+        });
+    }
+
+    let default_pct = resolve_default_pct_fmt(mode, env.percent_fmt)?;
+    let effective_pct = env.percent_fmt.or(default_pct.as_ref());
+
+    let full_style = TextMeasureStyle {
+        families: env.family_refs,
+        size: env.typo.tick_size,
+        weight: GROUP_HEADER_WEIGHT,
+        italic: false,
+        letter_spacing: Pt::ZERO,
+        tnum: true,
+    };
+    let name_style = TextMeasureStyle {
+        families: env.family_refs,
+        size: env.typo.tick_size,
+        weight: GROUP_HEADER_WEIGHT,
+        italic: false,
+        letter_spacing: Pt::ZERO,
+        tnum: false,
+    };
+
+    let mut headers = Vec::with_capacity(groups.len());
+    let mut max_line_h = 0.0_f64;
+
+    for &(label, group_sum, group_share) in groups {
+        let metric_str =
+            format_metric_text(group_sum, group_share, mode, env.value_fmt, effective_pct)?;
+        let full = metric_str.map(|m_str| {
+            let cand = measure_candidate(
+                format!("{label} {m_str}"),
+                &full_style,
+                env.fonts,
+                missing_glyphs,
+            );
+            max_line_h = max_line_h.max(cand.line_height());
+            cand
+        });
+        let name = measure_candidate(label.to_owned(), &name_style, env.fonts, missing_glyphs);
+        max_line_h = max_line_h.max(name.line_height());
+        headers.push(Some(PreparedGroupHeader { full, name }));
+    }
+
+    let header_h = max_line_h + 2.0 * (density.header_pad_y + LABEL_QUANT_MARGIN_PT);
+    Ok(PreparedGroupHeaders { headers, header_h })
+}
+
+/// Attempts progressive top-left inset placement for one tile's label inside `tile_rect`:
+/// 1. Stacked 2-line (`name` + `metric`) for multi-part modes
+/// 2. Single-line inline (`"{label} {metric}"`) for multi-part modes
+/// 3. Single-line name (`label`)
+/// 4. Silent omit (`Ok(false)`)
+///
+/// Returns `Ok(true)` iff a label was emitted for this tile.
+pub(super) fn try_emit_tile_label(
+    tile_rect: Rect,
+    tile_color: Rgba,
+    prepared: &PreparedTileLabel,
+    typo: ChartTypographyScale,
+    density: TreemapDensity,
+    theme: &ChartTheme,
+    text_primitives: &mut Vec<ChartPrimitive>,
+) -> Result<bool, ChartError> {
+    let tile_left = f64::from(tile_rect.x().get());
+    let tile_top = f64::from(tile_rect.y().get());
+    let tile_right = tile_left + f64::from(tile_rect.width().get());
+    let tile_bottom = tile_top + f64::from(tile_rect.height().get());
+
+    let inner_left = tile_left + density.tile_pad_x;
+    let inner_top = tile_top + density.tile_pad_y;
+    let inner_right = tile_right - density.tile_pad_x;
+    let inner_bottom = tile_bottom - density.tile_pad_y;
+    if inner_right <= inner_left || inner_bottom <= inner_top {
+        return Ok(false);
+    }
+    let inner_box = Aabb::from_ltrb(inner_left, inner_top, inner_right, inner_bottom);
+    let ink = choose_contrasting_color(
+        tile_color,
+        theme.marker_halo_color,
+        theme.label_color,
+        theme.marker_halo_color,
+    );
+    let x = inner_left + LABEL_QUANT_MARGIN_PT;
+
+    // 1. Stacked 2-line (multi-part modes only).
+    if let Some(metric) = prepared.metric.as_ref() {
+        let y1 = inner_top + LABEL_QUANT_MARGIN_PT + prepared.name.top_offset;
+        let pos1 = point_from_f64("treemap.tile_label.line1", x, y1)?;
+        let rect1 = chart_text_aabb(
+            pos1,
+            ChartTextAnchor::Start,
+            ChartTextBaseline::CapCenter,
+            prepared.name.metrics,
+        )?;
+        let aabb1 = Aabb::from_rect(rect1);
+        if !aabb1.exceeds(inner_box) {
+            let y2 =
+                aabb1.bottom + density.tile_line_gap + LABEL_QUANT_MARGIN_PT + metric.top_offset;
+            let pos2 = point_from_f64("treemap.tile_label.line2", x, y2)?;
+            let rect2 = chart_text_aabb(
+                pos2,
+                ChartTextAnchor::Start,
+                ChartTextBaseline::CapCenter,
+                metric.metrics,
+            )?;
+            let aabb2 = Aabb::from_rect(rect2);
+            if !aabb2.exceeds(inner_box) {
+                text_primitives.push(ChartPrimitive::Text(ChartText {
+                    content: prepared.name.text.clone(),
+                    position: pos1,
+                    anchor: ChartTextAnchor::Start,
+                    baseline: ChartTextBaseline::CapCenter,
+                    size: typo.tick_size,
+                    weight: TILE_NAME_WEIGHT,
+                    italic: false,
+                    tnum: false,
+                    color: ink,
+                }));
+                text_primitives.push(ChartPrimitive::Text(ChartText {
+                    content: metric.text.clone(),
+                    position: pos2,
+                    anchor: ChartTextAnchor::Start,
+                    baseline: ChartTextBaseline::CapCenter,
+                    size: typo.value_size,
+                    weight: TILE_METRIC_WEIGHT,
+                    italic: false,
+                    tnum: true,
+                    color: ink,
+                }));
+                return Ok(true);
+            }
+        }
+    }
+
+    // 2. Single-line inline `"{label} {metric}"` (multi-part modes only).
+    if let Some(inline) = prepared.inline.as_ref() {
+        let y = inner_top + LABEL_QUANT_MARGIN_PT + inline.top_offset;
+        let pos = point_from_f64("treemap.tile_label.inline", x, y)?;
+        let rect = chart_text_aabb(
+            pos,
+            ChartTextAnchor::Start,
+            ChartTextBaseline::CapCenter,
+            inline.metrics,
+        )?;
+        let aabb = Aabb::from_rect(rect);
+        if !aabb.exceeds(inner_box) {
+            text_primitives.push(ChartPrimitive::Text(ChartText {
+                content: inline.text.clone(),
+                position: pos,
+                anchor: ChartTextAnchor::Start,
+                baseline: ChartTextBaseline::CapCenter,
+                size: typo.tick_size,
+                weight: TILE_NAME_WEIGHT,
+                italic: false,
+                tnum: true,
+                color: ink,
+            }));
+            return Ok(true);
+        }
+    }
+
+    // 3. Single-line name fallback (or primary candidate for `Name` mode).
+    let y = inner_top + LABEL_QUANT_MARGIN_PT + prepared.name.top_offset;
+    let pos = point_from_f64("treemap.tile_label.name", x, y)?;
+    let rect = chart_text_aabb(
+        pos,
+        ChartTextAnchor::Start,
+        ChartTextBaseline::CapCenter,
+        prepared.name.metrics,
+    )?;
+    let aabb = Aabb::from_rect(rect);
+    if !aabb.exceeds(inner_box) {
+        text_primitives.push(ChartPrimitive::Text(ChartText {
+            content: prepared.name.text.clone(),
+            position: pos,
+            anchor: ChartTextAnchor::Start,
+            baseline: ChartTextBaseline::CapCenter,
+            size: typo.tick_size,
+            weight: TILE_NAME_WEIGHT,
+            italic: false,
+            tnum: false,
+            color: ink,
+        }));
+        return Ok(true);
+    }
+
+    // 4. Silent omit.
+    Ok(false)
+}
+
+/// Attempts to reserve and emit a group header strip inside quantized `group_rect`.
+///
+/// Reserves the header strip iff `gh - header_h - group_pad >= min_group_body_h`,
+/// `gw > 2 * group_pad`, and a candidate (`"{label} {metric}"` falling back to `"{label}"`) fits
+/// strictly within `[gx + header_pad_x, gy + header_pad_y, gx + gw - header_pad_x, gy + header_h - header_pad_y]`.
+///
+/// Returns `Ok(true)` iff the header strip was reserved and emitted.
+pub(super) fn try_emit_group_header(
+    group_rect: Rect,
+    prepared: &PreparedGroupHeader,
+    header_h: f64,
+    typo: ChartTypographyScale,
+    density: TreemapDensity,
+    theme: &ChartTheme,
+    header_primitives: &mut Vec<ChartPrimitive>,
+) -> Result<bool, ChartError> {
+    let gx = f64::from(group_rect.x().get());
+    let gy = f64::from(group_rect.y().get());
+    let gw = f64::from(group_rect.width().get());
+    let gh = f64::from(group_rect.height().get());
+
+    if gh - header_h - density.group_pad < density.min_group_body_h || gw <= 2.0 * density.group_pad
+    {
+        return Ok(false);
+    }
+
+    let hdr_left = gx + density.header_pad_x;
+    let hdr_top = gy + density.header_pad_y;
+    let hdr_right = gx + gw - density.header_pad_x;
+    let hdr_bottom = gy + header_h - density.header_pad_y;
+    if hdr_right <= hdr_left || hdr_bottom <= hdr_top {
+        return Ok(false);
+    }
+    let hdr_box = Aabb::from_ltrb(hdr_left, hdr_top, hdr_right, hdr_bottom);
+    let strip_inner_h = hdr_bottom - hdr_top;
+    let x = hdr_left + LABEL_QUANT_MARGIN_PT;
+
+    let candidates: [Option<&MeasuredCandidate>; 2] =
+        [prepared.full.as_ref(), Some(&prepared.name)];
+    for cand in candidates.into_iter().flatten() {
+        let line_h = cand.line_height();
+        let y = hdr_top + 0.5 * (strip_inner_h - line_h) + cand.top_offset;
+        let pos = point_from_f64("treemap.group_header", x, y)?;
+        let rect = chart_text_aabb(
+            pos,
+            ChartTextAnchor::Start,
+            ChartTextBaseline::CapCenter,
+            cand.metrics,
+        )?;
+        let aabb = Aabb::from_rect(rect);
+        if !aabb.exceeds(hdr_box) {
+            let ink = choose_contrasting_color(
+                theme.forecast_zone_fill,
+                theme.marker_halo_color,
+                theme.label_color,
+                theme.marker_halo_color,
+            );
+            header_primitives.push(ChartPrimitive::Text(ChartText {
+                content: cand.text.clone(),
+                position: pos,
+                anchor: ChartTextAnchor::Start,
+                baseline: ChartTextBaseline::CapCenter,
+                size: typo.tick_size,
+                weight: GROUP_HEADER_WEIGHT,
+                italic: false,
+                tnum: cand.tnum,
+                color: ink,
+            }));
+            return Ok(true);
+        }
+    }
+
+    Ok(false)
+}

@@ -531,6 +531,20 @@ impl<'a> RenderContext<'a> {
                             sankey.links(),
                         );
                     }
+                    if let Some(treemap) = scene.treemap {
+                        if let Some(groups) = treemap.groups() {
+                            let _ = write!(out, " | groups: {groups}");
+                        }
+                        let _ = write!(out, " | tiles: {}", treemap.tiles());
+                        if let (Some(groups), Some(group_fitted)) =
+                            (treemap.groups(), treemap.group_labels_fitted())
+                        {
+                            let _ = write!(out, " | groupLabels: {group_fitted}/{groups}");
+                        }
+                        if let Some(tile_fitted) = treemap.tile_labels_fitted() {
+                            let _ = write!(out, " | tileLabels: {tile_fitted}/{}", treemap.tiles());
+                        }
+                    }
                     match scene.compact_mode {
                         ChartCompactMode::Regular => {}
                         ChartCompactMode::Narrow => out.push_str(" | compact(narrow)"),

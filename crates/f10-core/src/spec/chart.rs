@@ -1188,6 +1188,155 @@ pub struct SankeySpec {
     pub fill_opacity: Option<f32>,
 }
 
+/// Sorting order applied before squarified treemap layout (`descending` by value or `none` declaration order).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TreemapSort {
+    #[default]
+    Descending,
+    None,
+}
+
+impl TreemapSort {
+    /// Returns `true` when this sort order is the default `Descending`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::Descending => true,
+            Self::None => false,
+        }
+    }
+}
+
+/// Content mode for treemap tile labels and `groupedTreemap` group header strips.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TreemapLabelMode {
+    NameAndPercent,
+    NameAndValue,
+    NameValueAndPercent,
+    Name,
+    None,
+}
+
+impl TreemapLabelMode {
+    /// Default label mode for treemap tiles (`nameAndPercent`).
+    pub const fn default_tile_labels() -> Self {
+        Self::NameAndPercent
+    }
+
+    /// Returns `true` when this mode is the default tile label mode (`NameAndPercent`).
+    pub const fn is_default_tile_labels(&self) -> bool {
+        match self {
+            Self::NameAndPercent => true,
+            Self::NameAndValue | Self::NameValueAndPercent | Self::Name | Self::None => false,
+        }
+    }
+
+    /// Default label mode for `groupedTreemap` group headers (`name`).
+    pub const fn default_group_labels() -> Self {
+        Self::Name
+    }
+
+    /// Returns `true` when this mode is the default group header label mode (`Name`).
+    pub const fn is_default_group_labels(&self) -> bool {
+        match self {
+            Self::Name => true,
+            Self::NameAndPercent | Self::NameAndValue | Self::NameValueAndPercent | Self::None => {
+                false
+            }
+        }
+    }
+
+    /// Returns `true` when labels are disabled (`None`).
+    pub(crate) const fn is_none(self) -> bool {
+        match self {
+            Self::None => true,
+            Self::NameAndPercent | Self::NameAndValue | Self::NameValueAndPercent | Self::Name => {
+                false
+            }
+        }
+    }
+}
+
+/// Placement of the optional external legend on `treemap` and `groupedTreemap` charts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TreemapLegendLoc {
+    Top,
+    Bottom,
+    Right,
+    None,
+}
+
+/// Single labeled positive tile inside `TreemapSpec` and `TreemapGroupSpec`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TreemapItemSpec {
+    pub label: String,
+    pub value: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
+/// Named 2-level group containing positive items inside `GroupedTreemapSpec`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TreemapGroupSpec {
+    pub label: String,
+    pub items: Vec<TreemapItemSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
+/// Canonical `treemap` 1-level proportional-area chart preset specification.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TreemapSpec {
+    pub items: Vec<TreemapItemSpec>,
+    #[serde(default, skip_serializing_if = "TreemapSort::is_default")]
+    pub sort: TreemapSort,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_fmt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub percent_fmt: Option<String>,
+    #[serde(
+        default = "TreemapLabelMode::default_tile_labels",
+        skip_serializing_if = "TreemapLabelMode::is_default_tile_labels"
+    )]
+    pub tile_labels: TreemapLabelMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legend_loc: Option<TreemapLegendLoc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legend_ncol: Option<u32>,
+}
+
+/// Canonical `groupedTreemap` 2-level hierarchical proportional-area chart preset specification.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GroupedTreemapSpec {
+    pub groups: Vec<TreemapGroupSpec>,
+    #[serde(default, skip_serializing_if = "TreemapSort::is_default")]
+    pub sort: TreemapSort,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_fmt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub percent_fmt: Option<String>,
+    #[serde(
+        default = "TreemapLabelMode::default_tile_labels",
+        skip_serializing_if = "TreemapLabelMode::is_default_tile_labels"
+    )]
+    pub tile_labels: TreemapLabelMode,
+    #[serde(
+        default = "TreemapLabelMode::default_group_labels",
+        skip_serializing_if = "TreemapLabelMode::is_default_group_labels"
+    )]
+    pub group_labels: TreemapLabelMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legend_loc: Option<TreemapLegendLoc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legend_ncol: Option<u32>,
+}
+
 /// Tagged chart preset union embedded inside `ChartNodeSpec`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -1207,6 +1356,8 @@ pub enum ChartSpec {
     Pie(PieSpec),
     Donut(DonutSpec),
     Sankey(SankeySpec),
+    Treemap(TreemapSpec),
+    GroupedTreemap(GroupedTreemapSpec),
 }
 
 /// Canonical `chart` layout leaf node.

@@ -1,6 +1,6 @@
 # Tables and Charts Reference
 
-Presentation `table` contracts, all 15 chart presets, categorical and XY overlay marks, `ValueFormatSpec` formatting, and `exhibit` composition.
+Presentation `table` contracts, all 17 chart presets, categorical and XY overlay marks, `ValueFormatSpec` formatting, and `exhibit` composition.
 
 ## 1. Tables (`table`)
 
@@ -58,7 +58,7 @@ Styling reads `ThemeSpec.tableStyles[tableStyle]` (`UNKNOWN_TABLE_STYLE` if abse
   - Tables with `fr` columns fill available width under `Tight` and `Loose`; no-`fr` tables shrink-wrap under `Loose` and expand `auto` columns proportionally toward unwrapped width when constrained.
   - Emits at most one horizontal `OVERFLOW` (max of table minimum overrun and worst cell/span overrun), vertical `OVERFLOW` if total height exceeds bounds, and deduplicated `MISSING_GLYPH`. Empty cells contribute `0pt` text height.
 
-## 2. Charts (15 Presets & Overlay Marks)
+## 2. Charts (17 Presets & Overlay Marks)
 
 ### `chart(spec: ChartSpec, options?: ChartOptions): ChartNodeSpec | BoxSpec`
 
@@ -69,8 +69,8 @@ Styling reads `ThemeSpec.tableStyles[tableStyle]` (`UNKNOWN_TABLE_STYLE` if abse
 ### Shared Chart Rules
 
 - Active theme: The active scoped theme must define `ThemeSpec.chart` (`MISSING_CHART_THEME`). Charts render at `1pt = 1pt` without title/subtitle/source chrome (use `exhibit()`).
-- Numeric precision & bounds: See `references/primitives-and-layout.md` Section 6 for `f64`/`f32`/`u32` rules across all 15 presets and marks.
-- Eager string validation: Every supplied chart string (categories, step/range/slice/stage/node/link/series/point/axis/legend/mark/center labels and IDs) must be non-blank (`INVALID_VALUE`) and free of control characters including `\n` (`CONTROL_CHARACTER`), even when unused (for example `forecastLabel` without `forecastStart` or `sizeLabel` when `sizeLegendLoc === "none"`).
+- Numeric precision & bounds: See `references/primitives-and-layout.md` Section 6 for `f64`/`f32`/`u32` rules across all 17 presets and marks.
+- Eager string validation: Every supplied chart string (categories, step/range/slice/item/group/stage/node/link/series/point/axis/legend/mark/center labels and IDs) must be non-blank (`INVALID_VALUE`) and free of control characters including `\n` (`CONTROL_CHARACTER`), even when unused (for example `forecastLabel` without `forecastStart` or `sizeLabel` when `sizeLegendLoc === "none"`).
 - Mark `labelPlacement`: Setting `labelPlacement` without `label` on `referenceLine`, `categoryLine`, `band`, or `pointMarker` fails Pass 1 with `INVALID_CHART`.
 - Zero, clipped & degenerate bars: Zero-size, wholly out-of-range, or sub-`f32` zero-size bars omit rect emission. Explicit `yLim`/`xLim` clips plotted geometry without `OVERFLOW` (out-of-range bar labels clamp unclipped).
 - Label headroom: Vertical bar/bridge presets add `12%` auto-domain headroom when `yLim` is omitted and value/total labels are enabled (or reserve minimal outer margin padding under explicit `yLim`). Horizontal bar presets and `footballField` add zero `12%` headroom and always reserve exact measured left/right margins.
@@ -248,6 +248,48 @@ donut({
   - `"inside"`: Inside-only (`CHART_LABEL_COLLISION` if any label cannot fit its wedge).
 - Legend (`PieLegendLoc`): Defaults to `"none"` for `"nameAndPercent"` / `"nameAndValue"` and `"right"` for `"percent"`, `"value"`, or `"none"`. `legendNcol` defaults to `1` on `"right"` and auto-wraps on `"top"`/`"bottom"`. Paint order: wedges -> leaders -> slice labels -> donut center text -> legend.
 
+### `treemap` & `groupedTreemap`
+
+```ts
+treemapItem(label: string, value: number, options?: { color?: string }): TreemapItemSpec;
+treemapGroup(
+  label: string,
+  items: readonly Maybe<TreemapItemSpec>[],
+  options?: { color?: string },
+): TreemapGroupSpec;
+
+treemap({
+  items: readonly Maybe<TreemapItemSpec>[],
+  sort?,        // "descending" (default) | "none"
+  valueFmt?, percentFmt?, // formats item value and unit share value / grandTotal (default "{:.0%}")
+  tileLabels?,  // "nameAndPercent" (default) | "nameAndValue" | "nameValueAndPercent" | "name" | "none"
+  legendLoc?,   // "top" | "bottom" | "right" | "none" (default "none")
+  legendNcol?,
+}): TreemapSpec;
+
+groupedTreemap({
+  groups: readonly Maybe<TreemapGroupSpec>[],
+  sort?,        // "descending" (default) | "none"
+  valueFmt?, percentFmt?, // all percentages format share of grandTotal (never parent group)
+  tileLabels?,  // default "nameAndPercent"
+  groupLabels?, // default "name" ("nameAndPercent" | "nameAndValue" | "nameValueAndPercent" | "name" | "none")
+  legendLoc?,   // "top" | "bottom" | "right" | "none" (default "none"); emits group swatches
+  legendNcol?,
+}): GroupedTreemapSpec;
+```
+
+- Non-Cartesian proportional-area tiling: Emits zero axes, gridlines, or `marks` (`marks` rejected; `treemap` rejects `groups`/`groupLabels`, `groupedTreemap` rejects `items`).
+- Value & format validation:
+  - `treemap` requires non-empty `items`; `groupedTreemap` requires non-empty `groups` and non-empty `items` per group (`INVALID_CHART`). Every `item.value` must be finite `f64 > 0`, with finite cumulative sums and non-underflowing positive shares (both within-group and grand-total on `groupedTreemap`).
+  - Pass 1 eagerly format-checks every item value and share (plus every group sum and group share on `groupedTreemap`) against `valueFmt` and `percentFmt` even when `tileLabels === "none"` and `groupLabels === "none"`.
+- Sorting, colors & squarified packing:
+  - Default palette cycling (`ThemeSpec.chart.series`) and external legend entry order always follow input declaration order (`items` on `treemap`; `groups` on `groupedTreemap`, with child tiles inheriting `item.color ?? groupColor`). `sort` affects spatial packing order only (`"descending"` sorts largest-first with stable declaration-order ties; `"none"` preserves declaration order).
+  - Uses deterministic Bruls-Huizing-van Wijk squarified packing with pure geometric interior gutters (`1.5pt`/`1.0pt` tiles, `4.0pt`/`3.0pt` groups, outer edges flush with `plotBox`, `radius: 0pt`, zero tile strokes). Sub-`f32` zero-size tiles/groups omit rect emission cleanly while keeping `tiles`/`groups` counts exact.
+- Group cards, progressive `"fit"` labels & legend:
+  - `groupedTreemap` frames each group with a `forecastZoneFill` card and `0.5pt` inset `gridColor` border (omitting only the border stroke when `< 2pt` wide or tall) plus a uniform SemiBold (`600`) header strip (`tickSize`, WCAG contrast) when space preserves `minGroupBodyH` and a candidate (`"{label} {metric}"` -> `"{label}"`) fits; otherwise omits the header silently to maximize child tile area.
+  - Tile labels place top-left inset with WCAG contrasting ink and fall back progressively (`2-line stacked -> 1-line inline -> 1-line name -> silent omit`), never emitting `CHART_LABEL_COLLISION` for omitted tiny tiles.
+  - External legend defaults to `"none"` (`legendNcol` defaults to `1` on `"right"` and auto-wraps on `"top"`/`"bottom"`). Paint order: tile/group rects -> group header labels -> tile labels -> external legend.
+
 ### `sankey`
 
 ```ts
@@ -322,7 +364,7 @@ Separate tagged union rejecting categorical marks (`categoryLine`, `categoryBand
 - `clipped` in `toMarkdown("layout")` fires only when an explicit `yLim` or `xLim` clips drawn data or marks (`v < min || v > max`; exact boundary equality stays unclipped):
   - Zero-anchored presets (`timelineBars`, `stackedTimelineBars`, `groupedBars`, `varianceBridge`, `stackedArea`, `horizontalBars`, `groupedHorizontalBars`, `stackedHorizontalBars`): check values/segments/totals, `0.0` baseline (truncated non-zero baselines report `clipped`), and primary/secondary mark values.
   - Non-zero-anchored presets (`footballField`, `multiScenarioLines`, `scatter`, `bubble`): check data points/range bounds and marks (excluding `0.0`); `scatter`, `bubble`, and `secondary` `lineOverlay` evaluate each axis independently against its explicit limit.
-  - `categoryLine`, `category` bands, and non-Cartesian presets (`pie`/`donut`/`sankey`) never report `clipped`.
+  - `categoryLine`, `category` bands, and non-Cartesian presets (`pie`/`donut`/`treemap`/`groupedTreemap`/`sankey`) never report `clipped`.
 
 ## 3. `ValueFormatSpec` Grammar & Standalone Formatters
 
@@ -341,7 +383,7 @@ Separate tagged union rejecting categorical marks (`categoryLine`, `categoryBand
   - `formatNumber(value: number, format?: string): string` (omitted `format` uses grouped shortest decimals).
   - `formatSignedDelta(value: number, format?: string): string` (forces `+` on post-rounding positive values).
   - Requires initialized WASM (lazy auto-init in Node); throws `CONTROL_CHARACTER` on control chars and `INVALID_VALUE` (no `astPath`) on invalid syntax, non-finite values, precision `> 100` or on `d`, `%` overflow, or wrong argument types.
-- Pass 1 eager validation: Validates all chart format specs (`valueFmt`, `xValueFmt`, `yValueFmt`, `sizeFmt`, `percentFmt`, and `lineOverlay` secondary `valueFmt`) against every series/net-total/step/range/slice/sankey-node/overlay value (checking individual stacked segment values when `segmentLabels: "fit"`, `stackedArea` series values and column totals, `bubble` size-legend samples even when `sizeLegendLoc === "none"`, `sankey` resolved node values and shares even when `nodeLabels === "none"`, and candidate compact/regular axis ticks, even when labels are disabled), throwing `INVALID_CHART` on syntax, precision, or `%` overflow.
+- Pass 1 eager validation: Validates all chart format specs (`valueFmt`, `xValueFmt`, `yValueFmt`, `sizeFmt`, `percentFmt`, and `lineOverlay` secondary `valueFmt`) against every series/net-total/step/range/slice/treemap-item/treemap-group/sankey-node/overlay value (checking individual stacked segment values when `segmentLabels: "fit"`, `stackedArea` series values and column totals, `bubble` size-legend samples even when `sizeLegendLoc === "none"`, `treemap`/`groupedTreemap` item values, group sums, and shares even when labels are `"none"`, `sankey` resolved node values and shares even when `nodeLabels === "none"`, and candidate compact/regular axis ticks, even when labels are disabled), throwing `INVALID_CHART` on syntax, precision, or `%` overflow.
 
 ## 4. `exhibit` Composition Helper
 

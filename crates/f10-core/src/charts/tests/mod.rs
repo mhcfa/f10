@@ -14,6 +14,7 @@ mod stacked_area;
 mod stacked_horizontal_bars;
 mod stacked_timeline_bars;
 mod timeline_bars;
+mod treemap;
 mod variance_bridge;
 mod xy;
 

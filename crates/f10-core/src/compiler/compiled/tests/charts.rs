@@ -2509,3 +2509,204 @@ fn sankey_markdown_layout_reports_stage_node_link_telemetry_and_omits_on_too_sma
         "CHART_TOO_SMALL sankey must omit stage/node/link telemetry: {tiny_line}"
     );
 }
+
+#[test]
+fn treemap_scenario_9_markdown_layout_telemetry_variants_and_too_small_omission() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let mut themes = standard_themes();
+    themes["light"]["chart"] = json!({
+        "fontRole": "sans",
+        "series": ["accent", "#10b981", "#f59e0b", "#6366f1"],
+        "actualColor": "accent",
+        "forecastColor": "#93c5fd",
+        "positiveColor": "#166534",
+        "negativeColor": "#991b1b",
+        "mutedBarColor": "#a1a1a1",
+        "axisColor": "border",
+        "gridColor": "#e2e8f0",
+        "labelColor": "ink",
+        "mutedLabelColor": "muted",
+        "forecastZoneFill": "#f1f5f9b4",
+        "legendCardFill": "#ffffffeb",
+        "legendCardBorder": "border",
+        "calloutFill": "bg",
+        "referenceLineColor": "muted",
+        "markerHaloColor": "bg",
+        "compactThresholds": { "narrowWidth": 300.0, "shortHeight": 190.0 },
+        "minPlotSize": { "width": 80.0, "height": 50.0 },
+        "typography": {
+            "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+            "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+        }
+    });
+
+    let chart_page = |id: &str, w: f64, h: f64, label: &str, spec: Value| -> Value {
+        json!({
+            "type": "page",
+            "id": id,
+            "size": { "width": w.max(480.0), "height": h.max(280.0) },
+            "root": {
+                "type": "box",
+                "width": w,
+                "height": h,
+                "child": {
+                    "type": "chart",
+                    "label": label,
+                    "spec": spec
+                }
+            }
+        })
+    };
+
+    let sample_groups = json!([
+        {
+            "label": "Tech",
+            "items": [
+                { "label": "Cloud", "value": 300.0 },
+                { "label": "AI", "value": 200.0 }
+            ]
+        },
+        {
+            "label": "Finance",
+            "items": [
+                { "label": "Payments", "value": 250.0 },
+                { "label": "Risk", "value": 150.0 },
+                { "label": "Treasury", "value": 100.0 }
+            ]
+        }
+    ]);
+
+    let doc = json!({
+        "metadata": { "title": "Treemap Layout Audit" },
+        "defaultPageSize": { "width": 480.0, "height": 280.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [
+            chart_page("p-flat", 440.0, 240.0, "tm-flat", json!({
+                "type": "treemap",
+                "items": [
+                    { "label": "Alpha", "value": 50.0 },
+                    { "label": "Beta", "value": 30.0 },
+                    { "label": "Gamma", "value": 20.0 }
+                ]
+            })),
+            chart_page("p-flat-none", 440.0, 240.0, "tm-flat-none", json!({
+                "type": "treemap",
+                "items": [
+                    { "label": "Alpha", "value": 50.0 },
+                    { "label": "Beta", "value": 50.0 }
+                ],
+                "tileLabels": "none"
+            })),
+            chart_page("p-grouped-both", 440.0, 240.0, "gtm-both", json!({
+                "type": "groupedTreemap",
+                "groups": sample_groups
+            })),
+            chart_page("p-grouped-no-hdr", 440.0, 240.0, "gtm-no-hdr", json!({
+                "type": "groupedTreemap",
+                "groups": sample_groups,
+                "groupLabels": "none"
+            })),
+            chart_page("p-grouped-no-tile", 440.0, 240.0, "gtm-no-tile", json!({
+                "type": "groupedTreemap",
+                "groups": sample_groups,
+                "tileLabels": "none"
+            })),
+            chart_page("p-grouped-none-both", 260.0, 160.0, "gtm-none-both", json!({
+                "type": "groupedTreemap",
+                "groups": sample_groups,
+                "groupLabels": "none",
+                "tileLabels": "none"
+            })),
+            chart_page("p-too-small", 60.0, 40.0, "tm-too-small", json!({
+                "type": "groupedTreemap",
+                "groups": sample_groups
+            }))
+        ]
+    });
+
+    let compiled = compile_value(&doc, &fonts, &images);
+    assert_eq!(compiled.diagnostics().len(), 1);
+    assert_eq!(
+        compiled.diagnostics()[0].code,
+        crate::diagnostic::DiagnosticCode::ChartTooSmall
+    );
+
+    let md_a = compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+    let md_b = compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+    assert_eq!(md_a, md_b);
+
+    let line_for = |label: &str| -> &str {
+        let needle = format!("`chart` (`{label}`)");
+        md_a.lines()
+            .find(|line| line.contains(&needle))
+            .unwrap_or_else(|| panic!("missing line for `{label}` in:\n{md_a}"))
+    };
+
+    let flat = line_for("tm-flat");
+    assert!(
+        flat.contains("| treemap | plotBox: ")
+            && flat.ends_with("pt | tiles: 3 | tileLabels: 3/3")
+            && !flat.contains("| groups:")
+            && !flat.contains("| groupLabels:")
+            && !flat.contains("| x:")
+            && !flat.contains("| y:"),
+        "unexpected tm-flat: {flat}"
+    );
+
+    let flat_none = line_for("tm-flat-none");
+    assert!(
+        flat_none.contains("| treemap | plotBox: ")
+            && flat_none.ends_with("pt | tiles: 2")
+            && !flat_none.contains("| tileLabels:"),
+        "unexpected tm-flat-none: {flat_none}"
+    );
+
+    let gtm_both = line_for("gtm-both");
+    assert!(
+        gtm_both.contains("| groupedTreemap | plotBox: ")
+            && gtm_both.ends_with("pt | groups: 2 | tiles: 5 | groupLabels: 2/2 | tileLabels: 5/5"),
+        "unexpected gtm-both: {gtm_both}"
+    );
+
+    let gtm_no_hdr = line_for("gtm-no-hdr");
+    assert!(
+        gtm_no_hdr.contains("| groupedTreemap | plotBox: ")
+            && gtm_no_hdr.ends_with("pt | groups: 2 | tiles: 5 | tileLabels: 5/5")
+            && !gtm_no_hdr.contains("| groupLabels:"),
+        "unexpected gtm-no-hdr: {gtm_no_hdr}"
+    );
+
+    let gtm_no_tile = line_for("gtm-no-tile");
+    assert!(
+        gtm_no_tile.contains("| groupedTreemap | plotBox: ")
+            && gtm_no_tile.ends_with("pt | groups: 2 | tiles: 5 | groupLabels: 2/2")
+            && !gtm_no_tile.contains("| tileLabels:"),
+        "unexpected gtm-no-tile: {gtm_no_tile}"
+    );
+
+    let gtm_none_both = line_for("gtm-none-both");
+    assert!(
+        gtm_none_both.contains("| groupedTreemap | plotBox: ")
+            && gtm_none_both.ends_with("pt | groups: 2 | tiles: 5 | compact(narrow, short)")
+            && !gtm_none_both.contains("| groupLabels:")
+            && !gtm_none_both.contains("| tileLabels:"),
+        "unexpected gtm-none-both: {gtm_none_both}"
+    );
+
+    let tiny = line_for("tm-too-small");
+    assert!(
+        tiny.contains("| groupedTreemap | plotBox: ")
+            && tiny.contains("| !CHART_TOO_SMALL")
+            && !tiny.contains("| groups:")
+            && !tiny.contains("| tiles:")
+            && !tiny.contains("| groupLabels:")
+            && !tiny.contains("| tileLabels:"),
+        "CHART_TOO_SMALL must omit all treemap telemetry: {tiny}"
+    );
+}

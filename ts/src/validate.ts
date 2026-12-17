@@ -59,6 +59,10 @@ type WalkContext =
   | "sankeyNodeObj"
   | "sankeyLinksArray"
   | "sankeyLinkObj"
+  | "treemapItemsArray"
+  | "treemapItemObj"
+  | "treemapGroupsArray"
+  | "treemapGroupObj"
   | "chartMarksArray"
   | "chartMarkObj"
   | "bandSpanObj"
@@ -127,6 +131,8 @@ const CHART_SPEC_WALK_FIELDS: Readonly<
   pie: { slices: "pieSlicesArray" },
   donut: { slices: "pieSlicesArray" },
   sankey: { stages: "sankeyStagesArray", links: "sankeyLinksArray" },
+  treemap: { items: "treemapItemsArray" },
+  groupedTreemap: { groups: "treemapGroupsArray" },
 };
 
 const CHART_MARK_WALK_FIELDS: Readonly<
@@ -410,6 +416,10 @@ function arrayElementContext(ctx: WalkContext): WalkContext {
       return "sankeyNodeObj";
     case "sankeyLinksArray":
       return "sankeyLinkObj";
+    case "treemapItemsArray":
+      return "treemapItemObj";
+    case "treemapGroupsArray":
+      return "treemapGroupObj";
     case "chartMarksArray":
       return "chartMarkObj";
     case "xyChartMarksArray":
@@ -436,6 +446,8 @@ function arrayElementContext(ctx: WalkContext): WalkContext {
     case "sankeyStageObj":
     case "sankeyNodeObj":
     case "sankeyLinkObj":
+    case "treemapItemObj":
+    case "treemapGroupObj":
     case "chartMarkObj":
     case "bandSpanObj":
     case "xyChartMarkObj":
@@ -571,6 +583,10 @@ function nextWalkContext(obj: object, ctx: WalkContext, key: string): WalkContex
       return key === "value" ? "f64" : "normal";
     case "sankeyLinkObj":
       return key === "value" ? "f64" : "normal";
+    case "treemapItemObj":
+      return key === "value" ? "f64" : "normal";
+    case "treemapGroupObj":
+      return key === "items" ? "treemapItemsArray" : "normal";
     case "chartMarkObj": {
       const markType = getOwnTypeTag(obj);
       return markType !== undefined
@@ -614,6 +630,8 @@ function nextWalkContext(obj: object, ctx: WalkContext, key: string): WalkContex
     case "sankeyStagesArray":
     case "sankeyNodesArray":
     case "sankeyLinksArray":
+    case "treemapItemsArray":
+    case "treemapGroupsArray":
     case "chartMarksArray":
     case "xyChartMarksArray":
     case "f64Array":

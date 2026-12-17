@@ -825,6 +825,7 @@ mod tests {
             segment_labels: None,
             polar: None,
             sankey: None,
+            treemap: None,
         };
         let mut pdf = KrillaDocument::new();
         let mut page = pdf.start_page_with(PageSettings::from_wh(page_w, page_h).unwrap());
@@ -1098,6 +1099,7 @@ mod tests {
             segment_labels: None,
             polar: None,
             sankey: None,
+            treemap: None,
         };
 
         let mut pdf = KrillaDocument::new();

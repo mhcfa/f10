@@ -57,6 +57,7 @@ fn s20_scenario_6_all_seven_chart_primitives_and_pdf_emit_failed_guards() {
         segment_labels: None,
         polar: None,
         sankey: None,
+        treemap: None,
         primitives: vec![
             ChartPrimitive::Rect {
                 rect: Rect::new(pt(24.0), pt(24.0), pt_nn(40.0), pt_nn(24.0)).unwrap(),
@@ -482,6 +483,7 @@ fn s20_scenario_6_all_seven_chart_primitives_and_pdf_emit_failed_guards() {
         segment_labels: None,
         polar: None,
         sankey: None,
+        treemap: None,
         primitives: vec![
             ChartPrimitive::Polygon {
                 points: vec![],
@@ -537,6 +539,7 @@ fn s20_scenario_6_all_seven_chart_primitives_and_pdf_emit_failed_guards() {
         segment_labels: None,
         polar: None,
         sankey: None,
+        treemap: None,
         primitives: vec![
             // [0, 1]: tnum: true ("111" vs "888", End-anchored at x=200) -> identical `tm_x` (equal advance).
             ChartPrimitive::Text(ChartText {
@@ -789,6 +792,7 @@ fn s20_scenario_6_all_seven_chart_primitives_and_pdf_emit_failed_guards() {
             segment_labels: None,
             polar: None,
             sankey: None,
+            treemap: None,
             primitives: vec![prim],
         }));
         let err = emit_pdf(&bound, &overflow_layout, &fonts)

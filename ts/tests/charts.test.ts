@@ -32,6 +32,7 @@ import {
   gridItem,
   groupedBars,
   groupedHorizontalBars,
+  groupedTreemap,
   growthArrow,
   horizontalBars,
   isF10Error,
@@ -57,6 +58,9 @@ import {
   text,
   theme,
   timelineBars,
+  treemap,
+  treemapGroup,
+  treemapItem,
   valueBand,
   varianceBridge,
   xBand,
@@ -4675,5 +4679,256 @@ describe("Sankey Scenario 8: WASM/TS E2E, light & dark PDF/debug/PPTX determinis
     expect(crowdedCompiled.diagnostics().map((d) => d.code)).toContain("CHART_LABEL_COLLISION");
     expectF10Error(() => crowdedCompiled.emitPdf(), "EMIT_BLOCKED");
     expectF10Error(() => crowdedCompiled.emitPptx(), "EMIT_BLOCKED");
+  });
+});
+
+describe("Treemap Scenario 10: TS SDK, Node root parity, WASM E2E Markdown/PDF/debug/PPTX determinism", () => {
+  it("compiles light treemap and dark groupedTreemap via browser/Node root builders with deterministic Markdown, PDF, debug PDF, and PPTX", async () => {
+    const nodeRoot = await import("../src/node/root.js");
+    expect(nodeRoot.treemapItem).toBe(treemapItem);
+    expect(nodeRoot.treemapGroup).toBe(treemapGroup);
+    expect(nodeRoot.treemap).toBe(treemap);
+    expect(nodeRoot.groupedTreemap).toBe(groupedTreemap);
+
+    const light = makeLightTheme();
+    const dark = makeDarkTheme(light);
+
+    const doc = document({
+      metadata: { title: "Treemap WASM E2E" },
+      defaultPageSize: { width: 540, height: 300 },
+      themes: { light, dark },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "flat-light", fill: "canvas" },
+          box(
+            { padding: 12 },
+            chart(
+              treemap({
+                items: [
+                  treemapItem("US Equity", 450, { color: "accent" }),
+                  false,
+                  nodeRoot.treemapItem("Intl Equity", 250),
+                  null,
+                  treemapItem("Bonds", 180),
+                  undefined,
+                  treemapItem("Cash", 120),
+                ],
+                valueFmt: "${:,.0f}M",
+                tileLabels: "nameAndPercent",
+                legendLoc: "bottom",
+                legendNcol: 2,
+              }),
+              { label: "flat-treemap" },
+            ),
+          ),
+        ),
+        page(
+          { id: "grouped-dark", theme: "dark", fill: "canvas" },
+          box(
+            { padding: 12 },
+            chart(
+              nodeRoot.groupedTreemap({
+                groups: [
+                  treemapGroup(
+                    "Technology",
+                    [
+                      treemapItem("Cloud", 300),
+                      false,
+                      treemapItem("AI", 200, { color: "#f59e0b" }),
+                    ],
+                    { color: "accent" },
+                  ),
+                  null,
+                  nodeRoot.treemapGroup(
+                    "Finance",
+                    [treemapItem("Payments", 300), treemapItem("Risk", 200)],
+                    { color: "#34d399" },
+                  ),
+                ],
+                valueFmt: "${:,.0f}M",
+                tileLabels: "nameValueAndPercent",
+                groupLabels: "nameAndPercent",
+              }),
+              { label: "grouped-treemap" },
+            ),
+          ),
+        ),
+        page(
+          { id: "f64-scale", fill: "canvas" },
+          box(
+            { padding: 12 },
+            chart(
+              treemap({
+                items: [treemapItem("Alpha", 6e50), treemapItem("Beta", 4e50)],
+                tileLabels: "nameAndPercent",
+              }),
+              { label: "f64-treemap" },
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using compiledA = compile(doc);
+    using compiledB = compile(doc);
+    expect(compiledA.diagnostics()).toEqual([]);
+    expect(compiledA.summary().canEmitPdf).toBe(true);
+
+    const md = compiledA.toMarkdown("layout");
+    expect(md).toMatch(
+      /`chart` \(`flat-treemap`\).*\| treemap \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| tiles: 4 \| tileLabels: 4\/4$/m,
+    );
+    expect(md).toMatch(
+      /`chart` \(`grouped-treemap`\).*\| groupedTreemap \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| groups: 2 \| tiles: 4 \| groupLabels: 2\/2 \| tileLabels: 4\/4$/m,
+    );
+    expect(md).toMatch(
+      /`chart` \(`f64-treemap`\).*\| treemap \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| tiles: 2 \| tileLabels: 2\/2$/m,
+    );
+
+    const pdfA = compiledA.emitPdf();
+    const pdfB = compiledB.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(Buffer.from(pdfA).equals(Buffer.from(pdfB))).toBe(true);
+
+    const dbgA = compiledA.emitDebugPdf();
+    const dbgB = compiledB.emitDebugPdf();
+    expect(pdfHeaderOf(dbgA)).toBe(PDF_HEADER);
+    expect(Buffer.from(dbgA).equals(Buffer.from(dbgB))).toBe(true);
+
+    const pptxA = compiledA.emitPptx();
+    const pptxB = compiledB.emitPptx();
+    expect(Buffer.from(pptxA).equals(Buffer.from(pptxB))).toBe(true);
+    const zipEntries = parseZip(pptxA);
+    const slide1Xml = zipEntries.readText("ppt/slides/slide1.xml");
+    const slide2Xml = zipEntries.readText("ppt/slides/slide2.xml");
+    expect(slide1Xml).toContain("<p:grpSp>");
+    expect(slide1Xml).toContain("US Equity");
+    expect(slide1Xml).toContain("45%");
+    expect(slide2Xml).toContain("<p:grpSp>");
+    expect(slide2Xml).toContain("Technology 50%");
+    expect(slide2Xml).toContain("$300M (30%)");
+    expect(slide2Xml).toContain("Finance 50%");
+  });
+
+  it("enforces Pass 1 strictness, deny_unknown_fields, and Pass 3 diagnostics/emit-blocking for treemap via WASM", () => {
+    const light = makeLightTheme();
+
+    // Unknown keys (`marks`, `groups` on `treemap`, `items` on `groupedTreemap`) pass through TS serializer and fail Rust deny_unknown_fields (`INVALID_JSON`).
+    for (const badSpec of [
+      { type: "treemap", items: [{ label: "A", value: 10 }], marks: [] },
+      { type: "treemap", items: [{ label: "A", value: 10 }], groups: [] },
+      {
+        type: "groupedTreemap",
+        groups: [{ label: "G", items: [{ label: "A", value: 10 }] }],
+        items: [],
+      },
+    ]) {
+      const rawDoc = {
+        defaultPageSize: { width: 480, height: 240 },
+        themes: { light },
+        defaultTheme: "light",
+        pages: [{ type: "page", root: { type: "chart", spec: badSpec } }],
+      };
+      expectF10Error(() => Reflect.apply(compile, undefined, [rawDoc]), "INVALID_JSON");
+    }
+
+    const wrapSpec = (chartSpec: Parameters<typeof chart>[0], w = 480, h = 240) =>
+      document({
+        defaultPageSize: { width: w, height: h },
+        themes: { light },
+        defaultTheme: "light",
+        pages: [page({}, chart(chartSpec))],
+      });
+
+    expectF10Error(
+      () => compile(wrapSpec(treemap({ items: [] }))),
+      "INVALID_CHART",
+      "pages[0].root.spec.items",
+    );
+    expectF10Error(
+      () => compile(wrapSpec(groupedTreemap({ groups: [treemapGroup("G", [])] }))),
+      "INVALID_CHART",
+      "pages[0].root.spec.groups[0].items",
+    );
+    expectF10Error(
+      () => compile(wrapSpec(treemap({ items: [treemapItem("Zero", 0)] }))),
+      "INVALID_CHART",
+      "pages[0].root.spec.items[0].value",
+    );
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            treemap({
+              items: [treemapItem("A", 10)],
+              tileLabels: "none",
+              valueFmt: "not-a-fmt",
+            }),
+          ),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.valueFmt",
+    );
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            treemap({
+              items: [treemapItem("A", 10, { color: "missingToken" })],
+            }),
+          ),
+        ),
+      "UNKNOWN_COLOR_TOKEN",
+      "pages[0].root.spec.items[0].color",
+    );
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            treemap({
+              items: [treemapItem("A", 10)],
+              legendNcol: 0,
+            }),
+          ),
+        ),
+      "INVALID_VALUE",
+      "pages[0].root.spec.legendNcol",
+    );
+
+    // Pass 3 CHART_TOO_SMALL + MISSING_GLYPH parity and EMIT_BLOCKED.
+    using tinyCompiled = compile(
+      wrapSpec(
+        treemap({
+          items: [treemapItem("Core \u{4E2D}", 80), treemapItem("Rest", 20)],
+        }),
+        60,
+        40,
+      ),
+    );
+    const tinyCodes = tinyCompiled.diagnostics().map((d) => d.code);
+    expect(tinyCodes).toContain("CHART_TOO_SMALL");
+    expect(tinyCodes).toContain("MISSING_GLYPH");
+    expect(tinyCompiled.toMarkdown("layout")).not.toContain("| tiles:");
+    expectF10Error(() => tinyCompiled.emitPdf(), "EMIT_BLOCKED");
+    expectF10Error(() => tinyCompiled.emitPptx(), "EMIT_BLOCKED");
+
+    // Pass 3 CHART_LABEL_COLLISION on overflowing external legend blocks emission.
+    using legendColCompiled = compile(
+      wrapSpec(
+        treemap({
+          items: [
+            treemapItem("AnExtraordinarilyLongLegendEntryExceedingNarrowViewportWidth", 60),
+            treemapItem("Other", 40),
+          ],
+          legendLoc: "top",
+        }),
+        140,
+        140,
+      ),
+    );
+    expect(legendColCompiled.diagnostics().map((d) => d.code)).toContain("CHART_LABEL_COLLISION");
+    expectF10Error(() => legendColCompiled.emitPdf(), "EMIT_BLOCKED");
+    expectF10Error(() => legendColCompiled.emitPptx(), "EMIT_BLOCKED");
   });
 });

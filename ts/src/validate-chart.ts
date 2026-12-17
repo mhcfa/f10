@@ -20,6 +20,7 @@ import type {
   FootballFieldSpec,
   GroupedBarsSpec,
   GroupedHorizontalBarsSpec,
+  GroupedTreemapSpec,
   HorizontalBarsSpec,
   LineOverlayAxisSpec,
   LineOverlayMarkSpec,
@@ -49,6 +50,12 @@ import type {
   StackedTimelineBarsSpec,
   StrokeStyle,
   TimelineBarsSpec,
+  TreemapGroupSpec,
+  TreemapItemSpec,
+  TreemapLabelMode,
+  TreemapLegendLoc,
+  TreemapSort,
+  TreemapSpec,
   ValueDomainMode,
   VarianceBridgeSpec,
   VarianceBridgeStepSpec,
@@ -1717,6 +1724,126 @@ export function normalizeSankeySpec(
   });
 }
 
+export function normalizeTreemapItem(
+  item: TreemapItemSpec,
+  astPath: string,
+  seen: Set<object> = new Set(),
+): TreemapItemSpec {
+  return withObjectCycleGuard(item, astPath, seen, () => {
+    const out: {
+      label: string;
+      value: number;
+      color?: string;
+    } = {
+      label: item.label,
+      value: normalizeDenseF64(item.value, joinAstPath(astPath, "value")),
+    };
+    if (item.color !== undefined) out.color = item.color;
+    return out;
+  });
+}
+
+export function normalizeTreemapGroup(
+  group: TreemapGroupSpec,
+  astPath: string,
+  seen: Set<object> = new Set(),
+): TreemapGroupSpec {
+  return withObjectCycleGuard(group, astPath, seen, () => {
+    const items = normalizeDenseObjectArray(
+      group.items,
+      joinAstPath(astPath, "items"),
+      seen,
+      normalizeTreemapItem,
+    );
+    const out: {
+      label: string;
+      items: readonly TreemapItemSpec[];
+      color?: string;
+    } = {
+      label: group.label,
+      items,
+    };
+    if (group.color !== undefined) out.color = group.color;
+    return out;
+  });
+}
+
+export function normalizeTreemapSpec(
+  spec: Omit<TreemapSpec, "type">,
+  astPath: string,
+  seen: Set<object> = new Set(),
+): TreemapSpec {
+  return withObjectCycleGuard(spec, astPath, seen, () => {
+    const items = normalizeDenseObjectArray(
+      spec.items,
+      joinAstPath(astPath, "items"),
+      seen,
+      normalizeTreemapItem,
+    );
+    const out: {
+      type: "treemap";
+      items: readonly TreemapItemSpec[];
+      sort?: TreemapSort;
+      valueFmt?: string;
+      percentFmt?: string;
+      tileLabels?: TreemapLabelMode;
+      legendLoc?: TreemapLegendLoc;
+      legendNcol?: number;
+    } = {
+      type: "treemap",
+      items,
+    };
+    if (spec.sort !== undefined) out.sort = spec.sort;
+    if (spec.valueFmt !== undefined) out.valueFmt = spec.valueFmt;
+    if (spec.percentFmt !== undefined) out.percentFmt = spec.percentFmt;
+    if (spec.tileLabels !== undefined) out.tileLabels = spec.tileLabels;
+    if (spec.legendLoc !== undefined) out.legendLoc = spec.legendLoc;
+    if (spec.legendNcol !== undefined) {
+      out.legendNcol = normalizeFiniteNumber(spec.legendNcol, joinAstPath(astPath, "legendNcol"));
+    }
+    return out;
+  });
+}
+
+export function normalizeGroupedTreemapSpec(
+  spec: Omit<GroupedTreemapSpec, "type">,
+  astPath: string,
+  seen: Set<object> = new Set(),
+): GroupedTreemapSpec {
+  return withObjectCycleGuard(spec, astPath, seen, () => {
+    const groups = normalizeDenseObjectArray(
+      spec.groups,
+      joinAstPath(astPath, "groups"),
+      seen,
+      normalizeTreemapGroup,
+    );
+    const out: {
+      type: "groupedTreemap";
+      groups: readonly TreemapGroupSpec[];
+      sort?: TreemapSort;
+      valueFmt?: string;
+      percentFmt?: string;
+      tileLabels?: TreemapLabelMode;
+      groupLabels?: TreemapLabelMode;
+      legendLoc?: TreemapLegendLoc;
+      legendNcol?: number;
+    } = {
+      type: "groupedTreemap",
+      groups,
+    };
+    if (spec.sort !== undefined) out.sort = spec.sort;
+    if (spec.valueFmt !== undefined) out.valueFmt = spec.valueFmt;
+    if (spec.percentFmt !== undefined) out.percentFmt = spec.percentFmt;
+    if (spec.tileLabels !== undefined) out.tileLabels = spec.tileLabels;
+    if (spec.groupLabels !== undefined) out.groupLabels = spec.groupLabels;
+    if (spec.legendLoc !== undefined) out.legendLoc = spec.legendLoc;
+    if (spec.legendNcol !== undefined) {
+      out.legendNcol = normalizeFiniteNumber(spec.legendNcol, joinAstPath(astPath, "legendNcol"));
+    }
+    return out;
+  });
+}
+
 export function normalizeChartSpec(
   spec: ChartSpec,
   astPath: string,
@@ -1754,6 +1881,10 @@ export function normalizeChartSpec(
       return normalizeDonutSpec(spec, astPath, seen);
     case "sankey":
       return normalizeSankeySpec(spec, astPath, seen);
+    case "treemap":
+      return normalizeTreemapSpec(spec, astPath, seen);
+    case "groupedTreemap":
+      return normalizeGroupedTreemapSpec(spec, astPath, seen);
     default:
       return assertNeverTag(spec, astPath);
   }

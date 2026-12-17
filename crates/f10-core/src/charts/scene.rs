@@ -439,6 +439,85 @@ impl ChartSankeyStats {
     }
 }
 
+/// Solved group, tile, and fitted-label counts for rendered `treemap` and `groupedTreemap` charts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ChartTreemapStats {
+    groups: Option<usize>,
+    tiles: usize,
+    tile_labels_fitted: Option<usize>,
+    group_labels_fitted: Option<usize>,
+}
+
+impl ChartTreemapStats {
+    /// Constructs validated treemap telemetry, enforcing non-empty tile count and consistent
+    /// group/label bounds so mismatched denominators are unrepresentable.
+    pub fn new(
+        groups: Option<usize>,
+        tiles: usize,
+        tile_labels_fitted: Option<usize>,
+        group_labels_fitted: Option<usize>,
+    ) -> Result<Self, ChartError> {
+        if tiles == 0 {
+            return Err(ChartError::InvalidInput {
+                field: "treemap.tiles",
+                message: "tiles must be at least 1".to_owned(),
+            });
+        }
+        if let Some(g) = groups
+            && (g == 0 || g > tiles)
+        {
+            return Err(ChartError::InvalidInput {
+                field: "treemap.groups",
+                message: format!("groups ({g}) must be within 1..={tiles}"),
+            });
+        }
+        if let Some(fitted) = tile_labels_fitted
+            && fitted > tiles
+        {
+            return Err(ChartError::InvalidInput {
+                field: "treemap.tile_labels_fitted",
+                message: format!("tile_labels_fitted ({fitted}) must not exceed tiles ({tiles})"),
+            });
+        }
+        if let Some(fitted) = group_labels_fitted {
+            let Some(g) = groups else {
+                return Err(ChartError::InvalidInput {
+                    field: "treemap.group_labels_fitted",
+                    message: "group_labels_fitted requires groups to be Some".to_owned(),
+                });
+            };
+            if fitted > g {
+                return Err(ChartError::InvalidInput {
+                    field: "treemap.group_labels_fitted",
+                    message: format!("group_labels_fitted ({fitted}) must not exceed groups ({g})"),
+                });
+            }
+        }
+        Ok(Self {
+            groups,
+            tiles,
+            tile_labels_fitted,
+            group_labels_fitted,
+        })
+    }
+
+    pub const fn groups(self) -> Option<usize> {
+        self.groups
+    }
+
+    pub const fn tiles(self) -> usize {
+        self.tiles
+    }
+
+    pub const fn tile_labels_fitted(self) -> Option<usize> {
+        self.tile_labels_fitted
+    }
+
+    pub const fn group_labels_fitted(self) -> Option<usize> {
+        self.group_labels_fitted
+    }
+}
+
 /// Pure backend-neutral vector chart output in viewport-local top-left `pt` coordinates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChartScene {
@@ -452,6 +531,7 @@ pub struct ChartScene {
     pub segment_labels: Option<ChartSegmentLabelStats>,
     pub polar: Option<ChartPolarStats>,
     pub sankey: Option<ChartSankeyStats>,
+    pub treemap: Option<ChartTreemapStats>,
 }
 
 /// Chart-local diagnostic lifted 1:1 into `Diagnostic` by Pass 3 layout.
@@ -701,8 +781,8 @@ mod tests {
     use crate::charts::scene::{
         ChartAxisBounds, ChartError, ChartMarkerShape, ChartPolarStats, ChartPrimitive,
         ChartResolvedDomains, ChartSankeyStats, ChartScene, ChartSegmentLabelStats,
-        ChartSliceLabelStats, ChartStroke, ChartTextBaseline, ChartViewport, marker_primitive,
-        resolve_baseline_y,
+        ChartSliceLabelStats, ChartStroke, ChartTextBaseline, ChartTreemapStats, ChartViewport,
+        marker_primitive, resolve_baseline_y,
     };
     use crate::geometry::{GeometryError, GeometryErrorKind, Point, Pt, Size};
     use crate::spec::{Rgba, StrokeStyle};
@@ -1005,6 +1085,7 @@ mod tests {
         assert_eq_trait::<ChartSliceLabelStats>();
         assert_eq_trait::<ChartPolarStats>();
         assert_eq_trait::<ChartSankeyStats>();
+        assert_eq_trait::<ChartTreemapStats>();
         assert_eq_trait::<ChartScene>();
     }
 
@@ -1146,5 +1227,51 @@ mod tests {
         assert_eq!(stats, copy);
         assert_eq!(hash_of(&stats), hash_of(&copy));
         assert_ne!(stats, other);
+    }
+
+    #[test]
+    fn chart_treemap_stats_validates_invariants_and_hash_eq() {
+        for (groups, tiles, tile_fitted, group_fitted, expected_field) in [
+            (None, 0, None, None, "treemap.tiles"),
+            (Some(1), 0, Some(0), Some(0), "treemap.tiles"),
+            (Some(0), 4, None, None, "treemap.groups"),
+            (Some(5), 4, None, None, "treemap.groups"),
+            (None, 4, Some(5), None, "treemap.tile_labels_fitted"),
+            (Some(2), 4, Some(5), Some(1), "treemap.tile_labels_fitted"),
+            (None, 4, Some(2), Some(0), "treemap.group_labels_fitted"),
+            (Some(2), 4, Some(2), Some(3), "treemap.group_labels_fitted"),
+        ] {
+            assert!(
+                matches!(
+                    ChartTreemapStats::new(groups, tiles, tile_fitted, group_fitted),
+                    Err(ChartError::InvalidInput { field, .. }) if field == expected_field
+                ),
+                "expected InvalidInput({expected_field}) for ({groups:?}, {tiles}, {tile_fitted:?}, {group_fitted:?})"
+            );
+        }
+
+        let flat = ChartTreemapStats::new(None, 8, Some(6), None).unwrap();
+        let flat_copy = ChartTreemapStats::new(None, 8, Some(6), None).unwrap();
+        assert_eq!(flat.groups(), None);
+        assert_eq!(flat.tiles(), 8);
+        assert_eq!(flat.tile_labels_fitted(), Some(6));
+        assert_eq!(flat.group_labels_fitted(), None);
+        assert_eq!(flat, flat_copy);
+        assert_eq!(hash_of(&flat), hash_of(&flat_copy));
+
+        let flat_no_labels = ChartTreemapStats::new(None, 1, None, None).unwrap();
+        assert_eq!(flat_no_labels.tile_labels_fitted(), None);
+        assert_ne!(flat, flat_no_labels);
+
+        let grouped = ChartTreemapStats::new(Some(3), 10, Some(8), Some(3)).unwrap();
+        assert_eq!(grouped.groups(), Some(3));
+        assert_eq!(grouped.tiles(), 10);
+        assert_eq!(grouped.tile_labels_fitted(), Some(8));
+        assert_eq!(grouped.group_labels_fitted(), Some(3));
+
+        // Boundary: 0 fitted labels when enabled, and groups == tiles (1 tile per group).
+        let boundary = ChartTreemapStats::new(Some(3), 3, Some(0), Some(0)).unwrap();
+        assert_eq!(boundary.tile_labels_fitted(), Some(0));
+        assert_eq!(boundary.group_labels_fitted(), Some(0));
     }
 }

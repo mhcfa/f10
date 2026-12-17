@@ -6,6 +6,7 @@ mod marks;
 mod polar;
 mod sankey;
 mod theme;
+mod treemap;
 mod vertical;
 mod xy;
 
@@ -18,6 +19,7 @@ use self::horizontal::{
 use self::polar::{validate_donut, validate_pie};
 use self::sankey::validate_sankey;
 pub(super) use self::theme::validate_chart_theme;
+use self::treemap::{validate_grouped_treemap, validate_treemap};
 use self::vertical::{
     validate_grouped_bars, validate_multi_scenario_lines, validate_stacked_area,
     validate_stacked_timeline_bars, validate_timeline_bars, validate_variance_bridge,
@@ -31,7 +33,8 @@ use crate::spec::{
     BarColorMode, BridgeStepKind, BubbleSizeLegendLoc, CategoryLinePosition, ChartLegendLoc,
     ChartMarkerShape, ChartNodeSpec, ChartSpec, ColorSpec, EndLabelMode, FontRoleId,
     MarkLabelPlacement, PieLegendLoc, SankeyLinkColorMode, SankeyNodeLabelMode, SegmentLabelMode,
-    SeriesMarker, SliceLabelMode, SliceLabelPlacement, StrokeStyle, XyAxis,
+    SeriesMarker, SliceLabelMode, SliceLabelPlacement, StrokeStyle, TreemapLabelMode,
+    TreemapLegendLoc, TreemapSort, XyAxis,
 };
 
 /// Validated Pass 1 chart theme (`ThemeSpec.chart`).
@@ -587,6 +590,47 @@ pub(crate) struct ValidatedSankey {
     pub fill_opacity: Option<f32>,
 }
 
+/// Validated Pass 1 item inside `ValidatedTreemap` and `ValidatedTreemapGroup`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedTreemapItem {
+    pub label: String,
+    pub value: f64,
+    pub color: Option<ColorSpec>,
+}
+
+/// Validated Pass 1 group inside `ValidatedGroupedTreemap`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedTreemapGroup {
+    pub label: String,
+    pub items: Vec<ValidatedTreemapItem>,
+    pub color: Option<ColorSpec>,
+}
+
+/// Validated Pass 1 `treemap` preset specification.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedTreemap {
+    pub items: Vec<ValidatedTreemapItem>,
+    pub sort: TreemapSort,
+    pub value_fmt: Option<ValueFormatSpec>,
+    pub percent_fmt: Option<ValueFormatSpec>,
+    pub tile_labels: TreemapLabelMode,
+    pub legend_loc: Option<TreemapLegendLoc>,
+    pub legend_ncol: Option<NonZeroUsize>,
+}
+
+/// Validated Pass 1 `groupedTreemap` preset specification.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedGroupedTreemap {
+    pub groups: Vec<ValidatedTreemapGroup>,
+    pub sort: TreemapSort,
+    pub value_fmt: Option<ValueFormatSpec>,
+    pub percent_fmt: Option<ValueFormatSpec>,
+    pub tile_labels: TreemapLabelMode,
+    pub group_labels: TreemapLabelMode,
+    pub legend_loc: Option<TreemapLegendLoc>,
+    pub legend_ncol: Option<NonZeroUsize>,
+}
+
 /// Validated Pass 1 chart preset union.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ValidatedChartSpec {
@@ -605,6 +649,8 @@ pub(crate) enum ValidatedChartSpec {
     Pie(ValidatedPie),
     Donut(ValidatedDonut),
     Sankey(ValidatedSankey),
+    Treemap(ValidatedTreemap),
+    GroupedTreemap(ValidatedGroupedTreemap),
 }
 
 /// Validated Pass 1 `chart` leaf node payload.
@@ -677,6 +723,12 @@ pub(super) fn validate_chart(
         ChartSpec::Sankey(sankey) => {
             ValidatedChartSpec::Sankey(validate_sankey(sankey, &spec_path, active_theme)?)
         }
+        ChartSpec::Treemap(tm) => {
+            ValidatedChartSpec::Treemap(validate_treemap(tm, &spec_path, active_theme)?)
+        }
+        ChartSpec::GroupedTreemap(gtm) => ValidatedChartSpec::GroupedTreemap(
+            validate_grouped_treemap(gtm, &spec_path, active_theme)?,
+        ),
     };
 
     Ok((label, ValidatedChart { spec }))

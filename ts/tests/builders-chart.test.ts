@@ -18,6 +18,7 @@ import {
   footballFieldRange,
   groupedBars,
   groupedHorizontalBars,
+  groupedTreemap,
   growthArrow,
   horizontalBars,
   lineOverlay,
@@ -38,6 +39,9 @@ import {
   stackedTimelineBars,
   text,
   timelineBars,
+  treemap,
+  treemapGroup,
+  treemapItem,
   valueBand,
   varianceBridge,
   xBand,
@@ -88,6 +92,8 @@ import type {
   GroupedBarsSpec,
   GroupedHorizontalBarsOptions,
   GroupedHorizontalBarsSpec,
+  GroupedTreemapOptions,
+  GroupedTreemapSpec,
   GrowthArrowMarkSpec,
   GrowthArrowOptions,
   HorizontalBarsOptions,
@@ -135,6 +141,15 @@ import type {
   StackedTimelineBarsOptions,
   StackedTimelineBarsSpec,
   StackSpec,
+  TreemapGroupOptions,
+  TreemapGroupSpec,
+  TreemapItemOptions,
+  TreemapItemSpec,
+  TreemapLabelMode,
+  TreemapLegendLoc,
+  TreemapOptions,
+  TreemapSort,
+  TreemapSpec,
   ValueBandSpanSpec,
   VarianceBridgeOptions,
   VarianceBridgeSpec,
@@ -2838,5 +2853,213 @@ describe("C11 Scenario 9: areaSeries and stackedArea canonical builders", () => 
     expectTypeOf(sankeyStage).parameter(1).toEqualTypeOf<SankeyStageOptions | undefined>();
     expectTypeOf(sankeyLink).parameter(3).toEqualTypeOf<SankeyLinkOptions | undefined>();
     expectTypeOf(sankey).parameter(0).toEqualTypeOf<SankeyOptions>();
+  });
+
+  it("builds canonical treemap and groupedTreemap specs with Rust key order, Maybe compaction, f64 values, cycle guards, and Node root parity", async () => {
+    const nodeRoot = await import("../src/node/root.js");
+    expect(nodeRoot.treemapItem).toBe(treemapItem);
+    expect(nodeRoot.treemapGroup).toBe(treemapGroup);
+    expect(nodeRoot.treemap).toBe(treemap);
+    expect(nodeRoot.groupedTreemap).toBe(groupedTreemap);
+
+    const i0 = treemapItem("US Equity", 1e100, { color: "accent" });
+    const i1 = treemapItem("Bonds", -0);
+    assertNoUndefinedOwnProperties(i0);
+    assertNoUndefinedOwnProperties(i1);
+    expect(Object.keys(i0)).toEqual(["label", "value", "color"]);
+    expect(i0).toEqual({ label: "US Equity", value: 1e100, color: "accent" });
+    expect(Object.keys(i1)).toEqual(["label", "value"]);
+    expect(Object.is(i1.value, 0)).toBe(true);
+
+    const g0 = treemapGroup("Tech", [false, i0, null, undefined], { color: "#2563eb" });
+    const g1 = treemapGroup("Fixed Income", [undefined, i1, false]);
+    assertNoUndefinedOwnProperties(g0);
+    assertNoUndefinedOwnProperties(g1);
+    expect(Object.keys(g0)).toEqual(["label", "items", "color"]);
+    expect(Object.keys(g1)).toEqual(["label", "items"]);
+    expect(g0).toEqual({ label: "Tech", items: [i0], color: "#2563eb" });
+    expect(g1).toEqual({ label: "Fixed Income", items: [i1] });
+
+    // Out-of-order options produce exact Rust TreemapSpec field order.
+    const fullTm = treemap({
+      legendNcol: -0,
+      legendLoc: "bottom",
+      tileLabels: "nameValueAndPercent",
+      percentFmt: "{:.1%}",
+      valueFmt: "${:,.0f}M",
+      sort: "none",
+      items: [null, i0, false, i1, undefined],
+    });
+    assertNoUndefinedOwnProperties(fullTm);
+    expect(Object.keys(fullTm)).toEqual([
+      "type",
+      "items",
+      "sort",
+      "valueFmt",
+      "percentFmt",
+      "tileLabels",
+      "legendLoc",
+      "legendNcol",
+    ]);
+    expect(fullTm).toEqual({
+      type: "treemap",
+      items: [i0, i1],
+      sort: "none",
+      valueFmt: "${:,.0f}M",
+      percentFmt: "{:.1%}",
+      tileLabels: "nameValueAndPercent",
+      legendLoc: "bottom",
+      legendNcol: 0,
+    });
+    expect(Object.is(fullTm.legendNcol, 0)).toBe(true);
+
+    // Out-of-order options produce exact Rust GroupedTreemapSpec field order.
+    const fullGtm = groupedTreemap({
+      legendNcol: 2,
+      legendLoc: "right",
+      groupLabels: "nameAndPercent",
+      tileLabels: "nameAndValue",
+      percentFmt: "{:.0%}",
+      valueFmt: "${:.0f}M",
+      sort: "descending",
+      groups: [undefined, g0, null, g1, false],
+    });
+    assertNoUndefinedOwnProperties(fullGtm);
+    expect(Object.keys(fullGtm)).toEqual([
+      "type",
+      "groups",
+      "sort",
+      "valueFmt",
+      "percentFmt",
+      "tileLabels",
+      "groupLabels",
+      "legendLoc",
+      "legendNcol",
+    ]);
+    expect(fullGtm).toEqual({
+      type: "groupedTreemap",
+      groups: [g0, g1],
+      sort: "descending",
+      valueFmt: "${:.0f}M",
+      percentFmt: "{:.0%}",
+      tileLabels: "nameAndValue",
+      groupLabels: "nameAndPercent",
+      legendLoc: "right",
+      legendNcol: 2,
+    });
+
+    // Minimal specs omit optional keys cleanly.
+    const minTm = treemap({ items: [i0] });
+    assertNoUndefinedOwnProperties(minTm);
+    expect(Object.keys(minTm)).toEqual(["type", "items"]);
+
+    const minGtm = groupedTreemap({ groups: [g0] });
+    assertNoUndefinedOwnProperties(minGtm);
+    expect(Object.keys(minGtm)).toEqual(["type", "groups"]);
+
+    // Raw chart({ type: "treemap" | "groupedTreemap" }) normalizes -0 on values and legendNcol.
+    const rawTm = chart(
+      {
+        type: "treemap",
+        items: [{ label: "A", value: -0 }],
+        legendNcol: -0,
+      },
+      { label: "raw-tm" },
+    );
+    expect(rawTm).toEqual({
+      type: "chart",
+      spec: {
+        type: "treemap",
+        items: [{ label: "A", value: 0 }],
+        legendNcol: 0,
+      },
+      label: "raw-tm",
+    });
+
+    const rawGtm = chart(
+      {
+        type: "groupedTreemap",
+        groups: [{ label: "G", items: [{ label: "A", value: -0 }] }],
+        legendNcol: -0,
+      },
+      { label: "raw-gtm" },
+    );
+    expect(rawGtm).toEqual({
+      type: "chart",
+      spec: {
+        type: "groupedTreemap",
+        groups: [{ label: "G", items: [{ label: "A", value: 0 }] }],
+        legendNcol: 0,
+      },
+      label: "raw-gtm",
+    });
+
+    // Eager F10Error("INVALID_VALUE") checks with exact relative astPaths.
+    expect(expectF10Error(() => treemapItem("A", Number.NaN), "INVALID_VALUE").astPath).toBe(
+      "value",
+    );
+    expect(
+      expectF10Error(() => treemapItem("A", Number.POSITIVE_INFINITY), "INVALID_VALUE").astPath,
+    ).toBe("value");
+    expect(
+      expectF10Error(() => treemap({ items: [i0], legendNcol: 1e39 }), "INVALID_VALUE").astPath,
+    ).toBe("legendNcol");
+    expect(
+      expectF10Error(
+        () => groupedTreemap({ groups: [g0], legendNcol: Number.NaN }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("legendNcol");
+    expect(
+      expectF10Error(
+        () => Reflect.apply(treemapGroup, undefined, ["G", "not-an-array"]),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("items");
+    expect(
+      expectF10Error(() => Reflect.apply(treemap, undefined, [{ items: "bad" }]), "INVALID_VALUE")
+        .astPath,
+    ).toBe("items");
+    expect(
+      expectF10Error(
+        () => Reflect.apply(groupedTreemap, undefined, [{ groups: "bad" }]),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("groups");
+
+    const cyclicTm: { items: unknown[] } = { items: [] };
+    cyclicTm.items.push(cyclicTm);
+    const tmCycleErr = expectF10Error(
+      () => Reflect.apply(treemap, undefined, [cyclicTm]),
+      "INVALID_VALUE",
+    );
+    expect(tmCycleErr.astPath).toBe("items[0]");
+    expect(tmCycleErr.message).toMatch(/cyclic reference/);
+
+    const cyclicGtm: { groups: unknown[] } = { groups: [] };
+    cyclicGtm.groups.push(cyclicGtm);
+    const gtmCycleErr = expectF10Error(
+      () => Reflect.apply(groupedTreemap, undefined, [cyclicGtm]),
+      "INVALID_VALUE",
+    );
+    expect(gtmCycleErr.astPath).toBe("groups[0]");
+    expect(gtmCycleErr.message).toMatch(/cyclic reference/);
+
+    // Type-level parity checks.
+    expectTypeOf(i0).toEqualTypeOf<TreemapItemSpec>();
+    expectTypeOf(g0).toEqualTypeOf<TreemapGroupSpec>();
+    expectTypeOf(fullTm).toEqualTypeOf<TreemapSpec>();
+    expectTypeOf(fullGtm).toEqualTypeOf<GroupedTreemapSpec>();
+    expectTypeOf<TreemapSpec>().toMatchTypeOf<ChartSpec>();
+    expectTypeOf<GroupedTreemapSpec>().toMatchTypeOf<ChartSpec>();
+    expectTypeOf<TreemapSort>().toEqualTypeOf<"descending" | "none">();
+    expectTypeOf<TreemapLabelMode>().toEqualTypeOf<
+      "nameAndPercent" | "nameAndValue" | "nameValueAndPercent" | "name" | "none"
+    >();
+    expectTypeOf<TreemapLegendLoc>().toEqualTypeOf<"top" | "bottom" | "right" | "none">();
+    expectTypeOf(treemapItem).parameter(2).toEqualTypeOf<TreemapItemOptions | undefined>();
+    expectTypeOf(treemapGroup).parameter(2).toEqualTypeOf<TreemapGroupOptions | undefined>();
+    expectTypeOf(treemap).parameter(0).toEqualTypeOf<TreemapOptions>();
+    expectTypeOf(groupedTreemap).parameter(0).toEqualTypeOf<GroupedTreemapOptions>();
   });
 });

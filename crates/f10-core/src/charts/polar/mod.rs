@@ -7,14 +7,14 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 use std::num::NonZeroUsize;
 
 use crate::charts::legend::{
-    FrameMargins, FrameSpacing, LEGEND_WEIGHT, LegendEntry, LegendGridEmitEnv, LegendGridLayout,
-    LegendGridMode, LegendSwatch, ViewportDensity, clamp_plot_box, emit_legend_grid_at,
-    format_chart_too_small_message, format_too_small_axis, measure_legend_grid_with_mode,
+    ExternalEdgeLegend, ExternalEdgeLegendLoc, ExternalEdgeLegendSpec, FrameSpacing, LEGEND_WEIGHT,
+    LegendEntry, LegendSwatch, ViewportDensity, clamp_plot_box, format_chart_too_small_message,
+    format_too_small_axis,
 };
 use crate::charts::scales::{validate_chart_text, validate_optional_chart_text};
 use crate::charts::scene::{
     ChartClipState, ChartDiagnostic, ChartError, ChartOutput, ChartPolarStats, ChartScene,
-    ChartSliceLabelStats, ChartStroke, ChartViewport, TextBoxMetrics, pt_non_neg_from_f64,
+    ChartSliceLabelStats, ChartStroke, ChartViewport, pt_non_neg_from_f64,
 };
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
 use crate::diagnostic::{DiagnosticCode, Severity};
@@ -206,20 +206,6 @@ pub(super) struct PolarCommonInput<'a> {
     legend_ncol: Option<NonZeroUsize>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum VisiblePieLegendLoc {
-    Top,
-    Bottom,
-    Right,
-}
-
-struct MeasuredPolarLegend {
-    loc: VisiblePieLegendLoc,
-    entries: Vec<LegendEntry>,
-    grid: LegendGridLayout,
-    label_metrics: Vec<TextBoxMetrics>,
-}
-
 fn render_polar(
     kind: PolarKind<'_>,
     common: PolarCommonInput<'_>,
@@ -318,9 +304,9 @@ fn render_polar(
     let mut missing_glyphs = Vec::new();
     let visible_legend_loc = match effective_legend_loc {
         PieLegendLoc::None => None,
-        PieLegendLoc::Top => Some(VisiblePieLegendLoc::Top),
-        PieLegendLoc::Bottom => Some(VisiblePieLegendLoc::Bottom),
-        PieLegendLoc::Right => Some(VisiblePieLegendLoc::Right),
+        PieLegendLoc::Top => Some(ExternalEdgeLegendLoc::Top),
+        PieLegendLoc::Bottom => Some(ExternalEdgeLegendLoc::Bottom),
+        PieLegendLoc::Right => Some(ExternalEdgeLegendLoc::Right),
     };
     let measured_legend = visible_legend_loc.map(|loc| {
         let entries: Vec<LegendEntry> = common
@@ -333,27 +319,18 @@ fn render_polar(
                 swatch: LegendSwatch::Box,
             })
             .collect();
-        let mode = match loc {
-            VisiblePieLegendLoc::Top | VisiblePieLegendLoc::Bottom => LegendGridMode::AutoWrap {
-                avail_width: (vw - 2.0 * spacing.pad_outer).max(0.0),
+        ExternalEdgeLegend::measure(
+            ExternalEdgeLegendSpec {
+                loc,
+                entries,
+                explicit_ncol: common.legend_ncol,
             },
-            VisiblePieLegendLoc::Right => LegendGridMode::FixedColumns { default_cols: 1 },
-        };
-        let (grid, label_metrics) = measure_legend_grid_with_mode(
-            &entries,
-            mode,
-            common.legend_ncol,
+            viewport,
             spacing,
             &legend_style,
             fonts,
             &mut missing_glyphs,
-        );
-        MeasuredPolarLegend {
-            loc,
-            entries,
-            grid,
-            label_metrics,
-        }
+        )
     });
 
     let measured_slice_labels = format_and_measure_slice_labels(
@@ -380,59 +357,20 @@ fn render_polar(
         )?,
     };
 
-    let margins = match measured_legend.as_ref() {
-        Some(legend) => match legend.loc {
-            VisiblePieLegendLoc::Top => FrameMargins {
-                left: spacing.pad_outer,
-                right: spacing.pad_outer,
-                top: spacing.pad_outer + legend.grid.total_height + spacing.legend_gap,
-                bottom: spacing.pad_outer,
-            },
-            VisiblePieLegendLoc::Bottom => FrameMargins {
-                left: spacing.pad_outer,
-                right: spacing.pad_outer,
-                top: spacing.pad_outer,
-                bottom: spacing.pad_outer + spacing.legend_gap + legend.grid.total_height,
-            },
-            VisiblePieLegendLoc::Right => FrameMargins {
-                left: spacing.pad_outer,
-                right: spacing.pad_outer + legend.grid.total_width + spacing.legend_gap,
-                top: spacing.pad_outer,
-                bottom: spacing.pad_outer,
-            },
-        },
-        None => FrameMargins {
-            left: spacing.pad_outer,
-            right: spacing.pad_outer,
-            top: spacing.pad_outer,
-            bottom: spacing.pad_outer,
-        },
-    };
+    let margins = ExternalEdgeLegend::frame_margins(measured_legend.as_ref(), spacing);
 
     let (plot_box, raw_plot_width, raw_plot_height, plot_too_small) =
         clamp_plot_box(vw, vh, margins, theme)?;
 
-    let avail_right_legend_h = (vh - 2.0 * spacing.pad_outer).max(0.0);
-    let right_legend_too_tall = match measured_legend.as_ref() {
-        Some(legend) => match legend.loc {
-            VisiblePieLegendLoc::Right => legend.grid.total_height > avail_right_legend_h,
-            VisiblePieLegendLoc::Top | VisiblePieLegendLoc::Bottom => false,
-        },
-        None => false,
-    };
+    let right_legend_too_tall_msg = measured_legend
+        .as_ref()
+        .and_then(|legend| legend.right_too_tall_message(viewport, spacing));
 
-    if plot_too_small || right_legend_too_tall {
+    if plot_too_small || right_legend_too_tall_msg.is_some() {
         let message = if plot_too_small {
             format_chart_too_small_message(plot_box, raw_plot_width, raw_plot_height, theme)
         } else {
-            let legend_h = measured_legend
-                .as_ref()
-                .map_or(0.0, |l| l.grid.total_height);
-            format!(
-                "right legend height {}pt exceeds available viewport height {}pt",
-                format_pt_f64(legend_h),
-                format_pt_f64(avail_right_legend_h),
-            )
+            right_legend_too_tall_msg.unwrap_or_default()
         };
         return Ok(too_small_output(
             viewport,
@@ -560,33 +498,13 @@ fn render_polar(
     let mut external_legend_boxes = Vec::new();
     let mut legend_primitives = Vec::new();
     if let Some(legend) = &measured_legend {
-        let (origin_x, origin_y) = match legend.loc {
-            VisiblePieLegendLoc::Top => (
-                (0.5 * (vw - legend.grid.total_width)).max(spacing.pad_outer),
-                spacing.pad_outer,
-            ),
-            VisiblePieLegendLoc::Bottom => (
-                (0.5 * (vw - legend.grid.total_width)).max(spacing.pad_outer),
-                (vh - spacing.pad_outer - legend.grid.total_height).max(0.0),
-            ),
-            VisiblePieLegendLoc::Right => (
-                (vw - spacing.pad_outer - legend.grid.total_width).max(0.0),
-                (0.5 * (vh - legend.grid.total_height)).max(spacing.pad_outer),
-            ),
-        };
-        emit_legend_grid_at(
+        legend.emit(
             &mut legend_primitives,
             Some(&mut external_legend_boxes),
-            &LegendGridEmitEnv {
-                entries: &legend.entries,
-                grid: &legend.grid,
-                label_metrics: &legend.label_metrics,
-                origin_x,
-                origin_y,
-                legend_size: typo.legend_size,
-                spacing,
-                theme,
-            },
+            viewport,
+            typo.legend_size,
+            spacing,
+            theme,
         )?;
     }
 
@@ -635,6 +553,7 @@ fn render_polar(
             segment_labels: None,
             polar,
             sankey: None,
+            treemap: None,
         },
         diagnostics,
     })
@@ -672,6 +591,7 @@ fn too_small_output(
             segment_labels: None,
             polar: None,
             sankey: None,
+            treemap: None,
         },
         diagnostics,
     }

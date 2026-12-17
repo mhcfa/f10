@@ -34,6 +34,7 @@ import type {
   FootballFieldSpec,
   GroupedBarsSpec,
   GroupedHorizontalBarsSpec,
+  GroupedTreemapSpec,
   GrowthArrowMarkSpec,
   HorizontalBarsSpec,
   LineOverlayMarkSpec,
@@ -67,6 +68,12 @@ import type {
   StackSpec,
   StrokeStyle,
   TimelineBarsSpec,
+  TreemapGroupSpec,
+  TreemapItemSpec,
+  TreemapLabelMode,
+  TreemapLegendLoc,
+  TreemapSort,
+  TreemapSpec,
   ValueDomainMode,
   VarianceBridgeSpec,
   VarianceBridgeStepSpec,
@@ -89,6 +96,7 @@ import {
   normalizeFootballFieldRange,
   normalizeGroupedBarsFields,
   normalizeGroupedHorizontalBarsFields,
+  normalizeGroupedTreemapSpec,
   normalizeHorizontalBarsFields,
   normalizeLineOverlayFields,
   normalizeLineSeries,
@@ -105,6 +113,9 @@ import {
   normalizeStackedHorizontalBarsFields,
   normalizeStackedTimelineBarsFields,
   normalizeTimelineBarsFields,
+  normalizeTreemapGroup,
+  normalizeTreemapItem,
+  normalizeTreemapSpec,
   normalizeVarianceBridgeFields,
   normalizeVarianceBridgeStep,
   normalizeXyBandSpan,
@@ -473,6 +484,35 @@ export interface SankeyOptions {
   readonly nodeLabels?: SankeyNodeLabelMode;
   readonly linkColorMode?: SankeyLinkColorMode;
   readonly fillOpacity?: number;
+}
+
+export interface TreemapItemOptions {
+  readonly color?: string;
+}
+
+export interface TreemapGroupOptions {
+  readonly color?: string;
+}
+
+export interface TreemapOptions {
+  readonly items: readonly Maybe<TreemapItemSpec>[];
+  readonly sort?: TreemapSort;
+  readonly valueFmt?: string;
+  readonly percentFmt?: string;
+  readonly tileLabels?: TreemapLabelMode;
+  readonly legendLoc?: TreemapLegendLoc;
+  readonly legendNcol?: number;
+}
+
+export interface GroupedTreemapOptions {
+  readonly groups: readonly Maybe<TreemapGroupSpec>[];
+  readonly sort?: TreemapSort;
+  readonly valueFmt?: string;
+  readonly percentFmt?: string;
+  readonly tileLabels?: TreemapLabelMode;
+  readonly groupLabels?: TreemapLabelMode;
+  readonly legendLoc?: TreemapLegendLoc;
+  readonly legendNcol?: number;
 }
 
 export interface ExhibitStackBaseOptions {
@@ -912,6 +952,37 @@ export function sankeyLink(
   );
 }
 
+export function treemapItem(
+  label: string,
+  value: number,
+  options?: TreemapItemOptions,
+): TreemapItemSpec {
+  return normalizeTreemapItem(
+    {
+      label,
+      value,
+      ...(options?.color !== undefined ? { color: options.color } : {}),
+    },
+    "",
+  );
+}
+
+export function treemapGroup(
+  label: string,
+  items: readonly Maybe<TreemapItemSpec>[],
+  options?: TreemapGroupOptions,
+): TreemapGroupSpec {
+  assertArrayInput(items, "items");
+  return normalizeTreemapGroup(
+    {
+      label,
+      items: compactMaybe(items),
+      ...(options?.color !== undefined ? { color: options.color } : {}),
+    },
+    "",
+  );
+}
+
 function compactOptionalMarks<TMark>(
   marks: readonly Maybe<TMark>[] | undefined,
 ): readonly TMark[] | undefined {
@@ -1189,6 +1260,38 @@ export function sankey(options: SankeyOptions): SankeySpec {
         ...options,
         stages: compactMaybe(options.stages),
         links: compactMaybe(options.links),
+      },
+      "",
+      seen,
+    );
+  });
+}
+
+export function treemap(options: TreemapOptions): TreemapSpec {
+  const seen = new Set<object>();
+  return withObjectCycleGuard(options, "", seen, () => {
+    assertArrayInput(options.items, "items");
+
+    return normalizeTreemapSpec(
+      {
+        ...options,
+        items: compactMaybe(options.items),
+      },
+      "",
+      seen,
+    );
+  });
+}
+
+export function groupedTreemap(options: GroupedTreemapOptions): GroupedTreemapSpec {
+  const seen = new Set<object>();
+  return withObjectCycleGuard(options, "", seen, () => {
+    assertArrayInput(options.groups, "groups");
+
+    return normalizeGroupedTreemapSpec(
+      {
+        ...options,
+        groups: compactMaybe(options.groups),
       },
       "",
       seen,

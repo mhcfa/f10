@@ -352,6 +352,7 @@ where
                 segment_labels: None,
                 polar: None,
                 sankey: None,
+                treemap: None,
             },
             diagnostics,
         });
@@ -566,6 +567,7 @@ where
             segment_labels: None,
             polar: None,
             sankey: None,
+            treemap: None,
         },
         diagnostics,
     })

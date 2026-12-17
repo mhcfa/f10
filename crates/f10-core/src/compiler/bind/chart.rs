@@ -8,12 +8,13 @@ use crate::charts::{
     BandMark, BandSpan, BarSeriesInput, BubbleInput, BubblePointInput, BubbleSeriesInput,
     CalloutMark, CategoryLineMark, ChartMark, ChartRenderSpec, ChartTheme, DonutInput,
     FootballFieldInput, FootballFieldRangeInput, GroupedBarsInput, GroupedHorizontalBarsInput,
-    GrowthArrowMark, HorizontalBarsInput, LineOverlayAxis, LineOverlayMark, LineSeriesInput,
-    MultiScenarioLinesInput, PieInput, PieSliceInput, PointMarkerMark, ReferenceLineMark,
-    SankeyInput, SankeyLinkInput, SankeyNodeInput, SankeyStageInput, ScatterInput,
-    ScatterPointInput, ScatterSeriesInput, StackedAreaInput, StackedHorizontalBarsInput,
-    StackedTimelineBarsInput, TimelineBarsInput, VarianceBridgeInput, VarianceBridgeStepInput,
-    XyBandMark, XyBandSpan, XyCalloutMark, XyChartMark, XyPointMarkerMark, XyReferenceLineMark,
+    GroupedTreemapInput, GrowthArrowMark, HorizontalBarsInput, LineOverlayAxis, LineOverlayMark,
+    LineSeriesInput, MultiScenarioLinesInput, PieInput, PieSliceInput, PointMarkerMark,
+    ReferenceLineMark, SankeyInput, SankeyLinkInput, SankeyNodeInput, SankeyStageInput,
+    ScatterInput, ScatterPointInput, ScatterSeriesInput, StackedAreaInput,
+    StackedHorizontalBarsInput, StackedTimelineBarsInput, TimelineBarsInput, TreemapGroupInput,
+    TreemapInput, TreemapItemInput, VarianceBridgeInput, VarianceBridgeStepInput, XyBandMark,
+    XyBandSpan, XyCalloutMark, XyChartMark, XyPointMarkerMark, XyReferenceLineMark,
 };
 use crate::compiler::bind::hydrate::{
     FontStackInterner, PathNode, resolve_color, resolve_optional_color,
@@ -21,8 +22,8 @@ use crate::compiler::bind::hydrate::{
 use crate::compiler::bind::{BoundChart, BoundTheme, FontStackId};
 use crate::compiler::ingest::chart::{
     ValidatedBandSpan, ValidatedBarSeries, ValidatedChart, ValidatedChartMark, ValidatedChartSpec,
-    ValidatedChartTheme, ValidatedLineOverlayAxis, ValidatedPieSlice, ValidatedXyBandSpan,
-    ValidatedXyChartMark,
+    ValidatedChartTheme, ValidatedLineOverlayAxis, ValidatedPieSlice, ValidatedTreemapItem,
+    ValidatedXyBandSpan, ValidatedXyChartMark,
 };
 use crate::error::F10Error;
 use crate::spec::{ColorId, FontRoleId, Rgba, ThemeId};
@@ -684,12 +685,82 @@ pub(super) fn bind_chart(
                 fill_opacity: sankey.fill_opacity,
             })
         }
+        ValidatedChartSpec::Treemap(tm) => {
+            let items =
+                bind_treemap_items(tm.items, theme_id, &theme.colors, spec_path.field("items"))?;
+            ChartRenderSpec::Treemap(TreemapInput {
+                items,
+                sort: tm.sort,
+                value_fmt: tm.value_fmt,
+                percent_fmt: tm.percent_fmt,
+                tile_labels: tm.tile_labels,
+                legend_loc: tm.legend_loc,
+                legend_ncol: tm.legend_ncol,
+            })
+        }
+        ValidatedChartSpec::GroupedTreemap(gtm) => {
+            let groups_path = spec_path.field("groups");
+            let mut groups = Vec::with_capacity(gtm.groups.len());
+            for (g_idx, group) in gtm.groups.into_iter().enumerate() {
+                let group_path = groups_path.index(g_idx);
+                let items = bind_treemap_items(
+                    group.items,
+                    theme_id,
+                    &theme.colors,
+                    group_path.field("items"),
+                )?;
+                let color = resolve_optional_color(
+                    group.color.as_ref(),
+                    theme_id,
+                    &theme.colors,
+                    group_path.field("color"),
+                )?;
+                groups.push(TreemapGroupInput {
+                    label: group.label,
+                    items,
+                    color,
+                });
+            }
+            ChartRenderSpec::GroupedTreemap(GroupedTreemapInput {
+                groups,
+                sort: gtm.sort,
+                value_fmt: gtm.value_fmt,
+                percent_fmt: gtm.percent_fmt,
+                tile_labels: gtm.tile_labels,
+                group_labels: gtm.group_labels,
+                legend_loc: gtm.legend_loc,
+                legend_ncol: gtm.legend_ncol,
+            })
+        }
     };
 
     Ok(BoundChart {
         theme: Arc::clone(chart_theme),
         spec,
     })
+}
+
+fn bind_treemap_items(
+    items: Vec<ValidatedTreemapItem>,
+    theme_id: &ThemeId,
+    colors: &IndexMap<ColorId, Rgba>,
+    items_path: PathNode<'_>,
+) -> Result<Vec<TreemapItemInput>, F10Error> {
+    let mut out = Vec::with_capacity(items.len());
+    for (idx, item) in items.into_iter().enumerate() {
+        let color = resolve_optional_color(
+            item.color.as_ref(),
+            theme_id,
+            colors,
+            items_path.index(idx).field("color"),
+        )?;
+        out.push(TreemapItemInput {
+            label: item.label,
+            value: item.value,
+            color,
+        });
+    }
+    Ok(out)
 }
 
 fn bind_pie_slices(

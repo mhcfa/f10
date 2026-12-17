@@ -805,6 +805,52 @@ export interface SankeySpec {
   readonly fillOpacity?: number;
 }
 
+export type TreemapSort = "descending" | "none";
+
+export type TreemapLabelMode =
+  | "nameAndPercent"
+  | "nameAndValue"
+  | "nameValueAndPercent"
+  | "name"
+  | "none";
+
+export type TreemapLegendLoc = "top" | "bottom" | "right" | "none";
+
+export interface TreemapItemSpec {
+  readonly label: string;
+  readonly value: number;
+  readonly color?: string;
+}
+
+export interface TreemapGroupSpec {
+  readonly label: string;
+  readonly items: readonly TreemapItemSpec[];
+  readonly color?: string;
+}
+
+export interface TreemapSpec {
+  readonly type: "treemap";
+  readonly items: readonly TreemapItemSpec[];
+  readonly sort?: TreemapSort;
+  readonly valueFmt?: string;
+  readonly percentFmt?: string;
+  readonly tileLabels?: TreemapLabelMode;
+  readonly legendLoc?: TreemapLegendLoc;
+  readonly legendNcol?: number;
+}
+
+export interface GroupedTreemapSpec {
+  readonly type: "groupedTreemap";
+  readonly groups: readonly TreemapGroupSpec[];
+  readonly sort?: TreemapSort;
+  readonly valueFmt?: string;
+  readonly percentFmt?: string;
+  readonly tileLabels?: TreemapLabelMode;
+  readonly groupLabels?: TreemapLabelMode;
+  readonly legendLoc?: TreemapLegendLoc;
+  readonly legendNcol?: number;
+}
+
 export type ChartSpec =
   | TimelineBarsSpec
   | StackedTimelineBarsSpec
@@ -820,7 +866,9 @@ export type ChartSpec =
   | BubbleSpec
   | PieSpec
   | DonutSpec
-  | SankeySpec;
+  | SankeySpec
+  | TreemapSpec
+  | GroupedTreemapSpec;
 
 export interface ChartNodeSpec {
   readonly type: "chart";

@@ -423,6 +423,7 @@ pub fn render_sankey(
             segment_labels: None,
             polar: None,
             sankey: sankey_stats,
+            treemap: None,
         },
         diagnostics,
     })
@@ -460,6 +461,7 @@ fn too_small_output(
             segment_labels: None,
             polar: None,
             sankey: None,
+            treemap: None,
         },
         diagnostics,
     }

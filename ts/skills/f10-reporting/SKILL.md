@@ -55,6 +55,6 @@ Binary `f10` accepts `.json`, `-` (stdin JSON), or `.js`/`.mjs`/`.cjs`/`.ts`/`.m
 Load only the references needed for the current task:
 
 - `references/primitives-and-layout.md`: Document/page shell, shorthands, 5 containers, `text`/`list`/`image`/`rule` leaves, `BoxConstraints` boundedness law, and Pass 1 numeric/string rules.
-- `references/tables-and-charts.md`: `table` styling and column solver, all 15 chart presets, categorical and XY overlay marks, `ValueFormatSpec`, and `exhibit`.
+- `references/tables-and-charts.md`: `table` styling and column solver, all 17 chart presets, categorical and XY overlay marks, `ValueFormatSpec`, and `exhibit`.
 - `references/themes-assets-and-runtime.md`: `ThemeSpec` and helpers, bundled font coverage, `FontSet`, `ImageAssets`, `BuiltDocument`, browser vs Node runtimes, and builder/serialization guards.
 - `references/diagnostics-and-cli.md`: `CompiledDocument` inspection and emit API, Markdown layout cues, `DiagnosticCode` and `ErrorCode` catalogs, CLI flags, and editable PPTX authoring.

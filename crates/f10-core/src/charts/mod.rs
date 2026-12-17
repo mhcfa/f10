@@ -20,6 +20,7 @@ pub(crate) mod stacked_horizontal_bars;
 pub(crate) mod stacked_timeline_bars;
 pub(crate) mod theme;
 pub(crate) mod timeline_bars;
+pub(crate) mod treemap;
 pub(crate) mod variance_bridge;
 pub(crate) mod xy;
 
@@ -32,7 +33,8 @@ use crate::text::FontMeasurer;
 pub(crate) use crate::spec::{
     BarColorMode, BridgeStepKind, BubbleSizeLegendLoc, CategoryLinePosition, EndLabelMode,
     MarkLabelPlacement, PieLegendLoc, SankeyLinkColorMode, SankeyNodeLabelMode, SegmentLabelMode,
-    SeriesMarker, SliceLabelMode, SliceLabelPlacement, XyAxis,
+    SeriesMarker, SliceLabelMode, SliceLabelPlacement, TreemapLabelMode, TreemapLegendLoc,
+    TreemapSort, XyAxis,
 };
 pub(crate) use bars::BarSeriesInput;
 #[cfg(test)]
@@ -92,7 +94,7 @@ pub(crate) use scene::{
 #[cfg(test)]
 pub(crate) use scene::{
     ChartDiagnostic, ChartMarkerShape, ChartPolarStats, ChartSankeyStats, ChartSegmentLabelStats,
-    ChartSliceLabelStats, ChartTextBaseline,
+    ChartSliceLabelStats, ChartTextBaseline, ChartTreemapStats,
 };
 #[cfg(test)]
 pub(crate) use stacked_area::DEFAULT_STACKED_AREA_FILL_OPACITY;
@@ -111,6 +113,10 @@ pub(crate) use theme::{
 #[cfg(test)]
 pub(crate) use timeline_bars::TIMELINE_BARS_BAND_PADDING;
 pub(crate) use timeline_bars::{TimelineBarsInput, render_timeline_bars};
+pub(crate) use treemap::{
+    GroupedTreemapInput, TreemapGroupInput, TreemapInput, TreemapItemInput, render_grouped_treemap,
+    render_treemap,
+};
 pub(crate) use variance_bridge::{
     VarianceBridgeInput, VarianceBridgeStepInput, render_variance_bridge,
 };
@@ -137,6 +143,8 @@ pub enum ChartRenderSpec {
     Pie(PieInput),
     Donut(DonutInput),
     Sankey(SankeyInput),
+    Treemap(TreemapInput),
+    GroupedTreemap(GroupedTreemapInput),
 }
 
 impl ChartRenderSpec {
@@ -158,6 +166,8 @@ impl ChartRenderSpec {
             Self::Pie(_) => "pie",
             Self::Donut(_) => "donut",
             Self::Sankey(_) => "sankey",
+            Self::Treemap(_) => "treemap",
+            Self::GroupedTreemap(_) => "groupedTreemap",
         }
     }
 }
@@ -199,5 +209,9 @@ pub fn render_chart(
         ChartRenderSpec::Pie(input) => render_pie(input, viewport, theme, fonts),
         ChartRenderSpec::Donut(input) => render_donut(input, viewport, theme, fonts),
         ChartRenderSpec::Sankey(input) => render_sankey(input, viewport, theme, fonts),
+        ChartRenderSpec::Treemap(input) => render_treemap(input, viewport, theme, fonts),
+        ChartRenderSpec::GroupedTreemap(input) => {
+            render_grouped_treemap(input, viewport, theme, fonts)
+        }
     }
 }

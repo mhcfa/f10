@@ -14,12 +14,13 @@ pub(crate) use chart::{
     AxisLimitsSpec, BandSpanSpec, BarColorMode, BarSeriesSpec, BridgeStepKind, BubbleSizeLegendLoc,
     BubbleSpec, CategoryLinePosition, ChartLegendLoc, ChartMarkSpec, ChartMarkerShape,
     ChartNodeSpec, ChartSpec, ChartThemeSpec, ChartTypographyScaleSpec, DonutSpec, EndLabelMode,
-    FootballFieldSpec, GroupedBarsSpec, GroupedHorizontalBarsSpec, HorizontalBarsSpec,
-    LineOverlayAxisSpec, MarkLabelPlacement, MultiScenarioLinesSpec, PieLegendLoc, PieSliceSpec,
-    PieSpec, SankeyLinkColorMode, SankeyNodeLabelMode, SankeySpec, ScatterSpec, SegmentLabelMode,
-    SeriesMarker, SliceLabelMode, SliceLabelPlacement, StackedAreaSpec, StackedHorizontalBarsSpec,
-    StackedTimelineBarsSpec, TimelineBarsSpec, ValueDomainMode, VarianceBridgeSpec, XyAxis,
-    XyBandSpanSpec, XyChartMarkSpec, resolve_marker_cycle,
+    FootballFieldSpec, GroupedBarsSpec, GroupedHorizontalBarsSpec, GroupedTreemapSpec,
+    HorizontalBarsSpec, LineOverlayAxisSpec, MarkLabelPlacement, MultiScenarioLinesSpec,
+    PieLegendLoc, PieSliceSpec, PieSpec, SankeyLinkColorMode, SankeyNodeLabelMode, SankeySpec,
+    ScatterSpec, SegmentLabelMode, SeriesMarker, SliceLabelMode, SliceLabelPlacement,
+    StackedAreaSpec, StackedHorizontalBarsSpec, StackedTimelineBarsSpec, TimelineBarsSpec,
+    TreemapItemSpec, TreemapLabelMode, TreemapLegendLoc, TreemapSort, TreemapSpec, ValueDomainMode,
+    VarianceBridgeSpec, XyAxis, XyBandSpanSpec, XyChartMarkSpec, resolve_marker_cycle,
 };
 #[cfg(test)]
 pub(crate) use chart::{
@@ -27,8 +28,8 @@ pub(crate) use chart::{
     ChartCompactThresholdsSpec, ChartMinPlotSizeSpec, ChartTypographySpec, FootballFieldRangeSpec,
     GrowthArrowMarkSpec, LineOverlayMarkSpec, LineSeriesSpec, MARKER_SHAPE_CYCLE,
     PointMarkerMarkSpec, ReferenceLineMarkSpec, SankeyLinkSpec, SankeyNodeSpec, SankeyStageSpec,
-    ScatterPointSpec, ScatterSeriesSpec, VarianceBridgeStepSpec, XyBandMarkSpec, XyCalloutMarkSpec,
-    XyPointMarkerMarkSpec, XyReferenceLineMarkSpec,
+    ScatterPointSpec, ScatterSeriesSpec, TreemapGroupSpec, VarianceBridgeStepSpec, XyBandMarkSpec,
+    XyCalloutMarkSpec, XyPointMarkerMarkSpec, XyReferenceLineMarkSpec,
 };
 pub(crate) use color::{ColorSpec, FillSpec, GradientPointSpec, GradientStopSpec, Rgba};
 pub(crate) use id::{AssetKey, ColorId, FontRoleId, PageId, TableStyleId, TextStyleId, ThemeId};
@@ -4021,6 +4022,246 @@ mod tests {
         assert!(
             serde_json::from_value::<SankeyLinkSpec>(
                 json!({ "source": "a", "target": "b", "value": 1.0, "extra": 1 })
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn treemap_and_grouped_treemap_spec_round_trip_defaults_full_and_reject_unknown_fields() {
+        use crate::spec::{
+            GroupedTreemapSpec, TreemapGroupSpec, TreemapItemSpec, TreemapLabelMode,
+            TreemapLegendLoc, TreemapSort, TreemapSpec,
+        };
+
+        // 1. Minimal `treemap` defaults `sort: descending`, `tileLabels: nameAndPercent`,
+        //    and omits defaults and `None` optionals on canonical serialization.
+        let minimal_tm_json = json!({
+            "type": "treemap",
+            "items": [
+                { "label": "Equities", "value": 60.0 },
+                { "label": "Bonds", "value": 40.0 }
+            ]
+        });
+        let parsed_min_tm: ChartSpec = serde_json::from_value(minimal_tm_json).unwrap();
+        let ChartSpec::Treemap(ref tm) = parsed_min_tm else {
+            panic!("expected ChartSpec::Treemap");
+        };
+        assert_eq!(tm.sort, TreemapSort::Descending);
+        assert_eq!(tm.tile_labels, TreemapLabelMode::NameAndPercent);
+        assert_eq!(tm.value_fmt, None);
+        assert_eq!(tm.percent_fmt, None);
+        assert_eq!(tm.legend_loc, None);
+        assert_eq!(tm.legend_ncol, None);
+        assert_eq!(tm.items[0].color, None);
+
+        let ser_min_tm = serde_json::to_string(&parsed_min_tm).unwrap();
+        assert!(!ser_min_tm.contains("sort"));
+        assert!(!ser_min_tm.contains("tileLabels"));
+        assert!(!ser_min_tm.contains("valueFmt"));
+        assert!(!ser_min_tm.contains("percentFmt"));
+        assert!(!ser_min_tm.contains("legendLoc"));
+        assert!(!ser_min_tm.contains("legendNcol"));
+        assert_eq!(
+            serde_json::from_str::<ChartSpec>(&ser_min_tm).unwrap(),
+            parsed_min_tm
+        );
+
+        // 2. Full `treemap` with explicit non-default options round-trips verbatim.
+        let full_tm_json = json!({
+            "type": "treemap",
+            "items": [
+                { "label": "US Equity", "value": 450.0, "color": "accent" },
+                { "label": "Intl Equity", "value": 250.0, "color": "#10b981cc" }
+            ],
+            "sort": "none",
+            "valueFmt": "${:,.0f}M",
+            "percentFmt": "{:.1%}",
+            "tileLabels": "nameValueAndPercent",
+            "legendLoc": "bottom",
+            "legendNcol": 2
+        });
+        let parsed_full_tm: ChartSpec = serde_json::from_value(full_tm_json.clone()).unwrap();
+        let ser_full_tm = serde_json::to_string(&parsed_full_tm).unwrap();
+        assert!(ser_full_tm.contains("\"sort\":\"none\""));
+        assert!(ser_full_tm.contains("\"tileLabels\":\"nameValueAndPercent\""));
+        assert!(ser_full_tm.contains("\"legendLoc\":\"bottom\""));
+        assert!(ser_full_tm.contains("\"legendNcol\":2"));
+        assert_eq!(
+            serde_json::from_str::<ChartSpec>(&ser_full_tm).unwrap(),
+            parsed_full_tm
+        );
+
+        // 3. Minimal `groupedTreemap` defaults `sort: descending`, `tileLabels: nameAndPercent`,
+        //    `groupLabels: name`, omitting all defaults and `None` optionals on serialization.
+        let minimal_gtm_json = json!({
+            "type": "groupedTreemap",
+            "groups": [
+                {
+                    "label": "Technology",
+                    "items": [
+                        { "label": "Cloud", "value": 120.0 },
+                        { "label": "Hardware", "value": 80.0 }
+                    ]
+                }
+            ]
+        });
+        let parsed_min_gtm: ChartSpec = serde_json::from_value(minimal_gtm_json).unwrap();
+        let ChartSpec::GroupedTreemap(ref gtm) = parsed_min_gtm else {
+            panic!("expected ChartSpec::GroupedTreemap");
+        };
+        assert_eq!(gtm.sort, TreemapSort::Descending);
+        assert_eq!(gtm.tile_labels, TreemapLabelMode::NameAndPercent);
+        assert_eq!(gtm.group_labels, TreemapLabelMode::Name);
+        assert_eq!(gtm.value_fmt, None);
+        assert_eq!(gtm.percent_fmt, None);
+        assert_eq!(gtm.legend_loc, None);
+        assert_eq!(gtm.legend_ncol, None);
+        assert_eq!(gtm.groups[0].color, None);
+
+        let ser_min_gtm = serde_json::to_string(&parsed_min_gtm).unwrap();
+        assert!(!ser_min_gtm.contains("sort"));
+        assert!(!ser_min_gtm.contains("tileLabels"));
+        assert!(!ser_min_gtm.contains("groupLabels"));
+        assert!(!ser_min_gtm.contains("valueFmt"));
+        assert!(!ser_min_gtm.contains("percentFmt"));
+        assert!(!ser_min_gtm.contains("legendLoc"));
+        assert!(!ser_min_gtm.contains("legendNcol"));
+        assert_eq!(
+            serde_json::from_str::<ChartSpec>(&ser_min_gtm).unwrap(),
+            parsed_min_gtm
+        );
+
+        // 4. Full `groupedTreemap` and every enum variant round-trips cleanly.
+        let full_gtm_json = json!({
+            "type": "groupedTreemap",
+            "groups": [
+                {
+                    "label": "Tech",
+                    "color": "accent",
+                    "items": [
+                        { "label": "Cloud", "value": 240.0 },
+                        { "label": "AI", "value": 160.0, "color": "#f59e0b" }
+                    ]
+                }
+            ],
+            "sort": "none",
+            "valueFmt": "${:.0f}M",
+            "percentFmt": "{:.1%}",
+            "tileLabels": "nameAndValue",
+            "groupLabels": "nameAndPercent",
+            "legendLoc": "right",
+            "legendNcol": 1
+        });
+        let parsed_full_gtm: ChartSpec = serde_json::from_value(full_gtm_json.clone()).unwrap();
+        let ser_full_gtm = serde_json::to_string(&parsed_full_gtm).unwrap();
+        assert!(ser_full_gtm.contains("\"groupLabels\":\"nameAndPercent\""));
+        assert!(ser_full_gtm.contains("\"tileLabels\":\"nameAndValue\""));
+        assert!(ser_full_gtm.contains("\"legendLoc\":\"right\""));
+        assert_eq!(
+            serde_json::from_str::<ChartSpec>(&ser_full_gtm).unwrap(),
+            parsed_full_gtm
+        );
+
+        for mode_str in [
+            "nameAndPercent",
+            "nameAndValue",
+            "nameValueAndPercent",
+            "name",
+            "none",
+        ] {
+            let tm_m: ChartSpec = serde_json::from_value(json!({
+                "type": "treemap",
+                "items": [{ "label": "A", "value": 1.0 }],
+                "tileLabels": mode_str
+            }))
+            .unwrap();
+            assert_eq!(
+                serde_json::from_str::<ChartSpec>(&serde_json::to_string(&tm_m).unwrap()).unwrap(),
+                tm_m
+            );
+            let gtm_m: ChartSpec = serde_json::from_value(json!({
+                "type": "groupedTreemap",
+                "groups": [{ "label": "G", "items": [{ "label": "A", "value": 1.0 }] }],
+                "groupLabels": mode_str
+            }))
+            .unwrap();
+            assert_eq!(
+                serde_json::from_str::<ChartSpec>(&serde_json::to_string(&gtm_m).unwrap()).unwrap(),
+                gtm_m
+            );
+        }
+        for (loc_str, expected) in [
+            ("top", TreemapLegendLoc::Top),
+            ("bottom", TreemapLegendLoc::Bottom),
+            ("right", TreemapLegendLoc::Right),
+            ("none", TreemapLegendLoc::None),
+        ] {
+            let spec: ChartSpec = serde_json::from_value(json!({
+                "type": "treemap",
+                "items": [{ "label": "A", "value": 1.0 }],
+                "legendLoc": loc_str
+            }))
+            .unwrap();
+            let ChartSpec::Treemap(ref inner) = spec else {
+                panic!("expected treemap");
+            };
+            assert_eq!(inner.legend_loc, Some(expected));
+            assert_eq!(
+                serde_json::from_str::<ChartSpec>(&serde_json::to_string(&spec).unwrap()).unwrap(),
+                spec
+            );
+        }
+
+        // 5. Full DocumentSpec round-trip with both treemap and groupedTreemap nodes.
+        let mut doc = minimal_document_json();
+        doc["pages"][0]["root"] = json!({
+            "type": "stack",
+            "children": [
+                { "node": { "type": "chart", "label": "tm", "spec": full_tm_json } },
+                { "node": { "type": "chart", "label": "gtm", "spec": full_gtm_json } }
+            ]
+        });
+        let parsed_doc: DocumentSpec = serde_json::from_value(doc).unwrap();
+        let ser_doc = serde_json::to_string(&parsed_doc).unwrap();
+        assert_eq!(
+            serde_json::from_str::<DocumentSpec>(&ser_doc).unwrap(),
+            parsed_doc
+        );
+
+        // 6. Strict `deny_unknown_fields`, cross-variant field, snake_case, and missing-field rejections.
+        for bad in [
+            json!({ "type": "treemap", "items": [{ "label": "A", "value": 1.0 }], "marks": [] }),
+            json!({ "type": "treemap", "items": [{ "label": "A", "value": 1.0 }], "groups": [] }),
+            json!({ "type": "treemap", "items": [{ "label": "A", "value": 1.0 }], "groupLabels": "name" }),
+            json!({ "type": "treemap", "items": [{ "label": "A", "value": 1.0 }], "tile_labels": "name" }),
+            json!({ "type": "treemap", "items": [{ "label": "A", "value": 1.0 }], "legendLoc": "upperRight" }),
+            json!({ "type": "treemap" }),
+            json!({ "type": "groupedTreemap", "groups": [{ "label": "G", "items": [{ "label": "A", "value": 1.0 }] }], "marks": [] }),
+            json!({ "type": "groupedTreemap", "groups": [{ "label": "G", "items": [{ "label": "A", "value": 1.0 }] }], "items": [] }),
+            json!({ "type": "groupedTreemap", "groups": [{ "label": "G", "items": [{ "label": "A", "value": 1.0 }] }], "group_labels": "none" }),
+            json!({ "type": "groupedTreemap", "groups": [{ "label": "G", "items": [{ "label": "A", "value": 1.0 }] }], "legendLoc": "lowerLeft" }),
+            json!({ "type": "groupedTreemap" }),
+        ] {
+            assert!(
+                serde_json::from_value::<ChartSpec>(bad.clone()).is_err(),
+                "expected treemap ChartSpec rejection for {bad}"
+            );
+        }
+        assert!(serde_json::from_value::<TreemapSpec>(json!({ "items": [], "extra": 1 })).is_err());
+        assert!(
+            serde_json::from_value::<GroupedTreemapSpec>(json!({ "groups": [], "extra": 1 }))
+                .is_err()
+        );
+        assert!(
+            serde_json::from_value::<TreemapGroupSpec>(
+                json!({ "label": "G", "items": [], "extra": 1 })
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<TreemapItemSpec>(
+                json!({ "label": "A", "value": 1.0, "extra": 1 })
             )
             .is_err()
         );

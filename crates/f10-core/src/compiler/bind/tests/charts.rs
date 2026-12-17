@@ -2418,3 +2418,146 @@ fn sankey_pass2_hydrates_scoped_theme_colors_and_is_deterministic() {
     assert_eq!(dark_sk.link_color_mode, SankeyLinkColorMode::Neutral);
     assert_eq!(dark_sk.fill_opacity, None);
 }
+
+#[test]
+fn treemap_scenario_8_pass2_lexical_theme_binding_and_box_theme_switching() {
+    use std::num::NonZeroUsize;
+    use std::sync::Arc;
+
+    use crate::charts::{ChartRenderSpec, TreemapLabelMode, TreemapLegendLoc, TreemapSort};
+
+    let fonts = default_latin_fonts();
+    let mut doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "id": "tm-themes",
+            "root": {
+                "type": "stack",
+                "gap": 12.0,
+                "children": [
+                    {
+                        "node": {
+                            "type": "chart",
+                            "label": "light-treemap",
+                            "spec": {
+                                "type": "treemap",
+                                "items": [
+                                    { "label": "Equities", "value": 65.0, "color": "lightOnly" },
+                                    { "label": "Bonds", "value": 35.0, "color": "#10b981cc" }
+                                ],
+                                "sort": "none",
+                                "valueFmt": "${:,.0f}M",
+                                "percentFmt": "{:.1%}",
+                                "tileLabels": "nameValueAndPercent",
+                                "legendLoc": "bottom",
+                                "legendNcol": 2
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "theme": "dark",
+                            "child": {
+                                "type": "chart",
+                                "label": "dark-grouped-treemap",
+                                "spec": {
+                                    "type": "groupedTreemap",
+                                    "groups": [
+                                        {
+                                            "label": "Tech",
+                                            "color": "darkOnly",
+                                            "items": [
+                                                { "label": "Cloud", "value": 60.0 },
+                                                { "label": "AI", "value": 40.0, "color": "accent" }
+                                            ]
+                                        }
+                                    ],
+                                    "tileLabels": "name",
+                                    "groupLabels": "nameAndPercent",
+                                    "legendLoc": "right",
+                                    "legendNcol": 1
+                                }
+                            }
+                        }
+                    }
+                ]
+            }
+        }
+    ]));
+
+    let chart_theme = json!({
+        "fontRole": "sans",
+        "series": ["ink", "#10b981"],
+        "actualColor": "ink",
+        "forecastColor": "#93c5fd",
+        "positiveColor": "#166534",
+        "negativeColor": "#991b1b",
+        "mutedBarColor": "#a1a1a1",
+        "axisColor": "border",
+        "gridColor": "border",
+        "labelColor": "ink",
+        "mutedLabelColor": "#94a3b8",
+        "forecastZoneFill": "#f1f5f9b4",
+        "legendCardFill": "#ffffffeb",
+        "legendCardBorder": "border",
+        "calloutFill": "bg",
+        "referenceLineColor": "#94a3b8",
+        "markerHaloColor": "bg",
+        "compactThresholds": { "narrowWidth": 280.0, "shortHeight": 180.0 },
+        "minPlotSize": { "width": 70.0, "height": 45.0 },
+        "typography": {
+            "regular": { "tickSize": 8.0, "axisLabelSize": 8.5, "valueSize": 8.0, "legendSize": 8.0 },
+            "compact": { "tickSize": 6.5, "axisLabelSize": 7.0, "valueSize": 6.5, "legendSize": 6.5 }
+        }
+    });
+    doc["themes"]["light"]["chart"] = chart_theme.clone();
+    doc["themes"]["dark"]["chart"] = chart_theme;
+
+    let bound_a = bind_value(&doc, &fonts).unwrap();
+    let bound_b = bind_value(&doc, &fonts).unwrap();
+    assert_eq!(bound_a, bound_b);
+
+    // Node 1: light treemap inside page default theme ("light").
+    let BoundNode::Chart(light_chart) = &bound_a.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected light treemap at node 1");
+    };
+    assert!(Arc::ptr_eq(
+        &light_chart.theme,
+        bound_a.themes["light"].chart.as_ref().unwrap()
+    ));
+    assert_eq!(light_chart.spec.preset_name(), "treemap");
+    let ChartRenderSpec::Treemap(ref tm) = light_chart.spec else {
+        panic!("expected ChartRenderSpec::Treemap");
+    };
+    assert_eq!(tm.items[0].color, Some(rgba(0xe5, 0xe7, 0xeb, 0xff)));
+    assert_eq!(tm.items[1].color, Some(rgba(0x10, 0xb9, 0x81, 0xcc)));
+    assert_eq!(tm.sort, TreemapSort::None);
+    assert_eq!(tm.tile_labels, TreemapLabelMode::NameValueAndPercent);
+    assert_eq!(tm.legend_loc, Some(TreemapLegendLoc::Bottom));
+    assert_eq!(tm.legend_ncol, NonZeroUsize::new(2));
+
+    // Node 3: dark groupedTreemap inside `box.theme = "dark"`.
+    let BoundNode::Chart(dark_chart) = &bound_a.node(NodeId::new(3)).unwrap().kind else {
+        panic!("expected dark groupedTreemap at node 3");
+    };
+    assert!(Arc::ptr_eq(
+        &dark_chart.theme,
+        bound_a.themes["dark"].chart.as_ref().unwrap()
+    ));
+    assert_eq!(dark_chart.spec.preset_name(), "groupedTreemap");
+    let ChartRenderSpec::GroupedTreemap(ref gtm) = dark_chart.spec else {
+        panic!("expected ChartRenderSpec::GroupedTreemap");
+    };
+    assert_eq!(gtm.groups[0].color, Some(rgba(0x22, 0xc5, 0x5e, 0xff)));
+    assert_eq!(gtm.groups[0].items[0].color, None);
+    assert_eq!(
+        gtm.groups[0].items[1].color,
+        Some(rgba(0x38, 0xbd, 0xf8, 0xff))
+    );
+    assert_eq!(gtm.sort, TreemapSort::Descending);
+    assert_eq!(gtm.tile_labels, TreemapLabelMode::Name);
+    assert_eq!(gtm.group_labels, TreemapLabelMode::NameAndPercent);
+    assert_eq!(gtm.legend_loc, Some(TreemapLegendLoc::Right));
+    assert_eq!(gtm.legend_ncol, NonZeroUsize::new(1));
+}

@@ -17,6 +17,7 @@ import {
   normalizeFootballFieldSpec,
   normalizeGroupedBarsSpec,
   normalizeGroupedHorizontalBarsSpec,
+  normalizeGroupedTreemapSpec,
   normalizeHorizontalBarsSpec,
   normalizeLineOverlayAxis,
   normalizePieSlice,
@@ -32,6 +33,9 @@ import {
   normalizeStackedAreaSpec,
   normalizeStackedHorizontalBarsSpec,
   normalizeStackedTimelineBarsSpec,
+  normalizeTreemapGroup,
+  normalizeTreemapItem,
+  normalizeTreemapSpec,
   normalizeVarianceBridgeSpec,
   normalizeVarianceBridgeStep,
   normalizeXyBandSpan,
@@ -3467,5 +3471,224 @@ describe("C08 Scenario 12 (normalizers): scatter, bubble & XY mark f64 finitenes
       "spec.stages[0]",
     );
     expect(skCycleErr.message).toMatch(/cyclic reference/);
+  });
+
+  it("normalizes treemap and groupedTreemap f64 values, enforces f32 legendNcol, supports order-independent walking, preserves unknown keys, and rejects sparse/cycles", () => {
+    const tmDoc = baseDoc({
+      type: "box",
+      child: {
+        type: "chart",
+        spec: {
+          type: "treemap",
+          items: [
+            { label: "Big", value: 1e100, color: "ink" },
+            { label: "Zero", value: -0 },
+          ],
+          legendNcol: -0,
+        },
+      },
+    });
+    const tmNorm = assertFiniteDocumentSpec(tmDoc);
+    expect(JSON.parse(serializeDocumentSpec(tmDoc))).toEqual(tmNorm);
+    const tmRoot = tmNorm.pages[0]?.root;
+    if (
+      tmRoot?.type === "box" &&
+      tmRoot.child?.type === "chart" &&
+      tmRoot.child.spec.type === "treemap"
+    ) {
+      expect(tmRoot.child.spec.items[0]?.value).toBe(1e100);
+      expect(Object.is(tmRoot.child.spec.items[1]?.value, 0)).toBe(true);
+      expect(Object.is(tmRoot.child.spec.legendNcol, 0)).toBe(true);
+    } else {
+      expect.unreachable("expected box > chart > treemap");
+    }
+
+    const gtmDoc = baseDoc({
+      type: "chart",
+      spec: {
+        type: "groupedTreemap",
+        groups: [
+          {
+            label: "Tech",
+            color: "accent",
+            items: [
+              { label: "Cloud", value: 2e100 },
+              { label: "AI", value: -0 },
+            ],
+          },
+        ],
+        legendNcol: -0,
+      },
+    });
+    const gtmNorm = assertFiniteDocumentSpec(gtmDoc);
+    expect(JSON.parse(serializeDocumentSpec(gtmDoc))).toEqual(gtmNorm);
+    const gtmRoot = gtmNorm.pages[0]?.root;
+    if (gtmRoot?.type === "chart" && gtmRoot.spec.type === "groupedTreemap") {
+      expect(gtmRoot.spec.groups[0]?.items[0]?.value).toBe(2e100);
+      expect(Object.is(gtmRoot.spec.groups[0]?.items[1]?.value, 0)).toBe(true);
+      expect(Object.is(gtmRoot.spec.legendNcol, 0)).toBe(true);
+    } else {
+      expect.unreachable("expected chart > groupedTreemap");
+    }
+
+    // Order-independent `items` / `groups` before `type` still walk item values as f64.
+    const itemsFirst = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              items: [{ label: "A", value: 3e100 }],
+              type: "treemap",
+            },
+          },
+        },
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              groups: [{ label: "G", items: [{ label: "B", value: 4e100 }] }],
+              type: "groupedTreemap",
+            },
+          },
+        },
+      ],
+    };
+    const serialized: unknown = Reflect.apply(serializeDocumentSpec, undefined, [itemsFirst]);
+    expect(typeof serialized).toBe("string");
+    if (typeof serialized === "string") {
+      expect(serialized).toContain("3e+100");
+      expect(serialized).toContain("4e+100");
+    }
+
+    // Non-finite f64 item values & f32 overflow on legendNcol fail with exact astPaths.
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "treemap",
+              items: [{ label: "A", value: Number.NaN }],
+            },
+          }),
+        ),
+      "pages[0].root.spec.items[0].value",
+    );
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "groupedTreemap",
+              groups: [{ label: "G", items: [{ label: "A", value: Number.POSITIVE_INFINITY }] }],
+            },
+          }),
+        ),
+      "pages[0].root.spec.groups[0].items[0].value",
+    );
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "treemap",
+              items: [{ label: "A", value: 10 }],
+              legendNcol: 1e39,
+            },
+          }),
+        ),
+      "pages[0].root.spec.legendNcol",
+    );
+
+    // Unknown own keys (`marks`, `groups` on `treemap`, `items` on `groupedTreemap`, extras) pass
+    // through `serializeDocumentSpec` verbatim for Rust `deny_unknown_fields`.
+    const withUnknown = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "treemap",
+              items: [{ label: "A", value: 10, extraItem: true }],
+              marks: [],
+              groups: [],
+            },
+          },
+        },
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "groupedTreemap",
+              groups: [{ label: "G", items: [{ label: "A", value: 10 }], extraGroup: 7 }],
+              items: [],
+            },
+          },
+        },
+      ],
+    };
+    const unknownJson: unknown = Reflect.apply(serializeDocumentSpec, undefined, [withUnknown]);
+    expect(typeof unknownJson).toBe("string");
+    if (typeof unknownJson === "string") {
+      expect(unknownJson).toContain('"extraItem":true');
+      expect(unknownJson).toContain('"marks":[]');
+      expect(unknownJson).toContain('"groups":[]');
+      expect(unknownJson).toContain('"extraGroup":7');
+      expect(unknownJson).toContain('"items":[]');
+    }
+
+    // Focused normalizers enforce canonical Rust field order, sparse holes, and cycle guards.
+    expect(
+      Object.keys(normalizeTreemapItem({ color: "ink", value: 5, label: "A" }, "item")),
+    ).toEqual(["label", "value", "color"]);
+    expect(
+      Object.keys(
+        normalizeTreemapGroup({ color: "ink", items: [{ label: "A", value: 5 }], label: "G" }, "g"),
+      ),
+    ).toEqual(["label", "items", "color"]);
+
+    const sparseItems: unknown[] = [];
+    sparseItems[1] = { label: "B", value: 10 };
+    expectInvalidValueAt(
+      () => Reflect.apply(normalizeTreemapSpec, undefined, [{ items: sparseItems }, "spec"]),
+      "spec.items[0]",
+    );
+    const sparseGroups: unknown[] = [];
+    sparseGroups[1] = { label: "G", items: [{ label: "B", value: 10 }] };
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeGroupedTreemapSpec, undefined, [{ groups: sparseGroups }, "spec"]),
+      "spec.groups[0]",
+    );
+
+    const cyclicTm: { type: "treemap"; items: unknown[] } = { type: "treemap", items: [] };
+    cyclicTm.items.push(cyclicTm);
+    expect(
+      expectInvalidValueAt(
+        () => Reflect.apply(normalizeChartSpec, undefined, [cyclicTm, "spec"]),
+        "spec.items[0]",
+      ).message,
+    ).toMatch(/cyclic reference/);
+
+    const cyclicGtm: { type: "groupedTreemap"; groups: unknown[] } = {
+      type: "groupedTreemap",
+      groups: [],
+    };
+    cyclicGtm.groups.push(cyclicGtm);
+    expect(
+      expectInvalidValueAt(
+        () => Reflect.apply(normalizeChartSpec, undefined, [cyclicGtm, "spec"]),
+        "spec.groups[0]",
+      ).message,
+    ).toMatch(/cyclic reference/);
   });
 });

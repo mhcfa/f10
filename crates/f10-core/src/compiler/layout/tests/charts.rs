@@ -1545,3 +1545,148 @@ fn sankey_pass3_layout_unbounded_too_small_collision_and_error_propagation() {
     assert_eq!(err.code(), crate::error::ErrorCode::InvalidChart);
     assert_eq!(err.ast_path(), Some("pages[0].root.child"));
 }
+
+#[test]
+fn treemap_scenario_9_layout_unbounded_too_small_legend_collision_and_error_propagation() {
+    let fonts = default_latin_fonts();
+    let images = crate::images::ImageAssets::new();
+
+    // 1. Unbounded height in stack -> UNBOUNDED_SIZE and blocked strict PDF/PPTX emission.
+    let unbounded_doc = chart_base_doc(
+        440.0,
+        240.0,
+        json!([{
+            "type": "page",
+            "id": "unbounded-treemap",
+            "root": {
+                "type": "stack",
+                "children": [{
+                    "node": {
+                        "type": "chart",
+                        "label": "unbounded-tm",
+                        "spec": {
+                            "type": "treemap",
+                            "items": [
+                                { "label": "A", "value": 60.0 },
+                                { "label": "B", "value": 40.0 }
+                            ]
+                        }
+                    }
+                }]
+            }
+        }]),
+    );
+    let (bound_u, out_u) = layout_value(&unbounded_doc, &fonts);
+    assert_eq!(out_u.diagnostics.len(), 1);
+    assert_eq!(out_u.diagnostics[0].code, DiagnosticCode::UnboundedSize);
+    let tm_node = node_by_label(&bound_u, &out_u, "unbounded-tm");
+    assert_eq!(tm_node.rect.width(), pt(440.0));
+    assert_eq!(tm_node.rect.height(), Pt::ZERO);
+    assert!(matches!(
+        tm_node.kind,
+        LaidOutNodeKind::Chart(ref s) if s.primitives.is_empty() && s.treemap.is_none()
+    ));
+
+    let compiled_u = crate::compile(
+        &serde_json::to_string(&unbounded_doc).unwrap(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    assert!(matches!(
+        compiled_u.emit_pdf(),
+        Err(crate::error::F10Error::EmitBlocked {
+            target: crate::error::EmitTarget::Pdf,
+            error_count,
+        }) if error_count.get() == 1
+    ));
+
+    // 2. Tiny slot -> CHART_TOO_SMALL; overflowing top legend -> CHART_LABEL_COLLISION.
+    let diag_doc = chart_base_doc(
+        460.0,
+        300.0,
+        json!([
+            {
+                "type": "page",
+                "id": "tiny-tm",
+                "root": {
+                    "type": "box",
+                    "width": 60.0,
+                    "height": 40.0,
+                    "child": {
+                        "type": "chart",
+                        "label": "small-tm",
+                        "spec": {
+                            "type": "groupedTreemap",
+                            "groups": [
+                                { "label": "G1", "items": [{ "label": "A", "value": 60.0 }] }
+                            ]
+                        }
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "overflow-legend-tm",
+                "root": {
+                    "type": "box",
+                    "width": 140.0,
+                    "height": 140.0,
+                    "child": {
+                        "type": "chart",
+                        "label": "overflow-leg-tm",
+                        "spec": {
+                            "type": "treemap",
+                            "items": [
+                                { "label": "AnExtraordinarilyLongLegendLabelThatOverflowsTheViewport", "value": 70.0 },
+                                { "label": "Other", "value": 30.0 }
+                            ],
+                            "legendLoc": "top"
+                        }
+                    }
+                }
+            }
+        ]),
+    );
+    let compiled_d =
+        crate::compile(&serde_json::to_string(&diag_doc).unwrap(), &fonts, &images).unwrap();
+    assert_eq!(compiled_d.diagnostics().len(), 2);
+    assert_eq!(
+        compiled_d.diagnostics()[0].code,
+        DiagnosticCode::ChartTooSmall
+    );
+    assert_eq!(
+        compiled_d.diagnostics()[1].code,
+        DiagnosticCode::ChartLabelCollision
+    );
+
+    // 3. Mutated invalid BoundChart (`ChartRenderSpec::Treemap` empty items) propagates F10Error::InvalidChart.
+    let tm_doc = chart_base_doc(
+        420.0,
+        240.0,
+        json!([{
+            "type": "page",
+            "root": {
+                "type": "box",
+                "child": {
+                    "type": "chart",
+                    "spec": {
+                        "type": "treemap",
+                        "items": [{ "label": "A", "value": 10.0 }]
+                    }
+                }
+            }
+        }]),
+    );
+    let mut tm_bound = bind_value(&tm_doc, &fonts);
+    let BoundNode::Chart(ref mut bc) = tm_bound.nodes_mut()[1].kind else {
+        panic!("expected Chart");
+    };
+    let crate::charts::ChartRenderSpec::Treemap(ref mut tm) = bc.spec else {
+        panic!("expected Treemap");
+    };
+    tm.items.clear();
+    let err = layout_document(&tm_bound, &fonts).unwrap_err();
+    assert_eq!(err.code(), crate::error::ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.child"));
+}
